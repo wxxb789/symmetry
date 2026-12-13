@@ -1,0 +1,18 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://symmetry.dev/contracts/generated/schemas/fleet-join-reply.schema.json",
+  "type": "object",
+  "properties": {
+    "team_id": {
+      "$ref": "uuid.schema.json"
+    },
+    "presence_state": {
+      "maxProperties": 1024
+    }
+  },
+  "required": [
+    "team_id",
+    "presence_state"
+  ],
+  "additionalProperties": false
+}

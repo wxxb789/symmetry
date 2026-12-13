@@ -1,0 +1,5 @@
+{
+  "schema_version": "symmetry.v2.login_start_request",
+  "code_challenge": "short",
+  "code_challenge_method": "S256"
+}

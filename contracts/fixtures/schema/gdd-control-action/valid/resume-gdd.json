@@ -1,0 +1,8 @@
+{
+  "schema_version": "symmetry.v2.gdd_control_action",
+  "action": "resume_gdd",
+  "expected_driver_revision": 4,
+  "expected_mode_generation": 2,
+  "base_branch": "main",
+  "client_command_id": "01a25daf-0000-7000-8000-000000000003"
+}

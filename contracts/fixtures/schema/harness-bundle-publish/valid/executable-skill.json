@@ -1,0 +1,22 @@
+{
+  "schema_version": "symmetry.v2.harness_bundle_publish",
+  "executable_change_acknowledged": true,
+  "note": "add executable review skill",
+  "revision": {
+    "manifest_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "git_commit_oid": "cfaf081c00000000000000000000000000000000",
+    "artifacts": [
+      {
+        "id": "skill-review",
+        "kind": "skill",
+        "scope": "team",
+        "target_path": "~/.agents/skills/team--review",
+        "transport": "skill_directory",
+        "mixed_config": false,
+        "managed_keys": [],
+        "content_sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+        "files": [{"path": "run.sh", "mode": 493, "content_base64": "IyEvYmluL3NoCg=="}]
+      }
+    ]
+  }
+}

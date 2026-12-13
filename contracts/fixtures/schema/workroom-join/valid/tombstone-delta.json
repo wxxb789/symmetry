@@ -1,0 +1,32 @@
+{
+  "schema_version": "symmetry.v2.workroom_join",
+  "mode": "delta",
+  "workroom_id": "0193ad10-0000-7000-8000-000000000001",
+  "cut_seq": 7,
+  "redaction_version": 1,
+  "active_turns": [],
+  "events": [
+    {
+      "seq": 6,
+      "id": "0193ad11-0000-7000-8000-000000000003",
+      "kind": "quarantined_tombstone",
+      "redacted_event_id": "0193ad11-0000-7000-8000-000000000003",
+      "occurred_at": "2026-12-09T14:06:02Z"
+    },
+    {
+      "schema_version": "symmetry.v2.room_event",
+      "workroom_id": "0193ad10-0000-7000-8000-000000000001",
+      "seq": 7,
+      "id": "0193ad11-0000-7000-8000-000000000004",
+      "kind": "redaction_applied",
+      "author_kind": "user",
+      "author_user_id": "0193ad01-0000-7000-8000-000000000005",
+      "payload": {
+        "target_event_id": "0193ad11-0000-7000-8000-000000000003",
+        "target_seq": 6,
+        "redaction_version": 1
+      },
+      "occurred_at": "2026-09-09T14:06:03Z"
+    }
+  ]
+}

@@ -1,0 +1,15 @@
+{
+  "schema_version": "symmetry.v2.pr_review_packet",
+  "packet_id": "0193ad11-0000-7000-8000-000000000010",
+  "provider": "github",
+  "repository": "acme/widgets",
+  "pr_number": 12,
+  "base_oid": "1111111111111111111111111111111111111111",
+  "head_oid": "2222222222222222222222222222222222222222",
+  "is_draft": false,
+  "trigger_policy_rev": 1,
+  "diff": "",
+  "files": [{"path": "src/a.ts", "size": 18, "content": "export const a = 1;\n"}],
+  "docs": [],
+  "untrusted_metadata": "<untrusted-pr-data>none</untrusted-pr-data>"
+}

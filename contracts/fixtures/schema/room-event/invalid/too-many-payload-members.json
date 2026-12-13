@@ -1,0 +1,10 @@
+{
+  "schema_version": "symmetry.v2.room_event",
+  "workroom_id": "0193ad10-1234-7abc-8def-0123456789ab",
+  "seq": 180,
+  "id": "0193ad11-1234-7abc-8def-0123456789ab",
+  "kind": "message",
+  "author_kind": "agent",
+  "payload": {"key_1":"value","key_2":"value","key_3":"value","key_4":"value","key_5":"value","key_6":"value","key_7":"value","key_8":"value","key_9":"value","key_10":"value","key_11":"value","key_12":"value","key_13":"value","key_14":"value","key_15":"value","key_16":"value","key_17":"value","key_18":"value","key_19":"value","key_20":"value","key_21":"value","key_22":"value","key_23":"value","key_24":"value","key_25":"value","key_26":"value","key_27":"value","key_28":"value","key_29":"value","key_30":"value","key_31":"value","key_32":"value","key_33":"value","key_34":"value","key_35":"value","key_36":"value","key_37":"value","key_38":"value","key_39":"value","key_40":"value","key_41":"value","key_42":"value","key_43":"value","key_44":"value","key_45":"value","key_46":"value","key_47":"value","key_48":"value","key_49":"value","key_50":"value","key_51":"value","key_52":"value","key_53":"value","key_54":"value","key_55":"value","key_56":"value","key_57":"value","key_58":"value","key_59":"value","key_60":"value","key_61":"value","key_62":"value","key_63":"value","key_64":"value","key_65":"value"},
+  "occurred_at": "2026-12-09T14:06:02Z"
+}

@@ -1,0 +1,19 @@
+{
+  "schema_version": "symmetry.v2.workroom_join",
+  "mode": "delta",
+  "workroom_id": "0193ad10-0000-7000-8000-000000000001",
+  "cut_seq": 6,
+  "redaction_version": 0,
+  "active_turns": [],
+  "events": [
+    {
+      "workroom_id": "0193ad10-0000-7000-8000-000000000001",
+      "seq": 6,
+      "id": "0193ad11-0000-7000-8000-000000000004",
+      "kind": "message",
+      "author_kind": "user",
+      "payload": {},
+      "occurred_at": "2026-12-09T14:06:03Z"
+    }
+  ]
+}

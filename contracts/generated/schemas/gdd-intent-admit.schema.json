@@ -1,0 +1,18 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://symmetry.dev/contracts/generated/schemas/gdd-intent-admit.schema.json",
+  "type": "object",
+  "properties": {
+    "schema_version": {
+      "type": "string",
+      "const": "symmetry.v2.gdd_intent_admit"
+    },
+    "run_id": {
+      "$ref": "uuid.schema.json"
+    }
+  },
+  "required": [
+    "run_id"
+  ],
+  "additionalProperties": false
+}

@@ -1,0 +1,11 @@
+{
+  "event": "room:event",
+  "payload": {
+    "seq": 4,
+    "id": "0193ad11-0000-7000-8000-000000000001",
+    "kind": "quarantined_tombstone",
+    "redacted_event_id": "0193ad11-0000-7000-8000-000000000001",
+    "occurred_at": "2026-12-10T10:00:00Z",
+    "payload": {"leaked": "secret"}
+  }
+}

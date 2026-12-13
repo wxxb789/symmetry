@@ -1,0 +1,21 @@
+{
+  "schema_version": "symmetry.v2.harness_bundle",
+  "bundle": {
+    "revision_id": "0192f5b4-4444-7444-8444-444444444444",
+    "revision": 7,
+    "manifest_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "git_commit_oid": "",
+    "artifacts": [
+      {
+        "id": "skill-review",
+        "kind": "plugin",
+        "scope": "team",
+        "target_path": "~/.agents/skills/team--review",
+        "transport": "skill_directory",
+        "mixed_config": false,
+        "files": [],
+        "content_sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+      }
+    ]
+  }
+}

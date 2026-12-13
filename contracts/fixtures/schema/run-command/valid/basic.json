@@ -1,0 +1,8 @@
+{
+  "schema_version": "symmetry.v2.run_command",
+  "run_id": "0193ad09-1234-7abc-8def-0123456789ab",
+  "command_seq": 7,
+  "kind": "steer",
+  "covered_room_seq": 175,
+  "payload": {"instruction": "Focus on recovery tests."}
+}

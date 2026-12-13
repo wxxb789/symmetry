@@ -1,0 +1,70 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://symmetry.dev/contracts/generated/schemas/auth-config.schema.json",
+  "type": "object",
+  "properties": {
+    "schema_version": {
+      "type": "string",
+      "const": "symmetry.v2.auth_config"
+    },
+    "authority_url": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 512,
+      "pattern": "^https://login[.]microsoftonline[.]com/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/v2[.]0$"
+    },
+    "client_id": {
+      "$ref": "uuid.schema.json"
+    },
+    "tenant_id": {
+      "$ref": "uuid.schema.json"
+    },
+    "browser_scopes": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/AuthConfigBrowserScopesItemUnion"
+      },
+      "minItems": 1,
+      "maxItems": 3,
+      "uniqueItems": true
+    },
+    "enroll_scope": {
+      "type": "string",
+      "maxLength": 256,
+      "pattern": "^api://[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/Instance[.]Enroll$"
+    },
+    "jwks_url": {
+      "type": "string",
+      "maxLength": 512,
+      "pattern": "^https://"
+    }
+  },
+  "required": [
+    "schema_version",
+    "authority_url",
+    "client_id",
+    "tenant_id",
+    "browser_scopes",
+    "enroll_scope"
+  ],
+  "$defs": {
+    "AuthConfigBrowserScopesItemUnion": {
+      "anyOf": [
+        {
+          "type": "string",
+          "const": "openid"
+        },
+        {
+          "type": "string",
+          "const": "profile"
+        },
+        {
+          "type": "string",
+          "const": "email"
+        }
+      ],
+      "unevaluatedProperties": false
+    }
+  },
+  "additionalProperties": false
+}

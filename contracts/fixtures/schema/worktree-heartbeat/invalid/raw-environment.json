@@ -1,0 +1,12 @@
+{
+  "schema_version": "symmetry.v2.worktree_heartbeat",
+  "instance_id": "0192f5b4-1111-7111-8111-111111111111",
+  "generated_at": "2026-12-09T10:00:00Z",
+  "worktrees": [],
+  "harnesses": [],
+  "harness": {
+    "drift": {"missing": [], "modified": [], "untracked": [], "pending_approval": [], "merge_required": []},
+    "pending_merge_proposals": 0
+  },
+  "raw_environment": {"ANTHROPIC_API_KEY": "sk-ant-leak"}
+}

@@ -1,0 +1,7 @@
+{
+  "schema_version": "symmetry.v2.terminal_transition",
+  "generation": 0,
+  "claim_id": "0193ad0a-1234-7abc-8def-0123456789ab",
+  "transition_id": "terminal:7f3a2b1c",
+  "state": "succeeded"
+}

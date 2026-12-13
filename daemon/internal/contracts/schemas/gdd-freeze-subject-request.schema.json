@@ -1,0 +1,14 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://symmetry.dev/contracts/generated/schemas/gdd-freeze-subject-request.schema.json",
+  "type": "object",
+  "properties": {
+    "subject_commit_oid": {
+      "$ref": "git-oid.schema.json"
+    }
+  },
+  "required": [
+    "subject_commit_oid"
+  ],
+  "additionalProperties": false
+}

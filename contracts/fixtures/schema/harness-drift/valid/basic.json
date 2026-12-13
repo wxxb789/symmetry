@@ -1,0 +1,44 @@
+{
+  "schema_version": "symmetry.v2.harness_drift",
+  "instance_id": "0192f5b4-1111-7111-8111-111111111111",
+  "bundle_revision_id": "0192f5b4-4444-7444-8444-444444444444",
+  "manifest_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+  "clean": false,
+  "drift": {
+    "missing": [
+      "skill-a"
+    ],
+    "modified": [],
+    "untracked": [],
+    "pending_approval": [
+      "skill-review"
+    ],
+    "merge_required": []
+  },
+  "provenance": [
+    {
+      "artifact_id": "skill-review",
+      "kind": "skill",
+      "scope": "team",
+      "target_path": "~/.agents/skills/team--review",
+      "bundle_revision_id": "0192f5b4-4444-7444-8444-444444444444",
+      "content_sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+      "received_at": "2026-12-09T09:31:00Z",
+      "summary": "skill-review installed by revision 7"
+    }
+  ],
+  "merge_proposals": [
+    {
+      "proposal_id": "proposal-1",
+      "artifact_id": "rule-a",
+      "target_path": "/home/dev/.codex/config.toml",
+      "state": "pending",
+      "preview_sha256": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+      "unified_diff": "--- a/config.toml\n+++ b/config.toml\n@@\n+model = \"team\"\n",
+      "managed_patch": "{\n  \"set\": {\n    \"model\": \"team\"\n  }\n}\n",
+      "base_content_sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+      "created_at": "2026-12-09T09:32:00Z"
+    }
+  ],
+  "reported_at": "2026-12-09T10:00:00Z"
+}

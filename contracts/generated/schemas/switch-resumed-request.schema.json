@@ -1,0 +1,30 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://symmetry.dev/contracts/generated/schemas/switch-resumed-request.schema.json",
+  "type": "object",
+  "properties": {
+    "resumed": {
+      "type": "boolean"
+    },
+    "run_id": {
+      "$ref": "uuid.schema.json"
+    },
+    "turn_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256
+    },
+    "native_session_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256
+    }
+  },
+  "required": [
+    "resumed",
+    "run_id",
+    "turn_id",
+    "native_session_id"
+  ],
+  "additionalProperties": false
+}

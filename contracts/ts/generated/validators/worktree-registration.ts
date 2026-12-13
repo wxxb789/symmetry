@@ -1,0 +1,8 @@
+import * as v from "valibot";
+import { looseGitOid } from "./loose-git-oid.ts";
+import { sha256Hex } from "./sha256-hex.ts";
+import { uuid } from "./uuid.ts";
+
+const defWorktreeRegistrationReadOnly = v.strictObject({ branch: v.optional(v.pipe(v.string(), v.check((value) => [...value].length >= 0, "minLength"), v.check((value) => [...value].length <= 256, "maxLength"))), head: looseGitOid, dirty: v.boolean(), changed_paths: v.pipe(v.number(), v.integer(), v.minValue(0), v.maxValue(1000000)) });
+
+export const worktreeRegistration = v.strictObject({ schema_version: v.literal("symmetry.v2.worktree_registration"), instance_id: uuid, worktree_id: sha256Hex, git_dir_fs_id: v.pipe(v.string(), v.check((value) => [...value].length >= 1, "minLength"), v.check((value) => [...value].length <= 256, "maxLength")), toplevel_fs_id: v.pipe(v.string(), v.check((value) => [...value].length >= 1, "minLength"), v.check((value) => [...value].length <= 256, "maxLength")), git_common_dir_fs_id: v.optional(v.pipe(v.string(), v.check((value) => [...value].length >= 0, "minLength"), v.check((value) => [...value].length <= 256, "maxLength"))), toplevel: v.pipe(v.string(), v.check((value) => [...value].length >= 1, "minLength"), v.check((value) => [...value].length <= 1024, "maxLength")), git_dir: v.pipe(v.string(), v.check((value) => [...value].length >= 1, "minLength"), v.check((value) => [...value].length <= 1024, "maxLength")), display_path: v.optional(v.pipe(v.string(), v.check((value) => [...value].length >= 0, "minLength"), v.check((value) => [...value].length <= 1024, "maxLength"))), read_only: v.optional(defWorktreeRegistrationReadOnly) });

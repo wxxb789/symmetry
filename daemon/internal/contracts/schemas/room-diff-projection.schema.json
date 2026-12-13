@@ -1,0 +1,48 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://symmetry.dev/contracts/generated/schemas/room-diff-projection.schema.json",
+  "type": "object",
+  "properties": {
+    "branch": {
+      "type": "string",
+      "maxLength": 256
+    },
+    "head": {
+      "$ref": "loose-git-oid.schema.json"
+    },
+    "dirty": {
+      "type": "boolean"
+    },
+    "changed_paths": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 1000000
+    },
+    "reported_at": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "maxLength": 64,
+      "unevaluatedProperties": false
+    },
+    "diff_stat": {
+      "type": "string",
+      "maxLength": 8192
+    },
+    "patch_preview": {
+      "type": "string",
+      "maxLength": 8192
+    }
+  },
+  "required": [
+    "head",
+    "dirty",
+    "changed_paths"
+  ],
+  "additionalProperties": false
+}

@@ -1,0 +1,17 @@
+{
+  "schema_version": "symmetry.v2.workroom_join",
+  "mode": "snapshot",
+  "workroom_id": "0193ad10-0000-7000-8000-000000000001",
+  "cut_seq": 0,
+  "redaction_version": 0,
+  "active_turns": [],
+  "snapshot": {
+    "driver": null,
+    "worktree_claim": null,
+    "contract_revision": null,
+    "plan": [],
+    "gdd_stage": null,
+    "recent_events": [],
+    "finalized_turns": []
+  }
+}

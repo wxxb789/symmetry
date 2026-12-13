@@ -1,0 +1,22 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://symmetry.dev/contracts/generated/schemas/relay-consent-request.schema.json",
+  "type": "object",
+  "properties": {
+    "candidate_oid": {
+      "$ref": "git-oid.schema.json"
+    },
+    "file_manifest_sha256": {
+      "$ref": "sha256-hex.schema.json"
+    },
+    "target_instance_id": {
+      "$ref": "uuid.schema.json"
+    }
+  },
+  "required": [
+    "candidate_oid",
+    "file_manifest_sha256",
+    "target_instance_id"
+  ],
+  "additionalProperties": false
+}

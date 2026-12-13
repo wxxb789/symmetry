@@ -1,0 +1,23 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://symmetry.dev/contracts/generated/schemas/relay-invite-request.schema.json",
+  "type": "object",
+  "properties": {
+    "target_user_id": {
+      "$ref": "uuid.schema.json"
+    },
+    "note": {
+      "type": "string",
+      "maxLength": 1000
+    },
+    "client_command_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    }
+  },
+  "required": [
+    "target_user_id"
+  ],
+  "additionalProperties": false
+}

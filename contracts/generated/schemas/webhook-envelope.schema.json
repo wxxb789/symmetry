@@ -1,0 +1,16 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://symmetry.dev/contracts/generated/schemas/webhook-envelope.schema.json",
+  "type": "object",
+  "properties": {
+    "event": {
+      "type": "string",
+      "maxLength": 128
+    },
+    "payload": {}
+  },
+  "required": [
+    "payload"
+  ],
+  "additionalProperties": false
+}

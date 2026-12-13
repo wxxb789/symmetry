@@ -1,0 +1,14 @@
+{
+  "schema_version": "symmetry.v2.workroom_join",
+  "mode": "delta",
+  "workroom_id": "0193ad10-0000-7000-8000-000000000001",
+  "cut_seq": 5,
+  "redaction_version": 0,
+  "active_turns": [
+    {
+      "run_id": "0193ad09-0000-7000-8000-000000000002",
+      "turn_id": "turn_42"
+    }
+  ],
+  "events": []
+}

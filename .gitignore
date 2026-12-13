@@ -72,6 +72,7 @@ compose.override.yml
 # Root contract tooling
 /node_modules/
 /contracts/node_modules/
+/contracts/tooling/node_modules/
 
 # Built workspace assets are generated before Phoenix release assembly.
 /frontend/node_modules/

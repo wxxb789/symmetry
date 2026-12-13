@@ -1,0 +1,257 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://symmetry.dev/contracts/generated/schemas/harness-drift.schema.json",
+  "type": "object",
+  "properties": {
+    "schema_version": {
+      "type": "string",
+      "const": "symmetry.v2.harness_drift"
+    },
+    "instance_id": {
+      "$ref": "uuid.schema.json"
+    },
+    "bundle_revision_id": {
+      "anyOf": [
+        {
+          "$ref": "uuid.schema.json"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "unevaluatedProperties": false
+    },
+    "manifest_sha256": {
+      "anyOf": [
+        {
+          "$ref": "sha256-hex.schema.json"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "unevaluatedProperties": false
+    },
+    "clean": {
+      "type": "boolean"
+    },
+    "drift": {
+      "$ref": "#/$defs/HarnessDriftDrift"
+    },
+    "provenance": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/HarnessDriftProvenanceItemValue"
+      },
+      "maxItems": 128
+    },
+    "merge_proposals": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/HarnessDriftMergeProposalsItemValue"
+      },
+      "maxItems": 128
+    },
+    "reported_at": {
+      "$ref": "timestamp-nano.schema.json"
+    }
+  },
+  "required": [
+    "schema_version",
+    "instance_id",
+    "clean",
+    "drift",
+    "provenance",
+    "merge_proposals",
+    "reported_at"
+  ],
+  "$defs": {
+    "HarnessDriftDrift": {
+      "type": "object",
+      "properties": {
+        "missing": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 128
+        },
+        "modified": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 128
+        },
+        "untracked": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 128
+        },
+        "pending_approval": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 128
+        },
+        "merge_required": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 128
+        }
+      },
+      "required": [
+        "missing",
+        "modified",
+        "untracked",
+        "pending_approval",
+        "merge_required"
+      ],
+      "additionalProperties": false
+    },
+    "HarnessDriftProvenanceItemValue": {
+      "type": "object",
+      "properties": {
+        "artifact_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "kind": {
+          "anyOf": [
+            {
+              "type": "string",
+              "const": "skill"
+            },
+            {
+              "type": "string",
+              "const": "rule"
+            },
+            {
+              "type": "string",
+              "const": "mcp_server"
+            },
+            {
+              "type": "string",
+              "const": "profile"
+            }
+          ],
+          "unevaluatedProperties": false
+        },
+        "scope": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "target_path": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1024
+        },
+        "bundle_revision_id": {
+          "$ref": "uuid.schema.json"
+        },
+        "content_sha256": {
+          "$ref": "sha256-hex.schema.json"
+        },
+        "received_at": {
+          "$ref": "timestamp-nano.schema.json"
+        },
+        "summary": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512
+        }
+      },
+      "required": [
+        "artifact_id",
+        "kind",
+        "scope",
+        "target_path",
+        "bundle_revision_id",
+        "content_sha256",
+        "received_at",
+        "summary"
+      ],
+      "additionalProperties": false
+    },
+    "HarnessDriftMergeProposalsItemValue": {
+      "type": "object",
+      "properties": {
+        "proposal_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "artifact_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "target_path": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1024
+        },
+        "state": {
+          "anyOf": [
+            {
+              "type": "string",
+              "const": "pending"
+            },
+            {
+              "type": "string",
+              "const": "consented"
+            },
+            {
+              "type": "string",
+              "const": "applied"
+            },
+            {
+              "type": "string",
+              "const": "superseded"
+            }
+          ],
+          "unevaluatedProperties": false
+        },
+        "preview_sha256": {
+          "$ref": "sha256-hex.schema.json"
+        },
+        "unified_diff": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 65536
+        },
+        "managed_patch": {
+          "type": "string",
+          "maxLength": 65536
+        },
+        "base_content_sha256": {
+          "type": "string",
+          "pattern": "^([0-9a-f]{64}|)$"
+        },
+        "created_at": {
+          "$ref": "timestamp-nano.schema.json"
+        }
+      },
+      "required": [
+        "proposal_id",
+        "artifact_id",
+        "target_path",
+        "state",
+        "preview_sha256",
+        "unified_diff",
+        "managed_patch",
+        "base_content_sha256",
+        "created_at"
+      ],
+      "additionalProperties": false
+    }
+  },
+  "additionalProperties": false
+}

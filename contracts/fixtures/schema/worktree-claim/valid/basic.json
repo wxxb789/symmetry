@@ -1,0 +1,11 @@
+{
+  "schema_version": "symmetry.v2.worktree_claim",
+  "local_worktree_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "owner_run_id": "0192f5b4-3333-7333-8333-333333333333",
+  "owner_session_id": "session-1",
+  "access_mode": "writer",
+  "claim_id": "0192f5b4-4444-7444-8444-444444444444",
+  "generation": 1,
+  "runtime_epoch": 0,
+  "launch_id": "launch-1"
+}

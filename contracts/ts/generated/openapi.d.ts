@@ -1,0 +1,6507 @@
+export type paths = {
+    readonly "/api/v2/archive/dreaming/{project_id}": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly get?: never;
+        readonly put?: never;
+        readonly post: operations["Archive_dreamArchive"];
+        readonly delete?: never;
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch?: never;
+        readonly trace?: never;
+    };
+    readonly "/api/v2/archive/ingest": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly get?: never;
+        readonly put?: never;
+        readonly post: operations["Archive_ingestArchive"];
+        readonly delete?: never;
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch?: never;
+        readonly trace?: never;
+    };
+    readonly "/api/v2/archive/memory-notes": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly get: operations["Archive_listArchiveMemoryNotes"];
+        readonly put?: never;
+        readonly post?: never;
+        readonly delete?: never;
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch?: never;
+        readonly trace?: never;
+    };
+    readonly "/api/v2/archive/memory-notes/{note_id}/edit": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly get?: never;
+        readonly put?: never;
+        readonly post: operations["Archive_editMemoryNote"];
+        readonly delete?: never;
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch?: never;
+        readonly trace?: never;
+    };
+    readonly "/api/v2/archive/memory-notes/{note_id}/supersede": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly get?: never;
+        readonly put?: never;
+        readonly post: operations["Archive_supersedeMemoryNote"];
+        readonly delete?: never;
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch?: never;
+        readonly trace?: never;
+    };
+    readonly "/api/v2/archive/memory-revisions/{revision_id}/approve": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly get?: never;
+        readonly put?: never;
+        readonly post: operations["Archive_approveMemoryRevision"];
+        readonly delete?: never;
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch?: never;
+        readonly trace?: never;
+    };
+    readonly "/api/v2/archive/memory-revisions/{revision_id}/reject": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly get?: never;
+        readonly put?: never;
+        readonly post: operations["Archive_rejectMemoryRevision"];
+        readonly delete?: never;
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch?: never;
+        readonly trace?: never;
+    };
+    readonly "/api/v2/archive/quarantine": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly get?: never;
+        readonly put?: never;
+        readonly post: operations["Archive_quarantineArchive"];
+        readonly delete?: never;
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch?: never;
+        readonly trace?: never;
+    };
+    readonly "/api/v2/archive/search": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly get?: never;
+        readonly put?: never;
+        readonly post: operations["Archive_searchArchive"];
+        readonly delete?: never;
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch?: never;
+        readonly trace?: never;
+    };
+    readonly "/api/v2/auth/config": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly get: operations["Auth_authConfig"];
+        readonly put?: never;
+        readonly post?: never;
+        readonly delete?: never;
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch?: never;
+        readonly trace?: never;
+    };
+    readonly "/api/v2/gdd/intents": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly get?: never;
+        readonly put?: never;
+        readonly post: operations["Gdd_createGddIntent"];
+        readonly delete?: never;
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch?: never;
+        readonly trace?: never;
+    };
+    readonly "/api/v2/gdd/intents/{intent_id}/admit": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly get?: never;
+        readonly put?: never;
+        readonly post: operations["Gdd_admitGddIntent"];
+        readonly delete?: never;
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch?: never;
+        readonly trace?: never;
+    };
+    readonly "/api/v2/gdd/intents/{intent_id}/reconcile": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly get?: never;
+        readonly put?: never;
+        readonly post: operations["Gdd_reconcileGddIntent"];
+        readonly delete?: never;
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch?: never;
+        readonly trace?: never;
+    };
+    readonly "/api/v2/gdd/intents/pending": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly get: operations["Gdd_pendingGddIntents"];
+        readonly put?: never;
+        readonly post?: never;
+        readonly delete?: never;
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch?: never;
+        readonly trace?: never;
+    };
+    readonly "/api/v2/gdd/runs/{run_id}/freeze-subject": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly get?: never;
+        readonly put?: never;
+        readonly post: operations["Gdd_freezeGddSubject"];
+        readonly delete?: never;
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch?: never;
+        readonly trace?: never;
+    };
+    readonly "/api/v2/gdd/stage-requests/pending": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly get: operations["Gdd_pendingGddStageRequests"];
+        readonly put?: never;
+        readonly post?: never;
+        readonly delete?: never;
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch?: never;
+        readonly trace?: never;
+    };
+    readonly "/api/v2/harness/bundles": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly get?: never;
+        readonly put?: never;
+        readonly post: operations["Harness_publishHarnessBundle"];
+        readonly delete?: never;
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch?: never;
+        readonly trace?: never;
+    };
+    readonly "/api/v2/harness/merge-proposals/{proposal_id}/consent": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly get?: never;
+        readonly put?: never;
+        readonly post: operations["Harness_consentHarnessProposal"];
+        readonly delete?: never;
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch?: never;
+        readonly trace?: never;
+    };
+    readonly "/api/v2/inbox": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly get: operations["Workrooms_listInbox"];
+        readonly put?: never;
+        readonly post?: never;
+        readonly delete?: never;
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch?: never;
+        readonly trace?: never;
+    };
+    readonly "/api/v2/instances/{instance_id}/credentials/{name}": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly get: operations["Instances_showCredential"];
+        readonly put?: never;
+        readonly post?: never;
+        readonly delete?: never;
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch?: never;
+        readonly trace?: never;
+    };
+    readonly "/api/v2/instances/{instance_id}/harness/approvals": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly get: operations["Harness_harnessApprovals"];
+        readonly put?: never;
+        readonly post: operations["Harness_approveHarnessArtifact"];
+        readonly delete?: never;
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch?: never;
+        readonly trace?: never;
+    };
+    readonly "/api/v2/instances/{instance_id}/harness/bundle": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly get: operations["Harness_currentHarnessBundle"];
+        readonly put?: never;
+        readonly post?: never;
+        readonly delete?: never;
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch?: never;
+        readonly trace?: never;
+    };
+    readonly "/api/v2/instances/{instance_id}/harness/drift": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly get: operations["Harness_harnessDrift"];
+        readonly put?: never;
+        readonly post?: never;
+        readonly delete?: never;
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch?: never;
+        readonly trace?: never;
+    };
+    readonly "/api/v2/instances/{instance_id}/harness/merge-proposals": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly get?: never;
+        readonly put?: never;
+        readonly post: operations["Harness_submitHarnessProposal"];
+        readonly delete?: never;
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch?: never;
+        readonly trace?: never;
+    };
+    readonly "/api/v2/instances/{instance_id}/harness/merge-proposals/{proposal_id}": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly get: operations["Harness_harnessProposalStatus"];
+        readonly put?: never;
+        readonly post?: never;
+        readonly delete?: never;
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch?: never;
+        readonly trace?: never;
+    };
+    readonly "/api/v2/instances/{instance_id}/harness/merge-proposals/{proposal_id}/applied": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly get?: never;
+        readonly put?: never;
+        readonly post: operations["Harness_harnessProposalApplied"];
+        readonly delete?: never;
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch?: never;
+        readonly trace?: never;
+    };
+    readonly "/api/v2/instances/{instance_id}/harness/merge-proposals/{proposal_id}/release-admission": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly get?: never;
+        readonly put?: never;
+        readonly post: operations["Harness_harnessProposalReleaseAdmission"];
+        readonly delete?: never;
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch?: never;
+        readonly trace?: never;
+    };
+    readonly "/api/v2/instances/{instance_id}/heartbeat": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly get?: never;
+        readonly put?: never;
+        readonly post: operations["Instances_worktreeHeartbeat"];
+        readonly delete?: never;
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch?: never;
+        readonly trace?: never;
+    };
+    readonly "/api/v2/instances/{instance_id}/poster-authorization": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly get?: never;
+        readonly put?: never;
+        readonly post: operations["Instances_authorizePoster"];
+        readonly delete?: never;
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch?: never;
+        readonly trace?: never;
+    };
+    readonly "/api/v2/instances/{instance_id}/re-enroll": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly get?: never;
+        readonly put?: never;
+        readonly post: operations["Auth_reEnrollInstance"];
+        readonly delete?: never;
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch?: never;
+        readonly trace?: never;
+    };
+    readonly "/api/v2/instances/{instance_id}/revoke": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly get?: never;
+        readonly put?: never;
+        readonly post: operations["Instances_revokeInstance"];
+        readonly delete?: never;
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch?: never;
+        readonly trace?: never;
+    };
+    readonly "/api/v2/instances/{instance_id}/vcs-custody-attestation": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly get?: never;
+        readonly put?: never;
+        readonly post: operations["Instances_attestVcsCustody"];
+        readonly delete?: never;
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch?: never;
+        readonly trace?: never;
+    };
+    readonly "/api/v2/instances/{instance_id}/worktree-claims": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly get?: never;
+        readonly put?: never;
+        readonly post: operations["Instances_claimWorktree"];
+        readonly delete?: never;
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch?: never;
+        readonly trace?: never;
+    };
+    readonly "/api/v2/instances/{instance_id}/worktree-claims/release": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly get?: never;
+        readonly put?: never;
+        readonly post: operations["Instances_releaseWorktree"];
+        readonly delete?: never;
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch?: never;
+        readonly trace?: never;
+    };
+    readonly "/api/v2/instances/{instance_id}/worktrees/{local_worktree_id}": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly get?: never;
+        readonly put: operations["Instances_registerWorktree"];
+        readonly post?: never;
+        readonly delete?: never;
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch?: never;
+        readonly trace?: never;
+    };
+    readonly "/api/v2/instances/enroll": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly get?: never;
+        readonly put?: never;
+        readonly post: operations["Auth_enrollInstance"];
+        readonly delete?: never;
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch?: never;
+        readonly trace?: never;
+    };
+    readonly "/api/v2/pr-reviews/{request_id}/admit": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly get?: never;
+        readonly put?: never;
+        readonly post: operations["Gdd_admitPrReview"];
+        readonly delete?: never;
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch?: never;
+        readonly trace?: never;
+    };
+    readonly "/api/v2/pr-reviews/pending": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly get: operations["Gdd_pendingPrReviews"];
+        readonly put?: never;
+        readonly post?: never;
+        readonly delete?: never;
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch?: never;
+        readonly trace?: never;
+    };
+    readonly "/api/v2/recall-tokens": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly get?: never;
+        readonly put?: never;
+        readonly post: operations["Auth_createRecallToken"];
+        readonly delete?: never;
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch?: never;
+        readonly trace?: never;
+    };
+    readonly "/api/v2/receipts/effects/{action_key}": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly get?: never;
+        readonly put: operations["Gdd_recordEffectReceipt"];
+        readonly post?: never;
+        readonly delete?: never;
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch?: never;
+        readonly trace?: never;
+    };
+    readonly "/api/v2/receipts/pr-reviews/{action_key}": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly get?: never;
+        readonly put: operations["Gdd_recordPrReviewReceipt"];
+        readonly post?: never;
+        readonly delete?: never;
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch?: never;
+        readonly trace?: never;
+    };
+    readonly "/api/v2/receipts/stop-proof/{switch_id}": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly get?: never;
+        readonly put: operations["Gdd_recordStopProof"];
+        readonly post?: never;
+        readonly delete?: never;
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch?: never;
+        readonly trace?: never;
+    };
+    readonly "/api/v2/receipts/switch-completion/{switch_id}": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly get?: never;
+        readonly put: operations["Workrooms_completeSwitch"];
+        readonly post?: never;
+        readonly delete?: never;
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch?: never;
+        readonly trace?: never;
+    };
+    readonly "/api/v2/relay-transfers/{transfer_id}": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly get: operations["Workrooms_showRelayTransfer"];
+        readonly put?: never;
+        readonly post?: never;
+        readonly delete?: never;
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch?: never;
+        readonly trace?: never;
+    };
+    readonly "/api/v2/relay-transfers/{transfer_id}/complete": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly get?: never;
+        readonly put?: never;
+        readonly post: operations["Workrooms_completeRelayTransfer"];
+        readonly delete?: never;
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch?: never;
+        readonly trace?: never;
+    };
+    readonly "/api/v2/relay-transfers/{transfer_id}/consent": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly get?: never;
+        readonly put?: never;
+        readonly post: operations["Workrooms_consentRelayTransfer"];
+        readonly delete?: never;
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch?: never;
+        readonly trace?: never;
+    };
+    readonly "/api/v2/relay-transfers/{transfer_id}/reconcile": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly get?: never;
+        readonly put?: never;
+        readonly post: operations["Workrooms_reconcileRelayTransfer"];
+        readonly delete?: never;
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch?: never;
+        readonly trace?: never;
+    };
+    readonly "/api/v2/relay-transfers/{transfer_id}/reserve": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly get?: never;
+        readonly put?: never;
+        readonly post: operations["Workrooms_reserveRelayTransfer"];
+        readonly delete?: never;
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch?: never;
+        readonly trace?: never;
+    };
+    readonly "/api/v2/runs/{run_id}/approvals": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly get?: never;
+        readonly put?: never;
+        readonly post: operations["Runs_requestApproval"];
+        readonly delete?: never;
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch?: never;
+        readonly trace?: never;
+    };
+    readonly "/api/v2/runs/{run_id}/room-held-drafts": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly get?: never;
+        readonly put?: never;
+        readonly post: operations["Runs_holdRoomDraft"];
+        readonly delete?: never;
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch?: never;
+        readonly trace?: never;
+    };
+    readonly "/api/v2/runs/{run_id}/room-messages": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly get?: never;
+        readonly put?: never;
+        readonly post: operations["Runs_publishRoomMessage"];
+        readonly delete?: never;
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch?: never;
+        readonly trace?: never;
+    };
+    readonly "/api/v2/runs/{run_id}/steer/{command_id}/applied": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly get?: never;
+        readonly put: operations["Runs_steerApplied"];
+        readonly post?: never;
+        readonly delete?: never;
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch?: never;
+        readonly trace?: never;
+    };
+    readonly "/api/v2/runs/{run_id}/steer/{command_id}/unapplied": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly get?: never;
+        readonly put: operations["Runs_steerUnapplied"];
+        readonly post?: never;
+        readonly delete?: never;
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch?: never;
+        readonly trace?: never;
+    };
+    readonly "/api/v2/runs/{run_id}/terminal/{transition_id}": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly get?: never;
+        readonly put: operations["Runs_settleTerminal"];
+        readonly post?: never;
+        readonly delete?: never;
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch?: never;
+        readonly trace?: never;
+    };
+    readonly "/api/v2/runs/{run_id}/turns": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly get?: never;
+        readonly put?: never;
+        readonly post: operations["Runs_startTurn"];
+        readonly delete?: never;
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch?: never;
+        readonly trace?: never;
+    };
+    readonly "/api/v2/switches/{switch_id}": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly get: operations["Workrooms_showSwitchHandoff"];
+        readonly put?: never;
+        readonly post?: never;
+        readonly delete?: never;
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch?: never;
+        readonly trace?: never;
+    };
+    readonly "/api/v2/switches/{switch_id}/resumed": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly get?: never;
+        readonly put: operations["Workrooms_recordSwitchResumed"];
+        readonly post?: never;
+        readonly delete?: never;
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch?: never;
+        readonly trace?: never;
+    };
+    readonly "/api/v2/tasks/{task_id}/artifacts": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly get?: never;
+        readonly put?: never;
+        readonly post: operations["Tasks_pinArtifact"];
+        readonly delete?: never;
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch?: never;
+        readonly trace?: never;
+    };
+    readonly "/api/v2/tasks/{task_id}/diff": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly get?: never;
+        readonly put: operations["Tasks_updateDiffProjection"];
+        readonly post?: never;
+        readonly delete?: never;
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch?: never;
+        readonly trace?: never;
+    };
+    readonly "/api/v2/tasks/{task_id}/driver": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly get?: never;
+        readonly put?: never;
+        readonly post: operations["Tasks_takeDriver"];
+        readonly delete?: never;
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch?: never;
+        readonly trace?: never;
+    };
+    readonly "/api/v2/tasks/{task_id}/gdd": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly get?: never;
+        readonly put?: never;
+        readonly post: operations["Tasks_gddControl"];
+        readonly delete?: never;
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch?: never;
+        readonly trace?: never;
+    };
+    readonly "/api/v2/tasks/{task_id}/gdd/human-grants": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly get?: never;
+        readonly put?: never;
+        readonly post: operations["Tasks_gddHumanGrant"];
+        readonly delete?: never;
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch?: never;
+        readonly trace?: never;
+    };
+    readonly "/api/v2/tasks/{task_id}/pause-takeover": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly get?: never;
+        readonly put?: never;
+        readonly post: operations["Tasks_pauseTakeover"];
+        readonly delete?: never;
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch?: never;
+        readonly trace?: never;
+    };
+    readonly "/api/v2/tasks/{task_id}/relay-transfers": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly get?: never;
+        readonly put?: never;
+        readonly post: operations["Tasks_stageRelayTransfer"];
+        readonly delete?: never;
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch?: never;
+        readonly trace?: never;
+    };
+    readonly "/api/v2/tasks/{task_id}/switch": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly get?: never;
+        readonly put?: never;
+        readonly post: operations["Tasks_switchAgent"];
+        readonly delete?: never;
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch?: never;
+        readonly trace?: never;
+    };
+    readonly "/api/v2/webhooks/azure-devops": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly get?: never;
+        readonly put?: never;
+        readonly post: operations["Webhooks_azureDevOpsWebhook"];
+        readonly delete?: never;
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch?: never;
+        readonly trace?: never;
+    };
+    readonly "/api/v2/webhooks/github": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly get?: never;
+        readonly put?: never;
+        readonly post: operations["Webhooks_githubWebhook"];
+        readonly delete?: never;
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch?: never;
+        readonly trace?: never;
+    };
+    readonly "/api/v2/workrooms/{workroom_id}/admit": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly get?: never;
+        readonly put?: never;
+        readonly post: operations["Workrooms_admitNextRun"];
+        readonly delete?: never;
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch?: never;
+        readonly trace?: never;
+    };
+    readonly "/api/v2/workrooms/{workroom_id}/events": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly get: operations["Workrooms_listWorkroomEvents"];
+        readonly put?: never;
+        readonly post?: never;
+        readonly delete?: never;
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch?: never;
+        readonly trace?: never;
+    };
+    readonly "/api/v2/workrooms/{workroom_id}/events/{seq}/redact": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly get?: never;
+        readonly put?: never;
+        readonly post: operations["Workrooms_redactRoomEvent"];
+        readonly delete?: never;
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch?: never;
+        readonly trace?: never;
+    };
+    readonly "/api/v2/workrooms/{workroom_id}/threads/{thread_id}/subscribe": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly get?: never;
+        readonly put?: never;
+        readonly post: operations["Workrooms_subscribeThread"];
+        readonly delete?: never;
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch?: never;
+        readonly trace?: never;
+    };
+    readonly "/api/v2/workrooms/{workroom_id}/threads/{thread_id}/summarize": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly get?: never;
+        readonly put?: never;
+        readonly post: operations["Workrooms_summarizeThread"];
+        readonly delete?: never;
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch?: never;
+        readonly trace?: never;
+    };
+    readonly "/healthz": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly get: operations["Health_healthz"];
+        readonly put?: never;
+        readonly post?: never;
+        readonly delete?: never;
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch?: never;
+        readonly trace?: never;
+    };
+    readonly "/healthz/live": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly get: operations["Health_livez"];
+        readonly put?: never;
+        readonly post?: never;
+        readonly delete?: never;
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch?: never;
+        readonly trace?: never;
+    };
+    readonly "/healthz/ready": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly get: operations["Health_readyz"];
+        readonly put?: never;
+        readonly post?: never;
+        readonly delete?: never;
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch?: never;
+        readonly trace?: never;
+    };
+    readonly "/mcp/symmetry": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly get?: never;
+        readonly put?: never;
+        readonly post: operations["Mcp_mcpSymmetry"];
+        readonly delete?: never;
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch?: never;
+        readonly trace?: never;
+    };
+    readonly "/portal/": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly get: operations["Shell_portalShell"];
+        readonly put?: never;
+        readonly post?: never;
+        readonly delete?: never;
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch?: never;
+        readonly trace?: never;
+    };
+    readonly "/portal/{path}": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly get: operations["Shell_portalCatchAll"];
+        readonly put?: never;
+        readonly post?: never;
+        readonly delete?: never;
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch?: never;
+        readonly trace?: never;
+    };
+    readonly "/portal/api/archive/memory-notes": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly get: operations["Portal_portalMemoryNotes"];
+        readonly put?: never;
+        readonly post?: never;
+        readonly delete?: never;
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch?: never;
+        readonly trace?: never;
+    };
+    readonly "/portal/api/archive/memory-notes/{note_id}/pin": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly get?: never;
+        readonly put?: never;
+        readonly post: operations["Portal_portalPinMemoryNote"];
+        readonly delete?: never;
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch?: never;
+        readonly trace?: never;
+    };
+    readonly "/portal/api/archive/memory-notes/{note_id}/revisions": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly get: operations["Portal_portalMemoryNoteRevisions"];
+        readonly put?: never;
+        readonly post?: never;
+        readonly delete?: never;
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch?: never;
+        readonly trace?: never;
+    };
+    readonly "/portal/api/archive/sessions": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly get: operations["Portal_portalArchiveSessions"];
+        readonly put?: never;
+        readonly post?: never;
+        readonly delete?: never;
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch?: never;
+        readonly trace?: never;
+    };
+    readonly "/portal/api/archive/sessions/{session_id}/turns": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly get: operations["Portal_portalSessionTurns"];
+        readonly put?: never;
+        readonly post?: never;
+        readonly delete?: never;
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch?: never;
+        readonly trace?: never;
+    };
+    readonly "/portal/api/auth/dev-login": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly get?: never;
+        readonly put?: never;
+        readonly post: operations["Auth_devLogin"];
+        readonly delete?: never;
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch?: never;
+        readonly trace?: never;
+    };
+    readonly "/portal/api/auth/login/start": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly get?: never;
+        readonly put?: never;
+        readonly post: operations["Auth_loginStart"];
+        readonly delete?: never;
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch?: never;
+        readonly trace?: never;
+    };
+    readonly "/portal/api/auth/session": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly get?: never;
+        readonly put?: never;
+        readonly post: operations["Auth_loginSession"];
+        readonly delete?: never;
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch?: never;
+        readonly trace?: never;
+    };
+    readonly "/portal/api/board": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly get: operations["Portal_portalBoard"];
+        readonly put?: never;
+        readonly post?: never;
+        readonly delete?: never;
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch?: never;
+        readonly trace?: never;
+    };
+    readonly "/portal/api/fleet": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly get: operations["Portal_portalFleet"];
+        readonly put?: never;
+        readonly post?: never;
+        readonly delete?: never;
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch?: never;
+        readonly trace?: never;
+    };
+    readonly "/portal/api/inbox": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly get: operations["Portal_portalInbox"];
+        readonly put?: never;
+        readonly post?: never;
+        readonly delete?: never;
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch?: never;
+        readonly trace?: never;
+    };
+    readonly "/portal/api/instances/{instance_id}/harness/drift": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly get: operations["Harness_userHarnessDrift"];
+        readonly put?: never;
+        readonly post?: never;
+        readonly delete?: never;
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch?: never;
+        readonly trace?: never;
+    };
+    readonly "/portal/api/logout": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly get?: never;
+        readonly put?: never;
+        readonly post: operations["Auth_logout"];
+        readonly delete?: never;
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch?: never;
+        readonly trace?: never;
+    };
+    readonly "/portal/api/session": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly get: operations["Auth_showSession"];
+        readonly put?: never;
+        readonly post?: never;
+        readonly delete?: never;
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch?: never;
+        readonly trace?: never;
+    };
+    readonly "/portal/api/tasks": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly get?: never;
+        readonly put?: never;
+        readonly post: operations["Tasks_createTask"];
+        readonly delete?: never;
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch?: never;
+        readonly trace?: never;
+    };
+    readonly "/portal/api/tasks/{task_id}/state": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly get?: never;
+        readonly put: operations["Tasks_updateTaskState"];
+        readonly post?: never;
+        readonly delete?: never;
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch?: never;
+        readonly trace?: never;
+    };
+    readonly "/portal/api/workrooms/{workroom_id}/overview": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly get: operations["Portal_workroomOverview"];
+        readonly put?: never;
+        readonly post?: never;
+        readonly delete?: never;
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch?: never;
+        readonly trace?: never;
+    };
+    readonly "/portal/api/workrooms/{workroom_id}/relay-invite": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly get?: never;
+        readonly put?: never;
+        readonly post: operations["Portal_relayInvite"];
+        readonly delete?: never;
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch?: never;
+        readonly trace?: never;
+    };
+    readonly "/portal/api/ws-grant": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly get?: never;
+        readonly put?: never;
+        readonly post: operations["Auth_createWsGrant"];
+        readonly delete?: never;
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch?: never;
+        readonly trace?: never;
+    };
+    readonly "/portal/auth/callback": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly get: operations["Shell_portalAuthCallback"];
+        readonly put?: never;
+        readonly post?: never;
+        readonly delete?: never;
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch?: never;
+        readonly trace?: never;
+    };
+};
+export type webhooks = Record<string, never>;
+export type components = {
+    schemas: {
+        readonly ApprovalRequest: {
+            readonly approval_id: string;
+            readonly payload: unknown;
+            readonly turn_id: string;
+            readonly workroom_id: components["schemas"]["Uuid"];
+        };
+        readonly ApproveToolRequest: {
+            readonly approval_request_id: components["schemas"]["Uuid"];
+            readonly client_command_id: string;
+            /** @enum {string} */
+            readonly decision: "approved" | "denied";
+        };
+        readonly ArchiveDreamRequest: {
+            readonly reason?: string;
+        };
+        readonly ArchiveIngestRequest: {
+            readonly batch_id: components["schemas"]["Uuid"];
+            readonly instance_id: components["schemas"]["Uuid"];
+            /** @enum {string} */
+            readonly schema_version: "symmetry.v2.archive_ingest_request";
+            readonly sessions: readonly components["schemas"]["ArchiveIngestRequestSessionsItemValue"][];
+        };
+        readonly ArchiveIngestRequestSessionsItemValue: {
+            readonly git_branch?: string;
+            readonly harness_kind: components["schemas"]["HarnessKind"];
+            readonly head_oid?: components["schemas"]["GitOid"];
+            readonly last_activity_at: components["schemas"]["Timestamp"];
+            readonly native_session_id: string;
+            /** @enum {string} */
+            readonly origin: "symmetry_run" | "local_adhoc";
+            /** @enum {string} */
+            readonly outcome?: "active" | "succeeded" | "failed" | "aborted" | "unknown";
+            readonly repository_slug?: string;
+            readonly run_id?: components["schemas"]["Uuid"];
+            readonly seeded_from_harness_kind?: components["schemas"]["HarnessKind"];
+            /** Format: int64 */
+            readonly seeded_from_incarnation_seq?: number;
+            readonly seeded_from_session_id?: string;
+            /** Format: int64 */
+            readonly seeded_up_to_turn_seq?: number;
+            readonly started_at: components["schemas"]["Timestamp"];
+            readonly turns: readonly components["schemas"]["ArchiveIngestRequestSessionsItemValueTurnsItemValue"][];
+        };
+        readonly ArchiveIngestRequestSessionsItemValueTurnsItemValue: {
+            readonly content_sha256: components["schemas"]["Sha256Hex"];
+            readonly content_text: string;
+            readonly content_truncated?: boolean;
+            /** Format: int64 */
+            readonly cost_microusd?: number;
+            readonly files_touched?: readonly string[];
+            /** Format: int64 */
+            readonly incarnation_seq: number;
+            /** Format: int64 */
+            readonly input_tokens?: number;
+            readonly is_imported_seed?: boolean;
+            readonly model?: string;
+            readonly native_entry_id?: string;
+            readonly occurred_at?: components["schemas"]["Timestamp"];
+            /** Format: int64 */
+            readonly omitted_bytes?: number;
+            /** Format: int64 */
+            readonly output_tokens?: number;
+            readonly parent_entry_id?: string;
+            /** @enum {string} */
+            readonly role: "user" | "assistant" | "tool_call" | "tool_result" | "compaction";
+            readonly structured_payload?: unknown;
+            readonly tool_name?: string;
+            /** Format: int64 */
+            readonly turn_seq: number;
+        };
+        readonly ArchiveIngestResponse: {
+            readonly batch_id: components["schemas"]["Uuid"];
+            readonly replayed?: boolean;
+            /** @enum {string} */
+            readonly schema_version: "symmetry.v2.archive_ingest_response";
+            readonly sessions: readonly components["schemas"]["ArchiveIngestResponseSessionsItemValue"][];
+        };
+        readonly ArchiveIngestResponseSessionsItemValue: {
+            readonly harness_kind: components["schemas"]["HarnessKind"];
+            /** Format: int64 */
+            readonly incarnation_seq: number;
+            readonly native_session_id: string;
+            readonly session_id: components["schemas"]["Uuid"];
+            readonly turns: readonly components["schemas"]["ArchiveIngestResponseSessionsItemValueTurnsItemValue"][];
+        };
+        readonly ArchiveIngestResponseSessionsItemValueTurnsItemValue: {
+            /** Format: int64 */
+            readonly incarnation_seq: number;
+            readonly replayed: boolean;
+            /** Format: int64 */
+            readonly source_incarnation_seq: number;
+            readonly turn_id: components["schemas"]["Uuid"];
+            /** Format: int64 */
+            readonly turn_seq: number;
+        };
+        readonly ArchiveMutationRequest: {
+            readonly body?: string;
+            /** Format: int64 */
+            readonly expected_lock_version?: number;
+            readonly reason?: string;
+        };
+        readonly ArchiveQuarantineRequest: components["schemas"]["ArchiveQuarantineRequestTurnIds"] | components["schemas"]["ArchiveQuarantineRequestTurns"];
+        readonly ArchiveQuarantineRequestCommon: {
+            readonly credential_names?: readonly string[];
+            readonly project_id?: components["schemas"]["Uuid"];
+            readonly reason?: string;
+            /** @enum {string} */
+            readonly schema_version: "symmetry.v2.archive_quarantine_request";
+        };
+        readonly ArchiveQuarantineRequestTurnIds: {
+            readonly credential_names?: readonly string[];
+            readonly project_id?: components["schemas"]["Uuid"];
+            readonly reason?: string;
+            /** @enum {string} */
+            readonly schema_version: "symmetry.v2.archive_quarantine_request";
+            readonly turn_ids: readonly components["schemas"]["Uuid"][];
+        };
+        readonly ArchiveQuarantineRequestTurns: {
+            readonly credential_names?: readonly string[];
+            readonly project_id?: components["schemas"]["Uuid"];
+            readonly reason?: string;
+            /** @enum {string} */
+            readonly schema_version: "symmetry.v2.archive_quarantine_request";
+            readonly turns: readonly components["schemas"]["ArchiveQuarantineTurnTarget"][];
+        };
+        readonly ArchiveQuarantineTurnTarget: {
+            readonly all_incarnations?: boolean;
+            /** Format: int64 */
+            readonly incarnation_seq?: number;
+            readonly session_id: components["schemas"]["Uuid"];
+            /** Format: int64 */
+            readonly turn_seq: number;
+        };
+        readonly ArchiveSearchRequest: {
+            readonly author?: components["schemas"]["Uuid"];
+            readonly branch?: string;
+            readonly cursor?: string;
+            readonly file_path?: string;
+            readonly harness?: components["schemas"]["HarnessKind"];
+            /** Format: int64 */
+            readonly limit?: number;
+            /** @enum {string} */
+            readonly outcome?: "active" | "succeeded" | "failed" | "aborted" | "unknown";
+            readonly project_id?: components["schemas"]["Uuid"];
+            readonly query: string;
+            readonly repository_slug?: string;
+            /** @enum {string} */
+            readonly schema_version: "symmetry.v2.archive_search_request";
+            /** @enum {string} */
+            readonly scope?: "recall" | "sessions" | "turns" | "memories";
+            readonly since?: components["schemas"]["Timestamp"];
+        };
+        readonly ArchiveTurn: {
+            readonly content_text: string;
+            readonly files_touched: readonly string[];
+            /** Format: int64 */
+            readonly incarnation_seq: number;
+            readonly is_imported_seed?: boolean;
+            readonly native_entry_id?: string;
+            /** @enum {string} */
+            readonly role: "user" | "assistant" | "tool_call" | "tool_result" | "compaction";
+            /** @enum {string} */
+            readonly schema_version: "symmetry.v2.archive_turn";
+            readonly session_id: components["schemas"]["Uuid"];
+            readonly truncated: boolean;
+            readonly turn_id: components["schemas"]["Uuid"];
+            /** Format: int64 */
+            readonly turn_seq: number;
+        };
+        readonly ArtifactPinRequest: {
+            readonly artifact_key: string;
+            readonly kind?: string;
+            readonly metadata?: unknown;
+            readonly sha256?: string | null;
+            readonly title: string;
+            readonly uri?: string | null;
+        };
+        readonly AuthConfig: {
+            readonly authority_url: string;
+            readonly browser_scopes: readonly components["schemas"]["AuthConfigBrowserScopesItemUnion"][];
+            readonly client_id: components["schemas"]["Uuid"];
+            readonly enroll_scope: string;
+            readonly jwks_url?: string;
+            /** @enum {string} */
+            readonly schema_version: "symmetry.v2.auth_config";
+            readonly tenant_id: components["schemas"]["Uuid"];
+        };
+        /** @enum {string} */
+        readonly AuthConfigBrowserScopesItemUnion: "openid" | "profile" | "email";
+        readonly AuthSession: {
+            readonly csrf_token: string;
+            readonly expires_at: components["schemas"]["Timestamp"];
+            readonly group_revalidation_required?: boolean;
+            /** @enum {string} */
+            readonly schema_version: "symmetry.v2.auth_session";
+            readonly user: components["schemas"]["AuthSessionUserValue"];
+        };
+        readonly AuthSessionUserValue: {
+            readonly display_name: string;
+            readonly email?: string;
+            readonly id: components["schemas"]["Uuid"];
+        };
+        readonly ChannelContract: {
+            readonly fleet: {
+                /** @enum {number} */
+                readonly body_cap_bytes: 1048576;
+                readonly control_events: {
+                    /** @enum {string} */
+                    readonly disconnect: "disconnect";
+                };
+                /** @enum {string} */
+                readonly credential: "user_session|instance_token";
+                /** @enum {string} */
+                readonly idempotency: "none";
+                readonly inbound: Record<string, never>;
+                readonly join: components["schemas"]["WorkroomJoinRequest"];
+                readonly join_reply: components["schemas"]["FleetJoinReply"];
+                readonly outbound: {
+                    readonly presence_diff: components["schemas"]["FleetPresenceDiff"];
+                    readonly presence_state: components["schemas"]["FleetPresenceState"];
+                };
+                /** @enum {string} */
+                readonly producer: "browser";
+                readonly replies: {
+                    readonly error: components["schemas"]["WireError"];
+                    readonly join_reply: components["schemas"]["FleetJoinReply"];
+                };
+                /** @enum {string} */
+                readonly topic: "fleet:*";
+            };
+            readonly session: {
+                /** @enum {number} */
+                readonly body_cap_bytes: 1048576;
+                readonly control_events: {
+                    /** @enum {string} */
+                    readonly disconnect: "session_disconnect";
+                };
+                /** @enum {string} */
+                readonly credential: "session_token|instance_token|mcp_token|run_token";
+                /** @enum {string} */
+                readonly idempotency: "none";
+                readonly inbound: {
+                    readonly checkin: components["schemas"]["SessionCheckinRequest"];
+                };
+                readonly join: components["schemas"]["WorkroomJoinRequest"];
+                readonly outbound: Record<string, never>;
+                /** @enum {string} */
+                readonly producer: "browser";
+                readonly replies: {
+                    readonly error: components["schemas"]["WireError"];
+                    readonly ok: components["schemas"]["OperationAck"];
+                };
+                /** @enum {string} */
+                readonly topic: "session:*";
+            };
+            readonly workroom: {
+                /** @enum {number} */
+                readonly body_cap_bytes: 1048576;
+                readonly control_events: {
+                    /** @enum {string} */
+                    readonly disconnect: "disconnect";
+                };
+                /** @enum {string} */
+                readonly credential: "user_session|instance_token|run_token";
+                /** @enum {string} */
+                readonly idempotency: "client_command_id";
+                readonly inbound: {
+                    readonly approve_tool: components["schemas"]["ApproveToolRequest"];
+                    readonly pause_takeover: components["schemas"]["PauseTakeoverRequest"];
+                    readonly post_message: components["schemas"]["PostMessageRequest"];
+                    readonly pull_commands: components["schemas"]["WorkroomJoinRequest"];
+                    readonly pull_events: components["schemas"]["WorkroomJoinRequest"];
+                    readonly redact_event: components["schemas"]["RedactEventRequest"];
+                    readonly "room:get_switch": components["schemas"]["RedactEventRequest"];
+                    readonly "run:chunk": components["schemas"]["RunChunk"];
+                    readonly "run:command_ack": components["schemas"]["RunCommandAck"];
+                    readonly "run:diff_update": components["schemas"]["DiffProjectionRequest"];
+                    readonly "run:turn_started": components["schemas"]["RunTurnStarted"];
+                    readonly switch_agent: components["schemas"]["SwitchAgentRequest"];
+                    readonly take_driver: components["schemas"]["DriverCommand"];
+                    readonly update_plan_item: components["schemas"]["UpdatePlanItemRequest"];
+                };
+                readonly join: components["schemas"]["WorkroomJoinRequest"];
+                readonly join_reply: components["schemas"]["WorkroomJoinResponse"];
+                readonly outbound: {
+                    readonly "room:diff_updated": components["schemas"]["RoomDiffUpdated"];
+                    readonly "room:event": components["schemas"]["RoomEvent"];
+                    readonly "room:state_updated": components["schemas"]["RoomStateUpdated"];
+                    readonly "run:command": components["schemas"]["RunCommandFramePayload"];
+                    readonly "run:token_delta": components["schemas"]["RunTokenDelta"];
+                    readonly "run:turn_ended": components["schemas"]["RunTurnEnded"];
+                    readonly "run:turn_started": components["schemas"]["RunTurnStarted"];
+                };
+                /** @enum {string} */
+                readonly producer: "browser";
+                readonly replies: {
+                    readonly error: components["schemas"]["WireError"];
+                    readonly join_reply: components["schemas"]["WorkroomJoinResponse"];
+                    readonly ok: components["schemas"]["OperationAck"];
+                };
+                /** @enum {string} */
+                readonly topic: "workroom:*";
+            };
+        };
+        readonly CreatedOperationAck: {
+            readonly body: components["schemas"]["OperationAck"];
+        };
+        readonly CreateTaskRequest: {
+            readonly contract?: string;
+            readonly default_agent_profile?: string;
+            readonly project_id?: components["schemas"]["Uuid"];
+            readonly title: string;
+        };
+        readonly DiffProjectionRequest: {
+            readonly branch?: string;
+            /** Format: int64 */
+            readonly changed_paths?: number;
+            readonly diff_stat?: string;
+            readonly dirty?: boolean;
+            readonly head?: components["schemas"]["LooseGitOid"];
+            readonly launch_id: string;
+            readonly local_worktree_id: string;
+            readonly patch_preview?: string;
+            readonly physical_worktree_id?: string;
+            readonly receipt_id: string;
+            readonly run_id: components["schemas"]["Uuid"];
+            readonly worktree_id?: components["schemas"]["Uuid"];
+        };
+        readonly DriverCommand: {
+            readonly client_command_id: string;
+            /** Format: int64 */
+            readonly expected_driver_revision: number;
+            readonly expected_driver_user_id?: components["schemas"]["Uuid"];
+        };
+        readonly EnrollRequest: {
+            readonly access_token: string;
+            /** @enum {string} */
+            readonly arch: "amd64" | "arm64";
+            readonly hostname: string;
+            /** @enum {string} */
+            readonly instance_kind: "member" | "automation";
+            readonly machine_fingerprint: string;
+            /** @enum {string} */
+            readonly os: "windows" | "linux" | "darwin";
+            /** @enum {string} */
+            readonly schema_version: "symmetry.v2.enroll_request";
+        };
+        readonly EnrollResponse: {
+            readonly instance_id: components["schemas"]["Uuid"];
+            readonly instance_token: string;
+            /** @enum {string} */
+            readonly schema_version: "symmetry.v2.enroll_response";
+            readonly token_expires_at: components["schemas"]["Timestamp"];
+        };
+        readonly ErrorCatalog: {
+            /** @enum {string} */
+            readonly action_key_mismatch: "never";
+            /** @enum {string} */
+            readonly already_applied: "never";
+            /** @enum {string} */
+            readonly already_redacted: "never";
+            /** @enum {string} */
+            readonly approval_already_resolved: "never";
+            /** @enum {string} */
+            readonly approval_expired: "never";
+            /** @enum {string} */
+            readonly approval_not_found: "never";
+            /** @enum {string} */
+            readonly batch_id_conflict: "never";
+            /** @enum {string} */
+            readonly command_not_found: "never";
+            /** @enum {string} */
+            readonly conflicting_disposition: "reconcile";
+            /** @enum {string} */
+            readonly covered_seq_mismatch: "after_refresh";
+            /** @enum {string} */
+            readonly destination_immutable: "never";
+            /** @enum {string} */
+            readonly dev_login_failed: "never";
+            /** @enum {string} */
+            readonly dispatch_required: "never";
+            /** @enum {string} */
+            readonly disposition_conflict: "reconcile";
+            /** @enum {string} */
+            readonly driver_mismatch: "never";
+            /** @enum {string} */
+            readonly driver_required: "never";
+            /** @enum {string} */
+            readonly driver_revision_mismatch: "after_refresh";
+            /** @enum {string} */
+            readonly enrollment_rate_limited: "backoff";
+            /** @enum {string} */
+            readonly entra_not_configured: "never";
+            /** @enum {string} */
+            readonly event_not_found: "never";
+            /** @enum {string} */
+            readonly execution_mode_mismatch: "never";
+            /** @enum {string} */
+            readonly execution_mode_not_gdd: "never";
+            /** @enum {string} */
+            readonly forbidden: "never";
+            /** @enum {string} */
+            readonly fresh_stages_required: "never";
+            /** @enum {string} */
+            readonly head_advanced: "after_refresh";
+            /** @enum {string} */
+            readonly held_steer_unknown: "never";
+            /** @enum {string} */
+            readonly host_instance_mismatch: "never";
+            /** @enum {string} */
+            readonly idempotency_conflict: "reconcile";
+            /** @enum {string} */
+            readonly incarnation_overflow: "reconcile";
+            /** @enum {string} */
+            readonly instance_mismatch: "never";
+            /** @enum {string} */
+            readonly instance_not_found: "never";
+            /** @enum {string} */
+            readonly intent_not_found: "never";
+            /** @enum {string} */
+            readonly invalid_action: "never";
+            /** @enum {string} */
+            readonly invalid_cursor: "never";
+            /** @enum {string} */
+            readonly invalid_enrollment_token_class: "never";
+            /** @enum {string} */
+            readonly invalid_param: "never";
+            /** @enum {string} */
+            readonly invalid_progress: "never";
+            /** @enum {string} */
+            readonly invalid_receipt: "never";
+            /** @enum {string} */
+            readonly invalid_request: "never";
+            /** @enum {string} */
+            readonly invalid_seed_receipt: "never";
+            /** @enum {string} */
+            readonly invalid_seed_room_seq: "never";
+            /** @enum {string} */
+            readonly invalid_state: "never";
+            /** @enum {string} */
+            readonly invalid_title: "never";
+            /** @enum {string} */
+            readonly invalid_version: "never";
+            /** @enum {string} */
+            readonly lease_expired: "after_refresh";
+            /** @enum {string} */
+            readonly login_rejected: "never";
+            /** @enum {string} */
+            readonly malformed_wire_json: "never";
+            /** @enum {string} */
+            readonly missing_bundle: "never";
+            /** @enum {string} */
+            readonly mode_generation_mismatch: "after_refresh";
+            /** @enum {string} */
+            readonly no_runnable_request: "never";
+            /** @enum {string} */
+            readonly non_contiguous_covered_seq: "after_refresh";
+            /** @enum {string} */
+            readonly non_monotonic_covered_seq: "after_refresh";
+            /** @enum {string} */
+            readonly not_admitted: "never";
+            /** @enum {string} */
+            readonly not_found: "never";
+            /** @enum {string} */
+            readonly not_pending: "never";
+            /** @enum {string} */
+            readonly not_reconcilable: "never";
+            /** @enum {string} */
+            readonly not_steer_tracker: "never";
+            /** @enum {string} */
+            readonly origin_or_csrf_rejected: "never";
+            /** @enum {string} */
+            readonly ownership_lost: "reconcile";
+            /** @enum {string} */
+            readonly physical_attempts_exhausted: "backoff";
+            /** @enum {string} */
+            readonly policy_disabled: "never";
+            /** @enum {string} */
+            readonly portal_shell_not_built: "never";
+            /** @enum {string} */
+            readonly poster_principal_required: "never";
+            /** @enum {string} */
+            readonly pr_is_draft: "never";
+            /** @enum {string} */
+            readonly pr_not_open: "never";
+            /** @enum {string} */
+            readonly producer_mismatch: "never";
+            /** @enum {string} */
+            readonly project_mismatch: "never";
+            /** @enum {string} */
+            readonly project_not_found: "never";
+            /** @enum {string} */
+            readonly protocol_retired: "never";
+            /** @enum {string} */
+            readonly provider_not_configured: "never";
+            /** @enum {string} */
+            readonly recall_token_rejected: "never";
+            /** @enum {string} */
+            readonly redaction_version_conflict: "after_refresh";
+            /** @enum {string} */
+            readonly rejected: "never";
+            /** @enum {string} */
+            readonly relay_candidate_mismatch: "never";
+            /** @enum {string} */
+            readonly relay_consent_expired: "reconcile";
+            /** @enum {string} */
+            readonly relay_consent_required: "reconcile";
+            /** @enum {string} */
+            readonly relay_invalid_state: "reconcile";
+            /** @enum {string} */
+            readonly relay_not_found: "never";
+            /** @enum {string} */
+            readonly replacement_owner_present: "never";
+            /** @enum {string} */
+            readonly reply_not_stale: "never";
+            /** @enum {string} */
+            readonly request_not_found: "never";
+            /** @enum {string} */
+            readonly review_not_ready: "never";
+            /** @enum {string} */
+            readonly review_stale: "after_refresh";
+            /** @enum {string} */
+            readonly revision_quarantined: "never";
+            /** @enum {string} */
+            readonly revision_rejected: "never";
+            /** @enum {string} */
+            readonly revision_superseded: "never";
+            /** @enum {string} */
+            readonly room_sequence_conflict: "after_refresh";
+            /** @enum {string} */
+            readonly run_already_active: "never";
+            /** @enum {string} */
+            readonly run_not_active: "never";
+            /** @enum {string} */
+            readonly run_not_found: "never";
+            /** @enum {string} */
+            readonly search_failed: "backoff";
+            /** @enum {string} */
+            readonly search_timeout: "backoff";
+            /** @enum {string} */
+            readonly seed_cut_mismatch: "never";
+            /** @enum {string} */
+            readonly seed_receipt_required: "never";
+            /** @enum {string} */
+            readonly stale_redaction_version: "after_refresh";
+            /** @enum {string} */
+            readonly stale_room_seq: "after_refresh";
+            /** @enum {string} */
+            readonly stop_not_proven: "never";
+            /** @enum {string} */
+            readonly stop_proof_mismatch: "reconcile";
+            /** @enum {string} */
+            readonly subject_frozen: "never";
+            /** @enum {string} */
+            readonly superseded: "never";
+            /** @enum {string} */
+            readonly switch_already_active: "never";
+            /** @enum {string} */
+            readonly switch_fence_lost: "reconcile";
+            /** @enum {string} */
+            readonly switch_identity_mismatch: "never";
+            /** @enum {string} */
+            readonly switch_in_progress: "never";
+            /** @enum {string} */
+            readonly switch_not_found: "never";
+            /** @enum {string} */
+            readonly task_not_found: "never";
+            /** @enum {string} */
+            readonly task_room_mismatch: "never";
+            /** @enum {string} */
+            readonly teammate_not_found: "never";
+            /** @enum {string} */
+            readonly thread_not_found: "never";
+            /** @enum {string} */
+            readonly token_rejected: "never";
+            /** @enum {string} */
+            readonly transition_identity_mismatch: "never";
+            /** @enum {string} */
+            readonly tuple_mismatch: "never";
+            /** @enum {string} */
+            readonly turn_already_active: "never";
+            /** @enum {string} */
+            readonly turn_already_dispatched: "never";
+            /** @enum {string} */
+            readonly turn_mismatch: "never";
+            /** @enum {string} */
+            readonly turn_not_active: "never";
+            /** @enum {string} */
+            readonly unauthorized: "never";
+            /** @enum {string} */
+            readonly unauthorized_credential_class: "never";
+            /** @enum {string} */
+            readonly unproven_stop: "reconcile";
+            /** @enum {string} */
+            readonly unresolved_intents: "never";
+            /** @enum {string} */
+            readonly user_disabled: "never";
+            /** @enum {string} */
+            readonly version_conflict: "never";
+            /** @enum {string} */
+            readonly workroom_not_found: "never";
+            /** @enum {string} */
+            readonly worktree_claim_not_found: "never";
+            /** @enum {string} */
+            readonly worktree_claim_not_owned: "never";
+            /** @enum {string} */
+            readonly worktree_claimed: "never";
+            /** @enum {string} */
+            readonly worktree_not_found: "never";
+            /** @enum {string} */
+            readonly worktree_payload_path_mismatch: "never";
+        };
+        /** @enum {string} */
+        readonly ErrorCode: "action_key_mismatch" | "already_applied" | "already_redacted" | "approval_already_resolved" | "approval_expired" | "approval_not_found" | "batch_id_conflict" | "command_not_found" | "conflicting_disposition" | "covered_seq_mismatch" | "destination_immutable" | "dev_login_failed" | "dispatch_required" | "disposition_conflict" | "driver_mismatch" | "driver_required" | "driver_revision_mismatch" | "enrollment_rate_limited" | "entra_not_configured" | "event_not_found" | "execution_mode_mismatch" | "execution_mode_not_gdd" | "forbidden" | "fresh_stages_required" | "head_advanced" | "held_steer_unknown" | "host_instance_mismatch" | "idempotency_conflict" | "incarnation_overflow" | "instance_mismatch" | "instance_not_found" | "intent_not_found" | "invalid_action" | "invalid_cursor" | "invalid_enrollment_token_class" | "invalid_param" | "invalid_progress" | "invalid_receipt" | "invalid_request" | "invalid_seed_receipt" | "invalid_seed_room_seq" | "invalid_state" | "invalid_title" | "invalid_version" | "lease_expired" | "login_rejected" | "malformed_wire_json" | "missing_bundle" | "mode_generation_mismatch" | "no_runnable_request" | "non_contiguous_covered_seq" | "non_monotonic_covered_seq" | "not_admitted" | "not_found" | "not_pending" | "not_reconcilable" | "not_steer_tracker" | "origin_or_csrf_rejected" | "ownership_lost" | "physical_attempts_exhausted" | "policy_disabled" | "portal_shell_not_built" | "poster_principal_required" | "pr_is_draft" | "pr_not_open" | "producer_mismatch" | "project_mismatch" | "project_not_found" | "protocol_retired" | "provider_not_configured" | "recall_token_rejected" | "redaction_version_conflict" | "rejected" | "relay_candidate_mismatch" | "relay_consent_expired" | "relay_consent_required" | "relay_invalid_state" | "relay_not_found" | "replacement_owner_present" | "reply_not_stale" | "request_not_found" | "review_not_ready" | "review_stale" | "revision_quarantined" | "revision_rejected" | "revision_superseded" | "room_sequence_conflict" | "run_already_active" | "run_not_active" | "run_not_found" | "search_failed" | "search_timeout" | "seed_cut_mismatch" | "seed_receipt_required" | "stale_redaction_version" | "stale_room_seq" | "stop_not_proven" | "stop_proof_mismatch" | "subject_frozen" | "superseded" | "switch_already_active" | "switch_fence_lost" | "switch_identity_mismatch" | "switch_in_progress" | "switch_not_found" | "task_not_found" | "task_room_mismatch" | "teammate_not_found" | "thread_not_found" | "token_rejected" | "transition_identity_mismatch" | "tuple_mismatch" | "turn_already_active" | "turn_already_dispatched" | "turn_mismatch" | "turn_not_active" | "unauthorized" | "unauthorized_credential_class" | "unproven_stop" | "unresolved_intents" | "user_disabled" | "version_conflict" | "workroom_not_found" | "worktree_claim_not_found" | "worktree_claim_not_owned" | "worktree_claimed" | "worktree_not_found" | "worktree_payload_path_mismatch";
+        readonly FleetJoinReply: {
+            readonly presence_state: unknown;
+            readonly team_id: components["schemas"]["Uuid"];
+        };
+        readonly FleetPresenceDiff: {
+            readonly joins: unknown;
+            readonly leaves: unknown;
+        };
+        readonly FleetPresenceEntry: {
+            readonly key: string;
+            readonly metas: unknown;
+        };
+        readonly FleetPresenceState: {
+            readonly presences: unknown;
+        };
+        readonly GddControlAction: {
+            /** @enum {string} */
+            readonly action: "pause_take_over" | "resume_gdd";
+            readonly base_branch?: string;
+            readonly client_command_id?: string;
+            readonly consented_paths?: readonly string[];
+            /** Format: int64 */
+            readonly expected_driver_revision: number;
+            /** Format: int64 */
+            readonly expected_mode_generation: number;
+            /** @enum {string} */
+            readonly schema_version: "symmetry.v2.gdd_control_action";
+        };
+        readonly GddFreezeSubjectRequest: {
+            readonly subject_commit_oid: components["schemas"]["GitOid"];
+        };
+        readonly GddHumanGrantRequest: {
+            readonly action: string;
+            readonly client_command_id?: string;
+            readonly context?: unknown;
+        };
+        readonly GddPublicationDestination: components["schemas"]["GddPublicationDestinationGithub"] | components["schemas"]["GddPublicationDestinationAzure"];
+        readonly GddPublicationDestinationAzure: {
+            readonly expected_author: string;
+            readonly organization: string;
+            readonly project: string;
+            /** @enum {string} */
+            readonly provider: "azure_devops";
+            readonly repository?: string | null;
+            readonly repository_id: string;
+            readonly source_branch: string;
+            readonly target_branch: string;
+        };
+        readonly GddPublicationDestinationGithub: {
+            readonly expected_author: string;
+            readonly organization?: string | null;
+            readonly project?: string | null;
+            /** @enum {string} */
+            readonly provider: "github";
+            readonly repository: string;
+            readonly repository_id?: string | null;
+            readonly source_branch: string;
+            readonly target_branch: string;
+        };
+        readonly GddPublicationResult: {
+            readonly action_key: string;
+            readonly remote_receipt: components["schemas"]["GddPublicationResultRemoteReceiptValue"];
+            /** @enum {string} */
+            readonly schema_version: "symmetry.v2.gdd_publication_result";
+            /** @enum {string} */
+            readonly stage: "publish" | "review";
+            /** @enum {string} */
+            readonly state: "succeeded" | "already_issued" | "potentially_issued" | "aborted_before_send" | "failed" | "unknown_needs_readback";
+            readonly subject_commit_oid: components["schemas"]["GitOid"];
+            readonly task_id: components["schemas"]["Uuid"];
+        };
+        readonly GddPublicationResultRemoteReceiptValue: {
+            /** @enum {string} */
+            readonly aborted_phase?: "pre_push" | "pre_post" | "preflight" | "journal_error" | "auth_blocked" | "credential_error";
+            readonly actor?: string | null;
+            readonly base_ref?: string;
+            readonly commit_oid?: components["schemas"]["GitOid"];
+            readonly detail?: string;
+            readonly fork_source_repository_id?: string | null;
+            readonly head_oid?: components["schemas"]["GitOid"];
+            readonly iteration_id?: number | null;
+            /** @enum {string} */
+            readonly outcome: "created" | "updated" | "found" | "posted" | "rejected" | "unverified" | "remote_head_mismatch" | "transport_failed" | "human_confirmation_required" | "aborted_before_send";
+            /** Format: int64 */
+            readonly pr_number?: number;
+            /** @enum {string} */
+            readonly pr_state?: "open" | "closed" | "merged" | "abandoned";
+            /** @enum {string} */
+            readonly provider: "github" | "azure_devops";
+            /** Format: int64 */
+            readonly review_id?: number;
+            readonly source_ref?: string;
+            /** @enum {string} */
+            readonly verification?: "head_ref_oid" | "fork_source_ref" | "commit_bound" | "iteration_bound" | "none";
+            readonly verified_head_oid?: boolean;
+            readonly verified_source_ref?: boolean;
+        };
+        readonly GddStageIntent: {
+            readonly action_key: string;
+            /** @enum {string} */
+            readonly admission_disposition?: "fresh" | "replay_readback_only";
+            readonly admitted_instance_id?: components["schemas"]["Uuid"] | null;
+            readonly admitted_run_id?: components["schemas"]["Uuid"] | null;
+            readonly bundle_revision_id?: components["schemas"]["Uuid"];
+            readonly check_policy_sha256: components["schemas"]["Sha256Hex"];
+            /** Format: int64 */
+            readonly contract_rev: number;
+            readonly destination?: components["schemas"]["GddStageIntentDestinationValue"] | null;
+            readonly human_grant?: components["schemas"]["GddStageIntentHumanGrantValue"] | null;
+            readonly id?: components["schemas"]["Uuid"];
+            readonly isolated_vcs_credential_fingerprint?: string | null;
+            readonly isolated_vcs_custody_verified?: boolean;
+            readonly isolated_vcs_principal?: string | null;
+            readonly isolated_vcs_provider?: ("github" | "azure_devops") | null;
+            /** Format: int64 */
+            readonly mode_generation: number;
+            /** @enum {string} */
+            readonly outcome?: "created" | "replayed" | "accepted";
+            readonly remote_receipt?: unknown | null;
+            /** @enum {string} */
+            readonly schema_version: "symmetry.v2.gdd_stage_intent";
+            /** @enum {string} */
+            readonly stage: "implement" | "simplify" | "review" | "gates" | "publish";
+            /** @enum {string} */
+            readonly state: "pending" | "dispatch_admitted" | "running" | "succeeded" | "already_issued" | "potentially_issued" | "aborted_before_send" | "failed" | "unknown_needs_readback" | "superseded";
+            readonly subject_commit_oid: components["schemas"]["GitOid"];
+            readonly task_id: components["schemas"]["Uuid"];
+        };
+        readonly GddStageIntentAdmit: {
+            readonly run_id: components["schemas"]["Uuid"];
+            /** @enum {string} */
+            readonly schema_version?: "symmetry.v2.gdd_intent_admit";
+        };
+        readonly GddStageIntentCreate: components["schemas"]["GddStageIntentCreateNonPublish"] | components["schemas"]["GddStageIntentCreatePublish"];
+        readonly GddStageIntentCreateCommon: {
+            readonly action_key?: string;
+            readonly bundle_revision_id: components["schemas"]["Uuid"];
+            readonly check_policy_sha256: components["schemas"]["Sha256Hex"];
+            /** Format: int64 */
+            readonly contract_rev: number;
+            /** Format: int64 */
+            readonly mode_generation: number;
+            /** @enum {string} */
+            readonly schema_version?: "symmetry.v2.gdd_intent_create";
+            readonly subject_commit_oid: components["schemas"]["GitOid"];
+            readonly task_id: components["schemas"]["Uuid"];
+        };
+        readonly GddStageIntentCreateNonPublish: {
+            readonly action_key?: string;
+            readonly bundle_revision_id: components["schemas"]["Uuid"];
+            readonly check_policy_sha256: components["schemas"]["Sha256Hex"];
+            /** Format: int64 */
+            readonly contract_rev: number;
+            readonly destination?: components["schemas"]["GddPublicationDestination"] | null;
+            /** Format: int64 */
+            readonly mode_generation: number;
+            /** @enum {string} */
+            readonly schema_version?: "symmetry.v2.gdd_intent_create";
+            /** @enum {string} */
+            readonly stage: "implement" | "simplify" | "review" | "gates";
+            readonly subject_commit_oid: components["schemas"]["GitOid"];
+            readonly task_id: components["schemas"]["Uuid"];
+        };
+        readonly GddStageIntentCreatePublish: {
+            readonly action_key?: string;
+            readonly bundle_revision_id: components["schemas"]["Uuid"];
+            readonly check_policy_sha256: components["schemas"]["Sha256Hex"];
+            /** Format: int64 */
+            readonly contract_rev: number;
+            readonly destination: components["schemas"]["GddPublicationDestination"];
+            /** Format: int64 */
+            readonly mode_generation: number;
+            /** @enum {string} */
+            readonly schema_version?: "symmetry.v2.gdd_intent_create";
+            /** @enum {string} */
+            readonly stage: "publish";
+            readonly subject_commit_oid: components["schemas"]["GitOid"];
+            readonly task_id: components["schemas"]["Uuid"];
+        };
+        readonly GddStageIntentDestinationValue: {
+            readonly expected_author?: string | null;
+            readonly organization?: string | null;
+            readonly project?: string | null;
+            /** @enum {string} */
+            readonly provider?: "github" | "azure_devops";
+            readonly repository?: string | null;
+            readonly repository_id?: string | null;
+            readonly source_branch?: string | null;
+            readonly target_branch?: string | null;
+        };
+        readonly GddStageIntentHumanGrantValue: {
+            readonly action_key: string;
+            readonly destination_repo: string;
+            readonly grant_id: components["schemas"]["Uuid"];
+            readonly granted_by: string;
+            /** @enum {string} */
+            readonly provider: "github" | "azure_devops";
+            readonly target_branch: string;
+            readonly task_id: components["schemas"]["Uuid"];
+        };
+        readonly GddStageReceipt: {
+            readonly action_key: string;
+            readonly remote_receipt?: unknown;
+            /** @enum {string} */
+            readonly schema_version: "symmetry.v2.gdd_stage_receipt";
+            /** @enum {string} */
+            readonly stage: "implement" | "simplify" | "review" | "gates" | "publish";
+            /** @enum {string} */
+            readonly state: "succeeded" | "already_issued" | "potentially_issued" | "aborted_before_send" | "failed" | "unknown_needs_readback";
+            readonly subject_commit_oid: components["schemas"]["GitOid"];
+            readonly task_id: components["schemas"]["Uuid"];
+        };
+        readonly GitOid: string;
+        readonly HarnessApproval: {
+            readonly artifact_id: string;
+            readonly content_sha256: components["schemas"]["Sha256Hex"];
+            readonly executable_change_acknowledged: boolean;
+            /** @enum {string} */
+            readonly schema_version: "symmetry.v2.harness_approval";
+        };
+        readonly HarnessApprovals: {
+            readonly approvals: readonly components["schemas"]["HarnessApprovalsApprovalsItemValue"][];
+            /** @enum {string} */
+            readonly schema_version: "symmetry.v2.harness_approvals";
+        };
+        readonly HarnessApprovalsApprovalsItemValue: {
+            readonly approved_at: components["schemas"]["TimestampNano"];
+            readonly approved_by_user_id: components["schemas"]["Uuid"];
+            readonly artifact_id: string;
+            readonly content_sha256: components["schemas"]["Sha256Hex"];
+        };
+        readonly HarnessBundle: {
+            readonly bundle: null | components["schemas"]["HarnessBundleBundleRevision"];
+            /** @enum {string} */
+            readonly schema_version: "symmetry.v2.harness_bundle";
+        };
+        readonly HarnessBundleArtifact: {
+            readonly content_sha256: components["schemas"]["Sha256Hex"];
+            readonly credential_references?: unknown;
+            readonly files: readonly components["schemas"]["HarnessBundleArtifactFilesItemValue"][];
+            readonly id: string;
+            /** @enum {string} */
+            readonly kind: "skill" | "rule" | "mcp_server" | "profile";
+            readonly managed_keys?: readonly string[];
+            readonly mixed_config: boolean;
+            readonly scope: string;
+            readonly target_path: string;
+            readonly transport: string;
+        };
+        readonly HarnessBundleArtifactFilesItemValue: {
+            readonly content_base64: string;
+            /** Format: int64 */
+            readonly mode: number;
+            readonly path: string;
+        };
+        readonly HarnessBundleBundleRevision: {
+            readonly approved_at?: components["schemas"]["TimestampNano"] | null;
+            readonly approved_by_user_id?: components["schemas"]["Uuid"] | null;
+            readonly artifacts: readonly components["schemas"]["HarnessBundleArtifact"][];
+            readonly git_commit_oid: components["schemas"]["LooseGitOid"];
+            readonly manifest_sha256: components["schemas"]["Sha256Hex"];
+            /** Format: int64 */
+            readonly revision: number;
+            readonly revision_id: components["schemas"]["Uuid"];
+        };
+        readonly HarnessBundlePublish: {
+            readonly executable_change_acknowledged: boolean;
+            readonly note?: string;
+            readonly revision: components["schemas"]["HarnessBundlePublishBundleRevision"];
+            /** @enum {string} */
+            readonly schema_version: "symmetry.v2.harness_bundle_publish";
+        };
+        readonly HarnessBundlePublishArtifact: {
+            readonly content_sha256: components["schemas"]["Sha256Hex"];
+            readonly credential_references?: unknown;
+            readonly files: readonly components["schemas"]["HarnessBundlePublishArtifactFilesItemValue"][];
+            readonly id: string;
+            /** @enum {string} */
+            readonly kind: "skill" | "rule" | "mcp_server" | "profile";
+            readonly managed_keys?: readonly string[];
+            readonly mixed_config: boolean;
+            readonly scope: string;
+            readonly target_path: string;
+            readonly transport: string;
+        };
+        readonly HarnessBundlePublishArtifactFilesItemValue: {
+            readonly content_base64: string;
+            /** Format: int64 */
+            readonly mode: number;
+            readonly path: string;
+        };
+        readonly HarnessBundlePublishBundleRevision: {
+            readonly artifacts: readonly components["schemas"]["HarnessBundlePublishArtifact"][];
+            readonly git_commit_oid: components["schemas"]["LooseGitOid"];
+            readonly manifest_sha256: components["schemas"]["Sha256Hex"];
+        };
+        readonly HarnessDrift: {
+            readonly bundle_revision_id?: components["schemas"]["Uuid"] | null;
+            readonly clean: boolean;
+            readonly drift: components["schemas"]["HarnessDriftDrift"];
+            readonly instance_id: components["schemas"]["Uuid"];
+            readonly manifest_sha256?: components["schemas"]["Sha256Hex"] | null;
+            readonly merge_proposals: readonly components["schemas"]["HarnessDriftMergeProposalsItemValue"][];
+            readonly provenance: readonly components["schemas"]["HarnessDriftProvenanceItemValue"][];
+            readonly reported_at: components["schemas"]["TimestampNano"];
+            /** @enum {string} */
+            readonly schema_version: "symmetry.v2.harness_drift";
+        };
+        readonly HarnessDriftDrift: {
+            readonly merge_required: readonly string[];
+            readonly missing: readonly string[];
+            readonly modified: readonly string[];
+            readonly pending_approval: readonly string[];
+            readonly untracked: readonly string[];
+        };
+        readonly HarnessDriftMergeProposalsItemValue: {
+            readonly artifact_id: string;
+            readonly base_content_sha256: string;
+            readonly created_at: components["schemas"]["TimestampNano"];
+            readonly managed_patch: string;
+            readonly preview_sha256: components["schemas"]["Sha256Hex"];
+            readonly proposal_id: string;
+            /** @enum {string} */
+            readonly state: "pending" | "consented" | "applied" | "superseded";
+            readonly target_path: string;
+            readonly unified_diff: string;
+        };
+        readonly HarnessDriftProvenanceItemValue: {
+            readonly artifact_id: string;
+            readonly bundle_revision_id: components["schemas"]["Uuid"];
+            readonly content_sha256: components["schemas"]["Sha256Hex"];
+            /** @enum {string} */
+            readonly kind: "skill" | "rule" | "mcp_server" | "profile";
+            readonly received_at: components["schemas"]["TimestampNano"];
+            readonly scope: string;
+            readonly summary: string;
+            readonly target_path: string;
+        };
+        /** @enum {string} */
+        readonly HarnessKind: "claude_code" | "codex" | "omp" | "pi" | "omo" | "opencode" | "dsh" | "antigravity" | "copilot";
+        readonly HarnessMergeProposal: {
+            readonly artifact_id: string;
+            readonly base_content_sha256?: string;
+            readonly bundle_revision_id: components["schemas"]["Uuid"];
+            readonly content_sha256: components["schemas"]["Sha256Hex"];
+            readonly managed_keys: readonly string[];
+            readonly managed_patch: string;
+            readonly manifest_sha256: components["schemas"]["Sha256Hex"];
+            readonly preview_sha256: components["schemas"]["Sha256Hex"];
+            readonly proposal_id: string;
+            /** @enum {string} */
+            readonly schema_version: "symmetry.v2.harness_merge_proposal";
+            readonly target_path: string;
+            readonly unified_diff: string;
+        };
+        readonly HarnessMergeProposalAck: {
+            readonly artifact_id: string;
+            readonly preview_sha256?: components["schemas"]["Sha256Hex"];
+            readonly proposal_id: string;
+            /** @enum {string} */
+            readonly schema_version: "symmetry.v2.harness_merge_proposal_ack";
+            /** @enum {string} */
+            readonly state: "pending" | "consented" | "applied" | "superseded";
+            readonly updated_at: components["schemas"]["TimestampNano"];
+        };
+        readonly HarnessProposalConsent: {
+            /** @enum {boolean} */
+            readonly consent: true;
+            readonly instance_id: components["schemas"]["Uuid"];
+            readonly proposal_sha256: components["schemas"]["Sha256Hex"];
+            /** @enum {string} */
+            readonly schema_version: "symmetry.v2.harness_proposal_consent";
+        };
+        readonly HarnessReport: {
+            readonly capabilities: components["schemas"]["HarnessReportCapabilities"];
+            readonly declared_capabilities: components["schemas"]["HarnessReportCapabilities"];
+            readonly executable?: string;
+            readonly installed: boolean;
+            readonly kind: components["schemas"]["HarnessKind"];
+            readonly limitations?: readonly string[];
+            /** @enum {string} */
+            readonly model_source: "listed" | "not_advertised" | "failed";
+            readonly models: readonly components["schemas"]["HarnessReportModelsItemValue"][];
+            readonly output_overflow: boolean;
+            readonly probe_errors?: readonly components["schemas"]["HarnessReportProbeErrorsItemValue"][];
+            readonly probe_timed_out: boolean;
+            readonly probed_at: components["schemas"]["TimestampNano"];
+            readonly verified: components["schemas"]["HarnessReportVerifiedValue"];
+            readonly version?: string;
+            /** @enum {string} */
+            readonly version_source: "executable_probe" | "unparsed";
+        };
+        readonly HarnessReportCapabilities: {
+            readonly approval_bridge: boolean;
+            readonly cancel: boolean;
+            readonly local_ccc_target: boolean;
+            /** @enum {string} */
+            readonly readonly_enforcement: "os_sandbox" | "tool_flag_only" | "none";
+            readonly resume: boolean;
+            readonly start: boolean;
+            /** @enum {string} */
+            readonly steer_mode: "native_mid_turn" | "next_turn" | "unsupported";
+            readonly stream_events: boolean;
+            /** @enum {string} */
+            readonly usage_reporting: "exact" | "tokens_only" | "unknown";
+        };
+        readonly HarnessReportModelsItemValue: {
+            readonly id: string;
+            readonly source: string;
+        };
+        readonly HarnessReportProbeErrorsItemValue: {
+            readonly code: string;
+            readonly detail?: string;
+            readonly stage: string;
+        };
+        readonly HarnessReportVerifiedValue: {
+            readonly executable_resolved: boolean;
+            readonly local_ccc_resolved: boolean;
+            readonly version_responded: boolean;
+        };
+        readonly HarnessTeamCredential: {
+            readonly name: string;
+            readonly provider_key: string;
+            /** @enum {string} */
+            readonly schema_version: "symmetry.v2.harness_team_credential";
+            readonly value: string;
+        };
+        readonly InstanceRevokeRequest: {
+            readonly reason?: string;
+        };
+        readonly LoginSessionRequest: {
+            readonly id_token: string;
+            /** @enum {string} */
+            readonly schema_version: "symmetry.v2.login_session_request";
+            readonly state: string;
+        };
+        readonly LoginStartRequest: {
+            readonly code_challenge: string;
+            /** @enum {string} */
+            readonly code_challenge_method: "S256";
+            readonly return_to?: string;
+            /** @enum {string} */
+            readonly schema_version: "symmetry.v2.login_start_request";
+        };
+        readonly LoginStartResponse: {
+            readonly authorize_url: string;
+            readonly expires_at: components["schemas"]["Timestamp"];
+            /** @enum {string} */
+            readonly schema_version: "symmetry.v2.login_start_response";
+            readonly state: string;
+        };
+        readonly LooseGitOid: string;
+        readonly McpRequest: {
+            readonly id?: string;
+            /** @enum {string} */
+            readonly jsonrpc: "2.0";
+            readonly method: string;
+            readonly params?: unknown;
+        };
+        readonly McpResponse: {
+            readonly error?: unknown;
+            readonly id?: string;
+            /** @enum {string} */
+            readonly jsonrpc: "2.0";
+            readonly result?: unknown;
+        };
+        readonly OperationAck: {
+            /** @enum {boolean} */
+            readonly ok: true;
+            readonly outcome?: string;
+            readonly replayed?: boolean;
+        };
+        readonly OperationReceipt: {
+            readonly client_msg_id?: string;
+            readonly dispositions?: unknown;
+            readonly epoch_id?: string;
+            readonly event_id?: components["schemas"]["Uuid"];
+            readonly outcome?: string;
+            readonly receipt?: unknown;
+            readonly replayed?: boolean;
+            /** Format: int64 */
+            readonly room_seq?: number;
+            /** Format: int64 */
+            readonly seq?: number;
+        };
+        readonly PauseTakeoverRequest: {
+            readonly client_command_id: string;
+            /** Format: int64 */
+            readonly expected_driver_revision: number;
+            /** Format: int64 */
+            readonly expected_mode_generation: number;
+        };
+        readonly PhoenixFrameTuple: {
+            readonly frame: readonly [
+                string | null,
+                string | null,
+                string,
+                string,
+                unknown
+            ];
+        };
+        readonly PinMemoryNoteRequest: {
+            /** Format: int64 */
+            readonly expected_lock_version: number;
+            readonly pinned: boolean;
+        };
+        readonly PortalPage: {
+            readonly items: readonly unknown[];
+            readonly next_cursor?: string;
+            /** Format: int64 */
+            readonly total?: number;
+        };
+        readonly PosterAuthorizationRequest: {
+            readonly actor: string;
+            /** @enum {string} */
+            readonly provider: "github" | "azure_devops";
+        };
+        readonly PostMessageRequest: {
+            readonly body: string;
+            readonly client_msg_id: string;
+            readonly readonly_targets?: readonly string[];
+            readonly thread_id?: components["schemas"]["Uuid"];
+        };
+        readonly ProtocolVersion: string;
+        readonly PrReviewAdmitRequest: {
+            readonly attempt_id?: string;
+        };
+        readonly PrReviewPacket: {
+            readonly base_oid: components["schemas"]["GitOid"];
+            readonly diff: string;
+            readonly docs: readonly components["schemas"]["PrReviewPacketDocsItemValue"][];
+            readonly files: readonly components["schemas"]["PrReviewPacketFilesItemValue"][];
+            readonly files_truncated?: boolean;
+            readonly head_oid: components["schemas"]["GitOid"];
+            /** Format: int64 */
+            readonly included_files?: number;
+            readonly is_draft: boolean;
+            readonly packet_id: components["schemas"]["Uuid"];
+            /** Format: int64 */
+            readonly pr_number: number;
+            /** @enum {string} */
+            readonly provider: "github" | "azure_devops";
+            readonly repository: string;
+            /** Format: int64 */
+            readonly scanned_files?: number;
+            /** @enum {string} */
+            readonly schema_version: "symmetry.v2.pr_review_packet";
+            /** Format: int64 */
+            readonly total_changed_files?: number;
+            readonly total_changed_files_unknown?: boolean;
+            /** Format: int64 */
+            readonly trigger_policy_rev: number;
+            readonly untrusted_metadata: string;
+        };
+        readonly PrReviewPacketDocsItemValue: {
+            readonly content: string;
+            readonly path: string;
+        };
+        readonly PrReviewPacketFilesItemValue: {
+            readonly blob_sha256: components["schemas"]["Sha256Hex"];
+            readonly content: string;
+            readonly path: string;
+            /** Format: int64 */
+            readonly size: number;
+        };
+        readonly PrReviewResult: {
+            readonly findings: readonly components["schemas"]["PrReviewResultFindingsItemValue"][];
+            readonly packet_id: components["schemas"]["Uuid"];
+            /** @enum {string} */
+            readonly schema_version: "symmetry.v2.pr_review_result";
+            readonly summary_markdown: string;
+        };
+        readonly PrReviewResultFindingsItemValue: {
+            readonly body: string;
+            /** Format: int64 */
+            readonly line: number;
+            readonly path: string;
+            /** @enum {string} */
+            readonly severity: "info" | "low" | "medium" | "high" | "critical";
+        };
+        readonly PrReviewSubmission: components["schemas"]["PrReviewSubmissionGithub"] | components["schemas"]["PrReviewSubmissionAzure"];
+        readonly PrReviewSubmissionAzure: {
+            readonly action_key: string;
+            /** @enum {string} */
+            readonly admission_disposition: "fresh" | "replay_readback_only";
+            readonly body_markdown: string;
+            readonly commit_oid: components["schemas"]["GitOid"];
+            /** @enum {string} */
+            readonly event: "COMMENT";
+            readonly expected_actor?: string | null;
+            /** Format: int64 */
+            readonly iteration_id: number;
+            readonly organization: string;
+            /** Format: int64 */
+            readonly pr_number: number;
+            readonly project: string;
+            /** @enum {string} */
+            readonly provider: "azure_devops";
+            readonly repository: string;
+            readonly repository_id: string;
+            readonly request_id?: components["schemas"]["Uuid"];
+            /** @enum {string} */
+            readonly schema_version: "symmetry.v2.pr_review_submission";
+            readonly task_id: components["schemas"]["Uuid"];
+        };
+        readonly PrReviewSubmissionCommon: {
+            readonly action_key: string;
+            /** @enum {string} */
+            readonly admission_disposition: "fresh" | "replay_readback_only";
+            readonly body_markdown: string;
+            readonly commit_oid: components["schemas"]["GitOid"];
+            /** @enum {string} */
+            readonly event: "COMMENT";
+            readonly expected_actor?: string | null;
+            /** Format: int64 */
+            readonly pr_number: number;
+            readonly repository: string;
+            readonly request_id?: components["schemas"]["Uuid"];
+            /** @enum {string} */
+            readonly schema_version: "symmetry.v2.pr_review_submission";
+            readonly task_id: components["schemas"]["Uuid"];
+        };
+        readonly PrReviewSubmissionGithub: {
+            readonly action_key: string;
+            /** @enum {string} */
+            readonly admission_disposition: "fresh" | "replay_readback_only";
+            readonly body_markdown: string;
+            readonly commit_oid: components["schemas"]["GitOid"];
+            /** @enum {string} */
+            readonly event: "COMMENT";
+            readonly expected_actor?: string | null;
+            readonly iteration_id?: number | null;
+            readonly organization?: string | null;
+            /** Format: int64 */
+            readonly pr_number: number;
+            readonly project?: string | null;
+            /** @enum {string} */
+            readonly provider: "github";
+            readonly repository: string;
+            readonly repository_id?: string | null;
+            readonly request_id?: components["schemas"]["Uuid"];
+            /** @enum {string} */
+            readonly schema_version: "symmetry.v2.pr_review_submission";
+            readonly task_id: components["schemas"]["Uuid"];
+        };
+        readonly QuarantinedTombstone: {
+            readonly id: components["schemas"]["Uuid"];
+            /** @enum {string} */
+            readonly kind: "quarantined_tombstone";
+            readonly occurred_at: components["schemas"]["Timestamp"];
+            readonly redacted_event_id: components["schemas"]["Uuid"];
+            /** Format: int64 */
+            readonly seq: number;
+        };
+        readonly RecallTokenRequest: {
+            /** Format: int64 */
+            readonly expires_in_seconds?: number;
+            /** @enum {string} */
+            readonly schema_version: "symmetry.v2.recall_token_request";
+        };
+        readonly ReceiptAck: {
+            readonly id: string;
+            /** @enum {string} */
+            readonly kind: "stop_proof" | "external_effect";
+            /** @enum {string} */
+            readonly outcome: "accepted" | "replayed";
+            readonly replayed: boolean;
+        };
+        readonly ReceiptLossNote: string;
+        readonly Receipts: components["schemas"]["SwitchReceipt"] | components["schemas"]["GddStageReceipt"];
+        readonly RedactEventRequest: {
+            readonly client_command_id?: string;
+            readonly reason?: string;
+        };
+        readonly RelayCompleteRequest: {
+            readonly target_worktree_id: components["schemas"]["Uuid"];
+            readonly verified_candidate_oid: components["schemas"]["GitOid"];
+            readonly verified_manifest_sha256: components["schemas"]["Sha256Hex"];
+        };
+        readonly RelayConsentRequest: {
+            readonly candidate_oid: components["schemas"]["GitOid"];
+            readonly file_manifest_sha256: components["schemas"]["Sha256Hex"];
+            readonly target_instance_id: components["schemas"]["Uuid"];
+        };
+        readonly RelayEnvelope: {
+            readonly candidate_oid: components["schemas"]["GitOid"];
+            readonly consent: components["schemas"]["RelayEnvelopeConsentValue"];
+            /** @enum {string} */
+            readonly destination: "github" | "azure_devops";
+            readonly expires_at: components["schemas"]["Timestamp"];
+            /** Format: int64 */
+            readonly file_count: number;
+            readonly relay_id: components["schemas"]["Uuid"];
+            /** @enum {string} */
+            readonly schema_version: "symmetry.v2.relay_envelope";
+            readonly workroom_id: components["schemas"]["Uuid"];
+        };
+        readonly RelayEnvelopeConsentValue: {
+            readonly approved_at: components["schemas"]["Timestamp"];
+            readonly approved_by: components["schemas"]["Uuid"];
+        };
+        readonly RelayInviteRequest: {
+            readonly client_command_id?: string;
+            readonly note?: string;
+            readonly target_user_id: components["schemas"]["Uuid"];
+        };
+        readonly RelayReconcileRequest: {
+            readonly rollback_completed?: boolean;
+        };
+        readonly RelayReserveRequest: {
+            readonly target_worktree_id: components["schemas"]["Uuid"];
+        };
+        readonly RelayStageRequest: {
+            readonly candidate_oid: components["schemas"]["GitOid"];
+            readonly excluded_paths?: readonly string[];
+            readonly file_manifest_sha256: components["schemas"]["Sha256Hex"];
+            readonly manifest?: unknown;
+            readonly target_instance_id: components["schemas"]["Uuid"];
+            /** Format: int64 */
+            readonly ttl_seconds?: number;
+        };
+        /** @enum {string} */
+        readonly RetryDisposition: "never" | "after_refresh" | "backoff" | "reconcile";
+        readonly RoomDiffProjection: {
+            readonly branch?: string;
+            /** Format: int64 */
+            readonly changed_paths: number;
+            readonly diff_stat?: string;
+            readonly dirty: boolean;
+            readonly head: components["schemas"]["LooseGitOid"];
+            readonly patch_preview?: string;
+            readonly reported_at?: string | null;
+        };
+        readonly RoomDiffUpdated: {
+            readonly diff: components["schemas"]["RoomDiffProjection"];
+            /** Format: int64 */
+            readonly projection_version?: number;
+            readonly task_id: components["schemas"]["Uuid"];
+            readonly workroom_id: components["schemas"]["Uuid"];
+            readonly worktree_id: components["schemas"]["Uuid"];
+        };
+        readonly RoomEvent: {
+            /** Format: int64 */
+            readonly archive_incarnation_seq?: number;
+            readonly archive_session_id?: components["schemas"]["Uuid"];
+            readonly archive_turn_id?: components["schemas"]["Uuid"];
+            /** Format: int64 */
+            readonly archive_turn_seq?: number;
+            readonly author_agent_profile?: string;
+            /** @enum {string} */
+            readonly author_kind: "user" | "agent" | "system";
+            readonly author_user_id?: components["schemas"]["Uuid"];
+            readonly client_msg_id?: string;
+            readonly id: components["schemas"]["Uuid"];
+            readonly is_quarantined?: boolean;
+            /** @enum {string} */
+            readonly kind: "message" | "held_draft" | "redaction_applied" | "thread_summary" | "plan_updated" | "contract_updated" | "driver_changed" | "relay_state" | "switch_receipt" | "approval_state" | "system_notice";
+            readonly occurred_at: components["schemas"]["Timestamp"];
+            readonly payload: unknown;
+            /** @enum {string} */
+            readonly schema_version: "symmetry.v2.room_event";
+            /** Format: int64 */
+            readonly seq: number;
+            readonly source_run_id?: components["schemas"]["Uuid"];
+            readonly source_turn_id?: string;
+            readonly thread_id?: components["schemas"]["Uuid"];
+            readonly workroom_id: components["schemas"]["Uuid"];
+        };
+        readonly RoomEventFramePayload: components["schemas"]["RoomEvent"] | components["schemas"]["QuarantinedTombstone"];
+        readonly RoomHeldDraftRequest: {
+            readonly body: string;
+            readonly claim_id: components["schemas"]["Uuid"];
+            /** Format: int64 */
+            readonly generation: number;
+            readonly observed_native_session_id?: string;
+            /** Format: int64 */
+            readonly observed_room_seq: number;
+            readonly turn_id: string;
+            readonly workroom_id: components["schemas"]["Uuid"];
+            readonly workspace_display?: string;
+        };
+        readonly RoomMessageRequest: {
+            readonly after_content_sha256?: components["schemas"]["Sha256Hex"];
+            readonly after_head?: components["schemas"]["LooseGitOid"];
+            readonly after_status_sha256?: components["schemas"]["Sha256Hex"];
+            readonly before_content_sha256?: components["schemas"]["Sha256Hex"];
+            readonly before_head?: components["schemas"]["LooseGitOid"];
+            readonly before_status_sha256?: components["schemas"]["Sha256Hex"];
+            readonly body: string;
+            readonly claim_id: components["schemas"]["Uuid"];
+            /** Format: int64 */
+            readonly generation: number;
+            readonly head?: components["schemas"]["LooseGitOid"];
+            readonly mutated_files?: readonly string[];
+            readonly mutated_paths?: readonly string[];
+            readonly mutating_tools?: readonly string[];
+            readonly mutation_evidence_status?: string;
+            readonly observed_native_session_id?: string;
+            /** @enum {string} */
+            readonly silence_intent?: "not_silent" | "silent";
+            readonly thread_id?: components["schemas"]["Uuid"];
+            readonly turn_id: string;
+            readonly workroom_id: components["schemas"]["Uuid"];
+            readonly workspace_display?: string;
+        };
+        readonly RoomStateUpdated: {
+            readonly active_runs?: readonly unknown[];
+            readonly active_turns?: readonly unknown[];
+            /** Format: int64 */
+            readonly cut_seq?: number;
+            readonly diff?: unknown | null;
+            readonly gdd_stage?: unknown | null;
+            readonly latest_switch?: unknown | null;
+            readonly pending_approvals?: readonly unknown[];
+            readonly plan?: readonly unknown[];
+            /** Format: int64 */
+            readonly projection_version?: number;
+            readonly workroom_id: components["schemas"]["Uuid"];
+            readonly worktree_claim?: unknown | null;
+        };
+        readonly RunChunk: {
+            /** Format: int64 */
+            readonly chunk_seq: number;
+            readonly run_id: components["schemas"]["Uuid"];
+            readonly text: string;
+            readonly turn_id: string;
+        };
+        readonly RunCommand: {
+            /** Format: int64 */
+            readonly command_seq: number;
+            /** Format: int64 */
+            readonly covered_room_seq?: number;
+            /** @enum {string} */
+            readonly kind: "steer" | "abort" | "approve_tool";
+            readonly payload: unknown;
+            readonly run_id: components["schemas"]["Uuid"];
+            /** @enum {string} */
+            readonly schema_version: "symmetry.v2.run_command";
+        };
+        readonly RunCommandAck: {
+            readonly applied_in_turn_id?: string;
+            readonly command_id: components["schemas"]["Uuid"];
+            /** Format: int64 */
+            readonly command_seq: number;
+            /** @enum {string} */
+            readonly outcome?: "applied" | "unapplied" | "superseded" | "lost";
+            readonly run_id: components["schemas"]["Uuid"];
+            readonly turn_id?: string;
+        };
+        readonly RunCommandFramePayload: {
+            /** Format: int64 */
+            readonly command_seq: number;
+            readonly covered_room_seq?: number | null;
+            readonly id: components["schemas"]["Uuid"];
+            /** @enum {string} */
+            readonly kind: "steer" | "abort" | "approve_tool";
+            readonly payload: unknown;
+            readonly run_id: components["schemas"]["Uuid"];
+            /** @enum {string} */
+            readonly schema_version?: "symmetry.v2.run_command";
+        };
+        readonly RunFence: {
+            readonly claim_id: components["schemas"]["Uuid"];
+            /** Format: int64 */
+            readonly generation: number;
+            readonly lease_token: string;
+            readonly run_id: components["schemas"]["Uuid"];
+            /** Format: int64 */
+            readonly runtime_epoch: number;
+            readonly runtime_id: components["schemas"]["Uuid"];
+        };
+        readonly RunFenceTuple: {
+            readonly authority: readonly [
+                string,
+                number,
+                string,
+                number,
+                string,
+                string
+            ];
+        };
+        readonly RunTokenDelta: {
+            /** Format: int64 */
+            readonly chunk_seq: number;
+            readonly invalidated?: boolean;
+            /** Format: int64 */
+            readonly producer_incarnation?: number;
+            readonly reset?: boolean;
+            readonly run_id: components["schemas"]["Uuid"];
+            readonly tentative?: boolean;
+            readonly text: string;
+            readonly turn_id: string;
+        };
+        readonly RunTurnEnded: {
+            /** @enum {string} */
+            readonly outcome: "completed" | "no_reply" | "aborted" | "failed";
+            readonly run_id: components["schemas"]["Uuid"];
+            readonly turn_id: string;
+        };
+        readonly RunTurnStarted: {
+            /** Format: int64 */
+            readonly projection_version?: number;
+            readonly run_id: components["schemas"]["Uuid"];
+            readonly turn_id: string;
+        };
+        readonly SessionCheckinRequest: {
+            readonly note?: string;
+        };
+        readonly Sha256Hex: string;
+        readonly StartTurnRequest: {
+            readonly claim_id: components["schemas"]["Uuid"];
+            readonly dispatch_only?: boolean;
+            /** Format: int64 */
+            readonly generation: number;
+            /** Format: int64 */
+            readonly redaction_version: number;
+            /** Format: int64 */
+            readonly runtime_epoch: number;
+            readonly seed_receipt?: unknown;
+            /** Format: int64 */
+            readonly seed_room_seq?: number;
+            /** @enum {string} */
+            readonly steer_mode?: "native_mid_turn" | "next_turn" | "unsupported";
+            readonly turn_id: string;
+        };
+        readonly SteerAppliedRequest: {
+            readonly claim_id: components["schemas"]["Uuid"];
+            /** Format: int64 */
+            readonly covered_room_seq: number;
+            /** Format: int64 */
+            readonly generation: number;
+            /** Format: int64 */
+            readonly runtime_epoch: number;
+            readonly turn_id: string;
+        };
+        readonly SteerUnappliedRequest: {
+            readonly claim_id: components["schemas"]["Uuid"];
+            /** Format: int64 */
+            readonly generation: number;
+            /** Format: int64 */
+            readonly runtime_epoch: number;
+            /** @enum {string} */
+            readonly status: "held" | "rejected" | "superseded" | "aborted";
+            readonly turn_id: string;
+        };
+        readonly SwitchAgentRequest: {
+            readonly client_command_id: string;
+            /** Format: int64 */
+            readonly expected_driver_revision: number;
+            readonly from_run_id: components["schemas"]["Uuid"];
+            readonly source_session_id?: string;
+            readonly to_agent_profile: string;
+        };
+        readonly SwitchCompletion: {
+            readonly error?: string;
+            readonly fidelity: components["schemas"]["SwitchCompletionFidelityValue"];
+            readonly from_run_id: components["schemas"]["Uuid"];
+            /** @enum {string} */
+            readonly outcome: "completed" | "aborted";
+            /** @enum {string} */
+            readonly schema_version: "symmetry.v2.switch_completion";
+            readonly stop_proof: components["schemas"]["SwitchCompletionStopProofValue"];
+            readonly switch_id: components["schemas"]["Uuid"];
+            readonly worktree_id: components["schemas"]["Uuid"];
+        };
+        readonly SwitchCompletionFidelityValue: {
+            readonly converted: boolean;
+            readonly installed: boolean;
+            readonly loaded: boolean;
+            readonly losses: components["schemas"]["SwitchCompletionFidelityValueLossesValue"];
+            readonly resumed: boolean | null;
+            readonly seeded_target_session_id: string | null;
+        };
+        readonly SwitchCompletionFidelityValueLossesValue: {
+            /** Format: int64 */
+            readonly aborted_partial_tool: number;
+            /** Format: int64 */
+            readonly encrypted_thinking_stripped: number;
+            /** Format: int64 */
+            readonly fallback_constructed_context: number;
+            /** Format: int64 */
+            readonly role_flattened: number;
+            /** Format: int64 */
+            readonly truncated_tool_output: number;
+        };
+        readonly SwitchCompletionStopProofValue: {
+            readonly claim_id?: components["schemas"]["Uuid"];
+            /** Format: int64 */
+            readonly generation?: number;
+            readonly launch_id?: string;
+            /** @enum {string} */
+            readonly os_mechanism: "windows_job_object" | "linux_process_group" | "systemd_scope";
+            readonly owner_session_id?: string;
+            readonly receipt_id?: string;
+            /** Format: int64 */
+            readonly runtime_epoch?: number;
+            /** @enum {boolean} */
+            readonly wait_stopped: true;
+        };
+        readonly SwitchReceipt: {
+            readonly fidelity: components["schemas"]["SwitchReceiptFidelity"];
+            readonly from_run_id: components["schemas"]["Uuid"];
+            /** @enum {string} */
+            readonly schema_version: "symmetry.v2.switch_receipt";
+            readonly stop_proof: components["schemas"]["SwitchReceiptStopProof"];
+            readonly switch_id: components["schemas"]["Uuid"];
+            readonly worktree_id: components["schemas"]["Uuid"];
+        };
+        readonly SwitchReceiptFidelity: {
+            readonly converted: boolean;
+            readonly installed: boolean;
+            readonly loaded: boolean;
+            readonly losses: readonly components["schemas"]["ReceiptLossNote"][];
+            readonly resumed?: boolean | null;
+            readonly seeded_target_session_id?: string;
+        };
+        readonly SwitchReceiptStopProof: {
+            readonly claim_id?: components["schemas"]["Uuid"];
+            /** Format: int64 */
+            readonly generation?: number;
+            readonly launch_id?: string;
+            /** @enum {string} */
+            readonly os_mechanism: "windows_job_object" | "linux_process_group" | "systemd_scope";
+            readonly owner_session_id?: string;
+            readonly receipt_id?: string;
+            /** Format: int64 */
+            readonly runtime_epoch?: number;
+            /** @enum {boolean} */
+            readonly wait_stopped: true;
+        };
+        readonly SwitchResumedRequest: {
+            readonly native_session_id: string;
+            readonly resumed: boolean;
+            readonly run_id: components["schemas"]["Uuid"];
+            readonly turn_id: string;
+        };
+        /** Format: uuid */
+        readonly "Symmetry.Protocol.Uuid": string;
+        readonly TerminalReceipt: {
+            /** @enum {string} */
+            readonly outcome: "accepted" | "replayed";
+            readonly replayed: boolean;
+            readonly run_id: components["schemas"]["Uuid"];
+            /** @enum {string} */
+            readonly state: "succeeded" | "failed" | "stopped";
+            readonly transition_id: string;
+        };
+        readonly TerminalTransition: {
+            readonly claim_id: components["schemas"]["Uuid"];
+            /** Format: int64 */
+            readonly generation: number;
+            readonly outcome?: components["schemas"]["TerminalTransitionOutcomeValue"];
+            /** Format: int64 */
+            readonly runtime_epoch: number;
+            /** @enum {string} */
+            readonly schema_version: "symmetry.v2.terminal_transition";
+            /** @enum {string} */
+            readonly state: "succeeded" | "failed" | "stopped";
+            readonly transition_id: string;
+        };
+        readonly TerminalTransitionOutcomeValue: {
+            /** Format: int64 */
+            readonly exit_code?: number;
+            readonly stopped_at?: components["schemas"]["Timestamp"];
+            readonly summary?: string;
+        };
+        readonly ThreadSummarizeRequest: {
+            readonly body?: string;
+            readonly summary?: string;
+        };
+        readonly Timestamp: string;
+        readonly TimestampNano: string;
+        readonly TokenGrant: {
+            readonly expires_at: components["schemas"]["Timestamp"];
+            readonly token: string;
+        };
+        readonly UpdatePlanItemRequest: {
+            readonly client_command_id: string;
+            readonly item_key: string;
+            /** @enum {string} */
+            readonly state: "pending" | "in_progress" | "done" | "blocked";
+        };
+        readonly UpdateTaskStateRequest: {
+            /** Format: int64 */
+            readonly expected_lock_version: number;
+            /** @enum {string} */
+            readonly state: "open" | "in_progress" | "in_review" | "blocked" | "done" | "archived";
+        };
+        /** Format: uuid */
+        readonly Uuid: string;
+        readonly VcsCustodyAttestationRequest: {
+            readonly credential_fingerprint: string;
+            readonly isolated_vcs_credential_fingerprint?: string | null;
+            readonly isolated_vcs_custody_verified?: boolean;
+            readonly isolated_vcs_principal?: string | null;
+            readonly isolated_vcs_provider: ("github" | "azure_devops") | null;
+            readonly principal: string;
+            /** @enum {string} */
+            readonly provider: "github" | "azure_devops";
+        };
+        readonly WebhookEnvelope: {
+            readonly event?: string;
+            readonly payload: unknown;
+        };
+        readonly WireError: {
+            readonly context?: unknown;
+            readonly detail?: string;
+            readonly error: components["schemas"]["ErrorCode"];
+            readonly retry: components["schemas"]["RetryDisposition"];
+        };
+        readonly WorkroomAdmitRequest: {
+            readonly launch_id?: string;
+            readonly receipt_id?: string;
+            readonly request_id?: string;
+            readonly target_agent_profile?: string;
+        };
+        readonly WorkroomJoinRequest: {
+            /** Format: int64 */
+            readonly after_seq?: number;
+            /** Format: int64 */
+            readonly redaction_version?: number;
+        };
+        readonly WorkroomJoinResponse: components["schemas"]["WorkroomJoinResponseSnapshotEnvelopeValue"] | components["schemas"]["WorkroomJoinResponseDeltaEnvelopeValue"];
+        readonly WorkroomJoinResponseBase: {
+            readonly active_turns: readonly components["schemas"]["WorkroomJoinResponseTurn"][];
+            /** Format: int64 */
+            readonly cut_seq: number;
+            /** Format: int64 */
+            readonly redaction_version: number;
+            /** @enum {string} */
+            readonly schema_version: "symmetry.v2.workroom_join";
+            readonly workroom_id: components["schemas"]["Uuid"];
+        };
+        readonly WorkroomJoinResponseDeltaEnvelopeValue: {
+            readonly active_turns: readonly components["schemas"]["WorkroomJoinResponseTurn"][];
+            /** Format: int64 */
+            readonly cut_seq: number;
+            readonly events: readonly components["schemas"]["WorkroomJoinResponseDeltaEnvelopeValueEventsItemUnion"][];
+            /** @enum {string} */
+            readonly mode: "delta";
+            readonly projection?: components["schemas"]["WorkroomJoinResponseRoomProjection"];
+            /** Format: int64 */
+            readonly redaction_version: number;
+            /** @enum {string} */
+            readonly schema_version: "symmetry.v2.workroom_join";
+            readonly workroom_id: components["schemas"]["Uuid"];
+        };
+        readonly WorkroomJoinResponseDeltaEnvelopeValueEventsItemUnion: components["schemas"]["WorkroomJoinResponseRoomEvent"] | components["schemas"]["WorkroomJoinResponseQuarantinedTombstone"];
+        readonly WorkroomJoinResponseQuarantinedTombstone: {
+            readonly id: components["schemas"]["Uuid"];
+            /** @enum {string} */
+            readonly kind: "quarantined_tombstone";
+            readonly occurred_at: components["schemas"]["Timestamp"];
+            readonly redacted_event_id: components["schemas"]["Uuid"];
+            /** Format: int64 */
+            readonly seq: number;
+        };
+        readonly WorkroomJoinResponseRoomEvent: {
+            /** Format: int64 */
+            readonly archive_incarnation_seq?: number;
+            readonly archive_session_id?: components["schemas"]["Uuid"];
+            readonly archive_turn_id?: components["schemas"]["Uuid"];
+            /** Format: int64 */
+            readonly archive_turn_seq?: number;
+            readonly author_agent_profile?: string;
+            /** @enum {string} */
+            readonly author_kind: "user" | "agent" | "system";
+            readonly author_user_id?: components["schemas"]["Uuid"];
+            readonly client_msg_id?: string;
+            readonly id: components["schemas"]["Uuid"];
+            readonly is_quarantined?: boolean;
+            /** @enum {string} */
+            readonly kind: "message" | "held_draft" | "redaction_applied" | "thread_summary" | "plan_updated" | "contract_updated" | "driver_changed" | "relay_state" | "switch_receipt" | "approval_state" | "system_notice";
+            readonly occurred_at: components["schemas"]["Timestamp"];
+            readonly payload: unknown;
+            /** @enum {string} */
+            readonly schema_version: "symmetry.v2.room_event";
+            /** Format: int64 */
+            readonly seq: number;
+            readonly source_run_id?: components["schemas"]["Uuid"];
+            readonly source_turn_id?: string;
+            readonly thread_id?: components["schemas"]["Uuid"];
+            readonly workroom_id: components["schemas"]["Uuid"];
+        };
+        readonly WorkroomJoinResponseRoomProjection: {
+            readonly active_runs: readonly components["schemas"]["WorkroomJoinResponseRoomProjectionActiveRunsActiveRunsItemValue"][];
+            readonly diff?: components["schemas"]["WorkroomJoinResponseRoomProjectionDiffDiffValue"];
+            readonly gdd_stage: components["schemas"]["WorkroomJoinResponseRoomProjectionGddStageGddStageValue"];
+            readonly latest_switch?: components["schemas"]["WorkroomJoinResponseRoomProjectionLatestSwitchLatestSwitchValue"];
+            readonly pending_approvals: readonly components["schemas"]["WorkroomJoinResponseRoomProjectionPendingApprovalsPendingApprovalsItemValue"][];
+            readonly plan: readonly components["schemas"]["WorkroomJoinResponseRoomProjectionPlanPlanItemValue"][];
+            /** Format: int64 */
+            readonly projection_version: number;
+            readonly worktree_claim: components["schemas"]["WorkroomJoinResponseRoomProjectionWorktreeClaimWorktreeClaimValue"];
+        };
+        readonly WorkroomJoinResponseRoomProjectionActiveRunsActiveRunsItemValue: {
+            /** @enum {string} */
+            readonly access_mode: "writer" | "readonly";
+            readonly active_turn_id?: string | null;
+            readonly agent_profile?: string | null;
+            readonly run_id: components["schemas"]["Uuid"];
+            readonly state: string;
+        };
+        readonly WorkroomJoinResponseRoomProjectionDiffDiffValue: null | components["schemas"]["WorkroomJoinResponseRoomProjectionDiffDiffValueOption1Value"];
+        readonly WorkroomJoinResponseRoomProjectionDiffDiffValueOption1Value: {
+            readonly branch?: string;
+            /** Format: int64 */
+            readonly changed_paths: number;
+            readonly diff_stat?: string;
+            readonly dirty: boolean;
+            readonly head: components["schemas"]["LooseGitOid"];
+            readonly patch_preview?: string;
+            readonly reported_at?: string | null;
+        };
+        readonly WorkroomJoinResponseRoomProjectionGddStageGddStageValue: null | components["schemas"]["WorkroomJoinResponseRoomProjectionGddStageGddStageValueOption1Value"];
+        readonly WorkroomJoinResponseRoomProjectionGddStageGddStageValueOption1Value: {
+            /** Format: int64 */
+            readonly mode_generation: number;
+            readonly stage: string;
+            readonly state: string;
+            readonly subject_commit_oid?: components["schemas"]["LooseGitOid"] | null;
+        };
+        readonly WorkroomJoinResponseRoomProjectionLatestSwitchLatestSwitchValue: null | components["schemas"]["WorkroomJoinResponseRoomProjectionLatestSwitchLatestSwitchValueOption1Value"];
+        readonly WorkroomJoinResponseRoomProjectionLatestSwitchLatestSwitchValueOption1Value: {
+            readonly error?: string | null;
+            readonly fidelity?: unknown | null;
+            readonly from_run_id?: null | components["schemas"]["Uuid"];
+            /** @enum {string} */
+            readonly state: "pending" | "stop_proven" | "completed" | "aborted" | "superseded";
+            readonly switch_id: components["schemas"]["Uuid"];
+            readonly to_agent_profile?: string | null;
+            readonly updated_at?: string | null;
+        };
+        readonly WorkroomJoinResponseRoomProjectionPendingApprovalsPendingApprovalsItemValue: {
+            readonly approval_id: components["schemas"]["Uuid"];
+            readonly payload: unknown;
+            readonly requested_at?: string | null;
+            readonly run_id: components["schemas"]["Uuid"];
+            readonly status: string;
+            readonly turn_id: string;
+        };
+        readonly WorkroomJoinResponseRoomProjectionPlanPlanItemValue: {
+            readonly item_key: string;
+            /** Format: int64 */
+            readonly ordinal: number;
+            /** @enum {string} */
+            readonly state: "pending" | "in_progress" | "done" | "blocked";
+            readonly title: string;
+        };
+        readonly WorkroomJoinResponseRoomProjectionWorktreeClaimWorktreeClaimValue: null | components["schemas"]["WorkroomJoinResponseRoomProjectionWorktreeClaimWorktreeClaimValueOption1Value"];
+        readonly WorkroomJoinResponseRoomProjectionWorktreeClaimWorktreeClaimValueOption1Value: {
+            readonly active_switch_id: components["schemas"]["Uuid"];
+            readonly fenced_until_stop_of_run_id: components["schemas"]["Uuid"];
+            readonly instance_id: components["schemas"]["Uuid"];
+            /** Format: int64 */
+            readonly lock_version: number;
+            readonly owner_run_id: components["schemas"]["Uuid"];
+            readonly worktree_id: components["schemas"]["Uuid"];
+        };
+        readonly WorkroomJoinResponseSnapshot: {
+            readonly active_runs?: readonly components["schemas"]["WorkroomJoinResponseSnapshotActiveRunsItemValue"][];
+            readonly artifacts?: readonly components["schemas"]["WorkroomJoinResponseSnapshotArtifactsItemValue"][];
+            readonly contract_revision: null | components["schemas"]["WorkroomJoinResponseSnapshotContractRevisionOption1Value"];
+            readonly diff?: null | components["schemas"]["WorkroomJoinResponseSnapshotDiffOption1Value"];
+            readonly driver: null | components["schemas"]["WorkroomJoinResponseSnapshotDriverOption1Value"];
+            readonly finalized_turns: readonly components["schemas"]["WorkroomJoinResponseTurn"][];
+            readonly gdd_stage: null | components["schemas"]["WorkroomJoinResponseSnapshotGddStageOption1Value"];
+            readonly latest_switch?: null | components["schemas"]["WorkroomJoinResponseSnapshotLatestSwitchOption1Value"];
+            readonly pending_approvals?: readonly components["schemas"]["WorkroomJoinResponseSnapshotPendingApprovalsItemValue"][];
+            readonly plan: readonly components["schemas"]["WorkroomJoinResponseSnapshotPlanItemValue"][];
+            /** Format: int64 */
+            readonly projection_version?: number;
+            readonly recent_events: readonly components["schemas"]["WorkroomJoinResponseSnapshotRecentEventsItemUnion"][];
+            readonly worktree_claim: null | components["schemas"]["WorkroomJoinResponseSnapshotWorktreeClaimOption1Value"];
+        };
+        readonly WorkroomJoinResponseSnapshotActiveRunsItemValue: {
+            /** @enum {string} */
+            readonly access_mode: "writer" | "readonly";
+            readonly active_turn_id?: string | null;
+            readonly agent_profile?: string | null;
+            readonly run_id: components["schemas"]["Uuid"];
+            readonly state: string;
+        };
+        readonly WorkroomJoinResponseSnapshotArtifactsItemValue: {
+            readonly artifact_key: string;
+            readonly kind: string;
+            readonly sha256?: string | null;
+            readonly title: string;
+            readonly uri?: string | null;
+        };
+        readonly WorkroomJoinResponseSnapshotContractRevisionOption1Value: {
+            readonly body: string;
+            /** Format: int64 */
+            readonly revision: number;
+        };
+        readonly WorkroomJoinResponseSnapshotDiffOption1Value: {
+            readonly branch?: string;
+            /** Format: int64 */
+            readonly changed_paths: number;
+            readonly diff_stat?: string;
+            readonly dirty: boolean;
+            readonly head: components["schemas"]["LooseGitOid"];
+            readonly patch_preview?: string;
+            readonly reported_at?: string | null;
+        };
+        readonly WorkroomJoinResponseSnapshotDriverOption1Value: {
+            /** @enum {string} */
+            readonly execution_mode: "interactive" | "gdd" | "trigger";
+            /** Format: int64 */
+            readonly mode_generation: number;
+            /** Format: int64 */
+            readonly revision: number;
+            readonly user_id: components["schemas"]["Uuid"];
+        };
+        readonly WorkroomJoinResponseSnapshotEnvelopeValue: {
+            readonly active_turns: readonly components["schemas"]["WorkroomJoinResponseTurn"][];
+            /** Format: int64 */
+            readonly cut_seq: number;
+            /** @enum {string} */
+            readonly mode: "snapshot";
+            /** Format: int64 */
+            readonly redaction_version: number;
+            /** @enum {string} */
+            readonly schema_version: "symmetry.v2.workroom_join";
+            readonly snapshot: components["schemas"]["WorkroomJoinResponseSnapshot"];
+            readonly workroom_id: components["schemas"]["Uuid"];
+        };
+        readonly WorkroomJoinResponseSnapshotGddStageOption1Value: {
+            /** Format: int64 */
+            readonly mode_generation: number;
+            readonly stage: string;
+            readonly state: string;
+            readonly subject_commit_oid?: components["schemas"]["LooseGitOid"] | null;
+        };
+        readonly WorkroomJoinResponseSnapshotLatestSwitchOption1Value: {
+            readonly error?: string | null;
+            readonly fidelity?: unknown | null;
+            readonly from_run_id?: null | components["schemas"]["Uuid"];
+            /** @enum {string} */
+            readonly state: "pending" | "stop_proven" | "completed" | "aborted" | "superseded";
+            readonly switch_id: components["schemas"]["Uuid"];
+            readonly to_agent_profile?: string | null;
+            readonly updated_at?: string | null;
+        };
+        readonly WorkroomJoinResponseSnapshotPendingApprovalsItemValue: {
+            readonly approval_id: components["schemas"]["Uuid"];
+            readonly payload: unknown;
+            readonly requested_at?: string | null;
+            readonly run_id: components["schemas"]["Uuid"];
+            readonly status: string;
+            readonly turn_id: string;
+        };
+        readonly WorkroomJoinResponseSnapshotPlanItemValue: {
+            readonly item_key: string;
+            /** Format: int64 */
+            readonly ordinal: number;
+            /** @enum {string} */
+            readonly state: "pending" | "in_progress" | "done" | "blocked";
+            readonly title: string;
+        };
+        readonly WorkroomJoinResponseSnapshotRecentEventsItemUnion: components["schemas"]["WorkroomJoinResponseRoomEvent"] | components["schemas"]["WorkroomJoinResponseQuarantinedTombstone"];
+        readonly WorkroomJoinResponseSnapshotWorktreeClaimOption1Value: {
+            readonly active_switch_id: components["schemas"]["Uuid"];
+            readonly fenced_until_stop_of_run_id: components["schemas"]["Uuid"];
+            readonly instance_id: components["schemas"]["Uuid"];
+            /** Format: int64 */
+            readonly lock_version: number;
+            readonly owner_run_id: components["schemas"]["Uuid"];
+            readonly worktree_id: components["schemas"]["Uuid"];
+        };
+        readonly WorkroomJoinResponseTurn: {
+            readonly run_id: components["schemas"]["Uuid"];
+            readonly turn_id: string;
+        };
+        readonly WorkroomLiveFrame: components["schemas"]["WorkroomLiveFrameRoomEventFrame"] | components["schemas"]["WorkroomLiveFrameRunCommandFrame"] | components["schemas"]["WorkroomLiveFrameRunTokenDeltaFrame"] | components["schemas"]["WorkroomLiveFrameRunTurnStartedFrame"] | components["schemas"]["WorkroomLiveFrameRunTurnEndedFrame"] | components["schemas"]["WorkroomLiveFrameRoomDiffUpdatedFrame"] | components["schemas"]["WorkroomLiveFrameRoomStateUpdatedFrame"];
+        readonly WorkroomLiveFrameQuarantinedTombstone: {
+            readonly id: components["schemas"]["Uuid"];
+            /** @enum {string} */
+            readonly kind: "quarantined_tombstone";
+            readonly occurred_at: components["schemas"]["Timestamp"];
+            readonly redacted_event_id: components["schemas"]["Uuid"];
+            /** Format: int64 */
+            readonly seq: number;
+        };
+        readonly WorkroomLiveFrameRoomDiffUpdatedFrame: {
+            /** @enum {string} */
+            readonly event: "room:diff_updated";
+            readonly payload: components["schemas"]["WorkroomLiveFrameRoomDiffUpdatedPayload"];
+        };
+        readonly WorkroomLiveFrameRoomDiffUpdatedPayload: {
+            readonly diff: components["schemas"]["WorkroomLiveFrameRoomDiffUpdatedPayloadDiffValue"];
+            /** Format: int64 */
+            readonly projection_version?: number;
+            readonly task_id: components["schemas"]["Uuid"];
+            readonly workroom_id: components["schemas"]["Uuid"];
+            readonly worktree_id: components["schemas"]["Uuid"];
+        };
+        readonly WorkroomLiveFrameRoomDiffUpdatedPayloadDiffValue: {
+            readonly branch?: string;
+            /** Format: int64 */
+            readonly changed_paths: number;
+            readonly diff_stat?: string;
+            readonly dirty: boolean;
+            readonly head: components["schemas"]["LooseGitOid"];
+            readonly patch_preview?: string;
+            readonly reported_at?: string | null;
+        };
+        readonly WorkroomLiveFrameRoomEvent: {
+            /** Format: int64 */
+            readonly archive_incarnation_seq?: number;
+            readonly archive_session_id?: components["schemas"]["Uuid"];
+            readonly archive_turn_id?: components["schemas"]["Uuid"];
+            /** Format: int64 */
+            readonly archive_turn_seq?: number;
+            readonly author_agent_profile?: string;
+            /** @enum {string} */
+            readonly author_kind: "user" | "agent" | "system";
+            readonly author_user_id?: components["schemas"]["Uuid"];
+            readonly client_msg_id?: string;
+            readonly id: components["schemas"]["Uuid"];
+            readonly is_quarantined?: boolean;
+            /** @enum {string} */
+            readonly kind: "message" | "held_draft" | "redaction_applied" | "thread_summary" | "plan_updated" | "contract_updated" | "driver_changed" | "relay_state" | "switch_receipt" | "approval_state" | "system_notice";
+            readonly occurred_at: components["schemas"]["Timestamp"];
+            readonly payload: unknown;
+            /** @enum {string} */
+            readonly schema_version: "symmetry.v2.room_event";
+            /** Format: int64 */
+            readonly seq: number;
+            readonly source_run_id?: components["schemas"]["Uuid"];
+            readonly source_turn_id?: string;
+            readonly thread_id?: components["schemas"]["Uuid"];
+            readonly workroom_id: components["schemas"]["Uuid"];
+        };
+        readonly WorkroomLiveFrameRoomEventFrame: {
+            /** @enum {string} */
+            readonly event: "room:event";
+            readonly payload: components["schemas"]["WorkroomLiveFrameRoomEventPayload"];
+        };
+        readonly WorkroomLiveFrameRoomEventPayload: components["schemas"]["WorkroomLiveFrameRoomEvent"] | components["schemas"]["WorkroomLiveFrameQuarantinedTombstone"];
+        readonly WorkroomLiveFrameRoomStateUpdatedFrame: {
+            /** @enum {string} */
+            readonly event: "room:state_updated";
+            readonly payload: components["schemas"]["WorkroomLiveFrameRoomStateUpdatedFramePayloadValue"];
+        };
+        readonly WorkroomLiveFrameRoomStateUpdatedFramePayloadValue: {
+            readonly active_runs?: readonly unknown[];
+            readonly active_turns?: readonly unknown[];
+            /** Format: int64 */
+            readonly cut_seq?: number;
+            readonly diff?: unknown | null;
+            readonly gdd_stage?: unknown | null;
+            readonly latest_switch?: unknown | null;
+            readonly pending_approvals?: readonly unknown[];
+            readonly plan?: readonly unknown[];
+            /** Format: int64 */
+            readonly projection_version?: number;
+            readonly workroom_id: components["schemas"]["Uuid"];
+            readonly worktree_claim?: unknown | null;
+        };
+        readonly WorkroomLiveFrameRunCommandFrame: {
+            /** @enum {string} */
+            readonly event: "run:command";
+            readonly payload: components["schemas"]["WorkroomLiveFrameRunCommandPayload"];
+        };
+        readonly WorkroomLiveFrameRunCommandPayload: {
+            /** Format: int64 */
+            readonly command_seq: number;
+            readonly covered_room_seq?: number | null;
+            readonly id: components["schemas"]["Uuid"];
+            /** @enum {string} */
+            readonly kind: "steer" | "abort" | "approve_tool";
+            readonly payload: unknown;
+            readonly run_id: components["schemas"]["Uuid"];
+            /** @enum {string} */
+            readonly schema_version?: "symmetry.v2.run_command";
+        };
+        readonly WorkroomLiveFrameRunTokenDeltaFrame: {
+            /** @enum {string} */
+            readonly event: "run:token_delta";
+            readonly payload: components["schemas"]["WorkroomLiveFrameRunTokenDeltaPayload"];
+        };
+        readonly WorkroomLiveFrameRunTokenDeltaPayload: {
+            /** Format: int64 */
+            readonly chunk_seq: number;
+            readonly invalidated?: boolean;
+            /** Format: int64 */
+            readonly producer_incarnation?: number;
+            readonly reset?: boolean;
+            readonly run_id: components["schemas"]["Uuid"];
+            readonly tentative?: boolean;
+            readonly text: string;
+            readonly turn_id: string;
+        };
+        readonly WorkroomLiveFrameRunTurnEndedFrame: {
+            /** @enum {string} */
+            readonly event: "run:turn_ended";
+            readonly payload: components["schemas"]["WorkroomLiveFrameRunTurnEndedPayload"];
+        };
+        readonly WorkroomLiveFrameRunTurnEndedPayload: {
+            /** @enum {string} */
+            readonly outcome: "completed" | "no_reply" | "aborted" | "failed";
+            readonly run_id: components["schemas"]["Uuid"];
+            readonly turn_id: string;
+        };
+        readonly WorkroomLiveFrameRunTurnStartedFrame: {
+            /** @enum {string} */
+            readonly event: "run:turn_started";
+            readonly payload: components["schemas"]["WorkroomLiveFrameRunTurnStartedPayload"];
+        };
+        readonly WorkroomLiveFrameRunTurnStartedPayload: {
+            /** Format: int64 */
+            readonly projection_version?: number;
+            readonly run_id: components["schemas"]["Uuid"];
+            readonly turn_id: string;
+        };
+        readonly WorktreeAck: {
+            readonly instance_id: components["schemas"]["Uuid"];
+            readonly local_worktree_id: components["schemas"]["Sha256Hex"];
+            /** Format: int64 */
+            readonly lock_version: number;
+            /** @enum {string} */
+            readonly outcome: "created" | "updated" | "retained" | "released";
+            readonly owner_run_id?: components["schemas"]["Uuid"] | null;
+            readonly owner_session_id?: string | null;
+            /** @enum {string} */
+            readonly schema_version: "symmetry.v2.worktree_ack";
+            /** @enum {string} */
+            readonly state: "unclaimed" | "writer";
+            readonly worktree_id?: components["schemas"]["Uuid"];
+        };
+        readonly WorktreeClaim: {
+            /** @enum {string} */
+            readonly access_mode: "writer";
+            readonly claim_id: components["schemas"]["Uuid"];
+            /** Format: int64 */
+            readonly generation: number;
+            readonly launch_id: string;
+            readonly local_worktree_id: components["schemas"]["Sha256Hex"];
+            /** Format: int64 */
+            readonly lock_version?: number;
+            readonly owner_run_id: components["schemas"]["Uuid"];
+            readonly owner_session_id: string;
+            readonly receipt_id?: string;
+            /** Format: int64 */
+            readonly runtime_epoch: number;
+            /** @enum {string} */
+            readonly schema_version: "symmetry.v2.worktree_claim";
+        };
+        readonly WorktreeHeartbeat: {
+            readonly generated_at: components["schemas"]["TimestampNano"];
+            readonly harness: components["schemas"]["WorktreeHeartbeatHarnessProjection"];
+            readonly harnesses: readonly components["schemas"]["WorktreeHeartbeatHarnessReport"][];
+            readonly instance_id: components["schemas"]["Uuid"];
+            /** @enum {string} */
+            readonly schema_version: "symmetry.v2.worktree_heartbeat";
+            readonly worktrees: readonly components["schemas"]["WorktreeHeartbeatWorktreeState"][];
+        };
+        readonly WorktreeHeartbeatAck: {
+            readonly accepted_at: components["schemas"]["TimestampNano"];
+            readonly bundle: components["schemas"]["WorktreeHeartbeatAckBundleValue"] | null;
+            readonly instance_id: components["schemas"]["Uuid"];
+            /** Format: int64 */
+            readonly registered_worktrees: number;
+            /** @enum {string} */
+            readonly schema_version: "symmetry.v2.worktree_heartbeat_ack";
+            readonly team_id?: components["schemas"]["Uuid"];
+        };
+        readonly WorktreeHeartbeatAckBundleValue: {
+            readonly manifest_sha256: components["schemas"]["Sha256Hex"];
+            /** Format: int64 */
+            readonly revision: number;
+            readonly revision_id: components["schemas"]["Uuid"];
+        };
+        readonly WorktreeHeartbeatCapabilities: {
+            readonly approval_bridge: boolean;
+            readonly cancel: boolean;
+            readonly local_ccc_target: boolean;
+            /** @enum {string} */
+            readonly readonly_enforcement: "os_sandbox" | "tool_flag_only" | "none";
+            readonly resume: boolean;
+            readonly start: boolean;
+            /** @enum {string} */
+            readonly steer_mode: "native_mid_turn" | "next_turn" | "unsupported";
+            readonly stream_events: boolean;
+            /** @enum {string} */
+            readonly usage_reporting: "exact" | "tokens_only" | "unknown";
+        };
+        readonly WorktreeHeartbeatDrift: {
+            readonly merge_required: readonly string[];
+            readonly missing: readonly string[];
+            readonly modified: readonly string[];
+            readonly pending_approval: readonly string[];
+            readonly untracked: readonly string[];
+        };
+        readonly WorktreeHeartbeatHarnessProjection: {
+            readonly bundle_revision_id?: components["schemas"]["Uuid"] | null;
+            readonly drift: components["schemas"]["WorktreeHeartbeatDrift"];
+            readonly manifest_sha256?: components["schemas"]["Sha256Hex"] | null;
+            /** Format: int64 */
+            readonly pending_merge_proposals: number;
+            readonly provenance?: readonly components["schemas"]["WorktreeHeartbeatProvenance"][];
+        };
+        readonly WorktreeHeartbeatHarnessReport: {
+            readonly capabilities: components["schemas"]["WorktreeHeartbeatCapabilities"];
+            readonly declared_capabilities: components["schemas"]["WorktreeHeartbeatCapabilities"];
+            readonly executable?: string;
+            readonly installed: boolean;
+            readonly kind: components["schemas"]["HarnessKind"];
+            readonly limitations?: readonly string[];
+            /** @enum {string} */
+            readonly model_source: "listed" | "not_advertised" | "failed";
+            readonly models: readonly components["schemas"]["WorktreeHeartbeatHarnessReportModelsItemValue"][];
+            readonly output_overflow: boolean;
+            readonly probe_errors?: readonly components["schemas"]["WorktreeHeartbeatHarnessReportProbeErrorsItemValue"][];
+            readonly probe_timed_out: boolean;
+            readonly probed_at: components["schemas"]["TimestampNano"];
+            readonly verified: components["schemas"]["WorktreeHeartbeatHarnessReportVerifiedValue"];
+            readonly version?: string;
+            /** @enum {string} */
+            readonly version_source: "executable_probe" | "unparsed";
+        };
+        readonly WorktreeHeartbeatHarnessReportModelsItemValue: {
+            readonly id: string;
+            readonly source: string;
+        };
+        readonly WorktreeHeartbeatHarnessReportProbeErrorsItemValue: {
+            readonly code: string;
+            readonly detail?: string;
+            readonly stage: string;
+        };
+        readonly WorktreeHeartbeatHarnessReportVerifiedValue: {
+            readonly executable_resolved: boolean;
+            readonly local_ccc_resolved: boolean;
+            readonly version_responded: boolean;
+        };
+        readonly WorktreeHeartbeatProvenance: {
+            readonly artifact_id: string;
+            readonly bundle_revision_id: components["schemas"]["Uuid"];
+            readonly content_sha256: components["schemas"]["Sha256Hex"];
+            /** @enum {string} */
+            readonly kind: "skill" | "rule" | "mcp_server" | "profile";
+            readonly received_at: components["schemas"]["TimestampNano"];
+            readonly scope: string;
+            readonly summary: string;
+            readonly target_path: string;
+        };
+        readonly WorktreeHeartbeatReadOnly: {
+            readonly branch?: string;
+            /** Format: int64 */
+            readonly changed_paths: number;
+            readonly dirty: boolean;
+            readonly head: components["schemas"]["LooseGitOid"];
+        };
+        readonly WorktreeHeartbeatWorktreeState: {
+            readonly claim: components["schemas"]["WorktreeHeartbeatWorktreeStateClaimValue"];
+            readonly local_worktree_id: components["schemas"]["Sha256Hex"];
+            readonly read_only: components["schemas"]["WorktreeHeartbeatReadOnly"];
+            readonly reported_at?: components["schemas"]["TimestampNano"];
+        };
+        readonly WorktreeHeartbeatWorktreeStateClaimValue: {
+            readonly owner_run_id?: components["schemas"]["Uuid"] | null;
+            readonly owner_session_id?: string | null;
+            /** @enum {string} */
+            readonly state: "unclaimed" | "writer";
+        };
+        readonly WorktreeRegistration: {
+            readonly display_path?: string;
+            readonly git_common_dir_fs_id?: string;
+            readonly git_dir: string;
+            readonly git_dir_fs_id: string;
+            readonly instance_id: components["schemas"]["Uuid"];
+            readonly read_only?: components["schemas"]["WorktreeRegistrationReadOnly"];
+            /** @enum {string} */
+            readonly schema_version: "symmetry.v2.worktree_registration";
+            readonly toplevel: string;
+            readonly toplevel_fs_id: string;
+            readonly worktree_id: components["schemas"]["Sha256Hex"];
+        };
+        readonly WorktreeRegistrationReadOnly: {
+            readonly branch?: string;
+            /** Format: int64 */
+            readonly changed_paths: number;
+            readonly dirty: boolean;
+            readonly head: components["schemas"]["LooseGitOid"];
+        };
+        readonly WorktreeRelease: {
+            readonly claim_id: components["schemas"]["Uuid"];
+            /** Format: int64 */
+            readonly generation: number;
+            readonly launch_id: string;
+            readonly local_worktree_id: components["schemas"]["Sha256Hex"];
+            readonly owner_run_id: components["schemas"]["Uuid"];
+            readonly owner_session_id: string;
+            /** Format: int64 */
+            readonly runtime_epoch: number;
+            /** @enum {string} */
+            readonly schema_version: "symmetry.v2.worktree_release";
+            readonly stop_proof: components["schemas"]["WorktreeReleaseStopProofValue"];
+        };
+        readonly WorktreeReleaseStopProofValue: {
+            readonly launch_id: string;
+            /** @enum {string} */
+            readonly os_mechanism: "windows_job_object" | "linux_process_group" | "systemd_scope";
+            readonly receipt_id: string;
+            /** @enum {boolean} */
+            readonly wait_stopped: true;
+        };
+    };
+    responses: never;
+    parameters: {
+        readonly OptionalProtocolHeaders: components["schemas"]["ProtocolVersion"];
+        readonly ProtocolHeaders: components["schemas"]["ProtocolVersion"];
+    };
+    requestBodies: never;
+    headers: never;
+    pathItems: never;
+};
+export type $defs = Record<string, never>;
+export interface operations {
+    readonly Archive_dreamArchive: {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header: {
+                readonly "X-Symmetry-Protocol-Version": components["parameters"]["ProtocolHeaders"];
+            };
+            readonly path: {
+                readonly project_id: components["schemas"]["Uuid"];
+            };
+            readonly cookie?: never;
+        };
+        readonly requestBody: {
+            readonly content: {
+                readonly "application/json": components["schemas"]["ArchiveDreamRequest"];
+            };
+        };
+        readonly responses: {
+            /** @description The request has succeeded. */
+            readonly 200: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "application/json": components["schemas"]["OperationReceipt"];
+                };
+            };
+        };
+    };
+    readonly Archive_ingestArchive: {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header: {
+                readonly "X-Symmetry-Protocol-Version": components["parameters"]["ProtocolHeaders"];
+            };
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly requestBody: {
+            readonly content: {
+                readonly "application/json": components["schemas"]["ArchiveIngestRequest"];
+            };
+        };
+        readonly responses: {
+            /** @description The request has succeeded. */
+            readonly 200: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "application/json": components["schemas"]["ArchiveIngestResponse"];
+                };
+            };
+        };
+    };
+    readonly Archive_listArchiveMemoryNotes: {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header: {
+                readonly "X-Symmetry-Protocol-Version": components["parameters"]["ProtocolHeaders"];
+            };
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly requestBody?: never;
+        readonly responses: {
+            /** @description The request has succeeded. */
+            readonly 200: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "application/json": components["schemas"]["PortalPage"];
+                };
+            };
+        };
+    };
+    readonly Archive_editMemoryNote: {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header: {
+                readonly "X-Symmetry-Protocol-Version": components["parameters"]["ProtocolHeaders"];
+            };
+            readonly path: {
+                readonly note_id: components["schemas"]["Uuid"];
+            };
+            readonly cookie?: never;
+        };
+        readonly requestBody: {
+            readonly content: {
+                readonly "application/json": components["schemas"]["ArchiveMutationRequest"];
+            };
+        };
+        readonly responses: {
+            /** @description The request has succeeded. */
+            readonly 200: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "application/json": components["schemas"]["OperationReceipt"];
+                };
+            };
+        };
+    };
+    readonly Archive_supersedeMemoryNote: {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header: {
+                readonly "X-Symmetry-Protocol-Version": components["parameters"]["ProtocolHeaders"];
+            };
+            readonly path: {
+                readonly note_id: components["schemas"]["Uuid"];
+            };
+            readonly cookie?: never;
+        };
+        readonly requestBody: {
+            readonly content: {
+                readonly "application/json": components["schemas"]["ArchiveMutationRequest"];
+            };
+        };
+        readonly responses: {
+            /** @description The request has succeeded. */
+            readonly 200: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "application/json": components["schemas"]["OperationReceipt"];
+                };
+            };
+        };
+    };
+    readonly Archive_approveMemoryRevision: {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header: {
+                readonly "X-Symmetry-Protocol-Version": components["parameters"]["ProtocolHeaders"];
+            };
+            readonly path: {
+                readonly revision_id: components["schemas"]["Uuid"];
+            };
+            readonly cookie?: never;
+        };
+        readonly requestBody: {
+            readonly content: {
+                readonly "application/json": components["schemas"]["ArchiveMutationRequest"];
+            };
+        };
+        readonly responses: {
+            /** @description The request has succeeded. */
+            readonly 200: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "application/json": components["schemas"]["OperationReceipt"];
+                };
+            };
+        };
+    };
+    readonly Archive_rejectMemoryRevision: {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header: {
+                readonly "X-Symmetry-Protocol-Version": components["parameters"]["ProtocolHeaders"];
+            };
+            readonly path: {
+                readonly revision_id: components["schemas"]["Uuid"];
+            };
+            readonly cookie?: never;
+        };
+        readonly requestBody: {
+            readonly content: {
+                readonly "application/json": components["schemas"]["ArchiveMutationRequest"];
+            };
+        };
+        readonly responses: {
+            /** @description The request has succeeded. */
+            readonly 200: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "application/json": components["schemas"]["OperationReceipt"];
+                };
+            };
+        };
+    };
+    readonly Archive_quarantineArchive: {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header: {
+                readonly "X-Symmetry-Protocol-Version": components["parameters"]["ProtocolHeaders"];
+            };
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly requestBody: {
+            readonly content: {
+                readonly "application/json": components["schemas"]["ArchiveQuarantineRequest"];
+            };
+        };
+        readonly responses: {
+            /** @description The request has succeeded. */
+            readonly 200: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "application/json": components["schemas"]["OperationReceipt"];
+                };
+            };
+        };
+    };
+    readonly Archive_searchArchive: {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header: {
+                readonly "X-Symmetry-Protocol-Version": components["parameters"]["ProtocolHeaders"];
+            };
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly requestBody: {
+            readonly content: {
+                readonly "application/json": components["schemas"]["ArchiveSearchRequest"];
+            };
+        };
+        readonly responses: {
+            /** @description The request has succeeded. */
+            readonly 200: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "application/json": components["schemas"]["OperationReceipt"];
+                };
+            };
+        };
+    };
+    readonly Auth_authConfig: {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header: {
+                readonly "X-Symmetry-Protocol-Version": components["parameters"]["ProtocolHeaders"];
+            };
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly requestBody?: never;
+        readonly responses: {
+            /** @description The request has succeeded. */
+            readonly 200: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "application/json": components["schemas"]["AuthConfig"];
+                };
+            };
+        };
+    };
+    readonly Gdd_createGddIntent: {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header: {
+                readonly "X-Symmetry-Protocol-Version": components["parameters"]["ProtocolHeaders"];
+            };
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly requestBody: {
+            readonly content: {
+                readonly "application/json": components["schemas"]["GddStageIntentCreate"];
+            };
+        };
+        readonly responses: {
+            /** @description The request has succeeded and a new resource has been created as a result. */
+            readonly 201: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "application/json": components["schemas"]["OperationReceipt"];
+                };
+            };
+        };
+    };
+    readonly Gdd_admitGddIntent: {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header: {
+                readonly "X-Symmetry-Protocol-Version": components["parameters"]["ProtocolHeaders"];
+            };
+            readonly path: {
+                readonly intent_id: components["schemas"]["Uuid"];
+            };
+            readonly cookie?: never;
+        };
+        readonly requestBody: {
+            readonly content: {
+                readonly "application/json": components["schemas"]["GddStageIntentAdmit"];
+            };
+        };
+        readonly responses: {
+            /** @description The request has succeeded. */
+            readonly 200: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "application/json": components["schemas"]["OperationReceipt"];
+                };
+            };
+        };
+    };
+    readonly Gdd_reconcileGddIntent: {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header: {
+                readonly "X-Symmetry-Protocol-Version": components["parameters"]["ProtocolHeaders"];
+            };
+            readonly path: {
+                readonly intent_id: components["schemas"]["Uuid"];
+            };
+            readonly cookie?: never;
+        };
+        readonly requestBody: {
+            readonly content: {
+                readonly "application/json": components["schemas"]["GddPublicationResult"];
+            };
+        };
+        readonly responses: {
+            /** @description The request has succeeded. */
+            readonly 200: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "application/json": components["schemas"]["OperationReceipt"];
+                };
+            };
+        };
+    };
+    readonly Gdd_pendingGddIntents: {
+        readonly parameters: {
+            readonly query?: {
+                readonly all?: boolean;
+                readonly limit?: number;
+            };
+            readonly header: {
+                readonly "X-Symmetry-Protocol-Version": components["parameters"]["ProtocolHeaders"];
+            };
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly requestBody?: never;
+        readonly responses: {
+            /** @description The request has succeeded. */
+            readonly 200: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "application/json": components["schemas"]["PortalPage"];
+                };
+            };
+        };
+    };
+    readonly Gdd_freezeGddSubject: {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header: {
+                readonly "X-Symmetry-Protocol-Version": components["parameters"]["ProtocolHeaders"];
+            };
+            readonly path: {
+                readonly run_id: components["schemas"]["Uuid"];
+            };
+            readonly cookie?: never;
+        };
+        readonly requestBody: {
+            readonly content: {
+                readonly "application/json": components["schemas"]["GddFreezeSubjectRequest"];
+            };
+        };
+        readonly responses: {
+            /** @description The request has succeeded. */
+            readonly 200: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "application/json": components["schemas"]["OperationReceipt"];
+                };
+            };
+        };
+    };
+    readonly Gdd_pendingGddStageRequests: {
+        readonly parameters: {
+            readonly query?: {
+                readonly limit?: number;
+            };
+            readonly header: {
+                readonly "X-Symmetry-Protocol-Version": components["parameters"]["ProtocolHeaders"];
+            };
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly requestBody?: never;
+        readonly responses: {
+            /** @description The request has succeeded. */
+            readonly 200: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "application/json": components["schemas"]["PortalPage"];
+                };
+            };
+        };
+    };
+    readonly Harness_publishHarnessBundle: {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header: {
+                readonly "X-Symmetry-Protocol-Version": components["parameters"]["ProtocolHeaders"];
+            };
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly requestBody: {
+            readonly content: {
+                readonly "application/json": components["schemas"]["HarnessBundlePublish"];
+            };
+        };
+        readonly responses: {
+            /** @description The request has succeeded. */
+            readonly 200: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "application/json": components["schemas"]["OperationReceipt"];
+                };
+            };
+        };
+    };
+    readonly Harness_consentHarnessProposal: {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header: {
+                readonly "X-Symmetry-Protocol-Version": components["parameters"]["ProtocolHeaders"];
+            };
+            readonly path: {
+                readonly proposal_id: string;
+            };
+            readonly cookie?: never;
+        };
+        readonly requestBody: {
+            readonly content: {
+                readonly "application/json": components["schemas"]["HarnessProposalConsent"];
+            };
+        };
+        readonly responses: {
+            /** @description The request has succeeded. */
+            readonly 200: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "application/json": components["schemas"]["OperationReceipt"];
+                };
+            };
+        };
+    };
+    readonly Workrooms_listInbox: {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header: {
+                readonly "X-Symmetry-Protocol-Version": components["parameters"]["ProtocolHeaders"];
+            };
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly requestBody?: never;
+        readonly responses: {
+            /** @description The request has succeeded. */
+            readonly 200: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "application/json": components["schemas"]["PortalPage"];
+                };
+            };
+        };
+    };
+    readonly Instances_showCredential: {
+        readonly parameters: {
+            readonly query?: {
+                readonly claim_id?: components["schemas"]["Uuid"];
+                readonly generation?: number;
+                readonly run_id?: components["schemas"]["Uuid"];
+                readonly runtime_epoch?: number;
+            };
+            readonly header: {
+                readonly "X-Symmetry-Protocol-Version": components["parameters"]["ProtocolHeaders"];
+            };
+            readonly path: {
+                readonly instance_id: components["schemas"]["Uuid"];
+                readonly name: string;
+            };
+            readonly cookie?: never;
+        };
+        readonly requestBody?: never;
+        readonly responses: {
+            /** @description The request has succeeded. */
+            readonly 200: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "application/json": components["schemas"]["OperationReceipt"];
+                };
+            };
+        };
+    };
+    readonly Harness_harnessApprovals: {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header: {
+                readonly "X-Symmetry-Protocol-Version": components["parameters"]["ProtocolHeaders"];
+            };
+            readonly path: {
+                readonly instance_id: components["schemas"]["Uuid"];
+            };
+            readonly cookie?: never;
+        };
+        readonly requestBody?: never;
+        readonly responses: {
+            /** @description The request has succeeded. */
+            readonly 200: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "application/json": components["schemas"]["HarnessApprovals"];
+                };
+            };
+        };
+    };
+    readonly Harness_approveHarnessArtifact: {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header: {
+                readonly "X-Symmetry-Protocol-Version": components["parameters"]["ProtocolHeaders"];
+            };
+            readonly path: {
+                readonly instance_id: components["schemas"]["Uuid"];
+            };
+            readonly cookie?: never;
+        };
+        readonly requestBody: {
+            readonly content: {
+                readonly "application/json": components["schemas"]["HarnessApproval"];
+            };
+        };
+        readonly responses: {
+            /** @description The request has succeeded. */
+            readonly 200: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "application/json": components["schemas"]["OperationReceipt"];
+                };
+            };
+        };
+    };
+    readonly Harness_currentHarnessBundle: {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header: {
+                readonly "X-Symmetry-Protocol-Version": components["parameters"]["ProtocolHeaders"];
+            };
+            readonly path: {
+                readonly instance_id: components["schemas"]["Uuid"];
+            };
+            readonly cookie?: never;
+        };
+        readonly requestBody?: never;
+        readonly responses: {
+            /** @description The request has succeeded. */
+            readonly 200: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "application/json": components["schemas"]["HarnessBundle"];
+                };
+            };
+        };
+    };
+    readonly Harness_harnessDrift: {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header: {
+                readonly "X-Symmetry-Protocol-Version": components["parameters"]["ProtocolHeaders"];
+            };
+            readonly path: {
+                readonly instance_id: components["schemas"]["Uuid"];
+            };
+            readonly cookie?: never;
+        };
+        readonly requestBody?: never;
+        readonly responses: {
+            /** @description The request has succeeded. */
+            readonly 200: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "application/json": components["schemas"]["HarnessDrift"];
+                };
+            };
+        };
+    };
+    readonly Harness_submitHarnessProposal: {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header: {
+                readonly "X-Symmetry-Protocol-Version": components["parameters"]["ProtocolHeaders"];
+            };
+            readonly path: {
+                readonly instance_id: components["schemas"]["Uuid"];
+            };
+            readonly cookie?: never;
+        };
+        readonly requestBody: {
+            readonly content: {
+                readonly "application/json": components["schemas"]["HarnessMergeProposal"];
+            };
+        };
+        readonly responses: {
+            /** @description The request has succeeded. */
+            readonly 200: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "application/json": components["schemas"]["HarnessMergeProposalAck"];
+                };
+            };
+        };
+    };
+    readonly Harness_harnessProposalStatus: {
+        readonly parameters: {
+            readonly query?: {
+                readonly admit?: boolean;
+                readonly attempt_id?: components["schemas"]["Uuid"];
+                readonly proposal_sha256?: components["schemas"]["Sha256Hex"];
+            };
+            readonly header: {
+                readonly "X-Symmetry-Protocol-Version": components["parameters"]["ProtocolHeaders"];
+            };
+            readonly path: {
+                readonly instance_id: components["schemas"]["Uuid"];
+                readonly proposal_id: string;
+            };
+            readonly cookie?: never;
+        };
+        readonly requestBody?: never;
+        readonly responses: {
+            /** @description The request has succeeded. */
+            readonly 200: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "application/json": components["schemas"]["OperationReceipt"];
+                };
+            };
+        };
+    };
+    readonly Harness_harnessProposalApplied: {
+        readonly parameters: {
+            readonly query?: {
+                readonly attempt_id?: components["schemas"]["Uuid"];
+                readonly proposal_sha256?: components["schemas"]["Sha256Hex"];
+            };
+            readonly header: {
+                readonly "X-Symmetry-Protocol-Version": components["parameters"]["ProtocolHeaders"];
+            };
+            readonly path: {
+                readonly instance_id: components["schemas"]["Uuid"];
+                readonly proposal_id: string;
+            };
+            readonly cookie?: never;
+        };
+        readonly requestBody?: never;
+        readonly responses: {
+            /** @description The request has succeeded. */
+            readonly 200: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "application/json": components["schemas"]["OperationReceipt"];
+                };
+            };
+        };
+    };
+    readonly Harness_harnessProposalReleaseAdmission: {
+        readonly parameters: {
+            readonly query?: {
+                readonly attempt_id?: components["schemas"]["Uuid"];
+                readonly proposal_sha256?: components["schemas"]["Sha256Hex"];
+            };
+            readonly header: {
+                readonly "X-Symmetry-Protocol-Version": components["parameters"]["ProtocolHeaders"];
+            };
+            readonly path: {
+                readonly instance_id: components["schemas"]["Uuid"];
+                readonly proposal_id: string;
+            };
+            readonly cookie?: never;
+        };
+        readonly requestBody?: never;
+        readonly responses: {
+            /** @description The request has succeeded. */
+            readonly 200: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "application/json": components["schemas"]["OperationReceipt"];
+                };
+            };
+        };
+    };
+    readonly Instances_worktreeHeartbeat: {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header: {
+                readonly "X-Symmetry-Protocol-Version": components["parameters"]["ProtocolHeaders"];
+            };
+            readonly path: {
+                readonly instance_id: components["schemas"]["Uuid"];
+            };
+            readonly cookie?: never;
+        };
+        readonly requestBody: {
+            readonly content: {
+                readonly "application/json": components["schemas"]["WorktreeHeartbeat"];
+            };
+        };
+        readonly responses: {
+            /** @description The request has succeeded. */
+            readonly 200: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "application/json": components["schemas"]["WorktreeHeartbeatAck"];
+                };
+            };
+        };
+    };
+    readonly Instances_authorizePoster: {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header: {
+                readonly "X-Symmetry-Protocol-Version": components["parameters"]["ProtocolHeaders"];
+            };
+            readonly path: {
+                readonly instance_id: components["schemas"]["Uuid"];
+            };
+            readonly cookie?: never;
+        };
+        readonly requestBody: {
+            readonly content: {
+                readonly "application/json": components["schemas"]["PosterAuthorizationRequest"];
+            };
+        };
+        readonly responses: {
+            /** @description The request has succeeded. */
+            readonly 200: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "application/json": components["schemas"]["OperationReceipt"];
+                };
+            };
+        };
+    };
+    readonly Auth_reEnrollInstance: {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header: {
+                readonly "X-Symmetry-Protocol-Version": components["parameters"]["ProtocolHeaders"];
+            };
+            readonly path: {
+                readonly instance_id: components["schemas"]["Uuid"];
+            };
+            readonly cookie?: never;
+        };
+        readonly requestBody: {
+            readonly content: {
+                readonly "application/json": components["schemas"]["EnrollRequest"];
+            };
+        };
+        readonly responses: {
+            /** @description The request has succeeded and a new resource has been created as a result. */
+            readonly 201: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "application/json": components["schemas"]["EnrollResponse"];
+                };
+            };
+        };
+    };
+    readonly Instances_revokeInstance: {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header: {
+                readonly "X-Symmetry-Protocol-Version": components["parameters"]["ProtocolHeaders"];
+            };
+            readonly path: {
+                readonly instance_id: components["schemas"]["Uuid"];
+            };
+            readonly cookie?: never;
+        };
+        readonly requestBody: {
+            readonly content: {
+                readonly "application/json": components["schemas"]["InstanceRevokeRequest"];
+            };
+        };
+        readonly responses: {
+            /** @description The request has succeeded. */
+            readonly 200: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "application/json": components["schemas"]["OperationReceipt"];
+                };
+            };
+        };
+    };
+    readonly Instances_attestVcsCustody: {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header: {
+                readonly "X-Symmetry-Protocol-Version": components["parameters"]["ProtocolHeaders"];
+            };
+            readonly path: {
+                readonly instance_id: components["schemas"]["Uuid"];
+            };
+            readonly cookie?: never;
+        };
+        readonly requestBody: {
+            readonly content: {
+                readonly "application/json": components["schemas"]["VcsCustodyAttestationRequest"];
+            };
+        };
+        readonly responses: {
+            /** @description The request has succeeded. */
+            readonly 200: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "application/json": components["schemas"]["OperationReceipt"];
+                };
+            };
+        };
+    };
+    readonly Instances_claimWorktree: {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header: {
+                readonly "X-Symmetry-Protocol-Version": components["parameters"]["ProtocolHeaders"];
+            };
+            readonly path: {
+                readonly instance_id: components["schemas"]["Uuid"];
+            };
+            readonly cookie?: never;
+        };
+        readonly requestBody: {
+            readonly content: {
+                readonly "application/json": components["schemas"]["WorktreeClaim"];
+            };
+        };
+        readonly responses: {
+            /** @description The request has succeeded. */
+            readonly 200: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "application/json": components["schemas"]["WorktreeAck"];
+                };
+            };
+        };
+    };
+    readonly Instances_releaseWorktree: {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header: {
+                readonly "X-Symmetry-Protocol-Version": components["parameters"]["ProtocolHeaders"];
+            };
+            readonly path: {
+                readonly instance_id: components["schemas"]["Uuid"];
+            };
+            readonly cookie?: never;
+        };
+        readonly requestBody: {
+            readonly content: {
+                readonly "application/json": components["schemas"]["WorktreeRelease"];
+            };
+        };
+        readonly responses: {
+            /** @description The request has succeeded. */
+            readonly 200: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "application/json": components["schemas"]["WorktreeAck"];
+                };
+            };
+        };
+    };
+    readonly Instances_registerWorktree: {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header: {
+                readonly "X-Symmetry-Protocol-Version": components["parameters"]["ProtocolHeaders"];
+            };
+            readonly path: {
+                readonly instance_id: components["schemas"]["Uuid"];
+                readonly local_worktree_id: components["schemas"]["Uuid"];
+            };
+            readonly cookie?: never;
+        };
+        readonly requestBody: {
+            readonly content: {
+                readonly "application/json": components["schemas"]["WorktreeRegistration"];
+            };
+        };
+        readonly responses: {
+            /** @description The request has succeeded. */
+            readonly 200: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "application/json": components["schemas"]["WorktreeAck"];
+                };
+            };
+        };
+    };
+    readonly Auth_enrollInstance: {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header: {
+                readonly "X-Symmetry-Protocol-Version": components["parameters"]["ProtocolHeaders"];
+            };
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly requestBody: {
+            readonly content: {
+                readonly "application/json": components["schemas"]["EnrollRequest"];
+            };
+        };
+        readonly responses: {
+            /** @description The request has succeeded and a new resource has been created as a result. */
+            readonly 201: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "application/json": components["schemas"]["EnrollResponse"];
+                };
+            };
+        };
+    };
+    readonly Gdd_admitPrReview: {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header: {
+                readonly "X-Symmetry-Protocol-Version": components["parameters"]["ProtocolHeaders"];
+            };
+            readonly path: {
+                readonly request_id: components["schemas"]["Uuid"];
+            };
+            readonly cookie?: never;
+        };
+        readonly requestBody: {
+            readonly content: {
+                readonly "application/json": components["schemas"]["PrReviewAdmitRequest"];
+            };
+        };
+        readonly responses: {
+            /** @description The request has succeeded. */
+            readonly 200: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "application/json": components["schemas"]["OperationReceipt"];
+                };
+            };
+        };
+    };
+    readonly Gdd_pendingPrReviews: {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header: {
+                readonly "X-Symmetry-Protocol-Version": components["parameters"]["ProtocolHeaders"];
+            };
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly requestBody?: never;
+        readonly responses: {
+            /** @description The request has succeeded. */
+            readonly 200: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "application/json": components["schemas"]["PortalPage"];
+                };
+            };
+        };
+    };
+    readonly Auth_createRecallToken: {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header: {
+                readonly "X-Symmetry-Protocol-Version": components["parameters"]["ProtocolHeaders"];
+            };
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly requestBody: {
+            readonly content: {
+                readonly "application/json": components["schemas"]["RecallTokenRequest"];
+            };
+        };
+        readonly responses: {
+            /** @description The request has succeeded and a new resource has been created as a result. */
+            readonly 201: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "application/json": components["schemas"]["TokenGrant"];
+                };
+            };
+        };
+    };
+    readonly Gdd_recordEffectReceipt: {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header: {
+                readonly "X-Symmetry-Protocol-Version": components["parameters"]["ProtocolHeaders"];
+            };
+            readonly path: {
+                readonly action_key: string;
+            };
+            readonly cookie?: never;
+        };
+        readonly requestBody: {
+            readonly content: {
+                readonly "application/json": components["schemas"]["GddPublicationResult"] | components["schemas"]["GddStageReceipt"];
+            };
+        };
+        readonly responses: {
+            /** @description The request has succeeded. */
+            readonly 200: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "application/json": components["schemas"]["OperationReceipt"];
+                };
+            };
+        };
+    };
+    readonly Gdd_recordPrReviewReceipt: {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header: {
+                readonly "X-Symmetry-Protocol-Version": components["parameters"]["ProtocolHeaders"];
+            };
+            readonly path: {
+                readonly action_key: string;
+            };
+            readonly cookie?: never;
+        };
+        readonly requestBody: {
+            readonly content: {
+                readonly "application/json": components["schemas"]["PrReviewSubmission"];
+            };
+        };
+        readonly responses: {
+            /** @description The request has succeeded. */
+            readonly 200: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "application/json": components["schemas"]["OperationReceipt"];
+                };
+            };
+        };
+    };
+    readonly Gdd_recordStopProof: {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header: {
+                readonly "X-Symmetry-Protocol-Version": components["parameters"]["ProtocolHeaders"];
+            };
+            readonly path: {
+                readonly switch_id: components["schemas"]["Uuid"];
+            };
+            readonly cookie?: never;
+        };
+        readonly requestBody: {
+            readonly content: {
+                readonly "application/json": components["schemas"]["Receipts"];
+            };
+        };
+        readonly responses: {
+            /** @description The request has succeeded. */
+            readonly 200: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "application/json": components["schemas"]["OperationReceipt"];
+                };
+            };
+        };
+    };
+    readonly Workrooms_completeSwitch: {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header: {
+                readonly "X-Symmetry-Protocol-Version": components["parameters"]["ProtocolHeaders"];
+            };
+            readonly path: {
+                readonly switch_id: components["schemas"]["Uuid"];
+            };
+            readonly cookie?: never;
+        };
+        readonly requestBody: {
+            readonly content: {
+                readonly "application/json": components["schemas"]["SwitchCompletion"];
+            };
+        };
+        readonly responses: {
+            /** @description The request has succeeded. */
+            readonly 200: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "application/json": components["schemas"]["OperationReceipt"];
+                };
+            };
+        };
+    };
+    readonly Workrooms_showRelayTransfer: {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header: {
+                readonly "X-Symmetry-Protocol-Version": components["parameters"]["ProtocolHeaders"];
+            };
+            readonly path: {
+                readonly transfer_id: components["schemas"]["Uuid"];
+            };
+            readonly cookie?: never;
+        };
+        readonly requestBody?: never;
+        readonly responses: {
+            /** @description The request has succeeded. */
+            readonly 200: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "application/json": components["schemas"]["OperationReceipt"];
+                };
+            };
+        };
+    };
+    readonly Workrooms_completeRelayTransfer: {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header: {
+                readonly "X-Symmetry-Protocol-Version": components["parameters"]["ProtocolHeaders"];
+            };
+            readonly path: {
+                readonly transfer_id: components["schemas"]["Uuid"];
+            };
+            readonly cookie?: never;
+        };
+        readonly requestBody: {
+            readonly content: {
+                readonly "application/json": components["schemas"]["RelayCompleteRequest"];
+            };
+        };
+        readonly responses: {
+            /** @description The request has succeeded. */
+            readonly 200: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "application/json": components["schemas"]["OperationReceipt"];
+                };
+            };
+        };
+    };
+    readonly Workrooms_consentRelayTransfer: {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header: {
+                readonly "X-Symmetry-Protocol-Version": components["parameters"]["ProtocolHeaders"];
+            };
+            readonly path: {
+                readonly transfer_id: components["schemas"]["Uuid"];
+            };
+            readonly cookie?: never;
+        };
+        readonly requestBody: {
+            readonly content: {
+                readonly "application/json": components["schemas"]["RelayConsentRequest"];
+            };
+        };
+        readonly responses: {
+            /** @description The request has succeeded. */
+            readonly 200: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "application/json": components["schemas"]["OperationReceipt"];
+                };
+            };
+        };
+    };
+    readonly Workrooms_reconcileRelayTransfer: {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header: {
+                readonly "X-Symmetry-Protocol-Version": components["parameters"]["ProtocolHeaders"];
+            };
+            readonly path: {
+                readonly transfer_id: components["schemas"]["Uuid"];
+            };
+            readonly cookie?: never;
+        };
+        readonly requestBody: {
+            readonly content: {
+                readonly "application/json": components["schemas"]["RelayReconcileRequest"];
+            };
+        };
+        readonly responses: {
+            /** @description The request has succeeded. */
+            readonly 200: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "application/json": components["schemas"]["OperationReceipt"];
+                };
+            };
+        };
+    };
+    readonly Workrooms_reserveRelayTransfer: {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header: {
+                readonly "X-Symmetry-Protocol-Version": components["parameters"]["ProtocolHeaders"];
+            };
+            readonly path: {
+                readonly transfer_id: components["schemas"]["Uuid"];
+            };
+            readonly cookie?: never;
+        };
+        readonly requestBody: {
+            readonly content: {
+                readonly "application/json": components["schemas"]["RelayReserveRequest"];
+            };
+        };
+        readonly responses: {
+            /** @description The request has succeeded. */
+            readonly 200: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "application/json": components["schemas"]["OperationReceipt"];
+                };
+            };
+        };
+    };
+    readonly Runs_requestApproval: {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header: {
+                readonly "X-Symmetry-Protocol-Version": components["parameters"]["ProtocolHeaders"];
+            };
+            readonly path: {
+                readonly run_id: components["schemas"]["Uuid"];
+            };
+            readonly cookie?: never;
+        };
+        readonly requestBody: {
+            readonly content: {
+                readonly "application/json": components["schemas"]["ApprovalRequest"];
+            };
+        };
+        readonly responses: {
+            /** @description The request has succeeded. */
+            readonly 200: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "application/json": components["schemas"]["OperationReceipt"];
+                };
+            };
+        };
+    };
+    readonly Runs_holdRoomDraft: {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header: {
+                readonly "X-Symmetry-Protocol-Version": components["parameters"]["ProtocolHeaders"];
+            };
+            readonly path: {
+                readonly run_id: components["schemas"]["Uuid"];
+            };
+            readonly cookie?: never;
+        };
+        readonly requestBody: {
+            readonly content: {
+                readonly "application/json": components["schemas"]["RoomHeldDraftRequest"];
+            };
+        };
+        readonly responses: {
+            /** @description The request has succeeded. */
+            readonly 200: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "application/json": components["schemas"]["OperationReceipt"];
+                };
+            };
+        };
+    };
+    readonly Runs_publishRoomMessage: {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header: {
+                readonly "X-Symmetry-Protocol-Version": components["parameters"]["ProtocolHeaders"];
+            };
+            readonly path: {
+                readonly run_id: components["schemas"]["Uuid"];
+            };
+            readonly cookie?: never;
+        };
+        readonly requestBody: {
+            readonly content: {
+                readonly "application/json": components["schemas"]["RoomMessageRequest"];
+            };
+        };
+        readonly responses: {
+            /** @description The request has succeeded. */
+            readonly 200: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "application/json": components["schemas"]["OperationReceipt"];
+                };
+            };
+        };
+    };
+    readonly Runs_steerApplied: {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header: {
+                readonly "X-Symmetry-Protocol-Version": components["parameters"]["ProtocolHeaders"];
+            };
+            readonly path: {
+                readonly command_id: components["schemas"]["Uuid"];
+                readonly run_id: components["schemas"]["Uuid"];
+            };
+            readonly cookie?: never;
+        };
+        readonly requestBody: {
+            readonly content: {
+                readonly "application/json": components["schemas"]["SteerAppliedRequest"];
+            };
+        };
+        readonly responses: {
+            /** @description The request has succeeded. */
+            readonly 200: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "application/json": components["schemas"]["OperationReceipt"];
+                };
+            };
+        };
+    };
+    readonly Runs_steerUnapplied: {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header: {
+                readonly "X-Symmetry-Protocol-Version": components["parameters"]["ProtocolHeaders"];
+            };
+            readonly path: {
+                readonly command_id: components["schemas"]["Uuid"];
+                readonly run_id: components["schemas"]["Uuid"];
+            };
+            readonly cookie?: never;
+        };
+        readonly requestBody: {
+            readonly content: {
+                readonly "application/json": components["schemas"]["SteerUnappliedRequest"];
+            };
+        };
+        readonly responses: {
+            /** @description The request has succeeded. */
+            readonly 200: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "application/json": components["schemas"]["OperationReceipt"];
+                };
+            };
+        };
+    };
+    readonly Runs_settleTerminal: {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header: {
+                readonly "X-Symmetry-Protocol-Version": components["parameters"]["ProtocolHeaders"];
+            };
+            readonly path: {
+                readonly run_id: components["schemas"]["Uuid"];
+                readonly transition_id: string;
+            };
+            readonly cookie?: never;
+        };
+        readonly requestBody: {
+            readonly content: {
+                readonly "application/json": components["schemas"]["TerminalTransition"];
+            };
+        };
+        readonly responses: {
+            /** @description The request has succeeded. */
+            readonly 200: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "application/json": components["schemas"]["OperationReceipt"];
+                };
+            };
+        };
+    };
+    readonly Runs_startTurn: {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header: {
+                readonly "X-Symmetry-Protocol-Version": components["parameters"]["ProtocolHeaders"];
+            };
+            readonly path: {
+                readonly run_id: components["schemas"]["Uuid"];
+            };
+            readonly cookie?: never;
+        };
+        readonly requestBody: {
+            readonly content: {
+                readonly "application/json": components["schemas"]["StartTurnRequest"];
+            };
+        };
+        readonly responses: {
+            /** @description The request has succeeded. */
+            readonly 200: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "application/json": components["schemas"]["OperationReceipt"];
+                };
+            };
+        };
+    };
+    readonly Workrooms_showSwitchHandoff: {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header: {
+                readonly "X-Symmetry-Protocol-Version": components["parameters"]["ProtocolHeaders"];
+            };
+            readonly path: {
+                readonly switch_id: components["schemas"]["Uuid"];
+            };
+            readonly cookie?: never;
+        };
+        readonly requestBody?: never;
+        readonly responses: {
+            /** @description The request has succeeded. */
+            readonly 200: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "application/json": components["schemas"]["OperationReceipt"];
+                };
+            };
+        };
+    };
+    readonly Workrooms_recordSwitchResumed: {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header: {
+                readonly "X-Symmetry-Protocol-Version": components["parameters"]["ProtocolHeaders"];
+            };
+            readonly path: {
+                readonly switch_id: components["schemas"]["Uuid"];
+            };
+            readonly cookie?: never;
+        };
+        readonly requestBody: {
+            readonly content: {
+                readonly "application/json": components["schemas"]["SwitchResumedRequest"];
+            };
+        };
+        readonly responses: {
+            /** @description The request has succeeded. */
+            readonly 200: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "application/json": components["schemas"]["OperationReceipt"];
+                };
+            };
+        };
+    };
+    readonly Tasks_pinArtifact: {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header: {
+                readonly "X-Symmetry-Protocol-Version": components["parameters"]["ProtocolHeaders"];
+            };
+            readonly path: {
+                readonly task_id: components["schemas"]["Uuid"];
+            };
+            readonly cookie?: never;
+        };
+        readonly requestBody: {
+            readonly content: {
+                readonly "application/json": components["schemas"]["ArtifactPinRequest"];
+            };
+        };
+        readonly responses: {
+            /** @description The request has succeeded. */
+            readonly 200: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "application/json": components["schemas"]["OperationReceipt"];
+                };
+            };
+        };
+    };
+    readonly Tasks_updateDiffProjection: {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header: {
+                readonly "X-Symmetry-Protocol-Version": components["parameters"]["ProtocolHeaders"];
+            };
+            readonly path: {
+                readonly task_id: components["schemas"]["Uuid"];
+            };
+            readonly cookie?: never;
+        };
+        readonly requestBody: {
+            readonly content: {
+                readonly "application/json": components["schemas"]["DiffProjectionRequest"];
+            };
+        };
+        readonly responses: {
+            /** @description The request has succeeded. */
+            readonly 200: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "application/json": components["schemas"]["OperationReceipt"];
+                };
+            };
+        };
+    };
+    readonly Tasks_takeDriver: {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header: {
+                readonly "X-Symmetry-Protocol-Version": components["parameters"]["ProtocolHeaders"];
+            };
+            readonly path: {
+                readonly task_id: components["schemas"]["Uuid"];
+            };
+            readonly cookie?: never;
+        };
+        readonly requestBody: {
+            readonly content: {
+                readonly "application/json": components["schemas"]["DriverCommand"];
+            };
+        };
+        readonly responses: {
+            /** @description The request has succeeded. */
+            readonly 200: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "application/json": components["schemas"]["OperationReceipt"];
+                };
+            };
+        };
+    };
+    readonly Tasks_gddControl: {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header: {
+                readonly "X-Symmetry-Protocol-Version": components["parameters"]["ProtocolHeaders"];
+            };
+            readonly path: {
+                readonly task_id: components["schemas"]["Uuid"];
+            };
+            readonly cookie?: never;
+        };
+        readonly requestBody: {
+            readonly content: {
+                readonly "application/json": components["schemas"]["GddControlAction"];
+            };
+        };
+        readonly responses: {
+            /** @description The request has succeeded. */
+            readonly 200: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "application/json": components["schemas"]["OperationReceipt"];
+                };
+            };
+        };
+    };
+    readonly Tasks_gddHumanGrant: {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header: {
+                readonly "X-Symmetry-Protocol-Version": components["parameters"]["ProtocolHeaders"];
+            };
+            readonly path: {
+                readonly task_id: components["schemas"]["Uuid"];
+            };
+            readonly cookie?: never;
+        };
+        readonly requestBody: {
+            readonly content: {
+                readonly "application/json": components["schemas"]["GddHumanGrantRequest"];
+            };
+        };
+        readonly responses: {
+            /** @description The request has succeeded and a new resource has been created as a result. */
+            readonly 201: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "application/json": components["schemas"]["OperationReceipt"];
+                };
+            };
+        };
+    };
+    readonly Tasks_pauseTakeover: {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header: {
+                readonly "X-Symmetry-Protocol-Version": components["parameters"]["ProtocolHeaders"];
+            };
+            readonly path: {
+                readonly task_id: components["schemas"]["Uuid"];
+            };
+            readonly cookie?: never;
+        };
+        readonly requestBody: {
+            readonly content: {
+                readonly "application/json": components["schemas"]["PauseTakeoverRequest"];
+            };
+        };
+        readonly responses: {
+            /** @description The request has succeeded. */
+            readonly 200: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "application/json": components["schemas"]["OperationReceipt"];
+                };
+            };
+        };
+    };
+    readonly Tasks_stageRelayTransfer: {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header: {
+                readonly "X-Symmetry-Protocol-Version": components["parameters"]["ProtocolHeaders"];
+            };
+            readonly path: {
+                readonly task_id: components["schemas"]["Uuid"];
+            };
+            readonly cookie?: never;
+        };
+        readonly requestBody: {
+            readonly content: {
+                readonly "application/json": components["schemas"]["RelayStageRequest"];
+            };
+        };
+        readonly responses: {
+            /** @description The request has succeeded. */
+            readonly 200: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "application/json": components["schemas"]["OperationReceipt"];
+                };
+            };
+        };
+    };
+    readonly Tasks_switchAgent: {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header: {
+                readonly "X-Symmetry-Protocol-Version": components["parameters"]["ProtocolHeaders"];
+            };
+            readonly path: {
+                readonly task_id: components["schemas"]["Uuid"];
+            };
+            readonly cookie?: never;
+        };
+        readonly requestBody: {
+            readonly content: {
+                readonly "application/json": components["schemas"]["SwitchAgentRequest"];
+            };
+        };
+        readonly responses: {
+            /** @description The request has been accepted for processing, but processing has not yet completed. */
+            readonly 202: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "application/json": components["schemas"]["OperationReceipt"];
+                };
+            };
+        };
+    };
+    readonly Webhooks_azureDevOpsWebhook: {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: {
+                readonly "X-Symmetry-Protocol-Version"?: components["parameters"]["OptionalProtocolHeaders"];
+            };
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly requestBody: {
+            readonly content: {
+                readonly "application/json": components["schemas"]["WebhookEnvelope"];
+            };
+        };
+        readonly responses: {
+            /** @description The request has succeeded. */
+            readonly 200: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "application/json": components["schemas"]["OperationAck"];
+                };
+            };
+        };
+    };
+    readonly Webhooks_githubWebhook: {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: {
+                readonly "X-Symmetry-Protocol-Version"?: components["parameters"]["OptionalProtocolHeaders"];
+            };
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly requestBody: {
+            readonly content: {
+                readonly "application/json": components["schemas"]["WebhookEnvelope"];
+            };
+        };
+        readonly responses: {
+            /** @description The request has succeeded. */
+            readonly 200: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "application/json": components["schemas"]["OperationAck"];
+                };
+            };
+        };
+    };
+    readonly Workrooms_admitNextRun: {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header: {
+                readonly "X-Symmetry-Protocol-Version": components["parameters"]["ProtocolHeaders"];
+            };
+            readonly path: {
+                readonly workroom_id: components["schemas"]["Uuid"];
+            };
+            readonly cookie?: never;
+        };
+        readonly requestBody: {
+            readonly content: {
+                readonly "application/json": components["schemas"]["WorkroomAdmitRequest"];
+            };
+        };
+        readonly responses: {
+            /** @description The request has succeeded. */
+            readonly 200: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "application/json": components["schemas"]["OperationReceipt"];
+                };
+            };
+        };
+    };
+    readonly Workrooms_listWorkroomEvents: {
+        readonly parameters: {
+            readonly query?: {
+                readonly after_seq?: number;
+                readonly before_seq?: number;
+                readonly limit?: number;
+                readonly to_seq?: number;
+            };
+            readonly header: {
+                readonly "X-Symmetry-Protocol-Version": components["parameters"]["ProtocolHeaders"];
+            };
+            readonly path: {
+                readonly workroom_id: components["schemas"]["Uuid"];
+            };
+            readonly cookie?: never;
+        };
+        readonly requestBody?: never;
+        readonly responses: {
+            /** @description The request has succeeded. */
+            readonly 200: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "application/json": components["schemas"]["PortalPage"];
+                };
+            };
+        };
+    };
+    readonly Workrooms_redactRoomEvent: {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header: {
+                readonly "X-Symmetry-Protocol-Version": components["parameters"]["ProtocolHeaders"];
+            };
+            readonly path: {
+                readonly seq: number;
+                readonly workroom_id: components["schemas"]["Uuid"];
+            };
+            readonly cookie?: never;
+        };
+        readonly requestBody: {
+            readonly content: {
+                readonly "application/json": components["schemas"]["RedactEventRequest"];
+            };
+        };
+        readonly responses: {
+            /** @description The request has succeeded. */
+            readonly 200: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "application/json": components["schemas"]["OperationReceipt"];
+                };
+            };
+        };
+    };
+    readonly Workrooms_subscribeThread: {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header: {
+                readonly "X-Symmetry-Protocol-Version": components["parameters"]["ProtocolHeaders"];
+            };
+            readonly path: {
+                readonly thread_id: components["schemas"]["Uuid"];
+                readonly workroom_id: components["schemas"]["Uuid"];
+            };
+            readonly cookie?: never;
+        };
+        readonly requestBody?: never;
+        readonly responses: {
+            /** @description The request has succeeded. */
+            readonly 200: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "application/json": components["schemas"]["OperationReceipt"];
+                };
+            };
+        };
+    };
+    readonly Workrooms_summarizeThread: {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header: {
+                readonly "X-Symmetry-Protocol-Version": components["parameters"]["ProtocolHeaders"];
+            };
+            readonly path: {
+                readonly thread_id: components["schemas"]["Uuid"];
+                readonly workroom_id: components["schemas"]["Uuid"];
+            };
+            readonly cookie?: never;
+        };
+        readonly requestBody: {
+            readonly content: {
+                readonly "application/json": components["schemas"]["ThreadSummarizeRequest"];
+            };
+        };
+        readonly responses: {
+            /** @description The request has succeeded. */
+            readonly 200: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "application/json": components["schemas"]["OperationReceipt"];
+                };
+            };
+        };
+    };
+    readonly Health_healthz: {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: {
+                readonly "X-Symmetry-Protocol-Version"?: components["parameters"]["OptionalProtocolHeaders"];
+            };
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly requestBody?: never;
+        readonly responses: {
+            /** @description The request has succeeded. */
+            readonly 200: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "application/json": components["schemas"]["OperationAck"];
+                };
+            };
+        };
+    };
+    readonly Health_livez: {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: {
+                readonly "X-Symmetry-Protocol-Version"?: components["parameters"]["OptionalProtocolHeaders"];
+            };
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly requestBody?: never;
+        readonly responses: {
+            /** @description The request has succeeded. */
+            readonly 200: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "application/json": components["schemas"]["OperationAck"];
+                };
+            };
+        };
+    };
+    readonly Health_readyz: {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: {
+                readonly "X-Symmetry-Protocol-Version"?: components["parameters"]["OptionalProtocolHeaders"];
+            };
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly requestBody?: never;
+        readonly responses: {
+            /** @description The request has succeeded. */
+            readonly 200: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "application/json": components["schemas"]["OperationAck"];
+                };
+            };
+        };
+    };
+    readonly Mcp_mcpSymmetry: {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header: {
+                readonly "X-Symmetry-Protocol-Version": components["parameters"]["ProtocolHeaders"];
+            };
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly requestBody: {
+            readonly content: {
+                readonly "application/json": components["schemas"]["McpRequest"];
+            };
+        };
+        readonly responses: {
+            /** @description The request has succeeded. */
+            readonly 200: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "application/json": components["schemas"]["McpResponse"];
+                };
+            };
+        };
+    };
+    readonly Shell_portalShell: {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: {
+                readonly "X-Symmetry-Protocol-Version"?: components["parameters"]["OptionalProtocolHeaders"];
+            };
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly requestBody?: never;
+        readonly responses: {
+            /** @description The request has succeeded. */
+            readonly 200: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "text/html; charset=utf-8": string;
+                };
+            };
+        };
+    };
+    readonly Shell_portalCatchAll: {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: {
+                readonly "X-Symmetry-Protocol-Version"?: components["parameters"]["OptionalProtocolHeaders"];
+            };
+            readonly path: {
+                readonly path: string;
+            };
+            readonly cookie?: never;
+        };
+        readonly requestBody?: never;
+        readonly responses: {
+            /** @description The request has succeeded. */
+            readonly 200: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "text/html; charset=utf-8": string;
+                };
+            };
+        };
+    };
+    readonly Portal_portalMemoryNotes: {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header: {
+                readonly "X-Symmetry-Protocol-Version": components["parameters"]["ProtocolHeaders"];
+            };
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly requestBody?: never;
+        readonly responses: {
+            /** @description The request has succeeded. */
+            readonly 200: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "application/json": components["schemas"]["PortalPage"];
+                };
+            };
+        };
+    };
+    readonly Portal_portalPinMemoryNote: {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header: {
+                readonly "X-Symmetry-Protocol-Version": components["parameters"]["ProtocolHeaders"];
+            };
+            readonly path: {
+                readonly note_id: components["schemas"]["Uuid"];
+            };
+            readonly cookie?: never;
+        };
+        readonly requestBody: {
+            readonly content: {
+                readonly "application/json": components["schemas"]["PinMemoryNoteRequest"];
+            };
+        };
+        readonly responses: {
+            /** @description The request has succeeded. */
+            readonly 200: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "application/json": components["schemas"]["OperationReceipt"];
+                };
+            };
+        };
+    };
+    readonly Portal_portalMemoryNoteRevisions: {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header: {
+                readonly "X-Symmetry-Protocol-Version": components["parameters"]["ProtocolHeaders"];
+            };
+            readonly path: {
+                readonly note_id: components["schemas"]["Uuid"];
+            };
+            readonly cookie?: never;
+        };
+        readonly requestBody?: never;
+        readonly responses: {
+            /** @description The request has succeeded. */
+            readonly 200: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "application/json": components["schemas"]["PortalPage"];
+                };
+            };
+        };
+    };
+    readonly Portal_portalArchiveSessions: {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header: {
+                readonly "X-Symmetry-Protocol-Version": components["parameters"]["ProtocolHeaders"];
+            };
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly requestBody?: never;
+        readonly responses: {
+            /** @description The request has succeeded. */
+            readonly 200: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "application/json": components["schemas"]["PortalPage"];
+                };
+            };
+        };
+    };
+    readonly Portal_portalSessionTurns: {
+        readonly parameters: {
+            readonly query?: {
+                readonly cursor?: number;
+                readonly limit?: number;
+            };
+            readonly header: {
+                readonly "X-Symmetry-Protocol-Version": components["parameters"]["ProtocolHeaders"];
+            };
+            readonly path: {
+                readonly session_id: components["schemas"]["Uuid"];
+            };
+            readonly cookie?: never;
+        };
+        readonly requestBody?: never;
+        readonly responses: {
+            /** @description The request has succeeded. */
+            readonly 200: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "application/json": components["schemas"]["PortalPage"];
+                };
+            };
+        };
+    };
+    readonly Auth_devLogin: {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header: {
+                readonly "X-Symmetry-Protocol-Version": components["parameters"]["ProtocolHeaders"];
+            };
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly requestBody?: never;
+        readonly responses: {
+            /** @description The request has succeeded and a new resource has been created as a result. */
+            readonly 201: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "application/json": components["schemas"]["AuthSession"];
+                };
+            };
+        };
+    };
+    readonly Auth_loginStart: {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header: {
+                readonly "X-Symmetry-Protocol-Version": components["parameters"]["ProtocolHeaders"];
+            };
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly requestBody: {
+            readonly content: {
+                readonly "application/json": components["schemas"]["LoginStartRequest"];
+            };
+        };
+        readonly responses: {
+            /** @description The request has succeeded. */
+            readonly 200: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "application/json": components["schemas"]["LoginStartResponse"];
+                };
+            };
+        };
+    };
+    readonly Auth_loginSession: {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header: {
+                readonly "X-Symmetry-Protocol-Version": components["parameters"]["ProtocolHeaders"];
+            };
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly requestBody: {
+            readonly content: {
+                readonly "application/json": components["schemas"]["LoginSessionRequest"];
+            };
+        };
+        readonly responses: {
+            /** @description The request has succeeded and a new resource has been created as a result. */
+            readonly 201: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "application/json": components["schemas"]["AuthSession"];
+                };
+            };
+        };
+    };
+    readonly Portal_portalBoard: {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header: {
+                readonly "X-Symmetry-Protocol-Version": components["parameters"]["ProtocolHeaders"];
+            };
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly requestBody?: never;
+        readonly responses: {
+            /** @description The request has succeeded. */
+            readonly 200: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "application/json": components["schemas"]["PortalPage"];
+                };
+            };
+        };
+    };
+    readonly Portal_portalFleet: {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header: {
+                readonly "X-Symmetry-Protocol-Version": components["parameters"]["ProtocolHeaders"];
+            };
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly requestBody?: never;
+        readonly responses: {
+            /** @description The request has succeeded. */
+            readonly 200: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "application/json": components["schemas"]["PortalPage"];
+                };
+            };
+        };
+    };
+    readonly Portal_portalInbox: {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header: {
+                readonly "X-Symmetry-Protocol-Version": components["parameters"]["ProtocolHeaders"];
+            };
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly requestBody?: never;
+        readonly responses: {
+            /** @description The request has succeeded. */
+            readonly 200: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "application/json": components["schemas"]["PortalPage"];
+                };
+            };
+        };
+    };
+    readonly Harness_userHarnessDrift: {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header: {
+                readonly "X-Symmetry-Protocol-Version": components["parameters"]["ProtocolHeaders"];
+            };
+            readonly path: {
+                readonly instance_id: components["schemas"]["Uuid"];
+            };
+            readonly cookie?: never;
+        };
+        readonly requestBody?: never;
+        readonly responses: {
+            /** @description The request has succeeded. */
+            readonly 200: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "application/json": components["schemas"]["HarnessDrift"];
+                };
+            };
+        };
+    };
+    readonly Auth_logout: {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header: {
+                readonly "X-Symmetry-Protocol-Version": components["parameters"]["ProtocolHeaders"];
+            };
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly requestBody?: never;
+        readonly responses: {
+            /** @description There is no content to send for this request, but the headers may be useful. */
+            readonly 204: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    readonly Auth_showSession: {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header: {
+                readonly "X-Symmetry-Protocol-Version": components["parameters"]["ProtocolHeaders"];
+            };
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly requestBody?: never;
+        readonly responses: {
+            /** @description The request has succeeded. */
+            readonly 200: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "application/json": components["schemas"]["AuthSession"];
+                };
+            };
+        };
+    };
+    readonly Tasks_createTask: {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header: {
+                readonly "X-Symmetry-Protocol-Version": components["parameters"]["ProtocolHeaders"];
+            };
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly requestBody: {
+            readonly content: {
+                readonly "application/json": components["schemas"]["CreateTaskRequest"];
+            };
+        };
+        readonly responses: {
+            /** @description The request has succeeded and a new resource has been created as a result. */
+            readonly 201: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "application/json": components["schemas"]["OperationReceipt"];
+                };
+            };
+        };
+    };
+    readonly Tasks_updateTaskState: {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header: {
+                readonly "X-Symmetry-Protocol-Version": components["parameters"]["ProtocolHeaders"];
+            };
+            readonly path: {
+                readonly task_id: components["schemas"]["Uuid"];
+            };
+            readonly cookie?: never;
+        };
+        readonly requestBody: {
+            readonly content: {
+                readonly "application/json": components["schemas"]["UpdateTaskStateRequest"];
+            };
+        };
+        readonly responses: {
+            /** @description The request has succeeded. */
+            readonly 200: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "application/json": components["schemas"]["OperationReceipt"];
+                };
+            };
+        };
+    };
+    readonly Portal_workroomOverview: {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header: {
+                readonly "X-Symmetry-Protocol-Version": components["parameters"]["ProtocolHeaders"];
+            };
+            readonly path: {
+                readonly workroom_id: components["schemas"]["Uuid"];
+            };
+            readonly cookie?: never;
+        };
+        readonly requestBody?: never;
+        readonly responses: {
+            /** @description The request has succeeded. */
+            readonly 200: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "application/json": components["schemas"]["PortalPage"];
+                };
+            };
+        };
+    };
+    readonly Portal_relayInvite: {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header: {
+                readonly "X-Symmetry-Protocol-Version": components["parameters"]["ProtocolHeaders"];
+            };
+            readonly path: {
+                readonly workroom_id: components["schemas"]["Uuid"];
+            };
+            readonly cookie?: never;
+        };
+        readonly requestBody: {
+            readonly content: {
+                readonly "application/json": components["schemas"]["RelayInviteRequest"];
+            };
+        };
+        readonly responses: {
+            /** @description The request has succeeded. */
+            readonly 200: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "application/json": components["schemas"]["OperationReceipt"];
+                };
+            };
+        };
+    };
+    readonly Auth_createWsGrant: {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header: {
+                readonly "X-Symmetry-Protocol-Version": components["parameters"]["ProtocolHeaders"];
+            };
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly requestBody?: never;
+        readonly responses: {
+            /** @description The request has succeeded and a new resource has been created as a result. */
+            readonly 201: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "application/json": components["schemas"]["TokenGrant"];
+                };
+            };
+        };
+    };
+    readonly Shell_portalAuthCallback: {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: {
+                readonly "X-Symmetry-Protocol-Version"?: components["parameters"]["OptionalProtocolHeaders"];
+            };
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly requestBody?: never;
+        readonly responses: {
+            /** @description The request has succeeded. */
+            readonly 200: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "text/html; charset=utf-8": string;
+                };
+            };
+        };
+    };
+}

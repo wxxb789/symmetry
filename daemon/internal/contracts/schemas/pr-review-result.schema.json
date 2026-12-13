@@ -1,28 +1,87 @@
 {
-  "$schema": "http://json-schema.org/draft-07/schema#",
-  "$id": "https://symmetry.dev/contracts/v2/pr-review-result.schema.json",
-  "title": "Tool-Free PR Review Result",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://symmetry.dev/contracts/generated/schemas/pr-review-result.schema.json",
   "type": "object",
-  "additionalProperties": false,
-  "required": ["schema_version", "packet_id", "summary_markdown", "findings"],
   "properties": {
-    "schema_version": {"const": "symmetry.v2.pr_review_result"},
-    "packet_id": {"type": "string", "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"},
-    "summary_markdown": {"type": "string", "minLength": 1, "maxLength": 16384},
+    "schema_version": {
+      "type": "string",
+      "const": "symmetry.v2.pr_review_result"
+    },
+    "packet_id": {
+      "$ref": "uuid.schema.json"
+    },
+    "summary_markdown": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 16384
+    },
     "findings": {
       "type": "array",
-      "maxItems": 100,
       "items": {
-        "type": "object",
-        "additionalProperties": false,
-        "required": ["path", "line", "severity", "body"],
-        "properties": {
-          "path": {"type": "string", "minLength": 1, "maxLength": 512},
-          "line": {"type": "integer", "minimum": 1, "maximum": 9007199254740991},
-          "severity": {"type": "string", "enum": ["info", "low", "medium", "high", "critical"]},
-          "body": {"type": "string", "minLength": 1, "maxLength": 4096}
-        }
-      }
+        "$ref": "#/$defs/PrReviewResultFindingsItemValue"
+      },
+      "maxItems": 100
     }
-  }
+  },
+  "required": [
+    "schema_version",
+    "packet_id",
+    "summary_markdown",
+    "findings"
+  ],
+  "$defs": {
+    "PrReviewResultFindingsItemValue": {
+      "type": "object",
+      "properties": {
+        "path": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512
+        },
+        "line": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "severity": {
+          "anyOf": [
+            {
+              "type": "string",
+              "const": "info"
+            },
+            {
+              "type": "string",
+              "const": "low"
+            },
+            {
+              "type": "string",
+              "const": "medium"
+            },
+            {
+              "type": "string",
+              "const": "high"
+            },
+            {
+              "type": "string",
+              "const": "critical"
+            }
+          ],
+          "unevaluatedProperties": false
+        },
+        "body": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096
+        }
+      },
+      "required": [
+        "path",
+        "line",
+        "severity",
+        "body"
+      ],
+      "additionalProperties": false
+    }
+  },
+  "additionalProperties": false
 }

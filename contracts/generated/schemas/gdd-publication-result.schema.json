@@ -1,0 +1,292 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://symmetry.dev/contracts/generated/schemas/gdd-publication-result.schema.json",
+  "type": "object",
+  "properties": {
+    "schema_version": {
+      "type": "string",
+      "const": "symmetry.v2.gdd_publication_result"
+    },
+    "action_key": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9:_-]{8,256}$"
+    },
+    "task_id": {
+      "$ref": "uuid.schema.json"
+    },
+    "stage": {
+      "anyOf": [
+        {
+          "type": "string",
+          "const": "publish"
+        },
+        {
+          "type": "string",
+          "const": "review"
+        }
+      ],
+      "unevaluatedProperties": false
+    },
+    "subject_commit_oid": {
+      "$ref": "git-oid.schema.json"
+    },
+    "state": {
+      "anyOf": [
+        {
+          "type": "string",
+          "const": "succeeded"
+        },
+        {
+          "type": "string",
+          "const": "already_issued"
+        },
+        {
+          "type": "string",
+          "const": "potentially_issued"
+        },
+        {
+          "type": "string",
+          "const": "aborted_before_send"
+        },
+        {
+          "type": "string",
+          "const": "failed"
+        },
+        {
+          "type": "string",
+          "const": "unknown_needs_readback"
+        }
+      ],
+      "unevaluatedProperties": false
+    },
+    "remote_receipt": {
+      "$ref": "#/$defs/GddPublicationResultRemoteReceiptValue"
+    }
+  },
+  "required": [
+    "schema_version",
+    "action_key",
+    "task_id",
+    "stage",
+    "subject_commit_oid",
+    "state",
+    "remote_receipt"
+  ],
+  "$defs": {
+    "GddPublicationResultRemoteReceiptValue": {
+      "type": "object",
+      "properties": {
+        "provider": {
+          "anyOf": [
+            {
+              "type": "string",
+              "const": "github"
+            },
+            {
+              "type": "string",
+              "const": "azure_devops"
+            }
+          ],
+          "unevaluatedProperties": false
+        },
+        "outcome": {
+          "anyOf": [
+            {
+              "type": "string",
+              "const": "created"
+            },
+            {
+              "type": "string",
+              "const": "updated"
+            },
+            {
+              "type": "string",
+              "const": "found"
+            },
+            {
+              "type": "string",
+              "const": "posted"
+            },
+            {
+              "type": "string",
+              "const": "rejected"
+            },
+            {
+              "type": "string",
+              "const": "unverified"
+            },
+            {
+              "type": "string",
+              "const": "remote_head_mismatch"
+            },
+            {
+              "type": "string",
+              "const": "transport_failed"
+            },
+            {
+              "type": "string",
+              "const": "human_confirmation_required"
+            },
+            {
+              "type": "string",
+              "const": "aborted_before_send"
+            }
+          ],
+          "unevaluatedProperties": false
+        },
+        "aborted_phase": {
+          "anyOf": [
+            {
+              "type": "string",
+              "const": "pre_push"
+            },
+            {
+              "type": "string",
+              "const": "pre_post"
+            },
+            {
+              "type": "string",
+              "const": "preflight"
+            },
+            {
+              "type": "string",
+              "const": "journal_error"
+            },
+            {
+              "type": "string",
+              "const": "auth_blocked"
+            },
+            {
+              "type": "string",
+              "const": "credential_error"
+            }
+          ],
+          "unevaluatedProperties": false
+        },
+        "pr_number": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "pr_state": {
+          "anyOf": [
+            {
+              "type": "string",
+              "const": "open"
+            },
+            {
+              "type": "string",
+              "const": "closed"
+            },
+            {
+              "type": "string",
+              "const": "merged"
+            },
+            {
+              "type": "string",
+              "const": "abandoned"
+            }
+          ],
+          "unevaluatedProperties": false
+        },
+        "head_oid": {
+          "$ref": "git-oid.schema.json"
+        },
+        "commit_oid": {
+          "$ref": "git-oid.schema.json"
+        },
+        "review_id": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "iteration_id": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "minimum": 1,
+          "maximum": 9007199254740991,
+          "unevaluatedProperties": false
+        },
+        "actor": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "maxLength": 256,
+          "unevaluatedProperties": false
+        },
+        "source_ref": {
+          "type": "string",
+          "maxLength": 512
+        },
+        "base_ref": {
+          "type": "string",
+          "maxLength": 512
+        },
+        "fork_source_repository_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "maxLength": 256,
+          "unevaluatedProperties": false
+        },
+        "verification": {
+          "anyOf": [
+            {
+              "type": "string",
+              "const": "head_ref_oid"
+            },
+            {
+              "type": "string",
+              "const": "fork_source_ref"
+            },
+            {
+              "type": "string",
+              "const": "commit_bound"
+            },
+            {
+              "type": "string",
+              "const": "iteration_bound"
+            },
+            {
+              "type": "string",
+              "const": "none"
+            }
+          ],
+          "unevaluatedProperties": false
+        },
+        "verified_head_oid": {
+          "type": "boolean"
+        },
+        "verified_source_ref": {
+          "type": "boolean"
+        },
+        "detail": {
+          "type": "string",
+          "maxLength": 1024
+        }
+      },
+      "required": [
+        "provider",
+        "outcome"
+      ],
+      "additionalProperties": false
+    }
+  },
+  "additionalProperties": false
+}

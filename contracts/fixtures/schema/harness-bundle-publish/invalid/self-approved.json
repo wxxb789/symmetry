@@ -1,0 +1,10 @@
+{
+  "schema_version": "symmetry.v2.harness_bundle_publish",
+  "executable_change_acknowledged": true,
+  "approved_by_user_id": "0192f5b4-5555-7555-8555-555555555555",
+  "revision": {
+    "manifest_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "git_commit_oid": "",
+    "artifacts": []
+  }
+}

@@ -1,0 +1,17 @@
+emit:
+  - "@typespec/openapi3"
+  - "@typespec/json-schema"
+warn-as-error: true
+options:
+  "@typespec/openapi3":
+    emitter-output-dir: "{output-dir}/openapi"
+    output-file: "openapi.json"
+    file-type: "json"
+    openapi-versions: ["3.1.0"]
+    seal-object-schemas: true
+  "@typespec/json-schema":
+    emitter-output-dir: "{output-dir}/schemas"
+    file-type: "json"
+    emitAllRefs: false
+    seal-object-schemas: true
+    int64-strategy: "number"

@@ -1,0 +1,31 @@
+{
+  "schema_version": "symmetry.v2.switch_completion",
+  "switch_id": "0193ad20-0000-7000-8000-000000000005",
+  "worktree_id": "0193ac01-0000-7000-8000-000000000006",
+  "from_run_id": "0193ad09-0000-7000-8000-000000000007",
+  "outcome": "completed",
+  "stop_proof": {
+    "wait_stopped": true,
+    "os_mechanism": "linux_process_group",
+    "launch_id": "launch-0193ad20",
+    "receipt_id": "receipt-0193ad20",
+    "owner_session_id": "sess-claude-native-1",
+    "claim_id": "0193ac02-0000-7000-8000-000000000008",
+    "generation": 2,
+    "runtime_epoch": 0
+  },
+  "fidelity": {
+    "converted": true,
+    "installed": true,
+    "loaded": true,
+    "resumed": true,
+    "seeded_target_session_id": "0193ad22-0000-7000-8000-000000000009",
+    "losses": {
+      "encrypted_thinking_stripped": 1,
+      "role_flattened": 0,
+      "aborted_partial_tool": 0,
+      "truncated_tool_output": 0,
+      "fallback_constructed_context": 0
+    }
+  }
+}

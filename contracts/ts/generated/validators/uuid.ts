@@ -1,0 +1,3 @@
+import * as v from "valibot";
+
+export const uuid = v.pipe(v.string(), v.regex(new RegExp("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")));

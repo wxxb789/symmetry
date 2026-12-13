@@ -1,6 +1,10 @@
 packages:
   - "contracts"
+  - "contracts/tooling"
   - "frontend"
 registry: https://registry.npmjs.org/
+overrides:
+  "@typespec/asset-emitter": 0.79.0
+  "@typespec/openapi": 1.9.0
 allowBuilds:
   esbuild: false

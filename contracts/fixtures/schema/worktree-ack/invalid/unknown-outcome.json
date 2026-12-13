@@ -1,0 +1,8 @@
+{
+  "schema_version": "symmetry.v2.worktree_ack",
+  "instance_id": "0192f5b4-1111-7111-8111-111111111111",
+  "local_worktree_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "state": "writer",
+  "lock_version": 1,
+  "outcome": "stolen"
+}

@@ -1,0 +1,12 @@
+{
+  "schema_version": "symmetry.v2.pr_review_submission",
+  "task_id": "0193ad10-0000-7000-8000-000000000010",
+  "action_key": "prreview:submit:0f4c2a91",
+  "admission_disposition": "fresh",
+  "provider": "github",
+  "repository": "acme/widgets",
+  "pr_number": 12,
+  "commit_oid": "2222222222222222222222222222222222222222",
+  "event": "COMMENT",
+  "body_markdown": "Symmetry automated review: one medium finding."
+}

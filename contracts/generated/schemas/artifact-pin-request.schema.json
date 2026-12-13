@@ -1,0 +1,54 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://symmetry.dev/contracts/generated/schemas/artifact-pin-request.schema.json",
+  "type": "object",
+  "properties": {
+    "artifact_key": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256
+    },
+    "title": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 512
+    },
+    "kind": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64
+    },
+    "uri": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "maxLength": 2048,
+      "unevaluatedProperties": false
+    },
+    "sha256": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "pattern": "^([0-9a-f]{64}|)$",
+      "unevaluatedProperties": false
+    },
+    "metadata": {
+      "maxProperties": 64
+    }
+  },
+  "required": [
+    "artifact_key",
+    "title"
+  ],
+  "additionalProperties": false
+}

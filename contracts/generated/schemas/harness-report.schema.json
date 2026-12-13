@@ -1,0 +1,259 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://symmetry.dev/contracts/generated/schemas/harness-report.schema.json",
+  "type": "object",
+  "properties": {
+    "kind": {
+      "$ref": "harness-kind.schema.json"
+    },
+    "executable": {
+      "type": "string",
+      "minLength": 0,
+      "maxLength": 1024
+    },
+    "installed": {
+      "type": "boolean"
+    },
+    "version": {
+      "type": "string",
+      "minLength": 0,
+      "maxLength": 128
+    },
+    "version_source": {
+      "anyOf": [
+        {
+          "type": "string",
+          "const": "executable_probe"
+        },
+        {
+          "type": "string",
+          "const": "unparsed"
+        }
+      ],
+      "unevaluatedProperties": false
+    },
+    "capabilities": {
+      "$ref": "#/$defs/HarnessReportCapabilities"
+    },
+    "declared_capabilities": {
+      "$ref": "#/$defs/HarnessReportCapabilities"
+    },
+    "verified": {
+      "$ref": "#/$defs/HarnessReportVerifiedValue"
+    },
+    "limitations": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "maxItems": 8
+    },
+    "models": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/HarnessReportModelsItemValue"
+      },
+      "maxItems": 64
+    },
+    "model_source": {
+      "anyOf": [
+        {
+          "type": "string",
+          "const": "listed"
+        },
+        {
+          "type": "string",
+          "const": "not_advertised"
+        },
+        {
+          "type": "string",
+          "const": "failed"
+        }
+      ],
+      "unevaluatedProperties": false
+    },
+    "probe_errors": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/HarnessReportProbeErrorsItemValue"
+      },
+      "maxItems": 8
+    },
+    "probed_at": {
+      "$ref": "timestamp-nano.schema.json"
+    },
+    "probe_timed_out": {
+      "type": "boolean"
+    },
+    "output_overflow": {
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "kind",
+    "installed",
+    "version_source",
+    "capabilities",
+    "declared_capabilities",
+    "verified",
+    "models",
+    "model_source",
+    "probed_at",
+    "probe_timed_out",
+    "output_overflow"
+  ],
+  "$defs": {
+    "HarnessReportCapabilities": {
+      "type": "object",
+      "properties": {
+        "start": {
+          "type": "boolean"
+        },
+        "stream_events": {
+          "type": "boolean"
+        },
+        "cancel": {
+          "type": "boolean"
+        },
+        "steer_mode": {
+          "anyOf": [
+            {
+              "type": "string",
+              "const": "native_mid_turn"
+            },
+            {
+              "type": "string",
+              "const": "next_turn"
+            },
+            {
+              "type": "string",
+              "const": "unsupported"
+            }
+          ],
+          "unevaluatedProperties": false
+        },
+        "resume": {
+          "type": "boolean"
+        },
+        "readonly_enforcement": {
+          "anyOf": [
+            {
+              "type": "string",
+              "const": "os_sandbox"
+            },
+            {
+              "type": "string",
+              "const": "tool_flag_only"
+            },
+            {
+              "type": "string",
+              "const": "none"
+            }
+          ],
+          "unevaluatedProperties": false
+        },
+        "local_ccc_target": {
+          "type": "boolean"
+        },
+        "approval_bridge": {
+          "type": "boolean"
+        },
+        "usage_reporting": {
+          "anyOf": [
+            {
+              "type": "string",
+              "const": "exact"
+            },
+            {
+              "type": "string",
+              "const": "tokens_only"
+            },
+            {
+              "type": "string",
+              "const": "unknown"
+            }
+          ],
+          "unevaluatedProperties": false
+        }
+      },
+      "required": [
+        "start",
+        "stream_events",
+        "cancel",
+        "steer_mode",
+        "resume",
+        "readonly_enforcement",
+        "local_ccc_target",
+        "approval_bridge",
+        "usage_reporting"
+      ],
+      "additionalProperties": false
+    },
+    "HarnessReportVerifiedValue": {
+      "type": "object",
+      "properties": {
+        "executable_resolved": {
+          "type": "boolean"
+        },
+        "version_responded": {
+          "type": "boolean"
+        },
+        "local_ccc_resolved": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "executable_resolved",
+        "version_responded",
+        "local_ccc_resolved"
+      ],
+      "additionalProperties": false
+    },
+    "HarnessReportModelsItemValue": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "source": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        }
+      },
+      "required": [
+        "id",
+        "source"
+      ],
+      "additionalProperties": false
+    },
+    "HarnessReportProbeErrorsItemValue": {
+      "type": "object",
+      "properties": {
+        "stage": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32
+        },
+        "code": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "detail": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 200
+        }
+      },
+      "required": [
+        "stage",
+        "code"
+      ],
+      "additionalProperties": false
+    }
+  },
+  "additionalProperties": false
+}

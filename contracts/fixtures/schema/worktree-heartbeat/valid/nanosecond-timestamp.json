@@ -1,0 +1,68 @@
+{
+  "schema_version": "symmetry.v2.worktree_heartbeat",
+  "instance_id": "0192f5b4-1111-7111-8111-111111111111",
+  "generated_at": "2026-12-09T10:00:00.123456789Z",
+  "worktrees": [
+    {
+      "local_worktree_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "claim": {
+        "state": "unclaimed"
+      },
+      "read_only": {"branch": "main", "head": "cfaf081c00000000000000000000000000000000", "dirty": false, "changed_paths": 0},
+      "reported_at": "2026-12-09T10:00:00.123456789Z"
+    }
+  ],
+  "harnesses": [
+    {
+      "kind": "pi",
+      "installed": false,
+      "version_source": "unparsed",
+      "capabilities": {
+        "start": false,
+        "stream_events": false,
+        "cancel": false,
+        "steer_mode": "unsupported",
+        "resume": false,
+        "readonly_enforcement": "none",
+        "local_ccc_target": false,
+        "approval_bridge": false,
+        "usage_reporting": "unknown"
+      },
+      "declared_capabilities": {
+        "start": false,
+        "stream_events": true,
+        "cancel": true,
+        "steer_mode": "next_turn",
+        "resume": true,
+        "readonly_enforcement": "tool_flag_only",
+        "local_ccc_target": false,
+        "approval_bridge": false,
+        "usage_reporting": "unknown"
+      },
+      "verified": {"executable_resolved": false, "version_responded": false, "local_ccc_resolved": false},
+      "models": [],
+      "model_source": "not_advertised",
+      "probed_at": "2026-12-09T10:00:00.123456789Z",
+      "probe_timed_out": false,
+      "output_overflow": false
+    }
+  ],
+  "harness": {
+    "bundle_revision_id": "0192f5b4-4444-7444-8444-444444444444",
+    "manifest_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "drift": {"missing": [], "modified": [], "untracked": [], "pending_approval": [], "merge_required": []},
+    "pending_merge_proposals": 0,
+    "provenance": [
+      {
+        "artifact_id": "skill-a",
+        "kind": "skill",
+        "scope": "team",
+        "target_path": "~/.agents/skills/team--a",
+        "bundle_revision_id": "0192f5b4-4444-7444-8444-444444444444",
+        "content_sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+        "received_at": "2026-12-09T10:00:00.123456789Z",
+        "summary": "skill-a installed"
+      }
+    ]
+  }
+}

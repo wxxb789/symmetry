@@ -1,0 +1,22 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://symmetry.dev/contracts/generated/schemas/relay-complete-request.schema.json",
+  "type": "object",
+  "properties": {
+    "verified_candidate_oid": {
+      "$ref": "git-oid.schema.json"
+    },
+    "target_worktree_id": {
+      "$ref": "uuid.schema.json"
+    },
+    "verified_manifest_sha256": {
+      "$ref": "sha256-hex.schema.json"
+    }
+  },
+  "required": [
+    "verified_candidate_oid",
+    "target_worktree_id",
+    "verified_manifest_sha256"
+  ],
+  "additionalProperties": false
+}

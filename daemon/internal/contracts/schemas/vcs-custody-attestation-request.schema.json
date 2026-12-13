@@ -1,0 +1,80 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://symmetry.dev/contracts/generated/schemas/vcs-custody-attestation-request.schema.json",
+  "type": "object",
+  "properties": {
+    "provider": {
+      "anyOf": [
+        {
+          "type": "string",
+          "const": "github"
+        },
+        {
+          "type": "string",
+          "const": "azure_devops"
+        }
+      ],
+      "unevaluatedProperties": false
+    },
+    "principal": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256
+    },
+    "credential_fingerprint": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256
+    },
+    "isolated_vcs_provider": {
+      "anyOf": [
+        {
+          "type": "string",
+          "const": "github"
+        },
+        {
+          "type": "string",
+          "const": "azure_devops"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "unevaluatedProperties": false
+    },
+    "isolated_vcs_principal": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "maxLength": 256,
+      "unevaluatedProperties": false
+    },
+    "isolated_vcs_credential_fingerprint": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "maxLength": 256,
+      "unevaluatedProperties": false
+    },
+    "isolated_vcs_custody_verified": {
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "provider",
+    "principal",
+    "credential_fingerprint",
+    "isolated_vcs_provider"
+  ],
+  "additionalProperties": false
+}

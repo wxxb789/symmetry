@@ -1,0 +1,92 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://symmetry.dev/contracts/generated/schemas/worktree-ack.schema.json",
+  "type": "object",
+  "properties": {
+    "schema_version": {
+      "type": "string",
+      "const": "symmetry.v2.worktree_ack"
+    },
+    "instance_id": {
+      "$ref": "uuid.schema.json"
+    },
+    "worktree_id": {
+      "$ref": "uuid.schema.json"
+    },
+    "local_worktree_id": {
+      "$ref": "sha256-hex.schema.json"
+    },
+    "owner_run_id": {
+      "anyOf": [
+        {
+          "$ref": "uuid.schema.json"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "unevaluatedProperties": false
+    },
+    "owner_session_id": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "minLength": 0,
+      "maxLength": 256,
+      "unevaluatedProperties": false
+    },
+    "state": {
+      "anyOf": [
+        {
+          "type": "string",
+          "const": "unclaimed"
+        },
+        {
+          "type": "string",
+          "const": "writer"
+        }
+      ],
+      "unevaluatedProperties": false
+    },
+    "lock_version": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 9007199254740991
+    },
+    "outcome": {
+      "anyOf": [
+        {
+          "type": "string",
+          "const": "created"
+        },
+        {
+          "type": "string",
+          "const": "updated"
+        },
+        {
+          "type": "string",
+          "const": "retained"
+        },
+        {
+          "type": "string",
+          "const": "released"
+        }
+      ],
+      "unevaluatedProperties": false
+    }
+  },
+  "required": [
+    "schema_version",
+    "instance_id",
+    "local_worktree_id",
+    "state",
+    "lock_version",
+    "outcome"
+  ],
+  "additionalProperties": false
+}

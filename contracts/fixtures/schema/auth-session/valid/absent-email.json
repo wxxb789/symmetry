@@ -1,0 +1,9 @@
+{
+  "schema_version": "symmetry.v2.auth_session",
+  "user": {
+    "id": "0193ad10-1234-7abc-8def-0123456789ab",
+    "display_name": "Engineer Without Email"
+  },
+  "expires_at": "2026-12-16T14:06:02Z",
+  "csrf_token": "abcdefghijklmnopqrstuvwxyz012345"
+}

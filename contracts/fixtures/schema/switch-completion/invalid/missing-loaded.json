@@ -1,0 +1,24 @@
+{
+  "schema_version": "symmetry.v2.switch_completion",
+  "switch_id": "0193ad20-0000-7000-8000-000000000001",
+  "worktree_id": "0193ac01-0000-7000-8000-000000000002",
+  "from_run_id": "0193ad09-0000-7000-8000-000000000003",
+  "outcome": "completed",
+  "stop_proof": {
+    "wait_stopped": true,
+    "os_mechanism": "windows_job_object"
+  },
+  "fidelity": {
+    "converted": true,
+    "installed": true,
+    "resumed": null,
+    "seeded_target_session_id": "0193ad22-0000-7000-8000-000000000004",
+    "losses": {
+      "encrypted_thinking_stripped": 0,
+      "role_flattened": 0,
+      "aborted_partial_tool": 0,
+      "truncated_tool_output": 0,
+      "fallback_constructed_context": 0
+    }
+  }
+}

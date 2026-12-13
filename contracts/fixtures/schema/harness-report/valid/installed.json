@@ -1,0 +1,37 @@
+{
+  "kind": "codex",
+  "executable": "C:/tools/codex.exe",
+  "installed": true,
+  "version": "0.52.1",
+  "version_source": "executable_probe",
+  "capabilities": {
+    "start": true,
+    "stream_events": false,
+    "cancel": false,
+    "steer_mode": "next_turn",
+    "resume": true,
+    "readonly_enforcement": "os_sandbox",
+    "local_ccc_target": true,
+    "approval_bridge": false,
+    "usage_reporting": "unknown"
+  },
+  "declared_capabilities": {
+    "start": false,
+    "stream_events": true,
+    "cancel": true,
+    "steer_mode": "native_mid_turn",
+    "resume": true,
+    "readonly_enforcement": "os_sandbox",
+    "local_ccc_target": false,
+    "approval_bridge": false,
+    "usage_reporting": "unknown"
+  },
+  "verified": {"executable_resolved": true, "version_responded": true, "local_ccc_resolved": true},
+  "limitations": ["native_mid_turn is declared but unproven until a turn-bound command receipt exists"],
+  "models": [{"id": "gpt-5.2-codex", "source": "profile_list"}],
+  "model_source": "listed",
+  "probe_errors": [{"stage": "models", "code": "probe_output_truncated"}],
+  "probed_at": "2026-12-09T10:00:00.123456Z",
+  "probe_timed_out": false,
+  "output_overflow": true
+}

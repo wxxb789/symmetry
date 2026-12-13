@@ -1,0 +1,11 @@
+{
+  "schema_version": "symmetry.v2.gdd_stage_intent",
+  "task_id": "0193ad10-0000-7000-8000-000000000001",
+  "mode_generation": 2,
+  "stage": "review",
+  "subject_commit_oid": "0123456789abcdef0123456789abcdef01234567",
+  "contract_rev": 3,
+  "check_policy_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "action_key": "gdd:stage:review:5f3d9c2a",
+  "state": "cancelled"
+}

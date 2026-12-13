@@ -1,0 +1,42 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://symmetry.dev/contracts/generated/schemas/run-turn-ended.schema.json",
+  "type": "object",
+  "properties": {
+    "run_id": {
+      "$ref": "uuid.schema.json"
+    },
+    "turn_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256
+    },
+    "outcome": {
+      "anyOf": [
+        {
+          "type": "string",
+          "const": "completed"
+        },
+        {
+          "type": "string",
+          "const": "no_reply"
+        },
+        {
+          "type": "string",
+          "const": "aborted"
+        },
+        {
+          "type": "string",
+          "const": "failed"
+        }
+      ],
+      "unevaluatedProperties": false
+    }
+  },
+  "required": [
+    "run_id",
+    "turn_id",
+    "outcome"
+  ],
+  "additionalProperties": false
+}

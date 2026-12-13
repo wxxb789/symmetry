@@ -1,0 +1,27 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://symmetry.dev/contracts/generated/schemas/workroom-admit-request.schema.json",
+  "type": "object",
+  "properties": {
+    "request_id": {
+      "type": "string",
+      "maxLength": 128
+    },
+    "target_agent_profile": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "launch_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256
+    },
+    "receipt_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256
+    }
+  },
+  "additionalProperties": false
+}

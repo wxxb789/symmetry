@@ -22,15 +22,15 @@ const checks: Check[] = [
     },
   },
   {
-    id: "contracts.schema-sync",
-    title: "generated schema copies match contracts/v2",
+    id: "contracts.generate",
+    title: "TypeSpec protocol artifacts are up to date",
     group: "contracts",
     async run(context) {
       assertOk(
         await context.run(bun, ["run", at(context, "contracts", "scripts", "generate.ts"), "--check"], {
           cwd: context.root,
         }),
-        "schema sync",
+        "protocol generation",
       );
       return { status: "PASS" };
     },
@@ -66,8 +66,38 @@ const checks: Check[] = [
     },
   },
   {
+    id: "contracts.protocol-tests",
+    title: "Draft 2020-12, fixture and valibot parity tests",
+    group: "contracts",
+    async run(context) {
+      assertOk(
+        await context.run(bun, ["test", at(context, "contracts", "scripts", "protocol.test.ts")], {
+          cwd: context.root,
+          timeoutMs: 300000,
+        }),
+        "protocol parity tests",
+      );
+      return { status: "PASS" };
+    },
+  },
+  {
+    id: "contracts.conformance",
+    title: "router and Phoenix Channel 1:1 protocol conformance",
+    group: "contracts",
+    async run(context) {
+      assertOk(
+        await context.run(bun, ["run", at(context, "contracts", "scripts", "conformance.ts")], {
+          cwd: context.root,
+          timeoutMs: 300000,
+        }),
+        "protocol conformance",
+      );
+      return { status: "PASS" };
+    },
+  },
+  {
     id: "contracts.parity",
-    title: "raw scan and Draft 7 parity in Elixir, Go and TypeScript",
+    title: "raw scan parity in Elixir and Draft 2020-12 parity in Go and TypeScript",
     group: "contracts",
     async run(context) {
       assertOk(

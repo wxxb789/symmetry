@@ -1,0 +1,13 @@
+{
+  "schema_version": "symmetry.v2.harness_merge_proposal",
+  "proposal_id": "proposal-1",
+  "artifact_id": "rule-a",
+  "target_path": "/home/dev/.codex/config.toml",
+  "bundle_revision_id": "0192f5b4-4444-7444-8444-444444444444",
+  "manifest_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+  "content_sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+  "unified_diff": "",
+  "managed_keys": [],
+  "managed_patch": "{\"set\":{}}\n",
+  "preview_sha256": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+}

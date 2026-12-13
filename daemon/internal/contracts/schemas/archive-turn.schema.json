@@ -1,21 +1,86 @@
 {
-  "$schema": "http://json-schema.org/draft-07/schema#",
-  "$id": "https://symmetry.dev/contracts/v2/archive-turn.schema.json",
-  "title": "ArchiveTurn",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://symmetry.dev/contracts/generated/schemas/archive-turn.schema.json",
   "type": "object",
-  "additionalProperties": false,
-  "required": ["schema_version", "turn_id", "session_id", "incarnation_seq", "turn_seq", "role", "files_touched", "content_text", "truncated"],
   "properties": {
-    "schema_version": {"const": "symmetry.v2.archive_turn"},
-    "turn_id": {"type": "string", "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"},
-    "session_id": {"type": "string", "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"},
-    "incarnation_seq": {"type": "integer", "minimum": 1, "maximum": 2147483647},
-    "turn_seq": {"type": "integer", "minimum": 1, "maximum": 2147483647},
-    "native_entry_id": {"type": "string", "maxLength": 256},
-    "is_imported_seed": {"type": "boolean"},
-    "role": {"type": "string", "enum": ["user", "assistant", "tool_call", "tool_result", "compaction"]},
-    "files_touched": {"type": "array", "maxItems": 128, "uniqueItems": true, "items": {"type": "string", "minLength": 1, "maxLength": 512}},
-    "content_text": {"type": "string", "maxLength": 32768},
-    "truncated": {"type": "boolean"}
-  }
+    "schema_version": {
+      "type": "string",
+      "const": "symmetry.v2.archive_turn"
+    },
+    "turn_id": {
+      "$ref": "uuid.schema.json"
+    },
+    "session_id": {
+      "$ref": "uuid.schema.json"
+    },
+    "incarnation_seq": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 2147483647
+    },
+    "turn_seq": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 2147483647
+    },
+    "native_entry_id": {
+      "type": "string",
+      "maxLength": 256
+    },
+    "is_imported_seed": {
+      "type": "boolean"
+    },
+    "role": {
+      "anyOf": [
+        {
+          "type": "string",
+          "const": "user"
+        },
+        {
+          "type": "string",
+          "const": "assistant"
+        },
+        {
+          "type": "string",
+          "const": "tool_call"
+        },
+        {
+          "type": "string",
+          "const": "tool_result"
+        },
+        {
+          "type": "string",
+          "const": "compaction"
+        }
+      ],
+      "unevaluatedProperties": false
+    },
+    "files_touched": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "maxItems": 128,
+      "uniqueItems": true
+    },
+    "content_text": {
+      "type": "string",
+      "maxLength": 32768
+    },
+    "truncated": {
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "schema_version",
+    "turn_id",
+    "session_id",
+    "incarnation_seq",
+    "turn_seq",
+    "role",
+    "files_touched",
+    "content_text",
+    "truncated"
+  ],
+  "additionalProperties": false
 }

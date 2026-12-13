@@ -3,7 +3,6 @@ defmodule SymmetryControlWeb.RunController do
 
   import Ecto.Query
 
-  alias SymmetryControl.Contracts
   alias SymmetryControl.Runs
   alias SymmetryControl.Workrooms
   alias SymmetryControl.Workrooms.Support
@@ -20,26 +19,6 @@ defmodule SymmetryControlWeb.RunController do
 
       {:error, code, message} ->
         ContractRequest.malformed(conn, code, message)
-    end
-  end
-
-  def events(conn, %{"run_id" => run_id}) do
-    body = conn.assigns[:raw_body] || ""
-
-    with :ok <- Contracts.RawJson.scan(body),
-         {:ok, payload} <- Jason.decode(body),
-         {:ok, progress_attrs} <- progress_attrs(payload) do
-      case Runs.record_progress(run_id, progress_attrs, conn.assigns.credential) do
-        :ok ->
-          send_resp(conn, :no_content, "")
-
-        {:error, reason} ->
-          settlement_error(conn, reason)
-      end
-    else
-      {:error, {code, message}} -> ContractRequest.malformed(conn, code, message)
-      {:error, %Jason.DecodeError{} = error} -> ContractRequest.malformed(conn, :invalid_json, Exception.message(error))
-      {:error, :invalid_progress} -> conn |> put_status(:bad_request) |> json(%{"error" => "invalid_progress"})
     end
   end
 
@@ -177,17 +156,6 @@ defmodule SymmetryControlWeb.RunController do
     do: error(conn, :unprocessable_entity, "unverified_readback")
 
   defp respond_receipt(conn, {:error, :head_oid_mismatch}), do: error(conn, :unprocessable_entity, "head_oid_mismatch")
-
-  defp progress_attrs(%{"observed_room_seq" => seq, "runtime_epoch" => epoch}) do
-    with {:ok, norm_seq} <- exact_integer(seq, 0),
-         {:ok, norm_epoch} <- exact_integer(epoch, 0) do
-      {:ok, %{observed_room_seq: norm_seq, runtime_epoch: norm_epoch}}
-    else
-      :error -> {:error, :invalid_progress}
-    end
-  end
-
-  defp progress_attrs(_payload), do: {:error, :invalid_progress}
 
   defp settlement_error(conn, :run_not_found), do: error(conn, :not_found, "run_not_found")
   defp settlement_error(conn, :unauthorized), do: error(conn, :forbidden, "unauthorized_credential_class")

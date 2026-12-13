@@ -1,0 +1,46 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://symmetry.dev/contracts/generated/schemas/phoenix-frame-tuple.schema.json",
+  "type": "object",
+  "properties": {
+    "frame": {
+      "type": "array",
+      "prefixItems": [
+        {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "unevaluatedProperties": false
+        },
+        {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "unevaluatedProperties": false
+        },
+        {
+          "type": "string"
+        },
+        {
+          "type": "string"
+        },
+        {}
+      ],
+      "items": false
+    }
+  },
+  "required": [
+    "frame"
+  ],
+  "additionalProperties": false
+}

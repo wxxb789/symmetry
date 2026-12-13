@@ -1,0 +1,13 @@
+{
+  "schema_version": "symmetry.v2.archive_turn",
+  "turn_id": "0193ad0e-1234-7abc-8def-0123456789ab",
+  "session_id": "0193ad05-1234-7abc-8def-0123456789ab",
+  "incarnation_seq": 1,
+  "turn_seq": 14,
+  "native_entry_id": "msg_9a",
+  "is_imported_seed": false,
+  "role": "assistant",
+  "files_touched": ["control/lib/symmetry_control/accounts/entra_verifier.ex"],
+  "content_text": "Verified group-claim rejection.",
+  "truncated": false
+}

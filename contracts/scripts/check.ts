@@ -32,8 +32,10 @@ const run = (label: string, command: string, args: readonly string[], cwd: strin
   }
 };
 
+const goEnv: NodeJS.ProcessEnv = { ...process.env };
+delete goEnv["GOROOT"];
 run("schema sync", process.execPath, [path.join(SCRIPT_DIR, "generate.ts"), "--check"], ROOT_DIR, {}, false);
-run("go contracts", process.env["SYMMETRY_GO"] ?? "go", ["test", "./internal/contracts", "-count=1"], path.join(ROOT_DIR, "daemon"));
+run("go contracts", process.env["SYMMETRY_GO"] ?? "go", ["test", "./internal/contracts", "-count=1"], path.join(ROOT_DIR, "daemon"), goEnv);
 run("elixir contracts", process.env["SYMMETRY_MIX"] ?? "mix", ["run", "--no-start", path.join(SCRIPT_DIR, "elixir_check.exs")], path.join(ROOT_DIR, "control"), {
   SYMMETRY_CONTRACTS_DIR: path.join(ROOT_DIR, "contracts"),
 });

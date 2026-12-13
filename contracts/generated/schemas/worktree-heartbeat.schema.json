@@ -1,0 +1,557 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://symmetry.dev/contracts/generated/schemas/worktree-heartbeat.schema.json",
+  "type": "object",
+  "properties": {
+    "schema_version": {
+      "type": "string",
+      "const": "symmetry.v2.worktree_heartbeat"
+    },
+    "instance_id": {
+      "$ref": "uuid.schema.json"
+    },
+    "generated_at": {
+      "$ref": "timestamp-nano.schema.json"
+    },
+    "worktrees": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/WorktreeHeartbeatWorktreeState"
+      },
+      "maxItems": 64
+    },
+    "harnesses": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/WorktreeHeartbeatHarnessReport"
+      },
+      "maxItems": 16
+    },
+    "harness": {
+      "$ref": "#/$defs/WorktreeHeartbeatHarnessProjection"
+    }
+  },
+  "required": [
+    "schema_version",
+    "instance_id",
+    "generated_at",
+    "worktrees",
+    "harnesses",
+    "harness"
+  ],
+  "$defs": {
+    "WorktreeHeartbeatWorktreeState": {
+      "type": "object",
+      "properties": {
+        "local_worktree_id": {
+          "$ref": "sha256-hex.schema.json"
+        },
+        "claim": {
+          "$ref": "#/$defs/WorktreeHeartbeatWorktreeStateClaimValue"
+        },
+        "read_only": {
+          "$ref": "#/$defs/WorktreeHeartbeatReadOnly"
+        },
+        "reported_at": {
+          "$ref": "timestamp-nano.schema.json"
+        }
+      },
+      "required": [
+        "local_worktree_id",
+        "claim",
+        "read_only"
+      ],
+      "additionalProperties": false
+    },
+    "WorktreeHeartbeatHarnessReport": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "$ref": "harness-kind.schema.json"
+        },
+        "executable": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 1024
+        },
+        "installed": {
+          "type": "boolean"
+        },
+        "version": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 128
+        },
+        "version_source": {
+          "anyOf": [
+            {
+              "type": "string",
+              "const": "executable_probe"
+            },
+            {
+              "type": "string",
+              "const": "unparsed"
+            }
+          ],
+          "unevaluatedProperties": false
+        },
+        "capabilities": {
+          "$ref": "#/$defs/WorktreeHeartbeatCapabilities"
+        },
+        "declared_capabilities": {
+          "$ref": "#/$defs/WorktreeHeartbeatCapabilities"
+        },
+        "verified": {
+          "$ref": "#/$defs/WorktreeHeartbeatHarnessReportVerifiedValue"
+        },
+        "limitations": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 8
+        },
+        "models": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/WorktreeHeartbeatHarnessReportModelsItemValue"
+          },
+          "maxItems": 64
+        },
+        "model_source": {
+          "anyOf": [
+            {
+              "type": "string",
+              "const": "listed"
+            },
+            {
+              "type": "string",
+              "const": "not_advertised"
+            },
+            {
+              "type": "string",
+              "const": "failed"
+            }
+          ],
+          "unevaluatedProperties": false
+        },
+        "probe_errors": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/WorktreeHeartbeatHarnessReportProbeErrorsItemValue"
+          },
+          "maxItems": 8
+        },
+        "probed_at": {
+          "$ref": "timestamp-nano.schema.json"
+        },
+        "probe_timed_out": {
+          "type": "boolean"
+        },
+        "output_overflow": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "kind",
+        "installed",
+        "version_source",
+        "capabilities",
+        "declared_capabilities",
+        "verified",
+        "models",
+        "model_source",
+        "probed_at",
+        "probe_timed_out",
+        "output_overflow"
+      ],
+      "additionalProperties": false
+    },
+    "WorktreeHeartbeatHarnessProjection": {
+      "type": "object",
+      "properties": {
+        "bundle_revision_id": {
+          "anyOf": [
+            {
+              "$ref": "uuid.schema.json"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "unevaluatedProperties": false
+        },
+        "manifest_sha256": {
+          "anyOf": [
+            {
+              "$ref": "sha256-hex.schema.json"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "unevaluatedProperties": false
+        },
+        "drift": {
+          "$ref": "#/$defs/WorktreeHeartbeatDrift"
+        },
+        "pending_merge_proposals": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 1000000
+        },
+        "provenance": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/WorktreeHeartbeatProvenance"
+          },
+          "maxItems": 128
+        }
+      },
+      "required": [
+        "drift",
+        "pending_merge_proposals"
+      ],
+      "additionalProperties": false
+    },
+    "WorktreeHeartbeatWorktreeStateClaimValue": {
+      "type": "object",
+      "properties": {
+        "state": {
+          "anyOf": [
+            {
+              "type": "string",
+              "const": "unclaimed"
+            },
+            {
+              "type": "string",
+              "const": "writer"
+            }
+          ],
+          "unevaluatedProperties": false
+        },
+        "owner_run_id": {
+          "anyOf": [
+            {
+              "$ref": "uuid.schema.json"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "unevaluatedProperties": false
+        },
+        "owner_session_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "minLength": 0,
+          "maxLength": 256,
+          "unevaluatedProperties": false
+        }
+      },
+      "required": [
+        "state"
+      ],
+      "additionalProperties": false
+    },
+    "WorktreeHeartbeatReadOnly": {
+      "type": "object",
+      "properties": {
+        "branch": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 256
+        },
+        "head": {
+          "$ref": "loose-git-oid.schema.json"
+        },
+        "dirty": {
+          "type": "boolean"
+        },
+        "changed_paths": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 1000000
+        }
+      },
+      "required": [
+        "head",
+        "dirty",
+        "changed_paths"
+      ],
+      "additionalProperties": false
+    },
+    "WorktreeHeartbeatCapabilities": {
+      "type": "object",
+      "properties": {
+        "start": {
+          "type": "boolean"
+        },
+        "stream_events": {
+          "type": "boolean"
+        },
+        "cancel": {
+          "type": "boolean"
+        },
+        "steer_mode": {
+          "anyOf": [
+            {
+              "type": "string",
+              "const": "native_mid_turn"
+            },
+            {
+              "type": "string",
+              "const": "next_turn"
+            },
+            {
+              "type": "string",
+              "const": "unsupported"
+            }
+          ],
+          "unevaluatedProperties": false
+        },
+        "resume": {
+          "type": "boolean"
+        },
+        "readonly_enforcement": {
+          "anyOf": [
+            {
+              "type": "string",
+              "const": "os_sandbox"
+            },
+            {
+              "type": "string",
+              "const": "tool_flag_only"
+            },
+            {
+              "type": "string",
+              "const": "none"
+            }
+          ],
+          "unevaluatedProperties": false
+        },
+        "local_ccc_target": {
+          "type": "boolean"
+        },
+        "approval_bridge": {
+          "type": "boolean"
+        },
+        "usage_reporting": {
+          "anyOf": [
+            {
+              "type": "string",
+              "const": "exact"
+            },
+            {
+              "type": "string",
+              "const": "tokens_only"
+            },
+            {
+              "type": "string",
+              "const": "unknown"
+            }
+          ],
+          "unevaluatedProperties": false
+        }
+      },
+      "required": [
+        "start",
+        "stream_events",
+        "cancel",
+        "steer_mode",
+        "resume",
+        "readonly_enforcement",
+        "local_ccc_target",
+        "approval_bridge",
+        "usage_reporting"
+      ],
+      "additionalProperties": false
+    },
+    "WorktreeHeartbeatHarnessReportVerifiedValue": {
+      "type": "object",
+      "properties": {
+        "executable_resolved": {
+          "type": "boolean"
+        },
+        "version_responded": {
+          "type": "boolean"
+        },
+        "local_ccc_resolved": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "executable_resolved",
+        "version_responded",
+        "local_ccc_resolved"
+      ],
+      "additionalProperties": false
+    },
+    "WorktreeHeartbeatHarnessReportModelsItemValue": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "source": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        }
+      },
+      "required": [
+        "id",
+        "source"
+      ],
+      "additionalProperties": false
+    },
+    "WorktreeHeartbeatHarnessReportProbeErrorsItemValue": {
+      "type": "object",
+      "properties": {
+        "stage": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32
+        },
+        "code": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "detail": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 200
+        }
+      },
+      "required": [
+        "stage",
+        "code"
+      ],
+      "additionalProperties": false
+    },
+    "WorktreeHeartbeatDrift": {
+      "type": "object",
+      "properties": {
+        "missing": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 128
+        },
+        "modified": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 128
+        },
+        "untracked": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 128
+        },
+        "pending_approval": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 128
+        },
+        "merge_required": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 128
+        }
+      },
+      "required": [
+        "missing",
+        "modified",
+        "untracked",
+        "pending_approval",
+        "merge_required"
+      ],
+      "additionalProperties": false
+    },
+    "WorktreeHeartbeatProvenance": {
+      "type": "object",
+      "properties": {
+        "artifact_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "kind": {
+          "anyOf": [
+            {
+              "type": "string",
+              "const": "skill"
+            },
+            {
+              "type": "string",
+              "const": "rule"
+            },
+            {
+              "type": "string",
+              "const": "mcp_server"
+            },
+            {
+              "type": "string",
+              "const": "profile"
+            }
+          ],
+          "unevaluatedProperties": false
+        },
+        "scope": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "target_path": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1024
+        },
+        "bundle_revision_id": {
+          "$ref": "uuid.schema.json"
+        },
+        "content_sha256": {
+          "$ref": "sha256-hex.schema.json"
+        },
+        "received_at": {
+          "$ref": "timestamp-nano.schema.json"
+        },
+        "summary": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512
+        }
+      },
+      "required": [
+        "artifact_id",
+        "kind",
+        "scope",
+        "target_path",
+        "bundle_revision_id",
+        "content_sha256",
+        "received_at",
+        "summary"
+      ],
+      "additionalProperties": false
+    }
+  },
+  "additionalProperties": false
+}

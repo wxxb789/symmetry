@@ -1,0 +1,4 @@
+import * as v from "valibot";
+import { uuid } from "./uuid.ts";
+
+export const archiveTurn = v.strictObject({ schema_version: v.literal("symmetry.v2.archive_turn"), turn_id: uuid, session_id: uuid, incarnation_seq: v.pipe(v.number(), v.integer(), v.minValue(1), v.maxValue(2147483647)), turn_seq: v.pipe(v.number(), v.integer(), v.minValue(1), v.maxValue(2147483647)), native_entry_id: v.optional(v.pipe(v.string(), v.check((value) => [...value].length <= 256, "maxLength"))), is_imported_seed: v.optional(v.boolean()), role: v.union([v.literal("user"), v.literal("assistant"), v.literal("tool_call"), v.literal("tool_result"), v.literal("compaction")]), files_touched: v.pipe(v.array(v.string()), v.maxLength(128), v.check((items) => new Set(items.map((item) => JSON.stringify(item))).size === items.length, "uniqueItems")), content_text: v.pipe(v.string(), v.check((value) => [...value].length <= 32768, "maxLength")), truncated: v.boolean() });

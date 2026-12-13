@@ -1,0 +1,18 @@
+{
+  "schema_version": "symmetry.v2.pr_review_submission",
+  "task_id": "0193ad10-0000-7000-8000-000000000010",
+  "request_id": "0193ad10-0000-7000-8000-000000000011",
+  "action_key": "prreview:submit:0f4c2a91",
+  "admission_disposition": "fresh",
+  "provider": "azure_devops",
+  "repository": "acme/core/repo-1",
+  "organization": "acme",
+  "project": "core",
+  "repository_id": "repo-1",
+  "expected_actor": "symmetry-bot@acme.com",
+  "pr_number": 19,
+  "commit_oid": "2222222222222222222222222222222222222222",
+  "iteration_id": 4,
+  "event": "COMMENT",
+  "body_markdown": "Symmetry automated review: one high finding."
+}

@@ -1,0 +1,5 @@
+{
+  "schema_version": "symmetry.v2.login_session_request",
+  "state": "abcdefghijklmnopqrstuvwxyz012345",
+  "id_token": "eyJhbGciOiJSUzI1NiJ9.eyJ0aWQiOiIxMTExMTExMS0yMjIyLTMzMzMtNDQ0NC01NTU1NTU1NTU1NTUifQ.c2lnbmF0dXJlLXNpZ25hdHVyZS1zaWduYXR1cmU"
+}

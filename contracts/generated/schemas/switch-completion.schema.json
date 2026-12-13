@@ -1,0 +1,203 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://symmetry.dev/contracts/generated/schemas/switch-completion.schema.json",
+  "type": "object",
+  "properties": {
+    "schema_version": {
+      "type": "string",
+      "const": "symmetry.v2.switch_completion"
+    },
+    "switch_id": {
+      "$ref": "uuid.schema.json"
+    },
+    "worktree_id": {
+      "$ref": "uuid.schema.json"
+    },
+    "from_run_id": {
+      "$ref": "uuid.schema.json"
+    },
+    "outcome": {
+      "anyOf": [
+        {
+          "type": "string",
+          "const": "completed"
+        },
+        {
+          "type": "string",
+          "const": "aborted"
+        }
+      ],
+      "unevaluatedProperties": false
+    },
+    "stop_proof": {
+      "$ref": "#/$defs/SwitchCompletionStopProofValue"
+    },
+    "fidelity": {
+      "$ref": "#/$defs/SwitchCompletionFidelityValue"
+    },
+    "error": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 512
+    }
+  },
+  "required": [
+    "schema_version",
+    "switch_id",
+    "worktree_id",
+    "from_run_id",
+    "outcome",
+    "stop_proof",
+    "fidelity"
+  ],
+  "$defs": {
+    "SwitchCompletionStopProofValue": {
+      "type": "object",
+      "properties": {
+        "wait_stopped": {
+          "type": "boolean",
+          "const": true
+        },
+        "os_mechanism": {
+          "anyOf": [
+            {
+              "type": "string",
+              "const": "windows_job_object"
+            },
+            {
+              "type": "string",
+              "const": "linux_process_group"
+            },
+            {
+              "type": "string",
+              "const": "systemd_scope"
+            }
+          ],
+          "unevaluatedProperties": false
+        },
+        "launch_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "receipt_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "owner_session_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "claim_id": {
+          "$ref": "uuid.schema.json"
+        },
+        "generation": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "runtime_epoch": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        }
+      },
+      "required": [
+        "wait_stopped",
+        "os_mechanism"
+      ],
+      "additionalProperties": false
+    },
+    "SwitchCompletionFidelityValue": {
+      "type": "object",
+      "properties": {
+        "converted": {
+          "type": "boolean"
+        },
+        "installed": {
+          "type": "boolean"
+        },
+        "loaded": {
+          "type": "boolean"
+        },
+        "resumed": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "unevaluatedProperties": false
+        },
+        "seeded_target_session_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "minLength": 1,
+          "maxLength": 256,
+          "unevaluatedProperties": false
+        },
+        "losses": {
+          "$ref": "#/$defs/SwitchCompletionFidelityValueLossesValue"
+        }
+      },
+      "required": [
+        "converted",
+        "installed",
+        "loaded",
+        "resumed",
+        "seeded_target_session_id",
+        "losses"
+      ],
+      "additionalProperties": false
+    },
+    "SwitchCompletionFidelityValueLossesValue": {
+      "type": "object",
+      "properties": {
+        "encrypted_thinking_stripped": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 2147483647
+        },
+        "role_flattened": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 2147483647
+        },
+        "aborted_partial_tool": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 2147483647
+        },
+        "truncated_tool_output": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 2147483647
+        },
+        "fallback_constructed_context": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 2147483647
+        }
+      },
+      "required": [
+        "encrypted_thinking_stripped",
+        "role_flattened",
+        "aborted_partial_tool",
+        "truncated_tool_output",
+        "fallback_constructed_context"
+      ],
+      "additionalProperties": false
+    }
+  },
+  "additionalProperties": false
+}

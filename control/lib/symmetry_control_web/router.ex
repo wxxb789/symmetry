@@ -145,12 +145,6 @@ defmodule SymmetryControlWeb.Router do
     post "/runs/:run_id/approvals", RunController, :request_approval
   end
 
-  scope "/api/v2", SymmetryControlWeb do
-    pipe_through [:api, :run_token]
-
-    post "/runs/:run_id/events", RunController, :events
-  end
-
   scope "/mcp", SymmetryControlWeb do
     pipe_through [:api, :mcp_credential]
 

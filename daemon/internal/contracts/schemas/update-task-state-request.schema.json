@@ -1,0 +1,46 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://symmetry.dev/contracts/generated/schemas/update-task-state-request.schema.json",
+  "type": "object",
+  "properties": {
+    "state": {
+      "anyOf": [
+        {
+          "type": "string",
+          "const": "open"
+        },
+        {
+          "type": "string",
+          "const": "in_progress"
+        },
+        {
+          "type": "string",
+          "const": "in_review"
+        },
+        {
+          "type": "string",
+          "const": "blocked"
+        },
+        {
+          "type": "string",
+          "const": "done"
+        },
+        {
+          "type": "string",
+          "const": "archived"
+        }
+      ],
+      "unevaluatedProperties": false
+    },
+    "expected_lock_version": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991
+    }
+  },
+  "required": [
+    "state",
+    "expected_lock_version"
+  ],
+  "additionalProperties": false
+}

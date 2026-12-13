@@ -38,7 +38,7 @@ func TestSharedCorpus(t *testing.T) {
 	}
 
 	t.Run("raw wire corpus", func(t *testing.T) {
-		base := filepath.Join(root, "contracts", "v2", "fixtures", "raw")
+		base := filepath.Join(root, "contracts", "fixtures", "raw")
 		for _, bucket := range []string{"valid", "invalid"} {
 			entries, err := os.ReadDir(filepath.Join(base, bucket))
 			if err != nil {
@@ -65,7 +65,7 @@ func TestSharedCorpus(t *testing.T) {
 	})
 
 	t.Run("schema corpus", func(t *testing.T) {
-		base := filepath.Join(root, "contracts", "v2", "fixtures", "schema")
+		base := filepath.Join(root, "contracts", "fixtures", "schema")
 		names, err := os.ReadDir(base)
 		if err != nil {
 			t.Fatalf("read schema corpus: %v", err)
@@ -137,7 +137,7 @@ func TestSchemaDialects(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}
-		if dialect != "http://json-schema.org/draft-07/schema#" {
+		if dialect != "https://json-schema.org/draft/2020-12/schema" {
 			t.Fatalf("%s: unsupported dialect %q", name, dialect)
 		}
 	}
@@ -184,7 +184,7 @@ func TestDecodeAppliesScanBeforeSchema(t *testing.T) {
 		t.Fatalf("compile schemas: %v", err)
 	}
 
-	valid := readFixture(t, filepath.Join(repositoryRoot(t), "contracts", "v2", "fixtures", "schema", "room-event", "valid", "basic.json"))
+	valid := readFixture(t, filepath.Join(repositoryRoot(t), "contracts", "fixtures", "schema", "room-event", "valid", "basic.json"))
 	if _, err := Decode(validator, "room-event", valid); err != nil {
 		t.Fatalf("valid contract rejected: %v", err)
 	}

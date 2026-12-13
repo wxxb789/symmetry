@@ -1,0 +1,407 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://symmetry.dev/contracts/generated/schemas/gdd-stage-intent.schema.json",
+  "type": "object",
+  "properties": {
+    "id": {
+      "$ref": "uuid.schema.json"
+    },
+    "schema_version": {
+      "type": "string",
+      "const": "symmetry.v2.gdd_stage_intent"
+    },
+    "task_id": {
+      "$ref": "uuid.schema.json"
+    },
+    "mode_generation": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 9007199254740991
+    },
+    "stage": {
+      "anyOf": [
+        {
+          "type": "string",
+          "const": "implement"
+        },
+        {
+          "type": "string",
+          "const": "simplify"
+        },
+        {
+          "type": "string",
+          "const": "review"
+        },
+        {
+          "type": "string",
+          "const": "gates"
+        },
+        {
+          "type": "string",
+          "const": "publish"
+        }
+      ],
+      "unevaluatedProperties": false
+    },
+    "subject_commit_oid": {
+      "$ref": "git-oid.schema.json"
+    },
+    "contract_rev": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 9007199254740991
+    },
+    "check_policy_sha256": {
+      "$ref": "sha256-hex.schema.json"
+    },
+    "bundle_revision_id": {
+      "$ref": "uuid.schema.json"
+    },
+    "admitted_instance_id": {
+      "anyOf": [
+        {
+          "$ref": "uuid.schema.json"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "unevaluatedProperties": false
+    },
+    "admitted_run_id": {
+      "anyOf": [
+        {
+          "$ref": "uuid.schema.json"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "unevaluatedProperties": false
+    },
+    "action_key": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9:_-]{8,256}$"
+    },
+    "outcome": {
+      "anyOf": [
+        {
+          "type": "string",
+          "const": "created"
+        },
+        {
+          "type": "string",
+          "const": "replayed"
+        },
+        {
+          "type": "string",
+          "const": "accepted"
+        }
+      ],
+      "unevaluatedProperties": false
+    },
+    "admission_disposition": {
+      "anyOf": [
+        {
+          "type": "string",
+          "const": "fresh"
+        },
+        {
+          "type": "string",
+          "const": "replay_readback_only"
+        }
+      ],
+      "unevaluatedProperties": false
+    },
+    "destination": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/GddStageIntentDestinationValue"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "unevaluatedProperties": false
+    },
+    "human_grant": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/GddStageIntentHumanGrantValue"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "unevaluatedProperties": false
+    },
+    "isolated_vcs_custody_verified": {
+      "type": "boolean"
+    },
+    "isolated_vcs_provider": {
+      "anyOf": [
+        {
+          "type": "string",
+          "const": "github"
+        },
+        {
+          "type": "string",
+          "const": "azure_devops"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "unevaluatedProperties": false
+    },
+    "isolated_vcs_principal": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "maxLength": 256,
+      "unevaluatedProperties": false
+    },
+    "isolated_vcs_credential_fingerprint": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "maxLength": 256,
+      "unevaluatedProperties": false
+    },
+    "state": {
+      "anyOf": [
+        {
+          "type": "string",
+          "const": "pending"
+        },
+        {
+          "type": "string",
+          "const": "dispatch_admitted"
+        },
+        {
+          "type": "string",
+          "const": "running"
+        },
+        {
+          "type": "string",
+          "const": "succeeded"
+        },
+        {
+          "type": "string",
+          "const": "already_issued"
+        },
+        {
+          "type": "string",
+          "const": "potentially_issued"
+        },
+        {
+          "type": "string",
+          "const": "aborted_before_send"
+        },
+        {
+          "type": "string",
+          "const": "failed"
+        },
+        {
+          "type": "string",
+          "const": "unknown_needs_readback"
+        },
+        {
+          "type": "string",
+          "const": "superseded"
+        }
+      ],
+      "unevaluatedProperties": false
+    },
+    "remote_receipt": {
+      "anyOf": [
+        {},
+        {
+          "type": "null"
+        }
+      ],
+      "maxProperties": 64,
+      "unevaluatedProperties": false
+    }
+  },
+  "required": [
+    "schema_version",
+    "task_id",
+    "mode_generation",
+    "stage",
+    "subject_commit_oid",
+    "contract_rev",
+    "check_policy_sha256",
+    "action_key",
+    "state"
+  ],
+  "$defs": {
+    "GddStageIntentDestinationValue": {
+      "type": "object",
+      "properties": {
+        "provider": {
+          "anyOf": [
+            {
+              "type": "string",
+              "const": "github"
+            },
+            {
+              "type": "string",
+              "const": "azure_devops"
+            }
+          ],
+          "unevaluatedProperties": false
+        },
+        "repository": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "maxLength": 256,
+          "unevaluatedProperties": false
+        },
+        "organization": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "maxLength": 256,
+          "unevaluatedProperties": false
+        },
+        "project": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "maxLength": 256,
+          "unevaluatedProperties": false
+        },
+        "repository_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "maxLength": 256,
+          "unevaluatedProperties": false
+        },
+        "source_branch": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "maxLength": 255,
+          "unevaluatedProperties": false
+        },
+        "target_branch": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "maxLength": 255,
+          "unevaluatedProperties": false
+        },
+        "expected_author": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "maxLength": 256,
+          "unevaluatedProperties": false
+        }
+      },
+      "additionalProperties": false
+    },
+    "GddStageIntentHumanGrantValue": {
+      "type": "object",
+      "properties": {
+        "grant_id": {
+          "$ref": "uuid.schema.json"
+        },
+        "task_id": {
+          "$ref": "uuid.schema.json"
+        },
+        "action_key": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9:_-]{8,256}$"
+        },
+        "provider": {
+          "anyOf": [
+            {
+              "type": "string",
+              "const": "github"
+            },
+            {
+              "type": "string",
+              "const": "azure_devops"
+            }
+          ],
+          "unevaluatedProperties": false
+        },
+        "destination_repo": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "target_branch": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 255
+        },
+        "granted_by": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        }
+      },
+      "required": [
+        "grant_id",
+        "task_id",
+        "action_key",
+        "provider",
+        "destination_repo",
+        "target_branch",
+        "granted_by"
+      ],
+      "additionalProperties": false
+    }
+  },
+  "additionalProperties": false
+}

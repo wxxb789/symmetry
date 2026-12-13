@@ -1,0 +1,12 @@
+{
+  "schema_version": "symmetry.v2.worktree_registration",
+  "instance_id": "0192f5b4-1111-7111-8111-111111111111",
+  "worktree_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "git_dir_fs_id": "dev:2049/ino:1234567",
+  "toplevel_fs_id": "dev:2049/ino:7654321",
+  "git_common_dir_fs_id": "dev:2049/ino:1234567",
+  "toplevel": "/src/symmetry",
+  "git_dir": "/src/symmetry/.git",
+  "display_path": "/src/symmetry",
+  "read_only": {"branch": "main", "head": "cfaf081c00000000000000000000000000000000", "dirty": false, "changed_paths": 0}
+}

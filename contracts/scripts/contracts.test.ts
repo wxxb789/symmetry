@@ -29,6 +29,7 @@ const compileSchemas = (rootDir: string): Map<string, ValidateFunction> => {
 const SCRIPT_DIR = path.dirname(fileURLToPath(import.meta.url));
 const ROOT_DIR = path.resolve(SCRIPT_DIR, "../..");
 const V2_DIR = contractsV2Directory(ROOT_DIR);
+const GENERATED_DIR = path.join(ROOT_DIR, "contracts", "generated", "schemas");
 const DAEMON_DIR = path.join(ROOT_DIR, "daemon", "internal", "contracts", "schemas");
 
 // JSON Schema minLength/maxLength count code points, so the valibot schemas are looked up by name.
@@ -50,13 +51,13 @@ test("every v2 schema declares JSON Schema Draft 7", () => {
   assert.deepEqual(assertDraft7(ROOT_DIR), []);
 });
 
-test("root and daemon schema copies are byte-identical", () => {
-  const sources = fs.readdirSync(V2_DIR).filter((name) => name.endsWith(".schema.json")).sort();
-  assert.ok(sources.length >= 14, `expected at least 14 schemas, found ${String(sources.length)}`);
+test("generated protocol schemas and daemon copies are byte-identical", () => {
+  const sources = fs.readdirSync(GENERATED_DIR).filter((name) => name.endsWith(".schema.json")).sort();
+  assert.ok(sources.length >= 47, `expected at least 47 schemas, found ${String(sources.length)}`);
   for (const name of sources) {
     const copy = path.join(DAEMON_DIR, name);
     assert.ok(fs.existsSync(copy), `missing daemon copy ${name}`);
-    assert.ok(fs.readFileSync(copy).equals(fs.readFileSync(path.join(V2_DIR, name))), `drift in ${name}`);
+    assert.ok(fs.readFileSync(copy).equals(fs.readFileSync(path.join(GENERATED_DIR, name))), `drift in ${name}`);
   }
   const copies = fs.readdirSync(DAEMON_DIR).filter((name) => name.endsWith(".json")).sort();
   assert.deepEqual(copies, sources);

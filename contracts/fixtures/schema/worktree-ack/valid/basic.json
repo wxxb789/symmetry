@@ -1,0 +1,11 @@
+{
+  "schema_version": "symmetry.v2.worktree_ack",
+  "instance_id": "0192f5b4-1111-7111-8111-111111111111",
+  "worktree_id": "0192f5b4-2222-7222-8222-222222222222",
+  "local_worktree_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "owner_run_id": "0192f5b4-3333-7333-8333-333333333333",
+  "owner_session_id": "session-1",
+  "state": "writer",
+  "lock_version": 2,
+  "outcome": "retained"
+}

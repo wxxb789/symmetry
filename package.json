@@ -14,8 +14,15 @@
   },
   "devDependencies": {
     "@types/node": "26.6.6",
+    "@typespec/compiler": "1.9.0",
+    "@typespec/http": "1.9.1",
+    "@typespec/json-schema": "1.9.0",
+    "@typespec/openapi": "1.9.0",
+    "@typespec/openapi3": "1.9.0",
     "ajv": "8.20.0",
+    "ajv-formats": "3.0.1",
     "jscpd": "5.4.3",
+    "openapi-typescript": "7.13.0",
     "typescript": "7.0.2",
     "valibot": "1.6.0"
   }

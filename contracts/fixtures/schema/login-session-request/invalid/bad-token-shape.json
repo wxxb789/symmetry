@@ -1,0 +1,5 @@
+{
+  "schema_version": "symmetry.v2.login_session_request",
+  "state": "abcdefghijklmnopqrstuvwxyz012345",
+  "id_token": "not-a-signed-token"
+}

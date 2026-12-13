@@ -1,0 +1,13 @@
+{
+  "schema_version": "symmetry.v2.terminal_transition",
+  "generation": 2,
+  "claim_id": "0193ad0a-1234-7abc-8def-0123456789ab",
+  "transition_id": "terminal:7f3a2b1c",
+  "state": "succeeded",
+  "runtime_epoch": 0,
+  "outcome": {
+    "summary": "All gates passed.",
+    "exit_code": 0,
+    "stopped_at": "2026-12-09T14:10:02Z"
+  }
+}

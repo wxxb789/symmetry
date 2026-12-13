@@ -16,9 +16,9 @@ import (
 //go:embed schemas/*.schema.json
 var schemaFiles embed.FS
 
-const schemaBaseURL = "https://symmetry.dev/contracts/v2/"
+const schemaBaseURL = "https://symmetry.dev/contracts/generated/schemas/"
 
-// Validator compiles every embedded Draft 7 contract once.
+// Validator compiles every embedded Draft 2020-12 contract once.
 type Validator struct {
 	schemas map[string]*jsonschema.Schema
 }

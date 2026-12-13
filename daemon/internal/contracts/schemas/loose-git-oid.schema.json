@@ -1,0 +1,6 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://symmetry.dev/contracts/generated/schemas/loose-git-oid.schema.json",
+  "type": "string",
+  "pattern": "^([0-9a-f]{40}|[0-9a-f]{64}|)$"
+}
