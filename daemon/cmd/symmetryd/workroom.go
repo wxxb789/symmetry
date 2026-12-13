@@ -552,6 +552,7 @@ func executeAdmittedTurn(
 	}
 	bridge.BindExpectedSeed(admitted.SeedRoomSeq, seedSHA)
 	liveEmitter := newLiveWorkroomEmitter(liveClient)
+	defer liveEmitter.Close(liveEmitCloseGrace)
 	bridge.SetLiveEmitter(liveEmitter)
 
 	extraEnv := []string{
@@ -609,6 +610,13 @@ func executeAdmittedTurn(
 			Stdout:    supervise.SinkFunc(bridge.Drain),
 			Stderr:    supervise.SinkFunc(bridge.DrainStderr),
 			StopGrace: launchStopGrace,
+		},
+		// Close the control stdin write end before the supervisor proves the tree
+		// stopped so a child blocked reading stdin sees EOF promptly on stop.
+		CloseStdin: func() {
+			if inWrite != nil {
+				_ = inWrite.Close()
+			}
 		},
 		OnStarted: func(startCtx context.Context, handle *supervise.Handle) error {
 			startedProcess = true
@@ -701,7 +709,7 @@ func executeAdmittedTurn(
 		// Only the writer holding the exclusive per-worktree evidence lock publishes Diff.
 		afterSnap, snapErr = agentswitch.GitStatus(ctx, identity.Toplevel)
 	}
-	if admitted.AccessMode == "writer" && afterSnap.HEAD != "" {
+	if shouldPublishLiveDiff(admitted.AccessMode, afterSnap) {
 		if projection, projErr := scrubbedLiveDiffProjection(rt, admitted, identity.WorktreeID, launchID, receiptID, afterSnap); projErr == nil {
 			liveEmitter.DiffUpdated(projection)
 		}

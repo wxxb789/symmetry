@@ -26,9 +26,9 @@ func cliOverridesFromTOML(raw []byte) ([]string, error) {
 		sort.Strings(keys)
 		for _, key := range keys {
 			value := obj[key]
-			fullKey := key
+			fullKey := quoteTOMLKey(key)
 			if prefix != "" {
-				fullKey = prefix + "." + key
+				fullKey = prefix + "." + fullKey
 			}
 			if sub, ok := value.(map[string]any); ok && len(sub) > 0 {
 				if err := walk(fullKey, sub); err != nil {
@@ -48,6 +48,24 @@ func cliOverridesFromTOML(raw []byte) ([]string, error) {
 		return nil, err
 	}
 	return overrides, nil
+}
+
+// quoteTOMLKey renders one dotted `-c` override key segment. Bare TOML keys
+// stay bare; anything else is quoted so a key containing dots, spaces, or
+// punctuation cannot be re-parsed as additional path segments.
+func quoteTOMLKey(key string) string {
+	if key == "" {
+		return `""`
+	}
+	for i := range len(key) {
+		ch := key[i]
+		bare := ch >= 'a' && ch <= 'z' || ch >= 'A' && ch <= 'Z' || ch >= '0' && ch <= '9' || ch == '_' || ch == '-'
+		if !bare {
+			encoded, _ := json.Marshal(key)
+			return string(encoded)
+		}
+	}
+	return key
 }
 
 func encodeOverrideValue(value any) (string, error) {
@@ -80,7 +98,7 @@ func encodeOverrideValue(value any) (string, error) {
 			if err != nil {
 				return "", err
 			}
-			parts = append(parts, key+" = "+encoded)
+			parts = append(parts, quoteTOMLKey(key)+" = "+encoded)
 		}
 		return "{ " + strings.Join(parts, ", ") + " }", nil
 	default:

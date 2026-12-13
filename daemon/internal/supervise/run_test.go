@@ -9,6 +9,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -354,5 +355,108 @@ func TestRunStartFailureHasNoProof(t *testing.T) {
 	}
 	if outcome.Pid != 0 || outcome.Proof.Proven {
 		t.Fatalf("start failure outcome = %+v", outcome)
+	}
+}
+
+// A child blocked reading stdin must receive EOF from the caller's write end
+// before the supervisor proves the tree gone; otherwise a graceful stop can
+// never let it exit and the pipe stays open for the whole stop proof.
+func TestRunClosesStdinBeforeProvingStopOnStartedHookFailure(t *testing.T) {
+	path, args := stdinEchoCommand()
+	readEnd, writeEnd, err := os.Pipe()
+	if err != nil {
+		t.Fatalf("stdin pipe: %v", err)
+	}
+	var closes atomic.Int32
+	hookErr := errors.New("hook rejected")
+	outcome, runErr := Run(context.Background(), Plan{
+		Command: Command{Path: path, Args: args, Stdin: readEnd, Stream: true, StopGrace: 5 * time.Second},
+		CloseStdin: func() {
+			if closes.Add(1) == 1 {
+				_ = writeEnd.Close()
+			}
+		},
+		OnStarted: func(context.Context, *Handle) error {
+			return hookErr
+		},
+	})
+	if !errors.Is(runErr, hookErr) {
+		t.Fatalf("run error = %v, want hook failure", runErr)
+	}
+	if got := closes.Load(); got != 1 {
+		t.Fatalf("stdin close hook ran %d times, want exactly once", got)
+	}
+	if !outcome.Proof.Proven {
+		t.Fatal("stdin close hook path skipped stop proof")
+	}
+}
+
+// waitOrCancel abandons its tree-wait goroutine on cancellation; the channel it
+// returns must settle once the stop proof lands instead of leaking the goroutine.
+func TestWaitOrCancelDrainsAfterProvenStop(t *testing.T) {
+	path, args := sleepCommand()
+	tree, err := proc.StartTree(proc.Spec{Path: path, Args: args})
+	if err != nil {
+		t.Fatalf("start tree: %v", err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	type waitResult struct {
+		ch  <-chan error
+		err error
+	}
+	results := make(chan waitResult, 1)
+	go func() {
+		ch, waitErr := waitOrCancel(ctx, tree, false)
+		results <- waitResult{ch: ch, err: waitErr}
+	}()
+	// waitOrCancel only returns early on cancellation, so cancel from here.
+	time.Sleep(50 * time.Millisecond)
+	cancel()
+	got := <-results
+	if got.err != nil {
+		t.Fatalf("waitOrCancel error = %v", got.err)
+	}
+	if got.ch == nil {
+		t.Fatal("cancelled wait returned no pending channel to drain")
+	}
+	if _, err := proveStopped(context.Background(), tree, 5*time.Second); err != nil {
+		t.Fatalf("prove stopped: %v", err)
+	}
+	if err := settleWait(context.Background(), got.ch, 5*time.Second); err != nil {
+		t.Fatalf("pending wait channel did not settle after the stop proof: %v", err)
+	}
+}
+
+func TestSettleWaitReportsUnsettledWait(t *testing.T) {
+	pending := make(chan error, 1)
+	if err := settleWait(context.Background(), pending, 20*time.Millisecond); err == nil {
+		t.Fatal("unsettled wait channel was reported as joined")
+	}
+	if err := settleWait(context.Background(), nil, time.Millisecond); err != nil {
+		t.Fatalf("nil wait channel reported an error: %v", err)
+	}
+}
+
+// A team secret never upgrades an instance-local credential source: the
+// combination fails closed instead of silently switching credential origin.
+func TestBuildEnvRejectsTeamSecretOnInstanceLocalSource(t *testing.T) {
+	secret, err := harness.NewTeamSecret("OPENAI_API_KEY", "team-secret")
+	if err != nil {
+		t.Fatalf("team secret: %v", err)
+	}
+	for name, policy := range map[string]EnvPolicy{
+		"explicit_instance_local":  {CredentialSource: harness.InstanceLocal, TeamSecret: &secret, RunHome: "/run/home"},
+		"defaulted_instance_local": {TeamSecret: &secret, RunHome: "/run/home"},
+	} {
+		if _, err := BuildEnv([]string{"PATH=/usr/bin"}, policy); !errors.Is(err, harness.ErrCredentialSource) {
+			t.Fatalf("%s: error = %v, want ErrCredentialSource", name, err)
+		}
+	}
+	env, err := BuildEnv([]string{"PATH=/usr/bin"}, EnvPolicy{})
+	if err != nil {
+		t.Fatalf("default instance-local env: %v", err)
+	}
+	if !strings.Contains(strings.Join(env, "\n"), "PATH=/usr/bin") {
+		t.Fatalf("default instance-local env dropped base entries: %v", env)
 	}
 }

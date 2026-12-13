@@ -122,8 +122,13 @@ type Receipt interface {
 // seeds, or commit dispatch state.
 type Plan struct {
 	Command
-	Receipt   Receipt
+	Receipt Receipt
+	// OnStarted runs after the child exists and before the supervisor waits.
 	OnStarted func(ctx context.Context, handle *Handle) error
+	// CloseStdin, when set, runs once after the supervisor stops waiting and
+	// before it proves the tree gone. It closes the caller's write end of the
+	// child stdin pipe so a stdin-blocked child sees EOF during a graceful stop.
+	CloseStdin func()
 }
 
 // Handle exposes the live supervised process to OnStarted.
@@ -259,15 +264,25 @@ func Run(ctx context.Context, plan Plan) (Outcome, error) {
 		}
 	}
 
-	waitErr := waitOrCancel(ctx, tree, startedErr != nil)
+	waitCh, waitErr := waitOrCancel(ctx, tree, startedErr != nil)
 	outcome.ExitErr = waitErr
 	if waitErr == nil && ctx.Err() != nil {
 		outcome.ExitErr = ctx.Err()
 	}
 
+	if plan.CloseStdin != nil {
+		plan.CloseStdin()
+	}
 	proof, proofErr := proveStopped(ctx, tree, grace)
 	if proofErr == nil {
 		outcome.Proof = proof
+	}
+	// Join the abandoned tree-wait goroutine now that the proof made the tree
+	// gone, so waitOrCancel never leaks it past Run. Without a proof the child
+	// may still be alive, so only the proof error is reported there.
+	var waitSettleErr error
+	if proofErr == nil {
+		waitSettleErr = settleWait(ctx, waitCh, grace)
 	}
 	// Settle drains before invoking Receipt.RecordStop so every streamed line
 	// and scrubbed chunk has been consumed before the receipt releases locks.
@@ -293,20 +308,40 @@ func Run(ctx context.Context, plan Plan) (Outcome, error) {
 			receiptErr = fmt.Errorf("record stop receipt: %w", receiptErr)
 		}
 	}
-	return outcome, errors.Join(startedErr, proofErr, receiptErr, drainErr)
+	return outcome, errors.Join(startedErr, proofErr, receiptErr, drainErr, waitSettleErr)
 }
 
-func waitOrCancel(ctx context.Context, tree *proc.Tree, skipWait bool) error {
+// waitOrCancel waits for the root process, or abandons the wait when ctx ends.
+// It returns the still-pending wait channel (nil when the wait already
+// delivered) so Run can join that goroutine after the stop proof.
+func waitOrCancel(ctx context.Context, tree *proc.Tree, skipWait bool) (<-chan error, error) {
 	if skipWait {
-		return nil
+		return nil, nil
 	}
 	waitCh := make(chan error, 1)
 	go func() { waitCh <- tree.Wait() }()
 	select {
 	case err := <-waitCh:
-		return err
+		return nil, err
 	case <-ctx.Done():
+		return waitCh, nil
+	}
+}
+
+// settleWait joins one abandoned tree-wait goroutine. The stop proof already
+// made the tree gone, so the wait must settle; a timeout is reported instead of
+// silently leaking the goroutine.
+func settleWait(ctx context.Context, waitCh <-chan error, grace time.Duration) error {
+	if waitCh == nil {
 		return nil
+	}
+	cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), grace)
+	defer cancel()
+	select {
+	case <-waitCh:
+		return nil
+	case <-cleanupCtx.Done():
+		return fmt.Errorf("supervised wait did not settle within %s", grace)
 	}
 }
 

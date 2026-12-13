@@ -14,7 +14,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/wxxb789/symmetry/daemon/internal/agentswitch"
@@ -775,61 +774,11 @@ func settleUnstartedAdmittedWriter(
 	return nil
 }
 
-// liveWorkroomEmitter publishes Goal 0027's typed live channel events. Emission
-// is best-effort: a not-yet-joined relay or a slow socket never blocks or fails
-// a turn, and Control's durable room state remains the only business truth.
-type liveWorkroomEmitter struct {
-	client *workroom.Client
-	mu     sync.Mutex
-	seq    int64
-}
-
-func newLiveWorkroomEmitter(client *workroom.Client) *liveWorkroomEmitter {
-	if client == nil {
-		return nil
-	}
-	return &liveWorkroomEmitter{client: client}
-}
-
-func (emitter *liveWorkroomEmitter) push(publish func(context.Context, *workroom.Sender) error) {
-	if emitter == nil {
-		return
-	}
-	sender, err := emitter.client.Sender()
-	if err != nil {
-		return
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 250*time.Millisecond)
-	defer cancel()
-	_ = publish(ctx, sender)
-}
-
-// TurnStarted publishes `run:turn_started`.
-func (emitter *liveWorkroomEmitter) TurnStarted(runID, turnID string) {
-	emitter.push(func(ctx context.Context, sender *workroom.Sender) error {
-		return sender.TurnStarted(ctx, gen.RunTurnStarted{RunId: runID, TurnId: turnID})
-	})
-}
-
-// Chunk publishes one scrubbed `run:chunk` delta.
-func (emitter *liveWorkroomEmitter) Chunk(runID, turnID, text string) {
-	if emitter == nil || text == "" {
-		return
-	}
-	emitter.mu.Lock()
-	emitter.seq++
-	seq := emitter.seq
-	emitter.mu.Unlock()
-	emitter.push(func(ctx context.Context, sender *workroom.Sender) error {
-		return sender.RunChunk(ctx, gen.RunChunk{RunId: runID, TurnId: turnID, ChunkSeq: seq, Text: text})
-	})
-}
-
-// DiffUpdated publishes one scrubbed `run:diff_update` projection.
-func (emitter *liveWorkroomEmitter) DiffUpdated(projection gen.DiffProjectionRequest) {
-	emitter.push(func(ctx context.Context, sender *workroom.Sender) error {
-		return sender.DiffUpdated(ctx, projection)
-	})
+// shouldPublishLiveDiff reports whether this turn may publish the live diff
+// projection: only the writer holding the evidence lock, and only with a HEAD.
+// Readonly and reconciliation turns never push live diff state.
+func shouldPublishLiveDiff(accessMode string, snapshot agentswitch.GitSnapshot) bool {
+	return accessMode == "writer" && snapshot.HEAD != ""
 }
 
 // scrubbedLiveDiffProjection scrubs the Git snapshot through the egress

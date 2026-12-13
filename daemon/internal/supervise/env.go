@@ -36,18 +36,23 @@ var readonlyDroppedKeys = map[string]struct{}{
 	"GIT_INDEX_FILE": {}, "GIT_COMMON_DIR": {},
 }
 
-// BuildEnv returns the exact child environment for one supervised turn.
+// BuildEnv returns the exact child environment for one supervised turn. The
+// credential source is the single dispatch key: a team secret never upgrades an
+// instance-local run, it fails closed through harness.BuildChildEnv instead.
 func BuildEnv(base []string, policy EnvPolicy) ([]string, error) {
 	sanitized := sanitizeAmbient(base, policy)
 	var (
 		env []string
 		err error
 	)
-	switch {
-	case policy.TeamSecret != nil || policy.CredentialSource == harness.TeamCredential:
+	switch policy.CredentialSource {
+	case harness.TeamCredential:
 		env, err = harness.BuildChildEnv(harness.TeamCredential, policy.TeamSecret, sanitized, policy.RunHome)
-	case policy.CredentialSource == "" || policy.CredentialSource == harness.InstanceLocal:
-		env, err = harness.BuildChildEnv(harness.InstanceLocal, nil, sanitized, "")
+	case "", harness.InstanceLocal:
+		// The empty source defaults to instance-local; passing the team secret
+		// through makes that combination fail closed rather than silently
+		// overriding the caller's declared source.
+		env, err = harness.BuildChildEnv(harness.InstanceLocal, policy.TeamSecret, sanitized, "")
 	default:
 		return nil, fmt.Errorf("%w: %q", harness.ErrCredentialSource, policy.CredentialSource)
 	}

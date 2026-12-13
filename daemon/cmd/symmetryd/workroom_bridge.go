@@ -18,6 +18,8 @@ import (
 
 	"github.com/wxxb789/symmetry/daemon/internal/control"
 	"github.com/wxxb789/symmetry/daemon/internal/egress"
+	"github.com/wxxb789/symmetry/daemon/internal/harness"
+	"github.com/wxxb789/symmetry/daemon/internal/harness/registry"
 	"github.com/wxxb789/symmetry/daemon/internal/workroom"
 )
 
@@ -98,55 +100,48 @@ func (w *scrubStreamWriter) Finish() ([]byte, error) {
 //     `turnReadyCh` so startup/registration races NEVER drop decisions (P1-08),
 //   - Delivers canonical seed frames and turn-bound steer frames over child stdin (P1-03).
 type supervisedTurnBridge struct {
-	mu                 sync.Mutex
-	runID              string
-	turnID             string
-	workroomID         string
-	runToken           string
-	expectedAdapter    string
-	knownAdapter       bool
-	trustedProvider    bool
-	nativeSeedBound    bool
-	seedRoomSeq        int64
-	seedSHA256         string
-	turnReadyCh        chan struct{}
-	turnReadyOnce      sync.Once
-	seedConsumedCh     chan struct{}
-	live               *liveWorkroomEmitter
-	seedConsumedOnce   sync.Once
-	seedConsumed       bool
-	seedDelivered      bool
-	sink               *workroomTimelineSink
-	rt                 *daemonRuntime
-	stdin              *os.File
-	stdinMu            sync.Mutex
-	scrubWriter        *scrubStreamWriter
-	stderrWriter       *scrubStreamWriter
-	streamStarted      bool
-	streamCompleted    bool
-	streamFailed       bool
-	unknownToolEffect  bool
-	adapterIdentified  bool
-	observedSessionID  string
-	claudeAssistantOut bool
-	mutatingTools      []string
-	approvalConfirmChs map[string]chan error
-	steerConfirmChs    map[string]chan error
-	approvalErrs       []error
-	closed             bool
+	mu                   sync.Mutex
+	runID                string
+	turnID               string
+	workroomID           string
+	runToken             string
+	streamAdapter        harness.Adapter
+	knownAdapter         bool
+	trustedProvider      bool
+	nativeSeedBound      bool
+	seedRoomSeq          int64
+	seedSHA256           string
+	turnReadyCh          chan struct{}
+	turnReadyOnce        sync.Once
+	seedConsumedCh       chan struct{}
+	live                 *liveWorkroomEmitter
+	seedConsumedOnce     sync.Once
+	seedConsumed         bool
+	seedDelivered        bool
+	sink                 *workroomTimelineSink
+	rt                   *daemonRuntime
+	stdin                *os.File
+	stdinMu              sync.Mutex
+	scrubWriter          *scrubStreamWriter
+	stderrWriter         *scrubStreamWriter
+	streamStarted        bool
+	streamCompleted      bool
+	streamFailed         bool
+	unknownToolEffect    bool
+	adapterIdentified    bool
+	observedSessionID    string
+	assistantTextEmitted bool
+	mutatingTools        []string
+	approvalConfirmChs   map[string]chan error
+	steerConfirmChs      map[string]chan error
+	approvalErrs         []error
+	closed               bool
 }
 
 var validObservedSessionRE = regexp.MustCompile(`^[A-Za-z0-9._:-]{1,128}$`)
 
 func isValidObservedNativeSessionID(s string) bool {
 	return validObservedSessionRE.MatchString(s)
-}
-
-var knownMutatingTools = map[string]bool{
-	"edit": true, "write": true, "apply_patch": true, "bash": true, "shell": true,
-	"sh": true, "pwsh": true, "powershell": true, "cmd": true,
-	"ast_edit": true, "delete": true, "rm": true, "mv": true, "create_file": true,
-	"write_file": true, "run_command": true, "exec": true, "patch": true,
 }
 
 func newSupervisedTurnBridge(
@@ -167,12 +162,16 @@ func newSupervisedTurnBridge(
 	if err != nil {
 		return nil, err
 	}
+	var streamAdapter harness.Adapter
+	if adapter, ok := registry.Default().Adapter(harness.Kind(strings.ToLower(strings.TrimSpace(expectedAdapter)))); ok {
+		streamAdapter = adapter
+	}
 	return &supervisedTurnBridge{
 		runID:              runID,
 		turnID:             turnID,
 		workroomID:         workroomID,
 		runToken:           runToken,
-		expectedAdapter:    strings.TrimSpace(expectedAdapter),
+		streamAdapter:      streamAdapter,
 		knownAdapter:       knownAdapter,
 		trustedProvider:    trustedProvider,
 		nativeSeedBound:    nativeSeedBound,

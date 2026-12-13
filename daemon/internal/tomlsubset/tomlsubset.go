@@ -154,6 +154,7 @@ func splitTOMLPath(raw string) ([]string, error) {
 			start := i
 			i++
 			escaped := false
+			terminated := false
 			for i < len(raw) {
 				if escaped {
 					escaped = false
@@ -167,9 +168,13 @@ func splitTOMLPath(raw string) ([]string, error) {
 				}
 				if raw[i] == '"' {
 					i++
+					terminated = true
 					break
 				}
 				i++
+			}
+			if !terminated {
+				return nil, errors.New("unterminated quoted key")
 			}
 			var decoded string
 			if err := json.Unmarshal([]byte(raw[start:i]), &decoded); err != nil {
@@ -260,7 +265,8 @@ func parseTOMLValue(raw string) (any, error) {
 		return false, nil
 	}
 	if n, err := strconv.ParseInt(raw, 10, 64); err == nil {
-		return float64(n), nil
+		// Keep int64 so values beyond 2^53 and their decimal form survive.
+		return n, nil
 	}
 	if f, err := strconv.ParseFloat(raw, 64); err == nil {
 		return f, nil

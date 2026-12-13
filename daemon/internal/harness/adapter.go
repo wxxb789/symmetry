@@ -33,6 +33,7 @@ type Adapter interface {
 	Stdio() (StdioConfig, error)
 	Invocation(req InvocationRequest) (Invocation, error)
 	BindNativeConfig(req NativeConfigRequest) (NativeConfigBinding, error)
+	ParseStreamEvent(raw map[string]any) (StreamEvent, bool)
 	ProjectEnvAliases(env []string) []string
 	ValidateReadOnly(args []string, liveWorktreeDir string) error
 	DispatchReady() error
@@ -105,6 +106,12 @@ func (spec Spec) Invocation(InvocationRequest) (Invocation, error) {
 // BindNativeConfig projects no documented non-auth CLI binding by default.
 func (spec Spec) BindNativeConfig(NativeConfigRequest) (NativeConfigBinding, error) {
 	return NativeConfigBinding{}, nil
+}
+
+// ParseStreamEvent recognizes no native provider frame by default: a CLI with
+// no verified structured event stream contributes no turn telemetry.
+func (spec Spec) ParseStreamEvent(map[string]any) (StreamEvent, bool) {
+	return StreamEvent{}, false
 }
 
 // ProbeConfig carries bounded probe inputs with production defaults already
