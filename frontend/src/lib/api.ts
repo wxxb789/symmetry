@@ -78,10 +78,8 @@ async function readBounded(response: Response): Promise<Uint8Array | ApiError> {
 
 async function fetchBoundedBytes(url: string, options: RequestOptions): Promise<ApiResult<Uint8Array>> {
   const method = options.method ?? "GET";
-  const headers: Record<string, string> = {
-    accept: "application/json",
-    [PROTOCOL_VERSION_HEADER]: PROTOCOL_VERSION,
-  };
+  const headers: Record<string, string> = { accept: "application/json" };
+  if (url.startsWith("/")) headers[PROTOCOL_VERSION_HEADER] = PROTOCOL_VERSION;
   let body: string | URLSearchParams | undefined;
   if (options.form !== undefined) body = options.form;
   else if (options.body !== undefined) {
