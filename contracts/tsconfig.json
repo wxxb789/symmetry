@@ -12,8 +12,8 @@
     "allowImportingTsExtensions": true,
     "esModuleInterop": true,
     "noEmit": true,
-    "types": [],
+    "types": ["node"],
     "skipLibCheck": true
   },
-  "include": ["ts/**/*.ts"]
+  "include": ["ts/**/*.ts", "scripts/**/*.ts"]
 }

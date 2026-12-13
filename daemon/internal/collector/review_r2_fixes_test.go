@@ -13,8 +13,6 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/santhosh-tekuri/jsonschema/v5"
 )
 
 // P1-2: Unavailable exclusion proof (os.ReadDir error, non-ErrNotExist .git
@@ -37,13 +35,13 @@ func TestR2_P1_2_UnavailableExclusionProofFailsClosed(t *testing.T) {
 	}
 
 	// Capture a valid ad-hoc admission first so we can also test cold rediscovery.
-	ref := SourceRef{Kind: "claude", SourceID: "claude:p1-2-r2", NativeSessionID: "s-p1-2-r2", CWD: repoDir}
+	ref := SourceRef{Kind: "claude_code", SourceID: "claude:p1-2-r2", NativeSessionID: "s-p1-2-r2", CWD: repoDir}
 	admitted, ok, err := auth.Authorize(ctx, ref)
 	if err != nil || !ok {
 		t.Fatalf("baseline admission failed: ok=%v err=%v", ok, err)
 	}
 	stageRef := OutboxAuthRef{
-		Kind:             "claude",
+		Kind:             "claude_code",
 		NativeSessionID:  "s-p1-2-r2",
 		AuthFingerprint:  admitted.AuthFingerprint,
 		EnrollmentDigest: admitted.EnrollmentDigest,
@@ -115,7 +113,7 @@ func TestR2_P1_2_UnavailableExclusionProofFailsClosed(t *testing.T) {
 func TestR2_P1_3_TerminalRejectNeverSkipsNormalMultiRecordDelta(t *testing.T) {
 	ctx := context.Background()
 	store := NewMemoryCursorStore()
-	ref := SourceRef{Kind: "claude", SourceID: "claude:p1-3-multi", NativeSessionID: "s-multi-101"}
+	ref := SourceRef{Kind: "claude_code", SourceID: "claude:p1-3-multi", NativeSessionID: "s-multi-101"}
 	drafts := make([]TurnDraft, 101)
 	for i := range drafts {
 		off := int64((i + 1) * 3)
@@ -182,12 +180,12 @@ func TestR2_P1_3_TerminalRejectNeverSkipsNormalMultiRecordDelta(t *testing.T) {
 // P1-7: Enforce JS safe integer max 9007199254740991 on encoder & decoder AND
 // carry optional seed provenance (seeded_from_session_id,
 // seeded_from_incarnation_seq, seeded_up_to_turn_seq, is_imported_seed) on the
-// wire conforming to contracts/v2/archive-ingest-request.schema.json.
+// wire conforming to contracts/generated/schemas/archive-ingest-request.schema.json.
 func TestR2_P1_7_SafeIntegerCeilingAndWireSeedProvenance(t *testing.T) {
 	validHash := strings.Repeat("a", 64)
 	src := BatchSource{
 		InstanceID:      "11111111-2222-3333-4444-555555555555",
-		HarnessKind:     "claude",
+		HarnessKind:     "claude_code",
 		NativeSessionID: "sess-safe-int",
 		Origin:          OriginSymmetryRun,
 		StartedAt:       time.Date(2026, 6, 15, 0, 0, 0, 0, time.UTC),
@@ -233,7 +231,7 @@ func TestR2_P1_7_SafeIntegerCeilingAndWireSeedProvenance(t *testing.T) {
 		InstanceID:    src.InstanceID,
 		Sessions: []ArchiveIngestSession{{
 			NativeSessionID: "sess-safe-int",
-			HarnessKind:     "claude",
+			HarnessKind:     "claude_code",
 			Origin:          OriginSymmetryRun,
 			StartedAt:       "2026-06-15T00:00:00Z",
 			LastActivityAt:  "2026-06-15T00:00:00Z",
@@ -259,20 +257,8 @@ func TestR2_P1_7_SafeIntegerCeilingAndWireSeedProvenance(t *testing.T) {
 	}
 
 	// 3. Seeded session encodes optional seed provenance + is_imported_seed on
-	// the wire and validates against contracts/v2/archive-ingest-request.schema.json.
-	schemaPath := filepath.Join("..", "..", "..", "contracts", "v2", "archive-ingest-request.schema.json")
-	schemaBytes, err := os.ReadFile(schemaPath)
-	if err != nil {
-		t.Fatalf("failed to read schema %s: %v", schemaPath, err)
-	}
-	compiler := jsonschema.NewCompiler()
-	if err := compiler.AddResource("archive-ingest-request.schema.json", bytes.NewReader(schemaBytes)); err != nil {
-		t.Fatal(err)
-	}
-	schema, err := compiler.Compile("archive-ingest-request.schema.json")
-	if err != nil {
-		t.Fatal(err)
-	}
+	// the wire and validates against contracts/generated/schemas/archive-ingest-request.schema.json.
+	schema := generatedSchema(t, "archive-ingest-request")
 
 	marker := &SwitchMarker{
 		SwitchID:              "sw-wire-1",
@@ -293,7 +279,7 @@ func TestR2_P1_7_SafeIntegerCeilingAndWireSeedProvenance(t *testing.T) {
 		},
 	}
 	ref := SourceRef{
-		Kind:            "claude",
+		Kind:            "claude_code",
 		SourceID:        "claude:wire-seed",
 		NativeSessionID: "tgt-sess-100",
 		SwitchMarker:    marker,
@@ -393,7 +379,7 @@ func TestR2_P2_1_PollBudgetEnforcedAcrossMultiPageSync(t *testing.T) {
 		t.Fatalf("fixture too small: %d <= %d", totalBytes, MaxLocalReadBytes)
 	}
 
-	ref := SourceRef{Kind: "claude", SourceID: "claude:p2-1-4096", Path: path, NativeSessionID: "s-4096"}
+	ref := SourceRef{Kind: "claude_code", SourceID: "claude:p2-1-4096", Path: path, NativeSessionID: "s-4096"}
 	store := NewMemoryCursorStore()
 	uploader := uploaderFunc(func(context.Context, EncodedBatch) error { return nil })
 	provider := &stubProvider{
@@ -461,7 +447,7 @@ func TestR2_P2_1_PollBudgetEnforcedAcrossMultiPageSync(t *testing.T) {
 func TestR2_P2_2_SplitRecordRevocationReadmissionNoDuplicateTurns(t *testing.T) {
 	ctx := context.Background()
 	store := NewMemoryCursorStore()
-	ref := SourceRef{Kind: "claude", SourceID: "claude:p2-2-split", NativeSessionID: "s-split-101"}
+	ref := SourceRef{Kind: "claude_code", SourceID: "claude:p2-2-split", NativeSessionID: "s-split-101"}
 
 	// Build 101 drafts from ONE single native line at offset 500.
 	makeDrafts := func() []TurnDraft {

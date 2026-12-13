@@ -1,0 +1,3 @@
+import * as v from "valibot";
+
+export const enrollRequest = v.strictObject({ schema_version: v.literal("symmetry.v2.enroll_request"), access_token: v.pipe(v.string(), v.check((value) => [...value].length >= 64, "minLength"), v.check((value) => [...value].length <= 16384, "maxLength")), instance_kind: v.union([v.literal("member"), v.literal("automation")]), hostname: v.pipe(v.string(), v.check((value) => [...value].length >= 1, "minLength"), v.check((value) => [...value].length <= 255, "maxLength")), os: v.union([v.literal("windows"), v.literal("linux"), v.literal("darwin")]), arch: v.union([v.literal("amd64"), v.literal("arm64")]), machine_fingerprint: v.pipe(v.string(), v.regex(new RegExp("^[A-Za-z0-9:_-]{8,256}$"))) });

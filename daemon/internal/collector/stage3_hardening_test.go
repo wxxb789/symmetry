@@ -7,15 +7,12 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
-
-	"github.com/santhosh-tekuri/jsonschema/v5"
 )
 
 type staticProvider struct {
@@ -81,7 +78,7 @@ func TestEngineDoesNotSettleOutboxOnInvalid2xxAck(t *testing.T) {
 				"replayed":       false,
 				"sessions": []map[string]any{{
 					"session_id":        "aaaaaaaa-aaaa-4aaa-8aaa-000000000001",
-					"harness_kind":      "claude",
+					"harness_kind":      "claude_code",
 					"native_session_id": "sess-ack",
 					"incarnation_seq":   1,
 					"turns": []map[string]any{{
@@ -113,7 +110,7 @@ func TestEngineDoesNotSettleOutboxOnInvalid2xxAck(t *testing.T) {
 	}
 
 	prov := staticProvider{
-		ref: SourceRef{Kind: "claude", SourceID: "src-ack", NativeSessionID: "sess-ack"},
+		ref: SourceRef{Kind: "claude_code", SourceID: "src-ack", NativeSessionID: "sess-ack"},
 		delta: ParseDelta{
 			IncarnationSeq: 1,
 			NextOffset:     42,
@@ -243,7 +240,7 @@ func TestEnginePersistsDurableBlockOnPermanentRejectAndAuthFailure(t *testing.T)
 				t.Fatal(err)
 			}
 			prov := staticProvider{
-				ref: SourceRef{Kind: "claude", SourceID: "src-block", NativeSessionID: "sess-block"},
+				ref: SourceRef{Kind: "claude_code", SourceID: "src-block", NativeSessionID: "sess-block"},
 				delta: ParseDelta{
 					IncarnationSeq: 1,
 					NextOffset:     99,
@@ -318,19 +315,7 @@ func TestEnginePersistsDurableBlockOnPermanentRejectAndAuthFailure(t *testing.T)
 // structured_payload, content_truncated, omitted_bytes, seeded_from_harness_kind),
 // empty content_text on tool-only turns, PG int32 bounds, and Draft 7 schema conformance.
 func TestIngestWireConformsToUpdatedSchemaWithNewFieldsAndInt32Bounds(t *testing.T) {
-	schemaPath := filepath.Join("..", "..", "..", "contracts", "v2", "archive-ingest-request.schema.json")
-	schemaBytes, err := os.ReadFile(schemaPath)
-	if err != nil {
-		t.Fatalf("read schema: %v", err)
-	}
-	compiler := jsonschema.NewCompiler()
-	if err := compiler.AddResource("archive-ingest-request.schema.json", bytes.NewReader(schemaBytes)); err != nil {
-		t.Fatal(err)
-	}
-	schema, err := compiler.Compile("archive-ingest-request.schema.json")
-	if err != nil {
-		t.Fatal(err)
-	}
+	schema := generatedSchema(t, "archive-ingest-request")
 
 	src := BatchSource{
 		InstanceID:            "11111111-1111-4111-8111-111111111111",
@@ -340,7 +325,7 @@ func TestIngestWireConformsToUpdatedSchemaWithNewFieldsAndInt32Bounds(t *testing
 		RepositorySlug:        "org/repo",
 		RunID:                 "22222222-2222-4222-8222-222222222222",
 		SeedSourceSessionID:   "src-claude-1",
-		SeedSourceHarnessKind: "claude",
+		SeedSourceHarnessKind: "claude_code",
 		SeedIncarnationSeq:    1,
 		SeedUpToTurnSeq:       2,
 		StartedAt:             time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC),
@@ -404,7 +389,7 @@ func TestIngestWireConformsToUpdatedSchemaWithNewFieldsAndInt32Bounds(t *testing
 	if err != nil {
 		t.Fatalf("DecodeBoundedIngestBatch: %v", err)
 	}
-	if decoded.Source.SeedSourceHarnessKind != "claude" {
+	if decoded.Source.SeedSourceHarnessKind != "claude_code" {
 		t.Fatalf("seeded_from_harness_kind lost: %+v", decoded.Source)
 	}
 	t0 := decoded.Turns[0]
@@ -496,7 +481,7 @@ func TestStalledUploadsDoNotBlockAuthoritativeDiscovery(t *testing.T) {
 	defer store.Close()
 
 	prov := &countingProvider{
-		ref: SourceRef{Kind: "claude"},
+		ref: SourceRef{Kind: "claude_code"},
 		deltas: map[string]ParseDelta{
 			"src-stalled": {
 				IncarnationSeq: 1,
@@ -612,7 +597,7 @@ func TestFlushRecoveryKeepsBatchDurablyBlockedOnTransientOrInvalidAck(t *testing
 		t.Fatal(err)
 	}
 	prov := staticProvider{
-		ref: SourceRef{Kind: "claude", SourceID: "src-p22", NativeSessionID: "sess-p22"},
+		ref: SourceRef{Kind: "claude_code", SourceID: "src-p22", NativeSessionID: "sess-p22"},
 		delta: ParseDelta{
 			IncarnationSeq: 1,
 			NextOffset:     55,

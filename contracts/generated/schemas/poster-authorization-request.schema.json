@@ -1,0 +1,29 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://symmetry.dev/contracts/generated/schemas/poster-authorization-request.schema.json",
+  "type": "object",
+  "properties": {
+    "provider": {
+      "anyOf": [
+        {
+          "type": "string",
+          "const": "github"
+        },
+        {
+          "type": "string",
+          "const": "azure_devops"
+        }
+      ]
+    },
+    "actor": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256
+    }
+  },
+  "required": [
+    "provider",
+    "actor"
+  ],
+  "additionalProperties": false
+}

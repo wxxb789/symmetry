@@ -32,7 +32,7 @@ func TestColdRestartUnpinnedTransientGitExit128RetainsStage(t *testing.T) {
 	}
 	store := NewMemoryCursorStore()
 	ref := SourceRef{
-		Kind: "claude", SourceID: "claude:r8-git128", NativeSessionID: "s-r8-128",
+		Kind: "claude_code", SourceID: "claude:r8-git128", NativeSessionID: "s-r8-128",
 		CWD: subDir, ModifiedAt: time.Date(2026, 6, 1, 0, 0, 0, 0, time.UTC),
 	}
 	engine1, err := NewEngine(EngineOptions{

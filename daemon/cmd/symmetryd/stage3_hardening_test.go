@@ -238,7 +238,7 @@ func TestBuildCollectorWiresManagedLaunchesAndSwitchReceiptsFromStateStore(t *te
 	rt := openTestDaemonRuntime(t, filepath.Join(tmpDir, "state.db"), server.URL, instanceID, "member", "sym_inst_p19")
 	if err := rt.store.RecordManagedLaunch(context.Background(), state.ManagedLaunch{
 		RunID:           runID,
-		HarnessKind:     "claude",
+		HarnessKind:     "claude_code",
 		NativeSessionID: "sess-managed-seeded",
 		WorktreePath:    repoDir,
 		ToplevelFSID:    physID.ToplevelID,

@@ -1,0 +1,101 @@
+import "@typespec/http";
+import "@typespec/openapi";
+using TypeSpec.Http;
+using TypeSpec.OpenAPI;
+
+namespace Symmetry.Protocol.Http.Archive;
+
+@route("/api/v2/archive/ingest")
+@post
+@extension("x-producer", "daemon")
+@extension("x-credential", "instance_token_privileged")
+@extension("x-idempotency", "natural_key")
+@extension("x-body-cap-bytes", 8388608)
+op ingestArchive(...ProtocolHeaders, @body body: ArchiveIngestRequest): ArchiveIngestResponse;
+
+@route("/api/v2/archive/search")
+@post
+@extension("x-producer", "mcp")
+@extension("x-credential", "mcp_token")
+@extension("x-idempotency", "read_only")
+@extension("x-body-cap-bytes", 1048576)
+op searchArchive(...ProtocolHeaders, @body body: ArchiveSearchRequest): OperationReceipt;
+
+@route("/api/v2/archive/quarantine")
+@post
+@extension("x-producer", "browser")
+@extension("x-credential", "user_session_privileged")
+@extension("x-idempotency", "natural_key")
+@extension("x-body-cap-bytes", 1048576)
+op quarantineArchive(
+  ...ProtocolHeaders,
+  @body body: ArchiveQuarantineRequest,
+): OperationReceipt;
+
+@route("/api/v2/archive/dreaming/{project_id}")
+@post
+@extension("x-producer", "browser")
+@extension("x-credential", "user_session_privileged")
+@extension("x-idempotency", "natural_key")
+@extension("x-body-cap-bytes", 1048576)
+op dreamArchive(
+  ...ProtocolHeaders,
+  @path project_id: Uuid,
+  @body body: ArchiveDreamRequest,
+): OperationReceipt;
+
+@route("/api/v2/archive/memory-notes")
+@get
+@extension("x-producer", "browser")
+@extension("x-credential", "user_session_privileged")
+@extension("x-idempotency", "read_only")
+@extension("x-body-cap-bytes", 0)
+op listArchiveMemoryNotes(...ProtocolHeaders): PortalPage;
+
+@route("/api/v2/archive/memory-revisions/{revision_id}/approve")
+@post
+@extension("x-producer", "browser")
+@extension("x-credential", "user_session_privileged")
+@extension("x-idempotency", "natural_key")
+@extension("x-body-cap-bytes", 1048576)
+op approveMemoryRevision(
+  ...ProtocolHeaders,
+  @path revision_id: Uuid,
+  @body body: ArchiveMutationRequest,
+): OperationReceipt;
+
+@route("/api/v2/archive/memory-revisions/{revision_id}/reject")
+@post
+@extension("x-producer", "browser")
+@extension("x-credential", "user_session_privileged")
+@extension("x-idempotency", "natural_key")
+@extension("x-body-cap-bytes", 1048576)
+op rejectMemoryRevision(
+  ...ProtocolHeaders,
+  @path revision_id: Uuid,
+  @body body: ArchiveMutationRequest,
+): OperationReceipt;
+
+@route("/api/v2/archive/memory-notes/{note_id}/supersede")
+@post
+@extension("x-producer", "browser")
+@extension("x-credential", "user_session_privileged")
+@extension("x-idempotency", "natural_key")
+@extension("x-body-cap-bytes", 1048576)
+op supersedeMemoryNote(
+  ...ProtocolHeaders,
+  @path note_id: Uuid,
+  @body body: ArchiveMutationRequest,
+): OperationReceipt;
+
+@route("/api/v2/archive/memory-notes/{note_id}/edit")
+@post
+@extension("x-producer", "browser")
+@extension("x-credential", "user_session_privileged")
+@extension("x-idempotency", "natural_key")
+@extension("x-body-cap-bytes", 1048576)
+op editMemoryNote(
+  ...ProtocolHeaders,
+  @path note_id: Uuid,
+  @body body: ArchiveMutationRequest,
+): OperationReceipt;

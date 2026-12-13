@@ -892,6 +892,7 @@ func executeAdmittedTurn(
 		SilenceIntent:          silenceIntent,
 		ClaimID:                admitted.ClaimID,
 		Generation:             admitted.Generation,
+		RuntimeEpoch:           admitted.RuntimeEpoch,
 		BeforeHead:             beforeSnap.HEAD,
 		AfterHead:              afterSnap.HEAD,
 		BeforeStatusSHA256:     beforeSnap.StatusSHA256,
@@ -924,6 +925,7 @@ func executeAdmittedTurn(
 				Body:                  replyBody,
 				ClaimID:               admitted.ClaimID,
 				Generation:            admitted.Generation,
+				RuntimeEpoch:          admitted.RuntimeEpoch,
 				ObservedNativeSession: outcome.ObservedSessionID,
 			})
 			if hmErr != nil {

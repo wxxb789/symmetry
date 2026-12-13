@@ -10,22 +10,23 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/santhosh-tekuri/jsonschema/v5"
+	"github.com/santhosh-tekuri/jsonschema/v6"
 )
 
 //go:embed schemas/*.schema.json
 var schemaFiles embed.FS
 
-const schemaBaseURL = "https://symmetry.dev/contracts/v2/"
+const schemaBaseURL = "https://symmetry.dev/contracts/generated/schemas/"
 
-// Validator compiles every embedded Draft 7 contract once.
+// Validator compiles every embedded Draft 2020-12 contract once at init.
 type Validator struct {
 	schemas map[string]*jsonschema.Schema
 }
 
-// NewValidator compiles the embedded v2 schemas.
+// NewValidator compiles the embedded schemas with format assertions enabled.
 func NewValidator() (*Validator, error) {
 	compiler := jsonschema.NewCompiler()
+	compiler.AssertFormat()
 
 	names, err := fs.Glob(schemaFiles, "schemas/*.schema.json")
 	if err != nil {
@@ -38,16 +39,18 @@ func NewValidator() (*Validator, error) {
 		if err != nil {
 			return nil, err
 		}
-		url := schemaBaseURL + path.Base(name)
-		if err := compiler.AddResource(url, bytes.NewReader(data)); err != nil {
+		document, err := jsonschema.UnmarshalJSON(bytes.NewReader(data))
+		if err != nil {
+			return nil, fmt.Errorf("decode %s: %w", name, err)
+		}
+		if err := compiler.AddResource(schemaBaseURL+path.Base(name), document); err != nil {
 			return nil, err
 		}
 	}
 
 	validator := &Validator{schemas: make(map[string]*jsonschema.Schema)}
 	for _, name := range names {
-		url := schemaBaseURL + path.Base(name)
-		schema, err := compiler.Compile(url)
+		schema, err := compiler.Compile(schemaBaseURL + path.Base(name))
 		if err != nil {
 			return nil, fmt.Errorf("compile %s: %w", name, err)
 		}

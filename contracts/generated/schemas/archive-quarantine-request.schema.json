@@ -1,0 +1,113 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://symmetry.dev/contracts/generated/schemas/archive-quarantine-request.schema.json",
+  "anyOf": [
+    {
+      "$ref": "#/$defs/ArchiveQuarantineRequestTurnIds"
+    },
+    {
+      "$ref": "#/$defs/ArchiveQuarantineRequestTurns"
+    }
+  ],
+  "$defs": {
+    "ArchiveQuarantineRequestTurnIds": {
+      "type": "object",
+      "properties": {
+        "schema_version": {
+          "type": "string",
+          "const": "symmetry.v2.archive_quarantine_request"
+        },
+        "project_id": {
+          "$ref": "uuid.schema.json"
+        },
+        "reason": {
+          "type": "string",
+          "maxLength": 512
+        },
+        "credential_names": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 100
+        },
+        "turn_ids": {
+          "type": "array",
+          "items": {
+            "$ref": "uuid.schema.json"
+          },
+          "minItems": 1,
+          "maxItems": 100
+        }
+      },
+      "required": [
+        "schema_version",
+        "turn_ids"
+      ],
+      "additionalProperties": false
+    },
+    "ArchiveQuarantineRequestTurns": {
+      "type": "object",
+      "properties": {
+        "schema_version": {
+          "type": "string",
+          "const": "symmetry.v2.archive_quarantine_request"
+        },
+        "project_id": {
+          "$ref": "uuid.schema.json"
+        },
+        "reason": {
+          "type": "string",
+          "maxLength": 512
+        },
+        "credential_names": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 100
+        },
+        "turns": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ArchiveQuarantineTurnTarget"
+          },
+          "minItems": 1,
+          "maxItems": 100
+        }
+      },
+      "required": [
+        "schema_version",
+        "turns"
+      ],
+      "additionalProperties": false
+    },
+    "ArchiveQuarantineTurnTarget": {
+      "type": "object",
+      "properties": {
+        "session_id": {
+          "$ref": "uuid.schema.json"
+        },
+        "incarnation_seq": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 2147483647
+        },
+        "turn_seq": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 2147483647
+        },
+        "all_incarnations": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "session_id",
+        "turn_seq"
+      ],
+      "additionalProperties": false
+    }
+  },
+  "unevaluatedProperties": false
+}

@@ -3,9 +3,11 @@ defmodule SymmetryControlWeb.Router do
 
   alias SymmetryControlWeb.Plugs.CredentialAuth
   alias SymmetryControlWeb.Plugs.CsrfOrigin
+  alias SymmetryControlWeb.Plugs.ProtocolVersion
 
   pipeline :api do
     plug :accepts, ["json"]
+    plug ProtocolVersion
   end
 
   pipeline :user_session do
@@ -143,12 +145,6 @@ defmodule SymmetryControlWeb.Router do
     post "/runs/:run_id/room-messages", RunController, :room_message
     post "/runs/:run_id/room-held-drafts", RunController, :room_held_draft
     post "/runs/:run_id/approvals", RunController, :request_approval
-  end
-
-  scope "/api/v2", SymmetryControlWeb do
-    pipe_through [:api, :run_token]
-
-    post "/runs/:run_id/events", RunController, :events
   end
 
   scope "/mcp", SymmetryControlWeb do

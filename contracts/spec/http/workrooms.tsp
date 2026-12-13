@@ -1,0 +1,167 @@
+import "@typespec/http";
+import "@typespec/openapi";
+using TypeSpec.Http;
+using TypeSpec.OpenAPI;
+
+namespace Symmetry.Protocol.Http.Workrooms;
+
+@route("/api/v2/workrooms/{workroom_id}/events")
+@get
+@extension("x-producer", "browser")
+@extension("x-credential", "user_session")
+@extension("x-idempotency", "read_only")
+@extension("x-body-cap-bytes", 0)
+op listWorkroomEvents(
+  ...ProtocolHeaders,
+  @path workroom_id: Uuid,
+  @query after_seq?: int64,
+  @query before_seq?: int64,
+  @query to_seq?: int64,
+  @query limit?: int64,
+): PortalPage;
+
+@route("/api/v2/inbox")
+@get
+@extension("x-producer", "browser")
+@extension("x-credential", "user_session")
+@extension("x-idempotency", "read_only")
+@extension("x-body-cap-bytes", 0)
+op listInbox(...ProtocolHeaders): PortalPage;
+
+@route("/api/v2/workrooms/{workroom_id}/events/{seq}/redact")
+@post
+@extension("x-producer", "browser")
+@extension("x-credential", "user_session_privileged")
+@extension("x-idempotency", "client_command_id")
+@extension("x-body-cap-bytes", 1048576)
+op redactRoomEvent(
+  ...ProtocolHeaders,
+  @path workroom_id: Uuid,
+  @path seq: int64,
+  @body body: RedactEventRequest,
+): OperationReceipt;
+
+@route("/api/v2/workrooms/{workroom_id}/threads/{thread_id}/subscribe")
+@post
+@extension("x-producer", "browser")
+@extension("x-credential", "user_session_privileged")
+@extension("x-idempotency", "natural_key")
+@extension("x-body-cap-bytes", 1048576)
+op subscribeThread(
+  ...ProtocolHeaders,
+  @path workroom_id: Uuid,
+  @path thread_id: Uuid,
+): OperationReceipt;
+
+@route("/api/v2/workrooms/{workroom_id}/threads/{thread_id}/summarize")
+@post
+@extension("x-producer", "browser")
+@extension("x-credential", "user_session_privileged")
+@extension("x-idempotency", "natural_key")
+@extension("x-body-cap-bytes", 1048576)
+op summarizeThread(
+  ...ProtocolHeaders,
+  @path workroom_id: Uuid,
+  @path thread_id: Uuid,
+  @body body: ThreadSummarizeRequest,
+): OperationReceipt;
+
+@route("/api/v2/workrooms/{workroom_id}/admit")
+@post
+@extension("x-producer", "daemon")
+@extension("x-credential", "instance_token_privileged")
+@extension("x-idempotency", "natural_key")
+@extension("x-body-cap-bytes", 1048576)
+op admitNextRun(
+  ...ProtocolHeaders,
+  @path workroom_id: Uuid,
+  @body body: WorkroomAdmitRequest,
+): OperationReceipt;
+
+@route("/api/v2/switches/{switch_id}")
+@get
+@extension("x-producer", "daemon")
+@extension("x-credential", "instance_token_privileged")
+@extension("x-idempotency", "read_only")
+@extension("x-body-cap-bytes", 0)
+op showSwitchHandoff(...ProtocolHeaders, @path switch_id: Uuid): OperationReceipt;
+
+@route("/api/v2/receipts/switch-completion/{switch_id}")
+@put
+@extension("x-producer", "daemon")
+@extension("x-credential", "instance_token_privileged")
+@extension("x-idempotency", "natural_key")
+@extension("x-body-cap-bytes", 1048576)
+op completeSwitch(
+  ...ProtocolHeaders,
+  @path switch_id: Uuid,
+  @body body: SwitchCompletion,
+): OperationReceipt;
+
+@route("/api/v2/switches/{switch_id}/resumed")
+@put
+@extension("x-producer", "daemon")
+@extension("x-credential", "instance_token_privileged")
+@extension("x-idempotency", "natural_key")
+@extension("x-body-cap-bytes", 1048576)
+op recordSwitchResumed(
+  ...ProtocolHeaders,
+  @path switch_id: Uuid,
+  @body body: SwitchResumedRequest,
+): OperationReceipt;
+
+@route("/api/v2/relay-transfers/{transfer_id}")
+@get
+@extension("x-producer", "daemon")
+@extension("x-credential", "instance_token_privileged")
+@extension("x-idempotency", "read_only")
+@extension("x-body-cap-bytes", 0)
+op showRelayTransfer(...ProtocolHeaders, @path transfer_id: Uuid): OperationReceipt;
+
+@route("/api/v2/relay-transfers/{transfer_id}/consent")
+@post
+@extension("x-producer", "browser")
+@extension("x-credential", "user_session_privileged")
+@extension("x-idempotency", "natural_key")
+@extension("x-body-cap-bytes", 1048576)
+op consentRelayTransfer(
+  ...ProtocolHeaders,
+  @path transfer_id: Uuid,
+  @body body: RelayConsentRequest,
+): OperationReceipt;
+
+@route("/api/v2/relay-transfers/{transfer_id}/reserve")
+@post
+@extension("x-producer", "daemon")
+@extension("x-credential", "instance_token_privileged")
+@extension("x-idempotency", "natural_key")
+@extension("x-body-cap-bytes", 1048576)
+op reserveRelayTransfer(
+  ...ProtocolHeaders,
+  @path transfer_id: Uuid,
+  @body body: RelayReserveRequest,
+): OperationReceipt;
+
+@route("/api/v2/relay-transfers/{transfer_id}/reconcile")
+@post
+@extension("x-producer", "daemon")
+@extension("x-credential", "instance_token_privileged")
+@extension("x-idempotency", "natural_key")
+@extension("x-body-cap-bytes", 1048576)
+op reconcileRelayTransfer(
+  ...ProtocolHeaders,
+  @path transfer_id: Uuid,
+  @body body: RelayReconcileRequest,
+): OperationReceipt;
+
+@route("/api/v2/relay-transfers/{transfer_id}/complete")
+@post
+@extension("x-producer", "daemon")
+@extension("x-credential", "instance_token_privileged")
+@extension("x-idempotency", "natural_key")
+@extension("x-body-cap-bytes", 1048576)
+op completeRelayTransfer(
+  ...ProtocolHeaders,
+  @path transfer_id: Uuid,
+  @body body: RelayCompleteRequest,
+): OperationReceipt;

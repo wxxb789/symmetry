@@ -434,7 +434,7 @@ defmodule SymmetryControl.Workrooms.Round3FixesTest do
     {:ok, sw} =
       Workrooms.initiate_switch(ctx.task_a, user_credential(ctx.alice), %{
         from_run_id: r.run_id,
-        to_agent_profile: "claude",
+        to_agent_profile: "claude_code",
         expected_driver_revision: 1,
         source_end_offset: 999_999,
         client_command_id: "sw-cmd-1"

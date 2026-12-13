@@ -8,6 +8,7 @@ description = "Test fixtures, synthetic scrubber vectors, Phoenix dev/test place
 paths = [
   '''^\.harness/tests/''',
   '''^contracts/v2/fixtures/''',
+  '''^contracts/fixtures/''',
   '''^control/config/(dev|test)\.exs$''',
   '''^control/test/''',
   '''^daemon/.*_test\.go$''',

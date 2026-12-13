@@ -1,0 +1,89 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://symmetry.dev/contracts/generated/schemas/worktree-registration.schema.json",
+  "type": "object",
+  "properties": {
+    "schema_version": {
+      "type": "string",
+      "const": "symmetry.v2.worktree_registration"
+    },
+    "instance_id": {
+      "$ref": "uuid.schema.json"
+    },
+    "worktree_id": {
+      "$ref": "sha256-hex.schema.json"
+    },
+    "git_dir_fs_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256
+    },
+    "toplevel_fs_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256
+    },
+    "git_common_dir_fs_id": {
+      "type": "string",
+      "minLength": 0,
+      "maxLength": 256
+    },
+    "toplevel": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 1024
+    },
+    "git_dir": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 1024
+    },
+    "display_path": {
+      "type": "string",
+      "minLength": 0,
+      "maxLength": 1024
+    },
+    "read_only": {
+      "$ref": "#/$defs/WorktreeRegistrationReadOnly"
+    }
+  },
+  "required": [
+    "schema_version",
+    "instance_id",
+    "worktree_id",
+    "git_dir_fs_id",
+    "toplevel_fs_id",
+    "toplevel",
+    "git_dir"
+  ],
+  "$defs": {
+    "WorktreeRegistrationReadOnly": {
+      "type": "object",
+      "properties": {
+        "branch": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 256
+        },
+        "head": {
+          "$ref": "loose-git-oid.schema.json"
+        },
+        "dirty": {
+          "type": "boolean"
+        },
+        "changed_paths": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 1000000
+        }
+      },
+      "required": [
+        "head",
+        "dirty",
+        "changed_paths"
+      ],
+      "additionalProperties": false
+    }
+  },
+  "additionalProperties": false
+}

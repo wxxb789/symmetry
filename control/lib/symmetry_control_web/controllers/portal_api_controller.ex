@@ -108,6 +108,9 @@ defmodule SymmetryControlWeb.PortalApiController do
   defp error(conn, :invalid_version),
     do: conn |> put_status(:unprocessable_entity) |> json(%{"error" => "invalid_version"})
 
+  defp error(conn, :unimplemented),
+    do: conn |> put_status(:unprocessable_entity) |> json(%{"error" => "unimplemented"})
+
   defp error(conn, :invalid_param), do: conn |> put_status(:bad_request) |> json(%{"error" => "invalid_param"})
   defp error(conn, :invalid_cursor), do: conn |> put_status(:bad_request) |> json(%{"error" => "invalid_cursor"})
   defp error(conn, _), do: conn |> put_status(:bad_request) |> json(%{"error" => "invalid_request"})

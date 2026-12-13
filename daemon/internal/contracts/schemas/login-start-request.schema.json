@@ -1,14 +1,30 @@
 {
-  "$schema": "http://json-schema.org/draft-07/schema#",
-  "$id": "https://symmetry.dev/contracts/v2/login-start-request.schema.json",
-  "title": "LoginStartRequest",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://symmetry.dev/contracts/generated/schemas/login-start-request.schema.json",
   "type": "object",
-  "additionalProperties": false,
-  "required": ["schema_version", "code_challenge", "code_challenge_method"],
   "properties": {
-    "schema_version": {"const": "symmetry.v2.login_start_request"},
-    "code_challenge": {"type": "string", "pattern": "^[A-Za-z0-9_-]{43}$"},
-    "code_challenge_method": {"const": "S256"},
-    "return_to": {"type": "string", "maxLength": 1024, "pattern": "^/([^/\\\\][^\\\\]*)?$"}
-  }
+    "schema_version": {
+      "type": "string",
+      "const": "symmetry.v2.login_start_request"
+    },
+    "code_challenge": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{43}$"
+    },
+    "code_challenge_method": {
+      "type": "string",
+      "const": "S256"
+    },
+    "return_to": {
+      "type": "string",
+      "maxLength": 1024,
+      "pattern": "^/([^/\\\\][^\\\\]*)?$"
+    }
+  },
+  "required": [
+    "schema_version",
+    "code_challenge",
+    "code_challenge_method"
+  ],
+  "additionalProperties": false
 }

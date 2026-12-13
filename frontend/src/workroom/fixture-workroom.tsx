@@ -5,7 +5,7 @@ import type { SessionUser } from "../lib/wire-schemas.ts";
 import type { WorkroomSource } from "./source.ts";
 import { WorkroomPage } from "./workroom-page.tsx";
 
-export const FIXTURE_USER: SessionUser = { id: "u-han", display_name: "Han" };
+export const FIXTURE_USER: SessionUser = { id: "0193ad10-0000-7000-8000-0000000000ff", display_name: "Han" };
 
 export function FixtureWorkroom(props: { readonly source: () => WorkroomSource }): JSX.Element {
   const Router = createRouter({

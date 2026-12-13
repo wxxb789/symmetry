@@ -1,0 +1,46 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://symmetry.dev/contracts/generated/schemas/receipt-ack.schema.json",
+  "type": "object",
+  "properties": {
+    "kind": {
+      "anyOf": [
+        {
+          "type": "string",
+          "const": "stop_proof"
+        },
+        {
+          "type": "string",
+          "const": "external_effect"
+        }
+      ]
+    },
+    "id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256
+    },
+    "replayed": {
+      "type": "boolean"
+    },
+    "outcome": {
+      "anyOf": [
+        {
+          "type": "string",
+          "const": "accepted"
+        },
+        {
+          "type": "string",
+          "const": "replayed"
+        }
+      ]
+    }
+  },
+  "required": [
+    "kind",
+    "id",
+    "replayed",
+    "outcome"
+  ],
+  "additionalProperties": false
+}

@@ -16,6 +16,9 @@ const (
 	Opencode    Kind = "opencode"
 	Dsh         Kind = "dsh"
 	Antigravity Kind = "antigravity"
+	// Copilot is declared by the wire contract's HarnessKind enum but has no daemon
+	// adapter yet: discovery and dispatch stay fail-closed until Goal 0031.
+	Copilot Kind = "copilot"
 )
 
 var kindOrder = []Kind{
@@ -58,6 +61,8 @@ func (kind Kind) Executable() string {
 		return "dsh"
 	case Antigravity:
 		return "agy"
+	case Copilot:
+		return "copilot"
 	}
 	return ""
 }

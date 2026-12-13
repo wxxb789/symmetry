@@ -18,10 +18,10 @@ var (
 
 type Claude struct{}
 
-func (Claude) Kind() string { return "claude" }
+func (Claude) Kind() string { return "claude_code" }
 
 func (Claude) Discover(ctx context.Context, roots []string) ([]collector.SourceRef, error) {
-	return walkSources(ctx, "claude", roots, func(path string, head []byte) discovered {
+	return walkSources(ctx, "claude_code", roots, func(path string, head []byte) discovered {
 		object, ok := decodeObject(head)
 		if !ok {
 			return discovered{}
@@ -97,7 +97,7 @@ func decodeClaude(
 	ref collector.SourceRef,
 	cursor collector.SourceCursor,
 ) parseOutput {
-	session := newCollectedSession("claude", ref)
+	session := newCollectedSession("claude_code", ref)
 	saved := claudeContinuation{}
 	decodeContinuation(cursor, &saved)
 	tools := newToolLedger(saved.Tools)

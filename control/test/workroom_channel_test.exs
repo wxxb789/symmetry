@@ -55,6 +55,28 @@ defmodule SymmetryControlWeb.WorkroomChannelTest do
     assert is_list(response["snapshot"]["pending_approvals"])
   end
 
+  test "join rejects a protocol_version this release does not implement", ctx do
+    socket = connect_socket(ws_grant(ctx.alice))
+
+    assert {:error, rejection} =
+             Phoenix.ChannelTest.join(socket, "workroom:" <> ctx.room, %{"protocol_version" => "1.0.0"})
+
+    assert rejection == %{
+             error: "protocol_version_mismatch",
+             retry: "never",
+             context: %{expected: "2.0.0", received: "1.0.0"}
+           }
+  end
+
+  test "join accepts the compiled protocol_version", ctx do
+    socket = connect_socket(ws_grant(ctx.alice))
+
+    assert {:ok, response, _channel} =
+             Phoenix.ChannelTest.join(socket, "workroom:" <> ctx.room, %{"protocol_version" => "2.0.0"})
+
+    assert response["mode"] == "snapshot"
+  end
+
   test "P1-05, P2-02, P2-06: live room:state_updated broadcasts worktree_claim/active_runs and approval_state carries tool preview",
        ctx do
     wt_id = worktree(ctx.instance)
@@ -256,19 +278,19 @@ defmodule SymmetryControlWeb.WorkroomChannelTest do
 
     ref =
       push(channel, "post_message", %{
-        "body" => "@claude please review",
+        "body" => "@claude_code please review",
         "client_msg_id" => "channel-1"
       })
 
     assert_reply ref, :ok, ack
     assert ack.replayed == false
-    assert ack.dispositions == %{"claude" => "wake"}
+    assert ack.dispositions == %{"claude_code" => "wake"}
     assert_push "room:event", %{"seq" => seq, "author_kind" => "user"}
     assert seq == ack.seq
 
     retry_ref =
       push(channel, "post_message", %{
-        "body" => "@claude please review",
+        "body" => "@claude_code please review",
         "client_msg_id" => "channel-1"
       })
 

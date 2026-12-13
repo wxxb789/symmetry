@@ -1,0 +1,84 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://symmetry.dev/contracts/generated/schemas/room-state-updated.schema.json",
+  "type": "object",
+  "properties": {
+    "workroom_id": {
+      "$ref": "uuid.schema.json"
+    },
+    "cut_seq": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991
+    },
+    "projection_version": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991
+    },
+    "worktree_claim": {
+      "anyOf": [
+        {},
+        {
+          "type": "null"
+        }
+      ],
+      "maxProperties": 256,
+      "unevaluatedProperties": false
+    },
+    "active_runs": {
+      "type": "array",
+      "items": {},
+      "maxItems": 32
+    },
+    "active_turns": {
+      "type": "array",
+      "items": {},
+      "maxItems": 256
+    },
+    "gdd_stage": {
+      "anyOf": [
+        {},
+        {
+          "type": "null"
+        }
+      ],
+      "maxProperties": 256,
+      "unevaluatedProperties": false
+    },
+    "plan": {
+      "type": "array",
+      "items": {},
+      "maxItems": 200
+    },
+    "diff": {
+      "anyOf": [
+        {},
+        {
+          "type": "null"
+        }
+      ],
+      "maxProperties": 256,
+      "unevaluatedProperties": false
+    },
+    "pending_approvals": {
+      "type": "array",
+      "items": {},
+      "maxItems": 32
+    },
+    "latest_switch": {
+      "anyOf": [
+        {},
+        {
+          "type": "null"
+        }
+      ],
+      "maxProperties": 256,
+      "unevaluatedProperties": false
+    }
+  },
+  "required": [
+    "workroom_id"
+  ],
+  "additionalProperties": false
+}

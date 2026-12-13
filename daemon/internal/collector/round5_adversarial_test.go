@@ -47,7 +47,7 @@ func TestAdHocOutboxReplayReverifiesLiveGitIdentityAndOrigin(t *testing.T) {
 		}
 		store := NewMemoryCursorStore()
 		ref := SourceRef{
-			Kind: "claude", SourceID: "claude:opaque-unpinned", NativeSessionID: "s-unpinned",
+			Kind: "claude_code", SourceID: "claude:opaque-unpinned", NativeSessionID: "s-unpinned",
 			CWD: repoDir, ModifiedAt: time.Date(2026, 6, 1, 0, 0, 0, 0, time.UTC),
 		}
 		uploader := &flakyUploader{failures: 1}
@@ -100,7 +100,7 @@ func TestAdHocOutboxReplayReverifiesLiveGitIdentityAndOrigin(t *testing.T) {
 		}
 		store := NewMemoryCursorStore()
 		ref := SourceRef{
-			Kind: "claude", SourceID: "claude:opaque-pinned", NativeSessionID: "s-pinned",
+			Kind: "claude_code", SourceID: "claude:opaque-pinned", NativeSessionID: "s-pinned",
 			CWD: repoDir, ModifiedAt: time.Date(2026, 6, 1, 0, 0, 0, 0, time.UTC),
 		}
 		engine, err := NewEngine(EngineOptions{
@@ -151,7 +151,7 @@ func TestAdHocOutboxReplayReverifiesLiveGitIdentityAndOrigin(t *testing.T) {
 		}
 		store := NewMemoryCursorStore()
 		ref := SourceRef{
-			Kind: "claude", SourceID: "claude:opaque-restart", NativeSessionID: "s-restart",
+			Kind: "claude_code", SourceID: "claude:opaque-restart", NativeSessionID: "s-restart",
 			CWD: repoDir, ModifiedAt: time.Date(2026, 6, 1, 0, 0, 0, 0, time.UTC),
 		}
 		engine1, err := NewEngine(EngineOptions{
@@ -227,7 +227,7 @@ func TestAdHocOutboxReplayReverifiesLiveGitIdentityAndOrigin(t *testing.T) {
 		}
 		store := NewMemoryCursorStore()
 		ref := SourceRef{
-			Kind: "claude", SourceID: "claude:opaque-pinned-ok", NativeSessionID: "s-ok",
+			Kind: "claude_code", SourceID: "claude:opaque-pinned-ok", NativeSessionID: "s-ok",
 			CWD: repoDir, ModifiedAt: time.Date(2026, 6, 1, 0, 0, 0, 0, time.UTC),
 		}
 		engine1, err := NewEngine(EngineOptions{

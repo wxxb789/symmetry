@@ -1,0 +1,72 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://symmetry.dev/contracts/generated/schemas/relay-envelope.schema.json",
+  "type": "object",
+  "properties": {
+    "schema_version": {
+      "type": "string",
+      "const": "symmetry.v2.relay_envelope"
+    },
+    "relay_id": {
+      "$ref": "uuid.schema.json"
+    },
+    "workroom_id": {
+      "$ref": "uuid.schema.json"
+    },
+    "candidate_oid": {
+      "$ref": "git-oid.schema.json"
+    },
+    "destination": {
+      "anyOf": [
+        {
+          "type": "string",
+          "const": "github"
+        },
+        {
+          "type": "string",
+          "const": "azure_devops"
+        }
+      ]
+    },
+    "file_count": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 5000
+    },
+    "expires_at": {
+      "$ref": "timestamp.schema.json"
+    },
+    "consent": {
+      "$ref": "#/$defs/RelayEnvelopeConsentValue"
+    }
+  },
+  "required": [
+    "schema_version",
+    "relay_id",
+    "workroom_id",
+    "candidate_oid",
+    "destination",
+    "file_count",
+    "expires_at",
+    "consent"
+  ],
+  "$defs": {
+    "RelayEnvelopeConsentValue": {
+      "type": "object",
+      "properties": {
+        "approved_by": {
+          "$ref": "uuid.schema.json"
+        },
+        "approved_at": {
+          "$ref": "timestamp.schema.json"
+        }
+      },
+      "required": [
+        "approved_by",
+        "approved_at"
+      ],
+      "additionalProperties": false
+    }
+  },
+  "additionalProperties": false
+}

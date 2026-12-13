@@ -607,7 +607,7 @@ defmodule SymmetryControl.ArchiveRound5HardeningTest do
         INSERT INTO collected_sessions
           (id, instance_id, user_id, origin_kind, project_id, repository_id, harness_kind,
            native_session_id, current_incarnation_seq, origin, started_at, last_activity_at)
-        VALUES ($1::uuid, $2::uuid, $3::uuid, 'human', $4::uuid, $5::uuid, 'claude', $6, 1, 'local_adhoc', $7, $7)
+        VALUES ($1::uuid, $2::uuid, $3::uuid, 'human', $4::uuid, $5::uuid, 'claude_code', $6, 1, 'local_adhoc', $7, $7)
         """,
         [
           Ecto.UUID.dump!(sid),

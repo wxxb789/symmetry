@@ -1,0 +1,145 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://symmetry.dev/contracts/generated/schemas/gdd-publication-destination.schema.json",
+  "anyOf": [
+    {
+      "$ref": "#/$defs/GddPublicationDestinationGithub"
+    },
+    {
+      "$ref": "#/$defs/GddPublicationDestinationAzure"
+    }
+  ],
+  "$defs": {
+    "GddPublicationDestinationGithub": {
+      "type": "object",
+      "properties": {
+        "provider": {
+          "type": "string",
+          "const": "github"
+        },
+        "repository": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 256
+        },
+        "source_branch": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 255
+        },
+        "target_branch": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 255
+        },
+        "expected_author": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "organization": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "maxLength": 256
+        },
+        "project": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "maxLength": 256
+        },
+        "repository_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "maxLength": 256
+        }
+      },
+      "required": [
+        "provider",
+        "repository",
+        "source_branch",
+        "target_branch",
+        "expected_author"
+      ],
+      "additionalProperties": false
+    },
+    "GddPublicationDestinationAzure": {
+      "type": "object",
+      "properties": {
+        "provider": {
+          "type": "string",
+          "const": "azure_devops"
+        },
+        "organization": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "project": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "repository_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "source_branch": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 255
+        },
+        "target_branch": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 255
+        },
+        "expected_author": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "repository": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "maxLength": 256
+        }
+      },
+      "required": [
+        "provider",
+        "organization",
+        "project",
+        "repository_id",
+        "source_branch",
+        "target_branch",
+        "expected_author"
+      ],
+      "additionalProperties": false
+    }
+  },
+  "unevaluatedProperties": false
+}

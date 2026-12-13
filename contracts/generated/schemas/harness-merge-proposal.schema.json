@@ -1,0 +1,73 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://symmetry.dev/contracts/generated/schemas/harness-merge-proposal.schema.json",
+  "type": "object",
+  "properties": {
+    "schema_version": {
+      "type": "string",
+      "const": "symmetry.v2.harness_merge_proposal"
+    },
+    "proposal_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "artifact_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "target_path": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 1024
+    },
+    "bundle_revision_id": {
+      "$ref": "uuid.schema.json"
+    },
+    "manifest_sha256": {
+      "$ref": "sha256-hex.schema.json"
+    },
+    "content_sha256": {
+      "$ref": "sha256-hex.schema.json"
+    },
+    "base_content_sha256": {
+      "type": "string",
+      "pattern": "^([0-9a-f]{64}|)$"
+    },
+    "unified_diff": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 65536
+    },
+    "managed_keys": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "maxItems": 64
+    },
+    "managed_patch": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 65536
+    },
+    "preview_sha256": {
+      "$ref": "sha256-hex.schema.json"
+    }
+  },
+  "required": [
+    "schema_version",
+    "proposal_id",
+    "artifact_id",
+    "target_path",
+    "bundle_revision_id",
+    "manifest_sha256",
+    "content_sha256",
+    "unified_diff",
+    "managed_keys",
+    "managed_patch",
+    "preview_sha256"
+  ],
+  "additionalProperties": false
+}

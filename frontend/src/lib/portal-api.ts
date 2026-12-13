@@ -1,4 +1,5 @@
 import * as v from "valibot";
+import type { ProtocolComponents } from "@symmetry/contracts/browser";
 import { requestJson, type ApiError, type ApiResult } from "./api.ts";
 import {
   BoardResponse,
@@ -75,12 +76,10 @@ export function fetchBoard(filters: BoardFilters = {}, signal?: AbortSignal): Pr
   return requestJson(BoardResponse, buildUrl("/portal/api/board", filters), optSignal(signal));
 }
 
-export function createTask(payload: {
-  readonly title: string;
-  readonly project_id?: string;
-  readonly default_agent_profile?: string;
-  readonly contract?: string;
-}): Promise<ApiResult<CreatedTaskResponse>> {
+/** The compile-time generated OpenAPI 3.1 request model; never a hand-maintained duplicate. */
+export type CreateTaskPayload = ProtocolComponents["schemas"]["CreateTaskRequest"];
+
+export function createTask(payload: CreateTaskPayload): Promise<ApiResult<CreatedTaskResponse>> {
   return requestJson(CreatedTaskResponse, "/portal/api/tasks", { method: "POST", body: payload });
 }
 

@@ -6,7 +6,7 @@ import { commands } from "vitest/browser";
 import "../styles/app.css";
 import { RowBody } from "../workroom/rows.tsx";
 import { requestHighlight } from "./highlighter.ts";
-import { HOSTILE_EVENT, HOSTILE_MARKDOWN, HOSTILE_SNIPPET, HOSTILE_WIRE_FRAME } from "./hostile-fixture.ts";
+import { HOSTILE_EVENT, HOSTILE_MARKDOWN, HOSTILE_PROTOTYPE_FRAME, HOSTILE_SNIPPET, HOSTILE_WIRE_FRAME } from "./hostile-fixture.ts";
 import { portalPath } from "./portal-path.ts";
 import { exportSanitizedHtml, Markdown, safeHref } from "./safe-markdown.tsx";
 import { SearchSnippet } from "./search-snippet.tsx";
@@ -177,6 +177,7 @@ describe("hostile content renders inert", () => {
   });
 
   it("a decoded wire frame with __proto__ / constructor keys reaches the row inert", async () => {
+    expect(decodeWire(SequencedFrame, HOSTILE_PROTOTYPE_FRAME)).toMatchObject({ ok: false, error: { code: "schema" } });
     const decoded = decodeWire(SequencedFrame, HOSTILE_WIRE_FRAME);
     if (!decoded.ok || decoded.data.kind === "quarantined_tombstone") throw new Error("hostile frame did not decode as an event");
     const frame = decoded.data;

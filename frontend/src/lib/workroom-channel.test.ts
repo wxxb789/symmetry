@@ -332,7 +332,7 @@ describe("WorkroomChannel turns and warm replay", () => {
 type Step =
   | { t: "begin"; id: number; kind: "take_driver" | "pause_takeover" }
   | { t: "accept"; id: number; outcome: "superseded" | "potentially_issued" | "already_issued" | "unknown_needs_readback" | null }
-  | { t: "reject"; id: number; error: "driver_revision_mismatch" | "stale_generation" };
+  | { t: "reject"; id: number; error: "driver_revision_mismatch" | "mode_generation_mismatch" };
 
 const stepArb: fc.Arbitrary<Step> = fc.oneof(
   fc.record({ t: fc.constant("begin" as const), id: fc.nat(4), kind: fc.constantFrom("take_driver" as const, "pause_takeover" as const) }),
@@ -341,7 +341,7 @@ const stepArb: fc.Arbitrary<Step> = fc.oneof(
     id: fc.nat(4),
     outcome: fc.constantFrom("superseded" as const, "potentially_issued" as const, "already_issued" as const, "unknown_needs_readback" as const, null),
   }),
-  fc.record({ t: fc.constant("reject" as const), id: fc.nat(4), error: fc.constantFrom("driver_revision_mismatch" as const, "stale_generation" as const) }),
+  fc.record({ t: fc.constant("reject" as const), id: fc.nat(4), error: fc.constantFrom("driver_revision_mismatch" as const, "mode_generation_mismatch" as const) }),
 );
 
 describe("WorkroomChannel commands", () => {

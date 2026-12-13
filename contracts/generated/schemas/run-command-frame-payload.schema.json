@@ -1,0 +1,61 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://symmetry.dev/contracts/generated/schemas/run-command-frame-payload.schema.json",
+  "type": "object",
+  "properties": {
+    "schema_version": {
+      "type": "string",
+      "const": "symmetry.v2.run_command"
+    },
+    "id": {
+      "$ref": "uuid.schema.json"
+    },
+    "run_id": {
+      "$ref": "uuid.schema.json"
+    },
+    "command_seq": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 9007199254740991
+    },
+    "kind": {
+      "anyOf": [
+        {
+          "type": "string",
+          "const": "steer"
+        },
+        {
+          "type": "string",
+          "const": "abort"
+        },
+        {
+          "type": "string",
+          "const": "approve_tool"
+        }
+      ]
+    },
+    "covered_room_seq": {
+      "anyOf": [
+        {
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "minimum": 1,
+      "maximum": 9007199254740991
+    },
+    "payload": {
+      "maxProperties": 64
+    }
+  },
+  "required": [
+    "id",
+    "run_id",
+    "command_seq",
+    "kind",
+    "payload"
+  ],
+  "additionalProperties": false
+}

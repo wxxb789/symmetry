@@ -1,0 +1,144 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://symmetry.dev/contracts/generated/schemas/gdd-intent-create.schema.json",
+  "anyOf": [
+    {
+      "$ref": "#/$defs/GddStageIntentCreateNonPublish"
+    },
+    {
+      "$ref": "#/$defs/GddStageIntentCreatePublish"
+    }
+  ],
+  "$defs": {
+    "GddStageIntentCreateNonPublish": {
+      "type": "object",
+      "properties": {
+        "schema_version": {
+          "type": "string",
+          "const": "symmetry.v2.gdd_intent_create"
+        },
+        "task_id": {
+          "$ref": "uuid.schema.json"
+        },
+        "mode_generation": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "subject_commit_oid": {
+          "$ref": "git-oid.schema.json"
+        },
+        "contract_rev": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "check_policy_sha256": {
+          "$ref": "sha256-hex.schema.json"
+        },
+        "bundle_revision_id": {
+          "$ref": "uuid.schema.json"
+        },
+        "action_key": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9:_-]{8,256}$"
+        },
+        "stage": {
+          "anyOf": [
+            {
+              "type": "string",
+              "const": "implement"
+            },
+            {
+              "type": "string",
+              "const": "simplify"
+            },
+            {
+              "type": "string",
+              "const": "review"
+            },
+            {
+              "type": "string",
+              "const": "gates"
+            }
+          ]
+        },
+        "destination": {
+          "anyOf": [
+            {
+              "$ref": "gdd-publication-destination.schema.json"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "unevaluatedProperties": false
+        }
+      },
+      "required": [
+        "task_id",
+        "mode_generation",
+        "subject_commit_oid",
+        "contract_rev",
+        "check_policy_sha256",
+        "bundle_revision_id",
+        "stage"
+      ],
+      "additionalProperties": false
+    },
+    "GddStageIntentCreatePublish": {
+      "type": "object",
+      "properties": {
+        "schema_version": {
+          "type": "string",
+          "const": "symmetry.v2.gdd_intent_create"
+        },
+        "task_id": {
+          "$ref": "uuid.schema.json"
+        },
+        "mode_generation": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "subject_commit_oid": {
+          "$ref": "git-oid.schema.json"
+        },
+        "contract_rev": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "check_policy_sha256": {
+          "$ref": "sha256-hex.schema.json"
+        },
+        "bundle_revision_id": {
+          "$ref": "uuid.schema.json"
+        },
+        "action_key": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9:_-]{8,256}$"
+        },
+        "stage": {
+          "type": "string",
+          "const": "publish"
+        },
+        "destination": {
+          "$ref": "gdd-publication-destination.schema.json"
+        }
+      },
+      "required": [
+        "task_id",
+        "mode_generation",
+        "subject_commit_oid",
+        "contract_rev",
+        "check_policy_sha256",
+        "bundle_revision_id",
+        "stage",
+        "destination"
+      ],
+      "additionalProperties": false
+    }
+  },
+  "unevaluatedProperties": false
+}

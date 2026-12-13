@@ -1,12 +1,20 @@
 {
-  "$schema": "http://json-schema.org/draft-07/schema#",
-  "$id": "https://symmetry.dev/contracts/v2/recall-token-request.schema.json",
-  "title": "RecallTokenRequest",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://symmetry.dev/contracts/generated/schemas/recall-token-request.schema.json",
   "type": "object",
-  "additionalProperties": false,
-  "required": ["schema_version"],
   "properties": {
-    "schema_version": {"const": "symmetry.v2.recall_token_request"},
-    "expires_in_seconds": {"type": "integer", "minimum": 60, "maximum": 43200}
-  }
+    "schema_version": {
+      "type": "string",
+      "const": "symmetry.v2.recall_token_request"
+    },
+    "expires_in_seconds": {
+      "type": "integer",
+      "minimum": 60,
+      "maximum": 43200
+    }
+  },
+  "required": [
+    "schema_version"
+  ],
+  "additionalProperties": false
 }

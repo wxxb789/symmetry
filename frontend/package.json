@@ -6,14 +6,14 @@
   "scripts": {
     "dev": "vite",
     "typecheck": "tsc --noEmit",
-    "lint": "oxlint --max-warnings 0 && eslint . --max-warnings 0",
+    "lint": "oxlint --max-warnings 0 && bunx --bun eslint . --max-warnings 0",
     "test": "vitest run",
     "test:browser": "vitest run --config vitest.browser.config.ts",
-    "test:perf": "node scripts/perf-gate.mjs",
-    "test:storybook": "node scripts/storybook-gate.mjs",
+    "test:perf": "bun scripts/perf-gate.ts",
+    "test:storybook": "bun scripts/storybook-gate.ts",
     "storybook": "storybook dev -p 6006",
     "build-storybook": "storybook build -o storybook-static",
-    "build": "vite build && node scripts/stage-assets.mjs",
+    "build": "vite build && bun scripts/stage-assets.ts",
     "preview": "vite preview"
   },
   "dependencies": {
@@ -24,6 +24,7 @@
     "@tanstack/virtual-core": "3.19.16",
     "@ui-sdk/core": "0.1.0-beta.23",
     "@ui-sdk/solid": "0.1.0-beta.23",
+    "@symmetry/contracts": "workspace:*",
     "dompurify": "3.5.0",
     "marked": "18.4.0",
     "phoenix": "1.8.17",

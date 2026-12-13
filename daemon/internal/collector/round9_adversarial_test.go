@@ -34,7 +34,7 @@ func TestColdRestartUnpinnedSubdirNamedNotAGitRepositoryTransientRenameRetainsSt
 	}
 	store := NewMemoryCursorStore()
 	ref := SourceRef{
-		Kind: "claude", SourceID: "claude:r9-not-git-dir", NativeSessionID: "s-r9-notgit",
+		Kind: "claude_code", SourceID: "claude:r9-not-git-dir", NativeSessionID: "s-r9-notgit",
 		CWD: subDir, ModifiedAt: time.Date(2026, 6, 1, 0, 0, 0, 0, time.UTC),
 	}
 	engine1, err := NewEngine(EngineOptions{

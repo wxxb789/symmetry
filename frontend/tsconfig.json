@@ -20,5 +20,5 @@
     "skipLibCheck": true,
     "types": ["vite/client", "node", "@vitest/browser-playwright"]
   },
-  "include": ["src", "perf", ".storybook/*.ts", ".storybook/*.tsx", "*.ts"]
+  "include": ["src", "perf", "scripts", ".storybook/*.ts", ".storybook/*.tsx", "*.ts"]
 }

@@ -1,0 +1,28 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://symmetry.dev/contracts/generated/schemas/enroll-response.schema.json",
+  "type": "object",
+  "properties": {
+    "schema_version": {
+      "type": "string",
+      "const": "symmetry.v2.enroll_response"
+    },
+    "instance_id": {
+      "$ref": "uuid.schema.json"
+    },
+    "instance_token": {
+      "type": "string",
+      "pattern": "^sym_inst_[A-Za-z0-9_-]{32,128}$"
+    },
+    "token_expires_at": {
+      "$ref": "timestamp.schema.json"
+    }
+  },
+  "required": [
+    "schema_version",
+    "instance_id",
+    "instance_token",
+    "token_expires_at"
+  ],
+  "additionalProperties": false
+}

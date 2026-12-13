@@ -4,8 +4,8 @@ defmodule SymmetryControl.Workrooms.MentionsTest do
   alias SymmetryControl.Workrooms.Mentions
 
   test "extracts sorted deduplicated mentions" do
-    body = "Hey @Codex and @claude, also @codex. Email a@b.com is not a mention."
-    assert Mentions.extract(body) == ["claude", "codex"]
+    body = "Hey @Codex and @claude_code, also @codex. Email a@b.com is not a mention."
+    assert Mentions.extract(body) == ["claude_code", "codex"]
   end
 
   test "ignores fenced and inline code" do

@@ -1,0 +1,9 @@
+{
+  "workroom_id": "0193ad20-1234-7abc-8def-0123456789ab",
+  "turn_id": "turn-1",
+  "body": "Held stale reply for reconciliation.",
+  "observed_room_seq": 42,
+  "claim_id": "0193ad21-1234-7abc-8def-0123456789ab",
+  "generation": 3,
+  "runtime_epoch": 7
+}

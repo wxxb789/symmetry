@@ -1,0 +1,28 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://symmetry.dev/contracts/generated/schemas/create-task-request.schema.json",
+  "type": "object",
+  "properties": {
+    "title": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 512
+    },
+    "default_agent_profile": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64
+    },
+    "contract": {
+      "type": "string",
+      "maxLength": 8000
+    },
+    "project_id": {
+      "$ref": "uuid.schema.json"
+    }
+  },
+  "required": [
+    "title"
+  ],
+  "additionalProperties": false
+}

@@ -38,7 +38,7 @@ func TestSharedCorpus(t *testing.T) {
 	}
 
 	t.Run("raw wire corpus", func(t *testing.T) {
-		base := filepath.Join(root, "contracts", "v2", "fixtures", "raw")
+		base := filepath.Join(root, "contracts", "fixtures", "raw")
 		for _, bucket := range []string{"valid", "invalid"} {
 			entries, err := os.ReadDir(filepath.Join(base, bucket))
 			if err != nil {
@@ -65,7 +65,7 @@ func TestSharedCorpus(t *testing.T) {
 	})
 
 	t.Run("schema corpus", func(t *testing.T) {
-		base := filepath.Join(root, "contracts", "v2", "fixtures", "schema")
+		base := filepath.Join(root, "contracts", "fixtures", "schema")
 		names, err := os.ReadDir(base)
 		if err != nil {
 			t.Fatalf("read schema corpus: %v", err)
@@ -137,7 +137,7 @@ func TestSchemaDialects(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}
-		if dialect != "http://json-schema.org/draft-07/schema#" {
+		if dialect != "https://json-schema.org/draft/2020-12/schema" {
 			t.Fatalf("%s: unsupported dialect %q", name, dialect)
 		}
 	}
@@ -184,7 +184,7 @@ func TestDecodeAppliesScanBeforeSchema(t *testing.T) {
 		t.Fatalf("compile schemas: %v", err)
 	}
 
-	valid := readFixture(t, filepath.Join(repositoryRoot(t), "contracts", "v2", "fixtures", "schema", "room-event", "valid", "basic.json"))
+	valid := readFixture(t, filepath.Join(repositoryRoot(t), "contracts", "fixtures", "schema", "room-event", "valid", "basic.json"))
 	if _, err := Decode(validator, "room-event", valid); err != nil {
 		t.Fatalf("valid contract rejected: %v", err)
 	}
@@ -192,5 +192,77 @@ func TestDecodeAppliesScanBeforeSchema(t *testing.T) {
 	duplicate := []byte(`{"schema_version":"symmetry.v2.room_event","seq":1,"seq":2}`)
 	if _, err := Decode(validator, "room-event", duplicate); err == nil {
 		t.Fatal("duplicate members accepted")
+	}
+}
+
+// TestCorpusVerdictsDump writes the daemon's per-fixture verdicts so
+// contracts/scripts/check.ts can prove the Bun, Go, and Elixir runtimes classify
+// the identical corpus identically instead of trusting three separate bucket checks.
+func TestCorpusVerdictsDump(t *testing.T) {
+	output := os.Getenv("SYMMETRY_CORPUS_VERDICTS")
+	if output == "" {
+		t.Skip("SYMMETRY_CORPUS_VERDICTS is not set")
+	}
+
+	root := repositoryRoot(t)
+	validator, err := NewValidator()
+	if err != nil {
+		t.Fatalf("compile schemas: %v", err)
+	}
+	verdicts := make(map[string]string)
+
+	rawBase := filepath.Join(root, "contracts", "fixtures", "raw")
+	for _, bucket := range []string{"valid", "invalid"} {
+		entries, err := os.ReadDir(filepath.Join(rawBase, bucket))
+		if err != nil {
+			t.Fatalf("read %s corpus: %v", bucket, err)
+		}
+		for _, entry := range entries {
+			if !strings.HasSuffix(entry.Name(), ".json") {
+				continue
+			}
+			failure := ScanWireJSON(readFixture(t, filepath.Join(rawBase, bucket, entry.Name())))
+			verdict := "ok"
+			if failure != nil {
+				verdict = failure.Code
+			}
+			verdicts["raw/"+bucket+"/"+entry.Name()] = verdict
+		}
+	}
+
+	schemaBase := filepath.Join(root, "contracts", "fixtures", "schema")
+	names, err := os.ReadDir(schemaBase)
+	if err != nil {
+		t.Fatalf("read schema corpus: %v", err)
+	}
+	for _, name := range names {
+		for _, bucket := range []string{"valid", "invalid"} {
+			entries, err := os.ReadDir(filepath.Join(schemaBase, name.Name(), bucket))
+			if err != nil {
+				t.Fatalf("read %s/%s: %v", name.Name(), bucket, err)
+			}
+			for _, entry := range entries {
+				if !strings.HasSuffix(entry.Name(), ".json") {
+					continue
+				}
+				accepted, _ := accepts(validator, name.Name(), readFixture(t, filepath.Join(schemaBase, name.Name(), bucket, entry.Name())))
+				verdict := "rejected"
+				if accepted {
+					verdict = "accepted"
+				}
+				verdicts["schema/"+name.Name()+"/"+bucket+"/"+entry.Name()] = verdict
+			}
+		}
+	}
+
+	if len(verdicts) < 100 {
+		t.Fatalf("expected at least 100 corpus verdicts, got %d", len(verdicts))
+	}
+	encoded, err := json.Marshal(verdicts)
+	if err != nil {
+		t.Fatalf("encode verdicts: %v", err)
+	}
+	if err := os.WriteFile(output, encoded, 0o600); err != nil {
+		t.Fatalf("write verdicts: %v", err)
 	}
 }

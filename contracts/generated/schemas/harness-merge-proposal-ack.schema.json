@@ -1,0 +1,55 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://symmetry.dev/contracts/generated/schemas/harness-merge-proposal-ack.schema.json",
+  "type": "object",
+  "properties": {
+    "schema_version": {
+      "type": "string",
+      "const": "symmetry.v2.harness_merge_proposal_ack"
+    },
+    "proposal_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "artifact_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "state": {
+      "anyOf": [
+        {
+          "type": "string",
+          "const": "pending"
+        },
+        {
+          "type": "string",
+          "const": "consented"
+        },
+        {
+          "type": "string",
+          "const": "applied"
+        },
+        {
+          "type": "string",
+          "const": "superseded"
+        }
+      ]
+    },
+    "preview_sha256": {
+      "$ref": "sha256-hex.schema.json"
+    },
+    "updated_at": {
+      "$ref": "timestamp-nano.schema.json"
+    }
+  },
+  "required": [
+    "schema_version",
+    "proposal_id",
+    "artifact_id",
+    "state",
+    "updated_at"
+  ],
+  "additionalProperties": false
+}

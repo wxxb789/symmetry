@@ -119,7 +119,7 @@ defmodule SymmetryControlWeb.WorkroomRelayHttpTest do
       |> send_csrf(ctx.alice_token)
       |> json_post("/api/v2/tasks/#{ctx.task}/switch", %{
         "from_run_id" => run.run_id,
-        "to_agent_profile" => "claude",
+        "to_agent_profile" => "claude_code",
         "expected_driver_revision" => 1
       })
 

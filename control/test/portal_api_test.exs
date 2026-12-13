@@ -870,7 +870,7 @@ defmodule SymmetryControlWeb.PortalApiTest do
               "verified" => %{"executable_resolved" => true, "version_responded" => true, "local_ccc_resolved" => true}
             },
             %{
-              "kind" => "claude",
+              "kind" => "claude_code",
               "installed" => false,
               "capabilities" => %{"start" => false, "steer_mode" => "unsupported", "readonly_enforcement" => "none"}
             }

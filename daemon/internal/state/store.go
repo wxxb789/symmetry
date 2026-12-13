@@ -275,7 +275,29 @@ CREATE TABLE IF NOT EXISTS external_effect_journals (
 	if err := s.migrateLegacyEnrollment(ctx); err != nil {
 		return err
 	}
-	return s.applyWorktreeSchema(ctx)
+	if err := s.applyWorktreeSchema(ctx); err != nil {
+		return err
+	}
+	return s.migrateHarnessKindAlias(ctx)
+}
+
+// migrateHarnessKindAlias rewrites the retired `claude` harness alias to the canonical
+// `claude_code` in every durable harness-kind column. It is idempotent: once no row carries
+// the alias no statement matches, and a legacy row that collides with an already
+// canonical launch row is dropped in favour of the canonical binding.
+func (s *Store) migrateHarnessKindAlias(ctx context.Context) error {
+	statements := []string{
+		`UPDATE OR IGNORE managed_launches SET harness_kind = 'claude_code' WHERE harness_kind = 'claude'`,
+		`DELETE FROM managed_launches WHERE harness_kind = 'claude'`,
+		`UPDATE switch_receipts SET source_harness_kind = 'claude_code' WHERE source_harness_kind = 'claude'`,
+		`UPDATE switch_seed_attempts SET target_kind = 'claude_code' WHERE target_kind = 'claude'`,
+	}
+	for _, statement := range statements {
+		if _, err := s.writeDB.ExecContext(ctx, statement); err != nil {
+			return fmt.Errorf("rewrite harness kind alias: %w", classify(err))
+		}
+	}
+	return nil
 }
 
 // migrateLegacyEnrollment atomically rebuilds any pre-keychain enrollment table (or recovers
@@ -394,7 +416,7 @@ INSERT INTO enrollment (id, instance_id, expires_at, control_url, instance_kind,
 			return fmt.Errorf("copy legacy enrollment row: %w", classify(err))
 		}
 	} else {
-		modernCols, err := connEnrollmentColumns(ctx, conn)
+		modernCols, err := enrollmentColumnsFor(ctx, conn)
 		if err != nil {
 			return err
 		}
@@ -438,8 +460,13 @@ INSERT OR IGNORE INTO enrollment (id, instance_id, expires_at, control_url, inst
 	return nil
 }
 
-func connEnrollmentColumns(ctx context.Context, conn *sql.Conn) (map[string]struct{}, error) {
-	rows, err := conn.QueryContext(ctx, `PRAGMA table_info(enrollment)`)
+// enrollmentColumnQuery is satisfied by the writer pool and by one pinned connection.
+type enrollmentColumnQuery interface {
+	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
+}
+
+func enrollmentColumnsFor(ctx context.Context, query enrollmentColumnQuery) (map[string]struct{}, error) {
+	rows, err := query.QueryContext(ctx, `PRAGMA table_info(enrollment)`)
 	if err != nil {
 		return nil, fmt.Errorf("inspect enrollment schema: %w", classify(err))
 	}
@@ -457,6 +484,10 @@ func connEnrollmentColumns(ctx context.Context, conn *sql.Conn) (map[string]stru
 		columns[name] = struct{}{}
 	}
 	return columns, classify(rows.Err())
+}
+
+func (s *Store) enrollmentColumns(ctx context.Context) (map[string]struct{}, error) {
+	return enrollmentColumnsFor(ctx, s.writeDB)
 }
 
 func (s *Store) tableExists(ctx context.Context, name string) (bool, error) {
@@ -489,27 +520,6 @@ func (s *Store) metaFlag(ctx context.Context, key string) (bool, error) {
 		return false, err
 	}
 	return value == "1", nil
-}
-
-func (s *Store) enrollmentColumns(ctx context.Context) (map[string]struct{}, error) {
-	rows, err := s.writeDB.QueryContext(ctx, `PRAGMA table_info(enrollment)`)
-	if err != nil {
-		return nil, fmt.Errorf("inspect enrollment schema: %w", classify(err))
-	}
-	defer rows.Close()
-
-	columns := map[string]struct{}{}
-	for rows.Next() {
-		var position int
-		var name, kind string
-		var notNull, primaryKey int
-		var defaultValue any
-		if err := rows.Scan(&position, &name, &kind, &notNull, &defaultValue, &primaryKey); err != nil {
-			return nil, err
-		}
-		columns[name] = struct{}{}
-	}
-	return columns, rows.Err()
 }
 
 // Close checkpoints the WAL and closes both pools.

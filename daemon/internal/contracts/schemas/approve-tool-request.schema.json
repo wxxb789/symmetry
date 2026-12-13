@@ -1,0 +1,33 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://symmetry.dev/contracts/generated/schemas/approve-tool-request.schema.json",
+  "type": "object",
+  "properties": {
+    "approval_request_id": {
+      "$ref": "uuid.schema.json"
+    },
+    "decision": {
+      "anyOf": [
+        {
+          "type": "string",
+          "const": "approved"
+        },
+        {
+          "type": "string",
+          "const": "denied"
+        }
+      ]
+    },
+    "client_command_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    }
+  },
+  "required": [
+    "approval_request_id",
+    "decision",
+    "client_command_id"
+  ],
+  "additionalProperties": false
+}

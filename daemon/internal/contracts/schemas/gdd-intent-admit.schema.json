@@ -1,12 +1,18 @@
 {
-  "$schema": "http://json-schema.org/draft-07/schema#",
-  "$id": "https://symmetry.dev/contracts/v2/gdd-intent-admit.schema.json",
-  "title": "GDD Stage Intent Admit",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://symmetry.dev/contracts/generated/schemas/gdd-intent-admit.schema.json",
   "type": "object",
-  "additionalProperties": false,
-  "required": ["run_id"],
   "properties": {
-    "schema_version": {"const": "symmetry.v2.gdd_intent_admit"},
-    "run_id": {"type": "string", "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"}
-  }
+    "schema_version": {
+      "type": "string",
+      "const": "symmetry.v2.gdd_intent_admit"
+    },
+    "run_id": {
+      "$ref": "uuid.schema.json"
+    }
+  },
+  "required": [
+    "run_id"
+  ],
+  "additionalProperties": false
 }

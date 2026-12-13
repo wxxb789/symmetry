@@ -8,7 +8,7 @@ defmodule SymmetryControl.PrReview.Reviewer do
   - Enforces streaming response byte bounds via `PrReview.Http` BEFORE buffering.
   - Runs `Contracts.RawJson.scan/1` on BOTH the outer HTTP response AND any nested
     `output_text` JSON BEFORE `Jason.decode/1`, preventing duplicate-key collapse.
-  - Validates the structured result against `contracts/v2/pr-review-result.schema.json`,
+  - Validates the structured result against `contracts/generated/schemas/pr-review-result.schema.json`,
     requires exact `packet_id` echo, and enforces output leak/egress checks so secrets
     or prohibited content are never persisted into a draft review.
   """

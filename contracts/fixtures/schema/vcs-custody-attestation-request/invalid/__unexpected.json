@@ -1,0 +1,7 @@
+{
+  "provider": "github",
+  "principal": "a",
+  "credential_fingerprint": "a",
+  "isolated_vcs_provider": "github",
+  "__unexpected": 1
+}

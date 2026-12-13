@@ -1,0 +1,11 @@
+{
+  "task_id": "0193ad20-1234-7abc-8def-0123456789ab",
+  "workroom_id": "0193ad20-1234-7abc-8def-0123456789ab",
+  "worktree_id": "0193ad20-1234-7abc-8def-0123456789ab",
+  "diff": {
+    "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "dirty": false,
+    "changed_paths": 0
+  },
+  "__unexpected": 1
+}

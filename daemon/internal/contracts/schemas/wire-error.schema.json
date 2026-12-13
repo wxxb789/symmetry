@@ -1,0 +1,25 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://symmetry.dev/contracts/generated/schemas/wire-error.schema.json",
+  "type": "object",
+  "properties": {
+    "error": {
+      "$ref": "error-code.schema.json"
+    },
+    "retry": {
+      "$ref": "retry-disposition.schema.json"
+    },
+    "detail": {
+      "type": "string",
+      "maxLength": 4096
+    },
+    "context": {
+      "maxProperties": 32
+    }
+  },
+  "required": [
+    "error",
+    "retry"
+  ],
+  "additionalProperties": false
+}

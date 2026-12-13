@@ -1,0 +1,3 @@
+import * as v from "valibot";
+
+export const workroomAdmitRequest = v.strictObject({ request_id: v.optional(v.pipe(v.string(), v.check((value) => [...value].length <= 128, "maxLength"))), target_agent_profile: v.optional(v.pipe(v.string(), v.check((value) => [...value].length >= 1, "minLength"), v.check((value) => [...value].length <= 128, "maxLength"))), launch_id: v.optional(v.pipe(v.string(), v.check((value) => [...value].length >= 1, "minLength"), v.check((value) => [...value].length <= 256, "maxLength"))), receipt_id: v.optional(v.pipe(v.string(), v.check((value) => [...value].length >= 1, "minLength"), v.check((value) => [...value].length <= 256, "maxLength"))) });

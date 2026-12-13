@@ -19,6 +19,7 @@ defmodule SymmetryControlWeb.WorkroomChannel do
   alias SymmetryControl.Workrooms.Query
   alias SymmetryControl.Workrooms.Support
   alias SymmetryControlWeb.Endpoint
+  alias SymmetryControlWeb.JoinProtocolVersion
   alias SymmetryControlWeb.UserSocket
 
   @stale_approval_sweep_ms 30_000
@@ -38,6 +39,13 @@ defmodule SymmetryControlWeb.WorkroomChannel do
 
   @impl true
   def join("workroom:" <> workroom_id, payload, socket) do
+    case JoinProtocolVersion.check(payload) do
+      :ok -> join_workroom(workroom_id, payload, socket)
+      {:error, rejection} -> {:error, rejection}
+    end
+  end
+
+  defp join_workroom(workroom_id, payload, socket) do
     credential = socket.assigns.credential
     topic = "workroom:" <> workroom_id
 

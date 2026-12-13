@@ -1,54 +1,244 @@
 {
-  "$schema": "http://json-schema.org/draft-07/schema#",
-  "$id": "https://symmetry.dev/contracts/v2/pr-review-submission.schema.json",
-  "title": "Commit-Bound PR Review Submission",
-  "type": "object",
-  "additionalProperties": false,
-  "required": [
-    "schema_version",
-    "task_id",
-    "action_key",
-    "admission_disposition",
-    "provider",
-    "repository",
-    "pr_number",
-    "commit_oid",
-    "event",
-    "body_markdown"
-  ],
-  "properties": {
-    "schema_version": {"const": "symmetry.v2.pr_review_submission"},
-    "task_id": {"type": "string", "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"},
-    "request_id": {"type": "string", "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"},
-    "action_key": {"type": "string", "pattern": "^[A-Za-z0-9:_-]{8,256}$"},
-    "admission_disposition": {"type": "string", "enum": ["fresh", "replay_readback_only"]},
-    "provider": {"type": "string", "enum": ["github", "azure_devops"]},
-    "repository": {"type": "string", "minLength": 3, "maxLength": 256},
-    "organization": {"type": ["string", "null"], "maxLength": 256},
-    "repository_id": {"type": ["string", "null"], "maxLength": 256},
-    "project": {"type": ["string", "null"], "maxLength": 256},
-    "expected_actor": {"type": ["string", "null"], "maxLength": 256},
-    "pr_number": {"type": "integer", "minimum": 1, "maximum": 9007199254740991},
-    "commit_oid": {"type": "string", "pattern": "^([0-9a-f]{40}|[0-9a-f]{64})$"},
-    "iteration_id": {"type": ["integer", "null"], "minimum": 1, "maximum": 9007199254740991},
-    "event": {"const": "COMMENT"},
-    "body_markdown": {"type": "string", "minLength": 1, "maxLength": 32400}
-  },
-  "allOf": [
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://symmetry.dev/contracts/generated/schemas/pr-review-submission.schema.json",
+  "anyOf": [
     {
-      "if": {
-        "properties": {"provider": {"const": "azure_devops"}},
-        "required": ["provider"]
-      },
-      "then": {
-        "required": ["organization", "project", "repository_id", "iteration_id"],
-        "properties": {
-          "organization": {"type": "string", "minLength": 1, "maxLength": 256},
-          "project": {"type": "string", "minLength": 1, "maxLength": 256},
-          "repository_id": {"type": "string", "minLength": 1, "maxLength": 256},
-          "iteration_id": {"type": "integer", "minimum": 1, "maximum": 9007199254740991}
-        }
-      }
+      "$ref": "#/$defs/PrReviewSubmissionGithub"
+    },
+    {
+      "$ref": "#/$defs/PrReviewSubmissionAzure"
     }
-  ]
+  ],
+  "$defs": {
+    "PrReviewSubmissionGithub": {
+      "type": "object",
+      "properties": {
+        "schema_version": {
+          "type": "string",
+          "const": "symmetry.v2.pr_review_submission"
+        },
+        "task_id": {
+          "$ref": "uuid.schema.json"
+        },
+        "request_id": {
+          "$ref": "uuid.schema.json"
+        },
+        "action_key": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9:_-]{8,256}$"
+        },
+        "admission_disposition": {
+          "anyOf": [
+            {
+              "type": "string",
+              "const": "fresh"
+            },
+            {
+              "type": "string",
+              "const": "replay_readback_only"
+            }
+          ]
+        },
+        "repository": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 256
+        },
+        "expected_actor": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "pr_number": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "commit_oid": {
+          "$ref": "git-oid.schema.json"
+        },
+        "event": {
+          "type": "string",
+          "const": "COMMENT"
+        },
+        "body_markdown": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32400
+        },
+        "provider": {
+          "type": "string",
+          "const": "github"
+        },
+        "organization": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "maxLength": 256
+        },
+        "repository_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "maxLength": 256
+        },
+        "project": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "maxLength": 256
+        },
+        "iteration_id": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "minimum": 1,
+          "maximum": 9007199254740991
+        }
+      },
+      "required": [
+        "schema_version",
+        "task_id",
+        "action_key",
+        "admission_disposition",
+        "repository",
+        "pr_number",
+        "commit_oid",
+        "event",
+        "body_markdown",
+        "provider"
+      ],
+      "additionalProperties": false
+    },
+    "PrReviewSubmissionAzure": {
+      "type": "object",
+      "properties": {
+        "schema_version": {
+          "type": "string",
+          "const": "symmetry.v2.pr_review_submission"
+        },
+        "task_id": {
+          "$ref": "uuid.schema.json"
+        },
+        "request_id": {
+          "$ref": "uuid.schema.json"
+        },
+        "action_key": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9:_-]{8,256}$"
+        },
+        "admission_disposition": {
+          "anyOf": [
+            {
+              "type": "string",
+              "const": "fresh"
+            },
+            {
+              "type": "string",
+              "const": "replay_readback_only"
+            }
+          ]
+        },
+        "repository": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 256
+        },
+        "expected_actor": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "pr_number": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "commit_oid": {
+          "$ref": "git-oid.schema.json"
+        },
+        "event": {
+          "type": "string",
+          "const": "COMMENT"
+        },
+        "body_markdown": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32400
+        },
+        "provider": {
+          "type": "string",
+          "const": "azure_devops"
+        },
+        "organization": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "project": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "repository_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "iteration_id": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        }
+      },
+      "required": [
+        "schema_version",
+        "task_id",
+        "action_key",
+        "admission_disposition",
+        "repository",
+        "pr_number",
+        "commit_oid",
+        "event",
+        "body_markdown",
+        "provider",
+        "organization",
+        "project",
+        "repository_id",
+        "iteration_id"
+      ],
+      "additionalProperties": false
+    }
+  },
+  "unevaluatedProperties": false
 }

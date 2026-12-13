@@ -100,7 +100,7 @@ func TestNewEnrolledAuthorityRejectsZeroValueLaunchIdentity(t *testing.T) {
 		RunID:           "run-zero",
 		RepositorySlug:  "Team/Repo",
 		Path:            repoDir,
-		HarnessKind:     "claude",
+		HarnessKind:     "claude_code",
 		NativeSessionID: "sess-zero",
 		// Identity intentionally omitted (zero value).
 	}})
@@ -113,7 +113,7 @@ func TestNewEnrolledAuthorityRejectsZeroValueLaunchIdentity(t *testing.T) {
 		RunID:           "run-ok",
 		RepositorySlug:  "Team/Repo",
 		Path:            repoDir,
-		HarnessKind:     "claude",
+		HarnessKind:     "claude_code",
 		NativeSessionID: "sess-ok",
 	})
 	if err != nil || !launched.Identity.Complete() {
@@ -126,7 +126,7 @@ func TestNewEnrolledAuthorityRejectsZeroValueLaunchIdentity(t *testing.T) {
 		t.Fatalf("valid launched managed worktree rejected: %v", err)
 	}
 	got, ok, err := auth.Authorize(ctx, SourceRef{
-		SourceID: "m1", Kind: "claude", NativeSessionID: "sess-ok", CWD: repoDir,
+		SourceID: "m1", Kind: "claude_code", NativeSessionID: "sess-ok", CWD: repoDir,
 	})
 	if err != nil || !ok || got.Origin != OriginSymmetryRun || !isHexSHA256(got.AuthFingerprint) {
 		t.Fatalf("launched managed worktree denied: %#v ok=%v err=%v", got, ok, err)
@@ -154,7 +154,7 @@ func TestOutboxReSluggedRepoRejectedAndPartialAckWatermarkNoDuplicatePrefix(t *t
 		t.Fatal(err)
 	}
 	refA := SourceRef{
-		Kind: "claude", SourceID: "src-a", NativeSessionID: "sa1",
+		Kind: "claude_code", SourceID: "src-a", NativeSessionID: "sa1",
 		CWD: repoA, ModifiedAt: time.Date(2026, 6, 1, 0, 0, 0, 0, time.UTC),
 	}
 	storeA := NewMemoryCursorStore()

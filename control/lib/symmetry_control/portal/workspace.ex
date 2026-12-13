@@ -18,6 +18,7 @@ defmodule SymmetryControl.Portal.Workspace do
   @valid_task_states ~w(open in_progress in_review blocked done archived)
   @valid_modes ~w(co_working gdd_auto pr_review_auto)
   @valid_profiles ~w(codex claude_code omp pi opencode dsh omo)
+  @unimplemented_profiles ~w(copilot)
 
   @spec list_board(Credential.t(), map()) :: {:ok, map()} | {:error, atom()}
   def list_board(credential, params \\ %{})
@@ -765,6 +766,7 @@ defmodule SymmetryControl.Portal.Workspace do
   defp validate_profile(nil), do: {:ok, "codex"}
   defp validate_profile(""), do: {:ok, "codex"}
   defp validate_profile(p) when p in @valid_profiles, do: {:ok, p}
+  defp validate_profile(p) when p in @unimplemented_profiles, do: {:error, :unimplemented}
   defp validate_profile(_), do: {:error, :invalid_request}
 
   defp validate_optional_text(nil, _max), do: {:ok, ""}
@@ -820,7 +822,6 @@ defmodule SymmetryControl.Portal.Workspace do
   defp normalize_mode(_), do: "co_working"
 
   defp harness_code("claude_code"), do: "CC"
-  defp harness_code("claude"), do: "CC"
   defp harness_code("omp"), do: "OMP"
   defp harness_code(_), do: "CX"
 end

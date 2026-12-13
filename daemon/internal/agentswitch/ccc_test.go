@@ -46,7 +46,7 @@ func TestCCCStockReport(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			client := Client{Runner: &fakeRunner{output: []byte(tc.output), runErr: tc.runErr},
 				Binary: "ccc", Timeout: time.Second}
-			got, err := client.Continue(context.Background(), t.TempDir(), Source{Provider: "claude", ID: "source"}, "codex", "/staging")
+			got, err := client.Continue(context.Background(), t.TempDir(), Source{Provider: "claude_code", ID: "source"}, "codex", "/staging")
 			if !errors.Is(err, tc.err) || got != tc.want {
 				t.Fatalf("Continue = %+v, %v; want %+v, %v", got, err, tc.want, tc.err)
 			}

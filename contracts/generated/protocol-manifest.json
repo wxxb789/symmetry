@@ -1,0 +1,2552 @@
+{
+  "protocol_version": "2.0.0",
+  "http": [
+    {
+      "method": "POST",
+      "path": "/api/v2/archive/dreaming/{project_id}",
+      "operation_id": "Archive_dreamArchive",
+      "producer": "browser",
+      "credential": "user_session_privileged",
+      "idempotency": "natural_key",
+      "body_cap_bytes": 1048576,
+      "protocol_version_required": true,
+      "request_schema": "archive-dream-request",
+      "response": {
+        "status": 200,
+        "schema": "operation-receipt"
+      },
+      "parameters": [
+        {
+          "in": "path",
+          "name": "project_id",
+          "required": true,
+          "schema": "uuid"
+        }
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/v2/archive/ingest",
+      "operation_id": "Archive_ingestArchive",
+      "producer": "daemon",
+      "credential": "instance_token_privileged",
+      "idempotency": "natural_key",
+      "body_cap_bytes": 8388608,
+      "protocol_version_required": true,
+      "request_schema": "archive-ingest-request",
+      "response": {
+        "status": 200,
+        "schema": "archive-ingest-response"
+      },
+      "parameters": []
+    },
+    {
+      "method": "GET",
+      "path": "/api/v2/archive/memory-notes",
+      "operation_id": "Archive_listArchiveMemoryNotes",
+      "producer": "browser",
+      "credential": "user_session_privileged",
+      "idempotency": "read_only",
+      "body_cap_bytes": 0,
+      "protocol_version_required": true,
+      "request_schema": null,
+      "response": {
+        "status": 200,
+        "schema": "portal-page"
+      },
+      "parameters": []
+    },
+    {
+      "method": "POST",
+      "path": "/api/v2/archive/memory-notes/{note_id}/edit",
+      "operation_id": "Archive_editMemoryNote",
+      "producer": "browser",
+      "credential": "user_session_privileged",
+      "idempotency": "natural_key",
+      "body_cap_bytes": 1048576,
+      "protocol_version_required": true,
+      "request_schema": "archive-mutation-request",
+      "response": {
+        "status": 200,
+        "schema": "operation-receipt"
+      },
+      "parameters": [
+        {
+          "in": "path",
+          "name": "note_id",
+          "required": true,
+          "schema": "uuid"
+        }
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/v2/archive/memory-notes/{note_id}/supersede",
+      "operation_id": "Archive_supersedeMemoryNote",
+      "producer": "browser",
+      "credential": "user_session_privileged",
+      "idempotency": "natural_key",
+      "body_cap_bytes": 1048576,
+      "protocol_version_required": true,
+      "request_schema": "archive-mutation-request",
+      "response": {
+        "status": 200,
+        "schema": "operation-receipt"
+      },
+      "parameters": [
+        {
+          "in": "path",
+          "name": "note_id",
+          "required": true,
+          "schema": "uuid"
+        }
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/v2/archive/memory-revisions/{revision_id}/approve",
+      "operation_id": "Archive_approveMemoryRevision",
+      "producer": "browser",
+      "credential": "user_session_privileged",
+      "idempotency": "natural_key",
+      "body_cap_bytes": 1048576,
+      "protocol_version_required": true,
+      "request_schema": "archive-mutation-request",
+      "response": {
+        "status": 200,
+        "schema": "operation-receipt"
+      },
+      "parameters": [
+        {
+          "in": "path",
+          "name": "revision_id",
+          "required": true,
+          "schema": "uuid"
+        }
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/v2/archive/memory-revisions/{revision_id}/reject",
+      "operation_id": "Archive_rejectMemoryRevision",
+      "producer": "browser",
+      "credential": "user_session_privileged",
+      "idempotency": "natural_key",
+      "body_cap_bytes": 1048576,
+      "protocol_version_required": true,
+      "request_schema": "archive-mutation-request",
+      "response": {
+        "status": 200,
+        "schema": "operation-receipt"
+      },
+      "parameters": [
+        {
+          "in": "path",
+          "name": "revision_id",
+          "required": true,
+          "schema": "uuid"
+        }
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/v2/archive/quarantine",
+      "operation_id": "Archive_quarantineArchive",
+      "producer": "browser",
+      "credential": "user_session_privileged",
+      "idempotency": "natural_key",
+      "body_cap_bytes": 1048576,
+      "protocol_version_required": true,
+      "request_schema": "archive-quarantine-request",
+      "response": {
+        "status": 200,
+        "schema": "operation-receipt"
+      },
+      "parameters": []
+    },
+    {
+      "method": "POST",
+      "path": "/api/v2/archive/search",
+      "operation_id": "Archive_searchArchive",
+      "producer": "mcp",
+      "credential": "mcp_token",
+      "idempotency": "read_only",
+      "body_cap_bytes": 1048576,
+      "protocol_version_required": true,
+      "request_schema": "archive-search-request",
+      "response": {
+        "status": 200,
+        "schema": "operation-receipt"
+      },
+      "parameters": []
+    },
+    {
+      "method": "GET",
+      "path": "/api/v2/auth/config",
+      "operation_id": "Auth_authConfig",
+      "producer": "browser",
+      "credential": "none",
+      "idempotency": "read_only",
+      "body_cap_bytes": 0,
+      "protocol_version_required": true,
+      "request_schema": null,
+      "response": {
+        "status": 200,
+        "schema": "auth-config"
+      },
+      "parameters": []
+    },
+    {
+      "method": "POST",
+      "path": "/api/v2/gdd/intents",
+      "operation_id": "Gdd_createGddIntent",
+      "producer": "daemon",
+      "credential": "instance_token_privileged",
+      "idempotency": "natural_key",
+      "body_cap_bytes": 1048576,
+      "protocol_version_required": true,
+      "request_schema": "gdd-intent-create",
+      "response": {
+        "status": 201,
+        "schema": "operation-receipt"
+      },
+      "parameters": []
+    },
+    {
+      "method": "POST",
+      "path": "/api/v2/gdd/intents/{intent_id}/admit",
+      "operation_id": "Gdd_admitGddIntent",
+      "producer": "daemon",
+      "credential": "instance_token_privileged",
+      "idempotency": "natural_key",
+      "body_cap_bytes": 1048576,
+      "protocol_version_required": true,
+      "request_schema": "gdd-intent-admit",
+      "response": {
+        "status": 200,
+        "schema": "operation-receipt"
+      },
+      "parameters": [
+        {
+          "in": "path",
+          "name": "intent_id",
+          "required": true,
+          "schema": "uuid"
+        }
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/v2/gdd/intents/{intent_id}/reconcile",
+      "operation_id": "Gdd_reconcileGddIntent",
+      "producer": "daemon",
+      "credential": "instance_token_privileged",
+      "idempotency": "natural_key",
+      "body_cap_bytes": 1048576,
+      "protocol_version_required": true,
+      "request_schema": "gdd-publication-result",
+      "response": {
+        "status": 200,
+        "schema": "operation-receipt"
+      },
+      "parameters": [
+        {
+          "in": "path",
+          "name": "intent_id",
+          "required": true,
+          "schema": "uuid"
+        }
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/api/v2/gdd/intents/pending",
+      "operation_id": "Gdd_pendingGddIntents",
+      "producer": "daemon",
+      "credential": "instance_token_privileged",
+      "idempotency": "read_only",
+      "body_cap_bytes": 0,
+      "protocol_version_required": true,
+      "request_schema": null,
+      "response": {
+        "status": 200,
+        "schema": "portal-page"
+      },
+      "parameters": [
+        {
+          "in": "query",
+          "name": "limit",
+          "required": false,
+          "schema": null
+        },
+        {
+          "in": "query",
+          "name": "all",
+          "required": false,
+          "schema": null
+        }
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/v2/gdd/runs/{run_id}/freeze-subject",
+      "operation_id": "Gdd_freezeGddSubject",
+      "producer": "daemon",
+      "credential": "instance_token_privileged",
+      "idempotency": "natural_key",
+      "body_cap_bytes": 1048576,
+      "protocol_version_required": true,
+      "request_schema": "gdd-freeze-subject-request",
+      "response": {
+        "status": 200,
+        "schema": "operation-receipt"
+      },
+      "parameters": [
+        {
+          "in": "path",
+          "name": "run_id",
+          "required": true,
+          "schema": "uuid"
+        }
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/api/v2/gdd/stage-requests/pending",
+      "operation_id": "Gdd_pendingGddStageRequests",
+      "producer": "daemon",
+      "credential": "instance_token_privileged",
+      "idempotency": "read_only",
+      "body_cap_bytes": 0,
+      "protocol_version_required": true,
+      "request_schema": null,
+      "response": {
+        "status": 200,
+        "schema": "portal-page"
+      },
+      "parameters": [
+        {
+          "in": "query",
+          "name": "limit",
+          "required": false,
+          "schema": null
+        }
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/v2/harness/bundles",
+      "operation_id": "Harness_publishHarnessBundle",
+      "producer": "browser",
+      "credential": "user_session_privileged",
+      "idempotency": "natural_key",
+      "body_cap_bytes": 4194304,
+      "protocol_version_required": true,
+      "request_schema": "harness-bundle-publish",
+      "response": {
+        "status": 200,
+        "schema": "operation-receipt"
+      },
+      "parameters": []
+    },
+    {
+      "method": "POST",
+      "path": "/api/v2/harness/merge-proposals/{proposal_id}/consent",
+      "operation_id": "Harness_consentHarnessProposal",
+      "producer": "browser",
+      "credential": "user_session_privileged",
+      "idempotency": "natural_key",
+      "body_cap_bytes": 1048576,
+      "protocol_version_required": true,
+      "request_schema": "harness-proposal-consent",
+      "response": {
+        "status": 200,
+        "schema": "operation-receipt"
+      },
+      "parameters": [
+        {
+          "in": "path",
+          "name": "proposal_id",
+          "required": true,
+          "schema": null
+        }
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/api/v2/inbox",
+      "operation_id": "Workrooms_listInbox",
+      "producer": "browser",
+      "credential": "user_session",
+      "idempotency": "read_only",
+      "body_cap_bytes": 0,
+      "protocol_version_required": true,
+      "request_schema": null,
+      "response": {
+        "status": 200,
+        "schema": "portal-page"
+      },
+      "parameters": []
+    },
+    {
+      "method": "GET",
+      "path": "/api/v2/instances/{instance_id}/credentials/{name}",
+      "operation_id": "Instances_showCredential",
+      "producer": "daemon",
+      "credential": "instance_token_privileged",
+      "idempotency": "read_only",
+      "body_cap_bytes": 0,
+      "protocol_version_required": true,
+      "request_schema": null,
+      "response": {
+        "status": 200,
+        "schema": "operation-receipt"
+      },
+      "parameters": [
+        {
+          "in": "path",
+          "name": "instance_id",
+          "required": true,
+          "schema": "uuid"
+        },
+        {
+          "in": "path",
+          "name": "name",
+          "required": true,
+          "schema": null
+        },
+        {
+          "in": "query",
+          "name": "claim_id",
+          "required": false,
+          "schema": "uuid"
+        },
+        {
+          "in": "query",
+          "name": "generation",
+          "required": false,
+          "schema": null
+        },
+        {
+          "in": "query",
+          "name": "run_id",
+          "required": false,
+          "schema": "uuid"
+        },
+        {
+          "in": "query",
+          "name": "runtime_epoch",
+          "required": false,
+          "schema": null
+        }
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/api/v2/instances/{instance_id}/harness/approvals",
+      "operation_id": "Harness_harnessApprovals",
+      "producer": "daemon",
+      "credential": "instance_token_privileged",
+      "idempotency": "read_only",
+      "body_cap_bytes": 0,
+      "protocol_version_required": true,
+      "request_schema": null,
+      "response": {
+        "status": 200,
+        "schema": "harness-approvals"
+      },
+      "parameters": [
+        {
+          "in": "path",
+          "name": "instance_id",
+          "required": true,
+          "schema": "uuid"
+        }
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/v2/instances/{instance_id}/harness/approvals",
+      "operation_id": "Harness_approveHarnessArtifact",
+      "producer": "browser",
+      "credential": "user_session_privileged",
+      "idempotency": "natural_key",
+      "body_cap_bytes": 1048576,
+      "protocol_version_required": true,
+      "request_schema": "harness-approval",
+      "response": {
+        "status": 200,
+        "schema": "operation-receipt"
+      },
+      "parameters": [
+        {
+          "in": "path",
+          "name": "instance_id",
+          "required": true,
+          "schema": "uuid"
+        }
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/api/v2/instances/{instance_id}/harness/bundle",
+      "operation_id": "Harness_currentHarnessBundle",
+      "producer": "daemon",
+      "credential": "instance_token_privileged",
+      "idempotency": "read_only",
+      "body_cap_bytes": 0,
+      "protocol_version_required": true,
+      "request_schema": null,
+      "response": {
+        "status": 200,
+        "schema": "harness-bundle"
+      },
+      "parameters": [
+        {
+          "in": "path",
+          "name": "instance_id",
+          "required": true,
+          "schema": "uuid"
+        }
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/api/v2/instances/{instance_id}/harness/drift",
+      "operation_id": "Harness_harnessDrift",
+      "producer": "daemon",
+      "credential": "instance_token_privileged",
+      "idempotency": "read_only",
+      "body_cap_bytes": 0,
+      "protocol_version_required": true,
+      "request_schema": null,
+      "response": {
+        "status": 200,
+        "schema": "harness-drift"
+      },
+      "parameters": [
+        {
+          "in": "path",
+          "name": "instance_id",
+          "required": true,
+          "schema": "uuid"
+        }
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/v2/instances/{instance_id}/harness/merge-proposals",
+      "operation_id": "Harness_submitHarnessProposal",
+      "producer": "daemon",
+      "credential": "instance_token_privileged",
+      "idempotency": "natural_key",
+      "body_cap_bytes": 2097152,
+      "protocol_version_required": true,
+      "request_schema": "harness-merge-proposal",
+      "response": {
+        "status": 200,
+        "schema": "harness-merge-proposal-ack"
+      },
+      "parameters": [
+        {
+          "in": "path",
+          "name": "instance_id",
+          "required": true,
+          "schema": "uuid"
+        }
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/api/v2/instances/{instance_id}/harness/merge-proposals/{proposal_id}",
+      "operation_id": "Harness_harnessProposalStatus",
+      "producer": "daemon",
+      "credential": "instance_token_privileged",
+      "idempotency": "read_only",
+      "body_cap_bytes": 0,
+      "protocol_version_required": true,
+      "request_schema": null,
+      "response": {
+        "status": 200,
+        "schema": "operation-receipt"
+      },
+      "parameters": [
+        {
+          "in": "path",
+          "name": "instance_id",
+          "required": true,
+          "schema": "uuid"
+        },
+        {
+          "in": "path",
+          "name": "proposal_id",
+          "required": true,
+          "schema": null
+        },
+        {
+          "in": "query",
+          "name": "admit",
+          "required": false,
+          "schema": null
+        },
+        {
+          "in": "query",
+          "name": "attempt_id",
+          "required": false,
+          "schema": "uuid"
+        },
+        {
+          "in": "query",
+          "name": "proposal_sha256",
+          "required": false,
+          "schema": "sha256-hex"
+        }
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/v2/instances/{instance_id}/harness/merge-proposals/{proposal_id}/applied",
+      "operation_id": "Harness_harnessProposalApplied",
+      "producer": "daemon",
+      "credential": "instance_token_privileged",
+      "idempotency": "natural_key",
+      "body_cap_bytes": 1048576,
+      "protocol_version_required": true,
+      "request_schema": null,
+      "response": {
+        "status": 200,
+        "schema": "operation-receipt"
+      },
+      "parameters": [
+        {
+          "in": "path",
+          "name": "instance_id",
+          "required": true,
+          "schema": "uuid"
+        },
+        {
+          "in": "path",
+          "name": "proposal_id",
+          "required": true,
+          "schema": null
+        },
+        {
+          "in": "query",
+          "name": "attempt_id",
+          "required": false,
+          "schema": "uuid"
+        },
+        {
+          "in": "query",
+          "name": "proposal_sha256",
+          "required": false,
+          "schema": "sha256-hex"
+        }
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/v2/instances/{instance_id}/harness/merge-proposals/{proposal_id}/release-admission",
+      "operation_id": "Harness_harnessProposalReleaseAdmission",
+      "producer": "daemon",
+      "credential": "instance_token_privileged",
+      "idempotency": "natural_key",
+      "body_cap_bytes": 1048576,
+      "protocol_version_required": true,
+      "request_schema": null,
+      "response": {
+        "status": 200,
+        "schema": "operation-receipt"
+      },
+      "parameters": [
+        {
+          "in": "path",
+          "name": "instance_id",
+          "required": true,
+          "schema": "uuid"
+        },
+        {
+          "in": "path",
+          "name": "proposal_id",
+          "required": true,
+          "schema": null
+        },
+        {
+          "in": "query",
+          "name": "attempt_id",
+          "required": false,
+          "schema": "uuid"
+        },
+        {
+          "in": "query",
+          "name": "proposal_sha256",
+          "required": false,
+          "schema": "sha256-hex"
+        }
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/v2/instances/{instance_id}/heartbeat",
+      "operation_id": "Instances_worktreeHeartbeat",
+      "producer": "daemon",
+      "credential": "instance_token_privileged",
+      "idempotency": "natural_key",
+      "body_cap_bytes": 1048576,
+      "protocol_version_required": true,
+      "request_schema": "worktree-heartbeat",
+      "response": {
+        "status": 200,
+        "schema": "worktree-heartbeat-ack"
+      },
+      "parameters": [
+        {
+          "in": "path",
+          "name": "instance_id",
+          "required": true,
+          "schema": "uuid"
+        }
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/v2/instances/{instance_id}/poster-authorization",
+      "operation_id": "Instances_authorizePoster",
+      "producer": "browser",
+      "credential": "user_session_privileged",
+      "idempotency": "natural_key",
+      "body_cap_bytes": 1048576,
+      "protocol_version_required": true,
+      "request_schema": "poster-authorization-request",
+      "response": {
+        "status": 200,
+        "schema": "operation-receipt"
+      },
+      "parameters": [
+        {
+          "in": "path",
+          "name": "instance_id",
+          "required": true,
+          "schema": "uuid"
+        }
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/v2/instances/{instance_id}/re-enroll",
+      "operation_id": "Auth_reEnrollInstance",
+      "producer": "daemon",
+      "credential": "instance_token",
+      "idempotency": "natural_key",
+      "body_cap_bytes": 1048576,
+      "protocol_version_required": true,
+      "request_schema": "enroll-request",
+      "response": {
+        "status": 201,
+        "schema": "enroll-response"
+      },
+      "parameters": [
+        {
+          "in": "path",
+          "name": "instance_id",
+          "required": true,
+          "schema": "uuid"
+        }
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/v2/instances/{instance_id}/revoke",
+      "operation_id": "Instances_revokeInstance",
+      "producer": "browser",
+      "credential": "user_session_privileged",
+      "idempotency": "natural_key",
+      "body_cap_bytes": 1048576,
+      "protocol_version_required": true,
+      "request_schema": "instance-revoke-request",
+      "response": {
+        "status": 200,
+        "schema": "operation-receipt"
+      },
+      "parameters": [
+        {
+          "in": "path",
+          "name": "instance_id",
+          "required": true,
+          "schema": "uuid"
+        }
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/v2/instances/{instance_id}/vcs-custody-attestation",
+      "operation_id": "Instances_attestVcsCustody",
+      "producer": "browser",
+      "credential": "user_session_privileged",
+      "idempotency": "natural_key",
+      "body_cap_bytes": 1048576,
+      "protocol_version_required": true,
+      "request_schema": "vcs-custody-attestation-request",
+      "response": {
+        "status": 200,
+        "schema": "operation-receipt"
+      },
+      "parameters": [
+        {
+          "in": "path",
+          "name": "instance_id",
+          "required": true,
+          "schema": "uuid"
+        }
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/v2/instances/{instance_id}/worktree-claims",
+      "operation_id": "Instances_claimWorktree",
+      "producer": "daemon",
+      "credential": "instance_token_privileged",
+      "idempotency": "natural_key",
+      "body_cap_bytes": 1048576,
+      "protocol_version_required": true,
+      "request_schema": "worktree-claim",
+      "response": {
+        "status": 200,
+        "schema": "worktree-ack"
+      },
+      "parameters": [
+        {
+          "in": "path",
+          "name": "instance_id",
+          "required": true,
+          "schema": "uuid"
+        }
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/v2/instances/{instance_id}/worktree-claims/release",
+      "operation_id": "Instances_releaseWorktree",
+      "producer": "daemon",
+      "credential": "instance_token_privileged",
+      "idempotency": "natural_key",
+      "body_cap_bytes": 1048576,
+      "protocol_version_required": true,
+      "request_schema": "worktree-release",
+      "response": {
+        "status": 200,
+        "schema": "worktree-ack"
+      },
+      "parameters": [
+        {
+          "in": "path",
+          "name": "instance_id",
+          "required": true,
+          "schema": "uuid"
+        }
+      ]
+    },
+    {
+      "method": "PUT",
+      "path": "/api/v2/instances/{instance_id}/worktrees/{local_worktree_id}",
+      "operation_id": "Instances_registerWorktree",
+      "producer": "daemon",
+      "credential": "instance_token_privileged",
+      "idempotency": "natural_key",
+      "body_cap_bytes": 1048576,
+      "protocol_version_required": true,
+      "request_schema": "worktree-registration",
+      "response": {
+        "status": 200,
+        "schema": "worktree-ack"
+      },
+      "parameters": [
+        {
+          "in": "path",
+          "name": "instance_id",
+          "required": true,
+          "schema": "uuid"
+        },
+        {
+          "in": "path",
+          "name": "local_worktree_id",
+          "required": true,
+          "schema": "uuid"
+        }
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/v2/instances/enroll",
+      "operation_id": "Auth_enrollInstance",
+      "producer": "daemon",
+      "credential": "none",
+      "idempotency": "natural_key",
+      "body_cap_bytes": 1048576,
+      "protocol_version_required": true,
+      "request_schema": "enroll-request",
+      "response": {
+        "status": 201,
+        "schema": "enroll-response"
+      },
+      "parameters": []
+    },
+    {
+      "method": "POST",
+      "path": "/api/v2/pr-reviews/{request_id}/admit",
+      "operation_id": "Gdd_admitPrReview",
+      "producer": "daemon",
+      "credential": "instance_token_privileged",
+      "idempotency": "natural_key",
+      "body_cap_bytes": 1048576,
+      "protocol_version_required": true,
+      "request_schema": "pr-review-admit-request",
+      "response": {
+        "status": 200,
+        "schema": "operation-receipt"
+      },
+      "parameters": [
+        {
+          "in": "path",
+          "name": "request_id",
+          "required": true,
+          "schema": "uuid"
+        }
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/api/v2/pr-reviews/pending",
+      "operation_id": "Gdd_pendingPrReviews",
+      "producer": "daemon",
+      "credential": "instance_token_privileged",
+      "idempotency": "read_only",
+      "body_cap_bytes": 0,
+      "protocol_version_required": true,
+      "request_schema": null,
+      "response": {
+        "status": 200,
+        "schema": "portal-page"
+      },
+      "parameters": []
+    },
+    {
+      "method": "POST",
+      "path": "/api/v2/recall-tokens",
+      "operation_id": "Auth_createRecallToken",
+      "producer": "daemon",
+      "credential": "instance_token_privileged",
+      "idempotency": "natural_key",
+      "body_cap_bytes": 1048576,
+      "protocol_version_required": true,
+      "request_schema": "recall-token-request",
+      "response": {
+        "status": 201,
+        "schema": "token-grant"
+      },
+      "parameters": []
+    },
+    {
+      "method": "PUT",
+      "path": "/api/v2/receipts/effects/{action_key}",
+      "operation_id": "Gdd_recordEffectReceipt",
+      "producer": "daemon",
+      "credential": "instance_token_privileged",
+      "idempotency": "natural_key",
+      "body_cap_bytes": 2097152,
+      "protocol_version_required": true,
+      "request_schema": "gdd-publication-result",
+      "response": {
+        "status": 200,
+        "schema": "operation-receipt"
+      },
+      "parameters": [
+        {
+          "in": "path",
+          "name": "action_key",
+          "required": true,
+          "schema": null
+        }
+      ]
+    },
+    {
+      "method": "PUT",
+      "path": "/api/v2/receipts/pr-reviews/{action_key}",
+      "operation_id": "Gdd_recordPrReviewReceipt",
+      "producer": "daemon",
+      "credential": "instance_token_privileged",
+      "idempotency": "natural_key",
+      "body_cap_bytes": 2097152,
+      "protocol_version_required": true,
+      "request_schema": "pr-review-submission",
+      "response": {
+        "status": 200,
+        "schema": "operation-receipt"
+      },
+      "parameters": [
+        {
+          "in": "path",
+          "name": "action_key",
+          "required": true,
+          "schema": null
+        }
+      ]
+    },
+    {
+      "method": "PUT",
+      "path": "/api/v2/receipts/stop-proof/{switch_id}",
+      "operation_id": "Gdd_recordStopProof",
+      "producer": "daemon",
+      "credential": "instance_token_privileged",
+      "idempotency": "natural_key",
+      "body_cap_bytes": 1048576,
+      "protocol_version_required": true,
+      "request_schema": "receipts",
+      "response": {
+        "status": 200,
+        "schema": "operation-receipt"
+      },
+      "parameters": [
+        {
+          "in": "path",
+          "name": "switch_id",
+          "required": true,
+          "schema": "uuid"
+        }
+      ]
+    },
+    {
+      "method": "PUT",
+      "path": "/api/v2/receipts/switch-completion/{switch_id}",
+      "operation_id": "Workrooms_completeSwitch",
+      "producer": "daemon",
+      "credential": "instance_token_privileged",
+      "idempotency": "natural_key",
+      "body_cap_bytes": 1048576,
+      "protocol_version_required": true,
+      "request_schema": "switch-completion",
+      "response": {
+        "status": 200,
+        "schema": "operation-receipt"
+      },
+      "parameters": [
+        {
+          "in": "path",
+          "name": "switch_id",
+          "required": true,
+          "schema": "uuid"
+        }
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/api/v2/relay-transfers/{transfer_id}",
+      "operation_id": "Workrooms_showRelayTransfer",
+      "producer": "daemon",
+      "credential": "instance_token_privileged",
+      "idempotency": "read_only",
+      "body_cap_bytes": 0,
+      "protocol_version_required": true,
+      "request_schema": null,
+      "response": {
+        "status": 200,
+        "schema": "operation-receipt"
+      },
+      "parameters": [
+        {
+          "in": "path",
+          "name": "transfer_id",
+          "required": true,
+          "schema": "uuid"
+        }
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/v2/relay-transfers/{transfer_id}/complete",
+      "operation_id": "Workrooms_completeRelayTransfer",
+      "producer": "daemon",
+      "credential": "instance_token_privileged",
+      "idempotency": "natural_key",
+      "body_cap_bytes": 1048576,
+      "protocol_version_required": true,
+      "request_schema": "relay-complete-request",
+      "response": {
+        "status": 200,
+        "schema": "operation-receipt"
+      },
+      "parameters": [
+        {
+          "in": "path",
+          "name": "transfer_id",
+          "required": true,
+          "schema": "uuid"
+        }
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/v2/relay-transfers/{transfer_id}/consent",
+      "operation_id": "Workrooms_consentRelayTransfer",
+      "producer": "browser",
+      "credential": "user_session_privileged",
+      "idempotency": "natural_key",
+      "body_cap_bytes": 1048576,
+      "protocol_version_required": true,
+      "request_schema": "relay-consent-request",
+      "response": {
+        "status": 200,
+        "schema": "operation-receipt"
+      },
+      "parameters": [
+        {
+          "in": "path",
+          "name": "transfer_id",
+          "required": true,
+          "schema": "uuid"
+        }
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/v2/relay-transfers/{transfer_id}/reconcile",
+      "operation_id": "Workrooms_reconcileRelayTransfer",
+      "producer": "daemon",
+      "credential": "instance_token_privileged",
+      "idempotency": "natural_key",
+      "body_cap_bytes": 1048576,
+      "protocol_version_required": true,
+      "request_schema": "relay-reconcile-request",
+      "response": {
+        "status": 200,
+        "schema": "operation-receipt"
+      },
+      "parameters": [
+        {
+          "in": "path",
+          "name": "transfer_id",
+          "required": true,
+          "schema": "uuid"
+        }
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/v2/relay-transfers/{transfer_id}/reserve",
+      "operation_id": "Workrooms_reserveRelayTransfer",
+      "producer": "daemon",
+      "credential": "instance_token_privileged",
+      "idempotency": "natural_key",
+      "body_cap_bytes": 1048576,
+      "protocol_version_required": true,
+      "request_schema": "relay-reserve-request",
+      "response": {
+        "status": 200,
+        "schema": "operation-receipt"
+      },
+      "parameters": [
+        {
+          "in": "path",
+          "name": "transfer_id",
+          "required": true,
+          "schema": "uuid"
+        }
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/v2/runs/{run_id}/approvals",
+      "operation_id": "Runs_requestApproval",
+      "producer": "daemon",
+      "credential": "run_or_instance_token",
+      "idempotency": "natural_key",
+      "body_cap_bytes": 1048576,
+      "protocol_version_required": true,
+      "request_schema": "approval-request",
+      "response": {
+        "status": 200,
+        "schema": "operation-receipt"
+      },
+      "parameters": [
+        {
+          "in": "path",
+          "name": "run_id",
+          "required": true,
+          "schema": "uuid"
+        }
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/v2/runs/{run_id}/room-held-drafts",
+      "operation_id": "Runs_holdRoomDraft",
+      "producer": "daemon",
+      "credential": "run_or_instance_token",
+      "idempotency": "natural_key",
+      "body_cap_bytes": 1048576,
+      "protocol_version_required": true,
+      "request_schema": "room-held-draft-request",
+      "response": {
+        "status": 200,
+        "schema": "operation-receipt"
+      },
+      "parameters": [
+        {
+          "in": "path",
+          "name": "run_id",
+          "required": true,
+          "schema": "uuid"
+        }
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/v2/runs/{run_id}/room-messages",
+      "operation_id": "Runs_publishRoomMessage",
+      "producer": "daemon",
+      "credential": "run_or_instance_token",
+      "idempotency": "natural_key",
+      "body_cap_bytes": 1048576,
+      "protocol_version_required": true,
+      "request_schema": "room-message-request",
+      "response": {
+        "status": 200,
+        "schema": "operation-receipt"
+      },
+      "parameters": [
+        {
+          "in": "path",
+          "name": "run_id",
+          "required": true,
+          "schema": "uuid"
+        }
+      ]
+    },
+    {
+      "method": "PUT",
+      "path": "/api/v2/runs/{run_id}/steer/{command_id}/applied",
+      "operation_id": "Runs_steerApplied",
+      "producer": "daemon",
+      "credential": "run_or_instance_token",
+      "idempotency": "natural_key",
+      "body_cap_bytes": 1048576,
+      "protocol_version_required": true,
+      "request_schema": "steer-applied-request",
+      "response": {
+        "status": 200,
+        "schema": "operation-receipt"
+      },
+      "parameters": [
+        {
+          "in": "path",
+          "name": "run_id",
+          "required": true,
+          "schema": "uuid"
+        },
+        {
+          "in": "path",
+          "name": "command_id",
+          "required": true,
+          "schema": "uuid"
+        }
+      ]
+    },
+    {
+      "method": "PUT",
+      "path": "/api/v2/runs/{run_id}/steer/{command_id}/unapplied",
+      "operation_id": "Runs_steerUnapplied",
+      "producer": "daemon",
+      "credential": "run_or_instance_token",
+      "idempotency": "natural_key",
+      "body_cap_bytes": 1048576,
+      "protocol_version_required": true,
+      "request_schema": "steer-unapplied-request",
+      "response": {
+        "status": 200,
+        "schema": "operation-receipt"
+      },
+      "parameters": [
+        {
+          "in": "path",
+          "name": "run_id",
+          "required": true,
+          "schema": "uuid"
+        },
+        {
+          "in": "path",
+          "name": "command_id",
+          "required": true,
+          "schema": "uuid"
+        }
+      ]
+    },
+    {
+      "method": "PUT",
+      "path": "/api/v2/runs/{run_id}/terminal/{transition_id}",
+      "operation_id": "Runs_settleTerminal",
+      "producer": "daemon",
+      "credential": "run_or_instance_token",
+      "idempotency": "natural_key",
+      "body_cap_bytes": 1048576,
+      "protocol_version_required": true,
+      "request_schema": "terminal-transition",
+      "response": {
+        "status": 200,
+        "schema": "operation-receipt"
+      },
+      "parameters": [
+        {
+          "in": "path",
+          "name": "run_id",
+          "required": true,
+          "schema": "uuid"
+        },
+        {
+          "in": "path",
+          "name": "transition_id",
+          "required": true,
+          "schema": null
+        }
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/v2/runs/{run_id}/turns",
+      "operation_id": "Runs_startTurn",
+      "producer": "daemon",
+      "credential": "run_or_instance_token",
+      "idempotency": "natural_key",
+      "body_cap_bytes": 1048576,
+      "protocol_version_required": true,
+      "request_schema": "start-turn-request",
+      "response": {
+        "status": 200,
+        "schema": "operation-receipt"
+      },
+      "parameters": [
+        {
+          "in": "path",
+          "name": "run_id",
+          "required": true,
+          "schema": "uuid"
+        }
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/api/v2/switches/{switch_id}",
+      "operation_id": "Workrooms_showSwitchHandoff",
+      "producer": "daemon",
+      "credential": "instance_token_privileged",
+      "idempotency": "read_only",
+      "body_cap_bytes": 0,
+      "protocol_version_required": true,
+      "request_schema": null,
+      "response": {
+        "status": 200,
+        "schema": "operation-receipt"
+      },
+      "parameters": [
+        {
+          "in": "path",
+          "name": "switch_id",
+          "required": true,
+          "schema": "uuid"
+        }
+      ]
+    },
+    {
+      "method": "PUT",
+      "path": "/api/v2/switches/{switch_id}/resumed",
+      "operation_id": "Workrooms_recordSwitchResumed",
+      "producer": "daemon",
+      "credential": "instance_token_privileged",
+      "idempotency": "natural_key",
+      "body_cap_bytes": 1048576,
+      "protocol_version_required": true,
+      "request_schema": "switch-resumed-request",
+      "response": {
+        "status": 200,
+        "schema": "operation-receipt"
+      },
+      "parameters": [
+        {
+          "in": "path",
+          "name": "switch_id",
+          "required": true,
+          "schema": "uuid"
+        }
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/v2/tasks/{task_id}/artifacts",
+      "operation_id": "Tasks_pinArtifact",
+      "producer": "browser",
+      "credential": "user_session_privileged",
+      "idempotency": "natural_key",
+      "body_cap_bytes": 1048576,
+      "protocol_version_required": true,
+      "request_schema": "artifact-pin-request",
+      "response": {
+        "status": 200,
+        "schema": "operation-receipt"
+      },
+      "parameters": [
+        {
+          "in": "path",
+          "name": "task_id",
+          "required": true,
+          "schema": "uuid"
+        }
+      ]
+    },
+    {
+      "method": "PUT",
+      "path": "/api/v2/tasks/{task_id}/diff",
+      "operation_id": "Tasks_updateDiffProjection",
+      "producer": "daemon",
+      "credential": "instance_token_privileged",
+      "idempotency": "natural_key",
+      "body_cap_bytes": 1048576,
+      "protocol_version_required": true,
+      "request_schema": "diff-projection-request",
+      "response": {
+        "status": 200,
+        "schema": "operation-receipt"
+      },
+      "parameters": [
+        {
+          "in": "path",
+          "name": "task_id",
+          "required": true,
+          "schema": "uuid"
+        }
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/v2/tasks/{task_id}/driver",
+      "operation_id": "Tasks_takeDriver",
+      "producer": "browser",
+      "credential": "user_session_privileged",
+      "idempotency": "client_command_id",
+      "body_cap_bytes": 1048576,
+      "protocol_version_required": true,
+      "request_schema": "driver-command",
+      "response": {
+        "status": 200,
+        "schema": "operation-receipt"
+      },
+      "parameters": [
+        {
+          "in": "path",
+          "name": "task_id",
+          "required": true,
+          "schema": "uuid"
+        }
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/v2/tasks/{task_id}/gdd",
+      "operation_id": "Tasks_gddControl",
+      "producer": "browser",
+      "credential": "user_session_privileged",
+      "idempotency": "client_command_id",
+      "body_cap_bytes": 1048576,
+      "protocol_version_required": true,
+      "request_schema": "gdd-control-action",
+      "response": {
+        "status": 200,
+        "schema": "operation-receipt"
+      },
+      "parameters": [
+        {
+          "in": "path",
+          "name": "task_id",
+          "required": true,
+          "schema": "uuid"
+        }
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/v2/tasks/{task_id}/gdd/human-grants",
+      "operation_id": "Tasks_gddHumanGrant",
+      "producer": "browser",
+      "credential": "user_session_privileged",
+      "idempotency": "client_command_id",
+      "body_cap_bytes": 1048576,
+      "protocol_version_required": true,
+      "request_schema": "gdd-human-grant-request",
+      "response": {
+        "status": 201,
+        "schema": "operation-receipt"
+      },
+      "parameters": [
+        {
+          "in": "path",
+          "name": "task_id",
+          "required": true,
+          "schema": "uuid"
+        }
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/v2/tasks/{task_id}/pause-takeover",
+      "operation_id": "Tasks_pauseTakeover",
+      "producer": "browser",
+      "credential": "user_session_privileged",
+      "idempotency": "client_command_id",
+      "body_cap_bytes": 1048576,
+      "protocol_version_required": true,
+      "request_schema": "pause-takeover-request",
+      "response": {
+        "status": 200,
+        "schema": "operation-receipt"
+      },
+      "parameters": [
+        {
+          "in": "path",
+          "name": "task_id",
+          "required": true,
+          "schema": "uuid"
+        }
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/v2/tasks/{task_id}/relay-transfers",
+      "operation_id": "Tasks_stageRelayTransfer",
+      "producer": "daemon",
+      "credential": "instance_token_privileged",
+      "idempotency": "natural_key",
+      "body_cap_bytes": 2097152,
+      "protocol_version_required": true,
+      "request_schema": "relay-stage-request",
+      "response": {
+        "status": 200,
+        "schema": "operation-receipt"
+      },
+      "parameters": [
+        {
+          "in": "path",
+          "name": "task_id",
+          "required": true,
+          "schema": "uuid"
+        }
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/v2/tasks/{task_id}/switch",
+      "operation_id": "Tasks_switchAgent",
+      "producer": "browser",
+      "credential": "user_session_privileged",
+      "idempotency": "client_command_id",
+      "body_cap_bytes": 1048576,
+      "protocol_version_required": true,
+      "request_schema": "switch-agent-request",
+      "response": {
+        "status": 202,
+        "schema": "operation-receipt"
+      },
+      "parameters": [
+        {
+          "in": "path",
+          "name": "task_id",
+          "required": true,
+          "schema": "uuid"
+        }
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/v2/webhooks/azure-devops",
+      "operation_id": "Webhooks_azureDevOpsWebhook",
+      "producer": "webhook",
+      "credential": "webhook_signature",
+      "idempotency": "natural_key",
+      "body_cap_bytes": 2097152,
+      "protocol_version_required": false,
+      "request_schema": "webhook-envelope",
+      "response": {
+        "status": 200,
+        "schema": "operation-ack"
+      },
+      "parameters": []
+    },
+    {
+      "method": "POST",
+      "path": "/api/v2/webhooks/github",
+      "operation_id": "Webhooks_githubWebhook",
+      "producer": "webhook",
+      "credential": "webhook_signature",
+      "idempotency": "natural_key",
+      "body_cap_bytes": 2097152,
+      "protocol_version_required": false,
+      "request_schema": "webhook-envelope",
+      "response": {
+        "status": 200,
+        "schema": "operation-ack"
+      },
+      "parameters": []
+    },
+    {
+      "method": "POST",
+      "path": "/api/v2/workrooms/{workroom_id}/admit",
+      "operation_id": "Workrooms_admitNextRun",
+      "producer": "daemon",
+      "credential": "instance_token_privileged",
+      "idempotency": "natural_key",
+      "body_cap_bytes": 1048576,
+      "protocol_version_required": true,
+      "request_schema": "workroom-admit-request",
+      "response": {
+        "status": 200,
+        "schema": "operation-receipt"
+      },
+      "parameters": [
+        {
+          "in": "path",
+          "name": "workroom_id",
+          "required": true,
+          "schema": "uuid"
+        }
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/api/v2/workrooms/{workroom_id}/events",
+      "operation_id": "Workrooms_listWorkroomEvents",
+      "producer": "browser",
+      "credential": "user_session",
+      "idempotency": "read_only",
+      "body_cap_bytes": 0,
+      "protocol_version_required": true,
+      "request_schema": null,
+      "response": {
+        "status": 200,
+        "schema": "portal-page"
+      },
+      "parameters": [
+        {
+          "in": "path",
+          "name": "workroom_id",
+          "required": true,
+          "schema": "uuid"
+        },
+        {
+          "in": "query",
+          "name": "after_seq",
+          "required": false,
+          "schema": null
+        },
+        {
+          "in": "query",
+          "name": "before_seq",
+          "required": false,
+          "schema": null
+        },
+        {
+          "in": "query",
+          "name": "to_seq",
+          "required": false,
+          "schema": null
+        },
+        {
+          "in": "query",
+          "name": "limit",
+          "required": false,
+          "schema": null
+        }
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/v2/workrooms/{workroom_id}/events/{seq}/redact",
+      "operation_id": "Workrooms_redactRoomEvent",
+      "producer": "browser",
+      "credential": "user_session_privileged",
+      "idempotency": "client_command_id",
+      "body_cap_bytes": 1048576,
+      "protocol_version_required": true,
+      "request_schema": "redact-event-request",
+      "response": {
+        "status": 200,
+        "schema": "operation-receipt"
+      },
+      "parameters": [
+        {
+          "in": "path",
+          "name": "workroom_id",
+          "required": true,
+          "schema": "uuid"
+        },
+        {
+          "in": "path",
+          "name": "seq",
+          "required": true,
+          "schema": null
+        }
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/v2/workrooms/{workroom_id}/threads/{thread_id}/subscribe",
+      "operation_id": "Workrooms_subscribeThread",
+      "producer": "browser",
+      "credential": "user_session_privileged",
+      "idempotency": "natural_key",
+      "body_cap_bytes": 1048576,
+      "protocol_version_required": true,
+      "request_schema": null,
+      "response": {
+        "status": 200,
+        "schema": "operation-receipt"
+      },
+      "parameters": [
+        {
+          "in": "path",
+          "name": "workroom_id",
+          "required": true,
+          "schema": "uuid"
+        },
+        {
+          "in": "path",
+          "name": "thread_id",
+          "required": true,
+          "schema": "uuid"
+        }
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/v2/workrooms/{workroom_id}/threads/{thread_id}/summarize",
+      "operation_id": "Workrooms_summarizeThread",
+      "producer": "browser",
+      "credential": "user_session_privileged",
+      "idempotency": "natural_key",
+      "body_cap_bytes": 1048576,
+      "protocol_version_required": true,
+      "request_schema": "thread-summarize-request",
+      "response": {
+        "status": 200,
+        "schema": "operation-receipt"
+      },
+      "parameters": [
+        {
+          "in": "path",
+          "name": "workroom_id",
+          "required": true,
+          "schema": "uuid"
+        },
+        {
+          "in": "path",
+          "name": "thread_id",
+          "required": true,
+          "schema": "uuid"
+        }
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/healthz",
+      "operation_id": "Health_healthz",
+      "producer": "health",
+      "credential": "none",
+      "idempotency": "read_only",
+      "body_cap_bytes": 0,
+      "protocol_version_required": false,
+      "request_schema": null,
+      "response": {
+        "status": 200,
+        "schema": "operation-ack"
+      },
+      "parameters": []
+    },
+    {
+      "method": "GET",
+      "path": "/healthz/live",
+      "operation_id": "Health_livez",
+      "producer": "health",
+      "credential": "none",
+      "idempotency": "read_only",
+      "body_cap_bytes": 0,
+      "protocol_version_required": false,
+      "request_schema": null,
+      "response": {
+        "status": 200,
+        "schema": "operation-ack"
+      },
+      "parameters": []
+    },
+    {
+      "method": "GET",
+      "path": "/healthz/ready",
+      "operation_id": "Health_readyz",
+      "producer": "health",
+      "credential": "none",
+      "idempotency": "read_only",
+      "body_cap_bytes": 0,
+      "protocol_version_required": false,
+      "request_schema": null,
+      "response": {
+        "status": 200,
+        "schema": "operation-ack"
+      },
+      "parameters": []
+    },
+    {
+      "method": "POST",
+      "path": "/mcp/symmetry",
+      "operation_id": "Mcp_mcpSymmetry",
+      "producer": "mcp",
+      "credential": "mcp_token",
+      "idempotency": "read_only",
+      "body_cap_bytes": 1048576,
+      "protocol_version_required": true,
+      "request_schema": "mcp-request",
+      "response": {
+        "status": 200,
+        "schema": "mcp-response"
+      },
+      "parameters": []
+    },
+    {
+      "method": "GET",
+      "path": "/portal",
+      "operation_id": "Shell_portalShell",
+      "producer": "browser",
+      "credential": "none",
+      "idempotency": "read_only",
+      "body_cap_bytes": 0,
+      "protocol_version_required": false,
+      "request_schema": null,
+      "response": {
+        "status": 200,
+        "schema": null
+      },
+      "parameters": []
+    },
+    {
+      "method": "GET",
+      "path": "/portal/{path}",
+      "operation_id": "Shell_portalCatchAll",
+      "producer": "browser",
+      "credential": "none",
+      "idempotency": "read_only",
+      "body_cap_bytes": 0,
+      "protocol_version_required": false,
+      "request_schema": null,
+      "response": {
+        "status": 200,
+        "schema": null
+      },
+      "parameters": [
+        {
+          "in": "path",
+          "name": "path",
+          "required": true,
+          "schema": null
+        }
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/portal/api/archive/memory-notes",
+      "operation_id": "Portal_portalMemoryNotes",
+      "producer": "browser",
+      "credential": "user_session_privileged",
+      "idempotency": "read_only",
+      "body_cap_bytes": 0,
+      "protocol_version_required": true,
+      "request_schema": null,
+      "response": {
+        "status": 200,
+        "schema": "portal-page"
+      },
+      "parameters": []
+    },
+    {
+      "method": "POST",
+      "path": "/portal/api/archive/memory-notes/{note_id}/pin",
+      "operation_id": "Portal_portalPinMemoryNote",
+      "producer": "browser",
+      "credential": "user_session_privileged",
+      "idempotency": "natural_key",
+      "body_cap_bytes": 1048576,
+      "protocol_version_required": true,
+      "request_schema": "pin-memory-note-request",
+      "response": {
+        "status": 200,
+        "schema": "operation-receipt"
+      },
+      "parameters": [
+        {
+          "in": "path",
+          "name": "note_id",
+          "required": true,
+          "schema": "uuid"
+        }
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/portal/api/archive/memory-notes/{note_id}/revisions",
+      "operation_id": "Portal_portalMemoryNoteRevisions",
+      "producer": "browser",
+      "credential": "user_session_privileged",
+      "idempotency": "read_only",
+      "body_cap_bytes": 0,
+      "protocol_version_required": true,
+      "request_schema": null,
+      "response": {
+        "status": 200,
+        "schema": "portal-page"
+      },
+      "parameters": [
+        {
+          "in": "path",
+          "name": "note_id",
+          "required": true,
+          "schema": "uuid"
+        }
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/portal/api/archive/sessions",
+      "operation_id": "Portal_portalArchiveSessions",
+      "producer": "browser",
+      "credential": "user_session_privileged",
+      "idempotency": "read_only",
+      "body_cap_bytes": 0,
+      "protocol_version_required": true,
+      "request_schema": null,
+      "response": {
+        "status": 200,
+        "schema": "portal-page"
+      },
+      "parameters": []
+    },
+    {
+      "method": "GET",
+      "path": "/portal/api/archive/sessions/{session_id}/turns",
+      "operation_id": "Portal_portalSessionTurns",
+      "producer": "browser",
+      "credential": "user_session_privileged",
+      "idempotency": "read_only",
+      "body_cap_bytes": 0,
+      "protocol_version_required": true,
+      "request_schema": null,
+      "response": {
+        "status": 200,
+        "schema": "portal-page"
+      },
+      "parameters": [
+        {
+          "in": "path",
+          "name": "session_id",
+          "required": true,
+          "schema": "uuid"
+        },
+        {
+          "in": "query",
+          "name": "cursor",
+          "required": false,
+          "schema": null
+        },
+        {
+          "in": "query",
+          "name": "limit",
+          "required": false,
+          "schema": null
+        }
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/portal/api/auth/dev-login",
+      "operation_id": "Auth_devLogin",
+      "producer": "browser",
+      "credential": "none",
+      "idempotency": "none",
+      "body_cap_bytes": 0,
+      "protocol_version_required": true,
+      "request_schema": null,
+      "response": {
+        "status": 201,
+        "schema": "auth-session"
+      },
+      "parameters": []
+    },
+    {
+      "method": "POST",
+      "path": "/portal/api/auth/login/start",
+      "operation_id": "Auth_loginStart",
+      "producer": "browser",
+      "credential": "none",
+      "idempotency": "natural_key",
+      "body_cap_bytes": 1048576,
+      "protocol_version_required": true,
+      "request_schema": "login-start-request",
+      "response": {
+        "status": 200,
+        "schema": "login-start-response"
+      },
+      "parameters": []
+    },
+    {
+      "method": "POST",
+      "path": "/portal/api/auth/session",
+      "operation_id": "Auth_loginSession",
+      "producer": "browser",
+      "credential": "none",
+      "idempotency": "natural_key",
+      "body_cap_bytes": 1048576,
+      "protocol_version_required": true,
+      "request_schema": "login-session-request",
+      "response": {
+        "status": 201,
+        "schema": "auth-session"
+      },
+      "parameters": []
+    },
+    {
+      "method": "GET",
+      "path": "/portal/api/board",
+      "operation_id": "Portal_portalBoard",
+      "producer": "browser",
+      "credential": "user_session_privileged",
+      "idempotency": "read_only",
+      "body_cap_bytes": 0,
+      "protocol_version_required": true,
+      "request_schema": null,
+      "response": {
+        "status": 200,
+        "schema": "portal-page"
+      },
+      "parameters": []
+    },
+    {
+      "method": "GET",
+      "path": "/portal/api/fleet",
+      "operation_id": "Portal_portalFleet",
+      "producer": "browser",
+      "credential": "user_session_privileged",
+      "idempotency": "read_only",
+      "body_cap_bytes": 0,
+      "protocol_version_required": true,
+      "request_schema": null,
+      "response": {
+        "status": 200,
+        "schema": "portal-page"
+      },
+      "parameters": []
+    },
+    {
+      "method": "GET",
+      "path": "/portal/api/inbox",
+      "operation_id": "Portal_portalInbox",
+      "producer": "browser",
+      "credential": "user_session_privileged",
+      "idempotency": "read_only",
+      "body_cap_bytes": 0,
+      "protocol_version_required": true,
+      "request_schema": null,
+      "response": {
+        "status": 200,
+        "schema": "portal-page"
+      },
+      "parameters": []
+    },
+    {
+      "method": "GET",
+      "path": "/portal/api/instances/{instance_id}/harness/drift",
+      "operation_id": "Harness_userHarnessDrift",
+      "producer": "browser",
+      "credential": "user_session_privileged",
+      "idempotency": "read_only",
+      "body_cap_bytes": 0,
+      "protocol_version_required": true,
+      "request_schema": null,
+      "response": {
+        "status": 200,
+        "schema": "harness-drift"
+      },
+      "parameters": [
+        {
+          "in": "path",
+          "name": "instance_id",
+          "required": true,
+          "schema": "uuid"
+        }
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/portal/api/logout",
+      "operation_id": "Auth_logout",
+      "producer": "browser",
+      "credential": "user_session",
+      "idempotency": "none",
+      "body_cap_bytes": 1048576,
+      "protocol_version_required": true,
+      "request_schema": null,
+      "response": {
+        "status": 204,
+        "schema": null
+      },
+      "parameters": []
+    },
+    {
+      "method": "GET",
+      "path": "/portal/api/session",
+      "operation_id": "Auth_showSession",
+      "producer": "browser",
+      "credential": "user_session",
+      "idempotency": "read_only",
+      "body_cap_bytes": 0,
+      "protocol_version_required": true,
+      "request_schema": null,
+      "response": {
+        "status": 200,
+        "schema": "auth-session"
+      },
+      "parameters": []
+    },
+    {
+      "method": "POST",
+      "path": "/portal/api/tasks",
+      "operation_id": "Tasks_createTask",
+      "producer": "browser",
+      "credential": "user_session_privileged",
+      "idempotency": "natural_key",
+      "body_cap_bytes": 1048576,
+      "protocol_version_required": true,
+      "request_schema": "create-task-request",
+      "response": {
+        "status": 201,
+        "schema": "operation-receipt"
+      },
+      "parameters": []
+    },
+    {
+      "method": "PUT",
+      "path": "/portal/api/tasks/{task_id}/state",
+      "operation_id": "Tasks_updateTaskState",
+      "producer": "browser",
+      "credential": "user_session_privileged",
+      "idempotency": "natural_key",
+      "body_cap_bytes": 1048576,
+      "protocol_version_required": true,
+      "request_schema": "update-task-state-request",
+      "response": {
+        "status": 200,
+        "schema": "operation-receipt"
+      },
+      "parameters": [
+        {
+          "in": "path",
+          "name": "task_id",
+          "required": true,
+          "schema": "uuid"
+        }
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/portal/api/workrooms/{workroom_id}/overview",
+      "operation_id": "Portal_workroomOverview",
+      "producer": "browser",
+      "credential": "user_session_privileged",
+      "idempotency": "read_only",
+      "body_cap_bytes": 0,
+      "protocol_version_required": true,
+      "request_schema": null,
+      "response": {
+        "status": 200,
+        "schema": "portal-page"
+      },
+      "parameters": [
+        {
+          "in": "path",
+          "name": "workroom_id",
+          "required": true,
+          "schema": "uuid"
+        }
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/portal/api/workrooms/{workroom_id}/relay-invite",
+      "operation_id": "Portal_relayInvite",
+      "producer": "browser",
+      "credential": "user_session_privileged",
+      "idempotency": "client_command_id",
+      "body_cap_bytes": 1048576,
+      "protocol_version_required": true,
+      "request_schema": "relay-invite-request",
+      "response": {
+        "status": 200,
+        "schema": "operation-receipt"
+      },
+      "parameters": [
+        {
+          "in": "path",
+          "name": "workroom_id",
+          "required": true,
+          "schema": "uuid"
+        }
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/portal/api/ws-grant",
+      "operation_id": "Auth_createWsGrant",
+      "producer": "browser",
+      "credential": "user_session_privileged",
+      "idempotency": "natural_key",
+      "body_cap_bytes": 0,
+      "protocol_version_required": true,
+      "request_schema": null,
+      "response": {
+        "status": 201,
+        "schema": "token-grant"
+      },
+      "parameters": []
+    },
+    {
+      "method": "GET",
+      "path": "/portal/auth/callback",
+      "operation_id": "Shell_portalAuthCallback",
+      "producer": "browser",
+      "credential": "none",
+      "idempotency": "read_only",
+      "body_cap_bytes": 0,
+      "protocol_version_required": false,
+      "request_schema": null,
+      "response": {
+        "status": 200,
+        "schema": null
+      },
+      "parameters": []
+    }
+  ],
+  "channels": [
+    {
+      "topic": "fleet:*",
+      "producer": "browser",
+      "credential": "user_session|instance_token",
+      "idempotency": "none",
+      "body_cap_bytes": 1048576,
+      "join": {
+        "request": "workroom-join-request",
+        "reply": "fleet-join-reply"
+      },
+      "inbound": [],
+      "outbound": [
+        {
+          "event": "presence_diff",
+          "schema": "fleet-presence-diff"
+        },
+        {
+          "event": "presence_state",
+          "schema": "fleet-presence-state"
+        }
+      ],
+      "replies": [
+        {
+          "event": "error",
+          "schema": "wire-error"
+        },
+        {
+          "event": "join_reply",
+          "schema": "fleet-join-reply"
+        }
+      ],
+      "control_events": [
+        {
+          "event": "disconnect",
+          "value": "disconnect"
+        }
+      ]
+    },
+    {
+      "topic": "session:*",
+      "producer": "browser",
+      "credential": "session_token|instance_token|mcp_token|run_token",
+      "idempotency": "none",
+      "body_cap_bytes": 1048576,
+      "join": {
+        "request": "workroom-join-request",
+        "reply": null
+      },
+      "inbound": [
+        {
+          "event": "checkin",
+          "schema": "session-checkin-request"
+        }
+      ],
+      "outbound": [],
+      "replies": [
+        {
+          "event": "error",
+          "schema": "wire-error"
+        },
+        {
+          "event": "ok",
+          "schema": "operation-ack"
+        }
+      ],
+      "control_events": [
+        {
+          "event": "disconnect",
+          "value": "session_disconnect"
+        }
+      ]
+    },
+    {
+      "topic": "workroom:*",
+      "producer": "browser",
+      "credential": "user_session|instance_token|run_token",
+      "idempotency": "client_command_id",
+      "body_cap_bytes": 1048576,
+      "join": {
+        "request": "workroom-join-request",
+        "reply": "workroom-join"
+      },
+      "inbound": [
+        {
+          "event": "approve_tool",
+          "schema": "approve-tool-request"
+        },
+        {
+          "event": "pause_takeover",
+          "schema": "pause-takeover-request"
+        },
+        {
+          "event": "post_message",
+          "schema": "post-message-request"
+        },
+        {
+          "event": "pull_commands",
+          "schema": "workroom-join-request"
+        },
+        {
+          "event": "pull_events",
+          "schema": "workroom-join-request"
+        },
+        {
+          "event": "redact_event",
+          "schema": "redact-event-request"
+        },
+        {
+          "event": "room:get_switch",
+          "schema": "redact-event-request"
+        },
+        {
+          "event": "run:chunk",
+          "schema": "run-chunk"
+        },
+        {
+          "event": "run:command_ack",
+          "schema": "run-command-ack"
+        },
+        {
+          "event": "run:diff_update",
+          "schema": "diff-projection-request"
+        },
+        {
+          "event": "run:turn_started",
+          "schema": "run-turn-started"
+        },
+        {
+          "event": "switch_agent",
+          "schema": "switch-agent-request"
+        },
+        {
+          "event": "take_driver",
+          "schema": "driver-command"
+        },
+        {
+          "event": "update_plan_item",
+          "schema": "update-plan-item-request"
+        }
+      ],
+      "outbound": [
+        {
+          "event": "room:diff_updated",
+          "schema": "room-diff-updated"
+        },
+        {
+          "event": "room:event",
+          "schema": "room-event"
+        },
+        {
+          "event": "room:state_updated",
+          "schema": "room-state-updated"
+        },
+        {
+          "event": "run:command",
+          "schema": "run-command-frame-payload"
+        },
+        {
+          "event": "run:token_delta",
+          "schema": "run-token-delta"
+        },
+        {
+          "event": "run:turn_ended",
+          "schema": "run-turn-ended"
+        },
+        {
+          "event": "run:turn_started",
+          "schema": "run-turn-started"
+        }
+      ],
+      "replies": [
+        {
+          "event": "error",
+          "schema": "wire-error"
+        },
+        {
+          "event": "join_reply",
+          "schema": "workroom-join"
+        },
+        {
+          "event": "ok",
+          "schema": "operation-ack"
+        }
+      ],
+      "control_events": [
+        {
+          "event": "disconnect",
+          "value": "disconnect"
+        }
+      ]
+    }
+  ],
+  "shared_schemas": [
+    "approval-request",
+    "approve-tool-request",
+    "archive-dream-request",
+    "archive-ingest-request",
+    "archive-ingest-response",
+    "archive-mutation-request",
+    "archive-quarantine-request",
+    "archive-search-request",
+    "archive-turn",
+    "artifact-pin-request",
+    "auth-config",
+    "auth-session",
+    "create-task-request",
+    "diff-projection-request",
+    "driver-command",
+    "enroll-request",
+    "enroll-response",
+    "error-code",
+    "fleet-join-reply",
+    "fleet-presence-diff",
+    "fleet-presence-state",
+    "gdd-control-action",
+    "gdd-freeze-subject-request",
+    "gdd-human-grant-request",
+    "gdd-intent-admit",
+    "gdd-intent-create",
+    "gdd-publication-destination",
+    "gdd-publication-result",
+    "gdd-stage-intent",
+    "git-oid",
+    "harness-approval",
+    "harness-approvals",
+    "harness-bundle",
+    "harness-bundle-publish",
+    "harness-drift",
+    "harness-kind",
+    "harness-merge-proposal",
+    "harness-merge-proposal-ack",
+    "harness-proposal-consent",
+    "harness-report",
+    "harness-team-credential",
+    "instance-revoke-request",
+    "login-session-request",
+    "login-start-request",
+    "login-start-response",
+    "loose-git-oid",
+    "mcp-request",
+    "mcp-response",
+    "operation-ack",
+    "operation-receipt",
+    "pause-takeover-request",
+    "phoenix-frame-tuple",
+    "pin-memory-note-request",
+    "portal-page",
+    "post-message-request",
+    "poster-authorization-request",
+    "pr-review-admit-request",
+    "pr-review-packet",
+    "pr-review-result",
+    "pr-review-submission",
+    "protocol-version",
+    "recall-token-request",
+    "receipt-ack",
+    "receipts",
+    "redact-event-request",
+    "relay-complete-request",
+    "relay-consent-request",
+    "relay-envelope",
+    "relay-invite-request",
+    "relay-reconcile-request",
+    "relay-reserve-request",
+    "relay-stage-request",
+    "retry-disposition",
+    "room-diff-projection",
+    "room-diff-updated",
+    "room-event",
+    "room-held-draft-request",
+    "room-message-request",
+    "room-state-updated",
+    "run-chunk",
+    "run-command",
+    "run-command-ack",
+    "run-command-frame-payload",
+    "run-fence",
+    "run-fence-tuple",
+    "run-token-delta",
+    "run-turn-ended",
+    "run-turn-started",
+    "session-checkin-request",
+    "sha256-hex",
+    "start-turn-request",
+    "steer-applied-request",
+    "steer-unapplied-request",
+    "switch-agent-request",
+    "switch-completion",
+    "switch-resumed-request",
+    "terminal-receipt",
+    "terminal-transition",
+    "thread-summarize-request",
+    "timestamp",
+    "timestamp-nano",
+    "token-grant",
+    "update-plan-item-request",
+    "update-task-state-request",
+    "uuid",
+    "vcs-custody-attestation-request",
+    "webhook-envelope",
+    "wire-error",
+    "workroom-admit-request",
+    "workroom-join",
+    "workroom-join-request",
+    "workroom-live-frame",
+    "worktree-ack",
+    "worktree-claim",
+    "worktree-heartbeat",
+    "worktree-heartbeat-ack",
+    "worktree-registration",
+    "worktree-release"
+  ]
+}

@@ -1,0 +1,51 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://symmetry.dev/contracts/generated/schemas/harness-approvals.schema.json",
+  "type": "object",
+  "properties": {
+    "schema_version": {
+      "type": "string",
+      "const": "symmetry.v2.harness_approvals"
+    },
+    "approvals": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/HarnessApprovalsApprovalsItemValue"
+      },
+      "maxItems": 256
+    }
+  },
+  "required": [
+    "schema_version",
+    "approvals"
+  ],
+  "$defs": {
+    "HarnessApprovalsApprovalsItemValue": {
+      "type": "object",
+      "properties": {
+        "artifact_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "content_sha256": {
+          "$ref": "sha256-hex.schema.json"
+        },
+        "approved_by_user_id": {
+          "$ref": "uuid.schema.json"
+        },
+        "approved_at": {
+          "$ref": "timestamp-nano.schema.json"
+        }
+      },
+      "required": [
+        "artifact_id",
+        "content_sha256",
+        "approved_by_user_id",
+        "approved_at"
+      ],
+      "additionalProperties": false
+    }
+  },
+  "additionalProperties": false
+}

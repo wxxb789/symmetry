@@ -164,7 +164,7 @@ func TestOversizedSingleRecordRejectedBeforeAnyBatchSent(t *testing.T) {
 		t.Fatal(err)
 	}
 	ref := SourceRef{
-		Kind: "claude", SourceID: "claude:oversized-rec", Path: path,
+		Kind: "claude_code", SourceID: "claude:oversized-rec", Path: path,
 		NativeSessionID: "sess-over", ModifiedAt: time.Date(2026, 6, 1, 0, 0, 0, 0, time.UTC),
 	}
 	provider := &stubProvider{
@@ -269,7 +269,7 @@ func TestColdRestartUnpinnedReplacedCheckoutRevokedOnRediscovery(t *testing.T) {
 	}
 	store := NewMemoryCursorStore()
 	ref := SourceRef{
-		Kind: "claude", SourceID: "claude:cold-replace", NativeSessionID: "s-cr",
+		Kind: "claude_code", SourceID: "claude:cold-replace", NativeSessionID: "s-cr",
 		CWD: repoDir, ModifiedAt: time.Date(2026, 6, 1, 0, 0, 0, 0, time.UTC),
 	}
 	engine1, err := NewEngine(EngineOptions{

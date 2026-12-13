@@ -1,0 +1,52 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://symmetry.dev/contracts/generated/schemas/run-command-ack.schema.json",
+  "type": "object",
+  "properties": {
+    "run_id": {
+      "$ref": "uuid.schema.json"
+    },
+    "command_id": {
+      "$ref": "uuid.schema.json"
+    },
+    "command_seq": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 9007199254740991
+    },
+    "outcome": {
+      "anyOf": [
+        {
+          "type": "string",
+          "const": "applied"
+        },
+        {
+          "type": "string",
+          "const": "unapplied"
+        },
+        {
+          "type": "string",
+          "const": "superseded"
+        },
+        {
+          "type": "string",
+          "const": "lost"
+        }
+      ]
+    },
+    "turn_id": {
+      "type": "string"
+    },
+    "applied_in_turn_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256
+    }
+  },
+  "required": [
+    "run_id",
+    "command_id",
+    "command_seq"
+  ],
+  "additionalProperties": false
+}

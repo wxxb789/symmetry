@@ -2,6 +2,7 @@ import type { JSX } from "@solidjs/web";
 import { useLocation, useSearchParams } from "@solidjs/router";
 import { createEffect, createMemo, createSignal, For, onSettled, Show } from "solid-js";
 import { readPreference, writePreference } from "../lib/persist.ts";
+import type { HarnessKind } from "../lib/protocol.ts";
 import type {
   ArchivedSession,
   ArchivedTurn,
@@ -28,7 +29,7 @@ const LENSES = [
 ] as const;
 type Lens = (typeof LENSES)[number]["value"];
 
-const HARNESS_OPTIONS = ["codex", "claude", "omp", "pi", "opencode", "dsh"] as const;
+const HARNESS_OPTIONS = ["codex", "claude_code", "omp", "pi", "opencode", "dsh"] as const satisfies readonly HarnessKind[];
 const OUTCOME_OPTIONS = ["active", "succeeded", "failed", "aborted", "unknown"] as const;
 const turnTimeFormat = new Intl.DateTimeFormat(undefined, { hour: "2-digit", minute: "2-digit", hour12: false });
 

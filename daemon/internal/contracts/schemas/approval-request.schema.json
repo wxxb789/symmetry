@@ -1,0 +1,30 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://symmetry.dev/contracts/generated/schemas/approval-request.schema.json",
+  "type": "object",
+  "properties": {
+    "workroom_id": {
+      "$ref": "uuid.schema.json"
+    },
+    "turn_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256
+    },
+    "approval_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256
+    },
+    "payload": {
+      "maxProperties": 64
+    }
+  },
+  "required": [
+    "workroom_id",
+    "turn_id",
+    "approval_id",
+    "payload"
+  ],
+  "additionalProperties": false
+}

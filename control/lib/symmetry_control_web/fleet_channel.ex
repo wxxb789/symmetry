@@ -12,11 +12,19 @@ defmodule SymmetryControlWeb.FleetChannel do
 
   alias SymmetryControl.Archive.Scope
   alias SymmetryControlWeb.Endpoint
+  alias SymmetryControlWeb.JoinProtocolVersion
   alias SymmetryControlWeb.Presence
   alias SymmetryControlWeb.UserSocket
 
   @impl true
-  def join("fleet:" <> team_id, _payload, socket) do
+  def join("fleet:" <> team_id, payload, socket) do
+    case JoinProtocolVersion.check(payload) do
+      :ok -> join_team(team_id, socket)
+      {:error, rejection} -> {:error, rejection}
+    end
+  end
+
+  defp join_team(team_id, socket) do
     credential = socket.assigns.credential
 
     with :ok <- authorize_credential_class(credential),

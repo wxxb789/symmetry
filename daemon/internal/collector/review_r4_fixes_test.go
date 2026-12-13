@@ -10,8 +10,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-
-	"github.com/santhosh-tekuri/jsonschema/v5"
 )
 
 // P1-1: Relative HOME containing symlink-parent traversal (e.g. HOME=link/..
@@ -41,13 +39,13 @@ func TestR4RelativeHomePreservesSymlinkParents(t *testing.T) {
 	}
 
 	// Baseline admission succeeds when HOME is unrelated.
-	ref := SourceRef{Kind: "claude", SourceID: "claude:r4-rel-home-link", NativeSessionID: "s-r4-home-link", CWD: homeRepo}
+	ref := SourceRef{Kind: "claude_code", SourceID: "claude:r4-rel-home-link", NativeSessionID: "s-r4-home-link", CWD: homeRepo}
 	admitted, ok, err := auth.Authorize(ctx, ref)
 	if err != nil || !ok {
 		t.Fatalf("baseline admission failed: ok=%v err=%v", ok, err)
 	}
 	stageRef := OutboxAuthRef{
-		Kind:             "claude",
+		Kind:             "claude_code",
 		NativeSessionID:  "s-r4-home-link",
 		AuthFingerprint:  admitted.AuthFingerprint,
 		EnrollmentDigest: admitted.EnrollmentDigest,
@@ -93,22 +91,10 @@ func TestR4RelativeHomePreservesSymlinkParents(t *testing.T) {
 }
 
 // P3: Optional seed coordinates explicitly set to JSON null MUST be rejected
-// by DecodeBoundedArchiveIngestRequest, matching contracts/v2/archive-ingest-request.schema.json
+// by DecodeBoundedArchiveIngestRequest, matching contracts/generated/schemas/archive-ingest-request.schema.json
 // (integer >= 1 or omitted).
 func TestR4ExplicitSeedNull(t *testing.T) {
-	schemaPath := filepath.Join("..", "..", "..", "contracts", "v2", "archive-ingest-request.schema.json")
-	schemaBytes, err := os.ReadFile(schemaPath)
-	if err != nil {
-		t.Fatalf("read schema: %v", err)
-	}
-	compiler := jsonschema.NewCompiler()
-	if err := compiler.AddResource("archive-ingest-request.schema.json", bytes.NewReader(schemaBytes)); err != nil {
-		t.Fatal(err)
-	}
-	schema, err := compiler.Compile("archive-ingest-request.schema.json")
-	if err != nil {
-		t.Fatal(err)
-	}
+	schema := generatedSchema(t, "archive-ingest-request")
 
 	validHash := strings.Repeat("b", 64)
 	for _, tc := range []struct {
@@ -125,7 +111,7 @@ func TestR4ExplicitSeedNull(t *testing.T) {
 				"instance_id": "11111111-2222-3333-4444-555555555555",
 				"sessions": [{
 					"native_session_id": "sess-seed-null",
-					"harness_kind": "claude",
+					"harness_kind": "claude_code",
 					"origin": "symmetry_run",
 					"started_at": "2026-06-15T00:00:00Z",
 					"last_activity_at": "2026-06-15T00:00:00Z",

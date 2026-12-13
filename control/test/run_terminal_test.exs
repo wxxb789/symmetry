@@ -103,20 +103,6 @@ defmodule SymmetryControlWeb.RunTerminalTest do
     assert json_body(replay)["outcome"] == "replayed"
   end
 
-  test "non-terminal progress fails closed on an expired lease", %{conn: conn} do
-    {instance, _instance_token} = instance(user())
-    live = run(instance)
-
-    ok = progress(conn, live, 7)
-    assert ok.status == 204
-
-    stale = run(instance, %{expires_at: DateTime.shift(DateTime.utc_now(), minute: -1)})
-
-    expired = progress(conn, stale, 9)
-    assert expired.status == 409
-    assert json_body(expired)["error"] == "lease_expired"
-  end
-
   test "/api/v1 routes are retired with 410 protocol_retired", %{conn: conn} do
     for method <- [:get, :post, :put, :patch, :delete] do
       response = Phoenix.ConnTest.dispatch(conn, SymmetryControlWeb.Endpoint, method, "/api/v1/machines")
@@ -140,33 +126,6 @@ defmodule SymmetryControlWeb.RunTerminalTest do
 
     assert Repo.one(from(r in "runs", where: r.id == type(^run.run_id, :binary_id), select: r.terminal_transition_id)) ==
              nil
-  end
-
-  test "progress is rejected on a settled run and on a superseded generation", %{conn: conn} do
-    {instance, _instance_token} = instance(user())
-    run = run(instance)
-
-    assert progress(conn, run, 3).status == 204
-
-    settled = settle(conn, run, "terminal-progress-guard", %{"state" => "succeeded"})
-    assert settled.status == 200
-
-    after_settle = progress(conn, run, 4)
-    assert after_settle.status == 409
-    assert json_body(after_settle)["error"] == "terminal_already_settled"
-
-    {second_instance, _token} = instance(user())
-    superseded = run(second_instance)
-    request = request_id(superseded)
-
-    Repo.update_all(
-      from(e in "execution_requests", where: e.id == type(^request, :binary_id)),
-      set: [current_generation: 2]
-    )
-
-    stale = progress(conn, superseded, 9)
-    assert stale.status == 409
-    assert json_body(stale)["error"] == "ownership_lost"
   end
 
   test "terminal transition identity must agree across path, body, and Idempotency-Key", %{conn: conn} do
@@ -227,7 +186,7 @@ defmodule SymmetryControlWeb.RunTerminalTest do
     assert json_body(combined_header)["error"] == "transition_identity_mismatch"
   end
 
-  test "replaced lease claim rejects instance-token terminal settlement and changed runtime_epoch rejects progress", %{
+  test "replaced lease claim rejects instance-token terminal settlement and changed runtime_epoch rejects terminals", %{
     conn: conn
   } do
     {instance, instance_token} = instance(user())
@@ -250,7 +209,7 @@ defmodule SymmetryControlWeb.RunTerminalTest do
     assert stale_instance.status == 409
     assert json_body(stale_instance)["error"] == "ownership_lost"
 
-    # Runtime epoch mismatch on progress is rejected even when lease is live and execution_request.epoch_id is 0.
+    # Instance-token new terminal settlement requires matching runtime_epoch.
     run2 = run(instance)
 
     Repo.update_all(
@@ -258,30 +217,6 @@ defmodule SymmetryControlWeb.RunTerminalTest do
       set: [runtime_epoch: 3]
     )
 
-    wrong_epoch =
-      conn
-      |> send_bearer(run2.run_token)
-      |> json_post("/api/v2/runs/#{run2.run_id}/events", %{"observed_room_seq" => 1, "runtime_epoch" => 2})
-
-    assert wrong_epoch.status == 409
-    assert json_body(wrong_epoch)["error"] == "ownership_lost"
-
-    omitted_epoch =
-      conn
-      |> send_bearer(run2.run_token)
-      |> json_post("/api/v2/runs/#{run2.run_id}/events", %{"observed_room_seq" => 1})
-
-    assert omitted_epoch.status == 400
-    assert json_body(omitted_epoch)["error"] == "invalid_progress"
-
-    matching_epoch =
-      conn
-      |> send_bearer(run2.run_token)
-      |> json_post("/api/v2/runs/#{run2.run_id}/events", %{"observed_room_seq" => 1, "runtime_epoch" => 3})
-
-    assert matching_epoch.status == 204
-
-    # Instance-token new terminal settlement requires matching runtime_epoch.
     stale_terminal =
       conn
       |> send_bearer(instance_token)
@@ -964,9 +899,4 @@ defmodule SymmetryControlWeb.RunTerminalTest do
     if opts[:reorder], do: body |> Enum.reverse() |> Map.new(), else: body
   end
 
-  defp progress(conn, run, observed_room_seq) do
-    conn
-    |> send_bearer(run.run_token)
-    |> json_post("/api/v2/runs/#{run.run_id}/events", %{"observed_room_seq" => observed_room_seq, "runtime_epoch" => 0})
-  end
 end

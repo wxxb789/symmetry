@@ -153,7 +153,7 @@ func TestEnrolledAuthorityRootPinAndLaunchTimePhysicalIdentity(t *testing.T) {
 		Slug: "Team/Repo", OriginURL: "https://example.com/Team/Repo", WorktreeRoot: checkoutA,
 	}}, []ManagedWorktree{{
 		RunID: "run-b", RepositorySlug: "Team/Repo", Path: checkoutB,
-		HarnessKind: "claude", NativeSessionID: "s1", Identity: launchB,
+		HarnessKind: "claude_code", NativeSessionID: "s1", Identity: launchB,
 	}})
 	if !errors.Is(err, ErrAuthorityConfig) {
 		t.Fatalf("managed worktree bypassed repository worktree root pin: err=%v", err)
@@ -169,12 +169,12 @@ func TestEnrolledAuthorityRootPinAndLaunchTimePhysicalIdentity(t *testing.T) {
 		Slug: "Team/Repo", OriginURL: "https://example.com/Team/Repo", WorktreeRoot: checkoutA,
 	}}, []ManagedWorktree{{
 		RunID: "run-a", RepositorySlug: "Team/Repo", Path: checkoutA,
-		HarnessKind: "claude", NativeSessionID: "s1", Identity: launchID,
+		HarnessKind: "claude_code", NativeSessionID: "s1", Identity: launchID,
 	}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	ref := SourceRef{SourceID: "m", Kind: "claude", NativeSessionID: "s1", CWD: checkoutA}
+	ref := SourceRef{SourceID: "m", Kind: "claude_code", NativeSessionID: "s1", CWD: checkoutA}
 	if got, ok, err := auth.Authorize(ctx, ref); err != nil || !ok || got.Origin != OriginSymmetryRun {
 		t.Fatalf("valid pinned managed worktree denied: %#v ok=%v err=%v", got, ok, err)
 	}
@@ -207,7 +207,7 @@ func TestEnrolledAuthorityRootPinAndLaunchTimePhysicalIdentity(t *testing.T) {
 		Slug: "Team/Repo", OriginURL: "https://example.com/Team/Repo", WorktreeRoot: checkoutA,
 	}}, []ManagedWorktree{{
 		RunID: "run-a", RepositorySlug: "Team/Repo", Path: checkoutA,
-		HarnessKind: "claude", NativeSessionID: "s1", Identity: launchID,
+		HarnessKind: "claude_code", NativeSessionID: "s1", Identity: launchID,
 	}}); !errors.Is(err, ErrAuthorityConfig) {
 		t.Fatalf("reconstructed authority silently re-snapshotted replaced directory: err=%v", err)
 	}
@@ -231,7 +231,7 @@ func TestOutboxRevocationWithMissingCWDAndPartialAckReconciliation(t *testing.T)
 		t.Fatal(err)
 	}
 	ref := SourceRef{
-		Kind: "claude", SourceID: "src-rev", NativeSessionID: "s1",
+		Kind: "claude_code", SourceID: "src-rev", NativeSessionID: "s1",
 		CWD: repoDir, ModifiedAt: time.Date(2026, 5, 1, 0, 0, 0, 0, time.UTC),
 	}
 	store := NewMemoryCursorStore()
@@ -286,7 +286,7 @@ func TestOutboxRevocationWithMissingCWDAndPartialAckReconciliation(t *testing.T)
 	// authority changes binding. DiscardOutbox MUST carry forward LastTurnSeq=100.
 	partialStore := NewMemoryCursorStore()
 	partialRef := SourceRef{
-		Kind: "claude", SourceID: "src-partial", NativeSessionID: "sp1",
+		Kind: "claude_code", SourceID: "src-partial", NativeSessionID: "sp1",
 		CWD: otherDir, ModifiedAt: time.Date(2026, 5, 1, 0, 0, 0, 0, time.UTC),
 	}
 	drafts := make([]TurnDraft, 150)
@@ -506,7 +506,7 @@ func TestSeedAuthRejectsContentOnlyMatchesAndCarriesDigestBoundary(t *testing.T)
 	}}
 	marker := &SwitchMarker{SwitchID: "sw-digest", SeededTargetSessionID: "target-d", SHA256: sha}
 	ref := SourceRef{
-		Kind: "claude", SourceID: "src-d", NativeSessionID: "target-d",
+		Kind: "claude_code", SourceID: "src-d", NativeSessionID: "target-d",
 		SwitchMarker: marker, ModifiedAt: time.Date(2026, 5, 1, 0, 0, 0, 0, time.UTC),
 	}
 	pass := 0

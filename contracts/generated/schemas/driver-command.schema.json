@@ -1,0 +1,25 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://symmetry.dev/contracts/generated/schemas/driver-command.schema.json",
+  "type": "object",
+  "properties": {
+    "expected_driver_user_id": {
+      "$ref": "uuid.schema.json"
+    },
+    "expected_driver_revision": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 9007199254740991
+    },
+    "client_command_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    }
+  },
+  "required": [
+    "expected_driver_revision",
+    "client_command_id"
+  ],
+  "additionalProperties": false
+}

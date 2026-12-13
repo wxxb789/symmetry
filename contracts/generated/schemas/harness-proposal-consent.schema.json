@@ -1,0 +1,28 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://symmetry.dev/contracts/generated/schemas/harness-proposal-consent.schema.json",
+  "type": "object",
+  "properties": {
+    "schema_version": {
+      "type": "string",
+      "const": "symmetry.v2.harness_proposal_consent"
+    },
+    "consent": {
+      "type": "boolean",
+      "const": true
+    },
+    "instance_id": {
+      "$ref": "uuid.schema.json"
+    },
+    "proposal_sha256": {
+      "$ref": "sha256-hex.schema.json"
+    }
+  },
+  "required": [
+    "schema_version",
+    "consent",
+    "instance_id",
+    "proposal_sha256"
+  ],
+  "additionalProperties": false
+}

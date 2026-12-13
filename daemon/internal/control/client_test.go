@@ -35,6 +35,9 @@ func TestEnrollSendsContractAndReadsToken(t *testing.T) {
 		if request.Header.Get("content-type") != "application/json" {
 			t.Errorf("unexpected content type %s", request.Header.Get("content-type"))
 		}
+		if request.Header.Get("x-symmetry-protocol-version") != "2.0.0" {
+			t.Errorf("missing protocol version handshake: %q", request.Header.Get("x-symmetry-protocol-version"))
+		}
 		if err := json.NewDecoder(request.Body).Decode(&seen); err != nil {
 			t.Errorf("decode request: %v", err)
 		}

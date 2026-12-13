@@ -1,0 +1,32 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://symmetry.dev/contracts/generated/schemas/post-message-request.schema.json",
+  "type": "object",
+  "properties": {
+    "body": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 32768
+    },
+    "client_msg_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "thread_id": {
+      "$ref": "uuid.schema.json"
+    },
+    "readonly_targets": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "maxItems": 16
+    }
+  },
+  "required": [
+    "body",
+    "client_msg_id"
+  ],
+  "additionalProperties": false
+}

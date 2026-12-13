@@ -3,7 +3,6 @@ defmodule SymmetryControlWeb.RunController do
 
   import Ecto.Query
 
-  alias SymmetryControl.Contracts
   alias SymmetryControl.Runs
   alias SymmetryControl.Workrooms
   alias SymmetryControl.Workrooms.Support
@@ -20,26 +19,6 @@ defmodule SymmetryControlWeb.RunController do
 
       {:error, code, message} ->
         ContractRequest.malformed(conn, code, message)
-    end
-  end
-
-  def events(conn, %{"run_id" => run_id}) do
-    body = conn.assigns[:raw_body] || ""
-
-    with :ok <- Contracts.RawJson.scan(body),
-         {:ok, payload} <- Jason.decode(body),
-         {:ok, progress_attrs} <- progress_attrs(payload) do
-      case Runs.record_progress(run_id, progress_attrs, conn.assigns.credential) do
-        :ok ->
-          send_resp(conn, :no_content, "")
-
-        {:error, reason} ->
-          settlement_error(conn, reason)
-      end
-    else
-      {:error, {code, message}} -> ContractRequest.malformed(conn, code, message)
-      {:error, %Jason.DecodeError{} = error} -> ContractRequest.malformed(conn, :invalid_json, Exception.message(error))
-      {:error, :invalid_progress} -> conn |> put_status(:bad_request) |> json(%{"error" => "invalid_progress"})
     end
   end
 
@@ -71,7 +50,7 @@ defmodule SymmetryControlWeb.RunController do
     end
   end
 
-  # JSON Schema Draft 7 (and Go/JS/Valibot) treat exact integral JSON numbers like `2.0` as
+  # JSON Schema Draft 2020-12 (and Go/JS/Valibot) treat exact integral JSON numbers like `2.0` as
   # `type: "integer"`. Normalize integral floats on integer schema fields while rejecting any
   # fractional or out-of-range value, keeping RFC 8785 digest equivalence with integer spelling.
   defp normalize_terminal_integers(conn, body) do
@@ -178,17 +157,6 @@ defmodule SymmetryControlWeb.RunController do
 
   defp respond_receipt(conn, {:error, :head_oid_mismatch}), do: error(conn, :unprocessable_entity, "head_oid_mismatch")
 
-  defp progress_attrs(%{"observed_room_seq" => seq, "runtime_epoch" => epoch}) do
-    with {:ok, norm_seq} <- exact_integer(seq, 0),
-         {:ok, norm_epoch} <- exact_integer(epoch, 0) do
-      {:ok, %{observed_room_seq: norm_seq, runtime_epoch: norm_epoch}}
-    else
-      :error -> {:error, :invalid_progress}
-    end
-  end
-
-  defp progress_attrs(_payload), do: {:error, :invalid_progress}
-
   defp settlement_error(conn, :run_not_found), do: error(conn, :not_found, "run_not_found")
   defp settlement_error(conn, :unauthorized), do: error(conn, :forbidden, "unauthorized_credential_class")
 
@@ -261,6 +229,7 @@ defmodule SymmetryControlWeb.RunController do
              silence_intent: body["silence_intent"],
              claim_id: body["claim_id"],
              generation: body["generation"],
+             runtime_epoch: body["runtime_epoch"],
              thread_id: body["thread_id"],
              mutated_files: body["mutated_files"],
              mutated_paths: body["mutated_paths"],
@@ -302,6 +271,7 @@ defmodule SymmetryControlWeb.RunController do
         observed_room_seq: body["observed_room_seq"],
         claim_id: body["claim_id"],
         generation: body["generation"],
+        runtime_epoch: body["runtime_epoch"],
         observed_native_session_id: body["observed_native_session_id"],
         workspace_display: body["workspace_display"]
       })

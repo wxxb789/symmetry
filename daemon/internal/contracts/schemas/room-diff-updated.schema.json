@@ -1,0 +1,31 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://symmetry.dev/contracts/generated/schemas/room-diff-updated.schema.json",
+  "type": "object",
+  "properties": {
+    "task_id": {
+      "$ref": "uuid.schema.json"
+    },
+    "workroom_id": {
+      "$ref": "uuid.schema.json"
+    },
+    "worktree_id": {
+      "$ref": "uuid.schema.json"
+    },
+    "projection_version": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991
+    },
+    "diff": {
+      "$ref": "room-diff-projection.schema.json"
+    }
+  },
+  "required": [
+    "task_id",
+    "workroom_id",
+    "worktree_id",
+    "diff"
+  ],
+  "additionalProperties": false
+}

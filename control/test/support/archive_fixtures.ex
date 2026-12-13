@@ -54,7 +54,7 @@ defmodule SymmetryControl.ArchiveFixtures do
           Map.merge(
             %{
               "native_session_id" => "native-#{System.unique_integer([:positive])}",
-              "harness_kind" => "claude",
+              "harness_kind" => "claude_code",
               "origin" => "local_adhoc",
               "repository_slug" => repository.full_name,
               "started_at" => "2026-12-01T10:00:00Z",

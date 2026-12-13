@@ -5,38 +5,22 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
-
-	"github.com/santhosh-tekuri/jsonschema/v5"
 )
 
 // P3: Case-folded seed properties (with null or integer values) and explicit
 // null on lower-case optional seed fields MUST be rejected by
-// DecodeBoundedArchiveIngestRequest, matching Draft 7 additionalProperties:false
-// in contracts/v2/archive-ingest-request.schema.json while still allowing
+// DecodeBoundedArchiveIngestRequest, matching Draft 2020-12 additionalProperties:false
+// in contracts/generated/schemas/archive-ingest-request.schema.json while still allowing
 // omitted lower-case optional fields.
 func TestR5ExplicitNullSeedCaseFold(t *testing.T) {
-	schemaPath := filepath.Join("..", "..", "..", "contracts", "v2", "archive-ingest-request.schema.json")
-	schemaBytes, err := os.ReadFile(schemaPath)
-	if err != nil {
-		t.Fatalf("read schema: %v", err)
-	}
-	compiler := jsonschema.NewCompiler()
-	if err := compiler.AddResource("archive-ingest-request.schema.json", bytes.NewReader(schemaBytes)); err != nil {
-		t.Fatal(err)
-	}
-	schema, err := compiler.Compile("archive-ingest-request.schema.json")
-	if err != nil {
-		t.Fatal(err)
-	}
+	schema := generatedSchema(t, "archive-ingest-request")
 
 	validHash := strings.Repeat("c", 64)
 	validBaseSessions, err := encodeJSON([]ArchiveIngestSession{{
 		NativeSessionID:     "sess-seed-casefold",
-		HarnessKind:         "claude",
+		HarnessKind:         "claude_code",
 		Origin:              OriginSymmetryRun,
 		StartedAt:           "2026-06-15T00:00:00Z",
 		LastActivityAt:      "2026-06-15T00:00:00Z",
@@ -64,7 +48,7 @@ func TestR5ExplicitNullSeedCaseFold(t *testing.T) {
 			"instance_id": "11111111-2222-3333-4444-555555555555",
 			"sessions": [{
 				"native_session_id": "sess-seed-casefold",
-				"harness_kind": "claude",
+				"harness_kind": "claude_code",
 				"origin": "symmetry_run",
 				"started_at": "2026-06-15T00:00:00Z",
 				"last_activity_at": "2026-06-15T00:00:00Z",

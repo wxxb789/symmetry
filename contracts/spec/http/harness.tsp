@@ -1,0 +1,128 @@
+import "@typespec/http";
+import "@typespec/openapi";
+using TypeSpec.Http;
+using TypeSpec.OpenAPI;
+
+namespace Symmetry.Protocol.Http.Harness;
+
+@route("/api/v2/harness/bundles")
+@post
+@extension("x-producer", "browser")
+@extension("x-credential", "user_session_privileged")
+@extension("x-idempotency", "natural_key")
+@extension("x-body-cap-bytes", 4194304)
+op publishHarnessBundle(
+  ...ProtocolHeaders,
+  @body body: HarnessBundlePublish,
+): OperationReceipt;
+
+@route("/api/v2/instances/{instance_id}/harness/approvals")
+@post
+@extension("x-producer", "browser")
+@extension("x-credential", "user_session_privileged")
+@extension("x-idempotency", "natural_key")
+@extension("x-body-cap-bytes", 1048576)
+op approveHarnessArtifact(
+  ...ProtocolHeaders,
+  @path instance_id: Uuid,
+  @body body: HarnessApproval,
+): OperationReceipt;
+
+@route("/api/v2/harness/merge-proposals/{proposal_id}/consent")
+@post
+@extension("x-producer", "browser")
+@extension("x-credential", "user_session_privileged")
+@extension("x-idempotency", "natural_key")
+@extension("x-body-cap-bytes", 1048576)
+op consentHarnessProposal(
+  ...ProtocolHeaders,
+  @path proposal_id: string,
+  @body body: HarnessProposalConsent,
+): OperationReceipt;
+
+@route("/api/v2/instances/{instance_id}/harness/bundle")
+@get
+@extension("x-producer", "daemon")
+@extension("x-credential", "instance_token_privileged")
+@extension("x-idempotency", "read_only")
+@extension("x-body-cap-bytes", 0)
+op currentHarnessBundle(...ProtocolHeaders, @path instance_id: Uuid): HarnessBundle;
+
+@route("/api/v2/instances/{instance_id}/harness/approvals")
+@get
+@extension("x-producer", "daemon")
+@extension("x-credential", "instance_token_privileged")
+@extension("x-idempotency", "read_only")
+@extension("x-body-cap-bytes", 0)
+op harnessApprovals(...ProtocolHeaders, @path instance_id: Uuid): HarnessApprovals;
+
+@route("/api/v2/instances/{instance_id}/harness/drift")
+@get
+@extension("x-producer", "daemon")
+@extension("x-credential", "instance_token_privileged")
+@extension("x-idempotency", "read_only")
+@extension("x-body-cap-bytes", 0)
+op harnessDrift(...ProtocolHeaders, @path instance_id: Uuid): HarnessDrift;
+
+@route("/portal/api/instances/{instance_id}/harness/drift")
+@get
+@extension("x-producer", "browser")
+@extension("x-credential", "user_session_privileged")
+@extension("x-idempotency", "read_only")
+@extension("x-body-cap-bytes", 0)
+op userHarnessDrift(...ProtocolHeaders, @path instance_id: Uuid): HarnessDrift;
+
+@route("/api/v2/instances/{instance_id}/harness/merge-proposals")
+@post
+@extension("x-producer", "daemon")
+@extension("x-credential", "instance_token_privileged")
+@extension("x-idempotency", "natural_key")
+@extension("x-body-cap-bytes", 2097152)
+op submitHarnessProposal(
+  ...ProtocolHeaders,
+  @path instance_id: Uuid,
+  @body body: HarnessMergeProposal,
+): HarnessMergeProposalAck;
+
+@route("/api/v2/instances/{instance_id}/harness/merge-proposals/{proposal_id}")
+@get
+@extension("x-producer", "daemon")
+@extension("x-credential", "instance_token_privileged")
+@extension("x-idempotency", "read_only")
+@extension("x-body-cap-bytes", 0)
+op harnessProposalStatus(
+  ...ProtocolHeaders,
+  @path instance_id: Uuid,
+  @path proposal_id: string,
+  @query admit?: boolean,
+  @query attempt_id?: Uuid,
+  @query proposal_sha256?: Sha256Hex,
+): OperationReceipt;
+
+@route("/api/v2/instances/{instance_id}/harness/merge-proposals/{proposal_id}/applied")
+@post
+@extension("x-producer", "daemon")
+@extension("x-credential", "instance_token_privileged")
+@extension("x-idempotency", "natural_key")
+@extension("x-body-cap-bytes", 1048576)
+op harnessProposalApplied(
+  ...ProtocolHeaders,
+  @path instance_id: Uuid,
+  @path proposal_id: string,
+  @query attempt_id?: Uuid,
+  @query proposal_sha256?: Sha256Hex,
+): OperationReceipt;
+
+@route("/api/v2/instances/{instance_id}/harness/merge-proposals/{proposal_id}/release-admission")
+@post
+@extension("x-producer", "daemon")
+@extension("x-credential", "instance_token_privileged")
+@extension("x-idempotency", "natural_key")
+@extension("x-body-cap-bytes", 1048576)
+op harnessProposalReleaseAdmission(
+  ...ProtocolHeaders,
+  @path instance_id: Uuid,
+  @path proposal_id: string,
+  @query attempt_id?: Uuid,
+  @query proposal_sha256?: Sha256Hex,
+): OperationReceipt;

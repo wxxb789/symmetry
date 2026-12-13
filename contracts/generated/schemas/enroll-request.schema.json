@@ -1,0 +1,75 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://symmetry.dev/contracts/generated/schemas/enroll-request.schema.json",
+  "type": "object",
+  "properties": {
+    "schema_version": {
+      "type": "string",
+      "const": "symmetry.v2.enroll_request"
+    },
+    "access_token": {
+      "type": "string",
+      "minLength": 64,
+      "maxLength": 16384
+    },
+    "instance_kind": {
+      "anyOf": [
+        {
+          "type": "string",
+          "const": "member"
+        },
+        {
+          "type": "string",
+          "const": "automation"
+        }
+      ]
+    },
+    "hostname": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 255
+    },
+    "os": {
+      "anyOf": [
+        {
+          "type": "string",
+          "const": "windows"
+        },
+        {
+          "type": "string",
+          "const": "linux"
+        },
+        {
+          "type": "string",
+          "const": "darwin"
+        }
+      ]
+    },
+    "arch": {
+      "anyOf": [
+        {
+          "type": "string",
+          "const": "amd64"
+        },
+        {
+          "type": "string",
+          "const": "arm64"
+        }
+      ]
+    },
+    "machine_fingerprint": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9:_-]{8,256}$"
+    }
+  },
+  "required": [
+    "schema_version",
+    "access_token",
+    "instance_kind",
+    "hostname",
+    "os",
+    "arch",
+    "machine_fingerprint"
+  ],
+  "additionalProperties": false
+}

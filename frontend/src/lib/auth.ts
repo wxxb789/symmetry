@@ -1,6 +1,7 @@
 import * as v from "valibot";
 import { isGroupRevalidationError, requestJson, requestVoid, setCsrfToken, type ApiError, type ApiResult } from "./api.ts";
 import { portalPath } from "./portal-path.ts";
+import { retryDisposition } from "./protocol.ts";
 import { decodeWire } from "./wire-json.ts";
 import { AuthSession, LoginStart, TokenResponse, type SessionUser } from "./wire-schemas.ts";
 import { disconnectSharedPortalSocket } from "./workroom-socket.ts";
@@ -42,7 +43,8 @@ function openSession(result: ApiResult<v.InferOutput<typeof AuthSession>>): ApiR
   }
   if (result.data.group_revalidation_required === true) {
     setCsrfToken(null);
-    return { ok: false, error: { kind: "http", status: 403, body: { error: "group_revalidation_required" } } };
+    const body = { error: "group_revalidation_required" };
+    return { ok: false, error: { kind: "http", status: 403, body, retry: retryDisposition(body) } };
   }
   setCsrfToken(result.data.csrf_token);
   return { ok: true, data: result.data.user };

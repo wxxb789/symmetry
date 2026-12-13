@@ -1,0 +1,31 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://symmetry.dev/contracts/generated/schemas/login-start-response.schema.json",
+  "type": "object",
+  "properties": {
+    "schema_version": {
+      "type": "string",
+      "const": "symmetry.v2.login_start_response"
+    },
+    "state": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{32,128}$"
+    },
+    "authorize_url": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 2048,
+      "pattern": "^https://login[.]microsoftonline[.]com/"
+    },
+    "expires_at": {
+      "$ref": "timestamp.schema.json"
+    }
+  },
+  "required": [
+    "schema_version",
+    "state",
+    "authorize_url",
+    "expires_at"
+  ],
+  "additionalProperties": false
+}

@@ -51,7 +51,7 @@ defmodule SymmetryControl.Workrooms.R11FixesTest do
     {:ok, _sw} =
       Workrooms.initiate_switch(ctx.task_a, user_credential(ctx.alice), %{
         from_run_id: r_app.run_id,
-        to_agent_profile: "claude",
+        to_agent_profile: "claude_code",
         expected_driver_revision: 1
       })
 
@@ -663,7 +663,7 @@ defmodule SymmetryControl.Workrooms.R11FixesTest do
     {:ok, sw} =
       Workrooms.initiate_switch(t, user_credential(ctx.bob), %{
         from_run_id: r1.run_id,
-        to_agent_profile: "claude",
+        to_agent_profile: "claude_code",
         expected_driver_revision: 1
       })
 

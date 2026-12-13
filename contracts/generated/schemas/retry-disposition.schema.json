@@ -1,0 +1,11 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://symmetry.dev/contracts/generated/schemas/retry-disposition.schema.json",
+  "type": "string",
+  "enum": [
+    "never",
+    "after_refresh",
+    "backoff",
+    "reconcile"
+  ]
+}

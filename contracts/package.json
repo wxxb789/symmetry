@@ -3,7 +3,8 @@
   "private": true,
   "type": "module",
   "exports": {
-    ".": "./ts/index.ts"
+    ".": "./ts/index.ts",
+    "./browser": "./ts/browser.ts"
   },
   "dependencies": {
     "ajv": "8.20.0",

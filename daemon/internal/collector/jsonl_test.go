@@ -550,7 +550,7 @@ func TestScanJSONLFourRuleThresholdAlgorithm(t *testing.T) {
 					return ParseDelta{
 						IncarnationSeq: 1,
 						Session: &CollectedSession{
-							HarnessKind: "claude",
+							HarnessKind: "claude_code",
 							HeadOID:     "not-a-valid-oid-triggers-encode-error",
 						},
 						Turns: []TurnDraft{{

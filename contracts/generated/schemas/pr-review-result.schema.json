@@ -1,0 +1,86 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://symmetry.dev/contracts/generated/schemas/pr-review-result.schema.json",
+  "type": "object",
+  "properties": {
+    "schema_version": {
+      "type": "string",
+      "const": "symmetry.v2.pr_review_result"
+    },
+    "packet_id": {
+      "$ref": "uuid.schema.json"
+    },
+    "summary_markdown": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 16384
+    },
+    "findings": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/PrReviewResultFindingsItemValue"
+      },
+      "maxItems": 100
+    }
+  },
+  "required": [
+    "schema_version",
+    "packet_id",
+    "summary_markdown",
+    "findings"
+  ],
+  "$defs": {
+    "PrReviewResultFindingsItemValue": {
+      "type": "object",
+      "properties": {
+        "path": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512
+        },
+        "line": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "severity": {
+          "anyOf": [
+            {
+              "type": "string",
+              "const": "info"
+            },
+            {
+              "type": "string",
+              "const": "low"
+            },
+            {
+              "type": "string",
+              "const": "medium"
+            },
+            {
+              "type": "string",
+              "const": "high"
+            },
+            {
+              "type": "string",
+              "const": "critical"
+            }
+          ]
+        },
+        "body": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096
+        }
+      },
+      "required": [
+        "path",
+        "line",
+        "severity",
+        "body"
+      ],
+      "additionalProperties": false
+    }
+  },
+  "additionalProperties": false
+}

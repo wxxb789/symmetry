@@ -1,0 +1,11 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://symmetry.dev/contracts/generated/schemas/relay-reconcile-request.schema.json",
+  "type": "object",
+  "properties": {
+    "rollback_completed": {
+      "type": "boolean"
+    }
+  },
+  "additionalProperties": false
+}

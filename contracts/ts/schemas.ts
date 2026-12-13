@@ -1,5 +1,8 @@
 import fs from "node:fs";
 import path from "node:path";
+import type { WireFailureCode } from "./wire-json.ts";
+
+export const DRAFT_2020_12 = "https://json-schema.org/draft/2020-12/schema";
 
 export type SchemaFixture = {
   schemaName: string;
@@ -8,10 +11,25 @@ export type SchemaFixture = {
   expectedValid: boolean;
 };
 
-export const contractsV2Directory = (rootDir: string): string => path.join(rootDir, "contracts", "v2");
+export const generatedSchemaDirectory = (rootDir: string): string =>
+  path.join(rootDir, "contracts", "generated", "schemas");
+
+export const fixtureDirectory = (rootDir: string): string => path.join(rootDir, "contracts", "fixtures");
+
+/** The rejection class each raw fixture file name declares, independent of any scanner. */
+export const expectedRawCode = (file: string): WireFailureCode => {
+  const name = path.basename(file);
+  if (name.startsWith("duplicate-key")) return "duplicate_key";
+  if (name.startsWith("invalid-utf8")) return "invalid_utf8";
+  if (name.startsWith("lone-") || name.startsWith("malformed-surrogate")) return "invalid_utf8";
+  if (name.startsWith("unsafe-")) return "unsafe_integer";
+  if (name.startsWith("trailing-garbage")) return "trailing_data";
+  if (name.startsWith("oversized")) return "payload_too_large";
+  return "invalid_json";
+};
 
 export const readSchemaSources = (rootDir: string): Map<string, unknown> => {
-  const directory = contractsV2Directory(rootDir);
+  const directory = generatedSchemaDirectory(rootDir);
   const sources = new Map<string, unknown>();
   for (const name of fs.readdirSync(directory).sort()) {
     if (!name.endsWith(".schema.json")) continue;
@@ -33,7 +51,7 @@ const listJsonFiles = (directory: string): string[] => {
 };
 
 export const loadSchemaCorpus = (rootDir: string): SchemaFixture[] => {
-  const directory = path.join(contractsV2Directory(rootDir), "fixtures", "schema");
+  const directory = path.join(fixtureDirectory(rootDir), "schema");
   const fixtures: SchemaFixture[] = [];
   for (const schemaName of fs.readdirSync(directory).sort()) {
     for (const [bucket, expectedValid] of [
@@ -49,7 +67,7 @@ export const loadSchemaCorpus = (rootDir: string): SchemaFixture[] => {
 };
 
 export const loadRawCorpus = (rootDir: string): Array<{ file: string; bytes: Uint8Array; expectedValid: boolean }> => {
-  const directory = path.join(contractsV2Directory(rootDir), "fixtures", "raw");
+  const directory = path.join(fixtureDirectory(rootDir), "raw");
   const fixtures: Array<{ file: string; bytes: Uint8Array; expectedValid: boolean }> = [];
   for (const [bucket, expectedValid] of [
     ["valid", true],
@@ -62,11 +80,12 @@ export const loadRawCorpus = (rootDir: string): Array<{ file: string; bytes: Uin
   return fixtures;
 };
 
-export const assertDraft7 = (rootDir: string): string[] => {
+/** Every generated schema must declare the Draft 2020-12 dialect. */
+export const assertDraft2020 = (rootDir: string): string[] => {
   const problems: string[] = [];
   for (const [name, schema] of readSchemaSources(rootDir)) {
     const dialect = (schema as Record<string, unknown>)["$schema"];
-    if (dialect !== "http://json-schema.org/draft-07/schema#") {
+    if (dialect !== DRAFT_2020_12) {
       problems.push(`${name}: unsupported dialect ${String(dialect)}`);
     }
   }

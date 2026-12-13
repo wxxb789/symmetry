@@ -1,0 +1,144 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import process from "node:process";
+import { spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
+import { compileAjv } from "./lib/ajv.ts";
+import { isRecord } from "./lib/contracts.ts";
+import { envWithout, shellQuote } from "./lib/process.ts";
+import { expectedRawCode, loadRawCorpus, loadSchemaCorpus } from "../ts/schemas.ts";
+import { scanWireJson } from "../ts/wire-json.ts";
+
+const SCRIPT_DIR = path.dirname(fileURLToPath(import.meta.url));
+const ROOT_DIR = path.resolve(SCRIPT_DIR, "../..");
+
+type Verdicts = Record<string, string>;
+
+const run = (label: string, command: string, args: readonly string[], cwd: string, env: NodeJS.ProcessEnv): void => {
+  console.log(`\n== ${label}: ${command} ${args.join(" ")}`);
+  const result =
+    process.platform === "win32"
+      ? spawnSync(`${shellQuote(command)} ${args.map(shellQuote).join(" ")}`, { cwd, env, stdio: "inherit", shell: true })
+      : spawnSync(command, [...args], { cwd, env, stdio: "inherit" });
+  if (result.error) {
+    console.error(`${label}: failed to start ${command}: ${result.error.message}`);
+    process.exit(1);
+  }
+  if (result.status !== 0) {
+    console.error(`${label}: exit ${String(result.status)}`);
+    process.exit(result.status ?? 1);
+  }
+};
+
+/** Bun/TS verdicts for the whole corpus, asserted against the fixture buckets before any cross-runtime compare. */
+const bunVerdicts = (): Verdicts => {
+  const validators = compileAjv();
+  const verdicts: Verdicts = {};
+
+  let rawCount = 0;
+  for (const fixture of loadRawCorpus(ROOT_DIR)) {
+    const key = `raw/${fixture.expectedValid ? "valid" : "invalid"}/${path.basename(fixture.file)}`;
+    const result = scanWireJson(fixture.bytes);
+    const verdict = result.ok ? "ok" : result.code;
+    if (fixture.expectedValid ? verdict !== "ok" : verdict === "ok") {
+      throw new Error(`${key}: Bun verdict ${verdict} contradicts the fixture bucket`);
+    }
+    const expected = expectedRawCode(fixture.file);
+    if (!fixture.expectedValid && verdict !== expected) {
+      throw new Error(`${key}: Bun verdict ${verdict}, expected ${expected}`);
+    }
+    verdicts[key] = verdict;
+    rawCount += 1;
+  }
+
+  let schemaCount = 0;
+  for (const fixture of loadSchemaCorpus(ROOT_DIR)) {
+    const key = `schema/${fixture.schemaName}/${fixture.expectedValid ? "valid" : "invalid"}/${path.basename(fixture.file)}`;
+    const validate = validators.get(fixture.schemaName);
+    if (validate === undefined) throw new Error(`${key}: no Ajv2020 validator for ${fixture.schemaName}`);
+    const scan = scanWireJson(fixture.bytes);
+    const accepted = scan.ok && validate(JSON.parse(new TextDecoder().decode(fixture.bytes)) as unknown);
+    if (accepted !== fixture.expectedValid) {
+      throw new Error(`${key}: Bun verdict ${accepted ? "accepted" : "rejected"} contradicts the fixture bucket`);
+    }
+    verdicts[key] = accepted ? "accepted" : "rejected";
+    schemaCount += 1;
+  }
+
+  console.log(`bun: ${String(rawCount)} raw fixtures, ${String(schemaCount)} schema fixtures`);
+  return verdicts;
+};
+
+const compare = (runtime: string, expected: Verdicts, actual: Verdicts): void => {
+  const expectedKeys = Object.keys(expected).sort();
+  const actualKeys = Object.keys(actual).sort();
+  const missing = expectedKeys.filter((key) => !Object.hasOwn(actual, key));
+  const extra = actualKeys.filter((key) => !Object.hasOwn(expected, key));
+  if (missing.length > 0 || extra.length > 0) {
+    throw new Error(
+      `${runtime} corpus coverage differs from Bun: missing ${JSON.stringify(missing.slice(0, 10))}, extra ${JSON.stringify(extra.slice(0, 10))}`,
+    );
+  }
+  const drift = expectedKeys.filter((key) => expected[key] !== actual[key]);
+  if (drift.length > 0) {
+    const detail = drift.slice(0, 10).map((key) => `${key}: bun=${String(expected[key])} ${runtime}=${String(actual[key])}`);
+    throw new Error(`${runtime} classifies ${String(drift.length)} fixtures differently from Bun:\n${detail.join("\n")}`);
+  }
+  console.log(`${runtime}: ${String(expectedKeys.length)} fixtures identical to Bun`);
+};
+
+const readVerdicts = (file: string, runtime: string): Verdicts => {
+  if (!fs.existsSync(file)) throw new Error(`${runtime} wrote no verdict file at ${file}`);
+  const parsed: unknown = JSON.parse(fs.readFileSync(file, "utf8"));
+  if (!isRecord(parsed)) throw new Error(`${runtime} verdict file is not a JSON object`);
+  const verdicts: Verdicts = {};
+  for (const [key, value] of Object.entries(parsed)) {
+    if (typeof value !== "string") throw new Error(`${runtime} verdict for ${key} is not a string`);
+    verdicts[key] = value;
+  }
+  return verdicts;
+};
+
+const main = (): void => {
+  run(
+    "schema sync",
+    process.execPath,
+    [path.join(SCRIPT_DIR, "generate.ts"), "--check"],
+    ROOT_DIR,
+    process.env,
+  );
+
+  const bun = bunVerdicts();
+  const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "symmetry-parity-"));
+  try {
+    const goVerdictsFile = path.join(scratch, "go.json");
+    run(
+      "go contracts",
+      process.env["SYMMETRY_GO"] ?? "go",
+      ["test", "./internal/contracts", "-count=1"],
+      path.join(ROOT_DIR, "daemon"),
+      envWithout(["GOROOT"], { SYMMETRY_CORPUS_VERDICTS: goVerdictsFile }),
+    );
+    compare("go", bun, readVerdicts(goVerdictsFile, "go"));
+
+    const elixirVerdictsFile = path.join(scratch, "elixir.json");
+    run(
+      "elixir contracts",
+      process.env["SYMMETRY_MIX"] ?? "mix",
+      ["run", "--no-start", path.join(SCRIPT_DIR, "elixir_check.exs")],
+      path.join(ROOT_DIR, "control"),
+      envWithout([], {
+        SYMMETRY_CONTRACTS_DIR: path.join(ROOT_DIR, "contracts"),
+        SYMMETRY_CORPUS_VERDICTS: elixirVerdictsFile,
+      }),
+    );
+    compare("elixir", bun, readVerdicts(elixirVerdictsFile, "elixir"));
+  } finally {
+    fs.rmSync(scratch, { recursive: true, force: true });
+  }
+
+  console.log("\ncontracts:check passed");
+};
+
+main();

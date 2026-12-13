@@ -1,0 +1,10 @@
+{
+  "task_id": "0193ad20-1234-7abc-8def-0123456789ab",
+  "mode_generation": 1,
+  "subject_commit_oid": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "contract_rev": 1,
+  "check_policy_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "bundle_revision_id": "0193ad20-1234-7abc-8def-0123456789ab",
+  "stage": "implement",
+  "__unexpected": 1
+}

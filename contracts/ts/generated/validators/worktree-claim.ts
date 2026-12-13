@@ -1,0 +1,5 @@
+import * as v from "valibot";
+import { sha256Hex } from "./sha256-hex.ts";
+import { uuid } from "./uuid.ts";
+
+export const worktreeClaim = v.strictObject({ schema_version: v.literal("symmetry.v2.worktree_claim"), local_worktree_id: sha256Hex, owner_run_id: uuid, owner_session_id: v.pipe(v.string(), v.check((value) => [...value].length >= 1, "minLength"), v.check((value) => [...value].length <= 256, "maxLength")), access_mode: v.literal("writer"), claim_id: uuid, generation: v.pipe(v.number(), v.integer(), v.minValue(1), v.maxValue(9007199254740991)), runtime_epoch: v.pipe(v.number(), v.integer(), v.minValue(0), v.maxValue(9007199254740991)), launch_id: v.pipe(v.string(), v.check((value) => [...value].length >= 1, "minLength"), v.check((value) => [...value].length <= 128, "maxLength")), receipt_id: v.optional(v.pipe(v.string(), v.check((value) => [...value].length >= 1, "minLength"), v.check((value) => [...value].length <= 128, "maxLength"))), lock_version: v.optional(v.pipe(v.number(), v.integer(), v.minValue(0), v.maxValue(9007199254740991))) });

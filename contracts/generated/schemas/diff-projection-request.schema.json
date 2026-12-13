@@ -1,0 +1,63 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://symmetry.dev/contracts/generated/schemas/diff-projection-request.schema.json",
+  "type": "object",
+  "properties": {
+    "run_id": {
+      "$ref": "uuid.schema.json"
+    },
+    "worktree_id": {
+      "$ref": "uuid.schema.json"
+    },
+    "local_worktree_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256
+    },
+    "physical_worktree_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256
+    },
+    "launch_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256
+    },
+    "receipt_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256
+    },
+    "head": {
+      "$ref": "loose-git-oid.schema.json"
+    },
+    "branch": {
+      "type": "string",
+      "maxLength": 256
+    },
+    "dirty": {
+      "type": "boolean"
+    },
+    "changed_paths": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 1000000
+    },
+    "diff_stat": {
+      "type": "string",
+      "maxLength": 8192
+    },
+    "patch_preview": {
+      "type": "string",
+      "maxLength": 8192
+    }
+  },
+  "required": [
+    "run_id",
+    "local_worktree_id",
+    "launch_id",
+    "receipt_id"
+  ],
+  "additionalProperties": false
+}
