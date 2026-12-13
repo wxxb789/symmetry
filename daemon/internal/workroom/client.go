@@ -541,10 +541,8 @@ func (c *Client) pull(channel *phx.Channel, event, kind string, payload any) err
 	ref, err := channel.SendWithRef(event, payload, func(ref string) {
 		now := time.Now()
 		c.mu.Lock()
-		if c.pullRef != nil {
-			c.prunePullRefLocked(now)
-			c.pullRef[ref] = pullRefEntry{kind: kind, at: now}
-		}
+		c.prunePullRefLocked(now)
+		c.pullRef[ref] = pullRefEntry{kind: kind, at: now}
 		c.mu.Unlock()
 	})
 	if err != nil {

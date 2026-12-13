@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"math"
 	"net"
 	"net/http"
 	"net/url"
@@ -200,13 +199,13 @@ func (c *Client) send(ctx context.Context, request wireRequest) (*wireResponse, 
 }
 
 func (c *Client) validateRequest(schemaName string, body []byte) error {
-	if failure := contracts.ScanWireJSON(body); failure != nil {
-		return fmt.Errorf("scan control request: %w", failure)
-	}
 	if schemaName == "" {
+		if failure := contracts.ScanWireJSON(body); failure != nil {
+			return fmt.Errorf("scan control request: %w", failure)
+		}
 		return nil
 	}
-	value, err := decodeWireValue(body)
+	value, err := contracts.DecodeWireValue(body)
 	if err != nil {
 		return fmt.Errorf("decode control request for %s: %w", schemaName, err)
 	}
@@ -214,43 +213,6 @@ func (c *Client) validateRequest(schemaName string, body []byte) error {
 		return fmt.Errorf("validate %s request: %w", schemaName, err)
 	}
 	return nil
-}
-
-func decodeWireValue(raw []byte) (any, error) {
-	decoder := json.NewDecoder(bytes.NewReader(raw))
-	decoder.UseNumber()
-	var value any
-	if err := decoder.Decode(&value); err != nil {
-		return nil, err
-	}
-	return normalizeIntegralNumbers(value), nil
-}
-
-func normalizeIntegralNumbers(value any) any {
-	switch typed := value.(type) {
-	case map[string]any:
-		for key, nested := range typed {
-			typed[key] = normalizeIntegralNumbers(nested)
-		}
-		return typed
-	case []any:
-		for index, nested := range typed {
-			typed[index] = normalizeIntegralNumbers(nested)
-		}
-		return typed
-	case json.Number:
-		if integer, err := typed.Int64(); err == nil {
-			return integer
-		}
-		if number, err := typed.Float64(); err == nil {
-			if math.Trunc(number) == number && number >= -9007199254740991 && number <= 9007199254740991 {
-				return int64(number)
-			}
-		}
-		return typed
-	default:
-		return value
-	}
 }
 
 type wireErrorBody struct {
@@ -268,17 +230,10 @@ func parseWireError(body []byte) wireErrorBody {
 	if err := json.Unmarshal(body, &payload); err != nil {
 		return wireErrorBody{}
 	}
-	payload.Code = firstNonEmpty(payload.Code, payload.Error)
-	return payload
-}
-
-func firstNonEmpty(values ...string) string {
-	for _, value := range values {
-		if value != "" {
-			return value
-		}
+	if payload.Code == "" {
+		payload.Code = payload.Error
 	}
-	return ""
+	return payload
 }
 
 func credentialClassFor(method, path string) CredentialClass {

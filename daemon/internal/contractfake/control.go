@@ -42,7 +42,7 @@ type Control struct {
 
 // New starts a loopback Control fake.
 func New() (*Control, error) {
-	validator, err := contracts.NewValidator()
+	validator, err := contracts.Shared()
 	if err != nil {
 		return nil, err
 	}
@@ -131,8 +131,8 @@ func (c *Control) serveHTTP(writer http.ResponseWriter, request *http.Request) {
 			return
 		}
 		if ok && registered.requestSchema != "" {
-			var value any
-			if err := json.Unmarshal(body, &value); err != nil {
+			value, err := contracts.DecodeWireValue(body)
+			if err != nil {
 				c.violate("decode request for " + registered.requestSchema)
 				http.Error(writer, "decode request", http.StatusBadRequest)
 				return

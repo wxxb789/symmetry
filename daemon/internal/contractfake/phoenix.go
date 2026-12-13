@@ -2,7 +2,6 @@ package contractfake
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -28,7 +27,7 @@ type Phoenix struct {
 
 // NewPhoenix starts a fake socket for one topic.
 func NewPhoenix(topic string) (*Phoenix, error) {
-	validator, err := contracts.NewValidator()
+	validator, err := contracts.Shared()
 	if err != nil {
 		return nil, err
 	}
@@ -83,8 +82,8 @@ func (p *Phoenix) WriteText(raw []byte) error {
 	p.events = append(p.events, frame)
 	p.mu.Unlock()
 	if schemaName, ok := phoenixPayloadSchema[frame.Event]; ok && len(frame.Payload) > 0 {
-		var value any
-		if err := json.Unmarshal(frame.Payload, &value); err != nil {
+		value, err := contracts.DecodeWireValue(frame.Payload)
+		if err != nil {
 			return fmt.Errorf("contractfake: decode %s payload: %w", frame.Event, err)
 		}
 		if err := p.validator.Validate(schemaName, value); err != nil {

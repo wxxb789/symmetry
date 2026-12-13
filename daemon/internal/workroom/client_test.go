@@ -11,8 +11,6 @@ import (
 	"sync"
 	"testing"
 	"time"
-
-	"github.com/wxxb789/symmetry/daemon/internal/phx"
 )
 
 type fakeSocket struct {
@@ -213,7 +211,6 @@ func TestClientSessionDispatchesCommandWithoutDeadlockingAckReadLoop(t *testing.
 	sessionDone := make(chan error, 1)
 	go func() { sessionDone <- client.session(ctx) }()
 
-	// Read phx_join and reply OK.
 	joinReq := <-sock.outCh
 	if len(joinReq) == 0 {
 		t.Fatal("empty join")
@@ -400,38 +397,6 @@ func waitFor(t *testing.T, timeout time.Duration, condition func() bool) {
 			t.Fatal("condition not met within timeout")
 		}
 		time.Sleep(2 * time.Millisecond)
-	}
-}
-
-func TestClientBackoffPolicyDoublesAndCaps(t *testing.T) {
-	policy := phx.Backoff{Min: 5 * time.Millisecond, Max: 40 * time.Millisecond}.Normalize(200*time.Millisecond, 5*time.Second)
-	if got := policy.Next(5 * time.Millisecond); got != 10*time.Millisecond {
-		t.Fatalf("first backoff = %v", got)
-	}
-	if got := policy.Next(20 * time.Millisecond); got != 40*time.Millisecond {
-		t.Fatalf("capped backoff = %v", got)
-	}
-	if got := policy.Next(time.Millisecond); got != 5*time.Millisecond {
-		t.Fatalf("lower floor = %v", got)
-	}
-}
-
-func TestClientBackoffPolicyDefaults(t *testing.T) {
-	policy := phx.Backoff{}.Normalize(200*time.Millisecond, 5*time.Second)
-	if policy.Min != 200*time.Millisecond || policy.Max != 5*time.Second {
-		t.Fatalf("zero bounds = %v/%v", policy.Min, policy.Max)
-	}
-	policy = phx.Backoff{Min: -time.Second, Max: 10 * time.Millisecond}.Normalize(200*time.Millisecond, 5*time.Second)
-	if policy.Min != 200*time.Millisecond || policy.Max != 5*time.Second {
-		t.Fatalf("negative/inverted bounds = %v/%v", policy.Min, policy.Max)
-	}
-	policy = phx.Backoff{Min: 10 * time.Second}.Normalize(200*time.Millisecond, 5*time.Second)
-	if policy.Max != 10*time.Second {
-		t.Fatalf("max below min = %v", policy.Max)
-	}
-	policy = phx.Backoff{Min: time.Second, Max: 2 * time.Second}.Normalize(200*time.Millisecond, 5*time.Second)
-	if policy.Min != time.Second || policy.Max != 2*time.Second {
-		t.Fatalf("valid bounds = %v/%v", policy.Min, policy.Max)
 	}
 }
 

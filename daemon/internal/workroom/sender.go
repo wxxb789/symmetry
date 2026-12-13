@@ -25,7 +25,7 @@ func (c *Client) Sender() (*Sender, error) {
 	if channel == nil {
 		return nil, errors.New("workroom socket is not connected")
 	}
-	validator, err := getValidator()
+	validator, err := contracts.Shared()
 	if err != nil {
 		return nil, fmt.Errorf("load contract validator: %w", err)
 	}
@@ -55,7 +55,7 @@ func (s *Sender) push(ctx context.Context, event, schemaName string, payload any
 	if err != nil {
 		return err
 	}
-	_, value, err := normalizeIntegralJSON(raw)
+	value, err := contracts.DecodeWireValue(raw)
 	if err != nil {
 		return err
 	}

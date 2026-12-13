@@ -2,12 +2,9 @@
 package workroom
 
 import (
-	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"math"
-	"sync"
 
 	"github.com/wxxb789/symmetry/daemon/internal/contracts"
 )
@@ -86,38 +83,11 @@ type snapshotWire struct {
 	RecentEvents []roomEventWire `json:"recent_events"`
 }
 
-var (
-	validatorMu   sync.Mutex
-	validatorOnce syncValidator
-)
-
-type syncValidator struct {
-	v   *contracts.Validator
-	err error
-}
-
-func getValidator() (*contracts.Validator, error) {
-	validatorMu.Lock()
-	defer validatorMu.Unlock()
-	if validatorOnce.v == nil && validatorOnce.err == nil {
-		validatorOnce.v, validatorOnce.err = contracts.Shared()
-	}
-	return validatorOnce.v, validatorOnce.err
-}
-
-// normalizeIntegralJSON converts exact integral JSON numbers (e.g. `2.0`) to Go int64
-// so Draft 7 integral numbers decode identically into Go integer struct fields (P2-06).
 func normalizeIntegralJSON(raw []byte) ([]byte, any, error) {
-	if err := contracts.ScanWireJSON(raw); err != nil {
+	normalized, err := contracts.DecodeWireValue(raw)
+	if err != nil {
 		return nil, nil, err
 	}
-	dec := json.NewDecoder(bytes.NewReader(raw))
-	dec.UseNumber()
-	var value any
-	if err := dec.Decode(&value); err != nil {
-		return nil, nil, err
-	}
-	normalized := normalizeNumbers(value)
 	reencoded, err := json.Marshal(normalized)
 	if err != nil {
 		return nil, nil, err
@@ -125,42 +95,12 @@ func normalizeIntegralJSON(raw []byte) ([]byte, any, error) {
 	return reencoded, normalized, nil
 }
 
-func normalizeNumbers(v any) any {
-	switch typed := v.(type) {
-	case map[string]any:
-		out := make(map[string]any, len(typed))
-		for k, val := range typed {
-			out[k] = normalizeNumbers(val)
-		}
-		return out
-	case []any:
-		out := make([]any, len(typed))
-		for i, val := range typed {
-			out[i] = normalizeNumbers(val)
-		}
-		return out
-	case json.Number:
-		if i, err := typed.Int64(); err == nil {
-			return i
-		}
-		if f, err := typed.Float64(); err == nil {
-			if math.Trunc(f) == f && f >= -9007199254740991 && f <= 9007199254740991 {
-				return int64(f)
-			}
-			return f
-		}
-		return typed
-	default:
-		return v
-	}
-}
-
 func decodeJoin(payload json.RawMessage) (JoinResponse, error) {
 	normalizedBytes, normalizedVal, err := normalizeIntegralJSON(payload)
 	if err != nil {
 		return JoinResponse{}, fmt.Errorf("scan workroom join response: %w", err)
 	}
-	validator, err := getValidator()
+	validator, err := contracts.Shared()
 	if err != nil {
 		return JoinResponse{}, fmt.Errorf("load contract validator: %w", err)
 	}
@@ -175,7 +115,7 @@ func decodeJoin(payload json.RawMessage) (JoinResponse, error) {
 }
 
 func validateLiveFrame(event string, normalizedPayload any) error {
-	validator, err := getValidator()
+	validator, err := contracts.Shared()
 	if err != nil {
 		return fmt.Errorf("load contract validator: %w", err)
 	}

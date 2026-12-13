@@ -1,8 +1,6 @@
 package main
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"path/filepath"
 
@@ -13,9 +11,7 @@ import (
 type mergeApplyOSLock = oslock.Lock
 
 func mergeApplyLockPath(stateDBPath, proposalID string) string {
-	dir := filepath.Join(filepath.Dir(stateDBPath), "merge-apply-locks")
-	sum := sha256.Sum256([]byte(proposalID))
-	return filepath.Join(dir, hex.EncodeToString(sum[:16])+".lock")
+	return oslock.KeyPath(filepath.Dir(stateDBPath), "merge-apply-locks", proposalID)
 }
 
 // acquireMergeApplyOSLock serializes one proposal apply across goroutines and processes.

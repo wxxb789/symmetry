@@ -68,8 +68,6 @@ func (e *ProtocolError) Disposition() gen.RetryDisposition {
 	switch {
 	case e.Status == 0, e.Status == 408, e.Status == 425, e.Status == 429, e.Status >= 500:
 		return gen.RetryBackoff
-	case e.Status >= 400 && e.Status < 500:
-		return gen.RetryNever
 	default:
 		return gen.RetryNever
 	}
@@ -174,13 +172,4 @@ func HTTPStatus(err error) int {
 		return protocolErr.Status
 	}
 	return 0
-}
-
-// ErrorCode returns the decoded wire code, or "".
-func ErrorCode(err error) string {
-	var protocolErr *ProtocolError
-	if errors.As(err, &protocolErr) {
-		return protocolErr.Code
-	}
-	return ""
 }

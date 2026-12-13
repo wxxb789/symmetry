@@ -81,7 +81,7 @@ type Reply struct {
 	Response json.RawMessage `json:"response"`
 }
 
-// Reply decodes a `phx_reply` frame body.
+// IsReply reports a `phx_reply` frame.
 func (f Frame) IsReply() bool { return f.Event == eventReply }
 
 // IsChannelClose reports a `phx_error` or `phx_close` frame.

@@ -102,6 +102,9 @@ func TestProtocolErrorDispositionComesFromOneClassifier(t *testing.T) {
 		{name: "not found", err: &ProtocolError{Status: http.StatusNotFound, Code: "run_not_found"}, retry: gen.RetryNever, perm: true},
 		{name: "lease", err: &ProtocolError{Status: http.StatusConflict, Code: "lease_expired"}, retry: gen.RetryAfterRefresh},
 		{name: "reconcile", err: &ProtocolError{Status: http.StatusConflict, Code: "idempotency_conflict", Retry: gen.RetryReconcile}, retry: gen.RetryReconcile, perm: true},
+		{name: "wrong-instance 403", err: &ProtocolError{Status: http.StatusForbidden, Code: "unauthorized_credential_class"}, retry: gen.RetryNever, perm: true},
+		{name: "refreshable 403", err: &ProtocolError{Status: http.StatusForbidden, Code: "group_revalidation_required"}, retry: gen.RetryNever},
+		{name: "unreadable 403", err: &ProtocolError{Status: http.StatusForbidden, BodyReadErr: errors.New("truncated")}, retry: gen.RetryNever},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -119,15 +122,6 @@ func TestProtocolErrorDispositionComesFromOneClassifier(t *testing.T) {
 				t.Fatalf("ambiguous = %v, want %v", got, tc.ambig)
 			}
 		})
-	}
-	if !IsPermanentRejection(&ProtocolError{Status: http.StatusForbidden, Code: "unauthorized_credential_class"}) {
-		t.Fatal("wrong-instance 403 must stay permanent")
-	}
-	if IsPermanentRejection(&ProtocolError{Status: http.StatusForbidden, Code: "group_revalidation_required"}) {
-		t.Fatal("refreshable 403 must not be permanent")
-	}
-	if IsPermanentRejection(&ProtocolError{Status: http.StatusForbidden, BodyReadErr: errors.New("truncated")}) {
-		t.Fatal("unreadable 403 must not be permanent")
 	}
 }
 

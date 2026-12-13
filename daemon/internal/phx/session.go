@@ -168,26 +168,26 @@ func (s *Session) Join(ctx context.Context, topic string, payload any) (*Channel
 
 	replyCh, err := s.writeRequest(ref, ref, topic, eventJoin, payload)
 	if err != nil {
-		s.mu.Lock()
-		if s.channels[topic] == channel {
-			delete(s.channels, topic)
-		}
-		s.mu.Unlock()
+		s.removeChannel(topic, channel)
 		return nil, err
 	}
 	s.start()
 	response, err := s.awaitReply(ctx, ref, topic, eventJoin, replyCh)
 	if err != nil {
-		s.mu.Lock()
-		if s.channels[topic] == channel {
-			delete(s.channels, topic)
-		}
-		s.mu.Unlock()
+		s.removeChannel(topic, channel)
 		return nil, err
 	}
 	channel.joinReply = response
 	channel.joined.Store(true)
 	return channel, nil
+}
+
+func (s *Session) removeChannel(topic string, channel *Channel) {
+	s.mu.Lock()
+	if s.channels[topic] == channel {
+		delete(s.channels, topic)
+	}
+	s.mu.Unlock()
 }
 
 // Channel is one joined Phoenix topic.
@@ -198,16 +198,6 @@ type Channel struct {
 	joined    atomic.Bool
 	joinReply json.RawMessage
 	frames    chan Frame
-}
-
-// Channel returns the joined channel for topic, or nil.
-func (s *Session) Channel(topic string) *Channel {
-	if s == nil {
-		return nil
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.channels[topic]
 }
 
 // Topic returns the joined topic.
@@ -247,10 +237,10 @@ func (c *Channel) SendWithRef(event string, payload any, onRef func(ref string))
 	}
 	raw, err := Encode(c.joinRef, ref, c.topic, event, payload)
 	if err != nil {
-		return "", err
+		return ref, err
 	}
 	if err := c.session.writeRaw(raw); err != nil {
-		return "", err
+		return ref, err
 	}
 	return ref, nil
 }
@@ -324,7 +314,7 @@ func (s *Session) start() {
 func (s *Session) readLoop(ctx context.Context) {
 	readTimeout := s.options.ReadTimeout
 	for {
-		if _, err := s.expectLive(ctx); err != nil {
+		if !s.isLive(ctx) {
 			return
 		}
 		_ = s.socket.SetReadDeadline(time.Now().Add(readTimeout))
@@ -441,15 +431,15 @@ func (s *Session) watchContext(ctx context.Context) {
 	}
 }
 
-func (s *Session) expectLive(ctx context.Context) (struct{}, error) {
+func (s *Session) isLive(ctx context.Context) bool {
 	select {
 	case <-ctx.Done():
 		s.fail(ctx.Err())
-		return struct{}{}, ctx.Err()
+		return false
 	case <-s.done:
-		return struct{}{}, s.Err()
+		return false
 	default:
-		return struct{}{}, nil
+		return true
 	}
 }
 

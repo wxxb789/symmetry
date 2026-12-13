@@ -67,11 +67,7 @@ func Run(ctx context.Context, policy Backoff, attempt Attempt) error {
 			return ctx.Err()
 		}
 		delay := policy.Delay(backoff, joinedFor)
-		if joinedFor >= policy.HealthyAfter {
-			backoff = policy.Min
-		} else {
-			backoff = policy.Next(backoff)
-		}
+		backoff = delay
 		timer := time.NewTimer(delay)
 		select {
 		case <-ctx.Done():

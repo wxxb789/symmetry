@@ -755,13 +755,10 @@ func receiptSchemaFor(body []byte) string {
 }
 
 type requestOptions struct {
-	bearer          string
-	idempotencyKey  string
-	requestSchema   string
-	contentType     string
-	contentEncoding string
-	maxResponse     int64
-	opaque          bool
+	bearer         string
+	idempotencyKey string
+	requestSchema  string
+	opaque         bool
 }
 
 func (c *Client) doJSON(
@@ -773,17 +770,13 @@ func (c *Client) doJSON(
 	options requestOptions,
 ) error {
 	response, err := c.send(ctx, wireRequest{
-		Method:          method,
-		Path:            path,
-		Class:           "",
-		Token:           options.bearer,
-		IdempotencyKey:  options.idempotencyKey,
-		Body:            body,
-		ContentType:     options.contentType,
-		ContentEncoding: options.contentEncoding,
-		RequestSchema:   options.requestSchema,
-		MaxResponse:     options.maxResponse,
-		Opaque:          options.opaque,
+		Method:         method,
+		Path:           path,
+		Token:          options.bearer,
+		IdempotencyKey: options.idempotencyKey,
+		Body:           body,
+		RequestSchema:  options.requestSchema,
+		Opaque:         options.opaque,
 	})
 	if err != nil {
 		return err
@@ -798,7 +791,7 @@ func (c *Client) doJSON(
 		return fmt.Errorf("decode %s: %w", strings.TrimSpace(path), err)
 	}
 	if schemaName != "" {
-		value, err := decodeWireValue(response.Body)
+		value, err := contracts.DecodeWireValue(response.Body)
 		if err != nil {
 			return fmt.Errorf("decode %s for validation: %w", strings.TrimSpace(path), err)
 		}

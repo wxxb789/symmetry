@@ -68,12 +68,6 @@ func (s *scriptedSocket) Close() error {
 
 func (s *scriptedSocket) SetReadDeadline(time.Time) error { return nil }
 
-func (s *scriptedSocket) writeCount() int {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return len(s.writes)
-}
-
 func replyFor(t *testing.T, frame Frame, status string, response any) []byte {
 	t.Helper()
 	raw, err := Encode(frame.JoinRef, frame.Ref, frame.Topic, "phx_reply", map[string]any{
@@ -208,7 +202,6 @@ func TestJoinRejectionAndHeartbeatWriteFailureCloseSession(t *testing.T) {
 	session.Close()
 
 	failing := newScriptedSocket()
-	failing.writeErr = errors.New("write failed")
 	failingSession, err := Dial(context.Background(), Options{
 		BaseURL: "http://127.0.0.1:4000",
 		Dial: func(context.Context, string, []string, http.Header) (Socket, error) {
@@ -219,14 +212,9 @@ func TestJoinRejectionAndHeartbeatWriteFailureCloseSession(t *testing.T) {
 	if err != nil {
 		t.Fatalf("dial failing session: %v", err)
 	}
-	// A heartbeat cannot fire until a channel is joined, so join through a socket
-	// that accepts the join write before failing later writes.
-	failing.mu.Lock()
-	failing.writeErr = nil
 	failing.autoReply = func(frame Frame) ([]byte, bool) {
 		return replyFor(t, frame, "ok", map[string]any{}), true
 	}
-	failing.mu.Unlock()
 	if _, err := failingSession.Join(context.Background(), "fleet:team", map[string]any{}); err != nil {
 		t.Fatalf("join failing session: %v", err)
 	}
@@ -241,9 +229,32 @@ func TestJoinRejectionAndHeartbeatWriteFailureCloseSession(t *testing.T) {
 }
 
 func TestBackoffResetsAfterHealthyJoin(t *testing.T) {
+	normalizeCases := []struct {
+		name    string
+		in      Backoff
+		wantMin time.Duration
+		wantMax time.Duration
+	}{
+		{name: "zero bounds", in: Backoff{}, wantMin: 200 * time.Millisecond, wantMax: 5 * time.Second},
+		{name: "negative and inverted", in: Backoff{Min: -time.Second, Max: 10 * time.Millisecond}, wantMin: 200 * time.Millisecond, wantMax: 5 * time.Second},
+		{name: "max below min", in: Backoff{Min: 10 * time.Second}, wantMin: 10 * time.Second, wantMax: 10 * time.Second},
+		{name: "valid bounds", in: Backoff{Min: time.Second, Max: 2 * time.Second}, wantMin: time.Second, wantMax: 2 * time.Second},
+	}
+	for _, tc := range normalizeCases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := tc.in.Normalize(200*time.Millisecond, 5*time.Second)
+			if got.Min != tc.wantMin || got.Max != tc.wantMax {
+				t.Fatalf("normalize(%+v) = %v/%v, want %v/%v", tc.in, got.Min, got.Max, tc.wantMin, tc.wantMax)
+			}
+		})
+	}
+
 	policy := Backoff{Min: 10 * time.Millisecond, Max: 200 * time.Millisecond, HealthyAfter: time.Second}.Normalize(time.Second, time.Minute)
 	if policy.Next(10*time.Millisecond) != 20*time.Millisecond {
 		t.Fatalf("next did not double")
+	}
+	if policy.Next(time.Millisecond) != 10*time.Millisecond {
+		t.Fatalf("next did not apply lower floor")
 	}
 	if policy.Delay(160*time.Millisecond, 2*time.Second) != 10*time.Millisecond {
 		t.Fatalf("healthy session did not reset delay")

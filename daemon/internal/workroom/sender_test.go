@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/wxxb789/symmetry/daemon/internal/contractfake"
+	"github.com/wxxb789/symmetry/daemon/internal/contracts"
 	"github.com/wxxb789/symmetry/daemon/internal/contracts/gen"
 	"github.com/wxxb789/symmetry/daemon/internal/phx"
 )
@@ -30,7 +31,7 @@ func TestTypedSendersPushContractValidEvents(t *testing.T) {
 	if err != nil {
 		t.Fatalf("join: %v", err)
 	}
-	validator, err := getValidator()
+	validator, err := contracts.Shared()
 	if err != nil {
 		t.Fatalf("validator: %v", err)
 	}

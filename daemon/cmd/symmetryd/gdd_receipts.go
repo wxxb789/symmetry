@@ -38,12 +38,6 @@ type deferredGddRunSettlement struct {
 	RuntimeEpoch int64  `json:"runtime_epoch"`
 }
 
-// isKnownNotAdmitted reports whether Control definitively rejected the first
-// admission attempt, so retrying would only repeat a known non-commit.
-func isKnownNotAdmitted(err error) bool {
-	return control.IsClientRejection(err)
-}
-
 // deferGddStageSettlement durably records the run-to-effect settlement binding under the
 // dedicated `gdd_settlement:<actionKey>` namespace BEFORE enqueuing the effect outbox row
 // and BEFORE attempting initial HTTP delivery (P1-01).
@@ -213,7 +207,7 @@ func admitGddIntentWithReconcile(
 	if err == nil {
 		return admitted, nil
 	}
-	if isKnownNotAdmitted(err) {
+	if control.IsClientRejection(err) {
 		return nil, err
 	}
 	// Ambiguous/lost HTTP response: retry admission idempotently on the SAME owning run.
