@@ -364,7 +364,7 @@ func (c *Client) Enroll(ctx context.Context, accessToken string, attrs EnrollAtt
 	}
 
 	var result EnrollResult
-	if err := c.doJSON(ctx, http.MethodPost, "/api/v2/instances/enroll", payload, "enroll-response", &result, requestOptions{requestSchema: "enroll-request"}); err != nil {
+	if err := c.doJSON(ctx, http.MethodPost, "/api/v2/instances/enroll", payload, "enroll-response", &result, requestOptions{requestSchema: "enroll-request", skipScrub: true}); err != nil {
 		return nil, err
 	}
 	return &result, nil
@@ -386,7 +386,7 @@ func (c *Client) ReEnroll(ctx context.Context, instanceID, accessToken string, a
 
 	var result EnrollResult
 	path := "/api/v2/instances/" + url.PathEscape(instanceID) + "/re-enroll"
-	if err := c.doJSON(ctx, http.MethodPost, path, payload, "enroll-response", &result, requestOptions{requestSchema: "enroll-request"}); err != nil {
+	if err := c.doJSON(ctx, http.MethodPost, path, payload, "enroll-response", &result, requestOptions{requestSchema: "enroll-request", skipScrub: true}); err != nil {
 		return nil, err
 	}
 	return &result, nil
@@ -402,7 +402,7 @@ func (c *Client) SubmitTerminal(
 	path := "/api/v2/runs/" + url.PathEscape(runID) + "/terminal/" + url.PathEscape(transitionID)
 
 	var receipt TerminalReceipt
-	options := requestOptions{bearer: instanceToken, idempotencyKey: transitionID, requestSchema: "terminal-transition", opaque: true}
+	options := requestOptions{bearer: instanceToken, idempotencyKey: transitionID, requestSchema: "terminal-transition"}
 	if err := c.doJSON(ctx, http.MethodPut, path, body, "terminal-receipt", &receipt, options); err != nil {
 		return nil, err
 	}
@@ -430,7 +430,7 @@ func (c *Client) SubmitReceipt(
 	}
 
 	var ack ReceiptAck
-	options := requestOptions{bearer: instanceToken, idempotencyKey: id, requestSchema: receiptSchemaFor(body), opaque: true}
+	options := requestOptions{bearer: instanceToken, idempotencyKey: id, requestSchema: receiptSchemaFor(body)}
 	if err := c.doJSON(ctx, http.MethodPut, path, body, "receipt-ack", &ack, options); err != nil {
 		return nil, err
 	}
@@ -471,7 +471,7 @@ func (c *Client) SubmitSwitchCompletion(
 	path := "/api/v2/receipts/switch-completion/" + url.PathEscape(switchID)
 
 	var ack SwitchCompletionAck
-	options := requestOptions{bearer: instanceToken, idempotencyKey: switchID, requestSchema: "switch-completion", opaque: true}
+	options := requestOptions{bearer: instanceToken, idempotencyKey: switchID, requestSchema: "switch-completion"}
 	if err := c.doJSON(ctx, http.MethodPut, path, body, "", &ack, options); err != nil {
 		return nil, err
 	}
@@ -529,7 +529,7 @@ func (c *Client) StartTurnWithReceipt(ctx context.Context, runToken, runID strin
 func (c *Client) PublishRoomMessageBody(ctx context.Context, runToken, runID string, body []byte) (*RoomMessageAck, error) {
 	path := "/api/v2/runs/" + url.PathEscape(runID) + "/room-messages"
 	var ack RoomMessageAck
-	if err := c.doJSON(ctx, http.MethodPost, path, body, "", &ack, requestOptions{bearer: runToken, requestSchema: "room-message-request", opaque: true}); err != nil {
+	if err := c.doJSON(ctx, http.MethodPost, path, body, "", &ack, requestOptions{bearer: runToken, requestSchema: "room-message-request"}); err != nil {
 		return nil, err
 	}
 	return &ack, nil
@@ -538,7 +538,7 @@ func (c *Client) PublishRoomMessageBody(ctx context.Context, runToken, runID str
 // HoldStaleReplyBody submits a pre-scrubbed JSON held-draft payload to Control (P1-R10-01).
 func (c *Client) HoldStaleReplyBody(ctx context.Context, runToken, runID string, body []byte) error {
 	path := "/api/v2/runs/" + url.PathEscape(runID) + "/room-held-drafts"
-	return c.doJSON(ctx, http.MethodPost, path, body, "", nil, requestOptions{bearer: runToken, requestSchema: "room-held-draft-request", opaque: true})
+	return c.doJSON(ctx, http.MethodPost, path, body, "", nil, requestOptions{bearer: runToken, requestSchema: "room-held-draft-request"})
 }
 
 // RequestApproval registers a native CLI tool approval prompt on Control's real
@@ -616,7 +616,7 @@ func (c *Client) GetRelayTransfer(ctx context.Context, instanceToken, transferID
 // UpdateDiffProjection pushes a scrubbed live worktree diff projection to `PUT /api/v2/tasks/:task_id/diff` (P2-08/P2-09).
 func (c *Client) UpdateDiffProjection(ctx context.Context, instanceToken, taskID string, body []byte) error {
 	path := "/api/v2/tasks/" + url.PathEscape(taskID) + "/diff"
-	return c.doJSON(ctx, http.MethodPut, path, body, "", nil, requestOptions{bearer: instanceToken, requestSchema: "diff-projection-request", opaque: true})
+	return c.doJSON(ctx, http.MethodPut, path, body, "", nil, requestOptions{bearer: instanceToken, requestSchema: "diff-projection-request"})
 }
 
 // ReserveRelayTransfer validates source binding, expiry, consent, and both claim rows on
@@ -637,7 +637,7 @@ func (c *Client) ReserveRelayTransfer(ctx context.Context, instanceToken, transf
 // SubmitSwitchResumedBody submits a pre-scrubbed JSON body to `PUT /api/v2/switches/:switch_id/resumed` (P2-05).
 func (c *Client) SubmitSwitchResumedBody(ctx context.Context, instanceToken, switchID string, body []byte) error {
 	path := "/api/v2/switches/" + url.PathEscape(switchID) + "/resumed"
-	return c.doJSON(ctx, http.MethodPut, path, body, "", nil, requestOptions{bearer: instanceToken, requestSchema: "switch-resumed-request", opaque: true})
+	return c.doJSON(ctx, http.MethodPut, path, body, "", nil, requestOptions{bearer: instanceToken, requestSchema: "switch-resumed-request"})
 }
 
 // ReconcileRelayTransfer atomically resolves an ambiguous completion under Control's
@@ -758,7 +758,7 @@ type requestOptions struct {
 	bearer         string
 	idempotencyKey string
 	requestSchema  string
-	opaque         bool
+	skipScrub      bool
 }
 
 func (c *Client) doJSON(
@@ -776,7 +776,7 @@ func (c *Client) doJSON(
 		IdempotencyKey: options.idempotencyKey,
 		Body:           body,
 		RequestSchema:  options.requestSchema,
-		Opaque:         options.opaque,
+		SkipScrub:      options.skipScrub,
 	})
 	if err != nil {
 		return err

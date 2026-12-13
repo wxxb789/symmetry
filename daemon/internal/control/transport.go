@@ -81,6 +81,9 @@ func isLoopback(host string) bool {
 	return ip != nil && ip.IsLoopback()
 }
 
+// wireRequest is one control HTTP request. SkipScrub exempts only a
+// credential-carrying enrollment body, whose `access_token` is the bearer
+// credential rather than emitted content.
 type wireRequest struct {
 	Method          string
 	Path            string
@@ -92,7 +95,7 @@ type wireRequest struct {
 	ContentEncoding string
 	RequestSchema   string
 	RawBody         bool
-	Opaque          bool
+	SkipScrub       bool
 	MaxResponse     int64
 }
 
@@ -113,7 +116,7 @@ func (c *Client) send(ctx context.Context, request wireRequest) (*wireResponse, 
 			Detail: fmt.Sprintf("%s %s requires %s", request.Method, request.Path, class),
 		}
 	}
-	if request.Body != nil && !request.RawBody && !request.Opaque && c.scrub != nil {
+	if request.Body != nil && !request.RawBody && !request.SkipScrub && c.scrub != nil {
 		scrubbed, err := c.scrub(request.Body)
 		if err != nil {
 			return nil, fmt.Errorf("scrub control request: %w", err)
@@ -232,6 +235,9 @@ func parseWireError(body []byte) wireErrorBody {
 	}
 	if payload.Code == "" {
 		payload.Code = payload.Error
+	}
+	if !validRetry(payload.Retry) {
+		payload.Retry = ""
 	}
 	return payload
 }

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"net/url"
 	"strings"
 
@@ -119,6 +120,11 @@ func SocketURL(baseURL, runID string) (string, error) {
 	default:
 		return "", fmt.Errorf("phx: unsupported socket scheme %q", parsed.Scheme)
 	}
+	// `http` has already been rewritten to `ws`, so this single check covers
+	// both plaintext control base URLs and an explicit plaintext socket URL.
+	if parsed.Scheme == "ws" && !isLoopback(parsed.Hostname()) {
+		return "", errors.New("phx: socket URL must use wss outside loopback development")
+	}
 	parsed.Path = strings.TrimRight(parsed.Path, "/") + "/socket/websocket"
 	query := parsed.Query()
 	query.Set("vsn", VSN)
@@ -127,4 +133,14 @@ func SocketURL(baseURL, runID string) (string, error) {
 	}
 	parsed.RawQuery = query.Encode()
 	return parsed.String(), nil
+}
+
+// isLoopback matches the control client's loopback policy: the literal
+// `localhost` in any case, or any loopback IP literal.
+func isLoopback(host string) bool {
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
 }

@@ -304,3 +304,133 @@ func TestFrameReplyDecode(t *testing.T) {
 		t.Fatalf("response: %v", err)
 	}
 }
+
+func TestSocketURLFailsClosedOnPlaintextOutsideLoopback(t *testing.T) {
+	for _, baseURL := range []string{
+		"ws://control.example",
+		"http://control.example",
+		"ws://10.0.0.5:4000",
+		"http://internal.example:4000",
+	} {
+		if got, err := SocketURL(baseURL, ""); err == nil {
+			t.Fatalf("SocketURL(%q) = %q, want a fail-closed rejection", baseURL, got)
+		}
+	}
+
+	for baseURL, want := range map[string]string{
+		"ws://localhost:4000":     "ws://localhost:4000/socket/websocket?vsn=2.0.0",
+		"http://127.0.0.1:4000":   "ws://127.0.0.1:4000/socket/websocket?vsn=2.0.0",
+		"http://[::1]:4000":       "ws://[::1]:4000/socket/websocket?vsn=2.0.0",
+		"wss://control.example":   "wss://control.example/socket/websocket?vsn=2.0.0",
+		"https://control.example": "wss://control.example/socket/websocket?vsn=2.0.0",
+	} {
+		got, err := SocketURL(baseURL, "")
+		if err != nil {
+			t.Fatalf("SocketURL(%q) rejected: %v", baseURL, err)
+		}
+		if got != want {
+			t.Fatalf("SocketURL(%q) = %q, want %q", baseURL, got, want)
+		}
+	}
+
+	if got, err := SocketURL("ws://LOCALHOST:4000", ""); err != nil || !strings.HasPrefix(got, "ws://") {
+		t.Fatalf("loopback hostname matching must be case-insensitive: %q %v", got, err)
+	}
+}
+
+func TestJoinRejectsDuplicateTopicAndClosedSession(t *testing.T) {
+	socket := newScriptedSocket()
+	socket.autoReply = func(frame Frame) ([]byte, bool) {
+		if frame.Event == "phx_join" {
+			return replyFor(t, frame, "ok", map[string]any{}), true
+		}
+		return nil, false
+	}
+	session, err := Dial(context.Background(), Options{
+		BaseURL:   "http://127.0.0.1:4000",
+		Heartbeat: time.Hour,
+		Dial: func(context.Context, string, []string, http.Header) (Socket, error) {
+			return socket, nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("dial: %v", err)
+	}
+
+	channel, err := session.Join(context.Background(), "workroom:room-1", map[string]any{})
+	if err != nil {
+		t.Fatalf("join: %v", err)
+	}
+	if _, err := session.Join(context.Background(), "workroom:room-1", map[string]any{}); err == nil {
+		t.Fatal("duplicate join overwrote an active channel")
+	}
+	socket.mu.Lock()
+	joinFrames := 0
+	for _, written := range socket.writes {
+		if frame, err := Decode(written); err == nil && frame.Event == "phx_join" {
+			joinFrames++
+		}
+	}
+	socket.mu.Unlock()
+	if joinFrames != 1 {
+		t.Fatalf("join frames = %d, want 1", joinFrames)
+	}
+	if _, err := channel.Send("room:ack", map[string]any{}); err != nil {
+		t.Fatalf("original channel was orphaned by a duplicate join: %v", err)
+	}
+
+	session.Close()
+	if _, err := session.Join(context.Background(), "workroom:room-2", map[string]any{}); !errors.Is(err, ErrClosed) {
+		t.Fatalf("join after close = %v, want ErrClosed", err)
+	}
+}
+
+func TestPushAndSendFailClosedBeforeJoinAndAfterClose(t *testing.T) {
+	socket := newScriptedSocket()
+	socket.autoReply = func(frame Frame) ([]byte, bool) {
+		if frame.Event == "phx_join" {
+			return replyFor(t, frame, "ok", map[string]any{}), true
+		}
+		return nil, false
+	}
+	session, err := Dial(context.Background(), Options{
+		BaseURL:   "http://127.0.0.1:4000",
+		Heartbeat: time.Hour,
+		Dial: func(context.Context, string, []string, http.Header) (Socket, error) {
+			return socket, nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("dial: %v", err)
+	}
+
+	unjoined := &Channel{session: session, topic: "workroom:room-1", joinRef: "0", frames: make(chan Frame, 1)}
+	if _, err := unjoined.Push(context.Background(), "pull_events", map[string]any{}); err == nil {
+		t.Fatal("push succeeded on an unjoined channel")
+	}
+	if _, err := unjoined.Send("pull_events", map[string]any{}); err == nil {
+		t.Fatal("send succeeded on an unjoined channel")
+	}
+
+	channel, err := session.Join(context.Background(), "workroom:room-1", map[string]any{})
+	if err != nil {
+		t.Fatalf("join: %v", err)
+	}
+	socket.mu.Lock()
+	writesBeforeClose := len(socket.writes)
+	socket.mu.Unlock()
+
+	session.Close()
+	if _, err := channel.Push(context.Background(), "pull_events", map[string]any{}); err == nil {
+		t.Fatal("push succeeded after close")
+	}
+	if _, err := channel.Send("pull_events", map[string]any{}); err == nil {
+		t.Fatal("send succeeded after close")
+	}
+	socket.mu.Lock()
+	writesAfterClose := len(socket.writes)
+	socket.mu.Unlock()
+	if writesAfterClose != writesBeforeClose {
+		t.Fatalf("closed channel wrote %d frame(s) to the socket", writesAfterClose-writesBeforeClose)
+	}
+}

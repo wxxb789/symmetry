@@ -1,7 +1,10 @@
 // Package sqlitecfg owns the daemon's SQLite connection policy.
 package sqlitecfg
 
-import "path/filepath"
+import (
+	"path/filepath"
+	"strings"
+)
 
 const pragmas = "_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=synchronous(FULL)&_pragma=foreign_keys(ON)"
 
@@ -19,6 +22,11 @@ func ReadDSN(path string) string {
 	return base(path) + pragmas
 }
 
+// filenameEscape percent-encodes the characters SQLite's URI parser treats as
+// a fragment, query, or escape delimiter so a path containing them stays one
+// literal filename. `%` must come first or the escapes would be re-escaped.
+var filenameEscape = strings.NewReplacer("%", "%25", "?", "%3F", "#", "%23")
+
 func base(path string) string {
-	return "file:" + filepath.ToSlash(path) + "?"
+	return "file:" + filenameEscape.Replace(filepath.ToSlash(path)) + "?"
 }

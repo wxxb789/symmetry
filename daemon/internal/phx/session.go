@@ -163,6 +163,14 @@ func (s *Session) Join(ctx context.Context, topic string, payload any) (*Channel
 	channel.joinRef = ref
 
 	s.mu.Lock()
+	if s.stopped() {
+		s.mu.Unlock()
+		return nil, s.closedErr()
+	}
+	if _, joined := s.channels[topic]; joined {
+		s.mu.Unlock()
+		return nil, fmt.Errorf("phx: topic %s is already joined", topic)
+	}
 	s.channels[topic] = channel
 	s.mu.Unlock()
 
@@ -217,6 +225,12 @@ func (c *Channel) Push(ctx context.Context, event string, payload any) (json.Raw
 	if c == nil || c.session == nil {
 		return nil, errors.New("phx: channel is not joined")
 	}
+	if !c.joined.Load() {
+		return nil, errors.New("phx: channel is not joined")
+	}
+	if !c.session.isLive(ctx) {
+		return nil, c.session.closedErr()
+	}
 	return c.session.request(ctx, c.joinRef, c.session.nextRef(), c.topic, event, payload)
 }
 
@@ -230,6 +244,12 @@ func (c *Channel) Send(event string, payload any) (string, error) {
 func (c *Channel) SendWithRef(event string, payload any, onRef func(ref string)) (string, error) {
 	if c == nil || c.session == nil {
 		return "", errors.New("phx: channel is not joined")
+	}
+	if !c.joined.Load() {
+		return "", errors.New("phx: channel is not joined")
+	}
+	if c.session.stopped() {
+		return "", c.session.closedErr()
 	}
 	ref := c.session.nextRef()
 	if onRef != nil {
@@ -441,6 +461,27 @@ func (s *Session) isLive(ctx context.Context) bool {
 	default:
 		return true
 	}
+}
+
+// stopped reports a session whose socket has already been torn down.
+func (s *Session) stopped() bool {
+	select {
+	case <-s.done:
+		return true
+	default:
+		return false
+	}
+}
+
+// closedErr returns the session's terminal cause, or ErrClosed while the
+// failure is still being published.
+func (s *Session) closedErr() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.err != nil {
+		return s.err
+	}
+	return ErrClosed
 }
 
 func (s *Session) writeRaw(raw []byte) error {

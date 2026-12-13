@@ -38,6 +38,15 @@ func (e *ProtocolError) Error() string {
 	if e.Cause != nil {
 		return fmt.Sprintf("control request failed: %v", e.Cause)
 	}
+	if e.Code != "" {
+		if e.Detail != "" {
+			return fmt.Sprintf("control request failed (%s): %s", e.Code, e.Detail)
+		}
+		return fmt.Sprintf("control request failed (%s)", e.Code)
+	}
+	if e.Detail != "" {
+		return fmt.Sprintf("control request failed: %s", e.Detail)
+	}
 	return "control request failed"
 }
 
@@ -57,19 +66,30 @@ func (e *ProtocolError) Disposition() gen.RetryDisposition {
 	if e == nil {
 		return gen.RetryNever
 	}
-	if e.Retry != "" {
-		return e.Retry
-	}
 	if e.Code != "" {
 		if disposition, ok := gen.ErrorRetry[gen.ErrorCode(e.Code)]; ok {
 			return disposition
 		}
+	}
+	if validRetry(e.Retry) {
+		return e.Retry
 	}
 	switch {
 	case e.Status == 0, e.Status == 408, e.Status == 425, e.Status == 429, e.Status >= 500:
 		return gen.RetryBackoff
 	default:
 		return gen.RetryNever
+	}
+}
+
+// validRetry accepts only the four closed wire retry dispositions; anything
+// else is corrupt wire data and must not steer retry policy.
+func validRetry(retry gen.RetryDisposition) bool {
+	switch retry {
+	case gen.RetryNever, gen.RetryAfterRefresh, gen.RetryBackoff, gen.RetryReconcile:
+		return true
+	default:
+		return false
 	}
 }
 
@@ -156,6 +176,7 @@ func IsAmbiguous(err error) bool {
 	}
 	return protocolErr.Status == 0 ||
 		protocolErr.Status == 408 ||
+		protocolErr.Status == 425 ||
 		protocolErr.Status == 429 ||
 		protocolErr.Status >= 500
 }
