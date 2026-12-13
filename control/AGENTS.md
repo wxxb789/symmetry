@@ -12,9 +12,11 @@ Follow the root contract, [design decisions](../docs/design/README.md),
   indexes, and check constraints are the authority; process memory is never durable truth.
 - Never call a provider, model, or harness inside an open database transaction. Commit state and
   durable wakeups together; publish notifications after commit.
-- `contracts/v2/` Draft 7 schemas plus `SymmetryControl.Contracts.RawJson` are the wire boundary.
-  Scan raw bytes before decoding: duplicate members, invalid UTF-8, and unsafe integers are
-  `400 malformed_wire_json`. Never add a lenient decoder path.
+- The v2 wire contracts (`contracts/spec/*.tsp` compiling to Draft 2020-12 via `jsv` with format
+  assertions in Goal `0024`, replacing hand-authored `contracts/v2/` Draft 7) plus
+  `SymmetryControl.Contracts.RawJson` are the wire boundary. Scan raw bytes before decoding:
+  duplicate members, invalid UTF-8, and unsafe integers are `400 malformed_wire_json`. Never add
+  a lenient decoder path.
 - Authentication is zero-secret Entra: browser-bound PKCE login transactions and delegated
   `Instance.Enroll` device tokens. The two token classes are not interchangeable. Dev-only login
   modules compile under `MIX_ENV in [:dev, :test]` only; production builds must not contain them.

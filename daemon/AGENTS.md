@@ -18,8 +18,10 @@ Follow the root contract, [design decisions](../docs/design/README.md),
   Drain/close pipes, wait for the child, and bound shutdown; never leave an unowned process.
 - Process-tree termination uses Windows Job Objects and Unix process groups (`internal/proc`).
   Preserve `WaitStopped` proof before releasing a physical worktree claim.
-- `internal/contracts` embeds the canonical `contracts/v2` schemas copied by
-  `pnpm contracts:generate`. Keep the copies byte-identical and scan raw JSON before decoding.
+- `internal/contracts` embeds the canonical generated v2 schemas (`contracts/generated/schemas/`
+  compiled from `contracts/spec/*.tsp` in Goal `0024`, replacing `contracts/v2/`) synced by
+  `pnpm contracts:generate`. Keep the copies byte-identical, enable Draft 2020-12 format
+  assertions (`jsonschema/v6` `AssertFormat()`), and scan raw JSON before decoding.
 - Decode external data at the boundary. Unknown control fields fail closed. A native session,
   worktree, and model are different identities.
 

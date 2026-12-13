@@ -8,8 +8,10 @@ policy; Go owns machine-local execution; the frontend owns presentation.
 
 - Start with [design decisions](docs/design/README.md), [quality gates](docs/design/quality.md),
   and the selected file in [docs/goals](docs/goals/README.md). These describe the approved
-  target, not features already implemented. The v2 wire contracts in `contracts/v2/` are
-  the only binding protocol; `/api/v1/*` is retired with `410 protocol_retired`.
+  target, not features already implemented. The v2 wire contracts (`contracts/spec/*.tsp`
+  compiling to OpenAPI 3.1 + JSON Schema Draft 2020-12 in Goal `0024`, replacing hand-authored
+  `contracts/v2/` Draft 7) are the only binding protocol; `/api/v1/*` is retired with
+  `410 protocol_retired`.
 - Read the applicable directory AGENTS.md. Skills in `.agents/skills/` apply
   by task: `symmetry-durable-transition`, `symmetry-harness-adapter`,
   `symmetry-frontend-contract`, `symmetry-simplification-review`,

@@ -10,5 +10,5 @@ All non-Elixir, non-Go scripts, configuration files, contract tooling, emitters,
 ## Consequences
 
 - The 8 remaining `.js`/`.mjs` files (`contracts/scripts/{generate,check,contracts.test}.mjs`, `frontend/scripts/{perf-gate,stage-assets,storybook-gate}.mjs`, `frontend/eslint.config.js`, `scripts/render-seo-assets.mjs`) are migrated to strict TypeScript and deleted.
-- `.harness/checks/hygiene.ts` enforces a standing repository gate rejecting tracked `.js`/`.mjs`/`.cjs` files and `npm` CLI usage in scripts and workflows.
-- `package.json` scripts and `.harness/checks/contracts.ts` run on `bun` / `pnpm` directly rather than `node`.
+- `.harness/checks/hygiene.ts` enforces a standing repository gate rejecting tracked `.js`/`.mjs`/`.cjs` files (`git ls-files '*.js' '*.mjs' '*.cjs'`) and `npm`/`npx` CLI invocations (e.g. `\bnpm\s+(run|install|ci|exec|test|publish|pack|update|audit)\b` and `\bnpx\b`) across scripts, `package.json` `scripts`, and CI workflows, while explicitly allowing `npm:` package-alias specifiers in `dependencies`/`devDependencies` (such as `frontend/package.json`'s `"typescript": "npm:@typescript/typescript6@6.0.2"`).
+- `package.json` scripts and `.harness/checks/contracts.ts` run on `bun` / `pnpm` directly rather than `node`. `frontend/eslint.config.ts` runs via `bunx --bun eslint` (or with explicit `jiti` if invoked via Node/pnpm) so ESLint TypeScript config loading succeeds deterministically locally and in CI.

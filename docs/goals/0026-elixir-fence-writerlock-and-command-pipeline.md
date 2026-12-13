@@ -13,11 +13,13 @@ Governing documents:
 - [Core Design — Architecture Deepening & Protocol Seam](../design/architecture-refactor-v2.md)
 - [Domain Glossary](../../GLOSSARY.md)
 
-**Prerequisite:** Goal `0025` accepted. (Independent of Go Goals `0027`–`0030`.)
+**Prerequisite:** Goal `0025` accepted. (Independent of Go Goals `0027`–`0031`, since Goal `0024` aligns mandatory `runtime_epoch` across both tiers.)
 
 ## Intended Advance
 
-1. **Single 6-Tuple `Execution.Fence`:** `SymmetryControl.Execution.Fence.lock_and_verify!/4` becomes the sole run-fence verifier across `Runs`, `Workrooms`, `Worktrees`, and `WorkroomChannel`, enforcing canonical lock order (`task → room → run → execution_request → lease`), mandatory `runtime_epoch`, in-transaction `lease_token_sha256` verification, and `:live | :terminal_grace` windows, pulling all raw Ecto locks/queries out of `WorkroomChannel`.
+1. **Single 6-Tuple `Execution.Fence` (Mutate vs. Stream Modes):** `SymmetryControl.Execution.Fence` becomes the sole run-fence verifier across `Runs`, `Workrooms`, `Worktrees`, and `WorkroomChannel`, exposing two explicit lock modes so realtime streaming never contends on five-table exclusive locks:
+   - `lock_and_verify!/4` (`mode: :mutate`): canonical five-table `FOR UPDATE` lock order (`task → room → run → execution_request → lease`), mandatory `runtime_epoch`, in-transaction `lease_token_sha256` verification, and `:live | :terminal_grace` windows;
+   - `verify_stream!/3` (`mode: :stream_verify`): lightweight `FOR KEY SHARE` verification over `run` + `lease` for high-frequency realtime frames (`run:chunk`, `run:diff_update`), pulling all raw Ecto locks/queries out of `WorkroomChannel`.
 2. **Single `Worktrees.WriterLock`:** One module owns every read and mutation of `worktree_claims`, relay-reservation exclusion, stop-proof release, and `pausing_until_stop_of_run_id` clearing; the test-only `Workrooms.Claims.acquire/release` bypass is deleted and all fixtures/tests cross the production seam.
 3. **Deep `Workrooms.Command` Pipeline & Clean Module Boundaries:** One higher-order `Workrooms.Command.run/7` owns credential checks, canonical locking, idempotency receipts with exact stored replay, and post-commit PubSub notification via `Workrooms.Notify` (breaking domain → Web `Endpoint` coupling). The pass-through `Workrooms` and `Portal` facades are deleted and `Workrooms.Support` is dissolved into owning domain modules.
 
@@ -30,7 +32,8 @@ Governing documents:
 ## Provisional Basis for Acceptance (Refine Before Activation)
 
 Before activating this goal, verify against Goal `0025`'s landed Ecto schemas and `SymmetryControlWeb.Protocol` error mapping, and confirm:
-- whether any daemon integration or E2E test still omits `runtime_epoch` on workroom run calls (to be updated alongside or coordinated with Goal `0027`).
+- all daemon/E2E tests carry `runtime_epoch` from Goal `0024`'s lockstep cutover so `--group containers` stays green without waiting on `0027`;
+- high-frequency `WorkroomChannel` streaming frames use `verify_stream!/3` (`FOR KEY SHARE`) rather than five-table `FOR UPDATE`.
 
 Expected completion evidence when activated:
 - Single verifier proof: grep/tests confirm zero bypasses of `Execution.Fence` and zero direct `worktree_claims` writes outside `Worktrees.WriterLock`;

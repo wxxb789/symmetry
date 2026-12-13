@@ -41,15 +41,17 @@ a prerequisite for starting, never permission to merge a partial or broken state
   ships one lightweight cloud-agnostic Helm chart (`deploy/helm/symmetry/`) with zero vendor CRD
   bloat; all JS-ecosystem harness/E2E/release scripts use strict TypeScript on Bun (`<= 1,000 LOC`
   per hand-written source file) with 100% automated CI verification.
-- **Architecture deepening & TypeSpec seam boundaries (`0024`–`0030`):** Governed by
+- **Architecture deepening & TypeSpec seam boundaries (`0024`–`0031`):** Governed by
   [architecture-refactor-v2.md](../design/architecture-refactor-v2.md), [GLOSSARY.md](../../GLOSSARY.md),
   and ADRs `0001`–`0003`. TypeSpec (`contracts/spec/*.tsp`) becomes the single authoritative
   **Protocol Contract** natively compiling to OpenAPI 3.1, JSON Schema Draft 2020-12 (Elixir `jsv`,
-  Go `santhosh-tekuri/jsonschema/v6`, TS `Ajv2020`), `protocol-manifest.json`, and `errors.json`;
+  Go `santhosh-tekuri/jsonschema/v6`, Bun/TS `Ajv2020` with format assertions; browser SPA uses
+  compile-time zero-`eval` generated validators), `protocol-manifest.json`, and `errors.json`;
   all non-Elixir/non-Go scripts, configs, and tests move to strict TypeScript on Bun/pnpm with zero
-  `.js`/`.mjs`/`.cjs` files and zero `npm` invocations; clean-break rapid development (no
-  backward-compatibility shims or multi-version projections); GitHub Copilot CLI (`copilot`) ships
-  as a first-class **Harness Adapter** alongside unified `claude_code`.
+  `.js`/`.mjs`/`.cjs` files and zero `npm` CLI invocations; clean-break rapid development (no
+  backward-compatibility shims or multi-version projections); refactoring (`0027`–`0030`) stays
+  orthogonal to new external CLI integration, with GitHub Copilot CLI (`copilot`) shipping in its
+  own dedicated feature goal (`0031`) alongside unified `claude_code`.
 
 ## Series Order
 
@@ -63,24 +65,25 @@ a prerequisite for starting, never permission to merge a partial or broken state
 | 0011–0017 | Symmetry v2 Redesign (`0011` → `0012` → `0013` / `0014` → `0015` → `0016` / `0017`) | `0011` archived 2026-12-09, `0012`–`0017` archived 2026-12-10 |
 | 0018–0019 | Symmetry v2 First Release (`0018` → `0019` release acceptance) | `0018` archived 2026-12-11, `0019` archived 2026-12-12; owner authorized direct `v0.2.0` release on zero-human automated verification |
 | 0020–0023 | Cloud PG 18, Multi-Mode Docker/Solo, Traefik v3 & Kubernetes Helm (`0020` → `0021` → `0022` → `0023`) | `0020` archived 2026-12-12 (`VERDICT: APPROVED`, 0 blocking); `0021` archived 2026-12-12 (independent Opus 5.5 review `VERDICT: APPROVED`, 0 blocking; Codex P2 resolved); `0022` archived 2026-12-12 (Stage 3 `CHANGES_REQUESTED` on tailnet issuance plus Codex P1s, all fixed); `0023` archived 2026-12-12 (Stage 3 `CHANGES_REQUESTED`: 1 P1 + 5 P2, also flagged by Codex, all fixed; CI 8/8) |
-| 0024–0030 | Architecture Deepening & TypeSpec Protocol Seam (`0024` → (`0025` → `0026`) ∥ (`0027` → `0028` → `0029` → `0030`)) | `0024` ready; `0025`–`0030` provisional (refine before activation) |
+| 0024–0031 | Architecture Deepening & TypeSpec Protocol Seam (`0024` → (`0025` → `0026`) ∥ (`0027` → `0028` → `0029` → `0030` → `0031`)) | `0024` ready; `0025`–`0031` provisional (refine before activation) |
 
 ## Active Goals
 
 Governed by [architecture-refactor-v2.md](../design/architecture-refactor-v2.md). Start with
 `0024`; once `0024` is accepted, the Elixir track (`0025` → `0026`) and the Go track
-(`0027` → `0028` → `0029` → `0030`) are decoupled across the TypeSpec protocol seam and may
+(`0027` → `0028` → `0029` → `0030` → `0031`) are decoupled across the TypeSpec protocol seam and may
 execute independently or in parallel.
 
 | Goal | Outcome | Prerequisite | Status |
 | --- | --- | --- | --- |
-| [0024](0024-typespec-protocol-seam-and-ts-tooling.md) | TypeSpec single-source **Protocol Contract** (`contracts/spec/*.tsp`), OpenAPI 3.1 + native Draft 2020-12 (`jsv`/`jsonschema/v6`/`Ajv2020`) + `protocol-manifest.json` + closed `errors.json` catalog, dead-route removal, `claude_code`/`copilot` enum, and zero-JS / zero-`npm` TypeScript + Bun/pnpm cutover | None | **ready** |
+| [0024](0024-typespec-protocol-seam-and-ts-tooling.md) | TypeSpec single-source **Protocol Contract** (`contracts/spec/*.tsp`), OpenAPI 3.1 + closed Draft 2020-12 (`jsv`/`jsonschema/v6`/Bun `Ajv2020` with format assertions + zero-`eval` SPA validators) + `protocol-manifest.json` + `errors.json`, lockstep `claude_code` + DB migration / `protocol_version` / `runtime_epoch` alignment, and zero-JS / zero-`npm` CLI cutover | None | **ready** |
 | [0025](0025-elixir-protocol-adapter-schemas-and-tasks.md) | Single Elixir `SymmetryControlWeb.Protocol` & `WireErrors` adapter (zero `decode_map`), core execution Ecto schemas, unified `Tasks.create!/2`, and sole `Gdd.Intents.record_receipt/3` path | `0024` | provisional — refine before activation |
-| [0026](0026-elixir-fence-writerlock-and-command-pipeline.md) | Single 6-tuple `Execution.Fence`, sole `Worktrees.WriterLock`, deep `Workrooms.Command` pipeline + PubSub `Notify`, and dissolution of `Workrooms.Support` & pass-through facades | `0025` | provisional — refine before activation |
-| [0027](0027-go-transport-phx-and-durability-phase1.md) | Consolidated typed `internal/control` + `ContractFakeControl`, isolated `internal/phx` Phoenix V2 session (wiring `run:chunk`/`run:turn_started`/`run:diff_update`/`steer/unapplied`), merged `state.db`, and single `internal/oslock` | `0024` | provisional — refine before activation |
-| [0028](0028-go-harness-adapters-supervise-and-copilot.md) | Unified `internal/harness/<kind>` **Harness Adapter** registry, first-class GitHub Copilot CLI (`copilot`) adapter, and single `internal/supervise.Run` lifecycle draining `cmd/symmetryd/` | `0027` | provisional — refine before activation |
-| [0029](0029-go-collector-decoder-split-and-copilot.md) | Pure record-scoped `RecordDecoder` seam, engine-owned `Defer/Flush` + `SnapshotSource` covering Codex & Copilot `events.jsonl`, fallible scrubbing, and adapter co-location | `0028` | provisional — refine before activation |
-| [0030](0030-resident-daemon-and-local-ipc.md) | Single resident `symmetryd serve` owner over owner-only `0600` / Windows DACL local IPC, thin CLI subcommands, and deletion of `scrub_custody`, cross-process locks, and Relay optional-store fallbacks | `0029` | provisional — refine before activation |
+| [0026](0026-elixir-fence-writerlock-and-command-pipeline.md) | Single 6-tuple `Execution.Fence` (`:mutate` `FOR UPDATE` + `:stream_verify` `FOR KEY SHARE`), sole `Worktrees.WriterLock`, deep `Workrooms.Command` pipeline + PubSub `Notify`, and dissolution of `Workrooms.Support` & pass-through facades | `0025` | provisional — refine before activation |
+| [0027](0027-go-transport-phx-and-durability-phase1.md) | Consolidated typed `internal/control` + `ContractFakeControl`, isolated `internal/phx` Phoenix V2 session (typed `run:chunk`/`run:turn_started`/`run:diff_update`/`steer/unapplied` senders), single `internal/oslock`, and SQLite WAL hygiene | `0024` | provisional — refine before activation |
+| [0028](0028-go-harness-adapters-and-supervise.md) | Behavior-preserving refactor unifying all 8 existing CLIs under `internal/harness/<kind>` **Harness Adapter** registry and single `internal/supervise.Run` lifecycle draining `cmd/symmetryd/` | `0027` | provisional — refine before activation |
+| [0029](0029-go-collector-decoder-split.md) | Pure record-scoped `RecordDecoder` seam, engine-owned `Defer/Flush` + `SnapshotSource` (proven on Codex & `opencode_sqlite`), fallible scrubbing with single-record quarantine, and adapter co-location | `0028` | provisional — refine before activation |
+| [0030](0030-resident-daemon-and-local-ipc.md) | Single resident `symmetryd serve` owner absorbing `collector.db` into unified `state.db` over owner-only `0600` UDS / hardened Windows Named Pipe IPC, thin CLI subcommands, and deletion of `scrub_custody` & cross-process locks | `0029` | provisional — refine before activation |
+| [0031](0031-github-copilot-cli-adapter-and-collector.md) | Dedicated feature goal shipping first-class GitHub Copilot CLI (`copilot`) **Harness Adapter**, ACP/JSONL execution, managed MCP projection, and `events.jsonl` transcript collector as a single self-contained package proving the deepened seams | `0030` | provisional — refine before activation |
 
 ## Cloud & Deployment Goals (`0020`–`0023`)
 

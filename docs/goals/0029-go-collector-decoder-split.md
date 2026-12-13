@@ -1,4 +1,4 @@
-# Goal 0029 — Go Collector RecordDecoder Split & Codex/Copilot Integration
+# Goal 0029 — Go Collector RecordDecoder Split & Engine-Owned Defer/Flush
 
 Status: provisional — refine before activation
 
@@ -16,8 +16,8 @@ Governing documents:
 ## Intended Advance
 
 1. **Pure Record-Scoped `RecordDecoder` Seam:** Narrow standard transcript collection to pure record decoding (`Decode(record, state) -> (drafts, nextState, err)`), pulling all byte-offset tracking, head/tail SHA-256 digests, split-record checkpoints, oversized-line retirement, and partial-ACK watermark advancement exclusively inside the collector engine.
-2. **Engine-Owned `Defer/Flush` & `SnapshotSource` Internal Mechanisms:** Replace provider hand-stamping with an engine-owned deferred-emission queue covering both **Codex** (interleaved canonical + deferred fallback reconstruction) and **GitHub Copilot CLI** (`~/.copilot/session-state/<session-id>/events.jsonl`, including delayed/zero-turn session edge cases), plus a clean `SnapshotSource` internal seam for `opencode_sqlite`.
-3. **Explicit Budget, Fallible Scrubbing & Adapter Co-location:** Replace `context.Value`-based `poll_budget` with an explicit scan parameter, make `collector.Scrubber` return explicit errors (failing closed instead of emitting empty content), and co-locate each CLI's transcript decoder inside its owning `internal/harness/<kind>` adapter (including full Copilot CLI session collection).
+2. **Engine-Owned `Defer/Flush` & `SnapshotSource` Internal Mechanisms:** Replace provider hand-stamping with an engine-owned deferred-emission queue proven on **Codex** (interleaved canonical + deferred fallback reconstruction, ready for Copilot's delayed/zero-turn `events.jsonl` in Goal `0031`), plus a clean `SnapshotSource` internal seam for `opencode_sqlite`.
+3. **Explicit Budget, Fallible Scrubbing with Single-Record Quarantine & Adapter Co-location:** Replace `context.Value`-based `poll_budget` with an explicit scan parameter; make `collector.Scrubber` return explicit errors (transient scrub-engine failures halt and retry without advancing the watermark, while deterministic single-record scrub failures emit a plaintext-free `archive-quarantine-request` receipt and advance the watermark so one poisoned record never deadlocks the session); and co-locate each existing CLI's transcript decoder inside its owning `internal/harness/<kind>` adapter.
 
 ## Material Scope, Constraints & Assumptions
 
@@ -28,11 +28,11 @@ Governing documents:
 ## Provisional Basis for Acceptance (Refine Before Activation)
 
 Before activating this goal, review Goal `0028`'s `harness.Adapter` package layout and confirm:
-- exact `events.jsonl` record schema for latest stable GitHub Copilot CLI (user/assistant/tool/error/session metadata events);
-- whether `RecordDecoder` cleanly covers all 6+ transcript-emitting CLIs (`claude_code`, `codex`, `copilot`, `pi`, `omp`, `omo`, `dsh`, `opencode`) with zero leaked engine offset fields.
+- `RecordDecoder` + `Defer/Flush` + `SnapshotSource` cleanly cover all existing transcript-emitting CLIs (`claude_code`, `codex`, `pi`, `omp`, `omo`, `dsh`, `opencode`) with zero leaked engine offset fields;
+- single-record scrub quarantine vs transient scrub failure semantics align with `archive-quarantine-request.schema.json`.
 
 Expected completion evidence when activated:
 - Zero engine watermark/offset/digest fields appear in standard `RecordDecoder` implementations;
-- Codex deferred-fallback partial-ACK invariants and Copilot `events.jsonl` collection (including zero-turn/delayed flush) pass deterministic unit and `-race` tests;
-- Scrub failure returns a propagated error and halts/withholds emission instead of producing blank content;
+- Codex deferred-fallback partial-ACK invariants and oversized-line retirement pass deterministic unit and `-race` tests;
+- Transient scrub failure halts without advancing watermark while deterministic single-record scrub failure quarantines without plaintext and advances watermark (never emitting blank content and never deadlocking);
 - `bun run .harness/check.ts --group daemon` and `--group hygiene` pass green.
