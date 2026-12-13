@@ -22,6 +22,14 @@
         },
         {
           "type": "string",
+          "const": "rejected"
+        },
+        {
+          "type": "string",
+          "const": "unknown"
+        },
+        {
+          "type": "string",
           "const": "unapplied"
         },
         {

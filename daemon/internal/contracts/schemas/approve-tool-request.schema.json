@@ -14,7 +14,7 @@
         },
         {
           "type": "string",
-          "const": "denied"
+          "const": "rejected"
         }
       ]
     },

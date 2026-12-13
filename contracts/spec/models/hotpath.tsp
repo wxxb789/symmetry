@@ -477,7 +477,7 @@ model PostMessageRequest {
 @jsonSchema
 model ApproveToolRequest {
   approval_request_id: Uuid;
-  decision: "approved" | "denied";
+  decision: "approved" | "rejected";
   @minLength(1)
   @maxLength(128)
   client_command_id: string;
@@ -517,7 +517,7 @@ model RunCommandAck {
   @minValue(1)
   @maxValue(9007199254740991)
   command_seq: int64;
-  outcome?: "applied" | "unapplied" | "superseded" | "lost";
+  outcome?: "applied" | "rejected" | "unknown" | "unapplied" | "superseded" | "lost";
   turn_id?: string;
   @minLength(1)
   @maxLength(256)

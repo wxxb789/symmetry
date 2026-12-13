@@ -1581,7 +1581,7 @@ export type components = {
             readonly approval_request_id: components["schemas"]["Uuid"];
             readonly client_command_id: string;
             /** @enum {string} */
-            readonly decision: "approved" | "denied";
+            readonly decision: "approved" | "rejected";
         };
         readonly ArchiveDreamReceipt: {
             readonly job_id: string | number;
@@ -3747,7 +3747,7 @@ export type components = {
             /** Format: int64 */
             readonly command_seq: number;
             /** @enum {string} */
-            readonly outcome?: "applied" | "unapplied" | "superseded" | "lost";
+            readonly outcome?: "applied" | "rejected" | "unknown" | "unapplied" | "superseded" | "lost";
             readonly run_id: components["schemas"]["Uuid"];
             readonly turn_id?: string;
         };

@@ -4069,7 +4069,7 @@
             "type": "string",
             "enum": [
               "approved",
-              "denied"
+              "rejected"
             ]
           },
           "client_command_id": {
@@ -14511,6 +14511,8 @@
             "type": "string",
             "enum": [
               "applied",
+              "rejected",
+              "unknown",
               "unapplied",
               "superseded",
               "lost"

@@ -422,6 +422,57 @@ defmodule SymmetryControlWeb.WorkroomChannelTest do
     assert channel.channel_pid
   end
 
+  test "run:command_ack settles the daemon's rejected and unknown steer outcomes", ctx do
+    assert {:ok, rejected_receipt} =
+             Workrooms.post_message(ctx.room, user_credential(ctx.alice), %{
+               body: "@codex steer then fail",
+               client_msg_id: "ack-rejected-1"
+             })
+
+    assert {:ok, unknown_receipt} =
+             Workrooms.post_message(ctx.room, user_credential(ctx.alice), %{
+               body: "@codex steer then vanish",
+               client_msg_id: "ack-unknown-1"
+             })
+
+    assert rejected_receipt.dispositions == %{"codex" => "steer"}
+    assert unknown_receipt.dispositions == %{"codex" => "steer"}
+    assert [rejected] = rejected_receipt.commands
+    assert [unknown] = unknown_receipt.commands
+    assert command_state(rejected.id) == "pending"
+    assert command_state(unknown.id) == "pending"
+    rejected_tracker = steer_tracker_id(rejected)
+    unknown_tracker = steer_tracker_id(unknown)
+    assert is_binary(rejected_tracker)
+    assert is_binary(unknown_tracker)
+
+    instance_channel = join_channel(connect_socket(ctx.instance_token, %{"run_id" => ctx.run.run_id}), ctx.room)
+
+    rejected_ref =
+      push(instance_channel, "run:command_ack", %{
+        "run_id" => ctx.run.run_id,
+        "command_id" => rejected.id,
+        "command_seq" => rejected.command_seq,
+        "outcome" => "rejected"
+      })
+
+    assert_reply rejected_ref, :ok
+    assert command_state(rejected.id) == "rejected"
+    assert tracker_disposition(rejected_tracker) == "wake"
+
+    unknown_ref =
+      push(instance_channel, "run:command_ack", %{
+        "run_id" => ctx.run.run_id,
+        "command_id" => unknown.id,
+        "command_seq" => unknown.command_seq,
+        "outcome" => "unknown"
+      })
+
+    assert_reply unknown_ref, :ok
+    assert command_state(unknown.id) == "unknown"
+    assert tracker_disposition(unknown_tracker) == "steer_unknown"
+  end
+
   test "credential revocation closes the joined workroom channel", ctx do
     {session, raw_token} = session_token(ctx.alice)
     {:ok, credential} = Accounts.authenticate_session(raw_token)
@@ -504,6 +555,31 @@ defmodule SymmetryControlWeb.WorkroomChannelTest do
     assert replayed.command == nil
   end
 
+  test "approve_tool accepts the UI's rejected decision", ctx do
+    assert {:ok, approval} =
+             Workrooms.request_approval(ctx.room, ctx.run.run_id, instance_credential(ctx.instance), %{
+               turn_id: ctx.turn.turn_id,
+               payload: %{"tool" => "bash"}
+             })
+
+    channel = join_channel(connect_socket(ws_grant(ctx.alice)), ctx.room)
+
+    ref =
+      push(channel, "approve_tool", %{
+        "approval_request_id" => approval.approval_id,
+        "decision" => "rejected",
+        "client_command_id" => "reject-tool-channel-1"
+      })
+
+    assert_reply ref, :ok, receipt
+    assert receipt.replayed == false
+    assert receipt.approval_id == approval.approval_id
+    assert receipt.status == "rejected"
+    assert receipt.command.kind == "approve_tool"
+    assert receipt.event["kind"] == "approval_state"
+    assert_push "room:event", %{"kind" => "approval_state"}
+  end
+
   test "update_plan_item replies satisfy the closed WorkroomPlanReply shape", ctx do
     Repo.insert_all("task_plan_items", [
       %{
@@ -546,6 +622,40 @@ defmodule SymmetryControlWeb.WorkroomChannelTest do
     {:ok, credential} = Accounts.authenticate_session(raw_token)
     {:ok, grant} = Accounts.create_ws_grant(credential)
     grant.token
+  end
+
+  defp command_state(command_id) do
+    Repo.one(
+      from(c in "run_commands",
+        where: c.id == type(^command_id, :binary_id),
+        select: c.state
+      )
+    )
+  end
+
+  defp steer_tracker_id(command) do
+    Repo.one(
+      from(e in "execution_requests",
+        where:
+          e.cause_event_seq == ^command.covered_room_seq and
+            e.target_agent_profile == "codex" and
+            e.disposition == "steer",
+        select: e.id
+      )
+    )
+    |> case do
+      nil -> nil
+      id -> Ecto.UUID.load!(id)
+    end
+  end
+
+  defp tracker_disposition(tracker_id) do
+    Repo.one(
+      from(e in "execution_requests",
+        where: e.id == type(^tracker_id, :binary_id),
+        select: e.disposition
+      )
+    )
   end
 
   defp connect_socket(token, params \\ %{}) do
