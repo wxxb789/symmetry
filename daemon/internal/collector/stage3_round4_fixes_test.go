@@ -18,10 +18,10 @@ import (
 // carries and validates explicit source_incarnation_seq.
 func TestHTTPUploaderRejectsSwappedSourceIncarnationTurnsInSameSession(t *testing.T) {
 	const batchID = "11111111-1111-4111-8111-111111111111"
-	reqBody := []byte(`{"schema_version":"symmetry.v2.archive_ingest_request","batch_id":"` + batchID + `","instance_id":"11111111-1111-4111-8111-111111111111","sessions":[{"harness_kind":"claude","native_session_id":"sess-swap","turns":[{"incarnation_seq":1,"turn_seq":1},{"incarnation_seq":2,"turn_seq":1}]}]}`)
+	reqBody := []byte(`{"schema_version":"symmetry.v2.archive_ingest_request","batch_id":"` + batchID + `","instance_id":"11111111-1111-4111-8111-111111111111","sessions":[{"harness_kind":"claude_code","native_session_id":"sess-swap","turns":[{"incarnation_seq":1,"turn_seq":1},{"incarnation_seq":2,"turn_seq":1}]}]}`)
 
 	// Swap the two complete turn entries: (src=2, ctrl=8, seq=1) before (src=1, ctrl=7, seq=1).
-	swappedAck := []byte(`{"schema_version":"symmetry.v2.archive_ingest_response","batch_id":"` + batchID + `","replayed":false,"sessions":[{"session_id":"aaaaaaaa-aaaa-4aaa-8aaa-000000000001","harness_kind":"claude","native_session_id":"sess-swap","incarnation_seq":8,"turns":[{"turn_id":"bbbbbbbb-bbbb-4bbb-8bbb-000000000002","source_incarnation_seq":2,"incarnation_seq":8,"turn_seq":1,"replayed":false},{"turn_id":"bbbbbbbb-bbbb-4bbb-8bbb-000000000001","source_incarnation_seq":1,"incarnation_seq":7,"turn_seq":1,"replayed":false}]}]}`)
+	swappedAck := []byte(`{"schema_version":"symmetry.v2.archive_ingest_response","batch_id":"` + batchID + `","replayed":false,"sessions":[{"session_id":"aaaaaaaa-aaaa-4aaa-8aaa-000000000001","harness_kind":"claude_code","native_session_id":"sess-swap","incarnation_seq":8,"turns":[{"turn_id":"bbbbbbbb-bbbb-4bbb-8bbb-000000000002","source_incarnation_seq":2,"incarnation_seq":8,"turn_seq":1,"replayed":false},{"turn_id":"bbbbbbbb-bbbb-4bbb-8bbb-000000000001","source_incarnation_seq":1,"incarnation_seq":7,"turn_seq":1,"replayed":false}]}]}`)
 
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("content-type", "application/json")
@@ -41,7 +41,7 @@ func TestHTTPUploaderRejectsSwappedSourceIncarnationTurnsInSameSession(t *testin
 	}
 
 	// Verify exact-order matching ACK with distinct bumped Control incarnations (7, 8) succeeds.
-	validAck := []byte(`{"schema_version":"symmetry.v2.archive_ingest_response","batch_id":"` + batchID + `","replayed":false,"sessions":[{"session_id":"aaaaaaaa-aaaa-4aaa-8aaa-000000000001","harness_kind":"claude","native_session_id":"sess-swap","incarnation_seq":8,"turns":[{"turn_id":"bbbbbbbb-bbbb-4bbb-8bbb-000000000001","source_incarnation_seq":1,"incarnation_seq":7,"turn_seq":1,"replayed":false},{"turn_id":"bbbbbbbb-bbbb-4bbb-8bbb-000000000002","source_incarnation_seq":2,"incarnation_seq":8,"turn_seq":1,"replayed":false}]}]}`)
+	validAck := []byte(`{"schema_version":"symmetry.v2.archive_ingest_response","batch_id":"` + batchID + `","replayed":false,"sessions":[{"session_id":"aaaaaaaa-aaaa-4aaa-8aaa-000000000001","harness_kind":"claude_code","native_session_id":"sess-swap","incarnation_seq":8,"turns":[{"turn_id":"bbbbbbbb-bbbb-4bbb-8bbb-000000000001","source_incarnation_seq":1,"incarnation_seq":7,"turn_seq":1,"replayed":false},{"turn_id":"bbbbbbbb-bbbb-4bbb-8bbb-000000000002","source_incarnation_seq":2,"incarnation_seq":8,"turn_seq":1,"replayed":false}]}]}`)
 	serverValid := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("content-type", "application/json")
 		_, _ = w.Write(validAck)
@@ -91,13 +91,13 @@ func TestAuthoritySelectsValidSecondManagedCandidatePastStaleRemovedCheckout(t *
 
 	// Return stale removed checkout FIRST (newest historical launch) and live valid checkout SECOND.
 	auth.SetManagedLookup(func(_ context.Context, harnessKind, nativeSessionID, ownerSessionID string) ([]ManagedWorktree, error) {
-		if harnessKind == "claude" && (nativeSessionID == "sess-p19-multi" || ownerSessionID == "sess-p19-multi") {
+		if harnessKind == "claude_code" && (nativeSessionID == "sess-p19-multi" || ownerSessionID == "sess-p19-multi") {
 			return []ManagedWorktree{
 				{
 					RunID:           staleRunID,
 					RepositorySlug:  "org/p19-multi",
 					Path:            staleDir,
-					HarnessKind:     "claude",
+					HarnessKind:     "claude_code",
 					NativeSessionID: "sess-p19-multi",
 					Identity:        staleID,
 				},
@@ -105,7 +105,7 @@ func TestAuthoritySelectsValidSecondManagedCandidatePastStaleRemovedCheckout(t *
 					RunID:           liveRunID,
 					RepositorySlug:  "org/p19-multi",
 					Path:            liveDir,
-					HarnessKind:     "claude",
+					HarnessKind:     "claude_code",
 					NativeSessionID: "sess-p19-multi",
 					Identity:        liveID,
 				},
@@ -114,7 +114,7 @@ func TestAuthoritySelectsValidSecondManagedCandidatePastStaleRemovedCheckout(t *
 		return nil, nil
 	})
 
-	ref := SourceRef{Kind: "claude", SourceID: "src-p19-multi", NativeSessionID: "sess-p19-multi", CWD: liveDir}
+	ref := SourceRef{Kind: "claude_code", SourceID: "src-p19-multi", NativeSessionID: "sess-p19-multi", CWD: liveDir}
 	gotAuth, admitted, err := auth.Authorize(context.Background(), ref)
 	if err != nil || !admitted {
 		t.Fatalf("expected valid second candidate to be admitted, admitted=%v err=%v", admitted, err)
@@ -127,7 +127,7 @@ func TestAuthoritySelectsValidSecondManagedCandidatePastStaleRemovedCheckout(t *
 	otherDir := filepath.Join(t.TempDir(), "unmatched-checkout")
 	initTestGitRepo(t, otherDir, "https://github.com/org/p19-multi.git")
 	_, admittedOther, errOther := auth.Authorize(context.Background(), SourceRef{
-		Kind: "claude", SourceID: "src-p19-other", NativeSessionID: "sess-p19-multi", CWD: otherDir,
+		Kind: "claude_code", SourceID: "src-p19-other", NativeSessionID: "sess-p19-multi", CWD: otherDir,
 	})
 	if errOther != nil || admittedOther {
 		t.Fatalf("unmatched checkout must be denied (not ad-hoc), admitted=%v err=%v", admittedOther, errOther)
@@ -222,7 +222,7 @@ func TestPGJSONBNumberBytesPreservesFractionalTrailingZeroFor1eMinus20(t *testin
 		if gotPG != tc.target {
 			t.Fatalf("target=%d: pgJSONBTextBytes = %d, want %d", tc.target, gotPG, tc.target)
 		}
-		turns, _, err := BuildTurns(SourceRef{Kind: "claude", SourceID: "src-p23", NativeSessionID: "sess-p23"}, SourceCursor{}, ParseDelta{
+		turns, _, err := BuildTurns(SourceRef{Kind: "claude_code", SourceID: "src-p23", NativeSessionID: "sess-p23"}, SourceCursor{}, ParseDelta{
 			IncarnationSeq: 1,
 			Turns: []TurnDraft{{
 				Role:              RoleToolResult,

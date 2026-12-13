@@ -84,12 +84,12 @@ defmodule SymmetryControl.Workrooms.MessagesTest do
 
     assert {:ok, receipt} =
              Workrooms.post_message(room, ctx.credential, %{
-               body: "@claude take a look",
+               body: "@claude_code take a look",
                client_msg_id: "thread-2",
                thread_id: thread["thread_id"]
              })
 
-    assert receipt.dispositions == %{"claude" => "wake"}
+    assert receipt.dispositions == %{"claude_code" => "wake"}
   end
 
   test "active native steer turn gets a steer command and exactly one disposition", ctx do
@@ -141,7 +141,7 @@ defmodule SymmetryControl.Workrooms.MessagesTest do
     assert {:ok, receipt} =
              Workrooms.publish_reply(room, run.run_id, run_credential(run), %{
                turn_id: turn.turn_id,
-               body: "@claude and @pi pick this up"
+               body: "@claude_code and @pi pick this up"
              })
 
     assert receipt.event["seq"] == 1
@@ -152,7 +152,7 @@ defmodule SymmetryControl.Workrooms.MessagesTest do
                from(e in "execution_requests",
                  where:
                    e.workroom_id == type(^room, :binary_id) and e.cause_event_seq == 1 and
-                     e.target_agent_profile == "claude",
+                     e.target_agent_profile == "claude_code",
                  select: map(e, [:id, :disposition, :target_agent_profile, :state])
                )
              )

@@ -15,8 +15,6 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/santhosh-tekuri/jsonschema/v5"
 )
 
 // P1-1: Replacing or rewriting a transcript file's header between discovery and
@@ -37,7 +35,7 @@ func TestP1_1_DiscoveryBindingAbortsOnHeaderRewriteOrFileSwap(t *testing.T) {
 		t.Fatal(err)
 	}
 	discoveredRef := SourceRef{
-		Kind:                  "claude",
+		Kind:                  "claude_code",
 		SourceID:              "claude:p1-1",
 		Path:                  path,
 		NativeSessionID:       "s1",
@@ -133,7 +131,7 @@ func TestP1_2_ExplicitHomeRootMultiRepoExclusionAndLiteralOriginConfig(t *testin
 		t.Fatal(err)
 	}
 	if _, ok, err := auth.Authorize(ctx, SourceRef{
-		Kind: "claude", SourceID: "claude:home", NativeSessionID: "s-home", CWD: fakeHome,
+		Kind: "claude_code", SourceID: "claude:home", NativeSessionID: "s-home", CWD: fakeHome,
 	}); err != nil || ok {
 		t.Fatalf("$HOME git repo was admitted for ad-hoc collection: ok=%v err=%v", ok, err)
 	}
@@ -151,7 +149,7 @@ func TestP1_2_ExplicitHomeRootMultiRepoExclusionAndLiteralOriginConfig(t *testin
 		t.Fatalf("excludedAdHocCWD(%q) = false, want true", fsRoot)
 	}
 	if _, ok, err := auth.Authorize(ctx, SourceRef{
-		Kind: "claude", SourceID: "claude:root", NativeSessionID: "s-root", CWD: fsRoot,
+		Kind: "claude_code", SourceID: "claude:root", NativeSessionID: "s-root", CWD: fsRoot,
 	}); err != nil || ok {
 		t.Fatalf("filesystem root %q was admitted: ok=%v err=%v", fsRoot, ok, err)
 	}
@@ -163,7 +161,7 @@ func TestP1_2_ExplicitHomeRootMultiRepoExclusionAndLiteralOriginConfig(t *testin
 	initTestGitRepo(t, filepath.Join(multiParent, "child-a"), "https://example.com/Team/ChildA.git")
 	initTestGitRepo(t, filepath.Join(multiParent, "child-b"), "https://example.com/Team/ChildB.git")
 	if _, ok, err := auth.Authorize(ctx, SourceRef{
-		Kind: "claude", SourceID: "claude:multi", NativeSessionID: "s-multi", CWD: multiParent,
+		Kind: "claude_code", SourceID: "claude:multi", NativeSessionID: "s-multi", CWD: multiParent,
 	}); err != nil || ok {
 		t.Fatalf("multi-repo parent %q was admitted: ok=%v err=%v", multiParent, ok, err)
 	}
@@ -172,7 +170,7 @@ func TestP1_2_ExplicitHomeRootMultiRepoExclusionAndLiteralOriginConfig(t *testin
 	normalRepo := filepath.Join(base, "normal-repo")
 	initTestGitRepo(t, normalRepo, "https://example.com/Team/Repo.git")
 	admitted, ok, err := auth.Authorize(ctx, SourceRef{
-		Kind: "claude", SourceID: "claude:normal", NativeSessionID: "s-norm", CWD: normalRepo,
+		Kind: "claude_code", SourceID: "claude:normal", NativeSessionID: "s-norm", CWD: normalRepo,
 	})
 	if err != nil || !ok {
 		t.Fatalf("normal enrolled repo rejected: ok=%v err=%v", ok, err)
@@ -188,9 +186,9 @@ func TestP1_2_ExplicitHomeRootMultiRepoExclusionAndLiteralOriginConfig(t *testin
 		t.Fatal(err)
 	}
 	verdict, err := authCold.VerifyUnpinnedRediscovery(ctx, SourceRef{
-		Kind: "claude", SourceID: "claude:normal", NativeSessionID: "s-norm", CWD: normalRepo,
+		Kind: "claude_code", SourceID: "claude:normal", NativeSessionID: "s-norm", CWD: normalRepo,
 	}, OutboxAuthRef{
-		Kind:             "claude",
+		Kind:             "claude_code",
 		NativeSessionID:  "s-norm",
 		AuthFingerprint:  admitted.AuthFingerprint,
 		EnrollmentDigest: admitted.EnrollmentDigest,
@@ -212,7 +210,7 @@ func TestP1_2_ExplicitHomeRootMultiRepoExclusionAndLiteralOriginConfig(t *testin
 		t.Fatalf("git config insteadOf failed: %v %s", cerr, out)
 	}
 	if _, ok, err := auth.Authorize(ctx, SourceRef{
-		Kind: "claude", SourceID: "claude:rewrite", NativeSessionID: "s-rw", CWD: rewriteRepo,
+		Kind: "claude_code", SourceID: "claude:rewrite", NativeSessionID: "s-rw", CWD: rewriteRepo,
 	}); err != nil || ok {
 		t.Fatalf("insteadOf URL rewrite fooled git probe into admitting unenrolled repo: ok=%v err=%v", ok, err)
 	}
@@ -232,7 +230,7 @@ func TestP1_3_Rule3TerminalUploadRejectionVsTransientReplay(t *testing.T) {
 	t.Run("terminal_reject_retires_and_advances", func(t *testing.T) {
 		store := NewMemoryCursorStore()
 		var reported []error
-		ref := SourceRef{Kind: "claude", SourceID: "claude:p1-3-term", NativeSessionID: "s-term"}
+		ref := SourceRef{Kind: "claude_code", SourceID: "claude:p1-3-term", NativeSessionID: "s-term"}
 		provider := &stubProvider{
 			ref: ref,
 			parse: func(_ context.Context, _ SourceRef, cur SourceCursor) (ParseDelta, error) {
@@ -315,7 +313,7 @@ func TestP1_3_Rule3TerminalUploadRejectionVsTransientReplay(t *testing.T) {
 	// (b) Transient / ACK-uncertain error keeps byte-identical replay and never advances cursor.
 	t.Run("transient_error_preserves_byte_identical_replay", func(t *testing.T) {
 		store := NewMemoryCursorStore()
-		ref := SourceRef{Kind: "claude", SourceID: "claude:p1-3-trans", NativeSessionID: "s-trans"}
+		ref := SourceRef{Kind: "claude_code", SourceID: "claude:p1-3-trans", NativeSessionID: "s-trans"}
 		parseCalls := 0
 		provider := &stubProvider{
 			ref: ref,
@@ -458,25 +456,13 @@ func (r *maxReadCheckReader) ReadAt(p []byte, off int64) (int, error) {
 }
 
 // P1-7: Validate the actual encoded & decompressed outbound JSON batch against
-// the binding JSON Schema `contracts/v2/archive-ingest-request.schema.json`.
+// the binding JSON Schema `contracts/generated/schemas/archive-ingest-request.schema.json`.
 func TestP1_7_EncodedBatchConformsToBindingV2ArchiveIngestSchema(t *testing.T) {
-	schemaPath := filepath.Join("..", "..", "..", "contracts", "v2", "archive-ingest-request.schema.json")
-	schemaBytes, err := os.ReadFile(schemaPath)
-	if err != nil {
-		t.Fatalf("failed to read schema %s: %v", schemaPath, err)
-	}
-	compiler := jsonschema.NewCompiler()
-	if err := compiler.AddResource("archive-ingest-request.schema.json", bytes.NewReader(schemaBytes)); err != nil {
-		t.Fatal(err)
-	}
-	schema, err := compiler.Compile("archive-ingest-request.schema.json")
-	if err != nil {
-		t.Fatal(err)
-	}
+	schema := generatedSchema(t, "archive-ingest-request")
 
 	instanceID := "11111111-2222-3333-4444-555555555555"
 	ref := SourceRef{
-		Kind:            "claude",
+		Kind:            "claude_code",
 		SourceID:        "claude:schema-check",
 		NativeSessionID: "sess-schema-001",
 		GitBranch:       "feature/v2-wire",
@@ -491,7 +477,7 @@ func TestP1_7_EncodedBatchConformsToBindingV2ArchiveIngestSchema(t *testing.T) {
 				IncarnationSeq: 1,
 				NextOffset:     42,
 				Session: &CollectedSession{
-					HarnessKind:     "claude",
+					HarnessKind:     "claude_code",
 					NativeSessionID: "sess-schema-001",
 					GitBranch:       "feature/v2-wire",
 					HeadOID:         strings.Repeat("a", 40),
@@ -557,7 +543,7 @@ func TestP1_7_EncodedBatchConformsToBindingV2ArchiveIngestSchema(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := schema.Validate(doc); err != nil {
-		t.Fatalf("outbound batch FAILED contracts/v2/archive-ingest-request.schema.json validation:\nerr: %v\npayload: %s", err, rawJSON)
+		t.Fatalf("outbound batch FAILED contracts/generated/schemas/archive-ingest-request.schema.json validation:\nerr: %v\npayload: %s", err, rawJSON)
 	}
 
 	// Verify exact required root structure via DecodeBoundedArchiveIngestRequest.
@@ -579,7 +565,7 @@ func TestP2_1_EngineStopsAtLocalBudgetThresholdPerSyncPoll(t *testing.T) {
 	ctx := context.Background()
 	store := NewMemoryCursorStore()
 	uploader := &flakyUploader{}
-	ref := SourceRef{Kind: "claude", SourceID: "claude:p2-1", NativeSessionID: "s-p2-1"}
+	ref := SourceRef{Kind: "claude_code", SourceID: "claude:p2-1", NativeSessionID: "s-p2-1"}
 	parseCalls := 0
 	provider := &stubProvider{
 		ref: ref,

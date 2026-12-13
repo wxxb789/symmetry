@@ -63,7 +63,7 @@ defmodule SymmetryControl.Workrooms.SwitchesTest do
     assert {:ok, initiated} =
              Workrooms.initiate_switch(ctx.task, user_credential(ctx.user), %{
                from_run_id: ctx.run.run_id,
-               to_agent_profile: "claude",
+               to_agent_profile: "claude_code",
                expected_driver_revision: 1
              })
 
@@ -88,7 +88,7 @@ defmodule SymmetryControl.Workrooms.SwitchesTest do
              )
            ) == "expired"
 
-    body = completion_body(initiated.switch_id, ctx.worktree, ctx.run.run_id, "claude")
+    body = completion_body(initiated.switch_id, ctx.worktree, ctx.run.run_id, "claude_code")
 
     assert {:error, :stop_not_proven} =
              Workrooms.complete_switch(initiated.switch_id, ctx.instance_credential, body)
@@ -98,7 +98,7 @@ defmodule SymmetryControl.Workrooms.SwitchesTest do
     assert {:ok, replay} =
              Workrooms.initiate_switch(ctx.task, user_credential(ctx.user), %{
                from_run_id: ctx.run.run_id,
-               to_agent_profile: "claude",
+               to_agent_profile: "claude_code",
                expected_driver_revision: 1
              })
 
@@ -110,7 +110,7 @@ defmodule SymmetryControl.Workrooms.SwitchesTest do
     {:ok, initiated} =
       Workrooms.initiate_switch(ctx.task, user_credential(ctx.user), %{
         from_run_id: ctx.run.run_id,
-        to_agent_profile: "claude",
+        to_agent_profile: "claude_code",
         expected_driver_revision: 1
       })
 
@@ -127,7 +127,7 @@ defmodule SymmetryControl.Workrooms.SwitchesTest do
 
     assert Workrooms.fetch_claim(ctx.instance.id, ctx.worktree).owner_run_id == nil
 
-    body = completion_body(initiated.switch_id, ctx.worktree, ctx.run.run_id, "claude")
+    body = completion_body(initiated.switch_id, ctx.worktree, ctx.run.run_id, "claude_code")
     body = Map.put(body, "stop_proof", fenced_proof(ctx.run))
 
     assert {:ok, completed} = Workrooms.complete_switch(initiated.switch_id, ctx.instance_credential, body)
@@ -150,7 +150,7 @@ defmodule SymmetryControl.Workrooms.SwitchesTest do
     assert Repo.exists?(
              from(e in "execution_requests",
                where:
-                 e.workroom_id == type(^ctx.room, :binary_id) and e.target_agent_profile == "claude" and
+                 e.workroom_id == type(^ctx.room, :binary_id) and e.target_agent_profile == "claude_code" and
                    e.disposition == "wake" and e.state == "pending"
              )
            )
@@ -210,7 +210,7 @@ defmodule SymmetryControl.Workrooms.SwitchesTest do
     {:ok, initiated} =
       Workrooms.initiate_switch(ctx.task, user_credential(ctx.user), %{
         from_run_id: ctx.run.run_id,
-        to_agent_profile: "claude",
+        to_agent_profile: "claude_code",
         expected_driver_revision: 1
       })
 
@@ -227,7 +227,7 @@ defmodule SymmetryControl.Workrooms.SwitchesTest do
 
     body =
       initiated.switch_id
-      |> completion_body(ctx.worktree, ctx.run.run_id, "claude")
+      |> completion_body(ctx.worktree, ctx.run.run_id, "claude_code")
       |> put_in(["stop_proof", "os_mechanism"], "systemd_scope")
 
     assert {:error, :stop_proof_mismatch} = Workrooms.complete_switch(initiated.switch_id, ctx.instance_credential, body)

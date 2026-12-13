@@ -5621,6 +5621,7 @@
           "execution_mode_not_gdd",
           "forbidden",
           "fresh_stages_required",
+          "group_revalidation_required",
           "head_advanced",
           "held_steer_unknown",
           "host_instance_mismatch",
@@ -5630,12 +5631,19 @@
           "instance_not_found",
           "intent_not_found",
           "invalid_action",
+          "invalid_agent_profile",
           "invalid_cursor",
+          "invalid_decision",
+          "invalid_driver_revision",
           "invalid_enrollment_token_class",
           "invalid_param",
+          "invalid_plan_item",
+          "invalid_plan_state",
           "invalid_progress",
           "invalid_receipt",
           "invalid_request",
+          "invalid_revision",
+          "invalid_run",
           "invalid_seed_receipt",
           "invalid_seed_room_seq",
           "invalid_state",
@@ -5657,6 +5665,7 @@
           "origin_or_csrf_rejected",
           "ownership_lost",
           "physical_attempts_exhausted",
+          "plan_item_not_found",
           "policy_disabled",
           "portal_shell_not_built",
           "poster_principal_required",
@@ -5666,6 +5675,7 @@
           "project_mismatch",
           "project_not_found",
           "protocol_retired",
+          "protocol_version_mismatch",
           "provider_not_configured",
           "recall_token_rejected",
           "redaction_version_conflict",
@@ -5704,6 +5714,7 @@
           "switch_not_found",
           "task_not_found",
           "task_room_mismatch",
+          "task_required",
           "teammate_not_found",
           "thread_not_found",
           "token_rejected",
@@ -5715,6 +5726,8 @@
           "turn_not_active",
           "unauthorized",
           "unauthorized_credential_class",
+          "unimplemented",
+          "unknown_event",
           "unproven_stop",
           "unresolved_intents",
           "user_disabled",
@@ -5871,6 +5884,12 @@
               "never"
             ]
           },
+          "group_revalidation_required": {
+            "type": "string",
+            "enum": [
+              "never"
+            ]
+          },
           "head_advanced": {
             "type": "string",
             "enum": [
@@ -5925,7 +5944,25 @@
               "never"
             ]
           },
+          "invalid_agent_profile": {
+            "type": "string",
+            "enum": [
+              "never"
+            ]
+          },
           "invalid_cursor": {
+            "type": "string",
+            "enum": [
+              "never"
+            ]
+          },
+          "invalid_decision": {
+            "type": "string",
+            "enum": [
+              "never"
+            ]
+          },
+          "invalid_driver_revision": {
             "type": "string",
             "enum": [
               "never"
@@ -5938,6 +5975,18 @@
             ]
           },
           "invalid_param": {
+            "type": "string",
+            "enum": [
+              "never"
+            ]
+          },
+          "invalid_plan_item": {
+            "type": "string",
+            "enum": [
+              "never"
+            ]
+          },
+          "invalid_plan_state": {
             "type": "string",
             "enum": [
               "never"
@@ -5956,6 +6005,18 @@
             ]
           },
           "invalid_request": {
+            "type": "string",
+            "enum": [
+              "never"
+            ]
+          },
+          "invalid_revision": {
+            "type": "string",
+            "enum": [
+              "never"
+            ]
+          },
+          "invalid_run": {
             "type": "string",
             "enum": [
               "never"
@@ -6087,6 +6148,12 @@
               "backoff"
             ]
           },
+          "plan_item_not_found": {
+            "type": "string",
+            "enum": [
+              "never"
+            ]
+          },
           "policy_disabled": {
             "type": "string",
             "enum": [
@@ -6136,6 +6203,12 @@
             ]
           },
           "protocol_retired": {
+            "type": "string",
+            "enum": [
+              "never"
+            ]
+          },
+          "protocol_version_mismatch": {
             "type": "string",
             "enum": [
               "never"
@@ -6369,6 +6442,12 @@
               "never"
             ]
           },
+          "task_required": {
+            "type": "string",
+            "enum": [
+              "never"
+            ]
+          },
           "teammate_not_found": {
             "type": "string",
             "enum": [
@@ -6430,6 +6509,18 @@
             ]
           },
           "unauthorized_credential_class": {
+            "type": "string",
+            "enum": [
+              "never"
+            ]
+          },
+          "unimplemented": {
+            "type": "string",
+            "enum": [
+              "never"
+            ]
+          },
+          "unknown_event": {
             "type": "string",
             "enum": [
               "never"
@@ -6527,6 +6618,7 @@
           "execution_mode_not_gdd",
           "forbidden",
           "fresh_stages_required",
+          "group_revalidation_required",
           "head_advanced",
           "held_steer_unknown",
           "host_instance_mismatch",
@@ -6536,12 +6628,19 @@
           "instance_not_found",
           "intent_not_found",
           "invalid_action",
+          "invalid_agent_profile",
           "invalid_cursor",
+          "invalid_decision",
+          "invalid_driver_revision",
           "invalid_enrollment_token_class",
           "invalid_param",
+          "invalid_plan_item",
+          "invalid_plan_state",
           "invalid_progress",
           "invalid_receipt",
           "invalid_request",
+          "invalid_revision",
+          "invalid_run",
           "invalid_seed_receipt",
           "invalid_seed_room_seq",
           "invalid_state",
@@ -6563,6 +6662,7 @@
           "origin_or_csrf_rejected",
           "ownership_lost",
           "physical_attempts_exhausted",
+          "plan_item_not_found",
           "policy_disabled",
           "portal_shell_not_built",
           "poster_principal_required",
@@ -6572,6 +6672,7 @@
           "project_mismatch",
           "project_not_found",
           "protocol_retired",
+          "protocol_version_mismatch",
           "provider_not_configured",
           "recall_token_rejected",
           "redaction_version_conflict",
@@ -6610,6 +6711,7 @@
           "switch_not_found",
           "task_not_found",
           "task_room_mismatch",
+          "task_required",
           "teammate_not_found",
           "thread_not_found",
           "token_rejected",
@@ -6621,6 +6723,8 @@
           "turn_not_active",
           "unauthorized",
           "unauthorized_credential_class",
+          "unimplemented",
+          "unknown_event",
           "unproven_stop",
           "unresolved_intents",
           "user_disabled",
@@ -12575,10 +12679,24 @@
             "$ref": "#/components/schemas/Uuid"
           },
           "active_switch_id": {
-            "$ref": "#/components/schemas/Uuid"
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Uuid"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "fenced_until_stop_of_run_id": {
-            "$ref": "#/components/schemas/Uuid"
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Uuid"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "lock_version": {
             "type": "integer",
@@ -13202,10 +13320,24 @@
             "$ref": "#/components/schemas/Uuid"
           },
           "active_switch_id": {
-            "$ref": "#/components/schemas/Uuid"
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Uuid"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "fenced_until_stop_of_run_id": {
-            "$ref": "#/components/schemas/Uuid"
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Uuid"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "lock_version": {
             "type": "integer",

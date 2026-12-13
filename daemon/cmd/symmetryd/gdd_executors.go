@@ -551,7 +551,7 @@ func buildConfiguredReviewExec(argv []string) func(ctx context.Context, runRO gd
 			return nil, errors.New("configured review command JSON omitted verdict")
 		}
 		// P1-01: Emit ONLY allowlisted compact structured receipt fields (well under the
-		// 64-property limit in contracts/v2/receipts.schema.json) — NEVER forwarding
+		// 64-property limit in contracts/generated/schemas/receipts.schema.json) — NEVER forwarding
 		// arbitrary unbounded CLI keys into `remote_receipt`!
 		verdict, _ := parsed["verdict"].(string)
 		compact := buildAllowlistedStageReceipt(parsed, binding, "review")

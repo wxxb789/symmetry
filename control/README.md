@@ -65,8 +65,9 @@ installation and enrollment are in
   consequential transition is an HTTP request with idempotency and fences.
 - The control plane never executes coding agents. Machine-local execution, credentials
   and process trees belong to `symmetryd`.
-- Wire contracts are canonical JSON Schema Draft 7 in `contracts/v2/`, validated after
-  a strict raw-JSON scan. The v1 protocol is retired.
+- Wire contracts are canonical JSON Schema Draft 2020-12 in
+  `contracts/generated/schemas/`, validated by `jsv` after a strict raw-JSON scan.
+  The v1 protocol is retired.
 - Production refuses to boot with a present dev auth bypass, blank Entra IDs, an
   insecure public origin, an unspecified Cloak key id, or a malformed key ring.
 

@@ -7,13 +7,19 @@ import { makeContext } from "../lib/process.ts";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 
-test("the committed tree has no tracked JavaScript and no npm/npx commands", async () => {
-  const check = noJavaScriptChecks[0];
-  assert.ok(check);
-  const result = await check.run(makeContext(ROOT));
-  assert.equal(result.status, "PASS");
-  assert.match(result.detail ?? "", /0 npm\/npx commands/);
-});
+// The check shells out to `git ls-files` twice and reads every tooling file, which exceeds
+// Bun's 5s default on a cold, loaded runner even though its own budget is far smaller.
+test(
+  "the committed tree has no tracked JavaScript and no npm/npx commands",
+  async () => {
+    const check = noJavaScriptChecks[0];
+    assert.ok(check);
+    const result = await check.run(makeContext(ROOT));
+    assert.equal(result.status, "PASS");
+    assert.match(result.detail ?? "", /0 npm\/npx commands/);
+  },
+  60_000,
+);
 
 test("findTrackedJavaScript rejects .js, .mjs and .cjs but not TypeScript", () => {
   assert.deepEqual(findTrackedJavaScript(["a.js", "b.mjs", "c.cjs", "d.ts", "e.tsx", "f.json"]), ["a.js", "b.mjs", "c.cjs"]);

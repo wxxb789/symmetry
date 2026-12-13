@@ -143,7 +143,7 @@ func TestEngineCarriesAuthorityBindingIntoBatches(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if decoded.Source.HarnessKind != "claude" || decoded.Source.NativeSessionID != "s1" ||
+	if decoded.Source.HarnessKind != "claude_code" || decoded.Source.NativeSessionID != "s1" ||
 		decoded.Source.Origin != collector.OriginLocalAdhoc ||
 		decoded.Source.GitBranch != "main" || decoded.Source.StartedAt.IsZero() {
 		t.Fatalf("batch provenance = %#v", decoded.Source)
@@ -178,7 +178,7 @@ func TestEnrolledAuthorityBindsOnlyEnrolledRemotes(t *testing.T) {
 	}
 	launched, err := collector.NewLaunchedManagedWorktree(ctx, collector.ManagedWorktree{
 		RunID: "run-1", RepositorySlug: "team/symmetry", Path: repo,
-		HarnessKind: "claude", NativeSessionID: "s1",
+		HarnessKind: "claude_code", NativeSessionID: "s1",
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -190,14 +190,14 @@ func TestEnrolledAuthorityBindsOnlyEnrolledRemotes(t *testing.T) {
 		t.Fatal(err)
 	}
 	authorization, ok, err = managed.Authorize(ctx, collector.SourceRef{
-		SourceID: "m", Kind: "claude", NativeSessionID: "s1", CWD: repo,
+		SourceID: "m", Kind: "claude_code", NativeSessionID: "s1", CWD: repo,
 	})
 	if err != nil || !ok || authorization.Origin != collector.OriginSymmetryRun || authorization.RunID != "run-1" {
 		t.Fatalf("managed worktree binding = %#v ok=%v err=%v", authorization, ok, err)
 	}
 	// An unrelated ad-hoc session in the same managed directory must NOT get symmetry_run.
 	adhoc, ok, err := managed.Authorize(ctx, collector.SourceRef{
-		SourceID: "other", Kind: "claude", NativeSessionID: "ad-hoc-session", CWD: repo,
+		SourceID: "other", Kind: "claude_code", NativeSessionID: "ad-hoc-session", CWD: repo,
 	})
 	if err != nil || !ok || adhoc.Origin != collector.OriginLocalAdhoc || adhoc.RunID != "" {
 		t.Fatalf("unrelated session granted managed authority: %#v ok=%v err=%v", adhoc, ok, err)

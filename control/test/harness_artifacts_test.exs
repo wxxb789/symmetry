@@ -7,7 +7,7 @@ defmodule SymmetryControl.HarnessArtifactsTest do
   # fixtures identically; either side alone would let executable content through
   # without the explicit acknowledgement.
   test "executable classification matches the shared fixtures" do
-    path = Path.join([__DIR__, "..", "..", "contracts", "v2", "fixtures", "executable", "cases.json"])
+    path = Path.join([__DIR__, "..", "..", "contracts", "fixtures", "executable", "cases.json"])
     cases = path |> File.read!() |> Jason.decode!() |> Map.fetch!("cases")
 
     assert length(cases) >= 8

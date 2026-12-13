@@ -170,7 +170,7 @@ func TestEnrolledAuthorityRealGitAndWorktreeIdentity(t *testing.T) {
 	// 4. Managed worktree identity fails closed if the checkout is replaced at the same path.
 	launched, err := NewLaunchedManagedWorktree(context.Background(), ManagedWorktree{
 		RunID: "run-9", RepositorySlug: "Team/Repo", Path: realDir,
-		HarnessKind: "claude", NativeSessionID: "sess-1",
+		HarnessKind: "claude_code", NativeSessionID: "sess-1",
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -181,7 +181,7 @@ func TestEnrolledAuthorityRealGitAndWorktreeIdentity(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ref := SourceRef{SourceID: "m", Kind: "claude", NativeSessionID: "sess-1", CWD: realDir}
+	ref := SourceRef{SourceID: "m", Kind: "claude_code", NativeSessionID: "sess-1", CWD: realDir}
 	if got, ok, err := managedAuth.Authorize(context.Background(), ref); err != nil || !ok || got.Origin != OriginSymmetryRun {
 		t.Fatalf("initial managed worktree denied: %#v ok=%v err=%v", got, ok, err)
 	}
@@ -672,7 +672,7 @@ func TestSwitchReceiptVerificationAndBatchBoundary(t *testing.T) {
 		TargetUpToTurnSeq:     1,
 	}
 	ref := SourceRef{
-		Kind: "claude", SourceID: "src-sw", NativeSessionID: "target-1",
+		Kind: "claude_code", SourceID: "src-sw", NativeSessionID: "target-1",
 		SwitchMarker: marker, ModifiedAt: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC),
 	}
 	pass := 0
@@ -682,7 +682,7 @@ func TestSwitchReceiptVerificationAndBatchBoundary(t *testing.T) {
 			return ParseDelta{
 				IncarnationSeq: 1, NextOffset: 10,
 				Session: &CollectedSession{
-					HarnessKind: "claude", NativeSessionID: "target-1",
+					HarnessKind: "claude_code", NativeSessionID: "target-1",
 					StartedAt: time.Date(2026, 2, 1, 10, 0, 0, 0, time.UTC),
 				},
 				Turns: []TurnDraft{
@@ -694,7 +694,7 @@ func TestSwitchReceiptVerificationAndBatchBoundary(t *testing.T) {
 		return ParseDelta{
 			IncarnationSeq: 1, NextOffset: 20,
 			Session: &CollectedSession{
-				HarnessKind: "claude", NativeSessionID: "target-1",
+				HarnessKind: "claude_code", NativeSessionID: "target-1",
 				StartedAt: time.Date(2026, 2, 1, 15, 0, 0, 0, time.UTC), // later delta timestamp must NOT drift StartedAt
 			},
 			Turns: []TurnDraft{{NativeEntryID: "e3", Role: RoleUser, Content: "follow up"}},

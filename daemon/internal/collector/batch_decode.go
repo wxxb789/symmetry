@@ -12,7 +12,7 @@ import (
 )
 
 // decodeStrictArchiveIngestRequest performs a single-pass, case-sensitive,
-// presence-aware decode of contracts/v2/archive-ingest-request.schema.json.
+// presence-aware decode of contracts/generated/schemas/archive-ingest-request.schema.json.
 // Unlike encoding/json struct decoding, it rejects case-folded property names
 // (additionalProperties: false), duplicate keys, explicit JSON null on any
 // non-nullable property, malformed UTF-8, empty present pattern-constrained

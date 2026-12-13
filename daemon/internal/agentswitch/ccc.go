@@ -19,18 +19,17 @@ var ErrNoTransferableConversation = errors.New("no_transferable_conversation")
 
 // EvidencedTargets are the ccc-supported target harnesses.
 var EvidencedTargets = map[string]bool{
-	"codex":    true,
-	"claude":   true,
-	"pi":       true,
-	"omp":      true,
-	"opencode": true,
-	"dsh":      true,
+	"codex":       true,
+	"claude_code": true,
+	"pi":          true,
+	"omp":         true,
+	"opencode":    true,
+	"dsh":         true,
 }
 
 // EvidencedSources are the ccc-supported source providers.
 var EvidencedSources = map[string]bool{
 	"codex":       true,
-	"claude":      true,
 	"claude_code": true,
 	"pi":          true,
 	"omp":         true,
@@ -41,13 +40,12 @@ var EvidencedSources = map[string]bool{
 // EvidencedPairs enumerates verified `(source_provider, target_harness)` conversion
 // directions supported by `ccc continue` rather than combining independent allow-lists (P2-05).
 var EvidencedPairs = map[string]map[string]bool{
-	"codex":       {"codex": true, "claude": true, "pi": true, "omp": true, "opencode": true, "dsh": true},
-	"claude":      {"codex": true, "claude": true, "pi": true, "omp": true, "opencode": true, "dsh": true},
-	"claude_code": {"codex": true, "claude": true, "pi": true, "omp": true, "opencode": true, "dsh": true},
-	"pi":          {"codex": true, "claude": true, "pi": true, "omp": true, "opencode": true, "dsh": true},
-	"omp":         {"codex": true, "claude": true, "pi": true, "omp": true, "opencode": true, "dsh": true},
-	"opencode":    {"codex": true, "claude": true, "pi": true, "omp": true, "opencode": true, "dsh": true},
-	"dsh":         {"codex": true, "claude": true, "pi": true, "omp": true, "opencode": true, "dsh": true},
+	"codex":       {"codex": true, "claude_code": true, "pi": true, "omp": true, "opencode": true, "dsh": true},
+	"claude_code": {"codex": true, "claude_code": true, "pi": true, "omp": true, "opencode": true, "dsh": true},
+	"pi":          {"codex": true, "claude_code": true, "pi": true, "omp": true, "opencode": true, "dsh": true},
+	"omp":         {"codex": true, "claude_code": true, "pi": true, "omp": true, "opencode": true, "dsh": true},
+	"opencode":    {"codex": true, "claude_code": true, "pi": true, "omp": true, "opencode": true, "dsh": true},
+	"dsh":         {"codex": true, "claude_code": true, "pi": true, "omp": true, "opencode": true, "dsh": true},
 }
 
 // Source identifies the prior session handed to ccc.
@@ -55,6 +53,15 @@ type Source struct {
 	Provider string
 	ID       string
 	Offset   int64
+}
+
+// cccProviderName translates a canonical HarnessKind into the provider token the
+// external `ccc` binary documents on its command line.
+func cccProviderName(kind string) string {
+	if kind == "claude_code" {
+		return "claude"
+	}
+	return kind
 }
 
 // Losses are honest itemized conversion losses.
@@ -159,14 +166,11 @@ func (c *Client) Continue(ctx context.Context, dir string, source Source, target
 	runCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
-	provider := source.Provider
-	if provider == "claude_code" {
-		provider = "claude"
-	}
+	provider := cccProviderName(source.Provider)
 	args := []string{
 		"continue",
 		provider + ":" + source.ID,
-		"--to", target,
+		"--to", cccProviderName(target),
 		"--target-home", stagingDir,
 	}
 	if strings.TrimSpace(c.TargetBinary) != "" {

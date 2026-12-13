@@ -31,7 +31,7 @@ type conformanceCase struct {
 }
 
 func TestExecutableClassificationMatchesSharedFixtures(t *testing.T) {
-	raw, err := os.ReadFile(filepath.Join("..", "..", "..", "contracts", "v2", "fixtures", "executable", "cases.json"))
+	raw, err := os.ReadFile(filepath.Join("..", "..", "..", "contracts", "fixtures", "executable", "cases.json"))
 	if err != nil {
 		t.Fatalf("read shared classification fixtures: %v", err)
 	}

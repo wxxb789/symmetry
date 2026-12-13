@@ -49,5 +49,5 @@ it never enters the browser SPA bundle.
   the `__unexpected.json` closure fixture used by `protocol.test.ts`.
 - Keep `HarnessKind` canonical: `claude_code` (never `claude`), plus `copilot`
   fail-closed until its dedicated goal.
-- `contracts/v2/` remains only as the Draft 7 input for the Elixir parity check until
-  the `0025`-`0026` control-plane cutover; it is not a competing source of truth.
+- `contracts/fixtures/` holds the shared corpus that Bun, Go and Elixir classify
+  identically; the retired `contracts/v2/` Draft 7 tree is gone.

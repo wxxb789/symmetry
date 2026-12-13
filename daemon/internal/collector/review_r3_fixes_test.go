@@ -11,8 +11,6 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/santhosh-tekuri/jsonschema/v5"
 )
 
 // P1-2: Relative or uncanonicalizable $HOME (e.g. "." when process CWD is the
@@ -32,13 +30,13 @@ func TestR3RelativeHomeProof(t *testing.T) {
 	}
 
 	// Baseline admission succeeds when $HOME is a normal unrelated directory.
-	ref := SourceRef{Kind: "claude", SourceID: "claude:r3-rel-home", NativeSessionID: "s-r3-home", CWD: repoDir}
+	ref := SourceRef{Kind: "claude_code", SourceID: "claude:r3-rel-home", NativeSessionID: "s-r3-home", CWD: repoDir}
 	admitted, ok, err := auth.Authorize(ctx, ref)
 	if err != nil || !ok {
 		t.Fatalf("baseline admission failed: ok=%v err=%v", ok, err)
 	}
 	stageRef := OutboxAuthRef{
-		Kind:             "claude",
+		Kind:             "claude_code",
 		NativeSessionID:  "s-r3-home",
 		AuthFingerprint:  admitted.AuthFingerprint,
 		EnrollmentDigest: admitted.EnrollmentDigest,
@@ -93,7 +91,7 @@ func TestR3IsolatedSplitOversizedTerminalRejectChunk0Retires(t *testing.T) {
 	ctx := context.Background()
 	store := NewMemoryCursorStore()
 	var reported []error
-	ref := SourceRef{Kind: "claude", SourceID: "claude:r3-split-over", NativeSessionID: "s-r3-split-over"}
+	ref := SourceRef{Kind: "claude_code", SourceID: "claude:r3-split-over", NativeSessionID: "s-r3-split-over"}
 
 	makeOversizedDrafts := func() []TurnDraft {
 		drafts := make([]TurnDraft, 105)
@@ -265,21 +263,9 @@ func TestR3EncodeErrorDoesNotRetireDeferredDraftOnOversizedScan(t *testing.T) {
 
 // P3: Optional seed coordinates explicitly set to 0 MUST be rejected by
 // DecodeBoundedArchiveIngestRequest and ValidateArchiveIngestRequest, matching
-// contracts/v2/archive-ingest-request.schema.json (minimum: 1).
+// contracts/generated/schemas/archive-ingest-request.schema.json (minimum: 1).
 func TestR3ExplicitSeedZero(t *testing.T) {
-	schemaPath := filepath.Join("..", "..", "..", "contracts", "v2", "archive-ingest-request.schema.json")
-	schemaBytes, err := os.ReadFile(schemaPath)
-	if err != nil {
-		t.Fatalf("read schema: %v", err)
-	}
-	compiler := jsonschema.NewCompiler()
-	if err := compiler.AddResource("archive-ingest-request.schema.json", bytes.NewReader(schemaBytes)); err != nil {
-		t.Fatal(err)
-	}
-	schema, err := compiler.Compile("archive-ingest-request.schema.json")
-	if err != nil {
-		t.Fatal(err)
-	}
+	schema := generatedSchema(t, "archive-ingest-request")
 
 	validHash := strings.Repeat("a", 64)
 	for _, tc := range []struct {
@@ -296,7 +282,7 @@ func TestR3ExplicitSeedZero(t *testing.T) {
 				"instance_id": "11111111-2222-3333-4444-555555555555",
 				"sessions": [{
 					"native_session_id": "sess-seed-zero",
-					"harness_kind": "claude",
+					"harness_kind": "claude_code",
 					"origin": "symmetry_run",
 					"started_at": "2026-06-15T00:00:00Z",
 					"last_activity_at": "2026-06-15T00:00:00Z",
@@ -333,7 +319,7 @@ func TestR3ExplicitSeedZero(t *testing.T) {
 	// Omitted optional seed coordinates MUST still decode and validate cleanly.
 	src := BatchSource{
 		InstanceID:      "11111111-2222-3333-4444-555555555555",
-		HarnessKind:     "claude",
+		HarnessKind:     "claude_code",
 		NativeSessionID: "sess-no-seed",
 		Origin:          OriginSymmetryRun,
 		StartedAt:       time.Date(2026, 6, 15, 0, 0, 0, 0, time.UTC),

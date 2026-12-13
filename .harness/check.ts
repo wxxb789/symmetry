@@ -10,6 +10,7 @@ import contractsChecks from "./checks/contracts.ts";
 import controlChecks from "./checks/control.ts";
 import daemonChecks from "./checks/daemon.ts";
 import frontendChecks from "./checks/frontend.ts";
+import frontendCspChecks from "./checks/frontend-csp.ts";
 import hygieneChecks from "./checks/hygiene.ts";
 import helmChecks from "./checks/helm.ts";
 import releaseChecks from "./checks/release-assets.ts";
@@ -24,6 +25,7 @@ const MODULES: readonly Check[][] = [
   containersChecks,
   contractsChecks,
   frontendChecks,
+  frontendCspChecks,
   hygieneChecks,
   helmChecks,
   releaseChecks,

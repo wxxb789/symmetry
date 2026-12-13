@@ -4,22 +4,12 @@ import { Blocks, Markdown } from "../lib/safe-markdown.tsx";
 import { createStreamingBlocks } from "./streaming-markdown.ts";
 import type { RowModel } from "../lib/workroom-store.ts";
 import type { RoomEvent } from "../lib/wire-schemas.ts";
+import { harnessLabel } from "../lib/protocol.ts";
 
 import { extractFidelityReceipt } from "../lib/switch-receipt.ts";
 
-const PROFILE_LABEL: Record<string, string> = {
-  codex: "Codex",
-  claude: "Claude Code",
-  claude_code: "Claude Code",
-  omp: "OMP",
-  pi: "Pi",
-  opencode: "OpenCode",
-  dsh: "DSH",
-  omo: "OMO",
-};
-
 export function profileLabel(profile: string | null | undefined): string {
-  return profile == null ? "Agent" : (PROFILE_LABEL[profile] ?? profile);
+  return harnessLabel(profile);
 }
 
 export type UserNameLookup = ReadonlyMap<string, string>;

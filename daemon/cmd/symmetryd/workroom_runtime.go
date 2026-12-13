@@ -190,7 +190,7 @@ func knownHarnessAdapter(binaryPath string) (string, bool) {
 	case "codex":
 		return "codex", true
 	case "claude", "claude-code", "claude_code":
-		return "claude", true
+		return "claude_code", true
 	case "pi":
 		return "pi", true
 	case "omp":
@@ -199,6 +199,8 @@ func knownHarnessAdapter(binaryPath string) (string, bool) {
 		return "opencode", true
 	case "dsh":
 		return "dsh", true
+	case "copilot":
+		return "copilot", true
 	default:
 		return "", false
 	}
@@ -213,11 +215,14 @@ func resolveTrustedHarnessExecutable(binaryPath string) (string, string, bool, e
 	if !known {
 		return binaryPath, "", false, nil
 	}
+	if adapter == string(harness.Copilot) {
+		return binaryPath, adapter, false, fmt.Errorf("harness %q dispatch is unimplemented until Goal 0031", adapter)
+	}
 	var kind harness.Kind
 	switch adapter {
 	case "codex":
 		kind = harness.Codex
-	case "claude":
+	case "claude_code":
 		kind = harness.ClaudeCode
 	case "pi":
 		kind = harness.Pi
@@ -297,7 +302,7 @@ func prepareNativeHarnessInvocation(argv []string, accessMode, liveWorktreeDir, 
 		// P1-03: One-shot `codex exec --json` closes stdin for EOF immediately on launch,
 		// so NEVER advertise `native_mid_turn` steering capability on a stdin-closed child!
 		return resolvedExe, args, adapter, trustedProvider, trustedProvider, "unsupported", nil
-	case "claude":
+	case "claude_code":
 		if !hasAnyFlag(args, "--output-format") {
 			args = append(args, "--output-format", "stream-json", "--verbose")
 		}

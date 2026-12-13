@@ -35,7 +35,7 @@ func (b *supervisedTurnBridge) tryHandleProviderStreamEvent(trimmed []byte) bool
 	}
 	adapter := strings.ToLower(strings.TrimSpace(b.expectedAdapter))
 	isCodex := adapter == "codex"
-	isClaude := adapter == "claude" || adapter == "claude-code" || adapter == "claude_code"
+	isClaude := adapter == "claude_code"
 
 	switch evType {
 	case "thread.started":

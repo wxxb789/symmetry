@@ -31,7 +31,7 @@ func runWorkroomSwitch(ctx context.Context, args []string, stdout io.Writer) err
 	claimID := flags.String("claim", "", "prior writer claim UUID (fence verification)")
 	generation := flags.Int64("generation", 0, "prior writer generation (fence verification)")
 	runtimeEpoch := flags.Int64("runtime-epoch", 0, "prior writer runtime epoch (fence verification)")
-	sourceProvider := flags.String("source-provider", "", "prior harness provider (codex|claude|pi|omp|opencode|dsh)")
+	sourceProvider := flags.String("source-provider", "", "prior harness provider (codex|claude_code|pi|omp|opencode|dsh)")
 	sourceOffset := flags.Int64("source-offset", 0, "daemon-observed source offset")
 	targetKind := flags.String("target", "", "target agent harness kind")
 	targetBinary := flags.String("target-binary", "", "optional target binary path for ccc --target-binary")

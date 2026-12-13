@@ -39,7 +39,7 @@ defmodule SymmetryControl.Archive.Recall do
   @uuid_pattern "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
   @max_pg_int 2_147_483_647
   @roles ~w(user assistant tool_call tool_result compaction)
-  @harnesses ~w(claude codex omp pi omo opencode dsh antigravity)
+  @harnesses ~w(claude_code codex omp pi omo opencode dsh antigravity copilot)
   @outcomes ~w(active succeeded failed aborted unknown)
 
   @session_filter_schema %{
@@ -196,22 +196,24 @@ defmodule SymmetryControl.Archive.Recall do
       tool_def ->
         resolved = resolve_tool_schema(name, tool_def["inputSchema"])
 
-        case ExJsonSchema.Validator.validate(resolved, args) do
-          :ok ->
+        case JSV.validate(args, resolved, cast: false) do
+          {:ok, _data} ->
             validate_tool_semantics(name, args)
 
-          {:error, errors} ->
-            detail =
-              errors
-              |> Enum.take(3)
-              |> Enum.map_join("; ", fn {msg, path} -> "#{path}: #{msg}" end)
-
-            error(:bad_request, "invalid_params", "invalid arguments: #{detail}")
+          {:error, %JSV.ValidationError{} = validation_error} ->
+            error(:bad_request, "invalid_params", "invalid arguments: #{arguments_error(validation_error)}")
         end
     end
   end
 
   def validate_arguments(_name, _args), do: error(:bad_request, "invalid_params", "arguments must be an object")
+
+  defp arguments_error(%JSV.ValidationError{} = error) do
+    error
+    |> JSV.normalize_error()
+    |> Jason.encode!()
+    |> String.slice(0, 500)
+  end
 
   @spec execute(term(), String.t(), map(), keyword()) ::
           {:ok, map()} | {:error, %{code: String.t(), message: String.t(), status: atom()}}
@@ -350,7 +352,7 @@ defmodule SymmetryControl.Archive.Recall do
 
     case :persistent_term.get(cache_key, nil) do
       nil ->
-        resolved = ExJsonSchema.Schema.resolve(schema)
+        resolved = JSV.build!(schema, warnings: :silence)
         :persistent_term.put(cache_key, resolved)
         resolved
 

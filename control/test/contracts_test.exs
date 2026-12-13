@@ -48,24 +48,25 @@ defmodule SymmetryControl.ContractsTest do
     assert :ok = Contracts.verify_corpus(Settings.contracts_dir())
   end
 
-  test "every v2 schema declares JSON Schema Draft 7" do
-    directory = Path.join(Settings.contracts_dir(), "v2")
+  test "every generated schema declares JSON Schema Draft 2020-12" do
+    directory = Path.join([Settings.contracts_dir(), "generated", "schemas"])
 
     schemas =
       directory
       |> Path.join("*.schema.json")
       |> Path.wildcard()
 
-    assert length(schemas) >= 14
+    assert length(schemas) >= 47
 
     for file <- schemas do
-      assert %{"$schema" => "http://json-schema.org/draft-07/schema#"} = file |> File.read!() |> Jason.decode!()
+      assert %{"$schema" => "https://json-schema.org/draft/2020-12/schema"} =
+               file |> File.read!() |> Jason.decode!()
     end
   end
 
   test "decode applies the raw scan before schema validation" do
     valid =
-      File.read!(Path.join([Settings.contracts_dir(), "v2", "fixtures", "schema", "room-event", "valid", "basic.json"]))
+      File.read!(Path.join([Settings.contracts_dir(), "fixtures", "schema", "room-event", "valid", "basic.json"]))
 
     assert {:ok, %{"schema_version" => "symmetry.v2.room_event"}} = Contracts.decode(:room_event, valid)
 
@@ -76,7 +77,6 @@ defmodule SymmetryControl.ContractsTest do
       File.read!(
         Path.join([
           Settings.contracts_dir(),
-          "v2",
           "fixtures",
           "schema",
           "room-event",
@@ -86,5 +86,69 @@ defmodule SymmetryControl.ContractsTest do
       )
 
     assert {:error, :schema_invalid, _} = Contracts.decode(:room_event, invalid)
+  end
+
+  test "jsv counts Unicode code points for minLength and maxLength" do
+    two = JSV.build!(%{"type" => "string", "minLength" => 2, "maxLength" => 2}, warnings: :silence)
+
+    # "e" + U+0301 is two code points but one grapheme cluster; Draft 2020-12 counts code points.
+    assert {:ok, _} = JSV.validate("e\u0301", two, cast: false)
+    assert {:error, %JSV.ValidationError{}} = JSV.validate("\u{1F600}", two, cast: false)
+
+    one = JSV.build!(%{"type" => "string", "maxLength" => 1}, warnings: :silence)
+    assert {:ok, _} = JSV.validate("\u{1F600}", one, cast: false)
+  end
+
+  test "shared Unicode boundary fixtures classify with code-point semantics" do
+    directory = Path.join([Settings.contracts_dir(), "fixtures", "schema"])
+
+    fixtures = [
+      {"auth-session", "valid", "combining-mark-limit.json", :ok},
+      {"auth-session", "valid", "astral-unicode-limit.json", :ok},
+      {"receipts", "invalid", "loss-combining-overflow.json", :schema_invalid}
+    ]
+
+    for {schema, bucket, name, expected} <- fixtures do
+      body = File.read!(Path.join([directory, schema, bucket, name]))
+      result = Contracts.decode(schema, body)
+
+      case {expected, result} do
+        {:ok, {:ok, _data}} -> :ok
+        {:schema_invalid, {:error, :schema_invalid, _}} -> :ok
+        _other -> flunk("#{schema}/#{bucket}/#{name}: expected #{expected}, got #{inspect(result)}")
+      end
+    end
+
+    # The decisive fixture: 130 code points (65 grapheme clusters) against maxLength 128.
+    body = File.read!(Path.join([directory, "receipts", "invalid", "loss-combining-overflow.json"]))
+    assert :ok = Contracts.RawJson.scan(body)
+    decoded = Jason.decode!(body)
+    assert length(String.to_charlist(hd(decoded["fidelity"]["losses"]))) == 130
+  end
+
+  test "protocol_version is the generated contract version and mismatches are rejected" do
+    assert Contracts.protocol_version() == "2.0.0"
+
+    conn =
+      Plug.Test.conn(:get, "/api/v2/healthz")
+      |> Plug.Conn.put_req_header("x-symmetry-protocol-version", "2.0.0")
+      |> SymmetryControlWeb.Plugs.ProtocolVersion.call([])
+
+    refute conn.halted
+
+    rejected =
+      Plug.Test.conn(:get, "/api/v2/healthz")
+      |> Plug.Conn.put_req_header("x-symmetry-protocol-version", "1.0.0")
+      |> SymmetryControlWeb.Plugs.ProtocolVersion.call([])
+
+    assert rejected.halted
+    assert rejected.status == 422
+    assert Jason.decode!(rejected.resp_body)["error"] == "protocol_version_mismatch"
+
+    absent =
+      Plug.Test.conn(:get, "/api/v2/healthz")
+      |> SymmetryControlWeb.Plugs.ProtocolVersion.call([])
+
+    refute absent.halted
   end
 end

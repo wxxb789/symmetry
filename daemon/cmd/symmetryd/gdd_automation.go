@@ -18,7 +18,7 @@ import (
 	"github.com/wxxb789/symmetry/daemon/internal/state"
 )
 
-// gddTerminalBody matches contracts/v2/terminal-transition.schema.json (no forbidden run_id!).
+// gddTerminalBody matches contracts/generated/schemas/terminal-transition.schema.json (no forbidden run_id!).
 type gddTerminalBody struct {
 	SchemaVersion string             `json:"schema_version"`
 	Generation    int64              `json:"generation"`

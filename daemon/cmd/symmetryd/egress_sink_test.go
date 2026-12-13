@@ -313,7 +313,7 @@ func TestOutboxSinkPersistsOnlyScrubbedBytes(t *testing.T) {
 // The daemon and Control must compute the identical reviewed-preview digest, or
 // every consent would be rejected as a stale preview.
 func TestProposalPreviewDigestMatchesSharedFixtures(t *testing.T) {
-	raw, err := os.ReadFile(filepath.Join("..", "..", "..", "contracts", "v2", "fixtures", "preview", "cases.json"))
+	raw, err := os.ReadFile(filepath.Join("..", "..", "..", "contracts", "fixtures", "preview", "cases.json"))
 	if err != nil {
 		t.Fatalf("read shared preview fixtures: %v", err)
 	}

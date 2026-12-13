@@ -70,7 +70,7 @@ const (
 )
 
 // ArchiveIngestRequest is the binding v2 wire envelope matching
-// contracts/v2/archive-ingest-request.schema.json with additionalProperties=false.
+// contracts/generated/schemas/archive-ingest-request.schema.json with additionalProperties=false.
 type ArchiveIngestRequest struct {
 	SchemaVersion string                 `json:"schema_version"`
 	BatchID       string                 `json:"batch_id"`
@@ -98,7 +98,7 @@ type ArchiveIngestSession struct {
 }
 
 // ArchiveIngestTurn is one turn entry inside ArchiveIngestSession, strictly
-// limited to the fields allowed by contracts/v2/archive-ingest-request.schema.json.
+// limited to the fields allowed by contracts/generated/schemas/archive-ingest-request.schema.json.
 type ArchiveIngestTurn struct {
 	IncarnationSeq    int             `json:"incarnation_seq"`
 	TurnSeq           int             `json:"turn_seq"`

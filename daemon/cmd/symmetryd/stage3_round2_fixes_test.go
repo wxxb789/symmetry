@@ -326,7 +326,7 @@ func TestBuildCollectorRecognizesManagedLaunchRecordedAfterStartup(t *testing.T)
 	// Now record a managed launch AFTER buildCollector has already started.
 	if err := rt.store.RecordManagedLaunch(context.Background(), state.ManagedLaunch{
 		RunID:           runID,
-		HarnessKind:     "claude",
+		HarnessKind:     "claude_code",
 		NativeSessionID: "sess-post-start",
 		WorktreePath:    repoDir,
 		ToplevelFSID:    physID.ToplevelID,

@@ -3,9 +3,11 @@ defmodule SymmetryControlWeb.Router do
 
   alias SymmetryControlWeb.Plugs.CredentialAuth
   alias SymmetryControlWeb.Plugs.CsrfOrigin
+  alias SymmetryControlWeb.Plugs.ProtocolVersion
 
   pipeline :api do
     plug :accepts, ["json"]
+    plug ProtocolVersion
   end
 
   pipeline :user_session do

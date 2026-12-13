@@ -29,6 +29,7 @@ enum ErrorCode {
   execution_mode_not_gdd: "execution_mode_not_gdd",
   forbidden: "forbidden",
   fresh_stages_required: "fresh_stages_required",
+  group_revalidation_required: "group_revalidation_required",
   head_advanced: "head_advanced",
   held_steer_unknown: "held_steer_unknown",
   host_instance_mismatch: "host_instance_mismatch",
@@ -38,12 +39,19 @@ enum ErrorCode {
   instance_not_found: "instance_not_found",
   intent_not_found: "intent_not_found",
   invalid_action: "invalid_action",
+  invalid_agent_profile: "invalid_agent_profile",
   invalid_cursor: "invalid_cursor",
+  invalid_decision: "invalid_decision",
+  invalid_driver_revision: "invalid_driver_revision",
   invalid_enrollment_token_class: "invalid_enrollment_token_class",
   invalid_param: "invalid_param",
+  invalid_plan_item: "invalid_plan_item",
+  invalid_plan_state: "invalid_plan_state",
   invalid_progress: "invalid_progress",
   invalid_receipt: "invalid_receipt",
   invalid_request: "invalid_request",
+  invalid_revision: "invalid_revision",
+  invalid_run: "invalid_run",
   invalid_seed_receipt: "invalid_seed_receipt",
   invalid_seed_room_seq: "invalid_seed_room_seq",
   invalid_state: "invalid_state",
@@ -65,6 +73,7 @@ enum ErrorCode {
   origin_or_csrf_rejected: "origin_or_csrf_rejected",
   ownership_lost: "ownership_lost",
   physical_attempts_exhausted: "physical_attempts_exhausted",
+  plan_item_not_found: "plan_item_not_found",
   policy_disabled: "policy_disabled",
   portal_shell_not_built: "portal_shell_not_built",
   poster_principal_required: "poster_principal_required",
@@ -74,6 +83,7 @@ enum ErrorCode {
   project_mismatch: "project_mismatch",
   project_not_found: "project_not_found",
   protocol_retired: "protocol_retired",
+  protocol_version_mismatch: "protocol_version_mismatch",
   provider_not_configured: "provider_not_configured",
   recall_token_rejected: "recall_token_rejected",
   redaction_version_conflict: "redaction_version_conflict",
@@ -112,6 +122,7 @@ enum ErrorCode {
   switch_not_found: "switch_not_found",
   task_not_found: "task_not_found",
   task_room_mismatch: "task_room_mismatch",
+  task_required: "task_required",
   teammate_not_found: "teammate_not_found",
   thread_not_found: "thread_not_found",
   token_rejected: "token_rejected",
@@ -123,6 +134,8 @@ enum ErrorCode {
   turn_not_active: "turn_not_active",
   unauthorized: "unauthorized",
   unauthorized_credential_class: "unauthorized_credential_class",
+  unimplemented: "unimplemented",
+  unknown_event: "unknown_event",
   unproven_stop: "unproven_stop",
   unresolved_intents: "unresolved_intents",
   user_disabled: "user_disabled",
@@ -161,6 +174,7 @@ model ErrorCatalog {
   execution_mode_not_gdd: "never";
   forbidden: "never";
   fresh_stages_required: "never";
+  group_revalidation_required: "never";
   head_advanced: "after_refresh";
   held_steer_unknown: "never";
   host_instance_mismatch: "never";
@@ -170,12 +184,19 @@ model ErrorCatalog {
   instance_not_found: "never";
   intent_not_found: "never";
   invalid_action: "never";
+  invalid_agent_profile: "never";
   invalid_cursor: "never";
+  invalid_decision: "never";
+  invalid_driver_revision: "never";
   invalid_enrollment_token_class: "never";
   invalid_param: "never";
+  invalid_plan_item: "never";
+  invalid_plan_state: "never";
   invalid_progress: "never";
   invalid_receipt: "never";
   invalid_request: "never";
+  invalid_revision: "never";
+  invalid_run: "never";
   invalid_seed_receipt: "never";
   invalid_seed_room_seq: "never";
   invalid_state: "never";
@@ -197,6 +218,7 @@ model ErrorCatalog {
   origin_or_csrf_rejected: "never";
   ownership_lost: "reconcile";
   physical_attempts_exhausted: "backoff";
+  plan_item_not_found: "never";
   policy_disabled: "never";
   portal_shell_not_built: "never";
   poster_principal_required: "never";
@@ -206,6 +228,7 @@ model ErrorCatalog {
   project_mismatch: "never";
   project_not_found: "never";
   protocol_retired: "never";
+  protocol_version_mismatch: "never";
   provider_not_configured: "never";
   recall_token_rejected: "never";
   redaction_version_conflict: "after_refresh";
@@ -244,6 +267,7 @@ model ErrorCatalog {
   switch_not_found: "never";
   task_not_found: "never";
   task_room_mismatch: "never";
+  task_required: "never";
   teammate_not_found: "never";
   thread_not_found: "never";
   token_rejected: "never";
@@ -255,6 +279,8 @@ model ErrorCatalog {
   turn_not_active: "never";
   unauthorized: "never";
   unauthorized_credential_class: "never";
+  unimplemented: "never";
+  unknown_event: "never";
   unproven_stop: "reconcile";
   unresolved_intents: "never";
   user_disabled: "never";

@@ -85,7 +85,7 @@ defmodule SymmetryControl.ArchiveRound3HardeningTest do
       )
 
     [s1] = r1["sessions"]
-    assert s1["harness_kind"] == "claude"
+    assert s1["harness_kind"] == "claude_code"
     assert s1["native_session_id"] == native
     assert hd(s1["turns"])["incarnation_seq"] == 1
 
@@ -132,7 +132,7 @@ defmodule SymmetryControl.ArchiveRound3HardeningTest do
 
     payload =
       body(ctx.instance, ctx.repository, [
-        %{"native_session_id" => n1, "harness_kind" => "claude", "turns" => [turn(1, "alpha")]},
+        %{"native_session_id" => n1, "harness_kind" => "claude_code", "turns" => [turn(1, "alpha")]},
         %{"native_session_id" => n2, "harness_kind" => "codex", "turns" => [turn(1, "beta")]}
       ])
 
@@ -142,7 +142,7 @@ defmodule SymmetryControl.ArchiveRound3HardeningTest do
     assert {:ok, _} = SymmetryControl.Contracts.decode(:archive_ingest_response, conn.resp_body)
 
     sessions_by_native = Map.new(resp["sessions"], &{&1["native_session_id"], &1})
-    assert sessions_by_native[n1]["harness_kind"] == "claude"
+    assert sessions_by_native[n1]["harness_kind"] == "claude_code"
     assert sessions_by_native[n2]["harness_kind"] == "codex"
   end
 
@@ -337,7 +337,7 @@ defmodule SymmetryControl.ArchiveRound3HardeningTest do
       ingest!(
         ctx.token,
         body(ctx.instance, ctx.repository, [
-          %{"native_session_id" => src_native, "harness_kind" => "claude", "turns" => [turn(1, "src turn")]}
+          %{"native_session_id" => src_native, "harness_kind" => "claude_code", "turns" => [turn(1, "src turn")]}
         ])
       )
 
@@ -352,7 +352,7 @@ defmodule SymmetryControl.ArchiveRound3HardeningTest do
             "native_session_id" => dst_native,
             "harness_kind" => "codex",
             "seeded_from_session_id" => src_native,
-            "seeded_from_harness_kind" => "claude",
+            "seeded_from_harness_kind" => "claude_code",
             "seeded_from_incarnation_seq" => 99,
             "seeded_up_to_turn_seq" => 1,
             "turns" => [turn(1, "child")]

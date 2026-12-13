@@ -637,7 +637,7 @@ func TestReadOnlyIsolationAndLiveAbortConsumer(t *testing.T) {
 	}
 	// 2. Claude Code 2.1.340: real `system/init` (NO seed_sha256!), nested `tool_use` blocks inside
 	// `assistant.message.content`, session_id checking, and NO_REPLY deduplication!
-	claudeB, err := newSupervisedTurnBridge(testRunID, "t-cl", "room-1", "tok", "claude", true, true, true, sink, rt, rt.boundary, nil)
+	claudeB, err := newSupervisedTurnBridge(testRunID, "t-cl", "room-1", "tok", "claude_code", true, true, true, sink, rt, rt.boundary, nil)
 	if err != nil {
 		t.Fatalf("claude bridge: %v", err)
 	}

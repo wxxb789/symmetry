@@ -71,7 +71,7 @@ func encodedTestBatch(t *testing.T, payload []byte) EncodedBatch {
 }
 
 func testArchiveRequestJSON(batchID string) []byte {
-	return []byte(`{"schema_version":"symmetry.v2.archive_ingest_request","batch_id":"` + batchID + `","instance_id":"11111111-1111-4111-8111-111111111111","sessions":[{"native_session_id":"sess-1","harness_kind":"claude","origin":"symmetry_run","started_at":"2026-12-01T10:00:00Z","last_activity_at":"2026-12-01T10:00:00Z","turns":[{"incarnation_seq":1,"turn_seq":1,"role":"user","content_text":"hi","content_sha256":"8f434346648f6b96df89dda901c5176b10a6d83961dd3c1ac88b59b2dc327aa4"}]}]}`)
+	return []byte(`{"schema_version":"symmetry.v2.archive_ingest_request","batch_id":"` + batchID + `","instance_id":"11111111-1111-4111-8111-111111111111","sessions":[{"native_session_id":"sess-1","harness_kind":"claude_code","origin":"symmetry_run","started_at":"2026-12-01T10:00:00Z","last_activity_at":"2026-12-01T10:00:00Z","turns":[{"incarnation_seq":1,"turn_seq":1,"role":"user","content_text":"hi","content_sha256":"8f434346648f6b96df89dda901c5176b10a6d83961dd3c1ac88b59b2dc327aa4"}]}]}`)
 }
 
 func TestHTTPUploaderPostsCompressedInstanceAuthenticatedBatch(t *testing.T) {
@@ -99,7 +99,7 @@ func TestHTTPUploaderPostsCompressedInstanceAuthenticatedBatch(t *testing.T) {
 			t.Errorf("unexpected body: %s", body)
 		}
 		w.Header().Set("content-type", "application/json")
-		_, _ = w.Write([]byte(`{"schema_version":"symmetry.v2.archive_ingest_response","batch_id":"11111111-1111-4111-8111-111111111111","replayed":false,"sessions":[{"session_id":"aaaaaaaa-aaaa-4aaa-8aaa-000000000001","harness_kind":"claude","native_session_id":"sess-1","incarnation_seq":1,"turns":[{"turn_id":"bbbbbbbb-bbbb-4bbb-8bbb-000000000001","source_incarnation_seq":1,"incarnation_seq":1,"turn_seq":1,"replayed":false}]}]}`))
+		_, _ = w.Write([]byte(`{"schema_version":"symmetry.v2.archive_ingest_response","batch_id":"11111111-1111-4111-8111-111111111111","replayed":false,"sessions":[{"session_id":"aaaaaaaa-aaaa-4aaa-8aaa-000000000001","harness_kind":"claude_code","native_session_id":"sess-1","incarnation_seq":1,"turns":[{"turn_id":"bbbbbbbb-bbbb-4bbb-8bbb-000000000001","source_incarnation_seq":1,"incarnation_seq":1,"turn_seq":1,"replayed":false}]}]}`))
 	}))
 	defer server.Close()
 
@@ -303,14 +303,14 @@ func TestHTTPUploaderRejectsInvalid2xxAcks(t *testing.T) {
 	t.Run("missing_turn_coordinate_in_ack_rejected", func(t *testing.T) {
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			w.Header().Set("content-type", "application/json")
-			_, _ = w.Write([]byte(`{"schema_version":"symmetry.v2.archive_ingest_response","batch_id":"11111111-1111-4111-8111-111111111111","replayed":false,"sessions":[{"session_id":"aaaaaaaa-aaaa-4aaa-8aaa-000000000001","harness_kind":"claude","native_session_id":"sess-1","incarnation_seq":1,"turns":[{"turn_id":"bbbbbbbb-bbbb-4bbb-8bbb-000000000001","source_incarnation_seq":1,"incarnation_seq":1,"turn_seq":1,"replayed":false}]}]}`))
+			_, _ = w.Write([]byte(`{"schema_version":"symmetry.v2.archive_ingest_response","batch_id":"11111111-1111-4111-8111-111111111111","replayed":false,"sessions":[{"session_id":"aaaaaaaa-aaaa-4aaa-8aaa-000000000001","harness_kind":"claude_code","native_session_id":"sess-1","incarnation_seq":1,"turns":[{"turn_id":"bbbbbbbb-bbbb-4bbb-8bbb-000000000001","source_incarnation_seq":1,"incarnation_seq":1,"turn_seq":1,"replayed":false}]}]}`))
 		}))
 		defer server.Close()
 		uploader, err := NewHTTPUploader(HTTPUploaderOptions{BaseURL: server.URL, InstanceToken: "sym_inst_test"})
 		if err != nil {
 			t.Fatal(err)
 		}
-		batch := encodedTestBatch(t, []byte(`{"schema_version":"symmetry.v2.archive_ingest_request","batch_id":"11111111-1111-4111-8111-111111111111","sessions":[{"harness_kind":"claude","native_session_id":"sess-1","turns":[{"incarnation_seq":1,"turn_seq":1},{"incarnation_seq":1,"turn_seq":2}]}]}`))
+		batch := encodedTestBatch(t, []byte(`{"schema_version":"symmetry.v2.archive_ingest_request","batch_id":"11111111-1111-4111-8111-111111111111","sessions":[{"harness_kind":"claude_code","native_session_id":"sess-1","turns":[{"incarnation_seq":1,"turn_seq":1},{"incarnation_seq":1,"turn_seq":2}]}]}`))
 		batch.TurnCount = 2
 		err = uploader.Upload(context.Background(), batch)
 		if err == nil || !strings.Contains(err.Error(), "does not cover sent turns") {
@@ -321,14 +321,14 @@ func TestHTTPUploaderRejectsInvalid2xxAcks(t *testing.T) {
 	t.Run("bumped_control_incarnation_seq_accepted_when_consistent", func(t *testing.T) {
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			w.Header().Set("content-type", "application/json")
-			_, _ = w.Write([]byte(`{"schema_version":"symmetry.v2.archive_ingest_response","batch_id":"11111111-1111-4111-8111-111111111111","replayed":false,"sessions":[{"session_id":"aaaaaaaa-aaaa-4aaa-8aaa-000000000001","harness_kind":"claude","native_session_id":"sess-1","incarnation_seq":3,"turns":[{"turn_id":"bbbbbbbb-bbbb-4bbb-8bbb-000000000001","source_incarnation_seq":1,"incarnation_seq":3,"turn_seq":1,"replayed":false},{"turn_id":"bbbbbbbb-bbbb-4bbb-8bbb-000000000002","source_incarnation_seq":1,"incarnation_seq":3,"turn_seq":2,"replayed":false}]}]}`))
+			_, _ = w.Write([]byte(`{"schema_version":"symmetry.v2.archive_ingest_response","batch_id":"11111111-1111-4111-8111-111111111111","replayed":false,"sessions":[{"session_id":"aaaaaaaa-aaaa-4aaa-8aaa-000000000001","harness_kind":"claude_code","native_session_id":"sess-1","incarnation_seq":3,"turns":[{"turn_id":"bbbbbbbb-bbbb-4bbb-8bbb-000000000001","source_incarnation_seq":1,"incarnation_seq":3,"turn_seq":1,"replayed":false},{"turn_id":"bbbbbbbb-bbbb-4bbb-8bbb-000000000002","source_incarnation_seq":1,"incarnation_seq":3,"turn_seq":2,"replayed":false}]}]}`))
 		}))
 		defer server.Close()
 		uploader, err := NewHTTPUploader(HTTPUploaderOptions{BaseURL: server.URL, InstanceToken: "sym_inst_test"})
 		if err != nil {
 			t.Fatal(err)
 		}
-		batch := encodedTestBatch(t, []byte(`{"schema_version":"symmetry.v2.archive_ingest_request","batch_id":"11111111-1111-4111-8111-111111111111","sessions":[{"harness_kind":"claude","native_session_id":"sess-1","turns":[{"incarnation_seq":1,"turn_seq":1},{"incarnation_seq":1,"turn_seq":2}]}]}`))
+		batch := encodedTestBatch(t, []byte(`{"schema_version":"symmetry.v2.archive_ingest_request","batch_id":"11111111-1111-4111-8111-111111111111","sessions":[{"harness_kind":"claude_code","native_session_id":"sess-1","turns":[{"incarnation_seq":1,"turn_seq":1},{"incarnation_seq":1,"turn_seq":2}]}]}`))
 		batch.TurnCount = 2
 		if err := uploader.Upload(context.Background(), batch); err != nil {
 			t.Fatalf("consistent bumped incarnation_seq should be accepted, got %v", err)

@@ -5,12 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
-
-	"github.com/santhosh-tekuri/jsonschema/v5"
 )
 
 // P3: DecodeBoundedArchiveIngestRequest MUST reject malformed raw UTF-8 (e.g.
@@ -18,19 +14,7 @@ import (
 // strings ("batch_id": "", "head_oid": "", "occurred_at": ""), while keeping
 // the archive's 2 MiB decompressed cap (not a 1 MiB generic scanner cap).
 func TestR6StrictArchiveDecodeUTF8AndEmptyOptionalPatterns(t *testing.T) {
-	schemaPath := filepath.Join("..", "..", "..", "contracts", "v2", "archive-ingest-request.schema.json")
-	schemaBytes, err := os.ReadFile(schemaPath)
-	if err != nil {
-		t.Fatalf("read schema: %v", err)
-	}
-	compiler := jsonschema.NewCompiler()
-	if err := compiler.AddResource("archive-ingest-request.schema.json", bytes.NewReader(schemaBytes)); err != nil {
-		t.Fatal(err)
-	}
-	schema, err := compiler.Compile("archive-ingest-request.schema.json")
-	if err != nil {
-		t.Fatal(err)
-	}
+	schema := generatedSchema(t, "archive-ingest-request")
 
 	validHash := strings.Repeat("d", 64)
 	makePayload := func(topExtra, sessExtra, turnExtra string) []byte {
@@ -49,7 +33,7 @@ func TestR6StrictArchiveDecodeUTF8AndEmptyOptionalPatterns(t *testing.T) {
 			"instance_id": "11111111-2222-3333-4444-555555555555",
 			"sessions": [{
 				"native_session_id": "sess-r6-p3",
-				"harness_kind": "claude",
+				"harness_kind": "claude_code",
 				"origin": "symmetry_run",
 				%s
 				"started_at": "2026-06-15T00:00:00Z",
@@ -126,7 +110,7 @@ func TestR6StrictArchiveDecodeUTF8AndEmptyOptionalPatterns(t *testing.T) {
 			InstanceID:    "11111111-2222-3333-4444-555555555555",
 			Sessions: []ArchiveIngestSession{{
 				NativeSessionID: "sess-r6-large",
-				HarnessKind:     "claude",
+				HarnessKind:     "claude_code",
 				Origin:          OriginSymmetryRun,
 				StartedAt:       "2026-06-15T00:00:00Z",
 				LastActivityAt:  "2026-06-15T00:00:00Z",

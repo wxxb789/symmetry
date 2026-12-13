@@ -17,7 +17,7 @@ defmodule SymmetryControl.Portal.Archive do
   alias SymmetryControl.Portal
   alias SymmetryControl.Repo
 
-  @valid_harnesses ~w(claude codex omp pi omo opencode dsh antigravity)
+  @valid_harnesses ~w(claude_code codex omp pi omo opencode dsh antigravity copilot)
   @valid_outcomes ~w(active succeeded failed aborted unknown)
   @browse_default_limit 40
   @browse_max_limit 100

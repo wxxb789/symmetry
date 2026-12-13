@@ -21,6 +21,7 @@ defmodule SymmetryControl.Workrooms.Admission do
 
   @lease_ttl_seconds 600
   @reconcile_page_size 500
+  @unimplemented_profiles ~w(copilot)
 
   @spec admit_next(String.t(), Credential.t(), map()) :: {:ok, map()} | {:error, term()}
   def admit_next(workroom_id, credential, attrs \\ %{})
@@ -55,6 +56,12 @@ defmodule SymmetryControl.Workrooms.Admission do
 
         if is_nil(request) do
           Repo.rollback(:no_runnable_request)
+        end
+
+        # `copilot` is a declared HarnessKind without a daemon adapter; admission fails
+        # closed here until Goal 0031 instead of minting a run no daemon can dispatch.
+        if request.target_agent_profile in @unimplemented_profiles do
+          Repo.rollback(:unimplemented)
         end
 
         writer_bound? = (request.access_mode == "writer" and task) && not is_nil(task.worktree_id)

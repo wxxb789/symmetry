@@ -119,7 +119,13 @@ defmodule SymmetryControlWeb.WorkroomChannelTest do
     delta = join_room(socket, ctx.room, %{"after_seq" => first.seq, "redaction_version" => 0})
 
     assert delta["mode"] == "delta"
-    assert :ok = SymmetryControl.Contracts.validate(:workroom_join, delta, SymmetryControl.Settings.contracts_dir())
+    case SymmetryControl.Contracts.validate(:workroom_join, delta, SymmetryControl.Settings.contracts_dir()) do
+      :ok ->
+        :ok
+
+      {:error, _kind, detail} ->
+        flunk(detail)
+    end
     assert Enum.map(delta["events"], & &1["seq"]) == [second.seq]
     assert delta["active_turns"] == [%{"run_id" => ctx.run.run_id, "turn_id" => ctx.turn.turn_id}]
 
@@ -256,19 +262,19 @@ defmodule SymmetryControlWeb.WorkroomChannelTest do
 
     ref =
       push(channel, "post_message", %{
-        "body" => "@claude please review",
+        "body" => "@claude_code please review",
         "client_msg_id" => "channel-1"
       })
 
     assert_reply ref, :ok, ack
     assert ack.replayed == false
-    assert ack.dispositions == %{"claude" => "wake"}
+    assert ack.dispositions == %{"claude_code" => "wake"}
     assert_push "room:event", %{"seq" => seq, "author_kind" => "user"}
     assert seq == ack.seq
 
     retry_ref =
       push(channel, "post_message", %{
-        "body" => "@claude please review",
+        "body" => "@claude_code please review",
         "client_msg_id" => "channel-1"
       })
 

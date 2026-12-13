@@ -115,7 +115,7 @@ describe("Goal 0016 product surfaces browser E2E", () => {
       expect(cmdA).toBeDefined();
       if (cmdA !== undefined) {
         // Reject A first -> A is restored cleanly to queued slot while Draft B remains intact!
-        source.channel.commandRejected({ client_msg_id: cmdA.clientMsgId, error: "invalid" });
+        source.channel.commandRejected({ client_msg_id: cmdA.clientMsgId, error: "invalid_run" });
         source.view.sync();
         await settle(50);
         expect(textarea.value).toBe("Live Draft B");

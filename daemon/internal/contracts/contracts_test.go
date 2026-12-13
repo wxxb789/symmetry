@@ -194,3 +194,75 @@ func TestDecodeAppliesScanBeforeSchema(t *testing.T) {
 		t.Fatal("duplicate members accepted")
 	}
 }
+
+// TestCorpusVerdictsDump writes the daemon's per-fixture verdicts so
+// contracts/scripts/check.ts can prove the Bun, Go, and Elixir runtimes classify
+// the identical corpus identically instead of trusting three separate bucket checks.
+func TestCorpusVerdictsDump(t *testing.T) {
+	output := os.Getenv("SYMMETRY_CORPUS_VERDICTS")
+	if output == "" {
+		t.Skip("SYMMETRY_CORPUS_VERDICTS is not set")
+	}
+
+	root := repositoryRoot(t)
+	validator, err := NewValidator()
+	if err != nil {
+		t.Fatalf("compile schemas: %v", err)
+	}
+	verdicts := make(map[string]string)
+
+	rawBase := filepath.Join(root, "contracts", "fixtures", "raw")
+	for _, bucket := range []string{"valid", "invalid"} {
+		entries, err := os.ReadDir(filepath.Join(rawBase, bucket))
+		if err != nil {
+			t.Fatalf("read %s corpus: %v", bucket, err)
+		}
+		for _, entry := range entries {
+			if !strings.HasSuffix(entry.Name(), ".json") {
+				continue
+			}
+			failure := ScanWireJSON(readFixture(t, filepath.Join(rawBase, bucket, entry.Name())))
+			verdict := "ok"
+			if failure != nil {
+				verdict = failure.Code
+			}
+			verdicts["raw/"+bucket+"/"+entry.Name()] = verdict
+		}
+	}
+
+	schemaBase := filepath.Join(root, "contracts", "fixtures", "schema")
+	names, err := os.ReadDir(schemaBase)
+	if err != nil {
+		t.Fatalf("read schema corpus: %v", err)
+	}
+	for _, name := range names {
+		for _, bucket := range []string{"valid", "invalid"} {
+			entries, err := os.ReadDir(filepath.Join(schemaBase, name.Name(), bucket))
+			if err != nil {
+				t.Fatalf("read %s/%s: %v", name.Name(), bucket, err)
+			}
+			for _, entry := range entries {
+				if !strings.HasSuffix(entry.Name(), ".json") {
+					continue
+				}
+				accepted, _ := accepts(validator, name.Name(), readFixture(t, filepath.Join(schemaBase, name.Name(), bucket, entry.Name())))
+				verdict := "rejected"
+				if accepted {
+					verdict = "accepted"
+				}
+				verdicts["schema/"+name.Name()+"/"+bucket+"/"+entry.Name()] = verdict
+			}
+		}
+	}
+
+	if len(verdicts) < 100 {
+		t.Fatalf("expected at least 100 corpus verdicts, got %d", len(verdicts))
+	}
+	encoded, err := json.Marshal(verdicts)
+	if err != nil {
+		t.Fatalf("encode verdicts: %v", err)
+	}
+	if err := os.WriteFile(output, encoded, 0o600); err != nil {
+		t.Fatalf("write verdicts: %v", err)
+	}
+}

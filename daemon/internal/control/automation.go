@@ -20,7 +20,7 @@ type PendingPrReview struct {
 	State      string `json:"state"`
 }
 
-// PrReviewSubmission matches contracts/v2/pr-review-submission.schema.json.
+// PrReviewSubmission matches contracts/generated/schemas/pr-review-submission.schema.json.
 type PrReviewSubmission struct {
 	SchemaVersion        string  `json:"schema_version"`
 	TaskID               string  `json:"task_id"`
@@ -106,7 +106,7 @@ type PendingGddStageRequest struct {
 	SeedPayload        map[string]any `json:"seed_payload,omitempty"`
 }
 
-// CreateGddIntentRequest matches contracts/v2/gdd-intent-create.schema.json.
+// CreateGddIntentRequest matches contracts/generated/schemas/gdd-intent-create.schema.json.
 type CreateGddIntentRequest struct {
 	SchemaVersion     string                `json:"schema_version,omitempty"`
 	TaskID            string                `json:"task_id"`

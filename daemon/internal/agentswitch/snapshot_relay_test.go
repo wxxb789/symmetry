@@ -455,7 +455,7 @@ func TestSwitchRestartReconcilesDurableAttemptWithoutReRunningStopOrCCC(t *testi
 		ClaimID:      "claim-restart-1",
 		Generation:   1,
 		RuntimeEpoch: 0,
-		Source:       Source{Provider: "claude", ID: "sess-a"},
+		Source:       Source{Provider: "claude_code", ID: "sess-a"},
 	}
 
 	first, err := Execute(context.Background(), deps, req)
@@ -530,7 +530,7 @@ func TestNoTransferableConversationFallsBackToScrubbedConstructedContext(t *test
 		WorktreePath: worktree,
 		TargetKind:   "codex",
 		FromRunID:    testRunID,
-		Source:       Source{Provider: "claude", ID: "empty-sess"},
+		Source:       Source{Provider: "claude_code", ID: "empty-sess"},
 		Context: ContextInputs{
 			Attribution: "agent",
 			Contract:    "secret=ghp_123456789012345678901234567890123456 custom=custom_enrolled_secret_xyz987654321",
@@ -577,7 +577,7 @@ func TestNoTransferableConversationFallsBackToScrubbedConstructedContext(t *test
 		WorktreePath: worktree,
 		TargetKind:   "codex",
 		FromRunID:    testRunID,
-		Source:       Source{Provider: "claude", ID: "empty-sess"},
+		Source:       Source{Provider: "claude_code", ID: "empty-sess"},
 	}
 	firstDone := make(chan error, 1)
 	go func() {

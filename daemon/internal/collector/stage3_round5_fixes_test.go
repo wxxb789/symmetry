@@ -20,9 +20,9 @@ import (
 // `incarnation_seq = 1`.
 func TestHTTPUploaderRejectsImpossibleControlIncarnationLowerBound(t *testing.T) {
 	const batchID = "11111111-1111-4111-8111-111111111111"
-	reqBody := []byte(`{"schema_version":"symmetry.v2.archive_ingest_request","batch_id":"` + batchID + `","instance_id":"11111111-1111-4111-8111-111111111111","sessions":[{"harness_kind":"claude","native_session_id":"sess-lb","turns":[{"incarnation_seq":2,"turn_seq":1}]}]}`)
+	reqBody := []byte(`{"schema_version":"symmetry.v2.archive_ingest_request","batch_id":"` + batchID + `","instance_id":"11111111-1111-4111-8111-111111111111","sessions":[{"harness_kind":"claude_code","native_session_id":"sess-lb","turns":[{"incarnation_seq":2,"turn_seq":1}]}]}`)
 
-	impossibleAck := []byte(`{"schema_version":"symmetry.v2.archive_ingest_response","batch_id":"` + batchID + `","replayed":false,"sessions":[{"session_id":"aaaaaaaa-aaaa-4aaa-8aaa-000000000010","harness_kind":"claude","native_session_id":"sess-lb","incarnation_seq":1,"turns":[{"turn_id":"bbbbbbbb-bbbb-4bbb-8bbb-000000000010","source_incarnation_seq":2,"incarnation_seq":1,"turn_seq":1,"replayed":false}]}]}`)
+	impossibleAck := []byte(`{"schema_version":"symmetry.v2.archive_ingest_response","batch_id":"` + batchID + `","replayed":false,"sessions":[{"session_id":"aaaaaaaa-aaaa-4aaa-8aaa-000000000010","harness_kind":"claude_code","native_session_id":"sess-lb","incarnation_seq":1,"turns":[{"turn_id":"bbbbbbbb-bbbb-4bbb-8bbb-000000000010","source_incarnation_seq":2,"incarnation_seq":1,"turn_seq":1,"replayed":false}]}]}`)
 
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("content-type", "application/json")
@@ -61,7 +61,7 @@ func TestEnginePreservesUnresolvedInFlightStageAfterCrashAndRevocation(t *testin
 		SourceID: sourceID,
 		StageID:  "stage-p2-1-inflight",
 		Auth: OutboxAuthRef{
-			Kind:            "claude",
+			Kind:            "claude_code",
 			NativeSessionID: "sess-p2-1",
 			AuthFingerprint: "fp-original",
 			Binding:         Binding{Origin: OriginLocalAdhoc, RepositorySlug: "org/repo-a"},
@@ -168,7 +168,7 @@ func (f UploaderFunc) Upload(ctx context.Context, batch EncodedBatch) error { re
 
 type stubNoopProvider struct{}
 
-func (stubNoopProvider) Kind() string { return "claude" }
+func (stubNoopProvider) Kind() string { return "claude_code" }
 func (stubNoopProvider) Discover(context.Context, []string) ([]SourceRef, error) {
 	return nil, nil
 }
@@ -225,7 +225,7 @@ func TestEngineSettleFailurePreservesInFlightMarkerAndBlocksRevokedDiscard(t *te
 		SourceID: sourceID,
 		StageID:  "stage-p2-1-settle-fault",
 		Auth: OutboxAuthRef{
-			Kind:            "claude",
+			Kind:            "claude_code",
 			NativeSessionID: "sess-p2-1-sf",
 			AuthFingerprint: "fp-orig",
 			Binding:         Binding{Origin: OriginLocalAdhoc, RepositorySlug: "org/repo-a"},
@@ -367,7 +367,7 @@ func TestEnginePreservesUnresolvedOversizedStageOnTerminalRetry(t *testing.T) {
 		StageID:             "stage-p2-1-oversized-413",
 		OversizedSingleLine: true,
 		Auth: OutboxAuthRef{
-			Kind:            "claude",
+			Kind:            "claude_code",
 			NativeSessionID: "sess-p2-1-oversized",
 			AuthFingerprint: "fp-oversized",
 			Binding:         Binding{Origin: OriginLocalAdhoc, RepositorySlug: "org/repo-a"},
@@ -479,7 +479,7 @@ func TestPGJSONBNumberBytesExactPG18ParityBoundaries(t *testing.T) {
 			if gotPG := pgJSONBTextBytes(raw); gotPG != tc.target {
 				t.Fatalf("%s target=%d: pgJSONBTextBytes = %d, want %d", numCase.raw, tc.target, gotPG, tc.target)
 			}
-			turns, _, err := BuildTurns(SourceRef{Kind: "claude", SourceID: "src-p23-" + numCase.raw, NativeSessionID: "sess-p23-" + numCase.raw}, SourceCursor{}, ParseDelta{
+			turns, _, err := BuildTurns(SourceRef{Kind: "claude_code", SourceID: "src-p23-" + numCase.raw, NativeSessionID: "sess-p23-" + numCase.raw}, SourceCursor{}, ParseDelta{
 				IncarnationSeq: 1,
 				Turns: []TurnDraft{{
 					Role:              RoleToolResult,

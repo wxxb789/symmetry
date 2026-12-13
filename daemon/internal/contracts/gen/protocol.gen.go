@@ -40,6 +40,7 @@ const (
 	ErrorExecutionModeNotGdd         ErrorCode = "execution_mode_not_gdd"
 	ErrorForbidden                   ErrorCode = "forbidden"
 	ErrorFreshStagesRequired         ErrorCode = "fresh_stages_required"
+	ErrorGroupRevalidationRequired   ErrorCode = "group_revalidation_required"
 	ErrorHeadAdvanced                ErrorCode = "head_advanced"
 	ErrorHeldSteerUnknown            ErrorCode = "held_steer_unknown"
 	ErrorHostInstanceMismatch        ErrorCode = "host_instance_mismatch"
@@ -49,12 +50,19 @@ const (
 	ErrorInstanceNotFound            ErrorCode = "instance_not_found"
 	ErrorIntentNotFound              ErrorCode = "intent_not_found"
 	ErrorInvalidAction               ErrorCode = "invalid_action"
+	ErrorInvalidAgentProfile         ErrorCode = "invalid_agent_profile"
 	ErrorInvalidCursor               ErrorCode = "invalid_cursor"
+	ErrorInvalidDecision             ErrorCode = "invalid_decision"
+	ErrorInvalidDriverRevision       ErrorCode = "invalid_driver_revision"
 	ErrorInvalidEnrollmentTokenClass ErrorCode = "invalid_enrollment_token_class"
 	ErrorInvalidParam                ErrorCode = "invalid_param"
+	ErrorInvalidPlanItem             ErrorCode = "invalid_plan_item"
+	ErrorInvalidPlanState            ErrorCode = "invalid_plan_state"
 	ErrorInvalidProgress             ErrorCode = "invalid_progress"
 	ErrorInvalidReceipt              ErrorCode = "invalid_receipt"
 	ErrorInvalidRequest              ErrorCode = "invalid_request"
+	ErrorInvalidRevision             ErrorCode = "invalid_revision"
+	ErrorInvalidRun                  ErrorCode = "invalid_run"
 	ErrorInvalidSeedReceipt          ErrorCode = "invalid_seed_receipt"
 	ErrorInvalidSeedRoomSeq          ErrorCode = "invalid_seed_room_seq"
 	ErrorInvalidState                ErrorCode = "invalid_state"
@@ -76,6 +84,7 @@ const (
 	ErrorOriginOrCsrfRejected        ErrorCode = "origin_or_csrf_rejected"
 	ErrorOwnershipLost               ErrorCode = "ownership_lost"
 	ErrorPhysicalAttemptsExhausted   ErrorCode = "physical_attempts_exhausted"
+	ErrorPlanItemNotFound            ErrorCode = "plan_item_not_found"
 	ErrorPolicyDisabled              ErrorCode = "policy_disabled"
 	ErrorPortalShellNotBuilt         ErrorCode = "portal_shell_not_built"
 	ErrorPosterPrincipalRequired     ErrorCode = "poster_principal_required"
@@ -85,6 +94,7 @@ const (
 	ErrorProjectMismatch             ErrorCode = "project_mismatch"
 	ErrorProjectNotFound             ErrorCode = "project_not_found"
 	ErrorProtocolRetired             ErrorCode = "protocol_retired"
+	ErrorProtocolVersionMismatch     ErrorCode = "protocol_version_mismatch"
 	ErrorProviderNotConfigured       ErrorCode = "provider_not_configured"
 	ErrorRecallTokenRejected         ErrorCode = "recall_token_rejected"
 	ErrorRedactionVersionConflict    ErrorCode = "redaction_version_conflict"
@@ -123,6 +133,7 @@ const (
 	ErrorSwitchNotFound              ErrorCode = "switch_not_found"
 	ErrorTaskNotFound                ErrorCode = "task_not_found"
 	ErrorTaskRoomMismatch            ErrorCode = "task_room_mismatch"
+	ErrorTaskRequired                ErrorCode = "task_required"
 	ErrorTeammateNotFound            ErrorCode = "teammate_not_found"
 	ErrorThreadNotFound              ErrorCode = "thread_not_found"
 	ErrorTokenRejected               ErrorCode = "token_rejected"
@@ -134,6 +145,8 @@ const (
 	ErrorTurnNotActive               ErrorCode = "turn_not_active"
 	ErrorUnauthorized                ErrorCode = "unauthorized"
 	ErrorUnauthorizedCredentialClass ErrorCode = "unauthorized_credential_class"
+	ErrorUnimplemented               ErrorCode = "unimplemented"
+	ErrorUnknownEvent                ErrorCode = "unknown_event"
 	ErrorUnprovenStop                ErrorCode = "unproven_stop"
 	ErrorUnresolvedIntents           ErrorCode = "unresolved_intents"
 	ErrorUserDisabled                ErrorCode = "user_disabled"
@@ -171,6 +184,7 @@ var ErrorRetry = map[ErrorCode]RetryDisposition{
 	ErrorExecutionModeNotGdd:         RetryNever,
 	ErrorForbidden:                   RetryNever,
 	ErrorFreshStagesRequired:         RetryNever,
+	ErrorGroupRevalidationRequired:   RetryNever,
 	ErrorHeadAdvanced:                RetryAfterRefresh,
 	ErrorHeldSteerUnknown:            RetryNever,
 	ErrorHostInstanceMismatch:        RetryNever,
@@ -180,12 +194,19 @@ var ErrorRetry = map[ErrorCode]RetryDisposition{
 	ErrorInstanceNotFound:            RetryNever,
 	ErrorIntentNotFound:              RetryNever,
 	ErrorInvalidAction:               RetryNever,
+	ErrorInvalidAgentProfile:         RetryNever,
 	ErrorInvalidCursor:               RetryNever,
+	ErrorInvalidDecision:             RetryNever,
+	ErrorInvalidDriverRevision:       RetryNever,
 	ErrorInvalidEnrollmentTokenClass: RetryNever,
 	ErrorInvalidParam:                RetryNever,
+	ErrorInvalidPlanItem:             RetryNever,
+	ErrorInvalidPlanState:            RetryNever,
 	ErrorInvalidProgress:             RetryNever,
 	ErrorInvalidReceipt:              RetryNever,
 	ErrorInvalidRequest:              RetryNever,
+	ErrorInvalidRevision:             RetryNever,
+	ErrorInvalidRun:                  RetryNever,
 	ErrorInvalidSeedReceipt:          RetryNever,
 	ErrorInvalidSeedRoomSeq:          RetryNever,
 	ErrorInvalidState:                RetryNever,
@@ -207,6 +228,7 @@ var ErrorRetry = map[ErrorCode]RetryDisposition{
 	ErrorOriginOrCsrfRejected:        RetryNever,
 	ErrorOwnershipLost:               RetryReconcile,
 	ErrorPhysicalAttemptsExhausted:   RetryBackoff,
+	ErrorPlanItemNotFound:            RetryNever,
 	ErrorPolicyDisabled:              RetryNever,
 	ErrorPortalShellNotBuilt:         RetryNever,
 	ErrorPosterPrincipalRequired:     RetryNever,
@@ -216,6 +238,7 @@ var ErrorRetry = map[ErrorCode]RetryDisposition{
 	ErrorProjectMismatch:             RetryNever,
 	ErrorProjectNotFound:             RetryNever,
 	ErrorProtocolRetired:             RetryNever,
+	ErrorProtocolVersionMismatch:     RetryNever,
 	ErrorProviderNotConfigured:       RetryNever,
 	ErrorRecallTokenRejected:         RetryNever,
 	ErrorRedactionVersionConflict:    RetryAfterRefresh,
@@ -254,6 +277,7 @@ var ErrorRetry = map[ErrorCode]RetryDisposition{
 	ErrorSwitchNotFound:              RetryNever,
 	ErrorTaskNotFound:                RetryNever,
 	ErrorTaskRoomMismatch:            RetryNever,
+	ErrorTaskRequired:                RetryNever,
 	ErrorTeammateNotFound:            RetryNever,
 	ErrorThreadNotFound:              RetryNever,
 	ErrorTokenRejected:               RetryNever,
@@ -265,6 +289,8 @@ var ErrorRetry = map[ErrorCode]RetryDisposition{
 	ErrorTurnNotActive:               RetryNever,
 	ErrorUnauthorized:                RetryNever,
 	ErrorUnauthorizedCredentialClass: RetryNever,
+	ErrorUnimplemented:               RetryNever,
+	ErrorUnknownEvent:                RetryNever,
 	ErrorUnprovenStop:                RetryReconcile,
 	ErrorUnresolvedIntents:           RetryNever,
 	ErrorUserDisabled:                RetryNever,

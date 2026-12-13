@@ -25,8 +25,8 @@ model WorkroomJoinResponseSnapshotWorktreeClaimOption1Value {
   instance_id: Uuid;
   worktree_id: Uuid;
   owner_run_id: Uuid;
-  active_switch_id: Uuid;
-  fenced_until_stop_of_run_id: Uuid;
+  active_switch_id: Uuid | null;
+  fenced_until_stop_of_run_id: Uuid | null;
   @minValue(1)
   @maxValue(9007199254740991)
   lock_version: int64;
@@ -237,8 +237,8 @@ model WorkroomJoinResponseRoomProjectionWorktreeClaimWorktreeClaimValueOption1Va
   instance_id: Uuid;
   worktree_id: Uuid;
   owner_run_id: Uuid;
-  active_switch_id: Uuid;
-  fenced_until_stop_of_run_id: Uuid;
+  active_switch_id: Uuid | null;
+  fenced_until_stop_of_run_id: Uuid | null;
   @minValue(1)
   @maxValue(9007199254740991)
   lock_version: int64;

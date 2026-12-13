@@ -30,7 +30,7 @@ func TestColdRestartUnpinnedTransientRediscoveryRetainsStageAndDrainsOnRecovery(
 	}
 	store := NewMemoryCursorStore()
 	ref := SourceRef{
-		Kind: "claude", SourceID: "claude:cold-transient", NativeSessionID: "s-ct",
+		Kind: "claude_code", SourceID: "claude:cold-transient", NativeSessionID: "s-ct",
 		CWD: subDir, ModifiedAt: time.Date(2026, 6, 1, 0, 0, 0, 0, time.UTC),
 	}
 	parseCalls := 0

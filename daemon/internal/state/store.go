@@ -275,7 +275,29 @@ CREATE TABLE IF NOT EXISTS external_effect_journals (
 	if err := s.migrateLegacyEnrollment(ctx); err != nil {
 		return err
 	}
-	return s.applyWorktreeSchema(ctx)
+	if err := s.applyWorktreeSchema(ctx); err != nil {
+		return err
+	}
+	return s.migrateHarnessKindAlias(ctx)
+}
+
+// migrateHarnessKindAlias rewrites the retired `claude` harness alias to the canonical
+// `claude_code` in every durable harness-kind column. It is idempotent: once no row carries
+// the alias both statements match nothing, and a legacy row that collides with an already
+// canonical launch row is dropped in favour of the canonical binding.
+func (s *Store) migrateHarnessKindAlias(ctx context.Context) error {
+	statements := []string{
+		`UPDATE OR IGNORE managed_launches SET harness_kind = 'claude_code' WHERE harness_kind = 'claude'`,
+		`DELETE FROM managed_launches WHERE harness_kind = 'claude'`,
+		`UPDATE switch_receipts SET source_harness_kind = 'claude_code' WHERE source_harness_kind = 'claude'`,
+		`UPDATE switch_seed_attempts SET target_kind = 'claude_code' WHERE target_kind = 'claude'`,
+	}
+	for _, statement := range statements {
+		if _, err := s.writeDB.ExecContext(ctx, statement); err != nil {
+			return fmt.Errorf("rewrite harness kind alias: %w", classify(err))
+		}
+	}
+	return nil
 }
 
 // migrateLegacyEnrollment atomically rebuilds any pre-keychain enrollment table (or recovers

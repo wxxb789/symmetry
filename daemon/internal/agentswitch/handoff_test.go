@@ -82,7 +82,7 @@ func baseRequest(t *testing.T) Request {
 		StagingRoot:  filepath.Join(t.TempDir(), "switch-staging"),
 		TargetKind:   "codex",
 		FromRunID:    testRunID,
-		Source:       Source{Provider: "claude", ID: "session-1"},
+		Source:       Source{Provider: "claude_code", ID: "session-1"},
 		Context: ContextInputs{
 			Attribution: "You are a supervised Symmetry agent.",
 			Contract:    "Keep the worktree dirty.",
@@ -220,7 +220,7 @@ func TestCCCInvocationAndContractParsing(t *testing.T) {
 	runner := &fakeRunner{output: []byte(`{"converted":true,"installed":true,"loaded":true,"seeded_target_session_id":"target","losses":{"encrypted_thinking_stripped":1,"role_flattened":2,"aborted_partial_tool":0,"truncated_tool_output":3,"fallback_constructed_context":0}}`)}
 	client := &Client{Runner: runner, Binary: "ccc", Timeout: time.Second}
 
-	conversion, err := client.Continue(context.Background(), t.TempDir(), Source{Provider: "claude", ID: "session-1"}, "codex", "/staging")
+	conversion, err := client.Continue(context.Background(), t.TempDir(), Source{Provider: "claude_code", ID: "session-1"}, "codex", "/staging")
 	if err != nil {
 		t.Fatalf("continue: %v", err)
 	}
@@ -239,17 +239,17 @@ func TestCCCInvocationAndContractParsing(t *testing.T) {
 
 func TestCCCMissingBinaryAndInvalidJSON(t *testing.T) {
 	missing := &Client{Runner: &fakeRunner{lookPathErr: errors.New("not found")}, Binary: "ccc"}
-	if _, err := missing.Continue(context.Background(), t.TempDir(), Source{Provider: "claude", ID: "s"}, "codex", "/staging"); !errors.Is(err, ErrCCCMissing) {
+	if _, err := missing.Continue(context.Background(), t.TempDir(), Source{Provider: "claude_code", ID: "s"}, "codex", "/staging"); !errors.Is(err, ErrCCCMissing) {
 		t.Fatalf("missing binary err = %v", err)
 	}
 
 	invalid := &Client{Runner: &fakeRunner{output: []byte(`{"converted":true}`)}, Binary: "ccc"}
-	if _, err := invalid.Continue(context.Background(), t.TempDir(), Source{Provider: "claude", ID: "s"}, "codex", "/staging"); err == nil {
+	if _, err := invalid.Continue(context.Background(), t.TempDir(), Source{Provider: "claude_code", ID: "s"}, "codex", "/staging"); err == nil {
 		t.Fatal("incomplete ccc json was accepted")
 	}
 
 	unsupported := &Client{Runner: &fakeRunner{}, Binary: "ccc"}
-	if _, err := unsupported.Continue(context.Background(), t.TempDir(), Source{Provider: "claude", ID: "s"}, "omo", "/staging"); err == nil {
+	if _, err := unsupported.Continue(context.Background(), t.TempDir(), Source{Provider: "claude_code", ID: "s"}, "omo", "/staging"); err == nil {
 		t.Fatal("unsupported target was accepted")
 	}
 }

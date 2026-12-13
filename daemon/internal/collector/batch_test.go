@@ -14,7 +14,7 @@ import (
 )
 
 func testBatchSource() BatchSource {
-	return BatchSource{HarnessKind: "claude", NativeSessionID: "session", Origin: OriginSymmetryRun}
+	return BatchSource{HarnessKind: "claude_code", NativeSessionID: "session", Origin: OriginSymmetryRun}
 }
 
 func batchTestTurns(count, contentSize int) []CollectedTurn {
@@ -171,7 +171,7 @@ func TestDecodeBoundedIngestBatchRejectsPayloadCapViolation(t *testing.T) {
 		InstanceID:    DefaultInstanceID,
 		Sessions: []ArchiveIngestSession{{
 			NativeSessionID: "session",
-			HarnessKind:     "claude",
+			HarnessKind:     "claude_code",
 			Origin:          OriginSymmetryRun,
 			StartedAt:       "2026-01-01T00:00:00Z",
 			LastActivityAt:  "2026-01-01T00:00:00Z",
@@ -216,7 +216,7 @@ func TestEncodeIngestBatchRoundTrip(t *testing.T) {
 	if decoded.Turns[0].ContentSHA256 != turns[0].ContentSHA256 {
 		t.Fatal("content digest mismatch")
 	}
-	if decoded.Source.HarnessKind != "claude" || decoded.Source.Origin != OriginSymmetryRun {
+	if decoded.Source.HarnessKind != "claude_code" || decoded.Source.Origin != OriginSymmetryRun {
 		t.Fatalf("source binding lost: %#v", decoded.Source)
 	}
 }

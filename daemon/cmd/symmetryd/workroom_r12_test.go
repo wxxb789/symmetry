@@ -431,7 +431,7 @@ func TestProviderStreamStrictValidationAndNonZeroExit(t *testing.T) {
 	rt := newTestRuntime(t, httptest.NewServer(http.NotFoundHandler()), "sym_inst_r12_p111")
 
 	// 1. Claude system frame without subtype=="init" MUST NOT start stream or consume seed!
-	clNoInit, _ := newSupervisedTurnBridge("r1", "t1", "w1", "tok", "claude", true, true, true, sink, rt, rt.boundary, nil)
+	clNoInit, _ := newSupervisedTurnBridge("r1", "t1", "w1", "tok", "claude_code", true, true, true, sink, rt, rt.boundary, nil)
 	clNoInit.BindExpectedSeed(1, strings.Repeat("a", 64))
 	_ = clNoInit.Drain(ctx, strings.NewReader(
 		`{"type":"system","session_id":"cl-no-init"}`+"\n"+
@@ -445,7 +445,7 @@ func TestProviderStreamStrictValidationAndNonZeroExit(t *testing.T) {
 	}
 
 	// 2a. Claude assistant tool_use with missing session_id MUST invalidate stream completeness (NOT observed clean)!
-	clMissingSess, _ := newSupervisedTurnBridge("r2", "t2", "w1", "tok", "claude", true, true, true, sink, rt, rt.boundary, nil)
+	clMissingSess, _ := newSupervisedTurnBridge("r2", "t2", "w1", "tok", "claude_code", true, true, true, sink, rt, rt.boundary, nil)
 	clMissingSess.BindExpectedSeed(1, strings.Repeat("a", 64))
 	_ = clMissingSess.Drain(ctx, strings.NewReader(
 		`{"type":"system","subtype":"init","session_id":"cl-sess-2"}`+"\n"+
@@ -460,7 +460,7 @@ func TestProviderStreamStrictValidationAndNonZeroExit(t *testing.T) {
 	}
 
 	// 2b. Well-formed Claude assistant frame carrying an explicitly DIFFERENT non-empty session_id may still be ignored!
-	clOtherSess, _ := newSupervisedTurnBridge("r2b", "t2b", "w1", "tok", "claude", true, true, true, sink, rt, rt.boundary, nil)
+	clOtherSess, _ := newSupervisedTurnBridge("r2b", "t2b", "w1", "tok", "claude_code", true, true, true, sink, rt, rt.boundary, nil)
 	clOtherSess.BindExpectedSeed(1, strings.Repeat("a", 64))
 	_ = clOtherSess.Drain(ctx, strings.NewReader(
 		`{"type":"system","subtype":"init","session_id":"cl-sess-2b"}`+"\n"+
@@ -483,7 +483,7 @@ func TestProviderStreamStrictValidationAndNonZeroExit(t *testing.T) {
 		"session_mismatch": `{"type":"result","subtype":"success","is_error":false,"session_id":"cl-OTHER"}`,
 	} {
 		t.Run("claude_"+name, func(t *testing.T) {
-			b, _ := newSupervisedTurnBridge("r3", "t3", "w1", "tok", "claude", true, true, true, sink, rt, rt.boundary, nil)
+			b, _ := newSupervisedTurnBridge("r3", "t3", "w1", "tok", "claude_code", true, true, true, sink, rt, rt.boundary, nil)
 			b.BindExpectedSeed(1, strings.Repeat("a", 64))
 			_ = b.Drain(ctx, strings.NewReader(
 				`{"type":"system","subtype":"init","session_id":"cl-err-1"}`+"\n"+resultFrame+"\n",

@@ -86,7 +86,7 @@ func TestEngineRefreshesSecretsAfterParseIncrementalBeforeStaging(t *testing.T) 
 	}
 
 	prov := &lateSecretProvider{
-		ref: SourceRef{Kind: "claude", SourceID: "src-late", NativeSessionID: "sess-late"},
+		ref: SourceRef{Kind: "claude_code", SourceID: "src-late", NativeSessionID: "sess-late"},
 		delta: ParseDelta{
 			IncarnationSeq: 1,
 			NextOffset:     64,
@@ -158,9 +158,9 @@ func TestHTTPUploaderEnforcesExactSessionAndIncarnationBijection(t *testing.T) {
 	const batchID = "11111111-1111-4111-8111-111111111111"
 
 	t.Run("swapped_multi_session_receipt_rejected", func(t *testing.T) {
-		reqBody := []byte(`{"schema_version":"symmetry.v2.archive_ingest_request","batch_id":"` + batchID + `","instance_id":"11111111-1111-4111-8111-111111111111","sessions":[{"harness_kind":"claude","native_session_id":"sess-alpha","turns":[{"incarnation_seq":1,"turn_seq":1}]},{"harness_kind":"codex","native_session_id":"sess-beta","turns":[{"incarnation_seq":1,"turn_seq":1}]}]}`)
+		reqBody := []byte(`{"schema_version":"symmetry.v2.archive_ingest_request","batch_id":"` + batchID + `","instance_id":"11111111-1111-4111-8111-111111111111","sessions":[{"harness_kind":"claude_code","native_session_id":"sess-alpha","turns":[{"incarnation_seq":1,"turn_seq":1}]},{"harness_kind":"codex","native_session_id":"sess-beta","turns":[{"incarnation_seq":1,"turn_seq":1}]}]}`)
 		// Swap sess-beta and sess-alpha in the 2xx ACK even though turn positions match.
-		swappedAck := []byte(`{"schema_version":"symmetry.v2.archive_ingest_response","batch_id":"` + batchID + `","replayed":false,"sessions":[{"session_id":"aaaaaaaa-aaaa-4aaa-8aaa-000000000001","harness_kind":"codex","native_session_id":"sess-beta","incarnation_seq":1,"turns":[{"turn_id":"bbbbbbbb-bbbb-4bbb-8bbb-000000000001","source_incarnation_seq":1,"incarnation_seq":1,"turn_seq":1,"replayed":false}]},{"session_id":"aaaaaaaa-aaaa-4aaa-8aaa-000000000002","harness_kind":"claude","native_session_id":"sess-alpha","incarnation_seq":1,"turns":[{"turn_id":"bbbbbbbb-bbbb-4bbb-8bbb-000000000002","source_incarnation_seq":1,"incarnation_seq":1,"turn_seq":1,"replayed":false}]}]}`)
+		swappedAck := []byte(`{"schema_version":"symmetry.v2.archive_ingest_response","batch_id":"` + batchID + `","replayed":false,"sessions":[{"session_id":"aaaaaaaa-aaaa-4aaa-8aaa-000000000001","harness_kind":"codex","native_session_id":"sess-beta","incarnation_seq":1,"turns":[{"turn_id":"bbbbbbbb-bbbb-4bbb-8bbb-000000000001","source_incarnation_seq":1,"incarnation_seq":1,"turn_seq":1,"replayed":false}]},{"session_id":"aaaaaaaa-aaaa-4aaa-8aaa-000000000002","harness_kind":"claude_code","native_session_id":"sess-alpha","incarnation_seq":1,"turns":[{"turn_id":"bbbbbbbb-bbbb-4bbb-8bbb-000000000002","source_incarnation_seq":1,"incarnation_seq":1,"turn_seq":1,"replayed":false}]}]}`)
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			w.Header().Set("content-type", "application/json")
 			_, _ = w.Write(swappedAck)
@@ -180,9 +180,9 @@ func TestHTTPUploaderEnforcesExactSessionAndIncarnationBijection(t *testing.T) {
 	})
 
 	t.Run("two_to_one_source_to_control_incarnation_collision_rejected", func(t *testing.T) {
-		reqBody := []byte(`{"schema_version":"symmetry.v2.archive_ingest_request","batch_id":"` + batchID + `","instance_id":"11111111-1111-4111-8111-111111111111","sessions":[{"harness_kind":"claude","native_session_id":"sess-collide","turns":[{"incarnation_seq":1,"turn_seq":1},{"incarnation_seq":2,"turn_seq":2}]}]}`)
+		reqBody := []byte(`{"schema_version":"symmetry.v2.archive_ingest_request","batch_id":"` + batchID + `","instance_id":"11111111-1111-4111-8111-111111111111","sessions":[{"harness_kind":"claude_code","native_session_id":"sess-collide","turns":[{"incarnation_seq":1,"turn_seq":1},{"incarnation_seq":2,"turn_seq":2}]}]}`)
 		// Both source incarnation 1 and source incarnation 2 claim Control incarnation 3.
-		collidingAck := []byte(`{"schema_version":"symmetry.v2.archive_ingest_response","batch_id":"` + batchID + `","replayed":false,"sessions":[{"session_id":"aaaaaaaa-aaaa-4aaa-8aaa-000000000001","harness_kind":"claude","native_session_id":"sess-collide","incarnation_seq":3,"turns":[{"turn_id":"bbbbbbbb-bbbb-4bbb-8bbb-000000000001","source_incarnation_seq":1,"incarnation_seq":3,"turn_seq":1,"replayed":false},{"turn_id":"bbbbbbbb-bbbb-4bbb-8bbb-000000000002","source_incarnation_seq":2,"incarnation_seq":3,"turn_seq":2,"replayed":false}]}]}`)
+		collidingAck := []byte(`{"schema_version":"symmetry.v2.archive_ingest_response","batch_id":"` + batchID + `","replayed":false,"sessions":[{"session_id":"aaaaaaaa-aaaa-4aaa-8aaa-000000000001","harness_kind":"claude_code","native_session_id":"sess-collide","incarnation_seq":3,"turns":[{"turn_id":"bbbbbbbb-bbbb-4bbb-8bbb-000000000001","source_incarnation_seq":1,"incarnation_seq":3,"turn_seq":1,"replayed":false},{"turn_id":"bbbbbbbb-bbbb-4bbb-8bbb-000000000002","source_incarnation_seq":2,"incarnation_seq":3,"turn_seq":2,"replayed":false}]}]}`)
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			w.Header().Set("content-type", "application/json")
 			_, _ = w.Write(collidingAck)
@@ -216,7 +216,7 @@ func TestHTTPUploaderEnforcesExactSessionAndIncarnationBijection(t *testing.T) {
 				"replayed":       false,
 				"sessions": []map[string]any{{
 					"session_id":        "aaaaaaaa-aaaa-4aaa-8aaa-000000000001",
-					"harness_kind":      "claude",
+					"harness_kind":      "claude_code",
 					"native_session_id": "sess-someone-else",
 					"incarnation_seq":   1,
 					"turns": []map[string]any{{
@@ -244,7 +244,7 @@ func TestHTTPUploaderEnforcesExactSessionAndIncarnationBijection(t *testing.T) {
 			t.Fatal(err)
 		}
 		prov := staticProvider{
-			ref: SourceRef{Kind: "claude", SourceID: "src-biject", NativeSessionID: "sess-real"},
+			ref: SourceRef{Kind: "claude_code", SourceID: "src-biject", NativeSessionID: "sess-real"},
 			delta: ParseDelta{
 				IncarnationSeq: 1,
 				NextOffset:     50,
@@ -279,7 +279,7 @@ func TestHTTPUploaderEnforcesExactSessionAndIncarnationBijection(t *testing.T) {
 	})
 
 	t.Run("decoder_rejects_missing_batch_id", func(t *testing.T) {
-		raw := []byte(`{"schema_version":"symmetry.v2.archive_ingest_request","instance_id":"11111111-1111-4111-8111-111111111111","sessions":[{"native_session_id":"sess-1","harness_kind":"claude","origin":"symmetry_run","started_at":"2026-12-01T10:00:00Z","last_activity_at":"2026-12-01T10:00:00Z","turns":[{"incarnation_seq":1,"turn_seq":1,"role":"user","content_text":"hi","content_sha256":"8f434346648f6b96df89dda901c5176b10a6d83961dd3c1ac88b59b2dc327aa4"}]}]}`)
+		raw := []byte(`{"schema_version":"symmetry.v2.archive_ingest_request","instance_id":"11111111-1111-4111-8111-111111111111","sessions":[{"native_session_id":"sess-1","harness_kind":"claude_code","origin":"symmetry_run","started_at":"2026-12-01T10:00:00Z","last_activity_at":"2026-12-01T10:00:00Z","turns":[{"incarnation_seq":1,"turn_seq":1,"role":"user","content_text":"hi","content_sha256":"8f434346648f6b96df89dda901c5176b10a6d83961dd3c1ac88b59b2dc327aa4"}]}]}`)
 		if _, err := decodeStrictArchiveIngestRequest(raw); !errors.Is(err, ErrInvalidBatch) {
 			t.Fatalf("expected ErrInvalidBatch for missing batch_id, got %v", err)
 		}
@@ -308,12 +308,12 @@ func TestManagedStageRetainedOnTransientGitProbeFailure(t *testing.T) {
 	var lookupCalls atomic.Int32
 	auth.SetManagedLookup(func(_ context.Context, harnessKind, nativeSessionID, ownerSessionID string) ([]ManagedWorktree, error) {
 		lookupCalls.Add(1)
-		if harnessKind == "claude" && (nativeSessionID == "sess-managed-p19" || ownerSessionID == "sess-managed-p19") {
+		if harnessKind == "claude_code" && (nativeSessionID == "sess-managed-p19" || ownerSessionID == "sess-managed-p19") {
 			return []ManagedWorktree{{
 				RunID:           runID,
 				RepositorySlug:  "org/managed-p19",
 				Path:            repoDir,
-				HarnessKind:     "claude",
+				HarnessKind:     "claude_code",
 				NativeSessionID: "sess-managed-p19",
 				Identity:        physID,
 			}}, nil
@@ -323,7 +323,7 @@ func TestManagedStageRetainedOnTransientGitProbeFailure(t *testing.T) {
 
 	store := NewMemoryCursorStore()
 	prov := staticProvider{
-		ref: SourceRef{Kind: "claude", SourceID: "src-managed-p19", NativeSessionID: "sess-managed-p19", CWD: repoDir},
+		ref: SourceRef{Kind: "claude_code", SourceID: "src-managed-p19", NativeSessionID: "sess-managed-p19", CWD: repoDir},
 		delta: ParseDelta{
 			IncarnationSeq: 1,
 			NextOffset:     88,
@@ -431,7 +431,7 @@ func TestConcurrentDiscoveryCannotDiscardStageWithInFlightUpload(t *testing.T) {
 
 	auth := &flippableAuthority{}
 	prov := staticProvider{
-		ref: SourceRef{Kind: "claude", SourceID: "src-p21-race", NativeSessionID: "sess-p21-race"},
+		ref: SourceRef{Kind: "claude_code", SourceID: "src-p21-race", NativeSessionID: "sess-p21-race"},
 		delta: ParseDelta{
 			IncarnationSeq: 1,
 			NextOffset:     120,

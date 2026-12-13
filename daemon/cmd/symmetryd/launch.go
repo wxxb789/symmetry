@@ -377,7 +377,7 @@ func inferLaunchHarnessKind(command string) string {
 	base := strings.ToLower(strings.TrimSuffix(filepath.Base(command), filepath.Ext(command)))
 	switch base {
 	case "claude", "claude-code":
-		return "claude"
+		return string(harness.ClaudeCode)
 	case "codex":
 		return "codex"
 	case "omp":

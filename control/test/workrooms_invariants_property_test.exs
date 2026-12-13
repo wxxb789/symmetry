@@ -67,7 +67,7 @@ defmodule SymmetryControl.Workrooms.InvariantsPropertyTest do
     task2 = task(project, other, %{host_instance_id: instance_record.id, worktree_id: worktree})
     room2 = workroom(project, %{task_id: task2, max_agent_hops: max_hops})
     run1 = run(instance_record, user, room, %{target_agent_profile: "codex", task_id: task})
-    run2 = run(instance_record, user, room, %{target_agent_profile: "claude", task_id: task})
+    run2 = run(instance_record, user, room, %{target_agent_profile: "claude_code", task_id: task})
     competing_run = run(instance_record, other, room2, %{target_agent_profile: "codex", task_id: task2})
     claim(instance_record, worktree, run1)
 
@@ -248,7 +248,7 @@ defmodule SymmetryControl.Workrooms.InvariantsPropertyTest do
   end
 
   defp apply_operation(operation, model, world) when operation in [:post_mention, :post_default] do
-    body = if operation == :post_mention, do: "@codex and @claude please continue", else: "plain human turn"
+    body = if operation == :post_mention, do: "@codex and @claude_code please continue", else: "plain human turn"
 
     {:ok, receipt} =
       Workrooms.post_message(world.room, user_credential(world.user), %{

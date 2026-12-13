@@ -1,4 +1,5 @@
 import * as v from "valibot";
+import { protocolValidators } from "@symmetry/contracts/browser";
 
 const MAX_SAFE = Number.MAX_SAFE_INTEGER;
 const INT32_MAX = 2_147_483_647;
@@ -503,34 +504,8 @@ export const CommandReceipt = v.object({
 });
 export type CommandReceipt = v.InferOutput<typeof CommandReceipt>;
 
-export const CommandErrorCode = v.picklist([
-  "driver_revision_mismatch",
-  "mode_generation_mismatch",
-  "stale_generation",
-  "driver_required",
-  "unauthorized",
-  "unauthorized_credential_class",
-  "forbidden",
-  "invalid",
-  "invalid_run",
-  "invalid_agent_profile",
-  "invalid_driver_revision",
-  "invalid_revision",
-  "invalid_decision",
-  "invalid_plan_item",
-  "invalid_plan_state",
-  "plan_item_not_found",
-  "approval_not_found",
-  "approval_expired",
-  "switch_in_progress",
-  "worktree_claim_not_found",
-  "worktree_claim_not_owned",
-  "run_not_active",
-  "idempotency_conflict",
-  "task_required",
-  "task_room_mismatch",
-  "unknown_event",
-]);
+/** The closed Error Catalog compiled from `contracts/spec/errors.tsp`. */
+export const CommandErrorCode = protocolValidators["error-code"];
 export type CommandErrorCode = v.InferOutput<typeof CommandErrorCode>;
 
 export const CommandRejection = v.object({

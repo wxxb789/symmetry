@@ -124,9 +124,9 @@ describe("SessionGate group revalidation", () => {
 
 describe("Portal sign-out UI controls", () => {
   it("guards re-entry across LeftRail and CommandPalette and surfaces failed sign-out inline", async () => {
-    const pending = Promise.withResolvers<{ readonly ok: true; readonly data: undefined } | { readonly ok: false; readonly error: { readonly kind: "http"; readonly status: number; readonly body: unknown } }>();
+    const pending = Promise.withResolvers<{ readonly ok: true; readonly data: undefined } | { readonly ok: false; readonly error: { readonly kind: "http"; readonly status: number; readonly body: unknown; readonly retry: "after_refresh" | "backoff" | "never" | "reconcile" | null } }>();
     const onLogout = vi
-      .fn<() => Promise<{ readonly ok: true; readonly data: undefined } | { readonly ok: false; readonly error: { readonly kind: "http"; readonly status: number; readonly body: unknown } }>>()
+      .fn<() => Promise<{ readonly ok: true; readonly data: undefined } | { readonly ok: false; readonly error: { readonly kind: "http"; readonly status: number; readonly body: unknown; readonly retry: "after_refresh" | "backoff" | "never" | "reconcile" | null } }>>()
       .mockReturnValueOnce(pending.promise)
       .mockResolvedValueOnce({ ok: true, data: undefined });
     const Router = createRouter({
@@ -161,7 +161,7 @@ describe("Portal sign-out UI controls", () => {
     await settle();
     expect(onLogout).toHaveBeenCalledTimes(1);
 
-    pending.resolve({ ok: false, error: { kind: "http", status: 502, body: { error: "bad_gateway" } } });
+    pending.resolve({ ok: false, error: { kind: "http", status: 502, body: { error: "bad_gateway" }, retry: "backoff" } });
     await settle();
     expect(screen.getByRole("alert").textContent).toContain("Sign-out failed");
     await userEvent.click(accountTrigger);

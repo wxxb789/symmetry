@@ -56,10 +56,10 @@ type EncodedBatch struct {
 	Payload           []byte `json:"payload"`
 }
 
-// IsValidWireHarnessKind reports whether kind is in the binding v2 schema enum.
+// IsValidWireHarnessKind reports whether kind is in the contract HarnessKind enum.
 func IsValidWireHarnessKind(kind string) bool {
 	switch kind {
-	case "claude", "codex", "omp", "pi", "omo", "opencode", "dsh", "antigravity":
+	case "claude_code", "codex", "omp", "pi", "omo", "opencode", "dsh", "antigravity", "copilot":
 		return true
 	default:
 		return false
@@ -429,7 +429,7 @@ func encodeChunk(source BatchSource, incarnationSeq int, turns []CollectedTurn) 
 }
 
 // marshalBatch serializes one batch strictly conforming to the binding v2 wire
-// schema `contracts/v2/archive-ingest-request.schema.json`. The deterministic
+// schema `contracts/generated/schemas/archive-ingest-request.schema.json`. The deterministic
 // UUID-form batch_id is derived from the canonical wire session/turn bytes so
 // ACK-loss replays are byte-identical and idempotent.
 func marshalBatch(source BatchSource, incarnationSeq int, turns []CollectedTurn) ([]byte, string, error) {
@@ -690,7 +690,7 @@ func readBounded(reader io.Reader, limit int) ([]byte, bool, error) {
 }
 
 // ValidateArchiveIngestRequest enforces every rule of
-// contracts/v2/archive-ingest-request.schema.json plus batch_id integrity.
+// contracts/generated/schemas/archive-ingest-request.schema.json plus batch_id integrity.
 func ValidateArchiveIngestRequest(req ArchiveIngestRequest) error {
 	if req.SchemaVersion != ArchiveIngestSchemaVersion {
 		return fmt.Errorf("%w: invalid schema_version %q", ErrInvalidBatch, req.SchemaVersion)

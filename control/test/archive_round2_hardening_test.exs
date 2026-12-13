@@ -329,7 +329,7 @@ defmodule SymmetryControl.ArchiveRound2HardeningTest do
     ingest!(
       ctx.token,
       body(ctx.instance, ctx.repository, [
-        %{"native_session_id" => src_native, "harness_kind" => "claude", "turns" => [turn(1, "v1")]}
+        %{"native_session_id" => src_native, "harness_kind" => "claude_code", "turns" => [turn(1, "v1")]}
       ])
     )
 
@@ -338,7 +338,7 @@ defmodule SymmetryControl.ArchiveRound2HardeningTest do
       ingest!(
         ctx.token,
         body(ctx.instance, ctx.repository, [
-          %{"native_session_id" => src_native, "harness_kind" => "claude", "turns" => [turn(1, "v2")]}
+          %{"native_session_id" => src_native, "harness_kind" => "claude_code", "turns" => [turn(1, "v2")]}
         ])
       )
 
@@ -353,7 +353,7 @@ defmodule SymmetryControl.ArchiveRound2HardeningTest do
             "native_session_id" => dst_native,
             "harness_kind" => "codex",
             "seeded_from_session_id" => src_native,
-            "seeded_from_harness_kind" => "claude",
+            "seeded_from_harness_kind" => "claude_code",
             "seeded_from_incarnation_seq" => 1,
             "seeded_up_to_turn_seq" => 1,
             "turns" => [turn(1, "v2", %{"is_imported_seed" => true}), turn(2, "child work")]

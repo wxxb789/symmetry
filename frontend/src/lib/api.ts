@@ -1,11 +1,12 @@
 import * as v from "valibot";
+import { PROTOCOL_VERSION, PROTOCOL_VERSION_HEADER, retryDisposition, type RetryDisposition } from "./protocol.ts";
 import { decodeWire, WIRE_MAX_BYTES, type WireError } from "./wire-json.ts";
 
 export type ApiError =
   | { readonly kind: "network" }
   | { readonly kind: "aborted" }
   | { readonly kind: "too_large" }
-  | { readonly kind: "http"; readonly status: number; readonly body: unknown }
+  | { readonly kind: "http"; readonly status: number; readonly body: unknown; readonly retry: RetryDisposition | null }
   | { readonly kind: "wire"; readonly error: WireError };
 
 export type ApiResult<T> = { readonly ok: true; readonly data: T } | { readonly ok: false; readonly error: ApiError };
@@ -84,7 +85,10 @@ async function readBounded(response: Response): Promise<Uint8Array | ApiError> {
 
 async function fetchBoundedBytes(url: string, options: RequestOptions): Promise<ApiResult<Uint8Array>> {
   const method = options.method ?? "GET";
-  const headers: Record<string, string> = { accept: "application/json" };
+  const headers: Record<string, string> = {
+    accept: "application/json",
+    [PROTOCOL_VERSION_HEADER]: PROTOCOL_VERSION,
+  };
   let body: string | URLSearchParams | undefined;
   if (options.form !== undefined) body = options.form;
   else if (options.body !== undefined) {
@@ -108,7 +112,8 @@ async function fetchBoundedBytes(url: string, options: RequestOptions): Promise<
   if (!(bytes instanceof Uint8Array)) return { ok: false, error: bytes };
   if (!response.ok) {
     const decoded = decodeWire(AnyJson, bytes);
-    const error: ApiError = { kind: "http", status: response.status, body: decoded.ok ? decoded.data : null };
+    const errorBody = decoded.ok ? decoded.data : null;
+    const error: ApiError = { kind: "http", status: response.status, body: errorBody, retry: retryDisposition(errorBody) };
     if (url.startsWith("/") && isGroupRevalidationError(error)) {
       for (const listener of Array.from(groupRevalidationListeners)) listener();
     }

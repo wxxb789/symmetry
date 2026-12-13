@@ -177,7 +177,7 @@ describe("auth against the v2 Control contracts", () => {
       "/portal/api/probe": () => json({ ok: true }),
     });
     const result502 = await logout();
-    expect(result502).toEqual({ ok: false, error: { kind: "http", status: 502, body: { error: "bad_gateway" } } });
+    expect(result502).toEqual({ ok: false, error: { kind: "http", status: 502, body: { error: "bad_gateway" }, retry: null } });
     expect(assigned).toEqual([]);
     expect(disconnectSpy).not.toHaveBeenCalled();
     await requestJson(v.unknown(), "/portal/api/probe", { method: "POST" });
@@ -185,7 +185,7 @@ describe("auth against the v2 Control contracts", () => {
 
     stubFetch({ "/portal/api/logout": () => json({ error: "invalid_csrf" }, 403) });
     const result403 = await logout();
-    expect(result403).toEqual({ ok: false, error: { kind: "http", status: 403, body: { error: "invalid_csrf" } } });
+    expect(result403).toEqual({ ok: false, error: { kind: "http", status: 403, body: { error: "invalid_csrf" }, retry: null } });
     expect(assigned).toEqual([]);
     expect(disconnectSpy).not.toHaveBeenCalled();
 

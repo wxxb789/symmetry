@@ -239,6 +239,9 @@ importers:
       '@solidjs/web':
         specifier: 2.0.5
         version: 2.0.5(solid-js@2.0.4)
+      '@symmetry/contracts':
+        specifier: workspace:*
+        version: link:../contracts
       '@tanstack/virtual-core':
         specifier: 3.19.16
         version: 3.19.16

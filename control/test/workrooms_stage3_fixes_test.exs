@@ -373,7 +373,7 @@ defmodule SymmetryControl.Workrooms.Stage3FixesTest do
     claim(ctx.inst_a, ctx.wt_a, run_a)
 
     # Unowned writer run cannot start_turn while run_a holds the claim.
-    other_run = run(ctx.inst_a, ctx.alice, ctx.room_a, %{task_id: ctx.task_a, target_agent_profile: "claude"})
+    other_run = run(ctx.inst_a, ctx.alice, ctx.room_a, %{task_id: ctx.task_a, target_agent_profile: "claude_code"})
 
     assert {:error, :worktree_claim_not_owned} =
              Workrooms.start_turn(other_run.run_id, run_credential(other_run), %{
@@ -388,7 +388,7 @@ defmodule SymmetryControl.Workrooms.Stage3FixesTest do
     {:ok, sw} =
       Workrooms.initiate_switch(ctx.task_a, user_credential(ctx.alice), %{
         from_run_id: run_a.run_id,
-        to_agent_profile: "claude",
+        to_agent_profile: "claude_code",
         expected_driver_revision: 1
       })
 
@@ -445,8 +445,8 @@ defmodule SymmetryControl.Workrooms.Stage3FixesTest do
         }
       })
 
-    {:ok, admitted} = Workrooms.admit_next(ctx.room_a, instance_credential(ctx.inst_a), %{target_agent_profile: "claude"})
-    assert admitted["target_agent_profile"] == "claude"
+    {:ok, admitted} = Workrooms.admit_next(ctx.room_a, instance_credential(ctx.inst_a), %{target_agent_profile: "claude_code"})
+    assert admitted["target_agent_profile"] == "claude_code"
     assert admitted["seed_payload"]["seeded_target_session_id"] == "seeded-claude-99"
     assert admitted["seed_payload"]["switch_id"] == sw.switch_id
     assert is_binary(admitted["canonical_seed_json"])
@@ -620,7 +620,7 @@ defmodule SymmetryControl.Workrooms.Stage3FixesTest do
     {:ok, sw} =
       Workrooms.initiate_switch(ctx.task_a, user_credential(ctx.alice), %{
         from_run_id: run_a.run_id,
-        to_agent_profile: "claude",
+        to_agent_profile: "claude_code",
         expected_driver_revision: 1
       })
 

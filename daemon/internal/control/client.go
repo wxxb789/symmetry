@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/wxxb789/symmetry/daemon/internal/contracts"
+	"github.com/wxxb789/symmetry/daemon/internal/contracts/gen"
 )
 
 const maxResponseBytes = 1 << 20
@@ -810,6 +811,7 @@ func (c *Client) doJSON(
 		return err
 	}
 	request.Header.Set("accept", "application/json")
+	request.Header.Set(gen.ProtocolVersionHeader, gen.ProtocolVersion)
 	if body != nil {
 		request.Header.Set("content-type", "application/json")
 	}

@@ -370,10 +370,26 @@
           "$ref": "uuid.schema.json"
         },
         "active_switch_id": {
-          "$ref": "uuid.schema.json"
+          "anyOf": [
+            {
+              "$ref": "uuid.schema.json"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "unevaluatedProperties": false
         },
         "fenced_until_stop_of_run_id": {
-          "$ref": "uuid.schema.json"
+          "anyOf": [
+            {
+              "$ref": "uuid.schema.json"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "unevaluatedProperties": false
         },
         "lock_version": {
           "type": "integer",
@@ -1193,10 +1209,26 @@
           "$ref": "uuid.schema.json"
         },
         "active_switch_id": {
-          "$ref": "uuid.schema.json"
+          "anyOf": [
+            {
+              "$ref": "uuid.schema.json"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "unevaluatedProperties": false
         },
         "fenced_until_stop_of_run_id": {
-          "$ref": "uuid.schema.json"
+          "anyOf": [
+            {
+              "$ref": "uuid.schema.json"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "unevaluatedProperties": false
         },
         "lock_version": {
           "type": "integer",

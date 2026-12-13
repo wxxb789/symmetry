@@ -1975,6 +1975,8 @@ export type components = {
             /** @enum {string} */
             readonly fresh_stages_required: "never";
             /** @enum {string} */
+            readonly group_revalidation_required: "never";
+            /** @enum {string} */
             readonly head_advanced: "after_refresh";
             /** @enum {string} */
             readonly held_steer_unknown: "never";
@@ -1993,17 +1995,31 @@ export type components = {
             /** @enum {string} */
             readonly invalid_action: "never";
             /** @enum {string} */
+            readonly invalid_agent_profile: "never";
+            /** @enum {string} */
             readonly invalid_cursor: "never";
+            /** @enum {string} */
+            readonly invalid_decision: "never";
+            /** @enum {string} */
+            readonly invalid_driver_revision: "never";
             /** @enum {string} */
             readonly invalid_enrollment_token_class: "never";
             /** @enum {string} */
             readonly invalid_param: "never";
+            /** @enum {string} */
+            readonly invalid_plan_item: "never";
+            /** @enum {string} */
+            readonly invalid_plan_state: "never";
             /** @enum {string} */
             readonly invalid_progress: "never";
             /** @enum {string} */
             readonly invalid_receipt: "never";
             /** @enum {string} */
             readonly invalid_request: "never";
+            /** @enum {string} */
+            readonly invalid_revision: "never";
+            /** @enum {string} */
+            readonly invalid_run: "never";
             /** @enum {string} */
             readonly invalid_seed_receipt: "never";
             /** @enum {string} */
@@ -2047,6 +2063,8 @@ export type components = {
             /** @enum {string} */
             readonly physical_attempts_exhausted: "backoff";
             /** @enum {string} */
+            readonly plan_item_not_found: "never";
+            /** @enum {string} */
             readonly policy_disabled: "never";
             /** @enum {string} */
             readonly portal_shell_not_built: "never";
@@ -2064,6 +2082,8 @@ export type components = {
             readonly project_not_found: "never";
             /** @enum {string} */
             readonly protocol_retired: "never";
+            /** @enum {string} */
+            readonly protocol_version_mismatch: "never";
             /** @enum {string} */
             readonly provider_not_configured: "never";
             /** @enum {string} */
@@ -2139,6 +2159,8 @@ export type components = {
             /** @enum {string} */
             readonly task_not_found: "never";
             /** @enum {string} */
+            readonly task_required: "never";
+            /** @enum {string} */
             readonly task_room_mismatch: "never";
             /** @enum {string} */
             readonly teammate_not_found: "never";
@@ -2163,6 +2185,10 @@ export type components = {
             /** @enum {string} */
             readonly unauthorized_credential_class: "never";
             /** @enum {string} */
+            readonly unimplemented: "never";
+            /** @enum {string} */
+            readonly unknown_event: "never";
+            /** @enum {string} */
             readonly unproven_stop: "reconcile";
             /** @enum {string} */
             readonly unresolved_intents: "never";
@@ -2184,7 +2210,7 @@ export type components = {
             readonly worktree_payload_path_mismatch: "never";
         };
         /** @enum {string} */
-        readonly ErrorCode: "action_key_mismatch" | "already_applied" | "already_redacted" | "approval_already_resolved" | "approval_expired" | "approval_not_found" | "batch_id_conflict" | "command_not_found" | "conflicting_disposition" | "covered_seq_mismatch" | "destination_immutable" | "dev_login_failed" | "dispatch_required" | "disposition_conflict" | "driver_mismatch" | "driver_required" | "driver_revision_mismatch" | "enrollment_rate_limited" | "entra_not_configured" | "event_not_found" | "execution_mode_mismatch" | "execution_mode_not_gdd" | "forbidden" | "fresh_stages_required" | "head_advanced" | "held_steer_unknown" | "host_instance_mismatch" | "idempotency_conflict" | "incarnation_overflow" | "instance_mismatch" | "instance_not_found" | "intent_not_found" | "invalid_action" | "invalid_cursor" | "invalid_enrollment_token_class" | "invalid_param" | "invalid_progress" | "invalid_receipt" | "invalid_request" | "invalid_seed_receipt" | "invalid_seed_room_seq" | "invalid_state" | "invalid_title" | "invalid_version" | "lease_expired" | "login_rejected" | "malformed_wire_json" | "missing_bundle" | "mode_generation_mismatch" | "no_runnable_request" | "non_contiguous_covered_seq" | "non_monotonic_covered_seq" | "not_admitted" | "not_found" | "not_pending" | "not_reconcilable" | "not_steer_tracker" | "origin_or_csrf_rejected" | "ownership_lost" | "physical_attempts_exhausted" | "policy_disabled" | "portal_shell_not_built" | "poster_principal_required" | "pr_is_draft" | "pr_not_open" | "producer_mismatch" | "project_mismatch" | "project_not_found" | "protocol_retired" | "provider_not_configured" | "recall_token_rejected" | "redaction_version_conflict" | "rejected" | "relay_candidate_mismatch" | "relay_consent_expired" | "relay_consent_required" | "relay_invalid_state" | "relay_not_found" | "replacement_owner_present" | "reply_not_stale" | "request_not_found" | "review_not_ready" | "review_stale" | "revision_quarantined" | "revision_rejected" | "revision_superseded" | "room_sequence_conflict" | "run_already_active" | "run_not_active" | "run_not_found" | "search_failed" | "search_timeout" | "seed_cut_mismatch" | "seed_receipt_required" | "stale_redaction_version" | "stale_room_seq" | "stop_not_proven" | "stop_proof_mismatch" | "subject_frozen" | "superseded" | "switch_already_active" | "switch_fence_lost" | "switch_identity_mismatch" | "switch_in_progress" | "switch_not_found" | "task_not_found" | "task_room_mismatch" | "teammate_not_found" | "thread_not_found" | "token_rejected" | "transition_identity_mismatch" | "tuple_mismatch" | "turn_already_active" | "turn_already_dispatched" | "turn_mismatch" | "turn_not_active" | "unauthorized" | "unauthorized_credential_class" | "unproven_stop" | "unresolved_intents" | "user_disabled" | "version_conflict" | "workroom_not_found" | "worktree_claim_not_found" | "worktree_claim_not_owned" | "worktree_claimed" | "worktree_not_found" | "worktree_payload_path_mismatch";
+        readonly ErrorCode: "action_key_mismatch" | "already_applied" | "already_redacted" | "approval_already_resolved" | "approval_expired" | "approval_not_found" | "batch_id_conflict" | "command_not_found" | "conflicting_disposition" | "covered_seq_mismatch" | "destination_immutable" | "dev_login_failed" | "dispatch_required" | "disposition_conflict" | "driver_mismatch" | "driver_required" | "driver_revision_mismatch" | "enrollment_rate_limited" | "entra_not_configured" | "event_not_found" | "execution_mode_mismatch" | "execution_mode_not_gdd" | "forbidden" | "fresh_stages_required" | "group_revalidation_required" | "head_advanced" | "held_steer_unknown" | "host_instance_mismatch" | "idempotency_conflict" | "incarnation_overflow" | "instance_mismatch" | "instance_not_found" | "intent_not_found" | "invalid_action" | "invalid_agent_profile" | "invalid_cursor" | "invalid_decision" | "invalid_driver_revision" | "invalid_enrollment_token_class" | "invalid_param" | "invalid_plan_item" | "invalid_plan_state" | "invalid_progress" | "invalid_receipt" | "invalid_request" | "invalid_revision" | "invalid_run" | "invalid_seed_receipt" | "invalid_seed_room_seq" | "invalid_state" | "invalid_title" | "invalid_version" | "lease_expired" | "login_rejected" | "malformed_wire_json" | "missing_bundle" | "mode_generation_mismatch" | "no_runnable_request" | "non_contiguous_covered_seq" | "non_monotonic_covered_seq" | "not_admitted" | "not_found" | "not_pending" | "not_reconcilable" | "not_steer_tracker" | "origin_or_csrf_rejected" | "ownership_lost" | "physical_attempts_exhausted" | "plan_item_not_found" | "policy_disabled" | "portal_shell_not_built" | "poster_principal_required" | "pr_is_draft" | "pr_not_open" | "producer_mismatch" | "project_mismatch" | "project_not_found" | "protocol_retired" | "protocol_version_mismatch" | "provider_not_configured" | "recall_token_rejected" | "redaction_version_conflict" | "rejected" | "relay_candidate_mismatch" | "relay_consent_expired" | "relay_consent_required" | "relay_invalid_state" | "relay_not_found" | "replacement_owner_present" | "reply_not_stale" | "request_not_found" | "review_not_ready" | "review_stale" | "revision_quarantined" | "revision_rejected" | "revision_superseded" | "room_sequence_conflict" | "run_already_active" | "run_not_active" | "run_not_found" | "search_failed" | "search_timeout" | "seed_cut_mismatch" | "seed_receipt_required" | "stale_redaction_version" | "stale_room_seq" | "stop_not_proven" | "stop_proof_mismatch" | "subject_frozen" | "superseded" | "switch_already_active" | "switch_fence_lost" | "switch_identity_mismatch" | "switch_in_progress" | "switch_not_found" | "task_not_found" | "task_room_mismatch" | "task_required" | "teammate_not_found" | "thread_not_found" | "token_rejected" | "transition_identity_mismatch" | "tuple_mismatch" | "turn_already_active" | "turn_already_dispatched" | "turn_mismatch" | "turn_not_active" | "unauthorized" | "unauthorized_credential_class" | "unimplemented" | "unknown_event" | "unproven_stop" | "unresolved_intents" | "user_disabled" | "version_conflict" | "workroom_not_found" | "worktree_claim_not_found" | "worktree_claim_not_owned" | "worktree_claimed" | "worktree_not_found" | "worktree_payload_path_mismatch";
         readonly FleetJoinReply: {
             readonly presence_state: unknown;
             readonly team_id: components["schemas"]["Uuid"];
@@ -3436,8 +3462,8 @@ export type components = {
         };
         readonly WorkroomJoinResponseRoomProjectionWorktreeClaimWorktreeClaimValue: null | components["schemas"]["WorkroomJoinResponseRoomProjectionWorktreeClaimWorktreeClaimValueOption1Value"];
         readonly WorkroomJoinResponseRoomProjectionWorktreeClaimWorktreeClaimValueOption1Value: {
-            readonly active_switch_id: components["schemas"]["Uuid"];
-            readonly fenced_until_stop_of_run_id: components["schemas"]["Uuid"];
+            readonly active_switch_id: components["schemas"]["Uuid"] | null;
+            readonly fenced_until_stop_of_run_id: components["schemas"]["Uuid"] | null;
             readonly instance_id: components["schemas"]["Uuid"];
             /** Format: int64 */
             readonly lock_version: number;
@@ -3547,8 +3573,8 @@ export type components = {
         };
         readonly WorkroomJoinResponseSnapshotRecentEventsItemUnion: components["schemas"]["WorkroomJoinResponseRoomEvent"] | components["schemas"]["WorkroomJoinResponseQuarantinedTombstone"];
         readonly WorkroomJoinResponseSnapshotWorktreeClaimOption1Value: {
-            readonly active_switch_id: components["schemas"]["Uuid"];
-            readonly fenced_until_stop_of_run_id: components["schemas"]["Uuid"];
+            readonly active_switch_id: components["schemas"]["Uuid"] | null;
+            readonly fenced_until_stop_of_run_id: components["schemas"]["Uuid"] | null;
             readonly instance_id: components["schemas"]["Uuid"];
             /** Format: int64 */
             readonly lock_version: number;
