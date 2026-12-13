@@ -416,7 +416,7 @@ defmodule SymmetryControlWeb.HarnessWorktreeTest do
       )
 
     assert turn_completion.status == 400
-    assert json_body(turn_completion)["code"] == "schema_invalid"
+    assert json_body(turn_completion)["context"]["class"] == "schema_invalid"
   end
 
   test "a writer claim binds the exact session and refuses a readonly run", %{conn: conn} do
@@ -795,7 +795,7 @@ defmodule SymmetryControlWeb.HarnessWorktreeTest do
       )
 
     assert declined.status == 400
-    assert json_body(declined)["code"] == "schema_invalid"
+    assert json_body(declined)["context"]["class"] == "schema_invalid"
 
     stale =
       conn
@@ -985,7 +985,7 @@ defmodule SymmetryControlWeb.HarnessWorktreeTest do
       |> raw_put("/api/v2/instances/#{identity.instance.id}/worktrees/#{@local_id}", duplicate)
 
     assert response.status == 400
-    assert json_body(response)["code"] == "duplicate_key"
+    assert json_body(response)["context"]["class"] == "duplicate_key"
   end
 
   defp raw_put(conn, path, body) do

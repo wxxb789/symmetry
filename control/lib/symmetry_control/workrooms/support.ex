@@ -5,6 +5,7 @@ defmodule SymmetryControl.Workrooms.Support do
 
   alias SymmetryControl.Accounts.Credential
   alias SymmetryControl.Repo
+  alias SymmetryControl.UUID
 
   @active_agent_run_states ["claimed", "running", "stopping"]
   @agent_run_kinds ["gdd_stage", "gate_check", "external_effect"]
@@ -85,17 +86,14 @@ defmodule SymmetryControl.Workrooms.Support do
     end
   end
 
-  @spec cast_uuid(String.t()) :: {:ok, Ecto.UUID.t()} | :error
-  def cast_uuid(value), do: Ecto.UUID.cast(value)
+  @spec cast_uuid(term()) :: {:ok, Ecto.UUID.t()} | :error
+  def cast_uuid(value), do: UUID.cast(value)
 
   @spec uuid_string(term()) :: term()
-  def uuid_string(<<_::128>> = value), do: Ecto.UUID.load!(value)
-  def uuid_string(value), do: value
+  def uuid_string(value), do: UUID.string(value)
 
   @spec dump_uuid(term()) :: term()
-  def dump_uuid(nil), do: nil
-  def dump_uuid(<<_::128>> = value), do: value
-  def dump_uuid(value), do: Ecto.UUID.dump!(value)
+  def dump_uuid(value), do: UUID.dump(value)
 
   @spec truncate_utf8_bytes(String.t(), non_neg_integer()) :: String.t()
   def truncate_utf8_bytes(text, limit) when byte_size(text) <= limit, do: text

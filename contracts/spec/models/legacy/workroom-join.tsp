@@ -183,7 +183,7 @@ model WorkroomJoinResponseSnapshotLatestSwitchOption1Value {
   @maxLength(128)
   to_agent_profile?: (string | null);
   state: "pending" | "stop_proven" | "completed" | "aborted" | "superseded";
-  fidelity?: (unknown | null);
+  fidelity?: Record<unknown> | null;
   @maxLength(4096)
   error?: (string | null);
   updated_at?: (string | null);
@@ -331,7 +331,7 @@ model WorkroomJoinResponseRoomProjectionLatestSwitchLatestSwitchValueOption1Valu
   @maxLength(128)
   to_agent_profile?: (string | null);
   state: "pending" | "stop_proven" | "completed" | "aborted" | "superseded";
-  fidelity?: (unknown | null);
+  fidelity?: Record<unknown> | null;
   @maxLength(4096)
   error?: (string | null);
   updated_at?: (string | null);

@@ -3,18 +3,18 @@ defmodule SymmetryControlWeb.AuthController do
 
   alias SymmetryControl.Accounts
   alias SymmetryControl.Settings
-  alias SymmetryControlWeb.ContractRequest
+  alias SymmetryControlWeb.Protocol
   alias SymmetryControlWeb.SessionCookie
+  alias SymmetryControlWeb.WireErrors
 
   def login_start(conn, _params) do
-    case ContractRequest.decode(conn, :login_start_request) do
+    case Protocol.decode(conn) do
       {:ok, attrs} ->
         case Accounts.start_login(attrs["code_challenge"], attrs["return_to"]) do
           {:ok, %{state: state, binding: binding, authorize_url: url, expires_at: expires_at}} ->
             conn
             |> SessionCookie.put_login(binding, Settings.login_transaction_max_age_seconds())
-            |> put_status(:created)
-            |> json(%{
+            |> Protocol.json(:created, %{
               "schema_version" => "symmetry.v2.login_start_response",
               "state" => state,
               "authorize_url" => url,
@@ -22,16 +22,16 @@ defmodule SymmetryControlWeb.AuthController do
             })
 
           {:error, :entra_not_configured} ->
-            error(conn, :service_unavailable, "entra_not_configured")
+            WireErrors.error(conn, :entra_not_configured)
         end
 
       {:error, code, message} ->
-        ContractRequest.malformed(conn, code, message)
+        WireErrors.malformed(conn, code, message)
     end
   end
 
   def create_session(conn, _params) do
-    case ContractRequest.decode(conn, :login_session_request) do
+    case Protocol.decode(conn) do
       {:ok, attrs} ->
         binding = SessionCookie.read_login(conn)
 
@@ -40,15 +40,14 @@ defmodule SymmetryControlWeb.AuthController do
             conn
             |> SessionCookie.delete_login()
             |> SessionCookie.put_session(raw_token, Settings.session_max_age_seconds())
-            |> put_status(:created)
-            |> json(SessionCookie.auth_payload(user, raw_token, session.expires_at))
+            |> Protocol.json(:created, SessionCookie.auth_payload(user, raw_token, session.expires_at))
 
           {:error, reason} ->
             login_error(conn, reason)
         end
 
       {:error, code, message} ->
-        ContractRequest.malformed(conn, code, message)
+        WireErrors.malformed(conn, code, message)
     end
   end
 
@@ -60,7 +59,7 @@ defmodule SymmetryControlWeb.AuthController do
       |> SessionCookie.auth_payload(credential.raw_token, credential.expires_at)
       |> Map.put("group_revalidation_required", Accounts.group_revalidation_required?(credential))
 
-    json(conn, payload)
+    Protocol.json(conn, :ok, payload)
   end
 
   def logout(conn, _params) do
@@ -73,16 +72,15 @@ defmodule SymmetryControlWeb.AuthController do
   end
 
   defp login_error(conn, {:entra, reason}) when reason in [:group_claim_unresolved, :group_required] do
-    error(conn, :forbidden, Atom.to_string(reason))
+    WireErrors.error(conn, reason, status: 403)
   end
 
   defp login_error(conn, {:entra, reason}) do
-    conn
-    |> put_status(:unauthorized)
-    |> json(%{"error" => "token_rejected", "code" => Atom.to_string(reason)})
+    WireErrors.error(conn, :token_rejected, status: 401, context: %{code: WireErrors.entra_code(reason)})
   end
 
-  defp login_error(conn, :user_disabled), do: error(conn, :forbidden, "user_disabled")
+  defp login_error(conn, :user_disabled), do: WireErrors.error(conn, :user_disabled)
+  defp login_error(conn, :login_rejected), do: WireErrors.error(conn, :login_rejected)
 
   defp login_error(conn, reason)
        when reason in [
@@ -92,14 +90,8 @@ defmodule SymmetryControlWeb.AuthController do
               :browser_binding_mismatch,
               :nonce_mismatch
             ] do
-    error(conn, :unauthorized, Atom.to_string(reason))
+    WireErrors.error(conn, reason, status: 401)
   end
 
-  defp login_error(conn, _reason), do: error(conn, :unauthorized, "login_rejected")
-
-  defp error(conn, status, code) do
-    conn
-    |> put_status(status)
-    |> json(%{"error" => code})
-  end
+  defp login_error(conn, _reason), do: WireErrors.error(conn, :login_rejected)
 end

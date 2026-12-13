@@ -18,7 +18,9 @@
     },
     "worktree_claim": {
       "anyOf": [
-        {},
+        {
+          "$ref": "#/$defs/RecordUnknown"
+        },
         {
           "type": "null"
         }
@@ -38,7 +40,9 @@
     },
     "gdd_stage": {
       "anyOf": [
-        {},
+        {
+          "$ref": "#/$defs/RecordUnknown"
+        },
         {
           "type": "null"
         }
@@ -53,7 +57,9 @@
     },
     "diff": {
       "anyOf": [
-        {},
+        {
+          "$ref": "#/$defs/RecordUnknown"
+        },
         {
           "type": "null"
         }
@@ -68,7 +74,9 @@
     },
     "latest_switch": {
       "anyOf": [
-        {},
+        {
+          "$ref": "#/$defs/RecordUnknown"
+        },
         {
           "type": "null"
         }
@@ -80,5 +88,12 @@
   "required": [
     "workroom_id"
   ],
+  "$defs": {
+    "RecordUnknown": {
+      "type": "object",
+      "properties": {},
+      "unevaluatedProperties": {}
+    }
+  },
   "additionalProperties": false
 }

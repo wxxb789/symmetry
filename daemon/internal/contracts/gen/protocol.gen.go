@@ -16,291 +16,483 @@ const (
 type ErrorCode string
 
 const (
-	ErrorActionKeyMismatch           ErrorCode = "action_key_mismatch"
-	ErrorAlreadyApplied              ErrorCode = "already_applied"
-	ErrorAlreadyRedacted             ErrorCode = "already_redacted"
-	ErrorApprovalAlreadyResolved     ErrorCode = "approval_already_resolved"
-	ErrorApprovalExpired             ErrorCode = "approval_expired"
-	ErrorApprovalNotFound            ErrorCode = "approval_not_found"
-	ErrorBatchIdConflict             ErrorCode = "batch_id_conflict"
-	ErrorCommandNotFound             ErrorCode = "command_not_found"
-	ErrorConflictingDisposition      ErrorCode = "conflicting_disposition"
-	ErrorCoveredSeqMismatch          ErrorCode = "covered_seq_mismatch"
-	ErrorDestinationImmutable        ErrorCode = "destination_immutable"
-	ErrorDevLoginFailed              ErrorCode = "dev_login_failed"
-	ErrorDispatchRequired            ErrorCode = "dispatch_required"
-	ErrorDispositionConflict         ErrorCode = "disposition_conflict"
-	ErrorDriverMismatch              ErrorCode = "driver_mismatch"
-	ErrorDriverRequired              ErrorCode = "driver_required"
-	ErrorDriverRevisionMismatch      ErrorCode = "driver_revision_mismatch"
-	ErrorEnrollmentRateLimited       ErrorCode = "enrollment_rate_limited"
-	ErrorEntraNotConfigured          ErrorCode = "entra_not_configured"
-	ErrorEventNotFound               ErrorCode = "event_not_found"
-	ErrorExecutionModeMismatch       ErrorCode = "execution_mode_mismatch"
-	ErrorExecutionModeNotGdd         ErrorCode = "execution_mode_not_gdd"
-	ErrorForbidden                   ErrorCode = "forbidden"
-	ErrorFreshStagesRequired         ErrorCode = "fresh_stages_required"
-	ErrorGroupRevalidationRequired   ErrorCode = "group_revalidation_required"
-	ErrorHeadAdvanced                ErrorCode = "head_advanced"
-	ErrorHeldSteerUnknown            ErrorCode = "held_steer_unknown"
-	ErrorHostInstanceMismatch        ErrorCode = "host_instance_mismatch"
-	ErrorIdempotencyConflict         ErrorCode = "idempotency_conflict"
-	ErrorIncarnationOverflow         ErrorCode = "incarnation_overflow"
-	ErrorInstanceMismatch            ErrorCode = "instance_mismatch"
-	ErrorInstanceNotFound            ErrorCode = "instance_not_found"
-	ErrorIntentNotFound              ErrorCode = "intent_not_found"
-	ErrorInvalidAction               ErrorCode = "invalid_action"
-	ErrorInvalidAgentProfile         ErrorCode = "invalid_agent_profile"
-	ErrorInvalidCursor               ErrorCode = "invalid_cursor"
-	ErrorInvalidDecision             ErrorCode = "invalid_decision"
-	ErrorInvalidDriverRevision       ErrorCode = "invalid_driver_revision"
-	ErrorInvalidEnrollmentTokenClass ErrorCode = "invalid_enrollment_token_class"
-	ErrorInvalidParam                ErrorCode = "invalid_param"
-	ErrorInvalidPlanItem             ErrorCode = "invalid_plan_item"
-	ErrorInvalidPlanState            ErrorCode = "invalid_plan_state"
-	ErrorInvalidProgress             ErrorCode = "invalid_progress"
-	ErrorInvalidReceipt              ErrorCode = "invalid_receipt"
-	ErrorInvalidRequest              ErrorCode = "invalid_request"
-	ErrorInvalidRevision             ErrorCode = "invalid_revision"
-	ErrorInvalidRun                  ErrorCode = "invalid_run"
-	ErrorInvalidSeedReceipt          ErrorCode = "invalid_seed_receipt"
-	ErrorInvalidSeedRoomSeq          ErrorCode = "invalid_seed_room_seq"
-	ErrorInvalidState                ErrorCode = "invalid_state"
-	ErrorInvalidTitle                ErrorCode = "invalid_title"
-	ErrorInvalidVersion              ErrorCode = "invalid_version"
-	ErrorLeaseExpired                ErrorCode = "lease_expired"
-	ErrorLoginRejected               ErrorCode = "login_rejected"
-	ErrorMalformedWireJson           ErrorCode = "malformed_wire_json"
-	ErrorMissingBundle               ErrorCode = "missing_bundle"
-	ErrorModeGenerationMismatch      ErrorCode = "mode_generation_mismatch"
-	ErrorNoRunnableRequest           ErrorCode = "no_runnable_request"
-	ErrorNonContiguousCoveredSeq     ErrorCode = "non_contiguous_covered_seq"
-	ErrorNonMonotonicCoveredSeq      ErrorCode = "non_monotonic_covered_seq"
-	ErrorNotAdmitted                 ErrorCode = "not_admitted"
-	ErrorNotFound                    ErrorCode = "not_found"
-	ErrorNotPending                  ErrorCode = "not_pending"
-	ErrorNotReconcilable             ErrorCode = "not_reconcilable"
-	ErrorNotSteerTracker             ErrorCode = "not_steer_tracker"
-	ErrorOriginOrCsrfRejected        ErrorCode = "origin_or_csrf_rejected"
-	ErrorOwnershipLost               ErrorCode = "ownership_lost"
-	ErrorPhysicalAttemptsExhausted   ErrorCode = "physical_attempts_exhausted"
-	ErrorPlanItemNotFound            ErrorCode = "plan_item_not_found"
-	ErrorPolicyDisabled              ErrorCode = "policy_disabled"
-	ErrorPortalShellNotBuilt         ErrorCode = "portal_shell_not_built"
-	ErrorPosterPrincipalRequired     ErrorCode = "poster_principal_required"
-	ErrorPrIsDraft                   ErrorCode = "pr_is_draft"
-	ErrorPrNotOpen                   ErrorCode = "pr_not_open"
-	ErrorProducerMismatch            ErrorCode = "producer_mismatch"
-	ErrorProjectMismatch             ErrorCode = "project_mismatch"
-	ErrorProjectNotFound             ErrorCode = "project_not_found"
-	ErrorProtocolRetired             ErrorCode = "protocol_retired"
-	ErrorProtocolVersionMismatch     ErrorCode = "protocol_version_mismatch"
-	ErrorProviderNotConfigured       ErrorCode = "provider_not_configured"
-	ErrorRecallTokenRejected         ErrorCode = "recall_token_rejected"
-	ErrorRedactionVersionConflict    ErrorCode = "redaction_version_conflict"
-	ErrorRejected                    ErrorCode = "rejected"
-	ErrorRelayCandidateMismatch      ErrorCode = "relay_candidate_mismatch"
-	ErrorRelayConsentExpired         ErrorCode = "relay_consent_expired"
-	ErrorRelayConsentRequired        ErrorCode = "relay_consent_required"
-	ErrorRelayInvalidState           ErrorCode = "relay_invalid_state"
-	ErrorRelayNotFound               ErrorCode = "relay_not_found"
-	ErrorReplacementOwnerPresent     ErrorCode = "replacement_owner_present"
-	ErrorReplyNotStale               ErrorCode = "reply_not_stale"
-	ErrorRequestNotFound             ErrorCode = "request_not_found"
-	ErrorReviewNotReady              ErrorCode = "review_not_ready"
-	ErrorReviewStale                 ErrorCode = "review_stale"
-	ErrorRevisionQuarantined         ErrorCode = "revision_quarantined"
-	ErrorRevisionRejected            ErrorCode = "revision_rejected"
-	ErrorRevisionSuperseded          ErrorCode = "revision_superseded"
-	ErrorRoomSequenceConflict        ErrorCode = "room_sequence_conflict"
-	ErrorRunAlreadyActive            ErrorCode = "run_already_active"
-	ErrorRunNotActive                ErrorCode = "run_not_active"
-	ErrorRunNotFound                 ErrorCode = "run_not_found"
-	ErrorSearchFailed                ErrorCode = "search_failed"
-	ErrorSearchTimeout               ErrorCode = "search_timeout"
-	ErrorSeedCutMismatch             ErrorCode = "seed_cut_mismatch"
-	ErrorSeedReceiptRequired         ErrorCode = "seed_receipt_required"
-	ErrorStaleRedactionVersion       ErrorCode = "stale_redaction_version"
-	ErrorStaleRoomSeq                ErrorCode = "stale_room_seq"
-	ErrorStopNotProven               ErrorCode = "stop_not_proven"
-	ErrorStopProofMismatch           ErrorCode = "stop_proof_mismatch"
-	ErrorSubjectFrozen               ErrorCode = "subject_frozen"
-	ErrorSuperseded                  ErrorCode = "superseded"
-	ErrorSwitchAlreadyActive         ErrorCode = "switch_already_active"
-	ErrorSwitchFenceLost             ErrorCode = "switch_fence_lost"
-	ErrorSwitchIdentityMismatch      ErrorCode = "switch_identity_mismatch"
-	ErrorSwitchInProgress            ErrorCode = "switch_in_progress"
-	ErrorSwitchNotFound              ErrorCode = "switch_not_found"
-	ErrorTaskNotFound                ErrorCode = "task_not_found"
-	ErrorTaskRoomMismatch            ErrorCode = "task_room_mismatch"
-	ErrorTaskRequired                ErrorCode = "task_required"
-	ErrorTeammateNotFound            ErrorCode = "teammate_not_found"
-	ErrorThreadNotFound              ErrorCode = "thread_not_found"
-	ErrorTokenRejected               ErrorCode = "token_rejected"
-	ErrorTransitionIdentityMismatch  ErrorCode = "transition_identity_mismatch"
-	ErrorTupleMismatch               ErrorCode = "tuple_mismatch"
-	ErrorTurnAlreadyActive           ErrorCode = "turn_already_active"
-	ErrorTurnAlreadyDispatched       ErrorCode = "turn_already_dispatched"
-	ErrorTurnMismatch                ErrorCode = "turn_mismatch"
-	ErrorTurnNotActive               ErrorCode = "turn_not_active"
-	ErrorUnauthorized                ErrorCode = "unauthorized"
-	ErrorUnauthorizedCredentialClass ErrorCode = "unauthorized_credential_class"
-	ErrorUnimplemented               ErrorCode = "unimplemented"
-	ErrorUnknownEvent                ErrorCode = "unknown_event"
-	ErrorUnprovenStop                ErrorCode = "unproven_stop"
-	ErrorUnresolvedIntents           ErrorCode = "unresolved_intents"
-	ErrorUserDisabled                ErrorCode = "user_disabled"
-	ErrorVersionConflict             ErrorCode = "version_conflict"
-	ErrorWorkroomNotFound            ErrorCode = "workroom_not_found"
-	ErrorWorktreeClaimNotFound       ErrorCode = "worktree_claim_not_found"
-	ErrorWorktreeClaimNotOwned       ErrorCode = "worktree_claim_not_owned"
-	ErrorWorktreeClaimed             ErrorCode = "worktree_claimed"
-	ErrorWorktreeNotFound            ErrorCode = "worktree_not_found"
-	ErrorWorktreePayloadPathMismatch ErrorCode = "worktree_payload_path_mismatch"
+	ErrorActionKeyMismatch                    ErrorCode = "action_key_mismatch"
+	ErrorAlreadyApplied                       ErrorCode = "already_applied"
+	ErrorAlreadyRedacted                      ErrorCode = "already_redacted"
+	ErrorApprovalAlreadyResolved              ErrorCode = "approval_already_resolved"
+	ErrorApprovalExpired                      ErrorCode = "approval_expired"
+	ErrorApprovalNotFound                     ErrorCode = "approval_not_found"
+	ErrorBatchIdConflict                      ErrorCode = "batch_id_conflict"
+	ErrorCommandNotFound                      ErrorCode = "command_not_found"
+	ErrorConflictingDisposition               ErrorCode = "conflicting_disposition"
+	ErrorCoveredSeqMismatch                   ErrorCode = "covered_seq_mismatch"
+	ErrorDestinationImmutable                 ErrorCode = "destination_immutable"
+	ErrorDevLoginFailed                       ErrorCode = "dev_login_failed"
+	ErrorDispatchRequired                     ErrorCode = "dispatch_required"
+	ErrorDispositionConflict                  ErrorCode = "disposition_conflict"
+	ErrorDriverMismatch                       ErrorCode = "driver_mismatch"
+	ErrorDriverRequired                       ErrorCode = "driver_required"
+	ErrorDriverRevisionMismatch               ErrorCode = "driver_revision_mismatch"
+	ErrorEnrollmentRateLimited                ErrorCode = "enrollment_rate_limited"
+	ErrorEntraNotConfigured                   ErrorCode = "entra_not_configured"
+	ErrorEventNotFound                        ErrorCode = "event_not_found"
+	ErrorExecutionModeMismatch                ErrorCode = "execution_mode_mismatch"
+	ErrorExecutionModeNotGdd                  ErrorCode = "execution_mode_not_gdd"
+	ErrorForbidden                            ErrorCode = "forbidden"
+	ErrorFreshStagesRequired                  ErrorCode = "fresh_stages_required"
+	ErrorGroupRevalidationRequired            ErrorCode = "group_revalidation_required"
+	ErrorHeadAdvanced                         ErrorCode = "head_advanced"
+	ErrorHeldSteerUnknown                     ErrorCode = "held_steer_unknown"
+	ErrorHostInstanceMismatch                 ErrorCode = "host_instance_mismatch"
+	ErrorIdempotencyConflict                  ErrorCode = "idempotency_conflict"
+	ErrorIncarnationOverflow                  ErrorCode = "incarnation_overflow"
+	ErrorInstanceMismatch                     ErrorCode = "instance_mismatch"
+	ErrorInstanceNotFound                     ErrorCode = "instance_not_found"
+	ErrorIntentNotFound                       ErrorCode = "intent_not_found"
+	ErrorInvalidAction                        ErrorCode = "invalid_action"
+	ErrorInvalidAgentProfile                  ErrorCode = "invalid_agent_profile"
+	ErrorInvalidCursor                        ErrorCode = "invalid_cursor"
+	ErrorInvalidDecision                      ErrorCode = "invalid_decision"
+	ErrorInvalidDriverRevision                ErrorCode = "invalid_driver_revision"
+	ErrorInvalidEnrollmentTokenClass          ErrorCode = "invalid_enrollment_token_class"
+	ErrorInvalidParam                         ErrorCode = "invalid_param"
+	ErrorInvalidPlanItem                      ErrorCode = "invalid_plan_item"
+	ErrorInvalidPlanState                     ErrorCode = "invalid_plan_state"
+	ErrorInvalidProgress                      ErrorCode = "invalid_progress"
+	ErrorInvalidReceipt                       ErrorCode = "invalid_receipt"
+	ErrorInvalidRequest                       ErrorCode = "invalid_request"
+	ErrorInvalidRevision                      ErrorCode = "invalid_revision"
+	ErrorInvalidRun                           ErrorCode = "invalid_run"
+	ErrorInvalidSeedReceipt                   ErrorCode = "invalid_seed_receipt"
+	ErrorInvalidSeedRoomSeq                   ErrorCode = "invalid_seed_room_seq"
+	ErrorInvalidState                         ErrorCode = "invalid_state"
+	ErrorInvalidTitle                         ErrorCode = "invalid_title"
+	ErrorInvalidVersion                       ErrorCode = "invalid_version"
+	ErrorLeaseExpired                         ErrorCode = "lease_expired"
+	ErrorLoginRejected                        ErrorCode = "login_rejected"
+	ErrorMalformedWireJson                    ErrorCode = "malformed_wire_json"
+	ErrorMissingBundle                        ErrorCode = "missing_bundle"
+	ErrorModeGenerationMismatch               ErrorCode = "mode_generation_mismatch"
+	ErrorNoRunnableRequest                    ErrorCode = "no_runnable_request"
+	ErrorNonContiguousCoveredSeq              ErrorCode = "non_contiguous_covered_seq"
+	ErrorNonMonotonicCoveredSeq               ErrorCode = "non_monotonic_covered_seq"
+	ErrorNotAdmitted                          ErrorCode = "not_admitted"
+	ErrorNotFound                             ErrorCode = "not_found"
+	ErrorNotPending                           ErrorCode = "not_pending"
+	ErrorNotReconcilable                      ErrorCode = "not_reconcilable"
+	ErrorNotSteerTracker                      ErrorCode = "not_steer_tracker"
+	ErrorOriginOrCsrfRejected                 ErrorCode = "origin_or_csrf_rejected"
+	ErrorOwnershipLost                        ErrorCode = "ownership_lost"
+	ErrorPhysicalAttemptsExhausted            ErrorCode = "physical_attempts_exhausted"
+	ErrorPlanItemNotFound                     ErrorCode = "plan_item_not_found"
+	ErrorPolicyDisabled                       ErrorCode = "policy_disabled"
+	ErrorPortalShellNotBuilt                  ErrorCode = "portal_shell_not_built"
+	ErrorPosterPrincipalRequired              ErrorCode = "poster_principal_required"
+	ErrorPrIsDraft                            ErrorCode = "pr_is_draft"
+	ErrorPrNotOpen                            ErrorCode = "pr_not_open"
+	ErrorProducerMismatch                     ErrorCode = "producer_mismatch"
+	ErrorProjectMismatch                      ErrorCode = "project_mismatch"
+	ErrorProjectNotFound                      ErrorCode = "project_not_found"
+	ErrorProtocolRetired                      ErrorCode = "protocol_retired"
+	ErrorProtocolVersionMismatch              ErrorCode = "protocol_version_mismatch"
+	ErrorProviderNotConfigured                ErrorCode = "provider_not_configured"
+	ErrorRecallTokenRejected                  ErrorCode = "recall_token_rejected"
+	ErrorRedactionVersionConflict             ErrorCode = "redaction_version_conflict"
+	ErrorRejected                             ErrorCode = "rejected"
+	ErrorRelayCandidateMismatch               ErrorCode = "relay_candidate_mismatch"
+	ErrorRelayConsentExpired                  ErrorCode = "relay_consent_expired"
+	ErrorRelayConsentRequired                 ErrorCode = "relay_consent_required"
+	ErrorRelayInvalidState                    ErrorCode = "relay_invalid_state"
+	ErrorRelayNotFound                        ErrorCode = "relay_not_found"
+	ErrorReplacementOwnerPresent              ErrorCode = "replacement_owner_present"
+	ErrorReplyNotStale                        ErrorCode = "reply_not_stale"
+	ErrorRequestNotFound                      ErrorCode = "request_not_found"
+	ErrorReviewNotReady                       ErrorCode = "review_not_ready"
+	ErrorReviewStale                          ErrorCode = "review_stale"
+	ErrorRevisionQuarantined                  ErrorCode = "revision_quarantined"
+	ErrorRevisionRejected                     ErrorCode = "revision_rejected"
+	ErrorRevisionSuperseded                   ErrorCode = "revision_superseded"
+	ErrorRoomSequenceConflict                 ErrorCode = "room_sequence_conflict"
+	ErrorRunAlreadyActive                     ErrorCode = "run_already_active"
+	ErrorRunNotActive                         ErrorCode = "run_not_active"
+	ErrorRunNotFound                          ErrorCode = "run_not_found"
+	ErrorSearchFailed                         ErrorCode = "search_failed"
+	ErrorSearchTimeout                        ErrorCode = "search_timeout"
+	ErrorSeedCutMismatch                      ErrorCode = "seed_cut_mismatch"
+	ErrorSeedReceiptRequired                  ErrorCode = "seed_receipt_required"
+	ErrorStaleRedactionVersion                ErrorCode = "stale_redaction_version"
+	ErrorStaleRoomSeq                         ErrorCode = "stale_room_seq"
+	ErrorStopNotProven                        ErrorCode = "stop_not_proven"
+	ErrorStopProofMismatch                    ErrorCode = "stop_proof_mismatch"
+	ErrorSubjectFrozen                        ErrorCode = "subject_frozen"
+	ErrorSuperseded                           ErrorCode = "superseded"
+	ErrorUnsupportedContentEncoding           ErrorCode = "unsupported_content_encoding"
+	ErrorSwitchAlreadyActive                  ErrorCode = "switch_already_active"
+	ErrorSwitchFenceLost                      ErrorCode = "switch_fence_lost"
+	ErrorSwitchIdentityMismatch               ErrorCode = "switch_identity_mismatch"
+	ErrorSwitchInProgress                     ErrorCode = "switch_in_progress"
+	ErrorSwitchNotFound                       ErrorCode = "switch_not_found"
+	ErrorTaskNotFound                         ErrorCode = "task_not_found"
+	ErrorTeamCredentialNotFound               ErrorCode = "team_credential_not_found"
+	ErrorTaskRoomMismatch                     ErrorCode = "task_room_mismatch"
+	ErrorTaskRequired                         ErrorCode = "task_required"
+	ErrorTeammateNotFound                     ErrorCode = "teammate_not_found"
+	ErrorThreadNotFound                       ErrorCode = "thread_not_found"
+	ErrorTokenRejected                        ErrorCode = "token_rejected"
+	ErrorTransitionIdentityMismatch           ErrorCode = "transition_identity_mismatch"
+	ErrorTupleMismatch                        ErrorCode = "tuple_mismatch"
+	ErrorTurnAlreadyActive                    ErrorCode = "turn_already_active"
+	ErrorTurnAlreadyDispatched                ErrorCode = "turn_already_dispatched"
+	ErrorTurnMismatch                         ErrorCode = "turn_mismatch"
+	ErrorTurnNotActive                        ErrorCode = "turn_not_active"
+	ErrorUnauthorized                         ErrorCode = "unauthorized"
+	ErrorUnauthorizedCredentialClass          ErrorCode = "unauthorized_credential_class"
+	ErrorUnimplemented                        ErrorCode = "unimplemented"
+	ErrorUnknownEvent                         ErrorCode = "unknown_event"
+	ErrorUnprovenStop                         ErrorCode = "unproven_stop"
+	ErrorUnresolvedIntents                    ErrorCode = "unresolved_intents"
+	ErrorUserDisabled                         ErrorCode = "user_disabled"
+	ErrorVersionConflict                      ErrorCode = "version_conflict"
+	ErrorWorkroomNotFound                     ErrorCode = "workroom_not_found"
+	ErrorWorktreeClaimNotFound                ErrorCode = "worktree_claim_not_found"
+	ErrorWorktreeClaimNotOwned                ErrorCode = "worktree_claim_not_owned"
+	ErrorWorktreeClaimed                      ErrorCode = "worktree_claimed"
+	ErrorWorktreeNotFound                     ErrorCode = "worktree_not_found"
+	ErrorWorktreePayloadPathMismatch          ErrorCode = "worktree_payload_path_mismatch"
+	ErrorArtifactDigestMismatch               ErrorCode = "artifact_digest_mismatch"
+	ErrorArtifactNotInBundle                  ErrorCode = "artifact_not_in_bundle"
+	ErrorBatchIdRequired                      ErrorCode = "batch_id_required"
+	ErrorBrowserBindingMismatch               ErrorCode = "browser_binding_mismatch"
+	ErrorBundleRevisionNotFound               ErrorCode = "bundle_revision_not_found"
+	ErrorChunkSeqGap                          ErrorCode = "chunk_seq_gap"
+	ErrorCompressedBodyTooLarge               ErrorCode = "compressed_body_too_large"
+	ErrorContentSha256Mismatch                ErrorCode = "content_sha256_mismatch"
+	ErrorContentTooLarge                      ErrorCode = "content_too_large"
+	ErrorConsentRequired                      ErrorCode = "consent_required"
+	ErrorCredentialExpired                    ErrorCode = "credential_expired"
+	ErrorCredentialInvalid                    ErrorCode = "credential_invalid"
+	ErrorCredentialKindUnsupported            ErrorCode = "credential_kind_unsupported"
+	ErrorCredentialRevoked                    ErrorCode = "credential_revoked"
+	ErrorCredentialRotationRequired           ErrorCode = "credential_rotation_required"
+	ErrorDecompressedBodyTooLarge             ErrorCode = "decompressed_body_too_large"
+	ErrorInvalidGzip                          ErrorCode = "invalid_gzip"
+	ErrorDreamEnqueueFailed                   ErrorCode = "dream_enqueue_failed"
+	ErrorDuplicateArtifactId                  ErrorCode = "duplicate_artifact_id"
+	ErrorEmptyBody                            ErrorCode = "empty_body"
+	ErrorEnqueueFailed                        ErrorCode = "enqueue_failed"
+	ErrorEnrollmentProofReused                ErrorCode = "enrollment_proof_reused"
+	ErrorEnrollmentProofSuperseded            ErrorCode = "enrollment_proof_superseded"
+	ErrorExecutableConfigChangeUnacknowledged ErrorCode = "executable_config_change_unacknowledged"
+	ErrorGroupClaimUnresolved                 ErrorCode = "group_claim_unresolved"
+	ErrorGroupRequired                        ErrorCode = "group_required"
+	ErrorHarnessBundleMissing                 ErrorCode = "harness_bundle_missing"
+	ErrorHarnessStatusMissing                 ErrorCode = "harness_status_missing"
+	ErrorHeadOidMismatch                      ErrorCode = "head_oid_mismatch"
+	ErrorHttpsRequired                        ErrorCode = "https_required"
+	ErrorIngestRejected                       ErrorCode = "ingest_rejected"
+	ErrorInstanceIdentityMismatch             ErrorCode = "instance_identity_mismatch"
+	ErrorInstanceKindConflict                 ErrorCode = "instance_kind_conflict"
+	ErrorInstanceNotRevoked                   ErrorCode = "instance_not_revoked"
+	ErrorInstanceRevoked                      ErrorCode = "instance_revoked"
+	ErrorInvalidArtifactContent               ErrorCode = "invalid_artifact_content"
+	ErrorInvalidArtifacts                     ErrorCode = "invalid_artifacts"
+	ErrorInvalidBranch                        ErrorCode = "invalid_branch"
+	ErrorInvalidChunk                         ErrorCode = "invalid_chunk"
+	ErrorInvalidConsentedPaths                ErrorCode = "invalid_consented_paths"
+	ErrorInvalidCustodyAttestation            ErrorCode = "invalid_custody_attestation"
+	ErrorInvalidDelivery                      ErrorCode = "invalid_delivery"
+	ErrorInvalidDigest                        ErrorCode = "invalid_digest"
+	ErrorInvalidPagination                    ErrorCode = "invalid_pagination"
+	ErrorInvalidPosterAuthorization           ErrorCode = "invalid_poster_authorization"
+	ErrorInvalidSeq                           ErrorCode = "invalid_seq"
+	ErrorInvalidSignature                     ErrorCode = "invalid_signature"
+	ErrorInvalidTimestamp                     ErrorCode = "invalid_timestamp"
+	ErrorInvalidTurn                          ErrorCode = "invalid_turn"
+	ErrorInvalidWorkroom                      ErrorCode = "invalid_workroom"
+	ErrorLoginTransactionConsumed             ErrorCode = "login_transaction_consumed"
+	ErrorLoginTransactionExpired              ErrorCode = "login_transaction_expired"
+	ErrorLoginTransactionInvalid              ErrorCode = "login_transaction_invalid"
+	ErrorManifestDigestMismatch               ErrorCode = "manifest_digest_mismatch"
+	ErrorMergeProposalAlreadyDecided          ErrorCode = "merge_proposal_already_decided"
+	ErrorMergeProposalApplyAttemptRequired    ErrorCode = "merge_proposal_apply_attempt_required"
+	ErrorMergeProposalApplyInFlight           ErrorCode = "merge_proposal_apply_in_flight"
+	ErrorMergeProposalApplyNotAdmitted        ErrorCode = "merge_proposal_apply_not_admitted"
+	ErrorMergeProposalNotConsented            ErrorCode = "merge_proposal_not_consented"
+	ErrorMergeProposalNotFound                ErrorCode = "merge_proposal_not_found"
+	ErrorMergeProposalPreviewMismatch         ErrorCode = "merge_proposal_preview_mismatch"
+	ErrorMissingCredential                    ErrorCode = "missing_credential"
+	ErrorMissingHeader                        ErrorCode = "missing_header"
+	ErrorNonceMismatch                        ErrorCode = "nonce_mismatch"
+	ErrorPayloadTooLarge                      ErrorCode = "payload_too_large"
+	ErrorProjectUnresolved                    ErrorCode = "project_unresolved"
+	ErrorPromotionConflict                    ErrorCode = "promotion_conflict"
+	ErrorProposalAlreadyDecided               ErrorCode = "proposal_already_decided"
+	ErrorProposalApplyAttemptRequired         ErrorCode = "proposal_apply_attempt_required"
+	ErrorProposalApplyInFlight                ErrorCode = "proposal_apply_in_flight"
+	ErrorProposalApplyNotAdmitted             ErrorCode = "proposal_apply_not_admitted"
+	ErrorProposalNotConsented                 ErrorCode = "proposal_not_consented"
+	ErrorProposalPreviewMismatch              ErrorCode = "proposal_preview_mismatch"
+	ErrorQuarantineRejected                   ErrorCode = "quarantine_rejected"
+	ErrorReceiptNotFound                      ErrorCode = "receipt_not_found"
+	ErrorRepositoryMismatch                   ErrorCode = "repository_mismatch"
+	ErrorRunFenceStale                        ErrorCode = "run_fence_stale"
+	ErrorRunNotWriter                         ErrorCode = "run_not_writer"
+	ErrorRunProjectMismatch                   ErrorCode = "run_project_mismatch"
+	ErrorScanTimeout                          ErrorCode = "scan_timeout"
+	ErrorSettlementRejected                   ErrorCode = "settlement_rejected"
+	ErrorStructuredPayloadTooLarge            ErrorCode = "structured_payload_too_large"
+	ErrorTerminalAlreadySettled               ErrorCode = "terminal_already_settled"
+	ErrorTerminalGraceExpired                 ErrorCode = "terminal_grace_expired"
+	ErrorTooManyTurns                         ErrorCode = "too_many_turns"
+	ErrorTurnQuarantined                      ErrorCode = "turn_quarantined"
+	ErrorUnauthenticated                      ErrorCode = "unauthenticated"
+	ErrorUnknownProvider                      ErrorCode = "unknown_provider"
+	ErrorUnknownSubscription                  ErrorCode = "unknown_subscription"
+	ErrorUnsafeTargetPath                     ErrorCode = "unsafe_target_path"
+	ErrorUnverifiedReadback                   ErrorCode = "unverified_readback"
+	ErrorWorktreeClaimConflict                ErrorCode = "worktree_claim_conflict"
+	ErrorWorktreeIdentityConflict             ErrorCode = "worktree_identity_conflict"
+	ErrorWorktreeNotRegistered                ErrorCode = "worktree_not_registered"
 )
 
 var ErrorRetry = map[ErrorCode]RetryDisposition{
-	ErrorActionKeyMismatch:           RetryNever,
-	ErrorAlreadyApplied:              RetryNever,
-	ErrorAlreadyRedacted:             RetryNever,
-	ErrorApprovalAlreadyResolved:     RetryNever,
-	ErrorApprovalExpired:             RetryNever,
-	ErrorApprovalNotFound:            RetryNever,
-	ErrorBatchIdConflict:             RetryNever,
-	ErrorCommandNotFound:             RetryNever,
-	ErrorConflictingDisposition:      RetryReconcile,
-	ErrorCoveredSeqMismatch:          RetryAfterRefresh,
-	ErrorDestinationImmutable:        RetryNever,
-	ErrorDevLoginFailed:              RetryNever,
-	ErrorDispatchRequired:            RetryNever,
-	ErrorDispositionConflict:         RetryReconcile,
-	ErrorDriverMismatch:              RetryNever,
-	ErrorDriverRequired:              RetryNever,
-	ErrorDriverRevisionMismatch:      RetryAfterRefresh,
-	ErrorEnrollmentRateLimited:       RetryBackoff,
-	ErrorEntraNotConfigured:          RetryNever,
-	ErrorEventNotFound:               RetryNever,
-	ErrorExecutionModeMismatch:       RetryNever,
-	ErrorExecutionModeNotGdd:         RetryNever,
-	ErrorForbidden:                   RetryNever,
-	ErrorFreshStagesRequired:         RetryNever,
-	ErrorGroupRevalidationRequired:   RetryNever,
-	ErrorHeadAdvanced:                RetryAfterRefresh,
-	ErrorHeldSteerUnknown:            RetryNever,
-	ErrorHostInstanceMismatch:        RetryNever,
-	ErrorIdempotencyConflict:         RetryReconcile,
-	ErrorIncarnationOverflow:         RetryReconcile,
-	ErrorInstanceMismatch:            RetryNever,
-	ErrorInstanceNotFound:            RetryNever,
-	ErrorIntentNotFound:              RetryNever,
-	ErrorInvalidAction:               RetryNever,
-	ErrorInvalidAgentProfile:         RetryNever,
-	ErrorInvalidCursor:               RetryNever,
-	ErrorInvalidDecision:             RetryNever,
-	ErrorInvalidDriverRevision:       RetryNever,
-	ErrorInvalidEnrollmentTokenClass: RetryNever,
-	ErrorInvalidParam:                RetryNever,
-	ErrorInvalidPlanItem:             RetryNever,
-	ErrorInvalidPlanState:            RetryNever,
-	ErrorInvalidProgress:             RetryNever,
-	ErrorInvalidReceipt:              RetryNever,
-	ErrorInvalidRequest:              RetryNever,
-	ErrorInvalidRevision:             RetryNever,
-	ErrorInvalidRun:                  RetryNever,
-	ErrorInvalidSeedReceipt:          RetryNever,
-	ErrorInvalidSeedRoomSeq:          RetryNever,
-	ErrorInvalidState:                RetryNever,
-	ErrorInvalidTitle:                RetryNever,
-	ErrorInvalidVersion:              RetryNever,
-	ErrorLeaseExpired:                RetryAfterRefresh,
-	ErrorLoginRejected:               RetryNever,
-	ErrorMalformedWireJson:           RetryNever,
-	ErrorMissingBundle:               RetryNever,
-	ErrorModeGenerationMismatch:      RetryAfterRefresh,
-	ErrorNoRunnableRequest:           RetryNever,
-	ErrorNonContiguousCoveredSeq:     RetryAfterRefresh,
-	ErrorNonMonotonicCoveredSeq:      RetryAfterRefresh,
-	ErrorNotAdmitted:                 RetryNever,
-	ErrorNotFound:                    RetryNever,
-	ErrorNotPending:                  RetryNever,
-	ErrorNotReconcilable:             RetryNever,
-	ErrorNotSteerTracker:             RetryNever,
-	ErrorOriginOrCsrfRejected:        RetryNever,
-	ErrorOwnershipLost:               RetryReconcile,
-	ErrorPhysicalAttemptsExhausted:   RetryBackoff,
-	ErrorPlanItemNotFound:            RetryNever,
-	ErrorPolicyDisabled:              RetryNever,
-	ErrorPortalShellNotBuilt:         RetryNever,
-	ErrorPosterPrincipalRequired:     RetryNever,
-	ErrorPrIsDraft:                   RetryNever,
-	ErrorPrNotOpen:                   RetryNever,
-	ErrorProducerMismatch:            RetryNever,
-	ErrorProjectMismatch:             RetryNever,
-	ErrorProjectNotFound:             RetryNever,
-	ErrorProtocolRetired:             RetryNever,
-	ErrorProtocolVersionMismatch:     RetryNever,
-	ErrorProviderNotConfigured:       RetryNever,
-	ErrorRecallTokenRejected:         RetryNever,
-	ErrorRedactionVersionConflict:    RetryAfterRefresh,
-	ErrorRejected:                    RetryNever,
-	ErrorRelayCandidateMismatch:      RetryNever,
-	ErrorRelayConsentExpired:         RetryReconcile,
-	ErrorRelayConsentRequired:        RetryReconcile,
-	ErrorRelayInvalidState:           RetryReconcile,
-	ErrorRelayNotFound:               RetryNever,
-	ErrorReplacementOwnerPresent:     RetryNever,
-	ErrorReplyNotStale:               RetryNever,
-	ErrorRequestNotFound:             RetryNever,
-	ErrorReviewNotReady:              RetryNever,
-	ErrorReviewStale:                 RetryAfterRefresh,
-	ErrorRevisionQuarantined:         RetryNever,
-	ErrorRevisionRejected:            RetryNever,
-	ErrorRevisionSuperseded:          RetryNever,
-	ErrorRoomSequenceConflict:        RetryAfterRefresh,
-	ErrorRunAlreadyActive:            RetryNever,
-	ErrorRunNotActive:                RetryNever,
-	ErrorRunNotFound:                 RetryNever,
-	ErrorSearchFailed:                RetryBackoff,
-	ErrorSearchTimeout:               RetryBackoff,
-	ErrorSeedCutMismatch:             RetryNever,
-	ErrorSeedReceiptRequired:         RetryNever,
-	ErrorStaleRedactionVersion:       RetryAfterRefresh,
-	ErrorStaleRoomSeq:                RetryAfterRefresh,
-	ErrorStopNotProven:               RetryNever,
-	ErrorStopProofMismatch:           RetryReconcile,
-	ErrorSubjectFrozen:               RetryNever,
-	ErrorSuperseded:                  RetryNever,
-	ErrorSwitchAlreadyActive:         RetryNever,
-	ErrorSwitchFenceLost:             RetryReconcile,
-	ErrorSwitchIdentityMismatch:      RetryNever,
-	ErrorSwitchInProgress:            RetryNever,
-	ErrorSwitchNotFound:              RetryNever,
-	ErrorTaskNotFound:                RetryNever,
-	ErrorTaskRoomMismatch:            RetryNever,
-	ErrorTaskRequired:                RetryNever,
-	ErrorTeammateNotFound:            RetryNever,
-	ErrorThreadNotFound:              RetryNever,
-	ErrorTokenRejected:               RetryNever,
-	ErrorTransitionIdentityMismatch:  RetryNever,
-	ErrorTupleMismatch:               RetryNever,
-	ErrorTurnAlreadyActive:           RetryNever,
-	ErrorTurnAlreadyDispatched:       RetryNever,
-	ErrorTurnMismatch:                RetryNever,
-	ErrorTurnNotActive:               RetryNever,
-	ErrorUnauthorized:                RetryNever,
-	ErrorUnauthorizedCredentialClass: RetryNever,
-	ErrorUnimplemented:               RetryNever,
-	ErrorUnknownEvent:                RetryNever,
-	ErrorUnprovenStop:                RetryReconcile,
-	ErrorUnresolvedIntents:           RetryNever,
-	ErrorUserDisabled:                RetryNever,
-	ErrorVersionConflict:             RetryNever,
-	ErrorWorkroomNotFound:            RetryNever,
-	ErrorWorktreeClaimNotFound:       RetryNever,
-	ErrorWorktreeClaimNotOwned:       RetryNever,
-	ErrorWorktreeClaimed:             RetryNever,
-	ErrorWorktreeNotFound:            RetryNever,
-	ErrorWorktreePayloadPathMismatch: RetryNever,
+	ErrorActionKeyMismatch:                    RetryNever,
+	ErrorAlreadyApplied:                       RetryNever,
+	ErrorAlreadyRedacted:                      RetryNever,
+	ErrorApprovalAlreadyResolved:              RetryNever,
+	ErrorApprovalExpired:                      RetryNever,
+	ErrorApprovalNotFound:                     RetryNever,
+	ErrorBatchIdConflict:                      RetryNever,
+	ErrorCommandNotFound:                      RetryNever,
+	ErrorConflictingDisposition:               RetryReconcile,
+	ErrorCoveredSeqMismatch:                   RetryAfterRefresh,
+	ErrorDestinationImmutable:                 RetryNever,
+	ErrorDevLoginFailed:                       RetryNever,
+	ErrorDispatchRequired:                     RetryNever,
+	ErrorDispositionConflict:                  RetryReconcile,
+	ErrorDriverMismatch:                       RetryNever,
+	ErrorDriverRequired:                       RetryNever,
+	ErrorDriverRevisionMismatch:               RetryAfterRefresh,
+	ErrorEnrollmentRateLimited:                RetryBackoff,
+	ErrorEntraNotConfigured:                   RetryNever,
+	ErrorEventNotFound:                        RetryNever,
+	ErrorExecutionModeMismatch:                RetryNever,
+	ErrorExecutionModeNotGdd:                  RetryNever,
+	ErrorForbidden:                            RetryNever,
+	ErrorFreshStagesRequired:                  RetryNever,
+	ErrorGroupRevalidationRequired:            RetryNever,
+	ErrorHeadAdvanced:                         RetryAfterRefresh,
+	ErrorHeldSteerUnknown:                     RetryNever,
+	ErrorHostInstanceMismatch:                 RetryNever,
+	ErrorIdempotencyConflict:                  RetryReconcile,
+	ErrorIncarnationOverflow:                  RetryReconcile,
+	ErrorInstanceMismatch:                     RetryNever,
+	ErrorInstanceNotFound:                     RetryNever,
+	ErrorIntentNotFound:                       RetryNever,
+	ErrorInvalidAction:                        RetryNever,
+	ErrorInvalidAgentProfile:                  RetryNever,
+	ErrorInvalidCursor:                        RetryNever,
+	ErrorInvalidDecision:                      RetryNever,
+	ErrorInvalidDriverRevision:                RetryNever,
+	ErrorInvalidEnrollmentTokenClass:          RetryNever,
+	ErrorInvalidParam:                         RetryNever,
+	ErrorInvalidPlanItem:                      RetryNever,
+	ErrorInvalidPlanState:                     RetryNever,
+	ErrorInvalidProgress:                      RetryNever,
+	ErrorInvalidReceipt:                       RetryNever,
+	ErrorInvalidRequest:                       RetryNever,
+	ErrorInvalidRevision:                      RetryNever,
+	ErrorInvalidRun:                           RetryNever,
+	ErrorInvalidSeedReceipt:                   RetryNever,
+	ErrorInvalidSeedRoomSeq:                   RetryNever,
+	ErrorInvalidState:                         RetryNever,
+	ErrorInvalidTitle:                         RetryNever,
+	ErrorInvalidVersion:                       RetryNever,
+	ErrorLeaseExpired:                         RetryAfterRefresh,
+	ErrorLoginRejected:                        RetryNever,
+	ErrorMalformedWireJson:                    RetryNever,
+	ErrorMissingBundle:                        RetryNever,
+	ErrorModeGenerationMismatch:               RetryAfterRefresh,
+	ErrorNoRunnableRequest:                    RetryNever,
+	ErrorNonContiguousCoveredSeq:              RetryAfterRefresh,
+	ErrorNonMonotonicCoveredSeq:               RetryAfterRefresh,
+	ErrorNotAdmitted:                          RetryNever,
+	ErrorNotFound:                             RetryNever,
+	ErrorNotPending:                           RetryNever,
+	ErrorNotReconcilable:                      RetryNever,
+	ErrorNotSteerTracker:                      RetryNever,
+	ErrorOriginOrCsrfRejected:                 RetryNever,
+	ErrorOwnershipLost:                        RetryReconcile,
+	ErrorPhysicalAttemptsExhausted:            RetryBackoff,
+	ErrorPlanItemNotFound:                     RetryNever,
+	ErrorPolicyDisabled:                       RetryNever,
+	ErrorPortalShellNotBuilt:                  RetryNever,
+	ErrorPosterPrincipalRequired:              RetryNever,
+	ErrorPrIsDraft:                            RetryNever,
+	ErrorPrNotOpen:                            RetryNever,
+	ErrorProducerMismatch:                     RetryNever,
+	ErrorProjectMismatch:                      RetryNever,
+	ErrorProjectNotFound:                      RetryNever,
+	ErrorProtocolRetired:                      RetryNever,
+	ErrorProtocolVersionMismatch:              RetryNever,
+	ErrorProviderNotConfigured:                RetryNever,
+	ErrorRecallTokenRejected:                  RetryNever,
+	ErrorRedactionVersionConflict:             RetryAfterRefresh,
+	ErrorRejected:                             RetryNever,
+	ErrorRelayCandidateMismatch:               RetryNever,
+	ErrorRelayConsentExpired:                  RetryReconcile,
+	ErrorRelayConsentRequired:                 RetryReconcile,
+	ErrorRelayInvalidState:                    RetryReconcile,
+	ErrorRelayNotFound:                        RetryNever,
+	ErrorReplacementOwnerPresent:              RetryNever,
+	ErrorReplyNotStale:                        RetryNever,
+	ErrorRequestNotFound:                      RetryNever,
+	ErrorReviewNotReady:                       RetryNever,
+	ErrorReviewStale:                          RetryAfterRefresh,
+	ErrorRevisionQuarantined:                  RetryNever,
+	ErrorRevisionRejected:                     RetryNever,
+	ErrorRevisionSuperseded:                   RetryNever,
+	ErrorRoomSequenceConflict:                 RetryAfterRefresh,
+	ErrorRunAlreadyActive:                     RetryNever,
+	ErrorRunNotActive:                         RetryNever,
+	ErrorRunNotFound:                          RetryNever,
+	ErrorSearchFailed:                         RetryBackoff,
+	ErrorSearchTimeout:                        RetryBackoff,
+	ErrorSeedCutMismatch:                      RetryNever,
+	ErrorSeedReceiptRequired:                  RetryNever,
+	ErrorStaleRedactionVersion:                RetryAfterRefresh,
+	ErrorStaleRoomSeq:                         RetryAfterRefresh,
+	ErrorStopNotProven:                        RetryNever,
+	ErrorStopProofMismatch:                    RetryReconcile,
+	ErrorSubjectFrozen:                        RetryNever,
+	ErrorSuperseded:                           RetryNever,
+	ErrorUnsupportedContentEncoding:           RetryNever,
+	ErrorSwitchAlreadyActive:                  RetryNever,
+	ErrorSwitchFenceLost:                      RetryReconcile,
+	ErrorSwitchIdentityMismatch:               RetryNever,
+	ErrorSwitchInProgress:                     RetryNever,
+	ErrorSwitchNotFound:                       RetryNever,
+	ErrorTaskNotFound:                         RetryNever,
+	ErrorTeamCredentialNotFound:               RetryNever,
+	ErrorTaskRoomMismatch:                     RetryNever,
+	ErrorTaskRequired:                         RetryNever,
+	ErrorTeammateNotFound:                     RetryNever,
+	ErrorThreadNotFound:                       RetryNever,
+	ErrorTokenRejected:                        RetryNever,
+	ErrorTransitionIdentityMismatch:           RetryNever,
+	ErrorTupleMismatch:                        RetryNever,
+	ErrorTurnAlreadyActive:                    RetryNever,
+	ErrorTurnAlreadyDispatched:                RetryNever,
+	ErrorTurnMismatch:                         RetryNever,
+	ErrorTurnNotActive:                        RetryNever,
+	ErrorUnauthorized:                         RetryNever,
+	ErrorUnauthorizedCredentialClass:          RetryNever,
+	ErrorUnimplemented:                        RetryNever,
+	ErrorUnknownEvent:                         RetryNever,
+	ErrorUnprovenStop:                         RetryReconcile,
+	ErrorUnresolvedIntents:                    RetryNever,
+	ErrorUserDisabled:                         RetryNever,
+	ErrorVersionConflict:                      RetryNever,
+	ErrorWorkroomNotFound:                     RetryNever,
+	ErrorWorktreeClaimNotFound:                RetryNever,
+	ErrorWorktreeClaimNotOwned:                RetryNever,
+	ErrorWorktreeClaimed:                      RetryNever,
+	ErrorWorktreeNotFound:                     RetryNever,
+	ErrorWorktreePayloadPathMismatch:          RetryNever,
+	ErrorArtifactDigestMismatch:               RetryNever,
+	ErrorArtifactNotInBundle:                  RetryNever,
+	ErrorBatchIdRequired:                      RetryNever,
+	ErrorBrowserBindingMismatch:               RetryNever,
+	ErrorBundleRevisionNotFound:               RetryNever,
+	ErrorChunkSeqGap:                          RetryAfterRefresh,
+	ErrorCompressedBodyTooLarge:               RetryNever,
+	ErrorContentSha256Mismatch:                RetryNever,
+	ErrorContentTooLarge:                      RetryNever,
+	ErrorConsentRequired:                      RetryNever,
+	ErrorCredentialExpired:                    RetryAfterRefresh,
+	ErrorCredentialInvalid:                    RetryNever,
+	ErrorCredentialKindUnsupported:            RetryNever,
+	ErrorCredentialRevoked:                    RetryNever,
+	ErrorCredentialRotationRequired:           RetryNever,
+	ErrorDecompressedBodyTooLarge:             RetryNever,
+	ErrorInvalidGzip:                          RetryNever,
+	ErrorDreamEnqueueFailed:                   RetryBackoff,
+	ErrorDuplicateArtifactId:                  RetryNever,
+	ErrorEmptyBody:                            RetryNever,
+	ErrorEnqueueFailed:                        RetryBackoff,
+	ErrorEnrollmentProofReused:                RetryNever,
+	ErrorEnrollmentProofSuperseded:            RetryNever,
+	ErrorExecutableConfigChangeUnacknowledged: RetryNever,
+	ErrorGroupClaimUnresolved:                 RetryAfterRefresh,
+	ErrorGroupRequired:                        RetryAfterRefresh,
+	ErrorHarnessBundleMissing:                 RetryNever,
+	ErrorHarnessStatusMissing:                 RetryNever,
+	ErrorHeadOidMismatch:                      RetryAfterRefresh,
+	ErrorHttpsRequired:                        RetryNever,
+	ErrorIngestRejected:                       RetryNever,
+	ErrorInstanceIdentityMismatch:             RetryNever,
+	ErrorInstanceKindConflict:                 RetryNever,
+	ErrorInstanceNotRevoked:                   RetryNever,
+	ErrorInstanceRevoked:                      RetryNever,
+	ErrorInvalidArtifactContent:               RetryNever,
+	ErrorInvalidArtifacts:                     RetryNever,
+	ErrorInvalidBranch:                        RetryNever,
+	ErrorInvalidChunk:                         RetryNever,
+	ErrorInvalidConsentedPaths:                RetryNever,
+	ErrorInvalidCustodyAttestation:            RetryNever,
+	ErrorInvalidDelivery:                      RetryNever,
+	ErrorInvalidDigest:                        RetryNever,
+	ErrorInvalidPagination:                    RetryNever,
+	ErrorInvalidPosterAuthorization:           RetryNever,
+	ErrorInvalidSeq:                           RetryNever,
+	ErrorInvalidSignature:                     RetryNever,
+	ErrorInvalidTimestamp:                     RetryNever,
+	ErrorInvalidTurn:                          RetryNever,
+	ErrorInvalidWorkroom:                      RetryNever,
+	ErrorLoginTransactionConsumed:             RetryNever,
+	ErrorLoginTransactionExpired:              RetryNever,
+	ErrorLoginTransactionInvalid:              RetryNever,
+	ErrorManifestDigestMismatch:               RetryNever,
+	ErrorMergeProposalAlreadyDecided:          RetryNever,
+	ErrorMergeProposalApplyAttemptRequired:    RetryNever,
+	ErrorMergeProposalApplyInFlight:           RetryAfterRefresh,
+	ErrorMergeProposalApplyNotAdmitted:        RetryNever,
+	ErrorMergeProposalNotConsented:            RetryNever,
+	ErrorMergeProposalNotFound:                RetryNever,
+	ErrorMergeProposalPreviewMismatch:         RetryAfterRefresh,
+	ErrorMissingCredential:                    RetryNever,
+	ErrorMissingHeader:                        RetryNever,
+	ErrorNonceMismatch:                        RetryNever,
+	ErrorPayloadTooLarge:                      RetryNever,
+	ErrorProjectUnresolved:                    RetryNever,
+	ErrorPromotionConflict:                    RetryAfterRefresh,
+	ErrorProposalAlreadyDecided:               RetryNever,
+	ErrorProposalApplyAttemptRequired:         RetryNever,
+	ErrorProposalApplyInFlight:                RetryAfterRefresh,
+	ErrorProposalApplyNotAdmitted:             RetryNever,
+	ErrorProposalNotConsented:                 RetryNever,
+	ErrorProposalPreviewMismatch:              RetryAfterRefresh,
+	ErrorQuarantineRejected:                   RetryNever,
+	ErrorReceiptNotFound:                      RetryNever,
+	ErrorRepositoryMismatch:                   RetryNever,
+	ErrorRunFenceStale:                        RetryAfterRefresh,
+	ErrorRunNotWriter:                         RetryNever,
+	ErrorRunProjectMismatch:                   RetryNever,
+	ErrorScanTimeout:                          RetryBackoff,
+	ErrorSettlementRejected:                   RetryNever,
+	ErrorStructuredPayloadTooLarge:            RetryNever,
+	ErrorTerminalAlreadySettled:               RetryNever,
+	ErrorTerminalGraceExpired:                 RetryNever,
+	ErrorTooManyTurns:                         RetryAfterRefresh,
+	ErrorTurnQuarantined:                      RetryNever,
+	ErrorUnauthenticated:                      RetryNever,
+	ErrorUnknownProvider:                      RetryNever,
+	ErrorUnknownSubscription:                  RetryNever,
+	ErrorUnsafeTargetPath:                     RetryNever,
+	ErrorUnverifiedReadback:                   RetryReconcile,
+	ErrorWorktreeClaimConflict:                RetryAfterRefresh,
+	ErrorWorktreeIdentityConflict:             RetryNever,
+	ErrorWorktreeNotRegistered:                RetryNever,
 }
 
 type WireError struct {

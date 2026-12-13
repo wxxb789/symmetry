@@ -18,7 +18,7 @@ op listWorkroomEvents(
   @query before_seq?: int64,
   @query to_seq?: int64,
   @query limit?: int64,
-): PortalPage;
+): WorkroomEventsPage;
 
 @route("/api/v2/inbox")
 @get
@@ -26,7 +26,7 @@ op listWorkroomEvents(
 @extension("x-credential", "user_session")
 @extension("x-idempotency", "read_only")
 @extension("x-body-cap-bytes", 0)
-op listInbox(...ProtocolHeaders): PortalPage;
+op listInbox(...ProtocolHeaders): WorkroomInboxItems;
 
 @route("/api/v2/workrooms/{workroom_id}/events/{seq}/redact")
 @post
@@ -39,7 +39,7 @@ op redactRoomEvent(
   @path workroom_id: Uuid,
   @path seq: int64,
   @body body: RedactEventRequest,
-): OperationReceipt;
+): WorkroomRedactReceipt;
 
 @route("/api/v2/workrooms/{workroom_id}/threads/{thread_id}/subscribe")
 @post
@@ -51,7 +51,7 @@ op subscribeThread(
   ...ProtocolHeaders,
   @path workroom_id: Uuid,
   @path thread_id: Uuid,
-): OperationReceipt;
+): WorkroomThreadSubscription;
 
 @route("/api/v2/workrooms/{workroom_id}/threads/{thread_id}/summarize")
 @post
@@ -64,7 +64,7 @@ op summarizeThread(
   @path workroom_id: Uuid,
   @path thread_id: Uuid,
   @body body: ThreadSummarizeRequest,
-): OperationReceipt;
+): WorkroomThreadSummary;
 
 @route("/api/v2/workrooms/{workroom_id}/admit")
 @post
@@ -76,7 +76,7 @@ op admitNextRun(
   ...ProtocolHeaders,
   @path workroom_id: Uuid,
   @body body: WorkroomAdmitRequest,
-): OperationReceipt;
+): WorkroomAdmitReceipt;
 
 @route("/api/v2/switches/{switch_id}")
 @get
@@ -84,7 +84,7 @@ op admitNextRun(
 @extension("x-credential", "instance_token_privileged")
 @extension("x-idempotency", "read_only")
 @extension("x-body-cap-bytes", 0)
-op showSwitchHandoff(...ProtocolHeaders, @path switch_id: Uuid): OperationReceipt;
+op showSwitchHandoff(...ProtocolHeaders, @path switch_id: Uuid): WorkroomSwitchHandoff;
 
 @route("/api/v2/receipts/switch-completion/{switch_id}")
 @put
@@ -96,7 +96,7 @@ op completeSwitch(
   ...ProtocolHeaders,
   @path switch_id: Uuid,
   @body body: SwitchCompletion,
-): OperationReceipt;
+): WorkroomSwitchCompletionReceipt;
 
 @route("/api/v2/switches/{switch_id}/resumed")
 @put
@@ -108,7 +108,7 @@ op recordSwitchResumed(
   ...ProtocolHeaders,
   @path switch_id: Uuid,
   @body body: SwitchResumedRequest,
-): OperationReceipt;
+): WorkroomSwitchResumedReceipt;
 
 @route("/api/v2/relay-transfers/{transfer_id}")
 @get
@@ -116,7 +116,7 @@ op recordSwitchResumed(
 @extension("x-credential", "instance_token_privileged")
 @extension("x-idempotency", "read_only")
 @extension("x-body-cap-bytes", 0)
-op showRelayTransfer(...ProtocolHeaders, @path transfer_id: Uuid): OperationReceipt;
+op showRelayTransfer(...ProtocolHeaders, @path transfer_id: Uuid): WorkroomRelayTransferView;
 
 @route("/api/v2/relay-transfers/{transfer_id}/consent")
 @post
@@ -128,7 +128,7 @@ op consentRelayTransfer(
   ...ProtocolHeaders,
   @path transfer_id: Uuid,
   @body body: RelayConsentRequest,
-): OperationReceipt;
+): WorkroomRelayConsentReceipt;
 
 @route("/api/v2/relay-transfers/{transfer_id}/reserve")
 @post
@@ -140,7 +140,7 @@ op reserveRelayTransfer(
   ...ProtocolHeaders,
   @path transfer_id: Uuid,
   @body body: RelayReserveRequest,
-): OperationReceipt;
+): WorkroomRelayReserveReceipt;
 
 @route("/api/v2/relay-transfers/{transfer_id}/reconcile")
 @post
@@ -152,7 +152,7 @@ op reconcileRelayTransfer(
   ...ProtocolHeaders,
   @path transfer_id: Uuid,
   @body body: RelayReconcileRequest,
-): OperationReceipt;
+): WorkroomRelayReconcileReceipt;
 
 @route("/api/v2/relay-transfers/{transfer_id}/complete")
 @post
@@ -164,4 +164,4 @@ op completeRelayTransfer(
   ...ProtocolHeaders,
   @path transfer_id: Uuid,
   @body body: RelayCompleteRequest,
-): OperationReceipt;
+): WorkroomRelayCompleteReceipt;

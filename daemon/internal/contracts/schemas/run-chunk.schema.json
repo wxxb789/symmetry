@@ -6,6 +6,10 @@
     "run_id": {
       "$ref": "uuid.schema.json"
     },
+    "producer_id": {
+      "type": "string",
+      "maxLength": 128
+    },
     "turn_id": {
       "type": "string",
       "minLength": 1,
@@ -13,13 +17,12 @@
     },
     "chunk_seq": {
       "type": "integer",
-      "minimum": 1,
-      "maximum": 9007199254740991
+      "minimum": 1
     },
     "text": {
       "type": "string",
       "minLength": 1,
-      "maxLength": 65536
+      "maxLength": 1048576
     }
   },
   "required": [

@@ -1,0 +1,137 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://symmetry.dev/contracts/generated/schemas/gdd-stage-request-view.schema.json",
+  "type": "object",
+  "properties": {
+    "execution_request_id": {
+      "$ref": "uuid.schema.json"
+    },
+    "workroom_id": {
+      "anyOf": [
+        {
+          "$ref": "uuid.schema.json"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "unevaluatedProperties": false
+    },
+    "task_id": {
+      "anyOf": [
+        {
+          "$ref": "uuid.schema.json"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "unevaluatedProperties": false
+    },
+    "kind": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "maxLength": 64
+    },
+    "stage": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "maxLength": 32
+    },
+    "access_mode": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "maxLength": 32
+    },
+    "mode_generation": {
+      "anyOf": [
+        {
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "minimum": 1,
+      "maximum": 9007199254740991
+    },
+    "contract_rev": {
+      "anyOf": [
+        {
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "minimum": 1,
+      "maximum": 2147483647
+    },
+    "check_policy_sha256": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "pattern": "^([0-9a-f]{64}|)$"
+    },
+    "bundle_revision_id": {
+      "anyOf": [
+        {
+          "$ref": "uuid.schema.json"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "unevaluatedProperties": false
+    },
+    "worktree_path": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "maxLength": 1024
+    },
+    "seed_payload": {
+      "$ref": "#/$defs/RecordUnknown"
+    }
+  },
+  "required": [
+    "execution_request_id",
+    "seed_payload"
+  ],
+  "$defs": {
+    "RecordUnknown": {
+      "type": "object",
+      "properties": {},
+      "unevaluatedProperties": {}
+    }
+  },
+  "additionalProperties": false
+}

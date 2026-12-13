@@ -18,9 +18,9 @@ defmodule SymmetryControl.Runs do
   alias SymmetryControl.Accounts.Credential
   alias SymmetryControl.Accounts.Token
   alias SymmetryControl.CanonicalJson
-  alias SymmetryControl.Gdd
   alias SymmetryControl.Gdd.Intents
   alias SymmetryControl.Repo
+  alias SymmetryControl.UUID
   alias SymmetryControl.Workrooms.Approvals
   alias SymmetryControl.Workrooms.ChunkTracker
   alias SymmetryControl.Workrooms.EventLog
@@ -150,7 +150,7 @@ defmodule SymmetryControl.Runs do
     |> Repo.one()
     |> case do
       nil -> Repo.rollback(:terminal_grace_expired)
-      lease -> Map.update!(lease, :claim_id, &uuid_string/1)
+      lease -> Map.update!(lease, :claim_id, &UUID.string/1)
     end
   end
 
@@ -343,7 +343,7 @@ defmodule SymmetryControl.Runs do
                select: e.workroom_id
              )
            ) do
-      Support.lock_task_and_room!(uuid_string(workroom_id))
+      Support.lock_task_and_room!(UUID.string(workroom_id))
     else
       _ -> {nil, nil}
     end
@@ -538,7 +538,7 @@ defmodule SymmetryControl.Runs do
             is_nil(handoff) ->
               Repo.rollback(:receipt_not_found)
 
-            uuid_string(handoff.instance_id) != instance_id ->
+            UUID.string(handoff.instance_id) != instance_id ->
               Repo.rollback(:unauthorized)
 
             handoff.from_run_id != Ecto.UUID.dump!(from_run_uuid) or
@@ -739,183 +739,20 @@ defmodule SymmetryControl.Runs do
   @doc """
   Records an idempotent GDD stage / external-effect receipt keyed by `action_key`.
 
-  Only the instance bound to an admitted intent (`dispatch_admitted` or `running`) may
-  record the first receipt. Unadmitted (`pending`) intents, cross-instance callers, and
-  mode-generation mismatches fail closed; exact replays of terminal receipts stay idempotent.
+  Settlement itself lives in `Gdd.Intents.record_receipt/3`; this context keeps the
+  daemon-facing entry point while the Stage Intent transition has one owner.
   """
   @spec record_effect_receipt(String.t(), map(), Credential.t()) ::
           {:ok, {:accepted | :replayed, map()}} | {:error, receipt_error()}
-  def record_effect_receipt(action_key, body, %Credential{kind: :instance_token, instance_id: instance_id}) do
-    with true <- is_binary(action_key) and body["action_key"] == action_key,
-         {:ok, task_uuid} <- Ecto.UUID.cast(body["task_id"] || "") do
-      Repo.transaction(fn ->
-        task =
-          Repo.one(
-            from(t in "tasks",
-              where: t.id == type(^task_uuid, :binary_id),
-              select: %{
-                id: t.id,
-                project_id: t.project_id,
-                execution_mode: t.execution_mode,
-                mode_generation: t.mode_generation,
-                current_contract_rev: t.current_contract_rev,
-                check_policy_sha256: t.check_policy_sha256,
-                gdd_base_branch: t.gdd_base_branch,
-                active_bundle_revision_id: t.active_bundle_revision_id
-              },
-              lock: "FOR UPDATE"
-            )
-          )
-
-        if is_nil(task), do: Repo.rollback(:receipt_not_found)
-
-        norm_task = %{
-          task
-          | id: uuid_string(task.id),
-            project_id: uuid_string(task.project_id),
-            active_bundle_revision_id: uuid_string(task.active_bundle_revision_id)
-        }
-
-        intent =
-          Repo.one(
-            from(g in "gdd_stage_intents",
-              where: g.task_id == type(^task_uuid, :binary_id) and g.action_key == ^action_key,
-              select: %{
-                id: g.id,
-                task_id: g.task_id,
-                mode_generation: g.mode_generation,
-                stage: g.stage,
-                subject_commit_oid: g.subject_commit_oid,
-                contract_rev: g.contract_rev,
-                check_policy_sha256: g.check_policy_sha256,
-                bundle_revision_id: g.bundle_revision_id,
-                admitted_instance_id: g.admitted_instance_id,
-                admitted_run_id: g.admitted_run_id,
-                state: g.state,
-                remote_receipt: g.remote_receipt
-              },
-              lock: "FOR UPDATE"
-            )
-          )
-
-        cond do
-          is_nil(intent) ->
-            Repo.rollback(:receipt_not_found)
-
-          is_nil(intent.admitted_instance_id) ->
-            Repo.rollback(:ownership_lost)
-
-          uuid_string(intent.admitted_instance_id) != instance_id ->
-            Repo.rollback(:unauthorized)
-
-          intent.task_id != Ecto.UUID.dump!(task_uuid) or
-            intent.stage != body["stage"] or
-              intent.subject_commit_oid != body["subject_commit_oid"] ->
-            Repo.rollback(:idempotency_conflict)
-
-          intent.state in ["dispatch_admitted", "running"] or
-              (intent.state in ["unknown_needs_readback", "potentially_issued"] and
-                 body["state"] in ["succeeded", "already_issued", "failed", "aborted_before_send"]) ->
-            norm_intent = %{
-              id: uuid_string(intent.id),
-              task_id: uuid_string(intent.task_id),
-              mode_generation: intent.mode_generation,
-              stage: intent.stage,
-              subject_commit_oid: intent.subject_commit_oid,
-              contract_rev: intent.contract_rev,
-              check_policy_sha256: intent.check_policy_sha256,
-              bundle_revision_id: uuid_string(intent.bundle_revision_id),
-              admitted_instance_id: uuid_string(intent.admitted_instance_id),
-              admitted_run_id: uuid_string(intent.admitted_run_id),
-              state: intent.state,
-              remote_receipt: intent.remote_receipt
-            }
-
-            if norm_task.mode_generation != norm_intent.mode_generation or
-                 not Intents.authoritative_tuple_matches?(norm_task, norm_intent) do
-              Repo.rollback(:ownership_lost)
-            end
-
-            # P1-01: Allow durable replay of a `failed` receipt for a `failed` run, OR a
-            # positive `succeeded` receipt for a `succeeded` run (preventing contradictory
-            # run/intent state after transient receipt transport loss before commit/ACK!).
-            allow_terminal_state =
-              cond do
-                body["state"] == "failed" and norm_intent.stage in ["implement", "simplify", "review", "gates"] ->
-                  "failed"
-
-                body["state"] in ["succeeded", "already_issued"] and
-                    norm_intent.stage in ["implement", "simplify", "review", "gates"] ->
-                  "succeeded"
-
-                true ->
-                  nil
-              end
-
-            Intents.verify_admitted_run!(
-              norm_task,
-              norm_intent,
-              instance_id,
-              norm_intent.admitted_run_id,
-              allow_terminal_state: allow_terminal_state
-            )
-
-            case Intents.validate_receipt(
-                   norm_intent.stage,
-                   body["state"],
-                   norm_intent.subject_commit_oid,
-                   body["remote_receipt"]
-                 ) do
-              :ok -> :ok
-              {:error, reason} -> Repo.rollback(reason)
-            end
-
-            Repo.update_all(
-              from(g in "gdd_stage_intents", where: g.id == ^intent.id),
-              set: [state: body["state"], remote_receipt: body["remote_receipt"], updated_at: now()]
-            )
-
-            if norm_task.execution_mode == "gdd" and body["state"] in ["succeeded", "already_issued"] do
-              Gdd.advance_stage_tx!(norm_task, norm_intent, body["state"])
-            end
-
-            {:accepted, %{"kind" => "external_effect", "id" => action_key, "replayed" => false, "outcome" => "accepted"}}
-
-          intent.state in [
-            "succeeded",
-            "already_issued",
-            "potentially_issued",
-            "aborted_before_send",
-            "failed",
-            "unknown_needs_readback"
-          ] ->
-            if Intents.equivalent_final_receipt?(intent, body["state"], body["remote_receipt"] || %{}) do
-              {:replayed, %{"kind" => "external_effect", "id" => action_key, "replayed" => true, "outcome" => "replayed"}}
-            else
-              Repo.rollback(:idempotency_conflict)
-            end
-
-          true ->
-            Repo.rollback(:ownership_lost)
-        end
-      end)
-    else
-      _other -> {:error, :invalid_receipt}
-    end
-  end
-
-  def record_effect_receipt(_action_key, _body, _credential), do: {:error, :unauthorized}
+  defdelegate record_effect_receipt(action_key, body, credential), to: Intents, as: :record_receipt
 
   defp normalize_run(run) do
     run
-    |> Map.update!(:id, &uuid_string/1)
-    |> Map.update!(:execution_request_id, &uuid_string/1)
-    |> Map.update!(:instance_id, &uuid_string/1)
-    |> Map.update!(:claim_id, &uuid_string/1)
+    |> Map.update!(:id, &UUID.string/1)
+    |> Map.update!(:execution_request_id, &UUID.string/1)
+    |> Map.update!(:instance_id, &UUID.string/1)
+    |> Map.update!(:claim_id, &UUID.string/1)
   end
-
-  defp uuid_string(<<_::128>> = value), do: Ecto.UUID.load!(value)
-  defp uuid_string(value), do: value
 
   defp now, do: DateTime.truncate(DateTime.utc_now(), :microsecond)
 end

@@ -1,0 +1,26 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://symmetry.dev/contracts/generated/schemas/workroom-approval-reply.schema.json",
+  "type": "object",
+  "properties": {
+    "replayed": {
+      "type": "boolean"
+    },
+    "approval_id": {
+      "$ref": "uuid.schema.json"
+    },
+    "status": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 32
+    },
+    "event": {},
+    "command": {}
+  },
+  "required": [
+    "replayed",
+    "approval_id",
+    "status"
+  ],
+  "additionalProperties": false
+}

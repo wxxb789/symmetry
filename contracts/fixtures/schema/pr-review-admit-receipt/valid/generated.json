@@ -1,0 +1,15 @@
+{
+  "action_key": "a",
+  "admission_disposition": "fresh",
+  "body_markdown": "",
+  "commit_oid": "",
+  "iteration_id": "",
+  "organization": "",
+  "pr_number": 0,
+  "project": "",
+  "provider": "",
+  "repository": "",
+  "request_id": "00000000-0000-7000-8000-000000000000",
+  "schema_version": "",
+  "task_id": "00000000-0000-7000-8000-000000000000"
+}

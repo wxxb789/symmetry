@@ -1,0 +1,50 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://symmetry.dev/contracts/generated/schemas/workroom-relay-complete-receipt.schema.json",
+  "type": "object",
+  "properties": {
+    "transfer_id": {
+      "$ref": "uuid.schema.json"
+    },
+    "state": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 32
+    },
+    "candidate_oid": {
+      "$ref": "loose-git-oid.schema.json"
+    },
+    "target_instance_id": {
+      "anyOf": [
+        {
+          "$ref": "uuid.schema.json"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "unevaluatedProperties": false
+    },
+    "target_worktree_id": {
+      "anyOf": [
+        {
+          "$ref": "uuid.schema.json"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "unevaluatedProperties": false
+    },
+    "event": {},
+    "replayed": {
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "transfer_id",
+    "state",
+    "candidate_oid"
+  ],
+  "additionalProperties": false
+}

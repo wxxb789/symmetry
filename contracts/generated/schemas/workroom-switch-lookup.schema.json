@@ -1,0 +1,29 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://symmetry.dev/contracts/generated/schemas/workroom-switch-lookup.schema.json",
+  "type": "object",
+  "properties": {
+    "switch": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/RecordUnknown"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "unevaluatedProperties": false
+    }
+  },
+  "required": [
+    "switch"
+  ],
+  "$defs": {
+    "RecordUnknown": {
+      "type": "object",
+      "properties": {},
+      "unevaluatedProperties": {}
+    }
+  },
+  "additionalProperties": false
+}

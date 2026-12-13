@@ -1,0 +1,49 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://symmetry.dev/contracts/generated/schemas/run-approval-receipt.schema.json",
+  "type": "object",
+  "properties": {
+    "replayed": {
+      "type": "boolean"
+    },
+    "approval_id": {
+      "$ref": "uuid.schema.json"
+    },
+    "state": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 32
+    },
+    "status": {
+      "type": "string"
+    },
+    "decision": {
+      "anyOf": [
+        {
+          "type": "string",
+          "const": "approved"
+        },
+        {
+          "type": "string",
+          "const": "rejected"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "event": {},
+    "seq": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 9007199254740991
+    }
+  },
+  "required": [
+    "replayed",
+    "approval_id",
+    "state",
+    "status"
+  ],
+  "additionalProperties": false
+}

@@ -1,0 +1,30 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://symmetry.dev/contracts/generated/schemas/portal-teammate.schema.json",
+  "type": "object",
+  "properties": {
+    "id": {
+      "$ref": "uuid.schema.json"
+    },
+    "display_name": {
+      "type": "string",
+      "maxLength": 120
+    },
+    "email": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "maxLength": 256
+    }
+  },
+  "required": [
+    "id",
+    "display_name"
+  ],
+  "additionalProperties": false
+}

@@ -1,0 +1,18 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://symmetry.dev/contracts/generated/schemas/archive-memory-note-list.schema.json",
+  "type": "object",
+  "properties": {
+    "notes": {
+      "type": "array",
+      "items": {
+        "$ref": "archive-memory-note-summary.schema.json"
+      },
+      "maxItems": 200
+    }
+  },
+  "required": [
+    "notes"
+  ],
+  "additionalProperties": false
+}

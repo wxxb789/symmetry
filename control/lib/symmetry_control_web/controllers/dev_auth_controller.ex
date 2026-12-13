@@ -11,7 +11,9 @@ if Mix.env() in [:dev, :test] do
     alias SymmetryControl.Accounts
     alias SymmetryControl.Repo
     alias SymmetryControl.Settings
+    alias SymmetryControlWeb.Protocol
     alias SymmetryControlWeb.SessionCookie
+    alias SymmetryControlWeb.WireErrors
 
     @claims %{
       "tid" => "dev",
@@ -27,12 +29,11 @@ if Mix.env() in [:dev, :test] do
            {:ok, session, raw_token} <- Accounts.create_session(user) do
         conn
         |> SessionCookie.put_session(raw_token, Settings.session_max_age_seconds())
-        |> put_status(:created)
-        |> json(SessionCookie.auth_payload(user, raw_token, session.expires_at))
+        |> Protocol.json(:created, SessionCookie.auth_payload(user, raw_token, session.expires_at))
       else
-        {:error, :disabled} -> conn |> put_status(:not_found) |> json(%{"error" => "not_found"})
-        {:error, :not_loopback} -> conn |> put_status(:not_found) |> json(%{"error" => "not_found"})
-        {:error, _reason} -> conn |> put_status(:internal_server_error) |> json(%{"error" => "dev_login_failed"})
+        {:error, :disabled} -> WireErrors.error(conn, :not_found)
+        {:error, :not_loopback} -> WireErrors.error(conn, :not_found)
+        {:error, _reason} -> WireErrors.error(conn, :dev_login_failed)
       end
     end
 

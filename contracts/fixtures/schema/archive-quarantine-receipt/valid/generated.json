@@ -1,0 +1,9 @@
+{
+  "affected_sessions": [],
+  "flagged_credential_ids": [],
+  "quarantined_turns": 0,
+  "redacted_revisions": [],
+  "revoked_lease_count": 0,
+  "rotation_flagged": false,
+  "turn_ids": []
+}

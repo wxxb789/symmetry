@@ -739,7 +739,13 @@ defmodule SymmetryControl.Workrooms.SnapshotRelay do
           transfer.state == "transferred" and verified_oid == transfer.candidate_oid and
             verified_manifest_sha == transfer.file_manifest_sha256 and
               transfer.verified_target_worktree_id == target_worktree_id ->
-            %{replayed: true, transfer_id: transfer.id, state: "transferred", event: nil}
+            %{
+              replayed: true,
+              transfer_id: transfer.id,
+              state: "transferred",
+              candidate_oid: transfer.candidate_oid,
+              event: nil
+            }
 
           transfer.state == "transferred" ->
             Repo.rollback(:idempotency_conflict)

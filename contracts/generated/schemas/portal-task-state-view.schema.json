@@ -1,0 +1,26 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://symmetry.dev/contracts/generated/schemas/portal-task-state-view.schema.json",
+  "type": "object",
+  "properties": {
+    "id": {
+      "$ref": "uuid.schema.json"
+    },
+    "state": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 32
+    },
+    "lock_version": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 9007199254740991
+    }
+  },
+  "required": [
+    "id",
+    "state",
+    "lock_version"
+  ],
+  "additionalProperties": false
+}

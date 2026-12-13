@@ -306,7 +306,8 @@ defmodule SymmetryControlWeb.WorkroomChannelTest do
       push(channel, "take_driver", %{
         "task_id" => ctx.task,
         "expected_driver_user_id" => ctx.alice.id,
-        "expected_driver_revision" => 99
+        "expected_driver_revision" => 99,
+        "client_command_id" => "take-driver-stale"
       })
 
     assert_reply ref, :error, %{error: "driver_revision_mismatch"}
@@ -315,7 +316,8 @@ defmodule SymmetryControlWeb.WorkroomChannelTest do
       push(channel, "take_driver", %{
         "task_id" => ctx.task,
         "expected_driver_user_id" => ctx.alice.id,
-        "expected_driver_revision" => 1
+        "expected_driver_revision" => 1,
+        "client_command_id" => "take-driver-fresh"
       })
 
     assert_reply ref, :ok, receipt
@@ -347,7 +349,7 @@ defmodule SymmetryControlWeb.WorkroomChannelTest do
         "text" => "skip"
       })
 
-    assert_reply gap, :error, %{error: "chunk_seq_gap", expected: 2}
+    assert_reply gap, :error, %{error: "chunk_seq_gap", context: %{expected_chunk_seq: 2}}
 
     ref =
       push(channel, "run:chunk", %{
@@ -420,6 +422,57 @@ defmodule SymmetryControlWeb.WorkroomChannelTest do
     assert channel.channel_pid
   end
 
+  test "run:command_ack settles the daemon's rejected and unknown steer outcomes", ctx do
+    assert {:ok, rejected_receipt} =
+             Workrooms.post_message(ctx.room, user_credential(ctx.alice), %{
+               body: "@codex steer then fail",
+               client_msg_id: "ack-rejected-1"
+             })
+
+    assert {:ok, unknown_receipt} =
+             Workrooms.post_message(ctx.room, user_credential(ctx.alice), %{
+               body: "@codex steer then vanish",
+               client_msg_id: "ack-unknown-1"
+             })
+
+    assert rejected_receipt.dispositions == %{"codex" => "steer"}
+    assert unknown_receipt.dispositions == %{"codex" => "steer"}
+    assert [rejected] = rejected_receipt.commands
+    assert [unknown] = unknown_receipt.commands
+    assert command_state(rejected.id) == "pending"
+    assert command_state(unknown.id) == "pending"
+    rejected_tracker = steer_tracker_id(rejected)
+    unknown_tracker = steer_tracker_id(unknown)
+    assert is_binary(rejected_tracker)
+    assert is_binary(unknown_tracker)
+
+    instance_channel = join_channel(connect_socket(ctx.instance_token, %{"run_id" => ctx.run.run_id}), ctx.room)
+
+    rejected_ref =
+      push(instance_channel, "run:command_ack", %{
+        "run_id" => ctx.run.run_id,
+        "command_id" => rejected.id,
+        "command_seq" => rejected.command_seq,
+        "outcome" => "rejected"
+      })
+
+    assert_reply rejected_ref, :ok
+    assert command_state(rejected.id) == "rejected"
+    assert tracker_disposition(rejected_tracker) == "wake"
+
+    unknown_ref =
+      push(instance_channel, "run:command_ack", %{
+        "run_id" => ctx.run.run_id,
+        "command_id" => unknown.id,
+        "command_seq" => unknown.command_seq,
+        "outcome" => "unknown"
+      })
+
+    assert_reply unknown_ref, :ok
+    assert command_state(unknown.id) == "unknown"
+    assert tracker_disposition(unknown_tracker) == "steer_unknown"
+  end
+
   test "credential revocation closes the joined workroom channel", ctx do
     {session, raw_token} = session_token(ctx.alice)
     {:ok, credential} = Accounts.authenticate_session(raw_token)
@@ -469,11 +522,140 @@ defmodule SymmetryControlWeb.WorkroomChannelTest do
     refute_receive :repo_query, 100
   end
 
+  test "approve_tool replies satisfy the closed WorkroomApprovalReply shape", ctx do
+    assert {:ok, approval} =
+             Workrooms.request_approval(ctx.room, ctx.run.run_id, instance_credential(ctx.instance), %{
+               turn_id: ctx.turn.turn_id,
+               payload: %{"tool" => "bash"}
+             })
+
+    channel = join_channel(connect_socket(ws_grant(ctx.alice)), ctx.room)
+
+    payload = %{
+      "approval_request_id" => approval.approval_id,
+      "decision" => "approved",
+      "client_command_id" => "approve-tool-channel-1"
+    }
+
+    ref = push(channel, "approve_tool", payload)
+    assert_reply ref, :ok, receipt
+    assert receipt.replayed == false
+    assert receipt.approval_id == approval.approval_id
+    assert receipt.status == "approved"
+    assert receipt.command.kind == "approve_tool"
+    assert receipt.event["kind"] == "approval_state"
+    assert_push "room:event", %{"kind" => "approval_state"}
+
+    replay_ref = push(channel, "approve_tool", payload)
+    assert_reply replay_ref, :ok, replayed
+    assert replayed.replayed == true
+    assert replayed.approval_id == approval.approval_id
+    assert replayed.status == "approved"
+    assert replayed.event == nil
+    assert replayed.command == nil
+  end
+
+  test "approve_tool accepts the UI's rejected decision", ctx do
+    assert {:ok, approval} =
+             Workrooms.request_approval(ctx.room, ctx.run.run_id, instance_credential(ctx.instance), %{
+               turn_id: ctx.turn.turn_id,
+               payload: %{"tool" => "bash"}
+             })
+
+    channel = join_channel(connect_socket(ws_grant(ctx.alice)), ctx.room)
+
+    ref =
+      push(channel, "approve_tool", %{
+        "approval_request_id" => approval.approval_id,
+        "decision" => "rejected",
+        "client_command_id" => "reject-tool-channel-1"
+      })
+
+    assert_reply ref, :ok, receipt
+    assert receipt.replayed == false
+    assert receipt.approval_id == approval.approval_id
+    assert receipt.status == "rejected"
+    assert receipt.command.kind == "approve_tool"
+    assert receipt.event["kind"] == "approval_state"
+    assert_push "room:event", %{"kind" => "approval_state"}
+  end
+
+  test "update_plan_item replies satisfy the closed WorkroomPlanReply shape", ctx do
+    Repo.insert_all("task_plan_items", [
+      %{
+        task_id: Ecto.UUID.dump!(ctx.task),
+        item_key: "item-1",
+        title: "Ship the channel contract",
+        state: "pending",
+        ordinal: 0
+      }
+    ])
+
+    channel = join_channel(connect_socket(ws_grant(ctx.alice)), ctx.room)
+
+    payload = %{
+      "item_key" => "item-1",
+      "state" => "in_progress",
+      "client_command_id" => "plan-item-channel-1"
+    }
+
+    ref = push(channel, "update_plan_item", payload)
+    assert_reply ref, :ok, receipt
+    assert receipt.replayed == false
+    assert receipt.event["kind"] == "plan_updated"
+    assert is_integer(receipt.event_seq)
+    assert [%{"item_key" => "item-1", "state" => "in_progress"} = item] = receipt.plan
+    assert item["title"] == "Ship the channel contract"
+    assert item["ordinal"] == 0
+    assert_push "room:event", %{"kind" => "plan_updated"}
+
+    replay_ref = push(channel, "update_plan_item", payload)
+    assert_reply replay_ref, :ok, replayed
+    assert replayed.replayed == true
+    assert replayed.event == nil
+    assert replayed.event_seq == receipt.event_seq
+    assert replayed.plan == receipt.plan
+  end
+
   defp ws_grant(user) do
     {_session, raw_token} = session_token(user)
     {:ok, credential} = Accounts.authenticate_session(raw_token)
     {:ok, grant} = Accounts.create_ws_grant(credential)
     grant.token
+  end
+
+  defp command_state(command_id) do
+    Repo.one(
+      from(c in "run_commands",
+        where: c.id == type(^command_id, :binary_id),
+        select: c.state
+      )
+    )
+  end
+
+  defp steer_tracker_id(command) do
+    Repo.one(
+      from(e in "execution_requests",
+        where:
+          e.cause_event_seq == ^command.covered_room_seq and
+            e.target_agent_profile == "codex" and
+            e.disposition == "steer",
+        select: e.id
+      )
+    )
+    |> case do
+      nil -> nil
+      id -> Ecto.UUID.load!(id)
+    end
+  end
+
+  defp tracker_disposition(tracker_id) do
+    Repo.one(
+      from(e in "execution_requests",
+        where: e.id == type(^tracker_id, :binary_id),
+        select: e.disposition
+      )
+    )
   end
 
   defp connect_socket(token, params \\ %{}) do

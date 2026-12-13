@@ -26,7 +26,7 @@ model ChannelContract {
       "run:chunk": RunChunk;
       "run:command_ack": RunCommandAck;
       "run:turn_started": RunTurnStarted;
-      "room:get_switch": RedactEventRequest;
+      "room:get_switch": RoomGetSwitchRequest;
       "run:diff_update": DiffProjectionRequest;
     };
     outbound: {
@@ -40,7 +40,7 @@ model ChannelContract {
     };
     replies: {
       join_reply: WorkroomJoinResponse;
-      ok: OperationAck;
+      ok: WorkroomOkReply;
       error: WireError;
     };
     control_events: {

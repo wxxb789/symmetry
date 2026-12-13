@@ -8,8 +8,8 @@ defmodule SymmetryControl.Portal do
   alias SymmetryControl.Portal.Fleet, as: PortalFleet
   alias SymmetryControl.Portal.Inbox, as: PortalInbox
   alias SymmetryControl.Portal.Workspace, as: PortalWorkspace
+  alias SymmetryControl.UUID
 
-  @canonical_uuid_re ~r/^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/
   @max_pg_int 2_147_483_647
 
   defdelegate list_inbox(credential), to: PortalInbox
@@ -28,11 +28,7 @@ defmodule SymmetryControl.Portal do
   defdelegate fleet_overview(credential), to: PortalFleet
 
   @doc false
-  def canonical_uuid(value) when is_binary(value) do
-    if Regex.match?(@canonical_uuid_re, value), do: Ecto.UUID.cast(value), else: :error
-  end
-
-  def canonical_uuid(_), do: :error
+  def canonical_uuid(value), do: UUID.canonical_cast(value)
 
   @doc false
   def dump_canonical_uuid(value) do
@@ -76,9 +72,7 @@ defmodule SymmetryControl.Portal do
   def parse_non_neg_int(_, _default), do: {:error, :invalid_param}
 
   @doc false
-  def uuid_str(nil), do: nil
-  def uuid_str(<<_::128>> = bin), do: Ecto.UUID.load!(bin)
-  def uuid_str(str) when is_binary(str), do: str
+  def uuid_str(value), do: UUID.string(value)
 
   @doc false
   def iso(nil), do: nil

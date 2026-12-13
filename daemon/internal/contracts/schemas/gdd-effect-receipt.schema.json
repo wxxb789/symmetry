@@ -1,0 +1,98 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://symmetry.dev/contracts/generated/schemas/gdd-effect-receipt.schema.json",
+  "anyOf": [
+    {
+      "$ref": "gdd-publication-result.schema.json"
+    },
+    {
+      "$ref": "#/$defs/GddStageReceipt"
+    }
+  ],
+  "$defs": {
+    "GddStageReceipt": {
+      "type": "object",
+      "properties": {
+        "schema_version": {
+          "type": "string",
+          "const": "symmetry.v2.gdd_stage_receipt"
+        },
+        "task_id": {
+          "$ref": "uuid.schema.json"
+        },
+        "stage": {
+          "anyOf": [
+            {
+              "type": "string",
+              "const": "implement"
+            },
+            {
+              "type": "string",
+              "const": "simplify"
+            },
+            {
+              "type": "string",
+              "const": "review"
+            },
+            {
+              "type": "string",
+              "const": "gates"
+            },
+            {
+              "type": "string",
+              "const": "publish"
+            }
+          ]
+        },
+        "subject_commit_oid": {
+          "$ref": "git-oid.schema.json"
+        },
+        "state": {
+          "anyOf": [
+            {
+              "type": "string",
+              "const": "succeeded"
+            },
+            {
+              "type": "string",
+              "const": "already_issued"
+            },
+            {
+              "type": "string",
+              "const": "potentially_issued"
+            },
+            {
+              "type": "string",
+              "const": "aborted_before_send"
+            },
+            {
+              "type": "string",
+              "const": "failed"
+            },
+            {
+              "type": "string",
+              "const": "unknown_needs_readback"
+            }
+          ]
+        },
+        "action_key": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9:_-]{8,256}$"
+        },
+        "remote_receipt": {
+          "maxProperties": 64
+        }
+      },
+      "required": [
+        "schema_version",
+        "task_id",
+        "stage",
+        "subject_commit_oid",
+        "state",
+        "action_key"
+      ],
+      "additionalProperties": false
+    }
+  },
+  "unevaluatedProperties": false
+}

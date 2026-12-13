@@ -1,0 +1,33 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://symmetry.dev/contracts/generated/schemas/run-steer-unapplied-receipt.schema.json",
+  "type": "object",
+  "properties": {
+    "replayed": {
+      "type": "boolean"
+    },
+    "disposition": {
+      "anyOf": [
+        {
+          "type": "string",
+          "const": "wake"
+        },
+        {
+          "type": "string",
+          "const": "steer_unknown"
+        }
+      ]
+    },
+    "command_state": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 32
+    }
+  },
+  "required": [
+    "replayed",
+    "disposition",
+    "command_state"
+  ],
+  "additionalProperties": false
+}

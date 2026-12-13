@@ -16,7 +16,7 @@ op settleTerminal(
   @path run_id: Uuid,
   @path transition_id: string,
   @body body: TerminalTransition,
-): OperationReceipt;
+): TerminalReceipt;
 
 @route("/api/v2/runs/{run_id}/turns")
 @post
@@ -24,7 +24,7 @@ op settleTerminal(
 @extension("x-credential", "run_or_instance_token")
 @extension("x-idempotency", "natural_key")
 @extension("x-body-cap-bytes", 1048576)
-op startTurn(...ProtocolHeaders, @path run_id: Uuid, @body body: StartTurnRequest): OperationReceipt;
+op startTurn(...ProtocolHeaders, @path run_id: Uuid, @body body: StartTurnRequest): RunStartTurnReceipt;
 
 @route("/api/v2/runs/{run_id}/steer/{command_id}/applied")
 @put
@@ -37,7 +37,7 @@ op steerApplied(
   @path run_id: Uuid,
   @path command_id: Uuid,
   @body body: SteerAppliedRequest,
-): OperationReceipt;
+): RunSteerAppliedReceipt;
 
 @route("/api/v2/runs/{run_id}/steer/{command_id}/unapplied")
 @put
@@ -50,7 +50,7 @@ op steerUnapplied(
   @path run_id: Uuid,
   @path command_id: Uuid,
   @body body: SteerUnappliedRequest,
-): OperationReceipt;
+): RunSteerUnappliedReceipt;
 
 @route("/api/v2/runs/{run_id}/room-messages")
 @post
@@ -62,7 +62,7 @@ op publishRoomMessage(
   ...ProtocolHeaders,
   @path run_id: Uuid,
   @body body: RoomMessageRequest,
-): OperationReceipt;
+): RunRoomMessageReceipt;
 
 @route("/api/v2/runs/{run_id}/room-held-drafts")
 @post
@@ -74,7 +74,7 @@ op holdRoomDraft(
   ...ProtocolHeaders,
   @path run_id: Uuid,
   @body body: RoomHeldDraftRequest,
-): OperationReceipt;
+): RunHeldDraftReceipt;
 
 @route("/api/v2/runs/{run_id}/approvals")
 @post
@@ -86,4 +86,4 @@ op requestApproval(
   ...ProtocolHeaders,
   @path run_id: Uuid,
   @body body: ApprovalRequest,
-): OperationReceipt;
+): RunApprovalReceipt;

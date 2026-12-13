@@ -1,0 +1,198 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://symmetry.dev/contracts/generated/schemas/portal-task-view.schema.json",
+  "type": "object",
+  "properties": {
+    "id": {
+      "$ref": "uuid.schema.json"
+    },
+    "reference": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64
+    },
+    "number": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991
+    },
+    "project_id": {
+      "$ref": "uuid.schema.json"
+    },
+    "project_slug": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "maxLength": 64
+    },
+    "project_name": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "maxLength": 120
+    },
+    "title": {
+      "type": "string",
+      "maxLength": 240
+    },
+    "state": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 32
+    },
+    "lock_version": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 9007199254740991
+    },
+    "execution_mode": {
+      "anyOf": [
+        {
+          "type": "string",
+          "const": "co_working"
+        },
+        {
+          "type": "string",
+          "const": "gdd_auto"
+        },
+        {
+          "type": "string",
+          "const": "pr_review_auto"
+        }
+      ]
+    },
+    "mode_generation": {
+      "anyOf": [
+        {
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "minimum": 1,
+      "maximum": 9007199254740991
+    },
+    "driver_user_id": {
+      "anyOf": [
+        {
+          "$ref": "uuid.schema.json"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "unevaluatedProperties": false
+    },
+    "driver_name": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "maxLength": 120
+    },
+    "driver_revision": {
+      "anyOf": [
+        {
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "minimum": 1,
+      "maximum": 9007199254740991
+    },
+    "host_instance_id": {
+      "anyOf": [
+        {
+          "$ref": "uuid.schema.json"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "unevaluatedProperties": false
+    },
+    "workroom_id": {
+      "anyOf": [
+        {
+          "$ref": "uuid.schema.json"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "unevaluatedProperties": false
+    },
+    "default_agent_profile": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 32
+    },
+    "room_seq": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991
+    },
+    "state_version": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 9007199254740991
+    },
+    "allowed_actions": {
+      "$ref": "portal-allowed-actions.schema.json"
+    },
+    "updated_at": {
+      "anyOf": [
+        {
+          "$ref": "timestamp.schema.json"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "unevaluatedProperties": false
+    },
+    "inserted_at": {
+      "anyOf": [
+        {
+          "$ref": "timestamp.schema.json"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "unevaluatedProperties": false
+    }
+  },
+  "required": [
+    "id",
+    "reference",
+    "number",
+    "project_id",
+    "title",
+    "state",
+    "lock_version",
+    "execution_mode",
+    "default_agent_profile",
+    "room_seq",
+    "state_version",
+    "allowed_actions"
+  ],
+  "additionalProperties": false
+}

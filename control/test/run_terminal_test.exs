@@ -898,5 +898,4 @@ defmodule SymmetryControlWeb.RunTerminalTest do
 
     if opts[:reorder], do: body |> Enum.reverse() |> Map.new(), else: body
   end
-
 end

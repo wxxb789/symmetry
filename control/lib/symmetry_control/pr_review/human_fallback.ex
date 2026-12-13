@@ -13,7 +13,7 @@ defmodule SymmetryControl.PrReview.HumanFallback do
 
   alias SymmetryControl.CanonicalJson
   alias SymmetryControl.Repo
-  alias SymmetryControl.Workrooms.EventLog
+  alias SymmetryControl.Tasks
   alias SymmetryControl.Workrooms.Support
 
   @max_review_attempts 3
@@ -244,53 +244,33 @@ defmodule SymmetryControl.PrReview.HumanFallback do
   @doc "Creates a trigger Task + Workroom + initial system event (and Inbox notification when human fallback)."
   @spec create_task!(map(), map(), String.t(), String.t()) :: {String.t(), String.t(), pos_integer()}
   def create_task!(attrs, repository, request_id, state) do
-    task_id = Ecto.UUID.generate()
-    room_id = Ecto.UUID.generate()
-    number = Support.next_project_task_number!(repository.project_id)
     title = "External PR review: #{repository.full_name}##{Support.attr(attrs, :pr_number)}"
 
-    Repo.insert_all("tasks", [
-      %{
-        id: Ecto.UUID.dump!(task_id),
-        project_id: Ecto.UUID.dump!(repository.project_id),
-        number: number,
+    %{task: task, workroom: room, event: event} =
+      Tasks.create!(:trigger, %{
+        project_id: repository.project_id,
+        repository_id: Map.get(repository, :id),
         title: title,
         state: state,
-        execution_mode: "trigger",
-        mode_generation: 1,
-        current_contract_rev: 1,
-        inserted_at: Support.now(),
-        updated_at: Support.now()
-      }
-    ])
-
-    Repo.insert_all("workrooms", [
-      %{
-        id: Ecto.UUID.dump!(room_id),
-        project_id: Ecto.UUID.dump!(repository.project_id),
-        task_id: Ecto.UUID.dump!(task_id),
-        inserted_at: Support.now(),
-        updated_at: Support.now()
-      }
-    ])
-
-    event =
-      EventLog.append!(%{id: room_id, room_seq: 0}, %{
-        kind: "system_notice",
-        author_kind: "system",
-        payload: %{
-          "body" => "External PR review request #{request_id}",
-          "request_id" => request_id,
-          "untrusted" => true,
-          "state" => state
-        }
+        event: fn _task, _room ->
+          %{
+            kind: "system_notice",
+            author_kind: "system",
+            payload: %{
+              "body" => "External PR review request #{request_id}",
+              "request_id" => request_id,
+              "untrusted" => true,
+              "state" => state
+            }
+          }
+        end
       })
 
     if state == "waiting_for_human_runner" do
-      notify_team_inbox!(repository.team_id, room_id, event["seq"])
+      notify_team_inbox!(repository.team_id, room.id, event["seq"])
     end
 
-    {task_id, room_id, event["seq"]}
+    {task.id, room.id, event["seq"]}
   end
 
   @doc "Notifies every active team member's Inbox about a human-runner review fallback."

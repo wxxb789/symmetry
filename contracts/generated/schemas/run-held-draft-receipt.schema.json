@@ -1,0 +1,40 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://symmetry.dev/contracts/generated/schemas/run-held-draft-receipt.schema.json",
+  "type": "object",
+  "properties": {
+    "replayed": {
+      "type": "boolean"
+    },
+    "event": {},
+    "seq": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 9007199254740991
+    },
+    "state": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 32
+    },
+    "reconcile_request_id": {
+      "anyOf": [
+        {
+          "$ref": "uuid.schema.json"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "unevaluatedProperties": false
+    },
+    "attempt": {
+      "type": "integer"
+    }
+  },
+  "required": [
+    "seq",
+    "state"
+  ],
+  "additionalProperties": false
+}

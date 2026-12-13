@@ -1,0 +1,48 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://symmetry.dev/contracts/generated/schemas/portal-active-run.schema.json",
+  "type": "object",
+  "properties": {
+    "run_id": {
+      "$ref": "uuid.schema.json"
+    },
+    "access_mode": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 32
+    },
+    "agent_profile": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "maxLength": 128
+    },
+    "active_turn_id": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "maxLength": 256
+    },
+    "state": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64
+    }
+  },
+  "required": [
+    "run_id",
+    "access_mode",
+    "state"
+  ],
+  "additionalProperties": false
+}

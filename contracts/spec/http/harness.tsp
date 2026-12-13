@@ -14,7 +14,7 @@ namespace Symmetry.Protocol.Http.Harness;
 op publishHarnessBundle(
   ...ProtocolHeaders,
   @body body: HarnessBundlePublish,
-): OperationReceipt;
+): HarnessBundle;
 
 @route("/api/v2/instances/{instance_id}/harness/approvals")
 @post
@@ -26,7 +26,7 @@ op approveHarnessArtifact(
   ...ProtocolHeaders,
   @path instance_id: Uuid,
   @body body: HarnessApproval,
-): OperationReceipt;
+): HarnessApprovals;
 
 @route("/api/v2/harness/merge-proposals/{proposal_id}/consent")
 @post
@@ -38,7 +38,7 @@ op consentHarnessProposal(
   ...ProtocolHeaders,
   @path proposal_id: string,
   @body body: HarnessProposalConsent,
-): OperationReceipt;
+): HarnessMergeProposalAck;
 
 @route("/api/v2/instances/{instance_id}/harness/bundle")
 @get
@@ -97,7 +97,7 @@ op harnessProposalStatus(
   @query admit?: boolean,
   @query attempt_id?: Uuid,
   @query proposal_sha256?: Sha256Hex,
-): OperationReceipt;
+): HarnessMergeProposalAck;
 
 @route("/api/v2/instances/{instance_id}/harness/merge-proposals/{proposal_id}/applied")
 @post
@@ -111,7 +111,7 @@ op harnessProposalApplied(
   @path proposal_id: string,
   @query attempt_id?: Uuid,
   @query proposal_sha256?: Sha256Hex,
-): OperationReceipt;
+): HarnessMergeProposalAck;
 
 @route("/api/v2/instances/{instance_id}/harness/merge-proposals/{proposal_id}/release-admission")
 @post
@@ -125,4 +125,4 @@ op harnessProposalReleaseAdmission(
   @path proposal_id: string,
   @query attempt_id?: Uuid,
   @query proposal_sha256?: Sha256Hex,
-): OperationReceipt;
+): HarnessMergeProposalAck;

@@ -71,3 +71,9 @@ union Receipts {
   switch_receipt: SwitchReceipt;
   gdd_stage_receipt: GddStageReceipt;
 }
+
+@jsonSchema
+union GddEffectReceipt {
+  gdd_publication_result: GddPublicationResult;
+  gdd_stage_receipt: GddStageReceipt;
+}

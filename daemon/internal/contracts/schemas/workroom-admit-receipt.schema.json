@@ -1,0 +1,170 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://symmetry.dev/contracts/generated/schemas/workroom-admit-receipt.schema.json",
+  "type": "object",
+  "properties": {
+    "kind": {
+      "type": "string"
+    },
+    "run_id": {
+      "$ref": "uuid.schema.json"
+    },
+    "execution_request_id": {
+      "$ref": "uuid.schema.json"
+    },
+    "workroom_id": {
+      "$ref": "uuid.schema.json"
+    },
+    "task_id": {
+      "anyOf": [
+        {
+          "$ref": "uuid.schema.json"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "unevaluatedProperties": false
+    },
+    "run_token": {
+      "type": "string"
+    },
+    "claim_id": {
+      "$ref": "uuid.schema.json"
+    },
+    "worktree_id": {
+      "anyOf": [
+        {
+          "$ref": "uuid.schema.json"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "unevaluatedProperties": false
+    },
+    "local_worktree_id": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "owner_session_id": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "target_agent_profile": {
+      "type": "string"
+    },
+    "access_mode": {
+      "type": "string"
+    },
+    "generation": {
+      "type": "integer"
+    },
+    "runtime_epoch": {
+      "type": "integer"
+    },
+    "epoch_id": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991
+    },
+    "stage": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "launch_id": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "receipt_id": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "redaction_version": {
+      "type": "integer"
+    },
+    "seed_room_seq": {
+      "type": "integer"
+    },
+    "observed_room_seq": {
+      "type": "integer"
+    },
+    "seed_sha256": {
+      "type": "string"
+    },
+    "canonical_seed_json": {
+      "type": "string"
+    },
+    "seed_payload": {
+      "$ref": "#/$defs/RecordUnknown"
+    },
+    "lease_expires_at": {
+      "anyOf": [
+        {
+          "$ref": "timestamp.schema.json"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "unevaluatedProperties": false
+    }
+  },
+  "required": [
+    "kind",
+    "run_id",
+    "execution_request_id",
+    "workroom_id",
+    "run_token",
+    "claim_id",
+    "target_agent_profile",
+    "access_mode",
+    "generation",
+    "runtime_epoch",
+    "epoch_id",
+    "redaction_version",
+    "seed_room_seq",
+    "observed_room_seq",
+    "seed_sha256",
+    "canonical_seed_json",
+    "seed_payload"
+  ],
+  "$defs": {
+    "RecordUnknown": {
+      "type": "object",
+      "properties": {},
+      "unevaluatedProperties": {}
+    }
+  },
+  "additionalProperties": false
+}

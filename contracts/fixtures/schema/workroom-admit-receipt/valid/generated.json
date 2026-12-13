@@ -1,0 +1,19 @@
+{
+  "access_mode": "",
+  "canonical_seed_json": "",
+  "claim_id": "00000000-0000-7000-8000-000000000000",
+  "epoch_id": 0,
+  "execution_request_id": "00000000-0000-7000-8000-000000000000",
+  "generation": 0,
+  "kind": "",
+  "observed_room_seq": 0,
+  "redaction_version": 0,
+  "run_id": "00000000-0000-7000-8000-000000000000",
+  "run_token": "",
+  "runtime_epoch": 0,
+  "seed_payload": {},
+  "seed_room_seq": 0,
+  "seed_sha256": "",
+  "target_agent_profile": "",
+  "workroom_id": "00000000-0000-7000-8000-000000000000"
+}

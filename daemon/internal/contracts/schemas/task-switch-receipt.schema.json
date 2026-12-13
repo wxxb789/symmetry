@@ -1,0 +1,33 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://symmetry.dev/contracts/generated/schemas/task-switch-receipt.schema.json",
+  "type": "object",
+  "properties": {
+    "switch_id": {
+      "$ref": "uuid.schema.json"
+    },
+    "state": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 32
+    },
+    "event": {},
+    "replayed": {
+      "type": "boolean"
+    },
+    "approval_events": {
+      "type": "array",
+      "items": {},
+      "maxItems": 64
+    },
+    "abort_command": {}
+  },
+  "required": [
+    "switch_id",
+    "state",
+    "event",
+    "replayed",
+    "approval_events"
+  ],
+  "additionalProperties": false
+}

@@ -645,7 +645,7 @@ defmodule SymmetryControl.WebhooksTest do
     {:ok, _, :admitted} = Gdd.admit_intent(intent.id, inst.id, pub_run.run_id)
 
     {:ok, _, :accepted} =
-      Gdd.settle_intent(intent.id, inst.id, "succeeded", %{
+      record_intent_receipt(intent.id, inst.id, "succeeded", %{
         "provider" => "azure_devops",
         "outcome" => "created",
         "pr_number" => 7,

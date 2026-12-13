@@ -1,0 +1,54 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://symmetry.dev/contracts/generated/schemas/gdd-human-grant-view.schema.json",
+  "type": "object",
+  "properties": {
+    "grant_id": {
+      "$ref": "uuid.schema.json"
+    },
+    "task_id": {
+      "$ref": "uuid.schema.json"
+    },
+    "action_key": {
+      "type": "string",
+      "minLength": 8,
+      "maxLength": 256
+    },
+    "provider": {
+      "anyOf": [
+        {
+          "type": "string",
+          "const": "github"
+        },
+        {
+          "type": "string",
+          "const": "azure_devops"
+        }
+      ]
+    },
+    "destination_repo": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256
+    },
+    "target_branch": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256
+    },
+    "granted_by": {
+      "type": "string",
+      "maxLength": 256
+    }
+  },
+  "required": [
+    "grant_id",
+    "task_id",
+    "action_key",
+    "provider",
+    "destination_repo",
+    "target_branch",
+    "granted_by"
+  ],
+  "additionalProperties": false
+}

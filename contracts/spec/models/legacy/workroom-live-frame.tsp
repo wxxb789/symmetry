@@ -173,18 +173,18 @@ model WorkroomLiveFrameRoomStateUpdatedFramePayloadValue {
   @minValue(0)
   @maxValue(9007199254740991)
   projection_version?: int64;
-  worktree_claim?: (unknown | null);
+  worktree_claim?: Record<unknown> | null;
   @maxItems(32)
   active_runs?: unknown[];
   @maxItems(256)
   active_turns?: unknown[];
-  gdd_stage?: (unknown | null);
+  gdd_stage?: Record<unknown> | null;
   @maxItems(200)
   plan?: unknown[];
-  diff?: (unknown | null);
+  diff?: Record<unknown> | null;
   @maxItems(32)
   pending_approvals?: unknown[];
-  latest_switch?: (unknown | null);
+  latest_switch?: Record<unknown> | null;
 }
 
 model WorkroomLiveFrameRoomStateUpdatedFrame {

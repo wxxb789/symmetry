@@ -1,0 +1,35 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://symmetry.dev/contracts/generated/schemas/workroom-relay-reconcile-receipt.schema.json",
+  "type": "object",
+  "properties": {
+    "transfer_id": {
+      "$ref": "uuid.schema.json"
+    },
+    "state": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 32
+    },
+    "verified_target_worktree_id": {
+      "anyOf": [
+        {
+          "$ref": "uuid.schema.json"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "unevaluatedProperties": false
+    },
+    "candidate_oid": {
+      "$ref": "loose-git-oid.schema.json"
+    }
+  },
+  "required": [
+    "transfer_id",
+    "state",
+    "candidate_oid"
+  ],
+  "additionalProperties": false
+}

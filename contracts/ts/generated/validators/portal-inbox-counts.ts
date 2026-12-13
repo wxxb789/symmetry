@@ -1,0 +1,3 @@
+import * as v from "valibot";
+
+export const portalInboxCounts = v.strictObject({ approvals: v.pipe(v.number(), v.integer(), v.minValue(0), v.maxValue(9007199254740991)), attention: v.pipe(v.number(), v.integer(), v.minValue(0), v.maxValue(9007199254740991)), conflicts: v.pipe(v.number(), v.integer(), v.minValue(0), v.maxValue(9007199254740991)), relays: v.pipe(v.number(), v.integer(), v.minValue(0), v.maxValue(9007199254740991)), threads: v.pipe(v.number(), v.integer(), v.minValue(0), v.maxValue(9007199254740991)), total: v.pipe(v.number(), v.integer(), v.minValue(0), v.maxValue(9007199254740991)) });

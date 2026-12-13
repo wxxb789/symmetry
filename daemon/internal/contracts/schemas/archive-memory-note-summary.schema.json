@@ -1,0 +1,78 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://symmetry.dev/contracts/generated/schemas/archive-memory-note-summary.schema.json",
+  "type": "object",
+  "properties": {
+    "note_id": {
+      "$ref": "uuid.schema.json"
+    },
+    "slug": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "maxLength": 256
+    },
+    "state": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64
+    },
+    "category": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "maxLength": 64
+    },
+    "revision_id": {
+      "$ref": "uuid.schema.json"
+    },
+    "disposition": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 32
+    },
+    "title": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "maxLength": 512
+    },
+    "summary_line": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "maxLength": 4096
+    }
+  },
+  "required": [
+    "note_id",
+    "slug",
+    "state",
+    "category",
+    "revision_id",
+    "disposition",
+    "title",
+    "summary_line"
+  ],
+  "additionalProperties": false
+}

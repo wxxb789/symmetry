@@ -1,0 +1,18 @@
+{
+  "schema_version": "symmetry.v2.gdd_publication_result",
+  "action_key": "gdd:stage:publish:7b1e4d90",
+  "task_id": "0193ad10-0000-7000-8000-000000000001",
+  "stage": "publish",
+  "subject_commit_oid": "0123456789abcdef0123456789abcdef01234567",
+  "state": "succeeded",
+  "remote_receipt": {
+    "provider": "github",
+    "outcome": "created",
+    "pr_number": 41,
+    "pr_state": "open",
+    "head_oid": "0123456789abcdef0123456789abcdef01234567",
+    "source_ref": "refs/heads/symmetry/gdd/0017",
+    "base_ref": "refs/heads/main",
+    "verification": "head_ref_oid"
+  }
+}

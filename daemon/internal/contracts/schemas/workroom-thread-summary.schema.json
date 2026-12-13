@@ -1,0 +1,22 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://symmetry.dev/contracts/generated/schemas/workroom-thread-summary.schema.json",
+  "type": "object",
+  "properties": {
+    "event": {},
+    "seq": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 9007199254740991
+    },
+    "thread_id": {
+      "$ref": "uuid.schema.json"
+    }
+  },
+  "required": [
+    "event",
+    "seq",
+    "thread_id"
+  ],
+  "additionalProperties": false
+}

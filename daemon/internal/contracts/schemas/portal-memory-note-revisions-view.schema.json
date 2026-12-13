@@ -1,0 +1,35 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://symmetry.dev/contracts/generated/schemas/portal-memory-note-revisions-view.schema.json",
+  "type": "object",
+  "properties": {
+    "note_id": {
+      "$ref": "uuid.schema.json"
+    },
+    "revisions": {
+      "type": "array",
+      "items": {},
+      "maxItems": 200
+    },
+    "has_more": {
+      "type": "boolean"
+    },
+    "next_cursor": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "maxLength": 64
+    }
+  },
+  "required": [
+    "note_id",
+    "revisions",
+    "has_more"
+  ],
+  "additionalProperties": false
+}

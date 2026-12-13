@@ -1,0 +1,35 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://symmetry.dev/contracts/generated/schemas/workroom-relay-reserve-receipt.schema.json",
+  "type": "object",
+  "properties": {
+    "transfer_id": {
+      "$ref": "uuid.schema.json"
+    },
+    "state": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 32
+    },
+    "replayed": {
+      "type": "boolean"
+    },
+    "target_worktree_id": {
+      "anyOf": [
+        {
+          "$ref": "uuid.schema.json"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "unevaluatedProperties": false
+    }
+  },
+  "required": [
+    "transfer_id",
+    "state",
+    "replayed"
+  ],
+  "additionalProperties": false
+}

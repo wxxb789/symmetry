@@ -1,0 +1,35 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://symmetry.dev/contracts/generated/schemas/archive-search-receipt.schema.json",
+  "type": "object",
+  "properties": {
+    "scope": {
+      "type": "string"
+    },
+    "truncated": {
+      "type": "boolean"
+    },
+    "next_cursor": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "maxLength": 64
+    },
+    "turns": {
+      "type": "array",
+      "items": {},
+      "maxItems": 500
+    }
+  },
+  "required": [
+    "scope",
+    "truncated",
+    "turns"
+  ],
+  "additionalProperties": false
+}

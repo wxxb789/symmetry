@@ -2,14 +2,13 @@ defmodule SymmetryControlWeb.McpController do
   use SymmetryControlWeb, :controller
 
   alias SymmetryControl.Archive.Recall
-  alias SymmetryControl.Contracts.RawJson
+  alias SymmetryControlWeb.Protocol
+  alias SymmetryControlWeb.WireErrors
 
   @max_id_bytes 128
 
   def handle(conn, _params) do
-    body = conn.assigns[:raw_body] || ""
-
-    case decode(body) do
+    case Protocol.decode(conn) do
       {:ok, %{"method" => method} = payload} ->
         case validate_id(payload["id"]) do
           :ok ->
@@ -19,23 +18,8 @@ defmodule SymmetryControlWeb.McpController do
             json_rpc_error(conn, nil, -32_600, "invalid request id")
         end
 
-      {:ok, _payload} ->
-        json_rpc_error(conn, nil, -32_600, "invalid request")
-
-      {:error, code} ->
-        conn
-        |> put_status(:bad_request)
-        |> json(%{"error" => "malformed_wire_json", "code" => Atom.to_string(code)})
-    end
-  end
-
-  defp decode(body) do
-    with :ok <- RawJson.scan(body),
-         {:ok, payload} <- Jason.decode(body) do
-      {:ok, payload}
-    else
-      {:error, {code, _message}} -> {:error, code}
-      {:error, %Jason.DecodeError{}} -> {:error, :invalid_json}
+      {:error, code, message} ->
+        WireErrors.malformed(conn, code, message)
     end
   end
 
@@ -53,7 +37,7 @@ defmodule SymmetryControlWeb.McpController do
   defp version, do: :symmetry_control |> Application.spec(:vsn) |> to_string()
 
   defp respond(conn, id, "initialize", _params) do
-    json(conn, %{
+    Protocol.json(conn, :ok, %{
       "jsonrpc" => "2.0",
       "id" => id,
       "result" => %{
@@ -65,7 +49,7 @@ defmodule SymmetryControlWeb.McpController do
   end
 
   defp respond(conn, id, "tools/list", _params) do
-    json(conn, %{"jsonrpc" => "2.0", "id" => id, "result" => %{"tools" => Recall.tools()}})
+    Protocol.json(conn, :ok, %{"jsonrpc" => "2.0", "id" => id, "result" => %{"tools" => Recall.tools()}})
   end
 
   defp respond(conn, id, "tools/call", %{"name" => name} = params) when is_binary(name) do
@@ -94,7 +78,7 @@ defmodule SymmetryControlWeb.McpController do
             {:ok, result} ->
               case build_capped_envelope(id, name, result, cap) do
                 {:ok, envelope} ->
-                  conn |> put_resp_content_type("application/json") |> send_resp(200, envelope)
+                  Protocol.json_raw(conn, 200, envelope)
 
                 {:error, :budget_too_small} ->
                   json_rpc_error(
@@ -109,7 +93,7 @@ defmodule SymmetryControlWeb.McpController do
               json_rpc_error(conn, id, -32_602, message)
 
             {:error, %{code: code, message: message}} ->
-              json(conn, %{
+              Protocol.json(conn, :ok, %{
                 "jsonrpc" => "2.0",
                 "id" => id,
                 "result" => %{
@@ -128,7 +112,7 @@ defmodule SymmetryControlWeb.McpController do
   end
 
   defp respond(conn, id, "ping", _params) do
-    json(conn, %{"jsonrpc" => "2.0", "id" => id, "result" => %{}})
+    Protocol.json(conn, :ok, %{"jsonrpc" => "2.0", "id" => id, "result" => %{}})
   end
 
   defp respond(conn, _id, "notifications/initialized", _params) do
@@ -288,6 +272,6 @@ defmodule SymmetryControlWeb.McpController do
   defp maybe_put_field(map, key, val), do: Map.put(map, key, val)
 
   defp json_rpc_error(conn, id, code, message) do
-    json(conn, %{"jsonrpc" => "2.0", "id" => id, "error" => %{"code" => code, "message" => message}})
+    Protocol.json(conn, :ok, %{"jsonrpc" => "2.0", "id" => id, "error" => %{"code" => code, "message" => message}})
   end
 end

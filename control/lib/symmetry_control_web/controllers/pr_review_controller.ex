@@ -4,8 +4,8 @@ defmodule SymmetryControlWeb.PrReviewController do
   use SymmetryControlWeb, :controller
 
   alias SymmetryControl.PrReview
-  alias SymmetryControlWeb.ContractRequest
-  alias SymmetryControlWeb.WorkroomError
+  alias SymmetryControlWeb.Protocol
+  alias SymmetryControlWeb.WireErrors
 
   def pending(conn, params) do
     limit =
@@ -24,38 +24,36 @@ defmodule SymmetryControlWeb.PrReviewController do
 
     case PrReview.list_pending_for_poster(conn.assigns.credential, opts) do
       {:ok, requests} ->
-        conn |> put_status(:ok) |> json(%{"requests" => requests})
+        Protocol.json(conn, :ok, %{"requests" => requests})
 
       {:error, reason} ->
-        WorkroomError.error(conn, reason)
+        WireErrors.error(conn, reason)
     end
   end
 
   def admit(conn, %{"request_id" => request_id}) do
     case PrReview.admit(request_id, conn.assigns.credential) do
       {:ok, submission, _outcome} ->
-        conn
-        |> put_status(:ok)
-        |> json(submission)
+        Protocol.json(conn, :ok, submission)
 
       {:error, reason} ->
-        WorkroomError.error(conn, reason)
+        WireErrors.error(conn, reason)
     end
   end
 
   def receipt(conn, %{"action_key" => action_key}) do
-    case ContractRequest.decode(conn, :gdd_publication_result) do
+    case Protocol.decode(conn) do
       {:ok, %{"action_key" => ^action_key} = body} ->
         case PrReview.record_receipt(action_key, conn.assigns.credential, body) do
-          {:ok, receipt} -> conn |> put_status(:ok) |> json(receipt)
-          {:error, reason} -> WorkroomError.error(conn, reason)
+          {:ok, receipt} -> Protocol.json(conn, :ok, receipt)
+          {:error, reason} -> WireErrors.error(conn, reason)
         end
 
       {:ok, _other} ->
-        conn |> put_status(:bad_request) |> json(%{"error" => "action_key_mismatch"})
+        WireErrors.error(conn, :action_key_mismatch, status: 400)
 
       {:error, code, message} ->
-        ContractRequest.malformed(conn, code, message)
+        WireErrors.malformed(conn, code, message)
     end
   end
 end

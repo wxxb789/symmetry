@@ -6,29 +6,31 @@ defmodule SymmetryControlWeb.RunController do
   alias SymmetryControl.Runs
   alias SymmetryControl.Workrooms
   alias SymmetryControl.Workrooms.Support
-  alias SymmetryControlWeb.ContractRequest
-  alias SymmetryControlWeb.WorkroomError
+  alias SymmetryControlWeb.Protocol
+  alias SymmetryControlWeb.WireErrors
 
   def terminal(conn, %{"run_id" => run_id, "transition_id" => transition_id}) do
-    case ContractRequest.decode(conn, :terminal_transition) do
-      {:ok, body} ->
-        with :ok <- check_transition_identity(conn, transition_id, body),
-             {:ok, normalized} <- normalize_terminal_integers(conn, body) do
-          respond(conn, Runs.settle_terminal(run_id, transition_id, normalized, conn.assigns.credential))
-        end
+    with {:ok, body} <- Protocol.decode(conn),
+         :ok <- check_transition_identity(conn, transition_id, body),
+         {:ok, normalized} <- normalize_terminal_integers(body) do
+      respond_settlement(conn, Runs.settle_terminal(run_id, transition_id, normalized, conn.assigns.credential))
+    else
+      {:error, :transition_identity_mismatch} ->
+        WireErrors.error(conn, :transition_identity_mismatch, status: 400)
+
+      {:error, :malformed_integer} ->
+        WireErrors.malformed(conn, :schema_invalid, "integral integer field is fractional or out of range")
 
       {:error, code, message} ->
-        ContractRequest.malformed(conn, code, message)
+        WireErrors.malformed(conn, code, message)
     end
   end
 
-  defp respond(conn, {:ok, {outcome, receipt}}) do
-    conn
-    |> put_status(:ok)
-    |> json(Map.put(receipt, "outcome", Atom.to_string(outcome)))
+  defp respond_settlement(conn, {:ok, {outcome, receipt}}) do
+    Protocol.json(conn, :ok, Map.put(receipt, "outcome", outcome_string(outcome)))
   end
 
-  defp respond(conn, {:error, reason}), do: settlement_error(conn, reason)
+  defp respond_settlement(conn, {:error, reason}), do: settlement_error(conn, reason)
 
   defp check_transition_identity(conn, path_transition_id, body) do
     headers = get_req_header(conn, "idempotency-key")
@@ -43,17 +45,14 @@ defmodule SymmetryControlWeb.RunController do
     if body["transition_id"] == path_transition_id and header_valid? do
       :ok
     else
-      conn
-      |> put_status(:bad_request)
-      |> json(%{"error" => "transition_identity_mismatch"})
-      |> halt()
+      {:error, :transition_identity_mismatch}
     end
   end
 
   # JSON Schema Draft 2020-12 (and Go/JS/Valibot) treat exact integral JSON numbers like `2.0` as
   # `type: "integer"`. Normalize integral floats on integer schema fields while rejecting any
   # fractional or out-of-range value, keeping RFC 8785 digest equivalence with integer spelling.
-  defp normalize_terminal_integers(conn, body) do
+  defp normalize_terminal_integers(body) do
     with {:ok, generation} <- exact_integer(body["generation"], 1),
          {:ok, epoch} <- exact_integer(body["runtime_epoch"], 0),
          {:ok, outcome} <- normalize_outcome_integers(body["outcome"]) do
@@ -65,11 +64,7 @@ defmodule SymmetryControlWeb.RunController do
 
       {:ok, normalized}
     else
-      :error ->
-        conn
-        |> put_status(:bad_request)
-        |> json(%{"error" => "malformed_wire_json", "code" => "schema_invalid"})
-        |> halt()
+      :error -> {:error, :malformed_integer}
     end
   end
 
@@ -102,76 +97,39 @@ defmodule SymmetryControlWeb.RunController do
   defp exact_integer(_value, _min), do: :error
 
   def stop_proof(conn, %{"switch_id" => switch_id}) do
-    case ContractRequest.decode(conn, :receipts) do
+    case Protocol.decode(conn) do
       {:ok, %{"schema_version" => "symmetry.v2.switch_receipt"} = body} ->
         respond_receipt(conn, Runs.record_stop_proof(switch_id, body, conn.assigns.credential))
 
       {:ok, _wrong_variant} ->
-        error(conn, :bad_request, "invalid_receipt")
+        WireErrors.error(conn, :invalid_receipt)
 
       {:error, code, message} ->
-        ContractRequest.malformed(conn, code, message)
+        WireErrors.malformed(conn, code, message)
     end
   end
 
   def effect_receipt(conn, %{"action_key" => action_key}) do
-    case ContractRequest.decode_map(conn) do
-      {:ok, %{"schema_version" => "symmetry.v2.gdd_publication_result"}} ->
-        case ContractRequest.decode(conn, :gdd_publication_result) do
-          {:ok, body} ->
-            respond_receipt(conn, Runs.record_effect_receipt(action_key, body, conn.assigns.credential))
-
-          {:error, code, message} ->
-            ContractRequest.malformed(conn, code, message)
-        end
-
-      {:ok, %{"schema_version" => "symmetry.v2.gdd_stage_receipt"}} ->
-        case ContractRequest.decode(conn, :receipts) do
-          {:ok, body} ->
-            respond_receipt(conn, Runs.record_effect_receipt(action_key, body, conn.assigns.credential))
-
-          {:error, code, message} ->
-            ContractRequest.malformed(conn, code, message)
-        end
-
-      {:ok, _wrong_variant} ->
-        error(conn, :bad_request, "invalid_receipt")
-
-      {:error, code, message} ->
-        ContractRequest.malformed(conn, code, message)
+    with {:ok, body} <- Protocol.decode(conn),
+         true <-
+           Map.get(body, "schema_version") in ["symmetry.v2.gdd_publication_result", "symmetry.v2.gdd_stage_receipt"] do
+      respond_receipt(conn, Runs.record_effect_receipt(action_key, body, conn.assigns.credential))
+    else
+      false -> WireErrors.error(conn, :invalid_receipt)
+      {:error, code, message} -> WireErrors.malformed(conn, code, message)
     end
   end
 
   defp respond_receipt(conn, {:ok, {_outcome, receipt}}) do
-    conn |> put_status(:ok) |> json(receipt)
+    Protocol.json(conn, :ok, receipt)
   end
 
-  defp respond_receipt(conn, {:error, :receipt_not_found}), do: error(conn, :not_found, "receipt_not_found")
-  defp respond_receipt(conn, {:error, :unauthorized}), do: error(conn, :forbidden, "unauthorized_credential_class")
-  defp respond_receipt(conn, {:error, :idempotency_conflict}), do: error(conn, :conflict, "idempotency_conflict")
-  defp respond_receipt(conn, {:error, :ownership_lost}), do: error(conn, :conflict, "ownership_lost")
-  defp respond_receipt(conn, {:error, :invalid_receipt}), do: error(conn, :bad_request, "invalid_receipt")
+  defp respond_receipt(conn, {:error, :unauthorized}), do: WireErrors.error(conn, :unauthorized_credential_class)
+  defp respond_receipt(conn, {:error, reason}), do: WireErrors.error(conn, reason)
 
-  defp respond_receipt(conn, {:error, :unverified_readback}),
-    do: error(conn, :unprocessable_entity, "unverified_readback")
-
-  defp respond_receipt(conn, {:error, :head_oid_mismatch}), do: error(conn, :unprocessable_entity, "head_oid_mismatch")
-
-  defp settlement_error(conn, :run_not_found), do: error(conn, :not_found, "run_not_found")
-  defp settlement_error(conn, :unauthorized), do: error(conn, :forbidden, "unauthorized_credential_class")
-
-  defp settlement_error(conn, reason)
-       when reason in [
-              :ownership_lost,
-              :idempotency_conflict,
-              :terminal_already_settled,
-              :terminal_grace_expired,
-              :lease_expired
-            ] do
-    error(conn, :conflict, Atom.to_string(reason))
-  end
-
-  defp settlement_error(conn, _reason), do: error(conn, :unprocessable_entity, "settlement_rejected")
+  defp settlement_error(conn, :unauthorized), do: WireErrors.error(conn, :unauthorized_credential_class)
+  defp settlement_error(conn, reason) when is_atom(reason), do: WireErrors.error(conn, reason)
+  defp settlement_error(conn, _reason), do: WireErrors.error(conn, :settlement_rejected)
 
   def start_turn(conn, %{"run_id" => run_id}) do
     with_body(conn, fn body ->
@@ -187,7 +145,7 @@ defmodule SymmetryControlWeb.RunController do
         claim_id: body["claim_id"],
         generation: body["generation"]
       })
-      |> then(&WorkroomError.respond(conn, &1))
+      |> then(&WireErrors.respond(conn, &1))
     end)
   end
 
@@ -201,7 +159,7 @@ defmodule SymmetryControlWeb.RunController do
         claim_id: body["claim_id"],
         generation: body["generation"]
       })
-      |> then(&WorkroomError.respond(conn, &1))
+      |> then(&WireErrors.respond(conn, &1))
     end)
   end
 
@@ -215,7 +173,7 @@ defmodule SymmetryControlWeb.RunController do
         claim_id: body["claim_id"],
         generation: body["generation"]
       })
-      |> then(&WorkroomError.respond(conn, &1))
+      |> then(&WireErrors.respond(conn, &1))
     end)
   end
 
@@ -245,9 +203,7 @@ defmodule SymmetryControlWeb.RunController do
              workspace_display: body["workspace_display"]
            }) do
         {:ok, receipt} ->
-          conn
-          |> put_status(:ok)
-          |> json(%{
+          Protocol.json(conn, :ok, %{
             "silent" => Map.get(receipt, :silent, false),
             "seq" => receipt.seq,
             "event" => receipt.event,
@@ -256,7 +212,7 @@ defmodule SymmetryControlWeb.RunController do
           })
 
         {:error, reason} ->
-          WorkroomError.error(conn, reason)
+          WireErrors.error(conn, reason)
       end
     end)
   end
@@ -275,7 +231,7 @@ defmodule SymmetryControlWeb.RunController do
         observed_native_session_id: body["observed_native_session_id"],
         workspace_display: body["workspace_display"]
       })
-      |> then(&WorkroomError.respond(conn, &1))
+      |> then(&WireErrors.respond(conn, &1))
     end)
   end
 
@@ -292,8 +248,8 @@ defmodule SymmetryControlWeb.RunController do
                payload: body["payload"]
              }
            ) do
-        {:ok, receipt} -> conn |> put_status(:ok) |> json(receipt)
-        {:error, reason} -> WorkroomError.error(conn, reason)
+        {:ok, receipt} -> Protocol.json(conn, :ok, receipt)
+        {:error, reason} -> WireErrors.error(conn, reason)
       end
     end)
   end
@@ -312,15 +268,13 @@ defmodule SymmetryControlWeb.RunController do
   end
 
   defp with_body(conn, fun) do
-    case ContractRequest.decode_map(conn) do
+    case Protocol.decode(conn) do
       {:ok, body} -> fun.(body)
-      {:error, code, message} -> ContractRequest.malformed(conn, code, message)
+      {:error, code, message} -> WireErrors.malformed(conn, code, message)
     end
   end
 
-  defp error(conn, status, code) do
-    conn
-    |> put_status(status)
-    |> json(%{"error" => code})
-  end
+  defp outcome_string(:accepted), do: "accepted"
+  defp outcome_string(:replayed), do: "replayed"
+  defp outcome_string(:settled), do: "settled"
 end

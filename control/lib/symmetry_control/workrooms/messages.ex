@@ -14,6 +14,7 @@ defmodule SymmetryControl.Workrooms.Messages do
   alias SymmetryControl.Accounts.Credential
   alias SymmetryControl.CanonicalJson
   alias SymmetryControl.Repo
+  alias SymmetryControl.Tasks
   alias SymmetryControl.Workrooms.Approvals
   alias SymmetryControl.Workrooms.ChunkTracker
   alias SymmetryControl.Workrooms.Commands
@@ -69,43 +70,28 @@ defmodule SymmetryControl.Workrooms.Messages do
         if room.task_id do
           %{replayed: true, workroom: room, task_id: room.task_id}
         else
-          number = Support.next_project_task_number!(room.project_id)
-          task_id = Ecto.UUID.generate()
-
-          Repo.insert_all("tasks", [
-            %{
-              id: Ecto.UUID.dump!(task_id),
-              project_id: Ecto.UUID.dump!(room.project_id),
-              number: number,
+          %{task: task, event: event} =
+            Tasks.create!(:promotion, %{
+              project_id: room.project_id,
               title: title,
-              driver_user_id: Ecto.UUID.dump!(credential.user_id),
-              state: "open",
-              execution_mode: "interactive"
-            }
-          ])
-
-          Repo.insert_all("task_contract_revisions", [
-            %{
-              task_id: Ecto.UUID.dump!(task_id),
-              revision: 1,
-              body: contract,
-              authored_by_user_id: Ecto.UUID.dump!(credential.user_id)
-            }
-          ])
-
-          Repo.update_all(
-            from(w in "workrooms", where: w.id == type(^room.id, :binary_id)),
-            set: [task_id: Ecto.UUID.dump!(task_id), updated_at: Support.now()]
-          )
-
-          event =
-            EventLog.system_notice!(room, %{
-              "notice" => "promoted_to_task",
-              "task_id" => task_id,
-              "contract_revision" => 1
+              contract: contract,
+              driver_user_id: credential.user_id,
+              author_user_id: credential.user_id,
+              workroom: {:attach, room.id},
+              event: fn task, _workroom ->
+                %{
+                  kind: "system_notice",
+                  author_kind: "system",
+                  payload: %{
+                    "notice" => "promoted_to_task",
+                    "task_id" => task.id,
+                    "contract_revision" => task.current_contract_rev
+                  }
+                }
+              end
             })
 
-          %{replayed: false, workroom: Support.fetch_room!(room.id), task_id: task_id, event: event}
+          %{replayed: false, workroom: Support.fetch_room!(room.id), task_id: task.id, event: event}
         end
       end)
 

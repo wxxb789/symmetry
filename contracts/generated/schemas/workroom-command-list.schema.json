@@ -1,0 +1,16 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://symmetry.dev/contracts/generated/schemas/workroom-command-list.schema.json",
+  "type": "object",
+  "properties": {
+    "commands": {
+      "type": "array",
+      "items": {},
+      "maxItems": 256
+    }
+  },
+  "required": [
+    "commands"
+  ],
+  "additionalProperties": false
+}

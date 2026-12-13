@@ -1,0 +1,9 @@
+{
+  "action_key": "aaaaaaaa",
+  "destination_repo": "a",
+  "grant_id": "00000000-0000-7000-8000-000000000000",
+  "granted_by": "",
+  "provider": "github",
+  "target_branch": "a",
+  "task_id": "00000000-0000-7000-8000-000000000000"
+}

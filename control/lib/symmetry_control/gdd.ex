@@ -13,6 +13,7 @@ defmodule SymmetryControl.Gdd do
 
   alias SymmetryControl.Accounts.Credential
   alias SymmetryControl.CanonicalJson
+  alias SymmetryControl.Gdd.Advance
   alias SymmetryControl.Gdd.Grants
   alias SymmetryControl.Gdd.Intents
   alias SymmetryControl.Repo
@@ -20,13 +21,9 @@ defmodule SymmetryControl.Gdd do
   alias SymmetryControl.Workrooms.Support
 
   @dependent_stages ~w(review gates publish)
-  @stage_order ~w(implement simplify review gates publish)
-  @branch_regex ~r/^[A-Za-z0-9][A-Za-z0-9._\/-]{0,254}$/
-  @unsafe_branch_regex ~r/\.\.|@\{|\/\//
 
   defdelegate create_intent(attrs, credential), to: Intents, as: :create
   defdelegate admit_intent(intent_id, instance_id, run_id \\ nil, opts \\ []), to: Intents, as: :admit
-  defdelegate settle_intent(intent_id, instance_id, state, remote_receipt), to: Intents, as: :settle
   defdelegate intents(task_id), to: Intents, as: :for_task
   defdelegate list_intents_for_instance(instance_id, opts \\ []), to: Intents, as: :list_for_instance
   defdelegate unresolved?(task_id), to: Intents
@@ -38,12 +35,7 @@ defmodule SymmetryControl.Gdd do
   defdelegate freeze_run_subject(run_id, instance_id, subject_commit_oid), to: Grants
 
   @doc "Next GDD stage after a positively settled stage, or nil after `publish`."
-  @spec next_stage(String.t()) :: String.t() | nil
-  def next_stage("implement"), do: "simplify"
-  def next_stage("simplify"), do: "review"
-  def next_stage("review"), do: "gates"
-  def next_stage("gates"), do: "publish"
-  def next_stage(_stage), do: nil
+  defdelegate next_stage(stage), to: Advance
 
   @doc """
   Fences every external effect of a generation superseded by takeover.
@@ -130,72 +122,11 @@ defmodule SymmetryControl.Gdd do
 
   def resume_gdd(_task_id, _credential, _attrs), do: {:error, :unauthorized_credential_class}
 
-  @doc """
-  Advances a GDD task to the next pipeline stage inside the caller's transaction
-  after an exact-tuple positive receipt is accepted.
-
-  Returns the enqueued `execution_request_id` or `nil` when `stage == "publish"`.
-  """
-  @spec advance_stage_tx!(map(), map(), String.t()) :: String.t() | nil
-  def advance_stage_tx!(task, intent, accepted_state) do
-    next = next_stage(intent.stage)
-
-    if task.execution_mode == "gdd" and task.mode_generation == intent.mode_generation and
-         accepted_state in ["succeeded", "already_issued"] and is_binary(next) do
-      case Repo.one(from(w in "workrooms", where: w.task_id == type(^task.id, :binary_id), select: w.id)) do
-        nil ->
-          nil
-
-        room_bin ->
-          room = Support.lock_room!(Support.uuid_string(room_bin))
-          base_branch = Map.get(task, :gdd_base_branch) || "main"
-          repo_meta = project_repository_metadata(task.project_id)
-          consented_paths = latest_stage_consented_paths(task.id, task.mode_generation)
-
-          event =
-            EventLog.append!(room, %{
-              kind: "system_notice",
-              author_kind: "system",
-              payload: %{
-                "notice" => "gdd_stage_enqueued",
-                "stage" => next,
-                "previous_stage" => intent.stage,
-                "mode_generation" => task.mode_generation,
-                "subject_commit_oid" => intent.subject_commit_oid,
-                "base_branch" => base_branch
-              }
-            })
-
-          seed =
-            %{
-              "mode_generation" => task.mode_generation,
-              "stage" => next,
-              "base_branch" => base_branch,
-              if(next in ["implement", "simplify"], do: "input_subject_commit_oid", else: "subject_commit_oid") =>
-                intent.subject_commit_oid,
-              "contract_rev" => intent.contract_rev,
-              "check_policy_sha256" => Base.encode16(intent.check_policy_sha256, case: :lower),
-              "bundle_revision_id" => intent.bundle_revision_id
-            }
-            |> maybe_put_consented_paths(consented_paths)
-            |> Map.merge(repo_meta)
-
-          enqueue_stage_request!(task, room, next, event["seq"], seed)
-      end
-    end
-  end
+  @doc "Advances a GDD task to the next pipeline stage inside the caller's transaction."
+  defdelegate advance_stage_tx!(task, intent, accepted_state), to: Advance
 
   @doc false
-  def valid_branch?(branch) when is_binary(branch) do
-    byte_size(branch) in 1..255 and
-      Regex.match?(@branch_regex, branch) and
-      not Regex.match?(@unsafe_branch_regex, branch) and
-      not String.ends_with?(branch, "/") and
-      not String.ends_with?(branch, ".") and
-      not String.ends_with?(branch, ".lock")
-  end
-
-  def valid_branch?(_branch), do: false
+  defdelegate valid_branch?(branch), to: Advance
 
   defp normalize_base_branch(attrs) do
     case Support.attr(attrs, :base_branch) do
@@ -216,29 +147,6 @@ defmodule SymmetryControl.Gdd do
 
       _other ->
         :invalid
-    end
-  end
-
-  defp maybe_put_consented_paths(map, paths) when is_list(paths) and paths != [] do
-    Map.put(map, "consented_paths", paths)
-  end
-
-  defp maybe_put_consented_paths(map, _paths), do: map
-
-  defp latest_stage_consented_paths(task_id, mode_generation) do
-    case Repo.one(
-           from(e in "execution_requests",
-             where:
-               e.task_id == type(^task_id, :binary_id) and e.disposition == "stage" and
-                 fragment("?->>'mode_generation' = ?", e.seed_payload, ^Integer.to_string(mode_generation)) and
-                 fragment("? \\? 'consented_paths'", e.seed_payload),
-             order_by: [desc: e.inserted_at, desc: e.id],
-             limit: 1,
-             select: e.seed_payload
-           )
-         ) do
-      %{"mode_generation" => ^mode_generation, "consented_paths" => paths} when is_list(paths) -> paths
-      _other -> []
     end
   end
 
@@ -276,7 +184,7 @@ defmodule SymmetryControl.Gdd do
         next_generation = task.mode_generation + 1
         next_revision = task.driver_revision + 1
         {frozen_contract_rev, frozen_policy_sha256, frozen_bundle_id} = freeze_task_tuple!(task, room)
-        repo_meta = project_repository_metadata(room.project_id)
+        repo_meta = Advance.project_repository_metadata(room.project_id)
 
         Repo.update_all(
           from(t in "tasks", where: t.id == type(^task.id, :binary_id)),
@@ -309,10 +217,10 @@ defmodule SymmetryControl.Gdd do
             }
           })
 
-        first_stage = hd(@stage_order)
+        first_stage = hd(Advance.stage_order())
 
         first_request_id =
-          enqueue_stage_request!(
+          Advance.enqueue_stage_request!(
             %{
               task
               | mode_generation: next_generation,
@@ -332,7 +240,7 @@ defmodule SymmetryControl.Gdd do
               "check_policy_sha256" => Base.encode16(frozen_policy_sha256, case: :lower),
               "bundle_revision_id" => frozen_bundle_id
             }
-            |> maybe_put_consented_paths(consented_paths)
+            |> Advance.maybe_put_consented_paths(consented_paths)
             |> Map.merge(repo_meta)
           )
 
@@ -392,64 +300,6 @@ defmodule SymmetryControl.Gdd do
     {contract_rev, policy_sha256, bundle_id}
   end
 
-  defp project_repository_metadata(nil), do: %{}
-
-  defp project_repository_metadata(project_id) do
-    case Repo.one(
-           from(r in "repositories",
-             where: r.project_id == type(^project_id, :binary_id),
-             order_by: [asc: r.id],
-             limit: 1,
-             select: %{id: r.id, provider: r.provider, full_name: r.full_name, external_id: r.external_id}
-           )
-         ) do
-      nil ->
-        %{}
-
-      repo ->
-        base = %{
-          "provider" => repo.provider,
-          "repository" => repo.full_name,
-          "repository_id" => repo.external_id
-        }
-
-        # P1-01: Propagate Azure DevOps `organization` and `project` from trigger metadata
-        # or canonical `org/project/repo` full_name across ALL successor stage requests!
-        if repo.provider == "azure_devops" do
-          {org, proj} = resolve_azure_repo_coords(repo)
-
-          base
-          |> then(&if(is_binary(org) and org != "", do: Map.put(&1, "organization", org), else: &1))
-          |> then(&if(is_binary(proj) and proj != "", do: Map.put(&1, "project", proj), else: &1))
-        else
-          base
-        end
-    end
-  end
-
-  defp resolve_azure_repo_coords(repo) do
-    trigger_coords =
-      Repo.one(
-        from(t in "automation_triggers",
-          where: t.repository_id == ^repo.id and t.provider == "azure_devops",
-          order_by: [desc: t.updated_at, desc: t.id],
-          limit: 1,
-          select: %{organization: t.organization, project_name: t.project_name}
-        )
-      )
-
-    {fallback_org, fallback_proj} =
-      case String.split(to_string(repo.full_name || ""), "/", trim: true) do
-        [org, proj, _repo_name | _] -> {org, proj}
-        _other -> {nil, nil}
-      end
-
-    {
-      (trigger_coords && trigger_coords.organization) || fallback_org,
-      (trigger_coords && trigger_coords.project_name) || fallback_proj
-    }
-  end
-
   defp latest_team_bundle_revision_id(project_id) do
     case Repo.one(
            from(b in "harness_bundle_revisions",
@@ -494,29 +344,6 @@ defmodule SymmetryControl.Gdd do
 
     pausing_barrier_open? or claimed_writer? or active_writer?
   end
-
-  defp enqueue_stage_request!(task, room, stage, cause_event_seq, seed_payload) do
-    {kind, access_mode} = stage_request_spec(stage)
-
-    Support.insert_request!(%{
-      workroom_id: room.id,
-      task_id: task.id,
-      kind: kind,
-      stage: stage,
-      disposition: "stage",
-      access_mode: access_mode,
-      target_agent_profile: room.default_agent_profile || "gdd",
-      cause_event_seq: cause_event_seq,
-      epoch_id: room.epoch_id,
-      seed_payload: seed_payload,
-      state: "pending"
-    })
-  end
-
-  defp stage_request_spec("gates"), do: {"gate_check", "readonly"}
-  defp stage_request_spec("publish"), do: {"external_effect", "readonly"}
-  defp stage_request_spec("review"), do: {"gdd_stage", "readonly"}
-  defp stage_request_spec(_writer_stage), do: {"gdd_stage", "writer"}
 
   defp tap_broadcast({:ok, %{replayed: false, event: event} = receipt}) when is_map(event) do
     EventLog.broadcast(event)

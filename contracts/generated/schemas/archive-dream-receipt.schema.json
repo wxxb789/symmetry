@@ -1,0 +1,25 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://symmetry.dev/contracts/generated/schemas/archive-dream-receipt.schema.json",
+  "type": "object",
+  "properties": {
+    "job_id": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "integer"
+        }
+      ]
+    },
+    "project_id": {
+      "$ref": "uuid.schema.json"
+    }
+  },
+  "required": [
+    "job_id",
+    "project_id"
+  ],
+  "additionalProperties": false
+}

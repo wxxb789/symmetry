@@ -12,13 +12,14 @@ defmodule SymmetryControlWeb.FleetChannel do
 
   alias SymmetryControl.Archive.Scope
   alias SymmetryControlWeb.Endpoint
-  alias SymmetryControlWeb.JoinProtocolVersion
   alias SymmetryControlWeb.Presence
+  alias SymmetryControlWeb.Protocol
   alias SymmetryControlWeb.UserSocket
+  alias SymmetryControlWeb.WireErrors
 
   @impl true
   def join("fleet:" <> team_id, payload, socket) do
-    case JoinProtocolVersion.check(payload) do
+    case Protocol.check_join("fleet:" <> team_id, payload) do
       :ok -> join_team(team_id, socket)
       {:error, rejection} -> {:error, rejection}
     end
@@ -26,6 +27,7 @@ defmodule SymmetryControlWeb.FleetChannel do
 
   defp join_team(team_id, socket) do
     credential = socket.assigns.credential
+    topic = "fleet:" <> team_id
 
     with :ok <- authorize_credential_class(credential),
          :ok <- authorize_team(credential, team_id),
@@ -34,13 +36,31 @@ defmodule SymmetryControlWeb.FleetChannel do
 
       socket = assign(socket, :team_id, team_id)
 
+      reply = %{team_id: team_id, presence_state: Presence.list(socket)}
+      :ok = Protocol.assert_channel_reply!(topic, :join, reply)
+
       send(self(), :after_join)
-      {:ok, %{team_id: team_id, presence_state: Presence.list(socket)}, socket}
+      {:ok, reply, socket}
     else
-      {:error, :forbidden} -> {:error, %{reason: "forbidden", error: "forbidden"}}
-      {:error, reason} -> {:error, %{reason: code(reason), error: code(reason)}}
+      {:error, reason} -> join_error(topic, reason)
     end
   end
+
+  defp join_error(topic, :forbidden), do: join_error_envelope(topic, :forbidden)
+  defp join_error(topic, reason), do: join_error_envelope(topic, fleet_code(reason))
+
+  # The join rejection IS a wire-error envelope: one shape across HTTP and Channel,
+  # closed (`additionalProperties: false`), so no transport-specific `:reason` key.
+  defp join_error_envelope(topic, code) do
+    {:error, envelope} = WireErrors.channel_error(code)
+    :ok = Protocol.assert_channel_reply!(topic, :error, envelope)
+    {:error, envelope}
+  end
+
+  defp fleet_code(:unauthorized), do: :unauthorized
+  defp fleet_code(:group_revalidation_required), do: :group_revalidation_required
+  defp fleet_code(:lease_expired), do: :credential_expired
+  defp fleet_code(_reason), do: :unauthorized
 
   @impl true
   def handle_info(:after_join, socket) do
@@ -77,9 +97,4 @@ defmodule SymmetryControlWeb.FleetChannel do
       _ -> {:error, :forbidden}
     end
   end
-
-  defp code(:unauthorized), do: "unauthorized"
-  defp code(:group_revalidation_required), do: "group_revalidation_required"
-  defp code(:lease_expired), do: "credential_expired"
-  defp code(_), do: "unauthorized"
 end

@@ -52,7 +52,7 @@ model UpdateTaskStateRequest {
   state: "open" | "in_progress" | "in_review" | "blocked" | "done" | "archived";
   @minValue(0)
   @maxValue(9007199254740991)
-  expected_lock_version: int64;
+  expected_lock_version?: int64;
 }
 
 @jsonSchema
@@ -60,7 +60,7 @@ model PinMemoryNoteRequest {
   pinned: boolean;
   @minValue(0)
   @maxValue(9007199254740991)
-  expected_lock_version: int64;
+  expected_lock_version?: int64;
 }
 
 @jsonSchema
@@ -93,6 +93,15 @@ model ArchiveMutationRequest {
   @minValue(0)
   @maxValue(9007199254740991)
   expected_lock_version?: int64;
+  @maxLength(512)
+  title?: string;
+  @maxLength(4096)
+  summary_line?: string;
+  @maxLength(65536)
+  body_markdown?: string;
+  base_revision_id?: Uuid;
+  by_note_id?: Uuid;
+  expected_disposition?: "proposed" | "approved" | "rejected" | "superseded";
 }
 
 @jsonSchema
@@ -271,17 +280,19 @@ model ApprovalRequest {
 
 @jsonSchema
 model DriverCommand {
+  task_id?: Uuid;
   expected_driver_user_id?: Uuid;
   @minValue(1)
   @maxValue(9007199254740991)
   expected_driver_revision: int64;
   @minLength(1)
   @maxLength(128)
-  client_command_id: string;
+  client_command_id?: string;
 }
 
 @jsonSchema
 model PauseTakeoverRequest {
+  task_id?: Uuid;
   @minValue(1)
   @maxValue(9007199254740991)
   expected_driver_revision: int64;
@@ -290,11 +301,12 @@ model PauseTakeoverRequest {
   expected_mode_generation: int64;
   @minLength(1)
   @maxLength(128)
-  client_command_id: string;
+  client_command_id?: string;
 }
 
 @jsonSchema
 model SwitchAgentRequest {
+  task_id?: Uuid;
   from_run_id: Uuid;
   @minLength(1)
   @maxLength(128)
@@ -307,7 +319,7 @@ model SwitchAgentRequest {
   source_session_id?: string;
   @minLength(1)
   @maxLength(128)
-  client_command_id: string;
+  client_command_id?: string;
 }
 
 @jsonSchema
@@ -432,11 +444,21 @@ model DiffProjectionRequest {
 
 @jsonSchema
 model RedactEventRequest {
+  @minValue(1)
+  @maxValue(9007199254740991)
+  seq?: int64;
   @maxLength(512)
   reason?: string;
   @minLength(1)
   @maxLength(128)
   client_command_id?: string;
+}
+
+@jsonSchema
+model RoomGetSwitchRequest {
+  @minLength(1)
+  @maxLength(128)
+  switch_id: string;
 }
 
 @jsonSchema
@@ -455,7 +477,7 @@ model PostMessageRequest {
 @jsonSchema
 model ApproveToolRequest {
   approval_request_id: Uuid;
-  decision: "approved" | "denied";
+  decision: "approved" | "rejected";
   @minLength(1)
   @maxLength(128)
   client_command_id: string;
@@ -475,14 +497,16 @@ model UpdatePlanItemRequest {
 @jsonSchema
 model RunChunk {
   run_id: Uuid;
+  @maxLength(128)
+  producer_id?: string;
   @minLength(1)
   @maxLength(256)
   turn_id: string;
   @minValue(1)
-  @maxValue(9007199254740991)
+  @maxValue(9223372036854775807)
   chunk_seq: int64;
   @minLength(1)
-  @maxLength(65536)
+  @maxLength(1048576)
   text: string;
 }
 
@@ -493,7 +517,7 @@ model RunCommandAck {
   @minValue(1)
   @maxValue(9007199254740991)
   command_seq: int64;
-  outcome?: "applied" | "unapplied" | "superseded" | "lost";
+  outcome?: "applied" | "rejected" | "unknown" | "unapplied" | "superseded" | "lost";
   turn_id?: string;
   @minLength(1)
   @maxLength(256)
@@ -577,21 +601,21 @@ model RoomStateUpdated {
   @maxValue(9007199254740991)
   projection_version?: int64;
   @maxProperties(256)
-  worktree_claim?: unknown | null;
+  worktree_claim?: Record<unknown> | null;
   @maxItems(32)
   active_runs?: unknown[];
   @maxItems(256)
   active_turns?: unknown[];
   @maxProperties(256)
-  gdd_stage?: unknown | null;
+  gdd_stage?: Record<unknown> | null;
   @maxItems(200)
   plan?: unknown[];
   @maxProperties(256)
-  diff?: unknown | null;
+  diff?: Record<unknown> | null;
   @maxItems(32)
   pending_approvals?: unknown[];
   @maxProperties(256)
-  latest_switch?: unknown | null;
+  latest_switch?: Record<unknown> | null;
 }
 
 @jsonSchema

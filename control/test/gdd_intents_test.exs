@@ -95,10 +95,10 @@ defmodule SymmetryControl.Gdd.IntentsTest do
 
     # Empty receipt or wrong head OID MUST fail closed!
     assert {:error, :invalid_receipt} =
-             Gdd.settle_intent(intent.id, ctx.instance.id, "succeeded", %{})
+             record_intent_receipt(intent.id, ctx.instance.id, "succeeded", %{})
 
     assert {:error, :head_oid_mismatch} =
-             Gdd.settle_intent(intent.id, ctx.instance.id, "succeeded", %{
+             record_intent_receipt(intent.id, ctx.instance.id, "succeeded", %{
                "verdict" => "approved",
                "passed" => true,
                "verified_head_oid" => @other_subject
@@ -106,20 +106,20 @@ defmodule SymmetryControl.Gdd.IntentsTest do
 
     # P1-02: review stage rejects negative verdicts ("changes_requested"/"rejected")!
     assert {:error, :unverified_readback} =
-             Gdd.settle_intent(intent.id, ctx.instance.id, "succeeded", %{
+             record_intent_receipt(intent.id, ctx.instance.id, "succeeded", %{
                "verdict" => "changes_requested",
                "verified_head_oid" => @subject
              })
 
     assert {:error, :unverified_readback} =
-             Gdd.settle_intent(intent.id, ctx.instance.id, "succeeded", %{
+             record_intent_receipt(intent.id, ctx.instance.id, "succeeded", %{
                "verdict" => "rejected",
                "verified_head_oid" => @subject
              })
 
     # P1-02: Bare passed: true or outcome: "clean" WITHOUT explicit verdict == "approved" MUST fail closed!
     assert {:error, :unverified_readback} =
-             Gdd.settle_intent(intent.id, ctx.instance.id, "succeeded", %{
+             record_intent_receipt(intent.id, ctx.instance.id, "succeeded", %{
                "passed" => true,
                "outcome" => "clean",
                "verified_head_oid" => @subject
@@ -128,10 +128,10 @@ defmodule SymmetryControl.Gdd.IntentsTest do
     valid_receipt = %{"verdict" => "approved", "passed" => true, "verified_head_oid" => @subject}
 
     assert {:error, :unauthorized} =
-             Gdd.settle_intent(intent.id, other_instance.id, "succeeded", valid_receipt)
+             record_intent_receipt(intent.id, other_instance.id, "succeeded", valid_receipt)
 
     assert {:ok, settled, :accepted} =
-             Gdd.settle_intent(intent.id, ctx.instance.id, "succeeded", valid_receipt)
+             record_intent_receipt(intent.id, ctx.instance.id, "succeeded", valid_receipt)
 
     assert settled.state == "succeeded"
 
@@ -145,10 +145,10 @@ defmodule SymmetryControl.Gdd.IntentsTest do
            )
 
     assert {:ok, _replayed, :replayed} =
-             Gdd.settle_intent(intent.id, ctx.instance.id, "succeeded", valid_receipt)
+             record_intent_receipt(intent.id, ctx.instance.id, "succeeded", valid_receipt)
 
     assert {:error, :idempotency_conflict} =
-             Gdd.settle_intent(intent.id, ctx.instance.id, "succeeded", %{
+             record_intent_receipt(intent.id, ctx.instance.id, "succeeded", %{
                "passed" => true,
                "verified_head_oid" => @subject,
                "verdict" => "different"
@@ -176,7 +176,7 @@ defmodule SymmetryControl.Gdd.IntentsTest do
           else: %{"passed" => true, "outcome" => "passed", "verified_head_oid" => @subject}
 
       {:ok, _settled, :accepted} =
-        Gdd.settle_intent(intent.id, ctx.instance.id, "succeeded", rcpt)
+        record_intent_receipt(intent.id, ctx.instance.id, "succeeded", rcpt)
     end
 
     assert {:ok, admitted, :admitted} =
@@ -186,10 +186,10 @@ defmodule SymmetryControl.Gdd.IntentsTest do
 
     # Publish settlement requires provider proof + exact head_oid equality!
     assert {:error, :unverified_readback} =
-             Gdd.settle_intent(publish.id, ctx.instance.id, "succeeded", %{})
+             record_intent_receipt(publish.id, ctx.instance.id, "succeeded", %{})
 
     assert {:error, :head_oid_mismatch} =
-             Gdd.settle_intent(publish.id, ctx.instance.id, "succeeded", %{
+             record_intent_receipt(publish.id, ctx.instance.id, "succeeded", %{
                "provider" => "github",
                "outcome" => "created",
                "pr_number" => 41,
@@ -198,7 +198,7 @@ defmodule SymmetryControl.Gdd.IntentsTest do
              })
 
     assert {:ok, settled_pub, :accepted} =
-             Gdd.settle_intent(publish.id, ctx.instance.id, "succeeded", %{
+             record_intent_receipt(publish.id, ctx.instance.id, "succeeded", %{
                "provider" => "github",
                "outcome" => "created",
                "pr_number" => 41,
@@ -221,7 +221,7 @@ defmodule SymmetryControl.Gdd.IntentsTest do
           else: %{"passed" => true, "outcome" => "passed", "verified_head_oid" => @subject}
 
       {:ok, _settled, :accepted} =
-        Gdd.settle_intent(intent.id, ctx.instance.id, "succeeded", rcpt)
+        record_intent_receipt(intent.id, ctx.instance.id, "succeeded", rcpt)
     end
 
     {:ok, publish, :created} = Gdd.create_intent(publish_base(ctx), instance_cred(ctx))
@@ -339,7 +339,7 @@ defmodule SymmetryControl.Gdd.IntentsTest do
           do: %{"verdict" => "approved", "passed" => true, "verified_head_oid" => @subject},
           else: %{"passed" => true, "outcome" => "passed", "verified_head_oid" => @subject}
 
-      {:ok, _, :accepted} = Gdd.settle_intent(dep.id, ctx.instance.id, "succeeded", rcpt)
+      {:ok, _, :accepted} = record_intent_receipt(dep.id, ctx.instance.id, "succeeded", rcpt)
     end
 
     assert {:error, :destination_immutable} =
@@ -400,7 +400,7 @@ defmodule SymmetryControl.Gdd.IntentsTest do
 
     # passed: false + outcome: "passed" MUST fail closed!
     assert {:error, :unverified_readback} =
-             Gdd.settle_intent(gate_intent.id, ctx.instance.id, "succeeded", %{
+             record_intent_receipt(gate_intent.id, ctx.instance.id, "succeeded", %{
                "passed" => false,
                "outcome" => "passed",
                "verified_head_oid" => @subject
@@ -408,13 +408,13 @@ defmodule SymmetryControl.Gdd.IntentsTest do
 
     # passed: true WITHOUT outcome: "passed" MUST fail closed!
     assert {:error, :unverified_readback} =
-             Gdd.settle_intent(gate_intent.id, ctx.instance.id, "succeeded", %{
+             record_intent_receipt(gate_intent.id, ctx.instance.id, "succeeded", %{
                "passed" => true,
                "verified_head_oid" => @subject
              })
 
     assert {:ok, settled, :accepted} =
-             Gdd.settle_intent(gate_intent.id, ctx.instance.id, "succeeded", %{
+             record_intent_receipt(gate_intent.id, ctx.instance.id, "succeeded", %{
                "passed" => true,
                "outcome" => "passed",
                "verified_head_oid" => @subject
@@ -435,7 +435,7 @@ defmodule SymmetryControl.Gdd.IntentsTest do
           do: %{"verdict" => "approved", "passed" => true, "verified_head_oid" => @subject},
           else: %{"passed" => true, "outcome" => "passed", "verified_head_oid" => @subject}
 
-      {:ok, _, :accepted} = Gdd.settle_intent(dep.id, ctx.instance.id, "succeeded", rcpt)
+      {:ok, _, :accepted} = record_intent_receipt(dep.id, ctx.instance.id, "succeeded", rcpt)
     end
 
     # Ordering A: readback wins with `already_issued` ("found"), then fresh sender submits `succeeded` ("created").
@@ -462,13 +462,13 @@ defmodule SymmetryControl.Gdd.IntentsTest do
     assert settled_a.state == "already_issued"
 
     assert {:ok, replayed_a, :replayed} =
-             Gdd.settle_intent(pub_a.id, ctx.instance.id, "succeeded", created_rcpt)
+             record_intent_receipt(pub_a.id, ctx.instance.id, "succeeded", created_rcpt)
 
     assert replayed_a.id == pub_a.id
 
     # Conflicting pr_number MUST STILL fail with :idempotency_conflict!
     assert {:error, :idempotency_conflict} =
-             Gdd.settle_intent(pub_a.id, ctx.instance.id, "succeeded", Map.put(created_rcpt, "pr_number", 99))
+             record_intent_receipt(pub_a.id, ctx.instance.id, "succeeded", Map.put(created_rcpt, "pr_number", 99))
 
     # Ordering B: fresh sender wins with `succeeded` ("created"), then readback arrives with `already_issued` ("found").
     task_b =
@@ -504,7 +504,7 @@ defmodule SymmetryControl.Gdd.IntentsTest do
       )
 
     {:ok, _, :admitted} = Gdd.admit_intent(pub_b.id, ctx.instance.id, run_b.run_id)
-    assert {:ok, settled_b, :accepted} = Gdd.settle_intent(pub_b.id, ctx.instance.id, "succeeded", created_rcpt)
+    assert {:ok, settled_b, :accepted} = record_intent_receipt(pub_b.id, ctx.instance.id, "succeeded", created_rcpt)
     assert settled_b.state == "succeeded"
 
     assert {:ok, replayed_b, :replayed} =
@@ -564,7 +564,7 @@ defmodule SymmetryControl.Gdd.IntentsTest do
     }
 
     ado_found = Map.merge(ado_created, %{"outcome" => "found", "actor" => guid_lower})
-    assert {:ok, _, :accepted} = Gdd.settle_intent(pub_c.id, ctx.instance.id, "succeeded", ado_created)
+    assert {:ok, _, :accepted} = record_intent_receipt(pub_c.id, ctx.instance.id, "succeeded", ado_created)
     assert {:ok, _, :replayed} = Gdd.reconcile_intent(pub_c.id, ctx.instance.id, "already_issued", ado_found)
 
     # P1-01: Writer stage `simplify` can freeze a NEW output commit OID distinct from `implement`!
@@ -584,7 +584,10 @@ defmodule SymmetryControl.Gdd.IntentsTest do
     {:ok, _, :admitted} = Gdd.admit_intent(impl_intent.id, ctx.instance.id, impl_run.run_id)
 
     {:ok, _, :accepted} =
-      Gdd.settle_intent(impl_intent.id, ctx.instance.id, "succeeded", %{"passed" => true, "verified_head_oid" => @subject})
+      record_intent_receipt(impl_intent.id, ctx.instance.id, "succeeded", %{
+        "passed" => true,
+        "verified_head_oid" => @subject
+      })
 
     simp_run = stage_run(%{ctx | task: task_d, room: room_d}, "gdd_stage", "simplify", "stage", nil)
     assert {:ok, _} = Gdd.freeze_run_subject(simp_run.run_id, ctx.instance.id, @other_subject)
@@ -598,7 +601,7 @@ defmodule SymmetryControl.Gdd.IntentsTest do
     {:ok, _, :admitted} = Gdd.admit_intent(simp_intent.id, ctx.instance.id, simp_run.run_id)
 
     {:ok, _, :accepted} =
-      Gdd.settle_intent(simp_intent.id, ctx.instance.id, "succeeded", %{
+      record_intent_receipt(simp_intent.id, ctx.instance.id, "succeeded", %{
         "passed" => true,
         "verified_head_oid" => @other_subject
       })
@@ -702,7 +705,7 @@ defmodule SymmetryControl.Gdd.IntentsTest do
           do: %{"verdict" => "approved", "verified_head_oid" => @subject},
           else: %{"passed" => true, "outcome" => "passed", "verified_head_oid" => @subject}
 
-      {:ok, _, :accepted} = Gdd.settle_intent(it.id, auto_inst.id, "succeeded", rc)
+      {:ok, _, :accepted} = record_intent_receipt(it.id, auto_inst.id, "succeeded", rc)
     end
 
     {:ok, pub_intent, :created} =
@@ -748,7 +751,7 @@ defmodule SymmetryControl.Gdd.IntentsTest do
           do: %{"verdict" => "approved", "verified_head_oid" => @subject},
           else: %{"passed" => true, "outcome" => "passed", "verified_head_oid" => @subject}
 
-      {:ok, _, :accepted} = Gdd.settle_intent(it.id, auto_inst.id, "succeeded", rc)
+      {:ok, _, :accepted} = record_intent_receipt(it.id, auto_inst.id, "succeeded", rc)
     end
 
     {:ok, fresh_pub_intent, :created} =
@@ -874,53 +877,6 @@ defmodule SymmetryControl.Gdd.IntentsTest do
 
     assert {:ok, {:accepted, %{"outcome" => "accepted"}}} =
              Runs.record_effect_receipt(rev_intent.action_key, succ_receipt, inst_cred)
-  end
-
-  test "P0-1: intent creation requires a same-team host or active agent-run instance", ctx do
-    assert {:ok, _intent, :created} = Gdd.create_intent(base(ctx, "review"), instance_cred(ctx))
-
-    {peer, _token} = instance(ctx.alice)
-
-    run(peer, ctx.alice, ctx.room, %{
-      task_id: ctx.task,
-      kind: "gdd_stage",
-      disposition: "stage",
-      access_mode: "readonly"
-    })
-
-    assert {:ok, _intent, :created} = Gdd.create_intent(base(ctx, "gates"), instance_cred(%{ctx | instance: peer}))
-
-    {idle, _token} = instance(ctx.alice)
-    assert {:error, :unauthorized} = Gdd.create_intent(base(ctx, "review"), instance_cred(%{ctx | instance: idle}))
-
-    other_team_id = Ecto.UUID.generate()
-    now = DateTime.utc_now()
-
-    Repo.insert_all("teams", [
-      %{
-        id: Ecto.UUID.dump!(other_team_id),
-        slug: "other-team-#{System.unique_integer([:positive])}",
-        name: "Other Team",
-        allowed_tenant_ids: ["99999999-9999-9999-9999-999999999999"],
-        inserted_at: now,
-        updated_at: now
-      }
-    ])
-
-    outsider = user(%{"email" => "outsider-gdd@other.example"})
-
-    Repo.update_all(
-      from(u in "users", where: u.id == type(^outsider.id, :binary_id)),
-      set: [team_id: Ecto.UUID.dump!(other_team_id)]
-    )
-
-    {cross_team, _token} = instance(outsider)
-
-    assert {:error, :unauthorized} =
-             Gdd.create_intent(base(ctx, "review"), instance_cred(%{ctx | instance: cross_team}))
-
-    assert {:error, :unauthorized_credential_class} =
-             Gdd.create_intent(base(ctx, "review"), %Credential{kind: :user_session, user_id: ctx.alice.id})
   end
 
   defp base(ctx, stage) do

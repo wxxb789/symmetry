@@ -15,7 +15,7 @@ op revokeInstance(
   ...ProtocolHeaders,
   @path instance_id: Uuid,
   @body body: InstanceRevokeRequest,
-): OperationReceipt;
+): NoContent;
 
 @route("/api/v2/instances/{instance_id}/poster-authorization")
 @post
@@ -27,7 +27,7 @@ op authorizePoster(
   ...ProtocolHeaders,
   @path instance_id: Uuid,
   @body body: PosterAuthorizationRequest,
-): OperationReceipt;
+): InstancePosterAuthorizationView;
 
 @route("/api/v2/instances/{instance_id}/vcs-custody-attestation")
 @post
@@ -39,7 +39,7 @@ op attestVcsCustody(
   ...ProtocolHeaders,
   @path instance_id: Uuid,
   @body body: VcsCustodyAttestationRequest,
-): OperationReceipt;
+): InstanceVcsCustodyView;
 
 @route("/api/v2/instances/{instance_id}/credentials/{name}")
 @get
@@ -55,7 +55,7 @@ op showCredential(
   @query generation?: int64,
   @query run_id?: Uuid,
   @query runtime_epoch?: int64,
-): OperationReceipt;
+): HarnessTeamCredential;
 
 @route("/api/v2/instances/{instance_id}/worktrees/{local_worktree_id}")
 @put
@@ -66,7 +66,7 @@ op showCredential(
 op registerWorktree(
   ...ProtocolHeaders,
   @path instance_id: Uuid,
-  @path local_worktree_id: Uuid,
+  @path local_worktree_id: Sha256Hex,
   @body body: WorktreeRegistration,
 ): WorktreeAck;
 

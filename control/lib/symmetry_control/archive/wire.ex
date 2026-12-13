@@ -10,6 +10,7 @@ defmodule SymmetryControl.Archive.Wire do
   """
 
   alias SymmetryControl.Contracts
+  alias SymmetryControlWeb.Protocol
 
   @compressed_limit 512 * 1024
   @decompressed_limit 2 * 1024 * 1024
@@ -168,7 +169,9 @@ defmodule SymmetryControl.Archive.Wire do
   defp decode_schema(schema, body, contracts_dir) do
     case Contracts.decode(schema, body, contracts_dir) do
       {:ok, decoded} -> {:ok, decoded}
-      {:error, code, message} -> {:error, failure(:unprocessable_entity, Atom.to_string(code), message)}
+
+      {:error, code, message} ->
+        {:error, failure(:unprocessable_entity, code |> Protocol.malformed_code() |> Atom.to_string(), message)}
     end
   end
 

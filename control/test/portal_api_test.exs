@@ -477,6 +477,18 @@ defmodule SymmetryControlWeb.PortalApiTest do
   end
 
   test "board supports ref+title search, pagination, CAS task state updates, and rejects malformed params", ctx do
+    overview =
+      build_conn()
+      |> send_bearer(ctx.alice_token)
+      |> get("/portal/api/workrooms/#{ctx.room_id}/overview")
+
+    assert overview.status == 200
+    overview_body = json_body(overview)
+    assert is_integer(overview_body["state_version"])
+    assert is_map(overview_body["allowed_actions"])
+    assert overview_body["allowed_actions"]["can_switch_agent"] == true
+    assert Map.has_key?(overview_body["allowed_actions"], "disabled_reason")
+
     create_resp =
       build_conn()
       |> send_bearer(ctx.alice_token)
@@ -491,6 +503,9 @@ defmodule SymmetryControlWeb.PortalApiTest do
     assert create_resp.status == 201
     created = json_body(create_resp)
     assert created["lock_version"] == 1
+    assert created["state_version"] == 1
+    assert created["allowed_actions"]["can_update_state"] == true
+    assert created["allowed_actions"]["can_takeover"] == true
 
     # P2-07: Non-string project_id MUST reject with 400 (never fall back to first project)
     bad_proj =
@@ -500,6 +515,19 @@ defmodule SymmetryControlWeb.PortalApiTest do
       |> json_post("/portal/api/tasks", %{"title" => "Bad", "project_id" => %{"nested" => true}})
 
     assert bad_proj.status == 400
+
+    # P2-06: A domain field rejection is emitted as structured `context.field_errors`, never a bare
+    # `{"error": ...}` envelope, so the SPA can bind the message to the offending input.
+    bad_profile =
+      build_conn()
+      |> send_bearer(ctx.alice_token)
+      |> send_csrf(ctx.alice_token)
+      |> json_post("/portal/api/tasks", %{"title" => "Bad profile", "default_agent_profile" => "not_a_harness"})
+
+    assert bad_profile.status == 422
+    bad_profile_body = json_body(bad_profile)
+    assert bad_profile_body["error"] == "invalid_agent_profile"
+    assert bad_profile_body["context"]["field_errors"] == %{"default_agent_profile" => "invalid_agent_profile"}
 
     # P2-07: CAS task state update succeeds with current version, rejects stale version with 409
     # and rejects omitted expected_lock_version with 422!
@@ -543,7 +571,9 @@ defmodule SymmetryControlWeb.PortalApiTest do
       |> get("/portal/api/board?q=#{URI.encode_www_form(created["reference"])}")
 
     assert ref_search.status == 200
-    assert Enum.map(json_body(ref_search)["tasks"], & &1["id"]) == [created["id"]]
+    searched = json_body(ref_search)
+    assert Enum.map(searched["tasks"], & &1["id"]) == [created["id"]]
+    assert Enum.all?(searched["tasks"], &(is_map(&1["allowed_actions"]) and is_integer(&1["state_version"])))
 
     # P2-08: Pagination returns real has_more + next_cursor
     page1 = build_conn() |> send_bearer(ctx.alice_token) |> get("/portal/api/board?limit=1") |> json_body()
@@ -752,7 +782,8 @@ defmodule SymmetryControlWeb.PortalApiTest do
         "base_revision_id" => rev1_id
       })
 
-    assert bad_edit_type.status == 422
+    assert bad_edit_type.status == 400
+    assert json_body(bad_edit_type)["error"] == "malformed_wire_json"
 
     missing_cas_pin =
       build_conn()
@@ -914,5 +945,29 @@ defmodule SymmetryControlWeb.PortalApiTest do
 
     pending_ids = fleet["pending_approvals"] |> Enum.map(& &1["id"]) |> Enum.sort()
     assert pending_ids == ["exec-prune-skill", "local-exec-mcp"]
+  end
+
+  test "P2-06: relay invite keeps the domain field rejection and rejects an untyped note at the seam", ctx do
+    # `RelayInviteRequest.note` is a closed `string`, so an untyped note never reaches the domain:
+    # the compiled schema rejects it as the catalogued malformed-body error.
+    seam =
+      build_conn()
+      |> send_bearer(ctx.alice_token)
+      |> send_csrf(ctx.alice_token)
+      |> json_post("/portal/api/workrooms/#{ctx.room_id}/relay-invite", %{
+        "target_user_id" => ctx.bob.id,
+        "note" => 123
+      })
+
+    assert seam.status == 400
+    assert json_body(seam)["error"] == "malformed_wire_json"
+
+    # The domain still returns the structured tuple the controller maps to `context.field_errors`.
+    assert {:error, {:invalid_field, "note", "invalid_request"}} =
+             SymmetryControl.Portal.relay_invite(
+               user_credential(ctx.alice),
+               ctx.room_id,
+               %{"target_user_id" => ctx.bob.id, "note" => 123}
+             )
   end
 end

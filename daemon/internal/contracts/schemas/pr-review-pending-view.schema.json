@@ -1,0 +1,18 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://symmetry.dev/contracts/generated/schemas/pr-review-pending-view.schema.json",
+  "type": "object",
+  "properties": {
+    "requests": {
+      "type": "array",
+      "items": {
+        "$ref": "pr-review-pending-request.schema.json"
+      },
+      "maxItems": 200
+    }
+  },
+  "required": [
+    "requests"
+  ],
+  "additionalProperties": false
+}

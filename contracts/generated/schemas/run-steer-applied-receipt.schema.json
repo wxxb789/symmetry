@@ -1,0 +1,32 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://symmetry.dev/contracts/generated/schemas/run-steer-applied-receipt.schema.json",
+  "type": "object",
+  "properties": {
+    "replayed": {
+      "type": "boolean"
+    },
+    "command_id": {
+      "$ref": "uuid.schema.json"
+    },
+    "seq": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991
+    },
+    "advanced": {
+      "type": "boolean"
+    },
+    "settled": {
+      "type": "string",
+      "const": "applied"
+    }
+  },
+  "required": [
+    "replayed",
+    "command_id",
+    "seq",
+    "settled"
+  ],
+  "additionalProperties": false
+}

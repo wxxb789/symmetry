@@ -3,6 +3,9 @@
   "$id": "https://symmetry.dev/contracts/generated/schemas/driver-command.schema.json",
   "type": "object",
   "properties": {
+    "task_id": {
+      "$ref": "uuid.schema.json"
+    },
     "expected_driver_user_id": {
       "$ref": "uuid.schema.json"
     },
@@ -18,8 +21,7 @@
     }
   },
   "required": [
-    "expected_driver_revision",
-    "client_command_id"
+    "expected_driver_revision"
   ],
   "additionalProperties": false
 }

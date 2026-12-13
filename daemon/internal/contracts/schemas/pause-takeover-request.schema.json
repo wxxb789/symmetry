@@ -3,6 +3,9 @@
   "$id": "https://symmetry.dev/contracts/generated/schemas/pause-takeover-request.schema.json",
   "type": "object",
   "properties": {
+    "task_id": {
+      "$ref": "uuid.schema.json"
+    },
     "expected_driver_revision": {
       "type": "integer",
       "minimum": 1,
@@ -21,8 +24,7 @@
   },
   "required": [
     "expected_driver_revision",
-    "expected_mode_generation",
-    "client_command_id"
+    "expected_mode_generation"
   ],
   "additionalProperties": false
 }

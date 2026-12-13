@@ -8,8 +8,17 @@
       "const": "2.0"
     },
     "id": {
-      "type": "string",
-      "maxLength": 128
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ]
     },
     "method": {
       "type": "string",

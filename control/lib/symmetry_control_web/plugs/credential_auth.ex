@@ -11,6 +11,7 @@ defmodule SymmetryControlWeb.Plugs.CredentialAuth do
   alias SymmetryControl.Accounts
   alias SymmetryControl.Accounts.Credential
   alias SymmetryControlWeb.SessionCookie
+  alias SymmetryControlWeb.WireErrors
 
   @impl true
   def init(opts) do
@@ -110,25 +111,18 @@ defmodule SymmetryControlWeb.Plugs.CredentialAuth do
   end
 
   defp reject(conn, reason) do
-    {status, code} = error_for(reason)
-
-    conn
-    |> put_status(status)
-    |> Phoenix.Controller.json(%{"error" => code})
-    |> halt()
+    {status, code} = credential_error(reason)
+    WireErrors.error(conn, code, status: status)
   end
 
-  def error_for(:missing_credential), do: {401, "unauthenticated"}
-  def error_for(:credential_not_found), do: {401, "unauthenticated"}
-  def error_for(:credential_invalid), do: {401, "unauthenticated"}
-  def error_for(:credential_expired), do: {401, "credential_expired"}
-  def error_for(:lease_expired), do: {401, "credential_expired"}
-  def error_for(:ownership_lost), do: {401, "credential_invalid"}
-  def error_for(:credential_revoked), do: {401, "credential_revoked"}
-  def error_for(:parent_revoked), do: {401, "credential_revoked"}
-  def error_for(:parent_expired), do: {401, "credential_revoked"}
-  def error_for(:user_disabled), do: {403, "user_disabled"}
-  def error_for(:unauthorized_credential_class), do: {403, "unauthorized_credential_class"}
-  def error_for(:group_revalidation_required), do: {403, "group_revalidation_required"}
-  def error_for(_other), do: {401, "unauthenticated"}
+  defp credential_error(:user_disabled), do: {403, :user_disabled}
+  defp credential_error(:unauthorized_credential_class), do: {403, :unauthorized_credential_class}
+  defp credential_error(:group_revalidation_required), do: {403, :group_revalidation_required}
+  defp credential_error(:credential_expired), do: {401, :credential_expired}
+  defp credential_error(:lease_expired), do: {401, :credential_expired}
+  defp credential_error(:ownership_lost), do: {401, :credential_invalid}
+  defp credential_error(:credential_revoked), do: {401, :credential_revoked}
+  defp credential_error(:parent_revoked), do: {401, :credential_revoked}
+  defp credential_error(:parent_expired), do: {401, :credential_revoked}
+  defp credential_error(_other), do: {401, :unauthenticated}
 end

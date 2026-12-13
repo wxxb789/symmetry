@@ -1,0 +1,14 @@
+{
+  "action_key": "a",
+  "bundle_revision_id": "00000000-0000-7000-8000-000000000000",
+  "check_policy_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "contract_rev": 1,
+  "id": "",
+  "mode_generation": 1,
+  "outcome": "created",
+  "schema_version": "symmetry.v2.gdd_stage_intent",
+  "stage": "implement",
+  "state": "a",
+  "subject_commit_oid": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "task_id": "00000000-0000-7000-8000-000000000000"
+}

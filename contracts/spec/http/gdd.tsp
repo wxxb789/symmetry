@@ -15,7 +15,7 @@ op pendingGddIntents(
   ...ProtocolHeaders,
   @query limit?: int64,
   @query all?: boolean,
-): PortalPage;
+): GddPendingIntentsView;
 
 @route("/api/v2/gdd/stage-requests/pending")
 @get
@@ -23,7 +23,7 @@ op pendingGddIntents(
 @extension("x-credential", "instance_token_privileged")
 @extension("x-idempotency", "read_only")
 @extension("x-body-cap-bytes", 0)
-op pendingGddStageRequests(...ProtocolHeaders, @query limit?: int64): PortalPage;
+op pendingGddStageRequests(...ProtocolHeaders, @query limit?: int64): GddPendingStageRequestsView;
 
 @route("/api/v2/gdd/runs/{run_id}/freeze-subject")
 @post
@@ -35,7 +35,7 @@ op freezeGddSubject(
   ...ProtocolHeaders,
   @path run_id: Uuid,
   @body body: GddFreezeSubjectRequest,
-): OperationReceipt;
+): GddFreezeSubjectView;
 
 @route("/api/v2/gdd/intents")
 @post
@@ -43,7 +43,7 @@ op freezeGddSubject(
 @extension("x-credential", "instance_token_privileged")
 @extension("x-idempotency", "natural_key")
 @extension("x-body-cap-bytes", 1048576)
-op createGddIntent(...ProtocolHeaders, @body body: GddStageIntentCreate): CreatedReceipt;
+op createGddIntent(...ProtocolHeaders, @body body: GddStageIntentCreate): GddCreatedIntentView;
 
 @route("/api/v2/gdd/intents/{intent_id}/admit")
 @post
@@ -55,7 +55,7 @@ op admitGddIntent(
   ...ProtocolHeaders,
   @path intent_id: Uuid,
   @body body: GddStageIntentAdmit,
-): OperationReceipt;
+): GddAdmittedIntentView;
 
 @route("/api/v2/gdd/intents/{intent_id}/reconcile")
 @post
@@ -67,7 +67,7 @@ op reconcileGddIntent(
   ...ProtocolHeaders,
   @path intent_id: Uuid,
   @body body: GddPublicationResult,
-): OperationReceipt;
+): GddReconciledIntentView;
 
 @route("/api/v2/receipts/stop-proof/{switch_id}")
 @put
@@ -79,7 +79,7 @@ op recordStopProof(
   ...ProtocolHeaders,
   @path switch_id: Uuid,
   @body body: Receipts,
-): OperationReceipt;
+): ReceiptAck;
 
 @route("/api/v2/receipts/effects/{action_key}")
 @put
@@ -90,8 +90,8 @@ op recordStopProof(
 op recordEffectReceipt(
   ...ProtocolHeaders,
   @path action_key: string,
-  @body body: GddPublicationResult | GddStageReceipt,
-): OperationReceipt;
+  @body body: GddEffectReceipt,
+): ReceiptAck;
 
 @route("/api/v2/receipts/pr-reviews/{action_key}")
 @put
@@ -102,8 +102,8 @@ op recordEffectReceipt(
 op recordPrReviewReceipt(
   ...ProtocolHeaders,
   @path action_key: string,
-  @body body: PrReviewSubmission,
-): OperationReceipt;
+  @body body: GddPublicationResult,
+): PrReviewReceiptAck;
 
 @route("/api/v2/pr-reviews/pending")
 @get
@@ -111,7 +111,7 @@ op recordPrReviewReceipt(
 @extension("x-credential", "instance_token_privileged")
 @extension("x-idempotency", "read_only")
 @extension("x-body-cap-bytes", 0)
-op pendingPrReviews(...ProtocolHeaders): PortalPage;
+op pendingPrReviews(...ProtocolHeaders): PrReviewPendingView;
 
 @route("/api/v2/pr-reviews/{request_id}/admit")
 @post
@@ -123,4 +123,4 @@ op admitPrReview(
   ...ProtocolHeaders,
   @path request_id: Uuid,
   @body body: PrReviewAdmitRequest,
-): OperationReceipt;
+): PrReviewAdmitReceipt;

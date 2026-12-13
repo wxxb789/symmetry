@@ -1,0 +1,196 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://symmetry.dev/contracts/generated/schemas/gdd-created-intent-view.schema.json",
+  "type": "object",
+  "properties": {
+    "id": {
+      "type": "string"
+    },
+    "schema_version": {
+      "type": "string",
+      "const": "symmetry.v2.gdd_stage_intent"
+    },
+    "task_id": {
+      "$ref": "uuid.schema.json"
+    },
+    "mode_generation": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 9007199254740991
+    },
+    "stage": {
+      "anyOf": [
+        {
+          "type": "string",
+          "const": "implement"
+        },
+        {
+          "type": "string",
+          "const": "simplify"
+        },
+        {
+          "type": "string",
+          "const": "review"
+        },
+        {
+          "type": "string",
+          "const": "gates"
+        },
+        {
+          "type": "string",
+          "const": "publish"
+        }
+      ]
+    },
+    "subject_commit_oid": {
+      "$ref": "git-oid.schema.json"
+    },
+    "contract_rev": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 2147483647
+    },
+    "check_policy_sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "bundle_revision_id": {
+      "$ref": "uuid.schema.json"
+    },
+    "admitted_instance_id": {
+      "anyOf": [
+        {
+          "$ref": "uuid.schema.json"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "unevaluatedProperties": false
+    },
+    "admitted_run_id": {
+      "anyOf": [
+        {
+          "$ref": "uuid.schema.json"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "unevaluatedProperties": false
+    },
+    "action_key": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256
+    },
+    "destination": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/RecordUnknown"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "unevaluatedProperties": false
+    },
+    "human_grant": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/RecordUnknown"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "unevaluatedProperties": false
+    },
+    "isolated_vcs_custody_verified": {
+      "type": "boolean"
+    },
+    "isolated_vcs_provider": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "maxLength": 64
+    },
+    "isolated_vcs_principal": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "maxLength": 256
+    },
+    "isolated_vcs_credential_fingerprint": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "pattern": "^([0-9a-f]{64}|)$"
+    },
+    "state": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64
+    },
+    "remote_receipt": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/RecordUnknown"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "unevaluatedProperties": false
+    },
+    "outcome": {
+      "anyOf": [
+        {
+          "type": "string",
+          "const": "created"
+        },
+        {
+          "type": "string",
+          "const": "replayed"
+        }
+      ]
+    }
+  },
+  "required": [
+    "id",
+    "schema_version",
+    "task_id",
+    "mode_generation",
+    "stage",
+    "subject_commit_oid",
+    "contract_rev",
+    "check_policy_sha256",
+    "bundle_revision_id",
+    "action_key",
+    "state",
+    "outcome"
+  ],
+  "$defs": {
+    "RecordUnknown": {
+      "type": "object",
+      "properties": {},
+      "unevaluatedProperties": {}
+    }
+  },
+  "additionalProperties": false
+}

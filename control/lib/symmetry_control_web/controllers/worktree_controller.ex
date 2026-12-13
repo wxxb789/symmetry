@@ -7,74 +7,72 @@ defmodule SymmetryControlWeb.WorktreeController do
   use SymmetryControlWeb, :controller
 
   alias SymmetryControl.Worktrees
-  alias SymmetryControlWeb.ContractRequest
+  alias SymmetryControlWeb.Protocol
   alias SymmetryControlWeb.WireErrors
 
   def register(conn, %{"instance_id" => instance_id, "local_worktree_id" => local_worktree_id}) do
     with :ok <- WireErrors.authorize_instance(conn, instance_id),
-         {:ok, attrs} <- ContractRequest.decode(conn, :worktree_registration) do
+         {:ok, attrs} <- Protocol.decode(conn) do
       if attrs["instance_id"] == instance_id and attrs["worktree_id"] == local_worktree_id do
         case Worktrees.register(attrs, conn.assigns.credential) do
           {:ok, {outcome, ack}} ->
-            conn
-            |> put_status(if(outcome == :created, do: :created, else: :ok))
-            |> json(ack)
+            Protocol.json(conn, if(outcome == :created, do: :created, else: :ok), ack)
 
           {:error, reason} ->
-            WireErrors.respond(conn, reason)
+            WireErrors.error(conn, reason)
         end
       else
-        conn |> put_status(:conflict) |> json(%{"error" => "worktree_payload_path_mismatch"})
+        WireErrors.error(conn, :worktree_payload_path_mismatch)
       end
     else
-      {:error, reason} -> WireErrors.respond(conn, reason)
-      {:error, code, message} -> ContractRequest.malformed(conn, code, message)
+      {:error, reason} -> WireErrors.error(conn, reason)
+      {:error, code, message} -> WireErrors.malformed(conn, code, message)
     end
   end
 
   def heartbeat(conn, %{"instance_id" => instance_id}) do
     with :ok <- WireErrors.authorize_instance(conn, instance_id),
-         {:ok, attrs} <- ContractRequest.decode(conn, :worktree_heartbeat) do
+         {:ok, attrs} <- Protocol.decode(conn) do
       if attrs["instance_id"] == instance_id do
         case Worktrees.heartbeat(attrs, conn.assigns.credential) do
           {:ok, ack} ->
-            json(conn, Map.merge(%{"schema_version" => "symmetry.v2.worktree_heartbeat_ack"}, ack))
+            Protocol.json(conn, :ok, Map.merge(%{"schema_version" => "symmetry.v2.worktree_heartbeat_ack"}, ack))
 
           {:error, reason} ->
-            WireErrors.respond(conn, reason)
+            WireErrors.error(conn, reason)
         end
       else
-        WireErrors.respond(conn, :instance_mismatch)
+        WireErrors.error(conn, :instance_mismatch)
       end
     else
-      {:error, reason} -> WireErrors.respond(conn, reason)
-      {:error, code, message} -> ContractRequest.malformed(conn, code, message)
+      {:error, reason} -> WireErrors.error(conn, reason)
+      {:error, code, message} -> WireErrors.malformed(conn, code, message)
     end
   end
 
   def claim(conn, %{"instance_id" => instance_id}) do
     with :ok <- WireErrors.authorize_instance(conn, instance_id),
-         {:ok, attrs} <- ContractRequest.decode(conn, :worktree_claim) do
+         {:ok, attrs} <- Protocol.decode(conn) do
       case Worktrees.claim(attrs, conn.assigns.credential) do
-        {:ok, ack} -> json(conn, ack)
-        {:error, reason} -> WireErrors.respond(conn, reason)
+        {:ok, ack} -> Protocol.json(conn, :ok, ack)
+        {:error, reason} -> WireErrors.error(conn, reason)
       end
     else
-      {:error, reason} -> WireErrors.respond(conn, reason)
-      {:error, code, message} -> ContractRequest.malformed(conn, code, message)
+      {:error, reason} -> WireErrors.error(conn, reason)
+      {:error, code, message} -> WireErrors.malformed(conn, code, message)
     end
   end
 
   def release(conn, %{"instance_id" => instance_id}) do
     with :ok <- WireErrors.authorize_instance(conn, instance_id),
-         {:ok, attrs} <- ContractRequest.decode(conn, :worktree_release) do
+         {:ok, attrs} <- Protocol.decode(conn) do
       case Worktrees.release(attrs, conn.assigns.credential) do
-        {:ok, ack} -> json(conn, ack)
-        {:error, reason} -> WireErrors.respond(conn, reason)
+        {:ok, ack} -> Protocol.json(conn, :ok, ack)
+        {:error, reason} -> WireErrors.error(conn, reason)
       end
     else
-      {:error, reason} -> WireErrors.respond(conn, reason)
-      {:error, code, message} -> ContractRequest.malformed(conn, code, message)
+      {:error, reason} -> WireErrors.error(conn, reason)
+      {:error, code, message} -> WireErrors.malformed(conn, code, message)
     end
   end
 end

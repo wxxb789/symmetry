@@ -1,0 +1,49 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://symmetry.dev/contracts/generated/schemas/workroom-switch-resumed-receipt.schema.json",
+  "type": "object",
+  "properties": {
+    "switch_id": {
+      "$ref": "uuid.schema.json"
+    },
+    "run_id": {
+      "$ref": "uuid.schema.json"
+    },
+    "turn_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256
+    },
+    "resumed": {
+      "type": "boolean"
+    },
+    "replayed": {
+      "type": "boolean"
+    },
+    "observed_native_session_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256
+    },
+    "fidelity": {
+      "$ref": "#/$defs/RecordUnknown"
+    }
+  },
+  "required": [
+    "switch_id",
+    "run_id",
+    "turn_id",
+    "resumed",
+    "replayed",
+    "observed_native_session_id",
+    "fidelity"
+  ],
+  "$defs": {
+    "RecordUnknown": {
+      "type": "object",
+      "properties": {},
+      "unevaluatedProperties": {}
+    }
+  },
+  "additionalProperties": false
+}

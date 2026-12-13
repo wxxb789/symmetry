@@ -1,0 +1,58 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://symmetry.dev/contracts/generated/schemas/workroom-switch-completion-receipt.schema.json",
+  "type": "object",
+  "properties": {
+    "switch_id": {
+      "$ref": "uuid.schema.json"
+    },
+    "event": {},
+    "replayed": {
+      "type": "boolean"
+    },
+    "state": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 32
+    },
+    "fidelity": {
+      "$ref": "#/$defs/RecordUnknown"
+    },
+    "wake_request_id": {
+      "anyOf": [
+        {
+          "$ref": "uuid.schema.json"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "unevaluatedProperties": false
+    },
+    "error": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "maxLength": 4096
+    }
+  },
+  "required": [
+    "switch_id",
+    "replayed",
+    "state",
+    "fidelity"
+  ],
+  "$defs": {
+    "RecordUnknown": {
+      "type": "object",
+      "properties": {},
+      "unevaluatedProperties": {}
+    }
+  },
+  "additionalProperties": false
+}

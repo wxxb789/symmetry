@@ -1,0 +1,46 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://symmetry.dev/contracts/generated/schemas/portal-allowed-actions.schema.json",
+  "type": "object",
+  "properties": {
+    "can_takeover": {
+      "type": "boolean"
+    },
+    "can_switch_agent": {
+      "type": "boolean"
+    },
+    "can_cancel": {
+      "type": "boolean"
+    },
+    "can_update_state": {
+      "type": "boolean"
+    },
+    "is_driver": {
+      "type": "boolean"
+    },
+    "disabled_reason": {
+      "anyOf": [
+        {
+          "type": "string",
+          "const": "task_archived"
+        },
+        {
+          "type": "string",
+          "const": "task_done"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    }
+  },
+  "required": [
+    "can_takeover",
+    "can_switch_agent",
+    "can_cancel",
+    "can_update_state",
+    "is_driver",
+    "disabled_reason"
+  ],
+  "additionalProperties": false
+}

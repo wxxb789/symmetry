@@ -341,7 +341,7 @@ defmodule SymmetryControl.Gdd.TakeoverTest do
     {:ok, _, :admitted} = Gdd.admit_intent(impl_intent.id, ctx.instance.id, impl_admitted["run_id"])
 
     {:ok, _, :accepted} =
-      Gdd.settle_intent(impl_intent.id, ctx.instance.id, "succeeded", %{
+      record_intent_receipt(impl_intent.id, ctx.instance.id, "succeeded", %{
         "passed" => true,
         "verified_head_oid" => @subject
       })
@@ -515,7 +515,7 @@ defmodule SymmetryControl.Gdd.TakeoverTest do
     {:ok, _, :admitted} = Gdd.admit_intent(impl_intent.id, ctx.instance.id, impl_run.run_id)
 
     {:ok, _, :accepted} =
-      Gdd.settle_intent(impl_intent.id, ctx.instance.id, "succeeded", %{
+      record_intent_receipt(impl_intent.id, ctx.instance.id, "succeeded", %{
         "passed" => true,
         "verified_head_oid" => @subject
       })
