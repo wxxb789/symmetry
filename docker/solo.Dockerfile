@@ -9,6 +9,9 @@ ARG PGDG_KEY_FILE=ACCC4CF8.asc
 ARG PGDG_RING_SHA256=0144068502a1eddd2a0280ede10ef607d1ec592ce819940991203941564e8e76
 
 FROM node:24-bookworm-slim AS frontend
+# The staged release assets are published by `bun scripts/stage-assets.ts`, so the stage carries
+# the static bun binary while Node keeps running pnpm and vite.
+COPY --from=oven/bun:1.4.5-slim /usr/local/bin/bun /usr/local/bin/bun
 WORKDIR /workspace
 RUN npm install --global pnpm@12.17.0
 # The frozen install below reads the workspace root's registry declaration; the image needs its own

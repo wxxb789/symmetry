@@ -1,6 +1,7 @@
 package collector
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"path/filepath"
@@ -90,6 +91,112 @@ func TestSQLiteCursorStoreMigratesLegacyClaudeHarnessKind(t *testing.T) {
 	}
 	if after := readStoredDocument(t, store, "collector_cursors", "cursor_json", "source-canonical"); string(after) != string(before) {
 		t.Fatalf("second run rewrote a canonical cursor: %s -> %s", before, after)
+	}
+}
+
+// A retained outbox batch carries its request as gzip-compressed base64 JSON, so the
+// document-level rewrite never reaches the harness identity inside it. Without decoding the
+// payload the staged batch keeps failing local ACK validation after every restart.
+func TestSQLiteCursorStoreMigratesLegacyClaudeStagedBatchPayload(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "collector.db")
+	ctx := context.Background()
+
+	store, err := OpenSQLiteCursorStore(path)
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	batch := legacyClaudeBatch(t)
+	insertStageDocument(t, store, OutboxStage{
+		SourceID:   "source-legacy",
+		StageID:    "stage-legacy",
+		BaseCursor: SourceCursor{SourceID: "source-legacy"},
+		Cursor:     SourceCursor{SourceID: "source-legacy"},
+		Batches:    []EncodedBatch{batch},
+	})
+	if err := store.Close(); err != nil {
+		t.Fatalf("close: %v", err)
+	}
+
+	store, err = OpenSQLiteCursorStore(path)
+	if err != nil {
+		t.Fatalf("reopen: %v", err)
+	}
+	stage, ok, err := store.LoadOutbox(ctx, "source-legacy")
+	if err != nil || !ok {
+		t.Fatalf("load migrated stage: ok=%v err=%v", ok, err)
+	}
+	if len(stage.Batches) != 1 {
+		t.Fatalf("staged batches = %d, want 1", len(stage.Batches))
+	}
+	migrated := stage.Batches[0]
+	raw, err := validateEncodedBatch(migrated)
+	if err != nil {
+		t.Fatalf("migrated batch is not a valid encoded batch: %v", err)
+	}
+	if _, err := decodeExpectedRequestForAck(raw, migrated); err != nil {
+		t.Fatalf("migrated batch still fails local ACK decoding: %v", err)
+	}
+	var document any
+	if err := json.Unmarshal(raw, &document); err != nil {
+		t.Fatalf("decode migrated request: %v", err)
+	}
+	if err := generatedSchema(t, "archive-ingest-request").Validate(document); err != nil {
+		t.Fatalf("migrated batch fails the Draft 2020-12 archive ingest schema: %v", err)
+	}
+	decoded, err := DecodeBoundedArchiveIngestRequest(bytes.NewReader(migrated.Payload))
+	if err != nil {
+		t.Fatalf("decode migrated request strictly: %v", err)
+	}
+	if got := decoded.Sessions[0].HarnessKind; got != canonicalHarnessKind {
+		t.Fatalf("migrated harness kind = %q, want %s", got, canonicalHarnessKind)
+	}
+	// The batch id is the digest of its wire sessions, so rewriting the harness identity must
+	// re-derive it; metadata and payload have to agree for local ACK decoding to pass.
+	if migrated.BatchID != decoded.BatchID || migrated.BatchID == batch.BatchID {
+		t.Fatalf("batch id %q does not follow the rewritten payload %q (was %q)",
+			migrated.BatchID, decoded.BatchID, batch.BatchID)
+	}
+	if migrated.DecompressedBytes != len(raw) || migrated.CompressedBytes != len(migrated.Payload) {
+		t.Fatalf("batch byte counts = %d/%d, want %d/%d",
+			migrated.DecompressedBytes, migrated.CompressedBytes, len(raw), len(migrated.Payload))
+	}
+	rewritten := readStoredDocument(t, store, "collector_outbox", "stage_json", "source-legacy")
+	if err := store.Close(); err != nil {
+		t.Fatalf("close: %v", err)
+	}
+
+	store, err = OpenSQLiteCursorStore(path)
+	if err != nil {
+		t.Fatalf("second reopen: %v", err)
+	}
+	defer store.Close()
+	if again := readStoredDocument(t, store, "collector_outbox", "stage_json", "source-legacy"); string(again) != string(rewritten) {
+		t.Fatalf("payload migration is not idempotent: %s -> %s", rewritten, again)
+	}
+}
+
+func legacyClaudeBatch(t *testing.T) EncodedBatch {
+	t.Helper()
+	sessions := []byte(`[{"harness_kind":"claude","native_session_id":"sess-legacy","origin":"symmetry_run",` +
+		`"started_at":"2026-12-01T10:00:00Z","last_activity_at":"2026-12-01T10:00:01Z","turns":[{` +
+		`"incarnation_seq":1,"turn_seq":1,"role":"user","content_text":"hi",` +
+		`"content_sha256":"8f434346648f6b96df89dda901c5176b10a6d83961dd3c1ac88b59b2dc327aa4"}]}]`)
+	batchID := computeBatchUUID(DefaultInstanceID, sessions)
+	request := []byte(`{"schema_version":"` + ArchiveIngestSchemaVersion + `","batch_id":"` + batchID +
+		`","instance_id":"` + DefaultInstanceID + `","sessions":` + string(sessions) + `}`)
+	compressed, err := compressPayload(request)
+	if err != nil {
+		t.Fatalf("compress legacy batch: %v", err)
+	}
+	return EncodedBatch{
+		BatchID:           batchID,
+		IncarnationSeq:    1,
+		TurnCount:         1,
+		FirstTurnSeq:      1,
+		LastTurnSeq:       1,
+		DecompressedBytes: len(request),
+		CompressedBytes:   len(compressed),
+		Payload:           compressed,
 	}
 }
 

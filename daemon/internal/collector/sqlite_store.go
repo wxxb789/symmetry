@@ -2,11 +2,13 @@ package collector
 
 import (
 	"bytes"
+	"compress/gzip"
 	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"sync"
@@ -108,32 +110,31 @@ const (
 // migrateHarnessKindAlias rewrites the retired `claude` harness identity inside the two
 // durable JSON documents. A cursor or a staged outbox batch serialized before the upgrade
 // would otherwise fail Draft 2020-12 validation on every upload attempt and pin the source
-// forever. Only the harness identity keys change, so running it twice is a no-op.
+// forever. Only the harness identity changes, so running it twice is a no-op.
 func (s *SQLiteCursorStore) migrateHarnessKindAlias(ctx context.Context) error {
-	for _, column := range []struct{ table, name string }{
-		{"collector_cursors", "cursor_json"},
-		{"collector_outbox", "stage_json"},
-	} {
-		if err := s.rewriteHarnessKindAlias(ctx, column.table, column.name); err != nil {
-			return err
-		}
+	if err := s.migrateStoredDocuments(ctx, "collector_cursors", "cursor_json", migrateCursorDocument); err != nil {
+		return err
 	}
-	return nil
+	return s.migrateStoredDocuments(ctx, "collector_outbox", "stage_json", migrateOutboxStageDocument)
 }
 
-func (s *SQLiteCursorStore) rewriteHarnessKindAlias(ctx context.Context, table, column string) error {
+func (s *SQLiteCursorStore) migrateStoredDocuments(
+	ctx context.Context,
+	table, column string,
+	migrate func([]byte) ([]byte, bool, error),
+) error {
 	rows, err := s.readDB.QueryContext(ctx, "SELECT rowid, "+column+" FROM "+table)
 	if err != nil {
 		return classifySQLite(err)
 	}
 	type stored struct {
-		rowid   int64
-		payload []byte
+		rowid    int64
+		document []byte
 	}
 	var documents []stored
 	for rows.Next() {
 		var document stored
-		if err := rows.Scan(&document.rowid, &document.payload); err != nil {
+		if err := rows.Scan(&document.rowid, &document.document); err != nil {
 			_ = rows.Close()
 			return classifySQLite(err)
 		}
@@ -150,20 +151,14 @@ func (s *SQLiteCursorStore) rewriteHarnessKindAlias(ctx context.Context, table, 
 	}
 	return s.write(ctx, func(tx *sql.Tx) error {
 		for _, document := range documents {
-			decoder := json.NewDecoder(bytes.NewReader(document.payload))
-			decoder.UseNumber()
-			var value any
-			if err := decoder.Decode(&value); err != nil {
-				return fmt.Errorf("collector: decode %s.%s for harness kind migration: %w", table, column, err)
+			rewritten, changed, err := migrate(document.document)
+			if err != nil {
+				return fmt.Errorf("collector: migrate %s.%s harness kind: %w", table, column, err)
 			}
-			if !rewriteHarnessKindAlias(value) {
+			if !changed {
 				continue
 			}
-			encoded, err := json.Marshal(value)
-			if err != nil {
-				return err
-			}
-			if _, err := tx.ExecContext(ctx, "UPDATE "+table+" SET "+column+" = ? WHERE rowid = ?", encoded, document.rowid); err != nil {
+			if _, err := tx.ExecContext(ctx, "UPDATE "+table+" SET "+column+" = ? WHERE rowid = ?", rewritten, document.rowid); err != nil {
 				return classifySQLite(err)
 			}
 		}
@@ -200,6 +195,178 @@ func rewriteHarnessKindAlias(value any) bool {
 	default:
 		return false
 	}
+}
+
+// migrateCursorDocument rewrites every harness identity a provider continuation can carry.
+// The continuation is provider-owned raw JSON, so it is walked generically.
+func migrateCursorDocument(raw []byte) ([]byte, bool, error) {
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.UseNumber()
+	var value any
+	if err := decoder.Decode(&value); err != nil {
+		return nil, false, fmt.Errorf("decode cursor document: %w", err)
+	}
+	if !rewriteHarnessKindAlias(value) {
+		return nil, false, nil
+	}
+	encoded, err := json.Marshal(value)
+	if err != nil {
+		return nil, false, err
+	}
+	return encoded, true, nil
+}
+
+// migrateOutboxStageDocument rewrites one retained stage: the recorded auth identity, both
+// cursor snapshots, the per-batch watermarks, and the gzip-compressed request inside every
+// batch. A batch's `batch_id` is the digest of its wire sessions, so a rewritten request also
+// takes a new batch id and the in-flight marker follows it. The stage id is the durable row
+// identity and stays unchanged.
+func migrateOutboxStageDocument(raw []byte) ([]byte, bool, error) {
+	var stage OutboxStage
+	if err := json.Unmarshal(raw, &stage); err != nil {
+		return nil, false, fmt.Errorf("decode outbox stage: %w", err)
+	}
+	changed := rewriteAuthRefHarnessKind(&stage.Auth)
+	for _, cursor := range []*SourceCursor{&stage.BaseCursor, &stage.Cursor} {
+		if rewriteCollectedSessionHarnessKind(cursor.Session) {
+			changed = true
+		}
+		rewritten, err := rewriteContinuationHarnessKind(&cursor.Continuation)
+		if err != nil {
+			return nil, false, err
+		}
+		changed = changed || rewritten
+	}
+	rewritten, err := rewriteContinuationHarnessKind(&stage.RetiredContinuation)
+	if err != nil {
+		return nil, false, err
+	}
+	changed = changed || rewritten
+	for i := range stage.BatchWatermarks {
+		watermark := &stage.BatchWatermarks[i]
+		if rewriteCollectedSessionHarnessKind(watermark.Session) {
+			changed = true
+		}
+		rewritten, err := rewriteContinuationHarnessKind(&watermark.Continuation)
+		if err != nil {
+			return nil, false, err
+		}
+		changed = changed || rewritten
+	}
+	for i := range stage.Batches {
+		rewritten, err := rewriteStagedBatch(&stage.Batches[i])
+		if err != nil {
+			return nil, false, fmt.Errorf("staged batch %d: %w", i, err)
+		}
+		changed = changed || rewritten
+	}
+	if marker := stage.InFlightBatch; marker != nil &&
+		marker.BatchIndex >= 0 && marker.BatchIndex < len(stage.Batches) &&
+		marker.BatchID != stage.Batches[marker.BatchIndex].BatchID {
+		marker.BatchID = stage.Batches[marker.BatchIndex].BatchID
+		changed = true
+	}
+	if !changed {
+		return nil, false, nil
+	}
+	encoded, err := json.Marshal(stage)
+	if err != nil {
+		return nil, false, err
+	}
+	return encoded, true, nil
+}
+
+func rewriteAuthRefHarnessKind(auth *OutboxAuthRef) bool {
+	if auth.Kind != legacyHarnessKind {
+		return false
+	}
+	auth.Kind = canonicalHarnessKind
+	return true
+}
+
+func rewriteCollectedSessionHarnessKind(session *CollectedSession) bool {
+	if session == nil || session.HarnessKind != legacyHarnessKind {
+		return false
+	}
+	session.HarnessKind = canonicalHarnessKind
+	return true
+}
+
+func rewriteContinuationHarnessKind(continuation *json.RawMessage) (bool, error) {
+	if len(*continuation) == 0 {
+		return false, nil
+	}
+	decoder := json.NewDecoder(bytes.NewReader(*continuation))
+	decoder.UseNumber()
+	var value any
+	if err := decoder.Decode(&value); err != nil {
+		return false, fmt.Errorf("decode provider continuation: %w", err)
+	}
+	if !rewriteHarnessKindAlias(value) {
+		return false, nil
+	}
+	encoded, err := json.Marshal(value)
+	if err != nil {
+		return false, err
+	}
+	*continuation = encoded
+	return true, nil
+}
+
+// rewriteStagedBatch decodes the retained request, rewrites its harness identity, and
+// re-derives the batch id from the rewritten wire sessions. A payload this build cannot
+// interpret is already unuploadable, so it stays byte-identical instead of failing the store
+// open.
+func rewriteStagedBatch(batch *EncodedBatch) (bool, error) {
+	reader, err := gzip.NewReader(bytes.NewReader(batch.Payload))
+	if err != nil {
+		return false, nil
+	}
+	raw, readErr := io.ReadAll(io.LimitReader(reader, int64(MaxBatchDecompressedBytes)+1))
+	_ = reader.Close()
+	if readErr != nil || len(raw) > MaxBatchDecompressedBytes {
+		return false, nil
+	}
+	var request ArchiveIngestRequest
+	if err := json.Unmarshal(raw, &request); err != nil {
+		return false, nil
+	}
+	if request.SchemaVersion != ArchiveIngestSchemaVersion {
+		return false, nil
+	}
+	changed := false
+	for i := range request.Sessions {
+		session := &request.Sessions[i]
+		if session.HarnessKind == legacyHarnessKind {
+			session.HarnessKind = canonicalHarnessKind
+			changed = true
+		}
+		if session.SeededFromHarnessKind == legacyHarnessKind {
+			session.SeededFromHarnessKind = canonicalHarnessKind
+			changed = true
+		}
+	}
+	if !changed {
+		return false, nil
+	}
+	sessions, err := encodeJSON(request.Sessions)
+	if err != nil {
+		return false, err
+	}
+	request.BatchID = computeBatchUUID(request.InstanceID, sessions)
+	encoded, err := encodeJSON(request)
+	if err != nil {
+		return false, err
+	}
+	compressed, err := compressPayload(encoded)
+	if err != nil {
+		return false, err
+	}
+	batch.BatchID = request.BatchID
+	batch.DecompressedBytes = len(encoded)
+	batch.CompressedBytes = len(compressed)
+	batch.Payload = compressed
+	return true, nil
 }
 
 // Checkpoint truncates the WAL when no reader blocks it. Idle and shutdown

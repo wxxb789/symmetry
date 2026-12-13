@@ -120,6 +120,17 @@ func opaqueSourceID(kind, canonicalPath string) string {
 	return kind + ":" + hex.EncodeToString(h.Sum(nil))
 }
 
+// sourceIdentityKind seeds a provider's durable SourceRef.SourceID, which keys its
+// collector_cursors and collector_outbox rows. A provider whose wire HarnessKind was renamed
+// keeps the retired seed: reseeding it would look up no cursor, re-read the whole transcript
+// from offset 0, and strand every staged batch under the previous key.
+func sourceIdentityKind(kind string) string {
+	if kind == "claude_code" {
+		return "claude"
+	}
+	return kind
+}
+
 func lineSHA256(line []byte) string {
 	sum := sha256.Sum256(line)
 	return hex.EncodeToString(sum[:])
@@ -722,7 +733,7 @@ func walkSources(
 		if resolved, err := filepath.EvalSymlinks(absolute); err == nil && resolved != "" {
 			canonical = resolved
 		}
-		sourceID := opaqueSourceID(kind, canonical)
+		sourceID := opaqueSourceID(sourceIdentityKind(kind), canonical)
 		if _, ok := seen[sourceID]; ok {
 			return
 		}
