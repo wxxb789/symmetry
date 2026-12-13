@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/wxxb789/symmetry/daemon/internal/contracts"
+	"github.com/wxxb789/symmetry/daemon/internal/oslock"
 	"github.com/wxxb789/symmetry/daemon/internal/state"
 )
 
@@ -535,10 +536,10 @@ func (r *Relay) ApplyCommand(ctx context.Context, payload json.RawMessage) error
 	// row knows with 100% kernel certainty whether a live winner is actively executing
 	// (skip/defer without sending a false `unknown` crash ACK!) vs a genuinely crashed
 	// owner whose OS lock was automatically released by the kernel!
-	var osLock *state.ExclusiveOSLock
+	var osLock *oslock.Lock
 	if r.lockDir != "" {
-		lock, lockErr := state.AcquireExclusiveOSLock(r.lockDir, "command-exec-locks", cmdKey)
-		if errors.Is(lockErr, state.ErrOSLockHeld) {
+		lock, lockErr := oslock.Acquire(oslock.KeyPath(r.lockDir, "command-exec-locks", cmdKey), oslock.NonBlocking)
+		if errors.Is(lockErr, oslock.ErrHeld) {
 			return nil
 		}
 		if lockErr != nil {

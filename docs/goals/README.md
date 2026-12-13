@@ -4,7 +4,7 @@ Read [fixed design](../design/README.md) and root `AGENTS.md` before executing.
 Goal payloads define completion, not implementation plans; a listed dependency is
 a prerequisite for starting, never permission to merge a partial or broken state.
 
-- **Next unsuffixed goal number:** `0032` (`0001`–`0024` are archived in `docs/goals/archive/`; `0025`–`0031` are defined below, provisional — refine before activation).
+- **Next unsuffixed goal number:** `0032` (`0001`–`0024` and `0027` are archived in `docs/goals/archive/`; `0025`–`0026` and `0028`–`0031` are defined below, provisional — refine before activation).
 - **Archived carryovers:** refactor-acceptance contracts such as
   `archive/rf-acc-pi-subject-hash-carrier.md` are dated records, not active directives.
 - **Full historical closure narratives:** verbatim closure paragraphs and owner
@@ -65,7 +65,7 @@ a prerequisite for starting, never permission to merge a partial or broken state
 | 0011–0017 | Symmetry v2 Redesign (`0011` → `0012` → `0013` / `0014` → `0015` → `0016` / `0017`) | `0011` archived 2026-12-09, `0012`–`0017` archived 2026-12-10 |
 | 0018–0019 | Symmetry v2 First Release (`0018` → `0019` release acceptance) | `0018` archived 2026-12-11, `0019` archived 2026-12-12; owner authorized direct `v0.2.0` release on zero-human automated verification |
 | 0020–0023 | Cloud PG 18, Multi-Mode Docker/Solo, Traefik v3 & Kubernetes Helm (`0020` → `0021` → `0022` → `0023`) | `0020` archived 2026-12-12 (`VERDICT: APPROVED`, 0 blocking); `0021` archived 2026-12-12 (independent Opus 5.5 review `VERDICT: APPROVED`, 0 blocking; Codex P2 resolved); `0022` archived 2026-12-12 (Stage 3 `CHANGES_REQUESTED` on tailnet issuance plus Codex P1s, all fixed); `0023` archived 2026-12-12 (Stage 3 `CHANGES_REQUESTED`: 1 P1 + 5 P2, also flagged by Codex, all fixed; CI 8/8) |
-| 0024–0031 | Architecture Deepening & TypeSpec Protocol Seam (`0024` → (`0025` → `0026`) ∥ (`0027` → `0028` → `0029` → `0030` → `0031`)) | `0024` archived 2026-12-13 (Stage 3 Neon R1 `CHANGES_REQUESTED`: 4 P1 + 7 P2 + 2 P3, all fixed; R2 `VERDICT: APPROVED`, 0 P0/P1/P2/P3); `0025`–`0031` provisional (refine before activation) |
+| 0024–0031 | Architecture Deepening & TypeSpec Protocol Seam (`0024` → (`0025` → `0026`) ∥ (`0027` → `0028` → `0029` → `0030` → `0031`)) | `0024` archived 2026-12-13 (Neon R2 `VERDICT: APPROVED`); `0027` archived 2026-12-13 (Stage 3 Neon R1 `CHANGES_REQUESTED`: 2 P1 + 3 P2 + 1 P3, all fixed; R2 `VERDICT: APPROVED`, 0 P0/P1/P2/P3); `0025`–`0026`, `0028`–`0031` active/provisional |
 
 ## Active Goals
 
@@ -78,7 +78,6 @@ execute independently or in parallel.
 | --- | --- | --- | --- |
 | [0025](0025-elixir-protocol-adapter-schemas-and-tasks.md) | Single Elixir `SymmetryControlWeb.Protocol` & `WireErrors` adapter (zero `decode_map`), core execution Ecto schemas, unified `Tasks.create!/2`, and sole `Gdd.Intents.record_receipt/3` path | `0024` | provisional — refine before activation |
 | [0026](0026-elixir-fence-writerlock-and-command-pipeline.md) | Single 6-tuple `Execution.Fence` (`:mutate` `FOR UPDATE` + `:stream_verify` `FOR KEY SHARE`), sole `Worktrees.WriterLock`, deep `Workrooms.Command` pipeline + PubSub `Notify`, and dissolution of `Workrooms.Support` & pass-through facades | `0025` | provisional — refine before activation |
-| [0027](0027-go-transport-phx-and-durability-phase1.md) | Consolidated typed `internal/control` + `ContractFakeControl`, isolated `internal/phx` Phoenix V2 session (typed `run:chunk`/`run:turn_started`/`run:diff_update`/`steer/unapplied` senders), single `internal/oslock`, and SQLite WAL hygiene | `0024` | provisional — refine before activation |
 | [0028](0028-go-harness-adapters-and-supervise.md) | Behavior-preserving refactor unifying all 8 existing CLIs under `internal/harness/<kind>` **Harness Adapter** registry and single `internal/supervise.Run` lifecycle draining `cmd/symmetryd/` | `0027` | provisional — refine before activation |
 | [0029](0029-go-collector-decoder-split.md) | Pure record-scoped `RecordDecoder` seam, engine-owned `Defer/Flush` + `SnapshotSource` (proven on Codex & `opencode_sqlite`), fallible scrubbing with single-record quarantine, and adapter co-location | `0028` | provisional — refine before activation |
 | [0030](0030-resident-daemon-and-local-ipc.md) | Single resident `symmetryd serve` owner absorbing `collector.db` into unified `state.db` over owner-only `0600` UDS / hardened Windows Named Pipe IPC, thin CLI subcommands, and deletion of `scrub_custody` & cross-process locks | `0029` | provisional — refine before activation |
@@ -89,6 +88,7 @@ execute independently or in parallel.
 | Goal | Outcome | Evidence | Status & owner verdict |
 | --- | --- | --- | --- |
 | [0024](archive/0024-typespec-protocol-seam-and-ts-tooling.md) | TypeSpec single-source **Protocol Contract** (`contracts/spec/*.tsp`), OpenAPI 3.1 + closed Draft 2020-12 (`jsv`/`jsonschema/v6`/Bun `Ajv2020` with format assertions + zero-`eval` SPA validators) + `protocol-manifest.json` + `errors.json`, lockstep `claude_code` + DB migration / `protocol_version` / `runtime_epoch` alignment, and zero-JS / zero-`npm` CLI cutover | Goal 0024 pull request (gates and CI recorded there) | **Archived 2026-12-13**; independent Gemini 4 Neon Stage 3 R1 `CHANGES_REQUESTED` (4 P1 + 7 P2 + 2 P3) fixed; R2 `VERDICT: APPROVED` (0 P0/P1/P2/P3) |
+| [0027](archive/0027-go-transport-phx-and-durability-phase1.md) | Consolidated typed `internal/control` + `ContractFakeControl` + single `ProtocolError`, isolated `internal/phx` Phoenix V2 session (typed `run:chunk`/`run:turn_started`/`run:diff_update`/`steer/unapplied` senders), single `internal/oslock`, and SQLite WAL `_txlock=immediate` hygiene | Goal 0027 pull request (gates and CI recorded there) | **Archived 2026-12-13**; independent Gemini 4 Neon Stage 3 R1 `CHANGES_REQUESTED` (2 P1 + 3 P2 + 1 P3) fixed; R2 `VERDICT: APPROVED` (0 P0/P1/P2/P3) |
 
 ## Cloud & Deployment Goals (`0020`–`0023`)
 

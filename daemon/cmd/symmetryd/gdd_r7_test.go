@@ -630,7 +630,7 @@ func TestP104ControlAttestedIsolatedCustodyAndFailClosedSharedPath(t *testing.T)
 	if !ok {
 		t.Fatal("expected buildPublishRequest ok")
 	}
-	resWrong, _ := (gdd.Publisher{Runner: runner, Provider: provWrongActive, Journal: gdd.StoreJournal{Store: store}}).Publish(context.Background(), reqWrongActive)
+	resWrong, _ := (gdd.Publisher{Runner: runner, Provider: provWrongActive, Journal: store}).Publish(context.Background(), reqWrongActive)
 	if resWrong.State != gdd.StateFailed || resWrong.Receipt["outcome"] != "human_confirmation_required" {
 		t.Fatalf("wrong active token principal MUST fail closed to human_confirmation_required, got %+v", resWrong)
 	}
@@ -647,7 +647,7 @@ func TestP104ControlAttestedIsolatedCustodyAndFailClosedSharedPath(t *testing.T)
 	if !ok {
 		t.Fatal("expected buildPublishRequest ok")
 	}
-	resGood, err := (gdd.Publisher{Runner: runner, Provider: provGood, Journal: gdd.StoreJournal{Store: store}}).Publish(context.Background(), reqGood)
+	resGood, err := (gdd.Publisher{Runner: runner, Provider: provGood, Journal: store}).Publish(context.Background(), reqGood)
 	if err != nil || resGood.State != gdd.StateSucceeded {
 		t.Fatalf("fresh authorized publication from Control custody grant failed: state=%q err=%v res=%+v", resGood.State, err, resGood)
 	}

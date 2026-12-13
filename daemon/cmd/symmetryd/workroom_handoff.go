@@ -14,6 +14,7 @@ import (
 
 	"github.com/wxxb789/symmetry/daemon/internal/agentswitch"
 	"github.com/wxxb789/symmetry/daemon/internal/control"
+	"github.com/wxxb789/symmetry/daemon/internal/oslock"
 	"github.com/wxxb789/symmetry/daemon/internal/replay"
 	"github.com/wxxb789/symmetry/daemon/internal/state"
 	"github.com/wxxb789/symmetry/daemon/internal/workroom"
@@ -575,7 +576,7 @@ func runWorkroomImportRelay(ctx context.Context, args []string, stdout io.Writer
 	// R3 New P1: Acquire the exclusive destination OS lock BEFORE reading the recovery
 	// journal or inspecting expired `reserved` grants so a concurrent caller can NEVER
 	// observe a missing journal and abort an active import's reservation!
-	osLock, lockErr := state.AcquireExclusiveOSLock(filepath.Dir(rt.store.Path()), "relay-import-locks", identity.WorktreeID)
+	osLock, lockErr := oslock.Acquire(oslock.KeyPath(filepath.Dir(rt.store.Path()), "relay-import-locks", identity.WorktreeID), oslock.NonBlocking)
 	if lockErr != nil {
 		return fmt.Errorf("acquire exclusive destination import OS lock: %w", lockErr)
 	}

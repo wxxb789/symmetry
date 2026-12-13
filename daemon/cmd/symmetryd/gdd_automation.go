@@ -281,13 +281,13 @@ func pollAndPostPrReviews(ctx context.Context, rt *daemonRuntime, deps automatio
 	}
 
 	// R3-P1-01: At limit==1, alternate `prefer=readback` / `prefer=fresh` across consecutive
-	// ticks AND persist the 1-bit toggle in SQLite cursors so repeated one-shot
-	// `symmetryd gdd post-reviews --limit 1` invocations alternate fairly across process restarts!
+	// one-shot invocations so neither queue is starved.
+	const preferKey = "pr_review_prefer_readback"
 	prefer := ""
 	if limit == 1 {
 		preferReadback := rt.prReviewPreferReadback
 		if rt.store != nil {
-			if saved, ok, cErr := rt.store.Cursor(ctx, "pr_review_prefer_readback"); cErr == nil && ok {
+			if saved, ok, cErr := rt.store.MetaValue(ctx, preferKey); cErr == nil && ok {
 				preferReadback = saved == "1"
 			}
 		}
@@ -296,14 +296,13 @@ func pollAndPostPrReviews(ctx context.Context, rt *daemonRuntime, deps automatio
 		} else {
 			prefer = "fresh"
 		}
-		nextReadback := !preferReadback
-		rt.prReviewPreferReadback = nextReadback
+		rt.prReviewPreferReadback = !preferReadback
 		if rt.store != nil {
-			val := "0"
-			if nextReadback {
-				val = "1"
+			value := "0"
+			if rt.prReviewPreferReadback {
+				value = "1"
 			}
-			_ = rt.store.SetCursor(ctx, "pr_review_prefer_readback", val)
+			_ = rt.store.SetMetaValue(ctx, preferKey, value)
 		}
 	}
 	pending, err := rt.client.ListPendingPrReviewsWithPrefer(ctx, rt.token, limit, prefer)
@@ -313,7 +312,7 @@ func pollAndPostPrReviews(ctx context.Context, rt *daemonRuntime, deps automatio
 
 	poster := gdd.Poster{
 		Runner:       deps.runner,
-		Journal:      gdd.StoreJournal{Store: rt.store},
+		Journal:      rt.store,
 		AzureBaseURL: deps.azureBaseURL,
 		GitHubHost:   deps.githubHost,
 		GitHubToken:  deps.githubToken,
@@ -696,7 +695,7 @@ func runAdmittedGddStage(ctx context.Context, rt *daemonRuntime, deps automation
 		pub := gdd.Publisher{
 			Runner:   deps.runner,
 			Provider: provider,
-			Journal:  gdd.StoreJournal{Store: rt.store},
+			Journal:  rt.store,
 		}
 		var res gdd.PublicationResult
 		if admittedIntent.AdmissionDisposition == string(gdd.DispositionReplayReadbackOnly) {
@@ -872,7 +871,7 @@ func pollAndReconcileGddIntents(ctx context.Context, rt *daemonRuntime, deps aut
 		pub := gdd.Publisher{
 			Runner:   deps.runner,
 			Provider: provider,
-			Journal:  gdd.StoreJournal{Store: rt.store},
+			Journal:  rt.store,
 		}
 		res, _ := pub.Recover(ctx, req)
 		env := res.Envelope(intent.TaskID, intent.ActionKey, "publish", intent.SubjectCommitOID)
@@ -901,7 +900,7 @@ func buildReadbackRequest(ctx context.Context, rt *daemonRuntime, intent control
 	}
 
 	if rt != nil && rt.store != nil {
-		if jDest, err := (gdd.StoreJournal{Store: rt.store}).GetDestination(ctx, intent.ActionKey); err == nil && jDest != nil {
+		if jDest, err := gdd.JournalDestination(ctx, rt.store, intent.ActionKey); err == nil && jDest != nil {
 			if providerName == "" {
 				providerName = string(jDest.Provider)
 			}

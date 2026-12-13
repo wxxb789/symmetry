@@ -2,31 +2,25 @@ package workroom
 
 import (
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net/http"
-	"net/url"
-	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
-	"github.com/wxxb789/symmetry/daemon/internal/contracts"
+	"github.com/wxxb789/symmetry/daemon/internal/phx"
 )
 
 // Socket is the minimal websocket surface used by the relay client.
-type Socket interface {
-	WriteText([]byte) error
-	ReadMessage() (int, []byte, error)
-	Close() error
-	SetReadDeadline(time.Time) error
-}
+type Socket = phx.Socket
 
 // Dialer opens one websocket transport.
-type Dialer func(ctx context.Context, rawURL string, protocols []string, headers http.Header) (Socket, error)
+type Dialer = phx.Dialer
+
+// AuthSubprotocol encodes a bearer token into Phoenix's auth subprotocol.
+func AuthSubprotocol(token string) string { return phx.AuthSubprotocol(token) }
 
 // Client joins one workroom topic and reconnects with the durable cursor.
 type Client struct {
@@ -45,13 +39,9 @@ type Client struct {
 	HealthyResetAfter time.Duration
 
 	mu       sync.Mutex
-	socket   Socket
-	joinRef  string
-	pending  map[string]chan replyResult
+	channel  *phx.Channel
 	pullRef  map[string]pullRefEntry
-	ref      atomic.Int64
 	cmdQ     *commandQueue
-	writeMu  sync.Mutex
 	joinedAt atomic.Pointer[time.Time]
 
 	joinReadyOnce sync.Once
@@ -235,11 +225,6 @@ func commandReferencesQuarantined(raw json.RawMessage, targetSeq int64, targetEv
 	return false
 }
 
-type replyResult struct {
-	Status   string
-	Response json.RawMessage
-}
-
 // NewClient builds a relay client for the configured control origin.
 func NewClient(baseURL, token, workroomID string, relay *Relay, dial Dialer) *Client {
 	return &Client{
@@ -253,7 +238,6 @@ func NewClient(baseURL, token, workroomID string, relay *Relay, dial Dialer) *Cl
 		MaxBackoff:        5 * time.Second,
 		ReadTimeout:       60 * time.Second,
 		HealthyResetAfter: defaultHealthyResetAfter,
-		pending:           map[string]chan replyResult{},
 		pullRef:           map[string]pullRefEntry{},
 		joinReadyCh:       make(chan struct{}),
 	}
@@ -296,59 +280,16 @@ func (c *Client) markJoined() {
 
 // Run relays until the context is canceled.
 func (c *Client) Run(ctx context.Context) error {
-	minBackoff, maxBackoff := normalizeBackoff(c.MinBackoff, c.MaxBackoff, 200*time.Millisecond, 5*time.Second)
-	healthyAfter := c.HealthyResetAfter
-	if healthyAfter <= 0 {
-		healthyAfter = defaultHealthyResetAfter
-	}
-	backoff := minBackoff
-	for {
-		_ = c.session(ctx)
-		joinedAt := c.joinedAt.Swap(nil)
-		if ctx.Err() != nil {
-			return ctx.Err()
+	policy := phx.Backoff{Min: c.MinBackoff, Max: c.MaxBackoff, HealthyAfter: c.HealthyResetAfter}.
+		Normalize(200*time.Millisecond, 5*time.Second)
+	return phx.Run(ctx, policy, func(ctx context.Context) (time.Duration, error) {
+		err := c.session(ctx)
+		var joined time.Duration
+		if at := c.joinedAt.Swap(nil); at != nil {
+			joined = time.Since(*at)
 		}
-
-		delay := backoff
-		if joinedAt != nil && time.Since(*joinedAt) >= healthyAfter {
-			delay = minBackoff
-			backoff = minBackoff
-		} else {
-			backoff = nextBackoff(backoff, minBackoff, maxBackoff)
-		}
-
-		timer := time.NewTimer(delay)
-		select {
-		case <-ctx.Done():
-			timer.Stop()
-			return ctx.Err()
-		case <-timer.C:
-		}
-	}
-}
-
-func normalizeBackoff(min, max, defaultMin, defaultMax time.Duration) (time.Duration, time.Duration) {
-	if min <= 0 {
-		min = defaultMin
-	}
-	if max < min {
-		max = defaultMax
-		if max < min {
-			max = min
-		}
-	}
-	return min, max
-}
-
-func nextBackoff(current, min, max time.Duration) time.Duration {
-	next := current * 2
-	if next > max {
-		return max
-	}
-	if next < min {
-		return min
-	}
-	return next
+		return joined, err
+	})
 }
 
 func (c *Client) session(ctx context.Context) error {
@@ -358,68 +299,51 @@ func (c *Client) session(ctx context.Context) error {
 		cursor, version = c.Relay.Cursor(), c.Relay.RedactionVersion()
 	}
 
-	// Phoenix Endpoint auth_token subprotocol format: base64url.bearer.phx.<base64url-no-pad(token)>
-	// plus explicit vsn=2.0.0 serializer query parameter (P1-02).
-	protocols := []string{"phoenix"}
-	if c.Token != "" {
-		protocols = append(protocols, AuthSubprotocol(c.Token))
-	}
-
-	socket, err := c.Dial(ctx, c.socketURL(), protocols, nil)
+	session, err := phx.Dial(ctx, phx.Options{
+		BaseURL:     c.BaseURL,
+		Token:       c.Token,
+		RunID:       c.RunID,
+		Dial:        c.Dial,
+		Heartbeat:   c.Heartbeat,
+		ReadTimeout: c.ReadTimeout,
+		OnHeartbeat: c.heartbeatPulls,
+	})
 	if err != nil {
 		return err
 	}
-	var closeOnce sync.Once
-	closeSocket := func() {
-		closeOnce.Do(func() {
-			_ = socket.Close()
-		})
+	defer session.Close()
+
+	channel, err := session.Join(ctx, "workroom:"+c.WorkroomID, map[string]any{
+		"after_seq":         cursor,
+		"redaction_version": version,
+	})
+	if err != nil {
+		return err
+	}
+	if c.Relay != nil {
+		if err := c.Relay.ApplyJoin(ctx, channel.JoinReply()); err != nil {
+			return err
+		}
 	}
 
-	c.mu.Lock()
-	c.socket = socket
-	c.joinRef = c.nextRef()
-	c.pending = map[string]chan replyResult{}
-	c.pullRef = map[string]pullRefEntry{}
-	cmdQ := newCommandQueue()
-	c.cmdQ = cmdQ
-	joinRef := c.joinRef
-	c.mu.Unlock()
-
-	// P1-07: Execute supervisory commands on a dedicated worker goroutine draining an
-	// in-memory queue so the single socket read loop NEVER blocks on backlog
-	// (>128 commands) while awaiting correlated `phx_reply` ACKs!
 	sessionCtx, cancelSession := context.WithCancel(ctx)
-	sessionDone := make(chan struct{})
-	heartbeatErr := make(chan error, 1)
+	cmdQ := newCommandQueue()
+	c.mu.Lock()
+	c.channel = channel
+	c.cmdQ = cmdQ
+	c.mu.Unlock()
+	c.markJoined()
+
 	var wg sync.WaitGroup
 	defer func() {
 		cancelSession()
-		close(sessionDone)
-		closeSocket()
 		cmdQ.close()
-		c.mu.Lock()
-		c.socket = nil
-		c.cmdQ = nil
-		for ref, ch := range c.pending {
-			close(ch)
-			delete(c.pending, ref)
-		}
-		c.mu.Unlock()
 		wg.Wait()
 		c.mu.Lock()
+		c.channel = nil
+		c.cmdQ = nil
 		c.pullRef = map[string]pullRefEntry{}
 		c.mu.Unlock()
-	}()
-
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-		select {
-		case <-ctx.Done():
-			closeSocket()
-		case <-sessionDone:
-		}
 	}()
 
 	wg.Add(1)
@@ -437,52 +361,47 @@ func (c *Client) session(ctx context.Context) error {
 				cmdQ.complete(id)
 			}
 			if cmdQ.deferredPullReady() {
-				if err := c.pull(socket, "pull_commands", "commands", map[string]any{}); err == nil {
+				if err := c.pull(channel, "pull_commands", "commands", map[string]any{}); err == nil {
 					cmdQ.clearDeferred()
 				}
 			}
 		}
 	}()
 
-	if err := c.writeFrame(joinRef, joinRef, "phx_join", map[string]any{
-		"after_seq":         cursor,
-		"redaction_version": version,
-	}); err != nil {
-		return err
-	}
-
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-		if err := c.heartbeat(sessionCtx, socket); err != nil {
-			select {
-			case heartbeatErr <- err:
-			default:
-			}
-			closeSocket()
-		}
-	}()
-
 	for {
-		_ = socket.SetReadDeadline(time.Now().Add(c.ReadTimeout))
-		_, payload, err := socket.ReadMessage()
-		if err != nil {
-			select {
-			case hbErr := <-heartbeatErr:
-				return hbErr
-			default:
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-session.Done():
+			if err := c.drainFrames(ctx, channel); err != nil {
+				return err
 			}
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
-			return err
+			return session.Err()
+		case frame := <-channel.Frames():
+			if err := c.handleFrame(ctx, frame); err != nil {
+				return err
+			}
+			if c.Relay != nil && c.Relay.HasGap() {
+				return ErrGap
+			}
 		}
+	}
+}
 
-		if err := c.handleFrame(ctx, joinRef, payload); err != nil {
-			return err
-		}
-		if c.Relay != nil && c.Relay.HasGap() {
-			return ErrGap
+// drainFrames applies every frame already buffered before a socket failure so
+// an authoritative join/live pair that arrived together is never dropped.
+func (c *Client) drainFrames(ctx context.Context, channel *phx.Channel) error {
+	for {
+		select {
+		case frame := <-channel.Frames():
+			if err := c.handleFrame(ctx, frame); err != nil {
+				return err
+			}
+		default:
+			return nil
 		}
 	}
 }
@@ -499,60 +418,83 @@ func (c *Client) PurgeQuarantinedCommands(targetSeq int64, targetEventID string)
 	return q.purgeQuarantined(targetSeq, targetEventID)
 }
 
-func (c *Client) handleFrame(ctx context.Context, joinRef string, payload []byte) error {
-	// P2-06: Scan every incoming WebSocket frame through the strict wire JSON scanner.
-	if err := contracts.ScanWireJSON(payload); err != nil {
-		return fmt.Errorf("scan phoenix frame: %w", err)
+func (c *Client) handleFrame(ctx context.Context, frame phx.Frame) error {
+	if frame.IsReply() {
+		return c.handleReply(ctx, frame)
 	}
-	var frame []json.RawMessage
-	if err := json.Unmarshal(payload, &frame); err != nil {
-		return fmt.Errorf("decode phoenix frame: %w", err)
+	if frame.IsChannelClose() {
+		return fmt.Errorf("workroom channel %s", frame.Event)
 	}
-	if len(frame) < 4 {
-		return nil
-	}
-
-	var event string
-	if err := json.Unmarshal(frame[3], &event); err != nil {
-		return fmt.Errorf("decode phoenix event: %w", err)
-	}
-
-	var body json.RawMessage
-	if len(frame) >= 5 {
-		body = frame[4]
-	}
-
-	switch event {
-	case "phx_reply":
-		return c.handleReply(ctx, joinRef, frame[1], body)
-	case "phx_error", "phx_close":
-		return fmt.Errorf("workroom channel %s", event)
+	switch frame.Event {
 	case "room:event":
-		// P1-06: On live redaction_applied / quarantined_tombstone, purge any queued
-		// unexecuted commands referencing the redacted seq/event before worker executes them!
-		c.maybePurgeFromRoomEvent(body)
-		return c.Relay.ApplyRoomEvent(ctx, body)
+		c.maybePurgeFromRoomEvent(frame.Payload)
+		if c.Relay == nil {
+			return nil
+		}
+		return c.Relay.ApplyRoomEvent(ctx, frame.Payload)
 	case "run:token_delta":
-		err := c.Relay.ApplyChunk(ctx, body)
+		if c.Relay == nil {
+			return nil
+		}
+		err := c.Relay.ApplyChunk(ctx, frame.Payload)
 		if errors.Is(err, ErrInactiveTurn) {
 			return nil
 		}
 		return err
 	case "run:turn_started":
-		return c.Relay.TurnStarted(ctx, body)
+		if c.Relay == nil {
+			return nil
+		}
+		return c.Relay.TurnStarted(ctx, frame.Payload)
 	case "run:turn_ended":
-		return c.Relay.TurnEnded(ctx, body)
+		if c.Relay == nil {
+			return nil
+		}
+		return c.Relay.TurnEnded(ctx, frame.Payload)
 	case "run:command":
-		// P2-06: Strictly validate every live run:command frame before enqueuing.
-		if _, err := decodeCommand(body); err != nil {
+		if _, err := decodeCommand(frame.Payload); err != nil {
 			return err
 		}
-		return c.enqueueCommand(ctx, body)
+		return c.enqueueCommand(ctx, frame.Payload)
 	case "room:diff_updated":
-		return decodeDiffUpdated(body)
+		return decodeDiffUpdated(frame.Payload)
 	default:
 		return nil
 	}
+}
+
+func (c *Client) handleReply(ctx context.Context, frame phx.Frame) error {
+	reply, err := frame.Reply()
+	if err != nil {
+		return err
+	}
+
+	c.mu.Lock()
+	pullEntry, isPull := c.pullRef[frame.Ref]
+	if isPull {
+		delete(c.pullRef, frame.Ref)
+	}
+	c.mu.Unlock()
+
+	if isPull {
+		if reply.Status != "ok" {
+			return fmt.Errorf("workroom push rejected: %s", string(reply.Response))
+		}
+		if len(reply.Response) == 0 {
+			return nil
+		}
+		if pullEntry.kind == "events" {
+			if c.Relay != nil {
+				return c.Relay.ApplyPull(ctx, reply.Response)
+			}
+			return nil
+		}
+		return c.handlePulledCommands(ctx, reply.Response)
+	}
+	if reply.Status == "error" {
+		return fmt.Errorf("workroom push rejected: %s", string(reply.Response))
+	}
+	return nil
 }
 
 func (c *Client) maybePurgeFromRoomEvent(body json.RawMessage) {
@@ -580,120 +522,30 @@ func (c *Client) maybePurgeFromRoomEvent(body json.RawMessage) {
 	}
 }
 
-func (c *Client) handleReply(ctx context.Context, joinRef string, refRaw json.RawMessage, body json.RawMessage) error {
-	var ref string
-	if err := json.Unmarshal(refRaw, &ref); err != nil {
-		return nil
-	}
-
-	var reply struct {
-		Status   string          `json:"status"`
-		Response json.RawMessage `json:"response"`
-	}
-	if err := json.Unmarshal(body, &reply); err != nil {
-		return fmt.Errorf("decode phoenix reply: %w", err)
-	}
-
-	if ref != joinRef {
-		c.mu.Lock()
-		ch, ok := c.pending[ref]
-		if ok {
-			delete(c.pending, ref)
-		}
-		pullEntry, isPull := c.pullRef[ref]
-		if isPull {
-			delete(c.pullRef, ref)
-		}
-		c.mu.Unlock()
-		if ok {
-			ch <- replyResult{Status: reply.Status, Response: reply.Response}
-			return nil
-		}
-		if reply.Status == "ok" && len(reply.Response) > 0 {
-			if isPull && pullEntry.kind == "events" {
-				// P2-02 & P1-06: Apply authoritative timeline catch-up pull response without regressing newer live state.
-				if c.Relay != nil {
-					if err := c.Relay.ApplyPull(ctx, reply.Response); err != nil {
-						return err
-					}
-				}
-				return nil
-			}
-			if err := c.handlePulledCommands(ctx, reply.Response); err != nil {
-				return err
-			}
-		}
-		if reply.Status == "error" {
-			return fmt.Errorf("workroom push rejected: %s", string(reply.Response))
-		}
-		return nil
-	}
-
-	if reply.Status != "ok" {
-		return fmt.Errorf("workroom join rejected: %s", string(reply.Response))
+// heartbeatPulls recovers missed durable commands and lost final broadcasts on
+// every heartbeat without blocking the socket read loop (P1-07, P2-02).
+func (c *Client) heartbeatPulls(_ context.Context, channel *phx.Channel) error {
+	if err := c.pull(channel, "pull_commands", "commands", map[string]any{}); err != nil {
+		return err
 	}
 	if c.Relay == nil {
-		c.markJoined()
 		return nil
 	}
-	if err := c.Relay.ApplyJoin(ctx, reply.Response); err != nil {
-		return err
-	}
-	c.markJoined()
-	return nil
+	return c.pull(channel, "pull_events", "events", map[string]any{
+		"after_seq":         c.Relay.Cursor(),
+		"redaction_version": c.Relay.RedactionVersion(),
+	})
 }
 
-func (c *Client) heartbeat(ctx context.Context, socket Socket) error {
-	ticker := time.NewTicker(c.Heartbeat)
-	defer ticker.Stop()
-
-	for {
-		select {
-		case <-ctx.Done():
-			return nil
-		case <-ticker.C:
-			ref := c.nextRef()
-			frame, err := json.Marshal([]any{nil, ref, "phoenix", "heartbeat", map[string]any{}})
-			if err != nil {
-				return err
-			}
-			if err := c.writeRaw(socket, frame); err != nil {
-				return err
-			}
-			// Authoritative command pull on heartbeat so missed post-commit commands
-			// are recovered promptly without waiting for a reconnect (P1-07).
-			if err := c.pull(socket, "pull_commands", "commands", map[string]any{}); err != nil {
-				return err
-			}
-
-			// P2-02: Authoritative timeline catch-up pull on heartbeat to heal a lost final
-			// broadcast even when no subsequent room event ever arrives.
-			if c.Relay != nil {
-				if err := c.pull(socket, "pull_events", "events", map[string]any{
-					"after_seq":         c.Relay.Cursor(),
-					"redaction_version": c.Relay.RedactionVersion(),
-				}); err != nil {
-					return err
-				}
-			}
-		}
-	}
-}
-
-func (c *Client) pull(socket Socket, event, kind string, payload any) error {
-	ref := c.nextRef()
-	frame, err := json.Marshal([]any{c.currentJoinRef(), ref, "workroom:" + c.WorkroomID, event, payload})
-	if err != nil {
-		return err
-	}
-	now := time.Now()
-	c.mu.Lock()
-	if c.pullRef != nil {
+func (c *Client) pull(channel *phx.Channel, event, kind string, payload any) error {
+	ref, err := channel.SendWithRef(event, payload, func(ref string) {
+		now := time.Now()
+		c.mu.Lock()
 		c.prunePullRefLocked(now)
 		c.pullRef[ref] = pullRefEntry{kind: kind, at: now}
-	}
-	c.mu.Unlock()
-	if err := c.writeRaw(socket, frame); err != nil {
+		c.mu.Unlock()
+	})
+	if err != nil {
 		c.mu.Lock()
 		delete(c.pullRef, ref)
 		c.mu.Unlock()
@@ -722,7 +574,11 @@ func (c *Client) PullEventsNow(ctx context.Context) (int64, error) {
 	if c.Relay != nil {
 		cursor, version = c.Relay.Cursor(), c.Relay.RedactionVersion()
 	}
-	resp, err := c.pushAndWait(ctx, "pull_events", map[string]any{
+	channel := c.currentChannel()
+	if channel == nil {
+		return 0, errors.New("workroom socket is not connected")
+	}
+	resp, err := channel.Push(ctx, "pull_events", map[string]any{
 		"after_seq":         cursor,
 		"redaction_version": version,
 	})
@@ -767,41 +623,11 @@ func (c *Client) AckCommandOutcomeForTurn(ctx context.Context, command Command, 
 }
 
 func (c *Client) pushAndWait(ctx context.Context, event string, payload any) (json.RawMessage, error) {
-	ref := c.nextRef()
-	ch := make(chan replyResult, 1)
-
-	c.mu.Lock()
-	if c.pending == nil {
-		c.pending = map[string]chan replyResult{}
+	channel := c.currentChannel()
+	if channel == nil {
+		return nil, errors.New("workroom socket is not connected")
 	}
-	c.pending[ref] = ch
-	c.mu.Unlock()
-
-	if err := c.writeFrame(c.currentJoinRef(), ref, event, payload); err != nil {
-		c.mu.Lock()
-		delete(c.pending, ref)
-		c.mu.Unlock()
-		return nil, err
-	}
-
-	waitCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
-
-	select {
-	case result, ok := <-ch:
-		if !ok {
-			return nil, errors.New("workroom socket closed awaiting push reply")
-		}
-		if result.Status != "ok" {
-			return nil, fmt.Errorf("workroom push %s rejected: %s", event, string(result.Response))
-		}
-		return result.Response, nil
-	case <-waitCtx.Done():
-		c.mu.Lock()
-		delete(c.pending, ref)
-		c.mu.Unlock()
-		return nil, waitCtx.Err()
-	}
+	return channel.Push(ctx, event, payload)
 }
 
 func (c *Client) handlePulledCommands(ctx context.Context, response json.RawMessage) error {
@@ -836,59 +662,8 @@ func (c *Client) enqueueCommand(ctx context.Context, raw json.RawMessage) error 
 	return q.push(raw)
 }
 
-// AuthSubprotocol encodes a bearer token into Phoenix's `base64url.bearer.phx.<token>` subprotocol.
-func AuthSubprotocol(token string) string {
-	return "base64url.bearer.phx." + base64.RawURLEncoding.EncodeToString([]byte(token))
-}
-
-func (c *Client) writeFrame(joinRef, ref, event string, payload any) error {
-	frame, err := json.Marshal([]any{joinRef, ref, "workroom:" + c.WorkroomID, event, payload})
-	if err != nil {
-		return err
-	}
-
-	c.mu.Lock()
-	socket := c.socket
-	c.mu.Unlock()
-	if socket == nil {
-		return errors.New("workroom socket is not connected")
-	}
-	return c.writeRaw(socket, frame)
-}
-
-func (c *Client) writeRaw(socket Socket, frame []byte) error {
-	c.writeMu.Lock()
-	defer c.writeMu.Unlock()
-	return socket.WriteText(frame)
-}
-
-func (c *Client) currentJoinRef() string {
+func (c *Client) currentChannel() *phx.Channel {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return c.joinRef
-}
-
-func (c *Client) nextRef() string {
-	return strconv.FormatInt(c.ref.Add(1), 10)
-}
-
-func (c *Client) socketURL() string {
-	parsed, err := url.Parse(c.BaseURL)
-	if err != nil {
-		return c.BaseURL
-	}
-	switch parsed.Scheme {
-	case "https":
-		parsed.Scheme = "wss"
-	default:
-		parsed.Scheme = "ws"
-	}
-	parsed.Path = strings.TrimRight(parsed.Path, "/") + "/socket/websocket"
-	query := parsed.Query()
-	query.Set("vsn", "2.0.0")
-	if c.RunID != "" {
-		query.Set("run_id", c.RunID)
-	}
-	parsed.RawQuery = query.Encode()
-	return parsed.String()
+	return c.channel
 }

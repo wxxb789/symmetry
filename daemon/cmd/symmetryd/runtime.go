@@ -110,6 +110,10 @@ func openRuntimeAt(ctx context.Context, statePath string) (*daemonRuntime, error
 		_ = store.Close()
 		return nil, err
 	}
+	client.SetScrubber(func(raw []byte) ([]byte, error) {
+		scrubbed, _, err := boundary.Envelope(raw)
+		return scrubbed, err
+	})
 	// Enforce the scrubbing boundary structurally on every outbox insertion
 	// through this runtime's store so raw bytes cannot bypass scrubbing.
 	store.SetOutboxScrubber(func(raw []byte) ([]byte, error) {

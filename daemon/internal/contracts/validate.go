@@ -6,9 +6,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"io/fs"
+	"math"
 	"path"
 	"sort"
 	"strings"
+	"sync"
 
 	"github.com/santhosh-tekuri/jsonschema/v6"
 )
@@ -21,6 +23,20 @@ const schemaBaseURL = "https://symmetry.dev/contracts/generated/schemas/"
 // Validator compiles every embedded Draft 2020-12 contract once at init.
 type Validator struct {
 	schemas map[string]*jsonschema.Schema
+}
+
+var (
+	sharedOnce      sync.Once
+	sharedValidator *Validator
+	sharedErr       error
+)
+
+// Shared returns the process-wide compiled contract validator.
+func Shared() (*Validator, error) {
+	sharedOnce.Do(func() {
+		sharedValidator, sharedErr = NewValidator()
+	})
+	return sharedValidator, sharedErr
 }
 
 // NewValidator compiles the embedded schemas with format assertions enabled.
@@ -61,6 +77,49 @@ func NewValidator() (*Validator, error) {
 
 func schemaName(file string) string {
 	return strings.TrimSuffix(path.Base(file), ".schema.json")
+}
+
+// DecodeWireValue scans raw wire JSON, decodes it with json.Number, and
+// normalizes safe integral JSON numbers (such as `2.0`) to int64.
+func DecodeWireValue(raw []byte) (any, error) {
+	if failure := ScanWireJSON(raw); failure != nil {
+		return nil, failure
+	}
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.UseNumber()
+	var value any
+	if err := decoder.Decode(&value); err != nil {
+		return nil, err
+	}
+	return normalizeIntegralNumbers(value), nil
+}
+
+func normalizeIntegralNumbers(value any) any {
+	switch typed := value.(type) {
+	case map[string]any:
+		for key, nested := range typed {
+			typed[key] = normalizeIntegralNumbers(nested)
+		}
+		return typed
+	case []any:
+		for index, nested := range typed {
+			typed[index] = normalizeIntegralNumbers(nested)
+		}
+		return typed
+	case json.Number:
+		if integer, err := typed.Int64(); err == nil {
+			return integer
+		}
+		if number, err := typed.Float64(); err == nil {
+			if math.Trunc(number) == number && number >= -9007199254740991 && number <= 9007199254740991 {
+				return int64(number)
+			}
+			return number
+		}
+		return typed
+	default:
+		return value
+	}
 }
 
 // Validate checks an already raw-scanned value against a named schema.

@@ -141,7 +141,7 @@ func (c *Client) FreezeGddRunSubject(ctx context.Context, instanceToken, runID, 
 		return err
 	}
 	path := "/api/v2/gdd/runs/" + url.PathEscape(runID) + "/freeze-subject"
-	return c.doJSON(ctx, http.MethodPost, path, body, "", nil, requestOptions{bearer: instanceToken})
+	return c.doJSON(ctx, http.MethodPost, path, body, "", nil, requestOptions{bearer: instanceToken, requestSchema: "gdd-freeze-subject-request"})
 }
 
 // CreateGddIntent creates (or replays) a durable Mode 2 stage intent on Control.
@@ -154,7 +154,7 @@ func (c *Client) CreateGddIntent(ctx context.Context, instanceToken string, req 
 		return nil, err
 	}
 	var intent GddIntentProjection
-	if err := c.doJSON(ctx, http.MethodPost, "/api/v2/gdd/intents", body, "gdd-stage-intent", &intent, requestOptions{bearer: instanceToken}); err != nil {
+	if err := c.doJSON(ctx, http.MethodPost, "/api/v2/gdd/intents", body, "gdd-stage-intent", &intent, requestOptions{bearer: instanceToken, requestSchema: "gdd-intent-create"}); err != nil {
 		return nil, err
 	}
 	return &intent, nil
@@ -189,7 +189,7 @@ func (c *Client) ListPendingPrReviewsWithPrefer(ctx context.Context, instanceTok
 func (c *Client) AdmitPrReview(ctx context.Context, instanceToken, requestID string) (*PrReviewSubmission, error) {
 	path := "/api/v2/pr-reviews/" + url.PathEscape(requestID) + "/admit"
 	var sub PrReviewSubmission
-	if err := c.doJSON(ctx, http.MethodPost, path, []byte(`{}`), "pr-review-submission", &sub, requestOptions{bearer: instanceToken}); err != nil {
+	if err := c.doJSON(ctx, http.MethodPost, path, []byte(`{}`), "pr-review-submission", &sub, requestOptions{bearer: instanceToken, requestSchema: "pr-review-admit-request"}); err != nil {
 		return nil, err
 	}
 	return &sub, nil
@@ -202,7 +202,7 @@ func (c *Client) SubmitPrReviewReceipt(ctx context.Context, instanceToken, actio
 		return err
 	}
 	path := "/api/v2/receipts/pr-reviews/" + url.PathEscape(actionKey)
-	return c.doJSON(ctx, http.MethodPut, path, body, "", nil, requestOptions{bearer: instanceToken})
+	return c.doJSON(ctx, http.MethodPut, path, body, "", nil, requestOptions{bearer: instanceToken, requestSchema: "gdd-publication-result"})
 }
 
 // ListPendingGddIntents lists pending or reconcilable Mode 2 GDD stage intents for this instance.
@@ -233,7 +233,7 @@ func (c *Client) AdmitGddIntent(ctx context.Context, instanceToken, intentID, ru
 	}
 	path := "/api/v2/gdd/intents/" + url.PathEscape(intentID) + "/admit"
 	var intent GddIntentProjection
-	if err := c.doJSON(ctx, http.MethodPost, path, body, "gdd-stage-intent", &intent, requestOptions{bearer: instanceToken}); err != nil {
+	if err := c.doJSON(ctx, http.MethodPost, path, body, "gdd-stage-intent", &intent, requestOptions{bearer: instanceToken, requestSchema: "gdd-intent-admit"}); err != nil {
 		return nil, err
 	}
 	return &intent, nil
@@ -248,7 +248,7 @@ func (c *Client) SubmitEffectReceipt(ctx context.Context, instanceToken, actionK
 	}
 	path := "/api/v2/receipts/effects/" + url.PathEscape(actionKey)
 	var ack ReceiptAck
-	if err := c.doJSON(ctx, http.MethodPut, path, body, "", &ack, requestOptions{bearer: instanceToken}); err != nil {
+	if err := c.doJSON(ctx, http.MethodPut, path, body, "", &ack, requestOptions{bearer: instanceToken, requestSchema: receiptSchemaFor(body)}); err != nil {
 		return nil, err
 	}
 	return &ack, nil
@@ -262,7 +262,7 @@ func (c *Client) ReconcileGddIntent(ctx context.Context, instanceToken, intentID
 	}
 	path := "/api/v2/gdd/intents/" + url.PathEscape(intentID) + "/reconcile"
 	var intent GddIntentProjection
-	if err := c.doJSON(ctx, http.MethodPost, path, body, "", &intent, requestOptions{bearer: instanceToken}); err != nil {
+	if err := c.doJSON(ctx, http.MethodPost, path, body, "", &intent, requestOptions{bearer: instanceToken, requestSchema: receiptSchemaFor(body)}); err != nil {
 		return nil, err
 	}
 	return &intent, nil

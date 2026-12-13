@@ -72,7 +72,7 @@ func (p Poster) Submit(ctx context.Context, sub PosterSubmission) (map[string]an
 			return posterEnvelope(sub, StateAbortedBeforeSend, "aborted_before_send", 0, 0, "fresh review submission requires a durable effect journal"),
 				errors.New("gdd: durable effect journal is required for fresh poster submission")
 		}
-		phase, err := p.Journal.GetPhase(ctx, sub.ActionKey)
+		phase, err := journalPhase(ctx, p.Journal, sub.ActionKey)
 		if err != nil {
 			return posterEnvelope(sub, StateUnknownNeedsReadback, "unverified", 0, 0, "failed to read poster journal"), err
 		}
@@ -123,7 +123,7 @@ func (p Poster) submitGitHub(ctx context.Context, sub PosterSubmission) (map[str
 		return nil, err
 	}
 
-	won, existingPhase, err := p.Journal.ClaimFreshSend(ctx, sub.ActionKey, "pr_review", "posting", StatePotentiallyIssued, "submitting github review", nil)
+	won, existingPhase, err := claimJournal(ctx, p.Journal, sub.ActionKey, "pr_review", "posting", StatePotentiallyIssued, "submitting github review", nil)
 	if err != nil {
 		env := posterEnvelope(sub, StateAbortedBeforeSend, "aborted_before_send", 0, 0, "failed to atomically claim pre-send journal")
 		env["remote_receipt"].(map[string]any)["aborted_phase"] = "journal_error"
@@ -145,7 +145,7 @@ func (p Poster) submitGitHub(ctx context.Context, sub PosterSubmission) (map[str
 	out, err := p.runGitHubCmd(ctx, encoded, args...)
 	if err != nil {
 		if p.Journal != nil {
-			_ = p.Journal.SetPhase(ctx, sub.ActionKey, "pr_review", "post_uncertain", StateUnknownNeedsReadback, err.Error())
+			_ = setJournalPhase(ctx, p.Journal, sub.ActionKey, "pr_review", "post_uncertain", StateUnknownNeedsReadback, err.Error())
 		}
 		return posterEnvelope(sub, StateUnknownNeedsReadback, "transport_failed", 0, 0, "github review POST outcome uncertain; readback required"), err
 	}
@@ -159,14 +159,14 @@ func (p Poster) submitGitHub(ctx context.Context, sub PosterSubmission) (map[str
 	}
 	if err := json.Unmarshal(out, &ack); err != nil || ack.ID < 1 {
 		if p.Journal != nil {
-			_ = p.Journal.SetPhase(ctx, sub.ActionKey, "pr_review", "post_uncertain", StateUnknownNeedsReadback, "malformed review response")
+			_ = setJournalPhase(ctx, p.Journal, sub.ActionKey, "pr_review", "post_uncertain", StateUnknownNeedsReadback, "malformed review response")
 		}
 		return posterEnvelope(sub, StateUnknownNeedsReadback, "unverified", 0, 0, "malformed github review response; missing review id"), errors.New("gdd: github review response missing id")
 	}
 	// P1-08: Require non-empty observed remote commit_id matching sub.CommitOID (NEVER
 	// substitute the requested OID when GitHub omits commit_id!).
 	if ack.CommitID == "" {
-		_ = p.Journal.SetPhase(ctx, sub.ActionKey, "pr_review", "post_uncertain", StateUnknownNeedsReadback, "missing remote commit_id")
+		_ = setJournalPhase(ctx, p.Journal, sub.ActionKey, "pr_review", "post_uncertain", StateUnknownNeedsReadback, "missing remote commit_id")
 		return posterEnvelope(sub, StateUnknownNeedsReadback, "unverified", ack.ID, 0, "github review response omitted commit_id"), errors.New("gdd: github review response missing commit_id")
 	}
 	if ack.CommitID != sub.CommitOID {
@@ -175,10 +175,10 @@ func (p Poster) submitGitHub(ctx context.Context, sub PosterSubmission) (map[str
 	// P1-07: Require POSITIVE observed remote actor identity matching expected dedicated poster!
 	if strings.TrimSpace(sub.ExpectedActor) == "" || strings.TrimSpace(ack.User.Login) == "" ||
 		!strings.EqualFold(strings.TrimSpace(ack.User.Login), strings.TrimSpace(sub.ExpectedActor)) {
-		_ = p.Journal.SetPhase(ctx, sub.ActionKey, "pr_review", "post_uncertain", StateUnknownNeedsReadback, "github review actor missing or mismatch")
+		_ = setJournalPhase(ctx, p.Journal, sub.ActionKey, "pr_review", "post_uncertain", StateUnknownNeedsReadback, "github review actor missing or mismatch")
 		return posterEnvelope(sub, StateUnknownNeedsReadback, "unverified", ack.ID, 0, "github review actor mismatch"), errors.New("gdd: github review actor mismatch")
 	}
-	_ = p.Journal.SetPhase(ctx, sub.ActionKey, "pr_review", "settled", StateSucceeded, "posted")
+	_ = setJournalPhase(ctx, p.Journal, sub.ActionKey, "pr_review", "settled", StateSucceeded, "posted")
 	env := posterEnvelope(sub, StateSucceeded, "posted", ack.ID, 0, "")
 	env["remote_receipt"].(map[string]any)["commit_oid"] = ack.CommitID
 	env["remote_receipt"].(map[string]any)["head_oid"] = ack.CommitID
@@ -222,7 +222,7 @@ func (p Poster) recoverGitHub(ctx context.Context, sub PosterSubmission) (map[st
 				continue
 			}
 			if p.Journal != nil {
-				_ = p.Journal.SetPhase(ctx, sub.ActionKey, "pr_review", "settled", StateAlreadyIssued, "found")
+				_ = setJournalPhase(ctx, p.Journal, sub.ActionKey, "pr_review", "settled", StateAlreadyIssued, "found")
 			}
 			env := posterEnvelope(sub, StateAlreadyIssued, "found", rev.ID, 0, "")
 			env["remote_receipt"].(map[string]any)["commit_oid"] = rev.CommitID
@@ -286,7 +286,7 @@ func (p Poster) submitAzure(ctx context.Context, sub PosterSubmission) (map[stri
 		},
 	}
 
-	won, existingPhase, err := p.Journal.ClaimFreshSend(ctx, sub.ActionKey, "pr_review", "posting", StatePotentiallyIssued, "submitting azure thread", nil)
+	won, existingPhase, err := claimJournal(ctx, p.Journal, sub.ActionKey, "pr_review", "posting", StatePotentiallyIssued, "submitting azure thread", nil)
 	if err != nil {
 		env := posterEnvelope(sub, StateAbortedBeforeSend, "aborted_before_send", 0, 0, "failed to atomically claim pre-send journal")
 		env["remote_receipt"].(map[string]any)["aborted_phase"] = "journal_error"
@@ -299,14 +299,14 @@ func (p Poster) submitAzure(ctx context.Context, sub PosterSubmission) (map[stri
 	var created azureThreadResponse
 	if _, err := requestJSON(ctx, p.httpClient(), http.MethodPost, endpoint, token, "Bearer", payload, &created); err != nil {
 		if p.Journal != nil {
-			_ = p.Journal.SetPhase(ctx, sub.ActionKey, "pr_review", "post_uncertain", StateUnknownNeedsReadback, err.Error())
+			_ = setJournalPhase(ctx, p.Journal, sub.ActionKey, "pr_review", "post_uncertain", StateUnknownNeedsReadback, err.Error())
 		}
 		return posterEnvelope(sub, StateUnknownNeedsReadback, "transport_failed", 0, 0, "azure thread POST outcome uncertain; readback required"), err
 	}
 
 	if created.ID < 1 {
 		if p.Journal != nil {
-			_ = p.Journal.SetPhase(ctx, sub.ActionKey, "pr_review", "post_uncertain", StateUnknownNeedsReadback, "missing thread id")
+			_ = setJournalPhase(ctx, p.Journal, sub.ActionKey, "pr_review", "post_uncertain", StateUnknownNeedsReadback, "missing thread id")
 		}
 		return posterEnvelope(sub, StateUnknownNeedsReadback, "unverified", 0, 0, "azure thread response missing id"), errors.New("gdd: azure thread response missing id")
 	}
@@ -324,14 +324,14 @@ func (p Poster) submitAzure(ctx context.Context, sub PosterSubmission) (map[stri
 	observedActor, actorMatched := created.matchingAuthor(sub.ExpectedActor)
 	if !actorMatched {
 		if p.Journal != nil {
-			_ = p.Journal.SetPhase(ctx, sub.ActionKey, "pr_review", "post_uncertain", StateUnknownNeedsReadback, "azure thread actor missing or mismatch")
+			_ = setJournalPhase(ctx, p.Journal, sub.ActionKey, "pr_review", "post_uncertain", StateUnknownNeedsReadback, "azure thread actor missing or mismatch")
 		}
 		return posterEnvelope(sub, StateUnknownNeedsReadback, "unverified", created.ID, returnedIter,
 			"azure thread response actor missing or does not match expected dedicated poster"), errors.New("gdd: azure thread actor mismatch")
 	}
 
 	if p.Journal != nil {
-		_ = p.Journal.SetPhase(ctx, sub.ActionKey, "pr_review", "settled", StateSucceeded, "posted")
+		_ = setJournalPhase(ctx, p.Journal, sub.ActionKey, "pr_review", "settled", StateSucceeded, "posted")
 	}
 	env := posterEnvelope(sub, StateSucceeded, "posted", created.ID, returnedIter, "")
 	env["remote_receipt"].(map[string]any)["actor"] = observedActor
@@ -370,7 +370,7 @@ func (p Poster) recoverAzure(ctx context.Context, sub PosterSubmission) (map[str
 			continue
 		}
 		if p.Journal != nil {
-			_ = p.Journal.SetPhase(ctx, sub.ActionKey, "pr_review", "settled", StateAlreadyIssued, "found")
+			_ = setJournalPhase(ctx, p.Journal, sub.ActionKey, "pr_review", "settled", StateAlreadyIssued, "found")
 		}
 		env := posterEnvelope(sub, StateAlreadyIssued, "found", thread.ID, returnedIter, "")
 		if actor != "" {

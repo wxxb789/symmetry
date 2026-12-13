@@ -15,6 +15,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/wxxb789/symmetry/daemon/internal/sqlitecfg"
 	"modernc.org/sqlite"
 )
 
@@ -118,8 +119,7 @@ func Open(path string) (*Store, error) {
 		return nil, fmt.Errorf("create state directory: %w", err)
 	}
 
-	dsn := "file:" + filepath.ToSlash(path) +
-		"?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=synchronous(FULL)&_pragma=foreign_keys(ON)"
+	dsn := sqlitecfg.DSN(path)
 
 	writeDB, err := sql.Open("sqlite", dsn)
 	if err != nil {
@@ -127,7 +127,7 @@ func Open(path string) (*Store, error) {
 	}
 	writeDB.SetMaxOpenConns(1)
 
-	readDB, err := sql.Open("sqlite", dsn)
+	readDB, err := sql.Open("sqlite", sqlitecfg.ReadDSN(path))
 	if err != nil {
 		_ = writeDB.Close()
 		return nil, err
@@ -921,22 +921,22 @@ func (s *Store) RecoveryReceipt(ctx context.Context, runID, transitionID string)
 	return body, classify(err)
 }
 
-// SetCursor persists a named collector offset.
-func (s *Store) SetCursor(ctx context.Context, name, value string) error {
+// SetMetaValue persists one daemon-local setting that is not collector state.
+func (s *Store) SetMetaValue(ctx context.Context, key, value string) error {
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
 
 	_, err := s.writeDB.ExecContext(ctx, `
-INSERT INTO cursors (name, value, updated_at) VALUES (?, ?, ?)
-ON CONFLICT (name) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
-		name, value, formatTime(time.Now().UTC()))
+INSERT INTO meta (key, value) VALUES (?, ?)
+ON CONFLICT (key) DO UPDATE SET value = excluded.value`,
+		key, value)
 	return classify(err)
 }
 
-// Cursor loads a named collector offset.
-func (s *Store) Cursor(ctx context.Context, name string) (string, bool, error) {
+// MetaValue loads one daemon-local setting.
+func (s *Store) MetaValue(ctx context.Context, key string) (string, bool, error) {
 	var value string
-	err := s.readDB.QueryRowContext(ctx, `SELECT value FROM cursors WHERE name = ?`, name).Scan(&value)
+	err := s.readDB.QueryRowContext(ctx, `SELECT value FROM meta WHERE key = ?`, key).Scan(&value)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", false, nil
 	}

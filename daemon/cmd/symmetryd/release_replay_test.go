@@ -16,6 +16,22 @@ import (
 	"github.com/wxxb789/symmetry/daemon/internal/state"
 )
 
+var (
+	runSlowA  = "0193ad10-0000-7000-8000-0000000000a1"
+	runFastB  = "0193ad10-0000-7000-8000-0000000000b2"
+	runStallA = "0193ad10-0000-7000-8000-0000000000c1"
+	runStallB = "0193ad10-0000-7000-8000-0000000000c2"
+	runFastC  = "0193ad10-0000-7000-8000-0000000000c3"
+	runTailC  = "0193ad10-0000-7000-8000-0000000000c4"
+
+	wtSlowA  = strings.Repeat("a", 64)
+	wtFastB  = strings.Repeat("b", 64)
+	wtStallA = strings.Repeat("c", 64)
+	wtStallB = strings.Repeat("d", 64)
+	wtFastC  = strings.Repeat("e", 64)
+	wtTailC  = strings.Repeat("f", 64)
+)
+
 // P2-R7-1 (round 9): With 2 pending receipts where receipt A's remote release
 // is stalled/failing, replayWorktreeReleases MUST purge receipt B's local
 // run-env directory BEFORE/despite receipt A's network call, and runSyncLoop
@@ -33,7 +49,7 @@ func TestReplayWorktreeReleasesPurgesAllLocalRunEnvsBeforeSlowRemoteRelease(t *t
 			atomic.AddInt32(&releaseCalls, 1)
 			var body map[string]any
 			_ = json.NewDecoder(r.Body).Decode(&body)
-			if body["owner_run_id"] == "run-slow-A" {
+			if body["owner_run_id"] == runSlowA {
 				select {
 				case releaseAStarted <- struct{}{}:
 				default:
@@ -76,8 +92,8 @@ func TestReplayWorktreeReleasesPurgesAllLocalRunEnvsBeforeSlowRemoteRelease(t *t
 	ctx, cancelTest := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancelTest()
 
-	staleDirA := filepath.Join(dataDir, "run-env", rt.enrollment.Scope(), "run-slow-A", "instance_local", "launch-A", "pi")
-	staleDirB := filepath.Join(dataDir, "run-env", rt.enrollment.Scope(), "run-fast-B", "instance_local", "launch-B", "pi")
+	staleDirA := filepath.Join(dataDir, "run-env", rt.enrollment.Scope(), runSlowA, "instance_local", "launch-A", "pi")
+	staleDirB := filepath.Join(dataDir, "run-env", rt.enrollment.Scope(), runFastB, "instance_local", "launch-B", "pi")
 	for _, dir := range []string{staleDirA, staleDirB} {
 		if err := os.MkdirAll(dir, 0o700); err != nil {
 			t.Fatalf("mkdir %s: %v", dir, err)
@@ -89,8 +105,8 @@ func TestReplayWorktreeReleasesPurgesAllLocalRunEnvsBeforeSlowRemoteRelease(t *t
 
 	for _, rec := range []state.WorktreeRelease{
 		{
-			WorktreeID:     "wt-slow-A",
-			OwnerRunID:     "run-slow-A",
+			WorktreeID:     wtSlowA,
+			OwnerRunID:     runSlowA,
 			OwnerSessionID: "sess-A",
 			LaunchID:       "launch-A",
 			ReceiptID:      "receipt-A",
@@ -102,8 +118,8 @@ func TestReplayWorktreeReleasesPurgesAllLocalRunEnvsBeforeSlowRemoteRelease(t *t
 			ProvenAt:       utcNow(),
 		},
 		{
-			WorktreeID:     "wt-fast-B",
-			OwnerRunID:     "run-fast-B",
+			WorktreeID:     wtFastB,
+			OwnerRunID:     runFastB,
 			OwnerSessionID: "sess-B",
 			LaunchID:       "launch-B",
 			ReceiptID:      "receipt-B",
@@ -162,7 +178,7 @@ func TestReplayWorktreeReleasesPurgesAllLocalRunEnvsBeforeSlowRemoteRelease(t *t
 	if err != nil {
 		t.Fatalf("PendingWorktreeReleases: %v", err)
 	}
-	if len(pending) != 1 || pending[0].OwnerRunID != "run-slow-A" {
+	if len(pending) != 1 || pending[0].OwnerRunID != runSlowA {
 		t.Fatalf("expected only run-slow-A still pending, got %+v", pending)
 	}
 
@@ -227,7 +243,7 @@ func TestHeartbeatReplayDoesNotStarveLaterReceiptWhenHeadStallsPastTimeout(t *te
 			orderMu.Lock()
 			firstCallOrder = append(firstCallOrder, runID)
 			orderMu.Unlock()
-			if runID == "run-stall-A" {
+			if runID == runStallA {
 				atomic.AddInt32(&slowCalls, 1)
 				// Stall until the per-receipt context cancels.
 				<-r.Context().Done()
@@ -262,8 +278,8 @@ func TestHeartbeatReplayDoesNotStarveLaterReceiptWhenHeadStallsPastTimeout(t *te
 	now := utcNow()
 	for _, rec := range []state.WorktreeRelease{
 		{
-			WorktreeID:     "wt-stall-A",
-			OwnerRunID:     "run-stall-A",
+			WorktreeID:     wtStallA,
+			OwnerRunID:     runStallA,
 			OwnerSessionID: "sess-A",
 			LaunchID:       "launch-A",
 			ReceiptID:      "receipt-A",
@@ -275,8 +291,8 @@ func TestHeartbeatReplayDoesNotStarveLaterReceiptWhenHeadStallsPastTimeout(t *te
 			ProvenAt:       now,
 		},
 		{
-			WorktreeID:     "wt-fast-B",
-			OwnerRunID:     "run-fast-B",
+			WorktreeID:     wtFastB,
+			OwnerRunID:     runFastB,
 			OwnerSessionID: "sess-B",
 			LaunchID:       "launch-B",
 			ReceiptID:      "receipt-B",
@@ -309,7 +325,7 @@ func TestHeartbeatReplayDoesNotStarveLaterReceiptWhenHeadStallsPastTimeout(t *te
 	if err != nil {
 		t.Fatalf("PendingWorktreeReleases: %v", err)
 	}
-	if len(pending) != 1 || pending[0].OwnerRunID != "run-stall-A" {
+	if len(pending) != 1 || pending[0].OwnerRunID != runStallA {
 		t.Fatalf("expected only stalled receipt A still pending, got %+v", pending)
 	}
 
@@ -320,8 +336,8 @@ func TestHeartbeatReplayDoesNotStarveLaterReceiptWhenHeadStallsPastTimeout(t *te
 	worktreeReleasePerReceiptTimeout = 80 * time.Millisecond
 	heartbeatReleaseReplayBudget = 80 * time.Millisecond
 	if err := rt.store.RecordWorktreeRelease(ctx, state.WorktreeRelease{
-		WorktreeID:     "wt-fast-C",
-		OwnerRunID:     "run-fast-C",
+		WorktreeID:     wtFastC,
+		OwnerRunID:     runFastC,
 		OwnerSessionID: "sess-C",
 		LaunchID:       "launch-C",
 		ReceiptID:      "receipt-C",
@@ -342,7 +358,7 @@ func TestHeartbeatReplayDoesNotStarveLaterReceiptWhenHeadStallsPastTimeout(t *te
 	if err != nil {
 		t.Fatalf("PendingWorktreeReleases after rotation: %v", err)
 	}
-	if len(pending) != 1 || pending[0].OwnerRunID != "run-stall-A" {
+	if len(pending) != 1 || pending[0].OwnerRunID != runStallA {
 		orderMu.Lock()
 		order := append([]string(nil), firstCallOrder...)
 		orderMu.Unlock()
@@ -381,10 +397,10 @@ func TestHeartbeatReplayDoesNotClipTailReceiptIntoStarvation(t *testing.T) {
 			orderMu.Unlock()
 
 			switch runID {
-			case "run-stall-A", "run-stall-B":
+			case runStallA, runStallB:
 				<-r.Context().Done()
 				return
-			case "run-tail-C":
+			case runTailC:
 				// Needs 150ms: fits comfortably inside the 240ms per-receipt
 				// cap, but exceeds the ~100ms remaining after A and B each
 				// consume 240ms of the 580ms batch budget.
@@ -428,9 +444,9 @@ func TestHeartbeatReplayDoesNotClipTailReceiptIntoStarvation(t *testing.T) {
 		wt, run, sess, launch, receipt string
 		pid                            int
 	}{
-		{"wt-stall-A", "run-stall-A", "sess-A", "launch-A", "receipt-A", 301},
-		{"wt-stall-B", "run-stall-B", "sess-B", "launch-B", "receipt-B", 302},
-		{"wt-tail-C", "run-tail-C", "sess-C", "launch-C", "receipt-C", 303},
+		{wtStallA, runStallA, "sess-A", "launch-A", "receipt-A", 301},
+		{wtStallB, runStallB, "sess-B", "launch-B", "receipt-B", 302},
+		{wtTailC, runTailC, "sess-C", "launch-C", "receipt-C", 303},
 	} {
 		if err := rt.store.RecordWorktreeRelease(ctx, state.WorktreeRelease{
 			WorktreeID:     spec.wt,
@@ -458,7 +474,7 @@ func TestHeartbeatReplayDoesNotClipTailReceiptIntoStarvation(t *testing.T) {
 	orderMu.Lock()
 	hb1Calls := append([]string(nil), calls...)
 	orderMu.Unlock()
-	if len(hb1Calls) != 2 || hb1Calls[0] != "run-stall-A" || hb1Calls[1] != "run-stall-B" {
+	if len(hb1Calls) != 2 || hb1Calls[0] != runStallA || hb1Calls[1] != runStallB {
 		t.Fatalf("heartbeat 1 should stop before clipped tail receipt C; got calls=%v", hb1Calls)
 	}
 
@@ -471,7 +487,7 @@ func TestHeartbeatReplayDoesNotClipTailReceiptIntoStarvation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("PendingWorktreeReleases after heartbeat 2: %v", err)
 	}
-	if len(pending) != 2 || pending[0].OwnerRunID == "run-tail-C" || pending[1].OwnerRunID == "run-tail-C" {
+	if len(pending) != 2 || pending[0].OwnerRunID == runTailC || pending[1].OwnerRunID == runTailC {
 		orderMu.Lock()
 		allCalls := append([]string(nil), calls...)
 		orderMu.Unlock()

@@ -13,7 +13,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
-	"sync"
 
 	"github.com/wxxb789/symmetry/daemon/internal/contracts"
 	"github.com/wxxb789/symmetry/daemon/internal/control"
@@ -486,29 +485,21 @@ func bindFrozenProviderToken(provider gdd.Provider, frozenTok string) {
 	}
 }
 
-var (
-	gddContractValidatorOnce sync.Once
-	gddContractValidator     *contracts.Validator
-	gddContractValidatorErr  error
-)
-
 func validateStageReceiptSchema(raw []byte) error {
-	gddContractValidatorOnce.Do(func() {
-		gddContractValidator, gddContractValidatorErr = contracts.NewValidator()
-	})
-	if gddContractValidatorErr != nil {
-		return fmt.Errorf("init contract validator: %w", gddContractValidatorErr)
+	validator, err := contracts.Shared()
+	if err != nil {
+		return fmt.Errorf("init contract validator: %w", err)
 	}
-	var decoded any
-	if err := json.Unmarshal(raw, &decoded); err != nil {
+	decoded, err := contracts.DecodeWireValue(raw)
+	if err != nil {
 		return fmt.Errorf("decode stage receipt: %w", err)
 	}
 	if obj, ok := decoded.(map[string]any); ok {
 		if sv, _ := obj["schema_version"].(string); sv == "symmetry.v2.gdd_publication_result" {
-			return gddContractValidator.Validate("gdd-publication-result", decoded)
+			return validator.Validate("gdd-publication-result", decoded)
 		}
 	}
-	return gddContractValidator.Validate("receipts", decoded)
+	return validator.Validate("receipts", decoded)
 }
 
 // sanitizeStageFailureSummary returns a scrubbed, bounded structured failure summary

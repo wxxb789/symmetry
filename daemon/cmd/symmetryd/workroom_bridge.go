@@ -10,7 +10,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net/http"
 	"os"
 	"regexp"
 	"strings"
@@ -448,8 +447,8 @@ func (b *supervisedTurnBridge) registerAndBridgeApproval(
 		// may have already committed the prompt and emitted `approval_state`), reconcile against
 		// Control by retrying the idempotent POST with the exact same `controlApprovalID` (or
 		// awaiting a live WS decision) before ever treating the prompt as rejected!
-		if reqErr != nil && isAmbiguousApprovalRequestErr(reqErr) {
-			for attempt := 0; attempt < 2 && reqErr != nil && isAmbiguousApprovalRequestErr(reqErr); attempt++ {
+		if reqErr != nil && control.IsAmbiguous(reqErr) {
+			for attempt := 0; attempt < 2 && reqErr != nil && control.IsAmbiguous(reqErr); attempt++ {
 				select {
 				case decision := <-decisionCh:
 					// Control already committed the prompt and the driver already resolved it over WS!
@@ -467,7 +466,7 @@ func (b *supervisedTurnBridge) registerAndBridgeApproval(
 					Payload:    promptPayload,
 				})
 			}
-			if reqErr != nil && isAmbiguousApprovalRequestErr(reqErr) {
+			if reqErr != nil && control.IsAmbiguous(reqErr) {
 				// Give any in-flight WS decision a brief window before failing closed.
 				select {
 				case decision := <-decisionCh:
@@ -479,7 +478,7 @@ func (b *supervisedTurnBridge) registerAndBridgeApproval(
 			}
 		}
 		if reqErr != nil {
-			if isAmbiguousApprovalRequestErr(reqErr) {
+			if control.IsAmbiguous(reqErr) {
 				// P1-08: On sustained ambiguous transport loss, Control may still hold a live
 				// prompt! Keep the pre-registered WS listener active and preserve unresolved
 				// status instead of unilaterally fabricating a driver rejection!
@@ -548,17 +547,6 @@ func (b *supervisedTurnBridge) registerAndBridgeApproval(
 	}
 
 	b.bridgeApprovalDecision(ctx, controlApprovalID, nativeID, decisionCh, ackCh, confirmCh)
-}
-
-func isAmbiguousApprovalRequestErr(err error) bool {
-	if err == nil {
-		return false
-	}
-	var apiErr *control.APIError
-	if errors.As(err, &apiErr) {
-		return apiErr.Status >= http.StatusInternalServerError || apiErr.Status == http.StatusRequestTimeout || apiErr.Status == http.StatusTooManyRequests
-	}
-	return true
 }
 
 // newDeterministicApprovalUUID generates a genuine RFC 4122 v4 UUID (`xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx`)

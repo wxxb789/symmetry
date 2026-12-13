@@ -21,6 +21,27 @@ import (
 	"github.com/wxxb789/symmetry/daemon/internal/state"
 )
 
+const testReceiptRunID = "0193ac11-1234-7abc-8def-0123456789ab"
+const testReceiptClaimID = "0193ac10-aaaa-7abc-8def-0123456789ab"
+const testReceiptTaskID = "0193ad10-0000-7000-8000-000000000001"
+const testReceiptWorktreeID = "0193ad10-0000-7000-8000-000000000002"
+const testReceiptOID = "0123456789abcdef0123456789abcdef01234567"
+
+func terminalTestBody(transitionID, stateLabel string) []byte {
+	return []byte(fmt.Sprintf(`{"schema_version":"symmetry.v2.terminal_transition","claim_id":%q,"generation":1,"runtime_epoch":1,"state":%q,"transition_id":%q}`,
+		testReceiptClaimID, stateLabel, transitionID))
+}
+
+func stopProofTestBody(switchID string) []byte {
+	return []byte(fmt.Sprintf(`{"schema_version":"symmetry.v2.switch_receipt","switch_id":%q,"worktree_id":%q,"from_run_id":%q,"stop_proof":{"wait_stopped":true,"os_mechanism":"windows_job_object"},"fidelity":{"converted":false,"installed":false,"loaded":false,"losses":[]}}`,
+		switchID, testReceiptWorktreeID, testReceiptRunID))
+}
+
+func stageReceiptTestBody(actionKey string) []byte {
+	return []byte(fmt.Sprintf(`{"schema_version":"symmetry.v2.gdd_stage_receipt","task_id":%q,"stage":"review","subject_commit_oid":%q,"state":"succeeded","action_key":%q}`,
+		testReceiptTaskID, testReceiptOID, actionKey))
+}
+
 type capturedRequest struct {
 	Method        string
 	Path          string
@@ -152,7 +173,7 @@ func TestReplayDrainsPersistedTerminalReceiptAfterRestart(t *testing.T) {
 	recorder := &recorder{}
 	fixture := newFixture(t, recorder)
 
-	body := []byte(`{"claim_id":"0193ac10-aaaa-7abc-8def-0123456789ab","generation":1,"schema_version":"symmetry.v2.terminal_transition","state":"succeeded","transition_id":"transition-1"}`)
+	body := terminalTestBody("transition-1", "succeeded")
 	const runID = "0193ac11-1234-7abc-8def-0123456789ab"
 	const transitionID = "transition-1"
 
@@ -216,7 +237,7 @@ func TestReplayKeepsTheReceiptPendingUntilControlConfirms(t *testing.T) {
 	recorder := &recorder{failures: 1}
 	fixture := newFixture(t, recorder)
 
-	body := []byte(`{"claim_id":"0193ac10-aaaa-7abc-8def-0123456789ab","generation":1,"state":"succeeded","transition_id":"transition-1"}`)
+	body := terminalTestBody("transition-1", "succeeded")
 	const runID = "0193ac11-1234-7abc-8def-0123456789ab"
 	const transitionID = "transition-1"
 
@@ -285,7 +306,7 @@ func TestReplayRejectsUnknownEffectKinds(t *testing.T) {
 
 	const runID = "0193ac11-1234-7abc-8def-0123456789ab"
 	const transitionID = "transition-after-unknown"
-	body := []byte(`{"claim_id":"0193ac10-aaaa-7abc-8def-0123456789ab","generation":1,"state":"succeeded","transition_id":"transition-after-unknown"}`)
+	body := terminalTestBody("transition-after-unknown", "succeeded")
 
 	if err := fixture.store.EnqueueOutbox(context.Background(), "effect-unknown", "mystery_effect", []byte(`{}`)); err != nil {
 		t.Fatalf("enqueue: %v", err)
@@ -314,15 +335,15 @@ func TestReplayDrainsMoreThanOneBatchAndDispatchesStopAndEffectKinds(t *testing.
 	for i := range 105 {
 		runID := fmt.Sprintf("0193ac11-1234-7abc-8def-%012d", i)
 		transitionID := fmt.Sprintf("transition-%03d", i)
-		body := []byte(fmt.Sprintf(`{"transition_id":"%s","state":"succeeded"}`, transitionID))
+		body := terminalTestBody(transitionID, "succeeded")
 		if err := fixture.store.EnqueueOutbox(context.Background(), fmt.Sprintf("effect-%03d", i), TerminalKind(runID, transitionID), body); err != nil {
 			t.Fatalf("enqueue %d: %v", i, err)
 		}
 	}
-	if err := fixture.store.EnqueueOutbox(context.Background(), "stop-1", StopProofKind("switch-1"), []byte(`{"wait_stopped":true}`)); err != nil {
+	if err := fixture.store.EnqueueOutbox(context.Background(), "stop-1", StopProofKind("switch-1"), stopProofTestBody("switch-1")); err != nil {
 		t.Fatalf("enqueue stop: %v", err)
 	}
-	if err := fixture.store.EnqueueOutbox(context.Background(), "gdd-1", EffectKind("action-1"), []byte(`{"state":"succeeded"}`)); err != nil {
+	if err := fixture.store.EnqueueOutbox(context.Background(), "gdd-1", EffectKind("action-1"), stageReceiptTestBody("action-1")); err != nil {
 		t.Fatalf("enqueue effect: %v", err)
 	}
 
@@ -389,7 +410,7 @@ func TestReplayRejectsMismatchedDestinationAndMalformedReceiptACK(t *testing.T) 
 		InstanceKind: "member",
 		EnrolledAt:   time.Now(),
 	})
-	_ = fixture.store.EnqueueOutbox(context.Background(), "effect-bad-ack", TerminalKind("run-x", "trans-x"), []byte(`{"state":"succeeded"}`))
+	_ = fixture.store.EnqueueOutbox(context.Background(), "effect-bad-ack", TerminalKind("run-x", "trans-x"), stageReceiptTestBody("action-1"))
 
 	badRunner := &Runner{Store: fixture.store, Secrets: fixture.secrets, Client: badClient}
 	if _, err := badRunner.Run(context.Background()); err == nil {
@@ -464,7 +485,7 @@ func TestReplayEffectDispositionHookEnqueuesTerminalBeforeEffectAckAndHandles4xx
 	})
 
 	// 1. Hook error aborts BEFORE acknowledging the effect row.
-	_ = store.EnqueueOutbox(context.Background(), "eff-1", EffectKind("act-1"), []byte(`{"state":"succeeded"}`))
+	_ = store.EnqueueOutbox(context.Background(), "eff-1", EffectKind("act-1"), stageReceiptTestBody("act-replay-1"))
 	failHookRunner := &Runner{
 		Store: store, Secrets: secretStore, Client: client,
 		OnEffectDisposition: func(_ context.Context, _ string, _ bool) error {
@@ -493,7 +514,7 @@ func TestReplayEffectDispositionHookEnqueuesTerminalBeforeEffectAckAndHandles4xx
 			}
 			const termRunID = "0193ac11-1234-7abc-8def-012345678909"
 			const termTransID = "trans-409-r11"
-			body := []byte(fmt.Sprintf(`{"state":%q,"transition_id":%q}`, st, termTransID))
+			body := terminalTestBody(termTransID, st)
 			return store.EnqueueOutbox(ctx, "term-"+actionKey, TerminalKind(termRunID, termTransID), body)
 		},
 	}
@@ -634,8 +655,8 @@ func TestReplayPreservesTypedStorageErrorAndSupportsCommitBeforeAckLoss(t *testi
 		InstanceKind: "member",
 		EnrolledAt:   time.Now(),
 	})
-	_ = store2.EnqueueOutbox(context.Background(), "stop-prod", StopProofKind("switch-prod"), []byte(`{"wait_stopped":true}`))
-	_ = store2.EnqueueOutbox(context.Background(), "eff-prod", EffectKind("action-prod"), []byte(`{"state":"succeeded"}`))
+	_ = store2.EnqueueOutbox(context.Background(), "stop-prod", StopProofKind("switch-prod"), stopProofTestBody("0193ad10-0000-7000-8000-0000000000aa"))
+	_ = store2.EnqueueOutbox(context.Background(), "eff-prod", EffectKind("action-prod"), stageReceiptTestBody("action-1"))
 	client2, err := control.New(receiptServer.URL)
 	if err != nil {
 		t.Fatalf("client2: %v", err)
@@ -793,7 +814,7 @@ func TestReplayPreservesOutboxAndDeferredBindingOn401And403RefreshableAuthFailur
 			}); err != nil {
 				t.Fatal(err)
 			}
-			if err := store.EnqueueOutbox(context.Background(), "eff-r12", EffectKind(tc.actionKey), []byte(`{"state":"succeeded"}`)); err != nil {
+			if err := store.EnqueueOutbox(context.Background(), "eff-r12", EffectKind(tc.actionKey), stageReceiptTestBody("action-1")); err != nil {
 				t.Fatal(err)
 			}
 
@@ -911,14 +932,14 @@ func TestReplayTerminalGraceExpiredDoesNotFakeAckOrBlockLaterOutboxItems(t *test
 
 	// Pass 1: Effect 1 is accepted (200 replayed) and enqueues deferred Terminal 1,
 	// which receives 409 terminal_grace_expired (reported unresolved, NOT faked as acked).
-	_ = store.EnqueueOutbox(context.Background(), "eff-1", EffectKind("act-r12-1"), []byte(`{"state":"succeeded"}`))
+	_ = store.EnqueueOutbox(context.Background(), "eff-1", EffectKind("act-r12-1"), stageReceiptTestBody("act-r12-1"))
 	runner := &Runner{
 		Store: store, Secrets: secretStore, Client: client,
 		OnEffectDisposition: func(ctx context.Context, actionKey string, accepted bool) error {
 			if actionKey != "act-r12-1" || !accepted {
 				return nil
 			}
-			return store.EnqueueOutbox(ctx, "term-1", TerminalKind(run1, trans1), []byte(`{"state":"succeeded","transition_id":"`+trans1+`"}`))
+			return store.EnqueueOutbox(ctx, "term-1", TerminalKind(run1, trans1), terminalTestBody(trans1, "succeeded"))
 		},
 	}
 	res1, err := runner.Run(context.Background())
@@ -931,7 +952,7 @@ func TestReplayTerminalGraceExpiredDoesNotFakeAckOrBlockLaterOutboxItems(t *test
 
 	// Pass 2: A later independent Effect 2 is queued behind the expired Terminal 1.
 	// Recovery MUST surface Terminal 1 as unresolved AND still reach + acknowledge Effect 2!
-	_ = store.EnqueueOutbox(context.Background(), "eff-2", EffectKind("act-r12-2"), []byte(`{"state":"succeeded"}`))
+	_ = store.EnqueueOutbox(context.Background(), "eff-2", EffectKind("act-r12-2"), stageReceiptTestBody("act-r12-2"))
 	res2, err := runner.Run(context.Background())
 	if err == nil || !strings.Contains(err.Error(), "terminal_grace_expired") {
 		t.Fatalf("expected unresolved terminal_grace_expired error on pass 2, got %v", err)

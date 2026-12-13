@@ -90,9 +90,7 @@ func (p Publisher) Publish(ctx context.Context, req PublicationRequest) (Publica
 
 	// P1-05: Atomically claim single-winner fresh send AND persist trusted destination
 	// coordinates in SQLite BEFORE any `git push` or provider `POST`.
-	won, existingPhase, err := p.Journal.ClaimFreshSend(
-		ctx, req.ActionKey, "publish", "pushing", StatePotentiallyIssued, "starting git push", req.PersistedDestination(),
-	)
+	won, existingPhase, err := claimJournal(ctx, p.Journal, req.ActionKey, "publish", "pushing", StatePotentiallyIssued, "starting git push", req.PersistedDestination())
 	if err != nil {
 		res := result(StateAbortedBeforeSend, req, "aborted_before_send", "failed to atomically claim pre-send journal")
 		res.Receipt["aborted_phase"] = "journal_error"
@@ -117,11 +115,11 @@ func (p Publisher) Publish(ctx context.Context, req PublicationRequest) (Publica
 	if pushErr != nil {
 		// A failed/lost git push ACK may still have landed on the remote — NEVER classify
 		// a post-attempt transport error as `aborted_before_send`.
-		_ = p.Journal.SetPhase(ctx, req.ActionKey, "publish", "push_uncertain", StateUnknownNeedsReadback, pushErr.Error())
+		_ = setJournalPhase(ctx, p.Journal, req.ActionKey, "publish", "push_uncertain", StateUnknownNeedsReadback, pushErr.Error())
 		return result(StateUnknownNeedsReadback, req, "transport_failed", "git push outcome is uncertain; readback required"), pushErr
 	}
 
-	if err := p.Journal.SetPhase(ctx, req.ActionKey, "publish", "pushed", StatePotentiallyIssued, "git push acknowledged"); err != nil {
+	if err := setJournalPhase(ctx, p.Journal, req.ActionKey, "publish", "pushed", StatePotentiallyIssued, "git push acknowledged"); err != nil {
 		return result(StateUnknownNeedsReadback, req, "unverified", "failed to persist pushed journal phase"), err
 	}
 
@@ -148,7 +146,7 @@ func (p Publisher) Publish(ctx context.Context, req PublicationRequest) (Publica
 
 	// Persist pre-POST phase BEFORE invoking CreatePullRequest so a crash/lost ACK
 	// forces readback-only recovery on retry.
-	if err := p.Journal.SetPhase(ctx, req.ActionKey, "publish", "creating", StatePotentiallyIssued, "creating pull request"); err != nil {
+	if err := setJournalPhase(ctx, p.Journal, req.ActionKey, "publish", "creating", StatePotentiallyIssued, "creating pull request"); err != nil {
 		return result(StateUnknownNeedsReadback, req, "unverified", "failed to persist pre-POST journal"), err
 	}
 
@@ -163,10 +161,10 @@ func (p Publisher) Publish(ctx context.Context, req PublicationRequest) (Publica
 		// git push has already happened and POST was attempted: NEVER classify as aborted_before_send.
 		var statusErr *ProviderStatusError
 		if errors.As(err, &statusErr) && statusErr.Status >= 400 && statusErr.Status < 500 {
-			_ = p.Journal.SetPhase(ctx, req.ActionKey, "publish", "create_rejected", StateFailed, err.Error())
+			_ = setJournalPhase(ctx, p.Journal, req.ActionKey, "publish", "create_rejected", StateFailed, err.Error())
 			return result(StateFailed, req, "rejected", "provider rejected PR creation after push"), err
 		}
-		_ = p.Journal.SetPhase(ctx, req.ActionKey, "publish", "create_uncertain", StateUnknownNeedsReadback, err.Error())
+		_ = setJournalPhase(ctx, p.Journal, req.ActionKey, "publish", "create_uncertain", StateUnknownNeedsReadback, err.Error())
 		return result(StateUnknownNeedsReadback, req, "transport_failed",
 			"PR creation request outcome is unknown; readback required"), err
 	}
@@ -174,7 +172,7 @@ func (p Publisher) Publish(ctx context.Context, req PublicationRequest) (Publica
 	// P1-06: Run the EXACT SAME destination/source/base/repo/marker/author identity validation
 	// predicate on CREATE as on LIST before calling reconcileFound!
 	if !prMatchesRequest(created, req, sourceRef, marker) {
-		_ = p.Journal.SetPhase(ctx, req.ActionKey, "publish", "create_mismatch", StateFailed, "created PR does not match requested destination/refs/marker/author")
+		_ = setJournalPhase(ctx, p.Journal, req.ActionKey, "publish", "create_mismatch", StateFailed, "created PR does not match requested destination/refs/marker/author")
 		return result(StateFailed, req, "rejected", "created pull request does not match requested repository, refs, marker, or author"), ErrHeadMismatch
 	}
 
@@ -232,7 +230,7 @@ func (p Publisher) reconcileFound(ctx context.Context, req PublicationRequest, p
 			receipt["outcome"] = "remote_head_mismatch"
 			receipt["detail"] = "live remote source ref does not match frozen subject commit"
 			if p.Journal != nil {
-				_ = p.Journal.SetPhase(ctx, req.ActionKey, "publish", "settled", StateFailed, "remote_head_mismatch")
+				_ = setJournalPhase(ctx, p.Journal, req.ActionKey, "publish", "settled", StateFailed, "remote_head_mismatch")
 			}
 			return PublicationResult{State: StateFailed, Receipt: receipt}, ErrHeadMismatch
 		}
@@ -266,7 +264,7 @@ func (p Publisher) reconcileFound(ctx context.Context, req PublicationRequest, p
 		receipt["verified_head_oid"] = true
 	}
 	if p.Journal != nil {
-		_ = p.Journal.SetPhase(ctx, req.ActionKey, "publish", "settled", state, outcome)
+		_ = setJournalPhase(ctx, p.Journal, req.ActionKey, "publish", "settled", state, outcome)
 	}
 	return PublicationResult{State: state, Receipt: receipt}, nil
 }

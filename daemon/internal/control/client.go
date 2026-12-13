@@ -2,47 +2,17 @@
 package control
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
-	"net"
 	"net/http"
 	"net/url"
 	"strings"
 	"time"
 
 	"github.com/wxxb789/symmetry/daemon/internal/contracts"
-	"github.com/wxxb789/symmetry/daemon/internal/contracts/gen"
 )
-
-const maxResponseBytes = 1 << 20
-
-// APIError is a non-2xx control response with its machine-readable code. When an
-// error response (>= 400) has an unreadable or oversized body, Status preserves the
-// observed HTTP status code and BodyReadErr records the underlying body-read error.
-type APIError struct {
-	Status      int
-	Code        string
-	BodyReadErr error
-}
-
-func (e *APIError) Error() string {
-	if e.Code != "" {
-		return fmt.Sprintf("control rejected request (%d %s)", e.Status, e.Code)
-	}
-	if e.BodyReadErr != nil {
-		return fmt.Sprintf("control rejected request (%d): %v", e.Status, e.BodyReadErr)
-	}
-	return fmt.Sprintf("control rejected request (%d)", e.Status)
-}
-
-// Unwrap exposes BodyReadErr so callers can inspect body-read failures via errors.Is/As.
-func (e *APIError) Unwrap() error {
-	return e.BodyReadErr
-}
 
 // AuthConfig is the public Entra configuration returned by Control.
 type AuthConfig struct {
@@ -362,44 +332,15 @@ type Client struct {
 	baseURL   *url.URL
 	http      *http.Client
 	validator *contracts.Validator
+	scrub     func([]byte) ([]byte, error)
 }
 
-// New validates the control URL and builds a redirect-free client.
-func New(baseURL string) (*Client, error) {
-	parsed, err := url.Parse(baseURL)
-	if err != nil {
-		return nil, fmt.Errorf("parse control URL: %w", err)
+// SetScrubber installs the runtime pre-emission scrubbing boundary applied to
+// typed control request bodies at the transport seam.
+func (c *Client) SetScrubber(scrub func([]byte) ([]byte, error)) {
+	if c != nil {
+		c.scrub = scrub
 	}
-	if parsed.Scheme != "http" && parsed.Scheme != "https" {
-		return nil, errors.New("control URL must use http or https")
-	}
-	if parsed.Scheme == "http" && !isLoopback(parsed.Hostname()) {
-		return nil, errors.New("control URL must use https outside loopback development")
-	}
-
-	validator, err := contracts.NewValidator()
-	if err != nil {
-		return nil, fmt.Errorf("compile contracts: %w", err)
-	}
-
-	return &Client{
-		baseURL:   parsed,
-		validator: validator,
-		http: &http.Client{
-			Timeout: 30 * time.Second,
-			CheckRedirect: func(*http.Request, []*http.Request) error {
-				return http.ErrUseLastResponse
-			},
-		},
-	}, nil
-}
-
-func isLoopback(host string) bool {
-	if host == "localhost" {
-		return true
-	}
-	ip := net.ParseIP(host)
-	return ip != nil && ip.IsLoopback()
 }
 
 // AuthConfig fetches the pinned tenant and public client configuration.
@@ -423,7 +364,7 @@ func (c *Client) Enroll(ctx context.Context, accessToken string, attrs EnrollAtt
 	}
 
 	var result EnrollResult
-	if err := c.doJSON(ctx, http.MethodPost, "/api/v2/instances/enroll", payload, "enroll-response", &result, requestOptions{}); err != nil {
+	if err := c.doJSON(ctx, http.MethodPost, "/api/v2/instances/enroll", payload, "enroll-response", &result, requestOptions{requestSchema: "enroll-request", skipScrub: true}); err != nil {
 		return nil, err
 	}
 	return &result, nil
@@ -445,7 +386,7 @@ func (c *Client) ReEnroll(ctx context.Context, instanceID, accessToken string, a
 
 	var result EnrollResult
 	path := "/api/v2/instances/" + url.PathEscape(instanceID) + "/re-enroll"
-	if err := c.doJSON(ctx, http.MethodPost, path, payload, "enroll-response", &result, requestOptions{}); err != nil {
+	if err := c.doJSON(ctx, http.MethodPost, path, payload, "enroll-response", &result, requestOptions{requestSchema: "enroll-request", skipScrub: true}); err != nil {
 		return nil, err
 	}
 	return &result, nil
@@ -461,7 +402,7 @@ func (c *Client) SubmitTerminal(
 	path := "/api/v2/runs/" + url.PathEscape(runID) + "/terminal/" + url.PathEscape(transitionID)
 
 	var receipt TerminalReceipt
-	options := requestOptions{bearer: instanceToken, idempotencyKey: transitionID}
+	options := requestOptions{bearer: instanceToken, idempotencyKey: transitionID, requestSchema: "terminal-transition"}
 	if err := c.doJSON(ctx, http.MethodPut, path, body, "terminal-receipt", &receipt, options); err != nil {
 		return nil, err
 	}
@@ -489,7 +430,7 @@ func (c *Client) SubmitReceipt(
 	}
 
 	var ack ReceiptAck
-	options := requestOptions{bearer: instanceToken, idempotencyKey: id}
+	options := requestOptions{bearer: instanceToken, idempotencyKey: id, requestSchema: receiptSchemaFor(body)}
 	if err := c.doJSON(ctx, http.MethodPut, path, body, "receipt-ack", &ack, options); err != nil {
 		return nil, err
 	}
@@ -530,7 +471,7 @@ func (c *Client) SubmitSwitchCompletion(
 	path := "/api/v2/receipts/switch-completion/" + url.PathEscape(switchID)
 
 	var ack SwitchCompletionAck
-	options := requestOptions{bearer: instanceToken, idempotencyKey: switchID}
+	options := requestOptions{bearer: instanceToken, idempotencyKey: switchID, requestSchema: "switch-completion"}
 	if err := c.doJSON(ctx, http.MethodPut, path, body, "", &ack, options); err != nil {
 		return nil, err
 	}
@@ -557,7 +498,7 @@ func (c *Client) AdmitWorkroomRequest(
 	}
 	path := "/api/v2/workrooms/" + url.PathEscape(workroomID) + "/admit"
 	var admitted AdmittedRun
-	if err := c.doJSON(ctx, http.MethodPost, path, body, "", &admitted, requestOptions{bearer: instanceToken}); err != nil {
+	if err := c.doJSON(ctx, http.MethodPost, path, body, "", &admitted, requestOptions{bearer: instanceToken, requestSchema: "workroom-admit-request"}); err != nil {
 		return nil, err
 	}
 	return &admitted, nil
@@ -578,7 +519,7 @@ func (c *Client) StartTurnWithReceipt(ctx context.Context, runToken, runID strin
 	}
 	path := "/api/v2/runs/" + url.PathEscape(runID) + "/turns"
 	var receipt StartTurnReceipt
-	if err := c.doJSON(ctx, http.MethodPost, path, body, "", &receipt, requestOptions{bearer: runToken}); err != nil {
+	if err := c.doJSON(ctx, http.MethodPost, path, body, "", &receipt, requestOptions{bearer: runToken, requestSchema: "start-turn-request"}); err != nil {
 		return nil, err
 	}
 	return &receipt, nil
@@ -588,7 +529,7 @@ func (c *Client) StartTurnWithReceipt(ctx context.Context, runToken, runID strin
 func (c *Client) PublishRoomMessageBody(ctx context.Context, runToken, runID string, body []byte) (*RoomMessageAck, error) {
 	path := "/api/v2/runs/" + url.PathEscape(runID) + "/room-messages"
 	var ack RoomMessageAck
-	if err := c.doJSON(ctx, http.MethodPost, path, body, "", &ack, requestOptions{bearer: runToken}); err != nil {
+	if err := c.doJSON(ctx, http.MethodPost, path, body, "", &ack, requestOptions{bearer: runToken, requestSchema: "room-message-request"}); err != nil {
 		return nil, err
 	}
 	return &ack, nil
@@ -597,7 +538,7 @@ func (c *Client) PublishRoomMessageBody(ctx context.Context, runToken, runID str
 // HoldStaleReplyBody submits a pre-scrubbed JSON held-draft payload to Control (P1-R10-01).
 func (c *Client) HoldStaleReplyBody(ctx context.Context, runToken, runID string, body []byte) error {
 	path := "/api/v2/runs/" + url.PathEscape(runID) + "/room-held-drafts"
-	return c.doJSON(ctx, http.MethodPost, path, body, "", nil, requestOptions{bearer: runToken})
+	return c.doJSON(ctx, http.MethodPost, path, body, "", nil, requestOptions{bearer: runToken, requestSchema: "room-held-draft-request"})
 }
 
 // RequestApproval registers a native CLI tool approval prompt on Control's real
@@ -609,13 +550,32 @@ func (c *Client) RequestApproval(ctx context.Context, runToken, runID string, re
 	}
 	path := "/api/v2/runs/" + url.PathEscape(runID) + "/approvals"
 	var receipt ApprovalReceipt
-	if err := c.doJSON(ctx, http.MethodPost, path, body, "", &receipt, requestOptions{bearer: runToken}); err != nil {
+	if err := c.doJSON(ctx, http.MethodPost, path, body, "", &receipt, requestOptions{bearer: runToken, requestSchema: "approval-request"}); err != nil {
 		return nil, err
 	}
 	if receipt.ApprovalID == "" {
 		return nil, errors.New("control approval receipt missing approval_id")
 	}
 	return &receipt, nil
+}
+
+// SteerUnappliedRequest reports a steer this turn could not apply.
+type SteerUnappliedRequest struct {
+	TurnID       string `json:"turn_id"`
+	Status       string `json:"status"`
+	RuntimeEpoch int64  `json:"runtime_epoch"`
+	ClaimID      string `json:"claim_id"`
+	Generation   int64  `json:"generation"`
+}
+
+// SteerUnapplied submits a turn-bound `steer/unapplied` receipt.
+func (c *Client) SteerUnapplied(ctx context.Context, runToken, runID, commandID string, req SteerUnappliedRequest) error {
+	body, err := json.Marshal(req)
+	if err != nil {
+		return err
+	}
+	path := "/api/v2/runs/" + url.PathEscape(runID) + "/steer/" + url.PathEscape(commandID) + "/unapplied"
+	return c.doJSON(ctx, http.MethodPut, path, body, "", nil, requestOptions{bearer: runToken, requestSchema: "steer-unapplied-request"})
 }
 
 // AckSteerApplied submits a turn-bound steer application receipt (P1-03).
@@ -625,7 +585,7 @@ func (c *Client) AckSteerApplied(ctx context.Context, runToken, runID, commandID
 		return err
 	}
 	path := "/api/v2/runs/" + url.PathEscape(runID) + "/steer/" + url.PathEscape(commandID) + "/applied"
-	return c.doJSON(ctx, http.MethodPut, path, body, "", nil, requestOptions{bearer: runToken})
+	return c.doJSON(ctx, http.MethodPut, path, body, "", nil, requestOptions{bearer: runToken, requestSchema: "steer-applied-request"})
 }
 
 // StageRelayTransfer registers a scanned candidate on Control for driver consent (P2-09).
@@ -636,7 +596,7 @@ func (c *Client) StageRelayTransfer(ctx context.Context, instanceToken, taskID s
 	}
 	path := "/api/v2/tasks/" + url.PathEscape(taskID) + "/relay-transfers"
 	var receipt RelayStageReceipt
-	if err := c.doJSON(ctx, http.MethodPost, path, body, "", &receipt, requestOptions{bearer: instanceToken}); err != nil {
+	if err := c.doJSON(ctx, http.MethodPost, path, body, "", &receipt, requestOptions{bearer: instanceToken, requestSchema: "relay-stage-request"}); err != nil {
 		return nil, err
 	}
 	return &receipt, nil
@@ -656,7 +616,7 @@ func (c *Client) GetRelayTransfer(ctx context.Context, instanceToken, transferID
 // UpdateDiffProjection pushes a scrubbed live worktree diff projection to `PUT /api/v2/tasks/:task_id/diff` (P2-08/P2-09).
 func (c *Client) UpdateDiffProjection(ctx context.Context, instanceToken, taskID string, body []byte) error {
 	path := "/api/v2/tasks/" + url.PathEscape(taskID) + "/diff"
-	return c.doJSON(ctx, http.MethodPut, path, body, "", nil, requestOptions{bearer: instanceToken})
+	return c.doJSON(ctx, http.MethodPut, path, body, "", nil, requestOptions{bearer: instanceToken, requestSchema: "diff-projection-request"})
 }
 
 // ReserveRelayTransfer validates source binding, expiry, consent, and both claim rows on
@@ -668,7 +628,7 @@ func (c *Client) ReserveRelayTransfer(ctx context.Context, instanceToken, transf
 	}
 	path := "/api/v2/relay-transfers/" + url.PathEscape(transferID) + "/reserve"
 	var receipt RelayReserveReceipt
-	if err := c.doJSON(ctx, http.MethodPost, path, body, "", &receipt, requestOptions{bearer: instanceToken}); err != nil {
+	if err := c.doJSON(ctx, http.MethodPost, path, body, "", &receipt, requestOptions{bearer: instanceToken, requestSchema: "relay-reserve-request"}); err != nil {
 		return nil, err
 	}
 	return &receipt, nil
@@ -677,7 +637,7 @@ func (c *Client) ReserveRelayTransfer(ctx context.Context, instanceToken, transf
 // SubmitSwitchResumedBody submits a pre-scrubbed JSON body to `PUT /api/v2/switches/:switch_id/resumed` (P2-05).
 func (c *Client) SubmitSwitchResumedBody(ctx context.Context, instanceToken, switchID string, body []byte) error {
 	path := "/api/v2/switches/" + url.PathEscape(switchID) + "/resumed"
-	return c.doJSON(ctx, http.MethodPut, path, body, "", nil, requestOptions{bearer: instanceToken})
+	return c.doJSON(ctx, http.MethodPut, path, body, "", nil, requestOptions{bearer: instanceToken, requestSchema: "switch-resumed-request"})
 }
 
 // ReconcileRelayTransfer atomically resolves an ambiguous completion under Control's
@@ -691,7 +651,7 @@ func (c *Client) ReconcileRelayTransfer(ctx context.Context, instanceToken, tran
 		body = []byte(`{"rollback_completed":true}`)
 	}
 	var receipt RelayReconcileReceipt
-	if err := c.doJSON(ctx, http.MethodPost, path, body, "", &receipt, requestOptions{bearer: instanceToken}); err != nil {
+	if err := c.doJSON(ctx, http.MethodPost, path, body, "", &receipt, requestOptions{bearer: instanceToken, requestSchema: "relay-reconcile-request"}); err != nil {
 		return nil, err
 	}
 	return &receipt, nil
@@ -705,7 +665,7 @@ func (c *Client) CompleteRelayTransfer(ctx context.Context, instanceToken, trans
 	}
 	path := "/api/v2/relay-transfers/" + url.PathEscape(transferID) + "/complete"
 	var receipt RelayCompleteReceipt
-	if err := c.doJSON(ctx, http.MethodPost, path, body, "", &receipt, requestOptions{bearer: instanceToken}); err != nil {
+	if err := c.doJSON(ctx, http.MethodPost, path, body, "", &receipt, requestOptions{bearer: instanceToken, requestSchema: "relay-complete-request"}); err != nil {
 		return nil, err
 	}
 	return &receipt, nil
@@ -737,7 +697,7 @@ func (c *Client) MintRecallToken(ctx context.Context, instanceToken string, ttlS
 		return nil, err
 	}
 	var result RecallTokenResult
-	if err := c.doJSON(ctx, http.MethodPost, "/api/v2/recall-tokens", payload, "", &result, requestOptions{bearer: instanceToken}); err != nil {
+	if err := c.doJSON(ctx, http.MethodPost, "/api/v2/recall-tokens", payload, "", &result, requestOptions{bearer: instanceToken, requestSchema: "recall-token-request"}); err != nil {
 		return nil, err
 	}
 	if strings.TrimSpace(result.Token) == "" {
@@ -784,9 +744,21 @@ func validateTerminalReceipt(receipt *TerminalReceipt, expectedRunID, expectedTr
 	return nil
 }
 
+func receiptSchemaFor(body []byte) string {
+	var meta struct {
+		SchemaVersion string `json:"schema_version"`
+	}
+	if err := json.Unmarshal(body, &meta); err == nil && meta.SchemaVersion == "symmetry.v2.gdd_publication_result" {
+		return "gdd-publication-result"
+	}
+	return "receipts"
+}
+
 type requestOptions struct {
 	bearer         string
 	idempotencyKey string
+	requestSchema  string
+	skipScrub      bool
 }
 
 func (c *Client) doJSON(
@@ -797,88 +769,39 @@ func (c *Client) doJSON(
 	target any,
 	options requestOptions,
 ) error {
-	pathOnly, rawQuery, hasQuery := strings.Cut(path, "?")
-	endpoint := c.baseURL.JoinPath(pathOnly)
-	if hasQuery {
-		endpoint.RawQuery = rawQuery
-	}
-
-	var reader io.Reader
-	if body != nil {
-		reader = bytes.NewReader(body)
-	}
-
-	request, err := http.NewRequestWithContext(ctx, method, endpoint.String(), reader)
+	response, err := c.send(ctx, wireRequest{
+		Method:         method,
+		Path:           path,
+		Token:          options.bearer,
+		IdempotencyKey: options.idempotencyKey,
+		Body:           body,
+		RequestSchema:  options.requestSchema,
+		SkipScrub:      options.skipScrub,
+	})
 	if err != nil {
 		return err
 	}
-	request.Header.Set("accept", "application/json")
-	request.Header.Set(gen.ProtocolVersionHeader, gen.ProtocolVersion)
-	if body != nil {
-		request.Header.Set("content-type", "application/json")
-	}
-	if options.bearer != "" {
-		request.Header.Set("authorization", "Bearer "+options.bearer)
-	}
-	if options.idempotencyKey != "" {
-		request.Header.Set("idempotency-key", options.idempotencyKey)
-	}
-
-	response, err := c.http.Do(request)
-	if err != nil {
-		return fmt.Errorf("control request %s: %w", path, err)
-	}
-	defer response.Body.Close()
-
-	payload, err := io.ReadAll(io.LimitReader(response.Body, maxResponseBytes+1))
-	if err != nil {
-		readErr := fmt.Errorf("read %s response: %w", path, err)
-		if response.StatusCode >= 400 {
-			return &APIError{Status: response.StatusCode, BodyReadErr: readErr}
-		}
-		return readErr
-	}
-	if len(payload) > maxResponseBytes {
-		sizeErr := fmt.Errorf("control response for %s exceeds %d bytes", strings.TrimSpace(path), maxResponseBytes)
-		if response.StatusCode >= 400 {
-			return &APIError{Status: response.StatusCode, BodyReadErr: sizeErr}
-		}
-		return sizeErr
-	}
-
-	if response.StatusCode < 200 || response.StatusCode >= 300 {
-		var errorBody struct {
-			Error string `json:"error"`
-			Code  string `json:"code"`
-		}
-		if contracts.ScanWireJSON(payload) == nil {
-			_ = json.Unmarshal(payload, &errorBody)
-		}
-		code := errorBody.Code
-		if code == "" {
-			code = errorBody.Error
-		}
-		return &APIError{Status: response.StatusCode, Code: code}
-	}
-
 	if target == nil {
 		return nil
 	}
-
-	if failure := contracts.ScanWireJSON(payload); failure != nil {
-		return fmt.Errorf("decode %s: %w", strings.TrimSpace(path), failure)
+	// Control already accepted the request (send returns only for 2xx), so a
+	// body that cannot be decoded leaves the mutation's outcome ambiguous.
+	decodeFailure := func(cause error) error {
+		return &ProtocolError{Status: response.Status, AmbiguousResponse: true, Cause: cause}
 	}
-	if err := json.Unmarshal(payload, target); err != nil {
-		return fmt.Errorf("decode %s: %w", strings.TrimSpace(path), err)
+	if failure := contracts.ScanWireJSON(response.Body); failure != nil {
+		return decodeFailure(fmt.Errorf("decode %s: %w", strings.TrimSpace(path), failure))
 	}
-
+	if err := json.Unmarshal(response.Body, target); err != nil {
+		return decodeFailure(fmt.Errorf("decode %s: %w", strings.TrimSpace(path), err))
+	}
 	if schemaName != "" {
-		var generic any
-		if err := json.Unmarshal(payload, &generic); err != nil {
-			return fmt.Errorf("decode %s for validation: %w", strings.TrimSpace(path), err)
+		value, err := contracts.DecodeWireValue(response.Body)
+		if err != nil {
+			return decodeFailure(fmt.Errorf("decode %s for validation: %w", strings.TrimSpace(path), err))
 		}
-		if err := c.validator.Validate(schemaName, generic); err != nil {
-			return fmt.Errorf("validate %s: %w", schemaName, err)
+		if err := c.validator.Validate(schemaName, value); err != nil {
+			return decodeFailure(fmt.Errorf("validate %s: %w", schemaName, err))
 		}
 	}
 	return nil

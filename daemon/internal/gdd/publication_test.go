@@ -110,7 +110,7 @@ func openTestJournal(t *testing.T) EffectJournal {
 		t.Fatalf("open state store: %v", err)
 	}
 	t.Cleanup(func() { _ = store.Close() })
-	return StoreJournal{Store: store}
+	return store
 }
 
 func TestPublishRequiresVerifiedIsolatedCredentialsOrActionBoundHumanGrant(t *testing.T) {

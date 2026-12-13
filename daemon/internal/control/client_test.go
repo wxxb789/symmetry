@@ -56,7 +56,7 @@ func TestEnrollSendsContractAndReadsToken(t *testing.T) {
 		t.Fatalf("client: %v", err)
 	}
 
-	result, err := client.Enroll(context.Background(), "access-token", EnrollAttrs{
+	result, err := client.Enroll(context.Background(), "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", EnrollAttrs{
 		InstanceKind:       "member",
 		Hostname:           "eng-ws",
 		OS:                 "windows",
@@ -69,7 +69,7 @@ func TestEnrollSendsContractAndReadsToken(t *testing.T) {
 	if result.InstanceToken == "" || result.InstanceID == "" {
 		t.Fatalf("missing enrollment result: %+v", result)
 	}
-	if seen["schema_version"] != "symmetry.v2.enroll_request" || seen["access_token"] != "access-token" {
+	if seen["schema_version"] != "symmetry.v2.enroll_request" || seen["access_token"] != "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA" {
 		t.Fatalf("unexpected request body: %+v", seen)
 	}
 	if seen["machine_fingerprint"] != "machine:abcdef012345" {
@@ -89,7 +89,13 @@ func TestEnrollSurfacesProtocolErrorCode(t *testing.T) {
 		t.Fatalf("client: %v", err)
 	}
 
-	_, err = client.Enroll(context.Background(), "token", EnrollAttrs{InstanceKind: "member"})
+	_, err = client.Enroll(context.Background(), "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", EnrollAttrs{
+		InstanceKind:       "member",
+		Hostname:           "eng-ws",
+		OS:                 "windows",
+		Arch:               "amd64",
+		MachineFingerprint: "machine:abcdef012345",
+	})
 	var apiError *APIError
 	if !errors.As(err, &apiError) {
 		t.Fatalf("expected APIError, got %v", err)
@@ -217,15 +223,15 @@ func TestSubmitTerminalAndReceiptValidateStrictDraft7Schemas(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ok client: %v", err)
 	}
-	ack1, err := client.SubmitReceipt(context.Background(), "sym_inst_x", "stop_proof", "switch-1", []byte(`{}`))
+	ack1, err := client.SubmitReceipt(context.Background(), "sym_inst_x", "stop_proof", "switch-1", []byte(`{"schema_version":"symmetry.v2.gdd_stage_receipt","task_id":"0193ad10-0000-7000-8000-000000000001","stage":"implement","subject_commit_oid":"0123456789abcdef0123456789abcdef01234567","state":"succeeded","action_key":"gdd:stage:implement:abcd1234"}`))
 	if err != nil || ack1.Replayed {
 		t.Fatalf("submit stop_proof: %+v %v", ack1, err)
 	}
-	ack2, err := client.SubmitReceipt(context.Background(), "sym_inst_x", "external_effect", "action-1", []byte(`{}`))
+	ack2, err := client.SubmitReceipt(context.Background(), "sym_inst_x", "external_effect", "action-1", []byte(`{"schema_version":"symmetry.v2.gdd_publication_result","action_key":"gdd:stage:publish:abcd1234","task_id":"0193ad10-0000-7000-8000-000000000001","stage":"publish","subject_commit_oid":"0123456789abcdef0123456789abcdef01234567","state":"succeeded","remote_receipt":{"provider":"github","outcome":"created"}}`))
 	if err != nil || !ack2.Replayed {
 		t.Fatalf("submit external_effect: %+v %v", ack2, err)
 	}
-	reEnrolled, err := client.ReEnroll(context.Background(), "0193ac10-1234-7abc-8def-0123456789ab", "access-token", EnrollAttrs{
+	reEnrolled, err := client.ReEnroll(context.Background(), "0193ac10-1234-7abc-8def-0123456789ab", "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", EnrollAttrs{
 		InstanceKind:       "member",
 		Hostname:           "eng-ws",
 		OS:                 "windows",
@@ -242,7 +248,7 @@ func TestSubmitTerminalAndReceiptValidateStrictDraft7Schemas(t *testing.T) {
 
 func TestSubmitTerminalReplaysExactBytes(t *testing.T) {
 	const runID = "0193ac11-1234-7abc-8def-0123456789ab"
-	const body = "{\"claim_id\":\"0193ac10-aaaa-7abc-8def-0123456789ab\",\"generation\":1,\"state\":\"succeeded\",\"transition_id\":\"terminal-1\"}"
+	const body = "{\"schema_version\":\"symmetry.v2.terminal_transition\",\"claim_id\":\"0193ac10-aaaa-7abc-8def-0123456789ab\",\"generation\":1,\"runtime_epoch\":1,\"state\":\"succeeded\",\"transition_id\":\"terminal-1\"}"
 
 	var seen []byte
 	var method, path, authorization, idempotency string
@@ -282,7 +288,7 @@ func TestSubmitTerminalReplaysExactBytes(t *testing.T) {
 	}
 }
 
-func TestDoJSONPreservesStatusOnUnreadableErrorBodyOnlyFor4xx5xx(t *testing.T) {
+func TestDoJSONClassifiesUnreadableResponseBodiesByOutcome(t *testing.T) {
 	t.Run("4xx_truncated_preserves_status", func(t *testing.T) {
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			w.Header().Set("Content-Length", "128")
@@ -337,7 +343,7 @@ func TestDoJSONPreservesStatusOnUnreadableErrorBodyOnlyFor4xx5xx(t *testing.T) {
 		}
 	})
 
-	t.Run("2xx_truncated_remains_plain_read_error", func(t *testing.T) {
+	t.Run("2xx_truncated_is_ambiguous", func(t *testing.T) {
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			w.Header().Set("Content-Length", "128")
 			w.WriteHeader(http.StatusOK)
@@ -362,8 +368,14 @@ func TestDoJSONPreservesStatusOnUnreadableErrorBodyOnlyFor4xx5xx(t *testing.T) {
 			t.Fatal("expected error on truncated 200")
 		}
 		var apiErr *APIError
-		if errors.As(err, &apiErr) {
-			t.Fatalf("truncated 200 must NOT return *APIError, got %#v", apiErr)
+		if !errors.As(err, &apiErr) {
+			t.Fatalf("truncated 200 must return *APIError, got %v", err)
+		}
+		if apiErr.Status != http.StatusOK || !apiErr.AmbiguousResponse || apiErr.BodyReadErr == nil {
+			t.Fatalf("unexpected APIError: %#v", apiErr)
+		}
+		if !IsAmbiguous(err) || IsPermanentRejection(err) {
+			t.Fatalf("truncated 200 classification: ambiguous=%v permanent=%v", IsAmbiguous(err), IsPermanentRejection(err))
 		}
 		if !errors.Is(err, io.ErrUnexpectedEOF) {
 			t.Fatalf("expected wrapped io.ErrUnexpectedEOF, got %v", err)

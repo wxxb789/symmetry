@@ -143,7 +143,7 @@ func (c *Client) RegisterWorktree(ctx context.Context, instanceToken, instanceID
 	path := "/api/v2/instances/" + url.PathEscape(instanceID) + "/worktrees/" + url.PathEscape(localWorktreeID)
 
 	var ack WorktreeAck
-	if err := c.doJSON(ctx, http.MethodPut, path, body, "worktree-ack", &ack, requestOptions{bearer: instanceToken}); err != nil {
+	if err := c.doJSON(ctx, http.MethodPut, path, body, "worktree-ack", &ack, requestOptions{bearer: instanceToken, requestSchema: "worktree-registration"}); err != nil {
 		return nil, err
 	}
 	if err := validateWorktreeAck(&ack, instanceID, localWorktreeID); err != nil {
@@ -157,7 +157,7 @@ func (c *Client) Heartbeat(ctx context.Context, instanceToken, instanceID string
 	path := "/api/v2/instances/" + url.PathEscape(instanceID) + "/heartbeat"
 
 	var ack HeartbeatAck
-	if err := c.doJSON(ctx, http.MethodPost, path, body, "worktree-heartbeat-ack", &ack, requestOptions{bearer: instanceToken}); err != nil {
+	if err := c.doJSON(ctx, http.MethodPost, path, body, "worktree-heartbeat-ack", &ack, requestOptions{bearer: instanceToken, requestSchema: "worktree-heartbeat"}); err != nil {
 		return nil, err
 	}
 	if ack.InstanceID != instanceID {
@@ -171,7 +171,7 @@ func (c *Client) ClaimWorktree(ctx context.Context, instanceToken, instanceID st
 	path := "/api/v2/instances/" + url.PathEscape(instanceID) + "/worktree-claims"
 
 	var ack WorktreeAck
-	if err := c.doJSON(ctx, http.MethodPost, path, body, "worktree-ack", &ack, requestOptions{bearer: instanceToken}); err != nil {
+	if err := c.doJSON(ctx, http.MethodPost, path, body, "worktree-ack", &ack, requestOptions{bearer: instanceToken, requestSchema: "worktree-claim"}); err != nil {
 		return nil, err
 	}
 	if ack.State != "writer" {
@@ -194,7 +194,7 @@ func (c *Client) ReleaseWorktree(ctx context.Context, instanceToken, instanceID 
 	path := "/api/v2/instances/" + url.PathEscape(instanceID) + "/worktree-claims/release"
 
 	var ack WorktreeAck
-	if err := c.doJSON(ctx, http.MethodPost, path, body, "worktree-ack", &ack, requestOptions{bearer: instanceToken}); err != nil {
+	if err := c.doJSON(ctx, http.MethodPost, path, body, "worktree-ack", &ack, requestOptions{bearer: instanceToken, requestSchema: "worktree-release"}); err != nil {
 		return nil, err
 	}
 	if ack.State != "unclaimed" {
@@ -340,7 +340,7 @@ func (c *Client) SubmitMergeProposal(ctx context.Context, instanceToken, instanc
 	path := "/api/v2/instances/" + url.PathEscape(instanceID) + "/harness/merge-proposals"
 
 	var ack MergeProposalAck
-	if err := c.doJSON(ctx, http.MethodPost, path, body, "harness-merge-proposal-ack", &ack, requestOptions{bearer: instanceToken}); err != nil {
+	if err := c.doJSON(ctx, http.MethodPost, path, body, "harness-merge-proposal-ack", &ack, requestOptions{bearer: instanceToken, requestSchema: "harness-merge-proposal"}); err != nil {
 		return nil, err
 	}
 	return &ack, nil
