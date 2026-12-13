@@ -24,7 +24,7 @@ model WorkroomJoinResponseSnapshotDriverOption1Value {
 model WorkroomJoinResponseSnapshotWorktreeClaimOption1Value {
   instance_id: Uuid;
   worktree_id: Uuid;
-  owner_run_id: Uuid;
+  owner_run_id: Uuid | null;
   active_switch_id: Uuid | null;
   fenced_until_stop_of_run_id: Uuid | null;
   @minValue(1)
@@ -236,7 +236,7 @@ union WorkroomJoinResponseDeltaEnvelopeValueEventsItemUnion {
 model WorkroomJoinResponseRoomProjectionWorktreeClaimWorktreeClaimValueOption1Value {
   instance_id: Uuid;
   worktree_id: Uuid;
-  owner_run_id: Uuid;
+  owner_run_id: Uuid | null;
   active_switch_id: Uuid | null;
   fenced_until_stop_of_run_id: Uuid | null;
   @minValue(1)

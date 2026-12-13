@@ -3472,7 +3472,7 @@ export type components = {
             readonly instance_id: components["schemas"]["Uuid"];
             /** Format: int64 */
             readonly lock_version: number;
-            readonly owner_run_id: components["schemas"]["Uuid"];
+            readonly owner_run_id: components["schemas"]["Uuid"] | null;
             readonly worktree_id: components["schemas"]["Uuid"];
         };
         readonly WorkroomJoinResponseSnapshot: {
@@ -3583,7 +3583,7 @@ export type components = {
             readonly instance_id: components["schemas"]["Uuid"];
             /** Format: int64 */
             readonly lock_version: number;
-            readonly owner_run_id: components["schemas"]["Uuid"];
+            readonly owner_run_id: components["schemas"]["Uuid"] | null;
             readonly worktree_id: components["schemas"]["Uuid"];
         };
         readonly WorkroomJoinResponseTurn: {

@@ -12686,7 +12686,14 @@
             "$ref": "#/components/schemas/Uuid"
           },
           "owner_run_id": {
-            "$ref": "#/components/schemas/Uuid"
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Uuid"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "active_switch_id": {
             "anyOf": [
@@ -13327,7 +13334,14 @@
             "$ref": "#/components/schemas/Uuid"
           },
           "owner_run_id": {
-            "$ref": "#/components/schemas/Uuid"
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Uuid"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "active_switch_id": {
             "anyOf": [

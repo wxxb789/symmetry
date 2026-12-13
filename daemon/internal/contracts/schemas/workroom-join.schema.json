@@ -366,7 +366,15 @@
           "$ref": "uuid.schema.json"
         },
         "owner_run_id": {
-          "$ref": "uuid.schema.json"
+          "anyOf": [
+            {
+              "$ref": "uuid.schema.json"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "unevaluatedProperties": false
         },
         "active_switch_id": {
           "anyOf": [
@@ -1186,7 +1194,15 @@
           "$ref": "uuid.schema.json"
         },
         "owner_run_id": {
-          "$ref": "uuid.schema.json"
+          "anyOf": [
+            {
+              "$ref": "uuid.schema.json"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "unevaluatedProperties": false
         },
         "active_switch_id": {
           "anyOf": [
