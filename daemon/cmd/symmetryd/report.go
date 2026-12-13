@@ -13,6 +13,7 @@ import (
 
 	"github.com/wxxb789/symmetry/daemon/internal/control"
 	"github.com/wxxb789/symmetry/daemon/internal/harness"
+	"github.com/wxxb789/symmetry/daemon/internal/harness/registry"
 	"github.com/wxxb789/symmetry/daemon/internal/harnesssync"
 	"github.com/wxxb789/symmetry/daemon/internal/state"
 	"github.com/wxxb789/symmetry/daemon/internal/worktreeid"
@@ -160,7 +161,7 @@ func runProbe(ctx context.Context, args []string, stdout io.Writer) error {
 		return fmt.Errorf("probe timeout must be positive and at most %s", harness.MaxProbeTimeout)
 	}
 
-	reports, err := harness.Discover(ctx, harness.Options{Timeout: *timeout})
+	reports, err := registry.Default().Discover(ctx, harness.Options{Timeout: *timeout})
 	if err != nil {
 		return err
 	}
@@ -845,7 +846,7 @@ func buildHeartbeat(ctx context.Context, runtime *daemonRuntime) ([]byte, []stri
 		reports = append(reports, entry)
 	}
 
-	discovered, err := harness.Discover(ctx, harness.Options{})
+	discovered, err := registry.Default().Discover(ctx, harness.Options{})
 	if err != nil {
 		return nil, nil, err
 	}

@@ -11,7 +11,7 @@ import (
 	"time"
 )
 
-func TestKindsExposeExecutableNames(t *testing.T) {
+func TestAdaptersExposeExecutableNames(t *testing.T) {
 	expected := map[Kind]string{
 		ClaudeCode:  "claude",
 		Codex:       "codex",
@@ -22,22 +22,20 @@ func TestKindsExposeExecutableNames(t *testing.T) {
 		Dsh:         "dsh",
 		Antigravity: "agy",
 	}
-	for _, kind := range Kinds() {
-		if got := kind.Executable(); got != expected[kind] {
-			t.Fatalf("%s executable = %q, want %q", kind, got, expected[kind])
+	for _, adapter := range testAdapters() {
+		if got := adapter.Executable(); got != expected[adapter.Kind()] {
+			t.Fatalf("%s executable = %q, want %q", adapter.Kind(), got, expected[adapter.Kind()])
 		}
-		if !kind.Valid() {
-			t.Fatalf("%s should be valid", kind)
+		if err := adapter.DeclaredCapabilities().Validate(); err != nil {
+			t.Fatalf("%s declared capabilities invalid: %v", adapter.Kind(), err)
 		}
-	}
-	if Kind("nope").Valid() {
-		t.Fatal("unknown kind reported valid")
 	}
 }
 
 func TestCapabilitiesNeverClaimUnprovenNativeMidTurn(t *testing.T) {
-	for _, kind := range Kinds() {
-		declared := kind.declaredCapabilities()
+	for _, adapter := range testAdapters() {
+		kind := adapter.Kind()
+		declared := adapter.DeclaredCapabilities()
 		if err := declared.Validate(); err != nil {
 			t.Fatalf("%s declared capabilities invalid: %v", kind, err)
 		}
@@ -71,7 +69,11 @@ func TestCapabilitiesNeverClaimUnprovenNativeMidTurn(t *testing.T) {
 
 func TestDeclaredSteeringStaysDeclaredUntilVerified(t *testing.T) {
 	for _, kind := range []Kind{Codex, Omp} {
-		declared := kind.declaredCapabilities()
+		adapter, ok := testAdapterFor(kind)
+		if !ok {
+			t.Fatalf("missing test adapter for %s", kind)
+		}
+		declared := adapter.DeclaredCapabilities()
 		if declared.SteerMode != SteerNativeMidTurn {
 			t.Fatalf("%s declared steer mode = %q, want native_mid_turn", kind, declared.SteerMode)
 		}
@@ -80,10 +82,10 @@ func TestDeclaredSteeringStaysDeclaredUntilVerified(t *testing.T) {
 		}
 	}
 
-	if got := effectiveCapabilities(Pi.declaredCapabilities(), true, true).SteerMode; got == SteerNativeMidTurn {
+	if got := effectiveCapabilities(mustAdapter(t, Pi).DeclaredCapabilities(), true, true).SteerMode; got == SteerNativeMidTurn {
 		t.Fatal("pi must not project native_mid_turn")
 	}
-	if got := effectiveCapabilities(Dsh.declaredCapabilities(), true, true).SteerMode; got != SteerUnsupported {
+	if got := effectiveCapabilities(mustAdapter(t, Dsh).DeclaredCapabilities(), true, true).SteerMode; got != SteerUnsupported {
 		t.Fatalf("dsh effective steer mode = %q, want unsupported", got)
 	}
 }
@@ -177,7 +179,7 @@ func TestParseModelsCapsAListCommandOutput(t *testing.T) {
 }
 
 func TestDiscoverDegradesForAbsentCLI(t *testing.T) {
-	reports, err := Discover(context.Background(), Options{
+	reports, err := Discover(context.Background(), Options{Adapters: testAdapters(),
 		Candidates: []Kind{ClaudeCode},
 		Lookup:     func(string) (string, bool) { return "", false },
 		Probe: func(context.Context, ProbeSpec) (ProbeOutput, error) {
@@ -217,7 +219,7 @@ func TestDiscoverProjectsProbedCapabilities(t *testing.T) {
 		"ccc capabilities --json": {Stdout: []byte(`{"protocol_version":1,"directions":[{"from":"claude","to":"codex"}]}`)},
 	}
 
-	reports, err := Discover(context.Background(), Options{
+	reports, err := Discover(context.Background(), Options{Adapters: testAdapters(),
 		Candidates: []Kind{Codex},
 		Lookup: func(name string) (string, bool) {
 			switch name {
@@ -267,7 +269,7 @@ func TestDiscoverProjectsProbedCapabilities(t *testing.T) {
 }
 
 func TestDiscoverReportsTimeoutWithoutBlocking(t *testing.T) {
-	reports, err := Discover(context.Background(), Options{
+	reports, err := Discover(context.Background(), Options{Adapters: testAdapters(),
 		Candidates: []Kind{Opencode},
 		Lookup: func(name string) (string, bool) {
 			if name == "opencode" {
@@ -296,7 +298,7 @@ func TestDiscoverReportsTimeoutWithoutBlocking(t *testing.T) {
 }
 
 func TestDiscoverFlagsOutputOverflow(t *testing.T) {
-	reports, err := Discover(context.Background(), Options{
+	reports, err := Discover(context.Background(), Options{Adapters: testAdapters(),
 		Candidates: []Kind{Omp},
 		Lookup: func(name string) (string, bool) {
 			if name == "omp" {
@@ -321,7 +323,7 @@ func TestDiscoverFlagsOutputOverflow(t *testing.T) {
 }
 
 func TestDiscoverReportsStartFailure(t *testing.T) {
-	reports, err := Discover(context.Background(), Options{
+	reports, err := Discover(context.Background(), Options{Adapters: testAdapters(),
 		Candidates: []Kind{Dsh},
 		Lookup:     func(string) (string, bool) { return "/fake/dsh", true },
 		Probe: func(context.Context, ProbeSpec) (ProbeOutput, error) {
@@ -341,7 +343,7 @@ func TestDiscoverReportsStartFailure(t *testing.T) {
 }
 
 func TestDiscoverReportsFailedModelProbeHonestly(t *testing.T) {
-	reports, err := Discover(context.Background(), Options{
+	reports, err := Discover(context.Background(), Options{Adapters: testAdapters(),
 		Candidates: []Kind{Opencode},
 		Lookup:     func(string) (string, bool) { return "/fake/opencode", true },
 		Probe: func(_ context.Context, spec ProbeSpec) (ProbeOutput, error) {
@@ -364,7 +366,7 @@ func TestDiscoverReportsFailedModelProbeHonestly(t *testing.T) {
 }
 
 func TestDiscoverRequiresSuccessfulVersionBeforePromotingStart(t *testing.T) {
-	reports, err := Discover(context.Background(), Options{
+	reports, err := Discover(context.Background(), Options{Adapters: testAdapters(),
 		Candidates: []Kind{Omp},
 		Lookup:     func(string) (string, bool) { return "/fake/omp", true },
 		Probe: func(context.Context, ProbeSpec) (ProbeOutput, error) {
@@ -394,7 +396,7 @@ func TestDiscoverRequiresStructuredCCCVersionBeforeTargets(t *testing.T) {
 		"ccc capabilities --json": {Stdout: []byte("ccc continue --to codex\n")},
 	}
 
-	reports, err := Discover(context.Background(), Options{
+	reports, err := Discover(context.Background(), Options{Adapters: testAdapters(),
 		Candidates: []Kind{Codex},
 		Lookup: func(name string) (string, bool) {
 			if name == "codex" || name == "ccc" {
@@ -420,7 +422,7 @@ func TestDiscoverRequiresStructuredCCCVersionBeforeTargets(t *testing.T) {
 }
 
 func TestDiscoverRejectsTruncatedCCCAndModelOutputs(t *testing.T) {
-	reports, err := Discover(context.Background(), Options{
+	reports, err := Discover(context.Background(), Options{Adapters: testAdapters(),
 		Candidates: []Kind{Opencode},
 		Lookup: func(name string) (string, bool) {
 			if name == "opencode" || name == "ccc" {
@@ -528,10 +530,10 @@ func TestDiscoverRejectsUnsupportedCCCProtocolVersionAndOmoTarget(t *testing.T) 
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			reports, err := Discover(context.Background(), Options{
+			reports, err := Discover(context.Background(), Options{Adapters: testAdapters(),
 				Candidates: []Kind{tc.target},
 				Lookup: func(name string) (string, bool) {
-					if name == tc.target.Executable() || name == "ccc" {
+					if name == testBinary(tc.target) || name == "ccc" {
 						return "/fake/" + name, true
 					}
 					return "", false
@@ -539,8 +541,8 @@ func TestDiscoverRejectsUnsupportedCCCProtocolVersionAndOmoTarget(t *testing.T) 
 				Probe: func(_ context.Context, spec ProbeSpec) (ProbeOutput, error) {
 					key := strings.Join(append([]string{filepath.Base(spec.Executable)}, spec.Args...), " ")
 					switch key {
-					case tc.target.Executable() + " --version":
-						return ProbeOutput{Stdout: []byte(tc.target.Executable() + " 1.0.0\n")}, nil
+					case testBinary(tc.target) + " --version":
+						return ProbeOutput{Stdout: []byte(testBinary(tc.target) + " 1.0.0\n")}, nil
 					case "ccc --version":
 						return ProbeOutput{Stdout: []byte("ccc 1.4.0\n")}, nil
 					case "ccc capabilities --json":
@@ -561,7 +563,7 @@ func TestDiscoverRejectsUnsupportedCCCProtocolVersionAndOmoTarget(t *testing.T) 
 }
 
 func TestDiscoverRejectsUnknownKind(t *testing.T) {
-	_, err := Discover(context.Background(), Options{Candidates: []Kind{"unknown"}})
+	_, err := Discover(context.Background(), Options{Adapters: testAdapters(), Candidates: []Kind{"unknown"}})
 	if err == nil {
 		t.Fatal("expected an error for an unsupported kind")
 	}
@@ -590,7 +592,7 @@ func TestMinimalEnvDropsCredentialVariables(t *testing.T) {
 }
 
 func TestDiscoverDoesNotAdvertiseModelsUnlisted(t *testing.T) {
-	reports, err := Discover(context.Background(), Options{
+	reports, err := Discover(context.Background(), Options{Adapters: testAdapters(),
 		Candidates: []Kind{Pi},
 		Lookup: func(name string) (string, bool) {
 			if name == "pi" {
@@ -612,7 +614,7 @@ func TestDiscoverDoesNotAdvertiseModelsUnlisted(t *testing.T) {
 }
 
 func TestReportJSONCarriesNoSecretMaterial(t *testing.T) {
-	reports, err := Discover(context.Background(), Options{
+	reports, err := Discover(context.Background(), Options{Adapters: testAdapters(),
 		Candidates: []Kind{Omp},
 		Lookup:     func(string) (string, bool) { return "/fake/omp", true },
 		Probe: func(_ context.Context, spec ProbeSpec) (ProbeOutput, error) {

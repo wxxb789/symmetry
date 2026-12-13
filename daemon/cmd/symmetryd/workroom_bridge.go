@@ -28,6 +28,8 @@ type scrubStreamWriter struct {
 	stream *egress.Stream
 	buf    bytes.Buffer
 	err    error
+	// onEmit receives each scrubbed delta outside the writer lock.
+	onEmit func([]byte)
 }
 
 func newScrubStreamWriter(boundary *egress.Boundary) (*scrubStreamWriter, error) {
@@ -40,35 +42,52 @@ func newScrubStreamWriter(boundary *egress.Boundary) (*scrubStreamWriter, error)
 
 func (w *scrubStreamWriter) Write(p []byte) (int, error) {
 	w.mu.Lock()
-	defer w.mu.Unlock()
 	if w.err != nil {
+		w.mu.Unlock()
 		return 0, w.err
 	}
 	emitted, _, err := w.stream.Delta(p)
 	if err != nil {
 		w.err = err
+		w.mu.Unlock()
 		return 0, err
 	}
+	var emittedCopy []byte
 	if len(emitted) > 0 {
 		_, _ = w.buf.Write(emitted)
+		emittedCopy = append([]byte(nil), emitted...)
+	}
+	onEmit := w.onEmit
+	w.mu.Unlock()
+	if len(emittedCopy) > 0 && onEmit != nil {
+		onEmit(emittedCopy)
 	}
 	return len(p), nil
 }
 
 func (w *scrubStreamWriter) Finish() ([]byte, error) {
 	w.mu.Lock()
-	defer w.mu.Unlock()
 	if w.err != nil {
+		w.mu.Unlock()
 		return nil, w.err
 	}
 	tail, _, err := w.stream.Close(false)
 	if err != nil {
+		w.mu.Unlock()
 		return nil, err
 	}
+	var tailCopy []byte
 	if len(tail) > 0 {
 		_, _ = w.buf.Write(tail)
+		tailCopy = append([]byte(nil), tail...)
 	}
-	return append([]byte(nil), w.buf.Bytes()...), nil
+	output := append([]byte(nil), w.buf.Bytes()...)
+	onEmit := w.onEmit
+	w.mu.Unlock()
+	if len(tailCopy) > 0 && onEmit != nil {
+		onEmit(tailCopy)
+	}
+	return output, nil
 }
 
 // supervisedTurnBridge parses the daemon's own supervised child stdout/NDJSON stream directly:
@@ -93,6 +112,7 @@ type supervisedTurnBridge struct {
 	turnReadyCh        chan struct{}
 	turnReadyOnce      sync.Once
 	seedConsumedCh     chan struct{}
+	live               *liveWorkroomEmitter
 	seedConsumedOnce   sync.Once
 	seedConsumed       bool
 	seedDelivered      bool
@@ -724,4 +744,16 @@ func (b *supervisedTurnBridge) ObservedNativeSessionID() string {
 
 func (b *supervisedTurnBridge) FinishOutput() ([]byte, error) {
 	return b.scrubWriter.Finish()
+}
+
+// SetLiveEmitter wires scrubbed stdout deltas onto the typed live channel.
+func (b *supervisedTurnBridge) SetLiveEmitter(emitter *liveWorkroomEmitter) {
+	b.live = emitter
+	if b.scrubWriter != nil {
+		b.scrubWriter.onEmit = func(chunk []byte) {
+			if b.live != nil {
+				b.live.Chunk(b.runID, b.turnID, string(chunk))
+			}
+		}
+	}
 }

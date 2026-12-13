@@ -1,0 +1,301 @@
+package supervise
+
+import (
+	"bufio"
+	"context"
+	"errors"
+	"io"
+	"runtime"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/wxxb789/symmetry/daemon/internal/harness"
+	"github.com/wxxb789/symmetry/daemon/internal/proc"
+)
+
+func shellCommand(script string) (string, []string) {
+	if runtime.GOOS == "windows" {
+		return "cmd", []string{"/c", script}
+	}
+	return "sh", []string{"-c", script}
+}
+
+func echoCommand() (string, []string) {
+	if runtime.GOOS == "windows" {
+		return shellCommand("echo hello-supervise")
+	}
+	return shellCommand("printf 'hello-supervise\\n'")
+}
+
+func exitCommand(code string) (string, []string) {
+	if runtime.GOOS == "windows" {
+		return shellCommand("exit " + code)
+	}
+	return shellCommand("exit " + code)
+}
+
+func sleepCommand() (string, []string) {
+	if runtime.GOOS == "windows" {
+		return shellCommand("ping -n 120 127.0.0.1 >NUL")
+	}
+	return shellCommand("sleep 120")
+}
+
+func stdinEchoCommand() (string, []string) {
+	if runtime.GOOS == "windows" {
+		return "cmd", []string{"/c", "findstr hello"}
+	}
+	return "sh", []string{"-c", "cat"}
+}
+
+func TestRunCapturesOutputAndProvesStop(t *testing.T) {
+	path, args := echoCommand()
+	outcome, err := Run(context.Background(), Plan{Command: Command{Path: path, Args: args, Stream: true, StopGrace: 5 * time.Second}})
+	if err != nil {
+		t.Fatalf("run: %v", err)
+	}
+	if outcome.ExitErr != nil {
+		t.Fatalf("exit: %v", outcome.ExitErr)
+	}
+	if !strings.Contains(string(outcome.Stdout), "hello-supervise") {
+		t.Fatalf("stdout = %q", outcome.Stdout)
+	}
+	if !outcome.Proof.Proven || outcome.Proof.OSMechanism != proc.Mechanism() {
+		t.Fatalf("proof = %+v", outcome.Proof)
+	}
+	if outcome.Pid <= 0 || outcome.Proof.Pid != outcome.Pid {
+		t.Fatalf("pid = %d proof pid = %d", outcome.Pid, outcome.Proof.Pid)
+	}
+}
+
+func TestRunReportsExitErrorButStillProvesStop(t *testing.T) {
+	path, args := exitCommand("3")
+	outcome, err := Run(context.Background(), Plan{Command: Command{Path: path, Args: args, StopGrace: 5 * time.Second}})
+	if err != nil {
+		t.Fatalf("supervision error: %v", err)
+	}
+	if outcome.ExitErr == nil {
+		t.Fatal("non-zero exit was not reported")
+	}
+	if !outcome.Proof.Proven {
+		t.Fatal("stop proof missing after non-zero exit")
+	}
+}
+
+func TestRunStopsChildOnCancellation(t *testing.T) {
+	path, args := sleepCommand()
+	ctx, cancel := context.WithCancel(context.Background())
+	started := make(chan int, 1)
+	done := make(chan struct{})
+	var outcome Outcome
+	var runErr error
+	go func() {
+		defer close(done)
+		outcome, runErr = Run(ctx, Plan{
+			Command: Command{Path: path, Args: args, StopGrace: 5 * time.Second},
+			OnStarted: func(_ context.Context, handle *Handle) error {
+				started <- handle.Pid()
+				return nil
+			},
+		})
+	}()
+	select {
+	case <-started:
+	case <-time.After(10 * time.Second):
+		t.Fatal("child never started")
+	}
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(20 * time.Second):
+		t.Fatal("cancelled run did not stop")
+	}
+	if runErr != nil {
+		t.Fatalf("supervision error: %v", runErr)
+	}
+	if !outcome.Proof.Proven {
+		t.Fatal("cancelled run lacks stop proof")
+	}
+}
+
+func TestRunInvokesStartedHookAndRecordsReceipt(t *testing.T) {
+	path, args := echoCommand()
+	var (
+		mu      sync.Mutex
+		started int
+		proof   proc.StopProof
+	)
+	receipt := receiptFunc(func(_ context.Context, recorded proc.StopProof) error {
+		mu.Lock()
+		proof = recorded
+		mu.Unlock()
+		return nil
+	})
+	outcome, err := Run(context.Background(), Plan{
+		Command: Command{Path: path, Args: args, StopGrace: 5 * time.Second},
+		OnStarted: func(_ context.Context, handle *Handle) error {
+			mu.Lock()
+			started = handle.Pid()
+			mu.Unlock()
+			return nil
+		},
+		Receipt: receipt,
+	})
+	if err != nil {
+		t.Fatalf("run: %v", err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if started != outcome.Pid {
+		t.Fatalf("started pid = %d, outcome pid = %d", started, outcome.Pid)
+	}
+	if !proof.Proven || proof.OSMechanism == "" {
+		t.Fatalf("recorded proof = %+v", proof)
+	}
+}
+
+func TestRunReportsReceiptFailure(t *testing.T) {
+	path, args := echoCommand()
+	expected := errors.New("receipt unavailable")
+	_, err := Run(context.Background(), Plan{
+		Command: Command{Path: path, Args: args, StopGrace: 5 * time.Second},
+		Receipt: receiptFunc(func(context.Context, proc.StopProof) error { return expected }),
+	})
+	if !errors.Is(err, expected) {
+		t.Fatalf("run error = %v, want receipt failure", err)
+	}
+}
+
+func TestRunStreamsToSinkInsteadOfCapture(t *testing.T) {
+	path, args := echoCommand()
+	var lines []string
+	var mu sync.Mutex
+	sink := SinkFunc(func(_ context.Context, reader io.Reader) error {
+		scanner := bufio.NewScanner(reader)
+		for scanner.Scan() {
+			mu.Lock()
+			lines = append(lines, scanner.Text())
+			mu.Unlock()
+		}
+		return scanner.Err()
+	})
+	outcome, err := Run(context.Background(), Plan{Command: Command{
+		Path: path, Args: args, Stream: true, Stdout: sink, StopGrace: 5 * time.Second,
+	}})
+	if err != nil {
+		t.Fatalf("run: %v", err)
+	}
+	if len(outcome.Stdout) != 0 {
+		t.Fatalf("sink run captured stdout = %q", outcome.Stdout)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(lines) == 0 || !strings.Contains(strings.Join(lines, "\n"), "hello-supervise") {
+		t.Fatalf("sink lines = %v", lines)
+	}
+}
+
+func TestRunCopiesReaderStdinToPrivateFile(t *testing.T) {
+	path, args := stdinEchoCommand()
+	outcome, err := Run(context.Background(), Plan{Command: Command{
+		Path: path, Args: args, Stdin: strings.NewReader("hello-stdin\n"), Stream: true, StopGrace: 5 * time.Second,
+	}})
+	if err != nil {
+		t.Fatalf("run: %v", err)
+	}
+	if outcome.ExitErr != nil {
+		t.Fatalf("exit: %v", outcome.ExitErr)
+	}
+	if !strings.Contains(string(outcome.Stdout), "hello-stdin") {
+		t.Fatalf("stdout = %q", outcome.Stdout)
+	}
+}
+
+func TestRunRejectsEmptyPath(t *testing.T) {
+	if _, err := Run(context.Background(), Plan{}); err == nil {
+		t.Fatal("empty path accepted")
+	}
+}
+
+func TestBuildEnvStripsAmbientVCSAndAppliesReadonlyPolicy(t *testing.T) {
+	base := []string{
+		"GH_TOKEN=secret", "GITHUB_TOKEN=secret", "AZURE_DEVOPS_EXT_PAT=secret",
+		"GIT_ASKPASS=helper", "SSH_ASKPASS=helper", "SYMMETRY_GDD_GITHUB_TOKEN=secret",
+		"PWD=/live/wt", "OLDPWD=/live/wt", "GIT_DIR=/live/wt/.git",
+		"FOO=/live/wt/file", "KEEP=yes",
+	}
+	env, err := BuildEnv(base, EnvPolicy{AccessMode: "readonly", LiveWorktreeDir: "/live/wt", ExecDir: "/snapshot"})
+	if err != nil {
+		t.Fatalf("build env: %v", err)
+	}
+	joined := strings.Join(env, "\n")
+	for _, forbidden := range []string{"GH_TOKEN=", "GITHUB_TOKEN=", "AZURE_DEVOPS_EXT_PAT=", "GIT_ASKPASS=", "SSH_ASKPASS=", "SYMMETRY_GDD_GITHUB_TOKEN=", "OLDPWD=", "GIT_DIR=", "/live/wt"} {
+		if strings.Contains(joined, forbidden) {
+			t.Fatalf("environment leaked %q: %v", forbidden, env)
+		}
+	}
+	if !strings.Contains(joined, "PWD=/snapshot") || !strings.Contains(joined, "SYMMETRY_READONLY=1") || !strings.Contains(joined, "KEEP=yes") {
+		t.Fatalf("readonly environment missing expected entries: %v", env)
+	}
+	if _, err := BuildEnv(base, EnvPolicy{CredentialSource: harness.TeamCredential}); err == nil {
+		t.Fatal("team credential without a secret was accepted")
+	}
+}
+
+func TestBuildEnvKeepsInstanceLocalOAuthWithoutVCSAmbient(t *testing.T) {
+	secret, err := harness.NewTeamSecret("OPENAI_API_KEY", "team-secret")
+	if err != nil {
+		t.Fatalf("team secret: %v", err)
+	}
+	env, err := BuildEnv([]string{"GH_TOKEN=ambient", "OPENAI_API_KEY=personal", "HOME=/home/person"}, EnvPolicy{
+		CredentialSource: harness.TeamCredential,
+		TeamSecret:       &secret,
+		RunHome:          "/run/home",
+		Extra:            []string{"EXTRA=1"},
+	})
+	if err != nil {
+		t.Fatalf("build env: %v", err)
+	}
+	joined := strings.Join(env, "\n")
+	if strings.Contains(joined, "GH_TOKEN=ambient") || strings.Contains(joined, "OPENAI_API_KEY=personal") || strings.Contains(joined, "HOME=/home/person") {
+		t.Fatalf("team env leaked ambient credentials: %v", env)
+	}
+	if !strings.Contains(joined, "OPENAI_API_KEY=team-secret") || !strings.Contains(joined, "HOME=/run/home") || !strings.Contains(joined, "EXTRA=1") {
+		t.Fatalf("team env missing expected entries: %v", env)
+	}
+}
+
+type receiptFunc func(context.Context, proc.StopProof) error
+
+func (fn receiptFunc) RecordStop(ctx context.Context, proof proc.StopProof) error {
+	return fn(ctx, proof)
+}
+
+func TestRunStopsChildWhenStartedHookFails(t *testing.T) {
+	path, args := sleepCommand()
+	hookErr := errors.New("hook rejected")
+	outcome, err := Run(context.Background(), Plan{
+		Command: Command{Path: path, Args: args, StopGrace: 5 * time.Second},
+		OnStarted: func(context.Context, *Handle) error {
+			return hookErr
+		},
+	})
+	if !errors.Is(err, hookErr) {
+		t.Fatalf("run error = %v, want hook failure", err)
+	}
+	if !outcome.Proof.Proven {
+		t.Fatal("failed start hook skipped stop proof")
+	}
+}
+
+func TestRunStartFailureHasNoProof(t *testing.T) {
+	outcome, err := Run(context.Background(), Plan{Command: Command{Path: "definitely-not-a-real-executable", StopGrace: time.Second}})
+	if err == nil {
+		t.Fatal("missing executable started")
+	}
+	if outcome.Pid != 0 || outcome.Proof.Proven {
+		t.Fatalf("start failure outcome = %+v", outcome)
+	}
+}

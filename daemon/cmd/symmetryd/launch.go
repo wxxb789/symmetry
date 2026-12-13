@@ -10,15 +10,16 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"time"
 
 	"github.com/wxxb789/symmetry/daemon/internal/control"
 	"github.com/wxxb789/symmetry/daemon/internal/harness"
+	"github.com/wxxb789/symmetry/daemon/internal/harness/registry"
 	"github.com/wxxb789/symmetry/daemon/internal/harnesssync"
 	"github.com/wxxb789/symmetry/daemon/internal/proc"
 	"github.com/wxxb789/symmetry/daemon/internal/state"
+	"github.com/wxxb789/symmetry/daemon/internal/supervise"
 )
 
 const (
@@ -172,11 +173,15 @@ func runLaunch(ctx context.Context, args []string, stdout io.Writer) error {
 	if err != nil {
 		return abort(err)
 	}
-	childEnv, err := harness.BuildChildEnv(source, secret, os.Environ(), home)
+	childEnv, err := supervise.BuildEnv(os.Environ(), supervise.EnvPolicy{
+		CredentialSource: source,
+		TeamSecret:       secret,
+		RunHome:          home,
+		Extra:            []string{snapshotEnvVar + "=" + snapshot},
+	})
 	if err != nil {
 		return abort(err)
 	}
-	childEnv = append(childEnv, snapshotEnvVar+"="+snapshot)
 	dataRoot, err := harnessDataRoot()
 	if err != nil {
 		return abort(err)
@@ -193,18 +198,10 @@ func runLaunch(ctx context.Context, args []string, stdout io.Writer) error {
 		if err != nil {
 			return abort(fmt.Errorf("project native CLI config for run %s: %w", *runID, err))
 		}
-		childEnv = append(childEnv, nativeEnv...)
-		// OMP resolves PI_CONFIG_DIR and PI_CODING_AGENT_DIR; ensure team-mode
-		// OMP launches receive the projected omp dir in PI_CODING_AGENT_DIR as
-		// well when launching omp directly.
-		if strings.EqualFold(strings.TrimSuffix(filepath.Base(argv[0]), filepath.Ext(argv[0])), "omp") {
-			for _, entry := range nativeEnv {
-				if k, v, ok := strings.Cut(entry, "="); ok && k == "PI_CONFIG_DIR" {
-					childEnv = append(childEnv, "PI_CODING_AGENT_DIR="+v)
-					break
-				}
-			}
+		if adapter, ok := registry.Default().ByExecutable(argv[0]); ok {
+			childEnv = harness.MergeEnv(childEnv, adapter.ProjectEnvAliases(nativeEnv))
 		}
+		childEnv = harness.MergeEnv(childEnv, nativeEnv)
 	} else {
 		// In instance_local mode, keep personal OAuth roots intact AND bind
 		// the frozen run bundle's approved config via each harness's
@@ -217,7 +214,7 @@ func runLaunch(ctx context.Context, args []string, stdout io.Writer) error {
 			childArgs = append(binding.ExtraArgs, childArgs...)
 		}
 		if len(binding.ExtraEnv) > 0 {
-			childEnv = append(childEnv, binding.ExtraEnv...)
+			childEnv = harness.MergeEnv(childEnv, binding.ExtraEnv)
 		}
 	}
 
@@ -239,31 +236,9 @@ func runLaunch(ctx context.Context, args []string, stdout io.Writer) error {
 		}
 	}
 
-	tree, err := proc.StartTree(proc.Spec{Path: argv[0], Args: childArgs, Dir: identity.Toplevel, Env: childEnv})
-	if err != nil {
-		return abort(fmt.Errorf("start supervised command: %w", err))
-	}
-	// Best-effort advance `starting -> started` for observability; the lock is
-	// already exclusively fenced at `starting`, and the child process is now
-	// live so we MUST continue to wait and stop it cleanly.
-	_ = runtime.store.TransitionWorktreeLockLaunchState(ctx, identity.WorktreeID, *runID, *session, launchID, state.LaunchStateStarting, state.LaunchStateStarted)
-	// finishStopped owns the whole post-start containment path: stop and prove
-	// the tree gone, persist the durable stop receipt, purge the disposable
-	// run-env directory, and release the writer claim. cause carries any earlier
-	// reporting error so containment still runs before the caller sees it.
-	finishStopped := func(cause error) error {
-		mechanism, err := proveStoppedTree(ctx, tree)
-		if err != nil {
-			// Containment is unproven: the writer fence must stay in place.
-			return errors.Join(cause, err)
-		}
-		// tree.Wait may block for the whole turn, so the outer launch context can
-		// already be past its 15-minute cap when the CLI exits. Persisting stop
-		// proof and releasing the claim MUST NOT inherit that expired deadline:
-		// without the receipt, releaseWriter can never clear the claim.
-		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), launchStopGrace)
-		defer cancel()
-		receipt := state.WorktreeRelease{
+	stopReceipt := launchStopReceipt{
+		runtime: runtime,
+		base: state.WorktreeRelease{
 			WorktreeID:     identity.WorktreeID,
 			OwnerRunID:     *runID,
 			OwnerSessionID: *session,
@@ -272,36 +247,62 @@ func runLaunch(ctx context.Context, args []string, stdout io.Writer) error {
 			ClaimID:        *claimID,
 			Generation:     *generation,
 			RuntimeEpoch:   *runtimeEpoch,
-			OSMechanism:    mechanism,
-			Pid:            tree.Pid(),
-			ProvenAt:       utcNow(),
-		}
-		if err := runtime.store.RecordWorktreeRelease(cleanupCtx, receipt); err != nil {
-			return errors.Join(cause, err, purgeRunEnv())
-		}
-		purgeErr := purgeRunEnv()
-		if _, err := releaseWriter(cleanupCtx, runtime, identity.WorktreeID, *runID, *session); err != nil {
-			// The receipt is durable; replay with `symmetryd release`.
-			return errors.Join(cause, purgeErr, err)
-		}
-		return errors.Join(cause, purgeErr)
+		},
+		purge: purgeRunEnv,
 	}
-
-	if _, err := fmt.Fprintf(stdout, "launched %s pid %d for run %s at %s\n", argv[0], tree.Pid(), *runID, snapshot); err != nil {
-		// Reporting failed after the child started. Never return without
-		// containment: an unreported supervisor must not keep mutating the
-		// checkout or retain the writer claim without stop proof.
-		return finishStopped(err)
+	outcome, runErr := supervise.Run(ctx, supervise.Plan{
+		Command: supervise.Command{
+			Path:      argv[0],
+			Args:      childArgs,
+			Dir:       identity.Toplevel,
+			Env:       childEnv,
+			StopGrace: launchStopGrace,
+		},
+		Receipt: stopReceipt,
+		OnStarted: func(startCtx context.Context, handle *supervise.Handle) error {
+			_ = runtime.store.TransitionWorktreeLockLaunchState(startCtx, identity.WorktreeID, *runID, *session, launchID, state.LaunchStateStarting, state.LaunchStateStarted)
+			_, err := fmt.Fprintf(stdout, "launched %s pid %d for run %s at %s\n", argv[0], handle.Pid(), *runID, snapshot)
+			return err
+		},
+	})
+	if !outcome.Proof.Proven {
+		if outcome.Pid == 0 {
+			// The child never existed: record the no-launch stop receipt and
+			// release the claim instead of stranding the writer fence.
+			return abort(runErr)
+		}
+		// Containment is unproven: the writer fence must stay in place.
+		return runErr
 	}
+	if _, err := fmt.Fprintf(stdout, "supervised command exited: %v\n", outcome.ExitErr); err != nil {
+		runErr = errors.Join(runErr, err)
+	}
+	return runErr
+}
 
-	waitErr := tree.Wait()
-	reportErr := func() error {
-		_, err := fmt.Fprintf(stdout, "supervised command exited: %v\n", waitErr)
-		return err
-	}()
-	// Even a failed exit report must still prove containment and record the
-	// durable receipt for any surviving descendants.
-	return finishStopped(reportErr)
+// launchStopReceipt persists launch stop proof and releases the writer claim.
+// Purge runs even when the remote release fails, because the claim's durable
+// stop receipt is already journaled for replay.
+type launchStopReceipt struct {
+	runtime *daemonRuntime
+	base    state.WorktreeRelease
+	purge   func() error
+}
+
+// RecordStop implements supervise.Receipt.
+func (receipt launchStopReceipt) RecordStop(ctx context.Context, proof proc.StopProof) error {
+	release := receipt.base
+	release.OSMechanism = proof.OSMechanism
+	release.Pid = proof.Pid
+	release.ProvenAt = utcNow()
+	if err := receipt.runtime.store.RecordWorktreeRelease(ctx, release); err != nil {
+		return errors.Join(err, receipt.purge())
+	}
+	purgeErr := receipt.purge()
+	if _, err := releaseWriter(ctx, receipt.runtime, release.WorktreeID, release.OwnerRunID, release.OwnerSessionID); err != nil {
+		return errors.Join(purgeErr, err)
+	}
+	return purgeErr
 }
 
 // purgeStaleLaunchRunEnv retries cleanup of any disposable launch run-env
@@ -322,21 +323,6 @@ func purgeStaleLaunchRunEnv(scope, runID, launchID string) error {
 		}
 	}
 	return errors.Join(errs...)
-}
-
-// proveStoppedTree terminates whatever is left of the supervised tree and
-// returns the platform mechanism that proves it is gone.
-func proveStoppedTree(ctx context.Context, tree *proc.Tree) (string, error) {
-	mechanism := stopMechanism()
-	if mechanism == "" {
-		return "", fmt.Errorf("no durable stop mechanism is available on %s", runtime.GOOS)
-	}
-	stopCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), launchStopGrace)
-	defer cancel()
-	if err := tree.Stop(stopCtx, launchStopGrace); err != nil {
-		return "", fmt.Errorf("%w: %v", proc.ErrTreeStillRunning, err)
-	}
-	return mechanism, nil
 }
 
 // resolveRunCredential selects exactly one credential origin for a run and
@@ -374,37 +360,15 @@ func resolveRunCredential(
 }
 
 func inferLaunchHarnessKind(command string) string {
-	base := strings.ToLower(strings.TrimSuffix(filepath.Base(command), filepath.Ext(command)))
-	switch base {
-	case "claude", "claude-code", "claude_code":
-		return string(harness.ClaudeCode)
-	case "codex":
-		return "codex"
-	case "omp":
-		return "omp"
-	case "pi":
-		return "pi"
-	case "omo":
-		return "omo"
-	case "opencode":
-		return "opencode"
-	case "dsh":
-		return "dsh"
-	case "antigravity":
-		return "antigravity"
-	default:
+	adapter, ok := registry.Default().ByExecutable(command)
+	if !ok {
 		return ""
 	}
+	return string(adapter.Kind())
 }
 
 func stopMechanism() string {
-	switch runtime.GOOS {
-	case "windows":
-		return "windows_job_object"
-	case "linux":
-		return "linux_process_group"
-	}
-	return ""
+	return proc.Mechanism()
 }
 
 func parseCredentialSource(value string) (harness.CredentialSource, error) {

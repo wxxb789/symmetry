@@ -1,0 +1,86 @@
+package supervise
+
+import (
+	"fmt"
+	"path/filepath"
+	"strings"
+
+	"github.com/wxxb789/symmetry/daemon/internal/harness"
+)
+
+// EnvPolicy is the single child-environment policy for every coding turn.
+// Ambient VCS publication tokens never reach a child; readonly turns also drop
+// live-checkout path leaks. Exactly one credential origin applies per run.
+type EnvPolicy struct {
+	AccessMode       string
+	LiveWorktreeDir  string
+	ExecDir          string
+	CredentialSource harness.CredentialSource
+	TeamSecret       *harness.TeamSecret
+	RunHome          string
+	Extra            []string
+}
+
+var strippedAmbientKeys = map[string]struct{}{
+	"GH_TOKEN": {}, "GITHUB_TOKEN": {}, "AZURE_DEVOPS_EXT_PAT": {},
+	"GIT_ASKPASS": {}, "SSH_ASKPASS": {},
+	"SYMMETRY_GDD_GITHUB_TOKEN": {}, "SYMMETRY_GDD_AZURE_TOKEN": {},
+}
+
+var readonlyDroppedKeys = map[string]struct{}{
+	"PWD": {}, "OLDPWD": {}, "GIT_DIR": {}, "GIT_WORK_TREE": {},
+	"GIT_INDEX_FILE": {}, "GIT_COMMON_DIR": {},
+}
+
+// BuildEnv returns the exact child environment for one supervised turn.
+func BuildEnv(base []string, policy EnvPolicy) ([]string, error) {
+	sanitized := sanitizeAmbient(base, policy)
+	var (
+		env []string
+		err error
+	)
+	switch {
+	case policy.TeamSecret != nil || policy.CredentialSource == harness.TeamCredential:
+		env, err = harness.BuildChildEnv(harness.TeamCredential, policy.TeamSecret, sanitized, policy.RunHome)
+	case policy.CredentialSource == "" || policy.CredentialSource == harness.InstanceLocal:
+		env, err = harness.BuildChildEnv(harness.InstanceLocal, nil, sanitized, "")
+	default:
+		return nil, fmt.Errorf("%w: %q", harness.ErrCredentialSource, policy.CredentialSource)
+	}
+	if err != nil {
+		return nil, err
+	}
+	if policy.AccessMode == "readonly" {
+		env = append(env, "PWD="+policy.ExecDir, "SYMMETRY_READONLY=1")
+	}
+	return harness.MergeEnv(env, policy.Extra), nil
+}
+
+func sanitizeAmbient(base []string, policy EnvPolicy) []string {
+	cleanLive := filepath.Clean(policy.LiveWorktreeDir)
+	lowerLive := strings.ToLower(cleanLive)
+	slashLive := strings.ToLower(filepath.ToSlash(cleanLive))
+	out := make([]string, 0, len(base))
+	for _, entry := range base {
+		index := strings.IndexByte(entry, '=')
+		if index <= 0 {
+			continue
+		}
+		key := entry[:index]
+		upperKey := strings.ToUpper(key)
+		if _, stripped := strippedAmbientKeys[upperKey]; stripped {
+			continue
+		}
+		if policy.AccessMode == "readonly" {
+			if _, dropped := readonlyDroppedKeys[upperKey]; dropped {
+				continue
+			}
+			value := strings.ToLower(entry[index+1:])
+			if cleanLive != "" && (strings.Contains(value, lowerLive) || strings.Contains(strings.ToLower(filepath.ToSlash(entry[index+1:])), slashLive)) {
+				continue
+			}
+		}
+		out = append(out, entry)
+	}
+	return out
+}

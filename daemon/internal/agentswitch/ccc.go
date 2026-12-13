@@ -8,6 +8,8 @@ import (
 	"os/exec"
 	"strings"
 	"time"
+
+	"github.com/wxxb789/symmetry/daemon/internal/harness/registry"
 )
 
 // ErrCCCMissing reports that the packaged local ccc binary is unavailable.
@@ -17,35 +19,21 @@ var ErrCCCMissing = errors.New("local ccc binary is unavailable")
 // and the caller should fall back cleanly to Constructed Context (P2-05).
 var ErrNoTransferableConversation = errors.New("no_transferable_conversation")
 
-// EvidencedTargets are the ccc-supported target harnesses.
-var EvidencedTargets = map[string]bool{
-	"codex":       true,
-	"claude_code": true,
-	"pi":          true,
-	"omp":         true,
-	"opencode":    true,
-	"dsh":         true,
+// evidencedCCC reports whether a canonical harness kind publishes a verified
+// ccc target (and therefore may act as a ccc source or destination).
+func evidencedCCC(kind string) bool {
+	adapter, ok := registry.Default().ByExecutable(kind)
+	if !ok {
+		return false
+	}
+	_, evidenced := adapter.CccTarget()
+	return evidenced
 }
 
-// EvidencedSources are the ccc-supported source providers.
-var EvidencedSources = map[string]bool{
-	"codex":       true,
-	"claude_code": true,
-	"pi":          true,
-	"omp":         true,
-	"opencode":    true,
-	"dsh":         true,
-}
-
-// EvidencedPairs enumerates verified `(source_provider, target_harness)` conversion
-// directions supported by `ccc continue` rather than combining independent allow-lists (P2-05).
-var EvidencedPairs = map[string]map[string]bool{
-	"codex":       {"codex": true, "claude_code": true, "pi": true, "omp": true, "opencode": true, "dsh": true},
-	"claude_code": {"codex": true, "claude_code": true, "pi": true, "omp": true, "opencode": true, "dsh": true},
-	"pi":          {"codex": true, "claude_code": true, "pi": true, "omp": true, "opencode": true, "dsh": true},
-	"omp":         {"codex": true, "claude_code": true, "pi": true, "omp": true, "opencode": true, "dsh": true},
-	"opencode":    {"codex": true, "claude_code": true, "pi": true, "omp": true, "opencode": true, "dsh": true},
-	"dsh":         {"codex": true, "claude_code": true, "pi": true, "omp": true, "opencode": true, "dsh": true},
+// supportsCCC reports whether an explicit `(source_provider, target_harness)`
+// conversion direction is evidenced independently of binary PATH lookup (P2-05).
+func supportsCCC(source, target string) bool {
+	return evidencedCCC(source) && evidencedCCC(target)
 }
 
 // Source identifies the prior session handed to ccc.
@@ -58,8 +46,10 @@ type Source struct {
 // cccProviderName translates a canonical HarnessKind into the provider token the
 // external `ccc` binary documents on its command line.
 func cccProviderName(kind string) string {
-	if kind == "claude_code" {
-		return "claude"
+	if adapter, ok := registry.Default().ByExecutable(kind); ok {
+		if target, evidenced := adapter.CccTarget(); evidenced {
+			return target
+		}
 	}
 	return kind
 }
@@ -124,7 +114,7 @@ func NewClient() *Client {
 
 // Available reports whether the local binary resolves and the target is evidenced.
 func (c *Client) Available(target string) bool {
-	if !EvidencedTargets[target] {
+	if !evidencedCCC(target) {
 		return false
 	}
 	_, err := c.Runner.LookPath(c.Binary)
@@ -134,8 +124,7 @@ func (c *Client) Available(target string) bool {
 // SupportsPair reports whether the explicit `(sourceProvider, target)` pair is
 // supported independently of binary PATH lookup (P2-05).
 func (c *Client) SupportsPair(sourceProvider, target string) bool {
-	targets, ok := EvidencedPairs[sourceProvider]
-	return ok && targets[target]
+	return supportsCCC(sourceProvider, target)
 }
 
 // SupportsDirection reports whether the specific `(sourceProvider, target)` conversion
@@ -146,7 +135,7 @@ func (c *Client) SupportsDirection(sourceProvider, target string) bool {
 
 // Continue converts one source session into the switch staging home.
 func (c *Client) Continue(ctx context.Context, dir string, source Source, target, stagingDir string) (Conversion, error) {
-	if !EvidencedTargets[target] {
+	if !evidencedCCC(target) {
 		return Conversion{}, fmt.Errorf("target %q is not an evidenced ccc target", target)
 	}
 	if !c.SupportsPair(source.Provider, target) {
