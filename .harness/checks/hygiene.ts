@@ -7,6 +7,7 @@ import { assertOk, MissingToolError } from "../lib/process.ts";
 import type { Check } from "../lib/types.ts";
 import eolCheck from "./eol.ts";
 import lockfileCheck from "./lockfile.ts";
+import noJavaScriptChecks from "./no-javascript.ts";
 
 const checks: Check[] = [
   {
@@ -36,6 +37,7 @@ const checks: Check[] = [
   },
   ...eolCheck,
   ...lockfileCheck,
+  ...noJavaScriptChecks,
   {
     id: "hygiene.ci-parity",
     title: "every ci.yml job calls exactly one harness group and all workflow actions are SHA-pinned",

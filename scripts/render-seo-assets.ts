@@ -3,32 +3,46 @@
 // with a high-quality filter so text and edges stay crisp at 1x.
 //
 // Usage (from the repository root):
-//   node scripts/render-seo-assets.mjs
+//   bun scripts/render-seo-assets.ts
 //
-// Playwright is resolved from browser/node_modules (installed through the root
-// pnpm workspace: `mise exec pnpm@12.17.0 -- pnpm install --frozen-lockfile`,
-// then `mise exec pnpm@12.17.0 -- pnpm --filter symmetry-browser-acceptance
-// exec playwright install chromium`), the root node_modules, or the global npm
-// root, in that order. The downscale step needs Python 3 with Pillow.
-import { createRequire } from "node:module";
+// Playwright is resolved from frontend/node_modules (installed through the root
+// pnpm workspace: `pnpm install --frozen-lockfile`, then
+// `pnpm --filter @symmetry/frontend exec playwright install chromium`), the root
+// node_modules, or the pnpm global root, in that order. The downscale step needs
+// Python 3 with Pillow.
+import { execFileSync, spawnSync } from "node:child_process";
 import { mkdir, rm } from "node:fs/promises";
-import { execFileSync } from "node:child_process";
-import { fileURLToPath } from "node:url";
+import { createRequire } from "node:module";
 import path from "node:path";
+import process from "node:process";
+import { fileURLToPath } from "node:url";
+
+interface SeoPage {
+  goto(url: string, options: { waitUntil: "load" }): Promise<unknown>;
+  evaluate(expression: string): Promise<unknown>;
+  screenshot(options: { path: string; clip: { x: number; y: number; width: number; height: number } }): Promise<unknown>;
+  close(): Promise<void>;
+}
+
+interface SeoBrowser {
+  newPage(options: { viewport: { width: number; height: number }; deviceScaleFactor: number }): Promise<SeoPage>;
+  close(): Promise<void>;
+}
+
+interface SeoChromium {
+  launch(options?: { channel?: string }): Promise<SeoBrowser>;
+}
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const seoDir = path.join(repoRoot, "docs", "assets", "seo");
 const outDir = path.join(repoRoot, "docs", "assets");
 const tmpDir = path.join(seoDir, ".tmp");
 
-function resolvePlaywright() {
+const resolvePlaywright = (): { chromium: SeoChromium } => {
   const require = createRequire(import.meta.url);
-  const candidates = [path.join(repoRoot, "browser", "node_modules"), path.join(repoRoot, "node_modules")];
-  try {
-    candidates.push(execFileSync("npm", ["root", "-g"], { encoding: "utf8" }).trim());
-  } catch {
-    // Global npm root is optional.
-  }
+  const candidates = [path.join(repoRoot, "frontend", "node_modules"), path.join(repoRoot, "node_modules")];
+  const globalRoot = spawnSync("pnpm", ["root", "-g"], { encoding: "utf8", shell: process.platform === "win32" });
+  if (globalRoot.status === 0 && globalRoot.stdout.trim().length > 0) candidates.push(globalRoot.stdout.trim());
   for (const base of candidates) {
     for (const name of ["@playwright/test", "playwright"]) {
       try {
@@ -38,8 +52,8 @@ function resolvePlaywright() {
       }
     }
   }
-  throw new Error("Playwright not found. Run `mise exec pnpm@12.17.0 -- pnpm install --frozen-lockfile` from the repository root (and `pnpm --filter symmetry-browser-acceptance exec playwright install chromium` for the browser build), or install the playwright package.");
-}
+  throw new Error("Playwright not found. Run `pnpm install --frozen-lockfile` from the repository root (and `pnpm --filter @symmetry/frontend exec playwright install chromium` for the browser build), or install the playwright package.");
+};
 
 const { chromium } = resolvePlaywright();
 
@@ -50,7 +64,7 @@ const targets = [
 
 const scale = 2;
 
-async function launchBrowser() {
+async function launchBrowser(): Promise<SeoBrowser> {
   try {
     return await chromium.launch();
   } catch (error) {
@@ -73,7 +87,7 @@ for (const target of targets) {
     deviceScaleFactor: scale,
   });
   await page.goto(`file://${path.join(seoDir, target.html)}`, { waitUntil: "load" });
-  await page.evaluate(() => document.fonts.ready);
+  await page.evaluate("document.fonts.ready");
   const raw = path.join(tmpDir, `${target.out}.2x.png`);
   await page.screenshot({ path: raw, clip: { x: 0, y: 0, width: target.width, height: target.height } });
   await page.close();
@@ -95,7 +109,7 @@ for (const target of targets) {
     String(target.width),
     String(target.height),
   ]);
-  console.log(`wrote ${path.relative(repoRoot, out)} (${target.width}x${target.height})`);
+  console.log(`wrote ${path.relative(repoRoot, out)} (${String(target.width)}x${String(target.height)})`);
 }
 
 await browser.close();

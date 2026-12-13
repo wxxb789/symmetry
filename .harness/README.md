@@ -29,7 +29,7 @@ Each group matches one `.github/workflows/ci.yml` job; `hygiene.ci-parity` and
 | `containers` | Compose mode resolution (solo, bundled PG, external PG, BYO proxy), Traefik v3 edge config + real-config TLS-mode issuance attempts (`acme-http`, `acme-dns`, `tailscale`) + custom-cert end-to-end smoke (301/308, exact CSP, `101` WebSocket), control/daemon/solo image builds, solo supervisor Go tests, solo lifecycle + persistence + crash smoke, TS+Bun release smoke, zero-human E2E toolchain + J1-J6 journeys |
 | `contracts` | Elixir deps, TypeSpec compile + schema sync, TypeScript typecheck, contract tests, Draft 2020-12 parity (transitioning from Draft 7 in Goal `0024`) |
 | `frontend` | Solid 2 typecheck, lint, vitest, build, Playwright Chromium + vitest browser suite |
-| `hygiene` | gofmt, tracked-file LF, lockfile hygiene, SHA-pinned CI parity, gitleaks, typecheck, self-tests |
+| `hygiene` | gofmt, tracked-file LF, lockfile hygiene, zero-JS/zero-`npm` scan, SHA-pinned CI parity, gitleaks, typecheck, self-tests |
 | `release` | release workflow, artifact matrix and production env audit, Helm chart lint/render/schema checks across AKS, EKS, GKE, ACK and Traefik-cluster fixtures |
 
 ## Verdicts
@@ -56,8 +56,10 @@ group parity, SHA-pinned `uses:`, and no `continue-on-error` or disabled jobs.
 `bun test ./.harness/tests` (parallel `bun:test`) verifies CWD independence
 (root, subdir, `$TEMP`), `--list`, `--json`, exit `2` usage errors, required-set
 rewriting, zero-executed failure, empty EOL failure, lockfile hygiene, gitleaks
-local/CI policy, `dockerProblem` memoization, Windows `PATHEXT`/batch/timeout
-tree-kill, and must-fail CI mutations. The harness uses Bun built-ins
+local/CI policy, the zero-JavaScript/zero-`npm` scan (tracked `.js`/`.mjs`/`.cjs`
+files, `package.json` scripts, workflow `run:` steps, tooling sources, with
+`npm:` package aliases permitted), `dockerProblem` memoization, Windows
+`PATHEXT`/batch/timeout tree-kill, and must-fail CI mutations. The harness uses Bun built-ins
 (`Bun.spawn`, `Bun.which`, `Bun.YAML.parse`, `Bun.file`) and root `typescript` +
 `@types/node` with no separate lockfile. `.harness/waivers/` does not exist;
 `.gitleaks.toml` holds repo-owned secret-scan allowlist paths.

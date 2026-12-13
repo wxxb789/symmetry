@@ -37,13 +37,13 @@ for every method, path, `Accept` header and malformed body.
 ## Generating And Checking Parity
 
 ```sh
-node contracts/scripts/generate.mjs            # copy contracts/v2 into the Go module tree
-node contracts/scripts/generate.mjs --check    # fail on drift
+bun run contracts/scripts/generate.ts           # copy contracts/v2 into the Go module tree
+bun run contracts/scripts/generate.ts --check   # fail on drift
 pnpm contracts:check                           # scan/validate the shared corpus in TS, Go and Elixir
 pnpm --filter @symmetry/frontend build         # browser bundle, including the scanned HTTP client
 ```
 
-`contracts/scripts/contracts.test.mjs` refuses to pass when the Go copies drift, when a
+`contracts/scripts/contracts.test.ts` refuses to pass when the Go copies drift, when a
 raw fixture classifies differently, when a schema fixture validates differently, or when
 the typed TypeScript envelopes disagree with canonical Draft 7 on minima, property caps
 or array uniqueness.

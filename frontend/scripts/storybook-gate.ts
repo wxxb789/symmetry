@@ -3,8 +3,42 @@ import { createReadStream, existsSync, mkdtempSync, readFileSync, rmSync, statSy
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import process from "node:process";
 import { fileURLToPath } from "node:url";
 import { chromium } from "playwright";
+import type { Page } from "playwright";
+
+interface AxeViolation {
+  id: string;
+  impact: string | null;
+  nodes: unknown[];
+  help: string;
+}
+
+interface StoryReport {
+  id: string;
+  theme: string;
+  violations: Array<{ id: string; impact: string | null; nodes: number; help: string }>;
+}
+
+interface Step1aReport {
+  theme: string;
+  focusTrapped: boolean;
+  dynamicItems: number;
+  focusReturned: boolean;
+  popoverOutsideDismissed: boolean;
+  themeSwitchColors: string[];
+  openDialogSeriousViolations: number;
+  ok: boolean;
+}
+
+declare global {
+  interface Window {
+    axe: {
+      run(context: Document, options: { runOnly: { type: string; values: string[] } }): Promise<{ violations: AxeViolation[] }>;
+    };
+  }
+}
 
 const root = fileURLToPath(new URL("..", import.meta.url));
 const storybookBin = path.join(root, "node_modules/storybook/dist/bin/dispatcher.js");
@@ -16,10 +50,10 @@ if (staticDir === undefined) {
   const started = performance.now();
   const build = spawnSync(process.execPath, [storybookBin, "build", "--quiet", "-o", staticDir], { cwd: root, stdio: "inherit" });
   if (build.status !== 0) process.exit(build.status ?? 1);
-  console.log(`storybook build: ${Math.round(performance.now() - started)} ms -> ${staticDir}`);
+  console.log(`storybook build: ${String(Math.round(performance.now() - started))} ms -> ${staticDir}`);
 }
 
-const types = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".json": "application/json", ".svg": "image/svg+xml", ".woff2": "font/woff2" };
+const types: Record<string, string> = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".json": "application/json", ".svg": "image/svg+xml", ".woff2": "font/woff2" };
 const server = createServer((req, res) => {
   const url = new URL(req.url ?? "/", "http://localhost");
   let file = path.join(staticDir, decodeURIComponent(url.pathname));
@@ -31,26 +65,30 @@ const server = createServer((req, res) => {
   res.writeHead(200, { "content-type": types[path.extname(file)] ?? "application/octet-stream" });
   createReadStream(file).pipe(res);
 });
-await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+await new Promise<void>((resolve) => {
+  server.listen(0, "127.0.0.1", () => {
+    resolve();
+  });
+});
 const address = server.address();
-const origin = `http://127.0.0.1:${typeof address === "object" && address ? address.port : 0}`;
+const origin = `http://127.0.0.1:${String(typeof address === "object" && address ? address.port : 0)}`;
 
 const axeSource = readFileSync(path.join(root, "node_modules/axe-core/axe.min.js"), "utf8");
-const index = JSON.parse(readFileSync(path.join(staticDir, "index.json"), "utf8"));
+const index = JSON.parse(readFileSync(path.join(staticDir, "index.json"), "utf8")) as { entries: Record<string, { id: string; type: string }> };
 const stories = Object.values(index.entries).filter((entry) => entry.type === "story");
 
 const browser = await chromium.launch();
-const page = await browser.newPage({ viewport: { width: 1440, height: 1000 } });
-const pageErrors = [];
+const page: Page = await browser.newPage({ viewport: { width: 1440, height: 1000 } });
+const pageErrors: string[] = [];
 page.on("pageerror", (error) => pageErrors.push(String(error)));
 
-async function openStory(id, theme) {
+async function openStory(id: string, theme: string): Promise<void> {
   await page.goto(`${origin}/iframe.html?id=${id}&viewMode=story&globals=theme:${theme}`);
-  await page.waitForFunction(() => document.querySelector("#storybook-root")?.childElementCount > 0, null, { timeout: 15_000 });
-  await page.waitForFunction((t) => document.documentElement.dataset.theme === t, theme);
+  await page.waitForFunction(() => (document.querySelector("#storybook-root")?.childElementCount ?? 0) > 0, null, { timeout: 15_000 });
+  await page.waitForFunction((t) => document.documentElement.dataset["theme"] === t, theme);
 }
 
-async function runAxe() {
+async function runAxe(): Promise<StoryReport["violations"]> {
   if (!(await page.evaluate(() => "axe" in window))) await page.addScriptTag({ content: axeSource });
   return page.evaluate(async () => {
     const result = await window.axe.run(document, {
@@ -60,13 +98,13 @@ async function runAxe() {
   });
 }
 
-const report = { stories: [], step1a: [], pageErrors };
+const report: { stories: StoryReport[]; step1a: Step1aReport[]; pageErrors: string[] } = { stories: [], step1a: [], pageErrors };
 let blocking = 0;
 for (const story of stories) {
   for (const theme of ["dark", "light"]) {
     await openStory(story.id, theme);
     const violations = await runAxe();
-    const serious = violations.filter((v) => v.impact === "serious" || v.impact === "critical");
+    const serious = violations.filter((violation) => violation.impact === "serious" || violation.impact === "critical");
     blocking += serious.length;
     report.stories.push({ id: story.id, theme, violations });
   }
@@ -89,9 +127,9 @@ if (fixture !== undefined) {
     const items = await page.getByTestId("dialog-items").locator("li").count();
     const axeOpen = await runAxe();
     const before = await dialog.evaluate((el) => getComputedStyle(el).color);
-    await page.evaluate((t) => (document.documentElement.dataset.theme = t), theme === "dark" ? "light" : "dark");
+    await page.evaluate((t) => (document.documentElement.dataset["theme"] = t), theme === "dark" ? "light" : "dark");
     const after = await dialog.evaluate((el) => getComputedStyle(el).color);
-    await page.evaluate((t) => (document.documentElement.dataset.theme = t), theme);
+    await page.evaluate((t) => (document.documentElement.dataset["theme"] = t), theme);
     await page.keyboard.press("Escape");
     await dialog.waitFor({ state: "detached" });
     const focusReturned = await trigger.evaluate((el) => el === document.activeElement);
@@ -107,7 +145,7 @@ if (fixture !== undefined) {
       focusReturned,
       popoverOutsideDismissed: true,
       themeSwitchColors: [before, after],
-      openDialogSeriousViolations: axeOpen.filter((v) => v.impact === "serious" || v.impact === "critical").length,
+      openDialogSeriousViolations: axeOpen.filter((violation) => violation.impact === "serious" || violation.impact === "critical").length,
     };
     const ok = trapped && items === 3 && focusReturned && before !== after && result.openDialogSeriousViolations === 0;
     if (!ok) blocking += 1;

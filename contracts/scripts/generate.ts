@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import process from "node:process";
 import { fileURLToPath } from "node:url";
 
 const SCRIPT_DIR = path.dirname(fileURLToPath(import.meta.url));
@@ -45,4 +46,4 @@ for (const name of existing) {
 }
 
 if (drift > 0) process.exit(1);
-if (checkOnly) console.log(`schemas in sync (${schemaNames.length})`);
+if (checkOnly) console.log(`schemas in sync (${String(schemaNames.length)})`);

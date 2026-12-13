@@ -1,8 +1,12 @@
 import path from "node:path";
+import process from "node:process";
 import { assertOk } from "../lib/process.ts";
 import type { Check, HarnessContext } from "../lib/types.ts";
 
 const at = (context: HarnessContext, ...segments: string[]): string => path.join(context.root, ...segments);
+
+// Bun executes every contract script; fall back to the running runtime when bun is not on PATH.
+const bun = Bun.which("bun") ?? process.execPath;
 
 const checks: Check[] = [
   {
@@ -23,7 +27,7 @@ const checks: Check[] = [
     group: "contracts",
     async run(context) {
       assertOk(
-        await context.run(context.node, [at(context, "contracts", "scripts", "generate.mjs"), "--check"], {
+        await context.run(bun, ["run", at(context, "contracts", "scripts", "generate.ts"), "--check"], {
           cwd: context.root,
         }),
         "schema sync",
@@ -38,8 +42,8 @@ const checks: Check[] = [
     async run(context) {
       assertOk(
         await context.run(
-          context.node,
-          [at(context, "node_modules", "typescript", "bin", "tsc"), "--project", at(context, "contracts", "tsconfig.json")],
+          bun,
+          ["run", at(context, "node_modules", "typescript", "bin", "tsc"), "--project", at(context, "contracts", "tsconfig.json")],
           { cwd: context.root },
         ),
         "contracts typecheck",
@@ -53,7 +57,7 @@ const checks: Check[] = [
     group: "contracts",
     async run(context) {
       assertOk(
-        await context.run(context.node, ["--test", at(context, "contracts", "scripts", "contracts.test.mjs")], {
+        await context.run(bun, ["test", at(context, "contracts", "scripts", "contracts.test.ts")], {
           cwd: context.root,
         }),
         "contract tooling tests",
@@ -67,7 +71,7 @@ const checks: Check[] = [
     group: "contracts",
     async run(context) {
       assertOk(
-        await context.run(context.node, [at(context, "contracts", "scripts", "check.mjs")], {
+        await context.run(bun, ["run", at(context, "contracts", "scripts", "check.ts")], {
           cwd: context.root,
           timeoutMs: 900000,
         }),

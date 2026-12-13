@@ -1,13 +1,14 @@
 import path from "node:path";
+import process from "node:process";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
 const SCRIPT_DIR = path.dirname(fileURLToPath(import.meta.url));
 const ROOT_DIR = path.resolve(SCRIPT_DIR, "../..");
 
-const shellQuote = (value) => (/^[A-Za-z0-9_./:\\-]+$/.test(value) ? value : `"${value.replaceAll('"', '\\"')}"`);
+const shellQuote = (value: string): string => (/^[A-Za-z0-9_./:\\-]+$/.test(value) ? value : `"${value.replaceAll('"', '\\"')}"`);
 
-const run = (label, command, args, cwd, env = {}, shell = process.platform === "win32") => {
+const run = (label: string, command: string, args: readonly string[], cwd: string, env: NodeJS.ProcessEnv = {}, shell = process.platform === "win32"): void => {
   console.log(`\n== ${label}: ${command} ${args.join(" ")}`);
   const result = shell
     ? spawnSync(`${shellQuote(command)} ${args.map(shellQuote).join(" ")}`, {
@@ -16,7 +17,7 @@ const run = (label, command, args, cwd, env = {}, shell = process.platform === "
         stdio: "inherit",
         shell: true,
       })
-    : spawnSync(command, args, {
+    : spawnSync(command, [...args], {
         cwd,
         env: { ...process.env, ...env },
         stdio: "inherit",
@@ -26,14 +27,14 @@ const run = (label, command, args, cwd, env = {}, shell = process.platform === "
     process.exit(1);
   }
   if (result.status !== 0) {
-    console.error(`${label}: exit ${result.status}`);
+    console.error(`${label}: exit ${String(result.status)}`);
     process.exit(result.status ?? 1);
   }
 };
 
-run("schema sync", process.execPath, [path.join(SCRIPT_DIR, "generate.mjs"), "--check"], ROOT_DIR, {}, false);
-run("go contracts", process.env.SYMMETRY_GO || "go", ["test", "./internal/contracts", "-count=1"], path.join(ROOT_DIR, "daemon"));
-run("elixir contracts", process.env.SYMMETRY_MIX || "mix", ["run", "--no-start", path.join(SCRIPT_DIR, "elixir_check.exs")], path.join(ROOT_DIR, "control"), {
+run("schema sync", process.execPath, [path.join(SCRIPT_DIR, "generate.ts"), "--check"], ROOT_DIR, {}, false);
+run("go contracts", process.env["SYMMETRY_GO"] ?? "go", ["test", "./internal/contracts", "-count=1"], path.join(ROOT_DIR, "daemon"));
+run("elixir contracts", process.env["SYMMETRY_MIX"] ?? "mix", ["run", "--no-start", path.join(SCRIPT_DIR, "elixir_check.exs")], path.join(ROOT_DIR, "control"), {
   SYMMETRY_CONTRACTS_DIR: path.join(ROOT_DIR, "contracts"),
 });
 console.log("\ncontracts:check passed");

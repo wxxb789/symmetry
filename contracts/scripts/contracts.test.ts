@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
-import test from "node:test";
-import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
+import { test } from "bun:test";
+import { Ajv, type ValidateFunction } from "ajv";
 import * as v from "valibot";
 import { scanWireJson } from "../ts/wire-json.ts";
+import type { WireFailureCode } from "../ts/wire-json.ts";
 import {
   assertDraft7,
   contractsV2Directory,
@@ -14,15 +15,13 @@ import {
   readSchemaSources,
 } from "../ts/schemas.ts";
 import { typedEnvelopes } from "../ts/envelopes.ts";
+import type { TypedEnvelopeName } from "../ts/envelopes.ts";
 
-const require = createRequire(import.meta.url);
-const Ajv = require("ajv");
-
-const compileSchemas = (rootDir) => {
+const compileSchemas = (rootDir: string): Map<string, ValidateFunction> => {
   const ajv = new Ajv({ strict: false, allErrors: false });
-  const validators = new Map();
+  const validators = new Map<string, ValidateFunction>();
   for (const [name, schema] of readSchemaSources(rootDir)) {
-    validators.set(name, ajv.compile(schema));
+    validators.set(name, ajv.compile(schema as object));
   }
   return validators;
 };
@@ -32,7 +31,11 @@ const ROOT_DIR = path.resolve(SCRIPT_DIR, "../..");
 const V2_DIR = contractsV2Directory(ROOT_DIR);
 const DAEMON_DIR = path.join(ROOT_DIR, "daemon", "internal", "contracts", "schemas");
 
-const expectedRawCode = (file) => {
+// JSON Schema minLength/maxLength count code points, so the valibot schemas are looked up by name.
+const envelopeFor = (name: string): (typeof typedEnvelopes)[TypedEnvelopeName] | undefined =>
+  Object.hasOwn(typedEnvelopes, name) ? typedEnvelopes[name as TypedEnvelopeName] : undefined;
+
+const expectedRawCode = (file: string): WireFailureCode => {
   const name = path.basename(file);
   if (name.startsWith("duplicate-key")) return "duplicate_key";
   if (name.startsWith("invalid-utf8")) return "invalid_utf8";
@@ -49,7 +52,7 @@ test("every v2 schema declares JSON Schema Draft 7", () => {
 
 test("root and daemon schema copies are byte-identical", () => {
   const sources = fs.readdirSync(V2_DIR).filter((name) => name.endsWith(".schema.json")).sort();
-  assert.ok(sources.length >= 14, `expected at least 14 schemas, found ${sources.length}`);
+  assert.ok(sources.length >= 14, `expected at least 14 schemas, found ${String(sources.length)}`);
   for (const name of sources) {
     const copy = path.join(DAEMON_DIR, name);
     assert.ok(fs.existsSync(copy), `missing daemon copy ${name}`);
@@ -61,14 +64,14 @@ test("root and daemon schema copies are byte-identical", () => {
 
 test("raw wire corpus verdicts are identical to the declared policy", () => {
   const fixtures = loadRawCorpus(ROOT_DIR);
-  assert.ok(fixtures.length >= 8, `expected at least 8 raw fixtures, found ${fixtures.length}`);
+  assert.ok(fixtures.length >= 8, `expected at least 8 raw fixtures, found ${String(fixtures.length)}`);
   for (const fixture of fixtures) {
     const result = scanWireJson(fixture.bytes);
     if (fixture.expectedValid) {
-      assert.ok(result.ok, `${fixture.file}: expected valid wire JSON, got ${result.code ?? ""}`);
+      assert.ok(result.ok, `${fixture.file}: expected valid wire JSON, got ${result.ok ? "" : result.code}`);
     } else {
       assert.ok(!result.ok, `${fixture.file}: expected rejection`);
-      assert.equal(result.code, expectedRawCode(fixture.file), `${fixture.file}: unexpected rejection class`);
+      if (!result.ok) assert.equal(result.code, expectedRawCode(fixture.file), `${fixture.file}: unexpected rejection class`);
     }
   }
 });
@@ -76,7 +79,7 @@ test("raw wire corpus verdicts are identical to the declared policy", () => {
 test("schema corpus passes raw scanning then Draft 7 validation", () => {
   const validators = compileSchemas(ROOT_DIR);
   const fixtures = loadSchemaCorpus(ROOT_DIR);
-  assert.ok(fixtures.length >= 20, `expected at least 20 schema fixtures, found ${fixtures.length}`);
+  assert.ok(fixtures.length >= 20, `expected at least 20 schema fixtures, found ${String(fixtures.length)}`);
   for (const fixture of fixtures) {
     const scan = scanWireJson(fixture.bytes);
     if (!scan.ok) {
@@ -85,7 +88,7 @@ test("schema corpus passes raw scanning then Draft 7 validation", () => {
     }
     const validator = validators.get(fixture.schemaName);
     assert.ok(validator, `no compiled validator for ${fixture.schemaName}`);
-    const data = JSON.parse(new TextDecoder().decode(fixture.bytes));
+    const data: unknown = JSON.parse(new TextDecoder().decode(fixture.bytes));
     const accepted = validator(data) === true;
     assert.equal(accepted, fixture.expectedValid, `${fixture.file}: schema verdict mismatch`);
   }
@@ -93,14 +96,15 @@ test("schema corpus passes raw scanning then Draft 7 validation", () => {
 
 test("typed valibot envelopes agree with the schema corpus", () => {
   const fixtures = loadSchemaCorpus(ROOT_DIR).filter((fixture) => Object.hasOwn(typedEnvelopes, fixture.schemaName));
-  assert.ok(fixtures.length >= 8, `expected typed envelope fixtures, found ${fixtures.length}`);
+  assert.ok(fixtures.length >= 8, `expected typed envelope fixtures, found ${String(fixtures.length)}`);
   for (const fixture of fixtures) {
+    const schema = envelopeFor(fixture.schemaName);
+    assert.ok(schema, `typed envelope missing for ${fixture.schemaName}`);
     if (!scanWireJson(fixture.bytes).ok) {
       assert.equal(fixture.expectedValid, false);
       continue;
     }
-    const schema = typedEnvelopes[fixture.schemaName];
-    const data = JSON.parse(new TextDecoder().decode(fixture.bytes));
+    const data: unknown = JSON.parse(new TextDecoder().decode(fixture.bytes));
     const accepted = v.safeParse(schema, data).success;
     assert.equal(accepted, fixture.expectedValid, `${fixture.file}: valibot verdict mismatch`);
   }
@@ -128,7 +132,8 @@ const harnessWorktreeEnvelopes = [
 test("every harness and worktree envelope is typed and runs both fixtures", () => {
   const corpus = loadSchemaCorpus(ROOT_DIR);
   for (const name of harnessWorktreeEnvelopes) {
-    assert.ok(Object.hasOwn(typedEnvelopes, name), `typed envelope missing for ${name}`);
+    const schema = envelopeFor(name);
+    assert.ok(schema, `typed envelope missing for ${name}`);
     const fixtures = corpus.filter((fixture) => fixture.schemaName === name);
     const valid = fixtures.filter((fixture) => fixture.expectedValid);
     const invalid = fixtures.filter((fixture) => !fixture.expectedValid);
@@ -140,8 +145,8 @@ test("every harness and worktree envelope is typed and runs both fixtures", () =
         assert.equal(fixture.expectedValid, false);
         continue;
       }
-      const data = JSON.parse(new TextDecoder().decode(fixture.bytes));
-      const accepted = v.safeParse(typedEnvelopes[name], data).success;
+      const data: unknown = JSON.parse(new TextDecoder().decode(fixture.bytes));
+      const accepted: boolean = v.safeParse(schema, data).success;
       assert.equal(accepted, fixture.expectedValid, `${fixture.file}: valibot verdict mismatch`);
     }
   }
