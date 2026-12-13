@@ -62,8 +62,7 @@
           "type": "string",
           "const": "email"
         }
-      ],
-      "unevaluatedProperties": false
+      ]
     }
   },
   "additionalProperties": false

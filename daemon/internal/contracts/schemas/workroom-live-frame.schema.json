@@ -187,8 +187,7 @@
               "type": "string",
               "const": "approve_tool"
             }
-          ],
-          "unevaluatedProperties": false
+          ]
         },
         "covered_room_seq": {
           "anyOf": [
@@ -200,8 +199,7 @@
             }
           ],
           "minimum": 1,
-          "maximum": 9007199254740991,
-          "unevaluatedProperties": false
+          "maximum": 9007199254740991
         },
         "payload": {
           "maxProperties": 64
@@ -311,8 +309,7 @@
               "type": "string",
               "const": "failed"
             }
-          ],
-          "unevaluatedProperties": false
+          ]
         }
       },
       "required": [
@@ -493,8 +490,7 @@
               "type": "string",
               "const": "system_notice"
             }
-          ],
-          "unevaluatedProperties": false
+          ]
         },
         "thread_id": {
           "$ref": "uuid.schema.json"
@@ -518,8 +514,7 @@
               "type": "string",
               "const": "system"
             }
-          ],
-          "unevaluatedProperties": false
+          ]
         },
         "author_user_id": {
           "$ref": "uuid.schema.json"
@@ -654,8 +649,7 @@
             {
               "type": "null"
             }
-          ],
-          "unevaluatedProperties": false
+          ]
         },
         "diff_stat": {
           "type": "string",

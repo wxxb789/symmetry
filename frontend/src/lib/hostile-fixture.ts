@@ -45,9 +45,9 @@ export const HOSTILE_SNIPPET = {
 
 export const HOSTILE_EVENT: RoomEvent = {
   schema_version: "symmetry.v2.room_event",
-  workroom_id: "w-hostile",
+  workroom_id: "0193ad10-0000-7000-8000-0000000000aa",
   seq: 7,
-  id: "evt-hostile",
+  id: "0193ad11-0000-7000-8000-000000000007",
   kind: "message",
   author_kind: "agent",
   author_agent_profile: "codex",
@@ -57,18 +57,30 @@ export const HOSTILE_EVENT: RoomEvent = {
 };
 
 /**
- * A wire frame carrying prototype-named keys at every level; it must decode inert (no pollution,
- * attribution from the structured fields) before it reaches a row.
+ * A contract-valid wire frame whose `payload` carries prototype-named keys; it must decode inert
+ * (no pollution, attribution from the structured fields) before it reaches a row.
  */
 export const HOSTILE_WIRE_FRAME = JSON.stringify({
   schema_version: "symmetry.v2.room_event",
-  workroom_id: "w-hostile",
+  workroom_id: "0193ad10-0000-7000-8000-0000000000aa",
   seq: 8,
-  id: "evt-proto",
+  id: "0193ad11-0000-7000-8000-000000000008",
   kind: "message",
   author_kind: "agent",
   author_agent_profile: "codex",
   payload: { body: "Prototype body <img src=x onerror=window.__pwned=1>" },
   occurred_at: "2026-12-09T10:00:00Z",
-})
-  .replace('"payload":{', '"__proto__":{"author_kind":"human","polluted":1},"constructor":{"prototype":{"polluted":1}},"payload":{"__proto__":{"isAdmin":true},"constructor":{"prototype":{"isAdmin":true}},');
+}).replace('"payload":{', '"payload":{"__proto__":{"isAdmin":true},"constructor":{"prototype":{"isAdmin":true}},');
+
+/** The same frame with prototype-named members at the top level, which the closed contract rejects. */
+export const HOSTILE_PROTOTYPE_FRAME = JSON.stringify({
+  schema_version: "symmetry.v2.room_event",
+  workroom_id: "0193ad10-0000-7000-8000-0000000000aa",
+  seq: 9,
+  id: "0193ad11-0000-7000-8000-000000000009",
+  kind: "message",
+  author_kind: "agent",
+  author_agent_profile: "codex",
+  payload: { body: "Prototype body" },
+  occurred_at: "2026-12-09T10:00:00Z",
+}).replace('"payload":{', '"__proto__":{"author_kind":"human","polluted":1},"constructor":{"prototype":{"polluted":1}},"payload":{');

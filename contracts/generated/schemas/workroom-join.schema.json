@@ -340,8 +340,7 @@
               "type": "string",
               "const": "trigger"
             }
-          ],
-          "unevaluatedProperties": false
+          ]
         },
         "mode_generation": {
           "type": "integer",
@@ -456,8 +455,7 @@
               "type": "string",
               "const": "blocked"
             }
-          ],
-          "unevaluatedProperties": false
+          ]
         },
         "ordinal": {
           "type": "integer",
@@ -526,8 +524,7 @@
               "type": "string",
               "const": "readonly"
             }
-          ],
-          "unevaluatedProperties": false
+          ]
         },
         "agent_profile": {
           "anyOf": [
@@ -538,8 +535,7 @@
               "type": "null"
             }
           ],
-          "maxLength": 128,
-          "unevaluatedProperties": false
+          "maxLength": 128
         },
         "active_turn_id": {
           "anyOf": [
@@ -550,8 +546,7 @@
               "type": "null"
             }
           ],
-          "maxLength": 256,
-          "unevaluatedProperties": false
+          "maxLength": 256
         },
         "state": {
           "type": "string",
@@ -596,8 +591,7 @@
             {
               "type": "null"
             }
-          ],
-          "unevaluatedProperties": false
+          ]
         }
       },
       "required": [
@@ -635,8 +629,7 @@
             {
               "type": "null"
             }
-          ],
-          "unevaluatedProperties": false
+          ]
         },
         "diff_stat": {
           "type": "string",
@@ -680,8 +673,7 @@
               "type": "null"
             }
           ],
-          "maxLength": 2048,
-          "unevaluatedProperties": false
+          "maxLength": 2048
         },
         "sha256": {
           "anyOf": [
@@ -692,8 +684,7 @@
               "type": "null"
             }
           ],
-          "pattern": "^([0-9a-f]{64}|)$",
-          "unevaluatedProperties": false
+          "pattern": "^([0-9a-f]{64}|)$"
         }
       },
       "required": [
@@ -740,8 +731,7 @@
               "type": "null"
             }
           ],
-          "maxLength": 128,
-          "unevaluatedProperties": false
+          "maxLength": 128
         },
         "state": {
           "anyOf": [
@@ -765,8 +755,7 @@
               "type": "string",
               "const": "superseded"
             }
-          ],
-          "unevaluatedProperties": false
+          ]
         },
         "fidelity": {
           "anyOf": [
@@ -786,8 +775,7 @@
               "type": "null"
             }
           ],
-          "maxLength": 4096,
-          "unevaluatedProperties": false
+          "maxLength": 4096
         },
         "updated_at": {
           "anyOf": [
@@ -797,8 +785,7 @@
             {
               "type": "null"
             }
-          ],
-          "unevaluatedProperties": false
+          ]
         }
       },
       "required": [
@@ -871,8 +858,7 @@
               "type": "string",
               "const": "system_notice"
             }
-          ],
-          "unevaluatedProperties": false
+          ]
         },
         "thread_id": {
           "$ref": "uuid.schema.json"
@@ -896,8 +882,7 @@
               "type": "string",
               "const": "system"
             }
-          ],
-          "unevaluatedProperties": false
+          ]
         },
         "author_user_id": {
           "$ref": "uuid.schema.json"
@@ -1033,8 +1018,7 @@
               "type": "string",
               "const": "readonly"
             }
-          ],
-          "unevaluatedProperties": false
+          ]
         },
         "agent_profile": {
           "anyOf": [
@@ -1045,8 +1029,7 @@
               "type": "null"
             }
           ],
-          "maxLength": 128,
-          "unevaluatedProperties": false
+          "maxLength": 128
         },
         "active_turn_id": {
           "anyOf": [
@@ -1057,8 +1040,7 @@
               "type": "null"
             }
           ],
-          "maxLength": 256,
-          "unevaluatedProperties": false
+          "maxLength": 256
         },
         "state": {
           "type": "string",
@@ -1114,8 +1096,7 @@
               "type": "string",
               "const": "blocked"
             }
-          ],
-          "unevaluatedProperties": false
+          ]
         },
         "ordinal": {
           "type": "integer",
@@ -1172,8 +1153,7 @@
             {
               "type": "null"
             }
-          ],
-          "unevaluatedProperties": false
+          ]
         }
       },
       "required": [
@@ -1309,8 +1289,7 @@
             {
               "type": "null"
             }
-          ],
-          "unevaluatedProperties": false
+          ]
         },
         "diff_stat": {
           "type": "string",
@@ -1354,8 +1333,7 @@
               "type": "null"
             }
           ],
-          "maxLength": 128,
-          "unevaluatedProperties": false
+          "maxLength": 128
         },
         "state": {
           "anyOf": [
@@ -1379,8 +1357,7 @@
               "type": "string",
               "const": "superseded"
             }
-          ],
-          "unevaluatedProperties": false
+          ]
         },
         "fidelity": {
           "anyOf": [
@@ -1400,8 +1377,7 @@
               "type": "null"
             }
           ],
-          "maxLength": 4096,
-          "unevaluatedProperties": false
+          "maxLength": 4096
         },
         "updated_at": {
           "anyOf": [
@@ -1411,8 +1387,7 @@
             {
               "type": "null"
             }
-          ],
-          "unevaluatedProperties": false
+          ]
         }
       },
       "required": [

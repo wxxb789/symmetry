@@ -239,7 +239,7 @@ export interface WireError {
     expectOk("openapi-typescript", typesScript);
     outputs.set(path.join(GENERATED_TS_DIR, "openapi.d.ts"), fs.readFileSync(typesOutput, "utf8"));
 
-    for (const go of generateGoSources(manifest, errorCatalog)) {
+    for (const go of generateGoSources(manifest, errorCatalog, normalized)) {
       outputs.set(path.join(GENERATED_GO_DIR, go.name), go.source);
     }
     return outputs;

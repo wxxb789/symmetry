@@ -29,8 +29,7 @@
           "type": "string",
           "const": "unparsed"
         }
-      ],
-      "unevaluatedProperties": false
+      ]
     },
     "capabilities": {
       "$ref": "#/$defs/HarnessReportCapabilities"
@@ -69,8 +68,7 @@
           "type": "string",
           "const": "failed"
         }
-      ],
-      "unevaluatedProperties": false
+      ]
     },
     "probe_errors": {
       "type": "array",
@@ -129,8 +127,7 @@
               "type": "string",
               "const": "unsupported"
             }
-          ],
-          "unevaluatedProperties": false
+          ]
         },
         "resume": {
           "type": "boolean"
@@ -149,8 +146,7 @@
               "type": "string",
               "const": "none"
             }
-          ],
-          "unevaluatedProperties": false
+          ]
         },
         "local_ccc_target": {
           "type": "boolean"
@@ -172,8 +168,7 @@
               "type": "string",
               "const": "unknown"
             }
-          ],
-          "unevaluatedProperties": false
+          ]
         }
       },
       "required": [

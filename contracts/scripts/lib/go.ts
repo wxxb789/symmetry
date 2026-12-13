@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { pascal } from "./contracts.ts";
+import { isRecord, pascal, type JsonRecord } from "./contracts.ts";
 import type { ErrorCatalogArtifact } from "./errors.ts";
 import type { ProtocolManifest } from "./manifest.ts";
 
@@ -11,6 +11,131 @@ const goIdentifier = (value: string): string => {
 };
 
 const goString = (value: string): string => JSON.stringify(value);
+
+/** Named Go aliases for primitives that already exist in `protocol.gen.go` or have no struct shape. */
+const SCALAR_TYPES: Readonly<Record<string, string>> = {
+  uuid: "string",
+  "sha256-hex": "string",
+  "git-oid": "string",
+  "loose-git-oid": "string",
+  timestamp: "string",
+  "timestamp-nano": "string",
+  "protocol-version": "string",
+  "harness-kind": "string",
+  "error-code": "ErrorCode",
+  "retry-disposition": "RetryDisposition",
+  "wire-error": "WireError",
+};
+
+interface TypeContext {
+  emitted: Set<string>;
+}
+
+/** A Go type that already carries `nil` (so an optional property needs no extra pointer). */
+const pointerTo = (type: string): string =>
+  type === "any" || type.startsWith("*") || type.startsWith("[]") || type.startsWith("map[") ? type : `*${type}`;
+
+const fieldName = (property: string, used: Set<string>): string => {
+  let name = pascal(property).replace(/[^A-Za-z0-9_]/g, "");
+  if (name.length === 0) name = "Field";
+  if (/^[0-9]/.test(name)) name = `X${name}`;
+  while (used.has(name)) name = `${name}X`;
+  used.add(name);
+  return name;
+};
+
+const goType = (schema: unknown, context: TypeContext, indent: number): string => {
+  if (!isRecord(schema)) return "any";
+  if (typeof schema["$ref"] === "string") {
+    const target = (schema["$ref"].split("/").pop() ?? "").replace(/\.schema\.json$/, "");
+    const scalar = SCALAR_TYPES[target];
+    if (scalar !== undefined) return scalar;
+    return context.emitted.has(target) ? goIdentifier(target) : "any";
+  }
+
+  const options = Array.isArray(schema["anyOf"]) ? schema["anyOf"] : Array.isArray(schema["oneOf"]) ? schema["oneOf"] : null;
+  if (options !== null) {
+    const nullIndex = options.findIndex((option) => isRecord(option) && option["type"] === "null");
+    if (options.length === 2 && nullIndex >= 0) return pointerTo(goType(options[1 - nullIndex], context, indent));
+    if (options.every((option) => isRecord(option) && typeof option["const"] === "string")) return "string";
+    const distinct = new Set(options.map((option) => goType(option, context, indent)));
+    return distinct.size === 1 ? ([...distinct][0] ?? "any") : "any";
+  }
+
+  const constant = schema["const"];
+  if (constant !== undefined) {
+    if (typeof constant === "string") return "string";
+    if (typeof constant === "boolean") return "bool";
+    return typeof constant === "number" ? "float64" : "any";
+  }
+  const enumValues = schema["enum"];
+  if (Array.isArray(enumValues)) return enumValues.every((value) => typeof value === "string") ? "string" : "any";
+
+  const type = schema["type"];
+  if (Array.isArray(type)) {
+    const nonNull = type.filter((entry) => entry !== "null");
+    if (nonNull.length !== 1) return "any";
+    const inner = goType({ ...schema, type: nonNull[0] }, context, indent);
+    return type.includes("null") ? pointerTo(inner) : inner;
+  }
+  switch (type) {
+    case "string":
+      return "string";
+    case "integer":
+      return "int64";
+    case "number":
+      return "float64";
+    case "boolean":
+      return "bool";
+    case "array": {
+      const items = schema["items"];
+      return items === undefined || items === false ? "[]any" : `[]${goType(items, context, indent)}`;
+    }
+    case "object":
+      return goStruct(schema, context, indent);
+    default:
+      break;
+  }
+  return isRecord(schema["properties"]) ? goStruct(schema, context, indent) : "any";
+};
+
+const goStruct = (schema: JsonRecord, context: TypeContext, indent: number): string => {
+  const properties = isRecord(schema["properties"]) ? schema["properties"] : {};
+  const required = new Set(
+    Array.isArray(schema["required"]) ? schema["required"].filter((key): key is string => typeof key === "string") : [],
+  );
+  const used = new Set<string>();
+  const lines: string[] = [];
+  for (const [property, child] of Object.entries(properties)) {
+    const optional = !required.has(property);
+    const raw = goType(child, context, indent + 1);
+    const type = optional ? pointerTo(raw) : raw;
+    const tag = optional ? `${property},omitempty` : property;
+    lines.push(`${"\t".repeat(indent + 1)}${fieldName(property, used)} ${type} \`json:"${tag}"\``);
+  }
+  const additional = schema["additionalProperties"];
+  if (lines.length === 0) return isRecord(additional) ? `map[string]${goType(additional, context, indent)}` : "map[string]any";
+  return `struct {\n${lines.join("\n")}\n${"\t".repeat(indent)}}`;
+};
+
+const typeSource = (schemas: Map<string, JsonRecord>): string => {
+  const objectRoots = [...schemas.entries()]
+    .filter(([, schema]) => isRecord(schema["properties"]) || schema["type"] === "object")
+    .map(([name]) => name)
+    .sort();
+  const context: TypeContext = { emitted: new Set(objectRoots) };
+  const blocks = objectRoots
+    .filter((name) => name !== "wire-error")
+    .map((name) => `type ${goIdentifier(name)} ${goStruct(schemas.get(name) ?? {}, context, 0)}`);
+  return `${HEADER}package gen
+
+// Wire request, response and frame models generated from the Draft 2020-12 schemas in
+// contracts/generated/schemas. Literal unions and closed scalar aliases use their Go base
+// type; models the daemon never receives as a JSON object are represented as any.
+
+${blocks.join("\n\n")}
+`;
+};
 
 export const formatGo = (source: string): string => {
   const result = spawnSync("gofmt", [], { input: source, encoding: "utf8" });
@@ -93,7 +218,9 @@ ${entries}
 export const generateGoSources = (
   manifest: ProtocolManifest,
   errors: ErrorCatalogArtifact,
+  schemas: Map<string, JsonRecord>,
 ): Array<{ name: string; source: string }> => [
   { name: "protocol.gen.go", source: formatGo(errorSource(errors)) },
   { name: "routes.gen.go", source: formatGo(routeSource(manifest)) },
+  { name: "types.gen.go", source: formatGo(typeSource(schemas)) },
 ];

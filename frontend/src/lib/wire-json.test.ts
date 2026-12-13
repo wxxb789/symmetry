@@ -104,9 +104,9 @@ describe("scanWireJson", () => {
 describe("decodeWire", () => {
   const event = {
     schema_version: "symmetry.v2.room_event",
-    workroom_id: "w1",
+    workroom_id: "0193ad10-1234-7abc-8def-0123456789ab",
     seq: 12,
-    id: "e12",
+    id: "0193ad11-1234-7abc-8def-0123456789ab",
     kind: "message",
     author_kind: "user",
     payload: { body: "hello" },
@@ -161,7 +161,7 @@ describe("decodeWire", () => {
     const typed: [string, unknown][] = [
       ["system_notice", { body: "Agent hop budget exhausted — waiting for human" }],
       // Goal 0013 `Messages.spend_hops!` appends this shape, without a body.
-      ["system_notice", { notice: "agent_hop_budget_exhausted", skipped_targets: ["codex", "claude"] }],
+      ["system_notice", { notice: "agent_hop_budget_exhausted", skipped_targets: ["codex", "claude_code"] }],
       ["contract_updated", { contract_rev: 3, clauses: { nested: [] } }],
       ["relay_state", { state: "relayed", relayed_from_user_id: "u1" }],
       ["approval_state", { approval_id: "a1", run_id: "r1", turn_id: "t1", status: "pending" }],

@@ -3,6 +3,9 @@
   "$id": "https://symmetry.dev/contracts/generated/schemas/workroom-join-request.schema.json",
   "type": "object",
   "properties": {
+    "protocol_version": {
+      "$ref": "protocol-version.schema.json"
+    },
     "after_seq": {
       "type": "integer",
       "minimum": 0,

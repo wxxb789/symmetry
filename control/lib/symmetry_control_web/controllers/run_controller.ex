@@ -50,7 +50,7 @@ defmodule SymmetryControlWeb.RunController do
     end
   end
 
-  # JSON Schema Draft 7 (and Go/JS/Valibot) treat exact integral JSON numbers like `2.0` as
+  # JSON Schema Draft 2020-12 (and Go/JS/Valibot) treat exact integral JSON numbers like `2.0` as
   # `type: "integer"`. Normalize integral floats on integer schema fields while rejecting any
   # fractional or out-of-range value, keeping RFC 8785 digest equivalence with integer spelling.
   defp normalize_terminal_integers(conn, body) do
@@ -229,6 +229,7 @@ defmodule SymmetryControlWeb.RunController do
              silence_intent: body["silence_intent"],
              claim_id: body["claim_id"],
              generation: body["generation"],
+             runtime_epoch: body["runtime_epoch"],
              thread_id: body["thread_id"],
              mutated_files: body["mutated_files"],
              mutated_paths: body["mutated_paths"],
@@ -270,6 +271,7 @@ defmodule SymmetryControlWeb.RunController do
         observed_room_seq: body["observed_room_seq"],
         claim_id: body["claim_id"],
         generation: body["generation"],
+        runtime_epoch: body["runtime_epoch"],
         observed_native_session_id: body["observed_native_session_id"],
         workspace_display: body["workspace_display"]
       })

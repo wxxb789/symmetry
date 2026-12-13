@@ -13,17 +13,20 @@ defmodule SymmetryControlWeb.SessionChannel do
   alias Phoenix.Socket.Broadcast
   alias SymmetryControl.Accounts
   alias SymmetryControlWeb.Endpoint
+  alias SymmetryControlWeb.JoinProtocolVersion
   alias SymmetryControlWeb.UserSocket
 
   @impl true
-  def join("session:" <> _topic, _payload, socket) do
-    case revalidate(socket) do
-      :ok ->
-        :ok = Endpoint.subscribe(UserSocket.id(socket))
-        {:ok, socket}
+  def join("session:" <> _topic, payload, socket) do
+    with :ok <- JoinProtocolVersion.check(payload) do
+      case revalidate(socket) do
+        :ok ->
+          :ok = Endpoint.subscribe(UserSocket.id(socket))
+          {:ok, socket}
 
-      {:error, reason} ->
-        {:error, %{error: code(reason)}}
+        {:error, reason} ->
+          {:error, %{error: code(reason)}}
+      end
     end
   end
 
@@ -31,7 +34,10 @@ defmodule SymmetryControlWeb.SessionChannel do
   def handle_in("checkin", _payload, socket), do: {:reply, :ok, socket}
 
   @impl true
-  def handle_info(%Broadcast{event: "disconnect"}, socket), do: {:stop, :normal, socket}
+  def handle_info(%Broadcast{event: "disconnect"}, socket) do
+    push(socket, "session_disconnect", %{"reason" => "credential_revoked"})
+    {:stop, :normal, socket}
+  end
 
   def handle_info(_message, socket), do: {:noreply, socket}
 

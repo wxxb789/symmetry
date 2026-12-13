@@ -42,7 +42,9 @@ func TestCopilotDispatchFailsClosed(t *testing.T) {
 }
 
 func TestInferLaunchHarnessKindIsCanonical(t *testing.T) {
-	if got := inferLaunchHarnessKind("/usr/local/bin/claude"); got != string(harness.ClaudeCode) {
-		t.Fatalf("claude launch kind = %q, want %q", got, harness.ClaudeCode)
+	for _, binary := range []string{"claude", "claude-code", "claude_code", "claude.exe"} {
+		if got := inferLaunchHarnessKind("/usr/local/bin/" + binary); got != string(harness.ClaudeCode) {
+			t.Fatalf("%s launch kind = %q, want %q", binary, got, harness.ClaudeCode)
+		}
 	}
 }

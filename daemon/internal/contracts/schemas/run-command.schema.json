@@ -29,8 +29,7 @@
           "type": "string",
           "const": "approve_tool"
         }
-      ],
-      "unevaluatedProperties": false
+      ]
     },
     "covered_room_seq": {
       "type": "integer",

@@ -3,6 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { test } from "bun:test";
+import { compileAjv } from "./lib/ajv.ts";
 import { scanWireJson } from "../ts/wire-json.ts";
 import { DRAFT_2020_12, assertDraft2020, expectedRawCode, loadRawCorpus, loadSchemaCorpus, readSchemaSources } from "../ts/schemas.ts";
 
@@ -18,6 +19,16 @@ test("every generated schema declares JSON Schema Draft 2020-12", () => {
   for (const [name, schema] of sources) {
     assert.equal((schema as Record<string, unknown>)["$schema"], DRAFT_2020_12, `${name}: unexpected dialect`);
   }
+});
+
+test("the shared Ajv2020 instance compiles every generated schema", () => {
+  const validators = compileAjv();
+  const generated = readSchemaSources(ROOT_DIR);
+  assert.deepEqual([...validators.keys()].sort(), [...generated.keys()].sort());
+  const protocolVersion = validators.get("protocol-version");
+  assert.ok(protocolVersion !== undefined, "no protocol-version validator");
+  assert.equal(protocolVersion("2.0.0"), true);
+  assert.equal(protocolVersion("2.0"), false);
 });
 
 test("generated protocol schemas and daemon copies are byte-identical", () => {

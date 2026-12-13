@@ -92,8 +92,7 @@
               "type": "string",
               "const": "unparsed"
             }
-          ],
-          "unevaluatedProperties": false
+          ]
         },
         "capabilities": {
           "$ref": "#/$defs/WorktreeHeartbeatCapabilities"
@@ -132,8 +131,7 @@
               "type": "string",
               "const": "failed"
             }
-          ],
-          "unevaluatedProperties": false
+          ]
         },
         "probe_errors": {
           "type": "array",
@@ -227,8 +225,7 @@
               "type": "string",
               "const": "writer"
             }
-          ],
-          "unevaluatedProperties": false
+          ]
         },
         "owner_run_id": {
           "anyOf": [
@@ -251,8 +248,7 @@
             }
           ],
           "minLength": 0,
-          "maxLength": 256,
-          "unevaluatedProperties": false
+          "maxLength": 256
         }
       },
       "required": [
@@ -313,8 +309,7 @@
               "type": "string",
               "const": "unsupported"
             }
-          ],
-          "unevaluatedProperties": false
+          ]
         },
         "resume": {
           "type": "boolean"
@@ -333,8 +328,7 @@
               "type": "string",
               "const": "none"
             }
-          ],
-          "unevaluatedProperties": false
+          ]
         },
         "local_ccc_target": {
           "type": "boolean"
@@ -356,8 +350,7 @@
               "type": "string",
               "const": "unknown"
             }
-          ],
-          "unevaluatedProperties": false
+          ]
         }
       },
       "required": [
@@ -512,8 +505,7 @@
               "type": "string",
               "const": "profile"
             }
-          ],
-          "unevaluatedProperties": false
+          ]
         },
         "scope": {
           "type": "string",

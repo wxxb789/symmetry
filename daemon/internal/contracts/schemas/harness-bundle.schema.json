@@ -106,8 +106,7 @@
               "type": "string",
               "const": "profile"
             }
-          ],
-          "unevaluatedProperties": false
+          ]
         },
         "scope": {
           "type": "string",

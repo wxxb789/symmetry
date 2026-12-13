@@ -17,8 +17,7 @@
           "type": "string",
           "const": "resume_gdd"
         }
-      ],
-      "unevaluatedProperties": false
+      ]
     },
     "expected_driver_revision": {
       "type": "integer",

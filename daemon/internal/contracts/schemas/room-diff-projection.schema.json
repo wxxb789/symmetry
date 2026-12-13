@@ -27,8 +27,7 @@
           "type": "null"
         }
       ],
-      "maxLength": 64,
-      "unevaluatedProperties": false
+      "maxLength": 64
     },
     "diff_stat": {
       "type": "string",

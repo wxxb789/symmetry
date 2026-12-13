@@ -37,8 +37,7 @@
         }
       ],
       "minLength": 0,
-      "maxLength": 256,
-      "unevaluatedProperties": false
+      "maxLength": 256
     },
     "state": {
       "anyOf": [
@@ -50,8 +49,7 @@
           "type": "string",
           "const": "writer"
         }
-      ],
-      "unevaluatedProperties": false
+      ]
     },
     "lock_version": {
       "type": "integer",
@@ -76,8 +74,7 @@
           "type": "string",
           "const": "released"
         }
-      ],
-      "unevaluatedProperties": false
+      ]
     }
   },
   "required": [

@@ -40,8 +40,7 @@
           "type": "string",
           "const": "publish"
         }
-      ],
-      "unevaluatedProperties": false
+      ]
     },
     "subject_commit_oid": {
       "$ref": "git-oid.schema.json"
@@ -97,8 +96,7 @@
           "type": "string",
           "const": "accepted"
         }
-      ],
-      "unevaluatedProperties": false
+      ]
     },
     "admission_disposition": {
       "anyOf": [
@@ -110,8 +108,7 @@
           "type": "string",
           "const": "replay_readback_only"
         }
-      ],
-      "unevaluatedProperties": false
+      ]
     },
     "destination": {
       "anyOf": [
@@ -151,8 +148,7 @@
         {
           "type": "null"
         }
-      ],
-      "unevaluatedProperties": false
+      ]
     },
     "isolated_vcs_principal": {
       "anyOf": [
@@ -163,8 +159,7 @@
           "type": "null"
         }
       ],
-      "maxLength": 256,
-      "unevaluatedProperties": false
+      "maxLength": 256
     },
     "isolated_vcs_credential_fingerprint": {
       "anyOf": [
@@ -175,8 +170,7 @@
           "type": "null"
         }
       ],
-      "maxLength": 256,
-      "unevaluatedProperties": false
+      "maxLength": 256
     },
     "state": {
       "anyOf": [
@@ -220,8 +214,7 @@
           "type": "string",
           "const": "superseded"
         }
-      ],
-      "unevaluatedProperties": false
+      ]
     },
     "remote_receipt": {
       "anyOf": [
@@ -259,8 +252,7 @@
               "type": "string",
               "const": "azure_devops"
             }
-          ],
-          "unevaluatedProperties": false
+          ]
         },
         "repository": {
           "anyOf": [
@@ -271,8 +263,7 @@
               "type": "null"
             }
           ],
-          "maxLength": 256,
-          "unevaluatedProperties": false
+          "maxLength": 256
         },
         "organization": {
           "anyOf": [
@@ -283,8 +274,7 @@
               "type": "null"
             }
           ],
-          "maxLength": 256,
-          "unevaluatedProperties": false
+          "maxLength": 256
         },
         "project": {
           "anyOf": [
@@ -295,8 +285,7 @@
               "type": "null"
             }
           ],
-          "maxLength": 256,
-          "unevaluatedProperties": false
+          "maxLength": 256
         },
         "repository_id": {
           "anyOf": [
@@ -307,8 +296,7 @@
               "type": "null"
             }
           ],
-          "maxLength": 256,
-          "unevaluatedProperties": false
+          "maxLength": 256
         },
         "source_branch": {
           "anyOf": [
@@ -319,8 +307,7 @@
               "type": "null"
             }
           ],
-          "maxLength": 255,
-          "unevaluatedProperties": false
+          "maxLength": 255
         },
         "target_branch": {
           "anyOf": [
@@ -331,8 +318,7 @@
               "type": "null"
             }
           ],
-          "maxLength": 255,
-          "unevaluatedProperties": false
+          "maxLength": 255
         },
         "expected_author": {
           "anyOf": [
@@ -343,8 +329,7 @@
               "type": "null"
             }
           ],
-          "maxLength": 256,
-          "unevaluatedProperties": false
+          "maxLength": 256
         }
       },
       "additionalProperties": false
@@ -372,8 +357,7 @@
               "type": "string",
               "const": "azure_devops"
             }
-          ],
-          "unevaluatedProperties": false
+          ]
         },
         "destination_repo": {
           "type": "string",

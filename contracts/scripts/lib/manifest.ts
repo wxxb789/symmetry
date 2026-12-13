@@ -147,6 +147,30 @@ const literal = (container: unknown, key: string): string => {
   return typeof value === "string" ? value : "";
 };
 
+/** The compile-time scalar a literal property compiles to (`{ "const": 1048576 }` or a single-value `enum`). */
+const constantValue = (container: unknown, key: string): unknown => {
+  if (!isRecord(container) || !isRecord(container["properties"])) return undefined;
+  const node = container["properties"][key];
+  if (!isRecord(node)) return undefined;
+  const enumValues = node["enum"];
+  return node["const"] ?? (Array.isArray(enumValues) ? enumValues[0] : undefined);
+};
+
+const numberLiteral = (container: unknown, key: string): number => {
+  const value = constantValue(container, key);
+  return typeof value === "number" ? value : 0;
+};
+
+const controlEvents = (container: unknown): Array<{ event: string; value: string }> => {
+  if (!isRecord(container) || !isRecord(container["properties"])) return [];
+  return Object.keys(container["properties"])
+    .sort()
+    .map((event) => {
+      const value = constantValue(container, event);
+      return { event, value: typeof value === "string" ? value : "" };
+    });
+};
+
 const channelFrom = (topicKey: string, contract: unknown): ChannelOperation => {
   if (!isRecord(contract) || !isRecord(contract["properties"])) {
     throw new Error(`channel ${topicKey} has no properties`);
@@ -156,13 +180,12 @@ const channelFrom = (topicKey: string, contract: unknown): ChannelOperation => {
   const join = get("join");
   const joinReply = get("join_reply");
   const control = get("control_events");
-  const bodyCap = get("body_cap_bytes");
   return {
     topic: literal(contract, "topic"),
     producer: literal(contract, "producer"),
     credential: literal(contract, "credential"),
     idempotency: literal(contract, "idempotency"),
-    body_cap_bytes: typeof bodyCap === "number" ? bodyCap : 0,
+    body_cap_bytes: numberLiteral(contract, "body_cap_bytes"),
     join:
       join === undefined
         ? null
@@ -173,7 +196,7 @@ const channelFrom = (topicKey: string, contract: unknown): ChannelOperation => {
     inbound: eventList(get("inbound")),
     outbound: eventList(get("outbound")),
     replies: eventList(get("replies")),
-    control_events: eventList(control).map((entry) => ({ event: entry.event, value: entry.schema ?? "" })),
+    control_events: controlEvents(control),
   };
 };
 

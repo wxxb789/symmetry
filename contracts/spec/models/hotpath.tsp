@@ -103,6 +103,7 @@ model ArchiveDreamRequest {
 
 @jsonSchema
 model WorkroomJoinRequest {
+  protocol_version?: ProtocolVersion;
   @minValue(0)
   @maxValue(9007199254740991)
   after_seq?: int64;
@@ -198,14 +199,18 @@ model RoomMessageRequest {
   @minLength(1)
   @maxLength(32768)
   body: string;
-  silence_intent?: "not_silent" | "silent";
+  silence_intent?: boolean;
   claim_id: Uuid;
   @minValue(1)
   @maxValue(9007199254740991)
   generation: int64;
+  @minValue(0)
+  @maxValue(9007199254740991)
+  runtime_epoch: int64;
   thread_id?: Uuid;
-  @maxItems(256)
-  mutated_files?: string[];
+  @minValue(0)
+  @maxValue(1000000)
+  mutated_files?: int64;
   @maxItems(256)
   mutated_paths?: string[];
   head?: LooseGitOid;
@@ -236,11 +241,14 @@ model RoomHeldDraftRequest {
   body: string;
   @minValue(0)
   @maxValue(9007199254740991)
-  observed_room_seq: int64;
+  observed_room_seq?: int64;
   claim_id: Uuid;
   @minValue(1)
   @maxValue(9007199254740991)
   generation: int64;
+  @minValue(0)
+  @maxValue(9007199254740991)
+  runtime_epoch: int64;
   @minLength(1)
   @maxLength(256)
   observed_native_session_id?: string;

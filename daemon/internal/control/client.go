@@ -198,6 +198,7 @@ type RoomMessageRequest struct {
 	SilenceIntent          bool      `json:"silence_intent,omitempty"`
 	ClaimID                string    `json:"claim_id"`
 	Generation             int64     `json:"generation"`
+	RuntimeEpoch           int64     `json:"runtime_epoch"`
 	BeforeHead             string    `json:"before_head,omitempty"`
 	AfterHead              string    `json:"after_head,omitempty"`
 	BeforeStatusSHA256     string    `json:"before_status_sha256,omitempty"`
@@ -224,6 +225,7 @@ type HeldDraftRequest struct {
 	Body                  string `json:"body"`
 	ClaimID               string `json:"claim_id"`
 	Generation            int64  `json:"generation"`
+	RuntimeEpoch          int64  `json:"runtime_epoch"`
 	ObservedNativeSession string `json:"observed_native_session_id,omitempty"`
 }
 
@@ -470,7 +472,7 @@ func (c *Client) SubmitTerminal(
 }
 
 // SubmitReceipt delivers one persisted stop-proof or external-effect receipt to Control
-// and validates the strict Draft 7 ACK before returning.
+// and validates the strict Draft 2020-12 ACK before returning.
 func (c *Client) SubmitReceipt(
 	ctx context.Context,
 	instanceToken, kind, id string,

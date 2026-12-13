@@ -67,6 +67,47 @@ test("scanWorkflowRuns rejects npm/npx run steps and ignores dependency-ecosyste
   assert.deepEqual(scanWorkflowRuns("dependabot.yml", "updates:\n  - package-ecosystem: npm\n", { updates: [{ "package-ecosystem": "npm" }] }), []);
 });
 
+test("scanWorkflowRuns reports the offending line inside a multi-line run block", () => {
+  const raw = [
+    "jobs:",
+    "  build:",
+    "    steps:",
+    "      - name: install",
+    "        run: |",
+    "          pnpm install --frozen-lockfile",
+    "          npx playwright install chromium",
+  ].join("\n");
+  const violations = scanWorkflowRuns("ci.yml", raw, Bun.YAML.parse(raw));
+  assert.deepEqual(
+    violations.map((entry) => [entry.line, entry.command]),
+    [[7, "npx playwright install chromium"]],
+  );
+});
+
+test("scanPackageScripts rejects a path-qualified package manager binary", () => {
+  const raw = JSON.stringify({
+    scripts: {
+      build: "./node_modules/.bin/npm run build",
+      typecheck: "/usr/local/bin/npx tsc --noEmit",
+      ok: "pnpm install --frozen-lockfile",
+    },
+  });
+  const violations = scanPackageScripts("package.json", raw, JSON.parse(raw) as unknown);
+  assert.deepEqual(
+    violations.map((entry) => entry.command),
+    ["scripts.build: ./node_modules/.bin/npm run build", "scripts.typecheck: /usr/local/bin/npx tsc --noEmit"],
+  );
+});
+
+test("scanWorkflowRuns rejects a path-qualified package manager binary", () => {
+  const raw = ["jobs:", "  build:", "    steps:", "      - run: /opt/tools/npx playwright install"].join("\n");
+  const violations = scanWorkflowRuns("ci.yml", raw, Bun.YAML.parse(raw));
+  assert.deepEqual(
+    violations.map((entry) => [entry.line, entry.command]),
+    [[4, "/opt/tools/npx playwright install"]],
+  );
+});
+
 test("scanToolingSource rejects bare commands and permits paths, aliases and identifiers", () => {
   const source = [
     'const bad = spawnSync("npm", ["install"]);',

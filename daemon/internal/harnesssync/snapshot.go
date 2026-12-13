@@ -612,7 +612,7 @@ func bindInstanceLocalIntoRoot(
 				}
 			}
 		}
-	case "claude":
+	case "claude", "claude-code", "claude_code":
 		claudeDir := projectedDirs["CLAUDE_CONFIG_DIR"]
 		for _, item := range planned {
 			if item.envKey != "CLAUDE_CONFIG_DIR" {

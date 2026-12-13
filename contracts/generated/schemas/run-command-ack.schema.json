@@ -32,8 +32,7 @@
           "type": "string",
           "const": "lost"
         }
-      ],
-      "unevaluatedProperties": false
+      ]
     },
     "turn_id": {
       "type": "string"

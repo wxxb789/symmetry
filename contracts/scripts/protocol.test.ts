@@ -1,15 +1,13 @@
 import fs from "node:fs";
 import path from "node:path";
 import { test } from "bun:test";
-import { Ajv2020 } from "ajv/dist/2020.js";
-import addFormats from "ajv-formats";
 import * as v from "valibot";
+import { compileAjv, loadGeneratedSchemas } from "./lib/ajv.ts";
+import { validatesObject } from "./lib/normalize.ts";
 import {
   GENERATED_DIR,
-  GENERATED_SCHEMA_DIR,
   ROOT_DIR,
   isRecord,
-  listJsonFiles,
   readJson,
   type JsonRecord,
 } from "./lib/contracts.ts";
@@ -17,7 +15,6 @@ import { scanWireJson } from "../ts/wire-json.ts";
 import { expectedRawCode } from "../ts/schemas.ts";
 import { validators } from "../ts/generated/validators/index.ts";
 
-const ID_BASE = "https://symmetry.dev/contracts/generated/schemas";
 const FIXTURES = path.join(ROOT_DIR, "contracts", "fixtures");
 const SCHEMA_FIXTURES = path.join(FIXTURES, "schema");
 
@@ -39,10 +36,12 @@ interface Manifest {
     producer: string;
     credential: string;
     idempotency: string;
+    body_cap_bytes: number;
     join: { request: string | null; reply: string | null } | null;
     inbound: Array<{ event: string; schema: string | null }>;
     outbound: Array<{ event: string; schema: string | null }>;
     replies: Array<{ event: string; schema: string | null }>;
+    control_events: Array<{ event: string; value: string }>;
   }>;
   shared_schemas: string[];
 }
@@ -57,19 +56,8 @@ interface ErrorCatalog {
 const manifest = readJson<Manifest>(path.join(GENERATED_DIR, "protocol-manifest.json"));
 const errors = readJson<ErrorCatalog>(path.join(GENERATED_DIR, "errors.json"));
 
-const schemas = new Map<string, JsonRecord>();
-for (const file of listJsonFiles(GENERATED_SCHEMA_DIR)) {
-  schemas.set(path.basename(file, ".schema.json"), readJson<JsonRecord>(file));
-}
-
-const ajv = new Ajv2020({ strict: false, allErrors: false });
-(addFormats as unknown as (instance: Ajv2020) => void)(ajv);
-for (const [name, schema] of schemas) ajv.addSchema(schema, `${ID_BASE}/${name}.schema.json`);
-const ajvValidators = new Map<string, (data: unknown) => boolean>();
-for (const name of schemas.keys()) {
-  const validate = ajv.compile({ $ref: `${ID_BASE}/${name}.schema.json` });
-  ajvValidators.set(name, (data) => validate(data) === true);
-}
+const schemas = loadGeneratedSchemas();
+const ajvValidators = compileAjv(schemas);
 
 const fixtureFiles = (name: string, bucket: "valid" | "invalid"): string[] => {
   const directory = path.join(SCHEMA_FIXTURES, name, bucket);
@@ -96,6 +84,13 @@ test("protocol manifest is closed and fully populated", () => {
   for (const channel of manifest.channels) {
     if (channel.topic.length === 0) throw new Error("channel has no topic");
     if (channel.inbound.length + channel.outbound.length === 0) throw new Error(`${channel.topic} declares no events`);
+    if (channel.body_cap_bytes <= 0) throw new Error(`${channel.topic} has no positive body_cap_bytes`);
+    if (channel.control_events.length === 0) throw new Error(`${channel.topic} declares no control events`);
+    for (const control of channel.control_events) {
+      if (control.event.length === 0 || control.value.length === 0) {
+        throw new Error(`${channel.topic} control event ${control.event} has an empty value`);
+      }
+    }
   }
   for (const channel of manifest.channels) {
     for (const event of [...channel.inbound, ...channel.outbound, ...channel.replies]) {
@@ -114,15 +109,27 @@ test("every manifest schema is exported and closed", () => {
     if (typeof schema["$id"] !== "string" || !schema["$id"].endsWith(`/${name}.schema.json`)) {
       throw new Error(`${name} has a non-canonical $id`);
     }
-    const rootComposed = schema["allOf"] !== undefined || schema["oneOf"] !== undefined || schema["anyOf"] !== undefined;
+    const branches = ["allOf", "oneOf", "anyOf"].flatMap((key) => (Array.isArray(schema[key]) ? (schema[key] as unknown[]) : []));
+    const rootComposed = branches.length > 0;
     const rootProperties = isRecord(schema["properties"]) && Object.keys(schema["properties"]).length > 0;
-    if (rootComposed && schema["unevaluatedProperties"] !== false) {
+    if (rootComposed && branches.some(validatesObject) && schema["unevaluatedProperties"] !== false) {
       throw new Error(`${name} is composed but not unevaluatedProperties:false`);
+    }
+    if (rootComposed && !branches.some(validatesObject) && schema["unevaluatedProperties"] !== undefined) {
+      throw new Error(`${name} is a scalar union but carries unevaluatedProperties`);
     }
     if (!rootComposed && rootProperties && schema["additionalProperties"] !== false) {
       throw new Error(`${name} is a flat object but not additionalProperties:false`);
     }
   }
+});
+
+test("the generated protocol-version pattern accepts the emitted protocol_version", () => {
+  const validate = ajvValidators.get("protocol-version");
+  if (validate === undefined) throw new Error("no protocol-version validator");
+  if (!validate(manifest.protocol_version)) throw new Error(`protocol-version rejects the emitted ${manifest.protocol_version}`);
+  if (!validate(errors.protocol_version)) throw new Error(`protocol-version rejects errors.json ${errors.protocol_version}`);
+  if (validate("2.0")) throw new Error("protocol-version accepts a two-part version");
 });
 
 test("every exported schema has positive and negative fixtures", () => {

@@ -26,8 +26,7 @@
           "type": "string",
           "const": "aborted"
         }
-      ],
-      "unevaluatedProperties": false
+      ]
     },
     "stop_proof": {
       "$ref": "#/$defs/SwitchCompletionStopProofValue"
@@ -72,8 +71,7 @@
               "type": "string",
               "const": "systemd_scope"
             }
-          ],
-          "unevaluatedProperties": false
+          ]
         },
         "launch_id": {
           "type": "string",
@@ -130,8 +128,7 @@
             {
               "type": "null"
             }
-          ],
-          "unevaluatedProperties": false
+          ]
         },
         "seeded_target_session_id": {
           "anyOf": [
@@ -143,8 +140,7 @@
             }
           ],
           "minLength": 1,
-          "maxLength": 256,
-          "unevaluatedProperties": false
+          "maxLength": 256
         },
         "losses": {
           "$ref": "#/$defs/SwitchCompletionFidelityValueLossesValue"

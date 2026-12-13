@@ -140,8 +140,7 @@
               "type": "string",
               "const": "profile"
             }
-          ],
-          "unevaluatedProperties": false
+          ]
         },
         "scope": {
           "type": "string",
@@ -216,8 +215,7 @@
               "type": "string",
               "const": "superseded"
             }
-          ],
-          "unevaluatedProperties": false
+          ]
         },
         "preview_sha256": {
           "$ref": "sha256-hex.schema.json"

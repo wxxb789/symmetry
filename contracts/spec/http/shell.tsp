@@ -5,7 +5,7 @@ using TypeSpec.OpenAPI;
 
 namespace Symmetry.Protocol.Http.Shell;
 
-@route("/portal/")
+@route("/portal")
 @get
 @extension("x-producer", "browser")
 @extension("x-credential", "none")

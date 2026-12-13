@@ -28,6 +28,13 @@ const WORKFLOW_SUFFIXES: Readonly<Record<string, true>> = { ".yml": true, ".yaml
  * Comments and documentation are scanned too: the CLI name may not appear as a command anywhere in tooling.
  */
 const CLI_COMMAND = String.raw`(?<![A-Za-z0-9_/.:@$-])(?:npm|npx)(?![\w/:@.\-])`;
+/**
+ * A path-qualified `.../npm` or `.../npx` in a known shell command (`scripts`, workflow `run:`).
+ * The package-manager token is only a command when it starts a word and ends one.
+ */
+const PATH_QUALIFIED_CLI = "(?:^|[\\s\"'`;&|(])(?:\\S*/)?(?:npm|npx)(?=\\s|$|[;&|)])";
+
+const isCommandInvocation = (value: string): boolean => new RegExp(CLI_COMMAND).test(value) || new RegExp(PATH_QUALIFIED_CLI).test(value);
 
 export interface Violation {
   file: string;
@@ -47,12 +54,27 @@ function lineOf(raw: string, needle: string): number {
   return line;
 }
 
+/**
+ * The 1-based line inside a YAML block scalar whose parsed value lost its indentation.
+ * Anchors on the first matching value line, then offsets the offending line within the value.
+ */
+function locateCommand(raw: string, value: string): { line: number; command: string } {
+  const valueLines = value.split("\n");
+  const offset = valueLines.findIndex(isCommandInvocation);
+  const anchor = valueLines.find((line) => line.trim().length > 0);
+  if (offset >= 0 && anchor !== undefined) {
+    const start = raw.split("\n").findIndex((line) => line.trim() === anchor.trim());
+    if (start >= 0) return { line: start + offset + 1, command: (valueLines[offset] ?? "").trim() };
+  }
+  return { line: lineOf(raw, value), command: value };
+}
+
 /** Package aliases such as `"typescript": "npm:@typescript/typescript6@6.0.2"` only ever live outside `scripts`. */
 export function scanPackageScripts(file: string, raw: string, manifest: unknown): Violation[] {
   if (!isRecord(manifest) || !isRecord(manifest["scripts"])) return [];
   const violations: Violation[] = [];
   for (const [name, value] of Object.entries(manifest["scripts"])) {
-    if (typeof value === "string" && new RegExp(CLI_COMMAND).test(value)) {
+    if (typeof value === "string" && isCommandInvocation(value)) {
       violations.push({ file, line: lineOf(raw, value), command: `scripts.${name}: ${value}` });
     }
   }
@@ -68,8 +90,8 @@ export function scanWorkflowRuns(file: string, raw: string, workflow: unknown): 
     }
     if (!isRecord(node)) return;
     for (const [key, value] of Object.entries(node)) {
-      if (key === "run" && typeof value === "string" && new RegExp(CLI_COMMAND).test(value)) {
-        violations.push({ file, line: lineOf(raw, value), command: value });
+      if (key === "run" && typeof value === "string" && isCommandInvocation(value)) {
+        violations.push({ file, ...locateCommand(raw, value) });
       } else walk(value);
     }
   };

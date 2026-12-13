@@ -2,7 +2,10 @@ import * as v from "valibot";
 import { protocolValidators } from "@symmetry/contracts/browser";
 
 const MAX_SAFE = Number.MAX_SAFE_INTEGER;
-const INT32_MAX = 2_147_483_647;
+
+/** The object members of a contract `unknown` field, or `null` when the value is not an object. */
+const recordOrNull = (value: unknown): Record<string, unknown> | null =>
+  typeof value === "object" && value !== null && !Array.isArray(value) ? (value as Record<string, unknown>) : null;
 
 /** Unicode code points in `value` (JSON Schema `minLength`/`maxLength` units), without allocating. */
 export function codePointLength(value: string): number {
@@ -20,7 +23,7 @@ export function codePointLength(value: string): number {
   return count;
 }
 
-/** A string bounded in code points, as Draft 7 counts `minLength`/`maxLength` (Control counts the same way). */
+/** A string bounded in code points, as Draft 2020-12 counts `minLength`/`maxLength` (Control counts the same way). */
 const Chars = (min: number, max: number) =>
   v.pipe(
     v.string(),
@@ -32,9 +35,7 @@ const Chars = (min: number, max: number) =>
 
 const Seq = v.pipe(v.number(), v.safeInteger(), v.minValue(1), v.maxValue(MAX_SAFE));
 const Counter = v.pipe(v.number(), v.safeInteger(), v.minValue(0), v.maxValue(MAX_SAFE));
-const ArchiveSeq = v.pipe(v.number(), v.safeInteger(), v.minValue(1), v.maxValue(INT32_MAX));
 const Id = v.pipe(v.string(), v.minLength(1), v.maxLength(128));
-const Timestamp = v.pipe(v.string(), v.isoTimestamp());
 
 export const ROOM_EVENT_KINDS = [
   "message",
@@ -50,25 +51,34 @@ export const ROOM_EVENT_KINDS = [
   "system_notice",
 ] as const;
 
-/** `contracts/v2/room-event.schema.json` `author_kind`. */
-export const AuthorKind = v.picklist(["user", "agent", "system"]);
-
 export type RoomEventKind = (typeof ROOM_EVENT_KINDS)[number];
+
+const EXECUTION_MODE_VALUES = ["co_working", "gdd_auto", "pr_review_auto", "interactive", "gdd", "trigger"] as const;
+type UiExecutionMode = "co_working" | "gdd_auto" | "pr_review_auto";
+
+/** Control's canonical `workroom-join` enum, projected onto the UI design vocabulary. */
+export function executionMode(mode: string): UiExecutionMode {
+  switch (mode) {
+    case "interactive":
+      return "co_working";
+    case "gdd":
+      return "gdd_auto";
+    case "trigger":
+      return "pr_review_auto";
+    case "gdd_auto":
+    case "pr_review_auto":
+      return mode;
+    default:
+      return "co_working";
+  }
+}
 
 /**
  * Execution mode from both the UI design vocabulary (`co_working`/`gdd_auto`/`pr_review_auto`) and
- * Control's canonical `contracts/v2/workroom-join.schema.json` enum (`interactive`/`gdd`/`trigger`).
+ * Control's canonical `contracts/spec/models/legacy/workroom-join.tsp` enum (`interactive`/`gdd`/`trigger`).
  */
-export const ExecutionMode = v.pipe(
-  v.picklist(["co_working", "gdd_auto", "pr_review_auto", "interactive", "gdd", "trigger"]),
-  v.transform((mode): "co_working" | "gdd_auto" | "pr_review_auto" => {
-    if (mode === "interactive") return "co_working";
-    if (mode === "gdd") return "gdd_auto";
-    if (mode === "trigger") return "pr_review_auto";
-    return mode;
-  }),
-);
-export type ExecutionMode = v.InferOutput<typeof ExecutionMode>;
+export const ExecutionMode = v.pipe(v.picklist(EXECUTION_MODE_VALUES), v.transform((mode): UiExecutionMode => executionMode(mode)));
+export type ExecutionMode = UiExecutionMode;
 
 export const DriverState = v.object({
   driver_user_id: v.nullable(Id),
@@ -93,7 +103,6 @@ const Body = v.object({ body: BodyText });
 const OptionalBody = v.optional(BodyText);
 const RedactionApplied = v.object({ target_event_id: Id, target_seq: Seq, redaction_version: v.pipe(Counter, v.minValue(1)) });
 export type RedactionApplied = v.InferOutput<typeof RedactionApplied>;
-const MAX_PAYLOAD_MEMBERS = 64;
 /** Goal 0013 notices (`agent_hop_budget_exhausted`) carry a code and its targets instead of a body. */
 const StructuredNotice = v.object({ notice: Label, skipped_targets: v.optional(v.array(v.string())), body: OptionalBody });
 
@@ -179,49 +188,21 @@ const PAYLOADS: Readonly<Record<RoomEventKind, v.GenericSchema>> = {
   }),
 };
 
-/** `contracts/v2/room-event.schema.json` (Draft 7); nullable optionals and display-only attribution are tolerated. */
-const RoomEventFields = v.object({
-  schema_version: v.literal("symmetry.v2.room_event"),
-  workroom_id: Id,
-  seq: Seq,
-  id: Id,
-  kind: v.picklist(ROOM_EVENT_KINDS),
-  thread_id: v.optional(v.nullable(Id)),
-  client_msg_id: v.optional(v.nullable(Chars(1, 128))),
-  author_kind: AuthorKind,
-  author_user_id: v.optional(v.nullable(Id)),
-  author_display_name: v.optional(v.nullable(Chars(0, 200))),
-  author_agent_profile: v.optional(v.nullable(Chars(1, 128))),
-  relayed_from_user_id: v.optional(v.nullable(Id)),
-  source_run_id: v.optional(v.nullable(Id)),
-  source_turn_id: v.optional(v.nullable(Chars(1, 256))),
-  archive_turn_id: v.optional(v.nullable(Id)),
-  archive_session_id: v.optional(v.nullable(Id)),
-  archive_incarnation_seq: v.optional(v.nullable(ArchiveSeq)),
-  archive_turn_seq: v.optional(v.nullable(ArchiveSeq)),
-  is_quarantined: v.optional(v.boolean()),
-  // Draft 7 `maxProperties` counts the raw members, including names (`__proto__`, ...) `v.record` drops.
-  payload: v.pipe(
-    v.custom<Readonly<Record<string, unknown>>>((input) => typeof input === "object" && input !== null && !Array.isArray(input), "payload must be an object"),
-    v.check((payload) => Object.keys(payload).length <= MAX_PAYLOAD_MEMBERS, `payload has more than ${String(MAX_PAYLOAD_MEMBERS)} members`),
-    v.record(v.string(), v.unknown()),
-  ),
-  occurred_at: Timestamp,
-});
+/**
+ * A decoded room event is exactly the generated `room-event` contract validator
+ * (`contracts/spec/models/legacy/room-event.tsp`), plus one portal-only display field the
+ * server never sends and the decoder therefore never fills in.
+ */
+export type RoomEvent = v.InferOutput<(typeof protocolValidators)["room-event"]> & {
+  readonly author_display_name?: string | null;
+  readonly relayed_from_user_id?: string | null;
+};
 
-/** The four archive coordinates name one immutable turn together (schema `dependencies`): all or none. */
-function archiveComplete(event: v.InferOutput<typeof RoomEventFields>): boolean {
-  const present = [event.archive_turn_id, event.archive_session_id, event.archive_incarnation_seq, event.archive_turn_seq].filter((value) => value != null).length;
-  return present === 0 || present === 4;
-}
-
-/** A room event whose payload matches its kind; a malformed payload or partial archive link rejects the whole frame. */
+/** A room event whose payload matches its kind: a malformed payload rejects the whole frame. */
 export const RoomEvent = v.pipe(
-  RoomEventFields,
-  v.check(archiveComplete, "archive coordinates must be complete"),
+  protocolValidators["room-event"],
   v.check((event) => v.is(PAYLOADS[event.kind], event.payload), "payload does not match the event kind"),
 );
-export type RoomEvent = v.InferOutput<typeof RoomEvent>;
 
 /** The typed payload of a (decoded) `redaction_applied` event, or null when it is malformed. */
 export function redactionOf(event: RoomEvent): RedactionApplied | null {
@@ -378,69 +359,53 @@ export const JoinSnapshot = v.object({
 });
 export type JoinSnapshot = v.InferOutput<typeof JoinSnapshot>;
 
-/** Canonical `contracts/v2/workroom-join.schema.json` driver projection inside `snapshot`. */
-const CanonicalSnapshotDriver = v.object({
-  user_id: Id,
-  revision: Seq,
-  execution_mode: ExecutionMode,
-  mode_generation: Seq,
-});
-
-/** Canonical `contracts/v2/workroom-join.schema.json` `snapshot` envelope projected into `JoinSnapshot`. */
-const CanonicalJoinSnapshot = v.pipe(
-  v.object({
-    schema_version: v.optional(v.literal("symmetry.v2.workroom_join")),
-    mode: v.literal("snapshot"),
-    workroom_id: v.optional(Id),
-    cut_seq: Counter,
-    redaction_version: Counter,
-    active_turns: v.pipe(v.array(TurnRef), v.maxLength(256)),
-    snapshot: v.object({
-      driver: v.nullable(CanonicalSnapshotDriver),
-      worktree_claim: v.unknown(),
-      contract_revision: v.nullable(v.object({ revision: Seq, body: v.string() })),
-      plan: v.unknown(),
-      gdd_stage: v.nullable(GddStageProjection),
-      diff: v.optional(v.nullable(WorktreeDiffProjection)),
-      artifacts: v.optional(v.unknown()),
-      recent_events: v.pipe(v.array(SequencedFrame), v.maxLength(600)),
-      finalized_turns: v.pipe(v.array(TurnRef), v.maxLength(2048)),
-      active_runs: v.optional(v.array(ActiveRunProjection)),
-      pending_approvals: v.optional(v.array(PendingApprovalProjection)),
-      latest_switch: v.optional(v.nullable(LatestSwitchProjection)),
-      projection_version: v.optional(Counter),
-    }),
-  }),
-  v.transform(
-    (raw): JoinSnapshot => ({
-      mode: "snapshot",
-      cut_seq: raw.cut_seq,
-      redaction_version: raw.redaction_version,
-      recent_events: raw.snapshot.recent_events,
-      finalized_turns: raw.snapshot.finalized_turns,
-      active_turns: raw.active_turns,
-      driver:
-        raw.snapshot.driver === null
-          ? null
-          : {
-              driver_user_id: raw.snapshot.driver.user_id,
-              driver_revision: raw.snapshot.driver.revision,
-              execution_mode: raw.snapshot.driver.execution_mode,
-              mode_generation: raw.snapshot.driver.mode_generation,
-            },
-      plan: raw.snapshot.plan,
-      contract_rev: raw.snapshot.contract_revision?.revision ?? 0,
-      worktree_claim: raw.snapshot.worktree_claim,
-      gdd_stage: raw.snapshot.gdd_stage?.stage ?? null,
-      gdd_stage_detail: raw.snapshot.gdd_stage,
-      diff: raw.snapshot.diff ?? null,
-      active_runs: raw.snapshot.active_runs ?? [],
-      pending_approvals: raw.snapshot.pending_approvals ?? [],
-      ...(raw.snapshot.latest_switch === undefined ? {} : { latest_switch: raw.snapshot.latest_switch }),
-      ...(raw.snapshot.projection_version === undefined ? {} : { projection_version: raw.snapshot.projection_version }),
-    }),
-  ),
-);
+/**
+ * The canonical `workroom-join` snapshot, validated by the generated contract validator and
+ * projected into the portal's `JoinSnapshot` view. A delta envelope fails here so the union
+ * tries `JoinDelta` next.
+ */
+const CanonicalJoinSnapshot = v.pipe(v.unknown(), v.rawTransform(({ dataset, addIssue, NEVER }): JoinSnapshot => {
+  const parsed = v.safeParse(protocolValidators["workroom-join"], dataset.value);
+  if (!parsed.success || parsed.output.mode !== "snapshot") {
+    addIssue({ message: "expected the contract workroom_join snapshot envelope" });
+    return NEVER;
+  }
+  const raw = parsed.output;
+  return {
+    mode: "snapshot",
+    cut_seq: raw.cut_seq,
+    redaction_version: raw.redaction_version,
+    recent_events: raw.snapshot.recent_events,
+    finalized_turns: raw.snapshot.finalized_turns,
+    active_turns: raw.active_turns,
+    driver:
+      raw.snapshot.driver === null
+        ? null
+        : {
+            driver_user_id: raw.snapshot.driver.user_id,
+            driver_revision: raw.snapshot.driver.revision,
+            execution_mode: executionMode(raw.snapshot.driver.execution_mode),
+            mode_generation: raw.snapshot.driver.mode_generation,
+          },
+    plan: raw.snapshot.plan,
+    contract_rev: raw.snapshot.contract_revision?.revision ?? 0,
+    worktree_claim: raw.snapshot.worktree_claim,
+    gdd_stage: raw.snapshot.gdd_stage?.stage ?? null,
+    gdd_stage_detail: raw.snapshot.gdd_stage,
+    diff: raw.snapshot.diff ?? null,
+    active_runs: raw.snapshot.active_runs ?? [],
+    pending_approvals: raw.snapshot.pending_approvals ?? [],
+    ...(raw.snapshot.latest_switch === undefined
+      ? {}
+      : {
+          latest_switch:
+            raw.snapshot.latest_switch === null
+              ? null
+              : { ...raw.snapshot.latest_switch, fidelity: recordOrNull(raw.snapshot.latest_switch.fidelity) },
+        }),
+    ...(raw.snapshot.projection_version === undefined ? {} : { projection_version: raw.snapshot.projection_version }),
+  };
+}));
 
 export const JoinDelta = v.object({
   mode: v.literal("delta"),
@@ -452,7 +417,7 @@ export const JoinDelta = v.object({
 });
 export type JoinDelta = v.InferOutput<typeof JoinDelta>;
 
-export const JoinReply = v.union([CanonicalJoinSnapshot, JoinSnapshot, JoinDelta]);
+export const JoinReply = v.union([CanonicalJoinSnapshot, JoinDelta]);
 export type JoinReply = v.InferOutput<typeof JoinReply>;
 
 /**
@@ -566,16 +531,6 @@ export const LoginStart = v.object({
 
 export const TokenResponse = v.object({ id_token: v.pipe(v.string(), v.minLength(1), v.maxLength(16_384)) });
 
-/** `contracts/v2/auth-session.schema.json`. */
-export const AuthSession = v.strictObject({
-  schema_version: v.literal("symmetry.v2.auth_session"),
-  expires_at: v.string(),
-  csrf_token: AuthToken,
-  group_revalidation_required: v.optional(v.boolean()),
-  user: v.strictObject({
-    id: Id,
-    display_name: Chars(1, 200),
-    email: v.optional(Chars(3, 320)),
-  }),
-});
+/** The generated `auth-session` contract validator (`contracts/spec/models/legacy/auth-session.tsp`). */
+export const AuthSession = protocolValidators["auth-session"];
 export type SessionUser = v.InferOutput<typeof AuthSession>["user"];

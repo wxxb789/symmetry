@@ -1,6 +1,7 @@
 package collector
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -72,6 +73,10 @@ func OpenSQLiteCursorStore(path string) (*SQLiteCursorStore, error) {
 		_ = store.Close()
 		return nil, err
 	}
+	if err := store.migrateHarnessKindAlias(context.Background()); err != nil {
+		_ = store.Close()
+		return nil, err
+	}
 	return store, nil
 }
 
@@ -93,6 +98,108 @@ CREATE TABLE IF NOT EXISTS collector_outbox (
 );`
 	_, err := s.writeDB.ExecContext(ctx, schema)
 	return classifySQLite(err)
+}
+
+const (
+	legacyHarnessKind    = "claude"
+	canonicalHarnessKind = "claude_code"
+)
+
+// migrateHarnessKindAlias rewrites the retired `claude` harness identity inside the two
+// durable JSON documents. A cursor or a staged outbox batch serialized before the upgrade
+// would otherwise fail Draft 2020-12 validation on every upload attempt and pin the source
+// forever. Only the harness identity keys change, so running it twice is a no-op.
+func (s *SQLiteCursorStore) migrateHarnessKindAlias(ctx context.Context) error {
+	for _, column := range []struct{ table, name string }{
+		{"collector_cursors", "cursor_json"},
+		{"collector_outbox", "stage_json"},
+	} {
+		if err := s.rewriteHarnessKindAlias(ctx, column.table, column.name); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (s *SQLiteCursorStore) rewriteHarnessKindAlias(ctx context.Context, table, column string) error {
+	rows, err := s.readDB.QueryContext(ctx, "SELECT rowid, "+column+" FROM "+table)
+	if err != nil {
+		return classifySQLite(err)
+	}
+	type stored struct {
+		rowid   int64
+		payload []byte
+	}
+	var documents []stored
+	for rows.Next() {
+		var document stored
+		if err := rows.Scan(&document.rowid, &document.payload); err != nil {
+			_ = rows.Close()
+			return classifySQLite(err)
+		}
+		documents = append(documents, document)
+	}
+	if err := rows.Close(); err != nil {
+		return classifySQLite(err)
+	}
+	if err := rows.Err(); err != nil {
+		return classifySQLite(err)
+	}
+	if len(documents) == 0 {
+		return nil
+	}
+	return s.write(ctx, func(tx *sql.Tx) error {
+		for _, document := range documents {
+			decoder := json.NewDecoder(bytes.NewReader(document.payload))
+			decoder.UseNumber()
+			var value any
+			if err := decoder.Decode(&value); err != nil {
+				return fmt.Errorf("collector: decode %s.%s for harness kind migration: %w", table, column, err)
+			}
+			if !rewriteHarnessKindAlias(value) {
+				continue
+			}
+			encoded, err := json.Marshal(value)
+			if err != nil {
+				return err
+			}
+			if _, err := tx.ExecContext(ctx, "UPDATE "+table+" SET "+column+" = ? WHERE rowid = ?", encoded, document.rowid); err != nil {
+				return classifySQLite(err)
+			}
+		}
+		return nil
+	})
+}
+
+func rewriteHarnessKindAlias(value any) bool {
+	switch node := value.(type) {
+	case map[string]any:
+		changed := false
+		for key, child := range node {
+			switch key {
+			case "harness_kind", "source_harness_kind", "seeded_from_harness_kind":
+				if kind, ok := child.(string); ok && kind == legacyHarnessKind {
+					node[key] = canonicalHarnessKind
+					changed = true
+					continue
+				}
+			}
+			if rewriteHarnessKindAlias(child) {
+				changed = true
+			}
+		}
+		return changed
+	case []any:
+		changed := false
+		for _, child := range node {
+			if rewriteHarnessKindAlias(child) {
+				changed = true
+			}
+		}
+		return changed
+	default:
+		return false
+	}
 }
 
 // Checkpoint truncates the WAL when no reader blocks it. Idle and shutdown

@@ -2,6 +2,26 @@ import { isRecord, mapSchemaRefs, refTarget, type JsonRecord } from "./contracts
 
 const COMPOSITION_KEYS = ["allOf", "oneOf", "anyOf"] as const;
 
+/**
+ * Whether a (childless) schema can validate a JSON object. `unevaluatedProperties: false` is a
+ * no-op on scalars, so it is only injected where an object can actually be evaluated.
+ */
+export const validatesObject = (schema: unknown): boolean => {
+  if (schema === true) return true;
+  if (!isRecord(schema)) return false;
+  if (typeof schema["$ref"] === "string") return true;
+  const type = schema["type"];
+  if (type === "object" || (Array.isArray(type) && type.includes("object"))) return true;
+  if (isRecord(schema["properties"]) && Object.keys(schema["properties"]).length > 0) return true;
+  if (schema["additionalProperties"] !== undefined || schema["patternProperties"] !== undefined) return true;
+  for (const key of COMPOSITION_KEYS) {
+    const branches = schema[key];
+    if (Array.isArray(branches) && branches.some(validatesObject)) return true;
+  }
+  // A schema that names no type, value or composition constrains nothing type-specific, so it accepts objects.
+  return type === undefined && schema["const"] === undefined && !Array.isArray(schema["enum"]);
+};
+
 const close = (schema: unknown): unknown => {
   if (Array.isArray(schema)) return schema.map(close);
   if (!isRecord(schema)) return schema;
@@ -31,11 +51,13 @@ const close = (schema: unknown): unknown => {
 
   if (Array.isArray(result["prefixItems"])) result["items"] = false;
 
+  const compositionBranches = COMPOSITION_KEYS.flatMap((key) => (Array.isArray(result[key]) ? (result[key] as unknown[]) : []));
   const composed = COMPOSITION_KEYS.some((key) => result[key] !== undefined);
   const properties = result["properties"];
   const flatObject = isRecord(properties) && Object.keys(properties).length > 0;
   if (composed) {
-    result["unevaluatedProperties"] = false;
+    const evaluatesObjects = compositionBranches.some(validatesObject) || flatObject || result["type"] === "object";
+    if (evaluatesObjects) result["unevaluatedProperties"] = false;
   } else if (flatObject) {
     result["additionalProperties"] = false;
     delete result["unevaluatedProperties"];

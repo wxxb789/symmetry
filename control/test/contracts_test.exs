@@ -143,7 +143,10 @@ defmodule SymmetryControl.ContractsTest do
 
     assert rejected.halted
     assert rejected.status == 422
-    assert Jason.decode!(rejected.resp_body)["error"] == "protocol_version_mismatch"
+    body = Jason.decode!(rejected.resp_body)
+    assert body["error"] == "protocol_version_mismatch"
+    assert body["retry"] == "never"
+    assert {:ok, ^body} = Contracts.decode(:wire_error, rejected.resp_body)
 
     absent =
       Plug.Test.conn(:get, "/api/v2/healthz")

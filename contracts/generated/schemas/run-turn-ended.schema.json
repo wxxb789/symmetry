@@ -29,8 +29,7 @@
           "type": "string",
           "const": "failed"
         }
-      ],
-      "unevaluatedProperties": false
+      ]
     }
   },
   "required": [

@@ -64,8 +64,7 @@
           "type": "string",
           "const": "system_notice"
         }
-      ],
-      "unevaluatedProperties": false
+      ]
     },
     "thread_id": {
       "$ref": "uuid.schema.json"
@@ -89,8 +88,7 @@
           "type": "string",
           "const": "system"
         }
-      ],
-      "unevaluatedProperties": false
+      ]
     },
     "author_user_id": {
       "$ref": "uuid.schema.json"

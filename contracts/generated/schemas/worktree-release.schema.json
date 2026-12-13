@@ -73,8 +73,7 @@
               "type": "string",
               "const": "systemd_scope"
             }
-          ],
-          "unevaluatedProperties": false
+          ]
         },
         "launch_id": {
           "type": "string",

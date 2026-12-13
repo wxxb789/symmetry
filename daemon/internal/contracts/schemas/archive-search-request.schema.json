@@ -30,8 +30,7 @@
           "type": "string",
           "const": "memories"
         }
-      ],
-      "unevaluatedProperties": false
+      ]
     },
     "project_id": {
       "$ref": "uuid.schema.json"
@@ -79,8 +78,7 @@
           "type": "string",
           "const": "unknown"
         }
-      ],
-      "unevaluatedProperties": false
+      ]
     },
     "since": {
       "$ref": "timestamp.schema.json"

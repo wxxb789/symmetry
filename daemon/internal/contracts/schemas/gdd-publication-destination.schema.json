@@ -46,8 +46,7 @@
               "type": "null"
             }
           ],
-          "maxLength": 256,
-          "unevaluatedProperties": false
+          "maxLength": 256
         },
         "project": {
           "anyOf": [
@@ -58,8 +57,7 @@
               "type": "null"
             }
           ],
-          "maxLength": 256,
-          "unevaluatedProperties": false
+          "maxLength": 256
         },
         "repository_id": {
           "anyOf": [
@@ -70,8 +68,7 @@
               "type": "null"
             }
           ],
-          "maxLength": 256,
-          "unevaluatedProperties": false
+          "maxLength": 256
         }
       },
       "required": [
@@ -129,8 +126,7 @@
               "type": "null"
             }
           ],
-          "maxLength": 256,
-          "unevaluatedProperties": false
+          "maxLength": 256
         }
       },
       "required": [

@@ -13,8 +13,7 @@
           "type": "string",
           "const": "external_effect"
         }
-      ],
-      "unevaluatedProperties": false
+      ]
     },
     "id": {
       "type": "string",
@@ -34,8 +33,7 @@
           "type": "string",
           "const": "replayed"
         }
-      ],
-      "unevaluatedProperties": false
+      ]
     }
   },
   "required": [

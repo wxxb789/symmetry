@@ -1,6 +1,6 @@
 import { createRoot } from "solid-js";
 import { afterEach, describe, expect, it } from "vitest";
-import type { JoinReply, RoomEvent } from "./wire-schemas.ts";
+import type { RoomEvent } from "./wire-schemas.ts";
 import { createPortalSocket, connectWorkroom, type ConnectionState, type WorkroomConnection } from "./workroom-socket.ts";
 
 type Message = [string | null, string | null, string, string, Record<string, unknown>];
@@ -93,30 +93,39 @@ async function until<T>(read: () => T | undefined | false, ms = 3000): Promise<T
   }
 }
 
+const WORKROOM = "0193ad10-0000-7000-8000-0000000000aa";
+const USER = "0193ad10-0000-7000-8000-000000000001";
+const USER2 = "0193ad10-0000-7000-8000-000000000002";
+
 const event = (seq: number): RoomEvent => ({
   schema_version: "symmetry.v2.room_event",
-  workroom_id: "w1",
+  workroom_id: WORKROOM,
   seq,
-  id: `e${String(seq)}`,
+  id: `0193ad11-0000-7000-8000-${String(seq).padStart(12, "0")}`,
   kind: "message",
   author_kind: "user",
   payload: { body: `body ${String(seq)}` },
   occurred_at: "2026-12-09T10:00:00Z",
 });
 
-const TURN = { run_id: "r1", turn_id: "t1" };
-const snapshot = (cut: number): JoinReply => ({
+const TURN = { run_id: "0193ad12-0000-7000-8000-0000000000cc", turn_id: "t1" };
+/** The canonical `workroom_join` snapshot envelope Control sends on join. */
+const snapshot = (cut: number): unknown => ({
+  schema_version: "symmetry.v2.workroom_join",
   mode: "snapshot",
+  workroom_id: WORKROOM,
   cut_seq: cut,
   redaction_version: 0,
-  recent_events: Array.from({ length: cut }, (_, i) => event(i + 1)),
-  finalized_turns: [],
   active_turns: [TURN],
-  driver: { driver_user_id: "u1", driver_revision: 1, execution_mode: "gdd_auto", mode_generation: 1 },
-  plan: null,
-  contract_rev: 1,
-  worktree_claim: null,
-  gdd_stage: null,
+  snapshot: {
+    driver: { user_id: USER, revision: 1, execution_mode: "gdd", mode_generation: 1 },
+    worktree_claim: null,
+    contract_revision: { revision: 1, body: "Contract" },
+    plan: [],
+    gdd_stage: null,
+    recent_events: Array.from({ length: cut }, (_, i) => event(i + 1)),
+    finalized_turns: [],
+  },
 });
 
 const cleanups: (() => void)[] = [];
@@ -200,7 +209,7 @@ describe("workroom socket adapter", () => {
     const lost = connection.send("pause_takeover", { expected_mode_generation: 1 });
     server.commands.length = 0;
     await until(() => connection.channel.commands.get(lost)?.status === "unknown");
-    expect(connection.channel.driver?.driver_user_id).toBe("u1");
+    expect(connection.channel.driver?.driver_user_id).toBe(USER);
     connection.send("pause_takeover", { expected_mode_generation: 7 }, lost);
     const retry = await until(() => server.commands[0]);
     expect(retry[3]).toBe("pause_takeover");
@@ -208,15 +217,15 @@ describe("workroom socket adapter", () => {
     applied.set(lost, {
       client_msg_id: lost,
       status: "accepted",
-      driver: { driver_user_id: "u2", driver_revision: 2, execution_mode: "co_working", mode_generation: 2 },
+      driver: { driver_user_id: USER2, driver_revision: 2, execution_mode: "co_working", mode_generation: 2 },
       intent_outcome: "superseded",
     });
     server.reply(retry, "ok", applied.get(lost));
     await until(() => connection.channel.commands.get(lost)?.status === "synced");
-    expect(connection.channel.driver?.driver_user_id).toBe("u2");
+    expect(connection.channel.driver?.driver_user_id).toBe(USER2);
 
     // Side B: Control applied it but the receipt was lost; the retry reads back the original receipt.
-    const unacked = connection.send("take_driver", { expected_driver_user_id: "u2", expected_driver_revision: 2 });
+    const unacked = connection.send("take_driver", { expected_driver_user_id: USER2, expected_driver_revision: 2 });
     const original = await until(() => server.commands.find((message) => message[4]["client_command_id"] === unacked));
     applied.set(unacked, { client_msg_id: unacked, status: "accepted", seq: 2 });
     await until(() => connection.channel.commands.get(unacked)?.status === "unknown");
@@ -234,7 +243,7 @@ describe("workroom socket adapter", () => {
     const join = await until(() => server.joins[0]);
     server.reply(join, "ok", snapshot(1));
     await until(() => connection.channel.phase === "live");
-    const id = connection.send("take_driver", { expected_driver_user_id: "u1", expected_driver_revision: 1 });
+    const id = connection.send("take_driver", { expected_driver_user_id: USER, expected_driver_revision: 1 });
     const push = await until(() => server.commands[0]);
     // Phoenix cancels the push timeout on any reply: a malformed receipt must not leave it pending forever.
     server.reply(push, "ok", { client_msg_id: id, status: "maybe" });
@@ -251,7 +260,7 @@ describe("workroom socket adapter", () => {
     const join = await until(() => server.joins[0]);
     server.reply(join, "ok", snapshot(1));
     await until(() => connection.channel.phase === "live");
-    const first = connection.send("take_driver", { expected_driver_user_id: "u1", expected_driver_revision: 1 });
+    const first = connection.send("take_driver", { expected_driver_user_id: USER, expected_driver_revision: 1 });
     const second = connection.send("pause_takeover", { expected_mode_generation: 1 });
     const firstPush = await until(() => server.commands[0]);
     const secondPush = await until(() => server.commands[1]);
@@ -322,7 +331,7 @@ describe("workroom socket adapter", () => {
     });
     server.push(join, "run:token_delta", { ...TURN, chunk_seq: 1, text: "hello " });
     server.push(join, "run:token_delta", { ...TURN, chunk_seq: 2, text: "world" });
-    expect(connection.channel.streamingBuffers.get("r1:t1")?.text).toBe("hello world");
+    expect(connection.channel.streamingBuffers.get(`${TURN.run_id}:t1`)?.text).toBe("hello world");
 
     const msgId = connection.send("post_message", { body: "hi" });
     const msgPush = await until(() => server.commands[0]);

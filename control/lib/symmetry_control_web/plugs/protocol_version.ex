@@ -39,6 +39,7 @@ defmodule SymmetryControlWeb.Plugs.ProtocolVersion do
     |> put_status(:unprocessable_entity)
     |> Phoenix.Controller.json(%{
       "error" => "protocol_version_mismatch",
+      "retry" => "never",
       "context" => %{"expected" => Contracts.protocol_version(), "received" => version}
     })
     |> halt()

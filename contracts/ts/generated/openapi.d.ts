@@ -1215,7 +1215,7 @@ export type paths = {
         readonly patch?: never;
         readonly trace?: never;
     };
-    readonly "/portal/": {
+    readonly "/portal": {
         readonly parameters: {
             readonly query?: never;
             readonly header?: never;
@@ -2987,7 +2987,9 @@ export type components = {
             readonly generation: number;
             readonly observed_native_session_id?: string;
             /** Format: int64 */
-            readonly observed_room_seq: number;
+            readonly observed_room_seq?: number;
+            /** Format: int64 */
+            readonly runtime_epoch: number;
             readonly turn_id: string;
             readonly workroom_id: components["schemas"]["Uuid"];
             readonly workspace_display?: string;
@@ -3004,13 +3006,15 @@ export type components = {
             /** Format: int64 */
             readonly generation: number;
             readonly head?: components["schemas"]["LooseGitOid"];
-            readonly mutated_files?: readonly string[];
+            /** Format: int64 */
+            readonly mutated_files?: number;
             readonly mutated_paths?: readonly string[];
             readonly mutating_tools?: readonly string[];
             readonly mutation_evidence_status?: string;
             readonly observed_native_session_id?: string;
-            /** @enum {string} */
-            readonly silence_intent?: "not_silent" | "silent";
+            /** Format: int64 */
+            readonly runtime_epoch: number;
+            readonly silence_intent?: boolean;
             readonly thread_id?: components["schemas"]["Uuid"];
             readonly turn_id: string;
             readonly workroom_id: components["schemas"]["Uuid"];
@@ -3330,6 +3334,7 @@ export type components = {
         readonly WorkroomJoinRequest: {
             /** Format: int64 */
             readonly after_seq?: number;
+            readonly protocol_version?: components["schemas"]["ProtocolVersion"];
             /** Format: int64 */
             readonly redaction_version?: number;
         };

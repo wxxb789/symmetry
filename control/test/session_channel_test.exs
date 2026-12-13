@@ -30,6 +30,7 @@ defmodule SymmetryControlWeb.SessionChannelTest do
 
     assert :ok = Accounts.revoke_session(session.id, user.id)
 
+    assert_push "session_disconnect", %{"reason" => "credential_revoked"}, 1_000
     assert_receive {:DOWN, ^monitor, :process, _pid, :normal}, 1_000
   end
 

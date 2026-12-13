@@ -52,8 +52,7 @@
           "type": "string",
           "const": "compaction"
         }
-      ],
-      "unevaluatedProperties": false
+      ]
     },
     "files_touched": {
       "type": "array",

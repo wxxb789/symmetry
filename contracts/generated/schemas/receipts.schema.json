@@ -75,8 +75,7 @@
               "type": "string",
               "const": "publish"
             }
-          ],
-          "unevaluatedProperties": false
+          ]
         },
         "subject_commit_oid": {
           "$ref": "git-oid.schema.json"
@@ -107,8 +106,7 @@
               "type": "string",
               "const": "unknown_needs_readback"
             }
-          ],
-          "unevaluatedProperties": false
+          ]
         },
         "action_key": {
           "type": "string",
@@ -149,8 +147,7 @@
               "type": "string",
               "const": "systemd_scope"
             }
-          ],
-          "unevaluatedProperties": false
+          ]
         },
         "launch_id": {
           "type": "string",
@@ -207,8 +204,7 @@
             {
               "type": "null"
             }
-          ],
-          "unevaluatedProperties": false
+          ]
         },
         "seeded_target_session_id": {
           "type": "string",

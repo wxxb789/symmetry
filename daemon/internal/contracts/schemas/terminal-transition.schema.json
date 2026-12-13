@@ -33,8 +33,7 @@
           "type": "string",
           "const": "stopped"
         }
-      ],
-      "unevaluatedProperties": false
+      ]
     },
     "runtime_epoch": {
       "type": "integer",

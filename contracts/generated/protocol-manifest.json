@@ -1817,7 +1817,7 @@
     },
     {
       "method": "GET",
-      "path": "/portal/",
+      "path": "/portal",
       "operation_id": "Shell_portalShell",
       "producer": "browser",
       "credential": "none",
@@ -2242,7 +2242,7 @@
       "producer": "browser",
       "credential": "user_session|instance_token",
       "idempotency": "none",
-      "body_cap_bytes": 0,
+      "body_cap_bytes": 1048576,
       "join": {
         "request": "workroom-join-request",
         "reply": "fleet-join-reply"
@@ -2271,7 +2271,7 @@
       "control_events": [
         {
           "event": "disconnect",
-          "value": ""
+          "value": "disconnect"
         }
       ]
     },
@@ -2280,7 +2280,7 @@
       "producer": "browser",
       "credential": "session_token|instance_token|mcp_token|run_token",
       "idempotency": "none",
-      "body_cap_bytes": 0,
+      "body_cap_bytes": 1048576,
       "join": {
         "request": "workroom-join-request",
         "reply": null
@@ -2305,7 +2305,7 @@
       "control_events": [
         {
           "event": "disconnect",
-          "value": ""
+          "value": "session_disconnect"
         }
       ]
     },
@@ -2314,7 +2314,7 @@
       "producer": "browser",
       "credential": "user_session|instance_token|run_token",
       "idempotency": "client_command_id",
-      "body_cap_bytes": 0,
+      "body_cap_bytes": 1048576,
       "join": {
         "request": "workroom-join-request",
         "reply": "workroom-join"
@@ -2424,7 +2424,7 @@
       "control_events": [
         {
           "event": "disconnect",
-          "value": ""
+          "value": "disconnect"
         }
       ]
     }

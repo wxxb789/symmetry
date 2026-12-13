@@ -24,8 +24,7 @@
           "type": "string",
           "const": "stopped"
         }
-      ],
-      "unevaluatedProperties": false
+      ]
     },
     "replayed": {
       "type": "boolean"
@@ -40,8 +39,7 @@
           "type": "string",
           "const": "replayed"
         }
-      ],
-      "unevaluatedProperties": false
+      ]
     }
   },
   "required": [

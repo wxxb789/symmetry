@@ -27,8 +27,7 @@
           "type": "null"
         }
       ],
-      "maxLength": 2048,
-      "unevaluatedProperties": false
+      "maxLength": 2048
     },
     "sha256": {
       "anyOf": [
@@ -39,8 +38,7 @@
           "type": "null"
         }
       ],
-      "pattern": "^([0-9a-f]{64}|)$",
-      "unevaluatedProperties": false
+      "pattern": "^([0-9a-f]{64}|)$"
     },
     "metadata": {
       "maxProperties": 64

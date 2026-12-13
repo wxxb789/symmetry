@@ -29,8 +29,7 @@
           "type": "string",
           "const": "archived"
         }
-      ],
-      "unevaluatedProperties": false
+      ]
     },
     "expected_lock_version": {
       "type": "integer",

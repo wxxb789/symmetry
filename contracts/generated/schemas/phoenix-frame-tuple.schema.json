@@ -14,8 +14,7 @@
             {
               "type": "null"
             }
-          ],
-          "unevaluatedProperties": false
+          ]
         },
         {
           "anyOf": [
@@ -25,8 +24,7 @@
             {
               "type": "null"
             }
-          ],
-          "unevaluatedProperties": false
+          ]
         },
         {
           "type": "string"

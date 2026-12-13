@@ -10,7 +10,6 @@ model ChannelContract {
     producer: "browser";
     credential: "user_session|instance_token|run_token";
     idempotency: "client_command_id";
-    @maxProperties(1)
     body_cap_bytes: 1048576;
     join: WorkroomJoinRequest;
     join_reply: WorkroomJoinResponse;

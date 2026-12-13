@@ -31,7 +31,7 @@ scalar Timestamp extends string;
 scalar TimestampNano extends string;
 
 @jsonSchema
-@pattern("^2[.][0-9]+$")
+@pattern("^2[.][0-9]+[.][0-9]+$")
 scalar ProtocolVersion extends string;
 
 @jsonSchema

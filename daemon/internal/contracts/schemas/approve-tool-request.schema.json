@@ -16,8 +16,7 @@
           "type": "string",
           "const": "denied"
         }
-      ],
-      "unevaluatedProperties": false
+      ]
     },
     "client_command_id": {
       "type": "string",

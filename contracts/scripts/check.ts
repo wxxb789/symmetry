@@ -4,28 +4,16 @@ import path from "node:path";
 import process from "node:process";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { Ajv2020 } from "ajv/dist/2020.js";
-import addFormats from "ajv-formats";
-import { GENERATED_SCHEMA_DIR, isRecord, listJsonFiles, readJson, type JsonRecord } from "./lib/contracts.ts";
+import { compileAjv } from "./lib/ajv.ts";
+import { isRecord } from "./lib/contracts.ts";
+import { envWithout, shellQuote } from "./lib/process.ts";
 import { expectedRawCode, loadRawCorpus, loadSchemaCorpus } from "../ts/schemas.ts";
 import { scanWireJson } from "../ts/wire-json.ts";
 
 const SCRIPT_DIR = path.dirname(fileURLToPath(import.meta.url));
 const ROOT_DIR = path.resolve(SCRIPT_DIR, "../..");
-const ID_BASE = "https://symmetry.dev/contracts/generated/schemas";
 
 type Verdicts = Record<string, string>;
-
-const shellQuote = (value: string): string => (/^[A-Za-z0-9_./:\\-]+$/.test(value) ? value : `"${value.replaceAll('"', '\\"')}"`);
-
-/** A child env that drops `GOROOT`: a mise-installed Go may point it at a different toolchain than the `go` on PATH. */
-const envWithout = (keys: readonly string[], overlay: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv => {
-  const env: NodeJS.ProcessEnv = {};
-  for (const [name, value] of Object.entries(process.env)) {
-    if (!keys.includes(name)) env[name] = value;
-  }
-  return { ...env, ...overlay };
-};
 
 const run = (label: string, command: string, args: readonly string[], cwd: string, env: NodeJS.ProcessEnv): void => {
   console.log(`\n== ${label}: ${command} ${args.join(" ")}`);
@@ -41,24 +29,6 @@ const run = (label: string, command: string, args: readonly string[], cwd: strin
     console.error(`${label}: exit ${String(result.status)}`);
     process.exit(result.status ?? 1);
   }
-};
-
-const compileAjv = (): Map<string, (data: unknown) => boolean> => {
-  const ajv = new Ajv2020({ strict: false, allErrors: false });
-  (addFormats as unknown as (instance: Ajv2020) => void)(ajv);
-  const validators = new Map<string, (data: unknown) => boolean>();
-  for (const file of listJsonFiles(GENERATED_SCHEMA_DIR)) {
-    const name = path.basename(file, ".schema.json");
-    const schema = readJson<JsonRecord>(file);
-    ajv.addSchema(schema, `${ID_BASE}/${name}.schema.json`);
-  }
-  for (const file of listJsonFiles(GENERATED_SCHEMA_DIR)) {
-    const name = path.basename(file, ".schema.json");
-    const validate = ajv.getSchema(`${ID_BASE}/${name}.schema.json`);
-    if (validate === undefined) throw new Error(`Ajv2020 did not compile ${name}`);
-    validators.set(name, (data) => validate(data) === true);
-  }
-  return validators;
 };
 
 /** Bun/TS verdicts for the whole corpus, asserted against the fixture buckets before any cross-runtime compare. */

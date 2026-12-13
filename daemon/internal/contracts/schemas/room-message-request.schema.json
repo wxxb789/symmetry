@@ -17,17 +17,7 @@
       "maxLength": 32768
     },
     "silence_intent": {
-      "anyOf": [
-        {
-          "type": "string",
-          "const": "not_silent"
-        },
-        {
-          "type": "string",
-          "const": "silent"
-        }
-      ],
-      "unevaluatedProperties": false
+      "type": "boolean"
     },
     "claim_id": {
       "$ref": "uuid.schema.json"
@@ -37,15 +27,18 @@
       "minimum": 1,
       "maximum": 9007199254740991
     },
+    "runtime_epoch": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991
+    },
     "thread_id": {
       "$ref": "uuid.schema.json"
     },
     "mutated_files": {
-      "type": "array",
-      "items": {
-        "type": "string"
-      },
-      "maxItems": 256
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 1000000
     },
     "mutated_paths": {
       "type": "array",
@@ -100,7 +93,8 @@
     "turn_id",
     "body",
     "claim_id",
-    "generation"
+    "generation",
+    "runtime_epoch"
   ],
   "additionalProperties": false
 }

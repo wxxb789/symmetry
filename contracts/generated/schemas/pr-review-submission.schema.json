@@ -37,8 +37,7 @@
               "type": "string",
               "const": "replay_readback_only"
             }
-          ],
-          "unevaluatedProperties": false
+          ]
         },
         "repository": {
           "type": "string",
@@ -53,8 +52,7 @@
             {
               "type": "null"
             }
-          ],
-          "unevaluatedProperties": false
+          ]
         },
         "pr_number": {
           "type": "integer",
@@ -86,8 +84,7 @@
               "type": "null"
             }
           ],
-          "maxLength": 256,
-          "unevaluatedProperties": false
+          "maxLength": 256
         },
         "repository_id": {
           "anyOf": [
@@ -98,8 +95,7 @@
               "type": "null"
             }
           ],
-          "maxLength": 256,
-          "unevaluatedProperties": false
+          "maxLength": 256
         },
         "project": {
           "anyOf": [
@@ -110,8 +106,7 @@
               "type": "null"
             }
           ],
-          "maxLength": 256,
-          "unevaluatedProperties": false
+          "maxLength": 256
         },
         "iteration_id": {
           "anyOf": [
@@ -123,8 +118,7 @@
             }
           ],
           "minimum": 1,
-          "maximum": 9007199254740991,
-          "unevaluatedProperties": false
+          "maximum": 9007199254740991
         }
       },
       "required": [
@@ -168,8 +162,7 @@
               "type": "string",
               "const": "replay_readback_only"
             }
-          ],
-          "unevaluatedProperties": false
+          ]
         },
         "repository": {
           "type": "string",
@@ -184,8 +177,7 @@
             {
               "type": "null"
             }
-          ],
-          "unevaluatedProperties": false
+          ]
         },
         "pr_number": {
           "type": "integer",

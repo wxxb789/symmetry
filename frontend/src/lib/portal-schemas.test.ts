@@ -206,7 +206,7 @@ describe("portal-schemas & contract decoders", () => {
                 verified: { executable_resolved: true, version_responded: true, local_ccc_resolved: true },
               },
               {
-                kind: "claude",
+                kind: "claude_code",
                 installed: false,
                 capabilities: { start: false, steer_mode: "unsupported", readonly_enforcement: "none" },
               },
@@ -228,9 +228,9 @@ describe("portal-schemas & contract decoders", () => {
       RoomEvent,
       JSON.stringify({
         schema_version: "symmetry.v2.room_event",
-        workroom_id: "wr-1",
+        workroom_id: "0193ad10-0000-7000-8000-0000000000aa",
         seq: 10,
-        id: "evt-10",
+        id: "0193ad11-0000-7000-8000-000000000010",
         kind: "switch_receipt",
         author_kind: "system",
         occurred_at: "2026-12-10T10:00:00Z",
@@ -264,9 +264,9 @@ describe("portal-schemas & contract decoders", () => {
       RoomEvent,
       JSON.stringify({
         schema_version: "symmetry.v2.room_event",
-        workroom_id: "wr-1",
+        workroom_id: "0193ad10-0000-7000-8000-0000000000aa",
         seq: 11,
-        id: "evt-11",
+        id: "0193ad11-0000-7000-8000-000000000011",
         kind: "switch_receipt",
         author_kind: "system",
         occurred_at: "2026-12-10T10:01:00Z",
@@ -299,27 +299,42 @@ describe("portal-schemas & contract decoders", () => {
       JSON.stringify({
         schema_version: "symmetry.v2.workroom_join",
         mode: "snapshot",
-        workroom_id: "wr-1",
+        workroom_id: "0193ad10-0000-7000-8000-0000000000aa",
         cut_seq: 1,
         redaction_version: 0,
         active_turns: [],
         snapshot: {
-          driver: { user_id: "u-1", revision: 2, execution_mode: "gdd", mode_generation: 3 },
-          worktree_claim: { owner_run_id: "run-1", owner_agent_profile: "codex" },
+          driver: { user_id: "0193ad12-0000-7000-8000-0000000000bb", revision: 2, execution_mode: "gdd", mode_generation: 3 },
+          worktree_claim: {
+            instance_id: "0193ad13-0000-7000-8000-0000000000f1",
+            worktree_id: "0193ad13-0000-7000-8000-0000000000f2",
+            owner_run_id: "0193ad14-0000-7000-8000-0000000000cc",
+            active_switch_id: null,
+            fenced_until_stop_of_run_id: null,
+            lock_version: 1,
+          },
           contract_revision: { revision: 1, body: "Contract" },
           plan: [{ item_key: "k1", title: "Step 1", state: "done", ordinal: 0 }],
-          gdd_stage: { stage: "review", state: "running", mode_generation: 3, subject_commit_oid: "deadbeef1234567890" },
-          diff: { branch: "feat/x", head: "deadbeef", dirty: true, changed_paths: 1, patch_preview: "--- a/x.go\n+++ b/x.go\n@@ -1 +1 @@\n-a\n+b\n" },
+          gdd_stage: { stage: "review", state: "running", mode_generation: 3, subject_commit_oid: "deadbeef1234567890deadbeef1234567890dead" },
+          diff: { branch: "feat/x", head: "deadbeefdeadbeefdeadbeefdeadbeefdeadbeef", dirty: true, changed_paths: 1, patch_preview: "--- a/x.go\n+++ b/x.go\n@@ -1 +1 @@\n-a\n+b\n" },
           recent_events: [],
           finalized_turns: [],
-          active_runs: [{ run_id: "run-ro", access_mode: "readonly", agent_profile: "reviewer", state: "running" }],
-          pending_approvals: [{ approval_id: "ap-1", run_id: "run-1", turn_id: "t-1", status: "pending", payload: { tool_name: "bash" } }],
+          active_runs: [{ run_id: "0193ad14-0000-7000-8000-0000000000dd", access_mode: "readonly", agent_profile: "reviewer", state: "running" }],
+          pending_approvals: [
+            {
+              approval_id: "0193ad15-0000-7000-8000-0000000000ee",
+              run_id: "0193ad14-0000-7000-8000-0000000000cc",
+              turn_id: "t-1",
+              status: "pending",
+              payload: { tool_name: "bash" },
+            },
+          ],
         },
       }),
     );
     expect(join.ok).toBe(true);
     if (join.ok && join.data.mode === "snapshot") {
-      expect(join.data.gdd_stage_detail?.subject_commit_oid).toBe("deadbeef1234567890");
+      expect(join.data.gdd_stage_detail?.subject_commit_oid).toBe("deadbeef1234567890deadbeef1234567890dead");
       expect(join.data.diff?.patch_preview).toContain("+b");
       expect(join.data.active_runs?.length).toBe(1);
       expect(join.data.pending_approvals?.length).toBe(1);

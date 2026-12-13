@@ -1,7 +1,19 @@
 {
   "workroom_id": "0193ad20-1234-7abc-8def-0123456789ab",
-  "turn_id": "a",
-  "body": "a",
-  "claim_id": "0193ad20-1234-7abc-8def-0123456789ab",
-  "generation": 1
+  "turn_id": "turn-1",
+  "body": "Added group-overage fail-closed check.",
+  "silence_intent": true,
+  "claim_id": "0193ad21-1234-7abc-8def-0123456789ab",
+  "generation": 3,
+  "runtime_epoch": 7,
+  "before_head": "3f1c0a8b2d4e6f708192a3b4c5d6e7f8091a2b3c",
+  "after_head": "4a2d1b9c3e5f708192a3b4c5d6e7f8091a2b3c4d",
+  "before_status_sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+  "after_status_sha256": "2222222222222222222222222222222222222222222222222222222222222222",
+  "before_content_sha256": "3333333333333333333333333333333333333333333333333333333333333333",
+  "after_content_sha256": "4444444444444444444444444444444444444444444444444444444444444444",
+  "mutated_files": 2,
+  "mutating_tools": ["Edit", "Write"],
+  "mutation_evidence_status": "observed",
+  "observed_native_session_id": "sess-1"
 }

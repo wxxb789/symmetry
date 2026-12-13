@@ -13,8 +13,7 @@
           "type": "string",
           "const": "azure_devops"
         }
-      ],
-      "unevaluatedProperties": false
+      ]
     },
     "principal": {
       "type": "string",
@@ -39,8 +38,7 @@
         {
           "type": "null"
         }
-      ],
-      "unevaluatedProperties": false
+      ]
     },
     "isolated_vcs_principal": {
       "anyOf": [
@@ -51,8 +49,7 @@
           "type": "null"
         }
       ],
-      "maxLength": 256,
-      "unevaluatedProperties": false
+      "maxLength": 256
     },
     "isolated_vcs_credential_fingerprint": {
       "anyOf": [
@@ -63,8 +60,7 @@
           "type": "null"
         }
       ],
-      "maxLength": 256,
-      "unevaluatedProperties": false
+      "maxLength": 256
     },
     "isolated_vcs_custody_verified": {
       "type": "boolean"

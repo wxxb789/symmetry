@@ -708,7 +708,7 @@ var Operations = []Operation{
 	},
 	{
 		Method:       "GET",
-		Path:         "/portal/",
+		Path:         "/portal",
 		OperationID:  "Shell_portalShell",
 		Producer:     "browser",
 		Credential:   "none",

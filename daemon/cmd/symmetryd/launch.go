@@ -376,7 +376,7 @@ func resolveRunCredential(
 func inferLaunchHarnessKind(command string) string {
 	base := strings.ToLower(strings.TrimSuffix(filepath.Base(command), filepath.Ext(command)))
 	switch base {
-	case "claude", "claude-code":
+	case "claude", "claude-code", "claude_code":
 		return string(harness.ClaudeCode)
 	case "codex":
 		return "codex"

@@ -6,6 +6,7 @@ export interface ValidatorSource {
 }
 
 interface EmitContext {
+  name: string;
   imports: Set<string>;
   localDefs: string[];
 }
@@ -16,9 +17,17 @@ const propertyKey = (value: string): string => (/^[A-Za-z_$][A-Za-z0-9_$]*$/.tes
 
 const literalList = (values: readonly unknown[]): string => `v.union([${values.map((value) => `v.literal(${JSON.stringify(value)})`).join(", ")}])`;
 
-const emitString = (schema: JsonRecord): string => {
+const UUID_PATTERN = "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$";
+/** Formats this emitter reproduces exactly; anything else is a build error instead of a silent divergence. */
+const SUPPORTED_FORMATS: Readonly<Record<string, true>> = { uuid: true };
+
+const emitString = (schema: JsonRecord, context: EmitContext): string => {
   const checks: string[] = [];
-  const pattern = typeof schema["pattern"] === "string" ? schema["pattern"] : schema["format"] === "uuid" ? "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$" : null;
+  const format = schema["format"];
+  if (typeof format === "string" && SUPPORTED_FORMATS[format] !== true) {
+    throw new Error(`${context.name}: valibot emitter does not support JSON Schema format "${format}"`);
+  }
+  const pattern = typeof schema["pattern"] === "string" ? schema["pattern"] : format === "uuid" ? UUID_PATTERN : null;
   if (pattern !== null) checks.push(`v.regex(new RegExp(${quote(pattern)}))`);
   if (typeof schema["minLength"] === "number") {
     checks.push(`v.check((value) => [...value].length >= ${String(schema["minLength"])}, "minLength")`);
@@ -59,6 +68,15 @@ const objectChecks = (schema: JsonRecord): string[] => {
   return checks;
 };
 
+/**
+ * A JSON object with no declared members. The count checks must run on the raw input: a
+ * `v.record` output drops reserved names (`__proto__`, ...) that Ajv's `maxProperties` counts.
+ */
+const recordWithChecks = (checks: readonly string[]): string =>
+  checks.length === 0
+    ? "v.record(v.string(), v.unknown())"
+    : `v.pipe(v.custom<Record<string, unknown>>((input) => typeof input === "object" && input !== null && !Array.isArray(input), "object"), ${checks.join(", ")}, v.record(v.string(), v.unknown()))`;
+
 const emitObject = (schema: JsonRecord, context: EmitContext): string => {
   const properties = isRecord(schema["properties"]) ? schema["properties"] : {};
   const required = new Set(Array.isArray(schema["required"]) ? schema["required"].filter((key): key is string => typeof key === "string") : []);
@@ -67,10 +85,18 @@ const emitObject = (schema: JsonRecord, context: EmitContext): string => {
     return `${propertyKey(name)}: ${required.has(name) ? value : `v.optional(${value})`}`;
   });
   const checks = objectChecks(schema);
-  const object =
-    schema["additionalProperties"] === false || fields.length > 0
-      ? `v.strictObject({ ${fields.join(", ")} })`
-      : "v.record(v.string(), v.unknown())";
+  const additional = schema["additionalProperties"];
+  let object: string;
+  if (isRecord(additional)) {
+    const rest = emitSchema(additional, context);
+    object = fields.length > 0 ? `v.objectWithRest({ ${fields.join(", ")} }, ${rest})` : `v.record(v.string(), ${rest})`;
+  } else if (additional === false) {
+    object = `v.strictObject({ ${fields.join(", ")} })`;
+  } else if (fields.length > 0) {
+    object = `${additional === true ? "v.looseObject" : "v.object"}({ ${fields.join(", ")} })`;
+  } else {
+    return recordWithChecks(checks);
+  }
   return checks.length === 0 ? object : `v.pipe(${object}, ${checks.join(", ")})`;
 };
 
@@ -132,7 +158,15 @@ const emitSchema = (schema: unknown, context: EmitContext): string => {
     return values.every((value) => typeof value === "string") ? `v.picklist([${values.map((value) => JSON.stringify(value)).join(", ")}])` : literalList(values);
   }
   if (schema["anyOf"] !== undefined || schema["oneOf"] !== undefined) return emitUnion(schema, context);
-  if (Array.isArray(schema["allOf"])) return `v.intersect([${schema["allOf"].map((entry) => emitSchema(entry, context)).join(", ")}])`;
+  if (Array.isArray(schema["allOf"])) {
+    // `v.strictObject` branches under `v.intersect` reject each other's members, so an `allOf`
+    // closed by `unevaluatedProperties: false` cannot be reproduced faithfully. Fail the build
+    // instead of emitting a validator that disagrees with Ajv2020.
+    if (schema["unevaluatedProperties"] === false) {
+      throw new Error(`${context.name}: valibot emitter does not support allOf with unevaluatedProperties:false`);
+    }
+    return `v.intersect([${schema["allOf"].map((entry) => emitSchema(entry, context)).join(", ")}])`;
+  }
 
   const type = schema["type"];
   if (Array.isArray(type)) {
@@ -143,14 +177,14 @@ const emitSchema = (schema: unknown, context: EmitContext): string => {
     }
     return `v.union([${type.map((entry) => emitSchema({ ...schema, type: entry }, context)).join(", ")}])`;
   }
-  if (type === "string") return emitString(schema);
+  if (type === "string") return emitString(schema, context);
   if (type === "integer" || type === "number") return emitNumber(schema);
   if (type === "boolean") return "v.boolean()";
   if (type === "null") return "v.null()";
   if (type === "array") return emitArray(schema, context);
   if (type === "object" || isRecord(schema["properties"])) return emitObject(schema, context);
   const checks = objectChecks(schema);
-  return checks.length === 0 ? "v.unknown()" : `v.pipe(v.record(v.string(), v.unknown()), ${checks.join(", ")})`;
+  return checks.length === 0 ? "v.unknown()" : recordWithChecks(checks);
 };
 
 const localRefs = (value: unknown, into: Set<string> = new Set()): Set<string> => {
@@ -190,7 +224,7 @@ export const generateValidatorSources = (schemas: Map<string, JsonRecord>): Vali
   [...schemas.entries()]
     .sort(([left], [right]) => left.localeCompare(right))
     .map(([name, schema]) => {
-      const context: EmitContext = { imports: new Set(), localDefs: [] };
+      const context: EmitContext = { name, imports: new Set(), localDefs: [] };
       emitLocalDefs(schema, context);
       const expression = emitSchema(schema, context);
       const identifier = camel(name);
