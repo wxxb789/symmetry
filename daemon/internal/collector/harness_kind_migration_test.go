@@ -112,6 +112,7 @@ func TestSQLiteCursorStoreMigratesLegacyClaudeStagedBatchPayload(t *testing.T) {
 		BaseCursor: SourceCursor{SourceID: "source-legacy"},
 		Cursor:     SourceCursor{SourceID: "source-legacy"},
 		Batches:    []EncodedBatch{batch},
+		Blocked:    &OutboxBlock{Kind: "rejected", Status: 400, BatchID: batch.BatchID},
 	})
 	if err := store.Close(); err != nil {
 		t.Fatalf("close: %v", err)
@@ -155,6 +156,9 @@ func TestSQLiteCursorStoreMigratesLegacyClaudeStagedBatchPayload(t *testing.T) {
 	if migrated.BatchID != decoded.BatchID || migrated.BatchID == batch.BatchID {
 		t.Fatalf("batch id %q does not follow the rewritten payload %q (was %q)",
 			migrated.BatchID, decoded.BatchID, batch.BatchID)
+	}
+	if stage.Blocked == nil || stage.Blocked.BatchID != migrated.BatchID {
+		t.Fatalf("blocked batch id = %+v, want the rewritten batch id %q", stage.Blocked, migrated.BatchID)
 	}
 	if migrated.DecompressedBytes != len(raw) || migrated.CompressedBytes != len(migrated.Payload) {
 		t.Fatalf("batch byte counts = %d/%d, want %d/%d",

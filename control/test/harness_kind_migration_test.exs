@@ -121,7 +121,8 @@ defmodule SymmetryControl.HarnessKindMigrationTest do
     legacy_second = insert_turn(legacy, 2, "legacy only")
 
     insert_room_event(room, "codex")
-    insert_archived_event(room, 2, legacy, legacy_second, 2)
+    insert_archived_event(room, 2, legacy, legacy_second, 1, 2)
+    insert_archived_event(room, 3, legacy, legacy_duplicate, 1, 1)
     revision = insert_memory_revision(ctx)
     insert_revision_input(revision, canonical_first)
     insert_revision_input(revision, legacy_duplicate)
@@ -169,6 +170,15 @@ defmodule SymmetryControl.HarnessKindMigrationTest do
            ) == [{Ecto.UUID.dump!(canonical), 2}]
 
     assert Repo.all(
+             from(e in "room_events",
+               where: e.workroom_id == type(^room, :binary_id) and e.seq == 3,
+               select:
+                 {e.archive_turn_id, e.archive_session_id, e.archive_incarnation_seq,
+                  e.archive_turn_seq}
+             )
+           ) == [{Ecto.UUID.dump!(canonical_first), Ecto.UUID.dump!(canonical), 1, 1}]
+
+    assert Repo.all(
              from(input in "memory_revision_inputs",
                where: input.revision_id == type(^revision, :binary_id),
                select: input.turn_id
@@ -181,6 +191,48 @@ defmodule SymmetryControl.HarnessKindMigrationTest do
                select: {citation.turn_id, citation.session_id}
              )
            ) == [{Ecto.UUID.dump!(legacy_second), Ecto.UUID.dump!(canonical)}]
+  end
+
+  test "reserves colliding control incarnations before deduplicating turns", ctx do
+    room = workroom(ctx.project, %{task_id: ctx.task, max_agent_hops: 1})
+    native_session_id = "native-session-incarnations"
+    legacy = insert_session(ctx, "claude", native_session_id)
+    canonical = insert_session(ctx, "claude_code", native_session_id)
+
+    insert_incarnation(canonical, 1, 1)
+    insert_incarnation(legacy, 2, 1)
+
+    canonical_turn = insert_turn(canonical, 1, "canonical turn", 1)
+    legacy_turn = insert_turn(legacy, 1, "legacy turn", 1)
+
+    revision = insert_memory_revision(ctx)
+    insert_revision_input(revision, canonical_turn)
+    insert_revision_input(revision, legacy_turn)
+    insert_citation(revision, canonical, canonical_turn, 1, 1)
+    insert_citation(revision, legacy, legacy_turn, 1, 1)
+
+    insert_archived_event(room, 1, legacy, legacy_turn, 1, 1)
+    segment_run = run(ctx.instance, ctx.user, room, %{target_agent_profile: "claude_code"})
+    insert_segment(segment_run.run_id, legacy, 1, 1, 1)
+
+    apply_migration()
+    first = merged_state(canonical, room, revision)
+
+    assert Repo.all(
+             from(s in "collected_sessions",
+               where: s.id == type(^legacy, :binary_id),
+               select: s.id
+             )
+           ) == []
+
+    assert first.turns == [{canonical_turn, 1, 1}, {legacy_turn, 2, 1}]
+    assert first.incarnations == [{1, 1}, {2, 2}]
+    assert first.citations == [{canonical_turn, canonical, 1, 1}, {legacy_turn, canonical, 2, 1}]
+    assert first.events == [{legacy_turn, canonical, 2, 1}]
+    assert first.segments == [{segment_run.run_id, 2}]
+
+    apply_migration()
+    assert merged_state(canonical, room, revision) == first
   end
 
   defp apply_migration do
@@ -270,14 +322,24 @@ defmodule SymmetryControl.HarnessKindMigrationTest do
     id
   end
 
-  defp insert_turn(session_id, turn_seq, content_text) do
+  defp insert_incarnation(session_id, source_incarnation_seq, control_incarnation_seq) do
+    Repo.insert_all("collected_session_incarnations", [
+      %{
+        session_id: Ecto.UUID.dump!(session_id),
+        source_incarnation_seq: source_incarnation_seq,
+        control_incarnation_seq: control_incarnation_seq
+      }
+    ])
+  end
+
+  defp insert_turn(session_id, turn_seq, content_text, incarnation_seq \\ 1) do
     id = Ecto.UUID.generate()
 
     Repo.insert_all("collected_turns", [
       %{
         id: Ecto.UUID.dump!(id),
         session_id: Ecto.UUID.dump!(session_id),
-        incarnation_seq: 1,
+        incarnation_seq: incarnation_seq,
         turn_seq: turn_seq,
         role: "user",
         content_text: content_text,
@@ -289,7 +351,7 @@ defmodule SymmetryControl.HarnessKindMigrationTest do
     id
   end
 
-  defp insert_archived_event(room, seq, session_id, turn_id, turn_seq) do
+  defp insert_archived_event(room, seq, session_id, turn_id, incarnation_seq, turn_seq) do
     Repo.insert_all("room_events", [
       %{
         workroom_id: Ecto.UUID.dump!(room),
@@ -299,9 +361,21 @@ defmodule SymmetryControl.HarnessKindMigrationTest do
         author_agent_profile: "codex",
         archive_turn_id: Ecto.UUID.dump!(turn_id),
         archive_session_id: Ecto.UUID.dump!(session_id),
-        archive_incarnation_seq: 1,
+        archive_incarnation_seq: incarnation_seq,
         archive_turn_seq: turn_seq,
         payload: %{body: "archived turn"}
+      }
+    ])
+  end
+
+  defp insert_segment(run_id, session_id, incarnation_seq, from_turn_seq, to_turn_seq) do
+    Repo.insert_all("run_session_segments", [
+      %{
+        run_id: Ecto.UUID.dump!(run_id),
+        session_id: Ecto.UUID.dump!(session_id),
+        incarnation_seq: incarnation_seq,
+        from_turn_seq: from_turn_seq,
+        to_turn_seq: to_turn_seq
       }
     ])
   end
@@ -341,16 +415,77 @@ defmodule SymmetryControl.HarnessKindMigrationTest do
     ])
   end
 
-  defp insert_citation(revision_id, session_id, turn_id, turn_seq) do
+  defp insert_citation(revision_id, session_id, turn_id, turn_seq, incarnation_seq \\ 1) do
     Repo.insert_all("memory_citations", [
       %{
         revision_id: Ecto.UUID.dump!(revision_id),
         turn_id: Ecto.UUID.dump!(turn_id),
         session_id: Ecto.UUID.dump!(session_id),
-        incarnation_seq: 1,
+        incarnation_seq: incarnation_seq,
         turn_seq: turn_seq,
         excerpt: "legacy only"
       }
     ])
+  end
+
+  defp incarnation_rows(session_id) do
+    from(i in "collected_session_incarnations",
+      where: i.session_id == type(^session_id, :binary_id),
+      select: {i.source_incarnation_seq, i.control_incarnation_seq},
+      order_by: i.source_incarnation_seq
+    )
+    |> Repo.all()
+  end
+
+  defp merged_state(session_id, room, revision_id) do
+    turns =
+      from(t in "collected_turns",
+        where: t.session_id == type(^session_id, :binary_id),
+        select: {t.id, t.incarnation_seq, t.turn_seq},
+        order_by: [t.incarnation_seq, t.turn_seq]
+      )
+      |> Repo.all()
+      |> Enum.map(fn {id, incarnation_seq, turn_seq} ->
+        {Ecto.UUID.load!(id), incarnation_seq, turn_seq}
+      end)
+
+    citations =
+      from(citation in "memory_citations",
+        where: citation.revision_id == type(^revision_id, :binary_id),
+        select:
+          {citation.turn_id, citation.session_id, citation.incarnation_seq, citation.turn_seq},
+        order_by: [citation.incarnation_seq, citation.turn_seq]
+      )
+      |> Repo.all()
+      |> Enum.map(fn {turn_id, session_id, incarnation_seq, turn_seq} ->
+        {Ecto.UUID.load!(turn_id), Ecto.UUID.load!(session_id), incarnation_seq, turn_seq}
+      end)
+
+    events =
+      from(e in "room_events",
+        where: e.workroom_id == type(^room, :binary_id) and e.seq == 1,
+        select:
+          {e.archive_turn_id, e.archive_session_id, e.archive_incarnation_seq, e.archive_turn_seq}
+      )
+      |> Repo.all()
+      |> Enum.map(fn {turn_id, session_id, incarnation_seq, turn_seq} ->
+        {Ecto.UUID.load!(turn_id), Ecto.UUID.load!(session_id), incarnation_seq, turn_seq}
+      end)
+
+    segments =
+      from(s in "run_session_segments",
+        where: s.session_id == type(^session_id, :binary_id),
+        select: {s.run_id, s.incarnation_seq}
+      )
+      |> Repo.all()
+      |> Enum.map(fn {run_id, incarnation_seq} -> {Ecto.UUID.load!(run_id), incarnation_seq} end)
+
+    %{
+      turns: turns,
+      incarnations: incarnation_rows(session_id),
+      citations: citations,
+      events: events,
+      segments: segments
+    }
   end
 end

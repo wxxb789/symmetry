@@ -254,11 +254,21 @@ func migrateOutboxStageDocument(raw []byte) ([]byte, bool, error) {
 		changed = changed || rewritten
 	}
 	for i := range stage.Batches {
-		rewritten, err := rewriteStagedBatch(&stage.Batches[i])
+		batch := &stage.Batches[i]
+		previousID := batch.BatchID
+		rewritten, err := rewriteStagedBatch(batch)
 		if err != nil {
 			return nil, false, fmt.Errorf("staged batch %d: %w", i, err)
 		}
-		changed = changed || rewritten
+		if !rewritten {
+			continue
+		}
+		changed = true
+		// A block records the batch id it rejected, so it must follow the rewritten batch
+		// instead of leaving operator diagnostics on a retired id.
+		if stage.Blocked != nil && previousID != "" && stage.Blocked.BatchID == previousID {
+			stage.Blocked.BatchID = batch.BatchID
+		}
 	}
 	if marker := stage.InFlightBatch; marker != nil &&
 		marker.BatchIndex >= 0 && marker.BatchIndex < len(stage.Batches) &&

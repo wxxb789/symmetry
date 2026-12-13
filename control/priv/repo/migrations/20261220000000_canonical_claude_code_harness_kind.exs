@@ -17,6 +17,14 @@ defmodule SymmetryControl.Repo.Migrations.CanonicalClaudeCodeHarnessKind do
   # whose canonical `claude_code` sibling already holds that attempt moves above the highest
   # attempt held by EITHER alias in the group: only then can it never collide with an
   # unmoved legacy sibling or with a canonical row.
+  #
+  # A source incarnation is only unique per session, so Control can allocate the same
+  # `control_incarnation_seq` in both sessions for two different `source_incarnation_seq`
+  # values. Those coordinates are reserved above the highest one either session used BEFORE
+  # turns are deduplicated on (incarnation_seq, turn_seq); otherwise a legacy turn from
+  # another source incarnation looks like a duplicate of a canonical turn and is dropped.
+  # `room_events` carries its archive coordinates as a MATCH FULL key with ON DELETE SET NULL,
+  # so events on a dropped duplicate turn are repointed at the surviving twin first.
 
   # `legacy` is every `claude` session that a canonical `claude_code` twin already owns.
   @twin """
@@ -74,6 +82,77 @@ defmodule SymmetryControl.Repo.Migrations.CanonicalClaudeCodeHarnessKind do
     FROM collected_sessions AS legacy
     #{@twin}
     WHERE seeded.seeded_from_session_id = legacy.id
+    """,
+    # Turns, citations, archived events and run segments denormalize the control incarnation
+    # coordinate, so the mapping row and every carrier move in one statement; PostgreSQL
+    # settles the composite foreign keys at the end of it.
+    """
+    WITH reserved AS (
+      SELECT incarnation.session_id AS legacy_id,
+             incarnation.source_incarnation_seq,
+             incarnation.control_incarnation_seq AS old_control,
+             (
+               SELECT GREATEST(
+                        COALESCE(max(kept.control_incarnation_seq), 0),
+                        COALESCE((
+                          SELECT max(turn.incarnation_seq)
+                          FROM collected_turns AS turn
+                          WHERE turn.session_id IN (legacy.id, canonical.id)
+                        ), 0)
+                      )
+               FROM collected_session_incarnations AS kept
+               WHERE kept.session_id IN (legacy.id, canonical.id)
+             ) + row_number() OVER (
+               PARTITION BY canonical.id
+               ORDER BY incarnation.source_incarnation_seq
+             ) AS new_control
+      FROM collected_session_incarnations AS incarnation
+      JOIN collected_sessions AS legacy ON legacy.id = incarnation.session_id
+      #{@twin}
+      WHERE EXISTS (
+        SELECT 1
+        FROM collected_session_incarnations AS kept
+        WHERE kept.session_id = canonical.id
+          AND kept.control_incarnation_seq = incarnation.control_incarnation_seq
+          AND kept.source_incarnation_seq <> incarnation.source_incarnation_seq
+      )
+    ), incarnations AS (
+      UPDATE collected_session_incarnations AS incarnation
+      SET control_incarnation_seq = reserved.new_control
+      FROM reserved
+      WHERE incarnation.session_id = reserved.legacy_id
+        AND incarnation.source_incarnation_seq = reserved.source_incarnation_seq
+      RETURNING 1
+    ), turns AS (
+      UPDATE collected_turns AS turn
+      SET incarnation_seq = reserved.new_control
+      FROM reserved
+      WHERE turn.session_id = reserved.legacy_id
+        AND turn.incarnation_seq = reserved.old_control
+      RETURNING 1
+    ), citations AS (
+      UPDATE memory_citations AS citation
+      SET incarnation_seq = reserved.new_control
+      FROM reserved
+      WHERE citation.session_id = reserved.legacy_id
+        AND citation.incarnation_seq = reserved.old_control
+      RETURNING 1
+    ), events AS (
+      UPDATE room_events AS event
+      SET archive_incarnation_seq = reserved.new_control
+      FROM reserved
+      WHERE event.archive_session_id = reserved.legacy_id
+        AND event.archive_incarnation_seq = reserved.old_control
+      RETURNING 1
+    ), segments AS (
+      UPDATE run_session_segments AS segment
+      SET incarnation_seq = reserved.new_control
+      FROM reserved
+      WHERE segment.session_id = reserved.legacy_id
+        AND segment.incarnation_seq = reserved.old_control
+      RETURNING 1
+    )
+    SELECT count(*) FROM reserved
     """,
     """
     DELETE FROM dream_attempt_inputs AS input
@@ -170,6 +249,22 @@ defmodule SymmetryControl.Repo.Migrations.CanonicalClaudeCodeHarnessKind do
       AND twin.turn_seq = legacy_turn.turn_seq
     """,
     """
+    UPDATE room_events AS event
+    SET archive_turn_id = twin.id,
+        archive_session_id = canonical.id,
+        archive_incarnation_seq = twin.incarnation_seq,
+        archive_turn_seq = twin.turn_seq
+    FROM collected_sessions AS legacy
+          #{@twin},
+          collected_turns AS legacy_turn,
+          collected_turns AS twin
+    WHERE event.archive_turn_id = legacy_turn.id
+      AND legacy_turn.session_id = legacy.id
+      AND twin.session_id = canonical.id
+      AND twin.incarnation_seq = legacy_turn.incarnation_seq
+      AND twin.turn_seq = legacy_turn.turn_seq
+    """,
+    """
     DELETE FROM collected_turns AS legacy_turn
     USING collected_sessions AS legacy
           #{@twin},
@@ -227,41 +322,6 @@ defmodule SymmetryControl.Repo.Migrations.CanonicalClaudeCodeHarnessKind do
             OR kept.control_incarnation_seq = incarnation.control_incarnation_seq
           )
       )
-    """,
-    """
-    WITH pending AS (
-      SELECT incarnation.session_id AS legacy_id,
-             incarnation.source_incarnation_seq,
-             canonical.id AS canonical_id,
-             row_number() OVER (
-               PARTITION BY canonical.id
-               ORDER BY incarnation.source_incarnation_seq
-             ) AS slot,
-             (
-               SELECT COALESCE(max(kept.control_incarnation_seq), 0)
-               FROM collected_session_incarnations AS kept
-               WHERE kept.session_id = canonical.id
-             ) AS ceiling
-      FROM collected_session_incarnations AS incarnation
-      JOIN collected_sessions AS legacy ON legacy.id = incarnation.session_id
-      JOIN collected_sessions AS canonical
-        ON canonical.instance_id = legacy.instance_id
-       AND canonical.harness_kind = 'claude_code'
-       AND canonical.native_session_id = legacy.native_session_id
-      WHERE legacy.harness_kind = 'claude'
-        AND NOT EXISTS (
-          SELECT 1
-          FROM collected_session_incarnations AS kept
-          WHERE kept.session_id = canonical.id
-            AND kept.source_incarnation_seq = incarnation.source_incarnation_seq
-        )
-    )
-    UPDATE collected_session_incarnations AS incarnation
-    SET session_id = pending.canonical_id,
-        control_incarnation_seq = pending.ceiling + pending.slot
-    FROM pending
-    WHERE incarnation.session_id = pending.legacy_id
-      AND incarnation.source_incarnation_seq = pending.source_incarnation_seq
     """,
     """
     UPDATE run_session_segments AS segment
