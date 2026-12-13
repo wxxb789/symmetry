@@ -17,7 +17,7 @@ import { fileURLToPath } from "node:url";
  * instance, and prints the exact signed tag command. It never cuts or pushes a tag.
  */
 
-export const DEFAULT_VERSION = "0.2.0";
+export const DEFAULT_VERSION = "0.2.1";
 export const DEFAULT_ENV_FILE = ".env.production";
 export const DEFAULT_COMPOSE_FILE = "compose.production.yaml";
 export const DEFAULT_DAEMON = "symmetryd";

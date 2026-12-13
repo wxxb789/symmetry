@@ -7,7 +7,61 @@ release.
 
 ## [Unreleased]
 
-### Added — Kubernetes readiness primitives and the cloud-agnostic Helm chart
+No unreleased changes yet.
+
+## [0.2.1] - 2026-12-13
+
+### Added — Cloud PostgreSQL 18 authentication and TLS hardening (Goal `0020`, `#405`, `#406`)
+
+- `control` resolves either `DATABASE_URL` or split `PG*` (`PGHOST`, `PGPORT`, `PGDATABASE`,
+  `PGUSER`, `PGPASSWORD`, `PGSSLMODE`, `PGSSLROOTCERT`) with fail-closed production TLS
+  modes (`require`, `verify-ca`, `verify-full`, `prefer`), PEM/DER certificate validation,
+  SNI handling for DNS hosts vs. IP SAN verification, and contradiction checks.
+- Added per-connection dynamic credential refresh through a DBConnection `configure` hook
+  (`SYMMETRY_DB_AUTH_PROVIDER`) supporting Azure Managed/Workload Identity, AWS RDS IAM
+  SigV4, GCP metadata, `token_file`, and HTTP providers with node-scoped miss serialization,
+  `Req`-backed HTTP transport (`redirect: false`, `retry: false`), and secret-free
+  diagnostics.
+- Added TLS-enabled PostgreSQL 18 container verification (`containers.postgres-tls`) and
+  loopback `SSLRequest` tests covering TLS modes, certificate validation, and migrations.
+
+### Added — Multi-mode Docker packaging and `symmetry-solo` (Goal `0021`, `#407`)
+
+- `docker/solo.Dockerfile` builds `ghcr.io/wxxb789/symmetry-solo`: real PostgreSQL 18 plus the
+  production control release in one container behind one `/var/lib/symmetry` volume, with a Go
+  PID 1 supervisor (atomic `initdb` staging, migrations before serving, ordered `SIGTERM`
+  shutdown with `RELEASE_DISTRIBUTION=none`, fail-closed child crashes) and a healthcheck
+  covering PostgreSQL and `/healthz`.
+- `compose.solo.yaml` (with `stop_grace_period: 60s` and `.env.solo.example`) plus the
+  `compose.bundled.yaml` overlay document the solo, bundled-PostgreSQL 18, and
+  external-PostgreSQL 18 deployment modes; `docs/runbooks/deployment.md` compares all three.
+- The release workflow publishes `ghcr.io/wxxb789/symmetry-solo`, and CI runs the zero-human
+  lifecycle smoke (`containers.solo-lifecycle`): cold boot, `/healthz` version from
+  `control/mix.exs`, portal assets, `410 protocol_retired`, Entra auth config, loopback-only
+  PostgreSQL, durable data across stop/start/recreate, and non-zero exits on child death.
+
+### Added — Traefik v3.8.2 default gateway and layered Compose (Goal `0022`, `#408`)
+
+- `compose.production.yaml` runs the pinned `traefik:v3.8.2` edge instead of Nginx.
+  `SYMMETRY_TLS_MODE` selects `custom-cert` (default), `acme-http`, `acme-dns`, or
+  `tailscale`; Compose `configs` render mode-specific static configs, Host-pinned routers
+  (with `certResolver: symmetry` and read-only host socket mount via
+  `SYMMETRY_TAILSCALE_SOCKET_DIR` for `tailscale`), and TLS stores while
+  `docker/traefik/dynamic/policy.yaml` owns middlewares, security headers, CSP, and TLS
+  options.
+- Preserved edge parity: TLS 1.2/1.3 with `sniStrict: true`, unknown `Host` rejected with
+  `404`, permanent HTTP→HTTPS redirect preserving `/.well-known/acme-challenge/`, all five
+  security headers with `frontend/index.html` inline-script CSP hash auditing, raw webhook
+  body forwarding for GitHub HMAC-SHA256, WebSocket `/socket` upgrades, `X-Forwarded-Proto:
+  https` for Azure DevOps ingress with pinned `SYMMETRY_BACKEND_SUBNET`
+  (`172.30.0.0/24`), and `forwardedHeaders.insecure` never enabled.
+- Added `compose.byo-proxy.yaml` BYO opt-out publishing `control` on
+  `127.0.0.1:${SYMMETRY_BIND_PORT}` for Caddy, Nginx, Cloudflare Tunnel, or Envoy, removed
+  `docker/edge-nginx.conf`, and added harness coverage (`containers.traefik-gateway`,
+  `containers.traefik-compose`, `containers.traefik-tls-modes`, `containers.traefik-edge`,
+  `containers.byo-proxy`).
+
+### Added — Kubernetes readiness primitives and cloud-agnostic Helm chart (Goal `0023`, `#409`)
 
 - `control` splits Kubernetes probes without changing existing monitors: `GET /healthz` still
   answers `{"status":"ok","version":"..."}`, `GET /healthz/live` reports process liveness without
@@ -19,7 +73,7 @@ release.
   open no epmd. A set value is trimmed into the DNS query. Bandit binds `{0, 0, 0, 0}` so kubelet
   probes and Service traffic reach every pod, and Oban pins the explicit `Oban.Peers.Database`
   peer (database election, no Erlang distribution required).
-- New cloud-agnostic chart `deploy/helm/symmetry/` (version `0.2.0`, Kubernetes `>=1.29`): external
+- New cloud-agnostic chart `deploy/helm/symmetry/` (version `0.2.1`, Kubernetes `>=1.29`): external
   Secrets only (`secrets.existingSecret` and per-key references), Goal `0020`'s exact
   `PG*`/`SYMMETRY_DB_*` database contract, non-root `65532:65532` security contexts, `/healthz/live`
   and `/healthz/ready` probes, a pre-install/pre-upgrade migration Job that inherits the
@@ -47,93 +101,21 @@ release.
   `azure/setup-helm`. `DNS_CLUSTER_QUERY` joins the production/solo env templates and the Compose
   forwarding audit, and `docs/runbooks/kubernetes.md` documents AKS, EKS, GKE, ACK, external
   Secrets, clustering, and Traefik/BYO Ingress.
-- Goal `0023` is archived after its Stage 3 review: the fresh-install hook deadlock and the
-  EKS/ACK/GKE, security-context, and HPA findings above are fixed on the same branch.
 
-### Added — Traefik v3 default edge and layered Compose
+### Changed — Stitch UI visual and UX fidelity (`#410`)
 
-- `compose.production.yaml` now runs the pinned `traefik:v3.8.2` edge instead of Nginx.
-  `SYMMETRY_TLS_MODE` selects `custom-cert` (default, operator files), `acme-http`,
-  `acme-dns` or `tailscale`; Compose `configs` render the mode's static configuration (including
-  `SYMMETRY_TRAEFIK_TRUSTED_IPS`, `SYMMETRY_TRAEFIK_ACME_EMAIL`, and
-  `SYMMETRY_TRAEFIK_DNS_PROVIDER`), the Host-pinned routers, and the TLS store while
-  `docker/traefik/dynamic/policy.yaml` stays the single home for middlewares, headers, CSP, and
-  TLS options.
-- Edge parity with the retired Nginx configuration: TLS 1.2/1.3 only with `sniStrict: true` on
-  `tls.options.default` (unknown/missing SNI rejected during handshake), unknown `Host` rejected
-  with `404` on both `:80` and `:443`, permanent HTTP→HTTPS redirect for `PHX_HOST` that still
-  answers `/.well-known/acme-challenge/`, all five security headers on every proxied response, no
-  body-rewriting middleware (the smoke forwards a 64 KiB webhook body byte for byte) so GitHub
-  HMAC-SHA256 verification sees the raw bytes, WebSocket `/socket` upgrades, and
-  `X-Forwarded-Proto: https` asserted by Traefik itself so Azure DevOps ingress works with
-  `SYMMETRY_WEBHOOK_TRUSTED_PROXIES`. `forwardedHeaders.insecure` is never enabled; trusted
-  upstream CIDRs stay empty unless `SYMMETRY_TRAEFIK_TRUSTED_IPS` is set.
-- `compose.byo-proxy.yaml` is the BYO opt-out: it never starts Traefik and publishes `control`
-  on `127.0.0.1:${SYMMETRY_BIND_PORT}` for Caddy, Nginx, Cloudflare Tunnel or Envoy. The
-  runbook documents the full reverse-proxy contract with reference snippets, including solo
-  mode behind a host-level proxy.
-- `docker/edge-nginx.conf` is deleted; the BYO reference snippets live in the deployment
-  runbook.
-- New harness coverage: `containers.traefik-gateway` audits every mode file, the shared policy
-  and the Compose rendering; `containers.traefik-compose` resolves the four TLS modes plus the
-  bundled-PG and BYO overlays; `containers.traefik-tls-modes` boots all four modes in
-  `traefik:v3.8.2` with the rendered TLS store and routers and proves each one attempts
-  `PHX_HOST` issuance (unreachable ACME CA, absent tailnet socket), and that a world-readable
-  `acme.json` is refused; `containers.traefik-edge` runs the real stack in `custom-cert` mode
-  (TLS 1.2/1.3, `301`/`308` redirects, five security headers with the hash list from
-  `frontend/index.html`, assets, `410 protocol_retired`, a real `101` WebSocket handshake, webhook
-  trust both ways, unknown Host/SNI); `containers.byo-proxy` proves the overlay starts no Traefik
-  and enforces the trusted-proxy contract. The `release` audit now fails when the edge CSP
-  inline-script hash drifts from `frontend/index.html`.
-
-### Fixed — Traefik v3 tailnet issuance and edge verification
-
-- `tailscale` mode could never obtain a certificate: Traefik's tailnet provider discovers domains
-  only from a router whose `tls.certResolver` names its resolver, so `routers-tailscale` sets
-  `certResolver: symmetry` and the mode renders no TLS store (`defaultGeneratedCert` is ACME-only
-  and would make every handshake fall back to the internal certificate).
-- The stage-1 probe hid that bug by skipping the real store and router configs; it now mounts the
-  rendered files and fails unless the provider logs `Unable to fetch certificate for domain
-  "PHX_HOST"` and the ACME modes log `Unable to obtain ACME certificate for domain`.
-- The host daemon socket is mounted read-only through `SYMMETRY_TAILSCALE_SOCKET_DIR` (placeholder
-  default so other modes never fail) instead of a `TS_AUTHKEY` that did nothing inside the
-  Traefik container; the runbook documents host enrollment and `tailscale cert`.
-- `SYMMETRY_BACKEND_SUBNET` pins the internal `backend` network (default `172.30.0.0/24`) and
-  `.env.production.example` points `SYMMETRY_WEBHOOK_TRUSTED_PROXIES` at it, so Azure DevOps
-  ingress survives `down`/`up`. The runbook states that a host BYO proxy appears as the Compose
-  bridge gateway, never `127.0.0.1`, and shows how to read it.
-- `containers.traefik-edge` replaces the vacuous `/socket` 403 with a live-credential `101`
-  handshake (the same credential without `Upgrade`/`Connection` fails with `400`), asserts the
-  exact inline-script hash on the wire and the `301` GET redirect, and the Cloudflare Tunnel
-  snippet no longer points at the cloudflared container's own loopback.
-
-### Added — multi-mode Docker packaging and `symmetry-solo`
-
-- `docker/solo.Dockerfile` builds `ghcr.io/wxxb789/symmetry-solo`: real PostgreSQL 18 plus the
-  production control release in one container behind one `/var/lib/symmetry` volume, with a Go
-  PID 1 supervisor (idempotent cluster init, migrations before serving, ordered SIGTERM shutdown,
-  fail-closed child crashes) and a healthcheck covering PostgreSQL and `/healthz`.
-- `compose.solo.yaml` with `.env.solo.example`, plus the `compose.bundled.yaml` overlay, document
-  the solo, bundled-PostgreSQL 18 and external-PostgreSQL 18 deployment modes; the deployment
-  runbook compares all three.
-- The release workflow publishes `ghcr.io/wxxb789/symmetry-solo`, and CI builds the image and runs
-  the zero-human lifecycle smoke: cold boot, `/healthz` version from `control/mix.exs`, portal
-  assets, `410 protocol_retired`, Entra auth config, loopback-only PostgreSQL, durable data across
-  `docker stop`/`start`/recreate, and non-zero exits when either managed child dies.
-
-### Fixed — `symmetry-solo` shutdown and first-boot durability
-
-- The solo release starts with `RELEASE_DISTRIBUTION=none`: nothing listens on `4369`, the node
-  cookie cannot open a remote shell, no reparented `epmd` daemon delays shutdown, and graceful
-  stops log a stable `solo: shutdown complete` line before exiting 0 within Docker's default
-  stop grace period.
-- `initdb` now runs in a staging directory that is renamed into place only after success, so an
-  interrupted first boot discards the partial cluster instead of leaving a `PG_VERSION`-bearing
-  volume that later boots would adopt.
-- `SIGTERM`/`SIGINT` during migrations stops the migration child first and then PostgreSQL in
-  dependency order; managed children run in their own process group, and a child that has to be
-  killed makes the container exit non-zero.
-- `compose.solo.yaml` sets `stop_grace_period: 60s` for the ordered shutdown.
+- Restored Stitch visual system and layout rhythm across the Solid 2.0 portal: bound
+  `@ui-sdk/solid` segmented control indicator variables, restored the compact Left Rail footer,
+  account popover, and active sapphire cues, removed opaque canvas overrides, and added
+  `SelectPopover` with full ARIA listbox semantics and keyboard navigation.
+- Refined Workroom header/composer pills, telemetry ribbon (writer lock, branch, OID), live
+  human author/driver display-name resolution, active-only `.tool-shimmer`, collapsible tool
+  trace controls, tabular code line-number gutters, and collapsible Inspector Diff cards with
+  28px virtualized row parity.
+- Compacted Sessions filters into a 32px popover strip with `profileLabel` harness formatting,
+  de-cluttered Dreaming Memory cards and Transcript Reader turns, restored the two-section
+  Instances table with expandable row diagnostics, replaced native Board selects with
+  `SelectPopover`, and removed the redundant Inbox KPI grid.
 
 ## [0.2.0] - 2026-12-12
 
@@ -233,5 +215,6 @@ architecture generation; releases then default to patch bumps (`0.2.1`, `0.2.2`,
 - Release workflow permissions are limited to `contents: write` and `packages: write`
   using the standard `GITHUB_TOKEN`; no long-lived static secrets are required.
 
-[Unreleased]: https://github.com/wxxb789/symmetry/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/wxxb789/symmetry/compare/v0.2.1...HEAD
+[0.2.1]: https://github.com/wxxb789/symmetry/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/wxxb789/symmetry/releases/tag/v0.2.0

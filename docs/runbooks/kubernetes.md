@@ -16,7 +16,7 @@ cloud cluster is contacted by any repository check.
 - PostgreSQL **18** from Goal `0020`: cloud TLS (`PGSSLMODE=verify-full` and a root CA
   bundle) or cloud IAM authentication. PGlite and bundled databases are not supported.
 - A container image tag from the release workflow, for example
-  `ghcr.io/wxxb789/symmetry-control:0.2.0`. `image.tag` defaults to the chart `appVersion`.
+  `ghcr.io/wxxb789/symmetry-control:0.2.1`. `image.tag` defaults to the chart `appVersion`.
 - One externally managed Secret (External Secrets Operator, Secrets Store CSI driver,
   Sealed Secrets, SOPS, or a cloud secret manager). The chart never accepts inline secrets
   and `values.schema.json` rejects them.

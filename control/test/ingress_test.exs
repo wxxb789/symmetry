@@ -96,7 +96,7 @@ defmodule SymmetryControlWeb.IngressTest do
 
   test "healthz and MCP serverInfo report the packaged release version", %{conn: conn} do
     expected = :symmetry_control |> Application.spec(:vsn) |> to_string()
-    assert expected == "0.2.0"
+    assert expected == "0.2.1"
 
     health = get(conn, "/healthz")
     assert health.status == 200

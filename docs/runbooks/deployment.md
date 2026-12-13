@@ -74,7 +74,7 @@ host-level Traefik, Caddy, Nginx or Cloudflare Tunnel (§10.3).
   `tailscale` obtain one automatically (§10.1).
 - An Entra App Registration created with the settings in §3.
 - The release tag or image version you intend to run, for example
-  `ghcr.io/wxxb789/symmetry-control:0.2.0` or `ghcr.io/wxxb789/symmetry-solo:0.2.0`. The
+  `ghcr.io/wxxb789/symmetry-control:0.2.1` or `ghcr.io/wxxb789/symmetry-solo:0.2.1`. The
   Compose files build this checkout by default; set `SYMMETRY_CONTROL_IMAGE` in
   `.env.production` (or `SYMMETRY_SOLO_IMAGE` in `.env.solo`) to run a published image
   instead.
@@ -321,7 +321,7 @@ curl -fsSI https://<PHX_HOST>/portal \
 curl -s -o - -w '\n%{http_code}\n' -X POST https://<PHX_HOST>/api/v1/anything
 ```
 
-Expected: `/healthz` returns `{"status":"ok","version":"0.2.0"}`, `/portal` returns `200`
+Expected: `/healthz` returns `{"status":"ok","version":"0.2.1"}`, `/portal` returns `200`
 with the built Solid shell and all five edge security headers, and `/api/v1/*` returns
 `410` with `{"error":"protocol_retired"}` before any body parsing.
 

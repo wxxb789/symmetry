@@ -7,7 +7,7 @@
 **面向真实工程工作的自托管 AI 编码智能体控制平面。**
 
 [![CI](https://github.com/wxxb789/symmetry/actions/workflows/ci.yml/badge.svg)](https://github.com/wxxb789/symmetry/actions/workflows/ci.yml)
-[![状态: v0.2.0 已发布](https://img.shields.io/badge/status-v0.2.0%20released-blue.svg)](#项目状态)
+[![状态: v0.2.1 已发布](https://img.shields.io/badge/status-v0.2.1%20released-blue.svg)](#项目状态)
 [![许可证: MIT](https://img.shields.io/badge/license-MIT-yellow.svg)](LICENSE)
 [![Elixir 1.20](https://img.shields.io/badge/Elixir-1.20-4B275F?logo=elixir&logoColor=white)](https://elixir-lang.org/)
 [![Go 1.27](https://img.shields.io/badge/Go-1.27-00ADD8?logo=go&logoColor=white)](https://go.dev/)
@@ -23,7 +23,7 @@ Symmetry 是一个**团队原生的工程控制平面与协作工作区**，面�
 
 它不是又一个聊天外壳。Symmetry 将**编排策略**与**机器本地执行**分离：控制平面掌握认证、授权、Workroom、运行栅栏与 PostgreSQL 状态，守护进程则通过原生协议监督已安装的编码智能体 CLI——**Codex**、**Claude Code**、**OMP**、**Pi**、**OmO**、**OpenCode**、**DSH** 与 **Antigravity**——而不是把它们塞进最低公分母式的方言。
 
-> **项目状态：** Symmetry v2（`0011`–`0019`）已合并并验证。`0.2.0` 是首个打标签的版本（标签 `v0.2.0`），按零人工自动化验证政策验收——全栈容器 E2E J1–J6 加上 CI 浏览器测试（[归档](docs/goals/archive/0019-first-release-live-acceptance-and-tag.md)）。真实 Microsoft Entra 租户点击验证仍未执行，作为已披露的外部环境缺口保留。
+> **项目状态：** Symmetry v2（`0011`–`0023`）已合并并验证。当前版本为 **`0.2.1`**（标签 `v0.2.1`），在 `v0.2.0` 基线上新增云端 PostgreSQL 18 认证与 TLS、`symmetry-solo` 单容器镜像、Traefik v3.8.2 默认网关、云无关 Kubernetes Helm Chart 与 Stitch UI 视觉还原，按零人工自动化验证政策验收；真实 Microsoft Entra 租户点击验证仍未执行，作为已披露的外部环境缺口保留。
 
 ## 目录
 
@@ -225,7 +225,7 @@ docker compose -f compose.production.yaml -f compose.byo-proxy.yaml \
   --env-file .env.production up -d --build
 ```
 
-`up -d --build` 会从当前检出编译控制平面镜像。将 `SYMMETRY_CONTROL_IMAGE` 设为已发布标签（例如 `ghcr.io/wxxb789/symmetry-control:0.2.0`），并先执行 `docker compose … pull control control-migrate`，即可改为运行发布镜像；随后 `up -d` 不再构建。
+`up -d --build` 会从当前检出编译控制平面镜像。将 `SYMMETRY_CONTROL_IMAGE` 设为已发布标签（例如 `ghcr.io/wxxb789/symmetry-control:0.2.1`），并先执行 `docker compose … pull control control-migrate`，即可改为运行发布镜像；随后 `up -d` 不再构建。
 
 迁移容器在控制平面启动前执行 `SymmetryControl.Release.migrate()`。轮换 Cloak 密钥时，把旧主密钥的 id/key 保留在 `SYMMETRY_CLOAK_RETIRED_KEY_IDS` / `SYMMETRY_CLOAK_RETIRED_KEYS`，并为 `SYMMETRY_CLOAK_PRIMARY_KEY_ID` 分配新的独立 id，使既有 `AES.GCM.V1.<id>` 密文保持可解密。可选的 Team Dreaming 定价与 PR review 自动化设置也记录在同一模板中。
 
@@ -264,7 +264,7 @@ Chart 随仓库发布；[Kubernetes（Helm）](docs/runbooks/kubernetes.md) 说�
 
 ## 项目状态
 
-> **Symmetry v2 `0.2.0` 是首个打标签的版本（标签 `v0.2.0`），按零人工自动化验证政策验收：Layer 1 检查加上全栈容器 E2E（J1–J6）与 CI 浏览器测试。真实 Microsoft Entra 租户点击验证未执行，作为已披露的外部环境缺口保留（[Goal 0019](docs/goals/archive/0019-first-release-live-acceptance-and-tag.md)）。**
+> **Symmetry v2 当前版本为 `0.2.1`（标签 `v0.2.1`，继 `v0.2.0` 基线之后），按零人工自动化验证政策验收：Layer 1 检查加上全栈容器 E2E（J1–J6）、solo/Traefik/TLS 容器冒烟、Helm 静态审计与 CI 浏览器测试。真实 Microsoft Entra 租户点击验证未执行，作为已披露的外部环境缺口保留（[Goal 0019](docs/goals/archive/0019-first-release-live-acceptance-and-tag.md)）。**
 
 已在 `main` 上实现并持续验证：
 
