@@ -14,6 +14,7 @@ import {
   type JsonRecord,
 } from "./lib/contracts.ts";
 import { scanWireJson } from "../ts/wire-json.ts";
+import { expectedRawCode } from "../ts/schemas.ts";
 import { validators } from "../ts/generated/validators/index.ts";
 
 const ID_BASE = "https://symmetry.dev/contracts/generated/schemas";
@@ -75,17 +76,6 @@ const fixtureFiles = (name: string, bucket: "valid" | "invalid"): string[] => {
   return fs.existsSync(directory)
     ? fs.readdirSync(directory).filter((entry) => entry.endsWith(".json")).sort()
     : [];
-};
-
-const expectedRawCode = (file: string): string => {
-  const name = path.basename(file);
-  if (name.startsWith("duplicate-key")) return "duplicate_key";
-  if (name.startsWith("invalid-utf8")) return "invalid_utf8";
-  if (name.startsWith("lone-") || name.startsWith("malformed-surrogate")) return "invalid_utf8";
-  if (name.startsWith("unsafe-")) return "unsafe_integer";
-  if (name.startsWith("trailing-garbage")) return "trailing_data";
-  if (name.startsWith("oversized")) return "payload_too_large";
-  return "invalid_json";
 };
 
 test("protocol manifest is closed and fully populated", () => {
@@ -195,11 +185,11 @@ test("raw wire corpus verdicts are identical to the declared policy", () => {
       checked += 1;
       if (bucket === "valid") {
         if (!result.ok) throw new Error(`${entry}: expected valid, got ${result.code}`);
-      } else if (result.ok) {
-        throw new Error(`${entry}: expected rejection`);
-      } else if (result.code !== expectedRawCode(entry)) {
-        throw new Error(`${entry}: expected ${expectedRawCode(entry)}, got ${result.code}`);
+        continue;
       }
+      if (result.ok) throw new Error(`${entry}: expected rejection`);
+      const expected = expectedRawCode(entry);
+      if (result.code !== expected) throw new Error(`${entry}: expected ${expected}, got ${result.code}`);
     }
   }
   if (checked < 8) throw new Error(`expected at least 8 raw fixtures, found ${String(checked)}`);

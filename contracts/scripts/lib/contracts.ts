@@ -71,8 +71,6 @@ export const refTarget = (value: unknown): string | null => {
   return base.endsWith(".json") ? base.slice(0, -".json".length) : null;
 };
 
-export const modelRefTarget = (value: unknown): string | null => refTarget(value);
-
 export const anyRefTarget = (value: unknown): string | null => {
   if (!isRecord(value) || typeof value["$ref"] !== "string") return null;
   const base = value["$ref"].split("/").pop() ?? "";

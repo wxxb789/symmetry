@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { isRecord, pascal, type JsonRecord } from "./contracts.ts";
+import { pascal } from "./contracts.ts";
 import type { ErrorCatalogArtifact } from "./errors.ts";
 import type { ProtocolManifest } from "./manifest.ts";
 
@@ -29,7 +29,7 @@ const errorSource = (errors: ErrorCatalogArtifact): string => {
     .join("\n");
   return `${HEADER}package gen
 
-const ProtocolVersion = "2.0.0"
+const ProtocolVersion = ${goString(errors.protocol_version)}
 const ProtocolVersionHeader = "X-Symmetry-Protocol-Version"
 
 type RetryDisposition string
@@ -90,83 +90,10 @@ ${entries}
 `;
 };
 
-const goTypeFor = (schema: unknown, named: Map<string, string>): string => {
-  if (!isRecord(schema)) return "any";
-  const ref = schema["$ref"];
-  if (typeof ref === "string") {
-    const base = ref.split("/").pop() ?? "";
-    const model = base.endsWith(".json") ? base.slice(0, -".json".length) : base;
-    return named.get(model) ?? "map[string]any";
-  }
-  if (typeof schema["const"] === "string" || Array.isArray(schema["enum"])) return "string";
-  if (schema["anyOf"] !== undefined || schema["oneOf"] !== undefined || schema["allOf"] !== undefined) return "any";
-  const type = schema["type"];
-  if (type === "string") return "string";
-  if (type === "integer") return "int64";
-  if (type === "number") return "float64";
-  if (type === "boolean") return "bool";
-  if (type === "array") {
-    const items = goTypeFor(schema["items"], named);
-    return `[]${items === "any" ? "any" : items}`;
-  }
-  if (type === "object" || isRecord(schema["properties"])) return "map[string]any";
-  return "any";
-};
-
-const structFor = (name: string, schema: JsonRecord, named: Map<string, string>): string => {
-  const properties = isRecord(schema["properties"]) ? schema["properties"] : {};
-  const required = new Set(Array.isArray(schema["required"]) ? schema["required"].filter((key): key is string => typeof key === "string") : []);
-  const fields = Object.entries(properties).map(([property, child]) => {
-    const type = goTypeFor(child, named);
-    const optional = !required.has(property);
-    const pointer = optional && ["string", "int64", "float64", "bool"].includes(type);
-    const fieldType = pointer ? `*${type}` : type;
-    const tag = optional && !pointer ? `json:"${property},omitempty"` : `json:"${property}"`;
-    return `\t${pascal(property)} ${fieldType} \`${tag}\``;
-  });
-  return `type ${name} struct {\n${fields.join("\n")}\n}\n`;
-};
-
-const selectSchemas = [
-  "RunFence",
-  "RunCommand",
-  "RoomEvent",
-  "TerminalTransition",
-  "WorktreeClaim",
-  "WorktreeRelease",
-  "WorktreeAck",
-  "WorktreeHeartbeatAck",
-] as const;
-
-const typesSource = (schemas: Map<string, JsonRecord>): string => {
-  const named = new Map<string, string>();
-  for (const name of selectSchemas) named.set(name, name);
-  const pieces = selectSchemas.flatMap((name) => {
-    const schema = schemas.get(name);
-    return schema === undefined ? [] : [structFor(name, schema, named)];
-  });
-  const harnessSchema = schemas.get("HarnessKind");
-  if (harnessSchema !== undefined) {
-    const values = Array.isArray(harnessSchema["enum"])
-      ? harnessSchema["enum"]
-      : Array.isArray(harnessSchema["anyOf"])
-        ? harnessSchema["anyOf"].map((entry) => (isRecord(entry) ? entry["const"] : undefined))
-        : [];
-    const consts = values
-      .filter((value): value is string => typeof value === "string")
-      .map((value) => `\tHarness${goIdentifier(value)} HarnessKind = ${goString(value)}`)
-      .join("\n");
-    pieces.push(`type HarnessKind string\n\nconst (\n${consts}\n)\n`);
-  }
-  return `${HEADER}package gen\n\n${pieces.join("\n")}`;
-};
-
 export const generateGoSources = (
   manifest: ProtocolManifest,
   errors: ErrorCatalogArtifact,
-  schemas: Map<string, JsonRecord>,
 ): Array<{ name: string; source: string }> => [
   { name: "protocol.gen.go", source: formatGo(errorSource(errors)) },
   { name: "routes.gen.go", source: formatGo(routeSource(manifest)) },
-  { name: "types.gen.go", source: formatGo(typesSource(schemas)) },
 ];

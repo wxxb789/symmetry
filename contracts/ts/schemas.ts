@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import type { WireFailureCode } from "./wire-json.ts";
 
 export const DRAFT_2020_12 = "https://json-schema.org/draft/2020-12/schema";
 
@@ -14,6 +15,18 @@ export const generatedSchemaDirectory = (rootDir: string): string =>
   path.join(rootDir, "contracts", "generated", "schemas");
 
 export const fixtureDirectory = (rootDir: string): string => path.join(rootDir, "contracts", "fixtures");
+
+/** The rejection class each raw fixture file name declares, independent of any scanner. */
+export const expectedRawCode = (file: string): WireFailureCode => {
+  const name = path.basename(file);
+  if (name.startsWith("duplicate-key")) return "duplicate_key";
+  if (name.startsWith("invalid-utf8")) return "invalid_utf8";
+  if (name.startsWith("lone-") || name.startsWith("malformed-surrogate")) return "invalid_utf8";
+  if (name.startsWith("unsafe-")) return "unsafe_integer";
+  if (name.startsWith("trailing-garbage")) return "trailing_data";
+  if (name.startsWith("oversized")) return "payload_too_large";
+  return "invalid_json";
+};
 
 export const readSchemaSources = (rootDir: string): Map<string, unknown> => {
   const directory = generatedSchemaDirectory(rootDir);

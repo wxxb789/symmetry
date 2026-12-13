@@ -1,4 +1,4 @@
-import { camel, isRecord, modelRefTarget, schemaNameForModel, type JsonRecord } from "./contracts.ts";
+import { camel, isRecord, refTarget, schemaNameForModel, type JsonRecord } from "./contracts.ts";
 
 export interface ValidatorSource {
   name: string;
@@ -68,11 +68,9 @@ const emitObject = (schema: JsonRecord, context: EmitContext): string => {
   });
   const checks = objectChecks(schema);
   const object =
-    schema["additionalProperties"] === false || Object.keys(properties).length > 0
+    schema["additionalProperties"] === false || fields.length > 0
       ? `v.strictObject({ ${fields.join(", ")} })`
-      : fields.length > 0
-        ? `v.object({ ${fields.join(", ")} })`
-        : "v.record(v.string(), v.unknown())";
+      : "v.record(v.string(), v.unknown())";
   return checks.length === 0 ? object : `v.pipe(${object}, ${checks.join(", ")})`;
 };
 
@@ -113,7 +111,7 @@ const emitSchema = (schema: unknown, context: EmitContext): string => {
   if (schema === false) return "v.never()";
   if (!isRecord(schema)) return "v.unknown()";
 
-  const ref = modelRefTarget(schema);
+  const ref = refTarget(schema);
   if (ref !== null) {
     const local = ref.startsWith("#/$defs/") ? `def${ref.slice("#/$defs/".length).replace(/[^A-Za-z0-9]/g, "")}` : null;
     if (local !== null) return local;

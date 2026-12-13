@@ -7,9 +7,8 @@ import { fileURLToPath } from "node:url";
 import { Ajv2020 } from "ajv/dist/2020.js";
 import addFormats from "ajv-formats";
 import { GENERATED_SCHEMA_DIR, isRecord, listJsonFiles, readJson, type JsonRecord } from "./lib/contracts.ts";
-import { loadRawCorpus, loadSchemaCorpus } from "../ts/schemas.ts";
+import { expectedRawCode, loadRawCorpus, loadSchemaCorpus } from "../ts/schemas.ts";
 import { scanWireJson } from "../ts/wire-json.ts";
-import type { WireFailureCode } from "../ts/wire-json.ts";
 
 const SCRIPT_DIR = path.dirname(fileURLToPath(import.meta.url));
 const ROOT_DIR = path.resolve(SCRIPT_DIR, "../..");
@@ -44,18 +43,6 @@ const run = (label: string, command: string, args: readonly string[], cwd: strin
   }
 };
 
-const expectedRawCode = (file: string): WireFailureCode => {
-  const name = path.basename(file);
-  if (name.startsWith("duplicate-key")) return "duplicate_key";
-  if (name.startsWith("invalid-utf8")) return "invalid_utf8";
-  if (name.startsWith("lone-") || name.startsWith("malformed-surrogate")) return "invalid_utf8";
-  if (name.startsWith("unsafe-")) return "unsafe_integer";
-  if (name.startsWith("trailing-garbage")) return "trailing_data";
-  if (name.startsWith("oversized")) return "payload_too_large";
-  return "invalid_json";
-};
-
-
 const compileAjv = (): Map<string, (data: unknown) => boolean> => {
   const ajv = new Ajv2020({ strict: false, allErrors: false });
   (addFormats as unknown as (instance: Ajv2020) => void)(ajv);
@@ -87,8 +74,9 @@ const bunVerdicts = (): Verdicts => {
     if (fixture.expectedValid ? verdict !== "ok" : verdict === "ok") {
       throw new Error(`${key}: Bun verdict ${verdict} contradicts the fixture bucket`);
     }
-    if (!fixture.expectedValid && verdict !== expectedRawCode(fixture.file)) {
-      throw new Error(`${key}: Bun verdict ${verdict}, expected ${expectedRawCode(fixture.file)}`);
+    const expected = expectedRawCode(fixture.file);
+    if (!fixture.expectedValid && verdict !== expected) {
+      throw new Error(`${key}: Bun verdict ${verdict}, expected ${expected}`);
     }
     verdicts[key] = verdict;
     rawCount += 1;
@@ -148,7 +136,7 @@ const main = (): void => {
     process.execPath,
     [path.join(SCRIPT_DIR, "generate.ts"), "--check"],
     ROOT_DIR,
-    envWithout([]),
+    process.env,
   );
 
   const bun = bunVerdicts();

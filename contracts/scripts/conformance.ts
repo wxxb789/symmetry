@@ -34,32 +34,20 @@ const normalizePath = (value: string): string => {
 };
 
 export const parseRouter = (source: string): HttpEntry[] => {
-  const normalized = source.replace(/,\s*\n\s*/g, ", ");
-  const lines = normalized.split("\n");
-  const stack: Array<{ prefix: string; pipes: string[] }> = [];
+  const stack: string[] = [];
   let prefix = "";
-  let pipes: string[] = [];
   const routes: HttpEntry[] = [];
-  for (const line of lines) {
+  for (const line of source.replace(/,\s*\n\s*/g, ", ").split("\n")) {
     const statement = line.trim();
     const scope = /^scope\s+"([^"]*)"/.exec(statement);
     if (scope !== null) {
-      stack.push({ prefix, pipes });
+      stack.push(prefix);
       prefix = normalizePath(prefix + (scope[1] ?? ""));
-      pipes = [];
-      continue;
-    }
-    const pipe = /^pipe_through\s+\[(.*?)\]/.exec(statement) ?? /^pipe_through\s+(:?[a-z_]+)/.exec(statement);
-    if (pipe !== null) {
-      pipes = [...pipe[1] ?? "", ...(pipe[2] ?? "")].join(" ").match(/:([a-z_]+)/g)?.map((entry) => entry.slice(1)) ?? [];
       continue;
     }
     if (statement === "end") {
       const previous = stack.pop();
-      if (previous !== undefined) {
-        prefix = previous.prefix;
-        pipes = previous.pipes;
-      }
+      if (previous !== undefined) prefix = previous;
       continue;
     }
     const route = /^(get|post|put|patch|delete)\s+"([^"]+)"/.exec(statement);

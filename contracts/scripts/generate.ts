@@ -80,6 +80,24 @@ const LEGACY_SCHEMAS = [
   "worktree-release",
 ] as const;
 
+/** Shared schemas no manifest entry reaches directly, plus the primitives every root references. */
+const PROTOCOL_ROOTS = [
+  "wire-error",
+  "error-code",
+  "retry-disposition",
+  "run-fence",
+  "run-fence-tuple",
+  "phoenix-frame-tuple",
+  "protocol-version",
+  "harness-kind",
+  "uuid",
+  "sha256-hex",
+  "git-oid",
+  "loose-git-oid",
+  "timestamp",
+  "timestamp-nano",
+] as const;
+
 const expectOk = (label: string, result: ReturnType<typeof spawnSync>): void => {
   if (result.error !== undefined) throw new Error(`${label} failed to start: ${result.error.message}`);
   if (result.status !== 0) {
@@ -93,23 +111,6 @@ const compileSpec = (temporary: string): void => {
     encoding: "utf8",
   });
   expectOk("TypeSpec compile", result);
-};
-
-const schemaRefsIn = (schema: unknown, into: Set<string> = new Set()): Set<string> => {
-  if (Array.isArray(schema)) {
-    for (const entry of schema) schemaRefsIn(entry, into);
-    return into;
-  }
-  if (!isRecord(schema)) return into;
-  for (const [key, value] of Object.entries(schema)) {
-    if (key === "$ref" && typeof value === "string") {
-      const match = /(?:^|\/)([^/]+?)(?:\.schema)?\.json$/.exec(value);
-      if (match?.[1] !== undefined) into.add(match[1]);
-      continue;
-    }
-    schemaRefsIn(value, into);
-  }
-  return into;
 };
 
 const writeIfChanged = (file: string, content: string, check: boolean, drift: string[]): void => {
@@ -154,30 +155,14 @@ const build = (): Map<string, string> => {
       compiledSchemas.set(schemaNameFor(model), readJson<unknown>(file));
     }
 
-    const channelModel = [...modelToSchema.entries()].find(([, schemaName]) => schemaName === "channel-contract")?.[0];
-    const channelSchema = channelModel === undefined ? undefined : compiledSchemas.get("channel-contract");
+    const channelSchema = compiledSchemas.get("channel-contract");
     if (!isRecord(channelSchema)) throw new Error("TypeSpec emitted no ChannelContract schema");
 
     const http = buildHttpOperations(openapi);
     if (http.length === 0) throw new Error("TypeSpec emitted no HTTP operations");
     const channels = buildChannels(channelSchema);
     const baseManifest = { protocol_version: PROTOCOL_VERSION, http, channels };
-    const roots = new Set<string>(manifestSchemaNames(baseManifest));
-    roots.add("wire-error");
-    roots.add("error-code");
-    roots.add("retry-disposition");
-    roots.add("run-fence");
-    roots.add("run-fence-tuple");
-    roots.add("phoenix-frame-tuple");
-    roots.add("protocol-version");
-    roots.add("harness-kind");
-    roots.add("uuid");
-    roots.add("sha256-hex");
-    roots.add("git-oid");
-    roots.add("loose-git-oid");
-    roots.add("timestamp");
-    roots.add("timestamp-nano");
-    for (const legacy of LEGACY_SCHEMAS) roots.add(legacy);
+    const roots = new Set<string>([...manifestSchemaNames(baseManifest), ...PROTOCOL_ROOTS, ...LEGACY_SCHEMAS]);
 
     const reachable = new Set<string>();
     const visit = (name: string): void => {
@@ -185,7 +170,7 @@ const build = (): Map<string, string> => {
       const source = compiledSchemas.get(name);
       if (source === undefined) return;
       reachable.add(name);
-      for (const ref of schemaRefsIn(source)) visit(schemaNameFor(ref));
+      for (const ref of collectSchemaRefs(source)) visit(schemaNameFor(ref));
     };
     for (const name of roots) {
       if (!compiledSchemas.has(name)) throw new Error(`declared protocol root ${name} was not emitted by TypeSpec`);
@@ -217,10 +202,9 @@ const build = (): Map<string, string> => {
     outputs.set(path.join(GENERATED_DIR, "protocol-manifest.json"), json(manifest));
     outputs.set(path.join(GENERATED_DIR, "errors.json"), json(errorCatalog));
     for (const [name, schema] of normalized) {
-      outputs.set(path.join(GENERATED_SCHEMA_DIR, `${name}.schema.json`), json(schema));
-    }
-    for (const [name, schema] of normalized) {
-      outputs.set(path.join(DAEMON_SCHEMA_DIR, `${name}.schema.json`), json(schema));
+      const content = json(schema);
+      outputs.set(path.join(GENERATED_SCHEMA_DIR, `${name}.schema.json`), content);
+      outputs.set(path.join(DAEMON_SCHEMA_DIR, `${name}.schema.json`), content);
     }
 
     const validators = generateValidatorSources(normalized);
@@ -255,7 +239,7 @@ export interface WireError {
     expectOk("openapi-typescript", typesScript);
     outputs.set(path.join(GENERATED_TS_DIR, "openapi.d.ts"), fs.readFileSync(typesOutput, "utf8"));
 
-    for (const go of generateGoSources(manifest, errorCatalog, normalized)) {
+    for (const go of generateGoSources(manifest, errorCatalog)) {
       outputs.set(path.join(GENERATED_GO_DIR, go.name), go.source);
     }
     return outputs;
@@ -270,30 +254,12 @@ const main = (): void => {
   const drift: string[] = [];
   for (const [file, content] of outputs) writeIfChanged(file, content, check, drift);
 
-  const expectedSchemas = new Set(
-    [...outputs.keys()]
-      .filter((file) => path.dirname(file) === GENERATED_SCHEMA_DIR)
-      .map((file) => path.basename(file)),
-  );
-  cleanStale(GENERATED_SCHEMA_DIR, expectedSchemas, check, drift);
-  cleanStale(
-    DAEMON_SCHEMA_DIR,
-    new Set(expectedSchemas),
-    check,
-    drift,
-  );
-  const expectedValidators = new Set(
-    [...outputs.keys()]
-      .filter((file) => path.dirname(file) === GENERATED_VALIDATOR_DIR)
-      .map((file) => path.basename(file)),
-  );
-  cleanStale(GENERATED_VALIDATOR_DIR, expectedValidators, check, drift);
-  const expectedGo = new Set(
-    [...outputs.keys()]
-      .filter((file) => path.dirname(file) === GENERATED_GO_DIR)
-      .map((file) => path.basename(file)),
-  );
-  cleanStale(GENERATED_GO_DIR, expectedGo, check, drift);
+  for (const directory of [GENERATED_SCHEMA_DIR, DAEMON_SCHEMA_DIR, GENERATED_VALIDATOR_DIR, GENERATED_GO_DIR]) {
+    const expected = [...outputs.keys()]
+      .filter((file) => path.dirname(file) === directory)
+      .map((file) => path.basename(file));
+    cleanStale(directory, new Set(expected), check, drift);
+  }
 
   if (drift.length > 0) {
     console.error("generated protocol artifacts drift:");

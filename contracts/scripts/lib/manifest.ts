@@ -156,12 +156,13 @@ const channelFrom = (topicKey: string, contract: unknown): ChannelOperation => {
   const join = get("join");
   const joinReply = get("join_reply");
   const control = get("control_events");
+  const bodyCap = get("body_cap_bytes");
   return {
     topic: literal(contract, "topic"),
     producer: literal(contract, "producer"),
     credential: literal(contract, "credential"),
     idempotency: literal(contract, "idempotency"),
-    body_cap_bytes: typeof get("body_cap_bytes") === "number" ? (get("body_cap_bytes") as number) : 0,
+    body_cap_bytes: typeof bodyCap === "number" ? bodyCap : 0,
     join:
       join === undefined
         ? null
@@ -188,11 +189,14 @@ export const manifestSchemaNames = (manifest: Omit<ProtocolManifest, "shared_sch
   const names = new Set<string>();
   for (const operation of manifest.http) {
     if (operation.request_schema !== null) names.add(operation.request_schema);
-    if (operation.response?.schema !== null && operation.response?.schema !== undefined) names.add(operation.response.schema);
+    const responseSchema = operation.response?.schema;
+    if (responseSchema != null) names.add(responseSchema);
   }
   for (const channel of manifest.channels) {
-    if (channel.join?.request !== null && channel.join?.request !== undefined) names.add(channel.join.request);
-    if (channel.join?.reply !== null && channel.join?.reply !== undefined) names.add(channel.join.reply);
+    const joinRequest = channel.join?.request;
+    const joinReply = channel.join?.reply;
+    if (joinRequest != null) names.add(joinRequest);
+    if (joinReply != null) names.add(joinReply);
     for (const event of [...channel.inbound, ...channel.outbound, ...channel.replies]) {
       if (event.schema !== null) names.add(event.schema);
     }

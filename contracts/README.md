@@ -20,7 +20,7 @@ v2 wire protocol. It declares every HTTP operation (`/api/v2/*`, `/portal/api/*`
 | `contracts/ts/generated/errors.ts` | Static error codes and retry dispositions |
 | `contracts/ts/generated/validators/` | Compile-time static zero-`eval` `valibot` validators |
 | `daemon/internal/contracts/schemas/` | Byte-identical Draft 2020-12 copies for Go `//go:embed` |
-| `daemon/internal/contracts/gen/` | Thin Go bindings: protocol version, error catalog, routes and shared structs |
+| `daemon/internal/contracts/gen/` | Thin Go bindings: protocol version, error catalog and HTTP route table |
 | `contracts/fixtures/schema/<schema>/{valid,invalid}` | Shared cross-runtime verdict corpus |
 | `contracts/fixtures/raw/{valid,invalid}` | Raw-wire scanner corpus |
 

@@ -4,24 +4,12 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { test } from "bun:test";
 import { scanWireJson } from "../ts/wire-json.ts";
-import type { WireFailureCode } from "../ts/wire-json.ts";
-import { DRAFT_2020_12, assertDraft2020, loadRawCorpus, loadSchemaCorpus, readSchemaSources } from "../ts/schemas.ts";
+import { DRAFT_2020_12, assertDraft2020, expectedRawCode, loadRawCorpus, loadSchemaCorpus, readSchemaSources } from "../ts/schemas.ts";
 
 const SCRIPT_DIR = path.dirname(fileURLToPath(import.meta.url));
 const ROOT_DIR = path.resolve(SCRIPT_DIR, "../..");
 const GENERATED_DIR = path.join(ROOT_DIR, "contracts", "generated", "schemas");
 const DAEMON_DIR = path.join(ROOT_DIR, "daemon", "internal", "contracts", "schemas");
-
-const expectedRawCode = (file: string): WireFailureCode => {
-  const name = path.basename(file);
-  if (name.startsWith("duplicate-key")) return "duplicate_key";
-  if (name.startsWith("invalid-utf8")) return "invalid_utf8";
-  if (name.startsWith("lone-") || name.startsWith("malformed-surrogate")) return "invalid_utf8";
-  if (name.startsWith("unsafe-")) return "unsafe_integer";
-  if (name.startsWith("trailing-garbage")) return "trailing_data";
-  if (name.startsWith("oversized")) return "payload_too_large";
-  return "invalid_json";
-};
 
 test("every generated schema declares JSON Schema Draft 2020-12", () => {
   assert.deepEqual(assertDraft2020(ROOT_DIR), []);

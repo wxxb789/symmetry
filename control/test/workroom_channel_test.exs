@@ -119,13 +119,7 @@ defmodule SymmetryControlWeb.WorkroomChannelTest do
     delta = join_room(socket, ctx.room, %{"after_seq" => first.seq, "redaction_version" => 0})
 
     assert delta["mode"] == "delta"
-    case SymmetryControl.Contracts.validate(:workroom_join, delta, SymmetryControl.Settings.contracts_dir()) do
-      :ok ->
-        :ok
-
-      {:error, _kind, detail} ->
-        flunk(detail)
-    end
+    assert :ok = SymmetryControl.Contracts.validate(:workroom_join, delta, SymmetryControl.Settings.contracts_dir())
     assert Enum.map(delta["events"], & &1["seq"]) == [second.seq]
     assert delta["active_turns"] == [%{"run_id" => ctx.run.run_id, "turn_id" => ctx.turn.turn_id}]
 

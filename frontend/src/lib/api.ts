@@ -1,5 +1,5 @@
 import * as v from "valibot";
-import { PROTOCOL_VERSION, PROTOCOL_VERSION_HEADER, retryDisposition, type RetryDisposition } from "./protocol.ts";
+import { PROTOCOL_VERSION, PROTOCOL_VERSION_HEADER, retryDisposition, wireErrorCode, type RetryDisposition } from "./protocol.ts";
 import { decodeWire, WIRE_MAX_BYTES, type WireError } from "./wire-json.ts";
 
 export type ApiError =
@@ -21,14 +21,7 @@ export function setCsrfToken(token: string | null): void {
 }
 
 export function isGroupRevalidationError(error: ApiError): boolean {
-  return (
-    error.kind === "http" &&
-    error.status === 403 &&
-    typeof error.body === "object" &&
-    error.body !== null &&
-    "error" in error.body &&
-    (error.body as Record<string, unknown>)["error"] === "group_revalidation_required"
-  );
+  return error.kind === "http" && error.status === 403 && wireErrorCode(error.body) === "group_revalidation_required";
 }
 
 /** Subscribes to same-origin HTTP 403 `group_revalidation_required` responses across API calls. */
