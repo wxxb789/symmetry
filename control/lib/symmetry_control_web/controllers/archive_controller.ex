@@ -19,14 +19,12 @@ defmodule SymmetryControlWeb.ArchiveController do
     case Wire.decode_ingest(raw, encoding, Settings.contracts_dir()) do
       {:ok, body} ->
         case Ingest.ingest(conn.assigns.credential, body) do
-          {:ok, response} -> json(conn, response)
+          {:ok, response} -> Protocol.json(conn, :ok, response)
           {:error, reason} -> ingest_error(conn, reason)
         end
 
       {:error, failure} ->
-        conn
-        |> put_status(failure.status)
-        |> json(%{"error" => failure.code, "detail" => failure.detail})
+        WireErrors.error(conn, failure.code, status: failure.status, detail: failure.detail)
     end
   end
 
@@ -34,7 +32,7 @@ defmodule SymmetryControlWeb.ArchiveController do
     case Protocol.decode(conn) do
       {:ok, body} ->
         case Quarantine.quarantine(conn.assigns.credential, body) do
-          {:ok, result} -> json(conn, result)
+          {:ok, result} -> Protocol.json(conn, :ok, result)
           {:error, :forbidden} -> WireErrors.error(conn, :forbidden)
           {:error, :project_not_found} -> WireErrors.error(conn, :project_not_found)
           {:error, _reason} -> WireErrors.error(conn, :quarantine_rejected)
@@ -49,7 +47,7 @@ defmodule SymmetryControlWeb.ArchiveController do
     case Protocol.decode(conn) do
       {:ok, body} ->
         case Recall.search(conn.assigns.credential, body["scope"] || "turns", body) do
-          {:ok, result} -> json(conn, result)
+          {:ok, result} -> Protocol.json(conn, :ok, result)
           {:error, %{status: status, code: code}} -> WireErrors.error(conn, code, status: status)
         end
 
@@ -61,7 +59,7 @@ defmodule SymmetryControlWeb.ArchiveController do
   def dream(conn, %{"project_id" => project_id}) do
     if project_allowed?(conn.assigns.credential, project_id) do
       case Dreaming.enqueue(project_id) do
-        {:ok, job} -> conn |> put_status(:accepted) |> json(%{"job_id" => job.id, "project_id" => project_id})
+        {:ok, job} -> Protocol.json(conn, :accepted, %{"job_id" => job.id, "project_id" => project_id})
         {:error, _reason} -> WireErrors.error(conn, :dream_enqueue_failed)
       end
     else
@@ -123,12 +121,12 @@ defmodule SymmetryControlWeb.ArchiveController do
 
   def memory_notes(conn, _params) do
     case Lifecycle.list(conn.assigns.credential) do
-      {:ok, notes} -> json(conn, %{"notes" => notes})
+      {:ok, notes} -> Protocol.json(conn, :ok, %{"notes" => notes})
       {:error, :forbidden} -> WireErrors.error(conn, :forbidden)
     end
   end
 
-  defp respond_lifecycle(conn, {:ok, result}), do: json(conn, result)
+  defp respond_lifecycle(conn, {:ok, result}), do: Protocol.json(conn, :ok, result)
   defp respond_lifecycle(conn, {:error, :forbidden}), do: WireErrors.error(conn, :not_found)
   defp respond_lifecycle(conn, {:error, reason}) when is_atom(reason), do: WireErrors.error(conn, reason)
 

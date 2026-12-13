@@ -17,21 +17,21 @@ defmodule SymmetryControlWeb.GddController do
       |> Gdd.list_intents_for_instance(limit: limit, mode: mode)
       |> Enum.map(&serialize_intent/1)
 
-    conn |> put_status(:ok) |> json(%{"intents" => intents})
+    Protocol.json(conn, :ok, %{"intents" => intents})
   end
 
   def stage_requests(conn, params) do
     requests =
       Gdd.list_stage_requests_for_instance(conn.assigns.credential.instance_id, limit: positive_limit(params))
 
-    conn |> put_status(:ok) |> json(%{"requests" => requests})
+    Protocol.json(conn, :ok, %{"requests" => requests})
   end
 
   def freeze_subject(conn, %{"run_id" => run_id}) do
     with {:ok, body} <- Protocol.decode(conn),
          {:ok, result} <-
            Gdd.freeze_run_subject(run_id, conn.assigns.credential.instance_id, body["subject_commit_oid"]) do
-      conn |> put_status(:ok) |> json(result)
+      Protocol.json(conn, :ok, result)
     else
       {:error, code, message} -> WireErrors.malformed(conn, code, message)
       {:error, reason} -> WireErrors.error(conn, reason)
@@ -41,9 +41,11 @@ defmodule SymmetryControlWeb.GddController do
   def create(conn, _params) do
     with {:ok, body} <- Protocol.decode(conn),
          {:ok, intent, outcome} <- Gdd.create_intent(body, conn.assigns.credential) do
-      conn
-      |> put_status(if(outcome == :created, do: :created, else: :ok))
-      |> json(Map.put(serialize_intent(intent), "outcome", outcome_string(outcome)))
+      Protocol.json(
+        conn,
+        if(outcome == :created, do: :created, else: :ok),
+        Map.put(serialize_intent(intent), "outcome", outcome_string(outcome))
+      )
     else
       {:error, code, message} -> WireErrors.malformed(conn, code, message)
       {:error, reason} -> WireErrors.error(conn, reason)
@@ -57,9 +59,11 @@ defmodule SymmetryControlWeb.GddController do
       admission_disposition =
         if disposition == :replay_readback_only, do: "replay_readback_only", else: "fresh"
 
-      conn
-      |> put_status(:ok)
-      |> json(Map.put(serialize_intent(intent), "admission_disposition", admission_disposition))
+      Protocol.json(
+        conn,
+        :ok,
+        Map.put(serialize_intent(intent), "admission_disposition", admission_disposition)
+      )
     else
       {:error, code, message} -> WireErrors.malformed(conn, code, message)
       {:error, reason} -> WireErrors.error(conn, reason)
@@ -77,9 +81,7 @@ defmodule SymmetryControlWeb.GddController do
                envelope: body
              ) do
           {:ok, intent, outcome} ->
-            conn
-            |> put_status(:ok)
-            |> json(Map.put(serialize_intent(intent), "outcome", outcome_string(outcome)))
+            Protocol.json(conn, :ok, Map.put(serialize_intent(intent), "outcome", outcome_string(outcome)))
 
           {:error, reason} ->
             WireErrors.error(conn, reason)
@@ -93,7 +95,7 @@ defmodule SymmetryControlWeb.GddController do
   def grant_confirmation(conn, %{"task_id" => task_id}) do
     with {:ok, body} <- Protocol.decode(conn),
          {:ok, grant} <- Gdd.grant_human_confirmation(task_id, conn.assigns.credential, body) do
-      conn |> put_status(:created) |> json(grant)
+      Protocol.json(conn, :created, grant)
     else
       {:error, code, message} -> WireErrors.malformed(conn, code, message)
       {:error, reason} -> WireErrors.error(conn, reason)

@@ -18,6 +18,11 @@ type ApproveToolRequest struct {
 	ClientCommandId   string `json:"client_command_id"`
 }
 
+type ArchiveDreamReceipt struct {
+	JobId     any    `json:"job_id"`
+	ProjectId string `json:"project_id"`
+}
+
 type ArchiveDreamRequest struct {
 	Reason *string `json:"reason,omitempty"`
 }
@@ -36,6 +41,30 @@ type ArchiveIngestResponse struct {
 	Sessions      []any  `json:"sessions"`
 }
 
+type ArchiveMemoryNoteList struct {
+	Notes []ArchiveMemoryNoteSummary `json:"notes"`
+}
+
+type ArchiveMemoryNoteRevisionView struct {
+	NoteId      string  `json:"note_id"`
+	RevisionId  string  `json:"revision_id"`
+	Revision    *int64  `json:"revision,omitempty"`
+	Disposition *string `json:"disposition,omitempty"`
+	State       *string `json:"state,omitempty"`
+	LockVersion int64   `json:"lock_version"`
+}
+
+type ArchiveMemoryNoteSummary struct {
+	NoteId      string  `json:"note_id"`
+	Slug        *string `json:"slug"`
+	State       string  `json:"state"`
+	Category    *string `json:"category"`
+	RevisionId  string  `json:"revision_id"`
+	Disposition string  `json:"disposition"`
+	Title       *string `json:"title"`
+	SummaryLine *string `json:"summary_line"`
+}
+
 type ArchiveMutationRequest struct {
 	Reason              *string `json:"reason,omitempty"`
 	Body                *string `json:"body,omitempty"`
@@ -46,6 +75,23 @@ type ArchiveMutationRequest struct {
 	BaseRevisionId      *string `json:"base_revision_id,omitempty"`
 	ByNoteId            *string `json:"by_note_id,omitempty"`
 	ExpectedDisposition *string `json:"expected_disposition,omitempty"`
+}
+
+type ArchiveQuarantineReceipt struct {
+	AffectedSessions     []any `json:"affected_sessions"`
+	FlaggedCredentialIds []any `json:"flagged_credential_ids"`
+	QuarantinedTurns     int64 `json:"quarantined_turns"`
+	RedactedRevisions    []any `json:"redacted_revisions"`
+	RevokedLeaseCount    int64 `json:"revoked_lease_count"`
+	RotationFlagged      bool  `json:"rotation_flagged"`
+	TurnIds              []any `json:"turn_ids"`
+}
+
+type ArchiveSearchReceipt struct {
+	Scope      string  `json:"scope"`
+	Truncated  bool    `json:"truncated"`
+	NextCursor *string `json:"next_cursor,omitempty"`
+	Turns      []any   `json:"turns"`
 }
 
 type ArchiveSearchRequest struct {
@@ -62,6 +108,12 @@ type ArchiveSearchRequest struct {
 	Since          *string `json:"since,omitempty"`
 	Limit          *int64  `json:"limit,omitempty"`
 	Cursor         *string `json:"cursor,omitempty"`
+}
+
+type ArchiveSupersedeNoteView struct {
+	NoteId             string `json:"note_id"`
+	SupersededByNoteId string `json:"superseded_by_note_id"`
+	LockVersion        int64  `json:"lock_version"`
 }
 
 type ArchiveTurn struct {
@@ -165,6 +217,30 @@ type FleetPresenceState struct {
 	Presences any `json:"presences"`
 }
 
+type GddAdmittedIntentView struct {
+	Id                               string  `json:"id"`
+	SchemaVersion                    string  `json:"schema_version"`
+	TaskId                           string  `json:"task_id"`
+	ModeGeneration                   int64   `json:"mode_generation"`
+	Stage                            string  `json:"stage"`
+	SubjectCommitOid                 string  `json:"subject_commit_oid"`
+	ContractRev                      int64   `json:"contract_rev"`
+	CheckPolicySha256                string  `json:"check_policy_sha256"`
+	BundleRevisionId                 string  `json:"bundle_revision_id"`
+	AdmittedInstanceId               *string `json:"admitted_instance_id,omitempty"`
+	AdmittedRunId                    *string `json:"admitted_run_id,omitempty"`
+	ActionKey                        string  `json:"action_key"`
+	Destination                      any     `json:"destination,omitempty"`
+	HumanGrant                       any     `json:"human_grant,omitempty"`
+	IsolatedVcsCustodyVerified       *bool   `json:"isolated_vcs_custody_verified,omitempty"`
+	IsolatedVcsProvider              *string `json:"isolated_vcs_provider,omitempty"`
+	IsolatedVcsPrincipal             *string `json:"isolated_vcs_principal,omitempty"`
+	IsolatedVcsCredentialFingerprint *string `json:"isolated_vcs_credential_fingerprint,omitempty"`
+	State                            string  `json:"state"`
+	RemoteReceipt                    any     `json:"remote_receipt,omitempty"`
+	AdmissionDisposition             string  `json:"admission_disposition"`
+}
+
 type GddControlAction struct {
 	SchemaVersion          string   `json:"schema_version"`
 	Action                 string   `json:"action"`
@@ -175,7 +251,36 @@ type GddControlAction struct {
 	ClientCommandId        *string  `json:"client_command_id,omitempty"`
 }
 
+type GddCreatedIntentView struct {
+	Id                               string  `json:"id"`
+	SchemaVersion                    string  `json:"schema_version"`
+	TaskId                           string  `json:"task_id"`
+	ModeGeneration                   int64   `json:"mode_generation"`
+	Stage                            string  `json:"stage"`
+	SubjectCommitOid                 string  `json:"subject_commit_oid"`
+	ContractRev                      int64   `json:"contract_rev"`
+	CheckPolicySha256                string  `json:"check_policy_sha256"`
+	BundleRevisionId                 string  `json:"bundle_revision_id"`
+	AdmittedInstanceId               *string `json:"admitted_instance_id,omitempty"`
+	AdmittedRunId                    *string `json:"admitted_run_id,omitempty"`
+	ActionKey                        string  `json:"action_key"`
+	Destination                      any     `json:"destination,omitempty"`
+	HumanGrant                       any     `json:"human_grant,omitempty"`
+	IsolatedVcsCustodyVerified       *bool   `json:"isolated_vcs_custody_verified,omitempty"`
+	IsolatedVcsProvider              *string `json:"isolated_vcs_provider,omitempty"`
+	IsolatedVcsPrincipal             *string `json:"isolated_vcs_principal,omitempty"`
+	IsolatedVcsCredentialFingerprint *string `json:"isolated_vcs_credential_fingerprint,omitempty"`
+	State                            string  `json:"state"`
+	RemoteReceipt                    any     `json:"remote_receipt,omitempty"`
+	Outcome                          string  `json:"outcome"`
+}
+
 type GddFreezeSubjectRequest struct {
+	SubjectCommitOid string `json:"subject_commit_oid"`
+}
+
+type GddFreezeSubjectView struct {
+	RunId            string `json:"run_id"`
 	SubjectCommitOid string `json:"subject_commit_oid"`
 }
 
@@ -185,9 +290,27 @@ type GddHumanGrantRequest struct {
 	ClientCommandId *string `json:"client_command_id,omitempty"`
 }
 
+type GddHumanGrantView struct {
+	GrantId         string `json:"grant_id"`
+	TaskId          string `json:"task_id"`
+	ActionKey       string `json:"action_key"`
+	Provider        string `json:"provider"`
+	DestinationRepo string `json:"destination_repo"`
+	TargetBranch    string `json:"target_branch"`
+	GrantedBy       string `json:"granted_by"`
+}
+
 type GddIntentAdmit struct {
 	SchemaVersion *string `json:"schema_version,omitempty"`
 	RunId         string  `json:"run_id"`
+}
+
+type GddPendingIntentsView struct {
+	Intents []GddStageIntentView `json:"intents"`
+}
+
+type GddPendingStageRequestsView struct {
+	Requests []GddStageRequestView `json:"requests"`
 }
 
 type GddPublicationResult struct {
@@ -198,6 +321,30 @@ type GddPublicationResult struct {
 	SubjectCommitOid string `json:"subject_commit_oid"`
 	State            string `json:"state"`
 	RemoteReceipt    any    `json:"remote_receipt"`
+}
+
+type GddReconciledIntentView struct {
+	Id                               string  `json:"id"`
+	SchemaVersion                    string  `json:"schema_version"`
+	TaskId                           string  `json:"task_id"`
+	ModeGeneration                   int64   `json:"mode_generation"`
+	Stage                            string  `json:"stage"`
+	SubjectCommitOid                 string  `json:"subject_commit_oid"`
+	ContractRev                      int64   `json:"contract_rev"`
+	CheckPolicySha256                string  `json:"check_policy_sha256"`
+	BundleRevisionId                 string  `json:"bundle_revision_id"`
+	AdmittedInstanceId               *string `json:"admitted_instance_id,omitempty"`
+	AdmittedRunId                    *string `json:"admitted_run_id,omitempty"`
+	ActionKey                        string  `json:"action_key"`
+	Destination                      any     `json:"destination,omitempty"`
+	HumanGrant                       any     `json:"human_grant,omitempty"`
+	IsolatedVcsCustodyVerified       *bool   `json:"isolated_vcs_custody_verified,omitempty"`
+	IsolatedVcsProvider              *string `json:"isolated_vcs_provider,omitempty"`
+	IsolatedVcsPrincipal             *string `json:"isolated_vcs_principal,omitempty"`
+	IsolatedVcsCredentialFingerprint *string `json:"isolated_vcs_credential_fingerprint,omitempty"`
+	State                            string  `json:"state"`
+	RemoteReceipt                    any     `json:"remote_receipt,omitempty"`
+	Outcome                          string  `json:"outcome"`
 }
 
 type GddStageIntent struct {
@@ -223,6 +370,44 @@ type GddStageIntent struct {
 	IsolatedVcsCredentialFingerprint *string `json:"isolated_vcs_credential_fingerprint,omitempty"`
 	State                            string  `json:"state"`
 	RemoteReceipt                    any     `json:"remote_receipt,omitempty"`
+}
+
+type GddStageIntentView struct {
+	Id                               string  `json:"id"`
+	SchemaVersion                    string  `json:"schema_version"`
+	TaskId                           string  `json:"task_id"`
+	ModeGeneration                   int64   `json:"mode_generation"`
+	Stage                            string  `json:"stage"`
+	SubjectCommitOid                 string  `json:"subject_commit_oid"`
+	ContractRev                      int64   `json:"contract_rev"`
+	CheckPolicySha256                string  `json:"check_policy_sha256"`
+	BundleRevisionId                 string  `json:"bundle_revision_id"`
+	AdmittedInstanceId               *string `json:"admitted_instance_id,omitempty"`
+	AdmittedRunId                    *string `json:"admitted_run_id,omitempty"`
+	ActionKey                        string  `json:"action_key"`
+	Destination                      any     `json:"destination,omitempty"`
+	HumanGrant                       any     `json:"human_grant,omitempty"`
+	IsolatedVcsCustodyVerified       *bool   `json:"isolated_vcs_custody_verified,omitempty"`
+	IsolatedVcsProvider              *string `json:"isolated_vcs_provider,omitempty"`
+	IsolatedVcsPrincipal             *string `json:"isolated_vcs_principal,omitempty"`
+	IsolatedVcsCredentialFingerprint *string `json:"isolated_vcs_credential_fingerprint,omitempty"`
+	State                            string  `json:"state"`
+	RemoteReceipt                    any     `json:"remote_receipt,omitempty"`
+}
+
+type GddStageRequestView struct {
+	ExecutionRequestId string  `json:"execution_request_id"`
+	WorkroomId         *string `json:"workroom_id,omitempty"`
+	TaskId             *string `json:"task_id,omitempty"`
+	Kind               *string `json:"kind,omitempty"`
+	Stage              *string `json:"stage,omitempty"`
+	AccessMode         *string `json:"access_mode,omitempty"`
+	ModeGeneration     *int64  `json:"mode_generation,omitempty"`
+	ContractRev        *int64  `json:"contract_rev,omitempty"`
+	CheckPolicySha256  *string `json:"check_policy_sha256,omitempty"`
+	BundleRevisionId   *string `json:"bundle_revision_id,omitempty"`
+	WorktreePath       *string `json:"worktree_path,omitempty"`
+	SeedPayload        any     `json:"seed_payload"`
 }
 
 type HarnessApproval struct {
@@ -317,8 +502,28 @@ type HarnessTeamCredential struct {
 	Value         string `json:"value"`
 }
 
+type HealthStatus struct {
+	Status  string `json:"status"`
+	Version string `json:"version"`
+}
+
+type InstancePosterAuthorizationView struct {
+	InstanceId      string  `json:"instance_id"`
+	DedicatedPoster bool    `json:"dedicated_poster"`
+	PosterProvider  *string `json:"poster_provider,omitempty"`
+	PosterActor     *string `json:"poster_actor,omitempty"`
+}
+
 type InstanceRevokeRequest struct {
 	Reason *string `json:"reason,omitempty"`
+}
+
+type InstanceVcsCustodyView struct {
+	InstanceId                       string  `json:"instance_id"`
+	IsolatedVcsCustodyVerified       bool    `json:"isolated_vcs_custody_verified"`
+	IsolatedVcsProvider              *string `json:"isolated_vcs_provider,omitempty"`
+	IsolatedVcsPrincipal             *string `json:"isolated_vcs_principal,omitempty"`
+	IsolatedVcsCredentialFingerprint *string `json:"isolated_vcs_credential_fingerprint,omitempty"`
 }
 
 type LoginSessionRequest struct {
@@ -361,18 +566,6 @@ type OperationAck struct {
 	Replayed *bool   `json:"replayed,omitempty"`
 }
 
-type OperationReceipt struct {
-	Outcome      *string `json:"outcome,omitempty"`
-	Replayed     *bool   `json:"replayed,omitempty"`
-	Seq          *int64  `json:"seq,omitempty"`
-	RoomSeq      *int64  `json:"room_seq,omitempty"`
-	EventId      *string `json:"event_id,omitempty"`
-	ClientMsgId  *string `json:"client_msg_id,omitempty"`
-	EpochId      *string `json:"epoch_id,omitempty"`
-	Dispositions any     `json:"dispositions,omitempty"`
-	Receipt      any     `json:"receipt,omitempty"`
-}
-
 type PauseTakeoverRequest struct {
 	TaskId                 *string `json:"task_id,omitempty"`
 	ExpectedDriverRevision int64   `json:"expected_driver_revision"`
@@ -389,10 +582,234 @@ type PinMemoryNoteRequest struct {
 	ExpectedLockVersion *int64 `json:"expected_lock_version,omitempty"`
 }
 
-type PortalPage struct {
-	Items      []any   `json:"items"`
+type PortalActiveRun struct {
+	RunId        string  `json:"run_id"`
+	AccessMode   string  `json:"access_mode"`
+	AgentProfile *string `json:"agent_profile,omitempty"`
+	ActiveTurnId *string `json:"active_turn_id,omitempty"`
+	State        string  `json:"state"`
+}
+
+type PortalAllowedActions struct {
+	CanTakeover    bool `json:"can_takeover"`
+	CanSwitchAgent bool `json:"can_switch_agent"`
+	CanCancel      bool `json:"can_cancel"`
+	CanUpdateState bool `json:"can_update_state"`
+	IsDriver       bool `json:"is_driver"`
+	DisabledReason any  `json:"disabled_reason"`
+}
+
+type PortalArchiveSessionsView struct {
+	Mode            *string `json:"mode"`
+	Query           *string `json:"query"`
+	Projects        []any   `json:"projects"`
+	Members         []any   `json:"members"`
+	Sessions        []any   `json:"sessions"`
+	TurnHits        []any   `json:"turn_hits"`
+	HasMore         bool    `json:"has_more"`
+	NextCursor      *string `json:"next_cursor,omitempty"`
+	TurnsHasMore    bool    `json:"turns_has_more"`
+	TurnsNextCursor *string `json:"turns_next_cursor,omitempty"`
+}
+
+type PortalBoardView struct {
+	Projects   []PortalProjectRef      `json:"projects"`
+	Tasks      []PortalTaskView        `json:"tasks"`
+	HasMore    bool                    `json:"has_more"`
+	NextCursor *string                 `json:"next_cursor,omitempty"`
+	Workrooms  []PortalWorkroomSummary `json:"workrooms"`
+}
+
+type PortalCreatedTaskView struct {
+	Id                  string               `json:"id"`
+	WorkroomId          string               `json:"workroom_id"`
+	ProjectId           string               `json:"project_id"`
+	ProjectSlug         string               `json:"project_slug"`
+	Reference           string               `json:"reference"`
+	Number              int64                `json:"number"`
+	Title               string               `json:"title"`
+	State               string               `json:"state"`
+	LockVersion         int64                `json:"lock_version"`
+	ExecutionMode       string               `json:"execution_mode"`
+	DriverUserId        string               `json:"driver_user_id"`
+	DriverRevision      int64                `json:"driver_revision"`
+	DefaultAgentProfile string               `json:"default_agent_profile"`
+	StateVersion        int64                `json:"state_version"`
+	AllowedActions      PortalAllowedActions `json:"allowed_actions"`
+}
+
+type PortalFleetView struct {
+	TeamId           string `json:"team_id"`
+	Instances        []any  `json:"instances"`
+	MergeProposals   []any  `json:"merge_proposals"`
+	PendingApprovals []any  `json:"pending_approvals"`
+	Revisions        []any  `json:"revisions"`
+	CurrentBundle    any    `json:"current_bundle,omitempty"`
+}
+
+type PortalInboxCounts struct {
+	Approvals int64 `json:"approvals"`
+	Attention int64 `json:"attention"`
+	Conflicts int64 `json:"conflicts"`
+	Relays    int64 `json:"relays"`
+	Threads   int64 `json:"threads"`
+	Total     int64 `json:"total"`
+}
+
+type PortalInboxView struct {
+	UserId string            `json:"user_id"`
+	Items  []any             `json:"items"`
+	Counts PortalInboxCounts `json:"counts"`
+}
+
+type PortalMemoryNoteRevisionsView struct {
+	NoteId     string  `json:"note_id"`
+	Revisions  []any   `json:"revisions"`
+	HasMore    bool    `json:"has_more"`
 	NextCursor *string `json:"next_cursor,omitempty"`
-	Total      *int64  `json:"total,omitempty"`
+}
+
+type PortalMemoryNotesView struct {
+	Notes      []any   `json:"notes"`
+	HasMore    bool    `json:"has_more"`
+	NextCursor *string `json:"next_cursor,omitempty"`
+}
+
+type PortalMemoryPinView struct {
+	NoteId         string  `json:"note_id"`
+	Pinned         bool    `json:"pinned"`
+	PinnedByUserId *string `json:"pinned_by_user_id,omitempty"`
+	LockVersion    int64   `json:"lock_version"`
+}
+
+type PortalOwnedInstance struct {
+	InstanceId string  `json:"instance_id"`
+	Hostname   *string `json:"hostname,omitempty"`
+	Os         *string `json:"os,omitempty"`
+	Arch       *string `json:"arch,omitempty"`
+}
+
+type PortalPendingApproval struct {
+	ApprovalId  string  `json:"approval_id"`
+	RunId       string  `json:"run_id"`
+	TurnId      string  `json:"turn_id"`
+	Status      string  `json:"status"`
+	Payload     any     `json:"payload"`
+	RequestedAt *string `json:"requested_at,omitempty"`
+}
+
+type PortalProjectRef struct {
+	Id   string  `json:"id"`
+	Name *string `json:"name,omitempty"`
+	Slug *string `json:"slug,omitempty"`
+}
+
+type PortalRelayInviteReceipt struct {
+	WorkroomId         string `json:"workroom_id"`
+	EventSeq           int64  `json:"event_seq"`
+	InvitedUserId      string `json:"invited_user_id"`
+	InvitedDisplayName string `json:"invited_display_name"`
+	State              string `json:"state"`
+	DriverTransferred  bool   `json:"driver_transferred"`
+	Replayed           bool   `json:"replayed"`
+}
+
+type PortalRelayTransferSummary struct {
+	TransferId         string   `json:"transfer_id"`
+	CandidateOid       string   `json:"candidate_oid"`
+	FileManifestSha256 string   `json:"file_manifest_sha256"`
+	Manifest           any      `json:"manifest"`
+	ExcludedPaths      []string `json:"excluded_paths"`
+	TargetInstanceId   string   `json:"target_instance_id"`
+	TargetHostname     *string  `json:"target_hostname,omitempty"`
+	TargetOwnerUserId  *string  `json:"target_owner_user_id,omitempty"`
+	TargetOwnerName    string   `json:"target_owner_name"`
+	State              string   `json:"state"`
+	ExpiresAt          *string  `json:"expires_at,omitempty"`
+}
+
+type PortalSessionTurnsView struct {
+	Session        any   `json:"session"`
+	Turns          []any `json:"turns"`
+	HasOlder       bool  `json:"has_older"`
+	HasNewer       bool  `json:"has_newer"`
+	WindowStartSeq int64 `json:"window_start_seq"`
+	WindowEndSeq   int64 `json:"window_end_seq"`
+}
+
+type PortalTaskStateView struct {
+	Id          string `json:"id"`
+	State       string `json:"state"`
+	LockVersion int64  `json:"lock_version"`
+}
+
+type PortalTaskView struct {
+	Id                  string               `json:"id"`
+	Reference           string               `json:"reference"`
+	Number              int64                `json:"number"`
+	ProjectId           string               `json:"project_id"`
+	ProjectSlug         *string              `json:"project_slug,omitempty"`
+	ProjectName         *string              `json:"project_name,omitempty"`
+	Title               string               `json:"title"`
+	State               string               `json:"state"`
+	LockVersion         int64                `json:"lock_version"`
+	ExecutionMode       string               `json:"execution_mode"`
+	ModeGeneration      *int64               `json:"mode_generation,omitempty"`
+	DriverUserId        *string              `json:"driver_user_id,omitempty"`
+	DriverName          *string              `json:"driver_name,omitempty"`
+	DriverRevision      *int64               `json:"driver_revision,omitempty"`
+	HostInstanceId      *string              `json:"host_instance_id,omitempty"`
+	WorkroomId          *string              `json:"workroom_id,omitempty"`
+	DefaultAgentProfile string               `json:"default_agent_profile"`
+	RoomSeq             int64                `json:"room_seq"`
+	StateVersion        int64                `json:"state_version"`
+	AllowedActions      PortalAllowedActions `json:"allowed_actions"`
+	UpdatedAt           *string              `json:"updated_at,omitempty"`
+	InsertedAt          *string              `json:"inserted_at,omitempty"`
+}
+
+type PortalTeammate struct {
+	Id          string  `json:"id"`
+	DisplayName string  `json:"display_name"`
+	Email       *string `json:"email,omitempty"`
+}
+
+type PortalWorkroomOverviewView struct {
+	WorkroomId          string                       `json:"workroom_id"`
+	TaskId              *string                      `json:"task_id,omitempty"`
+	ProjectId           string                       `json:"project_id"`
+	ProjectSlug         *string                      `json:"project_slug,omitempty"`
+	Reference           string                       `json:"reference"`
+	Title               string                       `json:"title"`
+	State               string                       `json:"state"`
+	ExecutionMode       string                       `json:"execution_mode"`
+	ModeGeneration      int64                        `json:"mode_generation"`
+	DriverUserId        *string                      `json:"driver_user_id,omitempty"`
+	DriverName          *string                      `json:"driver_name,omitempty"`
+	DriverRevision      int64                        `json:"driver_revision"`
+	StateVersion        int64                        `json:"state_version"`
+	AllowedActions      PortalAllowedActions         `json:"allowed_actions"`
+	HostInstanceId      *string                      `json:"host_instance_id,omitempty"`
+	HostHostname        *string                      `json:"host_hostname,omitempty"`
+	DefaultAgentProfile string                       `json:"default_agent_profile"`
+	RelayTransfers      []PortalRelayTransferSummary `json:"relay_transfers"`
+	Teammates           []PortalTeammate             `json:"teammates"`
+	OwnedInstances      []PortalOwnedInstance        `json:"owned_instances"`
+	GddStageSubjectOid  *string                      `json:"gdd_stage_subject_oid,omitempty"`
+	ActiveRuns          []PortalActiveRun            `json:"active_runs"`
+	PendingApprovals    []PortalPendingApproval      `json:"pending_approvals"`
+}
+
+type PortalWorkroomSummary struct {
+	Id            string  `json:"id"`
+	TaskId        *string `json:"task_id,omitempty"`
+	Reference     string  `json:"reference"`
+	Title         string  `json:"title"`
+	Harness       string  `json:"harness"`
+	ExecutionMode string  `json:"execution_mode"`
+	RoomSeq       int64   `json:"room_seq"`
+	State         string  `json:"state"`
+	UpdatedAt     *string `json:"updated_at,omitempty"`
 }
 
 type PostMessageRequest struct {
@@ -405,6 +822,25 @@ type PostMessageRequest struct {
 type PosterAuthorizationRequest struct {
 	Provider string `json:"provider"`
 	Actor    string `json:"actor"`
+}
+
+type PrReviewAdmitReceipt struct {
+	RequestId            string  `json:"request_id"`
+	TaskId               string  `json:"task_id"`
+	ActionKey            string  `json:"action_key"`
+	SchemaVersion        string  `json:"schema_version"`
+	Provider             string  `json:"provider"`
+	Project              *string `json:"project"`
+	Organization         *string `json:"organization"`
+	Repository           string  `json:"repository"`
+	RepositoryId         *string `json:"repository_id,omitempty"`
+	PrNumber             int64   `json:"pr_number"`
+	CommitOid            string  `json:"commit_oid"`
+	ExpectedActor        *string `json:"expected_actor,omitempty"`
+	Event                *string `json:"event,omitempty"`
+	IterationId          *string `json:"iteration_id"`
+	BodyMarkdown         string  `json:"body_markdown"`
+	AdmissionDisposition string  `json:"admission_disposition"`
 }
 
 type PrReviewAdmitRequest struct {
@@ -430,6 +866,28 @@ type PrReviewPacket struct {
 	TotalChangedFilesUnknown *bool  `json:"total_changed_files_unknown,omitempty"`
 	ScannedFiles             *int64 `json:"scanned_files,omitempty"`
 	IncludedFiles            *int64 `json:"included_files,omitempty"`
+}
+
+type PrReviewPendingRequest struct {
+	Id         string  `json:"id"`
+	TaskId     string  `json:"task_id"`
+	ActionKey  string  `json:"action_key"`
+	Provider   string  `json:"provider"`
+	Repository string  `json:"repository"`
+	PrNumber   int64   `json:"pr_number"`
+	HeadOid    *string `json:"head_oid,omitempty"`
+	State      string  `json:"state"`
+}
+
+type PrReviewPendingView struct {
+	Requests []PrReviewPendingRequest `json:"requests"`
+}
+
+type PrReviewReceiptAck struct {
+	Kind    string `json:"kind"`
+	Id      string `json:"id"`
+	State   string `json:"state"`
+	Outcome string `json:"outcome"`
 }
 
 type PrReviewResult struct {
@@ -597,6 +1055,16 @@ type RoomStateUpdated struct {
 	LatestSwitch      any    `json:"latest_switch,omitempty"`
 }
 
+type RunApprovalReceipt struct {
+	Replayed   bool   `json:"replayed"`
+	ApprovalId string `json:"approval_id"`
+	State      string `json:"state"`
+	Status     string `json:"status"`
+	Decision   any    `json:"decision,omitempty"`
+	Event      any    `json:"event,omitempty"`
+	Seq        *int64 `json:"seq,omitempty"`
+}
+
 type RunChunk struct {
 	RunId      string  `json:"run_id"`
 	ProducerId *string `json:"producer_id,omitempty"`
@@ -633,6 +1101,17 @@ type RunCommandFramePayload struct {
 	Payload        any     `json:"payload"`
 }
 
+type RunDriverReceipt struct {
+	Replayed       bool   `json:"replayed"`
+	DriverRevision int64  `json:"driver_revision"`
+	ModeGeneration *int64 `json:"mode_generation,omitempty"`
+	Pausing        bool   `json:"pausing"`
+	FencedEffects  []any  `json:"fenced_effects"`
+	AbortCommands  []any  `json:"abort_commands"`
+	EventSeq       int64  `json:"event_seq"`
+	Event          any    `json:"event"`
+}
+
 type RunFence struct {
 	RuntimeId    string `json:"runtime_id"`
 	RuntimeEpoch int64  `json:"runtime_epoch"`
@@ -644,6 +1123,65 @@ type RunFence struct {
 
 type RunFenceTuple struct {
 	Authority []any `json:"authority"`
+}
+
+type RunGddControlReceipt struct {
+	ExecutionRequestId string   `json:"execution_request_id"`
+	Event              any      `json:"event"`
+	Replayed           bool     `json:"replayed"`
+	ModeGeneration     int64    `json:"mode_generation"`
+	CheckPolicySha256  string   `json:"check_policy_sha256"`
+	ContractRev        int64    `json:"contract_rev"`
+	BundleRevisionId   string   `json:"bundle_revision_id"`
+	DriverRevision     int64    `json:"driver_revision"`
+	BaseBranch         string   `json:"base_branch"`
+	EventSeq           int64    `json:"event_seq"`
+	FirstStage         string   `json:"first_stage"`
+	RequiredStages     []string `json:"required_stages"`
+}
+
+type RunHeldDraftReceipt struct {
+	Replayed           *bool   `json:"replayed,omitempty"`
+	Event              any     `json:"event,omitempty"`
+	Seq                int64   `json:"seq"`
+	State              string  `json:"state"`
+	ReconcileRequestId *string `json:"reconcile_request_id,omitempty"`
+	Attempt            *int64  `json:"attempt,omitempty"`
+}
+
+type RunRoomMessageReceipt struct {
+	Silent  bool  `json:"silent"`
+	Seq     int64 `json:"seq"`
+	Event   any   `json:"event"`
+	Wakeups []any `json:"wakeups"`
+	RoomSeq int64 `json:"room_seq"`
+}
+
+type RunStartTurnReceipt struct {
+	Replayed                   bool    `json:"replayed"`
+	RunId                      string  `json:"run_id"`
+	TurnId                     string  `json:"turn_id"`
+	ObservedRoomSeq            int64   `json:"observed_room_seq"`
+	Authorized                 *bool   `json:"authorized,omitempty"`
+	RedactionVersion           *int64  `json:"redaction_version,omitempty"`
+	DispatchedRedactionVersion *int64  `json:"dispatched_redaction_version,omitempty"`
+	DispatchedAt               *string `json:"dispatched_at,omitempty"`
+	CanonicalSeedJson          *string `json:"canonical_seed_json,omitempty"`
+	SeedSha256                 *string `json:"seed_sha256,omitempty"`
+}
+
+type RunSteerAppliedReceipt struct {
+	Replayed  bool   `json:"replayed"`
+	CommandId string `json:"command_id"`
+	Seq       int64  `json:"seq"`
+	Advanced  *bool  `json:"advanced,omitempty"`
+	Settled   string `json:"settled"`
+}
+
+type RunSteerUnappliedReceipt struct {
+	Replayed     bool   `json:"replayed"`
+	Disposition  string `json:"disposition"`
+	CommandState string `json:"command_state"`
 }
 
 type RunTokenDelta struct {
@@ -728,6 +1266,34 @@ type SwitchResumedRequest struct {
 	NativeSessionId string `json:"native_session_id"`
 }
 
+type TaskArtifactPinReceipt struct {
+	TaskId      string  `json:"task_id"`
+	ArtifactKey string  `json:"artifact_key"`
+	Title       string  `json:"title"`
+	Kind        string  `json:"kind"`
+	Uri         *string `json:"uri,omitempty"`
+	Sha256      *string `json:"sha256,omitempty"`
+}
+
+type TaskRelayStageReceipt struct {
+	TransferId         string  `json:"transfer_id"`
+	TaskId             string  `json:"task_id"`
+	TargetInstanceId   string  `json:"target_instance_id"`
+	CandidateOid       string  `json:"candidate_oid"`
+	FileManifestSha256 string  `json:"file_manifest_sha256"`
+	State              string  `json:"state"`
+	ExpiresAt          *string `json:"expires_at,omitempty"`
+}
+
+type TaskSwitchReceipt struct {
+	SwitchId       string `json:"switch_id"`
+	State          string `json:"state"`
+	Event          any    `json:"event"`
+	Replayed       bool   `json:"replayed"`
+	ApprovalEvents []any  `json:"approval_events"`
+	AbortCommand   any    `json:"abort_command,omitempty"`
+}
+
 type TerminalReceipt struct {
 	RunId        string `json:"run_id"`
 	TransitionId string `json:"transition_id"`
@@ -777,9 +1343,45 @@ type VcsCustodyAttestationRequest struct {
 	IsolatedVcsCustodyVerified       *bool   `json:"isolated_vcs_custody_verified,omitempty"`
 }
 
+type WebhookAck struct {
+	DeliveryId string  `json:"delivery_id"`
+	RequestId  *string `json:"request_id,omitempty"`
+	Provider   *string `json:"provider,omitempty"`
+	Status     string  `json:"status"`
+	Duplicate  *bool   `json:"duplicate,omitempty"`
+}
+
 type WebhookEnvelope struct {
 	Event   *string `json:"event,omitempty"`
 	Payload any     `json:"payload"`
+}
+
+type WorkroomAdmitReceipt struct {
+	Kind               string  `json:"kind"`
+	RunId              string  `json:"run_id"`
+	ExecutionRequestId string  `json:"execution_request_id"`
+	WorkroomId         string  `json:"workroom_id"`
+	TaskId             *string `json:"task_id,omitempty"`
+	RunToken           string  `json:"run_token"`
+	ClaimId            string  `json:"claim_id"`
+	WorktreeId         *string `json:"worktree_id,omitempty"`
+	LocalWorktreeId    *string `json:"local_worktree_id,omitempty"`
+	OwnerSessionId     *string `json:"owner_session_id,omitempty"`
+	TargetAgentProfile string  `json:"target_agent_profile"`
+	AccessMode         string  `json:"access_mode"`
+	Generation         int64   `json:"generation"`
+	RuntimeEpoch       int64   `json:"runtime_epoch"`
+	EpochId            int64   `json:"epoch_id"`
+	Stage              *string `json:"stage,omitempty"`
+	LaunchId           *string `json:"launch_id,omitempty"`
+	ReceiptId          *string `json:"receipt_id,omitempty"`
+	RedactionVersion   int64   `json:"redaction_version"`
+	SeedRoomSeq        int64   `json:"seed_room_seq"`
+	ObservedRoomSeq    int64   `json:"observed_room_seq"`
+	SeedSha256         string  `json:"seed_sha256"`
+	CanonicalSeedJson  string  `json:"canonical_seed_json"`
+	SeedPayload        any     `json:"seed_payload"`
+	LeaseExpiresAt     *string `json:"lease_expires_at,omitempty"`
 }
 
 type WorkroomAdmitRequest struct {
@@ -789,10 +1391,160 @@ type WorkroomAdmitRequest struct {
 	ReceiptId          *string `json:"receipt_id,omitempty"`
 }
 
+type WorkroomCommandList struct {
+	Commands []any `json:"commands"`
+}
+
+type WorkroomDiffProjectionReceipt struct {
+	TaskId     string  `json:"task_id"`
+	WorkroomId *string `json:"workroom_id,omitempty"`
+	WorktreeId *string `json:"worktree_id,omitempty"`
+	Diff       any     `json:"diff"`
+}
+
+type WorkroomEventsPage struct {
+	WorkroomId       string `json:"workroom_id"`
+	RedactionVersion int64  `json:"redaction_version"`
+	CutSeq           int64  `json:"cut_seq"`
+	Events           []any  `json:"events"`
+}
+
+type WorkroomInboxItem struct {
+	Id         string  `json:"id"`
+	WorkroomId *string `json:"workroom_id,omitempty"`
+	ThreadId   *string `json:"thread_id,omitempty"`
+	EventSeq   int64   `json:"event_seq"`
+	Kind       string  `json:"kind"`
+	ReadAt     *string `json:"read_at,omitempty"`
+	InsertedAt *string `json:"inserted_at,omitempty"`
+}
+
 type WorkroomJoinRequest struct {
 	ProtocolVersion  *string `json:"protocol_version,omitempty"`
 	AfterSeq         *int64  `json:"after_seq,omitempty"`
 	RedactionVersion *int64  `json:"redaction_version,omitempty"`
+}
+
+type WorkroomMutationAck struct {
+	Seq          int64   `json:"seq"`
+	EventId      *string `json:"event_id,omitempty"`
+	ClientMsgId  *string `json:"client_msg_id,omitempty"`
+	Replayed     bool    `json:"replayed"`
+	Dispositions any     `json:"dispositions,omitempty"`
+	EpochId      *int64  `json:"epoch_id,omitempty"`
+	RoomSeq      *int64  `json:"room_seq,omitempty"`
+}
+
+type WorkroomRedactReceipt struct {
+	Event            any   `json:"event,omitempty"`
+	RedactionVersion int64 `json:"redaction_version"`
+	Replayed         bool  `json:"replayed"`
+}
+
+type WorkroomRelayCompleteReceipt struct {
+	TransferId       string  `json:"transfer_id"`
+	State            string  `json:"state"`
+	CandidateOid     string  `json:"candidate_oid"`
+	TargetInstanceId *string `json:"target_instance_id,omitempty"`
+	TargetWorktreeId *string `json:"target_worktree_id,omitempty"`
+	Event            any     `json:"event,omitempty"`
+	Replayed         *bool   `json:"replayed,omitempty"`
+}
+
+type WorkroomRelayConsentReceipt struct {
+	TransferId string `json:"transfer_id"`
+	State      string `json:"state"`
+	Replayed   bool   `json:"replayed"`
+	Event      any    `json:"event,omitempty"`
+}
+
+type WorkroomRelayReconcileReceipt struct {
+	TransferId               string  `json:"transfer_id"`
+	State                    string  `json:"state"`
+	VerifiedTargetWorktreeId *string `json:"verified_target_worktree_id,omitempty"`
+	CandidateOid             string  `json:"candidate_oid"`
+}
+
+type WorkroomRelayReserveReceipt struct {
+	TransferId       string  `json:"transfer_id"`
+	State            string  `json:"state"`
+	Replayed         bool    `json:"replayed"`
+	TargetWorktreeId *string `json:"target_worktree_id,omitempty"`
+}
+
+type WorkroomRelayTransferView struct {
+	TransferId               string   `json:"transfer_id"`
+	TaskId                   *string  `json:"task_id,omitempty"`
+	WorkroomId               *string  `json:"workroom_id,omitempty"`
+	SourceInstanceId         string   `json:"source_instance_id"`
+	SourceWorktreeId         string   `json:"source_worktree_id"`
+	SourceLocalWorktreeId    string   `json:"source_local_worktree_id"`
+	TargetInstanceId         string   `json:"target_instance_id"`
+	CandidateOid             string   `json:"candidate_oid"`
+	FileManifestSha256       string   `json:"file_manifest_sha256"`
+	Manifest                 any      `json:"manifest"`
+	ExcludedPaths            []string `json:"excluded_paths"`
+	State                    string   `json:"state"`
+	Consented                bool     `json:"consented"`
+	ConsentedAt              *string  `json:"consented_at,omitempty"`
+	ConsentedByUserId        *string  `json:"consented_by_user_id,omitempty"`
+	ExpiresAt                *string  `json:"expires_at,omitempty"`
+	CompletedAt              *string  `json:"completed_at,omitempty"`
+	VerifiedTargetWorktreeId *string  `json:"verified_target_worktree_id,omitempty"`
+}
+
+type WorkroomSwitchCompletionReceipt struct {
+	SwitchId      string  `json:"switch_id"`
+	Event         any     `json:"event,omitempty"`
+	Replayed      bool    `json:"replayed"`
+	State         string  `json:"state"`
+	Fidelity      any     `json:"fidelity"`
+	WakeRequestId *string `json:"wake_request_id,omitempty"`
+	Error         *string `json:"error,omitempty"`
+}
+
+type WorkroomSwitchHandoff struct {
+	SwitchId        string   `json:"switch_id"`
+	TaskId          string   `json:"task_id"`
+	WorkroomId      *string  `json:"workroom_id,omitempty"`
+	WorktreeId      string   `json:"worktree_id"`
+	LocalWorktreeId *string  `json:"local_worktree_id,omitempty"`
+	FromRunId       *string  `json:"from_run_id,omitempty"`
+	FromFence       any      `json:"from_fence"`
+	ToAgentProfile  *string  `json:"to_agent_profile,omitempty"`
+	SourceSessionId *string  `json:"source_session_id,omitempty"`
+	SourceEndOffset *int64   `json:"source_end_offset,omitempty"`
+	RoomSeqCut      *int64   `json:"room_seq_cut,omitempty"`
+	Contract        *string  `json:"contract,omitempty"`
+	Plan            []string `json:"plan"`
+	TailTurns       []string `json:"tail_turns"`
+	State           string   `json:"state"`
+}
+
+type WorkroomSwitchLookup struct {
+	Switch any `json:"switch"`
+}
+
+type WorkroomSwitchResumedReceipt struct {
+	SwitchId                string `json:"switch_id"`
+	RunId                   string `json:"run_id"`
+	TurnId                  string `json:"turn_id"`
+	Resumed                 bool   `json:"resumed"`
+	Replayed                bool   `json:"replayed"`
+	ObservedNativeSessionId string `json:"observed_native_session_id"`
+	Fidelity                any    `json:"fidelity"`
+}
+
+type WorkroomThreadSubscription struct {
+	ThreadId   string `json:"thread_id"`
+	UserId     string `json:"user_id"`
+	Subscribed bool   `json:"subscribed"`
+}
+
+type WorkroomThreadSummary struct {
+	Event    any    `json:"event"`
+	Seq      int64  `json:"seq"`
+	ThreadId string `json:"thread_id"`
 }
 
 type WorktreeAck struct {

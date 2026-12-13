@@ -29,11 +29,8 @@ defmodule SymmetryControlWeb.PortalApiController do
   def create_task(conn, _params) do
     with {:ok, body} <- Protocol.decode(conn),
          {:ok, task} <- Portal.create_task(conn.assigns.credential, body) do
-      conn |> put_status(:created) |> json(task)
+      Protocol.json(conn, :created, task)
     else
-      {:error, {:invalid_field, field, code}} ->
-        WireErrors.invalid_fields(conn, %{field => code}, code: code, status: 422)
-
       {:error, reason} ->
         respond_error(conn, reason)
 
@@ -106,8 +103,12 @@ defmodule SymmetryControlWeb.PortalApiController do
     respond(conn, Portal.fleet_overview(conn.assigns.credential))
   end
 
-  defp respond(conn, {:ok, payload}), do: json(conn, payload)
+  defp respond(conn, {:ok, payload}), do: Protocol.json(conn, :ok, payload)
   defp respond(conn, {:error, reason}), do: respond_error(conn, reason)
+
+  defp respond_error(conn, {:invalid_field, field, code}) do
+    WireErrors.invalid_fields(conn, %{field => code}, code: code, status: 422)
+  end
 
   defp respond_error(conn, reason) when is_atom(reason) do
     case Map.fetch(@field_errors, reason) do

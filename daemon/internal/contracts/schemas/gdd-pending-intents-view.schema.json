@@ -1,0 +1,18 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://symmetry.dev/contracts/generated/schemas/gdd-pending-intents-view.schema.json",
+  "type": "object",
+  "properties": {
+    "intents": {
+      "type": "array",
+      "items": {
+        "$ref": "gdd-stage-intent-view.schema.json"
+      },
+      "maxItems": 200
+    }
+  },
+  "required": [
+    "intents"
+  ],
+  "additionalProperties": false
+}

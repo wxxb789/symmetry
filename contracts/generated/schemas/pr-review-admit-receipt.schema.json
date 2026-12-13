@@ -1,0 +1,132 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://symmetry.dev/contracts/generated/schemas/pr-review-admit-receipt.schema.json",
+  "type": "object",
+  "properties": {
+    "request_id": {
+      "$ref": "uuid.schema.json"
+    },
+    "task_id": {
+      "$ref": "uuid.schema.json"
+    },
+    "action_key": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256
+    },
+    "schema_version": {
+      "type": "string"
+    },
+    "provider": {
+      "type": "string"
+    },
+    "project": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "maxLength": 256
+    },
+    "organization": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "maxLength": 256
+    },
+    "repository": {
+      "type": "string",
+      "maxLength": 256
+    },
+    "repository_id": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "pr_number": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 2147483647
+    },
+    "commit_oid": {
+      "$ref": "loose-git-oid.schema.json"
+    },
+    "expected_actor": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "maxLength": 512
+    },
+    "event": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "maxLength": 64
+    },
+    "iteration_id": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "maxLength": 256
+    },
+    "body_markdown": {
+      "type": "string"
+    },
+    "admission_disposition": {
+      "anyOf": [
+        {
+          "type": "string",
+          "const": "fresh"
+        },
+        {
+          "type": "string",
+          "const": "replay_readback_only"
+        }
+      ]
+    }
+  },
+  "required": [
+    "request_id",
+    "task_id",
+    "action_key",
+    "schema_version",
+    "provider",
+    "project",
+    "organization",
+    "repository",
+    "pr_number",
+    "commit_oid",
+    "iteration_id",
+    "body_markdown",
+    "admission_disposition"
+  ],
+  "additionalProperties": false
+}

@@ -27,9 +27,7 @@ defmodule SymmetryControlWeb.RunController do
   end
 
   defp respond_settlement(conn, {:ok, {outcome, receipt}}) do
-    conn
-    |> put_status(:ok)
-    |> json(Map.put(receipt, "outcome", outcome_string(outcome)))
+    Protocol.json(conn, :ok, Map.put(receipt, "outcome", outcome_string(outcome)))
   end
 
   defp respond_settlement(conn, {:error, reason}), do: settlement_error(conn, reason)
@@ -123,7 +121,7 @@ defmodule SymmetryControlWeb.RunController do
   end
 
   defp respond_receipt(conn, {:ok, {_outcome, receipt}}) do
-    conn |> put_status(:ok) |> json(receipt)
+    Protocol.json(conn, :ok, receipt)
   end
 
   defp respond_receipt(conn, {:error, :unauthorized}), do: WireErrors.error(conn, :unauthorized_credential_class)
@@ -205,9 +203,7 @@ defmodule SymmetryControlWeb.RunController do
              workspace_display: body["workspace_display"]
            }) do
         {:ok, receipt} ->
-          conn
-          |> put_status(:ok)
-          |> json(%{
+          Protocol.json(conn, :ok, %{
             "silent" => Map.get(receipt, :silent, false),
             "seq" => receipt.seq,
             "event" => receipt.event,
@@ -252,7 +248,7 @@ defmodule SymmetryControlWeb.RunController do
                payload: body["payload"]
              }
            ) do
-        {:ok, receipt} -> conn |> put_status(:ok) |> json(receipt)
+        {:ok, receipt} -> Protocol.json(conn, :ok, receipt)
         {:error, reason} -> WireErrors.error(conn, reason)
       end
     end)

@@ -1,0 +1,86 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://symmetry.dev/contracts/generated/schemas/portal-archive-sessions-view.schema.json",
+  "type": "object",
+  "properties": {
+    "mode": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "query": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "projects": {
+      "type": "array",
+      "items": {},
+      "maxItems": 200
+    },
+    "members": {
+      "type": "array",
+      "items": {},
+      "maxItems": 200
+    },
+    "sessions": {
+      "type": "array",
+      "items": {},
+      "maxItems": 200
+    },
+    "turn_hits": {
+      "type": "array",
+      "items": {},
+      "maxItems": 200
+    },
+    "has_more": {
+      "type": "boolean"
+    },
+    "next_cursor": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "maxLength": 64
+    },
+    "turns_has_more": {
+      "type": "boolean"
+    },
+    "turns_next_cursor": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "maxLength": 64
+    }
+  },
+  "required": [
+    "mode",
+    "query",
+    "projects",
+    "members",
+    "sessions",
+    "turn_hits",
+    "has_more",
+    "turns_has_more"
+  ],
+  "additionalProperties": false
+}

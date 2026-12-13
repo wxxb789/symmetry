@@ -23,6 +23,20 @@ defmodule SymmetryControl.Tasks do
 
   @spec create!(origin(), map()) :: receipt()
   def create!(origin, attrs) when origin in @origins and is_map(attrs) do
+    if Repo.in_transaction?() do
+      insert!(origin, attrs)
+    else
+      # `next_project_task_number!/1` takes a `FOR UPDATE` lock and `attach_workroom!/2`
+      # rolls back on a duplicate promotion, so a direct call must own a transaction
+      # boundary instead of relying on every caller to open one.
+      case Repo.transaction(fn -> insert!(origin, attrs) end) do
+        {:ok, receipt} -> receipt
+        {:error, reason} -> raise ArgumentError, "task creation rolled back: #{inspect(reason)}"
+      end
+    end
+  end
+
+  defp insert!(origin, attrs) do
     project_id = attrs |> Support.attr(:project_id) |> require_uuid!(:project_id)
     title = attrs |> Support.attr(:title) |> require_title!()
     number = Support.next_project_task_number!(project_id)
@@ -89,8 +103,8 @@ defmodule SymmetryControl.Tasks do
 
     {count, _rows} =
       Repo.update_all(
-        from(w in "workrooms", where: w.id == type(^workroom_id, :binary_id) and is_nil(w.task_id)),
-        set: [task_id: UUID.dump(task.id), updated_at: Support.now()]
+        from(w in Workroom, where: w.id == type(^workroom_id, :binary_id) and is_nil(w.task_id)),
+        set: [task_id: task.id, updated_at: Support.now()]
       )
 
     if count != 1, do: Repo.rollback(:promotion_conflict)

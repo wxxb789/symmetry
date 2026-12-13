@@ -40,7 +40,7 @@ model ChannelContract {
     };
     replies: {
       join_reply: WorkroomJoinResponse;
-      ok: OperationAck;
+      ok: WorkroomOkReply;
       error: WireError;
     };
     control_events: {

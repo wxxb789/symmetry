@@ -70,6 +70,7 @@ defmodule SymmetryControlWeb.WorkroomChannel do
 
         room = Workrooms.room(workroom_id)
         producer_id = Ecto.UUID.generate()
+        :ok = Protocol.assert_channel_reply!(topic, :join, response)
 
         socket =
           socket
@@ -83,32 +84,46 @@ defmodule SymmetryControlWeb.WorkroomChannel do
         send(self(), :deliver_pending_commands)
         {:ok, response, socket}
 
-      {:error, :workroom_not_found} ->
-        _ = Endpoint.unsubscribe(topic)
-        WireErrors.channel_error(:workroom_not_found)
-
-      {:error, :unauthorized} ->
-        _ = Endpoint.unsubscribe(topic)
-        WireErrors.channel_error(:unauthorized)
-
       {:error, reason} ->
-        _ = Endpoint.unsubscribe(topic)
-        WireErrors.channel_error(reason)
+        join_error(topic, reason)
     end
   rescue
     Ecto.NoResultsError ->
-      _ = Endpoint.unsubscribe("workroom:" <> workroom_id)
-      WireErrors.channel_error(:workroom_not_found)
+      join_error("workroom:" <> workroom_id, :workroom_not_found)
+  end
+
+  defp join_error(topic, reason) do
+    _ = Endpoint.unsubscribe(topic)
+    {:error, envelope} = WireErrors.channel_error(reason)
+    :ok = Protocol.assert_channel_reply!(topic, :error, envelope)
+    {:error, envelope}
   end
 
   @impl true
   def handle_in(event, payload, socket) do
-    case Protocol.decode_channel("workroom:" <> socket.assigns.workroom_id, event, payload) do
+    topic = "workroom:" <> socket.assigns.workroom_id
+
+    case Protocol.decode_channel(topic, event, payload) do
       {:ok, validated} -> dispatch(event, validated, socket)
       {:error, :unknown_event, _detail} -> {:reply, WireErrors.channel_error(:unknown_event), socket}
       {:error, :invalid_request, detail} -> {:reply, invalid_request(detail), socket}
     end
+    |> assert_channel_reply!(topic)
   end
+
+  # Every `phx_reply` this Channel emits is asserted against its compiled reply schema in
+  # `:test`, so a mutation ack or rejection can never drift from the declared contract.
+  defp assert_channel_reply!({:reply, {:ok, payload}, socket}, topic) do
+    :ok = Protocol.assert_channel_reply!(topic, :ok, payload)
+    {:reply, {:ok, payload}, socket}
+  end
+
+  defp assert_channel_reply!({:reply, {:error, payload}, socket}, topic) do
+    :ok = Protocol.assert_channel_reply!(topic, :error, payload)
+    {:reply, {:error, payload}, socket}
+  end
+
+  defp assert_channel_reply!(result, _topic), do: result
 
   defp dispatch("post_message", payload, socket) do
     if socket.assigns.credential_kind == :user_session do

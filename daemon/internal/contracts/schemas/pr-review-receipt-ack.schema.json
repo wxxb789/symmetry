@@ -1,0 +1,40 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://symmetry.dev/contracts/generated/schemas/pr-review-receipt-ack.schema.json",
+  "type": "object",
+  "properties": {
+    "kind": {
+      "type": "string",
+      "const": "pr_review_poster"
+    },
+    "id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256
+    },
+    "state": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64
+    },
+    "outcome": {
+      "anyOf": [
+        {
+          "type": "string",
+          "const": "accepted"
+        },
+        {
+          "type": "string",
+          "const": "replayed"
+        }
+      ]
+    }
+  },
+  "required": [
+    "kind",
+    "id",
+    "state",
+    "outcome"
+  ],
+  "additionalProperties": false
+}

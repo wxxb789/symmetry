@@ -211,13 +211,26 @@ defmodule SymmetryControlWeb.WireErrors do
 
   @doc "Writes a catalogued HTTP error envelope and halts the request."
   @spec error(Plug.Conn.t(), atom() | String.t(), keyword()) :: Plug.Conn.t()
-  def error(conn, reason, opts \\ []) do
+  def error(conn, reason, opts \\ [])
+
+  def error(conn, {:stale_room_seq, seq}, _opts) do
+    conn
+    |> Protocol.error_json(409, envelope("stale_room_seq", context: %{current_room_seq: seq}))
+    |> halt()
+  end
+
+  def error(conn, {:chunk_seq_gap, expected}, _opts) do
+    conn
+    |> Protocol.error_json(409, envelope("chunk_seq_gap", context: %{expected_chunk_seq: expected}))
+    |> halt()
+  end
+
+  def error(conn, reason, opts) do
     {status, code} = classify(reason, opts)
     envelope = envelope(code, opts)
 
     conn
-    |> put_status(status)
-    |> Phoenix.Controller.json(envelope)
+    |> Protocol.error_json(status, envelope)
     |> halt()
   end
 
@@ -236,7 +249,7 @@ defmodule SymmetryControlWeb.WireErrors do
   def respond(conn, result, opts \\ [])
 
   def respond(conn, {:ok, payload}, opts),
-    do: conn |> put_status(Keyword.get(opts, :status, :ok)) |> Phoenix.Controller.json(payload)
+    do: Protocol.json(conn, Keyword.get(opts, :status, :ok), payload)
 
   def respond(conn, {:error, reason}, opts), do: error(conn, reason, opts)
   def respond(conn, reason, opts) when is_atom(reason), do: error(conn, reason, opts)
@@ -259,7 +272,7 @@ defmodule SymmetryControlWeb.WireErrors do
   end
 
   def channel_error({:chunk_seq_gap, expected}, _opts) do
-    {:error, channel_envelope(envelope("chunk_seq_gap", context: %{expected: expected}))}
+    {:error, channel_envelope(envelope("chunk_seq_gap", context: %{expected_chunk_seq: expected}))}
   end
 
   def channel_error(reason, opts) when is_atom(reason) do

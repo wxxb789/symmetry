@@ -1,0 +1,13 @@
+{
+  "candidate_oid": "",
+  "consented": false,
+  "excluded_paths": [],
+  "file_manifest_sha256": "",
+  "manifest": {},
+  "source_instance_id": "00000000-0000-7000-8000-000000000000",
+  "source_local_worktree_id": "a",
+  "source_worktree_id": "00000000-0000-7000-8000-000000000000",
+  "state": "a",
+  "target_instance_id": "00000000-0000-7000-8000-000000000000",
+  "transfer_id": "00000000-0000-7000-8000-000000000000"
+}

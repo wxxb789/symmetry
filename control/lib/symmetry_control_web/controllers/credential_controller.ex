@@ -7,6 +7,7 @@ defmodule SymmetryControlWeb.CredentialController do
   use SymmetryControlWeb, :controller
 
   alias SymmetryControl.Credentials
+  alias SymmetryControlWeb.Protocol
   alias SymmetryControlWeb.WireErrors
 
   def show(conn, %{"instance_id" => instance_id, "name" => name} = params) do
@@ -20,7 +21,7 @@ defmodule SymmetryControlWeb.CredentialController do
         }
 
         case Credentials.fetch(instance_id, name, fence, conn.assigns.credential) do
-          {:ok, credential} -> json(conn, credential)
+          {:ok, credential} -> Protocol.json(conn, :ok, credential)
           {:error, reason} -> WireErrors.respond(conn, reason)
         end
 

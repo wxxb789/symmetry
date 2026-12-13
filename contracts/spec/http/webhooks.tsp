@@ -11,7 +11,7 @@ namespace Symmetry.Protocol.Http.Webhooks;
 @extension("x-credential", "webhook_signature")
 @extension("x-idempotency", "natural_key")
 @extension("x-body-cap-bytes", 2097152)
-op githubWebhook(...OptionalProtocolHeaders, @body body: WebhookEnvelope): OperationAck;
+op githubWebhook(...OptionalProtocolHeaders, @body body: WebhookEnvelope): WebhookAck;
 
 @route("/api/v2/webhooks/azure-devops")
 @post
@@ -19,4 +19,4 @@ op githubWebhook(...OptionalProtocolHeaders, @body body: WebhookEnvelope): Opera
 @extension("x-credential", "webhook_signature")
 @extension("x-idempotency", "natural_key")
 @extension("x-body-cap-bytes", 2097152)
-op azureDevOpsWebhook(...OptionalProtocolHeaders, @body body: WebhookEnvelope): OperationAck;
+op azureDevOpsWebhook(...OptionalProtocolHeaders, @body body: WebhookEnvelope): WebhookAck;

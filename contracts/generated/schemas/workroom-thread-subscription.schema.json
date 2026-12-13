@@ -1,0 +1,23 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://symmetry.dev/contracts/generated/schemas/workroom-thread-subscription.schema.json",
+  "type": "object",
+  "properties": {
+    "thread_id": {
+      "$ref": "uuid.schema.json"
+    },
+    "user_id": {
+      "$ref": "uuid.schema.json"
+    },
+    "subscribed": {
+      "type": "boolean",
+      "const": true
+    }
+  },
+  "required": [
+    "thread_id",
+    "user_id",
+    "subscribed"
+  ],
+  "additionalProperties": false
+}

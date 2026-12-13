@@ -601,21 +601,21 @@ model RoomStateUpdated {
   @maxValue(9007199254740991)
   projection_version?: int64;
   @maxProperties(256)
-  worktree_claim?: unknown | null;
+  worktree_claim?: Record<unknown> | null;
   @maxItems(32)
   active_runs?: unknown[];
   @maxItems(256)
   active_turns?: unknown[];
   @maxProperties(256)
-  gdd_stage?: unknown | null;
+  gdd_stage?: Record<unknown> | null;
   @maxItems(200)
   plan?: unknown[];
   @maxProperties(256)
-  diff?: unknown | null;
+  diff?: Record<unknown> | null;
   @maxItems(32)
   pending_approvals?: unknown[];
   @maxProperties(256)
-  latest_switch?: unknown | null;
+  latest_switch?: Record<unknown> | null;
 }
 
 @jsonSchema

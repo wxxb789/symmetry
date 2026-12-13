@@ -1,0 +1,24 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://symmetry.dev/contracts/generated/schemas/portal-inbox-view.schema.json",
+  "type": "object",
+  "properties": {
+    "user_id": {
+      "$ref": "uuid.schema.json"
+    },
+    "items": {
+      "type": "array",
+      "items": {},
+      "maxItems": 500
+    },
+    "counts": {
+      "$ref": "portal-inbox-counts.schema.json"
+    }
+  },
+  "required": [
+    "user_id",
+    "items",
+    "counts"
+  ],
+  "additionalProperties": false
+}

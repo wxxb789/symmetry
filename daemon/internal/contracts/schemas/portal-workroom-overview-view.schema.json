@@ -1,0 +1,197 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://symmetry.dev/contracts/generated/schemas/portal-workroom-overview-view.schema.json",
+  "type": "object",
+  "properties": {
+    "workroom_id": {
+      "$ref": "uuid.schema.json"
+    },
+    "task_id": {
+      "anyOf": [
+        {
+          "$ref": "uuid.schema.json"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "unevaluatedProperties": false
+    },
+    "project_id": {
+      "$ref": "uuid.schema.json"
+    },
+    "project_slug": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "maxLength": 64
+    },
+    "reference": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64
+    },
+    "title": {
+      "type": "string",
+      "maxLength": 240
+    },
+    "state": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 32
+    },
+    "execution_mode": {
+      "anyOf": [
+        {
+          "type": "string",
+          "const": "co_working"
+        },
+        {
+          "type": "string",
+          "const": "gdd_auto"
+        },
+        {
+          "type": "string",
+          "const": "pr_review_auto"
+        }
+      ]
+    },
+    "mode_generation": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 9007199254740991
+    },
+    "driver_user_id": {
+      "anyOf": [
+        {
+          "$ref": "uuid.schema.json"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "unevaluatedProperties": false
+    },
+    "driver_name": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "maxLength": 120
+    },
+    "driver_revision": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 9007199254740991
+    },
+    "state_version": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 9007199254740991
+    },
+    "allowed_actions": {
+      "$ref": "portal-allowed-actions.schema.json"
+    },
+    "host_instance_id": {
+      "anyOf": [
+        {
+          "$ref": "uuid.schema.json"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "unevaluatedProperties": false
+    },
+    "host_hostname": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "maxLength": 256
+    },
+    "default_agent_profile": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 32
+    },
+    "relay_transfers": {
+      "type": "array",
+      "items": {
+        "$ref": "portal-relay-transfer-summary.schema.json"
+      },
+      "maxItems": 32
+    },
+    "teammates": {
+      "type": "array",
+      "items": {
+        "$ref": "portal-teammate.schema.json"
+      },
+      "maxItems": 200
+    },
+    "owned_instances": {
+      "type": "array",
+      "items": {
+        "$ref": "portal-owned-instance.schema.json"
+      },
+      "maxItems": 32
+    },
+    "gdd_stage_subject_oid": {
+      "anyOf": [
+        {
+          "$ref": "loose-git-oid.schema.json"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "unevaluatedProperties": false
+    },
+    "active_runs": {
+      "type": "array",
+      "items": {
+        "$ref": "portal-active-run.schema.json"
+      },
+      "maxItems": 32
+    },
+    "pending_approvals": {
+      "type": "array",
+      "items": {
+        "$ref": "portal-pending-approval.schema.json"
+      },
+      "maxItems": 32
+    }
+  },
+  "required": [
+    "workroom_id",
+    "project_id",
+    "reference",
+    "title",
+    "state",
+    "execution_mode",
+    "mode_generation",
+    "driver_revision",
+    "state_version",
+    "allowed_actions",
+    "default_agent_profile",
+    "relay_transfers",
+    "teammates",
+    "owned_instances",
+    "active_runs",
+    "pending_approvals"
+  ],
+  "additionalProperties": false
+}

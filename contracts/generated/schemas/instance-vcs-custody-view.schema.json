@@ -1,0 +1,51 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://symmetry.dev/contracts/generated/schemas/instance-vcs-custody-view.schema.json",
+  "type": "object",
+  "properties": {
+    "instance_id": {
+      "$ref": "uuid.schema.json"
+    },
+    "isolated_vcs_custody_verified": {
+      "type": "boolean"
+    },
+    "isolated_vcs_provider": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "maxLength": 64
+    },
+    "isolated_vcs_principal": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "maxLength": 256
+    },
+    "isolated_vcs_credential_fingerprint": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "pattern": "^([0-9a-f]{64}|)$"
+    }
+  },
+  "required": [
+    "instance_id",
+    "isolated_vcs_custody_verified"
+  ],
+  "additionalProperties": false
+}

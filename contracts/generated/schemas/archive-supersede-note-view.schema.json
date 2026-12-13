@@ -1,0 +1,24 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://symmetry.dev/contracts/generated/schemas/archive-supersede-note-view.schema.json",
+  "type": "object",
+  "properties": {
+    "note_id": {
+      "$ref": "uuid.schema.json"
+    },
+    "superseded_by_note_id": {
+      "$ref": "uuid.schema.json"
+    },
+    "lock_version": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 9007199254740991
+    }
+  },
+  "required": [
+    "note_id",
+    "superseded_by_note_id",
+    "lock_version"
+  ],
+  "additionalProperties": false
+}

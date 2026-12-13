@@ -340,17 +340,20 @@ defmodule SymmetryControl.Gdd.Intents do
       intent.stage != body["stage"] or intent.subject_commit_oid != body["subject_commit_oid"] ->
         Repo.rollback(:idempotency_conflict)
 
+      # Readback settlement MUST precede the final-state replay branch: `potentially_issued`
+      # and `unknown_needs_readback` are both unresolved and final, so a readback-confirmed
+      # terminal would otherwise roll back as an `:idempotency_conflict` and strand the intent.
+      intent.state in @admitted_states or
+          (intent.state in ["unknown_needs_readback", "potentially_issued"] and
+             state in ["succeeded", "already_issued", "failed", "aborted_before_send"]) ->
+        accept_receipt!(task, intent, state, remote_receipt, action_key)
+
       intent.state in @final_states ->
         if equivalent_final_receipt?(intent, state, remote_receipt) do
           {:replayed, receipt_payload(action_key, true)}
         else
           Repo.rollback(:idempotency_conflict)
         end
-
-      intent.state in @admitted_states or
-          (intent.state in ["unknown_needs_readback", "potentially_issued"] and
-             state in ["succeeded", "already_issued", "failed", "aborted_before_send"]) ->
-        accept_receipt!(task, intent, state, remote_receipt, action_key)
 
       true ->
         Repo.rollback(:ownership_lost)

@@ -366,7 +366,9 @@
         },
         "worktree_claim": {
           "anyOf": [
-            {},
+            {
+              "$ref": "#/$defs/RecordUnknown"
+            },
             {
               "type": "null"
             }
@@ -385,7 +387,9 @@
         },
         "gdd_stage": {
           "anyOf": [
-            {},
+            {
+              "$ref": "#/$defs/RecordUnknown"
+            },
             {
               "type": "null"
             }
@@ -399,7 +403,9 @@
         },
         "diff": {
           "anyOf": [
-            {},
+            {
+              "$ref": "#/$defs/RecordUnknown"
+            },
             {
               "type": "null"
             }
@@ -413,7 +419,9 @@
         },
         "latest_switch": {
           "anyOf": [
-            {},
+            {
+              "$ref": "#/$defs/RecordUnknown"
+            },
             {
               "type": "null"
             }
@@ -666,6 +674,11 @@
         "changed_paths"
       ],
       "additionalProperties": false
+    },
+    "RecordUnknown": {
+      "type": "object",
+      "properties": {},
+      "unevaluatedProperties": {}
     }
   },
   "unevaluatedProperties": false

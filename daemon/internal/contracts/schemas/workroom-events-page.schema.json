@@ -1,0 +1,32 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://symmetry.dev/contracts/generated/schemas/workroom-events-page.schema.json",
+  "type": "object",
+  "properties": {
+    "workroom_id": {
+      "$ref": "uuid.schema.json"
+    },
+    "redaction_version": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991
+    },
+    "cut_seq": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991
+    },
+    "events": {
+      "type": "array",
+      "items": {},
+      "maxItems": 500
+    }
+  },
+  "required": [
+    "workroom_id",
+    "redaction_version",
+    "cut_seq",
+    "events"
+  ],
+  "additionalProperties": false
+}

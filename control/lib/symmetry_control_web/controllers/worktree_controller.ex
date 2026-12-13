@@ -16,9 +16,7 @@ defmodule SymmetryControlWeb.WorktreeController do
       if attrs["instance_id"] == instance_id and attrs["worktree_id"] == local_worktree_id do
         case Worktrees.register(attrs, conn.assigns.credential) do
           {:ok, {outcome, ack}} ->
-            conn
-            |> put_status(if(outcome == :created, do: :created, else: :ok))
-            |> json(ack)
+            Protocol.json(conn, if(outcome == :created, do: :created, else: :ok), ack)
 
           {:error, reason} ->
             WireErrors.error(conn, reason)
@@ -38,7 +36,7 @@ defmodule SymmetryControlWeb.WorktreeController do
       if attrs["instance_id"] == instance_id do
         case Worktrees.heartbeat(attrs, conn.assigns.credential) do
           {:ok, ack} ->
-            json(conn, Map.merge(%{"schema_version" => "symmetry.v2.worktree_heartbeat_ack"}, ack))
+            Protocol.json(conn, :ok, Map.merge(%{"schema_version" => "symmetry.v2.worktree_heartbeat_ack"}, ack))
 
           {:error, reason} ->
             WireErrors.error(conn, reason)
@@ -56,7 +54,7 @@ defmodule SymmetryControlWeb.WorktreeController do
     with :ok <- WireErrors.authorize_instance(conn, instance_id),
          {:ok, attrs} <- Protocol.decode(conn) do
       case Worktrees.claim(attrs, conn.assigns.credential) do
-        {:ok, ack} -> json(conn, ack)
+        {:ok, ack} -> Protocol.json(conn, :ok, ack)
         {:error, reason} -> WireErrors.error(conn, reason)
       end
     else
@@ -69,7 +67,7 @@ defmodule SymmetryControlWeb.WorktreeController do
     with :ok <- WireErrors.authorize_instance(conn, instance_id),
          {:ok, attrs} <- Protocol.decode(conn) do
       case Worktrees.release(attrs, conn.assigns.credential) do
-        {:ok, ack} -> json(conn, ack)
+        {:ok, ack} -> Protocol.json(conn, :ok, ack)
         {:error, reason} -> WireErrors.error(conn, reason)
       end
     else

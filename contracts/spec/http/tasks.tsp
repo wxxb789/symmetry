@@ -11,7 +11,7 @@ namespace Symmetry.Protocol.Http.Tasks;
 @extension("x-credential", "user_session_privileged")
 @extension("x-idempotency", "client_command_id")
 @extension("x-body-cap-bytes", 1048576)
-op takeDriver(...ProtocolHeaders, @path task_id: Uuid, @body body: DriverCommand): OperationReceipt;
+op takeDriver(...ProtocolHeaders, @path task_id: Uuid, @body body: DriverCommand): RunDriverReceipt;
 
 @route("/api/v2/tasks/{task_id}/pause-takeover")
 @post
@@ -19,7 +19,7 @@ op takeDriver(...ProtocolHeaders, @path task_id: Uuid, @body body: DriverCommand
 @extension("x-credential", "user_session_privileged")
 @extension("x-idempotency", "client_command_id")
 @extension("x-body-cap-bytes", 1048576)
-op pauseTakeover(...ProtocolHeaders, @path task_id: Uuid, @body body: PauseTakeoverRequest): OperationReceipt;
+op pauseTakeover(...ProtocolHeaders, @path task_id: Uuid, @body body: PauseTakeoverRequest): RunDriverReceipt;
 
 @route("/api/v2/tasks/{task_id}/gdd")
 @post
@@ -27,7 +27,7 @@ op pauseTakeover(...ProtocolHeaders, @path task_id: Uuid, @body body: PauseTakeo
 @extension("x-credential", "user_session_privileged")
 @extension("x-idempotency", "client_command_id")
 @extension("x-body-cap-bytes", 1048576)
-op gddControl(...ProtocolHeaders, @path task_id: Uuid, @body body: GddControlAction): OperationReceipt;
+op gddControl(...ProtocolHeaders, @path task_id: Uuid, @body body: GddControlAction): RunGddControlReceipt;
 
 @route("/api/v2/tasks/{task_id}/gdd/human-grants")
 @post
@@ -35,7 +35,7 @@ op gddControl(...ProtocolHeaders, @path task_id: Uuid, @body body: GddControlAct
 @extension("x-credential", "user_session_privileged")
 @extension("x-idempotency", "client_command_id")
 @extension("x-body-cap-bytes", 1048576)
-op gddHumanGrant(...ProtocolHeaders, @path task_id: Uuid, @body body: GddHumanGrantRequest): CreatedReceipt;
+op gddHumanGrant(...ProtocolHeaders, @path task_id: Uuid, @body body: GddHumanGrantRequest): GddHumanGrantView;
 
 @route("/api/v2/tasks/{task_id}/switch")
 @post
@@ -43,7 +43,7 @@ op gddHumanGrant(...ProtocolHeaders, @path task_id: Uuid, @body body: GddHumanGr
 @extension("x-credential", "user_session_privileged")
 @extension("x-idempotency", "client_command_id")
 @extension("x-body-cap-bytes", 1048576)
-op switchAgent(...ProtocolHeaders, @path task_id: Uuid, @body body: SwitchAgentRequest): AcceptedReceipt;
+op switchAgent(...ProtocolHeaders, @path task_id: Uuid, @body body: SwitchAgentRequest): TaskSwitchReceipt;
 
 @route("/api/v2/tasks/{task_id}/artifacts")
 @post
@@ -51,7 +51,7 @@ op switchAgent(...ProtocolHeaders, @path task_id: Uuid, @body body: SwitchAgentR
 @extension("x-credential", "user_session_privileged")
 @extension("x-idempotency", "natural_key")
 @extension("x-body-cap-bytes", 1048576)
-op pinArtifact(...ProtocolHeaders, @path task_id: Uuid, @body body: ArtifactPinRequest): OperationReceipt;
+op pinArtifact(...ProtocolHeaders, @path task_id: Uuid, @body body: ArtifactPinRequest): TaskArtifactPinReceipt;
 
 @route("/api/v2/tasks/{task_id}/relay-transfers")
 @post
@@ -63,7 +63,7 @@ op stageRelayTransfer(
   ...ProtocolHeaders,
   @path task_id: Uuid,
   @body body: RelayStageRequest,
-): OperationReceipt;
+): TaskRelayStageReceipt;
 
 @route("/api/v2/tasks/{task_id}/diff")
 @put
@@ -75,7 +75,7 @@ op updateDiffProjection(
   ...ProtocolHeaders,
   @path task_id: Uuid,
   @body body: DiffProjectionRequest,
-): OperationReceipt;
+): WorkroomDiffProjectionReceipt;
 
 @route("/portal/api/tasks")
 @post
@@ -83,7 +83,7 @@ op updateDiffProjection(
 @extension("x-credential", "user_session_privileged")
 @extension("x-idempotency", "natural_key")
 @extension("x-body-cap-bytes", 1048576)
-op createTask(...ProtocolHeaders, @body body: CreateTaskRequest): CreatedReceipt;
+op createTask(...ProtocolHeaders, @body body: CreateTaskRequest): PortalCreatedTaskView;
 
 @route("/portal/api/tasks/{task_id}/state")
 @put
@@ -95,4 +95,4 @@ op updateTaskState(
   ...ProtocolHeaders,
   @path task_id: Uuid,
   @body body: UpdateTaskStateRequest,
-): OperationReceipt;
+): PortalTaskStateView;

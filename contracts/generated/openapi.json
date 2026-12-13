@@ -28,7 +28,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/OperationReceipt"
+                  "$ref": "#/components/schemas/ArchiveDreamReceipt"
                 }
               }
             }
@@ -100,7 +100,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/PortalPage"
+                  "$ref": "#/components/schemas/ArchiveMemoryNoteList"
                 }
               }
             }
@@ -134,7 +134,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/OperationReceipt"
+                  "$ref": "#/components/schemas/ArchiveMemoryNoteRevisionView"
                 }
               }
             }
@@ -178,7 +178,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/OperationReceipt"
+                  "$ref": "#/components/schemas/ArchiveSupersedeNoteView"
                 }
               }
             }
@@ -222,7 +222,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/OperationReceipt"
+                  "$ref": "#/components/schemas/ArchiveMemoryNoteRevisionView"
                 }
               }
             }
@@ -266,7 +266,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/OperationReceipt"
+                  "$ref": "#/components/schemas/ArchiveMemoryNoteRevisionView"
                 }
               }
             }
@@ -302,7 +302,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/OperationReceipt"
+                  "$ref": "#/components/schemas/ArchiveQuarantineReceipt"
                 }
               }
             }
@@ -338,7 +338,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/OperationReceipt"
+                  "$ref": "#/components/schemas/ArchiveSearchReceipt"
                 }
               }
             }
@@ -395,12 +395,12 @@
           }
         ],
         "responses": {
-          "201": {
-            "description": "The request has succeeded and a new resource has been created as a result.",
+          "200": {
+            "description": "The request has succeeded.",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/OperationReceipt"
+                  "$ref": "#/components/schemas/GddCreatedIntentView"
                 }
               }
             }
@@ -455,7 +455,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/PortalPage"
+                  "$ref": "#/components/schemas/GddPendingIntentsView"
                 }
               }
             }
@@ -489,7 +489,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/OperationReceipt"
+                  "$ref": "#/components/schemas/GddAdmittedIntentView"
                 }
               }
             }
@@ -533,7 +533,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/OperationReceipt"
+                  "$ref": "#/components/schemas/GddReconciledIntentView"
                 }
               }
             }
@@ -577,7 +577,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/OperationReceipt"
+                  "$ref": "#/components/schemas/GddFreezeSubjectView"
                 }
               }
             }
@@ -623,7 +623,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/PortalPage"
+                  "$ref": "#/components/schemas/GddPendingStageRequestsView"
                 }
               }
             }
@@ -649,7 +649,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/OperationReceipt"
+                  "$ref": "#/components/schemas/HarnessBundle"
                 }
               }
             }
@@ -693,7 +693,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/OperationReceipt"
+                  "$ref": "#/components/schemas/HarnessMergeProposalAck"
                 }
               }
             }
@@ -729,7 +729,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/PortalPage"
+                  "$ref": "#/components/schemas/WorkroomInboxItems"
                 }
               }
             }
@@ -845,7 +845,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/OperationReceipt"
+                  "$ref": "#/components/schemas/HarnessTeamCredential"
                 }
               }
             }
@@ -879,7 +879,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/OperationReceipt"
+                  "$ref": "#/components/schemas/HarnessApprovals"
                 }
               }
             }
@@ -1102,7 +1102,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/OperationReceipt"
+                  "$ref": "#/components/schemas/HarnessMergeProposalAck"
                 }
               }
             }
@@ -1162,7 +1162,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/OperationReceipt"
+                  "$ref": "#/components/schemas/HarnessMergeProposalAck"
                 }
               }
             }
@@ -1222,7 +1222,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/OperationReceipt"
+                  "$ref": "#/components/schemas/HarnessMergeProposalAck"
                 }
               }
             }
@@ -1300,7 +1300,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/OperationReceipt"
+                  "$ref": "#/components/schemas/InstancePosterAuthorizationView"
                 }
               }
             }
@@ -1383,15 +1383,8 @@
           }
         ],
         "responses": {
-          "200": {
-            "description": "The request has succeeded.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/OperationReceipt"
-                }
-              }
-            }
+          "204": {
+            "description": "There is no content to send for this request, but the headers may be useful. "
           }
         },
         "requestBody": {
@@ -1432,7 +1425,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/OperationReceipt"
+                  "$ref": "#/components/schemas/InstanceVcsCustodyView"
                 }
               }
             }
@@ -1608,7 +1601,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/PortalPage"
+                  "$ref": "#/components/schemas/PrReviewPendingView"
                 }
               }
             }
@@ -1642,7 +1635,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/OperationReceipt"
+                  "$ref": "#/components/schemas/PrReviewAdmitReceipt"
                 }
               }
             }
@@ -1722,7 +1715,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/OperationReceipt"
+                  "$ref": "#/components/schemas/ReceiptAck"
                 }
               }
             }
@@ -1766,7 +1759,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/OperationReceipt"
+                  "$ref": "#/components/schemas/PrReviewReceiptAck"
                 }
               }
             }
@@ -1810,7 +1803,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/OperationReceipt"
+                  "$ref": "#/components/schemas/ReceiptAck"
                 }
               }
             }
@@ -1854,7 +1847,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/OperationReceipt"
+                  "$ref": "#/components/schemas/WorkroomSwitchCompletionReceipt"
                 }
               }
             }
@@ -1898,7 +1891,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/OperationReceipt"
+                  "$ref": "#/components/schemas/WorkroomRelayTransferView"
                 }
               }
             }
@@ -1932,7 +1925,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/OperationReceipt"
+                  "$ref": "#/components/schemas/WorkroomRelayCompleteReceipt"
                 }
               }
             }
@@ -1976,7 +1969,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/OperationReceipt"
+                  "$ref": "#/components/schemas/WorkroomRelayConsentReceipt"
                 }
               }
             }
@@ -2020,7 +2013,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/OperationReceipt"
+                  "$ref": "#/components/schemas/WorkroomRelayReconcileReceipt"
                 }
               }
             }
@@ -2064,7 +2057,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/OperationReceipt"
+                  "$ref": "#/components/schemas/WorkroomRelayReserveReceipt"
                 }
               }
             }
@@ -2108,7 +2101,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/OperationReceipt"
+                  "$ref": "#/components/schemas/RunApprovalReceipt"
                 }
               }
             }
@@ -2152,7 +2145,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/OperationReceipt"
+                  "$ref": "#/components/schemas/RunHeldDraftReceipt"
                 }
               }
             }
@@ -2196,7 +2189,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/OperationReceipt"
+                  "$ref": "#/components/schemas/RunRoomMessageReceipt"
                 }
               }
             }
@@ -2248,7 +2241,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/OperationReceipt"
+                  "$ref": "#/components/schemas/RunSteerAppliedReceipt"
                 }
               }
             }
@@ -2300,7 +2293,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/OperationReceipt"
+                  "$ref": "#/components/schemas/RunSteerUnappliedReceipt"
                 }
               }
             }
@@ -2352,7 +2345,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/OperationReceipt"
+                  "$ref": "#/components/schemas/TerminalReceipt"
                 }
               }
             }
@@ -2396,7 +2389,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/OperationReceipt"
+                  "$ref": "#/components/schemas/RunStartTurnReceipt"
                 }
               }
             }
@@ -2440,7 +2433,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/OperationReceipt"
+                  "$ref": "#/components/schemas/WorkroomSwitchHandoff"
                 }
               }
             }
@@ -2474,7 +2467,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/OperationReceipt"
+                  "$ref": "#/components/schemas/WorkroomSwitchResumedReceipt"
                 }
               }
             }
@@ -2518,7 +2511,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/OperationReceipt"
+                  "$ref": "#/components/schemas/TaskArtifactPinReceipt"
                 }
               }
             }
@@ -2562,7 +2555,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/OperationReceipt"
+                  "$ref": "#/components/schemas/WorkroomDiffProjectionReceipt"
                 }
               }
             }
@@ -2606,7 +2599,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/OperationReceipt"
+                  "$ref": "#/components/schemas/RunDriverReceipt"
                 }
               }
             }
@@ -2650,7 +2643,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/OperationReceipt"
+                  "$ref": "#/components/schemas/RunGddControlReceipt"
                 }
               }
             }
@@ -2689,12 +2682,12 @@
           }
         ],
         "responses": {
-          "201": {
-            "description": "The request has succeeded and a new resource has been created as a result.",
+          "200": {
+            "description": "The request has succeeded.",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/OperationReceipt"
+                  "$ref": "#/components/schemas/GddHumanGrantView"
                 }
               }
             }
@@ -2738,7 +2731,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/OperationReceipt"
+                  "$ref": "#/components/schemas/RunDriverReceipt"
                 }
               }
             }
@@ -2782,7 +2775,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/OperationReceipt"
+                  "$ref": "#/components/schemas/TaskRelayStageReceipt"
                 }
               }
             }
@@ -2821,12 +2814,12 @@
           }
         ],
         "responses": {
-          "202": {
-            "description": "The request has been accepted for processing, but processing has not yet completed.",
+          "200": {
+            "description": "The request has succeeded.",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/OperationReceipt"
+                  "$ref": "#/components/schemas/TaskSwitchReceipt"
                 }
               }
             }
@@ -2862,7 +2855,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/OperationAck"
+                  "$ref": "#/components/schemas/WebhookAck"
                 }
               }
             }
@@ -2898,7 +2891,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/OperationAck"
+                  "$ref": "#/components/schemas/WebhookAck"
                 }
               }
             }
@@ -2942,7 +2935,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/OperationReceipt"
+                  "$ref": "#/components/schemas/WorkroomAdmitReceipt"
                 }
               }
             }
@@ -3026,7 +3019,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/PortalPage"
+                  "$ref": "#/components/schemas/WorkroomEventsPage"
                 }
               }
             }
@@ -3069,7 +3062,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/OperationReceipt"
+                  "$ref": "#/components/schemas/WorkroomRedactReceipt"
                 }
               }
             }
@@ -3121,7 +3114,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/OperationReceipt"
+                  "$ref": "#/components/schemas/WorkroomThreadSubscription"
                 }
               }
             }
@@ -3163,7 +3156,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/OperationReceipt"
+                  "$ref": "#/components/schemas/WorkroomThreadSummary"
                 }
               }
             }
@@ -3199,7 +3192,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/OperationAck"
+                  "$ref": "#/components/schemas/HealthStatus"
                 }
               }
             }
@@ -3225,7 +3218,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/OperationAck"
+                  "$ref": "#/components/schemas/HealthStatus"
                 }
               }
             }
@@ -3251,7 +3244,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/OperationAck"
+                  "$ref": "#/components/schemas/HealthStatus"
                 }
               }
             }
@@ -3339,7 +3332,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/PortalPage"
+                  "$ref": "#/components/schemas/PortalMemoryNotesView"
                 }
               }
             }
@@ -3373,7 +3366,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/OperationReceipt"
+                  "$ref": "#/components/schemas/PortalMemoryPinView"
                 }
               }
             }
@@ -3417,7 +3410,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/PortalPage"
+                  "$ref": "#/components/schemas/PortalMemoryNoteRevisionsView"
                 }
               }
             }
@@ -3443,7 +3436,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/PortalPage"
+                  "$ref": "#/components/schemas/PortalArchiveSessionsView"
                 }
               }
             }
@@ -3497,7 +3490,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/PortalPage"
+                  "$ref": "#/components/schemas/PortalSessionTurnsView"
                 }
               }
             }
@@ -3622,7 +3615,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/PortalPage"
+                  "$ref": "#/components/schemas/PortalBoardView"
                 }
               }
             }
@@ -3648,7 +3641,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/PortalPage"
+                  "$ref": "#/components/schemas/PortalFleetView"
                 }
               }
             }
@@ -3674,7 +3667,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/PortalPage"
+                  "$ref": "#/components/schemas/PortalInboxView"
                 }
               }
             }
@@ -3774,12 +3767,12 @@
           }
         ],
         "responses": {
-          "201": {
-            "description": "The request has succeeded and a new resource has been created as a result.",
+          "200": {
+            "description": "The request has succeeded.",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/OperationReceipt"
+                  "$ref": "#/components/schemas/PortalCreatedTaskView"
                 }
               }
             }
@@ -3823,7 +3816,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/OperationReceipt"
+                  "$ref": "#/components/schemas/PortalTaskStateView"
                 }
               }
             }
@@ -3867,7 +3860,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/PortalPage"
+                  "$ref": "#/components/schemas/PortalWorkroomOverviewView"
                 }
               }
             }
@@ -3901,7 +3894,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/OperationReceipt"
+                  "$ref": "#/components/schemas/PortalRelayInviteReceipt"
                 }
               }
             }
@@ -4083,6 +4076,32 @@
             "type": "string",
             "minLength": 1,
             "maxLength": 128
+          }
+        },
+        "unevaluatedProperties": {
+          "not": {}
+        }
+      },
+      "ArchiveDreamReceipt": {
+        "type": "object",
+        "required": [
+          "job_id",
+          "project_id"
+        ],
+        "properties": {
+          "job_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "integer",
+                "format": "int64"
+              }
+            ]
+          },
+          "project_id": {
+            "$ref": "#/components/schemas/Uuid"
           }
         },
         "unevaluatedProperties": {
@@ -4430,6 +4449,145 @@
           "not": {}
         }
       },
+      "ArchiveMemoryNoteList": {
+        "type": "object",
+        "required": [
+          "notes"
+        ],
+        "properties": {
+          "notes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ArchiveMemoryNoteSummary"
+            },
+            "maxItems": 200
+          }
+        },
+        "unevaluatedProperties": {
+          "not": {}
+        }
+      },
+      "ArchiveMemoryNoteRevisionView": {
+        "type": "object",
+        "required": [
+          "note_id",
+          "revision_id",
+          "lock_version"
+        ],
+        "properties": {
+          "note_id": {
+            "$ref": "#/components/schemas/Uuid"
+          },
+          "revision_id": {
+            "$ref": "#/components/schemas/Uuid"
+          },
+          "revision": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0,
+            "maximum": 2147483647
+          },
+          "disposition": {
+            "type": "string",
+            "enum": [
+              "approved",
+              "rejected"
+            ]
+          },
+          "state": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 32
+          },
+          "lock_version": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1,
+            "maximum": 9007199254740991
+          }
+        },
+        "unevaluatedProperties": {
+          "not": {}
+        }
+      },
+      "ArchiveMemoryNoteSummary": {
+        "type": "object",
+        "required": [
+          "note_id",
+          "slug",
+          "state",
+          "category",
+          "revision_id",
+          "disposition",
+          "title",
+          "summary_line"
+        ],
+        "properties": {
+          "note_id": {
+            "$ref": "#/components/schemas/Uuid"
+          },
+          "slug": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "maxLength": 256
+          },
+          "state": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "category": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "maxLength": 64
+          },
+          "revision_id": {
+            "$ref": "#/components/schemas/Uuid"
+          },
+          "disposition": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 32
+          },
+          "title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "maxLength": 512
+          },
+          "summary_line": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "maxLength": 4096
+          }
+        },
+        "unevaluatedProperties": {
+          "not": {}
+        }
+      },
       "ArchiveMutationRequest": {
         "type": "object",
         "properties": {
@@ -4473,6 +4631,58 @@
               "rejected",
               "superseded"
             ]
+          }
+        },
+        "unevaluatedProperties": {
+          "not": {}
+        }
+      },
+      "ArchiveQuarantineReceipt": {
+        "type": "object",
+        "required": [
+          "affected_sessions",
+          "flagged_credential_ids",
+          "quarantined_turns",
+          "redacted_revisions",
+          "revoked_lease_count",
+          "rotation_flagged",
+          "turn_ids"
+        ],
+        "properties": {
+          "affected_sessions": {
+            "type": "array",
+            "items": {},
+            "maxItems": 500
+          },
+          "flagged_credential_ids": {
+            "type": "array",
+            "items": {},
+            "maxItems": 500
+          },
+          "quarantined_turns": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "redacted_revisions": {
+            "type": "array",
+            "items": {},
+            "maxItems": 500
+          },
+          "revoked_lease_count": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "rotation_flagged": {
+            "type": "boolean"
+          },
+          "turn_ids": {
+            "type": "array",
+            "items": {},
+            "maxItems": 500
           }
         },
         "unevaluatedProperties": {
@@ -4630,6 +4840,41 @@
           "not": {}
         }
       },
+      "ArchiveSearchReceipt": {
+        "type": "object",
+        "required": [
+          "scope",
+          "truncated",
+          "turns"
+        ],
+        "properties": {
+          "scope": {
+            "type": "string"
+          },
+          "truncated": {
+            "type": "boolean"
+          },
+          "next_cursor": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "maxLength": 64
+          },
+          "turns": {
+            "type": "array",
+            "items": {},
+            "maxItems": 500
+          }
+        },
+        "unevaluatedProperties": {
+          "not": {}
+        }
+      },
       "ArchiveSearchRequest": {
         "type": "object",
         "required": [
@@ -4703,6 +4948,31 @@
           "cursor": {
             "type": "string",
             "maxLength": 64
+          }
+        },
+        "unevaluatedProperties": {
+          "not": {}
+        }
+      },
+      "ArchiveSupersedeNoteView": {
+        "type": "object",
+        "required": [
+          "note_id",
+          "superseded_by_note_id",
+          "lock_version"
+        ],
+        "properties": {
+          "note_id": {
+            "$ref": "#/components/schemas/Uuid"
+          },
+          "superseded_by_note_id": {
+            "$ref": "#/components/schemas/Uuid"
+          },
+          "lock_version": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1,
+            "maximum": 9007199254740991
           }
         },
         "unevaluatedProperties": {
@@ -5113,7 +5383,7 @@
                     "$ref": "#/components/schemas/WorkroomJoinResponse"
                   },
                   "ok": {
-                    "$ref": "#/components/schemas/OperationAck"
+                    "$ref": "#/components/schemas/WorkroomOkReply"
                   },
                   "error": {
                     "$ref": "#/components/schemas/WireError"
@@ -5420,20 +5690,6 @@
           "not": {}
         }
       },
-      "CreatedOperationAck": {
-        "type": "object",
-        "required": [
-          "body"
-        ],
-        "properties": {
-          "body": {
-            "$ref": "#/components/schemas/OperationAck"
-          }
-        },
-        "unevaluatedProperties": {
-          "not": {}
-        }
-      },
       "DiffProjectionRequest": {
         "type": "object",
         "required": [
@@ -5728,6 +5984,7 @@
           "stop_proof_mismatch",
           "subject_frozen",
           "superseded",
+          "unsupported_content_encoding",
           "switch_already_active",
           "switch_fence_lost",
           "switch_identity_mismatch",
@@ -5767,6 +6024,8 @@
           "bundle_revision_not_found",
           "chunk_seq_gap",
           "compressed_body_too_large",
+          "content_sha256_mismatch",
+          "content_too_large",
           "consent_required",
           "credential_expired",
           "credential_invalid",
@@ -5774,6 +6033,7 @@
           "credential_revoked",
           "credential_rotation_required",
           "decompressed_body_too_large",
+          "invalid_gzip",
           "dream_enqueue_failed",
           "duplicate_artifact_id",
           "empty_body",
@@ -6513,6 +6773,12 @@
               "never"
             ]
           },
+          "unsupported_content_encoding": {
+            "type": "string",
+            "enum": [
+              "never"
+            ]
+          },
           "switch_already_active": {
             "type": "string",
             "enum": [
@@ -6747,6 +7013,18 @@
               "never"
             ]
           },
+          "content_sha256_mismatch": {
+            "type": "string",
+            "enum": [
+              "never"
+            ]
+          },
+          "content_too_large": {
+            "type": "string",
+            "enum": [
+              "never"
+            ]
+          },
           "consent_required": {
             "type": "string",
             "enum": [
@@ -6784,6 +7062,12 @@
             ]
           },
           "decompressed_body_too_large": {
+            "type": "string",
+            "enum": [
+              "never"
+            ]
+          },
+          "invalid_gzip": {
             "type": "string",
             "enum": [
               "never"
@@ -7392,6 +7676,7 @@
           "unimplemented",
           "unknown_event",
           "unproven_stop",
+          "unsupported_content_encoding",
           "unresolved_intents",
           "user_disabled",
           "version_conflict",
@@ -7407,6 +7692,8 @@
           "browser_binding_mismatch",
           "bundle_revision_not_found",
           "chunk_seq_gap",
+          "content_sha256_mismatch",
+          "content_too_large",
           "compressed_body_too_large",
           "consent_required",
           "credential_expired",
@@ -7430,6 +7717,7 @@
           "https_required",
           "ingest_rejected",
           "instance_identity_mismatch",
+          "invalid_gzip",
           "instance_kind_conflict",
           "instance_not_revoked",
           "instance_revoked",
@@ -7563,6 +7851,178 @@
           "not": {}
         }
       },
+      "GddAdmittedIntentView": {
+        "type": "object",
+        "required": [
+          "id",
+          "schema_version",
+          "task_id",
+          "mode_generation",
+          "stage",
+          "subject_commit_oid",
+          "contract_rev",
+          "check_policy_sha256",
+          "bundle_revision_id",
+          "action_key",
+          "state",
+          "admission_disposition"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "schema_version": {
+            "type": "string",
+            "enum": [
+              "symmetry.v2.gdd_stage_intent"
+            ]
+          },
+          "task_id": {
+            "$ref": "#/components/schemas/Uuid"
+          },
+          "mode_generation": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1,
+            "maximum": 9007199254740991
+          },
+          "stage": {
+            "type": "string",
+            "enum": [
+              "implement",
+              "simplify",
+              "review",
+              "gates",
+              "publish"
+            ]
+          },
+          "subject_commit_oid": {
+            "$ref": "#/components/schemas/GitOid"
+          },
+          "contract_rev": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1,
+            "maximum": 2147483647
+          },
+          "check_policy_sha256": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          },
+          "bundle_revision_id": {
+            "$ref": "#/components/schemas/Uuid"
+          },
+          "admitted_instance_id": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Uuid"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "admitted_run_id": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Uuid"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "action_key": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "destination": {
+            "anyOf": [
+              {
+                "type": "object",
+                "unevaluatedProperties": {}
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "human_grant": {
+            "anyOf": [
+              {
+                "type": "object",
+                "unevaluatedProperties": {}
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "isolated_vcs_custody_verified": {
+            "type": "boolean"
+          },
+          "isolated_vcs_provider": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "maxLength": 64
+          },
+          "isolated_vcs_principal": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "maxLength": 256
+          },
+          "isolated_vcs_credential_fingerprint": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "pattern": "^([0-9a-f]{64}|)$"
+          },
+          "state": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "remote_receipt": {
+            "anyOf": [
+              {
+                "type": "object",
+                "unevaluatedProperties": {}
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "admission_disposition": {
+            "type": "string",
+            "enum": [
+              "fresh",
+              "replay_readback_only"
+            ]
+          }
+        },
+        "unevaluatedProperties": {
+          "not": {}
+        }
+      },
       "GddControlAction": {
         "type": "object",
         "required": [
@@ -7619,6 +8079,178 @@
           "not": {}
         }
       },
+      "GddCreatedIntentView": {
+        "type": "object",
+        "required": [
+          "id",
+          "schema_version",
+          "task_id",
+          "mode_generation",
+          "stage",
+          "subject_commit_oid",
+          "contract_rev",
+          "check_policy_sha256",
+          "bundle_revision_id",
+          "action_key",
+          "state",
+          "outcome"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "schema_version": {
+            "type": "string",
+            "enum": [
+              "symmetry.v2.gdd_stage_intent"
+            ]
+          },
+          "task_id": {
+            "$ref": "#/components/schemas/Uuid"
+          },
+          "mode_generation": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1,
+            "maximum": 9007199254740991
+          },
+          "stage": {
+            "type": "string",
+            "enum": [
+              "implement",
+              "simplify",
+              "review",
+              "gates",
+              "publish"
+            ]
+          },
+          "subject_commit_oid": {
+            "$ref": "#/components/schemas/GitOid"
+          },
+          "contract_rev": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1,
+            "maximum": 2147483647
+          },
+          "check_policy_sha256": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          },
+          "bundle_revision_id": {
+            "$ref": "#/components/schemas/Uuid"
+          },
+          "admitted_instance_id": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Uuid"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "admitted_run_id": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Uuid"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "action_key": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "destination": {
+            "anyOf": [
+              {
+                "type": "object",
+                "unevaluatedProperties": {}
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "human_grant": {
+            "anyOf": [
+              {
+                "type": "object",
+                "unevaluatedProperties": {}
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "isolated_vcs_custody_verified": {
+            "type": "boolean"
+          },
+          "isolated_vcs_provider": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "maxLength": 64
+          },
+          "isolated_vcs_principal": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "maxLength": 256
+          },
+          "isolated_vcs_credential_fingerprint": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "pattern": "^([0-9a-f]{64}|)$"
+          },
+          "state": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "remote_receipt": {
+            "anyOf": [
+              {
+                "type": "object",
+                "unevaluatedProperties": {}
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "outcome": {
+            "type": "string",
+            "enum": [
+              "created",
+              "replayed"
+            ]
+          }
+        },
+        "unevaluatedProperties": {
+          "not": {}
+        }
+      },
       "GddEffectReceipt": {
         "anyOf": [
           {
@@ -7635,6 +8267,24 @@
           "subject_commit_oid"
         ],
         "properties": {
+          "subject_commit_oid": {
+            "$ref": "#/components/schemas/GitOid"
+          }
+        },
+        "unevaluatedProperties": {
+          "not": {}
+        }
+      },
+      "GddFreezeSubjectView": {
+        "type": "object",
+        "required": [
+          "run_id",
+          "subject_commit_oid"
+        ],
+        "properties": {
+          "run_id": {
+            "$ref": "#/components/schemas/Uuid"
+          },
           "subject_commit_oid": {
             "$ref": "#/components/schemas/GitOid"
           }
@@ -7661,6 +8311,91 @@
             "type": "string",
             "minLength": 1,
             "maxLength": 128
+          }
+        },
+        "unevaluatedProperties": {
+          "not": {}
+        }
+      },
+      "GddHumanGrantView": {
+        "type": "object",
+        "required": [
+          "grant_id",
+          "task_id",
+          "action_key",
+          "provider",
+          "destination_repo",
+          "target_branch",
+          "granted_by"
+        ],
+        "properties": {
+          "grant_id": {
+            "$ref": "#/components/schemas/Uuid"
+          },
+          "task_id": {
+            "$ref": "#/components/schemas/Uuid"
+          },
+          "action_key": {
+            "type": "string",
+            "minLength": 8,
+            "maxLength": 256
+          },
+          "provider": {
+            "type": "string",
+            "enum": [
+              "github",
+              "azure_devops"
+            ]
+          },
+          "destination_repo": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "target_branch": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "granted_by": {
+            "type": "string",
+            "maxLength": 256
+          }
+        },
+        "unevaluatedProperties": {
+          "not": {}
+        }
+      },
+      "GddPendingIntentsView": {
+        "type": "object",
+        "required": [
+          "intents"
+        ],
+        "properties": {
+          "intents": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/GddStageIntentView"
+            },
+            "maxItems": 200
+          }
+        },
+        "unevaluatedProperties": {
+          "not": {}
+        }
+      },
+      "GddPendingStageRequestsView": {
+        "type": "object",
+        "required": [
+          "requests"
+        ],
+        "properties": {
+          "requests": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/GddStageRequestView"
+            },
+            "maxItems": 200
           }
         },
         "unevaluatedProperties": {
@@ -7998,6 +8733,179 @@
           "detail": {
             "type": "string",
             "maxLength": 1024
+          }
+        },
+        "unevaluatedProperties": {
+          "not": {}
+        }
+      },
+      "GddReconciledIntentView": {
+        "type": "object",
+        "required": [
+          "id",
+          "schema_version",
+          "task_id",
+          "mode_generation",
+          "stage",
+          "subject_commit_oid",
+          "contract_rev",
+          "check_policy_sha256",
+          "bundle_revision_id",
+          "action_key",
+          "state",
+          "outcome"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "schema_version": {
+            "type": "string",
+            "enum": [
+              "symmetry.v2.gdd_stage_intent"
+            ]
+          },
+          "task_id": {
+            "$ref": "#/components/schemas/Uuid"
+          },
+          "mode_generation": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1,
+            "maximum": 9007199254740991
+          },
+          "stage": {
+            "type": "string",
+            "enum": [
+              "implement",
+              "simplify",
+              "review",
+              "gates",
+              "publish"
+            ]
+          },
+          "subject_commit_oid": {
+            "$ref": "#/components/schemas/GitOid"
+          },
+          "contract_rev": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1,
+            "maximum": 2147483647
+          },
+          "check_policy_sha256": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          },
+          "bundle_revision_id": {
+            "$ref": "#/components/schemas/Uuid"
+          },
+          "admitted_instance_id": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Uuid"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "admitted_run_id": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Uuid"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "action_key": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "destination": {
+            "anyOf": [
+              {
+                "type": "object",
+                "unevaluatedProperties": {}
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "human_grant": {
+            "anyOf": [
+              {
+                "type": "object",
+                "unevaluatedProperties": {}
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "isolated_vcs_custody_verified": {
+            "type": "boolean"
+          },
+          "isolated_vcs_provider": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "maxLength": 64
+          },
+          "isolated_vcs_principal": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "maxLength": 256
+          },
+          "isolated_vcs_credential_fingerprint": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "pattern": "^([0-9a-f]{64}|)$"
+          },
+          "state": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "remote_receipt": {
+            "anyOf": [
+              {
+                "type": "object",
+                "unevaluatedProperties": {}
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "outcome": {
+            "type": "string",
+            "enum": [
+              "created",
+              "replayed",
+              "accepted"
+            ]
           }
         },
         "unevaluatedProperties": {
@@ -8540,6 +9448,170 @@
           "not": {}
         }
       },
+      "GddStageIntentView": {
+        "type": "object",
+        "required": [
+          "id",
+          "schema_version",
+          "task_id",
+          "mode_generation",
+          "stage",
+          "subject_commit_oid",
+          "contract_rev",
+          "check_policy_sha256",
+          "bundle_revision_id",
+          "action_key",
+          "state"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "schema_version": {
+            "type": "string",
+            "enum": [
+              "symmetry.v2.gdd_stage_intent"
+            ]
+          },
+          "task_id": {
+            "$ref": "#/components/schemas/Uuid"
+          },
+          "mode_generation": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1,
+            "maximum": 9007199254740991
+          },
+          "stage": {
+            "type": "string",
+            "enum": [
+              "implement",
+              "simplify",
+              "review",
+              "gates",
+              "publish"
+            ]
+          },
+          "subject_commit_oid": {
+            "$ref": "#/components/schemas/GitOid"
+          },
+          "contract_rev": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1,
+            "maximum": 2147483647
+          },
+          "check_policy_sha256": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          },
+          "bundle_revision_id": {
+            "$ref": "#/components/schemas/Uuid"
+          },
+          "admitted_instance_id": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Uuid"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "admitted_run_id": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Uuid"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "action_key": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "destination": {
+            "anyOf": [
+              {
+                "type": "object",
+                "unevaluatedProperties": {}
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "human_grant": {
+            "anyOf": [
+              {
+                "type": "object",
+                "unevaluatedProperties": {}
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "isolated_vcs_custody_verified": {
+            "type": "boolean"
+          },
+          "isolated_vcs_provider": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "maxLength": 64
+          },
+          "isolated_vcs_principal": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "maxLength": 256
+          },
+          "isolated_vcs_credential_fingerprint": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "pattern": "^([0-9a-f]{64}|)$"
+          },
+          "state": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "remote_receipt": {
+            "anyOf": [
+              {
+                "type": "object",
+                "unevaluatedProperties": {}
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "unevaluatedProperties": {
+          "not": {}
+        }
+      },
       "GddStageReceipt": {
         "type": "object",
         "required": [
@@ -8590,6 +9662,136 @@
           },
           "remote_receipt": {
             "maxProperties": 64
+          }
+        },
+        "unevaluatedProperties": {
+          "not": {}
+        }
+      },
+      "GddStageRequestView": {
+        "type": "object",
+        "required": [
+          "execution_request_id",
+          "seed_payload"
+        ],
+        "properties": {
+          "execution_request_id": {
+            "$ref": "#/components/schemas/Uuid"
+          },
+          "workroom_id": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Uuid"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "task_id": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Uuid"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "kind": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "maxLength": 64
+          },
+          "stage": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "maxLength": 32
+          },
+          "access_mode": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "maxLength": 32
+          },
+          "mode_generation": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "format": "int64"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "minimum": 1,
+            "maximum": 9007199254740991
+          },
+          "contract_rev": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "format": "int64"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "minimum": 1,
+            "maximum": 2147483647
+          },
+          "check_policy_sha256": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "pattern": "^([0-9a-f]{64}|)$"
+          },
+          "bundle_revision_id": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Uuid"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "worktree_path": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "maxLength": 1024
+          },
+          "seed_payload": {
+            "type": "object",
+            "unevaluatedProperties": {}
           }
         },
         "unevaluatedProperties": {
@@ -9686,12 +10888,128 @@
           "not": {}
         }
       },
+      "HealthStatus": {
+        "type": "object",
+        "required": [
+          "status",
+          "version"
+        ],
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": [
+              "ok",
+              "ready",
+              "unavailable"
+            ]
+          },
+          "version": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          }
+        },
+        "unevaluatedProperties": {
+          "not": {}
+        }
+      },
+      "InstancePosterAuthorizationView": {
+        "type": "object",
+        "required": [
+          "instance_id",
+          "dedicated_poster"
+        ],
+        "properties": {
+          "instance_id": {
+            "$ref": "#/components/schemas/Uuid"
+          },
+          "dedicated_poster": {
+            "type": "boolean"
+          },
+          "poster_provider": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "maxLength": 64
+          },
+          "poster_actor": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "maxLength": 256
+          }
+        },
+        "unevaluatedProperties": {
+          "not": {}
+        }
+      },
       "InstanceRevokeRequest": {
         "type": "object",
         "properties": {
           "reason": {
             "type": "string",
             "maxLength": 512
+          }
+        },
+        "unevaluatedProperties": {
+          "not": {}
+        }
+      },
+      "InstanceVcsCustodyView": {
+        "type": "object",
+        "required": [
+          "instance_id",
+          "isolated_vcs_custody_verified"
+        ],
+        "properties": {
+          "instance_id": {
+            "$ref": "#/components/schemas/Uuid"
+          },
+          "isolated_vcs_custody_verified": {
+            "type": "boolean"
+          },
+          "isolated_vcs_provider": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "maxLength": 64
+          },
+          "isolated_vcs_principal": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "maxLength": 256
+          },
+          "isolated_vcs_credential_fingerprint": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "pattern": "^([0-9a-f]{64}|)$"
           }
         },
         "unevaluatedProperties": {
@@ -9819,6 +11137,9 @@
               {
                 "type": "integer",
                 "format": "int64"
+              },
+              {
+                "type": "null"
               }
             ]
           },
@@ -9855,6 +11176,9 @@
               {
                 "type": "integer",
                 "format": "int64"
+              },
+              {
+                "type": "null"
               }
             ]
           },
@@ -9882,50 +11206,6 @@
           },
           "replayed": {
             "type": "boolean"
-          }
-        },
-        "unevaluatedProperties": {
-          "not": {}
-        }
-      },
-      "OperationReceipt": {
-        "type": "object",
-        "properties": {
-          "outcome": {
-            "type": "string"
-          },
-          "replayed": {
-            "type": "boolean"
-          },
-          "seq": {
-            "type": "integer",
-            "format": "int64",
-            "minimum": 1,
-            "maximum": 9007199254740991
-          },
-          "room_seq": {
-            "type": "integer",
-            "format": "int64",
-            "minimum": 0,
-            "maximum": 9007199254740991
-          },
-          "event_id": {
-            "$ref": "#/components/schemas/Uuid"
-          },
-          "client_msg_id": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 128
-          },
-          "epoch_id": {
-            "type": "string",
-            "maxLength": 128
-          },
-          "dispositions": {
-            "maxProperties": 64
-          },
-          "receipt": {
-            "maxProperties": 256
           }
         },
         "unevaluatedProperties": {
@@ -10027,25 +11307,1356 @@
           "not": {}
         }
       },
-      "PortalPage": {
+      "PortalActiveRun": {
         "type": "object",
         "required": [
-          "items"
+          "run_id",
+          "access_mode",
+          "state"
         ],
         "properties": {
-          "items": {
+          "run_id": {
+            "$ref": "#/components/schemas/Uuid"
+          },
+          "access_mode": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 32
+          },
+          "agent_profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "maxLength": 128
+          },
+          "active_turn_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "maxLength": 256
+          },
+          "state": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          }
+        },
+        "unevaluatedProperties": {
+          "not": {}
+        }
+      },
+      "PortalAllowedActions": {
+        "type": "object",
+        "required": [
+          "can_takeover",
+          "can_switch_agent",
+          "can_cancel",
+          "can_update_state",
+          "is_driver",
+          "disabled_reason"
+        ],
+        "properties": {
+          "can_takeover": {
+            "type": "boolean"
+          },
+          "can_switch_agent": {
+            "type": "boolean"
+          },
+          "can_cancel": {
+            "type": "boolean"
+          },
+          "can_update_state": {
+            "type": "boolean"
+          },
+          "is_driver": {
+            "type": "boolean"
+          },
+          "disabled_reason": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "task_archived",
+                  "task_done"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "unevaluatedProperties": {
+          "not": {}
+        }
+      },
+      "PortalArchiveSessionsView": {
+        "type": "object",
+        "required": [
+          "mode",
+          "query",
+          "projects",
+          "members",
+          "sessions",
+          "turn_hits",
+          "has_more",
+          "turns_has_more"
+        ],
+        "properties": {
+          "mode": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "query": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "projects": {
             "type": "array",
-            "items": {}
+            "items": {},
+            "maxItems": 200
+          },
+          "members": {
+            "type": "array",
+            "items": {},
+            "maxItems": 200
+          },
+          "sessions": {
+            "type": "array",
+            "items": {},
+            "maxItems": 200
+          },
+          "turn_hits": {
+            "type": "array",
+            "items": {},
+            "maxItems": 200
+          },
+          "has_more": {
+            "type": "boolean"
           },
           "next_cursor": {
-            "type": "string",
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
             "maxLength": 64
+          },
+          "turns_has_more": {
+            "type": "boolean"
+          },
+          "turns_next_cursor": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "maxLength": 64
+          }
+        },
+        "unevaluatedProperties": {
+          "not": {}
+        }
+      },
+      "PortalBoardView": {
+        "type": "object",
+        "required": [
+          "projects",
+          "tasks",
+          "has_more",
+          "workrooms"
+        ],
+        "properties": {
+          "projects": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PortalProjectRef"
+            },
+            "maxItems": 200
+          },
+          "tasks": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PortalTaskView"
+            },
+            "maxItems": 200
+          },
+          "has_more": {
+            "type": "boolean"
+          },
+          "next_cursor": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "maxLength": 64
+          },
+          "workrooms": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PortalWorkroomSummary"
+            },
+            "maxItems": 200
+          }
+        },
+        "unevaluatedProperties": {
+          "not": {}
+        }
+      },
+      "PortalCreatedTaskView": {
+        "type": "object",
+        "required": [
+          "id",
+          "workroom_id",
+          "project_id",
+          "project_slug",
+          "reference",
+          "number",
+          "title",
+          "state",
+          "lock_version",
+          "execution_mode",
+          "driver_user_id",
+          "driver_revision",
+          "default_agent_profile",
+          "state_version",
+          "allowed_actions"
+        ],
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/Uuid"
+          },
+          "workroom_id": {
+            "$ref": "#/components/schemas/Uuid"
+          },
+          "project_id": {
+            "$ref": "#/components/schemas/Uuid"
+          },
+          "project_slug": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "reference": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "number": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "title": {
+            "type": "string",
+            "maxLength": 240
+          },
+          "state": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 32
+          },
+          "lock_version": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1,
+            "maximum": 9007199254740991
+          },
+          "execution_mode": {
+            "type": "string",
+            "enum": [
+              "co_working",
+              "gdd_auto",
+              "pr_review_auto"
+            ]
+          },
+          "driver_user_id": {
+            "$ref": "#/components/schemas/Uuid"
+          },
+          "driver_revision": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1,
+            "maximum": 9007199254740991
+          },
+          "default_agent_profile": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 32
+          },
+          "state_version": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1,
+            "maximum": 9007199254740991
+          },
+          "allowed_actions": {
+            "$ref": "#/components/schemas/PortalAllowedActions"
+          }
+        },
+        "unevaluatedProperties": {
+          "not": {}
+        }
+      },
+      "PortalFleetView": {
+        "type": "object",
+        "required": [
+          "team_id",
+          "instances",
+          "merge_proposals",
+          "pending_approvals",
+          "revisions"
+        ],
+        "properties": {
+          "team_id": {
+            "$ref": "#/components/schemas/Uuid"
+          },
+          "instances": {
+            "type": "array",
+            "items": {},
+            "maxItems": 500
+          },
+          "merge_proposals": {
+            "type": "array",
+            "items": {},
+            "maxItems": 500
+          },
+          "pending_approvals": {
+            "type": "array",
+            "items": {},
+            "maxItems": 500
+          },
+          "revisions": {
+            "type": "array",
+            "items": {},
+            "maxItems": 500
+          },
+          "current_bundle": {
+            "anyOf": [
+              {
+                "type": "object",
+                "unevaluatedProperties": {}
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "unevaluatedProperties": {
+          "not": {}
+        }
+      },
+      "PortalInboxCounts": {
+        "type": "object",
+        "required": [
+          "approvals",
+          "attention",
+          "conflicts",
+          "relays",
+          "threads",
+          "total"
+        ],
+        "properties": {
+          "approvals": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "attention": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "conflicts": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "relays": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "threads": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0,
+            "maximum": 9007199254740991
           },
           "total": {
             "type": "integer",
             "format": "int64",
             "minimum": 0,
             "maximum": 9007199254740991
+          }
+        },
+        "unevaluatedProperties": {
+          "not": {}
+        }
+      },
+      "PortalInboxView": {
+        "type": "object",
+        "required": [
+          "user_id",
+          "items",
+          "counts"
+        ],
+        "properties": {
+          "user_id": {
+            "$ref": "#/components/schemas/Uuid"
+          },
+          "items": {
+            "type": "array",
+            "items": {},
+            "maxItems": 500
+          },
+          "counts": {
+            "$ref": "#/components/schemas/PortalInboxCounts"
+          }
+        },
+        "unevaluatedProperties": {
+          "not": {}
+        }
+      },
+      "PortalMemoryNoteRevisionsView": {
+        "type": "object",
+        "required": [
+          "note_id",
+          "revisions",
+          "has_more"
+        ],
+        "properties": {
+          "note_id": {
+            "$ref": "#/components/schemas/Uuid"
+          },
+          "revisions": {
+            "type": "array",
+            "items": {},
+            "maxItems": 200
+          },
+          "has_more": {
+            "type": "boolean"
+          },
+          "next_cursor": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "maxLength": 64
+          }
+        },
+        "unevaluatedProperties": {
+          "not": {}
+        }
+      },
+      "PortalMemoryNotesView": {
+        "type": "object",
+        "required": [
+          "notes",
+          "has_more"
+        ],
+        "properties": {
+          "notes": {
+            "type": "array",
+            "items": {},
+            "maxItems": 200
+          },
+          "has_more": {
+            "type": "boolean"
+          },
+          "next_cursor": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "maxLength": 64
+          }
+        },
+        "unevaluatedProperties": {
+          "not": {}
+        }
+      },
+      "PortalMemoryPinView": {
+        "type": "object",
+        "required": [
+          "note_id",
+          "pinned",
+          "lock_version"
+        ],
+        "properties": {
+          "note_id": {
+            "$ref": "#/components/schemas/Uuid"
+          },
+          "pinned": {
+            "type": "boolean"
+          },
+          "pinned_by_user_id": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Uuid"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "lock_version": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1,
+            "maximum": 9007199254740991
+          }
+        },
+        "unevaluatedProperties": {
+          "not": {}
+        }
+      },
+      "PortalOwnedInstance": {
+        "type": "object",
+        "required": [
+          "instance_id"
+        ],
+        "properties": {
+          "instance_id": {
+            "$ref": "#/components/schemas/Uuid"
+          },
+          "hostname": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "maxLength": 256
+          },
+          "os": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "maxLength": 64
+          },
+          "arch": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "maxLength": 64
+          }
+        },
+        "unevaluatedProperties": {
+          "not": {}
+        }
+      },
+      "PortalPendingApproval": {
+        "type": "object",
+        "required": [
+          "approval_id",
+          "run_id",
+          "turn_id",
+          "status",
+          "payload"
+        ],
+        "properties": {
+          "approval_id": {
+            "$ref": "#/components/schemas/Uuid"
+          },
+          "run_id": {
+            "$ref": "#/components/schemas/Uuid"
+          },
+          "turn_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "status": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "payload": {
+            "type": "object",
+            "unevaluatedProperties": {}
+          },
+          "requested_at": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Timestamp"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "unevaluatedProperties": {
+          "not": {}
+        }
+      },
+      "PortalProjectRef": {
+        "type": "object",
+        "required": [
+          "id"
+        ],
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/Uuid"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "maxLength": 120
+          },
+          "slug": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "maxLength": 64
+          }
+        },
+        "unevaluatedProperties": {
+          "not": {}
+        }
+      },
+      "PortalRelayInviteReceipt": {
+        "type": "object",
+        "required": [
+          "workroom_id",
+          "event_seq",
+          "invited_user_id",
+          "invited_display_name",
+          "state",
+          "driver_transferred",
+          "replayed"
+        ],
+        "properties": {
+          "workroom_id": {
+            "$ref": "#/components/schemas/Uuid"
+          },
+          "event_seq": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1,
+            "maximum": 9007199254740991
+          },
+          "invited_user_id": {
+            "$ref": "#/components/schemas/Uuid"
+          },
+          "invited_display_name": {
+            "type": "string",
+            "maxLength": 120
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "invited"
+            ]
+          },
+          "driver_transferred": {
+            "type": "boolean"
+          },
+          "replayed": {
+            "type": "boolean"
+          }
+        },
+        "unevaluatedProperties": {
+          "not": {}
+        }
+      },
+      "PortalRelayTransferSummary": {
+        "type": "object",
+        "required": [
+          "transfer_id",
+          "candidate_oid",
+          "file_manifest_sha256",
+          "manifest",
+          "excluded_paths",
+          "target_instance_id",
+          "target_owner_name",
+          "state"
+        ],
+        "properties": {
+          "transfer_id": {
+            "$ref": "#/components/schemas/Uuid"
+          },
+          "candidate_oid": {
+            "$ref": "#/components/schemas/LooseGitOid"
+          },
+          "file_manifest_sha256": {
+            "type": "string",
+            "pattern": "^([0-9a-f]{64}|)$"
+          },
+          "manifest": {
+            "type": "object",
+            "unevaluatedProperties": {}
+          },
+          "excluded_paths": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "target_instance_id": {
+            "$ref": "#/components/schemas/Uuid"
+          },
+          "target_hostname": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "maxLength": 256
+          },
+          "target_owner_user_id": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Uuid"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "target_owner_name": {
+            "type": "string",
+            "maxLength": 120
+          },
+          "state": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 32
+          },
+          "expires_at": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Timestamp"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "unevaluatedProperties": {
+          "not": {}
+        }
+      },
+      "PortalSessionTurnsView": {
+        "type": "object",
+        "required": [
+          "session",
+          "turns",
+          "has_older",
+          "has_newer",
+          "window_start_seq",
+          "window_end_seq"
+        ],
+        "properties": {
+          "session": {
+            "type": "object",
+            "unevaluatedProperties": {}
+          },
+          "turns": {
+            "type": "array",
+            "items": {},
+            "maxItems": 500
+          },
+          "has_older": {
+            "type": "boolean"
+          },
+          "has_newer": {
+            "type": "boolean"
+          },
+          "window_start_seq": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "window_end_seq": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          }
+        },
+        "unevaluatedProperties": {
+          "not": {}
+        }
+      },
+      "PortalTaskStateView": {
+        "type": "object",
+        "required": [
+          "id",
+          "state",
+          "lock_version"
+        ],
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/Uuid"
+          },
+          "state": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 32
+          },
+          "lock_version": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1,
+            "maximum": 9007199254740991
+          }
+        },
+        "unevaluatedProperties": {
+          "not": {}
+        }
+      },
+      "PortalTaskView": {
+        "type": "object",
+        "required": [
+          "id",
+          "reference",
+          "number",
+          "project_id",
+          "title",
+          "state",
+          "lock_version",
+          "execution_mode",
+          "default_agent_profile",
+          "room_seq",
+          "state_version",
+          "allowed_actions"
+        ],
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/Uuid"
+          },
+          "reference": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "number": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "project_id": {
+            "$ref": "#/components/schemas/Uuid"
+          },
+          "project_slug": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "maxLength": 64
+          },
+          "project_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "maxLength": 120
+          },
+          "title": {
+            "type": "string",
+            "maxLength": 240
+          },
+          "state": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 32
+          },
+          "lock_version": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1,
+            "maximum": 9007199254740991
+          },
+          "execution_mode": {
+            "type": "string",
+            "enum": [
+              "co_working",
+              "gdd_auto",
+              "pr_review_auto"
+            ]
+          },
+          "mode_generation": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "format": "int64"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "minimum": 1,
+            "maximum": 9007199254740991
+          },
+          "driver_user_id": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Uuid"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "driver_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "maxLength": 120
+          },
+          "driver_revision": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "format": "int64"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "minimum": 1,
+            "maximum": 9007199254740991
+          },
+          "host_instance_id": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Uuid"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "workroom_id": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Uuid"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "default_agent_profile": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 32
+          },
+          "room_seq": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "state_version": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1,
+            "maximum": 9007199254740991
+          },
+          "allowed_actions": {
+            "$ref": "#/components/schemas/PortalAllowedActions"
+          },
+          "updated_at": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Timestamp"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "inserted_at": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Timestamp"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "unevaluatedProperties": {
+          "not": {}
+        }
+      },
+      "PortalTeammate": {
+        "type": "object",
+        "required": [
+          "id",
+          "display_name"
+        ],
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/Uuid"
+          },
+          "display_name": {
+            "type": "string",
+            "maxLength": 120
+          },
+          "email": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "maxLength": 256
+          }
+        },
+        "unevaluatedProperties": {
+          "not": {}
+        }
+      },
+      "PortalWorkroomOverviewView": {
+        "type": "object",
+        "required": [
+          "workroom_id",
+          "project_id",
+          "reference",
+          "title",
+          "state",
+          "execution_mode",
+          "mode_generation",
+          "driver_revision",
+          "state_version",
+          "allowed_actions",
+          "default_agent_profile",
+          "relay_transfers",
+          "teammates",
+          "owned_instances",
+          "active_runs",
+          "pending_approvals"
+        ],
+        "properties": {
+          "workroom_id": {
+            "$ref": "#/components/schemas/Uuid"
+          },
+          "task_id": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Uuid"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "project_id": {
+            "$ref": "#/components/schemas/Uuid"
+          },
+          "project_slug": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "maxLength": 64
+          },
+          "reference": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "title": {
+            "type": "string",
+            "maxLength": 240
+          },
+          "state": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 32
+          },
+          "execution_mode": {
+            "type": "string",
+            "enum": [
+              "co_working",
+              "gdd_auto",
+              "pr_review_auto"
+            ]
+          },
+          "mode_generation": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1,
+            "maximum": 9007199254740991
+          },
+          "driver_user_id": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Uuid"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "driver_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "maxLength": 120
+          },
+          "driver_revision": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1,
+            "maximum": 9007199254740991
+          },
+          "state_version": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1,
+            "maximum": 9007199254740991
+          },
+          "allowed_actions": {
+            "$ref": "#/components/schemas/PortalAllowedActions"
+          },
+          "host_instance_id": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Uuid"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "host_hostname": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "maxLength": 256
+          },
+          "default_agent_profile": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 32
+          },
+          "relay_transfers": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PortalRelayTransferSummary"
+            },
+            "maxItems": 32
+          },
+          "teammates": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PortalTeammate"
+            },
+            "maxItems": 200
+          },
+          "owned_instances": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PortalOwnedInstance"
+            },
+            "maxItems": 32
+          },
+          "gdd_stage_subject_oid": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/LooseGitOid"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "active_runs": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PortalActiveRun"
+            },
+            "maxItems": 32
+          },
+          "pending_approvals": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PortalPendingApproval"
+            },
+            "maxItems": 32
+          }
+        },
+        "unevaluatedProperties": {
+          "not": {}
+        }
+      },
+      "PortalWorkroomSummary": {
+        "type": "object",
+        "required": [
+          "id",
+          "reference",
+          "title",
+          "harness",
+          "execution_mode",
+          "room_seq",
+          "state"
+        ],
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/Uuid"
+          },
+          "task_id": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Uuid"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "reference": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "title": {
+            "type": "string",
+            "maxLength": 240
+          },
+          "harness": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 8
+          },
+          "execution_mode": {
+            "type": "string",
+            "enum": [
+              "co_working",
+              "gdd_auto",
+              "pr_review_auto"
+            ]
+          },
+          "room_seq": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "state": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 32
+          },
+          "updated_at": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Timestamp"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "unevaluatedProperties": {
@@ -10102,6 +12713,134 @@
             "type": "string",
             "minLength": 1,
             "maxLength": 256
+          }
+        },
+        "unevaluatedProperties": {
+          "not": {}
+        }
+      },
+      "PrReviewAdmitReceipt": {
+        "type": "object",
+        "required": [
+          "request_id",
+          "task_id",
+          "action_key",
+          "schema_version",
+          "provider",
+          "project",
+          "organization",
+          "repository",
+          "pr_number",
+          "commit_oid",
+          "iteration_id",
+          "body_markdown",
+          "admission_disposition"
+        ],
+        "properties": {
+          "request_id": {
+            "$ref": "#/components/schemas/Uuid"
+          },
+          "task_id": {
+            "$ref": "#/components/schemas/Uuid"
+          },
+          "action_key": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "schema_version": {
+            "type": "string"
+          },
+          "provider": {
+            "type": "string"
+          },
+          "project": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "maxLength": 256
+          },
+          "organization": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "maxLength": 256
+          },
+          "repository": {
+            "type": "string",
+            "maxLength": 256
+          },
+          "repository_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "pr_number": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0,
+            "maximum": 2147483647
+          },
+          "commit_oid": {
+            "$ref": "#/components/schemas/LooseGitOid"
+          },
+          "expected_actor": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "maxLength": 512
+          },
+          "event": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "maxLength": 64
+          },
+          "iteration_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "maxLength": 256
+          },
+          "body_markdown": {
+            "type": "string"
+          },
+          "admission_disposition": {
+            "type": "string",
+            "enum": [
+              "fresh",
+              "replay_readback_only"
+            ]
           }
         },
         "unevaluatedProperties": {
@@ -10278,6 +13017,119 @@
           "content": {
             "type": "string",
             "maxLength": 65536
+          }
+        },
+        "unevaluatedProperties": {
+          "not": {}
+        }
+      },
+      "PrReviewPendingRequest": {
+        "type": "object",
+        "required": [
+          "id",
+          "task_id",
+          "action_key",
+          "provider",
+          "repository",
+          "pr_number",
+          "state"
+        ],
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/Uuid"
+          },
+          "task_id": {
+            "$ref": "#/components/schemas/Uuid"
+          },
+          "action_key": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "provider": {
+            "type": "string",
+            "maxLength": 64
+          },
+          "repository": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "pr_number": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0,
+            "maximum": 2147483647
+          },
+          "head_oid": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/LooseGitOid"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "state": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          }
+        },
+        "unevaluatedProperties": {
+          "not": {}
+        }
+      },
+      "PrReviewPendingView": {
+        "type": "object",
+        "required": [
+          "requests"
+        ],
+        "properties": {
+          "requests": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PrReviewPendingRequest"
+            },
+            "maxItems": 200
+          }
+        },
+        "unevaluatedProperties": {
+          "not": {}
+        }
+      },
+      "PrReviewReceiptAck": {
+        "type": "object",
+        "required": [
+          "kind",
+          "id",
+          "state",
+          "outcome"
+        ],
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "pr_review_poster"
+            ]
+          },
+          "id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "state": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "outcome": {
+            "type": "string",
+            "enum": [
+              "accepted",
+              "replayed"
+            ]
           }
         },
         "unevaluatedProperties": {
@@ -11432,7 +14284,10 @@
           },
           "worktree_claim": {
             "anyOf": [
-              {},
+              {
+                "type": "object",
+                "unevaluatedProperties": {}
+              },
               {
                 "type": "null"
               }
@@ -11451,7 +14306,10 @@
           },
           "gdd_stage": {
             "anyOf": [
-              {},
+              {
+                "type": "object",
+                "unevaluatedProperties": {}
+              },
               {
                 "type": "null"
               }
@@ -11465,7 +14323,10 @@
           },
           "diff": {
             "anyOf": [
-              {},
+              {
+                "type": "object",
+                "unevaluatedProperties": {}
+              },
               {
                 "type": "null"
               }
@@ -11479,12 +14340,64 @@
           },
           "latest_switch": {
             "anyOf": [
-              {},
+              {
+                "type": "object",
+                "unevaluatedProperties": {}
+              },
               {
                 "type": "null"
               }
             ],
             "maxProperties": 256
+          }
+        },
+        "unevaluatedProperties": {
+          "not": {}
+        }
+      },
+      "RunApprovalReceipt": {
+        "type": "object",
+        "required": [
+          "replayed",
+          "approval_id",
+          "state",
+          "status"
+        ],
+        "properties": {
+          "replayed": {
+            "type": "boolean"
+          },
+          "approval_id": {
+            "$ref": "#/components/schemas/Uuid"
+          },
+          "state": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 32
+          },
+          "status": {
+            "type": "string"
+          },
+          "decision": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "approved",
+                  "rejected"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "event": {},
+          "seq": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1,
+            "maximum": 9007199254740991
           }
         },
         "unevaluatedProperties": {
@@ -11673,6 +14586,65 @@
           "not": {}
         }
       },
+      "RunDriverReceipt": {
+        "type": "object",
+        "required": [
+          "replayed",
+          "driver_revision",
+          "pausing",
+          "fenced_effects",
+          "abort_commands",
+          "event_seq",
+          "event"
+        ],
+        "properties": {
+          "replayed": {
+            "type": "boolean"
+          },
+          "driver_revision": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1,
+            "maximum": 9007199254740991
+          },
+          "mode_generation": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "format": "int64"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "minimum": 1,
+            "maximum": 9007199254740991
+          },
+          "pausing": {
+            "type": "boolean"
+          },
+          "fenced_effects": {
+            "type": "array",
+            "items": {},
+            "maxItems": 64
+          },
+          "abort_commands": {
+            "type": "array",
+            "items": {},
+            "maxItems": 64
+          },
+          "event_seq": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1,
+            "maximum": 9007199254740991
+          },
+          "event": {}
+        },
+        "unevaluatedProperties": {
+          "not": {}
+        }
+      },
       "RunFence": {
         "type": "object",
         "required": [
@@ -11751,6 +14723,291 @@
                 "type": "string"
               }
             ]
+          }
+        },
+        "unevaluatedProperties": {
+          "not": {}
+        }
+      },
+      "RunGddControlReceipt": {
+        "type": "object",
+        "required": [
+          "execution_request_id",
+          "event",
+          "replayed",
+          "mode_generation",
+          "check_policy_sha256",
+          "contract_rev",
+          "bundle_revision_id",
+          "driver_revision",
+          "base_branch",
+          "event_seq",
+          "first_stage",
+          "required_stages"
+        ],
+        "properties": {
+          "execution_request_id": {
+            "$ref": "#/components/schemas/Uuid"
+          },
+          "event": {},
+          "replayed": {
+            "type": "boolean"
+          },
+          "mode_generation": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1,
+            "maximum": 9007199254740991
+          },
+          "check_policy_sha256": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          },
+          "contract_rev": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1,
+            "maximum": 2147483647
+          },
+          "bundle_revision_id": {
+            "$ref": "#/components/schemas/Uuid"
+          },
+          "driver_revision": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1,
+            "maximum": 9007199254740991
+          },
+          "base_branch": {
+            "type": "string",
+            "maxLength": 256
+          },
+          "event_seq": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1,
+            "maximum": 9007199254740991
+          },
+          "first_stage": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 32
+          },
+          "required_stages": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "unevaluatedProperties": {
+          "not": {}
+        }
+      },
+      "RunHeldDraftReceipt": {
+        "type": "object",
+        "required": [
+          "seq",
+          "state"
+        ],
+        "properties": {
+          "replayed": {
+            "type": "boolean"
+          },
+          "event": {},
+          "seq": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1,
+            "maximum": 9007199254740991
+          },
+          "state": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 32
+          },
+          "reconcile_request_id": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Uuid"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "attempt": {
+            "type": "integer",
+            "format": "int64"
+          }
+        },
+        "unevaluatedProperties": {
+          "not": {}
+        }
+      },
+      "RunRoomMessageReceipt": {
+        "type": "object",
+        "required": [
+          "silent",
+          "seq",
+          "event",
+          "wakeups",
+          "room_seq"
+        ],
+        "properties": {
+          "silent": {
+            "type": "boolean"
+          },
+          "seq": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1,
+            "maximum": 9007199254740991
+          },
+          "event": {},
+          "wakeups": {
+            "type": "array",
+            "items": {},
+            "maxItems": 64
+          },
+          "room_seq": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          }
+        },
+        "unevaluatedProperties": {
+          "not": {}
+        }
+      },
+      "RunStartTurnReceipt": {
+        "type": "object",
+        "required": [
+          "replayed",
+          "run_id",
+          "turn_id",
+          "observed_room_seq"
+        ],
+        "properties": {
+          "replayed": {
+            "type": "boolean"
+          },
+          "run_id": {
+            "$ref": "#/components/schemas/Uuid"
+          },
+          "turn_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "observed_room_seq": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "authorized": {
+            "type": "boolean"
+          },
+          "redaction_version": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "dispatched_redaction_version": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "format": "int64"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "dispatched_at": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Timestamp"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "canonical_seed_json": {
+            "type": "string"
+          },
+          "seed_sha256": {
+            "type": "string",
+            "pattern": "^([0-9a-f]{64}|)$"
+          }
+        },
+        "unevaluatedProperties": {
+          "not": {}
+        }
+      },
+      "RunSteerAppliedReceipt": {
+        "type": "object",
+        "required": [
+          "replayed",
+          "command_id",
+          "seq",
+          "settled"
+        ],
+        "properties": {
+          "replayed": {
+            "type": "boolean"
+          },
+          "command_id": {
+            "$ref": "#/components/schemas/Uuid"
+          },
+          "seq": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "advanced": {
+            "type": "boolean"
+          },
+          "settled": {
+            "type": "string",
+            "enum": [
+              "applied"
+            ]
+          }
+        },
+        "unevaluatedProperties": {
+          "not": {}
+        }
+      },
+      "RunSteerUnappliedReceipt": {
+        "type": "object",
+        "required": [
+          "replayed",
+          "disposition",
+          "command_state"
+        ],
+        "properties": {
+          "replayed": {
+            "type": "boolean"
+          },
+          "disposition": {
+            "type": "string",
+            "enum": [
+              "wake",
+              "steer_unknown"
+            ]
+          },
+          "command_state": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 32
           }
         },
         "unevaluatedProperties": {
@@ -12436,6 +15693,140 @@
         "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
         "format": "uuid"
       },
+      "TaskArtifactPinReceipt": {
+        "type": "object",
+        "required": [
+          "task_id",
+          "artifact_key",
+          "title",
+          "kind"
+        ],
+        "properties": {
+          "task_id": {
+            "$ref": "#/components/schemas/Uuid"
+          },
+          "artifact_key": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "title": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 512
+          },
+          "kind": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "uri": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "maxLength": 2048
+          },
+          "sha256": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "pattern": "^([0-9a-f]{64}|)$"
+          }
+        },
+        "unevaluatedProperties": {
+          "not": {}
+        }
+      },
+      "TaskRelayStageReceipt": {
+        "type": "object",
+        "required": [
+          "transfer_id",
+          "task_id",
+          "target_instance_id",
+          "candidate_oid",
+          "file_manifest_sha256",
+          "state"
+        ],
+        "properties": {
+          "transfer_id": {
+            "$ref": "#/components/schemas/Uuid"
+          },
+          "task_id": {
+            "$ref": "#/components/schemas/Uuid"
+          },
+          "target_instance_id": {
+            "$ref": "#/components/schemas/Uuid"
+          },
+          "candidate_oid": {
+            "$ref": "#/components/schemas/LooseGitOid"
+          },
+          "file_manifest_sha256": {
+            "type": "string",
+            "pattern": "^([0-9a-f]{64}|)$"
+          },
+          "state": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 32
+          },
+          "expires_at": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Timestamp"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "unevaluatedProperties": {
+          "not": {}
+        }
+      },
+      "TaskSwitchReceipt": {
+        "type": "object",
+        "required": [
+          "switch_id",
+          "state",
+          "event",
+          "replayed",
+          "approval_events"
+        ],
+        "properties": {
+          "switch_id": {
+            "$ref": "#/components/schemas/Uuid"
+          },
+          "state": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 32
+          },
+          "event": {},
+          "replayed": {
+            "type": "boolean"
+          },
+          "approval_events": {
+            "type": "array",
+            "items": {},
+            "maxItems": 64
+          },
+          "abort_command": {}
+        },
+        "unevaluatedProperties": {
+          "not": {}
+        }
+      },
       "TerminalReceipt": {
         "type": "object",
         "required": [
@@ -12730,6 +16121,50 @@
           "not": {}
         }
       },
+      "WebhookAck": {
+        "type": "object",
+        "required": [
+          "delivery_id",
+          "status"
+        ],
+        "properties": {
+          "delivery_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "request_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "maxLength": 256
+          },
+          "provider": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "accepted",
+              "duplicate",
+              "ignored"
+            ]
+          },
+          "duplicate": {
+            "type": "boolean"
+          }
+        },
+        "unevaluatedProperties": {
+          "not": {}
+        }
+      },
       "WebhookEnvelope": {
         "type": "object",
         "required": [
@@ -12771,6 +16206,173 @@
           "not": {}
         }
       },
+      "WorkroomAdmitReceipt": {
+        "type": "object",
+        "required": [
+          "kind",
+          "run_id",
+          "execution_request_id",
+          "workroom_id",
+          "run_token",
+          "claim_id",
+          "target_agent_profile",
+          "access_mode",
+          "generation",
+          "runtime_epoch",
+          "epoch_id",
+          "redaction_version",
+          "seed_room_seq",
+          "observed_room_seq",
+          "seed_sha256",
+          "canonical_seed_json",
+          "seed_payload"
+        ],
+        "properties": {
+          "kind": {
+            "type": "string"
+          },
+          "run_id": {
+            "$ref": "#/components/schemas/Uuid"
+          },
+          "execution_request_id": {
+            "$ref": "#/components/schemas/Uuid"
+          },
+          "workroom_id": {
+            "$ref": "#/components/schemas/Uuid"
+          },
+          "task_id": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Uuid"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "run_token": {
+            "type": "string"
+          },
+          "claim_id": {
+            "$ref": "#/components/schemas/Uuid"
+          },
+          "worktree_id": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Uuid"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "local_worktree_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "owner_session_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "target_agent_profile": {
+            "type": "string"
+          },
+          "access_mode": {
+            "type": "string"
+          },
+          "generation": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "runtime_epoch": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "epoch_id": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "stage": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "launch_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "receipt_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "redaction_version": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "seed_room_seq": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "observed_room_seq": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "seed_sha256": {
+            "type": "string"
+          },
+          "canonical_seed_json": {
+            "type": "string"
+          },
+          "seed_payload": {
+            "type": "object",
+            "unevaluatedProperties": {}
+          },
+          "lease_expires_at": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Timestamp"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "unevaluatedProperties": {
+          "not": {}
+        }
+      },
       "WorkroomAdmitRequest": {
         "type": "object",
         "properties": {
@@ -12796,6 +16398,168 @@
         },
         "unevaluatedProperties": {
           "not": {}
+        }
+      },
+      "WorkroomCommandList": {
+        "type": "object",
+        "required": [
+          "commands"
+        ],
+        "properties": {
+          "commands": {
+            "type": "array",
+            "items": {},
+            "maxItems": 256
+          }
+        },
+        "unevaluatedProperties": {
+          "not": {}
+        }
+      },
+      "WorkroomDiffProjectionReceipt": {
+        "type": "object",
+        "required": [
+          "task_id",
+          "diff"
+        ],
+        "properties": {
+          "task_id": {
+            "$ref": "#/components/schemas/Uuid"
+          },
+          "workroom_id": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Uuid"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "worktree_id": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Uuid"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "diff": {
+            "type": "object",
+            "unevaluatedProperties": {}
+          }
+        },
+        "unevaluatedProperties": {
+          "not": {}
+        }
+      },
+      "WorkroomEventsPage": {
+        "type": "object",
+        "required": [
+          "workroom_id",
+          "redaction_version",
+          "cut_seq",
+          "events"
+        ],
+        "properties": {
+          "workroom_id": {
+            "$ref": "#/components/schemas/Uuid"
+          },
+          "redaction_version": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "cut_seq": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "events": {
+            "type": "array",
+            "items": {},
+            "maxItems": 500
+          }
+        },
+        "unevaluatedProperties": {
+          "not": {}
+        }
+      },
+      "WorkroomInboxItem": {
+        "type": "object",
+        "required": [
+          "id",
+          "event_seq",
+          "kind"
+        ],
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/Uuid"
+          },
+          "workroom_id": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Uuid"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "thread_id": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Uuid"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "event_seq": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1,
+            "maximum": 9007199254740991
+          },
+          "kind": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "read_at": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Timestamp"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "inserted_at": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Timestamp"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "unevaluatedProperties": {
+          "not": {}
+        }
+      },
+      "WorkroomInboxItems": {
+        "type": "array",
+        "items": {
+          "$ref": "#/components/schemas/WorkroomInboxItem"
         }
       },
       "WorkroomJoinRequest": {
@@ -13353,7 +17117,10 @@
           },
           "fidelity": {
             "anyOf": [
-              {},
+              {
+                "type": "object",
+                "unevaluatedProperties": {}
+              },
               {
                 "type": "null"
               }
@@ -14001,7 +17768,10 @@
           },
           "fidelity": {
             "anyOf": [
-              {},
+              {
+                "type": "object",
+                "unevaluatedProperties": {}
+              },
               {
                 "type": "null"
               }
@@ -14550,7 +18320,10 @@
           },
           "worktree_claim": {
             "anyOf": [
-              {},
+              {
+                "type": "object",
+                "unevaluatedProperties": {}
+              },
               {
                 "type": "null"
               }
@@ -14568,7 +18341,10 @@
           },
           "gdd_stage": {
             "anyOf": [
-              {},
+              {
+                "type": "object",
+                "unevaluatedProperties": {}
+              },
               {
                 "type": "null"
               }
@@ -14581,7 +18357,10 @@
           },
           "diff": {
             "anyOf": [
-              {},
+              {
+                "type": "object",
+                "unevaluatedProperties": {}
+              },
               {
                 "type": "null"
               }
@@ -14594,7 +18373,10 @@
           },
           "latest_switch": {
             "anyOf": [
-              {},
+              {
+                "type": "object",
+                "unevaluatedProperties": {}
+              },
               {
                 "type": "null"
               }
@@ -14843,6 +18625,706 @@
             "format": "int64",
             "minimum": 0,
             "maximum": 9007199254740991
+          }
+        },
+        "unevaluatedProperties": {
+          "not": {}
+        }
+      },
+      "WorkroomMutationAck": {
+        "type": "object",
+        "required": [
+          "seq",
+          "replayed"
+        ],
+        "properties": {
+          "seq": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1,
+            "maximum": 9007199254740991
+          },
+          "event_id": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Uuid"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "client_msg_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "replayed": {
+            "type": "boolean"
+          },
+          "dispositions": {
+            "type": "object",
+            "unevaluatedProperties": {}
+          },
+          "epoch_id": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "format": "int64"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "room_seq": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "format": "int64"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "minimum": 0,
+            "maximum": 9007199254740991
+          }
+        },
+        "unevaluatedProperties": {
+          "not": {}
+        }
+      },
+      "WorkroomOkReply": {
+        "anyOf": [
+          {
+            "$ref": "#/components/schemas/OperationAck"
+          },
+          {
+            "$ref": "#/components/schemas/WorkroomMutationAck"
+          },
+          {
+            "$ref": "#/components/schemas/RunDriverReceipt"
+          },
+          {
+            "$ref": "#/components/schemas/TaskSwitchReceipt"
+          },
+          {
+            "$ref": "#/components/schemas/WorkroomSwitchLookup"
+          },
+          {
+            "$ref": "#/components/schemas/WorkroomCommandList"
+          },
+          {
+            "$ref": "#/components/schemas/WorkroomJoinResponse"
+          },
+          {
+            "$ref": "#/components/schemas/WorkroomRedactReceipt"
+          },
+          {
+            "$ref": "#/components/schemas/WorkroomDiffProjectionReceipt"
+          }
+        ]
+      },
+      "WorkroomRedactReceipt": {
+        "type": "object",
+        "required": [
+          "redaction_version",
+          "replayed"
+        ],
+        "properties": {
+          "event": {},
+          "redaction_version": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "replayed": {
+            "type": "boolean"
+          }
+        },
+        "unevaluatedProperties": {
+          "not": {}
+        }
+      },
+      "WorkroomRelayCompleteReceipt": {
+        "type": "object",
+        "required": [
+          "transfer_id",
+          "state",
+          "candidate_oid"
+        ],
+        "properties": {
+          "transfer_id": {
+            "$ref": "#/components/schemas/Uuid"
+          },
+          "state": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 32
+          },
+          "candidate_oid": {
+            "$ref": "#/components/schemas/LooseGitOid"
+          },
+          "target_instance_id": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Uuid"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "target_worktree_id": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Uuid"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "event": {},
+          "replayed": {
+            "type": "boolean"
+          }
+        },
+        "unevaluatedProperties": {
+          "not": {}
+        }
+      },
+      "WorkroomRelayConsentReceipt": {
+        "type": "object",
+        "required": [
+          "transfer_id",
+          "state",
+          "replayed"
+        ],
+        "properties": {
+          "transfer_id": {
+            "$ref": "#/components/schemas/Uuid"
+          },
+          "state": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 32
+          },
+          "replayed": {
+            "type": "boolean"
+          },
+          "event": {}
+        },
+        "unevaluatedProperties": {
+          "not": {}
+        }
+      },
+      "WorkroomRelayReconcileReceipt": {
+        "type": "object",
+        "required": [
+          "transfer_id",
+          "state",
+          "candidate_oid"
+        ],
+        "properties": {
+          "transfer_id": {
+            "$ref": "#/components/schemas/Uuid"
+          },
+          "state": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 32
+          },
+          "verified_target_worktree_id": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Uuid"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "candidate_oid": {
+            "$ref": "#/components/schemas/LooseGitOid"
+          }
+        },
+        "unevaluatedProperties": {
+          "not": {}
+        }
+      },
+      "WorkroomRelayReserveReceipt": {
+        "type": "object",
+        "required": [
+          "transfer_id",
+          "state",
+          "replayed"
+        ],
+        "properties": {
+          "transfer_id": {
+            "$ref": "#/components/schemas/Uuid"
+          },
+          "state": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 32
+          },
+          "replayed": {
+            "type": "boolean"
+          },
+          "target_worktree_id": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Uuid"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "unevaluatedProperties": {
+          "not": {}
+        }
+      },
+      "WorkroomRelayTransferView": {
+        "type": "object",
+        "required": [
+          "transfer_id",
+          "source_instance_id",
+          "source_worktree_id",
+          "source_local_worktree_id",
+          "target_instance_id",
+          "candidate_oid",
+          "file_manifest_sha256",
+          "manifest",
+          "excluded_paths",
+          "state",
+          "consented"
+        ],
+        "properties": {
+          "transfer_id": {
+            "$ref": "#/components/schemas/Uuid"
+          },
+          "task_id": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Uuid"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "workroom_id": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Uuid"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "source_instance_id": {
+            "$ref": "#/components/schemas/Uuid"
+          },
+          "source_worktree_id": {
+            "$ref": "#/components/schemas/Uuid"
+          },
+          "source_local_worktree_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "target_instance_id": {
+            "$ref": "#/components/schemas/Uuid"
+          },
+          "candidate_oid": {
+            "$ref": "#/components/schemas/LooseGitOid"
+          },
+          "file_manifest_sha256": {
+            "type": "string",
+            "pattern": "^([0-9a-f]{64}|)$"
+          },
+          "manifest": {
+            "type": "object",
+            "unevaluatedProperties": {}
+          },
+          "excluded_paths": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "state": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 32
+          },
+          "consented": {
+            "type": "boolean"
+          },
+          "consented_at": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Timestamp"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "consented_by_user_id": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Uuid"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "expires_at": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Timestamp"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "completed_at": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Timestamp"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "verified_target_worktree_id": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Uuid"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "unevaluatedProperties": {
+          "not": {}
+        }
+      },
+      "WorkroomSwitchCompletionReceipt": {
+        "type": "object",
+        "required": [
+          "switch_id",
+          "replayed",
+          "state",
+          "fidelity"
+        ],
+        "properties": {
+          "switch_id": {
+            "$ref": "#/components/schemas/Uuid"
+          },
+          "event": {},
+          "replayed": {
+            "type": "boolean"
+          },
+          "state": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 32
+          },
+          "fidelity": {
+            "type": "object",
+            "unevaluatedProperties": {}
+          },
+          "wake_request_id": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Uuid"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "maxLength": 4096
+          }
+        },
+        "unevaluatedProperties": {
+          "not": {}
+        }
+      },
+      "WorkroomSwitchHandoff": {
+        "type": "object",
+        "required": [
+          "switch_id",
+          "task_id",
+          "worktree_id",
+          "from_fence",
+          "plan",
+          "tail_turns",
+          "state"
+        ],
+        "properties": {
+          "switch_id": {
+            "$ref": "#/components/schemas/Uuid"
+          },
+          "task_id": {
+            "$ref": "#/components/schemas/Uuid"
+          },
+          "workroom_id": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Uuid"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "worktree_id": {
+            "$ref": "#/components/schemas/Uuid"
+          },
+          "local_worktree_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "from_run_id": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Uuid"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "from_fence": {
+            "type": "object",
+            "unevaluatedProperties": {}
+          },
+          "to_agent_profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "maxLength": 128
+          },
+          "source_session_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "maxLength": 256
+          },
+          "source_end_offset": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "format": "int64"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "room_seq_cut": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "format": "int64"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "contract": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "maxLength": 10000
+          },
+          "plan": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "tail_turns": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "state": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 32
+          }
+        },
+        "unevaluatedProperties": {
+          "not": {}
+        }
+      },
+      "WorkroomSwitchLookup": {
+        "type": "object",
+        "required": [
+          "switch"
+        ],
+        "properties": {
+          "switch": {
+            "anyOf": [
+              {
+                "type": "object",
+                "unevaluatedProperties": {}
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "unevaluatedProperties": {
+          "not": {}
+        }
+      },
+      "WorkroomSwitchResumedReceipt": {
+        "type": "object",
+        "required": [
+          "switch_id",
+          "run_id",
+          "turn_id",
+          "resumed",
+          "replayed",
+          "observed_native_session_id",
+          "fidelity"
+        ],
+        "properties": {
+          "switch_id": {
+            "$ref": "#/components/schemas/Uuid"
+          },
+          "run_id": {
+            "$ref": "#/components/schemas/Uuid"
+          },
+          "turn_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "resumed": {
+            "type": "boolean"
+          },
+          "replayed": {
+            "type": "boolean"
+          },
+          "observed_native_session_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "fidelity": {
+            "type": "object",
+            "unevaluatedProperties": {}
+          }
+        },
+        "unevaluatedProperties": {
+          "not": {}
+        }
+      },
+      "WorkroomThreadSubscription": {
+        "type": "object",
+        "required": [
+          "thread_id",
+          "user_id",
+          "subscribed"
+        ],
+        "properties": {
+          "thread_id": {
+            "$ref": "#/components/schemas/Uuid"
+          },
+          "user_id": {
+            "$ref": "#/components/schemas/Uuid"
+          },
+          "subscribed": {
+            "type": "boolean",
+            "enum": [
+              true
+            ]
+          }
+        },
+        "unevaluatedProperties": {
+          "not": {}
+        }
+      },
+      "WorkroomThreadSummary": {
+        "type": "object",
+        "required": [
+          "event",
+          "seq",
+          "thread_id"
+        ],
+        "properties": {
+          "event": {},
+          "seq": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1,
+            "maximum": 9007199254740991
+          },
+          "thread_id": {
+            "$ref": "#/components/schemas/Uuid"
           }
         },
         "unevaluatedProperties": {

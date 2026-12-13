@@ -1,0 +1,56 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://symmetry.dev/contracts/generated/schemas/portal-fleet-view.schema.json",
+  "type": "object",
+  "properties": {
+    "team_id": {
+      "$ref": "uuid.schema.json"
+    },
+    "instances": {
+      "type": "array",
+      "items": {},
+      "maxItems": 500
+    },
+    "merge_proposals": {
+      "type": "array",
+      "items": {},
+      "maxItems": 500
+    },
+    "pending_approvals": {
+      "type": "array",
+      "items": {},
+      "maxItems": 500
+    },
+    "revisions": {
+      "type": "array",
+      "items": {},
+      "maxItems": 500
+    },
+    "current_bundle": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/RecordUnknown"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "unevaluatedProperties": false
+    }
+  },
+  "required": [
+    "team_id",
+    "instances",
+    "merge_proposals",
+    "pending_approvals",
+    "revisions"
+  ],
+  "$defs": {
+    "RecordUnknown": {
+      "type": "object",
+      "properties": {},
+      "unevaluatedProperties": {}
+    }
+  },
+  "additionalProperties": false
+}

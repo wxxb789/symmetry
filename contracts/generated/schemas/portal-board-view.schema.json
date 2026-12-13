@@ -1,0 +1,49 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://symmetry.dev/contracts/generated/schemas/portal-board-view.schema.json",
+  "type": "object",
+  "properties": {
+    "projects": {
+      "type": "array",
+      "items": {
+        "$ref": "portal-project-ref.schema.json"
+      },
+      "maxItems": 200
+    },
+    "tasks": {
+      "type": "array",
+      "items": {
+        "$ref": "portal-task-view.schema.json"
+      },
+      "maxItems": 200
+    },
+    "has_more": {
+      "type": "boolean"
+    },
+    "next_cursor": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "maxLength": 64
+    },
+    "workrooms": {
+      "type": "array",
+      "items": {
+        "$ref": "portal-workroom-summary.schema.json"
+      },
+      "maxItems": 200
+    }
+  },
+  "required": [
+    "projects",
+    "tasks",
+    "has_more",
+    "workrooms"
+  ],
+  "additionalProperties": false
+}

@@ -349,7 +349,7 @@ defmodule SymmetryControlWeb.WorkroomChannelTest do
         "text" => "skip"
       })
 
-    assert_reply gap, :error, %{error: "chunk_seq_gap", context: %{expected: 2}}
+    assert_reply gap, :error, %{error: "chunk_seq_gap", context: %{expected_chunk_seq: 2}}
 
     ref =
       push(channel, "run:chunk", %{

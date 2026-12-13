@@ -1,0 +1,100 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://symmetry.dev/contracts/generated/schemas/portal-created-task-view.schema.json",
+  "type": "object",
+  "properties": {
+    "id": {
+      "$ref": "uuid.schema.json"
+    },
+    "workroom_id": {
+      "$ref": "uuid.schema.json"
+    },
+    "project_id": {
+      "$ref": "uuid.schema.json"
+    },
+    "project_slug": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64
+    },
+    "reference": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64
+    },
+    "number": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991
+    },
+    "title": {
+      "type": "string",
+      "maxLength": 240
+    },
+    "state": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 32
+    },
+    "lock_version": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 9007199254740991
+    },
+    "execution_mode": {
+      "anyOf": [
+        {
+          "type": "string",
+          "const": "co_working"
+        },
+        {
+          "type": "string",
+          "const": "gdd_auto"
+        },
+        {
+          "type": "string",
+          "const": "pr_review_auto"
+        }
+      ]
+    },
+    "driver_user_id": {
+      "$ref": "uuid.schema.json"
+    },
+    "driver_revision": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 9007199254740991
+    },
+    "default_agent_profile": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 32
+    },
+    "state_version": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 9007199254740991
+    },
+    "allowed_actions": {
+      "$ref": "portal-allowed-actions.schema.json"
+    }
+  },
+  "required": [
+    "id",
+    "workroom_id",
+    "project_id",
+    "project_slug",
+    "reference",
+    "number",
+    "title",
+    "state",
+    "lock_version",
+    "execution_mode",
+    "driver_user_id",
+    "driver_revision",
+    "default_agent_profile",
+    "state_version",
+    "allowed_actions"
+  ],
+  "additionalProperties": false
+}

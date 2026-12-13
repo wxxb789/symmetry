@@ -1,0 +1,14 @@
+{
+  "base_branch": "",
+  "bundle_revision_id": "00000000-0000-7000-8000-000000000000",
+  "check_policy_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "contract_rev": 1,
+  "driver_revision": 1,
+  "event": {},
+  "event_seq": 1,
+  "execution_request_id": "00000000-0000-7000-8000-000000000000",
+  "first_stage": "a",
+  "mode_generation": 1,
+  "replayed": false,
+  "required_stages": []
+}

@@ -1,0 +1,34 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://symmetry.dev/contracts/generated/schemas/run-room-message-receipt.schema.json",
+  "type": "object",
+  "properties": {
+    "silent": {
+      "type": "boolean"
+    },
+    "seq": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 9007199254740991
+    },
+    "event": {},
+    "wakeups": {
+      "type": "array",
+      "items": {},
+      "maxItems": 64
+    },
+    "room_seq": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991
+    }
+  },
+  "required": [
+    "silent",
+    "seq",
+    "event",
+    "wakeups",
+    "room_seq"
+  ],
+  "additionalProperties": false
+}

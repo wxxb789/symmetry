@@ -1,0 +1,71 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://symmetry.dev/contracts/generated/schemas/run-gdd-control-receipt.schema.json",
+  "type": "object",
+  "properties": {
+    "execution_request_id": {
+      "$ref": "uuid.schema.json"
+    },
+    "event": {},
+    "replayed": {
+      "type": "boolean"
+    },
+    "mode_generation": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 9007199254740991
+    },
+    "check_policy_sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "contract_rev": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 2147483647
+    },
+    "bundle_revision_id": {
+      "$ref": "uuid.schema.json"
+    },
+    "driver_revision": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 9007199254740991
+    },
+    "base_branch": {
+      "type": "string",
+      "maxLength": 256
+    },
+    "event_seq": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 9007199254740991
+    },
+    "first_stage": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 32
+    },
+    "required_stages": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    }
+  },
+  "required": [
+    "execution_request_id",
+    "event",
+    "replayed",
+    "mode_generation",
+    "check_policy_sha256",
+    "contract_rev",
+    "bundle_revision_id",
+    "driver_revision",
+    "base_branch",
+    "event_seq",
+    "first_stage",
+    "required_stages"
+  ],
+  "additionalProperties": false
+}

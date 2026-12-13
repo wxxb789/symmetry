@@ -1,0 +1,52 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://symmetry.dev/contracts/generated/schemas/portal-pending-approval.schema.json",
+  "type": "object",
+  "properties": {
+    "approval_id": {
+      "$ref": "uuid.schema.json"
+    },
+    "run_id": {
+      "$ref": "uuid.schema.json"
+    },
+    "turn_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256
+    },
+    "status": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64
+    },
+    "payload": {
+      "$ref": "#/$defs/RecordUnknown"
+    },
+    "requested_at": {
+      "anyOf": [
+        {
+          "$ref": "timestamp.schema.json"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "unevaluatedProperties": false
+    }
+  },
+  "required": [
+    "approval_id",
+    "run_id",
+    "turn_id",
+    "status",
+    "payload"
+  ],
+  "$defs": {
+    "RecordUnknown": {
+      "type": "object",
+      "properties": {},
+      "unevaluatedProperties": {}
+    }
+  },
+  "additionalProperties": false
+}

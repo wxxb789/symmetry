@@ -1,0 +1,4 @@
+import * as v from "valibot";
+import { uuid } from "./uuid.ts";
+
+export const runGddControlReceipt = v.strictObject({ execution_request_id: uuid, event: v.unknown(), replayed: v.boolean(), mode_generation: v.pipe(v.number(), v.integer(), v.minValue(1), v.maxValue(9007199254740991)), check_policy_sha256: v.pipe(v.string(), v.regex(new RegExp("^[0-9a-f]{64}$"))), contract_rev: v.pipe(v.number(), v.integer(), v.minValue(1), v.maxValue(2147483647)), bundle_revision_id: uuid, driver_revision: v.pipe(v.number(), v.integer(), v.minValue(1), v.maxValue(9007199254740991)), base_branch: v.pipe(v.string(), v.check((value) => [...value].length <= 256, "maxLength")), event_seq: v.pipe(v.number(), v.integer(), v.minValue(1), v.maxValue(9007199254740991)), first_stage: v.pipe(v.string(), v.check((value) => [...value].length >= 1, "minLength"), v.check((value) => [...value].length <= 32, "maxLength")), required_stages: v.array(v.string()) });

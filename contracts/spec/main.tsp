@@ -6,6 +6,7 @@ import "@typespec/json-schema";
 import "./primitives.tsp";
 import "./errors.tsp";
 import "./models/responses.tsp";
+import "./models/http-responses.tsp";
 import "./models/hotpath.tsp";
 import "./channels.tsp";
 import "./models/legacy/archive-ingest-request.tsp";

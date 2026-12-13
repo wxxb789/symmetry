@@ -197,6 +197,32 @@ defmodule SymmetryControlWeb.Protocol do
     Phoenix.Controller.json(conn, payload)
   end
 
+  @doc """
+  Writes one already-serialized JSON body. In `:test`, the decoded body must satisfy the
+  operation's compiled response schema before it is written; the bytes are never re-encoded
+  so byte-budgeted envelopes stay exact.
+  """
+  @spec json_raw(Plug.Conn.t(), atom() | integer(), String.t()) :: Plug.Conn.t()
+  def json_raw(conn, status, body) when is_binary(body) do
+    conn = Plug.Conn.put_status(conn, status)
+    assert_response(conn, Jason.decode!(body))
+
+    conn
+    |> Plug.Conn.put_resp_content_type("application/json")
+    |> Plug.Conn.send_resp(conn.status, body)
+  end
+
+  @doc """
+  Sends one catalogued error envelope. Errors are validated against the compiled
+  `wire-error` schema, never against the operation's success schema.
+  """
+  @spec error_json(Plug.Conn.t(), atom() | integer(), map()) :: Plug.Conn.t()
+  def error_json(conn, status, payload) do
+    conn = Plug.Conn.put_status(conn, status)
+    assert_error(payload)
+    Phoenix.Controller.json(conn, payload)
+  end
+
   @doc "Asserts a Channel join/error reply against its compiled schema in `:test`."
   @spec assert_channel_reply!(String.t(), atom(), term()) :: :ok
   def assert_channel_reply!(topic, kind, payload)
@@ -246,8 +272,19 @@ defmodule SymmetryControlWeb.Protocol do
     defp body?(nil), do: false
     defp body?(""), do: false
     defp body?(_payload), do: true
+
+    defp assert_error(payload) do
+      case validate_roundtrip("wire-error", payload) do
+        :ok ->
+          :ok
+
+        {:error, :schema_invalid, detail} ->
+          raise ResponseError, message: "error envelope violates wire-error: #{detail}"
+      end
+    end
   else
     defp assert_response(_conn, _payload), do: :ok
+    defp assert_error(_payload), do: :ok
   end
 
   if Mix.env() == :test do

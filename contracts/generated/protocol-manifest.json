@@ -13,7 +13,7 @@
       "request_schema": "archive-dream-request",
       "response": {
         "status": 200,
-        "schema": "operation-receipt"
+        "schema": "archive-dream-receipt"
       },
       "parameters": [
         {
@@ -52,7 +52,7 @@
       "request_schema": null,
       "response": {
         "status": 200,
-        "schema": "portal-page"
+        "schema": "archive-memory-note-list"
       },
       "parameters": []
     },
@@ -68,7 +68,7 @@
       "request_schema": "archive-mutation-request",
       "response": {
         "status": 200,
-        "schema": "operation-receipt"
+        "schema": "archive-memory-note-revision-view"
       },
       "parameters": [
         {
@@ -91,7 +91,7 @@
       "request_schema": "archive-mutation-request",
       "response": {
         "status": 200,
-        "schema": "operation-receipt"
+        "schema": "archive-supersede-note-view"
       },
       "parameters": [
         {
@@ -114,7 +114,7 @@
       "request_schema": "archive-mutation-request",
       "response": {
         "status": 200,
-        "schema": "operation-receipt"
+        "schema": "archive-memory-note-revision-view"
       },
       "parameters": [
         {
@@ -137,7 +137,7 @@
       "request_schema": "archive-mutation-request",
       "response": {
         "status": 200,
-        "schema": "operation-receipt"
+        "schema": "archive-memory-note-revision-view"
       },
       "parameters": [
         {
@@ -160,7 +160,7 @@
       "request_schema": "archive-quarantine-request",
       "response": {
         "status": 200,
-        "schema": "operation-receipt"
+        "schema": "archive-quarantine-receipt"
       },
       "parameters": []
     },
@@ -176,7 +176,7 @@
       "request_schema": "archive-search-request",
       "response": {
         "status": 200,
-        "schema": "operation-receipt"
+        "schema": "archive-search-receipt"
       },
       "parameters": []
     },
@@ -207,8 +207,8 @@
       "protocol_version_required": true,
       "request_schema": "gdd-intent-create",
       "response": {
-        "status": 201,
-        "schema": "operation-receipt"
+        "status": 200,
+        "schema": "gdd-created-intent-view"
       },
       "parameters": []
     },
@@ -224,7 +224,7 @@
       "request_schema": "gdd-intent-admit",
       "response": {
         "status": 200,
-        "schema": "operation-receipt"
+        "schema": "gdd-admitted-intent-view"
       },
       "parameters": [
         {
@@ -247,7 +247,7 @@
       "request_schema": "gdd-publication-result",
       "response": {
         "status": 200,
-        "schema": "operation-receipt"
+        "schema": "gdd-reconciled-intent-view"
       },
       "parameters": [
         {
@@ -270,7 +270,7 @@
       "request_schema": null,
       "response": {
         "status": 200,
-        "schema": "portal-page"
+        "schema": "gdd-pending-intents-view"
       },
       "parameters": [
         {
@@ -299,7 +299,7 @@
       "request_schema": "gdd-freeze-subject-request",
       "response": {
         "status": 200,
-        "schema": "operation-receipt"
+        "schema": "gdd-freeze-subject-view"
       },
       "parameters": [
         {
@@ -322,7 +322,7 @@
       "request_schema": null,
       "response": {
         "status": 200,
-        "schema": "portal-page"
+        "schema": "gdd-pending-stage-requests-view"
       },
       "parameters": [
         {
@@ -345,7 +345,7 @@
       "request_schema": "harness-bundle-publish",
       "response": {
         "status": 200,
-        "schema": "operation-receipt"
+        "schema": "harness-bundle"
       },
       "parameters": []
     },
@@ -361,7 +361,7 @@
       "request_schema": "harness-proposal-consent",
       "response": {
         "status": 200,
-        "schema": "operation-receipt"
+        "schema": "harness-merge-proposal-ack"
       },
       "parameters": [
         {
@@ -384,7 +384,7 @@
       "request_schema": null,
       "response": {
         "status": 200,
-        "schema": "portal-page"
+        "schema": "workroom-inbox-items"
       },
       "parameters": []
     },
@@ -400,7 +400,7 @@
       "request_schema": null,
       "response": {
         "status": 200,
-        "schema": "operation-receipt"
+        "schema": "harness-team-credential"
       },
       "parameters": [
         {
@@ -476,7 +476,7 @@
       "request_schema": "harness-approval",
       "response": {
         "status": 200,
-        "schema": "operation-receipt"
+        "schema": "harness-approvals"
       },
       "parameters": [
         {
@@ -568,7 +568,7 @@
       "request_schema": null,
       "response": {
         "status": 200,
-        "schema": "operation-receipt"
+        "schema": "harness-merge-proposal-ack"
       },
       "parameters": [
         {
@@ -615,7 +615,7 @@
       "request_schema": null,
       "response": {
         "status": 200,
-        "schema": "operation-receipt"
+        "schema": "harness-merge-proposal-ack"
       },
       "parameters": [
         {
@@ -656,7 +656,7 @@
       "request_schema": null,
       "response": {
         "status": 200,
-        "schema": "operation-receipt"
+        "schema": "harness-merge-proposal-ack"
       },
       "parameters": [
         {
@@ -720,7 +720,7 @@
       "request_schema": "poster-authorization-request",
       "response": {
         "status": 200,
-        "schema": "operation-receipt"
+        "schema": "instance-poster-authorization-view"
       },
       "parameters": [
         {
@@ -765,8 +765,8 @@
       "protocol_version_required": true,
       "request_schema": "instance-revoke-request",
       "response": {
-        "status": 200,
-        "schema": "operation-receipt"
+        "status": 204,
+        "schema": null
       },
       "parameters": [
         {
@@ -789,7 +789,7 @@
       "request_schema": "vcs-custody-attestation-request",
       "response": {
         "status": 200,
-        "schema": "operation-receipt"
+        "schema": "instance-vcs-custody-view"
       },
       "parameters": [
         {
@@ -903,7 +903,7 @@
       "request_schema": "pr-review-admit-request",
       "response": {
         "status": 200,
-        "schema": "operation-receipt"
+        "schema": "pr-review-admit-receipt"
       },
       "parameters": [
         {
@@ -926,7 +926,7 @@
       "request_schema": null,
       "response": {
         "status": 200,
-        "schema": "portal-page"
+        "schema": "pr-review-pending-view"
       },
       "parameters": []
     },
@@ -958,7 +958,7 @@
       "request_schema": "gdd-effect-receipt",
       "response": {
         "status": 200,
-        "schema": "operation-receipt"
+        "schema": "receipt-ack"
       },
       "parameters": [
         {
@@ -981,7 +981,7 @@
       "request_schema": "gdd-publication-result",
       "response": {
         "status": 200,
-        "schema": "operation-receipt"
+        "schema": "pr-review-receipt-ack"
       },
       "parameters": [
         {
@@ -1004,7 +1004,7 @@
       "request_schema": "receipts",
       "response": {
         "status": 200,
-        "schema": "operation-receipt"
+        "schema": "receipt-ack"
       },
       "parameters": [
         {
@@ -1027,7 +1027,7 @@
       "request_schema": "switch-completion",
       "response": {
         "status": 200,
-        "schema": "operation-receipt"
+        "schema": "workroom-switch-completion-receipt"
       },
       "parameters": [
         {
@@ -1050,7 +1050,7 @@
       "request_schema": null,
       "response": {
         "status": 200,
-        "schema": "operation-receipt"
+        "schema": "workroom-relay-transfer-view"
       },
       "parameters": [
         {
@@ -1073,7 +1073,7 @@
       "request_schema": "relay-complete-request",
       "response": {
         "status": 200,
-        "schema": "operation-receipt"
+        "schema": "workroom-relay-complete-receipt"
       },
       "parameters": [
         {
@@ -1096,7 +1096,7 @@
       "request_schema": "relay-consent-request",
       "response": {
         "status": 200,
-        "schema": "operation-receipt"
+        "schema": "workroom-relay-consent-receipt"
       },
       "parameters": [
         {
@@ -1119,7 +1119,7 @@
       "request_schema": "relay-reconcile-request",
       "response": {
         "status": 200,
-        "schema": "operation-receipt"
+        "schema": "workroom-relay-reconcile-receipt"
       },
       "parameters": [
         {
@@ -1142,7 +1142,7 @@
       "request_schema": "relay-reserve-request",
       "response": {
         "status": 200,
-        "schema": "operation-receipt"
+        "schema": "workroom-relay-reserve-receipt"
       },
       "parameters": [
         {
@@ -1165,7 +1165,7 @@
       "request_schema": "approval-request",
       "response": {
         "status": 200,
-        "schema": "operation-receipt"
+        "schema": "run-approval-receipt"
       },
       "parameters": [
         {
@@ -1188,7 +1188,7 @@
       "request_schema": "room-held-draft-request",
       "response": {
         "status": 200,
-        "schema": "operation-receipt"
+        "schema": "run-held-draft-receipt"
       },
       "parameters": [
         {
@@ -1211,7 +1211,7 @@
       "request_schema": "room-message-request",
       "response": {
         "status": 200,
-        "schema": "operation-receipt"
+        "schema": "run-room-message-receipt"
       },
       "parameters": [
         {
@@ -1234,7 +1234,7 @@
       "request_schema": "steer-applied-request",
       "response": {
         "status": 200,
-        "schema": "operation-receipt"
+        "schema": "run-steer-applied-receipt"
       },
       "parameters": [
         {
@@ -1263,7 +1263,7 @@
       "request_schema": "steer-unapplied-request",
       "response": {
         "status": 200,
-        "schema": "operation-receipt"
+        "schema": "run-steer-unapplied-receipt"
       },
       "parameters": [
         {
@@ -1292,7 +1292,7 @@
       "request_schema": "terminal-transition",
       "response": {
         "status": 200,
-        "schema": "operation-receipt"
+        "schema": "terminal-receipt"
       },
       "parameters": [
         {
@@ -1321,7 +1321,7 @@
       "request_schema": "start-turn-request",
       "response": {
         "status": 200,
-        "schema": "operation-receipt"
+        "schema": "run-start-turn-receipt"
       },
       "parameters": [
         {
@@ -1344,7 +1344,7 @@
       "request_schema": null,
       "response": {
         "status": 200,
-        "schema": "operation-receipt"
+        "schema": "workroom-switch-handoff"
       },
       "parameters": [
         {
@@ -1367,7 +1367,7 @@
       "request_schema": "switch-resumed-request",
       "response": {
         "status": 200,
-        "schema": "operation-receipt"
+        "schema": "workroom-switch-resumed-receipt"
       },
       "parameters": [
         {
@@ -1390,7 +1390,7 @@
       "request_schema": "artifact-pin-request",
       "response": {
         "status": 200,
-        "schema": "operation-receipt"
+        "schema": "task-artifact-pin-receipt"
       },
       "parameters": [
         {
@@ -1413,7 +1413,7 @@
       "request_schema": "diff-projection-request",
       "response": {
         "status": 200,
-        "schema": "operation-receipt"
+        "schema": "workroom-diff-projection-receipt"
       },
       "parameters": [
         {
@@ -1436,7 +1436,7 @@
       "request_schema": "driver-command",
       "response": {
         "status": 200,
-        "schema": "operation-receipt"
+        "schema": "run-driver-receipt"
       },
       "parameters": [
         {
@@ -1459,7 +1459,7 @@
       "request_schema": "gdd-control-action",
       "response": {
         "status": 200,
-        "schema": "operation-receipt"
+        "schema": "run-gdd-control-receipt"
       },
       "parameters": [
         {
@@ -1481,8 +1481,8 @@
       "protocol_version_required": true,
       "request_schema": "gdd-human-grant-request",
       "response": {
-        "status": 201,
-        "schema": "operation-receipt"
+        "status": 200,
+        "schema": "gdd-human-grant-view"
       },
       "parameters": [
         {
@@ -1505,7 +1505,7 @@
       "request_schema": "pause-takeover-request",
       "response": {
         "status": 200,
-        "schema": "operation-receipt"
+        "schema": "run-driver-receipt"
       },
       "parameters": [
         {
@@ -1528,7 +1528,7 @@
       "request_schema": "relay-stage-request",
       "response": {
         "status": 200,
-        "schema": "operation-receipt"
+        "schema": "task-relay-stage-receipt"
       },
       "parameters": [
         {
@@ -1550,8 +1550,8 @@
       "protocol_version_required": true,
       "request_schema": "switch-agent-request",
       "response": {
-        "status": 202,
-        "schema": "operation-receipt"
+        "status": 200,
+        "schema": "task-switch-receipt"
       },
       "parameters": [
         {
@@ -1574,7 +1574,7 @@
       "request_schema": "webhook-envelope",
       "response": {
         "status": 200,
-        "schema": "operation-ack"
+        "schema": "webhook-ack"
       },
       "parameters": []
     },
@@ -1590,7 +1590,7 @@
       "request_schema": "webhook-envelope",
       "response": {
         "status": 200,
-        "schema": "operation-ack"
+        "schema": "webhook-ack"
       },
       "parameters": []
     },
@@ -1606,7 +1606,7 @@
       "request_schema": "workroom-admit-request",
       "response": {
         "status": 200,
-        "schema": "operation-receipt"
+        "schema": "workroom-admit-receipt"
       },
       "parameters": [
         {
@@ -1629,7 +1629,7 @@
       "request_schema": null,
       "response": {
         "status": 200,
-        "schema": "portal-page"
+        "schema": "workroom-events-page"
       },
       "parameters": [
         {
@@ -1676,7 +1676,7 @@
       "request_schema": "redact-event-request",
       "response": {
         "status": 200,
-        "schema": "operation-receipt"
+        "schema": "workroom-redact-receipt"
       },
       "parameters": [
         {
@@ -1705,7 +1705,7 @@
       "request_schema": null,
       "response": {
         "status": 200,
-        "schema": "operation-receipt"
+        "schema": "workroom-thread-subscription"
       },
       "parameters": [
         {
@@ -1734,7 +1734,7 @@
       "request_schema": "thread-summarize-request",
       "response": {
         "status": 200,
-        "schema": "operation-receipt"
+        "schema": "workroom-thread-summary"
       },
       "parameters": [
         {
@@ -1763,7 +1763,7 @@
       "request_schema": null,
       "response": {
         "status": 200,
-        "schema": "operation-ack"
+        "schema": "health-status"
       },
       "parameters": []
     },
@@ -1779,7 +1779,7 @@
       "request_schema": null,
       "response": {
         "status": 200,
-        "schema": "operation-ack"
+        "schema": "health-status"
       },
       "parameters": []
     },
@@ -1795,7 +1795,7 @@
       "request_schema": null,
       "response": {
         "status": 200,
-        "schema": "operation-ack"
+        "schema": "health-status"
       },
       "parameters": []
     },
@@ -1866,7 +1866,7 @@
       "request_schema": null,
       "response": {
         "status": 200,
-        "schema": "portal-page"
+        "schema": "portal-memory-notes-view"
       },
       "parameters": []
     },
@@ -1882,7 +1882,7 @@
       "request_schema": "pin-memory-note-request",
       "response": {
         "status": 200,
-        "schema": "operation-receipt"
+        "schema": "portal-memory-pin-view"
       },
       "parameters": [
         {
@@ -1905,7 +1905,7 @@
       "request_schema": null,
       "response": {
         "status": 200,
-        "schema": "portal-page"
+        "schema": "portal-memory-note-revisions-view"
       },
       "parameters": [
         {
@@ -1928,7 +1928,7 @@
       "request_schema": null,
       "response": {
         "status": 200,
-        "schema": "portal-page"
+        "schema": "portal-archive-sessions-view"
       },
       "parameters": []
     },
@@ -1944,7 +1944,7 @@
       "request_schema": null,
       "response": {
         "status": 200,
-        "schema": "portal-page"
+        "schema": "portal-session-turns-view"
       },
       "parameters": [
         {
@@ -2027,7 +2027,7 @@
       "request_schema": null,
       "response": {
         "status": 200,
-        "schema": "portal-page"
+        "schema": "portal-board-view"
       },
       "parameters": []
     },
@@ -2043,7 +2043,7 @@
       "request_schema": null,
       "response": {
         "status": 200,
-        "schema": "portal-page"
+        "schema": "portal-fleet-view"
       },
       "parameters": []
     },
@@ -2059,7 +2059,7 @@
       "request_schema": null,
       "response": {
         "status": 200,
-        "schema": "portal-page"
+        "schema": "portal-inbox-view"
       },
       "parameters": []
     },
@@ -2129,8 +2129,8 @@
       "protocol_version_required": true,
       "request_schema": "create-task-request",
       "response": {
-        "status": 201,
-        "schema": "operation-receipt"
+        "status": 200,
+        "schema": "portal-created-task-view"
       },
       "parameters": []
     },
@@ -2146,7 +2146,7 @@
       "request_schema": "update-task-state-request",
       "response": {
         "status": 200,
-        "schema": "operation-receipt"
+        "schema": "portal-task-state-view"
       },
       "parameters": [
         {
@@ -2169,7 +2169,7 @@
       "request_schema": null,
       "response": {
         "status": 200,
-        "schema": "portal-page"
+        "schema": "portal-workroom-overview-view"
       },
       "parameters": [
         {
@@ -2192,7 +2192,7 @@
       "request_schema": "relay-invite-request",
       "response": {
         "status": 200,
-        "schema": "operation-receipt"
+        "schema": "portal-relay-invite-receipt"
       },
       "parameters": [
         {
@@ -2418,7 +2418,7 @@
         },
         {
           "event": "ok",
-          "schema": "operation-ack"
+          "schema": "workroom-ok-reply"
         }
       ],
       "control_events": [
@@ -2432,12 +2432,19 @@
   "shared_schemas": [
     "approval-request",
     "approve-tool-request",
+    "archive-dream-receipt",
     "archive-dream-request",
     "archive-ingest-request",
     "archive-ingest-response",
+    "archive-memory-note-list",
+    "archive-memory-note-revision-view",
+    "archive-memory-note-summary",
     "archive-mutation-request",
+    "archive-quarantine-receipt",
     "archive-quarantine-request",
+    "archive-search-receipt",
     "archive-search-request",
+    "archive-supersede-note-view",
     "archive-turn",
     "artifact-pin-request",
     "auth-config",
@@ -2451,15 +2458,24 @@
     "fleet-join-reply",
     "fleet-presence-diff",
     "fleet-presence-state",
+    "gdd-admitted-intent-view",
     "gdd-control-action",
+    "gdd-created-intent-view",
     "gdd-effect-receipt",
     "gdd-freeze-subject-request",
+    "gdd-freeze-subject-view",
     "gdd-human-grant-request",
+    "gdd-human-grant-view",
     "gdd-intent-admit",
     "gdd-intent-create",
+    "gdd-pending-intents-view",
+    "gdd-pending-stage-requests-view",
     "gdd-publication-destination",
     "gdd-publication-result",
+    "gdd-reconciled-intent-view",
     "gdd-stage-intent",
+    "gdd-stage-intent-view",
+    "gdd-stage-request-view",
     "git-oid",
     "harness-approval",
     "harness-approvals",
@@ -2472,7 +2488,10 @@
     "harness-proposal-consent",
     "harness-report",
     "harness-team-credential",
+    "health-status",
+    "instance-poster-authorization-view",
     "instance-revoke-request",
+    "instance-vcs-custody-view",
     "login-session-request",
     "login-start-request",
     "login-start-response",
@@ -2480,15 +2499,39 @@
     "mcp-request",
     "mcp-response",
     "operation-ack",
-    "operation-receipt",
     "pause-takeover-request",
     "phoenix-frame-tuple",
     "pin-memory-note-request",
-    "portal-page",
+    "portal-active-run",
+    "portal-allowed-actions",
+    "portal-archive-sessions-view",
+    "portal-board-view",
+    "portal-created-task-view",
+    "portal-fleet-view",
+    "portal-inbox-counts",
+    "portal-inbox-view",
+    "portal-memory-note-revisions-view",
+    "portal-memory-notes-view",
+    "portal-memory-pin-view",
+    "portal-owned-instance",
+    "portal-pending-approval",
+    "portal-project-ref",
+    "portal-relay-invite-receipt",
+    "portal-relay-transfer-summary",
+    "portal-session-turns-view",
+    "portal-task-state-view",
+    "portal-task-view",
+    "portal-teammate",
+    "portal-workroom-overview-view",
+    "portal-workroom-summary",
     "post-message-request",
     "poster-authorization-request",
+    "pr-review-admit-receipt",
     "pr-review-admit-request",
     "pr-review-packet",
+    "pr-review-pending-request",
+    "pr-review-pending-view",
+    "pr-review-receipt-ack",
     "pr-review-result",
     "pr-review-submission",
     "protocol-version",
@@ -2511,12 +2554,20 @@
     "room-held-draft-request",
     "room-message-request",
     "room-state-updated",
+    "run-approval-receipt",
     "run-chunk",
     "run-command",
     "run-command-ack",
     "run-command-frame-payload",
+    "run-driver-receipt",
     "run-fence",
     "run-fence-tuple",
+    "run-gdd-control-receipt",
+    "run-held-draft-receipt",
+    "run-room-message-receipt",
+    "run-start-turn-receipt",
+    "run-steer-applied-receipt",
+    "run-steer-unapplied-receipt",
     "run-token-delta",
     "run-turn-ended",
     "run-turn-started",
@@ -2528,6 +2579,9 @@
     "switch-agent-request",
     "switch-completion",
     "switch-resumed-request",
+    "task-artifact-pin-receipt",
+    "task-relay-stage-receipt",
+    "task-switch-receipt",
     "terminal-receipt",
     "terminal-transition",
     "thread-summarize-request",
@@ -2538,12 +2592,33 @@
     "update-task-state-request",
     "uuid",
     "vcs-custody-attestation-request",
+    "webhook-ack",
     "webhook-envelope",
     "wire-error",
+    "workroom-admit-receipt",
     "workroom-admit-request",
+    "workroom-command-list",
+    "workroom-diff-projection-receipt",
+    "workroom-events-page",
+    "workroom-inbox-item",
+    "workroom-inbox-items",
     "workroom-join",
     "workroom-join-request",
     "workroom-live-frame",
+    "workroom-mutation-ack",
+    "workroom-ok-reply",
+    "workroom-redact-receipt",
+    "workroom-relay-complete-receipt",
+    "workroom-relay-consent-receipt",
+    "workroom-relay-reconcile-receipt",
+    "workroom-relay-reserve-receipt",
+    "workroom-relay-transfer-view",
+    "workroom-switch-completion-receipt",
+    "workroom-switch-handoff",
+    "workroom-switch-lookup",
+    "workroom-switch-resumed-receipt",
+    "workroom-thread-subscription",
+    "workroom-thread-summary",
     "worktree-ack",
     "worktree-claim",
     "worktree-heartbeat",

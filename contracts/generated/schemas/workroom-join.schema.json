@@ -767,7 +767,9 @@
         },
         "fidelity": {
           "anyOf": [
-            {},
+            {
+              "$ref": "#/$defs/RecordUnknown"
+            },
             {
               "type": "null"
             }
@@ -1184,6 +1186,11 @@
       ],
       "unevaluatedProperties": false
     },
+    "RecordUnknown": {
+      "type": "object",
+      "properties": {},
+      "unevaluatedProperties": {}
+    },
     "WorkroomJoinResponseRoomProjectionWorktreeClaimWorktreeClaimValueOption1Value": {
       "type": "object",
       "properties": {
@@ -1377,7 +1384,9 @@
         },
         "fidelity": {
           "anyOf": [
-            {},
+            {
+              "$ref": "#/$defs/RecordUnknown"
+            },
             {
               "type": "null"
             }

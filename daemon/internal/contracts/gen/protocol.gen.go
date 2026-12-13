@@ -126,6 +126,7 @@ const (
 	ErrorStopProofMismatch                    ErrorCode = "stop_proof_mismatch"
 	ErrorSubjectFrozen                        ErrorCode = "subject_frozen"
 	ErrorSuperseded                           ErrorCode = "superseded"
+	ErrorUnsupportedContentEncoding           ErrorCode = "unsupported_content_encoding"
 	ErrorSwitchAlreadyActive                  ErrorCode = "switch_already_active"
 	ErrorSwitchFenceLost                      ErrorCode = "switch_fence_lost"
 	ErrorSwitchIdentityMismatch               ErrorCode = "switch_identity_mismatch"
@@ -165,6 +166,8 @@ const (
 	ErrorBundleRevisionNotFound               ErrorCode = "bundle_revision_not_found"
 	ErrorChunkSeqGap                          ErrorCode = "chunk_seq_gap"
 	ErrorCompressedBodyTooLarge               ErrorCode = "compressed_body_too_large"
+	ErrorContentSha256Mismatch                ErrorCode = "content_sha256_mismatch"
+	ErrorContentTooLarge                      ErrorCode = "content_too_large"
 	ErrorConsentRequired                      ErrorCode = "consent_required"
 	ErrorCredentialExpired                    ErrorCode = "credential_expired"
 	ErrorCredentialInvalid                    ErrorCode = "credential_invalid"
@@ -172,6 +175,7 @@ const (
 	ErrorCredentialRevoked                    ErrorCode = "credential_revoked"
 	ErrorCredentialRotationRequired           ErrorCode = "credential_rotation_required"
 	ErrorDecompressedBodyTooLarge             ErrorCode = "decompressed_body_too_large"
+	ErrorInvalidGzip                          ErrorCode = "invalid_gzip"
 	ErrorDreamEnqueueFailed                   ErrorCode = "dream_enqueue_failed"
 	ErrorDuplicateArtifactId                  ErrorCode = "duplicate_artifact_id"
 	ErrorEmptyBody                            ErrorCode = "empty_body"
@@ -362,6 +366,7 @@ var ErrorRetry = map[ErrorCode]RetryDisposition{
 	ErrorStopProofMismatch:                    RetryReconcile,
 	ErrorSubjectFrozen:                        RetryNever,
 	ErrorSuperseded:                           RetryNever,
+	ErrorUnsupportedContentEncoding:           RetryNever,
 	ErrorSwitchAlreadyActive:                  RetryNever,
 	ErrorSwitchFenceLost:                      RetryReconcile,
 	ErrorSwitchIdentityMismatch:               RetryNever,
@@ -401,6 +406,8 @@ var ErrorRetry = map[ErrorCode]RetryDisposition{
 	ErrorBundleRevisionNotFound:               RetryNever,
 	ErrorChunkSeqGap:                          RetryAfterRefresh,
 	ErrorCompressedBodyTooLarge:               RetryNever,
+	ErrorContentSha256Mismatch:                RetryNever,
+	ErrorContentTooLarge:                      RetryNever,
 	ErrorConsentRequired:                      RetryNever,
 	ErrorCredentialExpired:                    RetryAfterRefresh,
 	ErrorCredentialInvalid:                    RetryNever,
@@ -408,6 +415,7 @@ var ErrorRetry = map[ErrorCode]RetryDisposition{
 	ErrorCredentialRevoked:                    RetryNever,
 	ErrorCredentialRotationRequired:           RetryNever,
 	ErrorDecompressedBodyTooLarge:             RetryNever,
+	ErrorInvalidGzip:                          RetryNever,
 	ErrorDreamEnqueueFailed:                   RetryBackoff,
 	ErrorDuplicateArtifactId:                  RetryNever,
 	ErrorEmptyBody:                            RetryNever,

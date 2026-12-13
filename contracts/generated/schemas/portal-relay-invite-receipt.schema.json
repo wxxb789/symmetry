@@ -1,0 +1,42 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://symmetry.dev/contracts/generated/schemas/portal-relay-invite-receipt.schema.json",
+  "type": "object",
+  "properties": {
+    "workroom_id": {
+      "$ref": "uuid.schema.json"
+    },
+    "event_seq": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 9007199254740991
+    },
+    "invited_user_id": {
+      "$ref": "uuid.schema.json"
+    },
+    "invited_display_name": {
+      "type": "string",
+      "maxLength": 120
+    },
+    "state": {
+      "type": "string",
+      "const": "invited"
+    },
+    "driver_transferred": {
+      "type": "boolean"
+    },
+    "replayed": {
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "workroom_id",
+    "event_seq",
+    "invited_user_id",
+    "invited_display_name",
+    "state",
+    "driver_transferred",
+    "replayed"
+  ],
+  "additionalProperties": false
+}

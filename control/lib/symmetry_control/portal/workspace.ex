@@ -789,7 +789,7 @@ defmodule SymmetryControl.Portal.Workspace do
     state = state || "open"
 
     %{
-      "can_take_over" => state in @active_task_states,
+      "can_takeover" => state in @active_task_states,
       "can_switch_agent" => state in @switching_task_states,
       "can_cancel" => state in @cancellable_task_states,
       "can_update_state" => state != "archived",

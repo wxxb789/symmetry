@@ -1,0 +1,68 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://symmetry.dev/contracts/generated/schemas/run-start-turn-receipt.schema.json",
+  "type": "object",
+  "properties": {
+    "replayed": {
+      "type": "boolean"
+    },
+    "run_id": {
+      "$ref": "uuid.schema.json"
+    },
+    "turn_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256
+    },
+    "observed_room_seq": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991
+    },
+    "authorized": {
+      "type": "boolean"
+    },
+    "redaction_version": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991
+    },
+    "dispatched_redaction_version": {
+      "anyOf": [
+        {
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "minimum": 0,
+      "maximum": 9007199254740991
+    },
+    "dispatched_at": {
+      "anyOf": [
+        {
+          "$ref": "timestamp.schema.json"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "unevaluatedProperties": false
+    },
+    "canonical_seed_json": {
+      "type": "string"
+    },
+    "seed_sha256": {
+      "type": "string",
+      "pattern": "^([0-9a-f]{64}|)$"
+    }
+  },
+  "required": [
+    "replayed",
+    "run_id",
+    "turn_id",
+    "observed_room_seq"
+  ],
+  "additionalProperties": false
+}

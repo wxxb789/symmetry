@@ -11,7 +11,7 @@ namespace Symmetry.Protocol.Http.Health;
 @extension("x-credential", "none")
 @extension("x-idempotency", "read_only")
 @extension("x-body-cap-bytes", 0)
-op healthz(...OptionalProtocolHeaders): OperationAck;
+op healthz(...OptionalProtocolHeaders): HealthStatus;
 
 @route("/healthz/live")
 @get
@@ -19,7 +19,7 @@ op healthz(...OptionalProtocolHeaders): OperationAck;
 @extension("x-credential", "none")
 @extension("x-idempotency", "read_only")
 @extension("x-body-cap-bytes", 0)
-op livez(...OptionalProtocolHeaders): OperationAck;
+op livez(...OptionalProtocolHeaders): HealthStatus;
 
 @route("/healthz/ready")
 @get
@@ -27,4 +27,4 @@ op livez(...OptionalProtocolHeaders): OperationAck;
 @extension("x-credential", "none")
 @extension("x-idempotency", "read_only")
 @extension("x-body-cap-bytes", 0)
-op readyz(...OptionalProtocolHeaders): OperationAck;
+op readyz(...OptionalProtocolHeaders): HealthStatus;

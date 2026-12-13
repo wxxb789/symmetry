@@ -1,0 +1,46 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://symmetry.dev/contracts/generated/schemas/archive-memory-note-revision-view.schema.json",
+  "type": "object",
+  "properties": {
+    "note_id": {
+      "$ref": "uuid.schema.json"
+    },
+    "revision_id": {
+      "$ref": "uuid.schema.json"
+    },
+    "revision": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 2147483647
+    },
+    "disposition": {
+      "anyOf": [
+        {
+          "type": "string",
+          "const": "approved"
+        },
+        {
+          "type": "string",
+          "const": "rejected"
+        }
+      ]
+    },
+    "state": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 32
+    },
+    "lock_version": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 9007199254740991
+    }
+  },
+  "required": [
+    "note_id",
+    "revision_id",
+    "lock_version"
+  ],
+  "additionalProperties": false
+}

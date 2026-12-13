@@ -1,0 +1,54 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://symmetry.dev/contracts/generated/schemas/task-artifact-pin-receipt.schema.json",
+  "type": "object",
+  "properties": {
+    "task_id": {
+      "$ref": "uuid.schema.json"
+    },
+    "artifact_key": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256
+    },
+    "title": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 512
+    },
+    "kind": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64
+    },
+    "uri": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "maxLength": 2048
+    },
+    "sha256": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "pattern": "^([0-9a-f]{64}|)$"
+    }
+  },
+  "required": [
+    "task_id",
+    "artifact_key",
+    "title",
+    "kind"
+  ],
+  "additionalProperties": false
+}

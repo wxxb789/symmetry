@@ -1,0 +1,8 @@
+{
+  "can_cancel": false,
+  "can_switch_agent": false,
+  "can_takeover": false,
+  "can_update_state": false,
+  "disabled_reason": "task_archived",
+  "is_driver": false
+}

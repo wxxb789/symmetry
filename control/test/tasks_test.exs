@@ -60,6 +60,32 @@ defmodule SymmetryControl.TasksTest do
     assert event["payload"]["task_id"] == task.id
   end
 
+  test "a duplicate promotion rolls back its task insert when create!/2 owns the transaction", ctx do
+    room_id = workroom(ctx.project)
+
+    %{task: first_task} =
+      Tasks.create!(:promotion, %{
+        project_id: ctx.project,
+        title: "First promotion",
+        driver_user_id: ctx.user.id,
+        workroom: {:attach, room_id}
+      })
+
+    assert_raise ArgumentError, ~r/promotion_conflict/, fn ->
+      Tasks.create!(:promotion, %{
+        project_id: ctx.project,
+        title: "Second promotion",
+        driver_user_id: ctx.user.id,
+        workroom: {:attach, room_id}
+      })
+    end
+
+    # The rejected promotion left no orphan task and never rebound the room to another task.
+    assert Repo.aggregate(from(t in Task, where: t.title == "Second promotion"), :count) == 0
+
+    assert Repo.one!(from(w in Workroom, where: w.id == type(^room_id, :binary_id))).task_id == first_task.id
+  end
+
   test "trigger origin defaults to trigger execution and records its request event", ctx do
     %{task: task, workroom: room, event: event} =
       Tasks.create!(:trigger, %{

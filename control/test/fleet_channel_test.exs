@@ -44,12 +44,12 @@ defmodule SymmetryControlWeb.FleetChannelTest do
 
     # 3. Lease-scoped :run_token is REJECTED with forbidden
     run_socket = connect_socket(ctx.run.run_token, %{"run_id" => ctx.run.run_id})
-    assert {:error, %{reason: "forbidden"}} = Phoenix.ChannelTest.join(run_socket, "fleet:" <> ctx.alice.team_id, %{})
+    assert {:error, %{error: "forbidden", retry: "never"}} = Phoenix.ChannelTest.join(run_socket, "fleet:" <> ctx.alice.team_id, %{})
 
     # 4. Member-scoped :recall_mcp_token is REJECTED with forbidden
     {_recall_row, recall_token} = recall_token(ctx.alice, ctx.instance)
     recall_socket = connect_socket(recall_token)
-    assert {:error, %{reason: "forbidden"}} = Phoenix.ChannelTest.join(recall_socket, "fleet:" <> ctx.alice.team_id, %{})
+    assert {:error, %{error: "forbidden", retry: "never"}} = Phoenix.ChannelTest.join(recall_socket, "fleet:" <> ctx.alice.team_id, %{})
 
     # 5. Cross-team :user_session and :instance_token are REJECTED with forbidden
     other_team_id = Ecto.UUID.generate()
@@ -81,16 +81,16 @@ defmodule SymmetryControlWeb.FleetChannelTest do
     {:ok, outsider_grant} = Accounts.create_ws_grant(outsider_cred)
     {_out_inst, out_inst_token} = instance(outsider, %{hostname: "outsider-host"})
 
-    assert {:error, %{reason: "forbidden"}} =
+    assert {:error, %{error: "forbidden", retry: "never"}} =
              Phoenix.ChannelTest.join(connect_socket(outsider_grant.token), "fleet:" <> ctx.alice.team_id, %{})
 
-    assert {:error, %{reason: "forbidden"}} =
+    assert {:error, %{error: "forbidden", retry: "never"}} =
              Phoenix.ChannelTest.join(connect_socket(out_inst_token), "fleet:" <> ctx.alice.team_id, %{})
 
     # 6. Revoked instance fails transport revalidation with a catalogued envelope (regression check)
     :ok = Accounts.revoke_instance(ctx.instance.id, ctx.alice.id)
 
-    assert {:error, %{error: "unauthorized", reason: "unauthorized", retry: "never"}} =
+    assert {:error, %{error: "unauthorized", retry: "never"}} =
              Phoenix.ChannelTest.join(inst_socket, "fleet:" <> ctx.alice.team_id, %{})
   end
 

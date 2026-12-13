@@ -138,6 +138,7 @@ enum ErrorCode {
   unimplemented: "unimplemented",
   unknown_event: "unknown_event",
   unproven_stop: "unproven_stop",
+  unsupported_content_encoding: "unsupported_content_encoding",
   unresolved_intents: "unresolved_intents",
   user_disabled: "user_disabled",
   version_conflict: "version_conflict",
@@ -153,6 +154,8 @@ enum ErrorCode {
   browser_binding_mismatch: "browser_binding_mismatch",
   bundle_revision_not_found: "bundle_revision_not_found",
   chunk_seq_gap: "chunk_seq_gap",
+  content_sha256_mismatch: "content_sha256_mismatch",
+  content_too_large: "content_too_large",
   compressed_body_too_large: "compressed_body_too_large",
   consent_required: "consent_required",
   credential_expired: "credential_expired",
@@ -176,6 +179,7 @@ enum ErrorCode {
   https_required: "https_required",
   ingest_rejected: "ingest_rejected",
   instance_identity_mismatch: "instance_identity_mismatch",
+  invalid_gzip: "invalid_gzip",
   instance_kind_conflict: "instance_kind_conflict",
   instance_not_revoked: "instance_not_revoked",
   instance_revoked: "instance_revoked",
@@ -352,6 +356,7 @@ model ErrorCatalog {
   stop_proof_mismatch: "reconcile";
   subject_frozen: "never";
   superseded: "never";
+  unsupported_content_encoding: "never";
   switch_already_active: "never";
   switch_fence_lost: "reconcile";
   switch_identity_mismatch: "never";
@@ -391,6 +396,8 @@ model ErrorCatalog {
   bundle_revision_not_found: "never";
   chunk_seq_gap: "after_refresh";
   compressed_body_too_large: "never";
+  content_sha256_mismatch: "never";
+  content_too_large: "never";
   consent_required: "never";
   credential_expired: "after_refresh";
   credential_invalid: "never";
@@ -398,6 +405,7 @@ model ErrorCatalog {
   credential_revoked: "never";
   credential_rotation_required: "never";
   decompressed_body_too_large: "never";
+  invalid_gzip: "never";
   dream_enqueue_failed: "backoff";
   duplicate_artifact_id: "never";
   empty_body: "never";

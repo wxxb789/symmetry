@@ -1,0 +1,52 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://symmetry.dev/contracts/generated/schemas/webhook-ack.schema.json",
+  "type": "object",
+  "properties": {
+    "delivery_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256
+    },
+    "request_id": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "maxLength": 256
+    },
+    "provider": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64
+    },
+    "status": {
+      "anyOf": [
+        {
+          "type": "string",
+          "const": "accepted"
+        },
+        {
+          "type": "string",
+          "const": "duplicate"
+        },
+        {
+          "type": "string",
+          "const": "ignored"
+        }
+      ]
+    },
+    "duplicate": {
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "delivery_id",
+    "status"
+  ],
+  "additionalProperties": false
+}

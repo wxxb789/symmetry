@@ -1,0 +1,47 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://symmetry.dev/contracts/generated/schemas/portal-session-turns-view.schema.json",
+  "type": "object",
+  "properties": {
+    "session": {
+      "$ref": "#/$defs/RecordUnknown"
+    },
+    "turns": {
+      "type": "array",
+      "items": {},
+      "maxItems": 500
+    },
+    "has_older": {
+      "type": "boolean"
+    },
+    "has_newer": {
+      "type": "boolean"
+    },
+    "window_start_seq": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991
+    },
+    "window_end_seq": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991
+    }
+  },
+  "required": [
+    "session",
+    "turns",
+    "has_older",
+    "has_newer",
+    "window_start_seq",
+    "window_end_seq"
+  ],
+  "$defs": {
+    "RecordUnknown": {
+      "type": "object",
+      "properties": {},
+      "unevaluatedProperties": {}
+    }
+  },
+  "additionalProperties": false
+}

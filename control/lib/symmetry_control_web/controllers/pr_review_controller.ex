@@ -24,7 +24,7 @@ defmodule SymmetryControlWeb.PrReviewController do
 
     case PrReview.list_pending_for_poster(conn.assigns.credential, opts) do
       {:ok, requests} ->
-        conn |> put_status(:ok) |> json(%{"requests" => requests})
+        Protocol.json(conn, :ok, %{"requests" => requests})
 
       {:error, reason} ->
         WireErrors.error(conn, reason)
@@ -34,9 +34,7 @@ defmodule SymmetryControlWeb.PrReviewController do
   def admit(conn, %{"request_id" => request_id}) do
     case PrReview.admit(request_id, conn.assigns.credential) do
       {:ok, submission, _outcome} ->
-        conn
-        |> put_status(:ok)
-        |> json(submission)
+        Protocol.json(conn, :ok, submission)
 
       {:error, reason} ->
         WireErrors.error(conn, reason)
@@ -47,7 +45,7 @@ defmodule SymmetryControlWeb.PrReviewController do
     case Protocol.decode(conn) do
       {:ok, %{"action_key" => ^action_key} = body} ->
         case PrReview.record_receipt(action_key, conn.assigns.credential, body) do
-          {:ok, receipt} -> conn |> put_status(:ok) |> json(receipt)
+          {:ok, receipt} -> Protocol.json(conn, :ok, receipt)
           {:error, reason} -> WireErrors.error(conn, reason)
         end
 

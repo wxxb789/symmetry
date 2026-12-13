@@ -4,6 +4,7 @@ defmodule SymmetryControlWeb.WebhookController do
   use SymmetryControlWeb, :controller
 
   alias SymmetryControl.Webhooks
+  alias SymmetryControlWeb.Protocol
   alias SymmetryControlWeb.WireErrors
 
   def github(conn, _params), do: respond(conn, Webhooks.ingest(:github, raw_body(conn), conn.req_headers))
@@ -16,15 +17,15 @@ defmodule SymmetryControlWeb.WebhookController do
   defp raw_body(conn), do: conn.assigns[:raw_body] || ""
 
   defp respond(conn, {:ok, %{status: :accepted} = result}) do
-    conn |> put_status(:accepted) |> json(stringify(result))
+    Protocol.json(conn, :accepted, stringify(result))
   end
 
   defp respond(conn, {:ok, %{status: :duplicate} = result}) do
-    conn |> put_status(:ok) |> json(Map.put(stringify(result), "duplicate", true))
+    Protocol.json(conn, :ok, Map.put(stringify(result), "duplicate", true))
   end
 
   defp respond(conn, {:ok, %{status: :ignored} = result}) do
-    conn |> put_status(:accepted) |> json(stringify(result))
+    Protocol.json(conn, :accepted, stringify(result))
   end
 
   defp respond(conn, {:error, {:oban_insert_failed, reason}}) do

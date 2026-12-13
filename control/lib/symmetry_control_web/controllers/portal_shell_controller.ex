@@ -1,6 +1,8 @@
 defmodule SymmetryControlWeb.PortalShellController do
   use SymmetryControlWeb, :controller
 
+  alias SymmetryControlWeb.WireErrors
+
   def index(conn, _params) do
     index_path = Application.app_dir(:symmetry_control, "priv/static/portal/index.html")
 
@@ -12,9 +14,7 @@ defmodule SymmetryControlWeb.PortalShellController do
         |> send_resp(:ok, html)
 
       {:error, _reason} ->
-        conn
-        |> put_status(:service_unavailable)
-        |> json(%{"error" => "portal_shell_not_built"})
+        WireErrors.error(conn, :portal_shell_not_built)
     end
   end
 end

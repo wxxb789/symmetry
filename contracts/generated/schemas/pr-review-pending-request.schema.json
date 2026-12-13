@@ -1,0 +1,58 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://symmetry.dev/contracts/generated/schemas/pr-review-pending-request.schema.json",
+  "type": "object",
+  "properties": {
+    "id": {
+      "$ref": "uuid.schema.json"
+    },
+    "task_id": {
+      "$ref": "uuid.schema.json"
+    },
+    "action_key": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256
+    },
+    "provider": {
+      "type": "string",
+      "maxLength": 64
+    },
+    "repository": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256
+    },
+    "pr_number": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 2147483647
+    },
+    "head_oid": {
+      "anyOf": [
+        {
+          "$ref": "loose-git-oid.schema.json"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "unevaluatedProperties": false
+    },
+    "state": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64
+    }
+  },
+  "required": [
+    "id",
+    "task_id",
+    "action_key",
+    "provider",
+    "repository",
+    "pr_number",
+    "state"
+  ],
+  "additionalProperties": false
+}

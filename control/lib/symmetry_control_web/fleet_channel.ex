@@ -27,6 +27,7 @@ defmodule SymmetryControlWeb.FleetChannel do
 
   defp join_team(team_id, socket) do
     credential = socket.assigns.credential
+    topic = "fleet:" <> team_id
 
     with :ok <- authorize_credential_class(credential),
          :ok <- authorize_team(credential, team_id),
@@ -36,21 +37,24 @@ defmodule SymmetryControlWeb.FleetChannel do
       socket = assign(socket, :team_id, team_id)
 
       reply = %{team_id: team_id, presence_state: Presence.list(socket)}
-      :ok = Protocol.assert_channel_reply!("fleet:" <> team_id, :join, reply)
+      :ok = Protocol.assert_channel_reply!(topic, :join, reply)
 
       send(self(), :after_join)
       {:ok, reply, socket}
     else
-      {:error, reason} -> join_error(reason)
+      {:error, reason} -> join_error(topic, reason)
     end
   end
 
-  defp join_error(:forbidden), do: join_error_envelope(:forbidden)
-  defp join_error(reason), do: join_error_envelope(fleet_code(reason))
+  defp join_error(topic, :forbidden), do: join_error_envelope(topic, :forbidden)
+  defp join_error(topic, reason), do: join_error_envelope(topic, fleet_code(reason))
 
-  defp join_error_envelope(code) do
+  # The join rejection IS a wire-error envelope: one shape across HTTP and Channel,
+  # closed (`additionalProperties: false`), so no transport-specific `:reason` key.
+  defp join_error_envelope(topic, code) do
     {:error, envelope} = WireErrors.channel_error(code)
-    {:error, Map.put(envelope, :reason, envelope.error)}
+    :ok = Protocol.assert_channel_reply!(topic, :error, envelope)
+    {:error, envelope}
   end
 
   defp fleet_code(:unauthorized), do: :unauthorized

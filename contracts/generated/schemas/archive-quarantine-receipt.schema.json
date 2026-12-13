@@ -1,0 +1,50 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://symmetry.dev/contracts/generated/schemas/archive-quarantine-receipt.schema.json",
+  "type": "object",
+  "properties": {
+    "affected_sessions": {
+      "type": "array",
+      "items": {},
+      "maxItems": 500
+    },
+    "flagged_credential_ids": {
+      "type": "array",
+      "items": {},
+      "maxItems": 500
+    },
+    "quarantined_turns": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991
+    },
+    "redacted_revisions": {
+      "type": "array",
+      "items": {},
+      "maxItems": 500
+    },
+    "revoked_lease_count": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991
+    },
+    "rotation_flagged": {
+      "type": "boolean"
+    },
+    "turn_ids": {
+      "type": "array",
+      "items": {},
+      "maxItems": 500
+    }
+  },
+  "required": [
+    "affected_sessions",
+    "flagged_credential_ids",
+    "quarantined_turns",
+    "redacted_revisions",
+    "revoked_lease_count",
+    "rotation_flagged",
+    "turn_ids"
+  ],
+  "additionalProperties": false
+}

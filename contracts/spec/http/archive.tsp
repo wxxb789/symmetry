@@ -19,7 +19,7 @@ op ingestArchive(...ProtocolHeaders, @body body: ArchiveIngestRequest): ArchiveI
 @extension("x-credential", "mcp_token")
 @extension("x-idempotency", "read_only")
 @extension("x-body-cap-bytes", 1048576)
-op searchArchive(...ProtocolHeaders, @body body: ArchiveSearchRequest): OperationReceipt;
+op searchArchive(...ProtocolHeaders, @body body: ArchiveSearchRequest): ArchiveSearchReceipt;
 
 @route("/api/v2/archive/quarantine")
 @post
@@ -30,7 +30,7 @@ op searchArchive(...ProtocolHeaders, @body body: ArchiveSearchRequest): Operatio
 op quarantineArchive(
   ...ProtocolHeaders,
   @body body: ArchiveQuarantineRequest,
-): OperationReceipt;
+): ArchiveQuarantineReceipt;
 
 @route("/api/v2/archive/dreaming/{project_id}")
 @post
@@ -42,7 +42,7 @@ op dreamArchive(
   ...ProtocolHeaders,
   @path project_id: Uuid,
   @body body: ArchiveDreamRequest,
-): OperationReceipt;
+): ArchiveDreamReceipt;
 
 @route("/api/v2/archive/memory-notes")
 @get
@@ -50,7 +50,7 @@ op dreamArchive(
 @extension("x-credential", "user_session_privileged")
 @extension("x-idempotency", "read_only")
 @extension("x-body-cap-bytes", 0)
-op listArchiveMemoryNotes(...ProtocolHeaders): PortalPage;
+op listArchiveMemoryNotes(...ProtocolHeaders): ArchiveMemoryNoteList;
 
 @route("/api/v2/archive/memory-revisions/{revision_id}/approve")
 @post
@@ -62,7 +62,7 @@ op approveMemoryRevision(
   ...ProtocolHeaders,
   @path revision_id: Uuid,
   @body body: ArchiveMutationRequest,
-): OperationReceipt;
+): ArchiveMemoryNoteRevisionView;
 
 @route("/api/v2/archive/memory-revisions/{revision_id}/reject")
 @post
@@ -74,7 +74,7 @@ op rejectMemoryRevision(
   ...ProtocolHeaders,
   @path revision_id: Uuid,
   @body body: ArchiveMutationRequest,
-): OperationReceipt;
+): ArchiveMemoryNoteRevisionView;
 
 @route("/api/v2/archive/memory-notes/{note_id}/supersede")
 @post
@@ -86,7 +86,7 @@ op supersedeMemoryNote(
   ...ProtocolHeaders,
   @path note_id: Uuid,
   @body body: ArchiveMutationRequest,
-): OperationReceipt;
+): ArchiveSupersedeNoteView;
 
 @route("/api/v2/archive/memory-notes/{note_id}/edit")
 @post
@@ -98,4 +98,4 @@ op editMemoryNote(
   ...ProtocolHeaders,
   @path note_id: Uuid,
   @body body: ArchiveMutationRequest,
-): OperationReceipt;
+): ArchiveMemoryNoteRevisionView;

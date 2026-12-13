@@ -1,0 +1,25 @@
+{
+  "active_runs": [],
+  "allowed_actions": {
+    "can_cancel": false,
+    "can_switch_agent": false,
+    "can_takeover": false,
+    "can_update_state": false,
+    "disabled_reason": "task_archived",
+    "is_driver": false
+  },
+  "default_agent_profile": "a",
+  "driver_revision": 1,
+  "execution_mode": "co_working",
+  "mode_generation": 1,
+  "owned_instances": [],
+  "pending_approvals": [],
+  "project_id": "00000000-0000-7000-8000-000000000000",
+  "reference": "a",
+  "relay_transfers": [],
+  "state": "a",
+  "state_version": 1,
+  "teammates": [],
+  "title": "",
+  "workroom_id": "00000000-0000-7000-8000-000000000000"
+}

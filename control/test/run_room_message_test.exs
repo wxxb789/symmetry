@@ -1,0 +1,40 @@
+defmodule SymmetryControlWeb.RunRoomMessageTest do
+  use SymmetryControl.AuthCase, async: false
+
+  import SymmetryControl.GraphFixtures
+
+  alias SymmetryControl.Workrooms
+
+  test "a stale room cut publishes the catalogued conflict envelope", %{conn: conn} do
+    alice = user()
+    {instance, _instance_token} = instance(alice)
+    project = project()
+    room = workroom(project)
+    run = run(instance, alice, room)
+    turn = start_turn(run)
+
+    # A concurrent human message advances the locked room watermark past the run's observed cut,
+    # so the very next agent reply is stale by exactly that sequence.
+    {:ok, _human} = Workrooms.post_message(room, user_credential(alice), %{body: "newer", client_msg_id: "newer-1"})
+
+    response =
+      conn
+      |> send_bearer(run.run_token)
+      |> json_post("/api/v2/runs/#{run.run_id}/room-messages", %{
+        "workroom_id" => room,
+        "turn_id" => turn.turn_id,
+        "body" => "late reply",
+        "claim_id" => run.claim_id,
+        "generation" => 1,
+        "runtime_epoch" => 0
+      })
+
+    assert response.status == 409
+
+    body = json_body(response)
+    assert body["error"] == "stale_room_seq"
+    assert body["retry"] == "after_refresh"
+    assert body["context"] == %{"current_room_seq" => 1}
+    assert Enum.sort(Map.keys(body)) == ["context", "error", "retry"]
+  end
+end

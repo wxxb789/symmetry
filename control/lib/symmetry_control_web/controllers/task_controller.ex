@@ -55,7 +55,7 @@ defmodule SymmetryControlWeb.TaskController do
                source_session_id: body["source_session_id"],
                client_command_id: body["client_command_id"]
              }) do
-          {:ok, receipt} -> conn |> put_status(:accepted) |> json(receipt)
+          {:ok, receipt} -> Protocol.json(conn, :accepted, receipt)
           {:error, reason} -> WireErrors.error(conn, reason)
         end
 

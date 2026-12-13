@@ -1,0 +1,89 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://symmetry.dev/contracts/generated/schemas/portal-relay-transfer-summary.schema.json",
+  "type": "object",
+  "properties": {
+    "transfer_id": {
+      "$ref": "uuid.schema.json"
+    },
+    "candidate_oid": {
+      "$ref": "loose-git-oid.schema.json"
+    },
+    "file_manifest_sha256": {
+      "type": "string",
+      "pattern": "^([0-9a-f]{64}|)$"
+    },
+    "manifest": {
+      "$ref": "#/$defs/RecordUnknown"
+    },
+    "excluded_paths": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "target_instance_id": {
+      "$ref": "uuid.schema.json"
+    },
+    "target_hostname": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "maxLength": 256
+    },
+    "target_owner_user_id": {
+      "anyOf": [
+        {
+          "$ref": "uuid.schema.json"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "unevaluatedProperties": false
+    },
+    "target_owner_name": {
+      "type": "string",
+      "maxLength": 120
+    },
+    "state": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 32
+    },
+    "expires_at": {
+      "anyOf": [
+        {
+          "$ref": "timestamp.schema.json"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "unevaluatedProperties": false
+    }
+  },
+  "required": [
+    "transfer_id",
+    "candidate_oid",
+    "file_manifest_sha256",
+    "manifest",
+    "excluded_paths",
+    "target_instance_id",
+    "target_owner_name",
+    "state"
+  ],
+  "$defs": {
+    "RecordUnknown": {
+      "type": "object",
+      "properties": {},
+      "unevaluatedProperties": {}
+    }
+  },
+  "additionalProperties": false
+}

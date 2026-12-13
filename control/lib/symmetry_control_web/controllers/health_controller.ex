@@ -1,12 +1,14 @@
 defmodule SymmetryControlWeb.HealthController do
   use SymmetryControlWeb, :controller
 
+  alias SymmetryControlWeb.Protocol
+
   def show(conn, _params) do
-    json(conn, %{"status" => "ok", "version" => version()})
+    Protocol.json(conn, :ok, %{"status" => "ok", "version" => version()})
   end
 
   def live(conn, _params) do
-    json(conn, %{"status" => "ok", "version" => version()})
+    Protocol.json(conn, :ok, %{"status" => "ok", "version" => version()})
   end
 
   def ready(conn, _params) do
@@ -21,12 +23,10 @@ defmodule SymmetryControlWeb.HealthController do
 
     case status do
       :ok ->
-        json(conn, %{"status" => "ready", "version" => version()})
+        Protocol.json(conn, :ok, %{"status" => "ready", "version" => version()})
 
       _failure ->
-        conn
-        |> put_status(:service_unavailable)
-        |> json(%{"status" => "unavailable", "version" => version()})
+        Protocol.json(conn, :service_unavailable, %{"status" => "unavailable", "version" => version()})
     end
   end
 
