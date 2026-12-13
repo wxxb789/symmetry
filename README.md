@@ -7,7 +7,7 @@
 **A self-hosted control plane for running AI coding agents on real engineering work.**
 
 [![CI](https://github.com/wxxb789/symmetry/actions/workflows/ci.yml/badge.svg)](https://github.com/wxxb789/symmetry/actions/workflows/ci.yml)
-[![Status: v0.2.0 released](https://img.shields.io/badge/status-v0.2.0%20released-blue.svg)](#project-status)
+[![Status: v0.2.1 released](https://img.shields.io/badge/status-v0.2.1%20released-blue.svg)](#project-status)
 [![License: MIT](https://img.shields.io/badge/license-MIT-yellow.svg)](LICENSE)
 [![Elixir 1.20](https://img.shields.io/badge/Elixir-1.20-4B275F?logo=elixir&logoColor=white)](https://elixir-lang.org/)
 [![Go 1.27](https://img.shields.io/badge/Go-1.27-00ADD8?logo=go&logoColor=white)](https://go.dev/)
@@ -31,11 +31,12 @@ fences and PostgreSQL state, while the daemon supervises installed coding-agent 
 **Antigravity** — through their native protocols instead of a lowest-common-denominator
 dialect.
 
-> **Project status:** Symmetry v2 (`0011`–`0019`) is merged and verified. `0.2.0` is the
-> first tagged release (tag `v0.2.0`), accepted under the zero-human automated
-> verification policy — full-stack container E2E J1–J6 plus CI browser tests
-> ([archive](docs/goals/archive/0019-first-release-live-acceptance-and-tag.md)). Real
-> Microsoft Entra tenant click-through remains a disclosed external-environment gap.
+> **Project status:** Symmetry v2 (`0011`–`0023`) is merged and verified. Current release:
+> **`0.2.1`** (tag `v0.2.1`) — adding Cloud PostgreSQL 18 auth/TLS, `symmetry-solo`
+> single-container packaging, Traefik v3.8.2 default edge, cloud-agnostic Kubernetes Helm
+> chart, and Stitch UI fidelity on top of the `v0.2.0` baseline. Accepted under the
+> zero-human automated verification policy; real Microsoft Entra tenant click-through
+> remains a disclosed external-environment gap.
 
 ## Table of contents
 
@@ -316,7 +317,7 @@ docker compose -f compose.production.yaml -f compose.byo-proxy.yaml \
 
 `up -d --build` compiles the control-plane image from this checkout. Set
 `SYMMETRY_CONTROL_IMAGE` to a published tag (for example
-`ghcr.io/wxxb789/symmetry-control:0.2.0`) and run `docker compose … pull control
+`ghcr.io/wxxb789/symmetry-control:0.2.1`) and run `docker compose … pull control
 control-migrate` to run the released image instead; `up -d` then starts without building.
 
 The migration container runs `SymmetryControl.Release.migrate()` before the control
@@ -384,10 +385,11 @@ historical evidence under [`docs/v1-runbooks/`](docs/v1-runbooks/README.md).
 
 ## Project status
 
-> **Symmetry v2 `0.2.0` is the first tagged release (tag `v0.2.0`), accepted under the
-> zero-human automated verification policy: Layer 1 gates plus the full-stack container E2E
-> (J1–J6) and CI browser tests. Real Microsoft Entra tenant click-through was not run and
-> remains a disclosed external-environment gap
+> **Symmetry v2 current release is `0.2.1` (tag `v0.2.1`, following the `v0.2.0` baseline),
+> accepted under the zero-human automated verification policy: Layer 1 gates plus the
+> full-stack container E2E (J1–J6), solo/Traefik/TLS container smokes, Helm static audit,
+> and CI browser tests. Real Microsoft Entra tenant click-through was not run and remains
+> a disclosed external-environment gap
 > ([Goal 0019](docs/goals/archive/0019-first-release-live-acceptance-and-tag.md)).**
 
 Implemented and continuously verified on `main`:
