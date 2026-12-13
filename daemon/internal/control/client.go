@@ -784,19 +784,24 @@ func (c *Client) doJSON(
 	if target == nil {
 		return nil
 	}
+	// Control already accepted the request (send returns only for 2xx), so a
+	// body that cannot be decoded leaves the mutation's outcome ambiguous.
+	decodeFailure := func(cause error) error {
+		return &ProtocolError{Status: response.Status, AmbiguousResponse: true, Cause: cause}
+	}
 	if failure := contracts.ScanWireJSON(response.Body); failure != nil {
-		return fmt.Errorf("decode %s: %w", strings.TrimSpace(path), failure)
+		return decodeFailure(fmt.Errorf("decode %s: %w", strings.TrimSpace(path), failure))
 	}
 	if err := json.Unmarshal(response.Body, target); err != nil {
-		return fmt.Errorf("decode %s: %w", strings.TrimSpace(path), err)
+		return decodeFailure(fmt.Errorf("decode %s: %w", strings.TrimSpace(path), err))
 	}
 	if schemaName != "" {
 		value, err := contracts.DecodeWireValue(response.Body)
 		if err != nil {
-			return fmt.Errorf("decode %s for validation: %w", strings.TrimSpace(path), err)
+			return decodeFailure(fmt.Errorf("decode %s for validation: %w", strings.TrimSpace(path), err))
 		}
 		if err := c.validator.Validate(schemaName, value); err != nil {
-			return fmt.Errorf("validate %s: %w", schemaName, err)
+			return decodeFailure(fmt.Errorf("validate %s: %w", schemaName, err))
 		}
 	}
 	return nil

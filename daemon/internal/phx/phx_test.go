@@ -434,3 +434,90 @@ func TestPushAndSendFailClosedBeforeJoinAndAfterClose(t *testing.T) {
 		t.Fatalf("closed channel wrote %d frame(s) to the socket", writesAfterClose-writesBeforeClose)
 	}
 }
+
+// blockingJoinSocket blocks the first outbound frame until Close, emulating a
+// half-open socket whose WriteText never returns on its own.
+type blockingJoinSocket struct {
+	started   chan struct{}
+	closed    chan struct{}
+	startOnce sync.Once
+	closeMu   sync.Mutex
+	shut      bool
+}
+
+func newBlockingJoinSocket() *blockingJoinSocket {
+	return &blockingJoinSocket{started: make(chan struct{}), closed: make(chan struct{})}
+}
+
+func (s *blockingJoinSocket) WriteText([]byte) error {
+	s.startOnce.Do(func() { close(s.started) })
+	<-s.closed
+	return errors.New("blocking join socket closed")
+}
+
+func (s *blockingJoinSocket) ReadMessage() (int, []byte, error) {
+	<-s.closed
+	return 0, nil, io.EOF
+}
+
+func (s *blockingJoinSocket) Close() error {
+	s.closeMu.Lock()
+	defer s.closeMu.Unlock()
+	if !s.shut {
+		s.shut = true
+		close(s.closed)
+	}
+	return nil
+}
+
+func (s *blockingJoinSocket) SetReadDeadline(time.Time) error { return nil }
+
+// Canceling the relay context must interrupt a Join blocked in the initial
+// socket write instead of waiting for the write deadline to expire.
+func TestJoinCancellationInterruptsBlockingInitialWrite(t *testing.T) {
+	socket := newBlockingJoinSocket()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	session, err := Dial(ctx, Options{
+		BaseURL: "http://127.0.0.1:4000",
+		Dial: func(context.Context, string, []string, http.Header) (Socket, error) {
+			return socket, nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("dial: %v", err)
+	}
+	defer session.Close()
+
+	joinDone := make(chan error, 1)
+	go func() {
+		_, joinErr := session.Join(ctx, "workroom:room-1", map[string]any{})
+		joinDone <- joinErr
+	}()
+	select {
+	case <-socket.started:
+	case <-time.After(time.Second):
+		t.Fatal("join never attempted the initial socket write")
+	}
+
+	start := time.Now()
+	cancel()
+	select {
+	case joinErr := <-joinDone:
+		if joinErr == nil {
+			t.Fatal("join succeeded after the relay context was canceled")
+		}
+		if elapsed := time.Since(start); elapsed > 500*time.Millisecond {
+			t.Fatalf("join returned after %s; cancellation did not interrupt the blocked write", elapsed)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("join stayed blocked after context cancellation")
+	}
+
+	select {
+	case <-socket.closed:
+	default:
+		t.Fatal("canceled join left the socket open")
+	}
+}

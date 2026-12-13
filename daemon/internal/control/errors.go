@@ -8,23 +8,37 @@ import (
 )
 
 // ProtocolError is the single control-wire error type. Disposition derives the
-// retry class from Control's declared code, the server's `retry` field, or the
-// HTTP status, in that order.
+// retry class from an unreadable 2xx response, Control's declared code, the
+// server's `retry` field, or the HTTP status, in that order.
 type ProtocolError struct {
 	Status      int
 	Code        string
 	Retry       gen.RetryDisposition
 	Detail      string
 	BodyReadErr error
-	Cause       error
+	// AmbiguousResponse marks a 2xx response Control accepted but that could not
+	// be read or decoded, so the mutation may already be committed even though
+	// no usable response was observed.
+	AmbiguousResponse bool
+	Cause             error
 }
 
-// APIError is retained as the established name for a non-2xx control response.
+// APIError is retained as the established name for a control-wire response failure.
 type APIError = ProtocolError
 
 func (e *ProtocolError) Error() string {
 	if e == nil {
 		return ""
+	}
+	if e.AmbiguousResponse {
+		switch {
+		case e.BodyReadErr != nil:
+			return fmt.Sprintf("control accepted request but its %d response was unreadable: %v", e.Status, e.BodyReadErr)
+		case e.Cause != nil:
+			return fmt.Sprintf("control accepted request but its %d response was unusable: %v", e.Status, e.Cause)
+		default:
+			return fmt.Sprintf("control accepted request but its %d response was unusable", e.Status)
+		}
 	}
 	if e.Status != 0 {
 		if e.Code != "" {
@@ -65,6 +79,9 @@ func (e *ProtocolError) Unwrap() error {
 func (e *ProtocolError) Disposition() gen.RetryDisposition {
 	if e == nil {
 		return gen.RetryNever
+	}
+	if e.AmbiguousResponse {
+		return gen.RetryBackoff
 	}
 	if e.Code != "" {
 		if disposition, ok := gen.ErrorRetry[gen.ErrorCode(e.Code)]; ok {
@@ -168,17 +185,25 @@ func IsRetryable(err error) bool {
 }
 
 // IsAmbiguous reports an outcome Control may already have committed: transport
-// failure, timeout, throttling, or 5xx.
+// failure, timeout, throttling, 5xx, or a 2xx response that could not be read or
+// decoded.
 func IsAmbiguous(err error) bool {
 	var protocolErr *ProtocolError
 	if !errors.As(err, &protocolErr) {
 		return false
 	}
-	return protocolErr.Status == 0 ||
-		protocolErr.Status == 408 ||
-		protocolErr.Status == 425 ||
-		protocolErr.Status == 429 ||
-		protocolErr.Status >= 500
+	if protocolErr.AmbiguousResponse {
+		return true
+	}
+	switch protocolErr.Status {
+	case 0:
+		// Only a failed transport leaves the outcome unknown; a pre-send
+		// validation or credential failure never reached Control.
+		return protocolErr.Cause != nil
+	case 408, 425, 429:
+		return true
+	}
+	return protocolErr.Status >= 500
 }
 
 // IsUnauthorized reports a 401 response so a caller can refresh its credential.

@@ -125,6 +125,7 @@ func TestHTTPUploaderClassifiesTerminalAndTransientFailures(t *testing.T) {
 		{status: 422, terminal: true, transient: false},
 		{status: 413, terminal: true, transient: false},
 		{status: 401, authFailed: true, transient: false},
+		{status: 403, authFailed: true, transient: false},
 		{status: 503, transient: true},
 	}
 
@@ -154,6 +155,102 @@ func TestHTTPUploaderClassifiesTerminalAndTransientFailures(t *testing.T) {
 				t.Fatalf("transient mismatch: got %v want %v (%v)", IsTransientUploadError(err), tc.transient, err)
 			}
 		})
+	}
+}
+
+// A 403 policy denial (for example a disabled owning user) rejects the enrolled
+// instance credential, not the archive batch. It must never become a
+// record-retiring PermanentRejectError, even when the rejected batch carries an
+// isolated oversized record whose terminal path discards the outbox.
+func TestHTTPUploaderForbiddenPolicyDenialDoesNotRetireOversizedRecord(t *testing.T) {
+	ctx := context.Background()
+	var allow atomic.Bool
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !allow.Load() {
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = w.Write([]byte(`{"error":"user_disabled"}`))
+			return
+		}
+		req, err := DecodeBoundedArchiveIngestRequest(r.Body)
+		if err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("content-type", "application/json")
+		_, _ = w.Write(validIngestAckForRequest(req))
+	}))
+	defer server.Close()
+
+	uploader, err := NewHTTPUploader(HTTPUploaderOptions{BaseURL: server.URL, InstanceToken: "sym_inst_test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ref := SourceRef{Kind: "claude_code", SourceID: "claude:403-oversized", NativeSessionID: "s-403-oversized"}
+	provider := &stubProvider{
+		ref: ref,
+		parse: func(_ context.Context, _ SourceRef, cur SourceCursor) (ParseDelta, error) {
+			if cur.CommittedOffset != 0 {
+				return ParseDelta{IncarnationSeq: 1, NextOffset: cur.CommittedOffset, PrefixSHA256: cur.PrefixSHA256, TailSHA256: cur.TailSHA256}, nil
+			}
+			drafts := make([]TurnDraft, 105)
+			for i := range drafts {
+				drafts[i] = TurnDraft{
+					NativeEntryID:      fmt.Sprintf("over-403-%03d", i),
+					Role:               RoleAssistant,
+					Content:            fmt.Sprintf("oversized-subturn-403-%03d", i),
+					SourceOffsetEnd:    70_000_000,
+					SourcePrefixSHA256: strings.Repeat("a", 64),
+					SourceTailSHA256:   strings.Repeat("b", 64),
+				}
+			}
+			return ParseDelta{
+				IncarnationSeq:           1,
+				Turns:                    drafts,
+				NextOffset:               70_000_000,
+				PrefixSHA256:             strings.Repeat("a", 64),
+				TailSHA256:               strings.Repeat("b", 64),
+				More:                     true,
+				OversizedSingleLine:      true,
+				OversizedRecordOffsetEnd: 70_000_000,
+				LocalBudgetStopped:       true,
+			}, nil
+		},
+	}
+	store := NewMemoryCursorStore()
+	engine, err := NewEngine(EngineOptions{
+		Providers: []Provider{provider},
+		Authority: testAuthority(ref),
+		Scrubber:  ScrubberFunc{},
+		Uploader:  uploader,
+		Cursors:   store,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	err = engine.Sync(ctx)
+	if err == nil || !errors.Is(err, ErrUploadUnauthorized) {
+		t.Fatalf("403 user_disabled = %v, want ErrUploadUnauthorized", err)
+	}
+	if errors.Is(err, ErrTerminalReject) {
+		t.Fatalf("403 user_disabled became a record-specific terminal rejection: %v", err)
+	}
+	if stage, pending, lerr := store.LoadOutbox(ctx, ref.SourceID); lerr != nil || !pending {
+		t.Fatalf("403 user_disabled discarded the outbox stage: pending=%v stage=%+v err=%v", pending, stage, lerr)
+	}
+	if cur, ok, _ := store.Load(ctx, ref.SourceID); ok && cur.CommittedOffset != 0 {
+		t.Fatalf("403 user_disabled advanced the cursor past an unaccepted record: %+v", cur)
+	}
+
+	allow.Store(true)
+	if err := engine.Flush(ctx); err != nil {
+		t.Fatalf("flush after credential recovery: %v", err)
+	}
+	if stages, _ := store.ListOutbox(ctx); len(stages) != 0 {
+		t.Fatalf("outbox not settled after credential recovery: %+v", stages)
+	}
+	if cur, ok, _ := store.Load(ctx, ref.SourceID); !ok || cur.CommittedOffset != 70_000_000 {
+		t.Fatalf("cursor after recovery = %+v, want offset 70000000", cur)
 	}
 }
 

@@ -288,7 +288,7 @@ func TestSubmitTerminalReplaysExactBytes(t *testing.T) {
 	}
 }
 
-func TestDoJSONPreservesStatusOnUnreadableErrorBodyOnlyFor4xx5xx(t *testing.T) {
+func TestDoJSONClassifiesUnreadableResponseBodiesByOutcome(t *testing.T) {
 	t.Run("4xx_truncated_preserves_status", func(t *testing.T) {
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			w.Header().Set("Content-Length", "128")
@@ -343,7 +343,7 @@ func TestDoJSONPreservesStatusOnUnreadableErrorBodyOnlyFor4xx5xx(t *testing.T) {
 		}
 	})
 
-	t.Run("2xx_truncated_remains_plain_read_error", func(t *testing.T) {
+	t.Run("2xx_truncated_is_ambiguous", func(t *testing.T) {
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			w.Header().Set("Content-Length", "128")
 			w.WriteHeader(http.StatusOK)
@@ -368,8 +368,14 @@ func TestDoJSONPreservesStatusOnUnreadableErrorBodyOnlyFor4xx5xx(t *testing.T) {
 			t.Fatal("expected error on truncated 200")
 		}
 		var apiErr *APIError
-		if errors.As(err, &apiErr) {
-			t.Fatalf("truncated 200 must NOT return *APIError, got %#v", apiErr)
+		if !errors.As(err, &apiErr) {
+			t.Fatalf("truncated 200 must return *APIError, got %v", err)
+		}
+		if apiErr.Status != http.StatusOK || !apiErr.AmbiguousResponse || apiErr.BodyReadErr == nil {
+			t.Fatalf("unexpected APIError: %#v", apiErr)
+		}
+		if !IsAmbiguous(err) || IsPermanentRejection(err) {
+			t.Fatalf("truncated 200 classification: ambiguous=%v permanent=%v", IsAmbiguous(err), IsPermanentRejection(err))
 		}
 		if !errors.Is(err, io.ErrUnexpectedEOF) {
 			t.Fatalf("expected wrapped io.ErrUnexpectedEOF, got %v", err)

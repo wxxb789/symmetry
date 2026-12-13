@@ -175,17 +175,11 @@ func (c *Client) send(ctx context.Context, request wireRequest) (*wireResponse, 
 	payload, err := io.ReadAll(io.LimitReader(response.Body, limit+1))
 	if err != nil {
 		readErr := fmt.Errorf("read %s response: %w", request.Path, err)
-		if response.StatusCode >= 400 {
-			return nil, &ProtocolError{Status: response.StatusCode, BodyReadErr: readErr}
-		}
-		return nil, readErr
+		return nil, responseReadFailure(response.StatusCode, readErr)
 	}
 	if int64(len(payload)) > limit {
 		sizeErr := fmt.Errorf("control response for %s exceeds %d bytes", strings.TrimSpace(request.Path), limit)
-		if response.StatusCode >= 400 {
-			return nil, &ProtocolError{Status: response.StatusCode, BodyReadErr: sizeErr}
-		}
-		return nil, sizeErr
+		return nil, responseReadFailure(response.StatusCode, sizeErr)
 	}
 
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
@@ -199,6 +193,15 @@ func (c *Client) send(ctx context.Context, request wireRequest) (*wireResponse, 
 		}
 	}
 	return &wireResponse{Status: response.StatusCode, Header: response.Header, Body: payload}, nil
+}
+
+// responseReadFailure classifies an unreadable or oversized response body. Only
+// a 2xx status proves Control accepted the request, so only then does the
+// unreadable response leave the mutation's outcome ambiguous.
+func responseReadFailure(status int, cause error) *ProtocolError {
+	failure := &ProtocolError{Status: status, BodyReadErr: cause}
+	failure.AmbiguousResponse = status >= 200 && status < 300
+	return failure
 }
 
 func (c *Client) validateRequest(schemaName string, body []byte) error {

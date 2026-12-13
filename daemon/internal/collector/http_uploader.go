@@ -18,8 +18,9 @@ const uploadResponseLimit = 64 << 10
 
 var (
 	// ErrUploadRejected marks a control-side rejection. Permanent record
-	// rejections wrap PermanentRejectError; auth rejections are distinct so a
-	// runner can refresh credentials instead of dropping durable batches.
+	// rejections wrap PermanentRejectError; 401/403 auth or policy denials of
+	// the enrolled instance are distinct so a runner can refresh credentials or
+	// escalate instead of dropping durable batches.
 	ErrUploadRejected     = errors.New("collector: control rejected archive batch")
 	ErrUploadUnauthorized = errors.New("collector: archive ingest credential rejected")
 )
@@ -70,7 +71,10 @@ func (u *HTTPUploader) Upload(ctx context.Context, batch EncodedBatch) error {
 		var protocolErr *control.ProtocolError
 		if errors.As(err, &protocolErr) && protocolErr.Status >= 400 && protocolErr.BodyReadErr == nil {
 			switch {
-			case control.IsUnauthorized(err):
+			case protocolErr.Status == http.StatusUnauthorized, protocolErr.Status == http.StatusForbidden:
+				// 401/403 reject the instance credential or its policy (for
+				// example a disabled owning user), not this archive batch, so
+				// the record must stay durable rather than be retired.
 				return fmt.Errorf("%w: %w", ErrUploadUnauthorized, err)
 			case control.IsPermanentRejection(err):
 				return &PermanentRejectError{Reason: "control rejected archive batch", Err: err}

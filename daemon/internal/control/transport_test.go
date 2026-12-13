@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
@@ -343,4 +344,104 @@ func TestProtocolErrorReportsCodeAndDetailForMissingCredential(t *testing.T) {
 	if !strings.Contains(message, "requires") {
 		t.Fatalf("error %q is missing the detail", message)
 	}
+}
+
+// A 2xx response Control already committed cannot be read or decoded leaves the
+// mutation's outcome ambiguous, while a failure before the request reaches
+// Control stays definitive.
+func TestUnreadableSuccessResponsesAreAmbiguousButPreSendFailuresAreNot(t *testing.T) {
+	t.Run("truncated_2xx_body", func(t *testing.T) {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Length", "128")
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"schema_version":"sym`))
+			if f, ok := w.(http.Flusher); ok {
+				f.Flush()
+			}
+			if hj, ok := w.(http.Hijacker); ok {
+				if conn, _, err := hj.Hijack(); err == nil {
+					_ = conn.Close()
+				}
+			}
+		}))
+		defer server.Close()
+
+		client, err := New(server.URL)
+		if err != nil {
+			t.Fatalf("client: %v", err)
+		}
+		_, err = client.AuthConfig(context.Background())
+		var protocolErr *ProtocolError
+		if !errors.As(err, &protocolErr) {
+			t.Fatalf("truncated 200 = %v, want *ProtocolError", err)
+		}
+		if protocolErr.Status != http.StatusOK || !protocolErr.AmbiguousResponse || protocolErr.BodyReadErr == nil {
+			t.Fatalf("unexpected ProtocolError: %#v", protocolErr)
+		}
+		if !IsAmbiguous(err) {
+			t.Fatalf("truncated 200 must be ambiguous: %v", err)
+		}
+		if IsPermanentRejection(err) {
+			t.Fatalf("truncated 200 must not be a permanent rejection: %v", err)
+		}
+	})
+
+	t.Run("malformed_2xx_json", func(t *testing.T) {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"schema_version":`))
+		}))
+		defer server.Close()
+
+		client, err := New(server.URL)
+		if err != nil {
+			t.Fatalf("client: %v", err)
+		}
+		_, err = client.AuthConfig(context.Background())
+		var protocolErr *ProtocolError
+		if !errors.As(err, &protocolErr) {
+			t.Fatalf("malformed 200 = %v, want *ProtocolError", err)
+		}
+		if protocolErr.Status != http.StatusOK || !protocolErr.AmbiguousResponse || protocolErr.Cause == nil {
+			t.Fatalf("unexpected ProtocolError: %#v", protocolErr)
+		}
+		if !IsAmbiguous(err) {
+			t.Fatalf("malformed 200 must be ambiguous: %v", err)
+		}
+		if IsPermanentRejection(err) {
+			t.Fatalf("malformed 200 must not be a permanent rejection: %v", err)
+		}
+	})
+
+	t.Run("missing_token", func(t *testing.T) {
+		client, err := New("http://127.0.0.1:4000")
+		if err != nil {
+			t.Fatalf("client: %v", err)
+		}
+		err = client.UpdateDiffProjection(context.Background(), "", "0193ad11-0000-7000-8000-000000000044", []byte(`{}`))
+		if err == nil {
+			t.Fatal("expected a missing-token error")
+		}
+		if IsAmbiguous(err) {
+			t.Fatalf("missing token must not be ambiguous: %v", err)
+		}
+	})
+
+	t.Run("pre_send_validation", func(t *testing.T) {
+		client, err := New("http://127.0.0.1:4000")
+		if err != nil {
+			t.Fatalf("client: %v", err)
+		}
+		_, err = client.StartTurnWithReceipt(context.Background(), "run-token", "0193ad11-0000-7000-8000-000000000011", StartTurnRequest{
+			TurnID:     "turn-1",
+			ClaimID:    "0193ad11-0000-7000-8000-000000000033",
+			Generation: 1,
+		})
+		if err == nil {
+			t.Fatal("expected a pre-send schema rejection")
+		}
+		if IsAmbiguous(err) {
+			t.Fatalf("pre-send schema failure must not be ambiguous: %v", err)
+		}
+	})
 }

@@ -80,11 +80,13 @@ type Session struct {
 
 	ctx       context.Context
 	startOnce sync.Once
+	watchOnce sync.Once
 }
 
-// Dial opens the socket. Its read, context, and heartbeat loops start on the
-// first Join so a join frame is written before any read can observe a fake
-// socket that returns EOF while idle.
+// Dial opens the socket. Its read and heartbeat loops start on the first Join so
+// a join frame is written before any read can observe a fake socket that
+// returns EOF while idle; cancellation is monitored from the start of that
+// join write so it can close a socket blocked in WriteText.
 func Dial(ctx context.Context, options Options) (*Session, error) {
 	if options.Dial == nil {
 		return nil, errors.New("phx: a websocket dialer is required")
@@ -174,6 +176,10 @@ func (s *Session) Join(ctx context.Context, topic string, payload any) (*Channel
 	s.channels[topic] = channel
 	s.mu.Unlock()
 
+	// Monitor cancellation before the first blocking socket write: a half-open
+	// socket can block WriteText past the caller's stop window, and only
+	// fail/Close can interrupt it.
+	s.watch()
 	replyCh, err := s.writeRequest(ref, ref, topic, eventJoin, payload)
 	if err != nil {
 		s.removeChannel(topic, channel)
@@ -325,10 +331,16 @@ func (s *Session) awaitReply(ctx context.Context, ref, topic, event string, repl
 
 func (s *Session) start() {
 	s.startOnce.Do(func() {
+		s.watch()
 		go s.readLoop(s.ctx)
-		go s.watchContext(s.ctx)
 		go s.heartbeatLoop(s.ctx)
 	})
+}
+
+// watch starts the context monitor once. Join starts it before the initial
+// socket write so cancellation can close a socket blocked in WriteText.
+func (s *Session) watch() {
+	s.watchOnce.Do(func() { go s.watchContext(s.ctx) })
 }
 
 func (s *Session) readLoop(ctx context.Context) {

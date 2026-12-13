@@ -194,18 +194,21 @@ func TestEngineDoesNotSettleOutboxOnInvalid2xxAck(t *testing.T) {
 	}
 }
 
-// P2-2: Permanent 4xx and 401 auth rejections persist durable blocked state on
-// the pending outbox stage and stop busy-retrying identical bytes on Sync ticks
-// until explicit Flush recovery clears the block.
+// P2-2: Permanent 4xx and 401/403 auth or policy rejections persist durable
+// blocked state on the pending outbox stage and stop busy-retrying identical
+// bytes on Sync ticks until explicit Flush recovery clears the block.
 func TestEnginePersistsDurableBlockOnPermanentRejectAndAuthFailure(t *testing.T) {
 	cases := []struct {
 		name      string
 		status    int
+		body      string
 		wantKind  string
+		wantCode  string
 		wantError error
 	}{
-		{name: "permanent_422", status: http.StatusUnprocessableEntity, wantKind: "terminal_reject", wantError: ErrTerminalReject},
-		{name: "auth_401", status: http.StatusUnauthorized, wantKind: "auth_rejected", wantError: ErrUploadUnauthorized},
+		{name: "permanent_422", status: http.StatusUnprocessableEntity, body: `{"error":"rejected_by_control"}`, wantKind: "terminal_reject", wantCode: "rejected_by_control", wantError: ErrTerminalReject},
+		{name: "auth_401", status: http.StatusUnauthorized, body: `{"error":"rejected_by_control"}`, wantKind: "auth_rejected", wantCode: "rejected_by_control", wantError: ErrUploadUnauthorized},
+		{name: "auth_403_user_disabled", status: http.StatusForbidden, body: `{"error":"user_disabled"}`, wantKind: "auth_rejected", wantCode: "user_disabled", wantError: ErrUploadUnauthorized},
 	}
 
 	for _, tc := range cases {
@@ -216,7 +219,7 @@ func TestEnginePersistsDurableBlockOnPermanentRejectAndAuthFailure(t *testing.T)
 				calls.Add(1)
 				if !allow.Load() {
 					w.WriteHeader(tc.status)
-					_, _ = w.Write([]byte(`{"error":"rejected_by_control"}`))
+					_, _ = w.Write([]byte(tc.body))
 					return
 				}
 				req, err := DecodeBoundedArchiveIngestRequest(r.Body)
@@ -276,7 +279,7 @@ func TestEnginePersistsDurableBlockOnPermanentRejectAndAuthFailure(t *testing.T)
 			if err != nil || !pending || stage.Blocked == nil {
 				t.Fatalf("expected durable blocked outbox stage, got pending=%v stage=%+v err=%v", pending, stage, err)
 			}
-			if stage.Blocked.Kind != tc.wantKind || stage.Blocked.Status != tc.status || stage.Blocked.Code != "rejected_by_control" {
+			if stage.Blocked.Kind != tc.wantKind || stage.Blocked.Status != tc.status || stage.Blocked.Code != tc.wantCode {
 				t.Fatalf("unexpected block metadata: %+v", stage.Blocked)
 			}
 
