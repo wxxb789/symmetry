@@ -28,6 +28,12 @@
     },
     {
       "$ref": "workroom-diff-projection-receipt.schema.json"
+    },
+    {
+      "$ref": "workroom-approval-reply.schema.json"
+    },
+    {
+      "$ref": "workroom-plan-reply.schema.json"
     }
   ],
   "unevaluatedProperties": false

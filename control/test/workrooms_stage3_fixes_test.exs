@@ -358,7 +358,7 @@ defmodule SymmetryControl.Workrooms.Stage3FixesTest do
              })
 
     # Exact replay with matching verified_manifest_sha256 stays idempotent.
-    assert {:ok, %{replayed: true, state: "transferred"}} =
+    assert {:ok, %{replayed: true, state: "transferred", candidate_oid: ^oid}} =
              Workrooms.complete_relay_transfer(staged["transfer_id"], instance_credential(ctx.inst_b), %{
                verified_candidate_oid: oid,
                verified_manifest_sha256: sha,

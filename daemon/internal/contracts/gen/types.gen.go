@@ -1150,11 +1150,11 @@ type RunHeldDraftReceipt struct {
 }
 
 type RunRoomMessageReceipt struct {
-	Silent  bool  `json:"silent"`
-	Seq     int64 `json:"seq"`
-	Event   any   `json:"event"`
-	Wakeups []any `json:"wakeups"`
-	RoomSeq int64 `json:"room_seq"`
+	Silent  bool   `json:"silent"`
+	Seq     *int64 `json:"seq"`
+	Event   any    `json:"event"`
+	Wakeups []any  `json:"wakeups"`
+	RoomSeq int64  `json:"room_seq"`
 }
 
 type RunStartTurnReceipt struct {
@@ -1391,6 +1391,14 @@ type WorkroomAdmitRequest struct {
 	ReceiptId          *string `json:"receipt_id,omitempty"`
 }
 
+type WorkroomApprovalReply struct {
+	Replayed   bool   `json:"replayed"`
+	ApprovalId string `json:"approval_id"`
+	Status     string `json:"status"`
+	Event      any    `json:"event,omitempty"`
+	Command    any    `json:"command,omitempty"`
+}
+
 type WorkroomCommandList struct {
 	Commands []any `json:"commands"`
 }
@@ -1433,6 +1441,13 @@ type WorkroomMutationAck struct {
 	Dispositions any     `json:"dispositions,omitempty"`
 	EpochId      *int64  `json:"epoch_id,omitempty"`
 	RoomSeq      *int64  `json:"room_seq,omitempty"`
+}
+
+type WorkroomPlanReply struct {
+	Replayed bool  `json:"replayed"`
+	Event    any   `json:"event,omitempty"`
+	EventSeq int64 `json:"event_seq"`
+	Plan     []any `json:"plan"`
 }
 
 type WorkroomRedactReceipt struct {

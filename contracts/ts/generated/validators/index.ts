@@ -165,6 +165,7 @@ import { webhookEnvelope } from "./webhook-envelope.ts";
 import { wireError } from "./wire-error.ts";
 import { workroomAdmitReceipt } from "./workroom-admit-receipt.ts";
 import { workroomAdmitRequest } from "./workroom-admit-request.ts";
+import { workroomApprovalReply } from "./workroom-approval-reply.ts";
 import { workroomCommandList } from "./workroom-command-list.ts";
 import { workroomDiffProjectionReceipt } from "./workroom-diff-projection-receipt.ts";
 import { workroomEventsPage } from "./workroom-events-page.ts";
@@ -175,6 +176,7 @@ import { workroomJoinRequest } from "./workroom-join-request.ts";
 import { workroomLiveFrame } from "./workroom-live-frame.ts";
 import { workroomMutationAck } from "./workroom-mutation-ack.ts";
 import { workroomOkReply } from "./workroom-ok-reply.ts";
+import { workroomPlanReply } from "./workroom-plan-reply.ts";
 import { workroomRedactReceipt } from "./workroom-redact-receipt.ts";
 import { workroomRelayCompleteReceipt } from "./workroom-relay-complete-receipt.ts";
 import { workroomRelayConsentReceipt } from "./workroom-relay-consent-receipt.ts";
@@ -362,6 +364,7 @@ export const validators = {
   "wire-error": wireError,
   "workroom-admit-receipt": workroomAdmitReceipt,
   "workroom-admit-request": workroomAdmitRequest,
+  "workroom-approval-reply": workroomApprovalReply,
   "workroom-command-list": workroomCommandList,
   "workroom-diff-projection-receipt": workroomDiffProjectionReceipt,
   "workroom-events-page": workroomEventsPage,
@@ -372,6 +375,7 @@ export const validators = {
   "workroom-live-frame": workroomLiveFrame,
   "workroom-mutation-ack": workroomMutationAck,
   "workroom-ok-reply": workroomOkReply,
+  "workroom-plan-reply": workroomPlanReply,
   "workroom-redact-receipt": workroomRedactReceipt,
   "workroom-relay-complete-receipt": workroomRelayCompleteReceipt,
   "workroom-relay-consent-receipt": workroomRelayConsentReceipt,

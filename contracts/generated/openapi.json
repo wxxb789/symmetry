@@ -14859,8 +14859,15 @@
             "type": "boolean"
           },
           "seq": {
-            "type": "integer",
-            "format": "int64",
+            "anyOf": [
+              {
+                "type": "integer",
+                "format": "int64"
+              },
+              {
+                "type": "null"
+              }
+            ],
             "minimum": 1,
             "maximum": 9007199254740991
           },
@@ -16395,6 +16402,32 @@
             "minLength": 1,
             "maxLength": 256
           }
+        },
+        "unevaluatedProperties": {
+          "not": {}
+        }
+      },
+      "WorkroomApprovalReply": {
+        "type": "object",
+        "required": [
+          "replayed",
+          "approval_id",
+          "status"
+        ],
+        "properties": {
+          "replayed": {
+            "type": "boolean"
+          },
+          "approval_id": {
+            "$ref": "#/components/schemas/Uuid"
+          },
+          "status": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 32
+          },
+          "event": {},
+          "command": {}
         },
         "unevaluatedProperties": {
           "not": {}
@@ -18732,8 +18765,42 @@
           },
           {
             "$ref": "#/components/schemas/WorkroomDiffProjectionReceipt"
+          },
+          {
+            "$ref": "#/components/schemas/WorkroomApprovalReply"
+          },
+          {
+            "$ref": "#/components/schemas/WorkroomPlanReply"
           }
         ]
+      },
+      "WorkroomPlanReply": {
+        "type": "object",
+        "required": [
+          "replayed",
+          "event_seq",
+          "plan"
+        ],
+        "properties": {
+          "replayed": {
+            "type": "boolean"
+          },
+          "event": {},
+          "event_seq": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1,
+            "maximum": 9007199254740991
+          },
+          "plan": {
+            "type": "array",
+            "items": {},
+            "maxItems": 200
+          }
+        },
+        "unevaluatedProperties": {
+          "not": {}
+        }
       },
       "WorkroomRedactReceipt": {
         "type": "object",

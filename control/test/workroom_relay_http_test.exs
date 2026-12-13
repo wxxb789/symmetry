@@ -322,4 +322,72 @@ defmodule SymmetryControlWeb.WorkroomRelayHttpTest do
     assert grant_body["candidate_oid"] == oid
     assert grant_body["file_manifest_sha256"] == sha
   end
+
+  test "relay completion replays with the same candidate_oid receipt shape", ctx do
+    {inst_b, inst_b_token} = instance(ctx.bob)
+    target_worktree = worktree(inst_b)
+    oid = String.duplicate("c", 40)
+    sha = String.duplicate("d", 64)
+
+    stage_conn =
+      build_conn()
+      |> send_bearer(ctx.instance_token)
+      |> json_post("/api/v2/tasks/#{ctx.task}/relay-transfers", %{
+        "candidate_oid" => oid,
+        "file_manifest_sha256" => sha,
+        "target_instance_id" => inst_b.id
+      })
+
+    assert stage_conn.status == 200
+    transfer_id = json_body(stage_conn)["transfer_id"]
+
+    consent_conn =
+      build_conn()
+      |> send_bearer(ctx.alice_token)
+      |> send_csrf(ctx.alice_token)
+      |> json_post("/api/v2/relay-transfers/#{transfer_id}/consent", %{
+        "candidate_oid" => oid,
+        "file_manifest_sha256" => sha,
+        "target_instance_id" => inst_b.id
+      })
+
+    assert consent_conn.status == 200
+
+    reserve_conn =
+      build_conn()
+      |> send_bearer(inst_b_token)
+      |> json_post("/api/v2/relay-transfers/#{transfer_id}/reserve", %{
+        "target_worktree_id" => target_worktree
+      })
+
+    assert reserve_conn.status == 200
+
+    complete_body = %{
+      "verified_candidate_oid" => oid,
+      "verified_manifest_sha256" => sha,
+      "target_worktree_id" => target_worktree
+    }
+
+    complete_conn =
+      build_conn()
+      |> send_bearer(inst_b_token)
+      |> json_post("/api/v2/relay-transfers/#{transfer_id}/complete", complete_body)
+
+    assert complete_conn.status == 200
+    completed = json_body(complete_conn)
+    assert completed["state"] == "transferred"
+    assert completed["candidate_oid"] == oid
+    refute completed["replayed"]
+
+    replay_conn =
+      build_conn()
+      |> send_bearer(inst_b_token)
+      |> json_post("/api/v2/relay-transfers/#{transfer_id}/complete", complete_body)
+
+    assert replay_conn.status == 200
+    replayed = json_body(replay_conn)
+    assert replayed["replayed"] == true
+    assert replayed["state"] == "transferred"
+    assert replayed["candidate_oid"] == oid
+  end
 end

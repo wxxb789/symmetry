@@ -3827,8 +3827,7 @@ export type components = {
             readonly event: unknown;
             /** Format: int64 */
             readonly room_seq: number;
-            /** Format: int64 */
-            readonly seq: number;
+            readonly seq: number | null;
             readonly silent: boolean;
             readonly wakeups: readonly unknown[];
         };
@@ -4162,6 +4161,13 @@ export type components = {
             readonly receipt_id?: string;
             readonly request_id?: string;
             readonly target_agent_profile?: string;
+        };
+        readonly WorkroomApprovalReply: {
+            readonly approval_id: components["schemas"]["Uuid"];
+            readonly command?: unknown;
+            readonly event?: unknown;
+            readonly replayed: boolean;
+            readonly status: string;
         };
         readonly WorkroomCommandList: {
             readonly commands: readonly unknown[];
@@ -4602,7 +4608,14 @@ export type components = {
             /** Format: int64 */
             readonly seq: number;
         };
-        readonly WorkroomOkReply: components["schemas"]["OperationAck"] | components["schemas"]["WorkroomMutationAck"] | components["schemas"]["RunDriverReceipt"] | components["schemas"]["TaskSwitchReceipt"] | components["schemas"]["WorkroomSwitchLookup"] | components["schemas"]["WorkroomCommandList"] | components["schemas"]["WorkroomJoinResponse"] | components["schemas"]["WorkroomRedactReceipt"] | components["schemas"]["WorkroomDiffProjectionReceipt"];
+        readonly WorkroomOkReply: components["schemas"]["OperationAck"] | components["schemas"]["WorkroomMutationAck"] | components["schemas"]["RunDriverReceipt"] | components["schemas"]["TaskSwitchReceipt"] | components["schemas"]["WorkroomSwitchLookup"] | components["schemas"]["WorkroomCommandList"] | components["schemas"]["WorkroomJoinResponse"] | components["schemas"]["WorkroomRedactReceipt"] | components["schemas"]["WorkroomDiffProjectionReceipt"] | components["schemas"]["WorkroomApprovalReply"] | components["schemas"]["WorkroomPlanReply"];
+        readonly WorkroomPlanReply: {
+            readonly event?: unknown;
+            /** Format: int64 */
+            readonly event_seq: number;
+            readonly plan: readonly unknown[];
+            readonly replayed: boolean;
+        };
         readonly WorkroomRedactReceipt: {
             readonly event?: unknown;
             /** Format: int64 */

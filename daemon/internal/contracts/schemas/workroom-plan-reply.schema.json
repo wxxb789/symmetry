@@ -1,0 +1,27 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://symmetry.dev/contracts/generated/schemas/workroom-plan-reply.schema.json",
+  "type": "object",
+  "properties": {
+    "replayed": {
+      "type": "boolean"
+    },
+    "event": {},
+    "event_seq": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 9007199254740991
+    },
+    "plan": {
+      "type": "array",
+      "items": {},
+      "maxItems": 200
+    }
+  },
+  "required": [
+    "replayed",
+    "event_seq",
+    "plan"
+  ],
+  "additionalProperties": false
+}

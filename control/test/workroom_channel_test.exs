@@ -471,6 +471,76 @@ defmodule SymmetryControlWeb.WorkroomChannelTest do
     refute_receive :repo_query, 100
   end
 
+  test "approve_tool replies satisfy the closed WorkroomApprovalReply shape", ctx do
+    assert {:ok, approval} =
+             Workrooms.request_approval(ctx.room, ctx.run.run_id, instance_credential(ctx.instance), %{
+               turn_id: ctx.turn.turn_id,
+               payload: %{"tool" => "bash"}
+             })
+
+    channel = join_channel(connect_socket(ws_grant(ctx.alice)), ctx.room)
+
+    payload = %{
+      "approval_request_id" => approval.approval_id,
+      "decision" => "approved",
+      "client_command_id" => "approve-tool-channel-1"
+    }
+
+    ref = push(channel, "approve_tool", payload)
+    assert_reply ref, :ok, receipt
+    assert receipt.replayed == false
+    assert receipt.approval_id == approval.approval_id
+    assert receipt.status == "approved"
+    assert receipt.command.kind == "approve_tool"
+    assert receipt.event["kind"] == "approval_state"
+    assert_push "room:event", %{"kind" => "approval_state"}
+
+    replay_ref = push(channel, "approve_tool", payload)
+    assert_reply replay_ref, :ok, replayed
+    assert replayed.replayed == true
+    assert replayed.approval_id == approval.approval_id
+    assert replayed.status == "approved"
+    assert replayed.event == nil
+    assert replayed.command == nil
+  end
+
+  test "update_plan_item replies satisfy the closed WorkroomPlanReply shape", ctx do
+    Repo.insert_all("task_plan_items", [
+      %{
+        task_id: Ecto.UUID.dump!(ctx.task),
+        item_key: "item-1",
+        title: "Ship the channel contract",
+        state: "pending",
+        ordinal: 0
+      }
+    ])
+
+    channel = join_channel(connect_socket(ws_grant(ctx.alice)), ctx.room)
+
+    payload = %{
+      "item_key" => "item-1",
+      "state" => "in_progress",
+      "client_command_id" => "plan-item-channel-1"
+    }
+
+    ref = push(channel, "update_plan_item", payload)
+    assert_reply ref, :ok, receipt
+    assert receipt.replayed == false
+    assert receipt.event["kind"] == "plan_updated"
+    assert is_integer(receipt.event_seq)
+    assert [%{"item_key" => "item-1", "state" => "in_progress"} = item] = receipt.plan
+    assert item["title"] == "Ship the channel contract"
+    assert item["ordinal"] == 0
+    assert_push "room:event", %{"kind" => "plan_updated"}
+
+    replay_ref = push(channel, "update_plan_item", payload)
+    assert_reply replay_ref, :ok, replayed
+    assert replayed.replayed == true
+    assert replayed.event == nil
+    assert replayed.event_seq == receipt.event_seq
+    assert replayed.plan == receipt.plan
+  end
+
   defp ws_grant(user) do
     {_session, raw_token} = session_token(user)
     {:ok, credential} = Accounts.authenticate_session(raw_token)
