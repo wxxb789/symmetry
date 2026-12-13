@@ -1,0 +1,146 @@
+# Symmetry v2 Architecture Deepening & Protocol Seam Design
+
+Status: **normative v2 architecture evolution specification** (companion to [README.md](README.md), [architecture-and-auth.md](architecture-and-auth.md), [daemon-harness-and-automation.md](daemon-harness-and-automation.md), [GLOSSARY.md](../../GLOSSARY.md), and ADRs [`0001`](../adr/0001-typespec-protocol-seam.md)–[`0003`](../adr/0003-typescript-only-bun-pnpm-tooling.md)).
+
+---
+
+## 1. Strategic Objective
+
+Symmetry v2 proved its core product pillars across Goals `0011`–`0023`, but accumulated structural friction across three seams:
+
+1. **Leaky Server ↔ Daemon seam**: 47 isolated JSON Schema files describe payloads without routes, channel operations, headers, auth classes, or errors; 23 Elixir controller `decode_map` sites bypass schemas; ~18 Go responses decode leniently; 11 Elixir error mappers and 5 Go retry classifiers have drifted apart (`403 credential_expired` vs actual `401`, `stale_room_seq` split between HTTP and Channel); and no protocol version handshake exists.
+2. **Shallow / duplicated domain modules on both sides**:
+   - **Elixir (`control/`)**: 3 divergent **Run Fence** verifiers, 22 raw `worktree_claims` query sites plus a test-only `Workrooms.Claims.acquire` bypass, 12 hand-rolled idempotent **Room Command** copies, a 790-LOC cross-context `Workrooms.Support` grab-bag, missing Ecto schemas on core tables (4 UUID helper copies), and a test-only `Gdd.settle_intent` path separate from production `Runs.record_effect_receipt`.
+   - **Go (`daemon/`)**: 11.9k LOC in `package main`, 3 separate HTTP clients, 2 copy-pasted Phoenix V2 WebSocket clients, 4 divergent process-launch paths with conflicting env/bundle/credential policies, missing `harness.Adapter` (10 files / 14 switches per CLI), a leaky 20-field collector `Provider` checkpoint interface, and multi-process state coordination (`state.db` + `collector.db` + AES-GCM `scrub_custody` + 4 lock implementations + 7 lock namespaces).
+3. **Mixed JS/TS & Node/Bun tooling**: 8 residual `.js`/`.mjs` scripts and configs remain alongside the strict TypeScript + Bun `.harness/`.
+
+**End-state target**:
+- **Zero cross-tier knowledge**: `control/` (Elixir) and `daemon/` (Go) evolve independently knowing **only** the versioned **Protocol Contract** in `contracts/spec/*.tsp` (plus generated artifacts).
+- **Deep modules with high locality and leverage**: every core invariant (**Run Fence**, **Writer Lock**, **Room Command**, **Supervised Run**, **Harness Adapter**, **Record Decoder**, **Resident Daemon**) lives in exactly one deep module whose external interface is also its sole test surface.
+- **Zero JavaScript, zero `npm`**: 100% strict TypeScript executed via Bun and `pnpm`.
+- **Clean-break rapid development**: no backward-compatibility shims or multi-version projections; clean cutovers with strict fail-closed protocol version checks.
+
+---
+
+## 2. Architecture Target Across Four Pillars
+
+### Pillar A — TypeSpec Protocol Seam & Unified Error Catalog (`contracts/`)
+
+1. **Single Authoritative Source (`contracts/spec/*.tsp`)** ([ADR-0001](../adr/0001-typespec-protocol-seam.md)):
+   - Authored in TypeSpec using `@typespec/compiler`, `@typespec/http`, `@typespec/openapi3`, and `@typespec/json-schema` (plus a thin, deterministic TypeScript emitter on Bun).
+   - Models shared primitives once: `Uuid`, `Sha256Hex`, `GitOid`, `RunFence` (mandatory 6-tuple fields), `RoomEvent`, `RunCommand`, `ProtocolError<Code, Retry>`, `HarnessKind` (canonical `claude_code`, `codex`, `copilot`, `omp`, `pi`, `omo`, `opencode`, `dsh`, `antigravity` — retiring `claude` alias).
+   - Declares **every** HTTP operation (`/api/v2/*`, `/portal/api/*`, `/mcp/symmetry`, `/healthz*`) and **every** realtime channel topic/event (`workroom:*`, `fleet:*`, `session:*`) with: method/path or topic/event/direction, `credential_classes`, `idempotency` rule, `body_limit`, request/response/reply models, and closed error union.
+   - Removes dead route `POST /api/v2/runs/:run_id/events`; classifies non-daemon routes explicitly by `producer` (`daemon`, `browser`, `mcp`, `webhook`) so zero orphan operations exist.
+   - Declares `protocol_version` (e.g. `"2.1"`) carried on `GET /api/v2/auth/config`, `POST /api/v2/instances/enroll`, `POST /api/v2/instances/:id/heartbeat`, and WS `phx_join`, plus `x-symmetry-protocol` header. Mismatches fail closed with an explicit upgrade error.
+
+2. **Deterministic Compiled Artifacts (`contracts/generated/` + synced targets)**:
+   - `openapi.json` (OpenAPI 3.1): standard lintable/browsable API description aligned 1:1 with JSON Schema Draft 2020-12.
+   - `schemas/*.schema.json` (native **JSON Schema Draft 2020-12**, `"$schema": "https://json-schema.org/draft/2020-12/schema"`, synced byte-identically to `daemon/internal/contracts/schemas/`): enforced across Elixir **`jsv`** (deleting `ex_json_schema` and its `rewrite_codepoint_lengths` Unicode hack), Go **`santhosh-tekuri/jsonschema/v6`**, and TypeScript **`Ajv2020`**, preserving the strict raw-JSON wire scanner and shared positive/negative fixture corpus with zero dialect-downgrade glue.
+   - `protocol-manifest.json`: machine-readable catalog of every HTTP + Channel operation, transport profile (`socket_path`, `serializer: "phoenix-v2-json"`, `auth: "subprotocol"`), credential class, and body cap.
+   - `errors.json`: closed **Error Catalog** mapping every wire error code to `{ http_status, retry: "never" | "after_refresh" | "backoff" | "reconcile", context_schema? }`.
+   - Thin generated bindings: Go wire structs & operation/error constants (`daemon/internal/contracts/gen/`), TypeScript types & error enum (`contracts/ts/generated/` consumed directly by `frontend/`), and Elixir manifest data loaded at compile/boot.
+
+3. **One Wire Error Envelope Across HTTP & Channels**:
+   - Unified shape: `{"error": "<catalog_code>", "retry": "<disposition>", "detail"?: "...", "context"?: {...}}`.
+   - Channel `{:error, ...}` replies use the exact same envelope (`stale_room_seq` carries `context.current_room_seq`, never `"stale_room_seq:N"` string concatenation).
+   - Elixir compiles a single `SymmetryControlWeb.Protocol` + `WireErrors` module driven by the manifest and catalog:
+     - Zero `ContractRequest.decode_map/1` escape hatches; every daemon/portal/channel payload validates against its compiled schema.
+     - Uncatalogued error atoms fail tests and never leak `Atom.to_string/1` or `inspect/1` onto the wire.
+     - Conformance tests verify `Phoenix.Router.routes/1` + Channel `dispatch/3` clauses ⇔ `protocol-manifest.json` (1:1 parity) and validate responses in `:test`.
+   - Go exposes one `daemon/internal/control` port interface + `ContractFakeControl` test adapter backed by the embedded manifest and Draft 2020-12 validator, replacing ~55 ad-hoc `httptest.NewServer` fakes.
+   - **Forward-compatible response reading**: producers always emit strict closed payloads (validated under test and pre-send using native Draft 2020-12 `unevaluatedProperties: false` / `additionalProperties: false`); consumers run the strict raw-JSON scanner and validate known fields while tolerating additive optional response fields when reading responses (request side stays 100% closed → `400 malformed_wire_json`).
+
+4. **Zero JS / Zero `npm` Tooling** ([ADR-0003](../adr/0003-typescript-only-bun-pnpm-tooling.md)):
+   - Migrate all 8 remaining `.js`/`.mjs` files (`contracts/scripts/*`, `frontend/scripts/*`, `frontend/eslint.config.js`, `scripts/render-seo-assets.mjs`) to strict `.ts`.
+   - Run all contract compilation, generation, parity checks, and tests via `bun` / `pnpm` (`package.json`, `.harness/checks/contracts.ts`, `.harness/checks/hygiene.ts`).
+   - Add a standing `hygiene.no-js-no-npm` gate rejecting tracked `.js`/`.mjs`/`.cjs` files and `npm` CLI invocations.
+
+---
+
+### Pillar B — Elixir Control Plane Deepening (`control/`)
+
+1. **Core Execution Ecto Schemas & `Tasks` Context**:
+   - Define standard Ecto schemas for `tasks`, `workrooms`, `runs`, `execution_requests`, `leases`, and `worktree_claims` (matching `accounts/` and `archive/`), deleting the 4 duplicated UUID cast/dump helpers.
+   - Consolidate all **Task** creation (`portal/workspace.ex`, `workrooms/messages.ex`, `pr_review/human_fallback.ex`) into `SymmetryControl.Tasks.create!/2` with explicit `:origin` (`:portal | :promotion | :trigger`), unified numbering, defaults, room creation, and initial event emission.
+   - Consolidate GDD **Stage Intent** settlement into one production function `Gdd.Intents.record_receipt/3` (`Runs` delegates to it; break the `Gdd ↔ Intents ↔ Runs` call cycle and delete the test-only `Gdd.settle_intent` path). Keep `pr_review_requests` and `gdd_stage_intents` distinct (no premature merging).
+
+2. **`Execution.Fence` (Single 6-Tuple Verifier)**:
+   - Single module `SymmetryControl.Execution.Fence.lock_and_verify!/4` taking canonical PostgreSQL lock order (`task → room → run → execution_request → lease`), enforcing **mandatory** `runtime_epoch` on all run calls, re-checking `lease_token_sha256` inside the locked transaction, and supporting `window: :live | :terminal_grace`.
+   - Returns a closed catalog error set (`:ownership_lost`, `:lease_expired`, `:terminal_grace_expired`, `:unauthorized`).
+   - Replaces `Support.authorize_fence!`, inline `Runs` fence helpers, and `WorkroomChannel`'s inline `FOR SHARE` lock / `credential_owns_run` queries.
+
+3. **`Worktrees.WriterLock` (Single Owner of `worktree_claims`)**:
+   - Consolidates all ~22 raw `worktree_claims` query sites behind `lock!/2`, `acquire!/2` (enforcing `access_mode == "writer"` and relay-reservation exclusion), `release!/2`, `fence_for_switch!/2`, `clear_on_stop_proof!/2`, `writer_active?/2`, and `view/1`.
+   - Owns clearing `tasks.pausing_until_stop_of_run_id`.
+   - Deletes test-only `Workrooms.Claims.acquire/release` so all tests cross the production seam.
+
+4. **`Workrooms.Command` Pipeline & Dissolving `Workrooms.Support`**:
+   - Higher-order `Workrooms.Command.run/7` encapsulating credential-class check, canonical lock, request digest, idempotency receipt lookup/conflict/exact replay, body execution, receipt persistence, and post-commit PubSub broadcast via `Workrooms.Notify` (eliminating domain → `SymmetryControlWeb.Endpoint` dependency).
+   - Replaces ~12 hand-rolled mutation ceremonies and 16 manual `EventLog.broadcast` call sites.
+   - Deletes the shallow ~50-delegate `Workrooms` facade and `Portal` pass-through facade; dissolves the 790-LOC `Workrooms.Support` grab-bag into cohesive owning modules.
+
+---
+
+### Pillar C — Go Daemon Deepening (`daemon/`)
+
+1. **Consolidated Transport & Phoenix Session (`internal/control` + `internal/phx`)**:
+   - Collapse 3 HTTP clients (`control/client.go`, `collector/http_uploader.go`, `cmd/symmetryd/mcp_proxy.go`) and 3 validator instances into one deep `internal/control` module using the generated contract bindings, selecting credential class by operation, enforcing pre-emission scrubbing at the seam, and surfacing one `ProtocolError` with `Disposition()`.
+   - Extract `internal/phx` (`Session.Join`, `Channel.Push`, `Channel.Frames`) encapsulating Phoenix V2 5-element framing, `vsn=2.0.0`, `base64url.bearer.phx.` auth subprotocol, heartbeat, ref correlation, reconnect backoff, and optional instance-token topic multiplexing. Shrink `FleetClient` to ~30 lines and remove `sym_inst_` prefix checks from business code.
+   - Wire the missing daemon realtime producers declared in the manifest: `run:chunk`, `run:turn_started`, `run:diff_update`, and `PUT /runs/:id/steer/:cid/unapplied`.
+
+2. **Durability Phase 1 (Single SQLite + Unified Lock + Delete Fake Seams)**:
+   - Merge `collector.db` tables into `state.db` (honoring single-DB invariant).
+   - Replace 4 duplicate OS lock implementations with one `internal/oslock` (`Acquire(namespace, key, Blocking|NonBlocking)`).
+   - Delete pass-through single-adapter wrappers (`gdd/journal.go`, redundant `SetCursor` abuse for non-collector flags).
+
+3. **Unified `harness.Adapter` Registry + GitHub Copilot CLI (`internal/harness/<kind>`)**:
+   - Implement the design-specified `harness.Adapter` interface with one package per CLI (`claude_code`, `codex`, `copilot`, `omp`, `pi`, `omo`, `opencode`, `dsh`, `antigravity`) registered in a single table—collapsing 10 files / 14 switches.
+   - Each adapter owns: `Kind`, `Probe`, `Capabilities` (single source of truth shared between heartbeat and turn runtime), `Start(ctx, StartRequest, EventSink) (Session, error)` (handling JSONL streams, JSON-RPC / ACP stdio sessions, or HTTP+SSE), `NativeConfig` (for `harnesssync`), `CccDirections` (for `agentswitch`), and `TranscriptSource` (for `collector`).
+   - Ship **GitHub Copilot CLI (`copilot`)** as a first-class adapter proving the seam end-to-end: `copilot` probe, headless/ACP execution (`copilot --acp --stdio` / `copilot -p --output-format=json`), `~/.copilot/mcp-config.json` config projection, and `~/.copilot/session-state/<session-id>/events.jsonl` transcript collection.
+
+4. **Single Supervised-Run Lifecycle (`internal/supervise`)**:
+   - Replace 4 divergent `proc.StartTree` / `WaitStopped` launch paths (`launch.go`, `workroom.go`, `gdd_executors.go`, switch resume) and 3 conflicting env builders with `internal/supervise.Run(ctx, Plan) (Outcome, error)`.
+   - Enforces one invariant chain for every run: writer claim → unified child env policy (VCS-token stripping, frozen bundle projection, single credential source) → streaming pre-emission scrubber → live `run:turn_started`/`run:chunk` emission → OS `WaitStopped` **Stop Proof** → durable stop receipt → evidence capture → release & replay.
+   - Drains ~8k+ LOC out of `cmd/symmetryd/` so `package main` is strictly CLI flag parsing and composition.
+
+5. **Collector Decoder / Checkpoint Split (`internal/collector`)**:
+   - Narrow the default provider seam to a pure record-scoped **`RecordDecoder`** (`Decode(record, state) -> (drafts, nextState, err)`), moving all ~20 engine checkpoint fields (`SourceOffsetEnd`, `SourcePrefixSHA256`, `SourceTailSHA256`, `SourceRecordDigest`, `OversizedRecordOffsetEnd`, split-record watermarks) strictly inside the collector engine.
+   - Support two clean internal collector mechanisms for non-trivial sources:
+     - **Deferred-emission queue (`Defer/Flush`)** owned by the engine so `codex` (deferred fallback reconstruction) and `copilot` (delayed/zero-turn `events.jsonl` materialization) express deferred semantics declaratively without hand-stamping engine offsets or continuations.
+     - **`SnapshotSource`** internal seam for table-snapshot sources (`opencode_sqlite`).
+   - Make `collector.Scrubber` return `(result, error)` (never silently turning scrub failure into empty text) and pass `poll_budget` explicitly rather than via `context.Value`.
+   - Move each CLI's decoder into its owning `internal/harness/<kind>` adapter.
+
+6. **Resident Single-Owner Daemon & 0600 Local IPC ([ADR-0002](../adr/0002-resident-daemon-local-ipc.md))**:
+   - `symmetryd serve` becomes the sole resident owner of `state.db`, active **Supervised Runs**, `internal/phx` sessions, collector ticks, and the in-memory scrub registry.
+   - Expose an owner-only local IPC endpoint (`0600` Unix domain socket / Windows Named Pipe with owner DACL) using a compact internal RPC contract.
+   - Runtime subcommands (`launch`, `workroom`, `collect`, `gdd`, `harness apply`, `mcp-proxy`) delegate to the resident daemon and fail closed if `serve` is offline; offline commands (`enroll`, `probe`, `recover`, `status`, `version`) work locally.
+   - Delete `scrub_custody.go`, `scrub_custody_lock_*`, cross-process lock namespaces (`relay-import-locks`, `worktree-evidence-locks`, `switch-exec-locks`, `command-exec-locks`, `merge-apply-locks`), PID probes, and `workroom.Relay`'s 5 optional store interfaces.
+
+---
+
+## 3. Execution Roadmap & Goal Dependency Graph (`0024`–`0030`)
+
+To keep every goal crisp, independently verifiable within ~12 hours, and ideal for autonomous GDD execution in fresh sessions, the refactor decomposes into **7 clean-boundary goals**:
+
+```text
+0024 (TypeSpec Protocol Seam + Zero-JS/Bun Tooling + Error Catalog)
+  ├──► 0025 (Elixir Protocol Adapter + Core Ecto Schemas + Tasks + GDD Receipt)
+  │      └──► 0026 (Elixir Execution.Fence + Worktrees.WriterLock + Workrooms.Command)
+  └──► 0027 (Go Protocol/HTTP Consolidation + internal/phx + Durability Phase 1)
+         └──► 0028 (Go harness.Adapter Registry + internal/supervise + Copilot CLI)
+                └──► 0029 (Go Collector RecordDecoder Split + Codex & Copilot Decoders)
+                       └──► 0030 (Resident symmetryd serve Owner + 0600 Local IPC Cutover)
+```
+
+*(Note: After `0024` lands, the Elixir track `0025 → 0026` and the Go track `0027 → 0028 → 0029 → 0030` are completely decoupled across the TypeSpec protocol seam and can execute independently or in parallel.)*
+
+---
+
+## 4. Standing Invariants Across Every Goal
+
+- **PostgreSQL 18 strictly preserved**; no PGlite; all hand-written source files `<= 1,000 LOC`.
+- **Zero `.js`/`.mjs`/`.cjs` files and zero `npm` invocations** once `0024` lands.
+- **No backward-compatibility shims or dead aliases**: clean cutover in each goal, removing obsolete wrappers, non-production test helpers, and orphaned routes/files.
+- **Interface is the test surface**: every deepened module is verified through its external seam (and contract fixtures where crossing the wire); non-production test bypasses are deleted, not preserved.
+- **Gate parity**: `bun run .harness/check.ts` (all applicable groups) passes green on every goal commit before merge.

@@ -4,7 +4,7 @@ Read [fixed design](../design/README.md) and root `AGENTS.md` before executing.
 Goal payloads define completion, not implementation plans; a listed dependency is
 a prerequisite for starting, never permission to merge a partial or broken state.
 
-- **Next unsuffixed goal number:** `0024` (`0001`–`0023` are archived in `docs/goals/archive/`; no goal is active).
+- **Next unsuffixed goal number:** `0031` (`0001`–`0023` are archived in `docs/goals/archive/`; `0024`–`0030` are defined below, with `0024` ready and `0025`–`0030` provisional).
 - **Archived carryovers:** refactor-acceptance contracts such as
   `archive/rf-acc-pi-subject-hash-carrier.md` are dated records, not active directives.
 - **Full historical closure narratives:** verbatim closure paragraphs and owner
@@ -17,10 +17,12 @@ a prerequisite for starting, never permission to merge a partial or broken state
   the production images. A manual live Microsoft Entra tenant click-through is an optional
   diagnostic, never a release gate; the real-tenant gap stays disclosed (archived Goal `0019`).
 - **Latest-stable harness tracking:** every harness goal tracks latest stable (Pi, OMP, Codex,
-  Claude Code, OmO `oh-my-openagent`, OpenCode V2); OpenCode V1.x is skipped (no V1 adapter).
+  Claude Code, GitHub Copilot CLI, OmO `oh-my-openagent`, OpenCode V2); OpenCode V1.x is skipped (no V1 adapter).
   Symmetry v2 retires exact executable SHA-256 promotion gates: probes report an honest runtime
   Capability Matrix, and a `--help`/semver observation is discovery, never sandbox proof.
-- **v2 wire and auth cutover:** `contracts/v2/` Draft 7 schemas plus the strict raw-JSON scanner are
+- **v2 wire and auth cutover:** `contracts/spec/*.tsp` (TypeSpec, compiling to OpenAPI 3.1,
+  JSON Schema Draft 2020-12, `protocol-manifest.json`, and `errors.json`; transitioning from
+  hand-authored `contracts/v2/` Draft 7 in Goal `0024`) plus the strict raw-JSON scanner are
   the only binding wire protocol; `/api/v1/*` answers `410 protocol_retired`. Authentication is
   zero-secret Microsoft Entra ID (browser-bound PKCE login transaction and delegated API device
   enrollment), with four credential classes and use-time revocation checks described in
@@ -39,6 +41,15 @@ a prerequisite for starting, never permission to merge a partial or broken state
   ships one lightweight cloud-agnostic Helm chart (`deploy/helm/symmetry/`) with zero vendor CRD
   bloat; all JS-ecosystem harness/E2E/release scripts use strict TypeScript on Bun (`<= 1,000 LOC`
   per hand-written source file) with 100% automated CI verification.
+- **Architecture deepening & TypeSpec seam boundaries (`0024`–`0030`):** Governed by
+  [architecture-refactor-v2.md](../design/architecture-refactor-v2.md), [GLOSSARY.md](../../GLOSSARY.md),
+  and ADRs `0001`–`0003`. TypeSpec (`contracts/spec/*.tsp`) becomes the single authoritative
+  **Protocol Contract** natively compiling to OpenAPI 3.1, JSON Schema Draft 2020-12 (Elixir `jsv`,
+  Go `santhosh-tekuri/jsonschema/v6`, TS `Ajv2020`), `protocol-manifest.json`, and `errors.json`;
+  all non-Elixir/non-Go scripts, configs, and tests move to strict TypeScript on Bun/pnpm with zero
+  `.js`/`.mjs`/`.cjs` files and zero `npm` invocations; clean-break rapid development (no
+  backward-compatibility shims or multi-version projections); GitHub Copilot CLI (`copilot`) ships
+  as a first-class **Harness Adapter** alongside unified `claude_code`.
 
 ## Series Order
 
@@ -52,12 +63,24 @@ a prerequisite for starting, never permission to merge a partial or broken state
 | 0011–0017 | Symmetry v2 Redesign (`0011` → `0012` → `0013` / `0014` → `0015` → `0016` / `0017`) | `0011` archived 2026-12-09, `0012`–`0017` archived 2026-12-10 |
 | 0018–0019 | Symmetry v2 First Release (`0018` → `0019` release acceptance) | `0018` archived 2026-12-11, `0019` archived 2026-12-12; owner authorized direct `v0.2.0` release on zero-human automated verification |
 | 0020–0023 | Cloud PG 18, Multi-Mode Docker/Solo, Traefik v3 & Kubernetes Helm (`0020` → `0021` → `0022` → `0023`) | `0020` archived 2026-12-12 (`VERDICT: APPROVED`, 0 blocking); `0021` archived 2026-12-12 (independent Opus 5.5 review `VERDICT: APPROVED`, 0 blocking; Codex P2 resolved); `0022` archived 2026-12-12 (Stage 3 `CHANGES_REQUESTED` on tailnet issuance plus Codex P1s, all fixed); `0023` archived 2026-12-12 (Stage 3 `CHANGES_REQUESTED`: 1 P1 + 5 P2, also flagged by Codex, all fixed; CI 8/8) |
+| 0024–0030 | Architecture Deepening & TypeSpec Protocol Seam (`0024` → (`0025` → `0026`) ∥ (`0027` → `0028` → `0029` → `0030`)) | `0024` ready; `0025`–`0030` provisional (refine before activation) |
 
 ## Active Goals
 
-There is no active goal. Goals `0020`–`0023` are archived (2026-12-12) on the accepted `v0.2.0`
-baseline (`0018`–`0019`); the next unsuffixed goal is `0024`. No pending goal text is carried
-forward implicitly: start `0024` by authoring its directive, not by reviving an archived one.
+Governed by [architecture-refactor-v2.md](../design/architecture-refactor-v2.md). Start with
+`0024`; once `0024` is accepted, the Elixir track (`0025` → `0026`) and the Go track
+(`0027` → `0028` → `0029` → `0030`) are decoupled across the TypeSpec protocol seam and may
+execute independently or in parallel.
+
+| Goal | Outcome | Prerequisite | Status |
+| --- | --- | --- | --- |
+| [0024](0024-typespec-protocol-seam-and-ts-tooling.md) | TypeSpec single-source **Protocol Contract** (`contracts/spec/*.tsp`), OpenAPI 3.1 + native Draft 2020-12 (`jsv`/`jsonschema/v6`/`Ajv2020`) + `protocol-manifest.json` + closed `errors.json` catalog, dead-route removal, `claude_code`/`copilot` enum, and zero-JS / zero-`npm` TypeScript + Bun/pnpm cutover | None | **ready** |
+| [0025](0025-elixir-protocol-adapter-schemas-and-tasks.md) | Single Elixir `SymmetryControlWeb.Protocol` & `WireErrors` adapter (zero `decode_map`), core execution Ecto schemas, unified `Tasks.create!/2`, and sole `Gdd.Intents.record_receipt/3` path | `0024` | provisional — refine before activation |
+| [0026](0026-elixir-fence-writerlock-and-command-pipeline.md) | Single 6-tuple `Execution.Fence`, sole `Worktrees.WriterLock`, deep `Workrooms.Command` pipeline + PubSub `Notify`, and dissolution of `Workrooms.Support` & pass-through facades | `0025` | provisional — refine before activation |
+| [0027](0027-go-transport-phx-and-durability-phase1.md) | Consolidated typed `internal/control` + `ContractFakeControl`, isolated `internal/phx` Phoenix V2 session (wiring `run:chunk`/`run:turn_started`/`run:diff_update`/`steer/unapplied`), merged `state.db`, and single `internal/oslock` | `0024` | provisional — refine before activation |
+| [0028](0028-go-harness-adapters-supervise-and-copilot.md) | Unified `internal/harness/<kind>` **Harness Adapter** registry, first-class GitHub Copilot CLI (`copilot`) adapter, and single `internal/supervise.Run` lifecycle draining `cmd/symmetryd/` | `0027` | provisional — refine before activation |
+| [0029](0029-go-collector-decoder-split-and-copilot.md) | Pure record-scoped `RecordDecoder` seam, engine-owned `Defer/Flush` + `SnapshotSource` covering Codex & Copilot `events.jsonl`, fallible scrubbing, and adapter co-location | `0028` | provisional — refine before activation |
+| [0030](0030-resident-daemon-and-local-ipc.md) | Single resident `symmetryd serve` owner over owner-only `0600` / Windows DACL local IPC, thin CLI subcommands, and deletion of `scrub_custody`, cross-process locks, and Relay optional-store fallbacks | `0029` | provisional — refine before activation |
 
 ## Cloud & Deployment Goals (`0020`–`0023`)
 
