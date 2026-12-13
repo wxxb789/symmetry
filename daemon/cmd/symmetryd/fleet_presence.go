@@ -25,7 +25,7 @@ func newFleetPresenceSupervisor(parentCtx context.Context, runtime *daemonRuntim
 
 	ensure = func(teamID string) {
 		teamID = strings.TrimSpace(teamID)
-		if teamID == "" || teamID == startedTeam || !strings.HasPrefix(runtime.token, "sym_inst_") {
+		if teamID == "" || teamID == startedTeam || strings.TrimSpace(runtime.token) == "" {
 			return
 		}
 		startedTeam = teamID

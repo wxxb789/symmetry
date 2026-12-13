@@ -13,6 +13,8 @@ import (
 	"path/filepath"
 	"sync"
 	"time"
+
+	"github.com/wxxb789/symmetry/daemon/internal/oslock"
 )
 
 const (
@@ -56,6 +58,16 @@ var (
 	inProcCustodyMu sync.Mutex
 	inProcCustody   = map[string]*scrubCustody{}
 )
+
+// acquireScrubCustodyLock serializes read/merge/rename across concurrent
+// `symmetryd launch`, `collect`, and `serve` processes.
+func acquireScrubCustodyLock(custodyPath string) (*oslock.Lock, error) {
+	lock, err := oslock.Acquire(custodyPath+".lock", oslock.Blocking)
+	if err != nil {
+		return nil, fmt.Errorf("lock scrub custody: %w", err)
+	}
+	return lock, nil
+}
 
 func openScrubCustody(statePath, scope, instanceToken string) (*scrubCustody, error) {
 	if statePath == "" || scope == "" || instanceToken == "" {
@@ -160,7 +172,6 @@ func (c *scrubCustody) ActiveValues() ([]string, error) {
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-
 	lock, err := acquireScrubCustodyLock(c.path)
 	if err != nil {
 		return nil, err

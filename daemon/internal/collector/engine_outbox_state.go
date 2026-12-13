@@ -7,6 +7,8 @@ import (
 	"io"
 	"net"
 	"time"
+
+	"github.com/wxxb789/symmetry/daemon/internal/control"
 )
 
 func isUncertainUploadOutcome(err error) bool {
@@ -35,14 +37,7 @@ func isAmbiguousUploadOutcome(err error) bool {
 	if isUncertainUploadOutcome(err) || errors.Is(err, ErrUploadUnauthorized) {
 		return true
 	}
-	var rejection *UploadRejection
-	if errors.As(err, &rejection) {
-		return rejection.Status >= 500 ||
-			rejection.Status == 401 ||
-			rejection.Status == 403 ||
-			rejection.Status == 408
-	}
-	return false
+	return control.IsAmbiguous(err) || control.HTTPStatus(err) == 401 || control.HTTPStatus(err) == 403
 }
 
 func (e *Engine) persistOutboxBlock(ctx context.Context, stage OutboxStage, batchID string, uploadErr error) {
@@ -59,10 +54,10 @@ func (e *Engine) persistOutboxBlock(ctx context.Context, stage OutboxStage, batc
 	if errors.Is(uploadErr, ErrUploadUnauthorized) {
 		block.Kind = "auth_rejected"
 	}
-	var rejection *UploadRejection
-	if errors.As(uploadErr, &rejection) {
-		block.Status = rejection.Status
-		block.Code = rejection.Code
+	var protocolErr *control.ProtocolError
+	if errors.As(uploadErr, &protocolErr) {
+		block.Status = protocolErr.Status
+		block.Code = protocolErr.Code
 	}
 	if err := bs.MarkOutboxBlocked(ctx, stage.SourceID, stage.StageID, block); err != nil {
 		e.onError(fmt.Errorf("source %s: persist outbox block: %w", stage.SourceID, err))

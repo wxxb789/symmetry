@@ -55,6 +55,16 @@ func TestWALModeAndEnrollmentPersistence(t *testing.T) {
 	if mode != "wal" {
 		t.Fatalf("expected WAL journal mode, got %q", mode)
 	}
+	var busyTimeout, synchronous, foreignKeys int
+	if err := store.writeDB.QueryRowContext(ctx, `PRAGMA busy_timeout`).Scan(&busyTimeout); err != nil || busyTimeout != 5000 {
+		t.Fatalf("busy_timeout = %d err=%v", busyTimeout, err)
+	}
+	if err := store.writeDB.QueryRowContext(ctx, `PRAGMA synchronous`).Scan(&synchronous); err != nil || synchronous != 2 {
+		t.Fatalf("synchronous = %d err=%v", synchronous, err)
+	}
+	if err := store.writeDB.QueryRowContext(ctx, `PRAGMA foreign_keys`).Scan(&foreignKeys); err != nil || foreignKeys != 1 {
+		t.Fatalf("foreign_keys = %d err=%v", foreignKeys, err)
+	}
 
 	enrollment := Enrollment{
 		InstanceID:   "0193ac10-1234-7abc-8def-0123456789ab",
@@ -576,19 +586,19 @@ func TestRecoveryReceiptIsIdempotentAndConflictAware(t *testing.T) {
 	}
 }
 
-func TestCursorPersistence(t *testing.T) {
+func TestMetaValuePersistence(t *testing.T) {
 	store, _ := openStore(t)
 	ctx := context.Background()
 
-	if _, found, err := store.Cursor(ctx, "collector"); err != nil || found {
-		t.Fatalf("unexpected cursor: found=%v err=%v", found, err)
+	if _, found, err := store.MetaValue(ctx, "runtime_toggle"); err != nil || found {
+		t.Fatalf("unexpected meta: found=%v err=%v", found, err)
 	}
-	if err := store.SetCursor(ctx, "collector", "1024"); err != nil {
-		t.Fatalf("set cursor: %v", err)
+	if err := store.SetMetaValue(ctx, "runtime_toggle", "1024"); err != nil {
+		t.Fatalf("set meta: %v", err)
 	}
-	value, found, err := store.Cursor(ctx, "collector")
+	value, found, err := store.MetaValue(ctx, "runtime_toggle")
 	if err != nil || !found || value != "1024" {
-		t.Fatalf("cursor mismatch: %q %v %v", value, found, err)
+		t.Fatalf("meta mismatch: %q %v %v", value, found, err)
 	}
 }
 

@@ -4,8 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 )
 
@@ -137,5 +139,62 @@ func TestSQLiteDiscardOutboxReconcilesAcknowledgedPrefix(t *testing.T) {
 	}
 	if _, pending, _ := store.LoadOutbox(ctx, "source-b"); pending {
 		t.Fatal("stage must be discarded")
+	}
+}
+
+func TestCollectorSQLitePragmasAndConcurrentWrites(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "collector.db")
+	store, err := OpenSQLiteCursorStore(path)
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	ctx := context.Background()
+	var busyTimeout, synchronous, foreignKeys int
+	var journalMode string
+	if err := store.writeDB.QueryRowContext(ctx, `PRAGMA busy_timeout`).Scan(&busyTimeout); err != nil || busyTimeout != 5000 {
+		t.Fatalf("busy_timeout = %d err=%v", busyTimeout, err)
+	}
+	if err := store.writeDB.QueryRowContext(ctx, `PRAGMA synchronous`).Scan(&synchronous); err != nil || synchronous != 2 {
+		t.Fatalf("synchronous = %d err=%v", synchronous, err)
+	}
+	if err := store.writeDB.QueryRowContext(ctx, `PRAGMA foreign_keys`).Scan(&foreignKeys); err != nil || foreignKeys != 1 {
+		t.Fatalf("foreign_keys = %d err=%v", foreignKeys, err)
+	}
+	if err := store.writeDB.QueryRowContext(ctx, `PRAGMA journal_mode`).Scan(&journalMode); err != nil || journalMode != "wal" {
+		t.Fatalf("journal_mode = %q err=%v", journalMode, err)
+	}
+
+	var wait sync.WaitGroup
+	errs := make(chan error, 8)
+	for worker := range 8 {
+		wait.Add(1)
+		go func() {
+			defer wait.Done()
+			sourceID := fmt.Sprintf("source-%d", worker)
+			if err := store.Save(ctx, testCursor(sourceID, int64(worker+1), 1), 0); err != nil {
+				errs <- err
+			}
+		}()
+	}
+	wait.Wait()
+	close(errs)
+	for err := range errs {
+		t.Fatalf("concurrent save: %v", err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatalf("close: %v", err)
+	}
+
+	reopened, err := OpenSQLiteCursorStore(path)
+	if err != nil {
+		t.Fatalf("reopen: %v", err)
+	}
+	defer reopened.Close()
+	for worker := range 8 {
+		sourceID := fmt.Sprintf("source-%d", worker)
+		cursor, ok, err := reopened.Load(context.Background(), sourceID)
+		if err != nil || !ok || cursor.CommittedOffset != int64(worker+1) {
+			t.Fatalf("%s cursor = %+v ok=%v err=%v", sourceID, cursor, ok, err)
+		}
 	}
 }

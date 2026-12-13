@@ -12,6 +12,8 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+
+	"github.com/wxxb789/symmetry/daemon/internal/state"
 )
 
 // Provider names match the v2 control contract enum.
@@ -458,11 +460,12 @@ type PersistedDestination struct {
 }
 
 // EffectJournal persists per-action pre-send/post-send phases in SQLite.
+// *state.Store satisfies it directly; domain helpers in effects.go encode the
+// PersistedDestination payload.
 type EffectJournal interface {
-	GetPhase(ctx context.Context, actionKey string) (string, error)
-	GetDestination(ctx context.Context, actionKey string) (*PersistedDestination, error)
-	ClaimFreshSend(ctx context.Context, actionKey, kind, phase, state, detail string, dest *PersistedDestination) (bool, string, error)
-	SetPhase(ctx context.Context, actionKey, kind, phase, state, detail string) error
+	GetExternalEffectJournal(ctx context.Context, actionKey string) (*state.ExternalEffectJournal, error)
+	ClaimFreshSend(ctx context.Context, entry state.ExternalEffectJournal) (bool, string, error)
+	UpsertExternalEffectJournal(ctx context.Context, entry state.ExternalEffectJournal) error
 }
 
 // PublicationRequest is one deterministic publication action bound to a subject.

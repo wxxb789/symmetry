@@ -408,7 +408,6 @@ func ImportCandidateBundleRecoverable(
 	if err != nil {
 		return RelayCandidate{}, nil, nil, fmt.Errorf("open destination root %q: %w", destWorktreeDir, err)
 	}
-
 	if err := scanDestinationNoSymlinks(destWorktreeDir); err != nil {
 		_ = destRoot.Close()
 		return RelayCandidate{}, nil, nil, err
@@ -542,6 +541,10 @@ func ImportCandidateBundleRecoverable(
 	}
 
 	rollbackDest := func() error {
+		// Destructive rollback is the last operation that needs the anchored
+		// destination root; close it so a retained backup on Windows does not
+		// pin the destination directory handle after a failed marker write.
+		defer func() { _ = destRoot.Close() }()
 		return rollbackWithEntries(destRoot, backups, createdDirs)
 	}
 

@@ -108,10 +108,10 @@ func TestReplayRetiresWrongInstance403WithoutBlockingLaterEffects(t *testing.T) 
 		})
 	})
 
-	if err := store.EnqueueOutbox(context.Background(), "eff-1-wrong", EffectKind("act-r13-wrong-instance"), []byte(`{"state":"succeeded"}`)); err != nil {
+	if err := store.EnqueueOutbox(context.Background(), "eff-1-wrong", EffectKind("act-r13-wrong-instance"), stageReceiptTestBody("act-r13-wrong-instance")); err != nil {
 		t.Fatal(err)
 	}
-	if err := store.EnqueueOutbox(context.Background(), "eff-2-ok", EffectKind("act-r13-independent-ok"), []byte(`{"state":"succeeded"}`)); err != nil {
+	if err := store.EnqueueOutbox(context.Background(), "eff-2-ok", EffectKind("act-r13-independent-ok"), stageReceiptTestBody("act-r13-independent-ok")); err != nil {
 		t.Fatal(err)
 	}
 
@@ -171,13 +171,13 @@ func TestReplayPreservesExpiredTerminalDiagnosticWhenLaterItemFails(t *testing.T
 		}
 	})
 
-	if err := store.EnqueueOutbox(context.Background(), "01-term-expired", TerminalKind(run1, trans1), []byte(`{"state":"succeeded","transition_id":"`+trans1+`"}`)); err != nil {
+	if err := store.EnqueueOutbox(context.Background(), "01-term-expired", TerminalKind(run1, trans1), terminalTestBody(trans1, "succeeded")); err != nil {
 		t.Fatal(err)
 	}
-	if err := store.EnqueueOutbox(context.Background(), "02-eff-503", EffectKind("act-r13-503"), []byte(`{"state":"succeeded"}`)); err != nil {
+	if err := store.EnqueueOutbox(context.Background(), "02-eff-503", EffectKind("act-r13-503"), stageReceiptTestBody("act-r13-503")); err != nil {
 		t.Fatal(err)
 	}
-	if err := store.EnqueueOutbox(context.Background(), "03-eff-after-503", EffectKind("act-r13-after-503"), []byte(`{"state":"succeeded"}`)); err != nil {
+	if err := store.EnqueueOutbox(context.Background(), "03-eff-after-503", EffectKind("act-r13-after-503"), stageReceiptTestBody("act-r13-after-503")); err != nil {
 		t.Fatal(err)
 	}
 
@@ -226,7 +226,7 @@ func TestReplayKeepsUnreadable403EffectPendingForRetry(t *testing.T) {
 		}
 	})
 
-	if err := store.EnqueueOutbox(context.Background(), "eff-r14-unreadable-403", EffectKind("act-r14-unreadable-403"), []byte(`{"state":"succeeded"}`)); err != nil {
+	if err := store.EnqueueOutbox(context.Background(), "eff-r14-unreadable-403", EffectKind("act-r14-unreadable-403"), stageReceiptTestBody("act-r14-unreadable-403")); err != nil {
 		t.Fatal(err)
 	}
 

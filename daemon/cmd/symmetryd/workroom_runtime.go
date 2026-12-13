@@ -19,6 +19,7 @@ import (
 	"github.com/wxxb789/symmetry/daemon/internal/agentswitch"
 	"github.com/wxxb789/symmetry/daemon/internal/control"
 	"github.com/wxxb789/symmetry/daemon/internal/harness"
+	"github.com/wxxb789/symmetry/daemon/internal/oslock"
 	"github.com/wxxb789/symmetry/daemon/internal/state"
 	"github.com/wxxb789/symmetry/daemon/internal/workroom"
 	"github.com/wxxb789/symmetry/daemon/internal/worktreeid"
@@ -626,7 +627,7 @@ func reconcilePendingWorktreeEvidence(ctx context.Context, rt *daemonRuntime, re
 	if rel == nil {
 		return empty, nil
 	}
-	osLock, lockErr := state.AcquireExclusiveOSLock(filepath.Dir(rt.store.Path()), "worktree-evidence-locks", rel.WorktreeID)
+	osLock, lockErr := oslock.Acquire(oslock.KeyPath(filepath.Dir(rt.store.Path()), "worktree-evidence-locks", rel.WorktreeID), oslock.NonBlocking)
 	if lockErr != nil {
 		return empty, fmt.Errorf("acquire exclusive worktree evidence lock for %s: %w", rel.WorktreeID, lockErr)
 	}
@@ -729,7 +730,7 @@ func runWorkroomDiff(ctx context.Context, args []string, stdout io.Writer) error
 		return err
 	}
 	// P1-01: Serialize standalone `workroom diff` under the same per-worktree evidence OS lock!
-	osLock, lockErr := state.AcquireExclusiveOSLock(filepath.Dir(rt.store.Path()), "worktree-evidence-locks", identity.WorktreeID)
+	osLock, lockErr := oslock.Acquire(oslock.KeyPath(filepath.Dir(rt.store.Path()), "worktree-evidence-locks", identity.WorktreeID), oslock.NonBlocking)
 	if lockErr != nil {
 		return fmt.Errorf("acquire exclusive worktree evidence lock: %w", lockErr)
 	}

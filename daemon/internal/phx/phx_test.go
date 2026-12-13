@@ -1,0 +1,295 @@
+package phx
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+)
+
+type scriptedSocket struct {
+	mu       sync.Mutex
+	writes   [][]byte
+	inbox    chan []byte
+	closed   bool
+	writeErr error
+	// autoReply, when set, answers each written frame with its reply.
+	autoReply func(Frame) ([]byte, bool)
+}
+
+func newScriptedSocket() *scriptedSocket {
+	return &scriptedSocket{inbox: make(chan []byte, 32)}
+}
+
+func (s *scriptedSocket) WriteText(payload []byte) error {
+	frame, err := Decode(payload)
+	if err != nil {
+		return err
+	}
+	s.mu.Lock()
+	if s.writeErr != nil {
+		err := s.writeErr
+		s.mu.Unlock()
+		return err
+	}
+	s.writes = append(s.writes, append([]byte(nil), payload...))
+	reply := s.autoReply
+	s.mu.Unlock()
+	if reply != nil {
+		if raw, ok := reply(frame); ok {
+			s.inbox <- raw
+		}
+	}
+	return nil
+}
+
+func (s *scriptedSocket) ReadMessage() (int, []byte, error) {
+	message, ok := <-s.inbox
+	if !ok {
+		return 0, nil, io.EOF
+	}
+	return 1, message, nil
+}
+
+func (s *scriptedSocket) Close() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.closed {
+		s.closed = true
+		close(s.inbox)
+	}
+	return nil
+}
+
+func (s *scriptedSocket) SetReadDeadline(time.Time) error { return nil }
+
+func (s *scriptedSocket) writeCount() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return len(s.writes)
+}
+
+func replyFor(t *testing.T, frame Frame, status string, response any) []byte {
+	t.Helper()
+	raw, err := Encode(frame.JoinRef, frame.Ref, frame.Topic, "phx_reply", map[string]any{
+		"status":   status,
+		"response": response,
+	})
+	if err != nil {
+		t.Fatalf("encode reply: %v", err)
+	}
+	return raw
+}
+
+func TestFrameRoundTripAndStrictScan(t *testing.T) {
+	raw, err := Encode("7", "8", "workroom:r", "room:event", map[string]any{"seq": 1})
+	if err != nil {
+		t.Fatalf("encode: %v", err)
+	}
+	frame, err := Decode(raw)
+	if err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if frame.JoinRef != "7" || frame.Ref != "8" || frame.Topic != "workroom:r" || frame.Event != "room:event" {
+		t.Fatalf("unexpected frame: %+v", frame)
+	}
+	if string(frame.Payload) != `{"seq":1}` {
+		t.Fatalf("payload = %s", frame.Payload)
+	}
+
+	for _, invalid := range [][]byte{
+		[]byte(`{"not":"a tuple"}`),
+		[]byte(`[null,null]`),
+		[]byte(`[null,null,"topic","event",{"a":1,"a":2}]`),
+		[]byte(`["1",null,null,null] trailing`),
+	} {
+		if _, err := Decode(invalid); err == nil {
+			t.Fatalf("expected rejection of %s", invalid)
+		}
+	}
+}
+
+func TestSocketURLAndAuthSubprotocol(t *testing.T) {
+	rawURL, err := SocketURL("https://control.example/base/", "run-1")
+	if err != nil {
+		t.Fatalf("socket url: %v", err)
+	}
+	if rawURL != "wss://control.example/base/socket/websocket?run_id=run-1&vsn=2.0.0" {
+		t.Fatalf("socket url = %q", rawURL)
+	}
+	if AuthSubprotocol("sym_inst_test") != "base64url.bearer.phx.c3ltX2luc3RfdGVzdA" {
+		t.Fatalf("auth subprotocol = %q", AuthSubprotocol("sym_inst_test"))
+	}
+	if _, err := SocketURL("ftp://control.example", ""); err == nil {
+		t.Fatal("expected unsupported scheme rejection")
+	}
+}
+
+func TestSessionJoinsPushesAndCorrelatesReplies(t *testing.T) {
+	socket := newScriptedSocket()
+	socket.autoReply = func(frame Frame) ([]byte, bool) {
+		switch frame.Event {
+		case "phx_join":
+			return replyFor(t, frame, "ok", map[string]any{"cut_seq": 4}), true
+		case "pull_events":
+			return replyFor(t, frame, "ok", map[string]any{"cut_seq": 5}), true
+		case "heartbeat":
+			return replyFor(t, frame, "ok", map[string]any{}), true
+		default:
+			return nil, false
+		}
+	}
+	var dialedURL string
+	var dialedProtocols []string
+	session, err := Dial(context.Background(), Options{
+		BaseURL: "http://127.0.0.1:4000",
+		Token:   "sym_inst_test",
+		Dial: func(_ context.Context, rawURL string, protocols []string, _ http.Header) (Socket, error) {
+			dialedURL = rawURL
+			dialedProtocols = append([]string(nil), protocols...)
+			return socket, nil
+		},
+		Heartbeat: time.Hour,
+	})
+	if err != nil {
+		t.Fatalf("dial: %v", err)
+	}
+	defer session.Close()
+	if dialedURL != "ws://127.0.0.1:4000/socket/websocket?vsn=2.0.0" {
+		t.Fatalf("dialed url = %q", dialedURL)
+	}
+	if len(dialedProtocols) != 2 || dialedProtocols[0] != "phoenix" || dialedProtocols[1] != AuthSubprotocol("sym_inst_test") {
+		t.Fatalf("protocols = %v", dialedProtocols)
+	}
+
+	channel, err := session.Join(context.Background(), "workroom:room-1", map[string]any{"after_seq": 0})
+	if err != nil {
+		t.Fatalf("join: %v", err)
+	}
+	if channel.JoinRef() == "" {
+		t.Fatal("join ref missing")
+	}
+	response, err := channel.Push(context.Background(), "pull_events", map[string]any{})
+	if err != nil {
+		t.Fatalf("push: %v", err)
+	}
+	if !strings.Contains(string(response), `"cut_seq":5`) {
+		t.Fatalf("response = %s", response)
+	}
+}
+
+func TestJoinRejectionAndHeartbeatWriteFailureCloseSession(t *testing.T) {
+	socket := newScriptedSocket()
+	socket.autoReply = func(frame Frame) ([]byte, bool) {
+		if frame.Event == "phx_join" {
+			return replyFor(t, frame, "error", map[string]any{"error": "unauthorized"}), true
+		}
+		return nil, false
+	}
+	session, err := Dial(context.Background(), Options{
+		BaseURL: "http://127.0.0.1:4000",
+		Dial: func(context.Context, string, []string, http.Header) (Socket, error) {
+			return socket, nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("dial: %v", err)
+	}
+	_, err = session.Join(context.Background(), "workroom:room-1", map[string]any{})
+	var replyErr *ReplyError
+	if !errors.As(err, &replyErr) || replyErr.Status != "error" {
+		t.Fatalf("join error = %v, want ReplyError", err)
+	}
+	session.Close()
+
+	failing := newScriptedSocket()
+	failing.writeErr = errors.New("write failed")
+	failingSession, err := Dial(context.Background(), Options{
+		BaseURL: "http://127.0.0.1:4000",
+		Dial: func(context.Context, string, []string, http.Header) (Socket, error) {
+			return failing, nil
+		},
+		Heartbeat: 5 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatalf("dial failing session: %v", err)
+	}
+	// A heartbeat cannot fire until a channel is joined, so join through a socket
+	// that accepts the join write before failing later writes.
+	failing.mu.Lock()
+	failing.writeErr = nil
+	failing.autoReply = func(frame Frame) ([]byte, bool) {
+		return replyFor(t, frame, "ok", map[string]any{}), true
+	}
+	failing.mu.Unlock()
+	if _, err := failingSession.Join(context.Background(), "fleet:team", map[string]any{}); err != nil {
+		t.Fatalf("join failing session: %v", err)
+	}
+	failing.mu.Lock()
+	failing.writeErr = errors.New("write failed")
+	failing.mu.Unlock()
+	select {
+	case <-failingSession.Done():
+	case <-time.After(2 * time.Second):
+		t.Fatal("heartbeat write failure did not close the session")
+	}
+}
+
+func TestBackoffResetsAfterHealthyJoin(t *testing.T) {
+	policy := Backoff{Min: 10 * time.Millisecond, Max: 200 * time.Millisecond, HealthyAfter: time.Second}.Normalize(time.Second, time.Minute)
+	if policy.Next(10*time.Millisecond) != 20*time.Millisecond {
+		t.Fatalf("next did not double")
+	}
+	if policy.Delay(160*time.Millisecond, 2*time.Second) != 10*time.Millisecond {
+		t.Fatalf("healthy session did not reset delay")
+	}
+	if policy.Delay(160*time.Millisecond, 0) != 200*time.Millisecond {
+		t.Fatalf("unhealthy session did not cap at max")
+	}
+
+	var mu sync.Mutex
+	attempts := 0
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	err := Run(ctx, policy, func(context.Context) (time.Duration, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		attempts++
+		if attempts == 4 {
+			cancel()
+		}
+		return 0, nil
+	})
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("run err = %v", err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if attempts != 4 {
+		t.Fatalf("attempts = %d, want 4", attempts)
+	}
+}
+
+func TestFrameReplyDecode(t *testing.T) {
+	raw, err := Encode("1", "2", "t", "phx_reply", map[string]any{"status": "ok", "response": map[string]any{}})
+	if err != nil {
+		t.Fatalf("encode: %v", err)
+	}
+	frame, err := Decode(raw)
+	if err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	reply, err := frame.Reply()
+	if err != nil || reply.Status != "ok" {
+		t.Fatalf("reply = %+v err=%v", reply, err)
+	}
+	var decoded map[string]any
+	if err := json.Unmarshal(reply.Response, &decoded); err != nil {
+		t.Fatalf("response: %v", err)
+	}
+}

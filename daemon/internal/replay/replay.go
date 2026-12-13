@@ -108,49 +108,13 @@ type EffectDispositionHook func(ctx context.Context, actionKey string, accepted 
 // `credential_expired`, or `revalidation_required`) that remains deliverable after
 // credential refresh/revalidation on the same enrolled instance.
 func IsRefreshableAuthRejection(err error) bool {
-	var apiErr *control.APIError
-	if !errors.As(err, &apiErr) {
-		return false
-	}
-	if apiErr.Status == 401 {
-		return true
-	}
-	if apiErr.Status == 403 {
-		switch apiErr.Code {
-		case "group_revalidation_required", "credential_expired", "revalidation_required":
-			return true
-		}
-	}
-	return false
+	return control.IsRefreshableAuthRejection(err)
 }
 
 // IsPermanentClientRejection reports whether err is a definitive business/schema HTTP 4xx
-// rejection from Control that cannot succeed on retry after credential refresh or backoff
-// (including wrong-instance `403 unauthorized_credential_class`, `400`, `404`, `409`, `410`,
-// and `422`). Refreshable auth/revalidation rejections (`IsRefreshableAuthRejection`) and
-// transient throttling/timeout responses (`408`, `429`), as well as `403` responses whose
-// error body could not be read (and therefore cannot distinguish wrong-instance rejection
-// from refreshable `group_revalidation_required`), are NOT permanent client rejections.
+// rejection from Control that cannot succeed on retry after credential refresh or backoff.
 func IsPermanentClientRejection(err error) bool {
-	var apiErr *control.APIError
-	if !errors.As(err, &apiErr) {
-		return false
-	}
-	if apiErr.Status < 400 || apiErr.Status >= 500 {
-		return false
-	}
-	if IsRefreshableAuthRejection(err) {
-		return false
-	}
-	if apiErr.Status == 403 && apiErr.BodyReadErr != nil {
-		return false
-	}
-	switch apiErr.Status {
-	case 408, 429:
-		return false
-	default:
-		return true
-	}
+	return control.IsPermanentRejection(err)
 }
 
 // IsTerminalGraceExpired reports whether err is Control's definitive `409 terminal_grace_expired`

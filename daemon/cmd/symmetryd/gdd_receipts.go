@@ -23,7 +23,7 @@ const (
 )
 
 // gddSettlementKeyPrefix isolates deferred GDD run settlement records from publication's
-// `StoreJournal` rows (which are keyed by bare `action_key`) so readback/reconcile updates
+// journal rows (which are keyed by bare `action_key`) so readback/reconcile updates
 // in `Publisher.reconcileFound` can NEVER overwrite deferred run settlement metadata (P1-01).
 const gddSettlementKeyPrefix = "gdd_settlement:"
 
@@ -38,21 +38,10 @@ type deferredGddRunSettlement struct {
 	RuntimeEpoch int64  `json:"runtime_epoch"`
 }
 
-// isPermanentClientRejection reports whether Control definitively rejected a receipt at
-// the business/schema layer (including wrong-instance `403 unauthorized_credential_class`,
-// excluding refreshable auth/revalidation denials and 408/429 transient responses).
-func isPermanentClientRejection(err error) bool {
-	return replay.IsPermanentClientRejection(err)
-}
-
-// isKnownNotAdmitted reports whether the first AdmitGddIntent response proves Control did
-// NOT commit admission (any HTTP 4xx response, including pre-controller 401/403 auth or
-// revalidation denials as well as 400/404/409/422 business/schema rejections). Only an
-// ambiguous first outcome (transport error, timeout, or HTTP 5xx) may have committed
-// server-side before the reply was lost and therefore requires retry/reconciliation.
+// isKnownNotAdmitted reports whether Control definitively rejected the first
+// admission attempt, so retrying would only repeat a known non-commit.
 func isKnownNotAdmitted(err error) bool {
-	var apiErr *control.APIError
-	return errors.As(err, &apiErr) && apiErr.Status >= 400 && apiErr.Status < 500
+	return control.IsClientRejection(err)
 }
 
 // deferGddStageSettlement durably records the run-to-effect settlement binding under the
@@ -300,7 +289,7 @@ func submitDurableStageReceipt(
 		journaled = true
 	}
 	if _, err := rt.client.SubmitReceipt(ctx, rt.token, "external_effect", actionKey, payload); err != nil {
-		if isPermanentClientRejection(err) {
+		if control.IsPermanentRejection(err) {
 			if journaled {
 				_ = rt.store.RecordDeliveryAttempt(ctx, outboxID)
 				if deferredPersisted {
@@ -383,7 +372,7 @@ func replayPendingGddEffectOutbox(ctx context.Context, rt *daemonRuntime, limit 
 			}
 			if _, err := rt.client.SubmitReceipt(ctx, rt.token, prefix, actionKey, item.Payload); err != nil {
 				_ = rt.store.RecordDeliveryAttempt(ctx, item.ID)
-				if isPermanentClientRejection(err) {
+				if control.IsPermanentRejection(err) {
 					if settleErr := finalizeDeferredEffectOutboxItem(ctx, rt, item.ID, actionKey, false); settleErr != nil {
 						errs = append(errs, settleErr)
 					}

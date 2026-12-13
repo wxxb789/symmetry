@@ -11,6 +11,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/wxxb789/symmetry/daemon/internal/phx"
 )
 
 type fakeSocket struct {
@@ -100,48 +102,50 @@ func TestClientJoinsFromPersistedCursorAndAppliesSnapshot(t *testing.T) {
 
 func TestClientAcknowledgesCommandsOverTheSocket(t *testing.T) {
 	relay := NewRelay("room-1", &fakeCursorStore{receipts: map[string]string{}}, &fakeSink{})
-	socket := &fakeSocket{}
+	socket := newDuplexFakeSocket()
 	client := NewClient("http://127.0.0.1:4000", "token", "room-1", relay, func(context.Context, string, []string, http.Header) (Socket, error) {
 		return socket, nil
 	})
-	client.socket = socket
-	client.joinRef = "0"
+	client.Heartbeat = time.Hour
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	sessionDone := make(chan error, 1)
+	go func() { sessionDone <- client.session(ctx) }()
+	<-socket.outCh
+	socket.inCh <- []byte(`["1","1","workroom:room-1","phx_reply",{"status":"ok","response":{"schema_version":"symmetry.v2.workroom_join","mode":"snapshot","workroom_id":"0193ad10-0000-7000-8000-000000000001","cut_seq":0,"redaction_version":0,"active_turns":[],"snapshot":{"driver":null,"worktree_claim":null,"contract_revision":null,"plan":[],"gdd_stage":null,"recent_events":[],"finalized_turns":[]}}}]`)
+	waitFor(t, 2*time.Second, func() bool { return client.currentChannel() != nil })
 
 	// Correlated ACK waits for the matching phx_reply frame (P1-07).
 	done := make(chan error, 1)
 	go func() {
 		done <- client.AckCommandOutcome(context.Background(), Command{RunID: "run-1", CommandSeq: 3, ID: "cmd-3"}, "applied")
 	}()
-	deadline := time.Now().Add(2 * time.Second)
-	for time.Now().Before(deadline) {
-		socket.mu.Lock()
-		n := len(socket.writes)
-		socket.mu.Unlock()
-		if n > 0 {
-			break
+	var ackFrame []any
+	select {
+	case raw := <-socket.outCh:
+		if err := json.Unmarshal(raw, &ackFrame); err != nil {
+			t.Fatalf("decode ack: %v", err)
 		}
-		time.Sleep(5 * time.Millisecond)
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for ack frame")
 	}
-	if err := client.handleFrame(context.Background(), "0", []byte(`["0","1","workroom:room-1","phx_reply",{"status":"ok","response":{}}]`)); err != nil {
-		t.Fatalf("handle ack reply: %v", err)
-	}
+	ackRef, _ := ackFrame[1].(string)
+	socket.inCh <- []byte(`["1","` + ackRef + `","workroom:room-1","phx_reply",{"status":"ok","response":{}}]`)
 	if err := <-done; err != nil {
 		t.Fatalf("ack: %v", err)
 	}
-	if len(socket.writes) != 1 {
-		t.Fatalf("writes = %d", len(socket.writes))
-	}
 
-	var frame []any
-	if err := json.Unmarshal(socket.writes[0], &frame); err != nil {
-		t.Fatalf("decode ack: %v", err)
+	if ackFrame[3] != "run:command_ack" {
+		t.Fatalf("event = %v", ackFrame[3])
 	}
-	if frame[3] != "run:command_ack" {
-		t.Fatalf("event = %v", frame[3])
-	}
-	payload := frame[4].(map[string]any)
+	payload := ackFrame[4].(map[string]any)
 	if payload["command_id"] != "cmd-3" || payload["command_seq"].(float64) != 3 || payload["outcome"] != "applied" {
 		t.Fatalf("payload = %v", payload)
+	}
+	cancel()
+	if err := <-sessionDone; !errors.Is(err, context.Canceled) {
+		t.Fatalf("session err = %v", err)
 	}
 }
 
@@ -399,33 +403,35 @@ func waitFor(t *testing.T, timeout time.Duration, condition func() bool) {
 	}
 }
 
-func TestNextBackoffDoublesAndCaps(t *testing.T) {
-	if got := nextBackoff(5*time.Millisecond, 5*time.Millisecond, 40*time.Millisecond); got != 10*time.Millisecond {
+func TestClientBackoffPolicyDoublesAndCaps(t *testing.T) {
+	policy := phx.Backoff{Min: 5 * time.Millisecond, Max: 40 * time.Millisecond}.Normalize(200*time.Millisecond, 5*time.Second)
+	if got := policy.Next(5 * time.Millisecond); got != 10*time.Millisecond {
 		t.Fatalf("first backoff = %v", got)
 	}
-	if got := nextBackoff(20*time.Millisecond, 5*time.Millisecond, 40*time.Millisecond); got != 40*time.Millisecond {
+	if got := policy.Next(20 * time.Millisecond); got != 40*time.Millisecond {
 		t.Fatalf("capped backoff = %v", got)
 	}
-	if got := nextBackoff(40*time.Millisecond, 5*time.Millisecond, 40*time.Millisecond); got != 40*time.Millisecond {
-		t.Fatalf("upper cap = %v", got)
-	}
-	if got := nextBackoff(time.Millisecond, 5*time.Millisecond, 40*time.Millisecond); got != 5*time.Millisecond {
+	if got := policy.Next(time.Millisecond); got != 5*time.Millisecond {
 		t.Fatalf("lower floor = %v", got)
 	}
 }
 
-func TestNormalizeBackoffDefaults(t *testing.T) {
-	if min, max := normalizeBackoff(0, 0, 200*time.Millisecond, 5*time.Second); min != 200*time.Millisecond || max != 5*time.Second {
-		t.Fatalf("zero bounds = %v/%v", min, max)
+func TestClientBackoffPolicyDefaults(t *testing.T) {
+	policy := phx.Backoff{}.Normalize(200*time.Millisecond, 5*time.Second)
+	if policy.Min != 200*time.Millisecond || policy.Max != 5*time.Second {
+		t.Fatalf("zero bounds = %v/%v", policy.Min, policy.Max)
 	}
-	if min, max := normalizeBackoff(-time.Second, 10*time.Millisecond, 200*time.Millisecond, 5*time.Second); min != 200*time.Millisecond || max != 5*time.Second {
-		t.Fatalf("negative/inverted bounds = %v/%v", min, max)
+	policy = phx.Backoff{Min: -time.Second, Max: 10 * time.Millisecond}.Normalize(200*time.Millisecond, 5*time.Second)
+	if policy.Min != 200*time.Millisecond || policy.Max != 5*time.Second {
+		t.Fatalf("negative/inverted bounds = %v/%v", policy.Min, policy.Max)
 	}
-	if min, max := normalizeBackoff(10*time.Second, 0, 200*time.Millisecond, 5*time.Second); min != 10*time.Second || max != 10*time.Second {
-		t.Fatalf("max below min bounds = %v/%v", min, max)
+	policy = phx.Backoff{Min: 10 * time.Second}.Normalize(200*time.Millisecond, 5*time.Second)
+	if policy.Max != 10*time.Second {
+		t.Fatalf("max below min = %v", policy.Max)
 	}
-	if min, max := normalizeBackoff(time.Second, 2*time.Second, 200*time.Millisecond, 5*time.Second); min != time.Second || max != 2*time.Second {
-		t.Fatalf("valid bounds = %v/%v", min, max)
+	policy = phx.Backoff{Min: time.Second, Max: 2 * time.Second}.Normalize(200*time.Millisecond, 5*time.Second)
+	if policy.Min != time.Second || policy.Max != 2*time.Second {
+		t.Fatalf("valid bounds = %v/%v", policy.Min, policy.Max)
 	}
 }
 
@@ -519,63 +525,27 @@ func TestCommandQueueDeduplicatesAndCaps(t *testing.T) {
 	}
 }
 
-func TestClientHeartbeatWriteFailureClearsPullRef(t *testing.T) {
-	sock := newScriptedSocket()
-	sock.failWriteAt = 2
-	client := NewClient("http://127.0.0.1:4000", "tok", "room-1", nil, nil)
-	client.socket = sock
-	client.joinRef = "1"
-	client.Heartbeat = 5 * time.Millisecond
-
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	done := make(chan error, 1)
-	go func() { done <- client.heartbeat(ctx, sock) }()
-
-	select {
-	case err := <-done:
-		if !errors.Is(err, errScriptedWrite) {
-			t.Fatalf("heartbeat err = %v", err)
-		}
-	case <-time.After(time.Second):
-		t.Fatal("heartbeat did not stop after write failure")
-	}
-
-	client.mu.Lock()
-	leaked := len(client.pullRef)
-	client.mu.Unlock()
-	if leaked != 0 {
-		t.Fatalf("leaked pullRef entries = %d", leaked)
-	}
-}
-
 func TestHeartbeatPrunesStalePullRefEntries(t *testing.T) {
-	sock := newScriptedSocket()
 	client := NewClient("http://127.0.0.1:4000", "tok", "room-1", nil, nil)
-	client.socket = sock
-	client.joinRef = "1"
 	client.Heartbeat = 10 * time.Millisecond
+	now := time.Now()
 	client.mu.Lock()
-	client.pullRef["stale"] = pullRefEntry{kind: "commands", at: time.Now().Add(-time.Hour)}
+	client.pullRef["stale"] = pullRefEntry{kind: "commands", at: now.Add(-time.Hour)}
+	client.pullRef["fresh"] = pullRefEntry{kind: "events", at: now}
+	client.prunePullRefLocked(now)
+	_, stale := client.pullRef["stale"]
+	_, fresh := client.pullRef["fresh"]
 	client.mu.Unlock()
-
-	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan error, 1)
-	go func() { done <- client.heartbeat(ctx, sock) }()
-	waitFor(t, time.Second, func() bool {
-		client.mu.Lock()
-		defer client.mu.Unlock()
-		_, stale := client.pullRef["stale"]
-		return !stale && len(client.pullRef) > 0
-	})
-	cancel()
-	if err := <-done; err != nil {
-		t.Fatalf("heartbeat err = %v", err)
+	if stale {
+		t.Fatal("stale pull ref survived pruning")
+	}
+	if !fresh {
+		t.Fatal("fresh pull ref was pruned")
 	}
 }
 
 func TestClientSessionExitsPromptlyOnContextCancel(t *testing.T) {
-	sock := newScriptedSocket()
+	sock := newScriptedSocket([]byte(`["1","1","workroom:room-1","phx_reply",{"status":"ok","response":{"schema_version":"symmetry.v2.workroom_join","mode":"snapshot","workroom_id":"0193ad10-0000-7000-8000-000000000001","cut_seq":0,"redaction_version":0,"active_turns":[],"snapshot":{"driver":null,"worktree_claim":null,"contract_revision":null,"plan":[],"gdd_stage":null,"recent_events":[],"finalized_turns":[]}}}]`))
 	client := NewClient("http://127.0.0.1:4000", "tok", "room-1", nil, func(context.Context, string, []string, http.Header) (Socket, error) {
 		return sock, nil
 	})

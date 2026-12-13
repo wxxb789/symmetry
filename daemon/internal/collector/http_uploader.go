@@ -9,17 +9,12 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"net/url"
-	"strings"
-	"time"
 	"unicode/utf8"
+
+	"github.com/wxxb789/symmetry/daemon/internal/control"
 )
 
-const (
-	uploadResponseLimit = 64 << 10
-	uploadContentType   = "application/json"
-	defaultIngestPath   = "/api/v2/archive/ingest"
-)
+const uploadResponseLimit = 64 << 10
 
 var (
 	// ErrUploadRejected marks a control-side rejection. Permanent record
@@ -29,123 +24,69 @@ var (
 	ErrUploadUnauthorized = errors.New("collector: archive ingest credential rejected")
 )
 
-// UploadRejection is one non-2xx control response.
-type UploadRejection struct {
-	Status int
-	Code   string
-	Detail string
-}
-
-func (e *UploadRejection) Error() string {
-	if e.Code != "" {
-		return fmt.Sprintf("%s: status %d code %s", ErrUploadRejected, e.Status, e.Code)
-	}
-	return fmt.Sprintf("%s: status %d", ErrUploadRejected, e.Status)
-}
-
-func (e *UploadRejection) Is(target error) bool { return target == ErrUploadRejected }
-
-// HTTPUploader posts compressed ArchiveIngestRequest batches.
+// HTTPUploader posts compressed ArchiveIngestRequest batches through the single
+// control transport.
 type HTTPUploader struct {
-	endpoint      *url.URL
+	client        *control.Client
 	instanceToken string
-	client        *http.Client
 }
 
-// HTTPUploaderOptions configures the control ingest endpoint.
+// HTTPUploaderOptions configures the control ingest credential.
 type HTTPUploaderOptions struct {
 	BaseURL       string
 	InstanceToken string
-	Path          string
 	Client        *http.Client
 }
 
 // NewHTTPUploader validates the control URL and builds a redirect-free client.
 func NewHTTPUploader(options HTTPUploaderOptions) (*HTTPUploader, error) {
-	parsed, err := url.Parse(options.BaseURL)
-	if err != nil {
-		return nil, fmt.Errorf("collector: parse control URL: %w", err)
-	}
-	if parsed.Scheme != "http" && parsed.Scheme != "https" {
-		return nil, errors.New("collector: control URL must use http or https")
-	}
-	if parsed.Scheme == "http" && !isLoopbackHost(parsed.Hostname()) {
-		return nil, errors.New("collector: control URL must use https outside loopback")
-	}
 	if options.InstanceToken == "" {
 		return nil, errors.New("collector: instance token is required")
 	}
-	path := options.Path
-	if path == "" {
-		path = defaultIngestPath
+	client, err := control.NewWithHTTPClient(options.BaseURL, options.Client)
+	if err != nil {
+		return nil, fmt.Errorf("collector: %w", err)
 	}
-	endpoint := *parsed
-	endpoint.Path = strings.TrimRight(parsed.Path, "/") + path
-	endpoint.RawQuery = ""
-
-	client := options.Client
-	if client == nil {
-		client = &http.Client{
-			Timeout: 30 * time.Second,
-			CheckRedirect: func(*http.Request, []*http.Request) error {
-				return http.ErrUseLastResponse
-			},
-		}
-	}
-
-	return &HTTPUploader{endpoint: &endpoint, instanceToken: options.InstanceToken, client: client}, nil
+	return &HTTPUploader{client: client, instanceToken: options.InstanceToken}, nil
 }
 
-// Upload validates the wire caps locally and returns nil only after control
-// durably acknowledged the exact batch id.
+// Upload validates the wire caps and request contract locally and returns nil
+// only after control durably acknowledged the exact batch id.
 func (u *HTTPUploader) Upload(ctx context.Context, batch EncodedBatch) error {
 	rawRequest, err := validateEncodedBatch(batch)
 	if err != nil {
 		return err
+	}
+	if err := u.client.ValidateContract("archive-ingest-request", rawRequest); err != nil {
+		return fmt.Errorf("%w: %v", ErrInvalidBatch, err)
 	}
 	expectedReq, err := decodeExpectedRequestForAck(rawRequest, batch)
 	if err != nil {
 		return err
 	}
 
-	request, err := http.NewRequestWithContext(ctx, http.MethodPost, u.endpoint.String(), bytes.NewReader(batch.Payload))
+	body, err := u.client.ArchiveIngest(ctx, u.instanceToken, batch.Payload)
 	if err != nil {
-		return err
-	}
-	request.Header.Set("content-type", uploadContentType)
-	request.Header.Set("content-encoding", "gzip")
-	request.Header.Set("accept", "application/json")
-	request.Header.Set("authorization", "Bearer "+u.instanceToken)
-
-	response, err := u.client.Do(request)
-	if err != nil {
+		var protocolErr *control.ProtocolError
+		if errors.As(err, &protocolErr) && protocolErr.Status >= 400 && protocolErr.BodyReadErr == nil {
+			switch {
+			case control.IsUnauthorized(err):
+				return fmt.Errorf("%w: %w", ErrUploadUnauthorized, err)
+			case control.IsPermanentRejection(err):
+				return &PermanentRejectError{Reason: "control rejected archive batch", Err: err}
+			default:
+				return fmt.Errorf("%w: %w", ErrUploadRejected, err)
+			}
+		}
 		return fmt.Errorf("collector: upload batch %s: %w: %w", batch.BatchID, ErrUploadOutcomeUncertain, err)
-	}
-	defer response.Body.Close()
-	body, readErr := io.ReadAll(io.LimitReader(response.Body, uploadResponseLimit+1))
-	if readErr != nil {
-		return fmt.Errorf("collector: read ingest response for batch %s: %w: %w", batch.BatchID, ErrUploadOutcomeUncertain, readErr)
 	}
 	if len(body) > uploadResponseLimit {
 		return fmt.Errorf("collector: ingest response for batch %s exceeds %d bytes: %w", batch.BatchID, uploadResponseLimit, ErrUploadOutcomeUncertain)
 	}
-
-	if response.StatusCode >= 200 && response.StatusCode <= 299 {
-		if err := validateIngestResponseBody(body, batch.BatchID, expectedReq); err != nil {
-			return fmt.Errorf("%w: %w", ErrUploadOutcomeUncertain, err)
-		}
-		return nil
+	if err := validateIngestResponseBody(body, batch.BatchID, expectedReq); err != nil {
+		return fmt.Errorf("%w: %w", ErrUploadOutcomeUncertain, err)
 	}
-
-	rejection := &UploadRejection{Status: response.StatusCode, Code: errorCode(body), Detail: strings.TrimSpace(string(body))}
-	switch {
-	case response.StatusCode == http.StatusUnauthorized || response.StatusCode == http.StatusForbidden:
-		return fmt.Errorf("%w: %w", ErrUploadUnauthorized, rejection)
-	case permanentRejectionStatus(response.StatusCode):
-		return &PermanentRejectError{Reason: "control rejected archive batch", Err: rejection}
-	default:
-		return rejection
-	}
+	return nil
 }
 
 // IsTransientUploadError reports whether retrying the same durable stage can
@@ -154,29 +95,17 @@ func IsTransientUploadError(err error) bool {
 	if err == nil {
 		return false
 	}
-	if errors.Is(err, ErrDiskFull) {
-		return true
-	}
 	if IsTerminalReject(err) {
 		return false
 	}
-	var rejection *UploadRejection
-	if errors.As(err, &rejection) {
-		return rejection.Status == http.StatusRequestTimeout ||
-			rejection.Status == http.StatusTooManyRequests ||
-			rejection.Status >= 500
+	if errors.Is(err, ErrDiskFull) {
+		return true
+	}
+	var protocolErr *control.ProtocolError
+	if errors.As(err, &protocolErr) {
+		return control.IsRetryable(err)
 	}
 	return true
-}
-
-func permanentRejectionStatus(status int) bool {
-	switch status {
-	case http.StatusBadRequest, http.StatusNotFound, http.StatusConflict,
-		http.StatusGone, http.StatusRequestEntityTooLarge, http.StatusUnprocessableEntity:
-		return true
-	default:
-		return false
-	}
 }
 
 func validateEncodedBatch(batch EncodedBatch) ([]byte, error) {
@@ -209,29 +138,6 @@ func validateEncodedBatch(batch EncodedBatch) ([]byte, error) {
 		return nil, ErrDecompressedBatchTooLarge
 	}
 	return raw, nil
-}
-
-func errorCode(body []byte) string {
-	var payload struct {
-		Error string `json:"error"`
-		Code  string `json:"code"`
-	}
-	if err := json.Unmarshal(body, &payload); err != nil {
-		return ""
-	}
-	if payload.Error != "" {
-		return payload.Error
-	}
-	return payload.Code
-}
-
-func isLoopbackHost(host string) bool {
-	switch strings.ToLower(host) {
-	case "localhost", "127.0.0.1", "::1":
-		return true
-	default:
-		return false
-	}
 }
 
 type archiveIngestResponse struct {

@@ -298,7 +298,7 @@ func TestP101DeferredSettlement503Then409And503Then200AndUncertainAdmit409(t *te
 //     failing outbox scrub/enqueue during `prepareDeferredGddRunTerminal`) MUST abort WITHOUT
 //     acknowledging the `external_effect` row or marking `gdd_settlement:<actionKey>` settled,
 //     so the subsequent recovery succeeds with zero lost settlements!
-//  3. Publication's `StoreJournal` updating bare `action_key` (e.g. `Publisher.reconcileFound`
+//  3. Publication updating the bare `action_key` (e.g. `Publisher.reconcileFound`
 //     writing `kind=publish, phase=settled`) MUST NOT clobber `gdd_settlement:<actionKey>`!
 func TestP101RecoverRunnerAndCrashFaultAndJournalNamespaceIsolation(t *testing.T) {
 	const (
@@ -484,7 +484,7 @@ func TestP101RecoverRunnerAndCrashFaultAndJournalNamespaceIsolation(t *testing.T
 	}
 
 	// 1. Initial 503 -> leaves BOTH `external_effect` outbox row AND `gdd_settlement:<actionKey>`,
-	//    AND publication's `StoreJournal` updating bare `actionKey` MUST NOT clobber the settlement!
+	//    AND publication updating the bare `actionKey` MUST NOT clobber the settlement!
 	run1 := "0193ad10-0000-7000-8000-000000000401"
 	runID = run1
 	actionKey = "gdd:stage:publish:r11_recover_and_namespace"
@@ -497,8 +497,14 @@ func TestP101RecoverRunnerAndCrashFaultAndJournalNamespaceIsolation(t *testing.T
 	}
 
 	// Simulate `Publisher.reconcileFound` writing `kind=publish, phase=settled` to bare `actionKey`!
-	pubJournal := gdd.StoreJournal{Store: store}
-	if err := pubJournal.SetPhase(context.Background(), actionKey, "publish", state.EffectPhaseSettled, gdd.StateAlreadyIssued, "PR verified"); err != nil {
+	pubJournal := store
+	if err := pubJournal.UpsertExternalEffectJournal(context.Background(), state.ExternalEffectJournal{
+		ActionKey: actionKey,
+		Kind:      "publish",
+		Phase:     state.EffectPhaseSettled,
+		State:     gdd.StateAlreadyIssued,
+		Detail:    "PR verified",
+	}); err != nil {
 		t.Fatal(err)
 	}
 	// Verify bare publication row AND prefixed settlement row coexist independently!
@@ -508,7 +514,7 @@ func TestP101RecoverRunnerAndCrashFaultAndJournalNamespaceIsolation(t *testing.T
 	}
 	settleRow, err := store.GetExternalEffectJournal(context.Background(), gddSettlementKey(actionKey))
 	if err != nil || settleRow == nil || settleRow.Kind != "gdd_stage_settlement" || settleRow.Phase != "pending_receipt" {
-		t.Fatalf("publication StoreJournal clobbered deferred settlement row! got %+v err=%v", settleRow, err)
+		t.Fatalf("publication journal clobbered deferred settlement row! got %+v err=%v", settleRow, err)
 	}
 
 	// Close & reopen SQLite to simulate a process restart, then run `replay.Runner` (exact `symmetryd recover` wiring)!

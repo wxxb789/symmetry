@@ -13,6 +13,8 @@ import (
 	"path/filepath"
 	"sync"
 
+	"github.com/wxxb789/symmetry/daemon/internal/oslock"
+	"github.com/wxxb789/symmetry/daemon/internal/sqlitecfg"
 	"modernc.org/sqlite"
 )
 
@@ -32,7 +34,7 @@ type SQLiteCursorStore struct {
 	path     string
 	writeDB  *sql.DB
 	readDB   *sql.DB
-	lockFile *os.File
+	lockFile *oslock.Lock
 	mu       sync.Mutex
 }
 
@@ -47,25 +49,27 @@ func OpenSQLiteCursorStore(path string) (*SQLiteCursorStore, error) {
 		return nil, fmt.Errorf("collector: create sqlite directory: %w", err)
 	}
 
-	lockFile, err := acquireExclusiveFileLock(path + ".lock")
+	lockFile, err := oslock.Acquire(path+".lock", oslock.NonBlocking)
+	if errors.Is(err, oslock.ErrHeld) {
+		return nil, fmt.Errorf("%w: %s", ErrCollectorLockHeld, path)
+	}
 	if err != nil {
 		return nil, err
 	}
 
-	dsn := "file:" + filepath.ToSlash(path) +
-		"?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=synchronous(FULL)&_pragma=foreign_keys(ON)"
+	dsn := sqlitecfg.DSN(path)
 
 	writeDB, err := sql.Open("sqlite", dsn)
 	if err != nil {
-		_ = releaseExclusiveFileLock(lockFile)
+		_ = lockFile.Release()
 		return nil, err
 	}
 	writeDB.SetMaxOpenConns(1)
 
-	readDB, err := sql.Open("sqlite", dsn)
+	readDB, err := sql.Open("sqlite", sqlitecfg.ReadDSN(path))
 	if err != nil {
 		_ = writeDB.Close()
-		_ = releaseExclusiveFileLock(lockFile)
+		_ = lockFile.Release()
 		return nil, err
 	}
 	readDB.SetMaxOpenConns(4)
@@ -408,7 +412,7 @@ func (s *SQLiteCursorStore) Close() error {
 	_, cpErr := s.Checkpoint(ctx)
 	readErr := s.readDB.Close()
 	writeErr := s.writeDB.Close()
-	lockErr := releaseExclusiveFileLock(s.lockFile)
+	lockErr := s.lockFile.Release()
 	s.lockFile = nil
 	return errors.Join(cpErr, readErr, writeErr, lockErr)
 }

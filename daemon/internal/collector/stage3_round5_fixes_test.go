@@ -11,6 +11,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/wxxb789/symmetry/daemon/internal/control"
 )
 
 // P1-2: Restore lower-bound rejection `gotTurn.IncarnationSeq < expTurn.incarnationSeq`
@@ -20,7 +22,7 @@ import (
 // `incarnation_seq = 1`.
 func TestHTTPUploaderRejectsImpossibleControlIncarnationLowerBound(t *testing.T) {
 	const batchID = "11111111-1111-4111-8111-111111111111"
-	reqBody := []byte(`{"schema_version":"symmetry.v2.archive_ingest_request","batch_id":"` + batchID + `","instance_id":"11111111-1111-4111-8111-111111111111","sessions":[{"harness_kind":"claude_code","native_session_id":"sess-lb","turns":[{"incarnation_seq":2,"turn_seq":1}]}]}`)
+	reqBody := []byte(`{"schema_version":"symmetry.v2.archive_ingest_request","batch_id":"` + batchID + `","instance_id":"11111111-1111-4111-8111-111111111111","sessions":[{"harness_kind":"claude_code","native_session_id":"sess-lb","origin":"symmetry_run","started_at":"2026-12-01T10:00:00Z","last_activity_at":"2026-12-01T10:00:00Z","turns":[{"incarnation_seq":2,"turn_seq":1,"role":"user","content_text":"hi","content_sha256":"8f434346648f6b96df89dda901c5176b10a6d83961dd3c1ac88b59b2dc327aa4"}]}]}`)
 
 	impossibleAck := []byte(`{"schema_version":"symmetry.v2.archive_ingest_response","batch_id":"` + batchID + `","replayed":false,"sessions":[{"session_id":"aaaaaaaa-aaaa-4aaa-8aaa-000000000010","harness_kind":"claude_code","native_session_id":"sess-lb","incarnation_seq":1,"turns":[{"turn_id":"bbbbbbbb-bbbb-4bbb-8bbb-000000000010","source_incarnation_seq":2,"incarnation_seq":1,"turn_seq":1,"replayed":false}]}]}`)
 
@@ -276,8 +278,8 @@ func TestEngineSettleFailurePreservesInFlightMarkerAndBlocksRevokedDiscard(t *te
 
 	// A retry that hits HTTP 503 or 401 MUST NOT clear the prior ambiguous in_flight_batch!
 	for _, retryErr := range []error{
-		&UploadRejection{Status: http.StatusServiceUnavailable, Code: "unavailable"},
-		errors.Join(ErrUploadUnauthorized, &UploadRejection{Status: http.StatusUnauthorized, Code: "unauthorized"}),
+		&control.ProtocolError{Status: http.StatusServiceUnavailable, Code: "unavailable"},
+		errors.Join(ErrUploadUnauthorized, &control.ProtocolError{Status: http.StatusUnauthorized, Code: "unauthorized"}),
 	} {
 		retryEng, err := NewEngine(EngineOptions{
 			InstanceID: "11111111-1111-4111-8111-111111111111",
@@ -400,7 +402,7 @@ func TestEnginePreservesUnresolvedOversizedStageOnTerminalRetry(t *testing.T) {
 		default:
 			return &PermanentRejectError{
 				Reason: "control rejected archive batch",
-				Err:    &UploadRejection{Status: http.StatusRequestEntityTooLarge, Code: "compressed_body_too_large"},
+				Err:    &control.ProtocolError{Status: http.StatusRequestEntityTooLarge, Code: "compressed_body_too_large"},
 			}
 		}
 	})

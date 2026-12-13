@@ -480,7 +480,7 @@ func TestReadOnlyIsolationAndLiveAbortConsumer(t *testing.T) {
 	}))
 	defer approvalServer.Close()
 	rt := newTestRuntime(t, approvalServer, "sym_inst_tok")
-	emptyBridge, err := newSupervisedTurnBridge(testRunID, "turn-unobserved", "room-1", "sym_run_tok", "codex", false, false, false, sink, rt, rt.boundary, nil)
+	emptyBridge, err := newSupervisedTurnBridge(testRunID, "turn-unobserved", "0193ad10-0000-7000-8000-0000000000f1", "sym_run_tok", "codex", false, false, false, sink, rt, rt.boundary, nil)
 	if err != nil {
 		t.Fatalf("newSupervisedTurnBridge: %v", err)
 	}
@@ -496,7 +496,7 @@ func TestReadOnlyIsolationAndLiveAbortConsumer(t *testing.T) {
 	if err != nil {
 		t.Fatalf("stdout pipe: %v", err)
 	}
-	liveBridge, err := newSupervisedTurnBridge(testRunID, "turn-bridge", "room-1", "sym_run_tok", "codex", true, true, true, sink, rt, rt.boundary, inW)
+	liveBridge, err := newSupervisedTurnBridge(testRunID, "turn-bridge", "0193ad10-0000-7000-8000-0000000000f1", "sym_run_tok", "codex", true, true, true, sink, rt, rt.boundary, inW)
 	if err != nil {
 		t.Fatalf("newSupervisedTurnBridge live: %v", err)
 	}
@@ -595,7 +595,7 @@ func TestReadOnlyIsolationAndLiveAbortConsumer(t *testing.T) {
 	}
 	// 1. Codex 0.175.0: real `thread.started` + `{"type":"turn.started"}` + `{"type":"turn.completed","usage":{...}}`
 	// succeeds cleanly on nativeSeedBound=true, while mismatched explicit thread_id or missing thread.started fails closed!
-	codexB, err := newSupervisedTurnBridge(testRunID, "t-c", "room-1", "tok", "codex", true, true, true, sink, rt, rt.boundary, nil)
+	codexB, err := newSupervisedTurnBridge(testRunID, "t-c", "0193ad10-0000-7000-8000-0000000000f1", "tok", "codex", true, true, true, sink, rt, rt.boundary, nil)
 	if err != nil {
 		t.Fatalf("codex bridge: %v", err)
 	}
@@ -611,7 +611,7 @@ func TestReadOnlyIsolationAndLiveAbortConsumer(t *testing.T) {
 	if tools, st := codexB.ObservedToolEvidence(); tools != nil || st != "unknown" {
 		t.Fatalf("expected mismatched turn.completed to stay unknown, got (%v, %q)", tools, st)
 	}
-	codexOK, _ := newSupervisedTurnBridge(testRunID, "t-c-ok", "room-1", "tok", "codex", true, true, true, sink, rt, rt.boundary, nil)
+	codexOK, _ := newSupervisedTurnBridge(testRunID, "t-c-ok", "0193ad10-0000-7000-8000-0000000000f1", "tok", "codex", true, true, true, sink, rt, rt.boundary, nil)
 	codexOK.BindExpectedSeed(1, strings.Repeat("b", 64))
 	_ = codexOK.Drain(ctx, strings.NewReader(
 		`{"type":"thread.started","thread_id":"codex-thr-real"}`+"\n"+
@@ -626,7 +626,7 @@ func TestReadOnlyIsolationAndLiveAbortConsumer(t *testing.T) {
 		t.Fatalf("codex real session = %q, want codex-thr-real", codexOK.ObservedNativeSessionID())
 	}
 	// Without thread.started, bare turn.started + turn.completed MUST stay unknown!
-	codexNoThread, _ := newSupervisedTurnBridge(testRunID, "t-c-nt", "room-1", "tok", "codex", true, true, true, sink, rt, rt.boundary, nil)
+	codexNoThread, _ := newSupervisedTurnBridge(testRunID, "t-c-nt", "0193ad10-0000-7000-8000-0000000000f1", "tok", "codex", true, true, true, sink, rt, rt.boundary, nil)
 	codexNoThread.BindExpectedSeed(1, strings.Repeat("b", 64))
 	_ = codexNoThread.Drain(ctx, strings.NewReader(`{"type":"turn.started"}`+"\n"+`{"type":"turn.completed","usage":{}}`+"\n"))
 	if err := codexNoThread.WaitSeedConsumed(ctx, 10*time.Millisecond); err == nil {
@@ -637,7 +637,7 @@ func TestReadOnlyIsolationAndLiveAbortConsumer(t *testing.T) {
 	}
 	// 2. Claude Code 2.1.340: real `system/init` (NO seed_sha256!), nested `tool_use` blocks inside
 	// `assistant.message.content`, session_id checking, and NO_REPLY deduplication!
-	claudeB, err := newSupervisedTurnBridge(testRunID, "t-cl", "room-1", "tok", "claude_code", true, true, true, sink, rt, rt.boundary, nil)
+	claudeB, err := newSupervisedTurnBridge(testRunID, "t-cl", "0193ad10-0000-7000-8000-0000000000f1", "tok", "claude_code", true, true, true, sink, rt, rt.boundary, nil)
 	if err != nil {
 		t.Fatalf("claude bridge: %v", err)
 	}
@@ -662,7 +662,7 @@ func TestReadOnlyIsolationAndLiveAbortConsumer(t *testing.T) {
 		t.Fatalf("expected nested Claude tool_use [Edit Bash] (ignoring mismatched session frame), got (%v, %q)", tools, st)
 	}
 	// 3. Custom pipe protocol (!nativeSeedBound) still requires exact seed_sha256 on seed_ack!
-	pipeB, _ := newSupervisedTurnBridge(testRunID, "t-pipe", "room-1", "tok", "custom", false, false, false, sink, rt, rt.boundary, nil)
+	pipeB, _ := newSupervisedTurnBridge(testRunID, "t-pipe", "0193ad10-0000-7000-8000-0000000000f1", "tok", "custom", false, false, false, sink, rt, rt.boundary, nil)
 	pipeSHA := strings.Repeat("d", 64)
 	pipeB.BindExpectedSeed(1, pipeSHA)
 	_ = pipeB.Drain(ctx, strings.NewReader(
@@ -678,7 +678,7 @@ func TestReadOnlyIsolationAndLiveAbortConsumer(t *testing.T) {
 		t.Fatalf("expected exact seed_ack on custom pipe route to succeed: %v", err)
 	}
 	// 3. P1-R10-01: Invalid/secret-like whitespace session ID MUST be rejected at parse time!
-	badSessB, _ := newSupervisedTurnBridge(testRunID, "t-bad", "room-1", "tok", "codex", true, true, true, sink, rt, rt.boundary, nil)
+	badSessB, _ := newSupervisedTurnBridge(testRunID, "t-bad", "0193ad10-0000-7000-8000-0000000000f1", "tok", "codex", true, true, true, sink, rt, rt.boundary, nil)
 	_ = badSessB.Drain(ctx, strings.NewReader(`{"type":"thread.started","thread_id":"secret with spaces Bearer xyz"}`+"\n"))
 	if badSessB.ObservedNativeSessionID() != "" {
 		t.Fatalf("expected invalid session id to be rejected, got %q", badSessB.ObservedNativeSessionID())

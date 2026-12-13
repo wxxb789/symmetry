@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/wxxb789/symmetry/daemon/internal/egress"
+	"github.com/wxxb789/symmetry/daemon/internal/oslock"
 	"github.com/wxxb789/symmetry/daemon/internal/scrubber"
 	"github.com/wxxb789/symmetry/daemon/internal/state"
 )
@@ -197,8 +198,8 @@ func Execute(ctx context.Context, deps Deps, req Request) (Result, error) {
 			lockDir = root
 		}
 	}
-	osLock, lockErr := state.AcquireExclusiveOSLock(lockDir, "switch-exec-locks", lockKey+":"+req.SwitchID)
-	if errors.Is(lockErr, state.ErrOSLockHeld) {
+	osLock, lockErr := oslock.Acquire(oslock.KeyPath(lockDir, "switch-exec-locks", lockKey+":"+req.SwitchID), oslock.NonBlocking)
+	if errors.Is(lockErr, oslock.ErrHeld) {
 		return Result{}, ErrWorktreeBusy
 	}
 	if lockErr != nil {

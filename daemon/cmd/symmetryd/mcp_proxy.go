@@ -9,13 +9,12 @@ import (
 	"flag"
 	"fmt"
 	"io"
-	"net/http"
-	"net/url"
 	"os"
 	"strings"
 	"time"
 
 	"github.com/wxxb789/symmetry/daemon/internal/config"
+	"github.com/wxxb789/symmetry/daemon/internal/control"
 )
 
 const (
@@ -23,7 +22,6 @@ const (
 	defaultRecallTokenTTL    = 3600
 	recallTokenRefreshMargin = 60 * time.Second
 	maxMCPFrameBytes         = 1 << 20
-	mcpHTTPTimeout           = 30 * time.Second
 )
 
 // ErrMCPAutomationRefused is returned when an automation instance attempts to
@@ -80,17 +78,7 @@ func serveMCPProxy(
 		tokenTTL = defaultRecallTokenTTL
 	}
 
-	endpoint, err := buildMCPEndpoint(runtime.enrollment.ControlURL, mcpPath)
-	if err != nil {
-		return err
-	}
-
-	httpClient := &http.Client{
-		Timeout: mcpHTTPTimeout,
-		CheckRedirect: func(*http.Request, []*http.Request) error {
-			return http.ErrUseLastResponse
-		},
-	}
+	mcpPath = normalizeMCPPath(mcpPath)
 
 	var (
 		cachedToken string
@@ -121,7 +109,7 @@ func serveMCPProxy(
 	}
 
 	return readMCPFrames(ctx, stdin, func(line []byte) error {
-		return forwardMCPFrame(ctx, runtime, httpClient, endpoint, ensureToken, line, stdout)
+		return forwardMCPFrame(ctx, runtime, mcpPath, ensureToken, line, stdout)
 	})
 }
 
@@ -169,28 +157,17 @@ func readMCPFrames(ctx context.Context, stdin io.Reader, handle func([]byte) err
 	}
 }
 
-func buildMCPEndpoint(baseURL, mcpPath string) (string, error) {
-	parsed, err := url.Parse(baseURL)
-	if err != nil {
-		return "", fmt.Errorf("mcp-proxy: parse control URL: %w", err)
+func normalizeMCPPath(path string) string {
+	if !strings.HasPrefix(path, "/") {
+		return "/" + path
 	}
-	if parsed.Scheme != "http" && parsed.Scheme != "https" {
-		return "", errors.New("mcp-proxy: control URL must use http or https")
-	}
-	if !strings.HasPrefix(mcpPath, "/") {
-		mcpPath = "/" + mcpPath
-	}
-	endpoint := *parsed
-	endpoint.Path = strings.TrimRight(parsed.Path, "/") + mcpPath
-	endpoint.RawQuery = ""
-	return endpoint.String(), nil
+	return path
 }
 
 func forwardMCPFrame(
 	ctx context.Context,
 	runtime *daemonRuntime,
-	httpClient *http.Client,
-	endpoint string,
+	mcpPath string,
 	ensureToken func(forceRefresh bool) (string, error),
 	frame []byte,
 	stdout io.Writer,
@@ -200,34 +177,15 @@ func forwardMCPFrame(
 		if err != nil {
 			return err
 		}
-		req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(frame))
+		body, err := runtime.client.MCPCall(ctx, token, mcpPath, frame)
 		if err != nil {
-			return err
-		}
-		req.Header.Set("content-type", "application/json")
-		req.Header.Set("accept", "application/json")
-		req.Header.Set("authorization", "Bearer "+token)
-
-		resp, err := httpClient.Do(req)
-		if err != nil {
-			return fmt.Errorf("mcp-proxy: post %s: %w", endpoint, err)
-		}
-		body, readErr := io.ReadAll(io.LimitReader(resp.Body, maxMCPFrameBytes+1))
-		_ = resp.Body.Close()
-		if readErr != nil {
-			return fmt.Errorf("mcp-proxy: read response: %w", readErr)
+			if control.IsUnauthorized(err) && attempt == 0 {
+				continue
+			}
+			return fmt.Errorf("mcp-proxy: MCP call: %w", err)
 		}
 		if len(body) > maxMCPFrameBytes {
 			return fmt.Errorf("mcp-proxy: response exceeds %d bytes", maxMCPFrameBytes)
-		}
-		if resp.StatusCode == http.StatusUnauthorized && attempt == 0 {
-			continue
-		}
-		if resp.StatusCode == http.StatusAccepted || resp.StatusCode == http.StatusNoContent {
-			return nil
-		}
-		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-			return fmt.Errorf("mcp-proxy: control rejected MCP call (%d): %s", resp.StatusCode, strings.TrimSpace(string(body)))
 		}
 		trimmed := bytes.TrimSpace(body)
 		if len(trimmed) == 0 {

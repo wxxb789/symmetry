@@ -100,7 +100,7 @@ func getValidator() (*contracts.Validator, error) {
 	validatorMu.Lock()
 	defer validatorMu.Unlock()
 	if validatorOnce.v == nil && validatorOnce.err == nil {
-		validatorOnce.v, validatorOnce.err = contracts.NewValidator()
+		validatorOnce.v, validatorOnce.err = contracts.Shared()
 	}
 	return validatorOnce.v, validatorOnce.err
 }

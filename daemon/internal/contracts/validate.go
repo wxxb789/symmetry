@@ -9,6 +9,7 @@ import (
 	"path"
 	"sort"
 	"strings"
+	"sync"
 
 	"github.com/santhosh-tekuri/jsonschema/v6"
 )
@@ -21,6 +22,20 @@ const schemaBaseURL = "https://symmetry.dev/contracts/generated/schemas/"
 // Validator compiles every embedded Draft 2020-12 contract once at init.
 type Validator struct {
 	schemas map[string]*jsonschema.Schema
+}
+
+var (
+	sharedOnce      sync.Once
+	sharedValidator *Validator
+	sharedErr       error
+)
+
+// Shared returns the process-wide compiled contract validator.
+func Shared() (*Validator, error) {
+	sharedOnce.Do(func() {
+		sharedValidator, sharedErr = NewValidator()
+	})
+	return sharedValidator, sharedErr
 }
 
 // NewValidator compiles the embedded schemas with format assertions enabled.
