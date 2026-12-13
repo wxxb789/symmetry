@@ -26,7 +26,7 @@ defmodule SymmetryControlWeb.AuthController do
         end
 
       {:error, code, message} ->
-        malformed(conn, code, message)
+        WireErrors.malformed(conn, code, message)
     end
   end
 
@@ -47,7 +47,7 @@ defmodule SymmetryControlWeb.AuthController do
         end
 
       {:error, code, message} ->
-        malformed(conn, code, message)
+        WireErrors.malformed(conn, code, message)
     end
   end
 
@@ -76,7 +76,7 @@ defmodule SymmetryControlWeb.AuthController do
   end
 
   defp login_error(conn, {:entra, reason}) do
-    WireErrors.error(conn, :token_rejected, status: 401, context: %{code: entra_code(reason)})
+    WireErrors.error(conn, :token_rejected, status: 401, context: %{code: WireErrors.entra_code(reason)})
   end
 
   defp login_error(conn, :user_disabled), do: WireErrors.error(conn, :user_disabled)
@@ -94,26 +94,4 @@ defmodule SymmetryControlWeb.AuthController do
   end
 
   defp login_error(conn, _reason), do: WireErrors.error(conn, :login_rejected)
-
-  defp entra_code(:access_token_rejected_on_browser_login), do: "access_token_rejected_on_browser_login"
-  defp entra_code(:authorized_party_mismatch), do: "authorized_party_mismatch"
-  defp entra_code(:missing_subject), do: "missing_subject"
-  defp entra_code(:jwks_stale), do: "jwks_stale"
-  defp entra_code(:token_expired), do: "token_expired"
-  defp entra_code(:token_invalid), do: "token_invalid"
-  defp entra_code(:login_rejected), do: "login_rejected"
-  defp entra_code(:token_not_yet_valid), do: "token_not_yet_valid"
-  defp entra_code(:tenant_not_allowed), do: "tenant_not_allowed"
-  defp entra_code(:issuer_mismatch), do: "issuer_mismatch"
-  defp entra_code(:audience_mismatch), do: "audience_mismatch"
-  defp entra_code(:unsupported_token_version), do: "unsupported_token_version"
-  defp entra_code(_reason), do: "token_rejected"
-
-  defp malformed(conn, code, message) do
-    WireErrors.error(conn, Protocol.malformed_code(code),
-      status: 400,
-      context: %{class: to_string(code)},
-      detail: message
-    )
-  end
 end

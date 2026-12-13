@@ -41,7 +41,7 @@ defmodule SymmetryControlWeb.ProtocolTest do
         :post
         |> Plug.Test.conn("/api/v2/gdd/intents")
         |> Plug.Conn.assign(:raw_body, body)
-        |> Plug.Conn.assign(:protocol_operation, operation("Gdd_createGddIntent"))
+        |> Plug.Conn.put_private(:protocol_operation, operation("Gdd_createGddIntent"))
 
       assert {:ok, %{"task_id" => _task_id, "stage" => "implement"}} = Protocol.decode(conn)
     end
@@ -51,7 +51,7 @@ defmodule SymmetryControlWeb.ProtocolTest do
         :post
         |> Plug.Test.conn("/api/v2/gdd/intents")
         |> Plug.Conn.assign(:raw_body, ~s({"task_id":))
-        |> Plug.Conn.assign(:protocol_operation, operation("Gdd_createGddIntent"))
+        |> Plug.Conn.put_private(:protocol_operation, operation("Gdd_createGddIntent"))
 
       assert {:error, :invalid_json, message} = Protocol.decode(conn)
       assert is_binary(message)
@@ -62,7 +62,7 @@ defmodule SymmetryControlWeb.ProtocolTest do
         :post
         |> Plug.Test.conn("/api/v2/gdd/intents")
         |> Plug.Conn.assign(:raw_body, ~s({"unexpected":true}))
-        |> Plug.Conn.assign(:protocol_operation, operation("Gdd_createGddIntent"))
+        |> Plug.Conn.put_private(:protocol_operation, operation("Gdd_createGddIntent"))
 
       assert {:error, :schema_invalid, _detail} = Protocol.decode(conn)
     end
@@ -75,6 +75,17 @@ defmodule SymmetryControlWeb.ProtocolTest do
 
       assert :ok = Protocol.validate_path_params(operation, %{"run_id" => Ecto.UUID.generate()})
     end
+
+    test "ProtocolOperation plug caches the resolved operation in conn.private" do
+      conn =
+        :get
+        |> Plug.Test.conn("/api/v2/auth/config")
+        |> SymmetryControlWeb.Plugs.ProtocolOperation.call([])
+
+      refute conn.halted
+      assert %{"operation_id" => "Auth_authConfig"} = conn.private[:protocol_operation]
+      assert {:ok, %{"operation_id" => "Auth_authConfig"}} = Protocol.operation(conn)
+    end
   end
 
   describe "response assertions" do
@@ -82,7 +93,7 @@ defmodule SymmetryControlWeb.ProtocolTest do
       conn =
         :get
         |> Plug.Test.conn("/api/v2/auth/config")
-        |> Plug.Conn.assign(:protocol_operation, operation("Auth_authConfig"))
+        |> Plug.Conn.put_private(:protocol_operation, operation("Auth_authConfig"))
 
       conn = Protocol.json(conn, :ok, auth_config_payload())
       assert conn.status == 200
@@ -93,7 +104,7 @@ defmodule SymmetryControlWeb.ProtocolTest do
       conn =
         :get
         |> Plug.Test.conn("/api/v2/auth/config")
-        |> Plug.Conn.assign(:protocol_operation, operation("Auth_authConfig"))
+        |> Plug.Conn.put_private(:protocol_operation, operation("Auth_authConfig"))
 
       assert_raise Protocol.ResponseError, fn ->
         Protocol.json(conn, :ok, %{"schema_version" => "symmetry.v2.auth_config"})

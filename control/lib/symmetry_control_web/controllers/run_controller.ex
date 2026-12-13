@@ -19,10 +19,10 @@ defmodule SymmetryControlWeb.RunController do
         WireErrors.error(conn, :transition_identity_mismatch, status: 400)
 
       {:error, :malformed_integer} ->
-        malformed(conn, :schema_invalid, "integral integer field is fractional or out of range")
+        WireErrors.malformed(conn, :schema_invalid, "integral integer field is fractional or out of range")
 
       {:error, code, message} ->
-        malformed(conn, code, message)
+        WireErrors.malformed(conn, code, message)
     end
   end
 
@@ -107,7 +107,7 @@ defmodule SymmetryControlWeb.RunController do
         WireErrors.error(conn, :invalid_receipt)
 
       {:error, code, message} ->
-        malformed(conn, code, message)
+        WireErrors.malformed(conn, code, message)
     end
   end
 
@@ -118,7 +118,7 @@ defmodule SymmetryControlWeb.RunController do
       respond_receipt(conn, Runs.record_effect_receipt(action_key, body, conn.assigns.credential))
     else
       false -> WireErrors.error(conn, :invalid_receipt)
-      {:error, code, message} -> malformed(conn, code, message)
+      {:error, code, message} -> WireErrors.malformed(conn, code, message)
     end
   end
 
@@ -126,16 +126,9 @@ defmodule SymmetryControlWeb.RunController do
     conn |> put_status(:ok) |> json(receipt)
   end
 
-  defp respond_receipt(conn, {:error, :receipt_not_found}), do: WireErrors.error(conn, :receipt_not_found)
   defp respond_receipt(conn, {:error, :unauthorized}), do: WireErrors.error(conn, :unauthorized_credential_class)
-  defp respond_receipt(conn, {:error, :idempotency_conflict}), do: WireErrors.error(conn, :idempotency_conflict)
-  defp respond_receipt(conn, {:error, :ownership_lost}), do: WireErrors.error(conn, :ownership_lost)
-  defp respond_receipt(conn, {:error, :invalid_receipt}), do: WireErrors.error(conn, :invalid_receipt)
-  defp respond_receipt(conn, {:error, :unverified_readback}), do: WireErrors.error(conn, :unverified_readback)
-  defp respond_receipt(conn, {:error, :head_oid_mismatch}), do: WireErrors.error(conn, :head_oid_mismatch)
   defp respond_receipt(conn, {:error, reason}), do: WireErrors.error(conn, reason)
 
-  defp settlement_error(conn, :run_not_found), do: WireErrors.error(conn, :run_not_found)
   defp settlement_error(conn, :unauthorized), do: WireErrors.error(conn, :unauthorized_credential_class)
   defp settlement_error(conn, reason) when is_atom(reason), do: WireErrors.error(conn, reason)
   defp settlement_error(conn, _reason), do: WireErrors.error(conn, :settlement_rejected)
@@ -281,16 +274,8 @@ defmodule SymmetryControlWeb.RunController do
   defp with_body(conn, fun) do
     case Protocol.decode(conn) do
       {:ok, body} -> fun.(body)
-      {:error, code, message} -> malformed(conn, code, message)
+      {:error, code, message} -> WireErrors.malformed(conn, code, message)
     end
-  end
-
-  defp malformed(conn, code, message) do
-    WireErrors.error(conn, Protocol.malformed_code(code),
-      status: 400,
-      context: %{class: to_string(code)},
-      detail: message
-    )
   end
 
   defp outcome_string(:accepted), do: "accepted"

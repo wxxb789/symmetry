@@ -41,7 +41,7 @@ defmodule SymmetryControlWeb.ArchiveController do
         end
 
       {:error, code, message} ->
-        malformed(conn, code, message)
+        WireErrors.malformed(conn, code, message)
     end
   end
 
@@ -54,7 +54,7 @@ defmodule SymmetryControlWeb.ArchiveController do
         end
 
       {:error, code, message} ->
-        malformed(conn, code, message)
+        WireErrors.malformed(conn, code, message)
     end
   end
 
@@ -78,7 +78,7 @@ defmodule SymmetryControlWeb.ArchiveController do
         )
 
       {:error, code, message} ->
-        malformed(conn, code, message)
+        WireErrors.malformed(conn, code, message)
     end
   end
 
@@ -91,7 +91,7 @@ defmodule SymmetryControlWeb.ArchiveController do
         )
 
       {:error, code, message} ->
-        malformed(conn, code, message)
+        WireErrors.malformed(conn, code, message)
     end
   end
 
@@ -103,7 +103,7 @@ defmodule SymmetryControlWeb.ArchiveController do
         Lifecycle.supersede(conn.assigns.credential, note_id, by_note_id, Map.put(decoded, :require_cas, true))
       )
     else
-      {:error, code, message} -> malformed(conn, code, message)
+      {:error, code, message} -> WireErrors.malformed(conn, code, message)
       _ -> WireErrors.invalid_fields(conn, %{"by_note_id" => "invalid_request"})
     end
   end
@@ -117,7 +117,7 @@ defmodule SymmetryControlWeb.ArchiveController do
         )
 
       {:error, code, message} ->
-        malformed(conn, code, message)
+        WireErrors.malformed(conn, code, message)
     end
   end
 
@@ -142,13 +142,5 @@ defmodule SymmetryControlWeb.ArchiveController do
       {:ok, team_id} -> project_id in Scope.project_ids(team_id)
       _ -> false
     end
-  end
-
-  defp malformed(conn, code, message) do
-    WireErrors.error(conn, Protocol.malformed_code(code),
-      status: 400,
-      context: %{class: to_string(code)},
-      detail: message
-    )
   end
 end

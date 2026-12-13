@@ -21,8 +21,6 @@ defmodule SymmetryControl.Gdd do
   alias SymmetryControl.Workrooms.Support
 
   @dependent_stages ~w(review gates publish)
-  @branch_regex ~r/^[A-Za-z0-9][A-Za-z0-9._\/-]{0,254}$/
-  @unsafe_branch_regex ~r/\.\.|@\{|\/\//
 
   defdelegate create_intent(attrs, credential), to: Intents, as: :create
   defdelegate admit_intent(intent_id, instance_id, run_id \\ nil, opts \\ []), to: Intents, as: :admit
@@ -128,16 +126,7 @@ defmodule SymmetryControl.Gdd do
   defdelegate advance_stage_tx!(task, intent, accepted_state), to: Advance
 
   @doc false
-  def valid_branch?(branch) when is_binary(branch) do
-    byte_size(branch) in 1..255 and
-      Regex.match?(@branch_regex, branch) and
-      not Regex.match?(@unsafe_branch_regex, branch) and
-      not String.ends_with?(branch, "/") and
-      not String.ends_with?(branch, ".") and
-      not String.ends_with?(branch, ".lock")
-  end
-
-  def valid_branch?(_branch), do: false
+  defdelegate valid_branch?(branch), to: Advance
 
   defp normalize_base_branch(attrs) do
     case Support.attr(attrs, :base_branch) do

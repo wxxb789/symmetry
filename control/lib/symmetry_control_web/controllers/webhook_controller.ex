@@ -27,12 +27,8 @@ defmodule SymmetryControlWeb.WebhookController do
     conn |> put_status(:accepted) |> json(stringify(result))
   end
 
-  defp respond(conn, {:ok, result}) do
-    conn |> put_status(:accepted) |> json(stringify(result))
-  end
-
   defp respond(conn, {:error, {:oban_insert_failed, reason}}) do
-    WireErrors.error(conn, :enqueue_failed, context: %{code: error_detail(reason)})
+    WireErrors.error(conn, :enqueue_failed, status: 500, context: %{code: error_detail(reason)})
   end
 
   defp respond(conn, {:error, reason}) when is_atom(reason) do

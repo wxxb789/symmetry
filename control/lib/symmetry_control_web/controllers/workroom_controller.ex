@@ -25,7 +25,7 @@ defmodule SymmetryControlWeb.WorkroomController do
       |> then(&WireErrors.respond(conn, &1))
     else
       {:error, :invalid_seq} -> WireErrors.error(conn, :invalid_seq)
-      {:error, code, message} -> malformed(conn, code, message)
+      {:error, code, message} -> WireErrors.malformed(conn, code, message)
     end
   end
 
@@ -40,7 +40,7 @@ defmodule SymmetryControlWeb.WorkroomController do
         WireErrors.error(conn, :invalid_receipt)
 
       {:error, code, message} ->
-        malformed(conn, code, message)
+        WireErrors.malformed(conn, code, message)
     end
   end
 
@@ -58,7 +58,7 @@ defmodule SymmetryControlWeb.WorkroomController do
         |> then(&WireErrors.respond(conn, &1))
 
       {:error, code, message} ->
-        malformed(conn, code, message)
+        WireErrors.malformed(conn, code, message)
     end
   end
 
@@ -75,7 +75,7 @@ defmodule SymmetryControlWeb.WorkroomController do
         |> then(&WireErrors.respond(conn, &1))
 
       {:error, code, message} ->
-        malformed(conn, code, message)
+        WireErrors.malformed(conn, code, message)
     end
   end
 
@@ -93,7 +93,7 @@ defmodule SymmetryControlWeb.WorkroomController do
         |> then(&WireErrors.respond(conn, &1))
 
       {:error, code, message} ->
-        malformed(conn, code, message)
+        WireErrors.malformed(conn, code, message)
     end
   end
 
@@ -105,7 +105,7 @@ defmodule SymmetryControlWeb.WorkroomController do
         |> then(&WireErrors.respond(conn, &1))
 
       {:error, code, message} ->
-        malformed(conn, code, message)
+        WireErrors.malformed(conn, code, message)
     end
   end
 
@@ -123,7 +123,7 @@ defmodule SymmetryControlWeb.WorkroomController do
         |> then(&WireErrors.respond(conn, &1))
 
       {:error, code, message} ->
-        malformed(conn, code, message)
+        WireErrors.malformed(conn, code, message)
     end
   end
 
@@ -135,7 +135,7 @@ defmodule SymmetryControlWeb.WorkroomController do
         |> then(&WireErrors.respond(conn, &1))
 
       {:error, code, message} ->
-        malformed(conn, code, message)
+        WireErrors.malformed(conn, code, message)
     end
   end
 
@@ -147,7 +147,7 @@ defmodule SymmetryControlWeb.WorkroomController do
         |> then(&WireErrors.respond(conn, &1))
 
       {:error, code, message} ->
-        malformed(conn, code, message)
+        WireErrors.malformed(conn, code, message)
     end
   end
 
@@ -159,7 +159,7 @@ defmodule SymmetryControlWeb.WorkroomController do
         |> then(&WireErrors.respond(conn, &1))
 
       {:error, code, message} ->
-        malformed(conn, code, message)
+        WireErrors.malformed(conn, code, message)
     end
   end
 
@@ -171,7 +171,7 @@ defmodule SymmetryControlWeb.WorkroomController do
         |> then(&WireErrors.respond(conn, &1))
 
       {:error, code, message} ->
-        malformed(conn, code, message)
+        WireErrors.malformed(conn, code, message)
     end
   end
 
@@ -183,7 +183,7 @@ defmodule SymmetryControlWeb.WorkroomController do
         |> then(&WireErrors.respond(conn, &1))
 
       {:error, code, message} ->
-        malformed(conn, code, message)
+        WireErrors.malformed(conn, code, message)
     end
   end
 
@@ -225,12 +225,4 @@ defmodule SymmetryControlWeb.WorkroomController do
 
   defp integer(value) when is_integer(value) and value >= 1, do: {:ok, value}
   defp integer(_value), do: {:error, :invalid_seq}
-
-  defp malformed(conn, code, message) do
-    WireErrors.error(conn, Protocol.malformed_code(code),
-      status: 400,
-      context: %{class: to_string(code)},
-      detail: message
-    )
-  end
 end

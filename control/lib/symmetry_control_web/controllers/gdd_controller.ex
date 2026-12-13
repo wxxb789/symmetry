@@ -33,7 +33,7 @@ defmodule SymmetryControlWeb.GddController do
            Gdd.freeze_run_subject(run_id, conn.assigns.credential.instance_id, body["subject_commit_oid"]) do
       conn |> put_status(:ok) |> json(result)
     else
-      {:error, code, message} -> malformed(conn, code, message)
+      {:error, code, message} -> WireErrors.malformed(conn, code, message)
       {:error, reason} -> WireErrors.error(conn, reason)
     end
   end
@@ -45,7 +45,7 @@ defmodule SymmetryControlWeb.GddController do
       |> put_status(if(outcome == :created, do: :created, else: :ok))
       |> json(Map.put(serialize_intent(intent), "outcome", outcome_string(outcome)))
     else
-      {:error, code, message} -> malformed(conn, code, message)
+      {:error, code, message} -> WireErrors.malformed(conn, code, message)
       {:error, reason} -> WireErrors.error(conn, reason)
     end
   end
@@ -61,7 +61,7 @@ defmodule SymmetryControlWeb.GddController do
       |> put_status(:ok)
       |> json(Map.put(serialize_intent(intent), "admission_disposition", admission_disposition))
     else
-      {:error, code, message} -> malformed(conn, code, message)
+      {:error, code, message} -> WireErrors.malformed(conn, code, message)
       {:error, reason} -> WireErrors.error(conn, reason)
     end
   end
@@ -86,7 +86,7 @@ defmodule SymmetryControlWeb.GddController do
         end
 
       {:error, code, message} ->
-        malformed(conn, code, message)
+        WireErrors.malformed(conn, code, message)
     end
   end
 
@@ -95,7 +95,7 @@ defmodule SymmetryControlWeb.GddController do
          {:ok, grant} <- Gdd.grant_human_confirmation(task_id, conn.assigns.credential, body) do
       conn |> put_status(:created) |> json(grant)
     else
-      {:error, code, message} -> malformed(conn, code, message)
+      {:error, code, message} -> WireErrors.malformed(conn, code, message)
       {:error, reason} -> WireErrors.error(conn, reason)
     end
   end
@@ -134,13 +134,5 @@ defmodule SymmetryControlWeb.GddController do
       "state" => intent.state,
       "remote_receipt" => intent.remote_receipt
     }
-  end
-
-  defp malformed(conn, code, message) do
-    WireErrors.error(conn, Protocol.malformed_code(code),
-      status: 400,
-      context: %{class: to_string(code)},
-      detail: message
-    )
   end
 end

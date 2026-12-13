@@ -28,7 +28,7 @@ defmodule SymmetryControlWeb.WorktreeController do
       end
     else
       {:error, reason} -> WireErrors.error(conn, reason)
-      {:error, code, message} -> malformed(conn, code, message)
+      {:error, code, message} -> WireErrors.malformed(conn, code, message)
     end
   end
 
@@ -48,7 +48,7 @@ defmodule SymmetryControlWeb.WorktreeController do
       end
     else
       {:error, reason} -> WireErrors.error(conn, reason)
-      {:error, code, message} -> malformed(conn, code, message)
+      {:error, code, message} -> WireErrors.malformed(conn, code, message)
     end
   end
 
@@ -61,7 +61,7 @@ defmodule SymmetryControlWeb.WorktreeController do
       end
     else
       {:error, reason} -> WireErrors.error(conn, reason)
-      {:error, code, message} -> malformed(conn, code, message)
+      {:error, code, message} -> WireErrors.malformed(conn, code, message)
     end
   end
 
@@ -74,15 +74,7 @@ defmodule SymmetryControlWeb.WorktreeController do
       end
     else
       {:error, reason} -> WireErrors.error(conn, reason)
-      {:error, code, message} -> malformed(conn, code, message)
+      {:error, code, message} -> WireErrors.malformed(conn, code, message)
     end
-  end
-
-  defp malformed(conn, code, message) do
-    WireErrors.error(conn, Protocol.malformed_code(code),
-      status: 400,
-      context: %{class: to_string(code)},
-      detail: message
-    )
   end
 end

@@ -1,7 +1,6 @@
 defmodule SymmetryControl.Gdd.ReceiptValidation do
   @moduledoc """
-  Unified receipt validator shared by `Intents.record_receipt/3`, `Intents.reconcile/4`,
-  and `Runs.record_effect_receipt/3`.
+  Unified receipt validator shared by `Intents.record_receipt/3` and `Intents.reconcile/4`.
 
   Rejects empty `{}` receipts and bare booleans on positive outcomes:
 

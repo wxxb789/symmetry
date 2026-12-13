@@ -30,11 +30,7 @@ defmodule SymmetryControlWeb.HarnessController do
         end
 
       {:error, code, message} ->
-        WireErrors.error(conn, Protocol.malformed_code(code),
-          status: 400,
-          context: %{class: to_string(code)},
-          detail: message
-        )
+        WireErrors.malformed(conn, code, message)
     end
   end
 
@@ -54,11 +50,7 @@ defmodule SymmetryControlWeb.HarnessController do
         WireErrors.respond(conn, reason)
 
       {:error, code, message} ->
-        WireErrors.error(conn, Protocol.malformed_code(code),
-          status: 400,
-          context: %{class: to_string(code)},
-          detail: message
-        )
+        WireErrors.malformed(conn, code, message)
     end
   end
 
@@ -77,11 +69,7 @@ defmodule SymmetryControlWeb.HarnessController do
         WireErrors.respond(conn, reason)
 
       {:error, code, message} ->
-        WireErrors.error(conn, Protocol.malformed_code(code),
-          status: 400,
-          context: %{class: to_string(code)},
-          detail: message
-        )
+        WireErrors.malformed(conn, code, message)
     end
   end
 
@@ -97,11 +85,7 @@ defmodule SymmetryControlWeb.HarnessController do
         WireErrors.respond(conn, reason)
 
       {:error, code, message} ->
-        WireErrors.error(conn, Protocol.malformed_code(code),
-          status: 400,
-          context: %{class: to_string(code)},
-          detail: message
-        )
+        WireErrors.malformed(conn, code, message)
     end
   end
 

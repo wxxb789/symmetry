@@ -55,15 +55,7 @@ defmodule SymmetryControlWeb.PrReviewController do
         WireErrors.error(conn, :action_key_mismatch, status: 400)
 
       {:error, code, message} ->
-        malformed(conn, code, message)
+        WireErrors.malformed(conn, code, message)
     end
-  end
-
-  defp malformed(conn, code, message) do
-    WireErrors.error(conn, Protocol.malformed_code(code),
-      status: 400,
-      context: %{class: to_string(code)},
-      detail: message
-    )
   end
 end

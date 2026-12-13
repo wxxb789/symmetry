@@ -14,6 +14,21 @@ defmodule SymmetryControl.Gdd.Advance do
   alias SymmetryControl.Workrooms.Support
 
   @stage_order ~w(implement simplify review gates publish)
+  @branch_regex ~r/^[A-Za-z0-9][A-Za-z0-9._\/-]{0,254}$/
+  @unsafe_branch_regex ~r/\.\.|@\{|\/\//
+
+  @doc "True when `branch` is a safe Git ref name segment."
+  @spec valid_branch?(term()) :: boolean()
+  def valid_branch?(branch) when is_binary(branch) do
+    byte_size(branch) in 1..255 and
+      Regex.match?(@branch_regex, branch) and
+      not Regex.match?(@unsafe_branch_regex, branch) and
+      not String.ends_with?(branch, "/") and
+      not String.ends_with?(branch, ".") and
+      not String.ends_with?(branch, ".lock")
+  end
+
+  def valid_branch?(_branch), do: false
 
   @doc "Next GDD stage after a positively settled stage, or nil after `publish`."
   @spec next_stage(String.t()) :: String.t() | nil

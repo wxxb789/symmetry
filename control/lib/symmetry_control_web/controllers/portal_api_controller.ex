@@ -38,7 +38,7 @@ defmodule SymmetryControlWeb.PortalApiController do
         respond_error(conn, reason)
 
       {:error, code, message} ->
-        malformed(conn, code, message)
+        WireErrors.malformed(conn, code, message)
     end
   end
 
@@ -54,7 +54,7 @@ defmodule SymmetryControlWeb.PortalApiController do
         respond_error(conn, reason)
 
       {:error, code, message} ->
-        malformed(conn, code, message)
+        WireErrors.malformed(conn, code, message)
     end
   end
 
@@ -66,7 +66,7 @@ defmodule SymmetryControlWeb.PortalApiController do
     case Protocol.decode(conn) do
       {:ok, body} -> respond(conn, Portal.relay_invite(conn.assigns.credential, workroom_id, body))
       {:error, reason} when is_atom(reason) -> respond_error(conn, reason)
-      {:error, code, message} -> malformed(conn, code, message)
+      {:error, code, message} -> WireErrors.malformed(conn, code, message)
     end
   end
 
@@ -98,7 +98,7 @@ defmodule SymmetryControlWeb.PortalApiController do
         respond_error(conn, reason)
 
       {:error, code, message} ->
-        malformed(conn, code, message)
+        WireErrors.malformed(conn, code, message)
     end
   end
 
@@ -121,12 +121,4 @@ defmodule SymmetryControlWeb.PortalApiController do
   defp status_override(:invalid_param), do: [status: 400]
   defp status_override(:invalid_cursor), do: [status: 400]
   defp status_override(_reason), do: []
-
-  defp malformed(conn, code, message) do
-    WireErrors.error(conn, Protocol.malformed_code(code),
-      status: 400,
-      context: %{class: to_string(code)},
-      detail: message
-    )
-  end
 end

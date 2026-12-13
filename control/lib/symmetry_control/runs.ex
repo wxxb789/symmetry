@@ -20,6 +20,7 @@ defmodule SymmetryControl.Runs do
   alias SymmetryControl.CanonicalJson
   alias SymmetryControl.Gdd.Intents
   alias SymmetryControl.Repo
+  alias SymmetryControl.UUID
   alias SymmetryControl.Workrooms.Approvals
   alias SymmetryControl.Workrooms.ChunkTracker
   alias SymmetryControl.Workrooms.EventLog
@@ -149,7 +150,7 @@ defmodule SymmetryControl.Runs do
     |> Repo.one()
     |> case do
       nil -> Repo.rollback(:terminal_grace_expired)
-      lease -> Map.update!(lease, :claim_id, &uuid_string/1)
+      lease -> Map.update!(lease, :claim_id, &UUID.string/1)
     end
   end
 
@@ -342,7 +343,7 @@ defmodule SymmetryControl.Runs do
                select: e.workroom_id
              )
            ) do
-      Support.lock_task_and_room!(uuid_string(workroom_id))
+      Support.lock_task_and_room!(UUID.string(workroom_id))
     else
       _ -> {nil, nil}
     end
@@ -537,7 +538,7 @@ defmodule SymmetryControl.Runs do
             is_nil(handoff) ->
               Repo.rollback(:receipt_not_found)
 
-            uuid_string(handoff.instance_id) != instance_id ->
+            UUID.string(handoff.instance_id) != instance_id ->
               Repo.rollback(:unauthorized)
 
             handoff.from_run_id != Ecto.UUID.dump!(from_run_uuid) or
@@ -747,14 +748,11 @@ defmodule SymmetryControl.Runs do
 
   defp normalize_run(run) do
     run
-    |> Map.update!(:id, &uuid_string/1)
-    |> Map.update!(:execution_request_id, &uuid_string/1)
-    |> Map.update!(:instance_id, &uuid_string/1)
-    |> Map.update!(:claim_id, &uuid_string/1)
+    |> Map.update!(:id, &UUID.string/1)
+    |> Map.update!(:execution_request_id, &UUID.string/1)
+    |> Map.update!(:instance_id, &UUID.string/1)
+    |> Map.update!(:claim_id, &UUID.string/1)
   end
-
-  defp uuid_string(<<_::128>> = value), do: Ecto.UUID.load!(value)
-  defp uuid_string(value), do: value
 
   defp now, do: DateTime.truncate(DateTime.utc_now(), :microsecond)
 end

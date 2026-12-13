@@ -739,7 +739,6 @@ defmodule SymmetryControl.Worktrees do
   defp cast_uuid(value), do: UUID.dump_or_nil(value)
   defp dump_uuid(value), do: UUID.dump_or_nil(value)
 
-  defp uuid_text(<<_::128>> = value), do: Ecto.UUID.load!(value)
-  defp uuid_text(value), do: value
+  defp uuid_text(value), do: UUID.string(value)
   defp now, do: DateTime.utc_now()
 end

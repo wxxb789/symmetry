@@ -8,6 +8,7 @@ defmodule SymmetryControl.Gdd.Grants do
   import Ecto.Query
 
   alias SymmetryControl.Accounts.Credential
+  alias SymmetryControl.Gdd.Advance
   alias SymmetryControl.Repo
   alias SymmetryControl.Workrooms.Support
 
@@ -30,7 +31,7 @@ defmodule SymmetryControl.Gdd.Grants do
          true <- is_binary(action_key) and byte_size(action_key) in 8..256,
          true <- provider in ["github", "azure_devops"],
          true <- is_binary(destination_repo) and String.trim(destination_repo) != "",
-         true <- SymmetryControl.Gdd.valid_branch?(target_branch) do
+         true <- Advance.valid_branch?(target_branch) do
       Repo.transaction(fn ->
         {task, room} = Support.lock_task_and_room_by_task!(task_uuid)
         Support.authorize_room_member!(room, cred)
@@ -311,8 +312,8 @@ defmodule SymmetryControl.Gdd.Grants do
           Enum.all?(~w(organization project repository_id), &nonblank?(Map.get(dest, &1)))
       end
 
-    SymmetryControl.Gdd.valid_branch?(Map.get(dest, "source_branch")) and
-      SymmetryControl.Gdd.valid_branch?(Map.get(dest, "target_branch")) and
+    Advance.valid_branch?(Map.get(dest, "source_branch")) and
+      Advance.valid_branch?(Map.get(dest, "target_branch")) and
       nonblank?(Map.get(dest, "expected_author")) and provider_ok?
   end
 

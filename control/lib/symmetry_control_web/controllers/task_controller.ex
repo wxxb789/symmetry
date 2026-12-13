@@ -18,7 +18,7 @@ defmodule SymmetryControlWeb.TaskController do
         |> then(&WireErrors.respond(conn, &1))
 
       {:error, code, message} ->
-        malformed(conn, code, message)
+        WireErrors.malformed(conn, code, message)
     end
   end
 
@@ -34,14 +34,14 @@ defmodule SymmetryControlWeb.TaskController do
         |> then(&WireErrors.respond(conn, &1))
 
       {:error, code, message} ->
-        malformed(conn, code, message)
+        WireErrors.malformed(conn, code, message)
     end
   end
 
   def gdd(conn, %{"task_id" => task_id}) do
     case Protocol.decode(conn) do
       {:ok, body} -> apply_gdd_action(conn, task_id, body)
-      {:error, code, message} -> malformed(conn, code, message)
+      {:error, code, message} -> WireErrors.malformed(conn, code, message)
     end
   end
 
@@ -60,7 +60,7 @@ defmodule SymmetryControlWeb.TaskController do
         end
 
       {:error, code, message} ->
-        malformed(conn, code, message)
+        WireErrors.malformed(conn, code, message)
     end
   end
 
@@ -93,13 +93,5 @@ defmodule SymmetryControlWeb.TaskController do
 
   defp maybe_put(attrs, key, body) do
     if Map.has_key?(body, to_string(key)), do: Map.put(attrs, key, body[to_string(key)]), else: attrs
-  end
-
-  defp malformed(conn, code, message) do
-    WireErrors.error(conn, Protocol.malformed_code(code),
-      status: 400,
-      context: %{class: to_string(code)},
-      detail: message
-    )
   end
 end

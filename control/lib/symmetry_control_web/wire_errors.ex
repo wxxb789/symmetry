@@ -12,6 +12,7 @@ defmodule SymmetryControlWeb.WireErrors do
 
   alias SymmetryControl.Accounts.Credential
   alias SymmetryControl.Contracts
+  alias SymmetryControlWeb.Protocol
 
   @catalog_file Path.join(Contracts.contracts_root(), "generated/errors.json")
   @external_resource @catalog_file
@@ -29,8 +30,8 @@ defmodule SymmetryControlWeb.WireErrors do
   @forbidden ~w(
     unauthorized unauthorized_credential_class driver_required driver_mismatch
     worktree_claim_not_owned poster_principal_required forbidden user_disabled
-    group_revalidation_required group_claim_unresolved group_required instance_revoked
-    https_required repository_mismatch run_not_writer
+    group_revalidation_required group_claim_unresolved group_required
+    https_required repository_mismatch instance_mismatch origin_or_csrf_rejected
   )a
 
   @conflict ~w(
@@ -51,14 +52,14 @@ defmodule SymmetryControlWeb.WireErrors do
     action_key_mismatch not_reconcilable policy_disabled head_advanced pr_not_open
     pr_is_draft provider_not_configured missing_bundle destination_immutable
     worktree_identity_conflict worktree_claim_conflict
-    bundle_revision_not_found proposal_already_decided proposal_not_consented
-    proposal_apply_in_flight proposal_apply_not_admitted harness_bundle_missing
+    bundle_revision_not_found harness_bundle_missing
     artifact_not_in_bundle executable_config_change_unacknowledged
     credential_rotation_required run_fence_stale terminal_already_settled
-    terminal_grace_expired chunk_seq_gap promotion_conflict instance_not_revoked
+    terminal_grace_expired chunk_seq_gap promotion_conflict instance_revoked instance_not_revoked
     version_conflict disposition_conflict revision_quarantined revision_rejected revision_superseded
     instance_kind_conflict instance_identity_mismatch enrollment_proof_reused
-    enrollment_proof_superseded too_many_turns turn_quarantined
+    enrollment_proof_superseded too_many_turns turn_quarantined run_not_writer
+    batch_id_conflict project_mismatch incarnation_overflow worktree_payload_path_mismatch
   )a
 
   @validation ~w(
@@ -68,14 +69,15 @@ defmodule SymmetryControlWeb.WireErrors do
     invalid_progress invalid_receipt invalid_revision invalid_run unimplemented
     rejected duplicate_artifact_id unsafe_target_path invalid_artifacts
     artifact_digest_mismatch manifest_digest_mismatch invalid_artifact_content
-    proposal_preview_mismatch proposal_apply_attempt_required consent_required
+    consent_required
     unproven_stop invalid_branch invalid_consented_paths invalid_workroom
     invalid_poster_authorization invalid_custody_attestation unknown_provider
     unverified_readback head_oid_mismatch invalid_chunk structured_payload_too_large
     batch_id_required invalid_timestamp invalid_digest invalid_turn ingest_rejected
     quarantine_rejected project_unresolved run_project_mismatch settlement_rejected
     credential_kind_unsupported merge_proposal_not_consented
-    merge_proposal_already_decided merge_proposal_preview_mismatch
+    merge_proposal_already_decided merge_proposal_preview_mismatch recall_token_rejected
+    protocol_version_mismatch unknown_event
   )a
 
   @bad_request ~w(
@@ -130,9 +132,6 @@ defmodule SymmetryControlWeb.WireErrors do
     invalid_target_instance: {422, "invalid_request"},
     invalid_diff_projection: {422, "invalid_request"},
     invalid_covered_seq: {409, "covered_seq_mismatch"},
-    instance_mismatch: {403, "instance_mismatch"},
-    protocol_version_mismatch: {422, "protocol_version_mismatch"},
-    unknown_event: {422, "unknown_event"},
     invalid_disposition: {422, "invalid_request"},
     invalid_input: {422, "invalid_request"},
     cross_project: {409, "project_mismatch"},
@@ -140,9 +139,6 @@ defmodule SymmetryControlWeb.WireErrors do
     invalid_base_revision: {409, "version_conflict"},
     merging_disallowed: {422, "rejected"},
     body_read_failed: {400, "malformed_wire_json"},
-    origin_or_csrf_rejected: {403, "origin_or_csrf_rejected"},
-    recall_token_rejected: {422, "recall_token_rejected"},
-    worktree_payload_path_mismatch: {409, "worktree_payload_path_mismatch"},
     proposal_not_found: {404, "merge_proposal_not_found"},
     proposal_already_decided: {409, "merge_proposal_already_decided"},
     proposal_not_consented: {422, "merge_proposal_not_consented"},
@@ -150,17 +146,7 @@ defmodule SymmetryControlWeb.WireErrors do
     proposal_apply_not_admitted: {409, "merge_proposal_apply_not_admitted"},
     proposal_apply_attempt_required: {422, "merge_proposal_apply_attempt_required"},
     proposal_preview_mismatch: {422, "merge_proposal_preview_mismatch"},
-    executable_change_unacknowledged: {409, "executable_config_change_unacknowledged"},
-    batch_id_conflict: {409, "batch_id_conflict"},
-    project_mismatch: {409, "project_mismatch"},
-    incarnation_overflow: {409, "incarnation_overflow"},
-    run_not_writer: {409, "run_not_writer"},
-    instance_revoked: {409, "instance_revoked"},
-    instance_not_revoked: {409, "instance_not_revoked"},
-    instance_kind_conflict: {409, "instance_kind_conflict"},
-    instance_identity_mismatch: {409, "instance_identity_mismatch"},
-    enrollment_proof_reused: {409, "enrollment_proof_reused"},
-    enrollment_proof_superseded: {409, "enrollment_proof_superseded"}
+    executable_change_unacknowledged: {409, "executable_config_change_unacknowledged"}
   }
 
   @status_groups [
@@ -235,14 +221,14 @@ defmodule SymmetryControlWeb.WireErrors do
     |> halt()
   end
 
-  @doc "Writes a catalogued error envelope without halting (controller-owned flows)."
-  @spec reply(Plug.Conn.t(), atom() | String.t(), keyword()) :: Plug.Conn.t()
-  def reply(conn, reason, opts \\ []) do
-    {status, code} = classify(reason, opts)
-
-    conn
-    |> put_status(status)
-    |> Phoenix.Controller.json(envelope(code, opts))
+  @doc "Writes a `400 malformed_wire_json` envelope carrying the raw-scan or schema class."
+  @spec malformed(Plug.Conn.t(), atom(), String.t()) :: Plug.Conn.t()
+  def malformed(conn, code, detail) do
+    error(conn, Protocol.malformed_code(code),
+      status: 400,
+      context: %{class: Atom.to_string(code)},
+      detail: detail
+    )
   end
 
   @doc "Accepts a `{:ok, payload}` receipt or maps a rejection to the catalog."
@@ -265,23 +251,40 @@ defmodule SymmetryControlWeb.WireErrors do
   end
 
   @doc "The Channel half: `{:error, envelope}` with the same catalog shape."
-  @spec channel_error(term()) :: {:error, map()}
-  def channel_error({:stale_room_seq, seq}) do
+  @spec channel_error(term(), keyword()) :: {:error, map()}
+  def channel_error(reason, opts \\ [])
+
+  def channel_error({:stale_room_seq, seq}, _opts) do
     {:error, channel_envelope(envelope("stale_room_seq", context: %{current_room_seq: seq}))}
   end
 
-  def channel_error({:chunk_seq_gap, expected}) do
+  def channel_error({:chunk_seq_gap, expected}, _opts) do
     {:error, channel_envelope(envelope("chunk_seq_gap", context: %{expected: expected}))}
   end
 
-  def channel_error(reason) when is_atom(reason) do
-    {_status, code} = classify(reason, [])
-    {:error, channel_envelope(envelope(code, []))}
+  def channel_error(reason, opts) when is_atom(reason) do
+    {_status, code} = classify(reason, opts)
+    {:error, channel_envelope(envelope(code, opts))}
   end
 
-  def channel_error(code) when is_binary(code), do: {:error, channel_envelope(envelope(code, []))}
-
   def channel_error(code, opts) when is_binary(code), do: {:error, channel_envelope(envelope(code, opts))}
+
+  @doc "Maps closed `EntraVerifier` rejection atoms to their wire context string."
+  @spec entra_code(atom()) :: String.t()
+  def entra_code(:access_token_rejected_on_browser_login), do: "access_token_rejected_on_browser_login"
+  def entra_code(:authorized_party_mismatch), do: "authorized_party_mismatch"
+  def entra_code(:missing_subject), do: "missing_subject"
+  def entra_code(:jwks_stale), do: "jwks_stale"
+  def entra_code(:token_expired), do: "token_expired"
+  def entra_code(:token_invalid), do: "token_invalid"
+  def entra_code(:login_rejected), do: "login_rejected"
+  def entra_code(:token_not_yet_valid), do: "token_not_yet_valid"
+  def entra_code(:tenant_not_allowed), do: "tenant_not_allowed"
+  def entra_code(:issuer_mismatch), do: "issuer_mismatch"
+  def entra_code(:audience_mismatch), do: "audience_mismatch"
+  def entra_code(:unsupported_token_version), do: "unsupported_token_version"
+  def entra_code(:invalid_enrollment_token_class), do: "invalid_enrollment_token_class"
+  def entra_code(_reason), do: "token_rejected"
 
   defp channel_envelope(envelope) do
     %{error: Map.fetch!(envelope, "error"), retry: Map.fetch!(envelope, "retry")}

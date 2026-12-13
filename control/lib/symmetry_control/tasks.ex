@@ -67,24 +67,21 @@ defmodule SymmetryControl.Tasks do
   defp create_workroom!(task, attrs) do
     profile = Support.attr(attrs, :default_agent_profile)
 
-    workroom =
-      Repo.insert!(%Workroom{
-        id: Ecto.UUID.generate(),
-        project_id: task.project_id,
-        task_id: task.id,
-        room_seq: 0,
-        redaction_version: 0,
-        epoch_id: 0,
-        epoch_kind: "human",
-        agent_hops_remaining: 3,
-        max_agent_hops: 3,
-        default_agent_profile: profile,
-        lock_version: 1,
-        inserted_at: Support.now(),
-        updated_at: Support.now()
-      })
-
-    workroom
+    Repo.insert!(%Workroom{
+      id: Ecto.UUID.generate(),
+      project_id: task.project_id,
+      task_id: task.id,
+      room_seq: 0,
+      redaction_version: 0,
+      epoch_id: 0,
+      epoch_kind: "human",
+      agent_hops_remaining: 3,
+      max_agent_hops: 3,
+      default_agent_profile: profile,
+      lock_version: 1,
+      inserted_at: Support.now(),
+      updated_at: Support.now()
+    })
   end
 
   defp attach_workroom!(task, workroom_id) do
@@ -111,7 +108,7 @@ defmodule SymmetryControl.Tasks do
             revision: task.current_contract_rev,
             body: contract,
             authored_by_user_id:
-              optional_dump(Support.attr(attrs, :author_user_id, Support.attr(attrs, :driver_user_id))),
+              UUID.dump(Support.attr(attrs, :author_user_id, Support.attr(attrs, :driver_user_id))),
             inserted_at: Support.now()
           }
         ])
@@ -153,9 +150,6 @@ defmodule SymmetryControl.Tasks do
       value -> require_uuid!(value, field)
     end
   end
-
-  defp optional_dump(nil), do: nil
-  defp optional_dump(value), do: UUID.dump(value)
 
   defp require_title!(title) when is_binary(title) do
     trimmed = String.trim(title)

@@ -11,6 +11,7 @@ defmodule SymmetryControlWeb.Protocol do
   alias SymmetryControl.Contracts
   alias SymmetryControl.Contracts.RawJson
   alias SymmetryControl.Settings
+  alias SymmetryControlWeb.WireErrors
 
   @manifest_file Path.join(Contracts.contracts_root(), "generated/protocol-manifest.json")
   @external_resource @manifest_file
@@ -68,7 +69,7 @@ defmodule SymmetryControlWeb.Protocol do
   @doc "Resolves the manifest operation for a routed conn."
   @spec operation(Plug.Conn.t()) :: {:ok, operation()} | :error
   def operation(%Plug.Conn{} = conn) do
-    case conn.private[:protocol_operation] do
+    case conn.private[:protocol_operation] || conn.assigns[:protocol_operation] do
       nil -> match_operation(conn.method, conn.path_info)
       operation -> {:ok, operation}
     end
@@ -140,22 +141,16 @@ defmodule SymmetryControlWeb.Protocol do
       :ok
     else
       {:error, :protocol_version_mismatch, received} ->
-        {:error,
-         %{
-           error: "protocol_version_mismatch",
-           retry: "never",
-           context: %{expected: @protocol_version, received: received}
-         }}
-
-      {:error, :invalid_request, detail} ->
-        {:error, %{error: "invalid_request", retry: "never", detail: detail}}
+        WireErrors.channel_error(:protocol_version_mismatch,
+          context: %{expected: @protocol_version, received: received}
+        )
 
       {:error, code, detail} when is_atom(code) ->
-        {:error, %{error: to_string(code), retry: "never", detail: detail}}
+        WireErrors.channel_error(code, detail: detail)
     end
   end
 
-  def check_join(_topic, _payload), do: {:error, %{error: "invalid_request", retry: "never"}}
+  def check_join(_topic, _payload), do: WireErrors.channel_error(:invalid_request)
 
   @doc "Compiled schema for a Channel inbound event, or `nil` when it is undeclared."
   @spec channel_event_schema(String.t(), String.t()) :: String.t() | nil

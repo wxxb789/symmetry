@@ -16,6 +16,7 @@ defmodule SymmetryControl.Gdd.Intents do
   alias SymmetryControl.Gdd.Grants
   alias SymmetryControl.Gdd.ReceiptValidation
   alias SymmetryControl.Repo
+  alias SymmetryControl.UUID
   alias SymmetryControl.Workrooms.Support
 
   @stages ~w(implement simplify review gates publish)
@@ -312,7 +313,6 @@ defmodule SymmetryControl.Gdd.Intents do
          {:ok, task_uuid} <- Ecto.UUID.cast(body["task_id"] || "") do
       fn -> record_receipt_tx(action_key, task_uuid, body, instance_id) end
       |> Repo.transaction()
-      |> unwrap_receipt()
     else
       false -> {:error, :invalid_receipt}
       :error -> {:error, :receipt_not_found}
@@ -334,7 +334,7 @@ defmodule SymmetryControl.Gdd.Intents do
       is_nil(intent.admitted_instance_id) ->
         Repo.rollback(:ownership_lost)
 
-      Support.uuid_string(intent.admitted_instance_id) != instance_id ->
+      intent.admitted_instance_id != instance_id ->
         Repo.rollback(:unauthorized)
 
       intent.stage != body["stage"] or intent.subject_commit_oid != body["subject_commit_oid"] ->
@@ -367,7 +367,7 @@ defmodule SymmetryControl.Gdd.Intents do
     # P1-01: Allow durable replay of a `failed` receipt for a `failed` run, OR a
     # positive `succeeded` receipt for a `succeeded` run (preventing contradictory
     # run/intent state after transient receipt transport loss before commit/ACK!).
-    verify_admitted_run!(task, intent, Support.uuid_string(intent.admitted_instance_id), intent.admitted_run_id,
+    verify_admitted_run!(task, intent, intent.admitted_instance_id, intent.admitted_run_id,
       allow_terminal_state: allow_terminal_state
     )
 
@@ -436,46 +436,17 @@ defmodule SymmetryControl.Gdd.Intents do
   end
 
   defp lock_receipt_intent!(task_uuid, action_key) do
-    intent =
-      Repo.one(
-        from(g in "gdd_stage_intents",
-          where: g.task_id == type(^task_uuid, :binary_id) and g.action_key == ^action_key,
-          select: %{
-            id: g.id,
-            task_id: g.task_id,
-            mode_generation: g.mode_generation,
-            stage: g.stage,
-            subject_commit_oid: g.subject_commit_oid,
-            contract_rev: g.contract_rev,
-            check_policy_sha256: g.check_policy_sha256,
-            bundle_revision_id: g.bundle_revision_id,
-            admitted_instance_id: g.admitted_instance_id,
-            admitted_run_id: g.admitted_run_id,
-            state: g.state,
-            remote_receipt: g.remote_receipt
-          },
-          lock: "FOR UPDATE"
-        )
-      )
-
-    case intent do
-      nil ->
-        nil
-
-      intent ->
-        %{
-          intent
-          | id: Support.uuid_string(intent.id),
-            task_id: Support.uuid_string(intent.task_id),
-            bundle_revision_id: Support.uuid_string(intent.bundle_revision_id),
-            admitted_instance_id: Support.uuid_string(intent.admitted_instance_id),
-            admitted_run_id: Support.uuid_string(intent.admitted_run_id)
-        }
+    case Repo.one(
+           from(g in "gdd_stage_intents",
+             where: g.task_id == type(^task_uuid, :binary_id) and g.action_key == ^action_key,
+             select: map(g, ^@columns),
+             lock: "FOR UPDATE"
+           )
+         ) do
+      nil -> nil
+      intent -> normalize_row(intent)
     end
   end
-
-  defp unwrap_receipt({:ok, result}), do: {:ok, result}
-  defp unwrap_receipt({:error, reason}), do: {:error, reason}
 
   @doc """
   Fences every intent of a generation superseded by `Pause & Take Over`.
@@ -530,8 +501,8 @@ defmodule SymmetryControl.Gdd.Intents do
         {:error, :invalid_receipt}
 
       true ->
-        with {:ok, intent_uuid} <- cast_uuid(intent_id),
-             {:ok, instance_uuid} <- cast_uuid(instance_id) do
+        with {:ok, intent_uuid} <- UUID.cast(intent_id),
+             {:ok, instance_uuid} <- UUID.cast(instance_id) do
           fn -> reconcile_tx(intent_uuid, instance_uuid, state, receipt, opts) end
           |> Repo.transaction()
           |> unwrap()
@@ -692,9 +663,7 @@ defmodule SymmetryControl.Gdd.Intents do
     run_bin = Support.dump_uuid(run_id)
     now = Support.now()
 
-    allow_terminal_state =
-      Keyword.get(opts, :allow_terminal_state) ||
-        if(Keyword.get(opts, :allow_failed_terminal, false), do: "failed")
+    allow_terminal_state = Keyword.get(opts, :allow_terminal_state)
 
     run =
       Repo.one(
@@ -886,8 +855,8 @@ defmodule SymmetryControl.Gdd.Intents do
     check_policy = Support.attr(attrs, :check_policy_sha256)
     bundle = Support.attr(attrs, :bundle_revision_id)
 
-    with {:ok, task_id} <- cast_uuid(task_id),
-         {:ok, bundle_id} <- cast_uuid(bundle),
+    with {:ok, task_id} <- UUID.cast(task_id),
+         {:ok, bundle_id} <- UUID.cast(bundle),
          {:ok, check_policy} <- normalize_hex32(check_policy),
          mode_generation when is_integer(mode_generation) and mode_generation >= 1 <-
            Support.attr(attrs, :mode_generation),
@@ -971,9 +940,6 @@ defmodule SymmetryControl.Gdd.Intents do
 
   defp unwrap({:ok, {value, tag}}), do: {:ok, value, tag}
   defp unwrap({:error, reason}), do: {:error, reason}
-
-  defp cast_uuid(value) when is_binary(value), do: Ecto.UUID.cast(value)
-  defp cast_uuid(_value), do: :error
 
   defp optional_uuid(nil), do: {:ok, nil}
   defp optional_uuid(value) when is_binary(value), do: Ecto.UUID.cast(value)

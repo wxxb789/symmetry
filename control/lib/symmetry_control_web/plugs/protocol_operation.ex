@@ -20,7 +20,7 @@ defmodule SymmetryControlWeb.Plugs.ProtocolOperation do
       {:ok, operation} ->
         case Protocol.validate_path_params(operation, conn.path_params) do
           :ok ->
-            assign(conn, :protocol_operation, operation)
+            put_private(conn, :protocol_operation, operation)
 
           {:error, :invalid_param, context} ->
             WireErrors.error(conn, :invalid_param, context: context)

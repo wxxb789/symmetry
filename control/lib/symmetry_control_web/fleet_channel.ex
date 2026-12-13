@@ -45,14 +45,12 @@ defmodule SymmetryControlWeb.FleetChannel do
     end
   end
 
-  defp join_error(:forbidden) do
-    {:error, %{reason: "forbidden", error: "forbidden", retry: "never"}}
-  end
+  defp join_error(:forbidden), do: join_error_envelope(:forbidden)
+  defp join_error(reason), do: join_error_envelope(fleet_code(reason))
 
-  defp join_error(reason) do
-    {:error, envelope} = WireErrors.channel_error(fleet_code(reason))
-    reason = Map.fetch!(envelope, "error")
-    {:error, Map.merge(envelope, %{reason: reason, error: reason})}
+  defp join_error_envelope(code) do
+    {:error, envelope} = WireErrors.channel_error(code)
+    {:error, Map.put(envelope, :reason, envelope.error)}
   end
 
   defp fleet_code(:unauthorized), do: :unauthorized

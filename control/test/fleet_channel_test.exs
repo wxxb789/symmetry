@@ -86,6 +86,12 @@ defmodule SymmetryControlWeb.FleetChannelTest do
 
     assert {:error, %{reason: "forbidden"}} =
              Phoenix.ChannelTest.join(connect_socket(out_inst_token), "fleet:" <> ctx.alice.team_id, %{})
+
+    # 6. Revoked instance fails transport revalidation with a catalogued envelope (regression check)
+    :ok = Accounts.revoke_instance(ctx.instance.id, ctx.alice.id)
+
+    assert {:error, %{error: "unauthorized", reason: "unauthorized", retry: "never"}} =
+             Phoenix.ChannelTest.join(inst_socket, "fleet:" <> ctx.alice.team_id, %{})
   end
 
   defp connect_socket(token, params \\ %{}) do
