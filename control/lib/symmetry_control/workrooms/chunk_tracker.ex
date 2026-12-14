@@ -11,7 +11,7 @@ defmodule SymmetryControl.Workrooms.ChunkTracker do
 
   use GenServer
 
-  alias SymmetryControl.Workrooms.EventLog
+  alias SymmetryControl.Workrooms.Notify
 
   @table :symmetry_workroom_chunk_marks
 
@@ -85,7 +85,7 @@ defmodule SymmetryControl.Workrooms.ChunkTracker do
     :ets.match_delete(state.table, {{room_id, run_id, :_}, :_, :_, :_, :_})
 
     Enum.each(events, fn event ->
-      EventLog.broadcast(event)
+      Notify.event(event)
     end)
 
     {:reply, :ok, state}
@@ -95,7 +95,7 @@ defmodule SymmetryControl.Workrooms.ChunkTracker do
     :ets.delete(state.table, {room_id, run_id, turn_id})
 
     Enum.each(events, fn event ->
-      EventLog.broadcast(event)
+      Notify.event(event)
     end)
 
     if outcome = Keyword.get(opts, :turn_ended_outcome) do

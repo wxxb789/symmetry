@@ -6,7 +6,8 @@ defmodule SymmetryControl.Workrooms.SteeringTest do
   import SymmetryControl.GraphFixtures
 
   alias SymmetryControl.Repo
-  alias SymmetryControl.Workrooms
+  alias SymmetryControl.Workrooms.Messages
+  alias SymmetryControl.Workrooms.Steering
 
   setup do
     user = user()
@@ -29,7 +30,7 @@ defmodule SymmetryControl.Workrooms.SteeringTest do
 
   test "turn-bound application receipt advances the contiguous watermark", ctx do
     {:ok, message} =
-      Workrooms.post_message(ctx.room, ctx.credential, %{body: "@codex apply", client_msg_id: "steer-applied"})
+      Messages.post_message(ctx.room, ctx.credential, %{body: "@codex apply", client_msg_id: "steer-applied"})
 
     assert message.dispositions == %{"codex" => "steer"}
 
@@ -37,14 +38,15 @@ defmodule SymmetryControl.Workrooms.SteeringTest do
     assert command.kind == "steer"
 
     assert {:error, :ownership_lost} =
-             Workrooms.ack_steer_applied(ctx.run.run_id, command.id, run_credential(ctx.run), %{
+             Steering.ack_applied(ctx.run.run_id, command.id, run_credential(ctx.run), %{
                turn_id: ctx.turn.turn_id,
                covered_room_seq: command.covered_room_seq,
                runtime_epoch: 99
              })
 
     assert {:ok, receipt} =
-             Workrooms.ack_steer_applied(ctx.run.run_id, command.id, run_credential(ctx.run), %{
+             Steering.ack_applied(ctx.run.run_id, command.id, run_credential(ctx.run), %{
+               runtime_epoch: 0,
                turn_id: ctx.turn.turn_id,
                covered_room_seq: command.covered_room_seq
              })
@@ -71,7 +73,8 @@ defmodule SymmetryControl.Workrooms.SteeringTest do
            ) == "applied"
 
     assert {:ok, replay} =
-             Workrooms.ack_steer_applied(ctx.run.run_id, command.id, run_credential(ctx.run), %{
+             Steering.ack_applied(ctx.run.run_id, command.id, run_credential(ctx.run), %{
+               runtime_epoch: 0,
                turn_id: ctx.turn.turn_id,
                covered_room_seq: command.covered_room_seq
              })
@@ -81,19 +84,21 @@ defmodule SymmetryControl.Workrooms.SteeringTest do
 
   test "late application replay settles without reopening or waking a finished turn", ctx do
     {:ok, _message} =
-      Workrooms.post_message(ctx.room, ctx.credential, %{body: "@codex apply", client_msg_id: "late-ack"})
+      Messages.post_message(ctx.room, ctx.credential, %{body: "@codex apply", client_msg_id: "late-ack"})
 
     command = command_for(ctx.run.run_id)
 
     # Turn finished via held_draft (room_seq advanced to message.seq while run observed 0).
     assert {:ok, _held} =
-             Workrooms.hold_stale_reply(ctx.room, ctx.run.run_id, run_credential(ctx.run), %{
+             Messages.hold_stale_reply(ctx.room, ctx.run.run_id, run_credential(ctx.run), %{
+               runtime_epoch: 0,
                turn_id: ctx.turn.turn_id,
                body: "done before steer arrived"
              })
 
     assert {:ok, receipt} =
-             Workrooms.ack_steer_applied(ctx.run.run_id, command.id, run_credential(ctx.run), %{
+             Steering.ack_applied(ctx.run.run_id, command.id, run_credential(ctx.run), %{
+               runtime_epoch: 0,
                turn_id: ctx.turn.turn_id,
                covered_room_seq: command.covered_room_seq
              })
@@ -123,12 +128,13 @@ defmodule SymmetryControl.Workrooms.SteeringTest do
 
   test "proven non-application converts steer to wake exactly once", ctx do
     {:ok, _message} =
-      Workrooms.post_message(ctx.room, ctx.credential, %{body: "@codex apply", client_msg_id: "unapplied"})
+      Messages.post_message(ctx.room, ctx.credential, %{body: "@codex apply", client_msg_id: "unapplied"})
 
     command = command_for(ctx.run.run_id)
 
     assert {:ok, receipt} =
-             Workrooms.resolve_unapplied_steer(ctx.run.run_id, command.id, run_credential(ctx.run), %{
+             Steering.resolve_unapplied(ctx.run.run_id, command.id, run_credential(ctx.run), %{
+               runtime_epoch: 0,
                turn_id: ctx.turn.turn_id,
                status: "not_applied_proven"
              })
@@ -150,7 +156,8 @@ defmodule SymmetryControl.Workrooms.SteeringTest do
     assert tracker.state == "pending"
 
     assert {:ok, replay} =
-             Workrooms.resolve_unapplied_steer(ctx.run.run_id, command.id, run_credential(ctx.run), %{
+             Steering.resolve_unapplied(ctx.run.run_id, command.id, run_credential(ctx.run), %{
+               runtime_epoch: 0,
                turn_id: ctx.turn.turn_id,
                status: "not_applied_proven"
              })
@@ -160,12 +167,13 @@ defmodule SymmetryControl.Workrooms.SteeringTest do
 
   test "missing ACK holds steer_unknown and never creates a duplicate wake", ctx do
     {:ok, _message} =
-      Workrooms.post_message(ctx.room, ctx.credential, %{body: "@codex apply", client_msg_id: "unknown"})
+      Messages.post_message(ctx.room, ctx.credential, %{body: "@codex apply", client_msg_id: "unknown"})
 
     command = command_for(ctx.run.run_id)
 
     assert {:ok, receipt} =
-             Workrooms.resolve_unapplied_steer(ctx.run.run_id, command.id, run_credential(ctx.run), %{
+             Steering.resolve_unapplied(ctx.run.run_id, command.id, run_credential(ctx.run), %{
+               runtime_epoch: 0,
                turn_id: ctx.turn.turn_id,
                status: "receipt_unknown"
              })
@@ -181,7 +189,8 @@ defmodule SymmetryControl.Workrooms.SteeringTest do
            )
 
     assert {:error, :held_steer_unknown} =
-             Workrooms.resolve_unapplied_steer(ctx.run.run_id, command.id, run_credential(ctx.run), %{
+             Steering.resolve_unapplied(ctx.run.run_id, command.id, run_credential(ctx.run), %{
+               runtime_epoch: 0,
                turn_id: ctx.turn.turn_id,
                status: "not_applied_proven"
              })

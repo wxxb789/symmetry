@@ -1,0 +1,770 @@
+defmodule SymmetryControl.Worktrees.WriterLock do
+  @moduledoc """
+  Sole owner of the physical writer lock (`worktree_claims`).
+
+  At most one `:writer` run holds a `(instance_id, worktree_id)` claim. Ownership is never
+  released by prose, lease expiry, or reply publication: only a same-owner **Stop Proof**
+  clears it, and an active **Agent Switch** keeps the row fenced so a replacement writer
+  cannot be admitted early. Every acquire is fenced by the mandatory 6-tuple
+  `(run_id, generation, claim_id, runtime_epoch, lease_token, instance)` re-verified under
+  `task -> worktree -> run -> lease -> claim -> instance` row locks.
+
+  Every function except `fetch/2`, `view/1`, `reserved?/3`, `writer_active?/2`,
+  `switch_fenced?/2`, `valid_stop_proof?/1`, `fence/1`, and `same_fence?/2` must run inside
+  the caller's `Repo.transaction/1`; failures roll that transaction back.
+  """
+
+  import Ecto.Query
+
+  alias SymmetryControl.Accounts.Credential
+  alias SymmetryControl.CanonicalJson
+  alias SymmetryControl.Clock
+  alias SymmetryControl.Params
+  alias SymmetryControl.Repo
+  alias SymmetryControl.UUID
+  alias SymmetryControl.Workrooms.Notify
+
+  @active_run_states ["claimed", "running", "stopping"]
+  @stop_mechanisms ["windows_job_object", "linux_process_group", "systemd_scope"]
+
+  @type claim_view :: %{
+          instance_id: String.t(),
+          worktree_id: String.t(),
+          owner_run_id: String.t() | nil,
+          owner_fence: map() | nil,
+          active_switch_id: String.t() | nil,
+          fenced_until_stop_of_run_id: String.t() | nil,
+          last_stop_proof: map() | nil,
+          lock_version: integer()
+        }
+
+  # ---------------------------------------------------------------------------
+  # Reads
+  # ---------------------------------------------------------------------------
+
+  @doc "Public claim view for API and projection reads; `nil` when no claim row exists."
+  @spec fetch(term(), term()) :: claim_view() | nil
+  def fetch(instance_id, worktree_id) do
+    with {:ok, instance_uuid} <- UUID.cast(instance_id),
+         {:ok, worktree_uuid} <- UUID.cast(worktree_id) do
+      do_fetch(instance_uuid, worktree_uuid)
+    else
+      :error -> nil
+    end
+  end
+
+  defp do_fetch(instance_uuid, worktree_uuid) do
+    from(c in "worktree_claims",
+      where:
+        c.instance_id == type(^instance_uuid, :binary_id) and
+          c.worktree_id == type(^worktree_uuid, :binary_id),
+      select: %{
+        instance_id: c.instance_id,
+        worktree_id: c.worktree_id,
+        owner_run_id: c.owner_run_id,
+        owner_fence: c.owner_fence,
+        active_switch_id: c.active_switch_id,
+        fenced_until_stop_of_run_id: c.fenced_until_stop_of_run_id,
+        last_stop_proof: c.last_stop_proof,
+        lock_version: c.lock_version
+      }
+    )
+    |> Repo.one()
+    |> view()
+  end
+
+  @doc "Normalizes a locked or loaded claim row into the string-keyed claim view."
+  @spec view(map() | nil) :: claim_view() | nil
+  def view(nil), do: nil
+
+  def view(claim) do
+    %{
+      instance_id: UUID.string(Map.get(claim, :instance_id)),
+      worktree_id: UUID.string(Map.get(claim, :worktree_id)),
+      owner_run_id: UUID.string(Map.get(claim, :owner_run_id)),
+      owner_fence: Map.get(claim, :owner_fence),
+      active_switch_id: UUID.string(Map.get(claim, :active_switch_id)),
+      fenced_until_stop_of_run_id: UUID.string(Map.get(claim, :fenced_until_stop_of_run_id)),
+      last_stop_proof: Map.get(claim, :last_stop_proof),
+      lock_version: Map.get(claim, :lock_version) || 1
+    }
+  end
+
+  @doc "Locks the claim row `FOR UPDATE`; `nil` when absent."
+  @spec lock!(term(), term()) :: claim_view() | nil
+  def lock!(instance_id, worktree_id) do
+    from(c in "worktree_claims",
+      where:
+        c.instance_id == type(^UUID.cast!(instance_id), :binary_id) and
+          c.worktree_id == type(^UUID.cast!(worktree_id), :binary_id),
+      select: %{
+        instance_id: c.instance_id,
+        worktree_id: c.worktree_id,
+        owner_run_id: c.owner_run_id,
+        owner_fence: c.owner_fence,
+        active_switch_id: c.active_switch_id,
+        fenced_until_stop_of_run_id: c.fenced_until_stop_of_run_id,
+        last_stop_proof: c.last_stop_proof,
+        lock_version: c.lock_version
+      },
+      lock: "FOR UPDATE"
+    )
+    |> Repo.one()
+    |> view()
+  end
+
+  @doc "Locks the claim row, creating an unowned row first when none exists."
+  @spec lock_or_create!(term(), term()) :: claim_view()
+  def lock_or_create!(instance_id, worktree_id) do
+    Repo.insert_all(
+      "worktree_claims",
+      [
+        %{
+          instance_id: UUID.dump(instance_id),
+          worktree_id: UUID.dump(worktree_id),
+          lock_version: 1
+        }
+      ],
+      on_conflict: :nothing
+    )
+
+    case lock!(instance_id, worktree_id) do
+      nil -> Repo.rollback(:worktree_not_found)
+      claim -> claim
+    end
+  end
+
+  @doc "True when the worktree currently has an owner or a stop-fenced run."
+  @spec writer_active?(term(), term()) :: boolean()
+  def writer_active?(nil, _worktree_id), do: false
+  def writer_active?(_instance_id, nil), do: false
+
+  def writer_active?(instance_id, worktree_id) do
+    Repo.exists?(
+      from(c in "worktree_claims",
+        where:
+          c.instance_id == type(^UUID.cast!(instance_id), :binary_id) and
+            c.worktree_id == type(^UUID.cast!(worktree_id), :binary_id) and
+            (not is_nil(c.owner_run_id) or not is_nil(c.fenced_until_stop_of_run_id))
+      )
+    )
+  end
+
+  @doc "True when any instance currently holds or stop-fences a claim on this worktree."
+  @spec writer_active_any_instance?(term()) :: boolean()
+  def writer_active_any_instance?(nil), do: false
+
+  def writer_active_any_instance?(worktree_id) do
+    Repo.exists?(
+      from(c in "worktree_claims",
+        where:
+          c.worktree_id == type(^UUID.cast!(worktree_id), :binary_id) and
+            (not is_nil(c.owner_run_id) or not is_nil(c.fenced_until_stop_of_run_id))
+      )
+    )
+  end
+
+  @doc "True when an Agent Switch holds the claim fenced."
+  @spec switch_fenced?(term(), term()) :: boolean()
+  def switch_fenced?(nil, _worktree_id), do: false
+  def switch_fenced?(_instance_id, nil), do: false
+
+  def switch_fenced?(instance_id, worktree_id) do
+    Repo.exists?(
+      from(c in "worktree_claims",
+        where:
+          c.instance_id == type(^UUID.cast!(instance_id), :binary_id) and
+            c.worktree_id == type(^UUID.cast!(worktree_id), :binary_id) and
+            (not is_nil(c.active_switch_id) or not is_nil(c.fenced_until_stop_of_run_id))
+      )
+    )
+  end
+
+  @doc """
+  True while a `reserved` or `rolling_back` Snapshot Relay transfer covers this worktree.
+
+  Reservations block writer admission and writer claims until explicitly settled, not
+  merely until `expires_at`, so recovery and rollback stay fenced.
+  """
+  @spec reserved?(term(), term(), term()) :: boolean()
+  def reserved?(instance_id, worktree_id, exclude_transfer_id \\ nil) do
+    with {:ok, inst} <- UUID.cast(instance_id),
+         {:ok, wt} <- UUID.cast(worktree_id) do
+      query =
+        from(t in "worktree_relay_transfers",
+          where:
+            t.state in ["reserved", "rolling_back"] and
+              ((t.source_instance_id == type(^inst, :binary_id) and
+                  t.source_worktree_id == type(^wt, :binary_id)) or
+                 (t.target_instance_id == type(^inst, :binary_id) and
+                    t.verified_target_worktree_id == type(^wt, :binary_id)))
+        )
+
+      query =
+        case UUID.cast(exclude_transfer_id) do
+          {:ok, transfer} -> where(query, [t], t.id != type(^transfer, :binary_id))
+          :error -> query
+        end
+
+      Repo.exists?(query)
+    else
+      :error -> false
+    end
+  end
+
+  @doc "Validates the OS Stop Proof receipt shape accepted by release and switch settlement."
+  @spec valid_stop_proof?(term()) :: boolean()
+  def valid_stop_proof?(%{"wait_stopped" => true, "os_mechanism" => mechanism} = proof) do
+    mechanism in @stop_mechanisms and
+      present_or_nil?(proof["launch_id"]) and
+      present_or_nil?(proof["receipt_id"]) and
+      present_or_nil?(proof["owner_session_id"])
+  end
+
+  def valid_stop_proof?(_proof), do: false
+
+  # ---------------------------------------------------------------------------
+  # Fence construction
+  # ---------------------------------------------------------------------------
+
+  @doc "Builds the six-field writer fence from explicit components, filling stable defaults."
+  @spec fence(map()) :: map()
+  def fence(%{} = fields) do
+    run_id = Map.fetch!(fields, :run_id)
+
+    %{
+      "claim_id" => Map.fetch!(fields, :claim_id),
+      "generation" => Map.fetch!(fields, :generation),
+      "runtime_epoch" => Map.fetch!(fields, :runtime_epoch),
+      "owner_session_id" => non_empty(Map.get(fields, :owner_session_id)) || "session-" <> run_id,
+      "launch_id" => non_empty(Map.get(fields, :launch_id)) || "launch-" <> run_id,
+      "receipt_id" => non_empty(Map.get(fields, :receipt_id)) || "rcpt-" <> run_id
+    }
+  end
+
+  @doc "Canonical fence equality, including every incarnation field."
+  @spec same_fence?(map() | nil, map() | nil) :: boolean()
+  def same_fence?(left, right) do
+    is_map(left) and is_map(right) and CanonicalJson.sha256(left) == CanonicalJson.sha256(right)
+  end
+
+  @doc "Validates the mandatory `(claim_id, generation, runtime_epoch)` fence triple."
+  @spec valid_fence?(term(), term(), term()) :: boolean()
+  def valid_fence?(claim_id, generation, runtime_epoch) do
+    match?({:ok, _}, UUID.cast(claim_id)) and is_integer(generation) and generation >= 1 and
+      is_integer(runtime_epoch) and runtime_epoch >= 0
+  end
+
+  # ---------------------------------------------------------------------------
+  # Mutations
+  # ---------------------------------------------------------------------------
+
+  @doc """
+  Acquires the writer lock for `run`, creating the claim row when absent.
+
+  Returns `{:ok, %{acquired: boolean, replayed: boolean, state: "writer", outcome: ...,
+  owner_run_id: run_id, claim_id: claim_id, lock_version: version}}`.
+  """
+  @spec acquire!(term(), Credential.t(), map(), keyword()) :: {:ok, map()} | {:error, atom()}
+  def acquire!(worktree_id, credential, attrs, opts \\ [])
+
+  def acquire!(worktree_id, %Credential{kind: :instance_token, instance_id: instance_id}, attrs, opts) do
+    run_id = Params.get(attrs, :run_id)
+    claim_id = Params.get(attrs, :claim_id)
+    generation = Params.get(attrs, :generation)
+    runtime_epoch = Params.get(attrs, :runtime_epoch)
+
+    if valid_fence?(claim_id, generation, runtime_epoch) do
+      result =
+        Repo.transaction(fn ->
+          task = lock_task_for_run!(run_id)
+          worktree_bin = lock_worktree!(worktree_id, instance_id)
+          run = lock_run!(run_id, instance_id)
+          lease = lock_lease!(run)
+          verify_authority!(run, lease, task, worktree_bin, attrs, claim_id, generation, runtime_epoch, opts)
+          claim = lock_or_create!(instance_id, worktree_bin)
+          owner_fence = fence_for(run, attrs, claim_id, generation, runtime_epoch)
+
+          cond_result =
+            cond do
+              reserved?(instance_id, worktree_bin) ->
+                Repo.rollback(:worktree_claimed)
+
+              not is_nil(claim.active_switch_id) ->
+                Repo.rollback(:switch_in_progress)
+
+              is_nil(claim.owner_run_id) and is_nil(claim.fenced_until_stop_of_run_id) ->
+                bind_owner!(claim, run.id, owner_fence)
+                %{replayed: false, outcome: "updated", lock_version: claim.lock_version + 1}
+
+              claim.owner_run_id == run.id and same_fence?(claim.owner_fence, owner_fence) ->
+                %{replayed: true, outcome: "retained", lock_version: claim.lock_version}
+
+              true ->
+                Repo.rollback(:worktree_claimed)
+            end
+
+          Map.merge(cond_result, %{acquired: true, state: "writer", owner_run_id: run.id, claim_id: claim_id})
+        end)
+
+      with {:ok, receipt} <- result do
+        Notify.room_state_for_worktree(instance_id, worktree_id)
+        {:ok, receipt}
+      end
+    else
+      {:error, :invalid_fence}
+    end
+  end
+
+  def acquire!(_worktree_id, _credential, _attrs, _opts), do: {:error, :unauthorized}
+
+  @doc """
+  Binds the full writer fence to `run_id` under an already-locked free claim.
+
+  Used by run admission, which creates the run and its fence inside one transaction.
+  """
+  @spec bind_owner!(claim_view(), String.t(), map()) :: :ok
+  def bind_owner!(claim, run_id, owner_fence) do
+    {updated, _rows} =
+      Repo.update_all(
+        from(c in "worktree_claims",
+          where:
+            c.instance_id == type(^UUID.cast!(claim.instance_id), :binary_id) and
+              c.worktree_id == type(^UUID.cast!(claim.worktree_id), :binary_id) and
+              c.lock_version == ^claim.lock_version and is_nil(c.owner_run_id)
+        ),
+        set: [
+          owner_run_id: UUID.dump(run_id),
+          owner_fence: owner_fence,
+          fenced_until_stop_of_run_id: nil,
+          lock_version: claim.lock_version + 1,
+          updated_at: Clock.now()
+        ]
+      )
+
+    if updated == 1, do: :ok, else: Repo.rollback(:worktree_claimed)
+  end
+
+  @doc """
+  Releases the writer lock only for the exact same-owner Stop Proof.
+
+  A retained stop proof replays idempotently; a claim owned by another run, a
+  stop-fenced claim, or an active Agent Switch fails closed.
+  """
+  @spec release!(term(), Credential.t(), map()) :: {:ok, map()} | {:error, atom()}
+  def release!(worktree_id, %Credential{kind: :instance_token, instance_id: instance_id}, attrs) do
+    proof = Params.get(attrs, :stop_proof)
+
+    if valid_stop_proof?(proof) do
+      fn ->
+        run_id = Params.get(attrs, :run_id)
+        lock_pausing_tasks!(run_id)
+        worktree_bin = lock_worktree!(worktree_id, instance_id)
+        run = lock_run!(run_id, instance_id)
+        claim_id = Params.get(attrs, :claim_id, run.claim_id)
+        generation = Params.get(attrs, :generation, run.generation)
+        runtime_epoch = Params.get(attrs, :runtime_epoch, 0)
+
+        if not valid_fence?(claim_id, generation, runtime_epoch) do
+          Repo.rollback(:invalid_fence)
+        end
+
+        claim = lock!(instance_id, worktree_bin)
+
+        cond do
+          is_nil(claim) ->
+            %{released: false, replayed: false, run_id: run.id, lock_version: 1}
+
+          is_nil(claim.owner_run_id) and is_nil(claim.fenced_until_stop_of_run_id) ->
+            if same_fence?(claim.last_stop_proof, proof) do
+              %{released: true, replayed: true, run_id: run.id, lock_version: claim.lock_version}
+            else
+              Repo.rollback(:worktree_claim_not_owned)
+            end
+
+          not is_nil(claim.active_switch_id) ->
+            Repo.rollback(:switch_in_progress)
+
+          claim.owner_run_id != run.id and claim.fenced_until_stop_of_run_id != run.id ->
+            Repo.rollback(:worktree_claim_not_owned)
+
+          not release_fence_matches?(claim.owner_fence, run, attrs, proof, claim_id, generation, runtime_epoch) ->
+            Repo.rollback(:ownership_lost)
+
+          true ->
+            clear_owner!(claim, proof, run.id)
+            %{released: true, replayed: false, run_id: run.id, lock_version: claim.lock_version + 1}
+        end
+      end
+      |> Repo.transaction()
+      |> case do
+        {:ok, _receipt} = ok ->
+          Notify.room_state_for_worktree(instance_id, worktree_id)
+          ok
+
+        # Global lock order: task (including every pausing task, ascending id) -> worktree ->
+        # run -> claim. Admission and release must acquire tasks in the same direction.
+        error ->
+          error
+      end
+    else
+      {:error, :unproven_stop}
+    end
+  end
+
+  def release!(_worktree_id, _credential, _attrs), do: {:error, :unauthorized}
+
+  @doc "Fences the claim for an Agent Switch handoff and clears any pausing barrier later."
+  @spec fence_for_switch!(claim_view(), String.t(), String.t()) :: :ok
+  def fence_for_switch!(claim, switch_id, from_run_id) do
+    Repo.update_all(
+      from(c in "worktree_claims",
+        where:
+          c.instance_id == type(^UUID.cast!(claim.instance_id), :binary_id) and
+            c.worktree_id == type(^UUID.cast!(claim.worktree_id), :binary_id)
+      ),
+      set: [
+        active_switch_id: UUID.dump(switch_id),
+        fenced_until_stop_of_run_id: UUID.dump(from_run_id),
+        lock_version: claim.lock_version + 1,
+        updated_at: Clock.now()
+      ]
+    )
+
+    :ok
+  end
+
+  @doc """
+  Clears the claim after a verified Stop Proof and releases every task pausing on that run.
+
+  `active_switch_id` intentionally survives: an Agent Switch handoff still owns the
+  fence until its completion receipt settles it through `clear_on_switch_complete!/2`.
+  Both writes belong to the same authority: a claim cleared without clearing the pausing
+  barrier would strand the task, and a barrier cleared without the claim would admit a
+  replacement writer early.
+  """
+  @spec clear_on_stop_proof!(claim_view(), String.t()) :: :ok
+  def clear_on_stop_proof!(claim, run_id) do
+    set = release_columns(claim, [], [])
+
+    clear_pausing_tasks!(run_id)
+
+    if set == 1, do: :ok, else: Repo.rollback(:worktree_claim_not_found)
+  end
+
+  @doc "Clears the claim once an Agent Switch completion receipt settles its fence."
+  @spec clear_on_switch_complete!(claim_view(), map() | nil) :: :ok
+  def clear_on_switch_complete!(claim, stop_proof) do
+    set = release_columns(claim, [active_switch_id: nil], last_stop_proof: stop_proof)
+    if set == 1, do: :ok, else: Repo.rollback(:worktree_claim_not_found)
+  end
+
+  @doc "Locks every task pausing on `run_id` in ascending id order."
+  @spec lock_pausing_tasks!(String.t() | nil) :: :ok
+  def lock_pausing_tasks!(nil), do: :ok
+
+  def lock_pausing_tasks!(run_id) do
+    Repo.all(
+      from(t in "tasks",
+        where: t.pausing_until_stop_of_run_id == type(^UUID.cast!(run_id), :binary_id),
+        order_by: [asc: t.id],
+        select: t.id,
+        lock: "FOR UPDATE"
+      )
+    )
+
+    :ok
+  end
+
+  @doc "Clears `tasks.pausing_until_stop_of_run_id` for every task waiting on `run_id`."
+  @spec clear_pausing_tasks!(String.t()) :: :ok
+  def clear_pausing_tasks!(run_id) do
+    Repo.update_all(
+      from(t in "tasks", where: t.pausing_until_stop_of_run_id == type(^UUID.cast!(run_id), :binary_id)),
+      set: [pausing_until_stop_of_run_id: nil, updated_at: Clock.now()]
+    )
+
+    :ok
+  end
+
+  # ---------------------------------------------------------------------------
+  # Internals
+  # ---------------------------------------------------------------------------
+
+  # Shared claim-clearing write: every release path nulls the owner and increments the
+  # version in one statement, and only the switch/stop variants add their own columns.
+  defp release_columns(claim, extra_set, extra_keys) do
+    set =
+      [
+        owner_run_id: nil,
+        owner_fence: nil,
+        fenced_until_stop_of_run_id: nil,
+        lock_version: claim.lock_version + 1,
+        updated_at: Clock.now()
+      ] ++ extra_set ++ extra_keys
+
+    from(c in "worktree_claims",
+      where:
+        c.instance_id == type(^UUID.cast!(claim.instance_id), :binary_id) and
+          c.worktree_id == type(^UUID.cast!(claim.worktree_id), :binary_id)
+    )
+    |> Repo.update_all(set: set)
+    |> elem(0)
+  end
+
+  defp lock_task_for_run!(run_id) do
+    case UUID.cast(run_id) do
+      {:ok, run_uuid} ->
+        task_id =
+          Repo.one(
+            from(r in "runs",
+              join: req in "execution_requests",
+              on: req.id == r.execution_request_id,
+              left_join: wr in "workrooms",
+              on: wr.id == req.workroom_id,
+              where: r.id == type(^run_uuid, :binary_id),
+              select: coalesce(req.task_id, wr.task_id)
+            )
+          )
+
+        if task_id do
+          task_uuid = UUID.string(task_id)
+
+          from(t in "tasks",
+            where: t.id == type(^task_uuid, :binary_id),
+            select: %{
+              id: t.id,
+              host_instance_id: t.host_instance_id,
+              worktree_id: t.worktree_id
+            },
+            lock: "FOR UPDATE"
+          )
+          |> Repo.one()
+          |> case do
+            nil ->
+              nil
+
+            task ->
+              %{
+                id: UUID.string(task.id),
+                host_instance_id: UUID.string(task.host_instance_id),
+                worktree_id: UUID.string(task.worktree_id)
+              }
+          end
+        end
+
+      :error ->
+        nil
+    end
+  end
+
+  defp lock_worktree!(worktree_id, instance_id) do
+    worktree_uuid = UUID.cast!(worktree_id)
+    instance_uuid = UUID.cast!(instance_id)
+
+    case Repo.one(
+           from(w in "worktrees",
+             where: w.id == type(^worktree_uuid, :binary_id) and w.instance_id == type(^instance_uuid, :binary_id),
+             select: w.id,
+             lock: "FOR UPDATE"
+           )
+         ) do
+      nil -> Repo.rollback(:worktree_not_found)
+      id -> UUID.string(id)
+    end
+  end
+
+  defp lock_run!(run_id, instance_id) do
+    run_uuid = UUID.cast!(run_id)
+
+    run =
+      Repo.one(
+        from(r in "runs",
+          where: r.id == type(^run_uuid, :binary_id),
+          select: %{
+            id: r.id,
+            instance_id: r.instance_id,
+            state: r.state,
+            access_mode: r.access_mode,
+            harness_session_id: r.harness_session_id,
+            claim_id: r.claim_id,
+            generation: r.generation
+          },
+          lock: "FOR UPDATE"
+        )
+      )
+
+    cond do
+      is_nil(run) -> Repo.rollback(:run_not_found)
+      UUID.string(run.instance_id) != instance_id -> Repo.rollback(:unauthorized)
+      true -> normalize_run(run)
+    end
+  end
+
+  defp lock_lease!(run) do
+    from(l in "leases",
+      where: l.run_id == type(^run.id, :binary_id),
+      select: %{claim_id: l.claim_id, runtime_epoch: l.runtime_epoch, expires_at: l.expires_at},
+      lock: "FOR UPDATE"
+    )
+    |> Repo.one()
+    |> case do
+      nil -> nil
+      lease -> Map.update!(lease, :claim_id, &UUID.string/1)
+    end
+  end
+
+  defp verify_authority!(run, lease, task, worktree_bin, attrs, claim_id, generation, runtime_epoch, opts) do
+    attrs_session = non_empty(Params.get(attrs, :owner_session_id))
+    run_session = non_empty(run.harness_session_id)
+
+    cond do
+      run.state not in @active_run_states ->
+        Repo.rollback(:run_not_active)
+
+      run.access_mode != "writer" ->
+        Repo.rollback(:run_not_writer)
+
+      is_nil(lease) ->
+        Repo.rollback(:lease_expired)
+
+      lease.claim_id != run.claim_id ->
+        Repo.rollback(:worktree_claimed)
+
+      not DateTime.after?(lease.expires_at, Clock.now()) ->
+        Repo.rollback(:lease_expired)
+
+      claim_id != run.claim_id ->
+        Repo.rollback(:ownership_lost)
+
+      generation != run.generation ->
+        Repo.rollback(:ownership_lost)
+
+      runtime_epoch != lease.runtime_epoch ->
+        Repo.rollback(:ownership_lost)
+
+      not task_binding_matches?(task, worktree_bin, run, Keyword.get(opts, :require_task_worktree, false)) ->
+        Repo.rollback(:worktree_claim_conflict)
+
+      not is_nil(run_session) and not is_nil(attrs_session) and run_session != attrs_session ->
+        Repo.rollback(:worktree_claim_conflict)
+
+      true ->
+        bind_run_session!(run, run_session, attrs_session)
+        :ok
+    end
+  end
+
+  # A daemon writer claim must name the task's authoritative worktree. Internal callers
+  # acting on a room without a bound task keep the physical-claim semantics.
+  defp task_binding_matches?(nil, _worktree_bin, _run, true), do: false
+  defp task_binding_matches?(nil, _worktree_bin, _run, false), do: true
+
+  defp task_binding_matches?(task, worktree_bin, run, require_bound?) do
+    cond do
+      is_nil(task.worktree_id) -> not require_bound?
+      task.worktree_id != UUID.string(worktree_bin) -> false
+      is_nil(task.host_instance_id) -> true
+      task.host_instance_id != run.instance_id -> false
+      true -> true
+    end
+  end
+
+  defp bind_run_session!(run, nil, attrs_session) when is_binary(attrs_session) do
+    Repo.update_all(
+      from(r in "runs", where: r.id == type(^run.id, :binary_id) and is_nil(r.harness_session_id)),
+      set: [harness_session_id: attrs_session, updated_at: Clock.now()]
+    )
+
+    :ok
+  end
+
+  defp bind_run_session!(_run, _run_session, _attrs_session), do: :ok
+
+  defp fence_for(run, attrs, claim_id, generation, runtime_epoch) do
+    fence(%{
+      run_id: run.id,
+      claim_id: claim_id,
+      generation: generation,
+      runtime_epoch: runtime_epoch,
+      owner_session_id: non_empty(Params.get(attrs, :owner_session_id)) || non_empty(run.harness_session_id),
+      launch_id: non_empty(Params.get(attrs, :launch_id)),
+      receipt_id: non_empty(Params.get(attrs, :receipt_id))
+    })
+  end
+
+  defp release_fence_matches?(owner_fence, run, attrs, proof, claim_id, generation, runtime_epoch) do
+    expected =
+      fence(%{
+        run_id: run.id,
+        claim_id: claim_id,
+        generation: generation,
+        runtime_epoch: runtime_epoch,
+        owner_session_id: non_empty(Params.get(attrs, :owner_session_id)) || non_empty(run.harness_session_id),
+        launch_id: non_empty(Params.get(attrs, :launch_id)),
+        receipt_id: non_empty(Params.get(attrs, :receipt_id))
+      })
+
+    expected =
+      if is_binary(Map.get(owner_fence || %{}, "receipt_id")) and is_nil(Params.get(attrs, :receipt_id)) do
+        Map.put(expected, "receipt_id", owner_fence["receipt_id"])
+      else
+        expected
+      end
+
+    Map.has_key?(owner_fence || %{}, "claim_id") and
+      owner_fence["claim_id"] == expected["claim_id"] and
+      owner_fence["generation"] == expected["generation"] and
+      owner_fence["runtime_epoch"] == expected["runtime_epoch"] and
+      owner_fence["launch_id"] == expected["launch_id"] and
+      owner_fence["owner_session_id"] == expected["owner_session_id"] and
+      owner_fence["receipt_id"] == expected["receipt_id"] and
+      launch_proof_matches?(owner_fence, attrs, proof) and
+      CanonicalJson.sha256(owner_fence) == CanonicalJson.sha256(expected)
+  end
+
+  defp launch_proof_matches?(_owner_fence, attrs, proof) do
+    attrs_launch = non_empty(Params.get(attrs, :launch_id))
+    proof_launch = non_empty(Map.get(proof, "launch_id"))
+    proof_receipt = non_empty(Map.get(proof, "receipt_id"))
+
+    (is_nil(attrs_launch) or is_nil(proof_launch) or attrs_launch == proof_launch) and
+      (is_nil(proof_receipt) or is_nil(attrs["receipt_id"]) or
+         proof_receipt == non_empty(Params.get(attrs, :receipt_id)))
+  end
+
+  defp clear_owner!(claim, proof, run_id) do
+    Repo.update_all(
+      from(c in "worktree_claims",
+        where:
+          c.instance_id == type(^UUID.cast!(claim.instance_id), :binary_id) and
+            c.worktree_id == type(^UUID.cast!(claim.worktree_id), :binary_id)
+      ),
+      set: [
+        owner_run_id: nil,
+        owner_fence: nil,
+        fenced_until_stop_of_run_id: nil,
+        last_stop_proof: proof,
+        lock_version: claim.lock_version + 1,
+        updated_at: Clock.now()
+      ]
+    )
+
+    clear_pausing_tasks!(run_id)
+  end
+
+  defp normalize_run(run) do
+    %{
+      run
+      | id: UUID.string(run.id),
+        instance_id: UUID.string(run.instance_id),
+        claim_id: UUID.string(run.claim_id)
+    }
+  end
+
+  defp present_or_nil?(nil), do: true
+  defp present_or_nil?(value), do: is_binary(value) and value != ""
+
+  defp non_empty(value) when is_binary(value) and value != "", do: value
+  defp non_empty(_), do: nil
+end

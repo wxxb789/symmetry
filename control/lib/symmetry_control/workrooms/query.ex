@@ -13,11 +13,41 @@ defmodule SymmetryControl.Workrooms.Query do
   alias Ecto.Adapters.SQL.Sandbox
   alias SymmetryControl.Accounts.Credential
   alias SymmetryControl.Repo
+  alias SymmetryControl.Text
+  alias SymmetryControl.UUID
   alias SymmetryControl.Workrooms.EventLog
-  alias SymmetryControl.Workrooms.Support
+  alias SymmetryControl.Workrooms.RoomAccess
+  alias SymmetryControl.Worktrees.WriterLock
 
   @window_limit 500
   @snapshot_events 100
+
+  @room_columns [
+    :id,
+    :project_id,
+    :task_id,
+    :room_seq,
+    :redaction_version,
+    :epoch_id,
+    :epoch_kind,
+    :agent_hops_remaining,
+    :max_agent_hops,
+    :default_agent_profile,
+    :lock_version
+  ]
+
+  @doc false
+  @spec room_columns() :: [atom()]
+  def room_columns, do: @room_columns
+
+  @doc false
+  @spec normalize_room(map()) :: map()
+  def normalize_room(room) do
+    room
+    |> Map.update!(:id, &UUID.string/1)
+    |> Map.update!(:project_id, &UUID.string/1)
+    |> Map.update!(:task_id, &UUID.string/1)
+  end
 
   @spec join(String.t(), Credential.t(), term(), term()) :: {:ok, map()} | {:error, term()}
   def join(workroom_id, credential, after_seq, redaction_version) do
@@ -134,9 +164,9 @@ defmodule SymmetryControl.Workrooms.Query do
   end
 
   defp authorized_room(workroom_id, credential) do
-    case Support.get_room(workroom_id) do
+    case room(workroom_id) do
       nil -> {:error, :workroom_not_found}
-      room -> if Support.room_credential_authorized?(room, credential), do: {:ok, room}, else: {:error, :unauthorized}
+      room -> if RoomAccess.room_credential_authorized?(room, credential), do: {:ok, room}, else: {:error, :unauthorized}
     end
   end
 
@@ -231,41 +261,10 @@ defmodule SymmetryControl.Workrooms.Query do
   `projection_version` over `workroom:<id>` so already-open clients
   stay authoritative without refreshing or falling back to one-shot HTTP reads (P1-05, P2-02).
   """
-  @spec broadcast_room_state(String.t() | nil) :: :ok
-  def broadcast_room_state(nil), do: :ok
-
-  def broadcast_room_state(workroom_id) when is_binary(workroom_id) do
-    topic = "workroom:" <> workroom_id
-
-    if has_room_subscribers?(topic) do
-      do_broadcast_room_state(workroom_id, topic)
-    else
-      :ok
-    end
-  rescue
-    _ -> :ok
-  end
-
-  defp has_room_subscribers?(topic) do
-    # Only build the repeatable-read room projection and broadcast when at least one
-    # local subscriber is attached to `workroom:<id>` (Symmetry runs single-node PG2 PubSub).
-    # Note: Phoenix.Channel subscribes before taking its join snapshot, so any live or
-    # joining client is already registered here.
-    case Registry.lookup(SymmetryControl.PubSub, topic) do
-      [] -> false
-      _ -> true
-    end
-  rescue
-    # If the PubSub registry adapter differs, fail open and broadcast.
-    _ -> true
-  end
-
-  defp do_broadcast_room_state(workroom_id, topic) do
-    # Serialize projection readers per workroom and allocate `projection_version`
-    # from PostgreSQL BEFORE fixing the repeatable-read snapshot so a higher
-    # version NEVER describes an older DB snapshot (P1-05, P2-02).
+  @spec room_state_projection(String.t()) :: {:ok, map()} | :none
+  def room_state_projection(workroom_id) when is_binary(workroom_id) do
     case ordered_projection_read(workroom_id, fn version ->
-           case Support.get_room(workroom_id) do
+           case room(workroom_id) do
              nil ->
                nil
 
@@ -279,42 +278,63 @@ defmodule SymmetryControl.Workrooms.Query do
                })
            end
          end) do
-      {:ok, nil} ->
-        :ok
-
-      {:ok, payload} ->
-        SymmetryControlWeb.Endpoint.broadcast(topic, "room:state_updated", payload)
-
-      _ ->
-        :ok
+      {:ok, nil} -> :none
+      {:ok, payload} -> {:ok, payload}
+      _ -> :none
     end
   end
 
-  @spec broadcast_room_state_for_task(String.t() | nil) :: :ok
-  def broadcast_room_state_for_task(nil), do: :ok
-
-  def broadcast_room_state_for_task(task_id) when is_binary(task_id) do
-    case Support.cast_uuid(task_id) do
+  @doc "Reads one room projection row, or `nil` when the id is malformed or absent."
+  @spec room(term()) :: map() | nil
+  def room(workroom_id) do
+    case UUID.cast(workroom_id) do
       {:ok, uuid} ->
-        case Repo.one(from w in "workrooms", where: w.task_id == type(^uuid, :binary_id), select: w.id, limit: 1) do
-          nil -> :ok
-          room_bin -> broadcast_room_state(Support.uuid_string(room_bin))
+        from(w in "workrooms", where: w.id == type(^uuid, :binary_id), select: map(w, ^room_columns()))
+        |> Repo.one()
+        |> case do
+          nil -> nil
+          room -> normalize_room(room)
         end
 
       :error ->
-        :ok
+        nil
     end
-  rescue
-    _ -> :ok
   end
 
-  @spec broadcast_room_state_for_worktree(String.t() | nil, String.t() | nil) :: :ok
-  def broadcast_room_state_for_worktree(nil, _worktree_id), do: :ok
-  def broadcast_room_state_for_worktree(_instance_id, nil), do: :ok
+  @doc "Reads the room bound to a task, or `nil` when the task has no room."
+  @spec room_for_task(term()) :: map() | nil
+  def room_for_task(task_id) do
+    with {:ok, uuid} <- UUID.cast(task_id),
+         %{} = room <-
+           Repo.one(
+             from(w in "workrooms",
+               where: w.task_id == type(^uuid, :binary_id),
+               select: map(w, ^room_columns())
+             )
+           ) do
+      normalize_room(room)
+    else
+      _other -> nil
+    end
+  end
 
-  def broadcast_room_state_for_worktree(instance_id, worktree_id) do
-    with {:ok, inst_uuid} <- Support.cast_uuid(instance_id),
-         {:ok, wt_uuid} <- Support.cast_uuid(worktree_id) do
+  @spec room_ids_for_task(term()) :: [String.t()]
+  def room_ids_for_task(task_id) do
+    case UUID.cast(task_id) do
+      {:ok, uuid} ->
+        from(w in "workrooms", where: w.task_id == type(^uuid, :binary_id), select: w.id, limit: 1)
+        |> Repo.all()
+        |> Enum.map(&UUID.string/1)
+
+      :error ->
+        []
+    end
+  end
+
+  @spec room_ids_for_worktree(term(), term()) :: [String.t()]
+  def room_ids_for_worktree(instance_id, worktree_id) do
+    with {:ok, inst_uuid} <- UUID.cast(instance_id),
+         {:ok, wt_uuid} <- UUID.cast(worktree_id) do
       from(w in "workrooms",
         join: t in "tasks",
         on: t.id == w.task_id,
@@ -324,19 +344,82 @@ defmodule SymmetryControl.Workrooms.Query do
         select: w.id
       )
       |> Repo.all()
-      |> Enum.each(fn room_bin -> broadcast_room_state(Support.uuid_string(room_bin)) end)
+      |> Enum.map(&UUID.string/1)
     else
-      _ -> :ok
+      _ -> []
     end
-  rescue
-    _ -> :ok
   end
+
+  @doc "Reads one room, rolling back the caller's transaction when it does not exist."
+  @spec fetch_room!(String.t()) :: map()
+  def fetch_room!(workroom_id) do
+    case room(workroom_id) do
+      nil -> Repo.rollback(:workroom_not_found)
+      room -> room
+    end
+  end
+
+  @doc "Reads the room id bound to a task, rolling back the caller's transaction when absent."
+  @spec room_id_for_task!(String.t()) :: String.t()
+  def room_id_for_task!(task_id) do
+    uuid = UUID.cast!(task_id)
+
+    case Repo.one(from(w in "workrooms", where: w.task_id == type(^uuid, :binary_id), select: w.id)) do
+      nil -> Repo.rollback(:workroom_not_found)
+      id -> UUID.string(id)
+    end
+  end
+
+  @doc "Newest active writer run in `room`, optionally narrowed to one agent profile."
+  @spec active_writer_run(map(), String.t() | nil) :: map() | nil
+  def active_writer_run(room, target) do
+    scope =
+      from(r in "runs",
+        join: e in "execution_requests",
+        on: e.id == r.execution_request_id,
+        where:
+          e.workroom_id == type(^UUID.cast!(room.id), :binary_id) and
+            r.state in ["claimed", "running", "stopping"] and r.access_mode == "writer" and
+            not is_nil(r.active_turn_id),
+        order_by: [desc: r.inserted_at],
+        limit: 1,
+        select: %{
+          id: r.id,
+          instance_id: r.instance_id,
+          claim_id: r.claim_id,
+          generation: r.generation,
+          active_turn_id: r.active_turn_id,
+          active_turn_steer_mode: r.active_turn_steer_mode,
+          target_agent_profile: e.target_agent_profile,
+          request_id: e.id,
+          current_generation: e.current_generation
+        }
+      )
+
+    scope
+    |> maybe_target(target)
+    |> Repo.one()
+    |> case do
+      nil ->
+        nil
+
+      run ->
+        run
+        |> Map.update!(:id, &UUID.string/1)
+        |> Map.update!(:instance_id, &UUID.string/1)
+        |> Map.update!(:claim_id, &UUID.string/1)
+        |> Map.update!(:request_id, &UUID.string/1)
+    end
+  end
+
+  defp maybe_target(query, nil), do: query
+  defp maybe_target(query, target), do: where(query, [r, e], e.target_agent_profile == ^target)
 
   defp task_for_room(%{task_id: nil}), do: nil
 
   defp task_for_room(%{task_id: task_id}) do
     from(t in "tasks",
-      where: t.id == type(^Support.uuid!(task_id), :binary_id),
+      where: t.id == type(^UUID.cast!(task_id), :binary_id),
       select: %{
         id: t.id,
         task_id: t.id,
@@ -359,11 +442,11 @@ defmodule SymmetryControl.Workrooms.Query do
       task ->
         %{
           task
-          | id: Support.uuid_string(task.id),
-            task_id: Support.uuid_string(task.task_id),
-            driver_user_id: Support.uuid_string(task.driver_user_id),
-            host_instance_id: Support.uuid_string(task.host_instance_id),
-            worktree_id: Support.uuid_string(task.worktree_id)
+          | id: UUID.string(task.id),
+            task_id: UUID.string(task.task_id),
+            driver_user_id: UUID.string(task.driver_user_id),
+            host_instance_id: UUID.string(task.host_instance_id),
+            worktree_id: UUID.string(task.worktree_id)
         }
     end
   end
@@ -373,7 +456,7 @@ defmodule SymmetryControl.Workrooms.Query do
 
   defp driver(task) do
     %{
-      "user_id" => Support.uuid_string(task.driver_user_id),
+      "user_id" => UUID.string(task.driver_user_id),
       "revision" => task.driver_revision,
       "execution_mode" => task.execution_mode,
       "mode_generation" => task.mode_generation
@@ -387,8 +470,8 @@ defmodule SymmetryControl.Workrooms.Query do
 
   defp worktree_claim(task) do
     task.host_instance_id
-    |> Support.uuid_string()
-    |> SymmetryControl.Workrooms.Claims.fetch_claim(task.worktree_id)
+    |> UUID.string()
+    |> WriterLock.fetch(task.worktree_id)
     |> case do
       nil ->
         nil
@@ -409,7 +492,7 @@ defmodule SymmetryControl.Workrooms.Query do
 
   defp contract_revision(room) do
     from(c in "task_contract_revisions",
-      where: c.task_id == type(^Support.uuid!(room.task_id), :binary_id),
+      where: c.task_id == type(^UUID.cast!(room.task_id), :binary_id),
       order_by: [desc: c.revision],
       limit: 1,
       select: %{revision: c.revision, body: c.body}
@@ -417,7 +500,7 @@ defmodule SymmetryControl.Workrooms.Query do
     |> Repo.one()
     |> case do
       nil -> nil
-      contract -> %{"revision" => contract.revision, "body" => Support.truncate_utf8_bytes(contract.body, 8_000)}
+      contract -> %{"revision" => contract.revision, "body" => Text.truncate_utf8_bytes(contract.body, 8_000)}
     end
   end
 
@@ -471,7 +554,7 @@ defmodule SymmetryControl.Workrooms.Query do
       join: e in "execution_requests",
       on: e.id == r.execution_request_id,
       where:
-        e.workroom_id == type(^Support.uuid!(workroom_id), :binary_id) and
+        e.workroom_id == type(^UUID.cast!(workroom_id), :binary_id) and
           r.state in ["claimed", "running", "stopping"],
       order_by: [asc: r.inserted_at],
       limit: 32,
@@ -486,7 +569,7 @@ defmodule SymmetryControl.Workrooms.Query do
     |> Repo.all()
     |> Enum.map(fn row ->
       %{
-        "run_id" => Support.uuid_string(row.run_id),
+        "run_id" => UUID.string(row.run_id),
         "access_mode" => row.access_mode,
         "agent_profile" => row.agent_profile,
         "active_turn_id" => row.active_turn_id,
@@ -497,7 +580,7 @@ defmodule SymmetryControl.Workrooms.Query do
 
   defp pending_approvals(workroom_id) do
     from(a in "approval_requests",
-      where: a.workroom_id == type(^Support.uuid!(workroom_id), :binary_id) and a.status == "pending",
+      where: a.workroom_id == type(^UUID.cast!(workroom_id), :binary_id) and a.status == "pending",
       order_by: [desc: a.requested_at],
       limit: 32,
       select: %{
@@ -512,8 +595,8 @@ defmodule SymmetryControl.Workrooms.Query do
     |> Repo.all()
     |> Enum.map(fn row ->
       %{
-        "approval_id" => Support.uuid_string(row.id),
-        "run_id" => Support.uuid_string(row.run_id),
+        "approval_id" => UUID.string(row.id),
+        "run_id" => UUID.string(row.run_id),
         "turn_id" => row.turn_id,
         "status" => row.status,
         "payload" => row.payload || %{},
@@ -531,7 +614,7 @@ defmodule SymmetryControl.Workrooms.Query do
 
   def worktree_diff_projection(worktree_id) do
     from(w in "worktrees",
-      where: w.id == type(^Support.uuid!(worktree_id), :binary_id),
+      where: w.id == type(^UUID.cast!(worktree_id), :binary_id),
       select: %{read_only: w.read_only, reported_at: w.reported_at}
     )
     |> Repo.one()
@@ -558,7 +641,7 @@ defmodule SymmetryControl.Workrooms.Query do
   end
 
   defp maybe_put_diff(map, key, value) when is_binary(value) and value != "" do
-    Map.put(map, key, Support.truncate_utf8_bytes(value, 8_192))
+    Map.put(map, key, Text.truncate_utf8_bytes(value, 8_192))
   end
 
   defp maybe_put_diff(map, _key, _value), do: map
@@ -581,8 +664,8 @@ defmodule SymmetryControl.Workrooms.Query do
   """
   @spec switch_record(String.t() | nil, term()) :: map() | nil
   def switch_record(task_id, switch_id) when is_binary(task_id) and is_binary(switch_id) do
-    with {:ok, task_uuid} <- Support.cast_uuid(task_id),
-         {:ok, switch_uuid} <- Support.cast_uuid(switch_id) do
+    with {:ok, task_uuid} <- UUID.cast(task_id),
+         {:ok, switch_uuid} <- UUID.cast(switch_id) do
       switch_projection(
         from(h in "agent_switch_handoffs",
           where: h.task_id == type(^task_uuid, :binary_id) and h.switch_id == type(^switch_uuid, :binary_id),
@@ -614,8 +697,8 @@ defmodule SymmetryControl.Workrooms.Query do
 
       row ->
         %{
-          "switch_id" => Support.uuid_string(row.switch_id),
-          "from_run_id" => Support.uuid_string(row.from_run_id),
+          "switch_id" => UUID.string(row.switch_id),
+          "from_run_id" => UUID.string(row.from_run_id),
           "to_agent_profile" => row.to_agent_profile,
           "state" => row.state,
           "fidelity" => row.fidelity,

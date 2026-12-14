@@ -4,8 +4,10 @@ defmodule SymmetryControlWeb.RunController do
   import Ecto.Query
 
   alias SymmetryControl.Runs
-  alias SymmetryControl.Workrooms
-  alias SymmetryControl.Workrooms.Support
+  alias SymmetryControl.UUID
+  alias SymmetryControl.Workrooms.Approvals
+  alias SymmetryControl.Workrooms.Messages
+  alias SymmetryControl.Workrooms.Steering
   alias SymmetryControlWeb.Protocol
   alias SymmetryControlWeb.WireErrors
 
@@ -134,7 +136,7 @@ defmodule SymmetryControlWeb.RunController do
   def start_turn(conn, %{"run_id" => run_id}) do
     with_body(conn, fn body ->
       run_id
-      |> Workrooms.start_turn(conn.assigns.credential, %{
+      |> Steering.start_turn(conn.assigns.credential, %{
         turn_id: body["turn_id"],
         steer_mode: body["steer_mode"],
         seed_room_seq: body["seed_room_seq"],
@@ -152,7 +154,7 @@ defmodule SymmetryControlWeb.RunController do
   def steer_applied(conn, %{"run_id" => run_id, "command_id" => command_id}) do
     with_body(conn, fn body ->
       run_id
-      |> Workrooms.ack_steer_applied(command_id, conn.assigns.credential, %{
+      |> Steering.ack_applied(command_id, conn.assigns.credential, %{
         turn_id: body["turn_id"],
         covered_room_seq: body["covered_room_seq"],
         runtime_epoch: body["runtime_epoch"],
@@ -166,7 +168,7 @@ defmodule SymmetryControlWeb.RunController do
   def steer_unapplied(conn, %{"run_id" => run_id, "command_id" => command_id}) do
     with_body(conn, fn body ->
       run_id
-      |> Workrooms.resolve_unapplied_steer(command_id, conn.assigns.credential, %{
+      |> Steering.resolve_unapplied(command_id, conn.assigns.credential, %{
         turn_id: body["turn_id"],
         status: body["status"],
         runtime_epoch: body["runtime_epoch"],
@@ -181,7 +183,7 @@ defmodule SymmetryControlWeb.RunController do
     with_body(conn, fn body ->
       case run_id
            |> run_workroom!(body["workroom_id"])
-           |> Workrooms.publish_reply(run_id, conn.assigns.credential, %{
+           |> Messages.publish_reply(run_id, conn.assigns.credential, %{
              turn_id: body["turn_id"],
              body: body["body"],
              silence_intent: body["silence_intent"],
@@ -221,7 +223,7 @@ defmodule SymmetryControlWeb.RunController do
     with_body(conn, fn body ->
       run_id
       |> run_workroom!(body["workroom_id"])
-      |> Workrooms.hold_stale_reply(run_id, conn.assigns.credential, %{
+      |> Messages.hold_stale_reply(run_id, conn.assigns.credential, %{
         turn_id: body["turn_id"],
         body: body["body"],
         observed_room_seq: body["observed_room_seq"],
@@ -239,7 +241,7 @@ defmodule SymmetryControlWeb.RunController do
     with_body(conn, fn body ->
       case run_id
            |> run_workroom!(body["workroom_id"])
-           |> Workrooms.request_approval(
+           |> Approvals.request(
              run_id,
              conn.assigns.credential,
              %{
@@ -260,11 +262,11 @@ defmodule SymmetryControlWeb.RunController do
     from(r in "runs",
       join: e in "execution_requests",
       on: e.id == r.execution_request_id,
-      where: r.id == type(^Support.uuid!(run_id), :binary_id),
+      where: r.id == type(^UUID.cast!(run_id), :binary_id),
       select: e.workroom_id
     )
     |> SymmetryControl.Repo.one()
-    |> Support.uuid_string()
+    |> UUID.string()
   end
 
   defp with_body(conn, fun) do

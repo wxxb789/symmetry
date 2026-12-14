@@ -9,8 +9,10 @@ defmodule SymmetryControl.Workrooms.EventLog do
 
   import Ecto.Query
 
+  alias SymmetryControl.Clock
   alias SymmetryControl.Repo
-  alias SymmetryControl.Workrooms.Support
+  alias SymmetryControl.UUID
+  alias SymmetryControl.Workrooms.Query
 
   @max_limit 500
   @event_columns [
@@ -38,7 +40,7 @@ defmodule SymmetryControl.Workrooms.EventLog do
   def append!(room, attrs) do
     seq = room.room_seq + 1
     id = Ecto.UUID.generate()
-    occurred_at = Support.now()
+    occurred_at = Clock.now()
 
     {updated, _rows} =
       Repo.update_all(
@@ -55,12 +57,12 @@ defmodule SymmetryControl.Workrooms.EventLog do
       seq: seq,
       id: Ecto.UUID.dump!(id),
       kind: attrs.kind,
-      thread_id: Support.dump_uuid(attrs[:thread_id]),
+      thread_id: UUID.dump(attrs[:thread_id]),
       client_msg_id: attrs[:client_msg_id],
       author_kind: attrs.author_kind,
-      author_user_id: Support.dump_uuid(attrs[:author_user_id]),
+      author_user_id: UUID.dump(attrs[:author_user_id]),
       author_agent_profile: attrs[:author_agent_profile],
-      source_run_id: Support.dump_uuid(attrs[:source_run_id]),
+      source_run_id: UUID.dump(attrs[:source_run_id]),
       source_turn_id: attrs[:source_turn_id],
       is_quarantined: Map.get(attrs, :is_quarantined, false),
       payload: attrs[:payload] || %{},
@@ -104,7 +106,7 @@ defmodule SymmetryControl.Workrooms.EventLog do
 
   @spec fetch_event!(String.t(), integer()) :: map()
   def fetch_event!(workroom_id, seq) do
-    uuid = Support.uuid!(workroom_id)
+    uuid = UUID.cast!(workroom_id)
 
     case Repo.one(
            from(e in "room_events",
@@ -120,7 +122,7 @@ defmodule SymmetryControl.Workrooms.EventLog do
            )
          ) do
       nil -> Repo.rollback(:event_not_found)
-      event -> Map.update!(event, :id, &Support.uuid_string/1)
+      event -> Map.update!(event, :id, &UUID.string/1)
     end
   end
 
@@ -151,7 +153,7 @@ defmodule SymmetryControl.Workrooms.EventLog do
             c.covered_room_seq == ^seq and
             c.state in ["pending", "dispatched"]
       ),
-      set: [state: "rejected", payload: %{"redacted" => true, "target_seq" => seq}, updated_at: Support.now()]
+      set: [state: "rejected", payload: %{"redacted" => true, "target_seq" => seq}, updated_at: Clock.now()]
     )
 
     # P1-06: Also scrub payload copies in already-settled run_commands referencing this event
@@ -167,7 +169,7 @@ defmodule SymmetryControl.Workrooms.EventLog do
             c.covered_room_seq == ^seq and
             c.state not in ["pending", "dispatched"]
       ),
-      set: [payload: %{"redacted" => true, "target_seq" => seq}, updated_at: Support.now()]
+      set: [payload: %{"redacted" => true, "target_seq" => seq}, updated_at: Clock.now()]
     )
 
     # Scrub any held_drafts bound to this redacted event so future reconciliation cannot leak it.
@@ -175,7 +177,7 @@ defmodule SymmetryControl.Workrooms.EventLog do
       from(h in "held_drafts",
         where: h.workroom_id == type(^room.id, :binary_id) and h.event_seq == ^seq
       ),
-      set: [missed_events: %{}, workspace_display: nil, updated_at: Support.now()]
+      set: [missed_events: %{}, workspace_display: nil, updated_at: Clock.now()]
     )
 
     # P1-04 & P1-06: Scrub execution_requests.seed_payload referencing this redacted event or held draft
@@ -188,7 +190,7 @@ defmodule SymmetryControl.Workrooms.EventLog do
         from(w in "workrooms",
           where: w.id == type(^room.id, :binary_id) and w.redaction_version == ^room.redaction_version
         ),
-        set: [redaction_version: room.redaction_version + 1, updated_at: Support.now()]
+        set: [redaction_version: room.redaction_version + 1, updated_at: Clock.now()]
       )
 
     if updated != 1, do: Repo.rollback(:redaction_version_conflict)
@@ -207,7 +209,7 @@ defmodule SymmetryControl.Workrooms.EventLog do
   end
 
   defp scrub_seed_payloads!(room_id, seq, event_id) do
-    now = Support.now()
+    now = Clock.now()
 
     rows =
       Repo.all(
@@ -296,7 +298,7 @@ defmodule SymmetryControl.Workrooms.EventLog do
 
   @spec list(String.t(), keyword()) :: %{events: [map()], redaction_version: non_neg_integer()}
   def list(workroom_id, opts) do
-    room = Support.fetch_room!(workroom_id)
+    room = Query.fetch_room!(workroom_id)
     limit = opts |> Keyword.get(:limit, 100) |> normalize_limit()
 
     query =
@@ -339,7 +341,7 @@ defmodule SymmetryControl.Workrooms.EventLog do
 
   @spec active_turns(String.t()) :: [%{String.t() => String.t()}]
   def active_turns(workroom_id) do
-    uuid = Support.uuid!(workroom_id)
+    uuid = UUID.cast!(workroom_id)
 
     from(r in "runs",
       join: e in "execution_requests",
@@ -352,7 +354,7 @@ defmodule SymmetryControl.Workrooms.EventLog do
     )
     |> Repo.all()
     |> Enum.map(fn %{run_id: run_id, turn_id: turn_id} ->
-      %{"run_id" => Support.uuid_string(run_id), "turn_id" => turn_id}
+      %{"run_id" => UUID.string(run_id), "turn_id" => turn_id}
     end)
   end
 
@@ -362,7 +364,7 @@ defmodule SymmetryControl.Workrooms.EventLog do
       join: e in "execution_requests",
       on: e.id == r.execution_request_id,
       where:
-        e.workroom_id == type(^Support.uuid!(workroom_id), :binary_id) and
+        e.workroom_id == type(^UUID.cast!(workroom_id), :binary_id) and
           not is_nil(r.last_turn_id) and r.state in ["succeeded", "failed", "stopped"],
       order_by: [desc: r.updated_at],
       limit: ^limit,
@@ -370,7 +372,7 @@ defmodule SymmetryControl.Workrooms.EventLog do
     )
     |> Repo.all()
     |> Enum.map(fn %{run_id: run_id, turn_id: turn_id} ->
-      %{"run_id" => Support.uuid_string(run_id), "turn_id" => turn_id}
+      %{"run_id" => UUID.string(run_id), "turn_id" => turn_id}
     end)
   end
 
@@ -391,19 +393,19 @@ defmodule SymmetryControl.Workrooms.EventLog do
   def serialize(event) do
     compact(%{
       "schema_version" => "symmetry.v2.room_event",
-      "workroom_id" => Support.uuid_string(event.workroom_id),
+      "workroom_id" => UUID.string(event.workroom_id),
       "seq" => event.seq,
-      "id" => Support.uuid_string(event.id),
+      "id" => UUID.string(event.id),
       "kind" => event.kind,
-      "thread_id" => Support.uuid_string(event.thread_id),
+      "thread_id" => UUID.string(event.thread_id),
       "client_msg_id" => event.client_msg_id,
       "author_kind" => event.author_kind,
-      "author_user_id" => Support.uuid_string(event.author_user_id),
+      "author_user_id" => UUID.string(event.author_user_id),
       "author_agent_profile" => event.author_agent_profile,
-      "source_run_id" => Support.uuid_string(event.source_run_id),
+      "source_run_id" => UUID.string(event.source_run_id),
       "source_turn_id" => event.source_turn_id,
-      "archive_turn_id" => Support.uuid_string(Map.get(event, :archive_turn_id)),
-      "archive_session_id" => Support.uuid_string(Map.get(event, :archive_session_id)),
+      "archive_turn_id" => UUID.string(Map.get(event, :archive_turn_id)),
+      "archive_session_id" => UUID.string(Map.get(event, :archive_session_id)),
       "archive_incarnation_seq" => Map.get(event, :archive_incarnation_seq),
       "archive_turn_seq" => Map.get(event, :archive_turn_seq),
       "is_quarantined" => event.is_quarantined,

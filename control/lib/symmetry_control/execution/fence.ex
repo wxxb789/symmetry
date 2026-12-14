@@ -1,0 +1,473 @@
+defmodule SymmetryControl.Execution.Fence do
+  @moduledoc """
+  The single Run Fence verifier for the control plane.
+
+  A run mutation is only ever admitted after the canonical PostgreSQL row-lock chain
+  `task -> workroom -> run -> execution_request -> lease` is held and the exact
+  6-tuple fence `(run_id, generation, claim_id, runtime_epoch, lease_token, instance)`
+  re-verifies inside that transaction. Callers inside `Repo.transaction/1` use
+  `lock_and_verify!/4`; callers that need one verification step at a time compose
+  `lock_and_authorize!/2` with the `verify_*!` pairs.
+
+  High-frequency realtime frames never take five exclusive table locks: `verify_stream!/3`
+  re-reads `run` and `lease` under `FOR KEY SHARE`, so streaming output cannot contend
+  with run settlement or switch handoff.
+
+  Every rejection rolls the caller's transaction back with a closed catalog code:
+  `:ownership_lost`, `:lease_expired`, `:terminal_grace_expired`, `:unauthorized`.
+  """
+
+  import Ecto.Query
+
+  alias SymmetryControl.Accounts.Credential
+  alias SymmetryControl.Accounts.Token
+  alias SymmetryControl.Clock
+  alias SymmetryControl.Repo
+  alias SymmetryControl.UUID
+
+  @terminal_grace_seconds 480
+  @active_states ["claimed", "running", "stopping"]
+
+  @enforce_keys [:run]
+  defstruct [:task, :room, :run, :request, :lease]
+
+  @type t :: %__MODULE__{task: map() | nil, room: map() | nil, run: map(), request: map(), lease: map()}
+
+  @task_columns [
+    :id,
+    :project_id,
+    :driver_user_id,
+    :driver_revision,
+    :execution_mode,
+    :mode_generation,
+    :worktree_id,
+    :host_instance_id,
+    :current_contract_rev,
+    :check_policy_sha256,
+    :gdd_base_branch,
+    :active_bundle_revision_id,
+    :pausing_until_stop_of_run_id,
+    :state,
+    :number
+  ]
+
+  @room_columns [
+    :id,
+    :project_id,
+    :task_id,
+    :room_seq,
+    :redaction_version,
+    :epoch_id,
+    :epoch_kind,
+    :agent_hops_remaining,
+    :max_agent_hops,
+    :default_agent_profile,
+    :lock_version
+  ]
+
+  @run_columns [
+    :id,
+    :execution_request_id,
+    :instance_id,
+    :generation,
+    :claim_id,
+    :access_mode,
+    :epoch_id,
+    :active_turn_id,
+    :active_turn_steer_mode,
+    :observed_room_seq,
+    :started_room_seq,
+    :seed_room_seq,
+    :seed_sha256,
+    :seed_redaction_version,
+    :dispatched_turn_id,
+    :dispatched_redaction_version,
+    :dispatched_at,
+    :state,
+    :last_turn_id,
+    :harness_session_id,
+    :observed_native_session_id,
+    :terminal_transition_id,
+    :terminal_body_sha256,
+    :terminal_body,
+    :terminal_accepted_at
+  ]
+
+  @doc """
+  Locks the canonical chain and verifies the whole fence for a mutating run call.
+
+  `attrs` must carry the mandatory `:runtime_epoch`; `:claim_id` and `:generation`
+  are verified when present and default to the locked run's values otherwise.
+  Options: `:window` (`:live` default, `:grace` for late terminal settlement, `:none`)
+  and `:epoch` (`:required` default, `:optional`).
+  """
+  @spec lock_and_verify!(String.t(), Credential.t(), map(), keyword()) :: t()
+  def lock_and_verify!(run_id, credential, attrs, opts \\ []) do
+    fence = lock_and_authorize!(run_id, credential)
+
+    fence
+    |> verify_identity!(attrs)
+    |> verify_lease_binding!()
+    |> verify_lease_window!(Keyword.get(opts, :window, :live))
+    |> verify_lease_token!(credential)
+    |> verify_epoch!(attrs, Keyword.get(opts, :epoch, :required))
+  end
+
+  @doc "Locks `task -> workroom -> run -> execution_request -> lease` and checks run ownership."
+  @spec lock_and_authorize!(String.t(), Credential.t()) :: t()
+  def lock_and_authorize!(run_id, credential) do
+    run_id = UUID.cast!(run_id)
+    {task, room} = lock_task_and_room_for_run!(run_id)
+    run = lock_run!(run_id)
+    authorize_owner!(run, credential)
+    request = lock_request!(run.execution_request_id)
+    lease = lock_lease!(run)
+
+    %__MODULE__{task: task, room: room, run: run, request: request, lease: lease}
+  end
+
+  @doc "Verifies claim id, generation, request generation, and request binding."
+  @spec verify_identity!(t(), map()) :: t()
+  def verify_identity!(%__MODULE__{run: run, request: request} = fence, attrs) do
+    claim_id = attr(attrs, :claim_id, run.claim_id)
+    generation = attr(attrs, :generation, run.generation)
+
+    cond do
+      claim_id != run.claim_id -> Repo.rollback(:ownership_lost)
+      generation != run.generation -> Repo.rollback(:ownership_lost)
+      request.current_generation != run.generation -> Repo.rollback(:ownership_lost)
+      run.execution_request_id != request.id -> Repo.rollback(:ownership_lost)
+      true -> fence
+    end
+  end
+
+  @doc "Requires the locked lease to be bound to the run's authoritative claim."
+  @spec verify_lease_binding!(t()) :: t()
+  def verify_lease_binding!(%__MODULE__{run: run, lease: lease} = fence) do
+    if is_nil(lease) or lease.claim_id != run.claim_id, do: Repo.rollback(:ownership_lost), else: fence
+  end
+
+  @doc "Requires a live lease, or one inside the bounded terminal grace window."
+  @spec verify_lease_window!(t(), :live | :grace | :none) :: t()
+  def verify_lease_window!(fence, :none), do: fence
+
+  def verify_lease_window!(%__MODULE__{lease: lease} = fence, :live) do
+    if DateTime.after?(Clock.now(), lease.expires_at), do: Repo.rollback(:lease_expired), else: fence
+  end
+
+  def verify_lease_window!(%__MODULE__{lease: lease} = fence, :grace) do
+    if DateTime.after?(Clock.now(), DateTime.shift(lease.expires_at, second: @terminal_grace_seconds)) do
+      Repo.rollback(:terminal_grace_expired)
+    else
+      fence
+    end
+  end
+
+  @doc """
+  Re-verifies a run credential against the locked lease, so post-auth token rotation or
+  revocation can never slip through between authentication and the locked mutation.
+  """
+  @spec verify_lease_token!(t(), Credential.t()) :: t()
+  def verify_lease_token!(%__MODULE__{lease: lease} = fence, %Credential{kind: :run_token, raw_token: raw_token}) do
+    valid? = is_binary(raw_token) and is_binary(lease.lease_token_sha256) and lease.lease_token_sha256 != ""
+    valid? = valid? and Token.secure_compare(lease.lease_token_sha256, Token.hash(raw_token))
+
+    if valid?, do: fence, else: Repo.rollback(:unauthorized)
+  end
+
+  def verify_lease_token!(fence, _credential), do: fence
+
+  @doc "Requires an integer lease `runtime_epoch` matching the caller's fence."
+  @spec verify_epoch!(t(), map(), :required | :optional) :: t()
+  def verify_epoch!(%__MODULE__{lease: lease} = fence, attrs, requiredness) do
+    expected = attr(attrs, :runtime_epoch, nil)
+
+    cond do
+      not is_integer(lease.runtime_epoch) or lease.runtime_epoch < 0 -> Repo.rollback(:ownership_lost)
+      is_integer(expected) and expected != lease.runtime_epoch -> Repo.rollback(:ownership_lost)
+      requiredness == :required and not is_integer(expected) -> Repo.rollback(:ownership_lost)
+      true -> fence
+    end
+  end
+
+  @doc """
+  Lightweight `:stream_verify` ownership check for realtime frames.
+
+  Holds `FOR KEY SHARE` on `run` and `lease` only, so streaming never blocks five-table
+  mutations. Options: `:workroom_id` binds the run's request to a room, `:turn_id`
+  requires that exact active turn.
+  """
+  @spec verify_stream!(String.t(), Credential.t(), keyword()) :: {:ok, map()} | {:error, atom()}
+  def verify_stream!(run_id, credential, opts \\ []) do
+    with {:ok, uuid} <- UUID.cast(run_id),
+         %{} = run <- stream_run(uuid, Keyword.get(opts, :workroom_id)),
+         %{} = lease <- stream_lease(uuid),
+         :ok <- authorize_owner(run, credential),
+         :ok <- verify_stream_binding(run, lease, opts) do
+      {:ok, run}
+    else
+      nil -> {:error, :run_not_found}
+      :error -> {:error, :run_not_found}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  @doc "Instance id that owns the run, for frame routing decisions."
+  @spec run_instance_id(String.t()) :: String.t() | nil
+  def run_instance_id(run_id) do
+    case UUID.cast(run_id) do
+      {:ok, uuid} ->
+        from(r in "runs", where: r.id == type(^uuid, :binary_id), select: r.instance_id)
+        |> Repo.one()
+        |> UUID.string()
+
+      :error ->
+        nil
+    end
+  end
+
+  defp verify_stream_binding(run, lease, opts) do
+    turn_id = Keyword.get(opts, :turn_id)
+    claim_bound? = lease.claim_id == run.claim_id
+    live? = DateTime.after?(lease.expires_at, Clock.now())
+    state? = run.state in @active_states
+    turn? = is_nil(turn_id) or run.active_turn_id == turn_id
+
+    cond do
+      not claim_bound? -> {:error, :ownership_lost}
+      not live? -> {:error, :lease_expired}
+      not state? -> {:error, :turn_not_active}
+      not turn? -> {:error, :turn_not_active}
+      true -> :ok
+    end
+  end
+
+  defp stream_run(uuid, nil) do
+    from(r in "runs",
+      where: r.id == type(^uuid, :binary_id),
+      select: map(r, ^@run_columns),
+      lock: "FOR KEY SHARE"
+    )
+    |> Repo.one()
+    |> normalize_run()
+  end
+
+  defp stream_run(uuid, workroom_id) do
+    case UUID.cast(workroom_id) do
+      {:ok, room_uuid} ->
+        from(r in "runs",
+          join: e in "execution_requests",
+          on: e.id == r.execution_request_id,
+          where: r.id == type(^uuid, :binary_id) and e.workroom_id == type(^room_uuid, :binary_id),
+          select: map(r, ^@run_columns),
+          lock: "FOR KEY SHARE OF r0"
+        )
+        |> Repo.one()
+        |> normalize_run()
+
+      :error ->
+        nil
+    end
+  end
+
+  defp stream_lease(uuid) do
+    from(l in "leases",
+      where: l.run_id == type(^uuid, :binary_id),
+      select: %{
+        claim_id: l.claim_id,
+        lease_token_sha256: l.lease_token_sha256,
+        runtime_epoch: l.runtime_epoch,
+        expires_at: l.expires_at
+      },
+      lock: "FOR KEY SHARE"
+    )
+    |> Repo.one()
+    |> case do
+      nil -> nil
+      lease -> Map.update!(lease, :claim_id, &UUID.string/1)
+    end
+  end
+
+  @doc "Raises the closed fence rejection when `credential` does not own `run`."
+  @spec authorize_owner!(map(), Credential.t()) :: :ok
+  def authorize_owner!(run, credential) do
+    case authorize_owner(run, credential) do
+      :ok -> :ok
+      {:error, reason} -> Repo.rollback(reason)
+    end
+  end
+
+  defp authorize_owner(run, %Credential{kind: :instance_token, instance_id: instance_id}) do
+    if run.instance_id == instance_id, do: :ok, else: {:error, :unauthorized}
+  end
+
+  defp authorize_owner(run, %Credential{kind: :run_token, id: run_id}) do
+    if run.id == run_id, do: :ok, else: {:error, :unauthorized}
+  end
+
+  defp authorize_owner(_run, _credential), do: {:error, :unauthorized}
+
+  @doc "Locks the canonical `task -> room` head of the fence for a run."
+  @spec lock_task_and_room_for_run!(String.t()) :: {map() | nil, map()}
+  def lock_task_and_room_for_run!(run_uuid) do
+    run_uuid = UUID.cast!(run_uuid)
+
+    case Repo.one(
+           from(r in "runs",
+             join: e in "execution_requests",
+             on: e.id == r.execution_request_id,
+             where: r.id == type(^run_uuid, :binary_id),
+             select: e.workroom_id
+           )
+         ) do
+      nil ->
+        Repo.rollback(:run_not_found)
+
+      workroom_id ->
+        workroom_id = UUID.string(workroom_id)
+        {lock_task!(workroom_id), lock_room!(workroom_id)}
+    end
+  end
+
+  defp lock_task!(workroom_id) do
+    room_uuid = UUID.cast!(workroom_id)
+
+    task_id =
+      Repo.one(from(w in "workrooms", where: w.id == type(^room_uuid, :binary_id), select: w.task_id))
+
+    case task_id do
+      nil ->
+        nil
+
+      task_id ->
+        task_uuid = UUID.string(task_id)
+
+        from(t in "tasks",
+          where: t.id == type(^task_uuid, :binary_id),
+          select: map(t, ^@task_columns),
+          lock: "FOR UPDATE"
+        )
+        |> Repo.one()
+        |> normalize_task()
+    end
+  end
+
+  defp lock_room!(workroom_id) do
+    from(w in "workrooms",
+      where: w.id == type(^workroom_id, :binary_id),
+      select: map(w, ^@room_columns),
+      lock: "FOR UPDATE"
+    )
+    |> Repo.one()
+    |> case do
+      nil -> Repo.rollback(:workroom_not_found)
+      room -> normalize_room(room)
+    end
+  end
+
+  @doc "Locks one run row `FOR UPDATE`, the authoritative fence subject."
+  @spec lock_run!(String.t()) :: map()
+  def lock_run!(run_uuid) do
+    from(r in "runs",
+      where: r.id == type(^run_uuid, :binary_id),
+      select: map(r, ^@run_columns),
+      lock: "FOR UPDATE"
+    )
+    |> Repo.one()
+    |> case do
+      nil -> Repo.rollback(:run_not_found)
+      run -> normalize_run(run)
+    end
+  end
+
+  @doc "Locks the execution request `FOR UPDATE` and normalizes its ids."
+  @spec lock_request!(String.t()) :: map()
+  def lock_request!(request_id) do
+    from(e in "execution_requests",
+      where: e.id == type(^request_id, :binary_id),
+      select: %{
+        id: e.id,
+        workroom_id: e.workroom_id,
+        task_id: e.task_id,
+        root_request_id: e.root_request_id,
+        kind: e.kind,
+        disposition: e.disposition,
+        access_mode: e.access_mode,
+        target_agent_profile: e.target_agent_profile,
+        cause_event_seq: e.cause_event_seq,
+        epoch_id: e.epoch_id,
+        reconcile_attempt: e.reconcile_attempt,
+        current_generation: e.current_generation,
+        seed_payload: e.seed_payload,
+        state: e.state
+      },
+      lock: "FOR UPDATE"
+    )
+    |> Repo.one()
+    |> case do
+      nil ->
+        Repo.rollback(:run_not_found)
+
+      request ->
+        request
+        |> Map.update!(:id, &UUID.string/1)
+        |> Map.update!(:workroom_id, &UUID.string/1)
+        |> Map.update!(:task_id, &UUID.string/1)
+        |> Map.update!(:root_request_id, &UUID.string/1)
+    end
+  end
+
+  @doc "Locks the run lease `FOR UPDATE`, or rolls back `:terminal_grace_expired`."
+  @spec lock_lease!(map()) :: map()
+  def lock_lease!(run) do
+    from(l in "leases",
+      where: l.run_id == type(^run.id, :binary_id),
+      select: %{
+        claim_id: l.claim_id,
+        lease_token_sha256: l.lease_token_sha256,
+        runtime_epoch: l.runtime_epoch,
+        expires_at: l.expires_at
+      },
+      lock: "FOR UPDATE"
+    )
+    |> Repo.one()
+    |> case do
+      nil -> Repo.rollback(:terminal_grace_expired)
+      lease -> Map.update!(lease, :claim_id, &UUID.string/1)
+    end
+  end
+
+  defp normalize_run(nil), do: nil
+
+  defp normalize_run(run) do
+    %{
+      run
+      | id: UUID.string(run.id),
+        execution_request_id: UUID.string(run.execution_request_id),
+        instance_id: UUID.string(run.instance_id),
+        claim_id: UUID.string(run.claim_id)
+    }
+  end
+
+  defp normalize_room(room) do
+    room
+    |> Map.update!(:id, &UUID.string/1)
+    |> Map.update!(:project_id, &UUID.string/1)
+    |> Map.update!(:task_id, &UUID.string/1)
+  end
+
+  defp normalize_task(nil), do: nil
+
+  defp normalize_task(task) do
+    task
+    |> Map.update!(:id, &UUID.string/1)
+    |> Map.update!(:project_id, &UUID.string/1)
+    |> Map.update!(:driver_user_id, &UUID.string/1)
+    |> Map.update!(:worktree_id, &UUID.string/1)
+    |> Map.update!(:host_instance_id, &UUID.string/1)
+    |> Map.update!(:active_bundle_revision_id, &UUID.string/1)
+    |> Map.update!(:pausing_until_stop_of_run_id, &UUID.string/1)
+  end
+
+  defp attr(map, key, default), do: Map.get(map, key, Map.get(map, Atom.to_string(key), default))
+end

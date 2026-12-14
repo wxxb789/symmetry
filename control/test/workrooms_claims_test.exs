@@ -7,7 +7,7 @@ defmodule SymmetryControl.Workrooms.ClaimsTest do
 
   alias Ecto.Adapters.SQL.Sandbox
   alias SymmetryControl.Repo
-  alias SymmetryControl.Workrooms
+  alias SymmetryControl.Worktrees.WriterLock
 
   setup do
     user = user()
@@ -31,28 +31,31 @@ defmodule SymmetryControl.Workrooms.ClaimsTest do
     run2 = run(ctx.instance, ctx.user, ctx.room)
 
     assert {:ok, first} =
-             Workrooms.acquire_claim(ctx.worktree, instance_credential(ctx.instance), %{
+             WriterLock.acquire!(ctx.worktree, instance_credential(ctx.instance), %{
                run_id: run1.run_id,
                claim_id: run1.claim_id,
-               generation: 1
+               generation: 1,
+               runtime_epoch: 0
              })
 
     refute first.replayed
 
     assert {:ok, replay} =
-             Workrooms.acquire_claim(ctx.worktree, instance_credential(ctx.instance), %{
+             WriterLock.acquire!(ctx.worktree, instance_credential(ctx.instance), %{
                run_id: run1.run_id,
                claim_id: run1.claim_id,
-               generation: 1
+               generation: 1,
+               runtime_epoch: 0
              })
 
     assert replay.replayed
 
     assert {:error, :worktree_claimed} =
-             Workrooms.acquire_claim(ctx.worktree, instance_credential(ctx.instance), %{
+             WriterLock.acquire!(ctx.worktree, instance_credential(ctx.instance), %{
                run_id: run2.run_id,
                claim_id: run2.claim_id,
-               generation: 1
+               generation: 1,
+               runtime_epoch: 0
              })
   end
 
@@ -69,10 +72,11 @@ defmodule SymmetryControl.Workrooms.ClaimsTest do
           Sandbox.allow(Repo, parent, self())
 
           result =
-            Workrooms.acquire_claim(ctx.worktree, instance_credential, %{
+            WriterLock.acquire!(ctx.worktree, instance_credential, %{
               run_id: run.run_id,
               claim_id: run.claim_id,
-              generation: 1
+              generation: 1,
+              runtime_epoch: 0
             })
 
           {run.run_id, result}
@@ -88,7 +92,7 @@ defmodule SymmetryControl.Workrooms.ClaimsTest do
     assert length(failures) == 1
 
     {winner_run_id, _ok} = hd(successes)
-    claim = Workrooms.fetch_claim(ctx.instance.id, ctx.worktree)
+    claim = WriterLock.fetch(ctx.instance.id, ctx.worktree)
     assert claim.owner_run_id == winner_run_id
   end
 
@@ -97,14 +101,15 @@ defmodule SymmetryControl.Workrooms.ClaimsTest do
     run2 = run(ctx.instance, ctx.user, ctx.room)
 
     {:ok, _} =
-      Workrooms.acquire_claim(ctx.worktree, instance_credential(ctx.instance), %{
+      WriterLock.acquire!(ctx.worktree, instance_credential(ctx.instance), %{
         run_id: run1.run_id,
         claim_id: run1.claim_id,
-        generation: 1
+        generation: 1,
+        runtime_epoch: 0
       })
 
     assert {:error, :unproven_stop} =
-             Workrooms.release_claim(ctx.worktree, instance_credential(ctx.instance), %{
+             WriterLock.release!(ctx.worktree, instance_credential(ctx.instance), %{
                run_id: run1.run_id,
                claim_id: run1.claim_id,
                generation: 1,
@@ -114,7 +119,7 @@ defmodule SymmetryControl.Workrooms.ClaimsTest do
     proof = %{"wait_stopped" => true, "os_mechanism" => "windows_job_object"}
 
     assert {:ok, released} =
-             Workrooms.release_claim(ctx.worktree, instance_credential(ctx.instance), %{
+             WriterLock.release!(ctx.worktree, instance_credential(ctx.instance), %{
                run_id: run1.run_id,
                claim_id: run1.claim_id,
                generation: 1,
@@ -124,7 +129,7 @@ defmodule SymmetryControl.Workrooms.ClaimsTest do
     refute released.replayed
 
     assert {:ok, replay} =
-             Workrooms.release_claim(ctx.worktree, instance_credential(ctx.instance), %{
+             WriterLock.release!(ctx.worktree, instance_credential(ctx.instance), %{
                run_id: run1.run_id,
                claim_id: run1.claim_id,
                generation: 1,
@@ -134,38 +139,41 @@ defmodule SymmetryControl.Workrooms.ClaimsTest do
     assert replay.replayed
 
     assert {:ok, _} =
-             Workrooms.acquire_claim(ctx.worktree, instance_credential(ctx.instance), %{
+             WriterLock.acquire!(ctx.worktree, instance_credential(ctx.instance), %{
                run_id: run2.run_id,
                claim_id: run2.claim_id,
-               generation: 1
+               generation: 1,
+               runtime_epoch: 0
              })
 
     assert {:error, :worktree_claim_not_owned} =
-             Workrooms.release_claim(ctx.worktree, instance_credential(ctx.instance), %{
+             WriterLock.release!(ctx.worktree, instance_credential(ctx.instance), %{
                run_id: run1.run_id,
                claim_id: run1.claim_id,
                generation: 1,
                stop_proof: proof
              })
 
-    assert Workrooms.fetch_claim(ctx.instance.id, ctx.worktree).owner_run_id == run2.run_id
+    assert WriterLock.fetch(ctx.instance.id, ctx.worktree).owner_run_id == run2.run_id
   end
 
   test "a stale generation cannot acquire and an active switch blocks admission", ctx do
     run1 = run(ctx.instance, ctx.user, ctx.room)
 
     assert {:ok, _} =
-             Workrooms.acquire_claim(ctx.worktree, instance_credential(ctx.instance), %{
+             WriterLock.acquire!(ctx.worktree, instance_credential(ctx.instance), %{
                run_id: run1.run_id,
                claim_id: run1.claim_id,
-               generation: 1
+               generation: 1,
+               runtime_epoch: 0
              })
 
     assert {:error, :ownership_lost} =
-             Workrooms.acquire_claim(ctx.worktree, instance_credential(ctx.instance), %{
+             WriterLock.acquire!(ctx.worktree, instance_credential(ctx.instance), %{
                run_id: run1.run_id,
                claim_id: run1.claim_id,
-               generation: 2
+               generation: 2,
+               runtime_epoch: 0
              })
 
     Repo.update_all(
@@ -178,10 +186,11 @@ defmodule SymmetryControl.Workrooms.ClaimsTest do
     run2 = run(ctx.instance, ctx.user, ctx.room)
 
     assert {:error, :switch_in_progress} =
-             Workrooms.acquire_claim(ctx.worktree, instance_credential(ctx.instance), %{
+             WriterLock.acquire!(ctx.worktree, instance_credential(ctx.instance), %{
                run_id: run2.run_id,
                claim_id: run2.claim_id,
-               generation: 1
+               generation: 1,
+               runtime_epoch: 0
              })
   end
 end

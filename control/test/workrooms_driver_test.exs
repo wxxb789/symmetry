@@ -6,7 +6,9 @@ defmodule SymmetryControl.Workrooms.DriverTest do
   import SymmetryControl.GraphFixtures
 
   alias SymmetryControl.Repo
-  alias SymmetryControl.Workrooms
+  alias SymmetryControl.Workrooms.Approvals
+  alias SymmetryControl.Workrooms.Driver
+  alias SymmetryControl.Workrooms.Messages
 
   setup do
     alice = user(%{"email" => "alice@example.com"})
@@ -23,11 +25,11 @@ defmodule SymmetryControl.Workrooms.DriverTest do
     room = ctx.room
     run = run(ctx.instance, ctx.alice, room)
 
-    {:ok, message} = Workrooms.post_message(room, user_credential(ctx.alice), %{body: "hi", client_msg_id: "m1"})
+    {:ok, message} = Messages.post_message(room, user_credential(ctx.alice), %{body: "hi", client_msg_id: "m1"})
     assert message.seq == 1
 
     assert {:ok, receipt} =
-             Workrooms.take_driver(ctx.task, user_credential(ctx.bob), %{
+             Driver.take_driver(ctx.task, user_credential(ctx.bob), %{
                expected_driver_user_id: ctx.alice.id,
                expected_driver_revision: 1
              })
@@ -37,7 +39,7 @@ defmodule SymmetryControl.Workrooms.DriverTest do
     assert receipt.event["payload"]["driver_user_id"] == ctx.bob.id
 
     assert {:error, :driver_revision_mismatch} =
-             Workrooms.take_driver(ctx.task, user_credential(ctx.alice), %{
+             Driver.take_driver(ctx.task, user_credential(ctx.alice), %{
                expected_driver_user_id: ctx.alice.id,
                expected_driver_revision: 1
              })
@@ -51,18 +53,19 @@ defmodule SymmetryControl.Workrooms.DriverTest do
     turn = start_turn(run)
 
     {:ok, approval} =
-      Workrooms.request_approval(ctx.room, run.run_id, instance_credential(ctx.instance), %{
+      Approvals.request(ctx.room, run.run_id, instance_credential(ctx.instance), %{
+        runtime_epoch: 0,
         turn_id: turn.turn_id,
         payload: %{"tool" => "shell"}
       })
 
-    Workrooms.take_driver(ctx.task, user_credential(ctx.bob), %{
+    Driver.take_driver(ctx.task, user_credential(ctx.bob), %{
       expected_driver_user_id: ctx.alice.id,
       expected_driver_revision: 1
     })
 
     assert {:ok, receipt} =
-             Workrooms.pause_take_over(ctx.task, user_credential(ctx.bob), %{
+             Driver.pause_take_over(ctx.task, user_credential(ctx.bob), %{
                expected_driver_revision: 2,
                expected_mode_generation: 1
              })
@@ -104,7 +107,7 @@ defmodule SymmetryControl.Workrooms.DriverTest do
            ) == "expired"
 
     assert {:error, :mode_generation_mismatch} =
-             Workrooms.pause_take_over(ctx.task, user_credential(ctx.bob), %{
+             Driver.pause_take_over(ctx.task, user_credential(ctx.bob), %{
                expected_driver_revision: 3,
                expected_mode_generation: 1
              })

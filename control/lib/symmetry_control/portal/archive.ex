@@ -14,8 +14,9 @@ defmodule SymmetryControl.Portal.Archive do
   alias SymmetryControl.Archive.MemoryRevision
   alias SymmetryControl.Archive.Scope
   alias SymmetryControl.Archive.SearchBackend
-  alias SymmetryControl.Portal
+  alias SymmetryControl.Params
   alias SymmetryControl.Repo
+  alias SymmetryControl.UUID
 
   @valid_harnesses ~w(claude_code codex omp pi omo opencode dsh antigravity copilot)
   @valid_outcomes ~w(active succeeded failed aborted unknown)
@@ -207,11 +208,11 @@ defmodule SymmetryControl.Portal.Archive do
 
   def session_turns(%Credential{kind: :user_session} = credential, session_id, params) when is_map(params) do
     with {:ok, team_id} <- Scope.team_id(credential),
-         {:ok, session_bin} <- Portal.dump_canonical_uuid(session_id),
-         {:ok, requested_inc} <- Portal.parse_pg_pos_int(params["incarnation"], nil),
-         {:ok, around_turn} <- Portal.parse_pg_pos_int(params["around_turn"], nil),
-         {:ok, after_turn} <- Portal.parse_non_neg_int(params["after_turn"], nil),
-         {:ok, before_turn} <- Portal.parse_pg_pos_int(params["before_turn"], nil) do
+         {:ok, session_bin} <- UUID.dump_canonical(session_id),
+         {:ok, requested_inc} <- Params.parse_pg_pos_int(params["incarnation"], nil),
+         {:ok, around_turn} <- Params.parse_pg_pos_int(params["around_turn"], nil),
+         {:ok, after_turn} <- Params.parse_non_neg_int(params["after_turn"], nil),
+         {:ok, before_turn} <- Params.parse_pg_pos_int(params["before_turn"], nil) do
       team_bin = Ecto.UUID.dump!(team_id)
 
       session =
@@ -373,7 +374,7 @@ defmodule SymmetryControl.Portal.Archive do
 
   def list_memory_notes(%Credential{kind: :user_session} = credential, params) when is_map(params) do
     with {:ok, team_id} <- Scope.team_id(credential),
-         {:ok, offset} <- Portal.parse_non_neg_int(params["cursor"], 0),
+         {:ok, offset} <- Params.parse_non_neg_int(params["cursor"], 0),
          {:ok, limit} <- parse_bounded_limit(params["limit"], @notes_default_limit, @notes_max_limit),
          {:ok, project_bin} <- parse_optional_uuid_bin(params["project_id"]) do
       team_bin = Ecto.UUID.dump!(team_id)
@@ -507,7 +508,7 @@ defmodule SymmetryControl.Portal.Archive do
             "pinned" => not is_nil(note.pinned_by_user_id),
             "pinned_by_user_id" => note.pinned_by_user_id,
             "superseded_by_note_id" => note.superseded_by_note_id,
-            "updated_at" => Portal.iso(note.updated_at),
+            "updated_at" => Params.iso8601(note.updated_at),
             "revision_count" => Map.get(rev_counts, note.id, 0),
             "current_revision" => current && format_revision(current, citations_by_rev),
             "pending_proposals" => Enum.map(pending, &format_revision_preview(&1, citations_by_rev)),
@@ -538,8 +539,8 @@ defmodule SymmetryControl.Portal.Archive do
 
   def list_memory_note_revisions(%Credential{kind: :user_session} = credential, note_id, params) when is_map(params) do
     with {:ok, team_id} <- Scope.team_id(credential),
-         {:ok, note_uuid} <- Portal.canonical_uuid(note_id),
-         {:ok, offset} <- Portal.parse_non_neg_int(params["cursor"], 0),
+         {:ok, note_uuid} <- UUID.canonical_cast(note_id),
+         {:ok, offset} <- Params.parse_non_neg_int(params["cursor"], 0),
          {:ok, limit} <- parse_bounded_limit(params["limit"], @revisions_default_limit, @revisions_max_limit) do
       team_bin = Ecto.UUID.dump!(team_id)
 
@@ -601,7 +602,7 @@ defmodule SymmetryControl.Portal.Archive do
   def toggle_memory_pin(%Credential{kind: :user_session, user_id: user_id} = credential, note_id, attrs)
       when is_map(attrs) do
     with {:ok, team_id} <- Scope.team_id(credential),
-         {:ok, note_uuid} <- Portal.canonical_uuid(note_id),
+         {:ok, note_uuid} <- UUID.canonical_cast(note_id),
          pinned when is_boolean(pinned) <- attrs["pinned"],
          {:ok, expected_version} <- parse_required_version(attrs["expected_lock_version"]) do
       team_bin = Ecto.UUID.dump!(team_id)
@@ -661,8 +662,8 @@ defmodule SymmetryControl.Portal.Archive do
          {:ok, harness} <- parse_optional_enum(params["harness"], @valid_harnesses),
          {:ok, outcome} <- parse_optional_enum(params["outcome"], @valid_outcomes),
          {:ok, branch} <- parse_optional_string(params["branch"], 255),
-         {:ok, session_offset} <- Portal.parse_non_neg_int(params["cursor"], 0),
-         {:ok, turn_offset} <- Portal.parse_non_neg_int(params["turns_cursor"], 0),
+         {:ok, session_offset} <- Params.parse_non_neg_int(params["cursor"], 0),
+         {:ok, turn_offset} <- Params.parse_non_neg_int(params["turns_cursor"], 0),
          {:ok, search_scope} <- parse_search_scope(params["scope"]),
          {:ok, browse_limit} <- parse_bounded_limit(params["limit"], @browse_default_limit, @browse_max_limit),
          {:ok, search_limit} <- parse_bounded_limit(params["limit"], @search_default_limit, @search_max_limit) do
@@ -703,7 +704,7 @@ defmodule SymmetryControl.Portal.Archive do
   defp parse_optional_uuid_str(""), do: {:ok, nil}
 
   defp parse_optional_uuid_str(val) do
-    case Portal.canonical_uuid(val) do
+    case UUID.canonical_cast(val) do
       {:ok, uuid} -> {:ok, uuid}
       :error -> {:error, :invalid_param}
     end
@@ -713,7 +714,7 @@ defmodule SymmetryControl.Portal.Archive do
   defp parse_optional_uuid_bin(""), do: {:ok, nil}
 
   defp parse_optional_uuid_bin(val) do
-    case Portal.dump_canonical_uuid(val) do
+    case UUID.dump_canonical(val) do
       {:ok, bin} -> {:ok, bin}
       :error -> {:error, :invalid_param}
     end
@@ -732,7 +733,7 @@ defmodule SymmetryControl.Portal.Archive do
   defp parse_bounded_limit("", default, _max), do: {:ok, default}
 
   defp parse_bounded_limit(val, _default, max) do
-    with {:ok, n} <- Portal.parse_pg_pos_int(val, max) do
+    with {:ok, n} <- Params.parse_pg_pos_int(val, max) do
       {:ok, min(n, max)}
     end
   end
@@ -749,7 +750,7 @@ defmodule SymmetryControl.Portal.Archive do
       select: %{id: p.id, name: p.name, slug: p.slug}
     )
     |> Repo.all()
-    |> Enum.map(&%{"id" => Portal.uuid_str(&1.id), "name" => &1.name, "slug" => &1.slug})
+    |> Enum.map(&%{"id" => UUID.string(&1.id), "name" => &1.name, "slug" => &1.slug})
   end
 
   defp list_team_members(team_bin) do
@@ -760,7 +761,7 @@ defmodule SymmetryControl.Portal.Archive do
       select: %{id: u.id, display_name: u.display_name}
     )
     |> Repo.all()
-    |> Enum.map(&%{"id" => Portal.uuid_str(&1.id), "display_name" => &1.display_name || "Member"})
+    |> Enum.map(&%{"id" => UUID.string(&1.id), "display_name" => &1.display_name || "Member"})
   end
 
   defp scoped_projects(project_ids, project_id) when is_binary(project_id) and project_id != "" do
@@ -771,7 +772,7 @@ defmodule SymmetryControl.Portal.Archive do
 
   defp format_session_row(row, incarnation) do
     %{
-      "session_id" => Portal.uuid_str(row.id),
+      "session_id" => UUID.string(row.id),
       "native_session_id" => row.native_session_id,
       "title" => row.title || row.native_session_id,
       "harness_kind" => row.harness_kind,
@@ -781,21 +782,21 @@ defmodule SymmetryControl.Portal.Archive do
       "git_branch" => row.git_branch,
       "head_oid" => row.head_oid,
       "outcome" => row.outcome || "unknown",
-      "project_id" => Portal.uuid_str(row.project_id),
+      "project_id" => UUID.string(row.project_id),
       "project_slug" => row.project_slug,
-      "user_id" => Portal.uuid_str(row.user_id),
+      "user_id" => UUID.string(row.user_id),
       "member_name" => row.member_name || "Member",
       "turn_count" => row.turn_count,
       "incarnation_seq" => incarnation,
-      "started_at" => Portal.iso(row.started_at),
-      "last_activity_at" => Portal.iso(row.last_activity_at),
+      "started_at" => Params.iso8601(row.started_at),
+      "last_activity_at" => Params.iso8601(row.last_activity_at),
       "files_touched" => []
     }
   end
 
   defp format_turn_row(t, session_id) do
     %{
-      "turn_id" => Portal.uuid_str(t.id),
+      "turn_id" => UUID.string(t.id),
       "session_id" => session_id,
       "incarnation_seq" => t.incarnation_seq,
       "turn_seq" => t.turn_seq,
@@ -806,7 +807,7 @@ defmodule SymmetryControl.Portal.Archive do
       "content_text" => if(t.is_quarantined, do: "", else: t.content_text || ""),
       "is_quarantined" => t.is_quarantined,
       "is_imported_seed" => t.is_imported_seed,
-      "occurred_at" => Portal.iso(t.occurred_at)
+      "occurred_at" => Params.iso8601(t.occurred_at)
     }
   end
 
@@ -835,7 +836,7 @@ defmodule SymmetryControl.Portal.Archive do
       |> Enum.reject(&is_nil/1)
       |> Enum.uniq()
       |> Enum.flat_map(fn id ->
-        case Portal.dump_canonical_uuid(id) do
+        case UUID.dump_canonical(id) do
           {:ok, b} -> [b]
           _ -> []
         end
@@ -847,7 +848,7 @@ defmodule SymmetryControl.Portal.Archive do
       else
         from(u in "users", where: u.id in ^user_bins, select: %{id: u.id, display_name: u.display_name})
         |> Repo.all()
-        |> Map.new(fn u -> {Portal.uuid_str(u.id), u.display_name || "Member"} end)
+        |> Map.new(fn u -> {UUID.string(u.id), u.display_name || "Member"} end)
       end
 
     session_bins =
@@ -856,7 +857,7 @@ defmodule SymmetryControl.Portal.Archive do
       |> Enum.reject(&is_nil/1)
       |> Enum.uniq()
       |> Enum.flat_map(fn id ->
-        case Portal.dump_canonical_uuid(id) do
+        case UUID.dump_canonical(id) do
           {:ok, b} -> [b]
           _ -> []
         end
@@ -873,7 +874,7 @@ defmodule SymmetryControl.Portal.Archive do
           select: %{id: s.id, title: s.title, current_incarnation_seq: s.current_incarnation_seq, project_slug: p.slug}
         )
         |> Repo.all()
-        |> Map.new(fn s -> {Portal.uuid_str(s.id), s} end)
+        |> Map.new(fn s -> {UUID.string(s.id), s} end)
       end
 
     Enum.map(rows, fn row ->
@@ -910,7 +911,7 @@ defmodule SymmetryControl.Portal.Archive do
       "authored_by_kind" => rev.authored_by_kind,
       "human_verified" => rev.human_verified,
       "disposition" => rev.disposition,
-      "inserted_at" => Portal.iso(rev.inserted_at),
+      "inserted_at" => Params.iso8601(rev.inserted_at),
       "citations" => cites
     }
   end
@@ -927,7 +928,7 @@ defmodule SymmetryControl.Portal.Archive do
       "authored_by_kind" => rev.authored_by_kind,
       "human_verified" => rev.human_verified,
       "disposition" => rev.disposition,
-      "inserted_at" => Portal.iso(rev.inserted_at),
+      "inserted_at" => Params.iso8601(rev.inserted_at),
       "citations" => []
     }
   end
@@ -935,7 +936,7 @@ defmodule SymmetryControl.Portal.Archive do
   defp maybe_where_project(query, nil), do: query
 
   defp maybe_where_project(query, project_id) do
-    {:ok, bin} = Portal.dump_canonical_uuid(project_id)
+    {:ok, bin} = UUID.dump_canonical(project_id)
     where(query, [s], s.project_id == ^bin)
   end
 
@@ -945,7 +946,7 @@ defmodule SymmetryControl.Portal.Archive do
   defp maybe_where_uuid(query, _field, nil), do: query
 
   defp maybe_where_uuid(query, field, val) do
-    {:ok, bin} = Portal.dump_canonical_uuid(val)
+    {:ok, bin} = UUID.dump_canonical(val)
     where(query, [s], field(s, ^field) == ^bin)
   end
 end

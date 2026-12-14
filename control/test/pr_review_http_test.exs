@@ -11,7 +11,7 @@ defmodule SymmetryControlWeb.PrReviewHttpTest do
   alias SymmetryControl.PrReview
   alias SymmetryControl.Repo
   alias SymmetryControl.Settings
-  alias SymmetryControl.Workrooms
+  alias SymmetryControl.Workrooms.Driver
 
   @base_oid "1111111111111111111111111111111111111111"
   @head_oid "2222222222222222222222222222222222222222"
@@ -249,7 +249,7 @@ defmodule SymmetryControlWeb.PrReviewHttpTest do
     assert json_body(first_admit)["admission_disposition"] == "fresh"
 
     {:ok, _} =
-      Workrooms.pause_take_over(request.task_id, user_credential(ctx.alice), %{
+      Driver.pause_take_over(request.task_id, user_credential(ctx.alice), %{
         expected_driver_revision: 1,
         expected_mode_generation: 1
       })
@@ -431,7 +431,7 @@ defmodule SymmetryControlWeb.PrReviewHttpTest do
     assert {:ok, _reviewed3} = PrReview.run_review(req_takeover.id)
 
     {:ok, _receipt} =
-      Workrooms.pause_take_over(req_takeover.task_id, user_credential(ctx.alice), %{
+      Driver.pause_take_over(req_takeover.task_id, user_credential(ctx.alice), %{
         expected_driver_revision: 1,
         expected_mode_generation: 1
       })

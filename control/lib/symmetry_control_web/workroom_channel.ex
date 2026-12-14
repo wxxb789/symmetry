@@ -13,11 +13,19 @@ defmodule SymmetryControlWeb.WorkroomChannel do
   import Ecto.Query
 
   alias Phoenix.Socket.Broadcast
+  alias SymmetryControl.Execution.Fence
   alias SymmetryControl.Repo
-  alias SymmetryControl.Workrooms
+  alias SymmetryControl.UUID
+  alias SymmetryControl.Workrooms.Approvals
   alias SymmetryControl.Workrooms.ChunkTracker
+  alias SymmetryControl.Workrooms.Command
+  alias SymmetryControl.Workrooms.Driver
+  alias SymmetryControl.Workrooms.Messages
   alias SymmetryControl.Workrooms.Query
-  alias SymmetryControl.Workrooms.Support
+  alias SymmetryControl.Workrooms.Redaction
+  alias SymmetryControl.Workrooms.SnapshotRelay
+  alias SymmetryControl.Workrooms.Switches
+  alias SymmetryControl.Workrooms.Threads
   alias SymmetryControlWeb.Endpoint
   alias SymmetryControlWeb.Protocol
   alias SymmetryControlWeb.UserSocket
@@ -50,14 +58,8 @@ defmodule SymmetryControlWeb.WorkroomChannel do
     credential = socket.assigns.credential
     topic = "workroom:" <> workroom_id
 
-    # P2-02: Phoenix.Channel only subscribes to the room topic AFTER join/3 returns.
-    # Subscribe explicitly BEFORE taking the repeatable-read snapshot cut (and
-    # unsubscribe on authorization failure) so events committed during join are
-    # buffered in this process mailbox and never lost in the join/subscribe gap!
-    :ok = Endpoint.subscribe(topic)
-
     result =
-      Workrooms.join_payload(
+      Query.join(
         workroom_id,
         credential,
         payload["after_seq"],
@@ -68,7 +70,7 @@ defmodule SymmetryControlWeb.WorkroomChannel do
       {:ok, response} ->
         :ok = Endpoint.subscribe(UserSocket.id(socket))
 
-        room = Workrooms.room(workroom_id)
+        room = Query.room(workroom_id)
         producer_id = Ecto.UUID.generate()
         :ok = Protocol.assert_channel_reply!(topic, :join, response)
 
@@ -93,7 +95,6 @@ defmodule SymmetryControlWeb.WorkroomChannel do
   end
 
   defp join_error(topic, reason) do
-    _ = Endpoint.unsubscribe(topic)
     {:error, envelope} = WireErrors.channel_error(reason)
     :ok = Protocol.assert_channel_reply!(topic, :error, envelope)
     {:error, envelope}
@@ -103,12 +104,14 @@ defmodule SymmetryControlWeb.WorkroomChannel do
   def handle_in(event, payload, socket) do
     topic = "workroom:" <> socket.assigns.workroom_id
 
-    case Protocol.decode_channel(topic, event, payload) do
-      {:ok, validated} -> dispatch(event, validated, socket)
-      {:error, :unknown_event, _detail} -> {:reply, WireErrors.channel_error(:unknown_event), socket}
-      {:error, :invalid_request, detail} -> {:reply, invalid_request(detail), socket}
-    end
-    |> assert_channel_reply!(topic)
+    case_result =
+      case Protocol.decode_channel(topic, event, payload) do
+        {:ok, validated} -> dispatch(event, validated, socket)
+        {:error, :unknown_event, _detail} -> {:reply, WireErrors.channel_error(:unknown_event), socket}
+        {:error, :invalid_request, detail} -> {:reply, invalid_request(detail), socket}
+      end
+
+    assert_channel_reply!(case_result, topic)
   end
 
   # Every `phx_reply` this Channel emits is asserted against its compiled reply schema in
@@ -134,7 +137,7 @@ defmodule SymmetryControlWeb.WorkroomChannel do
         readonly_targets: payload["readonly_targets"]
       }
 
-      case Workrooms.post_message(socket.assigns.workroom_id, socket.assigns.credential, attrs) do
+      case Messages.post_message(socket.assigns.workroom_id, socket.assigns.credential, attrs) do
         {:ok, receipt} -> {:reply, {:ok, ack(receipt)}, socket}
         {:error, reason} -> {:reply, WireErrors.channel_error(reason), socket}
       end
@@ -145,7 +148,7 @@ defmodule SymmetryControlWeb.WorkroomChannel do
 
   defp dispatch("take_driver", payload, socket) do
     with_task(socket, payload, fn task_id ->
-      Workrooms.take_driver(task_id, socket.assigns.credential, %{
+      Driver.take_driver(task_id, socket.assigns.credential, %{
         expected_driver_user_id: payload["expected_driver_user_id"],
         expected_driver_revision: payload["expected_driver_revision"],
         client_command_id: payload["client_command_id"]
@@ -155,7 +158,7 @@ defmodule SymmetryControlWeb.WorkroomChannel do
 
   defp dispatch("pause_takeover", payload, socket) do
     with_task(socket, payload, fn task_id ->
-      Workrooms.pause_take_over(task_id, socket.assigns.credential, %{
+      Driver.pause_take_over(task_id, socket.assigns.credential, %{
         expected_driver_revision: payload["expected_driver_revision"],
         expected_mode_generation: payload["expected_mode_generation"],
         client_command_id: payload["client_command_id"]
@@ -165,7 +168,7 @@ defmodule SymmetryControlWeb.WorkroomChannel do
 
   defp dispatch("switch_agent", payload, socket) do
     with_task(socket, payload, fn task_id ->
-      Workrooms.initiate_switch(task_id, socket.assigns.credential, %{
+      Switches.initiate(task_id, socket.assigns.credential, %{
         from_run_id: payload["from_run_id"],
         to_agent_profile: payload["to_agent_profile"],
         expected_driver_revision: payload["expected_driver_revision"],
@@ -178,7 +181,7 @@ defmodule SymmetryControlWeb.WorkroomChannel do
   defp dispatch("pull_commands", _payload, socket) do
     commands =
       socket.assigns.workroom_id
-      |> Workrooms.pending_commands(socket.assigns.credential)
+      |> Command.pending(socket.assigns.credential)
       |> Enum.map(&stringify/1)
 
     {:reply, {:ok, %{commands: commands}}, socket}
@@ -190,7 +193,7 @@ defmodule SymmetryControlWeb.WorkroomChannel do
     after_seq = payload["after_seq"] || 0
     redaction_version = payload["redaction_version"] || 0
 
-    case Workrooms.join_payload(
+    case Query.join(
            socket.assigns.workroom_id,
            socket.assigns.credential,
            after_seq,
@@ -202,7 +205,7 @@ defmodule SymmetryControlWeb.WorkroomChannel do
   end
 
   defp dispatch("approve_tool", payload, socket) do
-    case Workrooms.resolve_approval(
+    case Approvals.resolve(
            socket.assigns.workroom_id,
            payload["approval_request_id"],
            socket.assigns.credential,
@@ -215,7 +218,7 @@ defmodule SymmetryControlWeb.WorkroomChannel do
   end
 
   defp dispatch("update_plan_item", payload, socket) do
-    case Workrooms.update_plan_item(socket.assigns.workroom_id, socket.assigns.credential, %{
+    case Threads.update_plan_item(socket.assigns.workroom_id, socket.assigns.credential, %{
            item_key: payload["item_key"],
            state: payload["state"],
            client_command_id: payload["client_command_id"]
@@ -226,7 +229,7 @@ defmodule SymmetryControlWeb.WorkroomChannel do
   end
 
   defp dispatch("redact_event", payload, socket) do
-    case Workrooms.redact(
+    case Redaction.redact(
            socket.assigns.workroom_id,
            socket.assigns.credential,
            payload["seq"],
@@ -312,7 +315,7 @@ defmodule SymmetryControlWeb.WorkroomChannel do
   end
 
   defp dispatch("run:command_ack", payload, socket) do
-    case Workrooms.acknowledge_command(socket.assigns.workroom_id, socket.assigns.credential, payload) do
+    case Command.acknowledge(socket.assigns.workroom_id, socket.assigns.credential, payload) do
       :ok -> {:reply, :ok, socket}
       {:error, reason} -> {:reply, WireErrors.channel_error(reason), socket}
     end
@@ -326,15 +329,9 @@ defmodule SymmetryControlWeb.WorkroomChannel do
       # projection read, so the start is ordered against every join and `room:state_updated`.
       observed =
         Query.ordered_projection_read(socket.assigns.workroom_id, fn projection_version ->
-          case authorize_run(socket, payload["run_id"]) do
-            {:ok, %{active_turn_id: ^turn_id, state: state}} when state in ["claimed", "running", "stopping"] ->
-              projection_version
-
-            {:ok, _run} ->
-              Repo.rollback(:turn_not_active)
-
-            {:error, reason} ->
-              Repo.rollback(reason)
+          case stream_fence(socket, payload["run_id"], turn_id) do
+            {:ok, _run} -> projection_version
+            {:error, reason} -> Repo.rollback(reason)
           end
         end)
 
@@ -366,12 +363,12 @@ defmodule SymmetryControlWeb.WorkroomChannel do
   # and broadcasts `room:diff_updated` to all connected Workroom subscribers).
   defp dispatch("run:diff_update", payload, socket) do
     if socket.assigns.credential_kind == :instance_token do
-      room_task_id = socket.assigns[:task_id] || (Workrooms.room(socket.assigns.workroom_id) || %{})[:task_id]
+      room_task_id = socket.assigns[:task_id] || (Query.room(socket.assigns.workroom_id) || %{})[:task_id]
 
       if is_nil(room_task_id) do
         {:reply, WireErrors.channel_error(:task_required), socket}
       else
-        case Workrooms.report_diff_projection(room_task_id, socket.assigns.credential, payload) do
+        case SnapshotRelay.report_diff_projection(room_task_id, socket.assigns.credential, payload) do
           {:ok, receipt} -> {:reply, {:ok, receipt}, socket}
           {:error, reason} -> {:reply, WireErrors.channel_error(reason), socket}
         end
@@ -385,7 +382,7 @@ defmodule SymmetryControlWeb.WorkroomChannel do
 
   defp with_task(socket, payload, fun) do
     if socket.assigns.credential_kind == :user_session do
-      room_task_id = socket.assigns[:task_id] || (Workrooms.room(socket.assigns.workroom_id) || %{})[:task_id]
+      room_task_id = socket.assigns[:task_id] || (Query.room(socket.assigns.workroom_id) || %{})[:task_id]
       supplied_task_id = payload["task_id"]
 
       cond do
@@ -412,7 +409,7 @@ defmodule SymmetryControlWeb.WorkroomChannel do
   end
 
   def handle_info(:deliver_pending_commands, socket) do
-    Enum.each(Workrooms.pending_commands(socket.assigns.workroom_id, socket.assigns.credential), fn command ->
+    Enum.each(Command.pending(socket.assigns.workroom_id, socket.assigns.credential), fn command ->
       push(socket, "run:command", stringify(command))
     end)
 
@@ -420,7 +417,7 @@ defmodule SymmetryControlWeb.WorkroomChannel do
   end
 
   def handle_info(:sweep_stale_approvals, socket) do
-    _ = Workrooms.expire_stale_approvals(socket.assigns.workroom_id)
+    _ = Approvals.expire_stale_for_room(socket.assigns.workroom_id)
     {:noreply, assign(socket, :sweep_ref, Process.send_after(self(), :sweep_stale_approvals, @stale_approval_sweep_ms))}
   end
 
@@ -497,16 +494,12 @@ defmodule SymmetryControlWeb.WorkroomChannel do
     producer_id = socket.assigns.producer_id
 
     Repo.transaction(fn ->
-      case authorize_run_locked(socket, run_id) do
-        {:ok, run} ->
-          if run.active_turn_id == turn_id and run.state in ["claimed", "running", "stopping"] do
-            case ChunkTracker.advance(stream_key, producer_id, chunk_seq, self()) do
-              {:ok, meta} -> meta
-              {:error, :producer_mismatch} -> Repo.rollback(:producer_mismatch)
-              {:error, expected} -> Repo.rollback({:chunk_seq_gap, expected})
-            end
-          else
-            Repo.rollback(:turn_not_active)
+      case stream_fence(socket, run_id, turn_id) do
+        {:ok, _run} ->
+          case ChunkTracker.advance(stream_key, producer_id, chunk_seq, self()) do
+            {:ok, meta} -> meta
+            {:error, :producer_mismatch} -> Repo.rollback(:producer_mismatch)
+            {:error, expected} -> Repo.rollback({:chunk_seq_gap, expected})
           end
 
         {:error, reason} ->
@@ -515,9 +508,22 @@ defmodule SymmetryControlWeb.WorkroomChannel do
     end)
   end
 
+  defp stream_fence(socket, run_id, turn_id) do
+    case UUID.cast(run_id) do
+      {:ok, _uuid} ->
+        Fence.verify_stream!(run_id, socket.assigns.credential,
+          workroom_id: socket.assigns.workroom_id,
+          turn_id: turn_id
+        )
+
+      :error ->
+        {:error, :invalid_chunk}
+    end
+  end
+
   defp turn_still_active?(workroom_id, run_id, turn_id) do
-    with {:ok, run_uuid} <- Support.cast_uuid(run_id),
-         {:ok, room_uuid} <- Support.cast_uuid(workroom_id) do
+    with {:ok, run_uuid} <- UUID.cast(run_id),
+         {:ok, room_uuid} <- UUID.cast(workroom_id) do
       Repo.exists?(
         from(r in "runs",
           join: e in "execution_requests",
@@ -534,78 +540,6 @@ defmodule SymmetryControlWeb.WorkroomChannel do
     end
   end
 
-  defp authorize_run_locked(socket, run_id) do
-    with {:ok, uuid} <- Support.cast_uuid(run_id),
-         %{} = run <-
-           Repo.one(
-             from(r in "runs",
-               join: e in "execution_requests",
-               on: e.id == r.execution_request_id,
-               where:
-                 r.id == type(^uuid, :binary_id) and
-                   e.workroom_id == type(^Support.uuid!(socket.assigns.workroom_id), :binary_id),
-               select: %{
-                 id: r.id,
-                 instance_id: r.instance_id,
-                 active_turn_id: r.active_turn_id,
-                 state: r.state
-               },
-               lock: "FOR SHARE OF r0"
-             )
-           ),
-         run = %{run | id: Support.uuid_string(run.id), instance_id: Support.uuid_string(run.instance_id)},
-         :ok <- credential_owns_run(socket, run.id, run.instance_id) do
-      {:ok, run}
-    else
-      nil -> {:error, :run_not_found}
-      :error -> {:error, :invalid_chunk}
-      {:error, reason} -> {:error, reason}
-    end
-  end
-
-  defp authorize_run(socket, run_id) do
-    with {:ok, uuid} <- Support.cast_uuid(run_id),
-         %{} = run <-
-           Repo.one(
-             from(r in "runs",
-               join: e in "execution_requests",
-               on: e.id == r.execution_request_id,
-               where:
-                 r.id == type(^uuid, :binary_id) and
-                   e.workroom_id == type(^Support.uuid!(socket.assigns.workroom_id), :binary_id),
-               select: %{
-                 id: r.id,
-                 instance_id: r.instance_id,
-                 active_turn_id: r.active_turn_id,
-                 state: r.state
-               }
-             )
-           ),
-         run = %{run | id: Support.uuid_string(run.id), instance_id: Support.uuid_string(run.instance_id)},
-         :ok <- credential_owns_run(socket, run.id, run.instance_id) do
-      {:ok, run}
-    else
-      nil -> {:error, :run_not_found}
-      :error -> {:error, :invalid_chunk}
-      {:error, reason} -> {:error, reason}
-    end
-  end
-
-  defp credential_owns_run(
-         %{assigns: %{credential_kind: :instance_token, instance_id: instance_id}},
-         _run_id,
-         run_instance
-       )
-       when instance_id == run_instance do
-    :ok
-  end
-
-  defp credential_owns_run(%{assigns: %{credential_kind: :run_token, run_id: run_id}}, run_id, _run_instance) do
-    :ok
-  end
-
-  defp credential_owns_run(_socket, _run_id, _run_instance), do: {:error, :unauthorized}
-
   defp command_visible?(socket, payload) do
     run_id = payload[:run_id] || payload["run_id"]
 
@@ -617,16 +551,7 @@ defmodule SymmetryControlWeb.WorkroomChannel do
         run_id == socket.assigns.run_id
 
       socket.assigns.credential_kind == :instance_token ->
-        case Support.cast_uuid(run_id) do
-          {:ok, uuid} ->
-            case Repo.one(from(r in "runs", where: r.id == type(^uuid, :binary_id), select: r.instance_id)) do
-              nil -> false
-              instance_id -> Support.uuid_string(instance_id) == socket.assigns.instance_id
-            end
-
-          :error ->
-            false
-        end
+        Fence.run_instance_id(run_id) == socket.assigns.instance_id
 
       true ->
         false

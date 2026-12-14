@@ -13,15 +13,22 @@ defmodule SymmetryControl.Workrooms.Messages do
 
   alias SymmetryControl.Accounts.Credential
   alias SymmetryControl.CanonicalJson
+  alias SymmetryControl.Clock
+  alias SymmetryControl.Execution.Fence
+  alias SymmetryControl.Params
   alias SymmetryControl.Repo
+  alias SymmetryControl.Runs
   alias SymmetryControl.Tasks
+  alias SymmetryControl.UUID
+  alias SymmetryControl.Workrooms.Admission
   alias SymmetryControl.Workrooms.Approvals
   alias SymmetryControl.Workrooms.ChunkTracker
-  alias SymmetryControl.Workrooms.Commands
+  alias SymmetryControl.Workrooms.Command
   alias SymmetryControl.Workrooms.EventLog
   alias SymmetryControl.Workrooms.Mentions
+  alias SymmetryControl.Workrooms.Notify
   alias SymmetryControl.Workrooms.Query
-  alias SymmetryControl.Workrooms.Support
+  alias SymmetryControl.Workrooms.RoomAccess
   alias SymmetryControl.Workrooms.Threads
 
   @max_body_bytes 65_536
@@ -30,8 +37,8 @@ defmodule SymmetryControl.Workrooms.Messages do
 
   @spec create(String.t(), map()) :: {:ok, map()} | {:error, term()}
   def create(project_id, attrs \\ %{}) do
-    project = Support.uuid!(project_id)
-    max_hops = attrs |> Support.attr(:max_agent_hops, 3) |> normalize_hops()
+    project = UUID.cast!(project_id)
+    max_hops = attrs |> Params.get(:max_agent_hops, 3) |> normalize_hops()
 
     room =
       "workrooms"
@@ -39,10 +46,10 @@ defmodule SymmetryControl.Workrooms.Messages do
         [
           %{
             project_id: Ecto.UUID.dump!(project),
-            task_id: Support.dump_uuid(Support.attr(attrs, :task_id)),
+            task_id: UUID.dump(Params.get(attrs, :task_id)),
             max_agent_hops: max_hops,
             agent_hops_remaining: max_hops,
-            default_agent_profile: Support.attr(attrs, :default_agent_profile)
+            default_agent_profile: Params.get(attrs, :default_agent_profile)
           }
         ],
         returning: [:id]
@@ -50,7 +57,7 @@ defmodule SymmetryControl.Workrooms.Messages do
       |> elem(1)
       |> hd()
 
-    {:ok, Support.fetch_room!(Support.uuid_string(room.id))}
+    {:ok, Query.fetch_room!(UUID.string(room.id))}
   rescue
     Ecto.ConstraintError -> {:error, :invalid_workroom}
   end
@@ -59,13 +66,13 @@ defmodule SymmetryControl.Workrooms.Messages do
   def promote(workroom_id, credential, attrs \\ %{})
 
   def promote(workroom_id, %Credential{kind: :user_session} = credential, attrs) do
-    title = Support.attr(attrs, :title, "Promoted workroom")
-    contract = Support.attr(attrs, :contract, "")
+    title = Params.get(attrs, :title, "Promoted workroom")
+    contract = Params.get(attrs, :contract, "")
 
     result =
       Repo.transaction(fn ->
-        room = Support.lock_room!(workroom_id)
-        Support.authorize_room_member!(room, credential)
+        room = Command.lock_room!(workroom_id)
+        RoomAccess.authorize_room_member!(room, credential)
 
         if room.task_id do
           %{replayed: true, workroom: room, task_id: room.task_id}
@@ -91,12 +98,12 @@ defmodule SymmetryControl.Workrooms.Messages do
               end
             })
 
-          %{replayed: false, workroom: Support.fetch_room!(room.id), task_id: task.id, event: event}
+          %{replayed: false, workroom: Query.fetch_room!(room.id), task_id: task.id, event: event}
         end
       end)
 
     with {:ok, receipt} <- result do
-      if Map.get(receipt, :event), do: EventLog.broadcast(receipt.event)
+      if Map.get(receipt, :event), do: Notify.event(receipt.event)
       {:ok, receipt}
     end
   rescue
@@ -127,12 +134,12 @@ defmodule SymmetryControl.Workrooms.Messages do
   end
 
   defp do_post_message(workroom_id, credential, attrs, human?) do
-    with {:ok, body} <- validate_body(Support.attr(attrs, :body)),
-         {:ok, client_msg_id} <- validate_client_msg_id(Support.attr(attrs, :client_msg_id)) do
+    with {:ok, body} <- validate_body(Params.get(attrs, :body)),
+         {:ok, client_msg_id} <- validate_client_msg_id(Params.get(attrs, :client_msg_id)) do
       author_kind = if human?, do: "user", else: "system"
       author_user_id = credential.user_id
-      thread_input = Support.attr(attrs, :thread_id)
-      readonly_targets = attrs |> Support.attr(:readonly_targets, []) |> List.wrap() |> MapSet.new()
+      thread_input = Params.get(attrs, :thread_id)
+      readonly_targets = attrs |> Params.get(:readonly_targets, []) |> List.wrap() |> MapSet.new()
       sorted_readonly_targets = readonly_targets |> MapSet.to_list() |> Enum.sort()
 
       req_digest =
@@ -145,8 +152,8 @@ defmodule SymmetryControl.Workrooms.Messages do
 
       result =
         Repo.transaction(fn ->
-          {_task, room} = Support.lock_task_and_room!(workroom_id)
-          if human?, do: Support.authorize_room_member!(room, credential)
+          {_task, room} = Command.lock_task_and_room!(workroom_id)
+          if human?, do: RoomAccess.authorize_room_member!(room, credential)
           thread_id = Threads.validate_thread!(room, thread_input)
 
           case existing_message(room.id, author_user_id, client_msg_id, req_digest) do
@@ -179,7 +186,7 @@ defmodule SymmetryControl.Workrooms.Messages do
                   epoch_id: epoch_id,
                   epoch_kind: epoch_kind,
                   agent_hops_remaining: hops,
-                  updated_at: Support.now()
+                  updated_at: Clock.now()
                 ]
               )
 
@@ -251,7 +258,7 @@ defmodule SymmetryControl.Workrooms.Messages do
               }
 
               if human? do
-                Support.store_mutation_receipt!(
+                Command.store_receipt!(
                   room.id,
                   author_user_id,
                   "post_message",
@@ -279,8 +286,8 @@ defmodule SymmetryControl.Workrooms.Messages do
 
       case result do
         {:ok, %{event: event} = receipt} ->
-          if event, do: EventLog.broadcast(event)
-          Enum.each(Map.get(receipt, :commands, []), &Commands.broadcast(receipt.room_id, &1))
+          if event, do: Notify.event(event)
+          Enum.each(Map.get(receipt, :commands, []), &Notify.run_command(receipt.room_id, &1))
           {:ok, receipt}
 
         {:ok, receipt} ->
@@ -294,20 +301,17 @@ defmodule SymmetryControl.Workrooms.Messages do
 
   @spec publish_reply(String.t(), String.t(), Credential.t(), map()) :: {:ok, map()} | {:error, term()}
   def publish_reply(workroom_id, run_id, credential, attrs) do
-    with {:ok, body} <- validate_body(Support.attr(attrs, :body)),
-         {:ok, turn_id} <- validate_turn_id(Support.attr(attrs, :turn_id)) do
+    with {:ok, body} <- validate_body(Params.get(attrs, :body)),
+         {:ok, turn_id} <- validate_turn_id(Params.get(attrs, :turn_id)) do
       result =
         Repo.transaction(fn ->
-          # Canonical lock ordering: task -> room -> run -> request -> lease -> approval (New P2).
-          {_task, room} = Support.lock_task_and_room!(workroom_id)
-          run = Support.lock_run!(run_id)
-          request = Support.lock_request_of_run!(run)
-          lease = Support.lock_run_lease!(run)
+          # Canonical lock ordering: task -> room -> run -> request -> lease -> approval.
+          fence = Fence.lock_and_verify!(run_id, credential, attrs, epoch: :required)
+          room = fence.room
+          run = fence.run
+          request = fence.request
 
-          Support.authorize_run_owner!(run, credential)
-          Support.authorize_fence!(run, request, lease, attrs)
-
-          if request.workroom_id != room.id do
+          if request.workroom_id != UUID.cast!(workroom_id) do
             Repo.rollback(:workroom_mismatch)
           end
 
@@ -323,12 +327,12 @@ defmodule SymmetryControl.Workrooms.Messages do
 
           trimmed = String.trim(body)
           mutation_evidence = evaluate_mutation_evidence(request.access_mode, attrs)
-          silence_intent = Support.attr(attrs, :silence_intent) == true
-          observed_session = valid_observed_native_session(Support.attr(attrs, :observed_native_session_id))
+          silence_intent = Params.get(attrs, :silence_intent) == true
+          observed_session = valid_observed_native_session(Params.get(attrs, :observed_native_session_id))
 
           cond do
             trimmed == "NO_REPLY" and mutation_evidence.clean_proven and not mutation_evidence.mutated ->
-              Support.update_run!(run.id,
+              Runs.update!(run.id,
                 active_turn_id: nil,
                 active_turn_steer_mode: nil,
                 last_turn_id: turn_id,
@@ -392,7 +396,7 @@ defmodule SymmetryControl.Workrooms.Messages do
                   payload: notice_payload
                 })
 
-              Support.update_run!(run.id,
+              Runs.update!(run.id,
                 active_turn_id: nil,
                 active_turn_steer_mode: nil,
                 last_turn_id: turn_id,
@@ -418,7 +422,7 @@ defmodule SymmetryControl.Workrooms.Messages do
               }
 
             true ->
-              thread_id = Threads.validate_thread!(room, Support.attr(attrs, :thread_id))
+              thread_id = Threads.validate_thread!(room, Params.get(attrs, :thread_id))
               mentions = Mentions.extract(body)
 
               event =
@@ -426,7 +430,7 @@ defmodule SymmetryControl.Workrooms.Messages do
 
               # Keep observed_room_seq at S - 1 (the pre-publication causal watermark)
               # so invariant I3 (observed_room_seq == S - 1) holds on the durable row.
-              Support.update_run!(run.id,
+              Runs.update!(run.id,
                 active_turn_id: nil,
                 active_turn_steer_mode: nil,
                 last_turn_id: turn_id,
@@ -473,7 +477,7 @@ defmodule SymmetryControl.Workrooms.Messages do
           turn_ended_outcome: turn_outcome
         )
 
-        Query.broadcast_room_state(receipt.room_id)
+        Notify.room_state(receipt.room_id)
         {:ok, Map.drop(receipt, [:room_id, :run_id, :turn_id, :approval_events])}
       end
     end
@@ -481,20 +485,17 @@ defmodule SymmetryControl.Workrooms.Messages do
 
   @spec hold_stale_reply(String.t(), String.t(), Credential.t(), map()) :: {:ok, map()} | {:error, term()}
   def hold_stale_reply(workroom_id, run_id, credential, attrs) do
-    with {:ok, body} <- validate_body(Support.attr(attrs, :body)),
-         {:ok, turn_id} <- validate_turn_id(Support.attr(attrs, :turn_id)) do
+    with {:ok, body} <- validate_body(Params.get(attrs, :body)),
+         {:ok, turn_id} <- validate_turn_id(Params.get(attrs, :turn_id)) do
       result =
         Repo.transaction(fn ->
-          # Canonical lock ordering: task -> room -> run -> request -> lease -> approval (New P2).
-          {_task, room} = Support.lock_task_and_room!(workroom_id)
-          run = Support.lock_run!(run_id)
-          request = Support.lock_request_of_run!(run)
-          lease = Support.lock_run_lease!(run)
+          # Canonical lock ordering: task -> room -> run -> request -> lease -> approval.
+          fence = Fence.lock_and_verify!(run_id, credential, attrs, epoch: :required)
+          room = fence.room
+          run = fence.run
+          request = fence.request
 
-          Support.authorize_run_owner!(run, credential)
-          Support.authorize_fence!(run, request, lease, attrs)
-
-          if request.workroom_id != room.id, do: Repo.rollback(:workroom_mismatch)
+          if request.workroom_id != UUID.cast!(workroom_id), do: Repo.rollback(:workroom_mismatch)
           if run.observed_room_seq >= room.room_seq, do: Repo.rollback(:reply_not_stale)
 
           existing = existing_held(run.id, turn_id)
@@ -518,7 +519,7 @@ defmodule SymmetryControl.Workrooms.Messages do
               Repo.rollback(:turn_not_active)
             end
 
-            observed_session = valid_observed_native_session(Support.attr(attrs, :observed_native_session_id))
+            observed_session = valid_observed_native_session(Params.get(attrs, :observed_native_session_id))
 
             event =
               EventLog.append!(room, %{
@@ -544,7 +545,7 @@ defmodule SymmetryControl.Workrooms.Messages do
               "from_seq" => missed_from,
               "to_seq" => missed_to,
               "held_event_seq" => event["seq"],
-              "diff_summary" => Support.attr(attrs, :workspace_display)
+              "diff_summary" => Params.get(attrs, :workspace_display)
             }
 
             {held_state, reconcile_request_id, attempt} =
@@ -552,7 +553,7 @@ defmodule SymmetryControl.Workrooms.Messages do
                 attempt = attempt + 1
 
                 request_id =
-                  Support.insert_request!(%{
+                  Admission.insert_request!(%{
                     workroom_id: room.id,
                     task_id: room.task_id,
                     root_request_id: root_id,
@@ -578,15 +579,15 @@ defmodule SymmetryControl.Workrooms.Messages do
                 turn_id: turn_id,
                 source_room_seq: run.observed_room_seq,
                 event_seq: event["seq"],
-                root_request_id: Support.dump_uuid(root_id),
+                root_request_id: UUID.dump(root_id),
                 reconcile_attempt: attempt,
                 state: held_state,
                 missed_events: missed_payload,
-                workspace_display: Support.attr(attrs, :workspace_display)
+                workspace_display: Params.get(attrs, :workspace_display)
               }
             ])
 
-            Support.update_run!(run.id,
+            Runs.update!(run.id,
               observed_room_seq: run.observed_room_seq,
               active_turn_id: nil,
               active_turn_steer_mode: nil,
@@ -627,7 +628,7 @@ defmodule SymmetryControl.Workrooms.Messages do
         "body" => body,
         "mentions" => mentions,
         "mode" => request.access_mode,
-        "turn_ref" => Support.attr(attrs, :turn_ref)
+        "turn_ref" => Params.get(attrs, :turn_ref)
       }
 
     EventLog.append!(room, %{
@@ -659,13 +660,13 @@ defmodule SymmetryControl.Workrooms.Messages do
     if run.epoch_id != room.epoch_id or targets == [] do
       {[], nil, room.agent_hops_remaining}
     else
-      readonly_targets = attrs |> Support.attr(:readonly_targets, []) |> List.wrap() |> MapSet.new()
+      readonly_targets = attrs |> Params.get(:readonly_targets, []) |> List.wrap() |> MapSet.new()
 
       {wakeups, remaining, skipped} =
         Enum.reduce(targets, {[], room.agent_hops_remaining, []}, fn target, {wakeups, hops, skipped} ->
           if hops > 0 do
             request_id =
-              Support.insert_request!(%{
+              Admission.insert_request!(%{
                 workroom_id: room.id,
                 task_id: room.task_id,
                 kind: "chat_turn",
@@ -674,7 +675,7 @@ defmodule SymmetryControl.Workrooms.Messages do
                 target_agent_profile: target,
                 cause_event_seq: event["seq"],
                 epoch_id: room.epoch_id,
-                reconcile_attempt: Support.attr(attrs, :reconcile_attempt, 0)
+                reconcile_attempt: Params.get(attrs, :reconcile_attempt, 0)
               })
 
             {[%{target: target, request_id: request_id} | wakeups], hops - 1, skipped}
@@ -685,7 +686,7 @@ defmodule SymmetryControl.Workrooms.Messages do
 
       Repo.update_all(
         from(w in "workrooms", where: w.id == type(^room.id, :binary_id)),
-        set: [agent_hops_remaining: remaining, updated_at: Support.now()]
+        set: [agent_hops_remaining: remaining, updated_at: Clock.now()]
       )
 
       notice =
@@ -702,10 +703,10 @@ defmodule SymmetryControl.Workrooms.Messages do
   end
 
   defp dispatch_target!(room, event_seq, target, access_mode, body, epoch_id, credential) do
-    case Support.active_writer_run(room, target) do
+    case Query.active_writer_run(room, target) do
       %{id: run_id, active_turn_id: active_turn_id, active_turn_steer_mode: "native_mid_turn"}
       when access_mode == "writer" ->
-        Support.insert_request!(%{
+        Admission.insert_request!(%{
           workroom_id: room.id,
           task_id: room.task_id,
           kind: "chat_turn",
@@ -718,7 +719,7 @@ defmodule SymmetryControl.Workrooms.Messages do
         })
 
         command =
-          Support.insert_command!(run_id, "steer",
+          Command.insert_run_command!(run_id, "steer",
             covered_room_seq: event_seq,
             target_turn_id: active_turn_id,
             payload: %{
@@ -733,7 +734,7 @@ defmodule SymmetryControl.Workrooms.Messages do
         {"steer", command}
 
       _idle_or_unsupported ->
-        Support.insert_request!(%{
+        Admission.insert_request!(%{
           workroom_id: room.id,
           task_id: room.task_id,
           kind: "chat_turn",
@@ -770,16 +771,16 @@ defmodule SymmetryControl.Workrooms.Messages do
   end
 
   defp evaluate_mutation_evidence(access_mode, attrs) do
-    before_head = Support.attr(attrs, :before_head)
-    after_head = Support.attr(attrs, :after_head)
-    before_status = Support.attr(attrs, :before_status_sha256)
-    after_status = Support.attr(attrs, :after_status_sha256)
-    before_content = Support.attr(attrs, :before_content_sha256)
-    after_content = Support.attr(attrs, :after_content_sha256)
-    raw_tools = Support.attr(attrs, :mutating_tools)
+    before_head = Params.get(attrs, :before_head)
+    after_head = Params.get(attrs, :after_head)
+    before_status = Params.get(attrs, :before_status_sha256)
+    after_status = Params.get(attrs, :after_status_sha256)
+    before_content = Params.get(attrs, :before_content_sha256)
+    after_content = Params.get(attrs, :after_content_sha256)
+    raw_tools = Params.get(attrs, :mutating_tools)
     tools_observed = is_list(raw_tools) and Enum.all?(raw_tools, &is_binary/1)
     mutating_tools = if tools_observed, do: raw_tools, else: []
-    evidence_source = Support.attr(attrs, :mutation_evidence_status)
+    evidence_source = Params.get(attrs, :mutation_evidence_status)
     mutated_files = extract_mutated_file_count(attrs)
 
     head_changed = is_binary(before_head) and is_binary(after_head) and before_head != after_head
@@ -825,16 +826,16 @@ defmodule SymmetryControl.Workrooms.Messages do
 
   defp extract_mutated_file_count(attrs) do
     cond do
-      is_integer(Support.attr(attrs, :mutated_files)) and Support.attr(attrs, :mutated_files) > 0 ->
-        Support.attr(attrs, :mutated_files)
+      is_integer(Params.get(attrs, :mutated_files)) and Params.get(attrs, :mutated_files) > 0 ->
+        Params.get(attrs, :mutated_files)
 
-      is_list(Support.attr(attrs, :mutated_paths)) ->
-        length(Support.attr(attrs, :mutated_paths))
+      is_list(Params.get(attrs, :mutated_paths)) ->
+        length(Params.get(attrs, :mutated_paths))
 
-      is_map(Support.attr(attrs, :workspace_display)) ->
+      is_map(Params.get(attrs, :workspace_display)) ->
         changed =
-          get_in(Support.attr(attrs, :workspace_display), ["changed_paths"]) ||
-            get_in(Support.attr(attrs, :workspace_display), [:changed_paths]) || 0
+          get_in(Params.get(attrs, :workspace_display), ["changed_paths"]) ||
+            get_in(Params.get(attrs, :workspace_display), [:changed_paths]) || 0
 
         if is_integer(changed) and changed > 0, do: changed, else: 0
 
@@ -874,7 +875,7 @@ defmodule SymmetryControl.Workrooms.Messages do
   defp existing_message(_room_id, nil, _client_msg_id, _req_digest), do: nil
 
   defp existing_message(room_id, user_id, client_msg_id, req_digest) do
-    case Support.lookup_mutation_receipt(room_id, user_id, "post_message", client_msg_id, req_digest) do
+    case Command.lookup_receipt(room_id, user_id, "post_message", client_msg_id, req_digest) do
       :conflict ->
         :conflict
 
@@ -892,7 +893,7 @@ defmodule SymmetryControl.Workrooms.Messages do
         %{
           seq: stored["seq"] || (event && event.seq),
           event: %{
-            "id" => stored["event_id"] || (event && Support.uuid_string(event.id)),
+            "id" => stored["event_id"] || (event && UUID.string(event.id)),
             "payload" => (event && event.payload) || %{}
           },
           receipt: stored
@@ -913,7 +914,7 @@ defmodule SymmetryControl.Workrooms.Messages do
           row ->
             %{
               seq: row.seq,
-              event: %{"id" => Support.uuid_string(row.id), "payload" => row.payload},
+              event: %{"id" => UUID.string(row.id), "payload" => row.payload},
               receipt: nil
             }
         end
@@ -923,7 +924,7 @@ defmodule SymmetryControl.Workrooms.Messages do
   defp existing_held(run_id, turn_id) do
     Repo.one(
       from(h in "held_drafts",
-        where: h.run_id == type(^Support.uuid!(run_id), :binary_id) and h.turn_id == ^turn_id,
+        where: h.run_id == type(^UUID.cast!(run_id), :binary_id) and h.turn_id == ^turn_id,
         select: %{event_seq: h.event_seq, state: h.state}
       )
     )
@@ -932,7 +933,7 @@ defmodule SymmetryControl.Workrooms.Messages do
   defp reconcile_attempts(root_request_id) do
     from(e in "execution_requests",
       where:
-        e.root_request_id == type(^Support.uuid!(root_request_id), :binary_id) and
+        e.root_request_id == type(^UUID.cast!(root_request_id), :binary_id) and
           e.kind == "reconcile_draft",
       select: count(e.id)
     )

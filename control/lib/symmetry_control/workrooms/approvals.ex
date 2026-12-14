@@ -11,17 +11,25 @@ defmodule SymmetryControl.Workrooms.Approvals do
 
   alias SymmetryControl.Accounts.Credential
   alias SymmetryControl.CanonicalJson
+  alias SymmetryControl.Clock
+  alias SymmetryControl.Execution.Fence
+  alias SymmetryControl.Params
   alias SymmetryControl.Repo
-  alias SymmetryControl.Workrooms.Commands
+  alias SymmetryControl.Text
+  alias SymmetryControl.UUID
+  alias SymmetryControl.Workrooms.Command
+  alias SymmetryControl.Workrooms.Driver
   alias SymmetryControl.Workrooms.EventLog
-  alias SymmetryControl.Workrooms.Support
+  alias SymmetryControl.Workrooms.Notify
+  alias SymmetryControl.Workrooms.RoomAccess
+  alias SymmetryControl.Worktrees.WriterLock
 
   @active_states ["claimed", "running", "stopping"]
 
   @spec request(String.t(), String.t(), Credential.t(), map()) :: {:ok, map()} | {:error, term()}
   def request(workroom_id, run_id, credential, attrs) do
-    turn_id = Support.attr(attrs, :turn_id)
-    requested_approval_id = Support.attr(attrs, :approval_id)
+    turn_id = Params.get(attrs, :turn_id)
+    requested_approval_id = Params.get(attrs, :approval_id)
 
     if not is_binary(turn_id) or byte_size(turn_id) not in 1..256 do
       {:error, :invalid_turn_id}
@@ -39,14 +47,13 @@ defmodule SymmetryControl.Workrooms.Approvals do
   defp do_request(workroom_id, run_id, credential, attrs, turn_id, client_approval_id) do
     result =
       Repo.transaction(fn ->
-        # Canonical lock ordering: task -> room -> run -> request -> lease -> approval (New P2).
-        {_task, room} = Support.lock_task_and_room!(workroom_id)
-        run = Support.lock_run!(run_id)
-        request = Support.lock_request_of_run!(run)
-        lease = Support.lock_run_lease!(run)
+        # Canonical lock ordering: task -> room -> run -> request -> lease -> approval.
+        fence = Fence.lock_and_authorize!(run_id, credential)
+        room = fence.room
+        run = fence.run
+        request = fence.request
 
-        Support.authorize_run_owner!(run, credential)
-        if request.workroom_id != room.id, do: Repo.rollback(:workroom_mismatch)
+        if request.workroom_id != UUID.cast!(workroom_id), do: Repo.rollback(:workroom_mismatch)
 
         # P1-08: Look up by exact client-supplied `approval_id` across ALL states
         # (`pending`, `approved`, `rejected`, `expired`) AFTER credential & ownership checks
@@ -70,14 +77,14 @@ defmodule SymmetryControl.Workrooms.Approvals do
             )
           end
 
-        requested_payload = Support.attr(attrs, :payload, %{}) || %{}
+        requested_payload = Params.get(attrs, :payload, %{}) || %{}
 
         case existing_by_id do
           %{} = row ->
             stored_payload = row.payload || %{}
 
-            if Support.uuid_string(row.workroom_id) != room.id or
-                 Support.uuid_string(row.run_id) != run.id or
+            if UUID.string(row.workroom_id) != room.id or
+                 UUID.string(row.run_id) != run.id or
                  row.turn_id != turn_id or
                  CanonicalJson.sha256(stored_payload) != CanonicalJson.sha256(requested_payload) do
               Repo.rollback(:idempotency_conflict)
@@ -87,7 +94,7 @@ defmodule SymmetryControl.Workrooms.Approvals do
 
             %{
               replayed: true,
-              approval_id: Support.uuid_string(row.id),
+              approval_id: UUID.string(row.id),
               event: nil,
               state: row.status,
               status: row.status,
@@ -96,7 +103,12 @@ defmodule SymmetryControl.Workrooms.Approvals do
 
           nil ->
             # Creation-only checks run strictly after exact-ID replay lookup fails!
-            Support.authorize_fence!(run, request, lease, attrs)
+            fence
+            |> Fence.verify_identity!(attrs)
+            |> Fence.verify_lease_binding!()
+            |> Fence.verify_lease_window!(:live)
+            |> Fence.verify_epoch!(attrs, :required)
+
             if run.state not in @active_states, do: Repo.rollback(:run_not_active)
             if run.active_turn_id != turn_id, do: Repo.rollback(:turn_not_active)
 
@@ -116,7 +128,7 @@ defmodule SymmetryControl.Workrooms.Approvals do
 
             case existing_pending do
               %{id: id, status: status, payload: stored_payload} ->
-                existing_id = Support.uuid_string(id)
+                existing_id = UUID.string(id)
 
                 if (not is_nil(client_approval_id) and client_approval_id != existing_id) or
                      CanonicalJson.sha256(stored_payload || %{}) != CanonicalJson.sha256(requested_payload) do
@@ -172,7 +184,7 @@ defmodule SymmetryControl.Workrooms.Approvals do
       end)
 
     with {:ok, receipt} <- result do
-      if receipt.event, do: EventLog.broadcast(receipt.event)
+      if receipt.event, do: Notify.event(receipt.event)
       {:ok, receipt}
     end
   end
@@ -201,7 +213,7 @@ defmodule SymmetryControl.Workrooms.Approvals do
   defp non_empty_string(_), do: nil
 
   defp maybe_put_preview(map, key, val, max_bytes) when is_binary(val) and val != "" do
-    Map.put(map, key, Support.truncate_utf8_bytes(val, max_bytes))
+    Map.put(map, key, Text.truncate_utf8_bytes(val, max_bytes))
   end
 
   defp maybe_put_preview(map, _key, _val, _max_bytes), do: map
@@ -239,11 +251,11 @@ defmodule SymmetryControl.Workrooms.Approvals do
         result =
           Repo.transaction(fn ->
             # Canonical lock ordering: task -> room -> run -> lease -> approval (New P2).
-            {task, room} = Support.lock_task_and_room!(workroom_id)
-            Support.authorize_room_member!(room, credential)
-            Support.authorize_driver!(task, credential)
+            {task, room} = Command.lock_task_and_room!(workroom_id)
+            RoomAccess.authorize_room_member!(room, credential)
+            Driver.authorize_driver!(task, credential)
 
-            case Support.lookup_mutation_receipt(
+            case Command.lookup_receipt(
                    room.id,
                    credential.user_id,
                    "approve_tool",
@@ -267,12 +279,12 @@ defmodule SymmetryControl.Workrooms.Approvals do
               :none ->
                 # Peek approval's run_id without locking approval first, then lock run -> lease -> approval (New P2).
                 approval_run_id = fetch_approval_run_id!(room.id, approval_id)
-                run = Support.lock_run!(approval_run_id)
-                lease = Support.lock_run_lease!(run)
+                run = Fence.lock_run!(approval_run_id)
+                lease = Fence.lock_lease!(run)
                 approval = lock_pending!(room.id, approval_id)
 
                 if run.state not in @active_states or run.active_turn_id != approval.turn_id or
-                     is_nil(lease) or DateTime.after?(Support.now(), lease.expires_at) or
+                     is_nil(lease) or DateTime.after?(Clock.now(), lease.expires_at) or
                      switch_fenced?(room.task_id) do
                   expire_events = expire_for_run!(room, run.id)
                   %{expired: true, approval_id: approval.id, status: "expired", events: expire_events, room_id: room.id}
@@ -281,13 +293,13 @@ defmodule SymmetryControl.Workrooms.Approvals do
                     from(a in "approval_requests", where: a.id == type(^approval.id, :binary_id)),
                     set: [
                       status: decision,
-                      resolved_at: Support.now(),
+                      resolved_at: Clock.now(),
                       resolved_by_user_id: Ecto.UUID.dump!(credential.user_id)
                     ]
                   )
 
                   command =
-                    Support.insert_command!(run.id, "approve_tool",
+                    Command.insert_run_command!(run.id, "approve_tool",
                       target_turn_id: approval.turn_id,
                       payload: %{
                         "approval_request_id" => approval.id,
@@ -312,7 +324,7 @@ defmodule SymmetryControl.Workrooms.Approvals do
                       }
                     })
 
-                  Support.store_mutation_receipt!(
+                  Command.store_receipt!(
                     room.id,
                     credential.user_id,
                     "approve_tool",
@@ -339,8 +351,8 @@ defmodule SymmetryControl.Workrooms.Approvals do
             Enum.each(receipt.events, &EventLog.broadcast/1)
             {:error, :approval_expired}
           else
-            if receipt.event, do: EventLog.broadcast(receipt.event)
-            if receipt.command, do: Commands.broadcast(receipt.room_id, receipt.command)
+            if receipt.event, do: Notify.event(receipt.event)
+            if receipt.command, do: Notify.run_command(receipt.room_id, receipt.command)
             {:ok, Map.drop(receipt, [:expired, :room_id])}
           end
         end
@@ -357,11 +369,11 @@ defmodule SymmetryControl.Workrooms.Approvals do
   """
   @spec expire_stale_for_room(String.t()) :: {:ok, [map()]} | {:error, term()}
   def expire_stale_for_room(workroom_id) do
-    now = Support.now()
+    now = Clock.now()
 
     result =
       Repo.transaction(fn ->
-        {_task, room} = Support.lock_task_and_room!(workroom_id)
+        {_task, room} = Command.lock_task_and_room!(workroom_id)
 
         candidate_run_ids =
           Repo.all(
@@ -383,18 +395,18 @@ defmodule SymmetryControl.Workrooms.Approvals do
 
         {events, _seq} =
           Enum.map_reduce(candidate_run_ids, room.room_seq, fn run_id_bin, seq ->
-            run_id = Support.uuid_string(run_id_bin)
+            run_id = UUID.string(run_id_bin)
             # Canonical lock ordering: task -> room -> run -> lease -> approvals (P1-08, New P2).
-            run = Support.lock_run!(run_id)
-            lease = Support.lock_run_lease!(run)
-            locked_now = Support.now()
+            run = Fence.lock_run!(run_id)
+            lease = Fence.lock_lease!(run)
+            locked_now = Clock.now()
 
             pending =
               Repo.all(
                 from(a in "approval_requests",
                   where:
                     a.workroom_id == type(^room.id, :binary_id) and
-                      a.run_id == type(^Support.uuid!(run_id), :binary_id) and
+                      a.run_id == type(^UUID.cast!(run_id), :binary_id) and
                       a.status == "pending",
                   order_by: [asc: a.id],
                   select: %{id: a.id, turn_id: a.turn_id},
@@ -439,7 +451,7 @@ defmodule SymmetryControl.Workrooms.Approvals do
   """
   @spec expire_all_stale() :: {:ok, [map()]}
   def expire_all_stale do
-    now = Support.now()
+    now = Clock.now()
 
     room_ids =
       from(a in "approval_requests",
@@ -456,7 +468,7 @@ defmodule SymmetryControl.Workrooms.Approvals do
         select: a.workroom_id
       )
       |> Repo.all()
-      |> Enum.map(&Support.uuid_string/1)
+      |> Enum.map(&UUID.string/1)
 
     events =
       Enum.flat_map(room_ids, fn room_id ->
@@ -476,7 +488,7 @@ defmodule SymmetryControl.Workrooms.Approvals do
       Repo.all(
         from(a in "approval_requests",
           where:
-            a.workroom_id == type(^room.id, :binary_id) and a.run_id == type(^Support.uuid!(run_id), :binary_id) and
+            a.workroom_id == type(^room.id, :binary_id) and a.run_id == type(^UUID.cast!(run_id), :binary_id) and
               a.status == "pending",
           order_by: [asc: a.id],
           select: %{id: a.id, turn_id: a.turn_id},
@@ -484,7 +496,7 @@ defmodule SymmetryControl.Workrooms.Approvals do
         )
       )
 
-    expire_locked_rows!(room, run_id, rows, Support.now())
+    expire_locked_rows!(room, run_id, rows, Clock.now())
   end
 
   defp expire_locked_rows!(room, run_id, rows, now) do
@@ -500,7 +512,7 @@ defmodule SymmetryControl.Workrooms.Approvals do
             kind: "approval_state",
             author_kind: "system",
             payload: %{
-              "approval_request_id" => Support.uuid_string(row.id),
+              "approval_request_id" => UUID.string(row.id),
               "status" => "expired",
               "run_id" => run_id,
               "turn_id" => row.turn_id
@@ -514,7 +526,7 @@ defmodule SymmetryControl.Workrooms.Approvals do
   end
 
   defp fetch_approval_run_id!(workroom_id, approval_id) do
-    uuid = Support.uuid!(approval_id)
+    uuid = UUID.cast!(approval_id)
 
     case Repo.one(
            from(a in "approval_requests",
@@ -523,12 +535,12 @@ defmodule SymmetryControl.Workrooms.Approvals do
            )
          ) do
       nil -> Repo.rollback(:approval_not_found)
-      run_id -> Support.uuid_string(run_id)
+      run_id -> UUID.string(run_id)
     end
   end
 
   defp lock_pending!(workroom_id, approval_id) do
-    uuid = Support.uuid!(approval_id)
+    uuid = UUID.cast!(approval_id)
 
     case Repo.one(
            from(a in "approval_requests",
@@ -542,8 +554,8 @@ defmodule SymmetryControl.Workrooms.Approvals do
 
       %{status: "pending"} = approval ->
         %{
-          id: Support.uuid_string(approval.id),
-          run_id: Support.uuid_string(approval.run_id),
+          id: UUID.string(approval.id),
+          run_id: UUID.string(approval.run_id),
           turn_id: approval.turn_id,
           status: approval.status
         }
@@ -563,13 +575,7 @@ defmodule SymmetryControl.Workrooms.Approvals do
            )
          ) do
       %{host_instance_id: host_id, worktree_id: wt_id} when not is_nil(host_id) and not is_nil(wt_id) ->
-        Repo.exists?(
-          from(c in "worktree_claims",
-            where:
-              c.instance_id == ^host_id and c.worktree_id == ^wt_id and
-                (not is_nil(c.active_switch_id) or not is_nil(c.fenced_until_stop_of_run_id))
-          )
-        )
+        WriterLock.switch_fenced?(UUID.string(host_id), UUID.string(wt_id))
 
       _unbound ->
         false

@@ -13,13 +13,18 @@ defmodule SymmetryControl.Workrooms.Switches do
 
   alias SymmetryControl.Accounts.Credential
   alias SymmetryControl.CanonicalJson
+  alias SymmetryControl.Clock
+  alias SymmetryControl.Execution.Fence
+  alias SymmetryControl.Params
   alias SymmetryControl.Repo
+  alias SymmetryControl.UUID
+  alias SymmetryControl.Workrooms.Admission
   alias SymmetryControl.Workrooms.Approvals
-  alias SymmetryControl.Workrooms.Commands
+  alias SymmetryControl.Workrooms.Command
   alias SymmetryControl.Workrooms.Driver
   alias SymmetryControl.Workrooms.EventLog
-  alias SymmetryControl.Workrooms.Query
-  alias SymmetryControl.Workrooms.Support
+  alias SymmetryControl.Workrooms.Notify
+  alias SymmetryControl.Worktrees.WriterLock
 
   @active_run_states ["claimed", "running", "stopping"]
   @terminal_handoff_states ["completed", "aborted", "superseded"]
@@ -27,13 +32,13 @@ defmodule SymmetryControl.Workrooms.Switches do
   @spec initiate(String.t(), Credential.t(), map()) :: {:ok, map()} | {:error, term()}
   def initiate(task_id, credential, attrs) do
     if credential.kind == :user_session do
-      to_profile = Support.attr(attrs, :to_agent_profile)
-      from_run_id = Support.attr(attrs, :from_run_id)
-      expected_revision = Support.attr(attrs, :expected_driver_revision)
+      to_profile = Params.get(attrs, :to_agent_profile)
+      from_run_id = Params.get(attrs, :from_run_id)
+      expected_revision = Params.get(attrs, :expected_driver_revision)
 
       cond do
         not valid_profile?(to_profile) -> {:error, :invalid_agent_profile}
-        not match?({:ok, _}, Support.cast_uuid(from_run_id)) -> {:error, :invalid_run}
+        not match?({:ok, _}, UUID.cast(from_run_id)) -> {:error, :invalid_run}
         not is_integer(expected_revision) -> {:error, :invalid_driver_revision}
         true -> do_initiate(task_id, credential, to_profile, from_run_id, expected_revision, attrs)
       end
@@ -43,7 +48,7 @@ defmodule SymmetryControl.Workrooms.Switches do
   end
 
   defp do_initiate(task_id, credential, to_profile, from_run_id, expected_revision, attrs) do
-    client_cmd_id = Support.attr(attrs, :client_command_id)
+    client_cmd_id = Params.get(attrs, :client_command_id)
 
     # P2-07 & P2-05: Browser callers never supply trusted source_end_offset; only
     # authoritative Control/daemon observed sequence is persisted, and every accepted
@@ -58,10 +63,10 @@ defmodule SymmetryControl.Workrooms.Switches do
 
     result =
       Repo.transaction(fn ->
-        {task, room} = Support.lock_task_and_room_by_task!(task_id)
+        {task, room} = Command.lock_task_and_room_by_task!(task_id)
         Driver.authorize_task_member!(task, credential)
 
-        case Support.lookup_mutation_receipt(room.id, credential.user_id, "switch_agent", client_cmd_id, req_digest) do
+        case Command.lookup_receipt(room.id, credential.user_id, "switch_agent", client_cmd_id, req_digest) do
           :conflict ->
             Repo.rollback(:idempotency_conflict)
 
@@ -91,10 +96,10 @@ defmodule SymmetryControl.Workrooms.Switches do
       end)
 
     with {:ok, receipt} <- result do
-      if receipt.event, do: EventLog.broadcast(receipt.event)
+      if receipt.event, do: Notify.event(receipt.event)
       Enum.each(Map.get(receipt, :approval_events, []), &EventLog.broadcast/1)
-      if Map.get(receipt, :abort_command), do: Commands.broadcast(receipt.room_id, receipt.abort_command)
-      Query.broadcast_room_state(receipt.room_id)
+      if Map.get(receipt, :abort_command), do: Notify.run_command(receipt.room_id, receipt.abort_command)
+      Notify.room_state(receipt.room_id)
       {:ok, Map.delete(receipt, :room_id)}
     end
   end
@@ -108,8 +113,8 @@ defmodule SymmetryControl.Workrooms.Switches do
       true -> :ok
     end
 
-    run = Support.lock_run!(from_run_id)
-    request = Support.lock_request_of_run!(run)
+    run = Fence.lock_run!(from_run_id)
+    request = Fence.lock_request!(run.execution_request_id)
 
     if request.workroom_id != room.id or
          (run.instance_id != task.host_instance_id && not is_nil(task.host_instance_id)) do
@@ -118,7 +123,7 @@ defmodule SymmetryControl.Workrooms.Switches do
 
     if run.state not in @active_run_states, do: Repo.rollback(:run_not_active)
 
-    claim = lock_claim!(task.host_instance_id, task.worktree_id)
+    claim = WriterLock.lock!(task.host_instance_id, task.worktree_id)
 
     if is_nil(claim), do: Repo.rollback(:worktree_claim_not_found)
 
@@ -126,7 +131,7 @@ defmodule SymmetryControl.Workrooms.Switches do
       not is_nil(claim.active_switch_id) ->
         replay = replay_active_switch!(claim, run, to_profile)
 
-        Support.store_mutation_receipt!(
+        Command.store_receipt!(
           room.id,
           credential.user_id,
           "switch_agent",
@@ -137,7 +142,7 @@ defmodule SymmetryControl.Workrooms.Switches do
 
         Map.merge(replay, %{room_id: room.id, approval_events: [], abort_command: nil})
 
-      claim.owner_run_id != Ecto.UUID.dump!(run.id) ->
+      claim.owner_run_id != run.id ->
         Repo.rollback(:worktree_claim_not_owned)
 
       not is_map(claim.owner_fence) ->
@@ -171,22 +176,10 @@ defmodule SymmetryControl.Workrooms.Switches do
           }
         ])
 
-        Repo.update_all(
-          from(c in "worktree_claims",
-            where:
-              c.instance_id == ^claim.instance_id and
-                c.worktree_id == ^claim.worktree_id
-          ),
-          set: [
-            active_switch_id: Ecto.UUID.dump!(switch_id),
-            fenced_until_stop_of_run_id: Ecto.UUID.dump!(run.id),
-            lock_version: claim.lock_version + 1,
-            updated_at: Support.now()
-          ]
-        )
+        WriterLock.fence_for_switch!(claim, switch_id, run.id)
 
         abort =
-          Support.insert_command!(run.id, "abort", payload: %{"reason" => "agent_switch", "switch_id" => switch_id})
+          Command.insert_run_command!(run.id, "abort", payload: %{"reason" => "agent_switch", "switch_id" => switch_id})
 
         event =
           EventLog.append!(room, %{
@@ -205,7 +198,7 @@ defmodule SymmetryControl.Workrooms.Switches do
 
         approval_events = Approvals.expire_for_run!(%{room | room_seq: event["seq"]}, run.id)
 
-        Support.store_mutation_receipt!(
+        Command.store_receipt!(
           room.id,
           credential.user_id,
           "switch_agent",
@@ -296,7 +289,7 @@ defmodule SymmetryControl.Workrooms.Switches do
           tail_turns =
             if workroom_id do
               workroom_id
-              |> Support.uuid_string()
+              |> UUID.string()
               |> EventLog.list(before_seq: (handoff.room_seq_cut || 0) + 1, limit: 15)
               |> Map.fetch!(:events)
               |> Enum.reject(&(&1["kind"] == "quarantined_tombstone"))
@@ -314,7 +307,7 @@ defmodule SymmetryControl.Workrooms.Switches do
            %{
              "switch_id" => handoff.switch_id,
              "task_id" => handoff.task_id,
-             "workroom_id" => Support.uuid_string(workroom_id),
+             "workroom_id" => UUID.string(workroom_id),
              "worktree_id" => handoff.worktree_id,
              "local_worktree_id" => local_worktree_id,
              "from_run_id" => handoff.from_run_id,
@@ -342,17 +335,17 @@ defmodule SymmetryControl.Workrooms.Switches do
   """
   @spec record_resumed(String.t(), Credential.t(), map()) :: {:ok, map()} | {:error, term()}
   def record_resumed(switch_id, %Credential{kind: :instance_token, instance_id: instance_id}, attrs) do
-    resumed = Support.attr(attrs, :resumed)
-    run_id = Support.attr(attrs, :run_id)
-    turn_id = Support.attr(attrs, :turn_id)
-    native_session_id = Support.attr(attrs, :native_session_id)
+    resumed = Params.get(attrs, :resumed)
+    run_id = Params.get(attrs, :run_id)
+    turn_id = Params.get(attrs, :turn_id)
+    native_session_id = Params.get(attrs, :native_session_id)
 
     # P2-05: Require explicit non-empty `turn_id` and `native_session_id` (no nil wildcards
     # and no fallback to `wake_run.last_turn_id`!).
     valid_turn_id? = is_binary(turn_id) and String.trim(turn_id) != ""
     valid_session_id? = is_binary(native_session_id) and String.trim(native_session_id) != ""
 
-    if is_boolean(resumed) and match?({:ok, _}, Support.cast_uuid(run_id)) and valid_turn_id? and valid_session_id? do
+    if is_boolean(resumed) and match?({:ok, _}, UUID.cast(run_id)) and valid_turn_id? and valid_session_id? do
       turn_id = String.trim(turn_id)
       native_session_id = String.trim(native_session_id)
 
@@ -371,7 +364,7 @@ defmodule SymmetryControl.Workrooms.Switches do
               Repo.rollback(:switch_fence_lost)
 
             true ->
-              {_task, room} = Support.lock_task_and_room_by_task!(handoff.task_id)
+              {_task, room} = Command.lock_task_and_room_by_task!(handoff.task_id)
               locked = lock_handoff!(switch_id)
               fidelity = locked.fidelity || %{}
 
@@ -386,7 +379,7 @@ defmodule SymmetryControl.Workrooms.Switches do
                     join: e in "execution_requests",
                     on: e.id == r.execution_request_id,
                     where:
-                      r.id == type(^Support.uuid!(run_id), :binary_id) and
+                      r.id == type(^UUID.cast!(run_id), :binary_id) and
                         r.instance_id == type(^instance_id, :binary_id) and
                         e.task_id == type(^locked.task_id, :binary_id) and
                         fragment("?->>'switch_id' = ?", e.seed_payload, ^locked.switch_id),
@@ -475,7 +468,7 @@ defmodule SymmetryControl.Workrooms.Switches do
                     |> Map.put("resumed_turn_id", turn_id)
                     |> Map.put("observed_native_session_id", native_session_id)
 
-                  now = Support.now()
+                  now = Clock.now()
 
                   Repo.update_all(
                     from(h in "agent_switch_handoffs", where: h.id == type(^locked.id, :binary_id)),
@@ -521,8 +514,8 @@ defmodule SymmetryControl.Workrooms.Switches do
         end)
 
       with {:ok, payload} <- result do
-        if payload["event"], do: EventLog.broadcast(payload["event"])
-        if payload["room_id"], do: Query.broadcast_room_state(payload["room_id"])
+        if payload["event"], do: Notify.event(payload["event"])
+        if payload["room_id"], do: Notify.room_state(payload["room_id"])
         {:ok, payload |> Map.delete("event") |> Map.delete("room_id")}
       end
     else
@@ -533,12 +526,12 @@ defmodule SymmetryControl.Workrooms.Switches do
   def record_resumed(_switch_id, _credential, _attrs), do: {:error, :unauthorized_credential_class}
 
   defp do_complete(handoff, credential, body) do
-    outcome = Support.attr(body, :outcome)
-    fidelity = Support.attr(body, :fidelity)
-    stop_proof = Support.attr(body, :stop_proof)
-    body_switch_id = Support.attr(body, :switch_id)
-    body_worktree_id = Support.attr(body, :worktree_id)
-    body_from_run_id = Support.attr(body, :from_run_id)
+    outcome = Params.get(body, :outcome)
+    fidelity = Params.get(body, :fidelity)
+    stop_proof = Params.get(body, :stop_proof)
+    body_switch_id = Params.get(body, :switch_id)
+    body_worktree_id = Params.get(body, :worktree_id)
+    body_from_run_id = Params.get(body, :from_run_id)
 
     cond do
       body_switch_id != handoff.switch_id or
@@ -549,14 +542,14 @@ defmodule SymmetryControl.Workrooms.Switches do
       outcome not in ["completed", "aborted"] ->
         {:error, :invalid_outcome}
 
-      not Support.valid_stop_proof?(stop_proof) ->
+      not WriterLock.valid_stop_proof?(stop_proof) ->
         {:error, :unproven_stop}
 
       true ->
         case normalize_fidelity(fidelity) do
           {:ok, normalized_fidelity} ->
             if outcome == "completed" and
-                 not valid_seeded_session?(Support.attr(normalized_fidelity, :seeded_target_session_id)) do
+                 not valid_seeded_session?(Params.get(normalized_fidelity, :seeded_target_session_id)) do
               {:error, :invalid_seeded_session}
             else
               normalized_body = Map.put(body, "fidelity", normalized_fidelity)
@@ -572,7 +565,7 @@ defmodule SymmetryControl.Workrooms.Switches do
   defp run_completion(handoff, credential, outcome, fidelity, stop_proof, body) do
     result =
       Repo.transaction(fn ->
-        {task, room} = Support.lock_task_and_room_by_task!(handoff.task_id)
+        {task, room} = Command.lock_task_and_room_by_task!(handoff.task_id)
         Driver.authorize_task_member!(task, credential)
         locked = lock_handoff!(handoff.switch_id)
 
@@ -590,7 +583,7 @@ defmodule SymmetryControl.Workrooms.Switches do
               :ok
           end
 
-          claim = lock_claim!(task.host_instance_id, task.worktree_id)
+          claim = WriterLock.lock!(task.host_instance_id, task.worktree_id)
 
           if is_nil(claim), do: Repo.rollback(:worktree_claim_not_found)
 
@@ -598,7 +591,7 @@ defmodule SymmetryControl.Workrooms.Switches do
             Repo.rollback(:replacement_owner_present)
           end
 
-          if claim.active_switch_id != Ecto.UUID.dump!(locked.switch_id) do
+          if claim.active_switch_id != locked.switch_id do
             Repo.rollback(:switch_fence_lost)
           end
 
@@ -607,15 +600,15 @@ defmodule SymmetryControl.Workrooms.Switches do
       end)
 
     with {:ok, receipt} <- result do
-      if receipt.event, do: EventLog.broadcast(receipt.event)
-      Query.broadcast_room_state_for_task(handoff.task_id)
+      if receipt.event, do: Notify.event(receipt.event)
+      Notify.room_state_for_task(handoff.task_id)
       {:ok, receipt}
     end
   end
 
   defp apply_completion!(room, task, handoff, claim, outcome, fidelity, _stop_proof, body) do
-    seeded = Support.attr(fidelity, :seeded_target_session_id)
-    abort_error = Support.attr(body, :error)
+    seeded = Params.get(fidelity, :seeded_target_session_id)
+    abort_error = Params.get(body, :error)
     completion_digest = completion_digest(outcome, fidelity, handoff.stop_proof, abort_error)
 
     Repo.update_all(
@@ -626,26 +619,11 @@ defmodule SymmetryControl.Workrooms.Switches do
         seeded_target_session_id: seeded,
         completion_body_sha256: completion_digest,
         completion_error: abort_error,
-        updated_at: Support.now()
+        updated_at: Clock.now()
       ]
     )
 
-    Repo.update_all(
-      from(c in "worktree_claims",
-        where:
-          c.instance_id == ^claim.instance_id and
-            c.worktree_id == ^claim.worktree_id
-      ),
-      set: [
-        active_switch_id: nil,
-        owner_run_id: nil,
-        owner_fence: nil,
-        fenced_until_stop_of_run_id: nil,
-        last_stop_proof: handoff.stop_proof,
-        lock_version: claim.lock_version + 1,
-        updated_at: Support.now()
-      ]
-    )
+    WriterLock.clear_on_switch_complete!(claim, handoff.stop_proof)
 
     if outcome == "completed" do
       event =
@@ -663,7 +641,7 @@ defmodule SymmetryControl.Workrooms.Switches do
         })
 
       wake_request =
-        Support.insert_request!(%{
+        Admission.insert_request!(%{
           workroom_id: room.id,
           task_id: task.id,
           kind: "chat_turn",
@@ -711,10 +689,10 @@ defmodule SymmetryControl.Workrooms.Switches do
   defp replay_completion!(locked, body) do
     incoming_digest =
       completion_digest(
-        Support.attr(body, :outcome),
-        Support.attr(body, :fidelity),
-        Support.attr(body, :stop_proof),
-        Support.attr(body, :error)
+        Params.get(body, :outcome),
+        Params.get(body, :fidelity),
+        Params.get(body, :stop_proof),
+        Params.get(body, :error)
       )
 
     matches? =
@@ -739,7 +717,7 @@ defmodule SymmetryControl.Workrooms.Switches do
             select: e.id
           )
           |> Repo.one()
-          |> Support.uuid_string()
+          |> UUID.string()
         end
 
       %{
@@ -766,12 +744,12 @@ defmodule SymmetryControl.Workrooms.Switches do
   end
 
   defp replay_active_switch!(claim, run, to_profile) do
-    switch_id = Support.uuid_string(claim.active_switch_id)
+    switch_id = UUID.string(claim.active_switch_id)
 
     handoff =
       Repo.one(
         from(h in "agent_switch_handoffs",
-          where: h.switch_id == ^claim.active_switch_id,
+          where: h.switch_id == type(^claim.active_switch_id, :binary_id),
           select: %{
             switch_id: h.switch_id,
             from_run_id: h.from_run_id,
@@ -797,7 +775,7 @@ defmodule SymmetryControl.Workrooms.Switches do
   end
 
   defp fetch_handoff(switch_id) do
-    case Support.cast_uuid(switch_id) do
+    case UUID.cast(switch_id) do
       {:ok, uuid} ->
         from(h in "agent_switch_handoffs",
           join: r in "runs",
@@ -858,32 +836,12 @@ defmodule SymmetryControl.Workrooms.Switches do
 
   defp normalize_handoff(handoff) do
     handoff
-    |> Map.update!(:id, &Support.uuid_string/1)
-    |> Map.update!(:switch_id, &Support.uuid_string/1)
-    |> Map.update!(:task_id, &Support.uuid_string/1)
-    |> Map.update!(:worktree_id, &Support.uuid_string/1)
-    |> Map.update!(:from_run_id, &Support.uuid_string/1)
-    |> Map.update!(:instance_id, &Support.uuid_string/1)
-  end
-
-  defp lock_claim!(instance_id, worktree_id) do
-    Repo.one(
-      from(c in "worktree_claims",
-        where:
-          c.instance_id == type(^Support.uuid!(instance_id), :binary_id) and
-            c.worktree_id == type(^Support.uuid!(worktree_id), :binary_id),
-        select: %{
-          instance_id: c.instance_id,
-          worktree_id: c.worktree_id,
-          owner_run_id: c.owner_run_id,
-          owner_fence: c.owner_fence,
-          active_switch_id: c.active_switch_id,
-          fenced_until_stop_of_run_id: c.fenced_until_stop_of_run_id,
-          lock_version: c.lock_version
-        },
-        lock: "FOR UPDATE"
-      )
-    )
+    |> Map.update!(:id, &UUID.string/1)
+    |> Map.update!(:switch_id, &UUID.string/1)
+    |> Map.update!(:task_id, &UUID.string/1)
+    |> Map.update!(:worktree_id, &UUID.string/1)
+    |> Map.update!(:from_run_id, &UUID.string/1)
+    |> Map.update!(:instance_id, &UUID.string/1)
   end
 
   defp valid_profile?(value), do: is_binary(value) and byte_size(value) in 1..128
@@ -926,7 +884,7 @@ defmodule SymmetryControl.Workrooms.Switches do
 
     if Enum.all?(Map.keys(losses), &(&1 in keys)) do
       Enum.reduce_while(keys, {:ok, %{}}, fn key, {:ok, acc} ->
-        case Support.exact_integer(Map.get(losses, key), 0) do
+        case Params.exact_integer(Map.get(losses, key), 0) do
           {:ok, int} when int <= 2_147_483_647 -> {:cont, {:ok, Map.put(acc, key, int)}}
           _ -> {:halt, :error}
         end

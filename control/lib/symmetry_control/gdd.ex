@@ -13,12 +13,18 @@ defmodule SymmetryControl.Gdd do
 
   alias SymmetryControl.Accounts.Credential
   alias SymmetryControl.CanonicalJson
+  alias SymmetryControl.Clock
   alias SymmetryControl.Gdd.Advance
   alias SymmetryControl.Gdd.Grants
   alias SymmetryControl.Gdd.Intents
+  alias SymmetryControl.Params
   alias SymmetryControl.Repo
+  alias SymmetryControl.UUID
+  alias SymmetryControl.Workrooms.Command
   alias SymmetryControl.Workrooms.EventLog
-  alias SymmetryControl.Workrooms.Support
+  alias SymmetryControl.Workrooms.Notify
+  alias SymmetryControl.Workrooms.RoomAccess
+  alias SymmetryControl.Worktrees.WriterLock
 
   @dependent_stages ~w(review gates publish)
 
@@ -56,11 +62,11 @@ defmodule SymmetryControl.Gdd do
   @spec resume_gdd(String.t(), Credential.t(), map()) ::
           {:ok, map()} | {:error, term()}
   def resume_gdd(task_id, %Credential{kind: :user_session} = credential, attrs) do
-    expected_driver = Support.attr(attrs, :expected_driver_revision)
-    expected_mode = Support.attr(attrs, :expected_mode_generation)
+    expected_driver = Params.get(attrs, :expected_driver_revision)
+    expected_mode = Params.get(attrs, :expected_mode_generation)
     base_branch = normalize_base_branch(attrs)
     consented_paths = normalize_consented_paths(attrs)
-    client_command_id = Support.attr(attrs, :client_command_id)
+    client_command_id = Params.get(attrs, :client_command_id)
 
     cond do
       not is_integer(expected_driver) or expected_driver < 1 or
@@ -85,10 +91,10 @@ defmodule SymmetryControl.Gdd do
           })
 
         fn ->
-          {task, room} = Support.lock_task_and_room_by_task!(task_id)
-          Support.authorize_room_member!(room, credential)
+          {task, room} = Command.lock_task_and_room_by_task!(task_id)
+          RoomAccess.authorize_room_member!(room, credential)
 
-          case Support.lookup_mutation_receipt(
+          case Command.lookup_receipt(
                  room.id,
                  credential.user_id,
                  "resume_gdd",
@@ -129,14 +135,14 @@ defmodule SymmetryControl.Gdd do
   defdelegate valid_branch?(branch), to: Advance
 
   defp normalize_base_branch(attrs) do
-    case Support.attr(attrs, :base_branch) do
+    case Params.get(attrs, :base_branch) do
       nil -> "main"
       value -> value
     end
   end
 
   defp normalize_consented_paths(attrs) do
-    case Support.attr(attrs, :consented_paths) do
+    case Params.get(attrs, :consented_paths) do
       nil ->
         []
 
@@ -195,9 +201,9 @@ defmodule SymmetryControl.Gdd do
             current_contract_rev: frozen_contract_rev,
             check_policy_sha256: frozen_policy_sha256,
             gdd_base_branch: base_branch,
-            active_bundle_revision_id: Support.dump_uuid(frozen_bundle_id),
+            active_bundle_revision_id: UUID.dump(frozen_bundle_id),
             pausing_until_stop_of_run_id: nil,
-            updated_at: Support.now()
+            updated_at: Clock.now()
           ]
         )
 
@@ -244,7 +250,7 @@ defmodule SymmetryControl.Gdd do
             |> Map.merge(repo_meta)
           )
 
-        Support.store_mutation_receipt!(
+        Command.store_receipt!(
           room.id,
           credential.user_id,
           "resume_gdd",
@@ -312,7 +318,7 @@ defmodule SymmetryControl.Gdd do
            )
          ) do
       nil -> nil
-      id -> Support.uuid_string(id)
+      id -> UUID.string(id)
     end
   end
 
@@ -321,15 +327,7 @@ defmodule SymmetryControl.Gdd do
     # (which nulls `tasks.pausing_until_stop_of_run_id`), NEVER from `Runs.settle` alone!
     pausing_barrier_open? = is_binary(task.pausing_until_stop_of_run_id)
 
-    claimed_writer? =
-      is_binary(task.worktree_id) and
-        Repo.exists?(
-          from(c in "worktree_claims",
-            where:
-              c.worktree_id == type(^task.worktree_id, :binary_id) and
-                (not is_nil(c.owner_run_id) or not is_nil(c.fenced_until_stop_of_run_id))
-          )
-        )
+    claimed_writer? = is_binary(task.worktree_id) and WriterLock.writer_active_any_instance?(task.worktree_id)
 
     active_writer? =
       Repo.exists?(
@@ -346,7 +344,7 @@ defmodule SymmetryControl.Gdd do
   end
 
   defp tap_broadcast({:ok, %{replayed: false, event: event} = receipt}) when is_map(event) do
-    EventLog.broadcast(event)
+    Notify.event(event)
     {:ok, Map.delete(receipt, :room_id)}
   end
 

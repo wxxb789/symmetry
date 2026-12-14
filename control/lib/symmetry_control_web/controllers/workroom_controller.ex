@@ -1,7 +1,13 @@
 defmodule SymmetryControlWeb.WorkroomController do
   use SymmetryControlWeb, :controller
 
-  alias SymmetryControl.Workrooms
+  alias SymmetryControl.Workrooms.Admission
+  alias SymmetryControl.Workrooms.Messages
+  alias SymmetryControl.Workrooms.Query
+  alias SymmetryControl.Workrooms.Redaction
+  alias SymmetryControl.Workrooms.SnapshotRelay
+  alias SymmetryControl.Workrooms.Switches
+  alias SymmetryControl.Workrooms.Threads
   alias SymmetryControlWeb.Protocol
   alias SymmetryControlWeb.WireErrors
 
@@ -9,7 +15,7 @@ defmodule SymmetryControlWeb.WorkroomController do
     case page_opts(params) do
       {:ok, opts} ->
         workroom_id
-        |> Workrooms.events(conn.assigns.credential, opts)
+        |> Query.events(conn.assigns.credential, opts)
         |> then(&WireErrors.respond(conn, &1))
 
       {:error, reason} ->
@@ -21,7 +27,7 @@ defmodule SymmetryControlWeb.WorkroomController do
     with {:ok, seq} <- integer(seq),
          {:ok, body} <- Protocol.decode_optional(conn) do
       workroom_id
-      |> Workrooms.redact(conn.assigns.credential, seq, body["reason"], body["client_command_id"])
+      |> Redaction.redact(conn.assigns.credential, seq, body["reason"], body["client_command_id"])
       |> then(&WireErrors.respond(conn, &1))
     else
       {:error, :invalid_seq} -> WireErrors.error(conn, :invalid_seq)
@@ -33,7 +39,7 @@ defmodule SymmetryControlWeb.WorkroomController do
     case Protocol.decode(conn) do
       {:ok, %{"schema_version" => "symmetry.v2.switch_completion"} = body} ->
         switch_id
-        |> Workrooms.complete_switch(conn.assigns.credential, body)
+        |> Switches.complete(conn.assigns.credential, body)
         |> then(&WireErrors.respond(conn, &1))
 
       {:ok, _wrong_variant} ->
@@ -46,7 +52,7 @@ defmodule SymmetryControlWeb.WorkroomController do
 
   def show_switch_handoff(conn, %{"switch_id" => switch_id}) do
     switch_id
-    |> Workrooms.get_switch_handoff(conn.assigns.credential)
+    |> Switches.get_handoff(conn.assigns.credential)
     |> then(&WireErrors.respond(conn, &1))
   end
 
@@ -54,7 +60,7 @@ defmodule SymmetryControlWeb.WorkroomController do
     case Protocol.decode(conn) do
       {:ok, body} ->
         switch_id
-        |> Workrooms.record_switch_resumed(conn.assigns.credential, body)
+        |> Switches.record_resumed(conn.assigns.credential, body)
         |> then(&WireErrors.respond(conn, &1))
 
       {:error, code, message} ->
@@ -66,7 +72,7 @@ defmodule SymmetryControlWeb.WorkroomController do
     case Protocol.decode_optional(conn) do
       {:ok, body} ->
         workroom_id
-        |> Workrooms.admit_next(conn.assigns.credential, %{
+        |> Admission.admit_next(conn.assigns.credential, %{
           request_id: body["request_id"],
           target_agent_profile: body["target_agent_profile"],
           launch_id: body["launch_id"],
@@ -81,7 +87,7 @@ defmodule SymmetryControlWeb.WorkroomController do
 
   def subscribe_thread(conn, %{"workroom_id" => workroom_id, "thread_id" => thread_id}) do
     workroom_id
-    |> Workrooms.subscribe_thread(thread_id, conn.assigns.credential)
+    |> Messages.subscribe_thread(thread_id, conn.assigns.credential)
     |> then(&WireErrors.respond(conn, &1))
   end
 
@@ -89,7 +95,7 @@ defmodule SymmetryControlWeb.WorkroomController do
     case Protocol.decode(conn) do
       {:ok, body} ->
         workroom_id
-        |> Workrooms.summarize_thread(thread_id, conn.assigns.credential, body)
+        |> Messages.summarize_thread(thread_id, conn.assigns.credential, body)
         |> then(&WireErrors.respond(conn, &1))
 
       {:error, code, message} ->
@@ -101,7 +107,7 @@ defmodule SymmetryControlWeb.WorkroomController do
     case Protocol.decode(conn) do
       {:ok, body} ->
         task_id
-        |> Workrooms.stage_relay_candidate(conn.assigns.credential, body)
+        |> SnapshotRelay.stage_candidate(conn.assigns.credential, body)
         |> then(&WireErrors.respond(conn, &1))
 
       {:error, code, message} ->
@@ -111,7 +117,7 @@ defmodule SymmetryControlWeb.WorkroomController do
 
   def show_relay_transfer(conn, %{"transfer_id" => transfer_id}) do
     transfer_id
-    |> Workrooms.get_relay_transfer(conn.assigns.credential)
+    |> SnapshotRelay.get_transfer(conn.assigns.credential)
     |> then(&WireErrors.respond(conn, &1))
   end
 
@@ -119,7 +125,7 @@ defmodule SymmetryControlWeb.WorkroomController do
     case Protocol.decode(conn) do
       {:ok, body} ->
         transfer_id
-        |> Workrooms.consent_relay_transfer(conn.assigns.credential, body)
+        |> SnapshotRelay.consent(conn.assigns.credential, body)
         |> then(&WireErrors.respond(conn, &1))
 
       {:error, code, message} ->
@@ -131,7 +137,7 @@ defmodule SymmetryControlWeb.WorkroomController do
     case Protocol.decode(conn) do
       {:ok, body} ->
         transfer_id
-        |> Workrooms.complete_relay_transfer(conn.assigns.credential, body)
+        |> SnapshotRelay.complete_transfer(conn.assigns.credential, body)
         |> then(&WireErrors.respond(conn, &1))
 
       {:error, code, message} ->
@@ -143,7 +149,7 @@ defmodule SymmetryControlWeb.WorkroomController do
     case Protocol.decode(conn) do
       {:ok, body} ->
         transfer_id
-        |> Workrooms.reserve_relay_transfer(conn.assigns.credential, body)
+        |> SnapshotRelay.reserve_transfer(conn.assigns.credential, body)
         |> then(&WireErrors.respond(conn, &1))
 
       {:error, code, message} ->
@@ -155,7 +161,7 @@ defmodule SymmetryControlWeb.WorkroomController do
     case Protocol.decode_optional(conn) do
       {:ok, body} ->
         transfer_id
-        |> Workrooms.reconcile_relay_transfer(conn.assigns.credential, body)
+        |> SnapshotRelay.reconcile_transfer(conn.assigns.credential, body)
         |> then(&WireErrors.respond(conn, &1))
 
       {:error, code, message} ->
@@ -167,7 +173,7 @@ defmodule SymmetryControlWeb.WorkroomController do
     case Protocol.decode(conn) do
       {:ok, body} ->
         task_id
-        |> Workrooms.report_diff_projection(conn.assigns.credential, body)
+        |> SnapshotRelay.report_diff_projection(conn.assigns.credential, body)
         |> then(&WireErrors.respond(conn, &1))
 
       {:error, code, message} ->
@@ -179,7 +185,7 @@ defmodule SymmetryControlWeb.WorkroomController do
     case Protocol.decode(conn) do
       {:ok, body} ->
         task_id
-        |> Workrooms.pin_artifact(conn.assigns.credential, body)
+        |> Threads.pin_artifact(conn.assigns.credential, body)
         |> then(&WireErrors.respond(conn, &1))
 
       {:error, code, message} ->
@@ -189,7 +195,7 @@ defmodule SymmetryControlWeb.WorkroomController do
 
   def inbox(conn, _params) do
     conn.assigns.credential
-    |> Workrooms.list_inbox()
+    |> Threads.list_inbox()
     |> then(&WireErrors.respond(conn, &1))
   end
 

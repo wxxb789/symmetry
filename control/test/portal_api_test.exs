@@ -964,7 +964,7 @@ defmodule SymmetryControlWeb.PortalApiTest do
 
     # The domain still returns the structured tuple the controller maps to `context.field_errors`.
     assert {:error, {:invalid_field, "note", "invalid_request"}} =
-             SymmetryControl.Portal.relay_invite(
+             SymmetryControl.Portal.Workspace.relay_invite(
                user_credential(ctx.alice),
                ctx.room_id,
                %{"target_user_id" => ctx.bob.id, "note" => 123}

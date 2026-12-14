@@ -12,22 +12,27 @@ defmodule SymmetryControl.Workrooms.Steering do
 
   alias SymmetryControl.Accounts.Credential
   alias SymmetryControl.CanonicalJson
+  alias SymmetryControl.Clock
+  alias SymmetryControl.Execution.Fence
+  alias SymmetryControl.Params
   alias SymmetryControl.Repo
+  alias SymmetryControl.Runs
+  alias SymmetryControl.UUID
   alias SymmetryControl.Workrooms.Admission
-  alias SymmetryControl.Workrooms.Query
-  alias SymmetryControl.Workrooms.Support
+  alias SymmetryControl.Workrooms.Notify
+  alias SymmetryControl.Worktrees.WriterLock
 
   @active_states ["claimed", "running", "stopping"]
   @steer_modes ["native_mid_turn", "next_turn", "unsupported"]
 
   @spec start_turn(String.t(), Credential.t(), map()) :: {:ok, map()} | {:error, term()}
   def start_turn(run_id, credential, attrs) do
-    turn_id = Support.attr(attrs, :turn_id)
-    mode = Support.attr(attrs, :steer_mode, "unsupported")
-    requested_seed_seq = Support.attr(attrs, :seed_room_seq)
-    seed_receipt = Support.attr(attrs, :seed_receipt)
-    requested_redaction_version = Support.attr(attrs, :redaction_version)
-    dispatch_only? = Support.attr(attrs, :dispatch_only) == true
+    turn_id = Params.get(attrs, :turn_id)
+    mode = Params.get(attrs, :steer_mode, "unsupported")
+    requested_seed_seq = Params.get(attrs, :seed_room_seq)
+    seed_receipt = Params.get(attrs, :seed_receipt)
+    requested_redaction_version = Params.get(attrs, :redaction_version)
+    dispatch_only? = Params.get(attrs, :dispatch_only) == true
 
     cond do
       not is_binary(turn_id) or byte_size(turn_id) not in 1..256 ->
@@ -48,17 +53,14 @@ defmodule SymmetryControl.Workrooms.Steering do
       true ->
         tx_result =
           Repo.transaction(fn ->
-            # Canonical lock ordering: task -> room -> run -> request -> lease -> claim (New P2).
-            {_task, room} = Support.lock_task_and_room_for_run!(run_id)
-            run = Support.lock_run!(run_id)
-            request = Support.lock_request_of_run!(run)
-            lease = Support.lock_run_lease!(run)
-
-            Support.authorize_run_owner!(run, credential)
-            Support.authorize_fence!(run, request, lease, attrs)
+            # Canonical lock ordering: task -> room -> run -> request -> lease -> claim.
+            fence = Fence.lock_and_verify!(run_id, credential, attrs, epoch: :required)
+            room = fence.room
+            run = fence.run
+            request = fence.request
+            lease = fence.lease
 
             if request.workroom_id != room.id, do: Repo.rollback(:workroom_mismatch)
-            authorize_epoch!(lease, Support.attr(attrs, :runtime_epoch))
 
             # P1-06: Enforce authoritative Control redaction_version at StartTurn!
             # Require redaction_version bound to BOTH the admitted seed's redaction_version
@@ -121,7 +123,7 @@ defmodule SymmetryControl.Workrooms.Steering do
                 end
 
                 verified_seed = verified_seed_cut!(run, room, turn_id, requested_seed_seq, seed_receipt)
-                dispatched_at = Support.now()
+                dispatched_at = Clock.now()
 
                 canonical_seed_json =
                   room
@@ -147,13 +149,13 @@ defmodule SymmetryControl.Workrooms.Steering do
                     Repo.rollback(:turn_already_dispatched)
 
                   true ->
-                    Support.update_run!(run.id,
+                    Runs.update!(run.id,
                       dispatched_turn_id: turn_id,
                       dispatched_redaction_version: room.redaction_version,
                       dispatched_at: dispatched_at
                     )
 
-                    Support.update_request!(request.id, state: "dispatched")
+                    Admission.update_request!(request.id, state: "dispatched")
 
                     %{
                       replayed: false,
@@ -184,7 +186,7 @@ defmodule SymmetryControl.Workrooms.Steering do
                 # recorded at admission or daemon-proved seed_room_seq <= room.room_seq).
                 verified_seed = verified_seed_cut!(run, room, turn_id, requested_seed_seq, seed_receipt)
 
-                Support.update_run!(run.id,
+                Runs.update!(run.id,
                   active_turn_id: turn_id,
                   active_turn_steer_mode: mode,
                   seed_room_seq: verified_seed,
@@ -196,14 +198,14 @@ defmodule SymmetryControl.Workrooms.Steering do
                   state: "running"
                 )
 
-                Support.update_request!(request.id, state: "running")
+                Admission.update_request!(request.id, state: "running")
 
                 %{replayed: false, run_id: run.id, turn_id: turn_id, observed_room_seq: verified_seed, room_id: room.id}
             end
           end)
 
         with {:ok, receipt} <- tx_result do
-          if room_id = Map.get(receipt, :room_id), do: Query.broadcast_room_state(room_id)
+          if room_id = Map.get(receipt, :room_id), do: Notify.room_state(room_id)
           {:ok, Map.delete(receipt, :room_id)}
         end
     end
@@ -211,18 +213,16 @@ defmodule SymmetryControl.Workrooms.Steering do
 
   @spec ack_applied(String.t(), String.t(), Credential.t(), map()) :: {:ok, map()} | {:error, term()}
   def ack_applied(run_id, command_id, credential, attrs) do
-    turn_id = Support.attr(attrs, :turn_id)
+    turn_id = Params.get(attrs, :turn_id)
 
     if not is_binary(turn_id) or byte_size(turn_id) not in 1..256 do
       {:error, :invalid_turn_id}
     else
       Repo.transaction(fn ->
-        {_task, room} = Support.lock_task_and_room_for_run!(run_id)
-        run = Support.lock_run!(run_id)
-        request = Support.lock_request_of_run!(run)
-        lease = Support.lock_run_lease!(run)
-        Support.authorize_run_owner!(run, credential)
-        Support.authorize_fence!(run, request, lease, attrs)
+        fence = Fence.lock_and_verify!(run_id, credential, attrs, epoch: :required)
+        room = fence.room
+        run = fence.run
+        request = fence.request
 
         if request.workroom_id != room.id, do: Repo.rollback(:workroom_mismatch)
 
@@ -231,7 +231,7 @@ defmodule SymmetryControl.Workrooms.Steering do
 
         if command.kind != "steer", do: Repo.rollback(:not_steer_command)
 
-        caller_covered = Support.attr(attrs, :covered_room_seq)
+        caller_covered = Params.get(attrs, :covered_room_seq)
 
         if not is_nil(caller_covered) and caller_covered != command.covered_room_seq do
           Repo.rollback(:covered_seq_mismatch)
@@ -289,16 +289,16 @@ defmodule SymmetryControl.Workrooms.Steering do
 
       Repo.update_all(
         from(c in "run_commands", where: c.id == type(^command.id, :binary_id)),
-        set: [state: "applied", applied_in_turn_id: turn_id, updated_at: Support.now()]
+        set: [state: "applied", applied_in_turn_id: turn_id, updated_at: Clock.now()]
       )
 
       if tracker do
-        Support.update_request!(tracker.id, state: "applied")
+        Admission.update_request!(tracker.id, state: "applied")
       end
 
       {advanced, seq} =
         if turn_active? do
-          Support.update_run!(run.id, observed_room_seq: command.covered_room_seq)
+          Runs.update!(run.id, observed_room_seq: command.covered_room_seq)
           {true, command.covered_room_seq}
         else
           {false, run.observed_room_seq}
@@ -317,16 +317,14 @@ defmodule SymmetryControl.Workrooms.Steering do
   @spec resolve_unapplied(String.t(), String.t(), Credential.t(), map()) ::
           {:ok, map()} | {:error, term()}
   def resolve_unapplied(run_id, command_id, credential, attrs) do
-    status = Support.attr(attrs, :status)
+    status = Params.get(attrs, :status)
 
     if status in ["not_applied_proven", "receipt_unknown"] do
       Repo.transaction(fn ->
-        {_task, room} = Support.lock_task_and_room_for_run!(run_id)
-        run = Support.lock_run!(run_id)
-        request = Support.lock_request_of_run!(run)
-        lease = Support.lock_run_lease!(run)
-        Support.authorize_run_owner!(run, credential)
-        Support.authorize_fence!(run, request, lease, attrs)
+        fence = Fence.lock_and_verify!(run_id, credential, attrs, epoch: :required)
+        room = fence.room
+        run = fence.run
+        request = fence.request
 
         if request.workroom_id != room.id, do: Repo.rollback(:workroom_mismatch)
 
@@ -341,12 +339,12 @@ defmodule SymmetryControl.Workrooms.Steering do
           {"not_applied_proven", "steer"} ->
             Repo.update_all(
               from(c in "run_commands", where: c.id == type(^command.id, :binary_id)),
-              set: [state: "rejected", updated_at: Support.now()]
+              set: [state: "rejected", updated_at: Clock.now()]
             )
 
             Repo.update_all(
               from(e in "execution_requests", where: e.id == type(^tracker.id, :binary_id)),
-              set: [disposition: "wake", state: "pending", updated_at: Support.now()]
+              set: [disposition: "wake", state: "pending", updated_at: Clock.now()]
             )
 
             %{replayed: false, disposition: "wake", command_state: "rejected"}
@@ -360,12 +358,12 @@ defmodule SymmetryControl.Workrooms.Steering do
           {"receipt_unknown", "steer"} ->
             Repo.update_all(
               from(c in "run_commands", where: c.id == type(^command.id, :binary_id)),
-              set: [state: "unknown", updated_at: Support.now()]
+              set: [state: "unknown", updated_at: Clock.now()]
             )
 
             Repo.update_all(
               from(e in "execution_requests", where: e.id == type(^tracker.id, :binary_id)),
-              set: [disposition: "steer_unknown", state: "pending", updated_at: Support.now()]
+              set: [disposition: "steer_unknown", state: "pending", updated_at: Clock.now()]
             )
 
             %{replayed: false, disposition: "steer_unknown", command_state: "unknown"}
@@ -383,11 +381,11 @@ defmodule SymmetryControl.Workrooms.Steering do
   end
 
   defp lock_command!(run_id, command_id) do
-    uuid = Support.uuid!(command_id)
+    uuid = UUID.cast!(command_id)
 
     case Repo.one(
            from(c in "run_commands",
-             where: c.id == type(^uuid, :binary_id) and c.run_id == type(^Support.uuid!(run_id), :binary_id),
+             where: c.id == type(^uuid, :binary_id) and c.run_id == type(^UUID.cast!(run_id), :binary_id),
              select: %{
                id: c.id,
                kind: c.kind,
@@ -400,7 +398,7 @@ defmodule SymmetryControl.Workrooms.Steering do
            )
          ) do
       nil -> Repo.rollback(:command_not_found)
-      command -> Map.update!(command, :id, &Support.uuid_string/1)
+      command -> Map.update!(command, :id, &UUID.string/1)
     end
   end
 
@@ -419,7 +417,7 @@ defmodule SymmetryControl.Workrooms.Steering do
            )
          ) do
       nil -> Repo.rollback(:tracker_not_found)
-      tracker -> Map.update!(tracker, :id, &Support.uuid_string/1)
+      tracker -> Map.update!(tracker, :id, &UUID.string/1)
     end
   end
 
@@ -443,19 +441,7 @@ defmodule SymmetryControl.Workrooms.Steering do
 
     case task do
       %{host_instance_id: host_id, worktree_id: wt_id} when not is_nil(host_id) and not is_nil(wt_id) ->
-        claim =
-          Repo.one(
-            from(c in "worktree_claims",
-              where: c.instance_id == ^host_id and c.worktree_id == ^wt_id,
-              select: %{
-                owner_run_id: c.owner_run_id,
-                owner_fence: c.owner_fence,
-                active_switch_id: c.active_switch_id,
-                fenced_until_stop_of_run_id: c.fenced_until_stop_of_run_id
-              },
-              lock: "FOR UPDATE"
-            )
-          )
+        claim = WriterLock.lock!(host_id, wt_id)
 
         cond do
           is_nil(claim) ->
@@ -467,7 +453,7 @@ defmodule SymmetryControl.Workrooms.Steering do
           not is_nil(claim.fenced_until_stop_of_run_id) ->
             Repo.rollback(:worktree_claim_not_owned)
 
-          Support.uuid_string(claim.owner_run_id) != run.id ->
+          claim.owner_run_id != run.id ->
             Repo.rollback(:worktree_claim_not_owned)
 
           not owner_fence_matches?(claim.owner_fence, run, lease) ->
@@ -487,12 +473,6 @@ defmodule SymmetryControl.Workrooms.Steering do
   end
 
   defp owner_fence_matches?(_fence, _run, _lease), do: false
-
-  defp authorize_epoch!(_lease, nil), do: :ok
-
-  defp authorize_epoch!(lease, expected) do
-    if lease.runtime_epoch == expected, do: :ok, else: Repo.rollback(:ownership_lost)
-  end
 
   defp valid_seed_receipt_shape?(%{
          "run_id" => run_id,

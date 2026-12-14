@@ -7,7 +7,10 @@ defmodule SymmetryControlWeb.WorkroomChannelTest do
 
   alias SymmetryControl.Accounts
   alias SymmetryControl.Repo
-  alias SymmetryControl.Workrooms
+  alias SymmetryControl.Workrooms.Approvals
+  alias SymmetryControl.Workrooms.Messages
+  alias SymmetryControl.Workrooms.Redaction
+  alias SymmetryControl.Worktrees.WriterLock
 
   @endpoint SymmetryControlWeb.Endpoint
 
@@ -91,14 +94,14 @@ defmodule SymmetryControlWeb.WorkroomChannelTest do
 
     # Acquiring physical worktree claim broadcasts live `room:state_updated` with owner_run_id!
     assert {:ok, _claim_receipt} =
-             Workrooms.acquire_claim(wt_id, inst_cred, %{
+             WriterLock.acquire!(wt_id, inst_cred, %{
                run_id: ctx.run.run_id,
                claim_id: ctx.run.claim_id,
                generation: 1,
                runtime_epoch: 0,
-               owner_session_id: "sess-live-1",
-               launch_id: "launch-live-1",
-               receipt_id: "rcpt-live-1"
+               owner_session_id: ctx.run.harness_session_id,
+               launch_id: "launch-" <> ctx.run.run_id,
+               receipt_id: "rcpt-" <> ctx.run.run_id
              })
 
     assert_push "room:state_updated", state_payload
@@ -111,7 +114,7 @@ defmodule SymmetryControlWeb.WorkroomChannelTest do
     {:ok, run_cred} = Accounts.authenticate_run(ctx.run.run_id, ctx.run.run_token)
 
     assert {:ok, _appr} =
-             Workrooms.request_approval(ctx.room, ctx.run.run_id, run_cred, %{
+             Approvals.request(ctx.room, ctx.run.run_id, run_cred, %{
                turn_id: ctx.turn.turn_id,
                claim_id: ctx.run.claim_id,
                generation: 1,
@@ -132,8 +135,8 @@ defmodule SymmetryControlWeb.WorkroomChannelTest do
   end
 
   test "warm replay returns contiguous deltas and always includes active turns", ctx do
-    {:ok, first} = Workrooms.post_message(ctx.room, user_credential(ctx.alice), %{body: "one", client_msg_id: "w1"})
-    {:ok, second} = Workrooms.post_message(ctx.room, user_credential(ctx.alice), %{body: "two", client_msg_id: "w2"})
+    {:ok, first} = Messages.post_message(ctx.room, user_credential(ctx.alice), %{body: "one", client_msg_id: "w1"})
+    {:ok, second} = Messages.post_message(ctx.room, user_credential(ctx.alice), %{body: "two", client_msg_id: "w2"})
 
     grant = ws_grant(ctx.alice)
     socket = connect_socket(grant)
@@ -169,19 +172,19 @@ defmodule SymmetryControlWeb.WorkroomChannelTest do
     )
 
     {:ok, first} =
-      Workrooms.post_message(ctx.room, user_credential(ctx.alice), %{body: "seed", client_msg_id: "w-claim-1"})
+      Messages.post_message(ctx.room, user_credential(ctx.alice), %{body: "seed", client_msg_id: "w-claim-1"})
 
     {:ok, inst_cred} = Accounts.authenticate_instance(ctx.instance_token)
 
     assert {:ok, _claim} =
-             Workrooms.acquire_claim(wt_id, inst_cred, %{
+             WriterLock.acquire!(wt_id, inst_cred, %{
                run_id: ctx.run.run_id,
                claim_id: ctx.run.claim_id,
                generation: 1,
                runtime_epoch: 0,
-               owner_session_id: "sess-warm-claim",
-               launch_id: "launch-warm-claim",
-               receipt_id: "rcpt-warm-claim"
+               owner_session_id: ctx.run.harness_session_id,
+               launch_id: "launch-" <> ctx.run.run_id,
+               receipt_id: "rcpt-" <> ctx.run.run_id
              })
 
     # Reconnect at the exact same room_seq (empty delta) -> projection MUST reflect the new worktree_claim!
@@ -202,7 +205,7 @@ defmodule SymmetryControlWeb.WorkroomChannelTest do
     digest = String.duplicate("b", 64)
 
     assert {:ok, receipt} =
-             Workrooms.publish_reply(ctx.room, ctx.run.run_id, run_cred, %{
+             Messages.publish_reply(ctx.room, ctx.run.run_id, run_cred, %{
                turn_id: ctx.turn.turn_id,
                body: "NO_REPLY",
                claim_id: ctx.run.claim_id,
@@ -238,10 +241,10 @@ defmodule SymmetryControlWeb.WorkroomChannelTest do
   end
 
   test "quarantined rows replay as contiguous tombstones with a redaction epoch", ctx do
-    {:ok, first} = Workrooms.post_message(ctx.room, user_credential(ctx.alice), %{body: "public", client_msg_id: "r1"})
-    {:ok, second} = Workrooms.post_message(ctx.room, user_credential(ctx.alice), %{body: "secret", client_msg_id: "r2"})
+    {:ok, first} = Messages.post_message(ctx.room, user_credential(ctx.alice), %{body: "public", client_msg_id: "r1"})
+    {:ok, second} = Messages.post_message(ctx.room, user_credential(ctx.alice), %{body: "secret", client_msg_id: "r2"})
 
-    {:ok, redacted} = Workrooms.redact(ctx.room, user_credential(ctx.alice), second.seq, "contains a token")
+    {:ok, redacted} = Redaction.redact(ctx.room, user_credential(ctx.alice), second.seq, "contains a token")
 
     assert redacted.redaction_version == 1
 
@@ -407,7 +410,7 @@ defmodule SymmetryControlWeb.WorkroomChannelTest do
 
   test "rejoining instance receives unapplied commands without a live broadcast", ctx do
     {:ok, receipt} =
-      Workrooms.post_message(ctx.room, user_credential(ctx.alice), %{
+      Messages.post_message(ctx.room, user_credential(ctx.alice), %{
         body: "@codex apply before reconnect",
         client_msg_id: "reconnect-command"
       })
@@ -424,13 +427,13 @@ defmodule SymmetryControlWeb.WorkroomChannelTest do
 
   test "run:command_ack settles the daemon's rejected and unknown steer outcomes", ctx do
     assert {:ok, rejected_receipt} =
-             Workrooms.post_message(ctx.room, user_credential(ctx.alice), %{
+             Messages.post_message(ctx.room, user_credential(ctx.alice), %{
                body: "@codex steer then fail",
                client_msg_id: "ack-rejected-1"
              })
 
     assert {:ok, unknown_receipt} =
-             Workrooms.post_message(ctx.room, user_credential(ctx.alice), %{
+             Messages.post_message(ctx.room, user_credential(ctx.alice), %{
                body: "@codex steer then vanish",
                client_msg_id: "ack-unknown-1"
              })
@@ -524,7 +527,8 @@ defmodule SymmetryControlWeb.WorkroomChannelTest do
 
   test "approve_tool replies satisfy the closed WorkroomApprovalReply shape", ctx do
     assert {:ok, approval} =
-             Workrooms.request_approval(ctx.room, ctx.run.run_id, instance_credential(ctx.instance), %{
+             Approvals.request(ctx.room, ctx.run.run_id, instance_credential(ctx.instance), %{
+               runtime_epoch: 0,
                turn_id: ctx.turn.turn_id,
                payload: %{"tool" => "bash"}
              })
@@ -557,7 +561,8 @@ defmodule SymmetryControlWeb.WorkroomChannelTest do
 
   test "approve_tool accepts the UI's rejected decision", ctx do
     assert {:ok, approval} =
-             Workrooms.request_approval(ctx.room, ctx.run.run_id, instance_credential(ctx.instance), %{
+             Approvals.request(ctx.room, ctx.run.run_id, instance_credential(ctx.instance), %{
+               runtime_epoch: 0,
                turn_id: ctx.turn.turn_id,
                payload: %{"tool" => "bash"}
              })
@@ -634,15 +639,14 @@ defmodule SymmetryControlWeb.WorkroomChannelTest do
   end
 
   defp steer_tracker_id(command) do
-    Repo.one(
-      from(e in "execution_requests",
-        where:
-          e.cause_event_seq == ^command.covered_room_seq and
-            e.target_agent_profile == "codex" and
-            e.disposition == "steer",
-        select: e.id
-      )
+    from(e in "execution_requests",
+      where:
+        e.cause_event_seq == ^command.covered_room_seq and
+          e.target_agent_profile == "codex" and
+          e.disposition == "steer",
+      select: e.id
     )
+    |> Repo.one()
     |> case do
       nil -> nil
       id -> Ecto.UUID.load!(id)

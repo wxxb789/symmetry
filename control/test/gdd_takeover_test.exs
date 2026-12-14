@@ -14,7 +14,8 @@ defmodule SymmetryControl.Gdd.TakeoverTest do
   alias SymmetryControl.Repo
   alias SymmetryControl.Runs
   alias SymmetryControl.Settings
-  alias SymmetryControl.Workrooms
+  alias SymmetryControl.Workrooms.Admission
+  alias SymmetryControl.Workrooms.Driver
   alias SymmetryControl.Worktrees
 
   @subject "0123456789abcdef0123456789abcdef01234567"
@@ -78,7 +79,7 @@ defmodule SymmetryControl.Gdd.TakeoverTest do
     cmd_id = "cmd-takeover-#{System.unique_integer([:positive])}"
 
     assert {:ok, receipt} =
-             Workrooms.pause_take_over(ctx.task, user_credential(ctx.bob), %{
+             Driver.pause_take_over(ctx.task, user_credential(ctx.bob), %{
                expected_driver_revision: 1,
                expected_mode_generation: 1,
                client_command_id: cmd_id
@@ -90,7 +91,7 @@ defmodule SymmetryControl.Gdd.TakeoverTest do
 
     # P3-01: Exact replay of the same client_command_id returns the IDENTICAL fenced_effects!
     assert {:ok, replayed} =
-             Workrooms.pause_take_over(ctx.task, user_credential(ctx.bob), %{
+             Driver.pause_take_over(ctx.task, user_credential(ctx.bob), %{
                expected_driver_revision: 1,
                expected_mode_generation: 1,
                client_command_id: cmd_id
@@ -318,7 +319,7 @@ defmodule SymmetryControl.Gdd.TakeoverTest do
       |> Ecto.UUID.load!()
 
     {:ok, impl_admitted} =
-      Workrooms.admit_next(no_bundle_room_id, Credential.instance(ctx.instance, ctx.alice), %{
+      Admission.admit_next(no_bundle_room_id, Credential.instance(ctx.instance, ctx.alice), %{
         request_id: resumed.execution_request_id
       })
 
@@ -360,7 +361,7 @@ defmodule SymmetryControl.Gdd.TakeoverTest do
 
   test "HTTP resume_gdd rejects invalid branch ref format", ctx do
     {:ok, _} =
-      Workrooms.pause_take_over(ctx.task, user_credential(ctx.bob), %{
+      Driver.pause_take_over(ctx.task, user_credential(ctx.bob), %{
         expected_driver_revision: 1,
         expected_mode_generation: 1
       })

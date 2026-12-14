@@ -14,10 +14,15 @@ defmodule SymmetryControl.Workrooms.Admission do
   alias SymmetryControl.Accounts.Credential
   alias SymmetryControl.Accounts.Token
   alias SymmetryControl.CanonicalJson
+  alias SymmetryControl.Clock
+  alias SymmetryControl.Params
   alias SymmetryControl.Repo
+  alias SymmetryControl.UUID
+  alias SymmetryControl.Workrooms.Command
   alias SymmetryControl.Workrooms.EventLog
-  alias SymmetryControl.Workrooms.Query
-  alias SymmetryControl.Workrooms.Support
+  alias SymmetryControl.Workrooms.Notify
+  alias SymmetryControl.Workrooms.RoomAccess
+  alias SymmetryControl.Worktrees.WriterLock
 
   @lease_ttl_seconds 600
   @reconcile_page_size 500
@@ -27,10 +32,10 @@ defmodule SymmetryControl.Workrooms.Admission do
   def admit_next(workroom_id, credential, attrs \\ %{})
 
   def admit_next(workroom_id, %Credential{kind: :instance_token, instance_id: instance_id} = credential, attrs) do
-    request_id = Support.attr(attrs, :request_id)
-    target_profile = Support.attr(attrs, :target_agent_profile)
-    raw_launch_id = Support.attr(attrs, :launch_id)
-    raw_receipt_id = Support.attr(attrs, :receipt_id)
+    request_id = Params.get(attrs, :request_id)
+    target_profile = Params.get(attrs, :target_agent_profile)
+    raw_launch_id = Params.get(attrs, :launch_id)
+    raw_receipt_id = Params.get(attrs, :receipt_id)
 
     launch_id =
       if is_binary(raw_launch_id) and String.trim(raw_launch_id) != "" do
@@ -49,8 +54,8 @@ defmodule SymmetryControl.Workrooms.Admission do
     result =
       Repo.transaction(fn ->
         # Canonical lock ordering: task -> room -> request -> worktree -> claim -> run (New P2).
-        {task, room} = Support.lock_task_and_room!(workroom_id)
-        Support.authorize_room_member!(room, credential)
+        {task, room} = Command.lock_task_and_room!(workroom_id)
+        RoomAccess.authorize_room_member!(room, credential)
 
         request = lock_next_runnable_request(room.id, request_id, target_profile)
 
@@ -107,7 +112,7 @@ defmodule SymmetryControl.Workrooms.Admission do
         run_id = Ecto.UUID.generate()
         claim_id = Ecto.UUID.generate()
         raw_run_token = Token.random("sym_run_", 32)
-        now = Support.now()
+        now = Clock.now()
         expires_at = DateTime.shift(now, second: @lease_ttl_seconds)
 
         seeded_session =
@@ -144,7 +149,7 @@ defmodule SymmetryControl.Workrooms.Admission do
                 do: nil,
                 else: request.seed_payload && request.seed_payload["subject_commit_oid"]
               ),
-            bundle_revision_id: Support.dump_uuid(request.seed_payload && request.seed_payload["bundle_revision_id"]),
+            bundle_revision_id: UUID.dump(request.seed_payload && request.seed_payload["bundle_revision_id"]),
             seed_room_seq: seed_room_seq,
             seed_sha256: seed_sha256,
             seed_redaction_version: room.redaction_version,
@@ -169,16 +174,13 @@ defmodule SymmetryControl.Workrooms.Admission do
         # own claim, and no competing writer can race in between admit_next and start_turn.
         if writer_bound? do
           bind_writer_claim!(
-            instance_id,
-            task.worktree_id,
             locked_claim,
             run_id,
             claim_id,
             generation,
             seeded_session,
             launch_id,
-            receipt_id,
-            now
+            receipt_id
           )
         end
 
@@ -212,7 +214,7 @@ defmodule SymmetryControl.Workrooms.Admission do
       end)
 
     with {:ok, admitted} <- result do
-      Query.broadcast_room_state(admitted["workroom_id"])
+      Notify.room_state(admitted["workroom_id"])
       {:ok, admitted}
     end
   end
@@ -339,7 +341,7 @@ defmodule SymmetryControl.Workrooms.Admission do
 
     query =
       if is_binary(request_id) do
-        case Support.cast_uuid(request_id) do
+        case UUID.cast(request_id) do
           {:ok, uuid} -> where(query, [e], e.id == type(^uuid, :binary_id))
           :error -> where(query, [e], false)
         end
@@ -359,7 +361,7 @@ defmodule SymmetryControl.Workrooms.Admission do
         nil
 
       req ->
-        %{req | id: Support.uuid_string(req.id), workroom_id: Support.uuid_string(req.workroom_id)}
+        %{req | id: UUID.string(req.id), workroom_id: UUID.string(req.workroom_id)}
     end
   end
 
@@ -367,8 +369,8 @@ defmodule SymmetryControl.Workrooms.Admission do
     case Repo.one(
            from(w in "worktrees",
              where:
-               w.id == type(^Support.uuid!(worktree_id), :binary_id) and
-                 w.instance_id == type(^Support.uuid!(instance_id), :binary_id),
+               w.id == type(^UUID.cast!(worktree_id), :binary_id) and
+                 w.instance_id == type(^UUID.cast!(instance_id), :binary_id),
              select: w.id,
              lock: "FOR UPDATE"
            )
@@ -379,93 +381,26 @@ defmodule SymmetryControl.Workrooms.Admission do
   end
 
   defp lock_free_claim!(instance_id, worktree_id) do
-    claim =
-      Repo.one(
-        from(c in "worktree_claims",
-          where:
-            c.instance_id == type(^instance_id, :binary_id) and
-              c.worktree_id == type(^worktree_id, :binary_id),
-          select: %{
-            owner_run_id: c.owner_run_id,
-            active_switch_id: c.active_switch_id,
-            fenced_until_stop_of_run_id: c.fenced_until_stop_of_run_id,
-            lock_version: c.lock_version
-          },
-          lock: "FOR UPDATE"
-        )
-      )
+    claim = WriterLock.lock_or_create!(instance_id, worktree_id)
 
-    cond_result =
-      cond do
-        is_nil(claim) -> nil
-        # R3 New P1: Active reserved snapshot relay transfer on this source or target worktree
-        # MUST block writer admission until transfer settles or expires!
-        not is_nil(claim.active_switch_id) -> Repo.rollback(:switch_in_progress)
-        not is_nil(claim.fenced_until_stop_of_run_id) -> Repo.rollback(:worktree_claimed)
-        not is_nil(claim.owner_run_id) -> Repo.rollback(:worktree_claimed)
-        true -> claim
-      end
-
-    tap(cond_result, fn _ ->
-      if Support.relay_reserved?(instance_id, worktree_id), do: Repo.rollback(:worktree_claimed)
-    end)
+    cond do
+      not is_nil(claim.active_switch_id) -> Repo.rollback(:switch_in_progress)
+      not is_nil(claim.fenced_until_stop_of_run_id) -> Repo.rollback(:worktree_claimed)
+      not is_nil(claim.owner_run_id) -> Repo.rollback(:worktree_claimed)
+      WriterLock.reserved?(instance_id, worktree_id) -> Repo.rollback(:worktree_claimed)
+      true -> claim
+    end
   end
 
-  defp bind_writer_claim!(
-         instance_id,
-         worktree_id,
-         existing_claim,
-         run_id,
-         claim_id,
-         generation,
-         seeded_session,
-         launch_id,
-         receipt_id,
-         now
-       ) do
-    # P1-09: Always bind complete 6-field writer incarnation (claim_id, generation,
-    # runtime_epoch, owner_session_id, launch_id, receipt_id) on admission — zero unbound launches!
-    owner_fence = %{
+  defp bind_writer_claim!(claim, run_id, claim_id, generation, session, launch_id, receipt_id) do
+    WriterLock.bind_owner!(claim, run_id, %{
       "claim_id" => claim_id,
       "generation" => generation,
       "runtime_epoch" => 0,
-      "owner_session_id" => seeded_session,
+      "owner_session_id" => session,
       "launch_id" => launch_id,
       "receipt_id" => receipt_id
-    }
-
-    case existing_claim do
-      nil ->
-        Repo.insert_all("worktree_claims", [
-          %{
-            instance_id: Ecto.UUID.dump!(instance_id),
-            worktree_id: Ecto.UUID.dump!(worktree_id),
-            owner_run_id: Ecto.UUID.dump!(run_id),
-            owner_fence: owner_fence,
-            fenced_until_stop_of_run_id: nil,
-            lock_version: 1,
-            inserted_at: now,
-            updated_at: now
-          }
-        ])
-
-      claim ->
-        Repo.update_all(
-          from(c in "worktree_claims",
-            where:
-              c.instance_id == type(^instance_id, :binary_id) and
-                c.worktree_id == type(^worktree_id, :binary_id) and
-                c.lock_version == ^claim.lock_version
-          ),
-          set: [
-            owner_run_id: Ecto.UUID.dump!(run_id),
-            owner_fence: owner_fence,
-            fenced_until_stop_of_run_id: nil,
-            lock_version: claim.lock_version + 1,
-            updated_at: now
-          ]
-        )
-    end
+    })
   end
 
   defp next_generation!(request) do
@@ -482,5 +417,66 @@ defmodule SymmetryControl.Workrooms.Admission do
     end
 
     next_gen
+  end
+
+  @doc """
+  Inserts a uniquely-keyed execution request, returning the stored row's id.
+
+  The `(workroom_id, cause_event_seq, target_agent_profile, reconcile_attempt)` tuple is
+  the natural key: a concurrent duplicate insert resolves to the row already committed
+  instead of minting a second request for the same causal event.
+  """
+  @spec insert_request!(map()) :: String.t()
+  def insert_request!(attrs) do
+    id = Ecto.UUID.generate()
+
+    Repo.insert_all(
+      "execution_requests",
+      [
+        %{
+          id: Ecto.UUID.dump!(id),
+          workroom_id: Ecto.UUID.dump!(attrs.workroom_id),
+          task_id: UUID.dump(attrs[:task_id]),
+          root_request_id: UUID.dump(attrs[:root_request_id]),
+          kind: attrs.kind,
+          stage: attrs[:stage],
+          disposition: attrs.disposition,
+          access_mode: Map.get(attrs, :access_mode, "writer"),
+          target_agent_profile: attrs[:target_agent_profile],
+          cause_event_seq: attrs.cause_event_seq,
+          epoch_id: attrs.epoch_id,
+          reconcile_attempt: Map.get(attrs, :reconcile_attempt, 0),
+          seed_payload: attrs[:seed_payload],
+          state: Map.get(attrs, :state, "pending")
+        }
+      ],
+      on_conflict: :nothing,
+      returning: [:id]
+    )
+
+    case Repo.one(
+           from(e in "execution_requests",
+             where:
+               e.workroom_id == type(^attrs.workroom_id, :binary_id) and
+                 e.cause_event_seq == ^attrs.cause_event_seq and
+                 e.target_agent_profile == ^attrs[:target_agent_profile] and
+                 e.reconcile_attempt == ^Map.get(attrs, :reconcile_attempt, 0),
+             select: e.id
+           )
+         ) do
+      nil -> id
+      <<_::128>> = stored -> UUID.string(stored)
+    end
+  end
+
+  @doc "Applies a bounded execution-request update inside the caller's transaction."
+  @spec update_request!(String.t(), keyword()) :: :ok
+  def update_request!(request_id, changes) do
+    Repo.update_all(
+      from(e in "execution_requests", where: e.id == type(^UUID.cast!(request_id), :binary_id)),
+      set: Keyword.put(changes, :updated_at, Clock.now())
+    )
+
+    :ok
   end
 end

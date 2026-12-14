@@ -11,7 +11,12 @@ defmodule SymmetryControl.Workrooms.InvariantsPropertyTest do
 
   alias SymmetryControl.Repo
   alias SymmetryControl.Runs
-  alias SymmetryControl.Workrooms
+  alias SymmetryControl.Workrooms.Admission
+  alias SymmetryControl.Workrooms.Approvals
+  alias SymmetryControl.Workrooms.Messages
+  alias SymmetryControl.Workrooms.Steering
+  alias SymmetryControl.Workrooms.Switches
+  alias SymmetryControl.Worktrees.WriterLock
 
   @proof %{"wait_stopped" => true, "os_mechanism" => "windows_job_object"}
 
@@ -167,10 +172,11 @@ defmodule SymmetryControl.Workrooms.InvariantsPropertyTest do
   defp apply_operation(:competing_claim_attempt, model, world) do
     # Competing room on the exact same physical worktree must be rejected whenever owned or fenced (I1).
     res =
-      Workrooms.acquire_claim(world.worktree, instance_credential(world.instance), %{
+      WriterLock.acquire!(world.worktree, instance_credential(world.instance), %{
         run_id: world.competing_run.run_id,
         claim_id: world.competing_run.claim_id,
-        generation: 1
+        generation: 1,
+        runtime_epoch: 0
       })
 
     if model.owner != nil or model.switch_state in ["pending", "stop_proven"] do
@@ -179,7 +185,7 @@ defmodule SymmetryControl.Workrooms.InvariantsPropertyTest do
     else
       if match?({:ok, _}, res) do
         {:ok, _} =
-          Workrooms.release_claim(world.worktree, instance_credential(world.instance), %{
+          WriterLock.release!(world.worktree, instance_credential(world.instance), %{
             run_id: world.competing_run.run_id,
             claim_id: world.competing_run.claim_id,
             generation: 1,
@@ -217,7 +223,7 @@ defmodule SymmetryControl.Workrooms.InvariantsPropertyTest do
       }
     }
 
-    res = Workrooms.complete_switch(model.switch_id, instance_credential(world.instance), body)
+    res = Switches.complete(model.switch_id, instance_credential(world.instance), body)
     assert {:error, :stop_not_proven} = res
 
     refute wake_request?(world.room, "pi")
@@ -237,9 +243,9 @@ defmodule SymmetryControl.Workrooms.InvariantsPropertyTest do
     }
 
     {:ok, _receipt} =
-      Workrooms.start_turn(world.run1.run_id, run_credential(world.run1), Map.put(base_attrs, :dispatch_only, true))
+      Steering.start_turn(world.run1.run_id, run_credential(world.run1), Map.put(base_attrs, :dispatch_only, true))
 
-    {:ok, _receipt} = Workrooms.start_turn(world.run1.run_id, run_credential(world.run1), base_attrs)
+    {:ok, _receipt} = Steering.start_turn(world.run1.run_id, run_credential(world.run1), base_attrs)
 
     observed =
       Repo.one!(from(r in "runs", where: r.id == type(^world.run1.run_id, :binary_id), select: r.observed_room_seq))
@@ -251,7 +257,7 @@ defmodule SymmetryControl.Workrooms.InvariantsPropertyTest do
     body = if operation == :post_mention, do: "@codex and @claude_code please continue", else: "plain human turn"
 
     {:ok, receipt} =
-      Workrooms.post_message(world.room, user_credential(world.user), %{
+      Messages.post_message(world.room, user_credential(world.user), %{
         body: body,
         client_msg_id: "cid-#{model.counter}-#{System.unique_integer([:positive])}"
       })
@@ -274,7 +280,8 @@ defmodule SymmetryControl.Workrooms.InvariantsPropertyTest do
     owner_before = current_owner(world)
 
     {:ok, receipt} =
-      Workrooms.publish_reply(world.room, world.run1.run_id, run_credential(world.run1), %{
+      Messages.publish_reply(world.room, world.run1.run_id, run_credential(world.run1), %{
+        runtime_epoch: 0,
         turn_id: model.active_turn,
         body: "published reply without extra mentions"
       })
@@ -303,7 +310,8 @@ defmodule SymmetryControl.Workrooms.InvariantsPropertyTest do
     owner_before = current_owner(world)
 
     {:ok, receipt} =
-      Workrooms.hold_stale_reply(world.room, world.run1.run_id, run_credential(world.run1), %{
+      Messages.hold_stale_reply(world.room, world.run1.run_id, run_credential(world.run1), %{
+        runtime_epoch: 0,
         turn_id: model.active_turn,
         body: "stale draft"
       })
@@ -334,7 +342,7 @@ defmodule SymmetryControl.Workrooms.InvariantsPropertyTest do
     # real PG transactions, verifying root_request_id attempt cap (<= 2) and writer claim invariance.
     owner_before = current_owner(world)
 
-    case Workrooms.admit_next(world.room, instance_credential(world.instance), %{
+    case Admission.admit_next(world.room, instance_credential(world.instance), %{
            request_id: model.pending_reconcile_id
          }) do
       {:ok, admitted} ->
@@ -350,7 +358,8 @@ defmodule SymmetryControl.Workrooms.InvariantsPropertyTest do
         }
 
         {:ok, _} =
-          Workrooms.start_turn(admitted["run_id"], r_cred, %{
+          Steering.start_turn(admitted["run_id"], r_cred, %{
+            runtime_epoch: 0,
             turn_id: "rec-turn-#{model.counter}",
             steer_mode: "unsupported",
             seed_room_seq: admitted["seed_room_seq"],
@@ -367,7 +376,8 @@ defmodule SymmetryControl.Workrooms.InvariantsPropertyTest do
           })
 
         {:ok, _} =
-          Workrooms.start_turn(admitted["run_id"], r_cred, %{
+          Steering.start_turn(admitted["run_id"], r_cred, %{
+            runtime_epoch: 0,
             turn_id: "rec-turn-#{model.counter}",
             steer_mode: "unsupported",
             seed_room_seq: admitted["seed_room_seq"],
@@ -384,13 +394,14 @@ defmodule SymmetryControl.Workrooms.InvariantsPropertyTest do
 
         # Advance room so the reconcile turn itself goes stale and chains!
         {:ok, post} =
-          Workrooms.post_message(world.room, user_credential(world.user), %{
+          Messages.post_message(world.room, user_credential(world.user), %{
             body: "chained reconcile interrupt #{model.counter}",
             client_msg_id: "rec-int-#{model.counter}-#{System.unique_integer([:positive])}"
           })
 
         {:ok, held2} =
-          Workrooms.hold_stale_reply(world.room, admitted["run_id"], r_cred, %{
+          Messages.hold_stale_reply(world.room, admitted["run_id"], r_cred, %{
+            runtime_epoch: 0,
             turn_id: "rec-turn-#{model.counter}",
             body: "chained stale draft #{model.counter}",
             claim_id: admitted["claim_id"],
@@ -428,7 +439,8 @@ defmodule SymmetryControl.Workrooms.InvariantsPropertyTest do
     owner_before = current_owner(world)
 
     {:ok, approval} =
-      Workrooms.request_approval(world.room, world.run1.run_id, instance_credential(world.instance), %{
+      Approvals.request(world.room, world.run1.run_id, instance_credential(world.instance), %{
+        runtime_epoch: 0,
         turn_id: model.active_turn,
         payload: %{"tool" => "bash"}
       })
@@ -443,12 +455,13 @@ defmodule SymmetryControl.Workrooms.InvariantsPropertyTest do
 
     # Lease expiry MUST block publication and allow channel-independent sweeper to expire prompt.
     assert {:error, :lease_expired} =
-             Workrooms.publish_reply(world.room, world.run1.run_id, run_credential(world.run1), %{
+             Messages.publish_reply(world.room, world.run1.run_id, run_credential(world.run1), %{
+               runtime_epoch: 0,
                turn_id: model.active_turn,
                body: "must fail after lease expiry"
              })
 
-    {:ok, expired_events} = Workrooms.expire_all_stale_approvals()
+    {:ok, expired_events} = Approvals.expire_all_stale()
     assert Enum.any?(expired_events, &(&1["payload"]["approval_request_id"] == approval.approval_id))
 
     new_seq = room_seq(world.room)
@@ -468,7 +481,8 @@ defmodule SymmetryControl.Workrooms.InvariantsPropertyTest do
     command = command!(model.command_id)
 
     {:ok, receipt} =
-      Workrooms.ack_steer_applied(world.run1.run_id, model.command_id, run_credential(world.run1), %{
+      Steering.ack_applied(world.run1.run_id, model.command_id, run_credential(world.run1), %{
+        runtime_epoch: 0,
         turn_id: model.active_turn,
         covered_room_seq: command.covered_room_seq
       })
@@ -481,7 +495,8 @@ defmodule SymmetryControl.Workrooms.InvariantsPropertyTest do
 
   defp apply_operation(:resolve_not_applied, model, world) do
     {:ok, receipt} =
-      Workrooms.resolve_unapplied_steer(world.run1.run_id, model.command_id, run_credential(world.run1), %{
+      Steering.resolve_unapplied(world.run1.run_id, model.command_id, run_credential(world.run1), %{
+        runtime_epoch: 0,
         turn_id: model.active_turn,
         status: "not_applied_proven"
       })
@@ -492,7 +507,8 @@ defmodule SymmetryControl.Workrooms.InvariantsPropertyTest do
 
   defp apply_operation(:resolve_unknown, model, world) do
     {:ok, receipt} =
-      Workrooms.resolve_unapplied_steer(world.run1.run_id, model.command_id, run_credential(world.run1), %{
+      Steering.resolve_unapplied(world.run1.run_id, model.command_id, run_credential(world.run1), %{
+        runtime_epoch: 0,
         turn_id: model.active_turn,
         status: "receipt_unknown"
       })
@@ -503,10 +519,11 @@ defmodule SymmetryControl.Workrooms.InvariantsPropertyTest do
 
   defp apply_operation(:acquire_run2, model, world) do
     {:ok, _receipt} =
-      Workrooms.acquire_claim(world.worktree, instance_credential(world.instance), %{
+      WriterLock.acquire!(world.worktree, instance_credential(world.instance), %{
         run_id: world.run2.run_id,
         claim_id: world.run2.claim_id,
-        generation: 1
+        generation: 1,
+        runtime_epoch: 0
       })
 
     assert_one_owner(world)
@@ -515,7 +532,7 @@ defmodule SymmetryControl.Workrooms.InvariantsPropertyTest do
 
   defp apply_operation(:release, model, world) do
     {:ok, _receipt} =
-      Workrooms.release_claim(world.worktree, instance_credential(world.instance), %{
+      WriterLock.release!(world.worktree, instance_credential(world.instance), %{
         run_id: model.owner,
         claim_id: owner_claim_id(world),
         generation: 1,
@@ -528,7 +545,7 @@ defmodule SymmetryControl.Workrooms.InvariantsPropertyTest do
 
   defp apply_operation(:switch_initiate, model, world) do
     {:ok, receipt} =
-      Workrooms.initiate_switch(world.task, user_credential(world.user), %{
+      Switches.initiate(world.task, user_credential(world.user), %{
         from_run_id: world.run1.run_id,
         to_agent_profile: "pi",
         expected_driver_revision: 1
@@ -606,7 +623,7 @@ defmodule SymmetryControl.Workrooms.InvariantsPropertyTest do
       }
     }
 
-    {:ok, receipt} = Workrooms.complete_switch(model.switch_id, instance_credential(world.instance), body)
+    {:ok, receipt} = Switches.complete(model.switch_id, instance_credential(world.instance), body)
 
     assert receipt.state == "completed"
     assert wake_request?(world.room, "pi")
@@ -649,7 +666,7 @@ defmodule SymmetryControl.Workrooms.InvariantsPropertyTest do
       "error" => "simulated failure"
     }
 
-    {:ok, receipt} = Workrooms.complete_switch(model.switch_id, instance_credential(world.instance), body)
+    {:ok, receipt} = Switches.complete(model.switch_id, instance_credential(world.instance), body)
     assert receipt.state == "aborted"
     refute wake_request?(world.room, "pi")
     bump(%{model | switch_state: "aborted", room_seq: receipt.event["seq"]})

@@ -109,7 +109,7 @@ defmodule SymmetryControl.Archive.Ingest do
   defp normalize_error(_other), do: :invalid_turn
 
   defp check_receipt!(instance_id, batch_id, body_sha) do
-    inst_uuid = UUID.dump(instance_id)
+    inst_uuid = SymmetryControl.UUID.dump(instance_id)
     batch_uuid = cast_uuid!(batch_id, :invalid_turn)
 
     # Advisory lock scoped to (instance_id, batch_id) serializes concurrent first-writes of the same batch_id.
@@ -142,7 +142,7 @@ defmodule SymmetryControl.Archive.Ingest do
       INSERT INTO collected_ingest_receipts (instance_id, batch_id, request_body_sha256, response_json)
       VALUES ($1::uuid, $2::uuid, $3, $4::jsonb)
       """,
-      [UUID.dump(instance_id), cast_uuid!(batch_id, :invalid_turn), body_sha, response]
+      [SymmetryControl.UUID.dump(instance_id), cast_uuid!(batch_id, :invalid_turn), body_sha, response]
     )
   end
 
@@ -313,7 +313,7 @@ defmodule SymmetryControl.Archive.Ingest do
              WHERE r.id = $1::uuid AND r.instance_id = $2::uuid
              FOR SHARE OF r
              """,
-             [run_uuid, UUID.dump(instance_id)]
+             [run_uuid, SymmetryControl.UUID.dump(instance_id)]
            ) do
         %{rows: [[id, state, run_project_id]]} ->
           if run_project_id != project_id do
@@ -409,7 +409,7 @@ defmodule SymmetryControl.Archive.Ingest do
   # 2. Otherwise leave unresolved (`nil`) instead of guessing a raw unmapped integer
   #    that may belong to a different source incarnation or never existed.
   defp translate_source_incarnation(source_id, source_inc, seeded_up_to) when is_integer(source_inc) do
-    source_uuid = UUID.dump(source_id)
+    source_uuid = SymmetryControl.UUID.dump(source_id)
 
     case Repo.query!(
            """
@@ -469,7 +469,7 @@ defmodule SymmetryControl.Archive.Ingest do
         FROM collected_session_incarnations
         WHERE session_id = $1::uuid
         """,
-        [UUID.dump(session_id)]
+        [SymmetryControl.UUID.dump(session_id)]
       )
 
     Map.new(rows, fn [src, ctrl] -> {src, ctrl} end)
@@ -486,7 +486,7 @@ defmodule SymmetryControl.Archive.Ingest do
             SET control_incarnation_seq = EXCLUDED.control_incarnation_seq,
                 updated_at = now()
           """,
-          [UUID.dump(session_id), src, ctrl]
+          [SymmetryControl.UUID.dump(session_id), src, ctrl]
         )
       end
     end)
@@ -627,7 +627,7 @@ defmodule SymmetryControl.Archive.Ingest do
           ON t.incarnation_seq = c.inc_seq AND t.turn_seq = c.t_seq
         WHERE t.session_id = $1::uuid
         """,
-        [UUID.dump(session_id), incs, seqs]
+        [SymmetryControl.UUID.dump(session_id), incs, seqs]
       )
 
     Map.new(rows, fn [id, inc_seq, turn_seq, digest, is_seed] ->
@@ -755,7 +755,7 @@ defmodule SymmetryControl.Archive.Ingest do
             SET from_turn_seq = LEAST(run_session_segments.from_turn_seq, EXCLUDED.from_turn_seq),
                 to_turn_seq = GREATEST(run_session_segments.to_turn_seq, EXCLUDED.to_turn_seq)
           """,
-          [UUID.dump(run_id), UUID.dump(session.id), incarnation_seq, from_seq, to_seq]
+          [SymmetryControl.UUID.dump(run_id), SymmetryControl.UUID.dump(session.id), incarnation_seq, from_seq, to_seq]
         )
       end
     end)
@@ -789,12 +789,12 @@ defmodule SymmetryControl.Archive.Ingest do
           ON CONFLICT (instance_id, harness_kind, native_session_id) DO NOTHING
           """,
           [
-            UUID.dump(Ecto.UUID.generate()),
-            UUID.dump(credential.instance_id),
-            UUID.dump(credential.user_id),
+            SymmetryControl.UUID.dump(Ecto.UUID.generate()),
+            SymmetryControl.UUID.dump(credential.instance_id),
+            SymmetryControl.UUID.dump(credential.user_id),
             origin_kind,
-            UUID.dump(entry.project_ctx.project_id),
-            UUID.dump(entry.project_ctx.repository_id),
+            SymmetryControl.UUID.dump(entry.project_ctx.project_id),
+            SymmetryControl.UUID.dump(entry.project_ctx.repository_id),
             entry.session["harness_kind"],
             entry.session["native_session_id"],
             entry.session["origin"],
@@ -826,7 +826,7 @@ defmodule SymmetryControl.Archive.Ingest do
           ON s.harness_kind = q.hk AND s.native_session_id = q.nid
         WHERE s.instance_id = $1::uuid
         """,
-        [UUID.dump(instance_id), harnesses, natives]
+        [SymmetryControl.UUID.dump(instance_id), harnesses, natives]
       )
 
     Map.new(rows, fn [hk, nid, id] -> {{hk, nid}, id} end)

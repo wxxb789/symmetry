@@ -7,7 +7,13 @@ defmodule SymmetryControl.Workrooms.MessagesTest do
 
   alias SymmetryControl.Accounts.Credential
   alias SymmetryControl.Repo
-  alias SymmetryControl.Workrooms
+  alias SymmetryControl.Workrooms.Admission
+  alias SymmetryControl.Workrooms.Command
+  alias SymmetryControl.Workrooms.Messages
+  alias SymmetryControl.Workrooms.Query
+  alias SymmetryControl.Workrooms.Redaction
+  alias SymmetryControl.Workrooms.Steering
+  alias SymmetryControl.Worktrees.WriterLock
 
   setup do
     user = user()
@@ -29,12 +35,12 @@ defmodule SymmetryControl.Workrooms.MessagesTest do
 
     attrs = %{body: "Please investigate", client_msg_id: "client-1"}
 
-    assert {:ok, first} = Workrooms.post_message(room, credential, attrs)
+    assert {:ok, first} = Messages.post_message(room, credential, attrs)
     refute first.replayed
     assert first.dispositions == %{"codex" => "wake"}
     assert first.epoch_id == 1
 
-    assert {:ok, replay} = Workrooms.post_message(room, credential, attrs)
+    assert {:ok, replay} = Messages.post_message(room, credential, attrs)
     assert replay.replayed
     assert replay.seq == first.seq
     assert replay.event_id == first.event_id
@@ -55,7 +61,7 @@ defmodule SymmetryControl.Workrooms.MessagesTest do
     room = workroom(ctx.project, %{max_agent_hops: 0})
 
     assert {:ok, receipt} =
-             Workrooms.post_message(room, ctx.credential, %{body: "Do it", client_msg_id: "zero-hops"})
+             Messages.post_message(room, ctx.credential, %{body: "Do it", client_msg_id: "zero-hops"})
 
     assert receipt.dispositions == %{"codex" => "wake"}
     assert Repo.one(from(w in "workrooms", where: w.id == type(^room, :binary_id), select: w.agent_hops_remaining)) == 0
@@ -63,11 +69,11 @@ defmodule SymmetryControl.Workrooms.MessagesTest do
 
   test "unmentioned thread posts target nothing even with a default profile", ctx do
     room = workroom(ctx.project)
-    {:ok, first} = Workrooms.post_message(room, ctx.credential, %{body: "Root", client_msg_id: "root"})
-    {:ok, thread} = Workrooms.open_thread(room, ctx.credential, %{root_event_seq: first.seq, title: "Sidebar"})
+    {:ok, first} = Messages.post_message(room, ctx.credential, %{body: "Root", client_msg_id: "root"})
+    {:ok, thread} = Messages.open_thread(room, ctx.credential, %{root_event_seq: first.seq, title: "Sidebar"})
 
     assert {:ok, receipt} =
-             Workrooms.post_message(room, ctx.credential, %{
+             Messages.post_message(room, ctx.credential, %{
                body: "Follower only",
                client_msg_id: "thread-1",
                thread_id: thread["thread_id"]
@@ -79,11 +85,11 @@ defmodule SymmetryControl.Workrooms.MessagesTest do
 
   test "explicit mention in a thread wakes the mentioned agent", ctx do
     room = workroom(ctx.project)
-    {:ok, first} = Workrooms.post_message(room, ctx.credential, %{body: "Root", client_msg_id: "root"})
-    {:ok, thread} = Workrooms.open_thread(room, ctx.credential, %{root_event_seq: first.seq})
+    {:ok, first} = Messages.post_message(room, ctx.credential, %{body: "Root", client_msg_id: "root"})
+    {:ok, thread} = Messages.open_thread(room, ctx.credential, %{root_event_seq: first.seq})
 
     assert {:ok, receipt} =
-             Workrooms.post_message(room, ctx.credential, %{
+             Messages.post_message(room, ctx.credential, %{
                body: "@claude_code take a look",
                client_msg_id: "thread-2",
                thread_id: thread["thread_id"]
@@ -98,7 +104,7 @@ defmodule SymmetryControl.Workrooms.MessagesTest do
     start_turn(run)
 
     assert {:ok, receipt} =
-             Workrooms.post_message(room, ctx.credential, %{body: "@codex refine it", client_msg_id: "steer-1"})
+             Messages.post_message(room, ctx.credential, %{body: "@codex refine it", client_msg_id: "steer-1"})
 
     assert receipt.dispositions == %{"codex" => "steer"}
 
@@ -139,7 +145,8 @@ defmodule SymmetryControl.Workrooms.MessagesTest do
     turn = start_turn(run)
 
     assert {:ok, receipt} =
-             Workrooms.publish_reply(room, run.run_id, run_credential(run), %{
+             Messages.publish_reply(room, run.run_id, run_credential(run), %{
+               runtime_epoch: 0,
                turn_id: turn.turn_id,
                body: "@claude_code and @pi pick this up"
              })
@@ -163,10 +170,11 @@ defmodule SymmetryControl.Workrooms.MessagesTest do
     # Start a new turn on the stale run (observed_room_seq == 2), then advance room_seq to 3
     # and verify caller-supplied observed_room_seq: 3 cannot bypass the locked DB watermark (P1-03).
     turn2 = start_turn(run, %{turn_id: "turn-2"})
-    {:ok, _human} = Workrooms.post_message(room, ctx.credential, %{body: "newer", client_msg_id: "newer-1"})
+    {:ok, _human} = Messages.post_message(room, ctx.credential, %{body: "newer", client_msg_id: "newer-1"})
 
     stale =
-      Workrooms.publish_reply(room, run.run_id, run_credential(run), %{
+      Messages.publish_reply(room, run.run_id, run_credential(run), %{
+        runtime_epoch: 0,
         turn_id: turn2.turn_id,
         body: "late",
         observed_room_seq: 3
@@ -183,10 +191,11 @@ defmodule SymmetryControl.Workrooms.MessagesTest do
     turn = start_turn(run)
     claim(ctx.instance, worktree, run)
 
-    {:ok, _message} = Workrooms.post_message(room, ctx.credential, %{body: "new request", client_msg_id: "h1"})
+    {:ok, _message} = Messages.post_message(room, ctx.credential, %{body: "new request", client_msg_id: "h1"})
 
     assert {:ok, receipt} =
-             Workrooms.hold_stale_reply(room, run.run_id, run_credential(run), %{
+             Messages.hold_stale_reply(room, run.run_id, run_credential(run), %{
+               runtime_epoch: 0,
                turn_id: turn.turn_id,
                body: "I computed against the old room"
              })
@@ -208,11 +217,12 @@ defmodule SymmetryControl.Workrooms.MessagesTest do
              )
            ) == "readonly"
 
-    claim_row = Workrooms.fetch_claim(ctx.instance.id, worktree)
+    claim_row = WriterLock.fetch(ctx.instance.id, worktree)
     assert claim_row.owner_run_id == run.run_id
 
     assert {:ok, replay} =
-             Workrooms.hold_stale_reply(room, run.run_id, run_credential(run), %{
+             Messages.hold_stale_reply(room, run.run_id, run_credential(run), %{
+               runtime_epoch: 0,
                turn_id: turn.turn_id,
                body: "I computed against the old room"
              })
@@ -233,10 +243,11 @@ defmodule SymmetryControl.Workrooms.MessagesTest do
         start_turn(run, %{turn_id: "turn-cap-#{attempt}"})
 
         {:ok, message} =
-          Workrooms.post_message(room, ctx.credential, %{body: "new #{attempt}", client_msg_id: "cap-#{attempt}"})
+          Messages.post_message(room, ctx.credential, %{body: "new #{attempt}", client_msg_id: "cap-#{attempt}"})
 
         assert {:ok, receipt} =
-                 Workrooms.hold_stale_reply(room, run.run_id, run_credential(run), %{
+                 Messages.hold_stale_reply(room, run.run_id, run_credential(run), %{
+                   runtime_epoch: 0,
                    turn_id: "turn-cap-#{attempt}",
                    body: "draft #{attempt}"
                  })
@@ -260,34 +271,34 @@ defmodule SymmetryControl.Workrooms.MessagesTest do
     credential = ctx.credential
 
     for index <- 1..5 do
-      {:ok, _} = Workrooms.post_message(room, credential, %{body: "message #{index}", client_msg_id: "page-#{index}"})
+      {:ok, _} = Messages.post_message(room, credential, %{body: "message #{index}", client_msg_id: "page-#{index}"})
     end
 
-    {:ok, after_page} = Workrooms.events(room, credential, after_seq: 1, to_seq: 4, limit: 2)
+    {:ok, after_page} = Query.events(room, credential, after_seq: 1, to_seq: 4, limit: 2)
     assert Enum.map(after_page["events"], & &1["seq"]) == [2, 3]
 
-    {:ok, before_page} = Workrooms.events(room, credential, before_seq: 4, limit: 2)
+    {:ok, before_page} = Query.events(room, credential, before_seq: 4, limit: 2)
     assert Enum.map(before_page["events"], & &1["seq"]) == [2, 3]
 
-    {:ok, tail_page} = Workrooms.events(room, credential, limit: 2)
+    {:ok, tail_page} = Query.events(room, credential, limit: 2)
     assert Enum.map(tail_page["events"], & &1["seq"]) == [4, 5]
     assert tail_page["cut_seq"] == 5
   end
 
   test "automation posts never reset human hop credits and target no agents", ctx do
     room = workroom(ctx.project, %{max_agent_hops: 3})
-    {:ok, _human} = Workrooms.post_message(room, ctx.credential, %{body: "human", client_msg_id: "h"})
+    {:ok, _human} = Messages.post_message(room, ctx.credential, %{body: "human", client_msg_id: "h"})
 
     # Non-human credentials cannot call post_message (P1-05).
     assert {:error, :unauthorized_credential_class} =
-             Workrooms.post_message(room, instance_credential(ctx.instance), %{
+             Messages.post_message(room, instance_credential(ctx.instance), %{
                body: "@codex webhook event",
                client_msg_id: "automation-1"
              })
 
     # Trusted internal automation entry point starts an automation epoch with 0 hops.
     assert {:ok, automation} =
-             Workrooms.post_system_message(room, %{
+             Messages.post_system_message(room, %{
                body: "@codex webhook event",
                client_msg_id: "automation-1"
              })
@@ -304,7 +315,8 @@ defmodule SymmetryControl.Workrooms.MessagesTest do
     ro_turn = start_turn(ro_run)
 
     assert {:ok, silent} =
-             Workrooms.publish_reply(room, ro_run.run_id, run_credential(ro_run), %{
+             Messages.publish_reply(room, ro_run.run_id, run_credential(ro_run), %{
+               runtime_epoch: 0,
                turn_id: ro_turn.turn_id,
                body: "  NO_REPLY  ",
                mutation_evidence_status: "observed"
@@ -319,7 +331,8 @@ defmodule SymmetryControl.Workrooms.MessagesTest do
     ro_turn_unobs = start_turn(ro_run, %{turn_id: "ro-unobserved"})
 
     assert {:ok, ro_notice} =
-             Workrooms.publish_reply(room, ro_run.run_id, run_credential(ro_run), %{
+             Messages.publish_reply(room, ro_run.run_id, run_credential(ro_run), %{
+               runtime_epoch: 0,
                turn_id: ro_turn_unobs.turn_id,
                body: "NO_REPLY",
                mutation_evidence_status: "unknown"
@@ -334,7 +347,8 @@ defmodule SymmetryControl.Workrooms.MessagesTest do
     writer_turn = start_turn(writer_run)
 
     assert {:ok, receipt} =
-             Workrooms.publish_reply(room, writer_run.run_id, run_credential(writer_run), %{
+             Messages.publish_reply(room, writer_run.run_id, run_credential(writer_run), %{
+               runtime_epoch: 0,
                turn_id: writer_turn.turn_id,
                body: "NO_REPLY",
                mutated_files: 2
@@ -349,10 +363,11 @@ defmodule SymmetryControl.Workrooms.MessagesTest do
     room = workroom(ctx.project)
     root_run = run(ctx.instance, ctx.user, room, %{target_agent_profile: "codex"})
     start_turn(root_run, %{turn_id: "root-turn"})
-    {:ok, _} = Workrooms.post_message(room, ctx.credential, %{body: "stale 1", client_msg_id: "chain-1"})
+    {:ok, _} = Messages.post_message(room, ctx.credential, %{body: "stale 1", client_msg_id: "chain-1"})
 
     assert {:ok, r1} =
-             Workrooms.hold_stale_reply(room, root_run.run_id, run_credential(root_run), %{
+             Messages.hold_stale_reply(room, root_run.run_id, run_credential(root_run), %{
+               runtime_epoch: 0,
                turn_id: "root-turn",
                body: "draft 1"
              })
@@ -362,7 +377,7 @@ defmodule SymmetryControl.Workrooms.MessagesTest do
 
     # Run the first reconcile request (R1) and let IT go stale too -> must propagate root_request_id!
     {:ok, admitted_r1} =
-      Workrooms.admit_next(room, instance_credential(ctx.instance), %{request_id: r1.reconcile_request_id})
+      Admission.admit_next(room, instance_credential(ctx.instance), %{request_id: r1.reconcile_request_id})
 
     r1_cred = %Credential{
       kind: :run_token,
@@ -373,7 +388,8 @@ defmodule SymmetryControl.Workrooms.MessagesTest do
     }
 
     {:ok, _} =
-      Workrooms.start_turn(admitted_r1["run_id"], r1_cred, %{
+      Steering.start_turn(admitted_r1["run_id"], r1_cred, %{
+        runtime_epoch: 0,
         turn_id: "r1-turn",
         steer_mode: "unsupported",
         seed_room_seq: admitted_r1["seed_room_seq"],
@@ -390,7 +406,8 @@ defmodule SymmetryControl.Workrooms.MessagesTest do
       })
 
     {:ok, _} =
-      Workrooms.start_turn(admitted_r1["run_id"], r1_cred, %{
+      Steering.start_turn(admitted_r1["run_id"], r1_cred, %{
+        runtime_epoch: 0,
         turn_id: "r1-turn",
         steer_mode: "unsupported",
         seed_room_seq: admitted_r1["seed_room_seq"],
@@ -405,10 +422,11 @@ defmodule SymmetryControl.Workrooms.MessagesTest do
         generation: admitted_r1["generation"]
       })
 
-    {:ok, _} = Workrooms.post_message(room, ctx.credential, %{body: "stale 2", client_msg_id: "chain-2"})
+    {:ok, _} = Messages.post_message(room, ctx.credential, %{body: "stale 2", client_msg_id: "chain-2"})
 
     assert {:ok, r2} =
-             Workrooms.hold_stale_reply(room, admitted_r1["run_id"], r1_cred, %{
+             Messages.hold_stale_reply(room, admitted_r1["run_id"], r1_cred, %{
+               runtime_epoch: 0,
                turn_id: "r1-turn",
                body: "draft 2",
                claim_id: admitted_r1["claim_id"],
@@ -420,7 +438,7 @@ defmodule SymmetryControl.Workrooms.MessagesTest do
 
     # Run the second reconcile request (R2) and let IT go stale -> MUST hit held_for_human (no R3).
     {:ok, admitted_r2} =
-      Workrooms.admit_next(room, instance_credential(ctx.instance), %{request_id: r2.reconcile_request_id})
+      Admission.admit_next(room, instance_credential(ctx.instance), %{request_id: r2.reconcile_request_id})
 
     r2_cred = %Credential{
       kind: :run_token,
@@ -431,7 +449,8 @@ defmodule SymmetryControl.Workrooms.MessagesTest do
     }
 
     {:ok, _} =
-      Workrooms.start_turn(admitted_r2["run_id"], r2_cred, %{
+      Steering.start_turn(admitted_r2["run_id"], r2_cred, %{
+        runtime_epoch: 0,
         turn_id: "r2-turn",
         steer_mode: "unsupported",
         seed_room_seq: admitted_r2["seed_room_seq"],
@@ -448,7 +467,8 @@ defmodule SymmetryControl.Workrooms.MessagesTest do
       })
 
     {:ok, _} =
-      Workrooms.start_turn(admitted_r2["run_id"], r2_cred, %{
+      Steering.start_turn(admitted_r2["run_id"], r2_cred, %{
+        runtime_epoch: 0,
         turn_id: "r2-turn",
         steer_mode: "unsupported",
         seed_room_seq: admitted_r2["seed_room_seq"],
@@ -463,10 +483,11 @@ defmodule SymmetryControl.Workrooms.MessagesTest do
         generation: admitted_r2["generation"]
       })
 
-    {:ok, _} = Workrooms.post_message(room, ctx.credential, %{body: "stale 3", client_msg_id: "chain-3"})
+    {:ok, _} = Messages.post_message(room, ctx.credential, %{body: "stale 3", client_msg_id: "chain-3"})
 
     assert {:ok, r3} =
-             Workrooms.hold_stale_reply(room, admitted_r2["run_id"], r2_cred, %{
+             Messages.hold_stale_reply(room, admitted_r2["run_id"], r2_cred, %{
+               runtime_epoch: 0,
                turn_id: "r2-turn",
                body: "draft 3",
                claim_id: admitted_r2["claim_id"],
@@ -483,12 +504,12 @@ defmodule SymmetryControl.Workrooms.MessagesTest do
     start_turn(run)
 
     {:ok, msg} =
-      Workrooms.post_message(room, ctx.credential, %{
+      Messages.post_message(room, ctx.credential, %{
         body: "@codex secret_token_xyz",
         client_msg_id: "redact-me"
       })
 
-    assert {:ok, _} = Workrooms.redact(room, ctx.credential, msg.seq, "secret leak")
+    assert {:ok, _} = Redaction.redact(room, ctx.credential, msg.seq, "secret leak")
 
     assert Repo.one(
              from(e in "room_events",
@@ -497,14 +518,14 @@ defmodule SymmetryControl.Workrooms.MessagesTest do
              )
            ) == %{}
 
-    assert Workrooms.pending_commands(room, instance_credential(ctx.instance)) == []
+    assert Command.pending(room, instance_credential(ctx.instance)) == []
   end
 
   test "P0-2 & P2-3: promote admits only room members with a human credential", ctx do
     room = workroom(ctx.project)
 
     assert {:error, :unauthorized_credential_class} =
-             Workrooms.promote(room, instance_credential(ctx.instance), %{"title" => "nope"})
+             Messages.promote(room, instance_credential(ctx.instance), %{"title" => "nope"})
 
     other_team_id = Ecto.UUID.generate()
     now = DateTime.utc_now()
@@ -527,9 +548,9 @@ defmodule SymmetryControl.Workrooms.MessagesTest do
       set: [team_id: Ecto.UUID.dump!(other_team_id)]
     )
 
-    assert {:error, :unauthorized} = Workrooms.promote(room, user_credential(outsider), %{})
+    assert {:error, :unauthorized} = Messages.promote(room, user_credential(outsider), %{})
 
-    assert {:ok, receipt} = Workrooms.promote(room, ctx.credential, %{"title" => "Promoted"})
+    assert {:ok, receipt} = Messages.promote(room, ctx.credential, %{"title" => "Promoted"})
     assert is_binary(receipt.task_id)
   end
 end
