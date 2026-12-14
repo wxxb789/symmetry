@@ -94,26 +94,27 @@ func (decoder) Open(ref collector.SourceRef, cursor collector.SourceCursor, rewr
 }
 
 // continuation persists only opaque, plaintext-free state: the bounded
-// outstanding tool-call ledger and the byte offset of the last model-bearing
-// record. Raw model names and transcript text are never persisted.
+// outstanding tool-call ledger, the byte offset of the last model-bearing
+// record, and an opaque hash of any pending chunk source. Raw model names,
+// message ids, and transcript text are never persisted.
 type continuation struct {
-	Tools              *native.ToolLedger `json:"t,omitempty"`
-	ModelOffset        int64              `json:"mo,omitempty"`
-	HasModelOffset     bool               `json:"hm,omitempty"`
-	PendingChunkSource string             `json:"pc,omitempty"`
+	Tools            *native.ToolLedger `json:"t,omitempty"`
+	ModelOffset      int64              `json:"mo,omitempty"`
+	HasModelOffset   bool               `json:"hm,omitempty"`
+	PendingChunkHash string             `json:"pc,omitempty"`
 }
 
 type session struct {
-	ref                   collector.SourceRef
-	cursor                collector.SourceCursor
-	session               *collector.CollectedSession
-	tools                 *native.ToolLedger
-	modelOffset           int64
-	hasModelOffset        bool
-	pendingChunkMessageID string
-	model                 string
-	lastTime              time.Time
-	unsupported           int
+	ref                     collector.SourceRef
+	cursor                  collector.SourceCursor
+	session                 *collector.CollectedSession
+	tools                   *native.ToolLedger
+	modelOffset             int64
+	hasModelOffset          bool
+	pendingChunkMessageHash string
+	model                   string
+	lastTime                time.Time
+	unsupported             int
 }
 
 func newSession(ref collector.SourceRef, cursor collector.SourceCursor, rewritten bool) *session {
@@ -125,13 +126,13 @@ func newSession(ref collector.SourceRef, cursor collector.SourceCursor, rewritte
 		native.DecodeContinuation(cursor, &saved)
 	}
 	s := &session{
-		ref:                   ref,
-		cursor:                cursor,
-		session:               native.NewCollectedSession(collectorKind, ref),
-		tools:                 native.NewToolLedger(saved.Tools),
-		modelOffset:           saved.ModelOffset,
-		hasModelOffset:        saved.HasModelOffset,
-		pendingChunkMessageID: saved.PendingChunkSource,
+		ref:                     ref,
+		cursor:                  cursor,
+		session:                 native.NewCollectedSession(collectorKind, ref),
+		tools:                   native.NewToolLedger(saved.Tools),
+		modelOffset:             saved.ModelOffset,
+		hasModelOffset:          saved.HasModelOffset,
+		pendingChunkMessageHash: saved.PendingChunkHash,
 	}
 	if cursor.Session != nil {
 		copied := *cursor.Session
@@ -168,9 +169,9 @@ func (s *session) Decode(record collector.Record, ctx collector.DecodeRecordCont
 	// record first and leave the chunk to the end-of-scan flush. HoldAfterFlush
 	// rewinds to this record so it is decoded again with the queue drained.
 	if ctx.Deferred == nil || ctx.Deferred.Total() == 0 {
-		s.pendingChunkMessageID = ""
-	} else if chunkBoundaryRecord(object) && !continuesDeferredChunk(object, s.pendingChunkMessageID, ctx.IsolatedOversized) {
-		s.pendingChunkMessageID = ""
+		s.pendingChunkMessageHash = ""
+	} else if chunkBoundaryRecord(object) && !continuesDeferredChunk(object, s.pendingChunkMessageHash, ctx.IsolatedOversized) {
+		s.pendingChunkMessageHash = ""
 		return collector.DecodeStep{
 			State:          s.Continuation(),
 			Session:        cloneSession(s.session),
@@ -210,12 +211,16 @@ func chunkBoundaryRecord(object native.JSONObject) bool {
 // of the response already deferred, rather than an interruption or a new
 // assistant message. Such a chunk may join the queue without a pre-record
 // flush; every other turn-bearing record drains the queue first.
-func continuesDeferredChunk(object native.JSONObject, pendingMessageID string, isolated bool) bool {
-	if pendingMessageID == "" || native.FieldString(object, "type") != "assistant.message" {
+func continuesDeferredChunk(object native.JSONObject, pendingMessageHash string, isolated bool) bool {
+	if pendingMessageHash == "" || native.FieldString(object, "type") != "assistant.message" {
 		return false
 	}
 	data := native.Nested(object, "data")
-	if data == nil || !strings.EqualFold(native.FieldString(data, "messageId"), pendingMessageID) {
+	if data == nil {
+		return false
+	}
+	messageID := native.FieldString(data, "messageId")
+	if messageID == "" || native.OpaqueKey("copilot-message", strings.ToLower(messageID)) != pendingMessageHash {
 		return false
 	}
 	chunkCount := int(native.FieldInt(data, "chunkCount"))
@@ -356,14 +361,14 @@ func (s *session) decodeAssistantMessage(record collector.Record, object, data n
 			payload, _ := json.Marshal(chunkPayload{
 				Index: chunkIndex,
 				Count: chunkCount,
-				Hash:  native.OpaqueKey("copilot-message", messageID),
+				Hash:  native.OpaqueKey("copilot-message", strings.ToLower(messageID)),
 			})
 			step.Defer = append(step.Defer, collector.DeferredSegment{
 				Key:     native.OpaqueKey("copilot-chunk", messageID+":"+strconv.Itoa(chunkIndex)),
 				Group:   chunkGroup,
 				Payload: payload,
 			})
-			s.pendingChunkMessageID = messageID
+			s.pendingChunkMessageHash = native.OpaqueKey("copilot-message", strings.ToLower(messageID))
 		} else {
 			step.Drafts = append(step.Drafts, draft)
 		}
@@ -633,10 +638,10 @@ func cloneSession(session *collector.CollectedSession) *collector.CollectedSessi
 
 func (s *session) Continuation() collector.DecoderState {
 	return native.EncodeContinuation(continuation{
-		Tools:              s.tools,
-		ModelOffset:        s.modelOffset,
-		HasModelOffset:     s.hasModelOffset,
-		PendingChunkSource: s.pendingChunkMessageID,
+		Tools:            s.tools,
+		ModelOffset:      s.modelOffset,
+		HasModelOffset:   s.hasModelOffset,
+		PendingChunkHash: s.pendingChunkMessageHash,
 	})
 }
 

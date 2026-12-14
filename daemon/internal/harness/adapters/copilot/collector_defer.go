@@ -23,7 +23,7 @@ type chunkPayload struct {
 // a later poll.
 func (s *session) Finish(hasMore bool, _ collector.DecodeRecordContext) (collector.DecodeStep, error) {
 	if !hasMore {
-		s.pendingChunkMessageID = ""
+		s.pendingChunkMessageHash = ""
 	}
 	step := collector.DecodeStep{State: s.Continuation()}
 	if !hasMore {
@@ -49,7 +49,7 @@ func (s *session) Materialize(segment collector.DeferredSegment, line []byte) (c
 		return collector.Materialized{}, collector.ErrDeferredTerminal
 	}
 	messageID := native.FieldString(data, "messageId")
-	if messageID == "" || native.OpaqueKey("copilot-message", messageID) != payload.Hash {
+	if messageID == "" || native.OpaqueKey("copilot-message", strings.ToLower(messageID)) != payload.Hash {
 		return collector.Materialized{}, collector.ErrDeferredTerminal
 	}
 	chunkIndex := int(native.FieldInt(data, "chunkIndex"))

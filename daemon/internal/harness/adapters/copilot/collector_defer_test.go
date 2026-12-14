@@ -83,6 +83,14 @@ func TestChunkedDeferredQueueSurvivesPollBoundary(t *testing.T) {
 	if len(first.Deferred) != 1 || first.Deferred[0].Group != chunkGroup {
 		t.Fatalf("first page deferred = %+v", first.Deferred)
 	}
+	const deferredMessageID = "0c0a0000-0000-4000-8000-000000000041"
+	if strings.Contains(string(first.Continuation), deferredMessageID) {
+		t.Fatalf("raw message id leaked into continuation: %s", first.Continuation)
+	}
+	wantPendingHash := native.OpaqueKey("copilot-message", strings.ToLower(deferredMessageID))
+	if !strings.Contains(string(first.Continuation), wantPendingHash) {
+		t.Fatalf("pending chunk hash missing from continuation: %s", first.Continuation)
+	}
 	cursor := advanceCursor(ref, collector.SourceCursor{SourceID: ref.SourceID}, first)
 	if cursor.LastTurnSeq != 1 || len(cursor.Deferred) != 1 {
 		t.Fatalf("first cursor = %+v", cursor.IncarnationState)
