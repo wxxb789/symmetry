@@ -7,6 +7,7 @@
 package copilot
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -81,7 +82,7 @@ func (Adapter) Probe(ctx context.Context, config harness.ProbeConfig) (harness.P
 	if config.Timeout <= 0 || config.Timeout > probeBound {
 		config.Timeout = probeBound
 	}
-	probeCtx, cancel := context.WithTimeout(ctx, probeBound)
+	probeCtx, cancel := context.WithTimeout(ctx, config.Timeout)
 	defer cancel()
 
 	// The version and help probes share one deadline and run concurrently so a
@@ -89,7 +90,14 @@ func (Adapter) Probe(ctx context.Context, config harness.ProbeConfig) (harness.P
 	// other starts. The help probe only runs for an executable discovery
 	// already resolved.
 	var helpCh chan helpProbeResult
-	if executable, found := config.Lookup(copilotBinary); found {
+	executable, found := config.Lookup(copilotBinary)
+	if found {
+		config.Lookup = func(name string) (string, bool) {
+			if name == copilotBinary {
+				return executable, true
+			}
+			return "", false
+		}
 		helpCh = make(chan helpProbeResult, 1)
 		go func() {
 			output, probeErr := config.Probe(probeCtx, harness.ProbeSpec{
@@ -103,21 +111,19 @@ func (Adapter) Probe(ctx context.Context, config harness.ProbeConfig) (harness.P
 			helpCh <- helpProbeResult{output: output, err: probeErr}
 		}()
 	}
-	drainHelp := func() {
+	defer func() {
 		if helpCh != nil {
+			cancel()
 			<-helpCh
-			helpCh = nil
 		}
-	}
+	}()
 
 	report, err := harness.ProbeCLI(probeCtx, config, copilotBinary, []string{"--version"}, nil)
 	report.Version = normalizeVersion(report.Version)
 	if err != nil {
-		drainHelp()
 		return report, err
 	}
 	if !report.Installed || !report.Verified.VersionResponded {
-		drainHelp()
 		return report, nil
 	}
 	if belowVersionFloor(report.Version) {
@@ -129,6 +135,7 @@ func (Adapter) Probe(ctx context.Context, config harness.ProbeConfig) (harness.P
 	}
 	if helpCh != nil {
 		result := <-helpCh
+		helpCh = nil
 		appendFlagProbeResult(&report, result.output, result.err, config.Timeout)
 	}
 	return report, nil
@@ -231,17 +238,11 @@ func (Adapter) Invocation(req harness.InvocationRequest) (harness.Invocation, er
 			SteerMode: harness.SteerUnsupported,
 		}, nil
 	}
-	format, hasFormat := outputFormatFlag(args)
-	if harness.HasAnyFlag(args, "--output-format") && !hasFormat {
-		return harness.Invocation{}, fmt.Errorf("conflicting --output-format for %s (JSONL output is required)", harness.Copilot)
+	hasOutputFormat, err := validateOutputFormatFlags(args)
+	if err != nil {
+		return harness.Invocation{}, err
 	}
-	if hasFormat && !strings.EqualFold(format, "json") {
-		return harness.Invocation{}, fmt.Errorf(
-			"conflicting --output-format %q for %s (JSONL output is required)",
-			format, harness.Copilot,
-		)
-	}
-	if !harness.HasAnyFlag(args, "--output-format") {
+	if !hasOutputFormat {
 		args = append(args, "--output-format", "json")
 	}
 	if !harness.HasAnyFlag(args, "--no-auto-update") {
@@ -269,16 +270,32 @@ func readonlyArgs(caller []string, prompt string) []string {
 	return append(args, "-p", prompt)
 }
 
-func outputFormatFlag(args []string) (string, bool) {
-	for index := range args {
-		if strings.HasPrefix(args[index], "--output-format=") {
-			return strings.TrimSpace(strings.TrimPrefix(args[index], "--output-format=")), true
+func validateOutputFormatFlags(args []string) (bool, error) {
+	found := false
+	for index := 0; index < len(args); index++ {
+		arg := args[index]
+		var value string
+		switch {
+		case strings.HasPrefix(arg, "--output-format="):
+			value = strings.TrimSpace(strings.TrimPrefix(arg, "--output-format="))
+		case arg == "--output-format":
+			if index+1 >= len(args) {
+				return false, fmt.Errorf("conflicting --output-format for %s (JSONL output is required)", harness.Copilot)
+			}
+			index++
+			value = strings.TrimSpace(args[index])
+		default:
+			continue
 		}
-		if args[index] == "--output-format" && index+1 < len(args) {
-			return strings.TrimSpace(args[index+1]), true
+		if !strings.EqualFold(value, "json") {
+			return false, fmt.Errorf(
+				"conflicting --output-format %q for %s (JSONL output is required)",
+				value, harness.Copilot,
+			)
 		}
+		found = true
 	}
-	return "", false
+	return found, nil
 }
 
 // ValidateReadOnly accepts only the non-auth argument surface that cannot widen
@@ -413,9 +430,8 @@ func (Adapter) BindNativeConfig(req harness.NativeConfigRequest) (harness.Native
 				file.DestRel,
 			)
 		case file.Skill || strings.HasPrefix(lower, "skills/"):
-			rel := strings.TrimPrefix(filepath.ToSlash(file.DestRel), "skills/")
-			clean := path.Clean(rel)
-			if clean == "." || clean == "" || strings.HasPrefix(clean, "../") || strings.HasPrefix(clean, "/") {
+			clean, ok := cleanSkillRelPath(file.DestRel)
+			if !ok {
 				return harness.NativeConfigBinding{}, fmt.Errorf("bind copilot instance_local: unsafe skill path %q", file.DestRel)
 			}
 			if req.WriteFile == nil {
@@ -426,6 +442,11 @@ func (Adapter) BindNativeConfig(req harness.NativeConfigRequest) (harness.Native
 				return harness.NativeConfigBinding{}, fmt.Errorf("bind copilot instance_local skill %s: %w", file.DestRel, err)
 			}
 			skillRoot = filepath.Join(req.RunRoot, "copilot-skills")
+		default:
+			return harness.NativeConfigBinding{}, fmt.Errorf(
+				"bind copilot instance_local %s: Copilot has no non-auth per-run CLI flag for this projected file",
+				file.DestRel,
+			)
 		}
 	}
 	if mcpConfig != "" {
@@ -440,6 +461,33 @@ func (Adapter) BindNativeConfig(req harness.NativeConfigRequest) (harness.Native
 	return binding, nil
 }
 
+func cleanSkillRelPath(destRel string) (string, bool) {
+	if destRel == "" || strings.ContainsRune(destRel, 0) {
+		return "", false
+	}
+	normalized := strings.ReplaceAll(destRel, "\\", "/")
+	if strings.HasPrefix(normalized, "/") || filepath.IsAbs(destRel) || filepath.VolumeName(destRel) != "" {
+		return "", false
+	}
+	if len(normalized) >= len("skills/") && strings.EqualFold(normalized[:len("skills/")], "skills/") {
+		normalized = normalized[len("skills/"):]
+	}
+	if normalized == "" {
+		return "", false
+	}
+	segments := strings.Split(normalized, "/")
+	for _, segment := range segments {
+		if segment == "" || segment == "." || segment == ".." || strings.ContainsRune(segment, ':') {
+			return "", false
+		}
+	}
+	clean := path.Clean(normalized)
+	if clean != normalized || clean == "." || strings.HasPrefix(clean, "/") || strings.HasPrefix(clean, "..") {
+		return "", false
+	}
+	return clean, true
+}
+
 // validateMCPConfig rejects a malformed projected MCP file before the CLI sees
 // it. Server entries stay opaque so the adapter never rewrites user content.
 func validateMCPConfig(content []byte) error {
@@ -448,7 +496,7 @@ func validateMCPConfig(content []byte) error {
 		return fmt.Errorf("mcp-config.json is not a JSON object: %w", err)
 	}
 	raw, ok := object["mcpServers"]
-	if !ok || string(raw) == "null" {
+	if !ok || string(bytes.TrimSpace(raw)) == "null" {
 		return nil
 	}
 	var servers map[string]json.RawMessage
@@ -459,7 +507,8 @@ func validateMCPConfig(content []byte) error {
 		if strings.TrimSpace(name) == "" {
 			return fmt.Errorf("mcp-config.json has an empty server name")
 		}
-		if len(server) == 0 || server[0] != '{' {
+		trimmed := bytes.TrimSpace(server)
+		if len(trimmed) == 0 || trimmed[0] != '{' {
 			return fmt.Errorf("mcp-config.json server %q must be an object", name)
 		}
 	}

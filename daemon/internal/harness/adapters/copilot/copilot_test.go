@@ -240,6 +240,9 @@ func TestInvocationBindsSeedAndRejectsConflicts(t *testing.T) {
 		{"-s"},
 		{"--silent"},
 		{"--output-format", "text"},
+		{"--output-format", "json", "--output-format", "text"},
+		{"--output-format=json", "--output-format=text"},
+		{"--output-format", "json", "--output-format"},
 	} {
 		if _, err := adapter.Invocation(harness.InvocationRequest{Args: args, SeedFile: "/tmp/seed.json", Seed: []byte(`{}`)}); err == nil {
 			t.Fatalf("conflicting args accepted: %v", args)
@@ -391,6 +394,31 @@ func TestBindNativeConfigProjectsRunScopedMCPAndSkills(t *testing.T) {
 	}); err == nil {
 		t.Fatal("traversal skill path accepted")
 	}
+	if _, err := New().BindNativeConfig(harness.NativeConfigRequest{
+		RunRoot:       runRoot,
+		ProjectedDirs: map[string]string{"COPILOT_HOME": projected},
+		WriteFile:     writeFile,
+		Files:         []harness.NativeConfigFile{{EnvKey: "COPILOT_HOME", DestRel: "skills\\..\\..\\escape\\SKILL.md", Content: []byte("x"), Skill: true}},
+	}); err == nil {
+		t.Fatal("backslash traversal skill path accepted")
+	}
+	if _, err := New().BindNativeConfig(harness.NativeConfigRequest{
+		RunRoot:       runRoot,
+		ProjectedDirs: map[string]string{"COPILOT_HOME": projected},
+		WriteFile:     writeFile,
+		Files:         []harness.NativeConfigFile{{EnvKey: "COPILOT_HOME", DestRel: "config.json", Content: []byte(`{"theme":"dark"}`)}},
+	}); err == nil {
+		t.Fatal("unsupported projected copilot config file silently ignored")
+	}
+	prettyMCP := []byte("{\n  \"mcpServers\": {\n    \"local\": {\n      \"command\": \"node\"\n    }\n  }\n}\n")
+	if _, err := New().BindNativeConfig(harness.NativeConfigRequest{
+		RunRoot:       runRoot,
+		ProjectedDirs: map[string]string{"COPILOT_HOME": projected},
+		WriteFile:     writeFile,
+		Files:         []harness.NativeConfigFile{{EnvKey: "COPILOT_HOME", DestRel: "mcp-config.json", Content: prettyMCP}},
+	}); err != nil {
+		t.Fatalf("pretty-printed mcp-config.json rejected: %v", err)
+	}
 	empty, err := New().BindNativeConfig(harness.NativeConfigRequest{
 		RunRoot:       runRoot,
 		ProjectedDirs: map[string]string{"COPILOT_HOME": projected},
@@ -420,7 +448,7 @@ func containsArg(args []string, want string) bool {
 }
 
 func containsPair(args []string, flag, value string) bool {
-	for index := range args[:len(args)-1] {
+	for index := 0; index+1 < len(args); index++ {
 		if args[index] == flag && args[index+1] == value {
 			return true
 		}
@@ -429,7 +457,7 @@ func containsPair(args []string, flag, value string) bool {
 }
 
 func argValue(args []string, flag string) string {
-	for index := range args[:len(args)-1] {
+	for index := 0; index+1 < len(args); index++ {
 		if args[index] == flag {
 			return args[index+1]
 		}

@@ -12,14 +12,31 @@ import (
 func TestChunkedResponseDefersAndMaterializes(t *testing.T) {
 	lines := fixtureLines(t, "events-chunked.jsonl")
 	ref := testRef(filepath.Join(t.TempDir(), "events.jsonl"), "0c0a0000-0000-4000-8000-000000000033")
-	decoded, steps := decodeLines(t, ref, collector.SourceCursor{}, lines, false)
+	decoded := newSession(ref, collector.SourceCursor{}, false)
+	var steps []collector.DecodeStep
+	queue := &testDeferredView{}
+	for _, line := range lines {
+		step, err := decoded.Decode(collector.Record{Line: []byte(line)}, collector.DecodeRecordContext{Deferred: queue})
+		if err != nil {
+			t.Fatal(err)
+		}
+		queue.count += len(step.Defer)
+		steps = append(steps, step)
+	}
 	chunk0 := steps[2]
 	if len(chunk0.Drafts) != 0 || len(chunk0.Defer) != 1 || chunk0.Flush != nil {
 		t.Fatalf("chunk0 step = %+v", chunk0)
 	}
 	chunk1 := steps[3]
-	if len(chunk1.Drafts) != 0 || len(chunk1.Defer) != 1 || chunk1.Flush == nil {
+	if len(chunk1.Drafts) != 0 || len(chunk1.Defer) != 0 || chunk1.Flush == nil || !chunk1.HoldAfterFlush {
 		t.Fatalf("chunk1 step = %+v", chunk1)
+	}
+	chunk1Emitted, err := decoded.Decode(collector.Record{Line: []byte(lines[3])}, collector.DecodeRecordContext{Deferred: &testDeferredView{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(chunk1Emitted.Drafts) != 1 || chunk1Emitted.Drafts[0].Content != " a retry." || chunk1Emitted.Drafts[0].NativeEntryID != "0c0a0000-0000-4000-8000-000000000041#1" {
+		t.Fatalf("chunk1 replayed draft = %+v", chunk1Emitted)
 	}
 	if strings.Contains(string(chunk0.Defer[0].Payload), "patch") || strings.Contains(chunk0.Defer[0].Key, "patch") {
 		t.Fatalf("deferred payload leaked transcript text: %+v", chunk0.Defer[0])
@@ -30,13 +47,6 @@ func TestChunkedResponseDefersAndMaterializes(t *testing.T) {
 	}
 	if first.Draft.Content != "The patch adds" || first.Draft.NativeEntryID != "0c0a0000-0000-4000-8000-000000000041#0" {
 		t.Fatalf("chunk0 draft = %+v", first.Draft)
-	}
-	second, err := decoded.Materialize(chunk1.Defer[0], []byte(lines[3]))
-	if err != nil {
-		t.Fatalf("materialize chunk1: %v", err)
-	}
-	if second.Draft.Content != " a retry." || second.Draft.NativeEntryID != "0c0a0000-0000-4000-8000-000000000041#1" {
-		t.Fatalf("chunk1 draft = %+v", second.Draft)
 	}
 	single, err := decoded.Finish(true, collector.DecodeRecordContext{})
 	if err != nil || single.Flush != nil {
@@ -78,24 +88,37 @@ func TestChunkedDeferredQueueSurvivesPollBoundary(t *testing.T) {
 	}
 
 	second := parseProvider(t, ref, cursor)
-	if len(second.Turns) != 2 {
-		t.Fatalf("second page turns = %d, want 2", len(second.Turns))
+	if !second.More || len(second.Turns) != 1 {
+		t.Fatalf("second page (pre-final-chunk flush) = more:%v turns:%+v", second.More, second.Turns)
 	}
 	if second.Turns[0].Content != "The patch adds" || second.Turns[0].Role != collector.RoleAssistant {
 		t.Fatalf("second page turn 0 = %+v", second.Turns[0])
 	}
-	if second.Turns[1].Content != " a retry." || second.Turns[1].Role != collector.RoleAssistant {
-		t.Fatalf("second page turn 1 = %+v", second.Turns[1])
-	}
 	if len(second.Deferred) != 0 {
 		t.Fatalf("second page deferred = %+v", second.Deferred)
 	}
-	turns, state, err := collector.BuildTurns(ref, cursor, second, collector.ScrubberFunc{})
+	turns2, state2, err := collector.BuildTurns(ref, cursor, second, collector.ScrubberFunc{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(turns) != 2 || turns[0].TurnSeq != 2 || turns[1].TurnSeq != 3 || state.LastTurnSeq != 3 {
-		t.Fatalf("resumed turns = %+v state=%+v", turns, state)
+	if len(turns2) != 1 || turns2[0].TurnSeq != 2 || state2.LastTurnSeq != 2 {
+		t.Fatalf("resumed flushed chunk = %+v state=%+v", turns2, state2)
+	}
+
+	cursor2 := advanceCursor(ref, cursor, second)
+	third := parseProvider(t, ref, cursor2)
+	if third.More || len(third.Turns) != 1 {
+		t.Fatalf("third page = more:%v turns:%+v", third.More, third.Turns)
+	}
+	if third.Turns[0].Content != " a retry." || third.Turns[0].NativeEntryID != "0c0a0000-0000-4000-8000-000000000041#1" {
+		t.Fatalf("third page turn = %+v", third.Turns[0])
+	}
+	turns3, state3, err := collector.BuildTurns(ref, cursor2, third, collector.ScrubberFunc{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(turns3) != 1 || turns3[0].TurnSeq != 3 || state3.LastTurnSeq != 3 {
+		t.Fatalf("final chunk turns = %+v state=%+v", turns3, state3)
 	}
 }
 
@@ -113,6 +136,28 @@ func TestChunkedPartialAtScanEndIsFlushedByProvider(t *testing.T) {
 	}
 	if len(delta.Deferred) != 0 {
 		t.Fatalf("partial chunk left queued at scan end: %+v", delta.Deferred)
+	}
+}
+
+func TestChunkedPartialAckDoesNotReplayFinalChunk(t *testing.T) {
+	lines := fixtureLines(t, "events-chunked.jsonl")
+	root := t.TempDir()
+	writeSession(t, filepath.Join(root, "session-state", "0c0a0000-0000-4000-8000-000000000033", "events.jsonl"), lines...)
+	ref := discoverOne(t, root)
+
+	// First pass flushes chunk0 at the pre-chunk1 checkpoint and holds chunk1.
+	first := parseProvider(t, ref, collector.SourceCursor{SourceID: ref.SourceID})
+	if !first.More || len(first.Turns) != 2 {
+		t.Fatalf("first pass = more:%v turns:%+v", first.More, first.Turns)
+	}
+	if first.Turns[0].Role != collector.RoleUser || first.Turns[1].NativeEntryID != "0c0a0000-0000-4000-8000-000000000041#0" {
+		t.Fatalf("first pass turns = %+v", first.Turns)
+	}
+	// Resume from the exact flushed checkpoint (simulating partial ACK after chunk0).
+	cursor := advanceCursor(ref, collector.SourceCursor{SourceID: ref.SourceID}, first)
+	second := parseProvider(t, ref, cursor)
+	if second.More || len(second.Turns) != 1 || second.Turns[0].NativeEntryID != "0c0a0000-0000-4000-8000-000000000041#1" {
+		t.Fatalf("resumed pass = more:%v turns:%+v", second.More, second.Turns)
 	}
 }
 
@@ -136,3 +181,9 @@ func TestMaterializeRejectsTamperedOrTruncatedRecord(t *testing.T) {
 		}
 	}
 }
+
+type testDeferredView struct{ count int }
+
+func (v *testDeferredView) Total() int       { return v.count }
+func (v *testDeferredView) Count(string) int { return v.count }
+func (v *testDeferredView) Has(string) bool  { return false }

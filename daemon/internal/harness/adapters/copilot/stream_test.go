@@ -98,6 +98,22 @@ func TestParseStreamEventRejectsUnauthenticatedAndMCPToolEffects(t *testing.T) {
 	if subagent.ReplyText != "" {
 		t.Fatalf("subagent reply leaked as parent reply: %q", subagent.ReplyText)
 	}
+
+	correlatedMsg, recognized := adapter.ParseStreamEvent(map[string]any{
+		"type":      "assistant.message",
+		"sessionId": "0c0a0000-0000-4000-8000-000000000051",
+		"data":      map[string]any{"content": "ok"},
+	})
+	if !recognized || correlatedMsg.SessionID != "0c0a0000-0000-4000-8000-000000000051" {
+		t.Fatalf("assistant.message dropped sessionId: %+v", correlatedMsg)
+	}
+	correlatedTool, recognized := adapter.ParseStreamEvent(map[string]any{
+		"type": "tool.execution_start",
+		"data": map[string]any{"sessionId": "0c0a0000-0000-4000-8000-000000000051", "toolName": "bash"},
+	})
+	if !recognized || correlatedTool.SessionID != "0c0a0000-0000-4000-8000-000000000051" {
+		t.Fatalf("tool.execution_start dropped sessionId: %+v", correlatedTool)
+	}
 }
 
 func TestParseStreamEventFailureAndResultVerdicts(t *testing.T) {

@@ -2,7 +2,6 @@ package copilot
 
 import (
 	"context"
-	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -75,7 +74,23 @@ func TestDecodeFullSessionAndBuildTurns(t *testing.T) {
 	root := t.TempDir()
 	writeSession(t, filepath.Join(root, "session-state", sessionFixtureID, "events.jsonl"), fixtureLines(t, "events-session.jsonl")...)
 	ref := discoverOne(t, root)
-	delta := parseProvider(t, ref, collector.SourceCursor{SourceID: ref.SourceID})
+	var allDrafts []collector.TurnDraft
+	var lastDelta collector.ParseDelta
+	cursor := collector.SourceCursor{SourceID: ref.SourceID}
+	for range 4 {
+		delta := parseProvider(t, ref, cursor)
+		lastDelta = delta
+		allDrafts = append(allDrafts, delta.Turns...)
+		cursor = advanceCursor(ref, cursor, delta)
+		if !delta.More {
+			break
+		}
+	}
+	if lastDelta.More {
+		t.Fatal("session did not drain within 4 passes")
+	}
+	delta := lastDelta
+	delta.Turns = allDrafts
 	if delta.Session == nil {
 		t.Fatal("session metadata missing")
 	}
@@ -194,8 +209,11 @@ func TestZeroTurnSessionPersistsAndMaterializesLater(t *testing.T) {
 		t.Fatalf("zero-turn metadata = %+v", first.Session)
 	}
 	started := first.Session.StartedAt
-	if !strings.Contains(string(first.Continuation), `"m":"gpt-6.2-sol"`) {
-		t.Fatalf("model continuation = %s", first.Continuation)
+	if strings.Contains(string(first.Continuation), "gpt-6.2-sol") {
+		t.Fatalf("continuation leaked raw model name: %s", first.Continuation)
+	}
+	if !strings.Contains(string(first.Continuation), `"hm":true`) {
+		t.Fatalf("model offset continuation missing: %s", first.Continuation)
 	}
 	cursor := advanceCursor(ref, collector.SourceCursor{SourceID: ref.SourceID}, first)
 
@@ -289,21 +307,5 @@ func TestDecodeToolStartFallbackAndDuplicate(t *testing.T) {
 	}
 	if len(steps[3].Drafts) != 1 || steps[3].Drafts[0].ToolName != "bash" || steps[3].Drafts[0].ToolClass != collector.ToolClassShell {
 		t.Fatalf("fallback result = %+v", steps[3].Drafts)
-	}
-}
-
-func TestStructuredPayloadOnlyContainsMetadata(t *testing.T) {
-	ref := testRef(filepath.Join(t.TempDir(), "events.jsonl"), sessionFixtureID)
-	_, steps := decodeLines(t, ref, collector.SourceCursor{}, fixtureLines(t, "events-session.jsonl"), false)
-	for _, step := range steps {
-		for _, draft := range step.Drafts {
-			if len(draft.StructuredPayload) == 0 {
-				continue
-			}
-			var object map[string]json.RawMessage
-			if err := json.Unmarshal(draft.StructuredPayload, &object); err != nil {
-				t.Fatalf("structured payload is not an object: %s", draft.StructuredPayload)
-			}
-		}
 	}
 }

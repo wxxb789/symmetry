@@ -34,13 +34,13 @@ func (Adapter) ParseStreamEvent(raw map[string]any) (harness.StreamEvent, bool) 
 		event.SeedSHA256, event.HasSeedSHA256 = harness.SeedAttestation(raw)
 		return event, true
 	case "assistant.message", "assistant.message_start":
-		return assistantMessageEvent(data), true
+		return assistantMessageEvent(data, sessionID), true
 	case "assistant.message_delta", "assistant.reasoning", "assistant.reasoning_delta",
 		"assistant.turn_end", "session.idle", "session.shutdown", "assistant.usage",
 		"user.message", "system.message", "session.tools_updated":
 		return harness.StreamEvent{Kind: harness.StreamEventNone, SessionID: sessionID}, true
 	case "tool.execution_start":
-		return toolStartEvent(data), true
+		return toolStartEvent(data, sessionID), true
 	case "tool.execution_complete":
 		// The complete frame names the call but not the tool; the originating
 		// assistant/tool-start frame already contributed the tool identity.
@@ -68,8 +68,8 @@ func (Adapter) ParseStreamEvent(raw map[string]any) (harness.StreamEvent, bool) 
 // assistantMessageEvent records human-visible assistant text and every tool
 // request carried by the frame. A subagent reply (`parentToolCallId` set) stays
 // visible as an item but never contributes the parent's final reply text.
-func assistantMessageEvent(data map[string]any) harness.StreamEvent {
-	event := harness.StreamEvent{Kind: harness.StreamEventItem}
+func assistantMessageEvent(data map[string]any, sessionID string) harness.StreamEvent {
+	event := harness.StreamEvent{Kind: harness.StreamEventItem, SessionID: sessionID}
 	if data == nil {
 		return event
 	}
@@ -87,35 +87,33 @@ func assistantMessageEvent(data map[string]any) harness.StreamEvent {
 			event.UnknownToolEffect = true
 			continue
 		}
-		name := stringField(request, "name")
-		mcp := stringField(request, "mcpServerName") != "" || stringField(request, "mcpToolName") != ""
-		mutating, unknown := copilotToolEffect(name, mcp)
-		if mutating || unknown {
-			event.ToolNames = append(event.ToolNames, name)
-		}
-		if unknown {
-			event.UnknownToolEffect = true
-		}
+		recordToolEffect(&event, request, "name")
 	}
 	return event
 }
 
-func toolStartEvent(data map[string]any) harness.StreamEvent {
+func toolStartEvent(data map[string]any, sessionID string) harness.StreamEvent {
 	event := harness.StreamEvent{
-		Kind: harness.StreamEventItem, ToolUse: true,
+		Kind: harness.StreamEventItem, SessionID: sessionID, ToolUse: true,
 	}
 	if data == nil {
 		event.UnknownToolEffect = true
 		return event
 	}
-	name := stringField(data, "toolName")
-	mcp := stringField(data, "mcpServerName") != "" || stringField(data, "mcpToolName") != ""
+	recordToolEffect(&event, data, "toolName")
+	return event
+}
+
+func recordToolEffect(event *harness.StreamEvent, fields map[string]any, nameKey string) {
+	name := stringField(fields, nameKey)
+	mcp := stringField(fields, "mcpServerName") != "" || stringField(fields, "mcpToolName") != ""
 	mutating, unknown := copilotToolEffect(name, mcp)
 	if mutating || unknown {
 		event.ToolNames = append(event.ToolNames, name)
 	}
-	event.UnknownToolEffect = unknown
-	return event
+	if unknown {
+		event.UnknownToolEffect = true
+	}
 }
 
 // copilotToolEffect mirrors the CLI's own tool vocabulary. Unrecognized and MCP

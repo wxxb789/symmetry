@@ -108,6 +108,7 @@ function NewTaskDialog(props: {
               >
                 <option value="codex">Codex</option>
                 <option value="claude_code">Claude Code</option>
+                <option value="copilot">Copilot</option>
                 <option value="omp">OMP</option>
                 <option value="pi">Pi</option>
               </select>

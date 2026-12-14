@@ -16,10 +16,7 @@ import (
 const (
 	collectorKind = "copilot"
 	chunkGroup    = "copilot-chunk"
-	// chunkFlushGate is a group no deferred segment uses; flushing that group
-	// therefore drains every completed chunked response.
-	chunkFlushGate = "copilot-chunk-flush"
-	maxModelBytes  = 128
+	maxModelBytes = 128
 )
 
 var (
@@ -96,22 +93,25 @@ func (decoder) Open(ref collector.SourceRef, cursor collector.SourceCursor, rewr
 	return newSession(ref, cursor, rewritten), nil
 }
 
-// continuation persists only the model identity needed by later assistant
-// records plus the bounded outstanding tool-call ledger. No transcript text or
-// engine checkpoint is stored here.
+// continuation persists only opaque, plaintext-free state: the bounded
+// outstanding tool-call ledger and the byte offset of the last model-bearing
+// record. Raw model names and transcript text are never persisted.
 type continuation struct {
-	Tools *native.ToolLedger `json:"t,omitempty"`
-	Model string             `json:"m,omitempty"`
+	Tools          *native.ToolLedger `json:"t,omitempty"`
+	ModelOffset    int64              `json:"mo,omitempty"`
+	HasModelOffset bool               `json:"hm,omitempty"`
 }
 
 type session struct {
-	ref         collector.SourceRef
-	cursor      collector.SourceCursor
-	session     *collector.CollectedSession
-	tools       *native.ToolLedger
-	model       string
-	lastTime    time.Time
-	unsupported int
+	ref            collector.SourceRef
+	cursor         collector.SourceCursor
+	session        *collector.CollectedSession
+	tools          *native.ToolLedger
+	modelOffset    int64
+	hasModelOffset bool
+	model          string
+	lastTime       time.Time
+	unsupported    int
 }
 
 func newSession(ref collector.SourceRef, cursor collector.SourceCursor, rewritten bool) *session {
@@ -123,18 +123,32 @@ func newSession(ref collector.SourceRef, cursor collector.SourceCursor, rewritte
 		native.DecodeContinuation(cursor, &saved)
 	}
 	s := &session{
-		ref:     ref,
-		cursor:  cursor,
-		session: native.NewCollectedSession(collectorKind, ref),
-		tools:   native.NewToolLedger(saved.Tools),
-		model:   boundedModel(saved.Model),
+		ref:            ref,
+		cursor:         cursor,
+		session:        native.NewCollectedSession(collectorKind, ref),
+		tools:          native.NewToolLedger(saved.Tools),
+		modelOffset:    saved.ModelOffset,
+		hasModelOffset: saved.HasModelOffset,
 	}
 	if cursor.Session != nil {
 		copied := *cursor.Session
 		s.session = &copied
 	}
 	s.lastTime = s.session.StartedAt
+	if s.hasModelOffset {
+		s.model = reconstructModel(ref.Path, s.modelOffset, cursor.FileID)
+	}
 	return s
+}
+
+func (s *session) recordModel(model string, record collector.Record) {
+	model = boundedModel(model)
+	if model == "" {
+		return
+	}
+	s.model = model
+	s.modelOffset = record.Offset
+	s.hasModelOffset = true
 }
 
 func (s *session) Decode(record collector.Record, ctx collector.DecodeRecordContext) (collector.DecodeStep, error) {
@@ -167,24 +181,20 @@ func (s *session) decode(object native.JSONObject, record collector.Record, occu
 	}
 	switch native.FieldString(object, "type") {
 	case "session.start":
-		s.decodeStart(data)
+		s.decodeStart(record, data)
 	case "session.resume":
 		if context := native.Nested(data, "context"); context != nil {
 			if branch := native.FieldString(context, "branch"); branch != "" {
 				s.session.GitBranch = branch
 			}
 		}
-		if model := native.FieldString(data, "selectedModel"); model != "" {
-			s.model = boundedModel(model)
-		}
+		s.recordModel(native.FieldString(data, "selectedModel"), record)
 	case "session.context_changed":
 		if branch := native.FieldString(data, "branch"); branch != "" {
 			s.session.GitBranch = branch
 		}
 	case "session.model_change":
-		if model := native.FieldString(data, "newModel"); model != "" {
-			s.model = boundedModel(model)
-		}
+		s.recordModel(native.FieldString(data, "newModel"), record)
 	case "user.message":
 		s.decodeUserMessage(object, data, occurredAt, step)
 	case "assistant.message":
@@ -210,7 +220,7 @@ func (s *session) decode(object native.JSONObject, record collector.Record, occu
 	}
 }
 
-func (s *session) decodeStart(data native.JSONObject) {
+func (s *session) decodeStart(record collector.Record, data native.JSONObject) {
 	if id := native.FieldString(data, "sessionId"); id != "" {
 		s.session.NativeSessionID = id
 	}
@@ -230,9 +240,7 @@ func (s *session) decodeStart(data native.JSONObject) {
 			s.lastTime = started
 		}
 	}
-	if model := native.FieldString(data, "selectedModel"); model != "" {
-		s.model = boundedModel(model)
-	}
+	s.recordModel(native.FieldString(data, "selectedModel"), record)
 }
 
 func (s *session) decodeUserMessage(object, data native.JSONObject, occurredAt time.Time, step *collector.DecodeStep) {
@@ -256,10 +264,6 @@ func (s *session) decodeAssistantMessage(record collector.Record, object, data n
 		s.unsupported++
 		return
 	}
-	if model := native.FieldString(data, "model"); model != "" {
-		s.model = boundedModel(model)
-	}
-	model := s.model
 	parentID := native.FieldString(data, "originatingMessageId")
 	chunkCount := int(native.FieldInt(data, "chunkCount"))
 	chunkIndex := int(native.FieldInt(data, "chunkIndex"))
@@ -268,10 +272,24 @@ func (s *session) decodeAssistantMessage(record collector.Record, object, data n
 
 	rawRequests := native.FieldRaw(data, "toolRequests")
 	requests, requestsOK := native.BlocksOf(rawRequests)
+	content := native.FieldString(data, "content")
+	deferredPending := ctx.Deferred != nil && ctx.Deferred.Total() > 0
+	isFinalChunk := chunkCount > 1 && hasChunkIndex && len(requests) == 0 && agentID == "" && !ctx.IsolatedOversized && chunkIndex >= chunkCount-1
+	if deferredPending && (ctx.IsolatedOversized || (strings.TrimSpace(content) != "" && isFinalChunk)) {
+		// Flush queued earlier chunks at the pre-record boundary before
+		// mutating model state or consuming this record; HoldAfterFlush rewinds
+		// to this record so the next pass emits it as an ordinary draft with
+		// exact checkpoints and zero partial-ACK duplicate replay.
+		step.Flush = &collector.FlushRequest{All: true}
+		step.HoldAfterFlush = true
+		return
+	}
+
+	s.recordModel(native.FieldString(data, "model"), record)
+	model := s.model
 	if len(rawRequests) > 0 && string(rawRequests) != "null" && !requestsOK {
 		s.unsupported++
 	}
-	content := native.FieldString(data, "content")
 	if strings.TrimSpace(content) != "" {
 		entryIndex := chunkIndex
 		if !hasChunkIndex {
@@ -286,11 +304,7 @@ func (s *session) decodeAssistantMessage(record collector.Record, object, data n
 			StructuredPayload: chunkPayloadMetadata(entryIndex, chunkCount),
 			OccurredAt:        occurredAt,
 		}
-		// A response split across records by reasoning boundary is held until
-		// its last chunk (or scan end), so a partial response never materializes
-		// as a complete assistant turn. Tool-bearing and isolated oversized
-		// records are never deferred.
-		if chunkCount > 1 && hasChunkIndex && len(requests) == 0 && agentID == "" && !ctx.IsolatedOversized {
+		if chunkCount > 1 && hasChunkIndex && len(requests) == 0 && agentID == "" && !ctx.IsolatedOversized && chunkIndex < chunkCount-1 {
 			payload, _ := json.Marshal(chunkPayload{
 				Index: chunkIndex,
 				Count: chunkCount,
@@ -301,9 +315,6 @@ func (s *session) decodeAssistantMessage(record collector.Record, object, data n
 				Group:   chunkGroup,
 				Payload: payload,
 			})
-			if chunkIndex >= chunkCount-1 {
-				step.Flush = &collector.FlushRequest{Group: chunkFlushGate}
-			}
 		} else {
 			step.Drafts = append(step.Drafts, draft)
 		}
@@ -316,29 +327,7 @@ func (s *session) decodeAssistantMessage(record collector.Record, object, data n
 			s.unsupported++
 			continue
 		}
-		structured := native.NormalizeArguments(native.FieldRaw(request, "arguments"))
-		mcp := native.FieldString(request, "mcpServerName") != "" || native.FieldString(request, "mcpToolName") != ""
-		class := copilotToolClass(name, mcp, structured)
-		extracted := native.ExtractToolTargets(name, structured, class == collector.ToolClassFile && native.NameIn(name, writeToolNames))
-		s.tools.Record(callID, record, native.ToolCallInfo{
-			Name:     name,
-			Class:    class,
-			Targets:  extracted.Targets,
-			Overflow: extracted.Overflow,
-		})
-		step.Drafts = append(step.Drafts, collector.TurnDraft{
-			NativeEntryID:     callID,
-			ParentEntryID:     messageID,
-			Role:              collector.RoleToolCall,
-			Model:             model,
-			ToolName:          name,
-			ToolClass:         class,
-			StructuredPayload: structured,
-			FilesTouched:      native.TargetPaths(extracted.Targets),
-			ToolTargets:       extracted.Targets,
-			TargetOverflow:    extracted.Overflow,
-			OccurredAt:        occurredAt,
-		})
+		s.appendToolCallDraft(record, callID, messageID, model, name, request, occurredAt, step)
 	}
 }
 
@@ -350,29 +339,34 @@ func (s *session) decodeToolStart(record collector.Record, data native.JSONObjec
 		return
 	}
 	if s.tools.Has(callID) {
-		// The assistant.message toolRequests entry is the canonical call row.
 		return
 	}
-	structured := native.NormalizeArguments(native.FieldRaw(data, "arguments"))
-	mcp := native.FieldString(data, "mcpServerName") != "" || native.FieldString(data, "mcpToolName") != ""
-	class := copilotToolClass(name, mcp, structured)
-	extracted := native.ExtractToolTargets(name, structured, class == collector.ToolClassFile && native.NameIn(name, writeToolNames))
-	s.tools.Record(callID, record, native.ToolCallInfo{
-		Name:     name,
-		Class:    class,
-		Targets:  extracted.Targets,
-		Overflow: extracted.Overflow,
-	})
+	model := native.FirstNonEmpty(native.FieldString(data, "model"), s.model)
+	s.appendToolCallDraft(record, callID, "", model, name, data, occurredAt, step)
+}
+
+func (s *session) appendToolCallDraft(
+	record collector.Record,
+	callID, parentID, model, name string,
+	fields native.JSONObject,
+	occurredAt time.Time,
+	step *collector.DecodeStep,
+) {
+	structured := native.NormalizeArguments(native.FieldRaw(fields, "arguments"))
+	mcp := native.FieldString(fields, "mcpServerName") != "" || native.FieldString(fields, "mcpToolName") != ""
+	info := copilotCallInfo(name, mcp, structured)
+	s.tools.Record(callID, record, info)
 	step.Drafts = append(step.Drafts, collector.TurnDraft{
 		NativeEntryID:     callID,
+		ParentEntryID:     parentID,
 		Role:              collector.RoleToolCall,
-		Model:             native.FirstNonEmpty(native.FieldString(data, "model"), s.model),
-		ToolName:          name,
-		ToolClass:         class,
+		Model:             model,
+		ToolName:          info.Name,
+		ToolClass:         info.Class,
 		StructuredPayload: structured,
-		FilesTouched:      native.TargetPaths(extracted.Targets),
-		ToolTargets:       extracted.Targets,
-		TargetOverflow:    extracted.Overflow,
+		FilesTouched:      native.TargetPaths(info.Targets),
+		ToolTargets:       info.Targets,
+		TargetOverflow:    info.Overflow,
 		OccurredAt:        occurredAt,
 	})
 }
@@ -589,9 +583,41 @@ func cloneSession(session *collector.CollectedSession) *collector.CollectedSessi
 }
 
 func (s *session) Continuation() collector.DecoderState {
-	return native.EncodeContinuation(continuation{Tools: s.tools, Model: s.model})
+	return native.EncodeContinuation(continuation{
+		Tools:          s.tools,
+		ModelOffset:    s.modelOffset,
+		HasModelOffset: s.hasModelOffset,
+	})
 }
 
 func (s *session) Session() *collector.CollectedSession { return s.session }
 
 func (s *session) Unsupported() int { return s.unsupported + s.tools.LostCount() }
+
+func reconstructModel(path string, offset int64, expectedFileID string) string {
+	if path == "" || offset < 0 {
+		return ""
+	}
+	line, err := native.ReadRecordAt(path, offset, expectedFileID)
+	if err != nil {
+		return ""
+	}
+	object, ok := native.DecodeObject(line)
+	if !ok {
+		return ""
+	}
+	data := native.Nested(object, "data")
+	if data == nil {
+		return ""
+	}
+	switch native.FieldString(object, "type") {
+	case "session.start", "session.resume":
+		return boundedModel(native.FieldString(data, "selectedModel"))
+	case "session.model_change":
+		return boundedModel(native.FieldString(data, "newModel"))
+	case "assistant.message":
+		return boundedModel(native.FieldString(data, "model"))
+	default:
+		return ""
+	}
+}
