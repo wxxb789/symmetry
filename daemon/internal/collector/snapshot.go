@@ -179,6 +179,21 @@ func DecodeSnapshotSource(
 		return ParseDelta{}, fmt.Errorf("%w: persisted row ledger exceeds %d rows", ErrSnapshotBudgetExceeded, maxSnapshotRowBudget)
 	}
 
+	// Continuation carries the source watermark for rows that are durably
+	// committed. While more changed rows remain uncommitted, ONLY this page's
+	// rows may advance it: unchanged rows can carry newer versions, and letting
+	// them advance the watermark would push it past older uncommitted rows,
+	// whose next-poll window (watermark - overlap) would then exclude them
+	// permanently. Changed rows are sorted ascending, so this page's rows are
+	// always at or below every uncommitted row.
+	continuationRows := committedRows
+	if more {
+		continuationRows = make([]SnapshotRow, 0, len(page))
+		for _, win := range page {
+			continuationRows = append(continuationRows, win.row)
+		}
+	}
+
 	delta := ParseDelta{
 		IncarnationSeq: incarnation,
 		Turns:          drafts,
@@ -189,7 +204,7 @@ func DecodeSnapshotSource(
 		More:           more,
 		RowDigests:     committed,
 		PrunedRowKeys:  pruned,
-		Continuation:   generation.Continuation(committedRows),
+		Continuation:   generation.Continuation(continuationRows),
 		Session:        overlaySnapshotSession(session.Session(), generation.Session()),
 		Unsupported:    session.Unsupported(),
 	}

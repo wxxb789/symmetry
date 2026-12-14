@@ -229,11 +229,17 @@ func (b *lineBuilder) finishFlush(req FlushRequest) (bool, error) {
 		if !ok {
 			return b.flush(req, b.stableOffset, b.stablePrefix, b.stableTail)
 		}
+		// Mutate a working copy of the queue: a transient failure anywhere in
+		// this loop MUST leave b.queue, b.drafts, b.marks, and decoder credits
+		// completely untouched, so no carried segment is dropped when a later
+		// sibling is retried by a future scan.
+		queue := cloneDeferred(b.queue)
 		var carriedDrafts []TurnDraft
 		var carriedMarks []turnSourceMark
 		var emitted []DeferredSegment
 		var retired []deferredIdentity
-		for _, segment := range cloneDeferred(b.queue) {
+		unsupp := 0
+		for _, segment := range cloneDeferred(queue) {
 			id := deferredIdentityOf(segment)
 			if _, ok := b.carried[id]; !ok || !segmentMatchesFlush(segment, req) {
 				continue
@@ -241,9 +247,9 @@ func (b *lineBuilder) finishFlush(req FlushRequest) (bool, error) {
 			line, err := b.recordLine(segment)
 			if err != nil {
 				if errors.Is(err, ErrDeferredTerminal) {
-					b.queue = removeDeferredIdentity(b.queue, id)
+					queue = removeDeferredIdentity(queue, id)
 					retired = append(retired, id)
-					b.unsupp++
+					unsupp++
 					continue
 				}
 				return true, nil
@@ -253,12 +259,12 @@ func (b *lineBuilder) finishFlush(req FlushRequest) (bool, error) {
 				if errors.Is(err, ErrDeferredTransient) {
 					return true, nil
 				}
-				b.queue = removeDeferredIdentity(b.queue, id)
+				queue = removeDeferredIdentity(queue, id)
 				retired = append(retired, id)
-				b.unsupp++
+				unsupp++
 				continue
 			}
-			b.queue = removeDeferredIdentity(b.queue, id)
+			queue = removeDeferredIdentity(queue, id)
 			draft := b.deferredDraft(segment, materialized, b.start.CommittedOffset, b.start.PrefixSHA256, b.start.TailSHA256, b.start.Session)
 			carriedDrafts = append(carriedDrafts, draft)
 			carriedMarks = append(carriedMarks, turnSourceMark{
@@ -269,10 +275,15 @@ func (b *lineBuilder) finishFlush(req FlushRequest) (bool, error) {
 				continuation:    draft.RecordContinuation,
 				session:         draft.RecordSession,
 				deferred:        true,
-				deferredQueue:   cloneDeferred(b.queue),
+				deferredQueue:   cloneDeferred(queue),
 			})
 			emitted = append(emitted, segment)
 		}
+		// The carried loop completed without a transient failure: commit the
+		// queue removals, unsupported count, credits, drafts, and marks
+		// atomically.
+		b.queue = queue
+		b.unsupp += unsupp
 		removedIDs := make(map[deferredIdentity]struct{}, len(emitted)+len(retired))
 		for _, segment := range emitted {
 			removedIDs[deferredIdentityOf(segment)] = struct{}{}

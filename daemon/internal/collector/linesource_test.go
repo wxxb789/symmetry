@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -287,5 +288,288 @@ func TestDecodeSnapshotSourceRejectsCumulativeOverBudgetNewRows(t *testing.T) {
 	_, err := DecodeSnapshotSource(context.Background(), ref, SourceCursor{SourceID: "src", RowDigests: existing}, src, plainSnapshotDecoder{})
 	if !errors.Is(err, ErrSnapshotBudgetExceeded) {
 		t.Fatalf("expected ErrSnapshotBudgetExceeded, got %v", err)
+	}
+}
+
+// budgetOverflowDecoder queues a controller-selected number of deferred
+// segments (or one oversized payload) to exercise the durable queue bounds.
+type budgetOverflowDecoder struct {
+	segments int
+	payload  int
+}
+
+func (d budgetOverflowDecoder) Kind() string { return "overflow" }
+
+func (d budgetOverflowDecoder) Open(SourceRef, SourceCursor, bool) (DecoderSession, error) {
+	return budgetOverflowSession{decoder: d}, nil
+}
+
+type budgetOverflowSession struct {
+	decoder budgetOverflowDecoder
+}
+
+func (s budgetOverflowSession) Decode(Record, DecodeRecordContext) (DecodeStep, error) {
+	segments := make([]DeferredSegment, 0, s.decoder.segments)
+	for i := range s.decoder.segments {
+		segment := DeferredSegment{Key: fmt.Sprintf("k-%d", i), Group: "g"}
+		if s.decoder.payload > 0 {
+			segment.Payload = json.RawMessage(`"` + strings.Repeat("p", s.decoder.payload) + `"`)
+		}
+		segments = append(segments, segment)
+	}
+	return DecodeStep{Defer: segments}, nil
+}
+
+func (budgetOverflowSession) Continuation() DecoderState { return nil }
+func (budgetOverflowSession) Session() *CollectedSession { return nil }
+func (budgetOverflowSession) Unsupported() int           { return 0 }
+
+func TestDecodeLinesRejectsDeferredQueueBudgetOverflow(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "overflow.jsonl")
+	if err := os.WriteFile(path, []byte(`{"kind":"defer"}`+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ref := SourceRef{Kind: "overflow", SourceID: "src", Path: path, NativeSessionID: "s1"}
+	cursor := SourceCursor{SourceID: "src"}
+	t.Run("segment count", func(t *testing.T) {
+		_, err := DecodeLines(context.Background(), ref, cursor, budgetOverflowDecoder{segments: maxDeferredSegments + 1}, nil)
+		if !errors.Is(err, ErrDeferredBudgetExceeded) {
+			t.Fatalf("segment overflow error = %v, want ErrDeferredBudgetExceeded", err)
+		}
+	})
+	t.Run("byte budget", func(t *testing.T) {
+		_, err := DecodeLines(context.Background(), ref, cursor, budgetOverflowDecoder{segments: 1, payload: maxDeferredBytes}, nil)
+		if !errors.Is(err, ErrDeferredBudgetExceeded) {
+			t.Fatalf("byte overflow error = %v, want ErrDeferredBudgetExceeded", err)
+		}
+	})
+}
+
+// carriedTransientDecoder emits one ordinary draft per record, requests an
+// end-of-scan flush of every deferred segment, and materializes queued carried
+// segments verbatim.
+type carriedTransientDecoder struct{}
+
+func (carriedTransientDecoder) Kind() string { return "carried" }
+
+func (carriedTransientDecoder) Open(SourceRef, SourceCursor, bool) (DecoderSession, error) {
+	return carriedTransientSession{}, nil
+}
+
+type carriedTransientSession struct{}
+
+func (carriedTransientSession) Decode(record Record, _ DecodeRecordContext) (DecodeStep, error) {
+	return DecodeStep{Drafts: []TurnDraft{{
+		NativeEntryID: "page",
+		Role:          RoleUser,
+		Content:       string(record.Line),
+	}}}, nil
+}
+
+func (carriedTransientSession) Finish(bool, DecodeRecordContext) (DecodeStep, error) {
+	return DecodeStep{Flush: &FlushRequest{All: true}}, nil
+}
+
+func (carriedTransientSession) Materialize(segment DeferredSegment, line []byte) (Materialized, error) {
+	return Materialized{Draft: TurnDraft{NativeEntryID: segment.Key, Role: RoleAssistant, Content: string(line)}}, nil
+}
+
+func (carriedTransientSession) ApplyDeferredCredits([]DeferredSegment) {}
+
+func (carriedTransientSession) Reconcile(c DecoderState, _ []DeferredSegment) (DecoderState, error) {
+	return c, nil
+}
+
+func (carriedTransientSession) Continuation() DecoderState { return nil }
+func (carriedTransientSession) Session() *CollectedSession { return nil }
+func (carriedTransientSession) Unsupported() int           { return 0 }
+
+// TestFinishFlushTransientKeepsEveryCarriedSegmentQueued proves that a transient
+// native read for a later carried segment never removes an already-materialized
+// earlier carried segment from the queue, drafts, or marks, and that a later
+// retry still emits both carried segments in native order.
+func TestFinishFlushTransientKeepsEveryCarriedSegmentQueued(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "carried-transient.jsonl")
+	l1 := `{"kind":"plain","n":1}`
+	l2 := `{"kind":"plain","n":2}`
+	page := `{"kind":"plain","n":3}`
+	if err := os.WriteFile(path, []byte(strings.Join([]string{l1, l2, page}, "\n")+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	carried := []DeferredSegment{
+		{Key: "carried-1", Group: "g1", Offset: 0, EndOffset: int64(len(l1) + 1), SHA256: hashHex([]byte(l1))},
+		{Key: "carried-2", Group: "g1", Offset: int64(len(l1) + 1), EndOffset: int64(len(l1) + len(l2) + 2), SHA256: hashHex([]byte(l2))},
+	}
+	pageOffset := int64(len(l1) + len(l2) + 2)
+	pageDraft := TurnDraft{NativeEntryID: "page", Role: RoleUser, Content: page, SourceOffsetEnd: pageOffset}
+	builder := &lineBuilder{
+		ref:     SourceRef{Kind: "carried", SourceID: "src", Path: path, NativeSessionID: "s1"},
+		scan:    ScanResult{NextOffset: pageOffset + int64(len(page)+1), More: true},
+		decoder: carriedTransientDecoder{},
+		session: carriedTransientSession{},
+		start: SourceCursor{
+			SourceID:         "src",
+			IncarnationState: IncarnationState{CommittedOffset: pageOffset, Deferred: carried},
+		},
+		deferred:     carriedTransientSession{},
+		queue:        cloneDeferred(carried),
+		carried:      deferredIdentities(carried),
+		lines:        map[int64][]byte{},
+		drafts:       []TurnDraft{pageDraft},
+		marks:        []turnSourceMark{{offsetEnd: pageOffset}},
+		pageSeen:     true,
+		stableOffset: pageOffset,
+	}
+	readAt := ReadRecordAtFn
+	t.Cleanup(func() { ReadRecordAtFn = readAt })
+	ReadRecordAtFn = func(path string, offset int64, expectedFileID string) ([]byte, error) {
+		if offset == carried[1].Offset {
+			return nil, errors.New("injected transient read failure")
+		}
+		return readAt(path, offset, expectedFileID)
+	}
+
+	transient, err := builder.finishFlush(FlushRequest{All: true})
+	if err != nil {
+		t.Fatalf("finishFlush: %v", err)
+	}
+	if !transient {
+		t.Fatal("finishFlush did not report the injected transient read failure")
+	}
+	if len(builder.queue) != 2 ||
+		deferredIdentityOf(builder.queue[0]) != deferredIdentityOf(carried[0]) ||
+		deferredIdentityOf(builder.queue[1]) != deferredIdentityOf(carried[1]) {
+		t.Fatalf("partially materialized carried segment dropped from the queue: %+v", builder.queue)
+	}
+	if len(builder.drafts) != 1 || builder.drafts[0].Content != page {
+		t.Fatalf("drafts mutated on transient failure: %+v", builder.drafts)
+	}
+	if len(builder.marks) != 1 || builder.unsupp != 0 {
+		t.Fatalf("marks/unsupported mutated on transient failure: marks=%+v unsupp=%d", builder.marks, builder.unsupp)
+	}
+
+	// The retry after the transient read recovers must still emit both carried
+	// segments ahead of the already-decoded page draft.
+	ReadRecordAtFn = readAt
+	transient, err = builder.finishFlush(FlushRequest{All: true})
+	if err != nil || transient {
+		t.Fatalf("retry finishFlush = (%v, %v), want (false, nil)", transient, err)
+	}
+	if len(builder.queue) != 0 {
+		t.Fatalf("retry left carried segments queued: %+v", builder.queue)
+	}
+	if len(builder.drafts) != 3 || builder.drafts[0].Content != l1 || builder.drafts[1].Content != l2 || builder.drafts[2].Content != page {
+		t.Fatalf("retry drafts = %+v, want [l1 l2 page]", builder.drafts)
+	}
+}
+
+// watermarkingSnapshotSource mimics the SQLite adapter's continuation
+// semantics: OpenGeneration hides rows older than the overlap window of the
+// persisted watermark and Continuation persists the maximum updated_at of the
+// rows reported as committed.
+type watermarkingSnapshotSource struct {
+	rows     []SnapshotRow
+	lastRows []SnapshotRow
+}
+
+type watermarkingContinuation struct {
+	Watermark int64 `json:"wu,omitempty"`
+}
+
+const snapshotWatermarkOverlapMS = int64(5000)
+
+func (s *watermarkingSnapshotSource) OpenGeneration(_ context.Context, _ SourceRef, cursor SourceCursor) (SnapshotGeneration, error) {
+	var cont watermarkingContinuation
+	if len(cursor.Continuation) > 0 {
+		if err := json.Unmarshal(cursor.Continuation, &cont); err != nil {
+			return nil, err
+		}
+	}
+	visible := make([]SnapshotRow, 0, len(s.rows))
+	for _, row := range s.rows {
+		version, err := strconv.ParseInt(row.Version, 10, 64)
+		if err != nil {
+			return nil, err
+		}
+		if cont.Watermark > 0 && version < cont.Watermark-snapshotWatermarkOverlapMS {
+			continue
+		}
+		visible = append(visible, row)
+	}
+	return &watermarkingSnapshotGeneration{source: s, base: cont.Watermark, rows: visible}, nil
+}
+
+type watermarkingSnapshotGeneration struct {
+	source *watermarkingSnapshotSource
+	base   int64
+	rows   []SnapshotRow
+}
+
+func (g *watermarkingSnapshotGeneration) Rows(context.Context) ([]SnapshotRow, error) {
+	return g.rows, nil
+}
+func (g *watermarkingSnapshotGeneration) PageRows() int    { return 1 }
+func (g *watermarkingSnapshotGeneration) PageBytes() int64 { return -1 }
+func (g *watermarkingSnapshotGeneration) Continuation(committed []SnapshotRow) json.RawMessage {
+	g.source.lastRows = append([]SnapshotRow(nil), committed...)
+	maxUpdated := g.base
+	for _, row := range committed {
+		if updatedMS, err := strconv.ParseInt(row.Version, 10, 64); err == nil && updatedMS > maxUpdated {
+			maxUpdated = updatedMS
+		}
+	}
+	encoded, err := json.Marshal(watermarkingContinuation{Watermark: maxUpdated})
+	if err != nil {
+		panic(err)
+	}
+	return encoded
+}
+func (g *watermarkingSnapshotGeneration) Session() *CollectedSession { return nil }
+func (g *watermarkingSnapshotGeneration) FileID() string             { return "fid-watermark" }
+func (g *watermarkingSnapshotGeneration) Prunable() bool             { return false }
+func (g *watermarkingSnapshotGeneration) Close() error               { return nil }
+
+// TestDecodeSnapshotSourceWatermarkDoesNotHideUncommittedOlderRows proves a
+// paged poll cannot advance the source watermark past an older still-uncommitted
+// changed row just because a newer unchanged row already exists.
+func TestDecodeSnapshotSourceWatermarkDoesNotHideUncommittedOlderRows(t *testing.T) {
+	first := SnapshotRow{ID: "r-first", Version: "0000000001000", Line: []byte(`{"n":1}`)}
+	older := SnapshotRow{ID: "r-older", Version: "0000000002000", Line: []byte(`{"n":2}`)}
+	newer := SnapshotRow{ID: "r-newer", Version: "0000000099000", Line: []byte(`{"n":3}`)}
+	src := &watermarkingSnapshotSource{rows: []SnapshotRow{first, older, newer}}
+	ref := SourceRef{Kind: "snap", SourceID: "src", NativeSessionID: "s1"}
+	cursor := SourceCursor{
+		SourceID: "src",
+		RowDigests: map[string]RowDigest{
+			snapshotRowKey(newer.ID): {Digest: hashHex(newer.Line)},
+		},
+	}
+	page1, err := DecodeSnapshotSource(context.Background(), ref, cursor, src, plainSnapshotDecoder{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !page1.More || len(page1.Turns) != 1 || page1.Turns[0].Content != string(first.Line) {
+		t.Fatalf("page 1 = more:%v turns:%+v", page1.More, page1.Turns)
+	}
+	if len(src.lastRows) != 1 || src.lastRows[0].ID != first.ID {
+		t.Fatalf("page 1 reported unchanged or uncommitted rows as committed: %+v", src.lastRows)
+	}
+	cursor = SourceCursor{
+		SourceID: "src",
+		IncarnationState: IncarnationState{
+			FileID:       page1.FileID,
+			Continuation: page1.Continuation,
+		},
+		RowDigests: page1.RowDigests,
+	}
+	page2, err := DecodeSnapshotSource(context.Background(), ref, cursor, src, plainSnapshotDecoder{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if page2.More {
+		t.Fatalf("page 2 = more:true, want the remaining older changed row")
+	}
+	if len(page2.Turns) != 1 || page2.Turns[0].Content != string(older.Line) {
+		t.Fatalf("older uncommitted row was dropped after the watermark advanced: %+v", page2.Turns)
 	}
 }

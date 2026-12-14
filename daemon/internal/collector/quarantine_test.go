@@ -286,3 +286,101 @@ func (p *fixedProvider) ParseIncremental(_ context.Context, _ SourceRef, cursor 
 type discardUploader struct{}
 
 func (discardUploader) Upload(context.Context, EncodedBatch) error { return nil }
+
+// failingStageStore delegates to the in-memory store but can fail the exact
+// durable write that a quarantine receipt must wait for.
+type failingStageStore struct {
+	*MemoryCursorStore
+	failSave        bool
+	failStageOutbox bool
+}
+
+func (s *failingStageStore) Save(ctx context.Context, cursor SourceCursor, expectedRevision uint64) error {
+	if s.failSave {
+		return errors.New("injected cursor save failure")
+	}
+	return s.MemoryCursorStore.Save(ctx, cursor, expectedRevision)
+}
+
+func (s *failingStageStore) StageOutbox(ctx context.Context, stage OutboxStage, expectedRevision uint64) error {
+	if s.failStageOutbox {
+		return errors.New("injected stage outbox failure")
+	}
+	return s.MemoryCursorStore.StageOutbox(ctx, stage, expectedRevision)
+}
+
+// TestEngineQuarantineReceiptsRequireDurablePersistence proves deterministic
+// scrub quarantine receipts fire only after the page is durably saved or
+// staged: a failed cursor save or outbox stage must suppress them so a retry
+// cannot duplicate a receipt for the same page.
+func TestEngineQuarantineReceiptsRequireDurablePersistence(t *testing.T) {
+	poisonedOnly := ParseDelta{
+		IncarnationSeq: 1,
+		NextOffset:     100,
+		Turns:          []TurnDraft{{NativeEntryID: "e1", Role: RoleUser, Content: "poison-body"}},
+	}
+	poisonedWithNeighbor := ParseDelta{
+		IncarnationSeq: 1,
+		NextOffset:     100,
+		Turns: []TurnDraft{
+			{NativeEntryID: "e1", Role: RoleUser, Content: "clean-body", OccurredAt: time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)},
+			{NativeEntryID: "e2", Role: RoleUser, Content: "poison-body"},
+		},
+	}
+	scrubber := ScrubberFunc{TextE: func(text string) (string, error) {
+		if text == "poison-body" {
+			return "", errors.New("deterministic scrub rejection")
+		}
+		return text, nil
+	}}
+	runSync := func(t *testing.T, store CursorStore, delta ParseDelta) (int, error) {
+		t.Helper()
+		ref := SourceRef{Kind: "claude_code", SourceID: "fake:durable", Path: "unused", NativeSessionID: "native-1", ModifiedAt: time.Unix(0, 0).UTC()}
+		var receipts []QuarantineRequest
+		engine, err := NewEngine(EngineOptions{
+			Providers:    []Provider{&fixedProvider{ref: ref, deltaFor: func(SourceCursor) ParseDelta { return delta }}},
+			Authority:    allowAllAuthority{},
+			Scrubber:     scrubber,
+			Uploader:     &discardUploader{},
+			Cursors:      store,
+			OnQuarantine: func(request QuarantineRequest) { receipts = append(receipts, request) },
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		syncErr := engine.Sync(context.Background())
+		return len(receipts), syncErr
+	}
+
+	t.Run("cursor save failure suppresses receipts", func(t *testing.T) {
+		store := &failingStageStore{MemoryCursorStore: NewMemoryCursorStore(), failSave: true}
+		receipts, err := runSync(t, store, poisonedOnly)
+		if err == nil {
+			t.Fatal("Sync ignored the injected cursor save failure")
+		}
+		if receipts != 0 {
+			t.Fatalf("receipts = %d, want 0 before durable persistence", receipts)
+		}
+	})
+
+	t.Run("stage outbox failure suppresses receipts", func(t *testing.T) {
+		store := &failingStageStore{MemoryCursorStore: NewMemoryCursorStore(), failStageOutbox: true}
+		receipts, err := runSync(t, store, poisonedWithNeighbor)
+		if err == nil {
+			t.Fatal("Sync ignored the injected stage outbox failure")
+		}
+		if receipts != 0 {
+			t.Fatalf("receipts = %d, want 0 before durable staging", receipts)
+		}
+	})
+
+	t.Run("durable save still reports one receipt", func(t *testing.T) {
+		receipts, err := runSync(t, NewMemoryCursorStore(), poisonedOnly)
+		if err != nil {
+			t.Fatalf("Sync failed: %v", err)
+		}
+		if receipts != 1 {
+			t.Fatalf("receipts = %d, want 1", receipts)
+		}
+	})
+}

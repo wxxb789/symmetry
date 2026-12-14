@@ -114,6 +114,15 @@ func (e *Engine) reportQuarantine(request QuarantineRequest) {
 	e.onError(quarantineError(request))
 }
 
+// reportQuarantines surfaces deferred receipts only after the exact page that
+// produced them is durably persisted, so a transient failure or a failed
+// save/stage cannot duplicate receipts when the same page is re-parsed.
+func (e *Engine) reportQuarantines(requests []QuarantineRequest) {
+	for _, request := range requests {
+		e.reportQuarantine(request)
+	}
+}
+
 // lockSource serializes outbox stage mutations, discard/reconciliation, and
 // in-flight HTTP upload ownership for a single sourceID while allowing
 // discovery and upload of distinct sources to proceed independently.
@@ -642,9 +651,6 @@ func (e *Engine) syncSource(ctx context.Context, provider Provider, ref SourceRe
 		if err != nil {
 			return err
 		}
-		for _, request := range quarantined {
-			e.reportQuarantine(request)
-		}
 		next := SourceCursor{
 			SourceID:         ref.SourceID,
 			IncarnationState: state,
@@ -705,6 +711,9 @@ func (e *Engine) syncSource(ctx context.Context, provider Provider, ref SourceRe
 					if saveErr := e.cursors.Save(ctx, skipNext, cursor.Revision); saveErr != nil {
 						return fmt.Errorf("save cursor after skipping oversized line: %w", saveErr)
 					}
+					// The skip is durable now; only here may the deferred
+					// quarantine receipts fire.
+					e.reportQuarantines(quarantined)
 					if !delta.More || budgetExhausted {
 						return nil
 					}
@@ -717,14 +726,21 @@ func (e *Engine) syncSource(ctx context.Context, provider Provider, ref SourceRe
 				return fmt.Errorf("watermark: %w", err)
 			}
 			markOversizedBatchProvenance(delta, turns, marks, batches, watermarks)
-			if err := e.stageAndUpload(ctx, ref, authorization, cursor, next, batches, watermarks, isolatedOversized, delta.RetiredContinuation, delta.RetiredDeferred, delta.HasRetiredCont, uploadInline); err != nil {
+			stage, err := e.stageOutbox(ctx, ref, authorization, cursor, next, batches, watermarks, isolatedOversized, delta.RetiredContinuation, delta.RetiredDeferred, delta.HasRetiredCont)
+			if err != nil {
 				return err
 			}
+			// The page (cursor, batches, watermarks) is durably staged now;
+			// only here may the deferred quarantine receipts fire.
+			e.reportQuarantines(quarantined)
 			if !uploadInline {
 				// Decoupled discovery staged this source's batches cleanly;
 				// wait for the independent upload loop to settle them before
 				// reading the next page for this source.
 				return nil
+			}
+			if err := e.drainOutboxLocked(ctx, stage, false); err != nil {
+				return err
 			}
 			// P2-1: Stop at the 64 MiB local threshold (or isolated oversized
 			// line) per Sync poll instead of looping 32x (~2 GiB) in one Sync.
@@ -739,6 +755,9 @@ func (e *Engine) syncSource(ctx context.Context, provider Provider, ref SourceRe
 		if err := e.cursors.Save(ctx, next, cursor.Revision); err != nil {
 			return fmt.Errorf("save cursor: %w", err)
 		}
+		// The cursor advanced durably; only here may the deferred quarantine
+		// receipts fire.
+		e.reportQuarantines(quarantined)
 		if !delta.More || budgetExhausted {
 			return nil
 		}
@@ -746,9 +765,10 @@ func (e *Engine) syncSource(ctx context.Context, provider Provider, ref SourceRe
 	return nil
 }
 
-// stageAndUpload atomically reserves a stage for (sourceID, previous.Revision)
-// before the first send, then uploads and transactionally settles the final ACK.
-func (e *Engine) stageAndUpload(
+// stageOutbox atomically reserves a stage for (sourceID, previous.Revision).
+// A nil error means the page cursor, batches, and watermarks are durably
+// staged; uploading the stage is the caller's job.
+func (e *Engine) stageOutbox(
 	ctx context.Context,
 	ref SourceRef,
 	authorization Authorization,
@@ -760,15 +780,14 @@ func (e *Engine) stageAndUpload(
 	retiredCont json.RawMessage,
 	retiredDeferred []DeferredSegment,
 	hasRetiredCont bool,
-	uploadInline bool,
-) error {
+) (OutboxStage, error) {
 	safeNative, err := normalizeNativeID(e.scrubber, ref.NativeSessionID)
 	if err != nil {
-		return err
+		return OutboxStage{}, err
 	}
 	safeOwner, err := normalizeNativeID(e.scrubber, ref.OwnerSessionID)
 	if err != nil {
-		return err
+		return OutboxStage{}, err
 	}
 	authRef := OutboxAuthRef{
 		Kind:             ref.Kind,
@@ -793,12 +812,9 @@ func (e *Engine) stageAndUpload(
 		HasRetiredCont:      hasRetiredCont,
 	}
 	if err := e.cursors.StageOutbox(ctx, stage, previous.Revision); err != nil {
-		return fmt.Errorf("stage outbox: %w", err)
+		return OutboxStage{}, fmt.Errorf("stage outbox: %w", err)
 	}
-	if !uploadInline {
-		return nil
-	}
-	return e.drainOutboxLocked(ctx, stage, false)
+	return stage, nil
 }
 
 func (e *Engine) drainOutboxLocked(ctx context.Context, stage OutboxStage, clearBlockOnAck bool) error {
