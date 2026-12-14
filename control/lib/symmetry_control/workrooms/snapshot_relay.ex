@@ -412,11 +412,7 @@ defmodule SymmetryControl.Workrooms.SnapshotRelay do
 
     case read do
       {:ok, {version, diff}} when is_map(diff) ->
-        SymmetryControlWeb.Endpoint.broadcast(
-          "workroom:" <> payload["workroom_id"],
-          "room:diff_updated",
-          Map.merge(payload, %{"diff" => diff, "projection_version" => version})
-        )
+        Notify.diff_updated(payload["workroom_id"], Map.merge(payload, %{"diff" => diff, "projection_version" => version}))
 
       _ ->
         :ok

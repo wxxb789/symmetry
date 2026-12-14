@@ -2,7 +2,6 @@ defmodule SymmetryControlWeb.WorkroomController do
   use SymmetryControlWeb, :controller
 
   alias SymmetryControl.Workrooms.Admission
-  alias SymmetryControl.Workrooms.Messages
   alias SymmetryControl.Workrooms.Query
   alias SymmetryControl.Workrooms.Redaction
   alias SymmetryControl.Workrooms.SnapshotRelay
@@ -87,7 +86,7 @@ defmodule SymmetryControlWeb.WorkroomController do
 
   def subscribe_thread(conn, %{"workroom_id" => workroom_id, "thread_id" => thread_id}) do
     workroom_id
-    |> Messages.subscribe_thread(thread_id, conn.assigns.credential)
+    |> Threads.subscribe_thread(thread_id, conn.assigns.credential)
     |> then(&WireErrors.respond(conn, &1))
   end
 
@@ -95,7 +94,7 @@ defmodule SymmetryControlWeb.WorkroomController do
     case Protocol.decode(conn) do
       {:ok, body} ->
         workroom_id
-        |> Messages.summarize_thread(thread_id, conn.assigns.credential, body)
+        |> Threads.summarize_thread(thread_id, conn.assigns.credential, body)
         |> then(&WireErrors.respond(conn, &1))
 
       {:error, code, message} ->

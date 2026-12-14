@@ -193,4 +193,16 @@ defmodule SymmetryControl.Workrooms.ClaimsTest do
                runtime_epoch: 0
              })
   end
+
+  test "readonly runs cannot acquire the physical writer lock", ctx do
+    ro_run = run(ctx.instance, ctx.user, ctx.room, %{access_mode: "readonly"})
+
+    assert {:error, :run_not_writer} =
+             WriterLock.acquire!(ctx.worktree, instance_credential(ctx.instance), %{
+               run_id: ro_run.run_id,
+               claim_id: ro_run.claim_id,
+               generation: 1,
+               runtime_epoch: 0
+             })
+  end
 end

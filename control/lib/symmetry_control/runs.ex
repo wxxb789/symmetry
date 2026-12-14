@@ -25,7 +25,6 @@ defmodule SymmetryControl.Runs do
   alias SymmetryControl.UUID
   alias SymmetryControl.Workrooms.Approvals
   alias SymmetryControl.Workrooms.ChunkTracker
-  alias SymmetryControl.Workrooms.EventLog
   alias SymmetryControl.Workrooms.Notify
   alias SymmetryControl.Worktrees.WriterLock
 
@@ -95,7 +94,7 @@ defmodule SymmetryControl.Runs do
           ChunkTracker.settle_run(room_id, run_id, approval_events)
           Notify.room_state(room_id)
         else
-          Enum.each(approval_events, &EventLog.broadcast/1)
+          Notify.events(approval_events)
         end
 
         {:ok, {status, r}}
@@ -118,10 +117,10 @@ defmodule SymmetryControl.Runs do
           terminal_transition_id: transition_id,
           terminal_body_sha256: digest,
           terminal_body: body,
-          terminal_accepted_at: now(),
+          terminal_accepted_at: Clock.now(),
           active_turn_id: nil,
           active_turn_steer_mode: nil,
-          updated_at: now()
+          updated_at: Clock.now()
         ]
       )
 
@@ -184,7 +183,7 @@ defmodule SymmetryControl.Runs do
   end
 
   defp expire_pending_approvals!(nil, run_id) do
-    now_ts = now()
+    now_ts = Clock.now()
 
     Repo.update_all(
       from(a in "approval_requests",
@@ -254,7 +253,7 @@ defmodule SymmetryControl.Runs do
           |> Fence.verify_lease_token!(credential)
           |> Fence.verify_epoch!(attrs, :required)
 
-        if DateTime.after?(now(), fence.lease.expires_at) do
+        if DateTime.after?(Clock.now(), fence.lease.expires_at) do
           # P1-08: Lease expiry observed in the run lifecycle itself expires pending approvals
           # durably even when zero Phoenix Channels are open.
           approval_events = expire_pending_approvals!(fence.room, fence.run.id)
@@ -271,7 +270,7 @@ defmodule SymmetryControl.Runs do
         {:ok, :ok}
 
       {:ok, {:lease_expired, approval_events}} ->
-        Enum.each(approval_events, &EventLog.broadcast/1)
+        Notify.events(approval_events)
         {:error, :lease_expired}
 
       {:error, reason} ->
@@ -284,7 +283,7 @@ defmodule SymmetryControl.Runs do
       not is_nil(run.terminal_transition_id) -> Repo.rollback(:terminal_already_settled)
       request.current_generation != run.generation -> Repo.rollback(:ownership_lost)
       lease.claim_id != run.claim_id -> Repo.rollback(:ownership_lost)
-      DateTime.after?(now(), lease.expires_at) -> Repo.rollback(:lease_expired)
+      DateTime.after?(Clock.now(), lease.expires_at) -> Repo.rollback(:lease_expired)
       true -> :ok
     end
   end
@@ -297,7 +296,7 @@ defmodule SymmetryControl.Runs do
             r.id == type(^run.id, :binary_id) and is_nil(r.terminal_transition_id) and
               r.advisory_progress_seq <= ^attrs.observed_room_seq
         ),
-        set: [advisory_progress_seq: attrs.observed_room_seq, updated_at: now()]
+        set: [advisory_progress_seq: attrs.observed_room_seq, updated_at: Clock.now()]
       )
 
     case updated do
@@ -414,7 +413,7 @@ defmodule SymmetryControl.Runs do
                   fidelity: body["fidelity"],
                   stop_receipt_body: body,
                   stop_receipt_sha256: stop_digest,
-                  updated_at: now()
+                  updated_at: Clock.now()
                 ]
               )
 
@@ -541,11 +540,8 @@ defmodule SymmetryControl.Runs do
 
   defp stop_proof_matches_fence?(_proof, _owner_fence), do: false
 
-  defp valid_fence?(%{"claim_id" => claim_id, "generation" => gen, "runtime_epoch" => epoch})
-       when is_binary(claim_id) and is_integer(gen) and gen >= 1 and is_integer(epoch) and epoch >= 0 do
-    match?({:ok, _}, Ecto.UUID.cast(claim_id))
-  end
-
+  defp valid_fence?(%{"claim_id" => cid, "generation" => gen, "runtime_epoch" => epoch}),
+    do: WriterLock.valid_fence?(cid, gen, epoch)
   defp valid_fence?(_fence), do: false
 
   @doc """
@@ -573,6 +569,4 @@ defmodule SymmetryControl.Runs do
 
     :ok
   end
-
-  defp now, do: DateTime.truncate(DateTime.utc_now(), :microsecond)
 end

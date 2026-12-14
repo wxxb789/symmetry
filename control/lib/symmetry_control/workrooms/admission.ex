@@ -393,14 +393,19 @@ defmodule SymmetryControl.Workrooms.Admission do
   end
 
   defp bind_writer_claim!(claim, run_id, claim_id, generation, session, launch_id, receipt_id) do
-    WriterLock.bind_owner!(claim, run_id, %{
-      "claim_id" => claim_id,
-      "generation" => generation,
-      "runtime_epoch" => 0,
-      "owner_session_id" => session,
-      "launch_id" => launch_id,
-      "receipt_id" => receipt_id
-    })
+    WriterLock.bind_owner!(
+      claim,
+      run_id,
+      WriterLock.fence(%{
+        run_id: run_id,
+        claim_id: claim_id,
+        generation: generation,
+        runtime_epoch: 0,
+        owner_session_id: session,
+        launch_id: launch_id,
+        receipt_id: receipt_id
+      })
+    )
   end
 
   defp next_generation!(request) do

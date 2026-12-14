@@ -12,7 +12,6 @@ defmodule SymmetryControl.Workrooms.Messages do
   import Ecto.Query
 
   alias SymmetryControl.Accounts.Credential
-  alias SymmetryControl.CanonicalJson
   alias SymmetryControl.Clock
   alias SymmetryControl.Execution.Fence
   alias SymmetryControl.Params
@@ -112,10 +111,6 @@ defmodule SymmetryControl.Workrooms.Messages do
 
   def promote(_workroom_id, _credential, _attrs), do: {:error, :unauthorized_credential_class}
 
-  defdelegate open_thread(workroom_id, credential, attrs), to: Threads
-  defdelegate subscribe_thread(workroom_id, thread_id, credential), to: Threads
-  defdelegate summarize_thread(workroom_id, thread_id, credential, attrs), to: Threads
-
   @spec post_message(String.t(), Credential.t(), map()) :: {:ok, map()} | {:error, term()}
   def post_message(workroom_id, credential, attrs) do
     if credential.kind == :user_session do
@@ -142,160 +137,180 @@ defmodule SymmetryControl.Workrooms.Messages do
       readonly_targets = attrs |> Params.get(:readonly_targets, []) |> List.wrap() |> MapSet.new()
       sorted_readonly_targets = readonly_targets |> MapSet.to_list() |> Enum.sort()
 
-      req_digest =
-        CanonicalJson.sha256(%{
+      cmd_attrs = %{
+        actor_user_id: author_user_id,
+        client_command_id: if(human?, do: client_msg_id),
+        digest: %{
           "body" => body,
           "thread_id" => thread_input,
           "client_msg_id" => client_msg_id,
           "readonly_targets" => sorted_readonly_targets
-        })
+        }
+      }
 
-      result =
-        Repo.transaction(fn ->
-          {_task, room} = Command.lock_task_and_room!(workroom_id)
-          if human?, do: RoomAccess.authorize_room_member!(room, credential)
-          thread_id = Threads.validate_thread!(room, thread_input)
-
-          case existing_message(room.id, author_user_id, client_msg_id, req_digest) do
-            :conflict ->
-              Repo.rollback(:idempotency_conflict)
-
-            %{seq: seq, event: stored_event, receipt: stored_receipt} ->
-              %{
-                replayed: true,
-                event: nil,
-                seq: seq,
-                event_id: stored_event["id"],
-                client_msg_id: client_msg_id,
-                dispositions:
-                  Map.get(stored_receipt || %{}, "dispositions", get_in(stored_event, ["payload", "dispositions"]) || %{}),
-                room_seq: Map.get(stored_receipt || %{}, "room_seq", seq),
-                epoch_id: Map.get(stored_receipt || %{}, "epoch_id", room.epoch_id)
-              }
-
-            nil ->
-              mentions = Mentions.extract(body)
-              targets = targets(human?, thread_id, mentions, room, body)
-              epoch_id = room.epoch_id + 1
-              hops = if human?, do: room.max_agent_hops, else: 0
-              epoch_kind = if human?, do: "human", else: "automation"
-
-              Repo.update_all(
-                from(w in "workrooms", where: w.id == type(^room.id, :binary_id) and w.room_seq == ^room.room_seq),
-                set: [
-                  epoch_id: epoch_id,
-                  epoch_kind: epoch_kind,
-                  agent_hops_remaining: hops,
-                  updated_at: Clock.now()
-                ]
-              )
-
-              next_seq = room.room_seq + 1
-
-              {dispositions, commands} =
-                Enum.reduce(targets, {%{}, []}, fn target, {dispositions, commands} ->
-                  mode = target_access_mode(target, readonly_targets)
-
-                  {disposition, command} =
-                    dispatch_target!(room, next_seq, target, mode, body, epoch_id, credential)
-
-                  command = if command, do: [command | commands], else: commands
-                  {Map.put(dispositions, target, disposition), command}
-                end)
-
-              payload =
-                then(
-                  %{
-                    "body" => body,
-                    "mentions" => mentions,
-                    "dispositions" => dispositions,
-                    "origin" => if(human?, do: "human", else: "automation")
-                  },
-                  fn p ->
-                    p
-                  end
-                )
-
-              event =
-                EventLog.append!(%{room | epoch_id: epoch_id, epoch_kind: epoch_kind}, %{
-                  kind: "message",
-                  thread_id: thread_id,
-                  client_msg_id: client_msg_id,
-                  author_kind: author_kind,
-                  author_user_id: author_user_id,
-                  payload: payload
-                })
-
-              notified_followers =
-                if thread_id do
-                  Threads.notify_followers!(room.id, thread_id, event["seq"], author_user_id)
-                else
-                  []
-                end
-
-              event =
-                if notified_followers == [] do
-                  event
-                else
-                  updated_payload = Map.put(event["payload"], "notified_user_ids", notified_followers)
-
-                  Repo.update_all(
-                    from(e in "room_events",
-                      where: e.workroom_id == type(^room.id, :binary_id) and e.seq == ^event["seq"]
-                    ),
-                    set: [payload: updated_payload]
-                  )
-
-                  Map.put(event, "payload", updated_payload)
-                end
-
-              stored = %{
-                "seq" => event["seq"],
-                "event_id" => event["id"],
-                "dispositions" => dispositions,
-                "room_seq" => event["seq"],
-                "epoch_id" => epoch_id
-              }
-
-              if human? do
-                Command.store_receipt!(
-                  room.id,
-                  author_user_id,
-                  "post_message",
-                  client_msg_id,
-                  req_digest,
-                  stored
-                )
-              end
-
-              %{
-                replayed: false,
-                event: event,
-                seq: event["seq"],
-                event_id: event["id"],
-                client_msg_id: client_msg_id,
-                dispositions: dispositions,
-                commands: Enum.reverse(commands),
-                room_id: room.id,
-                room_seq: event["seq"],
-                epoch_id: epoch_id,
-                notified_user_ids: notified_followers
-              }
-          end
-        end)
-
-      case result do
-        {:ok, %{event: event} = receipt} ->
-          if event, do: Notify.event(event)
-          Enum.each(Map.get(receipt, :commands, []), &Notify.run_command(receipt.room_id, &1))
-          {:ok, receipt}
-
-        {:ok, receipt} ->
-          {:ok, receipt}
-
-        {:error, reason} ->
-          {:error, reason}
+      {:workroom, workroom_id}
+      |> Command.run(
+        credential,
+        "post_message",
+        cmd_attrs,
+        fn ctx ->
+          if human?, do: RoomAccess.authorize_room_member!(ctx.room, credential)
+          :ok
+        end,
+        fn ctx ->
+          apply_post_message(
+            ctx.room,
+            credential,
+            author_kind,
+            author_user_id,
+            body,
+            client_msg_id,
+            thread_input,
+            readonly_targets,
+            human?
+          )
+        end
+      )
+      |> case do
+        {:ok, stored} -> {:ok, post_message_receipt(stored, client_msg_id)}
+        {:error, reason} -> {:error, reason}
       end
+    end
+  end
+
+  defp apply_post_message(
+         room,
+         credential,
+         author_kind,
+         author_user_id,
+         body,
+         client_msg_id,
+         thread_input,
+         readonly_targets,
+         human?
+       ) do
+    thread_id = Threads.validate_thread!(room, thread_input)
+
+    case existing_event_by_client_msg_id(room.id, author_user_id, client_msg_id) do
+      %{seq: seq, event: stored_event} ->
+        stored = %{
+          "seq" => seq,
+          "event_id" => stored_event["id"],
+          "dispositions" => get_in(stored_event, ["payload", "dispositions"]) || %{},
+          "room_seq" => seq,
+          "epoch_id" => room.epoch_id
+        }
+
+        {:replay_store, stored, stored, []}
+
+      nil ->
+        mentions = Mentions.extract(body)
+        targets = targets(human?, thread_id, mentions, room, body)
+        epoch_id = room.epoch_id + 1
+        hops = if human?, do: room.max_agent_hops, else: 0
+        epoch_kind = if human?, do: "human", else: "automation"
+
+        Repo.update_all(
+          from(w in "workrooms", where: w.id == type(^room.id, :binary_id) and w.room_seq == ^room.room_seq),
+          set: [
+            epoch_id: epoch_id,
+            epoch_kind: epoch_kind,
+            agent_hops_remaining: hops,
+            updated_at: Clock.now()
+          ]
+        )
+
+        next_seq = room.room_seq + 1
+
+        {dispositions, commands} =
+          Enum.reduce(targets, {%{}, []}, fn target, {dispositions, commands} ->
+            mode = target_access_mode(target, readonly_targets)
+            {disposition, command} = dispatch_target!(room, next_seq, target, mode, body, epoch_id, credential)
+            command = if command, do: [command | commands], else: commands
+            {Map.put(dispositions, target, disposition), command}
+          end)
+
+        payload = %{
+          "body" => body,
+          "mentions" => mentions,
+          "dispositions" => dispositions,
+          "origin" => if(human?, do: "human", else: "automation")
+        }
+
+        event =
+          EventLog.append!(%{room | epoch_id: epoch_id, epoch_kind: epoch_kind}, %{
+            kind: "message",
+            thread_id: thread_id,
+            client_msg_id: client_msg_id,
+            author_kind: author_kind,
+            author_user_id: author_user_id,
+            payload: payload
+          })
+
+        notified_followers =
+          if thread_id, do: Threads.notify_followers!(room.id, thread_id, event["seq"], author_user_id), else: []
+
+        event =
+          if notified_followers == [] do
+            event
+          else
+            updated_payload = Map.put(event["payload"], "notified_user_ids", notified_followers)
+
+            Repo.update_all(
+              from(e in "room_events",
+                where: e.workroom_id == type(^room.id, :binary_id) and e.seq == ^event["seq"]
+              ),
+              set: [payload: updated_payload]
+            )
+
+            Map.put(event, "payload", updated_payload)
+          end
+
+        stored = %{
+          "seq" => event["seq"],
+          "event_id" => event["id"],
+          "dispositions" => dispositions,
+          "room_seq" => event["seq"],
+          "epoch_id" => epoch_id
+        }
+
+        ordered_commands = Enum.reverse(commands)
+
+        receipt =
+          Map.merge(stored, %{
+            "event" => event,
+            "commands" => ordered_commands,
+            "room_id" => room.id,
+            "notified_user_ids" => notified_followers
+          })
+
+        notifications = [{:event, event} | Enum.map(ordered_commands, &{:run_command, room.id, &1})]
+        {:store, stored, receipt, notifications}
+    end
+  end
+
+  defp post_message_receipt(stored, client_msg_id) do
+    replayed = stored["replayed"] == true
+
+    base = %{
+      replayed: replayed,
+      event: if(replayed, do: nil, else: stored["event"]),
+      seq: stored["seq"],
+      event_id: stored["event_id"],
+      client_msg_id: client_msg_id,
+      dispositions: stored["dispositions"] || %{},
+      room_seq: stored["room_seq"] || stored["seq"],
+      epoch_id: stored["epoch_id"]
+    }
+
+    if replayed do
+      base
+    else
+      Map.merge(base, %{
+        commands: stored["commands"] || [],
+        room_id: stored["room_id"],
+        notified_user_ids: stored["notified_user_ids"] || []
+      })
     end
   end
 
@@ -872,52 +887,19 @@ defmodule SymmetryControl.Workrooms.Messages do
   defp last_seq([], fallback), do: fallback
   defp last_seq(events, fallback), do: get_in(List.last(events), ["seq"]) || fallback
 
-  defp existing_message(_room_id, nil, _client_msg_id, _req_digest), do: nil
+  defp existing_event_by_client_msg_id(_room_id, nil, _client_msg_id), do: nil
 
-  defp existing_message(room_id, user_id, client_msg_id, req_digest) do
-    case Command.lookup_receipt(room_id, user_id, "post_message", client_msg_id, req_digest) do
-      :conflict ->
-        :conflict
-
-      {:replay, stored} ->
-        event =
-          Repo.one(
-            from(e in "room_events",
-              where:
-                e.workroom_id == type(^room_id, :binary_id) and e.author_user_id == type(^user_id, :binary_id) and
-                  e.client_msg_id == ^client_msg_id,
-              select: %{id: e.id, seq: e.seq, payload: e.payload}
-            )
-          )
-
-        %{
-          seq: stored["seq"] || (event && event.seq),
-          event: %{
-            "id" => stored["event_id"] || (event && UUID.string(event.id)),
-            "payload" => (event && event.payload) || %{}
-          },
-          receipt: stored
-        }
-
-      :none ->
-        from(e in "room_events",
-          where:
-            e.workroom_id == type(^room_id, :binary_id) and e.author_user_id == type(^user_id, :binary_id) and
-              e.client_msg_id == ^client_msg_id,
-          select: %{id: e.id, seq: e.seq, payload: e.payload}
-        )
-        |> Repo.one()
-        |> case do
-          nil ->
-            nil
-
-          row ->
-            %{
-              seq: row.seq,
-              event: %{"id" => UUID.string(row.id), "payload" => row.payload},
-              receipt: nil
-            }
-        end
+  defp existing_event_by_client_msg_id(room_id, user_id, client_msg_id) do
+    from(e in "room_events",
+      where:
+        e.workroom_id == type(^room_id, :binary_id) and e.author_user_id == type(^user_id, :binary_id) and
+          e.client_msg_id == ^client_msg_id,
+      select: %{id: e.id, seq: e.seq, payload: e.payload}
+    )
+    |> Repo.one()
+    |> case do
+      nil -> nil
+      row -> %{seq: row.seq, event: %{"id" => UUID.string(row.id), "payload" => row.payload}}
     end
   end
 

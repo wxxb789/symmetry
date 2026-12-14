@@ -512,6 +512,11 @@ defmodule SymmetryControl.Worktrees.WriterLock do
     |> elem(0)
   end
 
+  defp clear_owner!(claim, proof, run_id) do
+    release_columns(claim, [], last_stop_proof: proof)
+    clear_pausing_tasks!(run_id)
+  end
+
   defp lock_task_for_run!(run_id) do
     case UUID.cast(run_id) do
       {:ok, run_uuid} ->
@@ -694,16 +699,7 @@ defmodule SymmetryControl.Worktrees.WriterLock do
   end
 
   defp release_fence_matches?(owner_fence, run, attrs, proof, claim_id, generation, runtime_epoch) do
-    expected =
-      fence(%{
-        run_id: run.id,
-        claim_id: claim_id,
-        generation: generation,
-        runtime_epoch: runtime_epoch,
-        owner_session_id: non_empty(Params.get(attrs, :owner_session_id)) || non_empty(run.harness_session_id),
-        launch_id: non_empty(Params.get(attrs, :launch_id)),
-        receipt_id: non_empty(Params.get(attrs, :receipt_id))
-      })
+    expected = fence_for(run, attrs, claim_id, generation, runtime_epoch)
 
     expected =
       if is_binary(Map.get(owner_fence || %{}, "receipt_id")) and is_nil(Params.get(attrs, :receipt_id)) do
@@ -712,45 +708,17 @@ defmodule SymmetryControl.Worktrees.WriterLock do
         expected
       end
 
-    Map.has_key?(owner_fence || %{}, "claim_id") and
-      owner_fence["claim_id"] == expected["claim_id"] and
-      owner_fence["generation"] == expected["generation"] and
-      owner_fence["runtime_epoch"] == expected["runtime_epoch"] and
-      owner_fence["launch_id"] == expected["launch_id"] and
-      owner_fence["owner_session_id"] == expected["owner_session_id"] and
-      owner_fence["receipt_id"] == expected["receipt_id"] and
-      launch_proof_matches?(owner_fence, attrs, proof) and
-      CanonicalJson.sha256(owner_fence) == CanonicalJson.sha256(expected)
+    same_fence?(owner_fence, expected) and launch_proof_matches?(attrs, proof)
   end
 
-  defp launch_proof_matches?(_owner_fence, attrs, proof) do
+  defp launch_proof_matches?(attrs, proof) do
     attrs_launch = non_empty(Params.get(attrs, :launch_id))
+    attrs_receipt = non_empty(Params.get(attrs, :receipt_id))
     proof_launch = non_empty(Map.get(proof, "launch_id"))
     proof_receipt = non_empty(Map.get(proof, "receipt_id"))
 
     (is_nil(attrs_launch) or is_nil(proof_launch) or attrs_launch == proof_launch) and
-      (is_nil(proof_receipt) or is_nil(attrs["receipt_id"]) or
-         proof_receipt == non_empty(Params.get(attrs, :receipt_id)))
-  end
-
-  defp clear_owner!(claim, proof, run_id) do
-    Repo.update_all(
-      from(c in "worktree_claims",
-        where:
-          c.instance_id == type(^UUID.cast!(claim.instance_id), :binary_id) and
-            c.worktree_id == type(^UUID.cast!(claim.worktree_id), :binary_id)
-      ),
-      set: [
-        owner_run_id: nil,
-        owner_fence: nil,
-        fenced_until_stop_of_run_id: nil,
-        last_stop_proof: proof,
-        lock_version: claim.lock_version + 1,
-        updated_at: Clock.now()
-      ]
-    )
-
-    clear_pausing_tasks!(run_id)
+      (is_nil(proof_receipt) or is_nil(attrs_receipt) or proof_receipt == attrs_receipt)
   end
 
   defp normalize_run(run) do

@@ -18,6 +18,7 @@ defmodule SymmetryControl.Workrooms.Stage3FixesTest do
   alias SymmetryControl.Workrooms.SnapshotRelay
   alias SymmetryControl.Workrooms.Steering
   alias SymmetryControl.Workrooms.Switches
+  alias SymmetryControl.Workrooms.Threads
   alias SymmetryControl.Worktrees.WriterLock
 
   @endpoint SymmetryControlWeb.Endpoint
@@ -274,8 +275,8 @@ defmodule SymmetryControl.Workrooms.Stage3FixesTest do
            ) == "readonly"
 
     # Thread subscribe + follower notification + summarize-back.
-    {:ok, thread} = Messages.open_thread(ctx.room_a, user_credential(ctx.alice), %{root_event_seq: msg.seq})
-    {:ok, _} = Messages.subscribe_thread(ctx.room_a, thread["thread_id"], user_credential(ctx.bob))
+    {:ok, thread} = Threads.open_thread(ctx.room_a, user_credential(ctx.alice), %{root_event_seq: msg.seq})
+    {:ok, _} = Threads.subscribe_thread(ctx.room_a, thread["thread_id"], user_credential(ctx.bob))
 
     {:ok, reply} =
       Messages.post_message(ctx.room_a, user_credential(ctx.alice), %{
@@ -287,7 +288,7 @@ defmodule SymmetryControl.Workrooms.Stage3FixesTest do
     assert reply.notified_user_ids == [ctx.bob.id]
 
     {:ok, summary} =
-      Messages.summarize_thread(ctx.room_a, thread["thread_id"], user_credential(ctx.bob), %{
+      Threads.summarize_thread(ctx.room_a, thread["thread_id"], user_credential(ctx.bob), %{
         summary: "Agreed on approach."
       })
 

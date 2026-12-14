@@ -13,6 +13,7 @@ defmodule SymmetryControl.Workrooms.MessagesTest do
   alias SymmetryControl.Workrooms.Query
   alias SymmetryControl.Workrooms.Redaction
   alias SymmetryControl.Workrooms.Steering
+  alias SymmetryControl.Workrooms.Threads
   alias SymmetryControl.Worktrees.WriterLock
 
   setup do
@@ -70,7 +71,7 @@ defmodule SymmetryControl.Workrooms.MessagesTest do
   test "unmentioned thread posts target nothing even with a default profile", ctx do
     room = workroom(ctx.project)
     {:ok, first} = Messages.post_message(room, ctx.credential, %{body: "Root", client_msg_id: "root"})
-    {:ok, thread} = Messages.open_thread(room, ctx.credential, %{root_event_seq: first.seq, title: "Sidebar"})
+    {:ok, thread} = Threads.open_thread(room, ctx.credential, %{root_event_seq: first.seq, title: "Sidebar"})
 
     assert {:ok, receipt} =
              Messages.post_message(room, ctx.credential, %{
@@ -86,7 +87,7 @@ defmodule SymmetryControl.Workrooms.MessagesTest do
   test "explicit mention in a thread wakes the mentioned agent", ctx do
     room = workroom(ctx.project)
     {:ok, first} = Messages.post_message(room, ctx.credential, %{body: "Root", client_msg_id: "root"})
-    {:ok, thread} = Messages.open_thread(room, ctx.credential, %{root_event_seq: first.seq})
+    {:ok, thread} = Threads.open_thread(room, ctx.credential, %{root_event_seq: first.seq})
 
     assert {:ok, receipt} =
              Messages.post_message(room, ctx.credential, %{

@@ -24,6 +24,7 @@ defmodule SymmetryControl.Execution.Fence do
   alias SymmetryControl.Clock
   alias SymmetryControl.Repo
   alias SymmetryControl.UUID
+  alias SymmetryControl.Workrooms.Query
 
   @terminal_grace_seconds 480
   @active_states ["claimed", "running", "stopping"]
@@ -32,38 +33,6 @@ defmodule SymmetryControl.Execution.Fence do
   defstruct [:task, :room, :run, :request, :lease]
 
   @type t :: %__MODULE__{task: map() | nil, room: map() | nil, run: map(), request: map(), lease: map()}
-
-  @task_columns [
-    :id,
-    :project_id,
-    :driver_user_id,
-    :driver_revision,
-    :execution_mode,
-    :mode_generation,
-    :worktree_id,
-    :host_instance_id,
-    :current_contract_rev,
-    :check_policy_sha256,
-    :gdd_base_branch,
-    :active_bundle_revision_id,
-    :pausing_until_stop_of_run_id,
-    :state,
-    :number
-  ]
-
-  @room_columns [
-    :id,
-    :project_id,
-    :task_id,
-    :room_seq,
-    :redaction_version,
-    :epoch_id,
-    :epoch_kind,
-    :agent_hops_remaining,
-    :max_agent_hops,
-    :default_agent_profile,
-    :lock_version
-  ]
 
   @run_columns [
     :id,
@@ -203,6 +172,7 @@ defmodule SymmetryControl.Execution.Fence do
          %{} = run <- stream_run(uuid, Keyword.get(opts, :workroom_id)),
          %{} = lease <- stream_lease(uuid),
          :ok <- authorize_owner(run, credential),
+         :ok <- verify_stream_lease_token(lease, credential),
          :ok <- verify_stream_binding(run, lease, opts) do
       {:ok, run}
     else
@@ -225,6 +195,34 @@ defmodule SymmetryControl.Execution.Fence do
         nil
     end
   end
+
+  @doc "True when `run_id` still has `turn_id` active in `workroom_id`."
+  @spec turn_active?(String.t(), String.t(), String.t()) :: boolean()
+  def turn_active?(workroom_id, run_id, turn_id) do
+    with {:ok, run_uuid} <- UUID.cast(run_id),
+         {:ok, room_uuid} <- UUID.cast(workroom_id) do
+      Repo.exists?(
+        from(r in "runs",
+          join: e in "execution_requests",
+          on: e.id == r.execution_request_id,
+          where:
+            r.id == type(^run_uuid, :binary_id) and
+              e.workroom_id == type(^room_uuid, :binary_id) and
+              r.active_turn_id == ^turn_id and
+              r.state in ^@active_states
+        )
+      )
+    else
+      _ -> false
+    end
+  end
+
+  defp verify_stream_lease_token(lease, %Credential{kind: :run_token, raw_token: raw_token}) do
+    valid? = is_binary(raw_token) and is_binary(lease.lease_token_sha256) and lease.lease_token_sha256 != ""
+    if valid? and Token.secure_compare(lease.lease_token_sha256, Token.hash(raw_token)), do: :ok, else: {:error, :unauthorized}
+  end
+
+  defp verify_stream_lease_token(_lease, _credential), do: :ok
 
   defp verify_stream_binding(run, lease, opts) do
     turn_id = Keyword.get(opts, :turn_id)
@@ -340,28 +338,20 @@ defmodule SymmetryControl.Execution.Fence do
         nil
 
       task_id ->
-        task_uuid = UUID.string(task_id)
-
-        from(t in "tasks",
-          where: t.id == type(^task_uuid, :binary_id),
-          select: map(t, ^@task_columns),
-          lock: "FOR UPDATE"
-        )
-        |> Repo.one()
-        |> normalize_task()
+        SymmetryControl.Tasks.lock!(UUID.string(task_id))
     end
   end
 
   defp lock_room!(workroom_id) do
     from(w in "workrooms",
       where: w.id == type(^workroom_id, :binary_id),
-      select: map(w, ^@room_columns),
+      select: map(w, ^Query.room_columns()),
       lock: "FOR UPDATE"
     )
     |> Repo.one()
     |> case do
       nil -> Repo.rollback(:workroom_not_found)
-      room -> normalize_room(room)
+      room -> Query.normalize_room(room)
     end
   end
 
@@ -447,26 +437,6 @@ defmodule SymmetryControl.Execution.Fence do
         instance_id: UUID.string(run.instance_id),
         claim_id: UUID.string(run.claim_id)
     }
-  end
-
-  defp normalize_room(room) do
-    room
-    |> Map.update!(:id, &UUID.string/1)
-    |> Map.update!(:project_id, &UUID.string/1)
-    |> Map.update!(:task_id, &UUID.string/1)
-  end
-
-  defp normalize_task(nil), do: nil
-
-  defp normalize_task(task) do
-    task
-    |> Map.update!(:id, &UUID.string/1)
-    |> Map.update!(:project_id, &UUID.string/1)
-    |> Map.update!(:driver_user_id, &UUID.string/1)
-    |> Map.update!(:worktree_id, &UUID.string/1)
-    |> Map.update!(:host_instance_id, &UUID.string/1)
-    |> Map.update!(:active_bundle_revision_id, &UUID.string/1)
-    |> Map.update!(:pausing_until_stop_of_run_id, &UUID.string/1)
   end
 
   defp attr(map, key, default), do: Map.get(map, key, Map.get(map, Atom.to_string(key), default))

@@ -622,6 +622,36 @@ defmodule SymmetryControlWeb.WorkroomChannelTest do
     assert replayed.plan == receipt.plan
   end
 
+  test "run:chunk rejects a revoked lease token under FOR KEY SHARE verification", ctx do
+    run_socket = connect_socket(ctx.run.run_token, %{"run_id" => ctx.run.run_id})
+    channel = join_channel(run_socket, ctx.room)
+
+    ref =
+      push(channel, "run:chunk", %{
+        "run_id" => ctx.run.run_id,
+        "turn_id" => ctx.turn.turn_id,
+        "chunk_seq" => 1,
+        "text" => "before-revoke"
+      })
+
+    assert_reply ref, :ok
+
+    Repo.update_all(
+      from(l in "leases", where: l.run_id == type(^ctx.run.run_id, :binary_id)),
+      set: [lease_token_sha256: SymmetryControl.Accounts.Token.hash("sym_run_rotated")]
+    )
+
+    revoked_ref =
+      push(channel, "run:chunk", %{
+        "run_id" => ctx.run.run_id,
+        "turn_id" => ctx.turn.turn_id,
+        "chunk_seq" => 2,
+        "text" => "after-revoke"
+      })
+
+    assert_reply revoked_ref, :error, %{error: "unauthorized"}
+  end
+
   defp ws_grant(user) do
     {_session, raw_token} = session_token(user)
     {:ok, credential} = Accounts.authenticate_session(raw_token)

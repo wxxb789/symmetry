@@ -12,7 +12,6 @@ defmodule SymmetryControl.Gdd do
   import Ecto.Query
 
   alias SymmetryControl.Accounts.Credential
-  alias SymmetryControl.CanonicalJson
   alias SymmetryControl.Clock
   alias SymmetryControl.Gdd.Advance
   alias SymmetryControl.Gdd.Grants
@@ -22,7 +21,6 @@ defmodule SymmetryControl.Gdd do
   alias SymmetryControl.UUID
   alias SymmetryControl.Workrooms.Command
   alias SymmetryControl.Workrooms.EventLog
-  alias SymmetryControl.Workrooms.Notify
   alias SymmetryControl.Workrooms.RoomAccess
   alias SymmetryControl.Worktrees.WriterLock
 
@@ -66,7 +64,6 @@ defmodule SymmetryControl.Gdd do
     expected_mode = Params.get(attrs, :expected_mode_generation)
     base_branch = normalize_base_branch(attrs)
     consented_paths = normalize_consented_paths(attrs)
-    client_command_id = Params.get(attrs, :client_command_id)
 
     cond do
       not is_integer(expected_driver) or expected_driver < 1 or
@@ -80,49 +77,32 @@ defmodule SymmetryControl.Gdd do
         {:error, :invalid_consented_paths}
 
       true ->
-        digest =
-          CanonicalJson.sha256(%{
+        cmd_attrs = %{
+          client_command_id: Params.get(attrs, :client_command_id),
+          digest: %{
             "task_id" => task_id,
             "action" => "resume_gdd",
             "expected_driver_revision" => expected_driver,
             "expected_mode_generation" => expected_mode,
             "base_branch" => base_branch,
             "consented_paths" => consented_paths
-          })
+          }
+        }
 
-        fn ->
-          {task, room} = Command.lock_task_and_room_by_task!(task_id)
-          RoomAccess.authorize_room_member!(room, credential)
-
-          case Command.lookup_receipt(
-                 room.id,
-                 credential.user_id,
-                 "resume_gdd",
-                 client_command_id,
-                 digest
-               ) do
-            :conflict ->
-              Repo.rollback(:idempotency_conflict)
-
-            {:replay, stored} ->
-              replay_resume(room, stored)
-
-            :none ->
-              resume_tx(
-                task,
-                room,
-                credential,
-                expected_driver,
-                expected_mode,
-                base_branch,
-                consented_paths,
-                client_command_id,
-                digest
-              )
+        {:task, task_id}
+        |> Command.run(
+          credential,
+          "resume_gdd",
+          cmd_attrs,
+          fn ctx -> RoomAccess.authorize_room_member!(ctx.room, credential) end,
+          fn ctx ->
+            resume_tx(ctx.task, ctx.room, credential, expected_driver, expected_mode, base_branch, consented_paths)
           end
+        )
+        |> case do
+          {:ok, stored} -> {:ok, resume_receipt(stored)}
+          {:error, reason} -> {:error, reason}
         end
-        |> Repo.transaction()
-        |> tap_broadcast()
     end
   end
 
@@ -156,17 +136,7 @@ defmodule SymmetryControl.Gdd do
     end
   end
 
-  defp resume_tx(
-         task,
-         room,
-         credential,
-         expected_driver,
-         expected_mode,
-         base_branch,
-         consented_paths,
-         client_command_id,
-         digest
-       ) do
+  defp resume_tx(task, room, credential, expected_driver, expected_mode, base_branch, consented_paths) do
     cond do
       task.driver_user_id != credential.user_id ->
         Repo.rollback(:driver_mismatch)
@@ -250,38 +220,24 @@ defmodule SymmetryControl.Gdd do
             |> Map.merge(repo_meta)
           )
 
-        Command.store_receipt!(
-          room.id,
-          credential.user_id,
-          "resume_gdd",
-          client_command_id,
-          digest,
-          %{
-            "driver_revision" => next_revision,
-            "mode_generation" => next_generation,
-            "execution_request_id" => first_request_id,
-            "first_stage" => first_stage,
-            "base_branch" => base_branch,
-            "event" => event,
-            "event_seq" => event["seq"]
-          }
-        )
-
-        %{
-          event: event,
-          event_seq: event["seq"],
-          driver_revision: next_revision,
-          mode_generation: next_generation,
-          execution_request_id: first_request_id,
-          first_stage: first_stage,
-          base_branch: base_branch,
-          contract_rev: frozen_contract_rev,
-          check_policy_sha256: Base.encode16(frozen_policy_sha256, case: :lower),
-          bundle_revision_id: frozen_bundle_id,
-          required_stages: @dependent_stages,
-          replayed: false,
-          room_id: room.id
+        stored = %{
+          "driver_revision" => next_revision,
+          "mode_generation" => next_generation,
+          "execution_request_id" => first_request_id,
+          "first_stage" => first_stage,
+          "base_branch" => base_branch,
+          "event" => event,
+          "event_seq" => event["seq"]
         }
+
+        receipt =
+          Map.merge(stored, %{
+            "contract_rev" => frozen_contract_rev,
+            "check_policy_sha256" => Base.encode16(frozen_policy_sha256, case: :lower),
+            "bundle_revision_id" => frozen_bundle_id
+          })
+
+        {:store, stored, receipt, [{:event, event}]}
     end
   end
 
@@ -343,16 +299,8 @@ defmodule SymmetryControl.Gdd do
     pausing_barrier_open? or claimed_writer? or active_writer?
   end
 
-  defp tap_broadcast({:ok, %{replayed: false, event: event} = receipt}) when is_map(event) do
-    Notify.event(event)
-    {:ok, Map.delete(receipt, :room_id)}
-  end
-
-  defp tap_broadcast({:ok, receipt}), do: {:ok, Map.delete(receipt, :room_id)}
-  defp tap_broadcast(error), do: error
-
-  defp replay_resume(room, stored) do
-    %{
+  defp resume_receipt(stored) do
+    base = %{
       event: stored["event"],
       event_seq: stored["event_seq"],
       driver_revision: stored["driver_revision"],
@@ -361,8 +309,17 @@ defmodule SymmetryControl.Gdd do
       first_stage: stored["first_stage"] || "implement",
       base_branch: stored["base_branch"] || "main",
       required_stages: @dependent_stages,
-      replayed: true,
-      room_id: room.id
+      replayed: stored["replayed"] == true
     }
+
+    if stored["replayed"] == true do
+      base
+    else
+      Map.merge(base, %{
+        contract_rev: stored["contract_rev"],
+        check_policy_sha256: stored["check_policy_sha256"],
+        bundle_revision_id: stored["bundle_revision_id"]
+      })
+    end
   end
 end

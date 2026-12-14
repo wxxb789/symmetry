@@ -48,63 +48,47 @@ defmodule SymmetryControl.Workrooms.Switches do
   end
 
   defp do_initiate(task_id, credential, to_profile, from_run_id, expected_revision, attrs) do
-    client_cmd_id = Params.get(attrs, :client_command_id)
-
     # P2-07 & P2-05: Browser callers never supply trusted source_end_offset; only
     # authoritative Control/daemon observed sequence is persisted, and every accepted
     # semantic input is hashed into the switch receipt canonical digest.
-    req_digest =
-      CanonicalJson.sha256(%{
+    cmd_attrs = %{
+      client_command_id: Params.get(attrs, :client_command_id),
+      digest: %{
         "task_id" => task_id,
         "from_run_id" => from_run_id,
         "to_agent_profile" => to_profile,
         "expected_driver_revision" => expected_revision
-      })
+      }
+    }
 
-    result =
-      Repo.transaction(fn ->
-        {task, room} = Command.lock_task_and_room_by_task!(task_id)
-        Driver.authorize_task_member!(task, credential)
-
-        case Command.lookup_receipt(room.id, credential.user_id, "switch_agent", client_cmd_id, req_digest) do
-          :conflict ->
-            Repo.rollback(:idempotency_conflict)
-
-          {:replay, stored} ->
-            %{
-              switch_id: stored["switch_id"],
-              room_id: room.id,
-              state: stored["state"],
-              event: nil,
-              approval_events: [],
-              abort_command: nil,
-              replayed: true
-            }
-
-          :none ->
-            do_initiate_locked(
-              task,
-              room,
-              credential,
-              to_profile,
-              from_run_id,
-              expected_revision,
-              client_cmd_id,
-              req_digest
-            )
-        end
-      end)
-
-    with {:ok, receipt} <- result do
-      if receipt.event, do: Notify.event(receipt.event)
-      Enum.each(Map.get(receipt, :approval_events, []), &EventLog.broadcast/1)
-      if Map.get(receipt, :abort_command), do: Notify.run_command(receipt.room_id, receipt.abort_command)
-      Notify.room_state(receipt.room_id)
-      {:ok, Map.delete(receipt, :room_id)}
+    {:task, task_id}
+    |> Command.run(
+      credential,
+      "switch_agent",
+      cmd_attrs,
+      fn ctx -> Driver.authorize_task_member!(ctx.task, credential) end,
+      fn ctx -> do_initiate_locked(ctx.task, ctx.room, credential, to_profile, from_run_id, expected_revision) end
+    )
+    |> case do
+      {:ok, stored} -> {:ok, initiate_receipt(stored)}
+      {:error, reason} -> {:error, reason}
     end
   end
 
-  defp do_initiate_locked(task, room, credential, to_profile, from_run_id, expected_revision, client_cmd_id, req_digest) do
+  defp initiate_receipt(stored) do
+    replayed = stored["replayed"] == true
+
+    %{
+      switch_id: stored["switch_id"],
+      state: stored["state"],
+      event: if(replayed, do: nil, else: stored["event"]),
+      approval_events: if(replayed, do: [], else: stored["approval_events"] || []),
+      abort_command: if(replayed, do: nil, else: stored["abort_command"]),
+      replayed: replayed
+    }
+  end
+
+  defp do_initiate_locked(task, room, credential, to_profile, from_run_id, expected_revision) do
     cond do
       task.driver_user_id != credential.user_id -> Repo.rollback(:driver_required)
       task.driver_revision != expected_revision -> Repo.rollback(:driver_revision_mismatch)
@@ -130,17 +114,8 @@ defmodule SymmetryControl.Workrooms.Switches do
     cond do
       not is_nil(claim.active_switch_id) ->
         replay = replay_active_switch!(claim, run, to_profile)
-
-        Command.store_receipt!(
-          room.id,
-          credential.user_id,
-          "switch_agent",
-          client_cmd_id,
-          req_digest,
-          %{"switch_id" => replay.switch_id, "state" => replay.state}
-        )
-
-        Map.merge(replay, %{room_id: room.id, approval_events: [], abort_command: nil})
+        stored = %{"switch_id" => replay.switch_id, "state" => replay.state}
+        {:replay_store, stored, stored, [{:room_state, room.id}]}
 
       claim.owner_run_id != run.id ->
         Repo.rollback(:worktree_claim_not_owned)
@@ -198,24 +173,23 @@ defmodule SymmetryControl.Workrooms.Switches do
 
         approval_events = Approvals.expire_for_run!(%{room | room_seq: event["seq"]}, run.id)
 
-        Command.store_receipt!(
-          room.id,
-          credential.user_id,
-          "switch_agent",
-          client_cmd_id,
-          req_digest,
-          %{"switch_id" => switch_id, "state" => "pending", "event_seq" => event["seq"]}
-        )
+        stored = %{"switch_id" => switch_id, "state" => "pending", "event_seq" => event["seq"]}
 
-        %{
-          switch_id: switch_id,
-          room_id: room.id,
-          state: "pending",
-          event: event,
-          approval_events: approval_events,
-          abort_command: abort,
-          replayed: false
-        }
+        receipt =
+          Map.merge(stored, %{
+            "event" => event,
+            "approval_events" => approval_events,
+            "abort_command" => abort
+          })
+
+        notifications = [
+          {:event, event},
+          {:events, approval_events},
+          {:run_command, room.id, abort},
+          {:room_state, room.id}
+        ]
+
+        {:store, stored, receipt, notifications}
     end
   end
 
@@ -563,14 +537,18 @@ defmodule SymmetryControl.Workrooms.Switches do
   end
 
   defp run_completion(handoff, credential, outcome, fidelity, stop_proof, body) do
-    result =
-      Repo.transaction(fn ->
-        {task, room} = Command.lock_task_and_room_by_task!(handoff.task_id)
-        Driver.authorize_task_member!(task, credential)
+    {:task, handoff.task_id}
+    |> Command.run(
+      credential,
+      "switch_complete",
+      %{},
+      fn ctx -> Driver.authorize_task_member!(ctx.task, credential) end,
+      fn ctx ->
         locked = lock_handoff!(handoff.switch_id)
 
         if locked.state in @terminal_handoff_states do
-          replay_completion!(locked, body)
+          receipt = replay_completion!(locked, body)
+          {:replay_store, receipt, receipt, [{:room_state_for_task, handoff.task_id}]}
         else
           cond do
             locked.state != "stop_proven" ->
@@ -583,27 +561,39 @@ defmodule SymmetryControl.Workrooms.Switches do
               :ok
           end
 
-          claim = WriterLock.lock!(task.host_instance_id, task.worktree_id)
-
+          claim = WriterLock.lock!(ctx.task.host_instance_id, ctx.task.worktree_id)
           if is_nil(claim), do: Repo.rollback(:worktree_claim_not_found)
+          if not is_nil(claim.owner_run_id), do: Repo.rollback(:replacement_owner_present)
+          if claim.active_switch_id != locked.switch_id, do: Repo.rollback(:switch_fence_lost)
 
-          if not is_nil(claim.owner_run_id) do
-            Repo.rollback(:replacement_owner_present)
-          end
-
-          if claim.active_switch_id != locked.switch_id do
-            Repo.rollback(:switch_fence_lost)
-          end
-
-          apply_completion!(room, task, locked, claim, outcome, fidelity, stop_proof, body)
+          receipt = apply_completion!(ctx.room, ctx.task, locked, claim, outcome, fidelity, stop_proof, body)
+          notifications = [{:event, receipt.event}, {:room_state_for_task, handoff.task_id}]
+          {receipt, notifications}
         end
-      end)
-
-    with {:ok, receipt} <- result do
-      if receipt.event, do: Notify.event(receipt.event)
-      Notify.room_state_for_task(handoff.task_id)
-      {:ok, receipt}
+      end
+    )
+    |> case do
+      {:ok, stored} -> {:ok, completion_receipt(stored)}
+      {:error, reason} -> {:error, reason}
     end
+  end
+
+  defp completion_receipt(stored) do
+    base = %{
+      switch_id: stored["switch_id"],
+      state: stored["state"],
+      fidelity: stored["fidelity"],
+      event: stored["event"],
+      replayed: stored["replayed"] == true
+    }
+
+    base
+    |> then(fn map ->
+      if Map.has_key?(stored, "wake_request_id"), do: Map.put(map, :wake_request_id, stored["wake_request_id"]), else: map
+    end)
+    |> then(fn map ->
+      if Map.has_key?(stored, "error"), do: Map.put(map, :error, stored["error"]), else: map
+    end)
   end
 
   defp apply_completion!(room, task, handoff, claim, outcome, fidelity, _stop_proof, body) do

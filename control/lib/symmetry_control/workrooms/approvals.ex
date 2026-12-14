@@ -81,6 +81,7 @@ defmodule SymmetryControl.Workrooms.Approvals do
 
         case existing_by_id do
           %{} = row ->
+            Fence.verify_lease_token!(fence, credential)
             stored_payload = row.payload || %{}
 
             if UUID.string(row.workroom_id) != room.id or
@@ -107,6 +108,7 @@ defmodule SymmetryControl.Workrooms.Approvals do
             |> Fence.verify_identity!(attrs)
             |> Fence.verify_lease_binding!()
             |> Fence.verify_lease_window!(:live)
+            |> Fence.verify_lease_token!(credential)
             |> Fence.verify_epoch!(attrs, :required)
 
             if run.state not in @active_states, do: Repo.rollback(:run_not_active)
@@ -241,122 +243,97 @@ defmodule SymmetryControl.Workrooms.Approvals do
         {:error, :invalid_decision}
 
       true ->
-        req_digest =
-          CanonicalJson.sha256(%{
+        cmd_attrs = %{
+          client_command_id: client_command_id,
+          digest: %{
             "workroom_id" => workroom_id,
             "approval_id" => approval_id,
             "decision" => decision
-          })
+          }
+        }
 
-        result =
-          Repo.transaction(fn ->
-            # Canonical lock ordering: task -> room -> run -> lease -> approval (New P2).
-            {task, room} = Command.lock_task_and_room!(workroom_id)
-            RoomAccess.authorize_room_member!(room, credential)
-            Driver.authorize_driver!(task, credential)
-
-            case Command.lookup_receipt(
-                   room.id,
-                   credential.user_id,
-                   "approve_tool",
-                   client_command_id,
-                   req_digest
-                 ) do
-              :conflict ->
-                Repo.rollback(:idempotency_conflict)
-
-              {:replay, stored} ->
-                %{
-                  expired: false,
-                  replayed: true,
-                  approval_id: stored["approval_id"],
-                  status: stored["status"],
-                  event: nil,
-                  command: nil,
-                  room_id: room.id
-                }
-
-              :none ->
-                # Peek approval's run_id without locking approval first, then lock run -> lease -> approval (New P2).
-                approval_run_id = fetch_approval_run_id!(room.id, approval_id)
-                run = Fence.lock_run!(approval_run_id)
-                lease = Fence.lock_lease!(run)
-                approval = lock_pending!(room.id, approval_id)
-
-                if run.state not in @active_states or run.active_turn_id != approval.turn_id or
-                     is_nil(lease) or DateTime.after?(Clock.now(), lease.expires_at) or
-                     switch_fenced?(room.task_id) do
-                  expire_events = expire_for_run!(room, run.id)
-                  %{expired: true, approval_id: approval.id, status: "expired", events: expire_events, room_id: room.id}
-                else
-                  Repo.update_all(
-                    from(a in "approval_requests", where: a.id == type(^approval.id, :binary_id)),
-                    set: [
-                      status: decision,
-                      resolved_at: Clock.now(),
-                      resolved_by_user_id: Ecto.UUID.dump!(credential.user_id)
-                    ]
-                  )
-
-                  command =
-                    Command.insert_run_command!(run.id, "approve_tool",
-                      target_turn_id: approval.turn_id,
-                      payload: %{
-                        "approval_request_id" => approval.id,
-                        "decision" => decision,
-                        "run_id" => run.id,
-                        "turn_id" => approval.turn_id,
-                        "resolved_by_user_id" => credential.user_id
-                      }
-                    )
-
-                  event =
-                    EventLog.append!(room, %{
-                      kind: "approval_state",
-                      author_kind: "user",
-                      author_user_id: credential.user_id,
-                      payload: %{
-                        "approval_request_id" => approval.id,
-                        "status" => decision,
-                        "run_id" => approval.run_id,
-                        "turn_id" => approval.turn_id,
-                        "command_id" => command.id
-                      }
-                    })
-
-                  Command.store_receipt!(
-                    room.id,
-                    credential.user_id,
-                    "approve_tool",
-                    client_command_id,
-                    req_digest,
-                    %{"approval_id" => approval.id, "status" => decision, "event_seq" => event["seq"]}
-                  )
-
-                  %{
-                    expired: false,
-                    replayed: false,
-                    approval_id: approval.id,
-                    status: decision,
-                    event: event,
-                    command: command,
-                    room_id: room.id
-                  }
-                end
-            end
-          end)
-
-        with {:ok, receipt} <- result do
-          if receipt.expired do
-            Enum.each(receipt.events, &EventLog.broadcast/1)
-            {:error, :approval_expired}
-          else
-            if receipt.event, do: Notify.event(receipt.event)
-            if receipt.command, do: Notify.run_command(receipt.room_id, receipt.command)
-            {:ok, Map.drop(receipt, [:expired, :room_id])}
-          end
+        {:workroom, workroom_id}
+        |> Command.run(
+          credential,
+          "approve_tool",
+          cmd_attrs,
+          fn ctx ->
+            RoomAccess.authorize_room_member!(ctx.room, credential)
+            Driver.authorize_driver!(ctx.task, credential)
+          end,
+          fn ctx -> apply_resolve(ctx.room, approval_id, credential, decision) end
+        )
+        |> case do
+          {:ok, stored} -> {:ok, resolve_receipt(stored)}
+          {:error, reason} -> {:error, reason}
         end
     end
+  end
+
+  defp apply_resolve(room, approval_id, credential, decision) do
+    # Peek approval's run_id without locking approval first, then lock run -> lease -> approval (New P2).
+    approval_run_id = fetch_approval_run_id!(room.id, approval_id)
+    run = Fence.lock_run!(approval_run_id)
+    lease = Fence.lock_lease!(run)
+    approval = lock_pending!(room.id, approval_id)
+
+    if run.state not in @active_states or run.active_turn_id != approval.turn_id or
+         is_nil(lease) or DateTime.after?(Clock.now(), lease.expires_at) or
+         switch_fenced?(room.task_id) do
+      expire_events = expire_for_run!(room, run.id)
+      {:error_commit, :approval_expired, [{:events, expire_events}]}
+    else
+      Repo.update_all(
+        from(a in "approval_requests", where: a.id == type(^approval.id, :binary_id)),
+        set: [
+          status: decision,
+          resolved_at: Clock.now(),
+          resolved_by_user_id: Ecto.UUID.dump!(credential.user_id)
+        ]
+      )
+
+      command =
+        Command.insert_run_command!(run.id, "approve_tool",
+          target_turn_id: approval.turn_id,
+          payload: %{
+            "approval_request_id" => approval.id,
+            "decision" => decision,
+            "run_id" => run.id,
+            "turn_id" => approval.turn_id,
+            "resolved_by_user_id" => credential.user_id
+          }
+        )
+
+      event =
+        EventLog.append!(room, %{
+          kind: "approval_state",
+          author_kind: "user",
+          author_user_id: credential.user_id,
+          payload: %{
+            "approval_request_id" => approval.id,
+            "status" => decision,
+            "run_id" => approval.run_id,
+            "turn_id" => approval.turn_id,
+            "command_id" => command.id
+          }
+        })
+
+      stored = %{"approval_id" => approval.id, "status" => decision, "event_seq" => event["seq"]}
+      receipt = Map.merge(stored, %{"event" => event, "command" => command})
+      {:store, stored, receipt, [{:event, event}, {:run_command, room.id, command}]}
+    end
+  end
+
+  defp resolve_receipt(stored) do
+    replayed = stored["replayed"] == true
+
+    %{
+      replayed: replayed,
+      approval_id: stored["approval_id"],
+      status: stored["status"],
+      event: if(replayed, do: nil, else: stored["event"]),
+      command: if(replayed, do: nil, else: stored["command"])
+    }
   end
 
   @doc """
@@ -439,7 +416,7 @@ defmodule SymmetryControl.Workrooms.Approvals do
       end)
 
     with {:ok, events} <- result do
-      Enum.each(events, &EventLog.broadcast/1)
+      Notify.events(events)
       {:ok, events}
     end
   end

@@ -90,11 +90,6 @@ defmodule SymmetryControl.Workrooms.EventLog do
     })
   end
 
-  @spec broadcast(map()) :: :ok
-  def broadcast(event) do
-    SymmetryControlWeb.Endpoint.broadcast("workroom:" <> event["workroom_id"], "room:event", %{event: event})
-  end
-
   @spec system_notice!(map(), map()) :: map()
   def system_notice!(room, payload) do
     append!(room, %{

@@ -564,8 +564,8 @@ defmodule SymmetryControl.Workrooms.Round2FixesTest do
              })
 
     # P2-09: follower inbox delivery + artifact pinning write owner.
-    {:ok, thread} = Messages.open_thread(ctx.room_a, user_credential(ctx.alice), %{root_event_seq: first.seq})
-    {:ok, _} = Messages.subscribe_thread(ctx.room_a, thread["thread_id"], user_credential(ctx.bob))
+    {:ok, thread} = Threads.open_thread(ctx.room_a, user_credential(ctx.alice), %{root_event_seq: first.seq})
+    {:ok, _} = Threads.subscribe_thread(ctx.room_a, thread["thread_id"], user_credential(ctx.bob))
 
     {:ok, _} =
       Messages.post_message(ctx.room_a, user_credential(ctx.alice), %{

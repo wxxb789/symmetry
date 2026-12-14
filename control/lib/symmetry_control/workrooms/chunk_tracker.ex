@@ -68,7 +68,7 @@ defmodule SymmetryControl.Workrooms.ChunkTracker do
         {:reply, :settled, state}
 
       _present ->
-        SymmetryControlWeb.Endpoint.broadcast("workroom:" <> workroom_id, "run:token_delta", frame)
+        Notify.token_delta(workroom_id, frame)
         {:reply, :ok, state}
     end
   end
@@ -99,11 +99,7 @@ defmodule SymmetryControl.Workrooms.ChunkTracker do
     end)
 
     if outcome = Keyword.get(opts, :turn_ended_outcome) do
-      SymmetryControlWeb.Endpoint.broadcast("workroom:" <> room_id, "run:turn_ended", %{
-        "run_id" => run_id,
-        "turn_id" => turn_id,
-        "outcome" => outcome
-      })
+      Notify.turn_ended(room_id, run_id, turn_id, outcome)
     end
 
     {:reply, :ok, state}

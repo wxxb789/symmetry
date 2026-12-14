@@ -10,8 +10,6 @@ defmodule SymmetryControlWeb.WorkroomChannel do
 
   use Phoenix.Channel
 
-  import Ecto.Query
-
   alias Phoenix.Socket.Broadcast
   alias SymmetryControl.Execution.Fence
   alias SymmetryControl.Repo
@@ -21,6 +19,7 @@ defmodule SymmetryControlWeb.WorkroomChannel do
   alias SymmetryControl.Workrooms.Command
   alias SymmetryControl.Workrooms.Driver
   alias SymmetryControl.Workrooms.Messages
+  alias SymmetryControl.Workrooms.Notify
   alias SymmetryControl.Workrooms.Query
   alias SymmetryControl.Workrooms.Redaction
   alias SymmetryControl.Workrooms.SnapshotRelay
@@ -259,8 +258,8 @@ defmodule SymmetryControlWeb.WorkroomChannel do
         {:reply, WireErrors.channel_error(:invalid_chunk), socket}
 
       true ->
-        # P2-03 & P2-06: Fence active-turn authorization + ETS sequence advance inside a
-        # single FOR SHARE lock on the `runs` row so settlement cannot intervene mid-chunk,
+        # P2-03 & P2-06: Fence active-turn authorization + ETS sequence advance inside
+        # `Fence.verify_stream!/3` (`FOR KEY SHARE` on run + lease) so settlement cannot intervene mid-chunk,
         # and emit explicit `producer_incarnation` + `reset` markers so Go consumers never
         # silently drop post-reconnect chunks!
         case authorize_and_advance_chunk(socket, run_id, turn_id, chunk_seq) do
@@ -287,10 +286,10 @@ defmodule SymmetryControlWeb.WorkroomChannel do
                 {:reply, WireErrors.channel_error(:turn_not_active), socket}
 
               :ok ->
-                if !turn_still_active?(socket.assigns.workroom_id, run_id, turn_id) do
+                if not Fence.turn_active?(socket.assigns.workroom_id, run_id, turn_id) do
                   ChunkTracker.clear(stream_key)
 
-                  Endpoint.broadcast("workroom:" <> socket.assigns.workroom_id, "run:token_delta", %{
+                  Notify.token_delta(socket.assigns.workroom_id, %{
                     run_id: run_id,
                     turn_id: turn_id,
                     chunk_seq: chunk_seq,
@@ -337,7 +336,7 @@ defmodule SymmetryControlWeb.WorkroomChannel do
 
       case observed do
         {:ok, projection_version} ->
-          Endpoint.broadcast("workroom:" <> socket.assigns.workroom_id, "run:turn_started", %{
+          Notify.turn_started(socket.assigns.workroom_id, %{
             run_id: payload["run_id"],
             turn_id: turn_id,
             projection_version: projection_version
@@ -518,25 +517,6 @@ defmodule SymmetryControlWeb.WorkroomChannel do
 
       :error ->
         {:error, :invalid_chunk}
-    end
-  end
-
-  defp turn_still_active?(workroom_id, run_id, turn_id) do
-    with {:ok, run_uuid} <- UUID.cast(run_id),
-         {:ok, room_uuid} <- UUID.cast(workroom_id) do
-      Repo.exists?(
-        from(r in "runs",
-          join: e in "execution_requests",
-          on: e.id == r.execution_request_id,
-          where:
-            r.id == type(^run_uuid, :binary_id) and
-              e.workroom_id == type(^room_uuid, :binary_id) and
-              r.active_turn_id == ^turn_id and
-              r.state in ["claimed", "running", "stopping"]
-        )
-      )
-    else
-      _ -> false
     end
   end
 

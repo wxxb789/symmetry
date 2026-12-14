@@ -43,12 +43,31 @@ defmodule SymmetryControl.Workrooms.Command do
   `attrs` carries `:client_command_id`, the `:digest` fields covered by the receipt, and
   `:actor_user_id` (defaults to the credential's user). `authorize` runs under the lock
   before any receipt is read, so an unauthorized caller can never probe stored responses.
-  `body` returns `{exact_receipt, notifications}`; the receipt is persisted verbatim so a
-  retry replays the identical response with `"replayed" => true`.
+  `body` returns `{exact_receipt, notifications}` (persisted verbatim so a retry replays
+  the identical response with `"replayed" => true`), `{:store, stored, receipt, notifications}`
+  (separating the stored replay projection from first-execution transient fields),
+  `{:replay_store, stored, receipt, notifications}` (an already-settled natural replay), or
+  `{:error_commit, reason, notifications}` (commit side effects, publish, and return `{:error, reason}`).
   """
-  @spec run(scope(), Credential.t(), String.t(), map(), (map() -> :ok), (map() -> {map(), [notification()]}), keyword()) ::
+  @type body_result ::
+          {map(), [notification()]}
+          | {:store, map(), map(), [notification()]}
+          | {:replay_store, map(), map(), [notification()]}
+          | {:error_commit, term(), [notification()]}
+
+  @spec run(scope(), Credential.t(), String.t(), map(), (map() -> :ok), (map() -> body_result()), keyword()) ::
           {:ok, map()} | {:error, term()}
   def run(scope, credential, kind, attrs, authorize, body, opts \\ []) do
+    allowed = Keyword.get(opts, :credential_classes)
+
+    if is_list(allowed) and credential.kind not in allowed do
+      {:error, :unauthorized_credential_class}
+    else
+      do_run(scope, credential, kind, attrs, authorize, body, opts)
+    end
+  end
+
+  defp do_run(scope, credential, kind, attrs, authorize, body, opts) do
     actor_user_id = Params.get(attrs, :actor_user_id, credential.user_id)
     client_command_id = normal_id(Params.get(attrs, :client_command_id))
     digest = CanonicalJson.sha256(Params.get(attrs, :digest, %{}))
@@ -63,22 +82,17 @@ defmodule SymmetryControl.Workrooms.Command do
         end
       end)
 
-    with {:ok, {receipt, notifications, replayed}} <- result do
-      publish(notifications)
-      {:ok, Map.put(receipt, "replayed", replayed)}
-    end
-  end
+    case result do
+      {:ok, {:outcome, response, notifications}} ->
+        publish(notifications)
+        response
 
-  @doc "Replays a stored response without re-running a command, for read-only receipts."
-  @spec replay(map(), String.t(), String.t(), map(), map()) :: {:ok, map()} | {:error, :idempotency_conflict}
-  def replay(ctx, actor_user_id, kind, attrs, digest_fields) do
-    digest = CanonicalJson.sha256(digest_fields)
-    client_command_id = normal_id(Params.get(attrs, :client_command_id))
+      {:ok, {receipt, notifications, replayed}} ->
+        publish(notifications)
+        {:ok, Map.put_new(receipt, "replayed", replayed)}
 
-    case lookup_receipt(ctx.room.id, actor_user_id, kind, client_command_id, digest) do
-      {:replay, stored} -> {:ok, Map.put(stored, "replayed", true)}
-      :conflict -> {:error, :idempotency_conflict}
-      :none -> {:error, :idempotency_conflict}
+      {:error, reason} ->
+        {:error, reason}
     end
   end
 
@@ -119,12 +133,6 @@ defmodule SymmetryControl.Workrooms.Command do
       nil -> Repo.rollback(:workroom_not_found)
       room -> Query.normalize_room(room)
     end
-  end
-
-  @doc "Locks the canonical `task -> room -> run -> request -> lease` fence and verifies it."
-  @spec lock_run_fence!(String.t(), Credential.t(), map(), keyword()) :: Fence.t()
-  def lock_run_fence!(run_id, credential, attrs, opts \\ []) do
-    Fence.lock_and_verify!(run_id, credential, attrs, Keyword.put_new(opts, :epoch, :required))
   end
 
   # ---------------------------------------------------------------------------
@@ -317,24 +325,30 @@ defmodule SymmetryControl.Workrooms.Command do
         {stored, [], true}
 
       :none ->
-        {receipt, notifications} = body.(ctx)
-        receipt = stringify(receipt)
-        store_receipt!(ctx.room.id, actor_user_id, kind, client_command_id, digest, receipt)
-        {receipt, notifications, false}
+        case body.(ctx) do
+          {:error_commit, reason, notifications} ->
+            {:outcome, {:error, reason}, notifications}
+
+          {:replay_store, stored, receipt, notifications} ->
+            store_receipt!(ctx.room.id, actor_user_id, kind, client_command_id, digest, stringify(stored))
+            {stringify(receipt), notifications, true}
+
+          {:store, stored, receipt, notifications} ->
+            store_receipt!(ctx.room.id, actor_user_id, kind, client_command_id, digest, stringify(stored))
+            {stringify(receipt), notifications, false}
+
+          {receipt, notifications} ->
+            receipt = stringify(receipt)
+            store_receipt!(ctx.room.id, actor_user_id, kind, client_command_id, digest, receipt)
+            {receipt, notifications, false}
+        end
     end
   end
 
-  @doc """
-  Reads the stored response for one `(room, actor, kind, client_command_id)` receipt.
+  defp lookup_receipt(_workroom_id, nil, _kind, _client_command_id, _digest), do: :none
+  defp lookup_receipt(_workroom_id, _user_id, _kind, nil, _digest), do: :none
 
-  Returns `{:replay, stored}` for the identical request digest, `:conflict` when the same
-  key carried a different request, and `:none` when the command has not been seen.
-  """
-  @spec lookup_receipt(String.t(), String.t(), String.t(), String.t() | nil, binary()) ::
-          :none | {:replay, map()} | :conflict
-  def lookup_receipt(_workroom_id, _user_id, _kind, nil, _digest), do: :none
-
-  def lookup_receipt(workroom_id, user_id, kind, client_command_id, digest) do
+  defp lookup_receipt(workroom_id, user_id, kind, client_command_id, digest) do
     case Repo.one(
            from(m in "workroom_mutation_receipts",
              where:
@@ -359,11 +373,10 @@ defmodule SymmetryControl.Workrooms.Command do
     end
   end
 
-  @doc "Persists the exact response a command will replay for the same request digest."
-  @spec store_receipt!(String.t(), String.t(), String.t(), String.t() | nil, binary(), map()) :: :ok
-  def store_receipt!(_workroom_id, _user_id, _kind, nil, _digest, _response), do: :ok
+  defp store_receipt!(_workroom_id, nil, _kind, _client_command_id, _digest, _response), do: :ok
+  defp store_receipt!(_workroom_id, _user_id, _kind, nil, _digest, _response), do: :ok
 
-  def store_receipt!(workroom_id, user_id, kind, client_command_id, digest, response) do
+  defp store_receipt!(workroom_id, user_id, kind, client_command_id, digest, response) do
     Repo.insert_all(
       "workroom_mutation_receipts",
       [
@@ -382,9 +395,7 @@ defmodule SymmetryControl.Workrooms.Command do
     :ok
   end
 
-  @doc false
-  @spec publish([notification()]) :: :ok
-  def publish(notifications) do
+  defp publish(notifications) do
     Enum.each(notifications, fn
       {:event, event} -> Notify.event(event)
       {:events, events} -> Notify.events(events)
