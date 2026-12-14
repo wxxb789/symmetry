@@ -1,49 +1,467 @@
-// Package copilot reserves the GitHub Copilot CLI adapter. Goal 0031 implements
-// it; until then every operation fails closed and discovery never advertises it.
+// Package copilot adapts the GitHub Copilot CLI (`copilot`).
+//
+// The adapter owns the CLI's bounded probe, honest capability matrix, ACP stdio
+// transport, headless JSONL turn projection, read-only tool-rule restriction,
+// and run-scoped MCP/skill projection. No caller outside this package branches on
+// the Copilot kind.
 package copilot
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"path"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
 
 	"github.com/wxxb789/symmetry/daemon/internal/harness"
 )
 
-// New returns the fail-closed Copilot placeholder.
+const (
+	copilotBinary = "copilot"
+	// probeBound is the single end-to-end bound for version and supported-flag
+	// discovery. It matches the shared bounded-probe contract.
+	probeBound = 3 * time.Second
+	// minimumMajor is the first Copilot CLI major with the ACP, prompt-mode
+	// JSONL, and tool-rule surfaces this adapter binds.
+	minimumMajor = 1
+)
+
+// requiredHelpFlags are the documented surfaces this adapter projects. A CLI
+// version that omits one is reported as a compatibility limitation instead of
+// making discovery fail or crash.
+var requiredHelpFlags = []string{
+	"--acp",
+	"--prompt",
+	"--output-format",
+	"--allow-tool",
+	"--deny-tool",
+	"--resume",
+	"--no-auto-update",
+	"--additional-mcp-config",
+}
+
+// New returns the active Copilot adapter.
 func New() harness.Adapter { return Adapter{Spec: spec()} }
 
-// Adapter is the unimplemented Copilot integration.
+// Adapter is the Copilot integration.
 type Adapter struct{ harness.Spec }
 
 func spec() harness.Spec {
 	return harness.Spec{
 		HarnessKind: harness.Copilot,
-		Binary:      "copilot",
+		Binary:      copilotBinary,
+		Transport: &harness.StdioConfig{
+			Args:      []string{"--acp", "--no-auto-update"},
+			StdinPipe: true,
+		},
 		Declared: harness.Capabilities{
-			SteerMode:           harness.SteerUnsupported,
-			ReadonlyEnforcement: harness.ReadonlyNone,
+			StreamEvents:        true,
+			Cancel:              true,
+			SteerMode:           harness.SteerNextTurn,
+			Resume:              true,
+			ReadonlyEnforcement: harness.ReadonlyToolFlag,
 			UsageReporting:      harness.UsageUnknown,
 		},
-		Hidden: true,
 	}
 }
 
-// Start fails closed until Goal 0031 implements the ACP/JSONL transport.
-func (Adapter) Start(context.Context, harness.StartRequest, harness.EventSink) (harness.Session, error) {
-	return nil, fmt.Errorf("%w: %s dispatch is unimplemented until Goal 0031", harness.ErrTransportUnavailable, harness.Copilot)
+// Probe runs one three-second version and help probe. A missing, slow, old, or
+// flag-limited CLI degrades to explicit probe errors rather than a crash or an
+// unproven execution claim.
+func (Adapter) Probe(ctx context.Context, config harness.ProbeConfig) (harness.ProbeReport, error) {
+	if config.Probe == nil {
+		config.Probe = harness.RunProbe
+	}
+	if config.Lookup == nil {
+		config.Lookup = func(name string) (string, bool) { return harness.FindExecutable(name, nil) }
+	}
+	if config.Timeout <= 0 || config.Timeout > probeBound {
+		config.Timeout = probeBound
+	}
+	probeCtx, cancel := context.WithTimeout(ctx, probeBound)
+	defer cancel()
+
+	// The version and help probes share one deadline and run concurrently so a
+	// slow launcher cannot consume the whole bound with one stage before the
+	// other starts. The help probe only runs for an executable discovery
+	// already resolved.
+	var helpCh chan helpProbeResult
+	if executable, found := config.Lookup(copilotBinary); found {
+		helpCh = make(chan helpProbeResult, 1)
+		go func() {
+			output, probeErr := config.Probe(probeCtx, harness.ProbeSpec{
+				Executable: executable,
+				Args:       []string{"--help"},
+				Dir:        config.Dir,
+				Env:        config.Env,
+				Timeout:    config.Timeout,
+				MaxBytes:   config.MaxBytes,
+			})
+			helpCh <- helpProbeResult{output: output, err: probeErr}
+		}()
+	}
+	drainHelp := func() {
+		if helpCh != nil {
+			<-helpCh
+			helpCh = nil
+		}
+	}
+
+	report, err := harness.ProbeCLI(probeCtx, config, copilotBinary, []string{"--version"}, nil)
+	report.Version = normalizeVersion(report.Version)
+	if err != nil {
+		drainHelp()
+		return report, err
+	}
+	if !report.Installed || !report.Verified.VersionResponded {
+		drainHelp()
+		return report, nil
+	}
+	if belowVersionFloor(report.Version) {
+		report.ProbeErrors = append(report.ProbeErrors, harness.ProbeError{
+			Stage:  "compatibility",
+			Code:   "version_below_floor",
+			Detail: report.Version,
+		})
+	}
+	if helpCh != nil {
+		result := <-helpCh
+		appendFlagProbeResult(&report, result.output, result.err, config.Timeout)
+	}
+	return report, nil
 }
 
-// Invocation fails closed until Goal 0031.
-func (Adapter) Invocation(harness.InvocationRequest) (harness.Invocation, error) {
-	return harness.Invocation{}, fmt.Errorf("%w: %s dispatch is unimplemented until Goal 0031", harness.ErrSeedUnverified, harness.Copilot)
+type helpProbeResult struct {
+	output harness.ProbeOutput
+	err    error
 }
 
-// DispatchReady keeps Copilot fail-closed until Goal 0031.
-func (Adapter) DispatchReady() error {
-	return fmt.Errorf("harness %q dispatch is unimplemented until Goal 0031", harness.Copilot)
+// appendFlagProbeResult records every documented flag this build lacks. The
+// probe stays classification-only: no help text escapes discovery.
+func appendFlagProbeResult(report *harness.ProbeReport, output harness.ProbeOutput, err error, timeout time.Duration) {
+	switch {
+	case err != nil:
+		report.ProbeErrors = append(report.ProbeErrors, harness.ProbeError{
+			Stage: "compatibility", Code: "help_probe_failed", Detail: truncateDetail(err.Error()),
+		})
+		return
+	case output.TimedOut:
+		report.TimedOut = true
+		report.ProbeErrors = append(report.ProbeErrors, harness.ProbeError{
+			Stage: "compatibility", Code: "help_probe_timeout", Detail: timeout.String(),
+		})
+		return
+	case output.Truncated:
+		report.Overflow = true
+		report.ProbeErrors = append(report.ProbeErrors, harness.ProbeError{
+			Stage: "compatibility", Code: "help_probe_truncated",
+		})
+		return
+	case output.ExitCode != 0:
+		report.ProbeErrors = append(report.ProbeErrors, harness.ProbeError{
+			Stage: "compatibility", Code: "help_probe_nonzero_exit",
+		})
+		return
+	}
+	help := string(output.Stdout) + "\n" + string(output.Stderr)
+	for _, flag := range requiredHelpFlags {
+		if !strings.Contains(help, flag) {
+			report.ProbeErrors = append(report.ProbeErrors, harness.ProbeError{
+				Stage: "compatibility", Code: "missing_flag", Detail: flag,
+			})
+		}
+	}
 }
 
-// Stdio stays unavailable until Goal 0031.
-func (Adapter) Stdio() (harness.StdioConfig, error) {
-	return harness.StdioConfig{}, fmt.Errorf("%w: %s dispatch is unimplemented until Goal 0031", harness.ErrTransportUnavailable, harness.Copilot)
+func normalizeVersion(version string) string {
+	return strings.TrimRight(strings.TrimSpace(version), ".")
+}
+
+// belowVersionFloor reports only a proven lower version. An unparsable version
+// stays unknown instead of being treated as too old.
+func belowVersionFloor(version string) bool {
+	parts := strings.SplitN(normalizeVersion(version), ".", 2)
+	if len(parts) != 2 {
+		return false
+	}
+	major, err := strconv.Atoi(parts[0])
+	if err != nil {
+		return false
+	}
+	return major < minimumMajor
+}
+
+func truncateDetail(detail string) string {
+	const limit = 200
+	detail = strings.TrimSpace(detail)
+	if len(detail) <= limit {
+		return detail
+	}
+	return detail[:limit]
+}
+
+// Invocation binds the canonical seed into headless prompt mode. Copilot's
+// prompt mode is one-shot: it has no turn-bound receipt for mid-turn steering,
+// so the dispatch reports steering unsupported rather than claiming a channel
+// the daemon cannot prove. The declared matrix still records next_turn because
+// ACP documents `_session/steering`; `native_mid_turn` stays unclaimed until a
+// turn-bound `{ "outcome": "injected" }` receipt exists.
+func (Adapter) Invocation(req harness.InvocationRequest) (harness.Invocation, error) {
+	args := append([]string(nil), req.Args...)
+	if harness.HasAnyFlag(args, "-p", "--prompt", "-i", "--interactive") {
+		return harness.Invocation{}, fmt.Errorf(
+			"conflicting prompt flag in argv for %s (daemon owns canonical turn seed injection)",
+			harness.Copilot,
+		)
+	}
+	if harness.HasAnyFlag(args, "-s", "--silent") {
+		return harness.Invocation{}, fmt.Errorf(
+			"conflicting silent output flag in argv for %s (structured JSONL telemetry is required)",
+			harness.Copilot,
+		)
+	}
+	prompt := harness.SeedPrompt(req)
+	if req.AccessMode == "readonly" {
+		return harness.Invocation{
+			Args:      readonlyArgs(args, prompt),
+			SeedBound: true,
+			SteerMode: harness.SteerUnsupported,
+		}, nil
+	}
+	format, hasFormat := outputFormatFlag(args)
+	if harness.HasAnyFlag(args, "--output-format") && !hasFormat {
+		return harness.Invocation{}, fmt.Errorf("conflicting --output-format for %s (JSONL output is required)", harness.Copilot)
+	}
+	if hasFormat && !strings.EqualFold(format, "json") {
+		return harness.Invocation{}, fmt.Errorf(
+			"conflicting --output-format %q for %s (JSONL output is required)",
+			format, harness.Copilot,
+		)
+	}
+	if !harness.HasAnyFlag(args, "--output-format") {
+		args = append(args, "--output-format", "json")
+	}
+	if !harness.HasAnyFlag(args, "--no-auto-update") {
+		args = append(args, "--no-auto-update")
+	}
+	args = append(args, "-p", prompt)
+	return harness.Invocation{Args: args, SeedBound: true, SteerMode: harness.SteerUnsupported}, nil
+}
+
+// readonlyArgs is the fixed read-only projection: the caller cannot widen the
+// tool set, and deny rules win over every allow rule.
+func readonlyArgs(caller []string, prompt string) []string {
+	args := []string{
+		"--no-auto-update",
+		"--output-format", "json",
+		"--allow-tool", "read",
+		"--deny-tool", "write",
+		"--deny-tool", "shell",
+		"--deny-tool", "url",
+		"--deny-tool", "memory",
+	}
+	if model, ok := harness.ExtractModelFlag(caller); ok {
+		args = append(args, "--model", model)
+	}
+	return append(args, "-p", prompt)
+}
+
+func outputFormatFlag(args []string) (string, bool) {
+	for index := range args {
+		if strings.HasPrefix(args[index], "--output-format=") {
+			return strings.TrimSpace(strings.TrimPrefix(args[index], "--output-format=")), true
+		}
+		if args[index] == "--output-format" && index+1 < len(args) {
+			return strings.TrimSpace(args[index+1]), true
+		}
+	}
+	return "", false
+}
+
+// ValidateReadOnly accepts only the non-auth argument surface that cannot widen
+// a read-only turn, and rejects every live-checkout path reference.
+func (Adapter) ValidateReadOnly(argv []string, liveWorktreeDir string) error {
+	if len(argv) == 0 {
+		return fmt.Errorf("readonly turn requires a non-empty command")
+	}
+	base := strings.ToLower(strings.TrimSuffix(filepath.Base(argv[0]), ".exe"))
+	if base != copilotBinary {
+		return fmt.Errorf("readonly boundary violation: executable %q is not %s", argv[0], copilotBinary)
+	}
+	cleanLive := ""
+	slashLive := ""
+	if strings.TrimSpace(liveWorktreeDir) != "" {
+		cleanLive = strings.ToLower(filepath.Clean(liveWorktreeDir))
+		slashLive = strings.ToLower(filepath.ToSlash(filepath.Clean(liveWorktreeDir)))
+	}
+	for _, arg := range argv[1:] {
+		if cleanLive == "" {
+			continue
+		}
+		lower := strings.ToLower(arg)
+		if strings.Contains(lower, cleanLive) || strings.Contains(strings.ToLower(filepath.ToSlash(arg)), slashLive) {
+			return fmt.Errorf("readonly boundary violation: argv %q references live checkout path", arg)
+		}
+	}
+	for index := 1; index < len(argv); index++ {
+		arg := argv[index]
+		lower := strings.ToLower(strings.TrimSpace(arg))
+		switch {
+		case lower == "--no-color", lower == "--no-auto-update":
+		case strings.HasPrefix(lower, "--model="):
+			if !validFlagValue(strings.TrimPrefix(lower, "--model=")) {
+				return fmt.Errorf("readonly boundary violation: invalid --model value %q", arg)
+			}
+		case lower == "--model":
+			if index+1 >= len(argv) || !validFlagValue(argv[index+1]) {
+				return fmt.Errorf("readonly boundary violation: invalid --model argument")
+			}
+			index++
+		case strings.HasPrefix(lower, "--output-format="):
+			if strings.ToLower(strings.TrimPrefix(lower, "--output-format=")) != "json" {
+				return fmt.Errorf("readonly boundary violation: --output-format must be json")
+			}
+		case lower == "--output-format":
+			if index+1 >= len(argv) || !strings.EqualFold(strings.TrimSpace(argv[index+1]), "json") {
+				return fmt.Errorf("readonly boundary violation: --output-format must be json")
+			}
+			index++
+		case strings.HasPrefix(lower, "--log-level="):
+			if !validLogLevel(strings.TrimPrefix(lower, "--log-level=")) {
+				return fmt.Errorf("readonly boundary violation: invalid --log-level value %q", arg)
+			}
+		case lower == "--log-level":
+			if index+1 >= len(argv) || !validLogLevel(argv[index+1]) {
+				return fmt.Errorf("readonly boundary violation: invalid --log-level argument")
+			}
+			index++
+		case strings.HasPrefix(lower, "--stream="):
+			if !validStream(strings.TrimPrefix(lower, "--stream=")) {
+				return fmt.Errorf("readonly boundary violation: invalid --stream value %q", arg)
+			}
+		case lower == "--stream":
+			if index+1 >= len(argv) || !validStream(argv[index+1]) {
+				return fmt.Errorf("readonly boundary violation: invalid --stream argument")
+			}
+			index++
+		default:
+			return fmt.Errorf("readonly boundary violation: non-allowlisted argument %q disallowed on readonly turn", arg)
+		}
+	}
+	return nil
+}
+
+func validFlagValue(value string) bool {
+	value = strings.TrimSpace(value)
+	return value != "" && !strings.HasPrefix(value, "-")
+}
+
+func validLogLevel(value string) bool {
+	switch strings.ToLower(strings.TrimSpace(value)) {
+	case "none", "error", "warning", "info", "debug", "all", "default":
+		return true
+	default:
+		return false
+	}
+}
+
+func validStream(value string) bool {
+	switch strings.ToLower(strings.TrimSpace(value)) {
+	case "on", "off":
+		return true
+	default:
+		return false
+	}
+}
+
+// BindNativeConfig projects the frozen run bundle without touching the user's
+// `~/.copilot` state:
+//   - `mcp-config.json` is passed through the documented per-run
+//     `--additional-mcp-config @file` flag (never merged into the user file).
+//   - projected skills are copied into a run-private `.github/skills` tree and
+//     exposed with the documented `--add-dir` trusted-configuration flag.
+//   - instruction files that only have a user-home write surface fail closed
+//     rather than overwriting a mixed personal file.
+//
+// COPILOT_HOME is deliberately never exported: personal authentication lives in
+// the native config directory, and a disposable run root must not shadow it.
+func (Adapter) BindNativeConfig(req harness.NativeConfigRequest) (harness.NativeConfigBinding, error) {
+	directory := req.ProjectedDirs["COPILOT_HOME"]
+	var binding harness.NativeConfigBinding
+	var mcpConfig string
+	skillRoot := ""
+	for _, file := range req.Files {
+		if file.EnvKey != "COPILOT_HOME" {
+			continue
+		}
+		if directory == "" {
+			return harness.NativeConfigBinding{}, fmt.Errorf("bind copilot instance_local %s: missing COPILOT_HOME projection root", file.DestRel)
+		}
+		lower := strings.ToLower(filepath.ToSlash(file.DestRel))
+		switch {
+		case lower == "mcp-config.json":
+			if err := validateMCPConfig(file.Content); err != nil {
+				return harness.NativeConfigBinding{}, fmt.Errorf("bind copilot instance_local %s: %w", file.DestRel, err)
+			}
+			mcpConfig = filepath.Join(directory, filepath.FromSlash(file.DestRel))
+		case lower == "copilot-instructions.md", strings.HasPrefix(lower, "instructions/"):
+			return harness.NativeConfigBinding{}, fmt.Errorf(
+				"bind copilot instance_local %s: Copilot has no non-auth per-run instruction flag; project skills or MCP config instead of overwriting the user instruction file",
+				file.DestRel,
+			)
+		case file.Skill || strings.HasPrefix(lower, "skills/"):
+			rel := strings.TrimPrefix(filepath.ToSlash(file.DestRel), "skills/")
+			clean := path.Clean(rel)
+			if clean == "." || clean == "" || strings.HasPrefix(clean, "../") || strings.HasPrefix(clean, "/") {
+				return harness.NativeConfigBinding{}, fmt.Errorf("bind copilot instance_local: unsafe skill path %q", file.DestRel)
+			}
+			if req.WriteFile == nil {
+				return harness.NativeConfigBinding{}, fmt.Errorf("bind copilot instance_local: skill projection requires a run-scoped writer")
+			}
+			dest := path.Join("copilot-skills", ".github", "skills", clean)
+			if err := req.WriteFile(dest, file.Content); err != nil {
+				return harness.NativeConfigBinding{}, fmt.Errorf("bind copilot instance_local skill %s: %w", file.DestRel, err)
+			}
+			skillRoot = filepath.Join(req.RunRoot, "copilot-skills")
+		}
+	}
+	if mcpConfig != "" {
+		binding.ExtraArgs = append(binding.ExtraArgs, "--additional-mcp-config", "@"+mcpConfig)
+	}
+	if skillRoot != "" {
+		binding.ExtraArgs = append(binding.ExtraArgs, "--add-dir", skillRoot)
+	}
+	if len(binding.ExtraArgs) > 0 {
+		binding.ExtraEnv = append(binding.ExtraEnv, "COPILOT_AUTO_UPDATE=false")
+	}
+	return binding, nil
+}
+
+// validateMCPConfig rejects a malformed projected MCP file before the CLI sees
+// it. Server entries stay opaque so the adapter never rewrites user content.
+func validateMCPConfig(content []byte) error {
+	var object map[string]json.RawMessage
+	if err := json.Unmarshal(content, &object); err != nil {
+		return fmt.Errorf("mcp-config.json is not a JSON object: %w", err)
+	}
+	raw, ok := object["mcpServers"]
+	if !ok || string(raw) == "null" {
+		return nil
+	}
+	var servers map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &servers); err != nil {
+		return fmt.Errorf("mcp-config.json mcpServers must be an object")
+	}
+	for name, server := range servers {
+		if strings.TrimSpace(name) == "" {
+			return fmt.Errorf("mcp-config.json has an empty server name")
+		}
+		if len(server) == 0 || server[0] != '{' {
+			return fmt.Errorf("mcp-config.json server %q must be an object", name)
+		}
+	}
+	return nil
 }

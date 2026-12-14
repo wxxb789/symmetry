@@ -336,6 +336,7 @@ var nativeTargetSpecs = []nativeTargetSpec{
 	{envKey: "OPENCODE_CONFIG_DIR", subDir: "opencode"},
 	{envKey: "PI_CODING_AGENT_DIR", subDir: "pi"},
 	{envKey: "PI_CONFIG_DIR", subDir: "omp"},
+	{envKey: "COPILOT_HOME", subDir: "copilot"},
 }
 
 type plannedNativeFile struct {
@@ -418,6 +419,10 @@ func planNativeConfigFiles(sealed BundleRevision) ([]plannedNativeFile, error) {
 			}
 		case strings.HasPrefix(target, ".omp/"):
 			if err := addFor("PI_CONFIG_DIR", strings.TrimPrefix(target, ".omp/"), artifact); err != nil {
+				return nil, err
+			}
+		case strings.HasPrefix(target, ".copilot/"):
+			if err := addFor("COPILOT_HOME", strings.TrimPrefix(target, ".copilot/"), artifact); err != nil {
 				return nil, err
 			}
 		case strings.HasPrefix(target, ".agents/"):
@@ -554,6 +559,10 @@ type LocalRunBinding struct {
 //     SQLite `agent.db` directly, and binds frozen run bundle config overlays
 //     (`--config`), skills (`--skill`), and rules (`--append-system-prompt`) via
 //     documented non-auth CLI flags.
+//   - Copilot (`copilot`): projects `.copilot/` and shared `.agents/` files into a
+//     run-private `COPILOT_HOME` scratch root; the adapter binds MCP through
+//     `--additional-mcp-config @file` and skills through `--add-dir` without
+//     exporting `COPILOT_HOME`, so personal `~/.copilot` authentication stays intact.
 func BindInstanceLocalRun(
 	dataRoot string,
 	relSegments []string,

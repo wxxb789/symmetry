@@ -7,6 +7,7 @@ import (
 	"github.com/wxxb789/symmetry/daemon/internal/collector"
 	"github.com/wxxb789/symmetry/daemon/internal/harness/adapters/claudecode"
 	"github.com/wxxb789/symmetry/daemon/internal/harness/adapters/codex"
+	"github.com/wxxb789/symmetry/daemon/internal/harness/adapters/copilot"
 	"github.com/wxxb789/symmetry/daemon/internal/harness/adapters/dsh"
 	"github.com/wxxb789/symmetry/daemon/internal/harness/adapters/omo"
 	"github.com/wxxb789/symmetry/daemon/internal/harness/adapters/omp"
@@ -19,6 +20,7 @@ func All() []collector.Provider {
 	return []collector.Provider{
 		claudecode.Collector(),
 		codex.Collector(),
+		copilot.Collector(),
 		pi.Collector("pi"),
 		omp.Collector(),
 		omo.Collector(),

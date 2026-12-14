@@ -16,7 +16,6 @@ const (
 	Opencode    Kind = "opencode"
 	Dsh         Kind = "dsh"
 	Antigravity Kind = "antigravity"
-	// Copilot is declared by the wire contract's HarnessKind enum but has no daemon
-	// adapter yet: discovery and dispatch stay fail-closed until Goal 0031.
+	// Copilot is the GitHub Copilot CLI (`copilot`).
 	Copilot Kind = "copilot"
 )

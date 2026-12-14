@@ -1,0 +1,22 @@
+Usage: copilot [OPTIONS] [COMMAND]
+
+GitHub Copilot CLI - An AI-powered coding assistant.
+
+Options:
+      --acp
+          Start as Agent Client Protocol server
+      --additional-mcp-config <json>
+          Additional MCP servers configuration as JSON string or file
+          path (prefix with @)
+      --allow-tool [<tools>...]
+          Tools the CLI has permission to use
+      --deny-tool [<tools>...]
+          Deny a specific tool
+      --no-auto-update
+          Disable downloading CLI updates automatically
+      --output-format <format>
+          Output format: 'text' (default) or 'json'
+  -p, --prompt <text>
+          Execute a prompt in non-interactive mode
+  -r, --resume [<value>]
+          Resume from a previous session

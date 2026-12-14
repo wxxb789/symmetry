@@ -34,6 +34,7 @@ func testAdapters() []Adapter {
 		testAdapter{Spec{HarnessKind: Opencode, Binary: "opencode", ListArgs: []string{"models"}, Declared: base, CccName: "opencode"}},
 		testAdapter{Spec{HarnessKind: Dsh, Binary: "dsh", Declared: dsh, CccName: "dsh"}},
 		testAdapter{Spec{HarnessKind: Antigravity, Binary: "agy", Declared: base}},
+		testAdapter{Spec{HarnessKind: Copilot, Binary: "copilot", Declared: base}},
 	}
 }
 

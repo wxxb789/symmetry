@@ -125,7 +125,7 @@ Symmetry v2 proved its core product pillars across Goals `0011`–`0023`, but ac
 
 7. **First-Class GitHub Copilot CLI (`copilot`) Adapter & Decoder (Dedicated Feature Goal `0031`)**:
    - Added cleanly as a single self-contained package (`daemon/internal/harness/copilot`) once the `harness.Adapter`, `internal/supervise`, `RecordDecoder` (`Defer/Flush`), and resident `serve` seams are locked in—validating the new plugin seam with zero core daemon edits outside registry registration.
-   - Covers `copilot` probe (with minimum supported CLI feature check and graceful degradation), headless/ACP execution (`copilot --acp --stdio` / `copilot -p --output-format=json`), `~/.copilot/mcp-config.json` config projection, `~/.copilot/session-state/<session-id>/events.jsonl` transcript collection, and recorded golden stdio/JSONL fixtures under `testdata/`.
+   - Covers `copilot` probe (with minimum supported CLI feature check and graceful degradation), headless/ACP execution (`copilot --acp` (ACP over stdio) / `copilot -p --output-format=json`), `~/.copilot/mcp-config.json` config projection, `~/.copilot/session-state/<session-id>/events.jsonl` transcript collection, and recorded golden stdio/JSONL fixtures under `testdata/`.
 
 ---
 

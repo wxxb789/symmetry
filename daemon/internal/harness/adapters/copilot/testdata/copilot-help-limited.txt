@@ -1,0 +1,11 @@
+Usage: copilot [OPTIONS]
+
+Options:
+  -p, --prompt <text>
+          Execute a prompt in non-interactive mode
+      --output-format <format>
+          Output format: 'text' (default) or 'json'
+      --allow-tool [<tools>...]
+          Tools the CLI has permission to use
+  -r, --resume [<value>]
+          Resume from a previous session
