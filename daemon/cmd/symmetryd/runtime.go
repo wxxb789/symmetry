@@ -10,8 +10,11 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
+	"github.com/wxxb789/symmetry/daemon/internal/collector"
 	"github.com/wxxb789/symmetry/daemon/internal/config"
 	"github.com/wxxb789/symmetry/daemon/internal/control"
 	"github.com/wxxb789/symmetry/daemon/internal/egress"
@@ -29,19 +32,66 @@ type daemonRuntime struct {
 	enrollment *state.Enrollment
 	token      string
 	boundary   *egress.Boundary
-	custody    *scrubCustody
+	custody    *scrubRegistry
+	// refs counts live holders of a resident-owned runtime. The resident daemon
+	// creates the single instance; every command that opens it receives another
+	// reference and the store closes only after the last holder releases.
+	refs atomic.Int32
+	// preferMu guards the in-memory poster preference fallback shared by
+	// concurrent workrooms in the resident process.
+	preferMu sync.Mutex
 	// prReviewPreferReadback alternates `prefer=readback` / `prefer=fresh` across
 	// consecutive Mode 3 poster polls at limit=1 so transient errors never starve the other queue (R3-P1-01).
 	prReviewPreferReadback bool
+	// collectorLocks serializes each collector source's lifecycle across every
+	// engine this resident process builds: background collection and on-demand
+	// `collect --once` can never upload or advance the same source concurrently.
+	collectorLocksMu sync.Mutex
+	collectorLocks   *collector.SourceLockSet
+}
+
+// collectorSourceLocks returns the process-wide collector source lock set,
+// creating it on first use so every engine built from this runtime shares it.
+func (r *daemonRuntime) collectorSourceLocks() *collector.SourceLockSet {
+	if r == nil {
+		return nil
+	}
+	r.collectorLocksMu.Lock()
+	defer r.collectorLocksMu.Unlock()
+	if r.collectorLocks == nil {
+		r.collectorLocks = collector.NewSourceLockSet()
+	}
+	return r.collectorLocks
+}
+
+// runtimeContextKey binds the resident-owned runtime to every command it
+// executes, so a handler never opens a second writer of the same database.
+type runtimeContextKey struct{}
+
+func withRuntime(ctx context.Context, runtime *daemonRuntime) context.Context {
+	return context.WithValue(ctx, runtimeContextKey{}, runtime)
+}
+
+func boundRuntime(ctx context.Context) (*daemonRuntime, bool) {
+	if ctx == nil {
+		return nil, false
+	}
+	bound, ok := ctx.Value(runtimeContextKey{}).(*daemonRuntime)
+	return bound, ok && bound != nil
 }
 
 func openRuntime(ctx context.Context) (*daemonRuntime, error) {
 	return openRuntimeAt(ctx, "")
 }
 
-// openRuntimeAt opens the runtime against an explicit state path, used by
-// recovery so it replays effects from the database it was pointed at.
+// openRuntimeAt opens (or references) the runtime for an explicit state path.
+// Inside `symmetryd serve` this returns the resident owner's single runtime; a
+// command that names a different state database fails closed instead of opening
+// a competing writer.
 func openRuntimeAt(ctx context.Context, statePath string) (*daemonRuntime, error) {
+	if bound, ok := boundRuntime(ctx); ok {
+		return bound.retain(statePath)
+	}
 	loaded, err := config.Load()
 	if err != nil {
 		return nil, err
@@ -90,22 +140,13 @@ func openRuntimeAt(ctx context.Context, statePath string) (*daemonRuntime, error
 		_ = store.Close()
 		return nil, egress.ErrUnavailable
 	}
-	custody, err := openScrubCustody(loaded.StatePath, enrollment.Scope(), token)
-	if err != nil {
-		_ = store.Close()
-		return nil, err
-	}
-	custody.activeRunIDs = activeRunIDsLoader(store)
+	custody := processScrubRegistry
+	custody.bindActiveRunIDs(activeRunIDsLoader(store))
 	// The durable instance credential is itself a bearer secret; preload it
-	// alongside any active/recent team credentials from the runtime scrub custody.
-	// Fail closed if the custody file exists on disk and cannot be decrypted/parsed.
+	// alongside every active or recently rotated team credential the resident
+	// registry still holds.
 	initialSecrets := []string{token}
-	activeTeamSecrets, err := custody.ActiveValues()
-	if err != nil {
-		_ = store.Close()
-		return nil, fmt.Errorf("load runtime scrub custody: %w", err)
-	}
-	initialSecrets = append(initialSecrets, activeTeamSecrets...)
+	initialSecrets = append(initialSecrets, custody.ActiveValues()...)
 	if err := boundary.Register(initialSecrets); err != nil {
 		_ = store.Close()
 		return nil, err
@@ -124,30 +165,79 @@ func openRuntimeAt(ctx context.Context, statePath string) (*daemonRuntime, error
 		return scrubbed, err
 	})
 
-	return &daemonRuntime{
+	runtime := &daemonRuntime{
 		client:     client,
 		store:      store,
 		enrollment: enrollment,
 		token:      token,
 		boundary:   boundary,
 		custody:    custody,
-	}, nil
+	}
+	runtime.refs.Store(1)
+	return runtime, nil
+}
+
+// retain returns the resident runtime with one more reference. A command that
+// names another state database is rejected instead of opening a second writer.
+func (r *daemonRuntime) retain(statePath string) (*daemonRuntime, error) {
+	if r == nil || r.store == nil {
+		return nil, errors.New("resident runtime is unavailable")
+	}
+	if statePath != "" && !sameStatePath(statePath, r.store.Path()) {
+		return nil, fmt.Errorf("state database %q is owned by the running symmetryd serve (%q); run this command against that state or stop serve", statePath, r.store.Path())
+	}
+	r.refs.Add(1)
+	return r, nil
+}
+
+func sameStatePath(first, second string) bool {
+	left, err := filepath.Abs(first)
+	if err != nil {
+		return false
+	}
+	right, err := filepath.Abs(second)
+	if err != nil {
+		return false
+	}
+	if runtime.GOOS == "windows" {
+		return strings.EqualFold(left, right)
+	}
+	return left == right
 }
 
 func (r *daemonRuntime) close() error {
 	if r == nil || r.store == nil {
 		return nil
 	}
+	remaining := r.refs.Add(-1)
+	if remaining > 0 {
+		return nil
+	}
+	if remaining < 0 {
+		r.refs.Store(0)
+		return nil
+	}
 	return r.store.Close()
+}
+
+func (r *daemonRuntime) prReviewPrefer() bool {
+	r.preferMu.Lock()
+	defer r.preferMu.Unlock()
+	return r.prReviewPreferReadback
+}
+
+func (r *daemonRuntime) setPRReviewPrefer(value bool) {
+	r.preferMu.Lock()
+	r.prReviewPreferReadback = value
+	r.preferMu.Unlock()
 }
 
 func (r *daemonRuntime) instanceID() string { return r.enrollment.InstanceID }
 
-// registerTeamSecret records a decrypted team_credential in both this runtime's
-// in-memory scrubbing boundary and the encrypted owner-only runtime scrub
-// custody so concurrent and separately invoked collector passes redact exact
-// occurrences of active/recently-rotated team credentials without persisting
-// plaintext secrets to SQLite or logs.
+// registerTeamSecret records a decrypted team_credential in the resident
+// process's scrubbing registry so every concurrent command redacts exact
+// occurrences of active or recently rotated team credentials without persisting
+// plaintext secrets to SQLite, a log, or a custody file.
 func (r *daemonRuntime) registerTeamSecret(secretValue string) error {
 	return r.registerTeamSecretForRun("", secretValue)
 }
@@ -163,9 +253,7 @@ func (r *daemonRuntime) registerTeamSecretForRun(runID, secretValue string) erro
 		return errors.New("team secret value is empty")
 	}
 	if r.custody != nil {
-		if err := r.custody.RecordForRun(runID, []string{secretValue}, teamScrubCustodyTTL); err != nil {
-			return fmt.Errorf("record team credential in scrub custody: %w", err)
-		}
+		r.custody.RecordForRun(runID, []string{secretValue}, teamScrubRegistryTTL)
 	}
 	return r.refreshScrubRegistry()
 }
@@ -195,7 +283,7 @@ func activeRunIDsLoader(store *state.Store) func() (map[string]struct{}, error) 
 }
 
 // refreshScrubRegistry reloads active and recently rotated team credential
-// exact-match values from runtime scrub custody into this runtime's boundary.
+// exact-match values from the resident scrub registry into this runtime's boundary.
 func (r *daemonRuntime) refreshScrubRegistry() error {
 	if r == nil || r.boundary == nil {
 		return egress.ErrUnavailable
@@ -205,11 +293,7 @@ func (r *daemonRuntime) refreshScrubRegistry() error {
 		values = append(values, r.token)
 	}
 	if r.custody != nil {
-		active, err := r.custody.ActiveValues()
-		if err != nil {
-			return err
-		}
-		values = append(values, active...)
+		values = append(values, r.custody.ActiveValues()...)
 	}
 	if len(values) == 0 {
 		return nil

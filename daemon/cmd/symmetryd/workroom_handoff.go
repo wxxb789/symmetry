@@ -14,7 +14,7 @@ import (
 
 	"github.com/wxxb789/symmetry/daemon/internal/agentswitch"
 	"github.com/wxxb789/symmetry/daemon/internal/control"
-	"github.com/wxxb789/symmetry/daemon/internal/oslock"
+	"github.com/wxxb789/symmetry/daemon/internal/inproc"
 	"github.com/wxxb789/symmetry/daemon/internal/replay"
 	"github.com/wxxb789/symmetry/daemon/internal/state"
 	"github.com/wxxb789/symmetry/daemon/internal/workroom"
@@ -259,7 +259,6 @@ func runWorkroomSwitch(ctx context.Context, args []string, stdout io.Writer) err
 		Converter:    cccClient,
 		GitStatus:    agentswitch.GitStatus,
 		Boundary:     rt.boundary,
-		LockDir:      filepath.Dir(rt.store.Path()),
 		StagingRoot:  stagingRoot,
 	}, agentswitch.Request{
 		SwitchID:        *switchID,
@@ -538,6 +537,10 @@ func candidateEntriesFromManifest(manifest map[string]any) ([]agentswitch.Candid
 	return entries, nil
 }
 
+// relayImportGuard serializes relay imports per destination worktree inside the
+// resident daemon.
+var relayImportGuard = inproc.NewGuard()
+
 // runWorkroomImportRelay fetches and verifies Control's committed consent-bound transfer
 // grant (`GET /api/v2/relay-transfers/:transfer_id`) and destination physical worktree
 // identity BEFORE touching ANY file in the destination checkout, then performs no-follow
@@ -573,14 +576,14 @@ func runWorkroomImportRelay(ctx context.Context, args []string, stdout io.Writer
 	}
 	defer rt.close()
 
-	// R3 New P1: Acquire the exclusive destination OS lock BEFORE reading the recovery
+	// R3 New P1: Claim the destination import guard BEFORE reading the recovery
 	// journal or inspecting expired `reserved` grants so a concurrent caller can NEVER
 	// observe a missing journal and abort an active import's reservation!
-	osLock, lockErr := oslock.Acquire(oslock.KeyPath(filepath.Dir(rt.store.Path()), "relay-import-locks", identity.WorktreeID), oslock.NonBlocking)
-	if lockErr != nil {
-		return fmt.Errorf("acquire exclusive destination import OS lock: %w", lockErr)
+	releaseImport, importClaimed := relayImportGuard.TryAcquire(identity.WorktreeID)
+	if !importClaimed {
+		return fmt.Errorf("destination worktree %s already has a live relay import", identity.WorktreeID)
 	}
-	defer osLock.Release()
+	defer releaseImport()
 
 	importFenceID := "relay-import:" + *transferID
 	releaseLocalFence := func() error {
@@ -787,7 +790,7 @@ func runWorkroomImportRelay(ctx context.Context, args []string, stdout io.Writer
 		return fmt.Errorf("destination worktree %q is currently claimed (state=%s)", identity.WorktreeID, wtAck.State)
 	}
 
-	// 3. Acquire local destination SQLite writer fence (OS lock already held above!)
+	// 3. Acquire local destination SQLite writer fence (import guard already held above!)
 	// BEFORE mutating a single byte of the destination checkout so no local writer can race,
 	// allowing re-entry of the SAME `relay-import:<transfer_id>` fence on crash recovery (R3 New P1)!
 	claimed, err := rt.store.ReclaimLocalWorktreeSwitchLock(ctx, identity.WorktreeID, importFenceID, "relay-import", importFenceID)

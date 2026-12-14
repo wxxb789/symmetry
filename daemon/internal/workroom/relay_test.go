@@ -83,14 +83,6 @@ func (s *fakeCursorStore) SaveWorkroomCursor(_ context.Context, _ string, afterS
 	return nil
 }
 
-func (s *fakeCursorStore) CommandReceiptMatches(_ context.Context, runID string, commandSeq int64, commandID string) (bool, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	key := runID + ":" + itoa(commandSeq)
-	stored, ok := s.receipts[key]
-	return ok && stored == commandID, nil
-}
-
 func (s *fakeCursorStore) RecordCommandReceipt(_ context.Context, runID string, commandSeq int64, commandID, _ string) (bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -100,6 +92,48 @@ func (s *fakeCursorStore) RecordCommandReceipt(_ context.Context, runID string, 
 	}
 	s.receipts[key] = commandID
 	return true, nil
+}
+
+func (s *fakeCursorStore) CommandReceiptDetail(_ context.Context, runID string, commandSeq int64, commandID string) (string, string, bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	key := runID + ":" + itoa(commandSeq)
+	stored, ok := s.receipts[key]
+	if !ok || stored != commandID {
+		return "", "", false, nil
+	}
+	return "applied", "", true, nil
+}
+
+func (s *fakeCursorStore) AdmitCommandReceipt(_ context.Context, runID string, commandSeq int64, commandID string) (bool, string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	key := runID + ":" + itoa(commandSeq)
+	if _, ok := s.receipts[key]; ok {
+		return false, "applied", nil
+	}
+	s.receipts[key] = commandID
+	return true, "", nil
+}
+
+func (s *fakeCursorStore) RecordCommandReceiptWithTurn(_ context.Context, runID string, commandSeq int64, commandID, _, _ string) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	key := runID + ":" + itoa(commandSeq)
+	s.receipts[key] = commandID
+	return true, nil
+}
+
+func (s *fakeCursorStore) IsSequenceOrEventQuarantined(context.Context, string, int64, string) (bool, error) {
+	return false, nil
+}
+
+func (s *fakeCursorStore) ListQuarantinedEventIDs(context.Context, string) ([]string, error) {
+	return nil, nil
+}
+
+func (s *fakeCursorStore) SaveWorkroomCursorWithTombstones(ctx context.Context, workroomID string, afterSeq, redactionVersion int64, _ []state.QuarantineTombstone) error {
+	return s.SaveWorkroomCursor(ctx, workroomID, afterSeq, redactionVersion)
 }
 
 func itoa(value int64) string {

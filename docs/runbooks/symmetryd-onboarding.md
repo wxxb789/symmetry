@@ -97,20 +97,38 @@ export SYMMETRY_CONTROL_URL=https://<PHX_HOST>
 symmetryd serve --interval 30s
 ```
 
-`serve` is the long-lived process: it syncs, heartbeats, and performs worktree/gate
-reconciliation until SIGINT or SIGTERM. It resolves the control endpoint from
-`SYMMETRY_CONTROL_URL`, which defaults to the loopback development value
-`http://127.0.0.1:4000`, and refuses to start when it differs from the persisted
-enrollment URL. Every subcommand that opens the enrolled runtime (`serve`, `recover`,
-`heartbeat`, `collect`, `mcp-proxy`, `worktree register`, `claim`, `launch`, `release`,
-`harness`, `workroom`, `gdd post-reviews`) performs the same check. Export
-`SYMMETRY_CONTROL_URL=https://<PHX_HOST>` for all of them on a non-loopback control
-plane. `status`, `worktree status`, `probe`, `gdd checkpoint`, and `gdd verify` need
-neither a control URL nor an enrollment.
+`serve` is the resident owner: it opens the single unified `state.db` (collector cursors,
+outbox, and quarantine receipts included), runs the sync/heartbeat loop and any configured
+collector loop, executes every Supervised Run, and serves runtime subcommands over one
+owner-only local endpoint until SIGINT or SIGTERM:
+
+- Linux/macOS: `0600` Unix domain socket at `<state-dir>/run/serve.sock` inside a `0700`
+  runtime directory.
+- Windows: named pipe `\\.\pipe\symmetryd-<hash>` created with
+  `FILE_FLAG_FIRST_PIPE_INSTANCE | PIPE_REJECT_REMOTE_CLIENTS` and an explicit DACL that
+  grants only the current user SID and local SYSTEM; the peer process SID is verified on
+  both ends.
+
+Runtime subcommands (`launch`, `worktree`, `claim`, `release`, `harness`, `workroom`,
+`collect`, `gdd`, `mcp-proxy`, `heartbeat`) are thin clients of that endpoint. They fail
+closed with `symmetryd serve is not running … start it with "symmetryd serve"` when the
+resident daemon is absent, and they can never open a second writer of the state database.
+`enroll`, `probe`, `recover`, `status`, and `version` stay offline. A command that passes a
+different `--state` than the running `serve` is refused instead of opening a competing
+database. Path arguments (`--path`, `--roots`, `--config`, `--bundle`) resolve inside the
+resident process, so pass absolute paths from IDE integrations and scripts; the resident
+daemon is normally started in the user's home directory.
+
+`serve` resolves the control endpoint from `SYMMETRY_CONTROL_URL`, which defaults to the
+loopback development value `http://127.0.0.1:4000`, and refuses to start when it differs
+from the persisted enrollment URL. Export `SYMMETRY_CONTROL_URL=https://<PHX_HOST>` for
+the unit on a non-loopback control plane. `status`, `probe`, `gdd checkpoint`, and
+`gdd verify` need neither a control URL nor an enrollment.
 
 One-shot subcommands run under a 15-minute deadline and exit `1` on the first error.
-`serve`, `collect` (including `--once`), `mcp-proxy`, `heartbeat --interval`, and
-`workroom relay` are not deadline-bounded; they run until SIGINT/SIGTERM.
+`serve` is not deadline-bounded; it runs until SIGINT/SIGTERM, then cancels in-flight
+commands, waits for active Supervised Runs to stop and persist terminal receipts, removes
+the local endpoint, and closes the database.
 
 ### 5.1 systemd user unit
 
@@ -219,8 +237,7 @@ replace the export.
 With a different state path, `recover` resolves a database without an enrollment and
 prints `daemon is not enrolled`, so §5.2 must repeat its `XDG_STATE_HOME` here. When the
 collector is configured (`--config`/`--roots`/`--repo`, or `SYMMETRY_COLLECT_CONFIG`/
-`SYMMETRY_COLLECT_ROOTS`), `recover` also replays the collector outbox; pass the same
-`--collector-state` value the unit uses.
+`SYMMETRY_COLLECT_ROOTS`), `recover` also replays the collector outbox from the unified state database; no separate collector database exists.
 
 ## 7. Upgrade and troubleshoot
 
@@ -237,6 +254,11 @@ collector is configured (`--config`/`--roots`/`--repo`, or `SYMMETRY_COLLECT_CON
 - A unit stuck in `Restart=on-failure` normally repeats one of those errors. Read
   `journalctl --user -u symmetryd` (§5.1) or `journalctl -u symmetryd` (§5.2) before
   editing the unit.
+- `symmetryd serve is not running for state …` means the command is a thin client and the
+  resident owner is absent, stopped, or using another state path. Check `symmetryd status`
+  for the `resident:` line and compare `--state`/environment with §3.
+- `symmetryd serve is already running for state database …` means a second owner was
+  refused by the resident lock; stop the first unit instead of starting another.
 - `symmetryd version` mismatch after an upgrade means the service is still running the
   old binary; restart the unit.
 - Enrollment fails on a non-loopback HTTP control URL: use HTTPS.

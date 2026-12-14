@@ -8,15 +8,15 @@ import (
 	"testing"
 )
 
-// A collector.db written before the `claude` -> `claude_code` cutover keeps the retired
+// A state.db written before the `claude` -> `claude_code` cutover keeps the retired
 // identity inside its cursor and its staged batch, which would fail Draft 2020-12
 // validation on every upload attempt. The startup migration must rewrite only the harness
 // identity and leave already-canonical bytes untouched.
 func TestSQLiteCursorStoreMigratesLegacyClaudeHarnessKind(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "collector.db")
+	path := filepath.Join(t.TempDir(), "state.db")
 	ctx := context.Background()
 
-	store, err := OpenSQLiteCursorStore(path)
+	store, err := openTestCursorStore(t, path)
 	if err != nil {
 		t.Fatalf("open: %v", err)
 	}
@@ -47,7 +47,7 @@ func TestSQLiteCursorStoreMigratesLegacyClaudeHarnessKind(t *testing.T) {
 		t.Fatalf("close: %v", err)
 	}
 
-	store, err = OpenSQLiteCursorStore(path)
+	store, err = openTestCursorStore(t, path)
 	if err != nil {
 		t.Fatalf("reopen: %v", err)
 	}
@@ -81,7 +81,7 @@ func TestSQLiteCursorStoreMigratesLegacyClaudeHarnessKind(t *testing.T) {
 		t.Fatalf("close: %v", err)
 	}
 
-	store, err = OpenSQLiteCursorStore(path)
+	store, err = openTestCursorStore(t, path)
 	if err != nil {
 		t.Fatalf("second reopen: %v", err)
 	}
@@ -98,10 +98,10 @@ func TestSQLiteCursorStoreMigratesLegacyClaudeHarnessKind(t *testing.T) {
 // document-level rewrite never reaches the harness identity inside it. Without decoding the
 // payload the staged batch keeps failing local ACK validation after every restart.
 func TestSQLiteCursorStoreMigratesLegacyClaudeStagedBatchPayload(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "collector.db")
+	path := filepath.Join(t.TempDir(), "state.db")
 	ctx := context.Background()
 
-	store, err := OpenSQLiteCursorStore(path)
+	store, err := openTestCursorStore(t, path)
 	if err != nil {
 		t.Fatalf("open: %v", err)
 	}
@@ -118,7 +118,7 @@ func TestSQLiteCursorStoreMigratesLegacyClaudeStagedBatchPayload(t *testing.T) {
 		t.Fatalf("close: %v", err)
 	}
 
-	store, err = OpenSQLiteCursorStore(path)
+	store, err = openTestCursorStore(t, path)
 	if err != nil {
 		t.Fatalf("reopen: %v", err)
 	}
@@ -169,7 +169,7 @@ func TestSQLiteCursorStoreMigratesLegacyClaudeStagedBatchPayload(t *testing.T) {
 		t.Fatalf("close: %v", err)
 	}
 
-	store, err = OpenSQLiteCursorStore(path)
+	store, err = openTestCursorStore(t, path)
 	if err != nil {
 		t.Fatalf("second reopen: %v", err)
 	}

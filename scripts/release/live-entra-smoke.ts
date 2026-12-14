@@ -390,6 +390,53 @@ function runStreaming(command: string, args: readonly string[], timeoutMs: numbe
   return promise;
 }
 
+interface ResidentHandle {
+  readonly stop: () => Promise<void>;
+}
+
+/**
+ * Starts the resident `symmetryd serve` that owns the throwaway state database. Runtime
+ * subcommands such as `heartbeat` are thin clients of that process and fail closed without it.
+ */
+async function startResidentServe(daemon: string, statePath: string, env: NodeJS.ProcessEnv): Promise<ResidentHandle> {
+  const child = spawn(daemon, ["serve", "--state", statePath], { env, stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
+  let stderr = "";
+  let exited = false;
+  const exitedPromise = new Promise<void>((settle) => {
+    child.on("close", () => {
+      exited = true;
+      settle();
+    });
+  });
+  child.stderr.setEncoding("utf8");
+  child.stderr.on("data", (chunk: string) => {
+    if (stderr.length < CAPTURE_LIMIT) stderr += chunk;
+  });
+  child.on("error", (error) => {
+    stderr += `\nspawn error: ${String(error)}`;
+  });
+  const stop = async (): Promise<void> => {
+    if (exited) return;
+    child.kill("SIGTERM");
+    const killed = await Promise.race([exitedPromise.then(() => true), sleep(15_000).then(() => false)]);
+    if (!killed) {
+      child.kill("SIGKILL");
+      await exitedPromise;
+    }
+  };
+  const deadline = Date.now() + 60_000;
+  while (Date.now() < deadline) {
+    if (exited) throw new Error(`symmetryd serve exited before it was ready: ${stderr.trim()}`);
+    const status = await run(daemon, ["status", "--state", statePath], 30_000, env);
+    if (status.code === 0 && status.stdout.includes("resident: running")) {
+      return { stop };
+    }
+    await sleep(250);
+  }
+  await stop();
+  throw new Error(`symmetryd serve did not become ready: ${stderr.trim()}`);
+}
+
 function describeFailure(label: string, result: CommandResult): string {
   const output = [result.stdout.trim(), result.stderr.trim()].filter((part) => part !== "").join("\n");
   return `${label} exited ${String(result.code)}${output === "" ? "" : `\n${output}`}`;
@@ -638,6 +685,7 @@ async function main(): Promise<number> {
     SYMMETRY_CONTROL_URL: origin,
   };
   let instanceId: string | null = null;
+  let resident: ResidentHandle | null = null;
   let failure: unknown = null;
   try {
     process.stdout.write(`\n[owner click 2/2] Running ${options.daemon} enroll; approve the printed device code.\n`);
@@ -659,12 +707,24 @@ async function main(): Promise<number> {
     }
     process.stdout.write(`[smoke] enrolled throwaway instance ${instanceId}\n`);
 
+    resident = await startResidentServe(options.daemon, statePath, daemonEnv);
+    process.stdout.write("[smoke] symmetryd serve owns the throwaway state database\n");
+
     const heartbeat = await run(options.daemon, ["heartbeat"], 120_000, daemonEnv);
     if (heartbeat.code !== 0) throw new Error(describeFailure("symmetryd heartbeat", heartbeat));
     process.stdout.write("[smoke] symmetryd heartbeat accepted by Control\n");
   } catch (error) {
     failure = error;
   } finally {
+    try {
+      if (resident !== null) {
+        await resident.stop();
+        resident = null;
+        process.stdout.write("[smoke] symmetryd serve stopped\n");
+      }
+    } catch (error) {
+      failure ??= error;
+    }
     try {
       if (instanceId !== null) {
         await revokeSmokeInstance(options, instanceId);

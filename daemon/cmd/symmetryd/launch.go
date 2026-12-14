@@ -11,9 +11,11 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/wxxb789/symmetry/daemon/internal/control"
+	"github.com/wxxb789/symmetry/daemon/internal/egress"
 	"github.com/wxxb789/symmetry/daemon/internal/harness"
 	"github.com/wxxb789/symmetry/daemon/internal/harness/registry"
 	"github.com/wxxb789/symmetry/daemon/internal/harnesssync"
@@ -31,6 +33,10 @@ const (
 // immutable bundle, one credential source, and one physical writer claim, then
 // records a durable stop receipt before the Control release.
 func runLaunch(ctx context.Context, args []string, stdout io.Writer) error {
+	return runLaunchWithStreams(ctx, args, stdout, nil)
+}
+
+func runLaunchWithStreams(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	flags := flag.NewFlagSet("launch", flag.ContinueOnError)
 	path := flags.String("path", ".", "path inside the worktree")
 	runID := flags.String("run", "", "owning run id")
@@ -250,12 +256,34 @@ func runLaunch(ctx context.Context, args []string, stdout io.Writer) error {
 		},
 		purge: purgeRunEnv,
 	}
+	stream := stderr != nil
+	var stdoutSink, stderrSink supervise.Sink
+	if stream {
+		// Child output is untrusted: route both pipes through the resident
+		// scrubbing boundary before any byte reaches the IPC response writer.
+		// Status lines and scrubbed chunks share one writer lock so frames never
+		// interleave.
+		stdout = &lockedWriter{writer: stdout}
+		stderr = &lockedWriter{writer: stderr}
+		var sinkErr error
+		stdoutSink, sinkErr = newScrubbedSink(runtime.boundary, stdout)
+		if sinkErr != nil {
+			return abort(sinkErr)
+		}
+		stderrSink, sinkErr = newScrubbedSink(runtime.boundary, stderr)
+		if sinkErr != nil {
+			return abort(sinkErr)
+		}
+	}
 	outcome, runErr := supervise.Run(ctx, supervise.Plan{
 		Command: supervise.Command{
 			Path:      argv[0],
 			Args:      childArgs,
 			Dir:       identity.Toplevel,
 			Env:       childEnv,
+			Stream:    stream,
+			Stdout:    stdoutSink,
+			Stderr:    stderrSink,
 			StopGrace: launchStopGrace,
 		},
 		Receipt: stopReceipt,
@@ -278,6 +306,62 @@ func runLaunch(ctx context.Context, args []string, stdout io.Writer) error {
 		runErr = errors.Join(runErr, err)
 	}
 	return runErr
+}
+
+// lockedWriter serializes daemon status lines with scrubbed child chunks so
+// one IPC frame writer never interleaves two concurrent producers.
+type lockedWriter struct {
+	mu     sync.Mutex
+	writer io.Writer
+}
+
+func (w *lockedWriter) Write(p []byte) (int, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.writer.Write(p)
+}
+
+// newScrubbedSink streams one child output pipe through the resident scrubbing
+// boundary. Resolved spans are emitted immediately; a credential split across
+// arbitrary read boundaries is held until resolved, and the trailing buffered
+// bytes are flushed on EOF (an unresolved open candidate is withheld instead of
+// emitted raw).
+func newScrubbedSink(boundary *egress.Boundary, out io.Writer) (supervise.Sink, error) {
+	stream, err := boundary.NewStream()
+	if err != nil {
+		return nil, err
+	}
+	return supervise.SinkFunc(func(_ context.Context, reader io.Reader) error {
+		buffer := make([]byte, 32<<10)
+		for {
+			n, readErr := reader.Read(buffer)
+			if n > 0 {
+				emitted, _, err := stream.Delta(buffer[:n])
+				if err != nil {
+					return err
+				}
+				if len(emitted) > 0 {
+					if _, err := out.Write(emitted); err != nil {
+						return err
+					}
+				}
+			}
+			if errors.Is(readErr, io.EOF) {
+				break
+			}
+			if readErr != nil {
+				return readErr
+			}
+		}
+		tail, _, err := stream.Close(false)
+		if err != nil {
+			return err
+		}
+		if len(tail) > 0 {
+			_, err = out.Write(tail)
+		}
+		return err
+	}), nil
 }
 
 // launchStopReceipt persists launch stop proof and releases the writer claim.

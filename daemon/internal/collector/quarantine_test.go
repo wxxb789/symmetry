@@ -447,14 +447,14 @@ func TestQuarantineReceiptsReplayAfterRestartUntilDeliveredOnce(t *testing.T) {
 	for _, testCase := range cases {
 		t.Run(testCase.name, func(t *testing.T) {
 			ctx := context.Background()
-			storePath := filepath.Join(t.TempDir(), "collector.db")
+			storePath := filepath.Join(t.TempDir(), "state.db")
 			ref := SourceRef{Kind: "claude_code", SourceID: "fake:restart", Path: "unused", NativeSessionID: "native-1", ModifiedAt: time.Unix(0, 0).UTC()}
 			delta := testCase.delta
 			provider := func() Provider {
 				return &fixedProvider{ref: ref, deltaFor: func(SourceCursor) ParseDelta { return delta }}
 			}
 
-			store, err := OpenSQLiteCursorStore(storePath)
+			store, err := openTestCursorStore(t, storePath)
 			if err != nil {
 				t.Fatalf("open store: %v", err)
 			}
@@ -483,7 +483,7 @@ func TestQuarantineReceiptsReplayAfterRestartUntilDeliveredOnce(t *testing.T) {
 				t.Fatalf("close store: %v", err)
 			}
 
-			store, err = OpenSQLiteCursorStore(storePath)
+			store, err = openTestCursorStore(t, storePath)
 			if err != nil {
 				t.Fatalf("reopen store: %v", err)
 			}
@@ -505,7 +505,7 @@ func TestQuarantineReceiptsReplayAfterRestartUntilDeliveredOnce(t *testing.T) {
 				t.Fatalf("close store: %v", err)
 			}
 
-			store, err = OpenSQLiteCursorStore(storePath)
+			store, err = openTestCursorStore(t, storePath)
 			if err != nil {
 				t.Fatalf("reopen store: %v", err)
 			}

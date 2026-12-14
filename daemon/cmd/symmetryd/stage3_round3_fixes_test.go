@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -12,76 +11,6 @@ import (
 	"testing"
 	"time"
 )
-
-// P0-1: activeRunIDsLoader MUST fail closed on SQLite read errors (never
-// treating a DB read failure as "no active runs" and evicting active secrets),
-// and shared credentials registered by multiple runs MUST retain every active
-// run reference so stopping one run does not evict a credential still used by
-// another active run.
-func TestScrubCustodyFailsClosedOnLivenessErrorAndPreservesMultiRunReferences(t *testing.T) {
-	t.Run("liveness_error_suppresses_eviction", func(t *testing.T) {
-		tmpDir := t.TempDir()
-		now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
-		var livenessErr error
-		activeRuns := map[string]struct{}{"run-live": {}}
-		c := &scrubCustody{
-			path: filepath.Join(tmpDir, "runtime", "scrub-custody-failclosed.enc"),
-			key:  deriveScrubCustodyKey("scope-fc", "sym_inst_fc"),
-			now:  func() time.Time { return now },
-			activeRunIDs: func() (map[string]struct{}, error) {
-				if livenessErr != nil {
-					return nil, livenessErr
-				}
-				return activeRuns, nil
-			},
-		}
-		if err := c.RecordForRun("run-live", []string{"pinned_secret_must_survive_db_err"}, time.Minute); err != nil {
-			t.Fatalf("RecordForRun: %v", err)
-		}
-
-		// Advance clock past TTL and inject a SQLite read failure in activeRunIDsLoader.
-		now = now.Add(2 * time.Hour)
-		livenessErr = errors.New("sqlite busy/read failure")
-		vals, err := c.ActiveValues()
-		if err != nil {
-			t.Fatalf("ActiveValues: %v", err)
-		}
-		if len(vals) != 1 || vals[0] != "pinned_secret_must_survive_db_err" {
-			t.Fatalf("expected active credential to survive liveness read error, got %v", vals)
-		}
-	})
-
-	t.Run("multi_run_shared_credential_survives_first_run_stopping", func(t *testing.T) {
-		tmpDir := t.TempDir()
-		now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
-		activeRuns := map[string]struct{}{"run-a": {}, "run-b": {}}
-		c := &scrubCustody{
-			path: filepath.Join(tmpDir, "runtime", "scrub-custody-multirun.enc"),
-			key:  deriveScrubCustodyKey("scope-mr", "sym_inst_mr"),
-			now:  func() time.Time { return now },
-			activeRunIDs: func() (map[string]struct{}, error) {
-				return activeRuns, nil
-			},
-		}
-		if err := c.RecordForRun("run-a", []string{"shared_team_secret_ab"}, time.Minute); err != nil {
-			t.Fatalf("RecordForRun run-a: %v", err)
-		}
-		if err := c.RecordForRun("run-b", []string{"shared_team_secret_ab"}, time.Minute); err != nil {
-			t.Fatalf("RecordForRun run-b: %v", err)
-		}
-
-		// run-b stops (the latest registered RunID), while run-a is still active!
-		delete(activeRuns, "run-b")
-		now = now.Add(2 * time.Hour)
-		vals, err := c.ActiveValues()
-		if err != nil {
-			t.Fatalf("ActiveValues: %v", err)
-		}
-		if len(vals) != 1 || vals[0] != "shared_team_secret_ab" {
-			t.Fatalf("shared credential evicted while run-a still active: %v", vals)
-		}
-	})
-}
 
 // P1-11: mcp-proxy MUST re-encode scrubbed JSON-RPC replies with
 // SetEscapeHTML(false) so `<`, `>`, `&` characters near `max_bytes` do not

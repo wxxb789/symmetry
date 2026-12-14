@@ -168,11 +168,17 @@ func TestDaemonAutomationPosterLoopEndToEnd(t *testing.T) {
 	}
 
 	// Non-automation member instance MUST be refused before contacting Control.
-	memberRT := *rt
 	memberEnroll := *rt.enrollment
 	memberEnroll.InstanceKind = "member"
-	memberRT.enrollment = &memberEnroll
-	if _, err := pollAndPostPrReviews(context.Background(), &memberRT, automationDeps{runner: runner, githubToken: "ghp_poster_pinned_tok"}, 5); err == nil {
+	memberRT := &daemonRuntime{
+		client:     rt.client,
+		store:      rt.store,
+		enrollment: &memberEnroll,
+		token:      rt.token,
+		boundary:   rt.boundary,
+		custody:    rt.custody,
+	}
+	if _, err := pollAndPostPrReviews(context.Background(), memberRT, automationDeps{runner: runner, githubToken: "ghp_poster_pinned_tok"}, 5); err == nil {
 		t.Fatal("expected member instance to be denied from posting PR reviews")
 	}
 }

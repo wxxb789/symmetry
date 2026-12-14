@@ -25,8 +25,8 @@ const harnessScope = "default"
 var errNoCachedBundle = errors.New("no team harness bundle has been fetched yet")
 
 // processBootNonce uniquely identifies this daemon process instance for
-// diagnostics and owner_id tagging; actual cross-process exclusion is owned by
-// the OS kernel advisory lock (`acquireMergeApplyOSLock`).
+// diagnostics and owner_id tagging; live apply serialization is owned by
+// `acquireMergeApplyGuard` inside the resident daemon.
 var processBootNonce = fmt.Sprintf("%d-%s", os.Getpid(), newLaunchIncarnationID())
 
 func newMergeApplyOwnerID() string {
@@ -641,15 +641,15 @@ func applyMerge(ctx context.Context, runtime *daemonRuntime, proposalID string, 
 		ManagedPatch:      target.ManagedPatch,
 	}
 
-	// Acquire the OS-owned exclusive lock (`flock` / `LockFileEx`) for this
-	// proposal BEFORE touching SQLite, Control, or the target file. The OS
-	// kernel automatically releases this lock on process exit/crash with zero
-	// PID-reuse hazard, so holding it proves no other live invocation exists.
-	osLock, err := acquireMergeApplyOSLock(runtime.store.Path(), proposalID)
+	// Claim the process-wide apply guard for this proposal BEFORE touching
+	// SQLite, Control, or the target file. The resident daemon is the only
+	// writer of local state, so holding the guard proves no live invocation
+	// exists.
+	release, err := acquireMergeApplyGuard(proposalID)
 	if err != nil {
 		return err
 	}
-	defer osLock.Release()
+	defer release()
 
 	ownerID := newMergeApplyOwnerID()
 	noOtherLiveOwner := func(string) bool { return false }

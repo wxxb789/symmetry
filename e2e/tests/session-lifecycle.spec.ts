@@ -124,6 +124,7 @@ export async function journeySessionLifecycle(
     probe: async () => ((await stack.instanceRevoked(instanceId)) ? true : null),
   });
 
+  await stack.startServe();
   const heartbeat = await stack.daemonExec(["symmetryd", "heartbeat"], { timeoutMs: 120_000 });
   const heartbeatOutput = `${heartbeat.stdout}\n${heartbeat.stderr}`;
   check(heartbeat.code !== 0, `symmetryd heartbeat still succeeded after revocation (exit ${String(heartbeat.code)}): ${heartbeatOutput.trim()}`);

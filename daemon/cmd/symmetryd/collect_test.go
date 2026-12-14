@@ -148,15 +148,14 @@ func TestCollectOnceUploadsAndResumesFromSQLiteWithoutDuplicates(t *testing.T) {
 	server := httptest.NewServer(recorder.handler(t))
 	defer server.Close()
 
-	database := filepath.Join(t.TempDir(), "collector.db")
+	statePath := filepath.Join(t.TempDir(), "state.db")
 	opts := collectorOptions{
 		Roots:        []string{sourceRoot},
 		Repositories: []collector.Repository{{Slug: "org/e2e", OriginURL: origin}},
-		DatabasePath: database,
 		Once:         true,
 	}
 
-	runCollectOnce(t, server.URL, opts)
+	runCollectOnce(t, server.URL, statePath, opts)
 	first := recorder.snapshot()
 	if len(first) == 0 {
 		t.Fatal("no ingest batch uploaded")
@@ -170,7 +169,7 @@ func TestCollectOnceUploadsAndResumesFromSQLiteWithoutDuplicates(t *testing.T) {
 
 	appendJSONL(t, sessionFile, claudeLine("a1", "s1", repoDir, "second turn"))
 
-	runCollectOnce(t, server.URL, opts)
+	runCollectOnce(t, server.URL, statePath, opts)
 	all := recorder.snapshot()
 	if len(all) < 2 {
 		t.Fatalf("expected a second batch after append, got %+v", all)
@@ -195,17 +194,16 @@ func TestLostAckReplaysTheSameBatchIdempotently(t *testing.T) {
 	server := httptest.NewServer(recorder.handler(t))
 	defer server.Close()
 
-	database := filepath.Join(t.TempDir(), "collector.db")
+	statePath := filepath.Join(t.TempDir(), "state.db")
 	opts := collectorOptions{
 		Roots:        []string{sourceRoot},
 		Repositories: []collector.Repository{{Slug: "org/e2e", OriginURL: origin}},
-		DatabasePath: database,
 		Once:         true,
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	runtime := collectorRuntime(server.URL, t)
+	runtime := collectorRuntime(server.URL, statePath, t)
 	err := runCollectLoop(ctx, runtime, opts, io.Discard)
 	if err == nil {
 		t.Fatal("expected the first pass to report the transient failure")
@@ -219,7 +217,7 @@ func TestLostAckReplaysTheSameBatchIdempotently(t *testing.T) {
 	}
 
 	recorder.fail.Store(false)
-	runCollectOnce(t, server.URL, opts)
+	runCollectOnce(t, server.URL, statePath, opts)
 
 	batches := recorder.snapshot()
 	if len(batches) != 1 {
@@ -232,30 +230,36 @@ func TestLostAckReplaysTheSameBatchIdempotently(t *testing.T) {
 		t.Fatalf("replayed batch missing turn: %+v", batches)
 	}
 
-	runCollectOnce(t, server.URL, opts)
+	runCollectOnce(t, server.URL, statePath, opts)
 	after := recorder.snapshot()
 	if len(after) != 1 {
 		t.Fatalf("settled cursor re-uploaded the batch: %+v", after)
 	}
 }
 
-func runCollectOnce(t *testing.T, controlURL string, opts collectorOptions) {
+func runCollectOnce(t *testing.T, controlURL, statePath string, opts collectorOptions) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	if err := runCollectLoop(ctx, collectorRuntime(controlURL, t), opts, io.Discard); err != nil {
+	if err := runCollectLoop(ctx, collectorRuntime(controlURL, statePath, t), opts, io.Discard); err != nil {
 		t.Fatalf("collect pass: %v", err)
 	}
 }
 
-func collectorRuntime(controlURL string, t *testing.T) *daemonRuntime {
+func collectorRuntime(controlURL, statePath string, t *testing.T) *daemonRuntime {
 	t.Helper()
 	boundary := egress.New(scrubber.NewRegistry())
 	if boundary == nil {
 		t.Fatal("boundary unavailable")
 	}
+	store, err := state.Open(statePath)
+	if err != nil {
+		t.Fatalf("open state store: %v", err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
 	return &daemonRuntime{
 		enrollment: &state.Enrollment{InstanceID: "11111111-1111-4111-8111-111111111111", ControlURL: controlURL},
+		store:      store,
 		token:      "sym_inst_test",
 		boundary:   boundary,
 	}
@@ -321,4 +325,95 @@ func containsTurn(turns []string, target string) bool {
 		}
 	}
 	return false
+}
+
+// A background collector pass and a concurrent `collect --once` build separate
+// engines over one resident state.db. They must share the resident per-source
+// lock set so one stage is never uploaded twice or advanced concurrently.
+func TestConcurrentBackgroundAndOnceCollectorPassesSerializeSourceUpload(t *testing.T) {
+	repoDir, origin := newGitRepository(t)
+	sourceRoot := t.TempDir()
+	sessionFile := filepath.Join(sourceRoot, "projects", "s3.jsonl")
+	writeJSONL(t, sessionFile, claudeLine("u1", "s3", repoDir, "serialized upload turn"))
+
+	recorder := &ingestRecorder{}
+	inner := recorder.handler(t)
+	var inFlight, maxInFlight atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
+		current := inFlight.Add(1)
+		defer inFlight.Add(-1)
+		for {
+			previous := maxInFlight.Load()
+			if current <= previous || maxInFlight.CompareAndSwap(previous, current) {
+				break
+			}
+		}
+		time.Sleep(150 * time.Millisecond)
+		inner(w, request)
+	}))
+	defer server.Close()
+
+	statePath := filepath.Join(t.TempDir(), "state.db")
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	runtime := collectorRuntime(server.URL, statePath, t)
+	opts := collectorOptions{
+		Roots:        []string{sourceRoot},
+		Repositories: []collector.Repository{{Slug: "org/e2e", OriginURL: origin}},
+		Once:         true,
+	}
+	background, backgroundStore, backgroundHints, err := buildCollector(ctx, runtime, opts)
+	if err != nil {
+		t.Fatalf("build background collector: %v", err)
+	}
+	defer func() {
+		if backgroundHints != nil {
+			_ = backgroundHints.Close()
+		}
+		_ = backgroundStore.Close()
+	}()
+	once, onceStore, onceHints, err := buildCollector(ctx, runtime, opts)
+	if err != nil {
+		t.Fatalf("build once collector: %v", err)
+	}
+	defer func() {
+		if onceHints != nil {
+			_ = onceHints.Close()
+		}
+		_ = onceStore.Close()
+	}()
+
+	// Stage one source without uploading, exactly like the background
+	// discovery loop's decoupled pass.
+	if err := background.DiscoverAndStage(ctx); err != nil {
+		t.Fatalf("background discovery: %v", err)
+	}
+	var passes sync.WaitGroup
+	passes.Add(2)
+	passErrs := make(chan error, 2)
+	go func() {
+		defer passes.Done()
+		passErrs <- background.UploadPending(ctx)
+	}()
+	go func() {
+		defer passes.Done()
+		passErrs <- once.Sync(ctx)
+	}()
+	passes.Wait()
+	close(passErrs)
+	for err := range passErrs {
+		if err != nil {
+			t.Fatalf("collector pass: %v", err)
+		}
+	}
+	if max := maxInFlight.Load(); max != 1 {
+		t.Fatalf("same source uploaded concurrently: max in-flight %d", max)
+	}
+	batches := recorder.snapshot()
+	if len(batches) != 1 {
+		t.Fatalf("same source stage uploaded %d times: %+v", len(batches), batches)
+	}
+	if !containsTurn(batches[0].Turns, "serialized upload turn") {
+		t.Fatalf("uploaded batch missing turn: %+v", batches)
+	}
 }

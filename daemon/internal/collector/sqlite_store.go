@@ -9,12 +9,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os"
-	"path/filepath"
 	"sync"
 
-	"github.com/wxxb789/symmetry/daemon/internal/oslock"
-	"github.com/wxxb789/symmetry/daemon/internal/sqlitecfg"
 	"modernc.org/sqlite"
 )
 
@@ -22,59 +18,40 @@ import (
 // retry rather than treat this as a permanent source failure.
 var ErrDiskFull = errors.New("collector: sqlite database is full")
 
-// ErrCollectorLockHeld reports that another collector engine/process already
-// owns the exclusive OS advisory file lock for this collector database.
-var ErrCollectorLockHeld = errors.New("collector: database already locked by another collector process")
+// Pools are the SQLite handles a collector store shares with the resident
+// state database. Owned=true closes them when the store closes; the resident
+// daemon's shared pools are never owned by the collector.
+type Pools struct {
+	Write *sql.DB
+	Read  *sql.DB
+	Path  string
+	Owned bool
+}
 
 // SQLiteCursorStore is the durable single-writer SQLite WAL cursor and outbox
 // store. All mutations for one source happen inside one transaction, so an
 // acknowledged cursor can never advance past an unsent batch and a staged batch
-// can never be half-written.
+// can never be half-written. It always runs inside the resident process, which
+// is the sole owner of the unified state database.
 type SQLiteCursorStore struct {
-	path     string
-	writeDB  *sql.DB
-	readDB   *sql.DB
-	lockFile *oslock.Lock
-	mu       sync.Mutex
+	path    string
+	writeDB *sql.DB
+	readDB  *sql.DB
+	owned   bool
+	mu      sync.Mutex
 }
 
 var _ CursorStore = (*SQLiteCursorStore)(nil)
 
-// OpenSQLiteCursorStore opens (or creates) the collector database.
-func OpenSQLiteCursorStore(path string) (*SQLiteCursorStore, error) {
-	if path == "" {
+// OpenCursorStore creates the collector tables in the supplied pools.
+func OpenCursorStore(pools Pools) (*SQLiteCursorStore, error) {
+	if pools.Write == nil || pools.Read == nil {
+		return nil, errors.New("collector: shared sqlite pools are required")
+	}
+	if pools.Path == "" {
 		return nil, errors.New("collector: sqlite store path is required")
 	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return nil, fmt.Errorf("collector: create sqlite directory: %w", err)
-	}
-
-	lockFile, err := oslock.Acquire(path+".lock", oslock.NonBlocking)
-	if errors.Is(err, oslock.ErrHeld) {
-		return nil, fmt.Errorf("%w: %s", ErrCollectorLockHeld, path)
-	}
-	if err != nil {
-		return nil, err
-	}
-
-	dsn := sqlitecfg.DSN(path)
-
-	writeDB, err := sql.Open("sqlite", dsn)
-	if err != nil {
-		_ = lockFile.Release()
-		return nil, err
-	}
-	writeDB.SetMaxOpenConns(1)
-
-	readDB, err := sql.Open("sqlite", sqlitecfg.ReadDSN(path))
-	if err != nil {
-		_ = writeDB.Close()
-		_ = lockFile.Release()
-		return nil, err
-	}
-	readDB.SetMaxOpenConns(4)
-
-	store := &SQLiteCursorStore{path: path, writeDB: writeDB, readDB: readDB, lockFile: lockFile}
+	store := &SQLiteCursorStore{path: pools.Path, writeDB: pools.Write, readDB: pools.Read, owned: pools.Owned}
 	if err := store.applySchema(context.Background()); err != nil {
 		_ = store.Close()
 		return nil, err
@@ -390,10 +367,22 @@ func rewriteStagedBatch(batch *EncodedBatch) (bool, error) {
 	return true, nil
 }
 
-// Checkpoint truncates the WAL when no reader blocks it. Idle and shutdown
-// callers use this so the durable store never grows an unbounded -wal file.
+// Checkpoint drains the WAL under the store's write mutex. An owned store
+// truncates the file on idle/shutdown. A shared store leaves truncation to the
+// state owner (state.Store.Close) and uses PASSIVE, so an idle collector never
+// blocks or starves concurrent run stop-receipt persistence.
 func (s *SQLiteCursorStore) Checkpoint(ctx context.Context) (bool, error) {
-	rows, err := s.readDB.QueryContext(ctx, "PRAGMA wal_checkpoint(TRUNCATE)")
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	mode := "PASSIVE"
+	if s.owned {
+		mode = "TRUNCATE"
+	}
+	return s.checkpointLocked(ctx, mode)
+}
+
+func (s *SQLiteCursorStore) checkpointLocked(ctx context.Context, mode string) (bool, error) {
+	rows, err := s.writeDB.QueryContext(ctx, "PRAGMA wal_checkpoint("+mode+")")
 	if err != nil {
 		return false, classifySQLite(err)
 	}
@@ -408,20 +397,21 @@ func (s *SQLiteCursorStore) Checkpoint(ctx context.Context) (bool, error) {
 	return busy == 0, rows.Err()
 }
 
-// Close checkpoints and closes both handles.
+// Close closes an owned store after one final TRUNCATE checkpoint. A shared
+// store is a lease on the resident state pools: it never checkpoints or closes
+// them, because the state owner alone truncates the WAL and closes the database
+// after every command has drained.
 func (s *SQLiteCursorStore) Close() error {
 	if s == nil {
 		return nil
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	ctx := context.Background()
-	_, cpErr := s.Checkpoint(ctx)
-	readErr := s.readDB.Close()
-	writeErr := s.writeDB.Close()
-	lockErr := s.lockFile.Release()
-	s.lockFile = nil
-	return errors.Join(cpErr, readErr, writeErr, lockErr)
+	if !s.owned {
+		return nil
+	}
+	_, cpErr := s.checkpointLocked(context.Background(), "TRUNCATE")
+	return errors.Join(cpErr, s.readDB.Close(), s.writeDB.Close())
 }
 
 func (s *SQLiteCursorStore) Load(ctx context.Context, sourceID string) (SourceCursor, bool, error) {

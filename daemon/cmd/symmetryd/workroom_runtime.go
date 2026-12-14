@@ -21,7 +21,7 @@ import (
 	"github.com/wxxb789/symmetry/daemon/internal/control"
 	"github.com/wxxb789/symmetry/daemon/internal/harness"
 	"github.com/wxxb789/symmetry/daemon/internal/harness/registry"
-	"github.com/wxxb789/symmetry/daemon/internal/oslock"
+	"github.com/wxxb789/symmetry/daemon/internal/inproc"
 	"github.com/wxxb789/symmetry/daemon/internal/state"
 	"github.com/wxxb789/symmetry/daemon/internal/supervise"
 	"github.com/wxxb789/symmetry/daemon/internal/workroom"
@@ -472,8 +472,12 @@ func pushScrubbedDiffProjection(
 	return rt.client.UpdateDiffProjection(ctx, rt.token, taskID, scrubbed)
 }
 
+// worktreeEvidenceGuard serializes evidence capture per worktree inside the
+// resident daemon.
+var worktreeEvidenceGuard = inproc.NewGuard()
+
 // reconcilePendingWorktreeEvidence serializes pending GitStatus + Diff projection capture
-// under an exclusive per-worktree OS lock, re-reads the exact pending receipt from SQLite,
+// under an exclusive per-worktree in-process guard, re-reads the exact pending receipt from SQLite,
 // re-resolves `WorktreePath` via `worktreeid.Resolve` to prove its physical `WorktreeID`
 // matches the receipt BEFORE capturing Git/Diff or sending PUT, and flips `ready_for_release = 1`
 // ONLY after capture & fenced PUT succeed (P1-01).
@@ -482,11 +486,11 @@ func reconcilePendingWorktreeEvidence(ctx context.Context, rt *daemonRuntime, re
 	if rel == nil {
 		return empty, nil
 	}
-	osLock, lockErr := oslock.Acquire(oslock.KeyPath(filepath.Dir(rt.store.Path()), "worktree-evidence-locks", rel.WorktreeID), oslock.NonBlocking)
-	if lockErr != nil {
-		return empty, fmt.Errorf("acquire exclusive worktree evidence lock for %s: %w", rel.WorktreeID, lockErr)
+	release, claimed := worktreeEvidenceGuard.TryAcquire(rel.WorktreeID)
+	if !claimed {
+		return empty, fmt.Errorf("worktree evidence capture for %s is already in progress", rel.WorktreeID)
 	}
-	defer osLock.Release()
+	defer release()
 
 	fresh, err := rt.store.WorktreeReleaseFor(ctx, rel.WorktreeID, rel.OwnerRunID)
 	if err != nil {
@@ -584,12 +588,12 @@ func runWorkroomDiff(ctx context.Context, args []string, stdout io.Writer) error
 	if err != nil {
 		return err
 	}
-	// P1-01: Serialize standalone `workroom diff` under the same per-worktree evidence OS lock!
-	osLock, lockErr := oslock.Acquire(oslock.KeyPath(filepath.Dir(rt.store.Path()), "worktree-evidence-locks", identity.WorktreeID), oslock.NonBlocking)
-	if lockErr != nil {
-		return fmt.Errorf("acquire exclusive worktree evidence lock: %w", lockErr)
+	// P1-01: Serialize standalone `workroom diff` under the same per-worktree evidence guard.
+	release, claimed := worktreeEvidenceGuard.TryAcquire(identity.WorktreeID)
+	if !claimed {
+		return fmt.Errorf("worktree evidence capture for %s is already in progress", identity.WorktreeID)
 	}
-	defer osLock.Release()
+	defer release()
 
 	effLaunchID := strings.TrimSpace(*launchID)
 	effReceiptID := strings.TrimSpace(*receiptID)

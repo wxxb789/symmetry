@@ -11,13 +11,17 @@ import (
 	"time"
 
 	"github.com/wxxb789/symmetry/daemon/internal/egress"
-	"github.com/wxxb789/symmetry/daemon/internal/oslock"
+	"github.com/wxxb789/symmetry/daemon/internal/inproc"
 	"github.com/wxxb789/symmetry/daemon/internal/scrubber"
 	"github.com/wxxb789/symmetry/daemon/internal/state"
 )
 
 // ErrStopUnproven reports an unproven physical stop; the target writer is never admitted.
 var ErrStopUnproven = errors.New("prior writer stop is unproven")
+
+// switchExecGuard serializes one switch execution per worktree and switch id
+// inside the resident daemon.
+var switchExecGuard = inproc.NewGuard()
 
 // ErrWorktreeBusy reports a contradicting local worktree owner.
 var ErrWorktreeBusy = errors.New("local worktree is owned by another run or switch")
@@ -149,7 +153,6 @@ type Deps struct {
 	Converter    Converter
 	GitStatus    GitFunc
 	Boundary     *egress.Boundary // Enrolled daemon egress scrubber boundary (P1-06)
-	LockDir      string           // Directory for exclusive OS switch execution locks (P1-09)
 	StagingRoot  string
 }
 
@@ -186,26 +189,15 @@ func Execute(ctx context.Context, deps Deps, req Request) (Result, error) {
 		lockKey = req.WorktreeID
 	}
 
-	// P1-09: Protect active switch execution with an OS-kernel-owned exclusive advisory
-	// lock keyed by `(worktree_id, switch_id)` so two concurrent processes with the SAME
-	// switch_id can NEVER run simultaneously or delete each other's staging directory,
-	// while a crashed process's restart cleanly reacquires the lock and resumes!
-	lockDir := deps.LockDir
-	if lockDir == "" {
-		if p, ok := deps.Store.(interface{ Path() string }); ok && p.Path() != "" {
-			lockDir = filepath.Dir(p.Path())
-		} else {
-			lockDir = root
-		}
-	}
-	osLock, lockErr := oslock.Acquire(oslock.KeyPath(lockDir, "switch-exec-locks", lockKey+":"+req.SwitchID), oslock.NonBlocking)
-	if errors.Is(lockErr, oslock.ErrHeld) {
+	// P1-09: Protect active switch execution with a process-wide guard keyed by
+	// `(worktree_id, switch_id)` so two concurrent callers with the SAME switch_id
+	// can NEVER run simultaneously or delete each other's staging directory, while
+	// a restart cleanly claims the guard and resumes.
+	releaseGuard, guardClaimed := switchExecGuard.TryAcquire(lockKey + ":" + req.SwitchID)
+	if !guardClaimed {
 		return Result{}, ErrWorktreeBusy
 	}
-	if lockErr != nil {
-		return Result{}, fmt.Errorf("acquire exclusive switch OS lock: %w", lockErr)
-	}
-	defer osLock.Release()
+	defer releaseGuard()
 
 	// Check for an existing durable switch attempt before taking any new destructive action (P1-09).
 	var priorAttempt *state.SwitchSeedAttempt

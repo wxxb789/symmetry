@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -20,148 +19,6 @@ import (
 	"github.com/wxxb789/symmetry/daemon/internal/state"
 )
 
-// P0-1(a): Concurrent cross-runtime/launch scrub custody updates under the OS
-// file lock MUST NOT clobber each other (zero lost credentials).
-func TestScrubCustodyConcurrentUpdatesUnderOSFileLockPreserveAllCredentials(t *testing.T) {
-	tmpDir := t.TempDir()
-	statePath := filepath.Join(tmpDir, "state.db")
-	const (
-		scope   = "scope-concurrent-p01"
-		token   = "sym_inst_concurrent_p01"
-		workers = 12
-	)
-
-	var wg sync.WaitGroup
-	errs := make(chan error, workers)
-	for i := range workers {
-		wg.Add(1)
-		go func(idx int) {
-			defer wg.Done()
-			// Distinct scrubCustody instances simulate overlapping CLI `launch`
-			// processes sharing the same on-disk custody file without sharing
-			// an in-process mutex.
-			c := &scrubCustody{
-				path: filepath.Join(tmpDir, "runtime", teamScrubFilePrefix+scope+".enc"),
-				key:  deriveScrubCustodyKey(scope, token),
-				now:  utcNow,
-			}
-			secret := fmt.Sprintf("opaque_team_secret_worker_%02d_xyz", idx)
-			if err := c.RecordForRun(fmt.Sprintf("run-%02d", idx), []string{secret}, time.Hour); err != nil {
-				errs <- err
-			}
-		}(i)
-	}
-	wg.Wait()
-	close(errs)
-	for err := range errs {
-		t.Fatalf("concurrent RecordForRun failed: %v", err)
-	}
-
-	reader := &scrubCustody{
-		path: filepath.Join(tmpDir, "runtime", teamScrubFilePrefix+scope+".enc"),
-		key:  deriveScrubCustodyKey(scope, token),
-		now:  utcNow,
-	}
-	values, err := reader.ActiveValues()
-	if err != nil {
-		t.Fatalf("ActiveValues: %v", err)
-	}
-	if len(values) != workers {
-		t.Fatalf("expected %d preserved credentials, got %d: %v", workers, len(values), values)
-	}
-	got := make(map[string]struct{}, len(values))
-	for _, v := range values {
-		got[v] = struct{}{}
-	}
-	for i := range workers {
-		want := fmt.Sprintf("opaque_team_secret_worker_%02d_xyz", i)
-		if _, ok := got[want]; !ok {
-			t.Fatalf("lost credential %q under concurrent updates", want)
-		}
-	}
-	_ = statePath
-}
-
-// P0-1(b): Corrupt/unreadable encrypted custody file on disk MUST fail closed
-// (blocking transcript upload instead of silently uploading unscrubbed data).
-func TestScrubCustodyCorruptFileFailsClosedAndBlocksUpload(t *testing.T) {
-	var ingestHits atomic.Int32
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		ingestHits.Add(1)
-		req, err := collector.DecodeBoundedArchiveIngestRequest(r.Body)
-		if err != nil {
-			w.WriteHeader(http.StatusBadRequest)
-			return
-		}
-		w.Header().Set("content-type", "application/json")
-		_, _ = w.Write(validIngestAck(req))
-	}))
-	defer server.Close()
-
-	tmpDir := t.TempDir()
-	repoDir, origin := newGitRepository(t)
-	sourceRoot := filepath.Join(tmpDir, "sources")
-	writeJSONL(t, filepath.Join(sourceRoot, "projects", "s-corrupt.jsonl"),
-		claudeLine("u1", "s-corrupt", repoDir, "sensitive payload should never upload"))
-
-	rt := openTestDaemonRuntime(t, filepath.Join(tmpDir, "state.db"), server.URL, "11111111-1111-4111-8111-111111111111", "member", "sym_inst_corrupt")
-	if err := rt.custody.Record([]string{"initial_secret_value_abc"}, time.Hour); err != nil {
-		t.Fatalf("Record: %v", err)
-	}
-
-	// Corrupt the encrypted custody file on disk.
-	if err := os.WriteFile(rt.custody.path, []byte("not-a-valid-gcm-ciphertext-blob-at-all"), 0o600); err != nil {
-		t.Fatalf("corrupt custody file: %v", err)
-	}
-
-	if _, err := rt.custody.ActiveValues(); err == nil {
-		t.Fatal("expected ActiveValues to fail closed on corrupt custody file")
-	}
-
-	opts := collectorOptions{
-		Roots:        []string{sourceRoot},
-		Repositories: []collector.Repository{{Slug: "org/e2e", OriginURL: origin}},
-		DatabasePath: filepath.Join(tmpDir, "collector.db"),
-		Once:         true,
-	}
-	if err := runCollectLoop(context.Background(), rt, opts, io.Discard); err == nil {
-		t.Fatal("expected runCollectLoop to fail closed when custody file is corrupt")
-	}
-	if ingestHits.Load() != 0 {
-		t.Fatalf("corrupt custody file MUST block upload, got %d uploads", ingestHits.Load())
-	}
-}
-
-// P0-1(c): Active run credentials pinned in scrub custody are NOT evicted by
-// short TTL or low cap while the run's writer lock remains active.
-func TestScrubCustodyProtectsActiveRunCredentialsFromEviction(t *testing.T) {
-	tmpDir := t.TempDir()
-	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
-	activeRuns := map[string]struct{}{"run-active": {}}
-	c := &scrubCustody{
-		path:         filepath.Join(tmpDir, "runtime", "scrub-custody-active.enc"),
-		key:          deriveScrubCustodyKey("scope-active", "sym_inst_active"),
-		now:          func() time.Time { return now },
-		activeRunIDs: func() (map[string]struct{}, error) { return activeRuns, nil },
-	}
-	if err := c.RecordForRun("run-active", []string{"active_run_secret_pinned_123"}, time.Minute); err != nil {
-		t.Fatalf("RecordForRun active: %v", err)
-	}
-	if err := c.RecordForRun("run-finished", []string{"finished_run_secret_456"}, time.Minute); err != nil {
-		t.Fatalf("RecordForRun finished: %v", err)
-	}
-
-	// Advance clock past TTL; active run credential MUST survive, finished expires.
-	now = now.Add(2 * time.Hour)
-	vals, err := c.ActiveValues()
-	if err != nil {
-		t.Fatalf("ActiveValues: %v", err)
-	}
-	if len(vals) != 1 || vals[0] != "active_run_secret_pinned_123" {
-		t.Fatalf("expected only active run credential to survive TTL expiry, got %v", vals)
-	}
-}
-
 // P0-1(d): A credential registered mid-pass (after Sync started draining an
 // earlier source / pending outbox, BEFORE reading the next source) IS refreshed
 // per-source and redacted before staging/upload.
@@ -176,8 +33,8 @@ func TestCredentialRegisteredMidPassIsRedactedBeforeReadingSource(t *testing.T) 
 	repoDir, origin := newGitRepository(t)
 	sourceRoot := filepath.Join(tmpDir, "sources")
 	// Source A is already discovered before Sync begins; while Source A is
-	// being uploaded, a separate launch process registers midPassSecret into
-	// the encrypted custody file AND writes Source B (or Source B is the second
+	// being uploaded, the resident launch path registers midPassSecret in the
+	// in-memory registry AND writes Source B (or Source B is the second
 	// source in deterministic SourceID order). Use a pending outbox stage for
 	// Source A so drainPendingOutbox uploads Source A first (triggering the
 	// mid-pass credential registration) strictly before Source B is read and
@@ -217,16 +74,10 @@ func TestCredentialRegisteredMidPassIsRedactedBeforeReadingSource(t *testing.T) 
 	defer server.Close()
 
 	collectRT := openTestDaemonRuntime(t, statePath, server.URL, instanceID, "member", instanceToken)
-	// Separate custody handle simulating a concurrent `symmetryd launch` process.
-	otherLaunchCustody := &scrubCustody{
-		path: collectRT.custody.path,
-		key:  collectRT.custody.key,
-		now:  utcNow,
-	}
+	// The launch command registers the credential in the same resident registry
+	// while the collector pass is already running.
 	custodyFn = func() {
-		if err := otherLaunchCustody.Record([]string{midPassSecret}, time.Hour); err != nil {
-			t.Errorf("mid-pass Record: %v", err)
-		}
+		processScrubRegistry.Record([]string{midPassSecret}, time.Hour)
 	}
 
 	opts := collectorOptions{
@@ -235,7 +86,6 @@ func TestCredentialRegisteredMidPassIsRedactedBeforeReadingSource(t *testing.T) 
 		// proves and uploads first-source's staged outbox BEFORE discoverSources
 		// reads second-source (regardless of SHA-256 SourceID ordering).
 		Repositories: []collector.Repository{{Slug: "org/e2e", OriginURL: origin, WorktreeRoot: repoDir}},
-		DatabasePath: filepath.Join(tmpDir, "collector.db"),
 		Once:         true,
 	}
 	// Stage first-source in outbox via a transient 503.
@@ -310,7 +160,6 @@ func TestBuildCollectorRecognizesManagedLaunchRecordedAfterStartup(t *testing.T)
 	opts := collectorOptions{
 		Roots:        []string{sourceRoot},
 		Repositories: []collector.Repository{{Slug: "org/e2e", OriginURL: origin}},
-		DatabasePath: filepath.Join(tmpDir, "collector.db"),
 	}
 
 	// Build the collector BEFORE any managed launch exists in SQLite.

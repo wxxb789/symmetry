@@ -60,14 +60,10 @@ func openTestDaemonRuntime(t *testing.T, statePath, controlURL, instanceID, inst
 	if boundary == nil {
 		t.Fatal("boundary nil")
 	}
-	custody, err := openScrubCustody(statePath, enrollment.Scope(), token)
-	if err != nil {
-		t.Fatalf("openScrubCustody: %v", err)
-	}
+	custody := processScrubRegistry
+	custody.bindActiveRunIDs(activeRunIDsLoader(store))
 	initial := []string{token}
-	if active, err := custody.ActiveValues(); err == nil {
-		initial = append(initial, active...)
-	}
+	initial = append(initial, custody.ActiveValues()...)
 	if err := boundary.Register(initial); err != nil {
 		t.Fatalf("boundary.Register: %v", err)
 	}
@@ -134,7 +130,6 @@ func TestTeamCredentialFromLaunchPathIsScrubbedBySeparateCollectorRuntime(t *tes
 
 	tmpDir := t.TempDir()
 	statePath := filepath.Join(tmpDir, "state.db")
-	collectorDB := filepath.Join(tmpDir, "collector.db")
 	repoDir, origin := newGitRepository(t)
 	sourceRoot := filepath.Join(tmpDir, "sources")
 	sessionFile := filepath.Join(sourceRoot, "projects", "s-p01.jsonl")
@@ -152,29 +147,14 @@ func TestTeamCredentialFromLaunchPathIsScrubbedBySeparateCollectorRuntime(t *tes
 		t.Fatalf("resolveRunCredential: %v", err)
 	}
 
-	// Clear in-process cache to simulate a brand-new collector process after restart.
-	inProcCustodyMu.Lock()
-	delete(inProcCustody, launchRT.custody.path)
-	inProcCustodyMu.Unlock()
-
-	// Verify the custody file on disk is encrypted (never contains plaintext secret).
-	rawCustody, err := os.ReadFile(launchRT.custody.path)
-	if err != nil {
-		t.Fatalf("read custody file: %v", err)
-	}
-	if bytes.Contains(rawCustody, []byte(unformattedSecret)) {
-		t.Fatal("scrub custody file leaked plaintext team credential on disk")
-	}
-
-	// 2. Separate collector runtime runs against the transcript.
-	collectRT := openTestDaemonRuntime(t, statePath, server.URL, instanceID, "member", instanceToken)
+	// 2. The resident process registry is shared by every runtime, so the
+	// collector pass scrubs the credential the launch registered.
 	opts := collectorOptions{
 		Roots:        []string{sourceRoot},
 		Repositories: []collector.Repository{{Slug: "org/e2e", OriginURL: origin}},
-		DatabasePath: collectorDB,
 		Once:         true,
 	}
-	if err := runCollectLoop(context.Background(), collectRT, opts, io.Discard); err != nil {
+	if err := runCollectLoop(context.Background(), launchRT, opts, io.Discard); err != nil {
 		t.Fatalf("runCollectLoop: %v", err)
 	}
 
@@ -191,12 +171,10 @@ func TestTeamCredentialFromLaunchPathIsScrubbedBySeparateCollectorRuntime(t *tes
 		t.Fatalf("expected redaction marker in uploaded payload: %s", bodyStr)
 	}
 
-	// Confirm SQLite files never contain the plaintext secret.
-	for _, dbPath := range []string{statePath, collectorDB} {
-		rawDB, err := os.ReadFile(dbPath)
-		if err == nil && bytes.Contains(rawDB, []byte(unformattedSecret)) {
-			t.Fatalf("SQLite file %s contains plaintext team credential", dbPath)
-		}
+	// Confirm the unified state database never contains the plaintext secret.
+	rawDB, err := os.ReadFile(statePath)
+	if err == nil && bytes.Contains(rawDB, []byte(unformattedSecret)) {
+		t.Fatalf("state database %s contains plaintext team credential", statePath)
 	}
 }
 
@@ -281,7 +259,6 @@ func TestBuildCollectorWiresManagedLaunchesAndSwitchReceiptsFromStateStore(t *te
 	opts := collectorOptions{
 		Roots:        []string{sourceRoot},
 		Repositories: []collector.Repository{{Slug: "org/e2e", OriginURL: origin}},
-		DatabasePath: filepath.Join(tmpDir, "collector.db"),
 		Once:         true,
 	}
 	if err := runCollectLoop(context.Background(), rt, opts, io.Discard); err != nil {
@@ -311,7 +288,6 @@ func TestRecoverCollectorHonorsCLIFlagsAndReportsRetainedStagesHonestly(t *testi
 	repoDir, origin := newGitRepository(t)
 	tmpDir := t.TempDir()
 	statePath := filepath.Join(tmpDir, "state.db")
-	collectorDB := filepath.Join(tmpDir, "custom-collector.db")
 	sourceRoot := filepath.Join(tmpDir, "sources")
 	sessionFile := filepath.Join(sourceRoot, "projects", "s-rec.jsonl")
 	writeJSONL(t, sessionFile, claudeLine("u1", "s-rec", repoDir, "retained turn"))
@@ -338,7 +314,6 @@ func TestRecoverCollectorHonorsCLIFlagsAndReportsRetainedStagesHonestly(t *testi
 	opts := collectorOptions{
 		Roots:        []string{sourceRoot},
 		Repositories: []collector.Repository{{Slug: "org/e2e", OriginURL: origin}},
-		DatabasePath: collectorDB,
 		Once:         true,
 	}
 	if err := runCollectLoop(context.Background(), rt, opts, io.Discard); err == nil {
@@ -369,9 +344,8 @@ func TestRecoverCollectorHonorsCLIFlagsAndReportsRetainedStagesHonestly(t *testi
 	}
 	// Verify collectorRecoverFlags recognizes CLI-only flags without env vars.
 	flags := collectorRecoverFlags{
-		CollectorPath: collectorDB,
-		Roots:         sourceRoot,
-		Repos:         []string{"org/e2e=" + origin},
+		Roots: sourceRoot,
+		Repos: []string{"org/e2e=" + origin},
 	}
 	if !flags.requested() {
 		t.Fatal("collectorRecoverFlags.requested() must honor CLI flags")
@@ -419,9 +393,8 @@ func TestServeRuntimeJoinsCollectorGoroutineOnShutdown(t *testing.T) {
 	done := make(chan error, 1)
 	go func() {
 		done <- runServeRuntime(ctx, rt, 50*time.Millisecond, collectorRecoverFlags{
-			CollectorPath: filepath.Join(tmpDir, "collector.db"),
-			Roots:         sourceRoot,
-			Repos:         []string{"org/e2e=" + origin},
+			Roots: sourceRoot,
+			Repos: []string{"org/e2e=" + origin},
 		}, io.Discard)
 	}()
 
