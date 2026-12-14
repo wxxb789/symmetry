@@ -11,21 +11,28 @@ defmodule SymmetryControl.Workrooms.SnapshotRelay do
   import Ecto.Query
 
   alias SymmetryControl.Accounts.Credential
+  alias SymmetryControl.Clock
+  alias SymmetryControl.Params
   alias SymmetryControl.Repo
+  alias SymmetryControl.Text
+  alias SymmetryControl.UUID
+  alias SymmetryControl.Workrooms.Command
   alias SymmetryControl.Workrooms.Driver
   alias SymmetryControl.Workrooms.EventLog
+  alias SymmetryControl.Workrooms.Notify
   alias SymmetryControl.Workrooms.Query
-  alias SymmetryControl.Workrooms.Support
+  alias SymmetryControl.Workrooms.RoomAccess
+  alias SymmetryControl.Worktrees.WriterLock
 
   @default_ttl_seconds 300
 
   @spec stage_candidate(String.t(), Credential.t(), map()) :: {:ok, map()} | {:error, term()}
   def stage_candidate(task_id, %Credential{kind: :instance_token, instance_id: source_instance_id} = credential, attrs) do
-    candidate_oid = Support.attr(attrs, :candidate_oid)
-    manifest_sha = Support.attr(attrs, :file_manifest_sha256)
-    target_instance_id = Support.attr(attrs, :target_instance_id)
-    manifest = Support.attr(attrs, :manifest, %{})
-    excluded_paths = Support.attr(attrs, :excluded_paths, [])
+    candidate_oid = Params.get(attrs, :candidate_oid)
+    manifest_sha = Params.get(attrs, :file_manifest_sha256)
+    target_instance_id = Params.get(attrs, :target_instance_id)
+    manifest = Params.get(attrs, :manifest, %{})
+    excluded_paths = Params.get(attrs, :excluded_paths, [])
 
     cond do
       not valid_oid?(candidate_oid) ->
@@ -34,7 +41,7 @@ defmodule SymmetryControl.Workrooms.SnapshotRelay do
       not valid_sha256?(manifest_sha) ->
         {:error, :invalid_manifest_digest}
 
-      not match?({:ok, _}, Support.cast_uuid(target_instance_id)) ->
+      not match?({:ok, _}, UUID.cast(target_instance_id)) ->
         {:error, :invalid_target_instance}
 
       not is_map(manifest) ->
@@ -43,7 +50,7 @@ defmodule SymmetryControl.Workrooms.SnapshotRelay do
       true ->
         Repo.transaction(fn ->
           # Canonical lock ordering: task -> room -> worktree -> claim (New P2).
-          {task, room} = Support.lock_task_and_room_by_task!(task_id)
+          {task, room} = Command.lock_task_and_room_by_task!(task_id)
           Driver.authorize_task_member!(task, credential)
 
           if task.host_instance_id != source_instance_id or is_nil(task.worktree_id) do
@@ -54,30 +61,14 @@ defmodule SymmetryControl.Workrooms.SnapshotRelay do
           lock_worktrees_sorted!([{source_instance_id, task.worktree_id}])
 
           # Staging requires no active writer holding the worktree claim on source instance.
-          claim =
-            Repo.one(
-              from(c in "worktree_claims",
-                where:
-                  c.instance_id == type(^source_instance_id, :binary_id) and
-                    c.worktree_id == type(^task.worktree_id, :binary_id),
-                select: %{
-                  owner_run_id: c.owner_run_id,
-                  active_switch_id: c.active_switch_id,
-                  fenced_until_stop_of_run_id: c.fenced_until_stop_of_run_id
-                },
-                lock: "FOR UPDATE"
-              )
-            )
-
-          if claim &&
-               (not is_nil(claim.owner_run_id) or not is_nil(claim.active_switch_id) or
-                  not is_nil(claim.fenced_until_stop_of_run_id)) do
+          if WriterLock.writer_active?(source_instance_id, task.worktree_id) or
+               WriterLock.switch_fenced?(source_instance_id, task.worktree_id) do
             Repo.rollback(:worktree_claimed)
           end
 
           transfer_id = Ecto.UUID.generate()
-          ttl = normalize_ttl(Support.attr(attrs, :ttl_seconds))
-          expires_at = DateTime.shift(Support.now(), second: ttl)
+          ttl = normalize_ttl(Params.get(attrs, :ttl_seconds))
+          expires_at = DateTime.shift(Clock.now(), second: ttl)
 
           Repo.insert_all("worktree_relay_transfers", [
             %{
@@ -113,20 +104,20 @@ defmodule SymmetryControl.Workrooms.SnapshotRelay do
 
   @spec consent(String.t(), Credential.t(), map()) :: {:ok, map()} | {:error, term()}
   def consent(transfer_id, %Credential{kind: :user_session} = credential, attrs) do
-    candidate_oid = Support.attr(attrs, :candidate_oid)
-    manifest_sha = Support.attr(attrs, :file_manifest_sha256)
-    target_instance_id = Support.attr(attrs, :target_instance_id)
+    candidate_oid = Params.get(attrs, :candidate_oid)
+    manifest_sha = Params.get(attrs, :file_manifest_sha256)
+    target_instance_id = Params.get(attrs, :target_instance_id)
 
     result =
       Repo.transaction(fn ->
         transfer_peek = fetch_transfer!(transfer_id)
         # Canonical lock ordering: task -> room -> transfer (New P2).
-        {task, room} = Support.lock_task_and_room_by_task!(transfer_peek.task_id)
+        {task, room} = Command.lock_task_and_room_by_task!(transfer_peek.task_id)
         Driver.authorize_task_member!(task, credential)
-        Support.authorize_driver!(task, credential)
+        Driver.authorize_driver!(task, credential)
         transfer = lock_transfer!(transfer_id)
 
-        now = Support.now()
+        now = Clock.now()
 
         cond do
           task.host_instance_id != transfer.source_instance_id or task.worktree_id != transfer.source_worktree_id ->
@@ -182,7 +173,7 @@ defmodule SymmetryControl.Workrooms.SnapshotRelay do
       end)
 
     with {:ok, receipt} <- result do
-      if receipt.event, do: EventLog.broadcast(receipt.event)
+      if receipt.event, do: Notify.event(receipt.event)
       {:ok, receipt}
     end
   end
@@ -196,7 +187,7 @@ defmodule SymmetryControl.Workrooms.SnapshotRelay do
   """
   @spec get_transfer(String.t(), Credential.t()) :: {:ok, map()} | {:error, term()}
   def get_transfer(transfer_id, %Credential{kind: kind} = credential) when kind in [:instance_token, :user_session] do
-    case Support.cast_uuid(transfer_id) do
+    case UUID.cast(transfer_id) do
       {:ok, uuid} ->
         row =
           Repo.one(
@@ -231,7 +222,7 @@ defmodule SymmetryControl.Workrooms.SnapshotRelay do
             {:error, :unauthorized}
 
           true ->
-            now = Support.now()
+            now = Clock.now()
 
             # R3 New P1: Keep `reserved` transfers visible as `reserved` (even past expires_at)
             # so crash recovery / abort / reconcile can settle them cleanly under the fence!
@@ -244,11 +235,11 @@ defmodule SymmetryControl.Workrooms.SnapshotRelay do
 
             {:ok,
              %{
-               "transfer_id" => Support.uuid_string(row.id),
-               "task_id" => Support.uuid_string(row.task_id),
-               "workroom_id" => Support.uuid_string(row.workroom_id),
-               "source_instance_id" => Support.uuid_string(row.source_instance_id),
-               "source_worktree_id" => Support.uuid_string(row.source_worktree_id),
+               "transfer_id" => UUID.string(row.id),
+               "task_id" => UUID.string(row.task_id),
+               "workroom_id" => UUID.string(row.workroom_id),
+               "source_instance_id" => UUID.string(row.source_instance_id),
+               "source_worktree_id" => UUID.string(row.source_worktree_id),
                "source_local_worktree_id" =>
                  Repo.one(
                    from(w in "worktrees",
@@ -256,17 +247,17 @@ defmodule SymmetryControl.Workrooms.SnapshotRelay do
                      select: w.local_worktree_id
                    )
                  ),
-               "target_instance_id" => Support.uuid_string(row.target_instance_id),
+               "target_instance_id" => UUID.string(row.target_instance_id),
                "candidate_oid" => row.candidate_oid,
                "file_manifest_sha256" => row.file_manifest_sha256,
                "manifest" => row.manifest,
                "excluded_paths" => row.excluded_paths,
                "state" => effective_state,
                "consented" => effective_state in ["consented", "reserved"],
-               "consented_by_user_id" => Support.uuid_string(row.consented_by_user_id),
+               "consented_by_user_id" => UUID.string(row.consented_by_user_id),
                "consented_at" => row.consented_at && DateTime.to_iso8601(row.consented_at),
                "expires_at" => DateTime.to_iso8601(row.expires_at),
-               "verified_target_worktree_id" => Support.uuid_string(row.verified_target_worktree_id),
+               "verified_target_worktree_id" => UUID.string(row.verified_target_worktree_id),
                "completed_at" => row.completed_at && DateTime.to_iso8601(row.completed_at)
              }}
         end
@@ -286,23 +277,23 @@ defmodule SymmetryControl.Workrooms.SnapshotRelay do
   """
   @spec report_diff_projection(String.t(), Credential.t(), map()) :: {:ok, map()} | {:error, term()}
   def report_diff_projection(task_id, %Credential{kind: :instance_token, instance_id: instance_id} = credential, attrs) do
-    run_id = Support.attr(attrs, :run_id)
-    worktree_id = Support.attr(attrs, :worktree_id)
-    local_worktree_id = Support.attr(attrs, :local_worktree_id) || Support.attr(attrs, :physical_worktree_id)
-    launch_id = Support.attr(attrs, :launch_id)
-    receipt_id = Support.attr(attrs, :receipt_id)
-    head = Support.attr(attrs, :head, "")
-    branch = Support.attr(attrs, :branch, "")
-    dirty = Support.attr(attrs, :dirty, false)
-    changed_paths = Support.attr(attrs, :changed_paths, 0)
-    diff_stat = Support.attr(attrs, :diff_stat)
-    patch_preview = Support.attr(attrs, :patch_preview)
+    run_id = Params.get(attrs, :run_id)
+    worktree_id = Params.get(attrs, :worktree_id)
+    local_worktree_id = Params.get(attrs, :local_worktree_id) || Params.get(attrs, :physical_worktree_id)
+    launch_id = Params.get(attrs, :launch_id)
+    receipt_id = Params.get(attrs, :receipt_id)
+    head = Params.get(attrs, :head, "")
+    branch = Params.get(attrs, :branch, "")
+    dirty = Params.get(attrs, :dirty, false)
+    changed_paths = Params.get(attrs, :changed_paths, 0)
+    diff_stat = Params.get(attrs, :diff_stat)
+    patch_preview = Params.get(attrs, :patch_preview)
 
     cond do
-      not is_binary(run_id) or run_id == "" or not match?({:ok, _}, Support.cast_uuid(run_id)) ->
+      not is_binary(run_id) or run_id == "" or not match?({:ok, _}, UUID.cast(run_id)) ->
         {:error, :invalid_diff_projection}
 
-      not is_nil(worktree_id) and worktree_id != "" and not match?({:ok, _}, Support.cast_uuid(worktree_id)) ->
+      not is_nil(worktree_id) and worktree_id != "" and not match?({:ok, _}, UUID.cast(worktree_id)) ->
         {:error, :invalid_diff_projection}
 
       not is_binary(local_worktree_id) or local_worktree_id == "" or byte_size(local_worktree_id) > 256 ->
@@ -335,7 +326,7 @@ defmodule SymmetryControl.Workrooms.SnapshotRelay do
       true ->
         result =
           Repo.transaction(fn ->
-            {task, room} = Support.lock_task_and_room_by_task!(task_id)
+            {task, room} = Command.lock_task_and_room_by_task!(task_id)
             Driver.authorize_task_member!(task, credential)
 
             if task.host_instance_id != instance_id or is_nil(task.worktree_id) do
@@ -352,8 +343,8 @@ defmodule SymmetryControl.Workrooms.SnapshotRelay do
               Repo.one(
                 from(w in "worktrees",
                   where:
-                    w.id == type(^Support.uuid!(task.worktree_id), :binary_id) and
-                      w.instance_id == type(^Support.uuid!(instance_id), :binary_id),
+                    w.id == type(^UUID.cast!(task.worktree_id), :binary_id) and
+                      w.instance_id == type(^UUID.cast!(instance_id), :binary_id),
                   select: w.local_worktree_id
                 )
               )
@@ -362,9 +353,9 @@ defmodule SymmetryControl.Workrooms.SnapshotRelay do
               Repo.rollback(:ownership_lost)
             end
 
-            claim = lock_claim(instance_id, task.worktree_id)
+            claim = WriterLock.lock!(instance_id, task.worktree_id)
             authorize_diff_writer!(task.id, instance_id, claim, run_id, launch_id, receipt_id)
-            now = Support.now()
+            now = Clock.now()
 
             read_only =
               %{
@@ -380,8 +371,8 @@ defmodule SymmetryControl.Workrooms.SnapshotRelay do
             Repo.update_all(
               from(w in "worktrees",
                 where:
-                  w.id == type(^Support.uuid!(task.worktree_id), :binary_id) and
-                    w.instance_id == type(^Support.uuid!(instance_id), :binary_id)
+                  w.id == type(^UUID.cast!(task.worktree_id), :binary_id) and
+                    w.instance_id == type(^UUID.cast!(instance_id), :binary_id)
               ),
               set: [read_only: read_only, reported_at: now, updated_at: now]
             )
@@ -412,7 +403,7 @@ defmodule SymmetryControl.Workrooms.SnapshotRelay do
   defp broadcast_diff(payload) do
     read =
       Query.ordered_projection_read(payload["workroom_id"], fn version ->
-        if bound_worktree_id(payload["task_id"]) == Support.uuid_string(payload["worktree_id"]) do
+        if bound_worktree_id(payload["task_id"]) == UUID.string(payload["worktree_id"]) do
           {version, Query.worktree_diff_projection(payload["worktree_id"])}
         else
           {version, nil}
@@ -421,11 +412,7 @@ defmodule SymmetryControl.Workrooms.SnapshotRelay do
 
     case read do
       {:ok, {version, diff}} when is_map(diff) ->
-        SymmetryControlWeb.Endpoint.broadcast(
-          "workroom:" <> payload["workroom_id"],
-          "room:diff_updated",
-          Map.merge(payload, %{"diff" => diff, "projection_version" => version})
-        )
+        Notify.diff_updated(payload["workroom_id"], Map.merge(payload, %{"diff" => diff, "projection_version" => version}))
 
       _ ->
         :ok
@@ -433,13 +420,13 @@ defmodule SymmetryControl.Workrooms.SnapshotRelay do
   end
 
   defp bound_worktree_id(task_id) do
-    from(t in "tasks", where: t.id == type(^Support.uuid!(task_id), :binary_id), select: t.worktree_id)
+    from(t in "tasks", where: t.id == type(^UUID.cast!(task_id), :binary_id), select: t.worktree_id)
     |> Repo.one()
-    |> Support.uuid_string()
+    |> UUID.string()
   end
 
   defp authorize_diff_writer!(task_id, instance_id, claim, run_id, launch_id, receipt_id) do
-    run_bin = Ecto.UUID.dump!(Support.uuid!(run_id))
+    run_bin = UUID.dump!(UUID.cast!(run_id))
 
     run_row =
       Repo.one(
@@ -472,14 +459,14 @@ defmodule SymmetryControl.Workrooms.SnapshotRelay do
         Repo.rollback(:ownership_lost)
 
       claim && not is_nil(claim.owner_run_id) ->
-        if claim.owner_run_id != run_bin do
+        if claim.owner_run_id != run_id do
           Repo.rollback(:ownership_lost)
         end
 
         verify_diff_incarnation!(claim.owner_fence, launch_id, receipt_id)
 
       claim && not is_nil(claim.fenced_until_stop_of_run_id) ->
-        if claim.fenced_until_stop_of_run_id != run_bin do
+        if claim.fenced_until_stop_of_run_id != run_id do
           Repo.rollback(:ownership_lost)
         end
 
@@ -515,7 +502,7 @@ defmodule SymmetryControl.Workrooms.SnapshotRelay do
   defp maybe_put_run_id(map, _), do: map
 
   defp maybe_put_truncated(map, key, value, limit) when is_binary(value) and value != "" do
-    Map.put(map, key, Support.truncate_utf8_bytes(value, limit))
+    Map.put(map, key, Text.truncate_utf8_bytes(value, limit))
   end
 
   defp maybe_put_truncated(map, _key, _value, _limit), do: map
@@ -527,20 +514,22 @@ defmodule SymmetryControl.Workrooms.SnapshotRelay do
   BEFORE the destination daemon touches any local file, transitioning `consented` -> `reserved`
   and storing `verified_target_worktree_id`.
   """
+
+  # R3 New P1: Forbid overlapping active reservations on either source or target worktree!
   @spec reserve_transfer(String.t(), Credential.t(), map()) :: {:ok, map()} | {:error, term()}
   def reserve_transfer(
         transfer_id,
         %Credential{kind: :instance_token, instance_id: target_instance_id} = credential,
         attrs
       ) do
-    target_worktree_id = Support.attr(attrs, :target_worktree_id)
+    target_worktree_id = Params.get(attrs, :target_worktree_id)
 
     Repo.transaction(fn ->
       transfer_peek = fetch_transfer!(transfer_id)
-      {task, _room} = Support.lock_task_and_room_by_task!(transfer_peek.task_id)
+      {task, _room} = Command.lock_task_and_room_by_task!(transfer_peek.task_id)
       Driver.authorize_task_member!(task, credential)
       transfer = lock_transfer!(transfer_id)
-      now = Support.now()
+      now = Clock.now()
 
       cond do
         transfer.target_instance_id != target_instance_id ->
@@ -564,7 +553,7 @@ defmodule SymmetryControl.Workrooms.SnapshotRelay do
         task.host_instance_id != transfer.source_instance_id or task.worktree_id != transfer.source_worktree_id ->
           Repo.rollback(:host_instance_mismatch)
 
-        not match?({:ok, _}, Support.cast_uuid(target_worktree_id)) ->
+        not match?({:ok, _}, UUID.cast(target_worktree_id)) ->
           Repo.rollback(:worktree_not_found)
 
         not destination_worktree_owned?(target_instance_id, target_worktree_id) ->
@@ -581,13 +570,12 @@ defmodule SymmetryControl.Workrooms.SnapshotRelay do
 
           lock_worktrees_sorted!(pairs)
 
-          # R3 New P1: Forbid overlapping active reservations on either source or target worktree!
           Enum.each(pairs, fn {inst_id, wt_id} ->
-            if Support.relay_reserved?(inst_id, wt_id, transfer.id), do: Repo.rollback(:worktree_claimed)
+            if WriterLock.reserved?(inst_id, wt_id, transfer.id), do: Repo.rollback(:worktree_claimed)
           end)
 
           Enum.each(pairs, fn {inst_id, wt_id} ->
-            claim = lock_claim(inst_id, wt_id)
+            claim = WriterLock.lock!(inst_id, wt_id)
 
             if claim &&
                  (not is_nil(claim.owner_run_id) or not is_nil(claim.active_switch_id) or
@@ -630,6 +618,10 @@ defmodule SymmetryControl.Workrooms.SnapshotRelay do
       the reservation fence is cleanly released!).
   """
   @spec reconcile_transfer(String.t(), Credential.t(), map()) :: {:ok, map()} | {:error, term()}
+
+  # R3 New P1: Forbid jumping directly from `reserved` -> `aborted` even with
+  # `rollback_completed: true`! Callers MUST transition `reserved -> rolling_back`
+  # first under the destination OS lock before finalizing `rolling_back -> aborted`.
   def reconcile_transfer(transfer_id, credential, attrs \\ %{})
 
   def reconcile_transfer(
@@ -637,14 +629,14 @@ defmodule SymmetryControl.Workrooms.SnapshotRelay do
         %Credential{kind: :instance_token, instance_id: target_instance_id} = credential,
         attrs
       ) do
-    rollback_completed? = Support.attr(attrs, :rollback_completed) == true
+    rollback_completed? = Params.get(attrs, :rollback_completed) == true
 
     Repo.transaction(fn ->
       transfer_peek = fetch_transfer!(transfer_id)
-      {task, _room} = Support.lock_task_and_room_by_task!(transfer_peek.task_id)
+      {task, _room} = Command.lock_task_and_room_by_task!(transfer_peek.task_id)
       Driver.authorize_task_member!(task, credential)
       transfer = lock_transfer!(transfer_id)
-      now = Support.now()
+      now = Clock.now()
 
       cond do
         transfer.target_instance_id != target_instance_id ->
@@ -681,9 +673,6 @@ defmodule SymmetryControl.Workrooms.SnapshotRelay do
             "candidate_oid" => transfer.candidate_oid
           }
 
-        # R3 New P1: Forbid jumping directly from `reserved` -> `aborted` even with
-        # `rollback_completed: true`! Callers MUST transition `reserved -> rolling_back`
-        # first under the destination OS lock before finalizing `rolling_back -> aborted`.
         transfer.state == "reserved" and rollback_completed? ->
           Repo.rollback(:relay_invalid_state)
 
@@ -707,25 +696,24 @@ defmodule SymmetryControl.Workrooms.SnapshotRelay do
   end
 
   def reconcile_transfer(_transfer_id, _credential, _attrs), do: {:error, :unauthorized_credential_class}
-
+  # Canonical lock ordering: task -> room -> transfer -> sorted worktrees -> sorted claims (R2 P1 & DB-order P2).
   @spec complete_transfer(String.t(), Credential.t(), map()) :: {:ok, map()} | {:error, term()}
   def complete_transfer(
         transfer_id,
         %Credential{kind: :instance_token, instance_id: target_instance_id} = credential,
         attrs
       ) do
-    verified_oid = Support.attr(attrs, :verified_candidate_oid)
-    target_worktree_id = Support.attr(attrs, :target_worktree_id)
-    verified_manifest_sha = Support.attr(attrs, :verified_manifest_sha256)
+    verified_oid = Params.get(attrs, :verified_candidate_oid)
+    target_worktree_id = Params.get(attrs, :target_worktree_id)
+    verified_manifest_sha = Params.get(attrs, :verified_manifest_sha256)
 
     result =
       Repo.transaction(fn ->
         transfer_peek = fetch_transfer!(transfer_id)
-        # Canonical lock ordering: task -> room -> transfer -> sorted worktrees -> sorted claims (R2 P1 & DB-order P2).
-        {task, room} = Support.lock_task_and_room_by_task!(transfer_peek.task_id)
+        {task, room} = Command.lock_task_and_room_by_task!(transfer_peek.task_id)
         Driver.authorize_task_member!(task, credential)
         transfer = lock_transfer!(transfer_id)
-        now = Support.now()
+        now = Clock.now()
 
         cond do
           transfer.target_instance_id != target_instance_id ->
@@ -772,7 +760,7 @@ defmodule SymmetryControl.Workrooms.SnapshotRelay do
             Repo.rollback(:host_instance_mismatch)
 
           # New P1: Verify destination instance actually owns destination worktree UUID!
-          not match?({:ok, _}, Support.cast_uuid(target_worktree_id)) ->
+          not match?({:ok, _}, UUID.cast(target_worktree_id)) ->
             Repo.rollback(:worktree_not_found)
 
           not destination_worktree_owned?(target_instance_id, target_worktree_id) ->
@@ -782,8 +770,9 @@ defmodule SymmetryControl.Workrooms.SnapshotRelay do
             # R2 Control snapshot P1 + R2 DB-order P2:
             # Lock BOTH existing parent `worktrees` rows in deterministic sorted UUID order
             # (min(src_id, dst_id), max(src_id, dst_id)) BEFORE checking/locking `worktree_claims`.
-            # Because `Worktrees.claim/2`, `Claims.acquire/3`, and `Admission.admit_next/3` also
-            # lock the parent `worktrees` row before reading/inserting a claim:
+            # Because `Worktrees.claim/2` (through `WriterLock.acquire!/4`) and
+            # `Admission.admit_next/3` also lock the parent `worktrees` row before
+            # reading/inserting a claim:
             #   1) An absent claim row is fenced against concurrent first-writer insertion; and
             #   2) Opposite-direction transfers (A -> B and B -> A) lock in the exact same order
             #      and never deadlock!
@@ -799,7 +788,7 @@ defmodule SymmetryControl.Workrooms.SnapshotRelay do
             lock_worktrees_sorted!(pairs)
 
             Enum.each(pairs, fn {inst_id, wt_id} ->
-              claim = lock_claim(inst_id, wt_id)
+              claim = WriterLock.lock!(inst_id, wt_id)
 
               if claim &&
                    (not is_nil(claim.owner_run_id) or not is_nil(claim.active_switch_id) or
@@ -855,7 +844,7 @@ defmodule SymmetryControl.Workrooms.SnapshotRelay do
       end)
 
     with {:ok, receipt} <- result do
-      if receipt.event, do: EventLog.broadcast(receipt.event)
+      if receipt.event, do: Notify.event(receipt.event)
       {:ok, receipt}
     end
   end
@@ -863,7 +852,7 @@ defmodule SymmetryControl.Workrooms.SnapshotRelay do
   def complete_transfer(_transfer_id, _credential, _attrs), do: {:error, :unauthorized_credential_class}
 
   defp fetch_transfer!(transfer_id) do
-    uuid = Support.uuid!(transfer_id)
+    uuid = UUID.cast!(transfer_id)
 
     case Repo.one(
            from(t in "worktree_relay_transfers",
@@ -876,9 +865,9 @@ defmodule SymmetryControl.Workrooms.SnapshotRelay do
 
       row ->
         %{
-          id: Support.uuid_string(row.id),
-          task_id: Support.uuid_string(row.task_id),
-          workroom_id: Support.uuid_string(row.workroom_id)
+          id: UUID.string(row.id),
+          task_id: UUID.string(row.task_id),
+          workroom_id: UUID.string(row.workroom_id)
         }
     end
   end
@@ -887,8 +876,8 @@ defmodule SymmetryControl.Workrooms.SnapshotRelay do
     Repo.exists?(
       from(w in "worktrees",
         where:
-          w.id == type(^Support.uuid!(worktree_id), :binary_id) and
-            w.instance_id == type(^Support.uuid!(instance_id), :binary_id)
+          w.id == type(^UUID.cast!(worktree_id), :binary_id) and
+            w.instance_id == type(^UUID.cast!(instance_id), :binary_id)
       )
     )
   end
@@ -901,8 +890,8 @@ defmodule SymmetryControl.Workrooms.SnapshotRelay do
       case Repo.one(
              from(w in "worktrees",
                where:
-                 w.id == type(^Support.uuid!(wt_id), :binary_id) and
-                   w.instance_id == type(^Support.uuid!(inst_id), :binary_id),
+                 w.id == type(^UUID.cast!(wt_id), :binary_id) and
+                   w.instance_id == type(^UUID.cast!(inst_id), :binary_id),
                select: w.id,
                lock: "FOR UPDATE"
              )
@@ -914,36 +903,19 @@ defmodule SymmetryControl.Workrooms.SnapshotRelay do
   end
 
   defp authorize_transfer_reader?(row, %Credential{kind: :instance_token, instance_id: instance_id}) do
-    instance_id == Support.uuid_string(row.source_instance_id) or
-      instance_id == Support.uuid_string(row.target_instance_id)
+    instance_id == UUID.string(row.source_instance_id) or
+      instance_id == UUID.string(row.target_instance_id)
   end
 
   defp authorize_transfer_reader?(row, %Credential{kind: :user_session, user_id: user_id}) do
     case Repo.one(from(t in "tasks", where: t.id == ^row.task_id, select: t.project_id)) do
       nil -> false
-      project_id -> Support.project_member?(Support.uuid_string(project_id), user_id)
+      project_id -> RoomAccess.project_member?(UUID.string(project_id), user_id)
     end
   end
 
-  defp lock_claim(instance_id, worktree_id) do
-    Repo.one(
-      from(c in "worktree_claims",
-        where:
-          c.instance_id == type(^Support.uuid!(instance_id), :binary_id) and
-            c.worktree_id == type(^Support.uuid!(worktree_id), :binary_id),
-        select: %{
-          owner_run_id: c.owner_run_id,
-          owner_fence: c.owner_fence,
-          active_switch_id: c.active_switch_id,
-          fenced_until_stop_of_run_id: c.fenced_until_stop_of_run_id
-        },
-        lock: "FOR UPDATE"
-      )
-    )
-  end
-
   defp lock_transfer!(transfer_id) do
-    uuid = Support.uuid!(transfer_id)
+    uuid = UUID.cast!(transfer_id)
 
     case Repo.one(
            from(t in "worktree_relay_transfers",
@@ -969,13 +941,13 @@ defmodule SymmetryControl.Workrooms.SnapshotRelay do
 
       row ->
         row
-        |> Map.update!(:verified_target_worktree_id, &Support.uuid_string/1)
-        |> Map.update!(:id, &Support.uuid_string/1)
-        |> Map.update!(:task_id, &Support.uuid_string/1)
-        |> Map.update!(:workroom_id, &Support.uuid_string/1)
-        |> Map.update!(:source_instance_id, &Support.uuid_string/1)
-        |> Map.update!(:source_worktree_id, &Support.uuid_string/1)
-        |> Map.update!(:target_instance_id, &Support.uuid_string/1)
+        |> Map.update!(:verified_target_worktree_id, &UUID.string/1)
+        |> Map.update!(:id, &UUID.string/1)
+        |> Map.update!(:task_id, &UUID.string/1)
+        |> Map.update!(:workroom_id, &UUID.string/1)
+        |> Map.update!(:source_instance_id, &UUID.string/1)
+        |> Map.update!(:source_worktree_id, &UUID.string/1)
+        |> Map.update!(:target_instance_id, &UUID.string/1)
     end
   end
 

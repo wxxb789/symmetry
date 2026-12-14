@@ -72,7 +72,7 @@ defmodule SymmetryControl.Archive.Quarantine do
                   WHERE id = $1::uuid
                   FOR UPDATE
                   """,
-                  [UUID.dump(remediation_id)]
+                  [SymmetryControl.UUID.dump(remediation_id)]
                 ) do
              %{rows: [[_id, _team_id, _proj_uuids, _turn_uuids, _cred_uuids, "completed", flagged_uuids, revoked_count]]} ->
                # Replay the exact recorded remediation outcome faithfully —
@@ -103,7 +103,7 @@ defmodule SymmetryControl.Archive.Quarantine do
                  WHERE id = $1::uuid
                  """,
                  [
-                   UUID.dump(remediation_id),
+                   SymmetryControl.UUID.dump(remediation_id),
                    UUID.dump_all(result.credential_ids),
                    result.revoked_lease_count
                  ]
@@ -244,8 +244,8 @@ defmodule SymmetryControl.Archive.Quarantine do
       VALUES ($1::uuid, $2::uuid, $3::uuid[], $4::uuid[], $5::uuid[], 'pending', now())
       """,
       [
-        UUID.dump(remediation_id),
-        UUID.dump(team_id),
+        SymmetryControl.UUID.dump(remediation_id),
+        SymmetryControl.UUID.dump(team_id),
         UUID.dump_all(affected_projects),
         UUID.dump_all(turn_ids),
         UUID.dump_all(matched_ids)
@@ -444,7 +444,7 @@ defmodule SymmetryControl.Archive.Quarantine do
     |> Enum.group_by(fn [workroom_id, _seq, _event_id] -> workroom_id end)
     |> Enum.sort_by(fn {workroom_id, _} -> workroom_id end)
     |> Enum.each(fn {workroom_id, events} ->
-      workroom_uuid = UUID.dump(workroom_id)
+      workroom_uuid = SymmetryControl.UUID.dump(workroom_id)
       %{rows: [[current_redaction_version]]} = lock_workroom!(workroom_uuid)
       base_seq = next_seq(workroom_uuid)
 
@@ -570,7 +570,7 @@ defmodule SymmetryControl.Archive.Quarantine do
           WHERE tc.id = lc.id
           RETURNING tc.id::text, tc.name
           """,
-          [UUID.dump(team_id), dumped_ids]
+          [SymmetryControl.UUID.dump(team_id), dumped_ids]
         )
 
       flagged_ids = Enum.map(flagged_rows, &hd/1)
@@ -588,7 +588,7 @@ defmodule SymmetryControl.Archive.Quarantine do
   end
 
   defp matched_credential_ids(team_id, affected_projects, locked_turns, credential_names) do
-    team_uuid = UUID.dump(team_id)
+    team_uuid = SymmetryControl.UUID.dump(team_id)
 
     # 1. Explicit operator-supplied credential names scoped to the team and affected projects (or global).
     by_name =
@@ -619,7 +619,7 @@ defmodule SymmetryControl.Archive.Quarantine do
       if locked_turns == [] do
         []
       else
-        sess_uuids = Enum.map(locked_turns, &UUID.dump(&1.session_id))
+        sess_uuids = Enum.map(locked_turns, &SymmetryControl.UUID.dump(&1.session_id))
         incs = Enum.map(locked_turns, & &1.incarnation_seq)
         seqs = Enum.map(locked_turns, & &1.turn_seq)
 
@@ -706,7 +706,12 @@ defmodule SymmetryControl.Archive.Quarantine do
       INSERT INTO operator_alerts (id, team_id, project_id, kind, payload, inserted_at)
       VALUES ($1::uuid, $2::uuid, $3::uuid, 'credential_rotation_required', $4::jsonb, now())
       """,
-      [UUID.dump(UUID.generate()), UUID.dump(team_id), UUID.dump(project_id), payload]
+      [
+        SymmetryControl.UUID.dump(UUID.generate()),
+        SymmetryControl.UUID.dump(team_id),
+        SymmetryControl.UUID.dump(project_id),
+        payload
+      ]
     )
 
     :telemetry.execute(

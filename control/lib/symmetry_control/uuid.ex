@@ -8,6 +8,15 @@ defmodule SymmetryControl.UUID do
   @spec cast(term()) :: {:ok, String.t()} | :error
   def cast(value), do: Ecto.UUID.cast(value)
 
+  @doc "Casts a UUID string or raises `ArgumentError`, for call sites that require one."
+  @spec cast!(term()) :: String.t()
+  def cast!(value) do
+    case Ecto.UUID.cast(value) do
+      {:ok, uuid} -> uuid
+      :error -> raise ArgumentError, "invalid UUID #{inspect(value)}"
+    end
+  end
+
   @doc "Strict canonical (lowercase) UUID cast, rejecting non-canonical spellings."
   @spec canonical_cast(term()) :: {:ok, String.t()} | :error
   def canonical_cast(value) when is_binary(value) do
@@ -15,6 +24,12 @@ defmodule SymmetryControl.UUID do
   end
 
   def canonical_cast(_value), do: :error
+
+  @doc "Dumps a strictly canonical UUID, returning `:error` for any other spelling."
+  @spec dump_canonical(term()) :: {:ok, <<_::128>>} | :error
+  def dump_canonical(value) do
+    with {:ok, uuid} <- canonical_cast(value), do: Ecto.UUID.dump(uuid)
+  end
 
   @spec dump(nil) :: nil
   def dump(nil), do: nil

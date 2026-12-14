@@ -7,7 +7,7 @@ defmodule SymmetryControl.Workrooms.ContextBuilder do
   a provider-tokenizer guarantee. Every truncation leaves a drill-down pointer.
   """
 
-  alias SymmetryControl.Workrooms.Support
+  alias SymmetryControl.Text
 
   @hard_byte_ceiling 12_800
   @tail_messages 15
@@ -207,7 +207,7 @@ defmodule SymmetryControl.Workrooms.ContextBuilder do
       text
     else
       budget = max(limit - byte_size(suffix), 0)
-      Support.truncate_utf8_bytes(text, budget) <> suffix
+      Text.truncate_utf8_bytes(text, budget) <> suffix
     end
   end
 

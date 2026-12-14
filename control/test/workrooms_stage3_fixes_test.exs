@@ -9,9 +9,17 @@ defmodule SymmetryControl.Workrooms.Stage3FixesTest do
   alias SymmetryControl.Accounts
   alias SymmetryControl.Accounts.Credential
   alias SymmetryControl.Repo
-  alias SymmetryControl.Workrooms
+  alias SymmetryControl.Workrooms.Admission
+  alias SymmetryControl.Workrooms.Approvals
   alias SymmetryControl.Workrooms.ChunkTracker
-  alias SymmetryControl.Workrooms.Support
+  alias SymmetryControl.Workrooms.Driver
+  alias SymmetryControl.Workrooms.Messages
+  alias SymmetryControl.Workrooms.Query
+  alias SymmetryControl.Workrooms.SnapshotRelay
+  alias SymmetryControl.Workrooms.Steering
+  alias SymmetryControl.Workrooms.Switches
+  alias SymmetryControl.Workrooms.Threads
+  alias SymmetryControl.Worktrees.WriterLock
 
   @endpoint SymmetryControlWeb.Endpoint
 
@@ -51,7 +59,7 @@ defmodule SymmetryControl.Workrooms.Stage3FixesTest do
 
     # Run token for room A cannot join room B.
     assert {:error, :unauthorized} =
-             Workrooms.join_payload(ctx.room_b, run_credential(run_a), 0, 0)
+             Query.join(ctx.room_b, run_credential(run_a), 0, 0)
 
     # Recall MCP token cannot join any workroom.
     recall_cred = %Credential{
@@ -60,7 +68,7 @@ defmodule SymmetryControl.Workrooms.Stage3FixesTest do
       user_id: ctx.alice.id
     }
 
-    assert {:error, :unauthorized} = Workrooms.join_payload(ctx.room_a, recall_cred, 0, 0)
+    assert {:error, :unauthorized} = Query.join(ctx.room_a, recall_cred, 0, 0)
 
     # On Room A channel, sending Room B's task_id fails closed with task_room_mismatch (P2-01).
     {_s, raw_token} = session_token(ctx.bob)
@@ -90,13 +98,14 @@ defmodule SymmetryControl.Workrooms.Stage3FixesTest do
     turn = start_turn(run_a)
 
     assert {:ok, approval} =
-             Workrooms.request_approval(ctx.room_a, run_a.run_id, instance_credential(ctx.inst_a), %{
+             Approvals.request(ctx.room_a, run_a.run_id, instance_credential(ctx.inst_a), %{
+               runtime_epoch: 0,
                turn_id: turn.turn_id,
                payload: %{"tool" => "bash"}
              })
 
     assert {:ok, resolved} =
-             Workrooms.resolve_approval(ctx.room_a, approval.approval_id, user_credential(ctx.alice), "approved")
+             Approvals.resolve(ctx.room_a, approval.approval_id, user_credential(ctx.alice), "approved")
 
     assert resolved.status == "approved"
     assert resolved.command.kind == "approve_tool"
@@ -106,7 +115,8 @@ defmodule SymmetryControl.Workrooms.Stage3FixesTest do
     # P1-08: Retrying POST /approvals with the same approval_id AFTER the driver already
     # resolved the prompt returns the existing resolved row + decision idempotently!
     assert {:ok, replayed_resolved} =
-             Workrooms.request_approval(ctx.room_a, run_a.run_id, instance_credential(ctx.inst_a), %{
+             Approvals.request(ctx.room_a, run_a.run_id, instance_credential(ctx.inst_a), %{
+               runtime_epoch: 0,
                turn_id: turn.turn_id,
                approval_id: approval.approval_id,
                payload: %{"tool" => "bash"}
@@ -119,7 +129,8 @@ defmodule SymmetryControl.Workrooms.Stage3FixesTest do
 
     # Request a second approval, settle run terminally, verify approval auto-expired.
     assert {:ok, approval2} =
-             Workrooms.request_approval(ctx.room_a, run_a.run_id, instance_credential(ctx.inst_a), %{
+             Approvals.request(ctx.room_a, run_a.run_id, instance_credential(ctx.inst_a), %{
+               runtime_epoch: 0,
                turn_id: turn.turn_id,
                payload: %{"tool" => "edit"}
              })
@@ -145,6 +156,29 @@ defmodule SymmetryControl.Workrooms.Stage3FixesTest do
              "expired"
   end
 
+  test "P0-01: approvals admit a missing runtime_epoch but reject a supplied epoch that differs from the lease", ctx do
+    run_a = run(ctx.inst_a, ctx.alice, ctx.room_a, %{task_id: ctx.task_a})
+    claim(ctx.inst_a, ctx.wt_a, run_a)
+    turn = start_turn(run_a)
+
+    # The wire ApprovalRequest carries no runtime_epoch; a supplied one is strictly verified.
+    assert {:error, :ownership_lost} =
+             Approvals.request(ctx.room_a, run_a.run_id, instance_credential(ctx.inst_a), %{
+               runtime_epoch: 1,
+               turn_id: turn.turn_id,
+               payload: %{"tool" => "bash"}
+             })
+
+    assert {:ok, approval} =
+             Approvals.request(ctx.room_a, run_a.run_id, instance_credential(ctx.inst_a), %{
+               turn_id: turn.turn_id,
+               payload: %{"tool" => "bash"}
+             })
+
+    assert approval.state == "pending"
+    refute approval.replayed
+  end
+
   test "P1-11 & Channel delta: silent NO_REPLY removes active turn on caught-up delta join", ctx do
     ro_run =
       run(ctx.inst_a, ctx.alice, ctx.room_a, %{
@@ -156,7 +190,7 @@ defmodule SymmetryControl.Workrooms.Stage3FixesTest do
     ro_turn = start_turn(ro_run)
 
     {:ok, msg} =
-      Workrooms.post_message(ctx.room_a, user_credential(ctx.alice), %{body: "hello", client_msg_id: "silent-1"})
+      Messages.post_message(ctx.room_a, user_credential(ctx.alice), %{body: "hello", client_msg_id: "silent-1"})
 
     # Keep run observed_room_seq aligned via start_turn on a second run or fresh turn after post.
     ro_run2 =
@@ -168,7 +202,7 @@ defmodule SymmetryControl.Workrooms.Stage3FixesTest do
 
     ro_turn2 = start_turn(ro_run2)
 
-    assert {:ok, delta_before} = Workrooms.join_payload(ctx.room_a, user_credential(ctx.alice), msg.seq, 0)
+    assert {:ok, delta_before} = Query.join(ctx.room_a, user_credential(ctx.alice), msg.seq, 0)
 
     assert Enum.any?(
              delta_before["active_turns"],
@@ -176,13 +210,14 @@ defmodule SymmetryControl.Workrooms.Stage3FixesTest do
            )
 
     assert {:ok, %{silent: true}} =
-             Workrooms.publish_reply(ctx.room_a, ro_run2.run_id, run_credential(ro_run2), %{
+             Messages.publish_reply(ctx.room_a, ro_run2.run_id, run_credential(ro_run2), %{
+               runtime_epoch: 0,
                turn_id: ro_turn2.turn_id,
                body: "NO_REPLY",
                mutation_evidence_status: "observed"
              })
 
-    assert {:ok, delta_after} = Workrooms.join_payload(ctx.room_a, user_credential(ctx.alice), msg.seq, 0)
+    assert {:ok, delta_after} = Query.join(ctx.room_a, user_credential(ctx.alice), msg.seq, 0)
     assert delta_after["mode"] == "delta"
     assert delta_after["events"] == []
     refute Enum.any?(delta_after["active_turns"], &(&1["run_id"] == ro_run2.run_id))
@@ -191,7 +226,7 @@ defmodule SymmetryControl.Workrooms.Stage3FixesTest do
 
   test "P2-07: take_driver retry with client_command_id replays cleanly and rejects changed body", ctx do
     assert {:ok, first} =
-             Workrooms.take_driver(ctx.task_a, user_credential(ctx.bob), %{
+             Driver.take_driver(ctx.task_a, user_credential(ctx.bob), %{
                expected_driver_user_id: ctx.alice.id,
                expected_driver_revision: 1,
                client_command_id: "driver-cmd-1"
@@ -202,7 +237,7 @@ defmodule SymmetryControl.Workrooms.Stage3FixesTest do
 
     # Exact retry succeeds with original receipt instead of 409 driver_revision_mismatch.
     assert {:ok, replay} =
-             Workrooms.take_driver(ctx.task_a, user_credential(ctx.bob), %{
+             Driver.take_driver(ctx.task_a, user_credential(ctx.bob), %{
                expected_driver_user_id: ctx.alice.id,
                expected_driver_revision: 1,
                client_command_id: "driver-cmd-1"
@@ -213,7 +248,7 @@ defmodule SymmetryControl.Workrooms.Stage3FixesTest do
 
     # Reusing the same client_command_id with different params conflicts.
     assert {:error, :idempotency_conflict} =
-             Workrooms.take_driver(ctx.task_a, user_credential(ctx.bob), %{
+             Driver.take_driver(ctx.task_a, user_credential(ctx.bob), %{
                expected_driver_user_id: ctx.alice.id,
                expected_driver_revision: 99,
                client_command_id: "driver-cmd-1"
@@ -240,7 +275,7 @@ defmodule SymmetryControl.Workrooms.Stage3FixesTest do
       }
     ])
 
-    {:ok, snap} = Workrooms.join_payload(ctx.room_a, user_credential(ctx.alice), 0, 0)
+    {:ok, snap} = Query.join(ctx.room_a, user_credential(ctx.alice), 0, 0)
     assert :ok = SymmetryControl.Contracts.validate(:workroom_join, snap, SymmetryControl.Settings.contracts_dir())
     assert snap["snapshot"]["diff"]["dirty"] == true
     assert snap["snapshot"]["diff"]["changed_paths"] == 3
@@ -248,7 +283,7 @@ defmodule SymmetryControl.Workrooms.Stage3FixesTest do
 
     # Mentioning a readonly reviewer profile creates a readonly execution_request.
     {:ok, msg} =
-      Workrooms.post_message(ctx.room_a, user_credential(ctx.alice), %{
+      Messages.post_message(ctx.room_a, user_credential(ctx.alice), %{
         body: "@consultant please review",
         client_msg_id: "ro-review-1"
       })
@@ -263,11 +298,11 @@ defmodule SymmetryControl.Workrooms.Stage3FixesTest do
            ) == "readonly"
 
     # Thread subscribe + follower notification + summarize-back.
-    {:ok, thread} = Workrooms.open_thread(ctx.room_a, user_credential(ctx.alice), %{root_event_seq: msg.seq})
-    {:ok, _} = Workrooms.subscribe_thread(ctx.room_a, thread["thread_id"], user_credential(ctx.bob))
+    {:ok, thread} = Threads.open_thread(ctx.room_a, user_credential(ctx.alice), %{root_event_seq: msg.seq})
+    {:ok, _} = Threads.subscribe_thread(ctx.room_a, thread["thread_id"], user_credential(ctx.bob))
 
     {:ok, reply} =
-      Workrooms.post_message(ctx.room_a, user_credential(ctx.alice), %{
+      Messages.post_message(ctx.room_a, user_credential(ctx.alice), %{
         body: "follower update",
         client_msg_id: "t-sub-1",
         thread_id: thread["thread_id"]
@@ -276,7 +311,7 @@ defmodule SymmetryControl.Workrooms.Stage3FixesTest do
     assert reply.notified_user_ids == [ctx.bob.id]
 
     {:ok, summary} =
-      Workrooms.summarize_thread(ctx.room_a, thread["thread_id"], user_credential(ctx.bob), %{
+      Threads.summarize_thread(ctx.room_a, thread["thread_id"], user_credential(ctx.bob), %{
         summary: "Agreed on approach."
       })
 
@@ -287,7 +322,7 @@ defmodule SymmetryControl.Workrooms.Stage3FixesTest do
     sha = String.duplicate("c", 64)
 
     {:ok, staged} =
-      Workrooms.stage_relay_candidate(ctx.task_a, instance_credential(ctx.inst_a), %{
+      SnapshotRelay.stage_candidate(ctx.task_a, instance_credential(ctx.inst_a), %{
         candidate_oid: oid,
         file_manifest_sha256: sha,
         target_instance_id: ctx.inst_b.id,
@@ -296,14 +331,14 @@ defmodule SymmetryControl.Workrooms.Stage3FixesTest do
 
     # Mismatched candidate_oid must be rejected on consent.
     assert {:error, :relay_candidate_mismatch} =
-             Workrooms.consent_relay_transfer(staged["transfer_id"], user_credential(ctx.alice), %{
+             SnapshotRelay.consent(staged["transfer_id"], user_credential(ctx.alice), %{
                candidate_oid: String.duplicate("f", 40),
                file_manifest_sha256: sha,
                target_instance_id: ctx.inst_b.id
              })
 
     assert {:ok, consented} =
-             Workrooms.consent_relay_transfer(staged["transfer_id"], user_credential(ctx.alice), %{
+             SnapshotRelay.consent(staged["transfer_id"], user_credential(ctx.alice), %{
                candidate_oid: oid,
                file_manifest_sha256: sha,
                target_instance_id: ctx.inst_b.id
@@ -313,29 +348,29 @@ defmodule SymmetryControl.Workrooms.Stage3FixesTest do
 
     # R3 New P1: Direct completion without prior durable reservation MUST fail closed!
     assert {:error, :relay_consent_required} =
-             Workrooms.complete_relay_transfer(staged["transfer_id"], instance_credential(ctx.inst_b), %{
+             SnapshotRelay.complete_transfer(staged["transfer_id"], instance_credential(ctx.inst_b), %{
                verified_candidate_oid: oid,
                verified_manifest_sha256: sha,
                target_worktree_id: ctx.wt_b
              })
 
     assert {:ok, %{"state" => "reserved"}} =
-             Workrooms.reserve_relay_transfer(staged["transfer_id"], instance_credential(ctx.inst_b), %{
+             SnapshotRelay.reserve_transfer(staged["transfer_id"], instance_credential(ctx.inst_b), %{
                target_worktree_id: ctx.wt_b
              })
 
     # R3 New P1: Active reservation blocks writer admission on BOTH source and target worktrees!
     {:ok, _} =
-      Workrooms.post_message(ctx.room_a, user_credential(ctx.alice), %{
+      Messages.post_message(ctx.room_a, user_credential(ctx.alice), %{
         body: "@codex write while reserved",
         client_msg_id: "writer-while-reserved-1"
       })
 
     assert {:error, :worktree_claimed} =
-             Workrooms.admit_next(ctx.room_a, instance_credential(ctx.inst_a), %{target_agent_profile: "codex"})
+             Admission.admit_next(ctx.room_a, instance_credential(ctx.inst_a), %{target_agent_profile: "codex"})
 
     assert {:ok, completed} =
-             Workrooms.complete_relay_transfer(staged["transfer_id"], instance_credential(ctx.inst_b), %{
+             SnapshotRelay.complete_transfer(staged["transfer_id"], instance_credential(ctx.inst_b), %{
                verified_candidate_oid: oid,
                verified_manifest_sha256: sha,
                target_worktree_id: ctx.wt_b
@@ -345,13 +380,13 @@ defmodule SymmetryControl.Workrooms.Stage3FixesTest do
 
     # Replay with missing or mismatched verified_manifest_sha256 MUST fail closed!
     assert {:error, :invalid_manifest_digest} =
-             Workrooms.complete_relay_transfer(staged["transfer_id"], instance_credential(ctx.inst_b), %{
+             SnapshotRelay.complete_transfer(staged["transfer_id"], instance_credential(ctx.inst_b), %{
                verified_candidate_oid: oid,
                target_worktree_id: ctx.wt_b
              })
 
     assert {:error, :idempotency_conflict} =
-             Workrooms.complete_relay_transfer(staged["transfer_id"], instance_credential(ctx.inst_b), %{
+             SnapshotRelay.complete_transfer(staged["transfer_id"], instance_credential(ctx.inst_b), %{
                verified_candidate_oid: oid,
                verified_manifest_sha256: String.duplicate("9", 64),
                target_worktree_id: ctx.wt_b
@@ -359,7 +394,7 @@ defmodule SymmetryControl.Workrooms.Stage3FixesTest do
 
     # Exact replay with matching verified_manifest_sha256 stays idempotent.
     assert {:ok, %{replayed: true, state: "transferred", candidate_oid: ^oid}} =
-             Workrooms.complete_relay_transfer(staged["transfer_id"], instance_credential(ctx.inst_b), %{
+             SnapshotRelay.complete_transfer(staged["transfer_id"], instance_credential(ctx.inst_b), %{
                verified_candidate_oid: oid,
                verified_manifest_sha256: sha,
                target_worktree_id: ctx.wt_b
@@ -377,7 +412,8 @@ defmodule SymmetryControl.Workrooms.Stage3FixesTest do
     other_run = run(ctx.inst_a, ctx.alice, ctx.room_a, %{task_id: ctx.task_a, target_agent_profile: "claude_code"})
 
     assert {:error, :worktree_claim_not_owned} =
-             Workrooms.start_turn(other_run.run_id, run_credential(other_run), %{
+             Steering.start_turn(other_run.run_id, run_credential(other_run), %{
+               runtime_epoch: 0,
                turn_id: "unowned-turn",
                steer_mode: "unsupported",
                redaction_version: 0,
@@ -387,7 +423,7 @@ defmodule SymmetryControl.Workrooms.Stage3FixesTest do
 
     # Complete switch A -> B and verify admit_next carries seeded_target_session_id into B.
     {:ok, sw} =
-      Workrooms.initiate_switch(ctx.task_a, user_credential(ctx.alice), %{
+      Switches.initiate(ctx.task_a, user_credential(ctx.alice), %{
         from_run_id: run_a.run_id,
         to_agent_profile: "claude_code",
         expected_driver_revision: 1
@@ -414,7 +450,7 @@ defmodule SymmetryControl.Workrooms.Stage3FixesTest do
     {:ok, _} = SymmetryControl.Runs.record_stop_proof(sw.switch_id, stop_body, instance_credential(ctx.inst_a))
 
     {:ok, _} =
-      Workrooms.complete_switch(sw.switch_id, instance_credential(ctx.inst_a), %{
+      Switches.complete(sw.switch_id, instance_credential(ctx.inst_a), %{
         "schema_version" => "symmetry.v2.switch_completion",
         "switch_id" => sw.switch_id,
         "worktree_id" => ctx.wt_a,
@@ -447,7 +483,7 @@ defmodule SymmetryControl.Workrooms.Stage3FixesTest do
       })
 
     {:ok, admitted} =
-      Workrooms.admit_next(ctx.room_a, instance_credential(ctx.inst_a), %{target_agent_profile: "claude_code"})
+      Admission.admit_next(ctx.room_a, instance_credential(ctx.inst_a), %{target_agent_profile: "claude_code"})
 
     assert admitted["target_agent_profile"] == "claude_code"
     assert admitted["seed_payload"]["seeded_target_session_id"] == "seeded-claude-99"
@@ -458,7 +494,7 @@ defmodule SymmetryControl.Workrooms.Stage3FixesTest do
     # P2-05: record_switch_resumed rejects unrelated run_id and missing/mismatched native_session_id,
     # and projects verified resumed=true durably onto a sequenced switch_receipt event!
     assert {:error, :run_not_in_room} =
-             Workrooms.record_switch_resumed(sw.switch_id, instance_credential(ctx.inst_a), %{
+             Switches.record_resumed(sw.switch_id, instance_credential(ctx.inst_a), %{
                run_id: other_run.run_id,
                turn_id: "turn-other",
                native_session_id: "seeded-claude-99",
@@ -466,7 +502,7 @@ defmodule SymmetryControl.Workrooms.Stage3FixesTest do
              })
 
     assert {:error, :invalid_fidelity} =
-             Workrooms.record_switch_resumed(sw.switch_id, instance_credential(ctx.inst_a), %{
+             Switches.record_resumed(sw.switch_id, instance_credential(ctx.inst_a), %{
                run_id: admitted["run_id"],
                turn_id: "turn-b-resumed",
                resumed: true
@@ -474,7 +510,7 @@ defmodule SymmetryControl.Workrooms.Stage3FixesTest do
 
     # P2-05: Never-run B (no started/settled native turn yet) MUST NOT be allowed to claim resumed: true!
     assert {:error, :invalid_fidelity} =
-             Workrooms.record_switch_resumed(sw.switch_id, instance_credential(ctx.inst_a), %{
+             Switches.record_resumed(sw.switch_id, instance_credential(ctx.inst_a), %{
                run_id: admitted["run_id"],
                turn_id: "turn-b-resumed",
                native_session_id: "seeded-claude-99",
@@ -490,7 +526,8 @@ defmodule SymmetryControl.Workrooms.Stage3FixesTest do
     }
 
     {:ok, _} =
-      Workrooms.start_turn(admitted["run_id"], b_cred, %{
+      Steering.start_turn(admitted["run_id"], b_cred, %{
+        runtime_epoch: 0,
         turn_id: "turn-b-resumed",
         steer_mode: "unsupported",
         seed_room_seq: admitted["seed_room_seq"],
@@ -507,7 +544,8 @@ defmodule SymmetryControl.Workrooms.Stage3FixesTest do
       })
 
     {:ok, _} =
-      Workrooms.start_turn(admitted["run_id"], b_cred, %{
+      Steering.start_turn(admitted["run_id"], b_cred, %{
+        runtime_epoch: 0,
         turn_id: "turn-b-resumed",
         steer_mode: "unsupported",
         seed_room_seq: admitted["seed_room_seq"],
@@ -524,7 +562,7 @@ defmodule SymmetryControl.Workrooms.Stage3FixesTest do
 
     # P2-05: Active unsettled turn (before publish_reply/hold_stale_reply) MUST NOT satisfy record_switch_resumed!
     assert {:error, :invalid_fidelity} =
-             Workrooms.record_switch_resumed(sw.switch_id, instance_credential(ctx.inst_a), %{
+             Switches.record_resumed(sw.switch_id, instance_credential(ctx.inst_a), %{
                run_id: admitted["run_id"],
                turn_id: "turn-b-resumed",
                native_session_id: "seeded-claude-99",
@@ -532,7 +570,8 @@ defmodule SymmetryControl.Workrooms.Stage3FixesTest do
              })
 
     {:ok, _} =
-      Workrooms.publish_reply(ctx.room_a, admitted["run_id"], b_cred, %{
+      Messages.publish_reply(ctx.room_a, admitted["run_id"], b_cred, %{
+        runtime_epoch: 0,
         turn_id: "turn-b-resumed",
         body: "B resumed native session cleanly",
         claim_id: admitted["claim_id"],
@@ -542,14 +581,14 @@ defmodule SymmetryControl.Workrooms.Stage3FixesTest do
 
     # P2-05: Missing turn_id MUST fail closed (never defaulting to last_turn_id!)
     assert {:error, :invalid_fidelity} =
-             Workrooms.record_switch_resumed(sw.switch_id, instance_credential(ctx.inst_a), %{
+             Switches.record_resumed(sw.switch_id, instance_credential(ctx.inst_a), %{
                run_id: admitted["run_id"],
                native_session_id: "seeded-claude-99",
                resumed: true
              })
 
     assert {:ok, resumed_ack} =
-             Workrooms.record_switch_resumed(sw.switch_id, instance_credential(ctx.inst_a), %{
+             Switches.record_resumed(sw.switch_id, instance_credential(ctx.inst_a), %{
                run_id: admitted["run_id"],
                turn_id: "turn-b-resumed",
                native_session_id: "seeded-claude-99",
@@ -563,7 +602,7 @@ defmodule SymmetryControl.Workrooms.Stage3FixesTest do
 
     # P2-05: Repeat record_switch_resumed is idempotent ONLY for exact matching payload (turn_id, session_id, resumed)!
     assert {:ok, %{"replayed" => true, "resumed" => true}} =
-             Workrooms.record_switch_resumed(sw.switch_id, instance_credential(ctx.inst_a), %{
+             Switches.record_resumed(sw.switch_id, instance_credential(ctx.inst_a), %{
                run_id: admitted["run_id"],
                turn_id: "turn-b-resumed",
                native_session_id: "seeded-claude-99",
@@ -571,7 +610,7 @@ defmodule SymmetryControl.Workrooms.Stage3FixesTest do
              })
 
     assert {:error, :idempotency_conflict} =
-             Workrooms.record_switch_resumed(sw.switch_id, instance_credential(ctx.inst_a), %{
+             Switches.record_resumed(sw.switch_id, instance_credential(ctx.inst_a), %{
                run_id: admitted["run_id"],
                turn_id: "turn-b-different",
                native_session_id: "seeded-claude-99",
@@ -579,7 +618,7 @@ defmodule SymmetryControl.Workrooms.Stage3FixesTest do
              })
 
     assert {:error, :idempotency_conflict} =
-             Workrooms.record_switch_resumed(sw.switch_id, instance_credential(ctx.inst_a), %{
+             Switches.record_resumed(sw.switch_id, instance_credential(ctx.inst_a), %{
                run_id: admitted["run_id"],
                turn_id: "turn-b-resumed",
                native_session_id: "different-session",
@@ -587,7 +626,7 @@ defmodule SymmetryControl.Workrooms.Stage3FixesTest do
              })
 
     assert {:error, :idempotency_conflict} =
-             Workrooms.record_switch_resumed(sw.switch_id, instance_credential(ctx.inst_a), %{
+             Switches.record_resumed(sw.switch_id, instance_credential(ctx.inst_a), %{
                run_id: admitted["run_id"],
                turn_id: "turn-b-resumed",
                native_session_id: "seeded-claude-99",
@@ -621,7 +660,7 @@ defmodule SymmetryControl.Workrooms.Stage3FixesTest do
     claim(ctx.inst_a, ctx.wt_a, run_a)
 
     {:ok, sw} =
-      Workrooms.initiate_switch(ctx.task_a, user_credential(ctx.alice), %{
+      Switches.initiate(ctx.task_a, user_credential(ctx.alice), %{
         from_run_id: run_a.run_id,
         to_agent_profile: "claude_code",
         expected_driver_revision: 1
@@ -658,44 +697,44 @@ defmodule SymmetryControl.Workrooms.Stage3FixesTest do
     sha = String.duplicate("d", 64)
 
     {:ok, staged} =
-      Workrooms.stage_relay_candidate(task_r, instance_credential(ctx.inst_a), %{
+      SnapshotRelay.stage_candidate(task_r, instance_credential(ctx.inst_a), %{
         candidate_oid: oid,
         file_manifest_sha256: sha,
         target_instance_id: ctx.inst_b.id
       })
 
     {:ok, _} =
-      Workrooms.consent_relay_transfer(staged["transfer_id"], user_credential(ctx.alice), %{
+      SnapshotRelay.consent(staged["transfer_id"], user_credential(ctx.alice), %{
         candidate_oid: oid,
         file_manifest_sha256: sha,
         target_instance_id: ctx.inst_b.id
       })
 
     {:ok, _} =
-      Workrooms.reserve_relay_transfer(staged["transfer_id"], instance_credential(ctx.inst_b), %{
+      SnapshotRelay.reserve_transfer(staged["transfer_id"], instance_credential(ctx.inst_b), %{
         target_worktree_id: ctx.wt_b
       })
 
     # R3 New P1: Direct reserved -> aborted (skipping rolling_back) MUST be rejected!
     assert {:error, :relay_invalid_state} =
-             Workrooms.reconcile_relay_transfer(staged["transfer_id"], instance_credential(ctx.inst_b), %{
+             SnapshotRelay.reconcile_transfer(staged["transfer_id"], instance_credential(ctx.inst_b), %{
                rollback_completed: true
              })
 
     assert {:ok, %{"state" => "rolling_back"}} =
-             Workrooms.reconcile_relay_transfer(staged["transfer_id"], instance_credential(ctx.inst_b), %{})
+             SnapshotRelay.reconcile_transfer(staged["transfer_id"], instance_credential(ctx.inst_b), %{})
 
     # Both source and target worktrees MUST remain fenced while state == "rolling_back"!
-    assert Support.relay_reserved?(ctx.inst_a.id, wt_r)
-    assert Support.relay_reserved?(ctx.inst_b.id, ctx.wt_b)
+    assert WriterLock.reserved?(ctx.inst_a.id, wt_r)
+    assert WriterLock.reserved?(ctx.inst_b.id, ctx.wt_b)
 
     assert {:ok, %{"state" => "aborted"}} =
-             Workrooms.reconcile_relay_transfer(staged["transfer_id"], instance_credential(ctx.inst_b), %{
+             SnapshotRelay.reconcile_transfer(staged["transfer_id"], instance_credential(ctx.inst_b), %{
                rollback_completed: true
              })
 
-    refute Support.relay_reserved?(ctx.inst_a.id, wt_r)
-    refute Support.relay_reserved?(ctx.inst_b.id, ctx.wt_b)
+    refute WriterLock.reserved?(ctx.inst_a.id, wt_r)
+    refute WriterLock.reserved?(ctx.inst_b.id, ctx.wt_b)
 
     # P2-03: hold_stale_reply settles through ChunkTracker's ordered publication barrier!
     r_hold = run(ctx.inst_b, ctx.bob, ctx.room_b, %{task_id: ctx.task_b})
@@ -703,10 +742,11 @@ defmodule SymmetryControl.Workrooms.Stage3FixesTest do
     turn_hold = start_turn(r_hold)
     stream_key = {ctx.room_b, r_hold.run_id, turn_hold.turn_id}
     {:ok, _} = ChunkTracker.advance(stream_key, "prod-1", 1, self())
-    {:ok, _} = Workrooms.post_message(ctx.room_b, user_credential(ctx.bob), %{body: "bump", client_msg_id: "hb-1"})
+    {:ok, _} = Messages.post_message(ctx.room_b, user_credential(ctx.bob), %{body: "bump", client_msg_id: "hb-1"})
 
     {:ok, _held} =
-      Workrooms.hold_stale_reply(ctx.room_b, r_hold.run_id, run_credential(r_hold), %{
+      Messages.hold_stale_reply(ctx.room_b, r_hold.run_id, run_credential(r_hold), %{
+        runtime_epoch: 0,
         turn_id: turn_hold.turn_id,
         body: "stale draft"
       })
@@ -722,7 +762,7 @@ defmodule SymmetryControl.Workrooms.Stage3FixesTest do
 
     # Omitting physical/launch/receipt incarnation fields MUST be rejected (422 :invalid_diff_projection)!
     assert {:error, :invalid_diff_projection} =
-             Workrooms.report_diff_projection(ctx.task_a, instance_credential(ctx.inst_a), %{
+             SnapshotRelay.report_diff_projection(ctx.task_a, instance_credential(ctx.inst_a), %{
                "run_id" => run_diff_a.run_id,
                "branch" => "main",
                "head" => String.duplicate("a", 40),
@@ -731,7 +771,7 @@ defmodule SymmetryControl.Workrooms.Stage3FixesTest do
              })
 
     assert {:error, :invalid_diff_projection} =
-             Workrooms.report_diff_projection(ctx.task_a, instance_credential(ctx.inst_a), %{
+             SnapshotRelay.report_diff_projection(ctx.task_a, instance_credential(ctx.inst_a), %{
                "run_id" => run_diff_b.run_id,
                "branch" => "main",
                "head" => String.duplicate("b", 40),
@@ -744,7 +784,7 @@ defmodule SymmetryControl.Workrooms.Stage3FixesTest do
       Repo.one!(from(w in "worktrees", where: w.id == type(^ctx.wt_a, :binary_id), select: w.local_worktree_id))
 
     assert {:error, :ownership_lost} =
-             Workrooms.report_diff_projection(ctx.task_a, instance_credential(ctx.inst_a), %{
+             SnapshotRelay.report_diff_projection(ctx.task_a, instance_credential(ctx.inst_a), %{
                "run_id" => run_diff_a.run_id,
                "worktree_id" => ctx.wt_a,
                "local_worktree_id" => local_wt_a,
@@ -758,7 +798,7 @@ defmodule SymmetryControl.Workrooms.Stage3FixesTest do
 
     # P1-01: UUID-only PUT without physical local_worktree_id MUST be rejected!
     assert {:error, :invalid_diff_projection} =
-             Workrooms.report_diff_projection(ctx.task_a, instance_credential(ctx.inst_a), %{
+             SnapshotRelay.report_diff_projection(ctx.task_a, instance_credential(ctx.inst_a), %{
                "run_id" => run_diff_b.run_id,
                "worktree_id" => ctx.wt_a,
                "launch_id" => "launch-" <> run_diff_b.run_id,
@@ -771,7 +811,7 @@ defmodule SymmetryControl.Workrooms.Stage3FixesTest do
 
     # Exact matching writer B claim incarnation (worktree_id, local_worktree_id, launch_id, receipt_id) succeeds!
     assert {:ok, _} =
-             Workrooms.report_diff_projection(ctx.task_a, instance_credential(ctx.inst_a), %{
+             SnapshotRelay.report_diff_projection(ctx.task_a, instance_credential(ctx.inst_a), %{
                "run_id" => run_diff_b.run_id,
                "worktree_id" => ctx.wt_a,
                "local_worktree_id" => local_wt_a,
@@ -787,7 +827,7 @@ defmodule SymmetryControl.Workrooms.Stage3FixesTest do
     Repo.update_all(from(w in "worktrees", where: w.id == type(^ctx.wt_a, :binary_id)), set: [local_worktree_id: nil])
 
     assert {:error, :ownership_lost} =
-             Workrooms.report_diff_projection(ctx.task_a, instance_credential(ctx.inst_a), %{
+             SnapshotRelay.report_diff_projection(ctx.task_a, instance_credential(ctx.inst_a), %{
                "run_id" => run_diff_b.run_id,
                "worktree_id" => ctx.wt_a,
                "local_worktree_id" => local_wt_a,
@@ -805,7 +845,7 @@ defmodule SymmetryControl.Workrooms.Stage3FixesTest do
 
     # P1-01: Missing run_id, mismatched launch/receipt incarnation, and unclaimed worktree MUST all be rejected!
     assert {:error, :invalid_diff_projection} =
-             Workrooms.report_diff_projection(ctx.task_a, instance_credential(ctx.inst_a), %{
+             SnapshotRelay.report_diff_projection(ctx.task_a, instance_credential(ctx.inst_a), %{
                "branch" => "main",
                "head" => String.duplicate("b", 40),
                "dirty" => true,
@@ -813,7 +853,7 @@ defmodule SymmetryControl.Workrooms.Stage3FixesTest do
              })
 
     assert {:error, :ownership_lost} =
-             Workrooms.report_diff_projection(ctx.task_a, instance_credential(ctx.inst_a), %{
+             SnapshotRelay.report_diff_projection(ctx.task_a, instance_credential(ctx.inst_a), %{
                "run_id" => run_diff_b.run_id,
                "worktree_id" => ctx.wt_a,
                "local_worktree_id" => local_wt_a,
@@ -828,7 +868,7 @@ defmodule SymmetryControl.Workrooms.Stage3FixesTest do
     Repo.delete_all(from(c in "worktree_claims", where: c.worktree_id == type(^ctx.wt_a, :binary_id)))
 
     assert {:error, :ownership_lost} =
-             Workrooms.report_diff_projection(ctx.task_a, instance_credential(ctx.inst_a), %{
+             SnapshotRelay.report_diff_projection(ctx.task_a, instance_credential(ctx.inst_a), %{
                "run_id" => run_diff_b.run_id,
                "worktree_id" => ctx.wt_a,
                "local_worktree_id" => local_wt_a,

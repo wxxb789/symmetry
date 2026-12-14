@@ -101,13 +101,14 @@ defmodule SymmetryControlWeb.WorkroomRelayHttpTest do
   test "switch initiation, durable stop proof, and completion traverse the wire contracts", ctx do
     run = run(ctx.instance, ctx.alice, ctx.room, %{target_agent_profile: "codex", task_id: ctx.task})
 
-    SymmetryControl.Workrooms.acquire_claim(
+    SymmetryControl.Worktrees.WriterLock.acquire!(
       ctx.worktree,
       SymmetryControl.GraphFixtures.instance_credential(ctx.instance),
       %{
         run_id: run.run_id,
         claim_id: run.claim_id,
         generation: 1,
+        runtime_epoch: 0,
         owner_session_id: "session-" <> run.run_id,
         launch_id: "launch-" <> run.run_id
       }

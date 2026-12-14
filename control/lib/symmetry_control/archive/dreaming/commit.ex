@@ -410,7 +410,7 @@ defmodule SymmetryControl.Archive.Dreaming.Commit do
       SELECT $2::uuid, turn_id FROM dream_attempt_inputs WHERE claim_attempt_id = $1::uuid
       ON CONFLICT DO NOTHING
       """,
-      [UUID.dump(attempt_id), UUID.dump(revision_id)]
+      [SymmetryControl.UUID.dump(attempt_id), SymmetryControl.UUID.dump(revision_id)]
     )
   end
 
@@ -426,7 +426,7 @@ defmodule SymmetryControl.Archive.Dreaming.Commit do
         AND t.dream_committed_at IS NULL
         AND NOT t.is_quarantined
       """,
-      [UUID.dump(attempt_id)]
+      [SymmetryControl.UUID.dump(attempt_id)]
     )
   end
 

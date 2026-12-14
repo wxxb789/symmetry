@@ -589,7 +589,7 @@ defmodule SymmetryControl.Archive.Dreaming do
   # --- claim helpers -----------------------------------------------------
 
   defp lock_project!(project_id) do
-    case Repo.query!("SELECT id FROM projects WHERE id = $1::uuid FOR UPDATE", [UUID.dump(project_id)]) do
+    case Repo.query!("SELECT id FROM projects WHERE id = $1::uuid FOR UPDATE", [SymmetryControl.UUID.dump(project_id)]) do
       %{rows: [_]} -> :ok
       _ -> Repo.rollback(:project_not_found)
     end
@@ -670,7 +670,7 @@ defmodule SymmetryControl.Archive.Dreaming do
             OR a.finished_at >= $2
           )
         """,
-        [UUID.dump(project_id), day_start()]
+        [SymmetryControl.UUID.dump(project_id), day_start()]
       )
 
     max(daily_budget() - to_int(spent), 0)

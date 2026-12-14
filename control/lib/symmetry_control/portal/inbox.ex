@@ -11,9 +11,10 @@ defmodule SymmetryControl.Portal.Inbox do
   alias SymmetryControl.Accounts.Credential
   alias SymmetryControl.Archive.MemoryNote
   alias SymmetryControl.Archive.Scope
-  alias SymmetryControl.Portal
+  alias SymmetryControl.Params
   alias SymmetryControl.Repo
-  alias SymmetryControl.Workrooms
+  alias SymmetryControl.UUID
+  alias SymmetryControl.Workrooms.Threads
 
   @spec list_inbox(Credential.t()) :: {:ok, map()} | {:error, :forbidden}
   def list_inbox(%Credential{kind: :user_session, user_id: user_id} = credential) do
@@ -22,11 +23,7 @@ defmodule SymmetryControl.Portal.Inbox do
       user_bin = Ecto.UUID.dump!(user_id)
       project_ids = Scope.project_ids(team_id)
 
-      thread_items =
-        case Workrooms.list_inbox(credential, limit: 50) do
-          {:ok, rows} -> rows
-          _ -> []
-        end
+      {:ok, thread_items} = Threads.list_inbox(credential, limit: 50)
 
       approvals = pending_approvals(team_bin, user_id)
       attention = attention_execution_items(team_bin)
@@ -86,9 +83,9 @@ defmodule SymmetryControl.Portal.Inbox do
     |> Enum.map(fn row ->
       payload = row.payload || %{}
       tool_name = payload["tool_name"] || payload["tool"] || "tool"
-      approval_id = Portal.uuid_str(row.id)
-      room_id = Portal.uuid_str(row.workroom_id)
-      driver_id = Portal.uuid_str(row.driver_user_id)
+      approval_id = UUID.string(row.id)
+      room_id = UUID.string(row.workroom_id)
+      driver_id = UUID.string(row.driver_user_id)
 
       %{
         "id" => "approval:#{approval_id}",
@@ -98,11 +95,11 @@ defmodule SymmetryControl.Portal.Inbox do
         "href" => "/portal/workrooms/#{room_id}",
         "workroom_id" => room_id,
         "approval_id" => approval_id,
-        "run_id" => Portal.uuid_str(row.run_id),
+        "run_id" => UUID.string(row.run_id),
         "turn_id" => row.turn_id,
         "can_act" => driver_id == current_user_id,
         "severity" => "attention",
-        "occurred_at" => Portal.iso(row.requested_at)
+        "occurred_at" => Params.iso8601(row.requested_at)
       }
     end)
   end
@@ -130,17 +127,17 @@ defmodule SymmetryControl.Portal.Inbox do
       )
       |> Repo.all()
       |> Enum.map(fn row ->
-        room_id = Portal.uuid_str(row.workroom_id)
+        room_id = UUID.string(row.workroom_id)
 
         %{
-          "id" => "exec:#{Portal.uuid_str(row.id)}",
+          "id" => "exec:#{UUID.string(row.id)}",
           "kind" => row.disposition,
           "title" => "#{row.disposition} · #{row.target_agent_profile || "agent"}",
           "detail" => row.title || "Execution requires operator review",
           "href" => "/portal/workrooms/#{room_id}",
           "workroom_id" => room_id,
           "severity" => "attention",
-          "occurred_at" => Portal.iso(row.updated_at)
+          "occurred_at" => Params.iso8601(row.updated_at)
         }
       end)
 
@@ -169,17 +166,17 @@ defmodule SymmetryControl.Portal.Inbox do
       )
       |> Repo.all()
       |> Enum.map(fn row ->
-        room_id = Portal.uuid_str(row.workroom_id)
+        room_id = UUID.string(row.workroom_id)
 
         %{
-          "id" => "runner:#{Portal.uuid_str(row.id)}",
+          "id" => "runner:#{UUID.string(row.id)}",
           "kind" => "waiting_for_human_runner",
           "title" => "Waiting for human runner · #{row.target_agent_profile || "agent"}",
           "detail" => row.title || "Pending turn waiting for host member daemon to claim",
           "href" => "/portal/workrooms/#{room_id}",
           "workroom_id" => room_id,
           "severity" => "attention",
-          "occurred_at" => Portal.iso(row.updated_at)
+          "occurred_at" => Params.iso8601(row.updated_at)
         }
       end)
 
@@ -198,17 +195,17 @@ defmodule SymmetryControl.Portal.Inbox do
       )
       |> Repo.all()
       |> Enum.map(fn row ->
-        room_id = Portal.uuid_str(row.workroom_id)
+        room_id = UUID.string(row.workroom_id)
 
         %{
-          "id" => "held:#{Portal.uuid_str(row.id)}",
+          "id" => "held:#{UUID.string(row.id)}",
           "kind" => "held_for_human",
           "title" => "held_for_human · seq ##{row.event_seq}",
           "detail" => row.title || "Draft held for human review after missed room events",
           "href" => "/portal/workrooms/#{room_id}",
           "workroom_id" => room_id,
           "severity" => "attention",
-          "occurred_at" => Portal.iso(row.updated_at)
+          "occurred_at" => Params.iso8601(row.updated_at)
         }
       end)
 
@@ -242,17 +239,17 @@ defmodule SymmetryControl.Portal.Inbox do
     )
     |> Repo.all()
     |> Enum.map(fn row ->
-      room_id = Portal.uuid_str(row.workroom_id)
+      room_id = UUID.string(row.workroom_id)
 
       %{
-        "id" => "relay:#{Portal.uuid_str(row.id)}",
+        "id" => "relay:#{UUID.string(row.id)}",
         "kind" => "incoming_relay",
         "title" => "Relay #{row.state} · #{String.slice(row.candidate_oid || "", 0, 8)}",
         "detail" => row.title || "Worktree snapshot relay ready for consent",
         "href" => "/portal/workrooms/#{room_id}?tab=participants",
         "workroom_id" => room_id,
         "severity" => "info",
-        "occurred_at" => Portal.iso(row.inserted_at)
+        "occurred_at" => Params.iso8601(row.inserted_at)
       }
     end)
   end
@@ -276,7 +273,7 @@ defmodule SymmetryControl.Portal.Inbox do
         "href" => "/portal/sessions?view=memory&note=#{URI.encode_www_form(row.id)}",
         "workroom_id" => nil,
         "severity" => "attention",
-        "occurred_at" => Portal.iso(row.updated_at)
+        "occurred_at" => Params.iso8601(row.updated_at)
       }
     end)
   end

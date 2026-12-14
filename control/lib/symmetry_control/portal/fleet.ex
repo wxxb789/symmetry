@@ -9,8 +9,9 @@ defmodule SymmetryControl.Portal.Fleet do
   alias SymmetryControl.Accounts.Credential
   alias SymmetryControl.Archive.Scope
   alias SymmetryControl.HarnessArtifacts
-  alias SymmetryControl.Portal
+  alias SymmetryControl.Params
   alias SymmetryControl.Repo
+  alias SymmetryControl.UUID
   alias SymmetryControlWeb.Presence
 
   @drift_keys ~w(missing modified untracked pending_approval merge_required)
@@ -83,7 +84,7 @@ defmodule SymmetryControl.Portal.Fleet do
           )
         end
 
-      rev_map = Map.new(revisions, fn r -> {Portal.uuid_str(r.id), r.revision} end)
+      rev_map = Map.new(revisions, fn r -> {UUID.string(r.id), r.revision} end)
 
       # P2-08: Filter approvals in SQL by exact `(artifact_id, content_sha256)` pairs via
       # PostgreSQL `unnest` instead of independent `IN` sets so crossed historical pairs
@@ -156,16 +157,16 @@ defmodule SymmetryControl.Portal.Fleet do
            Enum.map(proposals, fn p ->
              %{
                "proposal_id" => p.proposal_id,
-               "instance_id" => Portal.uuid_str(p.instance_id),
+               "instance_id" => UUID.string(p.instance_id),
                "hostname" => p.hostname,
-               "owner_user_id" => Portal.uuid_str(p.owner_user_id),
+               "owner_user_id" => UUID.string(p.owner_user_id),
                "artifact_id" => p.artifact_id,
                "target_path" => p.target_path,
                "state" => p.state,
                "preview_sha256" => p.preview_sha256,
                "unified_diff" => p.unified_diff,
                "base_content_sha256" => p.base_content_sha256,
-               "created_at" => Portal.iso(p.inserted_at)
+               "created_at" => Params.iso8601(p.inserted_at)
              }
            end)
        }}
@@ -186,8 +187,8 @@ defmodule SymmetryControl.Portal.Fleet do
   defp format_instance(row, rev_map, online_ids) do
     drift = row.drift || %{}
     drift_count = Enum.reduce(@drift_keys, 0, fn k, acc -> acc + length(drift[k] || []) end)
-    rev_id = Portal.uuid_str(row.bundle_revision_id)
-    inst_id = Portal.uuid_str(row.id)
+    rev_id = UUID.string(row.bundle_revision_id)
+    inst_id = UUID.string(row.id)
     presence_online = MapSet.member?(online_ids, inst_id)
 
     # P2-05: Presence is strictly advisory (`online` vs `disconnected`);
@@ -201,7 +202,7 @@ defmodule SymmetryControl.Portal.Fleet do
 
     %{
       "instance_id" => inst_id,
-      "owner_user_id" => Portal.uuid_str(row.owner_user_id),
+      "owner_user_id" => UUID.string(row.owner_user_id),
       "member_name" => row.member_name || "Member",
       "instance_kind" => row.instance_kind,
       "hostname" => row.hostname,
@@ -217,7 +218,7 @@ defmodule SymmetryControl.Portal.Fleet do
       "drift" => drift,
       "provenance" => normalize_provenance(row.provenance),
       "harnesses" => normalize_harnesses(row.harnesses),
-      "reported_at" => Portal.iso(row.reported_at)
+      "reported_at" => Params.iso8601(row.reported_at)
     }
   end
 
@@ -231,7 +232,7 @@ defmodule SymmetryControl.Portal.Fleet do
 
   defp format_bundle_revision(row) do
     %{
-      "revision_id" => Portal.uuid_str(row.id),
+      "revision_id" => UUID.string(row.id),
       "revision" => row.revision,
       "manifest_sha256" => row.manifest_sha256,
       "git_commit_oid" => row.bundle_oid || "",
@@ -239,8 +240,8 @@ defmodule SymmetryControl.Portal.Fleet do
       "note" => row.note,
       "executable_change" => row.executable_change == true,
       "approved_by_name" => row.approved_by_name,
-      "approved_at" => Portal.iso(row.approved_at),
-      "inserted_at" => Portal.iso(row.inserted_at)
+      "approved_at" => Params.iso8601(row.approved_at),
+      "inserted_at" => Params.iso8601(row.inserted_at)
     }
   end
 

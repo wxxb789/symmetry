@@ -21,7 +21,7 @@ defmodule SymmetryControl.GddConcurrencyTest do
   alias SymmetryControl.Repo
   alias SymmetryControl.Runs
   alias SymmetryControl.Webhooks
-  alias SymmetryControl.Workrooms
+  alias SymmetryControl.Workrooms.Admission
   alias SymmetryControl.Worktrees
 
   @base_oid "1111111111111111111111111111111111111111"
@@ -209,7 +209,7 @@ defmodule SymmetryControl.GddConcurrencyTest do
     [release_res, admit_res] =
       run_concurrent_connections([
         fn -> Worktrees.release(release_attrs, inst_cred) end,
-        fn -> Workrooms.admit_next(room, inst_cred, %{request_id: pending_req}) end
+        fn -> Admission.admit_next(room, inst_cred, %{request_id: pending_req}) end
       ])
 
     # Release MUST succeed cleanly with zero PG deadlock; admission either saw the claim
@@ -274,7 +274,7 @@ defmodule SymmetryControl.GddConcurrencyTest do
     [replay_release_res, admit_task2_res] =
       run_concurrent_connections([
         fn -> Worktrees.release(release_attrs, inst_cred) end,
-        fn -> Workrooms.admit_next(room2, inst_cred, %{request_id: pending_req2}) end
+        fn -> Admission.admit_next(room2, inst_cred, %{request_id: pending_req2}) end
       ])
 
     assert match?({:ok, _}, admit_task2_res)

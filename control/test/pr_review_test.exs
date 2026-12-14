@@ -12,7 +12,7 @@ defmodule SymmetryControl.PrReviewTest do
   alias SymmetryControl.PrReview.Scrub
   alias SymmetryControl.PrReview.Worker
   alias SymmetryControl.Repo
-  alias SymmetryControl.Workrooms
+  alias SymmetryControl.Workrooms.Driver
 
   @base_oid "1111111111111111111111111111111111111111"
   @other_base_oid "4444444444444444444444444444444444444444"
@@ -340,7 +340,7 @@ defmodule SymmetryControl.PrReviewTest do
     assert submission["admission_disposition"] == "fresh"
 
     assert {:ok, _receipt} =
-             Workrooms.pause_take_over(request.task_id, user_credential(ctx.alice), %{
+             Driver.pause_take_over(request.task_id, user_credential(ctx.alice), %{
                expected_driver_revision: 1,
                expected_mode_generation: 1
              })

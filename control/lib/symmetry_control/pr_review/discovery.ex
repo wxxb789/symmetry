@@ -17,10 +17,12 @@ defmodule SymmetryControl.PrReview.Discovery do
 
   alias SymmetryControl.Accounts.Credential
   alias SymmetryControl.CanonicalJson
+  alias SymmetryControl.Clock
+  alias SymmetryControl.Params
   alias SymmetryControl.PrReview.Packet
   alias SymmetryControl.PrReview.PosterAuth
   alias SymmetryControl.Repo
-  alias SymmetryControl.Workrooms.Support
+  alias SymmetryControl.UUID
 
   @final_states ~w(succeeded already_issued aborted_before_send failed superseded)
   @poster_states ~w(succeeded already_issued potentially_issued aborted_before_send failed unknown_needs_readback)
@@ -42,7 +44,7 @@ defmodule SymmetryControl.PrReview.Discovery do
     with {:ok, poster} <- PosterAuth.verify_poster(credential) do
       limit = max(Keyword.get(opts, :limit, 20), 1)
       team_id = instance_team_id(poster.id)
-      online_cutoff = DateTime.shift(Support.now(), minute: -5)
+      online_cutoff = DateTime.shift(Clock.now(), minute: -5)
 
       # R3-P1-01: Guarantee fair progress for BOTH fresh drafts and unresolved readbacks
       # even at `limit == 1`! For `limit == 1`, honor explicit `prefer: "readback" | "fresh"`
@@ -73,8 +75,8 @@ defmodule SymmetryControl.PrReview.Discovery do
       rows =
         Enum.map(ordered_rows, fn row ->
           %{
-            "id" => Support.uuid_string(row.id),
-            "task_id" => Support.uuid_string(row.task_id),
+            "id" => UUID.string(row.id),
+            "task_id" => UUID.string(row.task_id),
             "action_key" => row.action_key,
             "provider" => row.provider,
             "repository" => row.repository,
@@ -119,7 +121,7 @@ defmodule SymmetryControl.PrReview.Discovery do
 
   # Shared fresh-discovery query helper (avoids duplicating eligibility predicate for top-up).
   defp query_fresh_rows(poster, team_id, online_cutoff, limit, exclude_ids) when limit > 0 do
-    now = Support.now()
+    now = Clock.now()
 
     base =
       from(r in "pr_review_requests",
@@ -296,7 +298,7 @@ defmodule SymmetryControl.PrReview.Discovery do
 
     next_count = prev_count + 1
     backoff_seconds = min(30 * trunc(:math.pow(2, min(prev_count, 5))), 900)
-    defer_until = DateTime.shift(Support.now(), second: backoff_seconds)
+    defer_until = DateTime.shift(Clock.now(), second: backoff_seconds)
 
     receipt =
       (request.review_receipt || %{})
@@ -419,8 +421,8 @@ defmodule SymmetryControl.PrReview.Discovery do
   def record_receipt(_action_key, _credential, _body), do: {:error, :poster_principal_required}
 
   defp do_record_receipt(action_key, instance_id, body) do
-    state = Support.attr(body, :state)
-    receipt = Support.attr(body, :remote_receipt) || %{}
+    state = Params.get(body, :state)
+    receipt = Params.get(body, :remote_receipt) || %{}
 
     cond do
       state not in @poster_states ->
@@ -446,13 +448,13 @@ defmodule SymmetryControl.PrReview.Discovery do
   defp load_receipt_target_id(action_key) do
     case Repo.one(from(r in "pr_review_requests", where: r.action_key == ^action_key, select: r.id)) do
       nil -> nil
-      id -> Support.uuid_string(id)
+      id -> UUID.string(id)
     end
   end
 
   defp apply_receipt!(request, instance_id, state, receipt, body) do
-    body_task = Support.attr(body, :task_id)
-    body_subject = Support.attr(body, :subject_commit_oid)
+    body_task = Params.get(body, :task_id)
+    body_subject = Params.get(body, :subject_commit_oid)
 
     cond do
       request.admitted_instance_id != instance_id ->
@@ -503,7 +505,7 @@ defmodule SymmetryControl.PrReview.Discovery do
 
       Repo.update_all(
         from(r in "pr_review_requests", where: r.id == ^id),
-        set: [state: next, updated_at: Support.now()]
+        set: [state: next, updated_at: Clock.now()]
       )
 
       %{kind: "pr_review", id: Ecto.UUID.load!(id), previous_state: state, state: next}
@@ -532,7 +534,7 @@ defmodule SymmetryControl.PrReview.Discovery do
            )
          ) do
       nil -> nil
-      id -> Support.uuid_string(id)
+      id -> UUID.string(id)
     end
   end
 

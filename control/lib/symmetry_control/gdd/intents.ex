@@ -12,12 +12,15 @@ defmodule SymmetryControl.Gdd.Intents do
 
   alias SymmetryControl.Accounts.Credential
   alias SymmetryControl.CanonicalJson
+  alias SymmetryControl.Clock
+  alias SymmetryControl.Execution.Fence
   alias SymmetryControl.Gdd.Advance
   alias SymmetryControl.Gdd.Grants
   alias SymmetryControl.Gdd.ReceiptValidation
+  alias SymmetryControl.Params
   alias SymmetryControl.Repo
+  alias SymmetryControl.Tasks
   alias SymmetryControl.UUID
-  alias SymmetryControl.Workrooms.Support
 
   @stages ~w(implement simplify review gates publish)
   @admitted_states ~w(dispatch_admitted running)
@@ -59,18 +62,18 @@ defmodule SymmetryControl.Gdd.Intents do
   def action_key(attrs) do
     digest =
       %{
-        "task_id" => Support.attr(attrs, :task_id),
-        "mode_generation" => Support.attr(attrs, :mode_generation),
-        "contract_rev" => Support.attr(attrs, :contract_rev),
-        "check_policy_sha256" => hex(Support.attr(attrs, :check_policy_sha256)),
-        "bundle_revision_id" => Support.attr(attrs, :bundle_revision_id),
-        "subject_commit_oid" => Support.attr(attrs, :subject_commit_oid),
-        "stage" => Support.attr(attrs, :stage)
+        "task_id" => Params.get(attrs, :task_id),
+        "mode_generation" => Params.get(attrs, :mode_generation),
+        "contract_rev" => Params.get(attrs, :contract_rev),
+        "check_policy_sha256" => hex(Params.get(attrs, :check_policy_sha256)),
+        "bundle_revision_id" => Params.get(attrs, :bundle_revision_id),
+        "subject_commit_oid" => Params.get(attrs, :subject_commit_oid),
+        "stage" => Params.get(attrs, :stage)
       }
       |> CanonicalJson.sha256()
       |> Base.encode16(case: :lower)
 
-    "gdd:stage:#{Support.attr(attrs, :stage)}:#{digest}"
+    "gdd:stage:#{Params.get(attrs, :stage)}:#{digest}"
   end
 
   @doc """
@@ -86,8 +89,8 @@ defmodule SymmetryControl.Gdd.Intents do
   end
 
   defp create_tx(attrs, credential) do
-    task = Support.lock_task!(attrs.task_id)
-    Support.authorize_task_instance!(task, credential)
+    task = Tasks.lock!(attrs.task_id)
+    Grants.authorize_task_instance!(task, credential)
 
     cond do
       task.execution_mode not in ["gdd", "trigger"] ->
@@ -127,8 +130,8 @@ defmodule SymmetryControl.Gdd.Intents do
       Map.merge(attrs, %{
         action_key: attrs.action_key,
         state: "pending",
-        inserted_at: Support.now(),
-        updated_at: Support.now()
+        inserted_at: Clock.now(),
+        updated_at: Clock.now()
       })
 
     case Repo.insert_all("gdd_stage_intents", [dump(row)], returning: @columns, on_conflict: :nothing) do
@@ -254,7 +257,7 @@ defmodule SymmetryControl.Gdd.Intents do
             state: "dispatch_admitted",
             admitted_instance_id: Ecto.UUID.dump!(instance_uuid),
             admitted_run_id: Ecto.UUID.dump!(run_uuid),
-            updated_at: Support.now()
+            updated_at: Clock.now()
           ]
         )
 
@@ -311,8 +314,7 @@ defmodule SymmetryControl.Gdd.Intents do
          true <- state in @settle_states,
          true <- is_map(body["remote_receipt"]),
          {:ok, task_uuid} <- Ecto.UUID.cast(body["task_id"] || "") do
-      fn -> record_receipt_tx(action_key, task_uuid, body, instance_id) end
-      |> Repo.transaction()
+      Repo.transaction(fn -> record_receipt_tx(action_key, task_uuid, body, instance_id) end)
     else
       false -> {:error, :invalid_receipt}
       :error -> {:error, :receipt_not_found}
@@ -378,7 +380,7 @@ defmodule SymmetryControl.Gdd.Intents do
       :ok ->
         Repo.update_all(
           from(g in "gdd_stage_intents", where: g.id == type(^intent.id, :binary_id)),
-          set: [state: state, remote_receipt: remote_receipt, updated_at: Support.now()]
+          set: [state: state, remote_receipt: remote_receipt, updated_at: Clock.now()]
         )
 
         if task.execution_mode == "gdd" and state in @positive_states do
@@ -432,9 +434,9 @@ defmodule SymmetryControl.Gdd.Intents do
 
     %{
       task
-      | id: Support.uuid_string(task.id),
-        project_id: Support.uuid_string(task.project_id),
-        active_bundle_revision_id: Support.uuid_string(task.active_bundle_revision_id)
+      | id: UUID.string(task.id),
+        project_id: UUID.string(task.project_id),
+        active_bundle_revision_id: UUID.string(task.active_bundle_revision_id)
     }
   end
 
@@ -475,7 +477,7 @@ defmodule SymmetryControl.Gdd.Intents do
 
       Repo.update_all(
         from(g in "gdd_stage_intents", where: g.id == ^id),
-        set: [state: next, updated_at: Support.now()]
+        set: [state: next, updated_at: Clock.now()]
       )
 
       %{id: Ecto.UUID.load!(id), stage: stage, previous_state: state, state: next}
@@ -544,7 +546,7 @@ defmodule SymmetryControl.Gdd.Intents do
             else
               Repo.update_all(
                 from(g in "gdd_stage_intents", where: g.id == type(^intent_uuid, :binary_id)),
-                set: [state: state, remote_receipt: receipt, updated_at: Support.now()]
+                set: [state: state, remote_receipt: receipt, updated_at: Clock.now()]
               )
 
               {%{intent | state: state, remote_receipt: receipt}, :accepted}
@@ -571,7 +573,7 @@ defmodule SymmetryControl.Gdd.Intents do
   def list_for_instance(instance_id, opts \\ []) do
     limit = Keyword.get(opts, :limit, 20)
     mode = Keyword.get(opts, :mode, :reconcilable_publish)
-    now = Support.now()
+    now = Clock.now()
 
     base_query =
       from(g in "gdd_stage_intents",
@@ -662,73 +664,47 @@ defmodule SymmetryControl.Gdd.Intents do
   def verify_admitted_run!(_task, _intent, _instance_id, nil, _opts), do: Repo.rollback(:ownership_lost)
 
   def verify_admitted_run!(task, intent, instance_id, run_id, opts) do
-    task_bin = Ecto.UUID.dump!(task.id)
-    run_bin = Support.dump_uuid(run_id)
-    now = Support.now()
-
     allow_terminal_state = Keyword.get(opts, :allow_terminal_state)
 
-    run =
-      Repo.one(
-        from(r in "runs",
-          join: e in "execution_requests",
-          on: e.id == r.execution_request_id,
-          left_join: wr in "workrooms",
-          on: wr.id == e.workroom_id,
-          join: l in "leases",
-          on: l.run_id == r.id,
-          where: r.id == ^run_bin,
-          select: %{
-            instance_id: r.instance_id,
-            state: r.state,
-            generation: r.generation,
-            claim_id: r.claim_id,
-            subject_commit_oid: r.subject_commit_oid,
-            bundle_revision_id: r.bundle_revision_id,
-            current_generation: e.current_generation,
-            task_id: coalesce(e.task_id, wr.task_id),
-            kind: e.kind,
-            stage: e.stage,
-            disposition: e.disposition,
-            lease_claim_id: l.claim_id,
-            lease_expires_at: l.expires_at
-          },
-          lock: fragment("FOR UPDATE OF ?, ?, ?", r, e, l)
-        )
-      )
+    # The caller already holds the task lock, so the fence re-locks the canonical
+    # `task -> room -> run -> request -> lease` head in that same order and owns the
+    # owner/lease/epoch checks instead of hand-rolled `FOR UPDATE` joins.
+    fence = Fence.lock_and_authorize_instance!(run_id, instance_id)
+
+    fence
+    |> Fence.verify_identity!(%{})
+    |> Fence.verify_lease_binding!()
+    |> Fence.verify_epoch!(%{}, :optional)
+
+    run = fence.run
+    request = fence.request
+    now = Clock.now()
 
     allowed_kinds = allowed_request_kinds_for_stage(intent.stage)
 
     # P1-02: Require a non-nil frozen bundle_revision_id matching the intent (never nil == nil!).
     bundle_matches? =
       is_binary(intent.bundle_revision_id) and
-        not is_nil(run && run.bundle_revision_id) and
-        Support.uuid_string(run.bundle_revision_id) == intent.bundle_revision_id
+        not is_nil(run.bundle_revision_id) and
+        UUID.string(run.bundle_revision_id) == intent.bundle_revision_id
 
     # P1-01: Allow durable replay of a stage effect receipt matching the exact terminal
     # state of its owning run (`failed` receipt for a `failed` run, or `succeeded` receipt
     # for a `succeeded` run), preserving instance/task/stage/subject/bundle/generation/claim fences.
-    terminal_replay_ok? = is_binary(allow_terminal_state) and not is_nil(run) and run.state == allow_terminal_state
+    terminal_replay_ok? = is_binary(allow_terminal_state) and run.state == allow_terminal_state
 
-    run_state_ok? =
-      not is_nil(run) and
-        (run.state in ["claimed", "running"] or terminal_replay_ok?)
+    run_state_ok? = run.state in ["claimed", "running"] or terminal_replay_ok?
 
-    lease_ok? =
-      not is_nil(run) and run.lease_claim_id == run.claim_id and
-        (terminal_replay_ok? or not DateTime.after?(now, run.lease_expires_at))
+    lease_ok? = terminal_replay_ok? or not DateTime.after?(now, fence.lease.expires_at)
 
-    if is_nil(run) or
-         Support.uuid_string(run.instance_id) != instance_id or
-         run.task_id != task_bin or
+    if (request.task_id || fence.room.task_id) != task.id or
          not run_state_ok? or
-         run.kind not in allowed_kinds or
-         run.stage != intent.stage or
-         run.disposition != "stage" or
+         request.kind not in allowed_kinds or
+         request.stage != intent.stage or
+         request.disposition != "stage" or
          not is_binary(run.subject_commit_oid) or
          run.subject_commit_oid != intent.subject_commit_oid or
          not bundle_matches? or
-         run.generation != run.current_generation or
          not lease_ok? do
       Repo.rollback(:ownership_lost)
     end
@@ -807,7 +783,7 @@ defmodule SymmetryControl.Gdd.Intents do
   defp active_sender_lease_live?(%{admitted_run_id: nil}), do: false
 
   defp active_sender_lease_live?(%{admitted_run_id: run_id}) do
-    now = Support.now()
+    now = Clock.now()
 
     Repo.exists?(
       from(r in "runs",
@@ -838,8 +814,8 @@ defmodule SymmetryControl.Gdd.Intents do
 
     if is_nil(peek), do: Repo.rollback(:intent_not_found)
 
-    task_id = Support.uuid_string(peek.task_id)
-    task = Support.lock_task!(task_id)
+    task_id = UUID.string(peek.task_id)
+    task = Tasks.lock!(task_id)
 
     case Repo.one(
            from(g in "gdd_stage_intents",
@@ -854,20 +830,20 @@ defmodule SymmetryControl.Gdd.Intents do
   end
 
   defp normalize_attrs(attrs) do
-    task_id = Support.attr(attrs, :task_id)
-    check_policy = Support.attr(attrs, :check_policy_sha256)
-    bundle = Support.attr(attrs, :bundle_revision_id)
+    task_id = Params.get(attrs, :task_id)
+    check_policy = Params.get(attrs, :check_policy_sha256)
+    bundle = Params.get(attrs, :bundle_revision_id)
 
     with {:ok, task_id} <- UUID.cast(task_id),
          {:ok, bundle_id} <- UUID.cast(bundle),
          {:ok, check_policy} <- normalize_hex32(check_policy),
          mode_generation when is_integer(mode_generation) and mode_generation >= 1 <-
-           Support.attr(attrs, :mode_generation),
-         stage when stage in @stages <- Support.attr(attrs, :stage),
-         subject when is_binary(subject) <- Support.attr(attrs, :subject_commit_oid),
+           Params.get(attrs, :mode_generation),
+         stage when stage in @stages <- Params.get(attrs, :stage),
+         subject when is_binary(subject) <- Params.get(attrs, :subject_commit_oid),
          true <- Regex.match?(@oid_regex, subject),
-         contract_rev when is_integer(contract_rev) and contract_rev >= 1 <- Support.attr(attrs, :contract_rev),
-         destination = normalize_destination(Support.attr(attrs, :destination)),
+         contract_rev when is_integer(contract_rev) and contract_rev >= 1 <- Params.get(attrs, :contract_rev),
+         destination = normalize_destination(Params.get(attrs, :destination)),
          true <- stage != "publish" or valid_publish_destination?(destination) do
       base = %{
         task_id: task_id,
@@ -886,7 +862,7 @@ defmodule SymmetryControl.Gdd.Intents do
       # Server ALWAYS derives canonical action_key from normalized server-owned fields.
       derived_key = action_key(base)
 
-      case Support.attr(attrs, :action_key) do
+      case Params.get(attrs, :action_key) do
         nil ->
           {:ok, Map.put(base, :action_key, derived_key)}
 
@@ -909,9 +885,9 @@ defmodule SymmetryControl.Gdd.Intents do
       subject_commit_oid: attrs.subject_commit_oid,
       contract_rev: attrs.contract_rev,
       check_policy_sha256: attrs.check_policy_sha256,
-      bundle_revision_id: Support.dump_uuid(attrs.bundle_revision_id),
-      admitted_instance_id: Support.dump_uuid(attrs.admitted_instance_id),
-      admitted_run_id: Support.dump_uuid(attrs.admitted_run_id),
+      bundle_revision_id: UUID.dump(attrs.bundle_revision_id),
+      admitted_instance_id: UUID.dump(attrs.admitted_instance_id),
+      admitted_run_id: UUID.dump(attrs.admitted_run_id),
       action_key: attrs.action_key,
       state: attrs.state,
       destination: attrs.destination,
@@ -923,16 +899,16 @@ defmodule SymmetryControl.Gdd.Intents do
 
   defp normalize_row(intent) when is_map(intent) do
     %{
-      id: Support.uuid_string(intent.id),
-      task_id: Support.uuid_string(intent.task_id),
+      id: UUID.string(intent.id),
+      task_id: UUID.string(intent.task_id),
       mode_generation: intent.mode_generation,
       stage: intent.stage,
       subject_commit_oid: intent.subject_commit_oid,
       contract_rev: intent.contract_rev,
       check_policy_sha256: intent.check_policy_sha256,
-      bundle_revision_id: Support.uuid_string(intent.bundle_revision_id),
-      admitted_instance_id: Support.uuid_string(intent.admitted_instance_id),
-      admitted_run_id: Support.uuid_string(intent.admitted_run_id),
+      bundle_revision_id: UUID.string(intent.bundle_revision_id),
+      admitted_instance_id: UUID.string(intent.admitted_instance_id),
+      admitted_run_id: UUID.string(intent.admitted_run_id),
       action_key: intent.action_key,
       state: intent.state,
       destination: Map.get(intent, :destination),

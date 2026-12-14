@@ -12,9 +12,11 @@ defmodule SymmetryControl.PrReview.HumanFallback do
   import Ecto.Query
 
   alias SymmetryControl.CanonicalJson
+  alias SymmetryControl.Clock
+  alias SymmetryControl.Params
   alias SymmetryControl.Repo
   alias SymmetryControl.Tasks
-  alias SymmetryControl.Workrooms.Support
+  alias SymmetryControl.UUID
 
   @max_review_attempts 3
   @stale_dispatch_seconds 120
@@ -32,7 +34,7 @@ defmodule SymmetryControl.PrReview.HumanFallback do
     recover_stale? = Keyword.get(opts, :recover_stale, false)
     increment_attempt? = Keyword.get(opts, :increment_attempt, false)
     allowed_states = Keyword.get(opts, :allowed_states, ["unbound", "pending", "review_dispatched"])
-    now = Support.now()
+    now = Clock.now()
     stale_cutoff = DateTime.shift(now, second: -@stale_dispatch_seconds)
 
     fn ->
@@ -152,7 +154,7 @@ defmodule SymmetryControl.PrReview.HumanFallback do
 
     cond do
       verified_stale_sweep? ->
-        stale_cutoff = DateTime.shift(Support.now(), second: -@stale_dispatch_seconds)
+        stale_cutoff = DateTime.shift(Clock.now(), second: -@stale_dispatch_seconds)
 
         exhausted_stale? =
           locked.state in ["unbound", "pending", "review_dispatched"] and
@@ -244,7 +246,7 @@ defmodule SymmetryControl.PrReview.HumanFallback do
   @doc "Creates a trigger Task + Workroom + initial system event (and Inbox notification when human fallback)."
   @spec create_task!(map(), map(), String.t(), String.t()) :: {String.t(), String.t(), pos_integer()}
   def create_task!(attrs, repository, request_id, state) do
-    title = "External PR review: #{repository.full_name}##{Support.attr(attrs, :pr_number)}"
+    title = "External PR review: #{repository.full_name}##{Params.get(attrs, :pr_number)}"
 
     %{task: task, workroom: room, event: event} =
       Tasks.create!(:trigger, %{
@@ -307,7 +309,7 @@ defmodule SymmetryControl.PrReview.HumanFallback do
              select: %{id: w.id, room_seq: w.room_seq}
            )
          ) do
-      %{id: room_bin, room_seq: seq} -> notify_team_inbox!(team_id, Support.uuid_string(room_bin), max(seq, 1))
+      %{id: room_bin, room_seq: seq} -> notify_team_inbox!(team_id, UUID.string(room_bin), max(seq, 1))
       nil -> :ok
     end
   end

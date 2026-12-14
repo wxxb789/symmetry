@@ -8,11 +8,19 @@ defmodule SymmetryControl.Gdd.Grants do
   import Ecto.Query
 
   alias SymmetryControl.Accounts.Credential
+  alias SymmetryControl.Clock
+  alias SymmetryControl.Execution.Fence
   alias SymmetryControl.Gdd.Advance
+  alias SymmetryControl.Params
   alias SymmetryControl.Repo
-  alias SymmetryControl.Workrooms.Support
+  alias SymmetryControl.UUID
+  alias SymmetryControl.Workrooms.Command
+  alias SymmetryControl.Workrooms.RoomAccess
 
   @oid_regex ~r/^([0-9a-f]{40}|[0-9a-f]{64})$/
+
+  @active_agent_run_states ["claimed", "running", "stopping"]
+  @agent_run_kinds ["gdd_stage", "gate_check", "external_effect"]
 
   @doc """
   Records an authenticated, server-persisted human confirmation grant bound to exact
@@ -21,10 +29,10 @@ defmodule SymmetryControl.Gdd.Grants do
   @spec grant_human_confirmation(String.t(), Credential.t(), map()) ::
           {:ok, map()} | {:error, term()}
   def grant_human_confirmation(task_id, %Credential{kind: :user_session} = cred, attrs) do
-    action_key = Support.attr(attrs, :action_key)
-    provider = Support.attr(attrs, :provider)
-    destination_repo = Support.attr(attrs, :destination_repo)
-    target_branch = Support.attr(attrs, :target_branch)
+    action_key = Params.get(attrs, :action_key)
+    provider = Params.get(attrs, :provider)
+    destination_repo = Params.get(attrs, :destination_repo)
+    target_branch = Params.get(attrs, :target_branch)
     actor = (cred.user && (cred.user.email || cred.user.name)) || cred.user_id
 
     with {:ok, task_uuid} <- Ecto.UUID.cast(task_id),
@@ -33,8 +41,8 @@ defmodule SymmetryControl.Gdd.Grants do
          true <- is_binary(destination_repo) and String.trim(destination_repo) != "",
          true <- Advance.valid_branch?(target_branch) do
       Repo.transaction(fn ->
-        {task, room} = Support.lock_task_and_room_by_task!(task_uuid)
-        Support.authorize_room_member!(room, cred)
+        {task, room} = Command.lock_task_and_room_by_task!(task_uuid)
+        RoomAccess.authorize_room_member!(room, cred)
         if task.driver_user_id != cred.user_id, do: Repo.rollback(:driver_mismatch)
 
         grant_id = Ecto.UUID.generate()
@@ -48,7 +56,7 @@ defmodule SymmetryControl.Gdd.Grants do
           target_branch: target_branch,
           granted_by_user_id: Ecto.UUID.dump!(cred.user_id),
           granted_by_actor: actor,
-          inserted_at: Support.now()
+          inserted_at: Clock.now()
         }
 
         case Repo.insert_all("gdd_human_confirmation_grants", [row],
@@ -184,9 +192,9 @@ defmodule SymmetryControl.Gdd.Grants do
     |> Repo.all()
     |> Enum.map(fn row ->
       %{
-        "execution_request_id" => Support.uuid_string(row.id),
-        "workroom_id" => Support.uuid_string(row.workroom_id),
-        "task_id" => Support.uuid_string(row.task_id),
+        "execution_request_id" => UUID.string(row.id),
+        "workroom_id" => UUID.string(row.workroom_id),
+        "task_id" => UUID.string(row.task_id),
         "kind" => row.kind,
         "stage" => row.stage,
         "access_mode" => row.access_mode,
@@ -194,7 +202,7 @@ defmodule SymmetryControl.Gdd.Grants do
         "contract_rev" => row.contract_rev,
         "check_policy_sha256" =>
           if(is_binary(row.check_policy_sha256), do: Base.encode16(row.check_policy_sha256, case: :lower)),
-        "bundle_revision_id" => Support.uuid_string(row.bundle_revision_id),
+        "bundle_revision_id" => UUID.string(row.bundle_revision_id),
         "worktree_path" => row.worktree_path,
         "seed_payload" => row.seed_payload || %{}
       }
@@ -208,48 +216,26 @@ defmodule SymmetryControl.Gdd.Grants do
   @spec freeze_run_subject(String.t(), String.t(), String.t()) :: {:ok, map()} | {:error, term()}
   def freeze_run_subject(run_id, instance_id, subject_commit_oid) do
     with {:ok, run_uuid} <- Ecto.UUID.cast(run_id),
-         {:ok, instance_uuid} <- Ecto.UUID.cast(instance_id),
+         {:ok, _instance_uuid} <- Ecto.UUID.cast(instance_id),
          true <- is_binary(subject_commit_oid) and Regex.match?(@oid_regex, subject_commit_oid) do
       Repo.transaction(fn ->
-        run =
-          Repo.one(
-            from(r in "runs",
-              join: e in "execution_requests",
-              on: e.id == r.execution_request_id,
-              join: l in "leases",
-              on: l.run_id == r.id,
-              where: r.id == type(^run_uuid, :binary_id),
-              select: %{
-                id: r.id,
-                instance_id: r.instance_id,
-                state: r.state,
-                generation: r.generation,
-                claim_id: r.claim_id,
-                subject_commit_oid: r.subject_commit_oid,
-                current_generation: e.current_generation,
-                stage: e.stage,
-                disposition: e.disposition,
-                lease_claim_id: l.claim_id,
-                lease_expires_at: l.expires_at
-              },
-              lock: fragment("FOR UPDATE OF ?, ?, ?", r, e, l)
-            )
-          )
+        # The single Run Fence owns the canonical `task -> room -> run -> request -> lease`
+        # lock head and the lease/epoch verification, so freezing never inverts lock order.
+        fence = Fence.lock_and_authorize_instance!(run_uuid, instance_id)
 
-        now = Support.now()
+        fence
+        |> Fence.verify_identity!(%{})
+        |> Fence.verify_lease_binding!()
+        |> Fence.verify_epoch!(%{}, :optional)
+
+        run = fence.run
+        request = fence.request
+        now = Clock.now()
 
         cond do
-          is_nil(run) ->
-            Repo.rollback(:run_not_found)
-
-          Support.uuid_string(run.instance_id) != instance_uuid ->
-            Repo.rollback(:unauthorized)
-
-          run.state not in ["claimed", "running"] or run.disposition != "stage" or
-            run.stage not in ["implement", "simplify"] or
-            run.generation != run.current_generation or
-            run.lease_claim_id != run.claim_id or
-              DateTime.after?(now, run.lease_expires_at) ->
+          run.state not in ["claimed", "running"] or request.disposition != "stage" or
+            request.stage not in ["implement", "simplify"] or
+              DateTime.after?(now, fence.lease.expires_at) ->
             Repo.rollback(:ownership_lost)
 
           is_binary(run.subject_commit_oid) and run.subject_commit_oid != subject_commit_oid ->
@@ -257,7 +243,7 @@ defmodule SymmetryControl.Gdd.Grants do
 
           true ->
             Repo.update_all(
-              from(r in "runs", where: r.id == ^run.id),
+              from(r in "runs", where: r.id == type(^run_uuid, :binary_id)),
               set: [subject_commit_oid: subject_commit_oid, updated_at: now]
             )
 
@@ -271,8 +257,8 @@ defmodule SymmetryControl.Gdd.Grants do
 
   defp normalize_grant(row) do
     %{
-      "grant_id" => Support.uuid_string(row.id),
-      "task_id" => Support.uuid_string(row.task_id),
+      "grant_id" => UUID.string(row.id),
+      "task_id" => UUID.string(row.task_id),
       "action_key" => row.action_key,
       "provider" => row.provider,
       "destination_repo" => row.destination_repo,
@@ -320,4 +306,45 @@ defmodule SymmetryControl.Gdd.Grants do
   def valid_publish_destination?(_other), do: false
 
   defp nonblank?(value), do: is_binary(value) and String.trim(value) != ""
+
+  @doc """
+  Authorizes a GDD intent producer for `task`: the instance must belong to the task's
+  project team and either host the task or own an active agent run on it.
+  """
+  @spec authorize_task_instance!(map(), Credential.t()) :: :ok
+  def authorize_task_instance!(task, %Credential{kind: :instance_token, instance_id: instance_id})
+      when is_binary(instance_id) do
+    cond do
+      not instance_member_of_task_team?(task, instance_id) -> Repo.rollback(:unauthorized)
+      task.host_instance_id == instance_id -> :ok
+      owns_active_agent_run?(task.id, instance_id) -> :ok
+      true -> Repo.rollback(:unauthorized)
+    end
+  end
+
+  def authorize_task_instance!(_task, _credential), do: Repo.rollback(:unauthorized_credential_class)
+
+  defp instance_member_of_task_team?(task, instance_id) do
+    Repo.exists?(
+      from(p in "projects",
+        join: u in "users",
+        on: u.team_id == p.team_id,
+        join: i in "instances",
+        on: i.owner_user_id == u.id,
+        where: p.id == type(^task.project_id, :binary_id) and i.id == type(^instance_id, :binary_id)
+      )
+    )
+  end
+
+  defp owns_active_agent_run?(task_id, instance_id) do
+    Repo.exists?(
+      from(r in "runs",
+        join: e in "execution_requests",
+        on: e.id == r.execution_request_id,
+        where:
+          e.task_id == type(^task_id, :binary_id) and r.instance_id == type(^instance_id, :binary_id) and
+            e.kind in ^@agent_run_kinds and r.state in ^@active_agent_run_states
+      )
+    )
+  end
 end

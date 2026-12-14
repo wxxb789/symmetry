@@ -9,14 +9,33 @@ defmodule SymmetryControl.Tasks do
 
   import Ecto.Query
 
+  alias SymmetryControl.Clock
+  alias SymmetryControl.Params
   alias SymmetryControl.Repo
   alias SymmetryControl.Tasks.Task
   alias SymmetryControl.UUID
   alias SymmetryControl.Workrooms.EventLog
-  alias SymmetryControl.Workrooms.Support
   alias SymmetryControl.Workrooms.Workroom
 
   @origins [:portal, :promotion, :trigger]
+
+  @lock_columns [
+    :id,
+    :project_id,
+    :driver_user_id,
+    :driver_revision,
+    :execution_mode,
+    :mode_generation,
+    :worktree_id,
+    :host_instance_id,
+    :current_contract_rev,
+    :check_policy_sha256,
+    :gdd_base_branch,
+    :active_bundle_revision_id,
+    :pausing_until_stop_of_run_id,
+    :state,
+    :number
+  ]
 
   @type origin :: :portal | :promotion | :trigger
   @type receipt :: %{task: Task.t(), workroom: Workroom.t() | nil, event: map() | nil}
@@ -36,10 +55,61 @@ defmodule SymmetryControl.Tasks do
     end
   end
 
+  @doc """
+  Locks one task row `FOR UPDATE` and returns its authority-bearing projection.
+
+  Task locks are the head of the canonical `task -> room -> run` lock order used by
+  driver changes, pause/take-over, admission, and GDD advancement.
+  """
+  @spec lock!(String.t()) :: map()
+  def lock!(task_id) do
+    uuid = UUID.cast!(task_id)
+
+    case Repo.one(
+           from(t in "tasks",
+             where: t.id == type(^uuid, :binary_id),
+             select: map(t, ^@lock_columns),
+             lock: "FOR UPDATE"
+           )
+         ) do
+      nil -> Repo.rollback(:task_not_found)
+      task -> normalize_locked(task)
+    end
+  end
+
+  @doc """
+  Allocates the next monotonic task number for `project_id` under a `FOR UPDATE`
+  row lock on `projects`, preventing concurrent promotions or webhook deliveries
+  from colliding on `tasks_project_id_number_index`.
+  """
+  @spec next_number!(String.t()) :: pos_integer()
+  def next_number!(project_id) do
+    project_uuid = UUID.cast!(project_id)
+
+    project =
+      Repo.one(
+        from(p in "projects",
+          where: p.id == type(^project_uuid, :binary_id),
+          select: %{id: p.id},
+          lock: "FOR UPDATE"
+        )
+      )
+
+    if is_nil(project), do: Repo.rollback(:project_not_found)
+
+    from(t in "tasks",
+      where: t.project_id == type(^project_uuid, :binary_id),
+      select: max(t.number)
+    )
+    |> Repo.one()
+    |> Kernel.||(0)
+    |> Kernel.+(1)
+  end
+
   defp insert!(origin, attrs) do
-    project_id = attrs |> Support.attr(:project_id) |> require_uuid!(:project_id)
-    title = attrs |> Support.attr(:title) |> require_title!()
-    number = Support.next_project_task_number!(project_id)
+    project_id = attrs |> Params.get(:project_id) |> require_uuid!(:project_id)
+    title = attrs |> Params.get(:title) |> require_title!()
+    number = next_number!(project_id)
 
     task =
       Repo.insert!(%Task{
@@ -48,29 +118,29 @@ defmodule SymmetryControl.Tasks do
         repository_id: optional_uuid(attrs, :repository_id),
         number: number,
         title: title,
-        state: Support.attr(attrs, :state, "open"),
-        execution_mode: Support.attr(attrs, :execution_mode, default_mode(origin)),
-        mode_generation: Support.attr(attrs, :mode_generation, 1),
+        state: Params.get(attrs, :state, "open"),
+        execution_mode: Params.get(attrs, :execution_mode, default_mode(origin)),
+        mode_generation: Params.get(attrs, :mode_generation, 1),
         driver_user_id: optional_uuid(attrs, :driver_user_id),
-        driver_revision: Support.attr(attrs, :driver_revision, 1),
+        driver_revision: Params.get(attrs, :driver_revision, 1),
         host_instance_id: optional_uuid(attrs, :host_instance_id),
         worktree_id: optional_uuid(attrs, :worktree_id),
-        current_contract_rev: Support.attr(attrs, :current_contract_rev, 1),
+        current_contract_rev: Params.get(attrs, :current_contract_rev, 1),
         lock_version: 1,
-        inserted_at: Support.now(),
-        updated_at: Support.now()
+        inserted_at: Clock.now(),
+        updated_at: Clock.now()
       })
 
     insert_contract_revision!(task, attrs)
 
     workroom =
-      case Support.attr(attrs, :workroom, :create) do
+      case Params.get(attrs, :workroom, :create) do
         :none -> nil
         :create -> create_workroom!(task, attrs)
         {:attach, workroom_id} -> attach_workroom!(task, workroom_id)
       end
 
-    event = append_event!(workroom, task, Support.attr(attrs, :event))
+    event = append_event!(workroom, task, Params.get(attrs, :event))
 
     %{task: task, workroom: workroom, event: event}
   end
@@ -79,7 +149,7 @@ defmodule SymmetryControl.Tasks do
   defp default_mode(_origin), do: "interactive"
 
   defp create_workroom!(task, attrs) do
-    profile = Support.attr(attrs, :default_agent_profile)
+    profile = Params.get(attrs, :default_agent_profile)
 
     Repo.insert!(%Workroom{
       id: Ecto.UUID.generate(),
@@ -93,8 +163,8 @@ defmodule SymmetryControl.Tasks do
       max_agent_hops: 3,
       default_agent_profile: profile,
       lock_version: 1,
-      inserted_at: Support.now(),
-      updated_at: Support.now()
+      inserted_at: Clock.now(),
+      updated_at: Clock.now()
     })
   end
 
@@ -104,7 +174,7 @@ defmodule SymmetryControl.Tasks do
     {count, _rows} =
       Repo.update_all(
         from(w in Workroom, where: w.id == type(^workroom_id, :binary_id) and is_nil(w.task_id)),
-        set: [task_id: task.id, updated_at: Support.now()]
+        set: [task_id: task.id, updated_at: Clock.now()]
       )
 
     if count != 1, do: Repo.rollback(:promotion_conflict)
@@ -113,7 +183,7 @@ defmodule SymmetryControl.Tasks do
   end
 
   defp insert_contract_revision!(task, attrs) do
-    case Support.attr(attrs, :contract) do
+    case Params.get(attrs, :contract) do
       contract when is_binary(contract) and contract != "" ->
         Repo.insert_all("task_contract_revisions", [
           %{
@@ -121,9 +191,8 @@ defmodule SymmetryControl.Tasks do
             task_id: UUID.dump(task.id),
             revision: task.current_contract_rev,
             body: contract,
-            authored_by_user_id:
-              UUID.dump(Support.attr(attrs, :author_user_id, Support.attr(attrs, :driver_user_id))),
-            inserted_at: Support.now()
+            authored_by_user_id: UUID.dump(Params.get(attrs, :author_user_id, Params.get(attrs, :driver_user_id))),
+            inserted_at: Clock.now()
           }
         ])
 
@@ -140,14 +209,25 @@ defmodule SymmetryControl.Tasks do
 
   defp append_event!(workroom, _task, event) when is_map(event) do
     EventLog.append!(%{id: workroom.id, room_seq: workroom.room_seq}, %{
-      kind: Support.attr(event, :kind, "system_notice"),
-      author_kind: Support.attr(event, :author_kind, "system"),
-      author_user_id: Support.attr(event, :author_user_id),
-      payload: Support.attr(event, :payload, %{})
+      kind: Params.get(event, :kind, "system_notice"),
+      author_kind: Params.get(event, :author_kind, "system"),
+      author_user_id: Params.get(event, :author_user_id),
+      payload: Params.get(event, :payload, %{})
     })
   end
 
   defp append_event!(_workroom, _task, _event), do: nil
+
+  defp normalize_locked(task) do
+    task
+    |> Map.update!(:id, &UUID.string/1)
+    |> Map.update!(:project_id, &UUID.string/1)
+    |> Map.update!(:driver_user_id, &UUID.string/1)
+    |> Map.update!(:worktree_id, &UUID.string/1)
+    |> Map.update!(:host_instance_id, &UUID.string/1)
+    |> Map.update!(:active_bundle_revision_id, &UUID.string/1)
+    |> Map.update!(:pausing_until_stop_of_run_id, &UUID.string/1)
+  end
 
   defp require_uuid!(nil, field), do: raise(ArgumentError, "missing #{field}")
 
@@ -159,7 +239,7 @@ defmodule SymmetryControl.Tasks do
   end
 
   defp optional_uuid(attrs, field) do
-    case Support.attr(attrs, field) do
+    case Params.get(attrs, field) do
       nil -> nil
       value -> require_uuid!(value, field)
     end

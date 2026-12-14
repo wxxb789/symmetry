@@ -18,14 +18,15 @@ defmodule SymmetryControl.Runs do
   alias SymmetryControl.Accounts.Credential
   alias SymmetryControl.Accounts.Token
   alias SymmetryControl.CanonicalJson
+  alias SymmetryControl.Clock
+  alias SymmetryControl.Execution.Fence
   alias SymmetryControl.Gdd.Intents
   alias SymmetryControl.Repo
   alias SymmetryControl.UUID
   alias SymmetryControl.Workrooms.Approvals
   alias SymmetryControl.Workrooms.ChunkTracker
-  alias SymmetryControl.Workrooms.EventLog
-  alias SymmetryControl.Workrooms.Query
-  alias SymmetryControl.Workrooms.Support
+  alias SymmetryControl.Workrooms.Notify
+  alias SymmetryControl.Worktrees.WriterLock
 
   @type receipt_error ::
           :receipt_not_found
@@ -33,20 +34,6 @@ defmodule SymmetryControl.Runs do
           | :idempotency_conflict
           | :invalid_receipt
           | :ownership_lost
-
-  @terminal_grace_seconds 480
-  @run_columns [
-    :id,
-    :execution_request_id,
-    :instance_id,
-    :generation,
-    :claim_id,
-    :state,
-    :terminal_transition_id,
-    :terminal_body_sha256,
-    :terminal_body,
-    :terminal_accepted_at
-  ]
 
   @type settlement_error ::
           :run_not_found
@@ -64,14 +51,15 @@ defmodule SymmetryControl.Runs do
 
     result =
       Repo.transaction(fn ->
-        # Canonical lock ordering: task -> room -> run -> request -> lease -> approval (New P2).
-        {_task, room} = lock_task_and_room_if_present(run_id)
-        run = lock_run!(run_id)
-        authorize_run!(run, credential)
+        # Canonical lock ordering: task -> room -> run -> request -> lease -> approval.
+        {_task, room} = Fence.lock_task_and_room_for_run!(run_id)
+        run = Fence.lock_run!(run_id)
+        Fence.authorize_owner!(run, credential)
 
         cond do
           run.terminal_transition_id == transition_id ->
-            verify_locked_run_token!(run, credential)
+            lease = Fence.lock_lease!(run)
+            Fence.verify_lease_token!(%Fence{room: room, run: run, lease: lease}, credential)
             {status, r} = replay(run, digest)
             {status, r, [], room && room.id}
 
@@ -79,17 +67,22 @@ defmodule SymmetryControl.Runs do
             Repo.rollback(:terminal_already_settled)
 
           true ->
-            request = lock_request!(run.execution_request_id)
-            authorize_fence!(run, request, body)
+            request = Fence.lock_request!(run.execution_request_id)
+            fence = Fence.verify_identity!(%Fence{room: room, run: run, request: request}, body)
             # Enforce global `run -> session -> credential -> lease` lock order:
             # lock linked collected_sessions in ascending UUID order BEFORE
             # acquiring the lease lock so concurrent Runs.settle_terminal +
             # Quarantine + Credentials.fetch + Ingest form a strict DAG.
             locked_session_ids = lock_run_sessions!(run.id, body["state"])
-            lease = lock_lease!(run)
-            authorize_locked_lease!(run, lease, credential)
-            authorize_runtime_epoch!(lease, expected_runtime_epoch(body, credential))
-            authorize_grace!(lease)
+            lease = Fence.lock_lease!(run)
+
+            fence
+            |> Map.put(:lease, lease)
+            |> Fence.verify_lease_binding!()
+            |> Fence.verify_lease_token!(credential)
+            |> Fence.verify_epoch!(body, :required)
+            |> Fence.verify_lease_window!(:grace)
+
             {status, r, approval_events} = settle(room, run, lease, locked_session_ids, transition_id, body, digest)
             {status, r, approval_events, room && room.id}
         end
@@ -99,145 +92,15 @@ defmodule SymmetryControl.Runs do
       {:ok, {status, r, approval_events, room_id}} ->
         if is_binary(room_id) do
           ChunkTracker.settle_run(room_id, run_id, approval_events)
-          Query.broadcast_room_state(room_id)
+          Notify.room_state(room_id)
         else
-          Enum.each(approval_events, &EventLog.broadcast/1)
+          Notify.events(approval_events)
         end
 
         {:ok, {status, r}}
 
       {:error, reason} ->
         {:error, reason}
-    end
-  end
-
-  defp lock_run!(run_id) do
-    with {:ok, uuid} <- Ecto.UUID.cast(run_id),
-         %{} = run <-
-           Repo.one(
-             from(r in "runs", where: r.id == type(^uuid, :binary_id), select: map(r, ^@run_columns), lock: "FOR UPDATE")
-           ) do
-      normalize_run(run)
-    else
-      _other -> Repo.rollback(:run_not_found)
-    end
-  end
-
-  defp lock_request!(execution_request_id) do
-    from(e in "execution_requests",
-      where: e.id == type(^execution_request_id, :binary_id),
-      select: %{current_generation: e.current_generation, epoch_id: e.epoch_id, state: e.state},
-      lock: "FOR UPDATE"
-    )
-    |> Repo.one()
-    |> case do
-      nil -> Repo.rollback(:run_not_found)
-      request -> request
-    end
-  end
-
-  defp lock_lease!(run) do
-    from(l in "leases",
-      where: l.run_id == type(^run.id, :binary_id),
-      select: %{
-        claim_id: l.claim_id,
-        lease_token_sha256: l.lease_token_sha256,
-        runtime_epoch: l.runtime_epoch,
-        expires_at: l.expires_at
-      },
-      lock: "FOR UPDATE"
-    )
-    |> Repo.one()
-    |> case do
-      nil -> Repo.rollback(:terminal_grace_expired)
-      lease -> Map.update!(lease, :claim_id, &UUID.string/1)
-    end
-  end
-
-  defp replay(run, digest) do
-    stored = run.terminal_body_sha256 || <<>>
-
-    if byte_size(stored) == byte_size(digest) and Token.secure_compare(stored, digest) do
-      {:replayed, receipt(run, true)}
-    else
-      Repo.rollback(:idempotency_conflict)
-    end
-  end
-
-  defp authorize_fence!(run, request, body) do
-    cond do
-      run.claim_id != body["claim_id"] -> Repo.rollback(:ownership_lost)
-      run.generation != body["generation"] -> Repo.rollback(:ownership_lost)
-      request.current_generation != run.generation -> Repo.rollback(:ownership_lost)
-      true -> :ok
-    end
-  end
-
-  # Enforce authoritative lease claim binding inside the locked transaction and re-verify
-  # run-token hash against the locked lease so post-auth rotation/revocation cannot slip through.
-  defp authorize_locked_lease!(run, lease, %Credential{kind: :run_token, raw_token: raw_token}) do
-    cond do
-      lease.claim_id != run.claim_id ->
-        Repo.rollback(:ownership_lost)
-
-      not (is_binary(raw_token) and Token.secure_compare(lease.lease_token_sha256, Token.hash(raw_token))) ->
-        Repo.rollback(:unauthorized)
-
-      true ->
-        :ok
-    end
-  end
-
-  defp authorize_locked_lease!(run, lease, %Credential{kind: :instance_token}) do
-    if lease.claim_id == run.claim_id, do: :ok, else: Repo.rollback(:ownership_lost)
-  end
-
-  defp verify_locked_run_token!(run, %Credential{kind: :run_token, raw_token: raw_token}) do
-    case Repo.one(
-           from(l in "leases",
-             where: l.run_id == type(^run.id, :binary_id),
-             select: %{lease_token_sha256: l.lease_token_sha256},
-             lock: "FOR UPDATE"
-           )
-         ) do
-      %{lease_token_sha256: stored} when is_binary(raw_token) ->
-        if Token.secure_compare(stored, Token.hash(raw_token)), do: :ok, else: Repo.rollback(:unauthorized)
-
-      _other ->
-        Repo.rollback(:unauthorized)
-    end
-  end
-
-  defp verify_locked_run_token!(_run, _credential), do: :ok
-
-  # Runtime epoch is owned by the lease (distinct from workroom/execution_request.epoch_id):
-  # non-negative integer; if a caller supplies an expected runtime_epoch it must match,
-  # and runtime_epoch must remain valid (>= 0) on the locked lease.
-  defp authorize_runtime_epoch!(%{runtime_epoch: epoch}, expected_epoch) do
-    cond do
-      not is_integer(epoch) or epoch < 0 ->
-        Repo.rollback(:ownership_lost)
-
-      expected_epoch == :required ->
-        Repo.rollback(:ownership_lost)
-
-      is_integer(expected_epoch) and expected_epoch != epoch ->
-        Repo.rollback(:ownership_lost)
-
-      true ->
-        :ok
-    end
-  end
-
-  defp expected_runtime_epoch(%{"runtime_epoch" => epoch}, _credential) when is_integer(epoch) and epoch >= 0, do: epoch
-
-  defp expected_runtime_epoch(_body, _credential), do: :required
-
-  defp authorize_grace!(lease) do
-    if DateTime.after?(now(), DateTime.shift(lease.expires_at, second: @terminal_grace_seconds)) do
-      Repo.rollback(:terminal_grace_expired)
-    else
-      :ok
     end
   end
 
@@ -254,10 +117,10 @@ defmodule SymmetryControl.Runs do
           terminal_transition_id: transition_id,
           terminal_body_sha256: digest,
           terminal_body: body,
-          terminal_accepted_at: now(),
+          terminal_accepted_at: Clock.now(),
           active_turn_id: nil,
           active_turn_steer_mode: nil,
-          updated_at: now()
+          updated_at: Clock.now()
         ]
       )
 
@@ -320,7 +183,7 @@ defmodule SymmetryControl.Runs do
   end
 
   defp expire_pending_approvals!(nil, run_id) do
-    now_ts = now()
+    now_ts = Clock.now()
 
     Repo.update_all(
       from(a in "approval_requests",
@@ -332,25 +195,8 @@ defmodule SymmetryControl.Runs do
     []
   end
 
-  defp lock_task_and_room_if_present(run_id) do
-    with {:ok, uuid} <- Ecto.UUID.cast(run_id),
-         workroom_id when not is_nil(workroom_id) <-
-           Repo.one(
-             from(r in "runs",
-               join: e in "execution_requests",
-               on: e.id == r.execution_request_id,
-               where: r.id == type(^uuid, :binary_id),
-               select: e.workroom_id
-             )
-           ) do
-      Support.lock_task_and_room!(UUID.string(workroom_id))
-    else
-      _ -> {nil, nil}
-    end
-  end
-
   defp classify_lost_race!(run, transition_id, digest, _lease) do
-    case lock_run!(run.id) do
+    case Fence.lock_run!(run.id) do
       %{terminal_transition_id: ^transition_id} = reloaded ->
         case replay(reloaded, digest) do
           {:replayed, receipt} -> {:replayed, receipt}
@@ -365,6 +211,16 @@ defmodule SymmetryControl.Runs do
     end
   end
 
+  defp replay(run, digest) do
+    stored = run.terminal_body_sha256 || <<>>
+
+    if byte_size(stored) == byte_size(digest) and Token.secure_compare(stored, digest) do
+      {:replayed, receipt(run, true)}
+    else
+      Repo.rollback(:idempotency_conflict)
+    end
+  end
+
   defp receipt(run, replayed) do
     %{
       "run_id" => run.id,
@@ -373,16 +229,6 @@ defmodule SymmetryControl.Runs do
       "replayed" => replayed
     }
   end
-
-  defp authorize_run!(run, %Credential{kind: :run_token, id: run_id}) do
-    if run.id == run_id, do: :ok, else: Repo.rollback(:unauthorized)
-  end
-
-  defp authorize_run!(run, %Credential{kind: :instance_token, instance_id: instance_id}) do
-    if run.instance_id == instance_id, do: :ok, else: Repo.rollback(:unauthorized)
-  end
-
-  defp authorize_run!(_run, _credential), do: Repo.rollback(:unauthorized)
 
   @spec record_progress(String.t(), map(), Credential.t()) :: :ok | {:error, settlement_error()}
   def record_progress(run_id, attrs, %Credential{kind: :run_token, id: run_id} = credential) do
@@ -399,21 +245,22 @@ defmodule SymmetryControl.Runs do
   defp progress_transaction(run_id, attrs, credential) do
     result =
       Repo.transaction(fn ->
-        {_task, room} = lock_task_and_room_if_present(run_id)
-        run = lock_run!(run_id)
-        request = lock_request!(run.execution_request_id)
-        lease = lock_lease!(run)
-        authorize_locked_lease!(run, lease, credential)
-        authorize_runtime_epoch!(lease, Map.get(attrs, :runtime_epoch, :required))
+        fence = Fence.lock_and_authorize!(run_id, credential)
 
-        if DateTime.after?(now(), lease.expires_at) do
+        fence =
+          fence
+          |> Fence.verify_lease_binding!()
+          |> Fence.verify_lease_token!(credential)
+          |> Fence.verify_epoch!(attrs, :required)
+
+        if DateTime.after?(Clock.now(), fence.lease.expires_at) do
           # P1-08: Lease expiry observed in the run lifecycle itself expires pending approvals
           # durably even when zero Phoenix Channels are open.
-          approval_events = expire_pending_approvals!(room, run.id)
+          approval_events = expire_pending_approvals!(fence.room, fence.run.id)
           {:lease_expired, approval_events}
         else
-          authorize_progress!(run, request, lease)
-          apply_progress(run, attrs)
+          authorize_progress!(fence.run, fence.request, fence.lease)
+          apply_progress(fence.run, attrs)
           {:ok, []}
         end
       end)
@@ -423,7 +270,7 @@ defmodule SymmetryControl.Runs do
         {:ok, :ok}
 
       {:ok, {:lease_expired, approval_events}} ->
-        Enum.each(approval_events, &EventLog.broadcast/1)
+        Notify.events(approval_events)
         {:error, :lease_expired}
 
       {:error, reason} ->
@@ -436,7 +283,7 @@ defmodule SymmetryControl.Runs do
       not is_nil(run.terminal_transition_id) -> Repo.rollback(:terminal_already_settled)
       request.current_generation != run.generation -> Repo.rollback(:ownership_lost)
       lease.claim_id != run.claim_id -> Repo.rollback(:ownership_lost)
-      DateTime.after?(now(), lease.expires_at) -> Repo.rollback(:lease_expired)
+      DateTime.after?(Clock.now(), lease.expires_at) -> Repo.rollback(:lease_expired)
       true -> :ok
     end
   end
@@ -449,7 +296,7 @@ defmodule SymmetryControl.Runs do
             r.id == type(^run.id, :binary_id) and is_nil(r.terminal_transition_id) and
               r.advisory_progress_seq <= ^attrs.observed_room_seq
         ),
-        set: [advisory_progress_seq: attrs.observed_room_seq, updated_at: now()]
+        set: [advisory_progress_seq: attrs.observed_room_seq, updated_at: Clock.now()]
       )
 
     case updated do
@@ -494,22 +341,7 @@ defmodule SymmetryControl.Runs do
               )
             )
 
-          claim =
-            Repo.one(
-              from(c in "worktree_claims",
-                where:
-                  c.instance_id == type(^instance_id, :binary_id) and
-                    c.worktree_id == type(^worktree_uuid, :binary_id),
-                select: %{
-                  owner_run_id: c.owner_run_id,
-                  owner_fence: c.owner_fence,
-                  active_switch_id: c.active_switch_id,
-                  fenced_until_stop_of_run_id: c.fenced_until_stop_of_run_id,
-                  lock_version: c.lock_version
-                },
-                lock: "FOR UPDATE"
-              )
-            )
+          claim = WriterLock.lock!(instance_id, worktree_uuid)
 
           handoff =
             Repo.one(
@@ -581,36 +413,18 @@ defmodule SymmetryControl.Runs do
                   fidelity: body["fidelity"],
                   stop_receipt_body: body,
                   stop_receipt_sha256: stop_digest,
-                  updated_at: now()
+                  updated_at: Clock.now()
                 ]
               )
 
-              Repo.update_all(
-                from(c in "worktree_claims",
-                  where:
-                    c.instance_id == type(^instance_id, :binary_id) and
-                      c.worktree_id == type(^worktree_uuid, :binary_id)
-                ),
-                set: [
-                  owner_run_id: nil,
-                  owner_fence: nil,
-                  fenced_until_stop_of_run_id: nil,
-                  lock_version: claim.lock_version + 1,
-                  updated_at: now()
-                ]
-              )
-
-              Repo.update_all(
-                from(t in "tasks", where: t.pausing_until_stop_of_run_id == type(^from_run_uuid, :binary_id)),
-                set: [pausing_until_stop_of_run_id: nil, updated_at: now()]
-              )
+              WriterLock.clear_on_stop_proof!(claim, from_run_uuid)
 
               {:accepted, %{"kind" => "stop_proof", "id" => switch_id, "replayed" => false, "outcome" => "accepted"}}
           end
         end)
 
       with {:ok, {:accepted, _} = accepted} <- tx_result do
-        Query.broadcast_room_state_for_worktree(instance_id, worktree_uuid)
+        Notify.room_state_for_worktree(instance_id, worktree_uuid)
         {:ok, accepted}
       end
     else
@@ -674,14 +488,11 @@ defmodule SymmetryControl.Runs do
     do: Repo.rollback(:ownership_lost)
 
   defp authorize_active_switch_claim!(claim, handoff, switch_uuid, from_run_uuid, stop_proof) do
-    switch_bin = Ecto.UUID.dump!(switch_uuid)
-    from_run_bin = Ecto.UUID.dump!(from_run_uuid)
-
     owner_matches? =
       if is_nil(claim.owner_run_id) do
-        claim.fenced_until_stop_of_run_id == from_run_bin
+        claim.fenced_until_stop_of_run_id == from_run_uuid
       else
-        claim.owner_run_id == from_run_bin
+        claim.owner_run_id == from_run_uuid
       end
 
     fence_matches? =
@@ -697,7 +508,7 @@ defmodule SymmetryControl.Runs do
     # matching launch_id when the claim owner_fence carries one!).
     proof_matches? = stop_proof_matches_fence?(stop_proof, claim.owner_fence)
 
-    if claim.active_switch_id == switch_bin and owner_matches? and fence_matches? and proof_matches? do
+    if claim.active_switch_id == switch_uuid and owner_matches? and fence_matches? and proof_matches? do
       :ok
     else
       Repo.rollback(:ownership_lost)
@@ -729,11 +540,8 @@ defmodule SymmetryControl.Runs do
 
   defp stop_proof_matches_fence?(_proof, _owner_fence), do: false
 
-  defp valid_fence?(%{"claim_id" => claim_id, "generation" => gen, "runtime_epoch" => epoch})
-       when is_binary(claim_id) and is_integer(gen) and gen >= 1 and is_integer(epoch) and epoch >= 0 do
-    match?({:ok, _}, Ecto.UUID.cast(claim_id))
-  end
-
+  defp valid_fence?(%{"claim_id" => cid, "generation" => gen, "runtime_epoch" => epoch}),
+    do: WriterLock.valid_fence?(cid, gen, epoch)
   defp valid_fence?(_fence), do: false
 
   @doc """
@@ -746,13 +554,19 @@ defmodule SymmetryControl.Runs do
           {:ok, {:accepted | :replayed, map()}} | {:error, receipt_error()}
   defdelegate record_effect_receipt(action_key, body, credential), to: Intents, as: :record_receipt
 
-  defp normalize_run(run) do
-    run
-    |> Map.update!(:id, &UUID.string/1)
-    |> Map.update!(:execution_request_id, &UUID.string/1)
-    |> Map.update!(:instance_id, &UUID.string/1)
-    |> Map.update!(:claim_id, &UUID.string/1)
-  end
+  @doc """
+  Applies a bounded run-row projection update inside the caller's transaction.
 
-  defp now, do: DateTime.truncate(DateTime.utc_now(), :microsecond)
+  Run lifecycle writes (turn activation, dispatch markers, observed sequence) all pass
+  through here so `runs.updated_at` and the fenced write boundary stay identical.
+  """
+  @spec update!(String.t(), keyword()) :: :ok
+  def update!(run_id, changes) do
+    Repo.update_all(
+      from(r in "runs", where: r.id == type(^UUID.cast!(run_id), :binary_id)),
+      set: Keyword.put(changes, :updated_at, Clock.now())
+    )
+
+    :ok
+  end
 end

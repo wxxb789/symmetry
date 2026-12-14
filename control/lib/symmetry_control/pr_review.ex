@@ -3,7 +3,7 @@ defmodule SymmetryControl.PrReview do
   Mode 3 external PR review automation.
 
   - Delivery and semantic deduplication run inside one transaction using the
-    shared project-locked task number allocator (`Support.next_project_task_number!/1`).
+    shared project-locked task number allocator (`Tasks.next_number!/1`).
   - Unbound Azure webhook deliveries defer Task/Workroom creation until authenticated
     live ref/iteration resolution deduplicates the resolved `(provider, repo, pr_number,
     base_oid, head_oid)` tuple (P1-11) — zero orphaned duplicate Tasks!
@@ -18,13 +18,17 @@ defmodule SymmetryControl.PrReview do
   import Ecto.Query
 
   alias SymmetryControl.CanonicalJson
+  alias SymmetryControl.Clock
+  alias SymmetryControl.Params
   alias SymmetryControl.PrReview.Discovery
   alias SymmetryControl.PrReview.HumanFallback
   alias SymmetryControl.PrReview.Packet
   alias SymmetryControl.PrReview.PosterAuth
   alias SymmetryControl.PrReview.Reviewer
   alias SymmetryControl.Repo
-  alias SymmetryControl.Workrooms.Support
+  alias SymmetryControl.Tasks
+  alias SymmetryControl.Text
+  alias SymmetryControl.UUID
 
   @runner_profile "tool_free_api_v1"
   @max_review_attempts 3
@@ -75,8 +79,8 @@ defmodule SymmetryControl.PrReview do
   @spec ingest_delivery!(map(), SymmetryControl.Automation.Trigger.t()) :: {:created | :duplicate, map()}
   def ingest_delivery!(attrs, trigger) do
     repository = repository_context!(trigger.repository_id)
-    unbound? = Support.attr(attrs, :unbound) == true
-    provider = Support.attr(attrs, :provider)
+    unbound? = Params.get(attrs, :unbound) == true
+    provider = Params.get(attrs, :provider)
     online_poster = PosterAuth.find_online_poster(repository.team_id, provider)
     assigned_poster_id = online_poster && online_poster.id
 
@@ -119,7 +123,7 @@ defmodule SymmetryControl.PrReview do
 
         Repo.update_all(
           from(r in "pr_review_requests", where: r.id == type(^request_id, :binary_id)),
-          set: [task_id: Ecto.UUID.dump!(task_id), mode_generation: 1, updated_at: Support.now()]
+          set: [task_id: Ecto.UUID.dump!(task_id), mode_generation: 1, updated_at: Clock.now()]
         )
       end
 
@@ -237,7 +241,7 @@ defmodule SymmetryControl.PrReview do
   """
   @spec sweep_exhausted_dispatches() :: non_neg_integer()
   def sweep_exhausted_dispatches do
-    stale_cutoff = DateTime.shift(Support.now(), second: -@stale_dispatch_seconds)
+    stale_cutoff = DateTime.shift(Clock.now(), second: -@stale_dispatch_seconds)
 
     ids =
       Repo.all(
@@ -257,7 +261,7 @@ defmodule SymmetryControl.PrReview do
     Enum.count(ids, fn id ->
       match?(
         {:ok, %{state: "waiting_for_human_runner"}},
-        handle_exhausted_job(Support.uuid_string(id), "review_attempts_exhausted", verified_stale_sweep: true)
+        handle_exhausted_job(UUID.string(id), "review_attempts_exhausted", verified_stale_sweep: true)
       )
     end)
   end
@@ -328,7 +332,7 @@ defmodule SymmetryControl.PrReview do
                     r.id == type(^full_request.id, :binary_id) and r.state == "unbound" and
                       r.attempt_nonce == ^claimed_nonce
                 ),
-                set: [state: "failed", review_receipt: %{"error" => inspect(reason)}, updated_at: Support.now()]
+                set: [state: "failed", review_receipt: %{"error" => inspect(reason)}, updated_at: Clock.now()]
               )
 
               {:error, reason}
@@ -350,7 +354,7 @@ defmodule SymmetryControl.PrReview do
       Repo.query!("SELECT pg_advisory_xact_lock($1)", [lock_key])
 
       locked = lock_request_only!(request.id)
-      now = Support.now()
+      now = Clock.now()
 
       cond do
         locked.state != "unbound" or locked.attempt_nonce != claimed_nonce ->
@@ -394,7 +398,7 @@ defmodule SymmetryControl.PrReview do
               reviewed_iteration_id: live.iteration_id,
               semantic_key: new_semantic_key,
               action_key: new_action_key,
-              assigned_poster_instance_id: Support.dump_uuid(assigned_poster_id),
+              assigned_poster_instance_id: UUID.dump(assigned_poster_id),
               state: "review_dispatched",
               dispatched_at: now,
               updated_at: now
@@ -432,11 +436,11 @@ defmodule SymmetryControl.PrReview do
   defp stale_dispatch?(nil), do: true
 
   defp stale_dispatch?(%DateTime{} = dispatched_at) do
-    DateTime.diff(Support.now(), dispatched_at, :second) >= @stale_dispatch_seconds
+    DateTime.diff(Clock.now(), dispatched_at, :second) >= @stale_dispatch_seconds
   end
 
   defp claim_and_run_review(request, opts) do
-    now = Support.now()
+    now = Clock.now()
     stale_cutoff = DateTime.shift(now, second: -@stale_dispatch_seconds)
     recover_stale? = Keyword.get(opts, :recover_stale, false)
     # P2-02: Bind every claimed attempt to the caller's unique per-attempt nonce (when
@@ -475,7 +479,7 @@ defmodule SymmetryControl.PrReview do
             set: [
               state: "review_dispatched",
               attempt_nonce: attempt_nonce,
-              assigned_poster_instance_id: Support.dump_uuid(assigned_poster_id),
+              assigned_poster_instance_id: UUID.dump(assigned_poster_id),
               dispatched_at: now,
               review_receipt: claimed_receipt,
               updated_at: now
@@ -586,7 +590,7 @@ defmodule SymmetryControl.PrReview do
             r.id == type(^request_id, :binary_id) and r.state == "review_dispatched" and
               r.attempt_nonce == ^attempt_nonce
         ),
-        set: changes |> Map.put(:updated_at, Support.now()) |> Map.to_list()
+        set: changes |> Map.put(:updated_at, Clock.now()) |> Map.to_list()
       )
 
     count
@@ -629,7 +633,7 @@ defmodule SymmetryControl.PrReview do
         else
           Repo.update_all(
             from(t in "tasks", where: t.id == type(^locked.task_id, :binary_id)),
-            set: [state: "waiting_for_human_runner", updated_at: Support.now()]
+            set: [state: "waiting_for_human_runner", updated_at: Clock.now()]
           )
 
           Repo.update_all(
@@ -643,7 +647,7 @@ defmodule SymmetryControl.PrReview do
               runner_profile: nil,
               attempt_nonce: nil,
               review_receipt: receipt,
-              updated_at: Support.now()
+              updated_at: Clock.now()
             ]
           )
 
@@ -657,15 +661,15 @@ defmodule SymmetryControl.PrReview do
 
   # P2-02: Verify the originating attempt witness under the request lock so an older job's
   defp reserve_unbound_human_request_tx!(attrs, trigger, repository) do
-    provider = Support.attr(attrs, :provider)
-    pr_number = Support.attr(attrs, :pr_number)
+    provider = Params.get(attrs, :provider)
+    pr_number = Params.get(attrs, :pr_number)
     human_key = HumanFallback.human_semantic_key(trigger.repository_id, provider, pr_number)
     action_key = "prreview:submit:" <> String.slice(human_key, 0, 40)
     HumanFallback.lock_human_pr_key!(human_key)
 
     case HumanFallback.find_canonical(trigger.repository_id, provider, pr_number, human_key) do
       %{id: existing_id} ->
-        {:duplicate, Support.uuid_string(existing_id)}
+        {:duplicate, UUID.string(existing_id)}
 
       nil ->
         case insert_request!(attrs, trigger, human_key, action_key, nil, "waiting_for_human_runner", nil) do
@@ -675,7 +679,7 @@ defmodule SymmetryControl.PrReview do
 
             Repo.update_all(
               from(r in "pr_review_requests", where: r.id == type(^request_id, :binary_id)),
-              set: [task_id: Ecto.UUID.dump!(task_id), mode_generation: 1, updated_at: Support.now()]
+              set: [task_id: Ecto.UUID.dump!(task_id), mode_generation: 1, updated_at: Clock.now()]
             )
 
             {:created, request_id}
@@ -702,8 +706,8 @@ defmodule SymmetryControl.PrReview do
             state: "superseded",
             runner_profile: nil,
             attempt_nonce: nil,
-            review_receipt: Map.put(receipt || %{}, "coalesced_into_request_id", Support.uuid_string(existing_id)),
-            updated_at: Support.now()
+            review_receipt: Map.put(receipt || %{}, "coalesced_into_request_id", UUID.string(existing_id)),
+            updated_at: Clock.now()
           ]
         )
 
@@ -724,7 +728,7 @@ defmodule SymmetryControl.PrReview do
             runner_profile: nil,
             attempt_nonce: nil,
             review_receipt: receipt,
-            updated_at: Support.now()
+            updated_at: Clock.now()
           ]
         )
     end
@@ -775,7 +779,7 @@ defmodule SymmetryControl.PrReview do
         from(r in "pr_review_requests",
           where: r.id == type(^request_id, :binary_id) and r.state in ^from_states
         ),
-        set: changes |> Map.put(:updated_at, Support.now()) |> Map.to_list()
+        set: changes |> Map.put(:updated_at, Clock.now()) |> Map.to_list()
       )
 
     count
@@ -793,7 +797,7 @@ defmodule SymmetryControl.PrReview do
 
     if is_nil(peek) or is_nil(peek.task_id), do: Repo.rollback(:request_not_found)
 
-    task = Support.lock_task!(Support.uuid_string(peek.task_id))
+    task = Tasks.lock!(UUID.string(peek.task_id))
     {task, lock_request_only!(request_id)}
   end
 
@@ -804,7 +808,7 @@ defmodule SymmetryControl.PrReview do
       )
 
     if is_nil(peek), do: Repo.rollback(:request_not_found)
-    if not is_nil(peek.task_id), do: Support.lock_task!(Support.uuid_string(peek.task_id))
+    if not is_nil(peek.task_id), do: Tasks.lock!(UUID.string(peek.task_id))
     lock_request_only!(request_id)
   end
 
@@ -827,10 +831,10 @@ defmodule SymmetryControl.PrReview do
     Map.new(row, fn
       {:id, value} -> {:id, Ecto.UUID.load!(value)}
       {:repository_id, value} -> {:repository_id, Ecto.UUID.load!(value)}
-      {:trigger_id, value} -> {:trigger_id, Support.uuid_string(value)}
-      {:assigned_poster_instance_id, value} -> {:assigned_poster_instance_id, Support.uuid_string(value)}
-      {:admitted_instance_id, value} -> {:admitted_instance_id, Support.uuid_string(value)}
-      {:task_id, value} -> {:task_id, Support.uuid_string(value)}
+      {:trigger_id, value} -> {:trigger_id, UUID.string(value)}
+      {:assigned_poster_instance_id, value} -> {:assigned_poster_instance_id, UUID.string(value)}
+      {:admitted_instance_id, value} -> {:admitted_instance_id, UUID.string(value)}
+      {:task_id, value} -> {:task_id, UUID.string(value)}
       {key, value} -> {key, value}
     end)
   end
@@ -845,7 +849,7 @@ defmodule SymmetryControl.PrReview do
            )
          ) do
       nil -> nil
-      id -> Support.uuid_string(id)
+      id -> UUID.string(id)
     end
   end
 
@@ -855,24 +859,24 @@ defmodule SymmetryControl.PrReview do
     row = %{
       repository_id: Ecto.UUID.dump!(trigger.repository_id),
       trigger_id: Ecto.UUID.dump!(trigger.id),
-      provider: Support.attr(attrs, :provider),
-      pr_number: Support.attr(attrs, :pr_number),
-      base_oid: Support.attr(attrs, :base_oid),
-      head_oid: Support.attr(attrs, :head_oid),
-      source_ref_name: Support.attr(attrs, :source_ref_name),
-      target_ref_name: Support.attr(attrs, :target_ref_name),
-      is_draft: Support.attr(attrs, :is_draft) == true,
-      trigger_policy_rev: Support.attr(attrs, :trigger_policy_rev) || 1,
+      provider: Params.get(attrs, :provider),
+      pr_number: Params.get(attrs, :pr_number),
+      base_oid: Params.get(attrs, :base_oid),
+      head_oid: Params.get(attrs, :head_oid),
+      source_ref_name: Params.get(attrs, :source_ref_name),
+      target_ref_name: Params.get(attrs, :target_ref_name),
+      is_draft: Params.get(attrs, :is_draft) == true,
+      trigger_policy_rev: Params.get(attrs, :trigger_policy_rev) || 1,
       semantic_key: semantic_key,
       action_key: action_key,
       mode_generation: 1,
-      assigned_poster_instance_id: Support.dump_uuid(assigned_poster_id),
+      assigned_poster_instance_id: UUID.dump(assigned_poster_id),
       state: state,
       runner_profile: profile,
-      reviewed_iteration_id: Support.attr(attrs, :iteration_id),
+      reviewed_iteration_id: Params.get(attrs, :iteration_id),
       review_attempts: 0,
-      inserted_at: Support.now(),
-      updated_at: Support.now()
+      inserted_at: Clock.now(),
+      updated_at: Clock.now()
     }
 
     case Repo.insert_all("pr_review_requests", [row], returning: [:id], on_conflict: :nothing) do
@@ -899,8 +903,8 @@ defmodule SymmetryControl.PrReview do
 
       context ->
         %{
-          project_id: Support.uuid_string(context.project_id),
-          team_id: Support.uuid_string(context.team_id),
+          project_id: UUID.string(context.project_id),
+          team_id: UUID.string(context.team_id),
           full_name: context.full_name,
           external_id: context.external_id
         }
@@ -911,21 +915,21 @@ defmodule SymmetryControl.PrReview do
     key_hash(%{
       "unbound" => true,
       "repository_id" => trigger.repository_id,
-      "provider" => Support.attr(attrs, :provider),
-      "pr_number" => Support.attr(attrs, :pr_number),
-      "delivery_id" => Support.attr(attrs, :delivery_id) || Ecto.UUID.generate()
+      "provider" => Params.get(attrs, :provider),
+      "pr_number" => Params.get(attrs, :pr_number),
+      "delivery_id" => Params.get(attrs, :delivery_id) || Ecto.UUID.generate()
     })
   end
 
   defp semantic_key(attrs, trigger, false) do
     key_hash(%{
       "repository_id" => trigger.repository_id,
-      "provider" => Support.attr(attrs, :provider),
-      "pr_number" => Support.attr(attrs, :pr_number),
-      "base_oid" => Support.attr(attrs, :base_oid),
-      "head_oid" => Support.attr(attrs, :head_oid),
-      "is_draft" => Support.attr(attrs, :is_draft) == true,
-      "trigger_policy_rev" => Support.attr(attrs, :trigger_policy_rev) || 1
+      "provider" => Params.get(attrs, :provider),
+      "pr_number" => Params.get(attrs, :pr_number),
+      "base_oid" => Params.get(attrs, :base_oid),
+      "head_oid" => Params.get(attrs, :head_oid),
+      "is_draft" => Params.get(attrs, :is_draft) == true,
+      "trigger_policy_rev" => Params.get(attrs, :trigger_policy_rev) || 1
     })
   end
 
@@ -938,6 +942,6 @@ defmodule SymmetryControl.PrReview do
       end)
 
     body = result["summary_markdown"] <> "\n\n" <> findings <> "\n\n_Symmetry automated review._"
-    Support.truncate_utf8_bytes(body, @max_draft_body_bytes)
+    Text.truncate_utf8_bytes(body, @max_draft_body_bytes)
   end
 end

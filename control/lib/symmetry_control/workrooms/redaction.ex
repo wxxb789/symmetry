@@ -4,14 +4,16 @@ defmodule SymmetryControl.Workrooms.Redaction do
 
   Redacting an event marks the durable row quarantined, increments
   `workrooms.redaction_version`, and appends a sequenced `redaction_applied` event so
-  reconnecting clients can verify the new epoch through contiguous replay.
+  reconnecting clients can verify the new epoch through contiguous replay. The mutation
+  is one idempotent room command: `client_command_id` plus the canonical request digest
+  replay the exact stored response.
   """
 
   alias SymmetryControl.Accounts.Credential
-  alias SymmetryControl.CanonicalJson
-  alias SymmetryControl.Repo
+  alias SymmetryControl.Workrooms.Command
+  alias SymmetryControl.Workrooms.Driver
   alias SymmetryControl.Workrooms.EventLog
-  alias SymmetryControl.Workrooms.Support
+  alias SymmetryControl.Workrooms.RoomAccess
 
   @spec redact(String.t(), Credential.t(), integer(), String.t() | nil, String.t() | nil) ::
           {:ok, map()} | {:error, term()}
@@ -21,60 +23,45 @@ defmodule SymmetryControl.Workrooms.Redaction do
     if not is_integer(seq) or seq < 1 do
       {:error, :invalid_seq}
     else
-      req_digest =
-        CanonicalJson.sha256(%{
-          "workroom_id" => workroom_id,
-          "seq" => seq,
-          "reason" => reason
-        })
+      attrs = %{
+        client_command_id: client_command_id,
+        digest: %{"workroom_id" => workroom_id, "seq" => seq, "reason" => reason}
+      }
 
-      result =
-        Repo.transaction(fn ->
-          {task, room} = Support.lock_task_and_room!(workroom_id)
-
-          Support.authorize_room_member!(room, credential)
-          Support.authorize_driver!(task, credential)
-
-          case Support.lookup_mutation_receipt(
-                 room.id,
-                 credential.user_id,
-                 "redact_event",
-                 client_command_id,
-                 req_digest
-               ) do
-            :conflict ->
-              Repo.rollback(:idempotency_conflict)
-
-            {:replay, stored} ->
-              %{
-                event: nil,
-                redaction_version: stored["redaction_version"],
-                replayed: true
-              }
-
-            :none ->
-              event = EventLog.redact!(room, seq, credential.user_id, reason)
-              redaction_version = event["payload"]["redaction_version"]
-
-              Support.store_mutation_receipt!(
-                room.id,
-                credential.user_id,
-                "redact_event",
-                client_command_id,
-                req_digest,
-                %{"redaction_version" => redaction_version, "event_seq" => event["seq"]}
-              )
-
-              %{event: event, redaction_version: redaction_version, replayed: false}
-          end
-        end)
-
-      with {:ok, receipt} <- result do
-        if receipt.event, do: EventLog.broadcast(receipt.event)
-        {:ok, receipt}
+      {:workroom, workroom_id}
+      |> Command.run(
+        credential,
+        "redact_event",
+        attrs,
+        fn ctx ->
+          RoomAccess.authorize_room_member!(ctx.room, credential)
+          Driver.authorize_driver!(ctx.task, credential)
+        end,
+        fn ctx -> apply_redaction(ctx.room, credential, seq, reason) end
+      )
+      |> case do
+        {:ok, receipt} -> {:ok, receipt(receipt)}
+        {:error, reason} -> {:error, reason}
       end
     end
   end
 
   def redact(_workroom_id, _credential, _seq, _reason, _client_command_id), do: {:error, :unauthorized_credential_class}
+
+  defp apply_redaction(room, credential, seq, reason) do
+    event = EventLog.redact!(room, seq, credential.user_id, reason)
+    redaction_version = event["payload"]["redaction_version"]
+
+    {%{"redaction_version" => redaction_version, "event" => event}, [{:event, event}]}
+  end
+
+  defp receipt(stored) do
+    replayed = stored["replayed"] == true
+
+    %{
+      event: if(replayed, do: nil, else: stored["event"]),
+      redaction_version: stored["redaction_version"],
+      replayed: replayed
+    }
+  end
 end

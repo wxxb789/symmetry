@@ -7,7 +7,9 @@ defmodule SymmetryControl.Workrooms.SwitchesTest do
 
   alias SymmetryControl.Repo
   alias SymmetryControl.Runs
-  alias SymmetryControl.Workrooms
+  alias SymmetryControl.Workrooms.Approvals
+  alias SymmetryControl.Workrooms.Switches
+  alias SymmetryControl.Worktrees.WriterLock
 
   @proof %{"wait_stopped" => true, "os_mechanism" => "windows_job_object"}
 
@@ -55,13 +57,14 @@ defmodule SymmetryControl.Workrooms.SwitchesTest do
     turn = start_turn(ctx.run)
 
     assert {:ok, approval} =
-             Workrooms.request_approval(ctx.room, ctx.run.run_id, ctx.instance_credential, %{
+             Approvals.request(ctx.room, ctx.run.run_id, ctx.instance_credential, %{
+               runtime_epoch: 0,
                turn_id: turn.turn_id,
                payload: %{"tool" => "shell"}
              })
 
     assert {:ok, initiated} =
-             Workrooms.initiate_switch(ctx.task, user_credential(ctx.user), %{
+             Switches.initiate(ctx.task, user_credential(ctx.user), %{
                from_run_id: ctx.run.run_id,
                to_agent_profile: "claude_code",
                expected_driver_revision: 1
@@ -69,7 +72,7 @@ defmodule SymmetryControl.Workrooms.SwitchesTest do
 
     assert initiated.state == "pending"
 
-    claim = Workrooms.fetch_claim(ctx.instance.id, ctx.worktree)
+    claim = WriterLock.fetch(ctx.instance.id, ctx.worktree)
     assert claim.active_switch_id == initiated.switch_id
     assert claim.owner_run_id == ctx.run.run_id
     assert claim.fenced_until_stop_of_run_id == ctx.run.run_id
@@ -91,12 +94,12 @@ defmodule SymmetryControl.Workrooms.SwitchesTest do
     body = completion_body(initiated.switch_id, ctx.worktree, ctx.run.run_id, "claude_code")
 
     assert {:error, :stop_not_proven} =
-             Workrooms.complete_switch(initiated.switch_id, ctx.instance_credential, body)
+             Switches.complete(initiated.switch_id, ctx.instance_credential, body)
 
-    assert Workrooms.fetch_claim(ctx.instance.id, ctx.worktree).active_switch_id == initiated.switch_id
+    assert WriterLock.fetch(ctx.instance.id, ctx.worktree).active_switch_id == initiated.switch_id
 
     assert {:ok, replay} =
-             Workrooms.initiate_switch(ctx.task, user_credential(ctx.user), %{
+             Switches.initiate(ctx.task, user_credential(ctx.user), %{
                from_run_id: ctx.run.run_id,
                to_agent_profile: "claude_code",
                expected_driver_revision: 1
@@ -108,7 +111,7 @@ defmodule SymmetryControl.Workrooms.SwitchesTest do
 
   test "stop proof then completion reports four fidelity states and admits the target writer", ctx do
     {:ok, initiated} =
-      Workrooms.initiate_switch(ctx.task, user_credential(ctx.user), %{
+      Switches.initiate(ctx.task, user_credential(ctx.user), %{
         from_run_id: ctx.run.run_id,
         to_agent_profile: "claude_code",
         expected_driver_revision: 1
@@ -125,12 +128,12 @@ defmodule SymmetryControl.Workrooms.SwitchesTest do
 
     assert {:ok, {:accepted, _}} = Runs.record_stop_proof(initiated.switch_id, stop_body, ctx.instance_credential)
 
-    assert Workrooms.fetch_claim(ctx.instance.id, ctx.worktree).owner_run_id == nil
+    assert WriterLock.fetch(ctx.instance.id, ctx.worktree).owner_run_id == nil
 
     body = completion_body(initiated.switch_id, ctx.worktree, ctx.run.run_id, "claude_code")
     body = Map.put(body, "stop_proof", fenced_proof(ctx.run))
 
-    assert {:ok, completed} = Workrooms.complete_switch(initiated.switch_id, ctx.instance_credential, body)
+    assert {:ok, completed} = Switches.complete(initiated.switch_id, ctx.instance_credential, body)
     assert completed.state == "completed"
     assert completed.fidelity["converted"]
     assert completed.fidelity["installed"]
@@ -155,7 +158,7 @@ defmodule SymmetryControl.Workrooms.SwitchesTest do
              )
            )
 
-    assert {:ok, replay} = Workrooms.complete_switch(initiated.switch_id, ctx.instance_credential, body)
+    assert {:ok, replay} = Switches.complete(initiated.switch_id, ctx.instance_credential, body)
     assert replay.replayed
     assert replay.state == "completed"
 
@@ -165,7 +168,7 @@ defmodule SymmetryControl.Workrooms.SwitchesTest do
 
   test "an aborted switch rolls back cleanly without admitting the target", ctx do
     {:ok, initiated} =
-      Workrooms.initiate_switch(ctx.task, user_credential(ctx.user), %{
+      Switches.initiate(ctx.task, user_credential(ctx.user), %{
         from_run_id: ctx.run.run_id,
         to_agent_profile: "omo",
         expected_driver_revision: 1
@@ -191,7 +194,7 @@ defmodule SymmetryControl.Workrooms.SwitchesTest do
       |> put_in(["fidelity", "losses", "fallback_constructed_context"], 1)
       |> Map.put("error", "ccc continue failed")
 
-    assert {:ok, aborted} = Workrooms.complete_switch(initiated.switch_id, ctx.instance_credential, body)
+    assert {:ok, aborted} = Switches.complete(initiated.switch_id, ctx.instance_credential, body)
     assert aborted.state == "aborted"
     assert aborted.event["kind"] == "system_notice"
 
@@ -203,12 +206,12 @@ defmodule SymmetryControl.Workrooms.SwitchesTest do
              )
            )
 
-    assert Workrooms.fetch_claim(ctx.instance.id, ctx.worktree).active_switch_id == nil
+    assert WriterLock.fetch(ctx.instance.id, ctx.worktree).active_switch_id == nil
   end
 
   test "a differing stop proof cannot complete a switch", ctx do
     {:ok, initiated} =
-      Workrooms.initiate_switch(ctx.task, user_credential(ctx.user), %{
+      Switches.initiate(ctx.task, user_credential(ctx.user), %{
         from_run_id: ctx.run.run_id,
         to_agent_profile: "claude_code",
         expected_driver_revision: 1
@@ -230,7 +233,7 @@ defmodule SymmetryControl.Workrooms.SwitchesTest do
       |> completion_body(ctx.worktree, ctx.run.run_id, "claude_code")
       |> put_in(["stop_proof", "os_mechanism"], "systemd_scope")
 
-    assert {:error, :stop_proof_mismatch} = Workrooms.complete_switch(initiated.switch_id, ctx.instance_credential, body)
+    assert {:error, :stop_proof_mismatch} = Switches.complete(initiated.switch_id, ctx.instance_credential, body)
   end
 
   defp completion_body(switch_id, worktree_id, from_run_id, target) do

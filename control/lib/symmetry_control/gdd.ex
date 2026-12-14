@@ -12,13 +12,17 @@ defmodule SymmetryControl.Gdd do
   import Ecto.Query
 
   alias SymmetryControl.Accounts.Credential
-  alias SymmetryControl.CanonicalJson
+  alias SymmetryControl.Clock
   alias SymmetryControl.Gdd.Advance
   alias SymmetryControl.Gdd.Grants
   alias SymmetryControl.Gdd.Intents
+  alias SymmetryControl.Params
   alias SymmetryControl.Repo
+  alias SymmetryControl.UUID
+  alias SymmetryControl.Workrooms.Command
   alias SymmetryControl.Workrooms.EventLog
-  alias SymmetryControl.Workrooms.Support
+  alias SymmetryControl.Workrooms.RoomAccess
+  alias SymmetryControl.Worktrees.WriterLock
 
   @dependent_stages ~w(review gates publish)
 
@@ -56,11 +60,10 @@ defmodule SymmetryControl.Gdd do
   @spec resume_gdd(String.t(), Credential.t(), map()) ::
           {:ok, map()} | {:error, term()}
   def resume_gdd(task_id, %Credential{kind: :user_session} = credential, attrs) do
-    expected_driver = Support.attr(attrs, :expected_driver_revision)
-    expected_mode = Support.attr(attrs, :expected_mode_generation)
+    expected_driver = Params.get(attrs, :expected_driver_revision)
+    expected_mode = Params.get(attrs, :expected_mode_generation)
     base_branch = normalize_base_branch(attrs)
     consented_paths = normalize_consented_paths(attrs)
-    client_command_id = Support.attr(attrs, :client_command_id)
 
     cond do
       not is_integer(expected_driver) or expected_driver < 1 or
@@ -74,49 +77,32 @@ defmodule SymmetryControl.Gdd do
         {:error, :invalid_consented_paths}
 
       true ->
-        digest =
-          CanonicalJson.sha256(%{
+        cmd_attrs = %{
+          client_command_id: Params.get(attrs, :client_command_id),
+          digest: %{
             "task_id" => task_id,
             "action" => "resume_gdd",
             "expected_driver_revision" => expected_driver,
             "expected_mode_generation" => expected_mode,
             "base_branch" => base_branch,
             "consented_paths" => consented_paths
-          })
+          }
+        }
 
-        fn ->
-          {task, room} = Support.lock_task_and_room_by_task!(task_id)
-          Support.authorize_room_member!(room, credential)
-
-          case Support.lookup_mutation_receipt(
-                 room.id,
-                 credential.user_id,
-                 "resume_gdd",
-                 client_command_id,
-                 digest
-               ) do
-            :conflict ->
-              Repo.rollback(:idempotency_conflict)
-
-            {:replay, stored} ->
-              replay_resume(room, stored)
-
-            :none ->
-              resume_tx(
-                task,
-                room,
-                credential,
-                expected_driver,
-                expected_mode,
-                base_branch,
-                consented_paths,
-                client_command_id,
-                digest
-              )
+        {:task, task_id}
+        |> Command.run(
+          credential,
+          "resume_gdd",
+          cmd_attrs,
+          fn ctx -> RoomAccess.authorize_room_member!(ctx.room, credential) end,
+          fn ctx ->
+            resume_tx(ctx.task, ctx.room, credential, expected_driver, expected_mode, base_branch, consented_paths)
           end
+        )
+        |> case do
+          {:ok, stored} -> {:ok, resume_receipt(stored)}
+          {:error, reason} -> {:error, reason}
         end
-        |> Repo.transaction()
-        |> tap_broadcast()
     end
   end
 
@@ -129,14 +115,14 @@ defmodule SymmetryControl.Gdd do
   defdelegate valid_branch?(branch), to: Advance
 
   defp normalize_base_branch(attrs) do
-    case Support.attr(attrs, :base_branch) do
+    case Params.get(attrs, :base_branch) do
       nil -> "main"
       value -> value
     end
   end
 
   defp normalize_consented_paths(attrs) do
-    case Support.attr(attrs, :consented_paths) do
+    case Params.get(attrs, :consented_paths) do
       nil ->
         []
 
@@ -150,17 +136,7 @@ defmodule SymmetryControl.Gdd do
     end
   end
 
-  defp resume_tx(
-         task,
-         room,
-         credential,
-         expected_driver,
-         expected_mode,
-         base_branch,
-         consented_paths,
-         client_command_id,
-         digest
-       ) do
+  defp resume_tx(task, room, credential, expected_driver, expected_mode, base_branch, consented_paths) do
     cond do
       task.driver_user_id != credential.user_id ->
         Repo.rollback(:driver_mismatch)
@@ -195,9 +171,9 @@ defmodule SymmetryControl.Gdd do
             current_contract_rev: frozen_contract_rev,
             check_policy_sha256: frozen_policy_sha256,
             gdd_base_branch: base_branch,
-            active_bundle_revision_id: Support.dump_uuid(frozen_bundle_id),
+            active_bundle_revision_id: UUID.dump(frozen_bundle_id),
             pausing_until_stop_of_run_id: nil,
-            updated_at: Support.now()
+            updated_at: Clock.now()
           ]
         )
 
@@ -244,38 +220,24 @@ defmodule SymmetryControl.Gdd do
             |> Map.merge(repo_meta)
           )
 
-        Support.store_mutation_receipt!(
-          room.id,
-          credential.user_id,
-          "resume_gdd",
-          client_command_id,
-          digest,
-          %{
-            "driver_revision" => next_revision,
-            "mode_generation" => next_generation,
-            "execution_request_id" => first_request_id,
-            "first_stage" => first_stage,
-            "base_branch" => base_branch,
-            "event" => event,
-            "event_seq" => event["seq"]
-          }
-        )
-
-        %{
-          event: event,
-          event_seq: event["seq"],
-          driver_revision: next_revision,
-          mode_generation: next_generation,
-          execution_request_id: first_request_id,
-          first_stage: first_stage,
-          base_branch: base_branch,
-          contract_rev: frozen_contract_rev,
-          check_policy_sha256: Base.encode16(frozen_policy_sha256, case: :lower),
-          bundle_revision_id: frozen_bundle_id,
-          required_stages: @dependent_stages,
-          replayed: false,
-          room_id: room.id
+        stored = %{
+          "driver_revision" => next_revision,
+          "mode_generation" => next_generation,
+          "execution_request_id" => first_request_id,
+          "first_stage" => first_stage,
+          "base_branch" => base_branch,
+          "event" => event,
+          "event_seq" => event["seq"]
         }
+
+        receipt =
+          Map.merge(stored, %{
+            "contract_rev" => frozen_contract_rev,
+            "check_policy_sha256" => Base.encode16(frozen_policy_sha256, case: :lower),
+            "bundle_revision_id" => frozen_bundle_id
+          })
+
+        {:store, stored, receipt, [{:event, event}]}
     end
   end
 
@@ -312,7 +274,7 @@ defmodule SymmetryControl.Gdd do
            )
          ) do
       nil -> nil
-      id -> Support.uuid_string(id)
+      id -> UUID.string(id)
     end
   end
 
@@ -321,15 +283,7 @@ defmodule SymmetryControl.Gdd do
     # (which nulls `tasks.pausing_until_stop_of_run_id`), NEVER from `Runs.settle` alone!
     pausing_barrier_open? = is_binary(task.pausing_until_stop_of_run_id)
 
-    claimed_writer? =
-      is_binary(task.worktree_id) and
-        Repo.exists?(
-          from(c in "worktree_claims",
-            where:
-              c.worktree_id == type(^task.worktree_id, :binary_id) and
-                (not is_nil(c.owner_run_id) or not is_nil(c.fenced_until_stop_of_run_id))
-          )
-        )
+    claimed_writer? = is_binary(task.worktree_id) and WriterLock.writer_active_any_instance?(task.worktree_id)
 
     active_writer? =
       Repo.exists?(
@@ -345,16 +299,8 @@ defmodule SymmetryControl.Gdd do
     pausing_barrier_open? or claimed_writer? or active_writer?
   end
 
-  defp tap_broadcast({:ok, %{replayed: false, event: event} = receipt}) when is_map(event) do
-    EventLog.broadcast(event)
-    {:ok, Map.delete(receipt, :room_id)}
-  end
-
-  defp tap_broadcast({:ok, receipt}), do: {:ok, Map.delete(receipt, :room_id)}
-  defp tap_broadcast(error), do: error
-
-  defp replay_resume(room, stored) do
-    %{
+  defp resume_receipt(stored) do
+    base = %{
       event: stored["event"],
       event_seq: stored["event_seq"],
       driver_revision: stored["driver_revision"],
@@ -363,8 +309,17 @@ defmodule SymmetryControl.Gdd do
       first_stage: stored["first_stage"] || "implement",
       base_branch: stored["base_branch"] || "main",
       required_stages: @dependent_stages,
-      replayed: true,
-      room_id: room.id
+      replayed: stored["replayed"] == true
     }
+
+    if stored["replayed"] == true do
+      base
+    else
+      Map.merge(base, %{
+        contract_rev: stored["contract_rev"],
+        check_policy_sha256: stored["check_policy_sha256"],
+        bundle_revision_id: stored["bundle_revision_id"]
+      })
+    end
   end
 end

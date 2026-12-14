@@ -22,9 +22,14 @@ defmodule SymmetryControl.Workrooms.Round3FixesTest do
   alias SymmetryControl.Accounts
   alias SymmetryControl.Repo
   alias SymmetryControl.Runs
-  alias SymmetryControl.Workrooms
+  alias SymmetryControl.Workrooms.Approvals
   alias SymmetryControl.Workrooms.ApprovalSweeper
+  alias SymmetryControl.Workrooms.Messages
+  alias SymmetryControl.Workrooms.Query
+  alias SymmetryControl.Workrooms.SnapshotRelay
+  alias SymmetryControl.Workrooms.Switches
   alias SymmetryControl.Worktrees
+  alias SymmetryControl.Worktrees.WriterLock
 
   @endpoint SymmetryControlWeb.Endpoint
 
@@ -73,28 +78,28 @@ defmodule SymmetryControl.Workrooms.Round3FixesTest do
     sha_ba = String.duplicate("4", 64)
 
     {:ok, staged_ab} =
-      Workrooms.stage_relay_candidate(ctx.task_a, instance_credential(ctx.inst_a), %{
+      SnapshotRelay.stage_candidate(ctx.task_a, instance_credential(ctx.inst_a), %{
         candidate_oid: oid_ab,
         file_manifest_sha256: sha_ab,
         target_instance_id: ctx.inst_b.id
       })
 
     {:ok, staged_ba} =
-      Workrooms.stage_relay_candidate(task_b, instance_credential(ctx.inst_b), %{
+      SnapshotRelay.stage_candidate(task_b, instance_credential(ctx.inst_b), %{
         candidate_oid: oid_ba,
         file_manifest_sha256: sha_ba,
         target_instance_id: ctx.inst_a.id
       })
 
     {:ok, _} =
-      Workrooms.consent_relay_transfer(staged_ab["transfer_id"], user_credential(ctx.alice), %{
+      SnapshotRelay.consent(staged_ab["transfer_id"], user_credential(ctx.alice), %{
         candidate_oid: oid_ab,
         file_manifest_sha256: sha_ab,
         target_instance_id: ctx.inst_b.id
       })
 
     {:ok, _} =
-      Workrooms.consent_relay_transfer(staged_ba["transfer_id"], user_credential(ctx.bob), %{
+      SnapshotRelay.consent(staged_ba["transfer_id"], user_credential(ctx.bob), %{
         candidate_oid: oid_ba,
         file_manifest_sha256: sha_ba,
         target_instance_id: ctx.inst_a.id
@@ -109,10 +114,10 @@ defmodule SymmetryControl.Workrooms.Round3FixesTest do
         receive do: (:go -> :ok)
 
         with {:ok, _} <-
-               Workrooms.reserve_relay_transfer(staged_ab["transfer_id"], instance_credential(ctx.inst_b), %{
+               SnapshotRelay.reserve_transfer(staged_ab["transfer_id"], instance_credential(ctx.inst_b), %{
                  target_worktree_id: ctx.wt_b
                }) do
-          Workrooms.complete_relay_transfer(staged_ab["transfer_id"], instance_credential(ctx.inst_b), %{
+          SnapshotRelay.complete_transfer(staged_ab["transfer_id"], instance_credential(ctx.inst_b), %{
             verified_candidate_oid: oid_ab,
             verified_manifest_sha256: sha_ab,
             target_worktree_id: ctx.wt_b
@@ -126,10 +131,10 @@ defmodule SymmetryControl.Workrooms.Round3FixesTest do
         receive do: (:go -> :ok)
 
         with {:ok, _} <-
-               Workrooms.reserve_relay_transfer(staged_ba["transfer_id"], instance_credential(ctx.inst_a), %{
+               SnapshotRelay.reserve_transfer(staged_ba["transfer_id"], instance_credential(ctx.inst_a), %{
                  target_worktree_id: ctx.wt_a
                }) do
-          Workrooms.complete_relay_transfer(staged_ba["transfer_id"], instance_credential(ctx.inst_a), %{
+          SnapshotRelay.complete_transfer(staged_ba["transfer_id"], instance_credential(ctx.inst_a), %{
             verified_candidate_oid: oid_ba,
             verified_manifest_sha256: sha_ba,
             target_worktree_id: ctx.wt_a
@@ -160,20 +165,20 @@ defmodule SymmetryControl.Workrooms.Round3FixesTest do
       set: [local_worktree_id: local_wt_id]
     )
 
-    refute Workrooms.fetch_claim(ctx.inst_a.id, ctx.wt_a)
+    refute WriterLock.fetch(ctx.inst_a.id, ctx.wt_a)
 
     oid = String.duplicate("5", 40)
     sha = String.duplicate("6", 64)
 
     {:ok, staged} =
-      Workrooms.stage_relay_candidate(ctx.task_a, instance_credential(ctx.inst_a), %{
+      SnapshotRelay.stage_candidate(ctx.task_a, instance_credential(ctx.inst_a), %{
         candidate_oid: oid,
         file_manifest_sha256: sha,
         target_instance_id: ctx.inst_b.id
       })
 
     {:ok, _} =
-      Workrooms.consent_relay_transfer(staged["transfer_id"], user_credential(ctx.alice), %{
+      SnapshotRelay.consent(staged["transfer_id"], user_credential(ctx.alice), %{
         candidate_oid: oid,
         file_manifest_sha256: sha,
         target_instance_id: ctx.inst_b.id
@@ -212,10 +217,10 @@ defmodule SymmetryControl.Workrooms.Round3FixesTest do
         receive do: (:go -> :ok)
 
         with {:ok, _} <-
-               Workrooms.reserve_relay_transfer(staged["transfer_id"], instance_credential(ctx.inst_b), %{
+               SnapshotRelay.reserve_transfer(staged["transfer_id"], instance_credential(ctx.inst_b), %{
                  target_worktree_id: ctx.wt_b
                }) do
-          Workrooms.complete_relay_transfer(staged["transfer_id"], instance_credential(ctx.inst_b), %{
+          SnapshotRelay.complete_transfer(staged["transfer_id"], instance_credential(ctx.inst_b), %{
             verified_candidate_oid: oid,
             verified_manifest_sha256: sha,
             target_worktree_id: ctx.wt_b
@@ -233,13 +238,13 @@ defmodule SymmetryControl.Workrooms.Round3FixesTest do
     # Strictly ONE of the two succeeds; NEVER both!
     case {claim_res, transfer_res} do
       {{:ok, _}, {:error, :worktree_claimed}} ->
-        assert Workrooms.fetch_claim(ctx.inst_a.id, ctx.wt_a).owner_run_id == writer_run.run_id
+        assert WriterLock.fetch(ctx.inst_a.id, ctx.wt_a).owner_run_id == writer_run.run_id
 
         assert Repo.one!(from(t in "tasks", where: t.id == type(^ctx.task_a, :binary_id), select: t.worktree_id)) ==
                  Ecto.UUID.dump!(ctx.wt_a)
 
       {{:error, :worktree_claim_conflict}, {:ok, %{state: "transferred"}}} ->
-        refute Workrooms.fetch_claim(ctx.inst_a.id, ctx.wt_a)
+        refute WriterLock.fetch(ctx.inst_a.id, ctx.wt_a)
 
         assert Repo.one!(from(t in "tasks", where: t.id == type(^ctx.task_a, :binary_id), select: t.worktree_id)) ==
                  Ecto.UUID.dump!(ctx.wt_b)
@@ -368,7 +373,8 @@ defmodule SymmetryControl.Workrooms.Round3FixesTest do
     turn = start_turn(r)
 
     {:ok, approval} =
-      Workrooms.request_approval(ctx.room_a, r.run_id, instance_credential(ctx.inst_a), %{
+      Approvals.request(ctx.room_a, r.run_id, instance_credential(ctx.inst_a), %{
+        runtime_epoch: 0,
         turn_id: turn.turn_id,
         payload: %{"tool" => "bash"}
       })
@@ -402,7 +408,8 @@ defmodule SymmetryControl.Workrooms.Round3FixesTest do
     )
 
     {:ok, approval2} =
-      Workrooms.request_approval(ctx.room_a, r.run_id, instance_credential(ctx.inst_a), %{
+      Approvals.request(ctx.room_a, r.run_id, instance_credential(ctx.inst_a), %{
+        runtime_epoch: 0,
         turn_id: turn.turn_id,
         payload: %{"tool" => "edit"}
       })
@@ -432,7 +439,7 @@ defmodule SymmetryControl.Workrooms.Round3FixesTest do
     # P2-05 & P2-07: Switch initiation ignores untrusted browser source_end_offset (leaving it nil
     # when unverified rather than stuffing observed_room_seq) and conflicts on changed semantic body.
     {:ok, sw} =
-      Workrooms.initiate_switch(ctx.task_a, user_credential(ctx.alice), %{
+      Switches.initiate(ctx.task_a, user_credential(ctx.alice), %{
         from_run_id: r.run_id,
         to_agent_profile: "claude_code",
         expected_driver_revision: 1,
@@ -448,7 +455,7 @@ defmodule SymmetryControl.Workrooms.Round3FixesTest do
            ) == nil
 
     assert {:error, :idempotency_conflict} =
-             Workrooms.initiate_switch(ctx.task_a, user_credential(ctx.alice), %{
+             Switches.initiate(ctx.task_a, user_credential(ctx.alice), %{
                from_run_id: r.run_id,
                to_agent_profile: "pi",
                expected_driver_revision: 1,
@@ -472,7 +479,7 @@ defmodule SymmetryControl.Workrooms.Round3FixesTest do
       Repo.one!(from(w in "worktrees", where: w.id == type(^ctx.wt_a, :binary_id), select: w.local_worktree_id))
 
     {:ok, diff_res} =
-      Workrooms.report_diff_projection(ctx.task_a, instance_credential(ctx.inst_a), %{
+      SnapshotRelay.report_diff_projection(ctx.task_a, instance_credential(ctx.inst_a), %{
         "run_id" => r.run_id,
         "worktree_id" => ctx.wt_a,
         "local_worktree_id" => local_wt_a,
@@ -497,7 +504,7 @@ defmodule SymmetryControl.Workrooms.Round3FixesTest do
 
     assert task_id == ctx.task_a
 
-    {:ok, snap} = Workrooms.join_payload(ctx.room_a, user_credential(ctx.alice), 0, 0)
+    {:ok, snap} = Query.join(ctx.room_a, user_credential(ctx.alice), 0, 0)
     assert :ok = SymmetryControl.Contracts.validate(:workroom_join, snap, SymmetryControl.Settings.contracts_dir())
     # P2-02: The Diff readback is ordered with joins by the shared projection_version sequence.
     assert is_integer(diff_version) and snap["snapshot"]["projection_version"] > diff_version
@@ -528,7 +535,7 @@ defmodule SymmetryControl.Workrooms.Round3FixesTest do
         instance_credential(ctx.inst_a)
       )
 
-    {:ok, snap_after_hb} = Workrooms.join_payload(ctx.room_a, user_credential(ctx.alice), 0, 0)
+    {:ok, snap_after_hb} = Query.join(ctx.room_a, user_credential(ctx.alice), 0, 0)
     assert snap_after_hb["snapshot"]["diff"]["diff_stat"] =~ "lib/app.ex"
     assert snap_after_hb["snapshot"]["diff"]["patch_preview"] =~ "+new"
 
@@ -556,7 +563,7 @@ defmodule SymmetryControl.Workrooms.Round3FixesTest do
         instance_credential(ctx.inst_a)
       )
 
-    {:ok, snap_after_reg} = Workrooms.join_payload(ctx.room_a, user_credential(ctx.alice), 0, 0)
+    {:ok, snap_after_reg} = Query.join(ctx.room_a, user_credential(ctx.alice), 0, 0)
     assert snap_after_reg["snapshot"]["diff"]["diff_stat"] =~ "lib/app.ex"
     assert snap_after_reg["snapshot"]["diff"]["patch_preview"] =~ "+new"
   end
@@ -569,36 +576,37 @@ defmodule SymmetryControl.Workrooms.Round3FixesTest do
     r_old = run(ctx.inst_a, ctx.alice, ctx.room_a, %{task_id: ctx.task_a, access_mode: "writer"})
 
     {:ok, staged} =
-      Workrooms.stage_relay_candidate(ctx.task_a, instance_credential(ctx.inst_a), %{
+      SnapshotRelay.stage_candidate(ctx.task_a, instance_credential(ctx.inst_a), %{
         candidate_oid: oid,
         file_manifest_sha256: sha,
         target_instance_id: ctx.inst_b.id
       })
 
     {:ok, _} =
-      Workrooms.consent_relay_transfer(staged["transfer_id"], user_credential(ctx.alice), %{
+      SnapshotRelay.consent(staged["transfer_id"], user_credential(ctx.alice), %{
         candidate_oid: oid,
         file_manifest_sha256: sha,
         target_instance_id: ctx.inst_b.id
       })
 
     {:ok, _} =
-      Workrooms.reserve_relay_transfer(staged["transfer_id"], instance_credential(ctx.inst_b), %{
+      SnapshotRelay.reserve_transfer(staged["transfer_id"], instance_credential(ctx.inst_b), %{
         target_worktree_id: ctx.wt_b
       })
 
     {:ok, %{state: "transferred"}} =
-      Workrooms.complete_relay_transfer(staged["transfer_id"], instance_credential(ctx.inst_b), %{
+      SnapshotRelay.complete_transfer(staged["transfer_id"], instance_credential(ctx.inst_b), %{
         verified_candidate_oid: oid,
         verified_manifest_sha256: sha,
         target_worktree_id: ctx.wt_b
       })
 
     assert {:error, :worktree_claim_conflict} =
-             Workrooms.acquire_claim(ctx.wt_a, instance_credential(ctx.inst_a), %{
+             WriterLock.acquire!(ctx.wt_a, instance_credential(ctx.inst_a), %{
                run_id: r_old.run_id,
                claim_id: r_old.claim_id,
-               generation: 1
+               generation: 1,
+               runtime_epoch: 0
              })
 
     # 2. New P2: Concurrent Claims.acquire & Claims.release on the same (worktree, run) over
@@ -618,10 +626,11 @@ defmodule SymmetryControl.Workrooms.Round3FixesTest do
         receive do: (:go -> :ok)
 
         Enum.map(1..5, fn _ ->
-          Workrooms.acquire_claim(ctx.wt_a, cred, %{
+          WriterLock.acquire!(ctx.wt_a, cred, %{
             run_id: r_lock.run_id,
             claim_id: r_lock.claim_id,
             generation: 1,
+            runtime_epoch: 0,
             owner_session_id: "session-" <> r_lock.run_id,
             launch_id: "launch-" <> r_lock.run_id
           })
@@ -634,10 +643,11 @@ defmodule SymmetryControl.Workrooms.Round3FixesTest do
         receive do: (:go -> :ok)
 
         Enum.map(1..5, fn _ ->
-          Workrooms.release_claim(ctx.wt_a, cred, %{
+          WriterLock.release!(ctx.wt_a, cred, %{
             run_id: r_lock.run_id,
             claim_id: r_lock.claim_id,
             generation: 1,
+            runtime_epoch: 0,
             owner_session_id: "session-" <> r_lock.run_id,
             launch_id: "launch-" <> r_lock.run_id,
             stop_proof: proof
@@ -659,7 +669,7 @@ defmodule SymmetryControl.Workrooms.Round3FixesTest do
        ctx do
     user_cred = user_credential(ctx.alice)
 
-    {:ok, snap1} = Workrooms.join_payload(ctx.room_a, user_cred, 0, 0)
+    {:ok, snap1} = Query.join(ctx.room_a, user_cred, 0, 0)
     v1 = snap1["snapshot"]["projection_version"]
     assert is_integer(v1) and v1 > 0
     assert snap1["snapshot"]["latest_switch"] == nil
@@ -670,7 +680,7 @@ defmodule SymmetryControl.Workrooms.Round3FixesTest do
 
     # Post one message so room_seq > 0 (enabling warm delta reconnect from nonzero after_seq)
     {:ok, _} =
-      Workrooms.post_message(ctx.room_a, user_cred, %{
+      Messages.post_message(ctx.room_a, user_cred, %{
         "client_msg_id" => Ecto.UUID.generate(),
         "body" => "hello r4"
       })
@@ -687,7 +697,7 @@ defmodule SymmetryControl.Workrooms.Round3FixesTest do
       }
     ])
 
-    {:ok, snap2} = Workrooms.join_payload(ctx.room_a, user_cred, 0, 0)
+    {:ok, snap2} = Query.join(ctx.room_a, user_cred, 0, 0)
     v2 = snap2["snapshot"]["projection_version"]
     assert v2 > v1
     assert snap2["snapshot"]["latest_switch"]["switch_id"] == switch_id
@@ -695,7 +705,7 @@ defmodule SymmetryControl.Workrooms.Round3FixesTest do
     assert snap2["snapshot"]["latest_switch"]["fidelity"]["resumed"] == true
 
     # Warm delta also projects latest_switch and strictly advancing PG projection_version
-    {:ok, delta} = Workrooms.join_payload(ctx.room_a, user_cred, snap2["cut_seq"], snap2["redaction_version"])
+    {:ok, delta} = Query.join(ctx.room_a, user_cred, snap2["cut_seq"], snap2["redaction_version"])
     assert delta["mode"] == "delta"
     assert delta["projection"]["projection_version"] > v2
     assert delta["projection"]["latest_switch"]["switch_id"] == switch_id
@@ -718,7 +728,7 @@ defmodule SymmetryControl.Workrooms.Round3FixesTest do
 
     ref = push(socket, "run:turn_started", %{"run_id" => writer.run_id, "turn_id" => "turn-r4"})
     assert_reply ref, :ok
-    assert_broadcast "run:turn_started", %{run_id: _, turn_id: "turn-r4", projection_version: turn_v}
+    assert_push "run:turn_started", %{run_id: _, turn_id: "turn-r4", projection_version: turn_v}
     assert is_integer(turn_v) and turn_v > delta["projection"]["projection_version"]
   end
 
@@ -743,7 +753,7 @@ defmodule SymmetryControl.Workrooms.Round3FixesTest do
       ])
     end
 
-    {:ok, snap} = Workrooms.join_payload(ctx.room_a, user_credential(ctx.alice), 0, 0)
+    {:ok, snap} = Query.join(ctx.room_a, user_credential(ctx.alice), 0, 0)
     assert snap["snapshot"]["latest_switch"]["switch_id"] == switch_b
 
     {_s, raw_token} = session_token(ctx.alice)
@@ -818,7 +828,7 @@ defmodule SymmetryControl.Workrooms.Round3FixesTest do
 
     reporter =
       Task.async(fn ->
-        Workrooms.report_diff_projection(ctx.task_a, instance_credential(ctx.inst_a), %{
+        SnapshotRelay.report_diff_projection(ctx.task_a, instance_credential(ctx.inst_a), %{
           "run_id" => r.run_id,
           "worktree_id" => ctx.wt_a,
           "local_worktree_id" => local_wt_a,
@@ -847,7 +857,7 @@ defmodule SymmetryControl.Workrooms.Round3FixesTest do
     assert former == ctx.wt_a
     refute_push "room:diff_updated", _, 500
 
-    {:ok, snap} = Workrooms.join_payload(ctx.room_a, user_credential(ctx.alice), 0, 0)
+    {:ok, snap} = Query.join(ctx.room_a, user_credential(ctx.alice), 0, 0)
     assert snap["snapshot"]["diff"] == nil
   end
 

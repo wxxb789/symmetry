@@ -8,11 +8,14 @@ defmodule SymmetryControl.Portal.Workspace do
 
   alias SymmetryControl.Accounts.Credential
   alias SymmetryControl.Archive.Scope
-  alias SymmetryControl.Portal
+  alias SymmetryControl.Clock
+  alias SymmetryControl.Params
   alias SymmetryControl.Repo
   alias SymmetryControl.Tasks
+  alias SymmetryControl.UUID
+  alias SymmetryControl.Workrooms.Command
   alias SymmetryControl.Workrooms.EventLog
-  alias SymmetryControl.Workrooms.Support
+  alias SymmetryControl.Workrooms.RoomAccess
 
   @default_board_limit 50
   @max_board_limit 200
@@ -36,7 +39,7 @@ defmodule SymmetryControl.Portal.Workspace do
           select: %{id: p.id, name: p.name, slug: p.slug}
         )
         |> Repo.all()
-        |> Enum.map(&%{"id" => Portal.uuid_str(&1.id), "name" => &1.name, "slug" => &1.slug})
+        |> Enum.map(&%{"id" => UUID.string(&1.id), "name" => &1.name, "slug" => &1.slug})
 
       {tasks, has_more, next_cursor} = list_tasks(team_bin, filters, credential.user_id)
 
@@ -106,10 +109,10 @@ defmodule SymmetryControl.Portal.Workspace do
     formatted =
       Enum.map(page_rows, fn row ->
         %{
-          "id" => Portal.uuid_str(row.id),
+          "id" => UUID.string(row.id),
           "reference" => "#{String.upcase(row.project_slug || "SYM")}-#{row.number}",
           "number" => row.number,
-          "project_id" => Portal.uuid_str(row.project_id),
+          "project_id" => UUID.string(row.project_id),
           "project_slug" => row.project_slug,
           "project_name" => row.project_name,
           "title" => row.title,
@@ -117,17 +120,17 @@ defmodule SymmetryControl.Portal.Workspace do
           "lock_version" => row.lock_version || 1,
           "execution_mode" => normalize_mode(row.execution_mode),
           "mode_generation" => row.mode_generation,
-          "driver_user_id" => Portal.uuid_str(row.driver_user_id),
+          "driver_user_id" => UUID.string(row.driver_user_id),
           "driver_name" => row.driver_name,
           "driver_revision" => row.driver_revision,
-          "host_instance_id" => Portal.uuid_str(row.host_instance_id),
-          "workroom_id" => Portal.uuid_str(row.workroom_id),
+          "host_instance_id" => UUID.string(row.host_instance_id),
+          "workroom_id" => UUID.string(row.workroom_id),
           "default_agent_profile" => row.default_agent_profile || "codex",
           "room_seq" => row.room_seq || 0,
           "state_version" => row.lock_version || 1,
-          "allowed_actions" => allowed_actions(row.state, current_user_id, Portal.uuid_str(row.driver_user_id)),
-          "updated_at" => Portal.iso(row.updated_at),
-          "inserted_at" => Portal.iso(row.inserted_at)
+          "allowed_actions" => allowed_actions(row.state, current_user_id, UUID.string(row.driver_user_id)),
+          "updated_at" => Params.iso8601(row.updated_at),
+          "inserted_at" => Params.iso8601(row.inserted_at)
         }
       end)
 
@@ -187,7 +190,7 @@ defmodule SymmetryControl.Portal.Workspace do
     with true <- is_binary(next_state) and next_state in @valid_task_states,
          :ok <- validate_required_version(expected_version),
          {:ok, team_id} <- Scope.team_id(credential),
-         {:ok, task_bin} <- Portal.dump_canonical_uuid(task_id) do
+         {:ok, task_bin} <- UUID.dump_canonical(task_id) do
       team_bin = Ecto.UUID.dump!(team_id)
 
       Repo.transaction(fn ->
@@ -231,7 +234,7 @@ defmodule SymmetryControl.Portal.Workspace do
   @spec workroom_overview(Credential.t(), String.t()) :: {:ok, map()} | {:error, atom()}
   def workroom_overview(%Credential{kind: :user_session, user_id: user_id} = credential, workroom_id) do
     with {:ok, team_id} <- Scope.team_id(credential),
-         {:ok, room_bin} <- Portal.dump_canonical_uuid(workroom_id) do
+         {:ok, room_bin} <- UUID.dump_canonical(workroom_id) do
       team_bin = Ecto.UUID.dump!(team_id)
 
       row =
@@ -273,9 +276,9 @@ defmodule SymmetryControl.Portal.Workspace do
         found ->
           {:ok,
            %{
-             "workroom_id" => Portal.uuid_str(found.workroom_id),
-             "task_id" => Portal.uuid_str(found.task_id),
-             "project_id" => Portal.uuid_str(found.project_id),
+             "workroom_id" => UUID.string(found.workroom_id),
+             "task_id" => UUID.string(found.task_id),
+             "project_id" => UUID.string(found.project_id),
              "project_slug" => found.project_slug,
              "reference" =>
                if(found.number,
@@ -286,12 +289,12 @@ defmodule SymmetryControl.Portal.Workspace do
              "state" => found.state || "open",
              "execution_mode" => normalize_mode(found.execution_mode),
              "mode_generation" => found.mode_generation || 1,
-             "driver_user_id" => Portal.uuid_str(found.driver_user_id),
+             "driver_user_id" => UUID.string(found.driver_user_id),
              "driver_name" => found.driver_name,
              "driver_revision" => found.driver_revision || 1,
              "state_version" => found.room_lock_version || 1,
-             "allowed_actions" => allowed_actions(found.state, user_id, Portal.uuid_str(found.driver_user_id)),
-             "host_instance_id" => Portal.uuid_str(found.host_instance_id),
+             "allowed_actions" => allowed_actions(found.state, user_id, UUID.string(found.driver_user_id)),
+             "host_instance_id" => UUID.string(found.host_instance_id),
              "host_hostname" => found.host_hostname,
              "default_agent_profile" => found.default_agent_profile || "codex",
              "relay_transfers" => active_relays(found.task_id),
@@ -320,96 +323,29 @@ defmodule SymmetryControl.Portal.Workspace do
   def relay_invite(%Credential{kind: :user_session, user_id: actor_id} = credential, workroom_id, attrs)
       when is_map(attrs) do
     with {:ok, team_id} <- Scope.team_id(credential),
-         {:ok, room_uuid} <- Portal.canonical_uuid(workroom_id),
-         {:ok, target_user_uuid} <- Portal.canonical_uuid(attrs["target_user_id"]),
+         {:ok, room_uuid} <- UUID.canonical_cast(workroom_id),
+         {:ok, target_user_uuid} <- UUID.canonical_cast(attrs["target_user_id"]),
          {:ok, note} <- validate_optional_text(attrs["note"], 1_000, "note") do
       team_bin = Ecto.UUID.dump!(team_id)
       target_bin = Ecto.UUID.dump!(target_user_uuid)
       client_cmd_id = if is_binary(attrs["client_command_id"]), do: String.slice(attrs["client_command_id"], 0, 128)
 
-      req_digest =
-        SymmetryControl.CanonicalJson.sha256(%{
-          "workroom_id" => room_uuid,
-          "target_user_id" => target_user_uuid,
-          "note" => note
-        })
-
       result =
-        Repo.transaction(fn ->
-          {_task, room} = Support.lock_task_and_room!(room_uuid)
-          Support.authorize_room_member!(room, credential)
-
-          invitee =
-            Repo.one(
-              from u in "users",
-                where: u.id == ^target_bin and u.team_id == ^team_bin and is_nil(u.disabled_at),
-                select: %{id: u.id, display_name: u.display_name, email: u.email}
-            )
-
-          if is_nil(invitee), do: Repo.rollback(:teammate_not_found)
-
-          case Support.lookup_mutation_receipt(room.id, actor_id, "relay_invite", client_cmd_id, req_digest) do
-            :conflict ->
-              Repo.rollback(:idempotency_conflict)
-
-            {:replay, stored} ->
-              %{receipt: Map.put(stored, "replayed", true), event: nil}
-
-            :none ->
-              event =
-                EventLog.append!(room, %{
-                  kind: "relay_state",
-                  author_kind: "user",
-                  author_user_id: actor_id,
-                  payload: %{
-                    "relay_kind" => "in_place_invite",
-                    "state" => "invited",
-                    "relayed_from_user_id" => actor_id,
-                    "invited_user_id" => target_user_uuid,
-                    "invited_display_name" => invitee.display_name || invitee.email || "Teammate",
-                    "body" =>
-                      if(note == "",
-                        do:
-                          "Invited #{invitee.display_name || "teammate"} for in-place relay (driver unchanged until CAS).",
-                        else: note
-                      )
-                  }
-                })
-
-              Repo.insert_all(
-                "user_inbox_items",
-                [
-                  %{
-                    id: Ecto.UUID.dump!(Ecto.UUID.generate()),
-                    user_id: target_bin,
-                    workroom_id: Ecto.UUID.dump!(room.id),
-                    thread_id: nil,
-                    event_seq: event["seq"],
-                    kind: "human_relay_invite",
-                    inserted_at: Support.now()
-                  }
-                ],
-                on_conflict: :nothing
-              )
-
-              receipt = %{
-                "workroom_id" => room.id,
-                "event_seq" => event["seq"],
-                "invited_user_id" => target_user_uuid,
-                "invited_display_name" => invitee.display_name || invitee.email || "Teammate",
-                "state" => "invited",
-                "driver_transferred" => false,
-                "replayed" => false
-              }
-
-              Support.store_mutation_receipt!(room.id, actor_id, "relay_invite", client_cmd_id, req_digest, receipt)
-              %{receipt: receipt, event: event}
-          end
-        end)
+        Command.run(
+          {:workroom, room_uuid},
+          credential,
+          "relay_invite",
+          %{
+            actor_user_id: actor_id,
+            client_command_id: client_cmd_id,
+            digest: %{"workroom_id" => room_uuid, "target_user_id" => target_user_uuid, "note" => note}
+          },
+          fn ctx -> RoomAccess.authorize_room_member!(ctx.room, credential) end,
+          fn ctx -> apply_relay_invite(ctx.room, actor_id, target_user_uuid, target_bin, team_bin, note) end
+        )
 
       case result do
-        {:ok, %{receipt: receipt, event: event}} ->
-          if event, do: EventLog.broadcast(event)
+        {:ok, receipt} ->
           {:ok, receipt}
 
         {:error, :workroom_not_found} ->
@@ -461,17 +397,17 @@ defmodule SymmetryControl.Portal.Workspace do
     |> Repo.all()
     |> Enum.map(fn r ->
       %{
-        "transfer_id" => Portal.uuid_str(r.id),
+        "transfer_id" => UUID.string(r.id),
         "candidate_oid" => r.candidate_oid,
         "file_manifest_sha256" => r.file_manifest_sha256,
         "manifest" => r.manifest || %{},
         "excluded_paths" => r.excluded_paths || [],
-        "target_instance_id" => Portal.uuid_str(r.target_instance_id),
+        "target_instance_id" => UUID.string(r.target_instance_id),
         "target_hostname" => r.target_hostname,
-        "target_owner_user_id" => Portal.uuid_str(r.target_owner_user_id),
+        "target_owner_user_id" => UUID.string(r.target_owner_user_id),
         "target_owner_name" => r.target_owner_name || "Member",
         "state" => r.state,
-        "expires_at" => Portal.iso(r.expires_at)
+        "expires_at" => Params.iso8601(r.expires_at)
       }
     end)
   end
@@ -485,7 +421,7 @@ defmodule SymmetryControl.Portal.Workspace do
     )
     |> Repo.all()
     |> Enum.map(fn u ->
-      %{"id" => Portal.uuid_str(u.id), "display_name" => u.display_name || u.email || "Member", "email" => u.email}
+      %{"id" => UUID.string(u.id), "display_name" => u.display_name || u.email || "Member", "email" => u.email}
     end)
   end
 
@@ -500,7 +436,7 @@ defmodule SymmetryControl.Portal.Workspace do
     )
     |> Repo.all()
     |> Enum.map(fn i ->
-      %{"instance_id" => Portal.uuid_str(i.id), "hostname" => i.hostname, "os" => i.os, "arch" => i.arch}
+      %{"instance_id" => UUID.string(i.id), "hostname" => i.hostname, "os" => i.os, "arch" => i.arch}
     end)
   end
 
@@ -534,7 +470,7 @@ defmodule SymmetryControl.Portal.Workspace do
     |> Repo.all()
     |> Enum.map(fn row ->
       %{
-        "run_id" => Portal.uuid_str(row.run_id),
+        "run_id" => UUID.string(row.run_id),
         "access_mode" => row.access_mode,
         "agent_profile" => row.agent_profile,
         "active_turn_id" => row.active_turn_id,
@@ -560,12 +496,12 @@ defmodule SymmetryControl.Portal.Workspace do
     |> Repo.all()
     |> Enum.map(fn row ->
       %{
-        "approval_id" => Portal.uuid_str(row.id),
-        "run_id" => Portal.uuid_str(row.run_id),
+        "approval_id" => UUID.string(row.id),
+        "run_id" => UUID.string(row.run_id),
         "turn_id" => row.turn_id,
         "status" => row.status,
         "payload" => row.payload || %{},
-        "requested_at" => Portal.iso(row.requested_at)
+        "requested_at" => Params.iso8601(row.requested_at)
       }
     end)
   end
@@ -575,7 +511,7 @@ defmodule SymmetryControl.Portal.Workspace do
          {:ok, state} <- parse_optional_enum(params["state"], @valid_task_states),
          {:ok, mode} <- parse_optional_enum(params["mode"], @valid_modes),
          {:ok, q} <- parse_optional_query(params["q"]),
-         {:ok, offset} <- Portal.parse_non_neg_int(params["cursor"], 0),
+         {:ok, offset} <- Params.parse_non_neg_int(params["cursor"], 0),
          {:ok, limit} <- parse_bounded_limit(params["limit"], @default_board_limit, @max_board_limit) do
       {:ok, %{project_bin: project_bin, state: state, mode: mode, q: q, offset: offset, limit: limit}}
     end
@@ -585,7 +521,7 @@ defmodule SymmetryControl.Portal.Workspace do
   defp parse_optional_uuid_bin(""), do: {:ok, nil}
 
   defp parse_optional_uuid_bin(val) do
-    case Portal.dump_canonical_uuid(val) do
+    case UUID.dump_canonical(val) do
       {:ok, bin} -> {:ok, bin}
       :error -> {:error, :invalid_param}
     end
@@ -619,7 +555,7 @@ defmodule SymmetryControl.Portal.Workspace do
   defp parse_bounded_limit("", default, _max), do: {:ok, default}
 
   defp parse_bounded_limit(val, _default, max) do
-    with {:ok, n} <- Portal.parse_pg_pos_int(val, max) do
+    with {:ok, n} <- Params.parse_pg_pos_int(val, max) do
       {:ok, min(n, max)}
     end
   end
@@ -696,19 +632,19 @@ defmodule SymmetryControl.Portal.Workspace do
     |> Repo.all()
     |> Enum.map(fn w ->
       %{
-        "id" => Portal.uuid_str(w.id),
-        "task_id" => Portal.uuid_str(w.task_id),
+        "id" => UUID.string(w.id),
+        "task_id" => UUID.string(w.task_id),
         "reference" =>
           if(w.number,
             do: "#{String.upcase(w.project_slug || "SYM")}-#{w.number}",
-            else: String.slice(Portal.uuid_str(w.id) || "", 0, 8)
+            else: String.slice(UUID.string(w.id) || "", 0, 8)
           ),
         "title" => w.title || "Ad-hoc workroom",
         "harness" => harness_code(w.default_agent_profile),
         "execution_mode" => normalize_mode(w.execution_mode),
         "room_seq" => w.room_seq || 0,
         "state" => if((w.execution_mode || "interactive") == "interactive", do: "idle", else: "attention"),
-        "updated_at" => Portal.iso(w.updated_at)
+        "updated_at" => Params.iso8601(w.updated_at)
       }
     end)
   end
@@ -729,6 +665,63 @@ defmodule SymmetryControl.Portal.Workspace do
   defp validate_profile(p) when p in @unimplemented_profiles, do: {:error, :unimplemented}
   defp validate_profile(_), do: {:error, {:invalid_field, "default_agent_profile", "invalid_agent_profile"}}
 
+  defp apply_relay_invite(room, actor_id, target_user_xuuid, target_bin, team_bin, note) do
+    invitee =
+      Repo.one(
+        from u in "users",
+          where: u.id == ^target_bin and u.team_id == ^team_bin and is_nil(u.disabled_at),
+          select: %{id: u.id, display_name: u.display_name, email: u.email}
+      )
+
+    if is_nil(invitee), do: Repo.rollback(:teammate_not_found)
+
+    event =
+      EventLog.append!(room, %{
+        kind: "relay_state",
+        author_kind: "user",
+        author_user_id: actor_id,
+        payload: %{
+          "relay_kind" => "in_place_invite",
+          "state" => "invited",
+          "relayed_from_user_id" => actor_id,
+          "invited_user_id" => target_user_xuuid,
+          "invited_display_name" => invitee.display_name || invitee.email || "Teammate",
+          "body" =>
+            if(note == "",
+              do: "Invited #{invitee.display_name || "teammate"} for in-place relay (driver unchanged until CAS).",
+              else: note
+            )
+        }
+      })
+
+    Repo.insert_all(
+      "user_inbox_items",
+      [
+        %{
+          id: Ecto.UUID.dump!(Ecto.UUID.generate()),
+          user_id: target_bin,
+          workroom_id: Ecto.UUID.dump!(room.id),
+          thread_id: nil,
+          event_seq: event["seq"],
+          kind: "human_relay_invite",
+          inserted_at: Clock.now()
+        }
+      ],
+      on_conflict: :nothing
+    )
+
+    receipt = %{
+      "workroom_id" => room.id,
+      "event_seq" => event["seq"],
+      "invited_user_id" => target_user_xuuid,
+      "invited_display_name" => invitee.display_name || invitee.email || "Teammate",
+      "state" => "invited",
+      "driver_transferred" => false
+    }
+
+    {receipt, [{:event, event}]}
+  end
+
   defp validate_optional_text(nil, _max, _field), do: {:ok, ""}
 
   defp validate_optional_text(val, max, _field) when is_binary(val) do
@@ -746,7 +739,7 @@ defmodule SymmetryControl.Portal.Workspace do
   defp resolve_team_project(team_id, ""), do: default_team_project(team_id)
 
   defp resolve_team_project(team_id, project_id) when is_binary(project_id) do
-    case Portal.dump_canonical_uuid(project_id) do
+    case UUID.dump_canonical(project_id) do
       {:ok, bin} ->
         case Repo.one(
                from p in "projects",
@@ -754,7 +747,7 @@ defmodule SymmetryControl.Portal.Workspace do
                  select: %{id: p.id, slug: p.slug}
              ) do
           nil -> {:error, :project_not_found}
-          p -> {:ok, %{bin: p.id, id: Portal.uuid_str(p.id), slug: p.slug}}
+          p -> {:ok, %{bin: p.id, id: UUID.string(p.id), slug: p.slug}}
         end
 
       :error ->
@@ -773,7 +766,7 @@ defmodule SymmetryControl.Portal.Workspace do
              select: %{id: p.id, slug: p.slug}
          ) do
       nil -> {:error, :project_not_found}
-      p -> {:ok, %{bin: p.id, id: Portal.uuid_str(p.id), slug: p.slug}}
+      p -> {:ok, %{bin: p.id, id: UUID.string(p.id), slug: p.slug}}
     end
   end
 

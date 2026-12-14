@@ -12,8 +12,9 @@ defmodule SymmetryControl.PrReview.PosterAuth do
 
   alias SymmetryControl.Accounts.Credential
   alias SymmetryControl.Accounts.Instance
+  alias SymmetryControl.Clock
   alias SymmetryControl.Repo
-  alias SymmetryControl.Workrooms.Support
+  alias SymmetryControl.UUID
 
   @online_window_seconds 300
 
@@ -133,7 +134,7 @@ defmodule SymmetryControl.PrReview.PosterAuth do
   def poster_online?(nil, _provider), do: false
 
   def poster_online?(instance_id, provider) when provider in ["github", "azure_devops"] do
-    cutoff = DateTime.shift(Support.now(), second: -@online_window_seconds)
+    cutoff = DateTime.shift(Clock.now(), second: -@online_window_seconds)
 
     case Ecto.UUID.cast(instance_id) do
       {:ok, uuid} ->
@@ -161,7 +162,7 @@ defmodule SymmetryControl.PrReview.PosterAuth do
   """
   @spec find_online_poster(String.t(), String.t()) :: map() | nil
   def find_online_poster(team_id, provider) when provider in ["github", "azure_devops"] do
-    cutoff = DateTime.shift(Support.now(), second: -@online_window_seconds)
+    cutoff = DateTime.shift(Clock.now(), second: -@online_window_seconds)
 
     case Repo.one(
            from(i in "instances",
@@ -178,7 +179,7 @@ defmodule SymmetryControl.PrReview.PosterAuth do
            )
          ) do
       nil -> nil
-      row -> %{id: Support.uuid_string(row.id), provider: row.provider, actor: row.actor}
+      row -> %{id: UUID.string(row.id), provider: row.provider, actor: row.actor}
     end
   end
 

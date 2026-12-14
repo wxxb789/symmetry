@@ -482,7 +482,11 @@ defmodule SymmetryControl.Archive.PostgresFts do
       LIMIT 1
       """
 
-      case timed_query(owns_sql, [workroom_uuid, UUID.dump(scope.team_id), UUID.dump_all(scope.project_ids)]) do
+      case timed_query(owns_sql, [
+             workroom_uuid,
+             SymmetryControl.UUID.dump(scope.team_id),
+             UUID.dump_all(scope.project_ids)
+           ]) do
         [] ->
           {:error, :not_found}
 
@@ -555,7 +559,8 @@ defmodule SymmetryControl.Archive.PostgresFts do
         slug when is_binary(slug) and slug != "" ->
           case Scope.repository_for(scope.team_id, slug) do
             {:ok, %{repository_id: repository_id}} ->
-              {clauses ++ ["AND s.repository_id = $#{next}::uuid"], values ++ [UUID.dump(repository_id)], next + 1}
+              {clauses ++ ["AND s.repository_id = $#{next}::uuid"], values ++ [SymmetryControl.UUID.dump(repository_id)],
+               next + 1}
 
             {:error, _} ->
               {clauses ++ ["AND FALSE"], values, next}
@@ -581,7 +586,8 @@ defmodule SymmetryControl.Archive.PostgresFts do
         slug when is_binary(slug) and slug != "" ->
           case Scope.repository_for(scope.team_id, slug) do
             {:ok, %{project_id: project_id}} ->
-              {clauses ++ ["AND n.project_id = $#{next}::uuid"], values ++ [UUID.dump(project_id)], next + 1}
+              {clauses ++ ["AND n.project_id = $#{next}::uuid"], values ++ [SymmetryControl.UUID.dump(project_id)],
+               next + 1}
 
             {:error, _} ->
               {clauses ++ ["AND FALSE"], values, next}

@@ -7,7 +7,7 @@ defmodule SymmetryControl.Workrooms.ClaimsTest do
 
   alias Ecto.Adapters.SQL.Sandbox
   alias SymmetryControl.Repo
-  alias SymmetryControl.Workrooms
+  alias SymmetryControl.Worktrees.WriterLock
 
   setup do
     user = user()
@@ -31,28 +31,31 @@ defmodule SymmetryControl.Workrooms.ClaimsTest do
     run2 = run(ctx.instance, ctx.user, ctx.room)
 
     assert {:ok, first} =
-             Workrooms.acquire_claim(ctx.worktree, instance_credential(ctx.instance), %{
+             WriterLock.acquire!(ctx.worktree, instance_credential(ctx.instance), %{
                run_id: run1.run_id,
                claim_id: run1.claim_id,
-               generation: 1
+               generation: 1,
+               runtime_epoch: 0
              })
 
     refute first.replayed
 
     assert {:ok, replay} =
-             Workrooms.acquire_claim(ctx.worktree, instance_credential(ctx.instance), %{
+             WriterLock.acquire!(ctx.worktree, instance_credential(ctx.instance), %{
                run_id: run1.run_id,
                claim_id: run1.claim_id,
-               generation: 1
+               generation: 1,
+               runtime_epoch: 0
              })
 
     assert replay.replayed
 
     assert {:error, :worktree_claimed} =
-             Workrooms.acquire_claim(ctx.worktree, instance_credential(ctx.instance), %{
+             WriterLock.acquire!(ctx.worktree, instance_credential(ctx.instance), %{
                run_id: run2.run_id,
                claim_id: run2.claim_id,
-               generation: 1
+               generation: 1,
+               runtime_epoch: 0
              })
   end
 
@@ -69,10 +72,11 @@ defmodule SymmetryControl.Workrooms.ClaimsTest do
           Sandbox.allow(Repo, parent, self())
 
           result =
-            Workrooms.acquire_claim(ctx.worktree, instance_credential, %{
+            WriterLock.acquire!(ctx.worktree, instance_credential, %{
               run_id: run.run_id,
               claim_id: run.claim_id,
-              generation: 1
+              generation: 1,
+              runtime_epoch: 0
             })
 
           {run.run_id, result}
@@ -88,7 +92,7 @@ defmodule SymmetryControl.Workrooms.ClaimsTest do
     assert length(failures) == 1
 
     {winner_run_id, _ok} = hd(successes)
-    claim = Workrooms.fetch_claim(ctx.instance.id, ctx.worktree)
+    claim = WriterLock.fetch(ctx.instance.id, ctx.worktree)
     assert claim.owner_run_id == winner_run_id
   end
 
@@ -97,14 +101,15 @@ defmodule SymmetryControl.Workrooms.ClaimsTest do
     run2 = run(ctx.instance, ctx.user, ctx.room)
 
     {:ok, _} =
-      Workrooms.acquire_claim(ctx.worktree, instance_credential(ctx.instance), %{
+      WriterLock.acquire!(ctx.worktree, instance_credential(ctx.instance), %{
         run_id: run1.run_id,
         claim_id: run1.claim_id,
-        generation: 1
+        generation: 1,
+        runtime_epoch: 0
       })
 
     assert {:error, :unproven_stop} =
-             Workrooms.release_claim(ctx.worktree, instance_credential(ctx.instance), %{
+             WriterLock.release!(ctx.worktree, instance_credential(ctx.instance), %{
                run_id: run1.run_id,
                claim_id: run1.claim_id,
                generation: 1,
@@ -114,58 +119,176 @@ defmodule SymmetryControl.Workrooms.ClaimsTest do
     proof = %{"wait_stopped" => true, "os_mechanism" => "windows_job_object"}
 
     assert {:ok, released} =
-             Workrooms.release_claim(ctx.worktree, instance_credential(ctx.instance), %{
+             WriterLock.release!(ctx.worktree, instance_credential(ctx.instance), %{
                run_id: run1.run_id,
                claim_id: run1.claim_id,
                generation: 1,
+               runtime_epoch: 0,
                stop_proof: proof
              })
 
     refute released.replayed
 
     assert {:ok, replay} =
-             Workrooms.release_claim(ctx.worktree, instance_credential(ctx.instance), %{
+             WriterLock.release!(ctx.worktree, instance_credential(ctx.instance), %{
                run_id: run1.run_id,
                claim_id: run1.claim_id,
                generation: 1,
+               runtime_epoch: 0,
                stop_proof: proof
              })
 
     assert replay.replayed
 
     assert {:ok, _} =
-             Workrooms.acquire_claim(ctx.worktree, instance_credential(ctx.instance), %{
+             WriterLock.acquire!(ctx.worktree, instance_credential(ctx.instance), %{
                run_id: run2.run_id,
                claim_id: run2.claim_id,
-               generation: 1
+               generation: 1,
+               runtime_epoch: 0
              })
 
     assert {:error, :worktree_claim_not_owned} =
-             Workrooms.release_claim(ctx.worktree, instance_credential(ctx.instance), %{
+             WriterLock.release!(ctx.worktree, instance_credential(ctx.instance), %{
+               run_id: run1.run_id,
+               claim_id: run1.claim_id,
+               generation: 1,
+               runtime_epoch: 0,
+               stop_proof: proof
+             })
+
+    assert WriterLock.fetch(ctx.instance.id, ctx.worktree).owner_run_id == run2.run_id
+  end
+
+  test "release without runtime_epoch fails closed instead of matching an epoch-0 claim", ctx do
+    run1 = run(ctx.instance, ctx.user, ctx.room)
+
+    assert {:ok, _} =
+             WriterLock.acquire!(ctx.worktree, instance_credential(ctx.instance), %{
+               run_id: run1.run_id,
+               claim_id: run1.claim_id,
+               generation: 1,
+               runtime_epoch: 0
+             })
+
+    proof = %{"wait_stopped" => true, "os_mechanism" => "windows_job_object"}
+
+    assert {:error, :invalid_fence} =
+             WriterLock.release!(ctx.worktree, instance_credential(ctx.instance), %{
                run_id: run1.run_id,
                claim_id: run1.claim_id,
                generation: 1,
                stop_proof: proof
              })
 
-    assert Workrooms.fetch_claim(ctx.instance.id, ctx.worktree).owner_run_id == run2.run_id
+    assert {:error, :invalid_fence} =
+             WriterLock.release!(ctx.worktree, instance_credential(ctx.instance), %{
+               run_id: run1.run_id,
+               claim_id: run1.claim_id,
+               generation: 1,
+               runtime_epoch: nil,
+               stop_proof: proof
+             })
+
+    assert WriterLock.fetch(ctx.instance.id, ctx.worktree).owner_run_id == run1.run_id
+
+    # The exact same request with the proven epoch still releases the claim.
+    assert {:ok, _} =
+             WriterLock.release!(ctx.worktree, instance_credential(ctx.instance), %{
+               run_id: run1.run_id,
+               claim_id: run1.claim_id,
+               generation: 1,
+               runtime_epoch: 0,
+               stop_proof: proof
+             })
+
+    assert WriterLock.fetch(ctx.instance.id, ctx.worktree).owner_run_id == nil
+  end
+
+  test "release rejects a stop proof receipt the stored owner fence never bound", ctx do
+    bound_task =
+      task(ctx.project, ctx.user, %{host_instance_id: ctx.instance.id, worktree_id: ctx.worktree})
+
+    run1 = run(ctx.instance, ctx.user, ctx.room)
+    launch_id = "launch-" <> run1.run_id
+    receipt_id = "rcpt-" <> run1.run_id
+
+    assert {:ok, _} =
+             WriterLock.acquire!(ctx.worktree, instance_credential(ctx.instance), %{
+               run_id: run1.run_id,
+               claim_id: run1.claim_id,
+               generation: 1,
+               runtime_epoch: 0,
+               owner_session_id: run1.harness_session_id,
+               launch_id: launch_id,
+               receipt_id: receipt_id
+             })
+
+    Repo.update_all(
+      from(t in "tasks", where: t.id == type(^bound_task, :binary_id)),
+      set: [pausing_until_stop_of_run_id: Ecto.UUID.dump!(run1.run_id)]
+    )
+
+    # The HTTP release contract carries `receipt_id` only inside `stop_proof`, so this request
+    # passes `nil` at the top level: a same-launch proof with another receipt must still fail
+    # closed and leave both the physical claim and the pausing barrier in place.
+    forged_proof = %{
+      "wait_stopped" => true,
+      "os_mechanism" => "windows_job_object",
+      "launch_id" => launch_id,
+      "receipt_id" => "rcpt-forged"
+    }
+
+    assert {:error, :ownership_lost} =
+             WriterLock.release!(ctx.worktree, instance_credential(ctx.instance), %{
+               run_id: run1.run_id,
+               claim_id: run1.claim_id,
+               generation: 1,
+               runtime_epoch: 0,
+               owner_session_id: run1.harness_session_id,
+               launch_id: launch_id,
+               stop_proof: forged_proof
+             })
+
+    claim = WriterLock.fetch(ctx.instance.id, ctx.worktree)
+    assert claim.owner_run_id == run1.run_id
+    assert claim.owner_fence["receipt_id"] == receipt_id
+    assert pausing_run_id(bound_task) == Ecto.UUID.dump!(run1.run_id)
+
+    # The receipt the stored owner fence was written with still releases claim and barrier.
+    assert {:ok, released} =
+             WriterLock.release!(ctx.worktree, instance_credential(ctx.instance), %{
+               run_id: run1.run_id,
+               claim_id: run1.claim_id,
+               generation: 1,
+               runtime_epoch: 0,
+               owner_session_id: run1.harness_session_id,
+               launch_id: launch_id,
+               stop_proof: %{forged_proof | "receipt_id" => receipt_id}
+             })
+
+    refute released.replayed
+    assert WriterLock.fetch(ctx.instance.id, ctx.worktree).owner_run_id == nil
+    assert pausing_run_id(bound_task) == nil
   end
 
   test "a stale generation cannot acquire and an active switch blocks admission", ctx do
     run1 = run(ctx.instance, ctx.user, ctx.room)
 
     assert {:ok, _} =
-             Workrooms.acquire_claim(ctx.worktree, instance_credential(ctx.instance), %{
+             WriterLock.acquire!(ctx.worktree, instance_credential(ctx.instance), %{
                run_id: run1.run_id,
                claim_id: run1.claim_id,
-               generation: 1
+               generation: 1,
+               runtime_epoch: 0
              })
 
     assert {:error, :ownership_lost} =
-             Workrooms.acquire_claim(ctx.worktree, instance_credential(ctx.instance), %{
+             WriterLock.acquire!(ctx.worktree, instance_credential(ctx.instance), %{
                run_id: run1.run_id,
                claim_id: run1.claim_id,
-               generation: 2
+               generation: 2,
+               runtime_epoch: 0
              })
 
     Repo.update_all(
@@ -178,10 +301,32 @@ defmodule SymmetryControl.Workrooms.ClaimsTest do
     run2 = run(ctx.instance, ctx.user, ctx.room)
 
     assert {:error, :switch_in_progress} =
-             Workrooms.acquire_claim(ctx.worktree, instance_credential(ctx.instance), %{
+             WriterLock.acquire!(ctx.worktree, instance_credential(ctx.instance), %{
                run_id: run2.run_id,
                claim_id: run2.claim_id,
-               generation: 1
+               generation: 1,
+               runtime_epoch: 0
              })
+  end
+
+  test "readonly runs cannot acquire the physical writer lock", ctx do
+    ro_run = run(ctx.instance, ctx.user, ctx.room, %{access_mode: "readonly"})
+
+    assert {:error, :run_not_writer} =
+             WriterLock.acquire!(ctx.worktree, instance_credential(ctx.instance), %{
+               run_id: ro_run.run_id,
+               claim_id: ro_run.claim_id,
+               generation: 1,
+               runtime_epoch: 0
+             })
+  end
+
+  defp pausing_run_id(task_id) do
+    Repo.one(
+      from(t in "tasks",
+        where: t.id == type(^task_id, :binary_id),
+        select: t.pausing_until_stop_of_run_id
+      )
+    )
   end
 end

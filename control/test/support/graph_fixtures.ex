@@ -8,8 +8,9 @@ defmodule SymmetryControl.GraphFixtures do
   alias SymmetryControl.Accounts.Token
   alias SymmetryControl.Gdd.Intents
   alias SymmetryControl.Repo
-  alias SymmetryControl.Workrooms
-  alias SymmetryControl.Workrooms.Support
+  alias SymmetryControl.UUID
+  alias SymmetryControl.Workrooms.Steering
+  alias SymmetryControl.Worktrees.WriterLock
 
   def project do
     team = Accounts.ensure_team!()
@@ -63,8 +64,8 @@ defmodule SymmetryControl.GraphFixtures do
         driver_user_id: Ecto.UUID.dump!(user.id),
         driver_revision: Map.get(attrs, :driver_revision, 1),
         mode_generation: Map.get(attrs, :mode_generation, 1),
-        host_instance_id: Support.dump_uuid(Map.get(attrs, :host_instance_id)),
-        worktree_id: Support.dump_uuid(Map.get(attrs, :worktree_id))
+        host_instance_id: UUID.dump(Map.get(attrs, :host_instance_id)),
+        worktree_id: UUID.dump(Map.get(attrs, :worktree_id))
       }
     ])
 
@@ -88,7 +89,7 @@ defmodule SymmetryControl.GraphFixtures do
       %{
         id: Ecto.UUID.dump!(id),
         project_id: Ecto.UUID.dump!(project_id),
-        task_id: Support.dump_uuid(Map.get(attrs, :task_id)),
+        task_id: UUID.dump(Map.get(attrs, :task_id)),
         max_agent_hops: max_hops,
         agent_hops_remaining: max_hops,
         default_agent_profile: Map.get(attrs, :default_agent_profile, "codex")
@@ -122,14 +123,14 @@ defmodule SymmetryControl.GraphFixtures do
     claim_id = Ecto.UUID.generate()
     request_id = Ecto.UUID.generate()
     run_token = Token.random("sym_run_", 32)
-    session_id = Ecto.UUID.generate()
+    session_id = "session-" <> run_id
     cause_seq = Map.get(attrs, :cause_event_seq, System.unique_integer([:positive]))
 
     Repo.insert_all("execution_requests", [
       %{
         id: Ecto.UUID.dump!(request_id),
         workroom_id: Ecto.UUID.dump!(workroom_id),
-        task_id: Support.dump_uuid(Map.get(attrs, :task_id)),
+        task_id: UUID.dump(Map.get(attrs, :task_id)),
         kind: Map.get(attrs, :kind, "chat_turn"),
         disposition: Map.get(attrs, :disposition, "wake"),
         access_mode: Map.get(attrs, :access_mode, "writer"),
@@ -171,6 +172,7 @@ defmodule SymmetryControl.GraphFixtures do
       run_token: run_token,
       claim_id: claim_id,
       request_id: request_id,
+      harness_session_id: session_id,
       instance: instance,
       user: owner_user,
       workroom_id: workroom_id
@@ -223,9 +225,9 @@ defmodule SymmetryControl.GraphFixtures do
     }
 
     {:ok, _dispatch} =
-      Workrooms.start_turn(run.run_id, run_credential(run), Map.put(base_attrs, :dispatch_only, true))
+      Steering.start_turn(run.run_id, run_credential(run), Map.put(base_attrs, :dispatch_only, true))
 
-    {:ok, receipt} = Workrooms.start_turn(run.run_id, run_credential(run), base_attrs)
+    {:ok, receipt} = Steering.start_turn(run.run_id, run_credential(run), base_attrs)
 
     receipt
   end
@@ -256,12 +258,12 @@ defmodule SymmetryControl.GraphFixtures do
 
   def claim(instance, worktree_id, run) do
     {:ok, receipt} =
-      Workrooms.acquire_claim(worktree_id, instance_credential(instance), %{
+      WriterLock.acquire!(worktree_id, instance_credential(instance), %{
         run_id: run.run_id,
         claim_id: run.claim_id,
         generation: 1,
         runtime_epoch: 0,
-        owner_session_id: "session-" <> run.run_id,
+        owner_session_id: run.harness_session_id,
         launch_id: "launch-" <> run.run_id,
         receipt_id: "rcpt-" <> run.run_id
       })

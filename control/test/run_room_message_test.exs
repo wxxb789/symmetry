@@ -3,7 +3,7 @@ defmodule SymmetryControlWeb.RunRoomMessageTest do
 
   import SymmetryControl.GraphFixtures
 
-  alias SymmetryControl.Workrooms
+  alias SymmetryControl.Workrooms.Messages
 
   test "a stale room cut publishes the catalogued conflict envelope", %{conn: conn} do
     alice = user()
@@ -15,7 +15,7 @@ defmodule SymmetryControlWeb.RunRoomMessageTest do
 
     # A concurrent human message advances the locked room watermark past the run's observed cut,
     # so the very next agent reply is stale by exactly that sequence.
-    {:ok, _human} = Workrooms.post_message(room, user_credential(alice), %{body: "newer", client_msg_id: "newer-1"})
+    {:ok, _human} = Messages.post_message(room, user_credential(alice), %{body: "newer", client_msg_id: "newer-1"})
 
     response =
       conn

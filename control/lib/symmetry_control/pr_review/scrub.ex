@@ -4,7 +4,7 @@ defmodule SymmetryControl.PrReview.Scrub do
   pre-egress credential scrubbing shared by `PrReview.Packet` and `PrReview.Reviewer`.
   """
 
-  alias SymmetryControl.Workrooms.Support
+  alias SymmetryControl.Text
 
   @max_diff_bytes 262_144
   @max_file_bytes 65_536
@@ -426,7 +426,7 @@ defmodule SymmetryControl.PrReview.Scrub do
     marker = "\n[truncated at #{@max_diff_bytes} bytes]\n"
 
     if byte_size(diff) > @max_diff_bytes do
-      Support.truncate_utf8_bytes(diff, @max_diff_bytes - byte_size(marker)) <> marker
+      Text.truncate_utf8_bytes(diff, @max_diff_bytes - byte_size(marker)) <> marker
     else
       diff
     end
@@ -443,7 +443,7 @@ defmodule SymmetryControl.PrReview.Scrub do
       |> String.replace("</untrusted-pr-data>", "&lt;/untrusted-pr-data&gt;")
       |> String.replace("<untrusted-pr-data>", "&lt;untrusted-pr-data&gt;")
       |> String.replace("</exported-pr-packet>", "&lt;/exported-pr-packet&gt;")
-      |> Support.truncate_utf8_bytes(limit)
+      |> Text.truncate_utf8_bytes(limit)
     end
 
     open_tag = "<untrusted-pr-data>\n"

@@ -7,7 +7,12 @@ defmodule SymmetryControl.Workrooms.R11FixesTest do
 
   alias SymmetryControl.Accounts.Credential
   alias SymmetryControl.Repo
-  alias SymmetryControl.Workrooms
+  alias SymmetryControl.Workrooms.Admission
+  alias SymmetryControl.Workrooms.Approvals
+  alias SymmetryControl.Workrooms.Messages
+  alias SymmetryControl.Workrooms.Redaction
+  alias SymmetryControl.Workrooms.Steering
+  alias SymmetryControl.Workrooms.Switches
 
   setup do
     alice = user(%{"email" => "alice-r11@example.com"})
@@ -40,7 +45,8 @@ defmodule SymmetryControl.Workrooms.R11FixesTest do
     app_id = Ecto.UUID.generate()
 
     assert {:ok, created_app} =
-             Workrooms.request_approval(ctx.room_a, r_app.run_id, instance_credential(ctx.inst_a), %{
+             Approvals.request(ctx.room_a, r_app.run_id, instance_credential(ctx.inst_a), %{
+               runtime_epoch: 0,
                turn_id: t_app.turn_id,
                approval_id: app_id,
                payload: %{"tool" => "bash", "cmd" => "ls"}
@@ -49,7 +55,7 @@ defmodule SymmetryControl.Workrooms.R11FixesTest do
     assert created_app.state == "pending"
 
     {:ok, _sw} =
-      Workrooms.initiate_switch(ctx.task_a, user_credential(ctx.alice), %{
+      Switches.initiate(ctx.task_a, user_credential(ctx.alice), %{
         from_run_id: r_app.run_id,
         to_agent_profile: "claude_code",
         expected_driver_revision: 1
@@ -66,7 +72,8 @@ defmodule SymmetryControl.Workrooms.R11FixesTest do
     )
 
     assert {:ok, replayed_expired} =
-             Workrooms.request_approval(ctx.room_a, r_app.run_id, instance_credential(ctx.inst_a), %{
+             Approvals.request(ctx.room_a, r_app.run_id, instance_credential(ctx.inst_a), %{
+               runtime_epoch: 0,
                turn_id: t_app.turn_id,
                approval_id: app_id,
                payload: %{"tool" => "bash", "cmd" => "ls"}
@@ -77,7 +84,8 @@ defmodule SymmetryControl.Workrooms.R11FixesTest do
     assert replayed_expired.decision == nil
 
     assert {:error, :idempotency_conflict} =
-             Workrooms.request_approval(ctx.room_a, r_app.run_id, instance_credential(ctx.inst_a), %{
+             Approvals.request(ctx.room_a, r_app.run_id, instance_credential(ctx.inst_a), %{
+               runtime_epoch: 0,
                turn_id: t_app.turn_id,
                approval_id: app_id,
                payload: %{"tool" => "bash", "cmd" => "rm -rf /"}
@@ -92,12 +100,12 @@ defmodule SymmetryControl.Workrooms.R11FixesTest do
     room_q1 = workroom(ctx.project, %{task_id: task_q1, max_agent_hops: 3})
 
     {:ok, m_q1} =
-      Workrooms.post_message(room_q1, user_credential(ctx.alice), %{
+      Messages.post_message(room_q1, user_credential(ctx.alice), %{
         body: "@codex secret-before-dispatch",
         client_msg_id: "r11-q1"
       })
 
-    {:ok, adm_q1} = Workrooms.admit_next(room_q1, instance_credential(ctx.inst_a))
+    {:ok, adm_q1} = Admission.admit_next(room_q1, instance_credential(ctx.inst_a))
 
     q1_cred = %Credential{
       kind: :run_token,
@@ -107,10 +115,11 @@ defmodule SymmetryControl.Workrooms.R11FixesTest do
       raw_token: adm_q1["run_token"]
     }
 
-    {:ok, _} = Workrooms.redact(room_q1, user_credential(ctx.alice), m_q1.seq, "secret", "r11-redact-before")
+    {:ok, _} = Redaction.redact(room_q1, user_credential(ctx.alice), m_q1.seq, "secret", "r11-redact-before")
 
     assert {:error, :stale_redaction_version} =
-             Workrooms.start_turn(adm_q1["run_id"], q1_cred, %{
+             Steering.start_turn(adm_q1["run_id"], q1_cred, %{
+               runtime_epoch: 0,
                turn_id: "turn-q1",
                steer_mode: "native_mid_turn",
                seed_room_seq: adm_q1["seed_room_seq"],
@@ -133,12 +142,12 @@ defmodule SymmetryControl.Workrooms.R11FixesTest do
     room_q2 = workroom(ctx.project, %{task_id: task_q2, max_agent_hops: 3})
 
     {:ok, m_q2} =
-      Workrooms.post_message(room_q2, user_credential(ctx.alice), %{
+      Messages.post_message(room_q2, user_credential(ctx.alice), %{
         body: "@codex secret-after-dispatch",
         client_msg_id: "r11-q2"
       })
 
-    {:ok, adm_q2} = Workrooms.admit_next(room_q2, instance_credential(ctx.inst_a))
+    {:ok, adm_q2} = Admission.admit_next(room_q2, instance_credential(ctx.inst_a))
 
     q2_cred = %Credential{
       kind: :run_token,
@@ -157,7 +166,8 @@ defmodule SymmetryControl.Workrooms.R11FixesTest do
               canonical_seed_json: canonical_seed_json,
               seed_sha256: dispatch_sha
             }} =
-             Workrooms.start_turn(adm_q2["run_id"], q2_cred, %{
+             Steering.start_turn(adm_q2["run_id"], q2_cred, %{
+               runtime_epoch: 0,
                turn_id: "turn-q2",
                steer_mode: "native_mid_turn",
                seed_room_seq: adm_q2["seed_room_seq"],
@@ -199,10 +209,11 @@ defmodule SymmetryControl.Workrooms.R11FixesTest do
              )
 
     # Quarantine commits AFTER dispatch authorization -> StartTurn MUST fail closed!
-    {:ok, _} = Workrooms.redact(room_q2, user_credential(ctx.alice), m_q2.seq, "secret", "r11-redact-after")
+    {:ok, _} = Redaction.redact(room_q2, user_credential(ctx.alice), m_q2.seq, "secret", "r11-redact-after")
 
     assert {:error, :stale_redaction_version} =
-             Workrooms.start_turn(adm_q2["run_id"], q2_cred, %{
+             Steering.start_turn(adm_q2["run_id"], q2_cred, %{
+               runtime_epoch: 0,
                turn_id: "turn-q2",
                steer_mode: "native_mid_turn",
                seed_room_seq: adm_q2["seed_room_seq"],
@@ -225,12 +236,12 @@ defmodule SymmetryControl.Workrooms.R11FixesTest do
     room_q3 = workroom(ctx.project, %{task_id: task_q3, max_agent_hops: 3})
 
     {:ok, _} =
-      Workrooms.post_message(room_q3, user_credential(ctx.alice), %{
+      Messages.post_message(room_q3, user_credential(ctx.alice), %{
         body: "@codex verify turn dispatch binding",
         client_msg_id: "r12-q3"
       })
 
-    {:ok, adm_q3} = Workrooms.admit_next(room_q3, instance_credential(ctx.inst_a))
+    {:ok, adm_q3} = Admission.admit_next(room_q3, instance_credential(ctx.inst_a))
 
     q3_cred = %Credential{
       kind: :run_token,
@@ -242,7 +253,8 @@ defmodule SymmetryControl.Workrooms.R11FixesTest do
 
     # Final StartTurn with NO prior dispatch_only commit -> :dispatch_required
     assert {:error, :dispatch_required} =
-             Workrooms.start_turn(adm_q3["run_id"], q3_cred, %{
+             Steering.start_turn(adm_q3["run_id"], q3_cred, %{
+               runtime_epoch: 0,
                turn_id: "turn-q3-first",
                steer_mode: "unsupported",
                seed_room_seq: adm_q3["seed_room_seq"],
@@ -259,7 +271,8 @@ defmodule SymmetryControl.Workrooms.R11FixesTest do
 
     # Commit dispatch_only for turn-q3-first
     assert {:ok, %{authorized: true, turn_id: "turn-q3-first"}} =
-             Workrooms.start_turn(adm_q3["run_id"], q3_cred, %{
+             Steering.start_turn(adm_q3["run_id"], q3_cred, %{
+               runtime_epoch: 0,
                turn_id: "turn-q3-first",
                steer_mode: "unsupported",
                seed_room_seq: adm_q3["seed_room_seq"],
@@ -277,7 +290,8 @@ defmodule SymmetryControl.Workrooms.R11FixesTest do
 
     # A different turn_id on the same run/version MUST NOT activate or clear turn-q3-first's dispatch marker!
     assert {:error, :turn_mismatch} =
-             Workrooms.start_turn(adm_q3["run_id"], q3_cred, %{
+             Steering.start_turn(adm_q3["run_id"], q3_cred, %{
+               runtime_epoch: 0,
                turn_id: "turn-q3-impostor",
                steer_mode: "unsupported",
                seed_room_seq: adm_q3["seed_room_seq"],
@@ -301,7 +315,8 @@ defmodule SymmetryControl.Workrooms.R11FixesTest do
            ) == "turn-q3-first"
 
     assert {:ok, %{replayed: false, turn_id: "turn-q3-first"}} =
-             Workrooms.start_turn(adm_q3["run_id"], q3_cred, %{
+             Steering.start_turn(adm_q3["run_id"], q3_cred, %{
+               runtime_epoch: 0,
                turn_id: "turn-q3-first",
                steer_mode: "unsupported",
                seed_room_seq: adm_q3["seed_room_seq"],
@@ -318,7 +333,8 @@ defmodule SymmetryControl.Workrooms.R11FixesTest do
 
     # Idempotent replay of the already-active turn succeeds without a fresh dispatch marker.
     assert {:ok, %{replayed: true, turn_id: "turn-q3-first"}} =
-             Workrooms.start_turn(adm_q3["run_id"], q3_cred, %{
+             Steering.start_turn(adm_q3["run_id"], q3_cred, %{
+               runtime_epoch: 0,
                turn_id: "turn-q3-first",
                steer_mode: "unsupported",
                seed_room_seq: adm_q3["seed_room_seq"],
@@ -336,7 +352,8 @@ defmodule SymmetryControl.Workrooms.R11FixesTest do
     # Settle turn-q3-first -> run stays `running` with `active_turn_id == nil`.
     # Attempting a SECOND turn on the running run WITHOUT `dispatch_only` MUST reject `:dispatch_required`!
     {:ok, _settled} =
-      Workrooms.publish_reply(room_q3, adm_q3["run_id"], q3_cred, %{
+      Messages.publish_reply(room_q3, adm_q3["run_id"], q3_cred, %{
+        runtime_epoch: 0,
         turn_id: "turn-q3-first",
         body: "first turn done",
         claim_id: adm_q3["claim_id"],
@@ -344,7 +361,8 @@ defmodule SymmetryControl.Workrooms.R11FixesTest do
       })
 
     assert {:error, :dispatch_required} =
-             Workrooms.start_turn(adm_q3["run_id"], q3_cred, %{
+             Steering.start_turn(adm_q3["run_id"], q3_cred, %{
+               runtime_epoch: 0,
                turn_id: "turn-q3-second-no-dispatch",
                steer_mode: "unsupported",
                redaction_version: adm_q3["redaction_version"],
@@ -354,7 +372,8 @@ defmodule SymmetryControl.Workrooms.R11FixesTest do
 
     # Committing `dispatch_only` for the second turn then permits activation cleanly.
     assert {:ok, %{authorized: true, turn_id: "turn-q3-second"}} =
-             Workrooms.start_turn(adm_q3["run_id"], q3_cred, %{
+             Steering.start_turn(adm_q3["run_id"], q3_cred, %{
+               runtime_epoch: 0,
                turn_id: "turn-q3-second",
                steer_mode: "unsupported",
                redaction_version: adm_q3["redaction_version"],
@@ -364,7 +383,8 @@ defmodule SymmetryControl.Workrooms.R11FixesTest do
              })
 
     assert {:ok, %{replayed: false, turn_id: "turn-q3-second"}} =
-             Workrooms.start_turn(adm_q3["run_id"], q3_cred, %{
+             Steering.start_turn(adm_q3["run_id"], q3_cred, %{
+               runtime_epoch: 0,
                turn_id: "turn-q3-second",
                steer_mode: "unsupported",
                redaction_version: adm_q3["redaction_version"],
@@ -378,7 +398,8 @@ defmodule SymmetryControl.Workrooms.R11FixesTest do
     {sw_s, adm_s, s_cred, room_s} = setup_switch_wake(ctx, "silent-claude-77")
 
     {:ok, _} =
-      Workrooms.start_turn(adm_s["run_id"], s_cred, %{
+      Steering.start_turn(adm_s["run_id"], s_cred, %{
+        runtime_epoch: 0,
         turn_id: "turn-silent-b",
         steer_mode: "unsupported",
         seed_room_seq: adm_s["seed_room_seq"],
@@ -395,7 +416,8 @@ defmodule SymmetryControl.Workrooms.R11FixesTest do
       })
 
     {:ok, _} =
-      Workrooms.start_turn(adm_s["run_id"], s_cred, %{
+      Steering.start_turn(adm_s["run_id"], s_cred, %{
+        runtime_epoch: 0,
         turn_id: "turn-silent-b",
         steer_mode: "unsupported",
         seed_room_seq: adm_s["seed_room_seq"],
@@ -414,7 +436,8 @@ defmodule SymmetryControl.Workrooms.R11FixesTest do
     sha_s = String.duplicate("1", 64)
 
     {:ok, silent_ack} =
-      Workrooms.publish_reply(room_s, adm_s["run_id"], s_cred, %{
+      Messages.publish_reply(room_s, adm_s["run_id"], s_cred, %{
+        runtime_epoch: 0,
         turn_id: "turn-silent-b",
         body: "NO_REPLY",
         claim_id: adm_s["claim_id"],
@@ -434,7 +457,7 @@ defmodule SymmetryControl.Workrooms.R11FixesTest do
     assert silent_ack.silent == true
 
     assert {:ok, %{"resumed" => true}} =
-             Workrooms.record_switch_resumed(sw_s.switch_id, instance_credential(ctx.inst_b), %{
+             Switches.record_resumed(sw_s.switch_id, instance_credential(ctx.inst_b), %{
                run_id: adm_s["run_id"],
                turn_id: "turn-silent-b",
                native_session_id: "silent-claude-77",
@@ -445,7 +468,8 @@ defmodule SymmetryControl.Workrooms.R11FixesTest do
     {sw_h, adm_h, h_cred, room_h} = setup_switch_wake(ctx, "held-claude-88")
 
     {:ok, _} =
-      Workrooms.start_turn(adm_h["run_id"], h_cred, %{
+      Steering.start_turn(adm_h["run_id"], h_cred, %{
+        runtime_epoch: 0,
         turn_id: "turn-held-b",
         steer_mode: "unsupported",
         seed_room_seq: adm_h["seed_room_seq"],
@@ -462,7 +486,8 @@ defmodule SymmetryControl.Workrooms.R11FixesTest do
       })
 
     {:ok, _} =
-      Workrooms.start_turn(adm_h["run_id"], h_cred, %{
+      Steering.start_turn(adm_h["run_id"], h_cred, %{
+        runtime_epoch: 0,
         turn_id: "turn-held-b",
         steer_mode: "unsupported",
         seed_room_seq: adm_h["seed_room_seq"],
@@ -478,10 +503,11 @@ defmodule SymmetryControl.Workrooms.R11FixesTest do
       })
 
     # Advance room_seq so turn-held-b is stale and must settle via hold_stale_reply.
-    {:ok, _} = Workrooms.post_message(room_h, user_credential(ctx.bob), %{body: "newer", client_msg_id: "r11-held-bump"})
+    {:ok, _} = Messages.post_message(room_h, user_credential(ctx.bob), %{body: "newer", client_msg_id: "r11-held-bump"})
 
     assert {:ok, held_res} =
-             Workrooms.hold_stale_reply(room_h, adm_h["run_id"], h_cred, %{
+             Messages.hold_stale_reply(room_h, adm_h["run_id"], h_cred, %{
+               runtime_epoch: 0,
                turn_id: "turn-held-b",
                body: "stale draft reply",
                claim_id: adm_h["claim_id"],
@@ -492,7 +518,7 @@ defmodule SymmetryControl.Workrooms.R11FixesTest do
     assert held_res.state == "reconciling"
 
     assert {:ok, %{"resumed" => true}} =
-             Workrooms.record_switch_resumed(sw_h.switch_id, instance_credential(ctx.inst_b), %{
+             Switches.record_resumed(sw_h.switch_id, instance_credential(ctx.inst_b), %{
                run_id: adm_h["run_id"],
                turn_id: "turn-held-b",
                native_session_id: "held-claude-88",
@@ -503,7 +529,8 @@ defmodule SymmetryControl.Workrooms.R11FixesTest do
     {sw_bad, adm_bad, bad_cred, room_bad} = setup_switch_wake(ctx, "valid-claude-99")
 
     {:ok, _} =
-      Workrooms.start_turn(adm_bad["run_id"], bad_cred, %{
+      Steering.start_turn(adm_bad["run_id"], bad_cred, %{
+        runtime_epoch: 0,
         turn_id: "turn-bad-sess",
         steer_mode: "unsupported",
         seed_room_seq: adm_bad["seed_room_seq"],
@@ -520,7 +547,8 @@ defmodule SymmetryControl.Workrooms.R11FixesTest do
       })
 
     {:ok, _} =
-      Workrooms.start_turn(adm_bad["run_id"], bad_cred, %{
+      Steering.start_turn(adm_bad["run_id"], bad_cred, %{
+        runtime_epoch: 0,
         turn_id: "turn-bad-sess",
         steer_mode: "unsupported",
         seed_room_seq: adm_bad["seed_room_seq"],
@@ -536,7 +564,8 @@ defmodule SymmetryControl.Workrooms.R11FixesTest do
       })
 
     {:ok, pub_bad} =
-      Workrooms.publish_reply(room_bad, adm_bad["run_id"], bad_cred, %{
+      Messages.publish_reply(room_bad, adm_bad["run_id"], bad_cred, %{
+        runtime_epoch: 0,
         turn_id: "turn-bad-sess",
         body: "normal reply",
         claim_id: adm_bad["claim_id"],
@@ -554,7 +583,7 @@ defmodule SymmetryControl.Workrooms.R11FixesTest do
            ) == nil
 
     assert {:error, :invalid_fidelity} =
-             Workrooms.record_switch_resumed(sw_bad.switch_id, instance_credential(ctx.inst_b), %{
+             Switches.record_resumed(sw_bad.switch_id, instance_credential(ctx.inst_b), %{
                run_id: adm_bad["run_id"],
                turn_id: "turn-bad-sess",
                native_session_id: "valid-claude-99",
@@ -575,7 +604,8 @@ defmodule SymmetryControl.Workrooms.R11FixesTest do
     after_sha = String.duplicate("2", 64)
 
     assert {:ok, receipt} =
-             Workrooms.publish_reply(ctx.room_a, writer_run.run_id, run_credential(writer_run), %{
+             Messages.publish_reply(ctx.room_a, writer_run.run_id, run_credential(writer_run), %{
+               runtime_epoch: 0,
                turn_id: t_mut.turn_id,
                body: "Turn process exited with error: exit status 1",
                silence_intent: true,
@@ -607,7 +637,8 @@ defmodule SymmetryControl.Workrooms.R11FixesTest do
     t_clean_fail = start_turn(writer_run, %{turn_id: "turn-r14-fail-clean"})
 
     assert {:ok, clean_fail} =
-             Workrooms.publish_reply(ctx.room_a, writer_run.run_id, run_credential(writer_run), %{
+             Messages.publish_reply(ctx.room_a, writer_run.run_id, run_credential(writer_run), %{
+               runtime_epoch: 0,
                turn_id: t_clean_fail.turn_id,
                body: "Turn process exited with error: exit status 1",
                silence_intent: true,
@@ -641,7 +672,8 @@ defmodule SymmetryControl.Workrooms.R11FixesTest do
     t_ro_fail = start_turn(ro_run, %{turn_id: "turn-r14-ro-fail"})
 
     assert {:ok, ro_fail} =
-             Workrooms.publish_reply(ctx.room_a, ro_run.run_id, run_credential(ro_run), %{
+             Messages.publish_reply(ctx.room_a, ro_run.run_id, run_credential(ro_run), %{
+               runtime_epoch: 0,
                turn_id: t_ro_fail.turn_id,
                body: "Turn process exited with error: exit status 1",
                silence_intent: true,
@@ -661,7 +693,7 @@ defmodule SymmetryControl.Workrooms.R11FixesTest do
     claim(ctx.inst_b, wt, r1)
 
     {:ok, sw} =
-      Workrooms.initiate_switch(t, user_credential(ctx.bob), %{
+      Switches.initiate(t, user_credential(ctx.bob), %{
         from_run_id: r1.run_id,
         to_agent_profile: "claude_code",
         expected_driver_revision: 1
@@ -700,8 +732,8 @@ defmodule SymmetryControl.Workrooms.R11FixesTest do
     }
 
     {:ok, _} = SymmetryControl.Runs.record_stop_proof(sw.switch_id, stop_receipt, instance_credential(ctx.inst_b))
-    {:ok, comp} = Workrooms.complete_switch(sw.switch_id, instance_credential(ctx.inst_b), stop_receipt)
-    {:ok, adm} = Workrooms.admit_next(rm, instance_credential(ctx.inst_b), %{request_id: comp["wake_request_id"]})
+    {:ok, comp} = Switches.complete(sw.switch_id, instance_credential(ctx.inst_b), stop_receipt)
+    {:ok, adm} = Admission.admit_next(rm, instance_credential(ctx.inst_b), %{request_id: comp["wake_request_id"]})
 
     cred = %Credential{
       kind: :run_token,

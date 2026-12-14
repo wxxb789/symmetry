@@ -7,23 +7,28 @@ defmodule SymmetryControl.Workrooms.Threads do
   import Ecto.Query
 
   alias SymmetryControl.Accounts.Credential
+  alias SymmetryControl.Clock
+  alias SymmetryControl.Params
   alias SymmetryControl.Repo
+  alias SymmetryControl.UUID
+  alias SymmetryControl.Workrooms.Command
   alias SymmetryControl.Workrooms.EventLog
-  alias SymmetryControl.Workrooms.Support
+  alias SymmetryControl.Workrooms.Notify
+  alias SymmetryControl.Workrooms.RoomAccess
 
   @max_body_bytes 65_536
 
   @spec open_thread(String.t(), Credential.t(), map()) :: {:ok, map()} | {:error, term()}
   def open_thread(workroom_id, credential, attrs) do
     if credential.kind == :user_session do
-      root_seq = Support.attr(attrs, :root_event_seq)
+      root_seq = Params.get(attrs, :root_event_seq)
 
       if not is_integer(root_seq) or root_seq < 1 do
         {:error, :invalid_thread}
       else
         Repo.transaction(fn ->
-          {_task, room} = Support.lock_task_and_room!(workroom_id)
-          Support.authorize_room_member!(room, credential)
+          {_task, room} = Command.lock_task_and_room!(workroom_id)
+          RoomAccess.authorize_room_member!(room, credential)
 
           if root_seq > room.room_seq do
             Repo.rollback(:event_not_found)
@@ -38,7 +43,7 @@ defmodule SymmetryControl.Workrooms.Threads do
                 id: Ecto.UUID.dump!(id),
                 workroom_id: Ecto.UUID.dump!(room.id),
                 root_event_seq: root_seq,
-                title: Support.attr(attrs, :title)
+                title: Params.get(attrs, :title)
               }
             ],
             on_conflict: :nothing
@@ -76,8 +81,8 @@ defmodule SymmetryControl.Workrooms.Threads do
   def subscribe_thread(workroom_id, thread_id, credential) do
     if credential.kind == :user_session do
       Repo.transaction(fn ->
-        {_task, room} = Support.lock_task_and_room!(workroom_id)
-        Support.authorize_room_member!(room, credential)
+        {_task, room} = Command.lock_task_and_room!(workroom_id)
+        RoomAccess.authorize_room_member!(room, credential)
         verified_thread_id = validate_thread!(room, thread_id)
 
         Repo.insert_all(
@@ -96,13 +101,13 @@ defmodule SymmetryControl.Workrooms.Threads do
   @spec summarize_thread(String.t(), String.t(), Credential.t(), map()) :: {:ok, map()} | {:error, term()}
   def summarize_thread(workroom_id, thread_id, credential, attrs) do
     if credential.kind == :user_session do
-      summary = Support.attr(attrs, :summary) || Support.attr(attrs, :body)
+      summary = Params.get(attrs, :summary) || Params.get(attrs, :body)
 
       if is_binary(summary) and byte_size(summary) > 0 and byte_size(summary) <= @max_body_bytes do
         result =
           Repo.transaction(fn ->
-            {_task, room} = Support.lock_task_and_room!(workroom_id)
-            Support.authorize_room_member!(room, credential)
+            {_task, room} = Command.lock_task_and_room!(workroom_id)
+            RoomAccess.authorize_room_member!(room, credential)
             verified_thread_id = validate_thread!(room, thread_id)
 
             event =
@@ -120,7 +125,7 @@ defmodule SymmetryControl.Workrooms.Threads do
           end)
 
         with {:ok, receipt} <- result do
-          EventLog.broadcast(receipt.event)
+          Notify.event(receipt.event)
           {:ok, receipt}
         end
       else
@@ -139,7 +144,7 @@ defmodule SymmetryControl.Workrooms.Threads do
 
     items =
       from(i in "user_inbox_items",
-        where: i.user_id == type(^Support.uuid!(user_id), :binary_id),
+        where: i.user_id == type(^UUID.cast!(user_id), :binary_id),
         order_by: [desc: i.inserted_at],
         limit: ^limit,
         select: %{
@@ -155,9 +160,9 @@ defmodule SymmetryControl.Workrooms.Threads do
       |> Repo.all()
       |> Enum.map(fn row ->
         %{
-          "id" => Support.uuid_string(row.id),
-          "workroom_id" => Support.uuid_string(row.workroom_id),
-          "thread_id" => Support.uuid_string(row.thread_id),
+          "id" => UUID.string(row.id),
+          "workroom_id" => UUID.string(row.workroom_id),
+          "thread_id" => UUID.string(row.thread_id),
           "event_seq" => row.event_seq,
           "kind" => row.kind,
           "read_at" => row.read_at && DateTime.to_iso8601(row.read_at),
@@ -179,9 +184,9 @@ defmodule SymmetryControl.Workrooms.Threads do
   """
   @spec update_plan_item(String.t(), Credential.t(), map()) :: {:ok, map()} | {:error, term()}
   def update_plan_item(workroom_id, %Credential{kind: :user_session} = credential, attrs) do
-    item_key = Support.attr(attrs, :item_key)
-    next_state = Support.attr(attrs, :state)
-    client_cmd_id = Support.attr(attrs, :client_command_id)
+    item_key = Params.get(attrs, :item_key)
+    next_state = Params.get(attrs, :state)
+    client_cmd_id = Params.get(attrs, :client_command_id)
 
     cond do
       not is_binary(item_key) or byte_size(item_key) not in 1..256 ->
@@ -191,95 +196,77 @@ defmodule SymmetryControl.Workrooms.Threads do
         {:error, :invalid_plan_state}
 
       true ->
-        req_digest =
-          SymmetryControl.CanonicalJson.sha256(%{
-            "workroom_id" => workroom_id,
-            "item_key" => item_key,
-            "state" => next_state
-          })
+        attrs = %{
+          client_command_id: client_cmd_id,
+          digest: %{"workroom_id" => workroom_id, "item_key" => item_key, "state" => next_state}
+        }
 
-        result =
-          Repo.transaction(fn ->
-            {task, room} = Support.lock_task_and_room!(workroom_id)
-            Support.authorize_room_member!(room, credential)
-            if is_nil(task), do: Repo.rollback(:task_required)
-
-            case Support.lookup_mutation_receipt(
-                   room.id,
-                   credential.user_id,
-                   "update_plan_item",
-                   client_cmd_id,
-                   req_digest
-                 ) do
-              :conflict ->
-                Repo.rollback(:idempotency_conflict)
-
-              {:replay, stored} ->
-                %{
-                  replayed: true,
-                  event: nil,
-                  event_seq: stored["event_seq"],
-                  plan: stored["plan"]
-                }
-
-              :none ->
-                case Repo.update_all(
-                       from(p in "task_plan_items",
-                         where: p.task_id == type(^task.id, :binary_id) and p.item_key == ^item_key
-                       ),
-                       set: [state: next_state, updated_at: Support.now()]
-                     ) do
-                  {1, _} ->
-                    items =
-                      from(p in "task_plan_items",
-                        where: p.task_id == type(^task.id, :binary_id),
-                        order_by: [asc: p.ordinal, asc: p.inserted_at],
-                        limit: 200,
-                        select: %{item_key: p.item_key, title: p.title, state: p.state, ordinal: p.ordinal}
-                      )
-                      |> Repo.all()
-                      |> Enum.map(fn item ->
-                        %{
-                          "item_key" => item.item_key,
-                          "title" => item.title,
-                          "state" => item.state,
-                          "ordinal" => item.ordinal
-                        }
-                      end)
-
-                    event =
-                      EventLog.append!(room, %{
-                        kind: "plan_updated",
-                        author_kind: "user",
-                        author_user_id: credential.user_id,
-                        payload: %{"items" => items, "updated_item_key" => item_key, "state" => next_state}
-                      })
-
-                    Support.store_mutation_receipt!(
-                      room.id,
-                      credential.user_id,
-                      "update_plan_item",
-                      client_cmd_id,
-                      req_digest,
-                      %{"event_seq" => event["seq"], "plan" => items}
-                    )
-
-                    %{replayed: false, event: event, event_seq: event["seq"], plan: items}
-
-                  _ ->
-                    Repo.rollback(:plan_item_not_found)
-                end
-            end
-          end)
-
-        with {:ok, receipt} <- result do
-          if receipt.event, do: EventLog.broadcast(receipt.event)
-          {:ok, receipt}
+        {:workroom, workroom_id}
+        |> Command.run(
+          credential,
+          "update_plan_item",
+          attrs,
+          fn ctx ->
+            RoomAccess.authorize_room_member!(ctx.room, credential)
+            if is_nil(ctx.task), do: Repo.rollback(:task_required)
+            :ok
+          end,
+          fn ctx -> apply_plan_item(ctx.task, ctx.room, credential, item_key, next_state) end
+        )
+        |> case do
+          {:ok, stored} -> {:ok, plan_receipt(stored)}
+          {:error, reason} -> {:error, reason}
         end
     end
   end
 
   def update_plan_item(_workroom_id, _credential, _attrs), do: {:error, :unauthorized_credential_class}
+
+  defp apply_plan_item(task, room, credential, item_key, next_state) do
+    case Repo.update_all(
+           from(p in "task_plan_items",
+             where: p.task_id == type(^task.id, :binary_id) and p.item_key == ^item_key
+           ),
+           set: [state: next_state, updated_at: Clock.now()]
+         ) do
+      {1, _} ->
+        items =
+          from(p in "task_plan_items",
+            where: p.task_id == type(^task.id, :binary_id),
+            order_by: [asc: p.ordinal, asc: p.inserted_at],
+            limit: 200,
+            select: %{item_key: p.item_key, title: p.title, state: p.state, ordinal: p.ordinal}
+          )
+          |> Repo.all()
+          |> Enum.map(fn item ->
+            %{"item_key" => item.item_key, "title" => item.title, "state" => item.state, "ordinal" => item.ordinal}
+          end)
+
+        event =
+          EventLog.append!(room, %{
+            kind: "plan_updated",
+            author_kind: "user",
+            author_user_id: credential.user_id,
+            payload: %{"items" => items, "updated_item_key" => item_key, "state" => next_state}
+          })
+
+        {%{"event_seq" => event["seq"], "plan" => items, "event" => event}, [{:event, event}]}
+
+      _ ->
+        Repo.rollback(:plan_item_not_found)
+    end
+  end
+
+  defp plan_receipt(stored) do
+    replayed = stored["replayed"] == true
+
+    %{
+      event: if(replayed, do: nil, else: stored["event"]),
+      event_seq: stored["event_seq"],
+      plan: stored["plan"] || [],
+      replayed: replayed
+    }
+  end
 
   @doc """
   Production write owner for `task_pinned_artifacts` (P2-09).
@@ -287,12 +274,12 @@ defmodule SymmetryControl.Workrooms.Threads do
   """
   @spec pin_artifact(String.t(), Credential.t(), map()) :: {:ok, map()} | {:error, term()}
   def pin_artifact(task_id, credential, attrs) do
-    key = Support.attr(attrs, :artifact_key)
-    title = Support.attr(attrs, :title)
-    kind = Support.attr(attrs, :kind, "note")
-    uri = Support.attr(attrs, :uri)
-    sha256 = Support.attr(attrs, :sha256)
-    metadata = Support.attr(attrs, :metadata, %{})
+    key = Params.get(attrs, :artifact_key)
+    title = Params.get(attrs, :title)
+    kind = Params.get(attrs, :kind, "note")
+    uri = Params.get(attrs, :uri)
+    sha256 = Params.get(attrs, :sha256)
+    metadata = Params.get(attrs, :metadata, %{})
 
     cond do
       credential.kind not in [:user_session, :instance_token] ->
@@ -312,8 +299,8 @@ defmodule SymmetryControl.Workrooms.Threads do
 
       true ->
         Repo.transaction(fn ->
-          {task, room} = Support.lock_task_and_room_by_task!(task_id)
-          Support.authorize_room_member!(room, credential)
+          {task, room} = Command.lock_task_and_room_by_task!(task_id)
+          RoomAccess.authorize_room_member!(room, credential)
 
           Repo.insert_all(
             "task_pinned_artifacts",
@@ -349,7 +336,7 @@ defmodule SymmetryControl.Workrooms.Threads do
   def validate_thread!(_room, ""), do: nil
 
   def validate_thread!(room, thread_id) do
-    case Support.cast_uuid(thread_id) do
+    case UUID.cast(thread_id) do
       {:ok, uuid} ->
         if Repo.one(
              from(t in "threads",
@@ -369,7 +356,7 @@ defmodule SymmetryControl.Workrooms.Threads do
 
   @spec notify_followers!(String.t(), String.t(), integer(), String.t() | nil) :: [String.t()]
   def notify_followers!(workroom_id, thread_id, event_seq, author_user_id) do
-    now = Support.now()
+    now = Clock.now()
 
     query =
       from(s in "thread_subscriptions",
@@ -384,7 +371,7 @@ defmodule SymmetryControl.Workrooms.Threads do
         query
       end
 
-    followers = query |> Repo.all() |> Enum.map(&Support.uuid_string/1)
+    followers = query |> Repo.all() |> Enum.map(&UUID.string/1)
 
     if followers != [] do
       Repo.update_all(
