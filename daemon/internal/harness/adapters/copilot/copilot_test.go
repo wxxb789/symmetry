@@ -169,6 +169,87 @@ func TestProbeProcessRunsLocalFakeCLI(t *testing.T) {
 	}
 }
 
+func TestDiscoverDegradesStartForIncompatibleCLI(t *testing.T) {
+	cases := []struct {
+		name      string
+		version   string
+		help      string
+		helpExit  int
+		wantStart bool
+	}{
+		{
+			name:      "compatible",
+			version:   fakeVersion,
+			help:      fakeHelp,
+			wantStart: true,
+		},
+		{
+			name:      "below version floor",
+			version:   "GitHub Copilot CLI 0.9.0.",
+			help:      fakeHelp,
+			wantStart: false,
+		},
+		{
+			name:      "missing required flags",
+			version:   fakeVersion,
+			help:      string(fixture(t, "copilot-help-limited.txt")),
+			wantStart: false,
+		},
+		{
+			name:      "help probe failed",
+			version:   fakeVersion,
+			help:      "unknown option",
+			helpExit:  2,
+			wantStart: false,
+		},
+	}
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			options := harness.Options{
+				Adapters:       []harness.Adapter{New()},
+				Candidates:     []harness.Kind{harness.Copilot},
+				WorkingDir:     t.TempDir(),
+				Env:            []string{"HOME=" + t.TempDir()},
+				Timeout:        3 * time.Second,
+				MaxOutputBytes: 1 << 20,
+				Lookup: func(name string) (string, bool) {
+					return "copilot", name == copilotBinary
+				},
+				Probe: func(_ context.Context, spec harness.ProbeSpec) (harness.ProbeOutput, error) {
+					switch spec.Args[0] {
+					case "--version":
+						return harness.ProbeOutput{Stdout: []byte(testCase.version)}, nil
+					case "--help":
+						if testCase.helpExit != 0 {
+							return harness.ProbeOutput{Stderr: []byte(testCase.help), ExitCode: testCase.helpExit}, nil
+						}
+						return harness.ProbeOutput{Stdout: []byte(testCase.help)}, nil
+					default:
+						return harness.ProbeOutput{ExitCode: 2}, nil
+					}
+				},
+			}
+			reports, err := harness.Discover(context.Background(), options)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(reports) != 1 {
+				t.Fatalf("reports = %d, want 1", len(reports))
+			}
+			report := reports[0]
+			if !report.Installed {
+				t.Fatalf("report = %+v", report)
+			}
+			if report.Capabilities.Start != testCase.wantStart {
+				t.Fatalf("Start = %v, want %v (probe errors %+v)", report.Capabilities.Start, testCase.wantStart, report.ProbeErrors)
+			}
+			if report.Verified.VersionResponded != testCase.wantStart {
+				t.Fatalf("VersionResponded = %v, want %v", report.Verified.VersionResponded, testCase.wantStart)
+			}
+		})
+	}
+}
+
 func TestStartStreamsFakeACPAndProvesStop(t *testing.T) {
 	sink := &recordingSink{}
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)

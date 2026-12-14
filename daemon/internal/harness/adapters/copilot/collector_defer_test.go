@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/wxxb789/symmetry/daemon/internal/collector"
+	"github.com/wxxb789/symmetry/daemon/internal/collector/native"
 )
 
 func TestChunkedResponseDefersAndMaterializes(t *testing.T) {
@@ -158,6 +159,150 @@ func TestChunkedPartialAckDoesNotReplayFinalChunk(t *testing.T) {
 	second := parseProvider(t, ref, cursor)
 	if second.More || len(second.Turns) != 1 || second.Turns[0].NativeEntryID != "0c0a0000-0000-4000-8000-000000000041#1" {
 		t.Fatalf("resumed pass = more:%v turns:%+v", second.More, second.Turns)
+	}
+}
+
+func TestDeferredChunkFlushesBeforeFollowingTurnRecords(t *testing.T) {
+	base := fixtureLines(t, "events-chunked.jsonl")[:3]
+	const chunkEntry = "0c0a0000-0000-4000-8000-000000000041#0"
+	cases := []struct {
+		name      string
+		line      string
+		wantRole  collector.Role
+		wantEntry string
+	}{
+		{
+			name:      "user message",
+			line:      `{"type":"user.message","data":{"content":"Interrupted prompt.","messageId":"0c0a0000-0000-4000-8000-000000000050"},"id":"00000000-0000-4000-8000-000000000050","timestamp":"2026-12-14T10:00:02.100Z","parentId":null}`,
+			wantRole:  collector.RoleUser,
+			wantEntry: "0c0a0000-0000-4000-8000-000000000050",
+		},
+		{
+			name:      "tool execution start",
+			line:      `{"type":"tool.execution_start","data":{"toolCallId":"call-after-chunk","toolName":"bash","arguments":{"command":"ls"}},"id":"00000000-0000-4000-8000-000000000051","timestamp":"2026-12-14T10:00:02.100Z","parentId":null}`,
+			wantRole:  collector.RoleToolCall,
+			wantEntry: "call-after-chunk",
+		},
+		{
+			name:      "tool execution complete",
+			line:      `{"type":"tool.execution_complete","data":{"toolCallId":"call-after-chunk-result","success":true,"result":{"content":"ok"}},"id":"00000000-0000-4000-8000-000000000052","timestamp":"2026-12-14T10:00:02.100Z","parentId":null}`,
+			wantRole:  collector.RoleToolResult,
+			wantEntry: "00000000-0000-4000-8000-000000000052:call-after-chunk-result",
+		},
+		{
+			name:      "new assistant message",
+			line:      `{"type":"assistant.message","data":{"messageId":"0c0a0000-0000-4000-8000-000000000053","content":"A different answer."},"id":"00000000-0000-4000-8000-000000000053","timestamp":"2026-12-14T10:00:02.100Z","parentId":null}`,
+			wantRole:  collector.RoleAssistant,
+			wantEntry: "0c0a0000-0000-4000-8000-000000000053",
+		},
+		{
+			name:      "compaction",
+			line:      `{"type":"session.compaction_complete","data":{"success":true,"summaryContent":"Compacted after an interrupted chunk."},"id":"00000000-0000-4000-8000-000000000054","timestamp":"2026-12-14T10:00:02.100Z","parentId":null}`,
+			wantRole:  collector.RoleCompaction,
+			wantEntry: "00000000-0000-4000-8000-000000000054",
+		},
+	}
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			root := t.TempDir()
+			path := filepath.Join(root, "session-state", "0c0a0000-0000-4000-8000-000000000033", "events.jsonl")
+			writeSession(t, path, append(append([]string(nil), base...), testCase.line)...)
+			ref := discoverOne(t, root)
+
+			first := parseProvider(t, ref, collector.SourceCursor{SourceID: ref.SourceID})
+			if !first.More {
+				t.Fatalf("first pass did not hold before the boundary: %+v", first.Turns)
+			}
+			if len(first.Turns) != 2 || first.Turns[0].Role != collector.RoleUser || first.Turns[1].NativeEntryID != chunkEntry {
+				t.Fatalf("first pass turns = %+v", first.Turns)
+			}
+			for _, turn := range first.Turns {
+				if turn.NativeEntryID == testCase.wantEntry {
+					t.Fatalf("boundary %q emitted before the deferred chunk: %+v", testCase.name, first.Turns)
+				}
+			}
+			if len(first.Deferred) != 0 {
+				t.Fatalf("deferred queue not drained before boundary: %+v", first.Deferred)
+			}
+
+			// Resume from the flushed checkpoint exactly as a partial ACK
+			// would, then verify the boundary is emitted exactly once after
+			// the materialized chunk.
+			cursor := advanceCursor(ref, collector.SourceCursor{SourceID: ref.SourceID}, first)
+			second := parseProvider(t, ref, cursor)
+			if second.More || len(second.Turns) != 1 {
+				t.Fatalf("resumed pass = more:%v turns:%+v", second.More, second.Turns)
+			}
+			if second.Turns[0].NativeEntryID != testCase.wantEntry || second.Turns[0].Role != testCase.wantRole {
+				t.Fatalf("resumed boundary = %+v, want %q/%q", second.Turns[0], testCase.wantRole, testCase.wantEntry)
+			}
+			turns, _, err := collector.BuildTurns(ref, cursor, second, collector.ScrubberFunc{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(turns) != 1 || turns[0].TurnSeq != 3 {
+				t.Fatalf("partial-ACK replay turns = %+v", turns)
+			}
+			for _, turn := range first.Turns {
+				if turn.NativeEntryID == chunkEntry && turn.Content != "The patch adds" {
+					t.Fatalf("materialized chunk changed: %+v", turn)
+				}
+			}
+		})
+	}
+}
+
+func TestSameMessagePartialChunkJoinsDeferredResponse(t *testing.T) {
+	base := fixtureLines(t, "events-chunked.jsonl")[:2]
+	const messageID = "0c0a0000-0000-4000-8000-000000000055"
+	root := t.TempDir()
+	path := filepath.Join(root, "session-state", "0c0a0000-0000-4000-8000-000000000033", "events.jsonl")
+	writeSession(t, path, append(append([]string(nil), base...),
+		`{"type":"assistant.message","data":{"messageId":"`+messageID+`","originatingMessageId":"0c0a0000-0000-4000-8000-000000000040","content":"part zero ","chunkIndex":0,"chunkCount":3},"id":"00000000-0000-4000-8000-000000000060","timestamp":"2026-12-14T10:00:02.000Z","parentId":null}`,
+		`{"type":"assistant.message","data":{"messageId":"`+messageID+`","originatingMessageId":"0c0a0000-0000-4000-8000-000000000040","content":"part one ","chunkIndex":1,"chunkCount":3},"id":"00000000-0000-4000-8000-000000000061","timestamp":"2026-12-14T10:00:02.100Z","parentId":null}`,
+		`{"type":"assistant.message","data":{"messageId":"`+messageID+`","originatingMessageId":"0c0a0000-0000-4000-8000-000000000040","content":"part two","chunkIndex":2,"chunkCount":3},"id":"00000000-0000-4000-8000-000000000062","timestamp":"2026-12-14T10:00:02.200Z","parentId":null}`,
+	)...)
+	ref := discoverOne(t, root)
+
+	first := parseProvider(t, ref, collector.SourceCursor{SourceID: ref.SourceID})
+	if !first.More || len(first.Turns) != 3 {
+		t.Fatalf("first pass = more:%v turns:%+v", first.More, first.Turns)
+	}
+	for index, entryID := range []string{messageID + "#0", messageID + "#1"} {
+		if first.Turns[index+1].NativeEntryID != entryID {
+			t.Fatalf("first pass turn %d = %+v, want %q", index+1, first.Turns[index+1], entryID)
+		}
+	}
+	if len(first.Deferred) != 0 {
+		t.Fatalf("final chunk left prior chunks queued: %+v", first.Deferred)
+	}
+
+	cursor := advanceCursor(ref, collector.SourceCursor{SourceID: ref.SourceID}, first)
+	second := parseProvider(t, ref, cursor)
+	if second.More || len(second.Turns) != 1 || second.Turns[0].NativeEntryID != messageID+"#2" {
+		t.Fatalf("second pass = more:%v turns:%+v", second.More, second.Turns)
+	}
+}
+
+func TestNegativeChunkIndexIsRejected(t *testing.T) {
+	ref := testRef(filepath.Join(t.TempDir(), "events.jsonl"), "0c0a0000-0000-4000-8000-000000000033")
+	decoded := newSession(ref, collector.SourceCursor{}, false)
+	const messageID = "0c0a0000-0000-4000-8000-000000000054"
+	line := `{"type":"assistant.message","data":{"messageId":"` + messageID + `","content":"malformed","chunkIndex":-1,"chunkCount":2},"id":"00000000-0000-4000-8000-000000000054","timestamp":"2026-12-14T10:00:02.000Z","parentId":null}`
+	step, err := decoded.Decode(collector.Record{Line: []byte(line)}, collector.DecodeRecordContext{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(step.Drafts) != 0 || len(step.Defer) != 0 {
+		t.Fatalf("negative chunk index accepted: drafts=%+v defer=%+v", step.Drafts, step.Defer)
+	}
+	segment := collector.DeferredSegment{
+		Key:     "negative-chunk",
+		Group:   chunkGroup,
+		Payload: []byte(`{"i":-1,"c":2,"h":"` + native.OpaqueKey("copilot-message", messageID) + `"}`),
+	}
+	if _, err := decoded.Materialize(segment, []byte(line)); !errors.Is(err, collector.ErrDeferredTerminal) {
+		t.Fatalf("negative chunk materialize error = %v, want ErrDeferredTerminal", err)
 	}
 }
 

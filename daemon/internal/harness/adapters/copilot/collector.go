@@ -97,21 +97,23 @@ func (decoder) Open(ref collector.SourceRef, cursor collector.SourceCursor, rewr
 // outstanding tool-call ledger and the byte offset of the last model-bearing
 // record. Raw model names and transcript text are never persisted.
 type continuation struct {
-	Tools          *native.ToolLedger `json:"t,omitempty"`
-	ModelOffset    int64              `json:"mo,omitempty"`
-	HasModelOffset bool               `json:"hm,omitempty"`
+	Tools              *native.ToolLedger `json:"t,omitempty"`
+	ModelOffset        int64              `json:"mo,omitempty"`
+	HasModelOffset     bool               `json:"hm,omitempty"`
+	PendingChunkSource string             `json:"pc,omitempty"`
 }
 
 type session struct {
-	ref            collector.SourceRef
-	cursor         collector.SourceCursor
-	session        *collector.CollectedSession
-	tools          *native.ToolLedger
-	modelOffset    int64
-	hasModelOffset bool
-	model          string
-	lastTime       time.Time
-	unsupported    int
+	ref                   collector.SourceRef
+	cursor                collector.SourceCursor
+	session               *collector.CollectedSession
+	tools                 *native.ToolLedger
+	modelOffset           int64
+	hasModelOffset        bool
+	pendingChunkMessageID string
+	model                 string
+	lastTime              time.Time
+	unsupported           int
 }
 
 func newSession(ref collector.SourceRef, cursor collector.SourceCursor, rewritten bool) *session {
@@ -123,12 +125,13 @@ func newSession(ref collector.SourceRef, cursor collector.SourceCursor, rewritte
 		native.DecodeContinuation(cursor, &saved)
 	}
 	s := &session{
-		ref:            ref,
-		cursor:         cursor,
-		session:        native.NewCollectedSession(collectorKind, ref),
-		tools:          native.NewToolLedger(saved.Tools),
-		modelOffset:    saved.ModelOffset,
-		hasModelOffset: saved.HasModelOffset,
+		ref:                   ref,
+		cursor:                cursor,
+		session:               native.NewCollectedSession(collectorKind, ref),
+		tools:                 native.NewToolLedger(saved.Tools),
+		modelOffset:           saved.ModelOffset,
+		hasModelOffset:        saved.HasModelOffset,
+		pendingChunkMessageID: saved.PendingChunkSource,
 	}
 	if cursor.Session != nil {
 		copied := *cursor.Session
@@ -159,6 +162,22 @@ func (s *session) Decode(record collector.Record, ctx collector.DecodeRecordCont
 		step.Session = cloneSession(s.session)
 		return step, nil
 	}
+	// A deferred partial assistant response must materialize before any later
+	// turn-bearing record. Without this pre-record boundary, a chunk followed
+	// by a prompt, tool event, compaction, or another message would emit that
+	// record first and leave the chunk to the end-of-scan flush. HoldAfterFlush
+	// rewinds to this record so it is decoded again with the queue drained.
+	if ctx.Deferred == nil || ctx.Deferred.Total() == 0 {
+		s.pendingChunkMessageID = ""
+	} else if chunkBoundaryRecord(object) && !continuesDeferredChunk(object, s.pendingChunkMessageID, ctx.IsolatedOversized) {
+		s.pendingChunkMessageID = ""
+		return collector.DecodeStep{
+			State:          s.Continuation(),
+			Session:        cloneSession(s.session),
+			Flush:          &collector.FlushRequest{All: true},
+			HoldAfterFlush: true,
+		}, nil
+	}
 	occurredAt := native.TimestampFromAny(native.FieldRaw(object, "timestamp"))
 	if occurredAt.IsZero() {
 		occurredAt = s.lastTime
@@ -172,6 +191,43 @@ func (s *session) Decode(record collector.Record, ctx collector.DecodeRecordCont
 	// materialize in a later poll.
 	step.Session = cloneSession(s.session)
 	return step, nil
+}
+
+// chunkBoundaryRecord reports record types that start a turn-bearing boundary
+// after a deferred assistant chunk. A chunk for another message is also a
+// boundary, so every assistant.message drains the pre-record queue; this avoids
+// relying on an engine-owned queue payload to identify the pending message.
+func chunkBoundaryRecord(object native.JSONObject) bool {
+	switch native.FieldString(object, "type") {
+	case "user.message", "assistant.message", "tool.execution_start", "tool.execution_complete", "session.compaction_complete":
+		return true
+	default:
+		return false
+	}
+}
+
+// continuesDeferredChunk reports whether this record is another partial chunk
+// of the response already deferred, rather than an interruption or a new
+// assistant message. Such a chunk may join the queue without a pre-record
+// flush; every other turn-bearing record drains the queue first.
+func continuesDeferredChunk(object native.JSONObject, pendingMessageID string, isolated bool) bool {
+	if pendingMessageID == "" || native.FieldString(object, "type") != "assistant.message" {
+		return false
+	}
+	data := native.Nested(object, "data")
+	if data == nil || !strings.EqualFold(native.FieldString(data, "messageId"), pendingMessageID) {
+		return false
+	}
+	chunkCount := int(native.FieldInt(data, "chunkCount"))
+	chunkIndex := int(native.FieldInt(data, "chunkIndex"))
+	if data["chunkIndex"] == nil || chunkCount <= 1 || chunkIndex < 0 || chunkIndex >= chunkCount-1 {
+		return false
+	}
+	if strings.TrimSpace(native.FieldString(data, "content")) == "" || isolated {
+		return false
+	}
+	requests, _ := native.BlocksOf(native.FieldRaw(data, "toolRequests"))
+	return len(requests) == 0 && native.FieldString(object, "agentId") == ""
 }
 
 func (s *session) decode(object native.JSONObject, record collector.Record, occurredAt time.Time, ctx collector.DecodeRecordContext, step *collector.DecodeStep) {
@@ -269,22 +325,14 @@ func (s *session) decodeAssistantMessage(record collector.Record, object, data n
 	chunkIndex := int(native.FieldInt(data, "chunkIndex"))
 	hasChunkIndex := data["chunkIndex"] != nil
 	agentID := native.FieldString(object, "agentId")
+	if hasChunkIndex && chunkIndex < 0 {
+		s.unsupported++
+		return
+	}
 
 	rawRequests := native.FieldRaw(data, "toolRequests")
 	requests, requestsOK := native.BlocksOf(rawRequests)
 	content := native.FieldString(data, "content")
-	deferredPending := ctx.Deferred != nil && ctx.Deferred.Total() > 0
-	isFinalChunk := chunkCount > 1 && hasChunkIndex && len(requests) == 0 && agentID == "" && !ctx.IsolatedOversized && chunkIndex >= chunkCount-1
-	if deferredPending && (ctx.IsolatedOversized || (strings.TrimSpace(content) != "" && isFinalChunk)) {
-		// Flush queued earlier chunks at the pre-record boundary before
-		// mutating model state or consuming this record; HoldAfterFlush rewinds
-		// to this record so the next pass emits it as an ordinary draft with
-		// exact checkpoints and zero partial-ACK duplicate replay.
-		step.Flush = &collector.FlushRequest{All: true}
-		step.HoldAfterFlush = true
-		return
-	}
-
 	s.recordModel(native.FieldString(data, "model"), record)
 	model := s.model
 	if len(rawRequests) > 0 && string(rawRequests) != "null" && !requestsOK {
@@ -304,7 +352,7 @@ func (s *session) decodeAssistantMessage(record collector.Record, object, data n
 			StructuredPayload: chunkPayloadMetadata(entryIndex, chunkCount),
 			OccurredAt:        occurredAt,
 		}
-		if chunkCount > 1 && hasChunkIndex && len(requests) == 0 && agentID == "" && !ctx.IsolatedOversized && chunkIndex < chunkCount-1 {
+		if chunkCount > 1 && hasChunkIndex && chunkIndex >= 0 && len(requests) == 0 && agentID == "" && !ctx.IsolatedOversized && chunkIndex < chunkCount-1 {
 			payload, _ := json.Marshal(chunkPayload{
 				Index: chunkIndex,
 				Count: chunkCount,
@@ -315,6 +363,7 @@ func (s *session) decodeAssistantMessage(record collector.Record, object, data n
 				Group:   chunkGroup,
 				Payload: payload,
 			})
+			s.pendingChunkMessageID = messageID
 		} else {
 			step.Drafts = append(step.Drafts, draft)
 		}
@@ -584,9 +633,10 @@ func cloneSession(session *collector.CollectedSession) *collector.CollectedSessi
 
 func (s *session) Continuation() collector.DecoderState {
 	return native.EncodeContinuation(continuation{
-		Tools:          s.tools,
-		ModelOffset:    s.modelOffset,
-		HasModelOffset: s.hasModelOffset,
+		Tools:              s.tools,
+		ModelOffset:        s.modelOffset,
+		HasModelOffset:     s.hasModelOffset,
+		PendingChunkSource: s.pendingChunkMessageID,
 	})
 }
 

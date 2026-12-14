@@ -126,17 +126,30 @@ func (Adapter) Probe(ctx context.Context, config harness.ProbeConfig) (harness.P
 	if !report.Installed || !report.Verified.VersionResponded {
 		return report, nil
 	}
+	compatible := true
 	if belowVersionFloor(report.Version) {
 		report.ProbeErrors = append(report.ProbeErrors, harness.ProbeError{
 			Stage:  "compatibility",
 			Code:   "version_below_floor",
 			Detail: report.Version,
 		})
+		compatible = false
 	}
 	if helpCh != nil {
 		result := <-helpCh
 		helpCh = nil
-		appendFlagProbeResult(&report, result.output, result.err, config.Timeout)
+		if !appendFlagProbeResult(&report, result.output, result.err, config.Timeout) {
+			compatible = false
+		}
+	} else {
+		compatible = false
+	}
+	if !compatible {
+		// A version response alone does not prove the ACP, prompt, JSONL, and
+		// tool-rule surfaces this adapter binds. Degrade the verified handshake
+		// so harness.Discover projects Capabilities.Start=false on an old or
+		// flag-limited build instead of claiming execution support.
+		report.Verified.VersionResponded = false
 	}
 	return report, nil
 }
@@ -147,40 +160,44 @@ type helpProbeResult struct {
 }
 
 // appendFlagProbeResult records every documented flag this build lacks. The
-// probe stays classification-only: no help text escapes discovery.
-func appendFlagProbeResult(report *harness.ProbeReport, output harness.ProbeOutput, err error, timeout time.Duration) {
+// probe stays classification-only: no help text escapes discovery. It returns
+// true only when the complete required surface was observed.
+func appendFlagProbeResult(report *harness.ProbeReport, output harness.ProbeOutput, err error, timeout time.Duration) bool {
 	switch {
 	case err != nil:
 		report.ProbeErrors = append(report.ProbeErrors, harness.ProbeError{
 			Stage: "compatibility", Code: "help_probe_failed", Detail: truncateDetail(err.Error()),
 		})
-		return
+		return false
 	case output.TimedOut:
 		report.TimedOut = true
 		report.ProbeErrors = append(report.ProbeErrors, harness.ProbeError{
 			Stage: "compatibility", Code: "help_probe_timeout", Detail: timeout.String(),
 		})
-		return
+		return false
 	case output.Truncated:
 		report.Overflow = true
 		report.ProbeErrors = append(report.ProbeErrors, harness.ProbeError{
 			Stage: "compatibility", Code: "help_probe_truncated",
 		})
-		return
+		return false
 	case output.ExitCode != 0:
 		report.ProbeErrors = append(report.ProbeErrors, harness.ProbeError{
 			Stage: "compatibility", Code: "help_probe_nonzero_exit",
 		})
-		return
+		return false
 	}
 	help := string(output.Stdout) + "\n" + string(output.Stderr)
+	compatible := true
 	for _, flag := range requiredHelpFlags {
 		if !strings.Contains(help, flag) {
 			report.ProbeErrors = append(report.ProbeErrors, harness.ProbeError{
 				Stage: "compatibility", Code: "missing_flag", Detail: flag,
 			})
+			compatible = false
 		}
 	}
+	return compatible
 }
 
 func normalizeVersion(version string) string {

@@ -30,7 +30,7 @@ func sensitivePath(path string) bool {
 			continue
 		}
 		switch part {
-		case ".ssh", ".aws", ".claude", ".codex", ".gnupg":
+		case ".ssh", ".aws", ".claude", ".codex", ".copilot", ".gnupg":
 			return true
 		}
 		if strings.HasPrefix(part, ".env") || strings.Contains(part, "credentials") {

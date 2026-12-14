@@ -22,6 +22,9 @@ type chunkPayload struct {
 // When the scan has more bytes the queue stays intact until the final chunk or
 // a later poll.
 func (s *session) Finish(hasMore bool, _ collector.DecodeRecordContext) (collector.DecodeStep, error) {
+	if !hasMore {
+		s.pendingChunkMessageID = ""
+	}
 	step := collector.DecodeStep{State: s.Continuation()}
 	if !hasMore {
 		step.Flush = &collector.FlushRequest{All: true}
@@ -51,7 +54,7 @@ func (s *session) Materialize(segment collector.DeferredSegment, line []byte) (c
 	}
 	chunkIndex := int(native.FieldInt(data, "chunkIndex"))
 	chunkCount := int(native.FieldInt(data, "chunkCount"))
-	if data["chunkIndex"] == nil || chunkIndex != payload.Index || chunkCount != payload.Count || chunkCount <= 1 {
+	if data["chunkIndex"] == nil || chunkIndex < 0 || payload.Index < 0 || chunkIndex != payload.Index || chunkCount != payload.Count || chunkCount <= 1 {
 		return collector.Materialized{}, collector.ErrDeferredTerminal
 	}
 	content := native.FieldString(data, "content")
