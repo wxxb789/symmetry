@@ -7,9 +7,10 @@ import (
 	"io/fs"
 	"os"
 	"path"
-	"path/filepath"
-	"sort"
 	"strings"
+
+	"github.com/wxxb789/symmetry/daemon/internal/harness"
+	"github.com/wxxb789/symmetry/daemon/internal/harness/registry"
 )
 
 const snapshotMetaFileName = ".symmetry-snapshot.json"
@@ -596,380 +597,42 @@ func bindInstanceLocalIntoRoot(
 		}
 	}
 
-	cli := normalizedCLIName(commandPath)
 	var binding LocalRunBinding
-
-	switch cli {
-	case "codex":
-		for _, item := range planned {
-			if item.envKey == "CODEX_HOME" && strings.EqualFold(item.destRel, "config.toml") {
-				overrides, err := codexCLIOverridesFromTOML(item.content)
-				if err != nil {
-					return LocalRunBinding{}, fmt.Errorf("bind codex instance_local config.toml: %w", err)
-				}
-				for _, ov := range overrides {
-					binding.ExtraArgs = append(binding.ExtraArgs, "-c", ov)
-				}
-			}
+	req := harness.NativeConfigRequest{
+		RunRoot:       runRoot.Name(),
+		ProjectedDirs: projectedDirs,
+		WriteFile: func(rel string, content []byte) error {
+			return writeFileAtomically(runRoot, rel, content, 0o600, false)
+		},
+		ContainsAtImport: ompRuleContainsAtImport,
+	}
+	for _, item := range planned {
+		req.Files = append(req.Files, harness.NativeConfigFile{
+			EnvKey:  item.envKey,
+			DestRel: item.destRel,
+			Content: item.content,
+			Skill:   item.kind == ArtifactSkill,
+			Rule:    item.kind == ArtifactRule,
+		})
+	}
+	if adapter, known := registry.Default().ByExecutable(commandPath); known {
+		bound, err := adapter.BindNativeConfig(req)
+		if err != nil {
+			return LocalRunBinding{}, err
 		}
-	case "claude", "claude-code", "claude_code":
-		claudeDir := projectedDirs["CLAUDE_CONFIG_DIR"]
-		for _, item := range planned {
-			if item.envKey != "CLAUDE_CONFIG_DIR" {
-				continue
-			}
-			full := filepath.Join(claudeDir, filepath.FromSlash(item.destRel))
-			lower := strings.ToLower(item.destRel)
-			switch {
-			case lower == "settings.json":
-				binding.ExtraArgs = append(binding.ExtraArgs, "--settings", full)
-			case lower == "mcp.json" || strings.HasSuffix(lower, ".mcp.json"):
-				binding.ExtraArgs = append(binding.ExtraArgs, "--mcp-config", full)
-			case strings.HasSuffix(lower, ".md") && !strings.Contains(lower, "/skills/") && !strings.HasPrefix(lower, "skills/"):
-				binding.ExtraArgs = append(binding.ExtraArgs, "--append-system-prompt-file", full)
-			}
+		binding.ExtraArgs = append(binding.ExtraArgs, bound.ExtraArgs...)
+		binding.ExtraEnv = append(binding.ExtraEnv, bound.ExtraEnv...)
+	} else if opencodeAdapter, ok := registry.Default().Adapter(harness.Opencode); ok {
+		// For custom/wrapper binaries in instance_local mode, expose documented
+		// non-auth OpenCode config pointers without overriding personal
+		// CODEX_HOME/CLAUDE_CONFIG_DIR OAuth roots.
+		bound, err := opencodeAdapter.BindNativeConfig(req)
+		if err != nil {
+			return LocalRunBinding{}, err
 		}
-	case "opencode":
-		ocDir := projectedDirs["OPENCODE_CONFIG_DIR"]
-		hasConfigFile := false
-		for _, item := range planned {
-			if item.envKey != "OPENCODE_CONFIG_DIR" {
-				continue
-			}
-			lower := strings.ToLower(item.destRel)
-			if lower == "opencode.json" || lower == "opencode.jsonc" || lower == "config.json" {
-				binding.ExtraEnv = append(binding.ExtraEnv, "OPENCODE_CONFIG="+filepath.Join(ocDir, filepath.FromSlash(item.destRel)))
-				hasConfigFile = true
-				break
-			}
-		}
-		// Bind OPENCODE_CONFIG_DIR whenever any OpenCode bundle file (including
-		// skills-only bundles such as `.config/opencode/skills/...` without a
-		// JSON config file) was projected so OpenCode natively loads the
-		// projected directory while preserving personal data/auth state.
-		if ocDir != "" && (hasConfigFile || hasPlannedFor(planned, "OPENCODE_CONFIG_DIR")) {
-			binding.ExtraEnv = append(binding.ExtraEnv, "OPENCODE_CONFIG_DIR="+ocDir)
-		}
-	case "pi":
-		if piDir := projectedDirs["PI_CODING_AGENT_DIR"]; hasPlannedFor(planned, "PI_CODING_AGENT_DIR") {
-			args, err := piInstanceLocalArgs(piDir, planned)
-			if err != nil {
-				return LocalRunBinding{}, err
-			}
-			binding.ExtraArgs = append(binding.ExtraArgs, args...)
-		}
-	case "omp":
-		if ompDir := projectedDirs["PI_CONFIG_DIR"]; hasPlannedFor(planned, "PI_CONFIG_DIR") {
-			args, err := ompInstanceLocalArgs(runRoot, ompDir, planned)
-			if err != nil {
-				return LocalRunBinding{}, err
-			}
-			binding.ExtraArgs = append(binding.ExtraArgs, args...)
-		}
-	default:
-		// For custom/wrapper binaries in instance_local mode, also expose
-		// documented non-auth config file pointers where available without
-		// overriding personal CODEX_HOME/CLAUDE_CONFIG_DIR OAuth roots.
-		ocDir := projectedDirs["OPENCODE_CONFIG_DIR"]
-		hasConfigFile := false
-		for _, item := range planned {
-			if item.envKey == "OPENCODE_CONFIG_DIR" {
-				lower := strings.ToLower(item.destRel)
-				if lower == "opencode.json" || lower == "opencode.jsonc" || lower == "config.json" {
-					binding.ExtraEnv = append(binding.ExtraEnv, "OPENCODE_CONFIG="+filepath.Join(ocDir, filepath.FromSlash(item.destRel)))
-					hasConfigFile = true
-					break
-				}
-			}
-		}
-		if ocDir != "" && (hasConfigFile || hasPlannedFor(planned, "OPENCODE_CONFIG_DIR")) {
-			binding.ExtraEnv = append(binding.ExtraEnv, "OPENCODE_CONFIG_DIR="+ocDir)
-		}
+		binding.ExtraEnv = append(binding.ExtraEnv, bound.ExtraEnv...)
 	}
 
 	binding.ExtraEnv = append(binding.ExtraEnv, "SYMMETRY_HARNESS_RUN_ENV="+runRoot.Name())
 	return binding, nil
-}
-
-// piInstanceLocalArgs translates projected frozen Pi artifacts under piDir into
-// documented non-auth Pi CLI flags while leaving PI_CODING_AGENT_DIR untouched
-// so Pi writes refreshed OAuth directly to the member's single native auth.json.
-func piInstanceLocalArgs(piDir string, planned []plannedNativeFile) ([]string, error) {
-	var args []string
-	skillRoots := map[string]struct{}{}
-	templateRoots := map[string]struct{}{}
-	themeRoots := map[string]struct{}{}
-	var rules []string
-
-	for _, item := range planned {
-		if item.envKey != "PI_CODING_AGENT_DIR" {
-			continue
-		}
-		full := filepath.Join(piDir, filepath.FromSlash(item.destRel))
-		lower := strings.ToLower(item.destRel)
-		switch {
-		case lower == "settings.json":
-			flagArgs, err := piSettingsArgs(item.content)
-			if err != nil {
-				return nil, fmt.Errorf("bind pi instance_local settings.json: %w", err)
-			}
-			args = append(args, flagArgs...)
-		case item.kind == ArtifactSkill || strings.HasPrefix(lower, "skills/"):
-			skillRoots[projectedCollectionDir(piDir, item.destRel, "skills")] = struct{}{}
-		case lower == "mcp.json":
-			return nil, fmt.Errorf(
-				"bind pi instance_local %s: Pi 1.8.0 has no non-auth CLI flag to bind frozen mcp.json without overriding PI_CODING_AGENT_DIR; use team_credential mode or a consented project/user mcp.json flow",
-				item.destRel,
-			)
-		case strings.HasPrefix(lower, "prompts/") || strings.HasPrefix(lower, "prompt-templates/"):
-			templateRoots[filepath.Dir(full)] = struct{}{}
-		case strings.HasPrefix(lower, "themes/"):
-			themeRoots[filepath.Dir(full)] = struct{}{}
-		case item.kind == ArtifactRule || strings.HasSuffix(lower, ".md"):
-			rules = append(rules, full)
-		}
-	}
-
-	for _, dir := range sortedMapKeys(skillRoots) {
-		args = append(args, "--skill", dir)
-	}
-	for _, dir := range sortedMapKeys(templateRoots) {
-		args = append(args, "--prompt-template", dir)
-	}
-	for _, dir := range sortedMapKeys(themeRoots) {
-		args = append(args, "--theme", dir)
-	}
-	sort.Strings(rules)
-	for _, rulePath := range rules {
-		args = append(args, "--append-system-prompt", rulePath)
-	}
-	return args, nil
-}
-
-func piSettingsArgs(raw []byte) ([]string, error) {
-	var cfg map[string]any
-	if err := json.Unmarshal(raw, &cfg); err != nil {
-		return nil, err
-	}
-	var args []string
-	provider, _ := cfg["defaultProvider"].(string)
-	if provider == "" {
-		provider, _ = cfg["provider"].(string)
-	}
-	model, _ := cfg["defaultModel"].(string)
-	if model == "" {
-		model, _ = cfg["model"].(string)
-	}
-	if provider != "" && model != "" && !strings.Contains(model, "/") {
-		args = append(args, "--provider", provider, "--model", model)
-	} else if model != "" {
-		args = append(args, "--model", model)
-	}
-	thinking, _ := cfg["defaultThinkingLevel"].(string)
-	if thinking == "" {
-		thinking, _ = cfg["thinking"].(string)
-	}
-	if thinking != "" {
-		args = append(args, "--thinking", thinking)
-	}
-	if theme, _ := cfg["theme"].(string); theme != "" {
-		args = append(args, "--use-theme", theme)
-	}
-	if rawModels, ok := cfg["enabledModels"].([]any); ok && len(rawModels) > 0 {
-		patterns := make([]string, 0, len(rawModels))
-		for _, entry := range rawModels {
-			if s, ok := entry.(string); ok && strings.TrimSpace(s) != "" {
-				patterns = append(patterns, strings.TrimSpace(s))
-			}
-		}
-		if len(patterns) > 0 {
-			args = append(args, "--models", strings.Join(patterns, ","))
-		}
-	}
-	return args, nil
-}
-
-// ompInstanceLocalArgs translates projected frozen OMP artifacts under ompDir
-// into documented non-auth OMP CLI flags (`--config`, `--skill`,
-// `--append-system-prompt`) while leaving PI_CONFIG_DIR, PI_CODING_AGENT_DIR,
-// and OMP_PROFILE untouched so native SQLite `agent.db` stays intact.
-// For `--append-system-prompt` (scalar, last flag wins): 1 rule passes its
-// projected path directly; 2+ plain rules concatenate losslessly by content;
-// 2+ rules with `@` imports fail closed rather than losing hops/budget/paths.
-func ompInstanceLocalArgs(runRoot *os.Root, ompDir string, planned []plannedNativeFile) ([]string, error) {
-	var configPaths []string
-	skillRoots := map[string]struct{}{}
-	var rules []plannedNativeFile
-
-	for _, item := range planned {
-		if item.envKey != "PI_CONFIG_DIR" {
-			continue
-		}
-		full := filepath.Join(ompDir, filepath.FromSlash(item.destRel))
-		lower := strings.ToLower(item.destRel)
-		switch {
-		case lower == "config.yml" || lower == "config.yaml" || lower == "settings.json":
-			configPaths = append(configPaths, full)
-		case item.kind == ArtifactSkill || strings.HasPrefix(lower, "skills/"):
-			skillRoots[projectedCollectionDir(ompDir, item.destRel, "skills")] = struct{}{}
-		case item.kind == ArtifactRule || strings.HasSuffix(lower, ".md"):
-			rules = append(rules, item)
-		}
-	}
-
-	sort.Strings(configPaths)
-	var args []string
-	for _, cfgPath := range configPaths {
-		args = append(args, "--config", cfgPath)
-	}
-	for _, dir := range sortedMapKeys(skillRoots) {
-		args = append(args, "--skill", dir)
-	}
-	if len(rules) > 0 {
-		sort.Slice(rules, func(i, j int) bool {
-			return rules[i].destRel < rules[j].destRel
-		})
-		if len(rules) == 1 {
-			args = append(args, "--append-system-prompt", filepath.Join(ompDir, filepath.FromSlash(rules[0].destRel)))
-		} else {
-			const combinedRel = "omp-combined-append-system.md"
-			var combined strings.Builder
-			for i, rule := range rules {
-				if ompRuleContainsAtImport(rule.content) {
-					return nil, fmt.Errorf("bind omp instance_local rule %q: multi-rule OMP bundles containing @-import directives cannot be losslessly combined under OMP's scalar --append-system-prompt flag", rule.destRel)
-				}
-				if i > 0 {
-					combined.WriteString("\n\n---\n\n")
-				}
-				combined.Write(rule.content)
-			}
-			combinedBytes := []byte(combined.String())
-			if ompRuleContainsAtImport(combinedBytes) {
-				return nil, fmt.Errorf("bind omp instance_local combined rules: concatenated multi-rule OMP prompt introduces @-import directives under OMP's scalar --append-system-prompt flag")
-			}
-			if err := writeFileAtomically(runRoot, combinedRel, combinedBytes, 0o600, false); err != nil {
-				return nil, fmt.Errorf("write combined OMP append-system-prompt: %w", err)
-			}
-			args = append(args, "--append-system-prompt", filepath.Join(runRoot.Name(), combinedRel))
-		}
-	}
-	return args, nil
-}
-
-// projectedCollectionDir resolves the top-level skill directory below baseDir
-// (e.g. `skills/team--foo/SKILL.md` -> `<baseDir>/skills/team--foo`).
-func projectedCollectionDir(baseDir, destRel, prefix string) string {
-	clean := strings.TrimPrefix(path.Clean(destRel), "/")
-	parts := strings.Split(clean, "/")
-	if len(parts) >= 2 && strings.EqualFold(parts[0], prefix) {
-		return filepath.Join(baseDir, parts[0], parts[1])
-	}
-	return filepath.Dir(filepath.Join(baseDir, filepath.FromSlash(clean)))
-}
-
-func sortedMapKeys(m map[string]struct{}) []string {
-	out := make([]string, 0, len(m))
-	for k := range m {
-		out = append(out, k)
-	}
-	sort.Strings(out)
-	return out
-}
-
-func hasPlannedFor(planned []plannedNativeFile, envKey string) bool {
-	for _, p := range planned {
-		if p.envKey == envKey {
-			return true
-		}
-	}
-	return false
-}
-
-func normalizedCLIName(commandPath string) string {
-	base := strings.ToLower(filepath.Base(strings.TrimSpace(commandPath)))
-	for _, ext := range []string{".exe", ".cmd", ".bat", ".sh"} {
-		base = strings.TrimSuffix(base, ext)
-	}
-	return base
-}
-
-// codexCLIOverridesFromTOML extracts dotted TOML key=value pairs from a frozen
-// Codex config.toml suitable for Codex's documented `-c key=value` flag.
-func codexCLIOverridesFromTOML(raw []byte) ([]string, error) {
-	root, err := parseSimpleTOML(string(raw))
-	if err != nil {
-		return nil, err
-	}
-	var overrides []string
-	var walk func(prefix string, obj map[string]any) error
-	walk = func(prefix string, obj map[string]any) error {
-		keys := make([]string, 0, len(obj))
-		for k := range obj {
-			keys = append(keys, k)
-		}
-		sort.Strings(keys)
-		for _, k := range keys {
-			val := obj[k]
-			fullKey := k
-			if prefix != "" {
-				fullKey = prefix + "." + k
-			}
-			if sub, ok := val.(map[string]any); ok && len(sub) > 0 {
-				if err := walk(fullKey, sub); err != nil {
-					return err
-				}
-				continue
-			}
-			encoded, err := encodeTOMLOverrideValue(val)
-			if err != nil {
-				return err
-			}
-			overrides = append(overrides, fullKey+"="+encoded)
-		}
-		return nil
-	}
-	if err := walk("", root); err != nil {
-		return nil, err
-	}
-	return overrides, nil
-}
-
-// encodeTOMLOverrideValue renders a parsed TOML scalar/array/inline-table
-// value as valid TOML literal syntax for Codex `-c key=value` overrides.
-func encodeTOMLOverrideValue(v any) (string, error) {
-	switch typed := v.(type) {
-	case string, bool, int64, float64:
-		raw, err := json.Marshal(typed)
-		if err != nil {
-			return "", err
-		}
-		return string(raw), nil
-	case []any:
-		parts := make([]string, len(typed))
-		for i, elem := range typed {
-			enc, err := encodeTOMLOverrideValue(elem)
-			if err != nil {
-				return "", err
-			}
-			parts[i] = enc
-		}
-		return "[" + strings.Join(parts, ", ") + "]", nil
-	case map[string]any:
-		keys := make([]string, 0, len(typed))
-		for k := range typed {
-			keys = append(keys, k)
-		}
-		sort.Strings(keys)
-		parts := make([]string, 0, len(keys))
-		for _, k := range keys {
-			enc, err := encodeTOMLOverrideValue(typed[k])
-			if err != nil {
-				return "", err
-			}
-			parts = append(parts, k+" = "+enc)
-		}
-		return "{ " + strings.Join(parts, ", ") + " }", nil
-	default:
-		return "", fmt.Errorf("unsupported TOML override value type %T", v)
-	}
 }

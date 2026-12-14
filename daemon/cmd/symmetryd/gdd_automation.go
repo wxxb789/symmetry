@@ -414,7 +414,7 @@ func executeGddStageRequest(ctx context.Context, rt *daemonRuntime, deps automat
 	// journaled+submitted BEFORE settling the run terminal state.
 
 	// P1-01: Execute stage commands and capture real OS process-tree stop-proof for writer
-	// stages using `proc.StartTree` + `proveStoppedTree` before settling/releasing!
+	// stages through `supervise.Run` before settling/releasing!
 	stageErr, disposition, actionKey, provenMech, provenPid := runAdmittedGddStage(ctx, rt, deps, sr, admittedRun)
 
 	// P1-01: NEVER settle a run `succeeded` before Control accepts the effect receipt!
@@ -541,7 +541,7 @@ func runAdmittedGddStage(ctx context.Context, rt *daemonRuntime, deps automation
 	switch sr.Stage {
 	case "implement", "simplify":
 		// P1-01: Require and execute the real configured writer stage command under
-		// `proc.StartTree` and prove its stop via `proveStoppedTree` — NEVER running a
+		// `supervise.Run` and prove its stop via the shared stop proof — NEVER running a
 		// fake stop-probe (`true` / `cmd.exe /c exit 0`) or letting simplify succeed with zero work!
 		writerCmd := deps.implementCmd
 		if sr.Stage == "simplify" {

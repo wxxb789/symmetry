@@ -29,7 +29,7 @@ func looksLikeYAMLConfig(artifact Artifact, file ArtifactFile) bool {
 // isOMPConfigOverlay reports whether projecting this artifact/file lands on an
 // OMP `--config` overlay path (`config.yml`, `config.yaml`, or `settings.json`
 // at the root of `PI_CONFIG_DIR`), matching `planNativeConfigFiles` +
-// `ompInstanceLocalArgs`.
+// the OMP adapter.
 func isOMPConfigOverlay(artifact Artifact, file ArtifactFile) bool {
 	target := strings.TrimPrefix(strings.TrimPrefix(path.Clean(strings.ReplaceAll(artifact.TargetPath, "\\", "/")), "~/"), "/")
 	var relTarget string

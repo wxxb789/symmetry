@@ -33,8 +33,8 @@ func TestCopilotDispatchFailsClosed(t *testing.T) {
 	if err == nil || trusted {
 		t.Fatalf("copilot dispatch must fail closed, got trusted=%v err=%v", trusted, err)
 	}
-	if got != string(harness.Copilot) || resolved == "" {
-		t.Fatalf("copilot dispatch identity = %q/%q", resolved, got)
+	if got == nil || got.Kind() != harness.Copilot || resolved == "" {
+		t.Fatalf("copilot dispatch identity = %q/%v", resolved, got)
 	}
 	if !strings.Contains(err.Error(), "unimplemented") {
 		t.Fatalf("copilot dispatch error = %v, want unimplemented", err)

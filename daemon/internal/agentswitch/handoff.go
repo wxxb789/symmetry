@@ -487,11 +487,11 @@ func Execute(ctx context.Context, deps Deps, req Request) (Result, error) {
 		return rollback(ctx, deps, req, lockKey, result, err)
 	}
 
-	canConvert := deps.Converter != nil && EvidencedTargets[req.TargetKind] && deps.Converter.Available(req.TargetKind)
+	canConvert := deps.Converter != nil && evidencedCCC(req.TargetKind) && deps.Converter.Available(req.TargetKind)
 	if canConvert {
 		if dc, ok := deps.Converter.(DirectionConverter); ok {
 			canConvert = dc.SupportsDirection(req.Source.Provider, req.TargetKind)
-		} else if req.Source.Provider != "" && !EvidencedSources[req.Source.Provider] {
+		} else if req.Source.Provider != "" && !evidencedCCC(req.Source.Provider) {
 			canConvert = false
 		}
 	}

@@ -83,3 +83,24 @@ func TestTypedSendersPushContractValidEvents(t *testing.T) {
 		t.Fatal("invalid payload reached the socket")
 	}
 }
+
+// Control answers a stale live chunk with its expected watermark; the sender must
+// expose that so a producer can resume contiguously instead of wedging the turn.
+func TestChunkSeqGapExpectedDecodesControlWatermark(t *testing.T) {
+	expected, ok := chunkSeqGapExpected(json.RawMessage(
+		`{"error":"chunk_seq_gap","retry":"after_refresh","context":{"expected_chunk_seq":7}}`,
+	))
+	if !ok || expected != 7 {
+		t.Fatalf("chunk_seq_gap decode = (%d, %v), want (7, true)", expected, ok)
+	}
+	for name, response := range map[string]string{
+		"other code":  `{"error":"turn_not_active","retry":"never"}`,
+		"no expected": `{"error":"chunk_seq_gap","retry":"after_refresh"}`,
+		"zero":        `{"error":"chunk_seq_gap","retry":"after_refresh","context":{"expected_chunk_seq":0}}`,
+		"malformed":   `not-json`,
+	} {
+		if _, ok := chunkSeqGapExpected(json.RawMessage(response)); ok {
+			t.Fatalf("%s: response %s decoded as a chunk gap", name, response)
+		}
+	}
+}

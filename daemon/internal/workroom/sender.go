@@ -34,7 +34,45 @@ func (c *Client) Sender() (*Sender, error) {
 
 // RunChunk publishes one live token chunk (`run:chunk`).
 func (s *Sender) RunChunk(ctx context.Context, chunk gen.RunChunk) error {
-	return s.push(ctx, "run:chunk", "run-chunk", chunk)
+	err := s.push(ctx, "run:chunk", "run-chunk", chunk)
+	if err == nil {
+		return nil
+	}
+	var replyErr *phx.ReplyError
+	if errors.As(err, &replyErr) {
+		if expected, ok := chunkSeqGapExpected(replyErr.Response); ok {
+			return &ChunkSeqGapError{Expected: expected}
+		}
+	}
+	return err
+}
+
+// ChunkSeqGapError reports Control's authoritative next chunk sequence after it
+// rejected a frame as a gap: the previous frame already advanced the stream
+// (its reply was lost), so a producer must resume at Expected instead of
+// replaying the rejected sequence forever.
+type ChunkSeqGapError struct {
+	Expected int64
+}
+
+func (e *ChunkSeqGapError) Error() string {
+	return fmt.Sprintf("workroom: Control expects chunk_seq %d", e.Expected)
+}
+
+func chunkSeqGapExpected(response json.RawMessage) (int64, bool) {
+	var envelope struct {
+		Error   gen.ErrorCode `json:"error"`
+		Context struct {
+			ExpectedChunkSeq int64 `json:"expected_chunk_seq"`
+		} `json:"context"`
+	}
+	if err := json.Unmarshal(response, &envelope); err != nil {
+		return 0, false
+	}
+	if envelope.Error != gen.ErrorChunkSeqGap || envelope.Context.ExpectedChunkSeq < 1 {
+		return 0, false
+	}
+	return envelope.Context.ExpectedChunkSeq, true
 }
 
 // TurnStarted publishes one live turn start (`run:turn_started`).

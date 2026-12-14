@@ -67,6 +67,7 @@ type Options struct {
 	Timeout        time.Duration
 	MaxOutputBytes int
 	Now            func() time.Time
+	Adapters       []Adapter
 	Candidates     []Kind
 	Lookup         func(name string) (string, bool)
 	Probe          ProbeFunc
@@ -93,9 +94,6 @@ func (options Options) withDefaults() Options {
 	if options.CCCExecutable == "" {
 		options.CCCExecutable = "ccc"
 	}
-	if len(options.Candidates) == 0 {
-		options.Candidates = Kinds()
-	}
 	if options.WorkingDir == "" {
 		options.WorkingDir = os.TempDir()
 	}
@@ -113,19 +111,43 @@ func Discover(ctx context.Context, options Options) ([]Report, error) {
 		return nil, fmt.Errorf("harness: discovery requires a context")
 	}
 	options = options.withDefaults()
+	if len(options.Adapters) == 0 {
+		return nil, fmt.Errorf("harness: discovery requires registered adapters")
+	}
+
+	byKind := make(map[Kind]Adapter, len(options.Adapters))
+	for _, adapter := range options.Adapters {
+		if adapter == nil {
+			return nil, fmt.Errorf("harness: discovery adapter is nil")
+		}
+		kind := adapter.Kind()
+		if _, exists := byKind[kind]; exists {
+			return nil, fmt.Errorf("harness: duplicate adapter for kind %q", kind)
+		}
+		byKind[kind] = adapter
+	}
+	if len(options.Candidates) == 0 {
+		options.Candidates = make([]Kind, 0, len(options.Adapters))
+		for _, adapter := range options.Adapters {
+			if adapter.Discoverable() {
+				options.Candidates = append(options.Candidates, adapter.Kind())
+			}
+		}
+	}
 
 	cccPath, cccFound := options.Lookup(options.CCCExecutable)
 	cccDirections := map[Kind]bool{}
 	if cccFound {
-		cccDirections = probeCCCDirections(ctx, options, cccPath)
+		cccDirections = probeCCCDirections(ctx, options, options.Adapters, cccPath)
 	}
 
 	reports := make([]Report, 0, len(options.Candidates))
 	for _, kind := range options.Candidates {
-		if !kind.Valid() {
+		adapter, ok := byKind[kind]
+		if !ok {
 			return nil, fmt.Errorf("harness: unsupported kind %q", kind)
 		}
-		reports = append(reports, discoverOne(ctx, options, kind, cccFound, cccDirections[kind]))
+		reports = append(reports, discoverOne(ctx, options, adapter, cccFound, cccDirections[kind]))
 	}
 	return reports, nil
 }
@@ -133,13 +155,13 @@ func Discover(ctx context.Context, options Options) ([]Report, error) {
 func discoverOne(
 	ctx context.Context,
 	options Options,
-	kind Kind,
+	adapter Adapter,
 	cccInstalled bool,
 	cccDirection bool,
 ) Report {
-	declared := kind.declaredCapabilities()
+	declared := adapter.DeclaredCapabilities()
 	report := Report{
-		Kind:          kind,
+		Kind:          adapter.Kind(),
 		Declared:      declared,
 		Capabilities:  effectiveCapabilities(declared, false, false),
 		Models:        []Model{},
@@ -148,15 +170,66 @@ func discoverOne(
 		ProbedAt:      options.Now(),
 	}
 
-	executable, found := options.Lookup(kind.Executable())
-	if !found {
+	probe, err := adapter.Probe(ctx, ProbeConfig{
+		Lookup:   options.Lookup,
+		Probe:    options.Probe,
+		Dir:      options.WorkingDir,
+		Env:      options.Env,
+		Timeout:  options.Timeout,
+		MaxBytes: options.MaxOutputBytes,
+	})
+	if err != nil {
+		report.ProbeErrors = append(report.ProbeErrors, ProbeError{Stage: "adapter", Code: "probe_failed", Detail: truncateDetail(err.Error())})
+		return report
+	}
+	report.Executable = probe.Executable
+	report.Installed = probe.Installed
+	report.Version = probe.Version
+	report.VersionSource = probe.VersionSource
+	report.Models = probe.Models
+	report.ModelSource = probe.ModelSource
+	report.Verified = probe.Verified
+	report.ProbeErrors = probe.ProbeErrors
+	report.ProbeTimedOut = probe.TimedOut
+	report.OutputOverflow = probe.Overflow
+	if !probe.Installed {
 		report.Limitations = []string{"executable is not on PATH; only the declared matrix is projected"}
 		return report
+	}
+
+	complete := report.Verified.ExecutableResolved && report.Verified.VersionResponded
+	report.Capabilities = effectiveCapabilities(declared, true, complete)
+	if complete && cccDirection {
+		report.Capabilities.LocalCccTarget = true
+		report.Verified.LocalCccResolved = true
+	}
+	report.Limitations = limitationsFor(declared, complete, cccInstalled, cccDirection)
+	return report
+}
+
+// ProbeCLI runs the bounded version handshake and optional documented model
+// listing for one executable. It returns classifications only: no CLI bytes
+// escape the probe.
+func ProbeCLI(
+	ctx context.Context,
+	config ProbeConfig,
+	executableName string,
+	versionArgs []string,
+	modelArgs []string,
+) (ProbeReport, error) {
+	report := ProbeReport{
+		Models:        []Model{},
+		ModelSource:   ModelSourceNotAdvertised,
+		VersionSource: VersionSourceUnparsed,
+	}
+	executable, found := config.Lookup(executableName)
+	if !found {
+		return report, nil
 	}
 	report.Installed = true
 	report.Executable = executable
 
-	versionOutput, probed := runDiscoveryProbe(ctx, options, report.Kind, "version", executable, []string{"--version"}, &report)
+	versionOutput, probed := runProbeStage(ctx, config, executableName, "version", executable, versionArgs, &report)
 	complete := probed && !versionOutput.Truncated && versionOutput.ExitCode == 0
 	if complete {
 		report.Verified.ExecutableResolved = true
@@ -168,61 +241,49 @@ func discoverOne(
 	} else if probed {
 		report.ProbeErrors = append(report.ProbeErrors, ProbeError{Stage: "version", Code: "version_probe_nonzero_exit"})
 	}
-
-	report.Capabilities = effectiveCapabilities(declared, true, complete)
-	if complete && cccDirection {
-		report.Capabilities.LocalCccTarget = true
-		report.Verified.LocalCccResolved = true
-	}
-	report.Limitations = limitationsFor(declared, complete, cccInstalled, cccDirection)
-
-	if !complete {
-		return report
+	if !complete || len(modelArgs) == 0 {
+		return report, nil
 	}
 
-	args := kind.ModelProbeArgs()
-	if len(args) == 0 {
-		return report
-	}
-	modelOutput, ok := runDiscoveryProbe(ctx, options, kind, "models", executable, args, &report)
+	modelOutput, ok := runProbeStage(ctx, config, executableName, "models", executable, modelArgs, &report)
 	if !ok || modelOutput.Truncated || modelOutput.ExitCode != 0 {
 		if ok && !modelOutput.Truncated {
 			report.ProbeErrors = append(report.ProbeErrors, ProbeError{Stage: "models", Code: "model_probe_nonzero_exit"})
 		}
 		report.ModelSource = ModelSourceFailed
-		return report
+		return report, nil
 	}
 	models := parseModels(modelOutput)
 	if len(models) == 0 {
-		return report
+		return report, nil
 	}
 	report.Models = models
 	report.ModelSource = ModelSourceListed
-	return report
+	return report, nil
 }
 
-func runDiscoveryProbe(
+func runProbeStage(
 	ctx context.Context,
-	options Options,
-	kind Kind,
+	config ProbeConfig,
+	label string,
 	stage string,
 	executable string,
 	args []string,
-	report *Report,
+	report *ProbeReport,
 ) (ProbeOutput, bool) {
-	probeCtx, cancel := context.WithTimeout(ctx, options.Timeout)
+	probeCtx, cancel := context.WithTimeout(ctx, config.Timeout)
 	defer cancel()
 
-	output, err := options.Probe(probeCtx, ProbeSpec{
+	output, err := config.Probe(probeCtx, ProbeSpec{
 		Executable: executable,
 		Args:       args,
-		Dir:        options.WorkingDir,
-		Env:        options.Env,
-		Timeout:    options.Timeout,
-		MaxBytes:   options.MaxOutputBytes,
+		Dir:        config.Dir,
+		Env:        config.Env,
+		Timeout:    config.Timeout,
+		MaxBytes:   config.MaxBytes,
 	})
-	report.OutputOverflow = report.OutputOverflow || output.Truncated
-	report.ProbeTimedOut = report.ProbeTimedOut || output.TimedOut
+	report.Overflow = report.Overflow || output.Truncated
+	report.TimedOut = report.TimedOut || output.TimedOut
 
 	switch {
 	case err != nil:
@@ -232,7 +293,7 @@ func runDiscoveryProbe(
 		report.ProbeErrors = append(report.ProbeErrors, ProbeError{
 			Stage:  stage,
 			Code:   "probe_timeout",
-			Detail: fmt.Sprintf("%s exceeded %s", kind.Executable(), options.Timeout),
+			Detail: fmt.Sprintf("%s exceeded %s", label, config.Timeout),
 		})
 		return ProbeOutput{}, false
 	case output.Truncated:
@@ -268,7 +329,7 @@ func limitationsFor(declared Capabilities, probed, cccInstalled, cccDirection bo
 // probeCCCDirections resolves switch targets only from non-truncated,
 // structured CCC protocol/direction evidence (`ccc capabilities --json`).
 // Free-form `--help` text is never sufficient to claim `local_ccc_target`.
-func probeCCCDirections(ctx context.Context, options Options, cccPath string) map[Kind]bool {
+func probeCCCDirections(ctx context.Context, options Options, adapters []Adapter, cccPath string) map[Kind]bool {
 	versionCtx, cancelVersion := context.WithTimeout(ctx, options.Timeout)
 	defer cancelVersion()
 	version, err := options.Probe(versionCtx, ProbeSpec{
@@ -314,12 +375,16 @@ func probeCCCDirections(ctx context.Context, options Options, cccPath string) ma
 		return nil
 	}
 
-	// Supported CCC targets per docs/design/collaboration-and-context.md:
-	// codex, claude, pi, omp, opencode, dsh (omo and antigravity are excluded).
-	supportedCCCKinds := []Kind{ClaudeCode, Codex, Pi, Omp, Opencode, Dsh}
-	targetByName := make(map[string]Kind, len(supportedCCCKinds)*2)
-	for _, kind := range supportedCCCKinds {
-		targetByName[strings.ToLower(kind.Executable())] = kind
+	// Only adapters that publish an evidenced ccc target name participate.
+	targetByName := make(map[string]Kind, len(adapters)*3)
+	for _, adapter := range adapters {
+		target, evidenced := adapter.CccTarget()
+		if !evidenced {
+			continue
+		}
+		kind := adapter.Kind()
+		targetByName[strings.ToLower(target)] = kind
+		targetByName[strings.ToLower(adapter.Executable())] = kind
 		targetByName[strings.ToLower(string(kind))] = kind
 	}
 

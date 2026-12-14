@@ -17,10 +17,13 @@ import (
 	"time"
 
 	"github.com/wxxb789/symmetry/daemon/internal/agentswitch"
+	"github.com/wxxb789/symmetry/daemon/internal/contracts/gen"
 	"github.com/wxxb789/symmetry/daemon/internal/control"
 	"github.com/wxxb789/symmetry/daemon/internal/harness"
+	"github.com/wxxb789/symmetry/daemon/internal/harness/registry"
 	"github.com/wxxb789/symmetry/daemon/internal/oslock"
 	"github.com/wxxb789/symmetry/daemon/internal/state"
+	"github.com/wxxb789/symmetry/daemon/internal/supervise"
 	"github.com/wxxb789/symmetry/daemon/internal/workroom"
 	"github.com/wxxb789/symmetry/daemon/internal/worktreeid"
 	"github.com/wxxb789/symmetry/daemon/internal/ws"
@@ -186,73 +189,42 @@ func verifyMaterializedSeedReceipt(seedPath, runID, turnID string, expectedSeq i
 // seed input delivery, read-only sandbox policy, and structured stream framing are
 // owned by the daemon (P1-03, P1-04, P1-11).
 func knownHarnessAdapter(binaryPath string) (string, bool) {
-	base := strings.ToLower(strings.TrimSuffix(filepath.Base(binaryPath), filepath.Ext(binaryPath)))
-	switch base {
-	case "codex":
-		return "codex", true
-	case "claude", "claude-code", "claude_code":
-		return "claude_code", true
-	case "pi":
-		return "pi", true
-	case "omp":
-		return "omp", true
-	case "opencode":
-		return "opencode", true
-	case "dsh":
-		return "dsh", true
-	case "copilot":
-		return "copilot", true
-	default:
+	adapter, ok := registry.Default().ByExecutable(binaryPath)
+	if !ok {
 		return "", false
 	}
+	return string(adapter.Kind()), true
 }
 
 // resolveTrustedHarnessExecutable verifies that `binaryPath` resolves to an allowlisted
 // Goal 0012 harness binary from the system PATH (not an arbitrary caller-supplied path
 // that merely shares a basename!). When `FindExecutable` misses, returns `trustedProvider=false`
 // and an explicit error (NEVER claiming trust on a miss!) (P1-04, P1-11).
-func resolveTrustedHarnessExecutable(binaryPath string) (string, string, bool, error) {
-	adapter, known := knownHarnessAdapter(binaryPath)
+func resolveTrustedHarnessExecutable(binaryPath string) (string, harness.Adapter, bool, error) {
+	adapter, known := registry.Default().ByExecutable(binaryPath)
 	if !known {
-		return binaryPath, "", false, nil
+		return binaryPath, nil, false, nil
 	}
-	if adapter == string(harness.Copilot) {
-		return binaryPath, adapter, false, fmt.Errorf("harness %q dispatch is unimplemented until Goal 0031", adapter)
-	}
-	var kind harness.Kind
-	switch adapter {
-	case "codex":
-		kind = harness.Codex
-	case "claude_code":
-		kind = harness.ClaudeCode
-	case "pi":
-		kind = harness.Pi
-	case "omp":
-		kind = harness.Omp
-	case "opencode":
-		kind = harness.Opencode
-	case "dsh":
-		kind = harness.Dsh
-	default:
-		return binaryPath, adapter, false, fmt.Errorf("unsupported harness adapter %q", adapter)
+	if err := adapter.DispatchReady(); err != nil {
+		return binaryPath, adapter, false, err
 	}
 	// Bare executable name (no path separators): resolve strictly from trusted PATH!
 	if filepath.Base(binaryPath) == binaryPath && !strings.ContainsAny(binaryPath, `/\`) {
-		if found, ok := harness.FindExecutable(kind.Executable(), nil); ok {
+		if found, ok := harness.FindExecutable(adapter.Executable(), nil); ok {
 			return found, adapter, true, nil
 		}
-		return binaryPath, adapter, false, fmt.Errorf("trusted harness executable %q not found on PATH", kind.Executable())
+		return binaryPath, adapter, false, fmt.Errorf("trusted harness executable %q not found on PATH", adapter.Executable())
 	}
 	// Caller supplied an explicit path: only trust it as a verified Goal 0012 provider
 	// if it matches the canonical executable resolved from PATH!
-	if found, ok := harness.FindExecutable(kind.Executable(), nil); ok {
+	if found, ok := harness.FindExecutable(adapter.Executable(), nil); ok {
 		cleanCaller, err1 := filepath.Abs(binaryPath)
 		cleanFound, err2 := filepath.Abs(found)
 		if err1 == nil && err2 == nil && strings.EqualFold(filepath.Clean(cleanCaller), filepath.Clean(cleanFound)) {
 			return found, adapter, true, nil
 		}
 	}
-	return binaryPath, adapter, false, fmt.Errorf("harness executable %q does not match trusted PATH binary %q", binaryPath, kind.Executable())
+	return binaryPath, adapter, false, fmt.Errorf("harness executable %q does not match trusted PATH binary %q", binaryPath, adapter.Executable())
 }
 
 // prepareNativeHarnessInvocation binds the verified canonical seed file into the
@@ -269,85 +241,30 @@ func prepareNativeHarnessInvocation(argv []string, accessMode, liveWorktreeDir, 
 		}
 	}
 	args := append([]string(nil), argv[1:]...)
-	resolvedExe, adapter, trustedProvider, resolveErr := resolveTrustedHarnessExecutable(argv[0])
-	if adapter == "" {
+	resolvedExe, harnessAdapter, trustedProvider, resolveErr := resolveTrustedHarnessExecutable(argv[0])
+	if harnessAdapter == nil {
 		return argv[0], args, "", false, false, "unsupported", nil
 	}
-	if resolveErr != nil && filepath.Base(argv[0]) == argv[0] && !strings.ContainsAny(argv[0], `/\`) {
+	adapter := string(harnessAdapter.Kind())
+	if resolveErr != nil && (harnessAdapter.DispatchReady() != nil || (filepath.Base(argv[0]) == argv[0] && !strings.ContainsAny(argv[0], `/\`))) {
 		return "", nil, adapter, false, false, "unsupported", resolveErr
 	}
-	// P1-03: Never suppress canonical seed injection when caller-supplied prompt flags are
-	// already present — fail closed instead of pretending nativeSeedBound=true!
-	if hasAnyFlag(args, "-f", "--file", "--prompt-file", "-p", "--print", "--prompt") {
-		return "", nil, "", false, false, "unsupported", fmt.Errorf("conflicting prompt flag in argv for %s (daemon owns canonical turn seed injection)", adapter)
+	invocation, err := harnessAdapter.Invocation(harness.InvocationRequest{
+		AccessMode:      accessMode,
+		LiveWorktreeDir: liveWorktreeDir,
+		ExecDir:         execDir,
+		SeedFile:        seedFile,
+		Seed:            canonicalSeedBytes,
+		Args:            args,
+	})
+	if err != nil {
+		return "", nil, adapter, false, false, "unsupported", err
 	}
-	seedPrompt := fmt.Sprintf("Read and execute strictly from the canonical Symmetry turn seed file at %s\n\nCanonical Turn Seed JSON:\n%s", seedFile, string(canonicalSeedBytes))
-	switch adapter {
-	case "codex":
-		if accessMode == "readonly" {
-			// P1-04: Construct a fixed, allowlisted Codex read-only invocation instead of
-			// forwarding caller-controlled subcommands or flags behind a denylist!
-			fixedArgs := []string{"exec", "--sandbox", "read-only", "--json", "--cd", execDir}
-			if model, ok := extractAllowlistedModelFlag(args); ok {
-				fixedArgs = append(fixedArgs, "--model", model)
-			}
-			fixedArgs = append(fixedArgs, seedPrompt)
-			return resolvedExe, fixedArgs, adapter, trustedProvider, trustedProvider, "unsupported", nil
-		}
-		if len(args) == 0 {
-			args = []string{"exec", "--json"}
-		} else if !hasAnyFlag(args, "--json") {
-			args = append(args, "--json")
-		}
-		args = append(args, seedPrompt)
-		// P1-03: One-shot `codex exec --json` closes stdin for EOF immediately on launch,
-		// so NEVER advertise `native_mid_turn` steering capability on a stdin-closed child!
-		return resolvedExe, args, adapter, trustedProvider, trustedProvider, "unsupported", nil
-	case "claude_code":
-		if !hasAnyFlag(args, "--output-format") {
-			args = append(args, "--output-format", "stream-json", "--verbose")
-		}
-		args = append(args, "-p", seedPrompt)
-		// P1-03: One-shot `claude -p` closes stdin for EOF immediately on launch,
-		// so NEVER advertise `native_mid_turn` steering capability on a stdin-closed child!
-		return resolvedExe, args, adapter, trustedProvider, trustedProvider, "unsupported", nil
-	case "pi", "omp", "opencode", "dsh":
-		// P1-03: Fail closed for providers that lack a verified native seed-acceptance
-		// parser in `workroom_bridge.go` — NEVER mark `nativeSeedBound=true` without
-		// a corresponding provider-native acceptance branch!
-		return "", nil, adapter, false, false, "unsupported", fmt.Errorf("provider %q lacks a verified native seed-consumption parser; route unsupported", adapter)
-	default:
-		return argv[0], args, "", false, false, "unsupported", nil
+	steerMode := string(invocation.SteerMode)
+	if steerMode == "" {
+		steerMode = string(harness.SteerUnsupported)
 	}
-}
-
-func hasAnyFlag(args []string, flags ...string) bool {
-	for _, a := range args {
-		for _, f := range flags {
-			if a == f || strings.HasPrefix(a, f+"=") {
-				return true
-			}
-		}
-	}
-	return false
-}
-
-// extractAllowlistedModelFlag extracts an optional `--model <val>` flag from allowlisted readonly args.
-func extractAllowlistedModelFlag(args []string) (string, bool) {
-	for i := 0; i < len(args); i++ {
-		if strings.HasPrefix(args[i], "--model=") {
-			v := strings.TrimSpace(strings.TrimPrefix(args[i], "--model="))
-			if v != "" {
-				return v, true
-			}
-		} else if args[i] == "--model" && i+1 < len(args) {
-			v := strings.TrimSpace(args[i+1])
-			if v != "" {
-				return v, true
-			}
-		}
-	}
-	return "", false
+	return resolvedExe, invocation.Args, adapter, trustedProvider, invocation.SeedBound && trustedProvider, steerMode, nil
 }
 
 // enforceReadOnlyArgv enforces a strict allowlisted read-only harness invocation policy for
@@ -358,53 +275,15 @@ func enforceReadOnlyArgv(argv []string, liveWorktreeDir string) error {
 	if len(argv) == 0 {
 		return errors.New("readonly turn requires a non-empty command")
 	}
-	_, adapter, trustedProvider, resolveErr := resolveTrustedHarnessExecutable(argv[0])
-	if adapter == "" {
+	_, harnessAdapter, trustedProvider, resolveErr := resolveTrustedHarnessExecutable(argv[0])
+	if harnessAdapter == nil {
 		return fmt.Errorf("readonly boundary violation: refusing arbitrary unrestricted binary %q in readonly mode (requires known read-only harness adapter)", argv[0])
 	}
 	if !trustedProvider || resolveErr != nil {
 		return fmt.Errorf("readonly boundary violation: refusing untrusted/unresolved path %q in readonly mode (%v)", argv[0], resolveErr)
 	}
-	if adapter != "codex" {
-		return fmt.Errorf("readonly boundary violation: harness %q does not provide a documented OS-enforced read-only sandbox (only codex --sandbox read-only is allowlisted for readonly turns)", adapter)
-	}
-	cleanLive := strings.ToLower(filepath.Clean(liveWorktreeDir))
-	slashLive := strings.ToLower(filepath.ToSlash(filepath.Clean(liveWorktreeDir)))
-	for _, arg := range argv {
-		lower := strings.ToLower(strings.TrimSpace(arg))
-		if cleanLive != "" && (strings.Contains(lower, cleanLive) || strings.Contains(strings.ToLower(filepath.ToSlash(arg)), slashLive)) {
-			return fmt.Errorf("readonly boundary violation: argv %q references live checkout path", arg)
-		}
-	}
-	// Strict allowlist of caller-supplied arguments in readonly mode.
-	for i := 1; i < len(argv); i++ {
-		arg := strings.TrimSpace(argv[i])
-		lower := strings.ToLower(arg)
-		switch {
-		case i == 1 && lower == "exec":
-			continue
-		case lower == "--json":
-			continue
-		case lower == "--sandbox=read-only":
-			continue
-		case lower == "--sandbox":
-			if i+1 >= len(argv) || strings.ToLower(strings.TrimSpace(argv[i+1])) != "read-only" {
-				return fmt.Errorf("readonly boundary violation: %s --sandbox must be read-only", adapter)
-			}
-			i++
-		case strings.HasPrefix(lower, "--model="):
-			val := strings.TrimSpace(arg[len("--model="):])
-			if val == "" || strings.HasPrefix(val, "-") {
-				return fmt.Errorf("readonly boundary violation: invalid --model value %q", arg)
-			}
-		case lower == "--model":
-			if i+1 >= len(argv) || strings.TrimSpace(argv[i+1]) == "" || strings.HasPrefix(strings.TrimSpace(argv[i+1]), "-") {
-				return fmt.Errorf("readonly boundary violation: invalid --model argument")
-			}
-			i++
-		default:
-			return fmt.Errorf("readonly boundary violation: non-allowlisted argument %q disallowed on readonly turn", arg)
-		}
+	if err := harnessAdapter.ValidateReadOnly(argv, liveWorktreeDir); err != nil {
+		return fmt.Errorf("readonly boundary violation: %w", err)
 	}
 	return nil
 }
@@ -412,40 +291,16 @@ func enforceReadOnlyArgv(argv []string, liveWorktreeDir string) error {
 // buildScrubbedChildEnv scrubs inherited environment variables that leak or point at the
 // live writer checkout path when running a readonly/reconciliation turn (P1-04).
 func buildScrubbedChildEnv(accessMode, liveWorktreeDir, execDir string, extra []string) []string {
-	cleanLive := filepath.Clean(liveWorktreeDir)
-	lowerLive := strings.ToLower(cleanLive)
-	slashLive := strings.ToLower(filepath.ToSlash(cleanLive))
-	childEnv := make([]string, 0, len(os.Environ())+len(extra))
-	for _, kv := range os.Environ() {
-		idx := strings.IndexByte(kv, '=')
-		if idx <= 0 {
-			continue
-		}
-		k := kv[:idx]
-		v := kv[idx+1:]
-		upperK := strings.ToUpper(k)
-		// P1-04: Always strip ambient VCS publication tokens/askpass from coding turns
-		// so coding processes cannot reach isolated automation credentials.
-		switch upperK {
-		case "GH_TOKEN", "GITHUB_TOKEN", "AZURE_DEVOPS_EXT_PAT", "GIT_ASKPASS", "SSH_ASKPASS",
-			"SYMMETRY_GDD_GITHUB_TOKEN", "SYMMETRY_GDD_AZURE_TOKEN":
-			continue
-		}
-		if accessMode == "readonly" {
-			if upperK == "PWD" || upperK == "OLDPWD" || upperK == "GIT_DIR" || upperK == "GIT_WORK_TREE" || upperK == "GIT_INDEX_FILE" || upperK == "GIT_COMMON_DIR" {
-				continue
-			}
-			lowerV := strings.ToLower(v)
-			if cleanLive != "" && (strings.Contains(lowerV, lowerLive) || strings.Contains(strings.ToLower(filepath.ToSlash(v)), slashLive)) {
-				continue
-			}
-		}
-		childEnv = append(childEnv, kv)
+	env, err := supervise.BuildEnv(os.Environ(), supervise.EnvPolicy{
+		AccessMode:      accessMode,
+		LiveWorktreeDir: liveWorktreeDir,
+		ExecDir:         execDir,
+		Extra:           extra,
+	})
+	if err != nil {
+		return nil
 	}
-	if accessMode == "readonly" {
-		childEnv = append(childEnv, "PWD="+execDir, "SYMMETRY_READONLY=1")
-	}
-	return append(childEnv, extra...)
+	return env
 }
 
 // materializeReadOnlySnapshotFromShadow snapshots the checkout into a clean isolated
@@ -917,4 +772,60 @@ func settleUnstartedAdmittedWriter(
 		return fmt.Errorf("release unstarted writer claim after join failure: %w", err)
 	}
 	return nil
+}
+
+// shouldPublishLiveDiff reports whether this turn may publish the live diff
+// projection: only the writer holding the evidence lock, and only with a HEAD.
+// Readonly and reconciliation turns never push live diff state.
+func shouldPublishLiveDiff(accessMode string, snapshot agentswitch.GitSnapshot) bool {
+	return accessMode == "writer" && snapshot.HEAD != ""
+}
+
+// scrubbedLiveDiffProjection scrubs the Git snapshot through the egress
+// boundary before building the typed live diff frame. Control's fenced diff PUT
+// remains the authoritative projection.
+func scrubbedLiveDiffProjection(
+	rt *daemonRuntime,
+	admitted *control.AdmittedRun,
+	worktreeID, launchID, receiptID string,
+	snapshot agentswitch.GitSnapshot,
+) (gen.DiffProjectionRequest, error) {
+	physical := worktreeID
+	local := admitted.LocalWorktreeID
+	if local == "" {
+		local = worktreeID
+	}
+	head := snapshot.HEAD
+	branch := snapshot.Branch
+	dirty := snapshot.Dirty > 0
+	changed := int64(snapshot.Dirty)
+	diffStat := snapshot.DiffStat
+	patchPreview := snapshot.PatchPreview
+	projection := gen.DiffProjectionRequest{
+		RunId:              admitted.RunID,
+		WorktreeId:         &physical,
+		PhysicalWorktreeId: &physical,
+		LocalWorktreeId:    local,
+		LaunchId:           launchID,
+		ReceiptId:          receiptID,
+		Head:               &head,
+		Branch:             &branch,
+		Dirty:              &dirty,
+		ChangedPaths:       &changed,
+		DiffStat:           &diffStat,
+		PatchPreview:       &patchPreview,
+	}
+	raw, err := json.Marshal(projection)
+	if err != nil {
+		return gen.DiffProjectionRequest{}, err
+	}
+	scrubbed, err := rt.scrubStructured(raw)
+	if err != nil {
+		return gen.DiffProjectionRequest{}, err
+	}
+	var clean gen.DiffProjectionRequest
+	if err := json.Unmarshal(scrubbed, &clean); err != nil {
+		return gen.DiffProjectionRequest{}, err
+	}
+	return clean, nil
 }

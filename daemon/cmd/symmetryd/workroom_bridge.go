@@ -18,6 +18,8 @@ import (
 
 	"github.com/wxxb789/symmetry/daemon/internal/control"
 	"github.com/wxxb789/symmetry/daemon/internal/egress"
+	"github.com/wxxb789/symmetry/daemon/internal/harness"
+	"github.com/wxxb789/symmetry/daemon/internal/harness/registry"
 	"github.com/wxxb789/symmetry/daemon/internal/workroom"
 )
 
@@ -28,6 +30,8 @@ type scrubStreamWriter struct {
 	stream *egress.Stream
 	buf    bytes.Buffer
 	err    error
+	// onEmit receives each scrubbed delta outside the writer lock.
+	onEmit func([]byte)
 }
 
 func newScrubStreamWriter(boundary *egress.Boundary) (*scrubStreamWriter, error) {
@@ -40,35 +44,52 @@ func newScrubStreamWriter(boundary *egress.Boundary) (*scrubStreamWriter, error)
 
 func (w *scrubStreamWriter) Write(p []byte) (int, error) {
 	w.mu.Lock()
-	defer w.mu.Unlock()
 	if w.err != nil {
+		w.mu.Unlock()
 		return 0, w.err
 	}
 	emitted, _, err := w.stream.Delta(p)
 	if err != nil {
 		w.err = err
+		w.mu.Unlock()
 		return 0, err
 	}
+	var emittedCopy []byte
 	if len(emitted) > 0 {
 		_, _ = w.buf.Write(emitted)
+		emittedCopy = append([]byte(nil), emitted...)
+	}
+	onEmit := w.onEmit
+	w.mu.Unlock()
+	if len(emittedCopy) > 0 && onEmit != nil {
+		onEmit(emittedCopy)
 	}
 	return len(p), nil
 }
 
 func (w *scrubStreamWriter) Finish() ([]byte, error) {
 	w.mu.Lock()
-	defer w.mu.Unlock()
 	if w.err != nil {
+		w.mu.Unlock()
 		return nil, w.err
 	}
 	tail, _, err := w.stream.Close(false)
 	if err != nil {
+		w.mu.Unlock()
 		return nil, err
 	}
+	var tailCopy []byte
 	if len(tail) > 0 {
 		_, _ = w.buf.Write(tail)
+		tailCopy = append([]byte(nil), tail...)
 	}
-	return append([]byte(nil), w.buf.Bytes()...), nil
+	output := append([]byte(nil), w.buf.Bytes()...)
+	onEmit := w.onEmit
+	w.mu.Unlock()
+	if len(tailCopy) > 0 && onEmit != nil {
+		onEmit(tailCopy)
+	}
+	return output, nil
 }
 
 // supervisedTurnBridge parses the daemon's own supervised child stdout/NDJSON stream directly:
@@ -79,54 +100,48 @@ func (w *scrubStreamWriter) Finish() ([]byte, error) {
 //     `turnReadyCh` so startup/registration races NEVER drop decisions (P1-08),
 //   - Delivers canonical seed frames and turn-bound steer frames over child stdin (P1-03).
 type supervisedTurnBridge struct {
-	mu                 sync.Mutex
-	runID              string
-	turnID             string
-	workroomID         string
-	runToken           string
-	expectedAdapter    string
-	knownAdapter       bool
-	trustedProvider    bool
-	nativeSeedBound    bool
-	seedRoomSeq        int64
-	seedSHA256         string
-	turnReadyCh        chan struct{}
-	turnReadyOnce      sync.Once
-	seedConsumedCh     chan struct{}
-	seedConsumedOnce   sync.Once
-	seedConsumed       bool
-	seedDelivered      bool
-	sink               *workroomTimelineSink
-	rt                 *daemonRuntime
-	stdin              *os.File
-	stdinMu            sync.Mutex
-	scrubWriter        *scrubStreamWriter
-	stderrWriter       *scrubStreamWriter
-	streamStarted      bool
-	streamCompleted    bool
-	streamFailed       bool
-	unknownToolEffect  bool
-	adapterIdentified  bool
-	observedSessionID  string
-	claudeAssistantOut bool
-	mutatingTools      []string
-	approvalConfirmChs map[string]chan error
-	steerConfirmChs    map[string]chan error
-	approvalErrs       []error
-	closed             bool
+	mu                   sync.Mutex
+	runID                string
+	turnID               string
+	workroomID           string
+	runToken             string
+	streamAdapter        harness.Adapter
+	knownAdapter         bool
+	trustedProvider      bool
+	nativeSeedBound      bool
+	seedRoomSeq          int64
+	seedSHA256           string
+	turnReadyCh          chan struct{}
+	turnReadyOnce        sync.Once
+	seedConsumedCh       chan struct{}
+	live                 *liveWorkroomEmitter
+	seedConsumedOnce     sync.Once
+	seedConsumed         bool
+	seedDelivered        bool
+	sink                 *workroomTimelineSink
+	rt                   *daemonRuntime
+	stdin                *os.File
+	stdinMu              sync.Mutex
+	scrubWriter          *scrubStreamWriter
+	stderrWriter         *scrubStreamWriter
+	streamStarted        bool
+	streamCompleted      bool
+	streamFailed         bool
+	unknownToolEffect    bool
+	adapterIdentified    bool
+	observedSessionID    string
+	assistantTextEmitted bool
+	mutatingTools        []string
+	approvalConfirmChs   map[string]chan error
+	steerConfirmChs      map[string]chan error
+	approvalErrs         []error
+	closed               bool
 }
 
 var validObservedSessionRE = regexp.MustCompile(`^[A-Za-z0-9._:-]{1,128}$`)
 
 func isValidObservedNativeSessionID(s string) bool {
 	return validObservedSessionRE.MatchString(s)
-}
-
-var knownMutatingTools = map[string]bool{
-	"edit": true, "write": true, "apply_patch": true, "bash": true, "shell": true,
-	"sh": true, "pwsh": true, "powershell": true, "cmd": true,
-	"ast_edit": true, "delete": true, "rm": true, "mv": true, "create_file": true,
-	"write_file": true, "run_command": true, "exec": true, "patch": true,
 }
 
 func newSupervisedTurnBridge(
@@ -147,12 +162,16 @@ func newSupervisedTurnBridge(
 	if err != nil {
 		return nil, err
 	}
+	var streamAdapter harness.Adapter
+	if adapter, ok := registry.Default().Adapter(harness.Kind(strings.ToLower(strings.TrimSpace(expectedAdapter)))); ok {
+		streamAdapter = adapter
+	}
 	return &supervisedTurnBridge{
 		runID:              runID,
 		turnID:             turnID,
 		workroomID:         workroomID,
 		runToken:           runToken,
-		expectedAdapter:    strings.TrimSpace(expectedAdapter),
+		streamAdapter:      streamAdapter,
 		knownAdapter:       knownAdapter,
 		trustedProvider:    trustedProvider,
 		nativeSeedBound:    nativeSeedBound,
@@ -256,12 +275,18 @@ func (b *supervisedTurnBridge) DrainStderr(_ context.Context, r io.Reader) error
 // NDJSON frames (`{"symmetry_event": ...}`) drive native tool observation, prompt approval
 // confirmation, and steer confirmation; all regular output passes through the streaming scrubber.
 func (b *supervisedTurnBridge) Drain(ctx context.Context, r io.Reader) error {
+	// Approval work is spawned per `approval_request` line and waits for the
+	// turn-ready handshake. Derive a stream lifecycle context so that work stops
+	// as soon as this stream ends (or the run cancels), even when the child never
+	// reaches SignalTurnReady; otherwise the wait goroutine outlives the pipe.
+	streamCtx, cancelStream := context.WithCancel(ctx)
+	defer cancelStream()
 	defer b.failPendingConfirmations(fmt.Errorf("%w: supervised turn stream ended before ack", workroom.ErrTransportUncertain))
 	scanner := bufio.NewScanner(r)
 	scanner.Buffer(make([]byte, 0, 64*1024), 4<<20)
 	for scanner.Scan() {
 		line := scanner.Bytes()
-		if b.tryHandleAdapterEvent(ctx, line) {
+		if b.tryHandleAdapterEvent(streamCtx, line) {
 			continue
 		}
 		if _, err := b.scrubWriter.Write(append(append([]byte(nil), line...), '\n')); err != nil {
@@ -403,6 +428,12 @@ func (b *supervisedTurnBridge) registerAndBridgeApproval(
 	tool string,
 	payload map[string]any,
 ) {
+	// The drain goroutine may be scheduled only after its stream has ended;
+	// check the lifecycle context before the handshake select so that late
+	// scheduling can never register a prompt for a finished turn.
+	if ctx.Err() != nil {
+		return
+	}
 	select {
 	case <-b.turnReadyCh:
 	case <-ctx.Done():
@@ -724,4 +755,16 @@ func (b *supervisedTurnBridge) ObservedNativeSessionID() string {
 
 func (b *supervisedTurnBridge) FinishOutput() ([]byte, error) {
 	return b.scrubWriter.Finish()
+}
+
+// SetLiveEmitter wires scrubbed stdout deltas onto the typed live channel.
+func (b *supervisedTurnBridge) SetLiveEmitter(emitter *liveWorkroomEmitter) {
+	b.live = emitter
+	if b.scrubWriter != nil {
+		b.scrubWriter.onEmit = func(chunk []byte) {
+			if b.live != nil {
+				b.live.Chunk(b.runID, b.turnID, string(chunk))
+			}
+		}
+	}
 }

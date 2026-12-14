@@ -18,7 +18,7 @@ import (
 	"github.com/wxxb789/symmetry/daemon/internal/control"
 	"github.com/wxxb789/symmetry/daemon/internal/gdd"
 	"github.com/wxxb789/symmetry/daemon/internal/harnesssync"
-	"github.com/wxxb789/symmetry/daemon/internal/proc"
+	"github.com/wxxb789/symmetry/daemon/internal/supervise"
 )
 
 // parseConfiguredCommand parses either a JSON string array (`["cmd","arg1"]`) or
@@ -624,7 +624,7 @@ func buildAllowlistedStageReceipt(parsed map[string]any, binding gddStageBinding
 	return compact
 }
 
-// treeExecRunner executes commands inside a real OS-supervised `proc.StartTree`
+// treeExecRunner executes commands inside a real OS-supervised `supervise.Run`
 // (Windows Job Object / Linux process group) so every descendant is proven stopped
 // before returning (P1-01).
 type treeExecRunner struct{}
@@ -647,131 +647,46 @@ func runSupervisedCommandTree(ctx context.Context, dir string, env []string, std
 	if err != nil {
 		return nil, "", fmt.Errorf("resolve %s: %w", name, err)
 	}
-	var childEnv []string
-	if env != nil {
-		childEnv = append(cleanProcessEnv(env), "GIT_TERMINAL_PROMPT=0", "GH_PROMPT_DISABLED=1")
+	policy := supervise.EnvPolicy{
+		Extra: []string{"GIT_TERMINAL_PROMPT=0", "GH_PROMPT_DISABLED=1"},
+	}
+	baseEnv := env
+	if baseEnv != nil {
+		// Explicit caller-provided env (e.g. GDD Poster's pinned GH_TOKEN or
+		// isolated Git push env) must not have its intentional VCS auth stripped.
+		policy.PreserveAmbientVCS = true
 	} else {
-		childEnv = append(cleanProcessEnv(os.Environ()), "GIT_TERMINAL_PROMPT=0", "GH_PROMPT_DISABLED=1")
+		baseEnv = os.Environ()
 	}
-
-	outR, outW, err := os.Pipe()
-	if err != nil {
-		return nil, "", err
+	childEnv, envErr := supervise.BuildEnv(baseEnv, policy)
+	if envErr != nil {
+		return nil, "", envErr
 	}
-	errR, errW, err := os.Pipe()
-	if err != nil {
-		_ = outR.Close()
-		_ = outW.Close()
-		return nil, "", err
+	outcome, runErr := supervise.Run(ctx, supervise.Plan{Command: supervise.Command{
+		Path:      resolved,
+		Args:      args,
+		Dir:       dir,
+		Env:       childEnv,
+		Stdin:     stdin,
+		Stream:    true,
+		StopGrace: launchStopGrace,
+	}})
+	if runErr != nil {
+		return nil, "", errors.Join(runErr, fmt.Errorf("start %s tree", name))
 	}
-	var inR, inW *os.File
-	if stdin != nil {
-		// Write stdin to a private temp file instead of an OS pipe so Windows
-		// CreateProcess (which inherits all inheritable handles including pipe
-		// write ends when inheritHandles=true) can NEVER deadlock waiting for EOF
-		// on a pipe whose write end leaked into the child (e.g. `git cat-file --batch`).
-		tmpIn, fErr := os.CreateTemp("", "symmetry-stdin-*")
-		if fErr != nil {
-			_ = outR.Close()
-			_ = outW.Close()
-			_ = errR.Close()
-			_ = errW.Close()
-			return nil, "", fErr
+	if outcome.ExitErr != nil {
+		message := strings.TrimSpace(string(outcome.Stderr))
+		if len(message) > 512 {
+			message = message[:512]
 		}
-		tmpInPath := tmpIn.Name()
-		defer func() { _ = os.Remove(tmpInPath) }()
-		if _, cpErr := io.Copy(tmpIn, stdin); cpErr != nil {
-			_ = tmpIn.Close()
-			_ = outR.Close()
-			_ = outW.Close()
-			_ = errR.Close()
-			_ = errW.Close()
-			return nil, "", cpErr
-		}
-		if _, seekErr := tmpIn.Seek(0, io.SeekStart); seekErr != nil {
-			_ = tmpIn.Close()
-			_ = outR.Close()
-			_ = outW.Close()
-			_ = errR.Close()
-			_ = errW.Close()
-			return nil, "", seekErr
-		}
-		inR = tmpIn
+		return nil, outcome.Proof.OSMechanism, fmt.Errorf("%s failed: %w: %s", name, outcome.ExitErr, message)
 	}
-	_ = inW
-
-	tree, err := proc.StartTree(proc.Spec{
-		Path:         resolved,
-		Args:         args,
-		Dir:          dir,
-		Env:          childEnv,
-		Stdin:        inR,
-		Stdout:       outW,
-		Stderr:       errW,
-		StartContext: ctx,
-	})
-	_ = outW.Close()
-	_ = errW.Close()
-	if inR != nil {
-		_ = inR.Close()
-	}
-	if err != nil {
-		_ = outR.Close()
-		_ = errR.Close()
-		if inW != nil {
-			_ = inW.Close()
-		}
-		return nil, "", fmt.Errorf("start %s tree: %w", name, err)
-	}
-
-	if inW != nil {
-		go func() {
-			_, _ = io.Copy(inW, stdin)
-			_ = inW.Close()
-		}()
-	}
-	var stdoutBuf, stderrBuf bytes.Buffer
-	outDone := make(chan struct{})
-	go func() {
-		_, _ = io.Copy(&stdoutBuf, outR)
-		_ = outR.Close()
-		close(outDone)
-	}()
-	errDone := make(chan struct{})
-	go func() {
-		_, _ = io.Copy(&stderrBuf, errR)
-		_ = errR.Close()
-		close(errDone)
-	}()
-
-	waitCh := make(chan error, 1)
-	go func() { waitCh <- tree.Wait() }()
-
-	var waitErr error
-	select {
-	case waitErr = <-waitCh:
-	case <-ctx.Done():
-		waitErr = ctx.Err()
-	}
-	mechanism, stopErr := proveStoppedTree(ctx, tree)
-	<-outDone
-	<-errDone
-	if stopErr != nil {
-		return nil, "", errors.Join(waitErr, stopErr)
-	}
-	if waitErr != nil {
-		msg := strings.TrimSpace(stderrBuf.String())
-		if len(msg) > 512 {
-			msg = msg[:512]
-		}
-		return nil, mechanism, fmt.Errorf("%s failed: %w: %s", name, waitErr, msg)
-	}
-	return stdoutBuf.Bytes(), mechanism, nil
+	return outcome.Stdout, outcome.Proof.OSMechanism, nil
 }
 
 // runWriterStageTree executes the real configured writer-stage command (`implement` /
-// `simplify`) inside a real `proc.StartTree` process tree and obtains a real OS-proven
-// stop mechanism from that exact writer process tree via `proveStoppedTree`.
+// `simplify`) inside a real `supervise.Run` process tree and obtains a real OS-proven
+// stop mechanism from that exact writer process tree via `supervise.Run`.
 // P1-01: FAILS CLOSED if no real writer command is configured — NEVER running `true` or
 // `cmd.exe /c exit 0` as a fake stop-probe!
 func runWriterStageTree(ctx context.Context, stage, workDir string, writerCmd []string, sink *workroomTimelineSink, runID string) (string, int, error) {
@@ -784,53 +699,40 @@ func runWriterStageTree(ctx context.Context, stage, workDir string, writerCmd []
 	if err != nil {
 		return "", 0, fmt.Errorf("resolve writer stage %q command %s: %w", stage, name, err)
 	}
-	tree, err := proc.StartTree(proc.Spec{
-		Path:         resolved,
-		Args:         args,
-		Dir:          workDir,
-		Env:          gdd.SanitizedCodingTurnEnv(os.Environ()),
-		StartContext: ctx,
-	})
+	childEnv, err := supervise.BuildEnv(os.Environ(), supervise.EnvPolicy{})
 	if err != nil {
-		return "", 0, fmt.Errorf("start writer stage %q process tree: %w", stage, err)
+		return "", 0, err
 	}
-	// P1: Register the admitted GDD writer as the live supervised control consumer for its
-	// run so a `Pause & Take Over` abort command terminates THIS process tree instead of
-	// letting a hung writer block takeover indefinitely.
-	if sink != nil && runID != "" {
-		sink.RegisterSessionControl(runID, "", tree)
-		defer sink.UnregisterSessionControl(runID)
+	outcome, runErr := supervise.Run(ctx, supervise.Plan{
+		Command: supervise.Command{
+			Path:      resolved,
+			Args:      args,
+			Dir:       workDir,
+			Env:       childEnv,
+			StopGrace: launchStopGrace,
+		},
+		OnStarted: func(_ context.Context, handle *supervise.Handle) error {
+			// P1: Register the admitted GDD writer as the live supervised control
+			// consumer for its run so `Pause & Take Over` aborts THIS process tree.
+			if sink != nil && runID != "" {
+				sink.RegisterSessionControl(runID, "", handle.Tree())
+			}
+			return nil
+		},
+	})
+	if sink != nil {
+		sink.UnregisterSessionControl(runID)
 	}
-	// P1: Honor `symmetryd serve` cancellation while waiting — a stalled writer must never
-	// pin shutdown; the tree is stopped and reaped by `proveStoppedTree` below.
-	waitCh := make(chan error, 1)
-	go func() { waitCh <- tree.Wait() }()
-	var waitErr error
-	select {
-	case waitErr = <-waitCh:
-	case <-ctx.Done():
-		waitErr = ctx.Err()
+	mechanism := outcome.Proof.OSMechanism
+	pid := outcome.Proof.Pid
+	if pid == 0 {
+		pid = outcome.Pid
 	}
-	mech, stopErr := proveStoppedTree(ctx, tree)
-	if stopErr != nil {
-		return "", tree.Pid(), errors.Join(waitErr, stopErr)
+	if runErr != nil {
+		return mechanism, pid, runErr
 	}
-	if waitErr != nil {
-		return mech, tree.Pid(), waitErr
+	if outcome.ExitErr != nil {
+		return mechanism, pid, outcome.ExitErr
 	}
-	return mech, tree.Pid(), nil
-}
-
-// cleanProcessEnv drops malformed/empty keys (including Windows `=C:=...` drive pseudo-vars)
-// so `proc.StartTree` never rejects the inherited OS environment.
-func cleanProcessEnv(base []string) []string {
-	out := make([]string, 0, len(base))
-	for _, kv := range base {
-		key, _, ok := strings.Cut(kv, "=")
-		if !ok || strings.TrimSpace(key) == "" {
-			continue
-		}
-		out = append(out, kv)
-	}
-	return out
+	return mechanism, pid, nil
 }
