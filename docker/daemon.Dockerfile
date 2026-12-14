@@ -32,5 +32,9 @@ COPY --from=build /out/symmetryd /usr/local/bin/symmetryd
 USER 65532:65532
 ENV XDG_STATE_HOME=/var/lib/symmetry
 
+# Every container runs its own container-local `symmetryd serve`: it owns
+# $XDG_STATE_HOME/symmetry/v2/state.db and the owner-only IPC endpoint under
+# $XDG_STATE_HOME/symmetry/v2/run. Never mount a host IPC socket or pipe into an
+# automation container; enroll first, then start serve (the default command).
 ENTRYPOINT ["/sbin/tini", "--", "symmetryd"]
-CMD ["status"]
+CMD ["serve", "--interval", "30s"]

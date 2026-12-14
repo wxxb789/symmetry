@@ -76,6 +76,7 @@ export class E2eStack {
   private readonly background: RunningCommand[] = [];
   private readonly endpoints: E2eEndpoints;
   private instanceId = "";
+  private serveStarted = false;
   private stopped = false;
 
   constructor(projectName: string, temporaryRoot: string, endpoints: E2eEndpoints) {
@@ -262,12 +263,27 @@ export class E2eStack {
     return result;
   }
 
-  /** Starts the long-lived sync/heartbeat loop that publishes live Fleet Presence. */
-  startServe(): void {
+  /**
+   * Starts the resident daemon that owns the unified state database and serves every runtime
+   * subcommand over its 0600 Unix domain socket. Readiness is proven through `status`, which
+   * stays usable without a resident process and prints `resident: running` once serve is live.
+   */
+  async startServe(): Promise<void> {
+    if (this.serveStarted) return;
+    this.serveStarted = true;
     const serve = startCommand("docker", this.composeArgs(["exec", "-T", "daemon", "symmetryd", "serve", "--interval", "5s"]), {
       env: this.composeEnv,
     });
     this.background.push(serve);
+    await pollUntil({
+      what: "symmetryd serve to own the daemon state database",
+      timeoutMs: 120_000,
+      intervalMs: 250,
+      probe: async () => {
+        const status = await this.daemonCommand(["symmetryd", "status"], { timeoutMs: 30_000 });
+        return status.code === 0 && status.stdout.includes("resident: running") ? true : null;
+      },
+    });
   }
 
   async registerWorktree(): Promise<WorktreeRegistration> {

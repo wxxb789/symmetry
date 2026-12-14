@@ -52,9 +52,9 @@ func TestEnginePreservesUnresolvedInFlightStageAfterCrashAndRevocation(t *testin
 	ctx := context.Background()
 	dbPath := filepath.Join(t.TempDir(), "collector.db")
 
-	store1, err := OpenSQLiteCursorStore(dbPath)
+	store1, err := openTestCursorStore(t, dbPath)
 	if err != nil {
-		t.Fatalf("OpenSQLiteCursorStore(1): %v", err)
+		t.Fatalf("openTestCursorStore(t, 1): %v", err)
 	}
 
 	const sourceID = "src-p2-1-crash"
@@ -120,9 +120,9 @@ func TestEnginePreservesUnresolvedInFlightStageAfterCrashAndRevocation(t *testin
 	}
 
 	// Simulate process restart: reopen SQLite store with provenance now REVOKED!
-	store2, err := OpenSQLiteCursorStore(dbPath)
+	store2, err := openTestCursorStore(t, dbPath)
 	if err != nil {
-		t.Fatalf("OpenSQLiteCursorStore(2): %v", err)
+		t.Fatalf("openTestCursorStore(t, 2): %v", err)
 	}
 	defer store2.Close()
 
@@ -214,9 +214,9 @@ func TestEngineSettleFailurePreservesInFlightMarkerAndBlocksRevokedDiscard(t *te
 	ctx := context.Background()
 	dbPath := filepath.Join(t.TempDir(), "collector-settle-fault.db")
 
-	rawStore1, err := OpenSQLiteCursorStore(dbPath)
+	rawStore1, err := openTestCursorStore(t, dbPath)
 	if err != nil {
-		t.Fatalf("OpenSQLiteCursorStore(1): %v", err)
+		t.Fatalf("openTestCursorStore(t, 1): %v", err)
 	}
 	faultStore := &faultInjectingSettleStore{SQLiteCursorStore: rawStore1}
 	faultStore.failSettle.Store(true)
@@ -308,9 +308,9 @@ func TestEngineSettleFailurePreservesInFlightMarkerAndBlocksRevokedDiscard(t *te
 	}
 
 	// Reopen DB with provenance REVOKED -> stage MUST NOT be discarded and MUST NOT re-upload!
-	store2, err := OpenSQLiteCursorStore(dbPath)
+	store2, err := openTestCursorStore(t, dbPath)
 	if err != nil {
-		t.Fatalf("OpenSQLiteCursorStore(2): %v", err)
+		t.Fatalf("openTestCursorStore(t, 2): %v", err)
 	}
 	defer store2.Close()
 
@@ -356,7 +356,7 @@ func TestEnginePreservesUnresolvedOversizedStageOnTerminalRetry(t *testing.T) {
 	ctx := context.Background()
 	dbPath := filepath.Join(t.TempDir(), "collector-oversized-retry.db")
 
-	store, err := OpenSQLiteCursorStore(dbPath)
+	store, err := openTestCursorStore(t, dbPath)
 	if err != nil {
 		t.Fatalf("OpenSQLiteCursorStore: %v", err)
 	}

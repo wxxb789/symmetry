@@ -148,15 +148,14 @@ func TestCollectOnceUploadsAndResumesFromSQLiteWithoutDuplicates(t *testing.T) {
 	server := httptest.NewServer(recorder.handler(t))
 	defer server.Close()
 
-	database := filepath.Join(t.TempDir(), "collector.db")
+	statePath := filepath.Join(t.TempDir(), "state.db")
 	opts := collectorOptions{
 		Roots:        []string{sourceRoot},
 		Repositories: []collector.Repository{{Slug: "org/e2e", OriginURL: origin}},
-		DatabasePath: database,
 		Once:         true,
 	}
 
-	runCollectOnce(t, server.URL, opts)
+	runCollectOnce(t, server.URL, statePath, opts)
 	first := recorder.snapshot()
 	if len(first) == 0 {
 		t.Fatal("no ingest batch uploaded")
@@ -170,7 +169,7 @@ func TestCollectOnceUploadsAndResumesFromSQLiteWithoutDuplicates(t *testing.T) {
 
 	appendJSONL(t, sessionFile, claudeLine("a1", "s1", repoDir, "second turn"))
 
-	runCollectOnce(t, server.URL, opts)
+	runCollectOnce(t, server.URL, statePath, opts)
 	all := recorder.snapshot()
 	if len(all) < 2 {
 		t.Fatalf("expected a second batch after append, got %+v", all)
@@ -195,17 +194,16 @@ func TestLostAckReplaysTheSameBatchIdempotently(t *testing.T) {
 	server := httptest.NewServer(recorder.handler(t))
 	defer server.Close()
 
-	database := filepath.Join(t.TempDir(), "collector.db")
+	statePath := filepath.Join(t.TempDir(), "state.db")
 	opts := collectorOptions{
 		Roots:        []string{sourceRoot},
 		Repositories: []collector.Repository{{Slug: "org/e2e", OriginURL: origin}},
-		DatabasePath: database,
 		Once:         true,
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	runtime := collectorRuntime(server.URL, t)
+	runtime := collectorRuntime(server.URL, statePath, t)
 	err := runCollectLoop(ctx, runtime, opts, io.Discard)
 	if err == nil {
 		t.Fatal("expected the first pass to report the transient failure")
@@ -219,7 +217,7 @@ func TestLostAckReplaysTheSameBatchIdempotently(t *testing.T) {
 	}
 
 	recorder.fail.Store(false)
-	runCollectOnce(t, server.URL, opts)
+	runCollectOnce(t, server.URL, statePath, opts)
 
 	batches := recorder.snapshot()
 	if len(batches) != 1 {
@@ -232,30 +230,36 @@ func TestLostAckReplaysTheSameBatchIdempotently(t *testing.T) {
 		t.Fatalf("replayed batch missing turn: %+v", batches)
 	}
 
-	runCollectOnce(t, server.URL, opts)
+	runCollectOnce(t, server.URL, statePath, opts)
 	after := recorder.snapshot()
 	if len(after) != 1 {
 		t.Fatalf("settled cursor re-uploaded the batch: %+v", after)
 	}
 }
 
-func runCollectOnce(t *testing.T, controlURL string, opts collectorOptions) {
+func runCollectOnce(t *testing.T, controlURL, statePath string, opts collectorOptions) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	if err := runCollectLoop(ctx, collectorRuntime(controlURL, t), opts, io.Discard); err != nil {
+	if err := runCollectLoop(ctx, collectorRuntime(controlURL, statePath, t), opts, io.Discard); err != nil {
 		t.Fatalf("collect pass: %v", err)
 	}
 }
 
-func collectorRuntime(controlURL string, t *testing.T) *daemonRuntime {
+func collectorRuntime(controlURL, statePath string, t *testing.T) *daemonRuntime {
 	t.Helper()
 	boundary := egress.New(scrubber.NewRegistry())
 	if boundary == nil {
 		t.Fatal("boundary unavailable")
 	}
+	store, err := state.Open(statePath)
+	if err != nil {
+		t.Fatalf("open state store: %v", err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
 	return &daemonRuntime{
 		enrollment: &state.Enrollment{InstanceID: "11111111-1111-4111-8111-111111111111", ControlURL: controlURL},
+		store:      store,
 		token:      "sym_inst_test",
 		boundary:   boundary,
 	}

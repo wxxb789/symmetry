@@ -11,7 +11,6 @@ import (
 	"io"
 	"os"
 	"os/signal"
-	"path/filepath"
 	"runtime"
 	"strings"
 	"sync"
@@ -22,7 +21,9 @@ import (
 	"github.com/wxxb789/symmetry/daemon/internal/control"
 	"github.com/wxxb789/symmetry/daemon/internal/egress"
 	"github.com/wxxb789/symmetry/daemon/internal/enroll"
+	"github.com/wxxb789/symmetry/daemon/internal/localipc"
 	"github.com/wxxb789/symmetry/daemon/internal/replay"
+	"github.com/wxxb789/symmetry/daemon/internal/resident"
 	"github.com/wxxb789/symmetry/daemon/internal/scrubber"
 	"github.com/wxxb789/symmetry/daemon/internal/secrets"
 	"github.com/wxxb789/symmetry/daemon/internal/state"
@@ -50,32 +51,20 @@ func run(args []string, stdout, stderr io.Writer) error {
 		return errors.New("a subcommand is required")
 	}
 
-	// Long-lived daemon commands (`serve` and `heartbeat --interval`) use an
-	// uncapped signal-cancelable context so they survive past 15 minutes.
+	// `serve` is the resident owner; every runtime subcommand is a thin client
+	// of it and fails closed when no resident daemon is running.
 	if args[0] == "serve" {
 		sigCtx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 		defer stop()
 		return runServe(sigCtx, args[1:], stdout)
 	}
-	if args[0] == "workroom" && len(args) > 1 && args[1] == "relay" {
+	if isRuntimeSubcommand(args[0]) {
+		if args[0] == "heartbeat" && hasIntervalFlag(args[1:]) {
+			return errors.New("the heartbeat loop belongs to symmetryd serve; start \"symmetryd serve\" instead of passing --interval")
+		}
 		sigCtx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 		defer stop()
-		return runWorkroom(sigCtx, args[1:], stdout)
-	}
-	if args[0] == "collect" {
-		sigCtx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-		defer stop()
-		return runCollect(sigCtx, args[1:], stdout)
-	}
-	if args[0] == "mcp-proxy" {
-		sigCtx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-		defer stop()
-		return runMCPProxy(sigCtx, args[1:], os.Stdin, stdout)
-	}
-	if args[0] == "heartbeat" && hasIntervalFlag(args[1:]) {
-		sigCtx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-		defer stop()
-		return runHeartbeat(sigCtx, args[1:], stdout)
+		return runViaResident(sigCtx, args, stdout, stderr)
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Minute)
@@ -93,22 +82,6 @@ func run(args []string, stdout, stderr io.Writer) error {
 		return runRecover(ctx, args[1:], stdout)
 	case "probe":
 		return runProbe(ctx, args[1:], stdout)
-	case "worktree":
-		return runWorktree(ctx, args[1:], stdout)
-	case "claim":
-		return runClaim(ctx, args[1:], stdout)
-	case "release":
-		return runRelease(ctx, args[1:], stdout)
-	case "launch":
-		return runLaunch(ctx, args[1:], stdout)
-	case "harness":
-		return runHarness(ctx, args[1:], stdout)
-	case "heartbeat":
-		return runHeartbeat(ctx, args[1:], stdout)
-	case "workroom":
-		return runWorkroom(ctx, args[1:], stdout)
-	case "gdd":
-		return runGdd(ctx, args[1:], stdout)
 	case "help", "--help", "-h":
 		printUsage(stdout)
 		return nil
@@ -154,6 +127,31 @@ func runStatus(ctx context.Context, args []string, stdout io.Writer) error {
 		enrollment.EnrolledAt.UTC().Format(time.RFC3339),
 		enrollment.ExpiresAt.UTC().Format(time.RFC3339),
 	)
+	if err != nil {
+		return err
+	}
+	return writeResidentStatus(ctx, loaded.StatePath, stdout)
+}
+
+// writeResidentStatus reports whether a resident daemon owns this state
+// database. Status stays readable without one, and operators can use this line
+// to wait for `serve` readiness.
+func writeResidentStatus(ctx context.Context, statePath string, stdout io.Writer) error {
+	endpoint, err := localipc.Resolve(statePath, "serve")
+	if err != nil {
+		return err
+	}
+	probeCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	health, healthErr := resident.CheckHealth(probeCtx, endpoint)
+	switch {
+	case healthErr != nil:
+		_, err = fmt.Fprintln(stdout, "resident: not running")
+	case health.Status == "shutting_down":
+		_, err = fmt.Fprintf(stdout, "resident: shutting down (pid %d, %s)\n", health.PID, endpoint)
+	default:
+		_, err = fmt.Fprintf(stdout, "resident: running (pid %d, %s)\n", health.PID, endpoint)
+	}
 	return err
 }
 
@@ -293,7 +291,6 @@ func runRecover(ctx context.Context, args []string, stdout io.Writer) error {
 	flags := flag.NewFlagSet("recover", flag.ContinueOnError)
 	statePath := flags.String("state", "", "state database path")
 	controlURL := flags.String("control", "", "control base URL")
-	collectorPath := flags.String("collector-state", "", "collector SQLite database path")
 	configPath := flags.String("config", "", "collector JSON config path")
 	roots := flags.String("roots", "", "collector session source roots")
 	var repos []string
@@ -390,10 +387,9 @@ func runRecover(ctx context.Context, args []string, stdout io.Writer) error {
 		}
 	}
 	collectorErr := recoverCollectorOutbox(ctx, loaded.StatePath, collectorRecoverFlags{
-		ConfigPath:    *configPath,
-		CollectorPath: *collectorPath,
-		Roots:         *roots,
-		Repos:         repos,
+		ConfigPath: *configPath,
+		Roots:      *roots,
+		Repos:      repos,
 	}, stdout)
 	return errors.Join(outboxErr, writeErr, releaseErr, collectorErr)
 }
@@ -437,7 +433,7 @@ func printUsage(writer io.Writer) {
 
 Usage:
   symmetryd enroll [--re-enroll] [--instance-id ID] [--automation] [--hostname NAME] [--control URL] [--state PATH]
-  symmetryd recover [--control URL] [--state PATH] [--collector-state PATH] [--config FILE] [--roots PATHS] [--repo slug=url[|root]]
+  symmetryd recover [--control URL] [--state PATH] [--config FILE] [--roots PATHS] [--repo slug=url[|root]]
   symmetryd collect [--once] [--roots PATHS] [--repo slug=url[|root]] [--config FILE] [--interval 30s]
   symmetryd mcp-proxy [--state PATH] [--path /mcp/symmetry] [--token-ttl 3600]
   symmetryd status [--state PATH]
@@ -450,10 +446,14 @@ Usage:
   symmetryd harness sync
   symmetryd harness status
   symmetryd harness apply-merge --proposal ID
-  symmetryd heartbeat [--interval 30s]
-  symmetryd serve [--interval 30s]
+  symmetryd heartbeat
+  symmetryd serve [--interval 30s] [--config FILE] [--roots PATHS] [--repo slug=url[|root]]
   symmetryd gdd checkpoint|verify|post-reviews [flags]
   symmetryd version
+
+Runtime subcommands execute inside the resident "symmetryd serve" process and
+fail closed when it is not running. Pass absolute paths: they resolve against
+the serve process's working directory, not the caller's.
 `)
 }
 
@@ -467,47 +467,12 @@ func hasIntervalFlag(args []string) bool {
 	return false
 }
 
-func runServe(ctx context.Context, args []string, stdout io.Writer) error {
-	flags := flag.NewFlagSet("serve", flag.ContinueOnError)
-	interval := flags.Duration("interval", 30*time.Second, "periodic sync and heartbeat interval")
-	statePath := flags.String("state", "", "state database path")
-	collectorPath := flags.String("collector-state", "", "collector SQLite database path")
-	configPath := flags.String("config", "", "collector JSON config path")
-	roots := flags.String("roots", "", "collector session source roots")
-	var repos []string
-	flags.Func("repo", "enrolled repository as slug=origin_url[|worktree_root]", func(value string) error {
-		repos = append(repos, value)
-		return nil
-	})
-	if err := flags.Parse(args); err != nil {
-		return err
-	}
-	runtime, err := openRuntimeAt(ctx, *statePath)
-	if err != nil {
-		return err
-	}
-	defer runtime.close()
-
-	return runServeRuntime(ctx, runtime, *interval, collectorRecoverFlags{
-		ConfigPath:    *configPath,
-		CollectorPath: *collectorPath,
-		Roots:         *roots,
-		Repos:         repos,
-	}, stdout)
-}
-
 func runServeRuntime(ctx context.Context, runtime *daemonRuntime, interval time.Duration, cfg collectorRecoverFlags, stdout io.Writer) error {
 	var wg sync.WaitGroup
 	if cfg.requested() {
 		opts, err := collectorOptionsFromSources(ctx, cfg.ConfigPath, cfg.Roots, cfg.Repos)
 		if err != nil {
 			return err
-		}
-		if cfg.CollectorPath != "" {
-			opts.DatabasePath = cfg.CollectorPath
-		}
-		if opts.DatabasePath == "" {
-			opts.DatabasePath = filepath.Join(filepath.Dir(runtime.store.Path()), "collector.db")
 		}
 		if opts.RescanInterval <= 0 {
 			opts.RescanInterval = defaultCollectorRescan

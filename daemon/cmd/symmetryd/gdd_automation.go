@@ -285,7 +285,7 @@ func pollAndPostPrReviews(ctx context.Context, rt *daemonRuntime, deps automatio
 	const preferKey = "pr_review_prefer_readback"
 	prefer := ""
 	if limit == 1 {
-		preferReadback := rt.prReviewPreferReadback
+		preferReadback := rt.prReviewPrefer()
 		if rt.store != nil {
 			if saved, ok, cErr := rt.store.MetaValue(ctx, preferKey); cErr == nil && ok {
 				preferReadback = saved == "1"
@@ -296,10 +296,10 @@ func pollAndPostPrReviews(ctx context.Context, rt *daemonRuntime, deps automatio
 		} else {
 			prefer = "fresh"
 		}
-		rt.prReviewPreferReadback = !preferReadback
+		rt.setPRReviewPrefer(!preferReadback)
 		if rt.store != nil {
 			value := "0"
-			if rt.prReviewPreferReadback {
+			if rt.prReviewPrefer() {
 				value = "1"
 			}
 			_ = rt.store.SetMetaValue(ctx, preferKey, value)

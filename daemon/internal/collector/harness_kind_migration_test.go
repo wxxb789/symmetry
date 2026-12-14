@@ -16,7 +16,7 @@ func TestSQLiteCursorStoreMigratesLegacyClaudeHarnessKind(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "collector.db")
 	ctx := context.Background()
 
-	store, err := OpenSQLiteCursorStore(path)
+	store, err := openTestCursorStore(t, path)
 	if err != nil {
 		t.Fatalf("open: %v", err)
 	}
@@ -47,7 +47,7 @@ func TestSQLiteCursorStoreMigratesLegacyClaudeHarnessKind(t *testing.T) {
 		t.Fatalf("close: %v", err)
 	}
 
-	store, err = OpenSQLiteCursorStore(path)
+	store, err = openTestCursorStore(t, path)
 	if err != nil {
 		t.Fatalf("reopen: %v", err)
 	}
@@ -81,7 +81,7 @@ func TestSQLiteCursorStoreMigratesLegacyClaudeHarnessKind(t *testing.T) {
 		t.Fatalf("close: %v", err)
 	}
 
-	store, err = OpenSQLiteCursorStore(path)
+	store, err = openTestCursorStore(t, path)
 	if err != nil {
 		t.Fatalf("second reopen: %v", err)
 	}
@@ -101,7 +101,7 @@ func TestSQLiteCursorStoreMigratesLegacyClaudeStagedBatchPayload(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "collector.db")
 	ctx := context.Background()
 
-	store, err := OpenSQLiteCursorStore(path)
+	store, err := openTestCursorStore(t, path)
 	if err != nil {
 		t.Fatalf("open: %v", err)
 	}
@@ -118,7 +118,7 @@ func TestSQLiteCursorStoreMigratesLegacyClaudeStagedBatchPayload(t *testing.T) {
 		t.Fatalf("close: %v", err)
 	}
 
-	store, err = OpenSQLiteCursorStore(path)
+	store, err = openTestCursorStore(t, path)
 	if err != nil {
 		t.Fatalf("reopen: %v", err)
 	}
@@ -169,7 +169,7 @@ func TestSQLiteCursorStoreMigratesLegacyClaudeStagedBatchPayload(t *testing.T) {
 		t.Fatalf("close: %v", err)
 	}
 
-	store, err = OpenSQLiteCursorStore(path)
+	store, err = openTestCursorStore(t, path)
 	if err != nil {
 		t.Fatalf("second reopen: %v", err)
 	}

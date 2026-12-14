@@ -89,7 +89,7 @@ async function journeyAuthAndPolicy(stack: E2eStack, browser: Browser, alice: Br
 async function journeyEnrollmentAndPresence(stack: E2eStack, alice: BrowserSession): Promise<WorktreeRegistration> {
   const enrollment = await stack.enrollDaemon("alice");
   check(enrollment.stdout.includes("Enrolled instance"), `symmetryd enroll did not print the enrolled instance: ${enrollment.stdout.trim()}`);
-  stack.startServe();
+  await stack.startServe();
   const registration = await stack.registerWorktree();
 
   await alice.page.goto(`${stack.origin}/portal/instances`);

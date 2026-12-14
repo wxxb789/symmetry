@@ -237,7 +237,7 @@ func TestHTTPUploaderEnforcesExactSessionAndIncarnationBijection(t *testing.T) {
 		}))
 		defer server.Close()
 
-		store, err := OpenSQLiteCursorStore(filepath.Join(t.TempDir(), "collector.db"))
+		store, err := openTestCursorStore(t, filepath.Join(t.TempDir(), "collector.db"))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -427,7 +427,7 @@ func (a *flippableAuthority) VerifyUnpinnedRediscovery(ctx context.Context, _ So
 }
 
 func TestConcurrentDiscoveryCannotDiscardStageWithInFlightUpload(t *testing.T) {
-	store, err := OpenSQLiteCursorStore(filepath.Join(t.TempDir(), "collector.db"))
+	store, err := openTestCursorStore(t, filepath.Join(t.TempDir(), "collector.db"))
 	if err != nil {
 		t.Fatal(err)
 	}

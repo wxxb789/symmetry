@@ -454,7 +454,7 @@ func TestQuarantineReceiptsReplayAfterRestartUntilDeliveredOnce(t *testing.T) {
 				return &fixedProvider{ref: ref, deltaFor: func(SourceCursor) ParseDelta { return delta }}
 			}
 
-			store, err := OpenSQLiteCursorStore(storePath)
+			store, err := openTestCursorStore(t, storePath)
 			if err != nil {
 				t.Fatalf("open store: %v", err)
 			}
@@ -483,7 +483,7 @@ func TestQuarantineReceiptsReplayAfterRestartUntilDeliveredOnce(t *testing.T) {
 				t.Fatalf("close store: %v", err)
 			}
 
-			store, err = OpenSQLiteCursorStore(storePath)
+			store, err = openTestCursorStore(t, storePath)
 			if err != nil {
 				t.Fatalf("reopen store: %v", err)
 			}
@@ -505,7 +505,7 @@ func TestQuarantineReceiptsReplayAfterRestartUntilDeliveredOnce(t *testing.T) {
 				t.Fatalf("close store: %v", err)
 			}
 
-			store, err = OpenSQLiteCursorStore(storePath)
+			store, err = openTestCursorStore(t, storePath)
 			if err != nil {
 				t.Fatalf("reopen store: %v", err)
 			}

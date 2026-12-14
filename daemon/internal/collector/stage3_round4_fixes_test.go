@@ -3,7 +3,6 @@ package collector
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -131,63 +130,6 @@ func TestAuthoritySelectsValidSecondManagedCandidatePastStaleRemovedCheckout(t *
 	})
 	if errOther != nil || admittedOther {
 		t.Fatalf("unmatched checkout must be denied (not ad-hoc), admitted=%v err=%v", admittedOther, errOther)
-	}
-}
-
-// P2-1: Exclusive OS advisory file lock on `collector.db.lock` ensures a second
-// collector store/engine cannot open the same collector.db and discard an
-// in-flight stage while the primary collector holds the lock.
-func TestSQLiteStoreExclusiveLockBlocksSecondEngineFromDiscardingInFlightStage(t *testing.T) {
-	dbPath := filepath.Join(t.TempDir(), "collector.db")
-	store1, err := OpenSQLiteCursorStore(dbPath)
-	if err != nil {
-		t.Fatalf("OpenSQLiteCursorStore(1): %v", err)
-	}
-
-	ctx := context.Background()
-	stage := OutboxStage{
-		SourceID: "src-lock-test",
-		StageID:  "stage-in-flight",
-		Cursor:   testCursor("src-lock-test", 100, 1),
-		Batches: []EncodedBatch{{
-			BatchID: "33333333-3333-4333-8333-333333333333", TurnCount: 1,
-			FirstTurnSeq: 1, LastTurnSeq: 1, DecompressedBytes: 10, CompressedBytes: 5, Payload: []byte("p"),
-		}},
-	}
-	if err := store1.StageOutbox(ctx, stage, 0, nil); err != nil {
-		_ = store1.Close()
-		t.Fatalf("StageOutbox: %v", err)
-	}
-
-	// Second engine/process trying to open the same collector.db MUST fail with ErrCollectorLockHeld.
-	store2, err := OpenSQLiteCursorStore(dbPath)
-	if !errors.Is(err, ErrCollectorLockHeld) {
-		if store2 != nil {
-			_ = store2.Close()
-		}
-		_ = store1.Close()
-		t.Fatalf("expected ErrCollectorLockHeld from second collector store, got store=%v err=%v", store2, err)
-	}
-
-	// Primary store still owns its in-flight stage intact and settles cleanly.
-	gotStage, pending, err := store1.LoadOutbox(ctx, "src-lock-test")
-	if err != nil || !pending || gotStage.StageID != "stage-in-flight" {
-		_ = store1.Close()
-		t.Fatalf("in-flight stage missing: pending=%v stage=%+v err=%v", pending, gotStage, err)
-	}
-	if err := store1.Close(); err != nil {
-		t.Fatalf("Close store1: %v", err)
-	}
-
-	// After primary releases the lock, a subsequent recovery/collector opens cleanly and sees the stage.
-	store3, err := OpenSQLiteCursorStore(dbPath)
-	if err != nil {
-		t.Fatalf("OpenSQLiteCursorStore after close: %v", err)
-	}
-	defer store3.Close()
-	reopenedStage, pending, err := store3.LoadOutbox(ctx, "src-lock-test")
-	if err != nil || !pending || reopenedStage.StageID != "stage-in-flight" {
-		t.Fatalf("stage not preserved after lock handoff: pending=%v stage=%+v err=%v", pending, reopenedStage, err)
 	}
 }
 

@@ -5,14 +5,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/wxxb789/symmetry/daemon/internal/contracts"
-	"github.com/wxxb789/symmetry/daemon/internal/oslock"
+	"github.com/wxxb789/symmetry/daemon/internal/inproc"
 	"github.com/wxxb789/symmetry/daemon/internal/state"
 )
 
@@ -110,17 +109,27 @@ type TurnOutcomeCommandAcknowledger func(ctx context.Context, command Command, o
 // in which a native command (such as `steer`) was applied (P1-03).
 type CommandResultHandler func(ctx context.Context, command Command) (appliedTurnID string, err error)
 
-// StorePathProvider exposes the local SQLite database path so Relay can place
-// kernel-owned advisory command execution locks beside it (P1-07).
-type StorePathProvider interface {
-	Path() string
+// Store is the complete durable surface one Relay requires. The resident
+// daemon is the only writer of local state, so every capability is mandatory
+// and no optional-interface fallback exists.
+type Store interface {
+	CursorStore
+	TurnAwareCursorStore
+	StatefulCursorStore
+	AtomicCommandAdmitter
+	QuarantineStore
+	AtomicQuarantineCursorStore
 }
+
+// commandExecGuard serializes one command attempt across every relay in this
+// process. Holding it proves no live in-process executor owns the attempt.
+var commandExecGuard = inproc.NewGuard()
 
 // Relay enforces contiguous replay and monotonic streaming chunks.
 type Relay struct {
 	mu             sync.Mutex
 	workroomID     string
-	store          CursorStore
+	store          Store
 	sink           Sink
 	onCommand      CommandHandler
 	onCommandTurn  CommandResultHandler
@@ -136,18 +145,12 @@ type Relay struct {
 	lastChunk      map[string]int64
 	chunkInc       map[string]int64
 	pending        map[int64]Event
-	inFlightCmds   map[string]struct{}
 	pendingTombs   []state.QuarantineTombstone
 	commandTimeout time.Duration
-	lockDir        string
 }
 
 // NewRelay builds a relay starting from the persisted cursor.
-func NewRelay(workroomID string, store CursorStore, sink Sink) *Relay {
-	lockDir := ""
-	if provider, ok := store.(StorePathProvider); ok && provider.Path() != "" {
-		lockDir = filepath.Dir(provider.Path())
-	}
+func NewRelay(workroomID string, store Store, sink Sink) *Relay {
 	return &Relay{
 		workroomID:     workroomID,
 		store:          store,
@@ -156,9 +159,7 @@ func NewRelay(workroomID string, store CursorStore, sink Sink) *Relay {
 		lastChunk:      map[string]int64{},
 		chunkInc:       map[string]int64{},
 		pending:        map[int64]Event{},
-		inFlightCmds:   map[string]struct{}{},
 		commandTimeout: 10 * time.Second,
-		lockDir:        lockDir,
 	}
 }
 
@@ -474,22 +475,12 @@ func (r *Relay) ApplyCommand(ctx context.Context, payload json.RawMessage) error
 	// P1-03: Separate read-only historical terminal receipt replay (allowed even after the
 	// child exited or relay restarted so lost ACKs always replay persisted `applied_in_turn_id`!)
 	// from live execution authorization (which requires the owning live process!).
-	if turnStore, ok := r.store.(TurnAwareCursorStore); ok {
-		storedState, storedTurn, found, dErr := turnStore.CommandReceiptDetail(ctx, command.RunID, command.CommandSeq, command.ID)
-		if dErr != nil {
-			return fmt.Errorf("lookup historical command receipt: %w", dErr)
-		}
-		if found && (storedState == "applied" || storedState == "rejected" || storedState == "unknown") {
-			return r.sendAck(ctx, command, storedState, storedTurn)
-		}
-	} else if stateful, ok := r.store.(StatefulCursorStore); ok {
-		storedState, found, dErr := stateful.CommandReceiptState(ctx, command.RunID, command.CommandSeq, command.ID)
-		if dErr != nil {
-			return fmt.Errorf("lookup historical command receipt: %w", dErr)
-		}
-		if found && (storedState == "applied" || storedState == "rejected" || storedState == "unknown") {
-			return r.sendAck(ctx, command, storedState, "")
-		}
+	storedState, storedTurn, found, dErr := r.store.CommandReceiptDetail(ctx, command.RunID, command.CommandSeq, command.ID)
+	if dErr != nil {
+		return fmt.Errorf("lookup historical command receipt: %w", dErr)
+	}
+	if found && (storedState == "applied" || storedState == "rejected" || storedState == "unknown") {
+		return r.sendAck(ctx, command, storedState, storedTurn)
 	}
 
 	// P1-01: Check local live-process ownership BEFORE acquiring the SQLite command row
@@ -505,121 +496,56 @@ func (r *Relay) ApplyCommand(ctx context.Context, payload json.RawMessage) error
 	// P1-06: Reject any dequeued command whose covered_room_seq or payload references a
 	// durably persisted quarantine tombstone before executing or admitting it, and FAIL CLOSED
 	// on ANY SQLite tombstone lookup error!
-	if qStore, ok := r.store.(QuarantineStore); ok {
-		if command.CoveredSeq != nil && *command.CoveredSeq > 0 {
-			quarantined, qErr := qStore.IsSequenceOrEventQuarantined(ctx, r.workroomID, *command.CoveredSeq, "")
-			if qErr != nil {
-				return fmt.Errorf("check quarantine tombstone for command %s: %w", command.ID, qErr)
-			}
-			if quarantined {
-				return nil
-			}
+	if command.CoveredSeq != nil && *command.CoveredSeq > 0 {
+		quarantined, qErr := r.store.IsSequenceOrEventQuarantined(ctx, r.workroomID, *command.CoveredSeq, "")
+		if qErr != nil {
+			return fmt.Errorf("check quarantine tombstone for command %s: %w", command.ID, qErr)
 		}
-		if len(command.Payload) > 0 {
-			ids, qErr := qStore.ListQuarantinedEventIDs(ctx, r.workroomID)
-			if qErr != nil {
-				return fmt.Errorf("list quarantine tombstones for command %s: %w", command.ID, qErr)
-			}
-			rawPayload := string(command.Payload)
-			for _, id := range ids {
-				if id != "" && strings.Contains(rawPayload, id) {
-					return nil
-				}
+		if quarantined {
+			return nil
+		}
+	}
+	if len(command.Payload) > 0 {
+		ids, qErr := r.store.ListQuarantinedEventIDs(ctx, r.workroomID)
+		if qErr != nil {
+			return fmt.Errorf("list quarantine tombstones for command %s: %w", command.ID, qErr)
+		}
+		rawPayload := string(command.Payload)
+		for _, id := range ids {
+			if id != "" && strings.Contains(rawPayload, id) {
+				return nil
 			}
 		}
 	}
 
 	cmdKey := command.RunID + ":" + fmt.Sprintf("%d", command.CommandSeq) + ":" + command.ID
 
-	// P1-07: Acquire an OS-kernel-managed exclusive advisory lock BEFORE checking or
-	// mutating SQLite so a second Relay (even in another process!) observing an `admitted`
-	// row knows with 100% kernel certainty whether a live winner is actively executing
-	// (skip/defer without sending a false `unknown` crash ACK!) vs a genuinely crashed
-	// owner whose OS lock was automatically released by the kernel!
-	var osLock *oslock.Lock
-	if r.lockDir != "" {
-		lock, lockErr := oslock.Acquire(oslock.KeyPath(r.lockDir, "command-exec-locks", cmdKey), oslock.NonBlocking)
-		if errors.Is(lockErr, oslock.ErrHeld) {
-			return nil
-		}
-		if lockErr != nil {
-			return fmt.Errorf("acquire command execution OS lock: %w", lockErr)
-		}
-		osLock = lock
-		defer osLock.Release()
-	} else {
-		r.mu.Lock()
-		_, liveInFlight := r.inFlightCmds[cmdKey]
-		if liveInFlight {
-			r.mu.Unlock()
-			return nil
-		}
-		r.inFlightCmds[cmdKey] = struct{}{}
-		r.mu.Unlock()
-		defer func() {
-			r.mu.Lock()
-			delete(r.inFlightCmds, cmdKey)
-			r.mu.Unlock()
-		}()
+	// P1-07: Claim the process-wide in-flight guard BEFORE checking or mutating
+	// SQLite. A live winner in this process makes the loser skip silently; an
+	// `admitted` row with no live holder proves the previous executor crashed.
+	release, claimed := commandExecGuard.TryAcquire(cmdKey)
+	if !claimed {
+		return nil
 	}
+	defer release()
 
-	// P1-07: Prefer atomic single-winner CAS (`INSERT OR IGNORE`) when supported by the store.
-	if admitter, ok := r.store.(AtomicCommandAdmitter); ok {
-		won, existingState, err := admitter.AdmitCommandReceipt(ctx, command.RunID, command.CommandSeq, command.ID)
-		if err != nil {
-			return err
+	won, existingState, err := r.store.AdmitCommandReceipt(ctx, command.RunID, command.CommandSeq, command.ID)
+	if err != nil {
+		return err
+	}
+	if !won {
+		if existingState == "admitted" {
+			// We hold the exclusive in-process guard for cmdKey, so no live executor
+			// exists in this process: the previous winner crashed mid-command.
+			_, _ = r.store.RecordCommandReceipt(ctx, command.RunID, command.CommandSeq, command.ID, "unknown")
+			return r.sendAck(ctx, command, "unknown", "")
 		}
-		if !won {
-			if existingState == "admitted" {
-				// We hold the exclusive OS lock for cmdKey, so no live executor exists anywhere
-				// on this host: the previous winner genuinely crashed mid-command!
-				_, _ = r.store.RecordCommandReceipt(ctx, command.RunID, command.CommandSeq, command.ID, "unknown")
-				return r.sendAck(ctx, command, "unknown", "")
-			}
-			// P1-03: Replay the persisted `applied_in_turn_id` verbatim on lost-ACK reconnect!
-			replayedTurnID := ""
-			if turnStore, ok := r.store.(TurnAwareCursorStore); ok {
-				if _, storedTurn, found, dErr := turnStore.CommandReceiptDetail(ctx, command.RunID, command.CommandSeq, command.ID); dErr == nil && found {
-					replayedTurnID = storedTurn
-				}
-			}
-			return r.sendAck(ctx, command, existingState, replayedTurnID)
+		// P1-03: Replay the persisted `applied_in_turn_id` verbatim on lost-ACK reconnect!
+		replayedTurnID := ""
+		if _, storedTurn, found, dErr := r.store.CommandReceiptDetail(ctx, command.RunID, command.CommandSeq, command.ID); dErr == nil && found {
+			replayedTurnID = storedTurn
 		}
-	} else if stateful, ok := r.store.(StatefulCursorStore); ok {
-		var state, replayedTurnID string
-		var found bool
-		if turnStore, ok := r.store.(TurnAwareCursorStore); ok {
-			state, replayedTurnID, found, err = turnStore.CommandReceiptDetail(ctx, command.RunID, command.CommandSeq, command.ID)
-			if err != nil {
-				return err
-			}
-		} else {
-			state, found, err = stateful.CommandReceiptState(ctx, command.RunID, command.CommandSeq, command.ID)
-			if err != nil {
-				return err
-			}
-		}
-		if found {
-			if state == "admitted" {
-				_, _ = r.store.RecordCommandReceipt(ctx, command.RunID, command.CommandSeq, command.ID, "unknown")
-				return r.sendAck(ctx, command, "unknown", "")
-			}
-			return r.sendAck(ctx, command, state, replayedTurnID)
-		}
-		if _, err := r.store.RecordCommandReceipt(ctx, command.RunID, command.CommandSeq, command.ID, "admitted"); err != nil {
-			return err
-		}
-	} else {
-		matched, err := r.store.CommandReceiptMatches(ctx, command.RunID, command.CommandSeq, command.ID)
-		if err != nil {
-			return err
-		}
-		if matched {
-			return r.sendAck(ctx, command, "applied", "")
-		}
-		if _, err := r.store.RecordCommandReceipt(ctx, command.RunID, command.CommandSeq, command.ID, "admitted"); err != nil {
-			return err
-		}
+		return r.sendAck(ctx, command, existingState, replayedTurnID)
 	}
 
 	if r.onCommandTurn == nil && r.onCommand == nil {
@@ -661,11 +587,7 @@ func (r *Relay) ApplyCommand(ctx context.Context, payload json.RawMessage) error
 		return fmt.Errorf("execute command %s: %w", command.ID, execErr)
 	}
 
-	if turnStore, ok := r.store.(TurnAwareCursorStore); ok {
-		if _, err := turnStore.RecordCommandReceiptWithTurn(ctx, command.RunID, command.CommandSeq, command.ID, "applied", appliedTurnID); err != nil {
-			return err
-		}
-	} else if _, err := r.store.RecordCommandReceipt(ctx, command.RunID, command.CommandSeq, command.ID, "applied"); err != nil {
+	if _, err := r.store.RecordCommandReceiptWithTurn(ctx, command.RunID, command.CommandSeq, command.ID, "applied", appliedTurnID); err != nil {
 		return err
 	}
 	return r.sendAck(ctx, command, "applied", appliedTurnID)
@@ -784,21 +706,11 @@ func (r *Relay) persist(ctx context.Context) error {
 	// P1-06: Persist tombstones and cursor/redaction_version atomically in ONE SQLite
 	// transaction (never discarding SQLite write errors!).
 	if len(r.pendingTombs) > 0 {
-		if atomicStore, ok := r.store.(AtomicQuarantineCursorStore); ok {
-			if err := atomicStore.SaveWorkroomCursorWithTombstones(ctx, r.workroomID, r.cursor, r.redaction, r.pendingTombs); err != nil {
-				return err
-			}
-			r.pendingTombs = nil
-			return nil
-		}
-		if qStore, ok := r.store.(QuarantineStore); ok {
-			for _, tb := range r.pendingTombs {
-				if err := qStore.RecordQuarantineTombstone(ctx, r.workroomID, tb.EventSeq, tb.RedactedEventID); err != nil {
-					return err
-				}
-			}
+		if err := r.store.SaveWorkroomCursorWithTombstones(ctx, r.workroomID, r.cursor, r.redaction, r.pendingTombs); err != nil {
+			return err
 		}
 		r.pendingTombs = nil
+		return nil
 	}
 	return r.store.SaveWorkroomCursor(ctx, r.workroomID, r.cursor, r.redaction)
 }

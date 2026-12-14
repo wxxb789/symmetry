@@ -29,7 +29,7 @@ func TestSQLiteCursorStorePersistsCursorAndOutboxAcrossRestart(t *testing.T) {
 	path := filepath.Join(dir, "collector.db")
 	ctx := context.Background()
 
-	store, err := OpenSQLiteCursorStore(path)
+	store, err := openTestCursorStore(t, path)
 	if err != nil {
 		t.Fatalf("open: %v", err)
 	}
@@ -82,7 +82,7 @@ func TestSQLiteCursorStorePersistsCursorAndOutboxAcrossRestart(t *testing.T) {
 		t.Fatalf("close: %v", err)
 	}
 
-	reopened, err := OpenSQLiteCursorStore(path)
+	reopened, err := openTestCursorStore(t, path)
 	if err != nil {
 		t.Fatalf("reopen: %v", err)
 	}
@@ -106,7 +106,7 @@ func TestSQLiteCursorStorePersistsCursorAndOutboxAcrossRestart(t *testing.T) {
 
 func TestSQLiteDiscardOutboxReconcilesAcknowledgedPrefix(t *testing.T) {
 	ctx := context.Background()
-	store, err := OpenSQLiteCursorStore(filepath.Join(t.TempDir(), "collector.db"))
+	store, err := openTestCursorStore(t, filepath.Join(t.TempDir(), "collector.db"))
 	if err != nil {
 		t.Fatalf("open: %v", err)
 	}
@@ -144,7 +144,7 @@ func TestSQLiteDiscardOutboxReconcilesAcknowledgedPrefix(t *testing.T) {
 
 func TestCollectorSQLitePragmasAndConcurrentWrites(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "collector.db")
-	store, err := OpenSQLiteCursorStore(path)
+	store, err := openTestCursorStore(t, path)
 	if err != nil {
 		t.Fatalf("open: %v", err)
 	}
@@ -185,7 +185,7 @@ func TestCollectorSQLitePragmasAndConcurrentWrites(t *testing.T) {
 		t.Fatalf("close: %v", err)
 	}
 
-	reopened, err := OpenSQLiteCursorStore(path)
+	reopened, err := openTestCursorStore(t, path)
 	if err != nil {
 		t.Fatalf("reopen: %v", err)
 	}

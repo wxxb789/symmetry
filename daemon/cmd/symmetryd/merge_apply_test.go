@@ -11,7 +11,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -573,87 +572,23 @@ func TestApplyMergeCrashAfterRemoteReleaseReconcilesReplacementPreviewB(t *testi
 	}
 }
 
-// P2-R7-2: Cross-process OS lock enforcement and kernel-automatic release on
-// process exit/crash, with ZERO PID-reuse blocking. A child process acquires
-// the OS lock for proposal P; while alive, the parent receives
-// ErrMergeApplyInFlight. Once the child exits, the OS releases the lock and
-// recovery succeeds even if SQLite still records a live-looking PID in owner_id.
-func TestMergeApplyOSLockCrossProcessExclusionAndExitRecovery(t *testing.T) {
-	if os.Getenv("SYMMETRY_OS_LOCK_HELPER") == "1" {
-		dbPath := os.Getenv("SYMMETRY_OS_LOCK_DB")
-		proposalID := os.Getenv("SYMMETRY_OS_LOCK_PROPOSAL")
-		readyFile := os.Getenv("SYMMETRY_OS_LOCK_READY")
-		lock, err := acquireMergeApplyOSLock(dbPath, proposalID)
-		if err != nil {
-			os.Exit(2)
-		}
-		if err := os.WriteFile(readyFile, []byte("locked"), 0o600); err != nil {
-			lock.Release()
-			os.Exit(3)
-		}
-		// Hold the OS lock until killed/stdin closed (simulating crash on exit
-		// without calling Release when killed, or normal exit).
-		_, _ = os.Stdin.Read(make([]byte, 1))
-		os.Exit(0)
-	}
-
-	tmpDir := t.TempDir()
-	dbPath := filepath.Join(tmpDir, "state.db")
-	readyFile := filepath.Join(tmpDir, "ready")
-	proposalID := "prop-cross-proc-lock"
-
-	cmd := exec.Command(os.Args[0], "-test.run=^TestMergeApplyOSLockCrossProcessExclusionAndExitRecovery$")
-	cmd.Env = append(os.Environ(),
-		"SYMMETRY_OS_LOCK_HELPER=1",
-		"SYMMETRY_OS_LOCK_DB="+dbPath,
-		"SYMMETRY_OS_LOCK_PROPOSAL="+proposalID,
-		"SYMMETRY_OS_LOCK_READY="+readyFile,
-	)
-	stdin, err := cmd.StdinPipe()
+// P2-R7-2: The resident apply guard admits exactly one live apply per proposal
+// and releases cleanly so a later retry succeeds.
+func TestMergeApplyGuardExcludesConcurrentApplyAndReleases(t *testing.T) {
+	const proposalID = "prop-inproc-guard"
+	release, err := acquireMergeApplyGuard(proposalID)
 	if err != nil {
-		t.Fatalf("stdin pipe: %v", err)
+		t.Fatalf("first acquire: %v", err)
 	}
-	if err := cmd.Start(); err != nil {
-		t.Fatalf("start lock helper: %v", err)
+	if _, err := acquireMergeApplyGuard(proposalID); !errors.Is(err, state.ErrMergeApplyInFlight) {
+		t.Fatalf("concurrent acquire = %v, want ErrMergeApplyInFlight", err)
 	}
-	t.Cleanup(func() {
-		_ = stdin.Close()
-		if cmd.Process != nil {
-			_ = cmd.Process.Kill()
-		}
-		_ = cmd.Wait()
-	})
-
-	deadline := time.Now().Add(5 * time.Second)
-	for time.Now().Before(deadline) {
-		if _, err := os.Stat(readyFile); err == nil {
-			break
-		}
-		time.Sleep(15 * time.Millisecond)
-	}
-	if _, err := os.Stat(readyFile); err != nil {
-		t.Fatalf("lock helper did not signal ready: %v", err)
-	}
-
-	// While the helper process is alive holding the OS lock, parent MUST fail
-	// closed with ErrMergeApplyInFlight.
-	if _, err := acquireMergeApplyOSLock(dbPath, proposalID); !errors.Is(err, state.ErrMergeApplyInFlight) {
-		t.Fatalf("acquire while cross-process holder live = %v, want ErrMergeApplyInFlight", err)
-	}
-
-	// Kill the helper abruptly WITHOUT calling lock.Release() so the OS kernel
-	// itself must release the file lock on process exit.
-	if err := cmd.Process.Kill(); err != nil {
-		t.Fatalf("kill helper: %v", err)
-	}
-	_ = cmd.Wait()
-
-	// Parent MUST immediately acquire the OS lock after kernel release.
-	recovered, err := acquireMergeApplyOSLock(dbPath, proposalID)
+	release()
+	recovered, err := acquireMergeApplyGuard(proposalID)
 	if err != nil {
-		t.Fatalf("acquire after helper crash failed: %v", err)
+		t.Fatalf("acquire after release: %v", err)
 	}
-	recovered.Release()
+	recovered()
 }
 
 // P2-R7-1: releaseWriter and replayWorktreeReleases MUST retry purging stale

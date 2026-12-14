@@ -26,7 +26,6 @@ type collectorOptions struct {
 	Roots          []string
 	Repositories   []collector.Repository
 	Managed        []collector.ManagedWorktree
-	DatabasePath   string
 	RescanInterval time.Duration
 	Once           bool
 }
@@ -59,7 +58,6 @@ func collectorRequested() bool {
 func runCollect(ctx context.Context, args []string, stdout io.Writer) error {
 	flags := flag.NewFlagSet("collect", flag.ContinueOnError)
 	statePath := flags.String("state", "", "state database path")
-	collectorPath := flags.String("collector-state", "", "collector SQLite database path")
 	configPath := flags.String("config", "", "collector JSON config path")
 	roots := flags.String("roots", "", "session source roots (OS path list or comma separated)")
 	interval := flags.Duration("interval", defaultCollectorRescan, "authoritative rescan interval")
@@ -84,12 +82,6 @@ func runCollect(ctx context.Context, args []string, stdout io.Writer) error {
 	opts, err := collectorOptionsFromSources(ctx, *configPath, *roots, repos)
 	if err != nil {
 		return err
-	}
-	if *collectorPath != "" {
-		opts.DatabasePath = *collectorPath
-	}
-	if opts.DatabasePath == "" {
-		opts.DatabasePath = filepath.Join(filepath.Dir(loaded.StatePath), "collector.db")
 	}
 	if *interval > 0 {
 		opts.RescanInterval = *interval
@@ -259,7 +251,7 @@ func buildCollector(ctx context.Context, runtime *daemonRuntime, opts collectorO
 		})
 	}
 
-	store, err := collector.OpenSQLiteCursorStore(opts.DatabasePath)
+	store, err := openCollectorStore(runtime)
 	if err != nil {
 		return nil, nil, nil, err
 	}
@@ -467,10 +459,6 @@ func collectorOptionsFromSources(ctx context.Context, configPath, rootsFlag stri
 		opts.Repositories = append(opts.Repositories, repository)
 	}
 
-	if path := os.Getenv("SYMMETRY_COLLECT_DB"); path != "" {
-		opts.DatabasePath = path
-	}
-
 	opts.Roots = dedupe(opts.Roots)
 	return opts, nil
 }
@@ -517,9 +505,6 @@ func mergeCollectorOptions(base, extra collectorOptions) collectorOptions {
 	base.Roots = append(base.Roots, extra.Roots...)
 	base.Repositories = append(base.Repositories, extra.Repositories...)
 	base.Managed = append(base.Managed, extra.Managed...)
-	if base.DatabasePath == "" {
-		base.DatabasePath = extra.DatabasePath
-	}
 	return base
 }
 
@@ -580,14 +565,24 @@ func sleepOrDone(ctx context.Context, duration time.Duration) bool {
 }
 
 type collectorRecoverFlags struct {
-	ConfigPath    string
-	CollectorPath string
-	Roots         string
-	Repos         []string
+	ConfigPath string
+	Roots      string
+	Repos      []string
 }
 
 func (f collectorRecoverFlags) requested() bool {
-	return f.ConfigPath != "" || f.CollectorPath != "" || f.Roots != "" || len(f.Repos) > 0 || collectorRequested()
+	return f.ConfigPath != "" || f.Roots != "" || len(f.Repos) > 0 || collectorRequested()
+}
+
+// openCollectorStore binds the collector tables onto the resident state
+// database's single writer pool, so collector batches and run stop receipts
+// contend only inside one process instead of across SQLite writer processes.
+func openCollectorStore(runtime *daemonRuntime) (*collector.SQLiteCursorStore, error) {
+	if runtime == nil || runtime.store == nil {
+		return nil, errors.New("collect: the resident state database is required")
+	}
+	write, read := runtime.store.Pools()
+	return collector.OpenCursorStore(collector.Pools{Write: write, Read: read, Path: runtime.store.Path()})
 }
 
 func recoverCollectorOutbox(ctx context.Context, statePath string, cfg collectorRecoverFlags, out io.Writer) error {
@@ -597,12 +592,6 @@ func recoverCollectorOutbox(ctx context.Context, statePath string, cfg collector
 	opts, err := collectorOptionsFromSources(ctx, cfg.ConfigPath, cfg.Roots, cfg.Repos)
 	if err != nil {
 		return err
-	}
-	if cfg.CollectorPath != "" {
-		opts.DatabasePath = cfg.CollectorPath
-	}
-	if opts.DatabasePath == "" {
-		opts.DatabasePath = filepath.Join(filepath.Dir(statePath), "collector.db")
 	}
 	runtime, err := openRuntimeAt(ctx, statePath)
 	if err != nil {

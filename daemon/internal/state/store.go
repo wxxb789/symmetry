@@ -145,6 +145,13 @@ func Open(path string) (*Store, error) {
 // Path returns the database file path.
 func (s *Store) Path() string { return s.path }
 
+// Pools exposes the resident single-writer pool and the read pool so a
+// co-located subsystem (the collector) shares this database instead of opening
+// a competing writer process.
+func (s *Store) Pools() (write, read *sql.DB) {
+	return s.writeDB, s.readDB
+}
+
 func (s *Store) applySchema(ctx context.Context) error {
 	const baseTables = `
 CREATE TABLE IF NOT EXISTS meta (
