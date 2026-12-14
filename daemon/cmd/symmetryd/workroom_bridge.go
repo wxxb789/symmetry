@@ -275,12 +275,18 @@ func (b *supervisedTurnBridge) DrainStderr(_ context.Context, r io.Reader) error
 // NDJSON frames (`{"symmetry_event": ...}`) drive native tool observation, prompt approval
 // confirmation, and steer confirmation; all regular output passes through the streaming scrubber.
 func (b *supervisedTurnBridge) Drain(ctx context.Context, r io.Reader) error {
+	// Approval work is spawned per `approval_request` line and waits for the
+	// turn-ready handshake. Derive a stream lifecycle context so that work stops
+	// as soon as this stream ends (or the run cancels), even when the child never
+	// reaches SignalTurnReady; otherwise the wait goroutine outlives the pipe.
+	streamCtx, cancelStream := context.WithCancel(ctx)
+	defer cancelStream()
 	defer b.failPendingConfirmations(fmt.Errorf("%w: supervised turn stream ended before ack", workroom.ErrTransportUncertain))
 	scanner := bufio.NewScanner(r)
 	scanner.Buffer(make([]byte, 0, 64*1024), 4<<20)
 	for scanner.Scan() {
 		line := scanner.Bytes()
-		if b.tryHandleAdapterEvent(ctx, line) {
+		if b.tryHandleAdapterEvent(streamCtx, line) {
 			continue
 		}
 		if _, err := b.scrubWriter.Write(append(append([]byte(nil), line...), '\n')); err != nil {
@@ -422,6 +428,12 @@ func (b *supervisedTurnBridge) registerAndBridgeApproval(
 	tool string,
 	payload map[string]any,
 ) {
+	// The drain goroutine may be scheduled only after its stream has ended;
+	// check the lifecycle context before the handshake select so that late
+	// scheduling can never register a prompt for a finished turn.
+	if ctx.Err() != nil {
+		return
+	}
 	select {
 	case <-b.turnReadyCh:
 	case <-ctx.Done():

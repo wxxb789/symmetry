@@ -248,9 +248,16 @@ func Run(ctx context.Context, plan Plan) (Outcome, error) {
 	outcome := Outcome{Pid: tree.Pid()}
 	handle := &Handle{tree: tree, stdin: stdin}
 
+	// Pipe readers must always drain to EOF even after ctx ends, so a child
+	// blocked writing a full pipe can never deadlock the stop proof. Work those
+	// readers derive (the turn bridge spawns approval waits from them) must not
+	// outlive the run, though, so this lifecycle context is cancelled when Run
+	// returns instead of being an uncancellable view of ctx.
+	drainCtx, cancelDrains := context.WithCancel(context.WithoutCancel(ctx))
+	defer cancelDrains()
 	for _, stream := range drains {
 		go func(stream *drain) {
-			err := stream.sink.Consume(context.WithoutCancel(ctx), stream.reader)
+			err := stream.sink.Consume(drainCtx, stream.reader)
 			_ = stream.reader.Close()
 			stream.done <- err
 		}(stream)

@@ -308,6 +308,83 @@ func TestRunStopsChildWhenStartedHookFails(t *testing.T) {
 	}
 }
 
+// Work derived from a drained stream (the turn bridge spawns approval waits from
+// the child's stdout) must stop when Run returns, including a start-hook failure
+// that never reaches the child's turn-ready handshake, and when ctx cancels.
+// The sink context therefore may ignore ctx for pipe draining but must never
+// outlive the run itself.
+func TestRunCancelsStreamDerivedWork(t *testing.T) {
+	deriveWork := func(released chan struct{}) SinkFunc {
+		var once sync.Once
+		return func(ctx context.Context, reader io.Reader) error {
+			_, err := io.Copy(io.Discard, reader)
+			once.Do(func() {
+				go func() {
+					<-ctx.Done()
+					close(released)
+				}()
+			})
+			return err
+		}
+	}
+	assertReleased := func(t *testing.T, released <-chan struct{}) {
+		t.Helper()
+		select {
+		case <-released:
+		case <-time.After(10 * time.Second):
+			t.Fatal("stream-derived work leaked past Run")
+		}
+	}
+
+	t.Run("start hook failure", func(t *testing.T) {
+		path, args := echoCommand()
+		hookErr := errors.New("hook rejected")
+		released := make(chan struct{})
+		_, err := Run(context.Background(), Plan{
+			Command:   Command{Path: path, Args: args, Stream: true, Stdout: deriveWork(released), StopGrace: 5 * time.Second},
+			OnStarted: func(context.Context, *Handle) error { return hookErr },
+		})
+		if !errors.Is(err, hookErr) {
+			t.Fatalf("run error = %v, want the start hook failure", err)
+		}
+		assertReleased(t, released)
+	})
+
+	t.Run("cancellation", func(t *testing.T) {
+		path, args := sleepCommand()
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		started := make(chan struct{}, 1)
+		released := make(chan struct{})
+		done := make(chan error, 1)
+		go func() {
+			_, err := Run(ctx, Plan{
+				Command: Command{Path: path, Args: args, Stream: true, Stdout: deriveWork(released), StopGrace: 5 * time.Second},
+				OnStarted: func(context.Context, *Handle) error {
+					started <- struct{}{}
+					return nil
+				},
+			})
+			done <- err
+		}()
+		select {
+		case <-started:
+		case <-time.After(10 * time.Second):
+			t.Fatal("supervised run never started")
+		}
+		cancel()
+		select {
+		case err := <-done:
+			if err != nil {
+				t.Fatalf("cancelled streamed run error = %v", err)
+			}
+		case <-time.After(10 * time.Second):
+			t.Fatal("cancelled streamed run did not settle")
+		}
+		assertReleased(t, released)
+	})
+}
+
 func TestRunAcceptsTypedNilFileStdinAndSettlesDrainsOnCancel(t *testing.T) {
 	var typedNil *os.File
 	path, args := echoCommand()

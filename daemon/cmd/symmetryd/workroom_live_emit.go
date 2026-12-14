@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"sync"
 	"time"
 
@@ -42,7 +43,6 @@ type liveEmit struct {
 	runID      string
 	turnID     string
 	text       string
-	seq        int64
 	projection gen.DiffProjectionRequest
 }
 
@@ -62,8 +62,12 @@ type liveWorkroomEmitter struct {
 
 	closeOnce sync.Once
 	mu        sync.Mutex
-	seq       int64
 	closed    bool
+	// nextChunkSeq is owned by the single worker goroutine: a chunk sequence is
+	// assigned immediately before publishing and advances only after Control
+	// accepted the frame, so a failed or dropped publish never leaves a
+	// permanent `chunk_seq_gap` for the rest of the turn.
+	nextChunkSeq int64
 }
 
 // newLiveWorkroomEmitter wires the emitter to a joined workroom client.
@@ -102,19 +106,15 @@ func (emitter *liveWorkroomEmitter) TurnStarted(runID, turnID string) {
 	emitter.enqueue(liveEmit{kind: liveEmitTurnStarted, runID: runID, turnID: turnID})
 }
 
-// Chunk enqueues one scrubbed `run:chunk` delta. `chunk_seq` advances only for
-// chunks the queue accepted, so delivered sequences stay strictly increasing
-// and gap-free even while frames are dropped under backpressure.
+// Chunk enqueues one scrubbed `run:chunk` delta. The worker assigns `chunk_seq`
+// at publish time and advances it only when Control accepts the frame, so
+// delivered sequences stay contiguous even while frames are dropped under
+// backpressure or a publish fails.
 func (emitter *liveWorkroomEmitter) Chunk(runID, turnID, text string) {
 	if emitter == nil || text == "" {
 		return
 	}
-	emitter.mu.Lock()
-	defer emitter.mu.Unlock()
-	event := liveEmit{kind: liveEmitChunk, runID: runID, turnID: turnID, text: text, seq: emitter.seq + 1}
-	if emitter.enqueueLocked(event) {
-		emitter.seq = event.seq
-	}
+	emitter.enqueue(liveEmit{kind: liveEmitChunk, runID: runID, turnID: turnID, text: text})
 }
 
 // DiffUpdated enqueues one scrubbed `run:diff_update` projection.
@@ -204,7 +204,19 @@ func (emitter *liveWorkroomEmitter) publish(event liveEmit) {
 	case liveEmitTurnStarted:
 		_ = target.TurnStarted(ctx, gen.RunTurnStarted{RunId: event.runID, TurnId: event.turnID})
 	case liveEmitChunk:
-		_ = target.RunChunk(ctx, gen.RunChunk{RunId: event.runID, TurnId: event.turnID, ChunkSeq: event.seq, Text: event.text})
+		seq := emitter.nextChunkSeq + 1
+		pushErr := target.RunChunk(ctx, gen.RunChunk{RunId: event.runID, TurnId: event.turnID, ChunkSeq: seq, Text: event.text})
+		if pushErr == nil {
+			emitter.nextChunkSeq = seq
+			return
+		}
+		// Control may have accepted the frame even though its reply was lost to a
+		// timeout or disconnect. Adopt Control's watermark so the next chunk
+		// continues contiguously instead of replaying a sequence it already passed.
+		var gap *workroom.ChunkSeqGapError
+		if errors.As(pushErr, &gap) && gap.Expected > seq {
+			emitter.nextChunkSeq = gap.Expected - 1
+		}
 	case liveEmitDiff:
 		_ = target.DiffUpdated(ctx, event.projection)
 	}

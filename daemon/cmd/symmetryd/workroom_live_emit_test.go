@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -13,6 +14,7 @@ import (
 	"github.com/wxxb789/symmetry/daemon/internal/agentswitch"
 	"github.com/wxxb789/symmetry/daemon/internal/contracts/gen"
 	"github.com/wxxb789/symmetry/daemon/internal/control"
+	"github.com/wxxb789/symmetry/daemon/internal/workroom"
 )
 
 // stalledLivePublish stalls every publish until the test releases it or the
@@ -133,6 +135,132 @@ func TestLiveWorkroomEmitterCloseIsBounded(t *testing.T) {
 	_, chunks := publish.snapshot()
 	if len(chunks) != 0 {
 		t.Fatalf("closed emitter still delivered %+v", chunks)
+	}
+}
+
+// scriptedLivePublish fails chosen RunChunk attempts and records both attempted
+// and accepted frames, so tests can assert which chunk_seq each publish carried.
+type scriptedLivePublish struct {
+	fail func(attempt int, chunk gen.RunChunk) error
+	seen chan struct{}
+
+	mu        sync.Mutex
+	attempts  int
+	attempted []gen.RunChunk
+	accepted  []gen.RunChunk
+}
+
+func newScriptedLivePublish(fail func(attempt int, chunk gen.RunChunk) error) *scriptedLivePublish {
+	return &scriptedLivePublish{fail: fail, seen: make(chan struct{}, liveEmitQueueCap)}
+}
+
+func (publish *scriptedLivePublish) TurnStarted(context.Context, gen.RunTurnStarted) error {
+	return nil
+}
+
+func (publish *scriptedLivePublish) RunChunk(_ context.Context, chunk gen.RunChunk) error {
+	publish.mu.Lock()
+	publish.attempts++
+	attempt := publish.attempts
+	publish.attempted = append(publish.attempted, chunk)
+	publish.mu.Unlock()
+	var err error
+	if publish.fail != nil {
+		err = publish.fail(attempt, chunk)
+	}
+	publish.mu.Lock()
+	if err == nil {
+		publish.accepted = append(publish.accepted, chunk)
+	}
+	publish.mu.Unlock()
+	publish.seen <- struct{}{}
+	return err
+}
+
+func (publish *scriptedLivePublish) DiffUpdated(context.Context, gen.DiffProjectionRequest) error {
+	return nil
+}
+
+func (publish *scriptedLivePublish) snapshot() (attempted, accepted []gen.RunChunk) {
+	publish.mu.Lock()
+	defer publish.mu.Unlock()
+	return append([]gen.RunChunk(nil), publish.attempted...), append([]gen.RunChunk(nil), publish.accepted...)
+}
+
+func awaitLiveAttempts(t *testing.T, publish *scriptedLivePublish, want int) {
+	t.Helper()
+	for range want {
+		select {
+		case <-publish.seen:
+		case <-time.After(5 * time.Second):
+			attempted, _ := publish.snapshot()
+			t.Fatalf("emitter worker stalled after %d publish attempts", len(attempted))
+		}
+	}
+}
+
+// A failed publish must not consume a chunk sequence: Control never saw that
+// frame, so the next accepted chunk has to reuse the same chunk_seq or every
+// later chunk of the turn is rejected with chunk_seq_gap.
+func TestLiveWorkroomEmitterReusesChunkSeqAfterFailedPublish(t *testing.T) {
+	publish := newScriptedLivePublish(func(attempt int, _ gen.RunChunk) error {
+		if attempt == 2 {
+			return errors.New("socket disconnected")
+		}
+		return nil
+	})
+	emitter := emitterFor(publish)
+	for _, text := range []string{"one", "two", "three"} {
+		emitter.Chunk("run-1", "turn-1", text)
+	}
+	awaitLiveAttempts(t, publish, 3)
+	emitter.Close(time.Second)
+
+	attempted, accepted := publish.snapshot()
+	if len(attempted) != 3 || len(accepted) != 2 {
+		t.Fatalf("attempted=%d accepted=%d, want 3 and 2", len(attempted), len(accepted))
+	}
+	for index, seq := range []int64{1, 2, 2} {
+		if attempted[index].ChunkSeq != seq {
+			t.Fatalf("attempt %d carried chunk_seq %d, want %d", index, attempted[index].ChunkSeq, seq)
+		}
+	}
+	if accepted[0].ChunkSeq != 1 || accepted[0].Text != "one" || accepted[1].ChunkSeq != 2 || accepted[1].Text != "three" {
+		t.Fatalf("accepted chunks = %+v", accepted)
+	}
+}
+
+// A frame can reach Control even when its reply is lost to a timeout. Control
+// then reports the watermark it expects; the emitter adopts it so the next chunk
+// continues contiguously instead of replaying the rejected sequence all turn.
+func TestLiveWorkroomEmitterAdoptsControlWatermarkAfterLostReply(t *testing.T) {
+	publish := newScriptedLivePublish(func(attempt int, _ gen.RunChunk) error {
+		switch attempt {
+		case 1:
+			return errors.New("push reply timed out")
+		case 2:
+			return &workroom.ChunkSeqGapError{Expected: 2}
+		}
+		return nil
+	})
+	emitter := emitterFor(publish)
+	for _, text := range []string{"one", "two", "three"} {
+		emitter.Chunk("run-1", "turn-1", text)
+	}
+	awaitLiveAttempts(t, publish, 3)
+	emitter.Close(time.Second)
+
+	attempted, accepted := publish.snapshot()
+	if len(attempted) != 3 {
+		t.Fatalf("attempted %d chunks, want 3", len(attempted))
+	}
+	for index, seq := range []int64{1, 1, 2} {
+		if attempted[index].ChunkSeq != seq {
+			t.Fatalf("attempt %d carried chunk_seq %d, want %d", index, attempted[index].ChunkSeq, seq)
+		}
+	}
+	if len(accepted) != 1 || accepted[0].ChunkSeq != 2 || accepted[0].Text != "three" {
+		t.Fatalf("accepted chunks = %+v", accepted)
 	}
 }
 
