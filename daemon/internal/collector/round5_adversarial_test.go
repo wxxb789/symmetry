@@ -52,7 +52,7 @@ func TestAdHocOutboxReplayReverifiesLiveGitIdentityAndOrigin(t *testing.T) {
 		}
 		uploader := &flakyUploader{failures: 1}
 		engine, err := NewEngine(EngineOptions{
-			Providers: []Provider{&stubProvider{ref: ref, parse: func(context.Context, SourceRef, SourceCursor) (ParseDelta, error) {
+			Providers: []Provider{&stubProvider{ref: ref, parse: func(context.Context, SourceRef, SourceCursor, *PollBudget) (ParseDelta, error) {
 				return ParseDelta{IncarnationSeq: 1, NextOffset: 10, Turns: []TurnDraft{{Role: RoleUser, Content: "secret"}}}, nil
 			}}},
 			Scrubber: ScrubberFunc{}, Authority: auth, Uploader: uploader, Cursors: store,
@@ -104,7 +104,7 @@ func TestAdHocOutboxReplayReverifiesLiveGitIdentityAndOrigin(t *testing.T) {
 			CWD: repoDir, ModifiedAt: time.Date(2026, 6, 1, 0, 0, 0, 0, time.UTC),
 		}
 		engine, err := NewEngine(EngineOptions{
-			Providers: []Provider{&stubProvider{ref: ref, parse: func(context.Context, SourceRef, SourceCursor) (ParseDelta, error) {
+			Providers: []Provider{&stubProvider{ref: ref, parse: func(context.Context, SourceRef, SourceCursor, *PollBudget) (ParseDelta, error) {
 				return ParseDelta{IncarnationSeq: 1, NextOffset: 10, Turns: []TurnDraft{{Role: RoleUser, Content: "pinned"}}}, nil
 			}}},
 			Scrubber: ScrubberFunc{}, Authority: auth, Uploader: &flakyUploader{failures: 1}, Cursors: store,
@@ -155,7 +155,7 @@ func TestAdHocOutboxReplayReverifiesLiveGitIdentityAndOrigin(t *testing.T) {
 			CWD: repoDir, ModifiedAt: time.Date(2026, 6, 1, 0, 0, 0, 0, time.UTC),
 		}
 		engine1, err := NewEngine(EngineOptions{
-			Providers: []Provider{&stubProvider{ref: ref, parse: func(context.Context, SourceRef, SourceCursor) (ParseDelta, error) {
+			Providers: []Provider{&stubProvider{ref: ref, parse: func(context.Context, SourceRef, SourceCursor, *PollBudget) (ParseDelta, error) {
 				return ParseDelta{IncarnationSeq: 1, NextOffset: 10, Turns: []TurnDraft{{Role: RoleUser, Content: "restart"}}}, nil
 			}}},
 			Scrubber: ScrubberFunc{}, Authority: auth1, Uploader: &flakyUploader{failures: 1}, Cursors: store,
@@ -196,7 +196,7 @@ func TestAdHocOutboxReplayReverifiesLiveGitIdentityAndOrigin(t *testing.T) {
 		// Now trusted rediscovery sees the unchanged source checkout -> re-binds
 		// the exact physical checkout and drains the preserved stage!
 		rediscoverEngine, err := NewEngine(EngineOptions{
-			Providers: []Provider{&stubProvider{ref: ref, parse: func(context.Context, SourceRef, SourceCursor) (ParseDelta, error) {
+			Providers: []Provider{&stubProvider{ref: ref, parse: func(context.Context, SourceRef, SourceCursor, *PollBudget) (ParseDelta, error) {
 				return ParseDelta{IncarnationSeq: 1, NextOffset: 10}, nil
 			}}},
 			Scrubber: ScrubberFunc{}, Authority: auth2, Uploader: replayUploader, Cursors: store,
@@ -231,7 +231,7 @@ func TestAdHocOutboxReplayReverifiesLiveGitIdentityAndOrigin(t *testing.T) {
 			CWD: repoDir, ModifiedAt: time.Date(2026, 6, 1, 0, 0, 0, 0, time.UTC),
 		}
 		engine1, err := NewEngine(EngineOptions{
-			Providers: []Provider{&stubProvider{ref: ref, parse: func(context.Context, SourceRef, SourceCursor) (ParseDelta, error) {
+			Providers: []Provider{&stubProvider{ref: ref, parse: func(context.Context, SourceRef, SourceCursor, *PollBudget) (ParseDelta, error) {
 				return ParseDelta{IncarnationSeq: 1, NextOffset: 10, Turns: []TurnDraft{{Role: RoleUser, Content: "pinned ok"}}}, nil
 			}}},
 			Scrubber: ScrubberFunc{}, Authority: auth1, Uploader: &flakyUploader{failures: 1}, Cursors: store,
@@ -299,7 +299,7 @@ func TestAtomicMultiDraftBatchBoundaryAndParserBoundPartialDigests(t *testing.T)
 	}
 	provider := &stubProvider{
 		ref: ref,
-		parse: func(ctx context.Context, ref SourceRef, cursor SourceCursor) (ParseDelta, error) {
+		parse: func(ctx context.Context, ref SourceRef, cursor SourceCursor, _ *PollBudget) (ParseDelta, error) {
 			scan, err := ScanJSONL(ctx, ref.Path, cursor)
 			if err != nil {
 				return ParseDelta{}, err

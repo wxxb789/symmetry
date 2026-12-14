@@ -61,7 +61,7 @@ func TestP1_1_DiscoveryBindingAbortsOnHeaderRewriteOrFileSwap(t *testing.T) {
 	store := NewMemoryCursorStore()
 	provider := &stubProvider{
 		ref: discoveredRef,
-		parse: func(ctx context.Context, ref SourceRef, cur SourceCursor) (ParseDelta, error) {
+		parse: func(ctx context.Context, ref SourceRef, cur SourceCursor, _ *PollBudget) (ParseDelta, error) {
 			scan, err := ScanJSONLVerified(ctx, ref, cur)
 			if err != nil {
 				return ParseDelta{}, err
@@ -233,7 +233,7 @@ func TestP1_3_Rule3TerminalUploadRejectionVsTransientReplay(t *testing.T) {
 		ref := SourceRef{Kind: "claude_code", SourceID: "claude:p1-3-term", NativeSessionID: "s-term"}
 		provider := &stubProvider{
 			ref: ref,
-			parse: func(_ context.Context, _ SourceRef, cur SourceCursor) (ParseDelta, error) {
+			parse: func(_ context.Context, _ SourceRef, cur SourceCursor, _ *PollBudget) (ParseDelta, error) {
 				if cur.CommittedOffset == 0 {
 					return ParseDelta{
 						IncarnationSeq:      1,
@@ -317,7 +317,7 @@ func TestP1_3_Rule3TerminalUploadRejectionVsTransientReplay(t *testing.T) {
 		parseCalls := 0
 		provider := &stubProvider{
 			ref: ref,
-			parse: func(_ context.Context, _ SourceRef, cur SourceCursor) (ParseDelta, error) {
+			parse: func(_ context.Context, _ SourceRef, cur SourceCursor, _ *PollBudget) (ParseDelta, error) {
 				parseCalls++
 				if cur.CommittedOffset == 0 {
 					return ParseDelta{
@@ -472,7 +472,7 @@ func TestP1_7_EncodedBatchConformsToBindingV2ArchiveIngestSchema(t *testing.T) {
 	uploader := &flakyUploader{}
 	provider := &stubProvider{
 		ref: ref,
-		parse: func(context.Context, SourceRef, SourceCursor) (ParseDelta, error) {
+		parse: func(context.Context, SourceRef, SourceCursor, *PollBudget) (ParseDelta, error) {
 			return ParseDelta{
 				IncarnationSeq: 1,
 				NextOffset:     42,
@@ -569,7 +569,7 @@ func TestP2_1_EngineStopsAtLocalBudgetThresholdPerSyncPoll(t *testing.T) {
 	parseCalls := 0
 	provider := &stubProvider{
 		ref: ref,
-		parse: func(_ context.Context, _ SourceRef, cur SourceCursor) (ParseDelta, error) {
+		parse: func(_ context.Context, _ SourceRef, cur SourceCursor, _ *PollBudget) (ParseDelta, error) {
 			parseCalls++
 			switch cur.CommittedOffset {
 			case 0:

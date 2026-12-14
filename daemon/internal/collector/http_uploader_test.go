@@ -188,7 +188,7 @@ func TestHTTPUploaderForbiddenPolicyDenialDoesNotRetireOversizedRecord(t *testin
 	ref := SourceRef{Kind: "claude_code", SourceID: "claude:403-oversized", NativeSessionID: "s-403-oversized"}
 	provider := &stubProvider{
 		ref: ref,
-		parse: func(_ context.Context, _ SourceRef, cur SourceCursor) (ParseDelta, error) {
+		parse: func(_ context.Context, _ SourceRef, cur SourceCursor, _ *PollBudget) (ParseDelta, error) {
 			if cur.CommittedOffset != 0 {
 				return ParseDelta{IncarnationSeq: 1, NextOffset: cur.CommittedOffset, PrefixSHA256: cur.PrefixSHA256, TailSHA256: cur.TailSHA256}, nil
 			}

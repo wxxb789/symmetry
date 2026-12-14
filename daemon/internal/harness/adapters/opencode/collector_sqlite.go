@@ -1,4 +1,4 @@
-package providers
+package opencode
 
 import (
 	"context"
@@ -9,39 +9,41 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
-	"maps"
 	"net/url"
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
 	_ "modernc.org/sqlite"
 
 	"github.com/wxxb789/symmetry/daemon/internal/collector"
+	"github.com/wxxb789/symmetry/daemon/internal/collector/native"
 )
 
 const (
-	openCodeSQLiteOverlapMS = 5000
-	openCodeSQLitePageLimit = 512
-	openCodeSQLiteRowBudget = 65536
+	sqliteOverlapMS = 5000
+	sqlitePageLimit = 512
 )
 
-type openCodeSQLiteContinuation struct {
+// sqliteContinuation is the decoder-independent source watermark persisted by
+// the engine-owned row ledger.
+type sqliteContinuation struct {
 	WatermarkUpdatedMS int64 `json:"wu,omitempty"`
 }
 
-func isOpenCodeSQLitePath(path string) bool {
+func isSQLitePath(path string) bool {
 	lower := strings.ToLower(path)
 	return strings.HasSuffix(lower, ".db") || strings.HasSuffix(lower, ".sqlite") || strings.HasSuffix(lower, ".sqlite3")
 }
 
-// openCodeSQLiteSnapshot binds a read-only SQLite connection and single
-// read-only transaction to the exact OS file identity pinned via an open
-// regular-file handle, preventing pathname swap / inode reuse between opening
-// and reading session authority metadata + turn rows.
-type openCodeSQLiteSnapshot struct {
+// sqliteSnapshot binds a read-only SQLite connection and single read-only
+// transaction to the exact OS file identity pinned via an open regular-file
+// handle, preventing pathname swap / inode reuse between opening and reading
+// session authority metadata + turn rows.
+type sqliteSnapshot struct {
 	db     *sql.DB
 	conn   *sql.Conn
 	tx     *sql.Tx
@@ -49,7 +51,7 @@ type openCodeSQLiteSnapshot struct {
 	fileID string
 }
 
-func (s *openCodeSQLiteSnapshot) Close() {
+func (s *sqliteSnapshot) Close() {
 	if s == nil {
 		return
 	}
@@ -67,7 +69,7 @@ func (s *openCodeSQLiteSnapshot) Close() {
 	}
 }
 
-func openOpenCodeSQLiteSnapshot(ctx context.Context, path string) (*openCodeSQLiteSnapshot, error) {
+func openSQLiteSnapshot(ctx context.Context, path string) (*sqliteSnapshot, error) {
 	abs, err := filepath.Abs(path)
 	if err != nil {
 		abs = path
@@ -150,7 +152,7 @@ func openOpenCodeSQLiteSnapshot(ctx context.Context, path string) (*openCodeSQLi
 		_ = pin.Close()
 		return nil, collector.ErrSourceIdentityMismatch
 	}
-	return &openCodeSQLiteSnapshot{db: db, conn: conn, tx: tx, pin: pin, fileID: driverFileID}, nil
+	return &sqliteSnapshot{db: db, conn: conn, tx: tx, pin: pin, fileID: driverFileID}, nil
 }
 
 type sqliteQueryer interface {
@@ -187,7 +189,7 @@ func sqliteTableColumns(ctx context.Context, q sqliteQueryer, table string) map[
 	return cols
 }
 
-func openCodeSQLiteSessionHeaderDigest(sessionID, cwd, title string) string {
+func sessionHeaderDigest(sessionID, cwd, title string) string {
 	h := sha256.New()
 	h.Write([]byte("opencode_sqlite_session\x00"))
 	h.Write([]byte(sessionID))
@@ -198,14 +200,7 @@ func openCodeSQLiteSessionHeaderDigest(sessionID, cwd, title string) string {
 	return hex.EncodeToString(h.Sum(nil))
 }
 
-func openCodeSQLiteRowKey(rawRowID string) string {
-	h := sha256.New()
-	h.Write([]byte("row\x00"))
-	h.Write([]byte(rawRowID))
-	return hex.EncodeToString(h.Sum(nil))
-}
-
-func discoverOpenCodeSQLite(ctx context.Context, roots []string) ([]collector.SourceRef, error) {
+func discoverSQLite(ctx context.Context, roots []string) ([]collector.SourceRef, error) {
 	refs := make([]collector.SourceRef, 0)
 	seen := make(map[string]struct{})
 	var errs []error
@@ -214,10 +209,10 @@ func discoverOpenCodeSQLite(ctx context.Context, roots []string) ([]collector.So
 		if ctx.Err() != nil {
 			return
 		}
-		if !isOpenCodeSQLitePath(path) {
+		if !isSQLitePath(path) {
 			return
 		}
-		snap, err := openOpenCodeSQLiteSnapshot(ctx, path)
+		snap, err := openSQLiteSnapshot(ctx, path)
 		if err != nil {
 			return
 		}
@@ -287,14 +282,14 @@ func discoverOpenCodeSQLite(ctx context.Context, roots []string) ([]collector.So
 			if sessionID == "" {
 				continue
 			}
-			sourceID := opaqueSourceID("opencode", canonical+"#"+sessionID)
+			sourceID := native.OpaqueSourceID("opencode", canonical+"#"+sessionID)
 			if _, ok := seen[sourceID]; ok {
 				continue
 			}
 			seen[sourceID] = struct{}{}
 			mod := modifiedAt
 			if created > 0 {
-				if ts := normalizeMillisTime(created); !ts.IsZero() {
+				if ts := native.NormalizeMillisTime(created); !ts.IsZero() {
 					mod = ts
 				}
 			}
@@ -305,7 +300,7 @@ func discoverOpenCodeSQLite(ctx context.Context, roots []string) ([]collector.So
 				NativeSessionID:       sessionID,
 				CWD:                   strings.TrimSpace(cwd),
 				DiscoveryFileID:       snap.fileID,
-				DiscoveryHeaderSHA256: openCodeSQLiteSessionHeaderDigest(sessionID, strings.TrimSpace(cwd), strings.TrimSpace(title)),
+				DiscoveryHeaderSHA256: sessionHeaderDigest(sessionID, strings.TrimSpace(cwd), strings.TrimSpace(title)),
 				ModifiedAt:            mod,
 			})
 		}
@@ -342,7 +337,7 @@ func discoverOpenCodeSQLite(ctx context.Context, roots []string) ([]collector.So
 				}
 				return nil
 			}
-			if entry.Type().IsRegular() && isOpenCodeSQLitePath(path) {
+			if entry.Type().IsRegular() && isSQLitePath(path) {
 				inspectDB(path)
 			}
 			return nil
@@ -358,38 +353,84 @@ func discoverOpenCodeSQLite(ctx context.Context, roots []string) ([]collector.So
 	return refs, errors.Join(errs...)
 }
 
-type openCodeSQLiteRow struct {
-	rowID       string
-	updatedMS   int64
-	createdMS   int64
-	contentHash string
-	recordLine  []byte
+// sqliteSource opens one stable SQLite generation for the engine-owned row
+// ledger.
+type sqliteSource struct{}
+
+func (sqliteSource) OpenGeneration(ctx context.Context, ref collector.SourceRef, cursor collector.SourceCursor) (collector.SnapshotGeneration, error) {
+	return openSQLiteGeneration(ctx, ref, cursor, nil)
 }
 
-func parseOpenCodeSQLite(
-	ctx context.Context,
-	ref collector.SourceRef,
-	cursor collector.SourceCursor,
-) (collector.ParseDelta, error) {
-	return parseOpenCodeSQLiteWithHook(ctx, ref, cursor, nil)
+type sqliteGeneration struct {
+	snap            *sqliteSnapshot
+	rows            []collector.SnapshotRow
+	baseWatermarkMS int64
+	session         *collector.CollectedSession
+	fileID          string
+	closed          bool
 }
 
-func parseOpenCodeSQLiteWithHook(
+func (g *sqliteGeneration) Rows(context.Context) ([]collector.SnapshotRow, error) { return g.rows, nil }
+
+func (g *sqliteGeneration) PageRows() int { return sqlitePageLimit }
+
+// PageBytes is unlimited: the native source orders one deterministic page of
+// rows, exactly as the previous SQLite-specific scan did.
+func (g *sqliteGeneration) PageBytes() int64 { return -1 }
+
+func (g *sqliteGeneration) Continuation(committed []collector.SnapshotRow) json.RawMessage {
+	maxUpdated := g.baseWatermarkMS
+	for _, row := range committed {
+		if updatedMS, err := strconv.ParseInt(row.Version, 10, 64); err == nil && updatedMS > maxUpdated {
+			maxUpdated = updatedMS
+		}
+	}
+	return native.EncodeContinuation(sqliteContinuation{WatermarkUpdatedMS: maxUpdated})
+}
+
+func (g *sqliteGeneration) Session() *collector.CollectedSession { return g.session }
+
+func (g *sqliteGeneration) FileID() string { return g.fileID }
+
+func (g *sqliteGeneration) Prunable() bool { return false }
+
+func (g *sqliteGeneration) Close() error {
+	if g.closed {
+		return nil
+	}
+	g.closed = true
+	g.snap.Close()
+	return nil
+}
+
+type sqliteRow struct {
+	rowID      string
+	updatedMS  int64
+	recordLine []byte
+}
+
+func openSQLiteGeneration(
 	ctx context.Context,
 	ref collector.SourceRef,
 	cursor collector.SourceCursor,
 	afterSessionCheck func(ctx context.Context) error,
-) (collector.ParseDelta, error) {
-	snap, err := openOpenCodeSQLiteSnapshot(ctx, ref.Path)
+) (*sqliteGeneration, error) {
+	snap, err := openSQLiteSnapshot(ctx, ref.Path)
 	if err != nil {
-		return collector.ParseDelta{}, err
+		return nil, err
 	}
-	defer snap.Close()
+	generation := &sqliteGeneration{snap: snap}
+	ok := false
+	defer func() {
+		if !ok {
+			snap.Close()
+		}
+	}()
 
 	// P1-1: Verify discovery binding on the pinned SQLite handle & session row
 	// inside the single read-only transaction snapshot.
 	if ref.DiscoveryFileID != "" && snap.fileID != "" && snap.fileID != ref.DiscoveryFileID {
-		return collector.ParseDelta{}, collector.ErrSourceIdentityMismatch
+		return nil, collector.ErrSourceIdentityMismatch
 	}
 	sessCols := sqliteTableColumns(ctx, snap.tx, "session")
 	dirExpr := "''"
@@ -420,133 +461,76 @@ func parseOpenCodeSQLiteWithHook(
 		ref.NativeSessionID,
 	).Scan(&liveCWD, &liveTitle, &sessCreated); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
-			return collector.ParseDelta{}, collector.ErrSourceIdentityMismatch
+			return nil, collector.ErrSourceIdentityMismatch
 		}
-		return collector.ParseDelta{}, err
+		return nil, err
 	}
-	liveDigest := openCodeSQLiteSessionHeaderDigest(ref.NativeSessionID, strings.TrimSpace(liveCWD), strings.TrimSpace(liveTitle))
+	liveDigest := sessionHeaderDigest(ref.NativeSessionID, strings.TrimSpace(liveCWD), strings.TrimSpace(liveTitle))
 	if ref.DiscoveryHeaderSHA256 != "" && liveDigest != ref.DiscoveryHeaderSHA256 {
-		return collector.ParseDelta{}, collector.ErrSourceIdentityMismatch
+		return nil, collector.ErrSourceIdentityMismatch
 	}
 
 	if afterSessionCheck != nil {
 		if err := afterSessionCheck(ctx); err != nil {
-			return collector.ParseDelta{}, err
+			return nil, err
 		}
 	}
 
-	var cont openCodeSQLiteContinuation
-	decodeContinuation(cursor, &cont)
+	var cont sqliteContinuation
+	native.DecodeContinuation(cursor, &cont)
 
-	// Bounded overlap window: always look back openCodeSQLiteOverlapMS behind
-	// the last committed watermark so same-timestamp rows and in-place row
-	// updates (with identical or closely-spaced updated_at) are rescanned and
-	// compared by (updated_at, row_id, content_sha256).
-	windowStart := cont.WatermarkUpdatedMS - openCodeSQLiteOverlapMS
+	// Bounded overlap window: always look back sqliteOverlapMS behind the last
+	// committed watermark so same-timestamp rows and in-place row updates (with
+	// identical or closely-spaced updated_at) are rescanned and compared by
+	// (updated_at, row_id, content_sha256).
+	windowStart := cont.WatermarkUpdatedMS - sqliteOverlapMS
 	if windowStart < 0 {
 		windowStart = 0
 	}
 
-	rows, err := loadOpenCodeSQLiteRows(ctx, snap.tx, ref.NativeSessionID, windowStart)
+	rows, err := loadSQLiteRows(ctx, snap.tx, ref.NativeSessionID, windowStart)
 	if err != nil {
-		return collector.ParseDelta{}, err
+		return nil, err
 	}
 
-	committed := maps.Clone(cursor.RowDigests)
-	if committed == nil {
-		committed = make(map[string]collector.RowDigest, len(rows))
-	}
-
-	incarnation := cursor.IncarnationSeq
-	if incarnation < 1 {
-		incarnation = 1
-	}
-
-	changed := make([]openCodeSQLiteRow, 0, len(rows))
-	maxUpdated := cont.WatermarkUpdatedMS
-	for _, r := range rows {
-		key := openCodeSQLiteRowKey(r.rowID)
-		if prev, seen := committed[key]; seen && prev.Digest == r.contentHash {
-			if r.updatedMS > maxUpdated {
-				maxUpdated = r.updatedMS
-			}
-			continue
-		}
-		changed = append(changed, r)
-	}
-
-	// Sort deterministically by (updated_at, row_id, content_sha256).
-	sort.Slice(changed, func(i, j int) bool {
-		if changed[i].updatedMS != changed[j].updatedMS {
-			return changed[i].updatedMS < changed[j].updatedMS
-		}
-		if changed[i].rowID != changed[j].rowID {
-			return changed[i].rowID < changed[j].rowID
-		}
-		return changed[i].contentHash < changed[j].contentHash
-	})
-
-	more := false
-	if len(changed) > openCodeSQLitePageLimit {
-		changed = changed[:openCodeSQLitePageLimit]
-		more = true
-	}
-
-	records := make([]collector.Record, 0, len(changed))
-	for _, r := range changed {
-		key := openCodeSQLiteRowKey(r.rowID)
-		if _, exists := committed[key]; !exists && len(committed) >= openCodeSQLiteRowBudget {
-			return collector.ParseDelta{}, fmt.Errorf("%w: exceeds %d active rows", collector.ErrSnapshotBudgetExceeded, openCodeSQLiteRowBudget)
-		}
-		committed[key] = collector.RowDigest{Digest: r.contentHash}
-		if r.updatedMS > maxUpdated {
-			maxUpdated = r.updatedMS
-		}
-		records = append(records, collector.Record{
-			Line:      r.recordLine,
-			RowKey:    key,
-			RowDigest: r.contentHash,
+	generation.rows = make([]collector.SnapshotRow, 0, len(rows))
+	for _, row := range rows {
+		generation.rows = append(generation.rows, collector.SnapshotRow{
+			ID:      row.rowID,
+			Version: fmt.Sprintf("%013d", row.updatedMS),
+			Line:    row.recordLine,
 		})
 	}
 
-	drafts, session := decodeOpenCode(records, ref, cursor)
-	if session == nil {
-		session = newCollectedSession("opencode", ref)
+	session := &collector.CollectedSession{
+		HarnessKind:     "opencode",
+		NativeSessionID: ref.NativeSessionID,
 	}
-	if liveTitle != "" {
-		session.Title = strings.TrimSpace(liveTitle)
+	if title := strings.TrimSpace(liveTitle); title != "" {
+		session.Title = title
 	}
-	if (cursor.Session == nil || cursor.Session.StartedAt.IsZero()) && sessCreated > 0 {
-		if ts := normalizeMillisTime(sessCreated); !ts.IsZero() && (session.StartedAt.IsZero() || ts.Before(session.StartedAt)) {
-			session.StartedAt = ts
-		}
+	if sessCreated > 0 {
+		session.StartedAt = native.NormalizeMillisTime(sessCreated)
 	}
-
-	nextCont := openCodeSQLiteContinuation{WatermarkUpdatedMS: maxUpdated}
-	return collector.ParseDelta{
-		Session:        session,
-		IncarnationSeq: incarnation,
-		Turns:          drafts,
-		FileID:         snap.fileID,
-		More:           more,
-		RowDigests:     committed,
-		Continuation:   encodeContinuation(nextCont),
-		FallbackTime:   session.StartedAt,
-	}, nil
+	generation.session = session
+	generation.baseWatermarkMS = cont.WatermarkUpdatedMS
+	generation.fileID = snap.fileID
+	ok = true
+	return generation, nil
 }
 
-func loadOpenCodeSQLiteRows(
+func loadSQLiteRows(
 	ctx context.Context,
 	q sqliteQueryer,
 	sessionID string,
 	windowStartMS int64,
-) ([]openCodeSQLiteRow, error) {
+) ([]sqliteRow, error) {
 	hasMessage := sqliteTableExists(ctx, q, "message")
 	hasPart := sqliteTableExists(ctx, q, "part")
 
 	// Prefer native `message` table (with optional joined `part` rows when
 	// present); fall back to `part` alone if only `part` exists.
-	var out []openCodeSQLiteRow
+	var out []sqliteRow
 	if hasMessage {
 		msgCols := sqliteTableColumns(ctx, q, "message")
 		sessCol := "session_id"
@@ -645,16 +629,14 @@ func loadOpenCodeSQLiteRows(
 			if err := mRows.Scan(&id, &updatedMS, &createdMS, &dataStr); err != nil {
 				return nil, err
 			}
-			line, contentHash, ok := synthesizeOpenCodeRowJSON(id, sessionID, createdMS, updatedMS, dataStr, partsByMsg[id])
+			line, ok := synthesizeRowJSON(id, sessionID, createdMS, updatedMS, dataStr, partsByMsg[id])
 			if !ok {
 				continue
 			}
-			out = append(out, openCodeSQLiteRow{
-				rowID:       "msg:" + id,
-				updatedMS:   updatedMS,
-				createdMS:   createdMS,
-				contentHash: contentHash,
-				recordLine:  line,
+			out = append(out, sqliteRow{
+				rowID:      "msg:" + id,
+				updatedMS:  updatedMS,
+				recordLine: line,
 			})
 		}
 		if err := mRows.Err(); err != nil {
@@ -696,16 +678,14 @@ func loadOpenCodeSQLiteRows(
 			if err := pRows.Scan(&id, &updatedMS, &createdMS, &dataStr); err != nil {
 				return nil, err
 			}
-			line, contentHash, ok := synthesizeOpenCodeRowJSON(id, sessionID, createdMS, updatedMS, dataStr, nil)
+			line, ok := synthesizeRowJSON(id, sessionID, createdMS, updatedMS, dataStr, nil)
 			if !ok {
 				continue
 			}
-			out = append(out, openCodeSQLiteRow{
-				rowID:       "part:" + id,
-				updatedMS:   updatedMS,
-				createdMS:   createdMS,
-				contentHash: contentHash,
-				recordLine:  line,
+			out = append(out, sqliteRow{
+				rowID:      "part:" + id,
+				updatedMS:  updatedMS,
+				recordLine: line,
 			})
 		}
 		if err := pRows.Err(); err != nil {
@@ -715,19 +695,19 @@ func loadOpenCodeSQLiteRows(
 	return out, nil
 }
 
-func synthesizeOpenCodeRowJSON(
+func synthesizeRowJSON(
 	id, sessionID string,
 	createdMS, updatedMS int64,
 	dataStr string,
 	parts []json.RawMessage,
-) ([]byte, string, bool) {
+) ([]byte, bool) {
 	dataBytes := []byte(strings.TrimSpace(dataStr))
 	if len(dataBytes) == 0 || !json.Valid(dataBytes) {
-		return nil, "", false
+		return nil, false
 	}
 	var dataMap map[string]any
 	if err := json.Unmarshal(dataBytes, &dataMap); err != nil {
-		return nil, "", false
+		return nil, false
 	}
 	if len(parts) > 0 && dataMap["content"] == nil && dataMap["text"] == nil {
 		blocks := make([]any, 0, len(parts))
@@ -753,18 +733,23 @@ func synthesizeOpenCodeRowJSON(
 	}
 	line, err := json.Marshal(envelope)
 	if err != nil {
-		return nil, "", false
+		return nil, false
 	}
-	sum := sha256.Sum256(line)
-	return line, hex.EncodeToString(sum[:]), true
+	return line, true
 }
 
-func normalizeMillisTime(raw int64) time.Time {
-	if raw <= 0 {
-		return time.Time{}
-	}
-	if raw > 1e12 {
-		return validRFC3339Time(time.UnixMilli(raw).UTC())
-	}
-	return validRFC3339Time(time.Unix(raw, 0).UTC())
+// hookedSource injects a test hook between the pinned session check and the row
+// read without weakening the production transaction boundary.
+type hookedSource struct {
+	hook func(ctx context.Context) error
+}
+
+func (s hookedSource) OpenGeneration(ctx context.Context, ref collector.SourceRef, cursor collector.SourceCursor) (collector.SnapshotGeneration, error) {
+	return openSQLiteGeneration(ctx, ref, cursor, s.hook)
+}
+
+// parseSQLiteWithHook runs the engine-owned snapshot poll with an optional
+// post-session-check hook.
+func parseSQLiteWithHook(ctx context.Context, ref collector.SourceRef, cursor collector.SourceCursor, hook func(ctx context.Context) error) (collector.ParseDelta, error) {
+	return collector.DecodeSnapshotSource(ctx, ref, cursor, hookedSource{hook: hook}, decoder{})
 }

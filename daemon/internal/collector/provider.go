@@ -57,7 +57,9 @@ type ToolTarget struct {
 // SourcePrefixSHA256 and SourceTailSHA256 carry the parser-bound head/tail
 // digests at SourceOffsetEnd from the same verified read generation;
 // RecordContinuation carries the provider continuation snapshot immediately
-// after the owning native record completes.
+// after the owning native record completes. Every one of these checkpoint
+// fields is stamped exclusively by the collector engine after RecordDecoder
+// output: decoders must never set them.
 type TurnDraft struct {
 	NativeEntryID      string
 	ParentEntryID      string
@@ -125,9 +127,15 @@ type ParseDelta struct {
 	RowDigests     map[string]RowDigest
 	PrunedRowKeys  []string
 	Continuation   json.RawMessage
-	FallbackTime   time.Time
-	Malformed      *MalformedRecord
-	Unsupported    int
+	// Deferred is the exact engine-owned deferred-emission queue remaining
+	// after this delta. Decoders never read or write it.
+	Deferred []DeferredSegment
+	// TurnDeferred carries the per-draft deferred queue checkpoint parallel to
+	// Turns. It is engine-owned and never set by decoders.
+	TurnDeferred [][]DeferredSegment
+	FallbackTime time.Time
+	Malformed    *MalformedRecord
+	Unsupported  int
 	// OversizedSingleLine indicates this delta came from a single line
 	// exceeding MaxLocalReadBytes (Rule 2). If downstream encoding fails
 	// permanently (e.g. ErrRecordExceedsBatchLimits), Engine reports the error
@@ -142,6 +150,9 @@ type ParseDelta struct {
 	// accepted turn.
 	RetiredContinuation json.RawMessage
 	HasRetiredCont      bool
+	// RetiredDeferred is the deferred queue to commit together with
+	// RetiredContinuation when an isolated oversized record is retired.
+	RetiredDeferred []DeferredSegment
 	// OversizedRecordOffsetEnd records the exact byte end offset of the
 	// isolated oversized single-line record when OversizedSingleLine is true.
 	// Rule 3 retirement is ONLY permitted for drafts/batches whose exact
@@ -158,7 +169,7 @@ type ParseDelta struct {
 type Provider interface {
 	Kind() string
 	Discover(ctx context.Context, roots []string) ([]SourceRef, error)
-	ParseIncremental(ctx context.Context, ref SourceRef, cursor SourceCursor) (ParseDelta, error)
+	ParseIncremental(ctx context.Context, ref SourceRef, cursor SourceCursor, budget *PollBudget) (ParseDelta, error)
 }
 
 func DeltaFromScan(scan ScanResult, drafts []TurnDraft) ParseDelta {

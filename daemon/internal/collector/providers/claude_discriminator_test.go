@@ -2,6 +2,7 @@ package providers
 
 import (
 	"context"
+	"github.com/wxxb789/symmetry/daemon/internal/harness/adapters/claudecode"
 	"os"
 	"path/filepath"
 	"testing"
@@ -30,7 +31,7 @@ func TestClaudeDiscoverClaimsOnlyClaudeHeaders(t *testing.T) {
 	writeSession(t, codexPath, `{"timestamp":"2026-01-01T00:00:00Z","type":"session_meta","payload":{"id":"codex-1","cwd":"/repo"}}`)
 	writeSession(t, opencodePath, `{"session_id":"oc-1","time_created":"2026-01-01T00:00:00Z","role":"user","content":"hello"}`)
 
-	refs, err := Claude{}.Discover(ctx, []string{root})
+	refs, err := claudecode.Collector().Discover(ctx, []string{root})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -53,7 +54,7 @@ func TestClaudeDiscoverKeepsSidechainSources(t *testing.T) {
 	}
 	writeSession(t, sidechain, `{"type":"user","uuid":"u1","isSidechain":true,"agentId":"task-1","cwd":"/repo","timestamp":"2026-01-01T00:00:00Z","message":{"role":"user","content":"sub"}}`)
 
-	refs, err := Claude{}.Discover(ctx, []string{root})
+	refs, err := claudecode.Collector().Discover(ctx, []string{root})
 	if err != nil {
 		t.Fatal(err)
 	}

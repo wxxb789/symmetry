@@ -35,7 +35,7 @@ func TestColdRestartUnpinnedTransientRediscoveryRetainsStageAndDrainsOnRecovery(
 	}
 	parseCalls := 0
 	engine1, err := NewEngine(EngineOptions{
-		Providers: []Provider{&stubProvider{ref: ref, parse: func(context.Context, SourceRef, SourceCursor) (ParseDelta, error) {
+		Providers: []Provider{&stubProvider{ref: ref, parse: func(context.Context, SourceRef, SourceCursor, *PollBudget) (ParseDelta, error) {
 			parseCalls++
 			return ParseDelta{IncarnationSeq: 1, NextOffset: 10, Turns: []TurnDraft{{Role: RoleUser, Content: "original-staged-turn"}}}, nil
 		}}},
@@ -72,7 +72,7 @@ func TestColdRestartUnpinnedTransientRediscoveryRetainsStageAndDrainsOnRecovery(
 	replayUploader := &flakyUploader{}
 	parseCallsAfterRestart := 0
 	engine2, err := NewEngine(EngineOptions{
-		Providers: []Provider{&stubProvider{ref: ref, parse: func(context.Context, SourceRef, SourceCursor) (ParseDelta, error) {
+		Providers: []Provider{&stubProvider{ref: ref, parse: func(context.Context, SourceRef, SourceCursor, *PollBudget) (ParseDelta, error) {
 			parseCallsAfterRestart++
 			return ParseDelta{IncarnationSeq: 1, NextOffset: 10}, nil
 		}}},

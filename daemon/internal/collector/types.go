@@ -185,6 +185,7 @@ type IncarnationState struct {
 	TailSHA256      string                 `json:"tail_sha256,omitempty"`
 	LastTurnSeq     int                    `json:"last_turn_seq"`
 	Continuation    json.RawMessage        `json:"continuation,omitempty"`
+	Deferred        []DeferredSegment      `json:"deferred,omitempty"`
 	SplitCheckpoint *SplitRecordCheckpoint `json:"split_checkpoint,omitempty"`
 }
 

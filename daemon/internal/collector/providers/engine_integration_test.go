@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/wxxb789/symmetry/daemon/internal/harness/adapters/claudecode"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -60,7 +61,7 @@ func TestEngineRewriteKeepsEarlierIncarnationImmutable(t *testing.T) {
 	)
 	uploader := &recordingUploader{}
 	engine, err := collector.NewEngine(collector.EngineOptions{
-		Providers: []collector.Provider{Claude{}},
+		Providers: []collector.Provider{claudecode.Collector()},
 		Roots:     []string{root},
 		Authority: symmetryAuthority(t),
 		Scrubber:  collector.ScrubberFunc{},
@@ -123,7 +124,7 @@ func TestEngineCarriesAuthorityBindingIntoBatches(t *testing.T) {
 		}, true, nil
 	})
 	engine, err := collector.NewEngine(collector.EngineOptions{
-		Providers: []collector.Provider{Claude{}},
+		Providers: []collector.Provider{claudecode.Collector()},
 		Roots:     []string{root},
 		Authority: authority,
 		Scrubber:  collector.ScrubberFunc{},
@@ -221,7 +222,7 @@ func TestEngineSkipsSessionsFromUnenrolledCheckouts(t *testing.T) {
 	}
 	uploader := &recordingUploader{}
 	engine, err := collector.NewEngine(collector.EngineOptions{
-		Providers: []collector.Provider{Claude{}},
+		Providers: []collector.Provider{claudecode.Collector()},
 		Roots:     []string{base},
 		Authority: authority,
 		Scrubber:  collector.ScrubberFunc{},
@@ -258,7 +259,7 @@ func TestEngineMalformedRecordIsReportedNotCommitted(t *testing.T) {
 	}
 	var reported []error
 	engine, err := collector.NewEngine(collector.EngineOptions{
-		Providers: []collector.Provider{Claude{}},
+		Providers: []collector.Provider{claudecode.Collector()},
 		Roots:     []string{root},
 		Authority: symmetryAuthority(t),
 		Scrubber:  collector.ScrubberFunc{},

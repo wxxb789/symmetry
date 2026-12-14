@@ -74,6 +74,7 @@ func computeBatchWatermarks(
 				copied := *next.Session
 				wm.Session = &copied
 			}
+			wm.Deferred = cloneDeferred(next.Deferred)
 			if isSnapshot {
 				wm.RowDigests = maps.Clone(next.RowDigests)
 			}
@@ -125,7 +126,11 @@ func computeBatchWatermarks(
 						batchHasCont = true
 					}
 					if m.session != nil && scrubber != nil {
-						batchSession = mergeSession(previous.Session, m.session, ref, scrubber)
+						var mergeErr error
+						batchSession, mergeErr = mergeSession(previous.Session, m.session, ref, scrubber)
+						if mergeErr != nil {
+							return nil, mergeErr
+						}
 					}
 				}
 			} else if m.offsetEnd > batchMaxOffset {
@@ -141,7 +146,11 @@ func computeBatchWatermarks(
 						batchHasCont = true
 					}
 					if m.session != nil && scrubber != nil {
-						batchSession = mergeSession(previous.Session, m.session, ref, scrubber)
+						var mergeErr error
+						batchSession, mergeErr = mergeSession(previous.Session, m.session, ref, scrubber)
+						if mergeErr != nil {
+							return nil, mergeErr
+						}
 					}
 				}
 			}
@@ -198,6 +207,9 @@ func computeBatchWatermarks(
 			if len(batchCont) > 0 {
 				wm.Continuation = append([]byte(nil), batchCont...)
 			}
+		}
+		if lastMark, ok := markBySeq[batch.LastTurnSeq]; ok {
+			wm.Deferred = cloneDeferred(lastMark.deferredQueue)
 		}
 		if batchSession != nil {
 			runningSession = batchSession

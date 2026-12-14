@@ -101,6 +101,13 @@ CREATE TABLE IF NOT EXISTS collector_outbox (
   stage_id TEXT NOT NULL,
   revision INTEGER NOT NULL,
   stage_json BLOB NOT NULL
+);
+CREATE TABLE IF NOT EXISTS collector_quarantine_receipts (
+  receipt_id TEXT PRIMARY KEY,
+  source_id TEXT NOT NULL,
+  receipt_json BLOB NOT NULL,
+  created_at TEXT NOT NULL,
+  delivered_at TEXT
 );`
 	_, err := s.writeDB.ExecContext(ctx, schema)
 	return classifySQLite(err)
@@ -434,7 +441,7 @@ func (s *SQLiteCursorStore) Load(ctx context.Context, sourceID string) (SourceCu
 	return cursor, true, nil
 }
 
-func (s *SQLiteCursorStore) Save(ctx context.Context, cursor SourceCursor, expectedRevision uint64) error {
+func (s *SQLiteCursorStore) Save(ctx context.Context, cursor SourceCursor, expectedRevision uint64, receipts []QuarantineReceipt) error {
 	return s.write(ctx, func(tx *sql.Tx) error {
 		pending, err := outboxPending(ctx, tx, cursor.SourceID)
 		if err != nil {
@@ -451,7 +458,10 @@ func (s *SQLiteCursorStore) Save(ctx context.Context, cursor SourceCursor, expec
 			return ErrCursorConflict
 		}
 		cursor.Revision = expectedRevision + 1
-		return putCursor(ctx, tx, cursor)
+		if err := putCursor(ctx, tx, cursor); err != nil {
+			return err
+		}
+		return putQuarantineReceipts(ctx, tx, cursor.SourceID, receipts)
 	})
 }
 
@@ -493,7 +503,7 @@ func (s *SQLiteCursorStore) ListOutbox(ctx context.Context) ([]OutboxStage, erro
 	return stages, rows.Err()
 }
 
-func (s *SQLiteCursorStore) StageOutbox(ctx context.Context, stage OutboxStage, expectedRevision uint64) error {
+func (s *SQLiteCursorStore) StageOutbox(ctx context.Context, stage OutboxStage, expectedRevision uint64, receipts []QuarantineReceipt) error {
 	if stage.SourceID == "" || stage.StageID == "" {
 		return fmt.Errorf("%w: missing source or stage id", ErrInvalidBatch)
 	}
@@ -520,7 +530,10 @@ func (s *SQLiteCursorStore) StageOutbox(ctx context.Context, stage OutboxStage, 
 		_, err = tx.ExecContext(ctx,
 			"INSERT INTO collector_outbox (source_id, stage_id, revision, stage_json) VALUES (?, ?, ?, ?)",
 			stage.SourceID, stage.StageID, stage.Revision, raw)
-		return err
+		if err != nil {
+			return err
+		}
+		return putQuarantineReceipts(ctx, tx, stage.SourceID, receipts)
 	})
 }
 

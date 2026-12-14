@@ -36,7 +36,7 @@ func TestColdRestartUnpinnedTransientGitExit128RetainsStage(t *testing.T) {
 		CWD: subDir, ModifiedAt: time.Date(2026, 6, 1, 0, 0, 0, 0, time.UTC),
 	}
 	engine1, err := NewEngine(EngineOptions{
-		Providers: []Provider{&stubProvider{ref: ref, parse: func(context.Context, SourceRef, SourceCursor) (ParseDelta, error) {
+		Providers: []Provider{&stubProvider{ref: ref, parse: func(context.Context, SourceRef, SourceCursor, *PollBudget) (ParseDelta, error) {
 			return ParseDelta{IncarnationSeq: 1, NextOffset: 10, Turns: []TurnDraft{{Role: RoleUser, Content: "r8-git128-turn"}}}, nil
 		}}},
 		Scrubber: ScrubberFunc{}, Authority: auth1, Uploader: &flakyUploader{failures: 1}, Cursors: store,
@@ -96,7 +96,7 @@ func TestColdRestartUnpinnedTransientGitExit128RetainsStage(t *testing.T) {
 	uploader := &flakyUploader{}
 	parseAfter := 0
 	engine2, err := NewEngine(EngineOptions{
-		Providers: []Provider{&stubProvider{ref: ref, parse: func(context.Context, SourceRef, SourceCursor) (ParseDelta, error) {
+		Providers: []Provider{&stubProvider{ref: ref, parse: func(context.Context, SourceRef, SourceCursor, *PollBudget) (ParseDelta, error) {
 			parseAfter++
 			return ParseDelta{IncarnationSeq: 1, NextOffset: 10}, nil
 		}}},
@@ -147,7 +147,7 @@ func TestColdRestartManagedClaimPrecedenceRevokesStaleAdHocStage(t *testing.T) {
 		CWD: repoDir, ModifiedAt: time.Date(2026, 6, 1, 0, 0, 0, 0, time.UTC),
 	}
 	engine1, err := NewEngine(EngineOptions{
-		Providers: []Provider{&stubProvider{ref: ref, parse: func(context.Context, SourceRef, SourceCursor) (ParseDelta, error) {
+		Providers: []Provider{&stubProvider{ref: ref, parse: func(context.Context, SourceRef, SourceCursor, *PollBudget) (ParseDelta, error) {
 			return ParseDelta{IncarnationSeq: 1, NextOffset: 20, Turns: []TurnDraft{{Role: RoleUser, Content: "claim-msg"}}}, nil
 		}}},
 		Scrubber: ScrubberFunc{}, Authority: auth1, Uploader: &flakyUploader{failures: 1}, Cursors: store,
@@ -200,7 +200,7 @@ func TestColdRestartManagedClaimPrecedenceRevokesStaleAdHocStage(t *testing.T) {
 	// upload cleanly under symmetry_run provenance (never local_adhoc).
 	uploader := &recordingFailAtUploader{}
 	engine2, err := NewEngine(EngineOptions{
-		Providers: []Provider{&stubProvider{ref: ref, parse: func(context.Context, SourceRef, SourceCursor) (ParseDelta, error) {
+		Providers: []Provider{&stubProvider{ref: ref, parse: func(context.Context, SourceRef, SourceCursor, *PollBudget) (ParseDelta, error) {
 			return ParseDelta{IncarnationSeq: 1, NextOffset: 20, Turns: []TurnDraft{{Role: RoleUser, Content: "claim-msg"}}}, nil
 		}}},
 		Scrubber: ScrubberFunc{}, Authority: auth2, Uploader: uploader, Cursors: store,

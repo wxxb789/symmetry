@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/wxxb789/symmetry/daemon/internal/harness/adapters/codex"
 	"os"
 	"path/filepath"
 	"strings"
@@ -105,7 +106,7 @@ func TestR5OversizedCodexFallbackWithExistingSuccessor(t *testing.T) {
 	})
 
 	engine, err := collector.NewEngine(collector.EngineOptions{
-		Providers: []collector.Provider{Codex{}},
+		Providers: []collector.Provider{codex.Collector()},
 		Roots:     []string{root},
 		Authority: collector.AuthorityFunc(func(context.Context, collector.SourceRef) (collector.Authorization, bool, error) {
 			return collector.Authorization{
@@ -128,7 +129,7 @@ func TestR5OversizedCodexFallbackWithExistingSuccessor(t *testing.T) {
 	if err := engine.Sync(ctx); err != nil {
 		t.Fatalf("Poll 1 failed: %v", err)
 	}
-	refs, err := Codex{}.Discover(ctx, []string{root})
+	refs, err := codex.Collector().Discover(ctx, []string{root})
 	if err != nil || len(refs) != 1 {
 		t.Fatalf("Discover = (%+v, %v)", refs, err)
 	}
@@ -227,7 +228,7 @@ func TestR5PublishedCountsAtPartialAck(t *testing.T) {
 	})
 
 	engine, err := collector.NewEngine(collector.EngineOptions{
-		Providers: []collector.Provider{Codex{}},
+		Providers: []collector.Provider{codex.Collector()},
 		Roots:     []string{root},
 		Authority: auth,
 		Scrubber:  collector.ScrubberFunc{},

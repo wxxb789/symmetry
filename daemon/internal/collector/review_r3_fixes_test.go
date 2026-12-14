@@ -110,7 +110,7 @@ func TestR3IsolatedSplitOversizedTerminalRejectChunk0Retires(t *testing.T) {
 
 	provider := &stubProvider{
 		ref: ref,
-		parse: func(_ context.Context, _ SourceRef, cur SourceCursor) (ParseDelta, error) {
+		parse: func(_ context.Context, _ SourceRef, cur SourceCursor, _ *PollBudget) (ParseDelta, error) {
 			switch cur.CommittedOffset {
 			case 0:
 				return ParseDelta{
@@ -210,7 +210,7 @@ func TestR3EncodeErrorDoesNotRetireDeferredDraftOnOversizedScan(t *testing.T) {
 	ref := SourceRef{Kind: "codex", SourceID: "codex:r3-enc-defer", NativeSessionID: "s-r3-enc-defer"}
 	provider := &stubProvider{
 		ref: ref,
-		parse: func(_ context.Context, _ SourceRef, cur SourceCursor) (ParseDelta, error) {
+		parse: func(_ context.Context, _ SourceRef, cur SourceCursor, _ *PollBudget) (ParseDelta, error) {
 			return ParseDelta{
 				IncarnationSeq: 1,
 				Turns: []TurnDraft{{
@@ -250,7 +250,7 @@ func TestR3EncodeErrorDoesNotRetireDeferredDraftOnOversizedScan(t *testing.T) {
 			CommittedOffset: 0,
 			LastTurnSeq:     MaxPGInt32,
 		},
-	}, 0); err != nil {
+	}, 0, nil); err != nil {
 		t.Fatal(err)
 	}
 	if err := engine.Sync(ctx); err == nil {

@@ -29,7 +29,7 @@ func (p *lateSecretProvider) Kind() string { return p.ref.Kind }
 func (p *lateSecretProvider) Discover(context.Context, []string) ([]SourceRef, error) {
 	return []SourceRef{p.ref}, nil
 }
-func (p *lateSecretProvider) ParseIncremental(_ context.Context, _ SourceRef, cursor SourceCursor) (ParseDelta, error) {
+func (p *lateSecretProvider) ParseIncremental(_ context.Context, _ SourceRef, cursor SourceCursor, _ *PollBudget) (ParseDelta, error) {
 	if cursor.CommittedOffset >= p.delta.NextOffset {
 		return ParseDelta{IncarnationSeq: cursor.IncarnationSeq, NextOffset: cursor.CommittedOffset}, nil
 	}
@@ -50,7 +50,7 @@ func (s *dynamicMapScrubber) set(vals []string) {
 	s.secrets = append([]string(nil), vals...)
 }
 
-func (s *dynamicMapScrubber) ScrubText(text string) string {
+func (s *dynamicMapScrubber) ScrubText(text string) (string, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	out := text
@@ -59,14 +59,18 @@ func (s *dynamicMapScrubber) ScrubText(text string) string {
 			out = strings.ReplaceAll(out, secret, "[REDACTED:SECRET]")
 		}
 	}
-	return out
+	return out, nil
 }
 
-func (s *dynamicMapScrubber) ScrubPayload(payload json.RawMessage) json.RawMessage {
+func (s *dynamicMapScrubber) ScrubPayload(payload json.RawMessage) (json.RawMessage, error) {
 	if len(payload) == 0 {
-		return payload
+		return payload, nil
 	}
-	return json.RawMessage(s.ScrubText(string(payload)))
+	text, err := s.ScrubText(string(payload))
+	if err != nil {
+		return nil, err
+	}
+	return json.RawMessage(text), nil
 }
 
 func TestEngineRefreshesSecretsAfterParseIncrementalBeforeStaging(t *testing.T) {
