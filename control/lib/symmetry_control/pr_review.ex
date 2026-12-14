@@ -3,7 +3,7 @@ defmodule SymmetryControl.PrReview do
   Mode 3 external PR review automation.
 
   - Delivery and semantic deduplication run inside one transaction using the
-    shared project-locked task number allocator (`Support.next_project_task_number!/1`).
+    shared project-locked task number allocator (`Tasks.next_number!/1`).
   - Unbound Azure webhook deliveries defer Task/Workroom creation until authenticated
     live ref/iteration resolution deduplicates the resolved `(provider, repo, pr_number,
     base_oid, head_oid)` tuple (P1-11) — zero orphaned duplicate Tasks!
