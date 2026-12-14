@@ -84,7 +84,13 @@ func DecodeLines(ctx context.Context, ref SourceRef, cursor SourceCursor, decode
 		}
 		transient := false
 		if step.Flush != nil {
-			transient, err = builder.flush(*step.Flush, record.EndOffset, record.PrefixSHA256, record.TailSHA256)
+			// Anchor the flush checkpoint BEFORE this record. The flushed
+			// fallbacks still carry the pre-transition decoder continuation,
+			// so recovery MUST re-read the transition record (for example a
+			// Codex turn_context) and replay ResumeAfterFlush; anchoring at
+			// record.EndOffset would resume past it with the previous turn
+			// identity and could suppress the new turn's canonical mirror.
+			transient, err = builder.flush(*step.Flush, builder.stableOffset, builder.stablePrefix, builder.stableTail)
 			if err != nil {
 				return ParseDelta{}, err
 			}
@@ -178,9 +184,11 @@ func (b *lineBuilder) apply(step DecodeStep, record Record) error {
 	return nil
 }
 
-// flush materializes every queued segment selected by req in FIFO order.
-// A transient failure leaves the failed segment and every later queued segment
-// in place and returns true.
+// flush materializes every queued segment selected by req in FIFO order. Each
+// materialized draft is anchored at boundaryOffset, which is the checkpoint a
+// partial ACK rewinds to, so every draft a flush emits MUST belong to the
+// decoder state exactly at that boundary. A transient failure leaves the failed
+// segment and every later queued segment in place and returns true.
 func (b *lineBuilder) flush(req FlushRequest, boundaryOffset int64, prefix, tail string) (bool, error) {
 	for {
 		segment, ok := nextFlushCandidate(b.queue, req)
@@ -234,6 +242,13 @@ func (b *lineBuilder) finishFlush(req FlushRequest) (bool, error) {
 		// completely untouched, so no carried segment is dropped when a later
 		// sibling is retried by a future scan.
 		queue := cloneDeferred(b.queue)
+		// Carried checkpoints rewind to b.start.CommittedOffset, so their queue
+		// snapshot may only describe segments that already existed at that
+		// checkpoint. Newly deferred records discovered after it are NOT part of
+		// the starting queue: including them would restore an entry whose source
+		// record sits after the rewound offset, so the next scan would read and
+		// queue it a second time and emit duplicate fallback turns.
+		startQueue := cloneDeferred(b.start.Deferred)
 		var carriedDrafts []TurnDraft
 		var carriedMarks []turnSourceMark
 		var emitted []DeferredSegment
@@ -248,6 +263,7 @@ func (b *lineBuilder) finishFlush(req FlushRequest) (bool, error) {
 			if err != nil {
 				if errors.Is(err, ErrDeferredTerminal) {
 					queue = removeDeferredIdentity(queue, id)
+					startQueue = removeDeferredIdentity(startQueue, id)
 					retired = append(retired, id)
 					unsupp++
 					continue
@@ -260,11 +276,13 @@ func (b *lineBuilder) finishFlush(req FlushRequest) (bool, error) {
 					return true, nil
 				}
 				queue = removeDeferredIdentity(queue, id)
+				startQueue = removeDeferredIdentity(startQueue, id)
 				retired = append(retired, id)
 				unsupp++
 				continue
 			}
 			queue = removeDeferredIdentity(queue, id)
+			startQueue = removeDeferredIdentity(startQueue, id)
 			draft := b.deferredDraft(segment, materialized, b.start.CommittedOffset, b.start.PrefixSHA256, b.start.TailSHA256, b.start.Session)
 			carriedDrafts = append(carriedDrafts, draft)
 			carriedMarks = append(carriedMarks, turnSourceMark{
@@ -275,7 +293,7 @@ func (b *lineBuilder) finishFlush(req FlushRequest) (bool, error) {
 				continuation:    draft.RecordContinuation,
 				session:         draft.RecordSession,
 				deferred:        true,
-				deferredQueue:   cloneDeferred(queue),
+				deferredQueue:   cloneDeferred(startQueue),
 			})
 			emitted = append(emitted, segment)
 		}

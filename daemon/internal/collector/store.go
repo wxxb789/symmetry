@@ -9,6 +9,7 @@ import (
 	"maps"
 	"sort"
 	"sync"
+	"time"
 )
 
 // OutboxAuthRef is the minimal, scrub-safe replay-authorization descriptor
@@ -117,9 +118,12 @@ type OutboxInFlightStore interface {
 // CursorStore is the single-writer durable cursor and outbox persistence
 // interface:
 //   - Save is a CAS on expectedRevision and MUST fail with ErrOutboxStagePending
-//     if an unsettled stage exists for the source.
+//     if an unsettled stage exists for the source. Quarantine receipts persist
+//     in the SAME transaction, so an advanced watermark always implies its
+//     evidence survived a crash.
 //   - StageOutbox atomically reserves a new stage for (sourceID, expectedRevision)
-//     only when no stage is currently pending and the cursor revision matches.
+//     only when no stage is currently pending and the cursor revision matches,
+//     persisting quarantine receipts in that same transaction.
 //   - AdvanceOutbox records partial batch ACK progress keyed to StageID.
 //   - SettleOutbox atomically commits the staged cursor (CAS on stage.Revision)
 //     and removes the outbox entry in a single durable transaction.
@@ -128,15 +132,19 @@ type OutboxInFlightStore interface {
 //     batches), it commits the reconciled cursor and deletes the stage in one
 //     durable transaction so accepted turn coordinates are never forgotten.
 //   - ListOutbox returns all pending stages independently of transcript discovery.
+//   - ListPendingQuarantineReceipts and MarkQuarantineReceiptDelivered replay
+//     exactly the quarantine evidence whose sink call has not completed yet.
 type CursorStore interface {
 	Load(ctx context.Context, sourceID string) (SourceCursor, bool, error)
-	Save(ctx context.Context, cursor SourceCursor, expectedRevision uint64) error
+	Save(ctx context.Context, cursor SourceCursor, expectedRevision uint64, receipts []QuarantineReceipt) error
 	LoadOutbox(ctx context.Context, sourceID string) (OutboxStage, bool, error)
 	ListOutbox(ctx context.Context) ([]OutboxStage, error)
-	StageOutbox(ctx context.Context, stage OutboxStage, expectedRevision uint64) error
+	StageOutbox(ctx context.Context, stage OutboxStage, expectedRevision uint64, receipts []QuarantineReceipt) error
 	AdvanceOutbox(ctx context.Context, sourceID, stageID string, acked int) error
 	SettleOutbox(ctx context.Context, stage OutboxStage) error
 	DiscardOutbox(ctx context.Context, sourceID, stageID string, reconcileCursor *SourceCursor) error
+	ListPendingQuarantineReceipts(ctx context.Context) ([]QuarantineReceipt, error)
+	MarkQuarantineReceiptDelivered(ctx context.Context, receiptID, deliveredAt string) error
 }
 
 // Uploader accepts compressed ingest batches and returns nil only after the
@@ -146,15 +154,25 @@ type Uploader interface {
 }
 
 type MemoryCursorStore struct {
-	mu      sync.Mutex
-	cursors map[string]SourceCursor
-	outbox  map[string]OutboxStage
+	mu          sync.Mutex
+	cursors     map[string]SourceCursor
+	outbox      map[string]OutboxStage
+	quarantines map[string]memoryQuarantineReceipt
+}
+
+// memoryQuarantineReceipt mirrors one durable quarantine row: the plaintext-free
+// receipt document plus its delivery status.
+type memoryQuarantineReceipt struct {
+	receipt     QuarantineReceipt
+	createdAt   string
+	deliveredAt string
 }
 
 func NewMemoryCursorStore() *MemoryCursorStore {
 	return &MemoryCursorStore{
-		cursors: make(map[string]SourceCursor),
-		outbox:  make(map[string]OutboxStage),
+		cursors:     make(map[string]SourceCursor),
+		outbox:      make(map[string]OutboxStage),
+		quarantines: make(map[string]memoryQuarantineReceipt),
 	}
 }
 
@@ -168,7 +186,7 @@ func (s *MemoryCursorStore) Load(_ context.Context, sourceID string) (SourceCurs
 	return cloneCursor(cursor), true, nil
 }
 
-func (s *MemoryCursorStore) Save(_ context.Context, cursor SourceCursor, expectedRevision uint64) error {
+func (s *MemoryCursorStore) Save(_ context.Context, cursor SourceCursor, expectedRevision uint64, receipts []QuarantineReceipt) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if _, pending := s.outbox[cursor.SourceID]; pending {
@@ -179,6 +197,7 @@ func (s *MemoryCursorStore) Save(_ context.Context, cursor SourceCursor, expecte
 	}
 	cursor.Revision = expectedRevision + 1
 	s.cursors[cursor.SourceID] = cloneCursor(cursor)
+	s.putQuarantineReceiptsLocked(cursor.SourceID, receipts)
 	return nil
 }
 
@@ -203,7 +222,7 @@ func (s *MemoryCursorStore) ListOutbox(_ context.Context) ([]OutboxStage, error)
 	return stages, nil
 }
 
-func (s *MemoryCursorStore) StageOutbox(_ context.Context, stage OutboxStage, expectedRevision uint64) error {
+func (s *MemoryCursorStore) StageOutbox(_ context.Context, stage OutboxStage, expectedRevision uint64, receipts []QuarantineReceipt) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if stage.SourceID == "" || stage.StageID == "" {
@@ -217,6 +236,69 @@ func (s *MemoryCursorStore) StageOutbox(_ context.Context, stage OutboxStage, ex
 	}
 	stage.Revision = expectedRevision
 	s.outbox[stage.SourceID] = cloneOutboxStage(stage)
+	s.putQuarantineReceiptsLocked(stage.SourceID, receipts)
+	return nil
+}
+
+// putQuarantineReceiptsLocked persists the receipts of one committed page and
+// prunes already delivered rows of the same source, mirroring the SQLite
+// transaction exactly.
+func (s *MemoryCursorStore) putQuarantineReceiptsLocked(sourceID string, receipts []QuarantineReceipt) {
+	if len(receipts) > 0 {
+		createdAt := time.Now().UTC().Format(time.RFC3339Nano)
+		for _, receipt := range receipts {
+			if _, exists := s.quarantines[receipt.ReceiptID]; exists {
+				continue
+			}
+			s.quarantines[receipt.ReceiptID] = memoryQuarantineReceipt{
+				receipt:   receipt,
+				createdAt: createdAt,
+			}
+		}
+	}
+	for id, stored := range s.quarantines {
+		if stored.receipt.SourceID == sourceID && stored.deliveredAt != "" {
+			delete(s.quarantines, id)
+		}
+	}
+}
+
+func (s *MemoryCursorStore) ListPendingQuarantineReceipts(context.Context) ([]QuarantineReceipt, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	type pending struct {
+		receipt   QuarantineReceipt
+		createdAt string
+	}
+	entries := make([]pending, 0, len(s.quarantines))
+	for _, stored := range s.quarantines {
+		if stored.deliveredAt != "" {
+			continue
+		}
+		entries = append(entries, pending{receipt: stored.receipt, createdAt: stored.createdAt})
+	}
+	sort.Slice(entries, func(i, j int) bool {
+		if entries[i].createdAt != entries[j].createdAt {
+			return entries[i].createdAt < entries[j].createdAt
+		}
+		return entries[i].receipt.ReceiptID < entries[j].receipt.ReceiptID
+	})
+	receipts := make([]QuarantineReceipt, len(entries))
+	for i, entry := range entries {
+		receipts[i] = entry.receipt
+	}
+	return receipts, nil
+}
+
+func (s *MemoryCursorStore) MarkQuarantineReceiptDelivered(_ context.Context, receiptID, deliveredAt string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	stored, ok := s.quarantines[receiptID]
+	if !ok || stored.deliveredAt != "" {
+		return nil
+	}
+	stored.deliveredAt = deliveredAt
+	s.quarantines[receiptID] = stored
 	return nil
 }
 

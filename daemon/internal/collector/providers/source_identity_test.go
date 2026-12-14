@@ -97,7 +97,7 @@ func TestEngineResumesPreCutoverClaudeCursor(t *testing.T) {
 	}
 
 	restored := collector.NewMemoryCursorStore()
-	if err := restored.Save(ctx, cursor, 0); err != nil {
+	if err := restored.Save(ctx, cursor, 0, nil); err != nil {
 		t.Fatalf("restore pre-cutover cursor: %v", err)
 	}
 	resumed := &recordingUploader{}

@@ -360,7 +360,7 @@ func TestSnapshotPartialWatermarkRespects65536CapAcrossTwoUploadBatches(t *testi
 		SourceID:         ref.SourceID,
 		IncarnationState: IncarnationState{IncarnationSeq: 1, LastTurnSeq: 1000},
 		RowDigests:       existing,
-	}, 0); err != nil {
+	}, 0, nil); err != nil {
 		t.Fatal(err)
 	}
 

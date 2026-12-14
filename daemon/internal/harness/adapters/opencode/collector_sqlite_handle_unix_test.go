@@ -1,6 +1,6 @@
 //go:build linux || darwin
 
-package providers
+package opencode
 
 import (
 	"encoding/binary"

@@ -34,7 +34,7 @@ func TestSQLiteCursorStorePersistsCursorAndOutboxAcrossRestart(t *testing.T) {
 		t.Fatalf("open: %v", err)
 	}
 
-	if err := store.Save(ctx, testCursor("source-a", 10, 2), 0); err != nil {
+	if err := store.Save(ctx, testCursor("source-a", 10, 2), 0, nil); err != nil {
 		t.Fatalf("initial save: %v", err)
 	}
 	cursor, ok, err := store.Load(ctx, "source-a")
@@ -45,7 +45,7 @@ func TestSQLiteCursorStorePersistsCursorAndOutboxAcrossRestart(t *testing.T) {
 		t.Fatalf("unexpected cursor after save: %+v", cursor)
 	}
 
-	if err := store.Save(ctx, testCursor("source-a", 20, 3), 0); !errors.Is(err, ErrCursorConflict) {
+	if err := store.Save(ctx, testCursor("source-a", 20, 3), 0, nil); !errors.Is(err, ErrCursorConflict) {
 		t.Fatalf("stale save must conflict, got %v", err)
 	}
 
@@ -55,10 +55,10 @@ func TestSQLiteCursorStorePersistsCursorAndOutboxAcrossRestart(t *testing.T) {
 		DecompressedBytes: 10, CompressedBytes: 5, Payload: []byte("payload")}}
 	stage := OutboxStage{SourceID: "source-a", StageID: "stage-1", Cursor: next, Batches: batches}
 
-	if err := store.StageOutbox(ctx, stage, 1); err != nil {
+	if err := store.StageOutbox(ctx, stage, 1, nil); err != nil {
 		t.Fatalf("stage: %v", err)
 	}
-	if err := store.Save(ctx, next, 1); !errors.Is(err, ErrOutboxStagePending) {
+	if err := store.Save(ctx, next, 1, nil); !errors.Is(err, ErrOutboxStagePending) {
 		t.Fatalf("save with pending stage must fail, got %v", err)
 	}
 	if err := store.AdvanceOutbox(ctx, "source-a", "stage-1", 1); err != nil {
@@ -112,7 +112,7 @@ func TestSQLiteDiscardOutboxReconcilesAcknowledgedPrefix(t *testing.T) {
 	}
 	defer store.Close()
 
-	if err := store.Save(ctx, testCursor("source-b", 5, 1), 0); err != nil {
+	if err := store.Save(ctx, testCursor("source-b", 5, 1), 0, nil); err != nil {
 		t.Fatalf("save: %v", err)
 	}
 	next := testCursor("source-b", 50, 9)
@@ -122,7 +122,7 @@ func TestSQLiteDiscardOutboxReconcilesAcknowledgedPrefix(t *testing.T) {
 		Cursor:   next,
 		Batches:  []EncodedBatch{{BatchID: "batch-b", TurnCount: 1, FirstTurnSeq: 2, LastTurnSeq: 9}},
 	}
-	if err := store.StageOutbox(ctx, stage, 1); err != nil {
+	if err := store.StageOutbox(ctx, stage, 1, nil); err != nil {
 		t.Fatalf("stage: %v", err)
 	}
 
@@ -171,7 +171,7 @@ func TestCollectorSQLitePragmasAndConcurrentWrites(t *testing.T) {
 		go func() {
 			defer wait.Done()
 			sourceID := fmt.Sprintf("source-%d", worker)
-			if err := store.Save(ctx, testCursor(sourceID, int64(worker+1), 1), 0); err != nil {
+			if err := store.Save(ctx, testCursor(sourceID, int64(worker+1), 1), 0, nil); err != nil {
 				errs <- err
 			}
 		}()

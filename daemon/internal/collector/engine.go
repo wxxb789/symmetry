@@ -33,8 +33,10 @@ type EngineOptions struct {
 	Hints          <-chan struct{}
 	OnError        func(error)
 	// OnQuarantine receives one plaintext-free receipt per deterministically
-	// quarantined draft. When nil the receipt is reported through OnError.
-	OnQuarantine func(QuarantineRequest)
+	// quarantined draft. Receipts are persisted with the exact page that
+	// produced them, so a non-nil error leaves the receipt durably pending for
+	// replay on a later pass. When nil the receipt is reported through OnError.
+	OnQuarantine func(QuarantineReceipt) error
 }
 
 type Engine struct {
@@ -50,7 +52,7 @@ type Engine struct {
 	rescanInterval time.Duration
 	hints          <-chan struct{}
 	onError        func(error)
-	onQuarantine   func(QuarantineRequest)
+	onQuarantine   func(QuarantineReceipt) error
 	passGate       chan struct{}
 	discoverGate   chan struct{}
 	uploadGate     chan struct{}
@@ -102,25 +104,6 @@ func NewEngine(options EngineOptions) (*Engine, error) {
 		uploadGate:     uploadGate,
 		sourceLocks:    make(map[string]*sync.Mutex),
 	}, nil
-}
-
-// reportQuarantine surfaces one plaintext-free quarantine receipt without
-// letting a single poisoned record stall the source.
-func (e *Engine) reportQuarantine(request QuarantineRequest) {
-	if e.onQuarantine != nil {
-		e.onQuarantine(request)
-		return
-	}
-	e.onError(quarantineError(request))
-}
-
-// reportQuarantines surfaces deferred receipts only after the exact page that
-// produced them is durably persisted, so a transient failure or a failed
-// save/stage cannot duplicate receipts when the same page is re-parsed.
-func (e *Engine) reportQuarantines(requests []QuarantineRequest) {
-	for _, request := range requests {
-		e.reportQuarantine(request)
-	}
 }
 
 // lockSource serializes outbox stage mutations, discard/reconciliation, and
@@ -257,6 +240,10 @@ func (e *Engine) Sync(ctx context.Context) error {
 }
 
 func (e *Engine) discoverSources(ctx context.Context, uploadInline bool) error {
+	// Replay quarantine evidence an earlier page transaction persisted whose
+	// sink call never completed (process exit or sink failure) before any new
+	// work can advance past it.
+	e.replayQuarantineReceipts(ctx)
 	var errs []error
 	seen := make(map[string]struct{})
 	for _, provider := range e.providers {
@@ -305,6 +292,7 @@ func (e *Engine) discoverSources(ctx context.Context, uploadInline bool) error {
 //     atomically while discarding the unacknowledged remainder so the accepted
 //     prefix is never forgotten or re-emitted under another binding.
 func (e *Engine) drainPendingOutbox(ctx context.Context, retryBlocked bool) error {
+	e.replayQuarantineReceipts(ctx)
 	stages, err := e.cursors.ListOutbox(ctx)
 	if err != nil {
 		return fmt.Errorf("list outbox: %w", err)
@@ -708,12 +696,12 @@ func (e *Engine) syncSource(ctx context.Context, provider Provider, ref SourceRe
 						}
 						skipNext.Deferred = cloneDeferred(delta.RetiredDeferred)
 					}
-					if saveErr := e.cursors.Save(ctx, skipNext, cursor.Revision); saveErr != nil {
+					if saveErr := e.cursors.Save(ctx, skipNext, cursor.Revision, quarantined); saveErr != nil {
 						return fmt.Errorf("save cursor after skipping oversized line: %w", saveErr)
 					}
-					// The skip is durable now; only here may the deferred
-					// quarantine receipts fire.
-					e.reportQuarantines(quarantined)
+					// The skip and its receipts are durable now; only here may
+					// the deferred quarantine receipts fire.
+					e.deliverQuarantineReceipts(ctx, quarantined)
 					if !delta.More || budgetExhausted {
 						return nil
 					}
@@ -726,13 +714,13 @@ func (e *Engine) syncSource(ctx context.Context, provider Provider, ref SourceRe
 				return fmt.Errorf("watermark: %w", err)
 			}
 			markOversizedBatchProvenance(delta, turns, marks, batches, watermarks)
-			stage, err := e.stageOutbox(ctx, ref, authorization, cursor, next, batches, watermarks, isolatedOversized, delta.RetiredContinuation, delta.RetiredDeferred, delta.HasRetiredCont)
+			stage, err := e.stageOutbox(ctx, ref, authorization, cursor, next, batches, watermarks, isolatedOversized, delta.RetiredContinuation, delta.RetiredDeferred, delta.HasRetiredCont, quarantined)
 			if err != nil {
 				return err
 			}
-			// The page (cursor, batches, watermarks) is durably staged now;
-			// only here may the deferred quarantine receipts fire.
-			e.reportQuarantines(quarantined)
+			// The page (cursor, batches, watermarks) and its quarantine receipts
+			// are durably staged now; only here may the receipts fire.
+			e.deliverQuarantineReceipts(ctx, quarantined)
 			if !uploadInline {
 				// Decoupled discovery staged this source's batches cleanly;
 				// wait for the independent upload loop to settle them before
@@ -752,12 +740,12 @@ func (e *Engine) syncSource(ctx context.Context, provider Provider, ref SourceRe
 		if cursorEquals(next, cursor) {
 			return nil
 		}
-		if err := e.cursors.Save(ctx, next, cursor.Revision); err != nil {
+		if err := e.cursors.Save(ctx, next, cursor.Revision, quarantined); err != nil {
 			return fmt.Errorf("save cursor: %w", err)
 		}
-		// The cursor advanced durably; only here may the deferred quarantine
-		// receipts fire.
-		e.reportQuarantines(quarantined)
+		// The cursor and its quarantine receipts advanced durably; only here may
+		// the receipts fire.
+		e.deliverQuarantineReceipts(ctx, quarantined)
 		if !delta.More || budgetExhausted {
 			return nil
 		}
@@ -766,8 +754,9 @@ func (e *Engine) syncSource(ctx context.Context, provider Provider, ref SourceRe
 }
 
 // stageOutbox atomically reserves a stage for (sourceID, previous.Revision).
-// A nil error means the page cursor, batches, and watermarks are durably
-// staged; uploading the stage is the caller's job.
+// A nil error means the page cursor, batches, watermarks, and the page's
+// quarantine receipts are durably staged; uploading the stage is the caller's
+// job.
 func (e *Engine) stageOutbox(
 	ctx context.Context,
 	ref SourceRef,
@@ -780,6 +769,7 @@ func (e *Engine) stageOutbox(
 	retiredCont json.RawMessage,
 	retiredDeferred []DeferredSegment,
 	hasRetiredCont bool,
+	receipts []QuarantineReceipt,
 ) (OutboxStage, error) {
 	safeNative, err := normalizeNativeID(e.scrubber, ref.NativeSessionID)
 	if err != nil {
@@ -811,7 +801,7 @@ func (e *Engine) stageOutbox(
 		RetiredDeferred:     cloneDeferred(retiredDeferred),
 		HasRetiredCont:      hasRetiredCont,
 	}
-	if err := e.cursors.StageOutbox(ctx, stage, previous.Revision); err != nil {
+	if err := e.cursors.StageOutbox(ctx, stage, previous.Revision, receipts); err != nil {
 		return OutboxStage{}, fmt.Errorf("stage outbox: %w", err)
 	}
 	return stage, nil

@@ -573,3 +573,219 @@ func TestDecodeSnapshotSourceWatermarkDoesNotHideUncommittedOlderRows(t *testing
 		t.Fatalf("older uncommitted row was dropped after the watermark advanced: %+v", page2.Turns)
 	}
 }
+
+// transitionDecoder models a Codex-style turn transition: the live turn
+// identity travels in the decoder continuation, a transition record flushes the
+// previous turn's deferred fallbacks and only then switches the turn key, and a
+// canonical message already published as a fallback in the SAME turn is
+// suppressed exactly once.
+type transitionDecoder struct{}
+
+func (transitionDecoder) Kind() string { return "transition" }
+
+func (transitionDecoder) Open(_ SourceRef, cursor SourceCursor, _ bool) (DecoderSession, error) {
+	session := &transitionSession{turn: "turn-a"}
+	if len(cursor.Continuation) > 0 {
+		var saved transitionState
+		if err := json.Unmarshal(cursor.Continuation, &saved); err == nil && saved.Turn != "" {
+			session.turn = saved.Turn
+			session.published = saved.Published
+		}
+	}
+	return session, nil
+}
+
+type transitionState struct {
+	Turn      string   `json:"turn"`
+	Published []string `json:"published,omitempty"`
+}
+
+type transitionSession struct {
+	turn      string
+	published []string
+}
+
+func (s *transitionSession) Decode(record Record, ctx DecodeRecordContext) (DecodeStep, error) {
+	var line struct {
+		Kind string `json:"kind"`
+		Key  string `json:"key"`
+		Turn string `json:"turn"`
+	}
+	if err := json.Unmarshal(record.Line, &line); err != nil {
+		return DecodeStep{}, err
+	}
+	step := DecodeStep{}
+	switch line.Kind {
+	case "fallback":
+		step.Defer = []DeferredSegment{{Key: line.Key, Group: s.turn}}
+	case "transition":
+		next := line.Turn
+		step.Flush = &FlushRequest{Group: next}
+		step.ResumeAfterFlush = func() { s.turn = next }
+	case "canonical":
+		if !s.consumed(line.Key) {
+			if ctx.Deferred != nil && ctx.Deferred.Has(line.Key) {
+				step.Cancel = append(step.Cancel, line.Key)
+			}
+			step.Drafts = append(step.Drafts, TurnDraft{NativeEntryID: line.Key, Role: RoleUser, Content: s.turn + "/" + line.Key})
+		}
+	}
+	step.State = s.Continuation()
+	if len(step.Drafts) > 0 {
+		step.Session = &CollectedSession{}
+	}
+	return step, nil
+}
+
+func (s *transitionSession) consumed(key string) bool {
+	for _, published := range s.published {
+		if published == s.turn+"/"+key {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *transitionSession) Finish(hasMore bool, _ DecodeRecordContext) (DecodeStep, error) {
+	if hasMore {
+		return DecodeStep{State: s.Continuation()}, nil
+	}
+	return DecodeStep{Flush: &FlushRequest{All: true}, State: s.Continuation()}, nil
+}
+
+func (s *transitionSession) Materialize(segment DeferredSegment, line []byte) (Materialized, error) {
+	s.published = append(s.published, segment.Group+"/"+segment.Key)
+	return Materialized{
+		Draft:        TurnDraft{NativeEntryID: "fallback-" + segment.Key, Role: RoleAssistant, Content: string(line)},
+		Continuation: s.Continuation(),
+	}, nil
+}
+
+func (s *transitionSession) Reconcile(c DecoderState, _ []DeferredSegment) (DecoderState, error) {
+	return c, nil
+}
+
+func (s *transitionSession) ApplyDeferredCredits([]DeferredSegment) {}
+
+func (s *transitionSession) Continuation() DecoderState {
+	encoded, err := json.Marshal(transitionState{Turn: s.turn, Published: s.published})
+	if err != nil {
+		panic(err)
+	}
+	return encoded
+}
+
+func (s *transitionSession) Session() *CollectedSession { return nil }
+func (s *transitionSession) Unsupported() int           { return 0 }
+
+// TestDecodeLinesTransitionFlushAnchorsCheckpointBeforeTransitionRecord proves a
+// turn_context-triggered flush batch is anchored BEFORE the transition record:
+// acknowledging it and restarting from its checkpoint must re-read the
+// transition record, replay the turn switch, and still emit the new turn's
+// canonical message instead of suppressing it as an already-published fallback.
+func TestDecodeLinesTransitionFlushAnchorsCheckpointBeforeTransitionRecord(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "transition.jsonl")
+	l0 := `{"kind":"noop"}`
+	l1 := `{"kind":"fallback","key":"k1"}`
+	l2 := `{"kind":"transition","turn":"turn-b"}`
+	l3 := `{"kind":"canonical","key":"k1"}`
+	if err := os.WriteFile(path, []byte(strings.Join([]string{l0, l1, l2, l3}, "\n")+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ref := SourceRef{Kind: "transition", SourceID: "src", Path: path, NativeSessionID: "s1"}
+	first, err := DecodeLines(context.Background(), ref, SourceCursor{SourceID: "src"}, transitionDecoder{}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(first.Turns) != 2 || first.Turns[0].NativeEntryID != "fallback-k1" || first.Turns[1].NativeEntryID != "k1" {
+		t.Fatalf("initial scan turns = %+v, want the flushed fallback then the canonical message", first.Turns)
+	}
+	flushed := first.Turns[0]
+	preTransition := int64(len(l0) + len(l1) + 2)
+	if flushed.SourceOffsetEnd != preTransition {
+		t.Fatalf("flush checkpoint offset = %d, want pre-transition %d", flushed.SourceOffsetEnd, preTransition)
+	}
+	if flushed.SourcePrefixSHA256 == "" || flushed.SourceTailSHA256 == "" {
+		t.Fatalf("flush checkpoint lacks a verified prefix/tail digest: %+v", flushed)
+	}
+	if len(first.TurnDeferred) != 2 || len(first.TurnDeferred[0]) != 0 {
+		t.Fatalf("flush checkpoint queue = %+v, want the settled fallback removed", first.TurnDeferred)
+	}
+
+	// Acknowledge ONLY the flushed fallback batch, then restart from its exact
+	// checkpoint as a partial-ACK revocation would.
+	recovered := SourceCursor{
+		SourceID: "src",
+		IncarnationState: IncarnationState{
+			IncarnationSeq:  1,
+			CommittedOffset: flushed.SourceOffsetEnd,
+			PrefixSHA256:    flushed.SourcePrefixSHA256,
+			TailSHA256:      flushed.SourceTailSHA256,
+			LastTurnSeq:     1,
+			Continuation:    flushed.RecordContinuation,
+			Deferred:        cloneDeferred(first.TurnDeferred[0]),
+		},
+	}
+	second, err := DecodeLines(context.Background(), ref, recovered, transitionDecoder{}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(second.Turns) != 1 || second.Turns[0].NativeEntryID != "k1" {
+		t.Fatalf("recovery turns = %+v, want exactly the new turn's canonical message", second.Turns)
+	}
+	if got := second.Turns[0].Content; got != "turn-b/k1" {
+		t.Fatalf("recovered canonical turn = %q, want it attributed to the re-read turn", got)
+	}
+	if len(second.Deferred) != 0 {
+		t.Fatalf("recovery re-queued an already settled fallback: %+v", second.Deferred)
+	}
+}
+
+// TestFinishFlushCarriedCheckpointExcludesNewlyScannedSegments proves a carried
+// checkpoint only restores segments that already existed at
+// b.start.CommittedOffset: newly deferred records discovered after it must never
+// appear in the carried queue snapshot, or recovery would rewind before their
+// source records and emit duplicate fallback turns.
+func TestFinishFlushCarriedCheckpointExcludesNewlyScannedSegments(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "carried-plus-new.jsonl")
+	l0 := `{"kind":"carried-origin"}`
+	l1 := `{"kind":"plain","n":1}`
+	l2 := `{"kind":"defer","n":2}`
+	if err := os.WriteFile(path, []byte(strings.Join([]string{l0, l1, l2}, "\n")+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	carried := DeferredSegment{
+		Key:       "carried-1",
+		Group:     "g1",
+		Offset:    0,
+		EndOffset: int64(len(l0) + 1),
+		SHA256:    hashHex([]byte(l0)),
+	}
+	pageOffset := int64(len(l0) + 1)
+	ref := SourceRef{Kind: "samekey", SourceID: "src", Path: path, NativeSessionID: "s1"}
+	cur := SourceCursor{
+		SourceID: "src",
+		IncarnationState: IncarnationState{
+			IncarnationSeq:  1,
+			CommittedOffset: pageOffset,
+			Deferred:        []DeferredSegment{carried},
+		},
+	}
+	delta, err := DecodeLines(context.Background(), ref, cur, sameKeyCarryDecoder{}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Order: carried fallback, page draft, then the newly deferred fallback.
+	if len(delta.Turns) != 3 || delta.Turns[0].NativeEntryID != fmt.Sprintf("off-%d", carried.Offset) {
+		t.Fatalf("turns = %+v, want the carried fallback first", delta.Turns)
+	}
+	if len(delta.TurnDeferred) != 3 || len(delta.TurnDeferred[0]) != 0 {
+		t.Fatalf("carried checkpoint queue = %+v, want no post-start entries", delta.TurnDeferred)
+	}
+	if len(delta.TurnDeferred[2]) != 0 {
+		t.Fatalf("flushed post-start draft kept its settled segment: %+v", delta.TurnDeferred)
+	}
+	if len(delta.Deferred) != 0 {
+		t.Fatalf("queue not drained: %+v", delta.Deferred)
+	}
+}

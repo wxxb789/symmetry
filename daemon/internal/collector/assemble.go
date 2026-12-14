@@ -50,7 +50,7 @@ func buildTurnsWithWatermarks(
 	cursor SourceCursor,
 	delta ParseDelta,
 	scrubber Scrubber,
-) ([]CollectedTurn, []turnSourceMark, IncarnationState, []QuarantineRequest, error) {
+) ([]CollectedTurn, []turnSourceMark, IncarnationState, []QuarantineReceipt, error) {
 	if scrubber == nil {
 		return nil, nil, IncarnationState{}, nil, ErrScrubberRequired
 	}
@@ -95,7 +95,7 @@ func buildTurnsWithWatermarks(
 	seq := startSeq
 	turns := make([]CollectedTurn, 0, len(delta.Turns))
 	marks := make([]turnSourceMark, 0, len(delta.Turns))
-	quarantined := make([]QuarantineRequest, 0)
+	quarantined := make([]QuarantineReceipt, 0)
 	for draftIndex, draft := range delta.Turns {
 		if !draft.Role.Valid() {
 			continue
@@ -105,7 +105,7 @@ func buildTurnsWithWatermarks(
 			if errors.Is(scrubErr, ErrScrubTransient) {
 				return nil, nil, IncarnationState{}, nil, scrubErr
 			}
-			quarantined = append(quarantined, newQuarantineRequest(ref, draft, incarnation, seq+1, "deterministic_scrub_failure"))
+			quarantined = append(quarantined, newQuarantineReceipt(ref, safeSessionID, draft, incarnation, seq+1, QuarantineReasonDeterministicScrubFailure))
 			continue
 		}
 		if strings.TrimSpace(prepared.content) == "" && len(prepared.payload) == 0 {
@@ -120,7 +120,7 @@ func buildTurnsWithWatermarks(
 			return nil, nil, IncarnationState{}, nil, metaErr
 		}
 		if quarantinedDraft {
-			quarantined = append(quarantined, newQuarantineRequest(ref, draft, incarnation, seq+1, "deterministic_scrub_failure"))
+			quarantined = append(quarantined, newQuarantineReceipt(ref, safeSessionID, draft, incarnation, seq+1, QuarantineReasonDeterministicScrubFailure))
 			continue
 		}
 		seq++

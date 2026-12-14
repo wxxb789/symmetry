@@ -405,17 +405,17 @@ func TestOutboxAdmissionCASFencesConcurrentWriters(t *testing.T) {
 		Cursor:  SourceCursor{SourceID: "src", IncarnationState: IncarnationState{IncarnationSeq: 1, LastTurnSeq: 1}},
 		Batches: batches,
 	}
-	if err := store.StageOutbox(ctx, stage1, 0); err != nil {
+	if err := store.StageOutbox(ctx, stage1, 0, nil); err != nil {
 		t.Fatal(err)
 	}
 	// Concurrent second stage must be fenced.
 	stage2 := stage1
 	stage2.StageID = "stage-2"
-	if err := store.StageOutbox(ctx, stage2, 0); !errors.Is(err, ErrOutboxStagePending) {
+	if err := store.StageOutbox(ctx, stage2, 0, nil); !errors.Is(err, ErrOutboxStagePending) {
 		t.Fatalf("concurrent stage not fenced: %v", err)
 	}
 	// Concurrent no-turn cursor save while a stage is pending must be fenced.
-	if err := store.Save(ctx, SourceCursor{SourceID: "src"}, 0); !errors.Is(err, ErrOutboxStagePending) {
+	if err := store.Save(ctx, SourceCursor{SourceID: "src"}, 0, nil); !errors.Is(err, ErrOutboxStagePending) {
 		t.Fatalf("no-turn save committed over pending stage: %v", err)
 	}
 	// Wrong stage ID cannot advance or settle.
@@ -429,7 +429,7 @@ func TestOutboxAdmissionCASFencesConcurrentWriters(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Stale revision stage admission after settlement must fail CAS.
-	if err := store.StageOutbox(ctx, stage2, 0); !errors.Is(err, ErrCursorConflict) {
+	if err := store.StageOutbox(ctx, stage2, 0, nil); !errors.Is(err, ErrCursorConflict) {
 		t.Fatalf("stale revision admitted: %v", err)
 	}
 }

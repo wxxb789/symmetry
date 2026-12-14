@@ -267,20 +267,20 @@ func TestMemoryCursorStoreRejectsStaleRevision(t *testing.T) {
 	store := NewMemoryCursorStore()
 	ctx := context.Background()
 	cursor := SourceCursor{SourceID: "src"}
-	if err := store.Save(ctx, cursor, 0); err != nil {
+	if err := store.Save(ctx, cursor, 0, nil); err != nil {
 		t.Fatal(err)
 	}
-	if err := store.Save(ctx, cursor, 0); !errors.Is(err, ErrCursorConflict) {
+	if err := store.Save(ctx, cursor, 0, nil); !errors.Is(err, ErrCursorConflict) {
 		t.Fatalf("second insert reused revision zero: %v", err)
 	}
 	loaded, ok, err := store.Load(ctx, "src")
 	if err != nil || !ok || loaded.Revision != 1 {
 		t.Fatalf("stored cursor = %#v err=%v", loaded, err)
 	}
-	if err := store.Save(ctx, loaded, 0); !errors.Is(err, ErrCursorConflict) {
+	if err := store.Save(ctx, loaded, 0, nil); !errors.Is(err, ErrCursorConflict) {
 		t.Fatalf("stale revision committed: %v", err)
 	}
-	if err := store.Save(ctx, loaded, loaded.Revision); err != nil {
+	if err := store.Save(ctx, loaded, loaded.Revision, nil); err != nil {
 		t.Fatalf("current revision rejected: %v", err)
 	}
 }

@@ -5,11 +5,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/wxxb789/symmetry/daemon/internal/contracts"
 )
 
 func TestBuildTurnsQuarantinesDeterministicScrubFailureAndAdvancesWatermark(t *testing.T) {
@@ -110,7 +109,7 @@ func TestEngineQuarantineAdvancesCursorWhileTransientScrubHalts(t *testing.T) {
 		}
 	}}
 	store := NewMemoryCursorStore()
-	var receipts []QuarantineRequest
+	var receipts []QuarantineReceipt
 	engine, err := NewEngine(EngineOptions{
 		Providers: []Provider{provider},
 		Authority: AuthorityFunc(func(context.Context, SourceRef) (Authorization, bool, error) {
@@ -124,7 +123,7 @@ func TestEngineQuarantineAdvancesCursorWhileTransientScrubHalts(t *testing.T) {
 		}},
 		Uploader:     &discardUploader{},
 		Cursors:      store,
-		OnQuarantine: func(request QuarantineRequest) { receipts = append(receipts, request) },
+		OnQuarantine: func(receipt QuarantineReceipt) error { receipts = append(receipts, receipt); return nil },
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -186,7 +185,7 @@ func TestEngineDoesNotEmitQuarantineReceiptWhenMergeSessionFailsTransiently(t *t
 		}
 	}}
 	store := NewMemoryCursorStore()
-	var receipts []QuarantineRequest
+	var receipts []QuarantineReceipt
 	engine, err := NewEngine(EngineOptions{
 		Providers: []Provider{provider},
 		Authority: AuthorityFunc(func(context.Context, SourceRef) (Authorization, bool, error) {
@@ -204,7 +203,7 @@ func TestEngineDoesNotEmitQuarantineReceiptWhenMergeSessionFailsTransiently(t *t
 		}},
 		Uploader:     &discardUploader{},
 		Cursors:      store,
-		OnQuarantine: func(request QuarantineRequest) { receipts = append(receipts, request) },
+		OnQuarantine: func(receipt QuarantineReceipt) error { receipts = append(receipts, receipt); return nil },
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -239,29 +238,34 @@ func TestBuildTurnsHaltsOnTransientNativeSessionIDScrubError(t *testing.T) {
 	}
 }
 
-// assertPlaintextFreeQuarantine proves the receipt is closed-schema valid and
-// carries no record content, path, or native entry identity.
-func assertPlaintextFreeQuarantine(t *testing.T, request QuarantineRequest) {
+// assertPlaintextFreeQuarantine proves the durable receipt carries only opaque
+// evidence: no record content, no native entry id, and no fabricated archive
+// session UUID pretending to be a resolved Control target.
+func assertPlaintextFreeQuarantine(t *testing.T, receipt QuarantineReceipt) {
 	t.Helper()
-	encoded, err := json.Marshal(request)
+	encoded, err := json.Marshal(receipt)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, forbidden := range []string{"poison", "clean-body", "native-1", "poison-entry"} {
+	for _, forbidden := range []string{"poison", "clean-body", "poison-entry", `"session_id"`, "turn_ids"} {
 		if strings.Contains(string(encoded), forbidden) {
 			t.Fatalf("quarantine receipt leaked %q: %s", forbidden, encoded)
 		}
 	}
-	validator, err := contracts.Shared()
-	if err != nil {
-		t.Fatal(err)
+	if receipt.ReceiptID == "" || receipt.SourceID == "" || receipt.SourceKind == "" || receipt.Reason == "" {
+		t.Fatalf("quarantine receipt lacks durable evidence: %+v", receipt)
 	}
-	value, err := contracts.DecodeWireValue(encoded)
-	if err != nil {
-		t.Fatal(err)
+	if receipt.Reason != QuarantineReasonDeterministicScrubFailure {
+		t.Fatalf("quarantine reason = %q, want the closed deterministic code", receipt.Reason)
 	}
-	if err := validator.Validate("archive-quarantine-request", value); err != nil {
-		t.Fatalf("quarantine receipt violates the closed wire schema: %v", err)
+	if receipt.IncarnationSeq < 1 || receipt.TurnSeq < 1 {
+		t.Fatalf("quarantine receipt lacks source coordinates: %+v", receipt)
+	}
+	if receipt.ContentDigest == "" {
+		t.Fatalf("quarantine receipt lacks a content digest: %+v", receipt)
+	}
+	if duplicate := quarantineReceiptID(receipt); duplicate != receipt.ReceiptID {
+		t.Fatalf("receipt id is not a deterministic function of its evidence: %s != %s", duplicate, receipt.ReceiptID)
 	}
 }
 
@@ -295,18 +299,18 @@ type failingStageStore struct {
 	failStageOutbox bool
 }
 
-func (s *failingStageStore) Save(ctx context.Context, cursor SourceCursor, expectedRevision uint64) error {
+func (s *failingStageStore) Save(ctx context.Context, cursor SourceCursor, expectedRevision uint64, receipts []QuarantineReceipt) error {
 	if s.failSave {
 		return errors.New("injected cursor save failure")
 	}
-	return s.MemoryCursorStore.Save(ctx, cursor, expectedRevision)
+	return s.MemoryCursorStore.Save(ctx, cursor, expectedRevision, receipts)
 }
 
-func (s *failingStageStore) StageOutbox(ctx context.Context, stage OutboxStage, expectedRevision uint64) error {
+func (s *failingStageStore) StageOutbox(ctx context.Context, stage OutboxStage, expectedRevision uint64, receipts []QuarantineReceipt) error {
 	if s.failStageOutbox {
 		return errors.New("injected stage outbox failure")
 	}
-	return s.MemoryCursorStore.StageOutbox(ctx, stage, expectedRevision)
+	return s.MemoryCursorStore.StageOutbox(ctx, stage, expectedRevision, receipts)
 }
 
 // TestEngineQuarantineReceiptsRequireDurablePersistence proves deterministic
@@ -336,14 +340,14 @@ func TestEngineQuarantineReceiptsRequireDurablePersistence(t *testing.T) {
 	runSync := func(t *testing.T, store CursorStore, delta ParseDelta) (int, error) {
 		t.Helper()
 		ref := SourceRef{Kind: "claude_code", SourceID: "fake:durable", Path: "unused", NativeSessionID: "native-1", ModifiedAt: time.Unix(0, 0).UTC()}
-		var receipts []QuarantineRequest
+		var receipts []QuarantineReceipt
 		engine, err := NewEngine(EngineOptions{
 			Providers:    []Provider{&fixedProvider{ref: ref, deltaFor: func(SourceCursor) ParseDelta { return delta }}},
 			Authority:    allowAllAuthority{},
 			Scrubber:     scrubber,
 			Uploader:     &discardUploader{},
 			Cursors:      store,
-			OnQuarantine: func(request QuarantineRequest) { receipts = append(receipts, request) },
+			OnQuarantine: func(receipt QuarantineReceipt) error { receipts = append(receipts, receipt); return nil },
 		})
 		if err != nil {
 			t.Fatal(err)
@@ -383,4 +387,193 @@ func TestEngineQuarantineReceiptsRequireDurablePersistence(t *testing.T) {
 			t.Fatalf("receipts = %d, want 1", receipts)
 		}
 	})
+}
+
+// newQuarantineTestEngine wires one engine whose scrubber deterministically
+// rejects the poisoned body used by the durability regressions.
+func newQuarantineTestEngine(t *testing.T, provider Provider, store CursorStore, sink func(QuarantineReceipt) error) *Engine {
+	t.Helper()
+	engine, err := NewEngine(EngineOptions{
+		Providers: []Provider{provider},
+		Authority: allowAllAuthority{},
+		Scrubber: ScrubberFunc{TextE: func(text string) (string, error) {
+			if text == "poison-body" {
+				return "", errors.New("deterministic scrub rejection")
+			}
+			return text, nil
+		}},
+		Uploader:     &discardUploader{},
+		Cursors:      store,
+		OnError:      func(error) {},
+		OnQuarantine: sink,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return engine
+}
+
+// TestQuarantineReceiptsReplayAfterRestartUntilDeliveredOnce proves the receipt
+// is durable in the SAME transaction as the cursor save / outbox stage: a sink
+// failure or a daemon exit right after that write loses nothing, the receipt is
+// replayed after a restart, and an already delivered receipt is never re-emitted.
+func TestQuarantineReceiptsReplayAfterRestartUntilDeliveredOnce(t *testing.T) {
+	cases := []struct {
+		name  string
+		delta ParseDelta
+	}{
+		{
+			name: "cursor save",
+			delta: ParseDelta{
+				IncarnationSeq: 1,
+				NextOffset:     100,
+				Turns:          []TurnDraft{{NativeEntryID: "e1", Role: RoleUser, Content: "poison-body"}},
+			},
+		},
+		{
+			name: "outbox stage",
+			delta: ParseDelta{
+				IncarnationSeq: 1,
+				NextOffset:     100,
+				Turns: []TurnDraft{
+					{NativeEntryID: "e1", Role: RoleUser, Content: "clean-body", OccurredAt: time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)},
+					{NativeEntryID: "e2", Role: RoleUser, Content: "poison-body"},
+				},
+			},
+		},
+	}
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			ctx := context.Background()
+			storePath := filepath.Join(t.TempDir(), "collector.db")
+			ref := SourceRef{Kind: "claude_code", SourceID: "fake:restart", Path: "unused", NativeSessionID: "native-1", ModifiedAt: time.Unix(0, 0).UTC()}
+			delta := testCase.delta
+			provider := func() Provider {
+				return &fixedProvider{ref: ref, deltaFor: func(SourceCursor) ParseDelta { return delta }}
+			}
+
+			store, err := OpenSQLiteCursorStore(storePath)
+			if err != nil {
+				t.Fatalf("open store: %v", err)
+			}
+			sinkDown := errors.New("quarantine sink unavailable")
+			attempts := 0
+			first := newQuarantineTestEngine(t, provider(), store, func(QuarantineReceipt) error {
+				attempts++
+				return sinkDown
+			})
+			if err := first.Sync(ctx); err != nil {
+				t.Fatalf("Sync with a failing quarantine sink: %v", err)
+			}
+			if attempts != 1 {
+				t.Fatalf("sink attempts = %d, want 1", attempts)
+			}
+			cursor, ok, err := store.Load(ctx, ref.SourceID)
+			if err != nil || !ok || cursor.CommittedOffset != delta.NextOffset {
+				t.Fatalf("cursor = (%+v, ok=%v, err=%v), want the page durably advanced", cursor, ok, err)
+			}
+			pending, err := store.ListPendingQuarantineReceipts(ctx)
+			if err != nil || len(pending) != 1 {
+				t.Fatalf("pending receipts = (%+v, %v), want exactly one undelivered receipt", pending, err)
+			}
+			undelivered := pending[0]
+			if err := store.Close(); err != nil {
+				t.Fatalf("close store: %v", err)
+			}
+
+			store, err = OpenSQLiteCursorStore(storePath)
+			if err != nil {
+				t.Fatalf("reopen store: %v", err)
+			}
+			var delivered []QuarantineReceipt
+			second := newQuarantineTestEngine(t, provider(), store, func(receipt QuarantineReceipt) error {
+				delivered = append(delivered, receipt)
+				return nil
+			})
+			if err := second.UploadPending(ctx); err != nil {
+				t.Fatalf("restart replay: %v", err)
+			}
+			if len(delivered) != 1 || delivered[0].ReceiptID != undelivered.ReceiptID {
+				t.Fatalf("replayed receipts = %+v, want exactly the persisted receipt", delivered)
+			}
+			if remaining, err := store.ListPendingQuarantineReceipts(ctx); err != nil || len(remaining) != 0 {
+				t.Fatalf("pending after delivery = (%+v, %v), want none", remaining, err)
+			}
+			if err := store.Close(); err != nil {
+				t.Fatalf("close store: %v", err)
+			}
+
+			store, err = OpenSQLiteCursorStore(storePath)
+			if err != nil {
+				t.Fatalf("reopen store: %v", err)
+			}
+			var replayed []QuarantineReceipt
+			third := newQuarantineTestEngine(t, provider(), store, func(receipt QuarantineReceipt) error {
+				replayed = append(replayed, receipt)
+				return nil
+			})
+			if err := third.UploadPending(ctx); err != nil {
+				t.Fatalf("post-delivery restart: %v", err)
+			}
+			if len(replayed) != 0 {
+				t.Fatalf("delivered receipt re-emitted after restart: %+v", replayed)
+			}
+			if err := store.Close(); err != nil {
+				t.Fatalf("close store: %v", err)
+			}
+		})
+	}
+}
+
+// TestQuarantineReceiptNamesNativeSourceWithoutFabricatingArchiveTarget proves a
+// quarantined draft yields opaque native-source evidence — never a fabricated
+// archive session UUID pretending to be a resolved Control target, and never the
+// raw native session id.
+func TestQuarantineReceiptNamesNativeSourceWithoutFabricatingArchiveTarget(t *testing.T) {
+	ref := SourceRef{Kind: "codex", SourceID: "opaque-source-1", NativeSessionID: "native-secret-1"}
+	delta := ParseDelta{
+		IncarnationSeq: 2,
+		NextOffset:     64,
+		Turns: []TurnDraft{{
+			NativeEntryID:      "secret-entry",
+			Role:               RoleUser,
+			Content:            "poison-body",
+			SourceOffsetEnd:    64,
+			SourceRecordDigest: strings.Repeat("d", 64),
+		}},
+	}
+	scrubber := ScrubberFunc{TextE: func(text string) (string, error) {
+		if text == "poison-body" {
+			return "", errors.New("deterministic scrub rejection")
+		}
+		if strings.Contains(text, "native-secret-1") {
+			return "[redacted]", nil
+		}
+		return text, nil
+	}}
+	cursor := SourceCursor{SourceID: ref.SourceID, IncarnationState: IncarnationState{IncarnationSeq: 2}}
+	_, _, _, receipts, err := buildTurnsWithWatermarks(ref, cursor, delta, scrubber)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(receipts) != 1 {
+		t.Fatalf("receipts = %d, want 1", len(receipts))
+	}
+	receipt := receipts[0]
+	assertPlaintextFreeQuarantine(t, receipt)
+	encoded, err := json.Marshal(receipt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, forbidden := range []string{"native-secret-1", "secret-entry", `"session_id"`, `"turns"`, `"turn_ids"`, `"project_id"`} {
+		if strings.Contains(string(encoded), forbidden) {
+			t.Fatalf("receipt fabricated or leaked %q: %s", forbidden, encoded)
+		}
+	}
+	if receipt.SourceID != ref.SourceID || receipt.SourceKind != "codex" {
+		t.Fatalf("receipt does not name the native source: %+v", receipt)
+	}
+	if receipt.IncarnationSeq != 2 || receipt.TurnSeq != 1 || receipt.RecordOffsetEnd != 64 || receipt.RecordDigest == "" {
+		t.Fatalf("receipt does not carry the exact source coordinates: %+v", receipt)
+	}
 }

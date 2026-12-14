@@ -154,7 +154,7 @@ func TestSQLiteStoreExclusiveLockBlocksSecondEngineFromDiscardingInFlightStage(t
 			FirstTurnSeq: 1, LastTurnSeq: 1, DecompressedBytes: 10, CompressedBytes: 5, Payload: []byte("p"),
 		}},
 	}
-	if err := store1.StageOutbox(ctx, stage, 0); err != nil {
+	if err := store1.StageOutbox(ctx, stage, 0, nil); err != nil {
 		_ = store1.Close()
 		t.Fatalf("StageOutbox: %v", err)
 	}
