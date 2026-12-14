@@ -58,6 +58,7 @@ type Engine struct {
 	uploadGate     chan struct{}
 	sourceMu       sync.Mutex
 	sourceLocks    map[string]*sync.Mutex
+	quarantineMu   sync.Mutex
 }
 
 func NewEngine(options EngineOptions) (*Engine, error) {
@@ -699,9 +700,10 @@ func (e *Engine) syncSource(ctx context.Context, provider Provider, ref SourceRe
 					if saveErr := e.cursors.Save(ctx, skipNext, cursor.Revision, quarantined); saveErr != nil {
 						return fmt.Errorf("save cursor after skipping oversized line: %w", saveErr)
 					}
-					// The skip and its receipts are durable now; only here may
-					// the deferred quarantine receipts fire.
-					e.deliverQuarantineReceipts(ctx, quarantined)
+					// The skip and its receipts are durable now; replay them
+					// from the store so a concurrent upload pass cannot hand
+					// the same receipt to OnQuarantine again.
+					e.replayQuarantineReceipts(ctx)
 					if !delta.More || budgetExhausted {
 						return nil
 					}
@@ -719,8 +721,9 @@ func (e *Engine) syncSource(ctx context.Context, provider Provider, ref SourceRe
 				return err
 			}
 			// The page (cursor, batches, watermarks) and its quarantine receipts
-			// are durably staged now; only here may the receipts fire.
-			e.deliverQuarantineReceipts(ctx, quarantined)
+			// are durably staged now; replay them from the store under the
+			// shared delivery lock.
+			e.replayQuarantineReceipts(ctx)
 			if !uploadInline {
 				// Decoupled discovery staged this source's batches cleanly;
 				// wait for the independent upload loop to settle them before
@@ -743,9 +746,9 @@ func (e *Engine) syncSource(ctx context.Context, provider Provider, ref SourceRe
 		if err := e.cursors.Save(ctx, next, cursor.Revision, quarantined); err != nil {
 			return fmt.Errorf("save cursor: %w", err)
 		}
-		// The cursor and its quarantine receipts advanced durably; only here may
-		// the receipts fire.
-		e.deliverQuarantineReceipts(ctx, quarantined)
+		// The cursor and its quarantine receipts advanced durably; replay them
+		// from the store under the shared delivery lock.
+		e.replayQuarantineReceipts(ctx)
 		if !delta.More || budgetExhausted {
 			return nil
 		}

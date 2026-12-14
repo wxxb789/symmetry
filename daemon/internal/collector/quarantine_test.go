@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -575,5 +577,104 @@ func TestQuarantineReceiptNamesNativeSourceWithoutFabricatingArchiveTarget(t *te
 	}
 	if receipt.IncarnationSeq != 2 || receipt.TurnSeq != 1 || receipt.RecordOffsetEnd != 64 || receipt.RecordDigest == "" {
 		t.Fatalf("receipt does not carry the exact source coordinates: %+v", receipt)
+	}
+}
+
+// TestQuarantineReceiptsDeliverOnceUnderConcurrentPasses proves the decoupled
+// discovery and upload loops cannot both hand the same durable receipt to
+// OnQuarantine: delivery is serialized by quarantineMu and always re-read from
+// the cursor store inside that lock, so each ReceiptID reaches a slow sink
+// exactly once.
+func TestQuarantineReceiptsDeliverOnceUnderConcurrentPasses(t *testing.T) {
+	ctx := context.Background()
+	ref := SourceRef{Kind: "claude_code", SourceID: "fake:concurrent", Path: "unused", NativeSessionID: "native-1", ModifiedAt: time.Unix(0, 0).UTC()}
+	const poisonedTurns = 4
+	delta := ParseDelta{IncarnationSeq: 1, NextOffset: 100}
+	for i := range poisonedTurns {
+		delta.Turns = append(delta.Turns, TurnDraft{
+			NativeEntryID:   fmt.Sprintf("e%d", i),
+			Role:            RoleUser,
+			Content:         "poison-body",
+			SourceOffsetEnd: int64(i + 1),
+		})
+	}
+	provider := &fixedProvider{ref: ref, deltaFor: func(SourceCursor) ParseDelta { return delta }}
+	store := NewMemoryCursorStore()
+
+	// Persist the receipts in the same transaction as the cursor advance while
+	// every sink attempt fails, leaving all rows durably pending.
+	sinkDown := errors.New("quarantine sink unavailable")
+	seeded := newQuarantineTestEngine(t, provider, store, func(QuarantineReceipt) error { return sinkDown })
+	if err := seeded.DiscoverAndStage(ctx); err != nil {
+		t.Fatalf("seeding discovery: %v", err)
+	}
+	pending, err := store.ListPendingQuarantineReceipts(ctx)
+	if err != nil || len(pending) != poisonedTurns {
+		t.Fatalf("pending receipts = (%d, %v), want %d durable rows", len(pending), err, poisonedTurns)
+	}
+
+	// Both passes replay the same durable rows concurrently through a slow sink
+	// that records received ReceiptIDs and sink call concurrency.
+	var (
+		sinkMu      sync.Mutex
+		deliveries  = make(map[string]int, poisonedTurns)
+		inFlight    atomic.Int32
+		maxInFlight atomic.Int32
+	)
+	slowSink := func(receipt QuarantineReceipt) error {
+		active := inFlight.Add(1)
+		defer inFlight.Add(-1)
+		for {
+			observed := maxInFlight.Load()
+			if active <= observed || maxInFlight.CompareAndSwap(observed, active) {
+				break
+			}
+		}
+		time.Sleep(5 * time.Millisecond)
+		sinkMu.Lock()
+		deliveries[receipt.ReceiptID]++
+		sinkMu.Unlock()
+		return nil
+	}
+	engine := newQuarantineTestEngine(t, provider, store, slowSink)
+
+	start := make(chan struct{})
+	passErrors := make(chan error, 2)
+	var passes sync.WaitGroup
+	passes.Add(2)
+	go func() {
+		defer passes.Done()
+		<-start
+		passErrors <- engine.DiscoverAndStage(ctx)
+	}()
+	go func() {
+		defer passes.Done()
+		<-start
+		passErrors <- engine.UploadPending(ctx)
+	}()
+	close(start)
+	passes.Wait()
+	close(passErrors)
+	for passErr := range passErrors {
+		if passErr != nil {
+			t.Fatalf("concurrent pass failed: %v", passErr)
+		}
+	}
+
+	if got := maxInFlight.Load(); got != 1 {
+		t.Fatalf("OnQuarantine calls in flight = %d, want serialized delivery", got)
+	}
+	sinkMu.Lock()
+	defer sinkMu.Unlock()
+	if len(deliveries) != poisonedTurns {
+		t.Fatalf("delivered %d distinct receipts, want %d", len(deliveries), poisonedTurns)
+	}
+	for _, receipt := range pending {
+		if got := deliveries[receipt.ReceiptID]; got != 1 {
+			t.Fatalf("receipt %s delivered %d times, want exactly once", receipt.ReceiptID, got)
+		}
+	}
+	if remaining, err := store.ListPendingQuarantineReceipts(ctx); err != nil || len(remaining) != 0 {
+		t.Fatalf("pending after delivery = (%+v, %v), want none", remaining, err)
 	}
 }

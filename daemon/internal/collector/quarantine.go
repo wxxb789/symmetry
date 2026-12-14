@@ -141,11 +141,28 @@ func (e *Engine) deliverQuarantineReceipt(receipt QuarantineReceipt) error {
 	return nil
 }
 
-// deliverQuarantineReceipts delivers receipts that are already durably
-// persisted. A receipt is marked delivered only after the sink accepted it;
-// otherwise it stays pending and is replayed on the next poll.
-func (e *Engine) deliverQuarantineReceipts(ctx context.Context, receipts []QuarantineReceipt) {
-	for _, receipt := range receipts {
+// replayQuarantineReceipts delivers every receipt a page transaction durably
+// persisted whose sink call never completed, so a daemon exit between the
+// durable write and OnQuarantine cannot lose evidence.
+//
+// Delivery is serialized by quarantineMu and, inside that lock, always re-read
+// from the durable store: DiscoverAndStage and UploadPending run concurrently,
+// so an in-memory receipt slice captured before commit could be handed to
+// OnQuarantine again after the other pass already marked the same ReceiptID
+// delivered. Reading pending rows under the lock makes the store's delivered_at
+// marker the single source of truth for at-most-once sink delivery per pending
+// row. A receipt is marked delivered only after the sink accepted it; otherwise
+// it stays pending and is replayed on the next poll.
+func (e *Engine) replayQuarantineReceipts(ctx context.Context) {
+	e.quarantineMu.Lock()
+	defer e.quarantineMu.Unlock()
+
+	pending, err := e.cursors.ListPendingQuarantineReceipts(ctx)
+	if err != nil {
+		e.onError(fmt.Errorf("collector: list pending quarantine receipts: %w", err))
+		return
+	}
+	for _, receipt := range pending {
 		if err := e.deliverQuarantineReceipt(receipt); err != nil {
 			e.onError(fmt.Errorf("collector: quarantine receipt %s undelivered: %w", receipt.ReceiptID, err))
 			continue
@@ -155,16 +172,4 @@ func (e *Engine) deliverQuarantineReceipts(ctx context.Context, receipts []Quara
 			e.onError(fmt.Errorf("collector: mark quarantine receipt %s delivered: %w", receipt.ReceiptID, err))
 		}
 	}
-}
-
-// replayQuarantineReceipts delivers every receipt an earlier page transaction
-// persisted whose sink call never completed, so a daemon exit between the durable
-// write and OnQuarantine cannot lose evidence.
-func (e *Engine) replayQuarantineReceipts(ctx context.Context) {
-	pending, err := e.cursors.ListPendingQuarantineReceipts(ctx)
-	if err != nil {
-		e.onError(fmt.Errorf("collector: list pending quarantine receipts: %w", err))
-		return
-	}
-	e.deliverQuarantineReceipts(ctx, pending)
 }
