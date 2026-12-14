@@ -652,6 +652,58 @@ defmodule SymmetryControlWeb.WorkroomChannelTest do
     assert_reply revoked_ref, :error, %{error: "unauthorized"}
   end
 
+  test "run:command_ack fails closed once the owning lease has expired", ctx do
+    {:ok, receipt} =
+      Messages.post_message(ctx.room, user_credential(ctx.alice), %{
+        body: "@codex ack me before expiry",
+        client_msg_id: "ack-expired-lease-1"
+      })
+
+    assert [command] = receipt.commands
+    channel = join_channel(connect_socket(ctx.instance_token, %{"run_id" => ctx.run.run_id}), ctx.room)
+
+    Repo.update_all(
+      from(l in "leases", where: l.run_id == type(^ctx.run.run_id, :binary_id)),
+      set: [expires_at: DateTime.shift(DateTime.utc_now(), minute: -1)]
+    )
+
+    ref =
+      push(channel, "run:command_ack", %{
+        "run_id" => ctx.run.run_id,
+        "command_id" => command.id,
+        "command_seq" => command.command_seq
+      })
+
+    assert_reply ref, :error, %{error: "lease_expired"}
+    assert command_state(command.id) == "pending"
+  end
+
+  test "run:command_ack rejects a run token whose lease token was revoked", ctx do
+    {:ok, receipt} =
+      Messages.post_message(ctx.room, user_credential(ctx.alice), %{
+        body: "@codex ack me before revoke",
+        client_msg_id: "ack-revoked-lease-1"
+      })
+
+    assert [command] = receipt.commands
+    channel = join_channel(connect_socket(ctx.run.run_token, %{"run_id" => ctx.run.run_id}), ctx.room)
+
+    Repo.update_all(
+      from(l in "leases", where: l.run_id == type(^ctx.run.run_id, :binary_id)),
+      set: [lease_token_sha256: SymmetryControl.Accounts.Token.hash("sym_run_rotated")]
+    )
+
+    ref =
+      push(channel, "run:command_ack", %{
+        "run_id" => ctx.run.run_id,
+        "command_id" => command.id,
+        "command_seq" => command.command_seq
+      })
+
+    assert_reply ref, :error, %{error: "unauthorized"}
+    assert command_state(command.id) == "pending"
+  end
+
   defp ws_grant(user) do
     {_session, raw_token} = session_token(user)
     {:ok, credential} = Accounts.authenticate_session(raw_token)

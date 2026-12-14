@@ -13,6 +13,7 @@ defmodule SymmetryControl.Gdd.Intents do
   alias SymmetryControl.Accounts.Credential
   alias SymmetryControl.CanonicalJson
   alias SymmetryControl.Clock
+  alias SymmetryControl.Execution.Fence
   alias SymmetryControl.Gdd.Advance
   alias SymmetryControl.Gdd.Grants
   alias SymmetryControl.Gdd.ReceiptValidation
@@ -663,73 +664,47 @@ defmodule SymmetryControl.Gdd.Intents do
   def verify_admitted_run!(_task, _intent, _instance_id, nil, _opts), do: Repo.rollback(:ownership_lost)
 
   def verify_admitted_run!(task, intent, instance_id, run_id, opts) do
-    task_bin = Ecto.UUID.dump!(task.id)
-    run_bin = UUID.dump(run_id)
-    now = Clock.now()
-
     allow_terminal_state = Keyword.get(opts, :allow_terminal_state)
 
-    run =
-      Repo.one(
-        from(r in "runs",
-          join: e in "execution_requests",
-          on: e.id == r.execution_request_id,
-          left_join: wr in "workrooms",
-          on: wr.id == e.workroom_id,
-          join: l in "leases",
-          on: l.run_id == r.id,
-          where: r.id == ^run_bin,
-          select: %{
-            instance_id: r.instance_id,
-            state: r.state,
-            generation: r.generation,
-            claim_id: r.claim_id,
-            subject_commit_oid: r.subject_commit_oid,
-            bundle_revision_id: r.bundle_revision_id,
-            current_generation: e.current_generation,
-            task_id: coalesce(e.task_id, wr.task_id),
-            kind: e.kind,
-            stage: e.stage,
-            disposition: e.disposition,
-            lease_claim_id: l.claim_id,
-            lease_expires_at: l.expires_at
-          },
-          lock: fragment("FOR UPDATE OF ?, ?, ?", r, e, l)
-        )
-      )
+    # The caller already holds the task lock, so the fence re-locks the canonical
+    # `task -> room -> run -> request -> lease` head in that same order and owns the
+    # owner/lease/epoch checks instead of hand-rolled `FOR UPDATE` joins.
+    fence = Fence.lock_and_authorize_instance!(run_id, instance_id)
+
+    fence
+    |> Fence.verify_identity!(%{})
+    |> Fence.verify_lease_binding!()
+    |> Fence.verify_epoch!(%{}, :optional)
+
+    run = fence.run
+    request = fence.request
+    now = Clock.now()
 
     allowed_kinds = allowed_request_kinds_for_stage(intent.stage)
 
     # P1-02: Require a non-nil frozen bundle_revision_id matching the intent (never nil == nil!).
     bundle_matches? =
       is_binary(intent.bundle_revision_id) and
-        not is_nil(run && run.bundle_revision_id) and
+        not is_nil(run.bundle_revision_id) and
         UUID.string(run.bundle_revision_id) == intent.bundle_revision_id
 
     # P1-01: Allow durable replay of a stage effect receipt matching the exact terminal
     # state of its owning run (`failed` receipt for a `failed` run, or `succeeded` receipt
     # for a `succeeded` run), preserving instance/task/stage/subject/bundle/generation/claim fences.
-    terminal_replay_ok? = is_binary(allow_terminal_state) and not is_nil(run) and run.state == allow_terminal_state
+    terminal_replay_ok? = is_binary(allow_terminal_state) and run.state == allow_terminal_state
 
-    run_state_ok? =
-      not is_nil(run) and
-        (run.state in ["claimed", "running"] or terminal_replay_ok?)
+    run_state_ok? = run.state in ["claimed", "running"] or terminal_replay_ok?
 
-    lease_ok? =
-      not is_nil(run) and run.lease_claim_id == run.claim_id and
-        (terminal_replay_ok? or not DateTime.after?(now, run.lease_expires_at))
+    lease_ok? = terminal_replay_ok? or not DateTime.after?(now, fence.lease.expires_at)
 
-    if is_nil(run) or
-         UUID.string(run.instance_id) != instance_id or
-         run.task_id != task_bin or
+    if (request.task_id || fence.room.task_id) != task.id or
          not run_state_ok? or
-         run.kind not in allowed_kinds or
-         run.stage != intent.stage or
-         run.disposition != "stage" or
+         request.kind not in allowed_kinds or
+         request.stage != intent.stage or
+         request.disposition != "stage" or
          not is_binary(run.subject_commit_oid) or
          run.subject_commit_oid != intent.subject_commit_oid or
          not bundle_matches? or
-         run.generation != run.current_generation or
          not lease_ok? do
       Repo.rollback(:ownership_lost)
     end

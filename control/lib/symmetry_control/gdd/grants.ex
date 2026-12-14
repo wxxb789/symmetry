@@ -9,6 +9,7 @@ defmodule SymmetryControl.Gdd.Grants do
 
   alias SymmetryControl.Accounts.Credential
   alias SymmetryControl.Clock
+  alias SymmetryControl.Execution.Fence
   alias SymmetryControl.Gdd.Advance
   alias SymmetryControl.Params
   alias SymmetryControl.Repo
@@ -215,48 +216,26 @@ defmodule SymmetryControl.Gdd.Grants do
   @spec freeze_run_subject(String.t(), String.t(), String.t()) :: {:ok, map()} | {:error, term()}
   def freeze_run_subject(run_id, instance_id, subject_commit_oid) do
     with {:ok, run_uuid} <- Ecto.UUID.cast(run_id),
-         {:ok, instance_uuid} <- Ecto.UUID.cast(instance_id),
+         {:ok, _instance_uuid} <- Ecto.UUID.cast(instance_id),
          true <- is_binary(subject_commit_oid) and Regex.match?(@oid_regex, subject_commit_oid) do
       Repo.transaction(fn ->
-        run =
-          Repo.one(
-            from(r in "runs",
-              join: e in "execution_requests",
-              on: e.id == r.execution_request_id,
-              join: l in "leases",
-              on: l.run_id == r.id,
-              where: r.id == type(^run_uuid, :binary_id),
-              select: %{
-                id: r.id,
-                instance_id: r.instance_id,
-                state: r.state,
-                generation: r.generation,
-                claim_id: r.claim_id,
-                subject_commit_oid: r.subject_commit_oid,
-                current_generation: e.current_generation,
-                stage: e.stage,
-                disposition: e.disposition,
-                lease_claim_id: l.claim_id,
-                lease_expires_at: l.expires_at
-              },
-              lock: fragment("FOR UPDATE OF ?, ?, ?", r, e, l)
-            )
-          )
+        # The single Run Fence owns the canonical `task -> room -> run -> request -> lease`
+        # lock head and the lease/epoch verification, so freezing never inverts lock order.
+        fence = Fence.lock_and_authorize_instance!(run_uuid, instance_id)
 
+        fence
+        |> Fence.verify_identity!(%{})
+        |> Fence.verify_lease_binding!()
+        |> Fence.verify_epoch!(%{}, :optional)
+
+        run = fence.run
+        request = fence.request
         now = Clock.now()
 
         cond do
-          is_nil(run) ->
-            Repo.rollback(:run_not_found)
-
-          UUID.string(run.instance_id) != instance_uuid ->
-            Repo.rollback(:unauthorized)
-
-          run.state not in ["claimed", "running"] or run.disposition != "stage" or
-            run.stage not in ["implement", "simplify"] or
-            run.generation != run.current_generation or
-            run.lease_claim_id != run.claim_id or
-              DateTime.after?(now, run.lease_expires_at) ->
+          run.state not in ["claimed", "running"] or request.disposition != "stage" or
+            request.stage not in ["implement", "simplify"] or
+              DateTime.after?(now, fence.lease.expires_at) ->
             Repo.rollback(:ownership_lost)
 
           is_binary(run.subject_commit_oid) and run.subject_commit_oid != subject_commit_oid ->
@@ -264,7 +243,7 @@ defmodule SymmetryControl.Gdd.Grants do
 
           true ->
             Repo.update_all(
-              from(r in "runs", where: r.id == ^run.id),
+              from(r in "runs", where: r.id == type(^run_uuid, :binary_id)),
               set: [subject_commit_oid: subject_commit_oid, updated_at: now]
             )
 

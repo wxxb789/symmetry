@@ -257,7 +257,7 @@ defmodule SymmetryControl.Workrooms.Steering do
 
   @doc """
   Shared atomic steer settlement path used by BOTH `Steering.ack_applied/4` and
-  `Commands.acknowledge/3` so steer tracker settlement and watermark advancement
+  `Command.acknowledge/3` so steer tracker settlement and watermark advancement
   follow ONE single verified code path (P1-03).
   """
   @spec settle_steer_applied_locked!(map(), map(), map() | nil, String.t(), boolean()) :: map()

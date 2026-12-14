@@ -770,8 +770,9 @@ defmodule SymmetryControl.Workrooms.SnapshotRelay do
             # R2 Control snapshot P1 + R2 DB-order P2:
             # Lock BOTH existing parent `worktrees` rows in deterministic sorted UUID order
             # (min(src_id, dst_id), max(src_id, dst_id)) BEFORE checking/locking `worktree_claims`.
-            # Because `Worktrees.claim/2`, `Claims.acquire/3`, and `Admission.admit_next/3` also
-            # lock the parent `worktrees` row before reading/inserting a claim:
+            # Because `Worktrees.claim/2` (through `WriterLock.acquire!/4`) and
+            # `Admission.admit_next/3` also lock the parent `worktrees` row before
+            # reading/inserting a claim:
             #   1) An absent claim row is fenced against concurrent first-writer insertion; and
             #   2) Opposite-direction transfers (A -> B and B -> A) lock in the exact same order
             #      and never deadlock!

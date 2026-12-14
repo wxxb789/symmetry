@@ -62,6 +62,10 @@ defmodule SymmetryControl.Execution.Fence do
     :terminal_accepted_at
   ]
 
+  # Mutation callers additionally read the frozen subject and bundle they gate receipts on.
+  # Streaming keeps `@run_columns` lean because it runs per realtime frame.
+  @run_mutation_columns @run_columns ++ [:subject_commit_oid, :bundle_revision_id]
+
   @doc """
   Locks the canonical chain and verifies the whole fence for a mutating run call.
 
@@ -85,14 +89,37 @@ defmodule SymmetryControl.Execution.Fence do
   @doc "Locks `task -> workroom -> run -> execution_request -> lease` and checks run ownership."
   @spec lock_and_authorize!(String.t(), Credential.t()) :: t()
   def lock_and_authorize!(run_id, credential) do
+    {run, task, room} = lock_head_and_run!(run_id)
+    authorize_owner!(run, credential)
+    lock_tail!(%__MODULE__{task: task, room: room, run: run})
+  end
+
+  @doc """
+  Locks the canonical chain and requires the run to belong to the owning `instance_id`.
+
+  Internal authority paths that carry a verified instance identity instead of a request
+  credential (GDD run subject freezing, admitted-run verification) share this fence so
+  lock order and owner checks never diverge from the credential paths.
+  """
+  @spec lock_and_authorize_instance!(String.t(), String.t()) :: t()
+  def lock_and_authorize_instance!(run_id, instance_id) do
+    {run, task, room} = lock_head_and_run!(run_id)
+
+    if run.instance_id != UUID.cast!(instance_id) do
+      Repo.rollback(:unauthorized)
+    end
+
+    lock_tail!(%__MODULE__{task: task, room: room, run: run})
+  end
+
+  defp lock_head_and_run!(run_id) do
     run_id = UUID.cast!(run_id)
     {task, room} = lock_task_and_room_for_run!(run_id)
-    run = lock_run!(run_id)
-    authorize_owner!(run, credential)
-    request = lock_request!(run.execution_request_id)
-    lease = lock_lease!(run)
+    {lock_run!(run_id), task, room}
+  end
 
-    %__MODULE__{task: task, room: room, run: run, request: request, lease: lease}
+  defp lock_tail!(%__MODULE__{} = fence) do
+    %{fence | request: lock_request!(fence.run.execution_request_id), lease: lock_lease!(fence.run)}
   end
 
   @doc "Verifies claim id, generation, request generation, and request binding."
@@ -360,7 +387,7 @@ defmodule SymmetryControl.Execution.Fence do
   def lock_run!(run_uuid) do
     from(r in "runs",
       where: r.id == type(^run_uuid, :binary_id),
-      select: map(r, ^@run_columns),
+      select: map(r, ^@run_mutation_columns),
       lock: "FOR UPDATE"
     )
     |> Repo.one()
@@ -381,6 +408,7 @@ defmodule SymmetryControl.Execution.Fence do
         task_id: e.task_id,
         root_request_id: e.root_request_id,
         kind: e.kind,
+        stage: e.stage,
         disposition: e.disposition,
         access_mode: e.access_mode,
         target_agent_profile: e.target_agent_profile,

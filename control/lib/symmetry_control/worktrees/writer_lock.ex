@@ -363,7 +363,9 @@ defmodule SymmetryControl.Worktrees.WriterLock do
         run = lock_run!(run_id, instance_id)
         claim_id = Params.get(attrs, :claim_id, run.claim_id)
         generation = Params.get(attrs, :generation, run.generation)
-        runtime_epoch = Params.get(attrs, :runtime_epoch, 0)
+        # A missing epoch must fail closed exactly like `acquire!/4`; defaulting to 0 would
+        # silently match an epoch-0 claim instead of proving the caller's own incarnation.
+        runtime_epoch = Params.get(attrs, :runtime_epoch)
 
         if not valid_fence?(claim_id, generation, runtime_epoch) do
           Repo.rollback(:invalid_fence)

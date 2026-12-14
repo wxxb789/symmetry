@@ -156,6 +156,29 @@ defmodule SymmetryControl.Workrooms.Stage3FixesTest do
              "expired"
   end
 
+  test "P0-01: approvals admit a missing runtime_epoch but reject a supplied epoch that differs from the lease", ctx do
+    run_a = run(ctx.inst_a, ctx.alice, ctx.room_a, %{task_id: ctx.task_a})
+    claim(ctx.inst_a, ctx.wt_a, run_a)
+    turn = start_turn(run_a)
+
+    # The wire ApprovalRequest carries no runtime_epoch; a supplied one is strictly verified.
+    assert {:error, :ownership_lost} =
+             Approvals.request(ctx.room_a, run_a.run_id, instance_credential(ctx.inst_a), %{
+               runtime_epoch: 1,
+               turn_id: turn.turn_id,
+               payload: %{"tool" => "bash"}
+             })
+
+    assert {:ok, approval} =
+             Approvals.request(ctx.room_a, run_a.run_id, instance_credential(ctx.inst_a), %{
+               turn_id: turn.turn_id,
+               payload: %{"tool" => "bash"}
+             })
+
+    assert approval.state == "pending"
+    refute approval.replayed
+  end
+
   test "P1-11 & Channel delta: silent NO_REPLY removes active turn on caught-up delta join", ctx do
     ro_run =
       run(ctx.inst_a, ctx.alice, ctx.room_a, %{

@@ -123,6 +123,7 @@ defmodule SymmetryControl.Workrooms.ClaimsTest do
                run_id: run1.run_id,
                claim_id: run1.claim_id,
                generation: 1,
+               runtime_epoch: 0,
                stop_proof: proof
              })
 
@@ -133,6 +134,7 @@ defmodule SymmetryControl.Workrooms.ClaimsTest do
                run_id: run1.run_id,
                claim_id: run1.claim_id,
                generation: 1,
+               runtime_epoch: 0,
                stop_proof: proof
              })
 
@@ -151,10 +153,56 @@ defmodule SymmetryControl.Workrooms.ClaimsTest do
                run_id: run1.run_id,
                claim_id: run1.claim_id,
                generation: 1,
+               runtime_epoch: 0,
                stop_proof: proof
              })
 
     assert WriterLock.fetch(ctx.instance.id, ctx.worktree).owner_run_id == run2.run_id
+  end
+
+  test "release without runtime_epoch fails closed instead of matching an epoch-0 claim", ctx do
+    run1 = run(ctx.instance, ctx.user, ctx.room)
+
+    assert {:ok, _} =
+             WriterLock.acquire!(ctx.worktree, instance_credential(ctx.instance), %{
+               run_id: run1.run_id,
+               claim_id: run1.claim_id,
+               generation: 1,
+               runtime_epoch: 0
+             })
+
+    proof = %{"wait_stopped" => true, "os_mechanism" => "windows_job_object"}
+
+    assert {:error, :invalid_fence} =
+             WriterLock.release!(ctx.worktree, instance_credential(ctx.instance), %{
+               run_id: run1.run_id,
+               claim_id: run1.claim_id,
+               generation: 1,
+               stop_proof: proof
+             })
+
+    assert {:error, :invalid_fence} =
+             WriterLock.release!(ctx.worktree, instance_credential(ctx.instance), %{
+               run_id: run1.run_id,
+               claim_id: run1.claim_id,
+               generation: 1,
+               runtime_epoch: nil,
+               stop_proof: proof
+             })
+
+    assert WriterLock.fetch(ctx.instance.id, ctx.worktree).owner_run_id == run1.run_id
+
+    # The exact same request with the proven epoch still releases the claim.
+    assert {:ok, _} =
+             WriterLock.release!(ctx.worktree, instance_credential(ctx.instance), %{
+               run_id: run1.run_id,
+               claim_id: run1.claim_id,
+               generation: 1,
+               runtime_epoch: 0,
+               stop_proof: proof
+             })
+
+    assert WriterLock.fetch(ctx.instance.id, ctx.worktree).owner_run_id == nil
   end
 
   test "a stale generation cannot acquire and an active switch blocks admission", ctx do

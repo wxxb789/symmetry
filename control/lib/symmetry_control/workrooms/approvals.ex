@@ -104,12 +104,15 @@ defmodule SymmetryControl.Workrooms.Approvals do
 
           nil ->
             # Creation-only checks run strictly after exact-ID replay lookup fails!
+            # The wire `ApprovalRequest` carries no `runtime_epoch` (Goal 0026 is Elixir-only),
+            # so the epoch is optional here: a supplied epoch is still strictly matched against
+            # the locked lease and a mismatch fails closed with `:ownership_lost`.
             fence
             |> Fence.verify_identity!(attrs)
             |> Fence.verify_lease_binding!()
             |> Fence.verify_lease_window!(:live)
             |> Fence.verify_lease_token!(credential)
-            |> Fence.verify_epoch!(attrs, :required)
+            |> Fence.verify_epoch!(attrs, :optional)
 
             if run.state not in @active_states, do: Repo.rollback(:run_not_active)
             if run.active_turn_id != turn_id, do: Repo.rollback(:turn_not_active)

@@ -189,6 +189,7 @@ defmodule SymmetryControl.Workrooms.InvariantsPropertyTest do
             run_id: world.competing_run.run_id,
             claim_id: world.competing_run.claim_id,
             generation: 1,
+            runtime_epoch: 0,
             stop_proof: @proof
           })
       end
@@ -536,6 +537,7 @@ defmodule SymmetryControl.Workrooms.InvariantsPropertyTest do
         run_id: model.owner,
         claim_id: owner_claim_id(world),
         generation: 1,
+        runtime_epoch: 0,
         stop_proof: @proof
       })
 

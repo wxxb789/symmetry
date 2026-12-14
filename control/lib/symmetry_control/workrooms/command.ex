@@ -237,29 +237,30 @@ defmodule SymmetryControl.Workrooms.Command do
          true <- is_integer(command_seq) and command_seq >= 1,
          true <- is_nil(outcome) or outcome in @ackable_states do
       fn ->
-        {_task, room} = lock_task_and_room!(workroom_id)
-        run = lock_run!(run_id)
+        # The Run Fence owns the canonical `task -> room -> run -> request -> lease` locks and
+        # the owner/lease-token/expiry/binding/epoch checks, so an ack from a revoked run token
+        # or an expired or superseded lease never mutates `runs` or `run_commands`.
+        fence = Fence.lock_and_verify!(run_uuid, credential, attrs, epoch: :optional)
+        room = fence.room
+        run = fence.run
+
+        if fence.request.workroom_id != UUID.cast!(workroom_id) do
+          Repo.rollback(:command_not_found)
+        end
 
         command =
           Repo.one(
             from(c in "run_commands",
-              join: r in "runs",
-              on: r.id == c.run_id,
-              join: e in "execution_requests",
-              on: e.id == r.execution_request_id,
               where:
                 c.id == type(^command_uuid, :binary_id) and c.run_id == type(^run_uuid, :binary_id) and
-                  c.command_seq == ^command_seq and
-                  e.workroom_id == type(^UUID.cast!(workroom_id), :binary_id),
+                  c.command_seq == ^command_seq,
               select: %{
                 id: c.id,
                 kind: c.kind,
                 state: c.state,
                 covered_room_seq: c.covered_room_seq,
                 target_turn_id: c.target_turn_id,
-                applied_in_turn_id: c.applied_in_turn_id,
-                instance_id: r.instance_id,
-                target_agent_profile: e.target_agent_profile
+                applied_in_turn_id: c.applied_in_turn_id
               },
               lock: "FOR UPDATE"
             )
@@ -269,11 +270,8 @@ defmodule SymmetryControl.Workrooms.Command do
           is_nil(command) ->
             Repo.rollback(:command_not_found)
 
-          not owns_run?(credential, run_id, UUID.string(command.instance_id)) ->
-            Repo.rollback(:unauthorized)
-
           outcome in @ackable_states ->
-            settle_command_outcome!(room, run, command, outcome, applied_in_turn_id)
+            settle_command_outcome!(room, run, fence.request, command, outcome, applied_in_turn_id)
 
           command.state == "pending" ->
             Repo.update_all(
@@ -415,47 +413,18 @@ defmodule SymmetryControl.Workrooms.Command do
 
   defp scope(query, _credential), do: where(query, [c, _r, _e], false)
 
-  defp owns_run?(%Credential{kind: :instance_token, instance_id: instance_id}, _run_id, run_instance) do
-    instance_id == run_instance
-  end
-
-  defp owns_run?(%Credential{kind: :run_token, id: run_id}, run_id, _run_instance), do: true
-  defp owns_run?(_credential, _run_id, _run_instance), do: false
-
-  defp lock_run!(run_id) do
-    from(r in "runs",
-      where: r.id == type(^UUID.cast!(run_id), :binary_id),
-      select: %{
-        id: r.id,
-        instance_id: r.instance_id,
-        state: r.state,
-        active_turn_id: r.active_turn_id,
-        last_turn_id: r.last_turn_id
-      },
-      lock: "FOR UPDATE"
-    )
-    |> Repo.one()
-    |> case do
-      nil ->
-        Repo.rollback(:run_not_found)
-
-      run ->
-        %{run | id: UUID.string(run.id), instance_id: UUID.string(run.instance_id)}
-    end
-  end
-
   # P1-03 & P1-07: One verified steer-settlement policy matching Steering.ack_applied/4.
   # NEVER substitute command.target_turn_id or run.active_turn_id for daemon-reported
   # applied_in_turn_id, and NEVER accept `applied` unless the reported turn matches the
   # intended target_turn_id AND is either the live active turn or the verified last_turn_id.
-  defp settle_command_outcome!(room, run, %{kind: "steer"} = command, outcome, applied_in_turn_id) do
+  defp settle_command_outcome!(room, run, request, %{kind: "steer"} = command, outcome, applied_in_turn_id) do
     tracker =
       Repo.one(
         from(e in "execution_requests",
           where:
             e.workroom_id == type(^room.id, :binary_id) and
               e.cause_event_seq == ^command.covered_room_seq and
-              e.target_agent_profile == ^command.target_agent_profile and
+              e.target_agent_profile == ^request.target_agent_profile and
               e.disposition in ["steer", "steer_unknown", "wake"],
           order_by: [desc: e.inserted_at],
           limit: 1,
@@ -531,7 +500,7 @@ defmodule SymmetryControl.Workrooms.Command do
     end
   end
 
-  defp settle_command_outcome!(_room, _run, command, outcome, turn_id) do
+  defp settle_command_outcome!(_room, _run, _request, command, outcome, turn_id) do
     if command.state in @deliverable_states do
       updates =
         if outcome == "applied" and is_binary(turn_id) and turn_id != "" do
