@@ -85,7 +85,7 @@ export const ActiveWorkroomSummary = v.object({
   task_id: v.nullable(Str),
   reference: Str,
   title: Str,
-  harness: v.picklist(["CX", "CC", "OMP"]),
+  harness: v.picklist(["CX", "CC", "CP", "OMP"]),
   execution_mode: ExecutionMode,
   room_seq: Num,
   state: v.picklist(["streaming", "idle", "attention"]),

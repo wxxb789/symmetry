@@ -507,6 +507,19 @@ defmodule SymmetryControlWeb.PortalApiTest do
     assert created["allowed_actions"]["can_update_state"] == true
     assert created["allowed_actions"]["can_takeover"] == true
 
+    copilot_resp =
+      build_conn()
+      |> send_bearer(ctx.alice_token)
+      |> send_csrf(ctx.alice_token)
+      |> json_post("/portal/api/tasks", %{
+        "title" => "Copilot task",
+        "project_id" => ctx.project_id,
+        "default_agent_profile" => "copilot"
+      })
+
+    assert copilot_resp.status == 201
+    assert json_body(copilot_resp)["default_agent_profile"] == "copilot"
+
     # P2-07: Non-string project_id MUST reject with 400 (never fall back to first project)
     bad_proj =
       build_conn()

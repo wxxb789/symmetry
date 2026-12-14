@@ -21,6 +21,7 @@ func TestAdaptersExposeExecutableNames(t *testing.T) {
 		Opencode:    "opencode",
 		Dsh:         "dsh",
 		Antigravity: "agy",
+		Copilot:     "copilot",
 	}
 	for _, adapter := range testAdapters() {
 		if got := adapter.Executable(); got != expected[adapter.Kind()] {

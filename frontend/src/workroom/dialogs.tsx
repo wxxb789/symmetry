@@ -13,6 +13,7 @@ export { extractFidelityReceipt, type FidelityReceiptView, type StageEvidence };
 const AGENT_PROFILES = [
   { id: "codex", label: "Codex", transport: "RPC / App Server", ccc: true },
   { id: "claude_code", label: "Claude Code", transport: "PTY / Stream JSON", ccc: true },
+  { id: "copilot", label: "Copilot", transport: "ACP / JSONL", ccc: false },
   { id: "omp", label: "OMP", transport: "RPC / Headless", ccc: true },
   { id: "pi", label: "Pi", transport: "RPC", ccc: true },
   { id: "opencode", label: "OpenCode", transport: "SQLite / CLI", ccc: true },

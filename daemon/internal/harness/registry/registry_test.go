@@ -20,6 +20,7 @@ func TestDefaultRegistryCoversEveryExistingHarness(t *testing.T) {
 		harness.Opencode:    "opencode",
 		harness.Dsh:         "dsh",
 		harness.Antigravity: "agy",
+		harness.Copilot:     "copilot",
 	}
 	registry := Default()
 	if got := registry.Kinds(); len(got) != len(want) {
@@ -70,28 +71,39 @@ func TestAliasesResolveToCanonicalKinds(t *testing.T) {
 	}
 }
 
-func TestCopilotStaysHiddenAndFailClosed(t *testing.T) {
+func TestCopilotIsActiveAndHonest(t *testing.T) {
 	registry := Default()
 	adapter, ok := registry.ByExecutable("copilot")
 	if !ok {
-		t.Fatal("copilot must be known so dispatch fails closed explicitly")
+		t.Fatal("copilot must be registered")
 	}
 	if adapter.Kind() != harness.Copilot {
 		t.Fatalf("copilot kind = %q", adapter.Kind())
 	}
-	if adapter.Discoverable() {
-		t.Fatal("copilot must not be discoverable before Goal 0031")
+	if !adapter.Discoverable() {
+		t.Fatal("copilot must be discoverable after Goal 0031")
 	}
+	found := false
 	for _, kind := range registry.Kinds() {
 		if kind == harness.Copilot {
-			t.Fatal("copilot leaked into discovery")
+			found = true
 		}
 	}
-	if err := adapter.DispatchReady(); err == nil || !strings.Contains(err.Error(), "Goal 0031") {
-		t.Fatalf("copilot dispatch error = %v", err)
+	if !found {
+		t.Fatal("copilot missing from discovery")
 	}
-	if _, err := adapter.Start(context.Background(), harness.StartRequest{}, nil); !errors.Is(err, harness.ErrTransportUnavailable) {
-		t.Fatalf("copilot start = %v, want ErrTransportUnavailable", err)
+	if err := adapter.DispatchReady(); err != nil {
+		t.Fatalf("copilot dispatch ready = %v", err)
+	}
+	transport, err := adapter.Stdio()
+	if err != nil {
+		t.Fatalf("copilot stdio = %v", err)
+	}
+	if transport.Executable != "copilot" || !transport.StdinPipe || !strings.Contains(strings.Join(transport.Args, " "), "--acp") {
+		t.Fatalf("copilot transport = %+v", transport)
+	}
+	if adapter.DeclaredCapabilities().SteerMode == harness.SteerNativeMidTurn {
+		t.Fatal("copilot must not claim native_mid_turn without a turn-bound ACP receipt")
 	}
 }
 
@@ -120,7 +132,7 @@ func TestCccTargetsAreAdapterOwned(t *testing.T) {
 
 func TestSeededInvocationIsAdapterOwned(t *testing.T) {
 	registry := Default()
-	for _, kind := range []harness.Kind{harness.Codex, harness.ClaudeCode} {
+	for _, kind := range []harness.Kind{harness.Codex, harness.ClaudeCode, harness.Copilot} {
 		adapter, _ := registry.Adapter(kind)
 		invocation, err := adapter.Invocation(harness.InvocationRequest{
 			AccessMode: "writer",
@@ -151,8 +163,8 @@ func TestDiscoverProjectsOnlyHonestCapabilities(t *testing.T) {
 	if err != nil {
 		t.Fatalf("discover: %v", err)
 	}
-	if len(reports) != 8 {
-		t.Fatalf("reports = %d, want 8", len(reports))
+	if len(reports) != 9 {
+		t.Fatalf("reports = %d, want 9", len(reports))
 	}
 	seen := map[harness.Kind]bool{}
 	for _, report := range reports {
@@ -170,6 +182,7 @@ func TestDiscoverProjectsOnlyHonestCapabilities(t *testing.T) {
 	for kind := range map[harness.Kind]bool{
 		harness.ClaudeCode: true, harness.Codex: true, harness.Omp: true, harness.Pi: true,
 		harness.Omo: true, harness.Opencode: true, harness.Dsh: true, harness.Antigravity: true,
+		harness.Copilot: true,
 	} {
 		if !seen[kind] {
 			t.Fatalf("missing report for %s", kind)
@@ -203,9 +216,5 @@ func TestStdioTransportIsAdapterOwned(t *testing.T) {
 		if config.Executable != adapter.Executable() {
 			t.Fatalf("%s stdio executable = %q, adapter = %q", kind, config.Executable, adapter.Executable())
 		}
-	}
-	copilotAdapter, _ := registry.Adapter(harness.Copilot)
-	if _, err := copilotAdapter.Stdio(); !errors.Is(err, harness.ErrTransportUnavailable) {
-		t.Fatalf("copilot stdio = %v", err)
 	}
 }

@@ -66,8 +66,8 @@ var (
 	defaultErr      error
 )
 
-// Default returns the one production registry. Copilot stays hidden and
-// fail-closed until Goal 0031.
+// Default returns the one production registry. Every registered adapter is
+// active; discovery and dispatch surfaces are adapter-owned.
 func Default() *Registry {
 	defaultOnce.Do(func() {
 		defaultRegistry, defaultErr = New(

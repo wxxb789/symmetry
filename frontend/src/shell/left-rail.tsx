@@ -9,7 +9,7 @@ import { ShellContext } from "./shell-state.ts";
 export interface ActiveWorkroom {
   readonly id: string;
   readonly title: string;
-  readonly harness: "CX" | "CC" | "OMP";
+  readonly harness: "CX" | "CC" | "CP" | "OMP";
   readonly state: "streaming" | "idle" | "attention";
 }
 

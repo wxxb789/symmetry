@@ -2,7 +2,6 @@ package main
 
 import (
 	"path/filepath"
-	"strings"
 	"testing"
 
 	"github.com/wxxb789/symmetry/daemon/internal/harness"
@@ -23,21 +22,21 @@ func TestKnownHarnessAdapterUsesCanonicalHarnessKind(t *testing.T) {
 	}
 }
 
-func TestCopilotDispatchFailsClosed(t *testing.T) {
+func TestCopilotDispatchIsAdapterOwned(t *testing.T) {
 	adapter, known := knownHarnessAdapter("copilot")
 	if !known || adapter != string(harness.Copilot) {
 		t.Fatalf("copilot adapter = %q, known=%v", adapter, known)
 	}
 
 	resolved, got, trusted, err := resolveTrustedHarnessExecutable(filepath.Join("bin", "copilot"))
-	if err == nil || trusted {
-		t.Fatalf("copilot dispatch must fail closed, got trusted=%v err=%v", trusted, err)
+	if trusted {
+		t.Fatalf("an explicit non-PATH copilot path must not be trusted: resolved=%q err=%v", resolved, err)
 	}
 	if got == nil || got.Kind() != harness.Copilot || resolved == "" {
 		t.Fatalf("copilot dispatch identity = %q/%v", resolved, got)
 	}
-	if !strings.Contains(err.Error(), "unimplemented") {
-		t.Fatalf("copilot dispatch error = %v, want unimplemented", err)
+	if err == nil {
+		t.Fatalf("copilot dispatch unexpectedly resolved a non-PATH binary: %q", resolved)
 	}
 }
 

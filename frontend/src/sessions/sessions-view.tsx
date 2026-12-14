@@ -29,7 +29,7 @@ const LENSES = [
 ] as const;
 type Lens = (typeof LENSES)[number]["value"];
 
-const HARNESS_OPTIONS = ["codex", "claude_code", "omp", "pi", "opencode", "dsh"] as const satisfies readonly HarnessKind[];
+const HARNESS_OPTIONS = ["codex", "claude_code", "copilot", "omp", "pi", "opencode", "dsh"] as const satisfies readonly HarnessKind[];
 const OUTCOME_OPTIONS = ["active", "succeeded", "failed", "aborted", "unknown"] as const;
 const turnTimeFormat = new Intl.DateTimeFormat(undefined, { hour: "2-digit", minute: "2-digit", hour12: false });
 
