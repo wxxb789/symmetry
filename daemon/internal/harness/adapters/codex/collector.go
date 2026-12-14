@@ -195,7 +195,6 @@ type session struct {
 	turnKey        string
 	turnSeq        int
 	lastTime       time.Time
-	lostDeferred   int
 }
 
 func newSession(ref collector.SourceRef, cursor collector.SourceCursor, rewritten bool) *session {
@@ -488,10 +487,7 @@ func (s *session) Materialize(segment collector.DeferredSegment, line []byte) (c
 		}
 	}
 	draft, status := reconstructFallback(line, payload, s.lastTime, s.ref.Path, s.cursor.FileID, s.modelCache)
-	switch status {
-	case reconTransient:
-		return collector.Materialized{}, collector.ErrDeferredTransient
-	case reconTerminal:
+	if !status {
 		return collector.Materialized{}, collector.ErrDeferredTerminal
 	}
 	if normalizeTurnKey(s.turnKey) == normalizeTurnKey(segment.Group) {
@@ -538,7 +534,7 @@ func (s *session) Continuation() collector.DecoderState {
 
 func (s *session) Session() *collector.CollectedSession { return s.session }
 
-func (s *session) Unsupported() int { return s.tools.LostCount() + s.lostDeferred }
+func (s *session) Unsupported() int { return s.tools.LostCount() }
 
 func cloneSession(session *collector.CollectedSession) *collector.CollectedSession {
 	if session == nil {

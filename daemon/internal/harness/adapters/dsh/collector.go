@@ -470,18 +470,6 @@ func dshToolClass(name string, block native.JSONObject, structured json.RawMessa
 	}
 }
 
-func (s *session) Finish(bool, collector.DecodeRecordContext) (collector.DecodeStep, error) {
-	return collector.DecodeStep{}, nil
-}
-
-func (s *session) Materialize(collector.DeferredSegment, []byte) (collector.Materialized, error) {
-	return collector.Materialized{}, collector.ErrDeferredTerminal
-}
-
-func (s *session) Reconcile(continuation collector.DecoderState, _ []collector.DeferredSegment) (collector.DecoderState, error) {
-	return continuation, nil
-}
-
 func (s *session) Continuation() collector.DecoderState {
 	return native.EncodeContinuation(continuation{
 		Tools:      s.tools,
@@ -493,5 +481,3 @@ func (s *session) Continuation() collector.DecoderState {
 func (s *session) Session() *collector.CollectedSession { return s.session }
 
 func (s *session) Unsupported() int { return s.unsupported + s.tools.LostCount() }
-
-func (s *session) ApplyDeferredCredits([]collector.DeferredSegment) {}

@@ -638,12 +638,12 @@ func (e *Engine) syncSource(ctx context.Context, provider Provider, ref SourceRe
 		if err != nil {
 			return err
 		}
-		for _, request := range quarantined {
-			e.reportQuarantine(request)
-		}
 		session, err := mergeSession(cursor.Session, delta.Session, ref, e.scrubber)
 		if err != nil {
 			return err
+		}
+		for _, request := range quarantined {
+			e.reportQuarantine(request)
 		}
 		next := SourceCursor{
 			SourceID:         ref.SourceID,
@@ -762,10 +762,18 @@ func (e *Engine) stageAndUpload(
 	hasRetiredCont bool,
 	uploadInline bool,
 ) error {
+	safeNative, err := normalizeNativeID(e.scrubber, ref.NativeSessionID)
+	if err != nil {
+		return err
+	}
+	safeOwner, err := normalizeNativeID(e.scrubber, ref.OwnerSessionID)
+	if err != nil {
+		return err
+	}
 	authRef := OutboxAuthRef{
 		Kind:             ref.Kind,
-		NativeSessionID:  normalizeNativeID(e.scrubber, ref.NativeSessionID),
-		OwnerSessionID:   normalizeNativeID(e.scrubber, ref.OwnerSessionID),
+		NativeSessionID:  safeNative,
+		OwnerSessionID:   safeOwner,
 		AuthFingerprint:  authorization.AuthFingerprint,
 		EnrollmentDigest: authorization.EnrollmentDigest,
 		Binding:          ref.Binding,

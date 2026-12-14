@@ -98,9 +98,20 @@ type Materialized struct {
 
 // DecoderSession is one decoder instance scoped to a single source scan. Decode
 // is a pure record-scoped transform; the engine owns every file offset,
-// digest, split-record checkpoint, and deferred-emission stamp.
+// digest, split-record checkpoint, and deferred-emission stamp. Decoders that
+// emit deferred segments additionally implement DeferredDecoderSession.
 type DecoderSession interface {
 	Decode(record Record, ctx DecodeRecordContext) (DecodeStep, error)
+	Continuation() DecoderState
+	Session() *CollectedSession
+	Unsupported() int
+}
+
+// DeferredDecoderSession is the optional capability implemented by decoders
+// that participate in engine-owned deferred emission (for example Codex
+// fallback reconstruction).
+type DeferredDecoderSession interface {
+	DecoderSession
 	// Finish runs the end-of-scan phase (for example an EOF flush request).
 	Finish(hasMore bool, ctx DecodeRecordContext) (DecodeStep, error)
 	// Materialize rebuilds one deferred draft from the exact digest-verified
@@ -114,9 +125,6 @@ type DecoderSession interface {
 	// separate scan-start session so the live continuation suppresses their later
 	// canonical mirrors exactly once.
 	ApplyDeferredCredits(segments []DeferredSegment)
-	Continuation() DecoderState
-	Session() *CollectedSession
-	Unsupported() int
 }
 
 // LineDecoder opens one decoder session for a JSONL transcript source.
@@ -148,8 +156,9 @@ type SnapshotGeneration interface {
 	// PageRows and PageBytes bound one emitted page.
 	PageRows() int
 	PageBytes() int64
-	// Continuation returns the decoder-independent source watermark to persist.
-	Continuation() json.RawMessage
+	// Continuation returns the decoder-independent source watermark to persist
+	// for the rows actually committed in this page.
+	Continuation(committed []SnapshotRow) json.RawMessage
 	// Session returns the authoritative native session snapshot for this
 	// generation; the engine merges it over the decoder's session view.
 	Session() *CollectedSession

@@ -408,22 +408,8 @@ func firstTime(values ...time.Time) time.Time {
 	return time.Time{}
 }
 
-func (s *sessionView) Finish(bool, collector.DecodeRecordContext) (collector.DecodeStep, error) {
-	return collector.DecodeStep{}, nil
-}
-
-func (s *sessionView) Materialize(collector.DeferredSegment, []byte) (collector.Materialized, error) {
-	return collector.Materialized{}, collector.ErrDeferredTerminal
-}
-
-func (s *sessionView) Reconcile(continuation collector.DecoderState, _ []collector.DeferredSegment) (collector.DecoderState, error) {
-	return continuation, nil
-}
-
 func (s *sessionView) Continuation() collector.DecoderState { return nil }
 
 func (s *sessionView) Session() *collector.CollectedSession { return s.session }
 
 func (s *sessionView) Unsupported() int { return 0 }
-
-func (s *sessionView) ApplyDeferredCredits([]collector.DeferredSegment) {}

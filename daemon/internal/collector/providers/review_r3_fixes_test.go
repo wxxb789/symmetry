@@ -18,9 +18,6 @@ import (
 	"github.com/wxxb789/symmetry/daemon/internal/collector"
 )
 
-// P1-1: Verify openOpenCodeSQLiteSnapshot binds directly to the SQLite
-// driver's live main-database OS file handle identity (via sqlite3_file_control),
-// matching the pinned OS regular file and rejecting any identity mismatch.
 func TestR3SplitSQLiteRowRevision(t *testing.T) {
 	ctx := context.Background()
 	root := t.TempDir()
@@ -163,11 +160,6 @@ CREATE TABLE part (id TEXT PRIMARY KEY, session_id TEXT NOT NULL, message_id TEX
 	}
 }
 
-// P2-3: When Codex EOF flush discovers a transient failure reconstructing a
-// carried-over current-turn deferred event on page 2, Codex MUST fence BEFORE
-// emitting newer same-turn canonical drafts or advancing lastOffset — and after
-// recovery MUST emit older-deferred FIRST with the lower turn_seq, followed by
-// newer-canonical!
 type uploaderFunc func(context.Context, collector.EncodedBatch) error
 
 func (f uploaderFunc) Upload(ctx context.Context, batch collector.EncodedBatch) error {

@@ -1,6 +1,7 @@
 package collector
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"maps"
@@ -89,10 +90,14 @@ func DecodeSnapshotSource(
 	if committed == nil {
 		committed = make(map[string]RowDigest, len(winners))
 	}
+	newRowCount := 0
 	for key := range winners {
-		if _, present := committed[key]; !present && len(committed)+1 > maxSnapshotRowBudget {
-			return ParseDelta{}, fmt.Errorf("%w: exceeds %d active rows", ErrSnapshotBudgetExceeded, maxSnapshotRowBudget)
+		if _, present := committed[key]; !present {
+			newRowCount++
 		}
+	}
+	if len(committed)+newRowCount > maxSnapshotRowBudget {
+		return ParseDelta{}, fmt.Errorf("%w: exceeds %d active rows", ErrSnapshotBudgetExceeded, maxSnapshotRowBudget)
 	}
 
 	pageRows := generation.PageRows()
@@ -107,20 +112,22 @@ func DecodeSnapshotSource(
 	}
 
 	changed := make([]winner, 0, len(winners))
+	committedRows := make([]SnapshotRow, 0, len(winners))
 	for key, win := range winners {
 		if previous, seen := committed[key]; seen && previous.Digest == win.digest {
+			committedRows = append(committedRows, win.row)
 			continue
 		}
 		changed = append(changed, win)
 	}
 	slices.SortFunc(changed, func(a, b winner) int {
-		if a.row.Version != b.row.Version {
-			return cmpString(a.row.Version, b.row.Version)
+		if d := cmp.Compare(a.row.Version, b.row.Version); d != 0 {
+			return d
 		}
-		if a.row.ID != b.row.ID {
-			return cmpString(a.row.ID, b.row.ID)
+		if d := cmp.Compare(a.row.ID, b.row.ID); d != 0 {
+			return d
 		}
-		return cmpString(a.digest, b.digest)
+		return cmp.Compare(a.digest, b.digest)
 	})
 
 	var page []winner
@@ -155,6 +162,9 @@ func DecodeSnapshotSource(
 	for _, record := range records {
 		committed[record.RowKey] = RowDigest{Digest: record.RowDigest}
 	}
+	for _, win := range page {
+		committedRows = append(committedRows, win.row)
+	}
 	var pruned []string
 	if !more && generation.Prunable() {
 		for key := range committed {
@@ -179,7 +189,7 @@ func DecodeSnapshotSource(
 		More:           more,
 		RowDigests:     committed,
 		PrunedRowKeys:  pruned,
-		Continuation:   generation.Continuation(),
+		Continuation:   generation.Continuation(committedRows),
 		Session:        overlaySnapshotSession(session.Session(), generation.Session()),
 		Unsupported:    session.Unsupported(),
 	}
@@ -232,15 +242,4 @@ func overlaySnapshotSession(decoded, native *CollectedSession) *CollectedSession
 		merged.StartedAt = native.StartedAt
 	}
 	return &merged
-}
-
-func cmpString(a, b string) int {
-	switch {
-	case a < b:
-		return -1
-	case a > b:
-		return 1
-	default:
-		return 0
-	}
 }

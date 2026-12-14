@@ -98,11 +98,25 @@ func removeDeferredKeys(queue []DeferredSegment, keys []string) []DeferredSegmen
 // nextFlushCandidate returns the first queued segment selected by req.
 func nextFlushCandidate(queue []DeferredSegment, req FlushRequest) (DeferredSegment, bool) {
 	for _, segment := range queue {
-		if req.All || segment.Group != req.Group {
+		if segmentMatchesFlush(segment, req) {
 			return segment, true
 		}
 	}
 	return DeferredSegment{}, false
+}
+
+func segmentMatchesFlush(segment DeferredSegment, req FlushRequest) bool {
+	return req.All || segment.Group != req.Group
+}
+
+// removeDeferredIdentity drops the exact queued segment identified by id.
+func removeDeferredIdentity(queue []DeferredSegment, id deferredIdentity) []DeferredSegment {
+	for i, segment := range queue {
+		if deferredIdentityOf(segment) == id {
+			return append(queue[:i], queue[i+1:]...)
+		}
+	}
+	return queue
 }
 
 // appendDeferred adds engine-stamped segments within the durable bounds.
@@ -119,10 +133,11 @@ func appendDeferred(queue []DeferredSegment, segments []DeferredSegment) ([]Defe
 	return queue, nil
 }
 
-// reconcileDeferredSnapshots removes emitted keys from every recorded draft's
-// deferred checkpoint snapshot so partial-ACK resumption cannot replay them.
-func reconcileDeferredSnapshots(marks []turnSourceMark, keys map[string]struct{}) {
-	if len(keys) == 0 {
+// reconcileDeferredSnapshots removes emitted carried segments from every
+// recorded draft's deferred checkpoint snapshot by exact native provenance so
+// partial-ACK resumption cannot replay them or drop a later same-key segment.
+func reconcileDeferredSnapshots(marks []turnSourceMark, ids map[deferredIdentity]struct{}) {
+	if len(ids) == 0 {
 		return
 	}
 	for i := range marks {
@@ -131,7 +146,7 @@ func reconcileDeferredSnapshots(marks []turnSourceMark, keys map[string]struct{}
 		}
 		retained := marks[i].deferredQueue[:0]
 		for _, segment := range marks[i].deferredQueue {
-			if _, emitted := keys[segment.Key]; emitted {
+			if _, emitted := ids[deferredIdentityOf(segment)]; emitted {
 				continue
 			}
 			retained = append(retained, segment)

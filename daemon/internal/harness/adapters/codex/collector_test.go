@@ -82,10 +82,6 @@ func TestP2_3_CodexDeferredReconstructionPreservesTransientAndReportsTerminal(t 
 	}
 }
 
-// P1-1: Verify OpenCode SQLite reads session/CWD authority check and
-// message/part rows inside ONE consistent read-only SQLite transaction snapshot
-// (WAL mode): a concurrent session rebind + newly committed message after the
-// session check MUST NOT leak into the in-flight snapshot parse!
 func TestR2_P2_3_CodexFencesProgressOnTransientDeferredFailure(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "codex-fence-order.jsonl")
 	lines := make([]string, 0, 2054)
@@ -278,10 +274,6 @@ func TestR3Rule3DoesNotRetireOlderDeferredRecord(t *testing.T) {
 	}
 }
 
-// P2-2: ACK 100 of 102 turns from one OpenCode SQLite message -> edit an
-// earlier tool output via native SQLite `part` -> revoke -> readmit -> MUST
-// emit the revised row (`revised-first-result`) instead of suppressing it under
-// a stale SplitRecordCheckpoint!
 func TestR3CodexEOFFence(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "codex-r3-eof-fence.jsonl")
 	lines := make([]string, 0, 2052)
@@ -452,9 +444,6 @@ func TestCodexToolClassification(t *testing.T) {
 	}
 }
 
-// Verify Rule 2 end-to-end with Codex + Engine: a single Codex transcript line
-// exceeding the 64 MiB local threshold is NOT pre-skipped; it is read,
-// decoded, scrubbed/truncated to per-field caps (<= 32 KB content_text), and
 func writeR6CodexOversizedFixture(
 	t *testing.T,
 	path, root, sessionID string,

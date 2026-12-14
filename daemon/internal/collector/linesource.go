@@ -14,6 +14,7 @@ type lineBuilder struct {
 	scan     ScanResult
 	decoder  LineDecoder
 	session  DecoderSession
+	deferred DeferredDecoderSession
 	start    SourceCursor
 	queue    []DeferredSegment
 	carried  map[deferredIdentity]struct{}
@@ -55,11 +56,13 @@ func DecodeLines(ctx context.Context, ref SourceRef, cursor SourceCursor, decode
 	if err != nil {
 		return ParseDelta{}, err
 	}
+	deferredSession, _ := session.(DeferredDecoderSession)
 	builder := &lineBuilder{
 		ref:          ref,
 		scan:         scan,
 		decoder:      decoder,
 		session:      session,
+		deferred:     deferredSession,
 		start:        start,
 		queue:        cloneDeferred(start.Deferred),
 		carried:      deferredIdentities(start.Deferred),
@@ -104,20 +107,22 @@ func DecodeLines(ctx context.Context, ref SourceRef, cursor SourceCursor, decode
 		builder.stablePrefix = record.PrefixSHA256
 		builder.stableTail = record.TailSHA256
 	}
-	finish, err := session.Finish(scan.More, DecodeRecordContext{IsolatedOversized: isolated, Deferred: builder.view})
-	if err != nil {
-		return ParseDelta{}, err
-	}
-	if finish.Flush != nil {
-		transient, err := builder.finishFlush(*finish.Flush)
+	if builder.deferred != nil {
+		finish, err := builder.deferred.Finish(scan.More, DecodeRecordContext{IsolatedOversized: isolated, Deferred: builder.view})
 		if err != nil {
 			return ParseDelta{}, err
 		}
-		if transient {
-			if isolated && scan.More {
-				return builder.scanEndFencedDelta(), nil
+		if finish.Flush != nil {
+			transient, err := builder.finishFlush(*finish.Flush)
+			if err != nil {
+				return ParseDelta{}, err
 			}
-			return builder.rolledBackDelta(), nil
+			if transient {
+				if isolated && scan.More {
+					return builder.scanEndFencedDelta(), nil
+				}
+				return builder.rolledBackDelta(), nil
+			}
 		}
 	}
 	return builder.delta(), nil
@@ -182,25 +187,31 @@ func (b *lineBuilder) flush(req FlushRequest, boundaryOffset int64, prefix, tail
 		if !ok {
 			return false, nil
 		}
+		id := deferredIdentityOf(segment)
+		if b.deferred == nil {
+			b.queue = removeDeferredIdentity(b.queue, id)
+			b.unsupp++
+			continue
+		}
 		line, err := b.recordLine(segment)
 		if err != nil {
 			if errors.Is(err, ErrDeferredTerminal) {
-				b.queue = removeDeferredKeys(b.queue, []string{segment.Key})
+				b.queue = removeDeferredIdentity(b.queue, id)
 				b.unsupp++
 				continue
 			}
 			return true, nil
 		}
-		materialized, err := b.session.Materialize(segment, line)
+		materialized, err := b.deferred.Materialize(segment, line)
 		if err != nil {
 			if errors.Is(err, ErrDeferredTransient) {
 				return true, nil
 			}
-			b.queue = removeDeferredKeys(b.queue, []string{segment.Key})
+			b.queue = removeDeferredIdentity(b.queue, id)
 			b.unsupp++
 			continue
 		}
-		b.queue = removeDeferredKeys(b.queue, []string{segment.Key})
+		b.queue = removeDeferredIdentity(b.queue, id)
 		b.appendDeferredDraft(segment, materialized, boundaryOffset, prefix, tail, b.session.Session())
 	}
 }
@@ -214,32 +225,40 @@ func (b *lineBuilder) finishFlush(req FlushRequest) (bool, error) {
 		if err != nil {
 			return false, err
 		}
+		carriedDeferred, ok := carriedSession.(DeferredDecoderSession)
+		if !ok {
+			return b.flush(req, b.stableOffset, b.stablePrefix, b.stableTail)
+		}
 		var carriedDrafts []TurnDraft
 		var carriedMarks []turnSourceMark
 		var emitted []DeferredSegment
+		var retired []deferredIdentity
 		for _, segment := range cloneDeferred(b.queue) {
-			if _, ok := b.carried[deferredIdentityOf(segment)]; !ok {
+			id := deferredIdentityOf(segment)
+			if _, ok := b.carried[id]; !ok || !segmentMatchesFlush(segment, req) {
 				continue
 			}
 			line, err := b.recordLine(segment)
 			if err != nil {
 				if errors.Is(err, ErrDeferredTerminal) {
-					b.queue = removeDeferredKeys(b.queue, []string{segment.Key})
+					b.queue = removeDeferredIdentity(b.queue, id)
+					retired = append(retired, id)
 					b.unsupp++
 					continue
 				}
 				return true, nil
 			}
-			materialized, err := carriedSession.Materialize(segment, line)
+			materialized, err := carriedDeferred.Materialize(segment, line)
 			if err != nil {
 				if errors.Is(err, ErrDeferredTransient) {
 					return true, nil
 				}
-				b.queue = removeDeferredKeys(b.queue, []string{segment.Key})
+				b.queue = removeDeferredIdentity(b.queue, id)
+				retired = append(retired, id)
 				b.unsupp++
 				continue
 			}
-			b.queue = removeDeferredKeys(b.queue, []string{segment.Key})
+			b.queue = removeDeferredIdentity(b.queue, id)
 			draft := b.deferredDraft(segment, materialized, b.start.CommittedOffset, b.start.PrefixSHA256, b.start.TailSHA256, b.start.Session)
 			carriedDrafts = append(carriedDrafts, draft)
 			carriedMarks = append(carriedMarks, turnSourceMark{
@@ -254,22 +273,27 @@ func (b *lineBuilder) finishFlush(req FlushRequest) (bool, error) {
 			})
 			emitted = append(emitted, segment)
 		}
+		removedIDs := make(map[deferredIdentity]struct{}, len(emitted)+len(retired))
+		for _, segment := range emitted {
+			removedIDs[deferredIdentityOf(segment)] = struct{}{}
+		}
+		for _, id := range retired {
+			removedIDs[id] = struct{}{}
+		}
 		if len(carriedDrafts) > 0 {
-			b.session.ApplyDeferredCredits(emitted)
+			b.deferred.ApplyDeferredCredits(emitted)
 			b.drafts = append(carriedDrafts, b.drafts...)
 			b.marks = append(carriedMarks, b.marks...)
-			keys := make(map[string]struct{}, len(emitted))
-			for _, segment := range emitted {
-				keys[segment.Key] = struct{}{}
-			}
-			reconcileDeferredSnapshots(b.marks[len(carriedMarks):], keys)
+			reconcileDeferredSnapshots(b.marks[len(carriedMarks):], removedIDs)
 			for i := len(carriedMarks); i < len(b.drafts); i++ {
-				reconciled, rerr := b.session.Reconcile(b.drafts[i].RecordContinuation, emitted)
+				reconciled, rerr := b.deferred.Reconcile(b.drafts[i].RecordContinuation, emitted)
 				if rerr != nil {
 					return false, rerr
 				}
 				b.drafts[i].RecordContinuation = reconciled
 			}
+		} else if len(removedIDs) > 0 {
+			reconcileDeferredSnapshots(b.marks, removedIDs)
 		}
 	}
 	return b.flush(req, b.stableOffset, b.stablePrefix, b.stableTail)
@@ -338,16 +362,8 @@ func (b *lineBuilder) recordLine(segment DeferredSegment) ([]byte, error) {
 	return line, nil
 }
 
-func (b *lineBuilder) baseDelta() ParseDelta {
-	return DeltaFromScan(b.scan, b.drafts)
-}
-
-func (b *lineBuilder) fencedDelta() ParseDelta {
-	delta := b.baseDelta()
-	delta.NextOffset = b.stableOffset
-	delta.PrefixSHA256 = b.stablePrefix
-	delta.TailSHA256 = b.stableTail
-	delta.More = false
+func (b *lineBuilder) buildDelta() ParseDelta {
+	delta := DeltaFromScan(b.scan, b.drafts)
 	delta.Continuation = b.session.Continuation()
 	delta.Deferred = cloneDeferred(b.queue)
 	delta.TurnDeferred = b.turnDeferred()
@@ -356,6 +372,15 @@ func (b *lineBuilder) fencedDelta() ParseDelta {
 	if delta.Session != nil {
 		delta.FallbackTime = delta.Session.StartedAt
 	}
+	return delta
+}
+
+func (b *lineBuilder) fencedDelta() ParseDelta {
+	delta := b.buildDelta()
+	delta.NextOffset = b.stableOffset
+	delta.PrefixSHA256 = b.stablePrefix
+	delta.TailSHA256 = b.stableTail
+	delta.More = false
 	return delta
 }
 
@@ -374,36 +399,17 @@ func (b *lineBuilder) rolledBackDelta() ParseDelta {
 	return delta
 }
 
-// scanEndFencedDelta holds a poll that stopped on an isolated oversized line
-// after flushing its own deferred event failed transiently. The line itself was
-// consumed; the poll stops without advancing further.
 func (b *lineBuilder) scanEndFencedDelta() ParseDelta {
-	delta := b.baseDelta()
+	delta := b.buildDelta()
 	delta.NextOffset = b.scan.NextOffset
 	delta.PrefixSHA256 = b.scan.PrefixSHA256
 	delta.TailSHA256 = b.scan.TailSHA256
 	delta.More = false
-	delta.Continuation = b.session.Continuation()
-	delta.Deferred = cloneDeferred(b.queue)
-	delta.TurnDeferred = b.turnDeferred()
-	delta.Session = b.session.Session()
-	delta.Unsupported = b.session.Unsupported() + b.unsupp
-	if delta.Session != nil {
-		delta.FallbackTime = delta.Session.StartedAt
-	}
 	return delta
 }
 
 func (b *lineBuilder) delta() ParseDelta {
-	delta := b.baseDelta()
-	delta.Continuation = b.session.Continuation()
-	delta.Deferred = cloneDeferred(b.queue)
-	delta.TurnDeferred = b.turnDeferred()
-	delta.Session = b.session.Session()
-	delta.Unsupported = b.session.Unsupported() + b.unsupp
-	if delta.Session != nil {
-		delta.FallbackTime = delta.Session.StartedAt
-	}
+	delta := b.buildDelta()
 	if b.scan.OversizedSingleLine && len(b.scan.Records) == 1 &&
 		b.lastRecordDefers > 0 && len(b.lastRecordState) > 0 {
 		delta.RetiredContinuation = append([]byte(nil), b.lastRecordState...)

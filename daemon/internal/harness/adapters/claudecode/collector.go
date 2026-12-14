@@ -294,18 +294,6 @@ func (s *session) decodeObject(object native.JSONObject, record collector.Record
 	}
 }
 
-func (s *session) Finish(bool, collector.DecodeRecordContext) (collector.DecodeStep, error) {
-	return collector.DecodeStep{}, nil
-}
-
-func (s *session) Materialize(collector.DeferredSegment, []byte) (collector.Materialized, error) {
-	return collector.Materialized{}, collector.ErrDeferredTerminal
-}
-
-func (s *session) Reconcile(continuation collector.DecoderState, _ []collector.DeferredSegment) (collector.DecoderState, error) {
-	return continuation, nil
-}
-
 func (s *session) Continuation() collector.DecoderState {
 	return native.EncodeContinuation(continuation{Tools: s.tools})
 }
@@ -385,5 +373,3 @@ func cursorStart(cursor collector.SourceCursor) time.Time {
 	}
 	return time.Time{}
 }
-
-func (s *session) ApplyDeferredCredits([]collector.DeferredSegment) {}

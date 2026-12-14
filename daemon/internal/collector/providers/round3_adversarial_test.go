@@ -17,10 +17,6 @@ import (
 	"github.com/wxxb789/symmetry/daemon/internal/collector"
 )
 
-// P1-2: Codex custom_tool_call with a file-like bare name MUST NOT classify as
-// ToolClassFile; unknown extra keys on function_call file tools fail closed;
-// and mutating a call record in place at the stored offset fails SHA-256
-// call-record authentication rather than restoring the old file class.
 func TestApplyPatchPerOperandMissingLeafPermission(t *testing.T) {
 	root := t.TempDir()
 	existing := filepath.Join(root, "existing.go")

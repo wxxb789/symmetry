@@ -307,18 +307,6 @@ func (s *session) appendMessage(
 	return drafts
 }
 
-func (s *session) Finish(bool, collector.DecodeRecordContext) (collector.DecodeStep, error) {
-	return collector.DecodeStep{}, nil
-}
-
-func (s *session) Materialize(collector.DeferredSegment, []byte) (collector.Materialized, error) {
-	return collector.Materialized{}, collector.ErrDeferredTerminal
-}
-
-func (s *session) Reconcile(continuation collector.DecoderState, _ []collector.DeferredSegment) (collector.DecoderState, error) {
-	return continuation, nil
-}
-
 func (s *session) Continuation() collector.DecoderState {
 	return native.EncodeContinuation(continuation{
 		Tools:          s.tools,
@@ -408,5 +396,3 @@ func resultEntryID(entryID, callID string) string {
 	}
 	return callID + ":result"
 }
-
-func (s *session) ApplyDeferredCredits([]collector.DeferredSegment) {}

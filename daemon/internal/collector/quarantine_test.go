@@ -175,6 +175,70 @@ func TestEngineQuarantineAdvancesCursorWhileTransientScrubHalts(t *testing.T) {
 	}
 }
 
+func TestEngineDoesNotEmitQuarantineReceiptWhenMergeSessionFailsTransiently(t *testing.T) {
+	ref := SourceRef{Kind: "fake", SourceID: "fake:transient-meta", Path: "unused", NativeSessionID: "native-1", ModifiedAt: time.Unix(0, 0).UTC()}
+	provider := &fixedProvider{ref: ref, deltaFor: func(SourceCursor) ParseDelta {
+		return ParseDelta{
+			IncarnationSeq: 1,
+			NextOffset:     100,
+			Session:        &CollectedSession{Title: "transient-title"},
+			Turns:          []TurnDraft{{NativeEntryID: "e1", Role: RoleUser, Content: "poison-body"}},
+		}
+	}}
+	store := NewMemoryCursorStore()
+	var receipts []QuarantineRequest
+	engine, err := NewEngine(EngineOptions{
+		Providers: []Provider{provider},
+		Authority: AuthorityFunc(func(context.Context, SourceRef) (Authorization, bool, error) {
+			return Authorization{Origin: OriginSymmetryRun, RepositorySlug: "team/repo", RunID: "run-1"}, true, nil
+		}),
+		Scrubber: ScrubberFunc{TextE: func(text string) (string, error) {
+			switch text {
+			case "poison-body":
+				return "", errors.New("deterministic scrub rejection")
+			case "transient-title":
+				return "", fmt.Errorf("%w: registry down", ErrScrubTransient)
+			default:
+				return text, nil
+			}
+		}},
+		Uploader:     &discardUploader{},
+		Cursors:      store,
+		OnQuarantine: func(request QuarantineRequest) { receipts = append(receipts, request) },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := engine.Sync(context.Background()); !errors.Is(err, ErrScrubTransient) {
+		t.Fatalf("Sync error = %v, want ErrScrubTransient", err)
+	}
+	if len(receipts) != 0 {
+		t.Fatalf("transient session-metadata failure emitted premature quarantine receipts: %+v", receipts)
+	}
+	if _, ok, _ := store.Load(context.Background(), ref.SourceID); ok {
+		t.Fatal("transient failure persisted cursor")
+	}
+}
+
+func TestBuildTurnsHaltsOnTransientNativeSessionIDScrubError(t *testing.T) {
+	ref := SourceRef{Kind: "codex", SourceID: "src", NativeSessionID: "native-1"}
+	delta := ParseDelta{
+		IncarnationSeq: 1,
+		NextOffset:     64,
+		Turns:          []TurnDraft{{Role: RoleUser, Content: "body"}},
+	}
+	scrubber := ScrubberFunc{TextE: func(text string) (string, error) {
+		if text == "native-1" {
+			return "", fmt.Errorf("%w: boundary down", ErrScrubTransient)
+		}
+		return text, nil
+	}}
+	_, _, _, _, err := buildTurnsWithWatermarks(ref, SourceCursor{SourceID: "src"}, delta, scrubber)
+	if !errors.Is(err, ErrScrubTransient) {
+		t.Fatalf("expected ErrScrubTransient for native session id, got %v", err)
+	}
+}
+
 // assertPlaintextFreeQuarantine proves the receipt is closed-schema valid and
 // carries no record content, path, or native entry identity.
 func assertPlaintextFreeQuarantine(t *testing.T, request QuarantineRequest) {

@@ -118,8 +118,14 @@ func retiredRejectedCursor(stage OutboxStage) SourceCursor {
 }
 
 func batchSourceOf(ref SourceRef, session *CollectedSession, incarnationSeq int, scrubber Scrubber) (BatchSource, error) {
-	safeNative := normalizeNativeID(scrubber, ref.NativeSessionID)
-	safeOwner := normalizeNativeID(scrubber, ref.OwnerSessionID)
+	safeNative, err := normalizeNativeID(scrubber, ref.NativeSessionID)
+	if err != nil {
+		return BatchSource{}, err
+	}
+	safeOwner, err := normalizeNativeID(scrubber, ref.OwnerSessionID)
+	if err != nil {
+		return BatchSource{}, err
+	}
 	source := BatchSource{
 		HarnessKind:     ref.Kind,
 		NativeSessionID: safeNative,
@@ -135,7 +141,10 @@ func batchSourceOf(ref SourceRef, session *CollectedSession, incarnationSeq int,
 		source.HeadOID = session.HeadOID
 		source.Title = session.Title
 		if session.OwnerSessionID != "" {
-			source.OwnerSessionID = normalizeNativeID(scrubber, session.OwnerSessionID)
+			source.OwnerSessionID, err = normalizeNativeID(scrubber, session.OwnerSessionID)
+			if err != nil {
+				return BatchSource{}, err
+			}
 		}
 		if !session.StartedAt.IsZero() {
 			source.StartedAt = normalizeTimestamp(session.StartedAt, source.StartedAt)
@@ -148,7 +157,10 @@ func batchSourceOf(ref SourceRef, session *CollectedSession, incarnationSeq int,
 		}
 		source.SeedSwitchID = ref.Seed.SwitchID
 		source.SeedReceiptSHA256 = ref.Seed.ReceiptSHA256
-		source.SeedSourceSessionID = normalizeNativeID(scrubber, ref.Seed.SourceSessionID)
+		source.SeedSourceSessionID, err = normalizeNativeID(scrubber, ref.Seed.SourceSessionID)
+		if err != nil {
+			return BatchSource{}, err
+		}
 		source.SeedSourceHarnessKind = ref.Seed.SourceHarnessKind
 		source.SeedIncarnationSeq = ref.Seed.SourceIncarnationSeq
 		source.SeedTargetIncarnation = targetInc
@@ -208,11 +220,19 @@ func mergeSession(previous, delta *CollectedSession, ref SourceRef, scrubber Scr
 	if err != nil {
 		return nil, err
 	}
+	safeNative, err := normalizeNativeID(scrubber, ref.NativeSessionID)
+	if err != nil {
+		return nil, err
+	}
+	safeOwner, err := normalizeNativeID(scrubber, ref.OwnerSessionID)
+	if err != nil {
+		return nil, err
+	}
 	merged := CollectedSession{
 		HarnessKind:     ref.Kind,
 		HarnessVersion:  version,
-		NativeSessionID: normalizeNativeID(scrubber, ref.NativeSessionID),
-		OwnerSessionID:  normalizeNativeID(scrubber, ref.OwnerSessionID),
+		NativeSessionID: safeNative,
+		OwnerSessionID:  safeOwner,
 		GitBranch:       branch,
 	}
 	hasBaselineStart := false
@@ -233,10 +253,16 @@ func mergeSession(previous, delta *CollectedSession, ref SourceRef, scrubber Scr
 			}
 		}
 		if delta.NativeSessionID != "" {
-			merged.NativeSessionID = normalizeNativeID(scrubber, delta.NativeSessionID)
+			merged.NativeSessionID, err = normalizeNativeID(scrubber, delta.NativeSessionID)
+			if err != nil {
+				return nil, err
+			}
 		}
 		if delta.OwnerSessionID != "" {
-			merged.OwnerSessionID = normalizeNativeID(scrubber, delta.OwnerSessionID)
+			merged.OwnerSessionID, err = normalizeNativeID(scrubber, delta.OwnerSessionID)
+			if err != nil {
+				return nil, err
+			}
 		}
 		if delta.GitBranch != "" {
 			merged.GitBranch, err = scrubSessionField(scrubber, sanitizeUTF8(delta.GitBranch), MaxGitBranchBytes)

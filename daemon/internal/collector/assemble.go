@@ -88,7 +88,10 @@ func buildTurnsWithWatermarks(
 	}
 
 	seedDigests := seedDigestSet(ref.Seed)
-	safeSessionID := normalizeNativeID(scrubber, ref.NativeSessionID)
+	safeSessionID, err := normalizeNativeID(scrubber, ref.NativeSessionID)
+	if err != nil {
+		return nil, nil, IncarnationState{}, nil, err
+	}
 	seq := startSeq
 	turns := make([]CollectedTurn, 0, len(delta.Turns))
 	marks := make([]turnSourceMark, 0, len(delta.Turns))
@@ -112,31 +115,7 @@ func buildTurnsWithWatermarks(
 			splitSkipRemaining--
 			continue
 		}
-		entryID, quarantinedDraft, metaErr := scrubDraftField(scrubber, draft.NativeEntryID, MaxEntryIDBytes)
-		if metaErr != nil {
-			return nil, nil, IncarnationState{}, nil, metaErr
-		}
-		if quarantinedDraft {
-			quarantined = append(quarantined, newQuarantineRequest(ref, draft, incarnation, seq+1, "deterministic_scrub_failure"))
-			continue
-		}
-		parentID, quarantinedDraft, metaErr := scrubDraftField(scrubber, draft.ParentEntryID, MaxEntryIDBytes)
-		if metaErr != nil {
-			return nil, nil, IncarnationState{}, nil, metaErr
-		}
-		if quarantinedDraft {
-			quarantined = append(quarantined, newQuarantineRequest(ref, draft, incarnation, seq+1, "deterministic_scrub_failure"))
-			continue
-		}
-		model, quarantinedDraft, metaErr := scrubDraftField(scrubber, draft.Model, MaxModelBytes)
-		if metaErr != nil {
-			return nil, nil, IncarnationState{}, nil, metaErr
-		}
-		if quarantinedDraft {
-			quarantined = append(quarantined, newQuarantineRequest(ref, draft, incarnation, seq+1, "deterministic_scrub_failure"))
-			continue
-		}
-		toolName, quarantinedDraft, metaErr := scrubDraftField(scrubber, draft.ToolName, MaxToolNameBytes)
+		meta, quarantinedDraft, metaErr := scrubDraftMeta(scrubber, draft)
 		if metaErr != nil {
 			return nil, nil, IncarnationState{}, nil, metaErr
 		}
@@ -154,11 +133,11 @@ func buildTurnsWithWatermarks(
 			SessionID:         safeSessionID,
 			IncarnationSeq:    incarnation,
 			TurnSeq:           seq,
-			NativeEntryID:     entryID,
-			ParentEntryID:     parentID,
+			NativeEntryID:     meta.entryID,
+			ParentEntryID:     meta.parentID,
 			Role:              draft.Role,
-			Model:             model,
-			ToolName:          toolName,
+			Model:             meta.model,
+			ToolName:          meta.toolName,
 			FilesTouched:      prepared.files,
 			FilesTouchedText:  FilesTouchedText(prepared.files),
 			ContentText:       prepared.content,
@@ -201,18 +180,39 @@ func buildTurnsWithWatermarks(
 	return turns, marks, state, quarantined, nil
 }
 
-// scrubDraftField classifies one record-metadata scrub result. Transient
-// failures return an error so the pass halts; deterministic failures mark the
-// whole draft for quarantine so no partially scrubbed turn is emitted.
-func scrubDraftField(scrubber Scrubber, value string, max int) (string, bool, error) {
-	scrubbed, err := scrubMetadata(scrubber, value, max)
-	if err == nil {
-		return scrubbed, false, nil
+type scrubbedDraftMeta struct {
+	entryID  string
+	parentID string
+	model    string
+	toolName string
+}
+
+// scrubDraftMeta scrubs every scalar metadata field of a draft. A transient
+// error propagates so the pass halts; any deterministic failure quarantines
+// the whole draft so no partially scrubbed turn is emitted.
+func scrubDraftMeta(scrubber Scrubber, draft TurnDraft) (scrubbedDraftMeta, bool, error) {
+	var out scrubbedDraftMeta
+	fields := []struct {
+		raw string
+		max int
+		dst *string
+	}{
+		{draft.NativeEntryID, MaxEntryIDBytes, &out.entryID},
+		{draft.ParentEntryID, MaxEntryIDBytes, &out.parentID},
+		{draft.Model, MaxModelBytes, &out.model},
+		{draft.ToolName, MaxToolNameBytes, &out.toolName},
 	}
-	if errors.Is(err, ErrScrubTransient) {
-		return "", false, err
+	for _, field := range fields {
+		scrubbed, err := scrubMetadata(scrubber, field.raw, field.max)
+		if err != nil {
+			if errors.Is(err, ErrScrubTransient) {
+				return scrubbedDraftMeta{}, false, err
+			}
+			return scrubbedDraftMeta{}, true, nil
+		}
+		*field.dst = scrubbed
 	}
-	return "", true, nil
+	return out, false, nil
 }
 
 func draftMatchesSplitCheckpoint(draft TurnDraft, cp *SplitRecordCheckpoint) bool {

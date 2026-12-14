@@ -201,7 +201,7 @@ func reconstructModel(path string, offset int64, expectedFileID string, cache ma
 	if cached, ok := cache[offset]; ok {
 		return cached
 	}
-	line, err := readRecordAt(path, offset, expectedFileID)
+	line, err := native.ReadRecordAt(path, offset, expectedFileID)
 	if err != nil {
 		return ""
 	}
@@ -213,16 +213,6 @@ func reconstructModel(path string, offset int64, expectedFileID string, cache ma
 	cache[offset] = model
 	return model
 }
-
-type reconStatus int
-
-const (
-	reconOK reconStatus = iota
-	reconTransient
-	reconTerminal
-)
-
-var readRecordAt = native.ReadRecordAt
 
 // deferredPayload is the decoder-owned, plaintext-free locator stored in a
 // deferred segment so the engine-owned queue never persists transcript text.
@@ -241,32 +231,32 @@ func reconstructFallback(
 	path string,
 	expectedFileID string,
 	modelCache map[int64]string,
-) (collector.TurnDraft, reconStatus) {
+) (collector.TurnDraft, bool) {
 	object, ok := native.DecodeObject(line)
 	if !ok || native.FieldString(object, "type") != "event_msg" {
-		return collector.TurnDraft{}, reconTerminal
+		return collector.TurnDraft{}, false
 	}
 	eventPayload := native.Nested(object, "payload")
 	if eventPayload == nil {
-		return collector.TurnDraft{}, reconTerminal
+		return collector.TurnDraft{}, false
 	}
 	evType := native.FieldString(eventPayload, "type")
 	role := "user"
 	if evType == "agent_message" {
 		role = "assistant"
 	} else if evType != "user_message" {
-		return collector.TurnDraft{}, reconTerminal
+		return collector.TurnDraft{}, false
 	}
 	text := native.FieldString(eventPayload, "message")
 	if strings.TrimSpace(text) == "" {
 		text = native.ContentText(native.FieldRaw(eventPayload, "content"))
 	}
 	if strings.TrimSpace(text) == "" {
-		return collector.TurnDraft{}, reconTerminal
+		return collector.TurnDraft{}, false
 	}
 	resolved, ok := native.RoleOf(role)
 	if !ok {
-		return collector.TurnDraft{}, reconTerminal
+		return collector.TurnDraft{}, false
 	}
 	occurredAt := native.TimestampFromAny(native.FieldRaw(object, "timestamp"))
 	if occurredAt.IsZero() {
@@ -282,5 +272,5 @@ func reconstructFallback(
 		Content:        text,
 		NativeSeedHint: payload.Foreign,
 		OccurredAt:     occurredAt,
-	}, reconOK
+	}, true
 }

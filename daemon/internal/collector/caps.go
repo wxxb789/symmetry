@@ -409,24 +409,28 @@ func hashHex(value []byte) string {
 
 // normalizeNativeID validates an untrusted native session or owner identifier
 // before it enters wire envelopes, outbox stages, or cursor persistence.
-// Ordinary provider IDs (UUIDs, alphanumeric/slugs, sidechain qualifiers like
-// "<id>#sidechain:<disc>") pass through intact only when they contain no
+// Ordinary provider IDs pass through intact only when they contain no
 // whitespace/control/secret-bearing characters and do not change under the
-// scrubber; otherwise they are mapped to a stable opaque digest so arbitrary
-// log text can never bypass the scrub boundary.
-func normalizeNativeID(scrubber Scrubber, raw string) string {
+// scrubber; transient scrubber errors propagate so the pass halts cleanly,
+// while deterministic failures or modified IDs map to a stable opaque digest.
+func normalizeNativeID(scrubber Scrubber, raw string) (string, error) {
 	if raw == "" {
-		return ""
+		return "", nil
 	}
 	if len(raw) <= MaxNativeSessionIDBytes && isSafeNativeID(raw) {
 		if scrubber == nil {
-			return raw
+			return raw, nil
 		}
-		if scrubbed, err := scrubber.ScrubText(raw); err == nil && scrubbed == raw {
-			return raw
+		scrubbed, err := scrubber.ScrubText(raw)
+		if err != nil {
+			if errors.Is(err, ErrScrubTransient) {
+				return "", err
+			}
+		} else if scrubbed == raw {
+			return raw, nil
 		}
 	}
-	return "id_" + hashHex([]byte("native_id\x00" + raw))[:32]
+	return "id_" + hashHex([]byte("native_id\x00" + raw))[:32], nil
 }
 
 func isSafeNativeID(s string) bool {

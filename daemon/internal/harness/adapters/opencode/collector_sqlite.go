@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -361,12 +362,12 @@ func (sqliteSource) OpenGeneration(ctx context.Context, ref collector.SourceRef,
 }
 
 type sqliteGeneration struct {
-	snap         *sqliteSnapshot
-	rows         []collector.SnapshotRow
-	continuation json.RawMessage
-	session      *collector.CollectedSession
-	fileID       string
-	closed       bool
+	snap            *sqliteSnapshot
+	rows            []collector.SnapshotRow
+	baseWatermarkMS int64
+	session         *collector.CollectedSession
+	fileID          string
+	closed          bool
 }
 
 func (g *sqliteGeneration) Rows(context.Context) ([]collector.SnapshotRow, error) { return g.rows, nil }
@@ -377,7 +378,15 @@ func (g *sqliteGeneration) PageRows() int { return sqlitePageLimit }
 // rows, exactly as the previous SQLite-specific scan did.
 func (g *sqliteGeneration) PageBytes() int64 { return -1 }
 
-func (g *sqliteGeneration) Continuation() json.RawMessage { return g.continuation }
+func (g *sqliteGeneration) Continuation(committed []collector.SnapshotRow) json.RawMessage {
+	maxUpdated := g.baseWatermarkMS
+	for _, row := range committed {
+		if updatedMS, err := strconv.ParseInt(row.Version, 10, 64); err == nil && updatedMS > maxUpdated {
+			maxUpdated = updatedMS
+		}
+	}
+	return native.EncodeContinuation(sqliteContinuation{WatermarkUpdatedMS: maxUpdated})
+}
 
 func (g *sqliteGeneration) Session() *collector.CollectedSession { return g.session }
 
@@ -484,12 +493,8 @@ func openSQLiteGeneration(
 		return nil, err
 	}
 
-	maxUpdated := cont.WatermarkUpdatedMS
 	generation.rows = make([]collector.SnapshotRow, 0, len(rows))
 	for _, row := range rows {
-		if row.updatedMS > maxUpdated {
-			maxUpdated = row.updatedMS
-		}
 		generation.rows = append(generation.rows, collector.SnapshotRow{
 			ID:      row.rowID,
 			Version: fmt.Sprintf("%013d", row.updatedMS),
@@ -508,7 +513,7 @@ func openSQLiteGeneration(
 		session.StartedAt = native.NormalizeMillisTime(sessCreated)
 	}
 	generation.session = session
-	generation.continuation = native.EncodeContinuation(sqliteContinuation{WatermarkUpdatedMS: maxUpdated})
+	generation.baseWatermarkMS = cont.WatermarkUpdatedMS
 	generation.fileID = snap.fileID
 	ok = true
 	return generation, nil
@@ -624,7 +629,7 @@ func loadSQLiteRows(
 			if err := mRows.Scan(&id, &updatedMS, &createdMS, &dataStr); err != nil {
 				return nil, err
 			}
-			line, _, ok := synthesizeRowJSON(id, sessionID, createdMS, updatedMS, dataStr, partsByMsg[id])
+			line, ok := synthesizeRowJSON(id, sessionID, createdMS, updatedMS, dataStr, partsByMsg[id])
 			if !ok {
 				continue
 			}
@@ -673,7 +678,7 @@ func loadSQLiteRows(
 			if err := pRows.Scan(&id, &updatedMS, &createdMS, &dataStr); err != nil {
 				return nil, err
 			}
-			line, _, ok := synthesizeRowJSON(id, sessionID, createdMS, updatedMS, dataStr, nil)
+			line, ok := synthesizeRowJSON(id, sessionID, createdMS, updatedMS, dataStr, nil)
 			if !ok {
 				continue
 			}
@@ -695,14 +700,14 @@ func synthesizeRowJSON(
 	createdMS, updatedMS int64,
 	dataStr string,
 	parts []json.RawMessage,
-) ([]byte, string, bool) {
+) ([]byte, bool) {
 	dataBytes := []byte(strings.TrimSpace(dataStr))
 	if len(dataBytes) == 0 || !json.Valid(dataBytes) {
-		return nil, "", false
+		return nil, false
 	}
 	var dataMap map[string]any
 	if err := json.Unmarshal(dataBytes, &dataMap); err != nil {
-		return nil, "", false
+		return nil, false
 	}
 	if len(parts) > 0 && dataMap["content"] == nil && dataMap["text"] == nil {
 		blocks := make([]any, 0, len(parts))
@@ -728,10 +733,9 @@ func synthesizeRowJSON(
 	}
 	line, err := json.Marshal(envelope)
 	if err != nil {
-		return nil, "", false
+		return nil, false
 	}
-	sum := sha256.Sum256(line)
-	return line, hex.EncodeToString(sum[:]), true
+	return line, true
 }
 
 // hookedSource injects a test hook between the pinned session check and the row

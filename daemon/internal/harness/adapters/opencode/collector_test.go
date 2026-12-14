@@ -82,10 +82,6 @@ CREATE TABLE message (id TEXT PRIMARY KEY, session_id TEXT NOT NULL, time_create
 	}
 }
 
-// P1-5: Modifying ONLY a native `part` row whose parent message's own
-// updated_at is older than the watermark-overlap window MUST still be detected
-// and emitted because SQL filters & orders on effective timestamp
-// max(message.updated_at, max(part.updated_at)).
 func TestR3OpenCodeSQLitePinnedDriverHandleIdentity(t *testing.T) {
 	ctx := context.Background()
 	root := t.TempDir()
@@ -144,7 +140,3 @@ func TestR3OpenCodeSQLitePinnedDriverHandleIdentity(t *testing.T) {
 		t.Fatalf("snap.fileID = %q, want %q", snap.fileID, idA)
 	}
 }
-
-// P1-3: Scanning an oversized Codex turn_context (>64 MiB) that flushes an
-// older deferred fallback event from page 1 MUST NOT retire/advance past
-// older-deferred when that batch receives a terminal upload rejection!
