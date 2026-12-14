@@ -35,16 +35,6 @@ defmodule SymmetryControlWeb.WorkroomChannel do
   @max_chunk_text_bytes 65_536
   @max_chunk_text_chars 65_536
 
-  intercept([
-    "room:event",
-    "run:token_delta",
-    "run:turn_started",
-    "run:turn_ended",
-    "run:command",
-    "room:diff_updated",
-    "room:state_updated"
-  ])
-
   @impl true
   def join("workroom:" <> workroom_id, payload, socket) do
     case Protocol.check_join("workroom:" <> workroom_id, payload) do
@@ -56,6 +46,12 @@ defmodule SymmetryControlWeb.WorkroomChannel do
   defp join_workroom(workroom_id, payload, socket) do
     credential = socket.assigns.credential
     topic = "workroom:" <> workroom_id
+
+    # Subscribe BEFORE the snapshot read: Phoenix only wires its own subscription after
+    # `join/3` returns, so an event committed between snapshot and join return would
+    # otherwise be neither replayed nor delivered. Frames never travel on `topic`, so this
+    # early subscription cannot duplicate Phoenix's post-join one.
+    :ok = Notify.subscribe(workroom_id)
 
     result =
       Query.join(
@@ -86,10 +82,12 @@ defmodule SymmetryControlWeb.WorkroomChannel do
         {:ok, response, socket}
 
       {:error, reason} ->
+        :ok = Notify.unsubscribe(workroom_id)
         join_error(topic, reason)
     end
   rescue
     Ecto.NoResultsError ->
+      :ok = Notify.unsubscribe(workroom_id)
       join_error("workroom:" <> workroom_id, :workroom_not_found)
   end
 
@@ -326,13 +324,17 @@ defmodule SymmetryControlWeb.WorkroomChannel do
     if is_binary(turn_id) and byte_size(turn_id) in 1..256 do
       # P2-02: Observe the active turn and allocate its projection_version inside ONE ordered
       # projection read, so the start is ordered against every join and `room:state_updated`.
+      # P1: that read takes `FOR KEY SHARE` on run+lease, so it must be a read-write snapshot
+      # (a `READ ONLY` transaction would reject the lock in production).
       observed =
-        Query.ordered_projection_read(socket.assigns.workroom_id, fn projection_version ->
-          case stream_fence(socket, payload["run_id"], turn_id) do
-            {:ok, _run} -> projection_version
-            {:error, reason} -> Repo.rollback(reason)
-          end
-        end)
+        Query.ordered_projection_read(
+          socket.assigns.workroom_id,
+          fn projection_version ->
+            case stream_fence(socket, payload["run_id"], turn_id) do
+              {:ok, _run} -> projection_version
+              {:error, reason} -> Repo.rollback(reason)
+            end
+          end, row_locks: true)
 
       case observed do
         {:ok, projection_version} ->
@@ -407,6 +409,13 @@ defmodule SymmetryControlWeb.WorkroomChannel do
     {:stop, :normal, socket}
   end
 
+  # Room frames arrive on the dedicated `workroom:events:<id>` topic this channel
+  # subscribed to before its join snapshot; Phoenix's own channel-topic subscription
+  # never carries them, so each frame is relayed exactly once.
+  def handle_info(%Broadcast{topic: "workroom:events:" <> _, event: event, payload: payload}, socket) do
+    {:noreply, relay(event, payload, socket)}
+  end
+
   def handle_info(:deliver_pending_commands, socket) do
     Enum.each(Command.pending(socket.assigns.workroom_id, socket.assigns.credential), fn command ->
       push(socket, "run:command", stringify(command))
@@ -422,8 +431,7 @@ defmodule SymmetryControlWeb.WorkroomChannel do
 
   def handle_info(_message, socket), do: {:noreply, socket}
 
-  @impl true
-  def handle_out("room:event", %{event: event}, socket) do
+  defp relay("room:event", %{event: event}, socket) do
     if event["kind"] in ["message", "held_draft", "system_notice"] and
          is_binary(event["source_run_id"]) and is_binary(event["source_turn_id"]) do
       ChunkTracker.clear({socket.assigns.workroom_id, event["source_run_id"], event["source_turn_id"]})
@@ -435,44 +443,46 @@ defmodule SymmetryControlWeb.WorkroomChannel do
 
     if seq > last_seq do
       push(socket, "room:event", event)
-      {:noreply, assign(socket, :last_cut_seq, seq)}
+      assign(socket, :last_cut_seq, seq)
     else
-      {:noreply, socket}
+      socket
     end
   end
 
-  def handle_out("run:token_delta", payload, socket) do
+  defp relay("run:token_delta", payload, socket) do
     push(socket, "run:token_delta", payload)
-    {:noreply, socket}
+    socket
   end
 
-  def handle_out("run:turn_started", payload, socket) do
+  defp relay("run:turn_started", payload, socket) do
     push(socket, "run:turn_started", payload)
-    {:noreply, socket}
+    socket
   end
 
-  def handle_out("run:turn_ended", payload, socket) do
+  defp relay("run:turn_ended", payload, socket) do
     push(socket, "run:turn_ended", stringify(payload))
-    {:noreply, socket}
+    socket
   end
 
-  def handle_out("run:command", payload, socket) do
+  defp relay("run:command", payload, socket) do
     if command_visible?(socket, payload) do
       push(socket, "run:command", stringify(payload))
     end
 
-    {:noreply, socket}
+    socket
   end
 
-  def handle_out("room:diff_updated", payload, socket) do
+  defp relay("room:diff_updated", payload, socket) do
     push(socket, "room:diff_updated", stringify(payload))
-    {:noreply, socket}
+    socket
   end
 
-  def handle_out("room:state_updated", payload, socket) do
+  defp relay("room:state_updated", payload, socket) do
     push(socket, "room:state_updated", stringify(payload))
-    {:noreply, socket}
+    socket
   end
+
+  defp relay(_event, _payload, socket), do: socket
 
   @impl true
   def terminate(_reason, socket) do

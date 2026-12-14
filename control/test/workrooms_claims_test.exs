@@ -205,6 +205,73 @@ defmodule SymmetryControl.Workrooms.ClaimsTest do
     assert WriterLock.fetch(ctx.instance.id, ctx.worktree).owner_run_id == nil
   end
 
+  test "release rejects a stop proof receipt the stored owner fence never bound", ctx do
+    bound_task =
+      task(ctx.project, ctx.user, %{host_instance_id: ctx.instance.id, worktree_id: ctx.worktree})
+
+    run1 = run(ctx.instance, ctx.user, ctx.room)
+    launch_id = "launch-" <> run1.run_id
+    receipt_id = "rcpt-" <> run1.run_id
+
+    assert {:ok, _} =
+             WriterLock.acquire!(ctx.worktree, instance_credential(ctx.instance), %{
+               run_id: run1.run_id,
+               claim_id: run1.claim_id,
+               generation: 1,
+               runtime_epoch: 0,
+               owner_session_id: run1.harness_session_id,
+               launch_id: launch_id,
+               receipt_id: receipt_id
+             })
+
+    Repo.update_all(
+      from(t in "tasks", where: t.id == type(^bound_task, :binary_id)),
+      set: [pausing_until_stop_of_run_id: Ecto.UUID.dump!(run1.run_id)]
+    )
+
+    # The HTTP release contract carries `receipt_id` only inside `stop_proof`, so this request
+    # passes `nil` at the top level: a same-launch proof with another receipt must still fail
+    # closed and leave both the physical claim and the pausing barrier in place.
+    forged_proof = %{
+      "wait_stopped" => true,
+      "os_mechanism" => "windows_job_object",
+      "launch_id" => launch_id,
+      "receipt_id" => "rcpt-forged"
+    }
+
+    assert {:error, :ownership_lost} =
+             WriterLock.release!(ctx.worktree, instance_credential(ctx.instance), %{
+               run_id: run1.run_id,
+               claim_id: run1.claim_id,
+               generation: 1,
+               runtime_epoch: 0,
+               owner_session_id: run1.harness_session_id,
+               launch_id: launch_id,
+               stop_proof: forged_proof
+             })
+
+    claim = WriterLock.fetch(ctx.instance.id, ctx.worktree)
+    assert claim.owner_run_id == run1.run_id
+    assert claim.owner_fence["receipt_id"] == receipt_id
+    assert pausing_run_id(bound_task) == Ecto.UUID.dump!(run1.run_id)
+
+    # The receipt the stored owner fence was written with still releases claim and barrier.
+    assert {:ok, released} =
+             WriterLock.release!(ctx.worktree, instance_credential(ctx.instance), %{
+               run_id: run1.run_id,
+               claim_id: run1.claim_id,
+               generation: 1,
+               runtime_epoch: 0,
+               owner_session_id: run1.harness_session_id,
+               launch_id: launch_id,
+               stop_proof: %{forged_proof | "receipt_id" => receipt_id}
+             })
+
+    refute released.replayed
+    assert WriterLock.fetch(ctx.instance.id, ctx.worktree).owner_run_id == nil
+    assert pausing_run_id(bound_task) == nil
+  end
+
   test "a stale generation cannot acquire and an active switch blocks admission", ctx do
     run1 = run(ctx.instance, ctx.user, ctx.room)
 
@@ -252,5 +319,14 @@ defmodule SymmetryControl.Workrooms.ClaimsTest do
                generation: 1,
                runtime_epoch: 0
              })
+  end
+
+  defp pausing_run_id(task_id) do
+    Repo.one(
+      from(t in "tasks",
+        where: t.id == type(^task_id, :binary_id),
+        select: t.pausing_until_stop_of_run_id
+      )
+    )
   end
 end

@@ -703,14 +703,24 @@ defmodule SymmetryControl.Worktrees.WriterLock do
   defp release_fence_matches?(owner_fence, run, attrs, proof, claim_id, generation, runtime_epoch) do
     expected = fence_for(run, attrs, claim_id, generation, runtime_epoch)
 
-    expected =
-      if is_binary(Map.get(owner_fence || %{}, "receipt_id")) and is_nil(Params.get(attrs, :receipt_id)) do
-        Map.put(expected, "receipt_id", owner_fence["receipt_id"])
-      else
-        expected
-      end
+    expected = put_proof_receipt(expected, attrs, proof)
 
     same_fence?(owner_fence, expected) and launch_proof_matches?(attrs, proof)
+  end
+
+  # The HTTP release contract carries `receipt_id` only inside `stop_proof`, so the fence the
+  # claim was written with can only be rebuilt from the submitted proof receipt: a proof that
+  # names any other receipt is not the incarnation the owner fence binds and must fail closed.
+  # (Substituting the *stored* receipt here let a matching launch_id clear a claim it never
+  # proved, clearing the physical writer claim and the task pausing barrier.)
+  defp put_proof_receipt(expected, attrs, proof) do
+    proof_receipt = non_empty(Map.get(proof, "receipt_id"))
+
+    if is_nil(non_empty(Params.get(attrs, :receipt_id))) and not is_nil(proof_receipt) do
+      Map.put(expected, "receipt_id", proof_receipt)
+    else
+      expected
+    end
   end
 
   defp launch_proof_matches?(attrs, proof) do

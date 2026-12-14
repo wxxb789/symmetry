@@ -728,7 +728,7 @@ defmodule SymmetryControl.Workrooms.Round3FixesTest do
 
     ref = push(socket, "run:turn_started", %{"run_id" => writer.run_id, "turn_id" => "turn-r4"})
     assert_reply ref, :ok
-    assert_broadcast "run:turn_started", %{run_id: _, turn_id: "turn-r4", projection_version: turn_v}
+    assert_push "run:turn_started", %{run_id: _, turn_id: "turn-r4", projection_version: turn_v}
     assert is_integer(turn_v) and turn_v > delta["projection"]["projection_version"]
   end
 

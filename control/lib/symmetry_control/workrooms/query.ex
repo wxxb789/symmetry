@@ -125,36 +125,58 @@ defmodule SymmetryControl.Workrooms.Query do
   allocated BEFORE its repeatable-read snapshot, so every observation made inside `fun`
   (joins, `room:state_updated`, live turn starts, Diff readbacks) is totally ordered by
   `projection_version` against every other ordered read of the same workroom (P2-02).
-  """
-  @spec ordered_projection_read(String.t(), (pos_integer() -> term())) :: {:ok, term()} | {:error, term()}
-  def ordered_projection_read(workroom_id, fun) do
-    lock_key = projection_lock_key(workroom_id)
 
+  `row_locks: true` is for callbacks that take their own row locks (`FOR KEY SHARE` in
+  `Fence.verify_stream!/3`): PostgreSQL rejects those inside a `READ ONLY` transaction, so
+  that snapshot is requested as a read-write `REPEATABLE READ` transaction instead.
+  """
+  @spec ordered_projection_read(String.t(), (pos_integer() -> term()), keyword()) :: {:ok, term()} | {:error, term()}
+  def ordered_projection_read(workroom_id, fun, opts \\ []) do
     if Repo.config()[:pool] == Sandbox or Repo.in_transaction?() do
       Repo.transaction(fn ->
-        Repo.query!("SELECT pg_advisory_xact_lock($1)", [lock_key])
+        Repo.query!("SELECT pg_advisory_xact_lock($1)", [projection_lock_key(workroom_id)])
         version = next_projection_version()
         fun.(version)
       end)
     else
-      Repo.checkout(fn ->
-        Repo.query!("SELECT pg_advisory_lock($1)", [lock_key])
+      ordered_projection_snapshot(workroom_id, fun, opts)
+    end
+  end
 
+  @doc false
+  # The production snapshot: a session advisory lock over a `SET TRANSACTION`-pinned
+  # repeatable-read transaction, so `projection_version` is allocated before the snapshot and
+  # every ordered read of one workroom serializes. Public so the isolation request itself can be
+  # verified on a real (non-sandbox) connection; sandbox callers must use the nested form above.
+  @spec ordered_projection_snapshot(String.t(), (pos_integer() -> term()), keyword()) :: {:ok, term()} | {:error, term()}
+  def ordered_projection_snapshot(workroom_id, fun, opts \\ []) do
+    lock_key = projection_lock_key(workroom_id)
+
+    Repo.checkout(fn ->
+      Repo.query!("SELECT pg_advisory_lock($1)", [lock_key])
+
+      try do
+        version = next_projection_version()
+
+        Repo.transaction(fn ->
+          Repo.query!(snapshot_isolation(opts))
+          fun.(version)
+        end)
+      after
         try do
-          version = next_projection_version()
-
-          Repo.transaction(fn ->
-            Repo.query!("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
-            fun.(version)
-          end)
-        after
-          try do
-            Repo.query!("SELECT pg_advisory_unlock($1)", [lock_key])
-          rescue
-            _ -> :ok
-          end
+          Repo.query!("SELECT pg_advisory_unlock($1)", [lock_key])
+        rescue
+          _ -> :ok
         end
-      end)
+      end
+    end)
+  end
+
+  defp snapshot_isolation(opts) do
+    if Keyword.get(opts, :row_locks, false) do
+      "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ WRITE"
+    else
+      "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY"
     end
   end
 

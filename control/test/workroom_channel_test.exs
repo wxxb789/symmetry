@@ -6,9 +6,11 @@ defmodule SymmetryControlWeb.WorkroomChannelTest do
   import SymmetryControl.GraphFixtures
 
   alias SymmetryControl.Accounts
+  alias SymmetryControl.Accounts.Token
   alias SymmetryControl.Repo
   alias SymmetryControl.Workrooms.Approvals
   alias SymmetryControl.Workrooms.Messages
+  alias SymmetryControl.Workrooms.Notify
   alias SymmetryControl.Workrooms.Redaction
   alias SymmetryControl.Worktrees.WriterLock
 
@@ -638,7 +640,7 @@ defmodule SymmetryControlWeb.WorkroomChannelTest do
 
     Repo.update_all(
       from(l in "leases", where: l.run_id == type(^ctx.run.run_id, :binary_id)),
-      set: [lease_token_sha256: SymmetryControl.Accounts.Token.hash("sym_run_rotated")]
+      set: [lease_token_sha256: Token.hash("sym_run_rotated")]
     )
 
     revoked_ref =
@@ -690,7 +692,7 @@ defmodule SymmetryControlWeb.WorkroomChannelTest do
 
     Repo.update_all(
       from(l in "leases", where: l.run_id == type(^ctx.run.run_id, :binary_id)),
-      set: [lease_token_sha256: SymmetryControl.Accounts.Token.hash("sym_run_rotated")]
+      set: [lease_token_sha256: Token.hash("sym_run_rotated")]
     )
 
     ref =
@@ -702,6 +704,51 @@ defmodule SymmetryControlWeb.WorkroomChannelTest do
 
     assert_reply ref, :error, %{error: "unauthorized"}
     assert command_state(command.id) == "pending"
+  end
+
+  test "P2-03 join gap: a frame published while the join snapshot is in flight is delivered", ctx do
+    parent = self()
+    handler = "workroom-join-gap-#{System.unique_integer([:positive])}"
+    gate = :ets.new(:workroom_join_gap, [:public, :set])
+
+    frame = %{"run_id" => ctx.run.run_id, "turn_id" => ctx.turn.turn_id, "projection_version" => 1}
+
+    :ok =
+      :telemetry.attach(
+        handler,
+        [:symmetry_control, :repo, :query],
+        fn _event, _measurements, _metadata, _config ->
+          # This runs inside the channel process on the join's own projection query, i.e. after
+          # the room subscription exists but before the join snapshot is returned to `join/3`.
+          if parent in List.wrap(Process.get(:"$callers")) and :ets.insert_new(gate, {:fired, true}) do
+            send(parent, :join_in_flight)
+            Notify.turn_started(ctx.room, frame)
+          end
+        end,
+        nil
+      )
+
+    on_exit(fn -> :telemetry.detach(handler) end)
+
+    {:ok, reply, _channel} =
+      Phoenix.ChannelTest.join(connect_socket(ws_grant(ctx.alice)), "workroom:" <> ctx.room, %{
+        "after_seq" => 0,
+        "redaction_version" => 0
+      })
+
+    assert reply["mode"] == "snapshot"
+    assert_received :join_in_flight
+    assert_push "run:turn_started", ^frame
+  end
+
+  test "P2-03 no duplicate frames: one room broadcast is relayed exactly once", ctx do
+    _channel = join_channel(connect_socket(ws_grant(ctx.alice)), ctx.room)
+
+    frame = %{"run_id" => ctx.run.run_id, "turn_id" => ctx.turn.turn_id, "projection_version" => 7}
+    :ok = Notify.turn_started(ctx.room, frame)
+
+    assert_push "run:turn_started", ^frame
+    refute_push "run:turn_started", ^frame, 300
   end
 
   defp ws_grant(user) do
