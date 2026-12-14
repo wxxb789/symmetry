@@ -37,6 +37,35 @@ type EngineOptions struct {
 	// produced them, so a non-nil error leaves the receipt durably pending for
 	// replay on a later pass. When nil the receipt is reported through OnError.
 	OnQuarantine func(QuarantineReceipt) error
+	// SourceLocks shares per-source lifecycle mutexes with every other Engine
+	// in the process. A resident daemon passes one set to background
+	// collection and on-demand passes; nil creates an engine-local set.
+	SourceLocks *SourceLockSet
+}
+
+// SourceLockSet serializes one source's complete outbox lifecycle — staging,
+// reauthorization, discard, and in-flight upload ownership — across every
+// Engine that shares it, so two engines can never upload or advance the same
+// source concurrently. Distinct sources still proceed independently.
+type SourceLockSet struct {
+	mu    sync.Mutex
+	locks map[string]*sync.Mutex
+}
+
+// NewSourceLockSet returns an empty shared per-source lock set.
+func NewSourceLockSet() *SourceLockSet {
+	return &SourceLockSet{locks: make(map[string]*sync.Mutex)}
+}
+
+func (s *SourceLockSet) mutex(sourceID string) *sync.Mutex {
+	s.mu.Lock()
+	mu, ok := s.locks[sourceID]
+	if !ok {
+		mu = &sync.Mutex{}
+		s.locks[sourceID] = mu
+	}
+	s.mu.Unlock()
+	return mu
 }
 
 type Engine struct {
@@ -56,8 +85,7 @@ type Engine struct {
 	passGate       chan struct{}
 	discoverGate   chan struct{}
 	uploadGate     chan struct{}
-	sourceMu       sync.Mutex
-	sourceLocks    map[string]*sync.Mutex
+	sourceLocks    *SourceLockSet
 	quarantineMu   sync.Mutex
 }
 
@@ -86,6 +114,10 @@ func NewEngine(options EngineOptions) (*Engine, error) {
 	discoverGate <- struct{}{}
 	uploadGate := make(chan struct{}, 1)
 	uploadGate <- struct{}{}
+	sourceLocks := options.SourceLocks
+	if sourceLocks == nil {
+		sourceLocks = NewSourceLockSet()
+	}
 	return &Engine{
 		instanceID:     instanceID,
 		providers:      options.Providers,
@@ -103,7 +135,7 @@ func NewEngine(options EngineOptions) (*Engine, error) {
 		passGate:       gate,
 		discoverGate:   discoverGate,
 		uploadGate:     uploadGate,
-		sourceLocks:    make(map[string]*sync.Mutex),
+		sourceLocks:    sourceLocks,
 	}, nil
 }
 
@@ -111,13 +143,7 @@ func NewEngine(options EngineOptions) (*Engine, error) {
 // in-flight HTTP upload ownership for a single sourceID while allowing
 // discovery and upload of distinct sources to proceed independently.
 func (e *Engine) lockSource(sourceID string) func() {
-	e.sourceMu.Lock()
-	mu, ok := e.sourceLocks[sourceID]
-	if !ok {
-		mu = &sync.Mutex{}
-		e.sourceLocks[sourceID] = mu
-	}
-	e.sourceMu.Unlock()
+	mu := e.sourceLocks.mutex(sourceID)
 	mu.Lock()
 	return mu.Unlock
 }
@@ -491,13 +517,7 @@ func (e *Engine) syncSource(ctx context.Context, provider Provider, ref SourceRe
 	// per-source mutex is currently held by an active upload so a stalled HTTP
 	// send for source A cannot block discovery of sources B, C, ...!
 	if !uploadInline {
-		e.sourceMu.Lock()
-		mu, ok := e.sourceLocks[ref.SourceID]
-		if !ok {
-			mu = &sync.Mutex{}
-			e.sourceLocks[ref.SourceID] = mu
-		}
-		e.sourceMu.Unlock()
+		mu := e.sourceLocks.mutex(ref.SourceID)
 		if !mu.TryLock() {
 			// An upload for this exact source is currently in flight; leave it
 			// untouched and continue discovering other sources immediately.

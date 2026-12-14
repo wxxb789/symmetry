@@ -14,6 +14,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/wxxb789/symmetry/daemon/internal/collector"
 	"github.com/wxxb789/symmetry/daemon/internal/config"
 	"github.com/wxxb789/symmetry/daemon/internal/control"
 	"github.com/wxxb789/symmetry/daemon/internal/egress"
@@ -42,6 +43,25 @@ type daemonRuntime struct {
 	// prReviewPreferReadback alternates `prefer=readback` / `prefer=fresh` across
 	// consecutive Mode 3 poster polls at limit=1 so transient errors never starve the other queue (R3-P1-01).
 	prReviewPreferReadback bool
+	// collectorLocks serializes each collector source's lifecycle across every
+	// engine this resident process builds: background collection and on-demand
+	// `collect --once` can never upload or advance the same source concurrently.
+	collectorLocksMu sync.Mutex
+	collectorLocks   *collector.SourceLockSet
+}
+
+// collectorSourceLocks returns the process-wide collector source lock set,
+// creating it on first use so every engine built from this runtime shares it.
+func (r *daemonRuntime) collectorSourceLocks() *collector.SourceLockSet {
+	if r == nil {
+		return nil
+	}
+	r.collectorLocksMu.Lock()
+	defer r.collectorLocksMu.Unlock()
+	if r.collectorLocks == nil {
+		r.collectorLocks = collector.NewSourceLockSet()
+	}
+	return r.collectorLocks
 }
 
 // runtimeContextKey binds the resident-owned runtime to every command it

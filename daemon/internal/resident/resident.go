@@ -182,6 +182,17 @@ func (s *Server) handleExec(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 	stop := context.AfterFunc(r.Context(), cancel)
 	defer stop()
+	// An idle streaming client can block the command in a request-body Read
+	// (mcp-proxy). Cancelling the command context cannot interrupt that read,
+	// and closing the body waits on the read lock, so expire the connection's
+	// read deadline as soon as the command context is cancelled.
+	interruptRead := context.AfterFunc(ctx, func() {
+		if err := http.NewResponseController(w).SetReadDeadline(time.Now()); err != nil &&
+			!errors.Is(err, http.ErrNotSupported) {
+			fmt.Fprintf(s.config.Log, "resident: interrupt request read: %v\n", err)
+		}
+	})
+	defer interruptRead()
 
 	stdio := Streams{
 		Stdin:  r.Body,

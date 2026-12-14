@@ -299,3 +299,59 @@ func waitGroup(t *testing.T, group *sync.WaitGroup) {
 		t.Fatal("wait group did not finish")
 	}
 }
+
+// An idle mcp-proxy blocks the resident command in a request-body Read.
+// Cancelling the command context must expire the connection read deadline so
+// graceful shutdown cannot wait for the 60s drain timeout. The command mirrors
+// readMCPFrames, which closes the request body on cancellation.
+func TestGracefulShutdownInterruptsIdleStreamingRequestBodyRead(t *testing.T) {
+	reading := make(chan struct{})
+	var signalOnce sync.Once
+	agent := startTestAgent(t, func(ctx context.Context, _ []string, stdio Streams) error {
+		signalOnce.Do(func() { close(reading) })
+		readDone := make(chan struct{})
+		go func() {
+			defer close(readDone)
+			buffer := make([]byte, 64)
+			_, _ = stdio.Stdin.Read(buffer)
+		}()
+		<-ctx.Done()
+		if closer, ok := stdio.Stdin.(io.Closer); ok {
+			_ = closer.Close()
+		}
+		<-readDone
+		return ctx.Err()
+	})
+	stdinReader, stdinWriter := io.Pipe()
+	defer stdinWriter.Close()
+	execDone := make(chan error, 1)
+	go func() {
+		execDone <- Exec(context.Background(), agent.endpoint, []string{"mcp-proxy"}, Streams{
+			Stdin:  stdinReader,
+			Stdout: io.Discard,
+		})
+	}()
+	select {
+	case <-reading:
+	case <-time.After(5 * time.Second):
+		t.Fatal("command never started reading the request body")
+	}
+	started := time.Now()
+	agent.cancel()
+	select {
+	case <-agent.stopped:
+	case <-time.After(5 * time.Second):
+		t.Fatal("serve did not stop after an idle request-body read")
+	}
+	if elapsed := time.Since(started); elapsed >= 1500*time.Millisecond {
+		t.Fatalf("shutdown waited %s for an idle request-body read", elapsed)
+	}
+	if agent.serveErr != nil {
+		t.Fatalf("serve: %v", agent.serveErr)
+	}
+	select {
+	case <-execDone:
+	case <-time.After(5 * time.Second):
+		t.Fatal("client stream did not terminate")
+	}
+}

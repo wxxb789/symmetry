@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/wxxb789/symmetry/daemon/internal/collector"
 	"github.com/wxxb789/symmetry/daemon/internal/config"
 	"github.com/wxxb789/symmetry/daemon/internal/localipc"
 	"github.com/wxxb789/symmetry/daemon/internal/oslock"
@@ -110,6 +111,17 @@ func runServe(ctx context.Context, args []string, stdout io.Writer) error {
 		return err
 	}
 	defer func() { _ = lock.Release() }()
+
+	// Absorb a pre-cutover collector.db exactly once before state.db becomes the
+	// sole runtime store. A migration failure stops serve so durable cursors,
+	// pending uploads, and quarantine receipts are never silently dropped.
+	migrated, err := collector.MigrateLegacyCollectorDB(ctx, absoluteStatePath)
+	if err != nil {
+		return err
+	}
+	if migrated {
+		fmt.Fprintf(os.Stderr, "symmetryd serve migrated legacy %s into %s\n", collector.LegacyCollectorDBName, absoluteStatePath)
+	}
 
 	runtime, err := openRuntimeAt(ctx, absoluteStatePath)
 	if err != nil {

@@ -289,6 +289,7 @@ func buildCollector(ctx context.Context, runtime *daemonRuntime, opts collectorO
 		Cursors:        store,
 		RescanInterval: interval,
 		Hints:          hintChannel(hints),
+		SourceLocks:    runtime.collectorSourceLocks(),
 		OnError: func(err error) {
 			fmt.Fprintf(os.Stderr, "collector: %v\n", err)
 		},
