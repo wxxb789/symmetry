@@ -469,9 +469,13 @@ type pipeConn struct {
 	writeBusy  atomic.Bool
 	readAbort  atomic.Bool
 	writeAbort atomic.Bool
-	closed     atomic.Bool
-	closeOnce  sync.Once
-	ioWG       sync.WaitGroup
+	// closed is guarded by deadlineMu. Close sets it before cancelling or
+	// closing the handle, and every timer callback re-checks it under the same
+	// lock before calling CancelIoEx, so a callback can never touch a closed or
+	// recycled handle.
+	closed    bool
+	closeOnce sync.Once
+	ioWG      sync.WaitGroup
 }
 
 func newPipeConn(handle windows.Handle) (net.Conn, error) {
@@ -504,14 +508,10 @@ func (c *pipeConn) transfer(p []byte, write bool) (int, error) {
 	}
 	lock.Lock()
 	defer lock.Unlock()
-	if c.closed.Load() {
-		return 0, net.ErrClosed
+	if err := c.beginIO(); err != nil {
+		return 0, err
 	}
-	c.ioWG.Add(1)
 	defer c.ioWG.Done()
-	if c.closed.Load() {
-		return 0, net.ErrClosed
-	}
 	busy.Store(true)
 	abort.Store(false)
 	defer busy.Store(false)
@@ -569,6 +569,20 @@ func (c *pipeConn) transfer(p []byte, write bool) (int, error) {
 	return c.finish(int(done), write)
 }
 
+// beginIO registers one in-flight operation under deadlineMu. Close sets
+// closed under the same lock before it waits for ioWG, so an operation either
+// registers before the wait starts or is refused, never after the handle is
+// closed.
+func (c *pipeConn) beginIO() error {
+	c.deadlineMu.Lock()
+	defer c.deadlineMu.Unlock()
+	if c.closed {
+		return net.ErrClosed
+	}
+	c.ioWG.Add(1)
+	return nil
+}
+
 func (c *pipeConn) cancel(overlapped *windows.Overlapped) {
 	_ = windows.CancelIoEx(c.handle, overlapped)
 }
@@ -620,6 +634,9 @@ func (c *pipeConn) SetDeadline(t time.Time) error {
 func (c *pipeConn) SetReadDeadline(t time.Time) error {
 	c.deadlineMu.Lock()
 	defer c.deadlineMu.Unlock()
+	if c.closed {
+		return net.ErrClosed
+	}
 	c.readUntil = t
 	if c.readTimer != nil {
 		c.readTimer.Stop()
@@ -635,6 +652,9 @@ func (c *pipeConn) SetReadDeadline(t time.Time) error {
 func (c *pipeConn) SetWriteDeadline(t time.Time) error {
 	c.deadlineMu.Lock()
 	defer c.deadlineMu.Unlock()
+	if c.closed {
+		return net.ErrClosed
+	}
 	c.writeUntil = t
 	if c.writeTimer != nil {
 		c.writeTimer.Stop()
@@ -650,14 +670,24 @@ func (c *pipeConn) SetWriteDeadline(t time.Time) error {
 func (c *pipeConn) scheduleAbort(deadline time.Time, overlapped *windows.Overlapped, busy, abort *atomic.Bool) *time.Timer {
 	remaining := time.Until(deadline)
 	if remaining <= 0 {
-		c.abortPending(overlapped, busy, abort)
+		// The caller holds deadlineMu; abort without re-taking it.
+		c.abortPendingLocked(overlapped, busy, abort)
 		return nil
 	}
 	return time.AfterFunc(remaining, func() { c.abortPending(overlapped, busy, abort) })
 }
 
+// abortPending cancels the pending overlapped operation for a timer callback.
+// deadlineMu stays held across CancelIoEx so Close cannot close the handle
+// between the closed check and the cancellation.
 func (c *pipeConn) abortPending(overlapped *windows.Overlapped, busy, abort *atomic.Bool) {
-	if c.closed.Load() || !busy.Load() {
+	c.deadlineMu.Lock()
+	defer c.deadlineMu.Unlock()
+	c.abortPendingLocked(overlapped, busy, abort)
+}
+
+func (c *pipeConn) abortPendingLocked(overlapped *windows.Overlapped, busy, abort *atomic.Bool) {
+	if c.closed || !busy.Load() {
 		return
 	}
 	abort.Store(true)
@@ -667,8 +697,8 @@ func (c *pipeConn) abortPending(overlapped *windows.Overlapped, busy, abort *ato
 func (c *pipeConn) Close() error {
 	var closeErr error
 	c.closeOnce.Do(func() {
-		c.closed.Store(true)
 		c.deadlineMu.Lock()
+		c.closed = true
 		if c.readTimer != nil {
 			c.readTimer.Stop()
 		}
@@ -676,6 +706,9 @@ func (c *pipeConn) Close() error {
 			c.writeTimer.Stop()
 		}
 		c.deadlineMu.Unlock()
+		// Any timer callback still waiting for deadlineMu now observes closed
+		// and returns without touching the handle. In-flight I/O observes the
+		// cancellation below and finishes before Wait returns.
 		_ = windows.CancelIoEx(c.handle, nil)
 		c.ioWG.Wait()
 		closeErr = windows.CloseHandle(c.handle)

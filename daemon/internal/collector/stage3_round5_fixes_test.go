@@ -50,7 +50,7 @@ func TestHTTPUploaderRejectsImpossibleControlIncarnationLowerBound(t *testing.T)
 // local ACK write), and does NOT re-upload revoked content.
 func TestEnginePreservesUnresolvedInFlightStageAfterCrashAndRevocation(t *testing.T) {
 	ctx := context.Background()
-	dbPath := filepath.Join(t.TempDir(), "collector.db")
+	dbPath := filepath.Join(t.TempDir(), "state.db")
 
 	store1, err := openTestCursorStore(t, dbPath)
 	if err != nil {

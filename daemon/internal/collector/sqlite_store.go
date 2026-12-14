@@ -367,10 +367,22 @@ func rewriteStagedBatch(batch *EncodedBatch) (bool, error) {
 	return true, nil
 }
 
-// Checkpoint truncates the WAL when no reader blocks it. Idle and shutdown
-// callers use this so the durable store never grows an unbounded -wal file.
+// Checkpoint drains the WAL under the store's write mutex. An owned store
+// truncates the file on idle/shutdown. A shared store leaves truncation to the
+// state owner (state.Store.Close) and uses PASSIVE, so an idle collector never
+// blocks or starves concurrent run stop-receipt persistence.
 func (s *SQLiteCursorStore) Checkpoint(ctx context.Context) (bool, error) {
-	rows, err := s.writeDB.QueryContext(ctx, "PRAGMA wal_checkpoint(TRUNCATE)")
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	mode := "PASSIVE"
+	if s.owned {
+		mode = "TRUNCATE"
+	}
+	return s.checkpointLocked(ctx, mode)
+}
+
+func (s *SQLiteCursorStore) checkpointLocked(ctx context.Context, mode string) (bool, error) {
+	rows, err := s.writeDB.QueryContext(ctx, "PRAGMA wal_checkpoint("+mode+")")
 	if err != nil {
 		return false, classifySQLite(err)
 	}
@@ -385,18 +397,20 @@ func (s *SQLiteCursorStore) Checkpoint(ctx context.Context) (bool, error) {
 	return busy == 0, rows.Err()
 }
 
-// Close checkpoints the collector tables. Owned pools are closed; the
-// resident daemon's shared pools outlive every collector pass.
+// Close closes an owned store after one final TRUNCATE checkpoint. A shared
+// store is a lease on the resident state pools: it never checkpoints or closes
+// them, because the state owner alone truncates the WAL and closes the database
+// after every command has drained.
 func (s *SQLiteCursorStore) Close() error {
 	if s == nil {
 		return nil
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	_, cpErr := s.Checkpoint(context.Background())
 	if !s.owned {
-		return cpErr
+		return nil
 	}
+	_, cpErr := s.checkpointLocked(context.Background(), "TRUNCATE")
 	return errors.Join(cpErr, s.readDB.Close(), s.writeDB.Close())
 }
 

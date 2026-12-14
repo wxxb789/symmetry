@@ -9,6 +9,8 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -59,6 +61,8 @@ func TestUnixSocketIsOwnerOnlyInsideRuntimeDir(t *testing.T) {
 	if perm := socketInfo.Mode().Perm(); perm != 0o600 {
 		t.Fatalf("socket mode = %o, want 600", perm)
 	}
+	assertOwner(t, "runtime dir", dirInfo)
+	assertOwner(t, "socket", socketInfo)
 
 	cancel()
 	if err := <-done; err != nil {
@@ -66,6 +70,83 @@ func TestUnixSocketIsOwnerOnlyInsideRuntimeDir(t *testing.T) {
 	}
 	if _, err := os.Stat(endpoint.Address); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("socket survived graceful shutdown: %v", err)
+	}
+}
+
+func assertOwner(t *testing.T, label string, info os.FileInfo) {
+	t.Helper()
+	stat, ok := info.Sys().(*syscall.Stat_t)
+	if !ok {
+		t.Fatalf("%s has no syscall stat", label)
+	}
+	if int(stat.Uid) != os.Geteuid() {
+		t.Fatalf("%s owner uid = %d, want %d", label, stat.Uid, os.Geteuid())
+	}
+}
+
+func TestUnixListenerRejectsSymlinkAtSocketPath(t *testing.T) {
+	dir := t.TempDir()
+	endpoint, err := Resolve(filepath.Join(dir, "state.db"), "serve")
+	if err != nil {
+		t.Fatalf("resolve: %v", err)
+	}
+	if err := os.MkdirAll(endpoint.Dir, 0o700); err != nil {
+		t.Fatalf("mkdir runtime dir: %v", err)
+	}
+	target := filepath.Join(dir, "redirect.sock")
+	if err := os.WriteFile(target, []byte("must survive"), 0o600); err != nil {
+		t.Fatalf("write target: %v", err)
+	}
+	if err := os.Symlink(target, endpoint.Address); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+
+	if _, err := endpoint.Listen(testLeader(t, dir)); err == nil {
+		t.Fatal("bind through a symlinked socket path was accepted")
+	} else if !strings.Contains(err.Error(), "symlink") {
+		t.Fatalf("bind error = %v, want an explicit symlink rejection", err)
+	}
+	if _, err := os.Stat(target); err != nil {
+		t.Fatalf("symlink target was touched: %v", err)
+	}
+	if info, err := os.Lstat(endpoint.Address); err != nil || info.Mode()&os.ModeSymlink == 0 {
+		t.Fatalf("symlink was removed instead of rejected: info=%v err=%v", info, err)
+	}
+}
+
+func TestVerifyBoundSocketRejectsWidenedModeAndRegularFiles(t *testing.T) {
+	dir := t.TempDir()
+	endpoint, err := Resolve(filepath.Join(dir, "state.db"), "serve")
+	if err != nil {
+		t.Fatalf("resolve: %v", err)
+	}
+	if err := ensureRuntimeDir(endpoint.Dir); err != nil {
+		t.Fatalf("runtime dir: %v", err)
+	}
+	listener, err := net.Listen("unix", endpoint.Address)
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	defer listener.Close()
+	if err := os.Chmod(endpoint.Address, 0o600); err != nil {
+		t.Fatalf("chmod socket: %v", err)
+	}
+	if err := verifyBoundSocket(endpoint.Address); err != nil {
+		t.Fatalf("owner-only socket was rejected: %v", err)
+	}
+	if err := os.Chmod(endpoint.Address, 0o666); err != nil {
+		t.Fatalf("widen socket: %v", err)
+	}
+	if err := verifyBoundSocket(endpoint.Address); err == nil {
+		t.Fatal("world-writable socket passed verification")
+	}
+
+	regular := filepath.Join(dir, "regular")
+	if err := os.WriteFile(regular, nil, 0o600); err != nil {
+		t.Fatalf("write regular file: %v", err)
+	}
+	if err := verifyBoundSocket(regular); err == nil {
+		t.Fatal("regular file passed socket verification")
 	}
 }
 

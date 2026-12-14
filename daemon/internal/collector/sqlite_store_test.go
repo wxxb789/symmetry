@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"sync"
 	"testing"
+
+	"github.com/wxxb789/symmetry/daemon/internal/state"
 )
 
 func testCursor(sourceID string, offset int64, seq int) SourceCursor {
@@ -26,7 +28,7 @@ func testCursor(sourceID string, offset int64, seq int) SourceCursor {
 
 func TestSQLiteCursorStorePersistsCursorAndOutboxAcrossRestart(t *testing.T) {
 	dir := t.TempDir()
-	path := filepath.Join(dir, "collector.db")
+	path := filepath.Join(dir, "state.db")
 	ctx := context.Background()
 
 	store, err := openTestCursorStore(t, path)
@@ -106,7 +108,7 @@ func TestSQLiteCursorStorePersistsCursorAndOutboxAcrossRestart(t *testing.T) {
 
 func TestSQLiteDiscardOutboxReconcilesAcknowledgedPrefix(t *testing.T) {
 	ctx := context.Background()
-	store, err := openTestCursorStore(t, filepath.Join(t.TempDir(), "collector.db"))
+	store, err := openTestCursorStore(t, filepath.Join(t.TempDir(), "state.db"))
 	if err != nil {
 		t.Fatalf("open: %v", err)
 	}
@@ -143,7 +145,7 @@ func TestSQLiteDiscardOutboxReconcilesAcknowledgedPrefix(t *testing.T) {
 }
 
 func TestCollectorSQLitePragmasAndConcurrentWrites(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "collector.db")
+	path := filepath.Join(t.TempDir(), "state.db")
 	store, err := openTestCursorStore(t, path)
 	if err != nil {
 		t.Fatalf("open: %v", err)
@@ -196,5 +198,111 @@ func TestCollectorSQLitePragmasAndConcurrentWrites(t *testing.T) {
 		if err != nil || !ok || cursor.CommittedOffset != int64(worker+1) {
 			t.Fatalf("%s cursor = %+v ok=%v err=%v", sourceID, cursor, ok, err)
 		}
+	}
+}
+
+// A collector lease on the resident state pools must never truncate the WAL or
+// close the shared handles: the state owner alone truncates on shutdown, and an
+// explicit checkpoint is PASSIVE so it cannot starve run stop-receipt writes.
+func TestSharedCollectorStoreKeepsWalAndPoolsUnderReader(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "state.db")
+	store, err := state.Open(path)
+	if err != nil {
+		t.Fatalf("open state: %v", err)
+	}
+	defer store.Close()
+	write, read := store.Pools()
+	shared, err := OpenCursorStore(Pools{Write: write, Read: read, Path: path})
+	if err != nil {
+		t.Fatalf("open shared collector store: %v", err)
+	}
+	if err := shared.Save(ctx, testCursor("source-shared", 1, 1), 0, nil); err != nil {
+		t.Fatalf("save: %v", err)
+	}
+
+	// Pin a read transaction so a TRUNCATE checkpoint would have to wait or
+	// fail; a PASSIVE checkpoint still returns promptly.
+	reader, err := read.Conn(ctx)
+	if err != nil {
+		t.Fatalf("read conn: %v", err)
+	}
+	defer reader.Close()
+	rows, err := reader.QueryContext(ctx, `SELECT source_id FROM collector_cursors`)
+	if err != nil {
+		t.Fatalf("pin reader: %v", err)
+	}
+	defer rows.Close()
+	if !rows.Next() {
+		t.Fatalf("pinned reader saw no rows: %v", rows.Err())
+	}
+
+	checkpointed, err := shared.Checkpoint(ctx)
+	if err != nil {
+		t.Fatalf("shared checkpoint under a pinned reader: %v", err)
+	}
+	_ = checkpointed
+
+	// Closing the lease leaves both shared pools usable and must not surface a
+	// checkpoint failure from the pinned reader as a collector error.
+	if err := shared.Close(); err != nil {
+		t.Fatalf("shared close under a pinned reader: %v", err)
+	}
+	_ = rows.Close()
+	_ = reader.Close()
+
+	if _, err := write.ExecContext(ctx, `INSERT INTO meta (key, value) VALUES ('shared-lease-probe', '1') ON CONFLICT (key) DO UPDATE SET value = '1'`); err != nil {
+		t.Fatalf("shared pools were closed by the collector lease: %v", err)
+	}
+	probeRows, err := read.QueryContext(ctx, `SELECT source_id FROM collector_cursors`)
+	if err != nil {
+		t.Fatalf("shared read pool was closed by the collector lease: %v", err)
+	}
+	_ = probeRows.Close()
+}
+
+func TestSharedCheckpointSerializesWithConcurrentSaves(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "state.db")
+	store, err := state.Open(path)
+	if err != nil {
+		t.Fatalf("open state: %v", err)
+	}
+	defer store.Close()
+	write, read := store.Pools()
+	shared, err := OpenCursorStore(Pools{Write: write, Read: read, Path: path})
+	if err != nil {
+		t.Fatalf("open shared collector store: %v", err)
+	}
+	defer shared.Close()
+
+	var wait sync.WaitGroup
+	errs := make(chan error, 64)
+	for worker := range 16 {
+		wait.Add(3)
+		go func() {
+			defer wait.Done()
+			// Concurrent run stop-receipt writes use the same single-writer pool.
+			if _, err := write.ExecContext(ctx, `INSERT INTO meta (key, value) VALUES (?, '1') ON CONFLICT (key) DO UPDATE SET value = '1'`, fmt.Sprintf("receipt-%d", worker)); err != nil {
+				errs <- err
+			}
+		}()
+		go func() {
+			defer wait.Done()
+			if _, err := shared.Checkpoint(ctx); err != nil {
+				errs <- err
+			}
+		}()
+		go func() {
+			defer wait.Done()
+			if err := shared.Save(ctx, testCursor(fmt.Sprintf("source-%d", worker), int64(worker+1), 1), 0, nil); err != nil {
+				errs <- err
+			}
+		}()
+	}
+	wait.Wait()
+	close(errs)
+	for err := range errs {
+		t.Fatalf("shared checkpoint saturated the writer: %v", err)
 	}
 }

@@ -98,7 +98,7 @@ func TestEngineDoesNotSettleOutboxOnInvalid2xxAck(t *testing.T) {
 	}))
 	defer server.Close()
 
-	store, err := openTestCursorStore(t, filepath.Join(t.TempDir(), "collector.db"))
+	store, err := openTestCursorStore(t, filepath.Join(t.TempDir(), "state.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -232,7 +232,7 @@ func TestEnginePersistsDurableBlockOnPermanentRejectAndAuthFailure(t *testing.T)
 			}))
 			defer server.Close()
 
-			store, err := openTestCursorStore(t, filepath.Join(t.TempDir(), "collector.db"))
+			store, err := openTestCursorStore(t, filepath.Join(t.TempDir(), "state.db"))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -477,7 +477,7 @@ func (u *stalledUploader) Upload(ctx context.Context, _ EncodedBatch) error {
 // P2-1: Stalled HTTP uploads MUST NOT starve authoritative discovery across
 // rescan ticker periods.
 func TestStalledUploadsDoNotBlockAuthoritativeDiscovery(t *testing.T) {
-	store, err := openTestCursorStore(t, filepath.Join(t.TempDir(), "collector.db"))
+	store, err := openTestCursorStore(t, filepath.Join(t.TempDir(), "state.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -589,7 +589,7 @@ func TestFlushRecoveryKeepsBatchDurablyBlockedOnTransientOrInvalidAck(t *testing
 	}))
 	defer server.Close()
 
-	store, err := openTestCursorStore(t, filepath.Join(t.TempDir(), "collector.db"))
+	store, err := openTestCursorStore(t, filepath.Join(t.TempDir(), "state.db"))
 	if err != nil {
 		t.Fatal(err)
 	}

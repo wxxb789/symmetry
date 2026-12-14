@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 	"unsafe"
@@ -317,4 +318,81 @@ func waitPipeHealth(t *testing.T, endpoint Endpoint) {
 		time.Sleep(10 * time.Millisecond)
 	}
 	t.Fatal("pipe endpoint did not become ready")
+}
+
+// Concurrent deadline updates and Close must never race a timer callback
+// against CloseHandle: every callback re-checks closed under deadlineMu, and
+// Close waits for in-flight I/O before closing the handle. Run with -race.
+func TestPipeConnConcurrentDeadlinesAndCloseAreRaceFree(t *testing.T) {
+	dir := t.TempDir()
+	endpoint, err := Resolve(filepath.Join(dir, "state.db"), "serve")
+	if err != nil {
+		t.Fatalf("resolve: %v", err)
+	}
+	listener, err := endpoint.Listen(windowsLeader(t, dir))
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	defer listener.Close()
+
+	accepted := make(chan net.Conn, 1)
+	go func() {
+		conn, err := listener.Accept()
+		if err == nil {
+			accepted <- conn
+		}
+	}()
+	clientConn, err := endpoint.Dial(context.Background())
+	if err != nil {
+		t.Fatalf("dial: %v", err)
+	}
+	serverConn := <-accepted
+	if serverConn == nil {
+		t.Fatal("accept failed")
+	}
+
+	conns := []net.Conn{clientConn, serverConn}
+	var wait sync.WaitGroup
+	for _, conn := range conns {
+		wait.Add(5)
+		go func() {
+			defer wait.Done()
+			for index := 0; index < 200; index++ {
+				_ = conn.SetReadDeadline(time.Now().Add(time.Duration(index%4) * time.Millisecond))
+				_ = conn.SetReadDeadline(time.Now().Add(-time.Millisecond))
+			}
+		}()
+		go func() {
+			defer wait.Done()
+			for index := 0; index < 200; index++ {
+				_ = conn.SetWriteDeadline(time.Now().Add(time.Duration(index%3) * time.Millisecond))
+				_ = conn.SetWriteDeadline(time.Time{})
+			}
+		}()
+		go func() {
+			defer wait.Done()
+			buf := make([]byte, 64)
+			for {
+				if _, err := conn.Read(buf); err != nil {
+					return
+				}
+			}
+		}()
+		go func() {
+			defer wait.Done()
+			for {
+				if _, err := conn.Write([]byte("frame")); err != nil {
+					return
+				}
+			}
+		}()
+		go func() {
+			defer wait.Done()
+			time.Sleep(time.Duration(5+len(conns)) * time.Millisecond)
+			_ = conn.Close()
+			_ = conn.SetReadDeadline(time.Now())
+			_ = conn.SetWriteDeadline(time.Now())
+		}()
+	}
+	wait.Wait()
 }
