@@ -128,7 +128,7 @@ func TestR2_P1_3_TerminalRejectNeverSkipsNormalMultiRecordDelta(t *testing.T) {
 	}
 	provider := &stubProvider{
 		ref: ref,
-		parse: func(_ context.Context, _ SourceRef, cur SourceCursor) (ParseDelta, error) {
+		parse: func(_ context.Context, _ SourceRef, cur SourceCursor, _ *PollBudget) (ParseDelta, error) {
 			if cur.CommittedOffset == 0 {
 				return ParseDelta{
 					IncarnationSeq:      1,
@@ -288,7 +288,7 @@ func TestR2_P1_7_SafeIntegerCeilingAndWireSeedProvenance(t *testing.T) {
 	uploader := &flakyUploader{}
 	provider := &stubProvider{
 		ref: ref,
-		parse: func(context.Context, SourceRef, SourceCursor) (ParseDelta, error) {
+		parse: func(context.Context, SourceRef, SourceCursor, *PollBudget) (ParseDelta, error) {
 			return ParseDelta{
 				IncarnationSeq: 1,
 				NextOffset:     64,
@@ -384,8 +384,8 @@ func TestR2_P2_1_PollBudgetEnforcedAcrossMultiPageSync(t *testing.T) {
 	uploader := uploaderFunc(func(context.Context, EncodedBatch) error { return nil })
 	provider := &stubProvider{
 		ref: ref,
-		parse: func(ctx context.Context, ref SourceRef, cur SourceCursor) (ParseDelta, error) {
-			scan, err := ScanJSONL(ctx, ref.Path, cur)
+		parse: func(ctx context.Context, ref SourceRef, cur SourceCursor, budget *PollBudget) (ParseDelta, error) {
+			scan, err := ScanJSONLBudget(ctx, ref.Path, cur, budget)
 			if err != nil {
 				return ParseDelta{}, err
 			}
@@ -466,7 +466,7 @@ func TestR2_P2_2_SplitRecordRevocationReadmissionNoDuplicateTurns(t *testing.T) 
 	}
 	provider := &stubProvider{
 		ref: ref,
-		parse: func(_ context.Context, _ SourceRef, cur SourceCursor) (ParseDelta, error) {
+		parse: func(_ context.Context, _ SourceRef, cur SourceCursor, _ *PollBudget) (ParseDelta, error) {
 			if cur.CommittedOffset == 0 {
 				return ParseDelta{
 					IncarnationSeq: 1,

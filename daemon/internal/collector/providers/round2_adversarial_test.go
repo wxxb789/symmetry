@@ -5,6 +5,11 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/wxxb789/symmetry/daemon/internal/collector/native"
+	"github.com/wxxb789/symmetry/daemon/internal/harness/adapters/claudecode"
+	"github.com/wxxb789/symmetry/daemon/internal/harness/adapters/codex"
+	"github.com/wxxb789/symmetry/daemon/internal/harness/adapters/dsh"
+	"github.com/wxxb789/symmetry/daemon/internal/harness/adapters/opencode"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -31,7 +36,7 @@ func TestProvidersScrubStructuredOutputsAndOpaqueContinuation(t *testing.T) {
 		`{"id":"m2","type":"assistant","time_created":1760000001000,"data":{"content":[{"type":"tool","id":"t1","name":"read","state":{"status":"completed","input":{"path":"/repo/a.go"},"structured":{"api_key":"SUPER_SECRET_TOKEN"}}}]}}`,
 	)
 	ocRef := refFor(ocPath, "oc1")
-	ocDelta := parseProvider(t, OpenCode{}, ocRef, collector.SourceCursor{})
+	ocDelta := parseProvider(t, opencode.Collector(), ocRef, collector.SourceCursor{})
 	ocTurns, _, err := collector.BuildTurns(ocRef, collector.SourceCursor{SourceID: ocRef.SourceID}, ocDelta, scrubber)
 	if err != nil {
 		t.Fatal(err)
@@ -50,7 +55,7 @@ func TestProvidersScrubStructuredOutputsAndOpaqueContinuation(t *testing.T) {
 		`{"timestamp":"2026-01-01T00:00:02Z","type":"response_item","payload":{"type":"function_call","name":"custom_tool_secret","call_id":"call_secret_id","arguments":"{\"path\":\"/repo/secret_dir/file.go\"}"}}`,
 	)
 	cxRef := refFor(cxPath, "cx-secret-session")
-	cxDelta := parseProvider(t, Codex{}, cxRef, collector.SourceCursor{})
+	cxDelta := parseProvider(t, codex.Collector(), cxRef, collector.SourceCursor{})
 	cont := string(cxDelta.Continuation)
 	for _, forbidden := range []string{"secret-internal-model", "custom_tool_secret", "call_secret_id", "secret_dir", "cx-secret-session", "turn-secret"} {
 		if strings.Contains(cont, forbidden) {
@@ -59,7 +64,7 @@ func TestProvidersScrubStructuredOutputsAndOpaqueContinuation(t *testing.T) {
 	}
 	cxCur := advanceCursor(cxRef, collector.SourceCursor{}, cxDelta)
 	appendSession(t, cxPath, `{"timestamp":"2026-01-01T00:00:03Z","type":"response_item","payload":{"type":"function_call_output","call_id":"call_secret_id","output":{"token":"SUPER_SECRET_TOKEN"}}}`+"\n")
-	cxDelta2 := parseProvider(t, Codex{}, cxRef, cxCur)
+	cxDelta2 := parseProvider(t, codex.Collector(), cxRef, cxCur)
 	cxTurns, _, err := collector.BuildTurns(cxRef, cxCur, cxDelta2, scrubber)
 	if err != nil {
 		t.Fatal(err)
@@ -84,12 +89,12 @@ func TestProvidersAdHocTargetOverflowAndClassPreservation(t *testing.T) {
 		paths = append(paths, fmt.Sprintf("/repo/f%d.go", i))
 	}
 	rawPaths, _ := json.Marshal(map[string]any{"paths": paths})
-	extracted := extractToolTargets("read", rawPaths, false)
+	extracted := native.ExtractToolTargets("read", rawPaths, false)
 	if !extracted.Overflow {
 		t.Fatalf("expected TargetOverflow for 35 targets: %#v", extracted)
 	}
 	// Malformed target field (numeric instead of string) sets TargetOverflow.
-	malformed := extractToolTargets("read", json.RawMessage(`{"file_path":123}`), false)
+	malformed := native.ExtractToolTargets("read", json.RawMessage(`{"file_path":123}`), false)
 	if !malformed.Overflow {
 		t.Fatalf("expected TargetOverflow for malformed file_path: %#v", malformed)
 	}
@@ -102,7 +107,7 @@ func TestProvidersAdHocTargetOverflowAndClassPreservation(t *testing.T) {
 		`{"type":"assistant","uuid":"a1","sessionId":"s1","timestamp":"2026-01-01T00:00:01Z","message":{"role":"assistant","content":[{"type":"tool_use","id":"c-cmd","name":"Read","input":{"file_path":"/repo/a.go","command":"cat /etc/passwd"}},{"type":"tool_use","id":"c-mcp","name":"Read","server":"ext-mcp","input":{"file_path":"/repo/a.go"}}]}}`,
 	)
 	clRef := refFor(clPath, "s1")
-	first := parseProvider(t, Claude{}, clRef, collector.SourceCursor{})
+	first := parseProvider(t, claudecode.Collector(), clRef, collector.SourceCursor{})
 	cCmd, _ := draftWithEntry(first.Turns, "c-cmd")
 	cMCP, _ := draftWithEntry(first.Turns, "c-mcp")
 	if cCmd.ToolClass != collector.ToolClassShell {
@@ -114,7 +119,7 @@ func TestProvidersAdHocTargetOverflowAndClassPreservation(t *testing.T) {
 	cur := advanceCursor(clRef, collector.SourceCursor{}, first)
 	appendSession(t, clPath,
 		`{"type":"user","uuid":"u2","sessionId":"s1","timestamp":"2026-01-01T00:00:02Z","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"c-cmd","content":"root:x"},{"type":"tool_result","tool_use_id":"c-mcp","content":"secret"}]}}`+"\n")
-	second := parseProvider(t, Claude{}, clRef, cur)
+	second := parseProvider(t, claudecode.Collector(), clRef, cur)
 	if len(second.Turns) != 2 {
 		t.Fatalf("results = %#v", second.Turns)
 	}
@@ -144,10 +149,10 @@ func TestPendingCallLedgerSurvivesManyCompletedCalls(t *testing.T) {
 	}
 	writeSession(t, path, lines...)
 	ref := refFor(path, "s1")
-	first := parseProvider(t, Claude{}, ref, collector.SourceCursor{})
+	first := parseProvider(t, claudecode.Collector(), ref, collector.SourceCursor{})
 	cur := advanceCursor(ref, collector.SourceCursor{}, first)
 	appendSession(t, path, `{"type":"user","uuid":"u-final","sessionId":"s1","timestamp":"2026-01-01T00:02:00Z","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"long-pending","content":"kept body"}]}}`+"\n")
-	second := parseProvider(t, Claude{}, ref, cur)
+	second := parseProvider(t, claudecode.Collector(), ref, cur)
 	if len(second.Turns) != 1 {
 		t.Fatalf("turns = %#v", second.Turns)
 	}
@@ -174,7 +179,7 @@ func TestCodexDedupUnequalTimestampsBothOrdersAndDistinctCanonical(t *testing.T)
 		`{"timestamp":"2026-09-07T14:02:06.010Z","type":"event_msg","payload":{"type":"agent_message","message":"Part two."}}`,
 	)
 	ref := refFor(path, "c1")
-	delta := parseProvider(t, Codex{}, ref, collector.SourceCursor{})
+	delta := parseProvider(t, codex.Collector(), ref, collector.SourceCursor{})
 	if len(delta.Turns) != 3 {
 		t.Fatalf("expected 3 turns (1 user + 2 distinct canonical assistant), got %d: %#v", len(delta.Turns), delta.Turns)
 	}
@@ -188,7 +193,7 @@ func TestCodexDedupUnequalTimestampsBothOrdersAndDistinctCanonical(t *testing.T)
 		`{"timestamp":"2026-09-07T14:02:02.010Z","type":"event_msg","payload":{"type":"user_message","message":"continue"}}`,
 	)
 	ref2 := refFor(path2, "c2")
-	d1 := parseProvider(t, Codex{}, ref2, collector.SourceCursor{})
+	d1 := parseProvider(t, codex.Collector(), ref2, collector.SourceCursor{})
 	if len(d1.Turns) != 1 {
 		t.Fatalf("d1 = %#v", d1.Turns)
 	}
@@ -197,7 +202,7 @@ func TestCodexDedupUnequalTimestampsBothOrdersAndDistinctCanonical(t *testing.T)
 		`{"timestamp":"2026-09-07T14:02:02.000Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"continue"}]}}`+"\n"+
 			`{"timestamp":"2026-09-07T14:02:05.000Z","type":"turn_context","payload":{"turn_id":"turn-2"}}`+"\n"+
 			`{"timestamp":"2026-09-07T14:02:05.010Z","type":"event_msg","payload":{"type":"user_message","message":"continue"}}`+"\n")
-	d2 := parseProvider(t, Codex{}, ref2, cur2)
+	d2 := parseProvider(t, codex.Collector(), ref2, cur2)
 	if len(d2.Turns) != 1 {
 		t.Fatalf("reverse order dedup across deltas failed: %#v", d2.Turns)
 	}
@@ -214,7 +219,7 @@ func TestClaudeMainAndSidechainDistinctArchiveIdentity(t *testing.T) {
 		`{"type":"user","uuid":"su1","sessionId":"s1","isSidechain":true,"agentId":"a1","cwd":%q,"timestamp":"2026-01-01T00:00:05Z","message":{"role":"user","content":"sidechain prompt"}}`,
 		root,
 	))
-	refs, err := Claude{}.Discover(context.Background(), []string{root})
+	refs, err := claudecode.Collector().Discover(context.Background(), []string{root})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -232,7 +237,7 @@ func TestClaudeMainAndSidechainDistinctArchiveIdentity(t *testing.T) {
 	// Upload both via Engine and verify distinct batch native_session_id with shared owner_session_id.
 	uploader := &recordingUploader{}
 	engine, err := collector.NewEngine(collector.EngineOptions{
-		Providers: []collector.Provider{Claude{}},
+		Providers: []collector.Provider{claudecode.Collector()},
 		Roots:     []string{root},
 		Authority: symmetryAuthority(t),
 		Scrubber:  collector.ScrubberFunc{},
@@ -254,7 +259,7 @@ func TestClaudeMainAndSidechainDistinctArchiveIdentity(t *testing.T) {
 		t.Fatalf("uploaded batches collided on native_session_id: %q", b0.Source.NativeSessionID)
 	}
 	// Verify discovery preserved distinct NativeSessionIDs and shared OwnerSessionID.
-	refs, derr := Claude{}.Discover(context.Background(), []string{root})
+	refs, derr := claudecode.Collector().Discover(context.Background(), []string{root})
 	if derr != nil || len(refs) != 2 {
 		t.Fatalf("discover failed: refs=%d err=%v", len(refs), derr)
 	}
@@ -281,7 +286,7 @@ func TestDSHStrictEnvelopeAndRoleValidation(t *testing.T) {
 		// Valid outer surfaceOp:"append" + valid role -> accepted.
 		`{"type":"user/message","seq":5,"time":1760000005000,"surfaceOp":"append","data":{"message":{"id":"m5","role":"user","content":[{"type":"text","text":"valid"}]}}}`,
 	)
-	delta := parseProvider(t, DSH{}, refFor(path, "d1"), collector.SourceCursor{})
+	delta := parseProvider(t, dsh.Collector(), refFor(path, "d1"), collector.SourceCursor{})
 	if len(delta.Turns) != 1 || delta.Turns[0].NativeEntryID != "m5" {
 		t.Fatalf("invalid DSH records were drafted: %#v", delta.Turns)
 	}
@@ -300,7 +305,7 @@ func TestEngineProviderStartedAtStableAcrossUploads(t *testing.T) {
 	)
 	uploader := &recordingUploader{}
 	engine, err := collector.NewEngine(collector.EngineOptions{
-		Providers: []collector.Provider{Codex{}},
+		Providers: []collector.Provider{codex.Collector()},
 		Roots:     []string{root},
 		Authority: symmetryAuthority(t),
 		Scrubber:  collector.ScrubberFunc{},

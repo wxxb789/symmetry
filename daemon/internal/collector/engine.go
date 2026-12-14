@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"maps"
 	"sort"
 	"sync"
 	"time"
@@ -33,6 +32,9 @@ type EngineOptions struct {
 	RescanInterval time.Duration
 	Hints          <-chan struct{}
 	OnError        func(error)
+	// OnQuarantine receives one plaintext-free receipt per deterministically
+	// quarantined draft. When nil the receipt is reported through OnError.
+	OnQuarantine func(QuarantineRequest)
 }
 
 type Engine struct {
@@ -48,6 +50,7 @@ type Engine struct {
 	rescanInterval time.Duration
 	hints          <-chan struct{}
 	onError        func(error)
+	onQuarantine   func(QuarantineRequest)
 	passGate       chan struct{}
 	discoverGate   chan struct{}
 	uploadGate     chan struct{}
@@ -93,11 +96,22 @@ func NewEngine(options EngineOptions) (*Engine, error) {
 		rescanInterval: interval,
 		hints:          options.Hints,
 		onError:        onError,
+		onQuarantine:   options.OnQuarantine,
 		passGate:       gate,
 		discoverGate:   discoverGate,
 		uploadGate:     uploadGate,
 		sourceLocks:    make(map[string]*sync.Mutex),
 	}, nil
+}
+
+// reportQuarantine surfaces one plaintext-free quarantine receipt without
+// letting a single poisoned record stall the source.
+func (e *Engine) reportQuarantine(request QuarantineRequest) {
+	if e.onQuarantine != nil {
+		e.onQuarantine(request)
+		return
+	}
+	e.onError(quarantineError(request))
 }
 
 // lockSource serializes outbox stage mutations, discard/reconciliation, and
@@ -463,70 +477,6 @@ func stageMatchesAuthorization(stage OutboxStage, auth Authorization) bool {
 	return true
 }
 
-// reconciledAckedCursor constructs the exact cursor advancement reflecting
-// batches already acknowledged by Control before a stage was revoked, including
-// the acknowledged turn coordinates and the source-consumption watermark
-// (byte offset + digests for JSONL, or committed row ledger for snapshots) so a
-// later pass under a different binding resumes strictly after the accepted
-// prefix instead of re-emitting already-acknowledged turns.
-func reconciledAckedCursor(stage OutboxStage) *SourceCursor {
-	if stage.Acked <= 0 || stage.Acked > len(stage.Batches) {
-		return nil
-	}
-	idx := stage.Acked - 1
-	lastAcked := stage.Batches[idx]
-	reconciled := cloneCursor(stage.BaseCursor)
-	reconciled.SourceID = stage.SourceID
-	if stage.Cursor.FileID != "" {
-		reconciled.FileID = stage.Cursor.FileID
-	}
-	if lastAcked.IncarnationSeq > reconciled.IncarnationSeq {
-		reconciled.IncarnationSeq = lastAcked.IncarnationSeq
-		reconciled.LastTurnSeq = lastAcked.LastTurnSeq
-		reconciled.CommittedOffset = 0
-		reconciled.PrefixSHA256 = ""
-		reconciled.TailSHA256 = ""
-		reconciled.Continuation = nil
-		reconciled.SplitCheckpoint = nil
-	} else if lastAcked.IncarnationSeq == reconciled.IncarnationSeq && lastAcked.LastTurnSeq > reconciled.LastTurnSeq {
-		reconciled.LastTurnSeq = lastAcked.LastTurnSeq
-	}
-	if idx < len(stage.BatchWatermarks) {
-		wm := stage.BatchWatermarks[idx]
-		if wm.HasOffset {
-			reconciled.CommittedOffset = wm.Offset
-			reconciled.PrefixSHA256 = wm.PrefixSHA
-			reconciled.TailSHA256 = wm.TailSHA
-		}
-		if len(wm.RowDigests) > 0 {
-			reconciled.RowDigests = maps.Clone(wm.RowDigests)
-		}
-		if wm.HasCont {
-			if len(wm.Continuation) > 0 {
-				reconciled.Continuation = append([]byte(nil), wm.Continuation...)
-			} else {
-				reconciled.Continuation = nil
-			}
-		}
-		if wm.Split != nil {
-			copied := *wm.Split
-			reconciled.SplitCheckpoint = &copied
-		} else {
-			reconciled.SplitCheckpoint = nil
-		}
-		if wm.Session != nil {
-			copied := *wm.Session
-			reconciled.Session = &copied
-			return &reconciled
-		}
-	}
-	if stage.Cursor.Session != nil {
-		copied := *stage.Cursor.Session
-		reconciled.Session = &copied
-	}
-	return &reconciled
-}
-
 func bindingMatches(staged, current Binding) bool {
 	if staged.Origin == "" {
 		return true
@@ -633,7 +583,7 @@ func (e *Engine) syncSource(ctx context.Context, provider Provider, ref SourceRe
 
 	// P2-1: Enforce ONE shared 64 MiB byte budget across all parser pages
 	// within this Sync poll for this source.
-	pollCtx, budget := withPollBudget(ctx, MaxLocalReadBytes)
+	budget := NewPollBudget(MaxLocalReadBytes)
 	for range maxDrainPasses {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -652,7 +602,7 @@ func (e *Engine) syncSource(ctx context.Context, provider Provider, ref SourceRe
 		if !ok {
 			cursor = SourceCursor{SourceID: ref.SourceID}
 		}
-		delta, err := provider.ParseIncremental(pollCtx, ref, cursor)
+		delta, err := provider.ParseIncremental(ctx, ref, cursor, budget)
 		if err != nil {
 			if errors.Is(err, ErrSourceIdentityMismatch) {
 				// P1-1: The file identity or header changed after discovery.
@@ -684,11 +634,17 @@ func (e *Engine) syncSource(ctx context.Context, provider Provider, ref SourceRe
 		if err := e.refreshSecretsBeforeSource(); err != nil {
 			return err
 		}
-		turns, marks, state, err := buildTurnsWithWatermarks(ref, cursor, delta, e.scrubber)
+		turns, marks, state, quarantined, err := buildTurnsWithWatermarks(ref, cursor, delta, e.scrubber)
 		if err != nil {
 			return err
 		}
-		session := mergeSession(cursor.Session, delta.Session, ref, e.scrubber)
+		for _, request := range quarantined {
+			e.reportQuarantine(request)
+		}
+		session, err := mergeSession(cursor.Session, delta.Session, ref, e.scrubber)
+		if err != nil {
+			return err
+		}
 		next := SourceCursor{
 			SourceID:         ref.SourceID,
 			IncarnationState: state,
@@ -701,17 +657,23 @@ func (e *Engine) syncSource(ctx context.Context, provider Provider, ref SourceRe
 		// Account for source bytes consumed in this page against the single
 		// 64 MiB per-Sync poll budget.
 		if delta.Rewritten {
-			budget.add(delta.NextOffset)
+			budget.Add(delta.NextOffset)
 		} else if delta.NextOffset > cursor.CommittedOffset {
-			budget.add(delta.NextOffset - cursor.CommittedOffset)
+			budget.Add(delta.NextOffset - cursor.CommittedOffset)
 		}
-		budgetExhausted := delta.LocalBudgetStopped || delta.OversizedSingleLine || (budget.consumed > 0 && budget.remaining() <= 0)
+		budgetExhausted := delta.LocalBudgetStopped || delta.OversizedSingleLine || (budget.Started() && budget.Remaining() <= 0)
 		if len(turns) > 0 {
-			sourceForRange := func(firstIdx, lastIdx int) BatchSource {
-				batchSession := sessionForTurnRange(cursor.Session, session, marks, firstIdx, lastIdx, len(turns), ref, e.scrubber)
-				src := batchSourceOf(ref, batchSession, state.IncarnationSeq, e.scrubber)
+			sourceForRange := func(firstIdx, lastIdx int) (BatchSource, error) {
+				batchSession, err := sessionForTurnRange(cursor.Session, session, marks, firstIdx, lastIdx, len(turns), ref, e.scrubber)
+				if err != nil {
+					return BatchSource{}, err
+				}
+				src, err := batchSourceOf(ref, batchSession, state.IncarnationSeq, e.scrubber)
+				if err != nil {
+					return BatchSource{}, err
+				}
 				src.InstanceID = e.instanceID
-				return src
+				return src, nil
 			}
 			isolatedOversized := isIsolatedOversizedDelta(delta, marks)
 			batches, err := encodeIngestBatchesAtomicWithSource(sourceForRange, state.IncarnationSeq, turns, marks)
@@ -738,6 +700,7 @@ func (e *Engine) syncSource(ctx context.Context, provider Provider, ref SourceRe
 						} else {
 							skipNext.Continuation = nil
 						}
+						skipNext.Deferred = cloneDeferred(delta.RetiredDeferred)
 					}
 					if saveErr := e.cursors.Save(ctx, skipNext, cursor.Revision); saveErr != nil {
 						return fmt.Errorf("save cursor after skipping oversized line: %w", saveErr)
@@ -754,7 +717,7 @@ func (e *Engine) syncSource(ctx context.Context, provider Provider, ref SourceRe
 				return fmt.Errorf("watermark: %w", err)
 			}
 			markOversizedBatchProvenance(delta, turns, marks, batches, watermarks)
-			if err := e.stageAndUpload(ctx, ref, authorization, cursor, next, batches, watermarks, isolatedOversized, delta.RetiredContinuation, delta.HasRetiredCont, uploadInline); err != nil {
+			if err := e.stageAndUpload(ctx, ref, authorization, cursor, next, batches, watermarks, isolatedOversized, delta.RetiredContinuation, delta.RetiredDeferred, delta.HasRetiredCont, uploadInline); err != nil {
 				return err
 			}
 			if !uploadInline {
@@ -795,6 +758,7 @@ func (e *Engine) stageAndUpload(
 	watermarks []BatchWatermark,
 	oversizedSingleLine bool,
 	retiredCont json.RawMessage,
+	retiredDeferred []DeferredSegment,
 	hasRetiredCont bool,
 	uploadInline bool,
 ) error {
@@ -817,6 +781,7 @@ func (e *Engine) stageAndUpload(
 		BatchWatermarks:     watermarks,
 		OversizedSingleLine: oversizedSingleLine,
 		RetiredContinuation: append([]byte(nil), retiredCont...),
+		RetiredDeferred:     cloneDeferred(retiredDeferred),
 		HasRetiredCont:      hasRetiredCont,
 	}
 	if err := e.cursors.StageOutbox(ctx, stage, previous.Revision); err != nil {

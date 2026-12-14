@@ -6,6 +6,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/wxxb789/symmetry/daemon/internal/harness/adapters/claudecode"
+	"github.com/wxxb789/symmetry/daemon/internal/harness/adapters/codex"
+	"github.com/wxxb789/symmetry/daemon/internal/harness/adapters/opencode"
 	"os"
 	"path/filepath"
 	"strings"
@@ -52,7 +55,7 @@ func TestRealProviderDiscoveryOpaqueSourceIDZeroPathCanaryInOutboxAndCursor(t *t
 	}
 
 	// Verify real Discover produces opaque SourceID and keeps Path transient.
-	refs, err := Claude{}.Discover(context.Background(), []string{logDir})
+	refs, err := claudecode.Collector().Discover(context.Background(), []string{logDir})
 	if err != nil || len(refs) != 1 {
 		t.Fatalf("Discover failed: refs=%#v err=%v", refs, err)
 	}
@@ -69,7 +72,7 @@ func TestRealProviderDiscoveryOpaqueSourceIDZeroPathCanaryInOutboxAndCursor(t *t
 	store := collector.NewMemoryCursorStore()
 	failOnce := &failAtAttemptUploader{failAt: 1}
 	engine, err := collector.NewEngine(collector.EngineOptions{
-		Providers: []collector.Provider{Claude{}},
+		Providers: []collector.Provider{claudecode.Collector()},
 		Roots:     []string{logDir},
 		Authority: auth,
 		Scrubber:  scrubber,
@@ -176,7 +179,7 @@ func TestPartialAckRevocationMultiDraftRecordAndCrossBatchToolContinuation(t *te
 		})
 		uploader := &failAtAttemptUploader{failAt: 2}
 		engine, err := collector.NewEngine(collector.EngineOptions{
-			Providers: []collector.Provider{Claude{}},
+			Providers: []collector.Provider{claudecode.Collector()},
 			Roots:     []string{root},
 			Authority: auth,
 			Scrubber:  collector.ScrubberFunc{},
@@ -262,7 +265,7 @@ func TestPartialAckRevocationMultiDraftRecordAndCrossBatchToolContinuation(t *te
 		})
 		uploader := &failAtAttemptUploader{failAt: 2}
 		engine, err := collector.NewEngine(collector.EngineOptions{
-			Providers: []collector.Provider{OpenCode{}},
+			Providers: []collector.Provider{opencode.Collector()},
 			Roots:     []string{root},
 			Authority: auth,
 			Scrubber:  collector.ScrubberFunc{},
@@ -338,7 +341,7 @@ func TestIncompleteFirstOpenCodeSnapshotSkipsCursorAndBaseline(t *testing.T) {
 	uploader := &recordingUploader{}
 	var reported []error
 	engine, err := collector.NewEngine(collector.EngineOptions{
-		Providers: []collector.Provider{OpenCode{}},
+		Providers: []collector.Provider{opencode.Collector()},
 		Roots:     []string{root},
 		Authority: symmetryAuthority(t),
 		Scrubber:  collector.ScrubberFunc{},
@@ -355,7 +358,7 @@ func TestIncompleteFirstOpenCodeSnapshotSkipsCursorAndBaseline(t *testing.T) {
 	if len(uploader.batches) != 0 {
 		t.Fatalf("incomplete first snapshot uploaded turns: %d", len(uploader.batches))
 	}
-	refs, err := OpenCode{}.Discover(ctx, []string{root})
+	refs, err := opencode.Collector().Discover(ctx, []string{root})
 	if err != nil || len(refs) != 1 {
 		t.Fatalf("discover failed: %#v err=%v", refs, err)
 	}
@@ -437,12 +440,12 @@ func TestCodexUnifiedPairingQueueNeverDoubleSuppressesOrDuplicates(t *testing.T)
 	writeSession(t, path, lines...)
 	ref := refFor(path, "c-q1")
 
-	p1 := parseProvider(t, Codex{}, ref, collector.SourceCursor{})
+	p1 := parseProvider(t, codex.Collector(), ref, collector.SourceCursor{})
 	if !p1.More || len(p1.Turns) != 0 {
 		t.Fatalf("page 1 expected More=true and 0 eager turns: more=%v turns=%d", p1.More, len(p1.Turns))
 	}
 	cur1 := advanceCursor(ref, collector.SourceCursor{}, p1)
-	p2 := parseProvider(t, Codex{}, ref, cur1)
+	p2 := parseProvider(t, codex.Collector(), ref, cur1)
 	if p2.More {
 		t.Fatalf("page 2 expected EOF: %#v", p2)
 	}
@@ -461,14 +464,14 @@ func TestCodexUnifiedPairingQueueNeverDoubleSuppressesOrDuplicates(t *testing.T)
 		`{"timestamp":"2026-09-07T14:02:03Z","type":"event_msg","payload":{"type":"user_message","message":"single-native-msg"}}`,
 	)
 	refPoll := refFor(pathPoll, "c-q2")
-	poll1 := parseProvider(t, Codex{}, refPoll, collector.SourceCursor{})
+	poll1 := parseProvider(t, codex.Collector(), refPoll, collector.SourceCursor{})
 	if len(poll1.Turns) != 1 || poll1.Turns[0].Content != "single-native-msg" {
 		t.Fatalf("poll 1 turns = %#v", poll1.Turns)
 	}
 	appendSession(t, pathPoll,
 		`{"timestamp":"2026-09-07T14:02:04Z","type":"response_item","payload":{"type":"message","role":"user","id":"canon-dup-check","content":[{"type":"input_text","text":"single-native-msg"}]}}`+"\n",
 	)
-	poll2 := parseProvider(t, Codex{}, refPoll, advanceCursor(refPoll, collector.SourceCursor{}, poll1))
+	poll2 := parseProvider(t, codex.Collector(), refPoll, advanceCursor(refPoll, collector.SourceCursor{}, poll1))
 	if len(poll2.Turns) != 0 {
 		t.Fatalf("later matching canonical after EOF fallback published duplicate turn: %#v", poll2.Turns)
 	}

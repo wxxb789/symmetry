@@ -2,6 +2,7 @@ package collector
 
 import (
 	"encoding/json"
+	"errors"
 	"strings"
 )
 
@@ -17,14 +18,16 @@ type truncationMetadata struct {
 // incarnation-bound turn sequence. It returns the cursor state that becomes
 // durable only after every emitted batch is acknowledged. Timestamps never
 // fall back to the wall clock: replaying an unchanged source must reproduce
-// byte-identical batches.
+// byte-identical batches. Deterministically unscubbable drafts are skipped and
+// the watermark still advances; the engine entry point surfaces the
+// corresponding quarantine receipts.
 func BuildTurns(
 	ref SourceRef,
 	cursor SourceCursor,
 	delta ParseDelta,
 	scrubber Scrubber,
 ) ([]CollectedTurn, IncarnationState, error) {
-	turns, _, state, err := buildTurnsWithWatermarks(ref, cursor, delta, scrubber)
+	turns, _, state, _, err := buildTurnsWithWatermarks(ref, cursor, delta, scrubber)
 	return turns, state, err
 }
 
@@ -35,6 +38,7 @@ type turnSourceMark struct {
 	tailSHA         string
 	recordDigest    string
 	continuation    json.RawMessage
+	deferredQueue   []DeferredSegment
 	session         *CollectedSession
 	deferred        bool
 	rowKey          string
@@ -46,12 +50,12 @@ func buildTurnsWithWatermarks(
 	cursor SourceCursor,
 	delta ParseDelta,
 	scrubber Scrubber,
-) ([]CollectedTurn, []turnSourceMark, IncarnationState, error) {
+) ([]CollectedTurn, []turnSourceMark, IncarnationState, []QuarantineRequest, error) {
 	if scrubber == nil {
-		return nil, nil, IncarnationState{}, ErrScrubberRequired
+		return nil, nil, IncarnationState{}, nil, ErrScrubberRequired
 	}
 	if err := validateSourceIdentityCaps(ref); err != nil {
-		return nil, nil, IncarnationState{}, err
+		return nil, nil, IncarnationState{}, nil, err
 	}
 	fallbackTime := normalizeTimestamp(delta.FallbackTime, ref.ModifiedAt)
 	incarnation := delta.IncarnationSeq
@@ -88,44 +92,87 @@ func buildTurnsWithWatermarks(
 	seq := startSeq
 	turns := make([]CollectedTurn, 0, len(delta.Turns))
 	marks := make([]turnSourceMark, 0, len(delta.Turns))
-	for _, draft := range delta.Turns {
+	quarantined := make([]QuarantineRequest, 0)
+	for draftIndex, draft := range delta.Turns {
 		if !draft.Role.Valid() {
 			continue
 		}
-		content, payload, files, sha, scrubbedFullSHA, scopeOmitted, truncated, omittedBytes := prepareTurn(ref, draft, scrubber)
-		if strings.TrimSpace(content) == "" && len(payload) == 0 {
+		prepared, scrubErr := prepareTurn(ref, draft, scrubber)
+		if scrubErr != nil {
+			if errors.Is(scrubErr, ErrScrubTransient) {
+				return nil, nil, IncarnationState{}, nil, scrubErr
+			}
+			quarantined = append(quarantined, newQuarantineRequest(ref, draft, incarnation, seq+1, "deterministic_scrub_failure"))
+			continue
+		}
+		if strings.TrimSpace(prepared.content) == "" && len(prepared.payload) == 0 {
 			continue
 		}
 		if splitSkipRemaining > 0 && draftMatchesSplitCheckpoint(draft, activeSplit) {
 			splitSkipRemaining--
 			continue
 		}
+		entryID, quarantinedDraft, metaErr := scrubDraftField(scrubber, draft.NativeEntryID, MaxEntryIDBytes)
+		if metaErr != nil {
+			return nil, nil, IncarnationState{}, nil, metaErr
+		}
+		if quarantinedDraft {
+			quarantined = append(quarantined, newQuarantineRequest(ref, draft, incarnation, seq+1, "deterministic_scrub_failure"))
+			continue
+		}
+		parentID, quarantinedDraft, metaErr := scrubDraftField(scrubber, draft.ParentEntryID, MaxEntryIDBytes)
+		if metaErr != nil {
+			return nil, nil, IncarnationState{}, nil, metaErr
+		}
+		if quarantinedDraft {
+			quarantined = append(quarantined, newQuarantineRequest(ref, draft, incarnation, seq+1, "deterministic_scrub_failure"))
+			continue
+		}
+		model, quarantinedDraft, metaErr := scrubDraftField(scrubber, draft.Model, MaxModelBytes)
+		if metaErr != nil {
+			return nil, nil, IncarnationState{}, nil, metaErr
+		}
+		if quarantinedDraft {
+			quarantined = append(quarantined, newQuarantineRequest(ref, draft, incarnation, seq+1, "deterministic_scrub_failure"))
+			continue
+		}
+		toolName, quarantinedDraft, metaErr := scrubDraftField(scrubber, draft.ToolName, MaxToolNameBytes)
+		if metaErr != nil {
+			return nil, nil, IncarnationState{}, nil, metaErr
+		}
+		if quarantinedDraft {
+			quarantined = append(quarantined, newQuarantineRequest(ref, draft, incarnation, seq+1, "deterministic_scrub_failure"))
+			continue
+		}
 		seq++
 		occurredAt := normalizeTimestamp(draft.OccurredAt, fallbackTime)
-		scrubbedFiles := scrubPaths(scrubber, files)
-		fullDigest := scrubbedFullSHA
+		fullDigest := prepared.scrubbedFullSHA
 		if fullDigest == "" {
-			fullDigest = sha
+			fullDigest = prepared.sha
 		}
 		turns = append(turns, CollectedTurn{
 			SessionID:         safeSessionID,
 			IncarnationSeq:    incarnation,
 			TurnSeq:           seq,
-			NativeEntryID:     scrubMetadata(scrubber, draft.NativeEntryID, MaxEntryIDBytes),
-			ParentEntryID:     scrubMetadata(scrubber, draft.ParentEntryID, MaxEntryIDBytes),
+			NativeEntryID:     entryID,
+			ParentEntryID:     parentID,
 			Role:              draft.Role,
-			Model:             scrubMetadata(scrubber, draft.Model, MaxModelBytes),
-			ToolName:          scrubMetadata(scrubber, draft.ToolName, MaxToolNameBytes),
-			FilesTouched:      scrubbedFiles,
-			FilesTouchedText:  FilesTouchedText(scrubbedFiles),
-			ContentText:       content,
-			ContentSHA256:     sha,
-			StructuredPayload: payload,
-			IsImportedSeed:    importedSeed(ref, draft, incarnation, seq, fullDigest, scopeOmitted, seedDigests),
+			Model:             model,
+			ToolName:          toolName,
+			FilesTouched:      prepared.files,
+			FilesTouchedText:  FilesTouchedText(prepared.files),
+			ContentText:       prepared.content,
+			ContentSHA256:     prepared.sha,
+			StructuredPayload: prepared.payload,
+			IsImportedSeed:    importedSeed(ref, draft, incarnation, seq, fullDigest, prepared.scopeOmitted, seedDigests),
 			OccurredAt:        occurredAt,
-			ContentTruncated:  truncated,
-			OmittedBytes:      omittedBytes,
+			ContentTruncated:  prepared.truncated,
+			OmittedBytes:      prepared.omittedBytes,
 		})
+		var deferredQueue []DeferredSegment
+		if draftIndex < len(delta.TurnDeferred) {
+			deferredQueue = cloneDeferred(delta.TurnDeferred[draftIndex])
+		}
 		marks = append(marks, turnSourceMark{
 			offsetEnd:       draft.SourceOffsetEnd,
 			originOffsetEnd: draft.OriginOffsetEnd,
@@ -133,6 +180,7 @@ func buildTurnsWithWatermarks(
 			tailSHA:         draft.SourceTailSHA256,
 			recordDigest:    draft.SourceRecordDigest,
 			continuation:    draft.RecordContinuation,
+			deferredQueue:   deferredQueue,
 			session:         draft.RecordSession,
 			deferred:        draft.DeferredCheckpoint,
 			rowKey:          draft.SnapshotRowKey,
@@ -147,9 +195,24 @@ func buildTurnsWithWatermarks(
 		TailSHA256:      delta.TailSHA256,
 		LastTurnSeq:     seq,
 		Continuation:    delta.Continuation,
+		Deferred:        cloneDeferred(delta.Deferred),
 		SplitCheckpoint: nil,
 	}
-	return turns, marks, state, nil
+	return turns, marks, state, quarantined, nil
+}
+
+// scrubDraftField classifies one record-metadata scrub result. Transient
+// failures return an error so the pass halts; deterministic failures mark the
+// whole draft for quarantine so no partially scrubbed turn is emitted.
+func scrubDraftField(scrubber Scrubber, value string, max int) (string, bool, error) {
+	scrubbed, err := scrubMetadata(scrubber, value, max)
+	if err == nil {
+		return scrubbed, false, nil
+	}
+	if errors.Is(err, ErrScrubTransient) {
+		return "", false, err
+	}
+	return "", true, nil
 }
 
 func draftMatchesSplitCheckpoint(draft TurnDraft, cp *SplitRecordCheckpoint) bool {
@@ -240,33 +303,59 @@ func importedSeed(
 	return seed.UpToTurnSeq > 0 && seq <= seed.UpToTurnSeq
 }
 
-func scrubMetadata(scrubber Scrubber, value string, max int) string {
+func scrubMetadata(scrubber Scrubber, value string, max int) (string, error) {
 	if value == "" {
-		return ""
+		return "", nil
 	}
-	return truncateUTF8(scrubber.ScrubText(value), max)
+	scrubbed, err := scrubber.ScrubText(value)
+	if err != nil {
+		return "", scrubFailure("record metadata", err)
+	}
+	return truncateUTF8(scrubbed, max), nil
 }
 
-func scrubPaths(scrubber Scrubber, files []string) []string {
+func scrubPaths(scrubber Scrubber, files []string) ([]string, error) {
 	if len(files) == 0 {
-		return nil
+		return nil, nil
 	}
 	scrubbed := make([]string, 0, len(files))
 	for _, file := range files {
-		scrubbed = append(scrubbed, scrubMetadata(scrubber, file, MaxPathBytes))
+		value, err := scrubMetadata(scrubber, file, MaxPathBytes)
+		if err != nil {
+			return nil, err
+		}
+		scrubbed = append(scrubbed, value)
 	}
-	return NormalizeFilesTouched(scrubbed)
+	return NormalizeFilesTouched(scrubbed), nil
+}
+
+type preparedTurn struct {
+	content         string
+	payload         json.RawMessage
+	files           []string
+	sha             string
+	scrubbedFullSHA string
+	scopeOmitted    bool
+	truncated       bool
+	omittedBytes    int
 }
 
 func prepareTurn(
 	ref SourceRef,
 	draft TurnDraft,
 	scrubber Scrubber,
-) (content string, payload json.RawMessage, files []string, sha string, scrubbedFullSHA string, scopeOmitted bool, truncated bool, omittedBytes int) {
+) (preparedTurn, error) {
 	omitBody, verifiedFiles := adHocScopeDecision(ref, draft)
-	scopeOmitted = omitBody
-	files = verifiedFiles
-	scrubbedPayload := scrubStructured(scrubber, draft.StructuredPayload)
+	files, err := scrubPaths(scrubber, verifiedFiles)
+	if err != nil {
+		return preparedTurn{}, err
+	}
+	scrubbedPayload, err := scrubStructured(scrubber, draft.StructuredPayload)
+	if err != nil {
+		return preparedTurn{}, err
+	}
+	var content string
+	var payload json.RawMessage
 	if omitBody {
 		content = OmittedAdHocScope
 		payload = retainedOmittedPayload(scrubbedPayload)
@@ -274,24 +363,40 @@ func prepareTurn(
 		payload = scrubbedPayload
 		rawContent := sanitizeUTF8(draft.Content)
 		if rawContent != "" {
-			content = scrubber.ScrubText(rawContent)
+			scrubbed, serr := scrubber.ScrubText(rawContent)
+			if serr != nil {
+				return preparedTurn{}, scrubFailure("record content", serr)
+			}
+			content = scrubbed
 		} else if len(payload) > 0 {
 			content = string(payload)
 		}
 	}
 
 	fullScrubbed := content
+	var truncated bool
+	var omittedBytes int
 	content, truncated, omittedBytes = capContent(content, draft.Role)
-	sha = hashHex([]byte(content))
+	sha := hashHex([]byte(content))
 	if encodedPayloadBytes(payload) > MaxStructuredPayloadBytes {
 		payload = json.RawMessage(OmittedStructuredPayloadRaw)
 		truncated = true
 	}
+	scrubbedFullSHA := ""
 	if truncated {
 		scrubbedFullSHA = hashHex([]byte(fullScrubbed))
 		payload = truncationPayload(payload, omittedBytes, scrubbedFullSHA)
 	}
-	return content, payload, files, sha, scrubbedFullSHA, scopeOmitted, truncated, omittedBytes
+	return preparedTurn{
+		content:         content,
+		payload:         payload,
+		files:           files,
+		sha:             sha,
+		scrubbedFullSHA: scrubbedFullSHA,
+		scopeOmitted:    omitBody,
+		truncated:       truncated,
+		omittedBytes:    omittedBytes,
+	}, nil
 }
 
 // capContent applies the 32 KiB content ceiling. Tool bodies keep a bounded
@@ -309,20 +414,23 @@ func capContent(content string, role Role) (string, bool, int) {
 	return clamped, true, len(content) - len(clamped)
 }
 
-func scrubStructured(scrubber Scrubber, payload json.RawMessage) json.RawMessage {
+func scrubStructured(scrubber Scrubber, payload json.RawMessage) (json.RawMessage, error) {
 	if len(payload) == 0 {
-		return nil
+		return nil, nil
 	}
 	compacted, ok := compactJSON(payload)
 	if !ok {
-		return nil
+		return nil, nil
 	}
-	scrubbed := scrubber.ScrubPayload(json.RawMessage(compacted))
+	scrubbed, err := scrubber.ScrubPayload(json.RawMessage(compacted))
+	if err != nil {
+		return nil, scrubFailure("record payload", err)
+	}
 	compacted, ok = compactJSON(scrubbed)
 	if !ok {
-		return nil
+		return nil, nil
 	}
-	return compacted
+	return compacted, nil
 }
 
 func truncationPayload(payload json.RawMessage, omitted int, sha string) json.RawMessage {

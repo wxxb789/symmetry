@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"github.com/wxxb789/symmetry/daemon/internal/harness/adapters/claudecode"
 	"path/filepath"
 	"testing"
 
@@ -35,7 +36,7 @@ func canonicalSourcePath(t *testing.T, path string) string {
 func syncClaudeEngine(t *testing.T, root string, cursors collector.CursorStore, uploader collector.Uploader) {
 	t.Helper()
 	engine, err := collector.NewEngine(collector.EngineOptions{
-		Providers: []collector.Provider{Claude{}},
+		Providers: []collector.Provider{claudecode.Collector()},
 		Roots:     []string{root},
 		Authority: symmetryAuthority(t),
 		Scrubber:  collector.ScrubberFunc{},
@@ -55,7 +56,7 @@ func TestClaudeDiscoveryKeepsPreCutoverSourceID(t *testing.T) {
 	path := filepath.Join(root, "sessions", "s1.jsonl")
 	writeSession(t, path, claudeLine(t, root, "u1", "user", "prompt"))
 
-	refs, err := Claude{}.Discover(context.Background(), []string{root})
+	refs, err := claudecode.Collector().Discover(context.Background(), []string{root})
 	if err != nil {
 		t.Fatal(err)
 	}

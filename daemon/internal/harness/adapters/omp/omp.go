@@ -7,7 +7,9 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/wxxb789/symmetry/daemon/internal/collector"
 	"github.com/wxxb789/symmetry/daemon/internal/harness"
+	"github.com/wxxb789/symmetry/daemon/internal/harness/adapters/pi"
 )
 
 // New returns the OMP adapter.
@@ -125,3 +127,7 @@ func (Adapter) ProjectEnvAliases(env []string) []string {
 	}
 	return nil
 }
+
+// Collector returns the OMP transcript collector provider. The pi-family
+// transcript format is shared; only the harness kind and discovery home differ.
+func Collector() collector.Provider { return pi.Collector("omp") }

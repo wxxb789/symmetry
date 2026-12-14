@@ -1,6 +1,6 @@
 //go:build !windows && !linux && !darwin
 
-package providers
+package opencode
 
 import (
 	"context"

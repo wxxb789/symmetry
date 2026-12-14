@@ -73,7 +73,7 @@ func TestScrubBoundaryBlocksStructuredAndEnvelopeLeaks(t *testing.T) {
 	uploader := &flakyUploader{}
 	provider := &stubProvider{
 		ref: SourceRef{Kind: "pi", SourceID: "src-pi", NativeSessionID: "s-pi", ModifiedAt: time.Unix(100, 0).UTC()},
-		parse: func(context.Context, SourceRef, SourceCursor) (ParseDelta, error) {
+		parse: func(context.Context, SourceRef, SourceCursor, *PollBudget) (ParseDelta, error) {
 			return ParseDelta{
 				IncarnationSeq: 1,
 				NextOffset:     10,
@@ -340,7 +340,7 @@ func TestOutboxCrashAtomicSettlementAndIndependentReplay(t *testing.T) {
 	backing := NewMemoryCursorStore()
 	storeA := &crashInjectingStore{MemoryCursorStore: backing, failNextSettle: true}
 	ref := SourceRef{Kind: "test", SourceID: "src-1", NativeSessionID: "s1", ModifiedAt: time.Unix(10, 0).UTC()}
-	providerA := &stubProvider{ref: ref, parse: func(context.Context, SourceRef, SourceCursor) (ParseDelta, error) {
+	providerA := &stubProvider{ref: ref, parse: func(context.Context, SourceRef, SourceCursor, *PollBudget) (ParseDelta, error) {
 		return ParseDelta{
 			IncarnationSeq: 1, NextOffset: 50,
 			Turns: []TurnDraft{{Role: RoleUser, Content: "first turn"}},
@@ -526,7 +526,7 @@ func TestSingletonBoundWithFullEnvelopeAndOutOfRangeTimestamps(t *testing.T) {
 	if !turns[0].OccurredAt.Equal(maxRef.ModifiedAt) {
 		t.Fatalf("out-of-range timestamp not normalized to fallback: %v", turns[0].OccurredAt)
 	}
-	session := mergeSession(nil, &CollectedSession{
+	session, mergeErr := mergeSession(nil, &CollectedSession{
 		HarnessKind:     maxRef.Kind,
 		HarnessVersion:  strings.Repeat("v", 200),
 		NativeSessionID: maxRef.NativeSessionID,
@@ -535,7 +535,14 @@ func TestSingletonBoundWithFullEnvelopeAndOutOfRangeTimestamps(t *testing.T) {
 		Title:           strings.Repeat("T", 20000),
 		StartedAt:       time.Date(-5, 1, 1, 0, 0, 0, 0, time.UTC),
 	}, maxRef, ScrubberFunc{})
-	batches, err := EncodeIngestBatch(batchSourceOf(maxRef, session, 1, ScrubberFunc{}), 1, turns)
+	if mergeErr != nil {
+		t.Fatal(mergeErr)
+	}
+	batchSource, srcErr := batchSourceOf(maxRef, session, 1, ScrubberFunc{})
+	if srcErr != nil {
+		t.Fatal(srcErr)
+	}
+	batches, err := EncodeIngestBatch(batchSource, 1, turns)
 	if err != nil {
 		t.Fatalf("worst-case full envelope + turn failed to encode: %v", err)
 	}
@@ -676,7 +683,7 @@ func TestSwitchReceiptVerificationAndBatchBoundary(t *testing.T) {
 		SwitchMarker: marker, ModifiedAt: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC),
 	}
 	pass := 0
-	provider := &stubProvider{ref: ref, parse: func(_ context.Context, _ SourceRef, _ SourceCursor) (ParseDelta, error) {
+	provider := &stubProvider{ref: ref, parse: func(_ context.Context, _ SourceRef, _ SourceCursor, _ *PollBudget) (ParseDelta, error) {
 		pass++
 		if pass == 1 {
 			return ParseDelta{
@@ -761,7 +768,7 @@ func TestEnginePassLockRespectsCancellation(t *testing.T) {
 	ref := SourceRef{Kind: "test", SourceID: "src", NativeSessionID: "s1"}
 	started := make(chan struct{})
 	release := make(chan struct{})
-	provider := &stubProvider{ref: ref, parse: func(context.Context, SourceRef, SourceCursor) (ParseDelta, error) {
+	provider := &stubProvider{ref: ref, parse: func(context.Context, SourceRef, SourceCursor, *PollBudget) (ParseDelta, error) {
 		select {
 		case <-started:
 		default:

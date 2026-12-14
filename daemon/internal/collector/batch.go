@@ -210,10 +210,10 @@ func encodeIngestBatchesAtomic(source BatchSource, incarnationSeq int, turns []C
 	if err := validateBatchSource(source); err != nil {
 		return nil, err
 	}
-	return encodeIngestBatchesAtomicWithSource(func(int, int) BatchSource { return source }, incarnationSeq, turns, marks)
+	return encodeIngestBatchesAtomicWithSource(func(int, int) (BatchSource, error) { return source, nil }, incarnationSeq, turns, marks)
 }
 
-func encodeIngestBatchesAtomicWithSource(sourceFor func(firstIdx, lastIdx int) BatchSource, incarnationSeq int, turns []CollectedTurn, marks []turnSourceMark) ([]EncodedBatch, error) {
+func encodeIngestBatchesAtomicWithSource(sourceFor func(firstIdx, lastIdx int) (BatchSource, error), incarnationSeq int, turns []CollectedTurn, marks []turnSourceMark) ([]EncodedBatch, error) {
 	if sourceFor == nil {
 		return nil, fmt.Errorf("%w: missing batch source", ErrInvalidBatch)
 	}
@@ -224,7 +224,10 @@ func encodeIngestBatchesAtomicWithSource(sourceFor func(firstIdx, lastIdx int) B
 		return nil, nil
 	}
 	if len(marks) != len(turns) {
-		source := sourceFor(0, len(turns)-1)
+		source, err := sourceFor(0, len(turns)-1)
+		if err != nil {
+			return nil, err
+		}
 		return EncodeIngestBatch(source, incarnationSeq, turns)
 	}
 	groups := groupTurnIndicesByRecord(marks)
@@ -298,8 +301,11 @@ func sameSourceRecord(a, b turnSourceMark) bool {
 	return false
 }
 
-func encodeChunkAtomic(sourceFor func(firstIdx, lastIdx int) BatchSource, incarnationSeq int, turns []CollectedTurn, groups []recordGroup, base int, globalOffset int) ([]EncodedBatch, error) {
-	source := sourceFor(globalOffset, globalOffset+len(turns)-1)
+func encodeChunkAtomic(sourceFor func(firstIdx, lastIdx int) (BatchSource, error), incarnationSeq int, turns []CollectedTurn, groups []recordGroup, base int, globalOffset int) ([]EncodedBatch, error) {
+	source, err := sourceFor(globalOffset, globalOffset+len(turns)-1)
+	if err != nil {
+		return nil, err
+	}
 	if err := validateBatchSource(source); err != nil {
 		return nil, err
 	}
@@ -347,8 +353,11 @@ func encodeChunkAtomic(sourceFor func(firstIdx, lastIdx int) BatchSource, incarn
 	return append(left, right...), nil
 }
 
-func encodeTurnSliceBounded(sourceFor func(firstIdx, lastIdx int) BatchSource, incarnationSeq int, turns []CollectedTurn, globalOffset int) ([]EncodedBatch, error) {
-	source := sourceFor(globalOffset, globalOffset+len(turns)-1)
+func encodeTurnSliceBounded(sourceFor func(firstIdx, lastIdx int) (BatchSource, error), incarnationSeq int, turns []CollectedTurn, globalOffset int) ([]EncodedBatch, error) {
+	source, err := sourceFor(globalOffset, globalOffset+len(turns)-1)
+	if err != nil {
+		return nil, err
+	}
 	if err := validateBatchSource(source); err != nil {
 		return nil, err
 	}

@@ -17,7 +17,6 @@ import (
 	"github.com/wxxb789/symmetry/daemon/internal/collector/providers"
 	"github.com/wxxb789/symmetry/daemon/internal/config"
 	"github.com/wxxb789/symmetry/daemon/internal/egress"
-	"github.com/wxxb789/symmetry/daemon/internal/scrubber"
 	"github.com/wxxb789/symmetry/daemon/internal/state"
 )
 
@@ -405,29 +404,29 @@ type boundaryScrubber struct {
 	boundary *egress.Boundary
 }
 
-func (s boundaryScrubber) ScrubText(text string) string {
+func (s boundaryScrubber) ScrubText(text string) (string, error) {
 	if s.boundary == nil {
-		return scrubber.OmittedFieldPlaceholder
+		return "", fmt.Errorf("%w: egress boundary unavailable", collector.ErrScrubTransient)
 	}
 	scrubbed, _, err := s.boundary.Text([]byte(text))
 	if err != nil {
-		return scrubber.OmittedFieldPlaceholder
+		return "", fmt.Errorf("%w: %v", collector.ErrScrubTransient, err)
 	}
-	return string(scrubbed)
+	return string(scrubbed), nil
 }
 
-func (s boundaryScrubber) ScrubPayload(payload json.RawMessage) json.RawMessage {
+func (s boundaryScrubber) ScrubPayload(payload json.RawMessage) (json.RawMessage, error) {
 	if len(payload) == 0 {
-		return payload
+		return payload, nil
 	}
 	if s.boundary == nil {
-		return nil
+		return nil, fmt.Errorf("%w: egress boundary unavailable", collector.ErrScrubTransient)
 	}
 	scrubbed, _, err := s.boundary.StructuredPayload(payload)
 	if err != nil {
-		return nil
+		return nil, fmt.Errorf("%w: %v", collector.ErrScrubTransient, err)
 	}
-	return scrubbed
+	return scrubbed, nil
 }
 
 func collectorOptionsFromSources(ctx context.Context, configPath, rootsFlag string, repoFlags []string) (collectorOptions, error) {

@@ -48,7 +48,7 @@ func TestPendingOutboxStageContainsZeroRawCWDCanaryBytes(t *testing.T) {
 		ModifiedAt:      time.Date(2026, 6, 1, 0, 0, 0, 0, time.UTC),
 	}
 	store := NewMemoryCursorStore()
-	provider := &stubProvider{ref: ref, parse: func(context.Context, SourceRef, SourceCursor) (ParseDelta, error) {
+	provider := &stubProvider{ref: ref, parse: func(context.Context, SourceRef, SourceCursor, *PollBudget) (ParseDelta, error) {
 		return ParseDelta{
 			IncarnationSeq: 1,
 			NextOffset:     10,
@@ -159,7 +159,7 @@ func TestOutboxReSluggedRepoRejectedAndPartialAckWatermarkNoDuplicatePrefix(t *t
 	}
 	storeA := NewMemoryCursorStore()
 	engineA, err := NewEngine(EngineOptions{
-		Providers: []Provider{&stubProvider{ref: refA, parse: func(context.Context, SourceRef, SourceCursor) (ParseDelta, error) {
+		Providers: []Provider{&stubProvider{ref: refA, parse: func(context.Context, SourceRef, SourceCursor, *PollBudget) (ParseDelta, error) {
 			return ParseDelta{
 				IncarnationSeq: 1, NextOffset: 10,
 				Turns: []TurnDraft{{Role: RoleUser, Content: "repo A secret"}},
@@ -219,7 +219,7 @@ func TestOutboxReSluggedRepoRejectedAndPartialAckWatermarkNoDuplicatePrefix(t *t
 	}
 	jsonlProvider := &stubProvider{
 		ref: partialRef,
-		parse: func(ctx context.Context, ref SourceRef, cursor SourceCursor) (ParseDelta, error) {
+		parse: func(ctx context.Context, ref SourceRef, cursor SourceCursor, _ *PollBudget) (ParseDelta, error) {
 			scan, err := ScanJSONL(ctx, ref.Path, cursor)
 			if err != nil {
 				return ParseDelta{}, err

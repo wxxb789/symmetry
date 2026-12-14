@@ -287,7 +287,7 @@ func TestMemoryCursorStoreRejectsStaleRevision(t *testing.T) {
 
 type stubProvider struct {
 	ref   SourceRef
-	parse func(context.Context, SourceRef, SourceCursor) (ParseDelta, error)
+	parse func(context.Context, SourceRef, SourceCursor, *PollBudget) (ParseDelta, error)
 	calls atomic.Int64
 }
 
@@ -301,12 +301,13 @@ func (p *stubProvider) ParseIncremental(
 	ctx context.Context,
 	ref SourceRef,
 	cursor SourceCursor,
+	budget *PollBudget,
 ) (ParseDelta, error) {
 	p.calls.Add(1)
 	if p.parse == nil {
 		return ParseDelta{IncarnationSeq: 1}, nil
 	}
-	return p.parse(ctx, ref, cursor)
+	return p.parse(ctx, ref, cursor, budget)
 }
 
 type flakyUploader struct {
@@ -350,7 +351,7 @@ func TestEngineAckLossReplaysDurableBatchWhenSourceGrows(t *testing.T) {
 	var version atomic.Int64
 	var compacted atomic.Bool
 	provider := &stubProvider{ref: ref}
-	provider.parse = func(_ context.Context, _ SourceRef, cursor SourceCursor) (ParseDelta, error) {
+	provider.parse = func(_ context.Context, _ SourceRef, cursor SourceCursor, _ *PollBudget) (ParseDelta, error) {
 		if cursor.LastTurnSeq >= 2 {
 			return ParseDelta{IncarnationSeq: 1, NextOffset: 100 + version.Load()}, nil
 		}
@@ -429,7 +430,7 @@ func TestEngineReplaysOutboxAfterRestartBeforeReadingSource(t *testing.T) {
 	ref := SourceRef{Kind: "test", SourceID: "src", NativeSessionID: "session", ModifiedAt: time.Unix(0, 0).UTC()}
 	store := NewMemoryCursorStore()
 	firstUploader := &flakyUploader{failures: 1}
-	firstProvider := &stubProvider{ref: ref, parse: func(context.Context, SourceRef, SourceCursor) (ParseDelta, error) {
+	firstProvider := &stubProvider{ref: ref, parse: func(context.Context, SourceRef, SourceCursor, *PollBudget) (ParseDelta, error) {
 		return ParseDelta{
 			IncarnationSeq: 1,
 			NextOffset:     10,
@@ -448,7 +449,7 @@ func TestEngineReplaysOutboxAfterRestartBeforeReadingSource(t *testing.T) {
 		t.Fatal("expected the first upload to fail")
 	}
 
-	restartedProvider := &stubProvider{ref: ref, parse: func(context.Context, SourceRef, SourceCursor) (ParseDelta, error) {
+	restartedProvider := &stubProvider{ref: ref, parse: func(context.Context, SourceRef, SourceCursor, *PollBudget) (ParseDelta, error) {
 		return ParseDelta{
 			IncarnationSeq: 1,
 			NextOffset:     20,
@@ -483,7 +484,7 @@ func TestEngineSerializesConcurrentSync(t *testing.T) {
 	var overlap atomic.Bool
 	release := make(chan struct{})
 	provider := &stubProvider{ref: ref}
-	provider.parse = func(ctx context.Context, _ SourceRef, _ SourceCursor) (ParseDelta, error) {
+	provider.parse = func(ctx context.Context, _ SourceRef, _ SourceCursor, _ *PollBudget) (ParseDelta, error) {
 		if concurrent.Add(1) > 1 {
 			overlap.Store(true)
 		}
@@ -529,7 +530,7 @@ func TestEngineSerializesConcurrentSync(t *testing.T) {
 
 func TestEngineAdvancesCursorForZeroTurnDeltaWithoutUpload(t *testing.T) {
 	ref := SourceRef{Kind: "test", SourceID: "src", NativeSessionID: "session", ModifiedAt: time.Unix(0, 0).UTC()}
-	provider := &stubProvider{ref: ref, parse: func(context.Context, SourceRef, SourceCursor) (ParseDelta, error) {
+	provider := &stubProvider{ref: ref, parse: func(context.Context, SourceRef, SourceCursor, *PollBudget) (ParseDelta, error) {
 		return ParseDelta{IncarnationSeq: 1, NextOffset: 42}, nil
 	}}
 	uploader := &flakyUploader{}
@@ -576,7 +577,7 @@ func TestEngineSkipsUnauthorizedSource(t *testing.T) {
 
 func TestEngineReportsUnsupportedRecords(t *testing.T) {
 	ref := SourceRef{Kind: "test", SourceID: "src", NativeSessionID: "session"}
-	provider := &stubProvider{ref: ref, parse: func(context.Context, SourceRef, SourceCursor) (ParseDelta, error) {
+	provider := &stubProvider{ref: ref, parse: func(context.Context, SourceRef, SourceCursor, *PollBudget) (ParseDelta, error) {
 		return ParseDelta{IncarnationSeq: 1, Unsupported: 2}, nil
 	}}
 	var reported atomic.Int64
@@ -603,7 +604,7 @@ func TestEngineReportsUnsupportedRecords(t *testing.T) {
 func TestEngineRunWakesOnHintsAndStopsOnCancel(t *testing.T) {
 	ref := SourceRef{Kind: "test", SourceID: "src", NativeSessionID: "session", ModifiedAt: time.Unix(0, 0).UTC()}
 	var calls atomic.Int64
-	provider := &stubProvider{ref: ref, parse: func(context.Context, SourceRef, SourceCursor) (ParseDelta, error) {
+	provider := &stubProvider{ref: ref, parse: func(context.Context, SourceRef, SourceCursor, *PollBudget) (ParseDelta, error) {
 		calls.Add(1)
 		return ParseDelta{IncarnationSeq: 1}, nil
 	}}
@@ -652,7 +653,7 @@ func TestSyncStopsBetweenSourcesOnCancellation(t *testing.T) {
 		{Kind: "test", SourceID: "src-1", NativeSessionID: "s1"},
 		{Kind: "test", SourceID: "src-2", NativeSessionID: "s2"},
 	}
-	provider := &multiRefProvider{refs: refs, parse: func(_ context.Context, ref SourceRef, _ SourceCursor) (ParseDelta, error) {
+	provider := &multiRefProvider{refs: refs, parse: func(_ context.Context, ref SourceRef, _ SourceCursor, _ *PollBudget) (ParseDelta, error) {
 		cancel()
 		return ParseDelta{IncarnationSeq: 1}, nil
 	}}
@@ -677,7 +678,7 @@ func TestSyncStopsBetweenSourcesOnCancellation(t *testing.T) {
 
 type multiRefProvider struct {
 	refs  []SourceRef
-	parse func(context.Context, SourceRef, SourceCursor) (ParseDelta, error)
+	parse func(context.Context, SourceRef, SourceCursor, *PollBudget) (ParseDelta, error)
 	mu    sync.Mutex
 	seen  []string
 }
@@ -692,11 +693,12 @@ func (p *multiRefProvider) ParseIncremental(
 	ctx context.Context,
 	ref SourceRef,
 	cursor SourceCursor,
+	budget *PollBudget,
 ) (ParseDelta, error) {
 	p.mu.Lock()
 	p.seen = append(p.seen, ref.SourceID)
 	p.mu.Unlock()
-	return p.parse(ctx, ref, cursor)
+	return p.parse(ctx, ref, cursor, budget)
 }
 
 func (p *multiRefProvider) parsedSources() int {
@@ -710,7 +712,7 @@ func TestEngineKeepsSessionProvenanceStableAcrossDrainPasses(t *testing.T) {
 	started := time.Date(2026, 3, 4, 5, 6, 7, 0, time.UTC)
 	pass := 0
 	provider := &stubProvider{ref: ref}
-	provider.parse = func(_ context.Context, _ SourceRef, cursor SourceCursor) (ParseDelta, error) {
+	provider.parse = func(_ context.Context, _ SourceRef, cursor SourceCursor, _ *PollBudget) (ParseDelta, error) {
 		if pass == 0 {
 			pass++
 			return ParseDelta{

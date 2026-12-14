@@ -112,11 +112,12 @@ func retiredRejectedCursor(stage OutboxStage) SourceCursor {
 		} else {
 			retired.Continuation = nil
 		}
+		retired.Deferred = cloneDeferred(stage.RetiredDeferred)
 	}
 	return retired
 }
 
-func batchSourceOf(ref SourceRef, session *CollectedSession, incarnationSeq int, scrubber Scrubber) BatchSource {
+func batchSourceOf(ref SourceRef, session *CollectedSession, incarnationSeq int, scrubber Scrubber) (BatchSource, error) {
 	safeNative := normalizeNativeID(scrubber, ref.NativeSessionID)
 	safeOwner := normalizeNativeID(scrubber, ref.OwnerSessionID)
 	source := BatchSource{
@@ -158,7 +159,7 @@ func batchSourceOf(ref SourceRef, session *CollectedSession, incarnationSeq int,
 			}
 		}
 	}
-	return source
+	return source, nil
 }
 
 func cursorEquals(a, b SourceCursor) bool {
@@ -170,6 +171,7 @@ func cursorEquals(a, b SourceCursor) bool {
 		a.TailSHA256 == b.TailSHA256 &&
 		a.LastTurnSeq == b.LastTurnSeq &&
 		string(a.Continuation) == string(b.Continuation) &&
+		deferredEquals(a.Deferred, b.Deferred) &&
 		splitCheckpointEquals(a.SplitCheckpoint, b.SplitCheckpoint) &&
 		sessionEquals(a.Session, b.Session) &&
 		maps.EqualFunc(a.RowDigests, b.RowDigests, func(left, right RowDigest) bool { return left == right })
@@ -182,28 +184,36 @@ func sessionForTurnRange(
 	firstIdx, lastIdx, totalTurns int,
 	ref SourceRef,
 	scrubber Scrubber,
-) *CollectedSession {
+) (*CollectedSession, error) {
 	if lastIdx >= totalTurns-1 {
-		return finalSession
+		return finalSession, nil
 	}
 	for i := lastIdx; i >= firstIdx && i >= 0; i-- {
 		if i < len(marks) && marks[i].session != nil {
 			return mergeSession(previous, marks[i].session, ref, scrubber)
 		}
 	}
-	return finalSession
+	return finalSession, nil
 }
 
 // mergeSession keeps settled session metadata scrubbed, bounded, and
 // replay-stable: StartedAt comes from the native header or first accepted
 // baseline and is never overwritten by a later delta or page timestamp.
-func mergeSession(previous, delta *CollectedSession, ref SourceRef, scrubber Scrubber) *CollectedSession {
+func mergeSession(previous, delta *CollectedSession, ref SourceRef, scrubber Scrubber) (*CollectedSession, error) {
+	version, err := scrubSessionField(scrubber, sanitizeUTF8(ref.HarnessVersion), MaxHarnessVersionBytes)
+	if err != nil {
+		return nil, err
+	}
+	branch, err := scrubSessionField(scrubber, sanitizeUTF8(ref.GitBranch), MaxGitBranchBytes)
+	if err != nil {
+		return nil, err
+	}
 	merged := CollectedSession{
 		HarnessKind:     ref.Kind,
-		HarnessVersion:  scrubMetadata(scrubber, sanitizeUTF8(ref.HarnessVersion), MaxHarnessVersionBytes),
+		HarnessVersion:  version,
 		NativeSessionID: normalizeNativeID(scrubber, ref.NativeSessionID),
 		OwnerSessionID:  normalizeNativeID(scrubber, ref.OwnerSessionID),
-		GitBranch:       scrubMetadata(scrubber, sanitizeUTF8(ref.GitBranch), MaxGitBranchBytes),
+		GitBranch:       branch,
 	}
 	hasBaselineStart := false
 	if previous != nil {
@@ -217,7 +227,10 @@ func mergeSession(previous, delta *CollectedSession, ref SourceRef, scrubber Scr
 			merged.HarnessKind = delta.HarnessKind
 		}
 		if delta.HarnessVersion != "" {
-			merged.HarnessVersion = scrubMetadata(scrubber, sanitizeUTF8(delta.HarnessVersion), MaxHarnessVersionBytes)
+			merged.HarnessVersion, err = scrubSessionField(scrubber, sanitizeUTF8(delta.HarnessVersion), MaxHarnessVersionBytes)
+			if err != nil {
+				return nil, err
+			}
 		}
 		if delta.NativeSessionID != "" {
 			merged.NativeSessionID = normalizeNativeID(scrubber, delta.NativeSessionID)
@@ -226,13 +239,19 @@ func mergeSession(previous, delta *CollectedSession, ref SourceRef, scrubber Scr
 			merged.OwnerSessionID = normalizeNativeID(scrubber, delta.OwnerSessionID)
 		}
 		if delta.GitBranch != "" {
-			merged.GitBranch = scrubMetadata(scrubber, sanitizeUTF8(delta.GitBranch), MaxGitBranchBytes)
+			merged.GitBranch, err = scrubSessionField(scrubber, sanitizeUTF8(delta.GitBranch), MaxGitBranchBytes)
+			if err != nil {
+				return nil, err
+			}
 		}
 		if delta.HeadOID != "" {
 			merged.HeadOID = delta.HeadOID
 		}
 		if delta.Title != "" {
-			merged.Title = scrubMetadata(scrubber, sanitizeUTF8(delta.Title), MaxTitleBytes)
+			merged.Title, err = scrubSessionField(scrubber, sanitizeUTF8(delta.Title), MaxTitleBytes)
+			if err != nil {
+				return nil, err
+			}
 		}
 		if !hasBaselineStart && isMarshalableTime(delta.StartedAt) {
 			merged.StartedAt = delta.StartedAt.UTC()
@@ -242,7 +261,7 @@ func mergeSession(previous, delta *CollectedSession, ref SourceRef, scrubber Scr
 	if !hasBaselineStart {
 		merged.StartedAt = normalizeTimestamp(ref.ModifiedAt, time.Unix(0, 0).UTC())
 	}
-	return &merged
+	return &merged, nil
 }
 
 func sessionEquals(a, b *CollectedSession) bool {
@@ -257,4 +276,69 @@ func splitCheckpointEquals(a, b *SplitRecordCheckpoint) bool {
 		return a == nil && b == nil
 	}
 	return *a == *b
+}
+
+// reconciledAckedCursor constructs the exact cursor advancement reflecting
+// batches already acknowledged by Control before a stage was revoked, including
+// the acknowledged turn coordinates and the source-consumption watermark
+// (byte offset + digests for JSONL, or committed row ledger for snapshots) so a
+// later pass under a different binding resumes strictly after the accepted
+// prefix instead of re-emitting already-acknowledged turns.
+func reconciledAckedCursor(stage OutboxStage) *SourceCursor {
+	if stage.Acked <= 0 || stage.Acked > len(stage.Batches) {
+		return nil
+	}
+	idx := stage.Acked - 1
+	lastAcked := stage.Batches[idx]
+	reconciled := cloneCursor(stage.BaseCursor)
+	reconciled.SourceID = stage.SourceID
+	if stage.Cursor.FileID != "" {
+		reconciled.FileID = stage.Cursor.FileID
+	}
+	if lastAcked.IncarnationSeq > reconciled.IncarnationSeq {
+		reconciled.IncarnationSeq = lastAcked.IncarnationSeq
+		reconciled.LastTurnSeq = lastAcked.LastTurnSeq
+		reconciled.CommittedOffset = 0
+		reconciled.PrefixSHA256 = ""
+		reconciled.TailSHA256 = ""
+		reconciled.Continuation = nil
+		reconciled.SplitCheckpoint = nil
+	} else if lastAcked.IncarnationSeq == reconciled.IncarnationSeq && lastAcked.LastTurnSeq > reconciled.LastTurnSeq {
+		reconciled.LastTurnSeq = lastAcked.LastTurnSeq
+	}
+	if idx < len(stage.BatchWatermarks) {
+		wm := stage.BatchWatermarks[idx]
+		if wm.HasOffset {
+			reconciled.CommittedOffset = wm.Offset
+			reconciled.PrefixSHA256 = wm.PrefixSHA
+			reconciled.TailSHA256 = wm.TailSHA
+		}
+		if len(wm.RowDigests) > 0 {
+			reconciled.RowDigests = maps.Clone(wm.RowDigests)
+		}
+		if wm.HasCont {
+			if len(wm.Continuation) > 0 {
+				reconciled.Continuation = append([]byte(nil), wm.Continuation...)
+			} else {
+				reconciled.Continuation = nil
+			}
+		}
+		reconciled.Deferred = cloneDeferred(wm.Deferred)
+		if wm.Split != nil {
+			copied := *wm.Split
+			reconciled.SplitCheckpoint = &copied
+		} else {
+			reconciled.SplitCheckpoint = nil
+		}
+		if wm.Session != nil {
+			copied := *wm.Session
+			reconciled.Session = &copied
+			return &reconciled
+		}
+	}
+	if stage.Cursor.Session != nil {
+		copied := *stage.Cursor.Session
+		reconciled.Session = &copied
+	}
+	return &reconciled
 }

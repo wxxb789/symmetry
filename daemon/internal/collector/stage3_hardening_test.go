@@ -24,7 +24,7 @@ func (p staticProvider) Kind() string { return p.ref.Kind }
 func (p staticProvider) Discover(context.Context, []string) ([]SourceRef, error) {
 	return []SourceRef{p.ref}, nil
 }
-func (p staticProvider) ParseIncremental(_ context.Context, _ SourceRef, cursor SourceCursor) (ParseDelta, error) {
+func (p staticProvider) ParseIncremental(_ context.Context, _ SourceRef, cursor SourceCursor, _ *PollBudget) (ParseDelta, error) {
 	if cursor.CommittedOffset >= p.delta.NextOffset {
 		return ParseDelta{IncarnationSeq: cursor.IncarnationSeq, NextOffset: cursor.CommittedOffset}, nil
 	}
@@ -39,8 +39,8 @@ func (allowAllAuthority) Authorize(context.Context, SourceRef) (Authorization, b
 
 type noopScrubber struct{}
 
-func (noopScrubber) ScrubText(s string) string                      { return s }
-func (noopScrubber) ScrubPayload(p json.RawMessage) json.RawMessage { return p }
+func (noopScrubber) ScrubText(s string) (string, error)                      { return s, nil }
+func (noopScrubber) ScrubPayload(p json.RawMessage) (json.RawMessage, error) { return p, nil }
 
 // P1-2: Invalid 2xx ACK (empty / wrong batch_id / empty sessions / missing turn) MUST NOT settle outbox or advance cursor.
 func TestEngineDoesNotSettleOutboxOnInvalid2xxAck(t *testing.T) {
@@ -441,7 +441,7 @@ func (p *countingProvider) Discover(context.Context, []string) ([]SourceRef, err
 	}
 	return refs, nil
 }
-func (p *countingProvider) ParseIncremental(_ context.Context, ref SourceRef, cursor SourceCursor) (ParseDelta, error) {
+func (p *countingProvider) ParseIncremental(_ context.Context, ref SourceRef, cursor SourceCursor, _ *PollBudget) (ParseDelta, error) {
 	p.mu.Lock()
 	delta := p.deltas[ref.SourceID]
 	p.mu.Unlock()

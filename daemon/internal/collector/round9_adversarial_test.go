@@ -38,7 +38,7 @@ func TestColdRestartUnpinnedSubdirNamedNotAGitRepositoryTransientRenameRetainsSt
 		CWD: subDir, ModifiedAt: time.Date(2026, 6, 1, 0, 0, 0, 0, time.UTC),
 	}
 	engine1, err := NewEngine(EngineOptions{
-		Providers: []Provider{&stubProvider{ref: ref, parse: func(context.Context, SourceRef, SourceCursor) (ParseDelta, error) {
+		Providers: []Provider{&stubProvider{ref: ref, parse: func(context.Context, SourceRef, SourceCursor, *PollBudget) (ParseDelta, error) {
 			return ParseDelta{IncarnationSeq: 1, NextOffset: 10, Turns: []TurnDraft{{Role: RoleUser, Content: "r9-notgit-turn"}}}, nil
 		}}},
 		Scrubber: ScrubberFunc{}, Authority: auth1, Uploader: &flakyUploader{failures: 1}, Cursors: store,
@@ -95,7 +95,7 @@ func TestColdRestartUnpinnedSubdirNamedNotAGitRepositoryTransientRenameRetainsSt
 	racedOnce = false
 	uploader := &flakyUploader{}
 	engine2, err := NewEngine(EngineOptions{
-		Providers: []Provider{&stubProvider{ref: ref, parse: func(context.Context, SourceRef, SourceCursor) (ParseDelta, error) {
+		Providers: []Provider{&stubProvider{ref: ref, parse: func(context.Context, SourceRef, SourceCursor, *PollBudget) (ParseDelta, error) {
 			return ParseDelta{IncarnationSeq: 1, NextOffset: 10}, nil
 		}}},
 		Scrubber: ScrubberFunc{}, Authority: auth2, Uploader: uploader, Cursors: store,

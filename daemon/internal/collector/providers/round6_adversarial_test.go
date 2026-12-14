@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"github.com/wxxb789/symmetry/daemon/internal/harness/adapters/codex"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -70,7 +71,7 @@ func TestCodexTaskStartedCheckpointConsistencyNoStaleContinuationDrop(t *testing
 	})
 	uploader := &failAtAttemptUploader{failAt: 2}
 	engine, err := collector.NewEngine(collector.EngineOptions{
-		Providers: []collector.Provider{Codex{}},
+		Providers: []collector.Provider{codex.Collector()},
 		Roots:     []string{root},
 		Authority: auth,
 		Scrubber:  collector.ScrubberFunc{},
@@ -157,7 +158,7 @@ func TestCodexEOFBurst101EventsPartialAckRevocationZeroDuplicates(t *testing.T) 
 	})
 	uploader := &failAtAttemptUploader{failAt: 2}
 	engine, err := collector.NewEngine(collector.EngineOptions{
-		Providers: []collector.Provider{Codex{}},
+		Providers: []collector.Provider{codex.Collector()},
 		Roots:     []string{root},
 		Authority: auth,
 		Scrubber:  collector.ScrubberFunc{},

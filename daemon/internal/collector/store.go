@@ -42,6 +42,7 @@ type BatchWatermark struct {
 	TailSHA           string                 `json:"t,omitempty"`
 	RowDigests        map[string]RowDigest   `json:"rd,omitempty"`
 	Continuation      json.RawMessage        `json:"c,omitempty"`
+	Deferred          []DeferredSegment      `json:"dq,omitempty"`
 	HasCont           bool                   `json:"hc,omitempty"`
 	Session           *CollectedSession      `json:"s,omitempty"`
 	Split             *SplitRecordCheckpoint `json:"sp,omitempty"`
@@ -74,20 +75,21 @@ type OutboxInFlight struct {
 }
 
 type OutboxStage struct {
-	SourceID            string           `json:"source_id"`
-	StageID             string           `json:"stage_id"`
-	Revision            uint64           `json:"revision"`
-	Auth                OutboxAuthRef    `json:"auth"`
-	BaseCursor          SourceCursor     `json:"base_cursor"`
-	Cursor              SourceCursor     `json:"cursor"`
-	Batches             []EncodedBatch   `json:"batches"`
-	BatchWatermarks     []BatchWatermark `json:"batch_watermarks,omitempty"`
-	Acked               int              `json:"acked"`
-	InFlightBatch       *OutboxInFlight  `json:"in_flight_batch,omitempty"`
-	OversizedSingleLine bool             `json:"oversized_single_line,omitempty"`
-	RetiredContinuation json.RawMessage  `json:"retired_continuation,omitempty"`
-	HasRetiredCont      bool             `json:"has_retired_cont,omitempty"`
-	Blocked             *OutboxBlock     `json:"blocked,omitempty"`
+	SourceID            string            `json:"source_id"`
+	StageID             string            `json:"stage_id"`
+	Revision            uint64            `json:"revision"`
+	Auth                OutboxAuthRef     `json:"auth"`
+	BaseCursor          SourceCursor      `json:"base_cursor"`
+	Cursor              SourceCursor      `json:"cursor"`
+	Batches             []EncodedBatch    `json:"batches"`
+	BatchWatermarks     []BatchWatermark  `json:"batch_watermarks,omitempty"`
+	Acked               int               `json:"acked"`
+	InFlightBatch       *OutboxInFlight   `json:"in_flight_batch,omitempty"`
+	OversizedSingleLine bool              `json:"oversized_single_line,omitempty"`
+	RetiredContinuation json.RawMessage   `json:"retired_continuation,omitempty"`
+	RetiredDeferred     []DeferredSegment `json:"retired_deferred,omitempty"`
+	HasRetiredCont      bool              `json:"has_retired_cont,omitempty"`
+	Blocked             *OutboxBlock      `json:"blocked,omitempty"`
 }
 
 // OutboxBlockStore optionally persists terminal non-retryable block state on a
@@ -393,6 +395,7 @@ func computeStageID(sourceID string, revision uint64, batches []EncodedBatch) st
 
 func cloneCursor(cursor SourceCursor) SourceCursor {
 	cursor.RowDigests = maps.Clone(cursor.RowDigests)
+	cursor.Deferred = cloneDeferred(cursor.Deferred)
 	if cursor.Session != nil {
 		copied := *cursor.Session
 		cursor.Session = &copied
@@ -418,6 +421,7 @@ func cloneOutboxStage(stage OutboxStage) OutboxStage {
 		watermarks := make([]BatchWatermark, len(stage.BatchWatermarks))
 		for i, w := range stage.BatchWatermarks {
 			w.RowDigests = maps.Clone(w.RowDigests)
+			w.Deferred = cloneDeferred(w.Deferred)
 			if len(w.Continuation) > 0 {
 				w.Continuation = append([]byte(nil), w.Continuation...)
 			}
@@ -438,6 +442,7 @@ func cloneOutboxStage(stage OutboxStage) OutboxStage {
 	if len(stage.RetiredContinuation) > 0 {
 		stage.RetiredContinuation = append([]byte(nil), stage.RetiredContinuation...)
 	}
+	stage.RetiredDeferred = cloneDeferred(stage.RetiredDeferred)
 	if stage.Blocked != nil {
 		copied := *stage.Blocked
 		stage.Blocked = &copied

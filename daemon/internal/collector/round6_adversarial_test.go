@@ -169,7 +169,7 @@ func TestOversizedSingleRecordRejectedBeforeAnyBatchSent(t *testing.T) {
 	}
 	provider := &stubProvider{
 		ref: ref,
-		parse: func(ctx context.Context, ref SourceRef, cursor SourceCursor) (ParseDelta, error) {
+		parse: func(ctx context.Context, ref SourceRef, cursor SourceCursor, _ *PollBudget) (ParseDelta, error) {
 			scan, err := ScanJSONL(ctx, ref.Path, cursor)
 			if err != nil {
 				return ParseDelta{}, err
@@ -273,7 +273,7 @@ func TestColdRestartUnpinnedReplacedCheckoutRevokedOnRediscovery(t *testing.T) {
 		CWD: repoDir, ModifiedAt: time.Date(2026, 6, 1, 0, 0, 0, 0, time.UTC),
 	}
 	engine1, err := NewEngine(EngineOptions{
-		Providers: []Provider{&stubProvider{ref: ref, parse: func(context.Context, SourceRef, SourceCursor) (ParseDelta, error) {
+		Providers: []Provider{&stubProvider{ref: ref, parse: func(context.Context, SourceRef, SourceCursor, *PollBudget) (ParseDelta, error) {
 			return ParseDelta{IncarnationSeq: 1, NextOffset: 10, Turns: []TurnDraft{{Role: RoleUser, Content: "old-checkout"}}}, nil
 		}}},
 		Scrubber: ScrubberFunc{}, Authority: auth1, Uploader: &flakyUploader{failures: 1}, Cursors: store,
@@ -301,7 +301,7 @@ func TestColdRestartUnpinnedReplacedCheckoutRevokedOnRediscovery(t *testing.T) {
 	// Sync with rediscovery: Authorize(ref) produces a DIFFERENT AuthFingerprint
 	// (new physical checkout), so the retained old stage MUST be discarded, NOT replayed.
 	engine2, err := NewEngine(EngineOptions{
-		Providers: []Provider{&stubProvider{ref: ref, parse: func(context.Context, SourceRef, SourceCursor) (ParseDelta, error) {
+		Providers: []Provider{&stubProvider{ref: ref, parse: func(context.Context, SourceRef, SourceCursor, *PollBudget) (ParseDelta, error) {
 			return ParseDelta{IncarnationSeq: 1, NextOffset: 10}, nil
 		}}},
 		Scrubber: ScrubberFunc{}, Authority: auth2, Uploader: replayUploader, Cursors: store,
@@ -366,7 +366,7 @@ func TestSnapshotPartialWatermarkRespects65536CapAcrossTwoUploadBatches(t *testi
 
 	provider := &stubProvider{
 		ref: ref,
-		parse: func(ctx context.Context, ref SourceRef, cursor SourceCursor) (ParseDelta, error) {
+		parse: func(ctx context.Context, ref SourceRef, cursor SourceCursor, _ *PollBudget) (ParseDelta, error) {
 			scan, err := ScanSnapshot(ctx, ref.Path, cursor, testIdentity)
 			if err != nil {
 				return ParseDelta{}, err

@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/wxxb789/symmetry/daemon/internal/harness/adapters/codex"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -64,7 +65,7 @@ func TestCodexByteHeavyDeferredFlushSplitsUnderWireCaps(t *testing.T) {
 	// Fail batch 2, then revoke & resume to prove partial-ACK watermark splits cleanly too.
 	uploader := &failAtAttemptUploader{failAt: 2}
 	engine, err := collector.NewEngine(collector.EngineOptions{
-		Providers: []collector.Provider{Codex{}},
+		Providers: []collector.Provider{codex.Collector()},
 		Roots:     []string{root},
 		Authority: auth,
 		Scrubber:  collector.ScrubberFunc{},
@@ -163,7 +164,7 @@ func TestCodexInterleavedCanonicalAnd101FallbacksPartialAckNoReplay(t *testing.T
 	})
 	uploader := &failAtAttemptUploader{failAt: 2}
 	engine, err := collector.NewEngine(collector.EngineOptions{
-		Providers: []collector.Provider{Codex{}},
+		Providers: []collector.Provider{codex.Collector()},
 		Roots:     []string{root},
 		Authority: auth,
 		Scrubber:  collector.ScrubberFunc{},
@@ -260,7 +261,7 @@ func TestCodexPriorPageQueued101FallbacksPartialAckNoReplay(t *testing.T) {
 	})
 	uploader := &failAtAttemptUploader{failAt: 2}
 	engine, err := collector.NewEngine(collector.EngineOptions{
-		Providers: []collector.Provider{Codex{}},
+		Providers: []collector.Provider{codex.Collector()},
 		Roots:     []string{root},
 		Authority: auth,
 		Scrubber:  collector.ScrubberFunc{},
@@ -340,7 +341,7 @@ func TestCodexLargeBoundaryFlushNoFutureStateLeakAndNoMirrorReplay(t *testing.T)
 	})
 	uploader := &failAtAttemptUploader{}
 	engine, err := collector.NewEngine(collector.EngineOptions{
-		Providers: []collector.Provider{Codex{}},
+		Providers: []collector.Provider{codex.Collector()},
 		Roots:     []string{root},
 		Authority: auth,
 		Scrubber:  collector.ScrubberFunc{},
@@ -413,7 +414,7 @@ func TestCodexLargeBoundaryFlushNoFutureStateLeakAndNoMirrorReplay(t *testing.T)
 	}
 	// Directly verify parser drafts preserve per-turn model attribution without
 	// leaking model-B back onto turn A.
-	fullDelta := parseProvider(t, Codex{}, refFor(path, "codex-fb-model"), collector.SourceCursor{})
+	fullDelta := parseProvider(t, codex.Collector(), refFor(path, "codex-fb-model"), collector.SourceCursor{})
 	draftModels := make(map[string]string, len(fullDelta.Turns))
 	for _, d := range fullDelta.Turns {
 		draftModels[d.Content] = d.Model

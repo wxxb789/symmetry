@@ -541,7 +541,7 @@ func TestScanJSONLFourRuleThresholdAlgorithm(t *testing.T) {
 		calls := 0
 		provider := &stubProvider{
 			ref: ref,
-			parse: func(_ context.Context, _ SourceRef, cur SourceCursor) (ParseDelta, error) {
+			parse: func(_ context.Context, _ SourceRef, cur SourceCursor, _ *PollBudget) (ParseDelta, error) {
 				calls++
 				if cur.CommittedOffset == 0 {
 					// Emit a single oversized line whose turn triggers an

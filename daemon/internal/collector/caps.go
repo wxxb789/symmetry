@@ -419,7 +419,10 @@ func normalizeNativeID(scrubber Scrubber, raw string) string {
 		return ""
 	}
 	if len(raw) <= MaxNativeSessionIDBytes && isSafeNativeID(raw) {
-		if scrubber == nil || scrubber.ScrubText(raw) == raw {
+		if scrubber == nil {
+			return raw
+		}
+		if scrubbed, err := scrubber.ScrubText(raw); err == nil && scrubbed == raw {
 			return raw
 		}
 	}

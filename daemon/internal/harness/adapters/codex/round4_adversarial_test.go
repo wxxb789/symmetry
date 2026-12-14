@@ -1,4 +1,4 @@
-package providers
+package codex
 
 import (
 	"encoding/json"
@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/wxxb789/symmetry/daemon/internal/collector"
+	"github.com/wxxb789/symmetry/daemon/internal/collector/native"
 )
 
 // P1-2: Codex apply_patch MUST use ONE provider-evidenced input source for both
@@ -40,14 +41,14 @@ func TestCodexApplyPatchSingleInputAndExhaustiveParse(t *testing.T) {
 	ref.CWD = root
 	ref.WorktreeToplevel = root
 
-	d1 := parseProvider(t, Codex{}, ref, collector.SourceCursor{})
+	d1 := parseProvider(t, Collector(), ref, collector.SourceCursor{})
 	if len(d1.Turns) != 1 || d1.Turns[0].ToolClass != collector.ToolClassOther || !d1.Turns[0].TargetOverflow {
 		t.Fatalf("competing arguments+input apply_patch was not rejected fail-closed: %#v", d1.Turns)
 	}
 	// Across a delta boundary, reconstruction MUST repeat the same rejection.
 	cur := advanceCursor(ref, collector.SourceCursor{}, d1)
 	appendSession(t, path, resultLine+"\n")
-	d2 := parseProvider(t, Codex{}, ref, cur)
+	d2 := parseProvider(t, Collector(), ref, cur)
 	if len(d2.Turns) != 1 || d2.Turns[0].ToolClass != collector.ToolClassOther || !d2.Turns[0].TargetOverflow {
 		t.Fatalf("reconstructed competing apply_patch did not stay fail-closed: %#v", d2.Turns)
 	}
@@ -62,21 +63,21 @@ func TestCodexApplyPatchSingleInputAndExhaustiveParse(t *testing.T) {
 	// 2. Patch object without a complete patch document (only decoy "path" key)
 	// MUST NOT fall back to generic path extraction.
 	decoyObj, _ := json.Marshal(map[string]string{"path": filepath.ToSlash(inRepo)})
-	exDecoy := extractApplyPatchTargets(decoyObj)
+	exDecoy := native.ExtractApplyPatchTargets(decoyObj)
 	if !exDecoy.Overflow || len(exDecoy.Targets) != 0 {
 		t.Fatalf("apply_patch fell back to generic path extraction: %#v", exDecoy)
 	}
-	if got := codexToolClass("function_call", "apply_patch", nil, decoyObj); got != collector.ToolClassOther {
+	if got := toolClass("function_call", "apply_patch", nil, decoyObj); got != collector.ToolClassOther {
 		t.Fatalf("decoy apply_patch object classified as %q, want other", got)
 	}
 
 	// 3. Patch missing *** End Patch or containing unknown *** directive fails closed.
 	incompletePatch, _ := json.Marshal(map[string]string{"input": "*** Begin Patch\n*** Update File: in.go\n"})
-	if ex := extractApplyPatchTargets(incompletePatch); !ex.Overflow {
+	if ex := native.ExtractApplyPatchTargets(incompletePatch); !ex.Overflow {
 		t.Fatalf("incomplete patch without *** End Patch accepted: %#v", ex)
 	}
 	unknownDirPatch, _ := json.Marshal(map[string]string{"input": "*** Begin Patch\n*** Copy File: /etc/passwd\n*** Update File: in.go\n*** End Patch"})
-	if ex := extractApplyPatchTargets(unknownDirPatch); !ex.Overflow {
+	if ex := native.ExtractApplyPatchTargets(unknownDirPatch); !ex.Overflow {
 		t.Fatalf("patch with unknown *** directive accepted: %#v", ex)
 	}
 
@@ -85,7 +86,7 @@ func TestCodexApplyPatchSingleInputAndExhaustiveParse(t *testing.T) {
 		"input": "*** Begin Patch\n*** Update File: in.go\n*** End Patch",
 		"path":  filepath.ToSlash(outside),
 	})
-	if ex := extractApplyPatchTargets(mixedObj); !ex.Overflow {
+	if ex := native.ExtractApplyPatchTargets(mixedObj); !ex.Overflow {
 		t.Fatalf("apply_patch with competing extra object key accepted: %#v", ex)
 	}
 }
@@ -109,7 +110,7 @@ func TestCodexOneToOneMirrorCorrelationAndCrossPageEventFirst(t *testing.T) {
 		`{"timestamp":"2026-09-07T14:02:04Z","type":"response_item","payload":{"type":"message","role":"assistant","id":"canon-1","content":[{"type":"output_text","text":"Working..."}]}}`,
 		`{"timestamp":"2026-09-07T14:02:05Z","type":"event_msg","payload":{"type":"agent_message","message":"Working..."}}`,
 	)
-	dMix := parseProvider(t, Codex{}, refFor(pathMixed, "c-mix"), collector.SourceCursor{})
+	dMix := parseProvider(t, Collector(), refFor(pathMixed, "c-mix"), collector.SourceCursor{})
 	if len(dMix.Turns) != 2 {
 		t.Fatalf("event, canonical, event produced %d turns (want 2): %#v", len(dMix.Turns), dMix.Turns)
 	}
@@ -137,7 +138,7 @@ func TestCodexOneToOneMirrorCorrelationAndCrossPageEventFirst(t *testing.T) {
 	writeSession(t, pathPaged, lines...)
 	refPaged := refFor(pathPaged, "c-page")
 
-	page1 := parseProvider(t, Codex{}, refPaged, collector.SourceCursor{})
+	page1 := parseProvider(t, Collector(), refPaged, collector.SourceCursor{})
 	if !page1.More {
 		t.Fatalf("expected page 1 to stop at page boundary (More=true): %#v", page1)
 	}
@@ -149,7 +150,7 @@ func TestCodexOneToOneMirrorCorrelationAndCrossPageEventFirst(t *testing.T) {
 	}
 
 	cur1 := advanceCursor(refPaged, collector.SourceCursor{}, page1)
-	page2 := parseProvider(t, Codex{}, refPaged, cur1)
+	page2 := parseProvider(t, Collector(), refPaged, cur1)
 	if page2.More {
 		t.Fatalf("expected page 2 to reach EOF: %#v", page2)
 	}
@@ -167,11 +168,11 @@ func TestCodexOneToOneMirrorCorrelationAndCrossPageEventFirst(t *testing.T) {
 	orphanLines = append(orphanLines, `{"timestamp":"2026-09-07T14:02:05Z","type":"ignored_noise"}`)
 	writeSession(t, pathOrphan, orphanLines...)
 	refOrphan := refFor(pathOrphan, "c-orphan")
-	op1 := parseProvider(t, Codex{}, refOrphan, collector.SourceCursor{})
+	op1 := parseProvider(t, Collector(), refOrphan, collector.SourceCursor{})
 	if !op1.More || len(op1.Turns) != 0 {
 		t.Fatalf("orphan page 1 = %#v", op1)
 	}
-	op2 := parseProvider(t, Codex{}, refOrphan, advanceCursor(refOrphan, collector.SourceCursor{}, op1))
+	op2 := parseProvider(t, Collector(), refOrphan, advanceCursor(refOrphan, collector.SourceCursor{}, op1))
 	if len(op2.Turns) != 1 || op2.Turns[0].Content != "across-page" || op2.Turns[0].Model != "gpt-x" {
 		t.Fatalf("unmatched cross-page fallback event was not flushed at EOF: %#v", op2.Turns)
 	}
@@ -186,14 +187,14 @@ func TestCodexOneToOneMirrorCorrelationAndCrossPageEventFirst(t *testing.T) {
 		`{"timestamp":"2026-09-07T14:02:03Z","type":"event_msg","payload":{"type":"user_message","message":"delayed-canon"}}`,
 	)
 	refEOF := refFor(pathEOF, "c-eof")
-	ed1 := parseProvider(t, Codex{}, refEOF, collector.SourceCursor{})
+	ed1 := parseProvider(t, Collector(), refEOF, collector.SourceCursor{})
 	if len(ed1.Turns) != 1 || ed1.Turns[0].NativeEntryID != "" {
 		t.Fatalf("eof poll 1 = %#v", ed1.Turns)
 	}
 	appendSession(t, pathEOF,
 		`{"timestamp":"2026-09-07T14:02:04Z","type":"response_item","payload":{"type":"message","role":"user","id":"canon-late-id","content":[{"type":"input_text","text":"delayed-canon"}]}}`+"\n",
 	)
-	ed2 := parseProvider(t, Codex{}, refEOF, advanceCursor(refEOF, collector.SourceCursor{}, ed1))
+	ed2 := parseProvider(t, Collector(), refEOF, advanceCursor(refEOF, collector.SourceCursor{}, ed1))
 	if len(ed2.Turns) != 0 {
 		t.Fatalf("published EOF fallback + later matching canonical emitted duplicate turn: %#v", ed2.Turns)
 	}

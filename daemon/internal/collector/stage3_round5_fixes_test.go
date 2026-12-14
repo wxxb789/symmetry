@@ -174,7 +174,7 @@ func (stubNoopProvider) Kind() string { return "claude_code" }
 func (stubNoopProvider) Discover(context.Context, []string) ([]SourceRef, error) {
 	return nil, nil
 }
-func (stubNoopProvider) ParseIncremental(context.Context, SourceRef, SourceCursor) (ParseDelta, error) {
+func (stubNoopProvider) ParseIncremental(context.Context, SourceRef, SourceCursor, *PollBudget) (ParseDelta, error) {
 	return ParseDelta{}, nil
 }
 

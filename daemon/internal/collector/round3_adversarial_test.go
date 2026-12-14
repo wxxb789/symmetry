@@ -47,7 +47,7 @@ func TestPendingOutboxStageAndNativeIDsContainZeroCanaryBytes(t *testing.T) {
 	uploader := &flakyUploader{failures: 1}
 	provider := &stubProvider{
 		ref: ref,
-		parse: func(context.Context, SourceRef, SourceCursor) (ParseDelta, error) {
+		parse: func(context.Context, SourceRef, SourceCursor, *PollBudget) (ParseDelta, error) {
 			return ParseDelta{
 				IncarnationSeq: 1,
 				NextOffset:     20,
@@ -235,7 +235,7 @@ func TestOutboxRevocationWithMissingCWDAndPartialAckReconciliation(t *testing.T)
 		CWD: repoDir, ModifiedAt: time.Date(2026, 5, 1, 0, 0, 0, 0, time.UTC),
 	}
 	store := NewMemoryCursorStore()
-	provider := &stubProvider{ref: ref, parse: func(context.Context, SourceRef, SourceCursor) (ParseDelta, error) {
+	provider := &stubProvider{ref: ref, parse: func(context.Context, SourceRef, SourceCursor, *PollBudget) (ParseDelta, error) {
 		return ParseDelta{
 			IncarnationSeq: 1, NextOffset: 10,
 			Turns: []TurnDraft{{Role: RoleUser, Content: "sensitive prompt"}},
@@ -293,7 +293,7 @@ func TestOutboxRevocationWithMissingCWDAndPartialAckReconciliation(t *testing.T)
 	for i := range drafts {
 		drafts[i] = TurnDraft{Role: RoleUser, Content: "msg " + strconv.Itoa(i+1)}
 	}
-	partialProvider := &stubProvider{ref: partialRef, parse: func(context.Context, SourceRef, SourceCursor) (ParseDelta, error) {
+	partialProvider := &stubProvider{ref: partialRef, parse: func(context.Context, SourceRef, SourceCursor, *PollBudget) (ParseDelta, error) {
 		return ParseDelta{IncarnationSeq: 1, NextOffset: 500, Turns: drafts}, nil
 	}}
 	// Fail only the 2nd batch upload.
@@ -394,7 +394,7 @@ func TestSeedReceiptSHA256ValidationAndEngineRejectsUnverifiedSeed(t *testing.T)
 	}
 	uploader := &flakyUploader{}
 	engine, err := NewEngine(EngineOptions{
-		Providers: []Provider{&stubProvider{ref: forgedRef, parse: func(context.Context, SourceRef, SourceCursor) (ParseDelta, error) {
+		Providers: []Provider{&stubProvider{ref: forgedRef, parse: func(context.Context, SourceRef, SourceCursor, *PollBudget) (ParseDelta, error) {
 			return ParseDelta{
 				IncarnationSeq: 1, NextOffset: 5,
 				Turns: []TurnDraft{{Role: RoleUser, Content: "live", NativeSeedHint: true}},
@@ -510,7 +510,7 @@ func TestSeedAuthRejectsContentOnlyMatchesAndCarriesDigestBoundary(t *testing.T)
 		SwitchMarker: marker, ModifiedAt: time.Date(2026, 5, 1, 0, 0, 0, 0, time.UTC),
 	}
 	pass := 0
-	provider := &stubProvider{ref: ref, parse: func(context.Context, SourceRef, SourceCursor) (ParseDelta, error) {
+	provider := &stubProvider{ref: ref, parse: func(context.Context, SourceRef, SourceCursor, *PollBudget) (ParseDelta, error) {
 		pass++
 		if pass == 1 {
 			return ParseDelta{
@@ -578,7 +578,10 @@ func TestSeedAuthRejectsContentOnlyMatchesAndCarriesDigestBoundary(t *testing.T)
 	if !turnsInc1[0].IsImportedSeed || turnsInc1[1].IsImportedSeed {
 		t.Fatalf("content-only digest or NativeSeedHint forged IsImportedSeed: %v, %v", turnsInc1[0].IsImportedSeed, turnsInc1[1].IsImportedSeed)
 	}
-	src1 := batchSourceOf(refWithSeed, nil, 1, ScrubberFunc{})
+	src1, err := batchSourceOf(refWithSeed, nil, 1, ScrubberFunc{})
+	if err != nil {
+		t.Fatal(err)
+	}
 	if src1.SeedTargetIncarnation != 1 || len(src1.SeedEntryDigests) != 2 {
 		t.Fatalf("digest boundary missing from incarnation 1 source: %#v", src1)
 	}
@@ -589,7 +592,10 @@ func TestSeedAuthRejectsContentOnlyMatchesAndCarriesDigestBoundary(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
-	src2 := batchSourceOf(refWithSeed, nil, 2, ScrubberFunc{})
+	src2, err := batchSourceOf(refWithSeed, nil, 2, ScrubberFunc{})
+	if err != nil {
+		t.Fatal(err)
+	}
 	if src2.SeedTargetIncarnation != 1 || len(src2.SeedEntryDigests) != 0 || turnsInc2[0].IsImportedSeed {
 		t.Fatalf("incarnation 2 seed boundary leaked: source=%#v turn=%#v", src2, turnsInc2[0])
 	}

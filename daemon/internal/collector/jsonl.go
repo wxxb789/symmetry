@@ -90,7 +90,7 @@ type SnapshotResult struct {
 // ScanJSONL reads complete valid JSONL records at or beyond cur.CommittedOffset
 // using the 64 MiB local batch threshold and default line limit.
 func ScanJSONL(ctx context.Context, path string, cur SourceCursor) (ScanResult, error) {
-	return scanJSONLBoundedVerified(ctx, path, "", "", cur, maxDeltaBytes, maxDeltaLines)
+	return scanJSONLBoundedVerified(ctx, path, "", "", cur, maxDeltaBytes, maxDeltaLines, nil)
 }
 
 // ScanJSONLVerified scans path like ScanJSONL after verifying on the exact
@@ -100,7 +100,13 @@ func ScanJSONL(ctx context.Context, path string, cur SourceCursor) (ScanResult, 
 // ErrSourceIdentityMismatch so the engine never emits turns from an unenrolled
 // checkout under a stale repository authorization.
 func ScanJSONLVerified(ctx context.Context, ref SourceRef, cur SourceCursor) (ScanResult, error) {
-	return scanJSONLBoundedVerified(ctx, ref.Path, ref.DiscoveryFileID, ref.DiscoveryHeaderSHA256, cur, maxDeltaBytes, maxDeltaLines)
+	return scanJSONLBoundedVerified(ctx, ref.Path, ref.DiscoveryFileID, ref.DiscoveryHeaderSHA256, cur, maxDeltaBytes, maxDeltaLines, nil)
+}
+
+// ScanJSONLVerifiedBudget runs ScanJSONLVerified under an explicit shared poll
+// budget instead of the retired context.Value channel.
+func ScanJSONLVerifiedBudget(ctx context.Context, ref SourceRef, cur SourceCursor, budget *PollBudget) (ScanResult, error) {
+	return scanJSONLBoundedVerified(ctx, ref.Path, ref.DiscoveryFileID, ref.DiscoveryHeaderSHA256, cur, maxDeltaBytes, maxDeltaLines, budget)
 }
 
 // ScanJSONLBounded reads complete valid JSONL records at or beyond
@@ -123,7 +129,7 @@ func ScanJSONLVerified(ctx context.Context, ref SourceRef, cur SourceCursor) (Sc
 // The read is bounded to the file size captured before it starts, and stable
 // size/mtime is verified AFTER the final required read.
 func ScanJSONLBounded(ctx context.Context, path string, cur SourceCursor, maxBytes int64, maxLines int) (ScanResult, error) {
-	return scanJSONLBoundedVerified(ctx, path, "", "", cur, maxBytes, maxLines)
+	return scanJSONLBoundedVerified(ctx, path, "", "", cur, maxBytes, maxLines, nil)
 }
 
 func scanJSONLBoundedVerified(
@@ -134,18 +140,18 @@ func scanJSONLBoundedVerified(
 	cur SourceCursor,
 	maxBytes int64,
 	maxLines int,
+	budget *PollBudget,
 ) (ScanResult, error) {
 	allowOversizedSingle := true
-	budget := pollBudgetFromContext(ctx)
 	if maxBytes <= 0 || maxBytes > maxDeltaBytes {
 		maxBytes = maxDeltaBytes
 	}
 	if maxLines <= 0 || maxLines > maxDeltaLines {
 		maxLines = maxDeltaLines
 	}
-	if budget != nil && budget.consumed > 0 {
+	if budget.Started() {
 		allowOversizedSingle = false
-		if rem := budget.remaining(); rem < maxBytes {
+		if rem := budget.Remaining(); rem < maxBytes {
 			maxBytes = rem
 		}
 	}
@@ -175,7 +181,7 @@ func scanJSONLBoundedVerified(
 		initTail = nil
 	}
 
-	if budget != nil && budget.consumed > 0 && maxBytes <= 0 {
+	if budget.Started() && maxBytes <= 0 {
 		p, t := cur.PrefixSHA256, cur.TailSHA256
 		return ScanResult{NextOffset: start, IncarnationSeq: incarnation, Rewritten: rewritten, PrefixSHA256: p, TailSHA256: t, FileID: fileID, More: start < size, LocalBudgetStopped: start < size}, nil
 	}
@@ -918,4 +924,10 @@ func findNewlineBounded(ctx context.Context, source io.ReaderAt, start, captured
 		}
 	}
 	return 0, false, nil
+}
+
+// ScanJSONLBudget reads complete valid JSONL records under an explicit shared
+// poll budget.
+func ScanJSONLBudget(ctx context.Context, path string, cur SourceCursor, budget *PollBudget) (ScanResult, error) {
+	return scanJSONLBoundedVerified(ctx, path, "", "", cur, maxDeltaBytes, maxDeltaLines, budget)
 }
