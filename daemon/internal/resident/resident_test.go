@@ -114,6 +114,54 @@ func TestExecStreamsStdoutStderrStdinAndExitStatus(t *testing.T) {
 	}
 }
 
+func TestExecStreamsInteractiveBidirectionalStdio(t *testing.T) {
+	agent := startTestAgent(t, func(_ context.Context, _ []string, stdio Streams) error {
+		buf := make([]byte, 64)
+		for {
+			n, err := stdio.Stdin.Read(buf)
+			if n > 0 {
+				if _, wErr := stdio.Stdout.Write(append([]byte("reply:"), buf[:n]...)); wErr != nil {
+					return wErr
+				}
+			}
+			if errors.Is(err, io.EOF) {
+				return nil
+			}
+			if err != nil {
+				return err
+			}
+		}
+	})
+
+	inR, inW := io.Pipe()
+	outR, outW := io.Pipe()
+	execDone := make(chan error, 1)
+	go func() {
+		execDone <- Exec(context.Background(), agent.endpoint, []string{"mcp-proxy"}, Streams{
+			Stdin:  inR,
+			Stdout: outW,
+		})
+		_ = outW.Close()
+	}()
+
+	for _, msg := range []string{"req1\n", "req2\n"} {
+		if _, err := inW.Write([]byte(msg)); err != nil {
+			t.Fatalf("write stdin %q: %v", msg, err)
+		}
+		reply := make([]byte, len("reply:")+len(msg))
+		if _, err := io.ReadFull(outR, reply); err != nil {
+			t.Fatalf("read reply for %q: %v", msg, err)
+		}
+		if string(reply) != "reply:"+msg {
+			t.Fatalf("reply = %q, want %q", string(reply), "reply:"+msg)
+		}
+	}
+	_ = inW.Close()
+	if err := <-execDone; err != nil {
+		t.Fatalf("exec: %v", err)
+	}
+}
+
 func TestExecRejectsUnknownAndMalformedRequests(t *testing.T) {
 	agent := startTestAgent(t, func(_ context.Context, _ []string, _ Streams) error { return nil })
 	client := agent.endpoint.Client()

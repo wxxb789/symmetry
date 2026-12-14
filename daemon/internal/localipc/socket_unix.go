@@ -9,6 +9,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"syscall"
 	"time"
 
 	"github.com/wxxb789/symmetry/daemon/internal/oslock"
@@ -87,6 +88,9 @@ func ensureRuntimeDir(dir string) error {
 	}
 	if !info.IsDir() {
 		return fmt.Errorf("local ipc: runtime path %s is not a directory", dir)
+	}
+	if stat, ok := info.Sys().(*syscall.Stat_t); ok && int(stat.Uid) != os.Geteuid() {
+		return fmt.Errorf("local ipc: runtime directory %s is owned by uid %d, want %d", dir, stat.Uid, os.Geteuid())
 	}
 	if err := os.Chmod(dir, runtimeDirMode); err != nil {
 		return fmt.Errorf("local ipc: restrict runtime directory: %w", err)

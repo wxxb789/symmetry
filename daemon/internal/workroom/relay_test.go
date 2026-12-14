@@ -83,14 +83,6 @@ func (s *fakeCursorStore) SaveWorkroomCursor(_ context.Context, _ string, afterS
 	return nil
 }
 
-func (s *fakeCursorStore) CommandReceiptMatches(_ context.Context, runID string, commandSeq int64, commandID string) (bool, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	key := runID + ":" + itoa(commandSeq)
-	stored, ok := s.receipts[key]
-	return ok && stored == commandID, nil
-}
-
 func (s *fakeCursorStore) RecordCommandReceipt(_ context.Context, runID string, commandSeq int64, commandID, _ string) (bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -113,24 +105,11 @@ func (s *fakeCursorStore) CommandReceiptDetail(_ context.Context, runID string, 
 	return "applied", "", true, nil
 }
 
-func (s *fakeCursorStore) CommandReceiptState(_ context.Context, runID string, commandSeq int64, _ string) (string, bool, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	key := runID + ":" + itoa(commandSeq)
-	if _, ok := s.receipts[key]; !ok {
-		return "", false, nil
-	}
-	return "applied", true, nil
-}
-
 func (s *fakeCursorStore) AdmitCommandReceipt(_ context.Context, runID string, commandSeq int64, commandID string) (bool, string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	key := runID + ":" + itoa(commandSeq)
-	if stored, ok := s.receipts[key]; ok {
-		if stored == commandID {
-			return false, "applied", nil
-		}
+	if _, ok := s.receipts[key]; ok {
 		return false, "applied", nil
 	}
 	s.receipts[key] = commandID
@@ -143,10 +122,6 @@ func (s *fakeCursorStore) RecordCommandReceiptWithTurn(_ context.Context, runID 
 	key := runID + ":" + itoa(commandSeq)
 	s.receipts[key] = commandID
 	return true, nil
-}
-
-func (s *fakeCursorStore) RecordQuarantineTombstone(context.Context, string, int64, string) error {
-	return nil
 }
 
 func (s *fakeCursorStore) IsSequenceOrEventQuarantined(context.Context, string, int64, string) (bool, error) {

@@ -47,27 +47,6 @@ type TurnEndedSink interface {
 // ignored BEFORE touching SQLite or sending a premature `rejected` ACK (P1-01).
 type CommandOwnershipChecker func(runID string) bool
 
-// TurnAwareCursorStore extends CursorStore to persist and read back `applied_in_turn_id`
-// so lost-ACK replays always forward the exact verified turn ID (P1-03).
-type TurnAwareCursorStore interface {
-	RecordCommandReceiptWithTurn(ctx context.Context, runID string, commandSeq int64, commandID, state, appliedTurnID string) (bool, error)
-	CommandReceiptDetail(ctx context.Context, runID string, commandSeq int64, commandID string) (state, appliedTurnID string, found bool, err error)
-}
-
-// QuarantineStore persists durable `(workroom_id, event_seq)` redaction tombstones
-// so quarantine invalidation survives disconnects, restarts, and crash recovery (P1-06).
-type QuarantineStore interface {
-	RecordQuarantineTombstone(ctx context.Context, workroomID string, eventSeq int64, redactedEventID string) error
-	IsSequenceOrEventQuarantined(ctx context.Context, workroomID string, seq int64, eventID string) (bool, error)
-	ListQuarantinedEventIDs(ctx context.Context, workroomID string) ([]string, error)
-}
-
-// AtomicQuarantineCursorStore persists quarantine tombstones and the workroom cursor
-// atomically inside ONE SQLite transaction (P1-06).
-type AtomicQuarantineCursorStore interface {
-	SaveWorkroomCursorWithTombstones(ctx context.Context, workroomID string, afterSeq, redactionVersion int64, tombstones []state.QuarantineTombstone) error
-}
-
 // ErrTransportUncertain marks a steer/command delivery error where the request was written
 // to the child's transport before EOF/pipe-loss occurred (so outcome MUST be classified as
 // `unknown`, NEVER definite `rejected`) (P1-03).
@@ -78,25 +57,6 @@ type CommandHandler func(ctx context.Context, command Command) error
 
 // CommandAcknowledger sends a durable command ack to control.
 type CommandAcknowledger func(ctx context.Context, command Command) error
-
-// CursorStore persists contiguous replay progress and command receipts.
-type CursorStore interface {
-	SaveWorkroomCursor(ctx context.Context, workroomID string, afterSeq, redactionVersion int64) error
-	CommandReceiptMatches(ctx context.Context, runID string, commandSeq int64, commandID string) (bool, error)
-	RecordCommandReceipt(ctx context.Context, runID string, commandSeq int64, commandID, state string) (bool, error)
-}
-
-// StatefulCursorStore is an optional extension providing exact command attempt states
-// (`admitted` / `applied` / `rejected` / `unknown`) for crash-safe command execution (P1-07).
-type StatefulCursorStore interface {
-	CommandReceiptState(ctx context.Context, runID string, commandSeq int64, commandID string) (string, bool, error)
-}
-
-// AtomicCommandAdmitter is an optional extension implementing a single-winner SQLite CAS
-// (`INSERT OR IGNORE`) so concurrent relays/workers can NEVER double-execute a command (P1-07).
-type AtomicCommandAdmitter interface {
-	AdmitCommandReceipt(ctx context.Context, runID string, commandSeq int64, commandID string) (won bool, existingState string, err error)
-}
 
 // OutcomeCommandAcknowledger sends a correlated ACK carrying the settled outcome.
 type OutcomeCommandAcknowledger func(ctx context.Context, command Command, outcome string) error
@@ -113,12 +73,14 @@ type CommandResultHandler func(ctx context.Context, command Command) (appliedTur
 // daemon is the only writer of local state, so every capability is mandatory
 // and no optional-interface fallback exists.
 type Store interface {
-	CursorStore
-	TurnAwareCursorStore
-	StatefulCursorStore
-	AtomicCommandAdmitter
-	QuarantineStore
-	AtomicQuarantineCursorStore
+	SaveWorkroomCursor(ctx context.Context, workroomID string, afterSeq, redactionVersion int64) error
+	SaveWorkroomCursorWithTombstones(ctx context.Context, workroomID string, afterSeq, redactionVersion int64, tombstones []state.QuarantineTombstone) error
+	AdmitCommandReceipt(ctx context.Context, runID string, commandSeq int64, commandID string) (won bool, existingState string, err error)
+	RecordCommandReceipt(ctx context.Context, runID string, commandSeq int64, commandID, state string) (bool, error)
+	RecordCommandReceiptWithTurn(ctx context.Context, runID string, commandSeq int64, commandID, state, appliedTurnID string) (bool, error)
+	CommandReceiptDetail(ctx context.Context, runID string, commandSeq int64, commandID string) (state, appliedTurnID string, found bool, err error)
+	IsSequenceOrEventQuarantined(ctx context.Context, workroomID string, seq int64, eventID string) (bool, error)
+	ListQuarantinedEventIDs(ctx context.Context, workroomID string) ([]string, error)
 }
 
 // commandExecGuard serializes one command attempt across every relay in this

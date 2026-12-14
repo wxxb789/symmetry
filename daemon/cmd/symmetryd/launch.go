@@ -31,6 +31,10 @@ const (
 // immutable bundle, one credential source, and one physical writer claim, then
 // records a durable stop receipt before the Control release.
 func runLaunch(ctx context.Context, args []string, stdout io.Writer) error {
+	return runLaunchWithStreams(ctx, args, stdout, nil)
+}
+
+func runLaunchWithStreams(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	flags := flag.NewFlagSet("launch", flag.ContinueOnError)
 	path := flags.String("path", ".", "path inside the worktree")
 	runID := flags.String("run", "", "owning run id")
@@ -250,12 +254,27 @@ func runLaunch(ctx context.Context, args []string, stdout io.Writer) error {
 		},
 		purge: purgeRunEnv,
 	}
+	stream := stderr != nil
+	var stdoutSink, stderrSink supervise.Sink
+	if stream {
+		stdoutSink = supervise.SinkFunc(func(_ context.Context, reader io.Reader) error {
+			_, err := io.Copy(stdout, reader)
+			return err
+		})
+		stderrSink = supervise.SinkFunc(func(_ context.Context, reader io.Reader) error {
+			_, err := io.Copy(stderr, reader)
+			return err
+		})
+	}
 	outcome, runErr := supervise.Run(ctx, supervise.Plan{
 		Command: supervise.Command{
 			Path:      argv[0],
 			Args:      childArgs,
 			Dir:       identity.Toplevel,
 			Env:       childEnv,
+			Stream:    stream,
+			Stdout:    stdoutSink,
+			Stderr:    stderrSink,
 			StopGrace: launchStopGrace,
 		},
 		Receipt: stopReceipt,

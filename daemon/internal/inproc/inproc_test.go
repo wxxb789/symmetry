@@ -31,29 +31,35 @@ func TestTryAcquireIsExclusiveAndReleaseIsIdempotent(t *testing.T) {
 func TestConcurrentWinnersAreExactlyOne(t *testing.T) {
 	guard := NewGuard()
 	const contenders = 32
+	gate := make(chan struct{})
+	hold := make(chan struct{})
 	var wg sync.WaitGroup
 	results := make(chan bool, contenders)
 	for range contenders {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
+			<-gate
 			release, ok := guard.TryAcquire("switch-exec")
 			results <- ok
 			if ok {
+				<-hold
 				release()
 			}
 		}()
 	}
-	wg.Wait()
-	close(results)
+	close(gate)
 	winners := 0
-	for ok := range results {
-		if ok {
+	for range contenders {
+		if <-results {
 			winners++
 		}
 	}
-	if winners > contenders {
-		t.Fatalf("impossible winner count %d", winners)
+	close(hold)
+	wg.Wait()
+	close(results)
+	if winners != 1 {
+		t.Fatalf("winner count = %d, want 1", winners)
 	}
 	release, ok := guard.TryAcquire("switch-exec")
 	if !ok {

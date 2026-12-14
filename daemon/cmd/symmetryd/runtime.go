@@ -189,7 +189,12 @@ func (r *daemonRuntime) close() error {
 	if r == nil || r.store == nil {
 		return nil
 	}
-	if r.refs.Add(-1) > 0 {
+	remaining := r.refs.Add(-1)
+	if remaining > 0 {
+		return nil
+	}
+	if remaining < 0 {
+		r.refs.Store(0)
 		return nil
 	}
 	return r.store.Close()
@@ -258,7 +263,7 @@ func activeRunIDsLoader(store *state.Store) func() (map[string]struct{}, error) 
 }
 
 // refreshScrubRegistry reloads active and recently rotated team credential
-// exact-match values from runtime scrub custody into this runtime's boundary.
+// exact-match values from the resident scrub registry into this runtime's boundary.
 func (r *daemonRuntime) refreshScrubRegistry() error {
 	if r == nil || r.boundary == nil {
 		return egress.ErrUnavailable

@@ -477,7 +477,7 @@ func pushScrubbedDiffProjection(
 var worktreeEvidenceGuard = inproc.NewGuard()
 
 // reconcilePendingWorktreeEvidence serializes pending GitStatus + Diff projection capture
-// under an exclusive per-worktree OS lock, re-reads the exact pending receipt from SQLite,
+// under an exclusive per-worktree in-process guard, re-reads the exact pending receipt from SQLite,
 // re-resolves `WorktreePath` via `worktreeid.Resolve` to prove its physical `WorktreeID`
 // matches the receipt BEFORE capturing Git/Diff or sending PUT, and flips `ready_for_release = 1`
 // ONLY after capture & fenced PUT succeed (P1-01).
@@ -588,7 +588,7 @@ func runWorkroomDiff(ctx context.Context, args []string, stdout io.Writer) error
 	if err != nil {
 		return err
 	}
-	// P1-01: Serialize standalone `workroom diff` under the same per-worktree evidence OS lock!
+	// P1-01: Serialize standalone `workroom diff` under the same per-worktree evidence guard.
 	release, claimed := worktreeEvidenceGuard.TryAcquire(identity.WorktreeID)
 	if !claimed {
 		return fmt.Errorf("worktree evidence capture for %s is already in progress", identity.WorktreeID)

@@ -104,7 +104,7 @@ func (e Endpoint) Dial(ctx context.Context) (net.Conn, error) {
 			0,
 		)
 		if err == nil {
-			if peerErr := verifyPeerUser(handle, true); peerErr != nil {
+			if peerErr := verifyPeerUser(handle, false); peerErr != nil {
 				_ = windows.CloseHandle(handle)
 				return nil, peerErr
 			}
@@ -309,22 +309,16 @@ func (l *pipeListener) loop() {
 			l.fail(err)
 			return
 		}
-		if err := verifyPeerUser(handle, true); err != nil {
-			_ = windows.CloseHandle(handle)
-			if err := l.armNext(); err != nil {
-				if !errors.Is(err, net.ErrClosed) {
-					l.fail(err)
-				}
-				return
-			}
-			continue
-		}
 		if err := l.armNext(); err != nil {
 			_ = windows.CloseHandle(handle)
 			if !errors.Is(err, net.ErrClosed) {
 				l.fail(err)
 			}
 			return
+		}
+		if err := verifyPeerUser(handle, true); err != nil {
+			_ = windows.CloseHandle(handle)
+			continue
 		}
 		conn, err := newPipeConn(handle)
 		if err != nil {
@@ -383,7 +377,10 @@ func (l *pipeListener) waitConnect(handle windows.Handle) error {
 	event, waitErr := windows.WaitForMultipleObjects([]windows.Handle{l.ioEvent, l.stop},
 		false, windows.INFINITE)
 	if waitErr != nil {
-		_ = windows.CancelIoEx(handle, overlapped)
+		if cancelErr := windows.CancelIoEx(handle, overlapped); cancelErr == nil {
+			var done uint32
+			_ = windows.GetOverlappedResult(handle, overlapped, &done, true)
+		}
 		return fmt.Errorf("local ipc: wait for pipe connection: %w", waitErr)
 	}
 	if event == 1 {
@@ -474,6 +471,7 @@ type pipeConn struct {
 	writeAbort atomic.Bool
 	closed     atomic.Bool
 	closeOnce  sync.Once
+	ioWG       sync.WaitGroup
 }
 
 func newPipeConn(handle windows.Handle) (net.Conn, error) {
@@ -506,6 +504,11 @@ func (c *pipeConn) transfer(p []byte, write bool) (int, error) {
 	}
 	lock.Lock()
 	defer lock.Unlock()
+	if c.closed.Load() {
+		return 0, net.ErrClosed
+	}
+	c.ioWG.Add(1)
+	defer c.ioWG.Done()
 	if c.closed.Load() {
 		return 0, net.ErrClosed
 	}
@@ -546,6 +549,8 @@ func (c *pipeConn) transfer(p []byte, write bool) (int, error) {
 	eventCode, waitErr := windows.WaitForSingleObject(event, wait)
 	if waitErr != nil {
 		c.cancel(overlapped)
+		var done uint32
+		_ = windows.GetOverlappedResult(c.handle, overlapped, &done, true)
 		return 0, waitErr
 	}
 	if eventCode == uint32(windows.WAIT_TIMEOUT) {
@@ -623,7 +628,7 @@ func (c *pipeConn) SetReadDeadline(t time.Time) error {
 	if t.IsZero() {
 		return nil
 	}
-	c.readTimer = time.AfterFunc(time.Until(t), func() { c.abortPending(&c.readOV, &c.readBusy, &c.readAbort) })
+	c.readTimer = c.scheduleAbort(t, &c.readOV, &c.readBusy, &c.readAbort)
 	return nil
 }
 
@@ -638,12 +643,21 @@ func (c *pipeConn) SetWriteDeadline(t time.Time) error {
 	if t.IsZero() {
 		return nil
 	}
-	c.writeTimer = time.AfterFunc(time.Until(t), func() { c.abortPending(&c.writeOV, &c.writeBusy, &c.writeAbort) })
+	c.writeTimer = c.scheduleAbort(t, &c.writeOV, &c.writeBusy, &c.writeAbort)
 	return nil
 }
 
+func (c *pipeConn) scheduleAbort(deadline time.Time, overlapped *windows.Overlapped, busy, abort *atomic.Bool) *time.Timer {
+	remaining := time.Until(deadline)
+	if remaining <= 0 {
+		c.abortPending(overlapped, busy, abort)
+		return nil
+	}
+	return time.AfterFunc(remaining, func() { c.abortPending(overlapped, busy, abort) })
+}
+
 func (c *pipeConn) abortPending(overlapped *windows.Overlapped, busy, abort *atomic.Bool) {
-	if !busy.Load() {
+	if c.closed.Load() || !busy.Load() {
 		return
 	}
 	abort.Store(true)
@@ -663,6 +677,7 @@ func (c *pipeConn) Close() error {
 		}
 		c.deadlineMu.Unlock()
 		_ = windows.CancelIoEx(c.handle, nil)
+		c.ioWG.Wait()
 		closeErr = windows.CloseHandle(c.handle)
 		_ = windows.CloseHandle(c.readEvent)
 		_ = windows.CloseHandle(c.writeEvent)

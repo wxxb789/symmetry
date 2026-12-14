@@ -25,8 +25,8 @@ const harnessScope = "default"
 var errNoCachedBundle = errors.New("no team harness bundle has been fetched yet")
 
 // processBootNonce uniquely identifies this daemon process instance for
-// diagnostics and owner_id tagging; actual cross-process exclusion is owned by
-// the OS kernel advisory lock (`acquireMergeApplyOSLock`).
+// diagnostics and owner_id tagging; live apply serialization is owned by
+// `acquireMergeApplyGuard` inside the resident daemon.
 var processBootNonce = fmt.Sprintf("%d-%s", os.Getpid(), newLaunchIncarnationID())
 
 func newMergeApplyOwnerID() string {

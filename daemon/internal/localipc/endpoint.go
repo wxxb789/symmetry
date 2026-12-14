@@ -14,7 +14,6 @@ import (
 	"fmt"
 	"net"
 	"net/http"
-	"time"
 )
 
 // Errors reported by endpoint resolution, binding, and dialing.
@@ -55,17 +54,16 @@ func Resolve(statePath, name string) (Endpoint, error) {
 	return resolve(statePath, name)
 }
 
-// Client returns an HTTP client bound to this endpoint. Every request dials a
-// fresh owner-only connection; the transport never falls back to TCP.
+// Client returns a single-use HTTP client bound to this endpoint. Keep-alives
+// are disabled so one-shot callers do not leak idle connections, and the
+// transport never falls back to TCP.
 func (e Endpoint) Client() *http.Client {
 	return &http.Client{Transport: &http.Transport{
 		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 			return e.Dial(ctx)
 		},
-		DisableCompression:  true,
-		MaxIdleConns:        4,
-		MaxIdleConnsPerHost: 4,
-		IdleConnTimeout:     30 * time.Second,
+		DisableCompression: true,
+		DisableKeepAlives:  true,
 	}}
 }
 

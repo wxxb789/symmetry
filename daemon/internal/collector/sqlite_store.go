@@ -370,7 +370,7 @@ func rewriteStagedBatch(batch *EncodedBatch) (bool, error) {
 // Checkpoint truncates the WAL when no reader blocks it. Idle and shutdown
 // callers use this so the durable store never grows an unbounded -wal file.
 func (s *SQLiteCursorStore) Checkpoint(ctx context.Context) (bool, error) {
-	rows, err := s.readDB.QueryContext(ctx, "PRAGMA wal_checkpoint(TRUNCATE)")
+	rows, err := s.writeDB.QueryContext(ctx, "PRAGMA wal_checkpoint(TRUNCATE)")
 	if err != nil {
 		return false, classifySQLite(err)
 	}

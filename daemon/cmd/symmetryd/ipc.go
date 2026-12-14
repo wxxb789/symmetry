@@ -15,24 +15,8 @@ import (
 	"github.com/wxxb789/symmetry/daemon/internal/resident"
 )
 
-// runtimeSubcommands mutate local state, so only the resident daemon executes
-// them. Offline/bootstrap commands (enroll, probe, recover, status, version)
-// still run in the client process.
-var runtimeSubcommands = map[string]struct{}{
-	"launch":    {},
-	"claim":     {},
-	"release":   {},
-	"worktree":  {},
-	"harness":   {},
-	"workroom":  {},
-	"collect":   {},
-	"gdd":       {},
-	"mcp-proxy": {},
-	"heartbeat": {},
-}
-
 func isRuntimeSubcommand(name string) bool {
-	_, ok := runtimeSubcommands[name]
+	_, ok := residentCommands[name]
 	return ok
 }
 
@@ -101,29 +85,33 @@ func clientStatePath(args []string) (string, error) {
 	return abs, nil
 }
 
+func findStateFlag(args []string) (index int, prefix, value string, found bool) {
+	for i, arg := range args {
+		if arg == "--" {
+			return -1, "", "", false
+		}
+		switch {
+		case arg == "--state" || arg == "-state":
+			if i+1 < len(args) {
+				return i + 1, "", args[i+1], true
+			}
+			return -1, "", "", false
+		case strings.HasPrefix(arg, "--state="):
+			return i, "--state=", strings.TrimPrefix(arg, "--state="), true
+		case strings.HasPrefix(arg, "-state="):
+			return i, "-state=", strings.TrimPrefix(arg, "-state="), true
+		}
+	}
+	return -1, "", "", false
+}
+
 // rewriteStateFlag replaces an explicit relative --state with the absolute path
 // the endpoint was resolved from, so the resident validates the same identity
 // instead of re-resolving it against its own working directory.
 func rewriteStateFlag(args []string, statePath string) []string {
 	rewritten := append([]string(nil), args...)
-	for index := 0; index < len(rewritten); index++ {
-		arg := rewritten[index]
-		if arg == "--" {
-			break
-		}
-		switch {
-		case arg == "--state" || arg == "-state":
-			if index+1 < len(rewritten) {
-				rewritten[index+1] = statePath
-			}
-			return rewritten
-		case strings.HasPrefix(arg, "--state="):
-			rewritten[index] = "--state=" + statePath
-			return rewritten
-		case strings.HasPrefix(arg, "-state="):
-			rewritten[index] = "-state=" + statePath
-			return rewritten
-		}
+	if index, prefix, _, ok := findStateFlag(rewritten); ok {
+		rewritten[index] = prefix + statePath
 	}
 	return rewritten
 }
@@ -131,22 +119,6 @@ func rewriteStateFlag(args []string, statePath string) []string {
 // stateFlagValue finds --state/-state without parsing the subcommand's flag set,
 // stopping at `--` so a supervised command's own flags are never inspected.
 func stateFlagValue(args []string) string {
-	for index := 0; index < len(args); index++ {
-		arg := args[index]
-		if arg == "--" {
-			return ""
-		}
-		switch {
-		case arg == "--state" || arg == "-state":
-			if index+1 < len(args) {
-				return args[index+1]
-			}
-			return ""
-		case strings.HasPrefix(arg, "--state="):
-			return strings.TrimPrefix(arg, "--state=")
-		case strings.HasPrefix(arg, "-state="):
-			return strings.TrimPrefix(arg, "-state=")
-		}
-	}
-	return ""
+	_, _, value, _ := findStateFlag(args)
+	return value
 }

@@ -157,6 +157,14 @@ func (s *Server) handleExec(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "symmetryd serve is shutting down", http.StatusServiceUnavailable)
 		return
 	}
+	s.handlers.Add(1)
+	if s.shuttingDown.Load() {
+		s.handlers.Done()
+		http.Error(w, "symmetryd serve is shutting down", http.StatusServiceUnavailable)
+		return
+	}
+	defer s.handlers.Done()
+
 	flusher, ok := w.(http.Flusher)
 	if !ok {
 		http.Error(w, "local IPC connection cannot stream", http.StatusInternalServerError)
@@ -164,6 +172,7 @@ func (s *Server) handleExec(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", "application/x-ndjson")
 	w.WriteHeader(http.StatusOK)
+	flusher.Flush()
 	frames := localipc.NewFrameWriter(w, func() error {
 		flusher.Flush()
 		return nil
@@ -173,9 +182,6 @@ func (s *Server) handleExec(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 	stop := context.AfterFunc(r.Context(), cancel)
 	defer stop()
-
-	s.handlers.Add(1)
-	defer s.handlers.Done()
 
 	stdio := Streams{
 		Stdin:  r.Body,
@@ -292,7 +298,7 @@ func Exec(ctx context.Context, endpoint localipc.Endpoint, argv []string, stdio 
 	response, err := endpoint.Client().Do(request)
 	if err != nil {
 		if localipc.NotRunning(err) {
-			return fmt.Errorf("%w: %v", localipc.ErrNotRunning, err)
+			return err
 		}
 		if ctx.Err() != nil {
 			return ctx.Err()

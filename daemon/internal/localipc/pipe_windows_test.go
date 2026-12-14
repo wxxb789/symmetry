@@ -5,6 +5,7 @@ package localipc
 import (
 	"context"
 	"errors"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -234,6 +235,71 @@ func TestDialWithoutOwnerReportsNotRunning(t *testing.T) {
 	defer cancel()
 	if _, err := endpoint.Dial(ctx); !NotRunning(err) {
 		t.Fatalf("dial error = %v, want ErrNotRunning", err)
+	}
+}
+
+func TestPipeConnCloseUnblocksPendingReadAndReadDeadline(t *testing.T) {
+	dir := t.TempDir()
+	endpoint, err := Resolve(filepath.Join(dir, "state.db"), "serve")
+	if err != nil {
+		t.Fatalf("resolve: %v", err)
+	}
+	listener, err := endpoint.Listen(windowsLeader(t, dir))
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	defer listener.Close()
+
+	type acceptResult struct {
+		conn net.Conn
+		err  error
+	}
+	accepted := make(chan acceptResult, 1)
+	go func() {
+		conn, err := listener.Accept()
+		accepted <- acceptResult{conn: conn, err: err}
+	}()
+
+	clientConn, err := endpoint.Dial(context.Background())
+	if err != nil {
+		t.Fatalf("dial: %v", err)
+	}
+	defer clientConn.Close()
+
+	result := <-accepted
+	if result.err != nil {
+		t.Fatalf("accept: %v", result.err)
+	}
+	serverConn := result.conn
+	defer serverConn.Close()
+
+	if err := serverConn.SetReadDeadline(time.Now().Add(40 * time.Millisecond)); err != nil {
+		t.Fatalf("set read deadline: %v", err)
+	}
+	buf := make([]byte, 16)
+	if _, err := serverConn.Read(buf); !errors.Is(err, os.ErrDeadlineExceeded) {
+		t.Fatalf("read after deadline = %v, want ErrDeadlineExceeded", err)
+	}
+
+	if err := serverConn.SetReadDeadline(time.Time{}); err != nil {
+		t.Fatalf("clear read deadline: %v", err)
+	}
+	readDone := make(chan error, 1)
+	go func() {
+		_, err := serverConn.Read(buf)
+		readDone <- err
+	}()
+	time.Sleep(25 * time.Millisecond)
+	if err := serverConn.Close(); err != nil {
+		t.Fatalf("close during read: %v", err)
+	}
+	select {
+	case err := <-readDone:
+		if err == nil {
+			t.Fatal("read succeeded after Close")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("read did not unblock after Close")
 	}
 }
 

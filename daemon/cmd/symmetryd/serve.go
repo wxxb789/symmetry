@@ -24,8 +24,8 @@ type residentCommandHandler func(ctx context.Context, stdin io.Reader, stdout, s
 
 // residentCommands is the complete runtime surface the resident daemon serves.
 var residentCommands = map[string]residentCommandHandler{
-	"launch": func(ctx context.Context, _ io.Reader, stdout, _ io.Writer, args []string) error {
-		return runLaunch(ctx, args, stdout)
+	"launch": func(ctx context.Context, _ io.Reader, stdout, stderr io.Writer, args []string) error {
+		return runLaunchWithStreams(ctx, args, stdout, stderr)
 	},
 	"claim": func(ctx context.Context, _ io.Reader, stdout, _ io.Writer, args []string) error {
 		return runClaim(ctx, args, stdout)
