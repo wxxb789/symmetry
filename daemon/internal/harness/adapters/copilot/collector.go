@@ -194,13 +194,15 @@ func (s *session) Decode(record collector.Record, ctx collector.DecodeRecordCont
 	return step, nil
 }
 
-// chunkBoundaryRecord reports record types that start a turn-bearing boundary
-// after a deferred assistant chunk. A chunk for another message is also a
-// boundary, so every assistant.message drains the pre-record queue; this avoids
-// relying on an engine-owned queue payload to identify the pending message.
+// chunkBoundaryRecord reports record types that must follow a deferred
+// assistant chunk: turn-bearing records plus model changes, which would
+// otherwise retroactively change the deferred chunk's fallback model. A chunk
+// for another message is also a boundary, so every assistant.message drains
+// the pre-record queue; this avoids relying on an engine-owned queue payload to
+// identify the pending message.
 func chunkBoundaryRecord(object native.JSONObject) bool {
 	switch native.FieldString(object, "type") {
-	case "user.message", "assistant.message", "tool.execution_start", "tool.execution_complete", "session.compaction_complete":
+	case "user.message", "assistant.message", "tool.execution_start", "tool.execution_complete", "session.compaction_complete", "session.model_change":
 		return true
 	default:
 		return false

@@ -260,6 +260,101 @@ func TestDeferredChunkFlushesBeforeFollowingTurnRecords(t *testing.T) {
 	}
 }
 
+func TestDeferredChunkKeepsModelBeforeModelChange(t *testing.T) {
+	const (
+		modelA    = "claude-sonnet-5"
+		modelB    = "gpt-6.2-sol"
+		messageID = "0c0a0000-0000-4000-8000-000000000056"
+	)
+	start := `{"type":"session.start","data":{"sessionId":"0c0a0000-0000-4000-8000-000000000033","version":1,"producer":"copilot-agent","copilotVersion":"1.0.125","startTime":"2026-12-14T10:00:00.000Z","selectedModel":"` + modelA + `","context":{"cwd":"/work/model-change","branch":"main"}},"id":"00000000-0000-4000-8000-000000000071","timestamp":"2026-12-14T10:00:00.000Z","parentId":null}`
+	user := `{"type":"user.message","data":{"content":"Explain the patch.","messageId":"0c0a0000-0000-4000-8000-000000000072"},"id":"00000000-0000-4000-8000-000000000072","timestamp":"2026-12-14T10:00:01.000Z","parentId":null}`
+	chunk0 := `{"type":"assistant.message","data":{"messageId":"` + messageID + `","originatingMessageId":"0c0a0000-0000-4000-8000-000000000072","content":"partial under A","chunkIndex":0,"chunkCount":2},"id":"00000000-0000-4000-8000-000000000073","timestamp":"2026-12-14T10:00:02.000Z","parentId":null}`
+	change := `{"type":"session.model_change","data":{"previousModel":"` + modelA + `","newModel":"` + modelB + `","cause":"model_picker","source":"user"},"id":"00000000-0000-4000-8000-000000000074","timestamp":"2026-12-14T10:00:03.000Z","parentId":null}`
+	final := `{"type":"assistant.message","data":{"messageId":"` + messageID + `","originatingMessageId":"0c0a0000-0000-4000-8000-000000000072","content":"tail under B","chunkIndex":1,"chunkCount":2},"id":"00000000-0000-4000-8000-000000000075","timestamp":"2026-12-14T10:00:04.000Z","parentId":null}`
+	assertTurn := func(t *testing.T, turn collector.TurnDraft, content, model string) {
+		t.Helper()
+		if turn.Content != content || turn.Model != model {
+			t.Fatalf("turn = %+v, want content %q model %q", turn, content, model)
+		}
+	}
+	assertOpaqueContinuation := func(t *testing.T, continuation []byte) {
+		t.Helper()
+		for _, leaked := range []string{"partial under A", modelA, modelB} {
+			if strings.Contains(string(continuation), leaked) {
+				t.Fatalf("plaintext %q leaked into continuation: %s", leaked, continuation)
+			}
+		}
+	}
+
+	t.Run("within one poll", func(t *testing.T) {
+		root := t.TempDir()
+		path := filepath.Join(root, "session-state", "0c0a0000-0000-4000-8000-000000000033", "events.jsonl")
+		writeSession(t, path, start, user, chunk0, change, final)
+		ref := discoverOne(t, root)
+
+		first := parseProvider(t, ref, collector.SourceCursor{SourceID: ref.SourceID})
+		if !first.More || len(first.Turns) != 2 || len(first.Deferred) != 0 {
+			t.Fatalf("first pass = more:%v turns:%+v deferred:%+v", first.More, first.Turns, first.Deferred)
+		}
+		assertTurn(t, first.Turns[1], "partial under A", modelA)
+		archived, _, err := collector.BuildTurns(ref, collector.SourceCursor{SourceID: ref.SourceID}, first, collector.ScrubberFunc{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(archived) != 2 || archived[1].Model != modelA {
+			t.Fatalf("archived deferred chunk = %+v, want model %q", archived, modelA)
+		}
+		assertOpaqueContinuation(t, first.Continuation)
+
+		cursor := advanceCursor(ref, collector.SourceCursor{SourceID: ref.SourceID}, first)
+		second := parseProvider(t, ref, cursor)
+		if second.More || len(second.Turns) != 1 {
+			t.Fatalf("second pass = more:%v turns:%+v", second.More, second.Turns)
+		}
+		assertTurn(t, second.Turns[0], "tail under B", modelB)
+	})
+
+	t.Run("across poll boundary", func(t *testing.T) {
+		noise := `{"type":"hook.start","data":{"hookInvocationId":"h","hookType":"preToolUse"},"id":"00000000-0000-4000-8000-0000000000c1","timestamp":"2026-12-14T10:00:02.500Z","parentId":null}`
+		paged := []string{start, user, chunk0}
+		for range 2045 {
+			paged = append(paged, noise)
+		}
+		paged = append(paged, change, final)
+		root := t.TempDir()
+		path := filepath.Join(root, "session-state", "0c0a0000-0000-4000-8000-000000000033", "events.jsonl")
+		writeSession(t, path, paged...)
+		ref := discoverOne(t, root)
+
+		first := parseProvider(t, ref, collector.SourceCursor{SourceID: ref.SourceID})
+		if !first.More || len(first.Turns) != 1 || len(first.Deferred) != 1 {
+			t.Fatalf("first page = more:%v turns:%+v deferred:%+v", first.More, first.Turns, first.Deferred)
+		}
+		assertOpaqueContinuation(t, first.Continuation)
+
+		cursor := advanceCursor(ref, collector.SourceCursor{SourceID: ref.SourceID}, first)
+		second := parseProvider(t, ref, cursor)
+		if !second.More || len(second.Turns) != 1 {
+			t.Fatalf("second page = more:%v turns:%+v", second.More, second.Turns)
+		}
+		assertTurn(t, second.Turns[0], "partial under A", modelA)
+		archived, _, err := collector.BuildTurns(ref, cursor, second, collector.ScrubberFunc{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(archived) != 1 || archived[0].Model != modelA {
+			t.Fatalf("archived deferred chunk = %+v, want model %q", archived, modelA)
+		}
+
+		cursor = advanceCursor(ref, cursor, second)
+		third := parseProvider(t, ref, cursor)
+		if third.More || len(third.Turns) != 1 {
+			t.Fatalf("third page = more:%v turns:%+v", third.More, third.Turns)
+		}
+		assertTurn(t, third.Turns[0], "tail under B", modelB)
+	})
+}
+
 func TestSameMessagePartialChunkJoinsDeferredResponse(t *testing.T) {
 	base := fixtureLines(t, "events-chunked.jsonl")[:2]
 	const messageID = "0c0a0000-0000-4000-8000-000000000055"
