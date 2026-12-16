@@ -42,6 +42,13 @@ const GENERATED_FILENAME_PATTERNS: readonly RegExp[] = [
 
 const FIXTURE_SEGMENT = /(?:^|\/)(?:fixtures?|testdata)\//i;
 
+const GUARDED_PATH_PATTERNS: readonly RegExp[] = [
+  /^compose[^/]*\.ya?ml$/i,
+  /^\.github\/workflows\/[^/]+\.ya?ml$/i,
+  /^docker\//i,
+  /(?:^|\/)(?:Dockerfile(?:\.[^/]+)?|[^/]+\.Dockerfile)$/i,
+];
+
 export interface LocViolation {
   file: string;
   lines: number;
@@ -62,6 +69,9 @@ export function isGeneratedOrExcludedPath(relativePath: string): boolean {
 export function isGuardedSourceFile(relativePath: string): boolean {
   const normalized = relativePath.replace(/\\/g, "/");
   if (isGeneratedOrExcludedPath(normalized)) return false;
+  for (const pattern of GUARDED_PATH_PATTERNS) {
+    if (pattern.test(normalized)) return true;
+  }
   const ext = path.extname(normalized).toLowerCase();
   return Object.hasOwn(SOURCE_EXTENSIONS, ext);
 }

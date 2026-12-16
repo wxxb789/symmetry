@@ -119,4 +119,32 @@ test("countLines and isGuardedSourceFile handle boundary cases", () => {
   assert.equal(isGuardedSourceFile("frontend/src/app.ts"), true);
   assert.equal(isGuardedSourceFile("control/lib/app.ex"), true);
   assert.equal(isGuardedSourceFile("daemon/cmd/symmetryd/main.go"), true);
+  assert.equal(isGuardedSourceFile("compose.production.yaml"), true);
+  assert.equal(isGuardedSourceFile("compose.yml"), true);
+  assert.equal(isGuardedSourceFile(".github/workflows/ci.yml"), true);
+  assert.equal(isGuardedSourceFile("docker/control.Dockerfile"), true);
+  assert.equal(isGuardedSourceFile("e2e/daemon.Dockerfile"), true);
+  assert.equal(isGuardedSourceFile("Dockerfile"), true);
+  assert.equal(isGuardedSourceFile("docker/traefik/dynamic/policy.yaml"), true);
 });
+
+test("must-fail: maintained Compose, CI, and Docker files > 1,000 LOC fail the guard", async () => {
+  const check = locChecks[0];
+  assert.ok(check);
+
+  const oversized = await repositoryWith({
+    "compose.production.yaml": linesOf(MAX_SOURCE_LOC + 1),
+    ".github/workflows/ci.yml": linesOf(MAX_SOURCE_LOC + 2),
+    "docker/control.Dockerfile": linesOf(MAX_SOURCE_LOC + 3),
+  });
+  await assert.rejects(
+    async () => { await check.run(makeContext(oversized)); },
+    (error: unknown) => {
+      assert.ok(error instanceof Error);
+      assert.match(error.message, /compose\.production\.yaml: 1001 LOC \(limit 1000\)/);
+      assert.match(error.message, /\.github\/workflows\/ci\.yml: 1002 LOC \(limit 1000\)/);
+      assert.match(error.message, /docker\/control\.Dockerfile: 1003 LOC \(limit 1000\)/);
+      return true;
+    },
+  );
+}, 15000);
