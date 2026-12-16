@@ -9,6 +9,7 @@ const FORBIDDEN_PATTERNS: ReadonlyArray<{ label: string; regex: RegExp }> = [
   { label: "corporate mirror URL (pkgs.dev.azure.com)", regex: /pkgs\.dev\.azure\.com/i },
   { label: "corporate mirror URL (dev.azure.com)", regex: /dev\.azure\.com/i },
   { label: "corporate mirror URL (packagefeedproxy)", regex: /packagefeedproxy/i },
+  { label: "corporate mirror URL (ms-feed)", regex: /ms-feed/i },
   { label: "SHA-1 integrity entry", regex: /\bsha1-[A-Za-z0-9+/]+=*/ },
 ];
 

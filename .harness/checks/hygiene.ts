@@ -6,6 +6,7 @@ import { verifyCiParity, verifyWorkflowActionPins } from "../lib/ci-parity.ts";
 import { assertOk, MissingToolError } from "../lib/process.ts";
 import type { Check } from "../lib/types.ts";
 import eolCheck from "./eol.ts";
+import locCheck from "./loc.ts";
 import lockfileCheck from "./lockfile.ts";
 import noJavaScriptChecks from "./no-javascript.ts";
 
@@ -36,6 +37,7 @@ const checks: Check[] = [
     },
   },
   ...eolCheck,
+  ...locCheck,
   ...lockfileCheck,
   ...noJavaScriptChecks,
   {
