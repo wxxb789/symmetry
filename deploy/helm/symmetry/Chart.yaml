@@ -2,8 +2,8 @@ apiVersion: v2
 name: symmetry
 description: Cloud-agnostic Symmetry control plane for AKS, EKS, GKE and ACK
 type: application
-version: 0.2.1
-appVersion: "0.2.1"
+version: 0.3.0
+appVersion: "0.3.0"
 kubeVersion: ">=1.29.0-0"
 home: https://github.com/wxxb789/symmetry
 sources:

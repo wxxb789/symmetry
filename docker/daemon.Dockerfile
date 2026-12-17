@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1
 
 ARG GO_IMAGE=golang:1.27.4-bookworm
-ARG VERSION=0.2.1-dev
+ARG VERSION=0.3.0-dev
 ARG COMMIT=unknown
 ARG BUILD_DATE=unknown
 
