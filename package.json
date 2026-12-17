@@ -2,7 +2,7 @@
   "name": "symmetry-contract-tooling",
   "private": true,
   "type": "module",
-  "packageManager": "pnpm@12.17.0",
+  "packageManager": "pnpm@12.29.0",
   "scripts": {
     "check": "bun run .harness/check.ts",
     "contracts:generate": "bun run contracts/scripts/generate.ts",

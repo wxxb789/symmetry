@@ -10,11 +10,11 @@ The portal is **Solid 2.0** in `frontend/`. Build it from the repository root wi
 pinned package manager before assembling a release:
 
 ```sh
-mise exec pnpm@12.17.0 -- pnpm install --frozen-lockfile
-mise exec pnpm@12.17.0 -- pnpm --filter @symmetry/frontend typecheck
-mise exec pnpm@12.17.0 -- pnpm --filter @symmetry/frontend lint
-mise exec pnpm@12.17.0 -- pnpm --filter @symmetry/frontend test
-mise exec pnpm@12.17.0 -- pnpm --filter @symmetry/frontend build
+mise exec pnpm@12.29.0 -- pnpm install --frozen-lockfile
+mise exec pnpm@12.29.0 -- pnpm --filter @symmetry/frontend typecheck
+mise exec pnpm@12.29.0 -- pnpm --filter @symmetry/frontend lint
+mise exec pnpm@12.29.0 -- pnpm --filter @symmetry/frontend test
+mise exec pnpm@12.29.0 -- pnpm --filter @symmetry/frontend build
 ```
 
 The build stages hashed assets and `index.html` in `control/priv/static/portal/`.
