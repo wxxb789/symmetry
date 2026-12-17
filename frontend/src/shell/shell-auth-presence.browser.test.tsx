@@ -1,5 +1,5 @@
 import type { JSX } from "@solidjs/web";
-import { cleanup, render, screen } from "@solidjs/testing-library";
+import { cleanup, render, screen, waitFor, within } from "@solidjs/testing-library";
 import { createRouter, memoryHistory, useLocation } from "@solidjs/router";
 import axe from "axe-core";
 import { flush } from "solid-js";
@@ -20,6 +20,21 @@ async function settle(ms = 80): Promise<void> {
   const { promise, resolve } = Promise.withResolvers<undefined>();
   setTimeout(resolve, ms);
   await promise;
+}
+
+async function waitForPopoverClosed(): Promise<void> {
+  await waitFor(() => {
+    expect(screen.queryByRole("button", { name: "Sign out" })).toBeNull();
+  });
+}
+
+async function clickCommandPaletteSignOut(): Promise<void> {
+  await userEvent.keyboard("{Control>}k{/Control}");
+  const palette = await screen.findByRole("dialog", { name: "Command palette" });
+  await userEvent.click(within(palette).getByText("Sign out"));
+  await waitFor(() => {
+    expect(screen.queryByRole("dialog", { name: "Command palette" })).toBeNull();
+  });
 }
 
 function jsonResponse(data: unknown, status = 200): Response {
@@ -143,41 +158,34 @@ describe("Portal sign-out UI controls", () => {
     await settle();
 
     const accountTrigger = screen.getByRole("button", { name: new RegExp(`${FIXTURE_USER.display_name}.*account menu`) });
-    await userEvent.click(accountTrigger);
-    await settle();
-    const signOutButton = screen.getByRole("button", { name: "Sign out" });
-    await userEvent.click(signOutButton);
-    await settle();
-    expect(onLogout).toHaveBeenCalledTimes(1);
-    await userEvent.click(accountTrigger);
-    await settle();
-    expect(screen.getByRole("button", { name: "Sign out" }).hasAttribute("disabled")).toBe(true);
-    await userEvent.keyboard("{Escape}");
-    await settle();
 
-    await userEvent.keyboard("{Control>}k{/Control}");
-    await settle();
-    await userEvent.click(screen.getByText("Sign out"));
-    await settle();
+    await userEvent.click(accountTrigger);
+    const signOutButton = await screen.findByRole("button", { name: "Sign out" });
+    await userEvent.click(signOutButton);
+    await waitForPopoverClosed();
+    expect(onLogout).toHaveBeenCalledTimes(1);
+
+    await userEvent.click(accountTrigger);
+    expect((await screen.findByRole("button", { name: "Sign out" })).hasAttribute("disabled")).toBe(true);
+    await userEvent.keyboard("{Escape}");
+    await waitForPopoverClosed();
+
+    await clickCommandPaletteSignOut();
     expect(onLogout).toHaveBeenCalledTimes(1);
 
     pending.resolve({ ok: false, error: { kind: "http", status: 502, body: { error: "bad_gateway" }, retry: "backoff" } });
-    await settle();
-    expect(screen.getByRole("alert").textContent).toContain("Sign-out failed");
-    await userEvent.click(accountTrigger);
-    await settle();
-    expect(screen.getByRole("button", { name: "Sign out" }).hasAttribute("disabled")).toBe(false);
-    await userEvent.keyboard("{Escape}");
-    await settle();
+    expect((await screen.findByRole("alert")).textContent).toContain("Sign-out failed");
 
-    await userEvent.keyboard("{Control>}k{/Control}");
-    await settle();
-    await userEvent.click(screen.getByText("Sign out"));
-    await settle();
-    expect(onLogout).toHaveBeenCalledTimes(2);
     await userEvent.click(accountTrigger);
-    await settle();
-    expect(screen.getByRole("button", { name: "Sign out" }).hasAttribute("disabled")).toBe(true);
+    expect((await screen.findByRole("button", { name: "Sign out" })).hasAttribute("disabled")).toBe(false);
+    await userEvent.keyboard("{Escape}");
+    await waitForPopoverClosed();
+
+    await clickCommandPaletteSignOut();
+    expect(onLogout).toHaveBeenCalledTimes(2);
+
+    await userEvent.click(accountTrigger);
+    expect((await screen.findByRole("button", { name: "Sign out" })).hasAttribute("disabled")).toBe(true);
   });
 
   it.each(["dark", "light"] as const)("keeps sign-out failure alert visible and accessible when the navigation rail is collapsed (%s)", async (theme) => {
