@@ -171,7 +171,7 @@ export const runConformance = (manifest: Manifest): ConformanceResult => {
       }
     }
     if (entry.body_cap_bytes !== undefined) {
-      const minCap = entry.method === "GET" || entry.method === "HEAD" ? 0 : 1;
+      const minCap = entry.request_schema !== undefined ? 1 : 0;
       if (!Number.isInteger(entry.body_cap_bytes) || entry.body_cap_bytes < minCap) {
         problems.push(`${key}: invalid body_cap_bytes ${String(entry.body_cap_bytes)}`);
       }
