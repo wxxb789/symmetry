@@ -50,8 +50,8 @@ model ChannelContract {
       take_driver: DriverCommand;
       pause_takeover: PauseTakeoverRequest;
       switch_agent: SwitchAgentRequest;
-      pull_commands: WorkroomJoinRequest;
-      pull_events: WorkroomJoinRequest;
+      pull_commands: WorkroomPullCommandsRequest;
+      pull_events: WorkroomPullEventsRequest;
       approve_tool: ApproveToolRequest;
       update_plan_item: UpdatePlanItemRequest;
       redact_event: RedactEventRequest;

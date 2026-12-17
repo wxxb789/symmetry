@@ -3221,11 +3221,11 @@
         },
         {
           "event": "pull_commands",
-          "schema": "workroom-join-request"
+          "schema": "workroom-pull-commands-request"
         },
         {
           "event": "pull_events",
-          "schema": "workroom-join-request"
+          "schema": "workroom-pull-events-request"
         },
         {
           "event": "redact_event",
@@ -3500,6 +3500,8 @@
     "workroom-mutation-ack",
     "workroom-ok-reply",
     "workroom-plan-reply",
+    "workroom-pull-commands-request",
+    "workroom-pull-events-request",
     "workroom-redact-receipt",
     "workroom-relay-complete-receipt",
     "workroom-relay-consent-receipt",

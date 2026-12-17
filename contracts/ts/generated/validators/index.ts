@@ -181,6 +181,8 @@ import { workroomLiveFrame } from "./workroom-live-frame.ts";
 import { workroomMutationAck } from "./workroom-mutation-ack.ts";
 import { workroomOkReply } from "./workroom-ok-reply.ts";
 import { workroomPlanReply } from "./workroom-plan-reply.ts";
+import { workroomPullCommandsRequest } from "./workroom-pull-commands-request.ts";
+import { workroomPullEventsRequest } from "./workroom-pull-events-request.ts";
 import { workroomRedactReceipt } from "./workroom-redact-receipt.ts";
 import { workroomRelayCompleteReceipt } from "./workroom-relay-complete-receipt.ts";
 import { workroomRelayConsentReceipt } from "./workroom-relay-consent-receipt.ts";
@@ -384,6 +386,8 @@ export const validators = {
   "workroom-mutation-ack": workroomMutationAck,
   "workroom-ok-reply": workroomOkReply,
   "workroom-plan-reply": workroomPlanReply,
+  "workroom-pull-commands-request": workroomPullCommandsRequest,
+  "workroom-pull-events-request": workroomPullEventsRequest,
   "workroom-redact-receipt": workroomRedactReceipt,
   "workroom-relay-complete-receipt": workroomRelayCompleteReceipt,
   "workroom-relay-consent-receipt": workroomRelayConsentReceipt,

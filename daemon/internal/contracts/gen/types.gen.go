@@ -1484,6 +1484,13 @@ type WorkroomPlanReply struct {
 	Plan     []any `json:"plan"`
 }
 
+type WorkroomPullCommandsRequest map[string]any
+
+type WorkroomPullEventsRequest struct {
+	AfterSeq         *int64 `json:"after_seq,omitempty"`
+	RedactionVersion *int64 `json:"redaction_version,omitempty"`
+}
+
 type WorkroomRedactReceipt struct {
 	Event            any   `json:"event,omitempty"`
 	RedactionVersion int64 `json:"redaction_version"`

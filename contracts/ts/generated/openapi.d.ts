@@ -1904,8 +1904,8 @@ export type components = {
                     readonly approve_tool: components["schemas"]["ApproveToolRequest"];
                     readonly pause_takeover: components["schemas"]["PauseTakeoverRequest"];
                     readonly post_message: components["schemas"]["PostMessageRequest"];
-                    readonly pull_commands: components["schemas"]["WorkroomJoinRequest"];
-                    readonly pull_events: components["schemas"]["WorkroomJoinRequest"];
+                    readonly pull_commands: components["schemas"]["WorkroomPullCommandsRequest"];
+                    readonly pull_events: components["schemas"]["WorkroomPullEventsRequest"];
                     readonly redact_event: components["schemas"]["RedactEventRequest"];
                     readonly "room:get_switch": components["schemas"]["RoomGetSwitchRequest"];
                     readonly "run:chunk": components["schemas"]["RunChunk"];
@@ -4720,6 +4720,13 @@ export type components = {
             readonly event_seq: number;
             readonly plan: readonly unknown[];
             readonly replayed: boolean;
+        };
+        readonly WorkroomPullCommandsRequest: Record<string, never>;
+        readonly WorkroomPullEventsRequest: {
+            /** Format: int64 */
+            readonly after_seq?: number;
+            /** Format: int64 */
+            readonly redaction_version?: number;
         };
         readonly WorkroomRedactReceipt: {
             readonly event?: unknown;

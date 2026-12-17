@@ -5983,10 +5983,10 @@
                     "$ref": "#/components/schemas/SwitchAgentRequest"
                   },
                   "pull_commands": {
-                    "$ref": "#/components/schemas/WorkroomJoinRequest"
+                    "$ref": "#/components/schemas/WorkroomPullCommandsRequest"
                   },
                   "pull_events": {
-                    "$ref": "#/components/schemas/WorkroomJoinRequest"
+                    "$ref": "#/components/schemas/WorkroomPullEventsRequest"
                   },
                   "approve_tool": {
                     "$ref": "#/components/schemas/ApproveToolRequest"
@@ -19648,6 +19648,32 @@
             "type": "array",
             "items": {},
             "maxItems": 200
+          }
+        },
+        "unevaluatedProperties": {
+          "not": {}
+        }
+      },
+      "WorkroomPullCommandsRequest": {
+        "type": "object",
+        "unevaluatedProperties": {
+          "not": {}
+        }
+      },
+      "WorkroomPullEventsRequest": {
+        "type": "object",
+        "properties": {
+          "after_seq": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "redaction_version": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0,
+            "maximum": 9007199254740991
           }
         },
         "unevaluatedProperties": {

@@ -55,10 +55,17 @@ const close = (schema: unknown): unknown => {
   const composed = COMPOSITION_KEYS.some((key) => result[key] !== undefined);
   const properties = result["properties"];
   const flatObject = isRecord(properties) && Object.keys(properties).length > 0;
+  const emptyClosedObject =
+    isRecord(properties) &&
+    Object.keys(properties).length === 0 &&
+    result["additionalProperties"] === undefined &&
+    isRecord(result["unevaluatedProperties"]) &&
+    isRecord(result["unevaluatedProperties"]["not"]) &&
+    Object.keys(result["unevaluatedProperties"]["not"]).length === 0;
   if (composed) {
     const evaluatesObjects = compositionBranches.some(validatesObject) || flatObject || result["type"] === "object";
     if (evaluatesObjects) result["unevaluatedProperties"] = false;
-  } else if (flatObject) {
+  } else if (flatObject || emptyClosedObject) {
     result["additionalProperties"] = false;
     delete result["unevaluatedProperties"];
   }

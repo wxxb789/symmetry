@@ -123,6 +123,19 @@ model WorkroomJoinRequest {
 }
 
 @jsonSchema
+model WorkroomPullCommandsRequest {}
+
+@jsonSchema
+model WorkroomPullEventsRequest {
+  @minValue(0)
+  @maxValue(9007199254740991)
+  after_seq?: int64;
+  @minValue(0)
+  @maxValue(9007199254740991)
+  redaction_version?: int64;
+}
+
+@jsonSchema
 model FleetJoinReply {
   team_id: Uuid;
   @maxProperties(1024)

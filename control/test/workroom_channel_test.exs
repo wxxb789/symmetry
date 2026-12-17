@@ -914,6 +914,17 @@ defmodule SymmetryControlWeb.WorkroomChannelTest do
     assert_reply diff_stale, :error, %{error: "ownership_lost"}
   end
 
+  test "pull_commands and pull_events accept their minimal payloads without protocol_version", ctx do
+    channel = join_channel(connect_socket(ctx.instance_token, %{"run_id" => ctx.run.run_id}), ctx.room)
+
+    cmd_ref = push(channel, "pull_commands", %{})
+    assert_reply cmd_ref, :ok, %{commands: commands}
+    assert is_list(commands)
+
+    ev_ref = push(channel, "pull_events", %{"after_seq" => 0, "redaction_version" => 0})
+    assert_reply ev_ref, :ok, %{"mode" => "snapshot"}
+  end
+
   defp ws_grant(user) do
     {_session, raw_token} = session_token(user)
     {:ok, credential} = Accounts.authenticate_session(raw_token)
