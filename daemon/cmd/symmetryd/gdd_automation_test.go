@@ -108,7 +108,7 @@ func TestDaemonAutomationPosterLoopEndToEnd(t *testing.T) {
 			})
 		case r.Method == http.MethodPut && r.URL.Path == "/api/v2/receipts/pr-reviews/"+actionKey:
 			_ = json.NewDecoder(r.Body).Decode(&receiptReceived)
-			_ = json.NewEncoder(w).Encode(map[string]any{"kind": "pr_review_poster", "id": actionKey, "outcome": "accepted"})
+			_ = json.NewEncoder(w).Encode(map[string]any{"kind": "pr_review_poster", "id": actionKey, "state": "succeeded", "outcome": "accepted"})
 		default:
 			http.NotFound(w, r)
 		}
@@ -348,11 +348,15 @@ func TestDaemonMode2PipelineAndCrashRecoveryEndToEnd(t *testing.T) {
 				"claim_id":             "0193ad10-0000-7000-8000-000000000088",
 				"runtime_epoch":        0,
 				"run_token":            "sym_run_tok000000000000000000000000000",
-				"lease_expires_at":     time.Now().Add(time.Hour).Format(time.RFC3339),
+				"lease_expires_at":     time.Now().UTC().Add(time.Hour).Format("2006-01-02T15:04:05Z"),
 				"seed_room_seq":        1,
 				"owner_session_id":     "sess-mode2",
 				"launch_id":            req.LaunchID,
 				"receipt_id":           req.ReceiptID,
+				"redaction_version":    0,
+				"seed_sha256":          "",
+				"canonical_seed_json":  "{}",
+				"seed_payload":         map[string]any{},
 				"observed_room_seq":    0,
 				"epoch_id":             0,
 			})
@@ -398,10 +402,11 @@ func TestDaemonMode2PipelineAndCrashRecoveryEndToEnd(t *testing.T) {
 				"outcome":           "released",
 			})
 		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/freeze-subject"):
-			var body map[string]string
+			var body map[string]any
 			_ = json.NewDecoder(r.Body).Decode(&body)
-			frozenSubject = body["subject_commit_oid"]
-			_ = json.NewEncoder(w).Encode(body)
+			frozenSubject, _ = body["subject_commit_oid"].(string)
+			parts := strings.Split(r.URL.Path, "/")
+			_ = json.NewEncoder(w).Encode(map[string]any{"run_id": parts[len(parts)-2], "subject_commit_oid": frozenSubject})
 		case r.Method == http.MethodPost && r.URL.Path == "/api/v2/gdd/intents":
 			var req control.CreateGddIntentRequest
 			_ = json.NewDecoder(r.Body).Decode(&req)
@@ -511,7 +516,12 @@ func TestDaemonMode2PipelineAndCrashRecoveryEndToEnd(t *testing.T) {
 			})
 		case r.Method == http.MethodPost && r.URL.Path == "/api/v2/gdd/intents/"+intentPubID+"/reconcile":
 			reconciledCnt++
-			_ = json.NewEncoder(w).Encode(map[string]any{"id": intentPubID, "state": "already_issued"})
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"id": intentPubID, "schema_version": "symmetry.v2.gdd_stage_intent", "task_id": taskID,
+				"mode_generation": 2, "stage": "publish", "subject_commit_oid": frozenSubject, "contract_rev": 1,
+				"check_policy_sha256": policyHex, "bundle_revision_id": bundleID, "action_key": pubActionKey,
+				"destination": persistedDest, "state": "already_issued", "outcome": "accepted", "remote_receipt": nil,
+			})
 		default:
 			http.NotFound(w, r)
 		}

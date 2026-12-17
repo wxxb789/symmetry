@@ -28,11 +28,11 @@ defmodule SymmetryControl.Contracts.RawJson do
   @type error_code ::
           :invalid_utf8 | :invalid_json | :duplicate_key | :unsafe_integer | :trailing_data | :payload_too_large
 
-  @spec scan(binary()) :: :ok | {:error, {error_code(), String.t()}}
-  def scan(binary) when is_binary(binary) do
+  @spec scan(binary(), pos_integer()) :: :ok | {:error, {error_code(), String.t()}}
+  def scan(binary, max_bytes \\ @max_bytes) when is_binary(binary) and is_integer(max_bytes) and max_bytes > 0 do
     cond do
-      byte_size(binary) > @max_bytes ->
-        {:error, {:payload_too_large, "payload exceeds the 1 MiB wire cap"}}
+      byte_size(binary) > max_bytes ->
+        {:error, {:payload_too_large, "payload exceeds the #{max_bytes}-byte wire cap"}}
 
       not String.valid?(binary) ->
         {:error, {:invalid_utf8, "payload is not valid UTF-8"}}

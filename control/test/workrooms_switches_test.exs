@@ -58,6 +58,8 @@ defmodule SymmetryControl.Workrooms.SwitchesTest do
 
     assert {:ok, approval} =
              Approvals.request(ctx.room, ctx.run.run_id, ctx.instance_credential, %{
+               claim_id: ctx.run.claim_id,
+               generation: ctx.run.generation,
                runtime_epoch: 0,
                turn_id: turn.turn_id,
                payload: %{"tool" => "shell"}

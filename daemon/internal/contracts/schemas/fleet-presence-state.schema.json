@@ -2,13 +2,8 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://symmetry.dev/contracts/generated/schemas/fleet-presence-state.schema.json",
   "type": "object",
-  "properties": {
-    "presences": {
-      "maxProperties": 1024
-    }
-  },
-  "required": [
-    "presences"
-  ],
-  "additionalProperties": false
+  "properties": {},
+  "unevaluatedProperties": {
+    "$ref": "fleet-presence-meta.schema.json"
+  }
 }

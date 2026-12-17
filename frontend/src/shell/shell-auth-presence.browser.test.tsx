@@ -368,7 +368,7 @@ describe("AppShell live fleet presence and navigation summary refresh", () => {
                 reference: `SYM-${String(boardCalls)}`,
                 title: `Workroom ${String(boardCalls)}`,
                 harness: "CX",
-                execution_mode: "co_working",
+                execution_mode: "interactive",
                 room_seq: boardCalls,
                 state: "idle",
                 updated_at: "2026-12-11T10:00:00Z",
@@ -402,7 +402,7 @@ describe("AppShell live fleet presence and navigation summary refresh", () => {
     await settle(100);
 
     expect(channelSpy).toHaveBeenCalledTimes(1);
-    expect(channelSpy).toHaveBeenCalledWith("fleet:team-live-1", {});
+    expect(channelSpy).toHaveBeenCalledWith("fleet:team-live-1", { protocol_version: "2.0.0" });
     expect(document.body.textContent).toContain("Core · 1 online");
 
     const onPresenceState = handlers.get("presence_state");

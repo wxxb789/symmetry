@@ -19,7 +19,15 @@ op portalInbox(...ProtocolHeaders): PortalInboxView;
 @extension("x-credential", "user_session_privileged")
 @extension("x-idempotency", "read_only")
 @extension("x-body-cap-bytes", 0)
-op portalBoard(...ProtocolHeaders): PortalBoardView;
+op portalBoard(
+  ...ProtocolHeaders,
+  @query project_id?: Uuid,
+  @query state?: "open" | "in_progress" | "in_review" | "blocked" | "done" | "archived",
+  @query mode?: ExecutionMode,
+  @query q?: string,
+  @query cursor?: int64,
+  @query limit?: int64,
+): PortalBoardView;
 
 @route("/portal/api/workrooms/{workroom_id}/overview")
 @get
@@ -35,7 +43,19 @@ op workroomOverview(...ProtocolHeaders, @path workroom_id: Uuid): PortalWorkroom
 @extension("x-credential", "user_session_privileged")
 @extension("x-idempotency", "read_only")
 @extension("x-body-cap-bytes", 0)
-op portalArchiveSessions(...ProtocolHeaders): PortalArchiveSessionsView;
+op portalArchiveSessions(
+  ...ProtocolHeaders,
+  @query query?: string,
+  @query project_id?: Uuid,
+  @query author?: Uuid,
+  @query harness?: HarnessKind,
+  @query outcome?: "active" | "succeeded" | "failed" | "aborted" | "unknown",
+  @query branch?: string,
+  @query cursor?: int64,
+  @query turns_cursor?: int64,
+  @query scope?: "both" | "sessions" | "turns",
+  @query limit?: int64,
+): PortalArchiveSessionsView;
 
 @route("/portal/api/archive/sessions/{session_id}/turns")
 @get
@@ -46,6 +66,10 @@ op portalArchiveSessions(...ProtocolHeaders): PortalArchiveSessionsView;
 op portalSessionTurns(
   ...ProtocolHeaders,
   @path session_id: Uuid,
+  @query incarnation?: int64,
+  @query around_turn?: int64,
+  @query after_turn?: int64,
+  @query before_turn?: int64,
   @query cursor?: int64,
   @query limit?: int64,
 ): PortalSessionTurnsView;
@@ -56,7 +80,12 @@ op portalSessionTurns(
 @extension("x-credential", "user_session_privileged")
 @extension("x-idempotency", "read_only")
 @extension("x-body-cap-bytes", 0)
-op portalMemoryNotes(...ProtocolHeaders): PortalMemoryNotesView;
+op portalMemoryNotes(
+  ...ProtocolHeaders,
+  @query project_id?: Uuid,
+  @query cursor?: int64,
+  @query limit?: int64,
+): PortalMemoryNotesView;
 
 @route("/portal/api/archive/memory-notes/{note_id}/revisions")
 @get
@@ -64,7 +93,12 @@ op portalMemoryNotes(...ProtocolHeaders): PortalMemoryNotesView;
 @extension("x-credential", "user_session_privileged")
 @extension("x-idempotency", "read_only")
 @extension("x-body-cap-bytes", 0)
-op portalMemoryNoteRevisions(...ProtocolHeaders, @path note_id: Uuid): PortalMemoryNoteRevisionsView;
+op portalMemoryNoteRevisions(
+  ...ProtocolHeaders,
+  @path note_id: Uuid,
+  @query cursor?: int64,
+  @query limit?: int64,
+): PortalMemoryNoteRevisionsView;
 
 @route("/portal/api/archive/memory-notes/{note_id}/pin")
 @post

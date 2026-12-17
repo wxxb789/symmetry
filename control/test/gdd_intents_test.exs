@@ -77,21 +77,32 @@ defmodule SymmetryControl.Gdd.IntentsTest do
     valid_run = stage_run(ctx, "gdd_stage", "review", "stage", @subject)
 
     # Wrong run kind/stage/subject/task MUST fail closed at admission!
-    assert {:error, :ownership_lost} = Gdd.admit_intent(intent.id, ctx.instance.id, wrong_kind_run.run_id)
-    assert {:error, :ownership_lost} = Gdd.admit_intent(intent.id, ctx.instance.id, wrong_stage_run.run_id)
-    assert {:error, :ownership_lost} = Gdd.admit_intent(intent.id, ctx.instance.id, wrong_subject_run.run_id)
+    assert {:error, :ownership_lost} =
+             Gdd.admit_intent(intent.id, ctx.instance.id, wrong_kind_run.run_id, run_fence(wrong_kind_run))
 
-    assert {:ok, admitted, :admitted} = Gdd.admit_intent(intent.id, ctx.instance.id, valid_run.run_id)
+    assert {:error, :ownership_lost} =
+             Gdd.admit_intent(intent.id, ctx.instance.id, wrong_stage_run.run_id, run_fence(wrong_stage_run))
+
+    assert {:error, :ownership_lost} =
+             Gdd.admit_intent(intent.id, ctx.instance.id, wrong_subject_run.run_id, run_fence(wrong_subject_run))
+
+    assert {:ok, admitted, :admitted} =
+             Gdd.admit_intent(intent.id, ctx.instance.id, valid_run.run_id, run_fence(valid_run))
+
     assert admitted.state == "dispatch_admitted"
 
     # Same instance + same run replay returns :replay_readback_only (NOT fresh permission)!
     assert {:ok, _replayed, :replay_readback_only} =
-             Gdd.admit_intent(intent.id, ctx.instance.id, valid_run.run_id)
+             Gdd.admit_intent(intent.id, ctx.instance.id, valid_run.run_id, run_fence(valid_run))
 
     # Same instance + different run MUST fail closed!
     other_valid_run = stage_run(ctx, "gdd_stage", "review", "stage", @subject)
-    assert {:error, :ownership_lost} = Gdd.admit_intent(intent.id, ctx.instance.id, other_valid_run.run_id)
-    assert {:error, :ownership_lost} = Gdd.admit_intent(intent.id, other_instance.id, valid_run.run_id)
+
+    assert {:error, :ownership_lost} =
+             Gdd.admit_intent(intent.id, ctx.instance.id, other_valid_run.run_id, run_fence(other_valid_run))
+
+    assert {:error, :ownership_lost} =
+             Gdd.admit_intent(intent.id, other_instance.id, valid_run.run_id, run_fence(valid_run))
 
     # Empty receipt or wrong head OID MUST fail closed!
     assert {:error, :invalid_receipt} =
@@ -163,12 +174,12 @@ defmodule SymmetryControl.Gdd.IntentsTest do
     publish_run = stage_run(ctx, "external_effect", "publish", "stage", @subject)
 
     assert {:error, :fresh_stages_required} =
-             Gdd.admit_intent(publish.id, ctx.instance.id, publish_run.run_id)
+             Gdd.admit_intent(publish.id, ctx.instance.id, publish_run.run_id, run_fence(publish_run))
 
     for {stage, kind} <- [{"review", "gdd_stage"}, {"gates", "gate_check"}] do
       {:ok, intent, :created} = Gdd.create_intent(base(ctx, stage), instance_cred(ctx))
       run_fx = stage_run(ctx, kind, stage, "stage", @subject)
-      {:ok, _admitted, :admitted} = Gdd.admit_intent(intent.id, ctx.instance.id, run_fx.run_id)
+      {:ok, _admitted, :admitted} = Gdd.admit_intent(intent.id, ctx.instance.id, run_fx.run_id, run_fence(run_fx))
 
       rcpt =
         if stage == "review",
@@ -180,7 +191,7 @@ defmodule SymmetryControl.Gdd.IntentsTest do
     end
 
     assert {:ok, admitted, :admitted} =
-             Gdd.admit_intent(publish.id, ctx.instance.id, publish_run.run_id)
+             Gdd.admit_intent(publish.id, ctx.instance.id, publish_run.run_id, run_fence(publish_run))
 
     assert admitted.stage == "publish"
 
@@ -213,7 +224,7 @@ defmodule SymmetryControl.Gdd.IntentsTest do
     for {stage, kind} <- [{"review", "gdd_stage"}, {"gates", "gate_check"}] do
       {:ok, intent, :created} = Gdd.create_intent(base(ctx, stage), instance_cred(ctx))
       run_fx = stage_run(ctx, kind, stage, "stage", @subject)
-      {:ok, _admitted, :admitted} = Gdd.admit_intent(intent.id, ctx.instance.id, run_fx.run_id)
+      {:ok, _admitted, :admitted} = Gdd.admit_intent(intent.id, ctx.instance.id, run_fx.run_id, run_fence(run_fx))
 
       rcpt =
         if stage == "review",
@@ -234,7 +245,7 @@ defmodule SymmetryControl.Gdd.IntentsTest do
     )
 
     assert {:error, :tuple_mismatch} =
-             Gdd.admit_intent(publish.id, ctx.instance.id, publish_run.run_id)
+             Gdd.admit_intent(publish.id, ctx.instance.id, publish_run.run_id, run_fence(publish_run))
   end
 
   test "trigger-mode publication admits only with a matching run from the same task", ctx do
@@ -280,10 +291,10 @@ defmodule SymmetryControl.Gdd.IntentsTest do
 
     # Run from a DIFFERENT task MUST be rejected!
     assert {:error, :ownership_lost} =
-             Gdd.admit_intent(intent.id, ctx.instance.id, wrong_task_run.run_id)
+             Gdd.admit_intent(intent.id, ctx.instance.id, wrong_task_run.run_id, run_fence(wrong_task_run))
 
     assert {:ok, admitted, :admitted} =
-             Gdd.admit_intent(intent.id, ctx.instance.id, trigger_run.run_id)
+             Gdd.admit_intent(intent.id, ctx.instance.id, trigger_run.run_id, run_fence(trigger_run))
 
     assert admitted.state == "dispatch_admitted"
   end
@@ -332,7 +343,7 @@ defmodule SymmetryControl.Gdd.IntentsTest do
     for {stage, kind} <- [{"review", "gdd_stage"}, {"gates", "gate_check"}] do
       {:ok, dep, :created} = Gdd.create_intent(base(ctx, stage), instance_cred(ctx))
       dep_run = stage_run(ctx, kind, stage, "stage", @subject)
-      {:ok, _, :admitted} = Gdd.admit_intent(dep.id, ctx.instance.id, dep_run.run_id)
+      {:ok, _, :admitted} = Gdd.admit_intent(dep.id, ctx.instance.id, dep_run.run_id, run_fence(dep_run))
 
       rcpt =
         if stage == "review",
@@ -343,9 +354,14 @@ defmodule SymmetryControl.Gdd.IntentsTest do
     end
 
     assert {:error, :destination_immutable} =
-             Gdd.admit_intent(pub_intent.id, ctx.instance.id, pub_run.run_id, destination: dest_b)
+             Gdd.admit_intent(
+               pub_intent.id,
+               ctx.instance.id,
+               pub_run.run_id,
+               Keyword.put(run_fence(pub_run), :destination, dest_b)
+             )
 
-    {:ok, _admitted, :admitted} = Gdd.admit_intent(pub_intent.id, ctx.instance.id, pub_run.run_id)
+    {:ok, _admitted, :admitted} = Gdd.admit_intent(pub_intent.id, ctx.instance.id, pub_run.run_id, run_fence(pub_run))
 
     # P1-05: While the admitted sender's run lease is LIVE and fresh, readback discovery MUST NOT
     # surface the active `dispatch_admitted` row — EVEN IF `updated_at` is > 120s old! —
@@ -396,7 +412,7 @@ defmodule SymmetryControl.Gdd.IntentsTest do
   test "P1-01: gates stage requires BOTH passed == true AND outcome == passed", ctx do
     {:ok, gate_intent, :created} = Gdd.create_intent(base(ctx, "gates"), instance_cred(ctx))
     gate_run = stage_run(ctx, "gate_check", "gates", "stage", @subject)
-    {:ok, _, :admitted} = Gdd.admit_intent(gate_intent.id, ctx.instance.id, gate_run.run_id)
+    {:ok, _, :admitted} = Gdd.admit_intent(gate_intent.id, ctx.instance.id, gate_run.run_id, run_fence(gate_run))
 
     # passed: false + outcome: "passed" MUST fail closed!
     assert {:error, :unverified_readback} =
@@ -428,7 +444,7 @@ defmodule SymmetryControl.Gdd.IntentsTest do
     for {stage, kind} <- [{"review", "gdd_stage"}, {"gates", "gate_check"}] do
       {:ok, dep, :created} = Gdd.create_intent(base(ctx, stage), instance_cred(ctx))
       dep_run = stage_run(ctx, kind, stage, "stage", @subject)
-      {:ok, _, :admitted} = Gdd.admit_intent(dep.id, ctx.instance.id, dep_run.run_id)
+      {:ok, _, :admitted} = Gdd.admit_intent(dep.id, ctx.instance.id, dep_run.run_id, run_fence(dep_run))
 
       rcpt =
         if stage == "review",
@@ -441,7 +457,7 @@ defmodule SymmetryControl.Gdd.IntentsTest do
     # Ordering A: readback wins with `already_issued` ("found"), then fresh sender submits `succeeded` ("created").
     {:ok, pub_a, :created} = Gdd.create_intent(publish_base(ctx), instance_cred(ctx))
     run_a = stage_run(ctx, "external_effect", "publish", "stage", @subject)
-    {:ok, _, :admitted} = Gdd.admit_intent(pub_a.id, ctx.instance.id, run_a.run_id)
+    {:ok, _, :admitted} = Gdd.admit_intent(pub_a.id, ctx.instance.id, run_a.run_id, run_fence(run_a))
 
     found_rcpt = %{
       "provider" => "github",
@@ -503,7 +519,7 @@ defmodule SymmetryControl.Gdd.IntentsTest do
         instance_cred(ctx)
       )
 
-    {:ok, _, :admitted} = Gdd.admit_intent(pub_b.id, ctx.instance.id, run_b.run_id)
+    {:ok, _, :admitted} = Gdd.admit_intent(pub_b.id, ctx.instance.id, run_b.run_id, run_fence(run_b))
     assert {:ok, settled_b, :accepted} = record_intent_receipt(pub_b.id, ctx.instance.id, "succeeded", created_rcpt)
     assert settled_b.state == "succeeded"
 
@@ -550,7 +566,7 @@ defmodule SymmetryControl.Gdd.IntentsTest do
         instance_cred(ctx)
       )
 
-    {:ok, _, :admitted} = Gdd.admit_intent(pub_c.id, ctx.instance.id, run_c.run_id)
+    {:ok, _, :admitted} = Gdd.admit_intent(pub_c.id, ctx.instance.id, run_c.run_id, run_fence(run_c))
 
     ado_created = %{
       "provider" => "azure_devops",
@@ -581,7 +597,7 @@ defmodule SymmetryControl.Gdd.IntentsTest do
     {:ok, impl_intent, :created} =
       Gdd.create_intent(Map.put(base(ctx, "implement"), :task_id, task_d), instance_cred(ctx))
 
-    {:ok, _, :admitted} = Gdd.admit_intent(impl_intent.id, ctx.instance.id, impl_run.run_id)
+    {:ok, _, :admitted} = Gdd.admit_intent(impl_intent.id, ctx.instance.id, impl_run.run_id, run_fence(impl_run))
 
     {:ok, _, :accepted} =
       record_intent_receipt(impl_intent.id, ctx.instance.id, "succeeded", %{
@@ -590,7 +606,13 @@ defmodule SymmetryControl.Gdd.IntentsTest do
       })
 
     simp_run = stage_run(%{ctx | task: task_d, room: room_d}, "gdd_stage", "simplify", "stage", nil)
-    assert {:ok, _} = Gdd.freeze_run_subject(simp_run.run_id, ctx.instance.id, @other_subject)
+
+    assert {:ok, _} =
+             Gdd.freeze_run_subject(simp_run.run_id, ctx.instance.id, @other_subject, %{
+               claim_id: simp_run.claim_id,
+               generation: simp_run.generation,
+               runtime_epoch: 0
+             })
 
     assert {:ok, simp_intent, :created} =
              Gdd.create_intent(
@@ -598,7 +620,7 @@ defmodule SymmetryControl.Gdd.IntentsTest do
                instance_cred(ctx)
              )
 
-    {:ok, _, :admitted} = Gdd.admit_intent(simp_intent.id, ctx.instance.id, simp_run.run_id)
+    {:ok, _, :admitted} = Gdd.admit_intent(simp_intent.id, ctx.instance.id, simp_run.run_id, run_fence(simp_run))
 
     {:ok, _, :accepted} =
       record_intent_receipt(simp_intent.id, ctx.instance.id, "succeeded", %{
@@ -624,7 +646,10 @@ defmodule SymmetryControl.Gdd.IntentsTest do
     # then replay the durable `failed` effect receipt via Runs.record_effect_receipt/3!
     gate_run = stage_run(ctx, "gate_check", "gates", "stage", @subject)
     {:ok, gate_intent, :created} = Gdd.create_intent(base(ctx, "gates"), instance_cred(ctx))
-    {:ok, admitted_gate, :admitted} = Gdd.admit_intent(gate_intent.id, ctx.instance.id, gate_run.run_id)
+
+    {:ok, admitted_gate, :admitted} =
+      Gdd.admit_intent(gate_intent.id, ctx.instance.id, gate_run.run_id, run_fence(gate_run))
+
     assert admitted_gate.state == "dispatch_admitted"
 
     inst_cred = %Credential{kind: :instance_token, instance_id: ctx.instance.id}
@@ -698,7 +723,7 @@ defmodule SymmetryControl.Gdd.IntentsTest do
     for {st, kd} <- [{"review", "gdd_stage"}, {"gates", "gate_check"}] do
       {:ok, it, :created} = Gdd.create_intent(Map.put(base(ctx, st), :task_id, task_p), instance_cred(ctx))
       r = stage_run(p_ctx, kd, st, "stage", @subject)
-      {:ok, _, :admitted} = Gdd.admit_intent(it.id, auto_inst.id, r.run_id)
+      {:ok, _, :admitted} = Gdd.admit_intent(it.id, auto_inst.id, r.run_id, run_fence(r))
 
       rc =
         if st == "review",
@@ -712,7 +737,7 @@ defmodule SymmetryControl.Gdd.IntentsTest do
       Gdd.create_intent(Map.put(publish_base(ctx), :task_id, task_p), instance_cred(ctx))
 
     pub_run = stage_run(p_ctx, "external_effect", "publish", "stage", @subject)
-    {:ok, adm_unattested, :admitted} = Gdd.admit_intent(pub_intent.id, auto_inst.id, pub_run.run_id)
+    {:ok, adm_unattested, :admitted} = Gdd.admit_intent(pub_intent.id, auto_inst.id, pub_run.run_id, run_fence(pub_run))
     assert adm_unattested.isolated_vcs_custody_verified == false
 
     # Operator attests isolated VCS custody -> admission now attests `isolated_vcs_custody_verified: true`!
@@ -744,7 +769,7 @@ defmodule SymmetryControl.Gdd.IntentsTest do
     for {st, kd} <- [{"review", "gdd_stage"}, {"gates", "gate_check"}] do
       {:ok, it, :created} = Gdd.create_intent(Map.put(base(ctx, st), :task_id, task_fresh), instance_cred(ctx))
       r = stage_run(fresh_ctx, kd, st, "stage", @subject)
-      {:ok, _, :admitted} = Gdd.admit_intent(it.id, auto_inst.id, r.run_id)
+      {:ok, _, :admitted} = Gdd.admit_intent(it.id, auto_inst.id, r.run_id, run_fence(r))
 
       rc =
         if st == "review",
@@ -758,7 +783,10 @@ defmodule SymmetryControl.Gdd.IntentsTest do
       Gdd.create_intent(Map.put(publish_base(ctx), :task_id, task_fresh), instance_cred(ctx))
 
     fresh_pub_run = stage_run(fresh_ctx, "external_effect", "publish", "stage", @subject)
-    {:ok, adm_fresh, :admitted} = Gdd.admit_intent(fresh_pub_intent.id, auto_inst.id, fresh_pub_run.run_id)
+
+    {:ok, adm_fresh, :admitted} =
+      Gdd.admit_intent(fresh_pub_intent.id, auto_inst.id, fresh_pub_run.run_id, run_fence(fresh_pub_run))
+
     assert adm_fresh.isolated_vcs_custody_verified == true
     assert adm_fresh.isolated_vcs_provider == "github"
     assert adm_fresh.isolated_vcs_principal == "symmetry-bot"
@@ -851,7 +879,7 @@ defmodule SymmetryControl.Gdd.IntentsTest do
     # P1-01: Positive receipt replay after run settled `succeeded` (loss before commit/ACK) converges!
     rev_run = stage_run(ctx, "gdd_stage", "review", "stage", @subject)
     {:ok, rev_intent, :created} = Gdd.create_intent(base(ctx, "review"), instance_cred(ctx))
-    {:ok, _, :admitted} = Gdd.admit_intent(rev_intent.id, ctx.instance.id, rev_run.run_id)
+    {:ok, _, :admitted} = Gdd.admit_intent(rev_intent.id, ctx.instance.id, rev_run.run_id, run_fence(rev_run))
 
     succ_term = %{
       "schema_version" => "symmetry.v2.terminal_transition",
@@ -902,6 +930,10 @@ defmodule SymmetryControl.Gdd.IntentsTest do
   end
 
   defp instance_cred(ctx), do: %Credential{kind: :instance_token, instance_id: ctx.instance.id}
+
+  defp run_fence(run_fx) do
+    [fence: %{claim_id: run_fx.claim_id, generation: run_fx.generation, runtime_epoch: 0}]
+  end
 
   defp stage_run(ctx, kind, stage, disposition, subject_oid) do
     fx =

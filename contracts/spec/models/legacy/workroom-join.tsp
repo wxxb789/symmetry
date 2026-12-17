@@ -15,7 +15,7 @@ model WorkroomJoinResponseSnapshotDriverOption1Value {
   @minValue(1)
   @maxValue(9007199254740991)
   revision: int64;
-  execution_mode: "interactive" | "gdd" | "trigger";
+  execution_mode: ExecutionMode;
   @minValue(1)
   @maxValue(9007199254740991)
   mode_generation: int64;

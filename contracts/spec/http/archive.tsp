@@ -10,8 +10,13 @@ namespace Symmetry.Protocol.Http.Archive;
 @extension("x-producer", "daemon")
 @extension("x-credential", "instance_token_privileged")
 @extension("x-idempotency", "natural_key")
-@extension("x-body-cap-bytes", 8388608)
-op ingestArchive(...ProtocolHeaders, @body body: ArchiveIngestRequest): ArchiveIngestResponse;
+@extension("x-body-cap-bytes", 524288)
+@extension("x-decompressed-body-cap-bytes", 2097152)
+op ingestArchive(
+  ...ProtocolHeaders,
+  @header("Content-Encoding") content_encoding?: string,
+  @body body: ArchiveIngestRequest,
+): ArchiveIngestResponse;
 
 @route("/api/v2/archive/search")
 @post
@@ -19,7 +24,11 @@ op ingestArchive(...ProtocolHeaders, @body body: ArchiveIngestRequest): ArchiveI
 @extension("x-credential", "mcp_token")
 @extension("x-idempotency", "read_only")
 @extension("x-body-cap-bytes", 1048576)
-op searchArchive(...ProtocolHeaders, @body body: ArchiveSearchRequest): ArchiveSearchReceipt;
+op searchArchive(
+  ...ProtocolHeaders,
+  @query run_id?: Uuid,
+  @body body: ArchiveSearchRequest,
+): ArchiveSearchReceipt;
 
 @route("/api/v2/archive/quarantine")
 @post
@@ -42,7 +51,7 @@ op dreamArchive(
   ...ProtocolHeaders,
   @path project_id: Uuid,
   @body body: ArchiveDreamRequest,
-): ArchiveDreamReceipt;
+): AcceptedArchiveDreamReceipt;
 
 @route("/api/v2/archive/memory-notes")
 @get

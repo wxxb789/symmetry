@@ -186,6 +186,56 @@ SELECT command_id, state, applied_in_turn_id FROM command_receipts WHERE run_id 
 	return state, appliedTurnID, true, nil
 }
 
+// RecordCommandReceiptFence binds the authoritative RunFence to an existing command receipt
+// so lost-ACK replay across restarts or post-exit still carries the owning daemon's fence.
+func (s *Store) RecordCommandReceiptFence(ctx context.Context, runID string, commandSeq int64, commandID, claimID string, generation, runtimeEpoch int64) error {
+	if claimID == "" {
+		return nil
+	}
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	_, err := s.writeDB.ExecContext(ctx, `
+UPDATE command_receipts
+SET claim_id = ?, generation = ?, runtime_epoch = ?
+WHERE run_id = ? AND command_seq = ? AND command_id = ?`,
+		claimID, generation, runtimeEpoch, runID, commandSeq, commandID)
+	if err != nil {
+		return fmt.Errorf("record command receipt fence: %w", classify(err))
+	}
+	return nil
+}
+
+// CommandReceiptFence returns the persisted RunFence for a command receipt or any
+// local worktree lock / release belonging to runID.
+func (s *Store) CommandReceiptFence(ctx context.Context, runID string) (string, int64, int64, bool) {
+	var claimID string
+	var generation, runtimeEpoch int64
+	err := s.readDB.QueryRowContext(ctx, `
+SELECT claim_id, generation, runtime_epoch
+FROM command_receipts
+WHERE run_id = ? AND claim_id != ''
+ORDER BY command_seq DESC LIMIT 1`, runID).Scan(&claimID, &generation, &runtimeEpoch)
+	if err == nil && claimID != "" {
+		return claimID, generation, runtimeEpoch, true
+	}
+	err = s.readDB.QueryRowContext(ctx, `
+SELECT claim_id, generation, runtime_epoch
+FROM local_worktree_locks
+WHERE owner_run_id = ? AND claim_id != '' LIMIT 1`, runID).Scan(&claimID, &generation, &runtimeEpoch)
+	if err == nil && claimID != "" {
+		return claimID, generation, runtimeEpoch, true
+	}
+	err = s.readDB.QueryRowContext(ctx, `
+SELECT claim_id, generation, runtime_epoch
+FROM worktree_releases
+WHERE owner_run_id = ? AND claim_id != ''
+ORDER BY proven_at DESC LIMIT 1`, runID).Scan(&claimID, &generation, &runtimeEpoch)
+	if err == nil && claimID != "" {
+		return claimID, generation, runtimeEpoch, true
+	}
+	return "", 0, 0, false
+}
+
 // RecordQuarantineTombstone durably persists a redacted `(workroom_id, event_seq)` tombstone
 // in SQLite so quarantine invalidation survives disconnects, restarts, and crash recovery (P1-06).
 func (s *Store) RecordQuarantineTombstone(ctx context.Context, workroomID string, eventSeq int64, redactedEventID string) error {

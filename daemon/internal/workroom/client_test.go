@@ -105,6 +105,9 @@ func TestClientAcknowledgesCommandsOverTheSocket(t *testing.T) {
 		return socket, nil
 	})
 	client.Heartbeat = time.Hour
+	client.RunFence = func(string) (string, int64, int64, bool) {
+		return "0193ad11-0000-7000-8000-000000000033", 1, 2, true
+	}
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -138,8 +141,15 @@ func TestClientAcknowledgesCommandsOverTheSocket(t *testing.T) {
 		t.Fatalf("event = %v", ackFrame[3])
 	}
 	payload := ackFrame[4].(map[string]any)
-	if payload["command_id"] != "cmd-3" || payload["command_seq"].(float64) != 3 || payload["outcome"] != "applied" {
+	if payload["command_id"] != "cmd-3" || payload["command_seq"].(float64) != 3 || payload["outcome"] != "applied" ||
+		payload["claim_id"] != "0193ad11-0000-7000-8000-000000000033" || payload["generation"].(float64) != 1 || payload["runtime_epoch"].(float64) != 2 {
 		t.Fatalf("payload = %v", payload)
+	}
+
+	// Missing RunFence must fail closed instead of sending an unfenced ack.
+	client.RunFence = nil
+	if err := client.AckCommandOutcome(context.Background(), Command{RunID: "run-1", CommandSeq: 4, ID: "cmd-4"}, "applied"); err == nil {
+		t.Fatal("expected error when RunFence is missing")
 	}
 	cancel()
 	if err := <-sessionDone; !errors.Is(err, context.Canceled) {
@@ -198,6 +208,9 @@ func TestClientSessionDispatchesCommandWithoutDeadlockingAckReadLoop(t *testing.
 	client := NewClient("http://127.0.0.1:4000", "tok", "0193ad10-0000-7000-8000-000000000001", relay, func(context.Context, string, []string, http.Header) (Socket, error) {
 		return sock, nil
 	})
+	client.RunFence = func(string) (string, int64, int64, bool) {
+		return "0193ad11-0000-7000-8000-000000000033", 1, 0, true
+	}
 	relay.SetOutcomeCommandAcknowledger(client.AckCommandOutcome)
 
 	executed := make(chan Command, 1)
@@ -271,6 +284,9 @@ func TestClientSessionHandlesCommandBacklogOver128WithoutDeadlock(t *testing.T) 
 	client := NewClient("http://127.0.0.1:4000", "tok", roomID, relay, func(context.Context, string, []string, http.Header) (Socket, error) {
 		return sock, nil
 	})
+	client.RunFence = func(string) (string, int64, int64, bool) {
+		return "0193ad11-0000-7000-8000-000000000033", 1, 0, true
+	}
 	relay.SetOutcomeCommandAcknowledger(client.AckCommandOutcome)
 
 	var mu sync.Mutex

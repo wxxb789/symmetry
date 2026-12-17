@@ -38,7 +38,7 @@ function makeTask(idx: number, overrides: Partial<BoardTask> = {}): BoardTask {
     reference: `SYM-${String(idx)}`,
     title: `Board Task ${String(idx)}`,
     state: "open",
-    execution_mode: "co_working",
+    execution_mode: "interactive",
     mode_generation: 1,
     driver_user_id: null,
     driver_name: null,

@@ -282,6 +282,8 @@ defmodule SymmetryControl.Workrooms.InvariantsPropertyTest do
 
     {:ok, receipt} =
       Messages.publish_reply(world.room, world.run1.run_id, run_credential(world.run1), %{
+        claim_id: world.run1.claim_id,
+        generation: world.run1.generation,
         runtime_epoch: 0,
         turn_id: model.active_turn,
         body: "published reply without extra mentions"
@@ -312,6 +314,8 @@ defmodule SymmetryControl.Workrooms.InvariantsPropertyTest do
 
     {:ok, receipt} =
       Messages.hold_stale_reply(world.room, world.run1.run_id, run_credential(world.run1), %{
+        claim_id: world.run1.claim_id,
+        generation: world.run1.generation,
         runtime_epoch: 0,
         turn_id: model.active_turn,
         body: "stale draft"
@@ -441,6 +445,8 @@ defmodule SymmetryControl.Workrooms.InvariantsPropertyTest do
 
     {:ok, approval} =
       Approvals.request(world.room, world.run1.run_id, instance_credential(world.instance), %{
+        claim_id: world.run1.claim_id,
+        generation: world.run1.generation,
         runtime_epoch: 0,
         turn_id: model.active_turn,
         payload: %{"tool" => "bash"}
@@ -457,6 +463,8 @@ defmodule SymmetryControl.Workrooms.InvariantsPropertyTest do
     # Lease expiry MUST block publication and allow channel-independent sweeper to expire prompt.
     assert {:error, :lease_expired} =
              Messages.publish_reply(world.room, world.run1.run_id, run_credential(world.run1), %{
+               claim_id: world.run1.claim_id,
+               generation: world.run1.generation,
                runtime_epoch: 0,
                turn_id: model.active_turn,
                body: "must fail after lease expiry"
@@ -483,6 +491,8 @@ defmodule SymmetryControl.Workrooms.InvariantsPropertyTest do
 
     {:ok, receipt} =
       Steering.ack_applied(world.run1.run_id, model.command_id, run_credential(world.run1), %{
+        claim_id: world.run1.claim_id,
+        generation: world.run1.generation,
         runtime_epoch: 0,
         turn_id: model.active_turn,
         covered_room_seq: command.covered_room_seq
@@ -497,6 +507,8 @@ defmodule SymmetryControl.Workrooms.InvariantsPropertyTest do
   defp apply_operation(:resolve_not_applied, model, world) do
     {:ok, receipt} =
       Steering.resolve_unapplied(world.run1.run_id, model.command_id, run_credential(world.run1), %{
+        claim_id: world.run1.claim_id,
+        generation: world.run1.generation,
         runtime_epoch: 0,
         turn_id: model.active_turn,
         status: "not_applied_proven"
@@ -509,6 +521,8 @@ defmodule SymmetryControl.Workrooms.InvariantsPropertyTest do
   defp apply_operation(:resolve_unknown, model, world) do
     {:ok, receipt} =
       Steering.resolve_unapplied(world.run1.run_id, model.command_id, run_credential(world.run1), %{
+        claim_id: world.run1.claim_id,
+        generation: world.run1.generation,
         runtime_epoch: 0,
         turn_id: model.active_turn,
         status: "receipt_unknown"

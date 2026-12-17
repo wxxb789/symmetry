@@ -259,6 +259,22 @@ defmodule SymmetryControl.ArchiveIngestTest do
     assert Repo.get!(CollectedTurn, new_turn["turn_id"]).is_imported_seed == false
   end
 
+  test "accepts gzip archive ingest whose decompressed JSON is between 1 MiB and 2 MiB", ctx do
+    # 50 turns * 25 KiB = ~1.25 MiB decompressed (> 1 MiB RawJson default, < 2 MiB declared cap),
+    # compressing well below the 512 KiB wire cap.
+    turns =
+      for seq <- 1..50 do
+        turn(seq, String.duplicate("x", 25 * 1024))
+      end
+
+    payload = body(ctx.instance, ctx.repository, [%{"turns" => turns}])
+    assert byte_size(Jason.encode!(payload)) > 1_048_576
+    assert byte_size(Jason.encode!(payload)) < 2 * 1024 * 1024
+
+    conn = post_gzip(ctx, payload, "/api/v2/archive/ingest")
+    assert conn.status == 200
+  end
+
   defp session_turn_ids(response) do
     Enum.map(response["sessions"], fn session -> {session["session_id"], Enum.map(session["turns"], & &1["turn_id"])} end)
   end

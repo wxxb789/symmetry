@@ -3,6 +3,19 @@
   "$id": "https://symmetry.dev/contracts/generated/schemas/steer-unapplied-request.schema.json",
   "type": "object",
   "properties": {
+    "claim_id": {
+      "$ref": "uuid.schema.json"
+    },
+    "generation": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 9007199254740991
+    },
+    "runtime_epoch": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991
+    },
     "turn_id": {
       "type": "string",
       "minLength": 1,
@@ -27,27 +40,14 @@
           "const": "aborted"
         }
       ]
-    },
-    "runtime_epoch": {
-      "type": "integer",
-      "minimum": 0,
-      "maximum": 9007199254740991
-    },
-    "claim_id": {
-      "$ref": "uuid.schema.json"
-    },
-    "generation": {
-      "type": "integer",
-      "minimum": 1,
-      "maximum": 9007199254740991
     }
   },
   "required": [
-    "turn_id",
-    "status",
-    "runtime_epoch",
     "claim_id",
-    "generation"
+    "generation",
+    "runtime_epoch",
+    "turn_id",
+    "status"
   ],
   "additionalProperties": false
 }

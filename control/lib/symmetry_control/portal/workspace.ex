@@ -20,7 +20,7 @@ defmodule SymmetryControl.Portal.Workspace do
   @default_board_limit 50
   @max_board_limit 200
   @valid_task_states ~w(open in_progress in_review blocked done archived)
-  @valid_modes ~w(co_working gdd_auto pr_review_auto)
+  @valid_modes ~w(interactive gdd trigger)
   @valid_profiles ~w(codex claude_code copilot omp pi opencode dsh omo)
 
   @spec list_board(Credential.t(), map()) :: {:ok, map()} | {:error, atom()}
@@ -164,7 +164,7 @@ defmodule SymmetryControl.Portal.Workspace do
           "title" => task.title,
           "state" => task.state,
           "lock_version" => task.lock_version,
-          "execution_mode" => "co_working",
+          "execution_mode" => "interactive",
           "driver_user_id" => user_id,
           "driver_revision" => task.driver_revision,
           "default_agent_profile" => profile,
@@ -571,9 +571,9 @@ defmodule SymmetryControl.Portal.Workspace do
   defp maybe_filter_project(query, bin), do: where(query, [t], t.project_id == ^bin)
   defp maybe_filter_state(query, nil), do: query
   defp maybe_filter_state(query, val), do: where(query, [t], t.state == ^val)
-  defp maybe_filter_mode(query, "co_working"), do: where(query, [t], t.execution_mode == "interactive")
-  defp maybe_filter_mode(query, "gdd_auto"), do: where(query, [t], t.execution_mode == "gdd")
-  defp maybe_filter_mode(query, "pr_review_auto"), do: where(query, [t], t.execution_mode == "trigger")
+  defp maybe_filter_mode(query, "interactive"), do: where(query, [t], t.execution_mode == "interactive")
+  defp maybe_filter_mode(query, "gdd"), do: where(query, [t], t.execution_mode == "gdd")
+  defp maybe_filter_mode(query, "trigger"), do: where(query, [t], t.execution_mode == "trigger")
   defp maybe_filter_mode(query, nil), do: query
 
   # P2-06: Match BOTH task title AND canonical reference (e.g. `SYM-142` or `#142`).
@@ -768,9 +768,9 @@ defmodule SymmetryControl.Portal.Workspace do
     end
   end
 
-  defp normalize_mode("gdd"), do: "gdd_auto"
-  defp normalize_mode("trigger"), do: "pr_review_auto"
-  defp normalize_mode(_), do: "co_working"
+  defp normalize_mode("gdd"), do: "gdd"
+  defp normalize_mode("trigger"), do: "trigger"
+  defp normalize_mode(_), do: "interactive"
 
   @active_task_states ~w(open in_progress in_review blocked)
   @switching_task_states ~w(open in_progress)

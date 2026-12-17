@@ -13,6 +13,7 @@ defmodule SymmetryControlWeb.Ingress do
 
   import Plug.Conn
 
+  alias SymmetryControlWeb.Protocol
   alias SymmetryControlWeb.WireErrors
 
   @max_body_bytes 1_048_576
@@ -52,7 +53,7 @@ defmodule SymmetryControlWeb.Ingress do
   defp retire(conn), do: WireErrors.error(conn, :protocol_retired)
 
   defp read_raw_body(conn, normalized_path) do
-    {limit, error_code, detail} = body_limit(normalized_path)
+    {limit, error_code, detail} = body_limit(conn.method, normalized_path)
 
     case read_body(conn, length: limit, read_length: @read_length, read_timeout: 15_000) do
       {:ok, body, conn} ->
@@ -81,12 +82,24 @@ defmodule SymmetryControlWeb.Ingress do
     end
   end
 
-  defp body_limit(["api", "v2", "archive", "ingest"]) do
-    {@archive_ingest_max_bytes, "compressed_body_too_large", "request body exceeds 512 KiB"}
+  defp body_limit("POST", ["api", "v2", "archive", "ingest"]) do
+    limit =
+      case Protocol.operation_for("POST", ["api", "v2", "archive", "ingest"]) do
+        {:ok, %{"body_cap_bytes" => cap}} when is_integer(cap) and cap > 0 -> cap
+        _ -> @archive_ingest_max_bytes
+      end
+
+    {limit, "compressed_body_too_large", "request body exceeds #{limit} bytes"}
   end
 
-  defp body_limit(_path) do
-    {@max_body_bytes, "payload_too_large", "wire body exceeds 1 MiB"}
+  defp body_limit(method, path) do
+    limit =
+      case Protocol.operation_for(method, path) do
+        {:ok, %{"body_cap_bytes" => cap}} when is_integer(cap) and cap > 0 -> cap
+        _ -> @max_body_bytes
+      end
+
+    {limit, "payload_too_large", "wire body exceeds #{limit} bytes"}
   end
 
   defp send_error(conn, status, "body_read_failed", detail) do

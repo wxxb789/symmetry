@@ -68,7 +68,7 @@ op registerWorktree(
   @path instance_id: Uuid,
   @path local_worktree_id: Sha256Hex,
   @body body: WorktreeRegistration,
-): WorktreeAck;
+): CreatedWorktreeAck | WorktreeAck;
 
 @route("/api/v2/instances/{instance_id}/heartbeat")
 @post

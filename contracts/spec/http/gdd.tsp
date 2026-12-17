@@ -43,7 +43,7 @@ op freezeGddSubject(
 @extension("x-credential", "instance_token_privileged")
 @extension("x-idempotency", "natural_key")
 @extension("x-body-cap-bytes", 1048576)
-op createGddIntent(...ProtocolHeaders, @body body: GddStageIntentCreate): GddCreatedIntentView;
+op createGddIntent(...ProtocolHeaders, @body body: GddStageIntentCreate): CreatedGddCreatedIntentView | GddCreatedIntentView;
 
 @route("/api/v2/gdd/intents/{intent_id}/admit")
 @post
@@ -77,6 +77,7 @@ op reconcileGddIntent(
 @extension("x-body-cap-bytes", 1048576)
 op recordStopProof(
   ...ProtocolHeaders,
+  ...OptionalIdempotencyHeader,
   @path switch_id: Uuid,
   @body body: Receipts,
 ): ReceiptAck;
@@ -89,6 +90,7 @@ op recordStopProof(
 @extension("x-body-cap-bytes", 2097152)
 op recordEffectReceipt(
   ...ProtocolHeaders,
+  ...OptionalIdempotencyHeader,
   @path action_key: string,
   @body body: GddEffectReceipt,
 ): ReceiptAck;
@@ -111,7 +113,11 @@ op recordPrReviewReceipt(
 @extension("x-credential", "instance_token_privileged")
 @extension("x-idempotency", "read_only")
 @extension("x-body-cap-bytes", 0)
-op pendingPrReviews(...ProtocolHeaders): PrReviewPendingView;
+op pendingPrReviews(
+  ...ProtocolHeaders,
+  @query limit?: int64,
+  @query prefer?: "fresh" | "readback",
+): PrReviewPendingView;
 
 @route("/api/v2/pr-reviews/{request_id}/admit")
 @post

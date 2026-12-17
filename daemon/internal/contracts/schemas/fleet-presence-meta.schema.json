@@ -1,0 +1,25 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://symmetry.dev/contracts/generated/schemas/fleet-presence-meta.schema.json",
+  "type": "object",
+  "properties": {
+    "metas": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/RecordUnknown"
+      },
+      "maxItems": 64
+    }
+  },
+  "required": [
+    "metas"
+  ],
+  "$defs": {
+    "RecordUnknown": {
+      "type": "object",
+      "properties": {},
+      "unevaluatedProperties": {}
+    }
+  },
+  "additionalProperties": false
+}

@@ -198,8 +198,9 @@ defmodule SymmetryControl.Gdd.Intents do
          {:ok, instance_uuid} <- Ecto.UUID.cast(instance_id),
          {:ok, run_uuid} <- optional_uuid(run_id) do
       incoming_destination = Keyword.get(opts, :destination)
+      fence_attrs = Keyword.get(opts, :fence)
 
-      fn -> admit_tx(intent_uuid, instance_uuid, run_uuid, incoming_destination) end
+      fn -> admit_tx(intent_uuid, instance_uuid, run_uuid, incoming_destination, fence_attrs) end
       |> Repo.transaction()
       |> unwrap()
     else
@@ -207,7 +208,7 @@ defmodule SymmetryControl.Gdd.Intents do
     end
   end
 
-  defp admit_tx(intent_uuid, instance_uuid, run_uuid, incoming_destination) do
+  defp admit_tx(intent_uuid, instance_uuid, run_uuid, incoming_destination, fence_attrs) do
     {task, intent} = lock_task_and_intent!(intent_uuid)
     normalized_incoming = normalize_destination(incoming_destination)
 
@@ -227,7 +228,7 @@ defmodule SymmetryControl.Gdd.Intents do
           Repo.rollback(:tuple_mismatch)
         end
 
-        verify_admitted_run!(task, intent, instance_uuid, run_uuid)
+        verify_admitted_run!(task, intent, instance_uuid, run_uuid, fence: fence_attrs)
         {Grants.attach_human_grant(intent), :replay_readback_only}
 
       intent.state in @admitted_states ->
@@ -249,7 +250,7 @@ defmodule SymmetryControl.Gdd.Intents do
         Repo.rollback(:fresh_stages_required)
 
       true ->
-        verify_admitted_run!(task, intent, instance_uuid, run_uuid)
+        verify_admitted_run!(task, intent, instance_uuid, run_uuid, fence: fence_attrs)
 
         Repo.update_all(
           from(g in "gdd_stage_intents", where: g.id == type(^intent_uuid, :binary_id)),
@@ -373,7 +374,8 @@ defmodule SymmetryControl.Gdd.Intents do
     # positive `succeeded` receipt for a `succeeded` run (preventing contradictory
     # run/intent state after transient receipt transport loss before commit/ACK!).
     verify_admitted_run!(task, intent, intent.admitted_instance_id, intent.admitted_run_id,
-      allow_terminal_state: allow_terminal_state
+      allow_terminal_state: allow_terminal_state,
+      fence: :admitted
     )
 
     case ReceiptValidation.validate(intent.stage, state, intent.subject_commit_oid, remote_receipt) do
@@ -671,10 +673,23 @@ defmodule SymmetryControl.Gdd.Intents do
     # owner/lease/epoch checks instead of hand-rolled `FOR UPDATE` joins.
     fence = Fence.lock_and_authorize_instance!(run_id, instance_id)
 
-    fence
-    |> Fence.verify_identity!(%{})
-    |> Fence.verify_lease_binding!()
-    |> Fence.verify_epoch!(%{}, :optional)
+    case Keyword.get(opts, :fence) do
+      %{} = attrs ->
+        fence
+        |> Fence.verify_identity!(attrs)
+        |> Fence.verify_lease_binding!()
+        |> Fence.verify_epoch!(attrs)
+
+      :admitted ->
+        # Effect-receipt settlement replays for an intent already bound at admission time
+        # (must survive daemon restart where no live fence is re-submitted).
+        fence
+        |> Fence.verify_request_binding!()
+        |> Fence.verify_lease_binding!()
+
+      _ ->
+        Repo.rollback(:ownership_lost)
+    end
 
     run = fence.run
     request = fence.request

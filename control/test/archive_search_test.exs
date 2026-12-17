@@ -1,7 +1,7 @@
 defmodule SymmetryControl.ArchiveSearchTest do
   use SymmetryControl.DataCase, async: false
 
-  import Phoenix.ConnTest
+  import Phoenix.ConnTest, except: [build_conn: 0]
   import Plug.Conn
   import SymmetryControl.ArchiveFixtures
   import SymmetryControl.ConnCase

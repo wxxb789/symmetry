@@ -27,4 +27,4 @@ op livez(...OptionalProtocolHeaders): HealthStatus;
 @extension("x-credential", "none")
 @extension("x-idempotency", "read_only")
 @extension("x-body-cap-bytes", 0)
-op readyz(...OptionalProtocolHeaders): HealthStatus;
+op readyz(...OptionalProtocolHeaders): HealthStatus | ServiceUnavailableHealthStatus;

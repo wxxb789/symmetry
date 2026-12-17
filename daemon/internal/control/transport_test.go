@@ -28,9 +28,16 @@ func TestClientEnforcesContractAtTheSeam(t *testing.T) {
 		"instance_token":   "sym_inst_abcdefghijklmnopqrstuvwxyz012345",
 		"token_expires_at": "2027-03-09T14:06:02Z",
 	})
-	fake.HandleJSON(http.MethodPost, "/api/v2/runs/0193ad11-0000-7000-8000-000000000011/turns", "start-turn-request", http.StatusOK, map[string]any{})
-	fake.Handle(http.MethodPut, "/api/v2/runs/0193ad11-0000-7000-8000-000000000011/steer/0193ad11-0000-7000-8000-000000000022/unapplied", "steer-unapplied-request", func(contractfake.Request) (int, []byte) {
-		return http.StatusNoContent, nil
+	fake.HandleJSON(http.MethodPost, "/api/v2/runs/0193ad11-0000-7000-8000-000000000011/turns", "start-turn-request", http.StatusOK, map[string]any{
+		"replayed":          false,
+		"run_id":            "0193ad11-0000-7000-8000-000000000011",
+		"turn_id":           "turn-1",
+		"observed_room_seq": 0,
+	})
+	fake.HandleJSON(http.MethodPut, "/api/v2/runs/0193ad11-0000-7000-8000-000000000011/steer/0193ad11-0000-7000-8000-000000000022/unapplied", "steer-unapplied-request", http.StatusOK, map[string]any{
+		"replayed":      false,
+		"disposition":   "wake",
+		"command_state": "rejected",
 	})
 
 	client, err := New(fake.URL())
@@ -234,8 +241,9 @@ func TestScrubbingBoundaryAppliesToContentBearingBodies(t *testing.T) {
 		t.Fatalf("fake control: %v", err)
 	}
 	defer fake.Close()
-	fake.Handle(http.MethodPut, path, "diff-projection-request", func(contractfake.Request) (int, []byte) {
-		return http.StatusNoContent, nil
+	fake.HandleJSON(http.MethodPut, path, "diff-projection-request", http.StatusOK, map[string]any{
+		"task_id": taskID,
+		"diff":    map[string]any{"branch": "main"},
 	})
 
 	client, err := New(fake.URL())
@@ -244,7 +252,7 @@ func TestScrubbingBoundaryAppliesToContentBearingBodies(t *testing.T) {
 	}
 	client.SetScrubber(envelopeScrubber(t, secret))
 
-	body := []byte(`{"run_id":"0193ad11-0000-7000-8000-000000000011","local_worktree_id":"wt-1","launch_id":"launch-1","receipt_id":"receipt-1","branch":"main","head":"0123456789012345678901234567890123456789","dirty":true,"changed_paths":1,"diff_stat":"+` + secret + `"}`)
+	body := []byte(`{"claim_id":"0193ad11-0000-7000-8000-000000000033","generation":1,"runtime_epoch":0,"run_id":"0193ad11-0000-7000-8000-000000000011","local_worktree_id":"wt-1","launch_id":"launch-1","receipt_id":"receipt-1","branch":"main","head":"0123456789012345678901234567890123456789","dirty":true,"changed_paths":1,"diff_stat":"+` + secret + `"}`)
 	if err := client.UpdateDiffProjection(context.Background(), "sym_inst_token", taskID, body); err != nil {
 		t.Fatalf("diff projection: %v", err)
 	}

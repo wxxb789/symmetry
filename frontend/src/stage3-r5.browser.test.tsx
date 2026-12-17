@@ -41,7 +41,7 @@ function makeTask(idx: number, overrides: Partial<BoardTask> = {}): BoardTask {
     reference: `SYM-${String(idx)}`,
     title: `Board Task ${String(idx)}`,
     state: "open",
-    execution_mode: "co_working",
+    execution_mode: "interactive",
     mode_generation: 1,
     driver_user_id: null,
     driver_name: null,
@@ -480,7 +480,7 @@ describe("Goal 0016 Stage 3 Round 5 browser verifications", () => {
       driver: {
         driver_user_id: FIXTURE_USER.id,
         driver_revision: 1,
-        execution_mode: "co_working",
+        execution_mode: "interactive",
         mode_generation: 1,
       },
       plan: null,

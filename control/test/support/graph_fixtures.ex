@@ -171,6 +171,8 @@ defmodule SymmetryControl.GraphFixtures do
       run_id: run_id,
       run_token: run_token,
       claim_id: claim_id,
+      generation: 1,
+      runtime_epoch: Map.get(attrs, :runtime_epoch, 0),
       request_id: request_id,
       harness_session_id: session_id,
       instance: instance,

@@ -79,7 +79,11 @@ defmodule SymmetryControl.Workrooms.Stage3FixesTest do
       Phoenix.ChannelTest.connect(SymmetryControlWeb.UserSocket, %{}, connect_info: %{auth_token: grant.token})
 
     {:ok, _reply, channel} =
-      Phoenix.ChannelTest.join(socket, "workroom:" <> ctx.room_a, %{"after_seq" => 0, "redaction_version" => 0})
+      Phoenix.ChannelTest.join(socket, "workroom:" <> ctx.room_a, %{
+        "protocol_version" => "2.0.0",
+        "after_seq" => 0,
+        "redaction_version" => 0
+      })
 
     ref =
       push(channel, "take_driver", %{
@@ -99,6 +103,8 @@ defmodule SymmetryControl.Workrooms.Stage3FixesTest do
 
     assert {:ok, approval} =
              Approvals.request(ctx.room_a, run_a.run_id, instance_credential(ctx.inst_a), %{
+               claim_id: run_a.claim_id,
+               generation: run_a.generation,
                runtime_epoch: 0,
                turn_id: turn.turn_id,
                payload: %{"tool" => "bash"}
@@ -116,6 +122,8 @@ defmodule SymmetryControl.Workrooms.Stage3FixesTest do
     # resolved the prompt returns the existing resolved row + decision idempotently!
     assert {:ok, replayed_resolved} =
              Approvals.request(ctx.room_a, run_a.run_id, instance_credential(ctx.inst_a), %{
+               claim_id: run_a.claim_id,
+               generation: run_a.generation,
                runtime_epoch: 0,
                turn_id: turn.turn_id,
                approval_id: approval.approval_id,
@@ -130,6 +138,8 @@ defmodule SymmetryControl.Workrooms.Stage3FixesTest do
     # Request a second approval, settle run terminally, verify approval auto-expired.
     assert {:ok, approval2} =
              Approvals.request(ctx.room_a, run_a.run_id, instance_credential(ctx.inst_a), %{
+               claim_id: run_a.claim_id,
+               generation: run_a.generation,
                runtime_epoch: 0,
                turn_id: turn.turn_id,
                payload: %{"tool" => "edit"}
@@ -156,21 +166,32 @@ defmodule SymmetryControl.Workrooms.Stage3FixesTest do
              "expired"
   end
 
-  test "P0-01: approvals admit a missing runtime_epoch but reject a supplied epoch that differs from the lease", ctx do
+  test "F1: approvals require the full run fence (claim_id, generation, runtime_epoch) and reject omitted or mismatched epochs",
+       ctx do
     run_a = run(ctx.inst_a, ctx.alice, ctx.room_a, %{task_id: ctx.task_a})
     claim(ctx.inst_a, ctx.wt_a, run_a)
     turn = start_turn(run_a)
 
-    # The wire ApprovalRequest carries no runtime_epoch; a supplied one is strictly verified.
     assert {:error, :ownership_lost} =
              Approvals.request(ctx.room_a, run_a.run_id, instance_credential(ctx.inst_a), %{
+               claim_id: run_a.claim_id,
+               generation: run_a.generation,
                runtime_epoch: 1,
+               turn_id: turn.turn_id,
+               payload: %{"tool" => "bash"}
+             })
+
+    assert {:error, :ownership_lost} =
+             Approvals.request(ctx.room_a, run_a.run_id, instance_credential(ctx.inst_a), %{
                turn_id: turn.turn_id,
                payload: %{"tool" => "bash"}
              })
 
     assert {:ok, approval} =
              Approvals.request(ctx.room_a, run_a.run_id, instance_credential(ctx.inst_a), %{
+               claim_id: run_a.claim_id,
+               generation: run_a.generation,
+               runtime_epoch: 0,
                turn_id: turn.turn_id,
                payload: %{"tool" => "bash"}
              })
@@ -211,6 +232,8 @@ defmodule SymmetryControl.Workrooms.Stage3FixesTest do
 
     assert {:ok, %{silent: true}} =
              Messages.publish_reply(ctx.room_a, ro_run2.run_id, run_credential(ro_run2), %{
+               claim_id: ro_run2.claim_id,
+               generation: ro_run2.generation,
                runtime_epoch: 0,
                turn_id: ro_turn2.turn_id,
                body: "NO_REPLY",
@@ -746,6 +769,8 @@ defmodule SymmetryControl.Workrooms.Stage3FixesTest do
 
     {:ok, _held} =
       Messages.hold_stale_reply(ctx.room_b, r_hold.run_id, run_credential(r_hold), %{
+        claim_id: r_hold.claim_id,
+        generation: r_hold.generation,
         runtime_epoch: 0,
         turn_id: turn_hold.turn_id,
         body: "stale draft"
@@ -812,6 +837,9 @@ defmodule SymmetryControl.Workrooms.Stage3FixesTest do
     # Exact matching writer B claim incarnation (worktree_id, local_worktree_id, launch_id, receipt_id) succeeds!
     assert {:ok, _} =
              SnapshotRelay.report_diff_projection(ctx.task_a, instance_credential(ctx.inst_a), %{
+               "claim_id" => run_diff_b.claim_id,
+               "generation" => run_diff_b.generation,
+               "runtime_epoch" => 0,
                "run_id" => run_diff_b.run_id,
                "worktree_id" => ctx.wt_a,
                "local_worktree_id" => local_wt_a,

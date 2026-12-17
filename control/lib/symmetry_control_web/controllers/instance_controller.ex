@@ -37,8 +37,7 @@ defmodule SymmetryControlWeb.InstanceController do
              actor: body["actor"],
              enabled: Map.get(body, "enabled", true)
            }) do
-      conn
-      |> Protocol.json(:ok, %{
+      Protocol.json(conn, :ok, %{
         "instance_id" => instance.id,
         "dedicated_poster" => instance.dedicated_poster,
         "poster_provider" => instance.poster_provider,
@@ -61,8 +60,7 @@ defmodule SymmetryControlWeb.InstanceController do
              principal: body["principal"] || body["isolated_vcs_principal"],
              credential_fingerprint: body["credential_fingerprint"] || body["isolated_vcs_credential_fingerprint"]
            }) do
-      conn
-      |> Protocol.json(:ok, %{
+      Protocol.json(conn, :ok, %{
         "instance_id" => instance.id,
         "isolated_vcs_custody_verified" => instance.isolated_vcs_custody_verified,
         "isolated_vcs_provider" => instance.isolated_vcs_provider,
@@ -88,8 +86,7 @@ defmodule SymmetryControlWeb.InstanceController do
   end
 
   defp respond(conn, {:ok, %{instance: instance, token: token, outcome: outcome}}) do
-    conn
-    |> Protocol.json(if(outcome == :replayed, do: :ok, else: :created), %{
+    Protocol.json(conn, if(outcome == :replayed, do: :ok, else: :created), %{
       "schema_version" => "symmetry.v2.enroll_response",
       "instance_id" => instance.id,
       "instance_token" => token,

@@ -37,9 +37,6 @@ func TestWorkroomHelperProcess(t *testing.T) {
 	}
 	switch mode {
 	case "consume_seed":
-		// P1-03: Match real `codex-cli 0.175.0` (`codex exec --json`) stdin behavior:
-		// `resolve_root_prompt` calls `read_to_end` on a non-TTY piped stdin BEFORE
-		// emitting `thread.started` / `turn.started`! Keeping stdin open would deadlock!
 		if _, err := io.ReadAll(os.Stdin); err != nil {
 			fmt.Fprintf(os.Stderr, "read stdin EOF err: %v\n", err)
 			os.Exit(2)
@@ -61,9 +58,11 @@ func TestWorkroomHelperProcess(t *testing.T) {
 				constructedMD = string(raw)
 			}
 		}
+		stagedSessionBytes := ""
 		nativeSess := "thread-codex-default"
 		if sh := os.Getenv("SYMMETRY_STAGING_HOME"); sh != "" {
 			if raw, rErr := os.ReadFile(filepath.Join(sh, "native-session.json")); rErr == nil {
+				stagedSessionBytes = strings.TrimSpace(string(raw))
 				var parsed map[string]any
 				if json.Unmarshal(raw, &parsed) == nil {
 					if s, ok := parsed["session_id"].(string); ok && s != "" {
@@ -72,16 +71,8 @@ func TestWorkroomHelperProcess(t *testing.T) {
 				}
 			}
 		}
-		// Real codex-cli 0.175.0 NDJSON contract: thread.started -> turn.started {} -> item.completed -> turn.completed {usage}!
 		fmt.Printf(`{"type":"thread.started","thread_id":%q}`+"\n", nativeSess)
 		fmt.Println(`{"type":"turn.started"}`)
-		// P2-08: Read back actual installed native session bytes from SYMMETRY_STAGING_HOME when present!
-		stagedSessionBytes := ""
-		if sh := os.Getenv("SYMMETRY_STAGING_HOME"); sh != "" {
-			if raw, rErr := os.ReadFile(filepath.Join(sh, "native-session.json")); rErr == nil {
-				stagedSessionBytes = strings.TrimSpace(string(raw))
-			}
-		}
 		replyLine := fmt.Sprintf("B_CONSUMED session=%v seed_has_dirty=%v seed_has_plan=%v staging_home=%v native_session=%s secret=%s",
 			seed["seeded_target_session_id"],
 			strings.Contains(constructedMD, "dirty-before-switch"),
@@ -368,6 +359,7 @@ func TestIntegratedDirtySwitchIntoBAndConsentedSnapshotImport(t *testing.T) {
 				"state":           "completed",
 				"wake_request_id": wakeRequestID,
 				"replayed":        false,
+				"fidelity":        map[string]any{"seeded_target_session_id": seededSession},
 			})
 
 		case r.Method == http.MethodPut && (r.URL.Path == "/api/v2/switches/"+switchID+"/resumed" || r.URL.Path == "/api/v2/switches/"+switchIDCCC+"/resumed"):
@@ -384,7 +376,19 @@ func TestIntegratedDirtySwitchIntoBAndConsentedSnapshotImport(t *testing.T) {
 				return
 			}
 			resumedUpdates++
-			_ = json.NewEncoder(w).Encode(map[string]any{"resumed": true})
+			sid := switchID
+			if strings.HasSuffix(r.URL.Path, switchIDCCC+"/resumed") {
+				sid = switchIDCCC
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"switch_id":                  sid,
+				"run_id":                     req.RunID,
+				"turn_id":                    req.TurnID,
+				"resumed":                    true,
+				"replayed":                   false,
+				"observed_native_session_id": req.NativeSessionID,
+				"fidelity":                   map[string]any{"resumed": true},
+			})
 
 		case r.Method == http.MethodPost && r.URL.Path == "/api/v2/instances/"+testInstanceID+"/worktree-claims/release":
 			if activeSwitchFence {
@@ -463,6 +467,7 @@ func TestIntegratedDirtySwitchIntoBAndConsentedSnapshotImport(t *testing.T) {
 				EpochID:            1,
 				SeedPayload:        seedPayload,
 				CanonicalSeedJSON:  string(canonicalSeedBytes),
+				LeaseExpiresAt:     time.Now().UTC().Add(time.Hour).Format("2006-01-02T15:04:05Z"),
 			})
 
 		case r.Method == http.MethodPost && (r.URL.Path == "/api/v2/runs/"+fromRunID+"/turns" || r.URL.Path == "/api/v2/runs/"+bRunID+"/turns" || r.URL.Path == "/api/v2/runs/"+bRunIDCCC+"/turns"):
@@ -491,7 +496,7 @@ func TestIntegratedDirtySwitchIntoBAndConsentedSnapshotImport(t *testing.T) {
 					TurnID:                     stReq.TurnID,
 					RedactionVersion:           &rvZero,
 					DispatchedRedactionVersion: &rvZero,
-					DispatchedAt:               time.Now().UTC().Format(time.RFC3339Nano),
+					DispatchedAt:               time.Now().UTC().Format("2006-01-02T15:04:05.000000Z"),
 					CanonicalSeedJSON:          canonicalSeedByRun[runIDFromPath],
 					SeedSHA256:                 expectedSeedSHAs[runIDFromPath],
 					ObservedRoomSeq:            0,
@@ -515,12 +520,12 @@ func TestIntegratedDirtySwitchIntoBAndConsentedSnapshotImport(t *testing.T) {
 			// P2-08: Correlate Diff PUTs strictly by `run_id` from the request payload (never "last admitted writer")!
 			diffCountByRun[diffReq.RunID]++
 			diffPayloadByRun[diffReq.RunID] = diffReq
-			_ = json.NewEncoder(w).Encode(map[string]any{"ok": true})
+			_ = json.NewEncoder(w).Encode(map[string]any{"task_id": taskID, "diff": map[string]any{}})
 
 		case r.Method == http.MethodPost && (r.URL.Path == "/api/v2/runs/"+fromRunID+"/room-messages" || r.URL.Path == "/api/v2/runs/"+bRunID+"/room-messages" || r.URL.Path == "/api/v2/runs/"+bRunIDCCC+"/room-messages"):
 			publishedRawBody = append([]byte(nil), body...)
 			_ = json.Unmarshal(body, &publishedMsg)
-			_ = json.NewEncoder(w).Encode(control.RoomMessageAck{Silent: false, Seq: 6, RoomSeq: 6})
+			_ = json.NewEncoder(w).Encode(map[string]any{"silent": false, "seq": 6, "event": map[string]any{}, "wakeups": []any{}, "room_seq": 6})
 
 		case r.Method == http.MethodPost && r.URL.Path == "/api/v2/tasks/"+taskID+"/relay-transfers":
 			var req control.RelayStageRequest
@@ -535,7 +540,7 @@ func TestIntegratedDirtySwitchIntoBAndConsentedSnapshotImport(t *testing.T) {
 				FileManifestSHA256: req.FileManifestSHA256,
 				TargetInstanceID:   req.TargetInstanceID,
 				State:              "staged",
-				ExpiresAt:          time.Now().UTC().Add(5 * time.Minute).Format(time.RFC3339),
+				ExpiresAt:          time.Now().UTC().Add(5 * time.Minute).Format("2006-01-02T15:04:05Z"),
 			})
 
 		case r.Method == http.MethodGet && r.URL.Path == "/api/v2/relay-transfers/"+transferID:
@@ -551,9 +556,10 @@ func TestIntegratedDirtySwitchIntoBAndConsentedSnapshotImport(t *testing.T) {
 				CandidateOID:          stagedCandidateOID,
 				FileManifestSHA256:    stagedManifestSHA,
 				Manifest:              stagedManifest,
+				ExcludedPaths:         []string{},
 				State:                 "consented",
 				Consented:             true,
-				ExpiresAt:             time.Now().UTC().Add(5 * time.Minute).Format(time.RFC3339),
+				ExpiresAt:             time.Now().UTC().Add(5 * time.Minute).Format("2006-01-02T15:04:05Z"),
 			})
 
 		case r.Method == http.MethodPut && strings.HasPrefix(r.URL.Path, "/api/v2/instances/"+testInstanceID+"/worktrees/"):

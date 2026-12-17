@@ -3,12 +3,21 @@
   "$id": "https://symmetry.dev/contracts/generated/schemas/run-chunk.schema.json",
   "type": "object",
   "properties": {
-    "run_id": {
+    "claim_id": {
       "$ref": "uuid.schema.json"
     },
-    "producer_id": {
-      "type": "string",
-      "maxLength": 128
+    "generation": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 9007199254740991
+    },
+    "runtime_epoch": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991
+    },
+    "run_id": {
+      "$ref": "uuid.schema.json"
     },
     "turn_id": {
       "type": "string",
@@ -17,15 +26,19 @@
     },
     "chunk_seq": {
       "type": "integer",
-      "minimum": 1
+      "minimum": 1,
+      "maximum": 9007199254740991
     },
     "text": {
       "type": "string",
       "minLength": 1,
-      "maxLength": 1048576
+      "maxLength": 65536
     }
   },
   "required": [
+    "claim_id",
+    "generation",
+    "runtime_epoch",
     "run_id",
     "turn_id",
     "chunk_seq",

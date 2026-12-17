@@ -26,7 +26,7 @@ function snapshot(cutSeq: number, overrides: Partial<JoinSnapshot> = {}): JoinSn
     recent_events: Array.from({ length: cutSeq - first + 1 }, (_, i) => event(first + i)),
     finalized_turns: [],
     active_turns: [],
-    driver: { driver_user_id: "u1", driver_revision: 1, execution_mode: "co_working", mode_generation: 1 },
+    driver: { driver_user_id: "u1", driver_revision: 1, execution_mode: "interactive", mode_generation: 1 },
     plan: [],
     contract_rev: 1,
     worktree_claim: null,

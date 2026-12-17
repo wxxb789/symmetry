@@ -67,8 +67,15 @@ defmodule SymmetryControl.Gdd.TakeoverTest do
     simplify_run = stage_run(ctx, "gdd_stage", "simplify", "writer", @subject)
     claim(ctx.instance, ctx.worktree_id, simplify_run)
 
-    {:ok, _intent, :admitted} = Intents.admit(admitted.id, ctx.instance.id, gates_run.run_id)
-    {:ok, _intent, :admitted} = Intents.admit(running.id, ctx.instance.id, simplify_run.run_id)
+    {:ok, _intent, :admitted} =
+      Intents.admit(admitted.id, ctx.instance.id, gates_run.run_id,
+        fence: %{claim_id: gates_run.claim_id, generation: gates_run.generation, runtime_epoch: 0}
+      )
+
+    {:ok, _intent, :admitted} =
+      Intents.admit(running.id, ctx.instance.id, simplify_run.run_id,
+        fence: %{claim_id: simplify_run.claim_id, generation: simplify_run.generation, runtime_epoch: 0}
+      )
 
     # Mark running via intent state before takeover to test both admitted & running transitions.
     Repo.update_all(
@@ -222,6 +229,9 @@ defmodule SymmetryControl.Gdd.TakeoverTest do
       build_conn()
       |> send_bearer(ctx.instance_token)
       |> json_post("/api/v2/gdd/runs/#{admitted_run["run_id"]}/freeze-subject", %{
+        "claim_id" => admitted_run["claim_id"],
+        "generation" => admitted_run["generation"],
+        "runtime_epoch" => admitted_run["runtime_epoch"],
         "subject_commit_oid" => @subject
       })
 
@@ -250,6 +260,9 @@ defmodule SymmetryControl.Gdd.TakeoverTest do
       |> send_bearer(ctx.instance_token)
       |> json_post("/api/v2/gdd/intents/#{created_intent["id"]}/admit", %{
         "schema_version" => "symmetry.v2.gdd_intent_admit",
+        "claim_id" => admitted_run["claim_id"],
+        "generation" => admitted_run["generation"],
+        "runtime_epoch" => admitted_run["runtime_epoch"],
         "run_id" => admitted_run["run_id"]
       })
 
@@ -323,7 +336,12 @@ defmodule SymmetryControl.Gdd.TakeoverTest do
         request_id: resumed.execution_request_id
       })
 
-    assert {:ok, _} = Gdd.freeze_run_subject(impl_admitted["run_id"], ctx.instance.id, @subject)
+    assert {:ok, _} =
+             Gdd.freeze_run_subject(impl_admitted["run_id"], ctx.instance.id, @subject, %{
+               claim_id: impl_admitted["claim_id"],
+               generation: impl_admitted["generation"],
+               runtime_epoch: impl_admitted["runtime_epoch"]
+             })
 
     {:ok, impl_intent, :created} =
       Gdd.create_intent(
@@ -339,7 +357,14 @@ defmodule SymmetryControl.Gdd.TakeoverTest do
         Credential.instance(ctx.instance, ctx.alice)
       )
 
-    {:ok, _, :admitted} = Gdd.admit_intent(impl_intent.id, ctx.instance.id, impl_admitted["run_id"])
+    {:ok, _, :admitted} =
+      Gdd.admit_intent(impl_intent.id, ctx.instance.id, impl_admitted["run_id"],
+        fence: %{
+          claim_id: impl_admitted["claim_id"],
+          generation: impl_admitted["generation"],
+          runtime_epoch: impl_admitted["runtime_epoch"]
+        }
+      )
 
     {:ok, _, :accepted} =
       record_intent_receipt(impl_intent.id, ctx.instance.id, "succeeded", %{
@@ -513,7 +538,10 @@ defmodule SymmetryControl.Gdd.TakeoverTest do
         Credential.instance(ctx.instance, ctx.alice)
       )
 
-    {:ok, _, :admitted} = Gdd.admit_intent(impl_intent.id, ctx.instance.id, impl_run.run_id)
+    {:ok, _, :admitted} =
+      Gdd.admit_intent(impl_intent.id, ctx.instance.id, impl_run.run_id,
+        fence: %{claim_id: impl_run.claim_id, generation: impl_run.generation, runtime_epoch: 0}
+      )
 
     {:ok, _, :accepted} =
       record_intent_receipt(impl_intent.id, ctx.instance.id, "succeeded", %{

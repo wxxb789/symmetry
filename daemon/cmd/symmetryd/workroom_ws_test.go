@@ -472,6 +472,7 @@ func TestReadOnlyIsolationAndLiveAbortConsumer(t *testing.T) {
 			_ = json.NewEncoder(w).Encode(control.ApprovalReceipt{
 				ApprovalID: id,
 				State:      "pending",
+				Status:     "pending",
 				Replayed:   approvalPostCount > 1,
 			})
 			return
@@ -502,6 +503,7 @@ func TestReadOnlyIsolationAndLiveAbortConsumer(t *testing.T) {
 	}
 	bridgeSeedSHA := strings.Repeat("a", 64)
 	liveBridge.BindExpectedSeed(1, bridgeSeedSHA)
+	liveBridge.BindFence("0193ad10-0000-7000-8000-0000000000c1", 1, 0)
 	t.Setenv("SYMMETRY_TEST_HELPER_MODE", "native_prompt_bridge")
 	t.Setenv("SYMMETRY_RUN_ID", testRunID)
 	t.Setenv("SYMMETRY_TURN_ID", "turn-bridge")
@@ -790,14 +792,20 @@ func TestRelayImportNoJournalTargetCheckAndAbortedRecovery(t *testing.T) {
 		w.Header().Set("content-type", "application/json")
 		switch {
 		case r.Method == http.MethodGet && r.URL.Path == "/api/v2/relay-transfers/"+transferID:
-			_ = json.NewEncoder(w).Encode(control.RelayTransferGrant{
-				TransferID:               transferID,
-				TargetInstanceID:         testInstanceID,
-				State:                    grantState,
-				VerifiedTargetWorktreeID: ctrlWTA,
-				CandidateOID:             strings.Repeat("a", 40),
-				FileManifestSHA256:       strings.Repeat("b", 64),
-				ExpiresAt:                time.Now().UTC().Add(5 * time.Minute).Format(time.RFC3339),
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"transfer_id":                 transferID,
+				"source_instance_id":          testInstanceID,
+				"source_worktree_id":          ctrlWTA,
+				"source_local_worktree_id":    idA.WorktreeID,
+				"target_instance_id":          testInstanceID,
+				"state":                       grantState,
+				"consented":                   true,
+				"verified_target_worktree_id": ctrlWTA,
+				"candidate_oid":               strings.Repeat("a", 40),
+				"file_manifest_sha256":        strings.Repeat("b", 64),
+				"manifest":                    map[string]any{},
+				"excluded_paths":              []string{},
+				"expires_at":                  time.Now().UTC().Add(5 * time.Minute).Format("2006-01-02T15:04:05Z"),
 			})
 		case r.Method == http.MethodPut && strings.HasPrefix(r.URL.Path, "/api/v2/instances/"+testInstanceID+"/worktrees/"):
 			localWT := strings.TrimPrefix(r.URL.Path, "/api/v2/instances/"+testInstanceID+"/worktrees/")
@@ -820,6 +828,7 @@ func TestRelayImportNoJournalTargetCheckAndAbortedRecovery(t *testing.T) {
 				TransferID:               transferID,
 				State:                    "aborted",
 				VerifiedTargetWorktreeID: ctrlWTA,
+				CandidateOID:             strings.Repeat("a", 40),
 			})
 		default:
 			http.NotFound(w, r)

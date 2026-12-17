@@ -54,6 +54,8 @@ defmodule SymmetryControl.Workrooms.DriverTest do
 
     {:ok, approval} =
       Approvals.request(ctx.room, run.run_id, instance_credential(ctx.instance), %{
+        claim_id: run.claim_id,
+        generation: run.generation,
         runtime_epoch: 0,
         turn_id: turn.turn_id,
         payload: %{"tool" => "shell"}

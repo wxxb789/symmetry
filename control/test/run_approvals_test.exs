@@ -2,9 +2,9 @@ defmodule SymmetryControlWeb.RunApprovalsTest do
   @moduledoc """
   HTTP wiring for `POST /api/v2/runs/:run_id/approvals`.
 
-  The v2 `ApprovalRequest` contract carries no `runtime_epoch`, so the controller path
-  must admit a live run token exactly as `symmetryd` sends it while every fence failure
-  (wrong lease token, expired lease) still fails closed through `Execution.Fence`.
+  The v2 `ApprovalRequest` contract carries the full RunFence (`claim_id`, `generation`,
+  `runtime_epoch`), and every fence failure (missing fence, stale epoch/generation, wrong
+  lease token, expired lease) fails closed through `Execution.Fence`.
   """
 
   use SymmetryControl.AuthCase, async: false
@@ -15,7 +15,7 @@ defmodule SymmetryControlWeb.RunApprovalsTest do
   alias SymmetryControl.Accounts.Token
   alias SymmetryControl.Repo
 
-  test "a contract-valid approval body without runtime_epoch is admitted and replays idempotently", %{
+  test "a contract-valid fenced approval body is admitted and replays idempotently", %{
     conn: conn
   } do
     alice = user()
@@ -26,6 +26,9 @@ defmodule SymmetryControlWeb.RunApprovalsTest do
     approval_id = Ecto.UUID.generate()
 
     body = %{
+      "claim_id" => run.claim_id,
+      "generation" => run.generation,
+      "runtime_epoch" => 0,
       "workroom_id" => room,
       "turn_id" => turn.turn_id,
       "approval_id" => approval_id,
@@ -63,6 +66,9 @@ defmodule SymmetryControlWeb.RunApprovalsTest do
       conn
       |> send_bearer(run.run_token)
       |> json_post("/api/v2/runs/#{run.run_id}/approvals", %{
+        "claim_id" => run.claim_id,
+        "generation" => run.generation,
+        "runtime_epoch" => 0,
         "workroom_id" => room,
         "turn_id" => turn.turn_id,
         "approval_id" => Ecto.UUID.generate(),
@@ -87,6 +93,9 @@ defmodule SymmetryControlWeb.RunApprovalsTest do
       conn
       |> send_bearer(run.run_token)
       |> json_post("/api/v2/runs/#{run.run_id}/approvals", %{
+        "claim_id" => run.claim_id,
+        "generation" => run.generation,
+        "runtime_epoch" => 0,
         "workroom_id" => room,
         "turn_id" => turn.turn_id,
         "approval_id" => Ecto.UUID.generate(),
@@ -94,6 +103,50 @@ defmodule SymmetryControlWeb.RunApprovalsTest do
       })
 
     assert response.status == 401
+    assert pending_approvals(run.run_id) == []
+  end
+
+  test "F1: stale-epoch or stale-generation daemon holding same instance token is rejected on POST /approvals", %{
+    conn: conn
+  } do
+    alice = user()
+    {instance_record, instance_token} = instance(alice)
+    room = workroom(project())
+    run = run(instance_record, alice, room)
+    turn = start_turn(run)
+
+    stale_epoch =
+      conn
+      |> send_bearer(instance_token)
+      |> json_post("/api/v2/runs/#{run.run_id}/approvals", %{
+        "claim_id" => run.claim_id,
+        "generation" => run.generation,
+        "runtime_epoch" => 99,
+        "workroom_id" => room,
+        "turn_id" => turn.turn_id,
+        "approval_id" => Ecto.UUID.generate(),
+        "payload" => %{"tool" => "bash"}
+      })
+
+    assert stale_epoch.status == 409
+    assert json_body(stale_epoch)["error"] == "ownership_lost"
+    assert pending_approvals(run.run_id) == []
+
+    stale_gen =
+      conn
+      |> send_bearer(instance_token)
+      |> json_post("/api/v2/runs/#{run.run_id}/approvals", %{
+        "claim_id" => run.claim_id,
+        "generation" => run.generation + 1,
+        "runtime_epoch" => 0,
+        "workroom_id" => room,
+        "turn_id" => turn.turn_id,
+        "approval_id" => Ecto.UUID.generate(),
+        "payload" => %{"tool" => "bash"}
+      })
+
+    assert stale_gen.status == 409
+    assert json_body(stale_gen)["error"] == "ownership_lost"
     assert pending_approvals(run.run_id) == []
   end
 

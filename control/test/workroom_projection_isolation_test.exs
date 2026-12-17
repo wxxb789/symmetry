@@ -70,6 +70,11 @@ defmodule SymmetryControlWeb.WorkroomProjectionIsolationTest do
 
                  {:ok, run} =
                    Fence.verify_stream!(ctx.run.run_id, ctx.credential,
+                     fence: %{
+                       claim_id: ctx.run.claim_id,
+                       generation: ctx.run.generation,
+                       runtime_epoch: 0
+                     },
                      workroom_id: ctx.room,
                      turn_id: ctx.turn_id
                    )

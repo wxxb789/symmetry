@@ -7,6 +7,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/wxxb789/symmetry/daemon/internal/contracts/gen"
 	"github.com/wxxb789/symmetry/daemon/internal/phx"
 )
 
@@ -92,7 +93,9 @@ func (f *FleetClient) session(ctx context.Context) (time.Duration, error) {
 	}
 	defer session.Close()
 
-	channel, err := session.Join(ctx, "fleet:"+f.TeamID, map[string]any{})
+	channel, err := session.Join(ctx, "fleet:"+f.TeamID, map[string]any{
+		"protocol_version": gen.ProtocolVersion,
+	})
 	if err != nil {
 		return 0, err
 	}

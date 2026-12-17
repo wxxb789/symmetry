@@ -154,7 +154,7 @@ describe("workroom socket adapter", () => {
   it("rejoins from the reducer's cursor after a transport drop, repairing a missed last event and a silent completion", async () => {
     const { connection, states } = open();
     const first = await until(() => server.joins[0]);
-    expect(first[4]).toEqual({ after_seq: 0, redaction_version: 0 });
+    expect(first[4]).toEqual({ after_seq: 0, redaction_version: 0, protocol_version: "2.0.0" });
     server.reply(first, "ok", snapshot(3));
     await until(() => states.at(-1) === "live");
     server.push(first, "room:event", event(4));
@@ -166,7 +166,7 @@ describe("workroom socket adapter", () => {
     server.current.drop();
     await until(() => states.at(-1) === "offline");
     const second = await until(() => server.joins[1]);
-    expect(second[4]).toEqual({ after_seq: 4, redaction_version: 0 });
+    expect(second[4]).toEqual({ after_seq: 4, redaction_version: 0, protocol_version: "2.0.0" });
     expect(states.at(-1)).toBe("connecting");
     server.reply(second, "ok", { mode: "delta", cut_seq: 5, redaction_version: 0, active_turns: [], events: [event(5)] });
     await until(() => states.at(-1) === "live");
@@ -178,7 +178,7 @@ describe("workroom socket adapter", () => {
 
     server.current.drop();
     const third = await until(() => server.joins[2]);
-    expect(third[4]).toEqual({ after_seq: 5, redaction_version: 0 });
+    expect(third[4]).toEqual({ after_seq: 5, redaction_version: 0, protocol_version: "2.0.0" });
     server.reply(third, "ok", { mode: "delta", cut_seq: 5, redaction_version: 0, active_turns: [], events: [] });
     await until(() => states.at(-1) === "live");
     expect(connection.channel.phase).toBe("live");
@@ -217,7 +217,7 @@ describe("workroom socket adapter", () => {
     applied.set(lost, {
       client_msg_id: lost,
       status: "accepted",
-      driver: { driver_user_id: USER2, driver_revision: 2, execution_mode: "co_working", mode_generation: 2 },
+      driver: { driver_user_id: USER2, driver_revision: 2, execution_mode: "interactive", mode_generation: 2 },
       intent_outcome: "superseded",
     });
     server.reply(retry, "ok", applied.get(lost));
@@ -290,7 +290,7 @@ describe("workroom socket adapter", () => {
     await until(() => states.includes("offline"));
     expect(connection.channel.phase).not.toBe("live");
     const second = await until(() => server.joins[1]);
-    expect(second[4]).toEqual({ after_seq: 3, redaction_version: 0 });
+    expect(second[4]).toEqual({ after_seq: 3, redaction_version: 0, protocol_version: "2.0.0" });
     server.reply(second, "ok", { mode: "delta", cut_seq: 3, redaction_version: 0, active_turns: [], events: [] });
     await until(() => states.at(-1) === "live");
     // The rejoin left the closed channel itself; that local close must not trigger another attempt.
@@ -326,7 +326,7 @@ describe("workroom socket adapter", () => {
     expect(connection.channel.driver).toEqual({
       driver_user_id: "0193ad10-0000-7000-8000-000000000001",
       driver_revision: 3,
-      execution_mode: "gdd_auto",
+      execution_mode: "gdd",
       mode_generation: 2,
     });
     server.push(join, "run:token_delta", { ...TURN, chunk_seq: 1, text: "hello " });

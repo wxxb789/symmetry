@@ -11,4 +11,8 @@ namespace Symmetry.Protocol.Http.Mcp;
 @extension("x-credential", "mcp_token")
 @extension("x-idempotency", "read_only")
 @extension("x-body-cap-bytes", 1048576)
-op mcpSymmetry(...ProtocolHeaders, @body body: McpRequest): McpResponse;
+op mcpSymmetry(
+  ...ProtocolHeaders,
+  @query run_id?: Uuid,
+  @body body: McpRequest,
+): McpResponse | AcceptedEmptyResponse;

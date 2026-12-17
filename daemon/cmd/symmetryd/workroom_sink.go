@@ -26,8 +26,15 @@ type workroomTimelineSink struct {
 	chunks        map[string][]string
 	chunkIncs     map[string]int64
 	consumers     map[string]*liveControlConsumer
+	fences        map[string]runFence
 	seedArtifacts map[string]trackedSeedArtifact
 	evictionErr   error
+}
+
+type runFence struct {
+	claimID      string
+	generation   int64
+	runtimeEpoch int64
 }
 
 func newWorkroomTimelineSink(out io.Writer) *workroomTimelineSink {
@@ -38,8 +45,28 @@ func newWorkroomTimelineSink(out io.Writer) *workroomTimelineSink {
 		chunks:        map[string][]string{},
 		chunkIncs:     map[string]int64{},
 		consumers:     map[string]*liveControlConsumer{},
+		fences:        map[string]runFence{},
 		seedArtifacts: map[string]trackedSeedArtifact{},
 	}
+}
+
+func (s *workroomTimelineSink) RegisterRunFence(runID, claimID string, generation, runtimeEpoch int64) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.fences[runID] = runFence{claimID: claimID, generation: generation, runtimeEpoch: runtimeEpoch}
+}
+
+func (s *workroomTimelineSink) UnregisterRunFence(runID string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.fences, runID)
+}
+
+func (s *workroomTimelineSink) RunFence(runID string) (string, int64, int64, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	f, ok := s.fences[runID]
+	return f.claimID, f.generation, f.runtimeEpoch, ok
 }
 
 func (s *workroomTimelineSink) Reset(_ context.Context, _ int64, _ int64, active []workroom.Turn) {

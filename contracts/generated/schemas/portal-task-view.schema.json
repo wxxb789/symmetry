@@ -56,20 +56,7 @@
       "maximum": 9007199254740991
     },
     "execution_mode": {
-      "anyOf": [
-        {
-          "type": "string",
-          "const": "co_working"
-        },
-        {
-          "type": "string",
-          "const": "gdd_auto"
-        },
-        {
-          "type": "string",
-          "const": "pr_review_auto"
-        }
-      ]
+      "$ref": "execution-mode.schema.json"
     },
     "mode_generation": {
       "anyOf": [

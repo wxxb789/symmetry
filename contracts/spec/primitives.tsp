@@ -81,6 +81,24 @@ model RunFence {
   lease_token: string;
 }
 
+@jsonSchema
+model RunFenceFields {
+  claim_id: Uuid;
+  @minValue(1)
+  @maxValue(9007199254740991)
+  generation: int64;
+  @minValue(0)
+  @maxValue(9007199254740991)
+  runtime_epoch: int64;
+}
+
+@jsonSchema
+enum ExecutionMode {
+  interactive: "interactive",
+  gdd: "gdd",
+  trigger: "trigger",
+}
+
 model ProtocolHeaders {
   @header("X-Symmetry-Protocol-Version")
   protocol_version: ProtocolVersion;
@@ -89,4 +107,9 @@ model ProtocolHeaders {
 model OptionalProtocolHeaders {
   @header("X-Symmetry-Protocol-Version")
   protocol_version?: ProtocolVersion;
+}
+
+model OptionalIdempotencyHeader {
+  @header("Idempotency-Key")
+  idempotency_key?: string;
 }

@@ -29,7 +29,7 @@ var Operations = []Operation{
 		Producer:     "daemon",
 		Credential:   "instance_token_privileged",
 		Idempotency:  "natural_key",
-		BodyCapBytes: 8388608,
+		BodyCapBytes: 524288,
 	},
 	{
 		Method:       "GET",
@@ -288,7 +288,7 @@ var Operations = []Operation{
 		Path:         "/api/v2/instances/{instance_id}/re-enroll",
 		OperationID:  "Auth_reEnrollInstance",
 		Producer:     "daemon",
-		Credential:   "instance_token",
+		Credential:   "none",
 		Idempotency:  "natural_key",
 		BodyCapBytes: 1048576,
 	},
@@ -614,7 +614,7 @@ var Operations = []Operation{
 		Producer:     "webhook",
 		Credential:   "webhook_signature",
 		Idempotency:  "natural_key",
-		BodyCapBytes: 2097152,
+		BodyCapBytes: 1048576,
 	},
 	{
 		Method:       "POST",
@@ -623,7 +623,7 @@ var Operations = []Operation{
 		Producer:     "webhook",
 		Credential:   "webhook_signature",
 		Idempotency:  "natural_key",
-		BodyCapBytes: 2097152,
+		BodyCapBytes: 1048576,
 	},
 	{
 		Method:       "POST",

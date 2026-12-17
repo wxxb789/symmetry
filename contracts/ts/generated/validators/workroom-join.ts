@@ -1,10 +1,11 @@
 import * as v from "valibot";
+import { executionMode } from "./execution-mode.ts";
 import { looseGitOid } from "./loose-git-oid.ts";
 import { timestamp } from "./timestamp.ts";
 import { uuid } from "./uuid.ts";
 
 const defWorkroomJoinResponseTurn = v.strictObject({ run_id: uuid, turn_id: v.pipe(v.string(), v.check((value) => [...value].length >= 1, "minLength"), v.check((value) => [...value].length <= 256, "maxLength")) });
-const defWorkroomJoinResponseSnapshotDriverOption1Value = v.strictObject({ user_id: uuid, revision: v.pipe(v.number(), v.integer(), v.minValue(1), v.maxValue(9007199254740991)), execution_mode: v.union([v.literal("interactive"), v.literal("gdd"), v.literal("trigger")]), mode_generation: v.pipe(v.number(), v.integer(), v.minValue(1), v.maxValue(9007199254740991)) });
+const defWorkroomJoinResponseSnapshotDriverOption1Value = v.strictObject({ user_id: uuid, revision: v.pipe(v.number(), v.integer(), v.minValue(1), v.maxValue(9007199254740991)), execution_mode: executionMode, mode_generation: v.pipe(v.number(), v.integer(), v.minValue(1), v.maxValue(9007199254740991)) });
 const defWorkroomJoinResponseSnapshotWorktreeClaimOption1Value = v.strictObject({ instance_id: uuid, worktree_id: uuid, owner_run_id: v.nullable(uuid), active_switch_id: v.nullable(uuid), fenced_until_stop_of_run_id: v.nullable(uuid), lock_version: v.pipe(v.number(), v.integer(), v.minValue(1), v.maxValue(9007199254740991)) });
 const defWorkroomJoinResponseSnapshotContractRevisionOption1Value = v.strictObject({ revision: v.pipe(v.number(), v.integer(), v.minValue(1), v.maxValue(2147483647)), body: v.pipe(v.string(), v.check((value) => [...value].length <= 10000, "maxLength")) });
 const defWorkroomJoinResponseSnapshotPlanItemValue = v.strictObject({ item_key: v.pipe(v.string(), v.check((value) => [...value].length >= 1, "minLength"), v.check((value) => [...value].length <= 256, "maxLength")), title: v.pipe(v.string(), v.check((value) => [...value].length <= 4096, "maxLength")), state: v.union([v.literal("pending"), v.literal("in_progress"), v.literal("done"), v.literal("blocked")]), ordinal: v.pipe(v.number(), v.integer(), v.minValue(0), v.maxValue(9007199254740991)) });

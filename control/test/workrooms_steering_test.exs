@@ -39,6 +39,8 @@ defmodule SymmetryControl.Workrooms.SteeringTest do
 
     assert {:error, :ownership_lost} =
              Steering.ack_applied(ctx.run.run_id, command.id, run_credential(ctx.run), %{
+               claim_id: ctx.run.claim_id,
+               generation: ctx.run.generation,
                turn_id: ctx.turn.turn_id,
                covered_room_seq: command.covered_room_seq,
                runtime_epoch: 99
@@ -46,6 +48,8 @@ defmodule SymmetryControl.Workrooms.SteeringTest do
 
     assert {:ok, receipt} =
              Steering.ack_applied(ctx.run.run_id, command.id, run_credential(ctx.run), %{
+               claim_id: ctx.run.claim_id,
+               generation: ctx.run.generation,
                runtime_epoch: 0,
                turn_id: ctx.turn.turn_id,
                covered_room_seq: command.covered_room_seq
@@ -74,6 +78,8 @@ defmodule SymmetryControl.Workrooms.SteeringTest do
 
     assert {:ok, replay} =
              Steering.ack_applied(ctx.run.run_id, command.id, run_credential(ctx.run), %{
+               claim_id: ctx.run.claim_id,
+               generation: ctx.run.generation,
                runtime_epoch: 0,
                turn_id: ctx.turn.turn_id,
                covered_room_seq: command.covered_room_seq
@@ -91,6 +97,8 @@ defmodule SymmetryControl.Workrooms.SteeringTest do
     # Turn finished via held_draft (room_seq advanced to message.seq while run observed 0).
     assert {:ok, _held} =
              Messages.hold_stale_reply(ctx.room, ctx.run.run_id, run_credential(ctx.run), %{
+               claim_id: ctx.run.claim_id,
+               generation: ctx.run.generation,
                runtime_epoch: 0,
                turn_id: ctx.turn.turn_id,
                body: "done before steer arrived"
@@ -98,6 +106,8 @@ defmodule SymmetryControl.Workrooms.SteeringTest do
 
     assert {:ok, receipt} =
              Steering.ack_applied(ctx.run.run_id, command.id, run_credential(ctx.run), %{
+               claim_id: ctx.run.claim_id,
+               generation: ctx.run.generation,
                runtime_epoch: 0,
                turn_id: ctx.turn.turn_id,
                covered_room_seq: command.covered_room_seq
@@ -134,6 +144,8 @@ defmodule SymmetryControl.Workrooms.SteeringTest do
 
     assert {:ok, receipt} =
              Steering.resolve_unapplied(ctx.run.run_id, command.id, run_credential(ctx.run), %{
+               claim_id: ctx.run.claim_id,
+               generation: ctx.run.generation,
                runtime_epoch: 0,
                turn_id: ctx.turn.turn_id,
                status: "not_applied_proven"
@@ -157,6 +169,8 @@ defmodule SymmetryControl.Workrooms.SteeringTest do
 
     assert {:ok, replay} =
              Steering.resolve_unapplied(ctx.run.run_id, command.id, run_credential(ctx.run), %{
+               claim_id: ctx.run.claim_id,
+               generation: ctx.run.generation,
                runtime_epoch: 0,
                turn_id: ctx.turn.turn_id,
                status: "not_applied_proven"
@@ -173,6 +187,8 @@ defmodule SymmetryControl.Workrooms.SteeringTest do
 
     assert {:ok, receipt} =
              Steering.resolve_unapplied(ctx.run.run_id, command.id, run_credential(ctx.run), %{
+               claim_id: ctx.run.claim_id,
+               generation: ctx.run.generation,
                runtime_epoch: 0,
                turn_id: ctx.turn.turn_id,
                status: "receipt_unknown"
@@ -190,6 +206,8 @@ defmodule SymmetryControl.Workrooms.SteeringTest do
 
     assert {:error, :held_steer_unknown} =
              Steering.resolve_unapplied(ctx.run.run_id, command.id, run_credential(ctx.run), %{
+               claim_id: ctx.run.claim_id,
+               generation: ctx.run.generation,
                runtime_epoch: 0,
                turn_id: ctx.turn.turn_id,
                status: "not_applied_proven"

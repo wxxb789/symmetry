@@ -85,7 +85,7 @@ const emitObject = (schema: JsonRecord, context: EmitContext): string => {
     return `${propertyKey(name)}: ${required.has(name) ? value : `v.optional(${value})`}`;
   });
   const checks = objectChecks(schema);
-  const additional = schema["additionalProperties"];
+  const additional = schema["additionalProperties"] ?? schema["unevaluatedProperties"];
   let object: string;
   if (isRecord(additional)) {
     const rest = emitSchema(additional, context);

@@ -6,10 +6,13 @@ package gen
 // type; models the daemon never receives as a JSON object are represented as any.
 
 type ApprovalRequest struct {
-	WorkroomId string `json:"workroom_id"`
-	TurnId     string `json:"turn_id"`
-	ApprovalId string `json:"approval_id"`
-	Payload    any    `json:"payload"`
+	ClaimId      string `json:"claim_id"`
+	Generation   int64  `json:"generation"`
+	RuntimeEpoch int64  `json:"runtime_epoch"`
+	WorkroomId   string `json:"workroom_id"`
+	TurnId       string `json:"turn_id"`
+	ApprovalId   string `json:"approval_id"`
+	Payload      any    `json:"payload"`
 }
 
 type ApproveToolRequest struct {
@@ -165,6 +168,9 @@ type CreateTaskRequest struct {
 }
 
 type DiffProjectionRequest struct {
+	ClaimId            string  `json:"claim_id"`
+	Generation         int64   `json:"generation"`
+	RuntimeEpoch       int64   `json:"runtime_epoch"`
 	RunId              string  `json:"run_id"`
 	WorktreeId         *string `json:"worktree_id,omitempty"`
 	LocalWorktreeId    string  `json:"local_worktree_id"`
@@ -213,9 +219,11 @@ type FleetPresenceDiff struct {
 	Leaves any `json:"leaves"`
 }
 
-type FleetPresenceState struct {
-	Presences any `json:"presences"`
+type FleetPresenceMeta struct {
+	Metas []any `json:"metas"`
 }
+
+type FleetPresenceState map[string]any
 
 type GddAdmittedIntentView struct {
 	Id                               string  `json:"id"`
@@ -276,6 +284,9 @@ type GddCreatedIntentView struct {
 }
 
 type GddFreezeSubjectRequest struct {
+	ClaimId          string `json:"claim_id"`
+	Generation       int64  `json:"generation"`
+	RuntimeEpoch     int64  `json:"runtime_epoch"`
 	SubjectCommitOid string `json:"subject_commit_oid"`
 }
 
@@ -301,6 +312,9 @@ type GddHumanGrantView struct {
 }
 
 type GddIntentAdmit struct {
+	ClaimId       string  `json:"claim_id"`
+	Generation    int64   `json:"generation"`
+	RuntimeEpoch  int64   `json:"runtime_epoch"`
 	SchemaVersion *string `json:"schema_version,omitempty"`
 	RunId         string  `json:"run_id"`
 }
@@ -630,7 +644,7 @@ type PortalCreatedTaskView struct {
 	Title               string               `json:"title"`
 	State               string               `json:"state"`
 	LockVersion         int64                `json:"lock_version"`
-	ExecutionMode       string               `json:"execution_mode"`
+	ExecutionMode       any                  `json:"execution_mode"`
 	DriverUserId        string               `json:"driver_user_id"`
 	DriverRevision      int64                `json:"driver_revision"`
 	DefaultAgentProfile string               `json:"default_agent_profile"`
@@ -753,7 +767,7 @@ type PortalTaskView struct {
 	Title               string               `json:"title"`
 	State               string               `json:"state"`
 	LockVersion         int64                `json:"lock_version"`
-	ExecutionMode       string               `json:"execution_mode"`
+	ExecutionMode       any                  `json:"execution_mode"`
 	ModeGeneration      *int64               `json:"mode_generation,omitempty"`
 	DriverUserId        *string              `json:"driver_user_id,omitempty"`
 	DriverName          *string              `json:"driver_name,omitempty"`
@@ -782,7 +796,7 @@ type PortalWorkroomOverviewView struct {
 	Reference           string                       `json:"reference"`
 	Title               string                       `json:"title"`
 	State               string                       `json:"state"`
-	ExecutionMode       string                       `json:"execution_mode"`
+	ExecutionMode       any                          `json:"execution_mode"`
 	ModeGeneration      int64                        `json:"mode_generation"`
 	DriverUserId        *string                      `json:"driver_user_id,omitempty"`
 	DriverName          *string                      `json:"driver_name,omitempty"`
@@ -806,7 +820,7 @@ type PortalWorkroomSummary struct {
 	Reference     string  `json:"reference"`
 	Title         string  `json:"title"`
 	Harness       string  `json:"harness"`
-	ExecutionMode string  `json:"execution_mode"`
+	ExecutionMode any     `json:"execution_mode"`
 	RoomSeq       int64   `json:"room_seq"`
 	State         string  `json:"state"`
 	UpdatedAt     *string `json:"updated_at,omitempty"`
@@ -1006,25 +1020,25 @@ type RoomGetSwitchRequest struct {
 }
 
 type RoomHeldDraftRequest struct {
+	ClaimId                 string  `json:"claim_id"`
+	Generation              int64   `json:"generation"`
+	RuntimeEpoch            int64   `json:"runtime_epoch"`
 	WorkroomId              string  `json:"workroom_id"`
 	TurnId                  string  `json:"turn_id"`
 	Body                    string  `json:"body"`
 	ObservedRoomSeq         *int64  `json:"observed_room_seq,omitempty"`
-	ClaimId                 string  `json:"claim_id"`
-	Generation              int64   `json:"generation"`
-	RuntimeEpoch            int64   `json:"runtime_epoch"`
 	ObservedNativeSessionId *string `json:"observed_native_session_id,omitempty"`
 	WorkspaceDisplay        *string `json:"workspace_display,omitempty"`
 }
 
 type RoomMessageRequest struct {
+	ClaimId                 string   `json:"claim_id"`
+	Generation              int64    `json:"generation"`
+	RuntimeEpoch            int64    `json:"runtime_epoch"`
 	WorkroomId              string   `json:"workroom_id"`
 	TurnId                  string   `json:"turn_id"`
 	Body                    string   `json:"body"`
 	SilenceIntent           *bool    `json:"silence_intent,omitempty"`
-	ClaimId                 string   `json:"claim_id"`
-	Generation              int64    `json:"generation"`
-	RuntimeEpoch            int64    `json:"runtime_epoch"`
 	ThreadId                *string  `json:"thread_id,omitempty"`
 	MutatedFiles            *int64   `json:"mutated_files,omitempty"`
 	MutatedPaths            []string `json:"mutated_paths,omitempty"`
@@ -1066,11 +1080,13 @@ type RunApprovalReceipt struct {
 }
 
 type RunChunk struct {
-	RunId      string  `json:"run_id"`
-	ProducerId *string `json:"producer_id,omitempty"`
-	TurnId     string  `json:"turn_id"`
-	ChunkSeq   int64   `json:"chunk_seq"`
-	Text       string  `json:"text"`
+	ClaimId      string `json:"claim_id"`
+	Generation   int64  `json:"generation"`
+	RuntimeEpoch int64  `json:"runtime_epoch"`
+	RunId        string `json:"run_id"`
+	TurnId       string `json:"turn_id"`
+	ChunkSeq     int64  `json:"chunk_seq"`
+	Text         string `json:"text"`
 }
 
 type RunCommand struct {
@@ -1083,6 +1099,9 @@ type RunCommand struct {
 }
 
 type RunCommandAck struct {
+	ClaimId         string  `json:"claim_id"`
+	Generation      int64   `json:"generation"`
+	RuntimeEpoch    int64   `json:"runtime_epoch"`
 	RunId           string  `json:"run_id"`
 	CommandId       string  `json:"command_id"`
 	CommandSeq      int64   `json:"command_seq"`
@@ -1119,6 +1138,12 @@ type RunFence struct {
 	Generation   int64  `json:"generation"`
 	ClaimId      string `json:"claim_id"`
 	LeaseToken   string `json:"lease_token"`
+}
+
+type RunFenceFields struct {
+	ClaimId      string `json:"claim_id"`
+	Generation   int64  `json:"generation"`
+	RuntimeEpoch int64  `json:"runtime_epoch"`
 }
 
 type RunFenceTuple struct {
@@ -1202,6 +1227,15 @@ type RunTurnEnded struct {
 }
 
 type RunTurnStarted struct {
+	ClaimId           string `json:"claim_id"`
+	Generation        int64  `json:"generation"`
+	RuntimeEpoch      int64  `json:"runtime_epoch"`
+	RunId             string `json:"run_id"`
+	TurnId            string `json:"turn_id"`
+	ProjectionVersion *int64 `json:"projection_version,omitempty"`
+}
+
+type RunTurnStartedBroadcast struct {
 	RunId             string `json:"run_id"`
 	TurnId            string `json:"turn_id"`
 	ProjectionVersion *int64 `json:"projection_version,omitempty"`
@@ -1212,31 +1246,31 @@ type SessionCheckinRequest struct {
 }
 
 type StartTurnRequest struct {
+	ClaimId          string  `json:"claim_id"`
+	Generation       int64   `json:"generation"`
+	RuntimeEpoch     int64   `json:"runtime_epoch"`
 	TurnId           string  `json:"turn_id"`
 	SteerMode        *string `json:"steer_mode,omitempty"`
 	SeedRoomSeq      *int64  `json:"seed_room_seq,omitempty"`
 	SeedReceipt      any     `json:"seed_receipt,omitempty"`
 	RedactionVersion int64   `json:"redaction_version"`
 	DispatchOnly     *bool   `json:"dispatch_only,omitempty"`
-	RuntimeEpoch     int64   `json:"runtime_epoch"`
-	ClaimId          string  `json:"claim_id"`
-	Generation       int64   `json:"generation"`
 }
 
 type SteerAppliedRequest struct {
-	TurnId         string `json:"turn_id"`
-	CoveredRoomSeq int64  `json:"covered_room_seq"`
-	RuntimeEpoch   int64  `json:"runtime_epoch"`
 	ClaimId        string `json:"claim_id"`
 	Generation     int64  `json:"generation"`
+	RuntimeEpoch   int64  `json:"runtime_epoch"`
+	TurnId         string `json:"turn_id"`
+	CoveredRoomSeq int64  `json:"covered_room_seq"`
 }
 
 type SteerUnappliedRequest struct {
-	TurnId       string `json:"turn_id"`
-	Status       string `json:"status"`
-	RuntimeEpoch int64  `json:"runtime_epoch"`
 	ClaimId      string `json:"claim_id"`
 	Generation   int64  `json:"generation"`
+	RuntimeEpoch int64  `json:"runtime_epoch"`
+	TurnId       string `json:"turn_id"`
+	Status       string `json:"status"`
 }
 
 type SwitchAgentRequest struct {
@@ -1428,9 +1462,9 @@ type WorkroomInboxItem struct {
 }
 
 type WorkroomJoinRequest struct {
-	ProtocolVersion  *string `json:"protocol_version,omitempty"`
-	AfterSeq         *int64  `json:"after_seq,omitempty"`
-	RedactionVersion *int64  `json:"redaction_version,omitempty"`
+	ProtocolVersion  string `json:"protocol_version"`
+	AfterSeq         *int64 `json:"after_seq,omitempty"`
+	RedactionVersion *int64 `json:"redaction_version,omitempty"`
 }
 
 type WorkroomMutationAck struct {

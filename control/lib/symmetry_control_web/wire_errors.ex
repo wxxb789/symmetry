@@ -248,8 +248,7 @@ defmodule SymmetryControlWeb.WireErrors do
   @spec respond(Plug.Conn.t(), {:ok, term()} | {:error, term()} | atom(), keyword()) :: Plug.Conn.t()
   def respond(conn, result, opts \\ [])
 
-  def respond(conn, {:ok, payload}, opts),
-    do: Protocol.json(conn, Keyword.get(opts, :status, :ok), payload)
+  def respond(conn, {:ok, payload}, opts), do: Protocol.json(conn, Keyword.get(opts, :status, :ok), payload)
 
   def respond(conn, {:error, reason}, opts), do: error(conn, reason, opts)
   def respond(conn, reason, opts) when is_atom(reason), do: error(conn, reason, opts)

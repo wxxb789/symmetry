@@ -13,6 +13,7 @@ namespace Symmetry.Protocol.Http.Runs;
 @extension("x-body-cap-bytes", 1048576)
 op settleTerminal(
   ...ProtocolHeaders,
+  ...OptionalIdempotencyHeader,
   @path run_id: Uuid,
   @path transition_id: string,
   @body body: TerminalTransition,

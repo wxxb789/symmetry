@@ -53,32 +53,20 @@ export const ROOM_EVENT_KINDS = [
 
 export type RoomEventKind = (typeof ROOM_EVENT_KINDS)[number];
 
-const EXECUTION_MODE_VALUES = ["co_working", "gdd_auto", "pr_review_auto", "interactive", "gdd", "trigger"] as const;
-type UiExecutionMode = "co_working" | "gdd_auto" | "pr_review_auto";
+export const ExecutionMode = protocolValidators["execution-mode"];
+export type ExecutionMode = v.InferOutput<typeof ExecutionMode>;
 
-/** Control's canonical `workroom-join` enum, projected onto the UI design vocabulary. */
-export function executionMode(mode: string): UiExecutionMode {
+/** Normalizes a raw execution mode string to the canonical contract enum. */
+export function executionMode(mode: string): ExecutionMode {
   switch (mode) {
-    case "interactive":
-      return "co_working";
     case "gdd":
-      return "gdd_auto";
+      return "gdd";
     case "trigger":
-      return "pr_review_auto";
-    case "gdd_auto":
-    case "pr_review_auto":
-      return mode;
+      return "trigger";
     default:
-      return "co_working";
+      return "interactive";
   }
 }
-
-/**
- * Execution mode from both the UI design vocabulary (`co_working`/`gdd_auto`/`pr_review_auto`) and
- * Control's canonical `contracts/spec/models/legacy/workroom-join.tsp` enum (`interactive`/`gdd`/`trigger`).
- */
-export const ExecutionMode = v.pipe(v.picklist(EXECUTION_MODE_VALUES), v.transform((mode): UiExecutionMode => executionMode(mode)));
-export type ExecutionMode = UiExecutionMode;
 
 export const DriverState = v.object({
   driver_user_id: v.nullable(Id),
@@ -210,7 +198,7 @@ export function redactionOf(event: RoomEvent): RedactionApplied | null {
 }
 
 /** The driver state carried by a (decoded) `driver_changed` event, or null when it is malformed. */
-export function driverOf(event: RoomEvent, fallbackMode: ExecutionMode = "co_working"): DriverState | null {
+export function driverOf(event: RoomEvent, fallbackMode: ExecutionMode = "interactive"): DriverState | null {
   if (event.kind !== "driver_changed") return null;
   const parsed = v.safeParse(DriverChangedEventPayload, event.payload);
   if (!parsed.success) return null;
@@ -429,12 +417,7 @@ export type EventsPage = v.InferOutput<typeof EventsPage>;
 
 export const TurnStarted = v.object({ run_id: Id, turn_id: Id, projection_version: v.optional(Counter) });
 export type TurnStarted = v.InferOutput<typeof TurnStarted>;
-export const TokenDelta = v.object({
-  run_id: Id,
-  turn_id: Id,
-  chunk_seq: Seq,
-  text: v.pipe(v.string(), v.maxLength(65_536)),
-});
+export const TokenDelta = protocolValidators["run-token-delta"];
 export type TokenDelta = v.InferOutput<typeof TokenDelta>;
 export const TurnEnded = v.object({
   run_id: Id,

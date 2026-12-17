@@ -9,12 +9,26 @@ import { envWithout, shellQuote } from "./lib/process.ts";
 interface HttpEntry {
   method: string;
   path: string;
+  pipe_through?: string[];
+}
+
+interface ManifestHttpEntry extends HttpEntry {
+  id?: string;
+  body_cap_bytes?: number;
+  decompressed_body_cap_bytes?: number;
+  protocol_version_required?: boolean;
+  credential?: string;
+  parameters?: Array<{ in: string; name: string; required?: boolean; schema?: string | null }>;
+  responses?: Array<{ status: number; schema?: string }>;
 }
 
 interface Manifest extends JsonRecord {
-  http: HttpEntry[];
+  http: ManifestHttpEntry[];
   channels: Array<{
     topic: string;
+    producer?: string;
+    inbound_producers?: Record<string, string>;
+    inbound_credentials?: Record<string, string>;
     inbound: Array<{ event: string }>;
     outbound: Array<{ event: string }>;
     replies: Array<{ event: string }>;
@@ -58,8 +72,10 @@ export const compiledRoutes = (): HttpEntry[] => {
     if (!Array.isArray(parsed)) throw new Error("elixir route dump is not a JSON array");
     const routes = parsed.flatMap((entry: unknown): HttpEntry[] => {
       if (typeof entry !== "object" || entry === null || Array.isArray(entry)) return [];
-      const { method, path: routePath } = entry as Record<string, unknown>;
-      return typeof method === "string" && typeof routePath === "string" ? [{ method, path: normalizePath(routePath) }] : [];
+      const { method, path: routePath, pipe_through: pipeThrough } = entry as Record<string, unknown>;
+      if (typeof method !== "string" || typeof routePath !== "string") return [];
+      const pipes = Array.isArray(pipeThrough) ? pipeThrough.filter((p): p is string => typeof p === "string") : undefined;
+      return [{ method, path: normalizePath(routePath), ...(pipes ? { pipe_through: pipes } : {}) }];
     });
     if (routes.length === 0) throw new Error("elixir route dump is empty");
     return routes;
@@ -128,11 +144,84 @@ export interface ConformanceResult {
 
 export const runConformance = (manifest: Manifest): ConformanceResult => {
   const problems: string[] = [];
-  const routerRoutes = compiledRoutes().map((entry) => `${entry.method} ${entry.path}`).sort();
+  const compiled = compiledRoutes();
+  const routerRoutes = compiled.map((entry) => `${entry.method} ${entry.path}`).sort();
+  const routerByKey = new Map(compiled.map((entry) => [`${entry.method} ${entry.path}`, entry]));
   const manifestRoutes = manifest.http.map((entry) => `${entry.method} ${entry.path}`).sort();
   const routeDiff = sameSet(routerRoutes, manifestRoutes);
   for (const route of routeDiff.missing) problems.push(`router route missing from protocol-manifest.json: ${route}`);
   for (const route of routeDiff.extra) problems.push(`protocol-manifest.json has an undocumented route: ${route}`);
+
+  // Verify per-operation contract metadata against compiled router pipelines and
+  // runtime invariants so body caps, status codes, protocol-version rules, and
+  // credential classes cannot silently drift again.
+  const ingressSource = fs.readFileSync(path.join(ROOT_DIR, "control", "lib", "symmetry_control_web", "ingress.ex"), "utf8");
+  if (!ingressSource.includes("Protocol.operation_for") || !ingressSource.includes("body_cap_bytes")) {
+    problems.push("Ingress must derive per-route body caps from protocol-manifest.json (Protocol.operation_for / body_cap_bytes)");
+  }
+  for (const entry of manifest.http) {
+    const key = `${entry.method} ${entry.path}`;
+    const responses = entry.responses ?? [];
+    if (responses.length === 0) {
+      problems.push(`${key}: declares no HTTP response statuses in protocol-manifest.json`);
+    }
+    for (const resp of responses) {
+      if (!Number.isInteger(resp.status) || resp.status < 100 || resp.status > 599) {
+        problems.push(`${key}: invalid declared HTTP status ${String(resp.status)}`);
+      }
+    }
+    if (entry.body_cap_bytes !== undefined && (!Number.isInteger(entry.body_cap_bytes) || entry.body_cap_bytes <= 0)) {
+      problems.push(`${key}: invalid body_cap_bytes ${String(entry.body_cap_bytes)}`);
+    }
+    if (
+      entry.decompressed_body_cap_bytes !== undefined &&
+      entry.body_cap_bytes !== undefined &&
+      entry.decompressed_body_cap_bytes < entry.body_cap_bytes
+    ) {
+      problems.push(`${key}: decompressed_body_cap_bytes < body_cap_bytes`);
+    }
+    const route = routerByKey.get(key);
+    const pipes = route?.pipe_through ?? [];
+    const isApiRoute = entry.path.startsWith("/api/v2/") && !entry.path.startsWith("/api/v2/webhooks/");
+    const hasProtocolPlug = pipes.some((p) => p === "api" || p === "api_public" || p === "api_auth" || p === "api_mcp");
+    if (isApiRoute && hasProtocolPlug && entry.protocol_version_required !== true) {
+      problems.push(`${key}: API route through ${pipes.join(",")} must declare protocol_version_required: true`);
+    }
+    const authPipes = new Set([
+      "user_session",
+      "user_session_privileged",
+      "instance_token_privileged",
+      "run_credential",
+      "mcp_credential",
+    ]);
+    const routeAuthPipe = pipes.find((p) => authPipes.has(p));
+    if (routeAuthPipe === undefined && pipes.includes("api") && !entry.path.startsWith("/api/v2/webhooks/")) {
+      if (entry.credential !== "none" && entry.credential !== "browser_or_none") {
+        problems.push(`${key}: unauthenticated pipeline [${pipes.join(",")}] conflicts with credential ${String(entry.credential)}`);
+      }
+    } else if (routeAuthPipe === "instance_token_privileged" && entry.credential !== "instance_token_privileged" && entry.credential !== "instance_token") {
+      problems.push(`${key}: pipeline ${routeAuthPipe} conflicts with credential ${String(entry.credential)}`);
+    } else if (routeAuthPipe === "run_credential" && entry.credential !== "run_or_instance_token") {
+      problems.push(`${key}: pipeline ${routeAuthPipe} conflicts with credential ${String(entry.credential)}`);
+    } else if (routeAuthPipe === "mcp_credential" && entry.credential !== "mcp_token") {
+      problems.push(`${key}: pipeline ${routeAuthPipe} conflicts with credential ${String(entry.credential)}`);
+    } else if ((routeAuthPipe === "user_session" || routeAuthPipe === "user_session_privileged") && !String(entry.credential).startsWith("user_session")) {
+      problems.push(`${key}: pipeline ${routeAuthPipe} conflicts with credential ${String(entry.credential)}`);
+    }
+    for (const p of entry.parameters ?? []) {
+      if (p.name.length === 0) problems.push(`${key}: empty parameter name`);
+    }
+  }
+
+  // Ensure Go daemon HTTP client never skips response schema validation on typed endpoints.
+  const goControlDir = path.join(ROOT_DIR, "daemon", "internal", "control");
+  for (const goFile of ["client.go", "automation.go", "worktree.go"]) {
+    const src = fs.readFileSync(path.join(goControlDir, goFile), "utf8");
+    const matches = [...src.matchAll(/doJSON\([^,]+,\s*[^,]+,\s*[^,]+,\s*[^,]+,\s*""\s*,/g)];
+    if (matches.length > 0) {
+      problems.push(`daemon/internal/control/${goFile}: ${String(matches.length)} doJSON call(s) pass empty response schemaName`);
+    }
+  }
 
   const expectedChannels: Record<string, ChannelContract> = {
     workroom: parseChannel(fs.readFileSync(CHANNELS.workroom, "utf8")),
@@ -153,6 +242,18 @@ export const runConformance = (manifest: Manifest): ConformanceResult => {
     }
 
     const controls = declared.control_events ?? [];
+    if (name === "workroom") {
+      const inboundProducers = declared.inbound_producers ?? {};
+      for (const ev of declared.inbound ?? []) {
+        if (inboundProducers[ev.event] === undefined) {
+          problems.push(`workroom.inbound_producers: missing producer declaration for ${ev.event}`);
+        }
+      }
+      const inboundCredentials = declared.inbound_credentials ?? {};
+      if (inboundCredentials["run:diff_update"] !== "instance_token") {
+        problems.push(`workroom.inbound_credentials: run:diff_update must declare instance_token`);
+      }
+    }
     const controlValues = new Set(controls.map((entry) => entry.value));
     // A control event closes the socket; it is not an outbound business frame with a schema.
     const outboundDiff = sameSet(

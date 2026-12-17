@@ -106,8 +106,10 @@ func TestP101FrozenPolicyBytesExactBundleAndDurableFailedGateOutboxReplay(t *tes
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"run_id": "0193ad10-0000-7000-8000-000000000099", "execution_request_id": req.RequestID,
 				"workroom_id": roomID, "task_id": taskID, "access_mode": "readonly", "kind": "gate_check",
+				"target_agent_profile": "gdd", "epoch_id": 0, "redaction_version": 0, "seed_room_seq": 0, "observed_room_seq": 0,
+				"seed_sha256": "", "canonical_seed_json": "{}", "seed_payload": map[string]any{},
 				"generation": 1, "claim_id": "0193ad10-0000-7000-8000-000000000088", "runtime_epoch": 0,
-				"run_token": "sym_run_tok000000000000000000000000000", "lease_expires_at": time.Now().Add(time.Hour).Format(time.RFC3339),
+				"run_token": "sym_run_tok000000000000000000000000000", "lease_expires_at": time.Now().UTC().Add(time.Hour).Format("2006-01-02T15:04:05Z"),
 				"launch_id": req.LaunchID, "receipt_id": req.ReceiptID,
 			})
 		case r.Method == http.MethodPost && r.URL.Path == "/api/v2/gdd/intents":
@@ -315,8 +317,10 @@ func TestP101UniversalFailedReceiptSQLKindFilterPostExecBundleAndConfiguredBytes
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"run_id": "0193ad10-0000-7000-8000-000000000199", "execution_request_id": req.RequestID,
 				"workroom_id": roomID, "task_id": taskID, "access_mode": "readonly", "kind": "gdd_stage",
+				"target_agent_profile": "gdd", "epoch_id": 0, "redaction_version": 0, "seed_room_seq": 0, "observed_room_seq": 0,
+				"seed_sha256": "", "canonical_seed_json": "{}", "seed_payload": map[string]any{},
 				"generation": 1, "claim_id": "0193ad10-0000-7000-8000-000000000188", "runtime_epoch": 0,
-				"run_token": "sym_run_tok000000000000000000000000000", "lease_expires_at": time.Now().Add(time.Hour).Format(time.RFC3339),
+				"run_token": "sym_run_tok000000000000000000000000000", "lease_expires_at": time.Now().UTC().Add(time.Hour).Format("2006-01-02T15:04:05Z"),
 				"launch_id": req.LaunchID, "receipt_id": req.ReceiptID,
 			})
 		case r.Method == http.MethodPost && r.URL.Path == "/api/v2/gdd/intents":
@@ -771,8 +775,10 @@ func TestP101AllowlistedReceiptPermanent4xxRetirementAdmissionReconcileAndBundle
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"run_id": "0193ad10-0000-7000-8000-000000000299", "execution_request_id": req.RequestID,
 				"workroom_id": roomID, "task_id": taskID, "access_mode": "readonly", "kind": "gdd_stage",
+				"target_agent_profile": "gdd", "epoch_id": 0, "redaction_version": 0, "seed_room_seq": 0, "observed_room_seq": 0,
+				"seed_sha256": "", "canonical_seed_json": "{}", "seed_payload": map[string]any{},
 				"generation": 1, "claim_id": "0193ad10-0000-7000-8000-000000000288", "runtime_epoch": 0,
-				"run_token": "sym_run_tok000000000000000000000000000", "lease_expires_at": time.Now().Add(time.Hour).Format(time.RFC3339),
+				"run_token": "sym_run_tok000000000000000000000000000", "lease_expires_at": time.Now().UTC().Add(time.Hour).Format("2006-01-02T15:04:05Z"),
 				"launch_id": req.LaunchID, "receipt_id": req.ReceiptID,
 			})
 		case r.Method == http.MethodPost && r.URL.Path == "/api/v2/gdd/intents":

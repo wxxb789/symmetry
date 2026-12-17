@@ -145,7 +145,7 @@ func TestDispatchOnlyRejectsBareOKWithoutDispatchReceipt(t *testing.T) {
 	}
 	sink := newWorkroomTimelineSink(io.Discard)
 	_, execErr := executeAdmittedTurn(ctx, rt, admitted, repo, "", "", "launch-p106-bare", []string{codexWrapper}, sink, nil, io.Discard)
-	if execErr == nil || !strings.Contains(execErr.Error(), "pre-launch dispatch receipt invalid") {
+	if execErr == nil || (!strings.Contains(execErr.Error(), "pre-launch dispatch receipt invalid") && !strings.Contains(execErr.Error(), "validate run-start-turn-receipt")) {
 		t.Fatalf("expected pre-launch dispatch receipt invalid error, got %v", execErr)
 	}
 	if turnsCalls != 1 {
@@ -256,7 +256,7 @@ func TestLiveWorkroomDiffRecoversReceiptIDAndOneShotNoMidTurnSteer(t *testing.T)
 					TurnID:                     req.TurnID,
 					RedactionVersion:           &rvZero,
 					DispatchedRedactionVersion: &rvZero,
-					DispatchedAt:               time.Now().UTC().Format(time.RFC3339Nano),
+					DispatchedAt:               time.Now().UTC().Format("2006-01-02T15:04:05.000000Z"),
 					CanonicalSeedJSON:          string(seedJSON),
 					SeedSHA256:                 seedSHA,
 					ObservedRoomSeq:            0,
@@ -268,9 +268,9 @@ func TestLiveWorkroomDiffRecoversReceiptIDAndOneShotNoMidTurnSteer(t *testing.T)
 			var diffReq control.DiffProjectionRequest
 			_ = json.Unmarshal(body, &diffReq)
 			seenDiffReqs = append(seenDiffReqs, diffReq)
-			_ = json.NewEncoder(w).Encode(map[string]any{"ok": true})
+			_ = json.NewEncoder(w).Encode(map[string]any{"task_id": taskID, "diff": map[string]any{}})
 		case r.Method == http.MethodPost && r.URL.Path == "/api/v2/runs/"+runID+"/room-messages":
-			_ = json.NewEncoder(w).Encode(control.RoomMessageAck{Silent: false, Seq: 2, RoomSeq: 2})
+			_ = json.NewEncoder(w).Encode(map[string]any{"silent": false, "seq": 2, "event": map[string]any{}, "wakeups": []any{}, "room_seq": 2})
 		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/worktree-claims/release"):
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"schema_version":    "symmetry.v2.worktree_ack",
@@ -577,7 +577,7 @@ func TestProviderStreamStrictValidationAndNonZeroExit(t *testing.T) {
 					TurnID:                     req.TurnID,
 					RedactionVersion:           &rvZero,
 					DispatchedRedactionVersion: &rvZero,
-					DispatchedAt:               time.Now().UTC().Format(time.RFC3339Nano),
+					DispatchedAt:               time.Now().UTC().Format("2006-01-02T15:04:05.000000Z"),
 					CanonicalSeedJSON:          string(seedJSON),
 					SeedSHA256:                 seedSHA,
 				})
@@ -585,11 +585,11 @@ func TestProviderStreamStrictValidationAndNonZeroExit(t *testing.T) {
 			}
 			_ = json.NewEncoder(w).Encode(control.StartTurnReceipt{RunID: runID, TurnID: req.TurnID})
 		case r.Method == http.MethodPut && r.URL.Path == "/api/v2/tasks/"+taskID+"/diff":
-			_ = json.NewEncoder(w).Encode(map[string]any{"ok": true})
+			_ = json.NewEncoder(w).Encode(map[string]any{"task_id": taskID, "diff": map[string]any{}})
 		case r.Method == http.MethodPost && r.URL.Path == "/api/v2/runs/"+runID+"/room-messages":
 			_ = json.Unmarshal(body, &published)
 			publishedSeen = true
-			_ = json.NewEncoder(w).Encode(control.RoomMessageAck{Silent: false, Seq: 2, RoomSeq: 2})
+			_ = json.NewEncoder(w).Encode(map[string]any{"silent": false, "seq": 2, "event": map[string]any{}, "wakeups": []any{}, "room_seq": 2})
 		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/worktree-claims/release"):
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"schema_version":    "symmetry.v2.worktree_ack",

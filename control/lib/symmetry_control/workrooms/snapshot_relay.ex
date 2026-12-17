@@ -12,6 +12,7 @@ defmodule SymmetryControl.Workrooms.SnapshotRelay do
 
   alias SymmetryControl.Accounts.Credential
   alias SymmetryControl.Clock
+  alias SymmetryControl.Execution.Fence
   alias SymmetryControl.Params
   alias SymmetryControl.Repo
   alias SymmetryControl.Text
@@ -354,7 +355,7 @@ defmodule SymmetryControl.Workrooms.SnapshotRelay do
             end
 
             claim = WriterLock.lock!(instance_id, task.worktree_id)
-            authorize_diff_writer!(task.id, instance_id, claim, run_id, launch_id, receipt_id)
+            authorize_diff_writer!(task.id, instance_id, claim, run_id, launch_id, receipt_id, attrs)
             now = Clock.now()
 
             read_only =
@@ -412,7 +413,10 @@ defmodule SymmetryControl.Workrooms.SnapshotRelay do
 
     case read do
       {:ok, {version, diff}} when is_map(diff) ->
-        Notify.diff_updated(payload["workroom_id"], Map.merge(payload, %{"diff" => diff, "projection_version" => version}))
+        Notify.diff_updated(
+          payload["workroom_id"],
+          Map.merge(payload, %{"diff" => diff, "projection_version" => version})
+        )
 
       _ ->
         :ok
@@ -425,7 +429,7 @@ defmodule SymmetryControl.Workrooms.SnapshotRelay do
     |> UUID.string()
   end
 
-  defp authorize_diff_writer!(task_id, instance_id, claim, run_id, launch_id, receipt_id) do
+  defp authorize_diff_writer!(task_id, instance_id, claim, run_id, launch_id, receipt_id, attrs) do
     run_bin = UUID.dump!(UUID.cast!(run_id))
 
     run_row =
@@ -439,7 +443,12 @@ defmodule SymmetryControl.Workrooms.SnapshotRelay do
             r.id == ^run_bin and
               r.instance_id == type(^instance_id, :binary_id) and
               coalesce(e.task_id, wr.task_id) == type(^task_id, :binary_id),
-          select: %{id: r.id, access_mode: r.access_mode}
+          select: %{
+            id: r.id,
+            access_mode: r.access_mode,
+            claim_id: r.claim_id,
+            generation: r.generation
+          }
         )
       )
 
@@ -450,6 +459,17 @@ defmodule SymmetryControl.Workrooms.SnapshotRelay do
     if run_row.access_mode != "writer" do
       Repo.rollback(:ownership_lost)
     end
+
+    lease =
+      Repo.one(
+        from(l in "leases",
+          where: l.run_id == ^run_bin,
+          select: %{claim_id: l.claim_id, runtime_epoch: l.runtime_epoch},
+          lock: "FOR KEY SHARE"
+        )
+      )
+
+    verify_diff_fence!(run_row, lease, attrs)
 
     # P1-01: Fence PUT /tasks/:task_id/diff strictly to the locked active writer claim!
     # Never allow missing/empty run_id, unclaimed fallback, readonly turns, or a mismatched
@@ -493,6 +513,10 @@ defmodule SymmetryControl.Workrooms.SnapshotRelay do
     end
 
     :ok
+  end
+
+  defp verify_diff_fence!(run_row, lease, attrs) do
+    if Fence.matches?(run_row, lease, attrs), do: :ok, else: Repo.rollback(:ownership_lost)
   end
 
   defp maybe_put_run_id(map, run_id) when is_binary(run_id) and run_id != "" do

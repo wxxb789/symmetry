@@ -17,5 +17,8 @@
       "maximum": 9007199254740991
     }
   },
+  "required": [
+    "protocol_version"
+  ],
   "additionalProperties": false
 }
