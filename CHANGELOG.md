@@ -9,6 +9,99 @@ release.
 
 No unreleased changes yet.
 
+## [0.3.0] - 2026-12-17
+
+### Added — TypeSpec Protocol Seam, Draft 2020-12 & Zero-JS Tooling (Goal `0024`, `#412`, `#414`)
+
+- Declared all 99 HTTP routes, 3 Phoenix channel namespaces, primitives, shared models, and the
+  closed wire-error catalog in `contracts/spec/*.tsp`, with `contracts/scripts/generate.ts`
+  (`--check` drift gate) compiling OpenAPI 3.1, JSON Schema Draft 2020-12 schemas,
+  `protocol-manifest.json`, `errors.json`, `openapi.d.ts`, zero-`eval` compile-time Valibot
+  validators for the browser SPA, and Go wire bindings (`types.gen.go`).
+- Cut over all three runtimes to Draft 2020-12 with explicit format assertions: Elixir (`jsv`
+  precompiled at compile time, removing `ex_json_schema` and the `rewrite_codepoint_lengths`
+  workaround), Go (`santhosh-tekuri/jsonschema/v6` embedded singleton), and TypeScript/SPA
+  (`@symmetry/contracts/browser` zero-`eval` Valibot validators; `ajv` + `ajv-formats` remain
+  dev/CI parity-only). Enforced the `X-Symmetry-Protocol-Version` / `protocol_version` (`2.0.0`)
+  handshake across HTTP and channels, and proved 3-runtime fixture parity across all 350 shared
+  fixtures.
+- Canonicalized `claude_code` across PostgreSQL and SQLite with idempotent data migrations
+  (preserving collector cursor/outbox continuity and archived turn/incarnation references) and
+  retired hand-authored `contracts/v2/`.
+- Converted residual JavaScript tooling scripts to strict TypeScript on Bun/pnpm and added the
+  `hygiene.no-javascript` gate forbidding tracked `.js`/`.mjs`/`.cjs` files and `npm`/`npx`
+  invocations in scripts, workflows, and tooling.
+
+### Added — Control Plane Deepening: Protocol/WireErrors, Typed Schemas, Fence & WriterLock (Goals `0025`–`0026`, `#416`, `#418`)
+
+- Routed HTTP controllers and channels through compile-time `Protocol` and `WireErrors`
+  adapters with closed per-operation response DTOs, structured `context.field_errors`, and
+  test-mode schema assertions against the compiled OpenAPI/JSON Schema manifest.
+- Added typed Ecto schemas for tasks, workrooms, runs, execution requests, leases, and
+  worktree claims; converged task creation on `Tasks.create!/2` and stage settlement on
+  `Gdd.Intents.record_receipt/3` with cycle-free `Gdd.Advance` / `ReceiptValidation`.
+- Consolidated the 6-tuple run fence into `Execution.Fence` (`:mutate` `FOR UPDATE` chain and
+  `:stream_verify` `FOR KEY SHARE` inside read-write snapshots with mandatory `runtime_epoch`
+  and in-lock lease-token re-verification) covering Runs, Workrooms, Approvals, GDD freeze/admit,
+  and command acknowledgments.
+- Made `Worktrees.WriterLock` the sole reader/mutator of `worktree_claims` with stop-proof
+  receipt binding, routed all workroom mutations through `Workrooms.Command.run/7`, and
+  isolated PubSub publication behind `Workrooms.Notify` on dedicated `workroom:events:<id>`
+  topics to close join/event gaps and duplicate delivery.
+
+### Added — Daemon Deepening: Transport/PHX, Adapter Registry, RecordDecoder & Resident `symmetryd serve` (Goals `0027`–`0030`, `#413`, `#415`, `#417`, `#419`, `#420`)
+
+- Consolidated Control HTTP traffic and wire validation into `internal/control` (pre-emission
+  content scrubbing, ambiguous `2xx`/`425` reconciliation, auth-denial preservation), isolated
+  Phoenix V2 WebSocket framing/auth/heartbeat/backoff in `internal/phx`, unified OS locks in
+  `internal/oslock`, and standardized SQLite WAL hygiene (`PRAGMA synchronous=FULL`,
+  `journal_mode=WAL`, `busy_timeout=5000`, `foreign_keys=ON`, `_txlock=immediate`).
+- Unified coding-agent adapters behind `internal/harness` (`Adapter`/`Spec` registry, shared
+  `internal/tomlsubset`, adapter-owned discovery/capabilities/invocation/stream parsing) and
+  centralized supervised process execution in `internal/supervise.Run` (unified environment
+  policy, EOF-first stdin close, bounded live workroom emitter with contiguous `chunk_seq`,
+  stop proof, and durable stop receipts).
+- Introduced the pure record-scoped `RecordDecoder` / `DeferredDecoderSession` seam and
+  engine-owned `Defer`/`Flush` queue and `SnapshotSource` row ledger; added fallible scrubbing
+  with durable plaintext-free quarantine receipts persisted atomically in SQLite and serialized
+  replay delivery; co-located all harness decoders under `internal/harness/adapters/<kind>`.
+- Introduced resident single-owner `symmetryd serve` owning the unified `state.db` (absorbing
+  legacy `collector.db` in a single fail-closed migration transaction), sync/collector loops,
+  in-memory team-secret scrubbing boundary (including child launch stdout/stderr streaming), and
+  owner-only local IPC (`0600` Unix socket in a `0700` runtime directory; Windows Named Pipe
+  with `FILE_FLAG_FIRST_PIPE_INSTANCE`, `PIPE_REJECT_REMOTE_CLIENTS`, user-SID DACL, and peer
+  PID/SID verification). Runtime subcommands run as fail-closed thin IPC clients; removed
+  cross-process file lock namespaces and file-based scrub custody.
+
+### Added — First-Class GitHub Copilot CLI (`copilot`) Adapter & Collector (Goal `0031`, `#421`)
+
+- Added the native `copilot` harness adapter in `daemon/internal/harness/adapters/copilot`
+  supporting bounded version/flag probing, ACP over stdio and headless JSONL execution with
+  read-only tool policy, per-run MCP/skills projection without mutating `~/.copilot`, and
+  session-state `events.jsonl` transcript decoding with deferred-chunk flushing, model-change
+  boundaries, and opaque continuation hashes.
+- Activated `copilot` across Control admission and the Solid 2.0 portal (board task creation,
+  sessions harness filter, and workroom agent-switch dialog).
+
+### Added — Harness Quality Guards (`#422`)
+
+- Added `hygiene.loc` (`.harness/checks/loc.ts`) enforcing `<= 1,000` LOC on maintained
+  hand-written source, workflow, Compose, and Docker files, and extended `.harness/checks/lockfile.ts`
+  to catch corporate `ms-feed` lockfile registries.
+
+### Fixed — Frontend Browser Test Synchronization (`#423`)
+
+- Fixed a CI flake in `frontend/src/shell/shell-auth-presence.browser.test.tsx` where closing
+  the `LeftRail` account popover (`240ms` spring exit transition) followed by an `80ms` settle
+  left its closing `Sign out` span mounted when `CommandPalette` opened. Synchronized on real
+  popover/dialog unmount state (`waitFor` + `within(dialog)`).
+
+### Changed — Dependencies (`#396`–`#401`, `#403`)
+
+- Bumped `@solidjs/web` (`2.0.5`), `@types/phoenix` (`1.6.8`), `valibot` (`1.6.0`), `shiki`
+  (`4.6.1`), `phoenix_ecto` (`4.7.1`), `golang.org/x/sys` (`0.51.0`), and `modernc.org/libc`
+  (`1.83.1`).
+
 ## [0.2.1] - 2026-12-13
 
 ### Added — Cloud PostgreSQL 18 authentication and TLS hardening (Goal `0020`, `#405`, `#406`)
@@ -215,6 +308,7 @@ architecture generation; releases then default to patch bumps (`0.2.1`, `0.2.2`,
 - Release workflow permissions are limited to `contents: write` and `packages: write`
   using the standard `GITHUB_TOKEN`; no long-lived static secrets are required.
 
-[Unreleased]: https://github.com/wxxb789/symmetry/compare/v0.2.1...HEAD
+[Unreleased]: https://github.com/wxxb789/symmetry/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/wxxb789/symmetry/compare/v0.2.1...v0.3.0
 [0.2.1]: https://github.com/wxxb789/symmetry/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/wxxb789/symmetry/releases/tag/v0.2.0

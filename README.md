@@ -7,7 +7,7 @@
 **A self-hosted control plane for running AI coding agents on real engineering work.**
 
 [![CI](https://github.com/wxxb789/symmetry/actions/workflows/ci.yml/badge.svg)](https://github.com/wxxb789/symmetry/actions/workflows/ci.yml)
-[![Status: v0.2.1 released](https://img.shields.io/badge/status-v0.2.1%20released-blue.svg)](#project-status)
+[![Status: v0.3.0 released](https://img.shields.io/badge/status-v0.3.0%20released-blue.svg)](#project-status)
 [![License: MIT](https://img.shields.io/badge/license-MIT-yellow.svg)](LICENSE)
 [![Elixir 1.20](https://img.shields.io/badge/Elixir-1.20-4B275F?logo=elixir&logoColor=white)](https://elixir-lang.org/)
 [![Go 1.27](https://img.shields.io/badge/Go-1.27-00ADD8?logo=go&logoColor=white)](https://go.dev/)
@@ -27,14 +27,15 @@ auditable, shared engineering work.
 It is not another chat wrapper. Symmetry separates **orchestration policy** from
 **machine-local execution**: the control plane owns auth, authorization, workrooms, run
 fences and PostgreSQL state, while the daemon supervises installed coding-agent CLIs —
-**Codex**, **Claude Code**, **OMP**, **Pi**, **OmO**, **OpenCode**, **DSH** and
-**Antigravity** — through their native protocols instead of a lowest-common-denominator
-dialect.
+**Codex**, **Claude Code**, **GitHub Copilot CLI**, **OMP**, **Pi**, **OmO**, **OpenCode**,
+**DSH** and **Antigravity** — through their native protocols instead of a
+lowest-common-denominator dialect.
 
-> **Project status:** Symmetry v2 (`0011`–`0023`) is merged and verified. Current release:
-> **`0.2.1`** (tag `v0.2.1`) — adding Cloud PostgreSQL 18 auth/TLS, `symmetry-solo`
-> single-container packaging, Traefik v3.8.2 default edge, cloud-agnostic Kubernetes Helm
-> chart, and Stitch UI fidelity on top of the `v0.2.0` baseline. Accepted under the
+> **Project status:** Symmetry v2 (`0011`–`0031`) is merged and verified. Current release:
+> **`0.3.0`** (tag `v0.3.0`) — adding the TypeSpec / OpenAPI 3.1 / JSON Schema Draft 2020-12
+> protocol seam, deepened Control/Daemon seams (`Execution.Fence`, `Worktrees.WriterLock`,
+> `internal/harness`, `internal/supervise`, `RecordDecoder`, resident `symmetryd serve` over
+> owner-only local IPC), and first-class GitHub Copilot CLI support. Accepted under the
 > zero-human automated verification policy; real Microsoft Entra tenant click-through
 > remains a disclosed external-environment gap.
 
@@ -317,7 +318,7 @@ docker compose -f compose.production.yaml -f compose.byo-proxy.yaml \
 
 `up -d --build` compiles the control-plane image from this checkout. Set
 `SYMMETRY_CONTROL_IMAGE` to a published tag (for example
-`ghcr.io/wxxb789/symmetry-control:0.2.1`) and run `docker compose … pull control
+`ghcr.io/wxxb789/symmetry-control:0.3.0`) and run `docker compose … pull control
 control-migrate` to run the released image instead; `up -d` then starts without building.
 
 The migration container runs `SymmetryControl.Release.migrate()` before the control
@@ -349,10 +350,11 @@ See [deployment](docs/runbooks/deployment.md) and
 
 ## Configuration and protocol
 
-- **Wire contracts** — canonical JSON Schema Draft 7 in `contracts/v2/`, validated
-  identically in Elixir (`ex_json_schema`), Go (`santhosh-tekuri/jsonschema`) and
-  TypeScript (`valibot` plus the shared corpus) after a strict raw-JSON scan that rejects
-  duplicate members, invalid UTF-8, and integers outside the IEEE-754 safe range.
+- **Wire contracts** — canonical TypeSpec definitions in `contracts/spec/*.tsp` compiling
+  to OpenAPI 3.1 and JSON Schema Draft 2020-12, validated identically in Elixir (`jsv`),
+  Go (`santhosh-tekuri/jsonschema/v6`) and TypeScript (compile-time zero-`eval` `valibot`
+  validators for the browser SPA, plus the shared corpus) after a strict raw-JSON scan that
+  rejects duplicate members, invalid UTF-8, and integers outside the IEEE-754 safe range.
   Verify with `pnpm contracts:check`.
 - **Authentication** — see [Authentication](#authentication).
 - **Runs** — PostgreSQL owns `execution_requests`, `runs` and `leases` fences. Terminal
@@ -385,7 +387,7 @@ historical evidence under [`docs/v1-runbooks/`](docs/v1-runbooks/README.md).
 
 ## Project status
 
-> **Symmetry v2 current release is `0.2.1` (tag `v0.2.1`, following the `v0.2.0` baseline),
+> **Symmetry v2 current release is `0.3.0` (tag `v0.3.0`, following `v0.2.0` and `v0.2.1`),
 > accepted under the zero-human automated verification policy: Layer 1 gates plus the
 > full-stack container E2E (J1–J6), solo/Traefik/TLS container smokes, Helm static audit,
 > and CI browser tests. Real Microsoft Entra tenant click-through was not run and remains
@@ -404,8 +406,9 @@ Implemented and continuously verified on `main`:
   process-group containment, workrooms, relay and same-worktree agent switching.
 - Session archive with PostgreSQL 18 FTS, recall MCP, Team Dreaming proposals, GDD
   autonomous pipeline and externally isolated PR review automation.
-- JSON Schema Draft 7 contracts with generated TypeScript/Go types and an executable
-  fixture corpus.
+- TypeSpec / OpenAPI 3.1 / JSON Schema Draft 2020-12 contracts with generated TypeScript/Go
+  bindings, zero-`eval` browser validators, resident `symmetryd serve` over owner-only local
+  IPC, first-class GitHub Copilot CLI support, and an executable 3-runtime fixture corpus.
 - Release packaging: cross-platform `symmetryd` archives, `SHA256SUMS`, GHCR images,
   CI Docker builds and a full-stack PostgreSQL 18 release smoke.
 
