@@ -53,12 +53,8 @@ func startWorkroomLiveRelay(
 		}
 		return rt.store.CommandReceiptFence(parentCtx, runID)
 	}
-	relay.SetTurnOutcomeCommandAcknowledger(func(ackCtx context.Context, cmd workroom.Command, outcome, appliedTurnID string) error {
-		if c, g, e, ok := client.RunFence(cmd.RunID); ok {
-			_ = rt.store.RecordCommandReceiptFence(ackCtx, cmd.RunID, cmd.CommandSeq, cmd.ID, c, g, e)
-		}
-		return client.AckCommandOutcomeForTurn(ackCtx, cmd, outcome, appliedTurnID)
-	})
+	relay.SetRunFenceLookup(client.RunFence)
+	relay.SetTurnOutcomeCommandAcknowledger(client.AckCommandOutcomeForTurn)
 	// P1-01: Restrict command admission strictly to runs owned by THIS live process!
 	relay.SetCommandOwnershipChecker(sink.OwnsLiveRun)
 	relay.SetCommandResultHandler(func(cmdCtx context.Context, cmd workroom.Command) (string, error) {

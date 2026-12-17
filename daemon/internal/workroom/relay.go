@@ -83,6 +83,12 @@ type Store interface {
 	ListQuarantinedEventIDs(ctx context.Context, workroomID string) ([]string, error)
 }
 
+// FencedCommandStore is an optional extension implemented by *state.Store that persists the
+// authoritative RunFence atomically at command admission time before any side effect runs.
+type FencedCommandStore interface {
+	AdmitCommandReceiptWithFence(ctx context.Context, runID string, commandSeq int64, commandID, claimID string, generation, runtimeEpoch int64) (won bool, existingState string, err error)
+}
+
 // commandExecGuard serializes one command attempt across every relay in this
 // process. Holding it proves no live in-process executor owns the attempt.
 var commandExecGuard = inproc.NewGuard()
@@ -96,6 +102,7 @@ type Relay struct {
 	onCommand      CommandHandler
 	onCommandTurn  CommandResultHandler
 	ownsRun        CommandOwnershipChecker
+	runFence       func(runID string) (claimID string, generation int64, runtimeEpoch int64, ok bool)
 	ackCommand     CommandAcknowledger
 	ackOutcome     OutcomeCommandAcknowledger
 	ackTurnOutcome TurnOutcomeCommandAcknowledger
@@ -137,6 +144,13 @@ func (r *Relay) SetCommandOwnershipChecker(fn CommandOwnershipChecker) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.ownsRun = fn
+}
+
+// SetRunFenceLookup provides the owning run's fence so Relay persists it atomically with command admission.
+func (r *Relay) SetRunFenceLookup(fn func(runID string) (claimID string, generation int64, runtimeEpoch int64, ok bool)) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.runFence = fn
 }
 
 // SetCommandAcknowledger installs the ack transport.
@@ -491,7 +505,23 @@ func (r *Relay) ApplyCommand(ctx context.Context, payload json.RawMessage) error
 	}
 	defer release()
 
-	won, existingState, err := r.store.AdmitCommandReceipt(ctx, command.RunID, command.CommandSeq, command.ID)
+	var (
+		won           bool
+		existingState string
+	)
+	r.mu.Lock()
+	fenceLookup := r.runFence
+	r.mu.Unlock()
+	if fencedStore, ok := r.store.(FencedCommandStore); ok && fenceLookup != nil {
+		claimID, generation, runtimeEpoch, hasFence := fenceLookup(command.RunID)
+		if hasFence && claimID != "" {
+			won, existingState, err = fencedStore.AdmitCommandReceiptWithFence(ctx, command.RunID, command.CommandSeq, command.ID, claimID, generation, runtimeEpoch)
+		} else {
+			won, existingState, err = r.store.AdmitCommandReceipt(ctx, command.RunID, command.CommandSeq, command.ID)
+		}
+	} else {
+		won, existingState, err = r.store.AdmitCommandReceipt(ctx, command.RunID, command.CommandSeq, command.ID)
+	}
 	if err != nil {
 		return err
 	}

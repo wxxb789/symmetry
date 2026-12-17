@@ -90,6 +90,13 @@ FROM workroom_cursors WHERE workroom_id = ?`, workroomID).Scan(
 // `won == true` may execute the command's side effect; any concurrent or restarted caller
 // receives `won == false` along with the existing durable state (`admitted`/`applied`/`rejected`/`unknown`).
 func (s *Store) AdmitCommandReceipt(ctx context.Context, runID string, commandSeq int64, commandID string) (won bool, existingState string, err error) {
+	return s.AdmitCommandReceiptWithFence(ctx, runID, commandSeq, commandID, "", 0, 0)
+}
+
+// AdmitCommandReceiptWithFence atomically claims execution ownership of `(run_id, command_seq, command_id)`
+// and persists the owning run's fence in the same transaction so crash-recovery / readonly replay
+// always retains the fence even if the daemon crashes before acknowledging.
+func (s *Store) AdmitCommandReceiptWithFence(ctx context.Context, runID string, commandSeq int64, commandID, claimID string, generation, runtimeEpoch int64) (won bool, existingState string, err error) {
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
 
@@ -100,9 +107,9 @@ func (s *Store) AdmitCommandReceipt(ctx context.Context, runID string, commandSe
 	defer func() { _ = tx.Rollback() }()
 
 	res, err := tx.ExecContext(ctx, `
-INSERT OR IGNORE INTO command_receipts (run_id, command_seq, command_id, state, applied_at)
-VALUES (?, ?, ?, 'admitted', ?)`,
-		runID, commandSeq, commandID, formatTime(time.Now().UTC()))
+INSERT OR IGNORE INTO command_receipts (run_id, command_seq, command_id, state, claim_id, generation, runtime_epoch, applied_at)
+VALUES (?, ?, ?, 'admitted', ?, ?, ?, ?)`,
+		runID, commandSeq, commandID, claimID, generation, runtimeEpoch, formatTime(time.Now().UTC()))
 	if err != nil {
 		return false, "", fmt.Errorf("admit command receipt: %w", classify(err))
 	}
@@ -184,25 +191,6 @@ SELECT command_id, state, applied_in_turn_id FROM command_receipts WHERE run_id 
 		return "", "", false, errors.New("command receipt id conflict")
 	}
 	return state, appliedTurnID, true, nil
-}
-
-// RecordCommandReceiptFence binds the authoritative RunFence to an existing command receipt
-// so lost-ACK replay across restarts or post-exit still carries the owning daemon's fence.
-func (s *Store) RecordCommandReceiptFence(ctx context.Context, runID string, commandSeq int64, commandID, claimID string, generation, runtimeEpoch int64) error {
-	if claimID == "" {
-		return nil
-	}
-	s.writeMu.Lock()
-	defer s.writeMu.Unlock()
-	_, err := s.writeDB.ExecContext(ctx, `
-UPDATE command_receipts
-SET claim_id = ?, generation = ?, runtime_epoch = ?
-WHERE run_id = ? AND command_seq = ? AND command_id = ?`,
-		claimID, generation, runtimeEpoch, runID, commandSeq, commandID)
-	if err != nil {
-		return fmt.Errorf("record command receipt fence: %w", classify(err))
-	}
-	return nil
 }
 
 // CommandReceiptFence returns the persisted RunFence for a command receipt or any

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { SWITCH_PROGRESS_CAP } from "./switch-receipt.ts";
-import { WorkroomChannel, type ChannelHost } from "./workroom-channel.ts";
+import { WorkroomChannel, turnKey, type ChannelHost } from "./workroom-channel.ts";
 import type { JoinSnapshot, RoomEvent, WorktreeDiffProjection } from "./wire-schemas.ts";
 
 function event(seq: number, overrides: Partial<RoomEvent> = {}): RoomEvent {
@@ -239,5 +239,21 @@ describe("Goal 0016 Stage 3 Round 5 reducer invariants", () => {
       ch.applyJoinReply(snapshot(400, { projection_version: 500 + join }));
     }
     expect(readbacks).toEqual([]);
+  });
+
+  it("F4: recovers from a visible gap when a new incarnation resets while the tab is hidden", () => {
+    const ref = { run_id: "0193ad10-0000-7000-8000-0000000000f6", turn_id: "t-f4-hidden-reset" };
+    const { ch } = liveChannel({ active_turns: [ref] });
+    const key = turnKey(ref.run_id, ref.turn_id);
+    expect(ch.receiveTokenDelta({ ...ref, chunk_seq: 1, text: "v1-1 ", producer_incarnation: 1, reset: true })).toBe("applied");
+    expect(ch.receiveTokenDelta({ ...ref, chunk_seq: 3, text: "gap", producer_incarnation: 1 })).toBe("gap");
+    expect(ch.streamingBuffers.get(key)?.incomplete).toBe(true);
+
+    ch.setHidden(true);
+    expect(ch.receiveTokenDelta({ ...ref, chunk_seq: 1, text: "v2-1 ", producer_incarnation: 2, reset: true })).toBe("coalesced");
+    expect(ch.receiveTokenDelta({ ...ref, chunk_seq: 2, text: "v2-2", producer_incarnation: 2 })).toBe("coalesced");
+    ch.setHidden(false);
+    expect(ch.streamingBuffers.get(key)?.text).toBe("v2-1 v2-2");
+    expect(ch.streamingBuffers.get(key)?.incomplete).toBe(false);
   });
 });

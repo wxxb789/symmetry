@@ -100,7 +100,7 @@ export class HiddenBuffers {
     let buffer = this.buffers.get(key);
     const last = buffer?.lastChunkSeq ?? visible?.lastChunkSeq ?? 0;
     const lastInc = buffer?.incarnation ?? visible?.incarnation ?? 0;
-    const incomplete = visible?.incomplete === true || buffer?.incomplete === true;
+    const incomplete = buffer !== undefined ? buffer.incomplete : visible?.incomplete === true;
     const transition = evaluateChunkTransition(delta, last, lastInc, incomplete);
     if (transition.action === "duplicate") return "duplicate";
     if (transition.action === "gap") {

@@ -170,8 +170,11 @@ export const runConformance = (manifest: Manifest): ConformanceResult => {
         problems.push(`${key}: invalid declared HTTP status ${String(resp.status)}`);
       }
     }
-    if (entry.body_cap_bytes !== undefined && (!Number.isInteger(entry.body_cap_bytes) || entry.body_cap_bytes <= 0)) {
-      problems.push(`${key}: invalid body_cap_bytes ${String(entry.body_cap_bytes)}`);
+    if (entry.body_cap_bytes !== undefined) {
+      const minCap = entry.method === "GET" || entry.method === "HEAD" ? 0 : 1;
+      if (!Number.isInteger(entry.body_cap_bytes) || entry.body_cap_bytes < minCap) {
+        problems.push(`${key}: invalid body_cap_bytes ${String(entry.body_cap_bytes)}`);
+      }
     }
     if (
       entry.decompressed_body_cap_bytes !== undefined &&

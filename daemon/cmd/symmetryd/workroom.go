@@ -104,6 +104,7 @@ func runWorkroomRelay(ctx context.Context, args []string, stdout io.Writer) erro
 		}
 		return rt.store.CommandReceiptFence(ctx, runID)
 	}
+	relay.SetRunFenceLookup(client.RunFence)
 	relay.SetTurnOutcomeCommandAcknowledger(client.AckCommandOutcomeForTurn)
 	// P1-01: Idle `workroom relay` owns zero live child processes and MUST NOT admit or
 	// reject commands targeting runs owned by another live process!
