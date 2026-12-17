@@ -14,6 +14,7 @@ interface HttpEntry {
 
 interface ManifestHttpEntry extends HttpEntry {
   id?: string;
+  request_schema?: string | null;
   body_cap_bytes?: number;
   decompressed_body_cap_bytes?: number;
   protocol_version_required?: boolean;
