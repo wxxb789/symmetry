@@ -135,9 +135,11 @@ export async function expectSignInFailure(session: BrowserSession, report: Login
   check(text.includes("Sign-in failed"), `callback page did not report a failed sign-in: ${text}`);
 }
 
+const PROTOCOL_HEADERS = { "x-symmetry-protocol-version": "2.0.0" } as const;
+
 /** Reads the live portal session (user id, display name and CSRF token) from the authenticated context. */
 export async function sessionAuth(session: BrowserSession, stack: E2eStack): Promise<SessionAuth> {
-  const response = await session.page.request.get(`${stack.origin}/portal/api/session`);
+  const response = await session.page.request.get(`${stack.origin}/portal/api/session`, { headers: PROTOCOL_HEADERS });
   check(response.ok(), `${session.name} GET /portal/api/session answered ${String(response.status())}`);
   const body = parseJsonRecord(await response.text());
   const user = body["user"];
@@ -165,14 +167,16 @@ export async function mutate(
 ): Promise<{ readonly status: number; readonly body: Record<string, unknown> }> {
   const auth = await sessionAuth(session, stack);
   const response = await session.page.request.post(`${stack.origin}${path}`, {
-    headers: { origin: stack.origin, "x-symmetry-csrf": auth.csrfToken, "content-type": "application/json" },
+    headers: { ...PROTOCOL_HEADERS, origin: stack.origin, "x-symmetry-csrf": auth.csrfToken, "content-type": "application/json" },
     data,
   });
   return { status: response.status(), body: parseJsonRecord(await response.text()) };
 }
 
 export async function roomOverview(session: BrowserSession, stack: E2eStack, workroomId: string): Promise<RoomOverview> {
-  const response = await session.page.request.get(`${stack.origin}/portal/api/workrooms/${encodeURIComponent(workroomId)}/overview`);
+  const response = await session.page.request.get(`${stack.origin}/portal/api/workrooms/${encodeURIComponent(workroomId)}/overview`, {
+    headers: PROTOCOL_HEADERS,
+  });
   check(response.ok(), `GET /portal/api/workrooms/:id/overview answered ${String(response.status())}`);
   const body = parseJsonRecord(await response.text());
   const taskId = body["task_id"];
@@ -212,7 +216,7 @@ export async function fetchEvents(
   for (const [key, value] of Object.entries(query)) {
     if (typeof value === "number") url.searchParams.set(key, String(value));
   }
-  const response = await session.page.request.get(url.href);
+  const response = await session.page.request.get(url.href, { headers: PROTOCOL_HEADERS });
   check(response.ok(), `GET /api/v2/workrooms/:id/events answered ${String(response.status())}`);
   const body = parseJsonRecord(await response.text());
   const events = body["events"];

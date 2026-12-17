@@ -52,13 +52,14 @@ async function journeyAuthAndPolicy(stack: E2eStack, browser: Browser, alice: Br
   check(aliceAttempt.status === 201, `Alice's PKCE sign-in answered ${String(aliceAttempt.status)}: ${JSON.stringify(aliceAttempt.body)}`);
   await alice.page.waitForURL((url) => url.pathname === "/portal/workrooms", { timeout: ACTION_TIMEOUT_MS });
   await expectSessionCookie(alice, stack, true);
-  const csrfPayload = parseJsonRecord(await (await alice.page.request.get(`${stack.origin}/portal/api/session`)).text());
+  const protoHeaders = { "x-symmetry-protocol-version": "2.0.0" };
+  const csrfPayload = parseJsonRecord(await (await alice.page.request.get(`${stack.origin}/portal/api/session`, { headers: protoHeaders })).text());
   check(typeof csrfPayload["csrf_token"] === "string" && csrfPayload["csrf_token"] !== "", "the portal session exposes no CSRF token");
 
   const replayRequest = await captured;
   check(replayRequest.cookie.includes("sym_login"), "the browser did not send the login-transaction cookie");
   const replay = await alice.page.request.post(`${stack.origin}/portal/api/auth/session`, {
-    headers: { "content-type": "application/json", cookie: replayRequest.cookie, origin: stack.origin },
+    headers: { ...protoHeaders, "content-type": "application/json", cookie: replayRequest.cookie, origin: stack.origin },
     data: replayRequest.body,
   });
   check(replay.status() === 401, `replaying a consumed login transaction answered ${String(replay.status())}`);
@@ -67,20 +68,20 @@ async function journeyAuthAndPolicy(stack: E2eStack, browser: Browser, alice: Br
   await stack.ensureDefaultProject();
 
   const missingCsrf = await alice.page.request.post(`${stack.origin}/portal/api/tasks`, {
-    headers: { origin: stack.origin },
+    headers: { ...protoHeaders, origin: stack.origin },
     data: { title: "csrf missing" },
   });
   check(missingCsrf.status() === 403, `mutating without x-symmetry-csrf answered ${String(missingCsrf.status())}, want 403`);
   check(parseJsonRecord(await missingCsrf.text())["error"] === "origin_or_csrf_rejected", "missing CSRF was not rejected as origin_or_csrf_rejected");
 
   const wrongOrigin = await alice.page.request.post(`${stack.origin}/portal/api/tasks`, {
-    headers: { origin: "http://attacker.invalid", "x-symmetry-csrf": String(csrfPayload["csrf_token"]) },
+    headers: { ...protoHeaders, origin: "http://attacker.invalid", "x-symmetry-csrf": String(csrfPayload["csrf_token"]) },
     data: { title: "wrong origin" },
   });
   check(wrongOrigin.status() === 403, `mutating from a foreign origin answered ${String(wrongOrigin.status())}, want 403`);
 
   const accepted = await alice.page.request.post(`${stack.origin}/portal/api/tasks`, {
-    headers: { origin: stack.origin, "x-symmetry-csrf": String(csrfPayload["csrf_token"]) },
+    headers: { ...protoHeaders, origin: stack.origin, "x-symmetry-csrf": String(csrfPayload["csrf_token"]) },
     data: { title: "CSRF-bound mutation" },
   });
   check(accepted.status() === 201, `a CSRF-bound mutation answered ${String(accepted.status())}, want 201`);
@@ -127,7 +128,9 @@ async function journeyWorkroomTurn(stack: E2eStack, alice: BrowserSession, regis
 
   const dom = await page.content();
   check(!dom.includes(SYNTHETIC_SECRET), "the synthetic credential reached the browser DOM");
-  const eventsResponse = await page.request.get(`${stack.origin}/api/v2/workrooms/${workroomId}/events?limit=500`);
+  const eventsResponse = await page.request.get(`${stack.origin}/api/v2/workrooms/${workroomId}/events?limit=500`, {
+    headers: { "x-symmetry-protocol-version": "2.0.0" },
+  });
   check(eventsResponse.ok(), `room events API answered ${String(eventsResponse.status())}`);
   const events = await eventsResponse.text();
   check(!events.includes(SYNTHETIC_SECRET), "the synthetic credential reached Control's room event API");

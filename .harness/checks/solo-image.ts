@@ -410,7 +410,11 @@ async function assertHttpSurface(base: string, version: string): Promise<void> {
   if (retired.status !== 410) throw new Error(`/api/v1/* answered ${retired.status}, want 410`);
   requireText(jsonObject(retired.body, "/api/v1/*")["error"], "protocol_retired", "/api/v1/* error");
 
-  const auth = await fetchWithTimeout(`${base}/api/v2/auth/config`, {}, 30_000);
+  const auth = await fetchWithTimeout(
+    `${base}/api/v2/auth/config`,
+    { headers: { "x-symmetry-protocol-version": "2.0.0" } },
+    30_000,
+  );
   if (!auth.ok) throw new Error(`/api/v2/auth/config answered ${auth.status}, want 200`);
   const authBody = jsonObject(auth.body, "/api/v2/auth/config");
   requireText(text(at(authBody, "schema_version")), "symmetry.v2.auth_config", "/api/v2/auth/config schema");

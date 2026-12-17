@@ -16,7 +16,9 @@ export async function postMessagesOverChannel(page: Page, workroomId: string, bo
         typeof value === "object" && value !== null && !Array.isArray(value);
       const deadline = Date.now() + 240_000;
 
-      const sessionResponse = await fetch("/portal/api/session", { headers: { accept: "application/json" } });
+      const sessionResponse = await fetch("/portal/api/session", {
+        headers: { accept: "application/json", "x-symmetry-protocol-version": "2.0.0" },
+      });
       if (!sessionResponse.ok) throw new Error(`GET /portal/api/session answered ${sessionResponse.status}`);
       const session: unknown = await sessionResponse.json();
       const csrf = isRecordValue(session) ? session["csrf_token"] : undefined;
@@ -24,7 +26,7 @@ export async function postMessagesOverChannel(page: Page, workroomId: string, bo
 
       const grantResponse = await fetch("/portal/api/ws-grant", {
         method: "POST",
-        headers: { accept: "application/json", "x-symmetry-csrf": csrf },
+        headers: { accept: "application/json", "x-symmetry-csrf": csrf, "x-symmetry-protocol-version": "2.0.0" },
       });
       if (grantResponse.status !== 201) throw new Error(`POST /portal/api/ws-grant answered ${grantResponse.status}: ${await grantResponse.text()}`);
       const grant: unknown = await grantResponse.json();
@@ -92,7 +94,7 @@ export async function postMessagesOverChannel(page: Page, workroomId: string, bo
           onOpenFailure(new Error("the workroom websocket failed before opening"));
         };
         await opened;
-        await send("phx_join", { after_seq: 0, redaction_version: 0 });
+        await send("phx_join", { protocol_version: "2.0.0", after_seq: 0, redaction_version: 0 });
 
         const seqs: number[] = [];
         for (const [index, body] of input.bodies.entries()) {
