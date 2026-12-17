@@ -252,8 +252,10 @@ describe("Goal 0016 Stage 3 Round 5 reducer invariants", () => {
     ch.setHidden(true);
     expect(ch.receiveTokenDelta({ ...ref, chunk_seq: 1, text: "v2-1 ", producer_incarnation: 2, reset: true })).toBe("coalesced");
     expect(ch.receiveTokenDelta({ ...ref, chunk_seq: 2, text: "v2-2", producer_incarnation: 2 })).toBe("coalesced");
+    const revBeforeShow = ch.revision;
     ch.setHidden(false);
     expect(ch.streamingBuffers.get(key)?.text).toBe("v2-1 v2-2");
     expect(ch.streamingBuffers.get(key)?.incomplete).toBe(false);
+    expect(ch.revision).toBeGreaterThan(revBeforeShow);
   });
 });

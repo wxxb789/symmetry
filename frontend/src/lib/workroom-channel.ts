@@ -962,9 +962,11 @@ export class WorkroomChannel {
   private writeStreamText(key: TurnKey, runId: string, turnId: string, text: string, chunkSeq: number, incarnation: number, reset: boolean): void {
     const buffer = this.streamBuffer(key, runId, turnId);
     if (reset) {
+      const wasIncomplete = buffer.incomplete;
       buffer.text = text;
       buffer.incarnation = incarnation;
       buffer.incomplete = false;
+      if (wasIncomplete) this.revision += 1;
     } else {
       buffer.text += text;
       if (incarnation > buffer.incarnation) buffer.incarnation = incarnation;
