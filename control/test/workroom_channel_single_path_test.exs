@@ -423,6 +423,82 @@ defmodule SymmetryControlWeb.WorkroomChannelSinglePathTest do
     refute_push "run:token_delta", %{chunk_seq: 2}, 100
   end
 
+  test "re-authorization after cached lease expiry still enforces chunk_seq dedup and gap checks", ctx do
+    channel = join_channel(connect_socket(ctx.run.run_token, %{"run_id" => ctx.run.run_id}), ctx.room)
+    short_expiry = DateTime.shift(Clock.now(), second: 1)
+
+    Repo.update_all(
+      from(l in "leases", where: l.run_id == type(^ctx.run.run_id, :binary_id)),
+      set: [expires_at: short_expiry]
+    )
+
+    first =
+      push(channel, "run:chunk", %{
+        "claim_id" => ctx.run.claim_id,
+        "generation" => ctx.run.generation,
+        "runtime_epoch" => 0,
+        "run_id" => ctx.run.run_id,
+        "turn_id" => ctx.turn.turn_id,
+        "chunk_seq" => 1,
+        "text" => "cached"
+      })
+
+    assert_reply first, :ok
+    assert_push "run:token_delta", %{chunk_seq: 1, text: "cached"}
+
+    wait_ms = max(DateTime.diff(short_expiry, Clock.now(), :millisecond), 0) + 50
+    Process.sleep(wait_ms)
+
+    renewed_expiry = DateTime.shift(Clock.now(), minute: 10)
+
+    Repo.update_all(
+      from(l in "leases", where: l.run_id == type(^ctx.run.run_id, :binary_id)),
+      set: [expires_at: renewed_expiry]
+    )
+
+    gap =
+      push(channel, "run:chunk", %{
+        "claim_id" => ctx.run.claim_id,
+        "generation" => ctx.run.generation,
+        "runtime_epoch" => 0,
+        "run_id" => ctx.run.run_id,
+        "turn_id" => ctx.turn.turn_id,
+        "chunk_seq" => 3,
+        "text" => "gap-after-renewal"
+      })
+
+    assert_reply gap, :error, %{error: "chunk_seq_gap", context: %{expected_chunk_seq: 2}}
+    refute_push "run:token_delta", %{chunk_seq: 3, text: "gap-after-renewal"}, 100
+
+    duplicate =
+      push(channel, "run:chunk", %{
+        "claim_id" => ctx.run.claim_id,
+        "generation" => ctx.run.generation,
+        "runtime_epoch" => 0,
+        "run_id" => ctx.run.run_id,
+        "turn_id" => ctx.turn.turn_id,
+        "chunk_seq" => 1,
+        "text" => "duplicate-after-renewal"
+      })
+
+    assert_reply duplicate, :ok, %{accepted: true, chunk_seq: 1}
+    refute_push "run:token_delta", %{chunk_seq: 1, text: "duplicate-after-renewal"}, 100
+
+    contiguous =
+      push(channel, "run:chunk", %{
+        "claim_id" => ctx.run.claim_id,
+        "generation" => ctx.run.generation,
+        "runtime_epoch" => 0,
+        "run_id" => ctx.run.run_id,
+        "turn_id" => ctx.turn.turn_id,
+        "chunk_seq" => 2,
+        "text" => "contiguous-after-renewal"
+      })
+
+    assert_reply contiguous, :ok, %{accepted: true, chunk_seq: 2}
+    assert_push "run:token_delta", %{chunk_seq: 2, text: "contiguous-after-renewal"}
+  end
+
   test "turn settlement publishes preview invalidation and rejects the next preview", ctx do
     channel = join_channel(connect_socket(ctx.run.run_token, %{"run_id" => ctx.run.run_id}), ctx.room)
 

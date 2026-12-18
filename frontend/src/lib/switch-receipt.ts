@@ -1,9 +1,4 @@
-import type {
-  ApprovalPayloadProjection,
-  LatestSwitchProjection,
-  PendingApprovalProjection,
-  RoomEvent,
-} from "./wire-schemas.ts";
+import type { LatestSwitchProjection, RoomEvent } from "./wire-schemas.ts";
 
 export type StageEvidence = "yes" | "no" | "pending";
 export type SwitchReceiptPayload = Extract<RoomEvent, { kind: "switch_receipt" }>["payload"];
@@ -78,32 +73,3 @@ export function switchProgressFromProjection(latest: LatestSwitchProjection): Sw
   return { switchId: latest.switch_id, status: "initiated" };
 }
 
-/** Applies one sequenced `approval_state` room event onto the current pending-approvals projection. */
-export function applyApprovalStateEvent(
-  current: readonly PendingApprovalProjection[],
-  event: RoomEvent,
-): readonly PendingApprovalProjection[] {
-  if (event.kind !== "approval_state") return current;
-  const payload = event.payload;
-  if (payload.status !== "pending") {
-    return current.filter((a) => a.approval_id !== payload.approval_request_id);
-  }
-  const nextPayload: ApprovalPayloadProjection = {
-    ...(payload.tool_name !== undefined ? { tool_name: payload.tool_name } : {}),
-    ...(payload.tool !== undefined ? { tool: payload.tool } : {}),
-    ...(payload.command !== undefined ? { command: payload.command } : {}),
-    ...(payload.summary !== undefined ? { summary: payload.summary } : {}),
-  };
-  const index = current.findIndex((a) => a.approval_id === payload.approval_request_id);
-  const previous = index === -1 ? undefined : current[index];
-  const nextItem: PendingApprovalProjection = {
-    approval_id: payload.approval_request_id,
-    run_id: payload.run_id,
-    turn_id: payload.turn_id,
-    status: "pending",
-    payload: { ...previous?.payload, ...nextPayload },
-    requested_at: event.occurred_at,
-  };
-  if (index === -1) return [...current, nextItem];
-  return [...current.slice(0, index), nextItem, ...current.slice(index + 1)];
-}

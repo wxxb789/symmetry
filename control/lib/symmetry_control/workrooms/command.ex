@@ -23,6 +23,7 @@ defmodule SymmetryControl.Workrooms.Command do
   alias SymmetryControl.UUID
   alias SymmetryControl.Workrooms.Notify
   alias SymmetryControl.Workrooms.Query
+  alias SymmetryControl.Worktrees.WriterLock
 
   @deliverable_states ["pending", "dispatched"]
   @ackable_states ["applied", "rejected", "unknown"]
@@ -47,6 +48,9 @@ defmodule SymmetryControl.Workrooms.Command do
   (separating the stored replay projection from first-execution transient fields),
   `{:replay_store, stored, receipt, notifications}` (an already-settled natural replay), or
   `{:error_commit, reason, notifications}` (commit side effects, publish, and return `{:error, reason}`).
+
+  `opts[:lock_worktree_scope]` acquires the canonical worktree task/room scope before
+  locking a `{:task, task_id}` chain and exposes the locked `bound_room_ids` in `ctx`.
   """
   @type body_result ::
           {map(), [notification()]}
@@ -304,14 +308,52 @@ defmodule SymmetryControl.Workrooms.Command do
     %{task: fence.task, room: fence.room, run: fence.run, request: fence.request, lease: fence.lease}
   end
 
-  defp lock!({:task, task_id}, _credential, _attrs, _opts) do
+  defp lock!({:task, task_id}, _credential, _attrs, opts) do
+    preview = if Keyword.get(opts, :lock_worktree_scope, false), do: preview_task_binding!(task_id)
+
+    scope_room_ids =
+      case preview do
+        %{host_instance_id: host_id, worktree_id: wt_id}
+        when is_binary(host_id) and is_binary(wt_id) ->
+          WriterLock.lock_scope_for_worktree!(host_id, wt_id, [task_id])
+
+        _other ->
+          []
+      end
+
     {task, room} = lock_task_and_room_by_task!(task_id)
-    %{task: task, room: room}
+
+    if is_map(preview) and
+         {task.host_instance_id, task.worktree_id} != {preview.host_instance_id, preview.worktree_id} do
+      Repo.rollback(:ownership_lost)
+    end
+
+    %{task: task, room: room, bound_room_ids: (scope_room_ids ++ [room.id]) |> Enum.uniq() |> Enum.sort()}
   end
 
   defp lock!({:workroom, workroom_id}, _credential, _attrs, _opts) do
     {task, room} = lock_task_and_room!(workroom_id)
     %{task: task, room: room}
+  end
+
+  defp preview_task_binding!(task_id) do
+    uuid = UUID.cast!(task_id)
+
+    case Repo.one(
+           from(t in "tasks",
+             where: t.id == type(^uuid, :binary_id),
+             select: %{host_instance_id: t.host_instance_id, worktree_id: t.worktree_id}
+           )
+         ) do
+      nil ->
+        Repo.rollback(:task_not_found)
+
+      row ->
+        %{
+          host_instance_id: UUID.string(row.host_instance_id),
+          worktree_id: UUID.string(row.worktree_id)
+        }
+    end
   end
 
   defp settle(ctx, actor_user_id, kind, client_command_id, digest, body) do

@@ -336,19 +336,7 @@ defmodule SymmetryControlWeb.WorkroomChannel do
 
     case Map.get(cache, key) do
       {last_seq, _entry_access, lease_expires_at} ->
-        if DateTime.compare(Clock.now(), lease_expires_at) != :lt do
-          remaining = Map.delete(cache, key)
-          socket = assign(socket, :preview_cache, {access, remaining})
-
-          case authorize_preview_once(socket, run_id, turn_id, payload) do
-            {:ok, next_expires_at} ->
-              cache = remaining |> trim_preview_cache() |> Map.put(key, {chunk_seq, access, next_expires_at})
-              {:publish, assign(socket, :preview_cache, {access, cache})}
-
-            {:error, reason} ->
-              {:error, reason, socket}
-          end
-        else
+        if DateTime.compare(Clock.now(), lease_expires_at) == :lt do
           cond do
             chunk_seq <= last_seq ->
               {:dropped,
@@ -360,6 +348,31 @@ defmodule SymmetryControlWeb.WorkroomChannel do
 
             true ->
               {:error, {:chunk_seq_gap, last_seq + 1}}
+          end
+        else
+          case authorize_preview_once(socket, run_id, turn_id, payload) do
+            {:ok, next_expires_at} ->
+              cond do
+                chunk_seq <= last_seq ->
+                  {:dropped,
+                   assign(socket, :preview_cache,
+                     {access, Map.put(cache, key, {last_seq, access, next_expires_at})})}
+
+                chunk_seq == last_seq + 1 ->
+                  {:publish,
+                   assign(socket, :preview_cache,
+                     {access, Map.put(cache, key, {chunk_seq, access, next_expires_at})})}
+
+                true ->
+                  {:error, {:chunk_seq_gap, last_seq + 1},
+                   assign(socket, :preview_cache,
+                     {access, Map.put(cache, key, {last_seq, access, next_expires_at})})}
+              end
+
+            {:error, reason} ->
+              remaining = Map.delete(cache, key)
+              socket = assign(socket, :preview_cache, {access, remaining})
+              {:error, reason, socket}
           end
         end
 

@@ -340,19 +340,14 @@ defmodule SymmetryControl.Workrooms.SnapshotRelay do
             {task, room} = Command.lock_task_and_room_by_task!(task_id)
             Driver.authorize_task_member!(task, credential)
 
+            if task.host_instance_id != task_preview.host_instance_id or
+                 task.worktree_id != task_preview.worktree_id do
+              Repo.rollback(:ownership_lost)
+            end
+
             if task.host_instance_id != instance_id or is_nil(task.worktree_id) do
               Repo.rollback(:host_instance_mismatch)
             end
-
-            room_ids =
-              if task.worktree_id == task_preview.worktree_id do
-                room_ids
-              else
-                room_ids
-                |> Kernel.++(WriterLock.lock_scope_for_worktree!(instance_id, task.worktree_id, [task.id]))
-                |> Enum.uniq()
-                |> Enum.sort()
-              end
 
             if is_binary(worktree_id) and worktree_id != "" and worktree_id != task.worktree_id do
               Repo.rollback(:ownership_lost)
@@ -517,11 +512,11 @@ defmodule SymmetryControl.Workrooms.SnapshotRelay do
     case Repo.one(
            from(t in "tasks",
              where: t.id == type(^task_uuid, :binary_id),
-             select: %{worktree_id: t.worktree_id}
+             select: %{host_instance_id: t.host_instance_id, worktree_id: t.worktree_id}
            )
          ) do
       nil -> Repo.rollback(:task_not_found)
-      row -> %{worktree_id: UUID.string(row.worktree_id)}
+      row -> %{host_instance_id: UUID.string(row.host_instance_id), worktree_id: UUID.string(row.worktree_id)}
     end
   end
 

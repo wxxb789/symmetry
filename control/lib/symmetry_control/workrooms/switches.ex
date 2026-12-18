@@ -68,7 +68,8 @@ defmodule SymmetryControl.Workrooms.Switches do
       "switch_agent",
       cmd_attrs,
       fn ctx -> Driver.authorize_task_member!(ctx.task, credential) end,
-      fn ctx -> do_initiate_locked(ctx.task, ctx.room, credential, to_profile, from_run_id, expected_revision) end
+      fn ctx -> do_initiate_locked(ctx, credential, to_profile, from_run_id, expected_revision) end,
+      lock_worktree_scope: true
     )
     |> case do
       {:ok, stored} -> {:ok, initiate_receipt(stored)}
@@ -89,7 +90,11 @@ defmodule SymmetryControl.Workrooms.Switches do
     }
   end
 
-  defp do_initiate_locked(task, room, credential, to_profile, from_run_id, expected_revision) do
+  defp do_initiate_locked(ctx, credential, to_profile, from_run_id, expected_revision) do
+    task = ctx.task
+    room = ctx.room
+    room_ids = ctx.bound_room_ids
+
     cond do
       task.driver_user_id != credential.user_id -> Repo.rollback(:driver_required)
       task.driver_revision != expected_revision -> Repo.rollback(:driver_revision_mismatch)
@@ -116,7 +121,7 @@ defmodule SymmetryControl.Workrooms.Switches do
       not is_nil(claim.active_switch_id) ->
         replay = replay_active_switch!(claim, run, to_profile)
         stored = %{"switch_id" => replay.switch_id, "state" => replay.state}
-        {:replay_store, stored, stored, [{:room_state, room.id}]}
+        {:replay_store, stored, stored, Enum.map(room_ids, &{:room_state, &1})}
 
       claim.owner_run_id != run.id ->
         Repo.rollback(:worktree_claim_not_owned)
@@ -173,7 +178,7 @@ defmodule SymmetryControl.Workrooms.Switches do
           })
 
         approval_events = Approvals.expire_for_run!(%{room | room_seq: event["seq"]}, run.id)
-        StateVersion.bump!(room.id)
+        Enum.each(room_ids, &StateVersion.bump!/1)
 
         stored = %{"switch_id" => switch_id, "state" => "pending", "event_seq" => event["seq"]}
 
@@ -184,13 +189,13 @@ defmodule SymmetryControl.Workrooms.Switches do
             "abort_command" => abort
           })
 
-        notifications = [
-          {:event, event},
-          {:events, approval_events},
-          {:run_command, room.id, abort},
-          {:preview_invalidate, room.id, %{run_id: run.id}},
-          {:room_state, room.id}
-        ]
+        notifications =
+          [
+            {:event, event},
+            {:events, approval_events},
+            {:run_command, room.id, abort},
+            {:preview_invalidate, room.id, %{run_id: run.id}}
+          ] ++ Enum.map(room_ids, &{:room_state, &1})
 
         {:store, stored, receipt, notifications}
     end
@@ -549,11 +554,12 @@ defmodule SymmetryControl.Workrooms.Switches do
       %{},
       fn ctx -> Driver.authorize_task_member!(ctx.task, credential) end,
       fn ctx ->
+        room_ids = ctx.bound_room_ids
         locked = lock_handoff!(handoff.switch_id)
 
         if locked.state in @terminal_handoff_states do
           receipt = replay_completion!(locked, body)
-          {:replay_store, receipt, receipt, [{:room_state_for_task, handoff.task_id}]}
+          {:replay_store, receipt, receipt, Enum.map(room_ids, &{:room_state, &1})}
         else
           cond do
             locked.state != "stop_proven" ->
@@ -571,15 +577,19 @@ defmodule SymmetryControl.Workrooms.Switches do
           if not is_nil(claim.owner_run_id), do: Repo.rollback(:replacement_owner_present)
           if claim.active_switch_id != locked.switch_id, do: Repo.rollback(:switch_fence_lost)
 
-          receipt = apply_completion!(ctx.room, ctx.task, locked, claim, outcome, fidelity, stop_proof, body)
-          notifications = [
-            {:event, receipt.event},
-            {:preview_invalidate, ctx.room.id, %{run_id: handoff.from_run_id}},
-            {:room_state_for_task, handoff.task_id}
-          ]
+          receipt =
+            apply_completion!(ctx.room, ctx.task, locked, claim, outcome, fidelity, stop_proof, body, room_ids)
+
+          notifications =
+            [
+              {:event, receipt.event},
+              {:preview_invalidate, ctx.room.id, %{run_id: handoff.from_run_id}}
+            ] ++ Enum.map(room_ids, &{:room_state, &1})
+
           {receipt, notifications}
         end
-      end
+      end,
+      lock_worktree_scope: true
     )
     |> case do
       {:ok, stored} -> {:ok, completion_receipt(stored)}
@@ -605,7 +615,7 @@ defmodule SymmetryControl.Workrooms.Switches do
     end)
   end
 
-  defp apply_completion!(room, task, handoff, claim, outcome, fidelity, _stop_proof, body) do
+  defp apply_completion!(room, task, handoff, claim, outcome, fidelity, _stop_proof, body, room_ids) do
     seeded = Params.get(fidelity, :seeded_target_session_id)
     abort_error = Params.get(body, :error)
     completion_digest = completion_digest(outcome, fidelity, handoff.stop_proof, abort_error)
@@ -623,7 +633,7 @@ defmodule SymmetryControl.Workrooms.Switches do
     )
 
     WriterLock.clear_on_switch_complete!(claim, handoff.stop_proof)
-    StateVersion.bump!(room.id)
+    Enum.each(room_ids, &StateVersion.bump!/1)
 
     if outcome == "completed" do
       event =
