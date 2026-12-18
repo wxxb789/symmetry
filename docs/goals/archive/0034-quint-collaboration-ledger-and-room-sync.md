@@ -1,19 +1,21 @@
 # Goal 0034 — Quint Collaboration Ledger: Epoch Bounds, Steer/Wake Freshness (I2, I3), Redaction Non-Leakage & Single-Effect Intents
 
-Status: ready
+Status: superseded
+
+Superseded on 2026-12-19, before execution, by Goals [0034a](../0034a-quint-steer-settlement-and-causal-freshness.md) (steer settlement and causal freshness, I3), [0034b](../0034b-quint-epoch-budgets-and-termination-bound.md) (epoch budgets and termination bound, I2), [0034c](../0034c-quint-room-sync-and-redaction-non-leakage.md) (room sync and redaction non-leakage), [0034d](../0034d-quint-driver-seat-and-gdd-stage-intents.md) (CAS driver seat and GDD Stage Intents), and [0034e](../0034e-quint-snapshot-relay-handoff.md) (Snapshot Relay host handoff), which re-size this contract to the feedback window without dropping any obligation. Kept as a dated record; do not execute it.
 
 ## Context & Purpose
 
 Goal `0033` proved the locked layer of the protocol: the **Run Fence**, the **Writer Lock**, and **Agent Switch** handoffs. The rest of the Control ⇄ daemon protocol is a compare-and-set collaboration ledger built on append-only `room_events`, monotonic counters, idempotent receipts, and revision checks. Goal `0032` reduced it to one path and one vocabulary per transition. Its failure modes are not deadlocks but silent wrong outcomes: an agent ping-pong loop that escapes its hop budget, a steer executed twice or never, an agent reply published against a room it has not seen, redacted plaintext resurrected by a later join or seed, a stale tab stealing the driver seat, or a PR review posted twice after a takeover.
 
-This goal extends the formal gate from Goal `0033` to that ledger, so invariants I2 and I3 of [collaboration-and-context.md §7](../design/collaboration-and-context.md#7-formal-state-table--required-property-suite) and the room-sync, redaction, driver, GDD intent, and relay guarantees are exhaustively model-checked on a bounded configuration, shown non-vacuous, and tied to the real Elixir modules by a thin trace replay.
+This goal extends the formal gate from Goal `0033` to that ledger, so invariants I2 and I3 of [collaboration-and-context.md §7](../../design/collaboration-and-context.md#7-formal-state-table--required-property-suite) and the room-sync, redaction, driver, GDD intent, and relay guarantees are exhaustively model-checked on a bounded configuration, shown non-vacuous, and tied to the real Elixir modules by a thin trace replay.
 
 Governing documents:
-- [Core Design — Enduring Design Principles](../design/README.md#enduring-design-principles)
-- [Architecture Deepening & Protocol Seam §5.2](../design/architecture-refactor-v2.md#52-formal-verification-scope-goals-00330034) (formal scope, toolchain, and CI boundary)
-- [Collaboration & Context](../design/collaboration-and-context.md) (§1 driver seat, §3.1 epochs and hop budget, §4 command delivery and `observed_room_seq`, §6.1 Snapshot Relay, §7 transition table and invariants I2 and I3)
-- [Daemon, Harness & Automation §3](../design/daemon-harness-and-automation.md#3-execution-continuum-immutable-subject-binding--external-pr-isolation) (GDD stage intents, takeover, admission), [Sessions, Memory & Dreaming](../design/sessions-memory-dreaming.md) (quarantine and tombstones), [Frontend §4.1](../design/frontend-solid2-ui-dx.md) (snapshot-cut replay)
-- [Quality gates](../design/quality.md), [Domain Glossary](../../GLOSSARY.md)
+- [Core Design — Enduring Design Principles](../../design/README.md#enduring-design-principles)
+- [Architecture Deepening & Protocol Seam §5.2](../../design/architecture-refactor-v2.md#52-formal-verification-scope-goals-00330034) (formal scope, toolchain, and CI boundary)
+- [Collaboration & Context](../../design/collaboration-and-context.md) (§1 driver seat, §3.1 epochs and hop budget, §4 command delivery and `observed_room_seq`, §6.1 Snapshot Relay, §7 transition table and invariants I2 and I3)
+- [Daemon, Harness & Automation §3](../../design/daemon-harness-and-automation.md#3-execution-continuum-immutable-subject-binding--external-pr-isolation) (GDD stage intents, takeover, admission), [Sessions, Memory & Dreaming](../../design/sessions-memory-dreaming.md) (quarantine and tombstones), [Frontend §4.1](../../design/frontend-solid2-ui-dx.md) (snapshot-cut replay)
+- [Quality gates](../../design/quality.md), [Domain Glossary](../../../GLOSSARY.md)
 
 **Prerequisite:** Goal `0033` accepted (its `--group formal` harness, mutation runner, ITF conventions, and CI wiring are reused, not rebuilt).
 
