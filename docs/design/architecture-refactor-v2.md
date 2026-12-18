@@ -72,7 +72,7 @@ Symmetry v2 proved its core product pillars across Goals `0011`–`0023`, but ac
 2. **`Execution.Fence` (Single 6-Tuple Verifier)**:
    - Single module `SymmetryControl.Execution.Fence` with two explicit locking modes:
      - `lock_and_verify!/4` (`mode: :mutate`): canonical PostgreSQL five-table `FOR UPDATE` lock order (`task → room → run → execution_request → lease`), enforcing **mandatory** `runtime_epoch` on all run calls, re-checking `lease_token_sha256` inside the locked transaction, and supporting `window: :live | :terminal_grace`.
-     - `verify_stream!/3` (`mode: :stream_verify`): lightweight `FOR KEY SHARE` verification over `run` + `lease` for high-frequency realtime frames (`run:chunk`, `run:diff_update`) so streaming output never contends on five-table exclusive locks.
+     - `verify_stream!/3` (`mode: :stream_verify`): lightweight `FOR KEY SHARE` verification over `run` + `lease` for high-frequency realtime frames (`run:chunk`, `run:diff_update`) so streaming output never contends on five-table exclusive locks. *(Superseded for realtime frames by §5.1: Goal `0032` authorizes preview forwarding once per active turn and moves diff projection to its single HTTP path.)*
    - Returns a closed catalog error set (`:ownership_lost`, `:lease_expired`, `:terminal_grace_expired`, `:unauthorized`).
    - Replaces `Support.authorize_fence!`, inline `Runs` fence helpers, and `WorkroomChannel`'s inline `FOR SHARE` lock / `credential_owns_run` queries.
 
@@ -93,7 +93,7 @@ Symmetry v2 proved its core product pillars across Goals `0011`–`0023`, but ac
 1. **Consolidated Transport & Phoenix Session (`internal/control` + `internal/phx`)**:
    - Collapse 3 HTTP clients (`control/client.go`, `collector/http_uploader.go`, `cmd/symmetryd/mcp_proxy.go`) and 3 validator instances into one deep `internal/control` module using the generated contract bindings, selecting credential class by operation, enforcing pre-emission scrubbing at the seam, and surfacing one `ProtocolError` with `Disposition()`.
    - Extract `internal/phx` (`Session.Join`, `Channel.Push`, `Channel.Frames`) encapsulating Phoenix V2 5-element framing, `vsn=2.0.0`, `base64url.bearer.phx.` auth subprotocol, heartbeat, ref correlation, reconnect backoff, and optional instance-token topic multiplexing. Shrink `FleetClient` to ~30 lines and remove `sym_inst_` prefix checks from business code.
-   - Expose typed realtime frame senders (`run:chunk`, `run:turn_started`, `run:diff_update`) and `PUT /runs/:id/steer/:cid/unapplied` on `internal/phx` + `internal/control` verified against `ContractFakeControl` (wiring live subprocess streaming directly inside `internal/supervise.Run` in Goal `0028` without double-wiring legacy launch paths).
+   - Expose typed realtime frame senders (`run:chunk`, `run:turn_started`, `run:diff_update`) and `PUT /runs/:id/steer/:cid/unapplied` on `internal/phx` + `internal/control` verified against `ContractFakeControl` (wiring live subprocess streaming directly inside `internal/supervise.Run` in Goal `0028` without double-wiring legacy launch paths). *(Goal `0032` retires the daemon `run:turn_started` and `run:diff_update` senders; see §5.1.)*
 
 2. **Durability Phase 1 (Unified Lock + SQLite Hygiene + Delete Fake Seams)**:
    - Replace 4 duplicate OS lock implementations with one `internal/oslock` (`Acquire(namespace, key, Blocking|NonBlocking)`).
@@ -155,3 +155,45 @@ To keep every goal crisp, independently verifiable within ~12 hours, behavior-pr
 - **No backward-compatibility shims or dead aliases**: clean cutover in each goal, removing obsolete wrappers, non-production test helpers, and orphaned routes/files.
 - **Interface is the test surface**: every deepened module is verified through its external seam (and contract fixtures where crossing the wire); non-production test bypasses are deleted, not preserved.
 - **Gate parity**: `bun run .harness/check.ts` (all applicable groups) passes green on every goal commit before merge.
+
+---
+
+## 5. Protocol Simplification & Formal Verification (`0032`–`0034`)
+
+This section applies the [Enduring Design Principles](README.md#enduring-design-principles) to the Control ⇄ daemon protocol that `0024`–`0031` produced. The scope is the protocol layer only: Control and the daemon are the stateful peers; the browser is a thin projection consumer (Principle 3).
+
+### 5.1 Simplification target (Goal `0032`)
+
+Accidental duplication and unnecessary locks observed on `main` after PR #426 (`17bb96db`):
+
+| Concern | Current shape | Target |
+| --- | --- | --- |
+| Steer settlement | Three spellings of one transition: WS `run:command_ack` (`outcome: applied \| rejected \| unknown`), the HTTP `PUT /api/v2/runs/:run_id/steer/:command_id/unapplied` schema `SteerUnappliedRequest.status` (`held \| rejected \| superseded \| aborted`), and `Workrooms.Steering.resolve_unapplied/4`, which accepts only `not_applied_proven \| receipt_unknown` (so schema and controller disagree). | Steer outcomes settle only on the idempotent HTTP steer endpoints with one closed vocabulary `applied \| not_applied_proven \| unknown` (`unknown` holds the tracker as `steer_unknown`; see [collaboration-and-context.md §7](collaboration-and-context.md#7-formal-state-table--required-property-suite)). `run:command_ack` remains the channel's delivery acknowledgement for every command kind and the settlement of `abort` and `approve_tool`, but never settles a steer. |
+| Turn start | HTTP `StartTurn` with `dispatch_only: true` (pre-launch seed authorization), HTTP `StartTurn` activation, then a daemon WS `run:turn_started` that Control re-broadcasts. | One server-authoritative `StartTurn` transition; Control broadcasts `run:turn_started` after its commit. The `dispatch_only` redaction guarantee (a quarantine racing launch never lets that turn publish) is preserved. |
+| Diff projection | Inbound WS `run:diff_update` beside HTTP `PUT /api/v2/tasks/:task_id/diff`; outbound `room:diff_updated` beside the `diff` inside `room:state_updated`. | HTTP in; the diff is part of the room projection, increments `state_version`, and reaches clients through `room:state_updated` only. |
+| Browser commands with HTTP twins | WS `take_driver`, `pause_takeover`, `switch_agent`, `redact_event` beside `POST /api/v2/tasks/:task_id/{driver,pause-takeover,switch}` and `POST /api/v2/workrooms/:workroom_id/events/:seq/redact`; WS `room:get_switch` polling beside the room projection. | HTTP only; switch progress arrives in the room projection. Channel-only commands (`post_message`, `approve_tool`, `update_plan_item`) stay on the channel with one typed reply each. |
+| Read-path ordering | `Workrooms.Query.ordered_projection_read/3` takes `pg_advisory_lock` / `pg_advisory_xact_lock` and allocates `projection_version` by `nextval('workroom_projection_seq')` at read time; the lock exists only to order reads. | A per-room `state_version` incremented inside every transaction that changes the room projection; reads are plain `REPEATABLE READ` snapshots with no advisory lock and no sequence allocation. |
+| Preview forwarding | `Workrooms.ChunkTracker` (singleton GenServer + node-local ETS producer lease) plus a `Fence.verify_stream!/3` `FOR KEY SHARE` transaction per chunk. | Previews keyed `(run_id, turn_id, runtime_epoch, chunk_seq)`, authorized once per active turn and held as bounded per-socket channel state; no node-global serializer and no per-chunk row lock or transaction in the preview path (the socket transport keeps its per-frame credential revalidation). Previews stay tentative and end at the finalizing `room:event` or `run:turn_ended`. |
+| Browser ordering | Client clocks `projectionVersion`, `planSeq`, `approvalsSeq`, `diffVersion`, a `pendingOutOfOrder` buffer with a 250 ms gap timer, and `room:get_switch` readback. | One watermark triple `(room_seq, state_version, redaction_version)`; any gap, reset, or redaction change replaces the view from an authoritative server snapshot. |
+| Untyped carriers | `RoomEvent.payload`, `RunCommand.payload`, `RunCommandFramePayload.payload`, `ApprovalRequest.payload`, and `RoomStateUpdated` submodels are `unknown`; channel replies share the untagged 11-way `WorkroomOkReply`; live-frame models in `models/legacy/` duplicate `models/hotpath.tsp`; the `RunFence` primitive still names `runtime_id` while `Execution.Fence` verifies `instance_id`. | Kind-discriminated payload models, one reply model per channel event, one model per frame shape, and a `RunFence` primitive matching the 6-tuple in §5.2. |
+
+Retained deliberately (Principle 2): the **Run Fence** row-lock chain for run mutations, the **Writer Lock**, CAS driver transfer, and stateful Phoenix Channel sessions for joins, post-commit notifications, command pulls, and previews.
+
+### 5.2 Formal verification scope (Goals `0033`–`0034`)
+
+Quint specifications under `specs/quint/` model the stateful Control ⇄ daemon protocol whose failure would corrupt work:
+
+- **`0033`**: the 6-tuple **Run Fence** (`run_id, generation, claim_id, runtime_epoch, lease_token, instance_id`), bounded physical retries, lease expiry and the `lease_expires_at + 8 minutes` terminal grace, exact `(transition_id, body_sha256)` terminal replay, credential revocation, the **Writer Lock** and same-owner **Stop Proof**, `pausing_until_stop_of_run_id`, and **Agent Switch** handoffs (invariants I1 and I4 of [collaboration-and-context.md §7](collaboration-and-context.md#7-formal-state-table--required-property-suite)).
+- **`0034`**: the CAS collaboration ledger: epoch hop budgets, `wake` XOR `steer` disposition and the single `steer → wake` conversion, the `observed_room_seq` watermark and Held-Draft reconciliation (I2 and I3), contiguous room sync with **Sequence Tombstones** and redaction non-leakage, the CAS driver seat, GDD **Stage Intent** single external effect, and **Snapshot Relay** host handoff.
+
+Out of scope: the browser (Principle 3), cryptography and JWKS, JSON/UTF-8 parsing and wire scanners, CLI stdout and ACP parsing, scrubber patterns, Portal read views, Archive search, Dreaming and MCP recall, and OS internals beyond an abstract `WaitStopped` proof event.
+
+Toolchain and CI boundary: one `bun run .harness/check.ts --group formal` entrypoint; an exact pinned `@informalsystems/quint` installed through pnpm/Bun (zero `npm`/`npx`, [ADR-0003](../adr/0003-typescript-only-bun-pnpm-tooling.md)) and Temurin JDK 25 LTS for `quint verify --backend=tlc`; a dedicated `.github/workflows/formal.yml` run on `workflow_dispatch` and by `release.yml` through `workflow_call`, kept out of the per-PR `ci.yml`. No shipping binary, container, or hot path depends on Quint or a JVM. Evidence combines exhaustive finite-state TLC checking, pinned `quint run` reachability witnesses, one seeded mutant per safety invariant, and a thin Elixir replay of checked-in ITF traces against the real modules (so the per-PR `control` group needs no JVM). The StreamData and `fast-check` property suites in [collaboration-and-context.md §7](collaboration-and-context.md#7-formal-state-table--required-property-suite) stay as CI gates; TLC adds exhaustive checking of a bounded configuration, not an unbounded proof.
+
+### 5.3 Roadmap
+
+```text
+0032 (single path per transition, room state_version, per-turn preview authorization, thin browser projection, typed carriers)
+  └──► 0033 (Quint foundation + formal gate: Run Fence, Writer Lock, Agent Switch; I1, I4)
+         └──► 0034 (Quint collaboration ledger: epochs, steer/wake, freshness, room sync, redaction, driver, GDD intents, relay; I2, I3)
+```

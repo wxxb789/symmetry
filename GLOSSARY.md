@@ -43,7 +43,7 @@ One concrete execution attempt of an **Execution Request** on a specific **Insta
 _Avoid_: Process, invocation, session
 
 **Run Fence**:
-The mandatory 6-tuple authority token `(runtime_id, runtime_epoch, run_id, generation, claim_id, lease_token)` verified under PostgreSQL row locks before any run state mutation settles.
+The mandatory 6-tuple authority token `(run_id, generation, claim_id, runtime_epoch, lease_token, instance_id)` verified by `SymmetryControl.Execution.Fence` under PostgreSQL row locks before any run state mutation settles; `instance_id` is the owning **Instance** proven by the presented credential.
 _Avoid_: Lease check, run lock, fence token
 
 **Writer Lock**:

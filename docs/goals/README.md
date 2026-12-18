@@ -4,7 +4,7 @@ Read [fixed design](../design/README.md) and root `AGENTS.md` before executing.
 Goal payloads define completion, not implementation plans; a listed dependency is
 a prerequisite for starting, never permission to merge a partial or broken state.
 
-- **Next unsuffixed goal number:** `0032` (`0001`–`0031` are archived in `docs/goals/archive/`; no active goals).
+- **Next unsuffixed goal number:** `0035` (`0001`–`0031` are archived in `docs/goals/archive/`; `0032`–`0034` are active).
 - **Archived carryovers:** refactor-acceptance contracts such as
   `archive/rf-acc-pi-subject-hash-carrier.md` are dated records, not active directives.
 - **Full historical closure narratives:** verbatim closure paragraphs and owner
@@ -52,6 +52,13 @@ a prerequisite for starting, never permission to merge a partial or broken state
   backward-compatibility shims or multi-version projections); refactoring (`0027`–`0030`) stays
   orthogonal to new external CLI integration, with GitHub Copilot CLI (`copilot`) shipping in its
   own dedicated feature goal (`0031`) alongside unified `claude_code`.
+- **Protocol simplification & formal verification (`0032`–`0034`):** Governed by the
+  [Enduring Design Principles](../design/README.md#enduring-design-principles) and
+  [architecture-refactor-v2.md §5](../design/architecture-refactor-v2.md#5-protocol-simplification--formal-verification-00320034).
+  Scope is the Control ⇄ daemon protocol layer; the browser is a thin projection outside the models.
+  Locks and stateful channel sessions stay where they are simpler and safer, and duplicated paths go.
+  Quint runs only under `bun run .harness/check.ts --group formal` and `.github/workflows/formal.yml`
+  (manual and release-time), never in per-PR `ci.yml` or shipping artifacts.
 
 ## Series Order
 
@@ -66,17 +73,18 @@ a prerequisite for starting, never permission to merge a partial or broken state
 | 0018–0019 | Symmetry v2 First Release (`0018` → `0019` release acceptance) | `0018` archived 2026-12-11, `0019` archived 2026-12-12; owner authorized direct `v0.2.0` release on zero-human automated verification |
 | 0020–0023 | Cloud PG 18, Multi-Mode Docker/Solo, Traefik v3 & Kubernetes Helm (`0020` → `0021` → `0022` → `0023`) | `0020` archived 2026-12-12 (`VERDICT: APPROVED`, 0 blocking); `0021` archived 2026-12-12 (independent Opus 5.5 review `VERDICT: APPROVED`, 0 blocking; Codex P2 resolved); `0022` archived 2026-12-12 (Stage 3 `CHANGES_REQUESTED` on tailnet issuance plus Codex P1s, all fixed); `0023` archived 2026-12-12 (Stage 3 `CHANGES_REQUESTED`: 1 P1 + 5 P2, also flagged by Codex, all fixed; CI 8/8) |
 | 0024–0031 | Architecture Deepening & TypeSpec Protocol Seam (`0024` → (`0025` → `0026`) ∥ (`0027` → `0028` → `0029` → `0030` → `0031`)) | All 8 archived 2026-12-13/14 (TypeSpec seam, Elixir track, Go track & Copilot CLI complete; all Neon `APPROVED`, 0 findings) |
+| 0032–0034 | Protocol Simplification & Quint Formal Verification (`0032` → `0033` → `0034`) | Active; all three `ready`, executed serially |
 
 ## Active Goals
 
-Governed by [architecture-refactor-v2.md](../design/architecture-refactor-v2.md). Start with
-`0024`; once `0024` is accepted, the Elixir track (`0025` → `0026`) and the Go track
-(`0027` → `0028` → `0029` → `0030` → `0031`) are decoupled across the TypeSpec protocol seam and may
-execute independently or in parallel.
+Governed by [architecture-refactor-v2.md §5](../design/architecture-refactor-v2.md#5-protocol-simplification--formal-verification-00320034).
+Run serially: each goal starts once its prerequisite is accepted.
 
 | Goal | Outcome | Prerequisite | Status |
 | --- | --- | --- | --- |
-| *(none)* | All `0024`–`0031` goals archived; next unsuffixed goal number is `0032` | — | — |
+| [0032](0032-protocol-single-path-and-thin-browser-projection.md) | One canonical path and vocabulary per protocol transition (steer outcomes only over HTTP, retiring daemon `run:turn_started`, `run:diff_update` / `room:diff_updated`, and browser WS twins of HTTP commands), write-incremented room `state_version` replacing the read-path advisory lock, per-turn preview authorization replacing `ChunkTracker`, single-watermark thin browser projection, and typed `RoomEvent`/`RunCommand`/`RoomStateUpdated`/reply carriers | None | `ready` |
+| [0033](0033-quint-run-fence-writer-lock-and-agent-switch.md) | Quint formal gate (`--group formal`, pinned Quint + JDK 25, `formal.yml` outside `ci.yml`) proving the Run Fence, Writer Lock, and Agent Switch (I1, I4) with exhaustive TLC, reachability witnesses, seeded mutants, and a `<= 400` LOC Elixir ITF replay | `0032` accepted | `ready` |
+| [0034](0034-quint-collaboration-ledger-and-room-sync.md) | Quint proof of the collaboration ledger: epoch hop bounds and steer/wake (I2), `observed_room_seq` freshness (I3), room sync and redaction non-leakage, CAS driver, single-effect GDD intents, and Snapshot Relay handoff, with mutants and a `<= 400` LOC Elixir ITF replay | `0033` accepted | `ready` |
 
 ### Archived (`0024`–`0031`)
 

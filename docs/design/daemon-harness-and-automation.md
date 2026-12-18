@@ -41,6 +41,8 @@ type Capabilities struct {
 
 ### 1.3 Supported Coding Agent CLI Matrix (v2 Target)
 
+Transports follow [Principle 4](README.md#enduring-design-principles): each harness's native lightweight RPC first, ACP only where it is the harness's primary surface, tracking the latest stable ACP specification.
+
 | Harness Kind | Native Transport | `steer_mode` | Native Resume | Switch Seeding Path | `readonly_enforcement` | Managed Sync Target |
 | --- | --- | --- | --- | --- | --- | --- |
 | **`claude_code`** (`claude`) | `--print --input-format stream-json --output-format stream-json --verbose` | `next_turn` | `--resume <uuid>` | `ccc continue ... --to claude` else Constructed Context | `tool_flag_only` (+ detached snapshot for gates) | `--mcp-config` / `--append-system-prompt-file` per-run snapshot + `~/.agents/skills/team--*` |
