@@ -18,7 +18,9 @@
     },
     "events": {
       "type": "array",
-      "items": {},
+      "items": {
+        "$ref": "room-event-frame-payload.schema.json"
+      },
       "maxItems": 500
     }
   },

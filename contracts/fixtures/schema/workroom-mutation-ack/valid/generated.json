@@ -1,4 +1,11 @@
 {
+  "seq": 10,
+  "event_id": "0193ad20-1234-7abc-8def-0123456789ac",
+  "client_msg_id": "0193ad0f-1234-7abc-8def-0123456789ab",
   "replayed": false,
-  "seq": 1
+  "dispositions": {
+    "codex": "wake"
+  },
+  "epoch_id": 1,
+  "room_seq": 10
 }

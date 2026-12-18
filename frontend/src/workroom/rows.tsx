@@ -27,9 +27,10 @@ export function resolveUserName(userId: string | null | undefined, displayName?:
 export function authorLabel(event: RoomEvent, lookup?: UserNameLookup): string {
   if (event.author_kind === "agent") return `Agent · ${profileLabel(event.author_agent_profile)}`;
   if (event.author_kind === "system") return "System";
-  const name = resolveUserName(event.author_user_id, event.author_display_name, lookup);
-  return event.relayed_from_user_id == null ? `Human · ${name}` : `Human · ${name} (relayed)`;
+  return `Human · ${resolveUserName(event.author_user_id, null, lookup)}`;
 }
+
+const payloadOf = (event: RoomEvent): Readonly<Record<string, unknown>> => event.payload;
 
 export function isCompactRowModel(model: RowModel | undefined): boolean {
   if (model === undefined) return false;
@@ -200,10 +201,9 @@ function CollapsibleTools(props: { readonly tools: readonly ToolCallDetail[]; re
 
 function PlanNotice(props: { readonly event: RoomEvent; readonly userNames?: UserNameLookup }): JSX.Element {
   const count = (): number => {
-    const items = props.event.payload["items"];
+    const items = payloadOf(props.event)["items"];
     if (Array.isArray(items)) return items.length;
-    const value = props.event.payload["steps"];
-    return Array.isArray(value) ? value.length : 0;
+    return 0;
   };
   return <Notice>Plan updated · {String(count())} items · {authorLabel(props.event, props.userNames)}</Notice>;
 }
@@ -217,20 +217,30 @@ function skimPreview(markdown: string): string {
   return line.length > 200 ? `${line.slice(0, 200)}…` : line;
 }
 
-function EventRow(props: { readonly event: RoomEvent; readonly rowKey: string; readonly lens: string; readonly userNames?: UserNameLookup }): JSX.Element {
+function EventRow(props: {
+  readonly event: RoomEvent;
+  readonly rowKey: string;
+  readonly lens: string;
+  readonly userNames?: UserNameLookup;
+  readonly onRedact?: (seq: number) => void;
+  readonly redactPending?: boolean;
+}): JSX.Element {
+  const payload = (): Readonly<Record<string, unknown>> => payloadOf(props.event);
   const body = (): string => {
-    const value = props.event.payload["body"];
+    const value = payload()["body"];
     return typeof value === "string" ? value : "";
   };
-  const toolCalls = (): ToolCallDetail[] => parseToolCalls(props.event.payload["tool_calls"]);
+  const toolCalls = (): ToolCallDetail[] => parseToolCalls(payload()["tool_calls"]);
   const toolSummary = (): string => {
-    const raw = props.event.payload["tool_summary"];
+    const raw = payload()["tool_summary"];
     if (typeof raw === "string" && raw.length > 0) return raw;
     const calls = toolCalls();
     return `${String(calls.length)} tool ${calls.length === 1 ? "call" : "calls"}`;
   };
+  const canRedact = (): boolean => props.onRedact !== undefined && props.event.kind !== "redaction_applied";
   return (
-    <Switch fallback={<Notice>{props.event.kind.replaceAll("_", " ")} · {authorLabel(props.event, props.userNames)}</Notice>}>
+    <div class="flex flex-col gap-xs">
+      <Switch fallback={<Notice>{props.event.kind.replaceAll("_", " ")} · {authorLabel(props.event, props.userNames)}</Notice>}>
       <Match when={props.event.kind === "message" || props.event.kind === "held_draft" || props.event.kind === "thread_summary"}>
         <article class="flex flex-col gap-xs" aria-label={authorLabel(props.event, props.userNames)}>
           <TurnHeader
@@ -268,28 +278,42 @@ function EventRow(props: { readonly event: RoomEvent; readonly rowKey: string; r
         <Notice>A message was redacted by an administrator.</Notice>
       </Match>
       <Match when={props.event.kind === "driver_changed"}>
-        <Notice>Driver changed · revision {fieldText(props.event.payload, "driver_revision", "?")}</Notice>
+        <Notice>Driver changed · revision {fieldText(payload(), "driver_revision", "?")}</Notice>
       </Match>
       <Match when={props.event.kind === "relay_state"}>
         <Notice>
-          Relay {fieldText(props.event.payload, "state", "updated")}
-          {fieldText(props.event.payload, "invited_display_name") !== "" ? ` · invited ${fieldText(props.event.payload, "invited_display_name")}` : ""}
-          {fieldText(props.event.payload, "body") !== "" ? ` · ${fieldText(props.event.payload, "body")}` : ""}
+          Relay {fieldText(payload(), "state", "updated")}
+          {fieldText(payload(), "invited_display_name") !== "" ? ` · invited ${fieldText(payload(), "invited_display_name")}` : ""}
+          {fieldText(payload(), "body") !== "" ? ` · ${fieldText(payload(), "body")}` : ""}
         </Notice>
       </Match>
       <Match when={props.event.kind === "approval_state"}>
-        <Notice accent={fieldText(props.event.payload, "status") === "pending" ? "amber" : "default"}>
+        <Notice accent={fieldText(payload(), "status") === "pending" ? "amber" : "default"}>
           <span
             class={[
               "size-1.5 rounded-full",
-              fieldText(props.event.payload, "status") === "pending" ? "bg-amber jewel-amber" : "bg-emerald",
+              fieldText(payload(), "status") === "pending" ? "bg-amber jewel-amber" : "bg-emerald",
             ]}
             aria-hidden="true"
           />
-          Tool approval {fieldText(props.event.payload, "status", "updated")} · turn {fieldText(props.event.payload, "turn_id", "?").slice(0, 16)}
+          Tool approval {fieldText(payload(), "status", "updated")} · turn {fieldText(payload(), "turn_id", "?").slice(0, 16)}
         </Notice>
       </Match>
-    </Switch>
+      </Switch>
+      <Show when={canRedact()}>
+        <div class="flex justify-end">
+          <button
+            type="button"
+            aria-label={props.redactPending === true ? `Redacting event #${String(props.event.seq)}` : `Redact event #${String(props.event.seq)}`}
+            disabled={props.redactPending === true}
+            class="rounded-xs px-xs py-0.5 font-mono text-mono-xs text-ink-secondary transition-colors duration-spring ease-spring hover:text-rose disabled:opacity-60"
+            onClick={() => props.onRedact?.(props.event.seq)}
+          >
+            {props.redactPending === true ? "Redacting…" : "Redact"}
+          </button>
+        </div>
+      </Show>
+    </div>
   );
 }
 
@@ -345,6 +369,8 @@ export function RowBody(props: {
   readonly lens?: string;
   readonly userNames?: UserNameLookup;
   readonly streamProfile?: string | null;
+  readonly onRedact?: (seq: number) => void;
+  readonly redactPending?: boolean;
 }): JSX.Element {
   return (
     <Switch>
@@ -355,6 +381,8 @@ export function RowBody(props: {
             rowKey={props.rowKey}
             lens={props.lens ?? "focused"}
             {...(props.userNames === undefined ? {} : { userNames: props.userNames })}
+            {...(props.onRedact === undefined ? {} : { onRedact: props.onRedact })}
+            {...(props.redactPending === undefined ? {} : { redactPending: props.redactPending })}
           />
         )}
       </Match>
@@ -391,7 +419,7 @@ export function estimateRowSize(model: RowModel | undefined): number {
 
 function estimateEventSize(event: RoomEvent): number {
   if (event.kind !== "message" && event.kind !== "held_draft" && event.kind !== "thread_summary") return 52;
-  const body = event.payload["body"];
+  const body = payloadOf(event)["body"];
   if (typeof body !== "string") return 80;
   let lines = 0;
   let codeLines = 0;

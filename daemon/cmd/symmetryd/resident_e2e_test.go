@@ -127,7 +127,22 @@ func (c *e2eControl) serveHTTP(w http.ResponseWriter, r *http.Request) {
 			},
 		})
 	case r.Method == http.MethodPut && len(segments) == 5 && segments[4] == "diff":
-		c.writeJSON(w, map[string]any{"task_id": segments[3], "diff": map[string]any{}})
+		var req struct {
+			Branch       string `json:"branch"`
+			Head         string `json:"head"`
+			Dirty        bool   `json:"dirty"`
+			ChangedPaths int64  `json:"changed_paths"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		if req.Head == "" {
+			req.Head = "0123456789012345678901234567890123456789"
+		}
+		c.writeJSON(w, map[string]any{"task_id": segments[3], "diff": map[string]any{
+			"branch":        req.Branch,
+			"head":          req.Head,
+			"dirty":         req.Dirty,
+			"changed_paths": req.ChangedPaths,
+		}})
 	case r.Method == http.MethodPost && len(segments) == 4 && segments[3] == "ingest":
 		c.ackIngest(w, r)
 	default:

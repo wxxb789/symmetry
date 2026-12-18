@@ -43,33 +43,13 @@ func TestTypedSendersPushContractValidEvents(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("run:chunk: %v", err)
 	}
-	if err := sender.TurnStarted(context.Background(), gen.RunTurnStarted{
-		ClaimId: "0193ad11-0000-7000-8000-000000000033", Generation: 1, RuntimeEpoch: 0,
-		RunId: "0193ad11-0000-7000-8000-000000000011", TurnId: "turn-1",
-	}); err != nil {
-		t.Fatalf("run:turn_started: %v", err)
-	}
-	if err := sender.DiffUpdated(context.Background(), gen.DiffProjectionRequest{
-		ClaimId:         "0193ad11-0000-7000-8000-000000000033",
-		Generation:      1,
-		RuntimeEpoch:    0,
-		RunId:           "0193ad11-0000-7000-8000-000000000011",
-		LocalWorktreeId: "wt-1",
-		LaunchId:        "launch-1",
-		ReceiptId:       "receipt-1",
-	}); err != nil {
-		t.Fatalf("run:diff_update: %v", err)
-	}
 
 	events := fake.Events()
-	if len(events) != 3 {
-		t.Fatalf("events = %d, want 3", len(events))
+	if len(events) != 1 {
+		t.Fatalf("events = %d, want 1", len(events))
 	}
-	want := []string{"run:chunk", "run:turn_started", "run:diff_update"}
-	for index, event := range events {
-		if event.Event != want[index] {
-			t.Fatalf("event[%d] = %q, want %q", index, event.Event, want[index])
-		}
+	if events[0].Event != "run:chunk" {
+		t.Fatalf("event = %q, want run:chunk", events[0].Event)
 	}
 	var chunk gen.RunChunk
 	if err := json.Unmarshal(events[0].Payload, &chunk); err != nil {
@@ -84,8 +64,23 @@ func TestTypedSendersPushContractValidEvents(t *testing.T) {
 	}); err == nil {
 		t.Fatal("expected schema rejection for missing turn_id")
 	}
-	if len(fake.Events()) != 3 {
+	if len(fake.Events()) != 1 {
 		t.Fatal("invalid payload reached the socket")
+	}
+}
+
+func TestChunkReplyMustMatchChunkIdentity(t *testing.T) {
+	chunk := gen.RunChunk{
+		RunId: "0193ad11-0000-7000-8000-000000000011", TurnId: "turn-1", ChunkSeq: 3,
+	}
+	if err := validateChunkReply(json.RawMessage(`{"accepted":true,"run_id":"0193ad11-0000-7000-8000-000000000011","turn_id":"turn-1","chunk_seq":3}`), chunk); err != nil {
+		t.Fatalf("matching chunk reply: %v", err)
+	}
+	if err := validateChunkReply(json.RawMessage(`{"accepted":true,"run_id":"0193ad11-0000-7000-8000-000000000011","turn_id":"turn-1","chunk_seq":4}`), chunk); err == nil {
+		t.Fatal("mismatched chunk_seq reply was accepted")
+	}
+	if err := validateChunkReply(json.RawMessage(`{"accepted":true,"run_id":"0193ad11-0000-7000-8000-000000000011","turn_id":"turn-2","chunk_seq":3}`), chunk); err == nil {
+		t.Fatal("mismatched turn_id reply was accepted")
 	}
 }
 

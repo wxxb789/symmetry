@@ -144,17 +144,17 @@ func (s *Store) RecordCommandReceipt(ctx context.Context, runID string, commandS
 }
 
 // RecordCommandReceiptWithTurn stores one command state together with its verified
-// `applied_in_turn_id` so a lost-ACK replay always echoes the exact applied turn (P1-03).
+// `turn_id` so a lost-ACK replay always echoes the exact settled turn (P1-03).
 func (s *Store) RecordCommandReceiptWithTurn(ctx context.Context, runID string, commandSeq int64, commandID, state, appliedTurnID string) (bool, error) {
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
 
 	result, err := s.writeDB.ExecContext(ctx, `
-INSERT INTO command_receipts (run_id, command_seq, command_id, state, applied_in_turn_id, applied_at)
+INSERT INTO command_receipts (run_id, command_seq, command_id, state, turn_id, applied_at)
 VALUES (?, ?, ?, ?, ?, ?)
 ON CONFLICT (run_id, command_seq) DO UPDATE SET
   state = excluded.state,
-  applied_in_turn_id = COALESCE(NULLIF(excluded.applied_in_turn_id, ''), command_receipts.applied_in_turn_id),
+  turn_id = COALESCE(NULLIF(excluded.turn_id, ''), command_receipts.turn_id),
   applied_at = excluded.applied_at
 WHERE command_receipts.command_id = excluded.command_id`,
 		runID, commandSeq, commandID, state, appliedTurnID, formatTime(time.Now().UTC()))
@@ -174,13 +174,13 @@ func (s *Store) CommandReceiptState(ctx context.Context, runID string, commandSe
 	return state, found, err
 }
 
-// CommandReceiptDetail returns both the durable state AND the persisted `applied_in_turn_id`
+// CommandReceiptDetail returns both the durable state AND the persisted `turn_id`
 // for a command receipt so ACK replay always forwards the exact turn proof (P1-03).
 func (s *Store) CommandReceiptDetail(ctx context.Context, runID string, commandSeq int64, commandID string) (string, string, bool, error) {
-	var storedID, state, appliedTurnID string
+	var storedID, state, turnID string
 	err := s.readDB.QueryRowContext(ctx, `
-SELECT command_id, state, applied_in_turn_id FROM command_receipts WHERE run_id = ? AND command_seq = ?`,
-		runID, commandSeq).Scan(&storedID, &state, &appliedTurnID)
+SELECT command_id, state, turn_id FROM command_receipts WHERE run_id = ? AND command_seq = ?`,
+		runID, commandSeq).Scan(&storedID, &state, &turnID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", "", false, nil
 	}
@@ -190,7 +190,20 @@ SELECT command_id, state, applied_in_turn_id FROM command_receipts WHERE run_id 
 	if storedID != commandID {
 		return "", "", false, errors.New("command receipt id conflict")
 	}
-	return state, appliedTurnID, true, nil
+	return state, turnID, true, nil
+}
+
+// CommandReceiptFenceFor returns the fence persisted for one exact command receipt row.
+func (s *Store) CommandReceiptFenceFor(ctx context.Context, runID string, commandSeq int64, commandID string) (claimID string, generation, runtimeEpoch int64, ok bool) {
+	var storedID string
+	err := s.readDB.QueryRowContext(ctx, `
+SELECT command_id, claim_id, generation, runtime_epoch
+FROM command_receipts WHERE run_id = ? AND command_seq = ?`,
+		runID, commandSeq).Scan(&storedID, &claimID, &generation, &runtimeEpoch)
+	if err != nil || storedID != commandID || claimID == "" {
+		return "", 0, 0, false
+	}
+	return claimID, generation, runtimeEpoch, true
 }
 
 // CommandReceiptFence returns the persisted RunFence for a command receipt or any

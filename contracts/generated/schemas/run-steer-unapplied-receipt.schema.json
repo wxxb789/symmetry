@@ -6,6 +6,18 @@
     "replayed": {
       "type": "boolean"
     },
+    "outcome": {
+      "anyOf": [
+        {
+          "type": "string",
+          "const": "not_applied_proven"
+        },
+        {
+          "type": "string",
+          "const": "unknown"
+        }
+      ]
+    },
     "disposition": {
       "anyOf": [
         {
@@ -26,6 +38,7 @@
   },
   "required": [
     "replayed",
+    "outcome",
     "disposition",
     "command_state"
   ],

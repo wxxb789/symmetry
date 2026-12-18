@@ -125,6 +125,13 @@ defmodule SymmetryControl.GraphFixtures do
     run_token = Token.random("sym_run_", 32)
     session_id = "session-" <> run_id
     cause_seq = Map.get(attrs, :cause_event_seq, System.unique_integer([:positive]))
+    room_meta =
+      Repo.one(
+        from(w in "workrooms",
+          where: w.id == type(^workroom_id, :binary_id),
+          select: %{room_seq: w.room_seq, redaction_version: w.redaction_version}
+        )
+      ) || %{room_seq: 0, redaction_version: 0}
 
     Repo.insert_all("execution_requests", [
       %{
@@ -150,6 +157,8 @@ defmodule SymmetryControl.GraphFixtures do
         claim_id: Ecto.UUID.dump!(claim_id),
         access_mode: Map.get(attrs, :access_mode, "writer"),
         epoch_id: Map.get(attrs, :epoch_id, 0),
+        seed_room_seq: Map.get(attrs, :seed_room_seq, room_meta.room_seq),
+        seed_redaction_version: Map.get(attrs, :seed_redaction_version, room_meta.redaction_version),
         state: "running",
         started_room_seq: 0,
         observed_room_seq: 0,
@@ -204,7 +213,7 @@ defmodule SymmetryControl.GraphFixtures do
       )
 
     default_seed =
-      if is_nil(run_row) or is_nil(run_row.last_turn_id) do
+      if is_nil(run_row) do
         (room_row && room_row.room_seq) || 0
       else
         max(run_row.observed_room_seq, run_row.seed_room_seq)
@@ -225,9 +234,6 @@ defmodule SymmetryControl.GraphFixtures do
       claim_id: run.claim_id,
       generation: 1
     }
-
-    {:ok, _dispatch} =
-      Steering.start_turn(run.run_id, run_credential(run), Map.put(base_attrs, :dispatch_only, true))
 
     {:ok, receipt} = Steering.start_turn(run.run_id, run_credential(run), base_attrs)
 

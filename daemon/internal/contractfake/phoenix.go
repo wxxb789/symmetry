@@ -2,6 +2,7 @@ package contractfake
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -90,7 +91,36 @@ func (p *Phoenix) WriteText(raw []byte) error {
 			return fmt.Errorf("contractfake: validate %s payload: %w", frame.Event, err)
 		}
 	}
-	return p.reply(frame, "ok", map[string]any{})
+	switch frame.Event {
+	case "run:chunk":
+		var chunk struct {
+			RunID    string `json:"run_id"`
+			TurnID   string `json:"turn_id"`
+			ChunkSeq int64  `json:"chunk_seq"`
+		}
+		if err := json.Unmarshal(frame.Payload, &chunk); err != nil {
+			return err
+		}
+		return p.reply(frame, "ok", map[string]any{
+			"accepted":  true,
+			"run_id":    chunk.RunID,
+			"turn_id":   chunk.TurnID,
+			"chunk_seq": chunk.ChunkSeq,
+		})
+	case "run:command_ack":
+		var ack struct {
+			CommandID string `json:"command_id"`
+		}
+		if err := json.Unmarshal(frame.Payload, &ack); err != nil {
+			return err
+		}
+		return p.reply(frame, "ok", map[string]any{
+			"accepted":   true,
+			"command_id": ack.CommandID,
+		})
+	default:
+		return p.reply(frame, "ok", map[string]any{})
+	}
 }
 
 func (p *Phoenix) reply(frame phx.Frame, status string, response any) error {
@@ -134,8 +164,6 @@ func (p *Phoenix) Close() error {
 func (p *Phoenix) SetReadDeadline(time.Time) error { return nil }
 
 var phoenixPayloadSchema = map[string]string{
-	"run:chunk":        "run-chunk",
-	"run:turn_started": "run-turn-started",
-	"run:diff_update":  "diff-projection-request",
-	"run:command_ack":  "run-command-ack",
+	"run:chunk":       "run-chunk",
+	"run:command_ack": "run-command-ack",
 }

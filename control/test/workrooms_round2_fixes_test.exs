@@ -9,7 +9,6 @@ defmodule SymmetryControl.Workrooms.Round2FixesTest do
   alias SymmetryControl.Repo
   alias SymmetryControl.Workrooms.Admission
   alias SymmetryControl.Workrooms.Approvals
-  alias SymmetryControl.Workrooms.ChunkTracker
   alias SymmetryControl.Workrooms.Command
   alias SymmetryControl.Workrooms.Driver
   alias SymmetryControl.Workrooms.Messages
@@ -98,7 +97,12 @@ defmodule SymmetryControl.Workrooms.Round2FixesTest do
                generation: admitted["generation"]
              })
 
-    # P1-03: Supplying a wrong seed_sha256 digest MUST fail closed with :invalid_seed_receipt!
+    # P1-03: A mismatched admitted seed digest MUST fail closed with :invalid_seed_receipt!
+    Repo.update_all(
+      from(r in "runs", where: r.id == type(^admitted["run_id"], :binary_id)),
+      set: [seed_sha256: String.duplicate("a", 64)]
+    )
+
     assert {:error, :invalid_seed_receipt} =
              Steering.start_turn(admitted["run_id"], run_cred, %{
                runtime_epoch: 0,
@@ -106,50 +110,17 @@ defmodule SymmetryControl.Workrooms.Round2FixesTest do
                steer_mode: "native_mid_turn",
                seed_room_seq: admitted["seed_room_seq"],
                redaction_version: admitted["redaction_version"],
-               dispatch_only: true,
-               seed_receipt: %{
-                 "run_id" => admitted["run_id"],
-                 "turn_id" => "turn-wrong-digest",
-                 "seed_room_seq" => admitted["seed_room_seq"],
-                 "seed_sha256" => String.duplicate("a", 64)
-               },
                claim_id: admitted["claim_id"],
                generation: admitted["generation"]
              })
 
-    # P1-03: Omitting seed_receipt while claiming seed_room_seq > 0 MUST fail closed!
-    assert {:error, :seed_receipt_required} =
-             Steering.start_turn(admitted["run_id"], run_cred, %{
-               runtime_epoch: 0,
-               turn_id: "turn-no-receipt",
-               steer_mode: "native_mid_turn",
-               seed_room_seq: admitted["seed_room_seq"],
-               redaction_version: admitted["redaction_version"],
-               dispatch_only: true,
-               claim_id: admitted["claim_id"],
-               generation: admitted["generation"]
-             })
+    Repo.update_all(
+      from(r in "runs", where: r.id == type(^admitted["run_id"], :binary_id)),
+      set: [seed_sha256: admitted["seed_sha256"]]
+    )
 
-    # start_turn with an explicit verified seed_receipt advances to the admitted seed cut (1)
-    # and NEVER blindly stamps room.room_seq (2)!
-    {:ok, _} =
-      Steering.start_turn(admitted["run_id"], run_cred, %{
-        runtime_epoch: 0,
-        turn_id: "turn-a",
-        steer_mode: "native_mid_turn",
-        seed_room_seq: admitted["seed_room_seq"],
-        redaction_version: admitted["redaction_version"],
-        dispatch_only: true,
-        seed_receipt: %{
-          "run_id" => admitted["run_id"],
-          "turn_id" => "turn-a",
-          "seed_room_seq" => admitted["seed_room_seq"],
-          "seed_sha256" => admitted["seed_sha256"]
-        },
-        claim_id: admitted["claim_id"],
-        generation: admitted["generation"]
-      })
-
+    # Single-path StartTurn activates at the admitted seed cut (1) and NEVER blindly
+    # stamps room.room_seq (2); no dispatch_only phase or seed_receipt is required.
     {:ok, started} =
       Steering.start_turn(admitted["run_id"], run_cred, %{
         runtime_epoch: 0,
@@ -157,17 +128,13 @@ defmodule SymmetryControl.Workrooms.Round2FixesTest do
         steer_mode: "native_mid_turn",
         seed_room_seq: admitted["seed_room_seq"],
         redaction_version: admitted["redaction_version"],
-        seed_receipt: %{
-          "run_id" => admitted["run_id"],
-          "turn_id" => "turn-a",
-          "seed_room_seq" => admitted["seed_room_seq"],
-          "seed_sha256" => admitted["seed_sha256"]
-        },
         claim_id: admitted["claim_id"],
         generation: admitted["generation"]
       })
 
     assert started.observed_room_seq == 1
+    assert started.room_seq == 2
+    assert started.seed_sha256 == admitted["seed_sha256"]
 
     # Publishing now MUST fail stale_room_seq:2 instead of pretending to have observed msg2!
     assert {:error, {:stale_room_seq, 2}} =
@@ -211,9 +178,8 @@ defmodule SymmetryControl.Workrooms.Round2FixesTest do
                generation: admitted["generation"]
              })
 
-    # P1-03: Commands.acknowledge MUST NOT substitute command.target_turn_id when turn_id/applied_in_turn_id
-    # is omitted, and MUST reject mismatched or non-active/non-last turns!
-    assert {:error, :invalid_turn_id} =
+    # Steer commands never settle over run:command_ack, regardless of outcome or turn fields.
+    assert {:error, :invalid_request} =
              Command.acknowledge(ctx.room_a, run_cred, %{
                claim_id: admitted["claim_id"],
                generation: admitted["generation"],
@@ -224,7 +190,7 @@ defmodule SymmetryControl.Workrooms.Round2FixesTest do
                outcome: "applied"
              })
 
-    assert {:error, :turn_mismatch} =
+    assert {:error, :invalid_request} =
              Command.acknowledge(ctx.room_a, run_cred, %{
                claim_id: admitted["claim_id"],
                generation: admitted["generation"],
@@ -232,7 +198,7 @@ defmodule SymmetryControl.Workrooms.Round2FixesTest do
                run_id: admitted["run_id"],
                command_id: Ecto.UUID.load!(cmd.id),
                command_seq: cmd.command_seq,
-               outcome: "applied",
+               outcome: "rejected",
                applied_in_turn_id: "turn-other"
              })
   end
@@ -559,15 +525,8 @@ defmodule SymmetryControl.Workrooms.Round2FixesTest do
     assert WriterLock.fetch(ctx.inst_a.id, ctx.wt_a).owner_run_id == live_run.run_id
   end
 
-  test "P2-03, P2-07 & P2-09: ChunkTracker survives channel disconnect & enforces producer incarnation; idempotency digests include readonly_targets; inbox & artifact pinning work E2E",
+  test "P2-07 & P2-09: idempotency digests include readonly_targets; inbox & artifact pinning work E2E",
        ctx do
-    # ChunkTracker lives outside any channel process and binds producer_id.
-    key = {ctx.room_a, Ecto.UUID.generate(), "turn-chunk-1"}
-    assert {:ok, %{incarnation: 1, reset: false}} = ChunkTracker.advance(key, "prod-A", 1)
-    assert {:error, :producer_mismatch} = ChunkTracker.advance(key, "prod-B", 2)
-    assert {:ok, %{incarnation: 1, reset: false}} = ChunkTracker.advance(key, "prod-A", 2)
-    assert :ok = ChunkTracker.clear(key)
-
     # P2-07: post_message digest includes readonly_targets.
     {:ok, first} =
       Messages.post_message(ctx.room_a, user_credential(ctx.alice), %{
@@ -612,32 +571,12 @@ defmodule SymmetryControl.Workrooms.Round2FixesTest do
     assert Enum.any?(snap["snapshot"]["artifacts"], &(&1["artifact_key"] == "r2-evidence"))
   end
 
-  test "P2-4: release_producer clears only its own streams and settle_run deletes one run's turns" do
-    table = :ets.whereis(:symmetry_workroom_chunk_marks)
-    run_id = Ecto.UUID.generate()
-    turn_a = {"release-run", run_id, "turn-a"}
-    turn_b = {"release-run", run_id, "turn-b"}
-    sibling = {"settle-other", Ecto.UUID.generate(), "turn-a"}
+  test "ChunkTracker module, ETS table, and supervision child no longer exist" do
+    assert :ets.whereis(:symmetry_workroom_chunk_marks) == :undefined
+    refute Code.ensure_loaded?(SymmetryControl.Workrooms.ChunkTracker)
 
-    assert {:ok, _} = ChunkTracker.advance(turn_a, "prod-a", 1, self())
-    assert {:ok, _} = ChunkTracker.advance(turn_a, "prod-a", 2, self())
-    assert {:ok, _} = ChunkTracker.advance(turn_b, "prod-b", 1, self())
-
-    assert :ok = ChunkTracker.release_producer("prod-a")
-
-    assert [{^turn_a, nil, nil, 2, 1}] = :ets.lookup(table, turn_a)
-    assert [{^turn_b, "prod-b", owner, 1, 1}] = :ets.lookup(table, turn_b)
-    assert owner == self()
-
-    assert {:ok, _} = ChunkTracker.advance(sibling, "prod-c", 1, self())
-    assert :ok = ChunkTracker.settle_run("release-run", run_id, [])
-
-    assert [] = :ets.lookup(table, turn_a)
-    assert [] = :ets.lookup(table, turn_b)
-    assert [{^sibling, "prod-c", owner, 1, 1}] = :ets.lookup(table, sibling)
-    assert owner == self()
-
-    assert :ok = ChunkTracker.clear(sibling)
+    children = Supervisor.which_children(SymmetryControl.Supervisor) |> Enum.map(&elem(&1, 0))
+    refute SymmetryControl.Workrooms.ChunkTracker in children
   end
 
   test "New P2: concurrent overlapping admission, driver takeover, and approval resolution never deadlock", ctx do

@@ -58,9 +58,10 @@ func runExtraWorkroomHelperMode(mode string) {
 	}
 }
 
-// P1-06: executeAdmittedTurn MUST reject a bare `{"ok":true}` dispatch_only response
-// that lacks a complete bound dispatch receipt (NEVER launching a child!).
-func TestDispatchOnlyRejectsBareOKWithoutDispatchReceipt(t *testing.T) {
+// P1-06 & Goal 0032: executeAdmittedTurn MUST reject a bare `{"ok":true}` StartTurn
+// response that lacks a complete bound receipt (NEVER launching a child!) and reject
+// every malformed receipt identity/digest before any seed bytes reach the child.
+func TestSingleStartTurnRejectsIncompleteReceipt(t *testing.T) {
 	ctx := context.Background()
 	repo := initWorkroomTestRepo(t)
 	id, err := worktreeid.Resolve(ctx, repo)
@@ -93,7 +94,7 @@ func TestDispatchOnlyRejectsBareOKWithoutDispatchReceipt(t *testing.T) {
 		switch {
 		case r.Method == http.MethodPost && r.URL.Path == "/api/v2/runs/"+runID+"/turns":
 			turnsCalls++
-			// Bare 200 OK without authorized/run_id/turn_id/dispatched_at/canonical_seed_json/seed_sha256!
+			// Bare 200 OK without the required RunStartTurnReceipt fields!
 			_ = json.NewEncoder(w).Encode(map[string]any{"ok": true})
 		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/worktree-claims/release"):
 			_ = json.NewEncoder(w).Encode(map[string]any{
@@ -145,54 +146,232 @@ func TestDispatchOnlyRejectsBareOKWithoutDispatchReceipt(t *testing.T) {
 	}
 	sink := newWorkroomTimelineSink(io.Discard)
 	_, execErr := executeAdmittedTurn(ctx, rt, admitted, repo, "", "", "launch-p106-bare", []string{codexWrapper}, sink, nil, io.Discard)
-	if execErr == nil || (!strings.Contains(execErr.Error(), "pre-launch dispatch receipt invalid") && !strings.Contains(execErr.Error(), "validate run-start-turn-receipt")) {
-		t.Fatalf("expected pre-launch dispatch receipt invalid error, got %v", execErr)
+	if execErr == nil || !strings.Contains(execErr.Error(), "start admitted turn rejected before child launch") {
+		t.Fatalf("expected StartTurn receipt rejection before child launch, got %v", execErr)
 	}
 	if turnsCalls != 1 {
-		t.Fatalf("expected exactly 1 turns call (dispatch_only rejected before launch/StartTurn), got %d", turnsCalls)
+		t.Fatalf("expected exactly 1 turns call, got %d", turnsCalls)
 	}
 
-	// P1-06: Reject omitted/null version fields and non-timestamp dispatched_at on dispatch receipts!
-	validAt := time.Now().UTC().Format(time.RFC3339Nano)
-	for name, rawReceipt := range map[string]string{
-		"omitted_versions": fmt.Sprintf(
-			`{"authorized":true,"run_id":%q,"turn_id":"turn-v","dispatched_at":%q,"canonical_seed_json":%q,"seed_sha256":%q}`,
-			runID, validAt, string(seedJSON), seedSHA,
-		),
-		"null_versions": fmt.Sprintf(
-			`{"authorized":true,"run_id":%q,"turn_id":"turn-v","redaction_version":null,"dispatched_redaction_version":null,"dispatched_at":%q,"canonical_seed_json":%q,"seed_sha256":%q}`,
-			runID, validAt, string(seedJSON), seedSHA,
-		),
-		"missing_dispatched_version": fmt.Sprintf(
-			`{"authorized":true,"run_id":%q,"turn_id":"turn-v","redaction_version":0,"dispatched_at":%q,"canonical_seed_json":%q,"seed_sha256":%q}`,
-			runID, validAt, string(seedJSON), seedSHA,
-		),
-		"non_timestamp_dispatched_at": fmt.Sprintf(
-			`{"authorized":true,"run_id":%q,"turn_id":"turn-v","redaction_version":0,"dispatched_redaction_version":0,"dispatched_at":"not-a-timestamp","canonical_seed_json":%q,"seed_sha256":%q}`,
-			runID, string(seedJSON), seedSHA,
-		),
-	} {
+	good := control.StartTurnReceipt{
+		RunID:             runID,
+		TurnID:            "turn-v",
+		RedactionVersion:  0,
+		CanonicalSeedJSON: string(seedJSON),
+		SeedSHA256:        seedSHA,
+	}
+	badCases := map[string]func(*control.StartTurnReceipt){
+		"missing_receipt": func(r *control.StartTurnReceipt) { *r = control.StartTurnReceipt{} },
+		"run_mismatch":    func(r *control.StartTurnReceipt) { r.RunID = "0193ad20-0000-7000-8000-0000000000d9" },
+		"turn_mismatch":   func(r *control.StartTurnReceipt) { r.TurnID = "turn-other" },
+		"redaction_mismatch": func(r *control.StartTurnReceipt) {
+			r.RedactionVersion = 7
+		},
+		"missing_seed": func(r *control.StartTurnReceipt) { r.CanonicalSeedJSON = "" },
+		"seed_sha_mismatch": func(r *control.StartTurnReceipt) {
+			r.SeedSHA256 = strings.Repeat("0", 64)
+		},
+		"missing_seed_sha": func(r *control.StartTurnReceipt) { r.SeedSHA256 = "" },
+	}
+	if err := validateStartTurnReceipt(&good, runID, "turn-v", 0); err != nil {
+		t.Fatalf("expected valid receipt to pass, got %v", err)
+	}
+	for name, mutate := range badCases {
 		t.Run("reject_"+name, func(t *testing.T) {
-			var rcpt control.StartTurnReceipt
-			if err := json.Unmarshal([]byte(rawReceipt), &rcpt); err != nil {
-				t.Fatalf("unmarshal %s: %v", name, err)
-			}
-			if err := validateDispatchReceipt(&rcpt, runID, "turn-v", 0, seedSHA); err == nil {
-				t.Fatalf("case %s: expected validateDispatchReceipt error, got nil", name)
+			rcpt := good
+			mutate(&rcpt)
+			if err := validateStartTurnReceipt(&rcpt, runID, "turn-v", 0); err == nil {
+				t.Fatalf("case %s: expected validateStartTurnReceipt error, got nil", name)
 			}
 		})
 	}
-	var goodRcpt control.StartTurnReceipt
-	goodJSON := fmt.Sprintf(
-		`{"authorized":true,"run_id":%q,"turn_id":"turn-v","redaction_version":0,"dispatched_redaction_version":0,"dispatched_at":%q,"canonical_seed_json":%q,"seed_sha256":%q}`,
-		runID, validAt, string(seedJSON), seedSHA,
+}
+
+// Goal 0032: The single StartTurn transition is the ONLY source of seed bytes.
+// The child must consume Control's returned canonical seed (never the stale admitted
+// copy), StartTurn is called exactly once, and a replayed receipt still launches
+// with the stored canonical seed without a second activation call.
+func TestSingleStartTurnUsesControlReturnedSeedOnce(t *testing.T) {
+	ctx := context.Background()
+	repo := initWorkroomTestRepo(t)
+	id, err := worktreeid.Resolve(ctx, repo)
+	if err != nil {
+		t.Fatalf("resolve repo: %v", err)
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatalf("os.Executable: %v", err)
+	}
+	codexWrapper := writeTestCodexWrapper(t, exe)
+	t.Setenv("SYMMETRY_TEST_HELPER_MODE", "consume_seed")
+
+	const (
+		runID      = "0193ad20-0000-7000-8000-0000000000a1"
+		taskID     = "0193ad20-0000-7000-8000-0000000000a2"
+		workroomID = "0193ad20-0000-7000-8000-0000000000a3"
+		ctrlWT     = "0193ad20-0000-7000-8000-0000000000a4"
+		claimID    = "0193ad20-0000-7000-8000-0000000000a5"
+		instTok    = "sym_inst_r12_seed_once_token_123456"
 	)
-	if err := json.Unmarshal([]byte(goodJSON), &goodRcpt); err != nil {
-		t.Fatalf("unmarshal valid receipt: %v", err)
+	admittedSeed := map[string]any{
+		"redaction_version":        0,
+		"seed_room_seq":            1,
+		"seeded_target_session_id": "admitted-stale",
+		"markup_note":              "<script>&benign</script>",
 	}
-	if err := validateDispatchReceipt(&goodRcpt, runID, "turn-v", 0, seedSHA); err != nil {
-		t.Fatalf("expected valid receipt with explicit 0 versions and RFC3339Nano timestamp to pass, got %v", err)
+	admittedJSON, _ := json.Marshal(admittedSeed)
+	admittedSum := sha256.Sum256(admittedJSON)
+	admittedSHA := hex.EncodeToString(admittedSum[:])
+	returnedSeed := map[string]any{
+		"redaction_version":        0,
+		"seed_room_seq":            1,
+		"seeded_target_session_id": "control-fresh",
+		"markup_note":              "<script>&benign</script>",
 	}
+	returnedJSON, _ := json.Marshal(returnedSeed)
+	returnedSum := sha256.Sum256(returnedJSON)
+	returnedSHA := hex.EncodeToString(returnedSum[:])
+
+	run := func(t *testing.T, replayed bool, receiptSHA string) (*control.RoomMessageRequest, bool, int, error, string) {
+		var (
+			mu            sync.Mutex
+			turnsCalls    int
+			published     control.RoomMessageRequest
+			publishedSeen bool
+		)
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("content-type", "application/json")
+			body, _ := io.ReadAll(r.Body)
+			mu.Lock()
+			defer mu.Unlock()
+			switch {
+			case r.Method == http.MethodPost && r.URL.Path == "/api/v2/runs/"+runID+"/turns":
+				turnsCalls++
+				var req control.StartTurnRequest
+				_ = json.Unmarshal(body, &req)
+				_ = json.NewEncoder(w).Encode(control.StartTurnReceipt{
+					Replayed:          replayed,
+					RunID:             runID,
+					TurnID:            req.TurnID,
+					ObservedRoomSeq:   0,
+					RoomSeq:           1,
+					StateVersion:      1,
+					RedactionVersion:  0,
+					CanonicalSeedJSON: string(returnedJSON),
+					SeedSHA256:        receiptSHA,
+				})
+			case r.Method == http.MethodPut && r.URL.Path == "/api/v2/tasks/"+taskID+"/diff":
+				var diffReq control.DiffProjectionRequest
+				_ = json.Unmarshal(body, &diffReq)
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"task_id": taskID,
+					"diff": map[string]any{
+						"branch":        diffReq.Branch,
+						"head":          diffReq.Head,
+						"dirty":         diffReq.Dirty,
+						"changed_paths": diffReq.ChangedPaths,
+					},
+				})
+			case r.Method == http.MethodPost && r.URL.Path == "/api/v2/runs/"+runID+"/room-messages":
+				_ = json.Unmarshal(body, &published)
+				publishedSeen = true
+				_ = json.NewEncoder(w).Encode(map[string]any{"silent": false, "seq": 2, "event": nil, "wakeups": []any{}, "room_seq": 2})
+			case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/worktree-claims/release"):
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"schema_version":    "symmetry.v2.worktree_ack",
+					"instance_id":       testInstanceID,
+					"worktree_id":       ctrlWT,
+					"local_worktree_id": id.WorktreeID,
+					"state":             "unclaimed",
+					"lock_version":      2,
+					"outcome":           "released",
+				})
+			case r.Method == http.MethodPut && strings.HasPrefix(r.URL.Path, "/api/v2/instances/"+testInstanceID+"/worktrees/"):
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"schema_version":    "symmetry.v2.worktree_ack",
+					"instance_id":       testInstanceID,
+					"worktree_id":       ctrlWT,
+					"local_worktree_id": id.WorktreeID,
+					"state":             "unclaimed",
+					"lock_version":      1,
+					"outcome":           "updated",
+				})
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		defer srv.Close()
+
+		marker := filepath.Join(t.TempDir(), "child-started")
+		t.Setenv("SYMMETRY_CHILD_STARTED_FILE", marker)
+		rt := newTestRuntime(t, srv, instTok)
+		admitted := &control.AdmittedRun{
+			RunID:              runID,
+			WorkroomID:         workroomID,
+			TaskID:             taskID,
+			WorktreeID:         ctrlWT,
+			LocalWorktreeID:    id.WorktreeID,
+			TargetAgentProfile: "codex",
+			AccessMode:         "writer",
+			Generation:         1,
+			ClaimID:            claimID,
+			RuntimeEpoch:       0,
+			OwnerSessionID:     "sess-seed-once",
+			LaunchID:           "launch-seed-once",
+			ReceiptID:          "rcpt-seed-once",
+			RunToken:           "sym_run_seed_once",
+			SeedRoomSeq:        1,
+			SeedSHA256:         admittedSHA,
+			RedactionVersion:   0,
+			SeedPayload:        admittedSeed,
+			CanonicalSeedJSON:  string(admittedJSON),
+		}
+		sink := newWorkroomTimelineSink(io.Discard)
+		_, execErr := executeAdmittedTurn(ctx, rt, admitted, repo, "", "", "launch-seed-once", []string{codexWrapper}, sink, nil, io.Discard)
+		mu.Lock()
+		defer mu.Unlock()
+		return &published, publishedSeen, turnsCalls, execErr, marker
+	}
+
+	for _, tc := range []struct {
+		name     string
+		replayed bool
+	}{
+		{name: "fresh_receipt", replayed: false},
+		{name: "replayed_receipt", replayed: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			published, seen, turnsCalls, execErr, marker := run(t, tc.replayed, returnedSHA)
+			if execErr != nil {
+				t.Fatalf("executeAdmittedTurn: %v", execErr)
+			}
+			if _, statErr := os.Stat(marker); statErr != nil {
+				t.Fatalf("child did not launch for accepted StartTurn: %v", statErr)
+			}
+			if turnsCalls != 1 {
+				t.Fatalf("StartTurn calls = %d, want exactly 1", turnsCalls)
+			}
+			if !seen || !strings.Contains(published.Body, "session=control-fresh") {
+				t.Fatalf("child did not consume Control's returned seed: seen=%v body=%q", seen, published.Body)
+			}
+			if strings.Contains(published.Body, "admitted-stale") {
+				t.Fatalf("child consumed admitted stale seed instead of Control's returned seed: %q", published.Body)
+			}
+		})
+	}
+
+	t.Run("digest_mismatch_never_launches_child", func(t *testing.T) {
+		_, _, turnsCalls, execErr, marker := run(t, false, strings.Repeat("0", 64))
+		if execErr == nil || !strings.Contains(execErr.Error(), "start-turn receipt invalid") {
+			t.Fatalf("expected receipt digest rejection before launch, got %v", execErr)
+		}
+		if turnsCalls != 1 {
+			t.Fatalf("StartTurn calls = %d, want 1", turnsCalls)
+		}
+		if _, statErr := os.Stat(marker); statErr == nil {
+			t.Fatal("child launched despite mismatched Control seed digest")
+		}
+	})
 }
 
 // P1-01 & P1-03: Verify one-shot Codex launch never advertises `native_mid_turn`,
@@ -248,29 +427,31 @@ func TestLiveWorkroomDiffRecoversReceiptIDAndOneShotNoMidTurnSteer(t *testing.T)
 			var req control.StartTurnRequest
 			_ = json.Unmarshal(body, &req)
 			seenModes = append(seenModes, req.SteerMode)
-			if req.DispatchOnly {
-				rvZero := int64(0)
-				_ = json.NewEncoder(w).Encode(control.StartTurnReceipt{
-					Authorized:                 true,
-					RunID:                      runID,
-					TurnID:                     req.TurnID,
-					RedactionVersion:           &rvZero,
-					DispatchedRedactionVersion: &rvZero,
-					DispatchedAt:               time.Now().UTC().Format("2006-01-02T15:04:05.000000Z"),
-					CanonicalSeedJSON:          string(seedJSON),
-					SeedSHA256:                 seedSHA,
-					ObservedRoomSeq:            0,
-				})
-				return
-			}
-			_ = json.NewEncoder(w).Encode(control.StartTurnReceipt{RunID: runID, TurnID: req.TurnID, ObservedRoomSeq: 1})
+			_ = json.NewEncoder(w).Encode(control.StartTurnReceipt{
+				RunID:             runID,
+				TurnID:            req.TurnID,
+				ObservedRoomSeq:   1,
+				RoomSeq:           1,
+				StateVersion:      1,
+				RedactionVersion:  0,
+				CanonicalSeedJSON: string(seedJSON),
+				SeedSHA256:        seedSHA,
+			})
 		case r.Method == http.MethodPut && r.URL.Path == "/api/v2/tasks/"+taskID+"/diff":
 			var diffReq control.DiffProjectionRequest
 			_ = json.Unmarshal(body, &diffReq)
 			seenDiffReqs = append(seenDiffReqs, diffReq)
-			_ = json.NewEncoder(w).Encode(map[string]any{"task_id": taskID, "diff": map[string]any{}})
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"task_id": taskID,
+				"diff": map[string]any{
+					"branch":        diffReq.Branch,
+					"head":          diffReq.Head,
+					"dirty":         diffReq.Dirty,
+					"changed_paths": diffReq.ChangedPaths,
+				},
+			})
 		case r.Method == http.MethodPost && r.URL.Path == "/api/v2/runs/"+runID+"/room-messages":
-			_ = json.NewEncoder(w).Encode(map[string]any{"silent": false, "seq": 2, "event": map[string]any{}, "wakeups": []any{}, "room_seq": 2})
+			_ = json.NewEncoder(w).Encode(map[string]any{"silent": false, "seq": 2, "event": nil, "wakeups": []any{}, "room_seq": 2})
 		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/worktree-claims/release"):
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"schema_version":    "symmetry.v2.worktree_ack",
@@ -421,6 +602,9 @@ func TestLiveWorkroomDiffRecoversReceiptIDAndOneShotNoMidTurnSteer(t *testing.T)
 			t.Fatalf("one-shot codex launch must never advertise native_mid_turn, saw modes=%v", seenModes)
 		}
 	}
+	if len(seenModes) != 1 {
+		t.Fatalf("expected exactly one StartTurn call for the admitted turn, saw %d modes=%v", len(seenModes), seenModes)
+	}
 }
 
 // P1-11: Unit tests for strict Claude 2.1.340 & Codex 0.175.0 NDJSON stream validation
@@ -569,27 +753,30 @@ func TestProviderStreamStrictValidationAndNonZeroExit(t *testing.T) {
 		case r.Method == http.MethodPost && r.URL.Path == "/api/v2/runs/"+runID+"/turns":
 			var req control.StartTurnRequest
 			_ = json.Unmarshal(body, &req)
-			if req.DispatchOnly {
-				rvZero := int64(0)
-				_ = json.NewEncoder(w).Encode(control.StartTurnReceipt{
-					Authorized:                 true,
-					RunID:                      runID,
-					TurnID:                     req.TurnID,
-					RedactionVersion:           &rvZero,
-					DispatchedRedactionVersion: &rvZero,
-					DispatchedAt:               time.Now().UTC().Format("2006-01-02T15:04:05.000000Z"),
-					CanonicalSeedJSON:          string(seedJSON),
-					SeedSHA256:                 seedSHA,
-				})
-				return
-			}
-			_ = json.NewEncoder(w).Encode(control.StartTurnReceipt{RunID: runID, TurnID: req.TurnID})
+			_ = json.NewEncoder(w).Encode(control.StartTurnReceipt{
+				RunID:             runID,
+				TurnID:            req.TurnID,
+				ObservedRoomSeq:   1,
+				RoomSeq:           1,
+				StateVersion:      1,
+				RedactionVersion:  0,
+				CanonicalSeedJSON: string(seedJSON),
+				SeedSHA256:        seedSHA,
+			})
 		case r.Method == http.MethodPut && r.URL.Path == "/api/v2/tasks/"+taskID+"/diff":
-			_ = json.NewEncoder(w).Encode(map[string]any{"task_id": taskID, "diff": map[string]any{}})
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"task_id": taskID,
+				"diff": map[string]any{
+					"branch":        "main",
+					"head":          "0123456789012345678901234567890123456789",
+					"dirty":         false,
+					"changed_paths": 0,
+				},
+			})
 		case r.Method == http.MethodPost && r.URL.Path == "/api/v2/runs/"+runID+"/room-messages":
 			_ = json.Unmarshal(body, &published)
 			publishedSeen = true
-			_ = json.NewEncoder(w).Encode(map[string]any{"silent": false, "seq": 2, "event": map[string]any{}, "wakeups": []any{}, "room_seq": 2})
+			_ = json.NewEncoder(w).Encode(map[string]any{"silent": false, "seq": 2, "event": nil, "wakeups": []any{}, "room_seq": 2})
 		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/worktree-claims/release"):
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"schema_version":    "symmetry.v2.worktree_ack",

@@ -20,6 +20,7 @@ defmodule SymmetryControl.Workrooms.Steering do
   alias SymmetryControl.UUID
   alias SymmetryControl.Workrooms.Admission
   alias SymmetryControl.Workrooms.Notify
+  alias SymmetryControl.Workrooms.StateVersion
   alias SymmetryControl.Worktrees.WriterLock
 
   @active_states ["claimed", "running", "stopping"]
@@ -30,9 +31,7 @@ defmodule SymmetryControl.Workrooms.Steering do
     turn_id = Params.get(attrs, :turn_id)
     mode = Params.get(attrs, :steer_mode, "unsupported")
     requested_seed_seq = Params.get(attrs, :seed_room_seq)
-    seed_receipt = Params.get(attrs, :seed_receipt)
     requested_redaction_version = Params.get(attrs, :redaction_version)
-    dispatch_only? = Params.get(attrs, :dispatch_only) == true
 
     cond do
       not is_binary(turn_id) or byte_size(turn_id) not in 1..256 ->
@@ -43,9 +42,6 @@ defmodule SymmetryControl.Workrooms.Steering do
 
       not is_nil(requested_seed_seq) and (not is_integer(requested_seed_seq) or requested_seed_seq < 0) ->
         {:error, :invalid_seed_room_seq}
-
-      not is_nil(seed_receipt) and not valid_seed_receipt_shape?(seed_receipt) ->
-        {:error, :invalid_seed_receipt}
 
       not is_integer(requested_redaction_version) or requested_redaction_version < 0 ->
         {:error, :stale_redaction_version}
@@ -62,134 +58,51 @@ defmodule SymmetryControl.Workrooms.Steering do
 
             if request.workroom_id != room.id, do: Repo.rollback(:workroom_mismatch)
 
-            # P1-06: Enforce authoritative Control redaction_version at StartTurn!
-            # Require redaction_version bound to BOTH the admitted seed's redaction_version
-            # AND the room's current redaction_version so a quarantine after admission
-            # or a mismatched caller version fails closed with :stale_redaction_version!
-            admitted_rv = Map.get(run, :seed_redaction_version, 0)
-
-            if requested_redaction_version != room.redaction_version or
-                 (run.state == "claimed" and requested_redaction_version != admitted_rv) do
-              Repo.rollback(:stale_redaction_version)
-            end
-
-            # P1-06: If dispatch authorization already committed an irreversible dispatch
-            # boundary for this turn, a subsequent quarantine MUST reject StartTurn!
             # Writer runs must own the physical worktree claim (and not be switch-fenced)
             # when a task worktree is bound.
             if request.access_mode == "writer" and not is_nil(room.task_id) do
               verify_writer_claim_ownership!(room.task_id, run, lease)
             end
 
-            # P1-06: Require the exact `dispatched_turn_id == turn_id` marker (and matching
-            # `dispatched_redaction_version`) on EVERY new turn activation — regardless of
-            # whether `run.state` is `"claimed"` or `"running"` with `active_turn_id == nil`.
-            # Only an idempotent replay of the already-active turn may proceed without a fresh marker.
             active_replay? = run.active_turn_id == turn_id and run.active_turn_steer_mode == mode
 
-            if not dispatch_only? and not active_replay? do
-              cond do
-                not is_nil(run.active_turn_id) ->
-                  Repo.rollback(:turn_already_active)
-
-                is_nil(run.dispatched_turn_id) or not is_integer(run.dispatched_redaction_version) ->
-                  Repo.rollback(:dispatch_required)
-
-                run.dispatched_turn_id != turn_id ->
-                  Repo.rollback(:turn_mismatch)
-
-                run.dispatched_redaction_version != room.redaction_version or
-                    requested_redaction_version != run.dispatched_redaction_version ->
-                  Repo.rollback(:stale_redaction_version)
-
-                true ->
-                  :ok
-              end
-            end
-
             cond do
+              active_replay? ->
+                %{receipt: replay_start_receipt(run, room, request, turn_id), room_id: nil}
+
               run.state not in @active_states ->
                 Repo.rollback(:run_not_active)
 
-              # P1-06: Irreversible pre-launch dispatch authorization (`dispatch_only: true`).
-              # Serialized under the exact same `task -> room -> run -> request -> lease -> claim`
-              # row lock as `EventLog.redact!/4`: atomically transitions the run/request to
-              # `dispatched` (recording `dispatched_turn_id`, `dispatched_redaction_version`,
-              # `dispatched_at`) and returns the authoritative canonical seed directly from the
-              # dispatch-authorized response BEFORE the daemon launches or writes seed bytes!
-              dispatch_only? ->
-                if not is_nil(run.active_turn_id) and run.active_turn_id != turn_id do
-                  Repo.rollback(:turn_already_active)
-                end
+              not is_nil(run.active_turn_id) ->
+                Repo.rollback(:turn_already_active)
 
-                verified_seed = verified_seed_cut!(run, room, turn_id, requested_seed_seq, seed_receipt)
-                dispatched_at = Clock.now()
+              requested_redaction_version != room.redaction_version or
+                  requested_redaction_version != Map.get(run, :seed_redaction_version, 0) ->
+                Repo.rollback(:stale_redaction_version)
+
+              true ->
+                # Preserve the request's causal epoch so delayed requests never steal a newer epoch's hop budget.
+                turn_epoch = if request.epoch_id > 0, do: request.epoch_id, else: room.epoch_id
+
+                verified_seed = verified_seed_cut!(run, room, requested_seed_seq)
 
                 canonical_seed_json =
                   room
                   |> Admission.canonical_seed_for_request(request, verified_seed)
                   |> CanonicalJson.encode()
 
-                cond do
-                  run.dispatched_turn_id == turn_id and run.dispatched_redaction_version == room.redaction_version ->
-                    %{
-                      replayed: true,
-                      authorized: true,
-                      run_id: run.id,
-                      turn_id: turn_id,
-                      redaction_version: room.redaction_version,
-                      dispatched_redaction_version: run.dispatched_redaction_version,
-                      dispatched_at: run.dispatched_at && DateTime.to_iso8601(run.dispatched_at),
-                      canonical_seed_json: canonical_seed_json,
-                      seed_sha256: :sha256 |> :crypto.hash(canonical_seed_json) |> Base.encode16(case: :lower),
-                      observed_room_seq: run.observed_room_seq
-                    }
+                seed_sha256 = :sha256 |> :crypto.hash(canonical_seed_json) |> Base.encode16(case: :lower)
 
-                  not is_nil(run.dispatched_turn_id) and run.dispatched_turn_id != turn_id ->
-                    Repo.rollback(:turn_already_dispatched)
-
-                  true ->
-                    Runs.update!(run.id,
-                      dispatched_turn_id: turn_id,
-                      dispatched_redaction_version: room.redaction_version,
-                      dispatched_at: dispatched_at
-                    )
-
-                    Admission.update_request!(request.id, state: "dispatched")
-
-                    %{
-                      replayed: false,
-                      authorized: true,
-                      run_id: run.id,
-                      turn_id: turn_id,
-                      redaction_version: room.redaction_version,
-                      dispatched_redaction_version: room.redaction_version,
-                      dispatched_at: DateTime.to_iso8601(dispatched_at),
-                      canonical_seed_json: canonical_seed_json,
-                      seed_sha256: :sha256 |> :crypto.hash(canonical_seed_json) |> Base.encode16(case: :lower),
-                      observed_room_seq: run.observed_room_seq
-                    }
+                if run.state == "claimed" and is_binary(run.seed_sha256) and run.seed_sha256 != "" and
+                     seed_sha256 != run.seed_sha256 do
+                  Repo.rollback(:invalid_seed_receipt)
                 end
-
-              run.active_turn_id == turn_id and run.active_turn_steer_mode == mode ->
-                %{replayed: true, run_id: run.id, turn_id: turn_id, observed_room_seq: run.observed_room_seq}
-
-              not is_nil(run.active_turn_id) ->
-                Repo.rollback(:turn_already_active)
-
-              true ->
-                # Preserve the request's causal epoch so delayed requests never steal a newer epoch's hop budget.
-                turn_epoch = if request.epoch_id > 0, do: request.epoch_id, else: room.epoch_id
-
-                # P1-03: Never blindly stamp current room.room_seq! Bound the starting
-                # observed_room_seq strictly to the verified seed cut (runs.seed_room_seq
-                # recorded at admission or daemon-proved seed_room_seq <= room.room_seq).
-                verified_seed = verified_seed_cut!(run, room, turn_id, requested_seed_seq, seed_receipt)
 
                 Runs.update!(run.id,
                   active_turn_id: turn_id,
                   active_turn_steer_mode: mode,
                   seed_room_seq: verified_seed,
+                  seed_sha256: seed_sha256,
                   observed_room_seq: verified_seed,
                   started_room_seq: verified_seed,
                   dispatched_turn_id: nil,
@@ -199,16 +112,89 @@ defmodule SymmetryControl.Workrooms.Steering do
                 )
 
                 Admission.update_request!(request.id, state: "running")
+                state_version = StateVersion.bump!(room.id)
 
-                %{replayed: false, run_id: run.id, turn_id: turn_id, observed_room_seq: verified_seed, room_id: room.id}
+                receipt = %{
+                  replayed: false,
+                  run_id: run.id,
+                  turn_id: turn_id,
+                  observed_room_seq: verified_seed,
+                  room_seq: room.room_seq,
+                  state_version: state_version,
+                  redaction_version: room.redaction_version,
+                  canonical_seed_json: canonical_seed_json,
+                  seed_sha256: seed_sha256
+                }
+
+                Runs.update!(run.id, start_turn_receipt: stringify_receipt(receipt))
+                %{receipt: receipt, room_id: room.id}
             end
           end)
 
-        with {:ok, receipt} <- tx_result do
-          if room_id = Map.get(receipt, :room_id), do: Notify.room_state(room_id)
-          {:ok, Map.delete(receipt, :room_id)}
+        with {:ok, %{receipt: receipt, room_id: room_id}} <- tx_result do
+          if is_binary(room_id) do
+            Notify.turn_started(room_id, %{
+              "run_id" => receipt.run_id,
+              "turn_id" => receipt.turn_id,
+              "room_seq" => receipt.room_seq,
+              "state_version" => receipt.state_version,
+              "redaction_version" => receipt.redaction_version
+            })
+
+            Notify.room_state(room_id)
+          end
+
+          {:ok, receipt}
         end
     end
+  end
+
+  defp replay_start_receipt(run, room, request, turn_id) do
+    case Map.get(run, :start_turn_receipt) do
+      %{"turn_id" => ^turn_id} = stored ->
+        atomize_receipt(stored)
+        |> Map.put(:replayed, true)
+
+      _other ->
+        seed_seq = run.seed_room_seq
+
+        canonical_seed_json =
+          room
+          |> Admission.canonical_seed_for_request(request, seed_seq)
+          |> CanonicalJson.encode()
+
+        %{
+          replayed: true,
+          run_id: run.id,
+          turn_id: turn_id,
+          observed_room_seq: run.observed_room_seq,
+          room_seq: room.room_seq,
+          state_version: room.state_version,
+          redaction_version: room.redaction_version,
+          canonical_seed_json: canonical_seed_json,
+          seed_sha256: :sha256 |> :crypto.hash(canonical_seed_json) |> Base.encode16(case: :lower)
+        }
+    end
+  end
+
+  defp stringify_receipt(receipt) do
+    Map.new(receipt, fn {key, value} -> {to_string(key), value} end)
+  end
+
+  defp atomize_receipt(stored) do
+    keys = [
+      :replayed,
+      :run_id,
+      :turn_id,
+      :observed_room_seq,
+      :room_seq,
+      :state_version,
+      :redaction_version,
+      :canonical_seed_json,
+      :seed_sha256
+    ]
+
+    Map.new(keys, fn key -> {key, Map.get(stored, Atom.to_string(key))} end)
   end
 
   @spec ack_applied(String.t(), String.t(), Credential.t(), map()) :: {:ok, map()} | {:error, term()}
@@ -268,7 +254,7 @@ defmodule SymmetryControl.Workrooms.Steering do
           replayed: true,
           command_id: command.id,
           seq: run.observed_room_seq,
-          settled: (tracker && tracker.state) || "applied"
+          outcome: "applied"
         }
       else
         Repo.rollback(:idempotency_conflict)
@@ -309,7 +295,7 @@ defmodule SymmetryControl.Workrooms.Steering do
         command_id: command.id,
         seq: seq,
         advanced: advanced,
-        settled: "applied"
+        outcome: "applied"
       }
     end
   end
@@ -319,7 +305,7 @@ defmodule SymmetryControl.Workrooms.Steering do
   def resolve_unapplied(run_id, command_id, credential, attrs) do
     status = Params.get(attrs, :status)
 
-    if status in ["not_applied_proven", "receipt_unknown"] do
+    if status in ["not_applied_proven", "unknown"] do
       Repo.transaction(fn ->
         fence = Fence.lock_and_verify!(run_id, credential, attrs)
         room = fence.room
@@ -347,15 +333,15 @@ defmodule SymmetryControl.Workrooms.Steering do
               set: [disposition: "wake", state: "pending", updated_at: Clock.now()]
             )
 
-            %{replayed: false, disposition: "wake", command_state: "rejected"}
+            %{replayed: false, outcome: "not_applied_proven", disposition: "wake", command_state: "rejected"}
 
           {"not_applied_proven", "wake"} ->
-            %{replayed: true, disposition: "wake", command_state: command.state}
+            %{replayed: true, outcome: "not_applied_proven", disposition: "wake", command_state: command.state}
 
           {"not_applied_proven", "steer_unknown"} ->
             Repo.rollback(:held_steer_unknown)
 
-          {"receipt_unknown", "steer"} ->
+          {"unknown", "steer"} ->
             Repo.update_all(
               from(c in "run_commands", where: c.id == type(^command.id, :binary_id)),
               set: [state: "unknown", updated_at: Clock.now()]
@@ -366,12 +352,12 @@ defmodule SymmetryControl.Workrooms.Steering do
               set: [disposition: "steer_unknown", state: "pending", updated_at: Clock.now()]
             )
 
-            %{replayed: false, disposition: "steer_unknown", command_state: "unknown"}
+            %{replayed: false, outcome: "unknown", disposition: "steer_unknown", command_state: "unknown"}
 
-          {"receipt_unknown", "steer_unknown"} ->
-            %{replayed: true, disposition: "steer_unknown", command_state: command.state}
+          {"unknown", "steer_unknown"} ->
+            %{replayed: true, outcome: "unknown", disposition: "steer_unknown", command_state: command.state}
 
-          {"receipt_unknown", "wake"} ->
+          {"unknown", "wake"} ->
             Repo.rollback(:conflicting_disposition)
         end
       end)
@@ -474,91 +460,38 @@ defmodule SymmetryControl.Workrooms.Steering do
 
   defp owner_fence_matches?(_fence, _run, _lease), do: false
 
-  defp valid_seed_receipt_shape?(%{
-         "run_id" => run_id,
-         "turn_id" => turn_id,
-         "seed_room_seq" => seq,
-         "seed_sha256" => sha
-       })
-       when is_binary(run_id) and is_binary(turn_id) and is_integer(seq) and seq >= 0 and is_binary(sha) do
-    Regex.match?(~r/^[0-9a-f]{64}$/, sha)
-  end
-
-  defp valid_seed_receipt_shape?(_other), do: false
-
-  defp verified_seed_cut!(run, room, turn_id, requested_seed_seq, seed_receipt) do
-    # P1-03: On an admitted ("claimed") run, require an explicit verified `seed_receipt`
-    # whose `seed_sha256` equals the exact issued seed bytes digest (when recorded at admission)
-    # and NEVER stamp `admitted_cut` or accept an omitted receipt!
-    receipt_seq =
-      case seed_receipt do
-        nil ->
-          nil
-
-        %{"run_id" => r_id, "turn_id" => t_id, "seed_room_seq" => r_seq, "seed_sha256" => r_sha} ->
-          if r_id != run.id or t_id != turn_id do
-            Repo.rollback(:invalid_seed_receipt)
-          end
-
-          if is_binary(run.seed_sha256) and run.seed_sha256 != "" and r_sha != run.seed_sha256 do
-            Repo.rollback(:invalid_seed_receipt)
-          end
-
-          if is_integer(requested_seed_seq) and requested_seed_seq != r_seq do
-            Repo.rollback(:seed_cut_mismatch)
-          end
-
-          r_seq
-      end
-
-    effective_requested = receipt_seq || requested_seed_seq
+  defp verified_seed_cut!(run, room, requested_seed_seq) do
+    effective_requested = requested_seed_seq
 
     cond do
       run.state == "claimed" ->
-        if is_integer(receipt_seq) do
-          # When seed_receipt is explicitly supplied, validate against room.room_seq AND
-          # the authoritative admitted upper bound (even when run.seed_room_seq == 0!).
-          if receipt_seq > room.room_seq do
+        cut = run.seed_room_seq
+
+        cond do
+          is_integer(effective_requested) and effective_requested > room.room_seq ->
             Repo.rollback(:invalid_seed_room_seq)
-          end
 
-          if receipt_seq > run.seed_room_seq do
+          is_integer(effective_requested) and effective_requested != cut ->
             Repo.rollback(:seed_cut_mismatch)
-          end
 
-          if is_binary(run.seed_sha256) and run.seed_sha256 != "" and receipt_seq != run.seed_room_seq do
-            Repo.rollback(:seed_cut_mismatch)
-          end
-
-          receipt_seq
-        else
-          # P1-03: Omitting seed_receipt on an admitted ("claimed") run MUST fail closed!
-          Repo.rollback(:seed_receipt_required)
+          true ->
+            cut
         end
 
       is_integer(effective_requested) ->
-        # Reject a claimed seed cut beyond the room's current sequence.
         if effective_requested > room.room_seq do
           Repo.rollback(:invalid_seed_room_seq)
         end
 
-        # On subsequent turns of an already-running run, freshness can advance ONLY through
-        # verified steer application receipts (runs.observed_room_seq) or verified seed_receipt.
         verified_floor = max(run.observed_room_seq, run.seed_room_seq)
 
-        if effective_requested > verified_floor and verified_floor > 0 do
-          Repo.rollback(:seed_cut_mismatch)
-        end
-
-        if verified_floor == 0 and run.last_turn_id != nil and effective_requested > 0 do
+        if effective_requested > verified_floor do
           Repo.rollback(:seed_cut_mismatch)
         end
 
         effective_requested
 
       true ->
-        # Subsequent turns on an already-running run stay strictly at their last verified
-        # observed_room_seq / seed_room_seq (never jumping ahead without a steer receipt).
         min(max(run.observed_room_seq, run.seed_room_seq), room.room_seq)
     end
   end

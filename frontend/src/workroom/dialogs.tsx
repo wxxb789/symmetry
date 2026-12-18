@@ -76,6 +76,7 @@ function switchCommandMessage(cmd: CommandEntry | undefined, outcome: Correlated
 
 export function SwitchAgentDialog(props: {
   readonly source: WorkroomSource;
+  readonly taskId?: string | null;
   readonly currentProfile: string | null;
   readonly ownerRunId: string | null;
   readonly isDriver: boolean;
@@ -99,11 +100,6 @@ export function SwitchAgentDialog(props: {
   const activeSwitchId = createMemo<string | null>(() => {
     const cmd = activeCommand();
     if (cmd?.switchId) return cmd.switchId;
-    if (cmd?.seq != null) {
-      for (const prog of props.source.view.switchProgress().values()) {
-        if (prog.seq === cmd.seq) return prog.switchId;
-      }
-    }
     return null;
   });
 
@@ -149,7 +145,9 @@ export function SwitchAgentDialog(props: {
     const ownerRunId = props.ownerRunId;
     const driver = props.source.view.driver();
     if (ownerRunId === null || !props.isDriver) return;
+    const boundTask = props.taskId ?? props.source.taskId ?? null;
     const cmdId = props.source.send("switch_agent", {
+      ...(boundTask === null ? {} : { task_id: boundTask }),
       from_run_id: ownerRunId,
       to_agent_profile: target(),
       expected_driver_revision: driver?.driver_revision ?? 1,

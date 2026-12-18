@@ -50,11 +50,13 @@ type JoinResponse struct {
 	SchemaVersion    string          `json:"schema_version"`
 	Mode             string          `json:"mode"`
 	WorkroomID       string          `json:"workroom_id"`
-	CutSeq           int64           `json:"cut_seq"`
+	RoomSeq          int64           `json:"room_seq"`
+	StateVersion     int64           `json:"state_version"`
 	RedactionVersion int64           `json:"redaction_version"`
 	ActiveTurns      []Turn          `json:"active_turns"`
 	Events           []roomEventWire `json:"events"`
 	Snapshot         *snapshotWire   `json:"snapshot"`
+	Projection       json.RawMessage `json:"projection,omitempty"`
 }
 
 type roomEventWire struct {
@@ -222,15 +224,15 @@ func decodeTurnEnded(raw json.RawMessage) (Turn, error) {
 	return ended, nil
 }
 
-// decodeDiffUpdated scans and strictly validates a live `room:diff_updated` frame against
-// the shared Draft 7 `workroom-live-frame` schema (P2-06, P2-09).
-func decodeDiffUpdated(raw json.RawMessage) error {
+// decodeStateUpdated scans and strictly validates a live `room:state_updated` frame against
+// the shared Draft 7 `workroom-live-frame` schema.
+func decodeStateUpdated(raw json.RawMessage) error {
 	_, normalizedVal, err := normalizeIntegralJSON(raw)
 	if err != nil {
-		return fmt.Errorf("scan diff update: %w", err)
+		return fmt.Errorf("scan state update: %w", err)
 	}
-	if err := validateLiveFrame("room:diff_updated", normalizedVal); err != nil {
-		return fmt.Errorf("validate diff update: %w", err)
+	if err := validateLiveFrame("room:state_updated", normalizedVal); err != nil {
+		return fmt.Errorf("validate state update: %w", err)
 	}
 	return nil
 }

@@ -2,10 +2,12 @@ defmodule SymmetryControlWeb.WorkroomChannel do
   @moduledoc """
   Live `workroom:<id>` relay with authoritative snapshot/delta bootstrap.
 
-  Joins return either a snapshot at `cut_seq` or contiguous delta replay in
-  `(after_seq, cut_seq]`, always including `active_turns`. Client mutations are
-  idempotent by `client_msg_id`; token chunks are admitted only for a live turn and
-  strictly increasing `chunk_seq`. Credential revocation closes the socket.
+  Joins return either a snapshot at `room_seq` or contiguous delta replay in
+  `(after_seq, room_seq]`, always including `active_turns` and `state_version`.
+  Browser mutations are idempotent by `client_msg_id`; token chunks authorize once
+  per socket/stream against the live run fence and then advance a bounded per-socket
+  preview cache without opening a database transaction per chunk. Credential
+  revocation closes the socket.
   """
 
   use Phoenix.Channel
@@ -15,15 +17,10 @@ defmodule SymmetryControlWeb.WorkroomChannel do
   alias SymmetryControl.Repo
   alias SymmetryControl.UUID
   alias SymmetryControl.Workrooms.Approvals
-  alias SymmetryControl.Workrooms.ChunkTracker
   alias SymmetryControl.Workrooms.Command
-  alias SymmetryControl.Workrooms.Driver
   alias SymmetryControl.Workrooms.Messages
   alias SymmetryControl.Workrooms.Notify
   alias SymmetryControl.Workrooms.Query
-  alias SymmetryControl.Workrooms.Redaction
-  alias SymmetryControl.Workrooms.SnapshotRelay
-  alias SymmetryControl.Workrooms.Switches
   alias SymmetryControl.Workrooms.Threads
   alias SymmetryControlWeb.Endpoint
   alias SymmetryControlWeb.Protocol
@@ -34,6 +31,7 @@ defmodule SymmetryControlWeb.WorkroomChannel do
   @max_chunk_seq 9_007_199_254_740_991
   @max_chunk_text_bytes 65_536
   @max_chunk_text_chars 65_536
+  @max_preview_streams 16
 
   @impl true
   def join("workroom:" <> workroom_id, payload, socket) do
@@ -66,17 +64,15 @@ defmodule SymmetryControlWeb.WorkroomChannel do
         :ok = Endpoint.subscribe(UserSocket.id(socket))
 
         room = Query.room(workroom_id)
-        producer_id = Ecto.UUID.generate()
         :ok = Protocol.assert_channel_reply!(topic, :join, response)
 
         socket =
           socket
           |> assign(:workroom_id, workroom_id)
           |> assign(:task_id, room && room.task_id)
-          |> assign(:producer_id, producer_id)
-          |> assign(:pushed_floor_seq, response["cut_seq"] || 0)
+          |> assign(:pushed_floor_seq, response["room_seq"] || 0)
           |> assign(:pushed_seqs, :gb_sets.empty())
-          |> assign(:has_published_chunk, false)
+          |> assign(:preview_cache, %{})
           |> assign(:sweep_ref, Process.send_after(self(), :sweep_stale_approvals, @stale_approval_sweep_ms))
 
         send(self(), :deliver_pending_commands)
@@ -100,31 +96,33 @@ defmodule SymmetryControlWeb.WorkroomChannel do
 
   @impl true
   def handle_in(event, payload, socket) do
-    topic = "workroom:" <> socket.assigns.workroom_id
+    topic = topic(socket)
 
     case_result =
       case Protocol.decode_channel(topic, event, payload) do
         {:ok, validated} -> dispatch(event, validated, socket)
         {:error, :unknown_event, _detail} -> {:reply, WireErrors.channel_error(:unknown_event), socket}
-        {:error, :invalid_request, detail} -> {:reply, invalid_request(detail), socket}
+        {:error, :invalid_request, detail} -> {:reply, WireErrors.channel_error("invalid_request", detail: detail), socket}
       end
 
-    assert_channel_reply!(case_result, topic)
+    assert_error_reply!(case_result, topic)
   end
 
-  # Every `phx_reply` this Channel emits is asserted against its compiled reply schema in
-  # `:test`, so a mutation ack or rejection can never drift from the declared contract.
-  defp assert_channel_reply!({:reply, {:ok, payload}, socket}, topic) do
-    :ok = Protocol.assert_channel_reply!(topic, :ok, payload)
+  defp topic(socket), do: "workroom:" <> socket.assigns.workroom_id
+
+  defp reply_ok(event, payload, socket) do
+    :ok = Protocol.assert_channel_reply!(topic(socket), event, payload)
     {:reply, {:ok, payload}, socket}
   end
 
-  defp assert_channel_reply!({:reply, {:error, payload}, socket}, topic) do
+  defp reply_error(reason, socket), do: {:reply, WireErrors.channel_error(reason), socket}
+
+  defp assert_error_reply!({:reply, {:error, payload}, socket}, topic) do
     :ok = Protocol.assert_channel_reply!(topic, :error, payload)
     {:reply, {:error, payload}, socket}
   end
 
-  defp assert_channel_reply!(result, _topic), do: result
+  defp assert_error_reply!(result, _topic), do: result
 
   defp dispatch("post_message", payload, socket) do
     if socket.assigns.credential_kind == :user_session do
@@ -136,44 +134,12 @@ defmodule SymmetryControlWeb.WorkroomChannel do
       }
 
       case Messages.post_message(socket.assigns.workroom_id, socket.assigns.credential, attrs) do
-        {:ok, receipt} -> {:reply, {:ok, ack(receipt)}, socket}
-        {:error, reason} -> {:reply, WireErrors.channel_error(reason), socket}
+        {:ok, receipt} -> reply_ok("post_message", ack(receipt), socket)
+        {:error, reason} -> reply_error(reason, socket)
       end
     else
-      {:reply, WireErrors.channel_error(:unauthorized_credential_class), socket}
+      reply_error(:unauthorized_credential_class, socket)
     end
-  end
-
-  defp dispatch("take_driver", payload, socket) do
-    with_task(socket, payload, fn task_id ->
-      Driver.take_driver(task_id, socket.assigns.credential, %{
-        expected_driver_user_id: payload["expected_driver_user_id"],
-        expected_driver_revision: payload["expected_driver_revision"],
-        client_command_id: payload["client_command_id"]
-      })
-    end)
-  end
-
-  defp dispatch("pause_takeover", payload, socket) do
-    with_task(socket, payload, fn task_id ->
-      Driver.pause_take_over(task_id, socket.assigns.credential, %{
-        expected_driver_revision: payload["expected_driver_revision"],
-        expected_mode_generation: payload["expected_mode_generation"],
-        client_command_id: payload["client_command_id"]
-      })
-    end)
-  end
-
-  defp dispatch("switch_agent", payload, socket) do
-    with_task(socket, payload, fn task_id ->
-      Switches.initiate(task_id, socket.assigns.credential, %{
-        from_run_id: payload["from_run_id"],
-        to_agent_profile: payload["to_agent_profile"],
-        expected_driver_revision: payload["expected_driver_revision"],
-        source_session_id: payload["source_session_id"],
-        client_command_id: payload["client_command_id"]
-      })
-    end)
   end
 
   defp dispatch("pull_commands", _payload, socket) do
@@ -182,11 +148,9 @@ defmodule SymmetryControlWeb.WorkroomChannel do
       |> Command.pending(socket.assigns.credential)
       |> Enum.map(&stringify/1)
 
-    {:reply, {:ok, %{commands: commands}}, socket}
+    reply_ok("pull_commands", %{commands: commands}, socket)
   end
 
-  # P2-02: Authoritative timeline catch-up pull so clients can heal a missed tail
-  # event without waiting for subsequent room traffic or full socket reconnect.
   defp dispatch("pull_events", payload, socket) do
     after_seq = payload["after_seq"] || 0
     redaction_version = payload["redaction_version"] || 0
@@ -197,8 +161,8 @@ defmodule SymmetryControlWeb.WorkroomChannel do
            after_seq,
            redaction_version
          ) do
-      {:ok, response} -> {:reply, {:ok, response}, socket}
-      {:error, reason} -> {:reply, WireErrors.channel_error(reason), socket}
+      {:ok, response} -> reply_ok("pull_events", response, socket)
+      {:error, reason} -> reply_error(reason, socket)
     end
   end
 
@@ -210,8 +174,8 @@ defmodule SymmetryControlWeb.WorkroomChannel do
            payload["decision"],
            payload["client_command_id"]
          ) do
-      {:ok, receipt} -> {:reply, {:ok, receipt}, socket}
-      {:error, reason} -> {:reply, WireErrors.channel_error(reason), socket}
+      {:ok, receipt} -> reply_ok("approve_tool", receipt, socket)
+      {:error, reason} -> reply_error(reason, socket)
     end
   end
 
@@ -221,21 +185,8 @@ defmodule SymmetryControlWeb.WorkroomChannel do
            state: payload["state"],
            client_command_id: payload["client_command_id"]
          }) do
-      {:ok, receipt} -> {:reply, {:ok, receipt}, socket}
-      {:error, reason} -> {:reply, WireErrors.channel_error(reason), socket}
-    end
-  end
-
-  defp dispatch("redact_event", payload, socket) do
-    case Redaction.redact(
-           socket.assigns.workroom_id,
-           socket.assigns.credential,
-           payload["seq"],
-           payload["reason"],
-           payload["client_command_id"]
-         ) do
-      {:ok, receipt} -> {:reply, {:ok, receipt}, socket}
-      {:error, reason} -> {:reply, WireErrors.channel_error(reason), socket}
+      {:ok, receipt} -> reply_ok("update_plan_item", receipt, socket)
+      {:error, reason} -> reply_error(reason, socket)
     end
   end
 
@@ -246,166 +197,51 @@ defmodule SymmetryControlWeb.WorkroomChannel do
     text = payload["text"]
 
     cond do
-      not is_binary(run_id) or not is_binary(turn_id) or byte_size(turn_id) not in 1..256 ->
-        {:reply, WireErrors.channel_error(:invalid_chunk), socket}
-
       not is_integer(chunk_seq) or chunk_seq < 1 or chunk_seq > @max_chunk_seq ->
-        {:reply, WireErrors.channel_error(:invalid_chunk), socket}
+        reply_error(:invalid_chunk, socket)
 
       not is_binary(text) or not String.valid?(text) or byte_size(text) > @max_chunk_text_bytes or
           String.length(text) > @max_chunk_text_chars ->
-        {:reply, WireErrors.channel_error(:invalid_chunk), socket}
+        reply_error(:invalid_chunk, socket)
 
       true ->
-        # P2-03 & P2-06: Fence active-turn authorization + ETS sequence advance inside
-        # `Fence.verify_stream!/3` (`FOR KEY SHARE` on run + lease) so settlement cannot intervene mid-chunk,
-        # and emit explicit `producer_incarnation` + `reset` markers so Go consumers never
-        # silently drop post-reconnect chunks!
-        case authorize_and_advance_chunk(socket, run_id, turn_id, chunk_seq, payload) do
-          {:ok, %{incarnation: inc, reset: reset?}} ->
-            socket = assign(socket, :has_published_chunk, true)
-
-            frame = %{
+        case advance_preview(socket, run_id, turn_id, chunk_seq, payload) do
+          {:publish, socket} ->
+            Notify.token_delta(socket.assigns.workroom_id, %{
               run_id: run_id,
               turn_id: turn_id,
               chunk_seq: chunk_seq,
               text: text,
-              tentative: true,
-              producer_incarnation: inc,
-              reset: reset?
-            }
+              tentative: true
+            })
 
-            stream_key = {socket.assigns.workroom_id, run_id, turn_id}
+            reply_ok(
+              "run:chunk",
+              %{accepted: true, run_id: run_id, turn_id: turn_id, chunk_seq: chunk_seq},
+              socket
+            )
 
-            # P2-03: Publish under ChunkTracker's ordered serializer so settlement cannot
-            # fan out ahead of a late chunk; if the turn settled before publication, do not
-            # broadcast the stale chunk, and if settlement landed right after, invalidate it!
-            case ChunkTracker.publish_chunk(socket.assigns.workroom_id, stream_key, frame) do
-              :settled ->
-                {:reply, WireErrors.channel_error(:turn_not_active), socket}
-
-              :ok ->
-                if not Fence.turn_active?(socket.assigns.workroom_id, run_id, turn_id) do
-                  ChunkTracker.clear(stream_key)
-
-                  Notify.token_delta(socket.assigns.workroom_id, %{
-                    run_id: run_id,
-                    turn_id: turn_id,
-                    chunk_seq: chunk_seq,
-                    text: "",
-                    tentative: false,
-                    producer_incarnation: inc,
-                    reset: false,
-                    invalidated: true
-                  })
-                end
-
-                {:reply, :ok, socket}
-            end
-
-          {:error, {:chunk_seq_gap, expected}} ->
-            {:reply, WireErrors.channel_error({:chunk_seq_gap, expected}), socket}
+          {:dropped, socket} ->
+            reply_ok(
+              "run:chunk",
+              %{accepted: true, run_id: run_id, turn_id: turn_id, chunk_seq: chunk_seq},
+              socket
+            )
 
           {:error, reason} ->
-            {:reply, WireErrors.channel_error(reason), socket}
+            reply_error(reason, socket)
         end
     end
   end
 
   defp dispatch("run:command_ack", payload, socket) do
     case Command.acknowledge(socket.assigns.workroom_id, socket.assigns.credential, payload) do
-      :ok -> {:reply, :ok, socket}
-      {:error, reason} -> {:reply, WireErrors.channel_error(reason), socket}
+      {:ok, command_id} -> reply_ok("run:command_ack", %{accepted: true, command_id: command_id}, socket)
+      {:error, reason} -> reply_error(reason, socket)
     end
   end
 
-  defp dispatch("run:turn_started", payload, socket) do
-    turn_id = payload["turn_id"]
-
-    if is_binary(turn_id) and byte_size(turn_id) in 1..256 do
-      # P2-02: Observe the active turn and allocate its projection_version inside ONE ordered
-      # projection read, so the start is ordered against every join and `room:state_updated`.
-      # P1: that read takes `FOR KEY SHARE` on run+lease, so it must be a read-write snapshot
-      # (a `READ ONLY` transaction would reject the lock in production).
-      observed =
-        Query.ordered_projection_read(
-          socket.assigns.workroom_id,
-          fn projection_version ->
-            case stream_fence(socket, payload["run_id"], turn_id, payload) do
-              {:ok, _run} -> projection_version
-              {:error, reason} -> Repo.rollback(reason)
-            end
-          end,
-          row_locks: true
-        )
-
-      case observed do
-        {:ok, projection_version} ->
-          Notify.turn_started(socket.assigns.workroom_id, %{
-            run_id: payload["run_id"],
-            turn_id: turn_id,
-            projection_version: projection_version
-          })
-
-          {:reply, :ok, socket}
-
-        {:error, reason} ->
-          {:reply, WireErrors.channel_error(reason), socket}
-      end
-    else
-      {:reply, WireErrors.channel_error(:turn_not_active), socket}
-    end
-  end
-
-  # P1-05: Exact bounded readback of one durable switch handoff, so a newer handoff in
-  # `latest_switch` never masks the outcome of the switch a browser is tracking.
-  defp dispatch("room:get_switch", %{"switch_id" => switch_id}, socket) when is_binary(switch_id) do
-    {:reply, {:ok, %{"switch" => Query.switch_record(socket.assigns[:task_id], switch_id)}}, socket}
-  end
-
-  # P2-09: Live daemon-reported Diff projection over Channel (persists to worktrees.read_only
-  # and broadcasts `room:diff_updated` to all connected Workroom subscribers).
-  defp dispatch("run:diff_update", payload, socket) do
-    if socket.assigns.credential_kind == :instance_token do
-      room_task_id = socket.assigns[:task_id] || (Query.room(socket.assigns.workroom_id) || %{})[:task_id]
-
-      if is_nil(room_task_id) do
-        {:reply, WireErrors.channel_error(:task_required), socket}
-      else
-        case SnapshotRelay.report_diff_projection(room_task_id, socket.assigns.credential, payload) do
-          {:ok, receipt} -> {:reply, {:ok, receipt}, socket}
-          {:error, reason} -> {:reply, WireErrors.channel_error(reason), socket}
-        end
-      end
-    else
-      {:reply, WireErrors.channel_error(:unauthorized_credential_class), socket}
-    end
-  end
-
-  defp dispatch(_event, _payload, socket), do: {:reply, WireErrors.channel_error(:unknown_event), socket}
-
-  defp with_task(socket, payload, fun) do
-    if socket.assigns.credential_kind == :user_session do
-      room_task_id = socket.assigns[:task_id] || (Query.room(socket.assigns.workroom_id) || %{})[:task_id]
-      supplied_task_id = payload["task_id"]
-
-      cond do
-        is_nil(room_task_id) ->
-          {:reply, WireErrors.channel_error(:task_required), socket}
-
-        is_binary(supplied_task_id) and supplied_task_id != room_task_id ->
-          {:reply, WireErrors.channel_error(:task_room_mismatch), socket}
-
-        true ->
-          case fun.(room_task_id) do
-            {:ok, receipt} -> {:reply, {:ok, receipt}, socket}
-            {:error, reason} -> {:reply, WireErrors.channel_error(reason), socket}
-          end
-      end
-    else
-      {:reply, WireErrors.channel_error(:unauthorized_credential_class), socket}
-    end
-  end
+  defp dispatch(_event, _payload, socket), do: reply_error(:unknown_event, socket)
 
   @impl true
   def handle_info(%Broadcast{event: "disconnect"}, socket) do
@@ -434,15 +270,22 @@ defmodule SymmetryControlWeb.WorkroomChannel do
 
   def handle_info(_message, socket), do: {:noreply, socket}
 
+  defp relay("preview_invalidate", attrs, socket) when is_map(attrs) do
+    invalidate_preview_cache(socket, attrs)
+  end
+
   defp relay("room:event", %{event: event}, socket) do
-    if event["kind"] in ["message", "held_draft", "system_notice"] and
-         is_binary(event["source_run_id"]) and is_binary(event["source_turn_id"]) do
-      ChunkTracker.clear({socket.assigns.workroom_id, event["source_run_id"], event["source_turn_id"]})
-    end
+    socket =
+      if event["kind"] in ["message", "held_draft", "system_notice"] and
+           is_binary(event["source_run_id"]) and is_binary(event["source_turn_id"]) do
+        invalidate_preview_cache(socket, %{run_id: event["source_run_id"], turn_id: event["source_turn_id"]})
+      else
+        socket
+      end
 
     # Deduplicate only events at or below the contiguous pushed floor (initialized to
-    # join cut_seq) or exact duplicate seqs already pushed to this subscriber; never drop
-    # a lower unseen seq when concurrent post-commit PubSub broadcasts arrive out of order (F5).
+    # join room_seq) or exact duplicate seqs already pushed to this subscriber; never drop
+    # a lower unseen seq when concurrent post-commit PubSub broadcasts arrive out of order.
     pushed_floor = socket.assigns.pushed_floor_seq
     pushed_seqs = socket.assigns.pushed_seqs
     seq = event["seq"] || 0
@@ -470,6 +313,9 @@ defmodule SymmetryControlWeb.WorkroomChannel do
   end
 
   defp relay("run:turn_ended", payload, socket) do
+    socket =
+      invalidate_preview_cache(socket, %{run_id: payload_atom(payload, :run_id), turn_id: payload_atom(payload, :turn_id)})
+
     push(socket, "run:turn_ended", stringify(payload))
     socket
   end
@@ -482,11 +328,6 @@ defmodule SymmetryControlWeb.WorkroomChannel do
     socket
   end
 
-  defp relay("room:diff_updated", payload, socket) do
-    push(socket, "room:diff_updated", stringify(payload))
-    socket
-  end
-
   defp relay("room:state_updated", payload, socket) do
     push(socket, "room:state_updated", stringify(payload))
     socket
@@ -495,36 +336,49 @@ defmodule SymmetryControlWeb.WorkroomChannel do
   defp relay(_event, _payload, socket), do: socket
 
   @impl true
-  def terminate(_reason, socket) do
-    # P2-03: Release server-owned producer lease on disconnect so a legitimate
-    # reconnect can resume streaming at last+1 or reset cleanly without waiting
-    # for turn finalization, while preserving monotonic watermark tracking.
-    producer_id = socket.assigns[:producer_id]
+  def terminate(_reason, _socket), do: :ok
 
-    if socket.assigns[:has_published_chunk] && is_binary(producer_id) do
-      ChunkTracker.release_producer(producer_id)
+  defp advance_preview(socket, run_id, turn_id, chunk_seq, payload) do
+    key = {run_id, turn_id, payload["runtime_epoch"]}
+    cache = socket.assigns[:preview_cache] || %{}
+
+    case Map.get(cache, key) do
+      %{last_seq: last_seq} ->
+        cond do
+          chunk_seq <= last_seq ->
+            {:dropped, socket}
+
+          chunk_seq == last_seq + 1 ->
+            {:publish, assign(socket, :preview_cache, Map.put(cache, key, %{last_seq: chunk_seq}))}
+
+          true ->
+            {:error, {:chunk_seq_gap, last_seq + 1}}
+        end
+
+      nil ->
+        case authorize_preview_once(socket, run_id, turn_id, payload) do
+          :ok ->
+            cache = cache |> trim_preview_cache() |> Map.put(key, %{last_seq: chunk_seq})
+            {:publish, assign(socket, :preview_cache, cache)}
+
+          {:error, reason} ->
+            {:error, reason}
+        end
     end
-
-    :ok
   end
 
-  defp authorize_and_advance_chunk(socket, run_id, turn_id, chunk_seq, fence_attrs) do
-    stream_key = {socket.assigns.workroom_id, run_id, turn_id}
-    producer_id = socket.assigns.producer_id
-
-    Repo.transaction(fn ->
-      case stream_fence(socket, run_id, turn_id, fence_attrs) do
-        {:ok, _run} ->
-          case ChunkTracker.advance(stream_key, producer_id, chunk_seq, self()) do
-            {:ok, meta} -> meta
-            {:error, :producer_mismatch} -> Repo.rollback(:producer_mismatch)
-            {:error, expected} -> Repo.rollback({:chunk_seq_gap, expected})
-          end
-
-        {:error, reason} ->
-          Repo.rollback(reason)
-      end
-    end)
+  # First chunk per socket/stream verifies the live run fence and lease under a short
+  # transaction with row locks; every later chunk in the stream is served from memory.
+  defp authorize_preview_once(socket, run_id, turn_id, fence_attrs) do
+    case Repo.transaction(fn ->
+           case stream_fence(socket, run_id, turn_id, fence_attrs) do
+             {:ok, _run} -> :ok
+             {:error, reason} -> Repo.rollback(reason)
+           end
+         end) do
+      {:ok, :ok} -> :ok
+      {:error, reason} -> {:error, reason}
+    end
   end
 
   defp stream_fence(socket, run_id, turn_id, fence_attrs) do
@@ -539,6 +393,47 @@ defmodule SymmetryControlWeb.WorkroomChannel do
       :error ->
         {:error, :invalid_chunk}
     end
+  end
+
+  defp trim_preview_cache(cache) do
+    if map_size(cache) >= @max_preview_streams do
+      case Map.keys(cache) do
+        [oldest | _] -> Map.delete(cache, oldest)
+      end
+    else
+      cache
+    end
+  end
+
+  defp invalidate_preview_cache(socket, attrs) do
+    cache = socket.assigns[:preview_cache] || %{}
+    run_id = attr_value(attrs, :run_id)
+    turn_id = attr_value(attrs, :turn_id)
+    epoch = attr_value(attrs, :runtime_epoch)
+
+    if is_nil(run_id) and is_nil(turn_id) and is_nil(epoch) do
+      assign(socket, :preview_cache, %{})
+    else
+      remaining =
+        Map.new(
+          Enum.reject(cache, fn {{cached_run, cached_turn, cached_epoch}, _entry} ->
+            matches?(run_id, cached_run) and matches?(turn_id, cached_turn) and matches?(epoch, cached_epoch)
+          end)
+        )
+
+      assign(socket, :preview_cache, remaining)
+    end
+  end
+
+  defp matches?(nil, _cached), do: true
+  defp matches?(expected, cached), do: expected == cached
+
+  defp attr_value(attrs, key) do
+    Map.get(attrs, key) || Map.get(attrs, Atom.to_string(key))
+  end
+
+  defp payload_atom(payload, key) do
+    Map.get(payload, key) || Map.get(payload, Atom.to_string(key))
   end
 
   @max_tracked_pushed_seqs 512
@@ -597,6 +492,4 @@ defmodule SymmetryControlWeb.WorkroomChannel do
       room_seq: Map.get(receipt, :room_seq)
     }
   end
-
-  defp invalid_request(detail), do: WireErrors.channel_error("invalid_request", detail: detail)
 end

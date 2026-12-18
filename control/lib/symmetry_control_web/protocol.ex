@@ -264,8 +264,27 @@ defmodule SymmetryControlWeb.Protocol do
     Phoenix.Controller.json(conn, payload)
   end
 
-  @doc "Asserts a Channel join/error reply against its compiled schema in `:test`."
-  @spec assert_channel_reply!(String.t(), atom(), term()) :: :ok
+  if Mix.env() == :test do
+    @doc "Eagerly builds and warms the compiled workroom reply validators for channel tests."
+    @spec warm!() :: :ok
+    def warm! do
+      channel = Map.fetch!(channels(), "workroom:*")
+      schemas = [get_in(channel, ["join", "reply"]) | Map.values(channel["inbound_replies"] || %{})]
+      compiled = Contracts.schemas!()
+
+      Enum.each(schemas, fn schema ->
+        JSV.validate(%{}, Map.fetch!(compiled, schema), cast: false)
+      end)
+
+      :ok
+    end
+  else
+    @spec warm!() :: :ok
+    def warm!, do: :ok
+  end
+
+  @doc "Asserts a Channel join, error, or per-inbound reply against its compiled schema in `:test`."
+  @spec assert_channel_reply!(String.t(), atom() | String.t(), term()) :: :ok
   def assert_channel_reply!(topic, kind, payload)
 
   if Mix.env() == :test do
@@ -344,6 +363,9 @@ defmodule SymmetryControlWeb.Protocol do
     defp reply_schema(channel, :join), do: get_in(channel, ["join", "reply"])
     defp reply_schema(channel, :error), do: reply_schema_by_event(channel, "error")
     defp reply_schema(channel, :ok), do: reply_schema_by_event(channel, "ok")
+    defp reply_schema(channel, event) when is_binary(event) do
+      Map.get(channel["inbound_replies"] || %{}, event)
+    end
 
     defp reply_schema_by_event(channel, event) do
       Enum.find_value(channel["replies"], fn

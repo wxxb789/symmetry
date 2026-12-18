@@ -1,0 +1,21 @@
+{
+  "schema_version": "symmetry.v2.room_event",
+  "workroom_id": "0193ad20-1234-7abc-8def-0123456789ab",
+  "seq": 10,
+  "id": "0193ad20-1234-7abc-8def-0123456789ac",
+  "kind": "plan_updated",
+  "author_kind": "system",
+  "payload": {
+    "items": [
+      {
+        "item_key": "a",
+        "title": "A",
+        "state": "pending",
+        "ordinal": 0
+      }
+    ],
+    "updated_item_key": "a",
+    "state": "in_progress"
+  },
+  "occurred_at": "2026-12-09T14:06:02Z"
+}

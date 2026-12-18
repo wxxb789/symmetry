@@ -25,19 +25,11 @@
       "anyOf": [
         {
           "type": "string",
-          "const": "held"
+          "const": "not_applied_proven"
         },
         {
           "type": "string",
-          "const": "rejected"
-        },
-        {
-          "type": "string",
-          "const": "superseded"
-        },
-        {
-          "type": "string",
-          "const": "aborted"
+          "const": "unknown"
         }
       ]
     }

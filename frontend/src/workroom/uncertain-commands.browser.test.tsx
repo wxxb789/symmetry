@@ -5,7 +5,7 @@ import { page, userEvent } from "vitest/browser";
 import "../styles/app.css";
 import type { CommandKind } from "../lib/workroom-channel.ts";
 import type { DriverState } from "../lib/wire-schemas.ts";
-import { fixtureEvent } from "./fixture-data.ts";
+import { FIXTURE_WORKROOM, fixtureEventId } from "./fixture-data.ts";
 import { createFixtureSource } from "./fixture-source.ts";
 import { FIXTURE_USER, FixtureWorkroom } from "./fixture-workroom.tsx";
 import type { WorkroomSource } from "./source.ts";
@@ -62,15 +62,31 @@ const button = (label: string): HTMLButtonElement | undefined =>
 
 /** A committed driver change the client learns of without the command's own receipt (e.g. replay after a reconnect). */
 function driverChanged(source: WorkroomSource, next: DriverState): void {
-  const seq = source.channel.contiguousSeq + 1;
-  source.channel.receiveFrame({ ...fixtureEvent(seq), kind: "driver_changed", author_kind: "system", payload: next });
+  const seq = source.channel.roomSeq + 1;
+  source.channel.receiveFrame({
+    schema_version: "symmetry.v2.room_event",
+    workroom_id: FIXTURE_WORKROOM,
+    seq,
+    id: fixtureEventId(seq),
+    kind: "driver_changed",
+    author_kind: "system",
+    occurred_at: "2026-12-10T10:00:00Z",
+    payload: {
+      previous_driver_user_id: null,
+      driver_user_id: next.driver_user_id ?? FIXTURE_USER.id,
+      driver_revision: next.driver_revision,
+      mode_generation: next.mode_generation,
+      execution_mode: next.execution_mode,
+      reason: "takeover",
+    },
+  });
   source.view.sync();
 }
 
 describe("uncertain commands", () => {
   it("keeps Retry takeover reachable after the room has already left automation, and retries under the same id", async () => {
     await page.viewport(1600, 1000);
-    const auto: DriverState = { driver_user_id: "u-bob", driver_revision: 3, execution_mode: "gdd", mode_generation: 1 };
+    const auto: DriverState = { driver_user_id: "0193ad10-0000-7000-8000-0000000000b2", driver_revision: 3, execution_mode: "gdd", mode_generation: 1 };
     const { source, sends } = mountRoom(auto);
     await settle(600);
     button("Pause & Take Over")?.click();
@@ -92,7 +108,7 @@ describe("uncertain commands", () => {
 
   it("keeps Take Driver's retry visible when a snapshot already shows this user driving", async () => {
     await page.viewport(1600, 1000);
-    const co: DriverState = { driver_user_id: "u-bob", driver_revision: 3, execution_mode: "interactive", mode_generation: 1 };
+    const co: DriverState = { driver_user_id: "0193ad10-0000-7000-8000-0000000000b2", driver_revision: 3, execution_mode: "interactive", mode_generation: 1 };
     const { source, sends } = mountRoom(co);
     await settle(600);
     const tab = [...document.querySelectorAll<HTMLElement>('[role="tab"]')].find((el) => el.textContent.startsWith("Participants"));
@@ -114,7 +130,7 @@ describe("uncertain commands", () => {
 
   it("restores a posted draft's client_msg_id after the room is left before its receipt, instead of minting a new one", async () => {
     await page.viewport(1600, 1000);
-    const co: DriverState = { driver_user_id: "u-bob", driver_revision: 3, execution_mode: "interactive", mode_generation: 1 };
+    const co: DriverState = { driver_user_id: "0193ad10-0000-7000-8000-0000000000b2", driver_revision: 3, execution_mode: "interactive", mode_generation: 1 };
     const first = mountRoom(co);
     await settle(600);
     const field = document.querySelector("textarea");
@@ -141,7 +157,18 @@ describe("uncertain commands", () => {
     expect(second.sends).toEqual([{ kind: "post_message", payload: { body: "ship it" }, id: posted.id }]);
 
     // The replayed event carrying that id settles it: the draft clears and the stored identity with it.
-    second.source().channel.receiveFrame({ ...fixtureEvent(41), kind: "message", author_kind: "user", client_msg_id: posted.id, payload: { body: "ship it" } });
+    second.source().channel.receiveFrame({
+      schema_version: "symmetry.v2.room_event",
+      workroom_id: FIXTURE_WORKROOM,
+      seq: 41,
+      id: fixtureEventId(41),
+      kind: "message",
+      author_kind: "user",
+      author_user_id: FIXTURE_USER.id,
+      client_msg_id: posted.id,
+      occurred_at: "2026-12-10T10:00:00Z",
+      payload: { body: "ship it" },
+    });
     second.source().view.sync();
     await settle();
     expect(document.querySelector("textarea")?.value).toBe("");

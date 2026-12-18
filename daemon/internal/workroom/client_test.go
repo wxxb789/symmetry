@@ -41,13 +41,69 @@ func (s *fakeSocket) ReadMessage() (int, []byte, error) {
 func (s *fakeSocket) Close() error                      { return nil }
 func (s *fakeSocket) SetReadDeadline(_ time.Time) error { return nil }
 
+func validJoinSnapshotResponse(roomID string, roomSeq, stateVersion, redactionVersion int64) map[string]any {
+	return map[string]any{
+		"schema_version":    "symmetry.v2.workroom_join",
+		"mode":              "snapshot",
+		"workroom_id":       roomID,
+		"room_seq":          roomSeq,
+		"state_version":     stateVersion,
+		"redaction_version": redactionVersion,
+		"active_turns":      []any{},
+		"snapshot": map[string]any{
+			"driver":            nil,
+			"worktree_claim":    nil,
+			"contract_revision": nil,
+			"plan":              []any{},
+			"gdd_stage":         nil,
+			"active_runs":       []any{},
+			"pending_approvals": []any{},
+			"diff":              nil,
+			"artifacts":         []any{},
+			"recent_events":     []any{},
+			"finalized_turns":   []any{},
+			"latest_switch":     nil,
+		},
+	}
+}
+
+func mustJoinReplyFrame(t *testing.T, topic, ref, roomID string, roomSeq, stateVersion, redactionVersion int64) []byte {
+	t.Helper()
+	raw, err := json.Marshal([]any{ref, ref, topic, "phx_reply", map[string]any{
+		"status":   "ok",
+		"response": validJoinSnapshotResponse(roomID, roomSeq, stateVersion, redactionVersion),
+	}})
+	if err != nil {
+		t.Fatalf("encode join reply: %v", err)
+	}
+	return raw
+}
+
+func validSteerCommandPayload(id, runID string, commandSeq, coveredSeq int64) map[string]any {
+	return map[string]any{
+		"schema_version":   "symmetry.v2.run_command",
+		"id":               id,
+		"run_id":           runID,
+		"command_seq":      commandSeq,
+		"kind":             "steer",
+		"covered_room_seq": coveredSeq,
+		"payload": map[string]any{
+			"body":                 "steer!",
+			"target_agent_profile": "default",
+			"target_turn_id":       "turn-1",
+			"source_event_seq":     1,
+			"relayed_by_user_id":   "0193ad11-0000-7000-8000-000000000044",
+		},
+	}
+}
+
 func TestClientJoinsFromPersistedCursorAndAppliesSnapshot(t *testing.T) {
 	sink := &fakeSink{}
 	store := &fakeCursorStore{}
 	relay := NewRelay("room-1", store, sink)
 	relay.Restore(7, 2)
 
-	joinReply := []byte(`["1","1","workroom:room-1","phx_reply",{"status":"ok","response":{"schema_version":"symmetry.v2.workroom_join","mode":"snapshot","workroom_id":"0193ad10-0000-7000-8000-000000000001","cut_seq":9,"redaction_version":3,"active_turns":[],"snapshot":{"driver":null,"worktree_claim":null,"contract_revision":null,"plan":[],"gdd_stage":null,"recent_events":[],"finalized_turns":[]}}}]`)
+	joinReply := mustJoinReplyFrame(t, "workroom:room-1", "1", "0193ad10-0000-7000-8000-000000000001", 9, 4, 3)
 	liveEvent := []byte(`["1",null,"workroom:room-1","room:event",{"schema_version":"symmetry.v2.room_event","workroom_id":"0193ad10-0000-7000-8000-000000000001","seq":10,"id":"0193ad11-0000-7000-8000-000000000010","kind":"message","author_kind":"user","payload":{"body":"hello"},"occurred_at":"2026-12-10T10:00:00Z"}]`)
 	socket := &fakeSocket{messages: [][]byte{joinReply, liveEvent}}
 
@@ -114,13 +170,13 @@ func TestClientAcknowledgesCommandsOverTheSocket(t *testing.T) {
 	sessionDone := make(chan error, 1)
 	go func() { sessionDone <- client.session(ctx) }()
 	<-socket.outCh
-	socket.inCh <- []byte(`["1","1","workroom:room-1","phx_reply",{"status":"ok","response":{"schema_version":"symmetry.v2.workroom_join","mode":"snapshot","workroom_id":"0193ad10-0000-7000-8000-000000000001","cut_seq":0,"redaction_version":0,"active_turns":[],"snapshot":{"driver":null,"worktree_claim":null,"contract_revision":null,"plan":[],"gdd_stage":null,"recent_events":[],"finalized_turns":[]}}}]`)
+	socket.inCh <- mustJoinReplyFrame(t, "workroom:room-1", "1", "0193ad10-0000-7000-8000-000000000001", 0, 0, 0)
 	waitFor(t, 2*time.Second, func() bool { return client.currentChannel() != nil })
 
 	// Correlated ACK waits for the matching phx_reply frame (P1-07).
 	done := make(chan error, 1)
 	go func() {
-		done <- client.AckCommandOutcome(context.Background(), Command{RunID: "run-1", CommandSeq: 3, ID: "cmd-3"}, "applied")
+		done <- client.AckCommandOutcome(context.Background(), Command{RunID: "run-1", CommandSeq: 3, ID: "0193ad11-0000-7000-8000-000000000003"}, "applied")
 	}()
 	var ackFrame []any
 	select {
@@ -132,7 +188,7 @@ func TestClientAcknowledgesCommandsOverTheSocket(t *testing.T) {
 		t.Fatal("timed out waiting for ack frame")
 	}
 	ackRef, _ := ackFrame[1].(string)
-	socket.inCh <- []byte(`["1","` + ackRef + `","workroom:room-1","phx_reply",{"status":"ok","response":{}}]`)
+	socket.inCh <- []byte(`["1","` + ackRef + `","workroom:room-1","phx_reply",{"status":"ok","response":{"accepted":true,"command_id":"0193ad11-0000-7000-8000-000000000003"}}]`)
 	if err := <-done; err != nil {
 		t.Fatalf("ack: %v", err)
 	}
@@ -141,14 +197,14 @@ func TestClientAcknowledgesCommandsOverTheSocket(t *testing.T) {
 		t.Fatalf("event = %v", ackFrame[3])
 	}
 	payload := ackFrame[4].(map[string]any)
-	if payload["command_id"] != "cmd-3" || payload["command_seq"].(float64) != 3 || payload["outcome"] != "applied" ||
+	if payload["command_id"] != "0193ad11-0000-7000-8000-000000000003" || payload["command_seq"].(float64) != 3 || payload["outcome"] != "applied" ||
 		payload["claim_id"] != "0193ad11-0000-7000-8000-000000000033" || payload["generation"].(float64) != 1 || payload["runtime_epoch"].(float64) != 2 {
 		t.Fatalf("payload = %v", payload)
 	}
 
 	// Missing RunFence must fail closed instead of sending an unfenced ack.
 	client.RunFence = nil
-	if err := client.AckCommandOutcome(context.Background(), Command{RunID: "run-1", CommandSeq: 4, ID: "cmd-4"}, "applied"); err == nil {
+	if err := client.AckCommandOutcome(context.Background(), Command{RunID: "run-1", CommandSeq: 4, ID: "0193ad11-0000-7000-8000-000000000004"}, "applied"); err == nil {
 		t.Fatal("expected error when RunFence is missing")
 	}
 	cancel()
@@ -228,10 +284,14 @@ func TestClientSessionDispatchesCommandWithoutDeadlockingAckReadLoop(t *testing.
 	if len(joinReq) == 0 {
 		t.Fatal("empty join")
 	}
-	sock.inCh <- []byte(`["1","1","workroom:0193ad10-0000-7000-8000-000000000001","phx_reply",{"status":"ok","response":{"schema_version":"symmetry.v2.workroom_join","mode":"snapshot","workroom_id":"0193ad10-0000-7000-8000-000000000001","cut_seq":0,"redaction_version":0,"active_turns":[],"snapshot":{"driver":null,"worktree_claim":null,"contract_revision":null,"plan":[],"gdd_stage":null,"recent_events":[],"finalized_turns":[]}}}]`)
+	sock.inCh <- mustJoinReplyFrame(t, "workroom:0193ad10-0000-7000-8000-000000000001", "1", "0193ad10-0000-7000-8000-000000000001", 0, 0, 0)
 
 	// Push a live run:command while session's read loop is active.
-	sock.inCh <- []byte(`["1",null,"workroom:0193ad10-0000-7000-8000-000000000001","run:command",{"id":"0193ad11-0000-7000-8000-000000000099","run_id":"0193ad11-0000-7000-8000-000000000011","command_seq":1,"kind":"steer","covered_room_seq":1,"payload":{"body":"steer!"}}]`)
+	commandFrame, err := json.Marshal([]any{"1", nil, "workroom:0193ad10-0000-7000-8000-000000000001", "run:command", validSteerCommandPayload("0193ad11-0000-7000-8000-000000000099", "0193ad11-0000-7000-8000-000000000011", 1, 1)})
+	if err != nil {
+		t.Fatalf("encode command frame: %v", err)
+	}
+	sock.inCh <- commandFrame
 
 	select {
 	case cmd := <-executed:
@@ -256,12 +316,12 @@ func TestClientSessionDispatchesCommandWithoutDeadlockingAckReadLoop(t *testing.
 		t.Fatalf("expected run:command_ack, got %v", ackFrame[3])
 	}
 	ackRef := ackFrame[1].(string)
-	sock.inCh <- []byte(`["1","` + ackRef + `","workroom:0193ad10-0000-7000-8000-000000000001","phx_reply",{"status":"ok","response":{}}]`)
+	sock.inCh <- []byte(`["1","` + ackRef + `","workroom:0193ad10-0000-7000-8000-000000000001","phx_reply",{"status":"ok","response":{"accepted":true,"command_id":"0193ad11-0000-7000-8000-000000000099"}}]`)
 
 	// Verify malformed live tombstone is rejected strictly (P2-06).
 	sock.inCh <- []byte(`["1",null,"workroom:0193ad10-0000-7000-8000-000000000001","room:event",{"seq":1,"kind":"quarantined_tombstone"}]`)
 
-	err := <-sessionDone
+	err = <-sessionDone
 	if err == nil || errors.Is(err, io.EOF) {
 		t.Fatalf("expected strict validation error for malformed tombstone, got %v", err)
 	}
@@ -304,15 +364,16 @@ func TestClientSessionHandlesCommandBacklogOver128WithoutDeadlock(t *testing.T) 
 	go func() { sessionDone <- client.session(ctx) }()
 
 	<-sock.outCh // phx_join
-	sock.inCh <- []byte(`["1","1","workroom:` + roomID + `","phx_reply",{"status":"ok","response":{"schema_version":"symmetry.v2.workroom_join","mode":"snapshot","workroom_id":"` + roomID + `","cut_seq":0,"redaction_version":0,"active_turns":[],"snapshot":{"driver":null,"worktree_claim":null,"contract_revision":null,"plan":[],"gdd_stage":null,"recent_events":[],"finalized_turns":[]}}}]`)
+	sock.inCh <- mustJoinReplyFrame(t, "workroom:"+roomID, "1", roomID, 0, 0, 0)
 
 	// Flood 200 valid run:command frames in one burst (>128) BEFORE answering a single ACK!
 	for i := 1; i <= total; i++ {
 		cmdID := fmt.Sprintf("0193ad11-0000-7000-8000-%012d", i)
-		sock.inCh <- []byte(fmt.Sprintf(
-			`["1",null,"workroom:%s","run:command",{"id":"%s","run_id":"%s","command_seq":%d,"kind":"steer","covered_room_seq":%d,"payload":{"body":"cmd-%d"}}]`,
-			roomID, cmdID, runID, i, i, i,
-		))
+		raw, err := json.Marshal([]any{"1", nil, "workroom:" + roomID, "run:command", validSteerCommandPayload(cmdID, runID, int64(i), int64(i))})
+		if err != nil {
+			t.Fatalf("encode command %d: %v", i, err)
+		}
+		sock.inCh <- raw
 	}
 
 	acked := 0
@@ -327,7 +388,13 @@ func TestClientSessionHandlesCommandBacklogOver128WithoutDeadlock(t *testing.T) 
 				continue
 			}
 			ackRef := frame[1].(string)
-			sock.inCh <- []byte(`["1","` + ackRef + `","workroom:` + roomID + `","phx_reply",{"status":"ok","response":{}}]`)
+			ackPayload, _ := frame[4].(map[string]any)
+			cmdID, _ := ackPayload["command_id"].(string)
+			rawReply, _ := json.Marshal([]any{"1", ackRef, "workroom:" + roomID, "phx_reply", map[string]any{
+				"status":   "ok",
+				"response": map[string]any{"accepted": true, "command_id": cmdID},
+			}})
+			sock.inCh <- rawReply
 			acked++
 		case <-ctx.Done():
 			t.Fatalf("deadlocked/timed out under >128 backlog after %d/%d ACKs", acked, total)
@@ -526,7 +593,7 @@ func TestHeartbeatPrunesStalePullRefEntries(t *testing.T) {
 }
 
 func TestClientSessionExitsPromptlyOnContextCancel(t *testing.T) {
-	sock := newScriptedSocket([]byte(`["1","1","workroom:room-1","phx_reply",{"status":"ok","response":{"schema_version":"symmetry.v2.workroom_join","mode":"snapshot","workroom_id":"0193ad10-0000-7000-8000-000000000001","cut_seq":0,"redaction_version":0,"active_turns":[],"snapshot":{"driver":null,"worktree_claim":null,"contract_revision":null,"plan":[],"gdd_stage":null,"recent_events":[],"finalized_turns":[]}}}]`))
+	sock := newScriptedSocket(mustJoinReplyFrame(t, "workroom:room-1", "1", "0193ad10-0000-7000-8000-000000000001", 0, 0, 0))
 	client := NewClient("http://127.0.0.1:4000", "tok", "room-1", nil, func(context.Context, string, []string, http.Header) (Socket, error) {
 		return sock, nil
 	})
@@ -594,10 +661,11 @@ func TestClientSessionDefersCommandOverflowAndDrainsBacklog(t *testing.T) {
 	commands := make([]backlogCommand, 0, total)
 	for index := 1; index <= total; index++ {
 		id := fmt.Sprintf("0193ad11-0000-8000-8000-%012d", index)
-		payload := json.RawMessage(fmt.Sprintf(
-			`{"id":"%s","run_id":"%s","command_seq":%d,"kind":"steer","covered_room_seq":%d,"payload":{"body":"cmd-%d"}}`,
-			id, runID, index, index, index,
-		))
+		rawPayload, err := json.Marshal(validSteerCommandPayload(id, runID, int64(index), int64(index)))
+		if err != nil {
+			t.Fatalf("encode command %d: %v", index, err)
+		}
+		payload := json.RawMessage(rawPayload)
 		frame := []byte(`["1",null,"workroom:` + roomID + `","run:command",` + string(payload) + `]`)
 		commands = append(commands, backlogCommand{id: id, frame: frame, payload: payload})
 	}
@@ -649,24 +717,8 @@ func TestClientSessionDefersCommandOverflowAndDrainsBacklog(t *testing.T) {
 	_ = json.Unmarshal(joinFrame[0], &joinRef)
 	_ = json.Unmarshal(joinFrame[2], &topic)
 	joinReply, err := json.Marshal([]any{joinRef, joinRef, topic, "phx_reply", map[string]any{
-		"status": "ok",
-		"response": map[string]any{
-			"schema_version":    "symmetry.v2.workroom_join",
-			"mode":              "snapshot",
-			"workroom_id":       roomID,
-			"cut_seq":           0,
-			"redaction_version": 0,
-			"active_turns":      []any{},
-			"snapshot": map[string]any{
-				"driver":            nil,
-				"worktree_claim":    nil,
-				"contract_revision": nil,
-				"plan":              []any{},
-				"gdd_stage":         nil,
-				"recent_events":     []any{},
-				"finalized_turns":   []any{},
-			},
-		},
+		"status":   "ok",
+		"response": validJoinSnapshotResponse(roomID, 0, 0, 0),
 	}})
 	if err != nil {
 		t.Fatalf("encode join reply: %v", err)

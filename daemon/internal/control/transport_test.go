@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/wxxb789/symmetry/daemon/internal/contractfake"
@@ -29,13 +30,19 @@ func TestClientEnforcesContractAtTheSeam(t *testing.T) {
 		"token_expires_at": "2027-03-09T14:06:02Z",
 	})
 	fake.HandleJSON(http.MethodPost, "/api/v2/runs/0193ad11-0000-7000-8000-000000000011/turns", "start-turn-request", http.StatusOK, map[string]any{
-		"replayed":          false,
-		"run_id":            "0193ad11-0000-7000-8000-000000000011",
-		"turn_id":           "turn-1",
-		"observed_room_seq": 0,
+		"replayed":            false,
+		"run_id":              "0193ad11-0000-7000-8000-000000000011",
+		"turn_id":             "turn-1",
+		"observed_room_seq":   0,
+		"room_seq":            0,
+		"state_version":       0,
+		"redaction_version":   0,
+		"canonical_seed_json": "{}",
+		"seed_sha256":         "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
 	})
 	fake.HandleJSON(http.MethodPut, "/api/v2/runs/0193ad11-0000-7000-8000-000000000011/steer/0193ad11-0000-7000-8000-000000000022/unapplied", "steer-unapplied-request", http.StatusOK, map[string]any{
 		"replayed":      false,
+		"outcome":       "not_applied_proven",
 		"disposition":   "wake",
 		"command_state": "rejected",
 	})
@@ -77,9 +84,9 @@ func TestClientEnforcesContractAtTheSeam(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("start turn: %v", err)
 	}
-	if err := client.SteerUnapplied(context.Background(), "run-token", "0193ad11-0000-7000-8000-000000000011", "0193ad11-0000-7000-8000-000000000022", SteerUnappliedRequest{
+	if _, err := client.SteerUnapplied(context.Background(), "run-token", "0193ad11-0000-7000-8000-000000000011", "0193ad11-0000-7000-8000-000000000022", SteerUnappliedRequest{
 		TurnID:       "turn-1",
-		Status:       "rejected",
+		Status:       "not_applied_proven",
 		RuntimeEpoch: 2,
 		ClaimID:      "0193ad11-0000-7000-8000-000000000033",
 		Generation:   1,
@@ -243,7 +250,12 @@ func TestScrubbingBoundaryAppliesToContentBearingBodies(t *testing.T) {
 	defer fake.Close()
 	fake.HandleJSON(http.MethodPut, path, "diff-projection-request", http.StatusOK, map[string]any{
 		"task_id": taskID,
-		"diff":    map[string]any{"branch": "main"},
+		"diff": map[string]any{
+			"branch":        "main",
+			"head":          "0123456789012345678901234567890123456789",
+			"dirty":         false,
+			"changed_paths": 0,
+		},
 	})
 
 	client, err := New(fake.URL())
@@ -452,4 +464,82 @@ func TestUnreadableSuccessResponsesAreAmbiguousButPreSendFailuresAreNot(t *testi
 			t.Fatalf("pre-send schema failure must not be ambiguous: %v", err)
 		}
 	})
+}
+
+func TestSteerHTTPReceiptsAreIdempotentWithInstanceToken(t *testing.T) {
+	fake, err := contractfake.New()
+	if err != nil {
+		t.Fatalf("fake control: %v", err)
+	}
+	defer fake.Close()
+	const (
+		runID = "0193ad11-0000-7000-8000-000000000011"
+		cmdB  = "0193ad11-0000-7000-8000-000000000022"
+		cmdB2 = "0193ad11-0000-7000-8000-000000000023"
+		cmdB3 = "0193ad11-0000-7000-8000-000000000024"
+		claim = "0193ad11-0000-7000-8000-000000000033"
+	)
+	var appliedCalls atomic.Int32
+	fake.Handle(http.MethodPut, "/api/v2/runs/"+runID+"/steer/"+cmdB+"/applied", "steer-applied-request", func(contractfake.Request) (int, []byte) {
+		replayed := appliedCalls.Add(1) > 1
+		raw, _ := json.Marshal(map[string]any{
+			"replayed": replayed, "command_id": cmdB, "seq": 4, "advanced": true, "outcome": "applied",
+		})
+		return http.StatusOK, raw
+	})
+	fake.HandleJSON(http.MethodPut, "/api/v2/runs/"+runID+"/steer/"+cmdB2+"/unapplied", "steer-unapplied-request", http.StatusOK, map[string]any{
+		"replayed": false, "outcome": "not_applied_proven", "disposition": "wake", "command_state": "rejected",
+	})
+	fake.HandleJSON(http.MethodPut, "/api/v2/runs/"+runID+"/steer/"+cmdB3+"/unapplied", "steer-unapplied-request", http.StatusOK, map[string]any{
+		"replayed": true, "outcome": "unknown", "disposition": "steer_unknown", "command_state": "unknown",
+	})
+
+	client, err := New(fake.URL())
+	if err != nil {
+		t.Fatalf("client: %v", err)
+	}
+	ctx := context.Background()
+	applied := SteerAppliedRequest{TurnID: "turn-1", CoveredRoomSeq: 9, RuntimeEpoch: 2, ClaimID: claim, Generation: 1}
+	first, err := client.AckSteerApplied(ctx, "sym_inst_restart_token", runID, cmdB, applied)
+	if err != nil || first.Replayed || first.Seq != 4 || first.Outcome != "applied" {
+		t.Fatalf("first applied: receipt=%+v err=%v", first, err)
+	}
+	second, err := client.AckSteerApplied(ctx, "sym_inst_restart_token", runID, cmdB, applied)
+	if err != nil || !second.Replayed || second.CommandID != cmdB {
+		t.Fatalf("duplicate applied replay: receipt=%+v err=%v", second, err)
+	}
+	proven, err := client.SteerUnapplied(ctx, "sym_inst_restart_token", runID, cmdB2, SteerUnappliedRequest{
+		TurnID: "turn-1", Status: "not_applied_proven", RuntimeEpoch: 2, ClaimID: claim, Generation: 1,
+	})
+	if err != nil || proven.Outcome != "not_applied_proven" || proven.Disposition != "wake" {
+		t.Fatalf("not_applied_proven: receipt=%+v err=%v", proven, err)
+	}
+	unknown, err := client.SteerUnapplied(ctx, "sym_inst_restart_token", runID, cmdB3, SteerUnappliedRequest{
+		TurnID: "turn-1", Status: "unknown", RuntimeEpoch: 2, ClaimID: claim, Generation: 1,
+	})
+	if err != nil || unknown.Outcome != "unknown" || unknown.Disposition != "steer_unknown" {
+		t.Fatalf("unknown: receipt=%+v err=%v", unknown, err)
+	}
+	if violations := fake.Violations(); len(violations) != 0 {
+		t.Fatalf("contract violations: %v", violations)
+	}
+	requests := fake.Requests()
+	if len(requests) != 4 {
+		t.Fatalf("requests = %d, want 4", len(requests))
+	}
+	for _, request := range requests {
+		if request.Header.Get("authorization") != "Bearer sym_inst_restart_token" {
+			t.Fatalf("steer replay token = %q", request.Header.Get("authorization"))
+		}
+		var body map[string]any
+		if err := json.Unmarshal(request.Body, &body); err != nil {
+			t.Fatalf("decode steer request: %v", err)
+		}
+		if body["claim_id"] != claim || body["turn_id"] != "turn-1" || body["runtime_epoch"].(float64) != 2 {
+			t.Fatalf("steer request missing fence/turn fields: %s", request.Body)
+		}
+	}
+	if body := string(requests[0].Body); !strings.Contains(body, `"covered_room_seq":9`) {
+		t.Fatalf("applied request missing covered_room_seq: %s", body)
+	}
 }

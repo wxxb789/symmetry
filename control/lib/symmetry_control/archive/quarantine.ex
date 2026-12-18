@@ -22,6 +22,7 @@ defmodule SymmetryControl.Archive.Quarantine do
   alias SymmetryControl.Archive.Scope
   alias SymmetryControl.Archive.UUID
   alias SymmetryControl.Repo
+  alias SymmetryControl.Workrooms.Notify
 
   @type result :: {:ok, map()} | {:error, :forbidden | :project_not_found | :invalid}
 
@@ -39,15 +40,17 @@ defmodule SymmetryControl.Archive.Quarantine do
       #    `run -> credential -> lease` order matching `Credentials.fetch`; if this process
       #    crashes after redaction commit, Oban drains the durable pending remediation record.
       with {:ok, {core, remediation_plan}} <-
-             Repo.transaction(fn -> quarantine_core_tx(team_id, project_ids, turn_ids, request["credential_names"]) end),
-           {:ok, remediation} <-
-             apply_remediation(remediation_plan.remediation_id) do
-        {:ok,
-         Map.merge(core, %{
-           "rotation_flagged" => remediation.flagged_count > 0,
-           "flagged_credential_ids" => remediation.credential_ids,
-           "revoked_lease_count" => remediation.revoked_lease_count
-         })}
+             Repo.transaction(fn -> quarantine_core_tx(team_id, project_ids, turn_ids, request["credential_names"]) end) do
+        notify_previews_for_turns(turn_ids)
+
+        with {:ok, remediation} <- apply_remediation(remediation_plan.remediation_id) do
+          {:ok,
+           Map.merge(core, %{
+             "rotation_flagged" => remediation.flagged_count > 0,
+             "flagged_credential_ids" => remediation.credential_ids,
+             "revoked_lease_count" => remediation.revoked_lease_count
+           })}
+        end
       end
     end
   end
@@ -115,7 +118,10 @@ defmodule SymmetryControl.Archive.Quarantine do
                Repo.rollback(:not_found)
            end
          end) do
-      {:ok, result} -> {:ok, result}
+      {:ok, result} ->
+        notify_previews_for_credentials(result.credential_ids)
+        {:ok, result}
+
       {:error, reason} -> {:error, reason}
     end
   end
@@ -485,6 +491,7 @@ defmodule SymmetryControl.Archive.Quarantine do
         UPDATE workrooms
         SET room_seq = GREATEST(room_seq, $2),
             redaction_version = $3,
+            state_version = state_version + 1,
             updated_at = now()
         WHERE id = $1::uuid
         """,
@@ -515,6 +522,42 @@ defmodule SymmetryControl.Archive.Quarantine do
       """,
       [workroom_uuid, seq, kind, payload]
     )
+  end
+
+  defp notify_previews_for_turns(turn_ids) do
+    case Repo.query!(
+           "SELECT DISTINCT workroom_id::text FROM room_events WHERE archive_turn_id = ANY($1::uuid[])",
+           [UUID.dump_all(turn_ids)]
+         ) do
+      %{rows: rows} ->
+        Enum.each(rows, fn [room_id] ->
+          Notify.room_state(room_id)
+          Notify.invalidate_previews(room_id, %{})
+        end)
+    end
+
+    :ok
+  end
+
+  defp notify_previews_for_credentials([]), do: :ok
+
+  defp notify_previews_for_credentials(credential_ids) do
+    dumped = Enum.map(credential_ids, &SymmetryControl.UUID.dump/1)
+
+    %{rows: rows} =
+      Repo.query!(
+        """
+        SELECT DISTINCT e.workroom_id::text
+        FROM runs r
+        JOIN execution_requests e ON e.id = r.execution_request_id
+        JOIN team_credential_grants g ON g.run_id = r.id
+        WHERE g.team_credential_id = ANY($1::uuid[])
+        """,
+        [dumped]
+      )
+
+    Enum.each(rows, fn [room_id] -> Notify.invalidate_previews(room_id, %{}) end)
+    :ok
   end
 
   defp remediate_credentials_tx(team_id, affected_projects, turn_ids, matched_ids) do

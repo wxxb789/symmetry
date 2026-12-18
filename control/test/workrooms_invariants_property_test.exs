@@ -525,7 +525,7 @@ defmodule SymmetryControl.Workrooms.InvariantsPropertyTest do
         generation: world.run1.generation,
         runtime_epoch: 0,
         turn_id: model.active_turn,
-        status: "receipt_unknown"
+        status: "unknown"
       })
 
     assert receipt.disposition == "steer_unknown"

@@ -27,6 +27,7 @@ defmodule SymmetryControl.Workrooms.Query do
     :project_id,
     :task_id,
     :room_seq,
+    :state_version,
     :redaction_version,
     :epoch_id,
     :epoch_kind,
@@ -53,12 +54,9 @@ defmodule SymmetryControl.Workrooms.Query do
   def join(workroom_id, credential, after_seq, redaction_version) do
     with {:ok, after_cursor} <- non_negative(after_seq),
          {:ok, client_version} <- non_negative(redaction_version) do
-      # Serialize projection readers per workroom via advisory lock + durable PG sequence
-      # BEFORE fixing the repeatable-read snapshot so projection_version strictly orders
-      # snapshots across concurrent readers and Control restarts (P1-05, P2-02).
-      case ordered_projection_read(workroom_id, fn projection_version ->
+      case consistent_read(fn ->
              case authorized_room(workroom_id, credential) do
-               {:ok, room} -> join_room_consistent(room, after_cursor, client_version, projection_version)
+               {:ok, room} -> join_room_consistent(room, after_cursor, client_version)
                {:error, reason} -> Repo.rollback(reason)
              end
            end) do
@@ -68,7 +66,7 @@ defmodule SymmetryControl.Workrooms.Query do
     end
   end
 
-  defp join_room_consistent(room, after_cursor, client_version, projection_version) do
+  defp join_room_consistent(room, after_cursor, client_version) do
     cut = room.room_seq
 
     mode =
@@ -81,8 +79,8 @@ defmodule SymmetryControl.Workrooms.Query do
       end
 
     case mode do
-      :snapshot -> snapshot_payload(room, cut, projection_version)
-      :delta -> delta_payload(room, after_cursor, cut, projection_version)
+      :snapshot -> snapshot_payload(room, cut)
+      :delta -> delta_payload(room, after_cursor, cut)
     end
   end
 
@@ -120,71 +118,6 @@ defmodule SymmetryControl.Workrooms.Query do
     end
   end
 
-  @doc """
-  Runs `fun.(projection_version)` under the per-workroom projection lock with a version
-  allocated BEFORE its repeatable-read snapshot, so every observation made inside `fun`
-  (joins, `room:state_updated`, live turn starts, Diff readbacks) is totally ordered by
-  `projection_version` against every other ordered read of the same workroom (P2-02).
-
-  `row_locks: true` is for callbacks that take their own row locks (`FOR KEY SHARE` in
-  `Fence.verify_stream!/3`): PostgreSQL rejects those inside a `READ ONLY` transaction, so
-  that snapshot is requested as a read-write `REPEATABLE READ` transaction instead.
-  """
-  @spec ordered_projection_read(String.t(), (pos_integer() -> term()), keyword()) :: {:ok, term()} | {:error, term()}
-  def ordered_projection_read(workroom_id, fun, opts \\ []) do
-    if Repo.config()[:pool] == Sandbox or Repo.in_transaction?() do
-      Repo.transaction(fn ->
-        Repo.query!("SELECT pg_advisory_xact_lock($1)", [projection_lock_key(workroom_id)])
-        version = next_projection_version()
-        fun.(version)
-      end)
-    else
-      ordered_projection_snapshot(workroom_id, fun, opts)
-    end
-  end
-
-  @doc false
-  # The production snapshot: a session advisory lock over a `SET TRANSACTION`-pinned
-  # repeatable-read transaction, so `projection_version` is allocated before the snapshot and
-  # every ordered read of one workroom serializes. Public so the isolation request itself can be
-  # verified on a real (non-sandbox) connection; sandbox callers must use the nested form above.
-  @spec ordered_projection_snapshot(String.t(), (pos_integer() -> term()), keyword()) :: {:ok, term()} | {:error, term()}
-  def ordered_projection_snapshot(workroom_id, fun, opts \\ []) do
-    lock_key = projection_lock_key(workroom_id)
-
-    Repo.checkout(fn ->
-      Repo.query!("SELECT pg_advisory_lock($1)", [lock_key])
-
-      try do
-        version = next_projection_version()
-
-        Repo.transaction(fn ->
-          Repo.query!(snapshot_isolation(opts))
-          fun.(version)
-        end)
-      after
-        try do
-          Repo.query!("SELECT pg_advisory_unlock($1)", [lock_key])
-        rescue
-          _ -> :ok
-        end
-      end
-    end)
-  end
-
-  defp snapshot_isolation(opts) do
-    if Keyword.get(opts, :row_locks, false) do
-      "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ WRITE"
-    else
-      "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY"
-    end
-  end
-
-  defp projection_lock_key(workroom_id) do
-    <<key::signed-64, _::binary>> = :crypto.hash(:sha256, "workroom_projection:" <> to_string(workroom_id))
-    key
-  end
-
   defp authorized_room(workroom_id, credential) do
     case room(workroom_id) do
       nil -> {:error, :workroom_not_found}
@@ -192,7 +125,7 @@ defmodule SymmetryControl.Workrooms.Query do
     end
   end
 
-  defp snapshot_payload(room, cut, projection_version) do
+  defp snapshot_payload(room, cut) do
     recent =
       room.id
       |> EventLog.list(before_seq: cut + 1, limit: @snapshot_events)
@@ -202,21 +135,23 @@ defmodule SymmetryControl.Workrooms.Query do
       "schema_version" => "symmetry.v2.workroom_join",
       "mode" => "snapshot",
       "workroom_id" => room.id,
-      "cut_seq" => cut,
+      "room_seq" => cut,
+      "state_version" => room.state_version,
       "redaction_version" => room.redaction_version,
       "active_turns" => EventLog.active_turns(room.id),
-      "snapshot" => inspector(room, recent, projection_version)
+      "snapshot" => inspector(room, recent)
     }
   end
 
-  defp delta_payload(room, after_cursor, cut, projection_version) do
-    projection = build_room_projection(room, projection_version)
+  defp delta_payload(room, after_cursor, cut) do
+    projection = build_room_projection(room)
 
     %{
       "schema_version" => "symmetry.v2.workroom_join",
       "mode" => "delta",
       "workroom_id" => room.id,
-      "cut_seq" => cut,
+      "room_seq" => cut,
+      "state_version" => room.state_version,
       "redaction_version" => room.redaction_version,
       "active_turns" => EventLog.active_turns(room.id),
       "events" =>
@@ -227,9 +162,9 @@ defmodule SymmetryControl.Workrooms.Query do
     }
   end
 
-  defp inspector(room, recent, projection_version) do
+  defp inspector(room, recent) do
     task = task_for_room(room)
-    projection = build_room_projection_for_task(room, task, projection_version)
+    projection = build_room_projection_for_task(room, task)
 
     %{
       "driver" => driver(task),
@@ -243,18 +178,18 @@ defmodule SymmetryControl.Workrooms.Query do
       "artifacts" => pinned_artifacts(task),
       "recent_events" => recent,
       "finalized_turns" => EventLog.finalized_turns(room.id),
-      "latest_switch" => projection["latest_switch"],
-      "projection_version" => projection_version
+      "latest_switch" => projection["latest_switch"]
     }
   end
 
-  defp build_room_projection(room, projection_version) do
-    build_room_projection_for_task(room, task_for_room(room), projection_version)
+  defp build_room_projection(room) do
+    build_room_projection_for_task(room, task_for_room(room))
   end
 
-  defp build_room_projection_for_task(room, task, projection_version) do
+  defp build_room_projection_for_task(room, task) do
     %{
-      "projection_version" => projection_version,
+      "state_version" => room.state_version,
+      "driver" => driver(task),
       "worktree_claim" => worktree_claim(task),
       "active_runs" => active_runs(room.id),
       "gdd_stage" => gdd_stage(task),
@@ -266,36 +201,25 @@ defmodule SymmetryControl.Workrooms.Query do
   end
 
   @doc """
-  Allocates a durable, restart-safe monotonically increasing projection version
-  from PostgreSQL (`workroom_projection_seq`) so projection frames and `run:turn_started`
-  share one cross-restart, cross-node ordering baseline (P1-05, P2-02).
-  """
-  @spec next_projection_version() :: pos_integer()
-  def next_projection_version do
-    %{rows: [[seq]]} = Repo.query!("SELECT nextval('workroom_projection_seq')")
-    seq
-  end
-
-  @doc """
   Broadcasts authoritative live room projection updates (`worktree_claim`,
-  `active_runs`, `gdd_stage`, `plan`, `diff`, `pending_approvals`, `active_turns`)
-  built inside one consistent read snapshot with a monotonically ordered
-  `projection_version` over `workroom:<id>` so already-open clients
-  stay authoritative without refreshing or falling back to one-shot HTTP reads (P1-05, P2-02).
+  `active_runs`, `gdd_stage`, `plan`, `diff`, `pending_approvals`, `active_turns`,
+  `driver`) built inside one consistent read snapshot with the committed
+  `state_version`, `room_seq`, and `redaction_version`.
   """
   @spec room_state_projection(String.t()) :: {:ok, map()} | :none
   def room_state_projection(workroom_id) when is_binary(workroom_id) do
-    case ordered_projection_read(workroom_id, fn version ->
+    case consistent_read(fn ->
            case room(workroom_id) do
              nil ->
                nil
 
              room ->
-               projection = build_room_projection(room, version)
+               projection = build_room_projection(room)
 
                Map.merge(projection, %{
                  "workroom_id" => room.id,
-                 "cut_seq" => room.room_seq,
+                 "room_seq" => room.room_seq,
+                 "redaction_version" => room.redaction_version,
                  "active_turns" => EventLog.active_turns(room.id)
                })
            end
@@ -621,11 +545,27 @@ defmodule SymmetryControl.Workrooms.Query do
         "run_id" => UUID.string(row.run_id),
         "turn_id" => row.turn_id,
         "status" => row.status,
-        "payload" => row.payload || %{},
+        "payload" => bounded_approval_payload(row.payload || %{}),
         "requested_at" => if(row.requested_at, do: DateTime.to_iso8601(row.requested_at))
       }
     end)
   end
+
+  defp bounded_approval_payload(payload) when is_map(payload) do
+    %{}
+    |> maybe_put_approval("tool_name", payload["tool_name"], 128)
+    |> maybe_put_approval("tool", payload["tool"], 128)
+    |> maybe_put_approval("command", payload["command"], 512)
+    |> maybe_put_approval("summary", payload["summary"], 512)
+  end
+
+  defp bounded_approval_payload(_), do: %{}
+
+  defp maybe_put_approval(map, key, value, limit) when is_binary(value) and value != "" do
+    Map.put(map, key, Text.truncate_utf8_bytes(value, limit))
+  end
+
+  defp maybe_put_approval(map, _key, _value, _limit), do: map
 
   defp worktree_diff(nil), do: nil
   defp worktree_diff(task), do: worktree_diff_projection(task.worktree_id)

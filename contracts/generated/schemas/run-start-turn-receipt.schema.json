@@ -19,50 +19,39 @@
       "minimum": 0,
       "maximum": 9007199254740991
     },
-    "authorized": {
-      "type": "boolean"
+    "room_seq": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991
+    },
+    "state_version": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991
     },
     "redaction_version": {
       "type": "integer",
       "minimum": 0,
       "maximum": 9007199254740991
     },
-    "dispatched_redaction_version": {
-      "anyOf": [
-        {
-          "type": "integer"
-        },
-        {
-          "type": "null"
-        }
-      ],
-      "minimum": 0,
-      "maximum": 9007199254740991
-    },
-    "dispatched_at": {
-      "anyOf": [
-        {
-          "$ref": "timestamp.schema.json"
-        },
-        {
-          "type": "null"
-        }
-      ],
-      "unevaluatedProperties": false
-    },
     "canonical_seed_json": {
       "type": "string"
     },
     "seed_sha256": {
       "type": "string",
-      "pattern": "^([0-9a-f]{64}|)$"
+      "pattern": "^[0-9a-f]{64}$"
     }
   },
   "required": [
     "replayed",
     "run_id",
     "turn_id",
-    "observed_room_seq"
+    "observed_room_seq",
+    "room_seq",
+    "state_version",
+    "redaction_version",
+    "canonical_seed_json",
+    "seed_sha256"
   ],
   "additionalProperties": false
 }

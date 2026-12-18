@@ -1,8 +1,8 @@
 {
-  "runtime_id": "0193ad20-1234-7abc-8def-0123456789ab",
-  "runtime_epoch": 0,
   "run_id": "0193ad20-1234-7abc-8def-0123456789ab",
   "generation": 1,
-  "claim_id": "0193ad20-1234-7abc-8def-0123456789ab",
-  "lease_token": "a"
+  "claim_id": "0193ad20-1234-7abc-8def-0123456789ac",
+  "runtime_epoch": 0,
+  "lease_token": "a",
+  "instance_id": "0193ad20-1234-7abc-8def-0123456789ad"
 }

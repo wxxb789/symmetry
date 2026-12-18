@@ -18,7 +18,12 @@ config :symmetry_control, SymmetryControl.Repo,
   port: String.to_integer(System.get_env("POSTGRES_PORT", "5432")),
   database: System.get_env("POSTGRES_DB", "symmetry_control_test") <> System.get_env("MIX_TEST_PARTITION", ""),
   pool: Ecto.Adapters.SQL.Sandbox,
-  pool_size: min(max(System.schedulers_online() * 2, 32), 90)
+  pool_size: min(max(System.schedulers_online() * 2, 32), 90),
+  # Tasks inside one sandbox test share the owner's single connection, so concurrent
+  # workroom tests serialize legitimate checkouts; the 50 ms default queue target drops
+  # them instead of waiting. Keep the production defaults outside the test pool.
+  queue_target: 5_000,
+  queue_interval: 5_000
 
 config :symmetry_control, SymmetryControlWeb.Endpoint,
   http: [ip: {127, 0, 0, 1}, port: 4002],

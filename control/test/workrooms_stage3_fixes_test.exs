@@ -11,9 +11,9 @@ defmodule SymmetryControl.Workrooms.Stage3FixesTest do
   alias SymmetryControl.Repo
   alias SymmetryControl.Workrooms.Admission
   alias SymmetryControl.Workrooms.Approvals
-  alias SymmetryControl.Workrooms.ChunkTracker
   alias SymmetryControl.Workrooms.Driver
   alias SymmetryControl.Workrooms.Messages
+  alias SymmetryControl.Workrooms.Notify
   alias SymmetryControl.Workrooms.Query
   alias SymmetryControl.Workrooms.SnapshotRelay
   alias SymmetryControl.Workrooms.Steering
@@ -54,7 +54,7 @@ defmodule SymmetryControl.Workrooms.Stage3FixesTest do
     }
   end
 
-  test "P1-05 & P2-01: credential class scope on join and room-scoped task commands", ctx do
+  test "P1-05 & P2-01: credential class scope on join and retired task channel commands", ctx do
     run_a = run(ctx.inst_a, ctx.alice, ctx.room_a, %{task_id: ctx.task_a})
 
     # Run token for room A cannot join room B.
@@ -70,7 +70,7 @@ defmodule SymmetryControl.Workrooms.Stage3FixesTest do
 
     assert {:error, :unauthorized} = Query.join(ctx.room_a, recall_cred, 0, 0)
 
-    # On Room A channel, sending Room B's task_id fails closed with task_room_mismatch (P2-01).
+    # Browser task commands with HTTP twins are retired from the channel.
     {_s, raw_token} = session_token(ctx.bob)
     {:ok, cred} = Accounts.authenticate_session(raw_token)
     {:ok, grant} = Accounts.create_ws_grant(cred)
@@ -80,7 +80,7 @@ defmodule SymmetryControl.Workrooms.Stage3FixesTest do
 
     {:ok, _reply, channel} =
       Phoenix.ChannelTest.join(socket, "workroom:" <> ctx.room_a, %{
-        "protocol_version" => "2.0.0",
+        "protocol_version" => "2.1.0",
         "after_seq" => 0,
         "redaction_version" => 0
       })
@@ -93,7 +93,7 @@ defmodule SymmetryControl.Workrooms.Stage3FixesTest do
         "client_command_id" => "take-driver-cross-room"
       })
 
-    assert_reply ref, :error, %{error: "task_room_mismatch"}
+    assert_reply ref, :error, %{error: "unknown_event"}
   end
 
   test "P1-08: driver approval emits approve_tool command and expires on terminal/switch", ctx do
@@ -677,7 +677,7 @@ defmodule SymmetryControl.Workrooms.Stage3FixesTest do
            )
   end
 
-  test "R8 fixes: exact 6-field stop-proof receipt_id match, rolling_back reservation fence, and hold_stale_reply ChunkTracker barrier",
+  test "R8 fixes: exact 6-field stop-proof receipt_id match, rolling_back reservation fence, and hold_stale_reply settles via events/state_version",
        ctx do
     run_a = run(ctx.inst_a, ctx.alice, ctx.room_a, %{task_id: ctx.task_a})
     claim(ctx.inst_a, ctx.wt_a, run_a)
@@ -759,12 +759,12 @@ defmodule SymmetryControl.Workrooms.Stage3FixesTest do
     refute WriterLock.reserved?(ctx.inst_a.id, wt_r)
     refute WriterLock.reserved?(ctx.inst_b.id, ctx.wt_b)
 
-    # P2-03: hold_stale_reply settles through ChunkTracker's ordered publication barrier!
+    # hold_stale_reply broadcasts its terminal held_draft event and room:state_updated.
     r_hold = run(ctx.inst_b, ctx.bob, ctx.room_b, %{task_id: ctx.task_b})
     claim(ctx.inst_b, ctx.wt_b, r_hold)
     turn_hold = start_turn(r_hold)
-    stream_key = {ctx.room_b, r_hold.run_id, turn_hold.turn_id}
-    {:ok, _} = ChunkTracker.advance(stream_key, "prod-1", 1, self())
+    Notify.subscribe(ctx.room_b)
+    before_version = Repo.one(from(w in "workrooms", where: w.id == type(^ctx.room_b, :binary_id), select: w.state_version))
     {:ok, _} = Messages.post_message(ctx.room_b, user_credential(ctx.bob), %{body: "bump", client_msg_id: "hb-1"})
 
     {:ok, _held} =
@@ -776,7 +776,19 @@ defmodule SymmetryControl.Workrooms.Stage3FixesTest do
         body: "stale draft"
       })
 
-    assert ChunkTracker.publish_chunk(ctx.room_b, stream_key, %{text: "late"}) == :settled
+    assert_receive %Phoenix.Socket.Broadcast{
+                     event: "room:event",
+                     payload: %{event: %{"kind" => "held_draft"}}
+                   },
+                   1_000
+
+    assert_receive %Phoenix.Socket.Broadcast{
+                     event: "room:state_updated",
+                     payload: %{"state_version" => state_version, "active_turns" => []}
+                   },
+                   1_000
+
+    assert state_version > before_version
 
     # P1-01: Control fences PUT /tasks/:task_id/diff by run_id — stale prior writer A's
     # delayed PUT MUST be rejected once replacement writer B owns the task worktree!

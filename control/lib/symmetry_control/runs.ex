@@ -24,8 +24,9 @@ defmodule SymmetryControl.Runs do
   alias SymmetryControl.Repo
   alias SymmetryControl.UUID
   alias SymmetryControl.Workrooms.Approvals
-  alias SymmetryControl.Workrooms.ChunkTracker
   alias SymmetryControl.Workrooms.Notify
+  alias SymmetryControl.Workrooms.Query
+  alias SymmetryControl.Workrooms.StateVersion
   alias SymmetryControl.Worktrees.WriterLock
 
   @type receipt_error ::
@@ -91,7 +92,8 @@ defmodule SymmetryControl.Runs do
     case result do
       {:ok, {status, r, approval_events, room_id}} ->
         if is_binary(room_id) do
-          ChunkTracker.settle_run(room_id, run_id, approval_events)
+          Notify.events(approval_events)
+          Notify.invalidate_previews(room_id, %{run_id: run_id})
           Notify.room_state(room_id)
         else
           Notify.events(approval_events)
@@ -127,6 +129,7 @@ defmodule SymmetryControl.Runs do
     case updated do
       1 ->
         approval_events = expire_pending_approvals!(room, run.id)
+        if room, do: StateVersion.bump!(room.id)
         propagate_run_outcome_to_sessions!(locked_session_ids, body["state"])
         accepted = %{run | terminal_transition_id: transition_id, state: body["state"], terminal_body_sha256: digest}
         {:accepted, receipt(accepted, false), approval_events}
@@ -258,7 +261,8 @@ defmodule SymmetryControl.Runs do
           # P1-08: Lease expiry observed in the run lifecycle itself expires pending approvals
           # durably even when zero Phoenix Channels are open.
           approval_events = expire_pending_approvals!(fence.room, fence.run.id)
-          {:lease_expired, approval_events}
+          if fence.room && approval_events != [], do: StateVersion.bump!(fence.room.id)
+          {:lease_expired, fence.room && fence.room.id, approval_events}
         else
           authorize_progress!(fence.run, fence.request, fence.lease)
           apply_progress(fence.run, attrs)
@@ -270,7 +274,12 @@ defmodule SymmetryControl.Runs do
       {:ok, {:ok, _events}} ->
         {:ok, :ok}
 
-      {:ok, {:lease_expired, approval_events}} ->
+      {:ok, {:lease_expired, room_id, approval_events}} ->
+        if is_binary(room_id) do
+          Notify.invalidate_previews(room_id, %{run_id: run_id})
+          Notify.room_state(room_id)
+        end
+
         Notify.events(approval_events)
         {:error, :lease_expired}
 
@@ -420,12 +429,19 @@ defmodule SymmetryControl.Runs do
 
               WriterLock.clear_on_stop_proof!(claim, from_run_uuid)
 
+              Query.room_ids_for_worktree(instance_id, UUID.string(worktree_uuid))
+              |> Enum.each(&StateVersion.bump!/1)
+
               {:accepted, %{"kind" => "stop_proof", "id" => switch_id, "replayed" => false, "outcome" => "accepted"}}
           end
         end)
 
       with {:ok, {:accepted, _} = accepted} <- tx_result do
         Notify.room_state_for_worktree(instance_id, worktree_uuid)
+
+        Query.room_ids_for_worktree(instance_id, UUID.string(worktree_uuid))
+        |> Enum.each(&Notify.invalidate_previews(&1, %{run_id: body["from_run_id"]}))
+
         {:ok, accepted}
       end
     else

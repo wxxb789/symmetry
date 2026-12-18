@@ -114,7 +114,7 @@ defmodule SymmetryControl.Workrooms.SteeringTest do
              })
 
     refute receipt.advanced
-    assert receipt.settled == "applied"
+    assert receipt.outcome == "applied"
 
     run_state =
       Repo.one(
@@ -191,10 +191,11 @@ defmodule SymmetryControl.Workrooms.SteeringTest do
                generation: ctx.run.generation,
                runtime_epoch: 0,
                turn_id: ctx.turn.turn_id,
-               status: "receipt_unknown"
+               status: "unknown"
              })
 
     assert receipt.disposition == "steer_unknown"
+    assert receipt.outcome == "unknown"
 
     refute Repo.exists?(
              from(e in "execution_requests",

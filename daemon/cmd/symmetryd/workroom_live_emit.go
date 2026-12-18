@@ -25,25 +25,20 @@ const (
 // livePublish is the joined-transport surface the emitter publishes on;
 // *workroom.Sender implements it.
 type livePublish interface {
-	TurnStarted(ctx context.Context, started gen.RunTurnStarted) error
 	RunChunk(ctx context.Context, chunk gen.RunChunk) error
-	DiffUpdated(ctx context.Context, projection gen.DiffProjectionRequest) error
 }
 
 type liveEmitKind uint8
 
 const (
-	liveEmitTurnStarted liveEmitKind = iota
-	liveEmitChunk
-	liveEmitDiff
+	liveEmitChunk liveEmitKind = iota
 )
 
 type liveEmit struct {
-	kind       liveEmitKind
-	runID      string
-	turnID     string
-	text       string
-	projection gen.DiffProjectionRequest
+	kind   liveEmitKind
+	runID  string
+	turnID string
+	text   string
 }
 
 // liveWorkroomEmitter publishes Goal 0027's typed live channel events. Each
@@ -105,14 +100,6 @@ func newLiveEmitter(resolve func() (livePublish, error)) *liveWorkroomEmitter {
 	return emitter
 }
 
-// TurnStarted enqueues `run:turn_started`.
-func (emitter *liveWorkroomEmitter) TurnStarted(runID, turnID string) {
-	if emitter == nil {
-		return
-	}
-	emitter.enqueue(liveEmit{kind: liveEmitTurnStarted, runID: runID, turnID: turnID})
-}
-
 // Chunk enqueues one scrubbed `run:chunk` delta. The worker assigns `chunk_seq`
 // at publish time and advances it only when Control accepts the frame, so
 // delivered sequences stay contiguous even while frames are dropped under
@@ -122,14 +109,6 @@ func (emitter *liveWorkroomEmitter) Chunk(runID, turnID, text string) {
 		return
 	}
 	emitter.enqueue(liveEmit{kind: liveEmitChunk, runID: runID, turnID: turnID, text: text})
-}
-
-// DiffUpdated enqueues one scrubbed `run:diff_update` projection.
-func (emitter *liveWorkroomEmitter) DiffUpdated(projection gen.DiffProjectionRequest) {
-	if emitter == nil {
-		return
-	}
-	emitter.enqueue(liveEmit{kind: liveEmitDiff, projection: projection})
 }
 
 // Close stops accepting events, drains what was already accepted for at most
@@ -208,14 +187,6 @@ func (emitter *liveWorkroomEmitter) publish(event liveEmit) {
 	ctx, cancel := context.WithTimeout(emitter.ctx, liveEmitPushTimeout)
 	defer cancel()
 	switch event.kind {
-	case liveEmitTurnStarted:
-		_ = target.TurnStarted(ctx, gen.RunTurnStarted{
-			ClaimId:      emitter.claimID,
-			Generation:   emitter.generation,
-			RuntimeEpoch: emitter.runtimeEpoch,
-			RunId:        event.runID,
-			TurnId:       event.turnID,
-		})
 	case liveEmitChunk:
 		seq := emitter.nextChunkSeq + 1
 		pushErr := target.RunChunk(ctx, gen.RunChunk{
@@ -238,7 +209,5 @@ func (emitter *liveWorkroomEmitter) publish(event liveEmit) {
 		if errors.As(pushErr, &gap) && gap.Expected > seq {
 			emitter.nextChunkSeq = gap.Expected - 1
 		}
-	case liveEmitDiff:
-		_ = target.DiffUpdated(ctx, event.projection)
 	}
 }

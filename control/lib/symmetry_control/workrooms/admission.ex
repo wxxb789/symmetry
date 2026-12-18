@@ -21,6 +21,7 @@ defmodule SymmetryControl.Workrooms.Admission do
   alias SymmetryControl.Workrooms.Command
   alias SymmetryControl.Workrooms.EventLog
   alias SymmetryControl.Workrooms.Notify
+  alias SymmetryControl.Workrooms.StateVersion
   alias SymmetryControl.Workrooms.RoomAccess
   alias SymmetryControl.Worktrees.WriterLock
 
@@ -176,6 +177,8 @@ defmodule SymmetryControl.Workrooms.Admission do
             receipt_id
           )
         end
+
+        StateVersion.bump!(room.id)
 
         %{
           "run_id" => run_id,

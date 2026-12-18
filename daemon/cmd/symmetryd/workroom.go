@@ -105,7 +105,9 @@ func runWorkroomRelay(ctx context.Context, args []string, stdout io.Writer) erro
 		return rt.store.CommandReceiptFence(ctx, runID)
 	}
 	relay.SetRunFenceLookup(client.RunFence)
+	relay.SetCommandAcknowledger(client.AckCommand)
 	relay.SetTurnOutcomeCommandAcknowledger(client.AckCommandOutcomeForTurn)
+	relay.SetSteerSettler(controlSteerSettler(rt, sink))
 	// P1-01: Idle `workroom relay` owns zero live child processes and MUST NOT admit or
 	// reject commands targeting runs owned by another live process!
 	relay.SetCommandOwnershipChecker(sink.OwnsLiveRun)
@@ -363,56 +365,76 @@ func executeAdmittedTurn(
 		}
 	}
 
-	// P1-03: Write ONE canonical authoritative `seed.json` directly from Control's
-	// `CanonicalSeedJSON` (verbatim bytes matching Control's `seed_sha256`!) when supplied,
-	// ALWAYS routing it through the enrolled daemon scrubber BEFORE writing to disk or
-	// passing to the child (P1-06)! Inspect `ScrubStats` directly (instead of comparing
-	// Go `json.Marshal` HTML-escaped bytes against Control's RFC 8785 JSON) so benign `<`, `>`, `&`
-	// markup never triggers a false positive while any redacted/omitted/withheld secret fails closed!
-	var canonicalSeedBytes []byte
-	expectedSeedSHA := admitted.SeedSHA256
-	if admitted.CanonicalSeedJSON != "" {
-		rawCanonical := []byte(admitted.CanonicalSeedJSON)
-		if rt.boundary == nil {
-			_ = releaseUnstartedWriter()
-			return outcome, errors.New("scrub canonical turn seed payload: egress boundary unavailable")
+	// P1-04: Enforce real read-only isolation for readonly/reconciliation turns by running the
+	// child inside a detached Goal 0012 shadow-backed read-only snapshot directory (chmod 0500/0400)
+	// AND requiring a known native harness invoked with documented read-only sandbox flags!
+	execDir := identity.Toplevel
+	var roBeforeDigest string
+	if admitted.AccessMode == "readonly" {
+		if err := enforceReadOnlyArgv(argv, identity.Toplevel); err != nil {
+			return outcome, err
 		}
-		_, stats, sErr := rt.boundary.Envelope(rawCanonical)
-		if sErr != nil {
-			_, stats, sErr = rt.boundary.StructuredPayload(rawCanonical)
-			if sErr != nil {
-				_ = releaseUnstartedWriter()
-				return outcome, fmt.Errorf("scrub canonical turn seed payload: %w", sErr)
-			}
+		roDir, digest, cleanupRO, roErr := materializeReadOnlySnapshotFromShadow(ctx, identity.Toplevel)
+		if roErr != nil {
+			return outcome, fmt.Errorf("create isolated read-only snapshot: %w", roErr)
 		}
-		if stats.RedactedCount > 0 || stats.OmittedFields > 0 || stats.WithheldSpans > 0 {
-			_ = releaseUnstartedWriter()
-			return outcome, errors.New("canonical turn seed contained unscrubbed secret material; refusing to consume tainted seed cut")
-		}
-		canonicalSeedBytes = rawCanonical
-	} else {
-		rawSeedBytes, mErr := json.Marshal(admitted.SeedPayload)
-		if mErr != nil {
-			_ = releaseUnstartedWriter()
-			return outcome, mErr
-		}
-		scrubbedSeedBytes, sErr := rt.scrubStructured(rawSeedBytes)
-		if sErr != nil {
-			_ = releaseUnstartedWriter()
-			return outcome, fmt.Errorf("scrub turn seed payload: %w", sErr)
-		}
-		canonicalSeedBytes = scrubbedSeedBytes
+		defer cleanupRO()
+		execDir = roDir
+		roBeforeDigest = digest
 	}
+
+	// P1-03 & P1-06: One server-authoritative StartTurn transition. Call it exactly once
+	// and use ONLY Control's returned canonical seed bytes for the child; a stale redaction
+	// version, turn mismatch, or quarantine race rejects here before any child launches.
 	seedFile := filepath.Join(turnDir, "seed.json")
-	if err := os.WriteFile(seedFile, canonicalSeedBytes, 0o400); err != nil {
+	_, _, _, _, _, preSteerMode, prePrepErr := prepareNativeHarnessInvocation(argv, admitted.AccessMode, identity.Toplevel, execDir, seedFile, []byte("{}"))
+	if prePrepErr != nil {
 		_ = releaseUnstartedWriter()
-		return outcome, err
+		return outcome, prePrepErr
 	}
-	seedReceipt, seedSHA, seedErr := verifyMaterializedSeedReceipt(seedFile, admitted.RunID, turnID, admitted.SeedRoomSeq, expectedSeedSHA)
+	seq := admitted.SeedRoomSeq
+	startReceipt, startErr := rt.client.StartTurnWithReceipt(ctx, admitted.RunToken, admitted.RunID, control.StartTurnRequest{
+		TurnID:           turnID,
+		SteerMode:        preSteerMode,
+		SeedRoomSeq:      &seq,
+		RedactionVersion: &admittedRV,
+		RuntimeEpoch:     admitted.RuntimeEpoch,
+		ClaimID:          admitted.ClaimID,
+		Generation:       admitted.Generation,
+	})
+	if startErr != nil {
+		_ = releaseUnstartedWriter()
+		return outcome, fmt.Errorf("start admitted turn rejected before child launch: %w", startErr)
+	}
+	if err := validateStartTurnReceipt(startReceipt, admitted.RunID, turnID, admittedRV); err != nil {
+		_ = releaseUnstartedWriter()
+		return outcome, fmt.Errorf("start-turn receipt invalid: %w", err)
+	}
+	// P1-03 & P1-06: ALWAYS route Control's returned canonical seed through the enrolled
+	// daemon scrubber BEFORE writing to disk or passing it to the child.
+	authRaw := []byte(startReceipt.CanonicalSeedJSON)
+	if rt.boundary == nil {
+		_ = releaseUnstartedWriter()
+		return outcome, errors.New("scrub start-turn canonical seed: egress boundary unavailable")
+	}
+	_, stats, sErr := rt.boundary.Envelope(authRaw)
+	if sErr != nil {
+		_, stats, sErr = rt.boundary.StructuredPayload(authRaw)
+	}
+	if sErr != nil || stats.RedactedCount > 0 || stats.OmittedFields > 0 || stats.WithheldSpans > 0 {
+		_ = releaseUnstartedWriter()
+		return outcome, errors.New("start-turn canonical seed failed egress scrubbing")
+	}
+	if wErr := os.WriteFile(seedFile, authRaw, 0o400); wErr != nil {
+		_ = releaseUnstartedWriter()
+		return outcome, wErr
+	}
+	seedSHA, seedErr := verifySeedFileDigest(seedFile, startReceipt.SeedSHA256)
 	if seedErr != nil {
 		_ = releaseUnstartedWriter()
-		return outcome, fmt.Errorf("verify canonical materialized seed before launch: %w", seedErr)
+		return outcome, fmt.Errorf("verify start-turn canonical seed: %w", seedErr)
 	}
+	canonicalSeedBytes := authRaw
 	var constructedSeedFile string
 	if localSeedPath != "" {
 		if rawLocalSeed, readErr := os.ReadFile(localSeedPath); readErr == nil && len(rawLocalSeed) > 0 {
@@ -433,84 +455,6 @@ func executeAdmittedTurn(
 	if localSeedPath != "" {
 		sink.TrackSeedArtifact(localSeedPath, admitted.SeedRoomSeq, nil)
 	}
-
-	// P1-04: Enforce real read-only isolation for readonly/reconciliation turns by running the
-	// child inside a detached Goal 0012 shadow-backed read-only snapshot directory (chmod 0500/0400)
-	// AND requiring a known native harness invoked with documented read-only sandbox flags!
-	execDir := identity.Toplevel
-	var roBeforeDigest string
-	if admitted.AccessMode == "readonly" {
-		if err := enforceReadOnlyArgv(argv, identity.Toplevel); err != nil {
-			return outcome, err
-		}
-		roDir, digest, cleanupRO, roErr := materializeReadOnlySnapshotFromShadow(ctx, identity.Toplevel)
-		if roErr != nil {
-			return outcome, fmt.Errorf("create isolated read-only snapshot: %w", roErr)
-		}
-		defer cleanupRO()
-		execDir = roDir
-		roBeforeDigest = digest
-	}
-
-	// P1-06: Commit irreversible pre-launch dispatch authorization directly against Control's
-	// `EventLog.redact!/4` lock (`StartTurn` with `DispatchOnly: true`) BEFORE preparing argv,
-	// launching `supervise.Run`, or writing seed bytes to child argv/stdin!
-	// Control atomically transitions the run/request to `dispatched` (recording
-	// `dispatched_redaction_version`) and returns the authoritative canonical seed directly
-	// from that dispatch-authorized response — zero second stale pull after authorization!
-	seq := seedReceipt.SeedRoomSeq
-	_, _, _, _, _, preSteerMode, prePrepErr := prepareNativeHarnessInvocation(argv, admitted.AccessMode, identity.Toplevel, execDir, seedFile, canonicalSeedBytes)
-	if prePrepErr != nil {
-		_ = releaseUnstartedWriter()
-		return outcome, prePrepErr
-	}
-	dispatchReq := control.StartTurnRequest{
-		TurnID:           turnID,
-		SteerMode:        preSteerMode,
-		SeedRoomSeq:      &seq,
-		SeedReceipt:      seedReceipt,
-		RedactionVersion: &admittedRV,
-		DispatchOnly:     true,
-		RuntimeEpoch:     admitted.RuntimeEpoch,
-		ClaimID:          admitted.ClaimID,
-		Generation:       admitted.Generation,
-	}
-	dispatchReceipt, dispatchErr := rt.client.StartTurnWithReceipt(ctx, admitted.RunToken, admitted.RunID, dispatchReq)
-	if dispatchErr != nil {
-		_ = releaseUnstartedWriter()
-		return outcome, fmt.Errorf("pre-launch dispatch authorization rejected before child launch: %w", dispatchErr)
-	}
-	// P1-06: Strictly validate Control's dispatch_only receipt BEFORE launching or disclosing
-	// any seed bytes — NEVER launch on a bare `{"ok":true}` without a complete, bound receipt!
-	if err := validateDispatchReceipt(dispatchReceipt, admitted.RunID, turnID, admittedRV, expectedSeedSHA); err != nil {
-		_ = releaseUnstartedWriter()
-		return outcome, fmt.Errorf("pre-launch dispatch receipt invalid: %w", err)
-	}
-	authRaw := []byte(dispatchReceipt.CanonicalSeedJSON)
-	if rt.boundary == nil {
-		_ = releaseUnstartedWriter()
-		return outcome, errors.New("scrub dispatch-authorized canonical seed: egress boundary unavailable")
-	}
-	_, stats, sErr := rt.boundary.Envelope(authRaw)
-	if sErr != nil {
-		_, stats, sErr = rt.boundary.StructuredPayload(authRaw)
-	}
-	if sErr != nil || stats.RedactedCount > 0 || stats.OmittedFields > 0 || stats.WithheldSpans > 0 {
-		_ = releaseUnstartedWriter()
-		return outcome, errors.New("dispatch-authorized canonical seed failed egress scrubbing")
-	}
-	_ = os.Chmod(seedFile, 0o600)
-	if wErr := os.WriteFile(seedFile, authRaw, 0o400); wErr != nil {
-		_ = releaseUnstartedWriter()
-		return outcome, wErr
-	}
-	var authErr error
-	seedReceipt, seedSHA, authErr = verifyMaterializedSeedReceipt(seedFile, admitted.RunID, turnID, admitted.SeedRoomSeq, dispatchReceipt.SeedSHA256)
-	if authErr != nil {
-		_ = releaseUnstartedWriter()
-		return outcome, fmt.Errorf("verify dispatch-authorized canonical seed: %w", authErr)
-	}
-	canonicalSeedBytes = authRaw
 
 	// P1-03, P1-04 & P1-11: Bind canonical seed input & read-only sandbox flags directly into
 	// the native harness CLI contract, and distinguish known native harness adapters from
@@ -560,6 +504,7 @@ func executeAdmittedTurn(
 	bridge.BindExpectedSeed(admitted.SeedRoomSeq, seedSHA)
 	bridge.BindFence(admitted.ClaimID, admitted.Generation, admitted.RuntimeEpoch)
 	sink.RegisterRunFence(admitted.RunID, admitted.ClaimID, admitted.Generation, admitted.RuntimeEpoch)
+	sink.RegisterRunToken(admitted.RunID, admitted.RunToken)
 	liveEmitter := newLiveWorkroomEmitter(liveClient, admitted.ClaimID, admitted.Generation, admitted.RuntimeEpoch)
 	defer liveEmitter.Close(liveEmitCloseGrace)
 	bridge.SetLiveEmitter(liveEmitter)
@@ -594,19 +539,6 @@ func executeAdmittedTurn(
 		steerDeliver = bridge.DeliverSteer
 	}
 
-	// P1-03 & P1-06: Submit StartTurn with the admitted cut's redaction_version (verified
-	// against Control's CURRENT redaction_version) and daemon-verified seed_receipt.
-	// Only unblock pending approval prompt registrations AFTER StartTurn commits active_turn_id!
-	startReq := control.StartTurnRequest{
-		TurnID:           turnID,
-		SteerMode:        steerMode,
-		SeedRoomSeq:      &seq,
-		SeedReceipt:      seedReceipt,
-		RedactionVersion: &admittedRV,
-		RuntimeEpoch:     admitted.RuntimeEpoch,
-		ClaimID:          admitted.ClaimID,
-		Generation:       admitted.Generation,
-	}
 	startedProcess := false
 	runOutcome, runErr := supervise.Run(ctx, supervise.Plan{
 		Command: supervise.Command{
@@ -638,11 +570,7 @@ func executeAdmittedTurn(
 			if waitSeedErr := bridge.WaitSeedConsumed(startCtx, 5*time.Second); waitSeedErr != nil {
 				return waitSeedErr
 			}
-			if err := rt.client.StartTurn(startCtx, admitted.RunToken, admitted.RunID, startReq); err != nil {
-				return fmt.Errorf("start admitted turn: %w", err)
-			}
 			bridge.SignalTurnReady()
-			liveEmitter.TurnStarted(admitted.RunID, turnID)
 			return nil
 		},
 	})
@@ -718,11 +646,8 @@ func executeAdmittedTurn(
 		// Only the writer holding the exclusive per-worktree evidence lock publishes Diff.
 		afterSnap, snapErr = agentswitch.GitStatus(ctx, identity.Toplevel)
 	}
-	if shouldPublishLiveDiff(admitted.AccessMode, afterSnap) {
-		if projection, projErr := scrubbedLiveDiffProjection(rt, admitted, identity.WorktreeID, launchID, receiptID, afterSnap); projErr == nil {
-			liveEmitter.DiffUpdated(projection)
-		}
-	}
+	// Diff projection enters Control only through the HTTP PUT performed by
+	// reconcilePendingWorktreeEvidence / runWorkroomDiff.
 
 	// P1-04: Verify the isolated immutable read-only snapshot directory itself was NOT modified!
 	var roViolationErr error

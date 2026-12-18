@@ -5,8 +5,11 @@ import type {
   ActiveRunProjection,
   DriverState,
   GddStageProjection,
+  LatestSwitchProjection,
   PendingApprovalProjection,
+  PlanItem,
   RoomEvent,
+  WorktreeClaimProjection,
   WorktreeDiffProjection,
 } from "./wire-schemas.ts";
 
@@ -26,19 +29,20 @@ export interface WorkroomView {
   readonly peek: (key: string) => RowModel | undefined;
   readonly streamText: Readonly<Record<string, string>>;
   readonly driver: Accessor<DriverState | null>;
-  readonly plan: Accessor<unknown>;
-  readonly worktreeClaim: Accessor<unknown>;
+  readonly plan: Accessor<readonly PlanItem[]>;
+  readonly worktreeClaim: Accessor<WorktreeClaimProjection | null>;
   readonly diff: Accessor<WorktreeDiffProjection | null>;
   readonly gddStage: Accessor<GddStageProjection | null>;
   /** Undefined until loaded from snapshot or live room state; `[]` is an authoritative empty list. */
   readonly activeRuns: Accessor<readonly ActiveRunProjection[] | undefined>;
-  /** Undefined until loaded from snapshot or live approval event; `[]` is an authoritative empty list (P2-06). */
+  /** Undefined until loaded from snapshot or live projection; `[]` is an authoritative empty list. */
   readonly pendingApprovals: Accessor<readonly PendingApprovalProjection[] | undefined>;
+  readonly latestSwitch: Accessor<LatestSwitchProjection | null>;
   readonly activeTurnCount: Accessor<number>;
   readonly commands: Accessor<readonly CommandEntry[]>;
-  /** Viewport-independent switch progress map keyed by `switch_id` (P1-05). */
+  /** Viewport-independent switch progress derived strictly from the projection's `latest_switch`. */
   readonly switchProgress: Accessor<ReadonlyMap<string, SwitchProgressEntry>>;
-  /** Latest switch receipt seen across the room regardless of viewport trimming (P1-05). */
+  /** Latest switch receipt derived from the projection's `latest_switch`. */
   readonly latestSwitchReceipt: Accessor<FidelityReceiptView | null>;
   /** Pulls reducer changes into the stores (call after every reducer input). */
   readonly sync: () => void;
@@ -54,18 +58,21 @@ const animationFrame: FrameScheduler = (cb) => {
   return () => cancelAnimationFrame(handle);
 };
 
+const EMPTY_PLAN: readonly PlanItem[] = [];
+
 export function createWorkroomView(channel: WorkroomChannel, options: { readonly scheduleFrame?: FrameScheduler } = {}): WorkroomView {
   const scheduleFrame = options.scheduleFrame ?? animationFrame;
   const [keys, setKeys] = createSignal<readonly string[]>([]);
   const rowSignals = new Map<string, Signal<RowModel | undefined>>();
   const [streamText, setStreamText] = createStore<Record<string, string>>({});
   const [driver, setDriver] = createSignal<DriverState | null>(null);
-  const [plan, setPlan] = createSignal<unknown>(null);
-  const [worktreeClaim, setWorktreeClaim] = createSignal<unknown>(null);
+  const [plan, setPlan] = createSignal<readonly PlanItem[]>(EMPTY_PLAN);
+  const [worktreeClaim, setWorktreeClaim] = createSignal<WorktreeClaimProjection | null>(null);
   const [diff, setDiff] = createSignal<WorktreeDiffProjection | null>(null);
   const [gddStage, setGddStage] = createSignal<GddStageProjection | null>(null);
   const [activeRuns, setActiveRuns] = createSignal<readonly ActiveRunProjection[] | undefined>(undefined);
   const [pendingApprovals, setPendingApprovals] = createSignal<readonly PendingApprovalProjection[] | undefined>(undefined);
+  const [latestSwitch, setLatestSwitch] = createSignal<LatestSwitchProjection | null>(null);
   const [activeTurnCount, setActiveTurnCount] = createSignal<number>(0);
   const [commands, setCommands] = createSignal<readonly CommandEntry[]>([]);
   const [switchProgress, setSwitchProgress] = createSignal<ReadonlyMap<string, SwitchProgressEntry>>(new Map());
@@ -78,12 +85,13 @@ export function createWorkroomView(channel: WorkroomChannel, options: { readonly
   const pendingModels = new Map<string, { command: CommandEntry; model: RowModel }>();
   let lastRevision = -1;
   let prevDriver: DriverState | null = null;
-  let prevPlan: unknown = null;
-  let prevWorktreeClaim: unknown = null;
+  let prevPlan: readonly PlanItem[] = EMPTY_PLAN;
+  let prevWorktreeClaim: WorktreeClaimProjection | null = null;
   let prevDiff: WorktreeDiffProjection | null = null;
   let prevGddStage: GddStageProjection | null = null;
   let prevActiveRuns: readonly ActiveRunProjection[] | undefined = undefined;
   let prevPendingApprovals: readonly PendingApprovalProjection[] | undefined = undefined;
+  let prevLatestSwitch: LatestSwitchProjection | null = null;
   let prevActiveTurnCount = 0;
   let prevLatestSwitchReceipt: FidelityReceiptView | null = null;
   let prevSwitchProgress: ReadonlyMap<string, SwitchProgressEntry> = channel.switchProgress;
@@ -186,6 +194,10 @@ export function createWorkroomView(channel: WorkroomChannel, options: { readonly
       prevPendingApprovals = nextApprovals;
       setPendingApprovals(nextApprovals);
     }
+    if (channel.latestSwitch !== prevLatestSwitch) {
+      prevLatestSwitch = channel.latestSwitch;
+      setLatestSwitch(channel.latestSwitch);
+    }
     const turnCount = channel.activeTurns.size;
     if (turnCount !== prevActiveTurnCount) {
       prevActiveTurnCount = turnCount;
@@ -257,6 +269,7 @@ export function createWorkroomView(channel: WorkroomChannel, options: { readonly
     gddStage,
     activeRuns,
     pendingApprovals,
+    latestSwitch,
     activeTurnCount,
     commands,
     switchProgress,

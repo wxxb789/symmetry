@@ -21,13 +21,13 @@ defmodule SymmetryControl.Workrooms.Messages do
   alias SymmetryControl.UUID
   alias SymmetryControl.Workrooms.Admission
   alias SymmetryControl.Workrooms.Approvals
-  alias SymmetryControl.Workrooms.ChunkTracker
   alias SymmetryControl.Workrooms.Command
   alias SymmetryControl.Workrooms.EventLog
   alias SymmetryControl.Workrooms.Mentions
   alias SymmetryControl.Workrooms.Notify
   alias SymmetryControl.Workrooms.Query
   alias SymmetryControl.Workrooms.RoomAccess
+  alias SymmetryControl.Workrooms.StateVersion
   alias SymmetryControl.Workrooms.Threads
 
   @max_body_bytes 65_536
@@ -97,12 +97,14 @@ defmodule SymmetryControl.Workrooms.Messages do
               end
             })
 
+          StateVersion.bump!(room.id)
           %{replayed: false, workroom: Query.fetch_room!(room.id), task_id: task.id, event: event}
         end
       end)
 
     with {:ok, receipt} <- result do
       if Map.get(receipt, :event), do: Notify.event(receipt.event)
+      Notify.room_state(receipt.workroom.id)
       {:ok, receipt}
     end
   rescue
@@ -357,6 +359,7 @@ defmodule SymmetryControl.Workrooms.Messages do
 
               approval_events = Approvals.expire_for_run!(room, run.id)
               final_seq = last_seq(approval_events, room.room_seq)
+              StateVersion.bump!(room.id)
 
               %{
                 silent: true,
@@ -421,6 +424,7 @@ defmodule SymmetryControl.Workrooms.Messages do
 
               approval_events = Approvals.expire_for_run!(%{room | room_seq: event["seq"]}, run.id)
               final_seq = last_seq(approval_events, event["seq"])
+              StateVersion.bump!(room.id)
 
               %{
                 silent: false,
@@ -457,6 +461,7 @@ defmodule SymmetryControl.Workrooms.Messages do
               seq_after_notice = (notice && notice["seq"]) || event["seq"]
               approval_events = Approvals.expire_for_run!(%{room | room_seq: seq_after_notice}, run.id)
               final_seq = last_seq(approval_events, seq_after_notice)
+              StateVersion.bump!(room.id)
 
               %{
                 silent: false,
@@ -475,23 +480,14 @@ defmodule SymmetryControl.Workrooms.Messages do
         end)
 
       with {:ok, receipt} <- result do
-        # P2-03: Serialize chunk-mark teardown + terminal event broadcast through ChunkTracker
-        # so no in-flight live chunk can fan out after terminal settlement!
-        # Always broadcast `run:turn_ended` + authoritative `room:state_updated` on silent
-        # `NO_REPLY` completions too (even with zero durable events/chunks) so browsers
-        # immediately observe confirmed idle and drain queued steers!
         terminal_events =
           Enum.reject([receipt.event, receipt.notice] ++ Map.get(receipt, :approval_events, []), &is_nil/1)
 
         turn_outcome = if receipt.silent, do: "no_reply", else: "completed"
 
-        ChunkTracker.settle_turn(
-          receipt.room_id,
-          {receipt.room_id, receipt.run_id, receipt.turn_id},
-          terminal_events,
-          turn_ended_outcome: turn_outcome
-        )
-
+        Notify.events(terminal_events)
+        Notify.turn_ended(receipt.room_id, receipt.run_id, receipt.turn_id, turn_outcome)
+        Notify.invalidate_previews(receipt.room_id, %{run_id: receipt.run_id, turn_id: receipt.turn_id})
         Notify.room_state(receipt.room_id)
         {:ok, Map.drop(receipt, [:room_id, :run_id, :turn_id, :approval_events])}
       end
@@ -612,6 +608,7 @@ defmodule SymmetryControl.Workrooms.Messages do
 
             # P1-08: Expire any pending approvals when the turn finalizes via held_draft.
             approval_events = Approvals.expire_for_run!(%{room | room_seq: event["seq"]}, run.id)
+            StateVersion.bump!(room.id)
 
             %{
               event: event,
@@ -631,7 +628,9 @@ defmodule SymmetryControl.Workrooms.Messages do
         terminal_events =
           Enum.reject([receipt.event] ++ Map.get(receipt, :approval_events, []), &is_nil/1)
 
-        ChunkTracker.settle_turn(receipt.room_id, {receipt.room_id, receipt.run_id, receipt.turn_id}, terminal_events)
+        Notify.events(terminal_events)
+        Notify.invalidate_previews(receipt.room_id, %{run_id: receipt.run_id, turn_id: receipt.turn_id})
+        Notify.room_state(receipt.room_id)
         {:ok, Map.drop(receipt, [:room_id, :run_id, :turn_id, :approval_events])}
       end
     end

@@ -36,7 +36,7 @@ defmodule SymmetryControlWeb.FleetChannelTest do
     user_socket = connect_socket(grant.token)
 
     assert {:ok, reply, _user_chan} =
-             Phoenix.ChannelTest.join(user_socket, "fleet:" <> ctx.alice.team_id, %{"protocol_version" => "2.0.0"})
+             Phoenix.ChannelTest.join(user_socket, "fleet:" <> ctx.alice.team_id, %{"protocol_version" => "2.1.0"})
 
     assert reply.team_id == ctx.alice.team_id
 
@@ -44,7 +44,7 @@ defmodule SymmetryControlWeb.FleetChannelTest do
     inst_socket = connect_socket(ctx.instance_token)
 
     assert {:ok, _reply, _inst_chan} =
-             Phoenix.ChannelTest.join(inst_socket, "fleet:" <> ctx.alice.team_id, %{"protocol_version" => "2.0.0"})
+             Phoenix.ChannelTest.join(inst_socket, "fleet:" <> ctx.alice.team_id, %{"protocol_version" => "2.1.0"})
 
     assert_push "presence_state", %{}
 
@@ -52,14 +52,14 @@ defmodule SymmetryControlWeb.FleetChannelTest do
     run_socket = connect_socket(ctx.run.run_token, %{"run_id" => ctx.run.run_id})
 
     assert {:error, %{error: "forbidden", retry: "never"}} =
-             Phoenix.ChannelTest.join(run_socket, "fleet:" <> ctx.alice.team_id, %{"protocol_version" => "2.0.0"})
+             Phoenix.ChannelTest.join(run_socket, "fleet:" <> ctx.alice.team_id, %{"protocol_version" => "2.1.0"})
 
     # 4. Member-scoped :recall_mcp_token is REJECTED with forbidden
     {_recall_row, recall_token} = recall_token(ctx.alice, ctx.instance)
     recall_socket = connect_socket(recall_token)
 
     assert {:error, %{error: "forbidden", retry: "never"}} =
-             Phoenix.ChannelTest.join(recall_socket, "fleet:" <> ctx.alice.team_id, %{"protocol_version" => "2.0.0"})
+             Phoenix.ChannelTest.join(recall_socket, "fleet:" <> ctx.alice.team_id, %{"protocol_version" => "2.1.0"})
 
     # 5. Cross-team :user_session and :instance_token are REJECTED with forbidden
     other_team_id = Ecto.UUID.generate()
@@ -93,19 +93,19 @@ defmodule SymmetryControlWeb.FleetChannelTest do
 
     assert {:error, %{error: "forbidden", retry: "never"}} =
              Phoenix.ChannelTest.join(connect_socket(outsider_grant.token), "fleet:" <> ctx.alice.team_id, %{
-               "protocol_version" => "2.0.0"
+               "protocol_version" => "2.1.0"
              })
 
     assert {:error, %{error: "forbidden", retry: "never"}} =
              Phoenix.ChannelTest.join(connect_socket(out_inst_token), "fleet:" <> ctx.alice.team_id, %{
-               "protocol_version" => "2.0.0"
+               "protocol_version" => "2.1.0"
              })
 
     # 6. Revoked instance fails transport revalidation with a catalogued envelope (regression check)
     :ok = Accounts.revoke_instance(ctx.instance.id, ctx.alice.id)
 
     assert {:error, %{error: "unauthorized", retry: "never"}} =
-             Phoenix.ChannelTest.join(inst_socket, "fleet:" <> ctx.alice.team_id, %{"protocol_version" => "2.0.0"})
+             Phoenix.ChannelTest.join(inst_socket, "fleet:" <> ctx.alice.team_id, %{"protocol_version" => "2.1.0"})
   end
 
   defp connect_socket(token, params \\ %{}) do

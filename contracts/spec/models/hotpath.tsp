@@ -167,12 +167,9 @@ model StartTurnRequest {
   @minValue(0)
   @maxValue(9007199254740991)
   seed_room_seq?: int64;
-  @maxProperties(64)
-  seed_receipt?: unknown;
   @minValue(0)
   @maxValue(9007199254740991)
   redaction_version: int64;
-  dispatch_only?: boolean;
 }
 
 @jsonSchema
@@ -192,7 +189,7 @@ model SteerUnappliedRequest {
   @minLength(1)
   @maxLength(256)
   turn_id: string;
-  status: "held" | "rejected" | "superseded" | "aborted";
+  status: "not_applied_proven" | "unknown";
 }
 
 @jsonSchema
@@ -259,8 +256,7 @@ model ApprovalRequest {
   @minLength(1)
   @maxLength(256)
   approval_id: string;
-  @maxProperties(64)
-  payload: unknown;
+  payload: ApprovalPayload;
 }
 
 @jsonSchema
@@ -441,13 +437,6 @@ model RedactEventRequest {
 }
 
 @jsonSchema
-model RoomGetSwitchRequest {
-  @minLength(1)
-  @maxLength(128)
-  switch_id: string;
-}
-
-@jsonSchema
 model PostMessageRequest {
   @minLength(1)
   @maxLength(32768)
@@ -493,143 +482,6 @@ model RunChunk {
   @minLength(1)
   @maxLength(65536)
   text: string;
-}
-
-@jsonSchema
-model RunCommandAck {
-  ...RunFenceFields;
-  run_id: Uuid;
-  command_id: Uuid;
-  @minValue(1)
-  @maxValue(9007199254740991)
-  command_seq: int64;
-  outcome?: "applied" | "rejected" | "unknown";
-  turn_id?: string;
-  @minLength(1)
-  @maxLength(256)
-  applied_in_turn_id?: string;
-}
-
-@jsonSchema
-model RunTokenDelta {
-  run_id: Uuid;
-  @minLength(1)
-  @maxLength(256)
-  turn_id: string;
-  @minValue(1)
-  @maxValue(9007199254740991)
-  chunk_seq: int64;
-  @maxLength(65536)
-  text: string;
-  tentative?: boolean;
-  @minValue(1)
-  @maxValue(9007199254740991)
-  producer_incarnation?: int64;
-  reset?: boolean;
-  invalidated?: boolean;
-}
-
-@jsonSchema
-model RunTurnStarted {
-  ...RunFenceFields;
-  run_id: Uuid;
-  @minLength(1)
-  @maxLength(256)
-  turn_id: string;
-  @minValue(0)
-  @maxValue(9007199254740991)
-  projection_version?: int64;
-}
-
-@jsonSchema
-model RunTurnStartedBroadcast {
-  run_id: Uuid;
-  @minLength(1)
-  @maxLength(256)
-  turn_id: string;
-  @minValue(0)
-  @maxValue(9007199254740991)
-  projection_version?: int64;
-}
-
-@jsonSchema
-model RunTurnEnded {
-  run_id: Uuid;
-  @minLength(1)
-  @maxLength(256)
-  turn_id: string;
-  outcome: "completed" | "no_reply" | "aborted" | "failed";
-}
-
-@jsonSchema
-model RoomDiffUpdated {
-  task_id: Uuid;
-  workroom_id: Uuid;
-  worktree_id: Uuid;
-  @minValue(0)
-  @maxValue(9007199254740991)
-  projection_version?: int64;
-  diff: RoomDiffProjection;
-}
-
-@jsonSchema
-model RoomDiffProjection {
-  @maxLength(256)
-  branch?: string;
-  head: LooseGitOid;
-  dirty: boolean;
-  @minValue(0)
-  @maxValue(1000000)
-  changed_paths: int64;
-  @maxLength(64)
-  reported_at?: string | null;
-  @maxLength(8192)
-  diff_stat?: string;
-  @maxLength(8192)
-  patch_preview?: string;
-}
-
-@jsonSchema
-model RoomStateUpdated {
-  workroom_id: Uuid;
-  @minValue(0)
-  @maxValue(9007199254740991)
-  cut_seq?: int64;
-  @minValue(0)
-  @maxValue(9007199254740991)
-  projection_version?: int64;
-  @maxProperties(256)
-  worktree_claim?: Record<unknown> | null;
-  @maxItems(32)
-  active_runs?: unknown[];
-  @maxItems(256)
-  active_turns?: unknown[];
-  @maxProperties(256)
-  gdd_stage?: Record<unknown> | null;
-  @maxItems(200)
-  plan?: unknown[];
-  @maxProperties(256)
-  diff?: Record<unknown> | null;
-  @maxItems(32)
-  pending_approvals?: unknown[];
-  @maxProperties(256)
-  latest_switch?: Record<unknown> | null;
-}
-
-@jsonSchema
-model RunCommandFramePayload {
-  schema_version?: "symmetry.v2.run_command";
-  id: Uuid;
-  run_id: Uuid;
-  @minValue(1)
-  @maxValue(9007199254740991)
-  command_seq: int64;
-  kind: "steer" | "abort" | "approve_tool";
-  @minValue(1)
-  @maxValue(9007199254740991)
-  covered_room_seq?: int64 | null;
-  @maxProperties(64)
-  payload: unknown;
 }
 
 @jsonSchema

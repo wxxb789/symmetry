@@ -1,6 +1,7 @@
 package workroom
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -10,6 +11,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/wxxb789/symmetry/daemon/internal/contracts"
 	"github.com/wxxb789/symmetry/daemon/internal/contracts/gen"
 	"github.com/wxxb789/symmetry/daemon/internal/phx"
 )
@@ -459,8 +461,8 @@ func (c *Client) handleFrame(ctx context.Context, frame phx.Frame) error {
 			return err
 		}
 		return c.enqueueCommand(ctx, frame.Payload)
-	case "room:diff_updated":
-		return decodeDiffUpdated(frame.Payload)
+	case "room:state_updated":
+		return decodeStateUpdated(frame.Payload)
 	default:
 		return nil
 	}
@@ -571,7 +573,7 @@ func (c *Client) prunePullRefLocked(now time.Time) {
 
 // PullEventsNow pushes a synchronous `pull_events` frame over the live channel and
 // applies Control's authoritative repeatable-read response (`redaction_version`,
-// `cut_seq`, and any new events/tombstones) before returning (P1-06).
+// `room_seq`, and any new events/tombstones) before returning (P1-06).
 func (c *Client) PullEventsNow(ctx context.Context) (int64, error) {
 	cursor, version := int64(0), int64(0)
 	if c.Relay != nil {
@@ -607,9 +609,10 @@ func (c *Client) AckCommandOutcome(ctx context.Context, command Command, outcome
 	return c.AckCommandOutcomeForTurn(ctx, command, outcome, "")
 }
 
-// AckCommandOutcomeForTurn sends a correlated `run:command_ack` carrying the daemon-verified
-// `applied_in_turn_id` when a native steer was actually applied to a live turn (P1-03, P1-07).
-func (c *Client) AckCommandOutcomeForTurn(ctx context.Context, command Command, outcome, appliedTurnID string) error {
+// AckCommandOutcomeForTurn sends a correlated `run:command_ack` carrying the settled
+// outcome and daemon-verified `turn_id` for abort/approve_tool settlement (P1-03, P1-07).
+// Steer delivery acknowledgements pass an empty outcome (never settling steer over WS).
+func (c *Client) AckCommandOutcomeForTurn(ctx context.Context, command Command, outcome, turnID string) error {
 	payload := map[string]any{
 		"run_id":      command.RunID,
 		"command_seq": command.CommandSeq,
@@ -628,11 +631,43 @@ func (c *Client) AckCommandOutcomeForTurn(ctx context.Context, command Command, 
 	if outcome != "" {
 		payload["outcome"] = outcome
 	}
-	if appliedTurnID != "" {
-		payload["applied_in_turn_id"] = appliedTurnID
+	if turnID != "" {
+		payload["turn_id"] = turnID
 	}
-	_, err := c.pushAndWait(ctx, "run:command_ack", payload)
-	return err
+	response, err := c.pushAndWait(ctx, "run:command_ack", payload)
+	if err != nil {
+		return err
+	}
+	return validateCommandAckReply(response, command.ID)
+}
+
+func validateCommandAckReply(response json.RawMessage, expectedCommandID string) error {
+	trimmed := bytes.TrimSpace(response)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) || bytes.Equal(trimmed, []byte("{}")) {
+		return nil
+	}
+	value, err := contracts.DecodeWireValue(trimmed)
+	if err != nil {
+		return fmt.Errorf("workroom: decode run:command_ack reply: %w", err)
+	}
+	validator, err := contracts.Shared()
+	if err != nil {
+		return fmt.Errorf("load contract validator: %w", err)
+	}
+	if err := validator.Validate("workroom-command-ack-reply", value); err != nil {
+		return fmt.Errorf("validate run:command_ack reply: %w", err)
+	}
+	var reply struct {
+		Accepted  bool   `json:"accepted"`
+		CommandID string `json:"command_id"`
+	}
+	if err := json.Unmarshal(trimmed, &reply); err != nil {
+		return fmt.Errorf("decode run:command_ack reply: %w", err)
+	}
+	if !reply.Accepted || reply.CommandID != expectedCommandID {
+		return fmt.Errorf("run:command_ack reply for %s was not accepted (accepted=%v command_id=%q)", expectedCommandID, reply.Accepted, reply.CommandID)
+	}
+	return nil
 }
 
 func (c *Client) pushAndWait(ctx context.Context, event string, payload any) (json.RawMessage, error) {

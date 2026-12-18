@@ -103,15 +103,23 @@ type AdmittedRun struct {
 	CanonicalSeedJSON  string         `json:"canonical_seed_json,omitempty"`
 }
 
+// ApprovalPayload is the bounded, closed projection of a native approval prompt.
+type ApprovalPayload struct {
+	ToolName string `json:"tool_name,omitempty"`
+	Tool     string `json:"tool,omitempty"`
+	Command  string `json:"command,omitempty"`
+	Summary  string `json:"summary,omitempty"`
+}
+
 // ApprovalRequestBody creates a pending tool approval prompt on Control bound to `(run_id, turn_id)` (P1-08).
 type ApprovalRequestBody struct {
-	ClaimID      string         `json:"claim_id"`
-	Generation   int64          `json:"generation"`
-	RuntimeEpoch int64          `json:"runtime_epoch"`
-	WorkroomID   string         `json:"workroom_id"`
-	TurnID       string         `json:"turn_id"`
-	ApprovalID   string         `json:"approval_id,omitempty"`
-	Payload      map[string]any `json:"payload,omitempty"`
+	ClaimID      string          `json:"claim_id"`
+	Generation   int64           `json:"generation"`
+	RuntimeEpoch int64           `json:"runtime_epoch"`
+	WorkroomID   string          `json:"workroom_id"`
+	TurnID       string          `json:"turn_id"`
+	ApprovalID   string          `json:"approval_id,omitempty"`
+	Payload      ApprovalPayload `json:"payload"`
 }
 
 // ApprovalReceipt is Control's response when a native approval prompt is registered (P1-08).
@@ -123,42 +131,29 @@ type ApprovalReceipt struct {
 	Replayed   bool   `json:"replayed"`
 }
 
-// SeedReceipt proves that the launched child/adapter consumed the exact materialized
-// `seed.json` cut before `StartTurn` advances `observed_room_seq` (P1-03).
-type SeedReceipt struct {
-	RunID       string `json:"run_id"`
-	TurnID      string `json:"turn_id"`
-	SeedRoomSeq int64  `json:"seed_room_seq"`
-	SeedSHA256  string `json:"seed_sha256"`
-}
-
 // StartTurnRequest starts one fenced native turn on an admitted run.
 type StartTurnRequest struct {
-	TurnID           string       `json:"turn_id"`
-	SteerMode        string       `json:"steer_mode"`
-	SeedRoomSeq      *int64       `json:"seed_room_seq,omitempty"`
-	SeedReceipt      *SeedReceipt `json:"seed_receipt,omitempty"`
-	RedactionVersion *int64       `json:"redaction_version,omitempty"`
-	DispatchOnly     bool         `json:"dispatch_only,omitempty"`
-	RuntimeEpoch     int64        `json:"runtime_epoch"`
-	ClaimID          string       `json:"claim_id"`
-	Generation       int64        `json:"generation"`
+	TurnID           string `json:"turn_id"`
+	SteerMode        string `json:"steer_mode,omitempty"`
+	SeedRoomSeq      *int64 `json:"seed_room_seq,omitempty"`
+	RedactionVersion *int64 `json:"redaction_version,omitempty"`
+	RuntimeEpoch     int64  `json:"runtime_epoch"`
+	ClaimID          string `json:"claim_id"`
+	Generation       int64  `json:"generation"`
 }
 
 // StartTurnReceipt is Control's response for `POST /api/v2/runs/:run_id/turns`,
-// including the irreversible dispatch authorization boundary and authoritative canonical
-// seed cut returned when `dispatch_only: true` (P1-06).
+// including the authoritative canonical seed cut returned for the committed turn.
 type StartTurnReceipt struct {
-	Replayed                   bool   `json:"replayed"`
-	Authorized                 bool   `json:"authorized,omitempty"`
-	RunID                      string `json:"run_id,omitempty"`
-	TurnID                     string `json:"turn_id,omitempty"`
-	RedactionVersion           *int64 `json:"redaction_version,omitempty"`
-	DispatchedRedactionVersion *int64 `json:"dispatched_redaction_version,omitempty"`
-	DispatchedAt               string `json:"dispatched_at,omitempty"`
-	CanonicalSeedJSON          string `json:"canonical_seed_json,omitempty"`
-	SeedSHA256                 string `json:"seed_sha256,omitempty"`
-	ObservedRoomSeq            int64  `json:"observed_room_seq"`
+	Replayed          bool   `json:"replayed"`
+	RunID             string `json:"run_id"`
+	TurnID            string `json:"turn_id"`
+	ObservedRoomSeq   int64  `json:"observed_room_seq"`
+	RoomSeq           int64  `json:"room_seq"`
+	StateVersion      int64  `json:"state_version"`
+	RedactionVersion  int64  `json:"redaction_version"`
+	CanonicalSeedJSON string `json:"canonical_seed_json"`
+	SeedSHA256        string `json:"seed_sha256"`
 }
 
 // RoomMessageRequest settles a turn's reply or silent NO_REPLY with before/after worktree evidence (P1-11).
@@ -209,6 +204,32 @@ type SteerAppliedRequest struct {
 	RuntimeEpoch   int64  `json:"runtime_epoch"`
 	ClaimID        string `json:"claim_id"`
 	Generation     int64  `json:"generation"`
+}
+
+// SteerAppliedReceipt is Control's idempotent HTTP applied-steer response.
+type SteerAppliedReceipt struct {
+	Replayed  bool   `json:"replayed"`
+	CommandID string `json:"command_id"`
+	Seq       int64  `json:"seq"`
+	Advanced  *bool  `json:"advanced,omitempty"`
+	Outcome   string `json:"outcome"`
+}
+
+// SteerUnappliedRequest reports a steer this turn could not apply.
+type SteerUnappliedRequest struct {
+	TurnID       string `json:"turn_id"`
+	Status       string `json:"status"`
+	RuntimeEpoch int64  `json:"runtime_epoch"`
+	ClaimID      string `json:"claim_id"`
+	Generation   int64  `json:"generation"`
+}
+
+// SteerUnappliedReceipt is Control's idempotent HTTP unapplied-steer response.
+type SteerUnappliedReceipt struct {
+	Replayed     bool   `json:"replayed"`
+	Outcome      string `json:"outcome"`
+	Disposition  string `json:"disposition"`
+	CommandState string `json:"command_state"`
 }
 
 // RelayStageRequest stages an immutable candidate on Control for driver consent (P2-09).
@@ -517,7 +538,7 @@ func (c *Client) StartTurn(ctx context.Context, runToken, runID string, req Star
 }
 
 // StartTurnWithReceipt submits `POST /api/v2/runs/:run_id/turns` and returns Control's
-// dispatch/turn receipt (including the dispatch-authorized canonical seed cut for P1-06).
+// authoritative turn-start receipt including the committed canonical seed cut.
 func (c *Client) StartTurnWithReceipt(ctx context.Context, runToken, runID string, req StartTurnRequest) (*StartTurnReceipt, error) {
 	body, err := json.Marshal(req)
 	if err != nil {
@@ -527,6 +548,9 @@ func (c *Client) StartTurnWithReceipt(ctx context.Context, runToken, runID strin
 	var receipt StartTurnReceipt
 	if err := c.doJSON(ctx, http.MethodPost, path, body, "run-start-turn-receipt", &receipt, requestOptions{bearer: runToken, requestSchema: "start-turn-request"}); err != nil {
 		return nil, err
+	}
+	if receipt.RunID != runID || receipt.TurnID != req.TurnID {
+		return nil, fmt.Errorf("start turn receipt identity (%q, %q) does not match requested (%q, %q)", receipt.RunID, receipt.TurnID, runID, req.TurnID)
 	}
 	return &receipt, nil
 }
@@ -565,33 +589,53 @@ func (c *Client) RequestApproval(ctx context.Context, runToken, runID string, re
 	return &receipt, nil
 }
 
-// SteerUnappliedRequest reports a steer this turn could not apply.
-type SteerUnappliedRequest struct {
-	TurnID       string `json:"turn_id"`
-	Status       string `json:"status"`
-	RuntimeEpoch int64  `json:"runtime_epoch"`
-	ClaimID      string `json:"claim_id"`
-	Generation   int64  `json:"generation"`
-}
-
-// SteerUnapplied submits a turn-bound `steer/unapplied` receipt.
-func (c *Client) SteerUnapplied(ctx context.Context, runToken, runID, commandID string, req SteerUnappliedRequest) error {
+// SteerUnapplied submits an idempotent `steer/unapplied` receipt. The token may be the
+// live run token or the enrolled instance token for post-restart replay.
+func (c *Client) SteerUnapplied(ctx context.Context, token, runID, commandID string, req SteerUnappliedRequest) (*SteerUnappliedReceipt, error) {
 	body, err := json.Marshal(req)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	path := "/api/v2/runs/" + url.PathEscape(runID) + "/steer/" + url.PathEscape(commandID) + "/unapplied"
-	return c.doJSON(ctx, http.MethodPut, path, body, "run-steer-unapplied-receipt", nil, requestOptions{bearer: runToken, requestSchema: "steer-unapplied-request"})
+	var receipt SteerUnappliedReceipt
+	if err := c.doJSON(ctx, http.MethodPut, path, body, "run-steer-unapplied-receipt", &receipt, requestOptions{bearer: token, requestSchema: "steer-unapplied-request"}); err != nil {
+		return nil, err
+	}
+	if receipt.Outcome != req.Status {
+		return nil, fmt.Errorf("steer unapplied receipt outcome %q does not match requested %q", receipt.Outcome, req.Status)
+	}
+	switch receipt.Outcome {
+	case "not_applied_proven":
+		if receipt.Disposition != "wake" {
+			return nil, fmt.Errorf("steer unapplied receipt %q has unexpected disposition %q", receipt.Outcome, receipt.Disposition)
+		}
+	case "unknown":
+		if receipt.Disposition != "steer_unknown" {
+			return nil, fmt.Errorf("steer unapplied receipt %q has unexpected disposition %q", receipt.Outcome, receipt.Disposition)
+		}
+	}
+	return &receipt, nil
 }
 
-// AckSteerApplied submits a turn-bound steer application receipt (P1-03).
-func (c *Client) AckSteerApplied(ctx context.Context, runToken, runID, commandID string, req SteerAppliedRequest) error {
+// AckSteerApplied submits an idempotent steer application receipt. The token may be the
+// live run token or the enrolled instance token for post-restart replay.
+func (c *Client) AckSteerApplied(ctx context.Context, token, runID, commandID string, req SteerAppliedRequest) (*SteerAppliedReceipt, error) {
 	body, err := json.Marshal(req)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	path := "/api/v2/runs/" + url.PathEscape(runID) + "/steer/" + url.PathEscape(commandID) + "/applied"
-	return c.doJSON(ctx, http.MethodPut, path, body, "run-steer-applied-receipt", nil, requestOptions{bearer: runToken, requestSchema: "steer-applied-request"})
+	var receipt SteerAppliedReceipt
+	if err := c.doJSON(ctx, http.MethodPut, path, body, "run-steer-applied-receipt", &receipt, requestOptions{bearer: token, requestSchema: "steer-applied-request"}); err != nil {
+		return nil, err
+	}
+	if receipt.CommandID != commandID {
+		return nil, fmt.Errorf("steer applied receipt command_id %q does not match requested %q", receipt.CommandID, commandID)
+	}
+	if receipt.Outcome != "applied" {
+		return nil, fmt.Errorf("steer applied receipt outcome %q is not applied", receipt.Outcome)
+	}
+	return &receipt, nil
 }
 
 // StageRelayTransfer registers a scanned candidate on Control for driver consent (P2-09).

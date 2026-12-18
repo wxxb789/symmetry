@@ -7,6 +7,8 @@ import type { EventsPage } from "../lib/wire-schemas.ts";
 /** What the Workroom page needs from a live room: the reducer, its projection, commands and history paging. */
 export interface WorkroomSource {
   readonly workroomId: string;
+  /** Bound task id for HTTP-only driver/switch commands when available. */
+  readonly taskId?: string | null;
   readonly channel: WorkroomChannel;
   readonly view: WorkroomView;
   readonly state: Accessor<ConnectionState>;

@@ -117,10 +117,8 @@ import { relayReconcileRequest } from "./relay-reconcile-request.ts";
 import { relayReserveRequest } from "./relay-reserve-request.ts";
 import { relayStageRequest } from "./relay-stage-request.ts";
 import { retryDisposition } from "./retry-disposition.ts";
-import { roomDiffProjection } from "./room-diff-projection.ts";
-import { roomDiffUpdated } from "./room-diff-updated.ts";
 import { roomEvent } from "./room-event.ts";
-import { roomGetSwitchRequest } from "./room-get-switch-request.ts";
+import { roomEventFramePayload } from "./room-event-frame-payload.ts";
 import { roomHeldDraftRequest } from "./room-held-draft-request.ts";
 import { roomMessageRequest } from "./room-message-request.ts";
 import { roomStateUpdated } from "./room-state-updated.ts";
@@ -141,7 +139,6 @@ import { runSteerAppliedReceipt } from "./run-steer-applied-receipt.ts";
 import { runSteerUnappliedReceipt } from "./run-steer-unapplied-receipt.ts";
 import { runTokenDelta } from "./run-token-delta.ts";
 import { runTurnEnded } from "./run-turn-ended.ts";
-import { runTurnStarted } from "./run-turn-started.ts";
 import { runTurnStartedBroadcast } from "./run-turn-started-broadcast.ts";
 import { sessionCheckinRequest } from "./session-checkin-request.ts";
 import { sha256Hex } from "./sha256-hex.ts";
@@ -170,6 +167,8 @@ import { wireError } from "./wire-error.ts";
 import { workroomAdmitReceipt } from "./workroom-admit-receipt.ts";
 import { workroomAdmitRequest } from "./workroom-admit-request.ts";
 import { workroomApprovalReply } from "./workroom-approval-reply.ts";
+import { workroomChunkReply } from "./workroom-chunk-reply.ts";
+import { workroomCommandAckReply } from "./workroom-command-ack-reply.ts";
 import { workroomCommandList } from "./workroom-command-list.ts";
 import { workroomDiffProjectionReceipt } from "./workroom-diff-projection-receipt.ts";
 import { workroomEventsPage } from "./workroom-events-page.ts";
@@ -179,7 +178,6 @@ import { workroomJoin } from "./workroom-join.ts";
 import { workroomJoinRequest } from "./workroom-join-request.ts";
 import { workroomLiveFrame } from "./workroom-live-frame.ts";
 import { workroomMutationAck } from "./workroom-mutation-ack.ts";
-import { workroomOkReply } from "./workroom-ok-reply.ts";
 import { workroomPlanReply } from "./workroom-plan-reply.ts";
 import { workroomPullCommandsRequest } from "./workroom-pull-commands-request.ts";
 import { workroomPullEventsRequest } from "./workroom-pull-events-request.ts";
@@ -191,7 +189,6 @@ import { workroomRelayReserveReceipt } from "./workroom-relay-reserve-receipt.ts
 import { workroomRelayTransferView } from "./workroom-relay-transfer-view.ts";
 import { workroomSwitchCompletionReceipt } from "./workroom-switch-completion-receipt.ts";
 import { workroomSwitchHandoff } from "./workroom-switch-handoff.ts";
-import { workroomSwitchLookup } from "./workroom-switch-lookup.ts";
 import { workroomSwitchResumedReceipt } from "./workroom-switch-resumed-receipt.ts";
 import { workroomThreadSubscription } from "./workroom-thread-subscription.ts";
 import { workroomThreadSummary } from "./workroom-thread-summary.ts";
@@ -322,10 +319,8 @@ export const validators = {
   "relay-reserve-request": relayReserveRequest,
   "relay-stage-request": relayStageRequest,
   "retry-disposition": retryDisposition,
-  "room-diff-projection": roomDiffProjection,
-  "room-diff-updated": roomDiffUpdated,
   "room-event": roomEvent,
-  "room-get-switch-request": roomGetSwitchRequest,
+  "room-event-frame-payload": roomEventFramePayload,
   "room-held-draft-request": roomHeldDraftRequest,
   "room-message-request": roomMessageRequest,
   "room-state-updated": roomStateUpdated,
@@ -346,7 +341,6 @@ export const validators = {
   "run-steer-unapplied-receipt": runSteerUnappliedReceipt,
   "run-token-delta": runTokenDelta,
   "run-turn-ended": runTurnEnded,
-  "run-turn-started": runTurnStarted,
   "run-turn-started-broadcast": runTurnStartedBroadcast,
   "session-checkin-request": sessionCheckinRequest,
   "sha256-hex": sha256Hex,
@@ -375,6 +369,8 @@ export const validators = {
   "workroom-admit-receipt": workroomAdmitReceipt,
   "workroom-admit-request": workroomAdmitRequest,
   "workroom-approval-reply": workroomApprovalReply,
+  "workroom-chunk-reply": workroomChunkReply,
+  "workroom-command-ack-reply": workroomCommandAckReply,
   "workroom-command-list": workroomCommandList,
   "workroom-diff-projection-receipt": workroomDiffProjectionReceipt,
   "workroom-events-page": workroomEventsPage,
@@ -384,7 +380,6 @@ export const validators = {
   "workroom-join-request": workroomJoinRequest,
   "workroom-live-frame": workroomLiveFrame,
   "workroom-mutation-ack": workroomMutationAck,
-  "workroom-ok-reply": workroomOkReply,
   "workroom-plan-reply": workroomPlanReply,
   "workroom-pull-commands-request": workroomPullCommandsRequest,
   "workroom-pull-events-request": workroomPullEventsRequest,
@@ -396,7 +391,6 @@ export const validators = {
   "workroom-relay-transfer-view": workroomRelayTransferView,
   "workroom-switch-completion-receipt": workroomSwitchCompletionReceipt,
   "workroom-switch-handoff": workroomSwitchHandoff,
-  "workroom-switch-lookup": workroomSwitchLookup,
   "workroom-switch-resumed-receipt": workroomSwitchResumedReceipt,
   "workroom-thread-subscription": workroomThreadSubscription,
   "workroom-thread-summary": workroomThreadSummary,

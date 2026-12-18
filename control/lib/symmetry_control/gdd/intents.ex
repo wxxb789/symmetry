@@ -21,6 +21,8 @@ defmodule SymmetryControl.Gdd.Intents do
   alias SymmetryControl.Repo
   alias SymmetryControl.Tasks
   alias SymmetryControl.UUID
+  alias SymmetryControl.Workrooms.Notify
+  alias SymmetryControl.Workrooms.StateVersion
 
   @stages ~w(implement simplify review gates publish)
   @admitted_states ~w(dispatch_admitted running)
@@ -84,7 +86,14 @@ defmodule SymmetryControl.Gdd.Intents do
   @spec create(map(), Credential.t()) :: {:ok, map(), :created | :replayed} | {:error, term()}
   def create(attrs, credential) do
     with {:ok, attrs} <- normalize_attrs(attrs) do
-      fn -> create_tx(attrs, credential) end |> Repo.transaction() |> unwrap()
+      result = fn -> create_tx(attrs, credential) end |> Repo.transaction() |> unwrap()
+
+      case result do
+        {:ok, _intent, :created} -> Notify.room_state_for_task(attrs.task_id)
+        _other -> :ok
+      end
+
+      result
     end
   end
 
@@ -106,7 +115,14 @@ defmodule SymmetryControl.Gdd.Intents do
         Repo.rollback(:subject_frozen)
 
       true ->
-        insert_or_replay(attrs)
+        case insert_or_replay(attrs) do
+          {_intent, :created} = created ->
+            StateVersion.bump_for_task!(attrs.task_id)
+            created
+
+          other ->
+            other
+        end
     end
   end
 
@@ -200,9 +216,17 @@ defmodule SymmetryControl.Gdd.Intents do
       incoming_destination = Keyword.get(opts, :destination)
       fence_attrs = Keyword.get(opts, :fence)
 
-      fn -> admit_tx(intent_uuid, instance_uuid, run_uuid, incoming_destination, fence_attrs) end
-      |> Repo.transaction()
-      |> unwrap()
+      result =
+        fn -> admit_tx(intent_uuid, instance_uuid, run_uuid, incoming_destination, fence_attrs) end
+        |> Repo.transaction()
+        |> unwrap()
+
+      case result do
+        {:ok, intent, :admitted} -> Notify.room_state_for_task(intent.task_id)
+        _other -> :ok
+      end
+
+      result
     else
       :error -> {:error, :intent_not_found}
     end
@@ -269,6 +293,7 @@ defmodule SymmetryControl.Gdd.Intents do
             admitted_run_id: run_uuid
         }
 
+        StateVersion.bump_for_task!(task.id)
         {Grants.attach_human_grant(result), :admitted}
     end
   end
@@ -316,6 +341,14 @@ defmodule SymmetryControl.Gdd.Intents do
          true <- is_map(body["remote_receipt"]),
          {:ok, task_uuid} <- Ecto.UUID.cast(body["task_id"] || "") do
       Repo.transaction(fn -> record_receipt_tx(action_key, task_uuid, body, instance_id) end)
+      |> case do
+        {:ok, {:accepted, _receipt}} = ok ->
+          Notify.room_state_for_task(UUID.string(task_uuid))
+          ok
+
+        other ->
+          other
+      end
     else
       false -> {:error, :invalid_receipt}
       :error -> {:error, :receipt_not_found}
@@ -389,6 +422,7 @@ defmodule SymmetryControl.Gdd.Intents do
           Advance.advance_stage_tx!(task, intent, state)
         end
 
+        StateVersion.bump_for_task!(task.id)
         {:accepted, receipt_payload(action_key, false)}
 
       {:error, reason} ->
@@ -510,9 +544,17 @@ defmodule SymmetryControl.Gdd.Intents do
       true ->
         with {:ok, intent_uuid} <- UUID.cast(intent_id),
              {:ok, instance_uuid} <- UUID.cast(instance_id) do
-          fn -> reconcile_tx(intent_uuid, instance_uuid, state, receipt, opts) end
-          |> Repo.transaction()
-          |> unwrap()
+          result =
+            fn -> reconcile_tx(intent_uuid, instance_uuid, state, receipt, opts) end
+            |> Repo.transaction()
+            |> unwrap()
+
+          case result do
+            {:ok, intent, :accepted} -> Notify.room_state_for_task(intent.task_id)
+            _other -> :ok
+          end
+
+          result
         else
           :error -> {:error, :intent_not_found}
         end
@@ -551,6 +593,7 @@ defmodule SymmetryControl.Gdd.Intents do
                 set: [state: state, remote_receipt: receipt, updated_at: Clock.now()]
               )
 
+              StateVersion.bump_for_task!(intent.task_id)
               {%{intent | state: state, remote_receipt: receipt}, :accepted}
             end
 

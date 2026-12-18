@@ -45,7 +45,7 @@ defmodule SymmetryControlWeb.WireErrors do
     redaction_version_conflict covered_seq_mismatch turn_mismatch switch_identity_mismatch
     task_room_mismatch host_instance_mismatch run_already_active physical_attempts_exhausted
     relay_consent_expired relay_candidate_mismatch relay_invalid_state relay_consent_required
-    seed_cut_mismatch invalid_seed_room_seq seed_receipt_required invalid_seed_receipt
+    seed_cut_mismatch invalid_seed_room_seq invalid_seed_receipt
     stale_redaction_version lease_expired producer_mismatch superseded review_not_ready
     review_stale not_pending not_admitted unresolved_intents execution_mode_mismatch
     execution_mode_not_gdd fresh_stages_required subject_frozen tuple_mismatch

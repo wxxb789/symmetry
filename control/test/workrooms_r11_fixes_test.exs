@@ -98,9 +98,9 @@ defmodule SymmetryControl.Workrooms.R11FixesTest do
              })
   end
 
-  test "P1-06 irreversible dispatch_only boundary: quarantine before blocks dispatch, quarantine after rejects StartTurn",
+  test "P1-06 single-path StartTurn: quarantine before blocks activation and active turn receipts are immutable",
        ctx do
-    # Leg 1: Quarantine committed BEFORE dispatch_only blocks dispatch atomically.
+    # Leg 1: Quarantine committed BEFORE StartTurn blocks activation atomically.
     wt_q1 = worktree(ctx.inst_a)
     task_q1 = task(ctx.project, ctx.alice, %{host_instance_id: ctx.inst_a.id, worktree_id: wt_q1})
     room_q1 = workroom(ctx.project, %{task_id: task_q1, max_agent_hops: 3})
@@ -129,20 +129,12 @@ defmodule SymmetryControl.Workrooms.R11FixesTest do
                turn_id: "turn-q1",
                steer_mode: "native_mid_turn",
                seed_room_seq: adm_q1["seed_room_seq"],
-               seed_receipt: %{
-                 "run_id" => adm_q1["run_id"],
-                 "turn_id" => "turn-q1",
-                 "seed_room_seq" => adm_q1["seed_room_seq"],
-                 "seed_sha256" => adm_q1["seed_sha256"]
-               },
                redaction_version: adm_q1["redaction_version"],
-               dispatch_only: true,
                claim_id: adm_q1["claim_id"],
                generation: adm_q1["generation"]
              })
 
-    # Leg 2: dispatch_only transitions request -> "dispatched" + records dispatched_redaction_version
-    # and returns canonical_seed_json; a quarantine committed AFTER dispatch rejects StartTurn cleanly!
+    # Leg 2: a single StartTurn activates directly, records its receipt, and returns canonical_seed_json.
     wt_q2 = worktree(ctx.inst_a)
     task_q2 = task(ctx.project, ctx.alice, %{host_instance_id: ctx.inst_a.id, worktree_id: wt_q2})
     room_q2 = workroom(ctx.project, %{task_id: task_q2, max_agent_hops: 3})
@@ -165,10 +157,10 @@ defmodule SymmetryControl.Workrooms.R11FixesTest do
 
     assert {:ok,
             %{
-              authorized: true,
-              observed_room_seq: 0,
-              dispatched_redaction_version: 0,
-              dispatched_at: dispatched_at,
+              replayed: false,
+              observed_room_seq: 1,
+              room_seq: 1,
+              redaction_version: 0,
               canonical_seed_json: canonical_seed_json,
               seed_sha256: dispatch_sha
             }} =
@@ -177,66 +169,49 @@ defmodule SymmetryControl.Workrooms.R11FixesTest do
                turn_id: "turn-q2",
                steer_mode: "native_mid_turn",
                seed_room_seq: adm_q2["seed_room_seq"],
-               seed_receipt: %{
-                 "run_id" => adm_q2["run_id"],
-                 "turn_id" => "turn-q2",
-                 "seed_room_seq" => adm_q2["seed_room_seq"],
-                 "seed_sha256" => adm_q2["seed_sha256"]
-               },
                redaction_version: adm_q2["redaction_version"],
-               dispatch_only: true,
                claim_id: adm_q2["claim_id"],
                generation: adm_q2["generation"]
              })
 
-    assert is_binary(dispatched_at) and dispatched_at != ""
     assert is_binary(canonical_seed_json) and dispatch_sha == adm_q2["seed_sha256"]
 
-    # Verify durable state transition on execution_requests and runs!
     assert Repo.one(
              from(e in "execution_requests",
                where: e.id == type(^adm_q2["execution_request_id"], :binary_id),
                select: e.state
              )
-           ) == "dispatched"
+           ) == "running"
 
     assert %{
-             dispatched_turn_id: "turn-q2",
-             dispatched_redaction_version: 0
+             active_turn_id: "turn-q2",
+             state: "running"
            } =
              Repo.one(
                from(r in "runs",
                  where: r.id == type(^adm_q2["run_id"], :binary_id),
                  select: %{
-                   dispatched_turn_id: r.dispatched_turn_id,
-                   dispatched_redaction_version: r.dispatched_redaction_version
+                   active_turn_id: r.active_turn_id,
+                   state: r.state
                  }
                )
              )
 
-    # Quarantine commits AFTER dispatch authorization -> StartTurn MUST fail closed!
+    # Quarantine after activation never rebinds the already-cut seed: replay returns the stored receipt.
     {:ok, _} = Redaction.redact(room_q2, user_credential(ctx.alice), m_q2.seq, "secret", "r11-redact-after")
 
-    assert {:error, :stale_redaction_version} =
+    assert {:ok, %{replayed: true, redaction_version: 0, seed_sha256: ^dispatch_sha}} =
              Steering.start_turn(adm_q2["run_id"], q2_cred, %{
                runtime_epoch: 0,
                turn_id: "turn-q2",
                steer_mode: "native_mid_turn",
                seed_room_seq: adm_q2["seed_room_seq"],
-               seed_receipt: %{
-                 "run_id" => adm_q2["run_id"],
-                 "turn_id" => "turn-q2",
-                 "seed_room_seq" => adm_q2["seed_room_seq"],
-                 "seed_sha256" => adm_q2["seed_sha256"]
-               },
                redaction_version: adm_q2["redaction_version"],
                claim_id: adm_q2["claim_id"],
                generation: adm_q2["generation"]
              })
 
-    # Leg 3 (P1-06): Final StartTurn without a committed dispatch marker MUST fail closed
-    # (`:dispatch_required`), and a different turn_id MUST NOT activate or clear the first
-    # turn's dispatch marker (`:turn_mismatch`)!
+    # Leg 3: single-path StartTurn activates without any dispatch marker and rejects overlapping turns.
     wt_q3 = worktree(ctx.inst_a)
     task_q3 = task(ctx.project, ctx.alice, %{host_instance_id: ctx.inst_a.id, worktree_id: wt_q3})
     room_q3 = workroom(ctx.project, %{task_id: task_q3, max_agent_hops: 3})
@@ -257,106 +232,45 @@ defmodule SymmetryControl.Workrooms.R11FixesTest do
       raw_token: adm_q3["run_token"]
     }
 
-    # Final StartTurn with NO prior dispatch_only commit -> :dispatch_required
-    assert {:error, :dispatch_required} =
+    assert {:ok, %{replayed: false, turn_id: "turn-q3-first", state_version: first_version}} =
              Steering.start_turn(adm_q3["run_id"], q3_cred, %{
                runtime_epoch: 0,
                turn_id: "turn-q3-first",
                steer_mode: "unsupported",
                seed_room_seq: adm_q3["seed_room_seq"],
-               seed_receipt: %{
-                 "run_id" => adm_q3["run_id"],
-                 "turn_id" => "turn-q3-first",
-                 "seed_room_seq" => adm_q3["seed_room_seq"],
-                 "seed_sha256" => adm_q3["seed_sha256"]
-               },
                redaction_version: adm_q3["redaction_version"],
                claim_id: adm_q3["claim_id"],
                generation: adm_q3["generation"]
              })
 
-    # Commit dispatch_only for turn-q3-first
-    assert {:ok, %{authorized: true, turn_id: "turn-q3-first"}} =
-             Steering.start_turn(adm_q3["run_id"], q3_cred, %{
-               runtime_epoch: 0,
-               turn_id: "turn-q3-first",
-               steer_mode: "unsupported",
-               seed_room_seq: adm_q3["seed_room_seq"],
-               seed_receipt: %{
-                 "run_id" => adm_q3["run_id"],
-                 "turn_id" => "turn-q3-first",
-                 "seed_room_seq" => adm_q3["seed_room_seq"],
-                 "seed_sha256" => adm_q3["seed_sha256"]
-               },
-               redaction_version: adm_q3["redaction_version"],
-               dispatch_only: true,
-               claim_id: adm_q3["claim_id"],
-               generation: adm_q3["generation"]
-             })
-
-    # A different turn_id on the same run/version MUST NOT activate or clear turn-q3-first's dispatch marker!
-    assert {:error, :turn_mismatch} =
+    assert {:error, :turn_already_active} =
              Steering.start_turn(adm_q3["run_id"], q3_cred, %{
                runtime_epoch: 0,
                turn_id: "turn-q3-impostor",
                steer_mode: "unsupported",
-               seed_room_seq: adm_q3["seed_room_seq"],
-               seed_receipt: %{
-                 "run_id" => adm_q3["run_id"],
-                 "turn_id" => "turn-q3-impostor",
-                 "seed_room_seq" => adm_q3["seed_room_seq"],
-                 "seed_sha256" => adm_q3["seed_sha256"]
-               },
                redaction_version: adm_q3["redaction_version"],
                claim_id: adm_q3["claim_id"],
                generation: adm_q3["generation"]
              })
 
-    # First turn's dispatch marker MUST remain intact and final StartTurn for turn-q3-first succeeds!
     assert Repo.one(
              from(r in "runs",
                where: r.id == type(^adm_q3["run_id"], :binary_id),
-               select: r.dispatched_turn_id
+               select: r.active_turn_id
              )
            ) == "turn-q3-first"
 
-    assert {:ok, %{replayed: false, turn_id: "turn-q3-first"}} =
+    assert {:ok, %{replayed: true, turn_id: "turn-q3-first", state_version: ^first_version}} =
              Steering.start_turn(adm_q3["run_id"], q3_cred, %{
                runtime_epoch: 0,
                turn_id: "turn-q3-first",
                steer_mode: "unsupported",
-               seed_room_seq: adm_q3["seed_room_seq"],
-               seed_receipt: %{
-                 "run_id" => adm_q3["run_id"],
-                 "turn_id" => "turn-q3-first",
-                 "seed_room_seq" => adm_q3["seed_room_seq"],
-                 "seed_sha256" => adm_q3["seed_sha256"]
-               },
-               redaction_version: adm_q3["redaction_version"],
-               claim_id: adm_q3["claim_id"],
-               generation: adm_q3["generation"]
-             })
-
-    # Idempotent replay of the already-active turn succeeds without a fresh dispatch marker.
-    assert {:ok, %{replayed: true, turn_id: "turn-q3-first"}} =
-             Steering.start_turn(adm_q3["run_id"], q3_cred, %{
-               runtime_epoch: 0,
-               turn_id: "turn-q3-first",
-               steer_mode: "unsupported",
-               seed_room_seq: adm_q3["seed_room_seq"],
-               seed_receipt: %{
-                 "run_id" => adm_q3["run_id"],
-                 "turn_id" => "turn-q3-first",
-                 "seed_room_seq" => adm_q3["seed_room_seq"],
-                 "seed_sha256" => adm_q3["seed_sha256"]
-               },
                redaction_version: adm_q3["redaction_version"],
                claim_id: adm_q3["claim_id"],
                generation: adm_q3["generation"]
              })
 
     # Settle turn-q3-first -> run stays `running` with `active_turn_id == nil`.
-    # Attempting a SECOND turn on the running run WITHOUT `dispatch_only` MUST reject `:dispatch_required`!
     {:ok, _settled} =
       Messages.publish_reply(room_q3, adm_q3["run_id"], q3_cred, %{
         runtime_epoch: 0,
@@ -366,29 +280,17 @@ defmodule SymmetryControl.Workrooms.R11FixesTest do
         generation: adm_q3["generation"]
       })
 
-    assert {:error, :dispatch_required} =
-             Steering.start_turn(adm_q3["run_id"], q3_cred, %{
-               runtime_epoch: 0,
-               turn_id: "turn-q3-second-no-dispatch",
-               steer_mode: "unsupported",
-               redaction_version: adm_q3["redaction_version"],
-               claim_id: adm_q3["claim_id"],
-               generation: adm_q3["generation"]
-             })
-
-    # Committing `dispatch_only` for the second turn then permits activation cleanly.
-    assert {:ok, %{authorized: true, turn_id: "turn-q3-second"}} =
+    assert {:ok, %{replayed: false, turn_id: "turn-q3-second"}} =
              Steering.start_turn(adm_q3["run_id"], q3_cred, %{
                runtime_epoch: 0,
                turn_id: "turn-q3-second",
                steer_mode: "unsupported",
                redaction_version: adm_q3["redaction_version"],
-               dispatch_only: true,
                claim_id: adm_q3["claim_id"],
                generation: adm_q3["generation"]
              })
 
-    assert {:ok, %{replayed: false, turn_id: "turn-q3-second"}} =
+    assert {:ok, %{replayed: true, turn_id: "turn-q3-second"}} =
              Steering.start_turn(adm_q3["run_id"], q3_cred, %{
                runtime_epoch: 0,
                turn_id: "turn-q3-second",

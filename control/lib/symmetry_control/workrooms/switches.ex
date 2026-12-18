@@ -24,6 +24,7 @@ defmodule SymmetryControl.Workrooms.Switches do
   alias SymmetryControl.Workrooms.Driver
   alias SymmetryControl.Workrooms.EventLog
   alias SymmetryControl.Workrooms.Notify
+  alias SymmetryControl.Workrooms.StateVersion
   alias SymmetryControl.Worktrees.WriterLock
 
   @active_run_states ["claimed", "running", "stopping"]
@@ -172,6 +173,7 @@ defmodule SymmetryControl.Workrooms.Switches do
           })
 
         approval_events = Approvals.expire_for_run!(%{room | room_seq: event["seq"]}, run.id)
+        StateVersion.bump!(room.id)
 
         stored = %{"switch_id" => switch_id, "state" => "pending", "event_seq" => event["seq"]}
 
@@ -186,6 +188,7 @@ defmodule SymmetryControl.Workrooms.Switches do
           {:event, event},
           {:events, approval_events},
           {:run_command, room.id, abort},
+          {:preview_invalidate, room.id, %{run_id: run.id}},
           {:room_state, room.id}
         ]
 
@@ -472,6 +475,8 @@ defmodule SymmetryControl.Workrooms.Switches do
                       }
                     })
 
+                  StateVersion.bump!(room.id)
+
                   %{
                     "switch_id" => locked.switch_id,
                     "run_id" => run_id,
@@ -567,7 +572,11 @@ defmodule SymmetryControl.Workrooms.Switches do
           if claim.active_switch_id != locked.switch_id, do: Repo.rollback(:switch_fence_lost)
 
           receipt = apply_completion!(ctx.room, ctx.task, locked, claim, outcome, fidelity, stop_proof, body)
-          notifications = [{:event, receipt.event}, {:room_state_for_task, handoff.task_id}]
+          notifications = [
+            {:event, receipt.event},
+            {:preview_invalidate, ctx.room.id, %{run_id: handoff.from_run_id}},
+            {:room_state_for_task, handoff.task_id}
+          ]
           {receipt, notifications}
         end
       end
@@ -614,6 +623,7 @@ defmodule SymmetryControl.Workrooms.Switches do
     )
 
     WriterLock.clear_on_switch_complete!(claim, handoff.stop_proof)
+    StateVersion.bump!(room.id)
 
     if outcome == "completed" do
       event =

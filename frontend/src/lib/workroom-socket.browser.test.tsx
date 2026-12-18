@@ -1,11 +1,10 @@
 import { createRoot } from "solid-js";
-import { afterEach, describe, expect, it } from "vitest";
-import type { RoomEvent } from "./wire-schemas.ts";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { RoomEvent, RoomStateUpdated, SequencedFrame } from "./wire-schemas.ts";
 import { createPortalSocket, connectWorkroom, type ConnectionState, type WorkroomConnection } from "./workroom-socket.ts";
 
 type Message = [string | null, string | null, string, string, Record<string, unknown>];
 
-/** A scripted Control endpoint behind a fake WebSocket transport (the real Phoenix client runs unmodified). */
 class FakeServer {
   readonly transports: FakeTransport[] = [];
   readonly joins: Message[] = [];
@@ -66,7 +65,6 @@ class FakeTransport {
     setTimeout(() => this.onclose?.({ code, wasClean: true }), 0);
   }
 
-  /** The network drops the connection (no close handshake). */
   drop(): void {
     this.readyState = 3;
     this.onclose?.({ code: 1006, wasClean: false });
@@ -93,29 +91,74 @@ async function until<T>(read: () => T | undefined | false, ms = 3000): Promise<T
   }
 }
 
+function jsonResponse(data: unknown, status = 200): Response {
+  return new Response(JSON.stringify(data), { status, headers: { "content-type": "application/json" } });
+}
+
+interface HttpCall {
+  readonly url: string;
+  readonly method: string;
+  readonly headers: Record<string, string>;
+  readonly body: unknown;
+}
+
+function mockFetch(handler: (call: HttpCall) => Promise<Response> | Response): HttpCall[] {
+  const calls: HttpCall[] = [];
+  vi.spyOn(window, "fetch").mockImplementation((input: RequestInfo | URL, init?: RequestInit) => {
+    const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+    const headers = new Headers(init?.headers);
+    const body = typeof init?.body === "string" ? (JSON.parse(init.body) as unknown) : undefined;
+    const call: HttpCall = { url, method: init?.method ?? "GET", headers: Object.fromEntries(headers.entries()), body };
+    calls.push(call);
+    return Promise.resolve(handler(call));
+  });
+  return calls;
+}
+
 const WORKROOM = "0193ad10-0000-7000-8000-0000000000aa";
+const TASK = "0193ad10-0000-7000-8000-0000000000bb";
 const USER = "0193ad10-0000-7000-8000-000000000001";
 const USER2 = "0193ad10-0000-7000-8000-000000000002";
+const RUN = "0193ad12-0000-7000-8000-0000000000cc";
+const APPROVAL = "0193ad15-0000-7000-8000-0000000000ee";
+const SWITCH = "0193ad16-0000-7000-8000-0000000000ff";
+const TURN = { run_id: RUN, turn_id: "t1" };
 
-const event = (seq: number): RoomEvent => ({
-  schema_version: "symmetry.v2.room_event",
-  workroom_id: WORKROOM,
-  seq,
-  id: `0193ad11-0000-7000-8000-${String(seq).padStart(12, "0")}`,
-  kind: "message",
-  author_kind: "user",
-  payload: { body: `body ${String(seq)}` },
-  occurred_at: "2026-12-09T10:00:00Z",
-});
+const event = (seq: number, overrides: Partial<RoomEvent> = {}): RoomEvent =>
+  ({
+    schema_version: "symmetry.v2.room_event",
+    workroom_id: WORKROOM,
+    seq,
+    id: `0193ad11-0000-7000-8000-${String(seq).padStart(12, "0")}`,
+    kind: "message",
+    author_kind: "user",
+    author_user_id: USER,
+    payload: { body: `body ${String(seq)}` },
+    occurred_at: "2026-12-09T10:00:00Z",
+    ...overrides,
+  }) as RoomEvent;
 
-const TURN = { run_id: "0193ad12-0000-7000-8000-0000000000cc", turn_id: "t1" };
-/** The canonical `workroom_join` snapshot envelope Control sends on join. */
-const snapshot = (cut: number): unknown => ({
+const driverChanged = (seq: number, revision: number, userId = USER2): RoomEvent =>
+  event(seq, {
+    kind: "driver_changed",
+    author_kind: "system",
+    payload: {
+      previous_driver_user_id: USER,
+      driver_user_id: userId,
+      driver_revision: revision,
+      mode_generation: 1,
+      execution_mode: "interactive",
+      reason: "takeover",
+    },
+  });
+
+const snapshot = (roomSeq: number, overrides: { redaction_version?: number; recent_events?: SequencedFrame[] } = {}): unknown => ({
   schema_version: "symmetry.v2.workroom_join",
   mode: "snapshot",
   workroom_id: WORKROOM,
-  cut_seq: cut,
-  redaction_version: 0,
+  room_seq: roomSeq,
+  state_version: 1,
+  redaction_version: overrides.redaction_version ?? 0,
   active_turns: [TURN],
   snapshot: {
     driver: { user_id: USER, revision: 1, execution_mode: "gdd", mode_generation: 1 },
@@ -123,17 +166,52 @@ const snapshot = (cut: number): unknown => ({
     contract_revision: { revision: 1, body: "Contract" },
     plan: [],
     gdd_stage: null,
-    recent_events: Array.from({ length: cut }, (_, i) => event(i + 1)),
+    active_runs: [],
+    pending_approvals: [],
+    diff: null,
+    artifacts: [],
+    recent_events: overrides.recent_events ?? Array.from({ length: roomSeq }, (_, index) => event(index + 1)),
     finalized_turns: [],
+    latest_switch: null,
+  },
+});
+
+const delta = (
+  roomSeq: number,
+  events: SequencedFrame[] = [],
+  overrides: { redaction_version?: number; active_turns?: { run_id: string; turn_id: string }[] } = {},
+): unknown => ({
+  schema_version: "symmetry.v2.workroom_join",
+  mode: "delta",
+  workroom_id: WORKROOM,
+  room_seq: roomSeq,
+  state_version: 1,
+  redaction_version: overrides.redaction_version ?? 0,
+  active_turns: overrides.active_turns ?? [],
+  events,
+  projection: {
+    state_version: 1,
+    driver: null,
+    worktree_claim: null,
+    active_runs: [],
+    gdd_stage: null,
+    plan: [],
+    diff: null,
+    pending_approvals: [],
+    latest_switch: null,
   },
 });
 
 const cleanups: (() => void)[] = [];
 afterEach(() => {
   for (const cleanup of cleanups.splice(0)) cleanup();
+  vi.restoreAllMocks();
 });
 
-function open(): { connection: WorkroomConnection; states: ConnectionState[] } {
+function open(options: { taskId?: string | ((() => string | null | undefined) | undefined) } = {}): {
+  connection: WorkroomConnection;
+  states: ConnectionState[];
+} {
   server = new FakeServer();
   const socket = createPortalSocket({ transport: FakeTransport, reconnectAfterMs: () => 10, rejoinAfterMs: () => 10, timeout: 150 });
   socket.connect();
@@ -143,211 +221,288 @@ function open(): { connection: WorkroomConnection; states: ConnectionState[] } {
       dispose();
       socket.disconnect();
     });
-    return connectWorkroom("w1", { socket });
+    return connectWorkroom(WORKROOM, {
+      socket,
+      ...(options.taskId === undefined ? {} : { taskId: options.taskId ?? TASK }),
+    });
   });
   connection.onState((state) => states.push(state));
   cleanups.push(connection.dispose);
   return { connection, states };
 }
 
+const findPullEvents = (from = 0): Message | undefined => server.commands.slice(from).find((message) => message[3] === "pull_events");
+
 describe("workroom socket adapter", () => {
-  it("rejoins from the reducer's cursor after a transport drop, repairing a missed last event and a silent completion", async () => {
+  it("joins with protocol 2.1.0 and watermarks, rejoins from roomSeq, and repairs a silent turn completion", async () => {
     const { connection, states } = open();
     const first = await until(() => server.joins[0]);
-    expect(first[4]).toEqual({ after_seq: 0, redaction_version: 0, protocol_version: "2.0.0" });
+    expect(first[4]).toEqual({ protocol_version: "2.1.0", after_seq: 0, redaction_version: 0 });
     server.reply(first, "ok", snapshot(3));
     await until(() => states.at(-1) === "live");
+    expect(connection.channel.roomSeq).toBe(3);
+    expect(connection.channel.stateVersion).toBe(1);
+
     server.push(first, "room:event", event(4));
     server.push(first, "run:token_delta", { ...TURN, chunk_seq: 1, text: "partial" });
-    expect(connection.channel.contiguousSeq).toBe(4);
+    expect(connection.channel.roomSeq).toBe(4);
     expect(connection.channel.streamingBuffers.size).toBe(1);
 
-    // Event 5 commits and the turn completes silently while the connection is down.
     server.current.drop();
     await until(() => states.at(-1) === "offline");
     const second = await until(() => server.joins[1]);
-    expect(second[4]).toEqual({ after_seq: 4, redaction_version: 0, protocol_version: "2.0.0" });
-    expect(states.at(-1)).toBe("connecting");
-    server.reply(second, "ok", { mode: "delta", cut_seq: 5, redaction_version: 0, active_turns: [], events: [event(5)] });
+    expect(second[4]).toEqual({ protocol_version: "2.1.0", after_seq: 4, redaction_version: 0 });
+    server.reply(second, "ok", delta(5, [event(5)], { active_turns: [] }));
     await until(() => states.at(-1) === "live");
-    expect(connection.channel.contiguousSeq).toBe(5);
+    expect(connection.channel.roomSeq).toBe(5);
     expect(connection.channel.streamingBuffers.size).toBe(0);
-    // Phoenix's own rejoin of the failed channel (with its original params) never happens.
-    await sleep(100);
-    expect(server.joins).toHaveLength(2);
 
-    server.current.drop();
+    server.current.receive([second[0], second[1], second[2], "phx_close", {}]);
+    await until(() => states.includes("offline"));
     const third = await until(() => server.joins[2]);
-    expect(third[4]).toEqual({ after_seq: 5, redaction_version: 0, protocol_version: "2.0.0" });
-    server.reply(third, "ok", { mode: "delta", cut_seq: 5, redaction_version: 0, active_turns: [], events: [] });
+    expect(third[4]).toEqual({ protocol_version: "2.1.0", after_seq: 5, redaction_version: 0 });
+    server.reply(third, "ok", delta(5, []));
     await until(() => states.at(-1) === "live");
-    expect(connection.channel.phase).toBe("live");
+    await sleep(60);
     expect(server.joins).toHaveLength(3);
   });
 
-  it("ignores a reply to an abandoned join attempt and reports live only for the current one", async () => {
+  it("requests one pull_events snapshot replacement for a gap, coalescing a burst of gaps and undecodable frames", async () => {
     const { connection, states } = open();
-    const first = await until(() => server.joins[0]);
-    server.current.drop();
-    const second = await until(() => server.joins[1]);
-    server.reply(first, "ok", snapshot(9));
-    expect(connection.channel.contiguousSeq).toBe(0);
-    expect(states.at(-1)).toBe("connecting");
-    server.reply(second, "ok", snapshot(2));
+    const join = await until(() => server.joins[0]);
+    server.reply(join, "ok", snapshot(2));
     await until(() => states.at(-1) === "live");
-    expect(connection.channel.contiguousSeq).toBe(2);
+
+    server.push(join, "room:event", event(4));
+    const pull = await until(() => findPullEvents(0));
+    expect(pull[3]).toBe("pull_events");
+    expect(pull[4]).toEqual({ after_seq: 0 });
+    expect(connection.channel.roomSeq).toBe(2);
+    expect(connection.channel.entries).toEqual([]);
+    expect(connection.channel.phase).toBe("joining");
+
+    server.push(join, "room:event", event(5));
+    server.push(join, "room:event", { decoded: "definitely not a frame" });
+    await sleep(30);
+    expect(server.commands.filter((message) => message[3] === "pull_events")).toHaveLength(1);
+    expect(connection.channel.phase).toBe("joining");
+
+    server.reply(pull, "ok", snapshot(5));
+    await until(() => states.at(-1) === "live");
+    expect(connection.channel.roomSeq).toBe(5);
+    expect(connection.channel.entries.map((entry) => entry.seq)).toEqual([1, 2, 3, 4, 5]);
+
+    server.push(join, "room:event", { malformed: true });
+    const secondPull = await until(() => findPullEvents(1));
+    server.reply(secondPull, "ok", snapshot(6));
+    await until(() => connection.channel.roomSeq === 6 && connection.channel.phase === "live");
+    expect(connection.channel.entries.at(-1)?.seq).toBe(6);
   });
 
-  it("surfaces a lost command receipt as unknown and retries it under the same client_msg_id on both sides of the ambiguity", async () => {
-    const { connection } = open();
+  it("replaces the view when room:state_updated carries a newer redaction_version", async () => {
+    const { connection, states } = open();
     const join = await until(() => server.joins[0]);
-    server.reply(join, "ok", snapshot(1));
-    await until(() => connection.channel.phase === "live");
-    const applied = new Map<string, unknown>();
+    server.reply(join, "ok", snapshot(2));
+    await until(() => states.at(-1) === "live");
+    const update: RoomStateUpdated = {
+      workroom_id: WORKROOM,
+      room_seq: 2,
+      state_version: 2,
+      redaction_version: 1,
+      driver: { driver_user_id: USER, driver_revision: 1, execution_mode: "gdd", mode_generation: 1 },
+      worktree_claim: null,
+      active_runs: [],
+      active_turns: [],
+      gdd_stage: null,
+      plan: [],
+      diff: null,
+      pending_approvals: [],
+      latest_switch: null,
+    };
+    server.push(join, "room:state_updated", update);
+    const pull = await until(() => findPullEvents(0));
+    expect(connection.channel.redactionVersion).toBe(0);
+    expect(connection.channel.phase).toBe("joining");
+    server.reply(pull, "ok", snapshot(2, { redaction_version: 1, recent_events: [] }));
+    await until(() => connection.channel.phase === "live" && connection.channel.redactionVersion === 1);
+    expect(connection.channel.roomSeq).toBe(2);
+  });
 
-    // Side A: the command never reached Control.
-    const lost = connection.send("pause_takeover", { expected_mode_generation: 1 });
-    server.commands.length = 0;
-    await until(() => connection.channel.commands.get(lost)?.status === "unknown");
-    expect(connection.channel.driver?.driver_user_id).toBe(USER);
-    connection.send("pause_takeover", { expected_mode_generation: 7 }, lost);
-    const retry = await until(() => server.commands[0]);
-    expect(retry[3]).toBe("pause_takeover");
-    expect(retry[4]).toMatchObject({ client_command_id: lost, expected_mode_generation: 1 });
-    applied.set(lost, {
-      client_msg_id: lost,
-      status: "accepted",
-      driver: { driver_user_id: USER2, driver_revision: 2, execution_mode: "interactive", mode_generation: 2 },
-      intent_outcome: "superseded",
+  it("sends Take Driver, Pause & Take Over, Switch Agent, and Redact over HTTP with pending until receipt", async () => {
+    const { connection, states } = open({ taskId: TASK });
+    const join = await until(() => server.joins[0]);
+    server.reply(join, "ok", snapshot(2));
+    await until(() => states.at(-1) === "live");
+
+    const resolvers: ((response: Response) => void)[] = [];
+    const calls = mockFetch(() => {
+      const { promise, resolve } = Promise.withResolvers<Response>();
+      resolvers.push(resolve);
+      return promise;
     });
-    server.reply(retry, "ok", applied.get(lost));
-    await until(() => connection.channel.commands.get(lost)?.status === "synced");
-    expect(connection.channel.driver?.driver_user_id).toBe(USER2);
 
-    // Side B: Control applied it but the receipt was lost; the retry reads back the original receipt.
-    const unacked = connection.send("take_driver", { expected_driver_user_id: USER2, expected_driver_revision: 2 });
-    const original = await until(() => server.commands.find((message) => message[4]["client_command_id"] === unacked));
-    applied.set(unacked, { client_msg_id: unacked, status: "accepted", seq: 2 });
-    await until(() => connection.channel.commands.get(unacked)?.status === "unknown");
-    connection.send("take_driver", {}, unacked);
-    const readback = await until(() => server.commands.filter((message) => message[4]["client_command_id"] === unacked)[1]);
-    expect(readback[4]).toEqual(original[4]);
-    server.reply(readback, "ok", applied.get(unacked));
-    await until(() => connection.channel.commands.get(unacked)?.status === "synced");
-    expect(applied.size).toBe(2);
-    expect([...connection.channel.commands.values()].filter((command) => command.clientMsgId === unacked)).toHaveLength(1);
-  });
-
-  it("treats an undecodable ACK as an unknown outcome that a same-id retry can still settle", async () => {
-    const { connection } = open();
-    const join = await until(() => server.joins[0]);
-    server.reply(join, "ok", snapshot(1));
-    await until(() => connection.channel.phase === "live");
-    const id = connection.send("take_driver", { expected_driver_user_id: USER, expected_driver_revision: 1 });
-    const push = await until(() => server.commands[0]);
-    // Phoenix cancels the push timeout on any reply: a malformed receipt must not leave it pending forever.
-    server.reply(push, "ok", { client_msg_id: id, status: "maybe" });
-    await until(() => connection.channel.commands.get(id)?.status === "unknown");
-    connection.send("take_driver", {}, id);
-    const retry = await until(() => server.commands[1]);
-    expect(retry[4]).toEqual(push[4]);
-    server.reply(retry, "ok", { client_msg_id: id, status: "accepted" });
-    await until(() => connection.channel.commands.get(id)?.status === "synced");
-  });
-
-  it("settles a push answered by an ACK or NACK naming another client_msg_id as unknown, leaving that other command alone", async () => {
-    const { connection } = open();
-    const join = await until(() => server.joins[0]);
-    server.reply(join, "ok", snapshot(1));
-    await until(() => connection.channel.phase === "live");
-    const first = connection.send("take_driver", { expected_driver_user_id: USER, expected_driver_revision: 1 });
-    const second = connection.send("pause_takeover", { expected_mode_generation: 1 });
-    const firstPush = await until(() => server.commands[0]);
-    const secondPush = await until(() => server.commands[1]);
-    // A structurally valid ACK for the wrong command must neither settle the other command nor wedge this one
-    // (replies are handled synchronously, well inside the 150 ms push timeout).
-    server.reply(firstPush, "ok", { client_msg_id: second, status: "accepted" });
-    expect(connection.channel.commands.get(first)?.status).toBe("unknown");
-    expect(connection.channel.commands.get(second)?.status).toBe("pending");
-    server.reply(secondPush, "error", { client_msg_id: "not-the-push-id", error: "driver_revision_mismatch" });
-    expect(connection.channel.commands.get(second)?.status).toBe("unknown");
-    // Both remain retryable under their own ids.
-    connection.send("take_driver", {}, first);
-    const retry = await until(() => server.commands[2]);
-    expect(retry[4]).toEqual(firstPush[4]);
-    server.reply(retry, "ok", { client_msg_id: first, status: "accepted" });
-    await until(() => connection.channel.commands.get(first)?.status === "synced");
-    expect(connection.channel.commands.get(second)?.status).toBe("unknown");
-  });
-
-  it("leaves live on a server-sent phx_close and rejoins from the cursor, ignoring its own leaves", async () => {
-    const { connection, states } = open();
-    const first = await until(() => server.joins[0]);
-    server.reply(first, "ok", snapshot(3));
-    await until(() => states.at(-1) === "live");
-    // Control closes the channel cleanly; the socket itself stays connected.
-    server.current.receive([first[0], first[1], first[2], "phx_close", {}]);
-    await until(() => states.includes("offline"));
-    expect(connection.channel.phase).not.toBe("live");
-    const second = await until(() => server.joins[1]);
-    expect(second[4]).toEqual({ after_seq: 3, redaction_version: 0, protocol_version: "2.0.0" });
-    server.reply(second, "ok", { mode: "delta", cut_seq: 3, redaction_version: 0, active_turns: [], events: [] });
-    await until(() => states.at(-1) === "live");
-    // The rejoin left the closed channel itself; that local close must not trigger another attempt.
-    await sleep(100);
-    expect(server.joins).toHaveLength(2);
-    expect(connection.channel.phase).toBe("live");
-  });
-
-  it("connects on /socket, decodes Control's canonical nested snapshot, and speaks per-event channel mutations", async () => {
-    const { connection, states } = open();
-    expect(createPortalSocket().endPointURL()).toContain("/socket/websocket");
-    const join = await until(() => server.joins[0]);
-    server.reply(join, "ok", {
-      schema_version: "symmetry.v2.workroom_join",
-      mode: "snapshot",
-      workroom_id: "0193ad10-1234-7abc-8def-0123456789ab",
-      cut_seq: 2,
-      redaction_version: 0,
-      active_turns: [TURN],
-      snapshot: {
-        driver: { user_id: "0193ad10-0000-7000-8000-000000000001", revision: 3, execution_mode: "gdd", mode_generation: 2 },
-        worktree_claim: null,
-        contract_revision: { revision: 4, body: "contract" },
-        plan: [],
-        gdd_stage: { stage: "stage_2", state: "running", mode_generation: 2 },
-        diff: null,
-        artifacts: [],
-        recent_events: [event(1), event(2)],
-        finalized_turns: [],
+    const takeId = connection.send("take_driver", { expected_driver_user_id: USER, expected_driver_revision: 1 });
+    expect(connection.channel.commands.get(takeId)?.status).toBe("pending");
+    await until(() => calls.length === 1);
+    expect(calls[0]).toMatchObject({
+      url: `/api/v2/tasks/${TASK}/driver`,
+      method: "POST",
+      headers: { "x-symmetry-protocol-version": "2.1.0" },
+      body: {
+        task_id: TASK,
+        expected_driver_user_id: USER,
+        expected_driver_revision: 1,
+        client_command_id: takeId,
       },
     });
-    await until(() => states.at(-1) === "live");
-    expect(connection.channel.driver).toEqual({
-      driver_user_id: "0193ad10-0000-7000-8000-000000000001",
-      driver_revision: 3,
-      execution_mode: "gdd",
-      mode_generation: 2,
+    expect(connection.channel.driver?.driver_user_id).toBe(USER);
+    resolvers[0]?.(
+      jsonResponse({
+        replayed: false,
+        driver_revision: 2,
+        mode_generation: 1,
+        pausing: false,
+        fenced_effects: [],
+        abort_commands: [],
+        event_seq: 3,
+        event: driverChanged(3, 2),
+      }),
+    );
+    await until(() => connection.channel.commands.get(takeId)?.status === "synced");
+    expect(connection.channel.driver).toMatchObject({ driver_user_id: USER2, driver_revision: 2 });
+
+    const pauseId = connection.send("pause_takeover", { expected_driver_revision: 2, expected_mode_generation: 1 });
+    expect(connection.channel.commands.get(pauseId)?.status).toBe("pending");
+    await until(() => calls.length === 2);
+    expect(calls[1]).toMatchObject({
+      url: `/api/v2/tasks/${TASK}/pause-takeover`,
+      body: {
+        task_id: TASK,
+        expected_driver_revision: 2,
+        expected_mode_generation: 1,
+        client_command_id: pauseId,
+      },
     });
-    server.push(join, "run:token_delta", { ...TURN, chunk_seq: 1, text: "hello " });
-    server.push(join, "run:token_delta", { ...TURN, chunk_seq: 2, text: "world" });
-    expect(connection.channel.streamingBuffers.get(`${TURN.run_id}:t1`)?.text).toBe("hello world");
+    resolvers[1]?.(
+      jsonResponse({
+        replayed: false,
+        driver_revision: 3,
+        mode_generation: 2,
+        pausing: true,
+        fenced_effects: [],
+        abort_commands: [],
+        event_seq: 4,
+        event: null,
+      }),
+    );
+    await until(() => connection.channel.commands.get(pauseId)?.status === "synced");
 
+    const switchId = connection.send("switch_agent", {
+      from_run_id: RUN,
+      to_agent_profile: "omp",
+      expected_driver_revision: 3,
+    });
+    expect(connection.channel.commands.get(switchId)?.status).toBe("pending");
+    await until(() => calls.length === 3);
+    expect(calls[2]).toMatchObject({
+      url: `/api/v2/tasks/${TASK}/switch`,
+      method: "POST",
+      headers: { "x-symmetry-protocol-version": "2.1.0" },
+      body: {
+        task_id: TASK,
+        from_run_id: RUN,
+        to_agent_profile: "omp",
+        expected_driver_revision: 3,
+        client_command_id: switchId,
+      },
+    });
+    resolvers[2]?.(jsonResponse({ switch_id: SWITCH, state: "pending", event: null, replayed: false, approval_events: [] }, 202));
+    await until(() => connection.channel.commands.get(switchId)?.status === "synced");
+    expect(connection.channel.commands.get(switchId)?.switchId).toBe(SWITCH);
+
+    const redactId = connection.send("redact_event", { seq: 2, reason: "pii" });
+    expect(connection.channel.commands.get(redactId)?.status).toBe("pending");
+    await until(() => calls.length === 4);
+    expect(calls[3]).toMatchObject({
+      url: `/api/v2/workrooms/${WORKROOM}/events/2/redact`,
+      method: "POST",
+      headers: { "x-symmetry-protocol-version": "2.1.0" },
+      body: { seq: 2, reason: "pii", client_command_id: redactId },
+    });
+    resolvers[3]?.(jsonResponse({ event: null, redaction_version: 1, replayed: false }));
+    await until(() => connection.channel.commands.get(redactId)?.status === "synced");
+    const pull = await until(() => findPullEvents(0));
+    server.reply(pull, "ok", snapshot(2, { redaction_version: 1, recent_events: [] }));
+    await until(() => connection.channel.phase === "live" && connection.channel.redactionVersion === 1);
+
+    expect(server.commands.filter((message) => ["take_driver", "pause_takeover", "switch_agent", "redact_event"].includes(message[3]))).toEqual([]);
+  });
+
+  it("surfaces HTTP rejection and network ambiguity, retries under the original client_command_id, and keeps channel-only mutations on channel", async () => {
+    const { connection, states } = open({ taskId: () => TASK });
+    const join = await until(() => server.joins[0]);
+    server.reply(join, "ok", snapshot(2));
+    await until(() => states.at(-1) === "live");
+
+    let mode: "reject" | "fail" | "accept" = "reject";
+    const calls = mockFetch(() => {
+      if (mode === "reject") return jsonResponse({ error: "driver_revision_mismatch", retry: "after_refresh" }, 409);
+      if (mode === "fail") return Promise.reject(new TypeError("network down"));
+      return jsonResponse({
+        replayed: false,
+        driver_revision: 2,
+        mode_generation: 1,
+        pausing: false,
+        fenced_effects: [],
+        abort_commands: [],
+        event_seq: 3,
+        event: null,
+      });
+    });
+    const rejected = connection.send("take_driver", { expected_driver_user_id: USER, expected_driver_revision: 1 });
+    await until(() => connection.channel.commands.get(rejected)?.status === "rejected");
+    expect(connection.channel.commands.get(rejected)?.reason).toBe("driver_revision_mismatch");
+    expect(connection.channel.driver?.driver_revision).toBe(1);
+
+    mode = "fail";
+    const ambiguous = connection.send("take_driver", { expected_driver_user_id: USER, expected_driver_revision: 1 });
+    await until(() => connection.channel.commands.get(ambiguous)?.status === "unknown");
+    mode = "accept";
+    connection.send("take_driver", { expected_driver_revision: 99 }, ambiguous);
+    expect(connection.channel.commands.get(ambiguous)?.status).toBe("pending");
+    await until(() => connection.channel.commands.get(ambiguous)?.status === "synced");
+    expect(calls).toHaveLength(3);
+    expect(calls[2]?.body).toEqual(calls[1]?.body);
+    expect(calls[2]?.body).toMatchObject({ client_command_id: ambiguous, expected_driver_revision: 1 });
+
+    const fetchCalls = calls.length;
     const msgId = connection.send("post_message", { body: "hi" });
-    const msgPush = await until(() => server.commands[0]);
-    expect(msgPush[3]).toBe("post_message");
+    const msgPush = await until(() => server.commands.find((message) => message[3] === "post_message"));
     expect(msgPush[4]).toEqual({ body: "hi", client_msg_id: msgId });
-    server.reply(msgPush, "ok", { seq: 3, event_id: "e3", client_msg_id: msgId, replayed: false });
+    server.reply(msgPush, "ok", { seq: 3, replayed: false });
     await until(() => connection.channel.commands.get(msgId)?.status === "synced");
-    expect(connection.channel.commands.get(msgId)?.seq).toBe(3);
 
-    const takeId = connection.send("take_driver", { expected_driver_user_id: "0193ad10-0000-7000-8000-000000000001", expected_driver_revision: 3 });
-    const takePush = await until(() => server.commands[1]);
-    expect(takePush[3]).toBe("take_driver");
-    expect(takePush[4]).toMatchObject({ client_command_id: takeId, expected_driver_revision: 3 });
-    server.reply(takePush, "error", { error: "driver_revision_mismatch" });
-    await until(() => connection.channel.commands.get(takeId)?.status === "rejected");
-    expect(connection.channel.commands.get(takeId)?.reason).toBe("driver_revision_mismatch");
+    const planId = connection.send("update_plan_item", { item_key: "k1", state: "done" });
+    const planPush = await until(() => server.commands.find((message) => message[3] === "update_plan_item"));
+    expect(planPush[4]).toEqual({ item_key: "k1", state: "done", client_command_id: planId });
+    server.reply(planPush, "ok", {
+      replayed: false,
+      event_seq: 4,
+      plan: [{ item_key: "k1", title: "Step k1", state: "done", ordinal: 0 }],
+    });
+    await until(() => connection.channel.commands.get(planId)?.status === "synced");
+
+    const approvalId = connection.send("approve_tool", { approval_request_id: APPROVAL, decision: "approved" });
+    const approvalPush = await until(() => server.commands.find((message) => message[3] === "approve_tool"));
+    expect(approvalPush[4]).toEqual({ approval_request_id: APPROVAL, decision: "approved", client_command_id: approvalId });
+    server.reply(approvalPush, "ok", { replayed: false, approval_id: APPROVAL, status: "approved" });
+    await until(() => connection.channel.commands.get(approvalId)?.status === "synced");
+    expect(calls.length).toBe(fetchCalls);
+
+    const badId = connection.send("post_message", { body: "bad reply" });
+    const badPush = await until(() => server.commands.filter((message) => message[3] === "post_message")[1]);
+    server.reply(badPush, "ok", { seq: "not-a-number" });
+    await until(() => connection.channel.commands.get(badId)?.status === "unknown");
   });
 
   it("fetches a browser ws-grant before connecting and refreshes it after expiry on reconnect", async () => {
@@ -359,7 +514,7 @@ describe("workroom socket adapter", () => {
     let calls = 0;
     const connection = createRoot((dispose) => {
       cleanups.push(dispose);
-      return connectWorkroom("w1", {
+      return connectWorkroom(WORKROOM, {
         fetchGrant: () => Promise.resolve(grants[calls++] ?? null),
         socketOptions: { transport: FakeTransport, reconnectAfterMs: () => 50, rejoinAfterMs: () => 50, timeout: 150 },
       });
@@ -367,17 +522,15 @@ describe("workroom socket adapter", () => {
     cleanups.push(connection.dispose);
     const firstJoin = await until(() => server.joins[0]);
     expect(calls).toBe(1);
-    expect(server.transports[0]?.endpoint).toContain("/socket/websocket");
     expect(server.transports[0]?.endpoint).toContain("token=sym_ws_first_grant_payload.0123456789abcdef");
     server.reply(firstJoin, "ok", snapshot(1));
     await until(() => connection.channel.phase === "live");
 
-    // Transport drops after the first grant has expired: reconnect fetches the second grant.
     server.current.drop();
     const secondJoin = await until(() => server.joins[1]);
     expect(calls).toBeGreaterThanOrEqual(2);
     expect(server.transports.at(-1)?.endpoint).toContain("token=sym_ws_second_grant_payload.0123456789abcdef");
-    server.reply(secondJoin, "ok", { mode: "delta", cut_seq: 1, redaction_version: 0, active_turns: [], events: [] });
+    server.reply(secondJoin, "ok", delta(1));
     await until(() => connection.channel.phase === "live");
   });
 });

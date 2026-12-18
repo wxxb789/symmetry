@@ -14,7 +14,7 @@ import type { JoinSnapshot } from "./lib/wire-schemas.ts";
 import SessionsPage from "./sessions/sessions-page.tsx";
 import { AppShell } from "./shell/app-shell.tsx";
 import { FIXTURE_USER } from "./workroom/fixture-workroom.tsx";
-import { FIXTURE_WORKROOM, fixtureFrames } from "./workroom/fixture-data.ts";
+import { FIXTURE_WORKROOM, fixtureEventId, fixtureFrames } from "./workroom/fixture-data.ts";
 import type { WorkroomSource } from "./workroom/source.ts";
 import { WorkroomPage } from "./workroom/workroom-page.tsx";
 
@@ -45,10 +45,7 @@ function createControlledSource(initialSnapshot: JoinSnapshot, initialState: "co
         setState("live");
       });
     },
-    armGapTimer: () => undefined,
-    cancelGapTimer: () => undefined,
-    fetchGap: () => undefined,
-    fetchSwitch: () => undefined,
+    pullSnapshot: () => undefined,
   };
   const channel = new WorkroomChannel(host);
   const view = createWorkroomView(channel);
@@ -466,31 +463,37 @@ describe("Goal 0016 Stage 3 Round 2 adversarial browser verifications", () => {
 
   it("P1-05, P2-03, P2-04, P2-06: Live worktree_claim enables Switch Agent + correlates switch_id completion/resume; Composer drains after draft B ACK and on restore; Pull Consent decodes manifest.entries; Inspector clears last approval", async () => {
     document.documentElement.dataset["theme"] = "dark";
-    const switchId = "0193ad10-0000-7000-8000-00000000sw01";
+    const switchId = "0193ad16-0000-7000-8000-0000000000f1";
+    const runLive = "0193ad12-0000-7000-8000-0000000000c1";
+    const approvalLast = "0193ad15-0000-7000-8000-000000000001";
 
     // Open room BEFORE any writer holds the worktree claim (worktree_claim: null, 1 pending approval)
     const snapshot: JoinSnapshot = {
       mode: "snapshot",
-      cut_seq: 10,
+      room_seq: 10,
+      state_version: 1,
       redaction_version: 0,
       recent_events: fixtureFrames(1, 10),
       finalized_turns: [],
-      active_turns: [{ run_id: "r-live-1", turn_id: "t-live-1" }],
+      active_turns: [{ run_id: runLive, turn_id: "t-live-1" }],
       driver: { driver_user_id: FIXTURE_USER.id, driver_revision: 5, execution_mode: "interactive", mode_generation: 1 },
       plan: [{ item_key: "step-a", title: "Step A", state: "pending", ordinal: 0 }],
-      contract_rev: 1,
+      contract_revision: null,
       worktree_claim: null,
       gdd_stage: null,
-      active_runs: [{ run_id: "r-live-1", access_mode: "writer", agent_profile: "codex", active_turn_id: "t-live-1", state: "running" }],
+      active_runs: [{ run_id: runLive, access_mode: "writer", agent_profile: "codex", active_turn_id: "t-live-1", state: "running" }],
       pending_approvals: [
         {
-          approval_id: "appr-last-1",
-          run_id: "r-live-1",
+          approval_id: approvalLast,
+          run_id: runLive,
           turn_id: "t-live-1",
           status: "pending",
           payload: { tool_name: "bash", command: "rm -rf /tmp/test" },
         },
       ],
+      diff: null,
+      artifacts: [],
+      latest_switch: null,
     };
     let source!: WorkroomSource;
 
@@ -550,11 +553,12 @@ describe("Goal 0016 Stage 3 Round 2 adversarial browser verifications", () => {
       schema_version: "symmetry.v2.room_event",
       workroom_id: FIXTURE_WORKROOM,
       seq: 11,
-      id: "evt-appr-11",
+      id: fixtureEventId(11),
       kind: "approval_state",
       author_kind: "user",
+      author_user_id: FIXTURE_USER.id,
       occurred_at: "2026-12-10T10:05:00Z",
-      payload: { approval_request_id: "appr-last-1", status: "approved", run_id: "r-live-1", turn_id: "t-live-1" },
+      payload: { approval_request_id: approvalLast, status: "approved", run_id: runLive, turn_id: "t-live-1" },
     });
     source.view.sync();
     await settle(60);
@@ -572,19 +576,27 @@ describe("Goal 0016 Stage 3 Round 2 adversarial browser verifications", () => {
     // Live `room:state_updated` arrives with writer claim -> button immediately ENABLES without reload!
     source.channel.receiveRoomStateUpdated({
       workroom_id: FIXTURE_WORKROOM,
+      room_seq: 11,
+      state_version: 2,
+      redaction_version: 0,
+      driver: { driver_user_id: FIXTURE_USER.id, driver_revision: 5, execution_mode: "interactive", mode_generation: 1 },
       worktree_claim: {
-        instance_id: "0193ad10-0000-7000-8000-000000000i01",
-        worktree_id: "0193ad10-0000-7000-8000-000000000w01",
-        owner_run_id: "run-live-writer-99",
-        owner_agent_profile: "codex",
+        instance_id: "0193ad13-0000-7000-8000-0000000000f1",
+        worktree_id: "0193ad13-0000-7000-8000-0000000000f2",
+        owner_run_id: runLive,
         active_switch_id: null,
         fenced_until_stop_of_run_id: null,
         lock_version: 2,
       },
       active_runs: [
-        { run_id: "run-live-writer-99", access_mode: "writer", agent_profile: "codex", active_turn_id: "t-live-1", state: "running" },
-        { run_id: "run-live-ro-1", access_mode: "readonly", agent_profile: "omp", active_turn_id: null, state: "running" },
+        { run_id: runLive, access_mode: "writer", agent_profile: "codex", active_turn_id: "t-live-1", state: "running" },
       ],
+      active_turns: [{ run_id: runLive, turn_id: "t-live-1" }],
+      gdd_stage: null,
+      plan: [{ item_key: "step-a", title: "Step A", state: "pending", ordinal: 0 }],
+      diff: null,
+      pending_approvals: [],
+      latest_switch: null,
     });
     source.view.sync();
     await settle(60);
@@ -594,32 +606,52 @@ describe("Goal 0016 Stage 3 Round 2 adversarial browser verifications", () => {
     if (drainBtn !== undefined) await userEvent.click(drainBtn);
     await settle(40);
     const swCmd = source.view.commands().findLast((c) => c.kind === "switch_agent");
-    expect(swCmd?.payload["from_run_id"]).toBe("run-live-writer-99");
+    expect(swCmd?.payload["from_run_id"]).toBe(runLive);
     if (swCmd !== undefined) {
       source.channel.commandAccepted({ client_msg_id: swCmd.clientMsgId, status: "accepted", seq: 12, switch_id: switchId });
       source.view.sync();
       await settle(40);
       expect(document.body.textContent).toContain("awaiting physical WaitStopped proof");
 
-      source.channel.receiveFrame({
-        schema_version: "symmetry.v2.room_event",
+      source.channel.receiveRoomStateUpdated({
         workroom_id: FIXTURE_WORKROOM,
-        seq: 12,
-        id: "evt-sw-12",
-        kind: "switch_receipt",
-        author_kind: "system",
-        occurred_at: "2026-12-10T10:06:00Z",
-        payload: {
+        room_seq: 11,
+        state_version: 3,
+        redaction_version: 0,
+        driver: { driver_user_id: FIXTURE_USER.id, driver_revision: 5, execution_mode: "interactive", mode_generation: 1 },
+        worktree_claim: {
+          instance_id: "0193ad13-0000-7000-8000-0000000000f1",
+          worktree_id: "0193ad13-0000-7000-8000-0000000000f2",
+          owner_run_id: runLive,
+          active_switch_id: null,
+          fenced_until_stop_of_run_id: null,
+          lock_version: 2,
+        },
+        active_runs: [{ run_id: runLive, access_mode: "writer", agent_profile: "codex", active_turn_id: "t-live-1", state: "running" }],
+        active_turns: [{ run_id: runLive, turn_id: "t-live-1" }],
+        gdd_stage: null,
+        plan: [{ item_key: "step-a", title: "Step A", state: "pending", ordinal: 0 }],
+        diff: null,
+        pending_approvals: [],
+        latest_switch: {
           switch_id: switchId,
+          from_run_id: runLive,
           to_agent_profile: "omp",
-          observed_native_session_id: "omp-sess-verified-42",
+          state: "completed",
           fidelity: {
             converted: true,
             installed: true,
             loaded: true,
             resumed: true,
+            seeded_target_session_id: "seed-1",
             observed_native_session_id: "omp-sess-verified-42",
-            losses: [],
+            losses: {
+              encrypted_thinking_stripped: 0,
+              role_flattened: 0,
+              aborted_partial_tool: 0,
+              truncated_tool_output: 0,
+              fallback_constructed_context: 0,
+            },
           },
         },
       });
@@ -660,7 +692,7 @@ describe("Goal 0016 Stage 3 Round 2 adversarial browser verifications", () => {
       await settle(40);
 
       // Turn ends BEFORE Draft B is ACKed!
-      source.channel.receiveTurnEnded({ run_id: "r-live-1", turn_id: "t-live-1" });
+      source.channel.receiveTurnEnded({ run_id: runLive, turn_id: "t-live-1" });
       source.view.sync();
       await settle(40);
       // A must NOT have drained while B is still in flight
@@ -682,28 +714,29 @@ describe("Goal 0016 Stage 3 Round 2 adversarial browser verifications", () => {
     writePreference(`queued-steer:${FIXTURE_WORKROOM}`, "Restored Queued Steer");
     const idleSnapshot: JoinSnapshot = {
       mode: "snapshot",
-      cut_seq: 5,
+      room_seq: 5,
+      state_version: 1,
       redaction_version: 0,
       recent_events: fixtureFrames(1, 5),
       finalized_turns: [],
       active_turns: [],
       driver: { driver_user_id: FIXTURE_USER.id, driver_revision: 1, execution_mode: "interactive", mode_generation: 1 },
       plan: [],
-      contract_rev: 1,
+      contract_revision: null,
       worktree_claim: null,
       gdd_stage: null,
       active_runs: [],
       pending_approvals: [],
+      diff: null,
+      artifacts: [],
+      latest_switch: null,
     };
 
     // Start in "connecting" state with a deferred join reply -> must NOT drain while offline/connecting!
     const [state, setState] = createSignal<"connecting" | "live" | "offline">("connecting");
     const host: ChannelHost = {
       join: () => undefined,
-      armGapTimer: () => undefined,
-      cancelGapTimer: () => undefined,
-      fetchGap: () => undefined,
-      fetchSwitch: () => undefined,
+      pullSnapshot: () => undefined,
     };
     let channel!: WorkroomChannel;
     let view!: WorkroomView;

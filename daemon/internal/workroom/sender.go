@@ -1,6 +1,7 @@
 package workroom
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -34,9 +35,9 @@ func (c *Client) Sender() (*Sender, error) {
 
 // RunChunk publishes one live token chunk (`run:chunk`).
 func (s *Sender) RunChunk(ctx context.Context, chunk gen.RunChunk) error {
-	err := s.push(ctx, "run:chunk", "run-chunk", chunk)
+	response, err := s.push(ctx, "run:chunk", "run-chunk", chunk)
 	if err == nil {
-		return nil
+		return validateChunkReply(response, chunk)
 	}
 	var replyErr *phx.ReplyError
 	if errors.As(err, &replyErr) {
@@ -45,6 +46,37 @@ func (s *Sender) RunChunk(ctx context.Context, chunk gen.RunChunk) error {
 		}
 	}
 	return err
+}
+
+func validateChunkReply(response json.RawMessage, chunk gen.RunChunk) error {
+	trimmed := bytes.TrimSpace(response)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) || bytes.Equal(trimmed, []byte("{}")) {
+		return nil
+	}
+	value, err := contracts.DecodeWireValue(trimmed)
+	if err != nil {
+		return fmt.Errorf("workroom: decode run:chunk reply: %w", err)
+	}
+	validator, err := contracts.Shared()
+	if err != nil {
+		return fmt.Errorf("load contract validator: %w", err)
+	}
+	if err := validator.Validate("workroom-chunk-reply", value); err != nil {
+		return fmt.Errorf("validate run:chunk reply: %w", err)
+	}
+	var reply struct {
+		Accepted bool   `json:"accepted"`
+		RunID    string `json:"run_id"`
+		TurnID   string `json:"turn_id"`
+		ChunkSeq int64  `json:"chunk_seq"`
+	}
+	if err := json.Unmarshal(trimmed, &reply); err != nil {
+		return fmt.Errorf("workroom: decode run:chunk reply: %w", err)
+	}
+	if !reply.Accepted || reply.RunID != chunk.RunId || reply.TurnID != chunk.TurnId || reply.ChunkSeq != chunk.ChunkSeq {
+		return fmt.Errorf("workroom: run:chunk reply did not acknowledge (%s, %s, %d)", chunk.RunId, chunk.TurnId, chunk.ChunkSeq)
+	}
+	return nil
 }
 
 // ChunkSeqGapError reports Control's authoritative next chunk sequence after it
@@ -75,31 +107,20 @@ func chunkSeqGapExpected(response json.RawMessage) (int64, bool) {
 	return envelope.Context.ExpectedChunkSeq, true
 }
 
-// TurnStarted publishes one live turn start (`run:turn_started`).
-func (s *Sender) TurnStarted(ctx context.Context, started gen.RunTurnStarted) error {
-	return s.push(ctx, "run:turn_started", "run-turn-started", started)
-}
-
-// DiffUpdated publishes one scrubbed diff projection (`run:diff_update`).
-func (s *Sender) DiffUpdated(ctx context.Context, projection gen.DiffProjectionRequest) error {
-	return s.push(ctx, "run:diff_update", "diff-projection-request", projection)
-}
-
-func (s *Sender) push(ctx context.Context, event, schemaName string, payload any) error {
+func (s *Sender) push(ctx context.Context, event, schemaName string, payload any) (json.RawMessage, error) {
 	if s == nil || s.channel == nil {
-		return errors.New("workroom sender is not joined")
+		return nil, errors.New("workroom sender is not joined")
 	}
 	raw, err := json.Marshal(payload)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	value, err := contracts.DecodeWireValue(raw)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if err := s.validator.Validate(schemaName, value); err != nil {
-		return fmt.Errorf("validate %s payload: %w", schemaName, err)
+		return nil, fmt.Errorf("validate %s payload: %w", schemaName, err)
 	}
-	_, err = s.channel.Push(ctx, event, value)
-	return err
+	return s.channel.Push(ctx, event, value)
 }

@@ -1,4 +1,4 @@
-export const PROTOCOL_VERSION = "2.0.0" as const;
+export const PROTOCOL_VERSION = "2.1.0" as const;
 export const PROTOCOL_VERSION_HEADER = "X-Symmetry-Protocol-Version";
 
 export const RETRY_DISPOSITIONS = ["never","after_refresh","backoff","reconcile"] as const;
@@ -108,7 +108,6 @@ export const ERROR_RETRY = {
   "search_failed": "backoff",
   "search_timeout": "backoff",
   "seed_cut_mismatch": "never",
-  "seed_receipt_required": "never",
   "stale_redaction_version": "after_refresh",
   "stale_room_seq": "after_refresh",
   "stop_not_proven": "never",

@@ -1,14 +1,26 @@
 {
   "schema_version": "symmetry.v2.workroom_join",
   "mode": "delta",
-  "workroom_id": "0193ad10-0000-7000-8000-000000000001",
-  "cut_seq": 5,
+  "workroom_id": "0193ad20-1234-7abc-8def-0123456789ab",
+  "room_seq": 5,
+  "state_version": 2,
   "redaction_version": 0,
   "active_turns": [
     {
-      "run_id": "0193ad09-0000-7000-8000-000000000002",
+      "run_id": "0193ad20-1234-7abc-8def-0123456789ac",
       "turn_id": "turn_42"
     }
   ],
-  "events": []
+  "events": [],
+  "projection": {
+    "state_version": 2,
+    "driver": null,
+    "worktree_claim": null,
+    "active_runs": [],
+    "gdd_stage": null,
+    "plan": [],
+    "diff": null,
+    "pending_approvals": [],
+    "latest_switch": null
+  }
 }

@@ -108,7 +108,6 @@ enum ErrorCode {
   search_failed: "search_failed",
   search_timeout: "search_timeout",
   seed_cut_mismatch: "seed_cut_mismatch",
-  seed_receipt_required: "seed_receipt_required",
   stale_redaction_version: "stale_redaction_version",
   stale_room_seq: "stale_room_seq",
   stop_not_proven: "stop_not_proven",
@@ -349,7 +348,6 @@ model ErrorCatalog {
   search_failed: "backoff";
   search_timeout: "backoff";
   seed_cut_mismatch: "never";
-  seed_receipt_required: "never";
   stale_redaction_version: "after_refresh";
   stale_room_seq: "after_refresh";
   stop_not_proven: "never";
@@ -485,12 +483,33 @@ model ErrorCatalog {
   worktree_not_registered: "never";
 }
 
+model WireErrorContext {
+  run_id?: Uuid;
+  @maxLength(128)
+  parameter?: string;
+  @maxLength(256)
+  code?: string;
+  @maxLength(64)
+  expected?: string;
+  @maxLength(64)
+  received?: string;
+  @maxLength(64)
+  class?: string;
+  @minValue(0)
+  @maxValue(9007199254740991)
+  current_room_seq?: int64;
+  @minValue(0)
+  @maxValue(9007199254740991)
+  expected_chunk_seq?: int64;
+  @maxProperties(64)
+  field_errors?: Record<string>;
+}
+
 @jsonSchema
 model WireError {
   error: ErrorCode;
   retry: RetryDisposition;
   @maxLength(4096)
   detail?: string;
-  @maxProperties(32)
-  context?: unknown;
+  context?: WireErrorContext;
 }

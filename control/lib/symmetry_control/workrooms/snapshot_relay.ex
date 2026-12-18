@@ -21,8 +21,8 @@ defmodule SymmetryControl.Workrooms.SnapshotRelay do
   alias SymmetryControl.Workrooms.Driver
   alias SymmetryControl.Workrooms.EventLog
   alias SymmetryControl.Workrooms.Notify
-  alias SymmetryControl.Workrooms.Query
   alias SymmetryControl.Workrooms.RoomAccess
+  alias SymmetryControl.Workrooms.StateVersion
   alias SymmetryControl.Worktrees.WriterLock
 
   @default_ttl_seconds 300
@@ -273,7 +273,7 @@ defmodule SymmetryControl.Workrooms.SnapshotRelay do
   @doc """
   Accepts a daemon-reported live worktree Diff projection (`branch`, `head`, `dirty`,
   `changed_paths`, scrubbed `diff_stat`, scrubbed `patch_preview`), persists it into
-  `worktrees.read_only` for the bound task worktree, and broadcasts `room:diff_updated`
+  `worktrees.read_only` for the bound task worktree, and broadcasts `room:state_updated`
   to connected Workroom Channel subscribers (P2-09).
   """
   @spec report_diff_projection(String.t(), Credential.t(), map()) :: {:ok, map()} | {:error, term()}
@@ -378,6 +378,7 @@ defmodule SymmetryControl.Workrooms.SnapshotRelay do
               set: [read_only: read_only, reported_at: now, updated_at: now]
             )
 
+            StateVersion.bump!(room.id)
             projection = Map.put(read_only, "reported_at", DateTime.to_iso8601(now))
 
             %{
@@ -389,45 +390,13 @@ defmodule SymmetryControl.Workrooms.SnapshotRelay do
           end)
 
         with {:ok, payload} <- result do
-          broadcast_diff(payload)
+          Notify.room_state(payload["workroom_id"])
           {:ok, payload}
         end
     end
   end
 
   def report_diff_projection(_task_id, _credential, _attrs), do: {:error, :unauthorized_credential_class}
-
-  # P2-02: Re-read the committed Diff under the ordered projection lock so `room:diff_updated`
-  # carries a `projection_version` comparable with join snapshots and `room:state_updated`. A relay
-  # may rebind the task between commit and this read: a former worktree's Diff is then suppressed
-  # so it can never be stamped newer than the current binding's projection.
-  defp broadcast_diff(payload) do
-    read =
-      Query.ordered_projection_read(payload["workroom_id"], fn version ->
-        if bound_worktree_id(payload["task_id"]) == UUID.string(payload["worktree_id"]) do
-          {version, Query.worktree_diff_projection(payload["worktree_id"])}
-        else
-          {version, nil}
-        end
-      end)
-
-    case read do
-      {:ok, {version, diff}} when is_map(diff) ->
-        Notify.diff_updated(
-          payload["workroom_id"],
-          Map.merge(payload, %{"diff" => diff, "projection_version" => version})
-        )
-
-      _ ->
-        :ok
-    end
-  end
-
-  defp bound_worktree_id(task_id) do
-    from(t in "tasks", where: t.id == type(^UUID.cast!(task_id), :binary_id), select: t.worktree_id)
-    |> Repo.one()
-    |> UUID.string()
-  end
 
   defp authorize_diff_writer!(task_id, instance_id, claim, run_id, launch_id, receipt_id, attrs) do
     run_bin = UUID.dump!(UUID.cast!(run_id))
@@ -857,6 +826,8 @@ defmodule SymmetryControl.Workrooms.SnapshotRelay do
                 }
               })
 
+            StateVersion.bump!(room.id)
+
             %{
               replayed: false,
               transfer_id: transfer.id,
@@ -868,7 +839,11 @@ defmodule SymmetryControl.Workrooms.SnapshotRelay do
       end)
 
     with {:ok, receipt} <- result do
-      if receipt.event, do: Notify.event(receipt.event)
+      if receipt.event do
+        Notify.event(receipt.event)
+        Notify.room_state(receipt.event["workroom_id"])
+      end
+
       {:ok, receipt}
     end
   end

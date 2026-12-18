@@ -14,12 +14,64 @@
       "maxLength": 4096
     },
     "context": {
-      "maxProperties": 32
+      "$ref": "#/$defs/WireErrorContext"
     }
   },
   "required": [
     "error",
     "retry"
   ],
+  "$defs": {
+    "WireErrorContext": {
+      "type": "object",
+      "properties": {
+        "run_id": {
+          "$ref": "uuid.schema.json"
+        },
+        "parameter": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "code": {
+          "type": "string",
+          "maxLength": 256
+        },
+        "expected": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "received": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "class": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "current_room_seq": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "expected_chunk_seq": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "field_errors": {
+          "$ref": "#/$defs/RecordString",
+          "maxProperties": 64
+        }
+      },
+      "additionalProperties": false
+    },
+    "RecordString": {
+      "type": "object",
+      "properties": {},
+      "unevaluatedProperties": {
+        "type": "string"
+      }
+    }
+  },
   "additionalProperties": false
 }

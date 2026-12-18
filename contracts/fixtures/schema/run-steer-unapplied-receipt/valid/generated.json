@@ -1,5 +1,6 @@
 {
-  "command_state": "a",
+  "replayed": false,
+  "outcome": "not_applied_proven",
   "disposition": "wake",
-  "replayed": false
+  "command_state": "rejected"
 }

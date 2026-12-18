@@ -19,7 +19,6 @@ defmodule SymmetryControl.Application do
         {Phoenix.PubSub, name: SymmetryControl.PubSub},
         {DNSCluster, query: dns_cluster_query()},
         SymmetryControlWeb.Presence,
-        SymmetryControl.Workrooms.ChunkTracker,
         SymmetryControl.Workrooms.ApprovalSweeper,
         {Oban, Application.fetch_env!(:symmetry_control, Oban)},
         SymmetryControl.Vault

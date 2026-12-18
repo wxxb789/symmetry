@@ -64,7 +64,7 @@ defmodule SymmetryControl.Execution.Fence do
 
   # Mutation callers additionally read the frozen subject and bundle they gate receipts on.
   # Streaming keeps `@run_columns` lean because it runs per realtime frame.
-  @run_mutation_columns @run_columns ++ [:subject_commit_oid, :bundle_revision_id]
+  @run_mutation_columns @run_columns ++ [:subject_commit_oid, :bundle_revision_id, :start_turn_receipt]
 
   @doc """
   Locks the canonical chain and verifies the whole fence for a mutating run call.

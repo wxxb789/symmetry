@@ -11,28 +11,26 @@ import { streamChunks } from "./fixture-data.ts";
 import type { WorkroomSource } from "./source.ts";
 import { Timeline } from "./timeline.tsx";
 
-const LIVE = { run_id: "run-live", turn_id: "t-live" };
+const LIVE = { run_id: "0193ad12-0000-7000-8000-0000000000c1", turn_id: "t-live" };
+const WORKROOM = "0193ad10-0000-7000-8000-0000000000aa";
 const host: ChannelHost = {
   join: () => undefined,
-  armGapTimer: () => undefined,
-  cancelGapTimer: () => undefined,
-  fetchGap: () => undefined,
-  fetchSwitch: () => undefined,
+  pullSnapshot: () => undefined,
 };
 
 function shortEvent(seq: number): RoomEvent {
-  return {
+  const base = {
     schema_version: "symmetry.v2.room_event",
-    workroom_id: "w-gate3",
+    workroom_id: WORKROOM,
     seq,
-    id: `g3-${String(seq)}`,
+    id: `0193ad11-0000-7000-8000-${String(seq).padStart(12, "0")}`,
     kind: "message",
-    author_kind: seq % 2 === 0 ? "user" : "agent",
-    author_display_name: "Alice",
-    author_agent_profile: "codex",
     payload: { body: `Turn ${String(seq)}: writer lock verified.` },
     occurred_at: "2026-12-09T10:00:00Z",
-  };
+  } as const;
+  return seq % 2 === 0
+    ? { ...base, author_kind: "user", author_user_id: "0193ad10-0000-7000-8000-000000000001" }
+    : { ...base, author_kind: "agent", author_agent_profile: "codex" };
 }
 
 function nextFrame(): Promise<void> {
@@ -59,7 +57,7 @@ it("streams 200 token_delta frames with 0 reruns on mounted non-tail rows and <=
     const channel = new WorkroomChannel(host);
     const view = createWorkroomView(channel, { scheduleFrame: () => undefined });
     const created: WorkroomSource = {
-      workroomId: "w-gate3",
+      workroomId: WORKROOM,
       channel,
       view,
       state: () => "live",
@@ -78,16 +76,22 @@ it("streams 200 token_delta frames with 0 reruns on mounted non-tail rows and <=
   channel.connect();
   const snapshot: JoinSnapshot = {
     mode: "snapshot",
-    cut_seq: 300,
+    room_seq: 300,
+    state_version: 1,
     redaction_version: 0,
     recent_events: Array.from({ length: 300 }, (_, i) => shortEvent(i + 1)),
     finalized_turns: [],
     active_turns: [LIVE],
-    driver: { driver_user_id: "u-bob", driver_revision: 1, execution_mode: "interactive", mode_generation: 1 },
-    plan: null,
-    contract_rev: 1,
+    driver: { driver_user_id: "0193ad10-0000-7000-8000-0000000000b2", driver_revision: 1, execution_mode: "interactive", mode_generation: 1 },
+    plan: [],
+    contract_revision: null,
     worktree_claim: null,
     gdd_stage: null,
+    active_runs: [],
+    pending_approvals: [],
+    diff: null,
+    artifacts: [],
+    latest_switch: null,
   };
   channel.applyJoinReply(snapshot);
   channel.receiveTokenDelta({ ...LIVE, chunk_seq: 1, text: "Starting." });
@@ -104,12 +108,16 @@ it("streams 200 token_delta frames with 0 reruns on mounted non-tail rows and <=
   const fifth = mounted[4]?.dataset["rowKey"] ?? "";
   const control = await captureArtifact(
     async () => {
+      const targetSeq = channel.entries.find((entry) => entry.key === fifth)?.seq ?? 5;
       channel.receiveFrame({
-        ...shortEvent(301),
-        id: "g3-redaction",
+        schema_version: "symmetry.v2.room_event",
+        workroom_id: WORKROOM,
+        seq: 301,
+        id: "0193ad11-0000-7000-8000-000000000301",
         kind: "redaction_applied",
         author_kind: "system",
-        payload: { target_event_id: fifth, target_seq: Number(fifth.slice(3)), redaction_version: 1 },
+        occurred_at: "2026-12-09T10:00:00Z",
+        payload: { target_event_id: fifth, target_seq: targetSeq, redaction_version: 1 },
       });
       view.sync();
       flush();

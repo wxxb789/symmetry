@@ -1,5 +1,5 @@
 {
-  "protocol_version": "2.0.0",
+  "protocol_version": "2.1.0",
   "http": [
     {
       "method": "POST",
@@ -3176,44 +3176,35 @@
       },
       "inbound_producers": {
         "approve_tool": "browser",
-        "pause_takeover": "browser",
         "post_message": "browser",
         "pull_commands": "daemon",
         "pull_events": "daemon",
-        "redact_event": "browser",
-        "room:get_switch": "browser",
         "run:chunk": "daemon",
         "run:command_ack": "daemon",
-        "run:diff_update": "daemon",
-        "run:turn_started": "daemon",
-        "switch_agent": "browser",
-        "take_driver": "browser",
         "update_plan_item": "browser"
       },
       "inbound_credentials": {
         "approve_tool": "user_session",
-        "pause_takeover": "user_session",
         "post_message": "user_session",
         "pull_commands": "instance_token|run_token",
         "pull_events": "user_session|instance_token|run_token",
-        "redact_event": "user_session",
-        "room:get_switch": "user_session|instance_token|run_token",
         "run:chunk": "instance_token|run_token",
         "run:command_ack": "instance_token|run_token",
-        "run:diff_update": "instance_token",
-        "run:turn_started": "instance_token|run_token",
-        "switch_agent": "user_session",
-        "take_driver": "user_session",
         "update_plan_item": "user_session"
+      },
+      "inbound_replies": {
+        "approve_tool": "workroom-approval-reply",
+        "post_message": "workroom-mutation-ack",
+        "pull_commands": "workroom-command-list",
+        "pull_events": "workroom-join",
+        "run:chunk": "workroom-chunk-reply",
+        "run:command_ack": "workroom-command-ack-reply",
+        "update_plan_item": "workroom-plan-reply"
       },
       "inbound": [
         {
           "event": "approve_tool",
           "schema": "approve-tool-request"
-        },
-        {
-          "event": "pause_takeover",
-          "schema": "pause-takeover-request"
         },
         {
           "event": "post_message",
@@ -3228,14 +3219,6 @@
           "schema": "workroom-pull-events-request"
         },
         {
-          "event": "redact_event",
-          "schema": "redact-event-request"
-        },
-        {
-          "event": "room:get_switch",
-          "schema": "room-get-switch-request"
-        },
-        {
           "event": "run:chunk",
           "schema": "run-chunk"
         },
@@ -3244,31 +3227,11 @@
           "schema": "run-command-ack"
         },
         {
-          "event": "run:diff_update",
-          "schema": "diff-projection-request"
-        },
-        {
-          "event": "run:turn_started",
-          "schema": "run-turn-started"
-        },
-        {
-          "event": "switch_agent",
-          "schema": "switch-agent-request"
-        },
-        {
-          "event": "take_driver",
-          "schema": "driver-command"
-        },
-        {
           "event": "update_plan_item",
           "schema": "update-plan-item-request"
         }
       ],
       "outbound": [
-        {
-          "event": "room:diff_updated",
-          "schema": "room-diff-updated"
-        },
         {
           "event": "room:event",
           "schema": "room-event"
@@ -3302,10 +3265,6 @@
         {
           "event": "join_reply",
           "schema": "workroom-join"
-        },
-        {
-          "event": "ok",
-          "schema": "workroom-ok-reply"
         }
       ],
       "control_events": [
@@ -3436,10 +3395,8 @@
     "relay-reserve-request",
     "relay-stage-request",
     "retry-disposition",
-    "room-diff-projection",
-    "room-diff-updated",
     "room-event",
-    "room-get-switch-request",
+    "room-event-frame-payload",
     "room-held-draft-request",
     "room-message-request",
     "room-state-updated",
@@ -3460,7 +3417,6 @@
     "run-steer-unapplied-receipt",
     "run-token-delta",
     "run-turn-ended",
-    "run-turn-started",
     "run-turn-started-broadcast",
     "session-checkin-request",
     "sha256-hex",
@@ -3489,6 +3445,8 @@
     "workroom-admit-receipt",
     "workroom-admit-request",
     "workroom-approval-reply",
+    "workroom-chunk-reply",
+    "workroom-command-ack-reply",
     "workroom-command-list",
     "workroom-diff-projection-receipt",
     "workroom-events-page",
@@ -3498,7 +3456,6 @@
     "workroom-join-request",
     "workroom-live-frame",
     "workroom-mutation-ack",
-    "workroom-ok-reply",
     "workroom-plan-reply",
     "workroom-pull-commands-request",
     "workroom-pull-events-request",
@@ -3510,7 +3467,6 @@
     "workroom-relay-transfer-view",
     "workroom-switch-completion-receipt",
     "workroom-switch-handoff",
-    "workroom-switch-lookup",
     "workroom-switch-resumed-receipt",
     "workroom-thread-subscription",
     "workroom-thread-summary",

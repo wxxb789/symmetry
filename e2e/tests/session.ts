@@ -135,7 +135,7 @@ export async function expectSignInFailure(session: BrowserSession, report: Login
   check(text.includes("Sign-in failed"), `callback page did not report a failed sign-in: ${text}`);
 }
 
-const PROTOCOL_HEADERS = { "x-symmetry-protocol-version": "2.0.0" } as const;
+const PROTOCOL_HEADERS = { "x-symmetry-protocol-version": "2.1.0" } as const;
 
 /** Reads the live portal session (user id, display name and CSRF token) from the authenticated context. */
 export async function sessionAuth(session: BrowserSession, stack: E2eStack): Promise<SessionAuth> {

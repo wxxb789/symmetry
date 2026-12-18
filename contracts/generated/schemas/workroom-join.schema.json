@@ -3,14 +3,14 @@
   "$id": "https://symmetry.dev/contracts/generated/schemas/workroom-join.schema.json",
   "anyOf": [
     {
-      "$ref": "#/$defs/WorkroomJoinResponseSnapshotEnvelopeValue"
+      "$ref": "#/$defs/WorkroomJoinSnapshotEnvelope"
     },
     {
-      "$ref": "#/$defs/WorkroomJoinResponseDeltaEnvelopeValue"
+      "$ref": "#/$defs/WorkroomJoinDeltaEnvelope"
     }
   ],
   "$defs": {
-    "WorkroomJoinResponseSnapshotEnvelopeValue": {
+    "WorkroomJoinSnapshotEnvelope": {
       "type": "object",
       "properties": {
         "schema_version": {
@@ -24,7 +24,12 @@
         "workroom_id": {
           "$ref": "uuid.schema.json"
         },
-        "cut_seq": {
+        "room_seq": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "state_version": {
           "type": "integer",
           "minimum": 0,
           "maximum": 9007199254740991
@@ -37,26 +42,27 @@
         "active_turns": {
           "type": "array",
           "items": {
-            "$ref": "#/$defs/WorkroomJoinResponseTurn"
+            "$ref": "#/$defs/RoomActiveTurn"
           },
           "maxItems": 256
         },
         "snapshot": {
-          "$ref": "#/$defs/WorkroomJoinResponseSnapshot"
+          "$ref": "#/$defs/WorkroomSnapshot"
         }
       },
       "required": [
         "schema_version",
         "mode",
         "workroom_id",
-        "cut_seq",
+        "room_seq",
+        "state_version",
         "redaction_version",
         "active_turns",
         "snapshot"
       ],
       "additionalProperties": false
     },
-    "WorkroomJoinResponseDeltaEnvelopeValue": {
+    "WorkroomJoinDeltaEnvelope": {
       "type": "object",
       "properties": {
         "schema_version": {
@@ -70,7 +76,12 @@
         "workroom_id": {
           "$ref": "uuid.schema.json"
         },
-        "cut_seq": {
+        "room_seq": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "state_version": {
           "type": "integer",
           "minimum": 0,
           "maximum": 9007199254740991
@@ -83,33 +94,35 @@
         "active_turns": {
           "type": "array",
           "items": {
-            "$ref": "#/$defs/WorkroomJoinResponseTurn"
+            "$ref": "#/$defs/RoomActiveTurn"
           },
           "maxItems": 256
         },
         "events": {
           "type": "array",
           "items": {
-            "$ref": "#/$defs/WorkroomJoinResponseDeltaEnvelopeValueEventsItemUnion"
+            "$ref": "room-event-frame-payload.schema.json"
           },
           "maxItems": 500
         },
         "projection": {
-          "$ref": "#/$defs/WorkroomJoinResponseRoomProjection"
+          "$ref": "#/$defs/RoomProjection"
         }
       },
       "required": [
         "schema_version",
         "mode",
         "workroom_id",
-        "cut_seq",
+        "room_seq",
+        "state_version",
         "redaction_version",
         "active_turns",
-        "events"
+        "events",
+        "projection"
       ],
       "additionalProperties": false
     },
-    "WorkroomJoinResponseTurn": {
+    "RoomActiveTurn": {
       "type": "object",
       "properties": {
         "run_id": {
@@ -127,16 +140,16 @@
       ],
       "additionalProperties": false
     },
-    "WorkroomJoinResponseSnapshot": {
+    "WorkroomSnapshot": {
       "type": "object",
       "properties": {
         "driver": {
           "anyOf": [
             {
-              "type": "null"
+              "$ref": "#/$defs/RoomDriverProjection"
             },
             {
-              "$ref": "#/$defs/WorkroomJoinResponseSnapshotDriverOption1Value"
+              "type": "null"
             }
           ],
           "unevaluatedProperties": false
@@ -144,10 +157,10 @@
         "worktree_claim": {
           "anyOf": [
             {
-              "type": "null"
+              "$ref": "#/$defs/RoomWorktreeClaimProjection"
             },
             {
-              "$ref": "#/$defs/WorkroomJoinResponseSnapshotWorktreeClaimOption1Value"
+              "type": "null"
             }
           ],
           "unevaluatedProperties": false
@@ -155,10 +168,10 @@
         "contract_revision": {
           "anyOf": [
             {
-              "type": "null"
+              "$ref": "#/$defs/RoomContractRevisionProjection"
             },
             {
-              "$ref": "#/$defs/WorkroomJoinResponseSnapshotContractRevisionOption1Value"
+              "type": "null"
             }
           ],
           "unevaluatedProperties": false
@@ -166,17 +179,17 @@
         "plan": {
           "type": "array",
           "items": {
-            "$ref": "#/$defs/WorkroomJoinResponseSnapshotPlanItemValue"
+            "$ref": "#/$defs/RoomPlanItem"
           },
           "maxItems": 200
         },
         "gdd_stage": {
           "anyOf": [
             {
-              "type": "null"
+              "$ref": "#/$defs/RoomGddStageProjection"
             },
             {
-              "$ref": "#/$defs/WorkroomJoinResponseSnapshotGddStageOption1Value"
+              "type": "null"
             }
           ],
           "unevaluatedProperties": false
@@ -184,24 +197,24 @@
         "active_runs": {
           "type": "array",
           "items": {
-            "$ref": "#/$defs/WorkroomJoinResponseSnapshotActiveRunsItemValue"
+            "$ref": "#/$defs/RoomActiveRunProjection"
           },
           "maxItems": 32
         },
         "pending_approvals": {
           "type": "array",
           "items": {
-            "$ref": "#/$defs/WorkroomJoinResponseSnapshotPendingApprovalsItemValue"
+            "$ref": "#/$defs/RoomPendingApprovalProjection"
           },
           "maxItems": 32
         },
         "diff": {
           "anyOf": [
             {
-              "type": "null"
+              "$ref": "#/$defs/RoomDiffProjection"
             },
             {
-              "$ref": "#/$defs/WorkroomJoinResponseSnapshotDiffOption1Value"
+              "type": "null"
             }
           ],
           "unevaluatedProperties": false
@@ -209,39 +222,34 @@
         "artifacts": {
           "type": "array",
           "items": {
-            "$ref": "#/$defs/WorkroomJoinResponseSnapshotArtifactsItemValue"
+            "$ref": "#/$defs/RoomArtifactProjection"
           },
           "maxItems": 100
         },
         "recent_events": {
           "type": "array",
           "items": {
-            "$ref": "#/$defs/WorkroomJoinResponseSnapshotRecentEventsItemUnion"
+            "$ref": "room-event-frame-payload.schema.json"
           },
           "maxItems": 100
         },
         "finalized_turns": {
           "type": "array",
           "items": {
-            "$ref": "#/$defs/WorkroomJoinResponseTurn"
+            "$ref": "#/$defs/RoomActiveTurn"
           },
           "maxItems": 100
         },
         "latest_switch": {
           "anyOf": [
             {
-              "type": "null"
+              "$ref": "#/$defs/RoomLatestSwitchProjection"
             },
             {
-              "$ref": "#/$defs/WorkroomJoinResponseSnapshotLatestSwitchOption1Value"
+              "type": "null"
             }
           ],
           "unevaluatedProperties": false
-        },
-        "projection_version": {
-          "type": "integer",
-          "minimum": 0,
-          "maximum": 9007199254740991
         }
       },
       "required": [
@@ -250,72 +258,110 @@
         "contract_revision",
         "plan",
         "gdd_stage",
+        "active_runs",
+        "pending_approvals",
+        "diff",
+        "artifacts",
         "recent_events",
-        "finalized_turns"
+        "finalized_turns",
+        "latest_switch"
       ],
       "additionalProperties": false
     },
-    "WorkroomJoinResponseDeltaEnvelopeValueEventsItemUnion": {
-      "anyOf": [
-        {
-          "$ref": "#/$defs/WorkroomJoinResponseRoomEvent"
-        },
-        {
-          "$ref": "#/$defs/WorkroomJoinResponseQuarantinedTombstone"
-        }
-      ],
-      "unevaluatedProperties": false
-    },
-    "WorkroomJoinResponseRoomProjection": {
+    "RoomProjection": {
       "type": "object",
       "properties": {
-        "projection_version": {
-          "type": "integer",
-          "minimum": 0,
-          "maximum": 9007199254740991
+        "state_version": {
+          "type": "integer"
+        },
+        "driver": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RoomDriverProjection"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "unevaluatedProperties": false
         },
         "worktree_claim": {
-          "$ref": "#/$defs/WorkroomJoinResponseRoomProjectionWorktreeClaimWorktreeClaimValue"
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RoomWorktreeClaimProjection"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "unevaluatedProperties": false
         },
         "active_runs": {
           "type": "array",
           "items": {
-            "$ref": "#/$defs/WorkroomJoinResponseRoomProjectionActiveRunsActiveRunsItemValue"
+            "$ref": "#/$defs/RoomActiveRunProjection"
           }
         },
         "gdd_stage": {
-          "$ref": "#/$defs/WorkroomJoinResponseRoomProjectionGddStageGddStageValue"
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RoomGddStageProjection"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "unevaluatedProperties": false
         },
         "plan": {
           "type": "array",
           "items": {
-            "$ref": "#/$defs/WorkroomJoinResponseRoomProjectionPlanPlanItemValue"
+            "$ref": "#/$defs/RoomPlanItem"
           }
         },
         "diff": {
-          "$ref": "#/$defs/WorkroomJoinResponseRoomProjectionDiffDiffValue"
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RoomDiffProjection"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "unevaluatedProperties": false
         },
         "pending_approvals": {
           "type": "array",
           "items": {
-            "$ref": "#/$defs/WorkroomJoinResponseRoomProjectionPendingApprovalsPendingApprovalsItemValue"
+            "$ref": "#/$defs/RoomPendingApprovalProjection"
           }
         },
         "latest_switch": {
-          "$ref": "#/$defs/WorkroomJoinResponseRoomProjectionLatestSwitchLatestSwitchValue"
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RoomLatestSwitchProjection"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "unevaluatedProperties": false
         }
       },
       "required": [
-        "projection_version",
+        "state_version",
+        "driver",
         "worktree_claim",
         "active_runs",
         "gdd_stage",
         "plan",
-        "pending_approvals"
+        "diff",
+        "pending_approvals",
+        "latest_switch"
       ],
       "additionalProperties": false
     },
-    "WorkroomJoinResponseSnapshotDriverOption1Value": {
+    "RoomDriverProjection": {
       "type": "object",
       "properties": {
         "user_id": {
@@ -343,7 +389,7 @@
       ],
       "additionalProperties": false
     },
-    "WorkroomJoinResponseSnapshotWorktreeClaimOption1Value": {
+    "RoomWorktreeClaimProjection": {
       "type": "object",
       "properties": {
         "instance_id": {
@@ -401,7 +447,7 @@
       ],
       "additionalProperties": false
     },
-    "WorkroomJoinResponseSnapshotContractRevisionOption1Value": {
+    "RoomContractRevisionProjection": {
       "type": "object",
       "properties": {
         "revision": {
@@ -420,7 +466,7 @@
       ],
       "additionalProperties": false
     },
-    "WorkroomJoinResponseSnapshotPlanItemValue": {
+    "RoomPlanItem": {
       "type": "object",
       "properties": {
         "item_key": {
@@ -466,7 +512,7 @@
       ],
       "additionalProperties": false
     },
-    "WorkroomJoinResponseSnapshotGddStageOption1Value": {
+    "RoomGddStageProjection": {
       "type": "object",
       "properties": {
         "stage": {
@@ -503,7 +549,7 @@
       ],
       "additionalProperties": false
     },
-    "WorkroomJoinResponseSnapshotActiveRunsItemValue": {
+    "RoomActiveRunProjection": {
       "type": "object",
       "properties": {
         "run_id": {
@@ -556,7 +602,7 @@
       ],
       "additionalProperties": false
     },
-    "WorkroomJoinResponseSnapshotPendingApprovalsItemValue": {
+    "RoomPendingApprovalProjection": {
       "type": "object",
       "properties": {
         "approval_id": {
@@ -576,17 +622,18 @@
           "maxLength": 64
         },
         "payload": {
-          "maxProperties": 64
+          "$ref": "#/$defs/ApprovalPayload"
         },
         "requested_at": {
           "anyOf": [
             {
-              "type": "string"
+              "$ref": "timestamp.schema.json"
             },
             {
               "type": "null"
             }
-          ]
+          ],
+          "unevaluatedProperties": false
         }
       },
       "required": [
@@ -598,7 +645,7 @@
       ],
       "additionalProperties": false
     },
-    "WorkroomJoinResponseSnapshotDiffOption1Value": {
+    "RoomDiffProjection": {
       "type": "object",
       "properties": {
         "branch": {
@@ -616,15 +663,27 @@
           "minimum": 0,
           "maximum": 1000000
         },
-        "reported_at": {
+        "run_id": {
           "anyOf": [
             {
-              "type": "string"
+              "$ref": "uuid.schema.json"
             },
             {
               "type": "null"
             }
-          ]
+          ],
+          "unevaluatedProperties": false
+        },
+        "reported_at": {
+          "anyOf": [
+            {
+              "$ref": "timestamp.schema.json"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "unevaluatedProperties": false
         },
         "diff_stat": {
           "type": "string",
@@ -642,7 +701,7 @@
       ],
       "additionalProperties": false
     },
-    "WorkroomJoinResponseSnapshotArtifactsItemValue": {
+    "RoomArtifactProjection": {
       "type": "object",
       "properties": {
         "artifact_key": {
@@ -689,18 +748,7 @@
       ],
       "additionalProperties": false
     },
-    "WorkroomJoinResponseSnapshotRecentEventsItemUnion": {
-      "anyOf": [
-        {
-          "$ref": "#/$defs/WorkroomJoinResponseRoomEvent"
-        },
-        {
-          "$ref": "#/$defs/WorkroomJoinResponseQuarantinedTombstone"
-        }
-      ],
-      "unevaluatedProperties": false
-    },
-    "WorkroomJoinResponseSnapshotLatestSwitchOption1Value": {
+    "RoomLatestSwitchProjection": {
       "type": "object",
       "properties": {
         "switch_id": {
@@ -709,10 +757,10 @@
         "from_run_id": {
           "anyOf": [
             {
-              "type": "null"
+              "$ref": "uuid.schema.json"
             },
             {
-              "$ref": "uuid.schema.json"
+              "type": "null"
             }
           ],
           "unevaluatedProperties": false
@@ -755,7 +803,7 @@
         "fidelity": {
           "anyOf": [
             {
-              "$ref": "#/$defs/RecordUnknown"
+              "$ref": "#/$defs/SwitchFidelity"
             },
             {
               "type": "null"
@@ -777,12 +825,13 @@
         "updated_at": {
           "anyOf": [
             {
-              "type": "string"
+              "$ref": "timestamp.schema.json"
             },
             {
               "type": "null"
             }
-          ]
+          ],
+          "unevaluatedProperties": false
         }
       },
       "required": [
@@ -791,507 +840,51 @@
       ],
       "additionalProperties": false
     },
-    "WorkroomJoinResponseRoomEvent": {
+    "ApprovalPayload": {
       "type": "object",
       "properties": {
-        "schema_version": {
+        "tool_name": {
           "type": "string",
-          "const": "symmetry.v2.room_event"
-        },
-        "workroom_id": {
-          "$ref": "uuid.schema.json"
-        },
-        "seq": {
-          "type": "integer",
-          "minimum": 1,
-          "maximum": 9007199254740991
-        },
-        "id": {
-          "$ref": "uuid.schema.json"
-        },
-        "kind": {
-          "anyOf": [
-            {
-              "type": "string",
-              "const": "message"
-            },
-            {
-              "type": "string",
-              "const": "held_draft"
-            },
-            {
-              "type": "string",
-              "const": "redaction_applied"
-            },
-            {
-              "type": "string",
-              "const": "thread_summary"
-            },
-            {
-              "type": "string",
-              "const": "plan_updated"
-            },
-            {
-              "type": "string",
-              "const": "contract_updated"
-            },
-            {
-              "type": "string",
-              "const": "driver_changed"
-            },
-            {
-              "type": "string",
-              "const": "relay_state"
-            },
-            {
-              "type": "string",
-              "const": "switch_receipt"
-            },
-            {
-              "type": "string",
-              "const": "approval_state"
-            },
-            {
-              "type": "string",
-              "const": "system_notice"
-            }
-          ]
-        },
-        "thread_id": {
-          "$ref": "uuid.schema.json"
-        },
-        "client_msg_id": {
-          "type": "string",
-          "minLength": 1,
           "maxLength": 128
         },
-        "author_kind": {
-          "anyOf": [
-            {
-              "type": "string",
-              "const": "user"
-            },
-            {
-              "type": "string",
-              "const": "agent"
-            },
-            {
-              "type": "string",
-              "const": "system"
-            }
-          ]
-        },
-        "author_user_id": {
-          "$ref": "uuid.schema.json"
-        },
-        "author_agent_profile": {
+        "tool": {
           "type": "string",
-          "minLength": 1,
           "maxLength": 128
         },
-        "source_run_id": {
-          "$ref": "uuid.schema.json"
-        },
-        "source_turn_id": {
+        "command": {
           "type": "string",
-          "minLength": 1,
-          "maxLength": 256
+          "maxLength": 512
         },
-        "archive_turn_id": {
-          "$ref": "uuid.schema.json"
-        },
-        "archive_session_id": {
-          "$ref": "uuid.schema.json"
-        },
-        "archive_incarnation_seq": {
-          "type": "integer",
-          "minimum": 1,
-          "maximum": 2147483647
-        },
-        "archive_turn_seq": {
-          "type": "integer",
-          "minimum": 1,
-          "maximum": 2147483647
-        },
-        "is_quarantined": {
+        "summary": {
+          "type": "string",
+          "maxLength": 512
+        }
+      },
+      "additionalProperties": false
+    },
+    "SwitchFidelity": {
+      "type": "object",
+      "properties": {
+        "converted": {
           "type": "boolean"
         },
-        "payload": {
-          "maxProperties": 64
-        },
-        "occurred_at": {
-          "$ref": "timestamp.schema.json"
-        }
-      },
-      "required": [
-        "schema_version",
-        "workroom_id",
-        "seq",
-        "id",
-        "kind",
-        "author_kind",
-        "payload",
-        "occurred_at"
-      ],
-      "dependentRequired": {
-        "archive_turn_id": [
-          "archive_session_id",
-          "archive_incarnation_seq",
-          "archive_turn_seq"
-        ],
-        "archive_session_id": [
-          "archive_turn_id",
-          "archive_incarnation_seq",
-          "archive_turn_seq"
-        ],
-        "archive_incarnation_seq": [
-          "archive_turn_id",
-          "archive_session_id",
-          "archive_turn_seq"
-        ],
-        "archive_turn_seq": [
-          "archive_turn_id",
-          "archive_session_id",
-          "archive_incarnation_seq"
-        ]
-      },
-      "additionalProperties": false
-    },
-    "WorkroomJoinResponseQuarantinedTombstone": {
-      "type": "object",
-      "properties": {
-        "seq": {
-          "type": "integer",
-          "minimum": 1,
-          "maximum": 9007199254740991
-        },
-        "id": {
-          "$ref": "uuid.schema.json"
-        },
-        "kind": {
-          "type": "string",
-          "const": "quarantined_tombstone"
-        },
-        "redacted_event_id": {
-          "$ref": "uuid.schema.json"
-        },
-        "occurred_at": {
-          "$ref": "timestamp.schema.json"
-        }
-      },
-      "required": [
-        "seq",
-        "id",
-        "kind",
-        "redacted_event_id",
-        "occurred_at"
-      ],
-      "additionalProperties": false
-    },
-    "WorkroomJoinResponseRoomProjectionWorktreeClaimWorktreeClaimValue": {
-      "anyOf": [
-        {
-          "type": "null"
-        },
-        {
-          "$ref": "#/$defs/WorkroomJoinResponseRoomProjectionWorktreeClaimWorktreeClaimValueOption1Value"
-        }
-      ],
-      "unevaluatedProperties": false
-    },
-    "WorkroomJoinResponseRoomProjectionActiveRunsActiveRunsItemValue": {
-      "type": "object",
-      "properties": {
-        "run_id": {
-          "$ref": "uuid.schema.json"
-        },
-        "access_mode": {
-          "anyOf": [
-            {
-              "type": "string",
-              "const": "writer"
-            },
-            {
-              "type": "string",
-              "const": "readonly"
-            }
-          ]
-        },
-        "agent_profile": {
-          "anyOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "maxLength": 128
-        },
-        "active_turn_id": {
-          "anyOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "maxLength": 256
-        },
-        "state": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 64
-        }
-      },
-      "required": [
-        "run_id",
-        "access_mode",
-        "state"
-      ],
-      "additionalProperties": false
-    },
-    "WorkroomJoinResponseRoomProjectionGddStageGddStageValue": {
-      "anyOf": [
-        {
-          "type": "null"
-        },
-        {
-          "$ref": "#/$defs/WorkroomJoinResponseRoomProjectionGddStageGddStageValueOption1Value"
-        }
-      ],
-      "unevaluatedProperties": false
-    },
-    "WorkroomJoinResponseRoomProjectionPlanPlanItemValue": {
-      "type": "object",
-      "properties": {
-        "item_key": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 256
-        },
-        "title": {
-          "type": "string",
-          "maxLength": 4096
-        },
-        "state": {
-          "anyOf": [
-            {
-              "type": "string",
-              "const": "pending"
-            },
-            {
-              "type": "string",
-              "const": "in_progress"
-            },
-            {
-              "type": "string",
-              "const": "done"
-            },
-            {
-              "type": "string",
-              "const": "blocked"
-            }
-          ]
-        },
-        "ordinal": {
-          "type": "integer",
-          "minimum": 0,
-          "maximum": 9007199254740991
-        }
-      },
-      "required": [
-        "item_key",
-        "title",
-        "state",
-        "ordinal"
-      ],
-      "additionalProperties": false
-    },
-    "WorkroomJoinResponseRoomProjectionDiffDiffValue": {
-      "anyOf": [
-        {
-          "type": "null"
-        },
-        {
-          "$ref": "#/$defs/WorkroomJoinResponseRoomProjectionDiffDiffValueOption1Value"
-        }
-      ],
-      "unevaluatedProperties": false
-    },
-    "WorkroomJoinResponseRoomProjectionPendingApprovalsPendingApprovalsItemValue": {
-      "type": "object",
-      "properties": {
-        "approval_id": {
-          "$ref": "uuid.schema.json"
-        },
-        "run_id": {
-          "$ref": "uuid.schema.json"
-        },
-        "turn_id": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 256
-        },
-        "status": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 64
-        },
-        "payload": {
-          "maxProperties": 64
-        },
-        "requested_at": {
-          "anyOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        }
-      },
-      "required": [
-        "approval_id",
-        "run_id",
-        "turn_id",
-        "status",
-        "payload"
-      ],
-      "additionalProperties": false
-    },
-    "WorkroomJoinResponseRoomProjectionLatestSwitchLatestSwitchValue": {
-      "anyOf": [
-        {
-          "type": "null"
-        },
-        {
-          "$ref": "#/$defs/WorkroomJoinResponseRoomProjectionLatestSwitchLatestSwitchValueOption1Value"
-        }
-      ],
-      "unevaluatedProperties": false
-    },
-    "RecordUnknown": {
-      "type": "object",
-      "properties": {},
-      "unevaluatedProperties": {}
-    },
-    "WorkroomJoinResponseRoomProjectionWorktreeClaimWorktreeClaimValueOption1Value": {
-      "type": "object",
-      "properties": {
-        "instance_id": {
-          "$ref": "uuid.schema.json"
-        },
-        "worktree_id": {
-          "$ref": "uuid.schema.json"
-        },
-        "owner_run_id": {
-          "anyOf": [
-            {
-              "$ref": "uuid.schema.json"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "unevaluatedProperties": false
-        },
-        "active_switch_id": {
-          "anyOf": [
-            {
-              "$ref": "uuid.schema.json"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "unevaluatedProperties": false
-        },
-        "fenced_until_stop_of_run_id": {
-          "anyOf": [
-            {
-              "$ref": "uuid.schema.json"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "unevaluatedProperties": false
-        },
-        "lock_version": {
-          "type": "integer",
-          "minimum": 1,
-          "maximum": 9007199254740991
-        }
-      },
-      "required": [
-        "instance_id",
-        "worktree_id",
-        "owner_run_id",
-        "active_switch_id",
-        "fenced_until_stop_of_run_id",
-        "lock_version"
-      ],
-      "additionalProperties": false
-    },
-    "WorkroomJoinResponseRoomProjectionGddStageGddStageValueOption1Value": {
-      "type": "object",
-      "properties": {
-        "stage": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 64
-        },
-        "state": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 64
-        },
-        "mode_generation": {
-          "type": "integer",
-          "minimum": 1,
-          "maximum": 9007199254740991
-        },
-        "subject_commit_oid": {
-          "anyOf": [
-            {
-              "$ref": "loose-git-oid.schema.json"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "unevaluatedProperties": false
-        }
-      },
-      "required": [
-        "stage",
-        "state",
-        "mode_generation"
-      ],
-      "additionalProperties": false
-    },
-    "WorkroomJoinResponseRoomProjectionDiffDiffValueOption1Value": {
-      "type": "object",
-      "properties": {
-        "branch": {
-          "type": "string",
-          "maxLength": 256
-        },
-        "head": {
-          "$ref": "loose-git-oid.schema.json"
-        },
-        "dirty": {
+        "installed": {
           "type": "boolean"
         },
-        "changed_paths": {
-          "type": "integer",
-          "minimum": 0,
-          "maximum": 1000000
+        "loaded": {
+          "type": "boolean"
         },
-        "reported_at": {
+        "resumed": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "seeded_target_session_id": {
           "anyOf": [
             {
               "type": "string"
@@ -1299,112 +892,72 @@
             {
               "type": "null"
             }
-          ]
+          ],
+          "minLength": 1,
+          "maxLength": 256
         },
-        "diff_stat": {
-          "type": "string",
-          "maxLength": 8192
+        "losses": {
+          "$ref": "#/$defs/SwitchFidelityLosses"
         },
-        "patch_preview": {
+        "resumed_run_id": {
+          "$ref": "uuid.schema.json"
+        },
+        "resumed_turn_id": {
           "type": "string",
-          "maxLength": 8192
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "observed_native_session_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
         }
       },
       "required": [
-        "head",
-        "dirty",
-        "changed_paths"
+        "converted",
+        "installed",
+        "loaded",
+        "resumed",
+        "seeded_target_session_id",
+        "losses"
       ],
       "additionalProperties": false
     },
-    "WorkroomJoinResponseRoomProjectionLatestSwitchLatestSwitchValueOption1Value": {
+    "SwitchFidelityLosses": {
       "type": "object",
       "properties": {
-        "switch_id": {
-          "$ref": "uuid.schema.json"
+        "encrypted_thinking_stripped": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 2147483647
         },
-        "from_run_id": {
-          "anyOf": [
-            {
-              "type": "null"
-            },
-            {
-              "$ref": "uuid.schema.json"
-            }
-          ],
-          "unevaluatedProperties": false
+        "role_flattened": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 2147483647
         },
-        "to_agent_profile": {
-          "anyOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "maxLength": 128
+        "aborted_partial_tool": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 2147483647
         },
-        "state": {
-          "anyOf": [
-            {
-              "type": "string",
-              "const": "pending"
-            },
-            {
-              "type": "string",
-              "const": "stop_proven"
-            },
-            {
-              "type": "string",
-              "const": "completed"
-            },
-            {
-              "type": "string",
-              "const": "aborted"
-            },
-            {
-              "type": "string",
-              "const": "superseded"
-            }
-          ]
+        "truncated_tool_output": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 2147483647
         },
-        "fidelity": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/RecordUnknown"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "unevaluatedProperties": false
-        },
-        "error": {
-          "anyOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "maxLength": 4096
-        },
-        "updated_at": {
-          "anyOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ]
+        "fallback_constructed_context": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 2147483647
         }
       },
       "required": [
-        "switch_id",
-        "state"
+        "encrypted_thinking_stripped",
+        "role_flattened",
+        "aborted_partial_tool",
+        "truncated_tool_output",
+        "fallback_constructed_context"
       ],
       "additionalProperties": false
     }

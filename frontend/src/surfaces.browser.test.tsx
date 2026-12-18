@@ -12,6 +12,7 @@ import { HOSTILE_MARKDOWN, HOSTILE_SNIPPET } from "./lib/hostile-fixture.ts";
 import type { ArchivedSession, ArchivedTurn, BoardResponse, FleetResponse, InboxResponse, MemoryNote, SearchTurnHit } from "./lib/portal-schemas.ts";
 import SessionsPage, { SessionsMemoryView } from "./sessions/sessions-page.tsx";
 import { AppShell } from "./shell/app-shell.tsx";
+import { FIXTURE_WRITER_RUN } from "./workroom/fixture-data.ts";
 import { createFixtureSource } from "./workroom/fixture-source.ts";
 import { FIXTURE_USER, FixtureWorkroom } from "./workroom/fixture-workroom.tsx";
 import type { WorkroomSource } from "./workroom/source.ts";
@@ -146,7 +147,7 @@ describe("Goal 0016 product surfaces browser E2E", () => {
     if (drainBtn !== undefined) await userEvent.click(drainBtn);
     await settle(40);
     const switchCmd = source.view.commands().findLast((c) => c.kind === "switch_agent");
-    expect(switchCmd?.payload["from_run_id"]).toBe("run-writer-01");
+    expect(switchCmd?.payload["from_run_id"]).toBe(FIXTURE_WRITER_RUN);
     expect(switchCmd?.payload["expected_driver_revision"]).toBe(4);
     if (switchCmd !== undefined) {
       source.channel.commandRejected({ client_msg_id: switchCmd.clientMsgId, error: "switch_in_progress" });

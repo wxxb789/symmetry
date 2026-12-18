@@ -44,10 +44,7 @@ function createControlledSource(initialSnapshot: JoinSnapshot): WorkroomSource {
         setState("live");
       });
     },
-    armGapTimer: () => undefined,
-    cancelGapTimer: () => undefined,
-    fetchGap: () => undefined,
-    fetchSwitch: () => undefined,
+    pullSnapshot: () => undefined,
   };
   const channel = new WorkroomChannel(host);
   const view = createWorkroomView(channel);
@@ -395,29 +392,35 @@ describe("Goal 0016 Stage 3 Round 3 adversarial browser verifications", () => {
   });
 
   it("P2-03, P2-04, P2-06: Silent NO_REPLY drains queued steer with zero chunks; valid zero-file candidate consents while malformed rejects; daemon real `tool`+`summary` renders", async () => {
+    const runSilent = "0193ad12-0000-7000-8000-0000000000c2";
+    const approvalReal = "0193ad15-0000-7000-8000-000000000002";
     const snapshot: JoinSnapshot = {
       mode: "snapshot",
-      cut_seq: 5,
+      room_seq: 5,
+      state_version: 1,
       redaction_version: 0,
       recent_events: fixtureFrames(1, 5),
       finalized_turns: [],
-      active_turns: [{ run_id: "r-silent-1", turn_id: "t-silent-1" }],
+      active_turns: [{ run_id: runSilent, turn_id: "t-silent-1" }],
       driver: { driver_user_id: FIXTURE_USER.id, driver_revision: 3, execution_mode: "interactive", mode_generation: 1 },
       plan: [],
-      contract_rev: 1,
+      contract_revision: null,
       worktree_claim: null,
       gdd_stage: null,
-      active_runs: [{ run_id: "r-silent-1", access_mode: "writer", agent_profile: "codex", active_turn_id: "t-silent-1", state: "running" }],
+      active_runs: [{ run_id: runSilent, access_mode: "writer", agent_profile: "codex", active_turn_id: "t-silent-1", state: "running" }],
       // P2-06: Daemon's REAL approval payload uses `tool` + `summary` (no `tool_name`!)
       pending_approvals: [
         {
-          approval_id: "appr-daemon-real",
-          run_id: "r-silent-1",
+          approval_id: approvalReal,
+          run_id: runSilent,
           turn_id: "t-silent-1",
           status: "pending",
           payload: { tool: "bash", summary: "Run schema verification script" },
         },
       ],
+      diff: null,
+      artifacts: [],
+      latest_switch: null,
     };
     let source!: WorkroomSource;
 
@@ -508,7 +511,7 @@ describe("Goal 0016 Stage 3 Round 3 adversarial browser verifications", () => {
       expect(source.view.commands().some((c) => c.body === "Queued After Silent NO_REPLY")).toBe(false);
 
       // Zero chunks ever arrived -> receiveTurnEnded MUST bump revision and drain queued steer!
-      source.channel.receiveTurnEnded({ run_id: "r-silent-1", turn_id: "t-silent-1" });
+      source.channel.receiveTurnEnded({ run_id: runSilent, turn_id: "t-silent-1" });
       source.view.sync();
       await settle(80);
       expect(source.view.commands().some((c) => c.body === "Queued After Silent NO_REPLY")).toBe(true);

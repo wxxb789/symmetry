@@ -137,6 +137,7 @@ type supervisedTurnBridge struct {
 	mutatingTools        []string
 	approvalConfirmChs   map[string]chan error
 	steerConfirmChs      map[string]chan error
+	nativeApprovalIDs    map[string]string
 	approvalErrs         []error
 	closed               bool
 }
@@ -188,6 +189,7 @@ func newSupervisedTurnBridge(
 		mutatingTools:      []string{},
 		approvalConfirmChs: map[string]chan error{},
 		steerConfirmChs:    map[string]chan error{},
+		nativeApprovalIDs:  map[string]string{},
 	}, nil
 }
 
@@ -396,6 +398,9 @@ func (b *supervisedTurnBridge) tryHandleAdapterEvent(ctx context.Context, line [
 		// and gate registration on turnReadyCh so startup and immediate broadcast races
 		// NEVER drop or reject a driver decision!
 		controlApprovalID := newDeterministicApprovalUUID()
+		b.mu.Lock()
+		b.nativeApprovalIDs[nativeID] = controlApprovalID
+		b.mu.Unlock()
 		go b.registerAndBridgeApproval(ctx, controlApprovalID, nativeID, ev.Tool, ev.Payload)
 		return true
 
@@ -439,6 +444,7 @@ func (b *supervisedTurnBridge) registerAndBridgeApproval(
 	tool string,
 	payload map[string]any,
 ) {
+	defer b.clearNativeApproval(nativeID)
 	// The drain goroutine may be scheduled only after its stream has ended;
 	// check the lifecycle context before the handshake select so that late
 	// scheduling can never register a prompt for a finished turn.
@@ -464,21 +470,28 @@ func (b *supervisedTurnBridge) registerAndBridgeApproval(
 	b.mu.Unlock()
 
 	if b.rt != nil && b.rt.client != nil && b.runToken != "" {
-		promptPayload := map[string]any{"native_prompt_id": nativeID}
-		if tool != "" {
-			promptPayload["tool"] = tool
+		promptPayload := boundedApprovalPayload(tool, payload)
+		rawP, mErr := json.Marshal(promptPayload)
+		if mErr != nil {
+			b.failApprovalRegistration(nativeID, controlApprovalID, confirmCh, ackCh, fmt.Errorf("encode approval payload: %w", mErr))
+			return
 		}
-		for k, v := range payload {
-			promptPayload[k] = v
+		scrubbedP, sErr := b.rt.scrubStructured(rawP)
+		if sErr != nil {
+			b.failApprovalRegistration(nativeID, controlApprovalID, confirmCh, ackCh, fmt.Errorf("scrub approval payload: %w", sErr))
+			return
 		}
-		if rawP, mErr := json.Marshal(promptPayload); mErr == nil {
-			if scrubbedP, sErr := b.rt.scrubStructured(rawP); sErr == nil {
-				var cleanMap map[string]any
-				if json.Unmarshal(scrubbedP, &cleanMap) == nil {
-					promptPayload = cleanMap
-				}
-			}
+		var cleanPayload control.ApprovalPayload
+		if uErr := json.Unmarshal(scrubbedP, &cleanPayload); uErr != nil {
+			b.failApprovalRegistration(nativeID, controlApprovalID, confirmCh, ackCh, fmt.Errorf("decode scrubbed approval payload: %w", uErr))
+			return
 		}
+		promptPayload = boundedApprovalPayload("", map[string]any{
+			"tool_name": cleanPayload.ToolName,
+			"tool":      cleanPayload.Tool,
+			"command":   cleanPayload.Command,
+			"summary":   cleanPayload.Summary,
+		})
 		receipt, reqErr := b.rt.client.RequestApproval(ctx, b.runToken, b.runID, control.ApprovalRequestBody{
 			ClaimID:      b.claimID,
 			Generation:   b.generation,
@@ -595,6 +608,67 @@ func (b *supervisedTurnBridge) registerAndBridgeApproval(
 	}
 
 	b.bridgeApprovalDecision(ctx, controlApprovalID, nativeID, decisionCh, ackCh, confirmCh)
+}
+
+func (b *supervisedTurnBridge) clearNativeApproval(nativeID string) {
+	b.mu.Lock()
+	delete(b.nativeApprovalIDs, nativeID)
+	b.mu.Unlock()
+}
+
+func (b *supervisedTurnBridge) failApprovalRegistration(nativeID, controlApprovalID string, confirmCh chan error, ackCh chan error, cause error) {
+	b.sink.UnregisterPendingApproval(b.runID, controlApprovalID)
+	b.mu.Lock()
+	delete(b.approvalConfirmChs, nativeID)
+	b.approvalErrs = append(b.approvalErrs, cause)
+	b.mu.Unlock()
+	_ = b.writeControlFrame(map[string]any{
+		"symmetry_control":    "approve_tool",
+		"approval_request_id": nativeID,
+		"control_approval_id": controlApprovalID,
+		"decision":            "rejected",
+		"error":               cause.Error(),
+	})
+	select {
+	case ackCh <- cause:
+	default:
+	}
+	select {
+	case confirmCh <- cause:
+	default:
+	}
+}
+
+// boundedApprovalPayload projects raw native harness metadata onto the closed ApprovalPayload
+// schema: native_prompt_id and unknown harness keys never leave the daemon.
+func boundedApprovalPayload(tool string, raw map[string]any) control.ApprovalPayload {
+	var payload control.ApprovalPayload
+	if raw != nil {
+		if value, ok := raw["tool_name"].(string); ok {
+			payload.ToolName = truncateRunes(strings.TrimSpace(value), 128)
+		}
+		if value, ok := raw["tool"].(string); ok {
+			payload.Tool = truncateRunes(strings.TrimSpace(value), 128)
+		}
+		if value, ok := raw["command"].(string); ok {
+			payload.Command = truncateRunes(strings.TrimSpace(value), 512)
+		}
+		if value, ok := raw["summary"].(string); ok {
+			payload.Summary = truncateRunes(strings.TrimSpace(value), 512)
+		}
+	}
+	if payload.Tool == "" && strings.TrimSpace(tool) != "" {
+		payload.Tool = truncateRunes(strings.TrimSpace(tool), 128)
+	}
+	return payload
+}
+
+func truncateRunes(value string, max int) string {
+	runes := []rune(value)
+	if len(runes) <= max {
+		return value
+	}
+	return string(runes[:max])
 }
 
 // newDeterministicApprovalUUID generates a genuine RFC 4122 v4 UUID (`xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx`)

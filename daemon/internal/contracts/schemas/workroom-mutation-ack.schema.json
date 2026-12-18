@@ -35,7 +35,20 @@
       "type": "boolean"
     },
     "dispositions": {
-      "$ref": "#/$defs/RecordUnknown"
+      "type": "object",
+      "properties": {},
+      "unevaluatedProperties": {
+        "anyOf": [
+          {
+            "type": "string",
+            "const": "wake"
+          },
+          {
+            "type": "string",
+            "const": "steer"
+          }
+        ]
+      }
     },
     "epoch_id": {
       "anyOf": [
@@ -66,12 +79,5 @@
     "seq",
     "replayed"
   ],
-  "$defs": {
-    "RecordUnknown": {
-      "type": "object",
-      "properties": {},
-      "unevaluatedProperties": {}
-    }
-  },
   "additionalProperties": false
 }

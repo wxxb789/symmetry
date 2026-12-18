@@ -412,7 +412,7 @@ async function assertHttpSurface(base: string, version: string): Promise<void> {
 
   const auth = await fetchWithTimeout(
     `${base}/api/v2/auth/config`,
-    { headers: { "x-symmetry-protocol-version": "2.0.0" } },
+    { headers: { "x-symmetry-protocol-version": "2.1.0" } },
     30_000,
   );
   if (!auth.ok) throw new Error(`/api/v2/auth/config answered ${auth.status}, want 200`);

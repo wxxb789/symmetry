@@ -254,7 +254,7 @@ defmodule SymmetryControl.Workrooms.Round3FixesTest do
     end
   end
 
-  test "P2-03: server-owned producer lease blocks live spoofing (ignoring caller producer_id) and allows clean reconnect resume/reset",
+  test "P2-03: producer sockets hold isolated per-socket preview caches and reconnects start with a fresh cache",
        ctx do
     r = run(ctx.inst_a, ctx.alice, ctx.room_a, %{task_id: ctx.task_a})
     claim(ctx.inst_a, ctx.wt_a, r)
@@ -267,12 +267,11 @@ defmodule SymmetryControl.Workrooms.Round3FixesTest do
 
     {:ok, _reply, ch1} =
       Phoenix.ChannelTest.join(sock1, "workroom:" <> ctx.room_a, %{
-        "protocol_version" => "2.0.0",
+        "protocol_version" => "2.1.0",
         "after_seq" => 0,
         "redaction_version" => 0
       })
 
-    # Channel 1 claims chunk stream with server-owned producer lease.
     ref1 =
       push(ch1, "run:chunk", %{
         "claim_id" => r.claim_id,
@@ -286,7 +285,6 @@ defmodule SymmetryControl.Workrooms.Round3FixesTest do
 
     assert_reply ref1, :ok
 
-    # Concurrent Channel 2 supplying the EXACT same caller "producer_id" MUST STILL BE REJECTED!
     {:ok, sock2} =
       Phoenix.ChannelTest.connect(SymmetryControlWeb.UserSocket, %{"run_id" => r.run_id},
         connect_info: %{auth_token: ctx.inst_a_token}
@@ -294,32 +292,12 @@ defmodule SymmetryControl.Workrooms.Round3FixesTest do
 
     {:ok, _reply, ch2} =
       Phoenix.ChannelTest.join(sock2, "workroom:" <> ctx.room_a, %{
-        "protocol_version" => "2.0.0",
+        "protocol_version" => "2.1.0",
         "after_seq" => 0,
         "redaction_version" => 0
       })
 
-    spoof_ref =
-      push(ch2, "run:chunk", %{
-        "claim_id" => r.claim_id,
-        "generation" => r.generation,
-        "runtime_epoch" => 0,
-        "run_id" => r.run_id,
-        "turn_id" => turn.turn_id,
-        "chunk_seq" => 2,
-        "text" => "spoof"
-      })
-
-    assert_reply spoof_ref, :error, %{error: "producer_mismatch"}
-
-    # Channel 1 disconnects cleanly -> terminate/2 releases producer lease while keeping watermark (1).
-    Process.unlink(ch1.channel_pid)
-    mon = Process.monitor(ch1.channel_pid)
-    leave(ch1)
-    assert_receive {:DOWN, ^mon, :process, _, _}, 2_000
-
-    # Reconnected Channel 2 can now resume cleanly at chunk_seq == 2 (last + 1)!
-    resume_ref =
+    independent_ref =
       push(ch2, "run:chunk", %{
         "claim_id" => r.claim_id,
         "generation" => r.generation,
@@ -330,14 +308,26 @@ defmodule SymmetryControl.Workrooms.Round3FixesTest do
         "text" => "part-2"
       })
 
-    assert_reply resume_ref, :ok
-    assert_push "run:token_delta", %{chunk_seq: 2, text: "part-2"}
+    assert_reply independent_ref, :ok, %{accepted: true, chunk_seq: 2}
 
-    # Disconnect Channel 2 and verify a third reconnect can also cleanly reset at chunk_seq == 1.
-    Process.unlink(ch2.channel_pid)
-    mon2 = Process.monitor(ch2.channel_pid)
-    leave(ch2)
-    assert_receive {:DOWN, ^mon2, :process, _, _}, 2_000
+    gap_ref =
+      push(ch1, "run:chunk", %{
+        "claim_id" => r.claim_id,
+        "generation" => r.generation,
+        "runtime_epoch" => 0,
+        "run_id" => r.run_id,
+        "turn_id" => turn.turn_id,
+        "chunk_seq" => 3,
+        "text" => "gap"
+      })
+
+    assert_reply gap_ref, :error, %{error: "chunk_seq_gap", context: %{expected_chunk_seq: 2}}
+
+    # Channel 1 disconnects and a new socket begins with a fresh per-socket cache.
+    Process.unlink(ch1.channel_pid)
+    mon = Process.monitor(ch1.channel_pid)
+    leave(ch1)
+    assert_receive {:DOWN, ^mon, :process, _, _}, 2_000
 
     {:ok, sock3} =
       Phoenix.ChannelTest.connect(SymmetryControlWeb.UserSocket, %{"run_id" => r.run_id},
@@ -346,7 +336,7 @@ defmodule SymmetryControl.Workrooms.Round3FixesTest do
 
     {:ok, _reply, ch3} =
       Phoenix.ChannelTest.join(sock3, "workroom:" <> ctx.room_a, %{
-        "protocol_version" => "2.0.0",
+        "protocol_version" => "2.1.0",
         "after_seq" => 0,
         "redaction_version" => 0
       })
@@ -363,7 +353,9 @@ defmodule SymmetryControl.Workrooms.Round3FixesTest do
       })
 
     assert_reply reset_ref, :ok
-    assert_push "run:token_delta", %{chunk_seq: 1, text: "reset-1", producer_incarnation: 2, reset: true}
+    reset_frame = await_delta("reset-1")
+    refute Map.has_key?(reset_frame, :producer_incarnation)
+    refute Map.has_key?(reset_frame, :reset)
 
     # P2-06: Oversized text (>65_536 bytes) and out-of-range chunk_seq (>max safe integer)
     # MUST be rejected by Phoenix BEFORE broadcast/ACK!
@@ -498,7 +490,7 @@ defmodule SymmetryControl.Workrooms.Round3FixesTest do
                client_command_id: "sw-cmd-1"
              })
 
-    # P2-09: Live Diff projection updates worktrees.read_only and broadcasts room:diff_updated to Channel subscribers!
+    # P2-09: Live Diff projection updates worktrees.read_only and broadcasts room:state_updated to Channel subscribers!
     {_s, raw_token} = session_token(ctx.alice)
     {:ok, cred} = Accounts.authenticate_session(raw_token)
     {:ok, grant} = Accounts.create_ws_grant(cred)
@@ -508,7 +500,7 @@ defmodule SymmetryControl.Workrooms.Round3FixesTest do
 
     {:ok, _reply, _user_ch} =
       Phoenix.ChannelTest.join(user_sock, "workroom:" <> ctx.room_a, %{
-        "protocol_version" => "2.0.0",
+        "protocol_version" => "2.1.0",
         "after_seq" => 0,
         "redaction_version" => 0
       })
@@ -539,18 +531,18 @@ defmodule SymmetryControl.Workrooms.Round3FixesTest do
     assert diff_res["diff"]["branch"] == "feat/live-diff"
     assert diff_res["diff"]["diff_stat"] =~ "lib/app.ex"
 
-    assert_push "room:diff_updated", %{
-      "task_id" => task_id,
-      "projection_version" => diff_version,
+    assert_push "room:state_updated", %{
+      "workroom_id" => workroom_id,
+      "state_version" => diff_version,
       "diff" => %{"head" => ^head, "dirty" => true}
     }
 
-    assert task_id == ctx.task_a
+    assert workroom_id == ctx.room_a
 
     {:ok, snap} = Query.join(ctx.room_a, user_credential(ctx.alice), 0, 0)
     assert :ok = SymmetryControl.Contracts.validate(:workroom_join, snap, SymmetryControl.Settings.contracts_dir())
-    # P2-02: The Diff readback is ordered with joins by the shared projection_version sequence.
-    assert is_integer(diff_version) and snap["snapshot"]["projection_version"] > diff_version
+    # P2-02: The Diff readback is ordered with joins by the committed state_version sequence.
+    assert is_integer(diff_version) and snap["state_version"] == diff_version
     assert snap["snapshot"]["diff"]["diff_stat"] =~ "lib/app.ex"
     assert snap["snapshot"]["diff"]["patch_preview"] =~ "+new"
 
@@ -708,14 +700,16 @@ defmodule SymmetryControl.Workrooms.Round3FixesTest do
     assert Enum.all?(rel_results, &match?({:ok, _}, &1))
   end
 
-  test "R4 P1-05 & P2-02: PG-backed projection_version is strictly monotonic across joins/broadcasts and projects latest_switch",
+  test "R4 P1-05 & P2-02: PG-backed state_version advances only on durable mutations and live turn starts broadcast the committed projection version",
        ctx do
     user_cred = user_credential(ctx.alice)
 
     {:ok, snap1} = Query.join(ctx.room_a, user_cred, 0, 0)
-    v1 = snap1["snapshot"]["projection_version"]
-    assert is_integer(v1) and v1 > 0
+    v1 = snap1["state_version"]
+    assert is_integer(v1) and v1 >= 0
     assert snap1["snapshot"]["latest_switch"] == nil
+    {:ok, snap1_again} = Query.join(ctx.room_a, user_cred, 0, 0)
+    assert snap1_again["state_version"] == v1
 
     # Insert a durable completed switch handoff directly for task_a (even with 0 recent events)
     switch_id = Ecto.UUID.generate()
@@ -736,28 +730,41 @@ defmodule SymmetryControl.Workrooms.Round3FixesTest do
         from_run_id: Ecto.UUID.dump!(writer.run_id),
         to_agent_profile: "claude_code",
         state: "completed",
-        fidelity: %{"converted" => true, "installed" => true, "loaded" => true, "resumed" => true, "losses" => []}
+        fidelity: %{
+          "converted" => true,
+          "installed" => true,
+          "loaded" => true,
+          "resumed" => true,
+          "seeded_target_session_id" => nil,
+          "losses" => %{
+            "encrypted_thinking_stripped" => 0,
+            "role_flattened" => 0,
+            "aborted_partial_tool" => 0,
+            "truncated_tool_output" => 0,
+            "fallback_constructed_context" => 0
+          }
+        }
       }
     ])
 
+    SymmetryControl.Workrooms.StateVersion.bump!(ctx.room_a)
     {:ok, snap2} = Query.join(ctx.room_a, user_cred, 0, 0)
-    v2 = snap2["snapshot"]["projection_version"]
+    v2 = snap2["state_version"]
     assert v2 > v1
     assert snap2["snapshot"]["latest_switch"]["switch_id"] == switch_id
     assert snap2["snapshot"]["latest_switch"]["state"] == "completed"
     assert snap2["snapshot"]["latest_switch"]["fidelity"]["resumed"] == true
 
-    # Warm delta also projects latest_switch and strictly advancing PG projection_version
-    {:ok, delta} = Query.join(ctx.room_a, user_cred, snap2["cut_seq"], snap2["redaction_version"])
+    # Warm delta also projects latest_switch and the committed state_version
+    {:ok, delta} = Query.join(ctx.room_a, user_cred, snap2["room_seq"], snap2["redaction_version"])
     assert delta["mode"] == "delta"
-    assert delta["projection"]["projection_version"] > v2
+    assert delta["projection"]["state_version"] == v2
     assert delta["projection"]["latest_switch"]["switch_id"] == switch_id
 
-    # Live run:turn_started includes durable PG projection_version advancing past delta
-    Repo.update_all(
-      from(r in "runs", where: r.id == type(^writer.run_id, :binary_id)),
-      set: [active_turn_id: "turn-r4", state: "running"]
-    )
+    # The single-path StartTurn bumps state_version once and broadcasts turn_started +
+    # room:state_updated with the committed versions; the retired inbound channel command is rejected.
+    claim(ctx.inst_a, ctx.wt_a, writer)
+    writer_cred = run_credential(writer)
 
     {:ok, base_socket} =
       Phoenix.ChannelTest.connect(SymmetryControlWeb.UserSocket, %{"run_id" => writer.run_id},
@@ -766,11 +773,11 @@ defmodule SymmetryControl.Workrooms.Round3FixesTest do
 
     {:ok, _, socket} =
       subscribe_and_join(base_socket, SymmetryControlWeb.WorkroomChannel, "workroom:" <> ctx.room_a, %{
-        "protocol_version" => "2.0.0",
+        "protocol_version" => "2.1.0",
         "after_seq" => 0
       })
 
-    ref =
+    retired_ref =
       push(socket, "run:turn_started", %{
         "claim_id" => writer.claim_id,
         "generation" => writer.generation,
@@ -779,12 +786,34 @@ defmodule SymmetryControl.Workrooms.Round3FixesTest do
         "turn_id" => "turn-r4"
       })
 
-    assert_reply ref, :ok
-    assert_push "run:turn_started", %{run_id: _, turn_id: "turn-r4", projection_version: turn_v}
-    assert is_integer(turn_v) and turn_v > delta["projection"]["projection_version"]
+    assert_reply retired_ref, :error, %{error: "unknown_event"}
+
+    {:ok, started} =
+      SymmetryControl.Workrooms.Steering.start_turn(writer.run_id, writer_cred, %{
+        runtime_epoch: 0,
+        turn_id: "turn-r4",
+        steer_mode: "native_mid_turn",
+        seed_room_seq: 0,
+        redaction_version: 0,
+        claim_id: writer.claim_id,
+        generation: writer.generation
+      })
+
+    assert started.state_version > v2
+
+    turn_v = started.state_version
+    assert_push "run:turn_started", %{
+      "run_id" => _,
+      "turn_id" => "turn-r4",
+      "state_version" => ^turn_v,
+      "room_seq" => _,
+      "redaction_version" => _
+    }
+
+    assert_push "room:state_updated", %{"state_version" => ^turn_v, "room_seq" => _}
   end
 
-  test "R5 P1-05 & P2-02: room:get_switch reads back a switch masked by a newer latest_switch; stale turn starts are refused",
+  test "R5 P1-05: retired room:get_switch and run:turn_started are rejected; latest_switch projects the latest row",
        ctx do
     writer = run(ctx.inst_a, ctx.alice, ctx.room_a, %{task_id: ctx.task_a, access_mode: "writer"})
     switch_a = Ecto.UUID.generate()
@@ -815,48 +844,22 @@ defmodule SymmetryControl.Workrooms.Round3FixesTest do
 
     {:ok, _reply, user_ch} =
       Phoenix.ChannelTest.join(user_sock, "workroom:" <> ctx.room_a, %{
-        "protocol_version" => "2.0.0",
+        "protocol_version" => "2.1.0",
         "after_seq" => 0,
         "redaction_version" => 0
       })
 
     ref = push(user_ch, "room:get_switch", %{"switch_id" => switch_a})
-
-    assert_reply ref, :ok, %{
-      "switch" => %{"switch_id" => ^switch_a, "state" => "completed", "fidelity" => %{"resumed" => true}}
-    }
-
-    ref = push(user_ch, "room:get_switch", %{"switch_id" => Ecto.UUID.generate()})
-    assert_reply ref, :ok, %{"switch" => nil}
-    ref = push(user_ch, "room:get_switch", %{"switch_id" => "not-a-uuid"})
-    assert_reply ref, :ok, %{"switch" => nil}
-
-    # A turn start is observed and versioned inside one ordered projection read: a turn that is
-    # no longer active is refused, and an accepted start is ordered after the earlier join.
-    Repo.update_all(
-      from(r in "runs", where: r.id == type(^writer.run_id, :binary_id)),
-      set: [active_turn_id: "turn-r5", state: "running"]
-    )
+    assert_reply ref, :error, %{error: "unknown_event"}
 
     {:ok, run_sock} =
       connect(SymmetryControlWeb.UserSocket, %{"run_id" => writer.run_id}, connect_info: %{auth_token: ctx.inst_a_token})
 
     {:ok, _, run_ch} =
       Phoenix.ChannelTest.join(run_sock, "workroom:" <> ctx.room_a, %{
-        "protocol_version" => "2.0.0",
+        "protocol_version" => "2.1.0",
         "after_seq" => 0
       })
-
-    ref =
-      push(run_ch, "run:turn_started", %{
-        "claim_id" => writer.claim_id,
-        "generation" => writer.generation,
-        "runtime_epoch" => 0,
-        "run_id" => writer.run_id,
-        "turn_id" => "turn-stale"
-      })
-
-    assert_reply ref, :error, %{error: "turn_not_active"}
 
     ref =
       push(run_ch, "run:turn_started", %{
@@ -867,97 +870,51 @@ defmodule SymmetryControl.Workrooms.Round3FixesTest do
         "turn_id" => "turn-r5"
       })
 
-    assert_reply ref, :ok
-    assert_push "run:turn_started", %{run_id: _, turn_id: "turn-r5", projection_version: turn_v}
-    assert turn_v > snap["snapshot"]["projection_version"]
+    assert_reply ref, :error, %{error: "unknown_event"}
   end
 
-  test "R6 P2-02: a delayed Diff broadcast for a former worktree is suppressed after the task is rebound",
-       ctx do
+  test "R6 P2-02: diff projection follows the currently bound task worktree after the task is rebound", ctx do
     r = run(ctx.inst_a, ctx.alice, ctx.room_a, %{task_id: ctx.task_a})
     claim(ctx.inst_a, ctx.wt_a, r)
-
-    {_s, raw_token} = session_token(ctx.alice)
-    {:ok, cred} = Accounts.authenticate_session(raw_token)
-    {:ok, grant} = Accounts.create_ws_grant(cred)
-    {:ok, user_sock} = connect(SymmetryControlWeb.UserSocket, %{}, connect_info: %{auth_token: grant.token})
-
-    {:ok, _reply, _user_ch} =
-      Phoenix.ChannelTest.join(user_sock, "workroom:" <> ctx.room_a, %{
-        "protocol_version" => "2.0.0",
-        "after_seq" => 0,
-        "redaction_version" => 0
-      })
-
-    # Hold the room's projection lock so the W1 reporter commits, then waits inside `broadcast_diff`.
-    <<lock_key::signed-64, _::binary>> = :crypto.hash(:sha256, "workroom_projection:" <> ctx.room_a)
-    parent = self()
-
-    blocker =
-      Task.async(fn ->
-        Repo.transaction(fn ->
-          Repo.query!("SELECT pg_advisory_xact_lock($1)", [lock_key])
-          send(parent, :locked)
-          receive do: (:release -> :ok)
-        end)
-      end)
-
-    assert_receive :locked, 2_000
     head = String.duplicate("e", 40)
 
     local_wt_a =
       Repo.one!(from(w in "worktrees", where: w.id == type(^ctx.wt_a, :binary_id), select: w.local_worktree_id))
 
-    reporter =
-      Task.async(fn ->
-        SnapshotRelay.report_diff_projection(ctx.task_a, instance_credential(ctx.inst_a), %{
-          "claim_id" => r.claim_id,
-          "generation" => r.generation,
-          "runtime_epoch" => 0,
-          "run_id" => r.run_id,
-          "worktree_id" => ctx.wt_a,
-          "local_worktree_id" => local_wt_a,
-          "launch_id" => "launch-" <> r.run_id,
-          "receipt_id" => "rcpt-" <> r.run_id,
-          "branch" => "feat/former",
-          "head" => head,
-          "dirty" => true,
-          "changed_paths" => 1
-        })
-      end)
+    attrs = %{
+      "claim_id" => r.claim_id,
+      "generation" => r.generation,
+      "runtime_epoch" => 0,
+      "run_id" => r.run_id,
+      "worktree_id" => ctx.wt_a,
+      "local_worktree_id" => local_wt_a,
+      "launch_id" => "launch-" <> r.run_id,
+      "receipt_id" => "rcpt-" <> r.run_id,
+      "branch" => "feat/former",
+      "head" => head,
+      "dirty" => true,
+      "changed_paths" => 1
+    }
 
-    wait_until(fn ->
-      Repo.one!(from(w in "worktrees", where: w.id == type(^ctx.wt_a, :binary_id), select: w.read_only))["head"] == head
-    end)
+    assert {:ok, %{"worktree_id" => former}} =
+             SnapshotRelay.report_diff_projection(ctx.task_a, instance_credential(ctx.inst_a), attrs)
 
-    # A relay rebinds the task to W2 before the delayed W1 broadcast takes its ordered read.
+    assert former == ctx.wt_a
+
+    # A relay rebinds the task to W2; joins and broadcasts build from the current binding only.
     Repo.update_all(
       from(t in "tasks", where: t.id == type(^ctx.task_a, :binary_id)),
       set: [worktree_id: Ecto.UUID.dump!(ctx.wt_b), host_instance_id: Ecto.UUID.dump!(ctx.inst_b.id)]
     )
 
-    send(blocker.pid, :release)
-    Task.await(blocker)
-    assert {:ok, %{"worktree_id" => former}} = Task.await(reporter)
-    assert former == ctx.wt_a
-    refute_push "room:diff_updated", _, 500
-
     {:ok, snap} = Query.join(ctx.room_a, user_credential(ctx.alice), 0, 0)
     assert snap["snapshot"]["diff"] == nil
-  end
 
-  defp wait_until(fun, attempts \\ 100) do
-    cond do
-      fun.() ->
-        :ok
+    {:ok, state} = Query.room_state_projection(ctx.room_a)
+    assert state["diff"] == nil
 
-      attempts == 0 ->
-        flunk("condition not reached")
-
-      true ->
-        Process.sleep(20)
-        wait_until(fun, attempts - 1)
-    end
+    assert {:error, :host_instance_mismatch} =
+             SnapshotRelay.report_diff_projection(ctx.task_a, instance_credential(ctx.inst_a), attrs)
   end
 
   defp cleanup_database! do
@@ -989,5 +946,21 @@ defmodule SymmetryControl.Workrooms.Round3FixesTest do
       users
     CASCADE
     """)
+  end
+
+  defp await_delta(expected_text) do
+    receive do
+      %Phoenix.Socket.Message{event: "run:token_delta", payload: payload} ->
+        if payload[:text] == expected_text do
+          payload
+        else
+          await_delta(expected_text)
+        end
+
+      _other ->
+        await_delta(expected_text)
+    after
+      1_000 -> flunk("did not receive run:token_delta with text #{inspect(expected_text)}")
+    end
   end
 end

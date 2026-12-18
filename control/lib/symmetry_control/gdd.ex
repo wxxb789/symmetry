@@ -22,6 +22,7 @@ defmodule SymmetryControl.Gdd do
   alias SymmetryControl.Workrooms.Command
   alias SymmetryControl.Workrooms.EventLog
   alias SymmetryControl.Workrooms.RoomAccess
+  alias SymmetryControl.Workrooms.StateVersion
   alias SymmetryControl.Worktrees.WriterLock
 
   @dependent_stages ~w(review gates publish)
@@ -230,6 +231,8 @@ defmodule SymmetryControl.Gdd do
           "event_seq" => event["seq"]
         }
 
+        StateVersion.bump!(room.id)
+
         receipt =
           Map.merge(stored, %{
             "contract_rev" => frozen_contract_rev,
@@ -237,7 +240,7 @@ defmodule SymmetryControl.Gdd do
             "bundle_revision_id" => frozen_bundle_id
           })
 
-        {:store, stored, receipt, [{:event, event}]}
+        {:store, stored, receipt, [{:event, event}, {:room_state, room.id}]}
     end
   end
 

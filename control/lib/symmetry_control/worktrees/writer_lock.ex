@@ -23,6 +23,8 @@ defmodule SymmetryControl.Worktrees.WriterLock do
   alias SymmetryControl.Repo
   alias SymmetryControl.UUID
   alias SymmetryControl.Workrooms.Notify
+  alias SymmetryControl.Workrooms.Query
+  alias SymmetryControl.Workrooms.StateVersion
 
   @active_run_states ["claimed", "running", "stopping"]
   @stop_mechanisms ["windows_job_object", "linux_process_group", "systemd_scope"]
@@ -295,6 +297,7 @@ defmodule SymmetryControl.Worktrees.WriterLock do
 
               is_nil(claim.owner_run_id) and is_nil(claim.fenced_until_stop_of_run_id) ->
                 bind_owner!(claim, run.id, owner_fence)
+                bump_rooms_for_worktree!(instance_id, worktree_bin)
                 %{replayed: false, outcome: "updated", lock_version: claim.lock_version + 1}
 
               claim.owner_run_id == run.id and same_fence?(claim.owner_fence, owner_fence) ->
@@ -395,6 +398,7 @@ defmodule SymmetryControl.Worktrees.WriterLock do
 
           true ->
             clear_owner!(claim, proof, run.id)
+            bump_rooms_for_worktree!(instance_id, worktree_bin)
             %{released: true, replayed: false, run_id: run.id, lock_version: claim.lock_version + 1}
         end
       end
@@ -415,6 +419,11 @@ defmodule SymmetryControl.Worktrees.WriterLock do
   end
 
   def release!(_worktree_id, _credential, _attrs), do: {:error, :unauthorized}
+
+  defp bump_rooms_for_worktree!(instance_id, worktree_bin) do
+    Query.room_ids_for_worktree(instance_id, UUID.string(worktree_bin))
+    |> Enum.each(&StateVersion.bump!/1)
+  end
 
   @doc "Fences the claim for an Agent Switch handoff and clears any pausing barrier later."
   @spec fence_for_switch!(claim_view(), String.t(), String.t()) :: :ok

@@ -20,16 +20,15 @@ export type HistoryRequest =
   | { readonly kind: "around"; readonly seq: number };
 
 /**
- * Fetches and applies one history page against the join, window and redaction state it was requested
- * under. A page that raced a rejoin or a redaction, or was read under an older redaction version, is
- * refetched; a tail jump that raced new live events is repeated. Resolves whether the reducer accepted a page.
+ * Fetches and applies one history page. A page read under another redaction version or a
+ * non-contiguous slice is rejected; a tail jump that raced new live events is repeated.
  */
 export async function loadHistory(source: WorkroomSource, request: HistoryRequest, signal: AbortSignal): Promise<boolean> {
   const channel = source.channel;
   for (let attempt = 0; attempt < PAGE_ATTEMPTS; attempt += 1) {
     const first = channel.entries[0]?.seq ?? 1;
     const last = channel.entries.at(-1)?.seq ?? 0;
-    const live = channel.contiguousSeq;
+    const live = channel.roomSeq;
     const [from, to] =
       request.kind === "older"
         ? [Math.max(1, first - PAGE_SIZE), first - 1]
@@ -39,18 +38,17 @@ export async function loadHistory(source: WorkroomSource, request: HistoryReques
             ? [Math.max(1, live - PAGE_SIZE + 1), live]
             : [Math.max(1, request.seq - PAGE_SIZE), Math.min(live, request.seq + PAGE_SIZE)];
     if (to < from) return false;
-    const ticket = channel.historyTicket();
     const page = await source.history(from, to, signal);
     if (signal.aborted || page === null) return false;
-    const outcome =
+    const applied =
       request.kind === "older"
-        ? channel.prependHistory(page, ticket)
+        ? channel.prependHistory(page)
         : request.kind === "newer"
-          ? channel.appendHistory(page, ticket)
-          : channel.replaceWindow(page, ticket);
+          ? channel.appendHistory(page)
+          : channel.replaceWindow(page);
     source.view.sync();
-    if (outcome === "refetch" || (outcome === "applied" && request.kind === "tail" && channel.hasNewer)) continue;
-    return outcome === "applied";
+    if (applied && request.kind === "tail" && channel.hasNewer) continue;
+    return applied;
   }
   return false;
 }
@@ -73,9 +71,17 @@ function TimelineRow(props: {
   readonly lens: string;
   readonly userNames?: UserNameLookup;
   readonly streamProfile?: string | null;
+  readonly onRedact?: (seq: number) => void;
 }): JSX.Element {
   const key = untrack(() => props.rowKey);
   const model = createMemo(() => props.view.row(key), { name: `row:${key}` });
+  const redactPending = createMemo(() => {
+    const row = model();
+    if (row?.kind !== "event") return false;
+    return props.view
+      .commands()
+      .some((command) => command.kind === "redact_event" && command.status === "pending" && command.payload["seq"] === row.seq);
+  });
   const streamText = (): string | undefined => {
     const row = model();
     return row?.kind === "stream" ? props.view.streamText[row.turnKey] : undefined;
@@ -98,6 +104,8 @@ function TimelineRow(props: {
               lens={props.lens}
               {...(props.userNames === undefined ? {} : { userNames: props.userNames })}
               {...(props.streamProfile === undefined ? {} : { streamProfile: props.streamProfile })}
+              {...(props.onRedact === undefined ? {} : { onRedact: props.onRedact })}
+              redactPending={redactPending()}
             />
           )}
         </Show>
@@ -118,6 +126,9 @@ export function Timeline(props: {
   const view = source.view;
   const preferenceKey = `scroll:${untrack(() => props.scrollKey)}`;
   const requests = new AbortController();
+  const onRedact = (seq: number): void => {
+    source.send("redact_event", { seq });
+  };
   /** A scroll target waiting for its window: the live tail after a jump, or the saved reading position. */
   let target: ReadingAnchor | "end" | null = parseAnchor(readPreference(preferenceKey));
   let restoring: "idle" | "loading" | "done" = "idle";
@@ -162,7 +173,7 @@ export function Timeline(props: {
         if (range.anchor?.key !== settling) return;
         settling = null;
       }
-      channel.setFollowTail(range.atEnd);
+      if (target === null) channel.setFollowTail(range.atEnd);
       if (target === null) {
         const anchor = range.anchor;
         const row = anchor === null ? undefined : view.peek(anchor.key);
@@ -260,6 +271,7 @@ export function Timeline(props: {
                   lens={props.lens}
                   {...(props.userNames === undefined ? {} : { userNames: props.userNames })}
                   {...(props.streamProfile === undefined ? {} : { streamProfile: props.streamProfile })}
+                  onRedact={onRedact}
                 />
               )}
             </For>

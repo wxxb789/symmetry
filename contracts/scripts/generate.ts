@@ -29,7 +29,7 @@ import { generateValidatorIndex, generateValidatorSources } from "./lib/validato
 const TSP_CLI = path.join(ROOT_DIR, "node_modules", "@typespec", "compiler", "cmd", "tsp.js");
 const OPENAPI_TYPES = path.join(CONTRACTS_DIR, "tooling", "openapi-types.ts");
 const ID_BASE = "https://symmetry.dev/contracts/generated/schemas";
-const PROTOCOL_VERSION = "2.0.0";
+const PROTOCOL_VERSION = "2.1.0";
 const LEGACY_SCHEMAS = [
   "archive-ingest-request",
   "archive-ingest-response",

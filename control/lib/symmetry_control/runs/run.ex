@@ -34,6 +34,7 @@ defmodule SymmetryControl.Runs.Run do
     field :dispatched_turn_id, :string
     field :dispatched_redaction_version, :integer
     field :dispatched_at, :utc_datetime_usec
+    field :start_turn_receipt, :map
     field :observed_native_session_id, :string
     field :inserted_at, :utc_datetime_usec
     field :updated_at, :utc_datetime_usec

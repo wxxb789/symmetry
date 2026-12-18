@@ -27,6 +27,7 @@ type workroomTimelineSink struct {
 	chunkIncs     map[string]int64
 	consumers     map[string]*liveControlConsumer
 	fences        map[string]runFence
+	runTokens     map[string]string
 	seedArtifacts map[string]trackedSeedArtifact
 	evictionErr   error
 }
@@ -46,6 +47,7 @@ func newWorkroomTimelineSink(out io.Writer) *workroomTimelineSink {
 		chunkIncs:     map[string]int64{},
 		consumers:     map[string]*liveControlConsumer{},
 		fences:        map[string]runFence{},
+		runTokens:     map[string]string{},
 		seedArtifacts: map[string]trackedSeedArtifact{},
 	}
 }
@@ -60,6 +62,7 @@ func (s *workroomTimelineSink) UnregisterRunFence(runID string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	delete(s.fences, runID)
+	delete(s.runTokens, runID)
 }
 
 func (s *workroomTimelineSink) RunFence(runID string) (string, int64, int64, bool) {
@@ -67,6 +70,23 @@ func (s *workroomTimelineSink) RunFence(runID string) (string, int64, int64, boo
 	defer s.mu.Unlock()
 	f, ok := s.fences[runID]
 	return f.claimID, f.generation, f.runtimeEpoch, ok
+}
+
+// RegisterRunToken binds the live run token used for HTTP steer settlement.
+func (s *workroomTimelineSink) RegisterRunToken(runID, token string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if token != "" {
+		s.runTokens[runID] = token
+	}
+}
+
+// RunToken returns the live run token bound to runID when present.
+func (s *workroomTimelineSink) RunToken(runID string) (string, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	token, ok := s.runTokens[runID]
+	return token, ok && token != ""
 }
 
 func (s *workroomTimelineSink) Reset(_ context.Context, _ int64, _ int64, active []workroom.Turn) {
@@ -404,11 +424,12 @@ func (s *workroomTimelineSink) DeliverCommand(ctx context.Context, cmd workroom.
 		}
 
 	case "steer":
-		if targetTurn, _ := payloadMap["target_turn_id"].(string); targetTurn != "" && targetTurn != turnID {
-			return "", fmt.Errorf("command %s targets turn %q != live turn %q", cmd.ID, targetTurn, turnID)
+		targetTurn, _ := payloadMap["target_turn_id"].(string)
+		if targetTurn == "" {
+			return "", fmt.Errorf("steer command %s missing target_turn_id", cmd.ID)
 		}
-		if pTurnID, _ := payloadMap["turn_id"].(string); pTurnID != "" && pTurnID != turnID {
-			return "", fmt.Errorf("command %s targets turn %q != live turn %q", cmd.ID, pTurnID, turnID)
+		if targetTurn != turnID {
+			return "", fmt.Errorf("command %s targets turn %q != live turn %q", cmd.ID, targetTurn, turnID)
 		}
 		if steerDeliver == nil {
 			return "", fmt.Errorf("run %s has no live native steer consumer", cmd.RunID)

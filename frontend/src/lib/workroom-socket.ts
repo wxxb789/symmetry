@@ -1,29 +1,36 @@
 import { Socket, type Channel, type SocketConnectOption } from "phoenix";
 import * as v from "valibot";
-import { requestJson } from "./api.ts";
-import { PROTOCOL_VERSION } from "./protocol.ts";
+import { protocolValidators } from "@symmetry/contracts/browser";
+import { requestJson, type ApiError } from "./api.ts";
+import { PROTOCOL_VERSION, wireErrorCode } from "./protocol.ts";
 import { uuidv7 } from "./uuidv7.ts";
 import { decodeWireValue, scanWireJson } from "./wire-json.ts";
 import {
-  ChannelErrorReply,
-  ChannelMutationAck,
-  ChannelPostAck,
-  CommandReceipt,
-  CommandRejection,
-  EventsPage,
+  DriverRequest,
   JoinReply,
-  RoomDiffUpdated,
+  PauseTakeoverRequest,
+  RedactEventRequest,
+  RoomEvent,
   RoomStateUpdated,
+  RunDriverReceipt,
   SequencedFrame,
-  SwitchReadback,
+  SwitchAgentRequest,
+  TaskSwitchReceipt,
   TokenDelta,
   TurnEnded,
   TurnStarted,
+  WireError,
+  WorkroomApprovalReply,
+  WorkroomMutationAck,
+  WorkroomPlanReply,
+  WorkroomRedactReceipt,
   WsGrant,
   driverOf,
-  RoomEvent,
+  type CommandReceipt,
+  type CommandRejection,
+  type DriverState,
 } from "./wire-schemas.ts";
-import { WorkroomChannel, type ChannelHost, type CommandKind } from "./workroom-channel.ts";
+import { WorkroomChannel, type ChannelHost, type CommandEntry, type CommandKind } from "./workroom-channel.ts";
 import { createWorkroomView, type WorkroomView } from "./workroom-store.ts";
 
 const PhoenixMessage = v.tuple([v.nullable(v.string()), v.nullable(v.string()), v.string(), v.string(), v.unknown()]);
@@ -55,11 +62,6 @@ export function createPortalSocket(options: Partial<SocketConnectOption> = {}): 
   return new Socket("/socket", { ...options, decode: decodeFrame });
 }
 
-/**
- * Manages a shared authenticated portal socket backed by short-lived `/portal/api/ws-grant` tokens.
- * Each connect/reconnect refreshes the grant if missing or near expiry so Phoenix passes a fresh
- * `sym_ws_` token to `UserSocket.connect/3`.
- */
 interface ManagedPortalSocket {
   readonly socket: Socket;
   readonly ensureConnected: () => Promise<boolean>;
@@ -151,81 +153,114 @@ export function disconnectSharedPortalSocket(): void {
   current?.disconnect();
 }
 
-/** Builds the Control channel push payload for one Workroom command. */
-function buildCommandPayload(kind: CommandKind, payload: Readonly<Record<string, unknown>>, clientMsgId: string): Record<string, unknown> {
-  if (kind === "post_message") return { ...payload, client_msg_id: clientMsgId };
-  return { ...payload, client_command_id: clientMsgId };
+const CHANNEL_COMMANDS: ReadonlySet<CommandKind> = new Set(["post_message", "approve_tool", "update_plan_item"]);
+
+/** Builds and validates the channel push payload for a channel-only browser command. */
+function buildChannelCommand(kind: CommandKind, payload: Readonly<Record<string, unknown>>, clientMsgId: string): Record<string, unknown> | null {
+  if (kind === "post_message") {
+    const raw: Record<string, unknown> = {
+      body: payload["body"],
+      client_msg_id: clientMsgId,
+      ...(payload["thread_id"] === undefined ? {} : { thread_id: payload["thread_id"] }),
+      ...(payload["readonly_targets"] === undefined ? {} : { readonly_targets: payload["readonly_targets"] }),
+    };
+    const validated = decodeWireValue(protocolValidators["post-message-request"], raw);
+    return validated.ok ? validated.data : null;
+  }
+  if (kind === "approve_tool") {
+    const validated = decodeWireValue(protocolValidators["approve-tool-request"], {
+      approval_request_id: payload["approval_request_id"],
+      decision: payload["decision"],
+      client_command_id: clientMsgId,
+    });
+    return validated.ok ? validated.data : null;
+  }
+  if (kind === "update_plan_item") {
+    const validated = decodeWireValue(protocolValidators["update-plan-item-request"], {
+      item_key: payload["item_key"],
+      state: payload["state"],
+      client_command_id: clientMsgId,
+    });
+    return validated.ok ? validated.data : null;
+  }
+  return null;
 }
 
-/**
- * Adapts Control's per-event channel `ok` reply (or the structured `CommandReceipt` used in harness
- * tests) into the reducer's `CommandReceipt`. Returns `null` if the reply is malformed or names a
- * different `client_msg_id`, leaving the command `unknown` (retryable).
- */
-function normalizeCommandReply(
+function normalizeChannelReply(
   kind: CommandKind,
   clientMsgId: string,
+  expectations: Readonly<Record<string, unknown>>,
   reply: unknown,
-  fallbackMode: "interactive" | "gdd" | "trigger",
 ): CommandReceipt | null {
-  const direct = decodeWireValue(CommandReceipt, reply);
-  if (direct.ok) return direct.data.client_msg_id === clientMsgId ? direct.data : null;
-  if (typeof reply === "object" && reply !== null && "status" in reply && (reply as Record<string, unknown>)["status"] !== undefined) {
-    const rawStatus = (reply as Record<string, unknown>)["status"];
-    if (kind === "post_message" || kind === "take_driver" || kind === "pause_takeover") {
-      // An explicit non-"accepted" status field on an envelope that looks like a CommandReceipt is malformed.
-      if (rawStatus !== "accepted" && !("driver_revision" in reply) && !("event_seq" in reply) && !("seq" in reply)) return null;
-    }
-  }
   if (kind === "post_message") {
-    const ack = decodeWireValue(ChannelPostAck, reply);
-    if (!ack.ok) return null;
-    if (ack.data.client_msg_id != null && ack.data.client_msg_id !== clientMsgId) return null;
-    if (ack.data.seq === undefined && ack.data.event_id === undefined && ack.data.client_msg_id === undefined) return null;
-    return { client_msg_id: clientMsgId, status: "accepted", ...(ack.data.seq === undefined ? {} : { seq: ack.data.seq }) };
+    const decoded = decodeWireValue(WorkroomMutationAck, reply);
+    if (!decoded.ok) return null;
+    const ack = decoded.data;
+    if (ack.client_msg_id != null && ack.client_msg_id !== clientMsgId) return null;
+    return { client_msg_id: clientMsgId, status: "accepted", seq: ack.seq, replayed: ack.replayed };
   }
-  const ack = decodeWireValue(ChannelMutationAck, reply);
-  if (!ack.ok) return null;
-  if (
-    ack.data.driver_revision === undefined &&
-    ack.data.mode_generation === undefined &&
-    ack.data.event_seq === undefined &&
-    ack.data.switch_id === undefined &&
-    ack.data.approval_id === undefined
-  ) {
-    return null;
+  if (kind === "approve_tool") {
+    const decoded = decodeWireValue(WorkroomApprovalReply, reply);
+    if (!decoded.ok) return null;
+    const replyData = decoded.data;
+    const expectedApprovalId = expectations["approval_request_id"];
+    if (typeof expectedApprovalId === "string" && replyData.approval_id !== expectedApprovalId) return null;
+    return {
+      client_msg_id: clientMsgId,
+      status: "accepted",
+      seq: replyData.event?.seq ?? null,
+      replayed: replyData.replayed,
+    };
   }
-  let driver: CommandReceipt["driver"];
-  if (ack.data.event != null) {
-    const decodedEvent = decodeWireValue(RoomEvent, ack.data.event);
-    if (decodedEvent.ok) {
-      const parsedDriver = driverOf(decodedEvent.data, fallbackMode);
-      if (parsedDriver !== null) driver = parsedDriver;
-    }
+  if (kind === "update_plan_item") {
+    const decoded = decodeWireValue(WorkroomPlanReply, reply);
+    if (!decoded.ok) return null;
+    return { client_msg_id: clientMsgId, status: "accepted", seq: decoded.data.event_seq, replayed: decoded.data.replayed };
   }
+  return null;
+}
+
+function normalizeChannelError(clientMsgId: string, reply: unknown): CommandRejection | null {
+  const decoded = decodeWireValue(WireError, reply);
+  if (!decoded.ok) return null;
   return {
     client_msg_id: clientMsgId,
-    status: "accepted",
-    ...(ack.data.event_seq === undefined ? {} : { seq: ack.data.event_seq }),
-    ...(driver === undefined ? {} : { driver }),
-    ...(ack.data.intent_outcome === undefined ? {} : { intent_outcome: ack.data.intent_outcome }),
-    ...(ack.data.switch_id === undefined ? {} : { switch_id: ack.data.switch_id }),
-    ...(ack.data.replayed === undefined ? {} : { replayed: ack.data.replayed }),
+    error: decoded.data.error,
+    ...(decoded.data.detail === undefined ? {} : { message: decoded.data.detail }),
   };
 }
 
-/** Adapts Control's channel error reply (`{ error }` or `{ client_msg_id, error }`) into `CommandRejection`. */
-function normalizeCommandRejection(clientMsgId: string, reply: unknown): CommandRejection | null {
-  const direct = decodeWireValue(CommandRejection, reply);
-  if (direct.ok) return direct.data.client_msg_id === clientMsgId ? direct.data : null;
-  const channelError = decodeWireValue(ChannelErrorReply, reply);
-  if (!channelError.ok) return null;
-  if (channelError.data.client_msg_id !== undefined && channelError.data.client_msg_id !== clientMsgId) return null;
-  return {
-    client_msg_id: clientMsgId,
-    error: channelError.data.error,
-    ...(channelError.data.message === undefined ? {} : { message: channelError.data.message }),
-  };
+function rejectionFromApiError(clientMsgId: string, error: ApiError): CommandRejection | null {
+  if (error.kind !== "http") return null;
+  const decoded = decodeWireValue(WireError, error.body);
+  if (decoded.ok) {
+    return {
+      client_msg_id: clientMsgId,
+      error: decoded.data.error,
+      ...(decoded.data.detail === undefined ? {} : { message: decoded.data.detail }),
+    };
+  }
+  const code = wireErrorCode(error.body);
+  return code === null ? null : { client_msg_id: clientMsgId, error: code };
+}
+
+function eventDriver(event: unknown, fallbackMode: DriverState["execution_mode"]): { readonly driver?: DriverState; readonly seq?: number } {
+  if (event === null || typeof event !== "object") return {};
+  const decoded = decodeWireValue(RoomEvent, event);
+  if (!decoded.ok) return {};
+  const driver = driverOf(decoded.data, fallbackMode);
+  return { ...(driver === null ? {} : { driver }), seq: decoded.data.seq };
+}
+
+function resolveTaskId(source: string | (() => string | null | undefined) | undefined, payload: Readonly<Record<string, unknown>>): string | null {
+  const fromPayload = payload["task_id"];
+  if (typeof fromPayload === "string" && fromPayload !== "") return fromPayload;
+  if (typeof source === "string") return source === "" ? null : source;
+  if (typeof source === "function") {
+    const value = source();
+    return typeof value === "string" && value !== "" ? value : null;
+  }
+  return null;
 }
 
 export type ConnectionState = "connecting" | "live" | "offline";
@@ -233,7 +268,7 @@ export type ConnectionState = "connecting" | "live" | "offline";
 export interface WorkroomConnection {
   readonly view: WorkroomView;
   readonly channel: WorkroomChannel;
-  /** Sends a mutation with a fresh UUIDv7 client_msg_id, or retries `clientMsgId` with its original payload. */
+  /** Sends a command with a fresh UUIDv7 id, or retries `clientMsgId` with its original payload. */
   readonly send: (kind: CommandKind, payload: Record<string, unknown>, clientMsgId?: string) => string;
   readonly onState: (listener: (state: ConnectionState) => void) => void;
   readonly dispose: () => void;
@@ -243,12 +278,15 @@ export interface ConnectWorkroomOptions {
   readonly socket?: Socket;
   readonly fetchGrant?: () => Promise<WsGrant | null>;
   readonly socketOptions?: Partial<SocketConnectOption>;
+  /** Task id (or reactive getter) used for the HTTP-only driver/switch command endpoints. */
+  readonly taskId?: string | (() => string | null | undefined);
 }
 
 /**
  * Binds one `workroom:<id>` reducer to the socket. Every join attempt is a fresh Phoenix channel carrying
- * the reducer's cursor at that moment; Phoenix's own automatic rejoin (which would resend stale params) is
- * cancelled by leaving the failed channel, and the reducer rejoins from `contiguousSeq` instead.
+ * the reducer's watermark; Phoenix's own automatic rejoin is cancelled by leaving the failed channel.
+ * Browser commands with HTTP endpoints use fetch with the protocol header; channel-only commands use
+ * their typed Phoenix pushes.
  */
 export function connectWorkroom(workroomId: string, options: ConnectWorkroomOptions = {}): WorkroomConnection {
   const managed =
@@ -264,9 +302,8 @@ export function connectWorkroom(workroomId: string, options: ConnectWorkroomOpti
   let failures = 0;
   let awaitingOpen = false;
   let rejoinTimer: number | undefined;
-  let gapTimer: number | undefined;
-  let catchUp: AbortController | null = null;
   const listeners = new Set<(state: ConnectionState) => void>();
+  const httpControllers = new Set<AbortController>();
   const emit = (state: ConnectionState): void => {
     for (const listener of listeners) listener(state);
   };
@@ -277,7 +314,7 @@ export function connectWorkroom(workroomId: string, options: ConnectWorkroomOpti
     stale?.leave();
   };
 
-  /** Abandons the current attempt (fencing its callbacks) and schedules a rejoin from the reducer's cursor. */
+  /** Abandons the current attempt (fencing its callbacks) and schedules a rejoin from the reducer's watermark. */
   const lost = (): void => {
     if (disposed) return;
     attempt += 1;
@@ -323,8 +360,6 @@ export function connectWorkroom(workroomId: string, options: ConnectWorkroomOpti
       joined.onError(() => {
         if (current()) lost();
       });
-      // A server-sent `phx_close` removes the channel while the socket stays up; our own leaves bump
-      // `attempt` first, so only an unexpected close of the current attempt reconnects.
       joined.onClose(() => {
         if (current()) lost();
       });
@@ -339,7 +374,6 @@ export function connectWorkroom(workroomId: string, options: ConnectWorkroomOpti
           }
           channel.applyJoinReply(decoded.data);
           view.sync();
-          // A reply that forced a resnapshot started a newer attempt; only this attempt's success is live.
           if (current() && channel.phase === "live") {
             failures = 0;
             emit("live");
@@ -352,34 +386,36 @@ export function connectWorkroom(workroomId: string, options: ConnectWorkroomOpti
           if (current()) lost();
         });
     },
-    armGapTimer: (ms) => {
-      window.clearTimeout(gapTimer);
-      gapTimer = window.setTimeout(() => {
-        channel.gapTimerFired();
-        view.sync();
-      }, ms);
-    },
-    cancelGapTimer: () => window.clearTimeout(gapTimer),
-    fetchGap: (afterSeq, toSeq) => {
-      catchUp?.abort();
-      const controller = new AbortController();
-      catchUp = controller;
-      const limit = Math.min(500, Math.max(1, toSeq - afterSeq));
-      const query = new URLSearchParams({ after_seq: String(afterSeq), to_seq: String(toSeq), limit: String(limit) });
-      void requestJson(EventsPage, `/api/v2/workrooms/${encodeURIComponent(workroomId)}/events?${query.toString()}`, { signal: controller.signal }).then((page) => {
-        if (controller.signal.aborted) return;
-        if (page.ok) channel.applyCatchUp(page.data.events);
-        else channel.catchUpFailed();
-        view.sync();
-      });
-    },
-    fetchSwitch: (switchId) => {
-      phoenixChannel?.push("room:get_switch", { switch_id: switchId }).receive("ok", (reply: unknown) => {
-        const decoded = decodeWireValue(SwitchReadback, reply);
-        if (disposed || !decoded.ok || decoded.data.switch === null) return;
-        channel.applySwitchReadback(decoded.data.switch);
-        view.sync();
-      });
+    pullSnapshot: () => {
+      if (disposed) return;
+      const target = phoenixChannel;
+      const requestAttempt = attempt;
+      if (target === null) {
+        lost();
+        return;
+      }
+      target
+        .push("pull_events", { after_seq: 0 })
+        .receive("ok", (reply: unknown) => {
+          if (disposed || requestAttempt !== attempt) return;
+          const decoded = decodeWireValue(JoinReply, reply);
+          if (!decoded.ok || decoded.data.mode !== "snapshot") {
+            lost();
+            return;
+          }
+          channel.applyJoinReply(decoded.data);
+          view.sync();
+          if (requestAttempt === attempt && channel.phase === "live") {
+            failures = 0;
+            emit("live");
+          }
+        })
+        .receive("error", () => {
+          if (!disposed && requestAttempt === attempt) lost();
+        })
+        .receive("timeout", () => {
+          if (!disposed && requestAttempt === attempt) lost();
+        });
     },
   };
 
@@ -396,22 +432,181 @@ export function connectWorkroom(workroomId: string, options: ConnectWorkroomOpti
       target.on(event, (payload: unknown) => {
         if (!current()) return;
         const decoded = decodeWireValue(schema, payload);
-        if (!decoded.ok) return;
+        if (!decoded.ok) {
+          channel.receiveUndecodableFrame();
+          view.sync();
+          return;
+        }
         apply(decoded.data);
         view.sync();
       });
     };
     on("room:event", SequencedFrame, (frame) => channel.receiveFrame(frame));
-    on("run:turn_started", TurnStarted, (ref) => channel.receiveTurnStarted(ref));
     on("run:token_delta", TokenDelta, (delta) => channel.receiveTokenDelta(delta));
     on("run:turn_ended", TurnEnded, (ended) => channel.receiveTurnEnded(ended));
-    on("room:diff_updated", RoomDiffUpdated, (payload) => {
-      channel.receiveDiffUpdated(payload.diff ?? payload, payload.projection_version);
-    });
-    on("room:state_updated", RoomStateUpdated, (payload) => {
-      channel.receiveRoomStateUpdated(payload);
-    });
+    on("run:turn_started", TurnStarted, (ref) => channel.receiveTurnStarted(ref));
+    on("room:state_updated", RoomStateUpdated, (payload) => channel.receiveRoomStateUpdated(payload));
   }
+
+  const rejectLocally = (clientMsgId: string, error: "invalid_request" | "invalid_param"): void => {
+    channel.commandRejected({ client_msg_id: clientMsgId, error });
+    view.sync();
+  };
+
+  const sendHttpCommand = async (kind: CommandKind, entry: CommandEntry): Promise<void> => {
+    const clientMsgId = entry.clientMsgId;
+    const payload = entry.payload;
+    const controller = new AbortController();
+    httpControllers.add(controller);
+    const finish = (): void => {
+      httpControllers.delete(controller);
+    };
+    try {
+      if (kind === "take_driver" || kind === "pause_takeover") {
+        const taskId = resolveTaskId(options.taskId, payload);
+        if (taskId === null) {
+          finish();
+          rejectLocally(clientMsgId, "invalid_param");
+          return;
+        }
+        const raw =
+          kind === "take_driver"
+            ? {
+                task_id: taskId,
+                ...(payload["expected_driver_user_id"] === undefined ? {} : { expected_driver_user_id: payload["expected_driver_user_id"] }),
+                expected_driver_revision: payload["expected_driver_revision"],
+                client_command_id: clientMsgId,
+              }
+            : {
+                task_id: taskId,
+                expected_driver_revision: payload["expected_driver_revision"],
+                expected_mode_generation: payload["expected_mode_generation"],
+                client_command_id: clientMsgId,
+              };
+        const validated = decodeWireValue(kind === "take_driver" ? DriverRequest : PauseTakeoverRequest, raw);
+        if (!validated.ok) {
+          finish();
+          rejectLocally(clientMsgId, "invalid_request");
+          return;
+        }
+        const path = kind === "take_driver" ? "driver" : "pause-takeover";
+        const result = await requestJson(RunDriverReceipt, `/api/v2/tasks/${encodeURIComponent(taskId)}/${path}`, {
+          method: "POST",
+          body: validated.data,
+          signal: controller.signal,
+        });
+        if (disposed || controller.signal.aborted) return;
+        if (result.ok) {
+          const fromEvent = eventDriver(result.data.event, channel.driver?.execution_mode ?? "interactive");
+          channel.commandAccepted({
+            client_msg_id: clientMsgId,
+            status: "accepted",
+            seq: fromEvent.seq ?? result.data.event_seq,
+            replayed: result.data.replayed,
+            ...(fromEvent.driver === undefined ? {} : { driver: fromEvent.driver }),
+          });
+        } else {
+          const rejection = rejectionFromApiError(clientMsgId, result.error);
+          if (rejection !== null) channel.commandRejected(rejection);
+          else channel.commandTimedOut(clientMsgId);
+        }
+        view.sync();
+        return;
+      }
+      if (kind === "switch_agent") {
+        const taskId = resolveTaskId(options.taskId, payload);
+        if (taskId === null) {
+          finish();
+          rejectLocally(clientMsgId, "invalid_param");
+          return;
+        }
+        const validated = decodeWireValue(SwitchAgentRequest, {
+          task_id: taskId,
+          from_run_id: payload["from_run_id"],
+          to_agent_profile: payload["to_agent_profile"],
+          expected_driver_revision: payload["expected_driver_revision"],
+          ...(payload["source_session_id"] === undefined ? {} : { source_session_id: payload["source_session_id"] }),
+          client_command_id: clientMsgId,
+        });
+        if (!validated.ok) {
+          finish();
+          rejectLocally(clientMsgId, "invalid_request");
+          return;
+        }
+        const result = await requestJson(TaskSwitchReceipt, `/api/v2/tasks/${encodeURIComponent(taskId)}/switch`, {
+          method: "POST",
+          body: validated.data,
+          signal: controller.signal,
+        });
+        if (disposed || controller.signal.aborted) return;
+        if (result.ok) {
+          const fromEvent = eventDriver(result.data.event, channel.driver?.execution_mode ?? "interactive");
+          channel.commandAccepted({
+            client_msg_id: clientMsgId,
+            status: "accepted",
+            seq: fromEvent.seq ?? null,
+            switch_id: result.data.switch_id,
+            replayed: result.data.replayed,
+            ...(fromEvent.driver === undefined ? {} : { driver: fromEvent.driver }),
+          });
+        } else {
+          const rejection = rejectionFromApiError(clientMsgId, result.error);
+          if (rejection !== null) channel.commandRejected(rejection);
+          else channel.commandTimedOut(clientMsgId);
+        }
+        view.sync();
+        return;
+      }
+      if (kind === "redact_event") {
+        const seq = payload["seq"];
+        if (typeof seq !== "number" || !Number.isSafeInteger(seq) || seq < 1) {
+          finish();
+          rejectLocally(clientMsgId, "invalid_param");
+          return;
+        }
+        const validated = decodeWireValue(RedactEventRequest, {
+          seq,
+          ...(payload["reason"] === undefined ? {} : { reason: payload["reason"] }),
+          client_command_id: clientMsgId,
+        });
+        if (!validated.ok) {
+          finish();
+          rejectLocally(clientMsgId, "invalid_request");
+          return;
+        }
+        const result = await requestJson(
+          WorkroomRedactReceipt,
+          `/api/v2/workrooms/${encodeURIComponent(workroomId)}/events/${String(seq)}/redact`,
+          { method: "POST", body: validated.data, signal: controller.signal },
+        );
+        if (disposed || controller.signal.aborted) return;
+        if (result.ok) {
+          channel.commandAccepted({
+            client_msg_id: clientMsgId,
+            status: "accepted",
+            seq: result.data.event?.seq ?? null,
+            replayed: result.data.replayed,
+          });
+          channel.noteRedactionVersion(result.data.redaction_version);
+        } else {
+          const rejection = rejectionFromApiError(clientMsgId, result.error);
+          if (rejection !== null) channel.commandRejected(rejection);
+          else channel.commandTimedOut(clientMsgId);
+        }
+        view.sync();
+        return;
+      }
+      finish();
+      rejectLocally(clientMsgId, "invalid_request");
+    } catch {
+      if (!disposed && !controller.signal.aborted) {
+        channel.commandTimedOut(clientMsgId);
+        view.sync();
+      }
+    } finally {
+      finish();
+    }
+  };
 
   if (managed === null || socket.isConnected()) {
     channel.connect();
@@ -434,27 +629,34 @@ export function connectWorkroom(workroomId: string, options: ConnectWorkroomOpti
     channel,
     send: (kind, payload, clientMsgId = uuidv7()) => {
       const entry = channel.beginCommand(kind, clientMsgId, payload);
+      view.sync();
       const timedOut = (): void => {
         channel.commandTimedOut(clientMsgId);
         view.sync();
       };
-      view.sync();
+      if (!CHANNEL_COMMANDS.has(kind)) {
+        void sendHttpCommand(kind, entry);
+        return clientMsgId;
+      }
+      const pushPayload = buildChannelCommand(kind, entry.payload, clientMsgId);
+      if (pushPayload === null) {
+        rejectLocally(clientMsgId, "invalid_request");
+        return clientMsgId;
+      }
       if (phoenixChannel === null) {
         timedOut();
         return clientMsgId;
       }
       phoenixChannel
-        .push(entry.kind, buildCommandPayload(entry.kind, entry.payload, clientMsgId))
+        .push(kind, pushPayload)
         .receive("ok", (reply: unknown) => {
-          // Phoenix has cancelled the push timeout: an undecodable receipt, or one naming another command,
-          // leaves this push's outcome unknown (retryable).
-          const receipt = normalizeCommandReply(entry.kind, clientMsgId, reply, channel.driver?.execution_mode ?? "interactive");
+          const receipt = normalizeChannelReply(kind, clientMsgId, entry.payload, reply);
           if (receipt !== null) channel.commandAccepted(receipt);
           else channel.commandTimedOut(clientMsgId);
           view.sync();
         })
         .receive("error", (reply: unknown) => {
-          const rejection = normalizeCommandRejection(clientMsgId, reply);
+          const rejection = normalizeChannelError(clientMsgId, reply);
           if (rejection !== null) channel.commandRejected(rejection);
           else channel.commandTimedOut(clientMsgId);
           view.sync();
@@ -469,9 +671,9 @@ export function connectWorkroom(workroomId: string, options: ConnectWorkroomOpti
       disposed = true;
       attempt += 1;
       window.clearTimeout(rejoinTimer);
-      window.clearTimeout(gapTimer);
       socket.off([openRef]);
-      catchUp?.abort();
+      for (const controller of httpControllers) controller.abort();
+      httpControllers.clear();
       leaveCurrent();
       listeners.clear();
     },

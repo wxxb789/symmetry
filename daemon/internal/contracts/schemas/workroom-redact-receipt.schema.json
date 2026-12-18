@@ -3,7 +3,17 @@
   "$id": "https://symmetry.dev/contracts/generated/schemas/workroom-redact-receipt.schema.json",
   "type": "object",
   "properties": {
-    "event": {},
+    "event": {
+      "anyOf": [
+        {
+          "$ref": "room-event.schema.json"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "unevaluatedProperties": false
+    },
     "redaction_version": {
       "type": "integer",
       "minimum": 0,

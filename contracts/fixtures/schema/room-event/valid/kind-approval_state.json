@@ -1,0 +1,19 @@
+{
+  "schema_version": "symmetry.v2.room_event",
+  "workroom_id": "0193ad20-1234-7abc-8def-0123456789ab",
+  "seq": 10,
+  "id": "0193ad20-1234-7abc-8def-0123456789ac",
+  "kind": "approval_state",
+  "author_kind": "system",
+  "payload": {
+    "approval_request_id": "0193ad20-1234-7abc-8def-0123456789ab",
+    "status": "pending",
+    "run_id": "0193ad20-1234-7abc-8def-0123456789ac",
+    "turn_id": "turn-1",
+    "tool_name": "shell",
+    "tool": "shell",
+    "command": "ls",
+    "summary": "list files"
+  },
+  "occurred_at": "2026-12-09T14:06:02Z"
+}

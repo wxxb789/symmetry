@@ -52,7 +52,7 @@ defmodule SymmetryControlWeb.WorkroomChannelTest do
 
     assert response["mode"] == "snapshot"
     assert :ok = SymmetryControl.Contracts.validate(:workroom_join, response, SymmetryControl.Settings.contracts_dir())
-    assert response["cut_seq"] == 0
+    assert response["room_seq"] == 0
     assert response["active_turns"] == [%{"run_id" => ctx.run.run_id, "turn_id" => ctx.turn.turn_id}]
     assert response["snapshot"]["driver"]["user_id"] == ctx.alice.id
     assert is_list(response["snapshot"]["active_runs"])
@@ -60,24 +60,26 @@ defmodule SymmetryControlWeb.WorkroomChannelTest do
     assert is_list(response["snapshot"]["pending_approvals"])
   end
 
-  test "join rejects a protocol_version this release does not implement", ctx do
-    socket = connect_socket(ws_grant(ctx.alice))
+  test "join rejects protocol versions this release does not implement", ctx do
+    for legacy <- ["1.0.0", "2.0.0"] do
+      socket = connect_socket(ws_grant(ctx.alice))
 
-    assert {:error, rejection} =
-             Phoenix.ChannelTest.join(socket, "workroom:" <> ctx.room, %{"protocol_version" => "1.0.0"})
+      assert {:error, rejection} =
+               Phoenix.ChannelTest.join(socket, "workroom:" <> ctx.room, %{"protocol_version" => legacy})
 
-    assert rejection == %{
-             error: "protocol_version_mismatch",
-             retry: "never",
-             context: %{expected: "2.0.0", received: "1.0.0"}
-           }
+      assert rejection == %{
+               error: "protocol_version_mismatch",
+               retry: "never",
+               context: %{expected: "2.1.0", received: legacy}
+             }
+    end
   end
 
   test "join accepts the compiled protocol_version", ctx do
     socket = connect_socket(ws_grant(ctx.alice))
 
     assert {:ok, response, _channel} =
-             Phoenix.ChannelTest.join(socket, "workroom:" <> ctx.room, %{"protocol_version" => "2.0.0"})
+             Phoenix.ChannelTest.join(socket, "workroom:" <> ctx.room, %{"protocol_version" => "2.1.0"})
 
     assert response["mode"] == "snapshot"
   end
@@ -159,8 +161,7 @@ defmodule SymmetryControlWeb.WorkroomChannelTest do
     assert caught_up["active_turns"] == [%{"run_id" => ctx.run.run_id, "turn_id" => ctx.turn.turn_id}]
     # P1-05 & P2-02: Even an empty warm delta includes the authoritative ordered room projection!
     assert is_map(caught_up["projection"])
-    assert is_integer(caught_up["projection"]["projection_version"])
-    assert caught_up["projection"]["projection_version"] > 0
+    assert is_integer(caught_up["projection"]["state_version"])
     assert is_list(caught_up["projection"]["active_runs"])
   end
 
@@ -239,7 +240,7 @@ defmodule SymmetryControlWeb.WorkroomChannelTest do
     assert_push "room:state_updated", state_payload
     assert state_payload["workroom_id"] == ctx.room
     assert state_payload["active_turns"] == []
-    assert is_integer(state_payload["projection_version"])
+    assert is_integer(state_payload["state_version"])
   end
 
   test "quarantined rows replay as contiguous tombstones with a redaction epoch", ctx do
@@ -304,77 +305,24 @@ defmodule SymmetryControlWeb.WorkroomChannelTest do
     assert retried.seq == ack.seq
   end
 
-  test "stale take_driver is rejected with 409 semantics and a fresh revision wins", ctx do
+  test "retired browser channel commands are rejected as unknown_event", ctx do
     channel = join_channel(connect_socket(ws_grant(ctx.bob)), ctx.room)
+    monitor = Process.monitor(channel.channel_pid)
 
-    ref =
-      push(channel, "take_driver", %{
-        "task_id" => ctx.task,
-        "expected_driver_user_id" => ctx.alice.id,
-        "expected_driver_revision" => 99,
-        "client_command_id" => "take-driver-stale"
-      })
+    for {event, payload} <- [
+          {"take_driver", %{"expected_driver_revision" => 1}},
+          {"pause_takeover", %{"expected_driver_revision" => 1, "expected_mode_generation" => 1}},
+          {"switch_agent", %{"from_run_id" => ctx.run.run_id, "to_agent_profile" => "claude_code", "expected_driver_revision" => 1}},
+          {"redact_event", %{"seq" => 1, "reason" => "retired"}},
+          {"room:get_switch", %{"switch_id" => Ecto.UUID.generate()}},
+          {"run:diff_update", %{"run_id" => ctx.run.run_id}},
+          {"run:turn_started", %{"run_id" => ctx.run.run_id, "turn_id" => ctx.turn.turn_id}}
+        ] do
+      ref = push(channel, event, payload)
+      assert_reply ref, :error, %{error: "unknown_event"}
+    end
 
-    assert_reply ref, :error, %{error: "driver_revision_mismatch"}
-
-    ref =
-      push(channel, "take_driver", %{
-        "task_id" => ctx.task,
-        "expected_driver_user_id" => ctx.alice.id,
-        "expected_driver_revision" => 1,
-        "client_command_id" => "take-driver-fresh"
-      })
-
-    assert_reply ref, :ok, receipt
-    assert receipt.driver_revision == 2
-
-    assert_push "room:event", %{"kind" => "driver_changed"}
-  end
-
-  test "token chunks are admitted only for the live turn with monotonic chunk_seq", ctx do
-    socket = connect_socket(ctx.instance_token, %{"run_id" => ctx.run.run_id})
-    channel = join_channel(socket, ctx.room)
-
-    ref =
-      push(channel, "run:chunk", %{
-        "claim_id" => ctx.run.claim_id,
-        "generation" => ctx.run.generation,
-        "runtime_epoch" => 0,
-        "run_id" => ctx.run.run_id,
-        "turn_id" => ctx.turn.turn_id,
-        "chunk_seq" => 1,
-        "text" => "hello "
-      })
-
-    assert_reply ref, :ok
-    assert_push "run:token_delta", %{chunk_seq: 1, text: "hello "}
-
-    gap =
-      push(channel, "run:chunk", %{
-        "claim_id" => ctx.run.claim_id,
-        "generation" => ctx.run.generation,
-        "runtime_epoch" => 0,
-        "run_id" => ctx.run.run_id,
-        "turn_id" => ctx.turn.turn_id,
-        "chunk_seq" => 3,
-        "text" => "skip"
-      })
-
-    assert_reply gap, :error, %{error: "chunk_seq_gap", context: %{expected_chunk_seq: 2}}
-
-    ref =
-      push(channel, "run:chunk", %{
-        "claim_id" => ctx.run.claim_id,
-        "generation" => ctx.run.generation,
-        "runtime_epoch" => 0,
-        "run_id" => ctx.run.run_id,
-        "turn_id" => ctx.turn.turn_id,
-        "chunk_seq" => 2,
-        "text" => "world"
-      })
-
-    assert_reply ref, :ok
-    assert_push "run:token_delta", %{chunk_seq: 2}
+    refute_receive {:DOWN, ^monitor, :process, _pid, _reason}, 100
   end
 
   test "steer commands are pushed only to the owning instance and acknowledge idempotently", ctx do
@@ -442,7 +390,7 @@ defmodule SymmetryControlWeb.WorkroomChannelTest do
     assert channel.channel_pid
   end
 
-  test "run:command_ack settles the daemon's rejected and unknown steer outcomes", ctx do
+  test "run:command_ack rejects steer outcomes and keeps the tracker unchanged", ctx do
     assert {:ok, rejected_receipt} =
              Messages.post_message(ctx.room, user_credential(ctx.alice), %{
                body: "@codex steer then fail",
@@ -479,9 +427,9 @@ defmodule SymmetryControlWeb.WorkroomChannelTest do
         "outcome" => "rejected"
       })
 
-    assert_reply rejected_ref, :ok
-    assert command_state(rejected.id) == "rejected"
-    assert tracker_disposition(rejected_tracker) == "wake"
+    assert_reply rejected_ref, :error, %{error: "invalid_request"}
+    assert command_state(rejected.id) == "pending"
+    assert tracker_disposition(rejected_tracker) == "steer"
 
     unknown_ref =
       push(instance_channel, "run:command_ack", %{
@@ -494,9 +442,24 @@ defmodule SymmetryControlWeb.WorkroomChannelTest do
         "outcome" => "unknown"
       })
 
-    assert_reply unknown_ref, :ok
-    assert command_state(unknown.id) == "unknown"
-    assert tracker_disposition(unknown_tracker) == "steer_unknown"
+    assert_reply unknown_ref, :error, %{error: "invalid_request"}
+    assert command_state(unknown.id) == "pending"
+    assert tracker_disposition(unknown_tracker) == "steer"
+
+    delivery_ref =
+      push(instance_channel, "run:command_ack", %{
+        "claim_id" => ctx.run.claim_id,
+        "generation" => ctx.run.generation,
+        "runtime_epoch" => 0,
+        "run_id" => ctx.run.run_id,
+        "command_id" => rejected.id,
+        "command_seq" => rejected.command_seq
+      })
+
+    assert_reply delivery_ref, :ok, %{accepted: true, command_id: command_id}
+    assert command_id == rejected.id
+    assert command_state(rejected.id) == "dispatched"
+    assert tracker_disposition(rejected_tracker) == "steer"
   end
 
   test "credential revocation closes the joined workroom channel", ctx do
@@ -513,14 +476,14 @@ defmodule SymmetryControlWeb.WorkroomChannelTest do
     assert_receive {:DOWN, ^monitor, :process, _pid, _reason}, 1_000
   end
 
-  test "P0-2: redact_event from an instance credential is rejected without crashing the channel", ctx do
+  test "P0-2: retired redact_event is rejected without crashing the channel", ctx do
     socket = connect_socket(ctx.instance_token, %{"run_id" => ctx.run.run_id})
     channel = join_channel(socket, ctx.room)
     monitor = Process.monitor(channel.channel_pid)
 
     ref = push(channel, "redact_event", %{"seq" => 1, "reason" => "not allowed"})
 
-    assert_reply ref, :error, %{error: "unauthorized_credential_class"}
+    assert_reply ref, :error, %{error: "unknown_event"}
     refute_receive {:DOWN, ^monitor, :process, _pid, _reason}, 100
   end
 
@@ -649,7 +612,7 @@ defmodule SymmetryControlWeb.WorkroomChannelTest do
     assert replayed.plan == receipt.plan
   end
 
-  test "run:chunk rejects a revoked lease token under FOR KEY SHARE verification", ctx do
+  test "run:chunk rejects the next preview after a post-commit lease-rotation invalidation", ctx do
     run_socket = connect_socket(ctx.run.run_token, %{"run_id" => ctx.run.run_id})
     channel = join_channel(run_socket, ctx.room)
 
@@ -670,6 +633,9 @@ defmodule SymmetryControlWeb.WorkroomChannelTest do
       from(l in "leases", where: l.run_id == type(^ctx.run.run_id, :binary_id)),
       set: [lease_token_sha256: Token.hash("sym_run_rotated")]
     )
+
+    Notify.invalidate_previews(ctx.room, %{run_id: ctx.run.run_id})
+    _ = :sys.get_state(channel.channel_pid)
 
     revoked_ref =
       push(channel, "run:chunk", %{
@@ -748,7 +714,13 @@ defmodule SymmetryControlWeb.WorkroomChannelTest do
     handler = "workroom-join-gap-#{System.unique_integer([:positive])}"
     gate = :ets.new(:workroom_join_gap, [:public, :set])
 
-    frame = %{"run_id" => ctx.run.run_id, "turn_id" => ctx.turn.turn_id, "projection_version" => 1}
+    frame = %{
+      "run_id" => ctx.run.run_id,
+      "turn_id" => ctx.turn.turn_id,
+      "room_seq" => 0,
+      "state_version" => 1,
+      "redaction_version" => 0
+    }
 
     :ok =
       :telemetry.attach(
@@ -769,7 +741,7 @@ defmodule SymmetryControlWeb.WorkroomChannelTest do
 
     {:ok, reply, _channel} =
       Phoenix.ChannelTest.join(connect_socket(ws_grant(ctx.alice)), "workroom:" <> ctx.room, %{
-        "protocol_version" => "2.0.0",
+        "protocol_version" => "2.1.0",
         "after_seq" => 0,
         "redaction_version" => 0
       })
@@ -782,7 +754,13 @@ defmodule SymmetryControlWeb.WorkroomChannelTest do
   test "P2-03 no duplicate frames: one room broadcast is relayed exactly once", ctx do
     _channel = join_channel(connect_socket(ws_grant(ctx.alice)), ctx.room)
 
-    frame = %{"run_id" => ctx.run.run_id, "turn_id" => ctx.turn.turn_id, "projection_version" => 7}
+    frame = %{
+      "run_id" => ctx.run.run_id,
+      "turn_id" => ctx.turn.turn_id,
+      "room_seq" => 0,
+      "state_version" => 7,
+      "redaction_version" => 0
+    }
     :ok = Notify.turn_started(ctx.room, frame)
 
     assert_push "run:turn_started", ^frame
@@ -898,8 +876,7 @@ defmodule SymmetryControlWeb.WorkroomChannelTest do
 
     assert_reply ack_stale_epoch, :error, %{error: "ownership_lost"}
 
-    # Stale runtime_epoch on run:diff_update
-    diff_stale =
+    diff_retired =
       push(channel, "run:diff_update", %{
         "claim_id" => ctx.run.claim_id,
         "generation" => ctx.run.generation,
@@ -911,7 +888,7 @@ defmodule SymmetryControlWeb.WorkroomChannelTest do
         "receipt_id" => "rcpt-" <> ctx.run.run_id
       })
 
-    assert_reply diff_stale, :error, %{error: "ownership_lost"}
+    assert_reply diff_retired, :error, %{error: "unknown_event"}
   end
 
   test "pull_commands and pull_events accept their minimal payloads without protocol_version", ctx do
@@ -973,7 +950,7 @@ defmodule SymmetryControlWeb.WorkroomChannelTest do
   end
 
   defp join_room(socket, room, payload) do
-    payload = Map.put_new(payload, "protocol_version", "2.0.0")
+    payload = Map.put_new(payload, "protocol_version", "2.1.0")
     {:ok, reply, _channel} = Phoenix.ChannelTest.join(socket, "workroom:" <> room, payload)
     reply
   end
@@ -981,7 +958,7 @@ defmodule SymmetryControlWeb.WorkroomChannelTest do
   defp join_channel(socket, room) do
     {:ok, _reply, channel} =
       Phoenix.ChannelTest.join(socket, "workroom:" <> room, %{
-        "protocol_version" => "2.0.0",
+        "protocol_version" => "2.1.0",
         "after_seq" => 0,
         "redaction_version" => 0
       })

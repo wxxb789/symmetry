@@ -179,10 +179,14 @@ describe("hostile content renders inert", () => {
   it("a decoded wire frame with __proto__ / constructor keys reaches the row inert", async () => {
     expect(decodeWire(SequencedFrame, HOSTILE_PROTOTYPE_FRAME)).toMatchObject({ ok: false, error: { code: "schema" } });
     const decoded = decodeWire(SequencedFrame, HOSTILE_WIRE_FRAME);
-    if (!decoded.ok || decoded.data.kind === "quarantined_tombstone") throw new Error("hostile frame did not decode as an event");
+    if (!decoded.ok || decoded.data.kind !== "message") throw new Error("hostile frame did not decode as a message");
     const frame = decoded.data;
     expect(Object.getPrototypeOf(frame.payload)).toBe(Object.prototype);
-    expect(Object.keys(frame.payload)).toEqual(["body"]);
+    expect(Object.keys(frame.payload)).toEqual(["body", "dispositions"]);
+    expect(Object.getPrototypeOf(frame.payload.dispositions)).toBe(Object.prototype);
+    const dispositions = frame.payload.dispositions ?? {};
+    expect(Object.hasOwn(dispositions, "__proto__")).toBe(false);
+    expect(Object.hasOwn(dispositions, "constructor")).toBe(false);
     expect(({} as Record<string, unknown>)["polluted"]).toBeUndefined();
     expect(({} as Record<string, unknown>)["isAdmin"]).toBeUndefined();
     const root = await renderInert(() => <RowBody model={{ kind: "event", key: frame.id, seq: frame.seq, event: frame }} streamText={undefined} rowKey={frame.id} />);

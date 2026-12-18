@@ -1,0 +1,46 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://symmetry.dev/contracts/generated/schemas/room-event-frame-payload.schema.json",
+  "anyOf": [
+    {
+      "$ref": "room-event.schema.json"
+    },
+    {
+      "$ref": "#/$defs/QuarantinedTombstone"
+    }
+  ],
+  "$defs": {
+    "QuarantinedTombstone": {
+      "type": "object",
+      "properties": {
+        "seq": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "id": {
+          "$ref": "uuid.schema.json"
+        },
+        "kind": {
+          "type": "string",
+          "const": "quarantined_tombstone"
+        },
+        "redacted_event_id": {
+          "$ref": "uuid.schema.json"
+        },
+        "occurred_at": {
+          "$ref": "timestamp.schema.json"
+        }
+      },
+      "required": [
+        "seq",
+        "id",
+        "kind",
+        "redacted_event_id",
+        "occurred_at"
+      ],
+      "additionalProperties": false
+    }
+  },
+  "unevaluatedProperties": false
+}

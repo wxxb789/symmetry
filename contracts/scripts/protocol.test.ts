@@ -39,6 +39,7 @@ interface Manifest {
     body_cap_bytes: number;
     join: { request: string | null; reply: string | null } | null;
     inbound: Array<{ event: string; schema: string | null }>;
+    inbound_replies?: Record<string, string>;
     outbound: Array<{ event: string; schema: string | null }>;
     replies: Array<{ event: string; schema: string | null }>;
     control_events: Array<{ event: string; value: string }>;
@@ -59,6 +60,129 @@ const errors = readJson<ErrorCatalog>(path.join(GENERATED_DIR, "errors.json"));
 const schemas = loadGeneratedSchemas();
 const ajvValidators = compileAjv(schemas);
 
+const refName = (ref: string): string => {
+  const base = ref.split("/").pop() ?? "";
+  if (base.endsWith(".schema.json")) return base.slice(0, -".schema.json".length);
+  return base;
+};
+
+const resolveRef = (ref: string, currentSchema: string): { schema: unknown; name: string } => {
+  const name = refName(ref);
+  if (ref.startsWith("#/$defs/")) {
+    const root = schemas.get(currentSchema);
+    const defs = isRecord(root) && isRecord(root["$defs"]) ? root["$defs"] : {};
+    return { schema: defs[name], name: currentSchema };
+  }
+  return { schema: schemas.get(name), name };
+};
+
+const acceptsArbitraryJson = (node: unknown, currentSchema: string, seen = new Set<string>()): string | null => {
+  if (node === true || node === undefined) return "open schema";
+  if (node === false) return null;
+  if (!isRecord(node)) return "non-schema";
+  if (typeof node["$ref"] === "string") {
+    const key = `${currentSchema}:${node["$ref"]}`;
+    if (seen.has(key)) return null;
+    seen.add(key);
+    const target = resolveRef(node["$ref"], currentSchema);
+    return acceptsArbitraryJson(target.schema, target.name, seen);
+  }
+  const keys = Object.keys(node).filter((key) => !["$schema", "$id", "title", "description", "$comment"].includes(key));
+  if (keys.length === 0) return "empty schema";
+  const composition = ["anyOf", "oneOf", "allOf"].flatMap((key) =>
+    Array.isArray(node[key]) ? (node[key] as unknown[]) : [],
+  );
+  if (composition.length > 0) {
+    for (const branch of composition) {
+      const problem = acceptsArbitraryJson(branch, currentSchema, new Set(seen));
+      if (problem !== null) return problem;
+    }
+  }
+  if (isRecord(node["$defs"])) {
+    for (const def of Object.values(node["$defs"])) {
+      const problem = acceptsArbitraryJson(def, currentSchema, new Set(seen));
+      if (problem !== null) return problem;
+    }
+  }
+  if (isRecord(node["properties"])) {
+    for (const property of Object.values(node["properties"])) {
+      const problem = acceptsArbitraryJson(property, currentSchema, new Set(seen));
+      if (problem !== null) return problem;
+    }
+  }
+  if (node["items"] !== undefined) {
+    const problem = acceptsArbitraryJson(node["items"], currentSchema, new Set(seen));
+    if (problem !== null) return problem;
+  }
+  if (node["additionalProperties"] === true || node["unevaluatedProperties"] === true) {
+    return "additionalProperties:true";
+  }
+  for (const key of ["additionalProperties", "unevaluatedProperties"]) {
+    if (isRecord(node[key])) {
+      const problem = acceptsArbitraryJson(node[key], currentSchema, new Set(seen));
+      if (problem !== null) return `${key}:${problem}`;
+    }
+  }
+  const type = node["type"];
+  const typed =
+    type !== undefined ||
+    node["const"] !== undefined ||
+    Array.isArray(node["enum"]) ||
+    node["not"] !== undefined ||
+    node["pattern"] !== undefined ||
+    node["const"] !== undefined;
+  if (!typed && composition.length === 0 && node["properties"] === undefined && node["items"] === undefined) {
+    return "unconstrained schema";
+  }
+  return null;
+};
+
+const branchModels = (schemaName: string): Array<{ kind: string; payloadRef: string; branch: JsonRecord }> => {
+  const root = schemas.get(schemaName);
+  if (!isRecord(root)) throw new Error(`missing schema ${schemaName}`);
+  const branches = ["anyOf", "oneOf"].flatMap((key) => (Array.isArray(root[key]) ? (root[key] as unknown[]) : []));
+  if (branches.length === 0) throw new Error(`${schemaName} is not a union`);
+  return branches.map((entry) => {
+    if (!isRecord(entry) || typeof entry["$ref"] !== "string") {
+      throw new Error(`${schemaName} branch is not a ref`);
+    }
+    const resolved = resolveRef(entry["$ref"], schemaName);
+    if (!isRecord(resolved.schema)) throw new Error(`${schemaName} branch ${resolved.name} is missing`);
+    const properties = resolved.schema["properties"];
+    if (!isRecord(properties)) throw new Error(`${schemaName} branch ${resolved.name} has no properties`);
+    const kindNode = properties["kind"];
+    const payloadNode = properties["payload"];
+    if (!isRecord(kindNode) || typeof kindNode["const"] !== "string") {
+      throw new Error(`${schemaName} branch ${resolved.name} has no kind const`);
+    }
+    if (!isRecord(payloadNode) || typeof payloadNode["$ref"] !== "string") {
+      throw new Error(`${schemaName} branch ${resolved.name} has no payload ref`);
+    }
+    return { kind: kindNode["const"], payloadRef: refName(payloadNode["$ref"]), branch: resolved.schema };
+  });
+};
+
+const findFrameShapes = (): Array<{ schema: string; event: string; payload: string; shape: string }> => {
+  const found: Array<{ schema: string; event: string; payload: string; shape: string }> = [];
+  const visit = (node: unknown, schemaName: string, path: string): void => {
+    if (Array.isArray(node)) {
+      node.forEach((entry, index) => visit(entry, schemaName, `${path}/${String(index)}`));
+      return;
+    }
+    if (!isRecord(node)) return;
+    const properties = node["properties"];
+    if (isRecord(properties) && isRecord(properties["event"]) && typeof properties["event"]["const"] === "string" && properties["payload"] !== undefined) {
+      const payloadNode = properties["payload"];
+      const payload = isRecord(payloadNode) && typeof payloadNode["$ref"] === "string" ? refName(payloadNode["$ref"]) : "inline";
+      const shape = JSON.stringify({ properties: Object.keys(properties).sort(), required: node["required"], event: properties["event"]["const"], payload });
+      found.push({ schema: schemaName, event: properties["event"]["const"], payload, shape });
+    }
+    for (const [key, value] of Object.entries(node)) visit(value, schemaName, `${path}/${key}`);
+  };
+  for (const [name, schema] of schemas) visit(schema, name, name);
+  return found;
+};
+
 const fixtureFiles = (name: string, bucket: "valid" | "invalid"): string[] => {
   const directory = path.join(SCHEMA_FIXTURES, name, bucket);
   return fs.existsSync(directory)
@@ -67,7 +191,7 @@ const fixtureFiles = (name: string, bucket: "valid" | "invalid"): string[] => {
 };
 
 test("protocol manifest is closed and fully populated", () => {
-  if (manifest.protocol_version !== "2.0.0") throw new Error(`protocol_version ${manifest.protocol_version}`);
+  if (manifest.protocol_version !== "2.1.0") throw new Error(`protocol_version ${manifest.protocol_version}`);
   if (manifest.http.length === 0) throw new Error("manifest has no HTTP operations");
   const seen = new Set<string>();
   for (const operation of manifest.http) {
@@ -227,5 +351,221 @@ test("error catalog covers every ErrorCode with a retry disposition", () => {
   }
   for (const code of Object.keys(errors.codes)) {
     if (!codes.includes(code)) throw new Error(`error catalog has an unknown code ${code}`);
+  }
+});
+
+const workroomChannel = manifest.channels.find((channel) => channel.topic === "workroom:*");
+if (workroomChannel === undefined) throw new Error("workroom channel missing from manifest");
+
+test("typed carrier closure accepts no arbitrary JSON", () => {
+  const replySchemas = new Set<string>();
+  const joinReply = workroomChannel.join?.reply;
+  if (joinReply != null) replySchemas.add(joinReply);
+  for (const schema of Object.values(workroomChannel.inbound_replies ?? {})) replySchemas.add(schema);
+  for (const event of workroomChannel.replies) if (event.schema !== null) replySchemas.add(event.schema);
+  const roots = [
+    "room-event",
+    "run-command",
+    "run-command-frame-payload",
+    "room-state-updated",
+    "workroom-live-frame",
+    ...replySchemas,
+  ];
+  for (const root of roots) {
+    const schema = schemas.get(root);
+    if (schema === undefined) throw new Error(`missing closure root ${root}`);
+    const problem = acceptsArbitraryJson(schema, root);
+    if (problem !== null) throw new Error(`${root} closure accepts arbitrary JSON: ${problem}`);
+  }
+});
+
+test("room event and run command unions select exactly one payload model per kind", () => {
+  const roomKinds = [
+    "message", "held_draft", "redaction_applied", "thread_summary", "plan_updated",
+    "contract_updated", "driver_changed", "relay_state", "switch_receipt", "approval_state", "system_notice",
+  ];
+  const roomBranches = branchModels("room-event");
+  if (roomBranches.length !== roomKinds.length) throw new Error(`expected ${String(roomKinds.length)} room event branches`);
+  const roomByKind = new Map<string, string>();
+  for (const entry of roomBranches) {
+    if (roomByKind.has(entry.kind)) throw new Error(`RoomEvent kind ${entry.kind} appears twice`);
+    roomByKind.set(entry.kind, entry.payloadRef);
+  }
+  if (JSON.stringify([...roomByKind.keys()].sort()) !== JSON.stringify([...roomKinds].sort())) {
+    throw new Error(`RoomEvent kinds mismatch: ${JSON.stringify([...roomByKind.keys()])}`);
+  }
+  if (new Set(roomByKind.values()).size !== roomKinds.length) throw new Error("RoomEvent payload models are not distinct");
+
+  for (const unionName of ["run-command", "run-command-frame-payload"]) {
+    const branches = branchModels(unionName);
+    if (branches.length !== 3) throw new Error(`${unionName} must have 3 branches`);
+    const byKind = new Map<string, string>();
+    for (const entry of branches) {
+      if (byKind.has(entry.kind)) throw new Error(`${unionName} kind ${entry.kind} appears twice`);
+      byKind.set(entry.kind, entry.payloadRef);
+    }
+    if (JSON.stringify([...byKind.keys()].sort()) !== JSON.stringify(["abort", "approve_tool", "steer"])) {
+      throw new Error(`${unionName} kinds mismatch`);
+    }
+    if (new Set(byKind.values()).size !== 3) throw new Error(`${unionName} payload models are not distinct`);
+    const expected = new Map(branchModels("run-command").map((entry) => [entry.kind, entry.payloadRef]));
+    for (const [kind, payloadRef] of byKind) {
+      if (expected.get(kind) !== payloadRef) throw new Error(`${unionName} ${kind} payload model differs from RunCommand`);
+    }
+  }
+});
+
+test("workroom inbound events bind exactly one reply model and the untagged ok union is gone", () => {
+  const inbound = workroomChannel.inbound.map((entry) => entry.event).sort();
+  const replies = workroomChannel.inbound_replies ?? {};
+  if (JSON.stringify(Object.keys(replies).sort()) !== JSON.stringify(inbound)) {
+    throw new Error("workroom inbound_replies keys do not match inbound events");
+  }
+  for (const [event, schema] of Object.entries(replies)) {
+    if (typeof schema !== "string" || schema.length === 0) throw new Error(`${event} has no reply model`);
+    if (!schemas.has(schema)) throw new Error(`${event} reply model ${schema} is missing`);
+  }
+  if (schemas.has("workroom-ok-reply") || manifest.shared_schemas.includes("workroom-ok-reply")) {
+    throw new Error("untagged WorkroomOkReply schema still exists");
+  }
+  if (fs.existsSync(path.join(ROOT_DIR, "contracts", "generated", "schemas", "workroom-ok-reply.schema.json"))) {
+    throw new Error("generated workroom-ok-reply schema still exists");
+  }
+});
+
+test("every workroom live frame has one unique shape model", () => {
+  const frames = findFrameShapes();
+  const workroomFrames = frames.filter((entry) => entry.schema === "workroom-live-frame");
+  const expected = ["room:event", "room:command", "room:state_updated", "run:command", "run:token_delta", "run:turn_ended", "run:turn_started"];
+  const events = workroomFrames.map((entry) => entry.event).sort();
+  if (JSON.stringify(events) !== JSON.stringify(expected.filter((event) => event !== "room:command"))) {
+    throw new Error(`workroom live frame events mismatch: ${JSON.stringify(events)}`);
+  }
+  const shapes = frames.map((entry) => entry.shape);
+  if (new Set(shapes).size !== shapes.length) throw new Error("two generated schemas describe the same frame shape");
+  if (workroomFrames.some((entry) => entry.event === "room:diff_updated")) {
+    throw new Error("retired room:diff_updated frame is still declared");
+  }
+});
+
+test("RunFence carries exactly the six fence fields and tuple order", () => {
+  const fence = schemas.get("run-fence");
+  if (!isRecord(fence) || !isRecord(fence["properties"])) throw new Error("run-fence schema missing");
+  const fields = ["run_id", "generation", "claim_id", "runtime_epoch", "lease_token", "instance_id"].sort();
+  if (JSON.stringify(Object.keys(fence["properties"]).sort()) !== JSON.stringify(fields)) {
+    throw new Error(`run-fence fields mismatch: ${JSON.stringify(Object.keys(fence["properties"]))}`);
+  }
+  const required = Array.isArray(fence["required"]) ? [...fence["required"]].sort() : [];
+  if (JSON.stringify(required) !== JSON.stringify(fields)) throw new Error("run-fence required fields mismatch");
+  const tuple = schemas.get("run-fence-tuple");
+  const authority = isRecord(tuple) && isRecord(tuple["properties"]) ? tuple["properties"]["authority"] : null;
+  const prefix = isRecord(authority) && Array.isArray(authority["prefixItems"]) ? authority["prefixItems"] : [];
+  const kinds = prefix.map((entry) => {
+    if (!isRecord(entry)) return "?";
+    if (typeof entry["$ref"] === "string") return refName(entry["$ref"]) === "uuid" ? "uuid" : refName(entry["$ref"]);
+    if (entry["type"] === "integer") return "integer";
+    if (entry["type"] === "string") return entry["format"] === "uuid" || (typeof entry["pattern"] === "string" && entry["pattern"].includes("[0-9a-f]{8}-[0-9a-f]{4}")) ? "uuid" : "string";
+    return "?";
+  });
+  if (JSON.stringify(kinds) !== JSON.stringify(["uuid", "integer", "uuid", "integer", "string", "uuid"])) {
+    throw new Error(`run-fence tuple order mismatch: ${JSON.stringify(kinds)}`);
+  }
+});
+
+test("steer outcome vocabulary is closed and RunCommandAck carries no steer settlement", () => {
+  const allowed = new Set(["applied", "not_applied_proven", "unknown"]);
+  const legacy = new Set(["held", "rejected", "superseded", "aborted", "receipt_unknown"]);
+  const seen = new Set<string>();
+  const literals = (node: unknown): string[] => {
+    if (!isRecord(node)) return [];
+    if (typeof node["const"] === "string") return [node["const"]];
+    if (Array.isArray(node["enum"])) return node["enum"].filter((value): value is string => typeof value === "string");
+    return ["anyOf", "oneOf"].flatMap((key) => (Array.isArray(node[key]) ? node[key].flatMap(literals) : []));
+  };
+  for (const [name, schema] of schemas) {
+    if (!/steer/.test(name)) continue;
+    const defs = isRecord(schema["$defs"]) ? Object.values(schema["$defs"]) : [];
+    const objects = [schema, ...(isRecord(schema["properties"]) ? [schema] : []), ...defs.filter(isRecord)];
+    for (const object of objects) {
+      if (!isRecord(object) || !isRecord(object["properties"])) continue;
+      for (const field of ["status", "settled", "outcome"]) {
+        const values = literals(object["properties"][field]);
+        if (values.length === 0) continue;
+        for (const value of values) {
+          if (legacy.has(value) || !allowed.has(value)) throw new Error(`${name}.${field} has non-closed steer outcome ${value}`);
+          seen.add(value);
+        }
+      }
+    }
+  }
+  if (JSON.stringify([...seen].sort()) !== JSON.stringify([...allowed].sort())) {
+    throw new Error(`steer outcome vocabulary is ${JSON.stringify([...seen])}`);
+  }
+  const ack = schemas.get("run-command-ack");
+  if (!isRecord(ack) || !isRecord(ack["properties"])) throw new Error("run-command-ack missing");
+  for (const field of Object.keys(ack["properties"])) {
+    if (field.includes("steer") || field === "applied_in_turn_id") {
+      throw new Error(`RunCommandAck carries steer-only field ${field}`);
+    }
+  }
+  if (literalPaths(ack).includes("not_applied_proven")) throw new Error("RunCommandAck declares a steer settlement");
+});
+
+function literalPaths(node: unknown): string[] {
+  if (Array.isArray(node)) return node.flatMap(literalPaths);
+  if (!isRecord(node)) return [];
+  const values = typeof node["const"] === "string" ? [node["const"]] : Array.isArray(node["enum"]) ? node["enum"].filter((v): v is string => typeof v === "string") : [];
+  return [...values, ...Object.values(node).flatMap(literalPaths)];
+}
+
+test("protocol version constants agree across manifest, errors, Go and TypeScript", () => {
+  const ts = fs.readFileSync(path.join(ROOT_DIR, "contracts", "ts", "generated", "errors.ts"), "utf8");
+  const go = fs.readFileSync(path.join(ROOT_DIR, "daemon", "internal", "contracts", "gen", "protocol.gen.go"), "utf8");
+  const tsVersion = /export const PROTOCOL_VERSION = "([^"]+)"/.exec(ts)?.[1] ?? "";
+  const goVersion = /const ProtocolVersion = "([^"]+)"/.exec(go)?.[1] ?? "";
+  const versions = [manifest.protocol_version, errors.protocol_version, tsVersion, goVersion];
+  if (versions.some((value) => value !== "2.1.0")) throw new Error(`protocol versions disagree: ${JSON.stringify(versions)}`);
+  if (compareSemver(manifest.protocol_version, "2.0.0") <= 0) throw new Error("protocol_version was not bumped above 2.0.0");
+});
+
+const compareSemver = (left: string, right: string): number => {
+  const l = left.split(".").map(Number);
+  const r = right.split(".").map(Number);
+  for (let index = 0; index < Math.max(l.length, r.length); index += 1) {
+    const diff = (l[index] ?? 0) - (r[index] ?? 0);
+    if (diff !== 0) return diff;
+  }
+  return 0;
+};
+
+test("every room event kind, run command kind and workroom reply has valid and invalid fixtures", () => {
+  const readFixture = (schema: string, bucket: "valid" | "invalid", file: string): unknown =>
+    JSON.parse(fs.readFileSync(path.join(SCHEMA_FIXTURES, schema, bucket, file), "utf8"));
+  const fixtureKind = (data: unknown): string | null => (isRecord(data) && typeof data["kind"] === "string" ? data["kind"] : null);
+  const checkPair = (schema: string, kind: string): void => {
+    const validFiles = fixtureFiles(schema, "valid");
+    const invalidFiles = fixtureFiles(schema, "invalid").filter((file) => file !== "__unexpected.json");
+    const valid = validFiles.filter((file) => fixtureKind(readFixture(schema, "valid", file)) === kind);
+    const invalid = invalidFiles.filter((file) => fixtureKind(readFixture(schema, "invalid", file)) === kind);
+    if (valid.length === 0) throw new Error(`${schema} kind ${kind} has no valid fixture`);
+    if (invalid.length === 0) throw new Error(`${schema} kind ${kind} has no invalid fixture`);
+    for (const file of valid) {
+      if (!ajvValidators.get(schema)?.(readFixture(schema, "valid", file))) throw new Error(`${schema}/valid/${file} rejected by Ajv`);
+      if (!v.safeParse(validators[schema as keyof typeof validators], readFixture(schema, "valid", file)).success) throw new Error(`${schema}/valid/${file} rejected by valibot`);
+    }
+    for (const file of invalid) {
+      if (ajvValidators.get(schema)?.(readFixture(schema, "invalid", file))) throw new Error(`${schema}/invalid/${file} accepted by Ajv`);
+      if (v.safeParse(validators[schema as keyof typeof validators], readFixture(schema, "invalid", file)).success) throw new Error(`${schema}/invalid/${file} accepted by valibot`);
+    }
+  };
+  for (const kind of ["message","held_draft","redaction_applied","thread_summary","plan_updated","contract_updated","driver_changed","relay_state","switch_receipt","approval_state","system_notice"]) checkPair("room-event", kind);
+  for (const kind of ["steer","abort","approve_tool"]) {
+    checkPair("run-command", kind);
+    checkPair("run-command-frame-payload", kind);
+  }
+  for (const schema of new Set(Object.values(workroomChannel.inbound_replies ?? {}))) {
+    const valid = fixtureFiles(schema, "valid");
+    const invalid = fixtureFiles(schema, "invalid").filter((file) => file !== "__unexpected.json");
+    if (valid.length === 0 || invalid.length === 0) throw new Error(`reply model ${schema} lacks positive or negative fixtures`);
   }
 });

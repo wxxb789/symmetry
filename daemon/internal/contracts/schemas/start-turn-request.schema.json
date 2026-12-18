@@ -42,16 +42,10 @@
       "minimum": 0,
       "maximum": 9007199254740991
     },
-    "seed_receipt": {
-      "maxProperties": 64
-    },
     "redaction_version": {
       "type": "integer",
       "minimum": 0,
       "maximum": 9007199254740991
-    },
-    "dispatch_only": {
-      "type": "boolean"
     }
   },
   "required": [

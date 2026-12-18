@@ -22,6 +22,7 @@ defmodule SymmetryControl.Workrooms.Approvals do
   alias SymmetryControl.Workrooms.EventLog
   alias SymmetryControl.Workrooms.Notify
   alias SymmetryControl.Workrooms.RoomAccess
+  alias SymmetryControl.Workrooms.StateVersion
   alias SymmetryControl.Worktrees.WriterLock
 
   @active_states ["claimed", "running", "stopping"]
@@ -173,6 +174,8 @@ defmodule SymmetryControl.Workrooms.Approvals do
                     payload: approval_pending_event_payload(approval_id, run.id, turn_id, requested_payload)
                   })
 
+                StateVersion.bump!(room.id)
+
                 %{
                   replayed: false,
                   approval_id: approval_id,
@@ -187,6 +190,7 @@ defmodule SymmetryControl.Workrooms.Approvals do
 
     with {:ok, receipt} <- result do
       if receipt.event, do: Notify.event(receipt.event)
+      if receipt.replayed == false, do: Notify.room_state(workroom_id)
       {:ok, receipt}
     end
   end
@@ -281,7 +285,9 @@ defmodule SymmetryControl.Workrooms.Approvals do
          is_nil(lease) or DateTime.after?(Clock.now(), lease.expires_at) or
          switch_fenced?(room.task_id) do
       expire_events = expire_for_run!(room, run.id)
-      {:error_commit, :approval_expired, [{:events, expire_events}]}
+      notifications = if expire_events == [], do: [{:events, expire_events}], else: [{:events, expire_events}, {:room_state, room.id}]
+      if expire_events != [], do: StateVersion.bump!(room.id)
+      {:error_commit, :approval_expired, notifications}
     else
       Repo.update_all(
         from(a in "approval_requests", where: a.id == type(^approval.id, :binary_id)),
@@ -293,7 +299,8 @@ defmodule SymmetryControl.Workrooms.Approvals do
       )
 
       command =
-        Command.insert_run_command!(run.id, "approve_tool",
+        run.id
+        |> Command.insert_run_command!("approve_tool",
           target_turn_id: approval.turn_id,
           payload: %{
             "approval_request_id" => approval.id,
@@ -303,6 +310,7 @@ defmodule SymmetryControl.Workrooms.Approvals do
             "resolved_by_user_id" => credential.user_id
           }
         )
+        |> Command.public_command()
 
       event =
         EventLog.append!(room, %{
@@ -318,9 +326,11 @@ defmodule SymmetryControl.Workrooms.Approvals do
           }
         })
 
+      StateVersion.bump!(room.id)
+
       stored = %{"approval_id" => approval.id, "status" => decision, "event_seq" => event["seq"]}
       receipt = Map.merge(stored, %{"event" => event, "command" => command})
-      {:store, stored, receipt, [{:event, event}, {:run_command, room.id, command}]}
+      {:store, stored, receipt, [{:event, event}, {:run_command, room.id, command}, {:room_state, room.id}]}
     end
   end
 
@@ -412,11 +422,17 @@ defmodule SymmetryControl.Workrooms.Approvals do
             {expired, last_seq}
           end)
 
-        List.flatten(events)
+        events = List.flatten(events)
+        if events != [], do: StateVersion.bump!(room.id)
+        events
       end)
 
     with {:ok, events} <- result do
       Notify.events(events)
+      if events != [] do
+        Notify.invalidate_previews(workroom_id, %{})
+        Notify.room_state(workroom_id)
+      end
       {:ok, events}
     end
   end

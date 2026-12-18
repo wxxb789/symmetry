@@ -60,7 +60,7 @@ export async function journeyDriverHandoff(
     headers: {
       origin: stack.origin,
       "x-symmetry-csrf": aliceAuth.csrfToken,
-      "x-symmetry-protocol-version": "2.0.0",
+      "x-symmetry-protocol-version": "2.1.0",
       "content-type": "application/json",
     },
     data: { expected_driver_user_id: aliceAuth.userId, expected_driver_revision: 1, client_command_id: crypto.randomUUID() },

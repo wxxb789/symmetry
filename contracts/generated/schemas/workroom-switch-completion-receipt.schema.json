@@ -6,7 +6,17 @@
     "switch_id": {
       "$ref": "uuid.schema.json"
     },
-    "event": {},
+    "event": {
+      "anyOf": [
+        {
+          "$ref": "room-event.schema.json"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "unevaluatedProperties": false
+    },
     "replayed": {
       "type": "boolean"
     },
@@ -16,7 +26,7 @@
       "maxLength": 32
     },
     "fidelity": {
-      "$ref": "#/$defs/RecordUnknown"
+      "$ref": "#/$defs/SwitchFidelity"
     },
     "wake_request_id": {
       "anyOf": [
@@ -48,10 +58,104 @@
     "fidelity"
   ],
   "$defs": {
-    "RecordUnknown": {
+    "SwitchFidelity": {
       "type": "object",
-      "properties": {},
-      "unevaluatedProperties": {}
+      "properties": {
+        "converted": {
+          "type": "boolean"
+        },
+        "installed": {
+          "type": "boolean"
+        },
+        "loaded": {
+          "type": "boolean"
+        },
+        "resumed": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "seeded_target_session_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "losses": {
+          "$ref": "#/$defs/SwitchFidelityLosses"
+        },
+        "resumed_run_id": {
+          "$ref": "uuid.schema.json"
+        },
+        "resumed_turn_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "observed_native_session_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        }
+      },
+      "required": [
+        "converted",
+        "installed",
+        "loaded",
+        "resumed",
+        "seeded_target_session_id",
+        "losses"
+      ],
+      "additionalProperties": false
+    },
+    "SwitchFidelityLosses": {
+      "type": "object",
+      "properties": {
+        "encrypted_thinking_stripped": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 2147483647
+        },
+        "role_flattened": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 2147483647
+        },
+        "aborted_partial_tool": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 2147483647
+        },
+        "truncated_tool_output": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 2147483647
+        },
+        "fallback_constructed_context": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 2147483647
+        }
+      },
+      "required": [
+        "encrypted_thinking_stripped",
+        "role_flattened",
+        "aborted_partial_tool",
+        "truncated_tool_output",
+        "fallback_constructed_context"
+      ],
+      "additionalProperties": false
     }
   },
   "additionalProperties": false

@@ -31,6 +31,7 @@ interface Manifest extends JsonRecord {
     inbound_producers?: Record<string, string>;
     inbound_credentials?: Record<string, string>;
     inbound: Array<{ event: string }>;
+    inbound_replies?: Record<string, string>;
     outbound: Array<{ event: string }>;
     replies: Array<{ event: string }>;
     control_events?: Array<{ event: string; value: string }>;
@@ -113,7 +114,8 @@ export const parseChannel = (source: string): ChannelContract => {
   if (source.includes("SymmetryControlWeb.Presence")) outbound.add("presence_diff");
   const replies = new Set<string>();
   if (/def join\(/.test(source) && !/\{:ok,\s*socket\}/.test(source)) replies.add("join_reply");
-  if (/\{:reply,\s*:ok|\{:reply,\s*\{:ok/.test(source)) replies.add("ok");
+  const perEventReplies = source.includes("reply_ok(") || source.includes("assert_inbound_reply");
+  if (!perEventReplies && /\{:reply,\s*:ok|\{:reply,\s*\{:ok/.test(source)) replies.add("ok");
   if (/\{:reply,\s*(?:error|WireErrors[.]channel_error)\(|\{:error,\s*(?:%\{|rejection|envelope)/.test(source)) {
     replies.add("error");
   }
@@ -254,8 +256,25 @@ export const runConformance = (manifest: Manifest): ConformanceResult => {
         }
       }
       const inboundCredentials = declared.inbound_credentials ?? {};
-      if (inboundCredentials["run:diff_update"] !== "instance_token") {
-        problems.push(`workroom.inbound_credentials: run:diff_update must declare instance_token`);
+      const inboundReplies = declared.inbound_replies ?? {};
+      const inboundEvents = new Set((declared.inbound ?? []).map((entry) => entry.event));
+      for (const event of inboundEvents) {
+        if (typeof inboundReplies[event] !== "string" || inboundReplies[event] === "") {
+          problems.push(`workroom.inbound_replies: ${event} must bind exactly one reply model`);
+        }
+      }
+      for (const event of Object.keys(inboundReplies)) {
+        if (!inboundEvents.has(event)) {
+          problems.push(`workroom.inbound_replies: ${event} has no inbound event`);
+        }
+      }
+      for (const retired of ["run:turn_started", "run:diff_update", "take_driver", "pause_takeover", "switch_agent", "redact_event", "room:get_switch"]) {
+        if (inboundEvents.has(retired)) problems.push(`workroom.inbound: retired event ${retired} is still declared`);
+        if (inboundProducers[retired] !== undefined) problems.push(`workroom.inbound_producers: retired event ${retired} is still declared`);
+        if (inboundCredentials[retired] !== undefined) problems.push(`workroom.inbound_credentials: retired event ${retired} is still declared`);
+      }
+      if ((declared.outbound ?? []).some((entry) => entry.event === "room:diff_updated")) {
+        problems.push("workroom.outbound: retired event room:diff_updated is still declared");
       }
     }
     const controlValues = new Set(controls.map((entry) => entry.value));

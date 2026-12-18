@@ -32,11 +32,14 @@ import (
 
 // testCommandAck captures full correlated ACK fields sent by the daemon over WS (P2-08).
 type testCommandAck struct {
-	RunID         string `json:"run_id"`
-	CommandID     string `json:"command_id"`
-	CommandSeq    int64  `json:"command_seq"`
-	Outcome       string `json:"outcome"`
-	AppliedInTurn string `json:"applied_in_turn_id"`
+	ClaimID      string `json:"claim_id"`
+	Generation   int64  `json:"generation"`
+	RuntimeEpoch int64  `json:"runtime_epoch"`
+	RunID        string `json:"run_id"`
+	CommandID    string `json:"command_id"`
+	CommandSeq   int64  `json:"command_seq"`
+	Outcome      string `json:"outcome"`
+	TurnID       string `json:"turn_id"`
 }
 
 var testDroppedFirstCommandAck atomic.Bool
@@ -106,7 +109,8 @@ func handleTestPhoenixWS(
 					"schema_version":    "symmetry.v2.workroom_join",
 					"mode":              "snapshot",
 					"workroom_id":       workroomID,
-					"cut_seq":           5,
+					"room_seq":          5,
+					"state_version":     5,
 					"redaction_version": 0,
 					"active_turns":      []any{},
 					"snapshot": map[string]any{
@@ -115,8 +119,13 @@ func handleTestPhoenixWS(
 						"contract_revision": nil,
 						"plan":              []any{},
 						"gdd_stage":         nil,
+						"active_runs":       []any{},
+						"pending_approvals": []any{},
+						"diff":              nil,
+						"artifacts":         []any{},
 						"recent_events":     []any{},
 						"finalized_turns":   []any{},
+						"latest_switch":     nil,
 					},
 				},
 			}})
@@ -136,7 +145,7 @@ func handleTestPhoenixWS(
 		case "run:command_ack":
 			var body testCommandAck
 			_ = json.Unmarshal(frame[4], &body)
-			if !isValidTestUUID(body.RunID) || !isValidTestUUID(body.CommandID) || body.CommandSeq <= 0 {
+			if !isValidTestUUID(body.RunID) || !isValidTestUUID(body.CommandID) || body.CommandSeq <= 0 || !isValidTestUUID(body.ClaimID) || body.Generation <= 0 {
 				reply, _ := json.Marshal([]any{joinRef, ref, topic, "phx_reply", map[string]any{
 					"status":   "error",
 					"response": map[string]any{"error": "invalid_command_ack"},
@@ -153,7 +162,7 @@ func handleTestPhoenixWS(
 			onAck(body)
 			reply, _ := json.Marshal([]any{joinRef, ref, topic, "phx_reply", map[string]any{
 				"status":   "ok",
-				"response": map[string]any{},
+				"response": map[string]any{"accepted": true, "command_id": body.CommandID},
 			}})
 			writeCh <- reply
 		case "pull_commands":
@@ -183,10 +192,22 @@ func handleTestPhoenixWS(
 					"schema_version":    "symmetry.v2.workroom_join",
 					"mode":              "delta",
 					"workroom_id":       workroomID,
-					"cut_seq":           5,
+					"room_seq":          5,
+					"state_version":     5,
 					"redaction_version": 0,
 					"active_turns":      []any{},
 					"events":            []any{},
+					"projection": map[string]any{
+						"state_version":     5,
+						"driver":            nil,
+						"worktree_claim":    nil,
+						"active_runs":       []any{},
+						"gdd_stage":         nil,
+						"plan":              []any{},
+						"diff":              nil,
+						"pending_approvals": []any{},
+						"latest_switch":     nil,
+					},
 				},
 			}})
 			writeCh <- reply
@@ -444,10 +465,17 @@ func TestReadOnlyIsolationAndLiveAbortConsumer(t *testing.T) {
 	var approvedIDCh = make(chan string, 1)
 	approvalCreated := false
 	approvalPostCount := 0
+	var approvalWirePayload map[string]any
 	approvalServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodPost && r.URL.Path == "/api/v2/runs/"+testRunID+"/approvals" {
+			var rawBody map[string]any
+			rawBytes, _ := io.ReadAll(r.Body)
+			_ = json.Unmarshal(rawBytes, &rawBody)
 			var body control.ApprovalRequestBody
-			_ = json.NewDecoder(r.Body).Decode(&body)
+			_ = json.Unmarshal(rawBytes, &body)
+			if payload, ok := rawBody["payload"].(map[string]any); ok {
+				approvalWirePayload = payload
+			}
 			// P1-08 & P2-08: Enforce strict RFC 4122 UUID validation in HTTP test fixture!
 			if !isValidTestUUID(body.ApprovalID) || body.ApprovalID[14] != '4' {
 				w.WriteHeader(http.StatusUnprocessableEntity)
@@ -549,9 +577,23 @@ func TestReadOnlyIsolationAndLiveAbortConsumer(t *testing.T) {
 	if !approveOK || !approvalCreated {
 		t.Fatalf("native prompt bridge approval round-trip failed: approveOK=%v approvalCreated=%v", approveOK, approvalCreated)
 	}
+	if len(approvalWirePayload) == 0 {
+		t.Fatal("approval POST carried no payload")
+	}
+	for key := range approvalWirePayload {
+		switch key {
+		case "tool_name", "tool", "command", "summary":
+		default:
+			t.Fatalf("approval payload carried unbounded key %q: %+v", key, approvalWirePayload)
+		}
+	}
+	if approvalWirePayload["tool_name"] != "Edit" || approvalWirePayload["command"] != "edit app.txt" ||
+		approvalWirePayload["summary"] != "edit approval" || approvalWirePayload["tool"] != "edit" {
+		t.Fatalf("approval payload did not preserve bounded fields: %+v", approvalWirePayload)
+	}
 	if turn, sErr := sink.DeliverCommand(ctx, workroom.Command{
 		ID: "0193ad11-0000-7000-8000-00000000000a", RunID: testRunID, CommandSeq: 10, Kind: "steer",
-		Payload: json.RawMessage(`{"body":"apply steer","turn_id":"turn-bridge"}`),
+		Payload: json.RawMessage(`{"body":"apply steer","target_agent_profile":"codex","target_turn_id":"turn-bridge","source_event_seq":1,"relayed_by_user_id":"0193ad11-0000-7000-8000-000000000044"}`),
 	}); sErr != nil || turn != "turn-bridge" {
 		t.Fatalf("native steer bridge = (%q, %v)", turn, sErr)
 	}

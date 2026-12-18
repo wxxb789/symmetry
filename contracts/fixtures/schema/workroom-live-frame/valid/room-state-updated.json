@@ -1,0 +1,96 @@
+{
+  "event": "room:state_updated",
+  "payload": {
+    "workroom_id": "0193ad20-1234-7abc-8def-0123456789ab",
+    "room_seq": 12,
+    "state_version": 4,
+    "redaction_version": 1,
+    "driver": {
+      "user_id": "0193ad20-1234-7abc-8def-0123456789ab",
+      "revision": 2,
+      "execution_mode": "interactive",
+      "mode_generation": 1
+    },
+    "worktree_claim": {
+      "instance_id": "0193ad20-1234-7abc-8def-0123456789ac",
+      "worktree_id": "0193ad20-1234-7abc-8def-0123456789ad",
+      "owner_run_id": "0193ad20-1234-7abc-8def-0123456789ab",
+      "active_switch_id": null,
+      "fenced_until_stop_of_run_id": null,
+      "lock_version": 2
+    },
+    "active_runs": [
+      {
+        "run_id": "0193ad20-1234-7abc-8def-0123456789ab",
+        "access_mode": "writer",
+        "agent_profile": "codex",
+        "active_turn_id": "turn-1",
+        "state": "running"
+      }
+    ],
+    "active_turns": [
+      {
+        "run_id": "0193ad20-1234-7abc-8def-0123456789ab",
+        "turn_id": "turn-1"
+      }
+    ],
+    "gdd_stage": {
+      "stage": "implement",
+      "state": "running",
+      "mode_generation": 1,
+      "subject_commit_oid": "0123456789abcdef0123456789abcdef01234567"
+    },
+    "plan": [
+      {
+        "item_key": "a",
+        "title": "A",
+        "state": "pending",
+        "ordinal": 0
+      }
+    ],
+    "diff": {
+      "branch": "main",
+      "head": "0123456789abcdef0123456789abcdef01234567",
+      "dirty": false,
+      "changed_paths": 0,
+      "run_id": "0193ad20-1234-7abc-8def-0123456789ab",
+      "reported_at": "2026-12-09T14:06:02Z"
+    },
+    "pending_approvals": [
+      {
+        "approval_id": "0193ad20-1234-7abc-8def-0123456789ab",
+        "run_id": "0193ad20-1234-7abc-8def-0123456789ac",
+        "turn_id": "turn-1",
+        "status": "pending",
+        "payload": {
+          "tool_name": "shell",
+          "command": "ls",
+          "summary": "list"
+        },
+        "requested_at": "2026-12-09T14:06:02Z"
+      }
+    ],
+    "latest_switch": {
+      "switch_id": "0193ad20-1234-7abc-8def-0123456789ab",
+      "from_run_id": "0193ad20-1234-7abc-8def-0123456789ad",
+      "to_agent_profile": "claude_code",
+      "state": "completed",
+      "fidelity": {
+        "converted": true,
+        "installed": true,
+        "loaded": true,
+        "resumed": null,
+        "seeded_target_session_id": "target-session",
+        "losses": {
+          "encrypted_thinking_stripped": 0,
+          "role_flattened": 0,
+          "aborted_partial_tool": 0,
+          "truncated_tool_output": 0,
+          "fallback_constructed_context": 0
+        }
+      },
+      "error": null,
+      "updated_at": "2026-12-09T14:06:02Z"
+    }
+  }
+}

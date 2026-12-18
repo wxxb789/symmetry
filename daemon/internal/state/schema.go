@@ -61,7 +61,7 @@ CREATE TABLE IF NOT EXISTS command_receipts (
   command_seq INTEGER NOT NULL,
   command_id TEXT NOT NULL,
   state TEXT NOT NULL,
-  applied_in_turn_id TEXT NOT NULL DEFAULT '',
+  turn_id TEXT NOT NULL DEFAULT '',
   applied_at TEXT NOT NULL,
   PRIMARY KEY (run_id, command_seq)
 );
@@ -118,7 +118,7 @@ CREATE TABLE IF NOT EXISTS external_effect_journals (
 	if err := s.ensureColumn(ctx, "switch_seed_attempts", "losses_json", "TEXT NOT NULL DEFAULT ''"); err != nil {
 		return err
 	}
-	if err := s.ensureColumn(ctx, "command_receipts", "applied_in_turn_id", "TEXT NOT NULL DEFAULT ''"); err != nil {
+	if err := s.ensureColumn(ctx, "command_receipts", "turn_id", "TEXT NOT NULL DEFAULT ''"); err != nil {
 		return err
 	}
 	for _, col := range []struct{ name, def string }{
