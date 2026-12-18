@@ -4,7 +4,7 @@ Read [fixed design](../design/README.md) and root `AGENTS.md` before executing.
 Goal payloads define completion, not implementation plans; a listed dependency is
 a prerequisite for starting, never permission to merge a partial or broken state.
 
-- **Next unsuffixed goal number:** `0035` (`0001`–`0031` are archived in `docs/goals/archive/`; `0032`–`0034` are active).
+- **Next unsuffixed goal number:** `0035` (`0001`–`0031` are archived in `docs/goals/archive/`; `0032`, `0033a`–`0033c`, and `0034a`–`0034e` are active; the unexecuted `0033` and `0034` were split into those lettered goals and are archived as superseded).
 - **Archived carryovers:** refactor-acceptance contracts such as
   `archive/rf-acc-pi-subject-hash-carrier.md` are dated records, not active directives.
 - **Full historical closure narratives:** verbatim closure paragraphs and owner
@@ -52,7 +52,7 @@ a prerequisite for starting, never permission to merge a partial or broken state
   backward-compatibility shims or multi-version projections); refactoring (`0027`–`0030`) stays
   orthogonal to new external CLI integration, with GitHub Copilot CLI (`copilot`) shipping in its
   own dedicated feature goal (`0031`) alongside unified `claude_code`.
-- **Protocol simplification & formal verification (`0032`–`0034`):** Governed by the
+- **Protocol simplification & formal verification (`0032`, `0033a`–`0034e`):** Governed by the
   [Enduring Design Principles](../design/README.md#enduring-design-principles) and
   [architecture-refactor-v2.md §5](../design/architecture-refactor-v2.md#5-protocol-simplification--formal-verification-00320034).
   Scope is the Control ⇄ daemon protocol layer; the browser is a thin projection outside the models.
@@ -73,18 +73,33 @@ a prerequisite for starting, never permission to merge a partial or broken state
 | 0018–0019 | Symmetry v2 First Release (`0018` → `0019` release acceptance) | `0018` archived 2026-12-11, `0019` archived 2026-12-12; owner authorized direct `v0.2.0` release on zero-human automated verification |
 | 0020–0023 | Cloud PG 18, Multi-Mode Docker/Solo, Traefik v3 & Kubernetes Helm (`0020` → `0021` → `0022` → `0023`) | `0020` archived 2026-12-12 (`VERDICT: APPROVED`, 0 blocking); `0021` archived 2026-12-12 (independent Opus 5.5 review `VERDICT: APPROVED`, 0 blocking; Codex P2 resolved); `0022` archived 2026-12-12 (Stage 3 `CHANGES_REQUESTED` on tailnet issuance plus Codex P1s, all fixed); `0023` archived 2026-12-12 (Stage 3 `CHANGES_REQUESTED`: 1 P1 + 5 P2, also flagged by Codex, all fixed; CI 8/8) |
 | 0024–0031 | Architecture Deepening & TypeSpec Protocol Seam (`0024` → (`0025` → `0026`) ∥ (`0027` → `0028` → `0029` → `0030` → `0031`)) | All 8 archived 2026-12-13/14 (TypeSpec seam, Elixir track, Go track & Copilot CLI complete; all Neon `APPROVED`, 0 findings) |
-| 0032–0034 | Protocol Simplification & Quint Formal Verification (`0032` → `0033` → `0034`) | Active; all three `ready`, executed serially |
+| 0032–0034 | Protocol Simplification & Quint Formal Verification (`0032` → `0033a` → `0033b` → `0033c` → `0034a` → `0034b` → `0034c` → `0034d` → `0034e`) | Active; all nine `ready`, executed serially; `0033` and `0034` superseded by this split (2026-12-19) |
 
 ## Active Goals
 
 Governed by [architecture-refactor-v2.md §5](../design/architecture-refactor-v2.md#5-protocol-simplification--formal-verification-00320034).
-Run serially: each goal starts once its prerequisite is accepted.
+Run serially: each goal starts once its prerequisite is accepted. From `0033b` on, each goal extends the
+shared formal gate, its run-authority or collaboration-ledger replay file, and the combined `formal.yml`
+run time, so the order is serial even where the modeled guarantees are independent.
 
 | Goal | Outcome | Prerequisite | Status |
 | --- | --- | --- | --- |
 | [0032](0032-protocol-single-path-and-thin-browser-projection.md) | One canonical path and vocabulary per protocol transition (steer outcomes only over HTTP, retiring daemon `run:turn_started`, `run:diff_update` / `room:diff_updated`, and browser WS twins of HTTP commands), write-incremented room `state_version` replacing the read-path advisory lock, per-turn preview authorization replacing `ChunkTracker`, single-watermark thin browser projection, and typed `RoomEvent`/`RunCommand`/`RoomStateUpdated`/reply carriers | None | `ready` |
-| [0033](0033-quint-run-fence-writer-lock-and-agent-switch.md) | Quint formal gate (`--group formal`, pinned Quint + JDK 25, `formal.yml` outside `ci.yml`) proving the Run Fence, Writer Lock, and Agent Switch (I1, I4) with exhaustive TLC, reachability witnesses, seeded mutants, and a `<= 400` LOC Elixir ITF replay | `0032` accepted | `ready` |
-| [0034](0034-quint-collaboration-ledger-and-room-sync.md) | Quint proof of the collaboration ledger: epoch hop bounds and steer/wake (I2), `observed_room_seq` freshness (I3), room sync and redaction non-leakage, CAS driver, single-effect GDD intents, and Snapshot Relay handoff, with mutants and a `<= 400` LOC Elixir ITF replay | `0033` accepted | `ready` |
+| [0033a](0033a-quint-formal-gate-and-run-fence.md) | Quint formal gate (`--group formal`, pinned Quint + JDK 25, manual `formal.yml` outside `ci.yml`) proven on the Run Fence: exhaustive TLC, reachability witnesses emitting ITF traces, seeded mutants, and gate must-fail fixtures | `0032` accepted | `ready` |
+| [0033b](0033b-quint-run-fence-conformance-and-release-gate.md) | Run Fence conformance: a `<= 400` LOC Elixir replay of every witness trace through the real seams on PostgreSQL 18; `release.yml` needs the formal gate and built images are proven free of Quint and the JVM | `0033a` accepted | `ready` |
+| [0033c](0033c-quint-writer-lock-and-agent-switch.md) | Writer Lock (I1) and Agent Switch (I4) composed with the Run Fence on the same gate, with witnesses, mutants, and the run-authority replay extended (`<= 400` LOC total) | `0033b` accepted | `ready` |
+| [0034a](0034a-quint-steer-settlement-and-causal-freshness.md) | Collaboration ledger I: steer settlement (`applied` / `not_applied_proven` / `unknown`, single `steer → wake`), `observed_room_seq` freshness and held-draft reconciliation (I3), and `client_command_id` idempotency, starting the collaboration-ledger replay | `0033c` accepted | `ready` |
+| [0034b](0034b-quint-epoch-budgets-and-termination-bound.md) | Collaboration ledger II: human and zero-hop automation epochs, explicit Thread targeting, `wake` XOR `steer` per initial target, and the hop-budget termination bound (I2) | `0034a` accepted | `ready` |
+| [0034c](0034c-quint-room-sync-and-redaction-non-leakage.md) | Collaboration ledger III: contiguous room sync with Sequence Tombstones and redaction non-leakage across every Control response | `0034b` accepted | `ready` |
+| [0034d](0034d-quint-driver-seat-and-gdd-stage-intents.md) | Collaboration ledger IV: CAS driver seat (Take Driver, Pause & Take Over) and single-effect GDD Stage Intents across takeover, crash, and retry | `0034c` accepted | `ready` |
+| [0034e](0034e-quint-snapshot-relay-handoff.md) | Collaboration ledger V: Snapshot Relay host handoff (consent binding, reservation, readback-gated rebind, former-host fencing) and the complete series gate within `formal.yml`'s timeout | `0034d` accepted | `ready` |
+
+### Superseded (`0033`, `0034`)
+
+| Goal | Replaced by | Status |
+| --- | --- | --- |
+| [0033](archive/0033-quint-run-fence-writer-lock-and-agent-switch.md) | `0033a`–`0033c` | **Superseded 2026-12-19** before execution: re-sized to the ~12-hour feedback window with every obligation preserved |
+| [0034](archive/0034-quint-collaboration-ledger-and-room-sync.md) | `0034a`–`0034e` | **Superseded 2026-12-19** before execution: re-sized to the ~12-hour feedback window with every obligation preserved |
 
 ### Archived (`0024`–`0031`)
 

@@ -183,8 +183,8 @@ Retained deliberately (Principle 2): the **Run Fence** row-lock chain for run mu
 
 Quint specifications under `specs/quint/` model the stateful Control ⇄ daemon protocol whose failure would corrupt work:
 
-- **`0033`**: the 6-tuple **Run Fence** (`run_id, generation, claim_id, runtime_epoch, lease_token, instance_id`), bounded physical retries, lease expiry and the `lease_expires_at + 8 minutes` terminal grace, exact `(transition_id, body_sha256)` terminal replay, credential revocation, the **Writer Lock** and same-owner **Stop Proof**, `pausing_until_stop_of_run_id`, and **Agent Switch** handoffs (invariants I1 and I4 of [collaboration-and-context.md §7](collaboration-and-context.md#7-formal-state-table--required-property-suite)).
-- **`0034`**: the CAS collaboration ledger: epoch hop budgets, `wake` XOR `steer` disposition and the single `steer → wake` conversion, the `observed_room_seq` watermark and Held-Draft reconciliation (I2 and I3), contiguous room sync with **Sequence Tombstones** and redaction non-leakage, the CAS driver seat, GDD **Stage Intent** single external effect, and **Snapshot Relay** host handoff.
+- **`0033a`–`0033c`**: the 6-tuple **Run Fence** (`run_id, generation, claim_id, runtime_epoch, lease_token, instance_id`), bounded physical retries, lease expiry and the `lease_expires_at + 8 minutes` terminal grace, exact `(transition_id, body_sha256)` terminal replay, and credential revocation (`0033a`, which also builds the formal gate, and `0033b`, which replays its traces against the real code and makes the gate a release gate); the **Writer Lock** and same-owner **Stop Proof**, `pausing_until_stop_of_run_id`, and **Agent Switch** handoffs (`0033c`; invariants I1 and I4 of [collaboration-and-context.md §7](collaboration-and-context.md#7-formal-state-table--required-property-suite)).
+- **`0034a`–`0034e`**: the CAS collaboration ledger: the single `steer → wake` conversion, the `observed_room_seq` watermark and Held-Draft reconciliation (I3, `0034a`); epoch hop budgets and the `wake` XOR `steer` disposition (I2, `0034b`); contiguous room sync with **Sequence Tombstones** and redaction non-leakage (`0034c`); the CAS driver seat and GDD **Stage Intent** single external effect (`0034d`); and **Snapshot Relay** host handoff (`0034e`).
 
 Out of scope: the browser (Principle 3), cryptography and JWKS, JSON/UTF-8 parsing and wire scanners, CLI stdout and ACP parsing, scrubber patterns, Portal read views, Archive search, Dreaming and MCP recall, and OS internals beyond an abstract `WaitStopped` proof event.
 
@@ -194,6 +194,12 @@ Toolchain and CI boundary: one `bun run .harness/check.ts --group formal` entryp
 
 ```text
 0032 (single path per transition, room state_version, per-turn preview authorization, thin browser projection, typed carriers)
-  └──► 0033 (Quint foundation + formal gate: Run Fence, Writer Lock, Agent Switch; I1, I4)
-         └──► 0034 (Quint collaboration ledger: epochs, steer/wake, freshness, room sync, redaction, driver, GDD intents, relay; I2, I3)
+  └──► 0033a (Quint foundation + formal gate, proven on the Run Fence)
+         └──► 0033b (Run Fence conformance replay; release-time gate with zero runtime tax)
+                └──► 0033c (Writer Lock, Agent Switch; I1, I4)
+                       └──► 0034a (steer settlement, observed_room_seq freshness, held drafts; I3)
+                              └──► 0034b (epochs, targeting, hop budget; I2)
+                                     └──► 0034c (room sync, Sequence Tombstones, redaction non-leakage)
+                                            └──► 0034d (CAS driver seat, single-effect GDD Stage Intents)
+                                                   └──► 0034e (Snapshot Relay host handoff)
 ```

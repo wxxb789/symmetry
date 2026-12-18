@@ -1,18 +1,20 @@
 # Goal 0033 — Quint Formal Gate: Run Fence, Writer Lock & Agent Switch (I1, I4)
 
-Status: ready
+Status: superseded
+
+Superseded on 2026-12-19, before execution, by Goals [0033a](../0033a-quint-formal-gate-and-run-fence.md) (formal gate proven on the Run Fence), [0033b](../0033b-quint-run-fence-conformance-and-release-gate.md) (Run Fence conformance replay and release-time gate), and [0033c](../0033c-quint-writer-lock-and-agent-switch.md) (Writer Lock and Agent Switch, I1 and I4), which re-size this contract to the feedback window without dropping any obligation. Kept as a dated record; do not execute it.
 
 ## Context & Purpose
 
-After Goal `0032`, the only protocol state in Symmetry that outlives a database transaction or spans machines is the authority layer around a run touching a physical worktree: the 6-tuple **Run Fence** with its lease, bounded retries, and terminal grace, and the **Writer Lock** that a run keeps until a same-owner **Stop Proof**. Both are deliberate (Principle 2 of the [Core Design](../design/README.md#enduring-design-principles)): they solve real problems more simply than the alternatives. They are also where an interleaving bug would corrupt a developer's worktree or settle work for the wrong owner, and today they are checked only by sampled StreamData/`fast-check` property runs and integration tests ([collaboration-and-context.md §7](../design/collaboration-and-context.md#7-formal-state-table--required-property-suite)), which the design itself calls "not a mathematical proof".
+After Goal `0032`, the only protocol state in Symmetry that outlives a database transaction or spans machines is the authority layer around a run touching a physical worktree: the 6-tuple **Run Fence** with its lease, bounded retries, and terminal grace, and the **Writer Lock** that a run keeps until a same-owner **Stop Proof**. Both are deliberate (Principle 2 of the [Core Design](../../design/README.md#enduring-design-principles)): they solve real problems more simply than the alternatives. They are also where an interleaving bug would corrupt a developer's worktree or settle work for the wrong owner, and today they are checked only by sampled StreamData/`fast-check` property runs and integration tests ([collaboration-and-context.md §7](../../design/collaboration-and-context.md#7-formal-state-table--required-property-suite)), which the design itself calls "not a mathematical proof".
 
 This goal establishes Symmetry's formal verification foundation and uses it on that layer: executable Quint specifications, exhaustively model-checked with TLC on a nontrivial bounded configuration, shown non-vacuous by reachability witnesses and seeded mutants, tied to the real Elixir modules by a thin trace replay, and run by one repository gate outside the per-PR CI path. Goal `0034` extends the same gate to the collaboration ledger.
 
 Governing documents:
-- [Core Design — Enduring Design Principles](../design/README.md#enduring-design-principles)
-- [Architecture Deepening & Protocol Seam §5.2](../design/architecture-refactor-v2.md#52-formal-verification-scope-goals-00330034) (formal scope, toolchain, and CI boundary)
-- [Collaboration & Context](../design/collaboration-and-context.md) (§3.2 physical worktree locking, §6.2 Agent Switch, §7 transition table and invariants I1 and I4)
-- [Core Design §6.3](../design/README.md#6-clean-break-maintenance-cutover-fence-v1--v2) (late-terminal settlement parity), [Quality gates](../design/quality.md), [Domain Glossary](../../GLOSSARY.md), [ADR-0003](../adr/0003-typescript-only-bun-pnpm-tooling.md)
+- [Core Design — Enduring Design Principles](../../design/README.md#enduring-design-principles)
+- [Architecture Deepening & Protocol Seam §5.2](../../design/architecture-refactor-v2.md#52-formal-verification-scope-goals-00330034) (formal scope, toolchain, and CI boundary)
+- [Collaboration & Context](../../design/collaboration-and-context.md) (§3.2 physical worktree locking, §6.2 Agent Switch, §7 transition table and invariants I1 and I4)
+- [Core Design §6.3](../../design/README.md#6-clean-break-maintenance-cutover-fence-v1--v2) (late-terminal settlement parity), [Quality gates](../../design/quality.md), [Domain Glossary](../../../GLOSSARY.md), [ADR-0003](../../adr/0003-typescript-only-bun-pnpm-tooling.md)
 
 **Prerequisite:** Goal `0032` accepted.
 
