@@ -1,6 +1,7 @@
 import { Socket, type Channel, type SocketConnectOption } from "phoenix";
 import * as v from "valibot";
 import { requestJson } from "./api.ts";
+import { PROTOCOL_VERSION } from "./protocol.ts";
 import { uuidv7 } from "./uuidv7.ts";
 import { decodeWireValue, scanWireJson } from "./wire-json.ts";
 import {
@@ -165,7 +166,7 @@ function normalizeCommandReply(
   kind: CommandKind,
   clientMsgId: string,
   reply: unknown,
-  fallbackMode: "co_working" | "gdd_auto" | "pr_review_auto",
+  fallbackMode: "interactive" | "gdd" | "trigger",
 ): CommandReceipt | null {
   const direct = decodeWireValue(CommandReceipt, reply);
   if (direct.ok) return direct.data.client_msg_id === clientMsgId ? direct.data : null;
@@ -312,7 +313,11 @@ export function connectWorkroom(workroomId: string, options: ConnectWorkroomOpti
       awaitingOpen = false;
       leaveCurrent();
       emit("connecting");
-      const joined = socket.channel(`workroom:${workroomId}`, { after_seq: afterSeq, redaction_version: redactionVersion });
+      const joined = socket.channel(`workroom:${workroomId}`, {
+        protocol_version: PROTOCOL_VERSION,
+        after_seq: afterSeq,
+        redaction_version: redactionVersion,
+      });
       phoenixChannel = joined;
       bindEvents(joined, current);
       joined.onError(() => {
@@ -443,7 +448,7 @@ export function connectWorkroom(workroomId: string, options: ConnectWorkroomOpti
         .receive("ok", (reply: unknown) => {
           // Phoenix has cancelled the push timeout: an undecodable receipt, or one naming another command,
           // leaves this push's outcome unknown (retryable).
-          const receipt = normalizeCommandReply(entry.kind, clientMsgId, reply, channel.driver?.execution_mode ?? "co_working");
+          const receipt = normalizeCommandReply(entry.kind, clientMsgId, reply, channel.driver?.execution_mode ?? "interactive");
           if (receipt !== null) channel.commandAccepted(receipt);
           else channel.commandTimedOut(clientMsgId);
           view.sync();

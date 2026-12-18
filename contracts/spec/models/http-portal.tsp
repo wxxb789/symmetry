@@ -47,7 +47,7 @@ model PortalTaskView {
   @minValue(1)
   @maxValue(9007199254740991)
   lock_version: int64;
-  execution_mode: "co_working" | "gdd_auto" | "pr_review_auto";
+  execution_mode: ExecutionMode;
   @minValue(1)
   @maxValue(9007199254740991)
   mode_generation?: (int64 | null);
@@ -85,7 +85,7 @@ model PortalWorkroomSummary {
   @minLength(1)
   @maxLength(8)
   harness: string;
-  execution_mode: "co_working" | "gdd_auto" | "pr_review_auto";
+  execution_mode: ExecutionMode;
   @minValue(0)
   @maxValue(9007199254740991)
   room_seq: int64;
@@ -130,7 +130,7 @@ model PortalCreatedTaskView {
   @minValue(1)
   @maxValue(9007199254740991)
   lock_version: int64;
-  execution_mode: "co_working" | "gdd_auto" | "pr_review_auto";
+  execution_mode: ExecutionMode;
   driver_user_id: Uuid;
   @minValue(1)
   @maxValue(9007199254740991)
@@ -239,7 +239,7 @@ model PortalWorkroomOverviewView {
   @minLength(1)
   @maxLength(32)
   state: string;
-  execution_mode: "co_working" | "gdd_auto" | "pr_review_auto";
+  execution_mode: ExecutionMode;
   @minValue(1)
   @maxValue(9007199254740991)
   mode_generation: int64;

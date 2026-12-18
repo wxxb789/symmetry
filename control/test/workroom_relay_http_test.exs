@@ -263,6 +263,9 @@ defmodule SymmetryControlWeb.WorkroomRelayHttpTest do
       build_conn()
       |> send_bearer(ctx.instance_token)
       |> json_put("/api/v2/tasks/#{ctx.task}/diff", %{
+        "claim_id" => writer.claim_id,
+        "generation" => writer.generation,
+        "runtime_epoch" => 0,
         "run_id" => writer.run_id,
         "worktree_id" => ctx.worktree,
         "local_worktree_id" => local_wt,
@@ -279,6 +282,28 @@ defmodule SymmetryControlWeb.WorkroomRelayHttpTest do
     assert diff_conn.status == 200
     assert json_body(diff_conn)["diff"]["head"] == head
     assert json_body(diff_conn)["diff"]["diff_stat"] =~ "README.md"
+
+    # F1: Stale-epoch daemon holding same instance token is rejected on PUT /tasks/:task_id/diff
+    stale_diff_conn =
+      build_conn()
+      |> send_bearer(ctx.instance_token)
+      |> json_put("/api/v2/tasks/#{ctx.task}/diff", %{
+        "claim_id" => writer.claim_id,
+        "generation" => writer.generation,
+        "runtime_epoch" => 99,
+        "run_id" => writer.run_id,
+        "worktree_id" => ctx.worktree,
+        "local_worktree_id" => local_wt,
+        "launch_id" => "launch-" <> writer.run_id,
+        "receipt_id" => "rcpt-" <> writer.run_id,
+        "branch" => "feat/http-diff",
+        "head" => head,
+        "dirty" => true,
+        "changed_paths" => 1
+      })
+
+    assert stale_diff_conn.status == 409
+    assert json_body(stale_diff_conn)["error"] == "ownership_lost"
 
     # Release writer claim before staging relay candidate (staging forbids an active writer claim).
     Repo.delete_all(from(c in "worktree_claims", where: c.worktree_id == type(^ctx.worktree, :binary_id)))

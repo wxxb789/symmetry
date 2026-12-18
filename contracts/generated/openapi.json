@@ -23,8 +23,8 @@
           }
         ],
         "responses": {
-          "200": {
-            "description": "The request has succeeded.",
+          "202": {
+            "description": "The request has been accepted for processing, but processing has not yet completed.",
             "content": {
               "application/json": {
                 "schema": {
@@ -56,6 +56,14 @@
         "parameters": [
           {
             "$ref": "#/components/parameters/ProtocolHeaders"
+          },
+          {
+            "name": "Content-Encoding",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -80,7 +88,8 @@
             }
           }
         },
-        "x-body-cap-bytes": 8388608,
+        "x-decompressed-body-cap-bytes": 2097152,
+        "x-body-cap-bytes": 524288,
         "x-idempotency": "natural_key",
         "x-credential": "instance_token_privileged",
         "x-producer": "daemon"
@@ -330,6 +339,15 @@
         "parameters": [
           {
             "$ref": "#/components/parameters/ProtocolHeaders"
+          },
+          {
+            "name": "run_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/Uuid"
+            },
+            "explode": false
           }
         ],
         "responses": {
@@ -397,6 +415,16 @@
         "responses": {
           "200": {
             "description": "The request has succeeded.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GddCreatedIntentView"
+                }
+              }
+            }
+          },
+          "201": {
+            "description": "The request has succeeded and a new resource has been created as a result.",
             "content": {
               "application/json": {
                 "schema": {
@@ -653,6 +681,16 @@
                 }
               }
             }
+          },
+          "201": {
+            "description": "The request has succeeded and a new resource has been created as a result.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HarnessBundle"
+                }
+              }
+            }
           }
         },
         "requestBody": {
@@ -750,6 +788,16 @@
           }
         ],
         "responses": {
+          "200": {
+            "description": "The request has succeeded.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EnrollResponse"
+                }
+              }
+            }
+          },
           "201": {
             "description": "The request has succeeded and a new resource has been created as a result.",
             "content": {
@@ -947,6 +995,24 @@
             "schema": {
               "$ref": "#/components/schemas/Uuid"
             }
+          },
+          {
+            "name": "run_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/Uuid"
+            },
+            "explode": false
+          },
+          {
+            "name": "revision_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/Uuid"
+            },
+            "explode": false
           }
         ],
         "responses": {
@@ -1018,8 +1084,8 @@
           }
         ],
         "responses": {
-          "200": {
-            "description": "The request has succeeded.",
+          "201": {
+            "description": "The request has succeeded and a new resource has been created as a result.",
             "content": {
               "application/json": {
                 "schema": {
@@ -1082,7 +1148,7 @@
             "in": "query",
             "required": false,
             "schema": {
-              "$ref": "#/components/schemas/Uuid"
+              "type": "string"
             },
             "explode": false
           },
@@ -1142,7 +1208,7 @@
             "in": "query",
             "required": false,
             "schema": {
-              "$ref": "#/components/schemas/Uuid"
+              "type": "string"
             },
             "explode": false
           },
@@ -1202,7 +1268,7 @@
             "in": "query",
             "required": false,
             "schema": {
-              "$ref": "#/components/schemas/Uuid"
+              "type": "string"
             },
             "explode": false
           },
@@ -1339,6 +1405,16 @@
           }
         ],
         "responses": {
+          "200": {
+            "description": "The request has succeeded.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EnrollResponse"
+                }
+              }
+            }
+          },
           "201": {
             "description": "The request has succeeded and a new resource has been created as a result.",
             "content": {
@@ -1362,7 +1438,7 @@
         },
         "x-body-cap-bytes": 1048576,
         "x-idempotency": "natural_key",
-        "x-credential": "instance_token",
+        "x-credential": "none",
         "x-producer": "daemon"
       }
     },
@@ -1569,6 +1645,16 @@
                 }
               }
             }
+          },
+          "201": {
+            "description": "The request has succeeded and a new resource has been created as a result.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorktreeAck"
+                }
+              }
+            }
           }
         },
         "requestBody": {
@@ -1593,6 +1679,29 @@
         "parameters": [
           {
             "$ref": "#/components/parameters/ProtocolHeaders"
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            },
+            "explode": false
+          },
+          {
+            "name": "prefer",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "fresh",
+                "readback"
+              ]
+            },
+            "explode": false
           }
         ],
         "responses": {
@@ -1701,6 +1810,9 @@
             "$ref": "#/components/parameters/ProtocolHeaders"
           },
           {
+            "$ref": "#/components/parameters/OptionalIdempotencyHeader"
+          },
+          {
             "name": "action_key",
             "in": "path",
             "required": true,
@@ -1789,6 +1901,9 @@
             "$ref": "#/components/parameters/ProtocolHeaders"
           },
           {
+            "$ref": "#/components/parameters/OptionalIdempotencyHeader"
+          },
+          {
             "name": "switch_id",
             "in": "path",
             "required": true,
@@ -1831,6 +1946,9 @@
         "parameters": [
           {
             "$ref": "#/components/parameters/ProtocolHeaders"
+          },
+          {
+            "$ref": "#/components/parameters/OptionalIdempotencyHeader"
           },
           {
             "name": "switch_id",
@@ -2323,6 +2441,9 @@
             "$ref": "#/components/parameters/ProtocolHeaders"
           },
           {
+            "$ref": "#/components/parameters/OptionalIdempotencyHeader"
+          },
+          {
             "name": "run_id",
             "in": "path",
             "required": true,
@@ -2682,8 +2803,8 @@
           }
         ],
         "responses": {
-          "200": {
-            "description": "The request has succeeded.",
+          "201": {
+            "description": "The request has succeeded and a new resource has been created as a result.",
             "content": {
               "application/json": {
                 "schema": {
@@ -2814,8 +2935,8 @@
           }
         ],
         "responses": {
-          "200": {
-            "description": "The request has succeeded.",
+          "202": {
+            "description": "The request has been accepted for processing, but processing has not yet completed.",
             "content": {
               "application/json": {
                 "schema": {
@@ -2859,35 +2980,9 @@
                 }
               }
             }
-          }
-        },
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/WebhookEnvelope"
-              }
-            }
-          }
-        },
-        "x-body-cap-bytes": 2097152,
-        "x-idempotency": "natural_key",
-        "x-credential": "webhook_signature",
-        "x-producer": "webhook"
-      }
-    },
-    "/api/v2/webhooks/github": {
-      "post": {
-        "operationId": "Webhooks_githubWebhook",
-        "parameters": [
-          {
-            "$ref": "#/components/parameters/OptionalProtocolHeaders"
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "The request has succeeded.",
+          },
+          "202": {
+            "description": "The request has been accepted for processing, but processing has not yet completed.",
             "content": {
               "application/json": {
                 "schema": {
@@ -2907,7 +3002,85 @@
             }
           }
         },
-        "x-body-cap-bytes": 2097152,
+        "x-body-cap-bytes": 1048576,
+        "x-idempotency": "natural_key",
+        "x-credential": "webhook_signature",
+        "x-producer": "webhook"
+      }
+    },
+    "/api/v2/webhooks/github": {
+      "post": {
+        "operationId": "Webhooks_githubWebhook",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/OptionalProtocolHeaders"
+          },
+          {
+            "name": "X-GitHub-Event",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "X-GitHub-Hook-ID",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "X-GitHub-Delivery",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "X-Hub-Signature-256",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The request has succeeded.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WebhookAck"
+                }
+              }
+            }
+          },
+          "202": {
+            "description": "The request has been accepted for processing, but processing has not yet completed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WebhookAck"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WebhookEnvelope"
+              }
+            }
+          }
+        },
+        "x-body-cap-bytes": 1048576,
         "x-idempotency": "natural_key",
         "x-credential": "webhook_signature",
         "x-producer": "webhook"
@@ -3248,6 +3421,16 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "Service unavailable.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HealthStatus"
+                }
+              }
+            }
           }
         },
         "x-body-cap-bytes": 0,
@@ -3262,6 +3445,15 @@
         "parameters": [
           {
             "$ref": "#/components/parameters/ProtocolHeaders"
+          },
+          {
+            "name": "run_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/Uuid"
+            },
+            "explode": false
           }
         ],
         "responses": {
@@ -3274,6 +3466,9 @@
                 }
               }
             }
+          },
+          "202": {
+            "description": "The request has been accepted for processing, but processing has not yet completed."
           }
         },
         "requestBody": {
@@ -3324,6 +3519,35 @@
         "parameters": [
           {
             "$ref": "#/components/parameters/ProtocolHeaders"
+          },
+          {
+            "name": "project_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/Uuid"
+            },
+            "explode": false
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            },
+            "explode": false
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            },
+            "explode": false
           }
         ],
         "responses": {
@@ -3402,6 +3626,26 @@
             "schema": {
               "$ref": "#/components/schemas/Uuid"
             }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            },
+            "explode": false
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            },
+            "explode": false
           }
         ],
         "responses": {
@@ -3428,6 +3672,111 @@
         "parameters": [
           {
             "$ref": "#/components/parameters/ProtocolHeaders"
+          },
+          {
+            "name": "query",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "explode": false
+          },
+          {
+            "name": "project_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/Uuid"
+            },
+            "explode": false
+          },
+          {
+            "name": "author",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/Uuid"
+            },
+            "explode": false
+          },
+          {
+            "name": "harness",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/HarnessKind"
+            },
+            "explode": false
+          },
+          {
+            "name": "outcome",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "active",
+                "succeeded",
+                "failed",
+                "aborted",
+                "unknown"
+              ]
+            },
+            "explode": false
+          },
+          {
+            "name": "branch",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "explode": false
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            },
+            "explode": false
+          },
+          {
+            "name": "turns_cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            },
+            "explode": false
+          },
+          {
+            "name": "scope",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "both",
+                "sessions",
+                "turns"
+              ]
+            },
+            "explode": false
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            },
+            "explode": false
           }
         ],
         "responses": {
@@ -3462,6 +3811,46 @@
             "schema": {
               "$ref": "#/components/schemas/Uuid"
             }
+          },
+          {
+            "name": "incarnation",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            },
+            "explode": false
+          },
+          {
+            "name": "around_turn",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            },
+            "explode": false
+          },
+          {
+            "name": "after_turn",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            },
+            "explode": false
+          },
+          {
+            "name": "before_turn",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            },
+            "explode": false
           },
           {
             "name": "cursor",
@@ -3538,8 +3927,8 @@
           }
         ],
         "responses": {
-          "200": {
-            "description": "The request has succeeded.",
+          "201": {
+            "description": "The request has succeeded and a new resource has been created as a result.",
             "content": {
               "application/json": {
                 "schema": {
@@ -3607,6 +3996,70 @@
         "parameters": [
           {
             "$ref": "#/components/parameters/ProtocolHeaders"
+          },
+          {
+            "name": "project_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/Uuid"
+            },
+            "explode": false
+          },
+          {
+            "name": "state",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "open",
+                "in_progress",
+                "in_review",
+                "blocked",
+                "done",
+                "archived"
+              ]
+            },
+            "explode": false
+          },
+          {
+            "name": "mode",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/ExecutionMode"
+            },
+            "explode": false
+          },
+          {
+            "name": "q",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "explode": false
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            },
+            "explode": false
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            },
+            "explode": false
           }
         ],
         "responses": {
@@ -3767,8 +4220,8 @@
           }
         ],
         "responses": {
-          "200": {
-            "description": "The request has succeeded.",
+          "201": {
+            "description": "The request has succeeded and a new resource has been created as a result.",
             "content": {
               "application/json": {
                 "schema": {
@@ -4006,6 +4459,14 @@
   },
   "components": {
     "parameters": {
+      "OptionalIdempotencyHeader": {
+        "name": "Idempotency-Key",
+        "in": "header",
+        "required": false,
+        "schema": {
+          "type": "string"
+        }
+      },
       "OptionalProtocolHeaders": {
         "name": "X-Symmetry-Protocol-Version",
         "in": "header",
@@ -4027,12 +4488,30 @@
       "ApprovalRequest": {
         "type": "object",
         "required": [
+          "claim_id",
+          "generation",
+          "runtime_epoch",
           "workroom_id",
           "turn_id",
           "approval_id",
           "payload"
         ],
         "properties": {
+          "claim_id": {
+            "$ref": "#/components/schemas/Uuid"
+          },
+          "generation": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1,
+            "maximum": 9007199254740991
+          },
+          "runtime_epoch": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
           "workroom_id": {
             "$ref": "#/components/schemas/Uuid"
           },
@@ -5245,7 +5724,7 @@
               "producer": {
                 "type": "string",
                 "enum": [
-                  "browser"
+                  "browser|daemon"
                 ]
               },
               "credential": {
@@ -5272,6 +5751,222 @@
               "join_reply": {
                 "$ref": "#/components/schemas/WorkroomJoinResponse"
               },
+              "inbound_producers": {
+                "type": "object",
+                "properties": {
+                  "post_message": {
+                    "type": "string",
+                    "enum": [
+                      "browser"
+                    ]
+                  },
+                  "take_driver": {
+                    "type": "string",
+                    "enum": [
+                      "browser"
+                    ]
+                  },
+                  "pause_takeover": {
+                    "type": "string",
+                    "enum": [
+                      "browser"
+                    ]
+                  },
+                  "switch_agent": {
+                    "type": "string",
+                    "enum": [
+                      "browser"
+                    ]
+                  },
+                  "pull_commands": {
+                    "type": "string",
+                    "enum": [
+                      "daemon"
+                    ]
+                  },
+                  "pull_events": {
+                    "type": "string",
+                    "enum": [
+                      "daemon"
+                    ]
+                  },
+                  "approve_tool": {
+                    "type": "string",
+                    "enum": [
+                      "browser"
+                    ]
+                  },
+                  "update_plan_item": {
+                    "type": "string",
+                    "enum": [
+                      "browser"
+                    ]
+                  },
+                  "redact_event": {
+                    "type": "string",
+                    "enum": [
+                      "browser"
+                    ]
+                  },
+                  "run:chunk": {
+                    "type": "string",
+                    "enum": [
+                      "daemon"
+                    ]
+                  },
+                  "run:command_ack": {
+                    "type": "string",
+                    "enum": [
+                      "daemon"
+                    ]
+                  },
+                  "run:turn_started": {
+                    "type": "string",
+                    "enum": [
+                      "daemon"
+                    ]
+                  },
+                  "room:get_switch": {
+                    "type": "string",
+                    "enum": [
+                      "browser"
+                    ]
+                  },
+                  "run:diff_update": {
+                    "type": "string",
+                    "enum": [
+                      "daemon"
+                    ]
+                  }
+                },
+                "required": [
+                  "post_message",
+                  "take_driver",
+                  "pause_takeover",
+                  "switch_agent",
+                  "pull_commands",
+                  "pull_events",
+                  "approve_tool",
+                  "update_plan_item",
+                  "redact_event",
+                  "run:chunk",
+                  "run:command_ack",
+                  "run:turn_started",
+                  "room:get_switch",
+                  "run:diff_update"
+                ],
+                "unevaluatedProperties": {
+                  "not": {}
+                }
+              },
+              "inbound_credentials": {
+                "type": "object",
+                "properties": {
+                  "post_message": {
+                    "type": "string",
+                    "enum": [
+                      "user_session"
+                    ]
+                  },
+                  "take_driver": {
+                    "type": "string",
+                    "enum": [
+                      "user_session"
+                    ]
+                  },
+                  "pause_takeover": {
+                    "type": "string",
+                    "enum": [
+                      "user_session"
+                    ]
+                  },
+                  "switch_agent": {
+                    "type": "string",
+                    "enum": [
+                      "user_session"
+                    ]
+                  },
+                  "pull_commands": {
+                    "type": "string",
+                    "enum": [
+                      "instance_token|run_token"
+                    ]
+                  },
+                  "pull_events": {
+                    "type": "string",
+                    "enum": [
+                      "user_session|instance_token|run_token"
+                    ]
+                  },
+                  "approve_tool": {
+                    "type": "string",
+                    "enum": [
+                      "user_session"
+                    ]
+                  },
+                  "update_plan_item": {
+                    "type": "string",
+                    "enum": [
+                      "user_session"
+                    ]
+                  },
+                  "redact_event": {
+                    "type": "string",
+                    "enum": [
+                      "user_session"
+                    ]
+                  },
+                  "run:chunk": {
+                    "type": "string",
+                    "enum": [
+                      "instance_token|run_token"
+                    ]
+                  },
+                  "run:command_ack": {
+                    "type": "string",
+                    "enum": [
+                      "instance_token|run_token"
+                    ]
+                  },
+                  "run:turn_started": {
+                    "type": "string",
+                    "enum": [
+                      "instance_token|run_token"
+                    ]
+                  },
+                  "room:get_switch": {
+                    "type": "string",
+                    "enum": [
+                      "user_session|instance_token|run_token"
+                    ]
+                  },
+                  "run:diff_update": {
+                    "type": "string",
+                    "enum": [
+                      "instance_token"
+                    ]
+                  }
+                },
+                "required": [
+                  "post_message",
+                  "take_driver",
+                  "pause_takeover",
+                  "switch_agent",
+                  "pull_commands",
+                  "pull_events",
+                  "approve_tool",
+                  "update_plan_item",
+                  "redact_event",
+                  "run:chunk",
+                  "run:command_ack",
+                  "run:turn_started",
+                  "room:get_switch",
+                  "run:diff_update"
+                ],
+                "unevaluatedProperties": {
+                  "not": {}
+                }
+              },
               "inbound": {
                 "type": "object",
                 "properties": {
@@ -5288,10 +5983,10 @@
                     "$ref": "#/components/schemas/SwitchAgentRequest"
                   },
                   "pull_commands": {
-                    "$ref": "#/components/schemas/WorkroomJoinRequest"
+                    "$ref": "#/components/schemas/WorkroomPullCommandsRequest"
                   },
                   "pull_events": {
-                    "$ref": "#/components/schemas/WorkroomJoinRequest"
+                    "$ref": "#/components/schemas/WorkroomPullEventsRequest"
                   },
                   "approve_tool": {
                     "$ref": "#/components/schemas/ApproveToolRequest"
@@ -5348,7 +6043,7 @@
                     "$ref": "#/components/schemas/RunTokenDelta"
                   },
                   "run:turn_started": {
-                    "$ref": "#/components/schemas/RunTurnStarted"
+                    "$ref": "#/components/schemas/RunTurnStartedBroadcast"
                   },
                   "run:turn_ended": {
                     "$ref": "#/components/schemas/RunTurnEnded"
@@ -5424,6 +6119,8 @@
               "body_cap_bytes",
               "join",
               "join_reply",
+              "inbound_producers",
+              "inbound_credentials",
               "inbound",
               "outbound",
               "replies",
@@ -5445,7 +6142,7 @@
               "producer": {
                 "type": "string",
                 "enum": [
-                  "browser"
+                  "browser|daemon"
                 ]
               },
               "credential": {
@@ -5561,13 +6258,13 @@
               "producer": {
                 "type": "string",
                 "enum": [
-                  "browser"
+                  "browser|daemon|mcp"
                 ]
               },
               "credential": {
                 "type": "string",
                 "enum": [
-                  "session_token|instance_token|mcp_token|run_token"
+                  "user_session|instance_token|recall_mcp_token|run_token"
                 ]
               },
               "idempotency": {
@@ -5693,12 +6390,30 @@
       "DiffProjectionRequest": {
         "type": "object",
         "required": [
+          "claim_id",
+          "generation",
+          "runtime_epoch",
           "run_id",
           "local_worktree_id",
           "launch_id",
           "receipt_id"
         ],
         "properties": {
+          "claim_id": {
+            "$ref": "#/components/schemas/Uuid"
+          },
+          "generation": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1,
+            "maximum": 9007199254740991
+          },
+          "runtime_epoch": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
           "run_id": {
             "$ref": "#/components/schemas/Uuid"
           },
@@ -7782,6 +8497,14 @@
           "worktree_not_registered"
         ]
       },
+      "ExecutionMode": {
+        "type": "string",
+        "enum": [
+          "interactive",
+          "gdd",
+          "trigger"
+        ]
+      },
       "FleetJoinReply": {
         "type": "object",
         "required": [
@@ -7837,18 +8560,29 @@
           "not": {}
         }
       },
-      "FleetPresenceState": {
+      "FleetPresenceMeta": {
         "type": "object",
         "required": [
-          "presences"
+          "metas"
         ],
         "properties": {
-          "presences": {
-            "maxProperties": 1024
+          "metas": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "unevaluatedProperties": {}
+            },
+            "maxItems": 64
           }
         },
         "unevaluatedProperties": {
           "not": {}
+        }
+      },
+      "FleetPresenceState": {
+        "type": "object",
+        "unevaluatedProperties": {
+          "$ref": "#/components/schemas/FleetPresenceMeta"
         }
       },
       "GddAdmittedIntentView": {
@@ -8264,9 +8998,27 @@
       "GddFreezeSubjectRequest": {
         "type": "object",
         "required": [
+          "claim_id",
+          "generation",
+          "runtime_epoch",
           "subject_commit_oid"
         ],
         "properties": {
+          "claim_id": {
+            "$ref": "#/components/schemas/Uuid"
+          },
+          "generation": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1,
+            "maximum": 9007199254740991
+          },
+          "runtime_epoch": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
           "subject_commit_oid": {
             "$ref": "#/components/schemas/GitOid"
           }
@@ -9099,9 +9851,27 @@
       "GddStageIntentAdmit": {
         "type": "object",
         "required": [
+          "claim_id",
+          "generation",
+          "runtime_epoch",
           "run_id"
         ],
         "properties": {
+          "claim_id": {
+            "$ref": "#/components/schemas/Uuid"
+          },
+          "generation": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1,
+            "maximum": 9007199254740991
+          },
+          "runtime_epoch": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
           "schema_version": {
             "type": "string",
             "enum": [
@@ -11596,12 +12366,7 @@
             "maximum": 9007199254740991
           },
           "execution_mode": {
-            "type": "string",
-            "enum": [
-              "co_working",
-              "gdd_auto",
-              "pr_review_auto"
-            ]
+            "$ref": "#/components/schemas/ExecutionMode"
           },
           "driver_user_id": {
             "$ref": "#/components/schemas/Uuid"
@@ -12253,12 +13018,7 @@
             "maximum": 9007199254740991
           },
           "execution_mode": {
-            "type": "string",
-            "enum": [
-              "co_working",
-              "gdd_auto",
-              "pr_review_auto"
-            ]
+            "$ref": "#/components/schemas/ExecutionMode"
           },
           "mode_generation": {
             "anyOf": [
@@ -12465,12 +13225,7 @@
             "maxLength": 32
           },
           "execution_mode": {
-            "type": "string",
-            "enum": [
-              "co_working",
-              "gdd_auto",
-              "pr_review_auto"
-            ]
+            "$ref": "#/components/schemas/ExecutionMode"
           },
           "mode_generation": {
             "type": "integer",
@@ -12630,12 +13385,7 @@
             "maxLength": 8
           },
           "execution_mode": {
-            "type": "string",
-            "enum": [
-              "co_working",
-              "gdd_auto",
-              "pr_review_auto"
-            ]
+            "$ref": "#/components/schemas/ExecutionMode"
           },
           "room_seq": {
             "type": "integer",
@@ -14102,14 +14852,29 @@
       "RoomHeldDraftRequest": {
         "type": "object",
         "required": [
-          "workroom_id",
-          "turn_id",
-          "body",
           "claim_id",
           "generation",
-          "runtime_epoch"
+          "runtime_epoch",
+          "workroom_id",
+          "turn_id",
+          "body"
         ],
         "properties": {
+          "claim_id": {
+            "$ref": "#/components/schemas/Uuid"
+          },
+          "generation": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1,
+            "maximum": 9007199254740991
+          },
+          "runtime_epoch": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
           "workroom_id": {
             "$ref": "#/components/schemas/Uuid"
           },
@@ -14124,21 +14889,6 @@
             "maxLength": 32768
           },
           "observed_room_seq": {
-            "type": "integer",
-            "format": "int64",
-            "minimum": 0,
-            "maximum": 9007199254740991
-          },
-          "claim_id": {
-            "$ref": "#/components/schemas/Uuid"
-          },
-          "generation": {
-            "type": "integer",
-            "format": "int64",
-            "minimum": 1,
-            "maximum": 9007199254740991
-          },
-          "runtime_epoch": {
             "type": "integer",
             "format": "int64",
             "minimum": 0,
@@ -14161,14 +14911,29 @@
       "RoomMessageRequest": {
         "type": "object",
         "required": [
-          "workroom_id",
-          "turn_id",
-          "body",
           "claim_id",
           "generation",
-          "runtime_epoch"
+          "runtime_epoch",
+          "workroom_id",
+          "turn_id",
+          "body"
         ],
         "properties": {
+          "claim_id": {
+            "$ref": "#/components/schemas/Uuid"
+          },
+          "generation": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1,
+            "maximum": 9007199254740991
+          },
+          "runtime_epoch": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
           "workroom_id": {
             "$ref": "#/components/schemas/Uuid"
           },
@@ -14184,21 +14949,6 @@
           },
           "silence_intent": {
             "type": "boolean"
-          },
-          "claim_id": {
-            "$ref": "#/components/schemas/Uuid"
-          },
-          "generation": {
-            "type": "integer",
-            "format": "int64",
-            "minimum": 1,
-            "maximum": 9007199254740991
-          },
-          "runtime_epoch": {
-            "type": "integer",
-            "format": "int64",
-            "minimum": 0,
-            "maximum": 9007199254740991
           },
           "thread_id": {
             "$ref": "#/components/schemas/Uuid"
@@ -14407,18 +15157,32 @@
       "RunChunk": {
         "type": "object",
         "required": [
+          "claim_id",
+          "generation",
+          "runtime_epoch",
           "run_id",
           "turn_id",
           "chunk_seq",
           "text"
         ],
         "properties": {
-          "run_id": {
+          "claim_id": {
             "$ref": "#/components/schemas/Uuid"
           },
-          "producer_id": {
-            "type": "string",
-            "maxLength": 128
+          "generation": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1,
+            "maximum": 9007199254740991
+          },
+          "runtime_epoch": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "run_id": {
+            "$ref": "#/components/schemas/Uuid"
           },
           "turn_id": {
             "type": "string",
@@ -14428,12 +15192,13 @@
           "chunk_seq": {
             "type": "integer",
             "format": "int64",
-            "minimum": 1
+            "minimum": 1,
+            "maximum": 9007199254740991
           },
           "text": {
             "type": "string",
             "minLength": 1,
-            "maxLength": 1048576
+            "maxLength": 65536
           }
         },
         "unevaluatedProperties": {
@@ -14490,11 +15255,29 @@
       "RunCommandAck": {
         "type": "object",
         "required": [
+          "claim_id",
+          "generation",
+          "runtime_epoch",
           "run_id",
           "command_id",
           "command_seq"
         ],
         "properties": {
+          "claim_id": {
+            "$ref": "#/components/schemas/Uuid"
+          },
+          "generation": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1,
+            "maximum": 9007199254740991
+          },
+          "runtime_epoch": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
           "run_id": {
             "$ref": "#/components/schemas/Uuid"
           },
@@ -14512,10 +15295,7 @@
             "enum": [
               "applied",
               "rejected",
-              "unknown",
-              "unapplied",
-              "superseded",
-              "lost"
+              "unknown"
             ]
           },
           "turn_id": {
@@ -14683,6 +15463,34 @@
             "type": "string",
             "minLength": 1,
             "maxLength": 256
+          }
+        },
+        "unevaluatedProperties": {
+          "not": {}
+        }
+      },
+      "RunFenceFields": {
+        "type": "object",
+        "required": [
+          "claim_id",
+          "generation",
+          "runtime_epoch"
+        ],
+        "properties": {
+          "claim_id": {
+            "$ref": "#/components/schemas/Uuid"
+          },
+          "generation": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1,
+            "maximum": 9007199254740991
+          },
+          "runtime_epoch": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0,
+            "maximum": 9007199254740991
           }
         },
         "unevaluatedProperties": {
@@ -15103,6 +15911,50 @@
       "RunTurnStarted": {
         "type": "object",
         "required": [
+          "claim_id",
+          "generation",
+          "runtime_epoch",
+          "run_id",
+          "turn_id"
+        ],
+        "properties": {
+          "claim_id": {
+            "$ref": "#/components/schemas/Uuid"
+          },
+          "generation": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1,
+            "maximum": 9007199254740991
+          },
+          "runtime_epoch": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "run_id": {
+            "$ref": "#/components/schemas/Uuid"
+          },
+          "turn_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "projection_version": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          }
+        },
+        "unevaluatedProperties": {
+          "not": {}
+        }
+      },
+      "RunTurnStartedBroadcast": {
+        "type": "object",
+        "required": [
           "run_id",
           "turn_id"
         ],
@@ -15145,13 +15997,28 @@
       "StartTurnRequest": {
         "type": "object",
         "required": [
-          "turn_id",
-          "redaction_version",
-          "runtime_epoch",
           "claim_id",
-          "generation"
+          "generation",
+          "runtime_epoch",
+          "turn_id",
+          "redaction_version"
         ],
         "properties": {
+          "claim_id": {
+            "$ref": "#/components/schemas/Uuid"
+          },
+          "generation": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1,
+            "maximum": 9007199254740991
+          },
+          "runtime_epoch": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
           "turn_id": {
             "type": "string",
             "minLength": 1,
@@ -15182,21 +16049,6 @@
           },
           "dispatch_only": {
             "type": "boolean"
-          },
-          "runtime_epoch": {
-            "type": "integer",
-            "format": "int64",
-            "minimum": 0,
-            "maximum": 9007199254740991
-          },
-          "claim_id": {
-            "$ref": "#/components/schemas/Uuid"
-          },
-          "generation": {
-            "type": "integer",
-            "format": "int64",
-            "minimum": 1,
-            "maximum": 9007199254740991
           }
         },
         "unevaluatedProperties": {
@@ -15206,19 +16058,17 @@
       "SteerAppliedRequest": {
         "type": "object",
         "required": [
-          "turn_id",
-          "covered_room_seq",
-          "runtime_epoch",
           "claim_id",
-          "generation"
+          "generation",
+          "runtime_epoch",
+          "turn_id",
+          "covered_room_seq"
         ],
         "properties": {
-          "turn_id": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 256
+          "claim_id": {
+            "$ref": "#/components/schemas/Uuid"
           },
-          "covered_room_seq": {
+          "generation": {
             "type": "integer",
             "format": "int64",
             "minimum": 1,
@@ -15230,10 +16080,12 @@
             "minimum": 0,
             "maximum": 9007199254740991
           },
-          "claim_id": {
-            "$ref": "#/components/schemas/Uuid"
+          "turn_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
           },
-          "generation": {
+          "covered_room_seq": {
             "type": "integer",
             "format": "int64",
             "minimum": 1,
@@ -15247,13 +16099,28 @@
       "SteerUnappliedRequest": {
         "type": "object",
         "required": [
-          "turn_id",
-          "status",
-          "runtime_epoch",
           "claim_id",
-          "generation"
+          "generation",
+          "runtime_epoch",
+          "turn_id",
+          "status"
         ],
         "properties": {
+          "claim_id": {
+            "$ref": "#/components/schemas/Uuid"
+          },
+          "generation": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1,
+            "maximum": 9007199254740991
+          },
+          "runtime_epoch": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
           "turn_id": {
             "type": "string",
             "minLength": 1,
@@ -15267,21 +16134,6 @@
               "superseded",
               "aborted"
             ]
-          },
-          "runtime_epoch": {
-            "type": "integer",
-            "format": "int64",
-            "minimum": 0,
-            "maximum": 9007199254740991
-          },
-          "claim_id": {
-            "$ref": "#/components/schemas/Uuid"
-          },
-          "generation": {
-            "type": "integer",
-            "format": "int64",
-            "minimum": 1,
-            "maximum": 9007199254740991
           }
         },
         "unevaluatedProperties": {
@@ -16599,6 +17451,9 @@
       },
       "WorkroomJoinRequest": {
         "type": "object",
+        "required": [
+          "protocol_version"
+        ],
         "properties": {
           "protocol_version": {
             "$ref": "#/components/schemas/ProtocolVersion"
@@ -17649,12 +18504,7 @@
             "maximum": 9007199254740991
           },
           "execution_mode": {
-            "type": "string",
-            "enum": [
-              "interactive",
-              "gdd",
-              "trigger"
-            ]
+            "$ref": "#/components/schemas/ExecutionMode"
           },
           "mode_generation": {
             "type": "integer",
@@ -18798,6 +19648,32 @@
             "type": "array",
             "items": {},
             "maxItems": 200
+          }
+        },
+        "unevaluatedProperties": {
+          "not": {}
+        }
+      },
+      "WorkroomPullCommandsRequest": {
+        "type": "object",
+        "unevaluatedProperties": {
+          "not": {}
+        }
+      },
+      "WorkroomPullEventsRequest": {
+        "type": "object",
+        "properties": {
+          "after_seq": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "redaction_version": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0,
+            "maximum": 9007199254740991
           }
         },
         "unevaluatedProperties": {

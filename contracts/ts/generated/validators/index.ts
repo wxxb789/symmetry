@@ -23,8 +23,10 @@ import { driverCommand } from "./driver-command.ts";
 import { enrollRequest } from "./enroll-request.ts";
 import { enrollResponse } from "./enroll-response.ts";
 import { errorCode } from "./error-code.ts";
+import { executionMode } from "./execution-mode.ts";
 import { fleetJoinReply } from "./fleet-join-reply.ts";
 import { fleetPresenceDiff } from "./fleet-presence-diff.ts";
+import { fleetPresenceMeta } from "./fleet-presence-meta.ts";
 import { fleetPresenceState } from "./fleet-presence-state.ts";
 import { gddAdmittedIntentView } from "./gdd-admitted-intent-view.ts";
 import { gddControlAction } from "./gdd-control-action.ts";
@@ -129,6 +131,7 @@ import { runCommandAck } from "./run-command-ack.ts";
 import { runCommandFramePayload } from "./run-command-frame-payload.ts";
 import { runDriverReceipt } from "./run-driver-receipt.ts";
 import { runFence } from "./run-fence.ts";
+import { runFenceFields } from "./run-fence-fields.ts";
 import { runFenceTuple } from "./run-fence-tuple.ts";
 import { runGddControlReceipt } from "./run-gdd-control-receipt.ts";
 import { runHeldDraftReceipt } from "./run-held-draft-receipt.ts";
@@ -139,6 +142,7 @@ import { runSteerUnappliedReceipt } from "./run-steer-unapplied-receipt.ts";
 import { runTokenDelta } from "./run-token-delta.ts";
 import { runTurnEnded } from "./run-turn-ended.ts";
 import { runTurnStarted } from "./run-turn-started.ts";
+import { runTurnStartedBroadcast } from "./run-turn-started-broadcast.ts";
 import { sessionCheckinRequest } from "./session-checkin-request.ts";
 import { sha256Hex } from "./sha256-hex.ts";
 import { startTurnRequest } from "./start-turn-request.ts";
@@ -177,6 +181,8 @@ import { workroomLiveFrame } from "./workroom-live-frame.ts";
 import { workroomMutationAck } from "./workroom-mutation-ack.ts";
 import { workroomOkReply } from "./workroom-ok-reply.ts";
 import { workroomPlanReply } from "./workroom-plan-reply.ts";
+import { workroomPullCommandsRequest } from "./workroom-pull-commands-request.ts";
+import { workroomPullEventsRequest } from "./workroom-pull-events-request.ts";
 import { workroomRedactReceipt } from "./workroom-redact-receipt.ts";
 import { workroomRelayCompleteReceipt } from "./workroom-relay-complete-receipt.ts";
 import { workroomRelayConsentReceipt } from "./workroom-relay-consent-receipt.ts";
@@ -222,8 +228,10 @@ export const validators = {
   "enroll-request": enrollRequest,
   "enroll-response": enrollResponse,
   "error-code": errorCode,
+  "execution-mode": executionMode,
   "fleet-join-reply": fleetJoinReply,
   "fleet-presence-diff": fleetPresenceDiff,
+  "fleet-presence-meta": fleetPresenceMeta,
   "fleet-presence-state": fleetPresenceState,
   "gdd-admitted-intent-view": gddAdmittedIntentView,
   "gdd-control-action": gddControlAction,
@@ -328,6 +336,7 @@ export const validators = {
   "run-command-frame-payload": runCommandFramePayload,
   "run-driver-receipt": runDriverReceipt,
   "run-fence": runFence,
+  "run-fence-fields": runFenceFields,
   "run-fence-tuple": runFenceTuple,
   "run-gdd-control-receipt": runGddControlReceipt,
   "run-held-draft-receipt": runHeldDraftReceipt,
@@ -338,6 +347,7 @@ export const validators = {
   "run-token-delta": runTokenDelta,
   "run-turn-ended": runTurnEnded,
   "run-turn-started": runTurnStarted,
+  "run-turn-started-broadcast": runTurnStartedBroadcast,
   "session-checkin-request": sessionCheckinRequest,
   "sha256-hex": sha256Hex,
   "start-turn-request": startTurnRequest,
@@ -376,6 +386,8 @@ export const validators = {
   "workroom-mutation-ack": workroomMutationAck,
   "workroom-ok-reply": workroomOkReply,
   "workroom-plan-reply": workroomPlanReply,
+  "workroom-pull-commands-request": workroomPullCommandsRequest,
+  "workroom-pull-events-request": workroomPullEventsRequest,
   "workroom-redact-receipt": workroomRedactReceipt,
   "workroom-relay-complete-receipt": workroomRelayCompleteReceipt,
   "workroom-relay-consent-receipt": workroomRelayConsentReceipt,

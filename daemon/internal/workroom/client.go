@@ -10,6 +10,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/wxxb789/symmetry/daemon/internal/contracts/gen"
 	"github.com/wxxb789/symmetry/daemon/internal/phx"
 )
 
@@ -28,6 +29,7 @@ type Client struct {
 	Token       string
 	RunID       string
 	WorkroomID  string
+	RunFence    func(runID string) (claimID string, generation int64, runtimeEpoch int64, ok bool)
 	Relay       *Relay
 	Dial        Dialer
 	Heartbeat   time.Duration
@@ -314,6 +316,7 @@ func (c *Client) session(ctx context.Context) error {
 	defer session.Close()
 
 	channel, err := session.Join(ctx, "workroom:"+c.WorkroomID, map[string]any{
+		"protocol_version":  gen.ProtocolVersion,
 		"after_seq":         cursor,
 		"redaction_version": version,
 	})
@@ -612,6 +615,16 @@ func (c *Client) AckCommandOutcomeForTurn(ctx context.Context, command Command, 
 		"command_seq": command.CommandSeq,
 		"command_id":  command.ID,
 	}
+	if c.RunFence == nil {
+		return fmt.Errorf("workroom: run:command_ack for run %s requires RunFence lookup", command.RunID)
+	}
+	claimID, generation, runtimeEpoch, ok := c.RunFence(command.RunID)
+	if !ok || claimID == "" {
+		return fmt.Errorf("workroom: missing run fence for run %s", command.RunID)
+	}
+	payload["claim_id"] = claimID
+	payload["generation"] = generation
+	payload["runtime_epoch"] = runtimeEpoch
 	if outcome != "" {
 		payload["outcome"] = outcome
 	}

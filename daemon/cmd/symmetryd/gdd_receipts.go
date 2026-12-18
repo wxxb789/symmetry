@@ -200,10 +200,10 @@ func admitGddIntentWithReconcile(
 	rt *daemonRuntime,
 	sr control.PendingGddStageRequest,
 	intent *control.GddIntentProjection,
-	runID string,
+	admittedRun *control.AdmittedRun,
 	binding gddStageBinding,
 ) (*control.GddIntentProjection, error) {
-	admitted, err := rt.client.AdmitGddIntent(ctx, rt.token, intent.ID, runID)
+	admitted, err := rt.client.AdmitGddIntent(ctx, rt.token, intent.ID, admittedRun.RunID, admittedRun.ClaimID, admittedRun.Generation, admittedRun.RuntimeEpoch)
 	if err == nil {
 		return admitted, nil
 	}
@@ -211,7 +211,7 @@ func admitGddIntentWithReconcile(
 		return nil, err
 	}
 	// Ambiguous/lost HTTP response: retry admission idempotently on the SAME owning run.
-	if retryAdmitted, retryErr := rt.client.AdmitGddIntent(ctx, rt.token, intent.ID, runID); retryErr == nil {
+	if retryAdmitted, retryErr := rt.client.AdmitGddIntent(ctx, rt.token, intent.ID, admittedRun.RunID, admittedRun.ClaimID, admittedRun.Generation, admittedRun.RuntimeEpoch); retryErr == nil {
 		return retryAdmitted, nil
 	} else {
 		err = retryErr

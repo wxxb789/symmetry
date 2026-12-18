@@ -130,7 +130,7 @@ describe("decodeWire", () => {
 
   it("rejects a state-changing event whose payload does not match its kind", () => {
     const redaction = { target_event_id: "e3", target_seq: 3, redaction_version: 1 };
-    const driver = { driver_user_id: "u1", driver_revision: 4, execution_mode: "co_working", mode_generation: 2 };
+    const driver = { driver_user_id: "u1", driver_revision: 4, execution_mode: "interactive", mode_generation: 2 };
     expect(decodeWire(SequencedFrame, frame("redaction_applied", redaction)).ok).toBe(true);
     expect(decodeWire(SequencedFrame, frame("driver_changed", driver)).ok).toBe(true);
     const malformed: [string, unknown][] = [

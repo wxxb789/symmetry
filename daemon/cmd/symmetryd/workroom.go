@@ -98,6 +98,13 @@ func runWorkroomRelay(ctx context.Context, args []string, stdout io.Writer) erro
 	}
 
 	client := workroom.NewClient(rt.enrollment.ControlURL, rt.token, *workroomID, relay, dial)
+	client.RunFence = func(runID string) (string, int64, int64, bool) {
+		if c, g, e, ok := sink.RunFence(runID); ok {
+			return c, g, e, true
+		}
+		return rt.store.CommandReceiptFence(ctx, runID)
+	}
+	relay.SetRunFenceLookup(client.RunFence)
 	relay.SetTurnOutcomeCommandAcknowledger(client.AckCommandOutcomeForTurn)
 	// P1-01: Idle `workroom relay` owns zero live child processes and MUST NOT admit or
 	// reject commands targeting runs owned by another live process!
@@ -551,7 +558,9 @@ func executeAdmittedTurn(
 		return outcome, err
 	}
 	bridge.BindExpectedSeed(admitted.SeedRoomSeq, seedSHA)
-	liveEmitter := newLiveWorkroomEmitter(liveClient)
+	bridge.BindFence(admitted.ClaimID, admitted.Generation, admitted.RuntimeEpoch)
+	sink.RegisterRunFence(admitted.RunID, admitted.ClaimID, admitted.Generation, admitted.RuntimeEpoch)
+	liveEmitter := newLiveWorkroomEmitter(liveClient, admitted.ClaimID, admitted.Generation, admitted.RuntimeEpoch)
 	defer liveEmitter.Close(liveEmitCloseGrace)
 	bridge.SetLiveEmitter(liveEmitter)
 

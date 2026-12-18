@@ -552,6 +552,7 @@ func runAdmittedGddStage(ctx context.Context, rt *daemonRuntime, deps automation
 		// pausing takeover forever. A relay that cannot connect never blocks stage
 		// execution; takeover still fences the run and converges once the writer exits.
 		writerSink := newWorkroomTimelineSink(io.Discard)
+		writerSink.RegisterRunFence(admittedRun.RunID, admittedRun.ClaimID, admittedRun.Generation, admittedRun.RuntimeEpoch)
 		stopWriterRelay := func() {}
 		if strings.TrimSpace(sr.WorkroomID) != "" {
 			if _, _, stopRelay, relayErr := startWorkroomLiveRelay(ctx, rt, sr.WorkroomID, writerSink); relayErr == nil {
@@ -560,6 +561,7 @@ func runAdmittedGddStage(ctx context.Context, rt *daemonRuntime, deps automation
 		}
 		mech, pid, pErr := runWriterStageTree(ctx, sr.Stage, workDir, writerCmd, writerSink, admittedRun.RunID)
 		stopWriterRelay()
+		writerSink.UnregisterRunFence(admittedRun.RunID)
 		if pErr != nil {
 			return pErr, gddStageFailed, "", mech, pid
 		} else {
@@ -577,7 +579,7 @@ func runAdmittedGddStage(ctx context.Context, rt *daemonRuntime, deps automation
 		if err := gdd.ValidateOID(subjectOID); err != nil {
 			return fmt.Errorf("stage %s missing valid subject_commit_oid: %w", sr.Stage, err), gddStageFailed, "", provenMech, provenPid
 		}
-		if err := rt.client.FreezeGddRunSubject(ctx, rt.token, admittedRun.RunID, subjectOID); err != nil {
+		if err := rt.client.FreezeGddRunSubject(ctx, rt.token, admittedRun.RunID, admittedRun.ClaimID, admittedRun.Generation, admittedRun.RuntimeEpoch, subjectOID); err != nil {
 			return err, gddStageFailed, "", provenMech, provenPid
 		}
 		intent, err := rt.client.CreateGddIntent(ctx, rt.token, control.CreateGddIntentRequest{
@@ -592,7 +594,7 @@ func runAdmittedGddStage(ctx context.Context, rt *daemonRuntime, deps automation
 		if err != nil {
 			return err, gddStageFailed, "", provenMech, provenPid
 		}
-		admittedIntent, err := admitGddIntentWithReconcile(ctx, rt, sr, intent, admittedRun.RunID, gddStageBinding{
+		admittedIntent, err := admitGddIntentWithReconcile(ctx, rt, sr, intent, admittedRun, gddStageBinding{
 			SubjectOID:        subjectOID,
 			CheckPolicySHA256: sr.CheckPolicySHA256,
 			BundleRevisionID:  strings.TrimSpace(*sr.BundleRevisionID),
@@ -652,7 +654,7 @@ func runAdmittedGddStage(ctx context.Context, rt *daemonRuntime, deps automation
 		if err != nil {
 			return err, gddStageFailed, "", "", 0
 		}
-		admittedIntent, err := admitGddIntentWithReconcile(ctx, rt, sr, intent, admittedRun.RunID, binding)
+		admittedIntent, err := admitGddIntentWithReconcile(ctx, rt, sr, intent, admittedRun, binding)
 		if err != nil {
 			return err, gddStageFailed, intent.ActionKey, "", 0
 		}
@@ -680,7 +682,7 @@ func runAdmittedGddStage(ctx context.Context, rt *daemonRuntime, deps automation
 		if err != nil {
 			return err, gddStageFailed, "", "", 0
 		}
-		admittedIntent, err := admitGddIntentWithReconcile(ctx, rt, sr, intent, admittedRun.RunID, gddStageBinding{
+		admittedIntent, err := admitGddIntentWithReconcile(ctx, rt, sr, intent, admittedRun, gddStageBinding{
 			SubjectOID:        subjectOID,
 			CheckPolicySHA256: sr.CheckPolicySHA256,
 			BundleRevisionID:  strings.TrimSpace(*sr.BundleRevisionID),

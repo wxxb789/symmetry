@@ -35,7 +35,7 @@ op gddControl(...ProtocolHeaders, @path task_id: Uuid, @body body: GddControlAct
 @extension("x-credential", "user_session_privileged")
 @extension("x-idempotency", "client_command_id")
 @extension("x-body-cap-bytes", 1048576)
-op gddHumanGrant(...ProtocolHeaders, @path task_id: Uuid, @body body: GddHumanGrantRequest): GddHumanGrantView;
+op gddHumanGrant(...ProtocolHeaders, @path task_id: Uuid, @body body: GddHumanGrantRequest): CreatedGddHumanGrantView;
 
 @route("/api/v2/tasks/{task_id}/switch")
 @post
@@ -43,7 +43,7 @@ op gddHumanGrant(...ProtocolHeaders, @path task_id: Uuid, @body body: GddHumanGr
 @extension("x-credential", "user_session_privileged")
 @extension("x-idempotency", "client_command_id")
 @extension("x-body-cap-bytes", 1048576)
-op switchAgent(...ProtocolHeaders, @path task_id: Uuid, @body body: SwitchAgentRequest): TaskSwitchReceipt;
+op switchAgent(...ProtocolHeaders, @path task_id: Uuid, @body body: SwitchAgentRequest): AcceptedTaskSwitchReceipt;
 
 @route("/api/v2/tasks/{task_id}/artifacts")
 @post
@@ -83,7 +83,7 @@ op updateDiffProjection(
 @extension("x-credential", "user_session_privileged")
 @extension("x-idempotency", "natural_key")
 @extension("x-body-cap-bytes", 1048576)
-op createTask(...ProtocolHeaders, @body body: CreateTaskRequest): PortalCreatedTaskView;
+op createTask(...ProtocolHeaders, @body body: CreateTaskRequest): CreatedPortalCreatedTaskView;
 
 @route("/portal/api/tasks/{task_id}/state")
 @put

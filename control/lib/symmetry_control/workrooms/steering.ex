@@ -54,7 +54,7 @@ defmodule SymmetryControl.Workrooms.Steering do
         tx_result =
           Repo.transaction(fn ->
             # Canonical lock ordering: task -> room -> run -> request -> lease -> claim.
-            fence = Fence.lock_and_verify!(run_id, credential, attrs, epoch: :required)
+            fence = Fence.lock_and_verify!(run_id, credential, attrs)
             room = fence.room
             run = fence.run
             request = fence.request
@@ -219,7 +219,7 @@ defmodule SymmetryControl.Workrooms.Steering do
       {:error, :invalid_turn_id}
     else
       Repo.transaction(fn ->
-        fence = Fence.lock_and_verify!(run_id, credential, attrs, epoch: :required)
+        fence = Fence.lock_and_verify!(run_id, credential, attrs)
         room = fence.room
         run = fence.run
         request = fence.request
@@ -321,7 +321,7 @@ defmodule SymmetryControl.Workrooms.Steering do
 
     if status in ["not_applied_proven", "receipt_unknown"] do
       Repo.transaction(fn ->
-        fence = Fence.lock_and_verify!(run_id, credential, attrs, epoch: :required)
+        fence = Fence.lock_and_verify!(run_id, credential, attrs)
         room = fence.room
         run = fence.run
         request = fence.request

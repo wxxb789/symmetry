@@ -24,9 +24,9 @@ const COLUMNS: readonly { readonly state: TaskState; readonly label: string }[] 
 ];
 
 const MODE_BADGE: Record<BoardTask["execution_mode"], { readonly label: string; readonly cls: string }> = {
-  co_working: { label: "Co-working", cls: "text-primary" },
-  gdd_auto: { label: "GDD Auto", cls: "text-amber-ink" },
-  pr_review_auto: { label: "PR Review", cls: "text-amber-ink" },
+  interactive: { label: "Co-working", cls: "text-primary" },
+  gdd: { label: "GDD Auto", cls: "text-amber-ink" },
+  trigger: { label: "PR Review", cls: "text-amber-ink" },
 };
 
 function NewTaskDialog(props: {
@@ -293,9 +293,9 @@ export function BoardView(props: BoardViewProps): JSX.Element {
           clearLabel="All modes"
           value={modeFilter()}
           options={[
-            { value: "co_working", label: "Co-working" },
-            { value: "gdd_auto", label: "GDD Auto" },
-            { value: "pr_review_auto", label: "PR Review Auto" },
+            { value: "interactive", label: "Co-working" },
+            { value: "gdd", label: "GDD Auto" },
+            { value: "trigger", label: "PR Review Auto" },
           ]}
           onChange={(next) => setSearch({ mode: next === "" ? undefined : next })}
         />

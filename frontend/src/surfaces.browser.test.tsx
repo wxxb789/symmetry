@@ -60,7 +60,7 @@ describe("Goal 0016 product surfaces browser E2E", () => {
               cutSeq: 40,
               windowSize: 40,
               activeTurns: [{ run_id: "r1", turn_id: "t1" }],
-              driver: { driver_user_id: FIXTURE_USER.id, driver_revision: 4, execution_mode: "co_working", mode_generation: 2 },
+              driver: { driver_user_id: FIXTURE_USER.id, driver_revision: 4, execution_mode: "interactive", mode_generation: 2 },
             });
             return (
               <AppShell user={FIXTURE_USER} onlineCount={2}>
@@ -440,7 +440,7 @@ describe("Goal 0016 product surfaces browser E2E", () => {
           title: "Physical worktree lock",
           state: "in_progress",
           lock_version: 1,
-          execution_mode: "co_working",
+          execution_mode: "interactive",
           mode_generation: 1,
           driver_user_id: FIXTURE_USER.id,
           driver_name: "Han",

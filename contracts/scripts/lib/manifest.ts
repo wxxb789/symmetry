@@ -8,9 +8,11 @@ export interface HttpOperation {
   credential: string;
   idempotency: string;
   body_cap_bytes: number;
+  decompressed_body_cap_bytes?: number;
   protocol_version_required: boolean;
   request_schema: string | null;
   response: { status: number; schema: string | null } | null;
+  responses: Array<{ status: number; schema: string | null }>;
   parameters: Array<{ in: string; name: string; required: boolean; schema: string | null }>;
 }
 
@@ -21,6 +23,8 @@ export interface ChannelOperation {
   idempotency: string;
   body_cap_bytes: number;
   join: { request: string | null; reply: string | null } | null;
+  inbound_producers?: Record<string, string>;
+  inbound_credentials?: Record<string, string>;
   inbound: Array<{ event: string; schema: string | null }>;
   outbound: Array<{ event: string; schema: string | null }>;
   replies: Array<{ event: string; schema: string | null }>;
@@ -74,6 +78,10 @@ const operationFrom = (path: string, method: string, raw: unknown): HttpOperatio
         }
         const name = stringExtension(parameter["name"]);
         if (name.length === 0) return [];
+        if (parameter["in"] === "header" && name.toLowerCase() === "x-symmetry-protocol-version") {
+          headerRefs.add(parameter["required"] === true ? "required" : "optional");
+          return [];
+        }
         return [{
           in: stringExtension(parameter["in"]),
           name,
@@ -87,19 +95,19 @@ const operationFrom = (path: string, method: string, raw: unknown): HttpOperatio
   const requestSchema = requestBody === null ? null : schemaNameOf(contentSchema(requestBody["content"]));
 
   const responses = isRecord(raw["responses"]) ? raw["responses"] : {};
-  const statuses = Object.keys(responses)
+  const allStatuses = Object.keys(responses)
     .map((status) => Number(status))
-    .filter((status) => Number.isInteger(status) && status >= 200 && status < 300)
+    .filter((status) => Number.isInteger(status) && status >= 200 && status < 600)
     .sort((left, right) => left - right);
-  const status = statuses[0];
-  let response: HttpOperation["response"] = null;
-  if (status !== undefined) {
-    const entry = responses[String(status)];
-    response = {
-      status,
+  const declaredResponses = allStatuses.map((code) => {
+    const entry = responses[String(code)];
+    return {
+      status: code,
       schema: isRecord(entry) ? schemaNameOf(contentSchema(entry["content"])) : null,
     };
-  }
+  });
+  const primaryResponse = declaredResponses.find((entry) => entry.status >= 200 && entry.status < 300) ?? null;
+  const decompressedCap = numberExtension(raw["x-decompressed-body-cap-bytes"]);
 
   return {
     method: method.toUpperCase(),
@@ -109,9 +117,11 @@ const operationFrom = (path: string, method: string, raw: unknown): HttpOperatio
     credential: stringExtension(raw["x-credential"]),
     idempotency: stringExtension(raw["x-idempotency"]),
     body_cap_bytes: numberExtension(raw["x-body-cap-bytes"]),
+    ...(decompressedCap > 0 ? { decompressed_body_cap_bytes: decompressedCap } : {}),
     protocol_version_required: headerRefs.has("required"),
     request_schema: requestSchema,
-    response,
+    response: primaryResponse,
+    responses: declaredResponses,
     parameters,
   };
 };
@@ -171,6 +181,17 @@ const controlEvents = (container: unknown): Array<{ event: string; value: string
     });
 };
 
+const stringMap = (container: unknown): Record<string, string> | undefined => {
+  if (!isRecord(container) || !isRecord(container["properties"])) return undefined;
+  const entries = Object.keys(container["properties"])
+    .sort()
+    .flatMap((key) => {
+      const value = constantValue(container, key);
+      return typeof value === "string" && value.length > 0 ? [[key, value] as const] : [];
+    });
+  return entries.length > 0 ? Object.fromEntries(entries) : undefined;
+};
+
 const channelFrom = (topicKey: string, contract: unknown): ChannelOperation => {
   if (!isRecord(contract) || !isRecord(contract["properties"])) {
     throw new Error(`channel ${topicKey} has no properties`);
@@ -180,6 +201,8 @@ const channelFrom = (topicKey: string, contract: unknown): ChannelOperation => {
   const join = get("join");
   const joinReply = get("join_reply");
   const control = get("control_events");
+  const inboundProducers = stringMap(get("inbound_producers"));
+  const inboundCredentials = stringMap(get("inbound_credentials"));
   return {
     topic: literal(contract, "topic"),
     producer: literal(contract, "producer"),
@@ -193,6 +216,8 @@ const channelFrom = (topicKey: string, contract: unknown): ChannelOperation => {
             request: schemaNameOf(join),
             reply: joinReply === undefined ? null : schemaNameOf(joinReply),
           },
+    ...(inboundProducers !== undefined ? { inbound_producers: inboundProducers } : {}),
+    ...(inboundCredentials !== undefined ? { inbound_credentials: inboundCredentials } : {}),
     inbound: eventList(get("inbound")),
     outbound: eventList(get("outbound")),
     replies: eventList(get("replies")),
@@ -214,6 +239,12 @@ export const manifestSchemaNames = (manifest: Omit<ProtocolManifest, "shared_sch
     if (operation.request_schema !== null) names.add(operation.request_schema);
     const responseSchema = operation.response?.schema;
     if (responseSchema != null) names.add(responseSchema);
+    for (const entry of operation.responses) {
+      if (entry.schema !== null) names.add(entry.schema);
+    }
+    for (const parameter of operation.parameters) {
+      if (parameter.schema !== null) names.add(parameter.schema);
+    }
   }
   for (const channel of manifest.channels) {
     const joinRequest = channel.join?.request;

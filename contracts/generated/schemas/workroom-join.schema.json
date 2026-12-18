@@ -327,20 +327,7 @@
           "maximum": 9007199254740991
         },
         "execution_mode": {
-          "anyOf": [
-            {
-              "type": "string",
-              "const": "interactive"
-            },
-            {
-              "type": "string",
-              "const": "gdd"
-            },
-            {
-              "type": "string",
-              "const": "trigger"
-            }
-          ]
+          "$ref": "execution-mode.schema.json"
         },
         "mode_generation": {
           "type": "integer",

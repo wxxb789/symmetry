@@ -92,18 +92,27 @@ defmodule SymmetryControl.Contracts do
     JSV.build!(schema, formats: true, warnings: :silence, resolver: {Resolver, directory})
   end
 
-  @spec decode(atom() | String.t(), binary(), Path.t() | nil) ::
+  @spec decode(atom() | String.t(), binary(), Path.t() | nil, keyword()) ::
           {:ok, map()} | {:error, wire_error(), String.t()}
-  def decode(schema_name, body, contracts_dir \\ nil) when is_binary(body) do
-    with :ok <- scan_raw(body),
+  def decode(schema_name, body, contracts_dir \\ nil, opts \\ []) when is_binary(body) do
+    max_bytes = Keyword.get(opts, :max_bytes)
+
+    with :ok <- scan_raw(body, max_bytes),
          {:ok, data} <- decode_json(body),
          :ok <- validate(schema_name, data, contracts_dir) do
       {:ok, data}
     end
   end
 
-  defp scan_raw(body) do
+  defp scan_raw(body, nil) do
     case RawJson.scan(body) do
+      :ok -> :ok
+      {:error, {code, message}} -> {:error, code, message}
+    end
+  end
+
+  defp scan_raw(body, max_bytes) when is_integer(max_bytes) and max_bytes > 0 do
+    case RawJson.scan(body, max_bytes) do
       :ok -> :ok
       {:error, {code, message}} -> {:error, code, message}
     end

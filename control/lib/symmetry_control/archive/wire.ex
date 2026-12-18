@@ -167,8 +167,9 @@ defmodule SymmetryControl.Archive.Wire do
   end
 
   defp decode_schema(schema, body, contracts_dir) do
-    case Contracts.decode(schema, body, contracts_dir) do
-      {:ok, decoded} -> {:ok, decoded}
+    case Contracts.decode(schema, body, contracts_dir, max_bytes: @decompressed_limit) do
+      {:ok, decoded} ->
+        {:ok, decoded}
 
       {:error, code, message} ->
         {:error, failure(:unprocessable_entity, code |> Protocol.malformed_code() |> Atom.to_string(), message)}

@@ -70,7 +70,7 @@ function driverChanged(source: WorkroomSource, next: DriverState): void {
 describe("uncertain commands", () => {
   it("keeps Retry takeover reachable after the room has already left automation, and retries under the same id", async () => {
     await page.viewport(1600, 1000);
-    const auto: DriverState = { driver_user_id: "u-bob", driver_revision: 3, execution_mode: "gdd_auto", mode_generation: 1 };
+    const auto: DriverState = { driver_user_id: "u-bob", driver_revision: 3, execution_mode: "gdd", mode_generation: 1 };
     const { source, sends } = mountRoom(auto);
     await settle(600);
     button("Pause & Take Over")?.click();
@@ -78,7 +78,7 @@ describe("uncertain commands", () => {
     const [pause] = sends;
     if (pause === undefined) throw new Error("pause not sent");
     source().channel.commandTimedOut(pause.id);
-    driverChanged(source(), { driver_user_id: FIXTURE_USER.id, driver_revision: 4, execution_mode: "co_working", mode_generation: 2 });
+    driverChanged(source(), { driver_user_id: FIXTURE_USER.id, driver_revision: 4, execution_mode: "interactive", mode_generation: 2 });
     await settle();
     expect(document.querySelector('[aria-label="Execution mode: Co-working"]')).not.toBeNull();
     expect(document.body.textContent).toContain("No reply from Control");
@@ -92,7 +92,7 @@ describe("uncertain commands", () => {
 
   it("keeps Take Driver's retry visible when a snapshot already shows this user driving", async () => {
     await page.viewport(1600, 1000);
-    const co: DriverState = { driver_user_id: "u-bob", driver_revision: 3, execution_mode: "co_working", mode_generation: 1 };
+    const co: DriverState = { driver_user_id: "u-bob", driver_revision: 3, execution_mode: "interactive", mode_generation: 1 };
     const { source, sends } = mountRoom(co);
     await settle(600);
     const tab = [...document.querySelectorAll<HTMLElement>('[role="tab"]')].find((el) => el.textContent.startsWith("Participants"));
@@ -114,7 +114,7 @@ describe("uncertain commands", () => {
 
   it("restores a posted draft's client_msg_id after the room is left before its receipt, instead of minting a new one", async () => {
     await page.viewport(1600, 1000);
-    const co: DriverState = { driver_user_id: "u-bob", driver_revision: 3, execution_mode: "co_working", mode_generation: 1 };
+    const co: DriverState = { driver_user_id: "u-bob", driver_revision: 3, execution_mode: "interactive", mode_generation: 1 };
     const first = mountRoom(co);
     await settle(600);
     const field = document.querySelector("textarea");

@@ -562,3 +562,39 @@ func TestRelayTurnEndedClearsActiveTurnAndChunkMarks(t *testing.T) {
 		t.Fatal("expected malformed run:turn_ended to be rejected")
 	}
 }
+
+func TestRelayPersistsCommandFenceAtomicallyWithAdmission(t *testing.T) {
+	store, err := state.Open(filepath.Join(t.TempDir(), "state.db"))
+	if err != nil {
+		t.Fatalf("open state: %v", err)
+	}
+	defer store.Close()
+
+	const (
+		roomID  = "0193ad10-0000-7000-8000-000000000001"
+		runID   = "0193ad10-0000-7000-8000-0000000000aa"
+		cmdID   = "0193ad10-0000-7000-8000-0000000000bb"
+		claimID = "0193ad10-0000-7000-8000-0000000000cc"
+	)
+	relay := NewRelay(roomID, store, &fakeSink{})
+	relay.SetRunFenceLookup(func(id string) (string, int64, int64, bool) {
+		if id == runID {
+			return claimID, 3, 7, true
+		}
+		return "", 0, 0, false
+	})
+	// Simulate crash before ack callback: command handler returns nil, ack fails.
+	relay.SetCommandHandler(func(context.Context, Command) error { return nil })
+	relay.SetOutcomeCommandAcknowledger(func(context.Context, Command, string) error {
+		return errors.New("simulated crash before ack")
+	})
+
+	payload := json.RawMessage(`{"id":"` + cmdID + `","run_id":"` + runID + `","command_seq":1,"kind":"steer","payload":{"body":"hi"}}`)
+	if err := relay.ApplyCommand(context.Background(), payload); err == nil {
+		t.Fatal("expected simulated ack error")
+	}
+	gotClaim, gotGen, gotEpoch, ok := store.CommandReceiptFence(context.Background(), runID)
+	if !ok || gotClaim != claimID || gotGen != 3 || gotEpoch != 7 {
+		t.Fatalf("CommandReceiptFence = (%q, %d, %d, %v), want (%q, 3, 7, true)", gotClaim, gotGen, gotEpoch, ok, claimID)
+	}
+}

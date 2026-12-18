@@ -32,20 +32,7 @@
       "maxLength": 8
     },
     "execution_mode": {
-      "anyOf": [
-        {
-          "type": "string",
-          "const": "co_working"
-        },
-        {
-          "type": "string",
-          "const": "gdd_auto"
-        },
-        {
-          "type": "string",
-          "const": "pr_review_auto"
-        }
-      ]
+      "$ref": "execution-mode.schema.json"
     },
     "room_seq": {
       "type": "integer",

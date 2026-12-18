@@ -25,6 +25,65 @@ model CreatedAuthSession {
   @body body: AuthSession;
 }
 
+model CreatedLoginStartResponse {
+  @statusCode statusCode: 201;
+  @body body: LoginStartResponse;
+}
+
+model AcceptedTaskSwitchReceipt {
+  @statusCode statusCode: 202;
+  @body body: TaskSwitchReceipt;
+}
+
+model AcceptedArchiveDreamReceipt {
+  @statusCode statusCode: 202;
+  @body body: ArchiveDreamReceipt;
+}
+
+model AcceptedEmptyResponse {
+  @statusCode statusCode: 202;
+}
+
+model AcceptedWebhookAck {
+  @statusCode statusCode: 202;
+  @body body: WebhookAck;
+}
+
+model ServiceUnavailableHealthStatus {
+  @statusCode statusCode: 503;
+  @body body: HealthStatus;
+}
+
+model CreatedHarnessBundle {
+  @statusCode statusCode: 201;
+  @body body: HarnessBundle;
+}
+
+model CreatedHarnessMergeProposalAck {
+  @statusCode statusCode: 201;
+  @body body: HarnessMergeProposalAck;
+}
+
+model CreatedGddHumanGrantView {
+  @statusCode statusCode: 201;
+  @body body: GddHumanGrantView;
+}
+
+model CreatedGddCreatedIntentView {
+  @statusCode statusCode: 201;
+  @body body: GddCreatedIntentView;
+}
+
+model CreatedWorktreeAck {
+  @statusCode statusCode: 201;
+  @body body: WorktreeAck;
+}
+
+model CreatedPortalCreatedTaskView {
+  @statusCode statusCode: 201;
+  @body body: PortalCreatedTaskView;
+}
+
 @jsonSchema
 model OperationAck {
   ok: true;

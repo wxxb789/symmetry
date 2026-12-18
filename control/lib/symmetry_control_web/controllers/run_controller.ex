@@ -247,7 +247,10 @@ defmodule SymmetryControlWeb.RunController do
              %{
                turn_id: body["turn_id"],
                approval_id: body["approval_id"],
-               payload: body["payload"]
+               payload: body["payload"],
+               claim_id: body["claim_id"],
+               generation: body["generation"],
+               runtime_epoch: body["runtime_epoch"]
              }
            ) do
         {:ok, receipt} -> Protocol.json(conn, :ok, receipt)

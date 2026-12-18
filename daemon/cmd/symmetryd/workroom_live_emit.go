@@ -52,7 +52,10 @@ type liveEmit struct {
 // of blocking the child's stdout drain or failing a turn. Control's durable room
 // state remains the only business truth.
 type liveWorkroomEmitter struct {
-	resolve func() (livePublish, error)
+	resolve      func() (livePublish, error)
+	claimID      string
+	generation   int64
+	runtimeEpoch int64
 
 	queue  chan liveEmit
 	quit   chan struct{}
@@ -71,17 +74,21 @@ type liveWorkroomEmitter struct {
 }
 
 // newLiveWorkroomEmitter wires the emitter to a joined workroom client.
-func newLiveWorkroomEmitter(client *workroom.Client) *liveWorkroomEmitter {
+func newLiveWorkroomEmitter(client *workroom.Client, claimID string, generation, runtimeEpoch int64) *liveWorkroomEmitter {
 	if client == nil {
 		return nil
 	}
-	return newLiveEmitter(func() (livePublish, error) {
+	emitter := newLiveEmitter(func() (livePublish, error) {
 		sender, err := client.Sender()
 		if err != nil {
 			return nil, err
 		}
 		return sender, nil
 	})
+	emitter.claimID = claimID
+	emitter.generation = generation
+	emitter.runtimeEpoch = runtimeEpoch
+	return emitter
 }
 
 func newLiveEmitter(resolve func() (livePublish, error)) *liveWorkroomEmitter {
@@ -202,10 +209,24 @@ func (emitter *liveWorkroomEmitter) publish(event liveEmit) {
 	defer cancel()
 	switch event.kind {
 	case liveEmitTurnStarted:
-		_ = target.TurnStarted(ctx, gen.RunTurnStarted{RunId: event.runID, TurnId: event.turnID})
+		_ = target.TurnStarted(ctx, gen.RunTurnStarted{
+			ClaimId:      emitter.claimID,
+			Generation:   emitter.generation,
+			RuntimeEpoch: emitter.runtimeEpoch,
+			RunId:        event.runID,
+			TurnId:       event.turnID,
+		})
 	case liveEmitChunk:
 		seq := emitter.nextChunkSeq + 1
-		pushErr := target.RunChunk(ctx, gen.RunChunk{RunId: event.runID, TurnId: event.turnID, ChunkSeq: seq, Text: event.text})
+		pushErr := target.RunChunk(ctx, gen.RunChunk{
+			ClaimId:      emitter.claimID,
+			Generation:   emitter.generation,
+			RuntimeEpoch: emitter.runtimeEpoch,
+			RunId:        event.runID,
+			TurnId:       event.turnID,
+			ChunkSeq:     seq,
+			Text:         event.text,
+		})
 		if pushErr == nil {
 			emitter.nextChunkSeq = seq
 			return

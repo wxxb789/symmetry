@@ -150,7 +150,7 @@ export function fixtureSnapshot(cutSeq: number, windowSize = 600, seed = 1, acti
     recent_events: fixtureFrames(cutSeq - windowSize + 1, cutSeq, seed),
     finalized_turns: [],
     active_turns: activeTurns,
-    driver: { driver_user_id: "u-bob", driver_revision: 3, execution_mode: "co_working", mode_generation: 1 },
+    driver: { driver_user_id: "u-bob", driver_revision: 3, execution_mode: "interactive", mode_generation: 1 },
     plan: [
       { item_key: "posix-inode", title: "Replace path-string hashing with POSIX st_dev + st_ino", state: "done", ordinal: 0 },
       { item_key: "win-vol", title: "Implement Windows VolumeSerialNumber + FileIndex", state: "in_progress", ordinal: 1 },

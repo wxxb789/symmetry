@@ -74,7 +74,8 @@ defmodule SymmetryControlWeb.WorkroomChannel do
           |> assign(:workroom_id, workroom_id)
           |> assign(:task_id, room && room.task_id)
           |> assign(:producer_id, producer_id)
-          |> assign(:last_cut_seq, response["cut_seq"] || 0)
+          |> assign(:pushed_floor_seq, response["cut_seq"] || 0)
+          |> assign(:pushed_seqs, :gb_sets.empty())
           |> assign(:has_published_chunk, false)
           |> assign(:sweep_ref, Process.send_after(self(), :sweep_stale_approvals, @stale_approval_sweep_ms))
 
@@ -260,7 +261,7 @@ defmodule SymmetryControlWeb.WorkroomChannel do
         # `Fence.verify_stream!/3` (`FOR KEY SHARE` on run + lease) so settlement cannot intervene mid-chunk,
         # and emit explicit `producer_incarnation` + `reset` markers so Go consumers never
         # silently drop post-reconnect chunks!
-        case authorize_and_advance_chunk(socket, run_id, turn_id, chunk_seq) do
+        case authorize_and_advance_chunk(socket, run_id, turn_id, chunk_seq, payload) do
           {:ok, %{incarnation: inc, reset: reset?}} ->
             socket = assign(socket, :has_published_chunk, true)
 
@@ -330,11 +331,13 @@ defmodule SymmetryControlWeb.WorkroomChannel do
         Query.ordered_projection_read(
           socket.assigns.workroom_id,
           fn projection_version ->
-            case stream_fence(socket, payload["run_id"], turn_id) do
+            case stream_fence(socket, payload["run_id"], turn_id, payload) do
               {:ok, _run} -> projection_version
               {:error, reason} -> Repo.rollback(reason)
             end
-          end, row_locks: true)
+          end,
+          row_locks: true
+        )
 
       case observed do
         {:ok, projection_version} ->
@@ -437,13 +440,20 @@ defmodule SymmetryControlWeb.WorkroomChannel do
       ChunkTracker.clear({socket.assigns.workroom_id, event["source_run_id"], event["source_turn_id"]})
     end
 
-    # Deduplicate overlapping events already included in the initial join cut (P2-02).
-    last_seq = socket.assigns[:last_cut_seq] || 0
+    # Deduplicate only events at or below the contiguous pushed floor (initialized to
+    # join cut_seq) or exact duplicate seqs already pushed to this subscriber; never drop
+    # a lower unseen seq when concurrent post-commit PubSub broadcasts arrive out of order (F5).
+    pushed_floor = socket.assigns.pushed_floor_seq
+    pushed_seqs = socket.assigns.pushed_seqs
     seq = event["seq"] || 0
 
-    if seq > last_seq do
+    if seq > pushed_floor and not :gb_sets.is_member(seq, pushed_seqs) do
       push(socket, "room:event", event)
-      assign(socket, :last_cut_seq, seq)
+      {next_seqs, next_floor} = track_pushed_seq(pushed_seqs, pushed_floor, seq)
+
+      socket
+      |> assign(:pushed_seqs, next_seqs)
+      |> assign(:pushed_floor_seq, next_floor)
     else
       socket
     end
@@ -498,12 +508,12 @@ defmodule SymmetryControlWeb.WorkroomChannel do
     :ok
   end
 
-  defp authorize_and_advance_chunk(socket, run_id, turn_id, chunk_seq) do
+  defp authorize_and_advance_chunk(socket, run_id, turn_id, chunk_seq, fence_attrs) do
     stream_key = {socket.assigns.workroom_id, run_id, turn_id}
     producer_id = socket.assigns.producer_id
 
     Repo.transaction(fn ->
-      case stream_fence(socket, run_id, turn_id) do
+      case stream_fence(socket, run_id, turn_id, fence_attrs) do
         {:ok, _run} ->
           case ChunkTracker.advance(stream_key, producer_id, chunk_seq, self()) do
             {:ok, meta} -> meta
@@ -517,16 +527,40 @@ defmodule SymmetryControlWeb.WorkroomChannel do
     end)
   end
 
-  defp stream_fence(socket, run_id, turn_id) do
+  defp stream_fence(socket, run_id, turn_id, fence_attrs) do
     case UUID.cast(run_id) do
       {:ok, _uuid} ->
         Fence.verify_stream!(run_id, socket.assigns.credential,
           workroom_id: socket.assigns.workroom_id,
-          turn_id: turn_id
+          turn_id: turn_id,
+          fence: fence_attrs
         )
 
       :error ->
         {:error, :invalid_chunk}
+    end
+  end
+
+  @max_tracked_pushed_seqs 512
+  defp track_pushed_seq(pushed_seqs, floor_seq, seq) do
+    next = :gb_sets.add(seq, pushed_seqs)
+    {compacted, next_floor} = compact_pushed_floor(next, floor_seq)
+
+    if :gb_sets.size(compacted) > @max_tracked_pushed_seqs do
+      {min_seq, trimmed} = :gb_sets.take_smallest(compacted)
+      {trimmed, max(next_floor, min_seq)}
+    else
+      {compacted, next_floor}
+    end
+  end
+
+  defp compact_pushed_floor(pushed_seqs, floor_seq) do
+    next_seq = floor_seq + 1
+
+    if :gb_sets.is_member(next_seq, pushed_seqs) do
+      compact_pushed_floor(:gb_sets.delete(next_seq, pushed_seqs), next_seq)
+    else
+      {pushed_seqs, floor_seq}
     end
   end
 

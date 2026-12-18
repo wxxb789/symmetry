@@ -83,7 +83,7 @@ it("streams 200 token_delta frames with 0 reruns on mounted non-tail rows and <=
     recent_events: Array.from({ length: 300 }, (_, i) => shortEvent(i + 1)),
     finalized_turns: [],
     active_turns: [LIVE],
-    driver: { driver_user_id: "u-bob", driver_revision: 1, execution_mode: "co_working", mode_generation: 1 },
+    driver: { driver_user_id: "u-bob", driver_revision: 1, execution_mode: "interactive", mode_generation: 1 },
     plan: null,
     contract_rev: 1,
     worktree_claim: null,

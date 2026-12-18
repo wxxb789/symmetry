@@ -240,7 +240,7 @@ defmodule SymmetryControl.Workrooms.Command do
         # The Run Fence owns the canonical `task -> room -> run -> request -> lease` locks and
         # the owner/lease-token/expiry/binding/epoch checks, so an ack from a revoked run token
         # or an expired or superseded lease never mutates `runs` or `run_commands`.
-        fence = Fence.lock_and_verify!(run_uuid, credential, attrs, epoch: :optional)
+        fence = Fence.lock_and_verify!(run_uuid, credential, attrs)
         room = fence.room
         run = fence.run
 

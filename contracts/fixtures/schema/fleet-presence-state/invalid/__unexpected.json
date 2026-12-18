@@ -1,4 +1,5 @@
 {
-  "presences": {},
-  "__unexpected": 1
+  "host:1": {
+    "__unexpected": 1
+  }
 }

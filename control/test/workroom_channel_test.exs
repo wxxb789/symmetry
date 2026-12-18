@@ -337,6 +337,9 @@ defmodule SymmetryControlWeb.WorkroomChannelTest do
 
     ref =
       push(channel, "run:chunk", %{
+        "claim_id" => ctx.run.claim_id,
+        "generation" => ctx.run.generation,
+        "runtime_epoch" => 0,
         "run_id" => ctx.run.run_id,
         "turn_id" => ctx.turn.turn_id,
         "chunk_seq" => 1,
@@ -348,6 +351,9 @@ defmodule SymmetryControlWeb.WorkroomChannelTest do
 
     gap =
       push(channel, "run:chunk", %{
+        "claim_id" => ctx.run.claim_id,
+        "generation" => ctx.run.generation,
+        "runtime_epoch" => 0,
         "run_id" => ctx.run.run_id,
         "turn_id" => ctx.turn.turn_id,
         "chunk_seq" => 3,
@@ -358,6 +364,9 @@ defmodule SymmetryControlWeb.WorkroomChannelTest do
 
     ref =
       push(channel, "run:chunk", %{
+        "claim_id" => ctx.run.claim_id,
+        "generation" => ctx.run.generation,
+        "runtime_epoch" => 0,
         "run_id" => ctx.run.run_id,
         "turn_id" => ctx.turn.turn_id,
         "chunk_seq" => 2,
@@ -386,6 +395,9 @@ defmodule SymmetryControlWeb.WorkroomChannelTest do
 
     ack_ref =
       push(instance_channel, "run:command_ack", %{
+        "claim_id" => ctx.run.claim_id,
+        "generation" => ctx.run.generation,
+        "runtime_epoch" => 0,
         "run_id" => ctx.run.run_id,
         "command_id" => command["id"],
         "command_seq" => command["command_seq"]
@@ -395,6 +407,9 @@ defmodule SymmetryControlWeb.WorkroomChannelTest do
 
     retry =
       push(instance_channel, "run:command_ack", %{
+        "claim_id" => ctx.run.claim_id,
+        "generation" => ctx.run.generation,
+        "runtime_epoch" => 0,
         "run_id" => ctx.run.run_id,
         "command_id" => command["id"],
         "command_seq" => command["command_seq"]
@@ -455,6 +470,9 @@ defmodule SymmetryControlWeb.WorkroomChannelTest do
 
     rejected_ref =
       push(instance_channel, "run:command_ack", %{
+        "claim_id" => ctx.run.claim_id,
+        "generation" => ctx.run.generation,
+        "runtime_epoch" => 0,
         "run_id" => ctx.run.run_id,
         "command_id" => rejected.id,
         "command_seq" => rejected.command_seq,
@@ -467,6 +485,9 @@ defmodule SymmetryControlWeb.WorkroomChannelTest do
 
     unknown_ref =
       push(instance_channel, "run:command_ack", %{
+        "claim_id" => ctx.run.claim_id,
+        "generation" => ctx.run.generation,
+        "runtime_epoch" => 0,
         "run_id" => ctx.run.run_id,
         "command_id" => unknown.id,
         "command_seq" => unknown.command_seq,
@@ -530,6 +551,8 @@ defmodule SymmetryControlWeb.WorkroomChannelTest do
   test "approve_tool replies satisfy the closed WorkroomApprovalReply shape", ctx do
     assert {:ok, approval} =
              Approvals.request(ctx.room, ctx.run.run_id, instance_credential(ctx.instance), %{
+               claim_id: ctx.run.claim_id,
+               generation: ctx.run.generation,
                runtime_epoch: 0,
                turn_id: ctx.turn.turn_id,
                payload: %{"tool" => "bash"}
@@ -564,6 +587,8 @@ defmodule SymmetryControlWeb.WorkroomChannelTest do
   test "approve_tool accepts the UI's rejected decision", ctx do
     assert {:ok, approval} =
              Approvals.request(ctx.room, ctx.run.run_id, instance_credential(ctx.instance), %{
+               claim_id: ctx.run.claim_id,
+               generation: ctx.run.generation,
                runtime_epoch: 0,
                turn_id: ctx.turn.turn_id,
                payload: %{"tool" => "bash"}
@@ -630,6 +655,9 @@ defmodule SymmetryControlWeb.WorkroomChannelTest do
 
     ref =
       push(channel, "run:chunk", %{
+        "claim_id" => ctx.run.claim_id,
+        "generation" => ctx.run.generation,
+        "runtime_epoch" => 0,
         "run_id" => ctx.run.run_id,
         "turn_id" => ctx.turn.turn_id,
         "chunk_seq" => 1,
@@ -645,6 +673,9 @@ defmodule SymmetryControlWeb.WorkroomChannelTest do
 
     revoked_ref =
       push(channel, "run:chunk", %{
+        "claim_id" => ctx.run.claim_id,
+        "generation" => ctx.run.generation,
+        "runtime_epoch" => 0,
         "run_id" => ctx.run.run_id,
         "turn_id" => ctx.turn.turn_id,
         "chunk_seq" => 2,
@@ -671,6 +702,9 @@ defmodule SymmetryControlWeb.WorkroomChannelTest do
 
     ref =
       push(channel, "run:command_ack", %{
+        "claim_id" => ctx.run.claim_id,
+        "generation" => ctx.run.generation,
+        "runtime_epoch" => 0,
         "run_id" => ctx.run.run_id,
         "command_id" => command.id,
         "command_seq" => command.command_seq
@@ -697,6 +731,9 @@ defmodule SymmetryControlWeb.WorkroomChannelTest do
 
     ref =
       push(channel, "run:command_ack", %{
+        "claim_id" => ctx.run.claim_id,
+        "generation" => ctx.run.generation,
+        "runtime_epoch" => 0,
         "run_id" => ctx.run.run_id,
         "command_id" => command.id,
         "command_seq" => command.command_seq
@@ -732,6 +769,7 @@ defmodule SymmetryControlWeb.WorkroomChannelTest do
 
     {:ok, reply, _channel} =
       Phoenix.ChannelTest.join(connect_socket(ws_grant(ctx.alice)), "workroom:" <> ctx.room, %{
+        "protocol_version" => "2.0.0",
         "after_seq" => 0,
         "redaction_version" => 0
       })
@@ -749,6 +787,142 @@ defmodule SymmetryControlWeb.WorkroomChannelTest do
 
     assert_push "run:turn_started", ^frame
     refute_push "run:turn_started", ^frame, 300
+  end
+
+  test "F5: out-of-order room:event broadcast delivers seq 11 then seq 10 without dropping seq 10", ctx do
+    _channel = join_channel(connect_socket(ws_grant(ctx.alice)), ctx.room)
+
+    ev11 = %{
+      "schema_version" => "symmetry.v2.room_event",
+      "workroom_id" => ctx.room,
+      "seq" => 11,
+      "id" => Ecto.UUID.generate(),
+      "kind" => "message",
+      "author_kind" => "user",
+      "payload" => %{"body" => "eleventh"},
+      "occurred_at" => "2026-12-18T00:00:01Z"
+    }
+
+    ev10 = %{
+      "schema_version" => "symmetry.v2.room_event",
+      "workroom_id" => ctx.room,
+      "seq" => 10,
+      "id" => Ecto.UUID.generate(),
+      "kind" => "message",
+      "author_kind" => "user",
+      "payload" => %{"body" => "tenth"},
+      "occurred_at" => "2026-12-18T00:00:00Z"
+    }
+
+    :ok = Notify.event(ev11)
+    :ok = Notify.event(ev10)
+    # Exact duplicate of seq 10 is still suppressed
+    :ok = Notify.event(ev10)
+
+    assert_push "room:event", ^ev11
+    assert_push "room:event", ^ev10
+    refute_push "room:event", ^ev10, 200
+  end
+
+  test "F1: stale-epoch and stale-generation daemon holding same instance token is rejected on run:chunk, run:command_ack, and run:diff_update",
+       ctx do
+    {:ok, receipt} =
+      Messages.post_message(ctx.room, user_credential(ctx.alice), %{
+        body: "@codex steer fenced",
+        client_msg_id: "f1-fence-test-1"
+      })
+
+    assert [command] = receipt.commands
+    wt = worktree(ctx.instance)
+
+    Repo.update_all(
+      from(t in "tasks", where: t.id == type(^ctx.task, :binary_id)),
+      set: [worktree_id: Ecto.UUID.dump!(wt)]
+    )
+
+    claim(ctx.instance, wt, ctx.run)
+    local_wt = Repo.one!(from(w in "worktrees", where: w.id == type(^wt, :binary_id), select: w.local_worktree_id))
+    channel = join_channel(connect_socket(ctx.instance_token, %{"run_id" => ctx.run.run_id}), ctx.room)
+
+    # Stale generation on run:chunk
+    ref =
+      push(channel, "run:chunk", %{
+        "claim_id" => ctx.run.claim_id,
+        "generation" => ctx.run.generation + 1,
+        "runtime_epoch" => 0,
+        "run_id" => ctx.run.run_id,
+        "turn_id" => ctx.turn.turn_id,
+        "chunk_seq" => 1,
+        "text" => "stale-gen"
+      })
+
+    assert_reply ref, :error, %{error: "ownership_lost"}
+
+    # Stale runtime_epoch on run:chunk
+    ref =
+      push(channel, "run:chunk", %{
+        "claim_id" => ctx.run.claim_id,
+        "generation" => ctx.run.generation,
+        "runtime_epoch" => 99,
+        "run_id" => ctx.run.run_id,
+        "turn_id" => ctx.turn.turn_id,
+        "chunk_seq" => 1,
+        "text" => "stale-epoch"
+      })
+
+    assert_reply ref, :error, %{error: "ownership_lost"}
+
+    # Stale generation on run:command_ack
+    ack_stale_gen =
+      push(channel, "run:command_ack", %{
+        "claim_id" => ctx.run.claim_id,
+        "generation" => ctx.run.generation + 1,
+        "runtime_epoch" => 0,
+        "run_id" => ctx.run.run_id,
+        "command_id" => command.id,
+        "command_seq" => command.command_seq
+      })
+
+    assert_reply ack_stale_gen, :error, %{error: "ownership_lost"}
+
+    # Stale runtime_epoch on run:command_ack
+    ack_stale_epoch =
+      push(channel, "run:command_ack", %{
+        "claim_id" => ctx.run.claim_id,
+        "generation" => ctx.run.generation,
+        "runtime_epoch" => 99,
+        "run_id" => ctx.run.run_id,
+        "command_id" => command.id,
+        "command_seq" => command.command_seq
+      })
+
+    assert_reply ack_stale_epoch, :error, %{error: "ownership_lost"}
+
+    # Stale runtime_epoch on run:diff_update
+    diff_stale =
+      push(channel, "run:diff_update", %{
+        "claim_id" => ctx.run.claim_id,
+        "generation" => ctx.run.generation,
+        "runtime_epoch" => 99,
+        "run_id" => ctx.run.run_id,
+        "worktree_id" => wt,
+        "local_worktree_id" => local_wt,
+        "launch_id" => "launch-" <> ctx.run.run_id,
+        "receipt_id" => "rcpt-" <> ctx.run.run_id
+      })
+
+    assert_reply diff_stale, :error, %{error: "ownership_lost"}
+  end
+
+  test "pull_commands and pull_events accept their minimal payloads without protocol_version", ctx do
+    channel = join_channel(connect_socket(ctx.instance_token, %{"run_id" => ctx.run.run_id}), ctx.room)
+
+    cmd_ref = push(channel, "pull_commands", %{})
+    assert_reply cmd_ref, :ok, %{commands: commands}
+    assert is_list(commands)
+
+    ev_ref = push(channel, "pull_events", %{"after_seq" => 0, "redaction_version" => 0})
+    assert_reply ev_ref, :ok, %{"mode" => "snapshot"}
   end
 
   defp ws_grant(user) do
@@ -799,13 +973,18 @@ defmodule SymmetryControlWeb.WorkroomChannelTest do
   end
 
   defp join_room(socket, room, payload) do
+    payload = Map.put_new(payload, "protocol_version", "2.0.0")
     {:ok, reply, _channel} = Phoenix.ChannelTest.join(socket, "workroom:" <> room, payload)
     reply
   end
 
   defp join_channel(socket, room) do
     {:ok, _reply, channel} =
-      Phoenix.ChannelTest.join(socket, "workroom:" <> room, %{"after_seq" => 0, "redaction_version" => 0})
+      Phoenix.ChannelTest.join(socket, "workroom:" <> room, %{
+        "protocol_version" => "2.0.0",
+        "after_seq" => 0,
+        "redaction_version" => 0
+      })
 
     channel
   end

@@ -10,9 +10,23 @@ case System.get_env("SYMMETRY_ROUTE_DUMP") do
 
   output ->
     routes =
-      for %{verb: verb, path: path} <- Phoenix.Router.routes(SymmetryControlWeb.Router),
+      for %{verb: verb, path: path} <-
+            Phoenix.Router.routes(SymmetryControlWeb.Router),
           verb in [:get, :post, :put, :patch, :delete] do
-        %{method: verb |> Atom.to_string() |> String.upcase(), path: path}
+        method = verb |> Atom.to_string() |> String.upcase()
+        sample_path = Regex.replace(~r/(:|\*)[a-z_]+/, path, "sample")
+
+        pipes =
+          case Phoenix.Router.route_info(SymmetryControlWeb.Router, method, sample_path, "localhost") do
+            %{pipe_through: list} when is_list(list) -> Enum.map(list, &Atom.to_string/1)
+            _ -> []
+          end
+
+        %{
+          method: method,
+          path: path,
+          pipe_through: pipes
+        }
       end
 
     File.write!(output, Jason.encode!(routes))

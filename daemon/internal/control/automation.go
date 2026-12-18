@@ -128,20 +128,25 @@ func (c *Client) ListPendingGddStageRequests(ctx context.Context, instanceToken 
 	var resp struct {
 		Requests []PendingGddStageRequest `json:"requests"`
 	}
-	if err := c.doJSON(ctx, http.MethodGet, path, nil, "", &resp, requestOptions{bearer: instanceToken}); err != nil {
+	if err := c.doJSON(ctx, http.MethodGet, path, nil, "gdd-pending-stage-requests-view", &resp, requestOptions{bearer: instanceToken}); err != nil {
 		return nil, err
 	}
 	return resp.Requests, nil
 }
 
 // FreezeGddRunSubject binds the frozen checkpoint OID onto an active implement/simplify run.
-func (c *Client) FreezeGddRunSubject(ctx context.Context, instanceToken, runID, subjectOID string) error {
-	body, err := json.Marshal(map[string]string{"subject_commit_oid": subjectOID})
+func (c *Client) FreezeGddRunSubject(ctx context.Context, instanceToken, runID, claimID string, generation, runtimeEpoch int64, subjectOID string) error {
+	body, err := json.Marshal(map[string]any{
+		"claim_id":           claimID,
+		"generation":         generation,
+		"runtime_epoch":      runtimeEpoch,
+		"subject_commit_oid": subjectOID,
+	})
 	if err != nil {
 		return err
 	}
 	path := "/api/v2/gdd/runs/" + url.PathEscape(runID) + "/freeze-subject"
-	return c.doJSON(ctx, http.MethodPost, path, body, "", nil, requestOptions{bearer: instanceToken, requestSchema: "gdd-freeze-subject-request"})
+	return c.doJSON(ctx, http.MethodPost, path, body, "gdd-freeze-subject-view", nil, requestOptions{bearer: instanceToken, requestSchema: "gdd-freeze-subject-request"})
 }
 
 // CreateGddIntent creates (or replays) a durable Mode 2 stage intent on Control.
@@ -178,7 +183,7 @@ func (c *Client) ListPendingPrReviewsWithPrefer(ctx context.Context, instanceTok
 	var resp struct {
 		Requests []PendingPrReview `json:"requests"`
 	}
-	if err := c.doJSON(ctx, http.MethodGet, path, nil, "", &resp, requestOptions{bearer: instanceToken}); err != nil {
+	if err := c.doJSON(ctx, http.MethodGet, path, nil, "pr-review-pending-view", &resp, requestOptions{bearer: instanceToken}); err != nil {
 		return nil, err
 	}
 	return resp.Requests, nil
@@ -202,7 +207,7 @@ func (c *Client) SubmitPrReviewReceipt(ctx context.Context, instanceToken, actio
 		return err
 	}
 	path := "/api/v2/receipts/pr-reviews/" + url.PathEscape(actionKey)
-	return c.doJSON(ctx, http.MethodPut, path, body, "", nil, requestOptions{bearer: instanceToken, requestSchema: "gdd-publication-result"})
+	return c.doJSON(ctx, http.MethodPut, path, body, "pr-review-receipt-ack", nil, requestOptions{bearer: instanceToken, requestSchema: "gdd-publication-result"})
 }
 
 // ListPendingGddIntents lists pending or reconcilable Mode 2 GDD stage intents for this instance.
@@ -214,7 +219,7 @@ func (c *Client) ListPendingGddIntents(ctx context.Context, instanceToken string
 	var resp struct {
 		Intents []GddIntentProjection `json:"intents"`
 	}
-	if err := c.doJSON(ctx, http.MethodGet, path, nil, "", &resp, requestOptions{bearer: instanceToken}); err != nil {
+	if err := c.doJSON(ctx, http.MethodGet, path, nil, "gdd-pending-intents-view", &resp, requestOptions{bearer: instanceToken}); err != nil {
 		return nil, err
 	}
 	return resp.Intents, nil
@@ -222,10 +227,13 @@ func (c *Client) ListPendingGddIntents(ctx context.Context, instanceToken string
 
 // AdmitGddIntent atomically admits one GDD stage intent for runID.
 // Destination is frozen immutably on CreateGddIntent and never overwritten on Admit (P1-05).
-func (c *Client) AdmitGddIntent(ctx context.Context, instanceToken, intentID, runID string) (*GddIntentProjection, error) {
+func (c *Client) AdmitGddIntent(ctx context.Context, instanceToken, intentID, runID, claimID string, generation, runtimeEpoch int64) (*GddIntentProjection, error) {
 	payload := map[string]any{
 		"schema_version": "symmetry.v2.gdd_intent_admit",
 		"run_id":         runID,
+		"claim_id":       claimID,
+		"generation":     generation,
+		"runtime_epoch":  runtimeEpoch,
 	}
 	body, err := json.Marshal(payload)
 	if err != nil {
@@ -248,7 +256,7 @@ func (c *Client) SubmitEffectReceipt(ctx context.Context, instanceToken, actionK
 	}
 	path := "/api/v2/receipts/effects/" + url.PathEscape(actionKey)
 	var ack ReceiptAck
-	if err := c.doJSON(ctx, http.MethodPut, path, body, "", &ack, requestOptions{bearer: instanceToken, requestSchema: receiptSchemaFor(body)}); err != nil {
+	if err := c.doJSON(ctx, http.MethodPut, path, body, "receipt-ack", &ack, requestOptions{bearer: instanceToken, requestSchema: receiptSchemaFor(body)}); err != nil {
 		return nil, err
 	}
 	return &ack, nil
@@ -262,7 +270,7 @@ func (c *Client) ReconcileGddIntent(ctx context.Context, instanceToken, intentID
 	}
 	path := "/api/v2/gdd/intents/" + url.PathEscape(intentID) + "/reconcile"
 	var intent GddIntentProjection
-	if err := c.doJSON(ctx, http.MethodPost, path, body, "", &intent, requestOptions{bearer: instanceToken, requestSchema: receiptSchemaFor(body)}); err != nil {
+	if err := c.doJSON(ctx, http.MethodPost, path, body, "gdd-reconciled-intent-view", &intent, requestOptions{bearer: instanceToken, requestSchema: receiptSchemaFor(body)}); err != nil {
 		return nil, err
 	}
 	return &intent, nil

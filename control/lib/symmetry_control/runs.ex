@@ -80,7 +80,7 @@ defmodule SymmetryControl.Runs do
             |> Map.put(:lease, lease)
             |> Fence.verify_lease_binding!()
             |> Fence.verify_lease_token!(credential)
-            |> Fence.verify_epoch!(body, :required)
+            |> Fence.verify_epoch!(body)
             |> Fence.verify_lease_window!(:grace)
 
             {status, r, approval_events} = settle(room, run, lease, locked_session_ids, transition_id, body, digest)
@@ -249,9 +249,10 @@ defmodule SymmetryControl.Runs do
 
         fence =
           fence
+          |> Fence.verify_identity!(attrs)
           |> Fence.verify_lease_binding!()
           |> Fence.verify_lease_token!(credential)
-          |> Fence.verify_epoch!(attrs, :required)
+          |> Fence.verify_epoch!(attrs)
 
         if DateTime.after?(Clock.now(), fence.lease.expires_at) do
           # P1-08: Lease expiry observed in the run lifecycle itself expires pending approvals
@@ -542,6 +543,7 @@ defmodule SymmetryControl.Runs do
 
   defp valid_fence?(%{"claim_id" => cid, "generation" => gen, "runtime_epoch" => epoch}),
     do: WriterLock.valid_fence?(cid, gen, epoch)
+
   defp valid_fence?(_fence), do: false
 
   @doc """

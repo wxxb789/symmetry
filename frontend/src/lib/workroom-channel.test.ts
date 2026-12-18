@@ -37,7 +37,7 @@ class FakeHost implements ChannelHost {
   }
 }
 
-const DRIVER: DriverState = { driver_user_id: "alice", driver_revision: 1, execution_mode: "gdd_auto", mode_generation: 1 };
+const DRIVER: DriverState = { driver_user_id: "alice", driver_revision: 1, execution_mode: "gdd", mode_generation: 1 };
 
 function event(seq: number, extra: Partial<RoomEvent> = {}): RoomEvent {
   return {
@@ -366,7 +366,7 @@ describe("WorkroomChannel commands", () => {
             else expect(channel.commands.get(id)).toBe(existing);
           } else {
             revision += 1;
-            const driver: DriverState = { ...DRIVER, driver_user_id: "bob", driver_revision: revision, execution_mode: "co_working" };
+            const driver: DriverState = { ...DRIVER, driver_user_id: "bob", driver_revision: revision, execution_mode: "interactive" };
             channel.commandAccepted({ client_msg_id: id, status: "accepted", driver, intent_outcome: step.outcome });
             if (existing === undefined || existing.status === "rejected") {
               expect(channel.driver).toBe(before);
@@ -790,7 +790,7 @@ describe("WorkroomChannel transport loss", () => {
 });
 
 describe("WorkroomChannel uncertain command outcomes", () => {
-  const driver: DriverState = { ...DRIVER, driver_user_id: "bob", driver_revision: 2, execution_mode: "co_working" };
+  const driver: DriverState = { ...DRIVER, driver_user_id: "bob", driver_revision: 2, execution_mode: "interactive" };
 
   it("marks a timed-out command unknown and retries it with its original payload", () => {
     const { channel } = live(1);
@@ -941,5 +941,55 @@ describe("WorkroomChannel Stage 3 R3 invariants (P1-05, P2-02, P2-03)", () => {
     channel.receiveTurnEnded(ref);
     expect(channel.activeTurns.size).toBe(0);
     expect(channel.revision).toBeGreaterThan(revBefore);
+  });
+
+  it("F4: handles token-delta reconnect reset, incarnation ordering, and invalidation", () => {
+    const ref = { run_id: "0193ad10-0000-7000-8000-0000000000f4", turn_id: "t-f4" };
+    const { channel } = live(1, { active_turns: [ref] });
+    const key = turnKey(ref.run_id, ref.turn_id);
+
+    // Incarnation 1 streams chunks 1 and 2
+    expect(
+      channel.receiveTokenDelta({ ...ref, chunk_seq: 1, text: "old-1 ", producer_incarnation: 1, reset: true }),
+    ).toBe("applied");
+    expect(
+      channel.receiveTokenDelta({ ...ref, chunk_seq: 2, text: "old-2", producer_incarnation: 1 }),
+    ).toBe("applied");
+    expect(channel.streamingBuffers.get(key)?.text).toBe("old-1 old-2");
+
+    // Producer reconnects: incarnation 2 restarts at chunk_seq 1 with reset: true
+    expect(
+      channel.receiveTokenDelta({ ...ref, chunk_seq: 1, text: "new-1 ", producer_incarnation: 2, reset: true }),
+    ).toBe("applied");
+    expect(channel.streamingBuffers.get(key)?.text).toBe("new-1 ");
+    expect(channel.streamingBuffers.get(key)?.lastChunkSeq).toBe(1);
+
+    // Late frame from stale incarnation 1 is dropped as duplicate
+    expect(
+      channel.receiveTokenDelta({ ...ref, chunk_seq: 3, text: "stale", producer_incarnation: 1 }),
+    ).toBe("duplicate");
+    expect(channel.streamingBuffers.get(key)?.text).toBe("new-1 ");
+
+    // Incarnation 2 continues normally
+    expect(
+      channel.receiveTokenDelta({ ...ref, chunk_seq: 2, text: "new-2", producer_incarnation: 2 }),
+    ).toBe("applied");
+    expect(channel.streamingBuffers.get(key)?.text).toBe("new-1 new-2");
+
+    // Post-settlement invalidation clears tentative text for the turn
+    expect(
+      channel.receiveTokenDelta({ ...ref, chunk_seq: 3, text: "", producer_incarnation: 2, invalidated: true }),
+    ).toBe("invalidated");
+    expect(channel.streamingBuffers.has(key)).toBe(false);
+  });
+
+  it("F4: marks stream incomplete when the very first chunk received while hidden has a gap", () => {
+    const ref = { run_id: "0193ad10-0000-7000-8000-0000000000f5", turn_id: "t-f4-hidden-gap" };
+    const { channel } = live(1, { active_turns: [ref] });
+    const key = turnKey(ref.run_id, ref.turn_id);
+    channel.setHidden(true);
+    expect(channel.receiveTokenDelta({ ...ref, chunk_seq: 3, text: "skipped-1-2", producer_incarnation: 1 })).toBe("gap");
+    channel.setHidden(false);
+    expect(channel.streamingBuffers.get(key)?.incomplete).toBe(true);
   });
 });

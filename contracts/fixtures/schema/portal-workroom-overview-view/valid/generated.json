@@ -10,7 +10,7 @@
   },
   "default_agent_profile": "a",
   "driver_revision": 1,
-  "execution_mode": "co_working",
+  "execution_mode": "interactive",
   "mode_generation": 1,
   "owned_instances": [],
   "pending_approvals": [],

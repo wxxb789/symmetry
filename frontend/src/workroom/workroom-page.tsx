@@ -21,7 +21,7 @@ const LENSES = [
 ] as const;
 type Lens = (typeof LENSES)[number]["value"];
 
-const MODE_LABEL = { co_working: "Co-working", gdd_auto: "GDD Auto", pr_review_auto: "PR Review Auto" } as const;
+const MODE_LABEL = { interactive: "Co-working", gdd: "GDD Auto", trigger: "PR Review Auto" } as const;
 
 export interface WorkroomMeta {
   readonly repo: string;
@@ -57,7 +57,7 @@ export function WorkroomPage(props: { readonly source: WorkroomSource; readonly 
   const driver = source.view.driver;
   const auto = createMemo(() => {
     const mode = driver()?.execution_mode;
-    return mode === "gdd_auto" || mode === "pr_review_auto";
+    return mode === "gdd" || mode === "trigger";
   });
   const pause = createMemo(() => source.view.commands().findLast((command) => command.kind === "pause_takeover"));
   const streamingActive = createMemo(() => source.view.activeTurnCount() > 0);
@@ -157,10 +157,10 @@ export function WorkroomPage(props: { readonly source: WorkroomSource; readonly 
                   "inline-flex h-7 items-center gap-xs rounded-sm bg-surface-float px-sm py-xs text-label-sm milled-bevel transition-colors duration-spring ease-spring hover:border-primary/40 hover:text-primary",
                   auto() ? "text-amber-ink" : "text-on-surface",
                 ]}
-                aria-label={`Execution mode: ${MODE_LABEL[driver()?.execution_mode ?? "co_working"]}`}
+                aria-label={`Execution mode: ${MODE_LABEL[driver()?.execution_mode ?? "interactive"]}`}
               >
                 <span class={["size-1.5 rounded-full", auto() ? "bg-amber jewel-amber" : "bg-primary jewel-sapphire breathe-pulse"]} aria-hidden="true" />
-                {MODE_LABEL[driver()?.execution_mode ?? "co_working"]}
+                {MODE_LABEL[driver()?.execution_mode ?? "interactive"]}
                 <span class="text-ink-secondary" aria-hidden="true">▾</span>
               </PopoverTrigger>
               <PopoverSurface align="end" class="w-72">
@@ -174,7 +174,7 @@ export function WorkroomPage(props: { readonly source: WorkroomSource; readonly 
                     <div class="flex items-center justify-between rounded-xs bg-surface px-sm py-xs">
                       <span class="text-on-surface">GDD Auto</span>
                       <span class="font-mono text-mono-xs text-ink-secondary">
-                        {driver()?.execution_mode === "gdd_auto"
+                        {driver()?.execution_mode === "gdd"
                           ? gddStage()
                             ? `${gddStage()?.stage ?? ""} (${gddStage()?.state ?? ""})`
                             : "active"
@@ -184,7 +184,7 @@ export function WorkroomPage(props: { readonly source: WorkroomSource; readonly 
                     <div class="flex items-center justify-between rounded-xs bg-surface px-sm py-xs">
                       <span class="text-on-surface">PR Review Auto</span>
                       <span class="font-mono text-mono-xs text-ink-secondary">
-                        {driver()?.execution_mode === "pr_review_auto" ? "active" : "idle"}
+                        {driver()?.execution_mode === "trigger" ? "active" : "idle"}
                       </span>
                     </div>
                   </div>

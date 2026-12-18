@@ -90,6 +90,13 @@ FROM workroom_cursors WHERE workroom_id = ?`, workroomID).Scan(
 // `won == true` may execute the command's side effect; any concurrent or restarted caller
 // receives `won == false` along with the existing durable state (`admitted`/`applied`/`rejected`/`unknown`).
 func (s *Store) AdmitCommandReceipt(ctx context.Context, runID string, commandSeq int64, commandID string) (won bool, existingState string, err error) {
+	return s.AdmitCommandReceiptWithFence(ctx, runID, commandSeq, commandID, "", 0, 0)
+}
+
+// AdmitCommandReceiptWithFence atomically claims execution ownership of `(run_id, command_seq, command_id)`
+// and persists the owning run's fence in the same transaction so crash-recovery / readonly replay
+// always retains the fence even if the daemon crashes before acknowledging.
+func (s *Store) AdmitCommandReceiptWithFence(ctx context.Context, runID string, commandSeq int64, commandID, claimID string, generation, runtimeEpoch int64) (won bool, existingState string, err error) {
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
 
@@ -100,9 +107,9 @@ func (s *Store) AdmitCommandReceipt(ctx context.Context, runID string, commandSe
 	defer func() { _ = tx.Rollback() }()
 
 	res, err := tx.ExecContext(ctx, `
-INSERT OR IGNORE INTO command_receipts (run_id, command_seq, command_id, state, applied_at)
-VALUES (?, ?, ?, 'admitted', ?)`,
-		runID, commandSeq, commandID, formatTime(time.Now().UTC()))
+INSERT OR IGNORE INTO command_receipts (run_id, command_seq, command_id, state, claim_id, generation, runtime_epoch, applied_at)
+VALUES (?, ?, ?, 'admitted', ?, ?, ?, ?)`,
+		runID, commandSeq, commandID, claimID, generation, runtimeEpoch, formatTime(time.Now().UTC()))
 	if err != nil {
 		return false, "", fmt.Errorf("admit command receipt: %w", classify(err))
 	}
@@ -184,6 +191,37 @@ SELECT command_id, state, applied_in_turn_id FROM command_receipts WHERE run_id 
 		return "", "", false, errors.New("command receipt id conflict")
 	}
 	return state, appliedTurnID, true, nil
+}
+
+// CommandReceiptFence returns the persisted RunFence for a command receipt or any
+// local worktree lock / release belonging to runID.
+func (s *Store) CommandReceiptFence(ctx context.Context, runID string) (string, int64, int64, bool) {
+	var claimID string
+	var generation, runtimeEpoch int64
+	err := s.readDB.QueryRowContext(ctx, `
+SELECT claim_id, generation, runtime_epoch
+FROM command_receipts
+WHERE run_id = ? AND claim_id != ''
+ORDER BY command_seq DESC LIMIT 1`, runID).Scan(&claimID, &generation, &runtimeEpoch)
+	if err == nil && claimID != "" {
+		return claimID, generation, runtimeEpoch, true
+	}
+	err = s.readDB.QueryRowContext(ctx, `
+SELECT claim_id, generation, runtime_epoch
+FROM local_worktree_locks
+WHERE owner_run_id = ? AND claim_id != '' LIMIT 1`, runID).Scan(&claimID, &generation, &runtimeEpoch)
+	if err == nil && claimID != "" {
+		return claimID, generation, runtimeEpoch, true
+	}
+	err = s.readDB.QueryRowContext(ctx, `
+SELECT claim_id, generation, runtime_epoch
+FROM worktree_releases
+WHERE owner_run_id = ? AND claim_id != ''
+ORDER BY proven_at DESC LIMIT 1`, runID).Scan(&claimID, &generation, &runtimeEpoch)
+	if err == nil && claimID != "" {
+		return claimID, generation, runtimeEpoch, true
+	}
+	return "", 0, 0, false
 }
 
 // RecordQuarantineTombstone durably persists a redacted `(workroom_id, event_seq)` tombstone

@@ -14,6 +14,7 @@ defmodule SymmetryControlWeb.Plugs.ProtocolVersion do
   import Plug.Conn
 
   alias SymmetryControl.Contracts
+  alias SymmetryControlWeb.Protocol
   alias SymmetryControlWeb.WireErrors
 
   @header "x-symmetry-protocol-version"
@@ -25,13 +26,20 @@ defmodule SymmetryControlWeb.Plugs.ProtocolVersion do
   def call(conn, _opts) do
     case get_req_header(conn, @header) do
       [] ->
-        conn
+        if version_required?(conn), do: reject(conn, "missing"), else: conn
 
       [version] ->
         if version == Contracts.protocol_version(), do: conn, else: reject(conn, version)
 
       versions ->
         reject(conn, Enum.join(versions, ","))
+    end
+  end
+
+  defp version_required?(conn) do
+    case Protocol.operation(conn) do
+      {:ok, %{"protocol_version_required" => true}} -> true
+      _ -> false
     end
   end
 

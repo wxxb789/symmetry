@@ -30,7 +30,16 @@ defmodule SymmetryControlWeb.GddController do
   def freeze_subject(conn, %{"run_id" => run_id}) do
     with {:ok, body} <- Protocol.decode(conn),
          {:ok, result} <-
-           Gdd.freeze_run_subject(run_id, conn.assigns.credential.instance_id, body["subject_commit_oid"]) do
+           Gdd.freeze_run_subject(
+             run_id,
+             conn.assigns.credential.instance_id,
+             body["subject_commit_oid"],
+             %{
+               claim_id: body["claim_id"],
+               generation: body["generation"],
+               runtime_epoch: body["runtime_epoch"]
+             }
+           ) do
       Protocol.json(conn, :ok, result)
     else
       {:error, code, message} -> WireErrors.malformed(conn, code, message)
@@ -55,7 +64,16 @@ defmodule SymmetryControlWeb.GddController do
   def admit(conn, %{"intent_id" => intent_id}) do
     with {:ok, body} <- Protocol.decode(conn),
          {:ok, intent, disposition} <-
-           Gdd.admit_intent(intent_id, conn.assigns.credential.instance_id, body["run_id"]) do
+           Gdd.admit_intent(
+             intent_id,
+             conn.assigns.credential.instance_id,
+             body["run_id"],
+             fence: %{
+               claim_id: body["claim_id"],
+               generation: body["generation"],
+               runtime_epoch: body["runtime_epoch"]
+             }
+           ) do
       admission_disposition =
         if disposition == :replay_readback_only, do: "replay_readback_only", else: "fresh"
 

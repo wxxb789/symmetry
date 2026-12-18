@@ -60,14 +60,19 @@ func TestRelayImportRollbackMarkerWriteFailurePreservesBackupAndFences(t *testin
 		body, _ := io.ReadAll(r.Body)
 		switch {
 		case r.Method == http.MethodGet && r.URL.Path == "/api/v2/relay-transfers/"+transferID:
-			_ = json.NewEncoder(w).Encode(control.RelayTransferGrant{
-				TransferID:         transferID,
-				TargetInstanceID:   testInstanceID,
-				State:              "consented",
-				Consented:          true,
-				CandidateOID:       cand.CandidateOID,
-				FileManifestSHA256: cand.ManifestSHA256,
-				ExpiresAt:          time.Now().UTC().Add(5 * time.Minute).Format(time.RFC3339),
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"transfer_id":              transferID,
+				"source_instance_id":       testInstanceID,
+				"source_worktree_id":       ctrlWT,
+				"source_local_worktree_id": destID.WorktreeID,
+				"target_instance_id":       testInstanceID,
+				"state":                    "consented",
+				"consented":                true,
+				"candidate_oid":            cand.CandidateOID,
+				"file_manifest_sha256":     cand.ManifestSHA256,
+				"manifest":                 map[string]any{},
+				"excluded_paths":           []string{},
+				"expires_at":               time.Now().UTC().Add(5 * time.Minute).Format("2006-01-02T15:04:05Z"),
 			})
 		case r.Method == http.MethodPut && strings.HasPrefix(r.URL.Path, "/api/v2/instances/"+testInstanceID+"/worktrees/"):
 			_ = json.NewEncoder(w).Encode(map[string]any{
@@ -100,6 +105,7 @@ func TestRelayImportRollbackMarkerWriteFailurePreservesBackupAndFences(t *testin
 					TransferID:               transferID,
 					State:                    "aborted",
 					VerifiedTargetWorktreeID: ctrlWT,
+					CandidateOID:             cand.CandidateOID,
 				})
 				return
 			}
@@ -107,6 +113,7 @@ func TestRelayImportRollbackMarkerWriteFailurePreservesBackupAndFences(t *testin
 				TransferID:               transferID,
 				State:                    "rolling_back",
 				VerifiedTargetWorktreeID: ctrlWT,
+				CandidateOID:             cand.CandidateOID,
 			})
 		default:
 			http.NotFound(w, r)
@@ -266,7 +273,7 @@ func TestDispatchOnlyQuarantineOrderingBeforeAndAfterDispatch(t *testing.T) {
 						TurnID:                     req.TurnID,
 						RedactionVersion:           &rv,
 						DispatchedRedactionVersion: &rv,
-						DispatchedAt:               time.Now().UTC().Format(time.RFC3339Nano),
+						DispatchedAt:               time.Now().UTC().Format("2006-01-02T15:04:05.000000Z"),
 						CanonicalSeedJSON:          string(seedJSON),
 						SeedSHA256:                 seedSHA,
 						ObservedRoomSeq:            0,
@@ -275,7 +282,7 @@ func TestDispatchOnlyQuarantineOrderingBeforeAndAfterDispatch(t *testing.T) {
 				}
 				_ = json.NewEncoder(w).Encode(control.StartTurnReceipt{RunID: runID, TurnID: req.TurnID})
 			case r.Method == http.MethodPut && r.URL.Path == "/api/v2/tasks/"+taskID+"/diff":
-				_ = json.NewEncoder(w).Encode(map[string]any{"ok": true})
+				_ = json.NewEncoder(w).Encode(map[string]any{"task_id": taskID, "diff": map[string]any{}})
 			case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/worktree-claims/release"):
 				_ = json.NewEncoder(w).Encode(map[string]any{
 					"schema_version":    "symmetry.v2.worktree_ack",

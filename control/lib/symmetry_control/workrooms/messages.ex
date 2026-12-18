@@ -321,7 +321,7 @@ defmodule SymmetryControl.Workrooms.Messages do
       result =
         Repo.transaction(fn ->
           # Canonical lock ordering: task -> room -> run -> request -> lease -> approval.
-          fence = Fence.lock_and_verify!(run_id, credential, attrs, epoch: :required)
+          fence = Fence.lock_and_verify!(run_id, credential, attrs)
           room = fence.room
           run = fence.run
           request = fence.request
@@ -505,7 +505,7 @@ defmodule SymmetryControl.Workrooms.Messages do
       result =
         Repo.transaction(fn ->
           # Canonical lock ordering: task -> room -> run -> request -> lease -> approval.
-          fence = Fence.lock_and_verify!(run_id, credential, attrs, epoch: :required)
+          fence = Fence.lock_and_verify!(run_id, credential, attrs)
           room = fence.room
           run = fence.run
           request = fence.request

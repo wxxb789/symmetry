@@ -215,6 +215,9 @@ defmodule SymmetryControl.Workrooms.Round2FixesTest do
     # is omitted, and MUST reject mismatched or non-active/non-last turns!
     assert {:error, :invalid_turn_id} =
              Command.acknowledge(ctx.room_a, run_cred, %{
+               claim_id: admitted["claim_id"],
+               generation: admitted["generation"],
+               runtime_epoch: admitted["runtime_epoch"],
                run_id: admitted["run_id"],
                command_id: Ecto.UUID.load!(cmd.id),
                command_seq: cmd.command_seq,
@@ -223,6 +226,9 @@ defmodule SymmetryControl.Workrooms.Round2FixesTest do
 
     assert {:error, :turn_mismatch} =
              Command.acknowledge(ctx.room_a, run_cred, %{
+               claim_id: admitted["claim_id"],
+               generation: admitted["generation"],
+               runtime_epoch: admitted["runtime_epoch"],
                run_id: admitted["run_id"],
                command_id: Ecto.UUID.load!(cmd.id),
                command_seq: cmd.command_seq,
@@ -246,6 +252,8 @@ defmodule SymmetryControl.Workrooms.Round2FixesTest do
     # Arbitrary turn_id MUST be rejected (cannot clear real active turn).
     assert {:error, :turn_not_active} =
              Messages.hold_stale_reply(ctx.room_a, r.run_id, run_credential(r), %{
+               claim_id: r.claim_id,
+               generation: r.generation,
                runtime_epoch: 0,
                turn_id: "fake-turn-id",
                body: "stale"
@@ -259,6 +267,8 @@ defmodule SymmetryControl.Workrooms.Round2FixesTest do
 
     assert {:error, :lease_expired} =
              Messages.hold_stale_reply(ctx.room_a, r.run_id, run_credential(r), %{
+               claim_id: r.claim_id,
+               generation: r.generation,
                runtime_epoch: 0,
                turn_id: turn.turn_id,
                body: "stale"
@@ -283,6 +293,8 @@ defmodule SymmetryControl.Workrooms.Round2FixesTest do
 
     {:ok, held} =
       Messages.hold_stale_reply(ctx.room_a, r.run_id, run_credential(r), %{
+        claim_id: r.claim_id,
+        generation: r.generation,
         runtime_epoch: 0,
         turn_id: turn.turn_id,
         body: "draft before secret"
@@ -343,6 +355,8 @@ defmodule SymmetryControl.Workrooms.Round2FixesTest do
 
     {:ok, approval} =
       Approvals.request(ctx.room_a, r.run_id, instance_credential(ctx.inst_a), %{
+        claim_id: r.claim_id,
+        generation: r.generation,
         runtime_epoch: 0,
         turn_id: turn.turn_id,
         payload: %{"tool" => "bash"}
@@ -376,6 +390,8 @@ defmodule SymmetryControl.Workrooms.Round2FixesTest do
     # MUST NOT silently settle a writer NO_REPLY!
     {:ok, unverified} =
       Messages.publish_reply(ctx.room_a, r.run_id, run_credential(r), %{
+        claim_id: r.claim_id,
+        generation: r.generation,
         runtime_epoch: 0,
         turn_id: turn.turn_id,
         body: "NO_REPLY",
@@ -400,6 +416,8 @@ defmodule SymmetryControl.Workrooms.Round2FixesTest do
 
     {:ok, unknown_ev} =
       Messages.publish_reply(ctx.room_a, r.run_id, run_credential(r), %{
+        claim_id: r.claim_id,
+        generation: r.generation,
         runtime_epoch: 0,
         turn_id: turn2.turn_id,
         body: "NO_REPLY",
@@ -427,6 +445,8 @@ defmodule SymmetryControl.Workrooms.Round2FixesTest do
 
     {:ok, clean} =
       Messages.publish_reply(ctx.room_a, r.run_id, run_credential(r), %{
+        claim_id: r.claim_id,
+        generation: r.generation,
         runtime_epoch: 0,
         turn_id: turn3.turn_id,
         body: "NO_REPLY",
@@ -633,6 +653,8 @@ defmodule SymmetryControl.Workrooms.Round2FixesTest do
 
     {:ok, approval} =
       Approvals.request(ctx.room_a, r.run_id, instance_credential(ctx.inst_a), %{
+        claim_id: r.claim_id,
+        generation: r.generation,
         runtime_epoch: 0,
         turn_id: turn.turn_id,
         payload: %{"tool" => "edit"}

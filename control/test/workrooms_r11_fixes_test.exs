@@ -46,6 +46,8 @@ defmodule SymmetryControl.Workrooms.R11FixesTest do
 
     assert {:ok, created_app} =
              Approvals.request(ctx.room_a, r_app.run_id, instance_credential(ctx.inst_a), %{
+               claim_id: r_app.claim_id,
+               generation: r_app.generation,
                runtime_epoch: 0,
                turn_id: t_app.turn_id,
                approval_id: app_id,
@@ -73,6 +75,8 @@ defmodule SymmetryControl.Workrooms.R11FixesTest do
 
     assert {:ok, replayed_expired} =
              Approvals.request(ctx.room_a, r_app.run_id, instance_credential(ctx.inst_a), %{
+               claim_id: r_app.claim_id,
+               generation: r_app.generation,
                runtime_epoch: 0,
                turn_id: t_app.turn_id,
                approval_id: app_id,
@@ -85,6 +89,8 @@ defmodule SymmetryControl.Workrooms.R11FixesTest do
 
     assert {:error, :idempotency_conflict} =
              Approvals.request(ctx.room_a, r_app.run_id, instance_credential(ctx.inst_a), %{
+               claim_id: r_app.claim_id,
+               generation: r_app.generation,
                runtime_epoch: 0,
                turn_id: t_app.turn_id,
                approval_id: app_id,
@@ -605,6 +611,8 @@ defmodule SymmetryControl.Workrooms.R11FixesTest do
 
     assert {:ok, receipt} =
              Messages.publish_reply(ctx.room_a, writer_run.run_id, run_credential(writer_run), %{
+               claim_id: writer_run.claim_id,
+               generation: writer_run.generation,
                runtime_epoch: 0,
                turn_id: t_mut.turn_id,
                body: "Turn process exited with error: exit status 1",
@@ -638,6 +646,8 @@ defmodule SymmetryControl.Workrooms.R11FixesTest do
 
     assert {:ok, clean_fail} =
              Messages.publish_reply(ctx.room_a, writer_run.run_id, run_credential(writer_run), %{
+               claim_id: writer_run.claim_id,
+               generation: writer_run.generation,
                runtime_epoch: 0,
                turn_id: t_clean_fail.turn_id,
                body: "Turn process exited with error: exit status 1",
@@ -673,6 +683,8 @@ defmodule SymmetryControl.Workrooms.R11FixesTest do
 
     assert {:ok, ro_fail} =
              Messages.publish_reply(ctx.room_a, ro_run.run_id, run_credential(ro_run), %{
+               claim_id: ro_run.claim_id,
+               generation: ro_run.generation,
                runtime_epoch: 0,
                turn_id: t_ro_fail.turn_id,
                body: "Turn process exited with error: exit status 1",

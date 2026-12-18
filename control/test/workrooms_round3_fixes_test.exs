@@ -266,16 +266,22 @@ defmodule SymmetryControl.Workrooms.Round3FixesTest do
       )
 
     {:ok, _reply, ch1} =
-      Phoenix.ChannelTest.join(sock1, "workroom:" <> ctx.room_a, %{"after_seq" => 0, "redaction_version" => 0})
+      Phoenix.ChannelTest.join(sock1, "workroom:" <> ctx.room_a, %{
+        "protocol_version" => "2.0.0",
+        "after_seq" => 0,
+        "redaction_version" => 0
+      })
 
     # Channel 1 claims chunk stream with server-owned producer lease.
     ref1 =
       push(ch1, "run:chunk", %{
+        "claim_id" => r.claim_id,
+        "generation" => r.generation,
+        "runtime_epoch" => 0,
         "run_id" => r.run_id,
         "turn_id" => turn.turn_id,
         "chunk_seq" => 1,
-        "text" => "part-1",
-        "producer_id" => "spoofable-shared-id"
+        "text" => "part-1"
       })
 
     assert_reply ref1, :ok
@@ -287,15 +293,21 @@ defmodule SymmetryControl.Workrooms.Round3FixesTest do
       )
 
     {:ok, _reply, ch2} =
-      Phoenix.ChannelTest.join(sock2, "workroom:" <> ctx.room_a, %{"after_seq" => 0, "redaction_version" => 0})
+      Phoenix.ChannelTest.join(sock2, "workroom:" <> ctx.room_a, %{
+        "protocol_version" => "2.0.0",
+        "after_seq" => 0,
+        "redaction_version" => 0
+      })
 
     spoof_ref =
       push(ch2, "run:chunk", %{
+        "claim_id" => r.claim_id,
+        "generation" => r.generation,
+        "runtime_epoch" => 0,
         "run_id" => r.run_id,
         "turn_id" => turn.turn_id,
         "chunk_seq" => 2,
-        "text" => "spoof",
-        "producer_id" => "spoofable-shared-id"
+        "text" => "spoof"
       })
 
     assert_reply spoof_ref, :error, %{error: "producer_mismatch"}
@@ -309,6 +321,9 @@ defmodule SymmetryControl.Workrooms.Round3FixesTest do
     # Reconnected Channel 2 can now resume cleanly at chunk_seq == 2 (last + 1)!
     resume_ref =
       push(ch2, "run:chunk", %{
+        "claim_id" => r.claim_id,
+        "generation" => r.generation,
+        "runtime_epoch" => 0,
         "run_id" => r.run_id,
         "turn_id" => turn.turn_id,
         "chunk_seq" => 2,
@@ -330,10 +345,17 @@ defmodule SymmetryControl.Workrooms.Round3FixesTest do
       )
 
     {:ok, _reply, ch3} =
-      Phoenix.ChannelTest.join(sock3, "workroom:" <> ctx.room_a, %{"after_seq" => 0, "redaction_version" => 0})
+      Phoenix.ChannelTest.join(sock3, "workroom:" <> ctx.room_a, %{
+        "protocol_version" => "2.0.0",
+        "after_seq" => 0,
+        "redaction_version" => 0
+      })
 
     reset_ref =
       push(ch3, "run:chunk", %{
+        "claim_id" => r.claim_id,
+        "generation" => r.generation,
+        "runtime_epoch" => 0,
         "run_id" => r.run_id,
         "turn_id" => turn.turn_id,
         "chunk_seq" => 1,
@@ -347,23 +369,29 @@ defmodule SymmetryControl.Workrooms.Round3FixesTest do
     # MUST be rejected by Phoenix BEFORE broadcast/ACK!
     oversized_ref =
       push(ch3, "run:chunk", %{
+        "claim_id" => r.claim_id,
+        "generation" => r.generation,
+        "runtime_epoch" => 0,
         "run_id" => r.run_id,
         "turn_id" => turn.turn_id,
         "chunk_seq" => 2,
         "text" => String.duplicate("x", 65_537)
       })
 
-    assert_reply oversized_ref, :error, %{error: "invalid_chunk"}
+    assert_reply oversized_ref, :error, %{error: "invalid_request"}
 
     huge_seq_ref =
       push(ch3, "run:chunk", %{
+        "claim_id" => r.claim_id,
+        "generation" => r.generation,
+        "runtime_epoch" => 0,
         "run_id" => r.run_id,
         "turn_id" => turn.turn_id,
         "chunk_seq" => 9_007_199_254_740_992,
         "text" => "bad-seq"
       })
 
-    assert_reply huge_seq_ref, :error, %{error: "invalid_chunk"}
+    assert_reply huge_seq_ref, :error, %{error: "invalid_request"}
   end
 
   test "P1-08: supervised ApprovalSweeper and run progress lifecycle expire pending approvals with zero Channels open",
@@ -374,6 +402,8 @@ defmodule SymmetryControl.Workrooms.Round3FixesTest do
 
     {:ok, approval} =
       Approvals.request(ctx.room_a, r.run_id, instance_credential(ctx.inst_a), %{
+        claim_id: r.claim_id,
+        generation: r.generation,
         runtime_epoch: 0,
         turn_id: turn.turn_id,
         payload: %{"tool" => "bash"}
@@ -409,6 +439,8 @@ defmodule SymmetryControl.Workrooms.Round3FixesTest do
 
     {:ok, approval2} =
       Approvals.request(ctx.room_a, r.run_id, instance_credential(ctx.inst_a), %{
+        claim_id: r.claim_id,
+        generation: r.generation,
         runtime_epoch: 0,
         turn_id: turn.turn_id,
         payload: %{"tool" => "edit"}
@@ -420,7 +452,11 @@ defmodule SymmetryControl.Workrooms.Round3FixesTest do
     )
 
     assert {:error, :lease_expired} =
-             Runs.record_progress(r.run_id, %{observed_room_seq: 0, runtime_epoch: 0}, run_credential(r))
+             Runs.record_progress(
+               r.run_id,
+               %{claim_id: r.claim_id, generation: r.generation, observed_room_seq: 0, runtime_epoch: 0},
+               run_credential(r)
+             )
 
     assert Repo.one!(
              from(a in "approval_requests",
@@ -471,7 +507,11 @@ defmodule SymmetryControl.Workrooms.Round3FixesTest do
       Phoenix.ChannelTest.connect(SymmetryControlWeb.UserSocket, %{}, connect_info: %{auth_token: grant.token})
 
     {:ok, _reply, _user_ch} =
-      Phoenix.ChannelTest.join(user_sock, "workroom:" <> ctx.room_a, %{"after_seq" => 0, "redaction_version" => 0})
+      Phoenix.ChannelTest.join(user_sock, "workroom:" <> ctx.room_a, %{
+        "protocol_version" => "2.0.0",
+        "after_seq" => 0,
+        "redaction_version" => 0
+      })
 
     head = String.duplicate("d", 40)
 
@@ -480,6 +520,9 @@ defmodule SymmetryControl.Workrooms.Round3FixesTest do
 
     {:ok, diff_res} =
       SnapshotRelay.report_diff_projection(ctx.task_a, instance_credential(ctx.inst_a), %{
+        "claim_id" => r.claim_id,
+        "generation" => r.generation,
+        "runtime_epoch" => 0,
         "run_id" => r.run_id,
         "worktree_id" => ctx.wt_a,
         "local_worktree_id" => local_wt_a,
@@ -723,10 +766,19 @@ defmodule SymmetryControl.Workrooms.Round3FixesTest do
 
     {:ok, _, socket} =
       subscribe_and_join(base_socket, SymmetryControlWeb.WorkroomChannel, "workroom:" <> ctx.room_a, %{
+        "protocol_version" => "2.0.0",
         "after_seq" => 0
       })
 
-    ref = push(socket, "run:turn_started", %{"run_id" => writer.run_id, "turn_id" => "turn-r4"})
+    ref =
+      push(socket, "run:turn_started", %{
+        "claim_id" => writer.claim_id,
+        "generation" => writer.generation,
+        "runtime_epoch" => 0,
+        "run_id" => writer.run_id,
+        "turn_id" => "turn-r4"
+      })
+
     assert_reply ref, :ok
     assert_push "run:turn_started", %{run_id: _, turn_id: "turn-r4", projection_version: turn_v}
     assert is_integer(turn_v) and turn_v > delta["projection"]["projection_version"]
@@ -762,7 +814,11 @@ defmodule SymmetryControl.Workrooms.Round3FixesTest do
     {:ok, user_sock} = connect(SymmetryControlWeb.UserSocket, %{}, connect_info: %{auth_token: grant.token})
 
     {:ok, _reply, user_ch} =
-      Phoenix.ChannelTest.join(user_sock, "workroom:" <> ctx.room_a, %{"after_seq" => 0, "redaction_version" => 0})
+      Phoenix.ChannelTest.join(user_sock, "workroom:" <> ctx.room_a, %{
+        "protocol_version" => "2.0.0",
+        "after_seq" => 0,
+        "redaction_version" => 0
+      })
 
     ref = push(user_ch, "room:get_switch", %{"switch_id" => switch_a})
 
@@ -785,10 +841,32 @@ defmodule SymmetryControl.Workrooms.Round3FixesTest do
     {:ok, run_sock} =
       connect(SymmetryControlWeb.UserSocket, %{"run_id" => writer.run_id}, connect_info: %{auth_token: ctx.inst_a_token})
 
-    {:ok, _, run_ch} = Phoenix.ChannelTest.join(run_sock, "workroom:" <> ctx.room_a, %{"after_seq" => 0})
-    ref = push(run_ch, "run:turn_started", %{"run_id" => writer.run_id, "turn_id" => "turn-stale"})
+    {:ok, _, run_ch} =
+      Phoenix.ChannelTest.join(run_sock, "workroom:" <> ctx.room_a, %{
+        "protocol_version" => "2.0.0",
+        "after_seq" => 0
+      })
+
+    ref =
+      push(run_ch, "run:turn_started", %{
+        "claim_id" => writer.claim_id,
+        "generation" => writer.generation,
+        "runtime_epoch" => 0,
+        "run_id" => writer.run_id,
+        "turn_id" => "turn-stale"
+      })
+
     assert_reply ref, :error, %{error: "turn_not_active"}
-    ref = push(run_ch, "run:turn_started", %{"run_id" => writer.run_id, "turn_id" => "turn-r5"})
+
+    ref =
+      push(run_ch, "run:turn_started", %{
+        "claim_id" => writer.claim_id,
+        "generation" => writer.generation,
+        "runtime_epoch" => 0,
+        "run_id" => writer.run_id,
+        "turn_id" => "turn-r5"
+      })
+
     assert_reply ref, :ok
     assert_push "run:turn_started", %{run_id: _, turn_id: "turn-r5", projection_version: turn_v}
     assert turn_v > snap["snapshot"]["projection_version"]
@@ -805,7 +883,11 @@ defmodule SymmetryControl.Workrooms.Round3FixesTest do
     {:ok, user_sock} = connect(SymmetryControlWeb.UserSocket, %{}, connect_info: %{auth_token: grant.token})
 
     {:ok, _reply, _user_ch} =
-      Phoenix.ChannelTest.join(user_sock, "workroom:" <> ctx.room_a, %{"after_seq" => 0, "redaction_version" => 0})
+      Phoenix.ChannelTest.join(user_sock, "workroom:" <> ctx.room_a, %{
+        "protocol_version" => "2.0.0",
+        "after_seq" => 0,
+        "redaction_version" => 0
+      })
 
     # Hold the room's projection lock so the W1 reporter commits, then waits inside `broadcast_diff`.
     <<lock_key::signed-64, _::binary>> = :crypto.hash(:sha256, "workroom_projection:" <> ctx.room_a)
@@ -829,6 +911,9 @@ defmodule SymmetryControl.Workrooms.Round3FixesTest do
     reporter =
       Task.async(fn ->
         SnapshotRelay.report_diff_projection(ctx.task_a, instance_credential(ctx.inst_a), %{
+          "claim_id" => r.claim_id,
+          "generation" => r.generation,
+          "runtime_epoch" => 0,
           "run_id" => r.run_id,
           "worktree_id" => ctx.wt_a,
           "local_worktree_id" => local_wt_a,

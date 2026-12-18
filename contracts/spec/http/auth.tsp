@@ -19,19 +19,19 @@ op authConfig(...ProtocolHeaders): AuthConfig;
 @extension("x-credential", "none")
 @extension("x-idempotency", "natural_key")
 @extension("x-body-cap-bytes", 1048576)
-op enrollInstance(...ProtocolHeaders, @body body: EnrollRequest): CreatedEnrollResponse;
+op enrollInstance(...ProtocolHeaders, @body body: EnrollRequest): CreatedEnrollResponse | EnrollResponse;
 
 @route("/api/v2/instances/{instance_id}/re-enroll")
 @post
 @extension("x-producer", "daemon")
-@extension("x-credential", "instance_token")
+@extension("x-credential", "none")
 @extension("x-idempotency", "natural_key")
 @extension("x-body-cap-bytes", 1048576)
 op reEnrollInstance(
   ...ProtocolHeaders,
   @path instance_id: Uuid,
   @body body: EnrollRequest,
-): CreatedEnrollResponse;
+): CreatedEnrollResponse | EnrollResponse;
 
 @route("/portal/api/auth/login/start")
 @post
@@ -39,7 +39,7 @@ op reEnrollInstance(
 @extension("x-credential", "none")
 @extension("x-idempotency", "natural_key")
 @extension("x-body-cap-bytes", 1048576)
-op loginStart(...ProtocolHeaders, @body body: LoginStartRequest): LoginStartResponse;
+op loginStart(...ProtocolHeaders, @body body: LoginStartRequest): CreatedLoginStartResponse;
 
 @route("/portal/api/auth/session")
 @post

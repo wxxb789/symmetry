@@ -1,0 +1,26 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://symmetry.dev/contracts/generated/schemas/run-fence-fields.schema.json",
+  "type": "object",
+  "properties": {
+    "claim_id": {
+      "$ref": "uuid.schema.json"
+    },
+    "generation": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 9007199254740991
+    },
+    "runtime_epoch": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991
+    }
+  },
+  "required": [
+    "claim_id",
+    "generation",
+    "runtime_epoch"
+  ],
+  "additionalProperties": false
+}

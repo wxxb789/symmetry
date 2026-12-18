@@ -1,4 +1,5 @@
 import { Presence, type Channel, type Socket } from "phoenix";
+import { PROTOCOL_VERSION } from "./protocol.ts";
 import { sharedPortalSocket } from "./workroom-socket.ts";
 
 export type FleetPresenceStatus = "connecting" | "live" | "disconnected";
@@ -41,7 +42,7 @@ export function connectFleetPresence(teamId: string, callbacks: FleetPresenceCal
     entry = undefined;
   }
   if (entry === undefined) {
-    const channel = socket.channel(topicKey, {});
+    const channel = socket.channel(topicKey, { protocol_version: PROTOCOL_VERSION });
     const presence = new Presence(channel);
     const created: SharedPresenceTopic = {
       socket,

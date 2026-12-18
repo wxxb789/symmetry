@@ -642,7 +642,10 @@ defmodule SymmetryControl.WebhooksTest do
         Credential.instance(inst, ctx.alice)
       )
 
-    {:ok, _, :admitted} = Gdd.admit_intent(intent.id, inst.id, pub_run.run_id)
+    {:ok, _, :admitted} =
+      Gdd.admit_intent(intent.id, inst.id, pub_run.run_id,
+        fence: %{claim_id: pub_run.claim_id, generation: pub_run.generation, runtime_epoch: 0}
+      )
 
     {:ok, _, :accepted} =
       record_intent_receipt(intent.id, inst.id, "succeeded", %{

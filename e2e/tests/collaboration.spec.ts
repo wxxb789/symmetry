@@ -57,7 +57,12 @@ export async function journeyDriverHandoff(
   check(overview.driverName === "Bob Example", `the driver name is ${String(overview.driverName)}, want Bob Example`);
 
   const stale = await alice.page.request.post(`${stack.origin}/api/v2/tasks/${encodeURIComponent(overview.taskId)}/driver`, {
-    headers: { origin: stack.origin, "x-symmetry-csrf": aliceAuth.csrfToken, "content-type": "application/json" },
+    headers: {
+      origin: stack.origin,
+      "x-symmetry-csrf": aliceAuth.csrfToken,
+      "x-symmetry-protocol-version": "2.0.0",
+      "content-type": "application/json",
+    },
     data: { expected_driver_user_id: aliceAuth.userId, expected_driver_revision: 1, client_command_id: crypto.randomUUID() },
   });
   check(stale.status() === 409, `a stale take_driver CAS answered ${String(stale.status())}, want 409`);

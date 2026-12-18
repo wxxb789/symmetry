@@ -75,6 +75,12 @@ defmodule SymmetryControlWeb.Protocol do
     end
   end
 
+  @doc "Resolves the manifest operation for a method and already-normalized path_info."
+  @spec operation_for(String.t(), [String.t()]) :: {:ok, operation()} | :error
+  def operation_for(method, path_info) when is_binary(method) and is_list(path_info) do
+    match_operation(method, path_info)
+  end
+
   @spec operation!(Plug.Conn.t()) :: operation()
   def operation!(%Plug.Conn{} = conn) do
     case operation(conn) do
@@ -107,6 +113,37 @@ defmodule SymmetryControlWeb.Protocol do
   end
 
   @doc """
+  Validates declared query parameters that carry a compiled schema (such as UUIDs,
+  SHA-256 digests, or enums) when present and non-empty.
+  """
+  @spec validate_query_params(operation(), map()) :: :ok | {:error, :invalid_param, map()}
+  def validate_query_params(operation, query_params) when is_map(query_params) do
+    operation
+    |> Map.get("parameters", [])
+    |> Enum.reduce_while(:ok, fn
+      %{"in" => "query", "name" => name, "schema" => schema}, :ok when is_binary(schema) ->
+        case Map.get(query_params, name) do
+          value when value in [nil, ""] ->
+            {:cont, :ok}
+
+          value when is_binary(value) ->
+            case Contracts.validate(schema, value, Settings.contracts_dir()) do
+              :ok -> {:cont, :ok}
+              {:error, _code, _detail} -> {:halt, {:error, :invalid_param, %{parameter: name}}}
+            end
+
+          _other ->
+            {:halt, {:error, :invalid_param, %{parameter: name}}}
+        end
+
+      _parameter, :ok ->
+        {:cont, :ok}
+    end)
+  end
+
+  def validate_query_params(_operation, _query_params), do: :ok
+
+  @doc """
   Decodes and validates the routed request body against the operation's compiled
   request schema. Operations that declare no body accept only an empty JSON object.
   """
@@ -116,8 +153,12 @@ defmodule SymmetryControlWeb.Protocol do
     body = conn.assigns[:raw_body] || ""
 
     case operation["request_schema"] do
-      nil -> decode_undeclared_body(body)
-      schema -> Contracts.decode(schema, body, Settings.contracts_dir())
+      nil ->
+        decode_undeclared_body(body)
+
+      schema ->
+        cap = operation["body_cap_bytes"] || 1_048_576
+        Contracts.decode(schema, body, Settings.contracts_dir(), max_bytes: cap)
     end
   end
 
@@ -251,7 +292,19 @@ defmodule SymmetryControlWeb.Protocol do
   if Mix.env() == :test do
     defp assert_response(conn, payload) do
       operation = operation!(conn)
-      schema = get_in(operation, ["response", "schema"])
+      declared = Map.get(operation, "responses", [])
+      matched = Enum.find(declared, fn entry -> entry["status"] == conn.status end)
+
+      if declared != [] and is_nil(matched) do
+        allowed = Enum.map_join(declared, ", ", &to_string(&1["status"]))
+
+        raise ResponseError,
+          message:
+            "#{operation["operation_id"]} returned undeclared HTTP status #{conn.status} " <>
+              "(declared: #{allowed})"
+      end
+
+      schema = (matched && matched["schema"]) || get_in(operation, ["response", "schema"])
 
       if is_binary(schema) and body?(payload) do
         case validate_roundtrip(schema, payload) do
@@ -333,7 +386,7 @@ defmodule SymmetryControlWeb.Protocol do
   defp check_protocol_version(payload) do
     case Map.get(payload, "protocol_version") do
       nil ->
-        :ok
+        {:error, :protocol_version_mismatch, "missing"}
 
       version ->
         if version == @protocol_version, do: :ok, else: {:error, :protocol_version_mismatch, describe(version)}

@@ -75,6 +75,7 @@ model RelayInviteRequest {
 
 @jsonSchema
 model GddFreezeSubjectRequest {
+  ...RunFenceFields;
   subject_commit_oid: GitOid;
 }
 
@@ -112,7 +113,20 @@ model ArchiveDreamRequest {
 
 @jsonSchema
 model WorkroomJoinRequest {
-  protocol_version?: ProtocolVersion;
+  protocol_version: ProtocolVersion;
+  @minValue(0)
+  @maxValue(9007199254740991)
+  after_seq?: int64;
+  @minValue(0)
+  @maxValue(9007199254740991)
+  redaction_version?: int64;
+}
+
+@jsonSchema
+model WorkroomPullCommandsRequest {}
+
+@jsonSchema
+model WorkroomPullEventsRequest {
   @minValue(0)
   @maxValue(9007199254740991)
   after_seq?: int64;
@@ -145,6 +159,7 @@ model WorkroomAdmitRequest {
 
 @jsonSchema
 model StartTurnRequest {
+  ...RunFenceFields;
   @minLength(1)
   @maxLength(256)
   turn_id: string;
@@ -158,49 +173,31 @@ model StartTurnRequest {
   @maxValue(9007199254740991)
   redaction_version: int64;
   dispatch_only?: boolean;
-  @minValue(0)
-  @maxValue(9007199254740991)
-  runtime_epoch: int64;
-  claim_id: Uuid;
-  @minValue(1)
-  @maxValue(9007199254740991)
-  generation: int64;
 }
 
 @jsonSchema
 model SteerAppliedRequest {
+  ...RunFenceFields;
   @minLength(1)
   @maxLength(256)
   turn_id: string;
   @minValue(1)
   @maxValue(9007199254740991)
   covered_room_seq: int64;
-  @minValue(0)
-  @maxValue(9007199254740991)
-  runtime_epoch: int64;
-  claim_id: Uuid;
-  @minValue(1)
-  @maxValue(9007199254740991)
-  generation: int64;
 }
 
 @jsonSchema
 model SteerUnappliedRequest {
+  ...RunFenceFields;
   @minLength(1)
   @maxLength(256)
   turn_id: string;
   status: "held" | "rejected" | "superseded" | "aborted";
-  @minValue(0)
-  @maxValue(9007199254740991)
-  runtime_epoch: int64;
-  claim_id: Uuid;
-  @minValue(1)
-  @maxValue(9007199254740991)
-  generation: int64;
 }
 
 @jsonSchema
 model RoomMessageRequest {
+  ...RunFenceFields;
   workroom_id: Uuid;
   @minLength(1)
   @maxLength(256)
@@ -209,13 +206,6 @@ model RoomMessageRequest {
   @maxLength(32768)
   body: string;
   silence_intent?: boolean;
-  claim_id: Uuid;
-  @minValue(1)
-  @maxValue(9007199254740991)
-  generation: int64;
-  @minValue(0)
-  @maxValue(9007199254740991)
-  runtime_epoch: int64;
   thread_id?: Uuid;
   @minValue(0)
   @maxValue(1000000)
@@ -241,6 +231,7 @@ model RoomMessageRequest {
 
 @jsonSchema
 model RoomHeldDraftRequest {
+  ...RunFenceFields;
   workroom_id: Uuid;
   @minLength(1)
   @maxLength(256)
@@ -251,13 +242,6 @@ model RoomHeldDraftRequest {
   @minValue(0)
   @maxValue(9007199254740991)
   observed_room_seq?: int64;
-  claim_id: Uuid;
-  @minValue(1)
-  @maxValue(9007199254740991)
-  generation: int64;
-  @minValue(0)
-  @maxValue(9007199254740991)
-  runtime_epoch: int64;
   @minLength(1)
   @maxLength(256)
   observed_native_session_id?: string;
@@ -267,6 +251,7 @@ model RoomHeldDraftRequest {
 
 @jsonSchema
 model ApprovalRequest {
+  ...RunFenceFields;
   workroom_id: Uuid;
   @minLength(1)
   @maxLength(256)
@@ -415,6 +400,7 @@ model RelayCompleteRequest {
 
 @jsonSchema
 model DiffProjectionRequest {
+  ...RunFenceFields;
   run_id: Uuid;
   worktree_id?: Uuid;
   @minLength(1)
@@ -496,28 +482,28 @@ model UpdatePlanItemRequest {
 
 @jsonSchema
 model RunChunk {
+  ...RunFenceFields;
   run_id: Uuid;
-  @maxLength(128)
-  producer_id?: string;
   @minLength(1)
   @maxLength(256)
   turn_id: string;
   @minValue(1)
-  @maxValue(9223372036854775807)
+  @maxValue(9007199254740991)
   chunk_seq: int64;
   @minLength(1)
-  @maxLength(1048576)
+  @maxLength(65536)
   text: string;
 }
 
 @jsonSchema
 model RunCommandAck {
+  ...RunFenceFields;
   run_id: Uuid;
   command_id: Uuid;
   @minValue(1)
   @maxValue(9007199254740991)
   command_seq: int64;
-  outcome?: "applied" | "rejected" | "unknown" | "unapplied" | "superseded" | "lost";
+  outcome?: "applied" | "rejected" | "unknown";
   turn_id?: string;
   @minLength(1)
   @maxLength(256)
@@ -545,6 +531,18 @@ model RunTokenDelta {
 
 @jsonSchema
 model RunTurnStarted {
+  ...RunFenceFields;
+  run_id: Uuid;
+  @minLength(1)
+  @maxLength(256)
+  turn_id: string;
+  @minValue(0)
+  @maxValue(9007199254740991)
+  projection_version?: int64;
+}
+
+@jsonSchema
+model RunTurnStartedBroadcast {
   run_id: Uuid;
   @minLength(1)
   @maxLength(256)
@@ -643,10 +641,13 @@ model FleetPresenceEntry {
 }
 
 @jsonSchema
-model FleetPresenceState {
-  @maxProperties(1024)
-  presences: unknown;
+model FleetPresenceMeta {
+  @maxItems(64)
+  metas: Record<unknown>[];
 }
+
+@jsonSchema
+model FleetPresenceState is Record<FleetPresenceMeta>;
 
 @jsonSchema
 model FleetPresenceDiff {

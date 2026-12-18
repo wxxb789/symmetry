@@ -147,6 +147,8 @@ defmodule SymmetryControl.Workrooms.MessagesTest do
 
     assert {:ok, receipt} =
              Messages.publish_reply(room, run.run_id, run_credential(run), %{
+               claim_id: run.claim_id,
+               generation: run.generation,
                runtime_epoch: 0,
                turn_id: turn.turn_id,
                body: "@claude_code and @pi pick this up"
@@ -175,6 +177,8 @@ defmodule SymmetryControl.Workrooms.MessagesTest do
 
     stale =
       Messages.publish_reply(room, run.run_id, run_credential(run), %{
+        claim_id: run.claim_id,
+        generation: run.generation,
         runtime_epoch: 0,
         turn_id: turn2.turn_id,
         body: "late",
@@ -196,6 +200,8 @@ defmodule SymmetryControl.Workrooms.MessagesTest do
 
     assert {:ok, receipt} =
              Messages.hold_stale_reply(room, run.run_id, run_credential(run), %{
+               claim_id: run.claim_id,
+               generation: run.generation,
                runtime_epoch: 0,
                turn_id: turn.turn_id,
                body: "I computed against the old room"
@@ -223,6 +229,8 @@ defmodule SymmetryControl.Workrooms.MessagesTest do
 
     assert {:ok, replay} =
              Messages.hold_stale_reply(room, run.run_id, run_credential(run), %{
+               claim_id: run.claim_id,
+               generation: run.generation,
                runtime_epoch: 0,
                turn_id: turn.turn_id,
                body: "I computed against the old room"
@@ -248,6 +256,8 @@ defmodule SymmetryControl.Workrooms.MessagesTest do
 
         assert {:ok, receipt} =
                  Messages.hold_stale_reply(room, run.run_id, run_credential(run), %{
+                   claim_id: run.claim_id,
+                   generation: run.generation,
                    runtime_epoch: 0,
                    turn_id: "turn-cap-#{attempt}",
                    body: "draft #{attempt}"
@@ -317,6 +327,8 @@ defmodule SymmetryControl.Workrooms.MessagesTest do
 
     assert {:ok, silent} =
              Messages.publish_reply(room, ro_run.run_id, run_credential(ro_run), %{
+               claim_id: ro_run.claim_id,
+               generation: ro_run.generation,
                runtime_epoch: 0,
                turn_id: ro_turn.turn_id,
                body: "  NO_REPLY  ",
@@ -333,6 +345,8 @@ defmodule SymmetryControl.Workrooms.MessagesTest do
 
     assert {:ok, ro_notice} =
              Messages.publish_reply(room, ro_run.run_id, run_credential(ro_run), %{
+               claim_id: ro_run.claim_id,
+               generation: ro_run.generation,
                runtime_epoch: 0,
                turn_id: ro_turn_unobs.turn_id,
                body: "NO_REPLY",
@@ -349,6 +363,8 @@ defmodule SymmetryControl.Workrooms.MessagesTest do
 
     assert {:ok, receipt} =
              Messages.publish_reply(room, writer_run.run_id, run_credential(writer_run), %{
+               claim_id: writer_run.claim_id,
+               generation: writer_run.generation,
                runtime_epoch: 0,
                turn_id: writer_turn.turn_id,
                body: "NO_REPLY",
@@ -368,6 +384,8 @@ defmodule SymmetryControl.Workrooms.MessagesTest do
 
     assert {:ok, r1} =
              Messages.hold_stale_reply(room, root_run.run_id, run_credential(root_run), %{
+               claim_id: root_run.claim_id,
+               generation: root_run.generation,
                runtime_epoch: 0,
                turn_id: "root-turn",
                body: "draft 1"

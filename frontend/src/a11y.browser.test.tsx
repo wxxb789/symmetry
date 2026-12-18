@@ -74,7 +74,7 @@ describe.each(THEMES)("axe-core WCAG 2.1 AA (%s)", (theme) => {
     await page.viewport(1600, 1000);
     document.documentElement.dataset["theme"] = theme;
     let source: WorkroomSource | undefined;
-    const driver = { driver_user_id: "u-bob", driver_revision: 3, execution_mode: "gdd_auto", mode_generation: 1 } as const;
+    const driver = { driver_user_id: "u-bob", driver_revision: 3, execution_mode: "gdd", mode_generation: 1 } as const;
     render(() => <FixtureWorkroom source={() => (source = createFixtureSource({ cutSeq: 60, windowSize: 60, driver }))} />);
     await settle(800);
     if (source === undefined) throw new Error("fixture source not created");

@@ -38,16 +38,21 @@ func TestTypedSendersPushContractValidEvents(t *testing.T) {
 	sender := &Sender{channel: channel, validator: validator}
 
 	if err := sender.RunChunk(context.Background(), gen.RunChunk{
+		ClaimId: "0193ad11-0000-7000-8000-000000000033", Generation: 1, RuntimeEpoch: 0,
 		RunId: "0193ad11-0000-7000-8000-000000000011", TurnId: "turn-1", ChunkSeq: 3, Text: "hello",
 	}); err != nil {
 		t.Fatalf("run:chunk: %v", err)
 	}
 	if err := sender.TurnStarted(context.Background(), gen.RunTurnStarted{
+		ClaimId: "0193ad11-0000-7000-8000-000000000033", Generation: 1, RuntimeEpoch: 0,
 		RunId: "0193ad11-0000-7000-8000-000000000011", TurnId: "turn-1",
 	}); err != nil {
 		t.Fatalf("run:turn_started: %v", err)
 	}
 	if err := sender.DiffUpdated(context.Background(), gen.DiffProjectionRequest{
+		ClaimId:         "0193ad11-0000-7000-8000-000000000033",
+		Generation:      1,
+		RuntimeEpoch:    0,
 		RunId:           "0193ad11-0000-7000-8000-000000000011",
 		LocalWorktreeId: "wt-1",
 		LaunchId:        "launch-1",

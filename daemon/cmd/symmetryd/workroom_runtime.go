@@ -47,6 +47,13 @@ func startWorkroomLiveRelay(
 		return ws.Dial(dialCtx, rawURL, protocols, headers)
 	}
 	client := workroom.NewClient(rt.enrollment.ControlURL, rt.token, workroomID, relay, dial)
+	client.RunFence = func(runID string) (string, int64, int64, bool) {
+		if c, g, e, ok := sink.RunFence(runID); ok {
+			return c, g, e, true
+		}
+		return rt.store.CommandReceiptFence(parentCtx, runID)
+	}
+	relay.SetRunFenceLookup(client.RunFence)
 	relay.SetTurnOutcomeCommandAcknowledger(client.AckCommandOutcomeForTurn)
 	// P1-01: Restrict command admission strictly to runs owned by THIS live process!
 	relay.SetCommandOwnershipChecker(sink.OwnsLiveRun)
@@ -443,13 +450,18 @@ func hashTreeReadOnly(rootDir string) (string, error) {
 func pushScrubbedDiffProjection(
 	ctx context.Context,
 	rt *daemonRuntime,
-	taskID, runID, worktreeID, localWorktreeID, launchID, receiptID string,
+	taskID, runID, claimID string,
+	generation, runtimeEpoch int64,
+	worktreeID, localWorktreeID, launchID, receiptID string,
 	snap agentswitch.GitSnapshot,
 ) error {
 	if strings.TrimSpace(runID) == "" {
 		return errors.New("diff projection requires non-empty writer run_id")
 	}
 	raw, err := json.Marshal(control.DiffProjectionRequest{
+		ClaimID:         strings.TrimSpace(claimID),
+		Generation:      generation,
+		RuntimeEpoch:    runtimeEpoch,
 		RunID:           strings.TrimSpace(runID),
 		WorktreeID:      strings.TrimSpace(worktreeID),
 		LocalWorktreeID: strings.TrimSpace(localWorktreeID),
@@ -551,7 +563,7 @@ func reconcilePendingWorktreeEvidence(ctx context.Context, rt *daemonRuntime, re
 		return empty, fmt.Errorf("capture pending worktree evidence for %s run %s: %w", fresh.WorktreeID, fresh.OwnerRunID, err)
 	}
 	if taskID != "" {
-		if err := pushScrubbedDiffProjection(ctx, rt, taskID, fresh.OwnerRunID, "", resolved.WorktreeID, fresh.LaunchID, fresh.ReceiptID, snap); err != nil {
+		if err := pushScrubbedDiffProjection(ctx, rt, taskID, fresh.OwnerRunID, fresh.ClaimID, fresh.Generation, fresh.RuntimeEpoch, "", resolved.WorktreeID, fresh.LaunchID, fresh.ReceiptID, snap); err != nil {
 			return snap, fmt.Errorf("push pending diff projection for task %s run %s: %w", taskID, fresh.OwnerRunID, err)
 		}
 	}
@@ -597,17 +609,20 @@ func runWorkroomDiff(ctx context.Context, args []string, stdout io.Writer) error
 
 	effLaunchID := strings.TrimSpace(*launchID)
 	effReceiptID := strings.TrimSpace(*receiptID)
-	if effLaunchID == "" || effReceiptID == "" {
-		if rel, rErr := rt.store.WorktreeReleaseFor(ctx, identity.WorktreeID, *runID); rErr == nil && rel != nil {
-			if effLaunchID == "" {
-				effLaunchID = strings.TrimSpace(rel.LaunchID)
-			}
-			if effReceiptID == "" {
-				effReceiptID = strings.TrimSpace(rel.ReceiptID)
-			}
+	var effClaimID string
+	var effGeneration, effRuntimeEpoch int64
+	if rel, rErr := rt.store.WorktreeReleaseFor(ctx, identity.WorktreeID, *runID); rErr == nil && rel != nil {
+		if effLaunchID == "" {
+			effLaunchID = strings.TrimSpace(rel.LaunchID)
 		}
+		if effReceiptID == "" {
+			effReceiptID = strings.TrimSpace(rel.ReceiptID)
+		}
+		effClaimID = strings.TrimSpace(rel.ClaimID)
+		effGeneration = rel.Generation
+		effRuntimeEpoch = rel.RuntimeEpoch
 	}
-	if effLaunchID == "" || effReceiptID == "" {
+	if effLaunchID == "" || effReceiptID == "" || effClaimID == "" {
 		if lock, ok, lErr := rt.store.WorktreeLockFor(ctx, identity.WorktreeID); lErr == nil && ok && lock.OwnerRunID == *runID {
 			if effLaunchID == "" {
 				effLaunchID = strings.TrimSpace(lock.LaunchID)
@@ -615,17 +630,25 @@ func runWorkroomDiff(ctx context.Context, args []string, stdout io.Writer) error
 			if effReceiptID == "" {
 				effReceiptID = strings.TrimSpace(lock.ReceiptID)
 			}
+			if effClaimID == "" {
+				effClaimID = strings.TrimSpace(lock.ClaimID)
+				effGeneration = lock.Generation
+				effRuntimeEpoch = lock.RuntimeEpoch
+			}
 		}
 	}
 	if effLaunchID == "" || effReceiptID == "" {
 		return errors.New("workroom diff requires --launch-id and --receipt-id (or a matching local SQLite claim/release)")
+	}
+	if effClaimID == "" {
+		return errors.New("workroom diff requires a matching local SQLite claim or release fence for --run")
 	}
 
 	snap, err := agentswitch.GitStatus(ctx, identity.Toplevel)
 	if err != nil {
 		return err
 	}
-	if err := pushScrubbedDiffProjection(ctx, rt, *taskID, *runID, *worktreeID, identity.WorktreeID, effLaunchID, effReceiptID, snap); err != nil {
+	if err := pushScrubbedDiffProjection(ctx, rt, *taskID, *runID, effClaimID, effGeneration, effRuntimeEpoch, *worktreeID, identity.WorktreeID, effLaunchID, effReceiptID, snap); err != nil {
 		return err
 	}
 	return writeJSON(stdout, map[string]any{
@@ -806,6 +829,9 @@ func scrubbedLiveDiffProjection(
 	diffStat := snapshot.DiffStat
 	patchPreview := snapshot.PatchPreview
 	projection := gen.DiffProjectionRequest{
+		ClaimId:            admitted.ClaimID,
+		Generation:         admitted.Generation,
+		RuntimeEpoch:       admitted.RuntimeEpoch,
 		RunId:              admitted.RunID,
 		WorktreeId:         &physical,
 		PhysicalWorktreeId: &physical,

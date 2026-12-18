@@ -94,6 +94,7 @@ op showSwitchHandoff(...ProtocolHeaders, @path switch_id: Uuid): WorkroomSwitchH
 @extension("x-body-cap-bytes", 1048576)
 op completeSwitch(
   ...ProtocolHeaders,
+  ...OptionalIdempotencyHeader,
   @path switch_id: Uuid,
   @body body: SwitchCompletion,
 ): WorkroomSwitchCompletionReceipt;

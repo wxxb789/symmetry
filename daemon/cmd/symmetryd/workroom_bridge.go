@@ -105,6 +105,9 @@ type supervisedTurnBridge struct {
 	turnID               string
 	workroomID           string
 	runToken             string
+	claimID              string
+	generation           int64
+	runtimeEpoch         int64
 	streamAdapter        harness.Adapter
 	knownAdapter         bool
 	trustedProvider      bool
@@ -190,6 +193,14 @@ func newSupervisedTurnBridge(
 
 // BindExpectedSeed registers the authoritative `(seed_room_seq, seed_sha256)` expected on
 // adapter/child consumption acknowledgement before StartTurn (P1-03).
+func (b *supervisedTurnBridge) BindFence(claimID string, generation, runtimeEpoch int64) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.claimID = claimID
+	b.generation = generation
+	b.runtimeEpoch = runtimeEpoch
+}
+
 func (b *supervisedTurnBridge) BindExpectedSeed(seedRoomSeq int64, seedSHA string) {
 	b.mu.Lock()
 	b.seedRoomSeq = seedRoomSeq
@@ -469,10 +480,13 @@ func (b *supervisedTurnBridge) registerAndBridgeApproval(
 			}
 		}
 		receipt, reqErr := b.rt.client.RequestApproval(ctx, b.runToken, b.runID, control.ApprovalRequestBody{
-			WorkroomID: b.workroomID,
-			TurnID:     b.turnID,
-			ApprovalID: controlApprovalID,
-			Payload:    promptPayload,
+			ClaimID:      b.claimID,
+			Generation:   b.generation,
+			RuntimeEpoch: b.runtimeEpoch,
+			WorkroomID:   b.workroomID,
+			TurnID:       b.turnID,
+			ApprovalID:   controlApprovalID,
+			Payload:      promptPayload,
 		})
 		// P1-08: On an ambiguous approval POST error (network timeout / EOF / 5xx where Control
 		// may have already committed the prompt and emitted `approval_state`), reconcile against
@@ -491,10 +505,13 @@ func (b *supervisedTurnBridge) registerAndBridgeApproval(
 					return
 				}
 				receipt, reqErr = b.rt.client.RequestApproval(ctx, b.runToken, b.runID, control.ApprovalRequestBody{
-					WorkroomID: b.workroomID,
-					TurnID:     b.turnID,
-					ApprovalID: controlApprovalID,
-					Payload:    promptPayload,
+					ClaimID:      b.claimID,
+					Generation:   b.generation,
+					RuntimeEpoch: b.runtimeEpoch,
+					WorkroomID:   b.workroomID,
+					TurnID:       b.turnID,
+					ApprovalID:   controlApprovalID,
+					Payload:      promptPayload,
 				})
 			}
 			if reqErr != nil && control.IsAmbiguous(reqErr) {

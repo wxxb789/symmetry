@@ -122,6 +122,15 @@ CREATE TABLE IF NOT EXISTS external_effect_journals (
 		return err
 	}
 	for _, col := range []struct{ name, def string }{
+		{"claim_id", "TEXT NOT NULL DEFAULT ''"},
+		{"generation", "INTEGER NOT NULL DEFAULT 0"},
+		{"runtime_epoch", "INTEGER NOT NULL DEFAULT 0"},
+	} {
+		if err := s.ensureColumn(ctx, "command_receipts", col.name, col.def); err != nil {
+			return err
+		}
+	}
+	for _, col := range []struct{ name, def string }{
 		{"local_worktree_id", "TEXT NOT NULL DEFAULT ''"},
 		{"control_worktree_id", "TEXT NOT NULL DEFAULT ''"},
 		{"from_run_id", "TEXT NOT NULL DEFAULT ''"},

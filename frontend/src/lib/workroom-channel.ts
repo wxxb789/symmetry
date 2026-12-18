@@ -1,4 +1,4 @@
-import { HiddenBuffers } from "./hidden-buffers.ts";
+import { evaluateChunkTransition, HiddenBuffers, turnKey, type DeltaOutcome, type StreamBuffer, type TurnKey } from "./hidden-buffers.ts";
 import { jsonByteSize, LruSet } from "./lru.ts";
 import {
   applyApprovalStateEvent,
@@ -44,8 +44,7 @@ const JOIN_BUFFER_CAP = 1024;
 /** Per-entry bookkeeping on top of the serialized size (entry object, keys, row model). */
 const ENTRY_OVERHEAD_BYTES = 64;
 
-export type TurnKey = string;
-export const turnKey = (runId: string, turnId: string): TurnKey => `${runId}:${turnId}`;
+export { turnKey, type DeltaOutcome, type StreamBuffer, type TurnKey };
 
 export type TimelineEntry =
   | { readonly type: "event"; readonly key: string; readonly seq: number; readonly event: RoomEvent; readonly bytes: number }
@@ -72,16 +71,6 @@ export interface CommandEntry {
 
 export type { SwitchProgressEntry };
 
-export interface StreamBuffer {
-  readonly key: TurnKey;
-  readonly runId: string;
-  readonly turnId: string;
-  text: string;
-  lastChunkSeq: number;
-  /** A chunk was lost; the text stops at the gap until the turn's final room event replaces it. */
-  incomplete: boolean;
-}
-
 export interface ChannelHost {
   /** Join (or rejoin) `workroom:<id>` with these parameters; the reply goes to `applyJoinReply`. */
   join(afterSeq: number, redactionVersion: number): void;
@@ -106,8 +95,6 @@ export interface HistoryTicket {
  * redaction version), so its payloads may predate a quarantine; request it again.
  */
 export type HistoryOutcome = "applied" | "ignored" | "stale" | "refetch";
-
-export type DeltaOutcome = "applied" | "coalesced" | "duplicate" | "inactive" | "finalized" | "overflow" | "buffered" | "gap";
 
 type JoinBuffered =
   | { readonly t: "frame"; readonly frame: SequencedFrame }
@@ -398,6 +385,17 @@ export class WorkroomChannel {
       return "buffered";
     }
     const key = turnKey(delta.run_id, delta.turn_id);
+    const inc = delta.producer_incarnation ?? 0;
+    if (delta.invalidated === true) {
+      const currentInc = Math.max(this.streamingBuffers.get(key)?.incarnation ?? 0, this.hiddenBuffers.incarnationOf(key));
+      if (inc > 0 && currentInc > 0 && inc < currentInc) return "duplicate";
+      const hadVisible = this.streamingBuffers.delete(key);
+      this.hiddenBuffers.drop(key);
+      this.dirtyStreams.delete(key);
+      const wasActive = this.activeTurns.delete(key);
+      if (hadVisible || wasActive) this.revision += 1;
+      return "invalidated";
+    }
     if (this.finalizedTurns.has(key)) return "finalized";
     if (!this.activeTurns.has(key)) return "inactive";
     if (this.hidden) {
@@ -407,14 +405,13 @@ export class WorkroomChannel {
       return outcome;
     }
     const buffer = this.streamingBuffers.get(key);
-    const last = buffer?.lastChunkSeq ?? 0;
-    if (delta.chunk_seq <= last) return "duplicate";
-    if (buffer?.incomplete === true) return "gap";
-    if (delta.chunk_seq !== last + 1) {
+    const transition = evaluateChunkTransition(delta, buffer?.lastChunkSeq ?? 0, buffer?.incarnation ?? 0, buffer?.incomplete === true);
+    if (transition.action === "duplicate") return "duplicate";
+    if (transition.action === "gap") {
       this.markIncomplete(key, delta.run_id, delta.turn_id);
       return "gap";
     }
-    this.appendStreamText(key, delta.run_id, delta.turn_id, delta.text, delta.chunk_seq);
+    this.writeStreamText(key, delta.run_id, delta.turn_id, delta.text, delta.chunk_seq, transition.nextInc, transition.reset);
     return "applied";
   }
 
@@ -442,8 +439,20 @@ export class WorkroomChannel {
     }
     for (const [key, hiddenBuffer] of buffers) {
       if (!this.activeTurns.has(key) || this.finalizedTurns.has(key)) continue;
-      if (hiddenBuffer.chunks.length > 0 || hiddenBuffer.lastChunkSeq > (this.streamingBuffers.get(key)?.lastChunkSeq ?? 0)) {
-        this.appendStreamText(key, hiddenBuffer.runId, hiddenBuffer.turnId, hiddenBuffer.chunks.join(""), hiddenBuffer.lastChunkSeq);
+      const shouldWrite =
+        hiddenBuffer.reset ||
+        hiddenBuffer.chunks.length > 0 ||
+        hiddenBuffer.lastChunkSeq > (this.streamingBuffers.get(key)?.lastChunkSeq ?? 0);
+      if (shouldWrite) {
+        this.writeStreamText(
+          key,
+          hiddenBuffer.runId,
+          hiddenBuffer.turnId,
+          hiddenBuffer.chunks.join(""),
+          hiddenBuffer.lastChunkSeq,
+          hiddenBuffer.incarnation,
+          hiddenBuffer.reset,
+        );
       }
       if (hiddenBuffer.incomplete) this.markIncomplete(key, hiddenBuffer.runId, hiddenBuffer.turnId);
     }
@@ -877,7 +886,7 @@ export class WorkroomChannel {
       this.approvalsSeq = event.seq;
       this.pendingApprovals = applyApprovalStateEvent(this.pendingApprovals, event);
     }
-    const driver = driverOf(event, this.driver?.execution_mode ?? "co_working");
+    const driver = driverOf(event, this.driver?.execution_mode ?? "interactive");
     if (driver !== null) this.adoptDriver(driver);
   }
 
@@ -943,20 +952,28 @@ export class WorkroomChannel {
   private streamBuffer(key: TurnKey, runId: string, turnId: string): StreamBuffer {
     let buffer = this.streamingBuffers.get(key);
     if (buffer === undefined) {
-      buffer = { key, runId, turnId, text: "", lastChunkSeq: 0, incomplete: false };
+      buffer = { key, runId, turnId, text: "", lastChunkSeq: 0, incarnation: 0, incomplete: false };
       this.streamingBuffers.set(key, buffer);
       this.revision += 1;
     }
     return buffer;
   }
 
-  private appendStreamText(key: TurnKey, runId: string, turnId: string, text: string, chunkSeq: number): void {
+  private writeStreamText(key: TurnKey, runId: string, turnId: string, text: string, chunkSeq: number, incarnation: number, reset: boolean): void {
     const buffer = this.streamBuffer(key, runId, turnId);
-    buffer.text += text;
+    if (reset) {
+      const wasIncomplete = buffer.incomplete;
+      buffer.text = text;
+      buffer.incarnation = incarnation;
+      buffer.incomplete = false;
+      if (wasIncomplete) this.revision += 1;
+    } else {
+      buffer.text += text;
+      if (incarnation > buffer.incarnation) buffer.incarnation = incarnation;
+    }
     buffer.lastChunkSeq = chunkSeq;
     this.dirtyStreams.add(key);
   }
-
   private markIncomplete(key: TurnKey, runId: string, turnId: string): void {
     const buffer = this.streamBuffer(key, runId, turnId);
     if (buffer.incomplete) return;

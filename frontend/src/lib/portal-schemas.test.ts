@@ -95,7 +95,7 @@ describe("portal-schemas & contract decoders", () => {
       }),
     );
     expect(board.ok).toBe(true);
-    if (board.ok) expect(board.data.tasks[0]?.execution_mode).toBe("co_working");
+    if (board.ok) expect(board.data.tasks[0]?.execution_mode).toBe("interactive");
 
     // P1-03: Real Control session_turns detail response shape (with user_id & incarnation_seq)
     const detail = decodeWire(

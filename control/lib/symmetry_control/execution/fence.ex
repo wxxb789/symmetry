@@ -69,10 +69,9 @@ defmodule SymmetryControl.Execution.Fence do
   @doc """
   Locks the canonical chain and verifies the whole fence for a mutating run call.
 
-  `attrs` must carry the mandatory `:runtime_epoch`; `:claim_id` and `:generation`
-  are verified when present and default to the locked run's values otherwise.
-  Options: `:window` (`:live` default, `:grace` for late terminal settlement, `:none`)
-  and `:epoch` (`:required` default, `:optional`).
+  `attrs` must carry the mandatory `(claim_id, generation, runtime_epoch)` fence fields;
+  there are no defaults or optional epochs.
+  Options: `:window` (`:live` default, `:grace` for late terminal settlement, `:none`).
   """
   @spec lock_and_verify!(String.t(), Credential.t(), map(), keyword()) :: t()
   def lock_and_verify!(run_id, credential, attrs, opts \\ []) do
@@ -83,7 +82,7 @@ defmodule SymmetryControl.Execution.Fence do
     |> verify_lease_binding!()
     |> verify_lease_window!(Keyword.get(opts, :window, :live))
     |> verify_lease_token!(credential)
-    |> verify_epoch!(attrs, Keyword.get(opts, :epoch, :required))
+    |> verify_epoch!(attrs)
   end
 
   @doc "Locks `task -> workroom -> run -> execution_request -> lease` and checks run ownership."
@@ -125,12 +124,46 @@ defmodule SymmetryControl.Execution.Fence do
   @doc "Verifies claim id, generation, request generation, and request binding."
   @spec verify_identity!(t(), map()) :: t()
   def verify_identity!(%__MODULE__{run: run, request: request} = fence, attrs) do
-    claim_id = attr(attrs, :claim_id, run.claim_id)
-    generation = attr(attrs, :generation, run.generation)
+    claim_id = attr(attrs, :claim_id, nil)
+    generation = attr(attrs, :generation, nil)
 
     cond do
-      claim_id != run.claim_id -> Repo.rollback(:ownership_lost)
-      generation != run.generation -> Repo.rollback(:ownership_lost)
+      not is_binary(claim_id) or claim_id != run.claim_id -> Repo.rollback(:ownership_lost)
+      not is_integer(generation) or generation != run.generation -> Repo.rollback(:ownership_lost)
+      request.current_generation != run.generation -> Repo.rollback(:ownership_lost)
+      run.execution_request_id != request.id -> Repo.rollback(:ownership_lost)
+      true -> fence
+    end
+  end
+
+  @doc """
+  Pure predicate checking that `attrs` carries the exact `(claim_id, generation, runtime_epoch)`
+  fence matching `run` and `lease` (with `lease.claim_id == run.claim_id`).
+  """
+  @spec matches?(map(), map() | nil, map() | nil) :: boolean()
+  def matches?(run, lease, attrs) when is_map(run) and is_map(lease) and is_map(attrs) do
+    claim_id = attr(attrs, :claim_id, nil)
+    generation = attr(attrs, :generation, nil)
+    runtime_epoch = attr(attrs, :runtime_epoch, nil)
+    run_claim_id = UUID.string(run.claim_id)
+    lease_claim_id = UUID.string(lease.claim_id)
+
+    is_binary(run_claim_id) and lease_claim_id == run_claim_id and
+      is_binary(claim_id) and claim_id == run_claim_id and
+      is_integer(generation) and generation == run.generation and
+      is_integer(lease.runtime_epoch) and lease.runtime_epoch >= 0 and
+      is_integer(runtime_epoch) and runtime_epoch == lease.runtime_epoch
+  end
+
+  def matches?(_run, _lease, _attrs), do: false
+
+  @doc """
+  Verifies request-to-run generation binding on server-internal paths where the run
+  was already bound to the intent (e.g. GDD effect-receipt replay after admission).
+  """
+  @spec verify_request_binding!(t()) :: t()
+  def verify_request_binding!(%__MODULE__{run: run, request: request} = fence) do
+    cond do
       request.current_generation != run.generation -> Repo.rollback(:ownership_lost)
       run.execution_request_id != request.id -> Repo.rollback(:ownership_lost)
       true -> fence
@@ -174,14 +207,13 @@ defmodule SymmetryControl.Execution.Fence do
   def verify_lease_token!(fence, _credential), do: fence
 
   @doc "Requires an integer lease `runtime_epoch` matching the caller's fence."
-  @spec verify_epoch!(t(), map(), :required | :optional) :: t()
-  def verify_epoch!(%__MODULE__{lease: lease} = fence, attrs, requiredness) do
+  @spec verify_epoch!(t(), map()) :: t()
+  def verify_epoch!(%__MODULE__{lease: lease} = fence, attrs) do
     expected = attr(attrs, :runtime_epoch, nil)
 
     cond do
       not is_integer(lease.runtime_epoch) or lease.runtime_epoch < 0 -> Repo.rollback(:ownership_lost)
-      is_integer(expected) and expected != lease.runtime_epoch -> Repo.rollback(:ownership_lost)
-      requiredness == :required and not is_integer(expected) -> Repo.rollback(:ownership_lost)
+      not is_integer(expected) or expected != lease.runtime_epoch -> Repo.rollback(:ownership_lost)
       true -> fence
     end
   end
@@ -246,20 +278,23 @@ defmodule SymmetryControl.Execution.Fence do
 
   defp verify_stream_lease_token(lease, %Credential{kind: :run_token, raw_token: raw_token}) do
     valid? = is_binary(raw_token) and is_binary(lease.lease_token_sha256) and lease.lease_token_sha256 != ""
-    if valid? and Token.secure_compare(lease.lease_token_sha256, Token.hash(raw_token)), do: :ok, else: {:error, :unauthorized}
+
+    if valid? and Token.secure_compare(lease.lease_token_sha256, Token.hash(raw_token)),
+      do: :ok,
+      else: {:error, :unauthorized}
   end
 
   defp verify_stream_lease_token(_lease, _credential), do: :ok
 
   defp verify_stream_binding(run, lease, opts) do
     turn_id = Keyword.get(opts, :turn_id)
-    claim_bound? = lease.claim_id == run.claim_id
+    fence_attrs = Keyword.get(opts, :fence)
     live? = DateTime.after?(lease.expires_at, Clock.now())
     state? = run.state in @active_states
     turn? = is_nil(turn_id) or run.active_turn_id == turn_id
 
     cond do
-      not claim_bound? -> {:error, :ownership_lost}
+      not matches?(run, lease, fence_attrs) -> {:error, :ownership_lost}
       not live? -> {:error, :lease_expired}
       not state? -> {:error, :turn_not_active}
       not turn? -> {:error, :turn_not_active}
