@@ -195,7 +195,7 @@ Toolchain and CI boundary: one `bun run .harness/check.ts --group formal` entryp
 ```text
 0032 (single path per transition, room state_version, per-turn preview authorization, thin browser projection, typed carriers)
   └──► 0033a (Quint foundation + formal gate, proven on the Run Fence)
-         └──► 0033b (Writer Lock, Agent Switch; I1, I4)
+         └──► 0033b (Writer Lock, Agent Switch; I1, I4; release-time gate with zero runtime tax)
                 └──► 0034a (steer settlement, observed_room_seq freshness, held drafts; I3)
                        └──► 0034b (epochs, targeting, hop budget; I2)
                               └──► 0034c (room sync, Sequence Tombstones, redaction non-leakage)
