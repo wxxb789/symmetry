@@ -2,7 +2,7 @@
 
 Status: superseded
 
-Superseded on 2026-12-19, before execution, by [Goal 0033a](../0033a-quint-formal-gate-and-run-fence.md) (formal gate proven end-to-end on the Run Fence) and [Goal 0033b](../0033b-quint-writer-lock-and-agent-switch.md) (Writer Lock and Agent Switch, I1 and I4), which re-size this contract to the feedback window without dropping any obligation. Kept as a dated record; do not execute it.
+Superseded on 2026-12-19, before execution, by Goals [0033a](../0033a-quint-formal-gate-and-run-fence.md) (formal gate proven on the Run Fence), [0033b](../0033b-quint-run-fence-conformance-and-release-gate.md) (Run Fence conformance replay and release-time gate), and [0033c](../0033c-quint-writer-lock-and-agent-switch.md) (Writer Lock and Agent Switch, I1 and I4), which re-size this contract to the feedback window without dropping any obligation. Kept as a dated record; do not execute it.
 
 ## Context & Purpose
 
