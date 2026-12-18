@@ -224,21 +224,36 @@ defmodule SymmetryControl.Execution.Fence do
   Holds `FOR KEY SHARE` on the run and lease. `:workroom_id` binds the run's
   request to a room, `:turn_id` requires that exact active turn, and `:task_id`
   verifies writer ownership of a bound worktree without locking the claim.
+
+  Returns the lease expiry so the channel can reject cached previews as soon as
+  the lease expires without another database read.
   """
-  @spec verify_stream!(String.t(), Credential.t(), keyword()) :: {:ok, map()} | {:error, atom()}
+  @spec verify_stream!(String.t(), Credential.t(), keyword()) ::
+          {:ok, %{run: map(), lease_expires_at: DateTime.t()}} | {:error, atom()}
   def verify_stream!(run_id, credential, opts \\ []) do
+    workroom_id = Keyword.get(opts, :workroom_id)
+
     with {:ok, uuid} <- UUID.cast(run_id),
-         %{} = run <- stream_run(uuid, Keyword.get(opts, :workroom_id)),
+         %{} = run <- stream_run(uuid, workroom_id),
          %{} = lease <- stream_lease(uuid),
          :ok <- authorize_owner(run, credential),
          :ok <- verify_stream_lease_token(lease, credential),
          :ok <- verify_stream_binding(run, lease, opts),
-         :ok <- verify_stream_writer_claim(run, Keyword.get(opts, :task_id)) do
-      {:ok, run}
+         :ok <- verify_stream_writer_claim(run, stream_task_id(workroom_id, opts)) do
+      {:ok, %{run: run, lease_expires_at: lease.expires_at}}
     else
       nil -> {:error, :run_not_found}
       :error -> {:error, :run_not_found}
       {:error, reason} -> {:error, reason}
+    end
+  end
+
+  defp stream_task_id(nil, opts), do: Keyword.get(opts, :task_id)
+
+  defp stream_task_id(workroom_id, _opts) do
+    case Query.room(workroom_id) do
+      %{task_id: task_id} -> task_id
+      nil -> nil
     end
   end
 

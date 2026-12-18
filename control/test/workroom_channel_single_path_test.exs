@@ -7,6 +7,7 @@ defmodule SymmetryControlWeb.WorkroomChannelSinglePathTest do
   import SymmetryControl.GraphFixtures
 
   alias SymmetryControl.Accounts
+  alias SymmetryControl.Clock
   alias SymmetryControl.Repo
   alias SymmetryControl.Workrooms.Admission
   alias SymmetryControl.Workrooms.Approvals
@@ -312,8 +313,10 @@ defmodule SymmetryControlWeb.WorkroomChannelSinglePathTest do
     refute_push "run:token_delta", %{text: "a-gap"}, 100
   end
 
-  test "subsequent preview chunks open no transaction and no row lock after first authorization", ctx do
-    channel = join_channel(connect_socket(ctx.run.run_token, %{"run_id" => ctx.run.run_id}), ctx.room)
+  test "cache-hit preview chunks issue zero queries and transport credential revalidation takes no lock or transaction",
+       ctx do
+    socket = connect_socket(ctx.run.run_token, %{"run_id" => ctx.run.run_id})
+    channel = join_channel(socket, ctx.room)
 
     first =
       push(channel, "run:chunk", %{
@@ -337,8 +340,12 @@ defmodule SymmetryControlWeb.WorkroomChannelSinglePathTest do
         handler,
         [:symmetry_control, :repo, :query],
         fn _event, _measurements, metadata, _config ->
-          if self() == channel_pid do
-            send(parent, {:channel_query, Map.get(metadata, :query) || ""})
+          sql = Map.get(metadata, :query) || ""
+
+          cond do
+            self() == channel_pid -> send(parent, {:channel_query, sql})
+            self() == parent -> send(parent, {:revalidate_query, sql})
+            true -> :ok
           end
         end,
         nil
@@ -361,15 +368,59 @@ defmodule SymmetryControlWeb.WorkroomChannelSinglePathTest do
       assert_reply ref, :ok
     end
 
-    queries = collect_queries([])
+    # Exercise the same real UserSocket credential revalidation the socket transport runs per frame.
+    assert :ok = SymmetryControlWeb.UserSocket.revalidate_transport(socket)
 
-    assert Enum.all?(queries, fn sql ->
-             not String.starts_with?(String.trim_leading(sql), "BEGIN") and
-               not String.contains?(String.upcase(sql), "FOR KEY SHARE") and
-               not String.contains?(String.upcase(sql), "FOR UPDATE") and
-               not String.contains?(String.downcase(sql), "from \"leases\"") and
-               not String.contains?(String.downcase(sql), "from leases")
+    {channel_queries, revalidate_queries} = collect_queries([], [])
+
+    assert channel_queries == []
+    assert revalidate_queries != []
+
+    assert Enum.all?(revalidate_queries, fn sql ->
+             String.starts_with?(String.upcase(String.trim_leading(sql)), "SELECT") and
+               not locking_or_transaction_sql?(sql)
            end)
+  end
+
+  test "cached preview authorization rejects after lease expiry in time with no invalidation notification", ctx do
+    channel = join_channel(connect_socket(ctx.run.run_token, %{"run_id" => ctx.run.run_id}), ctx.room)
+    expires_at = DateTime.add(Clock.now(), 1, :second)
+
+    Repo.update_all(
+      from(l in "leases", where: l.run_id == type(^ctx.run.run_id, :binary_id)),
+      set: [expires_at: expires_at]
+    )
+
+    first =
+      push(channel, "run:chunk", %{
+        "claim_id" => ctx.run.claim_id,
+        "generation" => ctx.run.generation,
+        "runtime_epoch" => 0,
+        "run_id" => ctx.run.run_id,
+        "turn_id" => ctx.turn.turn_id,
+        "chunk_seq" => 1,
+        "text" => "cached"
+      })
+
+    assert_reply first, :ok
+    assert_push "run:token_delta", %{chunk_seq: 1}
+
+    wait_ms = max(DateTime.diff(expires_at, Clock.now(), :millisecond), 0) + 50
+    Process.sleep(wait_ms)
+
+    expired =
+      push(channel, "run:chunk", %{
+        "claim_id" => ctx.run.claim_id,
+        "generation" => ctx.run.generation,
+        "runtime_epoch" => 0,
+        "run_id" => ctx.run.run_id,
+        "turn_id" => ctx.turn.turn_id,
+        "chunk_seq" => 2,
+        "text" => "after-lease-expiry"
+      })
+
+    assert_reply expired, :error, %{error: "lease_expired"}
+    refute_push "run:token_delta", %{chunk_seq: 2}, 100
   end
 
   test "turn settlement publishes preview invalidation and rejects the next preview", ctx do
@@ -470,12 +521,55 @@ defmodule SymmetryControlWeb.WorkroomChannelSinglePathTest do
     assert_reply next, :error, %{error: "ownership_lost"}
   end
 
-  defp collect_queries(acc) do
+  test "preview authorization refreshes room task binding so promoted writer rooms enforce claim ownership", ctx do
+    wt = worktree(ctx.instance)
+    room = workroom(ctx.project, %{task_id: nil, max_agent_hops: 3})
+    run = run(ctx.instance, ctx.alice, room, %{target_agent_profile: "codex"})
+    turn = start_turn(run)
+
+    channel = join_channel(connect_socket(run.run_token, %{"run_id" => run.run_id}), room)
+
+    promoted_task = task(ctx.project, ctx.alice, %{host_instance_id: ctx.instance.id, worktree_id: wt})
+
+    Repo.update_all(
+      from(w in "workrooms", where: w.id == type(^room, :binary_id)),
+      set: [task_id: Ecto.UUID.dump!(promoted_task)]
+    )
+
+    ref =
+      push(channel, "run:chunk", %{
+        "claim_id" => run.claim_id,
+        "generation" => run.generation,
+        "runtime_epoch" => 0,
+        "run_id" => run.run_id,
+        "turn_id" => turn.turn_id,
+        "chunk_seq" => 1,
+        "text" => "promoted"
+      })
+
+    assert_reply ref, :error, %{error: "ownership_lost"}
+    refute_push "run:token_delta", %{chunk_seq: 1}, 100
+  end
+
+  defp collect_queries(channel_acc, revalidate_acc) do
     receive do
-      {:channel_query, sql} -> collect_queries([sql | acc])
+      {:channel_query, sql} -> collect_queries([sql | channel_acc], revalidate_acc)
+      {:revalidate_query, sql} -> collect_queries(channel_acc, [sql | revalidate_acc])
     after
-      100 -> Enum.reverse(acc)
+      100 -> {Enum.reverse(channel_acc), Enum.reverse(revalidate_acc)}
     end
+  end
+
+  defp locking_or_transaction_sql?(sql) do
+    normalized = sql |> String.trim_leading() |> String.upcase()
+
+    String.starts_with?(normalized, "BEGIN") or
+      String.starts_with?(normalized, "SAVEPOINT") or
+      String.starts_with?(normalized, "START TRANSACTION") or
+      String.starts_with?(normalized, "SET TRANSACTION") or
+      String.contains?(normalized, "FOR UPDATE") or
+      String.contains?(normalized, "FOR KEY SHARE") or
+      String.contains?(normalized, "FOR SHARE")
   end
 
   defp command_state(command_id) do

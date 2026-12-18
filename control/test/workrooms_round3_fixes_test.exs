@@ -546,8 +546,8 @@ defmodule SymmetryControl.Workrooms.Round3FixesTest do
     assert snap["snapshot"]["diff"]["diff_stat"] =~ "lib/app.ex"
     assert snap["snapshot"]["diff"]["patch_preview"] =~ "+new"
 
-    # P2-09: Normal heartbeat updating worktrees.read_only summary MUST merge/preserve
-    # projected `diff_stat` and `patch_preview` fields instead of clobbering them!
+    # P1-4: Heartbeat/registration only update worktree read_only metadata and never
+    # change the dedicated diff projection or bump the room state_version.
     local_wt = "hb-local-#{System.unique_integer([:positive])}"
 
     Repo.update_all(
@@ -563,7 +563,12 @@ defmodule SymmetryControl.Workrooms.Round3FixesTest do
           "worktrees" => [
             %{
               "local_worktree_id" => local_wt,
-              "read_only" => %{"branch" => "feat/live-diff", "head" => head, "dirty" => true, "changed_paths" => 2}
+              "read_only" => %{
+                "branch" => "heartbeat-only-branch",
+                "head" => String.duplicate("c", 40),
+                "dirty" => false,
+                "changed_paths" => 0
+              }
             }
           ]
         },
@@ -571,6 +576,9 @@ defmodule SymmetryControl.Workrooms.Round3FixesTest do
       )
 
     {:ok, snap_after_hb} = Query.join(ctx.room_a, user_credential(ctx.alice), 0, 0)
+    assert snap_after_hb["state_version"] == snap["state_version"]
+    assert snap_after_hb["snapshot"]["diff"] == snap["snapshot"]["diff"]
+    assert snap_after_hb["snapshot"]["diff"]["branch"] == "feat/live-diff"
     assert snap_after_hb["snapshot"]["diff"]["diff_stat"] =~ "lib/app.ex"
     assert snap_after_hb["snapshot"]["diff"]["patch_preview"] =~ "+new"
 
@@ -593,14 +601,22 @@ defmodule SymmetryControl.Workrooms.Round3FixesTest do
           "git_common_dir_fs_id" => wt_row.common,
           "toplevel" => "C:/repo",
           "display_path" => "C:/repo",
-          "read_only" => %{"branch" => "feat/live-diff", "head" => head, "dirty" => true, "changed_paths" => 2}
+          "read_only" => %{
+            "branch" => "registration-only-branch",
+            "head" => String.duplicate("e", 40),
+            "dirty" => false,
+            "changed_paths" => 0
+          }
         },
         instance_credential(ctx.inst_a)
       )
 
     {:ok, snap_after_reg} = Query.join(ctx.room_a, user_credential(ctx.alice), 0, 0)
+    assert snap_after_reg["state_version"] == snap["state_version"]
+    assert snap_after_reg["snapshot"]["diff"] == snap["snapshot"]["diff"]
     assert snap_after_reg["snapshot"]["diff"]["diff_stat"] =~ "lib/app.ex"
     assert snap_after_reg["snapshot"]["diff"]["patch_preview"] =~ "+new"
+    refute_push "room:state_updated", _, 150
   end
 
   test "R2 Control snapshot P1 & New P2: Claims.acquire revalidates task binding under lock and acquire/release share deterministic lock order without deadlock",

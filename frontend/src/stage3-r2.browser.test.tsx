@@ -560,6 +560,23 @@ describe("Goal 0016 Stage 3 Round 2 adversarial browser verifications", () => {
       occurred_at: "2026-12-10T10:05:00Z",
       payload: { approval_request_id: approvalLast, status: "approved", run_id: runLive, turn_id: "t-live-1" },
     });
+    source.channel.receiveRoomStateUpdated({
+      workroom_id: FIXTURE_WORKROOM,
+      room_seq: 11,
+      state_version: 2,
+      redaction_version: 0,
+      driver: { driver_user_id: FIXTURE_USER.id, driver_revision: 5, execution_mode: "interactive", mode_generation: 1 },
+      worktree_claim: null,
+      active_runs: [
+        { run_id: runLive, access_mode: "writer", agent_profile: "codex", active_turn_id: "t-live-1", state: "running" },
+      ],
+      active_turns: [{ run_id: runLive, turn_id: "t-live-1" }],
+      gdd_stage: null,
+      plan: [{ item_key: "step-a", title: "Step A", state: "pending", ordinal: 0 }],
+      diff: null,
+      pending_approvals: [],
+      latest_switch: null,
+    });
     source.view.sync();
     await settle(60);
     expect(document.body.textContent).not.toContain("rm -rf /tmp/test");
@@ -577,7 +594,7 @@ describe("Goal 0016 Stage 3 Round 2 adversarial browser verifications", () => {
     source.channel.receiveRoomStateUpdated({
       workroom_id: FIXTURE_WORKROOM,
       room_seq: 11,
-      state_version: 2,
+      state_version: 3,
       redaction_version: 0,
       driver: { driver_user_id: FIXTURE_USER.id, driver_revision: 5, execution_mode: "interactive", mode_generation: 1 },
       worktree_claim: {
@@ -616,7 +633,7 @@ describe("Goal 0016 Stage 3 Round 2 adversarial browser verifications", () => {
       source.channel.receiveRoomStateUpdated({
         workroom_id: FIXTURE_WORKROOM,
         room_seq: 11,
-        state_version: 3,
+        state_version: 4,
         redaction_version: 0,
         driver: { driver_user_id: FIXTURE_USER.id, driver_revision: 5, execution_mode: "interactive", mode_generation: 1 },
         worktree_claim: {

@@ -10,7 +10,6 @@ export interface StreamBuffer {
   readonly turnId: string;
   text: string;
   lastChunkSeq: number;
-  incarnation: number;
   /** A chunk was lost; the text stops at the gap until the turn's final room event replaces it. */
   incomplete: boolean;
 }
@@ -21,7 +20,6 @@ export type DeltaOutcome =
   | "duplicate"
   | "inactive"
   | "finalized"
-  | "invalidated"
   | "overflow"
   | "buffered"
   | "gap";
@@ -34,8 +32,6 @@ export interface HiddenBuffer {
   readonly chunks: string[];
   bytes: number;
   lastChunkSeq: number;
-  incarnation: number;
-  reset: boolean;
   incomplete: boolean;
   readonly runId: string;
   readonly turnId: string;
@@ -44,7 +40,6 @@ export interface HiddenBuffer {
 /** The on-screen stream a hidden buffer continues from. */
 export interface VisibleStream {
   readonly lastChunkSeq: number;
-  readonly incarnation: number;
   readonly incomplete: boolean;
 }
 
@@ -53,40 +48,18 @@ export type CoalesceOutcome = "coalesced" | "duplicate" | "gap" | "overflow";
 export type ChunkTransition =
   | { readonly action: "duplicate" }
   | { readonly action: "gap" }
-  | { readonly action: "apply"; readonly reset: boolean; readonly nextInc: number };
+  | { readonly action: "apply" };
 
-/** Pure incarnation/reset/sequence check shared by visible and hidden token stream buffers. */
+/** Pure sequence check shared by visible and hidden token stream buffers. */
 export function evaluateChunkTransition(
   delta: TokenDelta,
   lastSeq: number,
-  lastInc: number,
   incomplete: boolean,
 ): ChunkTransition {
-  const inc = delta.producer_incarnation ?? 0;
-  let last = lastSeq;
-  let reset = false;
-  let nextInc = lastInc;
-
-  if (inc > 0 && lastInc > 0 && inc < lastInc) return { action: "duplicate" };
-  if (delta.reset === true) {
-    if (lastInc > 0 && inc <= lastInc) return { action: "duplicate" };
-    if (delta.chunk_seq !== 1) return { action: "gap" };
-    last = 0;
-    reset = true;
-    if (inc > 0) nextInc = inc;
-  } else if (inc > 0 && lastInc > 0 && inc > lastInc) {
-    if (delta.chunk_seq !== 1) return { action: "gap" };
-    last = 0;
-    reset = true;
-    nextInc = inc;
-  } else if (inc > 0 && lastInc === 0) {
-    nextInc = inc;
-  }
-
-  if (delta.chunk_seq <= last) return { action: "duplicate" };
-  if (!reset && incomplete) return { action: "gap" };
-  if (delta.chunk_seq !== last + 1) return { action: "gap" };
-  return { action: "apply", reset, nextInc };
+  if (delta.chunk_seq <= lastSeq) return { action: "duplicate" };
+  if (incomplete) return { action: "gap" };
+  if (delta.chunk_seq !== lastSeq + 1) return { action: "gap" };
+  return { action: "apply" };
 }
 
 /** Token chunks coalesced per turn while the tab is hidden, bounded in aggregate bytes and chunks. */
@@ -99,9 +72,8 @@ export class HiddenBuffers {
   coalesce(key: string, delta: TokenDelta, visible: VisibleStream | undefined): CoalesceOutcome {
     let buffer = this.buffers.get(key);
     const last = buffer?.lastChunkSeq ?? visible?.lastChunkSeq ?? 0;
-    const lastInc = buffer?.incarnation ?? visible?.incarnation ?? 0;
     const incomplete = buffer !== undefined ? buffer.incomplete : visible?.incomplete === true;
-    const transition = evaluateChunkTransition(delta, last, lastInc, incomplete);
+    const transition = evaluateChunkTransition(delta, last, incomplete);
     if (transition.action === "duplicate") return "duplicate";
     if (transition.action === "gap") {
       if (buffer === undefined) {
@@ -109,8 +81,6 @@ export class HiddenBuffers {
           chunks: [],
           bytes: 0,
           lastChunkSeq: last,
-          incarnation: lastInc,
-          reset: false,
           incomplete: true,
           runId: delta.run_id,
           turnId: delta.turn_id,
@@ -120,29 +90,17 @@ export class HiddenBuffers {
       }
       return "gap";
     }
-    const { reset: resetStream, nextInc } = transition;
     if (buffer === undefined) {
       buffer = {
         chunks: [],
         bytes: 0,
         lastChunkSeq: last,
-        incarnation: nextInc,
-        reset: resetStream,
         incomplete: false,
         runId: delta.run_id,
         turnId: delta.turn_id,
       };
       this.buffers.set(key, buffer);
-    } else if (resetStream) {
-      this.bytes -= buffer.bytes;
-      this.chunks -= buffer.chunks.length;
-      buffer.chunks.length = 0;
-      buffer.bytes = 0;
-      buffer.lastChunkSeq = 0;
-      buffer.incomplete = false;
-      buffer.reset = true;
     }
-    buffer.incarnation = nextInc;
     const bytes = utf8ByteLength(delta.text);
     if (bytes > 0) {
       if (this.bytes + bytes > HIDDEN_BUFFER_CAP_BYTES || this.chunks >= HIDDEN_BUFFER_MAX_CHUNKS) {
@@ -168,10 +126,6 @@ export class HiddenBuffers {
     this.buffers.delete(key);
     this.bytes -= buffer.bytes;
     this.chunks -= buffer.chunks.length;
-  }
-
-  incarnationOf(key: string): number {
-    return this.buffers.get(key)?.incarnation ?? 0;
   }
 
   /** Removes and returns every buffer. */

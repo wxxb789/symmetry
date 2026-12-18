@@ -15,8 +15,8 @@ import (
 )
 
 // workroomTimelineSink records durable room events, handles live redaction tombstones,
-// buffers tentative chunks with explicit invalidation (`InvalidatedChunkSink`), and routes
-// supervisory commands strictly to registered live control consumers (P1-01, P1-06, P1-08, P2-03, P2-05).
+// buffers tentative chunks, and routes supervisory commands strictly to registered live
+// control consumers (P1-01, P1-06, P1-08, P2-05).
 type workroomTimelineSink struct {
 	mu            sync.Mutex
 	out           io.Writer
@@ -24,7 +24,6 @@ type workroomTimelineSink struct {
 	order         []int64
 	active        map[string]workroom.Turn
 	chunks        map[string][]string
-	chunkIncs     map[string]int64
 	consumers     map[string]*liveControlConsumer
 	fences        map[string]runFence
 	runTokens     map[string]string
@@ -44,7 +43,6 @@ func newWorkroomTimelineSink(out io.Writer) *workroomTimelineSink {
 		events:        map[int64]workroom.Event{},
 		active:        map[string]workroom.Turn{},
 		chunks:        map[string][]string{},
-		chunkIncs:     map[string]int64{},
 		consumers:     map[string]*liveControlConsumer{},
 		fences:        map[string]runFence{},
 		runTokens:     map[string]string{},
@@ -96,7 +94,6 @@ func (s *workroomTimelineSink) Reset(_ context.Context, _ int64, _ int64, active
 	s.order = nil
 	s.active = map[string]workroom.Turn{}
 	s.chunks = map[string][]string{}
-	s.chunkIncs = map[string]int64{}
 	for _, t := range active {
 		s.active[t.RunID+":"+t.TurnID] = t
 	}
@@ -113,7 +110,6 @@ func (s *workroomTimelineSink) Event(_ context.Context, event workroom.Event) {
 		event.SourceRunID != "" && event.SourceTurn != "" {
 		key := event.SourceRunID + ":" + event.SourceTurn
 		delete(s.chunks, key)
-		delete(s.chunkIncs, key)
 	}
 }
 
@@ -191,33 +187,6 @@ func (s *workroomTimelineSink) Chunk(_ context.Context, runID, turnID string, _ 
 	s.chunks[key] = append(s.chunks[key], text)
 }
 
-// ChunkWithMeta receives live token deltas along with server-owned incarnation & reset metadata (P2-03).
-func (s *workroomTimelineSink) ChunkWithMeta(_ context.Context, runID, turnID string, _ int64, text string, incarnation int64, reset bool) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	key := runID + ":" + turnID
-	if reset || (incarnation > 0 && s.chunkIncs[key] > 0 && incarnation > s.chunkIncs[key]) {
-		s.chunks[key] = nil
-	}
-	if incarnation > 0 {
-		s.chunkIncs[key] = incarnation
-	}
-	s.chunks[key] = append(s.chunks[key], text)
-}
-
-// InvalidateTurnChunks implements `workroom.InvalidatedChunkSink` so late/invalidated
-// tentative chunks are immediately purged from the live timeline buffer (P2-03).
-func (s *workroomTimelineSink) InvalidateTurnChunks(_ context.Context, runID, turnID string, incarnation int64) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	key := runID + ":" + turnID
-	if incarnation > 0 && s.chunkIncs[key] > 0 && incarnation < s.chunkIncs[key] {
-		return
-	}
-	delete(s.chunks, key)
-	delete(s.chunkIncs, key)
-}
-
 // BufferedChunks returns a snapshot copy of currently buffered tentative chunks for `(runID, turnID)`.
 func (s *workroomTimelineSink) BufferedChunks(runID, turnID string) []string {
 	s.mu.Lock()
@@ -246,7 +215,6 @@ func (s *workroomTimelineSink) TurnEnded(_ context.Context, runID, turnID string
 	key := runID + ":" + turnID
 	delete(s.active, key)
 	delete(s.chunks, key)
-	delete(s.chunkIncs, key)
 }
 
 func (s *workroomTimelineSink) ActiveTurns(_ context.Context, active []workroom.Turn) {
@@ -256,17 +224,11 @@ func (s *workroomTimelineSink) ActiveTurns(_ context.Context, active []workroom.
 	for _, t := range active {
 		s.active[t.RunID+":"+t.TurnID] = t
 	}
-	// P2-03: Prune tentative chunks & incarnation marks for any turn no longer present
-	// in Control's authoritative active set (e.g. after silent NO_REPLY settlement)!
+	// Prune tentative chunks for any turn no longer present in Control's authoritative
+	// active set (e.g. after silent NO_REPLY settlement).
 	for key := range s.chunks {
 		if _, ok := s.active[key]; !ok {
 			delete(s.chunks, key)
-			delete(s.chunkIncs, key)
-		}
-	}
-	for key := range s.chunkIncs {
-		if _, ok := s.active[key]; !ok {
-			delete(s.chunkIncs, key)
 		}
 	}
 }

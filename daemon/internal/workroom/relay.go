@@ -24,18 +24,6 @@ type Sink interface {
 	ActiveTurns(ctx context.Context, active []Turn)
 }
 
-// IncarnationChunkSink is an optional Sink extension receiving producer incarnation
-// and reset metadata on every accepted live token chunk (P2-03).
-type IncarnationChunkSink interface {
-	ChunkWithMeta(ctx context.Context, runID, turnID string, chunkSeq int64, text string, incarnation int64, reset bool)
-}
-
-// InvalidatedChunkSink is an optional Sink extension notified when Control emits an
-// explicit post-settlement invalidation fence for a late chunk (P2-03).
-type InvalidatedChunkSink interface {
-	InvalidateTurnChunks(ctx context.Context, runID, turnID string, incarnation int64)
-}
-
 // TurnEndedSink is an optional Sink extension notified when Control announces a settled turn.
 type TurnEndedSink interface {
 	TurnEnded(ctx context.Context, runID, turnID string)
@@ -59,10 +47,6 @@ type CommandAcknowledger func(ctx context.Context, command Command) error
 
 // OutcomeCommandAcknowledger sends a correlated ACK carrying the settled outcome.
 type OutcomeCommandAcknowledger func(ctx context.Context, command Command, outcome string) error
-
-// TurnOutcomeCommandAcknowledger sends a correlated ACK carrying both settled outcome
-// and the daemon-verified turn ID for abort/approve_tool settlement (P1-03).
-type TurnOutcomeCommandAcknowledger func(ctx context.Context, command Command, outcome, turnID string) error
 
 // CommandResultHandler executes one supervisory command and returns the verified turn ID
 // in which a native command (such as `steer`) was applied (P1-03).
@@ -131,7 +115,6 @@ type Relay struct {
 	runFence       func(runID string) (claimID string, generation int64, runtimeEpoch int64, ok bool)
 	ackCommand     CommandAcknowledger
 	ackOutcome     OutcomeCommandAcknowledger
-	ackTurnOutcome TurnOutcomeCommandAcknowledger
 	settleSteer    SteerSettleFunc
 	onQuarantine   func(seq int64, redactedID string)
 	verifyCommand  func(ctx context.Context, cmd Command) error
@@ -139,7 +122,6 @@ type Relay struct {
 	redaction      int64
 	active         map[string]Turn
 	lastChunk      map[string]int64
-	chunkInc       map[string]int64
 	pending        map[int64]Event
 	pendingTombs   []state.QuarantineTombstone
 	commandTimeout time.Duration
@@ -153,7 +135,6 @@ func NewRelay(workroomID string, store Store, sink Sink) *Relay {
 		sink:           sink,
 		active:         map[string]Turn{},
 		lastChunk:      map[string]int64{},
-		chunkInc:       map[string]int64{},
 		pending:        map[int64]Event{},
 		commandTimeout: 10 * time.Second,
 	}
@@ -185,11 +166,6 @@ func (r *Relay) SetCommandAcknowledger(ack CommandAcknowledger) { r.ackCommand =
 
 // SetOutcomeCommandAcknowledger installs the correlated outcome ack transport.
 func (r *Relay) SetOutcomeCommandAcknowledger(ack OutcomeCommandAcknowledger) { r.ackOutcome = ack }
-
-// SetTurnOutcomeCommandAcknowledger installs the turn-bound correlated outcome ack transport (P1-03).
-func (r *Relay) SetTurnOutcomeCommandAcknowledger(ack TurnOutcomeCommandAcknowledger) {
-	r.ackTurnOutcome = ack
-}
 
 // SetSteerSettler installs the HTTP steer settlement transport.
 func (r *Relay) SetSteerSettler(fn SteerSettleFunc) {
@@ -279,7 +255,6 @@ func (r *Relay) applyAuthoritative(ctx context.Context, payload json.RawMessage,
 		r.pending = map[int64]Event{}
 		r.active = turnSet(response.ActiveTurns)
 		r.lastChunk = map[string]int64{}
-		r.chunkInc = map[string]int64{}
 
 		if r.sink != nil {
 			r.sink.Reset(ctx, response.RoomSeq, response.RedactionVersion, response.ActiveTurns)
@@ -354,7 +329,7 @@ func (r *Relay) ApplyRoomEvent(ctx context.Context, payload json.RawMessage) err
 
 // ApplyChunk applies one live token delta.
 func (r *Relay) ApplyChunk(ctx context.Context, payload json.RawMessage) error {
-	runID, turnID, chunkSeq, text, incarnation, reset, invalidated, err := decodeChunk(payload)
+	runID, turnID, chunkSeq, text, err := decodeChunk(payload)
 	if err != nil {
 		return err
 	}
@@ -363,53 +338,10 @@ func (r *Relay) ApplyChunk(ctx context.Context, payload json.RawMessage) error {
 	defer r.mu.Unlock()
 
 	key := runID + ":" + turnID
-	if invalidated {
-		// P2-03: Check producer incarnation BEFORE applying invalidation so a stale
-		// invalidation frame from a superseded incarnation NEVER clears a newer stream!
-		lastInc := r.chunkInc[key]
-		if incarnation > 0 && lastInc > 0 && incarnation < lastInc {
-			return nil
-		}
-		delete(r.active, key)
-		delete(r.lastChunk, key)
-		delete(r.chunkInc, key)
-		if invSink, ok := r.sink.(InvalidatedChunkSink); ok {
-			invSink.InvalidateTurnChunks(ctx, runID, turnID, incarnation)
-		}
-		return nil
-	}
 	if _, ok := r.active[key]; !ok {
 		return ErrInactiveTurn
 	}
 	last := r.lastChunk[key]
-	lastInc := r.chunkInc[key]
-
-	// P2-03: Check incarnation BEFORE honoring `reset: true` so a stale or duplicate
-	// reset frame with `incarnation <= currentIncarnation` NEVER resets the watermark!
-	if incarnation > 0 && lastInc > 0 && incarnation < lastInc {
-		return nil
-	}
-	if reset {
-		if lastInc > 0 && incarnation <= lastInc {
-			// Stale or duplicate reset frame for the current/older incarnation: ignore!
-			return nil
-		}
-		if chunkSeq != 1 {
-			return ErrChunkGap
-		}
-		last = 0
-		if incarnation > 0 {
-			r.chunkInc[key] = incarnation
-		}
-	} else if incarnation > 0 && lastInc > 0 && incarnation > lastInc {
-		if chunkSeq != 1 {
-			return ErrChunkGap
-		}
-		last = 0
-		r.chunkInc[key] = incarnation
-	} else if incarnation > 0 && lastInc == 0 {
-		r.chunkInc[key] = incarnation
-	}
 
 	if chunkSeq <= last {
 		return nil
@@ -419,11 +351,7 @@ func (r *Relay) ApplyChunk(ctx context.Context, payload json.RawMessage) error {
 	}
 	r.lastChunk[key] = chunkSeq
 	if r.sink != nil {
-		if metaSink, ok := r.sink.(IncarnationChunkSink); ok {
-			metaSink.ChunkWithMeta(ctx, runID, turnID, chunkSeq, text, r.chunkInc[key], reset)
-		} else {
-			r.sink.Chunk(ctx, runID, turnID, chunkSeq, text)
-		}
+		r.sink.Chunk(ctx, runID, turnID, chunkSeq, text)
 	}
 	return nil
 }
@@ -441,7 +369,6 @@ func (r *Relay) TurnStarted(ctx context.Context, payload json.RawMessage) error 
 	if _, exists := r.active[key]; !exists {
 		r.active[key] = started
 		r.lastChunk[key] = 0
-		r.chunkInc[key] = 0
 	}
 	if r.sink != nil {
 		r.sink.TurnStarted(ctx, started.RunID, started.TurnID)
@@ -462,7 +389,6 @@ func (r *Relay) TurnEnded(ctx context.Context, payload json.RawMessage) error {
 	key := ended.RunID + ":" + ended.TurnID
 	delete(r.active, key)
 	delete(r.lastChunk, key)
-	delete(r.chunkInc, key)
 	if sink, ok := r.sink.(TurnEndedSink); ok {
 		sink.TurnEnded(ctx, ended.RunID, ended.TurnID)
 	}
@@ -502,7 +428,7 @@ func (r *Relay) applyCommand(ctx context.Context, command Command) error {
 		if steer {
 			return r.sendSteerSettlement(ctx, command, storedState, storedTurn, nil)
 		}
-		return r.sendSettlementAck(ctx, command, storedState, storedTurn)
+		return r.sendSettlementAck(ctx, command, storedState)
 	}
 
 	// P1-01: Check local live-process ownership BEFORE acquiring the SQLite command row
@@ -544,7 +470,7 @@ func (r *Relay) applyCommand(ctx context.Context, command Command) error {
 			if _, recErr := r.store.RecordCommandReceipt(ctx, command.RunID, command.CommandSeq, command.ID, "unknown"); recErr != nil {
 				return recErr
 			}
-			return r.sendSettlementAck(ctx, command, "unknown", "")
+			return r.sendSettlementAck(ctx, command, "unknown")
 		}
 		replayedState, replayedTurn, found, detailErr := r.store.CommandReceiptDetail(ctx, command.RunID, command.CommandSeq, command.ID)
 		if steer {
@@ -556,10 +482,7 @@ func (r *Relay) applyCommand(ctx context.Context, command Command) error {
 			}
 			return r.sendSteerSettlement(ctx, command, replayedState, replayedTurn, nil)
 		}
-		if detailErr != nil || !found {
-			replayedTurn = ""
-		}
-		return r.sendSettlementAck(ctx, command, existingState, replayedTurn)
+		return r.sendSettlementAck(ctx, command, existingState)
 	}
 
 	if r.onCommandTurn == nil && r.onCommand == nil {
@@ -576,7 +499,7 @@ func (r *Relay) applyCommand(ctx context.Context, command Command) error {
 		if _, recErr := r.store.RecordCommandReceipt(ctx, command.RunID, command.CommandSeq, command.ID, "rejected"); recErr != nil {
 			return recErr
 		}
-		_ = r.sendSettlementAck(ctx, command, "rejected", "")
+		_ = r.sendSettlementAck(ctx, command, "rejected")
 		return nil
 	}
 
@@ -597,7 +520,7 @@ func (r *Relay) applyCommand(ctx context.Context, command Command) error {
 		if _, recErr := r.store.RecordCommandReceipt(ctx, command.RunID, command.CommandSeq, command.ID, receiptState); recErr != nil {
 			return recErr
 		}
-		_ = r.sendSettlementAck(ctx, command, receiptState, "")
+		_ = r.sendSettlementAck(ctx, command, receiptState)
 		if receiptState == "unknown" {
 			return fmt.Errorf("execute command %s (outcome unknown): %w", command.ID, execErr)
 		}
@@ -607,7 +530,7 @@ func (r *Relay) applyCommand(ctx context.Context, command Command) error {
 	if _, err := r.store.RecordCommandReceiptWithTurn(ctx, command.RunID, command.CommandSeq, command.ID, "applied", turnID); err != nil {
 		return err
 	}
-	return r.sendSettlementAck(ctx, command, "applied", turnID)
+	return r.sendSettlementAck(ctx, command, "applied")
 }
 
 func (r *Relay) finishSteerCommand(ctx context.Context, command Command, receiptState, turnID string, execErr error) error {
@@ -788,7 +711,6 @@ func (r *Relay) emitEvent(ctx context.Context, event Event) {
 		key := event.SourceRunID + ":" + event.SourceTurn
 		delete(r.active, key)
 		delete(r.lastChunk, key)
-		delete(r.chunkInc, key)
 	}
 
 	if r.sink == nil {
@@ -814,7 +736,6 @@ func (r *Relay) pruneInactiveChunkMarksLocked() {
 	for key := range r.lastChunk {
 		if _, ok := r.active[key]; !ok {
 			delete(r.lastChunk, key)
-			delete(r.chunkInc, key)
 		}
 	}
 }

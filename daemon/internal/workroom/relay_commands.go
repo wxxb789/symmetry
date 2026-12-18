@@ -57,16 +57,10 @@ func (r *Relay) sendDeliveryAck(ctx context.Context, command Command) error {
 	if r.ackOutcome != nil {
 		return r.ackOutcome(ctx, command, "")
 	}
-	if r.ackTurnOutcome != nil {
-		return r.ackTurnOutcome(ctx, command, "", "")
-	}
 	return nil
 }
 
-func (r *Relay) sendSettlementAck(ctx context.Context, command Command, outcome, turnID string) error {
-	if r.ackTurnOutcome != nil {
-		return r.ackTurnOutcome(ctx, command, outcome, turnID)
-	}
+func (r *Relay) sendSettlementAck(ctx context.Context, command Command, outcome string) error {
 	if r.ackOutcome != nil {
 		return r.ackOutcome(ctx, command, outcome)
 	}

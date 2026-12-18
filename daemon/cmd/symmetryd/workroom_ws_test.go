@@ -39,7 +39,6 @@ type testCommandAck struct {
 	CommandID    string `json:"command_id"`
 	CommandSeq   int64  `json:"command_seq"`
 	Outcome      string `json:"outcome"`
-	TurnID       string `json:"turn_id"`
 }
 
 var testDroppedFirstCommandAck atomic.Bool
@@ -611,21 +610,11 @@ func TestReadOnlyIsolationAndLiveAbortConsumer(t *testing.T) {
 		t.Fatalf("observed native session = %q, want sess-bridge-1", liveBridge.ObservedNativeSessionID())
 	}
 
-	// P2-03: Live timeline sink implements InvalidatedChunkSink and purges invalidated chunks!
-	sink.ChunkWithMeta(ctx, testRunID, "turn-inv", 1, "partial", 2, false)
-	if got := sink.BufferedChunks(testRunID, "turn-inv"); len(got) != 1 {
+	// Authoritative ActiveTurns update prunes buffered chunks for silently settled turns!
+	sink.Chunk(ctx, testRunID, "turn-silent", 1, "tentative")
+	if got := sink.BufferedChunks(testRunID, "turn-silent"); len(got) != 1 {
 		t.Fatalf("expected 1 buffered chunk, got %v", got)
 	}
-	sink.InvalidateTurnChunks(ctx, testRunID, "turn-inv", 1)
-	if got := sink.BufferedChunks(testRunID, "turn-inv"); len(got) != 1 {
-		t.Fatalf("stale invalidation cleared newer incarnation chunks: %v", got)
-	}
-	sink.InvalidateTurnChunks(ctx, testRunID, "turn-inv", 2)
-	if got := sink.BufferedChunks(testRunID, "turn-inv"); len(got) != 0 {
-		t.Fatalf("expected invalidated chunks purged, got %v", got)
-	}
-	// P2-03: Authoritative ActiveTurns update prunes buffered chunks for silently settled turns!
-	sink.ChunkWithMeta(ctx, testRunID, "turn-silent", 1, "tentative", 1, false)
 	sink.ActiveTurns(ctx, nil)
 	if got := sink.BufferedChunks(testRunID, "turn-silent"); len(got) != 0 {
 		t.Fatalf("expected ActiveTurns(nil) to prune silently settled chunks, got %v", got)

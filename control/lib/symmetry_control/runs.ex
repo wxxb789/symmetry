@@ -25,7 +25,6 @@ defmodule SymmetryControl.Runs do
   alias SymmetryControl.UUID
   alias SymmetryControl.Workrooms.Approvals
   alias SymmetryControl.Workrooms.Notify
-  alias SymmetryControl.Workrooms.Query
   alias SymmetryControl.Workrooms.StateVersion
   alias SymmetryControl.Worktrees.WriterLock
 
@@ -331,12 +330,16 @@ defmodule SymmetryControl.Runs do
 
       tx_result =
         Repo.transaction(fn ->
-          # R2-P2-01: Canonical global lock ordering `task -> worktree -> claim -> handoff/run`!
-          # Lock ALL involved tasks (handoff task, run's task, any task pausing on `from_run_id`)
-          # in ascending `tasks.id` order BEFORE locking `worktrees`, `worktree_claims`,
-          # `agent_switch_handoffs`, or `runs` — eliminating the `run <-> task` cycle against
-          # `Runs.settle_terminal` and `Workrooms.Admission.admit_next`!
-          lock_tasks_for_stop_proof!(switch_uuid, from_run_uuid)
+          # R2-P2-01: Canonical global lock ordering `task -> room -> worktree -> claim -> handoff/run`!
+          # Lock ALL involved tasks (handoff task, run's task, any task pausing on `from_run_id`,
+          # and tasks bound to the worktree) then every bound workroom in ascending id order
+          # BEFORE locking `worktrees`, `worktree_claims`, `agent_switch_handoffs`, or `runs`.
+          room_ids =
+            WriterLock.lock_scope_for_worktree!(
+              instance_id,
+              worktree_uuid,
+              stop_proof_task_ids(switch_uuid, from_run_uuid)
+            )
 
           _worktree =
             Repo.one(
@@ -425,7 +428,6 @@ defmodule SymmetryControl.Runs do
 
               WriterLock.clear_on_stop_proof!(claim, from_run_uuid)
 
-              room_ids = Query.room_ids_for_worktree(instance_id, worktree_uuid)
               Enum.each(room_ids, &StateVersion.bump!/1)
 
               receipt = %{"kind" => "stop_proof", "id" => switch_id, "replayed" => false, "outcome" => "accepted"}
@@ -446,7 +448,7 @@ defmodule SymmetryControl.Runs do
 
   def record_stop_proof(_switch_id, _body, _credential), do: {:error, :unauthorized}
 
-  defp lock_tasks_for_stop_proof!(switch_uuid, from_run_uuid) do
+  defp stop_proof_task_ids(switch_uuid, from_run_uuid) do
     handoff_tasks =
       Repo.all(
         from(h in "agent_switch_handoffs",
@@ -475,25 +477,11 @@ defmodule SymmetryControl.Runs do
         )
       )
 
-    task_ids =
-      (handoff_tasks ++ run_tasks ++ pausing_tasks)
-      |> Enum.reject(&is_nil/1)
-      |> Enum.uniq()
-      |> Enum.sort()
-
-    if task_ids != [] do
-      _ =
-        Repo.all(
-          from(t in "tasks",
-            where: t.id in ^task_ids,
-            order_by: [asc: t.id],
-            select: t.id,
-            lock: "FOR UPDATE"
-          )
-        )
-    end
-
-    :ok
+    (handoff_tasks ++ run_tasks ++ pausing_tasks)
+    |> Enum.reject(&is_nil/1)
+    |> Enum.map(&UUID.string/1)
+    |> Enum.uniq()
+    |> Enum.sort()
   end
 
   defp authorize_active_switch_claim!(nil, _handoff, _switch_uuid, _from_run_uuid, _stop_proof),

@@ -22,17 +22,6 @@
     },
     "tentative": {
       "type": "boolean"
-    },
-    "producer_incarnation": {
-      "type": "integer",
-      "minimum": 1,
-      "maximum": 9007199254740991
-    },
-    "reset": {
-      "type": "boolean"
-    },
-    "invalidated": {
-      "type": "boolean"
     }
   },
   "required": [

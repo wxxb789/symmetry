@@ -25,10 +25,8 @@ import {
   WorkroomPlanReply,
   WorkroomRedactReceipt,
   WsGrant,
-  driverOf,
   type CommandReceipt,
   type CommandRejection,
-  type DriverState,
 } from "./wire-schemas.ts";
 import { WorkroomChannel, type ChannelHost, type CommandEntry, type CommandKind } from "./workroom-channel.ts";
 import { createWorkroomView, type WorkroomView } from "./workroom-store.ts";
@@ -244,12 +242,11 @@ function rejectionFromApiError(clientMsgId: string, error: ApiError): CommandRej
   return code === null ? null : { client_msg_id: clientMsgId, error: code };
 }
 
-function eventDriver(event: unknown, fallbackMode: DriverState["execution_mode"]): { readonly driver?: DriverState; readonly seq?: number } {
+function eventSeq(event: unknown): { readonly seq?: number } {
   if (event === null || typeof event !== "object") return {};
   const decoded = decodeWireValue(RoomEvent, event);
   if (!decoded.ok) return {};
-  const driver = driverOf(decoded.data, fallbackMode);
-  return { ...(driver === null ? {} : { driver }), seq: decoded.data.seq };
+  return { seq: decoded.data.seq };
 }
 
 function resolveTaskId(source: string | (() => string | null | undefined) | undefined, payload: Readonly<Record<string, unknown>>): string | null {
@@ -492,13 +489,12 @@ export function connectWorkroom(workroomId: string, options: ConnectWorkroomOpti
         });
         if (disposed || controller.signal.aborted) return;
         if (result.ok) {
-          const fromEvent = eventDriver(result.data.event, channel.driver?.execution_mode ?? "interactive");
+          const fromEvent = eventSeq(result.data.event);
           channel.commandAccepted({
             client_msg_id: clientMsgId,
             status: "accepted",
             seq: fromEvent.seq ?? result.data.event_seq,
             replayed: result.data.replayed,
-            ...(fromEvent.driver === undefined ? {} : { driver: fromEvent.driver }),
           });
         } else {
           const rejection = rejectionFromApiError(clientMsgId, result.error);
@@ -533,14 +529,13 @@ export function connectWorkroom(workroomId: string, options: ConnectWorkroomOpti
         });
         if (disposed || controller.signal.aborted) return;
         if (result.ok) {
-          const fromEvent = eventDriver(result.data.event, channel.driver?.execution_mode ?? "interactive");
+          const fromEvent = eventSeq(result.data.event);
           channel.commandAccepted({
             client_msg_id: clientMsgId,
             status: "accepted",
             seq: fromEvent.seq ?? null,
             switch_id: result.data.switch_id,
             replayed: result.data.replayed,
-            ...(fromEvent.driver === undefined ? {} : { driver: fromEvent.driver }),
           });
         } else {
           const rejection = rejectionFromApiError(clientMsgId, result.error);

@@ -13,6 +13,7 @@ defmodule SymmetryControlWeb.WorkroomChannel do
   use Phoenix.Channel
 
   alias Phoenix.Socket.Broadcast
+  alias SymmetryControl.Clock
   alias SymmetryControl.Execution.Fence
   alias SymmetryControl.Params
   alias SymmetryControl.Repo
@@ -63,13 +64,11 @@ defmodule SymmetryControlWeb.WorkroomChannel do
       {:ok, response} ->
         :ok = Endpoint.subscribe(UserSocket.id(socket))
 
-        room = Query.room(workroom_id)
         :ok = Protocol.assert_channel_reply!(topic, :join, response)
 
         socket =
           socket
           |> assign(:workroom_id, workroom_id)
-          |> assign(:task_id, room && room.task_id)
           |> assign(:pushed_floor_seq, response["room_seq"] || 0)
           |> assign(:pushed_seqs, :gb_sets.empty())
           |> assign(:preview_cache, {0, %{}})
@@ -225,6 +224,9 @@ defmodule SymmetryControlWeb.WorkroomChannel do
 
         {:error, reason} ->
           reply_error(reason, socket)
+
+        {:error, reason, socket} ->
+          reply_error(reason, socket)
       end
     end
   end
@@ -333,22 +335,38 @@ defmodule SymmetryControlWeb.WorkroomChannel do
     access = clock + 1
 
     case Map.get(cache, key) do
-      {last_seq, _access} ->
-        cond do
-          chunk_seq <= last_seq ->
-            {:dropped, assign(socket, :preview_cache, {access, Map.put(cache, key, {last_seq, access})})}
+      {last_seq, _entry_access, lease_expires_at} ->
+        if DateTime.compare(Clock.now(), lease_expires_at) != :lt do
+          remaining = Map.delete(cache, key)
+          socket = assign(socket, :preview_cache, {access, remaining})
 
-          chunk_seq == last_seq + 1 ->
-            {:publish, assign(socket, :preview_cache, {access, Map.put(cache, key, {chunk_seq, access})})}
+          case authorize_preview_once(socket, run_id, turn_id, payload) do
+            {:ok, next_expires_at} ->
+              cache = remaining |> trim_preview_cache() |> Map.put(key, {chunk_seq, access, next_expires_at})
+              {:publish, assign(socket, :preview_cache, {access, cache})}
 
-          true ->
-            {:error, {:chunk_seq_gap, last_seq + 1}}
+            {:error, reason} ->
+              {:error, reason, socket}
+          end
+        else
+          cond do
+            chunk_seq <= last_seq ->
+              {:dropped,
+               assign(socket, :preview_cache, {access, Map.put(cache, key, {last_seq, access, lease_expires_at})})}
+
+            chunk_seq == last_seq + 1 ->
+              {:publish,
+               assign(socket, :preview_cache, {access, Map.put(cache, key, {chunk_seq, access, lease_expires_at})})}
+
+            true ->
+              {:error, {:chunk_seq_gap, last_seq + 1}}
+          end
         end
 
       nil ->
         case authorize_preview_once(socket, run_id, turn_id, payload) do
-          :ok ->
-            cache = cache |> trim_preview_cache() |> Map.put(key, {chunk_seq, access})
+          {:ok, lease_expires_at} ->
+            cache = cache |> trim_preview_cache() |> Map.put(key, {chunk_seq, access, lease_expires_at})
             {:publish, assign(socket, :preview_cache, {access, cache})}
 
           {:error, reason} ->
@@ -360,11 +378,11 @@ defmodule SymmetryControlWeb.WorkroomChannel do
   defp authorize_preview_once(socket, run_id, turn_id, fence_attrs) do
     case Repo.transaction(fn ->
            case stream_fence(socket, run_id, turn_id, fence_attrs) do
-             {:ok, _run} -> :ok
+             {:ok, %{lease_expires_at: lease_expires_at}} -> lease_expires_at
              {:error, reason} -> Repo.rollback(reason)
            end
          end) do
-      {:ok, :ok} -> :ok
+      {:ok, lease_expires_at} -> {:ok, lease_expires_at}
       {:error, reason} -> {:error, reason}
     end
   end
@@ -374,7 +392,6 @@ defmodule SymmetryControlWeb.WorkroomChannel do
       {:ok, _uuid} ->
         Fence.verify_stream!(run_id, socket.assigns.credential,
           workroom_id: socket.assigns.workroom_id,
-          task_id: socket.assigns.task_id,
           turn_id: turn_id,
           fence: fence_attrs
         )
@@ -386,7 +403,7 @@ defmodule SymmetryControlWeb.WorkroomChannel do
 
   defp trim_preview_cache(cache) do
     if map_size(cache) >= @max_preview_streams do
-      {oldest, _entry} = Enum.min_by(cache, fn {_key, {_seq, access}} -> access end)
+      {oldest, _entry} = Enum.min_by(cache, fn {_key, {_seq, access, _expires_at}} -> access end)
       Map.delete(cache, oldest)
     else
       cache

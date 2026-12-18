@@ -455,45 +455,9 @@ func TestLiveFrameStrictDraft7RejectsExtraAndInvalidFields(t *testing.T) {
 	}
 }
 
-// P2-03 & P1-06: Verify receiver honors explicit post-reconnect reset/producer_incarnation
-// without dropping chunks, and quarantine purges queued unexecuted commands!
-func TestChunkResetMarkerAndQuarantineCommandQueuePurge(t *testing.T) {
-	sink := &fakeSink{}
-	relay := NewRelay("0193ad10-0000-7000-8000-000000000001", &fakeCursorStore{}, sink)
+// P1-06: Verify steer receipt replay, HTTP steer settlement, and quarantine command queue purge.
+func TestSteerReceiptReplayAndQuarantineCommandQueuePurge(t *testing.T) {
 	runUUID := "0193ad10-0000-7000-8000-0000000000aa"
-	if err := relay.ApplyJoin(context.Background(), joinSnapshot(t, 0, []Turn{{RunID: runUUID, TurnID: "turn-1"}}, nil)); err != nil {
-		t.Fatalf("apply snapshot: %v", err)
-	}
-	for seq := 1; seq <= 3; seq++ {
-		chunk := json.RawMessage(`{"run_id":"` + runUUID + `","turn_id":"turn-1","chunk_seq":` + itoa(int64(seq)) + `,"text":"p","producer_incarnation":1,"reset":false}`)
-		if err := relay.ApplyChunk(context.Background(), chunk); err != nil {
-			t.Fatalf("chunk %d: %v", seq, err)
-		}
-	}
-	// Reconnected producer resets at chunk_seq=1 with incarnation=2 & reset=true: MUST be accepted!
-	resetChunk := json.RawMessage(`{"run_id":"` + runUUID + `","turn_id":"turn-1","chunk_seq":1,"text":"fresh","producer_incarnation":2,"reset":true}`)
-	if err := relay.ApplyChunk(context.Background(), resetChunk); err != nil {
-		t.Fatalf("reset chunk err = %v", err)
-	}
-	if len(sink.chunks) != 4 || sink.chunks[3] != 1 {
-		t.Fatalf("expected reset chunk 1 to be delivered, got %v", sink.chunks)
-	}
-	// Advance incarnation 2 to seq 2, then send stale/duplicate reset with incarnation <= 2:
-	// MUST be ignored without resetting the watermark (P2-03)!
-	if err := relay.ApplyChunk(context.Background(), json.RawMessage(`{"run_id":"`+runUUID+`","turn_id":"turn-1","chunk_seq":2,"text":"p2","producer_incarnation":2,"reset":false}`)); err != nil {
-		t.Fatalf("inc 2 seq 2 err = %v", err)
-	}
-	if err := relay.ApplyChunk(context.Background(), json.RawMessage(`{"run_id":"`+runUUID+`","turn_id":"turn-1","chunk_seq":1,"text":"stale-reset","producer_incarnation":2,"reset":true}`)); err != nil {
-		t.Fatalf("duplicate reset err = %v", err)
-	}
-	if len(sink.chunks) != 5 {
-		t.Fatalf("stale/duplicate reset was delivered: %v", sink.chunks)
-	}
-	// Next sequential chunk on incarnation 2 (seq 3) MUST still succeed (watermark was not reset)!
-	if err := relay.ApplyChunk(context.Background(), json.RawMessage(`{"run_id":"`+runUUID+`","turn_id":"turn-1","chunk_seq":3,"text":"p3","producer_incarnation":2,"reset":false}`)); err != nil {
-		t.Fatalf("inc 2 seq 3 after ignored stale reset err = %v", err)
-	}
-
 	// P1-03 & P1-06: Verify SQLite store reconciles steer receipts, steer settles over HTTP,
 	// lost-ACK replays are idempotent, and durable quarantine tombstones reject dequeued commands!
 	dbStore, err := state.Open(filepath.Join(t.TempDir(), "relay-r5.db"))

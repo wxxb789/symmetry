@@ -60,25 +60,23 @@ function mountRoom(driver: DriverState): { source: () => WorkroomSource; sends: 
 const button = (label: string): HTMLButtonElement | undefined =>
   [...document.querySelectorAll<HTMLButtonElement>("button")].find((candidate) => candidate.textContent.trim() === label);
 
-/** A committed driver change the client learns of without the command's own receipt (e.g. replay after a reconnect). */
+/** A committed driver projection update the client learns of without the command's own receipt. */
 function driverChanged(source: WorkroomSource, next: DriverState): void {
-  const seq = source.channel.roomSeq + 1;
-  source.channel.receiveFrame({
-    schema_version: "symmetry.v2.room_event",
+  const ch = source.channel;
+  ch.receiveRoomStateUpdated({
     workroom_id: FIXTURE_WORKROOM,
-    seq,
-    id: fixtureEventId(seq),
-    kind: "driver_changed",
-    author_kind: "system",
-    occurred_at: "2026-12-10T10:00:00Z",
-    payload: {
-      previous_driver_user_id: null,
-      driver_user_id: next.driver_user_id ?? FIXTURE_USER.id,
-      driver_revision: next.driver_revision,
-      mode_generation: next.mode_generation,
-      execution_mode: next.execution_mode,
-      reason: "takeover",
-    },
+    room_seq: ch.roomSeq,
+    state_version: ch.stateVersion + 1,
+    redaction_version: ch.redactionVersion,
+    driver: next,
+    worktree_claim: ch.worktreeClaim,
+    active_runs: ch.activeRuns,
+    active_turns: [],
+    gdd_stage: ch.gddStage,
+    plan: ch.plan,
+    diff: ch.diff,
+    pending_approvals: ch.pendingApprovals,
+    latest_switch: ch.latestSwitch,
   });
   source.view.sync();
 }

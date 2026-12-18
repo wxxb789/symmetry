@@ -707,13 +707,11 @@ func TestIntegratedDirtySwitchIntoBAndConsentedSnapshotImport(t *testing.T) {
 	stopRelayA()
 	rtA.close()
 	mu.Lock()
-	turnA := turnIDByRun[fromRunID]
 	if len(wsAcks) == 0 || wsAcks[0].Outcome != "applied" ||
 		wsAcks[0].RunID != fromRunID ||
-		wsAcks[0].CommandID != "0193ad20-0000-7000-8000-0000000000aa" ||
-		turnA == "" || wsAcks[0].TurnID != turnA {
+		wsAcks[0].CommandID != "0193ad20-0000-7000-8000-0000000000aa" {
 		mu.Unlock()
-		t.Fatalf("expected correlated WS run:command_ack applied with turn_id == %q, got %+v", turnA, wsAcks)
+		t.Fatalf("expected correlated WS run:command_ack applied, got %+v", wsAcks)
 	}
 	mu.Unlock()
 

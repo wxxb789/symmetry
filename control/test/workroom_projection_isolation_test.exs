@@ -12,10 +12,14 @@ defmodule SymmetryControlWeb.WorkroomProjectionIsolationTest do
 
   alias Ecto.Adapters.SQL.Sandbox
   alias SymmetryControl.Repo
+  alias SymmetryControl.TestSupport.ReleaseProbeRepo
+  alias SymmetryControl.Workrooms.Admission
   alias SymmetryControl.Workrooms.Messages
   alias SymmetryControl.Workrooms.Notify
   alias SymmetryControl.Workrooms.Query
+  alias SymmetryControl.Workrooms.SnapshotRelay
   alias SymmetryControl.Workrooms.Threads
+  alias SymmetryControl.Worktrees.WriterLock
 
   setup do
     Sandbox.mode(Repo, :auto)
@@ -39,7 +43,16 @@ defmodule SymmetryControlWeb.WorkroomProjectionIsolationTest do
       set: [active_turn_id: turn_id, state: "running"]
     )
 
-    %{alice: alice, instance: instance, task: task, room: room, run: run, turn_id: turn_id, credential: run_credential(run)}
+    %{
+      alice: alice,
+      instance: instance,
+      task: task,
+      room: room,
+      worktree: worktree,
+      run: run,
+      turn_id: turn_id,
+      credential: run_credential(run)
+    }
   end
 
   test "join snapshot, delta, and room:state_updated reads take no advisory lock", ctx do
@@ -98,6 +111,33 @@ defmodule SymmetryControlWeb.WorkroomProjectionIsolationTest do
     assert receipt_column == "start_turn_receipt"
   end
 
+  test "consistent_read uses REPEATABLE READ READ ONLY and no advisory lock on a real non-sandbox connection" do
+    config = Repo.config()
+
+    options =
+      Keyword.take(config, [:hostname, :port, :username, :password, :database, :socket, :socket_dir]) ++
+        [pool_size: 2, log: false]
+
+    Application.put_env(:symmetry_control, ReleaseProbeRepo, options)
+    on_exit(fn -> Application.delete_env(:symmetry_control, ReleaseProbeRepo) end)
+    start_supervised!({ReleaseProbeRepo, []})
+
+    result =
+      Query.consistent_read(ReleaseProbeRepo, fn ->
+        %{rows: [[isolation]]} = ReleaseProbeRepo.query!("SHOW transaction_isolation")
+        %{rows: [[read_only]]} = ReleaseProbeRepo.query!("SHOW transaction_read_only")
+
+        %{rows: [[advisory_count]]} =
+          ReleaseProbeRepo.query!(
+            "SELECT count(*) FROM pg_locks WHERE pid = pg_backend_pid() AND locktype = 'advisory'"
+          )
+
+        %{isolation: isolation, read_only: read_only, advisory_count: advisory_count}
+      end)
+
+    assert result == {:ok, %{isolation: "repeatable read", read_only: "on", advisory_count: 0}}
+  end
+
   test "concurrent projection writes increment state_version once and publish consistent snapshots", ctx do
     Repo.insert_all(
       "task_plan_items",
@@ -136,12 +176,14 @@ defmodule SymmetryControlWeb.WorkroomProjectionIsolationTest do
           for step <- 1..5 do
             state = Enum.at(["pending", "in_progress", "done"], rem(step + writer, 3))
 
-            {:ok, _receipt} =
+            {:ok, receipt} =
               Threads.update_plan_item(ctx.room, user_credential(ctx.alice), %{
                 item_key: "conc-#{rem(step + writer, 4)}",
                 state: state,
                 client_command_id: "conc-#{writer}-#{step}"
               })
+
+            receipt
           end
         end)
       end
@@ -150,15 +192,33 @@ defmodule SymmetryControlWeb.WorkroomProjectionIsolationTest do
 
     for writer <- 0..3, do: assert_receive({:ready, ^writer}, 2_000)
     for task <- [reader | writers], do: send(task.pid, :go)
-    [reads | _writer_results] = Task.await_many([reader | writers], 20_000)
+    [reads | writer_results] = Task.await_many([reader | writers], 20_000)
 
     assert length(reads) == 40
+
+    committed =
+      Map.new(
+        [
+          {base["state_version"], %{room_seq: base["room_seq"], plan: base["snapshot"]["plan"]}}
+          | for receipt <- List.flatten(writer_results) do
+              room_seq = receipt.event_seq
+              state_version = base["state_version"] + (room_seq - base["room_seq"])
+              {state_version, %{room_seq: room_seq, plan: receipt.plan}}
+            end
+        ]
+      )
+
+    assert map_size(committed) == 21
+    assert Enum.all?(base["state_version"]..(base["state_version"] + 20), &Map.has_key?(committed, &1))
 
     for snap <- reads do
       assert is_integer(snap["state_version"]) and snap["state_version"] >= base["state_version"]
       assert is_integer(snap["room_seq"]) and snap["room_seq"] >= base["room_seq"]
       assert is_integer(snap["redaction_version"])
       assert length(snap["snapshot"]["plan"]) == 4
+      committed_snap = Map.fetch!(committed, snap["state_version"])
+      assert snap["room_seq"] == committed_snap.room_seq
+      assert snap["snapshot"]["plan"] == committed_snap.plan
     end
 
     assert reads
@@ -179,12 +239,118 @@ defmodule SymmetryControlWeb.WorkroomProjectionIsolationTest do
       assert is_integer(payload["room_seq"]) and payload["room_seq"] <= final["room_seq"]
       assert is_integer(payload["redaction_version"])
       assert length(payload["plan"]) == 4
+      committed_snap = Map.fetch!(committed, payload["state_version"])
+      assert payload["room_seq"] == committed_snap.room_seq
+      assert payload["plan"] == committed_snap.plan
     end
 
     assert Enum.any?(broadcasts, &(&1["state_version"] == final["state_version"]))
     assert Enum.all?(broadcasts, &(&1["state_version"] >= base["state_version"]))
     assert Enum.all?(1..20, fn step -> Enum.any?(broadcasts, &(&1["state_version"] >= base["state_version"] + step)) end)
   end
+
+  test "concurrent WriterLock release, Admission, and diff projection take no PostgreSQL deadlock", ctx do
+    parent = self()
+    cred = instance_credential(ctx.instance)
+    launch_id = "launch-" <> ctx.run.run_id
+    receipt_id = "rcpt-" <> ctx.run.run_id
+
+    claim_attrs = %{
+      run_id: ctx.run.run_id,
+      claim_id: ctx.run.claim_id,
+      generation: 1,
+      runtime_epoch: 0,
+      owner_session_id: ctx.run.harness_session_id,
+      launch_id: launch_id,
+      receipt_id: receipt_id
+    }
+
+    assert {:ok, _} = WriterLock.acquire!(ctx.worktree, cred, claim_attrs)
+
+    local_wt =
+      Repo.one!(from(w in "worktrees", where: w.id == type(^ctx.worktree, :binary_id), select: w.local_worktree_id))
+
+    diff_attrs = %{
+      claim_id: ctx.run.claim_id,
+      generation: 1,
+      runtime_epoch: 0,
+      run_id: ctx.run.run_id,
+      worktree_id: ctx.worktree,
+      local_worktree_id: local_wt,
+      launch_id: launch_id,
+      receipt_id: receipt_id,
+      branch: "main",
+      head: String.duplicate("a", 40),
+      dirty: false,
+      changed_paths: 0
+    }
+
+    base_seq =
+      Repo.one!(from(w in "workrooms", where: w.id == type(^ctx.room, :binary_id), select: w.room_seq))
+
+    for i <- 1..12 do
+      Admission.insert_request!(%{
+        workroom_id: ctx.room,
+        task_id: ctx.task,
+        kind: "chat_turn",
+        disposition: "wake",
+        access_mode: "writer",
+        target_agent_profile: "codex",
+        cause_event_seq: base_seq + i,
+        epoch_id: 0
+      })
+    end
+
+    release_attrs = Map.put(claim_attrs, :stop_proof, %{"wait_stopped" => true, "os_mechanism" => "linux_process_group"})
+
+    run_loop = fn label, fun ->
+      Task.async(fn ->
+        send(parent, {:ready, label})
+        receive do: (:go -> :ok)
+
+        try do
+          Enum.map(1..25, fn _ -> fun.() end)
+        rescue
+          error -> [{:raised, error}]
+        catch
+          kind, reason -> [{:caught, kind, reason}]
+        end
+      end)
+    end
+
+    owner =
+      run_loop.(:owner, fn ->
+        case WriterLock.release!(ctx.worktree, cred, release_attrs) do
+          {:ok, _} -> WriterLock.acquire!(ctx.worktree, cred, claim_attrs)
+          other -> other
+        end
+      end)
+
+    admission = run_loop.(:admission, fn -> Admission.admit_next(ctx.room, cred) end)
+    diff = run_loop.(:diff, fn -> SnapshotRelay.report_diff_projection(ctx.task, cred, diff_attrs) end)
+
+    for label <- [:owner, :admission, :diff], do: assert_receive({:ready, ^label}, 2_000)
+    for task <- [owner, admission, diff], do: send(task.pid, :go)
+
+    results = Enum.flat_map(Task.await_many([owner, admission, diff], 30_000), & &1)
+    deadlocks = Enum.filter(results, &deadlock_error?/1)
+
+    assert results != []
+    assert deadlocks == [], "PostgreSQL deadlock observed: #{inspect(deadlocks)}"
+  end
+
+  defp deadlock_error?(%Postgrex.Error{} = error) do
+    code = error.postgres && error.postgres[:code]
+
+    code in [:deadlock_detected, "40P01"] or
+      String.contains?(String.downcase(Exception.message(error)), "deadlock")
+  end
+
+  defp deadlock_error?({:error, reason}), do: deadlock_error?(reason)
+  defp deadlock_error?({:raised, reason}), do: deadlock_error?(reason)
+  defp deadlock_error?({:caught, _kind, reason}), do: deadlock_error?(reason)
+  defp deadlock_error?(results) when is_list(results), do: Enum.any?(results, &deadlock_error?/1)
+  defp deadlock_error?(_other), do: false
 
   defp collect_state_broadcasts(acc) do
     receive do

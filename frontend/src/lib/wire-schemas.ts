@@ -81,24 +81,9 @@ export type QuarantinedTombstone = Extract<SequencedFrame, { kind: "quarantined_
 
 export type RedactionApplied = Extract<RoomEvent, { kind: "redaction_applied" }>["payload"];
 
-const wireDriverOfEvent = (event: RoomEvent, fallbackMode: ExecutionMode): DriverState | null => {
-  if (event.kind !== "driver_changed") return null;
-  return {
-    driver_user_id: event.payload.driver_user_id,
-    driver_revision: event.payload.driver_revision,
-    execution_mode: event.payload.execution_mode ?? fallbackMode,
-    mode_generation: event.payload.mode_generation,
-  };
-};
-
 /** The typed payload of a `redaction_applied` event, or null for another event kind. */
 export function redactionOf(event: RoomEvent): RedactionApplied | null {
   return event.kind === "redaction_applied" ? event.payload : null;
-}
-
-/** The driver state carried by a `driver_changed` event, or null for another event kind. */
-export function driverOf(event: RoomEvent, fallbackMode: ExecutionMode = "interactive"): DriverState | null {
-  return wireDriverOfEvent(event, fallbackMode);
 }
 
 /** The `switch_id` carried by switch-related events, or null. */
@@ -350,7 +335,6 @@ export interface CommandReceipt {
   readonly client_msg_id: string;
   readonly status: "accepted";
   readonly seq?: number | null;
-  readonly driver?: DriverState;
   readonly outcome?: TakeoverOutcome | null;
   readonly switch_id?: string | null;
   readonly replayed?: boolean;

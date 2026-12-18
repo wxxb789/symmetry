@@ -7,6 +7,9 @@ defmodule SymmetryControlWeb.EnrollmentTest do
   alias SymmetryControl.Accounts.User
   alias SymmetryControl.Repo
   alias SymmetryControl.Settings
+  alias SymmetryControl.Workrooms.Notify
+
+  import SymmetryControl.GraphFixtures, only: [project: 0, task: 3, workroom: 2, worktree: 1, run: 4]
 
   test "delegated v2 API access token enrolls a member instance", %{conn: conn} do
     response = enroll(conn, enrollment_token())
@@ -74,6 +77,48 @@ defmodule SymmetryControlWeb.EnrollmentTest do
     assert json_body(replay)["instance_token"] == instance_token
 
     assert Repo.aggregate(from(i in Instance, where: i.machine_fingerprint == ^fingerprint), :count) == 1
+  end
+
+  test "instance credential rotation invalidates previews only for rooms with active runs" do
+    oid = Ecto.UUID.generate()
+    alice = user(%{"oid" => oid})
+    fingerprint = "machine:preview-scope-#{Ecto.UUID.generate()}"
+    {instance_record, _token} = instance(alice, %{machine_fingerprint: fingerprint})
+
+    project_id = project()
+    wt = worktree(instance_record)
+    task_id = task(project_id, alice, %{host_instance_id: instance_record.id, worktree_id: wt})
+    active_task_id = task(project_id, alice, %{host_instance_id: instance_record.id, worktree_id: wt})
+    terminal_room = workroom(project_id, %{task_id: task_id})
+    active_room = workroom(project_id, %{task_id: active_task_id})
+
+    terminal_run = run(instance_record, alice, terminal_room, %{task_id: task_id})
+    _active_run = run(instance_record, alice, active_room, %{task_id: active_task_id})
+
+    Repo.update_all(
+      from(r in "runs", where: r.id == type(^terminal_run.run_id, :binary_id)),
+      set: [state: "succeeded"]
+    )
+
+    terminal_topic = "workroom:events:" <> terminal_room
+    active_topic = "workroom:events:" <> active_room
+    :ok = Notify.subscribe(terminal_room)
+    :ok = Notify.subscribe(active_room)
+
+    proof = enrollment_token(%{"oid" => oid})
+
+    assert {:ok, %{outcome: :issued, instance: %{id: instance_id}}} =
+             SymmetryControl.Accounts.enroll_instance(proof, %{
+               instance_kind: "member",
+               hostname: "eng-ws",
+               os: "windows",
+               arch: "amd64",
+               machine_fingerprint: fingerprint
+             })
+
+    assert instance_id == instance_record.id
+    assert_receive %Phoenix.Socket.Broadcast{event: "preview_invalidate", topic: ^active_topic}, 1_000
+    refute_receive %Phoenix.Socket.Broadcast{event: "preview_invalidate", topic: ^terminal_topic}, 150
   end
 
   test "a revoked instance is never resurrected by enrollment and requires explicit re-enrollment", %{conn: conn} do

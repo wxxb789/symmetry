@@ -7,9 +7,8 @@ import {
   type TurnKey,
 } from "./hidden-buffers.ts";
 import { jsonByteSize, LruSet } from "./lru.ts";
-import { applyApprovalStateEvent, switchProgressFromProjection, type FidelityReceiptView, type SwitchProgressEntry } from "./switch-receipt.ts";
+import { switchProgressFromProjection, type FidelityReceiptView, type SwitchProgressEntry } from "./switch-receipt.ts";
 import {
-  driverOf,
   redactionOf,
   switchIdOf,
   type ActiveRunProjection,
@@ -144,6 +143,8 @@ export class WorkroomChannel {
   readonly commands = new Map<string, CommandEntry>();
   hidden = false;
   needsSnapshotOnVisible = false;
+  /** A cleared timeline must be replaced by a full authoritative snapshot, never a delta rejoin. */
+  needsSnapshot = false;
   /** Bumped on every change to `entries`, `commands`, `driver`, projection or stream membership. */
   revision = 0;
 
@@ -198,6 +199,9 @@ export class WorkroomChannel {
     this.phase = "live";
     if (reply.mode === "snapshot") {
       this.applySnapshot(reply);
+    } else if (this.needsSnapshot) {
+      this.resnapshot();
+      return;
     } else if (!this.applyDelta(reply)) {
       return;
     }
@@ -296,17 +300,6 @@ export class WorkroomChannel {
     }
     if (this.phase !== "live") return "inactive";
     const key = turnKey(delta.run_id, delta.turn_id);
-    const inc = delta.producer_incarnation ?? 0;
-    if (delta.invalidated === true) {
-      const currentInc = Math.max(this.streamingBuffers.get(key)?.incarnation ?? 0, this.hiddenBuffers.incarnationOf(key));
-      if (inc > 0 && currentInc > 0 && inc < currentInc) return "duplicate";
-      const hadVisible = this.streamingBuffers.delete(key);
-      this.hiddenBuffers.drop(key);
-      this.dirtyStreams.delete(key);
-      const wasActive = this.activeTurns.delete(key);
-      if (hadVisible || wasActive) this.revision += 1;
-      return "invalidated";
-    }
     if (this.finalizedTurns.has(key)) return "finalized";
     if (!this.activeTurns.has(key)) return "inactive";
     if (this.hidden) {
@@ -316,13 +309,13 @@ export class WorkroomChannel {
       return outcome;
     }
     const buffer = this.streamingBuffers.get(key);
-    const transition = evaluateChunkTransition(delta, buffer?.lastChunkSeq ?? 0, buffer?.incarnation ?? 0, buffer?.incomplete === true);
+    const transition = evaluateChunkTransition(delta, buffer?.lastChunkSeq ?? 0, buffer?.incomplete === true);
     if (transition.action === "duplicate") return "duplicate";
     if (transition.action === "gap") {
       this.markIncomplete(key, delta.run_id, delta.turn_id);
       return "gap";
     }
-    this.writeStreamText(key, delta.run_id, delta.turn_id, delta.text, delta.chunk_seq, transition.nextInc, transition.reset);
+    this.writeStreamText(key, delta.run_id, delta.turn_id, delta.text, delta.chunk_seq);
     return "applied";
   }
 
@@ -348,7 +341,6 @@ export class WorkroomChannel {
     for (const [key, hiddenBuffer] of buffers) {
       if (!this.activeTurns.has(key) || this.finalizedTurns.has(key)) continue;
       const shouldWrite =
-        hiddenBuffer.reset ||
         hiddenBuffer.chunks.length > 0 ||
         hiddenBuffer.lastChunkSeq > (this.streamingBuffers.get(key)?.lastChunkSeq ?? 0);
       if (shouldWrite) {
@@ -358,8 +350,6 @@ export class WorkroomChannel {
           hiddenBuffer.turnId,
           hiddenBuffer.chunks.join(""),
           hiddenBuffer.lastChunkSeq,
-          hiddenBuffer.incarnation,
-          hiddenBuffer.reset,
         );
       }
       if (hiddenBuffer.incomplete) this.markIncomplete(key, hiddenBuffer.runId, hiddenBuffer.turnId);
@@ -413,7 +403,6 @@ export class WorkroomChannel {
       outcome: receipt.outcome ?? entry.outcome,
       switchId,
     });
-    if (receipt.driver !== undefined) this.adoptDriver(receipt.driver);
     this.revision += 1;
   }
 
@@ -490,7 +479,7 @@ export class WorkroomChannel {
     this.resnapshotAfterJoin = false;
     this.joinBuffer = [];
     this.joinBufferOverflowed = false;
-    this.host.join(afterSeq, this.redactionVersion);
+    this.host.join(this.needsSnapshot ? 0 : afterSeq, this.redactionVersion);
   }
 
   /** One authoritative snapshot replacement; coalesces while a join or snapshot request is in flight. */
@@ -512,6 +501,7 @@ export class WorkroomChannel {
 
   /** Clears timeline/event rendering and tentative previews so stale or redacted text never renders. */
   private clearRenderedRoom(): void {
+    this.needsSnapshot = true;
     this.clearPreviews();
     this.entries = [];
     this.windowBytes = 0;
@@ -534,6 +524,7 @@ export class WorkroomChannel {
   }
 
   private applySnapshot(snapshot: JoinSnapshot): void {
+    this.needsSnapshot = false;
     this.roomSeq = snapshot.room_seq;
     this.redactionVersion = snapshot.redaction_version;
     this.applyProjection(snapshot);
@@ -729,27 +720,6 @@ export class WorkroomChannel {
     if (FINALIZING_KINDS[event.kind] === true && event.source_run_id != null && event.source_turn_id != null) {
       this.finalize(turnKey(event.source_run_id, event.source_turn_id));
     }
-    if (event.kind === "plan_updated") {
-      this.plan = event.payload.items;
-    }
-    if (event.kind === "approval_state") {
-      this.pendingApprovalsLoaded = true;
-      this.pendingApprovals = applyApprovalStateEvent(this.pendingApprovals, event);
-    }
-    const driver = driverOf(event, this.driver?.execution_mode ?? "interactive");
-    if (driver !== null) this.adoptDriver(driver);
-  }
-
-  private adoptDriver(next: DriverState): void {
-    const current = this.driver;
-    if (
-      current !== null &&
-      (next.driver_revision < current.driver_revision ||
-        (next.driver_revision === current.driver_revision && next.mode_generation <= current.mode_generation))
-    ) {
-      return;
-    }
-    this.driver = next;
   }
 
   private finalize(key: TurnKey): void {
@@ -765,25 +735,16 @@ export class WorkroomChannel {
   private streamBuffer(key: TurnKey, runId: string, turnId: string): StreamBuffer {
     let buffer = this.streamingBuffers.get(key);
     if (buffer === undefined) {
-      buffer = { key, runId, turnId, text: "", lastChunkSeq: 0, incarnation: 0, incomplete: false };
+      buffer = { key, runId, turnId, text: "", lastChunkSeq: 0, incomplete: false };
       this.streamingBuffers.set(key, buffer);
       this.revision += 1;
     }
     return buffer;
   }
 
-  private writeStreamText(key: TurnKey, runId: string, turnId: string, text: string, chunkSeq: number, incarnation: number, reset: boolean): void {
+  private writeStreamText(key: TurnKey, runId: string, turnId: string, text: string, chunkSeq: number): void {
     const buffer = this.streamBuffer(key, runId, turnId);
-    if (reset) {
-      const wasIncomplete = buffer.incomplete;
-      buffer.text = text;
-      buffer.incarnation = incarnation;
-      buffer.incomplete = false;
-      if (wasIncomplete) this.revision += 1;
-    } else {
-      buffer.text += text;
-      if (incarnation > buffer.incarnation) buffer.incarnation = incarnation;
-    }
+    buffer.text += text;
     buffer.lastChunkSeq = chunkSeq;
     this.dirtyStreams.add(key);
   }

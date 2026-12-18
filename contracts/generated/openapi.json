@@ -17502,11 +17502,6 @@
               "rejected",
               "unknown"
             ]
-          },
-          "turn_id": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 256
           }
         },
         "unevaluatedProperties": {
@@ -18396,18 +18391,6 @@
             "maxLength": 65536
           },
           "tentative": {
-            "type": "boolean"
-          },
-          "producer_incarnation": {
-            "type": "integer",
-            "format": "int64",
-            "minimum": 1,
-            "maximum": 9007199254740991
-          },
-          "reset": {
-            "type": "boolean"
-          },
-          "invalidated": {
             "type": "boolean"
           }
         },

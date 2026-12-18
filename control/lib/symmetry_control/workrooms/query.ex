@@ -108,14 +108,39 @@ defmodule SymmetryControl.Workrooms.Query do
     end
   end
 
-  defp consistent_read(fun) do
-    if Repo.config()[:pool] == Sandbox or Repo.in_transaction?() do
-      Repo.transaction(fun)
-    else
-      Repo.transaction(fn ->
-        Repo.query!("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
-        fun.()
-      end)
+  @doc false
+  @spec consistent_read((-> term())) :: {:ok, term()} | {:error, term()}
+  def consistent_read(fun), do: consistent_read(Repo, fun)
+
+  @doc false
+  @spec consistent_read(module(), (-> term())) :: {:ok, term()} | {:error, term()}
+  def consistent_read(repo, fun) do
+    cond do
+      repo.in_transaction?() ->
+        repo.transaction(fun)
+
+      repo.config()[:pool] == Sandbox ->
+        # Automatic sandbox mode uses a normal connection where the isolation
+        # statement succeeds. Explicit checkouts (manual/shared test mode) wrap
+        # the connection in an outer transaction that has already run queries,
+        # where SET TRANSACTION fails; roll back the savepoint and read without
+        # changing the caller's sandbox transaction.
+        case repo.transaction(fn ->
+               case repo.query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY") do
+                 {:ok, _} -> {:isolated, fun.()}
+                 {:error, _} -> repo.rollback(:sandbox_isolation_unavailable)
+               end
+             end) do
+          {:ok, {:isolated, result}} -> {:ok, result}
+          {:error, :sandbox_isolation_unavailable} -> repo.transaction(fun)
+          other -> other
+        end
+
+      true ->
+        repo.transaction(fn ->
+          repo.query!("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+          fun.()
+        end)
     end
   end
 
@@ -574,25 +599,25 @@ defmodule SymmetryControl.Workrooms.Query do
   def worktree_diff_projection(worktree_id) do
     from(w in "worktrees",
       where: w.id == type(^UUID.cast!(worktree_id), :binary_id),
-      select: %{read_only: w.read_only, reported_at: w.reported_at}
+      select: w.diff_projection
     )
     |> Repo.one()
     |> case do
       nil ->
         nil
 
-      %{read_only: %{"head" => head} = ro, reported_at: reported_at} ->
+      %{"head" => head} = projection ->
         base = %{
-          "branch" => ro["branch"] || "",
+          "branch" => projection["branch"] || "",
           "head" => head || "",
-          "dirty" => ro["dirty"] == true,
-          "changed_paths" => ro["changed_paths"] || 0,
-          "reported_at" => if(reported_at, do: DateTime.to_iso8601(reported_at))
+          "dirty" => projection["dirty"] == true,
+          "changed_paths" => projection["changed_paths"] || 0,
+          "reported_at" => projection["reported_at"]
         }
 
         base
-        |> maybe_put_diff("diff_stat", ro["diff_stat"])
-        |> maybe_put_diff("patch_preview", ro["patch_preview"])
+        |> maybe_put_diff("diff_stat", projection["diff_stat"])
+        |> maybe_put_diff("patch_preview", projection["patch_preview"])
 
       _empty ->
         nil

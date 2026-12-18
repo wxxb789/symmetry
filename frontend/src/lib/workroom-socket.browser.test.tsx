@@ -369,7 +369,23 @@ describe("workroom socket adapter", () => {
       }),
     );
     await until(() => connection.channel.commands.get(takeId)?.status === "synced");
-    expect(connection.channel.driver).toMatchObject({ driver_user_id: USER2, driver_revision: 2 });
+    expect(connection.channel.driver).toMatchObject({ driver_user_id: USER, driver_revision: 1 });
+    server.push(join, "room:state_updated", {
+      workroom_id: WORKROOM,
+      room_seq: 2,
+      state_version: 2,
+      redaction_version: 0,
+      driver: { user_id: USER2, revision: 2, execution_mode: "interactive", mode_generation: 1 },
+      worktree_claim: null,
+      active_runs: [],
+      active_turns: [TURN],
+      gdd_stage: null,
+      plan: [],
+      diff: null,
+      pending_approvals: [],
+      latest_switch: null,
+    });
+    await until(() => connection.channel.driver?.driver_user_id === USER2);
 
     const pauseId = connection.send("pause_takeover", { expected_driver_revision: 2, expected_mode_generation: 1 });
     expect(connection.channel.commands.get(pauseId)?.status).toBe("pending");

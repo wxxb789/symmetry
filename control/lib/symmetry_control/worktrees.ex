@@ -48,7 +48,7 @@ defmodule SymmetryControl.Worktrees do
             case matches do
               [existing] ->
                 if identity_matches?(existing, attrs) do
-                  worktree_id = update_worktree!(existing.id, existing.read_only, attrs)
+                  worktree_id = update_worktree!(existing.id, attrs)
                   {:updated, registration_ack(instance_id, worktree_id, instance, attrs, "updated")}
                 else
                   Repo.rollback(:worktree_identity_conflict)
@@ -86,7 +86,7 @@ defmodule SymmetryControl.Worktrees do
               from(w in "worktrees",
                 where: w.instance_id == ^instance.id and w.local_worktree_id in ^local_ids,
                 order_by: [asc: w.id],
-                select: %{id: w.id, local_worktree_id: w.local_worktree_id, read_only: w.read_only},
+                select: %{id: w.id, local_worktree_id: w.local_worktree_id},
                 lock: "FOR UPDATE"
               )
             )
@@ -97,14 +97,9 @@ defmodule SymmetryControl.Worktrees do
         Enum.each(locked_rows, fn existing ->
           incoming = Map.fetch!(incoming_by_local, existing.local_worktree_id)
 
-          # P2-09: Merge/preserve projected `diff_stat` and `patch_preview` fields on normal
-          # heartbeats instead of clobbering the entire `read_only` map when heartbeat only
-          # reports summary fields!
-          merged_read_only = preserve_projected_diff_fields(existing.read_only, incoming)
-
           Repo.update_all(
             from(w in "worktrees", where: w.id == ^existing.id),
-            set: [read_only: merged_read_only, reported_at: now, updated_at: now]
+            set: [read_only: incoming, reported_at: now, updated_at: now]
           )
         end)
 
@@ -294,23 +289,21 @@ defmodule SymmetryControl.Worktrees do
           id: w.id,
           local_worktree_id: w.local_worktree_id,
           git_dir_fs_id: w.git_dir_fs_id,
-          toplevel_fs_id: w.toplevel_fs_id,
-          read_only: w.read_only
+          toplevel_fs_id: w.toplevel_fs_id
         },
         lock: "FOR UPDATE"
     )
   end
 
-  defp update_worktree!(id, existing_read_only, attrs) do
+  defp update_worktree!(id, attrs) do
     now = now()
-    merged_read_only = preserve_projected_diff_fields(existing_read_only, attrs["read_only"] || %{})
 
     Repo.update_all(
       from(w in "worktrees", where: w.id == ^id),
       set: [
         display_path: attrs["display_path"] || attrs["toplevel"],
         git_common_dir_fs_id: attrs["git_common_dir_fs_id"] || "",
-        read_only: merged_read_only,
+        read_only: attrs["read_only"] || %{},
         reported_at: now,
         updated_at: now
       ]
@@ -341,13 +334,6 @@ defmodule SymmetryControl.Worktrees do
 
     instance || Repo.rollback(:instance_not_found)
   end
-
-  defp preserve_projected_diff_fields(existing, incoming) when is_map(existing) and is_map(incoming) do
-    preserved = Map.take(existing, ["diff_stat", "patch_preview"])
-    Map.merge(preserved, incoming)
-  end
-
-  defp preserve_projected_diff_fields(_existing, incoming), do: incoming
 
   defp validate_bundle_reference(_team_id, nil), do: :ok
 

@@ -1055,7 +1055,6 @@ type RunCommandAck struct {
 	CommandId    string  `json:"command_id"`
 	CommandSeq   int64   `json:"command_seq"`
 	Outcome      *string `json:"outcome,omitempty"`
-	TurnId       *string `json:"turn_id,omitempty"`
 }
 
 type RunDriverReceipt struct {
@@ -1148,14 +1147,11 @@ type RunSteerUnappliedReceipt struct {
 }
 
 type RunTokenDelta struct {
-	RunId               string `json:"run_id"`
-	TurnId              string `json:"turn_id"`
-	ChunkSeq            int64  `json:"chunk_seq"`
-	Text                string `json:"text"`
-	Tentative           *bool  `json:"tentative,omitempty"`
-	ProducerIncarnation *int64 `json:"producer_incarnation,omitempty"`
-	Reset               *bool  `json:"reset,omitempty"`
-	Invalidated         *bool  `json:"invalidated,omitempty"`
+	RunId     string `json:"run_id"`
+	TurnId    string `json:"turn_id"`
+	ChunkSeq  int64  `json:"chunk_seq"`
+	Text      string `json:"text"`
+	Tentative *bool  `json:"tentative,omitempty"`
 }
 
 type RunTurnEnded struct {

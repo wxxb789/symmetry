@@ -73,6 +73,7 @@ type Op =
   | { readonly t: "delta"; readonly turn: number; readonly chunk: number; readonly nonce: number }
   | { readonly t: "ended"; readonly turn: number }
   | { readonly t: "undecodable" }
+  | { readonly t: "failSnapshotPull" }
   | { readonly t: "reconnect"; readonly advance: number }
   | { readonly t: "redactReceipt" };
 
@@ -419,6 +420,7 @@ const deltaOpArb = fc
   .map(({ turn, chunk, nonce }): Op => ({ t: "delta", turn, chunk, nonce }));
 const endedOpArb = fc.integer({ min: 0, max: 1 }).map((turn): Op => ({ t: "ended", turn }));
 const undecodableOpArb = fc.constant<Op>({ t: "undecodable" });
+const failSnapshotPullOpArb = fc.constant<Op>({ t: "failSnapshotPull" });
 const reconnectOpArb = fc.integer({ min: 0, max: 4 }).map((advance): Op => ({ t: "reconnect", advance }));
 const redactReceiptOpArb = fc.constant<Op>({ t: "redactReceipt" });
 const opArb = fc.oneof(
@@ -432,6 +434,8 @@ const opArb = fc.oneof(
   deltaOpArb,
   endedOpArb,
   undecodableOpArb,
+  failSnapshotPullOpArb,
+  failSnapshotPullOpArb,
   reconnectOpArb,
   reconnectOpArb,
   redactReceiptOpArb,
@@ -448,6 +452,12 @@ describe("Goal 0032 Workroom thin projection properties", () => {
       fc.property(scenarioArb, (scenario) => {
         const rawEvents = makeRawEvents(scenario.seed, scenario.pattern);
         const states = buildStates(rawEvents);
+        const targetVersionBySeq = new Map<number, number>();
+        for (const event of Object.values(rawEvents)) {
+          if (event["kind"] !== "redaction_applied") continue;
+          const payload = event["payload"] as { target_seq: number; redaction_version: number };
+          targetVersionBySeq.set(payload.target_seq, payload.redaction_version);
+        }
         const secretTwo = `SECRET-S2-${scenario.seed.toString(36)}`;
         const secretNineteen = `SECRET-S19-${scenario.seed.toString(36)}`;
         const redactedSecrets = [
@@ -475,8 +485,16 @@ describe("Goal 0032 Workroom thin projection properties", () => {
         const assertInvariants = (): void => {
           view.sync();
           view.flushStreams();
+          expect(channel.phase).toBe("live");
+          expect(channel.needsSnapshot).toBe(false);
           expect(channel.roomSeq).toBe(committed);
           expect(seqsOf(channel)).toEqual(Array.from({ length: committed }, (_, index) => index + 1));
+          const projectionState = stateAt(states, channel.stateVersion - 1);
+          expect(channel.plan).toEqual(projectionState.plan);
+          expect(channel.pendingApprovals).toEqual(projectionState.pendingApprovals);
+          expect(channel.driver).toEqual(projectionState.driver);
+          expect(channel.diff).toEqual(diffAt(projectionState.seq, scenario.seed));
+          expect(channel.latestSwitch).toBeNull();
           const serverState = stateAt(states, committed);
           const serverActive = new Set(serverState.activeTurns.map((turn) => turnKey(turn.run_id, turn.turn_id)));
           for (const key of channel.streamingBuffers.keys()) {
@@ -527,7 +545,6 @@ describe("Goal 0032 Workroom thin projection properties", () => {
               }
             }
             const pullsBefore = host.pulls;
-            const entriesBefore = channel.entries.length;
             for (const seq of op.seqs) {
               channel.receiveFrame(decodeFrame(rawFrameAt(seq, stateBefore, rawEvents)));
             }
@@ -542,7 +559,6 @@ describe("Goal 0032 Workroom thin projection properties", () => {
               expect(pullsDelta).toBe(0);
               expect(channel.phase).toBe("live");
               expect(channel.roomSeq).toBe(committed);
-              if (channel.entries.length >= entriesBefore) expect(channel.entries.length).toBeGreaterThanOrEqual(entriesBefore);
             }
           } else if (op.t === "state") {
             const at = Math.min(committed, op.at);
@@ -579,6 +595,27 @@ describe("Goal 0032 Workroom thin projection properties", () => {
             expect(channel.phase).toBe("joining");
             expect(channel.entries).toEqual([]);
             drainSnapshot();
+          } else if (op.t === "failSnapshotPull") {
+            const pullsBefore = host.pulls;
+            channel.receiveUndecodableFrame();
+            expect(host.pulls - pullsBefore).toBe(1);
+            expect(channel.phase).toBe("joining");
+            expect(channel.entries).toEqual([]);
+            expect(channel.needsSnapshot).toBe(true);
+            host.pendingSnapshot = false;
+            channel.connectionLost();
+            expect(channel.phase).toBe("idle");
+            channel.connect();
+            const request = host.joinRequests.at(-1);
+            if (request === undefined) throw new Error("join request missing");
+            expect(request.afterSeq).toBe(0);
+            const serverState = stateAt(states, committed);
+            channel.applyJoinReply(decodeJoin(rawJoinSnapshot(serverState, scenario.seed, rawEvents)));
+            drainSnapshot();
+            expect(host.pulls - pullsBefore).toBe(1);
+            expect(channel.phase).toBe("live");
+            expect(channel.needsSnapshot).toBe(false);
+            expect(channel.roomSeq).toBe(committed);
           } else if (op.t === "reconnect") {
             committed = Math.min(TOTAL_EVENTS, committed + op.advance);
             channel.connectionLost();
@@ -586,6 +623,7 @@ describe("Goal 0032 Workroom thin projection properties", () => {
             channel.connect();
             const request = host.joinRequests.at(-1);
             if (request === undefined) throw new Error("join request missing");
+            if (channel.needsSnapshot) expect(request.afterSeq).toBe(0);
             const serverState = stateAt(states, committed);
             const snapshotNeeded =
               request.afterSeq === 0 ||
@@ -617,51 +655,42 @@ describe("Goal 0032 Workroom thin projection properties", () => {
           assertInvariants();
         }
 
-        committed = TOTAL_EVENTS;
-        channel.connectionLost();
-        channel.connect();
-        const finalSnapshotRaw = rawJoinSnapshot(stateAt(states, committed), scenario.seed, rawEvents);
-        const finalDecoded = decodeJoin(finalSnapshotRaw);
-        channel.applyJoinReply(finalDecoded);
+        if (host.pendingSnapshot) drainSnapshot();
+        expect(channel.phase).toBe("live");
+        expect(channel.roomSeq).toBe(committed);
+        expect(channel.needsSnapshot).toBe(false);
         view.sync();
         view.flushStreams();
-        expect(channel.phase).toBe("live");
-        assertInvariants();
 
-        const freshChannel = new WorkroomChannel(new PropertyHost());
-        const freshView = createWorkroomView(freshChannel, { scheduleFrame: () => undefined });
-        freshChannel.connect();
-        freshChannel.applyJoinReply(decodeJoin(rawJoinSnapshot(stateAt(states, committed), scenario.seed, rawEvents)));
-        freshView.sync();
-        freshView.flushStreams();
-
-        expect(channel.roomSeq).toBe(freshChannel.roomSeq);
-        expect(channel.stateVersion).toBe(freshChannel.stateVersion);
-        expect(channel.redactionVersion).toBe(freshChannel.redactionVersion);
-        expect(channel.driver).toEqual(freshChannel.driver);
-        expect(channel.plan).toEqual(freshChannel.plan);
-        expect(channel.worktreeClaim).toEqual(freshChannel.worktreeClaim);
-        expect(channel.diff).toEqual(freshChannel.diff);
-        expect(channel.activeRuns).toEqual(freshChannel.activeRuns);
-        expect(channel.pendingApprovals).toEqual(freshChannel.pendingApprovals);
-        expect(channel.latestSwitch).toEqual(freshChannel.latestSwitch);
-        expect([...channel.activeTurns].toSorted()).toEqual([...freshChannel.activeTurns].toSorted());
-        expect(channel.streamingBuffers.size).toBe(0);
-        expect(view.keys()).toEqual(freshView.keys());
-        expect(view.entries()).toEqual(freshView.entries());
-        expect(view.plan()).toEqual(freshView.plan());
-        expect(view.driver()).toEqual(freshView.driver());
-        expect(view.worktreeClaim()).toEqual(freshView.worktreeClaim());
-        expect(view.diff()).toEqual(freshView.diff());
-        expect(view.gddStage()).toEqual(freshView.gddStage());
-        expect(view.activeRuns()).toEqual(freshView.activeRuns());
-        expect(view.pendingApprovals()).toEqual(freshView.pendingApprovals());
-        expect(view.latestSwitch()).toEqual(freshView.latestSwitch());
-        expect(view.latestSwitchReceipt()).toEqual(freshView.latestSwitchReceipt());
-        expect(view.switchProgress().size).toBe(0);
-        expect(view.activeTurnCount()).toBe(0);
-        expect({ ...view.streamText }).toEqual({ ...freshView.streamText });
-        for (const key of view.keys()) expect(view.row(key)).toEqual(freshView.row(key));
+        // Without forcing another snapshot, the drained channel matches the authoritative
+        // server snapshot at its final watermark triple.
+        const finalProjectionState = stateAt(states, channel.stateVersion - 1);
+        const finalDiff = diffAt(finalProjectionState.seq, scenario.seed);
+        expect(channel.plan).toEqual(finalProjectionState.plan);
+        expect(channel.pendingApprovals).toEqual(finalProjectionState.pendingApprovals);
+        expect(channel.driver).toEqual(finalProjectionState.driver);
+        expect(channel.diff).toEqual(finalDiff);
+        expect(channel.latestSwitch).toBeNull();
+        expect(view.plan()).toEqual(finalProjectionState.plan);
+        expect(view.pendingApprovals()).toEqual(finalProjectionState.pendingApprovals);
+        expect(view.driver()).toEqual(finalProjectionState.driver);
+        expect(view.diff()).toEqual(finalDiff);
+        expect(view.latestSwitch()).toBeNull();
+        expect(seqsOf(channel)).toEqual(Array.from({ length: committed }, (_, index) => index + 1));
+        for (let seq = 1; seq <= committed; seq += 1) {
+          const targetVersion = targetVersionBySeq.get(seq);
+          const raw = rawEvents[seq];
+          if (raw === undefined) throw new Error(`missing raw event ${String(seq)}`);
+          const frame = decodeFrame(
+            targetVersion !== undefined && targetVersion <= channel.redactionVersion ? rawTombstone(seq) : raw,
+          );
+          const entry = channel.entries[seq - 1];
+          if (entry === undefined) throw new Error(`missing timeline entry ${String(seq)}`);
+          expect(entry.seq).toBe(seq);
+          if (frame.kind === "quarantined_tombstone") expect(entry.type).toBe("tombstone");
+          else expect(entry.type === "event" ? entry.event.kind : null).toBe(frame.kind);
+        }
+        expect(view.entries()).toEqual(channel.entries);
       }),
       { numRuns: 1000 },
     );

@@ -164,27 +164,24 @@ func decodeCommand(raw json.RawMessage) (Command, error) {
 	return cmd, nil
 }
 
-func decodeChunk(raw json.RawMessage) (runID, turnID string, chunkSeq int64, text string, incarnation int64, reset, invalidated bool, err error) {
+func decodeChunk(raw json.RawMessage) (runID, turnID string, chunkSeq int64, text string, err error) {
 	normalizedBytes, normalizedVal, err := normalizeIntegralJSON(raw)
 	if err != nil {
-		return "", "", 0, "", 0, false, false, fmt.Errorf("scan token chunk: %w", err)
+		return "", "", 0, "", fmt.Errorf("scan token chunk: %w", err)
 	}
 	if err := validateLiveFrame("run:token_delta", normalizedVal); err != nil {
-		return "", "", 0, "", 0, false, false, fmt.Errorf("validate token chunk: %w", err)
+		return "", "", 0, "", fmt.Errorf("validate token chunk: %w", err)
 	}
 	var wire struct {
-		RunID               string `json:"run_id"`
-		TurnID              string `json:"turn_id"`
-		ChunkSeq            int64  `json:"chunk_seq"`
-		Text                string `json:"text"`
-		ProducerIncarnation int64  `json:"producer_incarnation"`
-		Reset               bool   `json:"reset"`
-		Invalidated         bool   `json:"invalidated"`
+		RunID    string `json:"run_id"`
+		TurnID   string `json:"turn_id"`
+		ChunkSeq int64  `json:"chunk_seq"`
+		Text     string `json:"text"`
 	}
 	if err := json.Unmarshal(normalizedBytes, &wire); err != nil {
-		return "", "", 0, "", 0, false, false, fmt.Errorf("decode token chunk: %w", err)
+		return "", "", 0, "", fmt.Errorf("decode token chunk: %w", err)
 	}
-	return wire.RunID, wire.TurnID, wire.ChunkSeq, wire.Text, wire.ProducerIncarnation, wire.Reset, wire.Invalidated, nil
+	return wire.RunID, wire.TurnID, wire.ChunkSeq, wire.Text, nil
 }
 
 // The daemon no longer sends run:turn_started. Control broadcasts it after HTTP StartTurn commits.

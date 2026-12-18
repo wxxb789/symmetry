@@ -25,18 +25,6 @@ defmodule SymmetryControl.Workrooms.Steering do
 
   @active_states ["claimed", "running", "stopping"]
   @steer_modes ["native_mid_turn", "next_turn", "unsupported"]
-  @receipt_keys [
-    :replayed,
-    :run_id,
-    :turn_id,
-    :observed_room_seq,
-    :room_seq,
-    :state_version,
-    :redaction_version,
-    :canonical_seed_json,
-    :seed_sha256
-  ]
-
   @spec start_turn(String.t(), Credential.t(), map()) :: {:ok, map()} | {:error, term()}
   def start_turn(run_id, credential, attrs) do
     turn_id = Params.get(attrs, :turn_id)
@@ -79,7 +67,11 @@ defmodule SymmetryControl.Workrooms.Steering do
 
             cond do
               active_replay? ->
-                %{receipt: replay_start_receipt(run, room, request, turn_id), room_id: nil}
+                %{
+                  receipt:
+                    replay_start_receipt(run, room, request, turn_id, requested_redaction_version),
+                  room_id: nil
+                }
 
               run.state not in @active_states ->
                 Repo.rollback(:run_not_active)
@@ -88,7 +80,8 @@ defmodule SymmetryControl.Workrooms.Steering do
                 Repo.rollback(:turn_already_active)
 
               requested_redaction_version != room.redaction_version or
-                  requested_redaction_version != Map.get(run, :seed_redaction_version, 0) ->
+                  (run.state == "claimed" and
+                     requested_redaction_version != Map.get(run, :seed_redaction_version, 0)) ->
                 Repo.rollback(:stale_redaction_version)
 
               true ->
@@ -117,6 +110,16 @@ defmodule SymmetryControl.Workrooms.Steering do
                   seed_sha256: seed_sha256
                 }
 
+                stored_receipt = %{
+                  "turn_id" => turn_id,
+                  "seed_room_seq" => verified_seed,
+                  "seed_sha256" => seed_sha256,
+                  "redaction_version" => room.redaction_version,
+                  "state_version" => state_version,
+                  "room_seq" => room.room_seq,
+                  "observed_room_seq" => verified_seed
+                }
+
                 Runs.update!(run.id,
                   active_turn_id: turn_id,
                   active_turn_steer_mode: mode,
@@ -128,7 +131,7 @@ defmodule SymmetryControl.Workrooms.Steering do
                   dispatched_redaction_version: nil,
                   epoch_id: turn_epoch,
                   state: "running",
-                  start_turn_receipt: stringify_receipt(receipt)
+                  start_turn_receipt: stored_receipt
                 )
 
                 Admission.update_request!(request.id, state: "running")
@@ -154,40 +157,49 @@ defmodule SymmetryControl.Workrooms.Steering do
     end
   end
 
-  defp replay_start_receipt(run, room, request, turn_id) do
+  defp replay_start_receipt(run, room, request, turn_id, requested_redaction_version) do
     case Map.get(run, :start_turn_receipt) do
       %{"turn_id" => ^turn_id} = stored ->
-        atomize_receipt(stored)
-        |> Map.put(:replayed, true)
+        stored_redaction_version = Map.get(stored, "redaction_version")
+        seed_seq = Map.get(stored, "seed_room_seq")
+
+        cond do
+          not is_integer(stored_redaction_version) or
+              requested_redaction_version != room.redaction_version or
+              room.redaction_version != stored_redaction_version ->
+            Repo.rollback(:stale_redaction_version)
+
+          not is_integer(seed_seq) or seed_seq < 0 ->
+            Repo.rollback(:stale_redaction_version)
+
+          true ->
+            {canonical_seed_json, seed_sha256} = seed_payload(room, request, seed_seq)
+
+            if seed_sha256 != Map.get(stored, "seed_sha256") do
+              Repo.rollback(:stale_redaction_version)
+            end
+
+            %{
+              replayed: true,
+              run_id: run.id,
+              turn_id: turn_id,
+              observed_room_seq: Map.get(stored, "observed_room_seq"),
+              room_seq: Map.get(stored, "room_seq"),
+              state_version: Map.get(stored, "state_version"),
+              redaction_version: stored_redaction_version,
+              canonical_seed_json: canonical_seed_json,
+              seed_sha256: seed_sha256
+            }
+        end
 
       _other ->
-        {canonical_seed_json, seed_sha256} = seed_payload(room, request, run.seed_room_seq)
-
-        %{
-          replayed: true,
-          run_id: run.id,
-          turn_id: turn_id,
-          observed_room_seq: run.observed_room_seq,
-          room_seq: room.room_seq,
-          state_version: room.state_version,
-          redaction_version: room.redaction_version,
-          canonical_seed_json: canonical_seed_json,
-          seed_sha256: seed_sha256
-        }
+        Repo.rollback(:stale_redaction_version)
     end
   end
 
   defp seed_payload(room, request, seed_seq) do
     json = room |> Admission.canonical_seed_for_request(request, seed_seq) |> CanonicalJson.encode()
     {json, :sha256 |> :crypto.hash(json) |> Base.encode16(case: :lower)}
-  end
-
-  defp stringify_receipt(receipt) do
-    Map.new(@receipt_keys, fn key -> {Atom.to_string(key), Map.fetch!(receipt, key)} end)
-  end
-
-  defp atomize_receipt(stored) do
-    Map.new(@receipt_keys, fn key -> {key, Map.get(stored, Atom.to_string(key))} end)
   end
 
   @spec ack_applied(String.t(), String.t(), Credential.t(), map()) :: {:ok, map()} | {:error, term()}

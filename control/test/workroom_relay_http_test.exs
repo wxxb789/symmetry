@@ -6,6 +6,8 @@ defmodule SymmetryControlWeb.WorkroomRelayHttpTest do
   import SymmetryControl.GraphFixtures
 
   alias SymmetryControl.Repo
+  alias SymmetryControl.Workrooms.Notify
+  alias SymmetryControl.Workrooms.Query
 
   setup do
     alice = user(%{"email" => "alice@example.com"})
@@ -28,6 +30,7 @@ defmodule SymmetryControlWeb.WorkroomRelayHttpTest do
     %{
       alice: alice,
       bob: bob,
+      project: project,
       instance: instance_record,
       instance_token: instance_token,
       worktree: worktree,
@@ -415,5 +418,67 @@ defmodule SymmetryControlWeb.WorkroomRelayHttpTest do
     assert replayed["replayed"] == true
     assert replayed["state"] == "transferred"
     assert replayed["candidate_oid"] == oid
+  end
+
+  test "P1-4 diff PUT bumps state_version and broadcasts to every room bound to the worktree", ctx do
+    task_b = task(ctx.project, ctx.alice, %{host_instance_id: ctx.instance.id, worktree_id: ctx.worktree})
+    room_b = workroom(ctx.project, %{task_id: task_b, max_agent_hops: 3})
+
+    writer = run(ctx.instance, ctx.alice, ctx.room, %{task_id: ctx.task, access_mode: "writer"})
+    claim(ctx.instance, ctx.worktree, writer)
+
+    head = String.duplicate("9", 40)
+
+    local_wt =
+      Repo.one!(from(w in "worktrees", where: w.id == type(^ctx.worktree, :binary_id), select: w.local_worktree_id))
+
+    {:ok, before_a} = Query.join(ctx.room, user_credential(ctx.alice), 0, 0)
+    {:ok, before_b} = Query.join(room_b, user_credential(ctx.alice), 0, 0)
+
+    :ok = Notify.subscribe(ctx.room)
+    :ok = Notify.subscribe(room_b)
+
+    conn =
+      build_conn()
+      |> send_bearer(ctx.instance_token)
+      |> json_put("/api/v2/tasks/#{ctx.task}/diff", %{
+        "claim_id" => writer.claim_id,
+        "generation" => writer.generation,
+        "runtime_epoch" => 0,
+        "run_id" => writer.run_id,
+        "worktree_id" => ctx.worktree,
+        "local_worktree_id" => local_wt,
+        "launch_id" => "launch-" <> writer.run_id,
+        "receipt_id" => "rcpt-" <> writer.run_id,
+        "branch" => "feat/shared-diff",
+        "head" => head,
+        "dirty" => true,
+        "changed_paths" => 3
+      })
+
+    assert conn.status == 200
+    assert json_body(conn)["diff"]["head"] == head
+
+    for {room, before} <- [{ctx.room, before_a}, {room_b, before_b}] do
+      {:ok, snap} = Query.join(room, user_credential(ctx.alice), 0, 0)
+      assert snap["state_version"] == before["state_version"] + 1
+      assert snap["snapshot"]["diff"]["head"] == head
+      assert snap["snapshot"]["diff"]["changed_paths"] == 3
+    end
+
+    broadcasts =
+      for _ <- 1..2 do
+        assert_receive %Phoenix.Socket.Broadcast{event: "room:state_updated", payload: payload}, 1_000
+        payload
+      end
+
+    assert MapSet.new(Enum.map(broadcasts, & &1["workroom_id"])) == MapSet.new([ctx.room, room_b])
+
+    for payload <- broadcasts do
+      before = if payload["workroom_id"] == ctx.room, do: before_a, else: before_b
+      assert payload["state_version"] == before["state_version"] + 1
+      assert payload["diff"]["head"] == head
+      assert payload["diff"]["changed_paths"] == 3
+    end
   end
 end

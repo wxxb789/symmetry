@@ -741,11 +741,6 @@ model RunTokenDelta {
   @maxLength(65536)
   text: string;
   tentative?: boolean;
-  @minValue(1)
-  @maxValue(9007199254740991)
-  producer_incarnation?: int64;
-  reset?: boolean;
-  invalidated?: boolean;
 }
 
 @jsonSchema
@@ -783,7 +778,4 @@ model RunCommandAck {
   @maxValue(9007199254740991)
   command_seq: int64;
   outcome?: "applied" | "rejected" | "unknown";
-  @minLength(1)
-  @maxLength(256)
-  turn_id?: string;
 }

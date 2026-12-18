@@ -4325,7 +4325,6 @@ export type components = {
             readonly run_id: components["schemas"]["Uuid"];
             /** Format: int64 */
             readonly runtime_epoch: number;
-            readonly turn_id?: string;
         };
         readonly RunCommandApproveTool: {
             /** Format: int64 */
@@ -4518,10 +4517,6 @@ export type components = {
         readonly RunTokenDelta: {
             /** Format: int64 */
             readonly chunk_seq: number;
-            readonly invalidated?: boolean;
-            /** Format: int64 */
-            readonly producer_incarnation?: number;
-            readonly reset?: boolean;
             readonly run_id: components["schemas"]["Uuid"];
             readonly tentative?: boolean;
             readonly text: string;

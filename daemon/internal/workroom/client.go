@@ -601,13 +601,6 @@ func (c *Client) AckCommand(ctx context.Context, command Command) error {
 
 // AckCommandOutcome sends a correlated `run:command_ack` with optional terminal outcome (`applied`/`rejected`/`unknown`).
 func (c *Client) AckCommandOutcome(ctx context.Context, command Command, outcome string) error {
-	return c.AckCommandOutcomeForTurn(ctx, command, outcome, "")
-}
-
-// AckCommandOutcomeForTurn sends a correlated `run:command_ack` carrying the settled
-// outcome and daemon-verified `turn_id` for abort/approve_tool settlement (P1-03, P1-07).
-// Steer delivery acknowledgements pass an empty outcome (never settling steer over WS).
-func (c *Client) AckCommandOutcomeForTurn(ctx context.Context, command Command, outcome, turnID string) error {
 	if c.RunFence == nil {
 		return fmt.Errorf("workroom: run:command_ack for run %s requires RunFence lookup", command.RunID)
 	}
@@ -625,9 +618,6 @@ func (c *Client) AckCommandOutcomeForTurn(ctx context.Context, command Command, 
 	}
 	if outcome != "" {
 		payload.Outcome = &outcome
-	}
-	if turnID != "" {
-		payload.TurnId = &turnID
 	}
 	response, err := c.pushAndWait(ctx, "run:command_ack", payload)
 	if err != nil {

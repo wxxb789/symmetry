@@ -54,7 +54,7 @@ func startWorkroomLiveRelay(
 	}
 	relay.SetRunFenceLookup(client.RunFence)
 	relay.SetCommandAcknowledger(client.AckCommand)
-	relay.SetTurnOutcomeCommandAcknowledger(client.AckCommandOutcomeForTurn)
+	relay.SetOutcomeCommandAcknowledger(client.AckCommandOutcome)
 	relay.SetSteerSettler(controlSteerSettler(rt, sink))
 	relay.SetCommandOwnershipChecker(sink.OwnsLiveRun)
 	relay.SetCommandResultHandler(func(cmdCtx context.Context, cmd workroom.Command) (string, error) {

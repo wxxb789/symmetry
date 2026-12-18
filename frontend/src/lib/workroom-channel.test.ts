@@ -278,6 +278,29 @@ describe("WorkroomChannel single watermark", () => {
     expect(ch.phase).toBe("live");
     expect(ch.roomSeq).toBe(3);
   });
+
+  it("requests after_seq 0 on reconnect after a failed snapshot pull and recovers the full timeline", () => {
+    const { ch, host } = open(snapshot(3, { recent_events: [messageEvent(1), messageEvent(2), messageEvent(3)] }));
+    ch.receiveFrame(messageEvent(5));
+    expect(host.snapshots).toBe(1);
+    expect(ch.phase).toBe("joining");
+    expect(ch.needsSnapshot).toBe(true);
+    expect(ch.entries).toEqual([]);
+
+    // The pull never replies and the transport drops; reconnect must force a full snapshot.
+    ch.connectionLost();
+    expect(ch.phase).toBe("idle");
+    ch.connect();
+    expect(host.joins.at(-1)).toEqual({ afterSeq: 0, redactionVersion: 0 });
+
+    ch.applyJoinReply(
+      snapshot(5, { recent_events: [messageEvent(1), messageEvent(2), messageEvent(3), messageEvent(4), messageEvent(5)] }),
+    );
+    expect(ch.phase).toBe("live");
+    expect(ch.needsSnapshot).toBe(false);
+    expect(ch.roomSeq).toBe(5);
+    expect(ch.entries.map((entry) => entry.seq)).toEqual([1, 2, 3, 4, 5]);
+  });
 });
 
 describe("WorkroomChannel redaction and snapshot safety", () => {
@@ -404,7 +427,7 @@ describe("WorkroomChannel projection authority", () => {
     expect(ch.plan).toEqual([planItem("new", "in_progress")]);
   });
 
-  it("reconciles plan, approvals, driver CAS, tombstones, and client commands from contiguous events", () => {
+  it("projects plan, approvals, and driver only from state_version-stamped payloads, never events", () => {
     const { ch } = open();
     const cmdId = "cmd-1";
     ch.beginCommand("post_message", cmdId, { body: "hello" });
@@ -413,25 +436,44 @@ describe("WorkroomChannel projection authority", () => {
     expect(ch.commands.get(cmdId)?.seq).toBe(1);
 
     ch.receiveFrame(planEvent(2, [planItem("k1", "in_progress")]));
-    expect(ch.plan).toEqual([planItem("k1", "in_progress")]);
+    expect(ch.plan).toEqual([]);
 
     const approvalId = "0193ad14-0000-7000-8000-000000000001";
     ch.receiveFrame(approvalEvent(3, approvalId, "pending"));
-    expect(ch.pendingApprovals).toHaveLength(1);
-    expect(ch.pendingApprovals[0]?.approval_id).toBe(approvalId);
+    expect(ch.pendingApprovals).toEqual([]);
     ch.receiveFrame(approvalEvent(4, approvalId, "approved"));
     expect(ch.pendingApprovals).toEqual([]);
 
     ch.receiveFrame(driverEvent(5, { user: USER2, revision: 3, modeGeneration: 2, mode: "gdd" }));
-    expect(ch.driver).toMatchObject({ driver_user_id: USER2, driver_revision: 3, execution_mode: "gdd", mode_generation: 2 });
+    expect(ch.driver).toEqual(DRIVER);
     ch.receiveFrame(driverEvent(6, { user: USER, revision: 2, modeGeneration: 9 }));
-    expect(ch.driver).toMatchObject({ driver_user_id: USER2, driver_revision: 3 });
+    expect(ch.driver).toEqual(DRIVER);
     ch.receiveFrame(driverEvent(7, { user: USER, revision: 3, modeGeneration: 3 }));
-    expect(ch.driver).toMatchObject({ driver_user_id: USER, driver_revision: 3, mode_generation: 3 });
+    expect(ch.driver).toEqual(DRIVER);
 
     ch.receiveFrame(tombstone(8, eid(99)));
     expect(ch.roomSeq).toBe(8);
     expect(ch.entries.at(-1)?.type).toBe("tombstone");
+
+    ch.receiveRoomStateUpdated(
+      stateUpdate({
+        state_version: 2,
+        plan: [planItem("k1", "done")],
+        pending_approvals: [
+          {
+            approval_id: approvalId,
+            run_id: RUN_A,
+            turn_id: TURN_A.turn_id,
+            status: "pending",
+            payload: { tool_name: "bash", command: "ls" },
+          },
+        ],
+        driver: { driver_user_id: USER2, driver_revision: 3, execution_mode: "gdd", mode_generation: 2 },
+      }),
+    );
+    expect(ch.plan).toEqual([planItem("k1", "done")]);
+    expect(ch.pendingApprovals).toHaveLength(1);
+    expect(ch.driver).toMatchObject({ driver_user_id: USER2, driver_revision: 3, execution_mode: "gdd", mode_generation: 2 });
   });
 
   it("applies snapshot latest_switch strictly from projection state", () => {
@@ -652,7 +694,7 @@ describe("WorkroomChannel warm replay, history, hidden tab, commands", () => {
 
     ch.commandRejected({ client_msg_id: id, error: "driver_revision_mismatch" });
     expect(ch.commands.get(id)?.status).toBe("rejected");
-    ch.commandAccepted({ client_msg_id: id, status: "accepted", seq: 3, driver: { ...DRIVER, driver_revision: 2 } });
+    ch.commandAccepted({ client_msg_id: id, status: "accepted", seq: 3 });
     expect(ch.commands.get(id)?.status).toBe("rejected");
     expect(ch.driver?.driver_revision).toBe(1);
 
@@ -663,9 +705,15 @@ describe("WorkroomChannel warm replay, history, hidden tab, commands", () => {
       status: "accepted",
       seq: 4,
       switch_id: SWITCH,
-      driver: { ...DRIVER, driver_user_id: USER2, driver_revision: 2 },
     });
     expect(ch.commands.get(acceptId)).toMatchObject({ status: "synced", seq: 4, switchId: SWITCH });
+    expect(ch.driver?.driver_revision).toBe(1);
+    ch.receiveRoomStateUpdated(
+      stateUpdate({
+        state_version: 2,
+        driver: { ...DRIVER, driver_user_id: USER2, driver_revision: 2 },
+      }),
+    );
     expect(ch.driver).toMatchObject({ driver_user_id: USER2, driver_revision: 2 });
 
     ch.restoreCommand("post_message", "restored", { body: "again" });

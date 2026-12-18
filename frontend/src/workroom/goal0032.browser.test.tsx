@@ -362,6 +362,9 @@ describe("Goal 0032 Workroom browser projection", () => {
         const [joinRef, ref, topic] = message;
         this.current.receive([joinRef, ref, topic, "phx_reply", { status, response }]);
       }
+      push(join: Message, event: string, payload: unknown): void {
+        this.current.receive([join[0], null, join[2], event, payload as Record<string, unknown>]);
+      }
     }
     const server = new FakeServer();
     class FakeTransport {
@@ -536,6 +539,21 @@ describe("Goal 0032 Workroom browser projection", () => {
         },
       },
     }));
+    server.push(join, "room:state_updated", {
+      workroom_id: WORKROOM_ID,
+      room_seq: 2,
+      state_version: 2,
+      redaction_version: 0,
+      driver: { user_id: FIXTURE_USER.id, revision: 5, execution_mode: "gdd", mode_generation: 2 },
+      worktree_claim: snapshot.worktree_claim,
+      active_runs: snapshot.active_runs,
+      active_turns: snapshot.active_turns,
+      gdd_stage: null,
+      plan: snapshot.plan,
+      diff: snapshot.diff,
+      pending_approvals: snapshot.pending_approvals,
+      latest_switch: snapshot.latest_switch,
+    });
     await until(() => source.view.driver()?.driver_user_id === FIXTURE_USER.id);
     await settle();
 

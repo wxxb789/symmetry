@@ -264,7 +264,9 @@ defmodule SymmetryControl.Accounts do
   end
 
   defp notify_enrollment_previews({:ok, %{instance: %{id: instance_id}, outcome: :issued}} = result) do
-    from(r in "runs", where: r.instance_id == type(^instance_id, :binary_id))
+    from(r in "runs",
+      where: r.instance_id == type(^instance_id, :binary_id) and r.state in ["claimed", "running", "stopping"]
+    )
     |> Query.room_ids_for_runs()
     |> Enum.each(&Notify.invalidate_previews(&1, %{}))
 

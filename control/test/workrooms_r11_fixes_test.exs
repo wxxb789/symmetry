@@ -175,24 +175,26 @@ defmodule SymmetryControl.Workrooms.R11FixesTest do
       raw_token: adm_q2["run_token"]
     }
 
+    q2_attrs = %{
+      runtime_epoch: 0,
+      turn_id: "turn-q2",
+      steer_mode: "native_mid_turn",
+      seed_room_seq: adm_q2["seed_room_seq"],
+      redaction_version: adm_q2["redaction_version"],
+      claim_id: adm_q2["claim_id"],
+      generation: adm_q2["generation"]
+    }
+
     assert {:ok,
             %{
               replayed: false,
               observed_room_seq: 1,
               room_seq: 1,
+              state_version: activation_state_version,
               redaction_version: 0,
               canonical_seed_json: canonical_seed_json,
               seed_sha256: dispatch_sha
-            }} =
-             Steering.start_turn(adm_q2["run_id"], q2_cred, %{
-               runtime_epoch: 0,
-               turn_id: "turn-q2",
-               steer_mode: "native_mid_turn",
-               seed_room_seq: adm_q2["seed_room_seq"],
-               redaction_version: adm_q2["redaction_version"],
-               claim_id: adm_q2["claim_id"],
-               generation: adm_q2["generation"]
-             })
+            }} = Steering.start_turn(adm_q2["run_id"], q2_cred, q2_attrs)
 
     assert is_binary(canonical_seed_json) and dispatch_sha == adm_q2["seed_sha256"]
 
@@ -217,19 +219,51 @@ defmodule SymmetryControl.Workrooms.R11FixesTest do
                )
              )
 
-    # Quarantine after activation never rebinds the already-cut seed: replay returns the stored receipt.
+    # The durable receipt stores only scalar metadata, never canonical seed plaintext.
+    stored_receipt =
+      Repo.one!(
+        from(r in "runs",
+          where: r.id == type(^adm_q2["run_id"], :binary_id),
+          select: r.start_turn_receipt
+        )
+      )
+
+    assert %{
+             "turn_id" => "turn-q2",
+             "seed_room_seq" => seed_seq,
+             "seed_sha256" => ^dispatch_sha,
+             "redaction_version" => 0,
+             "state_version" => ^activation_state_version,
+             "room_seq" => 1,
+             "observed_room_seq" => 1
+           } = stored_receipt
+
+    assert seed_seq == adm_q2["seed_room_seq"]
+    refute Map.has_key?(stored_receipt, "canonical_seed_json")
+    refute String.contains?(Jason.encode!(stored_receipt), "secret-after-dispatch")
+
+    # Idempotent replay without a redaction change succeeds without a second activation.
+    assert {:ok,
+            %{
+              replayed: true,
+              redaction_version: 0,
+              state_version: ^activation_state_version,
+              canonical_seed_json: ^canonical_seed_json,
+              seed_sha256: ^dispatch_sha
+            }} = Steering.start_turn(adm_q2["run_id"], q2_cred, q2_attrs)
+
+    # Quarantine after activation makes replay fail closed with stale_redaction_version.
     {:ok, _} = Redaction.redact(room_q2, user_credential(ctx.alice), m_q2.seq, "secret", "r11-redact-after")
 
-    assert {:ok, %{replayed: true, redaction_version: 0, seed_sha256: ^dispatch_sha}} =
-             Steering.start_turn(adm_q2["run_id"], q2_cred, %{
-               runtime_epoch: 0,
-               turn_id: "turn-q2",
-               steer_mode: "native_mid_turn",
-               seed_room_seq: adm_q2["seed_room_seq"],
-               redaction_version: adm_q2["redaction_version"],
-               claim_id: adm_q2["claim_id"],
-               generation: adm_q2["generation"]
-             })
+    assert {:error, :stale_redaction_version} =
+             Steering.start_turn(adm_q2["run_id"], q2_cred, q2_attrs)
+
+    assert Repo.one!(
+             from(r in "runs",
+               where: r.id == type(^adm_q2["run_id"], :binary_id),
+               select: %{active_turn_id: r.active_turn_id, start_turn_receipt: r.start_turn_receipt}
+             )
+           ) == %{active_turn_id: "turn-q2", start_turn_receipt: stored_receipt}
 
     # Leg 3: single-path StartTurn activates without any dispatch marker and rejects overlapping turns.
     wt_q3 = worktree(ctx.inst_a)
@@ -517,6 +551,70 @@ defmodule SymmetryControl.Workrooms.R11FixesTest do
                native_session_id: "valid-claude-99",
                resumed: true
              })
+  end
+
+  test "P3-3 multi-turn StartTurn accepts a new redaction_version after an unrelated redaction between turns",
+       ctx do
+    wt = worktree(ctx.inst_a)
+    task = task(ctx.project, ctx.alice, %{host_instance_id: ctx.inst_a.id, worktree_id: wt})
+    room = workroom(ctx.project, %{task_id: task, max_agent_hops: 3})
+
+    {:ok, msg} =
+      Messages.post_message(room, user_credential(ctx.alice), %{
+        body: "@codex secret first turn",
+        client_msg_id: "mt-first-turn"
+      })
+
+    {:ok, adm} = Admission.admit_next(room, instance_credential(ctx.inst_a))
+
+    cred = %Credential{
+      kind: :run_token,
+      id: adm["run_id"],
+      instance_id: ctx.inst_a.id,
+      user_id: ctx.alice.id,
+      raw_token: adm["run_token"]
+    }
+
+    {:ok, _first} =
+      Steering.start_turn(adm["run_id"], cred, %{
+        runtime_epoch: 0,
+        turn_id: "mt-turn-1",
+        steer_mode: "unsupported",
+        seed_room_seq: adm["seed_room_seq"],
+        redaction_version: adm["redaction_version"],
+        claim_id: adm["claim_id"],
+        generation: adm["generation"]
+      })
+
+    {:ok, _settled} =
+      Messages.publish_reply(room, adm["run_id"], cred, %{
+        runtime_epoch: 0,
+        turn_id: "mt-turn-1",
+        body: "first turn done",
+        claim_id: adm["claim_id"],
+        generation: adm["generation"]
+      })
+
+    {:ok, redacted} = Redaction.redact(room, user_credential(ctx.alice), msg.seq, "secret", "mt-redact")
+    assert redacted.redaction_version == 1
+
+    assert {:ok,
+            %{
+              replayed: false,
+              turn_id: "mt-turn-2",
+              redaction_version: 1,
+              canonical_seed_json: canonical_seed_json
+            }} =
+             Steering.start_turn(adm["run_id"], cred, %{
+               runtime_epoch: 0,
+               turn_id: "mt-turn-2",
+               steer_mode: "unsupported",
+               redaction_version: 1,
+               claim_id: adm["claim_id"],
+               generation: adm["generation"]
+             })
+
+    refute String.contains?(canonical_seed_json, "secret first turn")
   end
 
   test "R14-01: failed/unobserved writer explicit NO_REPLY with Git mutations preserves visible failure and mutation receipt",
