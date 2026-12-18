@@ -287,7 +287,7 @@ defmodule SymmetryControl.Worktrees.WriterLock do
           claim = lock_or_create!(instance_id, worktree_bin)
           owner_fence = fence_for(run, attrs, claim_id, generation, runtime_epoch)
 
-          cond_result =
+          receipt =
             cond do
               reserved?(instance_id, worktree_bin) ->
                 Repo.rollback(:worktree_claimed)
@@ -297,7 +297,6 @@ defmodule SymmetryControl.Worktrees.WriterLock do
 
               is_nil(claim.owner_run_id) and is_nil(claim.fenced_until_stop_of_run_id) ->
                 bind_owner!(claim, run.id, owner_fence)
-                bump_rooms_for_worktree!(instance_id, worktree_bin)
                 %{replayed: false, outcome: "updated", lock_version: claim.lock_version + 1}
 
               claim.owner_run_id == run.id and same_fence?(claim.owner_fence, owner_fence) ->
@@ -307,11 +306,12 @@ defmodule SymmetryControl.Worktrees.WriterLock do
                 Repo.rollback(:worktree_claimed)
             end
 
-          Map.merge(cond_result, %{acquired: true, state: "writer", owner_run_id: run.id, claim_id: claim_id})
+          room_ids = affected_rooms!(instance_id, worktree_bin, not receipt.replayed)
+          {Map.merge(receipt, %{acquired: true, state: "writer", owner_run_id: run.id, claim_id: claim_id}), room_ids}
         end)
 
-      with {:ok, receipt} <- result do
-        Notify.room_state_for_worktree(instance_id, worktree_id)
+      with {:ok, {receipt, room_ids}} <- result do
+        Enum.each(room_ids, &Notify.room_state/1)
         {:ok, receipt}
       end
     else
@@ -359,6 +359,8 @@ defmodule SymmetryControl.Worktrees.WriterLock do
     proof = Params.get(attrs, :stop_proof)
 
     if valid_stop_proof?(proof) do
+      # Admission and release must take task locks in the same order, including
+      # every pausing task in ascending id order before locking the worktree.
       fn ->
         run_id = Params.get(attrs, :run_id)
         lock_pausing_tasks!(run_id)
@@ -376,40 +378,40 @@ defmodule SymmetryControl.Worktrees.WriterLock do
 
         claim = lock!(instance_id, worktree_bin)
 
-        cond do
-          is_nil(claim) ->
-            %{released: false, replayed: false, run_id: run.id, lock_version: 1}
+        receipt =
+          cond do
+            is_nil(claim) ->
+              %{released: false, replayed: false, run_id: run.id, lock_version: 1}
 
-          is_nil(claim.owner_run_id) and is_nil(claim.fenced_until_stop_of_run_id) ->
-            if same_fence?(claim.last_stop_proof, proof) do
-              %{released: true, replayed: true, run_id: run.id, lock_version: claim.lock_version}
-            else
+            is_nil(claim.owner_run_id) and is_nil(claim.fenced_until_stop_of_run_id) ->
+              if same_fence?(claim.last_stop_proof, proof) do
+                %{released: true, replayed: true, run_id: run.id, lock_version: claim.lock_version}
+              else
+                Repo.rollback(:worktree_claim_not_owned)
+              end
+
+            not is_nil(claim.active_switch_id) ->
+              Repo.rollback(:switch_in_progress)
+
+            claim.owner_run_id != run.id and claim.fenced_until_stop_of_run_id != run.id ->
               Repo.rollback(:worktree_claim_not_owned)
-            end
 
-          not is_nil(claim.active_switch_id) ->
-            Repo.rollback(:switch_in_progress)
+            not release_fence_matches?(claim.owner_fence, run, attrs, proof, claim_id, generation, runtime_epoch) ->
+              Repo.rollback(:ownership_lost)
 
-          claim.owner_run_id != run.id and claim.fenced_until_stop_of_run_id != run.id ->
-            Repo.rollback(:worktree_claim_not_owned)
+            true ->
+              clear_owner!(claim, proof, run.id)
+              %{released: true, replayed: false, run_id: run.id, lock_version: claim.lock_version + 1}
+          end
 
-          not release_fence_matches?(claim.owner_fence, run, attrs, proof, claim_id, generation, runtime_epoch) ->
-            Repo.rollback(:ownership_lost)
-
-          true ->
-            clear_owner!(claim, proof, run.id)
-            bump_rooms_for_worktree!(instance_id, worktree_bin)
-            %{released: true, replayed: false, run_id: run.id, lock_version: claim.lock_version + 1}
-        end
+        {receipt, affected_rooms!(instance_id, worktree_bin, receipt.released and not receipt.replayed)}
       end
       |> Repo.transaction()
       |> case do
-        {:ok, _receipt} = ok ->
-          Notify.room_state_for_worktree(instance_id, worktree_id)
-          ok
+        {:ok, {receipt, room_ids}} ->
+          Enum.each(room_ids, &Notify.room_state/1)
+          {:ok, receipt}
 
-        # Global lock order: task (including every pausing task, ascending id) -> worktree ->
-        # run -> claim. Admission and release must acquire tasks in the same direction.
         error ->
           error
       end
@@ -420,9 +422,10 @@ defmodule SymmetryControl.Worktrees.WriterLock do
 
   def release!(_worktree_id, _credential, _attrs), do: {:error, :unauthorized}
 
-  defp bump_rooms_for_worktree!(instance_id, worktree_bin) do
-    Query.room_ids_for_worktree(instance_id, UUID.string(worktree_bin))
-    |> Enum.each(&StateVersion.bump!/1)
+  defp affected_rooms!(instance_id, worktree_id, changed?) do
+    room_ids = Query.room_ids_for_worktree(instance_id, worktree_id)
+    if changed?, do: Enum.each(room_ids, &StateVersion.bump!/1)
+    room_ids
   end
 
   @doc "Fences the claim for an Agent Switch handoff and clears any pausing barrier later."

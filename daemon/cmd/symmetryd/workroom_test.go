@@ -82,6 +82,7 @@ func TestIntegratedDirtySwitchIntoBAndConsentedSnapshotImport(t *testing.T) {
 		resumedUpdates       int
 		admitRequestedID     string
 		startTurnCalled      bool
+		startTurnRequest     control.StartTurnRequest
 		startTurnReceipt     *control.StartTurnReceipt
 		publishedMsg         control.RoomMessageRequest
 		publishedRawBody     []byte
@@ -362,6 +363,7 @@ func TestIntegratedDirtySwitchIntoBAndConsentedSnapshotImport(t *testing.T) {
 			}
 			turnIDByRun[runIDFromPath] = stReq.TurnID
 			startTurnCalled = true
+			startTurnRequest = stReq
 			receipt := &control.StartTurnReceipt{
 				Replayed:          false,
 				RunID:             runIDFromPath,
@@ -761,6 +763,11 @@ func TestIntegratedDirtySwitchIntoBAndConsentedSnapshotImport(t *testing.T) {
 	}
 	if !startTurnCalled || startTurnReceipt == nil || startTurnReceipt.RoomSeq != 5 || diffUpdatedCount < 2 {
 		t.Fatalf("expected startTurn=%v receipt=%+v and diffUpdatedCount=%d (>=2)", startTurnCalled, startTurnReceipt, diffUpdatedCount)
+	}
+	if seq := startTurnRequest.SeedRoomSeq; seq == nil {
+		t.Fatal("StartTurn request omitted seed_room_seq")
+	} else if *seq != 5 {
+		t.Fatalf("StartTurn request seed_room_seq = %d, want 5", *seq)
 	}
 	if !strings.Contains(publishedMsg.Body, "B_CONSUMED") || !strings.Contains(publishedMsg.Body, "seed_has_dirty=true") || !strings.Contains(publishedMsg.Body, "seed_has_plan=true") {
 		t.Fatalf("B did not consume exact dirty switch seed: %q", publishedMsg.Body)

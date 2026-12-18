@@ -91,13 +91,9 @@ defmodule SymmetryControl.Runs do
 
     case result do
       {:ok, {status, r, approval_events, room_id}} ->
-        if is_binary(room_id) do
-          Notify.events(approval_events)
-          Notify.invalidate_previews(room_id, %{run_id: run_id})
-          Notify.room_state(room_id)
-        else
-          Notify.events(approval_events)
-        end
+        Notify.events(approval_events)
+        Notify.invalidate_previews(room_id, %{run_id: run_id})
+        Notify.room_state(room_id)
 
         {:ok, {status, r}}
 
@@ -429,20 +425,19 @@ defmodule SymmetryControl.Runs do
 
               WriterLock.clear_on_stop_proof!(claim, from_run_uuid)
 
-              Query.room_ids_for_worktree(instance_id, UUID.string(worktree_uuid))
-              |> Enum.each(&StateVersion.bump!/1)
+              room_ids = Query.room_ids_for_worktree(instance_id, worktree_uuid)
+              Enum.each(room_ids, &StateVersion.bump!/1)
 
-              {:accepted, %{"kind" => "stop_proof", "id" => switch_id, "replayed" => false, "outcome" => "accepted"}}
+              receipt = %{"kind" => "stop_proof", "id" => switch_id, "replayed" => false, "outcome" => "accepted"}
+              {:accepted, receipt, room_ids}
           end
         end)
 
-      with {:ok, {:accepted, _} = accepted} <- tx_result do
-        Notify.room_state_for_worktree(instance_id, worktree_uuid)
-
-        Query.room_ids_for_worktree(instance_id, UUID.string(worktree_uuid))
-        |> Enum.each(&Notify.invalidate_previews(&1, %{run_id: body["from_run_id"]}))
-
-        {:ok, accepted}
+      with {:ok, {:accepted, receipt, room_ids}} <- tx_result do
+        invalidation = %{run_id: body["from_run_id"]}
+        Enum.each(room_ids, &Notify.room_state/1)
+        Enum.each(room_ids, &Notify.invalidate_previews(&1, invalidation))
+        {:ok, {:accepted, receipt}}
       end
     else
       _other -> {:error, :invalid_receipt}

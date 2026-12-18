@@ -458,14 +458,10 @@ export function connectWorkroom(workroomId: string, options: ConnectWorkroomOpti
     const payload = entry.payload;
     const controller = new AbortController();
     httpControllers.add(controller);
-    const finish = (): void => {
-      httpControllers.delete(controller);
-    };
     try {
       if (kind === "take_driver" || kind === "pause_takeover") {
         const taskId = resolveTaskId(options.taskId, payload);
         if (taskId === null) {
-          finish();
           rejectLocally(clientMsgId, "invalid_param");
           return;
         }
@@ -485,7 +481,6 @@ export function connectWorkroom(workroomId: string, options: ConnectWorkroomOpti
               };
         const validated = decodeWireValue(kind === "take_driver" ? DriverRequest : PauseTakeoverRequest, raw);
         if (!validated.ok) {
-          finish();
           rejectLocally(clientMsgId, "invalid_request");
           return;
         }
@@ -516,7 +511,6 @@ export function connectWorkroom(workroomId: string, options: ConnectWorkroomOpti
       if (kind === "switch_agent") {
         const taskId = resolveTaskId(options.taskId, payload);
         if (taskId === null) {
-          finish();
           rejectLocally(clientMsgId, "invalid_param");
           return;
         }
@@ -529,7 +523,6 @@ export function connectWorkroom(workroomId: string, options: ConnectWorkroomOpti
           client_command_id: clientMsgId,
         });
         if (!validated.ok) {
-          finish();
           rejectLocally(clientMsgId, "invalid_request");
           return;
         }
@@ -560,7 +553,6 @@ export function connectWorkroom(workroomId: string, options: ConnectWorkroomOpti
       if (kind === "redact_event") {
         const seq = payload["seq"];
         if (typeof seq !== "number" || !Number.isSafeInteger(seq) || seq < 1) {
-          finish();
           rejectLocally(clientMsgId, "invalid_param");
           return;
         }
@@ -570,7 +562,6 @@ export function connectWorkroom(workroomId: string, options: ConnectWorkroomOpti
           client_command_id: clientMsgId,
         });
         if (!validated.ok) {
-          finish();
           rejectLocally(clientMsgId, "invalid_request");
           return;
         }
@@ -596,7 +587,6 @@ export function connectWorkroom(workroomId: string, options: ConnectWorkroomOpti
         view.sync();
         return;
       }
-      finish();
       rejectLocally(clientMsgId, "invalid_request");
     } catch {
       if (!disposed && !controller.signal.aborted) {
@@ -604,7 +594,7 @@ export function connectWorkroom(workroomId: string, options: ConnectWorkroomOpti
         view.sync();
       }
     } finally {
-      finish();
+      httpControllers.delete(controller);
     }
   };
 

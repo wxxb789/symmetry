@@ -204,6 +204,8 @@ model RoomPendingApprovalProjection {
 }
 
 model RoomProjection {
+  @minValue(0)
+  @maxValue(9007199254740991)
   state_version: int64;
   driver: RoomDriverProjection | null;
   worktree_claim: RoomWorktreeClaimProjection | null;
@@ -409,14 +411,7 @@ model RoomEventApprovalStatePayload {
   @minLength(1)
   @maxLength(256)
   turn_id: string;
-  @maxLength(128)
-  tool_name?: string;
-  @maxLength(128)
-  tool?: string;
-  @maxLength(512)
-  command?: string;
-  @maxLength(512)
-  summary?: string;
+  ...ApprovalPayload;
   command_id?: Uuid;
 }
 
@@ -572,10 +567,6 @@ union RoomEventFramePayload {
   quarantined_tombstone: QuarantinedTombstone,
 }
 
-model RoomSequencedEventItem {
-  ...QuarantinedTombstone;
-}
-
 // ---------------------------------------------------------------- run commands
 
 model RunCommandSteerPayload {
@@ -620,7 +611,7 @@ model RunCommandSteer {
   kind: "steer";
   @minValue(1)
   @maxValue(9007199254740991)
-  covered_room_seq?: int64 | null;
+  covered_room_seq: int64;
   payload: RunCommandSteerPayload;
 }
 
@@ -667,7 +658,7 @@ model RunCommandFrameSteer {
   kind: "steer";
   @minValue(1)
   @maxValue(9007199254740991)
-  covered_room_seq?: int64 | null;
+  covered_room_seq: int64;
   payload: RunCommandSteerPayload;
 }
 

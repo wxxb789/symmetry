@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -74,6 +75,8 @@ func TestSingleStartTurnRejectsIncompleteReceipt(t *testing.T) {
 	}
 	codexWrapper := writeTestCodexWrapper(t, exe)
 	t.Setenv("SYMMETRY_TEST_HELPER_MODE", "consume_seed")
+	marker := filepath.Join(t.TempDir(), "child-started")
+	t.Setenv("SYMMETRY_CHILD_STARTED_FILE", marker)
 
 	const (
 		runID      = "0193ad20-0000-7000-8000-0000000000d1"
@@ -151,6 +154,9 @@ func TestSingleStartTurnRejectsIncompleteReceipt(t *testing.T) {
 	}
 	if turnsCalls != 1 {
 		t.Fatalf("expected exactly 1 turns call, got %d", turnsCalls)
+	}
+	if _, err := os.Stat(marker); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("child-start marker must be absent after incomplete receipt, stat error: %v", err)
 	}
 
 	good := control.StartTurnReceipt{

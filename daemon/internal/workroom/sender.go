@@ -1,7 +1,6 @@
 package workroom
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -49,11 +48,7 @@ func (s *Sender) RunChunk(ctx context.Context, chunk gen.RunChunk) error {
 }
 
 func validateChunkReply(response json.RawMessage, chunk gen.RunChunk) error {
-	trimmed := bytes.TrimSpace(response)
-	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) || bytes.Equal(trimmed, []byte("{}")) {
-		return nil
-	}
-	value, err := contracts.DecodeWireValue(trimmed)
+	value, err := contracts.DecodeWireValue(response)
 	if err != nil {
 		return fmt.Errorf("workroom: decode run:chunk reply: %w", err)
 	}
@@ -64,16 +59,11 @@ func validateChunkReply(response json.RawMessage, chunk gen.RunChunk) error {
 	if err := validator.Validate("workroom-chunk-reply", value); err != nil {
 		return fmt.Errorf("validate run:chunk reply: %w", err)
 	}
-	var reply struct {
-		Accepted bool   `json:"accepted"`
-		RunID    string `json:"run_id"`
-		TurnID   string `json:"turn_id"`
-		ChunkSeq int64  `json:"chunk_seq"`
-	}
-	if err := json.Unmarshal(trimmed, &reply); err != nil {
+	var reply gen.WorkroomChunkReply
+	if err := json.Unmarshal(response, &reply); err != nil {
 		return fmt.Errorf("workroom: decode run:chunk reply: %w", err)
 	}
-	if !reply.Accepted || reply.RunID != chunk.RunId || reply.TurnID != chunk.TurnId || reply.ChunkSeq != chunk.ChunkSeq {
+	if !reply.Accepted || reply.RunId != chunk.RunId || reply.TurnId != chunk.TurnId || reply.ChunkSeq != chunk.ChunkSeq {
 		return fmt.Errorf("workroom: run:chunk reply did not acknowledge (%s, %s, %d)", chunk.RunId, chunk.TurnId, chunk.ChunkSeq)
 	}
 	return nil

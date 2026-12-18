@@ -129,6 +129,16 @@ defmodule SymmetryControlWeb.WorkroomChannelSinglePathTest do
       Messages.post_message(room, user_credential(ctx.alice), %{body: "@codex start once", client_msg_id: "single-start-1"})
 
     {:ok, admitted} = Admission.admit_next(room, instance_credential(ctx.instance))
+
+    {:ok, discussion} =
+      Messages.post_message(room, user_credential(ctx.alice), %{
+        body: "[discuss] a newer epoch before activation",
+        client_msg_id: "single-start-discussion"
+      })
+
+    assert admitted["epoch_id"] == msg.epoch_id
+    assert discussion.epoch_id > admitted["epoch_id"]
+
     channel = join_channel(connect_socket(ws_grant(ctx.alice)), room)
     refute_push "run:turn_started", _, 50
 
@@ -152,7 +162,11 @@ defmodule SymmetryControlWeb.WorkroomChannelSinglePathTest do
 
     {:ok, started} = Steering.start_turn(admitted["run_id"], cred, attrs)
     assert started.replayed == false
-    assert started.room_seq == msg.seq
+    assert started.observed_room_seq == msg.seq
+    assert started.room_seq == discussion.seq
+
+    assert Repo.one!(from(r in "runs", where: r.id == type(^admitted["run_id"], :binary_id), select: r.epoch_id)) ==
+             admitted["epoch_id"]
 
     assert_push "run:turn_started", %{
       "run_id" => run_id,
@@ -163,7 +177,7 @@ defmodule SymmetryControlWeb.WorkroomChannelSinglePathTest do
     }
 
     assert run_id == admitted["run_id"]
-    assert room_seq == msg.seq
+    assert room_seq == discussion.seq
     assert state_version == started.state_version
 
     assert_push "room:state_updated", %{"state_version" => ^state_version, "active_turns" => active_turns}
@@ -430,18 +444,30 @@ defmodule SymmetryControlWeb.WorkroomChannelSinglePathTest do
       })
 
     assert_reply first, :ok
-    refute :sys.get_state(channel.channel_pid).assigns.preview_cache == %{}
+    assert_push "run:token_delta", %{chunk_seq: 1}
 
-    # Switch initiation fences the writer claim and publishes the post-commit invalidation;
-    # the socket must drop the per-turn authorization instead of publishing past the fence.
-    assert {:ok, _initiated} =
+    assert {:ok, %{switch_id: switch_id}} =
              Switches.initiate(task, user_credential(user), %{
                from_run_id: run.run_id,
                to_agent_profile: "claude_code",
                expected_driver_revision: 1
              })
 
-    assert wait_until(fn -> :sys.get_state(channel.channel_pid).assigns.preview_cache == %{} end)
+    # The switch's state update is relayed after its preview invalidation.
+    assert_push "room:state_updated", %{"latest_switch" => %{"switch_id" => ^switch_id}}
+
+    next =
+      push(channel, "run:chunk", %{
+        "claim_id" => run.claim_id,
+        "generation" => run.generation,
+        "runtime_epoch" => 0,
+        "run_id" => run.run_id,
+        "turn_id" => turn.turn_id,
+        "chunk_seq" => 2,
+        "text" => "after-switch"
+      })
+
+    assert_reply next, :error, %{error: "ownership_lost"}
   end
 
   defp collect_queries(acc) do
@@ -449,18 +475,6 @@ defmodule SymmetryControlWeb.WorkroomChannelSinglePathTest do
       {:channel_query, sql} -> collect_queries([sql | acc])
     after
       100 -> Enum.reverse(acc)
-    end
-  end
-
-  defp wait_until(fun, attempts \\ 100)
-  defp wait_until(_fun, 0), do: false
-
-  defp wait_until(fun, attempts) do
-    if fun.() do
-      true
-    else
-      Process.sleep(10)
-      wait_until(fun, attempts - 1)
     end
   end
 

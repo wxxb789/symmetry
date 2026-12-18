@@ -534,6 +534,9 @@ func TestChunkResetMarkerAndQuarantineCommandQueuePurge(t *testing.T) {
 	if len(deliveryAcks) != 1 || len(settlements) != 1 {
 		t.Fatalf("applied steer: acks=%v settlements=%+v", deliveryAcks, settlements)
 	}
+	if settlementOutcomes[0] != "applied" {
+		t.Fatalf("applied wire outcome = %q, want applied", settlementOutcomes[0])
+	}
 	if settlementOutcomes[0] != SteerOutcomeApplied || settlements[0].RunID != runUUID || settlements[0].CommandID != "0193ad10-0000-7000-8000-0000000000c1" ||
 		settlements[0].TurnID != "turn-verified-99" || settlements[0].CoveredRoomSeq != 3 ||
 		settlements[0].ClaimID != claimID || settlements[0].Generation != 2 || settlements[0].RuntimeEpoch != 5 {
@@ -559,6 +562,9 @@ func TestChunkResetMarkerAndQuarantineCommandQueuePurge(t *testing.T) {
 	if len(deliveryAcks) != 3 || len(settlements) != 3 {
 		t.Fatalf("unknown steer: acks=%v settlements=%+v", deliveryAcks, settlements)
 	}
+	if settlementOutcomes[2] != "unknown" {
+		t.Fatalf("uncertain wire outcome = %q, want unknown", settlementOutcomes[2])
+	}
 	if settlementOutcomes[2] != SteerOutcomeUnknown || settlements[2].TurnID != "turn-target-9" || settlements[2].CommandID != "0193ad10-0000-7000-8000-0000000000c9" {
 		t.Fatalf("unknown settlement = %+v", settlements[2])
 	}
@@ -573,6 +579,9 @@ func TestChunkResetMarkerAndQuarantineCommandQueuePurge(t *testing.T) {
 	}
 	if len(deliveryAcks) != 4 || len(settlements) != 4 {
 		t.Fatalf("not-applied steer: acks=%v settlements=%+v", deliveryAcks, settlements)
+	}
+	if settlementOutcomes[3] != "not_applied_proven" {
+		t.Fatalf("not-applied wire outcome = %q, want not_applied_proven", settlementOutcomes[3])
 	}
 	if settlementOutcomes[3] != SteerOutcomeNotApplied || settlements[3].TurnID != "turn-target-10" || settlements[3].CommandID != "0193ad10-0000-7000-8000-0000000000ca" {
 		t.Fatalf("not-applied settlement = %+v", settlements[3])
@@ -601,6 +610,13 @@ func TestChunkResetMarkerAndQuarantineCommandQueuePurge(t *testing.T) {
 	item, ok := q.pop(context.Background())
 	if !ok || !json.Valid(item) || string(item) == "" {
 		t.Fatalf("expected surviving seq 8 command, got ok=%v item=%s", ok, string(item))
+	}
+	var surviving Command
+	if err := json.Unmarshal(item, &surviving); err != nil {
+		t.Fatalf("decode surviving command: %v", err)
+	}
+	if surviving.ID != "0193ad10-0000-7000-8000-0000000000b2" || surviving.CoveredSeq == nil || *surviving.CoveredSeq != 8 {
+		t.Fatalf("incorrect command survived quarantine purge: %s", item)
 	}
 }
 

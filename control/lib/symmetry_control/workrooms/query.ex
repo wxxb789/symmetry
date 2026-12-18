@@ -2,10 +2,10 @@ defmodule SymmetryControl.Workrooms.Query do
   @moduledoc """
   Snapshot-cut and contiguous replay projections for `workroom:<id>`.
 
-  Cold joins, overflow windows (`> 500`), and unverifiable redaction cursors receive an
-  authoritative snapshot at `cut_seq`. Warm reconnects receive contiguous events in
-  `(after_seq, cut_seq]` plus the authoritative `active_turns` set even when `events`
-  is empty, so a silent `NO_REPLY` completion reconciles stale buffers.
+  Cold joins, overflow windows (`> 500`), and stale cursors receive a snapshot at
+  `room_seq`. Warm reconnects receive contiguous events in `(after_seq, room_seq]`.
+  Both replies carry the committed `state_version`, `redaction_version`, and
+  `active_turns`, even when the delta contains no events.
   """
 
   import Ecto.Query
@@ -15,6 +15,7 @@ defmodule SymmetryControl.Workrooms.Query do
   alias SymmetryControl.Repo
   alias SymmetryControl.Text
   alias SymmetryControl.UUID
+  alias SymmetryControl.Workrooms.Approvals
   alias SymmetryControl.Workrooms.EventLog
   alias SymmetryControl.Workrooms.RoomAccess
   alias SymmetryControl.Worktrees.WriterLock
@@ -201,10 +202,8 @@ defmodule SymmetryControl.Workrooms.Query do
   end
 
   @doc """
-  Broadcasts authoritative live room projection updates (`worktree_claim`,
-  `active_runs`, `gdd_stage`, `plan`, `diff`, `pending_approvals`, `active_turns`,
-  `driver`) built inside one consistent read snapshot with the committed
-  `state_version`, `room_seq`, and `redaction_version`.
+  Builds the authoritative `room:state_updated` payload from one read snapshot,
+  including the committed `state_version`, `room_seq`, and `redaction_version`.
   """
   @spec room_state_projection(String.t()) :: {:ok, map()} | :none
   def room_state_projection(workroom_id) when is_binary(workroom_id) do
@@ -294,6 +293,20 @@ defmodule SymmetryControl.Workrooms.Query do
     else
       _ -> []
     end
+  end
+
+  @doc "Resolves distinct workrooms for a query rooted at `runs`."
+  @spec room_ids_for_runs(Ecto.Query.t()) :: [String.t()]
+  def room_ids_for_runs(runs) do
+    from(r in runs,
+      join: e in "execution_requests",
+      on: e.id == r.execution_request_id,
+      where: not is_nil(e.workroom_id),
+      distinct: true,
+      select: e.workroom_id
+    )
+    |> Repo.all()
+    |> Enum.map(&UUID.string/1)
   end
 
   @doc "Reads one room, rolling back the caller's transaction when it does not exist."
@@ -545,27 +558,11 @@ defmodule SymmetryControl.Workrooms.Query do
         "run_id" => UUID.string(row.run_id),
         "turn_id" => row.turn_id,
         "status" => row.status,
-        "payload" => bounded_approval_payload(row.payload || %{}),
+        "payload" => Approvals.bounded_approval_payload(row.payload),
         "requested_at" => if(row.requested_at, do: DateTime.to_iso8601(row.requested_at))
       }
     end)
   end
-
-  defp bounded_approval_payload(payload) when is_map(payload) do
-    %{}
-    |> maybe_put_approval("tool_name", payload["tool_name"], 128)
-    |> maybe_put_approval("tool", payload["tool"], 128)
-    |> maybe_put_approval("command", payload["command"], 512)
-    |> maybe_put_approval("summary", payload["summary"], 512)
-  end
-
-  defp bounded_approval_payload(_), do: %{}
-
-  defp maybe_put_approval(map, key, value, limit) when is_binary(value) and value != "" do
-    Map.put(map, key, Text.truncate_utf8_bytes(value, limit))
-  end
-
-  defp maybe_put_approval(map, _key, _value, _limit), do: map
 
   defp worktree_diff(nil), do: nil
   defp worktree_diff(task), do: worktree_diff_projection(task.worktree_id)
@@ -619,27 +616,6 @@ defmodule SymmetryControl.Workrooms.Query do
       )
     )
   end
-
-  @doc """
-  Exact durable handoff record for `switch_id` within the room's task, or nil (P1-05).
-  A newer handoff in `latest_switch` can therefore never mask a tracked switch's outcome.
-  """
-  @spec switch_record(String.t() | nil, term()) :: map() | nil
-  def switch_record(task_id, switch_id) when is_binary(task_id) and is_binary(switch_id) do
-    with {:ok, task_uuid} <- UUID.cast(task_id),
-         {:ok, switch_uuid} <- UUID.cast(switch_id) do
-      switch_projection(
-        from(h in "agent_switch_handoffs",
-          where: h.task_id == type(^task_uuid, :binary_id) and h.switch_id == type(^switch_uuid, :binary_id),
-          limit: 1
-        )
-      )
-    else
-      :error -> nil
-    end
-  end
-
-  def switch_record(_task_id, _switch_id), do: nil
 
   defp switch_projection(query) do
     query

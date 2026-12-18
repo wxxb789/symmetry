@@ -23,6 +23,7 @@ defmodule SymmetryControl.Accounts do
   alias SymmetryControl.Repo
   alias SymmetryControl.Settings
   alias SymmetryControl.Workrooms.Notify
+  alias SymmetryControl.Workrooms.Query
 
   @instance_token_days 90
   @recall_token_max_seconds 43_200
@@ -262,24 +263,10 @@ defmodule SymmetryControl.Accounts do
     |> notify_enrollment_previews()
   end
 
-  defp notify_enrollment_previews({:ok, %{instance: instance}} = result) do
-    case Ecto.UUID.cast(instance.id) do
-      {:ok, uuid} ->
-        from(r in "runs",
-          join: e in "execution_requests",
-          on: e.id == r.execution_request_id,
-          where: r.instance_id == type(^uuid, :binary_id),
-          distinct: true,
-          select: e.workroom_id
-        )
-        |> Repo.all()
-        |> Enum.each(fn room_id ->
-          Notify.invalidate_previews(Ecto.UUID.load!(room_id), %{})
-        end)
-
-      :error ->
-        :ok
-    end
+  defp notify_enrollment_previews({:ok, %{instance: %{id: instance_id}, outcome: :issued}} = result) do
+    from(r in "runs", where: r.instance_id == type(^instance_id, :binary_id))
+    |> Query.room_ids_for_runs()
+    |> Enum.each(&Notify.invalidate_previews(&1, %{}))
 
     result
   end

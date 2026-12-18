@@ -523,7 +523,12 @@ test("protocol version constants agree across manifest, errors, Go and TypeScrip
   const go = fs.readFileSync(path.join(ROOT_DIR, "daemon", "internal", "contracts", "gen", "protocol.gen.go"), "utf8");
   const tsVersion = /export const PROTOCOL_VERSION = "([^"]+)"/.exec(ts)?.[1] ?? "";
   const goVersion = /const ProtocolVersion = "([^"]+)"/.exec(go)?.[1] ?? "";
-  const versions = [manifest.protocol_version, errors.protocol_version, tsVersion, goVersion];
+  const openapi = readJson<JsonRecord>(path.join(GENERATED_DIR, "openapi.json"));
+  const info = isRecord(openapi["info"]) ? openapi["info"] : {};
+  const openapiVersion = typeof info["version"] === "string" ? info["version"] : "";
+  const spec = fs.readFileSync(path.join(ROOT_DIR, "contracts", "spec", "main.tsp"), "utf8");
+  const specVersion = /@TypeSpec\.OpenAPI\.info\(#\{\s*title: "Symmetry v2 Protocol",\s*version: "([^"]+)"\s*\}\)/.exec(spec)?.[1] ?? "";
+  const versions = [manifest.protocol_version, errors.protocol_version, tsVersion, goVersion, openapiVersion, specVersion];
   if (versions.some((value) => value !== "2.1.0")) throw new Error(`protocol versions disagree: ${JSON.stringify(versions)}`);
   if (compareSemver(manifest.protocol_version, "2.0.0") <= 0) throw new Error("protocol_version was not bumped above 2.0.0");
 });

@@ -25,6 +25,17 @@ defmodule SymmetryControl.Workrooms.Steering do
 
   @active_states ["claimed", "running", "stopping"]
   @steer_modes ["native_mid_turn", "next_turn", "unsupported"]
+  @receipt_keys [
+    :replayed,
+    :run_id,
+    :turn_id,
+    :observed_room_seq,
+    :room_seq,
+    :state_version,
+    :redaction_version,
+    :canonical_seed_json,
+    :seed_sha256
+  ]
 
   @spec start_turn(String.t(), Credential.t(), map()) :: {:ok, map()} | {:error, term()}
   def start_turn(run_id, credential, attrs) do
@@ -85,33 +96,13 @@ defmodule SymmetryControl.Workrooms.Steering do
                 turn_epoch = if request.epoch_id > 0, do: request.epoch_id, else: room.epoch_id
 
                 verified_seed = verified_seed_cut!(run, room, requested_seed_seq)
-
-                canonical_seed_json =
-                  room
-                  |> Admission.canonical_seed_for_request(request, verified_seed)
-                  |> CanonicalJson.encode()
-
-                seed_sha256 = :sha256 |> :crypto.hash(canonical_seed_json) |> Base.encode16(case: :lower)
+                {canonical_seed_json, seed_sha256} = seed_payload(room, request, verified_seed)
 
                 if run.state == "claimed" and is_binary(run.seed_sha256) and run.seed_sha256 != "" and
                      seed_sha256 != run.seed_sha256 do
                   Repo.rollback(:invalid_seed_receipt)
                 end
 
-                Runs.update!(run.id,
-                  active_turn_id: turn_id,
-                  active_turn_steer_mode: mode,
-                  seed_room_seq: verified_seed,
-                  seed_sha256: seed_sha256,
-                  observed_room_seq: verified_seed,
-                  started_room_seq: verified_seed,
-                  dispatched_turn_id: nil,
-                  dispatched_redaction_version: nil,
-                  epoch_id: turn_epoch,
-                  state: "running"
-                )
-
-                Admission.update_request!(request.id, state: "running")
                 state_version = StateVersion.bump!(room.id)
 
                 receipt = %{
@@ -126,7 +117,21 @@ defmodule SymmetryControl.Workrooms.Steering do
                   seed_sha256: seed_sha256
                 }
 
-                Runs.update!(run.id, start_turn_receipt: stringify_receipt(receipt))
+                Runs.update!(run.id,
+                  active_turn_id: turn_id,
+                  active_turn_steer_mode: mode,
+                  seed_room_seq: verified_seed,
+                  seed_sha256: seed_sha256,
+                  observed_room_seq: verified_seed,
+                  started_room_seq: verified_seed,
+                  dispatched_turn_id: nil,
+                  dispatched_redaction_version: nil,
+                  epoch_id: turn_epoch,
+                  state: "running",
+                  start_turn_receipt: stringify_receipt(receipt)
+                )
+
+                Admission.update_request!(request.id, state: "running")
                 %{receipt: receipt, room_id: room.id}
             end
           end)
@@ -156,12 +161,7 @@ defmodule SymmetryControl.Workrooms.Steering do
         |> Map.put(:replayed, true)
 
       _other ->
-        seed_seq = run.seed_room_seq
-
-        canonical_seed_json =
-          room
-          |> Admission.canonical_seed_for_request(request, seed_seq)
-          |> CanonicalJson.encode()
+        {canonical_seed_json, seed_sha256} = seed_payload(room, request, run.seed_room_seq)
 
         %{
           replayed: true,
@@ -172,29 +172,22 @@ defmodule SymmetryControl.Workrooms.Steering do
           state_version: room.state_version,
           redaction_version: room.redaction_version,
           canonical_seed_json: canonical_seed_json,
-          seed_sha256: :sha256 |> :crypto.hash(canonical_seed_json) |> Base.encode16(case: :lower)
+          seed_sha256: seed_sha256
         }
     end
   end
 
+  defp seed_payload(room, request, seed_seq) do
+    json = room |> Admission.canonical_seed_for_request(request, seed_seq) |> CanonicalJson.encode()
+    {json, :sha256 |> :crypto.hash(json) |> Base.encode16(case: :lower)}
+  end
+
   defp stringify_receipt(receipt) do
-    Map.new(receipt, fn {key, value} -> {to_string(key), value} end)
+    Map.new(@receipt_keys, fn key -> {Atom.to_string(key), Map.fetch!(receipt, key)} end)
   end
 
   defp atomize_receipt(stored) do
-    keys = [
-      :replayed,
-      :run_id,
-      :turn_id,
-      :observed_room_seq,
-      :room_seq,
-      :state_version,
-      :redaction_version,
-      :canonical_seed_json,
-      :seed_sha256
-    ]
-
-    Map.new(keys, fn key -> {key, Map.get(stored, Atom.to_string(key))} end)
+    Map.new(@receipt_keys, fn key -> {key, Map.get(stored, Atom.to_string(key))} end)
   end
 
   @spec ack_applied(String.t(), String.t(), Credential.t(), map()) :: {:ok, map()} | {:error, term()}
@@ -241,13 +234,10 @@ defmodule SymmetryControl.Workrooms.Steering do
     end
   end
 
-  @doc """
-  Shared atomic steer settlement path used by BOTH `Steering.ack_applied/4` and
-  `Command.acknowledge/3` so steer tracker settlement and watermark advancement
-  follow ONE single verified code path (P1-03).
-  """
+  # Only the HTTP applied receipt settles a steer. A historical receipt can
+  # settle the command, but only the active turn may advance the watermark.
   @spec settle_steer_applied_locked!(map(), map(), map() | nil, String.t(), boolean()) :: map()
-  def settle_steer_applied_locked!(run, command, tracker, turn_id, turn_active?) do
+  defp settle_steer_applied_locked!(run, command, tracker, turn_id, turn_active?) do
     if command.state == "applied" do
       if command.applied_in_turn_id == turn_id do
         %{

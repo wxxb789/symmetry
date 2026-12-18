@@ -114,7 +114,7 @@ export const parseChannel = (source: string): ChannelContract => {
   if (source.includes("SymmetryControlWeb.Presence")) outbound.add("presence_diff");
   const replies = new Set<string>();
   if (/def join\(/.test(source) && !/\{:ok,\s*socket\}/.test(source)) replies.add("join_reply");
-  const perEventReplies = source.includes("reply_ok(") || source.includes("assert_inbound_reply");
+  const perEventReplies = /assert_channel_reply!\(/.test(source);
   if (!perEventReplies && /\{:reply,\s*:ok|\{:reply,\s*\{:ok/.test(source)) replies.add("ok");
   if (/\{:reply,\s*(?:error|WireErrors[.]channel_error)\(|\{:error,\s*(?:%\{|rejection|envelope)/.test(source)) {
     replies.add("error");

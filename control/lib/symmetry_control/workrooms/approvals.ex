@@ -195,25 +195,31 @@ defmodule SymmetryControl.Workrooms.Approvals do
     end
   end
 
-  # P2-06: Include bounded tool preview metadata in live pending approval_state events
-  # so browsers see the exact prompt before deciding without waiting for an HTTP refresh.
-  # Normalize both daemon's real `tool` key and explicit `tool_name` key.
   defp approval_pending_event_payload(approval_id, run_id, turn_id, requested_payload) do
-    base = %{
+    requested_payload
+    |> bounded_approval_payload()
+    |> Map.merge(%{
       "approval_request_id" => approval_id,
       "status" => "pending",
       "run_id" => run_id,
       "turn_id" => turn_id
-    }
-
-    tool_name = non_empty_string(requested_payload["tool_name"]) || non_empty_string(requested_payload["tool"])
-
-    base
-    |> maybe_put_preview("tool_name", tool_name, 128)
-    |> maybe_put_preview("tool", non_empty_string(requested_payload["tool"]), 128)
-    |> maybe_put_preview("command", requested_payload["command"], 512)
-    |> maybe_put_preview("summary", requested_payload["summary"], 512)
+    })
   end
+
+  @doc "Projects bounded tool preview metadata for live events and pending approvals."
+  @spec bounded_approval_payload(term()) :: map()
+  def bounded_approval_payload(payload) when is_map(payload) do
+    tool = non_empty_string(payload["tool"])
+    tool_name = non_empty_string(payload["tool_name"]) || tool
+
+    %{}
+    |> maybe_put_preview("tool_name", tool_name, 128)
+    |> maybe_put_preview("tool", tool, 128)
+    |> maybe_put_preview("command", payload["command"], 512)
+    |> maybe_put_preview("summary", payload["summary"], 512)
+  end
+
+  def bounded_approval_payload(_payload), do: %{}
 
   defp non_empty_string(val) when is_binary(val) and val != "", do: val
   defp non_empty_string(_), do: nil
@@ -284,9 +290,16 @@ defmodule SymmetryControl.Workrooms.Approvals do
     if run.state not in @active_states or run.active_turn_id != approval.turn_id or
          is_nil(lease) or DateTime.after?(Clock.now(), lease.expires_at) or
          switch_fenced?(room.task_id) do
-      expire_events = expire_for_run!(room, run.id)
-      notifications = if expire_events == [], do: [{:events, expire_events}], else: [{:events, expire_events}, {:room_state, room.id}]
-      if expire_events != [], do: StateVersion.bump!(room.id)
+      notifications =
+        case expire_for_run!(room, run.id) do
+          [] ->
+            []
+
+          events ->
+            StateVersion.bump!(room.id)
+            [{:events, events}, {:room_state, room.id}]
+        end
+
       {:error_commit, :approval_expired, notifications}
     else
       Repo.update_all(

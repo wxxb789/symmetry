@@ -157,7 +157,7 @@ export function fetchSessionTurns(
   );
 }
 
-/** Canonical Draft 7 `contracts/v2/archive-quarantine-request.schema.json` payload (P1-04). */
+/** Sends the `turn_ids` variant of the TypeSpec `ArchiveQuarantineRequest` (Draft 2020-12). */
 export function quarantineTurns(payload: {
   readonly turn_ids: readonly string[];
   readonly project_id?: string;
@@ -258,7 +258,7 @@ export function fetchFleet(signal?: AbortSignal): Promise<ApiResult<FleetRespons
   return requestJson(FleetResponse, "/portal/api/fleet", optSignal(signal));
 }
 
-/** Canonical Draft 7 `contracts/v2/harness-approval.schema.json` payload (P1-04). */
+/** Sends the TypeSpec `HarnessApproval` payload (Draft 2020-12). */
 export function approveHarnessArtifact(
   instanceId: string,
   payload: { readonly artifact_id: string; readonly content_sha256: string; readonly executable_change_acknowledged: true },

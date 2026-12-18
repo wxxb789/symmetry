@@ -1,12 +1,10 @@
 package workroom
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -223,10 +221,7 @@ func commandReferencesQuarantined(raw json.RawMessage, targetSeq int64, targetEv
 	if targetSeq > 0 && meta.CoveredRoomSeq != nil && *meta.CoveredRoomSeq == targetSeq {
 		return true
 	}
-	if targetEventID != "" && len(meta.Payload) > 0 && strings.Contains(string(meta.Payload), targetEventID) {
-		return true
-	}
-	return false
+	return MatchingQuarantinedEventID(meta.Payload, targetEventID) != ""
 }
 
 // NewClient builds a relay client for the configured control origin.
@@ -613,11 +608,6 @@ func (c *Client) AckCommandOutcome(ctx context.Context, command Command, outcome
 // outcome and daemon-verified `turn_id` for abort/approve_tool settlement (P1-03, P1-07).
 // Steer delivery acknowledgements pass an empty outcome (never settling steer over WS).
 func (c *Client) AckCommandOutcomeForTurn(ctx context.Context, command Command, outcome, turnID string) error {
-	payload := map[string]any{
-		"run_id":      command.RunID,
-		"command_seq": command.CommandSeq,
-		"command_id":  command.ID,
-	}
 	if c.RunFence == nil {
 		return fmt.Errorf("workroom: run:command_ack for run %s requires RunFence lookup", command.RunID)
 	}
@@ -625,14 +615,19 @@ func (c *Client) AckCommandOutcomeForTurn(ctx context.Context, command Command, 
 	if !ok || claimID == "" {
 		return fmt.Errorf("workroom: missing run fence for run %s", command.RunID)
 	}
-	payload["claim_id"] = claimID
-	payload["generation"] = generation
-	payload["runtime_epoch"] = runtimeEpoch
+	payload := gen.RunCommandAck{
+		ClaimId:      claimID,
+		Generation:   generation,
+		RuntimeEpoch: runtimeEpoch,
+		RunId:        command.RunID,
+		CommandSeq:   command.CommandSeq,
+		CommandId:    command.ID,
+	}
 	if outcome != "" {
-		payload["outcome"] = outcome
+		payload.Outcome = &outcome
 	}
 	if turnID != "" {
-		payload["turn_id"] = turnID
+		payload.TurnId = &turnID
 	}
 	response, err := c.pushAndWait(ctx, "run:command_ack", payload)
 	if err != nil {
@@ -642,11 +637,7 @@ func (c *Client) AckCommandOutcomeForTurn(ctx context.Context, command Command, 
 }
 
 func validateCommandAckReply(response json.RawMessage, expectedCommandID string) error {
-	trimmed := bytes.TrimSpace(response)
-	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) || bytes.Equal(trimmed, []byte("{}")) {
-		return nil
-	}
-	value, err := contracts.DecodeWireValue(trimmed)
+	value, err := contracts.DecodeWireValue(response)
 	if err != nil {
 		return fmt.Errorf("workroom: decode run:command_ack reply: %w", err)
 	}
@@ -657,15 +648,12 @@ func validateCommandAckReply(response json.RawMessage, expectedCommandID string)
 	if err := validator.Validate("workroom-command-ack-reply", value); err != nil {
 		return fmt.Errorf("validate run:command_ack reply: %w", err)
 	}
-	var reply struct {
-		Accepted  bool   `json:"accepted"`
-		CommandID string `json:"command_id"`
-	}
-	if err := json.Unmarshal(trimmed, &reply); err != nil {
+	var reply gen.WorkroomCommandAckReply
+	if err := json.Unmarshal(response, &reply); err != nil {
 		return fmt.Errorf("decode run:command_ack reply: %w", err)
 	}
-	if !reply.Accepted || reply.CommandID != expectedCommandID {
-		return fmt.Errorf("run:command_ack reply for %s was not accepted (accepted=%v command_id=%q)", expectedCommandID, reply.Accepted, reply.CommandID)
+	if !reply.Accepted || reply.CommandId != expectedCommandID {
+		return fmt.Errorf("run:command_ack reply for %s was not accepted (accepted=%v command_id=%q)", expectedCommandID, reply.Accepted, reply.CommandId)
 	}
 	return nil
 }

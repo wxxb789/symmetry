@@ -72,6 +72,7 @@ export function WorkroomPage(props: { readonly source: WorkroomSource; readonly 
     const runs = source.view.activeRuns() ?? props.meta.activeRuns ?? [];
     const ownerRun = ownerRunId === null ? undefined : runs.find((run) => run.run_id === ownerRunId);
     const holder = ownerRun?.agent_profile ?? null;
+    if (ownerRunId === null && holder === null) return null;
     const diffBranch = source.view.diff()?.branch ?? null;
     const headOid =
       source.view.gddStage()?.subject_commit_oid ??
@@ -111,7 +112,7 @@ export function WorkroomPage(props: { readonly source: WorkroomSource; readonly 
       if (entry?.type === "event" && entry.event.kind === "relay_state") {
         const payload = entry.event.payload;
         const invited = payload.invited_display_name ?? null;
-        const fromName = resolveUserName(entry.event.author_user_id, null, userNames());
+        const fromName = resolveUserName(entry.event.author_user_id, userNames());
         return { fromName, invited, state: payload.state };
       }
     }

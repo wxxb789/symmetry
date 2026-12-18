@@ -1,10 +1,21 @@
 package workroom
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 )
+
+// MatchingQuarantinedEventID returns the first nonempty tombstoned ID referenced by raw JSON.
+func MatchingQuarantinedEventID(raw []byte, ids ...string) string {
+	for _, id := range ids {
+		if id != "" && bytes.Contains(raw, []byte(id)) {
+			return id
+		}
+	}
+	return ""
+}
 
 func steerTargetTurnID(command Command) string {
 	var payload struct {

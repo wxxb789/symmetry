@@ -1,12 +1,12 @@
 import type { JSX } from "@solidjs/web";
 import { createMemo, createSignal, For, Show, untrack } from "solid-js";
+import { extractFidelityReceipt } from "../lib/switch-receipt.ts";
 import { createVirtualList } from "../lib/virtualizer.ts";
 import type { ActiveRunProjection, PendingApprovalProjection, PlanItem } from "../lib/wire-schemas.ts";
 import type { CommandEntry } from "../lib/workroom-channel.ts";
 import { Tabs, TabsPanel, UnderlineTabList } from "../primitives/tabs.tsx";
 import { Icon } from "../shell/icons.tsx";
 import { parseUnifiedDiff, type DiffFile, type DiffLine } from "./diff.ts";
-import { extractFidelityReceipt } from "./dialogs.tsx";
 import { authorLabel, profileLabel, resolveUserName, type UserNameLookup } from "./rows.tsx";
 import type { WorkroomSource } from "./source.ts";
 
@@ -253,7 +253,7 @@ export function Inspector(props: {
   });
 
   const receipts = createMemo(() => {
-    if (props.tab !== "memory") return [] as Record<string, unknown>[];
+    if (props.tab !== "memory") return [];
     return view()
       .entries()
       .flatMap((entry) => (entry.type === "event" && entry.event.kind === "switch_receipt" ? [entry.event.payload] : []))
@@ -534,7 +534,7 @@ export function Inspector(props: {
               <div class="flex items-baseline justify-between gap-sm border-t border-hairline pt-sm">
                 <span class="text-ink-secondary">Driver</span>
                 <span class="font-mono text-mono-xs tabular-nums text-on-surface">
-                  {view().driver()?.driver_user_id ? resolveUserName(view().driver()?.driver_user_id, null, props.userNames) : "none"} · rev{" "}
+                  {view().driver()?.driver_user_id ? resolveUserName(view().driver()?.driver_user_id, props.userNames) : "none"} · rev{" "}
                   {String(view().driver()?.driver_revision ?? 0)}
                 </span>
               </div>
@@ -594,7 +594,6 @@ export function Inspector(props: {
                     return (
                       <div class="flex flex-col gap-xs border-t border-hairline pt-xs first:border-0 first:pt-0">
                         <p class="font-mono text-mono-xs tabular-nums text-on-surface">
-                          {r.fromProfile ? `${profileLabel(r.fromProfile)} → ` : ""}
                           {r.toProfile ? profileLabel(r.toProfile) : "target"}
                         </p>
                         <p class="font-mono text-mono-xs text-ink-secondary">

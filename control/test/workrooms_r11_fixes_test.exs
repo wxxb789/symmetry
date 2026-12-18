@@ -5,11 +5,13 @@ defmodule SymmetryControl.Workrooms.R11FixesTest do
   import SymmetryControl.AuthFixtures
   import SymmetryControl.GraphFixtures
 
+  alias Phoenix.Socket.Broadcast
   alias SymmetryControl.Accounts.Credential
   alias SymmetryControl.Repo
   alias SymmetryControl.Workrooms.Admission
   alias SymmetryControl.Workrooms.Approvals
   alias SymmetryControl.Workrooms.Messages
+  alias SymmetryControl.Workrooms.Notify
   alias SymmetryControl.Workrooms.Redaction
   alias SymmetryControl.Workrooms.Steering
   alias SymmetryControl.Workrooms.Switches
@@ -113,6 +115,18 @@ defmodule SymmetryControl.Workrooms.R11FixesTest do
 
     {:ok, adm_q1} = Admission.admit_next(room_q1, instance_credential(ctx.inst_a))
 
+    q1_state =
+      from(r in "runs",
+        join: e in "execution_requests",
+        on: e.id == r.execution_request_id,
+        where: r.id == type(^adm_q1["run_id"], :binary_id),
+        select: {r.active_turn_id, r.state, r.started_room_seq, r.seed_sha256, e.state}
+      )
+
+    seed_seq = adm_q1["seed_room_seq"]
+    seed_sha = adm_q1["seed_sha256"]
+    assert {nil, "claimed", ^seed_seq, ^seed_sha, request_state_before} = Repo.one!(q1_state)
+
     q1_cred = %Credential{
       kind: :run_token,
       id: adm_q1["run_id"],
@@ -122,6 +136,7 @@ defmodule SymmetryControl.Workrooms.R11FixesTest do
     }
 
     {:ok, _} = Redaction.redact(room_q1, user_credential(ctx.alice), m_q1.seq, "secret", "r11-redact-before")
+    :ok = Notify.subscribe(room_q1)
 
     assert {:error, :stale_redaction_version} =
              Steering.start_turn(adm_q1["run_id"], q1_cred, %{
@@ -133,6 +148,11 @@ defmodule SymmetryControl.Workrooms.R11FixesTest do
                claim_id: adm_q1["claim_id"],
                generation: adm_q1["generation"]
              })
+
+    # Admission owns the request's running state; a rejected StartTurn must not activate or publish.
+    assert {nil, "claimed", ^seed_seq, ^seed_sha, ^request_state_before} = Repo.one!(q1_state)
+    refute_receive %Broadcast{event: "run:turn_started"}
+    refute_receive %Broadcast{event: "room:state_updated"}
 
     # Leg 2: a single StartTurn activates directly, records its receipt, and returns canonical_seed_json.
     wt_q2 = worktree(ctx.inst_a)

@@ -2,13 +2,12 @@ import type { JSX } from "@solidjs/web";
 import { createMemo, createSignal, For, Show } from "solid-js";
 import { consentRelayTransfer, formatApiError, sendRelayInvite } from "../lib/portal-api.ts";
 import type { OwnedInstanceSummary, RelayTransferPreview, Teammate } from "../lib/portal-schemas.ts";
-import { extractFidelityReceipt, type FidelityReceiptView, type StageEvidence } from "../lib/switch-receipt.ts";
+import type { FidelityReceiptView, StageEvidence } from "../lib/switch-receipt.ts";
 import { uuidv7 } from "../lib/uuidv7.ts";
 import type { CommandEntry } from "../lib/workroom-channel.ts";
 import { Dialog, DialogClose, DialogSurface, DialogTrigger, createDialogController } from "../primitives/dialog.tsx";
 import { profileLabel } from "./rows.tsx";
 import type { WorkroomSource } from "./source.ts";
-export { extractFidelityReceipt, type FidelityReceiptView, type StageEvidence };
 
 const AGENT_PROFILES = [
   { id: "codex", label: "Codex", transport: "RPC / App Server", ccc: true },
@@ -93,10 +92,7 @@ export function SwitchAgentDialog(props: {
     return props.source.view.commands().find((c) => c.clientMsgId === id);
   });
 
-  // P1-05: Correlate switch initiation (`switch_id`), completion (`switch_receipt`),
-  // post-launch resume (`switch_receipt` with `resumed`), and abort (`agent_switch_aborted`)
-  // strictly by `switch_id` from the viewport-independent reducer map BEFORE window trimming,
-  // so reading a detached history window NEVER stalls or mis-correlates switch progress!
+  // Switch progress comes from the room projection and stays independent of the history window.
   const activeSwitchId = createMemo<string | null>(() => {
     const cmd = activeCommand();
     if (cmd?.switchId) return cmd.switchId;
@@ -204,7 +200,6 @@ export function SwitchAgentDialog(props: {
                 <div class="flex items-baseline justify-between gap-sm">
                   <span class="text-label-xs uppercase text-ink-secondary">Latest Fidelity Receipt</span>
                   <span class="font-mono text-mono-xs tabular-nums text-ink-secondary">
-                    {receipt().fromProfile ? `${profileLabel(receipt().fromProfile)} → ` : ""}
                     {receipt().toProfile ? profileLabel(receipt().toProfile) : "unknown target"}
                   </span>
                 </div>

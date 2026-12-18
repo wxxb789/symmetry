@@ -110,6 +110,16 @@ export function controlVersion(root: string): string {
   return version;
 }
 
+/** Reads the protocol version from the generated manifest so the smoke never hardcodes it. */
+export function protocolVersion(root: string): string {
+  const parsed: unknown = JSON.parse(readFileSync(path.join(root, "contracts", "generated", "protocol-manifest.json"), "utf8"));
+  const version = isRecord(parsed) ? parsed["protocol_version"] : undefined;
+  if (typeof version !== "string" || version === "") {
+    throw new Error("contracts/generated/protocol-manifest.json has no protocol_version");
+  }
+  return version;
+}
+
 /** /healthz must report the release version baked into control/mix.exs. */
 export function healthzVersion(body: string, expected: string): string {
   const parsed = jsonObject(body, "/healthz");
@@ -396,7 +406,7 @@ async function assertPortal(base: string): Promise<void> {
   await assertAsset(base, style, "text/css");
 }
 
-async function assertHttpSurface(base: string, version: string): Promise<void> {
+async function assertHttpSurface(base: string, version: string, protocol: string): Promise<void> {
   const healthz = await fetchWithTimeout(`${base}/healthz`, {}, 30_000);
   if (!healthz.ok) throw new Error(`/healthz answered ${healthz.status}, want 200`);
   healthzVersion(healthz.body, version);
@@ -412,7 +422,7 @@ async function assertHttpSurface(base: string, version: string): Promise<void> {
 
   const auth = await fetchWithTimeout(
     `${base}/api/v2/auth/config`,
-    { headers: { "x-symmetry-protocol-version": "2.1.0" } },
+    { headers: { "x-symmetry-protocol-version": protocol } },
     30_000,
   );
   if (!auth.ok) throw new Error(`/api/v2/auth/config answered ${auth.status}, want 200`);
@@ -478,6 +488,7 @@ export async function runSoloLifecycle(context: HarnessContext, options: SoloLif
   const image = options.image ?? soloImageName(context);
   const port = soloPort(context, options.port);
   const version = controlVersion(context.root);
+  const protocol = protocolVersion(context.root);
   const explicitLogDir = options.logDir ?? context.env.SYMMETRY_SOLO_LOG_DIR;
   const retainLogs = Boolean(explicitLogDir);
   const logDir = explicitLogDir ?? mkdtempSync(path.join(tmpdir(), "symmetry-solo-"));
@@ -507,7 +518,7 @@ export async function runSoloLifecycle(context: HarnessContext, options: SoloLif
     await dockerOk(context, runArgs(), "start solo container", 120_000);
 
     await waitForHealthy(context, container, base, healthTimeoutMs);
-    await assertHttpSurface(base, version);
+    await assertHttpSurface(base, version, protocol);
     await assertBundledDatabase(context, container, network);
 
     const teamID = await psql(
@@ -531,7 +542,7 @@ export async function runSoloLifecycle(context: HarnessContext, options: SoloLif
 
     await dockerOk(context, ["start", container], "restart solo container", 120_000);
     await waitForHealthy(context, container, base, healthTimeoutMs);
-    await assertHttpSurface(base, version);
+    await assertHttpSurface(base, version, protocol);
     requireText(await psql(context, container, `select name from teams where id = '${teamID}'`), "Solo Smoke", "durable row after restart");
     const restartLogs = await containerLogs(context, container);
     requireIncludes(restartLogs, "database system was shut down at", "restart did not observe a clean shutdown");
@@ -549,7 +560,7 @@ export async function runSoloLifecycle(context: HarnessContext, options: SoloLif
     requireExcludes(recreateLogs, "solo: initializing PostgreSQL 18 data directory", "recreated container re-initialized the cluster");
     requireIncludes(recreateLogs, "running database migrations", "recreated container did not run the release migrations before serving");
     requireText(await psql(context, container, `select name from teams where id = '${teamID}'`), "Solo Smoke", "durable row after recreation");
-    await assertHttpSurface(base, version);
+    await assertHttpSurface(base, version, protocol);
 
     await dockerOk(context, ["exec", container, "pkill", "-KILL", "-x", "beam.smp"], "kill symmetry_control", 60_000);
     const controlExit = await waitForExit(context, container, 60_000);

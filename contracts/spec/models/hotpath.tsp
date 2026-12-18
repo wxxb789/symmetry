@@ -189,7 +189,7 @@ model SteerUnappliedRequest {
   @minLength(1)
   @maxLength(256)
   turn_id: string;
-  status: "not_applied_proven" | "unknown";
+  status: SteerOutcome.not_applied_proven | SteerOutcome.unknown_outcome;
 }
 
 @jsonSchema

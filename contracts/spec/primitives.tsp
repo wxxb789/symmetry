@@ -81,7 +81,8 @@ model RunFence {
   instance_id: Uuid;
 }
 
-union SteerOutcome {
+@jsonSchema
+enum SteerOutcome {
   applied: "applied",
   not_applied_proven: "not_applied_proven",
   unknown_outcome: "unknown",

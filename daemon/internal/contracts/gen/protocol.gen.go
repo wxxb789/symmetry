@@ -493,9 +493,21 @@ var ErrorRetry = map[ErrorCode]RetryDisposition{
 	ErrorWorktreeNotRegistered:                RetryNever,
 }
 
+type WireErrorContext struct {
+	RunId            *string           `json:"run_id,omitempty"`
+	Parameter        *string           `json:"parameter,omitempty"`
+	Code             *string           `json:"code,omitempty"`
+	Expected         *string           `json:"expected,omitempty"`
+	Received         *string           `json:"received,omitempty"`
+	Class            *string           `json:"class,omitempty"`
+	CurrentRoomSeq   *int64            `json:"current_room_seq,omitempty"`
+	ExpectedChunkSeq *int64            `json:"expected_chunk_seq,omitempty"`
+	FieldErrors      map[string]string `json:"field_errors,omitempty"`
+}
+
 type WireError struct {
-	Error   ErrorCode        `json:"error"`
-	Retry   RetryDisposition `json:"retry"`
-	Detail  string           `json:"detail,omitempty"`
-	Context map[string]any   `json:"context,omitempty"`
+	Error   ErrorCode         `json:"error"`
+	Retry   RetryDisposition  `json:"retry"`
+	Detail  string            `json:"detail,omitempty"`
+	Context *WireErrorContext `json:"context,omitempty"`
 }

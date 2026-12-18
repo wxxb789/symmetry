@@ -4243,15 +4243,6 @@ export type components = {
             readonly state_version: number;
             readonly worktree_claim: components["schemas"]["RoomWorktreeClaimProjection"] | null;
         };
-        readonly RoomSequencedEventItem: {
-            readonly id: components["schemas"]["Uuid"];
-            /** @enum {string} */
-            readonly kind: "quarantined_tombstone";
-            readonly occurred_at: components["schemas"]["Timestamp"];
-            readonly redacted_event_id: components["schemas"]["Uuid"];
-            /** Format: int64 */
-            readonly seq: number;
-        };
         readonly RoomStateUpdated: {
             readonly active_runs: readonly components["schemas"]["RoomActiveRunProjection"][];
             readonly active_turns: readonly components["schemas"]["RoomActiveTurn"][];
@@ -4388,7 +4379,8 @@ export type components = {
         readonly RunCommandFrameSteer: {
             /** Format: int64 */
             readonly command_seq: number;
-            readonly covered_room_seq?: number | null;
+            /** Format: int64 */
+            readonly covered_room_seq: number;
             readonly id: components["schemas"]["Uuid"];
             /** @enum {string} */
             readonly kind: "steer";
@@ -4400,7 +4392,8 @@ export type components = {
         readonly RunCommandSteer: {
             /** Format: int64 */
             readonly command_seq: number;
-            readonly covered_room_seq?: number | null;
+            /** Format: int64 */
+            readonly covered_room_seq: number;
             /** @enum {string} */
             readonly kind: "steer";
             readonly payload: components["schemas"]["RunCommandSteerPayload"];
@@ -4519,7 +4512,6 @@ export type components = {
             readonly command_state: string;
             /** @enum {string} */
             readonly disposition: "wake" | "steer_unknown";
-            /** @enum {string} */
             readonly outcome: "not_applied_proven" | "unknown";
             readonly replayed: boolean;
         };
@@ -4602,7 +4594,6 @@ export type components = {
             readonly generation: number;
             /** Format: int64 */
             readonly runtime_epoch: number;
-            /** @enum {string} */
             readonly status: "not_applied_proven" | "unknown";
             readonly turn_id: string;
         };

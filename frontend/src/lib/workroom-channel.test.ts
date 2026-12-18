@@ -520,6 +520,8 @@ describe("WorkroomChannel previews and active turns", () => {
     const { ch, host } = open(snapshot(3, { state_version: 4 }));
     expect(ch.receiveTokenDelta(token(TURN_B, 1, "nope"))).toBe("inactive");
     ch.receiveTurnStarted({ ...TURN_B, room_seq: 3, state_version: 4, redaction_version: 0 });
+    expect(ch.receiveTokenDelta(token(TURN_B, 1, "already projected"))).toBe("inactive");
+    ch.receiveTurnStarted({ ...TURN_B, room_seq: 3, state_version: 5, redaction_version: 0 });
     expect(ch.activeTurns.has(`${RUN_B}:turn-b`)).toBe(true);
     expect(ch.receiveTokenDelta(token(TURN_B, 1, "ok"))).toBe("applied");
     ch.receiveFrame(
@@ -590,8 +592,25 @@ describe("WorkroomChannel warm replay, history, hidden tab, commands", () => {
     expect(ch.appendHistory({ events: events.slice(150, 200), redaction_version: 0 })).toBe(true);
     expect(ch.entries.at(-1)?.seq).toBe(200);
     expect(ch.hasNewer).toBe(false);
-    expect(ch.replaceWindow({ events: events.slice(0, 10), redaction_version: 1 })).toBe(false);
     expect(ch.prependHistory({ events: events.slice(0, 38), redaction_version: 0 })).toBe(false);
+    expect(ch.replaceWindow({ events: events.slice(0, 10), redaction_version: 1 })).toBe(false);
+  });
+
+  it.each(["prependHistory", "appendHistory", "replaceWindow"] as const)("%s replaces stale rendering on a newer redaction version", (apply) => {
+    const unredacted = messageEvent(2, { body: "quarantined text" });
+    const { ch, host } = open(snapshot(3, { recent_events: [unredacted, messageEvent(3)] }));
+    expect(ch.replaceWindow({ events: [unredacted], redaction_version: 0 })).toBe(true);
+
+    const events = apply === "prependHistory" ? [messageEvent(1)] : apply === "appendHistory" ? [messageEvent(3)] : [tombstone(2, eid(2))];
+    expect(ch[apply]({ events, redaction_version: 1 })).toBe(false);
+    expect(host.snapshots).toBe(1);
+    expect(ch.entries).toEqual([]);
+
+    ch.applyJoinReply(snapshot(3, { redaction_version: 1, recent_events: [tombstone(2, eid(2)), messageEvent(3)] }));
+    expect(ch.entries.map(({ seq, type }) => [seq, type])).toEqual([[2, "tombstone"], [3, "event"]]);
+    expect(ch.replaceWindow({ events: [unredacted], redaction_version: 0 })).toBe(false);
+    expect(ch.entries[0]?.type).toBe("tombstone");
+    expect(host.snapshots).toBe(1);
   });
 
   it("coalesces hidden preview chunks, flushes once, and replaces from snapshot on overflow", () => {
@@ -660,9 +679,10 @@ describe("WorkroomChannel warm replay, history, hidden tab, commands", () => {
     expect(ch.entries).toHaveLength(600);
     expect(ch.entries[0]?.seq).toBe(101);
 
-    const big = messageEvent(701, { body: "x".repeat(2_000_000) });
-    ch.receiveFrame(big);
+    const body = "x".repeat(65_536);
+    for (let seq = 701; seq <= 840; seq += 1) ch.receiveFrame(messageEvent(seq, { body }));
     expect(ch.windowBytes).toBeLessThanOrEqual(8 * 1024 * 1024);
-    expect(ch.entries.at(-1)?.seq).toBe(701);
+    expect(ch.entries.length).toBeLessThan(600);
+    expect(ch.entries.at(-1)?.seq).toBe(840);
   });
 });

@@ -419,17 +419,17 @@ func (c *Client) ReEnroll(ctx context.Context, instanceID, accessToken string, a
 	return &result, nil
 }
 
-// SubmitTerminal replays one persisted terminal receipt byte-for-byte with the durable
-// instance credential, binding the path transition identity to the Idempotency-Key.
+// SubmitTerminal submits a fenced terminal transition using the run credential or the
+// durable instance credential for replay. The path and Idempotency-Key bind the same transition.
 func (c *Client) SubmitTerminal(
 	ctx context.Context,
-	instanceToken, runID, transitionID string,
+	token, runID, transitionID string,
 	body []byte,
 ) (*TerminalReceipt, error) {
 	path := "/api/v2/runs/" + url.PathEscape(runID) + "/terminal/" + url.PathEscape(transitionID)
 
 	var receipt TerminalReceipt
-	options := requestOptions{bearer: instanceToken, idempotencyKey: transitionID, requestSchema: "terminal-transition"}
+	options := requestOptions{bearer: token, idempotencyKey: transitionID, requestSchema: "terminal-transition"}
 	if err := c.doJSON(ctx, http.MethodPut, path, body, "terminal-receipt", &receipt, options); err != nil {
 		return nil, err
 	}
@@ -529,12 +529,6 @@ func (c *Client) AdmitWorkroomRequest(
 		return nil, err
 	}
 	return &admitted, nil
-}
-
-// StartTurn registers a fenced active turn with Control (P1-01, P1-03).
-func (c *Client) StartTurn(ctx context.Context, runToken, runID string, req StartTurnRequest) error {
-	_, err := c.StartTurnWithReceipt(ctx, runToken, runID, req)
-	return err
 }
 
 // StartTurnWithReceipt submits `POST /api/v2/runs/:run_id/turns` and returns Control's

@@ -121,6 +121,20 @@ CREATE TABLE IF NOT EXISTS external_effect_journals (
 	if err := s.ensureColumn(ctx, "command_receipts", "turn_id", "TEXT NOT NULL DEFAULT ''"); err != nil {
 		return err
 	}
+	var hasLegacyTurnID bool
+	if err := s.writeDB.QueryRowContext(ctx, `
+SELECT EXISTS (SELECT 1 FROM pragma_table_info('command_receipts') WHERE name = 'applied_in_turn_id')
+`).Scan(&hasLegacyTurnID); err != nil {
+		return fmt.Errorf("inspect legacy command receipt turn column: %w", classify(err))
+	}
+	if hasLegacyTurnID {
+		if _, err := s.writeDB.ExecContext(ctx, `
+UPDATE command_receipts SET turn_id = applied_in_turn_id
+WHERE (turn_id IS NULL OR turn_id = '') AND applied_in_turn_id IS NOT NULL AND applied_in_turn_id != ''
+`); err != nil {
+			return fmt.Errorf("backfill command receipt turn proofs: %w", classify(err))
+		}
+	}
 	for _, col := range []struct{ name, def string }{
 		{"claim_id", "TEXT NOT NULL DEFAULT ''"},
 		{"generation", "INTEGER NOT NULL DEFAULT 0"},

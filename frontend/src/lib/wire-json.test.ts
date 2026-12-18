@@ -291,8 +291,7 @@ describe("Goal 0011 contract fixtures", () => {
   });
 
   it("decodes the redaction version an events page was read at", () => {
-    const legacyKey = ["cut", "seq"].join("_");
-    const page = { workroom_id: roomEvent.workroom_id, redaction_version: 2, [legacyKey]: 5, events: [roomEvent] };
+    const page = { workroom_id: roomEvent.workroom_id, redaction_version: 2, cut_seq: 5, events: [roomEvent] };
     expect(decodeWire(EventsPage, JSON.stringify(page))).toMatchObject({ ok: true, data: { redaction_version: 2 } });
     expect(decodeWire(EventsPage, JSON.stringify({ events: [roomEvent] })).ok).toBe(false);
   });

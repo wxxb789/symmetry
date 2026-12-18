@@ -145,7 +145,7 @@ func (s *Store) RecordCommandReceipt(ctx context.Context, runID string, commandS
 
 // RecordCommandReceiptWithTurn stores one command state together with its verified
 // `turn_id` so a lost-ACK replay always echoes the exact settled turn (P1-03).
-func (s *Store) RecordCommandReceiptWithTurn(ctx context.Context, runID string, commandSeq int64, commandID, state, appliedTurnID string) (bool, error) {
+func (s *Store) RecordCommandReceiptWithTurn(ctx context.Context, runID string, commandSeq int64, commandID, state, turnID string) (bool, error) {
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
 
@@ -157,7 +157,7 @@ ON CONFLICT (run_id, command_seq) DO UPDATE SET
   turn_id = COALESCE(NULLIF(excluded.turn_id, ''), command_receipts.turn_id),
   applied_at = excluded.applied_at
 WHERE command_receipts.command_id = excluded.command_id`,
-		runID, commandSeq, commandID, state, appliedTurnID, formatTime(time.Now().UTC()))
+		runID, commandSeq, commandID, state, turnID, formatTime(time.Now().UTC()))
 	if err != nil {
 		return false, fmt.Errorf("record command receipt: %w", classify(err))
 	}

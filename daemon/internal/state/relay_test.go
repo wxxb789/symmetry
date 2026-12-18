@@ -2,6 +2,7 @@ package state
 
 import (
 	"context"
+	"database/sql"
 	"path/filepath"
 	"testing"
 )
@@ -14,6 +15,51 @@ func openTestStore(t *testing.T) *Store {
 	}
 	t.Cleanup(func() { _ = store.Close() })
 	return store
+}
+
+func TestOpenBackfillsLegacyCommandReceiptTurn(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "state.db")
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, seedErr := db.Exec(`
+CREATE TABLE command_receipts (
+  run_id TEXT NOT NULL,
+  command_seq INTEGER NOT NULL,
+  command_id TEXT NOT NULL,
+  state TEXT NOT NULL,
+  applied_in_turn_id TEXT NOT NULL DEFAULT '',
+  applied_at TEXT NOT NULL,
+  PRIMARY KEY (run_id, command_seq)
+);
+INSERT INTO command_receipts VALUES ('run-1', 4, 'cmd-a', 'applied', 'turn-legacy', '2026-12-10T10:00:00Z');
+`)
+	closeErr := db.Close()
+	if seedErr != nil || closeErr != nil {
+		t.Fatalf("initialize legacy receipts: seed=%v close=%v", seedErr, closeErr)
+	}
+
+	ctx := context.Background()
+	for _, want := range []string{"turn-legacy", "turn-current"} {
+		store, err := Open(path)
+		if err != nil {
+			t.Fatalf("migrate legacy store: %v", err)
+		}
+		t.Cleanup(func() { _ = store.Close() })
+		gotState, turnID, found, err := store.CommandReceiptDetail(ctx, "run-1", 4, "cmd-a")
+		if err != nil || !found || gotState != "applied" || turnID != want {
+			t.Fatalf("migrated receipt: state=%q turn_id=%q found=%v err=%v; want applied in %q", gotState, turnID, found, err, want)
+		}
+		if want == "turn-legacy" {
+			if _, err := store.RecordCommandReceiptWithTurn(ctx, "run-1", 4, "cmd-a", "applied", "turn-current"); err != nil {
+				t.Fatalf("record newer turn proof before reopening: %v", err)
+			}
+		}
+		if err := store.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
 }
 
 func TestWorkroomCursorIsMonotonic(t *testing.T) {

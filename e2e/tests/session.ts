@@ -1,5 +1,6 @@
 import type { Browser, BrowserContext, Page, WebSocket } from "playwright";
 import { check, isRecord } from "../assert.ts";
+import { PROTOCOL_VERSION } from "../config.ts";
 import type { Persona } from "../mock-control.ts";
 import type { E2eStack } from "../stack.ts";
 
@@ -135,7 +136,7 @@ export async function expectSignInFailure(session: BrowserSession, report: Login
   check(text.includes("Sign-in failed"), `callback page did not report a failed sign-in: ${text}`);
 }
 
-const PROTOCOL_HEADERS = { "x-symmetry-protocol-version": "2.1.0" } as const;
+const PROTOCOL_HEADERS = { "x-symmetry-protocol-version": PROTOCOL_VERSION } as const;
 
 /** Reads the live portal session (user id, display name and CSRF token) from the authenticated context. */
 export async function sessionAuth(session: BrowserSession, stack: E2eStack): Promise<SessionAuth> {

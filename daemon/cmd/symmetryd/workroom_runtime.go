@@ -28,9 +28,9 @@ import (
 	"github.com/wxxb789/symmetry/daemon/internal/ws"
 )
 
-// startWorkroomLiveRelay creates and connects a real live Workroom relay+sink+client
-// bound to the active turn so `abort`, `steer`, `approve_tool`, quarantine evictions,
-// and live Diff updates all flow through ONE shared sink/consumer map (P1-01, P1-06, P1-08, P2-09).
+// startWorkroomLiveRelay connects before child launch so commands can reach the live
+// consumer and quarantine updates can invalidate queued commands and local artifacts.
+// Diff projection is submitted separately over HTTP, not by the relay.
 func startWorkroomLiveRelay(
 	parentCtx context.Context,
 	rt *daemonRuntime,
@@ -56,7 +56,6 @@ func startWorkroomLiveRelay(
 	relay.SetCommandAcknowledger(client.AckCommand)
 	relay.SetTurnOutcomeCommandAcknowledger(client.AckCommandOutcomeForTurn)
 	relay.SetSteerSettler(controlSteerSettler(rt, sink))
-	// P1-01: Restrict command admission strictly to runs owned by THIS live process!
 	relay.SetCommandOwnershipChecker(sink.OwnsLiveRun)
 	relay.SetCommandResultHandler(func(cmdCtx context.Context, cmd workroom.Command) (string, error) {
 		return sink.DeliverCommand(cmdCtx, cmd)
@@ -84,13 +83,8 @@ func startWorkroomLiveRelay(
 		}
 		if ids, idErr := rt.store.ListQuarantinedEventIDs(vCtx, workroomID); idErr != nil {
 			return idErr
-		} else if len(ids) > 0 && len(cmd.Payload) > 0 {
-			raw := string(cmd.Payload)
-			for _, id := range ids {
-				if id != "" && strings.Contains(raw, id) {
-					return fmt.Errorf("command %s references quarantined event %q", cmd.ID, id)
-				}
-			}
+		} else if id := workroom.MatchingQuarantinedEventID(cmd.Payload, ids...); id != "" {
+			return fmt.Errorf("command %s references quarantined event %q", cmd.ID, id)
 		}
 		return nil
 	})
@@ -106,7 +100,6 @@ func startWorkroomLiveRelay(
 		case <-time.After(2 * time.Second):
 		}
 	}
-	// P1-06: Fail closed if initial join/redaction synchronization fails!
 	joinCtx, cancelJoin := context.WithTimeout(parentCtx, 5*time.Second)
 	joinErr := client.WaitInitialJoin(joinCtx)
 	cancelJoin()
@@ -179,8 +172,7 @@ func validateStartTurnReceipt(receipt *control.StartTurnReceipt, runID, turnID s
 	if gotSHA == "" {
 		return errors.New("start-turn receipt missing seed_sha256")
 	}
-	sum := sha256.Sum256([]byte(receipt.CanonicalSeedJSON))
-	computedSHA := hex.EncodeToString(sum[:])
+	computedSHA := sha256Hex([]byte(receipt.CanonicalSeedJSON))
 	if !strings.EqualFold(gotSHA, computedSHA) {
 		return fmt.Errorf("start-turn receipt seed_sha256 %q does not match canonical_seed_json digest %q", gotSHA, computedSHA)
 	}
@@ -248,8 +240,7 @@ func verifySeedFileDigest(seedPath, expectedSHA string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("read materialized seed %q: %w", seedPath, err)
 	}
-	sum := sha256.Sum256(raw)
-	actualSHA := hex.EncodeToString(sum[:])
+	actualSHA := sha256Hex(raw)
 	if expectedSHA != "" && actualSHA != expectedSHA {
 		return "", fmt.Errorf("materialized seed digest %q != Control authoritative seed_sha256 %q", actualSHA, expectedSHA)
 	}
@@ -301,7 +292,6 @@ func resolveTrustedHarnessExecutable(binaryPath string) (string, harness.Adapter
 // prepareNativeHarnessInvocation binds the verified canonical seed file into the
 // native harness's own CLI prompt/input contract (and read-only sandbox flags when
 // accessMode == "readonly") instead of relying on an unread env hint (P1-03, P1-04, P1-11).
-// Returns `(resolvedExe, args, adapterName, trustedProvider, nativeSeedBound, steerMode, err)`.
 func prepareNativeHarnessInvocation(argv []string, accessMode, liveWorktreeDir, execDir, seedFile string, canonicalSeedBytes []byte) (string, []string, string, bool, bool, string, error) {
 	if len(argv) == 0 {
 		return "", nil, "", false, false, "unsupported", errors.New("turn requires a non-empty command")
@@ -501,8 +491,7 @@ func hashTreeReadOnly(rootDir string) (string, error) {
 		if err != nil {
 			return err
 		}
-		sum := sha256.Sum256(data)
-		_, _ = h.Write([]byte(hex.EncodeToString(sum[:]) + "\n"))
+		_, _ = h.Write([]byte(sha256Hex(data) + "\n"))
 		return nil
 	})
 	if err != nil {

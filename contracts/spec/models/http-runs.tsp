@@ -38,13 +38,13 @@ model RunSteerAppliedReceipt {
   @maxValue(9007199254740991)
   seq: int64;
   advanced?: boolean;
-  outcome: "applied";
+  outcome: SteerOutcome.applied;
 }
 
 @jsonSchema
 model RunSteerUnappliedReceipt {
   replayed: boolean;
-  outcome: "not_applied_proven" | "unknown";
+  outcome: SteerOutcome.not_applied_proven | SteerOutcome.unknown_outcome;
   disposition: "wake" | "steer_unknown";
   @minLength(1)
   @maxLength(32)

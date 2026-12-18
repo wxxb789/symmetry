@@ -259,6 +259,7 @@ describe("portal-schemas & contract decoders", () => {
     );
     expect(initial.ok).toBe(true);
     if (initial.ok) {
+      if (initial.data.kind !== "switch_receipt") throw new Error("expected a switch receipt");
       const view = extractFidelityReceipt(initial.data.payload);
       expect(view.toProfile).toBe("omp");
       expect(view.converted).toBe("yes");
@@ -304,6 +305,7 @@ describe("portal-schemas & contract decoders", () => {
     );
     expect(resumed.ok).toBe(true);
     if (resumed.ok) {
+      if (resumed.data.kind !== "switch_receipt") throw new Error("expected a switch receipt");
       const view = extractFidelityReceipt(resumed.data.payload);
       expect(view.loaded).toBe("yes");
       expect(view.resumed).toBe("yes");

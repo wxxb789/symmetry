@@ -362,7 +362,7 @@ defmodule SymmetryControlWeb.Protocol do
   if Mix.env() == :test do
     defp reply_schema(channel, :join), do: get_in(channel, ["join", "reply"])
     defp reply_schema(channel, :error), do: reply_schema_by_event(channel, "error")
-    defp reply_schema(channel, :ok), do: reply_schema_by_event(channel, "ok")
+
     defp reply_schema(channel, event) when is_binary(event) do
       Map.get(channel["inbound_replies"] || %{}, event)
     end

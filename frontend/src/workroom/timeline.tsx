@@ -20,8 +20,8 @@ export type HistoryRequest =
   | { readonly kind: "around"; readonly seq: number };
 
 /**
- * Fetches and applies one history page. A page read under another redaction version or a
- * non-contiguous slice is rejected; a tail jump that raced new live events is repeated.
+ * Fetches and applies one history page. A newer redaction version triggers snapshot replacement
+ * instead of paging; a tail jump that raced new live events is repeated.
  */
 export async function loadHistory(source: WorkroomSource, request: HistoryRequest, signal: AbortSignal): Promise<boolean> {
   const channel = source.channel;
@@ -72,15 +72,14 @@ function TimelineRow(props: {
   readonly userNames?: UserNameLookup;
   readonly streamProfile?: string | null;
   readonly onRedact?: (seq: number) => void;
+  readonly pendingRedactions: ReadonlySet<number>;
 }): JSX.Element {
   const key = untrack(() => props.rowKey);
   const model = createMemo(() => props.view.row(key), { name: `row:${key}` });
   const redactPending = createMemo(() => {
     const row = model();
     if (row?.kind !== "event") return false;
-    return props.view
-      .commands()
-      .some((command) => command.kind === "redact_event" && command.status === "pending" && command.payload["seq"] === row.seq);
+    return props.pendingRedactions.has(row.seq);
   });
   const streamText = (): string | undefined => {
     const row = model();
@@ -126,6 +125,15 @@ export function Timeline(props: {
   const view = source.view;
   const preferenceKey = `scroll:${untrack(() => props.scrollKey)}`;
   const requests = new AbortController();
+  const pendingRedactions = createMemo(() => {
+    const sequences = new Set<number>();
+    for (const command of view.commands()) {
+      if (command.kind !== "redact_event" || command.status !== "pending") continue;
+      const seq = command.payload["seq"];
+      if (typeof seq === "number") sequences.add(seq);
+    }
+    return sequences;
+  });
   const onRedact = (seq: number): void => {
     source.send("redact_event", { seq });
   };
@@ -272,6 +280,7 @@ export function Timeline(props: {
                   {...(props.userNames === undefined ? {} : { userNames: props.userNames })}
                   {...(props.streamProfile === undefined ? {} : { streamProfile: props.streamProfile })}
                   onRedact={onRedact}
+                  pendingRedactions={pendingRedactions()}
                 />
               )}
             </For>

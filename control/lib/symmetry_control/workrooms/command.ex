@@ -211,36 +211,20 @@ defmodule SymmetryControl.Workrooms.Command do
     base
     |> scope(credential)
     |> Repo.all()
-    |> Enum.map(fn command ->
-      %{
-        run_id: UUID.string(command.run_id),
-        id: UUID.string(command.id),
-        command_seq: command.command_seq,
-        kind: command.kind,
-        covered_room_seq: command.covered_room_seq,
-        payload: command.payload || %{}
-      }
-    end)
+    |> Enum.map(&public_command/1)
   end
 
   @doc "Projects a durable run command into the canonical `RunCommandFramePayload` shape."
   @spec public_command(map()) :: map()
   def public_command(command) do
     %{
-      id: command_field(command, :id),
-      run_id: command_field(command, :run_id),
-      command_seq: command_field(command, :command_seq),
-      kind: command_field(command, :kind),
-      covered_room_seq: command_field(command, :covered_room_seq),
-      payload: command_field(command, :payload) || %{}
+      id: UUID.string(Params.get(command, :id)),
+      run_id: UUID.string(Params.get(command, :run_id)),
+      command_seq: Params.get(command, :command_seq),
+      kind: Params.get(command, :kind),
+      covered_room_seq: Params.get(command, :covered_room_seq),
+      payload: Params.get(command, :payload) || %{}
     }
-  end
-
-  defp command_field(command, key) do
-    case Map.fetch(command, key) do
-      {:ok, value} -> value
-      :error -> Map.get(command, Atom.to_string(key))
-    end
   end
 
   @spec acknowledge(String.t(), Credential.t(), map()) :: {:ok, String.t()} | {:error, term()}

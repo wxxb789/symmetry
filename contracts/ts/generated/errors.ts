@@ -244,9 +244,21 @@ export const ERROR_RETRY = {
 } as const satisfies Record<string, RetryDisposition>;
 export type ErrorCode = keyof typeof ERROR_RETRY;
 
+export interface WireErrorContext {
+  run_id?: string;
+  parameter?: string;
+  code?: string;
+  expected?: string;
+  received?: string;
+  class?: string;
+  current_room_seq?: number;
+  expected_chunk_seq?: number;
+  field_errors?: Record<string, string>;
+}
+
 export interface WireError {
   error: ErrorCode;
   retry: RetryDisposition;
   detail?: string;
-  context?: Record<string, unknown>;
+  context?: WireErrorContext;
 }

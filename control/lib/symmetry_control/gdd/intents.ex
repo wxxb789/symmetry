@@ -86,14 +86,9 @@ defmodule SymmetryControl.Gdd.Intents do
   @spec create(map(), Credential.t()) :: {:ok, map(), :created | :replayed} | {:error, term()}
   def create(attrs, credential) do
     with {:ok, attrs} <- normalize_attrs(attrs) do
-      result = fn -> create_tx(attrs, credential) end |> Repo.transaction() |> unwrap()
-
-      case result do
-        {:ok, _intent, :created} -> Notify.room_state_for_task(attrs.task_id)
-        _other -> :ok
-      end
-
-      result
+      Repo.transaction(fn -> create_tx(attrs, credential) end)
+      |> unwrap()
+      |> notify_room_state()
     end
   end
 
@@ -216,17 +211,9 @@ defmodule SymmetryControl.Gdd.Intents do
       incoming_destination = Keyword.get(opts, :destination)
       fence_attrs = Keyword.get(opts, :fence)
 
-      result =
-        fn -> admit_tx(intent_uuid, instance_uuid, run_uuid, incoming_destination, fence_attrs) end
-        |> Repo.transaction()
-        |> unwrap()
-
-      case result do
-        {:ok, intent, :admitted} -> Notify.room_state_for_task(intent.task_id)
-        _other -> :ok
-      end
-
-      result
+      Repo.transaction(fn -> admit_tx(intent_uuid, instance_uuid, run_uuid, incoming_destination, fence_attrs) end)
+      |> unwrap()
+      |> notify_room_state()
     else
       :error -> {:error, :intent_not_found}
     end
@@ -341,14 +328,7 @@ defmodule SymmetryControl.Gdd.Intents do
          true <- is_map(body["remote_receipt"]),
          {:ok, task_uuid} <- Ecto.UUID.cast(body["task_id"] || "") do
       Repo.transaction(fn -> record_receipt_tx(action_key, task_uuid, body, instance_id) end)
-      |> case do
-        {:ok, {:accepted, _receipt}} = ok ->
-          Notify.room_state_for_task(UUID.string(task_uuid))
-          ok
-
-        other ->
-          other
-      end
+      |> notify_room_state(task_uuid)
     else
       false -> {:error, :invalid_receipt}
       :error -> {:error, :receipt_not_found}
@@ -544,17 +524,9 @@ defmodule SymmetryControl.Gdd.Intents do
       true ->
         with {:ok, intent_uuid} <- UUID.cast(intent_id),
              {:ok, instance_uuid} <- UUID.cast(instance_id) do
-          result =
-            fn -> reconcile_tx(intent_uuid, instance_uuid, state, receipt, opts) end
-            |> Repo.transaction()
-            |> unwrap()
-
-          case result do
-            {:ok, intent, :accepted} -> Notify.room_state_for_task(intent.task_id)
-            _other -> :ok
-          end
-
-          result
+          Repo.transaction(fn -> reconcile_tx(intent_uuid, instance_uuid, state, receipt, opts) end)
+          |> unwrap()
+          |> notify_room_state()
         else
           :error -> {:error, :intent_not_found}
         end
@@ -977,6 +949,18 @@ defmodule SymmetryControl.Gdd.Intents do
 
   defp unwrap({:ok, {value, tag}}), do: {:ok, value, tag}
   defp unwrap({:error, reason}), do: {:error, reason}
+
+  defp notify_room_state(result, receipt_task_id \\ nil) do
+    task_id =
+      case result do
+        {:ok, %{task_id: task_id}, outcome} when outcome in [:created, :admitted, :accepted] -> task_id
+        {:ok, {:accepted, _receipt}} -> receipt_task_id
+        _other -> nil
+      end
+
+    Notify.room_state_for_task(task_id)
+    result
+  end
 
   defp optional_uuid(nil), do: {:ok, nil}
   defp optional_uuid(value) when is_binary(value), do: Ecto.UUID.cast(value)

@@ -2,18 +2,19 @@ defmodule SymmetryControlWeb.WorkroomChannel do
   @moduledoc """
   Live `workroom:<id>` relay with authoritative snapshot/delta bootstrap.
 
-  Joins return either a snapshot at `room_seq` or contiguous delta replay in
-  `(after_seq, room_seq]`, always including `active_turns` and `state_version`.
-  Browser mutations are idempotent by `client_msg_id`; token chunks authorize once
-  per socket/stream against the live run fence and then advance a bounded per-socket
-  preview cache without opening a database transaction per chunk. Credential
-  revocation closes the socket.
+  Protocol 2.1.0 uses Draft 2020-12 schemas with one success reply per inbound
+  event. The channel handles messages, approvals, and plan-item updates; turn
+  start, steer settlement, and diff writes enter over HTTP. Turn starts and room
+  projection updates are relayed only after commit. Joins and event pulls include
+  authoritative `active_turns` and `state_version`. A preview stream verifies the
+  live fence on a cache miss; cached chunks do not open database transactions.
   """
 
   use Phoenix.Channel
 
   alias Phoenix.Socket.Broadcast
   alias SymmetryControl.Execution.Fence
+  alias SymmetryControl.Params
   alias SymmetryControl.Repo
   alias SymmetryControl.UUID
   alias SymmetryControl.Workrooms.Approvals
@@ -28,7 +29,6 @@ defmodule SymmetryControlWeb.WorkroomChannel do
   alias SymmetryControlWeb.WireErrors
 
   @stale_approval_sweep_ms 30_000
-  @max_chunk_seq 9_007_199_254_740_991
   @max_chunk_text_bytes 65_536
   @max_chunk_text_chars 65_536
   @max_preview_streams 16
@@ -72,7 +72,7 @@ defmodule SymmetryControlWeb.WorkroomChannel do
           |> assign(:task_id, room && room.task_id)
           |> assign(:pushed_floor_seq, response["room_seq"] || 0)
           |> assign(:pushed_seqs, :gb_sets.empty())
-          |> assign(:preview_cache, %{})
+          |> assign(:preview_cache, {0, %{}})
           |> assign(:sweep_ref, Process.send_after(self(), :sweep_stale_approvals, @stale_approval_sweep_ms))
 
         send(self(), :deliver_pending_commands)
@@ -196,41 +196,36 @@ defmodule SymmetryControlWeb.WorkroomChannel do
     chunk_seq = payload["chunk_seq"]
     text = payload["text"]
 
-    cond do
-      not is_integer(chunk_seq) or chunk_seq < 1 or chunk_seq > @max_chunk_seq ->
-        reply_error(:invalid_chunk, socket)
+    if not is_binary(text) or not String.valid?(text) or byte_size(text) > @max_chunk_text_bytes or
+         String.length(text) > @max_chunk_text_chars do
+      reply_error(:invalid_chunk, socket)
+    else
+      case advance_preview(socket, run_id, turn_id, chunk_seq, payload) do
+        {:publish, socket} ->
+          Notify.token_delta(socket.assigns.workroom_id, %{
+            run_id: run_id,
+            turn_id: turn_id,
+            chunk_seq: chunk_seq,
+            text: text,
+            tentative: true
+          })
 
-      not is_binary(text) or not String.valid?(text) or byte_size(text) > @max_chunk_text_bytes or
-          String.length(text) > @max_chunk_text_chars ->
-        reply_error(:invalid_chunk, socket)
+          reply_ok(
+            "run:chunk",
+            %{accepted: true, run_id: run_id, turn_id: turn_id, chunk_seq: chunk_seq},
+            socket
+          )
 
-      true ->
-        case advance_preview(socket, run_id, turn_id, chunk_seq, payload) do
-          {:publish, socket} ->
-            Notify.token_delta(socket.assigns.workroom_id, %{
-              run_id: run_id,
-              turn_id: turn_id,
-              chunk_seq: chunk_seq,
-              text: text,
-              tentative: true
-            })
+        {:dropped, socket} ->
+          reply_ok(
+            "run:chunk",
+            %{accepted: true, run_id: run_id, turn_id: turn_id, chunk_seq: chunk_seq},
+            socket
+          )
 
-            reply_ok(
-              "run:chunk",
-              %{accepted: true, run_id: run_id, turn_id: turn_id, chunk_seq: chunk_seq},
-              socket
-            )
-
-          {:dropped, socket} ->
-            reply_ok(
-              "run:chunk",
-              %{accepted: true, run_id: run_id, turn_id: turn_id, chunk_seq: chunk_seq},
-              socket
-            )
-
-          {:error, reason} ->
-            reply_error(reason, socket)
-        end
+        {:error, reason} ->
+          reply_error(reason, socket)
+      end
     end
   end
 
@@ -248,9 +243,6 @@ defmodule SymmetryControlWeb.WorkroomChannel do
     {:stop, :normal, socket}
   end
 
-  # Room frames arrive on the dedicated `workroom:events:<id>` topic this channel
-  # subscribed to before its join snapshot; Phoenix's own channel-topic subscription
-  # never carries them, so each frame is relayed exactly once.
   def handle_info(%Broadcast{topic: "workroom:events:" <> _, event: event, payload: payload}, socket) do
     {:noreply, relay(event, payload, socket)}
   end
@@ -314,7 +306,7 @@ defmodule SymmetryControlWeb.WorkroomChannel do
 
   defp relay("run:turn_ended", payload, socket) do
     socket =
-      invalidate_preview_cache(socket, %{run_id: payload_atom(payload, :run_id), turn_id: payload_atom(payload, :turn_id)})
+      invalidate_preview_cache(socket, %{run_id: Params.get(payload, :run_id), turn_id: Params.get(payload, :turn_id)})
 
     push(socket, "run:turn_ended", stringify(payload))
     socket
@@ -335,21 +327,19 @@ defmodule SymmetryControlWeb.WorkroomChannel do
 
   defp relay(_event, _payload, socket), do: socket
 
-  @impl true
-  def terminate(_reason, _socket), do: :ok
-
   defp advance_preview(socket, run_id, turn_id, chunk_seq, payload) do
     key = {run_id, turn_id, payload["runtime_epoch"]}
-    cache = socket.assigns[:preview_cache] || %{}
+    {clock, cache} = socket.assigns.preview_cache
+    access = clock + 1
 
     case Map.get(cache, key) do
-      %{last_seq: last_seq} ->
+      {last_seq, _access} ->
         cond do
           chunk_seq <= last_seq ->
-            {:dropped, socket}
+            {:dropped, assign(socket, :preview_cache, {access, Map.put(cache, key, {last_seq, access})})}
 
           chunk_seq == last_seq + 1 ->
-            {:publish, assign(socket, :preview_cache, Map.put(cache, key, %{last_seq: chunk_seq}))}
+            {:publish, assign(socket, :preview_cache, {access, Map.put(cache, key, {chunk_seq, access})})}
 
           true ->
             {:error, {:chunk_seq_gap, last_seq + 1}}
@@ -358,8 +348,8 @@ defmodule SymmetryControlWeb.WorkroomChannel do
       nil ->
         case authorize_preview_once(socket, run_id, turn_id, payload) do
           :ok ->
-            cache = cache |> trim_preview_cache() |> Map.put(key, %{last_seq: chunk_seq})
-            {:publish, assign(socket, :preview_cache, cache)}
+            cache = cache |> trim_preview_cache() |> Map.put(key, {chunk_seq, access})
+            {:publish, assign(socket, :preview_cache, {access, cache})}
 
           {:error, reason} ->
             {:error, reason}
@@ -367,8 +357,6 @@ defmodule SymmetryControlWeb.WorkroomChannel do
     end
   end
 
-  # First chunk per socket/stream verifies the live run fence and lease under a short
-  # transaction with row locks; every later chunk in the stream is served from memory.
   defp authorize_preview_once(socket, run_id, turn_id, fence_attrs) do
     case Repo.transaction(fn ->
            case stream_fence(socket, run_id, turn_id, fence_attrs) do
@@ -386,6 +374,7 @@ defmodule SymmetryControlWeb.WorkroomChannel do
       {:ok, _uuid} ->
         Fence.verify_stream!(run_id, socket.assigns.credential,
           workroom_id: socket.assigns.workroom_id,
+          task_id: socket.assigns.task_id,
           turn_id: turn_id,
           fence: fence_attrs
         )
@@ -397,44 +386,33 @@ defmodule SymmetryControlWeb.WorkroomChannel do
 
   defp trim_preview_cache(cache) do
     if map_size(cache) >= @max_preview_streams do
-      case Map.keys(cache) do
-        [oldest | _] -> Map.delete(cache, oldest)
-      end
+      {oldest, _entry} = Enum.min_by(cache, fn {_key, {_seq, access}} -> access end)
+      Map.delete(cache, oldest)
     else
       cache
     end
   end
 
   defp invalidate_preview_cache(socket, attrs) do
-    cache = socket.assigns[:preview_cache] || %{}
-    run_id = attr_value(attrs, :run_id)
-    turn_id = attr_value(attrs, :turn_id)
-    epoch = attr_value(attrs, :runtime_epoch)
+    {clock, cache} = socket.assigns.preview_cache
+    run_id = Params.get(attrs, :run_id)
+    turn_id = Params.get(attrs, :turn_id)
+    epoch = Params.get(attrs, :runtime_epoch)
 
-    if is_nil(run_id) and is_nil(turn_id) and is_nil(epoch) do
-      assign(socket, :preview_cache, %{})
-    else
-      remaining =
-        Map.new(
-          Enum.reject(cache, fn {{cached_run, cached_turn, cached_epoch}, _entry} ->
-            matches?(run_id, cached_run) and matches?(turn_id, cached_turn) and matches?(epoch, cached_epoch)
-          end)
-        )
+    remaining =
+      if is_nil(run_id) and is_nil(turn_id) and is_nil(epoch) do
+        %{}
+      else
+        Map.reject(cache, fn {{cached_run, cached_turn, cached_epoch}, _entry} ->
+          matches?(run_id, cached_run) and matches?(turn_id, cached_turn) and matches?(epoch, cached_epoch)
+        end)
+      end
 
-      assign(socket, :preview_cache, remaining)
-    end
+    assign(socket, :preview_cache, {clock, remaining})
   end
 
   defp matches?(nil, _cached), do: true
   defp matches?(expected, cached), do: expected == cached
-
-  defp attr_value(attrs, key) do
-    Map.get(attrs, key) || Map.get(attrs, Atom.to_string(key))
-  end
-
-  defp payload_atom(payload, key) do
-    Map.get(payload, key) || Map.get(payload, Atom.to_string(key))
-  end
 
   @max_tracked_pushed_seqs 512
   defp track_pushed_seq(pushed_seqs, floor_seq, seq) do
@@ -460,7 +438,7 @@ defmodule SymmetryControlWeb.WorkroomChannel do
   end
 
   defp command_visible?(socket, payload) do
-    run_id = payload[:run_id] || payload["run_id"]
+    run_id = Params.get(payload, :run_id)
 
     cond do
       socket.assigns.credential_kind == :user_session ->

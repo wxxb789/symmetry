@@ -10,6 +10,7 @@ import { jsonByteSize, LruSet } from "./lru.ts";
 import { applyApprovalStateEvent, switchProgressFromProjection, type FidelityReceiptView, type SwitchProgressEntry } from "./switch-receipt.ts";
 import {
   driverOf,
+  redactionOf,
   switchIdOf,
   type ActiveRunProjection,
   type CommandReceipt,
@@ -42,6 +43,7 @@ export const WINDOW_MAX_BYTES = 8 * 1024 * 1024;
 const JOIN_BUFFER_CAP = 1024;
 /** Per-entry bookkeeping on top of the serialized size (entry object, keys, row model). */
 const ENTRY_OVERHEAD_BYTES = 64;
+const EMPTY_SWITCH_PROGRESS: ReadonlyMap<string, SwitchProgressEntry> = new Map();
 
 export { turnKey, type DeltaOutcome, type StreamBuffer, type SwitchProgressEntry, type TurnKey };
 
@@ -129,7 +131,7 @@ export class WorkroomChannel {
   pendingApprovalsLoaded = false;
   /** Latest switch projection derived strictly from snapshot / `room:state_updated` projection. */
   latestSwitch: LatestSwitchProjection | null = null;
-  switchProgress: ReadonlyMap<string, SwitchProgressEntry> = new Map();
+  switchProgress = EMPTY_SWITCH_PROGRESS;
   latestSwitchReceipt: FidelityReceiptView | null = null;
   /** Timeline window, ascending by seq (<= WINDOW_MAX_EVENTS and <= WINDOW_MAX_BYTES). */
   entries: TimelineEntry[] = [];
@@ -152,7 +154,7 @@ export class WorkroomChannel {
   private readonly hiddenBuffers = new HiddenBuffers();
   private readonly dirtyStreams = new Set<TurnKey>();
   /** Version of the live `run:turn_started` announcement, so an older room state cannot erase it. */
-  private readonly liveStartedTurns = new Map<TurnKey, number | null>();
+  private readonly liveStartedTurns = new Map<TurnKey, number>();
 
   constructor(private readonly host: ChannelHost) {}
 
@@ -241,7 +243,7 @@ export class WorkroomChannel {
     if (ref.redaction_version < this.redactionVersion) return;
     const key = turnKey(ref.run_id, ref.turn_id);
     if (this.finalizedTurns.has(key) || this.activeTurns.has(key)) return;
-    if (ref.state_version < this.stateVersion || ref.room_seq < this.roomSeq) return;
+    if (ref.state_version <= this.stateVersion || ref.room_seq < this.roomSeq) return;
     this.activeTurns.add(key);
     this.liveStartedTurns.set(key, ref.state_version);
     this.revision += 1;
@@ -269,22 +271,12 @@ export class WorkroomChannel {
     }
     if (update.redaction_version < this.redactionVersion) return;
     if (update.state_version <= this.stateVersion) return;
-    this.stateVersion = update.state_version;
-    this.driver = update.driver;
-    this.worktreeClaim = update.worktree_claim;
-    this.gddStage = update.gdd_stage;
-    this.plan = update.plan;
-    this.diff = update.diff;
-    this.activeRuns = update.active_runs;
-    this.activeRunsLoaded = true;
-    this.pendingApprovals = update.pending_approvals;
-    this.pendingApprovalsLoaded = true;
-    this.applyLatestSwitch(update.latest_switch);
+    this.applyProjection(update);
     this.reconcileActiveTurns(update.active_turns, update.state_version, false);
     this.revision += 1;
   }
 
-  /** HTTP redaction receipt carried a newer `redaction_version`: clear redacted rendering immediately. */
+  /** A newer `redaction_version` from HTTP invalidates the rendered room. */
   noteRedactionVersion(version: number): void {
     if (version <= this.redactionVersion) return;
     if (this.phase === "live") {
@@ -434,7 +426,7 @@ export class WorkroomChannel {
 
   /** Older history page ending right before the window start. */
   prependHistory(page: EventsPage): boolean {
-    if (this.phase !== "live" || page.redaction_version !== this.redactionVersion) return false;
+    if (!this.admitHistory(page)) return false;
     const first = this.entries[0];
     if (first === undefined) return false;
     const older = contiguousAscending(page.events, (frame) => frame.seq < first.seq);
@@ -450,7 +442,7 @@ export class WorkroomChannel {
 
   /** Newer history page starting right after the window end while `hasNewer`. */
   appendHistory(page: EventsPage): boolean {
-    if (this.phase !== "live" || page.redaction_version !== this.redactionVersion) return false;
+    if (!this.admitHistory(page)) return false;
     const last = this.entries.at(-1);
     if (last === undefined || !this.hasNewer) return false;
     const newer = contiguousAscending(page.events, (frame) => frame.seq > last.seq && frame.seq <= this.roomSeq);
@@ -467,7 +459,7 @@ export class WorkroomChannel {
 
   /** Replaces the window with one contiguous history slice (jump to the live tail or restore position). */
   replaceWindow(page: EventsPage): boolean {
-    if (this.phase !== "live" || page.redaction_version !== this.redactionVersion) return false;
+    if (!this.admitHistory(page)) return false;
     const slice = contiguousAscending(page.events, (frame) => frame.seq <= this.roomSeq);
     const last = slice?.at(-1);
     if (slice === null || last === undefined) return false;
@@ -482,6 +474,14 @@ export class WorkroomChannel {
 
   setFollowTail(follow: boolean): void {
     this.followTail = follow;
+  }
+
+  private admitHistory(page: EventsPage): boolean {
+    if (page.redaction_version > this.redactionVersion) {
+      this.noteRedactionVersion(page.redaction_version);
+      return false;
+    }
+    return this.phase === "live" && page.redaction_version === this.redactionVersion;
   }
 
   private startJoin(afterSeq: number): void {
@@ -535,18 +535,8 @@ export class WorkroomChannel {
 
   private applySnapshot(snapshot: JoinSnapshot): void {
     this.roomSeq = snapshot.room_seq;
-    this.stateVersion = snapshot.state_version;
     this.redactionVersion = snapshot.redaction_version;
-    this.driver = snapshot.driver;
-    this.worktreeClaim = snapshot.worktree_claim;
-    this.plan = snapshot.plan;
-    this.diff = snapshot.diff;
-    this.gddStage = snapshot.gdd_stage;
-    this.activeRuns = snapshot.active_runs;
-    this.activeRunsLoaded = true;
-    this.pendingApprovals = snapshot.pending_approvals;
-    this.pendingApprovalsLoaded = true;
-    this.applyLatestSwitch(snapshot.latest_switch);
+    this.applyProjection(snapshot);
     this.clearPreviews();
     this.entries = snapshot.recent_events
       .filter((frame) => frame.seq <= snapshot.room_seq)
@@ -611,18 +601,14 @@ export class WorkroomChannel {
   }
 
   private applyLatestSwitch(latest: LatestSwitchProjection | null): void {
+    if (this.latestSwitch === latest) return;
     this.latestSwitch = latest;
-    if (latest === null) {
-      this.switchProgress = new Map();
-      this.latestSwitchReceipt = null;
-      return;
-    }
-    const entry = switchProgressFromProjection(latest);
-    this.switchProgress = new Map([[entry.switchId, entry]]);
-    this.latestSwitchReceipt = entry.receipt ?? null;
+    const entry = latest === null ? null : switchProgressFromProjection(latest);
+    this.switchProgress = entry === null ? EMPTY_SWITCH_PROGRESS : new Map<string, SwitchProgressEntry>().set(entry.switchId, entry);
+    this.latestSwitchReceipt = entry?.receipt ?? null;
   }
 
-  private reconcileActiveTurns(active: readonly TurnRef[], stateVersion: number | null, authoritativeJoin: boolean): void {
+  private reconcileActiveTurns(active: readonly TurnRef[], stateVersion: number, authoritativeJoin: boolean): void {
     const incoming = new Set<TurnKey>();
     for (const ref of active) {
       const key = turnKey(ref.run_id, ref.turn_id);
@@ -633,7 +619,7 @@ export class WorkroomChannel {
     } else {
       for (const [key, startedVersion] of this.liveStartedTurns) {
         if (incoming.has(key) || this.finalizedTurns.has(key)) continue;
-        if (startedVersion === null || stateVersion === null || stateVersion <= startedVersion) incoming.add(key);
+        if (stateVersion <= startedVersion) incoming.add(key);
         else this.liveStartedTurns.delete(key);
       }
     }
@@ -657,8 +643,8 @@ export class WorkroomChannel {
       this.revision += 1;
       return;
     }
-    if (frame.kind === "redaction_applied") {
-      const redaction = frame.payload;
+    const redaction = redactionOf(frame);
+    if (redaction !== null) {
       if (redaction.redaction_version !== this.redactionVersion + 1) {
         this.resnapshot();
         return;

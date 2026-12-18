@@ -203,24 +203,15 @@ const normalizeProjection = (raw: RawProjection): RoomProjection => ({
   latest_switch: raw.latest_switch,
 });
 
-export interface JoinSnapshot {
+export interface JoinSnapshot extends RoomProjection {
   readonly mode: "snapshot";
   readonly room_seq: number;
-  readonly state_version: number;
   readonly redaction_version: number;
   readonly active_turns: readonly TurnRef[];
-  readonly driver: DriverState | null;
-  readonly worktree_claim: WorktreeClaimProjection | null;
   readonly contract_revision: ContractRevisionProjection | null;
-  readonly plan: readonly PlanItem[];
-  readonly gdd_stage: GddStageProjection | null;
-  readonly active_runs: readonly ActiveRunProjection[];
-  readonly pending_approvals: readonly PendingApprovalProjection[];
-  readonly diff: WorktreeDiffProjection | null;
   readonly artifacts: readonly ArtifactProjection[];
   readonly recent_events: readonly SequencedFrame[];
   readonly finalized_turns: readonly TurnRef[];
-  readonly latest_switch: LatestSwitchProjection | null;
 }
 
 export interface JoinDelta {
@@ -235,11 +226,7 @@ export interface JoinDelta {
 
 export type JoinReply = JoinSnapshot | JoinDelta;
 
-/**
- * The generated `workroom-join` schema (strict, 2.1.0) normalized into the reducer's flat
- * snapshot/delta shapes. A payload that violates the typed contract fails validation and the
- * workroom socket treats it as undecodable (requesting one authoritative snapshot replacement).
- */
+/** The generated protocol 2.1.0 `workroom-join` validator, with the snapshot flattened for the reducer. */
 export const JoinReply = v.pipe(
   protocolValidators["workroom-join"],
   v.transform((raw): JoinReply => {
@@ -280,20 +267,11 @@ export const JoinReply = v.pipe(
 // ---------------------------------------------------------------- live room state
 
 /** The full typed `room:state_updated` carrier, normalized for the store. */
-export interface RoomStateUpdate {
+export interface RoomStateUpdate extends RoomProjection {
   readonly workroom_id: string;
   readonly room_seq: number;
-  readonly state_version: number;
   readonly redaction_version: number;
-  readonly driver: DriverState | null;
-  readonly worktree_claim: WorktreeClaimProjection | null;
-  readonly active_runs: readonly ActiveRunProjection[];
   readonly active_turns: readonly TurnRef[];
-  readonly gdd_stage: GddStageProjection | null;
-  readonly plan: readonly PlanItem[];
-  readonly diff: WorktreeDiffProjection | null;
-  readonly pending_approvals: readonly PendingApprovalProjection[];
-  readonly latest_switch: LatestSwitchProjection | null;
 }
 
 export const RoomStateUpdated = v.pipe(
@@ -404,7 +382,7 @@ function isAuthorizeUrl(input: string): boolean {
   );
 }
 
-/** `contracts/v2/login-start-response.schema.json`. */
+/** TypeSpec `LoginStartResponse` with the portal's Entra authorize URL check. */
 export const LoginStart = v.object({
   schema_version: v.literal("symmetry.v2.login_start_response"),
   state: AuthToken,

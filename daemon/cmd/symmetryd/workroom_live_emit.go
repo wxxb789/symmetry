@@ -28,20 +28,13 @@ type livePublish interface {
 	RunChunk(ctx context.Context, chunk gen.RunChunk) error
 }
 
-type liveEmitKind uint8
-
-const (
-	liveEmitChunk liveEmitKind = iota
-)
-
 type liveEmit struct {
-	kind   liveEmitKind
 	runID  string
 	turnID string
 	text   string
 }
 
-// liveWorkroomEmitter publishes Goal 0027's typed live channel events. Each
+// liveWorkroomEmitter publishes typed preview chunks over the channel. Each
 // producer call only enqueues onto a bounded channel drained by one background
 // goroutine, so a not-yet-joined relay or a stalled socket drops frames instead
 // of blocking the child's stdout drain or failing a turn. Control's durable room
@@ -108,7 +101,7 @@ func (emitter *liveWorkroomEmitter) Chunk(runID, turnID, text string) {
 	if emitter == nil || text == "" {
 		return
 	}
-	emitter.enqueue(liveEmit{kind: liveEmitChunk, runID: runID, turnID: turnID, text: text})
+	emitter.enqueue(liveEmit{runID: runID, turnID: turnID, text: text})
 }
 
 // Close stops accepting events, drains what was already accepted for at most
@@ -186,28 +179,25 @@ func (emitter *liveWorkroomEmitter) publish(event liveEmit) {
 	}
 	ctx, cancel := context.WithTimeout(emitter.ctx, liveEmitPushTimeout)
 	defer cancel()
-	switch event.kind {
-	case liveEmitChunk:
-		seq := emitter.nextChunkSeq + 1
-		pushErr := target.RunChunk(ctx, gen.RunChunk{
-			ClaimId:      emitter.claimID,
-			Generation:   emitter.generation,
-			RuntimeEpoch: emitter.runtimeEpoch,
-			RunId:        event.runID,
-			TurnId:       event.turnID,
-			ChunkSeq:     seq,
-			Text:         event.text,
-		})
-		if pushErr == nil {
-			emitter.nextChunkSeq = seq
-			return
-		}
-		// Control may have accepted the frame even though its reply was lost to a
-		// timeout or disconnect. Adopt Control's watermark so the next chunk
-		// continues contiguously instead of replaying a sequence it already passed.
-		var gap *workroom.ChunkSeqGapError
-		if errors.As(pushErr, &gap) && gap.Expected > seq {
-			emitter.nextChunkSeq = gap.Expected - 1
-		}
+	seq := emitter.nextChunkSeq + 1
+	pushErr := target.RunChunk(ctx, gen.RunChunk{
+		ClaimId:      emitter.claimID,
+		Generation:   emitter.generation,
+		RuntimeEpoch: emitter.runtimeEpoch,
+		RunId:        event.runID,
+		TurnId:       event.turnID,
+		ChunkSeq:     seq,
+		Text:         event.text,
+	})
+	if pushErr == nil {
+		emitter.nextChunkSeq = seq
+		return
+	}
+	// Control may have accepted the frame even though its reply was lost to a
+	// timeout or disconnect. Adopt Control's watermark so the next chunk
+	// continues contiguously instead of replaying a sequence it already passed.
+	var gap *workroom.ChunkSeqGapError
+	if errors.As(pushErr, &gap) && gap.Expected > seq {
+		emitter.nextChunkSeq = gap.Expected - 1
 	}
 }

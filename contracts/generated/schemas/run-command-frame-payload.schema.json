@@ -36,14 +36,7 @@
           "const": "steer"
         },
         "covered_room_seq": {
-          "anyOf": [
-            {
-              "type": "integer"
-            },
-            {
-              "type": "null"
-            }
-          ],
+          "type": "integer",
           "minimum": 1,
           "maximum": 9007199254740991
         },
@@ -56,6 +49,7 @@
         "run_id",
         "command_seq",
         "kind",
+        "covered_room_seq",
         "payload"
       ],
       "additionalProperties": false

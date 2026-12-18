@@ -6,7 +6,7 @@ import type { RowModel } from "../lib/workroom-store.ts";
 import type { RoomEvent } from "../lib/wire-schemas.ts";
 import { harnessLabel } from "../lib/protocol.ts";
 
-import { extractFidelityReceipt } from "../lib/switch-receipt.ts";
+import { extractFidelityReceipt, type SwitchReceiptPayload } from "../lib/switch-receipt.ts";
 
 export function profileLabel(profile: string | null | undefined): string {
   return harnessLabel(profile);
@@ -14,8 +14,7 @@ export function profileLabel(profile: string | null | undefined): string {
 
 export type UserNameLookup = ReadonlyMap<string, string>;
 
-export function resolveUserName(userId: string | null | undefined, displayName?: string | null, lookup?: UserNameLookup): string {
-  if (displayName != null && displayName.trim() !== "") return displayName;
+export function resolveUserName(userId: string | null | undefined, lookup?: UserNameLookup): string {
   if (userId != null && userId !== "") {
     const found = lookup?.get(userId);
     if (found !== undefined && found.trim() !== "") return found;
@@ -27,7 +26,7 @@ export function resolveUserName(userId: string | null | undefined, displayName?:
 export function authorLabel(event: RoomEvent, lookup?: UserNameLookup): string {
   if (event.author_kind === "agent") return `Agent · ${profileLabel(event.author_agent_profile)}`;
   if (event.author_kind === "system") return "System";
-  return `Human · ${resolveUserName(event.author_user_id, null, lookup)}`;
+  return `Human · ${resolveUserName(event.author_user_id, lookup)}`;
 }
 
 const payloadOf = (event: RoomEvent): Readonly<Record<string, unknown>> => event.payload;
@@ -85,8 +84,8 @@ function formatSwitchStage(name: string, st: string): string {
   return `${name}:${st === "yes" ? "✓" : st === "no" ? "✗" : "…"}`;
 }
 
-function SwitchSeam(props: { readonly event: RoomEvent }): JSX.Element {
-  const receipt = () => extractFidelityReceipt(props.event.payload);
+function SwitchSeam(props: { readonly payload: SwitchReceiptPayload }): JSX.Element {
+  const receipt = () => extractFidelityReceipt(props.payload);
   const stageSummary = (): string => {
     const r = receipt();
     return [
@@ -101,7 +100,6 @@ function SwitchSeam(props: { readonly event: RoomEvent }): JSX.Element {
       <div class="h-px flex-1 fade-hairline-left" />
       <div class="rounded-full bg-surface-float px-md py-xs text-center font-mono text-mono-xs tabular-nums text-ink-secondary milled-bevel">
         <span class="text-primary">✦</span> Switched agent:{" "}
-        {receipt().fromProfile ? `${profileLabel(receipt().fromProfile)} → ` : ""}
         {profileLabel(receipt().toProfile)} · same worktree · {stageSummary()}
         <Show when={receipt().losses.length > 0}> · {String(receipt().losses.length)} losses</Show>
       </div>
@@ -268,8 +266,8 @@ function EventRow(props: {
           </Show>
         </article>
       </Match>
-      <Match when={props.event.kind === "switch_receipt"}>
-        <SwitchSeam event={props.event} />
+      <Match when={props.event.kind === "switch_receipt" ? props.event.payload : undefined}>
+        {(receipt) => <SwitchSeam payload={receipt()} />}
       </Match>
       <Match when={props.event.kind === "plan_updated"}>
         <PlanNotice event={props.event} {...(props.userNames === undefined ? {} : { userNames: props.userNames })} />

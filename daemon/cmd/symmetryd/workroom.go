@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/wxxb789/symmetry/daemon/internal/agentswitch"
+	"github.com/wxxb789/symmetry/daemon/internal/contracts/gen"
 	"github.com/wxxb789/symmetry/daemon/internal/control"
 	"github.com/wxxb789/symmetry/daemon/internal/harness"
 	"github.com/wxxb789/symmetry/daemon/internal/proc"
@@ -188,15 +189,10 @@ type turnExecutionOutcome struct {
 	ProcessExitErr    error
 }
 
-// executeAdmittedTurn runs an admitted Workroom turn through Goal 0012's supervised
-// process tree (`supervise.Run`) with:
-//   - Local physical writer lock acquisition bound to Control's atomic writer admission (P1-01),
-//   - Isolated read-only snapshot checkout for readonly/reconciliation turns so mutations
-//     can NEVER touch the live writer worktree (P1-04),
-//   - Materialized scrubbed seed written & verified BEFORE StartTurn registers the cut (P1-03),
-//   - Streaming pre-emission scrubbing (NO raw stdout.log written to disk!) (P1-06),
-//   - Real content-digest before/after worktree evidence + scrubbed native tool receipts (P1-11),
-//   - Live scrubbed Diff projection pushed to `PUT /api/v2/tasks/:task_id/diff` (P2-08/P2-09).
+// executeAdmittedTurn locks the writer checkout or isolates a read-only snapshot,
+// then starts the turn on Control. Only the canonical seed returned by that
+// StartTurn may reach the child, after an egress check and on-disk digest verification.
+// Child output is scrubbed in memory, and writer diff evidence goes to Control over HTTP.
 func executeAdmittedTurn(
 	ctx context.Context,
 	rt *daemonRuntime,
@@ -216,8 +212,6 @@ func executeAdmittedTurn(
 		return outcome, fmt.Errorf("resolve worktree for admitted turn: %w", err)
 	}
 
-	// P1-01: Verify resolved `--path` physical WorktreeID matches Control's admitted worktree
-	// BEFORE acquiring the local writer lock or starting ANY child process!
 	if err := verifyAdmittedWorktreeIdentity(ctx, rt, admitted, identity); err != nil {
 		return outcome, err
 	}
@@ -303,14 +297,12 @@ func executeAdmittedTurn(
 		return nil
 	}
 
-	// Capture before-turn content-sensitive worktree snapshot (P1-11).
 	beforeSnap, err := agentswitch.GitStatus(ctx, identity.Toplevel)
 	if err != nil {
 		_ = releaseUnstartedWriter()
 		return outcome, fmt.Errorf("capture before-turn worktree state: %w", err)
 	}
 
-	// Prepare ephemeral turn dir (removed immediately after turn settles; no raw stdout.log ever written!).
 	turnDir, err := os.MkdirTemp("", "symmetry-turn-*")
 	if err != nil {
 		_ = releaseUnstartedWriter()
@@ -341,12 +333,9 @@ func executeAdmittedTurn(
 		}
 		if len(qIDs) > 0 && len(admitted.SeedPayload) > 0 {
 			if rawCheck, mErr := json.Marshal(admitted.SeedPayload); mErr == nil {
-				sRaw := string(rawCheck)
-				for _, qid := range qIDs {
-					if qid != "" && strings.Contains(sRaw, qid) {
-						_ = releaseUnstartedWriter()
-						return outcome, fmt.Errorf("admitted seed payload references quarantined event %q", qid)
-					}
+				if qid := workroom.MatchingQuarantinedEventID(rawCheck, qIDs...); qid != "" {
+					_ = releaseUnstartedWriter()
+					return outcome, fmt.Errorf("admitted seed payload references quarantined event %q", qid)
 				}
 			}
 		}
@@ -383,9 +372,6 @@ func executeAdmittedTurn(
 		roBeforeDigest = digest
 	}
 
-	// P1-03 & P1-06: One server-authoritative StartTurn transition. Call it exactly once
-	// and use ONLY Control's returned canonical seed bytes for the child; a stale redaction
-	// version, turn mismatch, or quarantine race rejects here before any child launches.
 	seedFile := filepath.Join(turnDir, "seed.json")
 	_, _, _, _, _, preSteerMode, prePrepErr := prepareNativeHarnessInvocation(argv, admitted.AccessMode, identity.Toplevel, execDir, seedFile, []byte("{}"))
 	if prePrepErr != nil {
@@ -406,33 +392,48 @@ func executeAdmittedTurn(
 		_ = releaseUnstartedWriter()
 		return outcome, fmt.Errorf("start admitted turn rejected before child launch: %w", startErr)
 	}
-	if err := validateStartTurnReceipt(startReceipt, admitted.RunID, turnID, admittedRV); err != nil {
-		_ = releaseUnstartedWriter()
-		return outcome, fmt.Errorf("start-turn receipt invalid: %w", err)
+	// Control has marked the turn active; a failed launch must clear it even if ctx was canceled.
+	failPrelaunch := func(cause error) error {
+		defer releaseUnstartedWriter()
+		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), launchStopGrace)
+		defer cancel()
+		transitionID := "prelaunch-" + sha256Hex([]byte(admitted.RunID + "|" + turnID))[:32]
+		body, err := json.Marshal(gen.TerminalTransition{
+			SchemaVersion: "symmetry.v2.terminal_transition",
+			Generation:    admitted.Generation,
+			ClaimId:       admitted.ClaimID,
+			TransitionId:  transitionID,
+			State:         "failed",
+			RuntimeEpoch:  admitted.RuntimeEpoch,
+		})
+		if err != nil {
+			return errors.Join(cause, fmt.Errorf("encode pre-launch terminal transition: %w", err))
+		}
+		if _, err := rt.client.SubmitTerminal(cleanupCtx, admitted.RunToken, admitted.RunID, transitionID, body); err != nil {
+			return errors.Join(cause, fmt.Errorf("settle pre-launch failure: %w", err))
+		}
+		return cause
 	}
-	// P1-03 & P1-06: ALWAYS route Control's returned canonical seed through the enrolled
-	// daemon scrubber BEFORE writing to disk or passing it to the child.
+	if err := validateStartTurnReceipt(startReceipt, admitted.RunID, turnID, admittedRV); err != nil {
+		return outcome, failPrelaunch(fmt.Errorf("start-turn receipt invalid: %w", err))
+	}
 	authRaw := []byte(startReceipt.CanonicalSeedJSON)
 	if rt.boundary == nil {
-		_ = releaseUnstartedWriter()
-		return outcome, errors.New("scrub start-turn canonical seed: egress boundary unavailable")
+		return outcome, failPrelaunch(errors.New("scrub start-turn canonical seed: egress boundary unavailable"))
 	}
 	_, stats, sErr := rt.boundary.Envelope(authRaw)
 	if sErr != nil {
 		_, stats, sErr = rt.boundary.StructuredPayload(authRaw)
 	}
 	if sErr != nil || stats.RedactedCount > 0 || stats.OmittedFields > 0 || stats.WithheldSpans > 0 {
-		_ = releaseUnstartedWriter()
-		return outcome, errors.New("start-turn canonical seed failed egress scrubbing")
+		return outcome, failPrelaunch(errors.New("start-turn canonical seed failed egress scrubbing"))
 	}
 	if wErr := os.WriteFile(seedFile, authRaw, 0o400); wErr != nil {
-		_ = releaseUnstartedWriter()
-		return outcome, wErr
+		return outcome, failPrelaunch(wErr)
 	}
 	seedSHA, seedErr := verifySeedFileDigest(seedFile, startReceipt.SeedSHA256)
 	if seedErr != nil {
-		_ = releaseUnstartedWriter()
-		return outcome, fmt.Errorf("verify start-turn canonical seed: %w", seedErr)
+		return outcome, failPrelaunch(fmt.Errorf("verify start-turn canonical seed: %w", seedErr))
 	}
 	canonicalSeedBytes := authRaw
 	var constructedSeedFile string
@@ -440,13 +441,11 @@ func executeAdmittedTurn(
 		if rawLocalSeed, readErr := os.ReadFile(localSeedPath); readErr == nil && len(rawLocalSeed) > 0 {
 			scrubbedSeed, scrubErr := rt.scrubText(rawLocalSeed)
 			if scrubErr != nil {
-				_ = releaseUnstartedWriter()
-				return outcome, fmt.Errorf("scrub local switch seed: %w", scrubErr)
+				return outcome, failPrelaunch(fmt.Errorf("scrub local switch seed: %w", scrubErr))
 			}
 			constructedSeedFile = filepath.Join(turnDir, "constructed-seed.md")
 			if wErr := os.WriteFile(constructedSeedFile, scrubbedSeed, 0o400); wErr != nil {
-				_ = releaseUnstartedWriter()
-				return outcome, wErr
+				return outcome, failPrelaunch(wErr)
 			}
 			sink.TrackSeedArtifact(constructedSeedFile, admitted.SeedRoomSeq, nil)
 		}
@@ -461,8 +460,7 @@ func executeAdmittedTurn(
 	// arbitrary untrusted binaries (which report steer_mode="unsupported" & tool evidence="unknown").
 	resolvedExe, childArgs, detectedAdapter, trustedProvider, nativeSeedBound, steerMode, prepErr := prepareNativeHarnessInvocation(argv, admitted.AccessMode, identity.Toplevel, execDir, seedFile, canonicalSeedBytes)
 	if prepErr != nil {
-		_ = releaseUnstartedWriter()
-		return outcome, prepErr
+		return outcome, failPrelaunch(prepErr)
 	}
 	knownAdapter := detectedAdapter != ""
 	expectedAdapter := admitted.TargetAgentProfile
@@ -470,20 +468,14 @@ func executeAdmittedTurn(
 		expectedAdapter = detectedAdapter
 	}
 
-	// P1-06 & P1-11: Separate child stdout and stderr cleanly via distinct pipes so untrusted
-	// stderr can NEVER inject adapter protocol frames, streaming both through Goal 0012's scrubber!
-	// P1-03: On one-shot native prompt launches (`nativeSeedBound`, e.g. `codex exec --json`
-	// or `claude -p`), pass `nil` Stdin (which maps to `os.DevNull` EOF) instead of an open
-	// pipe so stock `codex exec` (`read_to_end` on non-TTY piped stdin) NEVER deadlocks even
-	// on Windows where an inherited `inWrite` handle in the child would otherwise hold EOF!
+	// One-shot native launches use EOF stdin because stock Codex reads it to EOF before dispatch.
 	var inRead io.Reader
 	var inWrite *os.File
 	if !nativeSeedBound {
 		var pipeRead *os.File
 		pipeRead, inWrite, err = os.Pipe()
 		if err != nil {
-			_ = releaseUnstartedWriter()
-			return outcome, fmt.Errorf("create native control stdin pipe: %w", err)
+			return outcome, failPrelaunch(fmt.Errorf("create native control stdin pipe: %w", err))
 		}
 		inRead = pipeRead
 	}
@@ -498,8 +490,7 @@ func executeAdmittedTurn(
 	bridge, err := newSupervisedTurnBridge(admitted.RunID, turnID, admitted.WorkroomID, admitted.RunToken, expectedAdapter, knownAdapter, trustedProvider, nativeSeedBound, sink, rt, rt.boundary, inWrite)
 	if err != nil {
 		closeStdinPipe()
-		_ = releaseUnstartedWriter()
-		return outcome, err
+		return outcome, failPrelaunch(err)
 	}
 	bridge.BindExpectedSeed(admitted.SeedRoomSeq, seedSHA)
 	bridge.BindFence(admitted.ClaimID, admitted.Generation, admitted.RuntimeEpoch)
@@ -525,15 +516,10 @@ func executeAdmittedTurn(
 		extraEnv = append(extraEnv, "SYMMETRY_SEEDED_SESSION="+seededSession)
 	}
 	if stagingHome != "" {
-		// P2-05: Wire converted session staging home directly into replacement writer B!
 		extraEnv = append(extraEnv, "SYMMETRY_STAGING_HOME="+stagingHome, "SYMMETRY_RESUME_SESSION=1")
 	}
 	childEnv := buildScrubbedChildEnv(admitted.AccessMode, identity.Toplevel, execDir, extraEnv)
 
-	// P1-03: Stock `codex exec --json` (`codex-cli 0.175.0`) calls `read_to_end` on a non-TTY
-	// piped stdin before issuing the turn request (`resolve_root_prompt` / `OptionalAppend`).
-	// One-shot native prompt launches (`nativeSeedBound`) use `os.DevNull` EOF stdin and
-	// NEVER advertise `native_mid_turn` steering capability!
 	var steerDeliver func(context.Context, workroom.Command) error
 	if steerMode == string(harness.SteerNativeMidTurn) {
 		steerDeliver = bridge.DeliverSteer
@@ -575,17 +561,16 @@ func executeAdmittedTurn(
 		},
 	})
 	sink.UnregisterSessionControl(admitted.RunID)
-	if inWrite != nil {
-		_ = inWrite.Close()
-	}
+	closeStdinPipe()
 	outcome.ProcessExitErr = runOutcome.ExitErr
 	if runErr != nil {
+		if !startedProcess {
+			return outcome, failPrelaunch(runErr)
+		}
 		if runOutcome.Proof.Proven {
 			if settleErr := releaseWriterWithProof(ctx, rt, runOutcome.Proof, identity, admitted, ownerSessionID, launchID, receiptID); settleErr != nil {
 				return outcome, errors.Join(runErr, settleErr)
 			}
-		} else if !startedProcess {
-			_ = releaseUnstartedWriter()
 		}
 		return outcome, runErr
 	}
@@ -646,9 +631,6 @@ func executeAdmittedTurn(
 		// Only the writer holding the exclusive per-worktree evidence lock publishes Diff.
 		afterSnap, snapErr = agentswitch.GitStatus(ctx, identity.Toplevel)
 	}
-	// Diff projection enters Control only through the HTTP PUT performed by
-	// reconcilePendingWorktreeEvidence / runWorkroomDiff.
-
 	// P1-04: Verify the isolated immutable read-only snapshot directory itself was NOT modified!
 	var roViolationErr error
 	if admitted.AccessMode == "readonly" {
