@@ -1,0 +1,46 @@
+# Goal 0034c — Quint Collaboration Ledger III: Contiguous Room Sync & Redaction Non-Leakage
+
+Status: ready
+
+## Context & Purpose
+
+Goals `0033a`–`0033b` proved the locked layer of the Control ⇄ daemon protocol, and Goals `0034a`–`0034b` proved the collaboration ledger's turn-level rules: steer settlement, causal freshness (`I3`), epochs, and the hop-budget termination bound (`I2`). Those rules assume that every reader of a room sees one gap-free `room_seq` log. Two silent failures would break that assumption: a reader that misses a post-commit notification and never catches up (or catches up out of order), and redacted plaintext that a later join, seed, held-draft reconciliation, or snapshot replacement resurrects after a quarantine.
+
+This goal extends the ledger model to contiguous room sync with **Sequence Tombstones** and to redaction non-leakage, so both guarantees are exhaustively model-checked on a bounded configuration, shown non-vacuous, and tied to the real Elixir modules. Because the browser renders exactly what Control returns (Principle 3), these are properties of Control's responses. It is the third of Goals `0034a`–`0034e`, which together replace the superseded [Goal 0034](archive/0034-quint-collaboration-ledger-and-room-sync.md).
+
+Governing documents:
+- [Core Design — Enduring Design Principles](../design/README.md#enduring-design-principles)
+- [Architecture Deepening & Protocol Seam §5.2](../design/architecture-refactor-v2.md#52-formal-verification-scope-goals-00330034) (formal scope, toolchain, and CI boundary)
+- [Collaboration & Context](../design/collaboration-and-context.md) (§1 unified room event stream, §4 command delivery and freshness, §7 transition table)
+- [Sessions, Memory & Dreaming](../design/sessions-memory-dreaming.md) (quarantine and tombstones), [Frontend §4.1](../design/frontend-solid2-ui-dx.md) (snapshot-cut replay)
+- [Quality gates](../design/quality.md), [Domain Glossary](../../GLOSSARY.md)
+
+**Prerequisite:** Goal `0034b` accepted (the ledger model, collaboration-ledger replay file, and the formal gate from Goals `0033a`–`0034b` are reused, not rebuilt).
+
+## Intended Advance
+
+1. **Contiguous room sync:** a gap-free `room_seq` log that every reader (daemon `pull_events`, turn seeds, held-draft reconciliation inputs, join snapshots, deltas, and snapshot replacements) catches up on despite lost, duplicated, or reordered notifications, with **Sequence Tombstones** keeping replay contiguous.
+2. **Redaction non-leakage:** once a quarantine advances `redaction_version`, no response produced afterwards carries the redacted plaintext.
+3. **Model-to-code conformance** by extending the collaboration-ledger replay file to `Workrooms.Redaction` and `Workrooms.Query`, beside the `Workrooms.Command`, `Workrooms.Messages`, and `Workrooms.Steering` seams it already drives, on PostgreSQL 18.
+
+## Material Scope, Constraints & Assumptions
+
+- **Model scope.** Control and daemon readers are the actors. The browser is not modeled (Principle 3): non-leakage and catch-up are properties of what Control returns, which is exactly what the browser renders. Message bodies and redacted content are abstract tags; the scrubber and its patterns are out of scope. The **Run Fence** and **Writer Lock** appear only as the abstract admit, stop, and settle events already proven in Goals `0033a`–`0033b`.
+- **Reuse, do not fork, the gate.** Specifications live under `specs/quint/` and run under the same `bun run .harness/check.ts --group formal`, mutation runner, must-fail fixtures, and `formal.yml`. Split specifications by responsibility so each `.qnt` stays `<= 1,000` LOC and each TLC configuration stays tractable.
+- **The design is the authority.** When TLC finds a counterexample that the real code also exhibits, fix the code in this goal; never weaken an invariant, narrow the bounds, or drop a transition to obtain a pass.
+- **Conformance stays thin.** The single collaboration-ledger replay file under `control/test/` stays `<= 400` LOC across Goals `0034a`–`0034e`. No shadow model, second implementation, or Go/browser replay.
+
+## Done when
+
+The run is complete when all of the following are demonstrated on the exact final commit. Here **the gate** means running `pnpm install --frozen-lockfile` and then `bun run .harness/check.ts --group formal` on a clean clone with only the toolchain `formal.yml` installs.
+
+1. **The extended gate passes from a fresh checkout.** The gate reports `GATE: PASS` for every specification of Goals `0033a`–`0034b` and this goal together, and its output shows `quint typecheck` and `quint test` passing with zero errors and exhaustive `quint verify --backend=tlc` per configuration with zero invariant violations and zero deadlocks other than documented terminal states, reporting generated states, distinct states, search depth, and wall-clock time, with no step cap on safety checks, and naming each invariant of item 2 as checked. The printed bound constants for this goal's configuration include every reader kind named in Intended Advance 1, at least one quarantine whose redacted content is present in each response kind named in item 2 before the quarantine commits, and lost, duplicated, reordered, and delayed notifications and daemon messages. The final report explains why the configuration exercises every modeled race. After the gate, `git status --porcelain` on the clone is empty.
+2. **TLC establishes each safety invariant.** On those bounds:
+   - **Room sync:** every reader that keeps receiving responses reaches the current `room_seq` with no gap and no reordering; tombstones occupy exactly the quarantined sequences.
+   - **Non-leakage:** after `redaction_version` advances, no join snapshot, delta, seed, held-draft reconciliation input, pending command payload, or snapshot replacement carries the redacted plaintext.
+   - **Earlier goals:** every invariant of Goals `0033a`–`0034b` still holds.
+3. **Every modeled branch is reachable.** `quint run` witnesses with checked-in seeds and fixed step bounds, which the gate fails on if unreached, cover at least: a quarantine producing a tombstone and a snapshot replacement, and catch-up after lost notifications; every earlier witness is still reached.
+4. **No invariant passes vacuously.** Every invariant in item 2 has a `// mutant:<id>` anchor on the rule it guards. The gate applies each mutant in isolation, requires it to typecheck, checks the targeted invariant with TLC (or, where the final report shows TLC is impractical for that mutant, with `quint run` under a checked-in seed and step bound), and requires a concrete counterexample that names the targeted invariant; a mutant that fails to typecheck, survives, or yields no counterexample for its target fails the gate, while violating further invariants alongside the target is allowed. All earlier mutants still fail closed, and every gate must-fail fixture is still rejected for its intended reason. The gate output and the final report tabulate invariant, mutant, checker, and counterexample depth.
+5. **The model agrees with the real code.** The checked-in ITF traces are byte-identical to what the gate regenerates. The collaboration-ledger replay file, still one ExUnit file under `control/test/` of `<= 400` LOC, replays every checked-in witness trace of Goals `0034a`, `0034b`, and this goal through the public functions named in Intended Advance 3 on PostgreSQL 18 and asserts, step by step, the same accepted or rejected outcome, closed error code, `room_seq`, and `redaction_version` that the trace records, and that no read response after a redaction step contains the redacted tag. That absence check is not vacuous: the replay also observes the same tag in the corresponding response before the redaction step. It runs inside `bun run .harness/check.ts --group control` without Quint or a JVM, beside the still-passing run-authority replay. In the same group, a must-fail case replays a copy of one of this goal's traces with one recorded outcome, `room_seq`, or `redaction_version` altered and requires the replay to fail at exactly that step.
+6. **CI and repository gates hold.** `formal.yml` still runs only on `workflow_dispatch` and through `release.yml`, and the combined gate fits within its declared `timeout-minutes` (wall-clock recorded). `ci.yml` still has no Java, Quint, or `formal` job. Every `.qnt` file is `<= 1,000` LOC. `bun run .harness/check.ts --group hygiene`, `--group contracts`, `--group control`, `--group daemon`, `--group frontend`, and `--group release` all report `GATE: PASS`.
+7. **Escalation and report.** Stop and report at once if JDK 25, the pinned Quint, PostgreSQL 18, Elixir, Bun, or pnpm is unavailable at the start, or if the gate does not pass on the starting commit. Stop and report, rather than hide it, if TLC cannot finish the stated bounds or finds a counterexample whose fix would change a design invariant. Otherwise take and report reversible defaults. End with a report pairing each item above with the exact command, toolchain versions, bounds, state counts, wall-clock times, and observed output, and listing residual gaps (bounded checking only; abstract tags for content and redacted plaintext).
