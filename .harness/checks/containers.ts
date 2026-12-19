@@ -78,16 +78,9 @@ const checks: Check[] = [
       const scratch = mkdtempSync(path.join(tmpdir(), "symmetry-image-scan-"));
       try {
         for (const [name, image] of images) {
-          const inspect = await context.run("docker", ["image", "inspect", image], {
-            cwd: context.root,
-            timeoutMs: 60000,
-          });
-          if (inspect.code !== 0) {
-            throw new Error(`${name} image ${image} is missing; build it before inspecting`);
-          }
           const created = assertOk(
-            await context.run("docker", ["create", "--entrypoint", "/", image], { cwd: context.root, timeoutMs: 60000 }),
-            `create ${name} container`,
+            await context.run("docker", ["create", image], { cwd: context.root, timeoutMs: 60000 }),
+            `create ${name} container from ${image}`,
           );
           const container = created.stdout.trim().split(/\r?\n/).at(-1)?.trim() ?? "";
           if (container === "") throw new Error(`docker create ${image} returned no container id`);

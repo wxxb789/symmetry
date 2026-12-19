@@ -20,7 +20,6 @@ const QUINT_SEGMENTS: Record<string, true> = {
   "quint.exe": true,
   "quint.cmd": true,
   "quint.ps1": true,
-  "@informalsystems/quint": true,
 };
 const MANIFEST_BASENAMES: Record<string, true> = {
   "package.json": true,
@@ -31,7 +30,7 @@ const MANIFEST_BASENAMES: Record<string, true> = {
   "bun.lockb": true,
 };
 const QUINT_PACKAGE = "@informalsystems/quint";
-const MAX_MANIFEST_BYTES = 2_000_000;
+const QUINT_PACKAGE_BYTES = new TextEncoder().encode(QUINT_PACKAGE);
 
 function normalizePath(raw: string): string {
   return raw.replace(/\\/g, "/").replace(/^\.\//, "").replace(/\/+$/, "");
@@ -59,12 +58,28 @@ function pathViolations(entryPath: string): ImageToolchainViolation[] {
   return violations;
 }
 
+function mentionsQuintPackage(data: Uint8Array): boolean {
+  const needle = QUINT_PACKAGE_BYTES;
+  const lastStart = data.byteLength - needle.byteLength;
+  for (let start = data.indexOf(0x40); start >= 0 && start <= lastStart; start = data.indexOf(0x40, start + 1)) {
+    let matches = true;
+    for (let index = 1; index < needle.byteLength; index += 1) {
+      const byte = data[start + index] ?? 0;
+      const lowered = byte >= 0x41 && byte <= 0x5a ? byte + 0x20 : byte;
+      if (lowered !== needle[index]) {
+        matches = false;
+        break;
+      }
+    }
+    if (matches) return true;
+  }
+  return false;
+}
+
 function manifestViolations(entryPath: string, data: Uint8Array): ImageToolchainViolation[] {
   const normalized = normalizePath(entryPath);
   const basename = (normalized.split("/").at(-1) ?? "").toLowerCase();
-  if (!Object.hasOwn(MANIFEST_BASENAMES, basename) || data.byteLength > MAX_MANIFEST_BYTES) return [];
-  const text = new TextDecoder().decode(data);
-  if (!text.toLowerCase().includes(QUINT_PACKAGE)) return [];
+  if (!Object.hasOwn(MANIFEST_BASENAMES, basename) || !mentionsQuintPackage(data)) return [];
   return [{ kind: "quint", path: normalized, reason: `manifest references ${QUINT_PACKAGE}` }];
 }
 
@@ -90,18 +105,22 @@ function isZeroBlock(block: Uint8Array): boolean {
 }
 
 function parsePaxPath(data: Uint8Array): string | null {
-  const text = new TextDecoder().decode(data);
+  const decoder = new TextDecoder();
   let offset = 0;
   let path: string | null = null;
-  while (offset < text.length) {
-    const space = text.indexOf(" ", offset);
+  while (offset < data.byteLength) {
+    const space = data.indexOf(0x20, offset);
     if (space < 0) break;
-    const length = Number.parseInt(text.slice(offset, space), 10);
+    const length = Number.parseInt(decoder.decode(data.subarray(offset, space)), 10);
     if (!Number.isFinite(length) || length <= 0) break;
-    const record = text.slice(space + 1, offset + length - 1);
-    const equals = record.indexOf("=");
-    if (equals >= 0 && record.slice(0, equals) === "path") path = record.slice(equals + 1);
-    offset += length;
+    const recordEnd = offset + length;
+    if (recordEnd > data.byteLength || recordEnd <= space + 1 || data[recordEnd - 1] !== 0x0a) break;
+    const record = data.subarray(space + 1, recordEnd - 1);
+    const equals = record.indexOf(0x3d);
+    if (equals >= 0 && decoder.decode(record.subarray(0, equals)) === "path") {
+      path = decoder.decode(record.subarray(equals + 1));
+    }
+    offset = recordEnd;
   }
   return path;
 }

@@ -51,6 +51,29 @@ function buildTar(entries: readonly TarEntry[]): Uint8Array {
   return out;
 }
 
+function concatBytes(...chunks: readonly Uint8Array[]): Uint8Array {
+  const length = chunks.reduce((total, chunk) => total + chunk.byteLength, 0);
+  const out = new Uint8Array(length);
+  let offset = 0;
+  for (const chunk of chunks) {
+    out.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return out;
+}
+
+function paxRecord(key: string, value: string): Uint8Array {
+  const encoder = new TextEncoder();
+  const body = encoder.encode(` ${key}=${value}\n`);
+  let length = body.byteLength + 1;
+  let digits = String(length);
+  while (digits.length + body.byteLength !== length) {
+    length = digits.length + body.byteLength;
+    digits = String(length);
+  }
+  return concatBytes(encoder.encode(digits), body);
+}
+
 test("image inspection accepts a runtime filesystem without java or Quint", () => {
   const tar = buildTar([
     { path: "app/bin/symmetry_control" },
@@ -88,4 +111,45 @@ test("must-fail: image inspection detects a Quint binary and a manifest dependen
     buildTar([{ path: "workspace/package.json", data: '{"devDependencies":{"@informalsystems/quint":"0.35.0"}}\n' }]),
   );
   assert.ok(manifest.some((violation) => violation.kind === "quint" && violation.path === "workspace/package.json"));
+});
+
+test("must-fail: image inspection follows a GNU longname path to a planted java binary", () => {
+  const longPath = `usr/lib/${"nested/".repeat(18)}jvm/bin/java`;
+  assert.ok(longPath.length > 100);
+  const tar = buildTar([
+    { path: "././@LongLink", typeflag: "L", data: `${longPath}\0` },
+    { path: "usr/lib/truncated-header-path", data: "ELF java\n" },
+  ]);
+  const violations = inspectImageTar(tar);
+  assert.ok(
+    violations.some((violation) => violation.kind === "java" && violation.path === longPath),
+    `expected java violation at ${longPath}, got ${JSON.stringify(violations)}`,
+  );
+});
+
+test("must-fail: image inspection parses non-ASCII PAX paths by byte length", () => {
+  const longPath = `app/${"é".repeat(48)}/@informalsystems/quint/package.json`;
+  const pax = concatBytes(
+    paxRecord("comment", "élan-".repeat(20)),
+    paxRecord("path", longPath),
+  );
+  const tar = buildTar([
+    { path: "PaxHeaders/entry", typeflag: "x", data: pax },
+    { path: "app/truncated-header-path", data: '{"name":"@informalsystems/quint"}\n' },
+  ]);
+  const violations = inspectImageTar(tar);
+  assert.ok(
+    violations.some((violation) => violation.kind === "quint" && violation.path === longPath),
+    `expected quint violation at ${longPath}, got ${JSON.stringify(violations)}`,
+  );
+});
+
+test("must-fail: image inspection scans manifests larger than 2 MB for Quint references", () => {
+  const padding = "x".repeat(2_100_000);
+  const data = `{"devDependencies":{"@informalsystems/quint":"0.35.0"},"padding":"${padding}"}\n`;
+  const violations = inspectImageTar(buildTar([{ path: "workspace/package.json", data }]));
+  assert.ok(
+    violations.some((violation) => violation.kind === "quint" && violation.path === "workspace/package.json"),
+    `expected quarantined oversize manifest, got ${JSON.stringify(violations)}`,
+  );
 });

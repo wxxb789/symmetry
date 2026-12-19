@@ -268,10 +268,6 @@ export function verifyWorkflowSet(
   return findings;
 }
 
-export function verifyReleaseFormalGate(source: string): string[] {
-  return verifyParsedReleaseFormalGate(Bun.YAML.parse(source));
-}
-
 export function verifyParsedReleaseFormalGate(workflow: unknown): string[] {
   const findings: string[] = [];
   if (!isRecord(workflow)) return [`${RELEASE_WORKFLOW} is not a YAML mapping`];

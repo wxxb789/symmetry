@@ -116,7 +116,7 @@ defmodule SymmetryControl.RunFenceConformanceTest do
     run_id = required_string!(ctx, observation, "runId", step)
     {request_id, ctx} = ensure_request!(ctx, run_id)
     instance = instance_info!(ctx, instance_of(run_id), step)
-    credential = %Credential{kind: :instance_token, id: instance.id, instance_id: instance.id, user_id: ctx.user.id}
+    credential = instance_credential(ctx, instance)
 
     result =
       case Admission.admit_next(ctx.workroom_id, credential, %{request_id: request_id}) do
@@ -219,10 +219,14 @@ defmodule SymmetryControl.RunFenceConformanceTest do
         }
       "instance_token" ->
         instance = instance_info!(ctx, required_string!(ctx, fence, "instanceId", step), step)
-        %Credential{kind: :instance_token, id: instance.id, instance_id: instance.id, user_id: ctx.user.id}
+        instance_credential(ctx, instance)
       other ->
         raise("trace #{ctx.name} step #{step}: unrecognized credentialKind #{inspect(other)}")
     end
+  end
+
+  defp instance_credential(ctx, instance) do
+    %Credential{kind: :instance_token, id: instance.id, instance_id: instance.id, user_id: ctx.user.id}
   end
 
   defp ensure_request!(ctx, run_id) do
@@ -267,16 +271,16 @@ defmodule SymmetryControl.RunFenceConformanceTest do
     model_runs = state["runs"] || %{}
     if is_binary(run_id) and Map.has_key?(model_runs, run_id) do
       model = Map.fetch!(model_runs, run_id)
-      case model["phase"] do
+      phase = model["phase"]
+      row = if phase == "Pending", do: nil, else: fetch_run!(latest_run!(ctx, run_id, step).run_id)
+      case phase do
         "Pending" ->
           check_pending!(ctx, name, step, run_id)
         "Active" ->
-          row = fetch_run!(latest_run!(ctx, run_id, step).run_id)
           unless row.generation == model["generation"] and row.state in @active_states and is_nil(row.terminal_transition_id) do
             raise("trace #{name} step #{step}: active run row mismatch #{inspect(row)}")
           end
         "Settled" ->
-          row = fetch_run!(latest_run!(ctx, run_id, step).run_id)
           expected_tid = transition_id!(model["terminalTransitionId"], step)
           expected_state = terminal_state!(model["terminalBodyDigest"], step)
           unless row.generation == model["generation"] and row.terminal_transition_id == expected_tid and
