@@ -5,6 +5,7 @@ import { fileURLToPath } from "node:url";
 import { test } from "bun:test";
 import formalChecks from "../checks/formal.ts";
 import {
+  auditMutantLimits,
   auditMutantSource,
   auditProductionGate,
   loadFixtureConfig,
@@ -66,6 +67,8 @@ test("host-path detection covers absolute paths, drive letters, backslashes, and
     assert.ok(auditTraceText(text).includes(reason));
   }
   assert.ok(fixtures.cases.some((entry) => entry.kind === "host-path"));
+  assert.deepEqual(detectHostPathReasons(JSON.stringify({ x: "a\nb" })), []);
+  assert.deepEqual(detectHostPathReasons(JSON.stringify({ x: "a\\b" })), ["host_path_backslash"]);
   const withVolatile = JSON.stringify({ "#meta": { source: "specs/quint/traces/x.itf.json", timestamp: 1 }, vars: [], states: [] });
   assert.deepEqual(auditTraceText(withVolatile), ["volatile_metadata"]);
 });
@@ -85,8 +88,50 @@ test("production discovery and anchor audit report the required failure reasons"
   );
   const anchorless = readFileSync(path.join(ROOT, "specs/quint-must-fail/anchorless_invariant.qnt"), "utf8");
   assert.ok(auditMutantSource(anchorless, ["Safety"], []).some((finding) => finding.reason === "invariant_anchor_missing"));
+  const duplicateFind = `module duplicate_find {
+  invariant Safety = x == 0
+
+  // mutant:duplicate
+  pure def allows(x: int): bool = x < 2
+
+  pure def other(x: int): bool = x < 2
+}
+`;
+  assert.ok(
+    auditMutantSource(duplicateFind, ["Safety"], [
+      { id: "duplicate", invariant: "Safety", anchor: "// mutant:duplicate", find: "x < 2" },
+    ]).some((finding) => finding.reason === "mutant_find_not_unique"),
+  );
+  const misplacedAnchor = `module misplaced_anchor {
+  invariant Safety = x == 0
+
+  // mutant:misplaced
+  pure def other(x: int): bool = true
+
+  pure def guarded(x: int): bool = x < 2
+}
+`;
+  assert.ok(
+    auditMutantSource(misplacedAnchor, ["Safety"], [
+      { id: "misplaced", invariant: "Safety", anchor: "// mutant:misplaced", find: "x < 2" },
+    ]).some((finding) => finding.reason === "mutant_anchor_misplaced"),
+  );
   const config = loadFormalConfig(ROOT);
   assert.equal(config.invariants.length, 10);
   assert.equal(config.witnesses.length, 11);
   assert.equal(config.mutants.length, 11);
+});
+
+test("mutant limit audit rejects limits below the unmutated TLC baseline", () => {
+  assert.deepEqual(
+    auditMutantLimits([{ id: "mutant", limits: { timeLimitSeconds: 9, memoryLimitMb: 512 } }], 9000),
+    [],
+  );
+  const below = auditMutantLimits(
+    [{ id: "mutant", limits: { timeLimitSeconds: 8, memoryLimitMb: 512 } }],
+    9000,
+  );
+  assert.equal(below.length, 1);
+  assert.equal(below[0]?.reason, "mutant_limit_below_baseline");
+  assert.match(below[0]?.detail ?? "", /mutant limit=8s baseline=9s/);
 });

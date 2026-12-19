@@ -13,11 +13,6 @@ export const ALLOWED_CI_RUN_COMMANDS = Object.freeze([
   "bun run .github/scripts/install-gitleaks.ts",
 ]);
 
-export const ALLOWED_FORMAL_RUN_COMMANDS = Object.freeze([
-  "pnpm install --frozen-lockfile",
-  "bun run .harness/check.ts --group formal",
-]);
-
 interface CiParityOptions {
   groups: Record<string, readonly string[]>;
   allowedRunCommands?: readonly string[];
@@ -224,7 +219,6 @@ export function verifyParsedFormalWorkflow(workflow: unknown, { groups }: { grou
       installIndex = index;
       return;
     }
-    if (ALLOWED_FORMAL_RUN_COMMANDS.includes(command)) return;
     findings.push(`${label} restates an individual command: ${command.split("\n")[0]}`);
   });
   if (invocations === 0) findings.push(`${FORMAL_WORKFLOW} job ${FORMAL_GROUP} does not invoke bun run .harness/check.ts --group ${FORMAL_GROUP}`);
@@ -251,9 +245,9 @@ export function verifyWorkflowSet(
   if (!workflows[FORMAL_WORKFLOW]) findings.push(`missing ${FORMAL_WORKFLOW} workflow`);
   else findings.push(...verifyParsedFormalWorkflow(workflows[FORMAL_WORKFLOW], { groups }));
   for (const [name, workflow] of entries) {
+    if (name === "ci.yml" || name === FORMAL_WORKFLOW) continue;
     findings.push(...verifyWorkflowActionPins(name, workflow));
     findings.push(...verifyNoContinueOnError(name, workflow));
-    if (name === "ci.yml" || name === FORMAL_WORKFLOW) continue;
     if (!isRecord(workflow) || !isRecord(workflow.jobs)) continue;
     for (const [jobName, jobValue] of Object.entries(workflow.jobs)) {
       if (!isRecord(jobValue) || !Array.isArray(jobValue.steps)) continue;

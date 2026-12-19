@@ -2,13 +2,14 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import {
+  auditMutantLimits,
   auditProductionNonVacuity,
   extractInvariants,
   listQuintSpecs,
   loadFixtureConfig,
   loadFormalConfig,
 } from "../lib/formal-config.ts";
-import type { FixtureCase, FixtureConfig, FormalConfig, MutantConfig, WitnessConfig } from "../lib/formal-config.ts";
+import type { FixtureCase, FixtureConfig, FormalConfig } from "../lib/formal-config.ts";
 import {
   FormalError,
   checkMutant,
@@ -66,6 +67,38 @@ function formatSpecList(specs: readonly string[], config: FormalConfig): string 
   return specs.map((spec) => spec.slice(config.specsDir.length + 1)).join(", ");
 }
 
+function buildSpecRunCheck(
+  config: FormalConfig,
+  options: {
+    id: string;
+    title: string;
+    failureReason: string;
+    verb: string;
+    runner: typeof runQuintTypecheck;
+  },
+): Check {
+  return {
+    id: options.id,
+    title: options.title,
+    group: "formal",
+    async run(context): Promise<CheckResult> {
+      await requireToolchain(context, config);
+      const specs = listQuintSpecs(context.root, config.specsDir);
+      if (specs.length === 0) throw new FormalError("no_production_spec", config.specsDir);
+      const failures: string[] = [];
+      for (const specRel of specs) {
+        const result = await options.runner(context, context.root, specRel);
+        if (!result.ok) failures.push(`${specRel}: ${result.reason}: ${result.detail}`);
+      }
+      if (failures.length > 0) throw new FormalError(options.failureReason, failures.join("; "));
+      return {
+        status: "PASS",
+        detail: `quint ${options.verb} ${String(specs.length)} specs: ${formatSpecList(specs, config)}`,
+      };
+    },
+  };
+}
+
 function buildWitnessChecks(config: FormalConfig): Check[] {
   return config.witnesses.map((witness) => ({
     id: `formal.witness.${slug(witness.name)}`,
@@ -96,16 +129,8 @@ function buildMutantChecks(config: FormalConfig): Check[] {
       if (wallMs === undefined) {
         throw new FormalError("unmutated_tlc_not_measured", "verify check did not record an unmutated TLC baseline");
       }
-      const wallSeconds = Math.ceil(wallMs / 1000);
-      if (mutant.limits.timeLimitSeconds < wallSeconds) {
-        throw new FormalError(
-          "mutant_limit_below_baseline",
-          `${mutant.id} limit=${String(mutant.limits.timeLimitSeconds)}s baseline=${String(wallSeconds)}s`,
-        );
-      }
-      if (mutant.limits.memoryLimitMb <= 0) {
-        throw new FormalError("mutant_memory_limit_invalid", mutant.id);
-      }
+      const violation = auditMutantLimits([mutant], wallMs)[0];
+      if (violation) throw new FormalError(violation.reason, violation.detail);
       const result = await checkMutant(context, context.root, path.posix.join(config.specsDir, config.safetySpec), mutant, config.toolchain.apalacheVersion);
       if (!result.ok) throw new FormalError(result.reason, result.detail);
       return {
@@ -180,46 +205,20 @@ function buildChecks(): Check[] {
         return { status: "PASS", detail: audit.detail };
       },
     },
-    {
+    buildSpecRunCheck(config, {
       id: "formal.specs.typecheck",
       title: "quint typecheck passes for every specification under specs/quint",
-      group: "formal",
-      async run(context): Promise<CheckResult> {
-        await requireToolchain(context, config);
-        const specs = listQuintSpecs(context.root, config.specsDir);
-        if (specs.length === 0) throw new FormalError("no_production_spec", config.specsDir);
-        const failures: string[] = [];
-        for (const spec of specs) {
-          const result = await runQuintTypecheck(context, context.root, spec);
-          if (!result.ok) failures.push(`${spec}: ${result.reason}: ${result.detail}`);
-        }
-        if (failures.length > 0) throw new FormalError("typecheck_failed", failures.join("; "));
-        return {
-          status: "PASS",
-          detail: `quint typecheck ${String(specs.length)} specs: ${formatSpecList(specs, config)}`,
-        };
-      },
-    },
-    {
+      failureReason: "typecheck_failed",
+      verb: "typecheck",
+      runner: runQuintTypecheck,
+    }),
+    buildSpecRunCheck(config, {
       id: "formal.specs.tests",
       title: "quint test passes for every specification under specs/quint",
-      group: "formal",
-      async run(context): Promise<CheckResult> {
-        await requireToolchain(context, config);
-        const specs = listQuintSpecs(context.root, config.specsDir);
-        if (specs.length === 0) throw new FormalError("no_production_spec", config.specsDir);
-        const failures: string[] = [];
-        for (const spec of specs) {
-          const result = await runQuintTests(context, context.root, spec);
-          if (!result.ok) failures.push(`${spec}: ${result.reason}: ${result.detail}`);
-        }
-        if (failures.length > 0) throw new FormalError("test_failure", failures.join("; "));
-        return {
-          status: "PASS",
-          detail: `quint test ${String(specs.length)} specs: ${formatSpecList(specs, config)}`,
-        };
-      },
-    },
+      failureReason: "test_failure",
+      verb: "test",
+      runner: runQuintTests,
+    }),
     {
       id: "formal.verify.tlc",
       title: "exhaustive TLC verifies every Run Fence safety invariant",
@@ -236,14 +235,6 @@ function buildChecks(): Check[] {
         });
         if (!result.ok) throw new FormalError(result.reason, result.detail);
         unmutatedWallMs.set(context.root, result.wallMs);
-        const wallSeconds = Math.ceil(result.wallMs / 1000);
-        const lowLimits = config.mutants.filter((mutant) => mutant.limits.timeLimitSeconds < wallSeconds);
-        if (lowLimits.length > 0) {
-          throw new FormalError(
-            "mutant_limit_below_baseline",
-            `${lowLimits.map((mutant) => mutant.id).join(",")} below ${String(wallSeconds)}s`,
-          );
-        }
         return {
           status: "PASS",
           detail:
@@ -291,5 +282,3 @@ function buildChecks(): Check[] {
 const formalChecks: Check[] = buildChecks();
 
 export default formalChecks;
-export { REQUIRED_FIXTURE_REASONS };
-export type { FixtureCase, FormalConfig, MutantConfig, WitnessConfig };

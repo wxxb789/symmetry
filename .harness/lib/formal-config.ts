@@ -118,9 +118,13 @@ function expectArray(record: Record<string, unknown>, key: string, label: string
 
 function parseLimits(value: unknown, label: string): MutantLimits {
   const record = expectRecord(value, label);
+  const timeLimitSeconds = expectNumber(record, "timeLimitSeconds", label);
+  const memoryLimitMb = expectNumber(record, "memoryLimitMb", label);
+  if (timeLimitSeconds <= 0) throw new Error(`${label}.timeLimitSeconds must be positive`);
+  if (memoryLimitMb <= 0) throw new Error(`${label}.memoryLimitMb must be positive`);
   return {
-    timeLimitSeconds: expectNumber(record, "timeLimitSeconds", label),
-    memoryLimitMb: expectNumber(record, "memoryLimitMb", label),
+    timeLimitSeconds,
+    memoryLimitMb,
   };
 }
 
@@ -306,11 +310,17 @@ export function auditBounds(specText: string, bounds: FormalBounds): string[] {
   if (bounds.RunIds < 2) problems.push("bound_too_small:RunIds");
   if (bounds.MaxGeneration !== 2) problems.push("bound_mismatch:MaxGeneration_limit");
   if (bounds.LeaseTtl <= 0) problems.push("bound_invalid:LeaseTtl");
-  if (bounds.TerminalGrace <= 0) problems.push("bound_invalid:TerminalGrace");
+  if (bounds.TerminalGrace !== 8) problems.push("bound_mismatch:TerminalGrace_limit");
   if (bounds.MaxClock < bounds.LeaseTtl + bounds.TerminalGrace) problems.push("bound_invalid:MaxClock");
   if (bounds.MaxMailbox < 2) problems.push("bound_too_small:MaxMailbox");
   const clockTicks = parseIntSet(specText, "ClockTicks");
-  if (!clockTicks.includes(11) || !clockTicks.includes(19)) problems.push("bound_invalid:ClockTicks");
+  const graceDeadline = bounds.LeaseTtl + bounds.TerminalGrace;
+  if (!clockTicks.some((tick) => tick > bounds.LeaseTtl && tick <= graceDeadline)) {
+    problems.push("bound_invalid:ClockTicks_grace");
+  }
+  if (!clockTicks.some((tick) => tick > graceDeadline)) {
+    problems.push("bound_invalid:ClockTicks_after_grace");
+  }
   const instances = parseStringSet(specText, "Instances");
   if (!instances.includes("inst1") || !instances.includes("inst2")) problems.push("bound_invalid:Instances");
   const runIds = parseStringSet(specText, "RunIds");
@@ -357,7 +367,8 @@ export function auditMutantSource(
     const anchors = lines
       .map((line, index) => ({ line: line.trim(), index }))
       .filter((entry) => entry.line === mutant.anchor.trim());
-    if (anchors.length !== 1) {
+    const anchor = anchors.length === 1 ? anchors[0] : undefined;
+    if (!anchor) {
       findings.push({ reason: "mutant_anchor_missing", detail: mutant.id });
       continue;
     }
@@ -367,8 +378,7 @@ export function auditMutantSource(
       findings.push({ reason: "mutant_find_not_unique", detail: mutant.id });
       continue;
     }
-    const anchorIndex = anchors[0]?.index;
-    if (anchorIndex === undefined) continue;
+    const anchorIndex = anchor.index;
     let definitionIndex = -1;
     for (let index = anchorIndex + 1; index < lines.length; index += 1) {
       const line = lines[index] ?? "";
@@ -394,6 +404,23 @@ export function auditMutantSource(
       }
     }
     if (findLine >= nextDefinition) findings.push({ reason: "mutant_anchor_misplaced", detail: mutant.id });
+  }
+  return findings;
+}
+
+export function auditMutantLimits(
+  mutants: readonly Pick<MutantConfig, "id" | "limits">[],
+  wallMs: number,
+): Array<{ reason: string; detail: string }> {
+  const baselineSeconds = Math.ceil(wallMs / 1000);
+  const findings: Array<{ reason: string; detail: string }> = [];
+  for (const mutant of mutants) {
+    if (mutant.limits.timeLimitSeconds < baselineSeconds) {
+      findings.push({
+        reason: "mutant_limit_below_baseline",
+        detail: `${mutant.id} limit=${String(mutant.limits.timeLimitSeconds)}s baseline=${String(baselineSeconds)}s`,
+      });
+    }
   }
   return findings;
 }
@@ -450,6 +477,7 @@ export function auditProductionNonVacuity(
       return { ok: false, reason: "witness_trace_path_invalid", detail: witness.trace };
     }
   }
+  const clockTicks = parseIntSet(safetyText, "ClockTicks");
   return {
     ok: true,
     reason: "",
@@ -457,7 +485,7 @@ export function auditProductionNonVacuity(
       `bounds Instances=${String(config.bounds.Instances)} RunIds=${String(config.bounds.RunIds)} ` +
       `MaxGeneration=${String(config.bounds.MaxGeneration)} LeaseTtl=${String(config.bounds.LeaseTtl)} ` +
       `TerminalGrace=${String(config.bounds.TerminalGrace)} MaxClock=${String(config.bounds.MaxClock)} ` +
-      `MaxMailbox=${String(config.bounds.MaxMailbox)} ClockTicks=11,19 TerminalIds=${String(config.bounds.TerminalIds)} ` +
+      `MaxMailbox=${String(config.bounds.MaxMailbox)} ClockTicks=${clockTicks.join(",")} TerminalIds=${String(config.bounds.TerminalIds)} ` +
       `BodyStates=${String(config.bounds.BodyStates)} CredentialKinds=${String(config.bounds.CredentialKinds)} ` +
       `FenceFaults=${String(config.bounds.FenceFaults)}; mailbox duplicate/drop/reorder/deliver; ` +
       `restart/revoke; invariants=${String(config.invariants.length)} witnesses=${String(config.witnesses.length)} ` +

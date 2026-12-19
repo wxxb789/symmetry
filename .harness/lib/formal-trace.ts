@@ -2,7 +2,7 @@ import path from "node:path";
 import process from "node:process";
 import { isRecord } from "./shape.ts";
 
-export const ITF_FORMAT_DESCRIPTION = "https://apalache-mc.org/docs/adr/015adr-trace.html";
+const ITF_FORMAT_DESCRIPTION = "https://apalache-mc.org/docs/adr/015adr-trace.html";
 
 export type HostPathReason =
   | "host_path_file_uri"
@@ -69,8 +69,6 @@ export function detectHostPathReasons(text: string): HostPathReason[] {
   } else {
     for (const reason of rawHostPathReasons(text)) reasons.add(reason);
   }
-  // A raw backslash in JSON text also covers escaped separators that duplicate paths.
-  if (text.includes("\\")) reasons.add("host_path_backslash");
   const order: HostPathReason[] = [
     "host_path_file_uri",
     "host_path_drive_letter",

@@ -52,7 +52,6 @@
       "kind": "invariant-anchor",
       "spec": "anchorless_invariant.qnt",
       "invariants": ["Safety"],
-      "mutants": [],
       "expectedReason": "invariant_anchor_missing"
     },
     {

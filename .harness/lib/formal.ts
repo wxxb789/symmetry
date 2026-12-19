@@ -39,12 +39,11 @@ export interface WitnessCandidateResult {
   reason: string;
   detail: string;
   heldStep: number;
-  states: number;
   traceText: string;
   document: Record<string, unknown> | null;
 }
 
-export interface WitnessCheckResult extends WitnessCandidateResult {
+interface WitnessCheckResult extends WitnessCandidateResult {
   tracePath: string;
 }
 
@@ -58,7 +57,6 @@ export interface MutantResult {
   depth: number;
   tlcExceeded: boolean;
   exceededLimit: string;
-  elapsedMs: number;
 }
 
 export interface FixtureOutcome {
@@ -78,6 +76,10 @@ interface DirectTlcResult {
   counterexampleDepth: number;
   tlcSeconds: number;
 }
+
+type CompiledTla =
+  | { ok: true; moduleName: string; jar: string }
+  | { ok: false; reason: string; detail: string };
 
 async function runFormal(
   context: HarnessContext,
@@ -167,7 +169,7 @@ function cleanupWorkDir(dir: string): void {
   } catch { /* best-effort scratch cleanup */ }
 }
 
-export function apalacheJarPath(context: HarnessContext, version: string): string {
+function apalacheJarPath(context: HarnessContext, version: string): string {
   const home = context.env.QUINT_HOME && context.env.QUINT_HOME.length > 0 ? context.env.QUINT_HOME : path.join(homedir(), ".quint");
   return path.join(home, `apalache-dist-${version}`, "apalache", "lib", "apalache.jar");
 }
@@ -197,6 +199,65 @@ function extractTlaModule(stdout: string): { name: string; code: string } | null
   const end = /^={10,}\s*$/m.exec(tail);
   const code = end ? `${tail.slice(0, end.index + end[0].length)}\n` : tail;
   return { name: start[1] ?? "", code };
+}
+
+async function compileTlaModule(
+  context: HarnessContext,
+  specPath: string,
+  dir: string,
+  apalacheVersion: string,
+  failureReason: string,
+): Promise<CompiledTla> {
+  let compile: ProcessResult;
+  try {
+    compile = await runFormal(
+      context,
+      "quint",
+      ["compile", specPath, "--target=tlaplus", `--apalache-version=${apalacheVersion}`, "--verbosity=0"],
+      { cwd: dir, timeoutMs: 180000, maxOutputBytes: 20_000_000 },
+    );
+  } catch (error) {
+    if (error instanceof FormalError) return { ok: false, reason: error.reason, detail: error.message };
+    throw error;
+  }
+  if (compile.code !== 0) {
+    return { ok: false, reason: failureReason, detail: firstLine(compile.stderr || compile.stdout) };
+  }
+  const module = extractTlaModule(compile.stdout);
+  if (!module || !module.name) {
+    return { ok: false, reason: failureReason, detail: "TLA+ module not found in compile output" };
+  }
+  writeFileSync(path.join(dir, `${module.name}.tla`), module.code);
+  const jar = apalacheJarPath(context, apalacheVersion);
+  if (!existsSync(jar)) return { ok: false, reason: "apalache_jar_missing", detail: jar };
+  return { ok: true, moduleName: module.name, jar };
+}
+
+function spawnTlc(
+  context: HarnessContext,
+  dir: string,
+  moduleName: string,
+  jar: string,
+  options: { timeoutMs: number; memoryLimitMb: number },
+): Promise<ProcessResult> {
+  return runFormal(
+    context,
+    "java",
+    [
+      `-Xmx${String(options.memoryLimitMb)}m`,
+      "-XX:+UseParallelGC",
+      `-Djava.io.tmpdir=${dir}`,
+      "-cp",
+      jar,
+      "tlc2.TLC",
+      "-workers",
+      "auto",
+      "-metadir",
+      path.join(dir, "meta"),
+      moduleName,
+    ],
+    { cwd: dir, timeoutMs: options.timeoutMs, maxOutputBytes: 4_000_000 },
+  );
 }
 
 export async function runQuintTypecheck(
@@ -269,50 +330,13 @@ async function runDirectTlc(
   if (invariants.length === 0) return { ...base, reason: "no_production_invariant", detail: specRel };
   const dir = tempWorkDir("tlc");
   try {
-    let compile: ProcessResult;
-    try {
-      compile = await runFormal(
-        context,
-        "quint",
-        ["compile", path.join(root, specRel), "--target=tlaplus", `--apalache-version=${apalacheVersion}`, "--verbosity=0"],
-        { cwd: dir, timeoutMs: 180000, maxOutputBytes: 20_000_000 },
-      );
-    } catch (error) {
-      if (error instanceof FormalError) return { ...base, reason: error.reason, detail: error.message };
-      throw error;
-    }
-    if (compile.code !== 0) {
-      return { ...base, reason: "compile_failed", detail: firstLine(compile.stderr || compile.stdout) };
-    }
-    const module = extractTlaModule(compile.stdout);
-    if (!module || !module.name) {
-      return { ...base, reason: "compile_failed", detail: "TLA+ module not found in compile output" };
-    }
-    writeFileSync(path.join(dir, `${module.name}.tla`), module.code);
+    const compiled = await compileTlaModule(context, path.join(root, specRel), dir, apalacheVersion, "compile_failed");
+    if (!compiled.ok) return { ...base, reason: compiled.reason, detail: compiled.detail };
     const cfgLines = ["INIT q_init", "NEXT q_step", "CHECK_DEADLOCK TRUE", ...invariants.map((invariant) => `INVARIANT ${invariant}`)];
-    writeFileSync(path.join(dir, `${module.name}.cfg`), `${cfgLines.join("\n")}\n`);
-    const jar = apalacheJarPath(context, apalacheVersion);
-    if (!existsSync(jar)) return { ...base, reason: "apalache_jar_missing", detail: jar };
+    writeFileSync(path.join(dir, `${compiled.moduleName}.cfg`), `${cfgLines.join("\n")}\n`);
     let tlc: ProcessResult;
     try {
-      tlc = await runFormal(
-        context,
-        "java",
-        [
-          `-Xmx${String(options.memoryLimitMb)}m`,
-          "-XX:+UseParallelGC",
-          `-Djava.io.tmpdir=${dir}`,
-          "-cp",
-          jar,
-          "tlc2.TLC",
-          "-workers",
-          "auto",
-          "-metadir",
-          path.join(dir, "meta"),
-          module.name,
-        ],
-        { cwd: dir, timeoutMs: options.timeoutMs, maxOutputBytes: 4_000_000 },
-      );
+      tlc = await spawnTlc(context, dir, compiled.moduleName, compiled.jar, options);
     } catch (error) {
       if (error instanceof TimeoutError) return { ...base, reason: "tlc_timeout", detail: error.message };
       if (error instanceof FormalError) return { ...base, reason: error.reason, detail: error.message };
@@ -477,7 +501,6 @@ export async function runWitnessCandidate(
     reason: "",
     detail: "",
     heldStep: -1,
-    states: 0,
     traceText: "",
     document: null,
   };
@@ -523,8 +546,7 @@ export async function runWitnessCandidate(
       return { ...empty, reason: "invalid_itf", detail: error instanceof Error ? error.message : String(error) };
     }
     const document = parseItfDocument(canonical.text);
-    const states = Array.isArray(document.states) ? document.states.length : 0;
-    return { ok: true, reason: "", detail: "", heldStep: -1, states, traceText: canonical.text, document };
+    return { ok: true, reason: "", detail: "", heldStep: -1, traceText: canonical.text, document };
   } finally {
     cleanupWorkDir(dir);
   }
@@ -561,7 +583,6 @@ export async function checkWitness(
     reason: "",
     detail: "",
     heldStep: -1,
-    states: 0,
     traceText: "",
     document: null,
     tracePath: witness.trace,
@@ -603,7 +624,6 @@ async function runMutantFallback(
   mutant: MutantConfig,
   exceeded: string,
 ): Promise<MutantResult> {
-  const started = Date.now();
   const base: MutantResult = {
     ok: false,
     reason: "",
@@ -614,7 +634,6 @@ async function runMutantFallback(
     depth: 0,
     tlcExceeded: true,
     exceededLimit: exceeded,
-    elapsedMs: 0,
   };
   const itfPath = path.join(dir, "fallback.itf.json");
   const result = await runFormal(
@@ -641,7 +660,6 @@ async function runMutantFallback(
       ...base,
       reason: "mutant_survived",
       detail: `tlc exceeded ${exceeded}; quint run seed=${String(mutant.fallback.seed)} did not find a violation`,
-      elapsedMs: Date.now() - started,
     };
   }
   if (!output.includes(mutant.invariant)) {
@@ -649,7 +667,6 @@ async function runMutantFallback(
       ...base,
       reason: "counterexample_missing_target",
       detail: `tlc exceeded ${exceeded}; quint run did not name ${mutant.invariant}`,
-      elapsedMs: Date.now() - started,
     };
   }
   let depth = 0;
@@ -666,7 +683,6 @@ async function runMutantFallback(
       ...base,
       reason: "counterexample_missing_target",
       detail: "quint run produced no concrete trace",
-      elapsedMs: Date.now() - started,
     };
   }
   return {
@@ -674,7 +690,6 @@ async function runMutantFallback(
     ok: true,
     detail: `tlc exceeded ${exceeded}; fallback quint run seed=${String(mutant.fallback.seed)} maxSteps=${String(mutant.fallback.maxSteps)}`,
     depth,
-    elapsedMs: Date.now() - started,
   };
 }
 
@@ -685,7 +700,6 @@ export async function checkMutant(
   mutant: MutantConfig,
   apalacheVersion: string,
 ): Promise<MutantResult> {
-  const started = Date.now();
   const base: MutantResult = {
     ok: false,
     reason: "",
@@ -696,7 +710,6 @@ export async function checkMutant(
     depth: 0,
     tlcExceeded: false,
     exceededLimit: "",
-    elapsedMs: 0,
   };
   const source = readFileSync(path.join(root, specRel), "utf8");
   const anchors = auditMutantSource(source, [mutant.invariant], [mutant]);
@@ -706,7 +719,6 @@ export async function checkMutant(
       ...base,
       reason: finding?.reason ?? "mutant_anchor_missing",
       detail: finding?.detail ?? mutant.id,
-      elapsedMs: Date.now() - started,
     };
   }
   const findIndex = source.indexOf(mutant.find);
@@ -723,7 +735,7 @@ export async function checkMutant(
         maxOutputBytes: 2_000_000,
       });
     } catch (error) {
-      if (error instanceof FormalError) return { ...base, reason: error.reason, detail: error.message, elapsedMs: Date.now() - started };
+      if (error instanceof FormalError) return { ...base, reason: error.reason, detail: error.message };
       throw error;
     }
     if (typecheck.code !== 0) {
@@ -731,60 +743,20 @@ export async function checkMutant(
         ...base,
         reason: "mutant_typecheck_failed",
         detail: firstLine(typecheck.stderr || typecheck.stdout),
-        elapsedMs: Date.now() - started,
       };
     }
-    let compile: ProcessResult;
-    try {
-      compile = await runFormal(
-        context,
-        "quint",
-        ["compile", mutatedPath, "--target=tlaplus", `--apalache-version=${apalacheVersion}`, "--verbosity=0"],
-        { cwd: dir, timeoutMs: 180000, maxOutputBytes: 20_000_000 },
-      );
-    } catch (error) {
-      if (error instanceof FormalError) return { ...base, reason: error.reason, detail: error.message, elapsedMs: Date.now() - started };
-      throw error;
-    }
-    if (compile.code !== 0) {
-      return {
-        ...base,
-        reason: "mutant_compile_failed",
-        detail: firstLine(compile.stderr || compile.stdout),
-        elapsedMs: Date.now() - started,
-      };
-    }
-    const module = extractTlaModule(compile.stdout);
-    if (!module || !module.name) {
-      return { ...base, reason: "mutant_compile_failed", detail: "TLA+ module not found in compile output", elapsedMs: Date.now() - started };
-    }
-    writeFileSync(path.join(dir, `${module.name}.tla`), module.code);
+    const compiled = await compileTlaModule(context, mutatedPath, dir, apalacheVersion, "mutant_compile_failed");
+    if (!compiled.ok) return { ...base, reason: compiled.reason, detail: compiled.detail };
     writeFileSync(
-      path.join(dir, `${module.name}.cfg`),
+      path.join(dir, `${compiled.moduleName}.cfg`),
       `INIT q_init\nNEXT q_step\nCHECK_DEADLOCK TRUE\nINVARIANT ${mutant.invariant}\n`,
     );
-    const jar = apalacheJarPath(context, apalacheVersion);
-    if (!existsSync(jar)) return { ...base, reason: "apalache_jar_missing", detail: jar, elapsedMs: Date.now() - started };
     let tlc: ProcessResult;
     try {
-      tlc = await runFormal(
-        context,
-        "java",
-        [
-          `-Xmx${String(mutant.limits.memoryLimitMb)}m`,
-          "-XX:+UseParallelGC",
-          `-Djava.io.tmpdir=${dir}`,
-          "-cp",
-          jar,
-          "tlc2.TLC",
-          "-workers",
-          "auto",
-          "-metadir",
-          path.join(dir, "meta"),
-          module.name,
-        ],
-        { cwd: dir, timeoutMs: mutant.limits.timeLimitSeconds * 1000, maxOutputBytes: 4_000_000 },
-      );
+      tlc = await spawnTlc(context, dir, compiled.moduleName, compiled.jar, {
+        timeoutMs: mutant.limits.timeLimitSeconds * 1000,
+        memoryLimitMb: mutant.limits.memoryLimitMb,
+      });
     } catch (error) {
       if (error instanceof TimeoutError) {
         return await runMutantFallback(
@@ -795,7 +767,7 @@ export async function checkMutant(
           `time limit ${String(mutant.limits.timeLimitSeconds)}s`,
         );
       }
-      if (error instanceof FormalError) return { ...base, reason: error.reason, detail: error.message, elapsedMs: Date.now() - started };
+      if (error instanceof FormalError) return { ...base, reason: error.reason, detail: error.message };
       throw error;
     }
     const output = `${tlc.stdout}\n${tlc.stderr}`;
@@ -812,7 +784,7 @@ export async function checkMutant(
       );
     }
     if (tlc.code === 0) {
-      return { ...base, reason: "mutant_survived", detail: "TLC found no invariant violation", elapsedMs: Date.now() - started };
+      return { ...base, reason: "mutant_survived", detail: "TLC found no invariant violation" };
     }
     const violation = /Invariant (\S+) is violated\.?/.exec(output);
     if (!violation) {
@@ -820,7 +792,6 @@ export async function checkMutant(
         ...base,
         reason: "counterexample_missing_target",
         detail: /Deadlock/i.test(output) ? "TLC deadlock counterexample names no targeted invariant" : firstLine(output),
-        elapsedMs: Date.now() - started,
       };
     }
     const violated = violation[1] ?? "";
@@ -829,7 +800,6 @@ export async function checkMutant(
         ...base,
         reason: "counterexample_missing_target",
         detail: `TLC named ${violated} instead of ${mutant.invariant}`,
-        elapsedMs: Date.now() - started,
       };
     }
     const depth = parseCounterexampleDepth(output);
@@ -838,10 +808,9 @@ export async function checkMutant(
         ...base,
         reason: "counterexample_missing_target",
         detail: "TLC violation carried no concrete counterexample trace",
-        elapsedMs: Date.now() - started,
       };
     }
-    return { ...base, ok: true, depth, elapsedMs: Date.now() - started };
+    return { ...base, ok: true, depth };
   } finally {
     cleanupWorkDir(dir);
   }
