@@ -280,11 +280,17 @@ defmodule SymmetryControl.Workrooms.Stage3FixesTest do
 
   test "P2-09: snapshot diff/artifacts projection, thread subscribe/summarize, readonly reviewers, and consented snapshot relay",
        ctx do
-    # Seed worktree read_only diff and pinned artifact.
+    # Seed the dedicated worktree diff_projection and pinned artifact.
     Repo.update_all(
       from(w in "worktrees", where: w.id == type(^ctx.wt_a, :binary_id)),
       set: [
-        read_only: %{"branch" => "feat/13", "head" => String.duplicate("a", 40), "dirty" => true, "changed_paths" => 3}
+        diff_projection: %{
+          "branch" => "feat/13",
+          "head" => String.duplicate("a", 40),
+          "dirty" => true,
+          "changed_paths" => 3,
+          "reported_at" => DateTime.to_iso8601(DateTime.utc_now())
+        }
       ]
     )
 

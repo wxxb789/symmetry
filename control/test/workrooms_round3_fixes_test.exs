@@ -490,7 +490,7 @@ defmodule SymmetryControl.Workrooms.Round3FixesTest do
                client_command_id: "sw-cmd-1"
              })
 
-    # P2-09: Live Diff projection updates worktrees.read_only and broadcasts room:state_updated to Channel subscribers!
+    # P2-09: Live Diff projection updates worktrees.diff_projection and broadcasts room:state_updated to Channel subscribers!
     {_s, raw_token} = session_token(ctx.alice)
     {:ok, cred} = Accounts.authenticate_session(raw_token)
     {:ok, grant} = Accounts.create_ws_grant(cred)

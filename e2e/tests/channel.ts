@@ -1,6 +1,6 @@
 import type { Page } from "playwright";
 import { check } from "../assert.ts";
-import { PROTOCOL_VERSION } from "../config.ts";
+import { PROTOCOL_VERSION } from "./protocol.ts";
 
 /**
  * Posts real `post_message` commands over the browser's own authenticated Phoenix channel.

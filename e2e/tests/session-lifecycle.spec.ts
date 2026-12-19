@@ -1,7 +1,7 @@
 import { check, isRecord } from "../assert.ts";
-import { PROTOCOL_VERSION } from "../config.ts";
 import type { E2eStack } from "../stack.ts";
 import { pollUntil } from "../poll.ts";
+import { PROTOCOL_VERSION } from "./protocol.ts";
 import {
   attemptSignIn,
   expectSessionCookie,

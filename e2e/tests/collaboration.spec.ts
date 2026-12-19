@@ -1,7 +1,8 @@
 import type { Browser } from "playwright";
 import { check } from "../assert.ts";
-import { PROTOCOL_VERSION, REPLY_MARKER } from "../config.ts";
+import { REPLY_MARKER } from "../config.ts";
 import type { E2eStack } from "../stack.ts";
+import { PROTOCOL_VERSION } from "./protocol.ts";
 import {
   openSession,
   parseJsonRecord,

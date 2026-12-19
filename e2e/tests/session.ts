@@ -1,8 +1,8 @@
 import type { Browser, BrowserContext, Page, WebSocket } from "playwright";
 import { check, isRecord } from "../assert.ts";
-import { PROTOCOL_VERSION } from "../config.ts";
 import type { Persona } from "../mock-control.ts";
 import type { E2eStack } from "../stack.ts";
+import { PROTOCOL_VERSION } from "./protocol.ts";
 
 /** Shared real-browser session helpers for the full-stack journeys. */
 

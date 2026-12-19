@@ -1,9 +1,10 @@
 import { writeFileSync } from "node:fs";
 import { chromium, type Browser } from "playwright";
 import { assertUuid, check } from "../assert.ts";
-import { PROTOCOL_VERSION, REPLY_MARKER, SYNTHETIC_SECRET } from "../config.ts";
+import { REPLY_MARKER, SYNTHETIC_SECRET } from "../config.ts";
 import type { E2eStack, WorktreeRegistration } from "../stack.ts";
 import { journeyDriverHandoff } from "./collaboration.spec.ts";
+import { PROTOCOL_VERSION } from "./protocol.ts";
 import {
   ACTION_TIMEOUT_MS,
   attemptSignIn,

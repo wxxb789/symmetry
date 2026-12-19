@@ -1,18 +1,9 @@
-import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 /** Absolute path of the `e2e/` directory (import.meta based so the harness is cwd independent). */
 export const E2E_ROOT = dirname(fileURLToPath(import.meta.url));
 export const REPO_ROOT = resolve(E2E_ROOT, "..");
-
-/** One generated protocol version for every journey header; never a hardcoded literal. */
-export const PROTOCOL_VERSION: string = ((): string => {
-  const parsed: unknown = JSON.parse(readFileSync(resolve(REPO_ROOT, "contracts/generated/protocol-manifest.json"), "utf8"));
-  const version = typeof parsed === "object" && parsed !== null && !Array.isArray(parsed) ? (parsed as Record<string, unknown>)["protocol_version"] : undefined;
-  if (typeof version !== "string" || version === "") throw new Error("contracts/generated/protocol-manifest.json has no protocol_version");
-  return version;
-})();
 
 /** The pinned Entra authority host the production stack refuses to replace. */
 export const ENTRA_HOST = "login.microsoftonline.com";
