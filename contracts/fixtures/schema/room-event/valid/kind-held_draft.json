@@ -1,0 +1,18 @@
+{
+  "schema_version": "symmetry.v2.room_event",
+  "workroom_id": "0193ad20-1234-7abc-8def-0123456789ab",
+  "seq": 10,
+  "id": "0193ad20-1234-7abc-8def-0123456789ac",
+  "kind": "held_draft",
+  "author_kind": "agent",
+  "payload": {
+    "body": "draft",
+    "observed_room_seq": 4,
+    "room_seq": 5,
+    "turn_id": "turn-1"
+  },
+  "occurred_at": "2026-12-09T14:06:02Z",
+  "author_agent_profile": "codex",
+  "source_run_id": "0193ad20-1234-7abc-8def-0123456789ad",
+  "source_turn_id": "turn-1"
+}

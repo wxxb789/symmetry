@@ -23,11 +23,10 @@ defmodule SymmetryControl.Workrooms.Command do
   alias SymmetryControl.UUID
   alias SymmetryControl.Workrooms.Notify
   alias SymmetryControl.Workrooms.Query
-  alias SymmetryControl.Workrooms.Steering
+  alias SymmetryControl.Worktrees.WriterLock
 
   @deliverable_states ["pending", "dispatched"]
   @ackable_states ["applied", "rejected", "unknown"]
-  @active_states ["claimed", "running", "stopping"]
 
   @type scope :: {:workroom, String.t()} | {:task, String.t()} | {:run, String.t()}
   @type notification ::
@@ -36,6 +35,7 @@ defmodule SymmetryControl.Workrooms.Command do
           | {:room_state, String.t() | nil}
           | {:room_state_for_task, String.t() | nil}
           | {:run_command, String.t(), map()}
+          | {:preview_invalidate, String.t(), map()}
 
   @doc """
   Runs one idempotent room command.
@@ -48,6 +48,9 @@ defmodule SymmetryControl.Workrooms.Command do
   (separating the stored replay projection from first-execution transient fields),
   `{:replay_store, stored, receipt, notifications}` (an already-settled natural replay), or
   `{:error_commit, reason, notifications}` (commit side effects, publish, and return `{:error, reason}`).
+
+  `opts[:lock_worktree_scope]` acquires the canonical worktree task/room scope before
+  locking a `{:task, task_id}` chain and exposes the locked `bound_room_ids` in `ctx`.
   """
   @type body_result ::
           {map(), [notification()]}
@@ -212,25 +215,28 @@ defmodule SymmetryControl.Workrooms.Command do
     base
     |> scope(credential)
     |> Repo.all()
-    |> Enum.map(fn command ->
-      %{
-        run_id: UUID.string(command.run_id),
-        id: UUID.string(command.id),
-        command_seq: command.command_seq,
-        kind: command.kind,
-        covered_room_seq: command.covered_room_seq,
-        payload: command.payload || %{}
-      }
-    end)
+    |> Enum.map(&public_command/1)
   end
 
-  @spec acknowledge(String.t(), Credential.t(), map()) :: :ok | {:error, term()}
+  @doc "Projects a durable run command into the canonical `RunCommandFramePayload` shape."
+  @spec public_command(map()) :: map()
+  def public_command(command) do
+    %{
+      id: UUID.string(Params.get(command, :id)),
+      run_id: UUID.string(Params.get(command, :run_id)),
+      command_seq: Params.get(command, :command_seq),
+      kind: Params.get(command, :kind),
+      covered_room_seq: Params.get(command, :covered_room_seq),
+      payload: Params.get(command, :payload) || %{}
+    }
+  end
+
+  @spec acknowledge(String.t(), Credential.t(), map()) :: {:ok, String.t()} | {:error, term()}
   def acknowledge(workroom_id, credential, attrs) do
     run_id = Params.get(attrs, :run_id)
     command_id = Params.get(attrs, :command_id)
     command_seq = Params.get(attrs, :command_seq)
     outcome = Params.get(attrs, :outcome)
-    applied_in_turn_id = Params.get(attrs, :applied_in_turn_id) || Params.get(attrs, :turn_id)
 
     with {:ok, run_uuid} <- UUID.cast(run_id),
          {:ok, command_uuid} <- UUID.cast(command_id),
@@ -241,8 +247,6 @@ defmodule SymmetryControl.Workrooms.Command do
         # the owner/lease-token/expiry/binding/epoch checks, so an ack from a revoked run token
         # or an expired or superseded lease never mutates `runs` or `run_commands`.
         fence = Fence.lock_and_verify!(run_uuid, credential, attrs)
-        room = fence.room
-        run = fence.run
 
         if fence.request.workroom_id != UUID.cast!(workroom_id) do
           Repo.rollback(:command_not_found)
@@ -254,14 +258,7 @@ defmodule SymmetryControl.Workrooms.Command do
               where:
                 c.id == type(^command_uuid, :binary_id) and c.run_id == type(^run_uuid, :binary_id) and
                   c.command_seq == ^command_seq,
-              select: %{
-                id: c.id,
-                kind: c.kind,
-                state: c.state,
-                covered_room_seq: c.covered_room_seq,
-                target_turn_id: c.target_turn_id,
-                applied_in_turn_id: c.applied_in_turn_id
-              },
+              select: %{id: c.id, kind: c.kind, state: c.state},
               lock: "FOR UPDATE"
             )
           )
@@ -270,24 +267,31 @@ defmodule SymmetryControl.Workrooms.Command do
           is_nil(command) ->
             Repo.rollback(:command_not_found)
 
+          command.kind == "steer" and not is_nil(outcome) ->
+            # Steers settle exclusively on the idempotent HTTP steer endpoints.
+            Repo.rollback(:invalid_request)
+
+          is_nil(outcome) ->
+            if command.state == "pending" do
+              Repo.update_all(
+                from(c in "run_commands", where: c.id == ^command.id),
+                set: [state: "dispatched", updated_at: Clock.now()]
+              )
+            end
+
+            command.id
+
           outcome in @ackable_states ->
-            settle_command_outcome!(room, run, fence.request, command, outcome, applied_in_turn_id)
-
-          command.state == "pending" ->
-            Repo.update_all(
-              from(c in "run_commands", where: c.id == ^command.id),
-              set: [state: "dispatched", updated_at: Clock.now()]
-            )
-
-            :ok
+            settle_command_outcome!(command, outcome)
+            command.id
 
           true ->
-            :ok
+            Repo.rollback(:invalid_request)
         end
       end
       |> Repo.transaction()
       |> case do
-        {:ok, :ok} -> :ok
+        {:ok, acknowledged_id} -> {:ok, UUID.string(acknowledged_id)}
         {:error, reason} -> {:error, reason}
       end
     else
@@ -304,14 +308,52 @@ defmodule SymmetryControl.Workrooms.Command do
     %{task: fence.task, room: fence.room, run: fence.run, request: fence.request, lease: fence.lease}
   end
 
-  defp lock!({:task, task_id}, _credential, _attrs, _opts) do
+  defp lock!({:task, task_id}, _credential, _attrs, opts) do
+    preview = if Keyword.get(opts, :lock_worktree_scope, false), do: preview_task_binding!(task_id)
+
+    scope_room_ids =
+      case preview do
+        %{host_instance_id: host_id, worktree_id: wt_id}
+        when is_binary(host_id) and is_binary(wt_id) ->
+          WriterLock.lock_scope_for_worktree!(host_id, wt_id, [task_id])
+
+        _other ->
+          []
+      end
+
     {task, room} = lock_task_and_room_by_task!(task_id)
-    %{task: task, room: room}
+
+    if is_map(preview) and
+         {task.host_instance_id, task.worktree_id} != {preview.host_instance_id, preview.worktree_id} do
+      Repo.rollback(:ownership_lost)
+    end
+
+    %{task: task, room: room, bound_room_ids: (scope_room_ids ++ [room.id]) |> Enum.uniq() |> Enum.sort()}
   end
 
   defp lock!({:workroom, workroom_id}, _credential, _attrs, _opts) do
     {task, room} = lock_task_and_room!(workroom_id)
     %{task: task, room: room}
+  end
+
+  defp preview_task_binding!(task_id) do
+    uuid = UUID.cast!(task_id)
+
+    case Repo.one(
+           from(t in "tasks",
+             where: t.id == type(^uuid, :binary_id),
+             select: %{host_instance_id: t.host_instance_id, worktree_id: t.worktree_id}
+           )
+         ) do
+      nil ->
+        Repo.rollback(:task_not_found)
+
+      row ->
+        %{
+          host_instance_id: UUID.string(row.host_instance_id),
+          worktree_id: UUID.string(row.worktree_id)
+        }
+    end
   end
 
   defp settle(ctx, actor_user_id, kind, client_command_id, digest, body) do
@@ -400,6 +442,7 @@ defmodule SymmetryControl.Workrooms.Command do
       {:room_state, room_id} -> Notify.room_state(room_id)
       {:room_state_for_task, task_id} -> Notify.room_state_for_task(task_id)
       {:run_command, room_id, command} -> Notify.run_command(room_id, command)
+      {:preview_invalidate, room_id, attrs} -> Notify.invalidate_previews(room_id, attrs)
     end)
   end
 
@@ -413,103 +456,12 @@ defmodule SymmetryControl.Workrooms.Command do
 
   defp scope(query, _credential), do: where(query, [c, _r, _e], false)
 
-  # P1-03 & P1-07: One verified steer-settlement policy matching Steering.ack_applied/4.
-  # NEVER substitute command.target_turn_id or run.active_turn_id for daemon-reported
-  # applied_in_turn_id, and NEVER accept `applied` unless the reported turn matches the
-  # intended target_turn_id AND is either the live active turn or the verified last_turn_id.
-  defp settle_command_outcome!(room, run, request, %{kind: "steer"} = command, outcome, applied_in_turn_id) do
-    tracker =
-      Repo.one(
-        from(e in "execution_requests",
-          where:
-            e.workroom_id == type(^room.id, :binary_id) and
-              e.cause_event_seq == ^command.covered_room_seq and
-              e.target_agent_profile == ^request.target_agent_profile and
-              e.disposition in ["steer", "steer_unknown", "wake"],
-          order_by: [desc: e.inserted_at],
-          limit: 1,
-          select: %{id: e.id, disposition: e.disposition, state: e.state},
-          lock: "FOR UPDATE"
-        )
-      )
-
-    case outcome do
-      "applied" ->
-        turn_active? = run.active_turn_id == applied_in_turn_id and run.state in @active_states
-        historical_turn? = is_nil(run.active_turn_id) and run.last_turn_id == applied_in_turn_id
-
-        cond do
-          not is_binary(applied_in_turn_id) or byte_size(applied_in_turn_id) not in 1..256 ->
-            Repo.rollback(:invalid_turn_id)
-
-          is_binary(command.target_turn_id) and command.target_turn_id != "" and
-              command.target_turn_id != applied_in_turn_id ->
-            Repo.rollback(:turn_mismatch)
-
-          not turn_active? and not historical_turn? ->
-            Repo.rollback(:turn_mismatch)
-
-          true ->
-            normalized_cmd = Map.update!(command, :id, &UUID.string/1)
-            normalized_tracker = tracker && Map.update!(tracker, :id, &UUID.string/1)
-
-            Steering.settle_steer_applied_locked!(
-              run,
-              normalized_cmd,
-              normalized_tracker,
-              applied_in_turn_id,
-              turn_active?
-            )
-
-            :ok
-        end
-
-      "unknown" ->
-        if command.state in @deliverable_states do
-          Repo.update_all(
-            from(c in "run_commands", where: c.id == ^command.id),
-            set: [state: "unknown", updated_at: Clock.now()]
-          )
-
-          if tracker && tracker.disposition == "steer" do
-            Repo.update_all(
-              from(e in "execution_requests", where: e.id == ^tracker.id),
-              set: [disposition: "steer_unknown", state: "pending", updated_at: Clock.now()]
-            )
-          end
-        end
-
-        :ok
-
-      "rejected" ->
-        if command.state in @deliverable_states do
-          Repo.update_all(
-            from(c in "run_commands", where: c.id == ^command.id),
-            set: [state: "rejected", updated_at: Clock.now()]
-          )
-
-          if tracker && tracker.disposition == "steer" do
-            Repo.update_all(
-              from(e in "execution_requests", where: e.id == ^tracker.id),
-              set: [disposition: "wake", state: "pending", updated_at: Clock.now()]
-            )
-          end
-        end
-
-        :ok
-    end
-  end
-
-  defp settle_command_outcome!(_room, _run, _request, command, outcome, turn_id) do
+  defp settle_command_outcome!(command, outcome) do
     if command.state in @deliverable_states do
-      updates =
-        if outcome == "applied" and is_binary(turn_id) and turn_id != "" do
-          [state: outcome, applied_in_turn_id: turn_id, updated_at: Clock.now()]
-        else
-          [state: outcome, updated_at: Clock.now()]
-        end
-
-      Repo.update_all(from(c in "run_commands", where: c.id == ^command.id), set: updates)
+      Repo.update_all(
+        from(c in "run_commands", where: c.id == ^command.id),
+        set: [state: outcome, updated_at: Clock.now()]
+      )
     end
 
     :ok

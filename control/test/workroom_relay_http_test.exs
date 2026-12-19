@@ -6,6 +6,11 @@ defmodule SymmetryControlWeb.WorkroomRelayHttpTest do
   import SymmetryControl.GraphFixtures
 
   alias SymmetryControl.Repo
+  alias SymmetryControl.Runs
+  alias SymmetryControl.Workrooms.Admission
+  alias SymmetryControl.Workrooms.Notify
+  alias SymmetryControl.Workrooms.Query
+  alias SymmetryControl.Workrooms.Switches
 
   setup do
     alice = user(%{"email" => "alice@example.com"})
@@ -28,6 +33,7 @@ defmodule SymmetryControlWeb.WorkroomRelayHttpTest do
     %{
       alice: alice,
       bob: bob,
+      project: project,
       instance: instance_record,
       instance_token: instance_token,
       worktree: worktree,
@@ -415,5 +421,216 @@ defmodule SymmetryControlWeb.WorkroomRelayHttpTest do
     assert replayed["replayed"] == true
     assert replayed["state"] == "transferred"
     assert replayed["candidate_oid"] == oid
+  end
+
+  test "P1-4 diff PUT bumps state_version and broadcasts to every room bound to the worktree", ctx do
+    task_b = task(ctx.project, ctx.alice, %{host_instance_id: ctx.instance.id, worktree_id: ctx.worktree})
+    room_b = workroom(ctx.project, %{task_id: task_b, max_agent_hops: 3})
+
+    writer = run(ctx.instance, ctx.alice, ctx.room, %{task_id: ctx.task, access_mode: "writer"})
+    claim(ctx.instance, ctx.worktree, writer)
+
+    head = String.duplicate("9", 40)
+
+    local_wt =
+      Repo.one!(from(w in "worktrees", where: w.id == type(^ctx.worktree, :binary_id), select: w.local_worktree_id))
+
+    {:ok, before_a} = Query.join(ctx.room, user_credential(ctx.alice), 0, 0)
+    {:ok, before_b} = Query.join(room_b, user_credential(ctx.alice), 0, 0)
+
+    :ok = Notify.subscribe(ctx.room)
+    :ok = Notify.subscribe(room_b)
+
+    conn =
+      build_conn()
+      |> send_bearer(ctx.instance_token)
+      |> json_put("/api/v2/tasks/#{ctx.task}/diff", %{
+        "claim_id" => writer.claim_id,
+        "generation" => writer.generation,
+        "runtime_epoch" => 0,
+        "run_id" => writer.run_id,
+        "worktree_id" => ctx.worktree,
+        "local_worktree_id" => local_wt,
+        "launch_id" => "launch-" <> writer.run_id,
+        "receipt_id" => "rcpt-" <> writer.run_id,
+        "branch" => "feat/shared-diff",
+        "head" => head,
+        "dirty" => true,
+        "changed_paths" => 3
+      })
+
+    assert conn.status == 200
+    assert json_body(conn)["diff"]["head"] == head
+
+    for {room, before} <- [{ctx.room, before_a}, {room_b, before_b}] do
+      {:ok, snap} = Query.join(room, user_credential(ctx.alice), 0, 0)
+      assert snap["state_version"] == before["state_version"] + 1
+      assert snap["snapshot"]["diff"]["head"] == head
+      assert snap["snapshot"]["diff"]["changed_paths"] == 3
+    end
+
+    broadcasts =
+      for _ <- 1..2 do
+        assert_receive %Phoenix.Socket.Broadcast{event: "room:state_updated", payload: payload}, 1_000
+        payload
+      end
+
+    assert MapSet.new(Enum.map(broadcasts, & &1["workroom_id"])) == MapSet.new([ctx.room, room_b])
+
+    for payload <- broadcasts do
+      before = if payload["workroom_id"] == ctx.room, do: before_a, else: before_b
+      assert payload["state_version"] == before["state_version"] + 1
+      assert payload["diff"]["head"] == head
+      assert payload["diff"]["changed_paths"] == 3
+    end
+  end
+
+  test "P2-A writer admission, switch initiation, and switch completion bump and notify every bound sibling room",
+       ctx do
+    task_b = task(ctx.project, ctx.alice, %{host_instance_id: ctx.instance.id, worktree_id: ctx.worktree})
+    room_b = workroom(ctx.project, %{task_id: task_b, max_agent_hops: 3})
+
+    :ok = Notify.subscribe(ctx.room)
+    :ok = Notify.subscribe(room_b)
+
+    {:ok, before_a} = Query.join(ctx.room, user_credential(ctx.alice), 0, 0)
+    {:ok, before_b} = Query.join(room_b, user_credential(ctx.alice), 0, 0)
+
+    request_id =
+      Admission.insert_request!(%{
+        workroom_id: ctx.room,
+        task_id: ctx.task,
+        kind: "chat_turn",
+        disposition: "wake",
+        access_mode: "writer",
+        target_agent_profile: "codex",
+        cause_event_seq: System.unique_integer([:positive]),
+        epoch_id: 0
+      })
+
+    assert {:ok, admitted} =
+             Admission.admit_next(ctx.room, instance_credential(ctx.instance), %{request_id: request_id})
+
+    for {room, before} <- [{ctx.room, before_a}, {room_b, before_b}] do
+      {:ok, snap} = Query.join(room, user_credential(ctx.alice), 0, 0)
+      assert snap["state_version"] == before["state_version"] + 1
+      assert snap["snapshot"]["worktree_claim"]["owner_run_id"] == admitted["run_id"]
+    end
+
+    broadcasts = receive_state_updates(2)
+    assert MapSet.new(Enum.map(broadcasts, & &1["workroom_id"])) == MapSet.new([ctx.room, room_b])
+
+    for payload <- broadcasts do
+      before = if payload["workroom_id"] == ctx.room, do: before_a, else: before_b
+      assert payload["state_version"] == before["state_version"] + 1
+      assert payload["worktree_claim"]["owner_run_id"] == admitted["run_id"]
+    end
+
+    {:ok, before_init_a} = Query.join(ctx.room, user_credential(ctx.alice), 0, 0)
+    {:ok, before_init_b} = Query.join(room_b, user_credential(ctx.alice), 0, 0)
+
+    assert {:ok, initiated} =
+             Switches.initiate(ctx.task, user_credential(ctx.alice), %{
+               from_run_id: admitted["run_id"],
+               to_agent_profile: "claude_code",
+               expected_driver_revision: 1
+             })
+
+    for {room, before} <- [{ctx.room, before_init_a}, {room_b, before_init_b}] do
+      {:ok, snap} = Query.join(room, user_credential(ctx.alice), 0, 0)
+      assert snap["state_version"] == before["state_version"] + 1
+      assert snap["snapshot"]["worktree_claim"]["active_switch_id"] == initiated.switch_id
+      assert snap["snapshot"]["worktree_claim"]["fenced_until_stop_of_run_id"] == admitted["run_id"]
+    end
+
+    broadcasts = receive_state_updates(2)
+    assert MapSet.new(Enum.map(broadcasts, & &1["workroom_id"])) == MapSet.new([ctx.room, room_b])
+
+    for payload <- broadcasts do
+      before = if payload["workroom_id"] == ctx.room, do: before_init_a, else: before_init_b
+      assert payload["state_version"] == before["state_version"] + 1
+      assert payload["worktree_claim"]["active_switch_id"] == initiated.switch_id
+      assert payload["worktree_claim"]["fenced_until_stop_of_run_id"] == admitted["run_id"]
+    end
+
+    stop_proof = %{
+      "wait_stopped" => true,
+      "os_mechanism" => "windows_job_object",
+      "claim_id" => admitted["claim_id"],
+      "generation" => admitted["generation"],
+      "runtime_epoch" => 0,
+      "owner_session_id" => admitted["owner_session_id"],
+      "launch_id" => admitted["launch_id"],
+      "receipt_id" => admitted["receipt_id"]
+    }
+
+    stop_body = %{
+      "schema_version" => "symmetry.v2.switch_receipt",
+      "switch_id" => initiated.switch_id,
+      "worktree_id" => ctx.worktree,
+      "from_run_id" => admitted["run_id"],
+      "stop_proof" => stop_proof,
+      "fidelity" => %{"converted" => true, "installed" => false, "loaded" => false, "losses" => []}
+    }
+
+    assert {:ok, {:accepted, _}} =
+             Runs.record_stop_proof(initiated.switch_id, stop_body, instance_credential(ctx.instance))
+
+    _ = receive_state_updates(2)
+
+    {:ok, before_complete_a} = Query.join(ctx.room, user_credential(ctx.alice), 0, 0)
+    {:ok, before_complete_b} = Query.join(room_b, user_credential(ctx.alice), 0, 0)
+
+    completion_body = %{
+      "schema_version" => "symmetry.v2.switch_completion",
+      "switch_id" => initiated.switch_id,
+      "worktree_id" => ctx.worktree,
+      "from_run_id" => admitted["run_id"],
+      "outcome" => "completed",
+      "stop_proof" => stop_proof,
+      "fidelity" => %{
+        "converted" => true,
+        "installed" => true,
+        "loaded" => true,
+        "resumed" => nil,
+        "seeded_target_session_id" => "target-session-p2a",
+        "losses" => %{
+          "encrypted_thinking_stripped" => 0,
+          "role_flattened" => 0,
+          "aborted_partial_tool" => 0,
+          "truncated_tool_output" => 0,
+          "fallback_constructed_context" => 0
+        }
+      }
+    }
+
+    assert {:ok, completed} =
+             Switches.complete(initiated.switch_id, instance_credential(ctx.instance), completion_body)
+
+    assert completed.state == "completed"
+
+    for {room, before} <- [{ctx.room, before_complete_a}, {room_b, before_complete_b}] do
+      {:ok, snap} = Query.join(room, user_credential(ctx.alice), 0, 0)
+      assert snap["state_version"] == before["state_version"] + 1
+      assert snap["snapshot"]["worktree_claim"]["active_switch_id"] == nil
+      assert snap["snapshot"]["worktree_claim"]["owner_run_id"] == nil
+    end
+
+    broadcasts = receive_state_updates(2)
+    assert MapSet.new(Enum.map(broadcasts, & &1["workroom_id"])) == MapSet.new([ctx.room, room_b])
+
+    for payload <- broadcasts do
+      before = if payload["workroom_id"] == ctx.room, do: before_complete_a, else: before_complete_b
+      assert payload["state_version"] == before["state_version"] + 1
+      assert payload["worktree_claim"]["active_switch_id"] == nil
+      assert payload["worktree_claim"]["owner_run_id"] == nil
+    end
+  end
+
+  defp receive_state_updates(count) do
+    for _ <- 1..count do
+      assert_receive %Phoenix.Socket.Broadcast{event: "room:state_updated", payload: payload}, 1_000
+      payload
+    end
   end
 end

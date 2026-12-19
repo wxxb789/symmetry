@@ -128,12 +128,12 @@ defmodule SymmetryControl.ContractsTest do
   end
 
   test "protocol_version is the generated contract version and mismatches are rejected" do
-    assert Contracts.protocol_version() == "2.0.0"
+    assert Contracts.protocol_version() == "2.1.0"
 
     conn =
       :get
       |> Plug.Test.conn("/api/v2/healthz")
-      |> Plug.Conn.put_req_header("x-symmetry-protocol-version", "2.0.0")
+      |> Plug.Conn.put_req_header("x-symmetry-protocol-version", "2.1.0")
       |> ProtocolVersion.call([])
 
     refute conn.halted

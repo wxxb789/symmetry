@@ -1,0 +1,14 @@
+{
+  "workroom_id": "0193ad20-1234-7abc-8def-0123456789ab",
+  "state_version": 1,
+  "redaction_version": 0,
+  "driver": null,
+  "worktree_claim": null,
+  "active_runs": [],
+  "active_turns": [],
+  "gdd_stage": null,
+  "plan": [],
+  "diff": null,
+  "pending_approvals": [],
+  "latest_switch": null
+}

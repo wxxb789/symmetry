@@ -1,6 +1,7 @@
 import { check, isRecord } from "../assert.ts";
 import type { E2eStack } from "../stack.ts";
 import { pollUntil } from "../poll.ts";
+import { PROTOCOL_VERSION } from "./protocol.ts";
 import {
   attemptSignIn,
   expectSessionCookie,
@@ -41,7 +42,7 @@ async function expectSignOut(stack: E2eStack, session: BrowserSession): Promise<
   });
   check((active.closedAt ?? Date.now()) - clickedAt < 10_000, `${session.name}'s active portal WebSocket did not close promptly`);
 
-  const protoHeaders = { "x-symmetry-protocol-version": "2.0.0" };
+  const protoHeaders = { "x-symmetry-protocol-version": PROTOCOL_VERSION };
   const sessionResponse = await session.page.request.get(`${stack.origin}/portal/api/session`, { headers: protoHeaders });
   check(sessionResponse.status() === 401, `GET /portal/api/session after logout answered ${String(sessionResponse.status())}, want 401`);
 
@@ -51,7 +52,7 @@ async function expectSignOut(stack: E2eStack, session: BrowserSession): Promise<
 
 async function board(session: BrowserSession, stack: E2eStack): Promise<{ readonly status: number; readonly body: Record<string, unknown> }> {
   const response = await session.page.request.get(`${stack.origin}/portal/api/board`, {
-    headers: { "x-symmetry-protocol-version": "2.0.0" },
+    headers: { "x-symmetry-protocol-version": PROTOCOL_VERSION },
   });
   return { status: response.status(), body: parseJsonRecord(await response.text()) };
 }
@@ -137,7 +138,7 @@ export async function journeySessionLifecycle(
   );
 
   const fleetResponse = await alice.page.request.get(`${stack.origin}/portal/api/fleet`, {
-    headers: { "x-symmetry-protocol-version": "2.0.0" },
+    headers: { "x-symmetry-protocol-version": PROTOCOL_VERSION },
   });
   check(fleetResponse.ok(), `GET /portal/api/fleet answered ${String(fleetResponse.status())}`);
   const fleet = parseJsonRecord(await fleetResponse.text());

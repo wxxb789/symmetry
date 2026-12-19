@@ -10,12 +10,39 @@
       "$ref": "uuid.schema.json"
     },
     "status": {
-      "type": "string",
-      "minLength": 1,
-      "maxLength": 32
+      "anyOf": [
+        {
+          "type": "string",
+          "const": "approved"
+        },
+        {
+          "type": "string",
+          "const": "rejected"
+        }
+      ]
     },
-    "event": {},
-    "command": {}
+    "event": {
+      "anyOf": [
+        {
+          "$ref": "room-event.schema.json"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "unevaluatedProperties": false
+    },
+    "command": {
+      "anyOf": [
+        {
+          "$ref": "run-command-frame-payload.schema.json"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "unevaluatedProperties": false
+    }
   },
   "required": [
     "replayed",

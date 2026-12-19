@@ -152,7 +152,8 @@ func joinSnapshot(t *testing.T, cut int64, active []Turn, events []map[string]an
 		"schema_version":    "symmetry.v2.workroom_join",
 		"mode":              "snapshot",
 		"workroom_id":       "0193ad10-0000-7000-8000-000000000001",
-		"cut_seq":           cut,
+		"room_seq":          cut,
+		"state_version":     cut,
 		"redaction_version": 0,
 		"active_turns":      active,
 		"snapshot": map[string]any{
@@ -161,8 +162,13 @@ func joinSnapshot(t *testing.T, cut int64, active []Turn, events []map[string]an
 			"contract_revision": nil,
 			"plan":              []any{},
 			"gdd_stage":         nil,
+			"active_runs":       []any{},
+			"pending_approvals": []any{},
+			"diff":              nil,
+			"artifacts":         []any{},
 			"recent_events":     events,
 			"finalized_turns":   []any{},
+			"latest_switch":     nil,
 		},
 	}
 	encoded, err := json.Marshal(payload)
@@ -222,7 +228,7 @@ func TestLiveEventsBufferOutOfOrderAndRejectOverflow(t *testing.T) {
 
 	envelope := func(seq int) json.RawMessage {
 		return json.RawMessage(`{"schema_version":"symmetry.v2.room_event","workroom_id":"0193ad10-0000-7000-8000-000000000001","seq":` + itoa(int64(seq)) +
-			`,"id":"0193ad11-0000-7000-8000-00000000000` + itoa(int64(seq%10)) + `","kind":"message","author_kind":"user","payload":{},"occurred_at":"2026-12-10T10:00:00Z"}`)
+			`,"id":"0193ad11-0000-7000-8000-00000000000` + itoa(int64(seq%10)) + `","kind":"message","author_kind":"user","payload":{"body":"hi"},"occurred_at":"2026-12-10T10:00:00Z"}`)
 	}
 
 	if err := relay.ApplyRoomEvent(context.Background(), envelope(2)); err != nil {
@@ -265,13 +271,25 @@ func TestTombstoneAndActiveTurnReplacement(t *testing.T) {
 		"schema_version":"symmetry.v2.workroom_join",
 		"mode":"delta",
 		"workroom_id":"0193ad10-0000-7000-8000-000000000001",
-		"cut_seq":5,
+		"room_seq":5,
+		"state_version":5,
 		"redaction_version":1,
 		"active_turns":[],
 		"events":[
 			{"seq":4,"id":"0193ad11-0000-7000-8000-000000000001","kind":"quarantined_tombstone","redacted_event_id":"0193ad11-0000-7000-8000-000000000001","occurred_at":"2026-12-10T10:00:00Z"},
 			{"schema_version":"symmetry.v2.room_event","workroom_id":"0193ad10-0000-7000-8000-000000000001","seq":5,"id":"0193ad11-0000-7000-8000-000000000002","kind":"redaction_applied","author_kind":"user","payload":{"target_event_id":"0193ad11-0000-7000-8000-000000000001","target_seq":4,"redaction_version":1},"occurred_at":"2026-12-10T10:00:01Z"}
-		]
+		],
+		"projection":{
+			"state_version":5,
+			"driver":null,
+			"worktree_claim":null,
+			"active_runs":[],
+			"gdd_stage":null,
+			"plan":[],
+			"diff":null,
+			"pending_approvals":[],
+			"latest_switch":null
+		}
 	}`)
 	if err := relay.ApplyJoin(context.Background(), delta); err != nil {
 		t.Fatalf("apply delta: %v", err)
@@ -305,7 +323,7 @@ func TestCommandExecutionIsExactlyOnce(t *testing.T) {
 		return nil
 	})
 
-	command := json.RawMessage(`{"run_id":"0193ad10-0000-7000-8000-0000000000aa","command_seq":1,"id":"0193ad10-0000-7000-8000-0000000000bb","kind":"steer","payload":{}}`)
+	command := json.RawMessage(`{"run_id":"0193ad10-0000-7000-8000-0000000000aa","command_seq":1,"id":"0193ad10-0000-7000-8000-0000000000bb","kind":"steer","covered_room_seq":1,"payload":{"body":"steer","target_agent_profile":"default","target_turn_id":"turn-1","source_event_seq":1,"relayed_by_user_id":"0193ad10-0000-7000-8000-000000000044"}}`)
 	if err := relay.ApplyCommand(context.Background(), command); err != nil {
 		t.Fatalf("apply command: %v", err)
 	}
@@ -345,7 +363,7 @@ func TestConcurrentCommandLoserPreservesLiveWinnerAdmittedRow(t *testing.T) {
 
 	runID := "0193ad10-0000-7000-8000-0000000000aa"
 	cmdID := "0193ad10-0000-7000-8000-0000000000bb"
-	raw := json.RawMessage(`{"run_id":"` + runID + `","command_seq":1,"id":"` + cmdID + `","kind":"steer","payload":{}}`)
+	raw := json.RawMessage(`{"run_id":"` + runID + `","command_seq":1,"id":"` + cmdID + `","kind":"steer","covered_room_seq":1,"payload":{"body":"steer","target_agent_profile":"default","target_turn_id":"turn-1","source_event_seq":1,"relayed_by_user_id":"0193ad10-0000-7000-8000-000000000044"}}`)
 
 	winnerDone := make(chan error, 1)
 	go func() { winnerDone <- relay.ApplyCommand(context.Background(), raw) }()
@@ -412,10 +430,22 @@ func TestLiveFrameStrictDraft7RejectsExtraAndInvalidFields(t *testing.T) {
 		"schema_version":    "symmetry.v2.workroom_join",
 		"mode":              "delta",
 		"workroom_id":       "0193ad10-0000-7000-8000-000000000001",
-		"cut_seq":           3,
+		"room_seq":          3,
+		"state_version":     5,
 		"redaction_version": 0,
 		"active_turns":      []any{},
 		"events":            []any{},
+		"projection": map[string]any{
+			"state_version":     5,
+			"driver":            nil,
+			"worktree_claim":    nil,
+			"active_runs":       []any{},
+			"gdd_stage":         nil,
+			"plan":              []any{},
+			"diff":              nil,
+			"pending_approvals": []any{},
+			"latest_switch":     nil,
+		},
 	})
 	if err := r2.ApplyPull(context.Background(), staleDelta); err != nil {
 		t.Fatalf("ApplyPull stale delta: %v", err)
@@ -425,97 +455,112 @@ func TestLiveFrameStrictDraft7RejectsExtraAndInvalidFields(t *testing.T) {
 	}
 }
 
-// P2-03 & P1-06: Verify receiver honors explicit post-reconnect reset/producer_incarnation
-// without dropping chunks, and quarantine purges queued unexecuted commands!
-func TestChunkResetMarkerAndQuarantineCommandQueuePurge(t *testing.T) {
-	sink := &fakeSink{}
-	relay := NewRelay("0193ad10-0000-7000-8000-000000000001", &fakeCursorStore{}, sink)
+// P1-06: Verify steer receipt replay, HTTP steer settlement, and quarantine command queue purge.
+func TestSteerReceiptReplayAndQuarantineCommandQueuePurge(t *testing.T) {
 	runUUID := "0193ad10-0000-7000-8000-0000000000aa"
-	if err := relay.ApplyJoin(context.Background(), joinSnapshot(t, 0, []Turn{{RunID: runUUID, TurnID: "turn-1"}}, nil)); err != nil {
-		t.Fatalf("apply snapshot: %v", err)
-	}
-	for seq := 1; seq <= 3; seq++ {
-		chunk := json.RawMessage(`{"run_id":"` + runUUID + `","turn_id":"turn-1","chunk_seq":` + itoa(int64(seq)) + `,"text":"p","producer_incarnation":1,"reset":false}`)
-		if err := relay.ApplyChunk(context.Background(), chunk); err != nil {
-			t.Fatalf("chunk %d: %v", seq, err)
-		}
-	}
-	// Reconnected producer resets at chunk_seq=1 with incarnation=2 & reset=true: MUST be accepted!
-	resetChunk := json.RawMessage(`{"run_id":"` + runUUID + `","turn_id":"turn-1","chunk_seq":1,"text":"fresh","producer_incarnation":2,"reset":true}`)
-	if err := relay.ApplyChunk(context.Background(), resetChunk); err != nil {
-		t.Fatalf("reset chunk err = %v", err)
-	}
-	if len(sink.chunks) != 4 || sink.chunks[3] != 1 {
-		t.Fatalf("expected reset chunk 1 to be delivered, got %v", sink.chunks)
-	}
-	// Advance incarnation 2 to seq 2, then send stale/duplicate reset with incarnation <= 2:
-	// MUST be ignored without resetting the watermark (P2-03)!
-	if err := relay.ApplyChunk(context.Background(), json.RawMessage(`{"run_id":"`+runUUID+`","turn_id":"turn-1","chunk_seq":2,"text":"p2","producer_incarnation":2,"reset":false}`)); err != nil {
-		t.Fatalf("inc 2 seq 2 err = %v", err)
-	}
-	if err := relay.ApplyChunk(context.Background(), json.RawMessage(`{"run_id":"`+runUUID+`","turn_id":"turn-1","chunk_seq":1,"text":"stale-reset","producer_incarnation":2,"reset":true}`)); err != nil {
-		t.Fatalf("duplicate reset err = %v", err)
-	}
-	if len(sink.chunks) != 5 {
-		t.Fatalf("stale/duplicate reset was delivered: %v", sink.chunks)
-	}
-	// Next sequential chunk on incarnation 2 (seq 3) MUST still succeed (watermark was not reset)!
-	if err := relay.ApplyChunk(context.Background(), json.RawMessage(`{"run_id":"`+runUUID+`","turn_id":"turn-1","chunk_seq":3,"text":"p3","producer_incarnation":2,"reset":false}`)); err != nil {
-		t.Fatalf("inc 2 seq 3 after ignored stale reset err = %v", err)
-	}
-
-	// P1-03 & P1-06: Verify SQLite store persists applied_in_turn_id for lost-ACK replay AND
-	// durable quarantine tombstones reject dequeued commands referencing a redacted seq!
+	// P1-03 & P1-06: Verify SQLite store reconciles steer receipts, steer settles over HTTP,
+	// lost-ACK replays are idempotent, and durable quarantine tombstones reject dequeued commands!
 	dbStore, err := state.Open(filepath.Join(t.TempDir(), "relay-r5.db"))
 	if err != nil {
 		t.Fatalf("open dbStore: %v", err)
 	}
 	defer dbStore.Close()
 	r5Relay := NewRelay("0193ad10-0000-7000-8000-000000000001", dbStore, &fakeSink{})
-	var ackTurns []string
+	const (
+		claimID = "0193ad10-0000-7000-8000-0000000000cc"
+		source  = "0193ad10-0000-7000-8000-000000000044"
+	)
+	r5Relay.SetRunFenceLookup(func(id string) (string, int64, int64, bool) {
+		if id == runUUID {
+			return claimID, 2, 5, true
+		}
+		return "", 0, 0, false
+	})
+	var deliveryAcks []string
+	var settlementOutcomes []string
+	var settlements []SteerSettlement
 	r5Relay.SetCommandResultHandler(func(_ context.Context, _ Command) (string, error) {
 		return "turn-verified-99", nil
 	})
-	r5Relay.SetTurnOutcomeCommandAcknowledger(func(_ context.Context, _ Command, outcome, appliedTurnID string) error {
-		ackTurns = append(ackTurns, outcome+":"+appliedTurnID)
+	r5Relay.SetCommandAcknowledger(func(_ context.Context, command Command) error {
+		deliveryAcks = append(deliveryAcks, command.ID)
 		return nil
 	})
-	steerCmd := json.RawMessage(`{"id":"0193ad10-0000-7000-8000-0000000000c1","run_id":"` + runUUID + `","command_seq":1,"kind":"steer","covered_room_seq":3,"payload":{}}`)
+	r5Relay.SetSteerSettler(func(_ context.Context, outcome string, settlement SteerSettlement) error {
+		settlementOutcomes = append(settlementOutcomes, outcome)
+		settlements = append(settlements, settlement)
+		return nil
+	})
+	steerCmd := json.RawMessage(`{"id":"0193ad10-0000-7000-8000-0000000000c1","run_id":"` + runUUID + `","command_seq":1,"kind":"steer","covered_room_seq":3,"payload":{"body":"steer","target_agent_profile":"default","target_turn_id":"turn-target-1","source_event_seq":1,"relayed_by_user_id":"` + source + `"}}`)
 	if err := r5Relay.ApplyCommand(context.Background(), steerCmd); err != nil {
 		t.Fatalf("apply steer 1: %v", err)
 	}
-	// Replay the same command (simulating lost ACK reconnect): MUST replay exact applied_in_turn_id!
-	// P1-03: Even AFTER the owning child exits (ownsRun returns false!), historical terminal
-	// receipt replay MUST still replay the persisted `applied_in_turn_id`!
+	if len(deliveryAcks) != 1 || len(settlements) != 1 {
+		t.Fatalf("applied steer: acks=%v settlements=%+v", deliveryAcks, settlements)
+	}
+	if settlementOutcomes[0] != "applied" {
+		t.Fatalf("applied wire outcome = %q, want applied", settlementOutcomes[0])
+	}
+	if settlementOutcomes[0] != SteerOutcomeApplied || settlements[0].RunID != runUUID || settlements[0].CommandID != "0193ad10-0000-7000-8000-0000000000c1" ||
+		settlements[0].TurnID != "turn-verified-99" || settlements[0].CoveredRoomSeq != 3 ||
+		settlements[0].ClaimID != claimID || settlements[0].Generation != 2 || settlements[0].RuntimeEpoch != 5 {
+		t.Fatalf("applied settlement = %+v", settlements[0])
+	}
+	// Replay the same command (simulating lost ACK reconnect): delivery ack and HTTP applied
+	// settlement replay idempotently from the persisted terminal receipt.
 	r5Relay.SetCommandOwnershipChecker(func(string) bool { return false })
 	if err := r5Relay.ApplyCommand(context.Background(), steerCmd); err != nil {
 		t.Fatalf("replay steer 1: %v", err)
 	}
-	if len(ackTurns) != 2 || ackTurns[0] != "applied:turn-verified-99" || ackTurns[1] != "applied:turn-verified-99" {
-		t.Fatalf("expected persisted applied_in_turn_id on replay, got %v", ackTurns)
+	if len(deliveryAcks) != 2 || len(settlements) != 2 || settlements[1] != settlements[0] || settlementOutcomes[1] != SteerOutcomeApplied {
+		t.Fatalf("replay did not reproduce applied settlement: acks=%v settlements=%+v", deliveryAcks, settlements)
 	}
 	r5Relay.SetCommandOwnershipChecker(func(string) bool { return true })
 
-	// P1-03: Transport loss / EOF after writing steer MUST be classified as `unknown`, NEVER `rejected`!
+	// P1-03: Transport loss / EOF after writing steer MUST settle unknown, NEVER not_applied_proven!
 	r5Relay.SetCommandResultHandler(func(_ context.Context, _ Command) (string, error) {
 		return "", ErrTransportUncertain
 	})
-	uncertainCmd := json.RawMessage(`{"id":"0193ad10-0000-7000-8000-0000000000c9","run_id":"` + runUUID + `","command_seq":9,"kind":"steer","covered_room_seq":3,"payload":{}}`)
+	uncertainCmd := json.RawMessage(`{"id":"0193ad10-0000-7000-8000-0000000000c9","run_id":"` + runUUID + `","command_seq":9,"kind":"steer","covered_room_seq":3,"payload":{"body":"steer","target_agent_profile":"default","target_turn_id":"turn-target-9","source_event_seq":1,"relayed_by_user_id":"` + source + `"}}`)
 	_ = r5Relay.ApplyCommand(context.Background(), uncertainCmd)
-	if len(ackTurns) != 3 || ackTurns[2] != "unknown:" {
-		t.Fatalf("expected transport loss after write to ACK unknown, got %v", ackTurns)
+	if len(deliveryAcks) != 3 || len(settlements) != 3 {
+		t.Fatalf("unknown steer: acks=%v settlements=%+v", deliveryAcks, settlements)
+	}
+	if settlementOutcomes[2] != "unknown" {
+		t.Fatalf("uncertain wire outcome = %q, want unknown", settlementOutcomes[2])
+	}
+	if settlementOutcomes[2] != SteerOutcomeUnknown || settlements[2].TurnID != "turn-target-9" || settlements[2].CommandID != "0193ad10-0000-7000-8000-0000000000c9" {
+		t.Fatalf("unknown settlement = %+v", settlements[2])
+	}
+
+	// A definite execution error settles `not_applied_proven` and still sends the delivery ack.
+	r5Relay.SetCommandResultHandler(func(_ context.Context, _ Command) (string, error) {
+		return "", errors.New("turn does not support steer")
+	})
+	rejectedCmd := json.RawMessage(`{"id":"0193ad10-0000-7000-8000-0000000000ca","run_id":"` + runUUID + `","command_seq":10,"kind":"steer","covered_room_seq":3,"payload":{"body":"steer","target_agent_profile":"default","target_turn_id":"turn-target-10","source_event_seq":1,"relayed_by_user_id":"` + source + `"}}`)
+	if err := r5Relay.ApplyCommand(context.Background(), rejectedCmd); err == nil {
+		t.Fatal("expected definite steer execution error")
+	}
+	if len(deliveryAcks) != 4 || len(settlements) != 4 {
+		t.Fatalf("not-applied steer: acks=%v settlements=%+v", deliveryAcks, settlements)
+	}
+	if settlementOutcomes[3] != "not_applied_proven" {
+		t.Fatalf("not-applied wire outcome = %q, want not_applied_proven", settlementOutcomes[3])
+	}
+	if settlementOutcomes[3] != SteerOutcomeNotApplied || settlements[3].TurnID != "turn-target-10" || settlements[3].CommandID != "0193ad10-0000-7000-8000-0000000000ca" {
+		t.Fatalf("not-applied settlement = %+v", settlements[3])
 	}
 
 	// Persist a durable quarantine tombstone for seq 12 and verify a dequeued command for seq 12 is rejected!
 	if err := dbStore.RecordQuarantineTombstone(context.Background(), "0193ad10-0000-7000-8000-000000000001", 12, "0193ad11-0000-7000-8000-000000000012"); err != nil {
 		t.Fatalf("record tombstone: %v", err)
 	}
-	quarantinedCmd := json.RawMessage(`{"id":"0193ad10-0000-7000-8000-0000000000c2","run_id":"` + runUUID + `","command_seq":2,"kind":"steer","covered_room_seq":12,"payload":{"body":"secret"}}`)
+	quarantinedCmd := json.RawMessage(`{"id":"0193ad10-0000-7000-8000-0000000000c2","run_id":"` + runUUID + `","command_seq":2,"kind":"steer","covered_room_seq":12,"payload":{"body":"secret","target_agent_profile":"default","target_turn_id":"turn-target-2","source_event_seq":1,"relayed_by_user_id":"` + source + `"}}`)
 	if err := r5Relay.ApplyCommand(context.Background(), quarantinedCmd); err != nil {
 		t.Fatalf("apply quarantined cmd: %v", err)
 	}
-	if len(ackTurns) != 3 {
-		t.Fatalf("quarantined command executed despite durable SQLite tombstone: acks=%v", ackTurns)
+	if len(deliveryAcks) != 4 || len(settlements) != 4 {
+		t.Fatalf("quarantined command executed despite durable SQLite tombstone: acks=%v settlements=%+v", deliveryAcks, settlements)
 	}
 
 	// P1-06: Quarantine purge drops queued unexecuted commands referencing the redacted seq!
@@ -530,12 +575,19 @@ func TestChunkResetMarkerAndQuarantineCommandQueuePurge(t *testing.T) {
 	if !ok || !json.Valid(item) || string(item) == "" {
 		t.Fatalf("expected surviving seq 8 command, got ok=%v item=%s", ok, string(item))
 	}
+	var surviving Command
+	if err := json.Unmarshal(item, &surviving); err != nil {
+		t.Fatalf("decode surviving command: %v", err)
+	}
+	if surviving.ID != "0193ad10-0000-7000-8000-0000000000b2" || surviving.CoveredSeq == nil || *surviving.CoveredSeq != 8 {
+		t.Fatalf("incorrect command survived quarantine purge: %s", item)
+	}
 }
 
 func TestRelayTurnEndedClearsActiveTurnAndChunkMarks(t *testing.T) {
 	sink := &fakeSink{}
 	relay := NewRelay("room-1", &fakeCursorStore{}, sink)
-	started := json.RawMessage(`{"run_id":"0193ad10-0000-7000-8000-0000000000aa","turn_id":"turn-1"}`)
+	started := json.RawMessage(`{"run_id":"0193ad10-0000-7000-8000-0000000000aa","turn_id":"turn-1","room_seq":0,"state_version":0,"redaction_version":0}`)
 	if err := relay.TurnStarted(context.Background(), started); err != nil {
 		t.Fatalf("turn started: %v", err)
 	}
@@ -589,7 +641,7 @@ func TestRelayPersistsCommandFenceAtomicallyWithAdmission(t *testing.T) {
 		return errors.New("simulated crash before ack")
 	})
 
-	payload := json.RawMessage(`{"id":"` + cmdID + `","run_id":"` + runID + `","command_seq":1,"kind":"steer","payload":{"body":"hi"}}`)
+	payload := json.RawMessage(`{"id":"` + cmdID + `","run_id":"` + runID + `","command_seq":1,"kind":"steer","covered_room_seq":1,"payload":{"body":"hi","target_agent_profile":"default","target_turn_id":"turn-1","source_event_seq":1,"relayed_by_user_id":"0193ad10-0000-7000-8000-000000000044"}}`)
 	if err := relay.ApplyCommand(context.Background(), payload); err == nil {
 		t.Fatal("expected simulated ack error")
 	}

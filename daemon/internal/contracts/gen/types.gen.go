@@ -975,50 +975,6 @@ type RelayStageRequest struct {
 	TtlSeconds         *int64   `json:"ttl_seconds,omitempty"`
 }
 
-type RoomDiffProjection struct {
-	Branch       *string `json:"branch,omitempty"`
-	Head         string  `json:"head"`
-	Dirty        bool    `json:"dirty"`
-	ChangedPaths int64   `json:"changed_paths"`
-	ReportedAt   *string `json:"reported_at,omitempty"`
-	DiffStat     *string `json:"diff_stat,omitempty"`
-	PatchPreview *string `json:"patch_preview,omitempty"`
-}
-
-type RoomDiffUpdated struct {
-	TaskId            string             `json:"task_id"`
-	WorkroomId        string             `json:"workroom_id"`
-	WorktreeId        string             `json:"worktree_id"`
-	ProjectionVersion *int64             `json:"projection_version,omitempty"`
-	Diff              RoomDiffProjection `json:"diff"`
-}
-
-type RoomEvent struct {
-	SchemaVersion         string  `json:"schema_version"`
-	WorkroomId            string  `json:"workroom_id"`
-	Seq                   int64   `json:"seq"`
-	Id                    string  `json:"id"`
-	Kind                  string  `json:"kind"`
-	ThreadId              *string `json:"thread_id,omitempty"`
-	ClientMsgId           *string `json:"client_msg_id,omitempty"`
-	AuthorKind            string  `json:"author_kind"`
-	AuthorUserId          *string `json:"author_user_id,omitempty"`
-	AuthorAgentProfile    *string `json:"author_agent_profile,omitempty"`
-	SourceRunId           *string `json:"source_run_id,omitempty"`
-	SourceTurnId          *string `json:"source_turn_id,omitempty"`
-	ArchiveTurnId         *string `json:"archive_turn_id,omitempty"`
-	ArchiveSessionId      *string `json:"archive_session_id,omitempty"`
-	ArchiveIncarnationSeq *int64  `json:"archive_incarnation_seq,omitempty"`
-	ArchiveTurnSeq        *int64  `json:"archive_turn_seq,omitempty"`
-	IsQuarantined         *bool   `json:"is_quarantined,omitempty"`
-	Payload               any     `json:"payload"`
-	OccurredAt            string  `json:"occurred_at"`
-}
-
-type RoomGetSwitchRequest struct {
-	SwitchId string `json:"switch_id"`
-}
-
 type RoomHeldDraftRequest struct {
 	ClaimId                 string  `json:"claim_id"`
 	Generation              int64   `json:"generation"`
@@ -1056,17 +1012,19 @@ type RoomMessageRequest struct {
 }
 
 type RoomStateUpdated struct {
-	WorkroomId        string `json:"workroom_id"`
-	CutSeq            *int64 `json:"cut_seq,omitempty"`
-	ProjectionVersion *int64 `json:"projection_version,omitempty"`
-	WorktreeClaim     any    `json:"worktree_claim,omitempty"`
-	ActiveRuns        []any  `json:"active_runs,omitempty"`
-	ActiveTurns       []any  `json:"active_turns,omitempty"`
-	GddStage          any    `json:"gdd_stage,omitempty"`
-	Plan              []any  `json:"plan,omitempty"`
-	Diff              any    `json:"diff,omitempty"`
-	PendingApprovals  []any  `json:"pending_approvals,omitempty"`
-	LatestSwitch      any    `json:"latest_switch,omitempty"`
+	WorkroomId       string `json:"workroom_id"`
+	RoomSeq          int64  `json:"room_seq"`
+	StateVersion     int64  `json:"state_version"`
+	RedactionVersion int64  `json:"redaction_version"`
+	Driver           any    `json:"driver"`
+	WorktreeClaim    any    `json:"worktree_claim"`
+	ActiveRuns       []any  `json:"active_runs"`
+	ActiveTurns      []any  `json:"active_turns"`
+	GddStage         any    `json:"gdd_stage"`
+	Plan             []any  `json:"plan"`
+	Diff             any    `json:"diff"`
+	PendingApprovals []any  `json:"pending_approvals"`
+	LatestSwitch     any    `json:"latest_switch"`
 }
 
 type RunApprovalReceipt struct {
@@ -1089,35 +1047,14 @@ type RunChunk struct {
 	Text         string `json:"text"`
 }
 
-type RunCommand struct {
-	SchemaVersion  string `json:"schema_version"`
-	RunId          string `json:"run_id"`
-	CommandSeq     int64  `json:"command_seq"`
-	Kind           string `json:"kind"`
-	CoveredRoomSeq *int64 `json:"covered_room_seq,omitempty"`
-	Payload        any    `json:"payload"`
-}
-
 type RunCommandAck struct {
-	ClaimId         string  `json:"claim_id"`
-	Generation      int64   `json:"generation"`
-	RuntimeEpoch    int64   `json:"runtime_epoch"`
-	RunId           string  `json:"run_id"`
-	CommandId       string  `json:"command_id"`
-	CommandSeq      int64   `json:"command_seq"`
-	Outcome         *string `json:"outcome,omitempty"`
-	TurnId          *string `json:"turn_id,omitempty"`
-	AppliedInTurnId *string `json:"applied_in_turn_id,omitempty"`
-}
-
-type RunCommandFramePayload struct {
-	SchemaVersion  *string `json:"schema_version,omitempty"`
-	Id             string  `json:"id"`
-	RunId          string  `json:"run_id"`
-	CommandSeq     int64   `json:"command_seq"`
-	Kind           string  `json:"kind"`
-	CoveredRoomSeq *int64  `json:"covered_room_seq,omitempty"`
-	Payload        any     `json:"payload"`
+	ClaimId      string  `json:"claim_id"`
+	Generation   int64   `json:"generation"`
+	RuntimeEpoch int64   `json:"runtime_epoch"`
+	RunId        string  `json:"run_id"`
+	CommandId    string  `json:"command_id"`
+	CommandSeq   int64   `json:"command_seq"`
+	Outcome      *string `json:"outcome,omitempty"`
 }
 
 type RunDriverReceipt struct {
@@ -1132,12 +1069,12 @@ type RunDriverReceipt struct {
 }
 
 type RunFence struct {
-	RuntimeId    string `json:"runtime_id"`
-	RuntimeEpoch int64  `json:"runtime_epoch"`
 	RunId        string `json:"run_id"`
 	Generation   int64  `json:"generation"`
 	ClaimId      string `json:"claim_id"`
+	RuntimeEpoch int64  `json:"runtime_epoch"`
 	LeaseToken   string `json:"lease_token"`
+	InstanceId   string `json:"instance_id"`
 }
 
 type RunFenceFields struct {
@@ -1183,16 +1120,15 @@ type RunRoomMessageReceipt struct {
 }
 
 type RunStartTurnReceipt struct {
-	Replayed                   bool    `json:"replayed"`
-	RunId                      string  `json:"run_id"`
-	TurnId                     string  `json:"turn_id"`
-	ObservedRoomSeq            int64   `json:"observed_room_seq"`
-	Authorized                 *bool   `json:"authorized,omitempty"`
-	RedactionVersion           *int64  `json:"redaction_version,omitempty"`
-	DispatchedRedactionVersion *int64  `json:"dispatched_redaction_version,omitempty"`
-	DispatchedAt               *string `json:"dispatched_at,omitempty"`
-	CanonicalSeedJson          *string `json:"canonical_seed_json,omitempty"`
-	SeedSha256                 *string `json:"seed_sha256,omitempty"`
+	Replayed          bool   `json:"replayed"`
+	RunId             string `json:"run_id"`
+	TurnId            string `json:"turn_id"`
+	ObservedRoomSeq   int64  `json:"observed_room_seq"`
+	RoomSeq           int64  `json:"room_seq"`
+	StateVersion      int64  `json:"state_version"`
+	RedactionVersion  int64  `json:"redaction_version"`
+	CanonicalSeedJson string `json:"canonical_seed_json"`
+	SeedSha256        string `json:"seed_sha256"`
 }
 
 type RunSteerAppliedReceipt struct {
@@ -1200,24 +1136,22 @@ type RunSteerAppliedReceipt struct {
 	CommandId string `json:"command_id"`
 	Seq       int64  `json:"seq"`
 	Advanced  *bool  `json:"advanced,omitempty"`
-	Settled   string `json:"settled"`
+	Outcome   string `json:"outcome"`
 }
 
 type RunSteerUnappliedReceipt struct {
 	Replayed     bool   `json:"replayed"`
+	Outcome      string `json:"outcome"`
 	Disposition  string `json:"disposition"`
 	CommandState string `json:"command_state"`
 }
 
 type RunTokenDelta struct {
-	RunId               string `json:"run_id"`
-	TurnId              string `json:"turn_id"`
-	ChunkSeq            int64  `json:"chunk_seq"`
-	Text                string `json:"text"`
-	Tentative           *bool  `json:"tentative,omitempty"`
-	ProducerIncarnation *int64 `json:"producer_incarnation,omitempty"`
-	Reset               *bool  `json:"reset,omitempty"`
-	Invalidated         *bool  `json:"invalidated,omitempty"`
+	RunId     string `json:"run_id"`
+	TurnId    string `json:"turn_id"`
+	ChunkSeq  int64  `json:"chunk_seq"`
+	Text      string `json:"text"`
+	Tentative *bool  `json:"tentative,omitempty"`
 }
 
 type RunTurnEnded struct {
@@ -1226,19 +1160,12 @@ type RunTurnEnded struct {
 	Outcome string `json:"outcome"`
 }
 
-type RunTurnStarted struct {
-	ClaimId           string `json:"claim_id"`
-	Generation        int64  `json:"generation"`
-	RuntimeEpoch      int64  `json:"runtime_epoch"`
-	RunId             string `json:"run_id"`
-	TurnId            string `json:"turn_id"`
-	ProjectionVersion *int64 `json:"projection_version,omitempty"`
-}
-
 type RunTurnStartedBroadcast struct {
-	RunId             string `json:"run_id"`
-	TurnId            string `json:"turn_id"`
-	ProjectionVersion *int64 `json:"projection_version,omitempty"`
+	RunId            string `json:"run_id"`
+	TurnId           string `json:"turn_id"`
+	RoomSeq          int64  `json:"room_seq"`
+	StateVersion     int64  `json:"state_version"`
+	RedactionVersion int64  `json:"redaction_version"`
 }
 
 type SessionCheckinRequest struct {
@@ -1252,9 +1179,7 @@ type StartTurnRequest struct {
 	TurnId           string  `json:"turn_id"`
 	SteerMode        *string `json:"steer_mode,omitempty"`
 	SeedRoomSeq      *int64  `json:"seed_room_seq,omitempty"`
-	SeedReceipt      any     `json:"seed_receipt,omitempty"`
 	RedactionVersion int64   `json:"redaction_version"`
-	DispatchOnly     *bool   `json:"dispatch_only,omitempty"`
 }
 
 type SteerAppliedRequest struct {
@@ -1433,6 +1358,18 @@ type WorkroomApprovalReply struct {
 	Command    any    `json:"command,omitempty"`
 }
 
+type WorkroomChunkReply struct {
+	Accepted bool   `json:"accepted"`
+	RunId    string `json:"run_id"`
+	TurnId   string `json:"turn_id"`
+	ChunkSeq int64  `json:"chunk_seq"`
+}
+
+type WorkroomCommandAckReply struct {
+	Accepted  bool   `json:"accepted"`
+	CommandId string `json:"command_id"`
+}
+
 type WorkroomCommandList struct {
 	Commands []any `json:"commands"`
 }
@@ -1468,13 +1405,13 @@ type WorkroomJoinRequest struct {
 }
 
 type WorkroomMutationAck struct {
-	Seq          int64   `json:"seq"`
-	EventId      *string `json:"event_id,omitempty"`
-	ClientMsgId  *string `json:"client_msg_id,omitempty"`
-	Replayed     bool    `json:"replayed"`
-	Dispositions any     `json:"dispositions,omitempty"`
-	EpochId      *int64  `json:"epoch_id,omitempty"`
-	RoomSeq      *int64  `json:"room_seq,omitempty"`
+	Seq          int64          `json:"seq"`
+	EventId      *string        `json:"event_id,omitempty"`
+	ClientMsgId  *string        `json:"client_msg_id,omitempty"`
+	Replayed     bool           `json:"replayed"`
+	Dispositions map[string]any `json:"dispositions,omitempty"`
+	EpochId      *int64         `json:"epoch_id,omitempty"`
+	RoomSeq      *int64         `json:"room_seq,omitempty"`
 }
 
 type WorkroomPlanReply struct {
@@ -1575,10 +1512,6 @@ type WorkroomSwitchHandoff struct {
 	Plan            []string `json:"plan"`
 	TailTurns       []string `json:"tail_turns"`
 	State           string   `json:"state"`
-}
-
-type WorkroomSwitchLookup struct {
-	Switch any `json:"switch"`
 }
 
 type WorkroomSwitchResumedReceipt struct {

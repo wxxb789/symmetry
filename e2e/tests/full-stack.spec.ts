@@ -4,6 +4,7 @@ import { assertUuid, check } from "../assert.ts";
 import { REPLY_MARKER, SYNTHETIC_SECRET } from "../config.ts";
 import type { E2eStack, WorktreeRegistration } from "../stack.ts";
 import { journeyDriverHandoff } from "./collaboration.spec.ts";
+import { PROTOCOL_VERSION } from "./protocol.ts";
 import {
   ACTION_TIMEOUT_MS,
   attemptSignIn,
@@ -52,7 +53,7 @@ async function journeyAuthAndPolicy(stack: E2eStack, browser: Browser, alice: Br
   check(aliceAttempt.status === 201, `Alice's PKCE sign-in answered ${String(aliceAttempt.status)}: ${JSON.stringify(aliceAttempt.body)}`);
   await alice.page.waitForURL((url) => url.pathname === "/portal/workrooms", { timeout: ACTION_TIMEOUT_MS });
   await expectSessionCookie(alice, stack, true);
-  const protoHeaders = { "x-symmetry-protocol-version": "2.0.0" };
+  const protoHeaders = { "x-symmetry-protocol-version": PROTOCOL_VERSION };
   const csrfPayload = parseJsonRecord(await (await alice.page.request.get(`${stack.origin}/portal/api/session`, { headers: protoHeaders })).text());
   check(typeof csrfPayload["csrf_token"] === "string" && csrfPayload["csrf_token"] !== "", "the portal session exposes no CSRF token");
 
@@ -129,7 +130,7 @@ async function journeyWorkroomTurn(stack: E2eStack, alice: BrowserSession, regis
   const dom = await page.content();
   check(!dom.includes(SYNTHETIC_SECRET), "the synthetic credential reached the browser DOM");
   const eventsResponse = await page.request.get(`${stack.origin}/api/v2/workrooms/${workroomId}/events?limit=500`, {
-    headers: { "x-symmetry-protocol-version": "2.0.0" },
+    headers: { "x-symmetry-protocol-version": PROTOCOL_VERSION },
   });
   check(eventsResponse.ok(), `room events API answered ${String(eventsResponse.status())}`);
   const events = await eventsResponse.text();

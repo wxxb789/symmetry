@@ -402,7 +402,7 @@ describe("AppShell live fleet presence and navigation summary refresh", () => {
     await settle(100);
 
     expect(channelSpy).toHaveBeenCalledTimes(1);
-    expect(channelSpy).toHaveBeenCalledWith("fleet:team-live-1", { protocol_version: "2.0.0" });
+    expect(channelSpy).toHaveBeenCalledWith("fleet:team-live-1", { protocol_version: "2.1.0" });
     expect(document.body.textContent).toContain("Core · 1 online");
 
     const onPresenceState = handlers.get("presence_state");

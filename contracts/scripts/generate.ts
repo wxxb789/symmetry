@@ -29,7 +29,7 @@ import { generateValidatorIndex, generateValidatorSources } from "./lib/validato
 const TSP_CLI = path.join(ROOT_DIR, "node_modules", "@typespec", "compiler", "cmd", "tsp.js");
 const OPENAPI_TYPES = path.join(CONTRACTS_DIR, "tooling", "openapi-types.ts");
 const ID_BASE = "https://symmetry.dev/contracts/generated/schemas";
-const PROTOCOL_VERSION = "2.0.0";
+const PROTOCOL_VERSION = "2.1.0";
 const LEGACY_SCHEMAS = [
   "archive-ingest-request",
   "archive-ingest-response",
@@ -137,6 +137,45 @@ const cleanStale = (directory: string, expected: Set<string>, check: boolean, dr
 
 const json = (value: unknown): string => `${JSON.stringify(value, null, 2)}\n`;
 
+const wireErrorContextSchema = (schemas: Map<string, JsonRecord>): JsonRecord => {
+  const wireError = schemas.get("wire-error");
+  const defs = isRecord(wireError) && isRecord(wireError["$defs"]) ? wireError["$defs"] : null;
+  const context = defs !== null && isRecord(defs["WireErrorContext"]) ? defs["WireErrorContext"] : null;
+  if (context === null) throw new Error("wire-error schema declares no WireErrorContext");
+  return context;
+};
+
+const tsWireErrorType = (schema: unknown): string => {
+  if (!isRecord(schema)) throw new Error("WireErrorContext property without a schema");
+  if (typeof schema["$ref"] === "string") {
+    const target = (schema["$ref"].split("/").pop() ?? "").replace(/\.schema\.json$/, "");
+    if (target === "uuid") return "string";
+    if (target === "RecordString") return "Record<string, string>";
+    throw new Error(`unsupported WireErrorContext reference ${schema["$ref"]}`);
+  }
+  const options = Array.isArray(schema["anyOf"]) ? schema["anyOf"] : null;
+  if (options !== null) {
+    const nonNull = options.filter((option) => !(isRecord(option) && option["type"] === "null"));
+    return nonNull.map((option) => tsWireErrorType(option)).join(" | ");
+  }
+  const type = schema["type"];
+  if (type === "string") return "string";
+  if (type === "integer" || type === "number") return "number";
+  if (type === "boolean") return "boolean";
+  if (type === "array") return `ReadonlyArray<${tsWireErrorType(schema["items"])}>`;
+  throw new Error(`unsupported WireErrorContext property type ${JSON.stringify(type)}`);
+};
+
+const tsWireErrorContext = (context: JsonRecord): string => {
+  const properties = isRecord(context["properties"]) ? context["properties"] : {};
+  const required = new Set(Array.isArray(context["required"]) ? context["required"] : []);
+  const fields = Object.entries(properties).map(
+    ([name, child]) => `  ${name}${required.has(name) ? "" : "?"}: ${tsWireErrorType(child)};`,
+  );
+  if (fields.length === 0) throw new Error("WireErrorContext declares no properties");
+  return `export interface WireErrorContext {\n${fields.join("\n")}\n}\n`;
+};
+
 const build = (): Map<string, string> => {
   const temporary = fs.mkdtempSync(path.join(os.tmpdir(), "symmetry-tsp-"));
   try {
@@ -224,11 +263,12 @@ export type RetryDisposition = (typeof RETRY_DISPOSITIONS)[number];
 export const ERROR_RETRY = ${JSON.stringify(errorCatalog.codes, null, 2)} as const satisfies Record<string, RetryDisposition>;
 export type ErrorCode = keyof typeof ERROR_RETRY;
 
+${tsWireErrorContext(wireErrorContextSchema(normalized))}
 export interface WireError {
   error: ErrorCode;
   retry: RetryDisposition;
   detail?: string;
-  context?: Record<string, unknown>;
+  context?: WireErrorContext;
 }
 `;
     outputs.set(path.join(GENERATED_TS_DIR, "errors.ts"), errorsTs);
@@ -241,7 +281,7 @@ export interface WireError {
     expectOk("openapi-typescript", typesScript);
     outputs.set(path.join(GENERATED_TS_DIR, "openapi.d.ts"), fs.readFileSync(typesOutput, "utf8"));
 
-    for (const go of generateGoSources(manifest, errorCatalog, normalized)) {
+    for (const go of generateGoSources(manifest, errorCatalog, normalized, wireErrorContextSchema(normalized))) {
       outputs.set(path.join(GENERATED_GO_DIR, go.name), go.source);
     }
     return outputs;

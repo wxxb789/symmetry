@@ -96,8 +96,8 @@ func (w *scrubStreamWriter) Finish() ([]byte, error) {
 //   - Streams all human/reply lines strictly through Goal 0012's in-memory streaming scrubber (P1-06),
 //   - Captures adapter-observed mutating tool invocations ONLY for KNOWN native harness adapters
 //     with verified start+end turn framing and daemon-side mutating-tool classification (P1-11),
-//   - Bridges native approval prompts with pre-registered deterministic client UUIDs gated behind
-//     `turnReadyCh` so startup/registration races NEVER drop decisions (P1-08),
+//   - Bridges native approval prompts with client-generated UUIDs reused on retries;
+//     registration waits for the live turn to be ready (P1-08),
 //   - Delivers canonical seed frames and turn-bound steer frames over child stdin (P1-03).
 type supervisedTurnBridge struct {
 	mu                   sync.Mutex
@@ -191,8 +191,6 @@ func newSupervisedTurnBridge(
 	}, nil
 }
 
-// BindExpectedSeed registers the authoritative `(seed_room_seq, seed_sha256)` expected on
-// adapter/child consumption acknowledgement before StartTurn (P1-03).
 func (b *supervisedTurnBridge) BindFence(claimID string, generation, runtimeEpoch int64) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -201,6 +199,8 @@ func (b *supervisedTurnBridge) BindFence(claimID string, generation, runtimeEpoc
 	b.runtimeEpoch = runtimeEpoch
 }
 
+// BindExpectedSeed records the committed seed cut from StartTurn for checking
+// the child's seed-consumption evidence.
 func (b *supervisedTurnBridge) BindExpectedSeed(seedRoomSeq int64, seedSHA string) {
 	b.mu.Lock()
 	b.seedRoomSeq = seedRoomSeq
@@ -232,8 +232,8 @@ func (b *supervisedTurnBridge) WaitSeedConsumed(ctx context.Context, timeout tim
 	}
 }
 
-// SignalTurnReady unblocks pending approval registrations once StartTurn has committed
-// active_turn_id on Control and the live prompt consumer is registered (P1-08).
+// SignalTurnReady allows approval registration after the prompt consumer is
+// installed and the child has proved consumption of the committed seed.
 func (b *supervisedTurnBridge) SignalTurnReady() {
 	b.turnReadyOnce.Do(func() {
 		close(b.turnReadyCh)
@@ -341,7 +341,6 @@ func (b *supervisedTurnBridge) tryHandleAdapterEvent(ctx context.Context, line [
 	}
 	evRunID := strings.TrimSpace(ev.RunID)
 	evTurnID := strings.TrimSpace(ev.TurnID)
-	// P1-11: Reject any symmetry_event carrying a mismatched run_id or turn_id!
 	if (evRunID != "" && evRunID != b.runID) || (evTurnID != "" && evTurnID != b.turnID) {
 		return true
 	}
@@ -391,12 +390,10 @@ func (b *supervisedTurnBridge) tryHandleAdapterEvent(ctx context.Context, line [
 		if ev.ApprovalRequestID == "" || b.sink == nil {
 			return true
 		}
-		nativeID := ev.ApprovalRequestID
-		// P1-08: Pre-register a deterministic client-generated UUID BEFORE the HTTP POST
-		// and gate registration on turnReadyCh so startup and immediate broadcast races
-		// NEVER drop or reject a driver decision!
+		// Control can broadcast a decision as soon as the POST commits. Register
+		// its listener first and reuse this ID across any retry.
 		controlApprovalID := newDeterministicApprovalUUID()
-		go b.registerAndBridgeApproval(ctx, controlApprovalID, nativeID, ev.Tool, ev.Payload)
+		go b.registerAndBridgeApproval(ctx, controlApprovalID, ev.ApprovalRequestID, ev.Tool, ev.Payload)
 		return true
 
 	case "approval_ack":
@@ -464,21 +461,28 @@ func (b *supervisedTurnBridge) registerAndBridgeApproval(
 	b.mu.Unlock()
 
 	if b.rt != nil && b.rt.client != nil && b.runToken != "" {
-		promptPayload := map[string]any{"native_prompt_id": nativeID}
-		if tool != "" {
-			promptPayload["tool"] = tool
+		promptPayload := boundedApprovalPayload(tool, payload)
+		rawP, mErr := json.Marshal(promptPayload)
+		if mErr != nil {
+			b.failApprovalRegistration(nativeID, controlApprovalID, confirmCh, ackCh, fmt.Errorf("encode approval payload: %w", mErr))
+			return
 		}
-		for k, v := range payload {
-			promptPayload[k] = v
+		scrubbedP, sErr := b.rt.scrubStructured(rawP)
+		if sErr != nil {
+			b.failApprovalRegistration(nativeID, controlApprovalID, confirmCh, ackCh, fmt.Errorf("scrub approval payload: %w", sErr))
+			return
 		}
-		if rawP, mErr := json.Marshal(promptPayload); mErr == nil {
-			if scrubbedP, sErr := b.rt.scrubStructured(rawP); sErr == nil {
-				var cleanMap map[string]any
-				if json.Unmarshal(scrubbedP, &cleanMap) == nil {
-					promptPayload = cleanMap
-				}
-			}
+		var cleanPayload control.ApprovalPayload
+		if uErr := json.Unmarshal(scrubbedP, &cleanPayload); uErr != nil {
+			b.failApprovalRegistration(nativeID, controlApprovalID, confirmCh, ackCh, fmt.Errorf("decode scrubbed approval payload: %w", uErr))
+			return
 		}
+		promptPayload = boundedApprovalPayload("", map[string]any{
+			"tool_name": cleanPayload.ToolName,
+			"tool":      cleanPayload.Tool,
+			"command":   cleanPayload.Command,
+			"summary":   cleanPayload.Summary,
+		})
 		receipt, reqErr := b.rt.client.RequestApproval(ctx, b.runToken, b.runID, control.ApprovalRequestBody{
 			ClaimID:      b.claimID,
 			Generation:   b.generation,
@@ -537,18 +541,7 @@ func (b *supervisedTurnBridge) registerAndBridgeApproval(
 				return
 			}
 			// Definite Control 4xx rejection: prompt was NOT created on Control.
-			b.sink.UnregisterPendingApproval(b.runID, controlApprovalID)
-			b.mu.Lock()
-			delete(b.approvalConfirmChs, nativeID)
-			b.approvalErrs = append(b.approvalErrs, fmt.Errorf("register approval %s on Control: %w", nativeID, reqErr))
-			b.mu.Unlock()
-			_ = b.writeControlFrame(map[string]any{
-				"symmetry_control":    "approve_tool",
-				"approval_request_id": nativeID,
-				"control_approval_id": controlApprovalID,
-				"decision":            "rejected",
-				"error":               reqErr.Error(),
-			})
+			b.rejectApproval(nativeID, controlApprovalID, reqErr.Error(), fmt.Errorf("register approval %s on Control: %w", nativeID, reqErr))
 			return
 		}
 		// P1-08: If an idempotent retry returns an already-resolved decision (`approved` / `rejected`)
@@ -566,17 +559,7 @@ func (b *supervisedTurnBridge) registerAndBridgeApproval(
 			return
 		}
 		if resolvedStatus == "expired" {
-			b.sink.UnregisterPendingApproval(b.runID, controlApprovalID)
-			b.mu.Lock()
-			delete(b.approvalConfirmChs, nativeID)
-			b.mu.Unlock()
-			_ = b.writeControlFrame(map[string]any{
-				"symmetry_control":    "approve_tool",
-				"approval_request_id": nativeID,
-				"control_approval_id": controlApprovalID,
-				"decision":            "rejected",
-				"error":               "approval_expired",
-			})
+			b.rejectApproval(nativeID, controlApprovalID, "approval_expired", nil)
 			return
 		}
 		if receipt.ApprovalID != "" && receipt.ApprovalID != controlApprovalID {
@@ -597,8 +580,68 @@ func (b *supervisedTurnBridge) registerAndBridgeApproval(
 	b.bridgeApprovalDecision(ctx, controlApprovalID, nativeID, decisionCh, ackCh, confirmCh)
 }
 
-// newDeterministicApprovalUUID generates a genuine RFC 4122 v4 UUID (`xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx`)
-// that passes `Ecto.UUID.cast` on Control (P1-08).
+func (b *supervisedTurnBridge) rejectApproval(nativeID, controlApprovalID, message string, registrationErr error) {
+	b.sink.UnregisterPendingApproval(b.runID, controlApprovalID)
+	b.mu.Lock()
+	delete(b.approvalConfirmChs, nativeID)
+	if registrationErr != nil {
+		b.approvalErrs = append(b.approvalErrs, registrationErr)
+	}
+	b.mu.Unlock()
+	_ = b.writeControlFrame(map[string]any{
+		"symmetry_control":    "approve_tool",
+		"approval_request_id": nativeID,
+		"control_approval_id": controlApprovalID,
+		"decision":            "rejected",
+		"error":               message,
+	})
+}
+
+func (b *supervisedTurnBridge) failApprovalRegistration(nativeID, controlApprovalID string, confirmCh chan error, ackCh chan error, cause error) {
+	b.rejectApproval(nativeID, controlApprovalID, cause.Error(), cause)
+	select {
+	case ackCh <- cause:
+	default:
+	}
+	select {
+	case confirmCh <- cause:
+	default:
+	}
+}
+
+// boundedApprovalPayload projects raw native harness metadata onto the closed ApprovalPayload
+// schema: native_prompt_id and unknown harness keys never leave the daemon.
+func boundedApprovalPayload(tool string, raw map[string]any) control.ApprovalPayload {
+	var payload control.ApprovalPayload
+	if raw != nil {
+		if value, ok := raw["tool_name"].(string); ok {
+			payload.ToolName = truncateRunes(strings.TrimSpace(value), 128)
+		}
+		if value, ok := raw["tool"].(string); ok {
+			payload.Tool = truncateRunes(strings.TrimSpace(value), 128)
+		}
+		if value, ok := raw["command"].(string); ok {
+			payload.Command = truncateRunes(strings.TrimSpace(value), 512)
+		}
+		if value, ok := raw["summary"].(string); ok {
+			payload.Summary = truncateRunes(strings.TrimSpace(value), 512)
+		}
+	}
+	if payload.Tool == "" && strings.TrimSpace(tool) != "" {
+		payload.Tool = truncateRunes(strings.TrimSpace(tool), 128)
+	}
+	return payload
+}
+
+func truncateRunes(value string, max int) string {
+	runes := []rune(value)
+	if len(runes) <= max {
+		return value
+	}
+	return string(runes[:max])
+}
+
+// newDeterministicApprovalUUID generates a random v4 UUID to reuse for a prompt's registration retries.
 func newDeterministicApprovalUUID() string {
 	var b [16]byte
 	if _, err := rand.Read(b[:]); err != nil {

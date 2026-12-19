@@ -117,8 +117,36 @@ describe("decodeWire", () => {
 
   it("decodes valid room events and join replies after the raw scan", () => {
     expect(decodeWire(RoomEvent, JSON.stringify(event)).ok).toBe(true);
-    const delta = { mode: "delta", cut_seq: 12, redaction_version: 0, active_turns: [], events: [event] };
+    const delta = {
+      schema_version: "symmetry.v2.workroom_join",
+      mode: "delta",
+      workroom_id: event.workroom_id,
+      room_seq: 12,
+      state_version: 1,
+      redaction_version: 0,
+      active_turns: [],
+      events: [event],
+      projection: {
+        state_version: 1,
+        driver: null,
+        worktree_claim: null,
+        active_runs: [],
+        gdd_stage: null,
+        plan: [],
+        diff: null,
+        pending_approvals: [],
+        latest_switch: null,
+      },
+    };
     expect(decodeWire(JoinReply, JSON.stringify(delta)).ok).toBe(true);
+    const tombstone = {
+      seq: 9,
+      id: "0193ad11-1234-7abc-8def-0123456789ab",
+      kind: "quarantined_tombstone",
+      redacted_event_id: "0193ad11-1234-7abc-8def-0123456789ac",
+      occurred_at: "2026-12-09T14:06:02Z",
+    };
+    expect(decodeWire(SequencedFrame, JSON.stringify(tombstone)).ok).toBe(true);
   });
 
   it("refuses schema violations and a duplicated seq even when JSON.parse would accept them", () => {
@@ -129,8 +157,16 @@ describe("decodeWire", () => {
   });
 
   it("rejects a state-changing event whose payload does not match its kind", () => {
-    const redaction = { target_event_id: "e3", target_seq: 3, redaction_version: 1 };
-    const driver = { driver_user_id: "u1", driver_revision: 4, execution_mode: "interactive", mode_generation: 2 };
+    const targetId = "0193ad11-1234-7abc-8def-0123456789ab";
+    const redaction = { target_event_id: targetId, target_seq: 3, redaction_version: 1 };
+    const driver = {
+      previous_driver_user_id: null,
+      driver_user_id: "0193ad12-1234-7abc-8def-0123456789ab",
+      driver_revision: 4,
+      execution_mode: "interactive",
+      mode_generation: 2,
+      reason: "takeover",
+    };
     expect(decodeWire(SequencedFrame, frame("redaction_applied", redaction)).ok).toBe(true);
     expect(decodeWire(SequencedFrame, frame("driver_changed", driver)).ok).toBe(true);
     const malformed: [string, unknown][] = [
@@ -138,19 +174,21 @@ describe("decodeWire", () => {
       ["redaction_applied", { ...redaction, target_event_id: 3 }],
       ["redaction_applied", { ...redaction, redaction_version: "2" }],
       ["redaction_applied", { ...redaction, redaction_version: 0 }],
-      ["driver_changed", { driver_user_id: "u1", driver_revision: 5 }],
+      ["driver_changed", { ...driver, reason: "" }],
+      ["driver_changed", { ...driver, previous_driver_user_id: "u1" }],
       ["driver_changed", { ...driver, driver_revision: -1 }],
       ["driver_changed", { ...driver, execution_mode: "root" }],
       ["message", { body: 7 }],
+      ["message", { body: "ok", unknown_member: true }],
       ["held_draft", {}],
       ["plan_updated", { steps: "all" }],
       ["switch_receipt", { turns_total: "many" }],
       ["system_notice", { body: 123 }],
-      ["system_notice", {}],
       ["system_notice", { notice: 7, skipped_targets: [] }],
       ["system_notice", { notice: "agent_hop_budget_exhausted", skipped_targets: "codex" }],
       ["system_notice", { notice: "agent_hop_budget_exhausted", body: 123 }],
-      ["contract_updated", { contract_rev: "7" }],
+      ["contract_updated", { revision: "7" }],
+      ["contract_updated", { contract_rev: 7 }],
       ["relay_state", { state: 5 }],
       ["approval_state", { status: { granted: true } }],
       ["approval_state", { body: ["not", "text"] }],
@@ -160,21 +198,19 @@ describe("decodeWire", () => {
     }
     const typed: [string, unknown][] = [
       ["system_notice", { body: "Agent hop budget exhausted — waiting for human" }],
+      ["system_notice", {}],
       // Goal 0013 `Messages.spend_hops!` appends this shape, without a body.
       ["system_notice", { notice: "agent_hop_budget_exhausted", skipped_targets: ["codex", "claude_code"] }],
-      ["contract_updated", { contract_rev: 3, clauses: { nested: [] } }],
-      ["relay_state", { state: "relayed", relayed_from_user_id: "u1" }],
-      ["approval_state", { approval_id: "a1", run_id: "r1", turn_id: "t1", status: "pending" }],
+      ["contract_updated", { revision: 3, body: "contract", summary: "tightened" }],
+      ["relay_state", { relay_kind: "agent_switch", state: "completed", switch_id: targetId }],
+      ["approval_state", { approval_request_id: targetId, status: "pending", run_id: targetId, turn_id: "t1" }],
+      ["plan_updated", { items: [], updated_item_key: "k1", state: "done" }],
     ];
     for (const [kind, payload] of typed) expect(decodeWire(SequencedFrame, frame(kind, payload)).ok, kind).toBe(true);
   });
 });
 
 const decodeEvent = (event: unknown): boolean => decodeWire(SequencedFrame, JSON.stringify(event)).ok;
-
-/** A 64-member payload (`body`, 62 ordinary keys and `extra`). */
-const payloadWith = (extra: string): Record<string, unknown> =>
-  Object.fromEntries<string>([["body", "x"], ...Array.from({ length: 62 }, (_, i): [string, string] => [`key_${String(i + 1)}`, "value"]), [extra, "value"]]);
 
 const session = (displayName: string): string =>
   JSON.stringify({
@@ -227,11 +263,10 @@ describe("Goal 0011 contract fixtures", () => {
     for (const [name, event] of Object.entries(invalid)) expect(decodeEvent(event), name).toBe(false);
   });
 
-  it("counts reserved member names toward the 64-member payload cap", () => {
-    for (const reserved of ["constructor", "prototype", "__proto__"]) {
-      expect(decodeEvent({ ...bare, payload: payloadWith(reserved) }), `64 with ${reserved}`).toBe(true);
-      expect(decodeEvent({ ...bare, payload: { ...payloadWith(reserved), key_63: "value" } }), `65 with ${reserved}`).toBe(false);
-    }
+  it("accepts only the typed message payload fields and dispositions map", () => {
+    expect(decodeEvent({ ...bare, payload: { body: "x", dispositions: { codex: "wake", reviewer: "steer" } } })).toBe(true);
+    expect(decodeEvent({ ...bare, payload: { body: "x", extra: "y" } })).toBe(false);
+    expect(decodeEvent({ ...bare, payload: { body: "x", dispositions: { codex: "ignore" } } })).toBe(false);
   });
 
   it("rejects an auth session with a member the contract does not define", () => {
@@ -256,7 +291,8 @@ describe("Goal 0011 contract fixtures", () => {
   });
 
   it("decodes the redaction version an events page was read at", () => {
-    expect(decodeWire(EventsPage, JSON.stringify({ events: [roomEvent], redaction_version: 2 }))).toMatchObject({ ok: true, data: { redaction_version: 2 } });
+    const page = { workroom_id: roomEvent.workroom_id, redaction_version: 2, cut_seq: 5, events: [roomEvent] };
+    expect(decodeWire(EventsPage, JSON.stringify(page))).toMatchObject({ ok: true, data: { redaction_version: 2 } });
     expect(decodeWire(EventsPage, JSON.stringify({ events: [roomEvent] })).ok).toBe(false);
   });
 });

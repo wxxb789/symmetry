@@ -9,9 +9,9 @@ defmodule SymmetryControl.Execution.Fence do
   `lock_and_verify!/4`; callers that need one verification step at a time compose
   `lock_and_authorize!/2` with the `verify_*!` pairs.
 
-  High-frequency realtime frames never take five exclusive table locks: `verify_stream!/3`
-  re-reads `run` and `lease` under `FOR KEY SHARE`, so streaming output cannot contend
-  with run settlement or switch handoff.
+  On a preview cache miss, `verify_stream!/3` re-reads the run and lease under
+  `FOR KEY SHARE` and checks any task-bound writer claim without locking it.
+  Cached preview chunks do not call the verifier.
 
   Every rejection rolls the caller's transaction back with a closed catalog code:
   `:ownership_lost`, `:lease_expired`, `:terminal_grace_expired`, `:unauthorized`.
@@ -63,8 +63,8 @@ defmodule SymmetryControl.Execution.Fence do
   ]
 
   # Mutation callers additionally read the frozen subject and bundle they gate receipts on.
-  # Streaming keeps `@run_columns` lean because it runs per realtime frame.
-  @run_mutation_columns @run_columns ++ [:subject_commit_oid, :bundle_revision_id]
+  # Preview authorization on a stream cache miss only needs the core run fields.
+  @run_mutation_columns @run_columns ++ [:subject_commit_oid, :bundle_revision_id, :start_turn_receipt]
 
   @doc """
   Locks the canonical chain and verifies the whole fence for a mutating run call.
@@ -219,25 +219,41 @@ defmodule SymmetryControl.Execution.Fence do
   end
 
   @doc """
-  Lightweight `:stream_verify` ownership check for realtime frames.
+  Authorizes a realtime preview stream inside the caller's short transaction.
 
-  Holds `FOR KEY SHARE` on `run` and `lease` only, so streaming never blocks five-table
-  mutations. Options: `:workroom_id` binds the run's request to a room, `:turn_id`
-  requires that exact active turn.
+  Holds `FOR KEY SHARE` on the run and lease. `:workroom_id` binds the run's
+  request to a room, `:turn_id` requires that exact active turn, and `:task_id`
+  verifies writer ownership of a bound worktree without locking the claim.
+
+  Returns the lease expiry so the channel can reject cached previews as soon as
+  the lease expires without another database read.
   """
-  @spec verify_stream!(String.t(), Credential.t(), keyword()) :: {:ok, map()} | {:error, atom()}
+  @spec verify_stream!(String.t(), Credential.t(), keyword()) ::
+          {:ok, %{run: map(), lease_expires_at: DateTime.t()}} | {:error, atom()}
   def verify_stream!(run_id, credential, opts \\ []) do
+    workroom_id = Keyword.get(opts, :workroom_id)
+
     with {:ok, uuid} <- UUID.cast(run_id),
-         %{} = run <- stream_run(uuid, Keyword.get(opts, :workroom_id)),
+         %{} = run <- stream_run(uuid, workroom_id),
          %{} = lease <- stream_lease(uuid),
          :ok <- authorize_owner(run, credential),
          :ok <- verify_stream_lease_token(lease, credential),
-         :ok <- verify_stream_binding(run, lease, opts) do
-      {:ok, run}
+         :ok <- verify_stream_binding(run, lease, opts),
+         :ok <- verify_stream_writer_claim(run, stream_task_id(workroom_id, opts)) do
+      {:ok, %{run: run, lease_expires_at: lease.expires_at}}
     else
       nil -> {:error, :run_not_found}
       :error -> {:error, :run_not_found}
       {:error, reason} -> {:error, reason}
+    end
+  end
+
+  defp stream_task_id(nil, opts), do: Keyword.get(opts, :task_id)
+
+  defp stream_task_id(workroom_id, _opts) do
+    case Query.room(workroom_id) do
+      %{task_id: task_id} -> task_id
+      nil -> nil
     end
   end
 
@@ -301,6 +317,27 @@ defmodule SymmetryControl.Execution.Fence do
       true -> :ok
     end
   end
+
+  defp verify_stream_writer_claim(%{access_mode: "writer"} = run, task_id) when is_binary(task_id) do
+    # Stop-proof settlement takes the claim before the run. Locking the claim here
+    # after locking the run would invert that order.
+    authorized? =
+      Repo.one(
+        from(t in "tasks",
+          left_join: c in "worktree_claims",
+          on: c.worktree_id == t.worktree_id and c.instance_id == type(^run.instance_id, :binary_id),
+          where: t.id == type(^task_id, :binary_id),
+          select:
+            is_nil(t.worktree_id) or
+              (c.owner_run_id == type(^run.id, :binary_id) and is_nil(c.active_switch_id) and
+                 is_nil(c.fenced_until_stop_of_run_id))
+        )
+      )
+
+    if authorized? == true, do: :ok, else: {:error, :ownership_lost}
+  end
+
+  defp verify_stream_writer_claim(_run, _task_id), do: :ok
 
   defp stream_run(uuid, nil) do
     from(r in "runs",

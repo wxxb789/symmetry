@@ -27,8 +27,9 @@ test("the shared Ajv2020 instance compiles every generated schema", () => {
   assert.deepEqual([...validators.keys()].sort(), [...generated.keys()].sort());
   const protocolVersion = validators.get("protocol-version");
   assert.ok(protocolVersion !== undefined, "no protocol-version validator");
+  assert.equal(protocolVersion("2.1.0"), true);
   assert.equal(protocolVersion("2.0.0"), true);
-  assert.equal(protocolVersion("2.0"), false);
+  assert.equal(protocolVersion("2.1"), false);
 });
 
 test("generated protocol schemas and daemon copies are byte-identical", () => {

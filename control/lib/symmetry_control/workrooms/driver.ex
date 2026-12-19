@@ -19,6 +19,7 @@ defmodule SymmetryControl.Workrooms.Driver do
   alias SymmetryControl.Workrooms.Command
   alias SymmetryControl.Workrooms.EventLog
   alias SymmetryControl.Workrooms.RoomAccess
+  alias SymmetryControl.Workrooms.StateVersion
 
   @spec take_driver(String.t(), Credential.t(), map()) :: {:ok, map()} | {:error, term()}
   def take_driver(task_id, credential, attrs) do
@@ -96,7 +97,8 @@ defmodule SymmetryControl.Workrooms.Driver do
             }
           })
 
-        {%{"driver_revision" => next_revision, "event" => event, "event_seq" => event["seq"]}, [{:event, event}]}
+        StateVersion.bump!(room.id)
+        {%{"driver_revision" => next_revision, "event" => event, "event_seq" => event["seq"]}, [{:event, event}, {:room_state, room.id}]}
     end
   end
 
@@ -230,6 +232,7 @@ defmodule SymmetryControl.Workrooms.Driver do
 
         compact_fenced = compact_fenced_effects(fenced_effects)
         pausing? = not is_nil(pausing_run_id)
+        StateVersion.bump!(room.id)
 
         stored = %{
           "driver_revision" => next_revision,
@@ -242,7 +245,8 @@ defmodule SymmetryControl.Workrooms.Driver do
 
         notifications =
           [{:event, event}, {:events, List.flatten(approval_events)}] ++
-            Enum.map(commands, &{:run_command, room.id, &1})
+            Enum.map(commands, &{:run_command, room.id, &1}) ++
+            [{:room_state, room.id}]
 
         {:store, stored, Map.put(stored, "abort_commands", commands), notifications}
     end

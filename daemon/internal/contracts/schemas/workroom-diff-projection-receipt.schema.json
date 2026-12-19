@@ -29,7 +29,7 @@
       "unevaluatedProperties": false
     },
     "diff": {
-      "$ref": "#/$defs/RecordUnknown"
+      "$ref": "#/$defs/RoomDiffProjection"
     }
   },
   "required": [
@@ -37,10 +37,61 @@
     "diff"
   ],
   "$defs": {
-    "RecordUnknown": {
+    "RoomDiffProjection": {
       "type": "object",
-      "properties": {},
-      "unevaluatedProperties": {}
+      "properties": {
+        "branch": {
+          "type": "string",
+          "maxLength": 256
+        },
+        "head": {
+          "$ref": "loose-git-oid.schema.json"
+        },
+        "dirty": {
+          "type": "boolean"
+        },
+        "changed_paths": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 1000000
+        },
+        "run_id": {
+          "anyOf": [
+            {
+              "$ref": "uuid.schema.json"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "unevaluatedProperties": false
+        },
+        "reported_at": {
+          "anyOf": [
+            {
+              "$ref": "timestamp.schema.json"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "unevaluatedProperties": false
+        },
+        "diff_stat": {
+          "type": "string",
+          "maxLength": 8192
+        },
+        "patch_preview": {
+          "type": "string",
+          "maxLength": 8192
+        }
+      },
+      "required": [
+        "head",
+        "dirty",
+        "changed_paths"
+      ],
+      "additionalProperties": false
     }
   },
   "additionalProperties": false

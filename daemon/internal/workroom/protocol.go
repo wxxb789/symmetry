@@ -1,4 +1,5 @@
-// Package workroom is the daemon-side Phoenix workroom relay.
+// Package workroom relays commands and Control broadcasts over the Phoenix
+// Workroom channel using the Symmetry 2.1.0 protocol.
 package workroom
 
 import (
@@ -50,11 +51,13 @@ type JoinResponse struct {
 	SchemaVersion    string          `json:"schema_version"`
 	Mode             string          `json:"mode"`
 	WorkroomID       string          `json:"workroom_id"`
-	CutSeq           int64           `json:"cut_seq"`
+	RoomSeq          int64           `json:"room_seq"`
+	StateVersion     int64           `json:"state_version"`
 	RedactionVersion int64           `json:"redaction_version"`
 	ActiveTurns      []Turn          `json:"active_turns"`
 	Events           []roomEventWire `json:"events"`
 	Snapshot         *snapshotWire   `json:"snapshot"`
+	Projection       json.RawMessage `json:"projection,omitempty"`
 }
 
 type roomEventWire struct {
@@ -114,6 +117,8 @@ func decodeJoin(payload json.RawMessage) (JoinResponse, error) {
 	return response, nil
 }
 
+// validateLiveFrame checks a Control broadcast before projecting its payload
+// into daemon-local fields, using the generated Draft 2020-12 schema.
 func validateLiveFrame(event string, normalizedPayload any) error {
 	validator, err := contracts.Shared()
 	if err != nil {
@@ -130,8 +135,6 @@ func decodeEvent(raw json.RawMessage) (Event, error) {
 	if err != nil {
 		return Event{}, fmt.Errorf("scan room event: %w", err)
 	}
-	// P2-06: Validate EVERY live room:event (both room_event and quarantined_tombstone)
-	// directly against the shared Draft 7 `workroom-live-frame` schema without pre-projection.
 	if err := validateLiveFrame("room:event", normalizedVal); err != nil {
 		return Event{}, fmt.Errorf("validate room event: %w", err)
 	}
@@ -145,8 +148,6 @@ func decodeEvent(raw json.RawMessage) (Event, error) {
 	return wire.toEvent(), nil
 }
 
-// decodeCommand scans and validates a live `run:command` payload through the strict wire scanner
-// and shared Draft 7 `workroom-live-frame` schema WITHOUT pre-projecting fields (P2-06).
 func decodeCommand(raw json.RawMessage) (Command, error) {
 	normalizedBytes, normalizedVal, err := normalizeIntegralJSON(raw)
 	if err != nil {
@@ -163,33 +164,27 @@ func decodeCommand(raw json.RawMessage) (Command, error) {
 	return cmd, nil
 }
 
-// decodeChunk scans and strictly validates a live `run:token_delta` chunk frame against
-// the shared Draft 7 `workroom-live-frame` schema (P2-06).
-func decodeChunk(raw json.RawMessage) (runID, turnID string, chunkSeq int64, text string, incarnation int64, reset, invalidated bool, err error) {
+func decodeChunk(raw json.RawMessage) (runID, turnID string, chunkSeq int64, text string, err error) {
 	normalizedBytes, normalizedVal, err := normalizeIntegralJSON(raw)
 	if err != nil {
-		return "", "", 0, "", 0, false, false, fmt.Errorf("scan token chunk: %w", err)
+		return "", "", 0, "", fmt.Errorf("scan token chunk: %w", err)
 	}
 	if err := validateLiveFrame("run:token_delta", normalizedVal); err != nil {
-		return "", "", 0, "", 0, false, false, fmt.Errorf("validate token chunk: %w", err)
+		return "", "", 0, "", fmt.Errorf("validate token chunk: %w", err)
 	}
 	var wire struct {
-		RunID               string `json:"run_id"`
-		TurnID              string `json:"turn_id"`
-		ChunkSeq            int64  `json:"chunk_seq"`
-		Text                string `json:"text"`
-		ProducerIncarnation int64  `json:"producer_incarnation"`
-		Reset               bool   `json:"reset"`
-		Invalidated         bool   `json:"invalidated"`
+		RunID    string `json:"run_id"`
+		TurnID   string `json:"turn_id"`
+		ChunkSeq int64  `json:"chunk_seq"`
+		Text     string `json:"text"`
 	}
 	if err := json.Unmarshal(normalizedBytes, &wire); err != nil {
-		return "", "", 0, "", 0, false, false, fmt.Errorf("decode token chunk: %w", err)
+		return "", "", 0, "", fmt.Errorf("decode token chunk: %w", err)
 	}
-	return wire.RunID, wire.TurnID, wire.ChunkSeq, wire.Text, wire.ProducerIncarnation, wire.Reset, wire.Invalidated, nil
+	return wire.RunID, wire.TurnID, wire.ChunkSeq, wire.Text, nil
 }
 
-// decodeTurnStarted scans and strictly validates a live `run:turn_started` frame against
-// the shared Draft 7 `workroom-live-frame` schema (P2-06).
+// The daemon no longer sends run:turn_started. Control broadcasts it after HTTP StartTurn commits.
 func decodeTurnStarted(raw json.RawMessage) (Turn, error) {
 	normalizedBytes, normalizedVal, err := normalizeIntegralJSON(raw)
 	if err != nil {
@@ -205,8 +200,6 @@ func decodeTurnStarted(raw json.RawMessage) (Turn, error) {
 	return started, nil
 }
 
-// decodeTurnEnded scans and strictly validates a live `run:turn_ended` frame against
-// the shared Draft 7 `workroom-live-frame` schema.
 func decodeTurnEnded(raw json.RawMessage) (Turn, error) {
 	normalizedBytes, normalizedVal, err := normalizeIntegralJSON(raw)
 	if err != nil {
@@ -222,15 +215,13 @@ func decodeTurnEnded(raw json.RawMessage) (Turn, error) {
 	return ended, nil
 }
 
-// decodeDiffUpdated scans and strictly validates a live `room:diff_updated` frame against
-// the shared Draft 7 `workroom-live-frame` schema (P2-06, P2-09).
-func decodeDiffUpdated(raw json.RawMessage) error {
+func decodeStateUpdated(raw json.RawMessage) error {
 	_, normalizedVal, err := normalizeIntegralJSON(raw)
 	if err != nil {
-		return fmt.Errorf("scan diff update: %w", err)
+		return fmt.Errorf("scan state update: %w", err)
 	}
-	if err := validateLiveFrame("room:diff_updated", normalizedVal); err != nil {
-		return fmt.Errorf("validate diff update: %w", err)
+	if err := validateLiveFrame("room:state_updated", normalizedVal); err != nil {
+		return fmt.Errorf("validate state update: %w", err)
 	}
 	return nil
 }

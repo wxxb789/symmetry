@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"sort"
-	"strings"
 	"sync"
 	"time"
 
@@ -23,18 +22,6 @@ type Sink interface {
 	Chunk(ctx context.Context, runID, turnID string, chunkSeq int64, text string)
 	TurnStarted(ctx context.Context, runID, turnID string)
 	ActiveTurns(ctx context.Context, active []Turn)
-}
-
-// IncarnationChunkSink is an optional Sink extension receiving producer incarnation
-// and reset metadata on every accepted live token chunk (P2-03).
-type IncarnationChunkSink interface {
-	ChunkWithMeta(ctx context.Context, runID, turnID string, chunkSeq int64, text string, incarnation int64, reset bool)
-}
-
-// InvalidatedChunkSink is an optional Sink extension notified when Control emits an
-// explicit post-settlement invalidation fence for a late chunk (P2-03).
-type InvalidatedChunkSink interface {
-	InvalidateTurnChunks(ctx context.Context, runID, turnID string, incarnation int64)
 }
 
 // TurnEndedSink is an optional Sink extension notified when Control announces a settled turn.
@@ -61,13 +48,30 @@ type CommandAcknowledger func(ctx context.Context, command Command) error
 // OutcomeCommandAcknowledger sends a correlated ACK carrying the settled outcome.
 type OutcomeCommandAcknowledger func(ctx context.Context, command Command, outcome string) error
 
-// TurnOutcomeCommandAcknowledger sends a correlated ACK carrying both settled outcome
-// and the daemon-verified `applied_in_turn_id` for native steer settlement (P1-03).
-type TurnOutcomeCommandAcknowledger func(ctx context.Context, command Command, outcome, appliedTurnID string) error
-
 // CommandResultHandler executes one supervisory command and returns the verified turn ID
 // in which a native command (such as `steer`) was applied (P1-03).
-type CommandResultHandler func(ctx context.Context, command Command) (appliedTurnID string, err error)
+type CommandResultHandler func(ctx context.Context, command Command) (turnID string, err error)
+
+// Steer settlement outcomes settled only through the idempotent HTTP steer endpoints.
+const (
+	SteerOutcomeApplied    = "applied"
+	SteerOutcomeNotApplied = "not_applied_proven"
+	SteerOutcomeUnknown    = "unknown"
+)
+
+// SteerSettlement carries the exact fenced identity required to settle one steer command.
+type SteerSettlement struct {
+	RunID          string
+	CommandID      string
+	TurnID         string
+	CoveredRoomSeq int64
+	ClaimID        string
+	Generation     int64
+	RuntimeEpoch   int64
+}
+
+// SteerSettleFunc settles one steer outcome over Control's HTTP steer endpoints.
+type SteerSettleFunc func(ctx context.Context, outcome string, settlement SteerSettlement) error
 
 // Store is the complete durable surface one Relay requires. The resident
 // daemon is the only writer of local state, so every capability is mandatory
@@ -77,8 +81,8 @@ type Store interface {
 	SaveWorkroomCursorWithTombstones(ctx context.Context, workroomID string, afterSeq, redactionVersion int64, tombstones []state.QuarantineTombstone) error
 	AdmitCommandReceipt(ctx context.Context, runID string, commandSeq int64, commandID string) (won bool, existingState string, err error)
 	RecordCommandReceipt(ctx context.Context, runID string, commandSeq int64, commandID, state string) (bool, error)
-	RecordCommandReceiptWithTurn(ctx context.Context, runID string, commandSeq int64, commandID, state, appliedTurnID string) (bool, error)
-	CommandReceiptDetail(ctx context.Context, runID string, commandSeq int64, commandID string) (state, appliedTurnID string, found bool, err error)
+	RecordCommandReceiptWithTurn(ctx context.Context, runID string, commandSeq int64, commandID, state, turnID string) (bool, error)
+	CommandReceiptDetail(ctx context.Context, runID string, commandSeq int64, commandID string) (state, turnID string, found bool, err error)
 	IsSequenceOrEventQuarantined(ctx context.Context, workroomID string, seq int64, eventID string) (bool, error)
 	ListQuarantinedEventIDs(ctx context.Context, workroomID string) ([]string, error)
 }
@@ -87,6 +91,12 @@ type Store interface {
 // authoritative RunFence atomically at command admission time before any side effect runs.
 type FencedCommandStore interface {
 	AdmitCommandReceiptWithFence(ctx context.Context, runID string, commandSeq int64, commandID, claimID string, generation, runtimeEpoch int64) (won bool, existingState string, err error)
+}
+
+// FencedCommandReceiptReader is an optional extension implemented by *state.Store that
+// reads the exact fence persisted for one command receipt row.
+type FencedCommandReceiptReader interface {
+	CommandReceiptFenceFor(ctx context.Context, runID string, commandSeq int64, commandID string) (claimID string, generation, runtimeEpoch int64, ok bool)
 }
 
 // commandExecGuard serializes one command attempt across every relay in this
@@ -105,14 +115,13 @@ type Relay struct {
 	runFence       func(runID string) (claimID string, generation int64, runtimeEpoch int64, ok bool)
 	ackCommand     CommandAcknowledger
 	ackOutcome     OutcomeCommandAcknowledger
-	ackTurnOutcome TurnOutcomeCommandAcknowledger
+	settleSteer    SteerSettleFunc
 	onQuarantine   func(seq int64, redactedID string)
 	verifyCommand  func(ctx context.Context, cmd Command) error
 	cursor         int64
 	redaction      int64
 	active         map[string]Turn
 	lastChunk      map[string]int64
-	chunkInc       map[string]int64
 	pending        map[int64]Event
 	pendingTombs   []state.QuarantineTombstone
 	commandTimeout time.Duration
@@ -126,7 +135,6 @@ func NewRelay(workroomID string, store Store, sink Sink) *Relay {
 		sink:           sink,
 		active:         map[string]Turn{},
 		lastChunk:      map[string]int64{},
-		chunkInc:       map[string]int64{},
 		pending:        map[int64]Event{},
 		commandTimeout: 10 * time.Second,
 	}
@@ -159,9 +167,11 @@ func (r *Relay) SetCommandAcknowledger(ack CommandAcknowledger) { r.ackCommand =
 // SetOutcomeCommandAcknowledger installs the correlated outcome ack transport.
 func (r *Relay) SetOutcomeCommandAcknowledger(ack OutcomeCommandAcknowledger) { r.ackOutcome = ack }
 
-// SetTurnOutcomeCommandAcknowledger installs the turn-bound correlated outcome ack transport (P1-03).
-func (r *Relay) SetTurnOutcomeCommandAcknowledger(ack TurnOutcomeCommandAcknowledger) {
-	r.ackTurnOutcome = ack
+// SetSteerSettler installs the HTTP steer settlement transport.
+func (r *Relay) SetSteerSettler(fn SteerSettleFunc) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.settleSteer = fn
 }
 
 // SetQuarantineHook registers a callback invoked whenever a redaction/tombstone arrives
@@ -236,19 +246,18 @@ func (r *Relay) applyAuthoritative(ctx context.Context, payload json.RawMessage,
 			if response.RedactionVersion < r.redaction {
 				return nil
 			}
-			if response.RedactionVersion == r.redaction && response.CutSeq < r.cursor {
+			if response.RedactionVersion == r.redaction && response.RoomSeq < r.cursor {
 				return nil
 			}
 		}
-		r.cursor = response.CutSeq
+		r.cursor = response.RoomSeq
 		r.redaction = response.RedactionVersion
 		r.pending = map[int64]Event{}
 		r.active = turnSet(response.ActiveTurns)
 		r.lastChunk = map[string]int64{}
-		r.chunkInc = map[string]int64{}
 
 		if r.sink != nil {
-			r.sink.Reset(ctx, response.CutSeq, response.RedactionVersion, response.ActiveTurns)
+			r.sink.Reset(ctx, response.RoomSeq, response.RedactionVersion, response.ActiveTurns)
 			if response.Snapshot != nil {
 				for _, wire := range response.Snapshot.RecentEvents {
 					r.emitEvent(ctx, wire.toEvent())
@@ -262,7 +271,7 @@ func (r *Relay) applyAuthoritative(ctx context.Context, payload json.RawMessage,
 		// Ignore stale pull delta from an older redaction epoch.
 		return nil
 	}
-	if isPull && response.RedactionVersion == r.redaction && response.CutSeq < r.cursor {
+	if isPull && response.RedactionVersion == r.redaction && response.RoomSeq < r.cursor {
 		// P1-06: Never let a same-version stale pull delta overwrite `r.active` or
 		// regress cursor after newer live terminal events already advanced it!
 		return nil
@@ -282,8 +291,8 @@ func (r *Relay) applyAuthoritative(ctx context.Context, payload json.RawMessage,
 		}
 	}
 
-	// Verify delta contiguity reached cut_seq before advancing the durable cursor (P2-02).
-	if len(r.pending) > 0 || r.cursor < response.CutSeq {
+	// Verify delta contiguity reached room_seq before advancing the durable cursor (P2-02).
+	if len(r.pending) > 0 || r.cursor < response.RoomSeq {
 		return ErrGap
 	}
 
@@ -320,7 +329,7 @@ func (r *Relay) ApplyRoomEvent(ctx context.Context, payload json.RawMessage) err
 
 // ApplyChunk applies one live token delta.
 func (r *Relay) ApplyChunk(ctx context.Context, payload json.RawMessage) error {
-	runID, turnID, chunkSeq, text, incarnation, reset, invalidated, err := decodeChunk(payload)
+	runID, turnID, chunkSeq, text, err := decodeChunk(payload)
 	if err != nil {
 		return err
 	}
@@ -329,53 +338,10 @@ func (r *Relay) ApplyChunk(ctx context.Context, payload json.RawMessage) error {
 	defer r.mu.Unlock()
 
 	key := runID + ":" + turnID
-	if invalidated {
-		// P2-03: Check producer incarnation BEFORE applying invalidation so a stale
-		// invalidation frame from a superseded incarnation NEVER clears a newer stream!
-		lastInc := r.chunkInc[key]
-		if incarnation > 0 && lastInc > 0 && incarnation < lastInc {
-			return nil
-		}
-		delete(r.active, key)
-		delete(r.lastChunk, key)
-		delete(r.chunkInc, key)
-		if invSink, ok := r.sink.(InvalidatedChunkSink); ok {
-			invSink.InvalidateTurnChunks(ctx, runID, turnID, incarnation)
-		}
-		return nil
-	}
 	if _, ok := r.active[key]; !ok {
 		return ErrInactiveTurn
 	}
 	last := r.lastChunk[key]
-	lastInc := r.chunkInc[key]
-
-	// P2-03: Check incarnation BEFORE honoring `reset: true` so a stale or duplicate
-	// reset frame with `incarnation <= currentIncarnation` NEVER resets the watermark!
-	if incarnation > 0 && lastInc > 0 && incarnation < lastInc {
-		return nil
-	}
-	if reset {
-		if lastInc > 0 && incarnation <= lastInc {
-			// Stale or duplicate reset frame for the current/older incarnation: ignore!
-			return nil
-		}
-		if chunkSeq != 1 {
-			return ErrChunkGap
-		}
-		last = 0
-		if incarnation > 0 {
-			r.chunkInc[key] = incarnation
-		}
-	} else if incarnation > 0 && lastInc > 0 && incarnation > lastInc {
-		if chunkSeq != 1 {
-			return ErrChunkGap
-		}
-		last = 0
-		r.chunkInc[key] = incarnation
-	} else if incarnation > 0 && lastInc == 0 {
-		r.chunkInc[key] = incarnation
-	}
 
 	if chunkSeq <= last {
 		return nil
@@ -385,11 +351,7 @@ func (r *Relay) ApplyChunk(ctx context.Context, payload json.RawMessage) error {
 	}
 	r.lastChunk[key] = chunkSeq
 	if r.sink != nil {
-		if metaSink, ok := r.sink.(IncarnationChunkSink); ok {
-			metaSink.ChunkWithMeta(ctx, runID, turnID, chunkSeq, text, r.chunkInc[key], reset)
-		} else {
-			r.sink.Chunk(ctx, runID, turnID, chunkSeq, text)
-		}
+		r.sink.Chunk(ctx, runID, turnID, chunkSeq, text)
 	}
 	return nil
 }
@@ -407,7 +369,6 @@ func (r *Relay) TurnStarted(ctx context.Context, payload json.RawMessage) error 
 	if _, exists := r.active[key]; !exists {
 		r.active[key] = started
 		r.lastChunk[key] = 0
-		r.chunkInc[key] = 0
 	}
 	if r.sink != nil {
 		r.sink.TurnStarted(ctx, started.RunID, started.TurnID)
@@ -428,7 +389,6 @@ func (r *Relay) TurnEnded(ctx context.Context, payload json.RawMessage) error {
 	key := ended.RunID + ":" + ended.TurnID
 	delete(r.active, key)
 	delete(r.lastChunk, key)
-	delete(r.chunkInc, key)
 	if sink, ok := r.sink.(TurnEndedSink); ok {
 		sink.TurnEnded(ctx, ended.RunID, ended.TurnID)
 	}
@@ -442,56 +402,48 @@ func (r *Relay) TurnEnded(ctx context.Context, payload json.RawMessage) error {
 // rather than double-applying a side effect. When a concurrent caller loses the CAS
 // while a live in-process winner is still executing, the loser NEVER overwrites the
 // winner's `admitted` row to `unknown`.
+//
+// `run:command_ack` is the channel delivery acknowledgement for every command kind; only
+// abort/approve_tool carry an outcome there. Steer outcomes settle exclusively through
+// Control's idempotent HTTP steer endpoints.
 func (r *Relay) ApplyCommand(ctx context.Context, payload json.RawMessage) error {
 	command, err := decodeCommand(payload)
 	if err != nil {
 		return err
 	}
+	return r.applyCommand(ctx, command)
+}
 
-	// P1-03: Separate read-only historical terminal receipt replay (allowed even after the
-	// child exited or relay restarted so lost ACKs always replay persisted `applied_in_turn_id`!)
-	// from live execution authorization (which requires the owning live process!).
+func (r *Relay) applyCommand(ctx context.Context, command Command) error {
+	steer := command.Kind == "steer"
+	// A lost ACK can replay the persisted turn proof after the child exits or the daemon restarts.
 	storedState, storedTurn, found, dErr := r.store.CommandReceiptDetail(ctx, command.RunID, command.CommandSeq, command.ID)
 	if dErr != nil {
+		if steer {
+			return fmt.Errorf("lookup historical steer receipt: %w", dErr)
+		}
 		return fmt.Errorf("lookup historical command receipt: %w", dErr)
 	}
-	if found && (storedState == "applied" || storedState == "rejected" || storedState == "unknown") {
-		return r.sendAck(ctx, command, storedState, storedTurn)
+	if found && isTerminalReceiptState(storedState) {
+		if steer {
+			return r.sendSteerSettlement(ctx, command, storedState, storedTurn, nil)
+		}
+		return r.sendSettlementAck(ctx, command, storedState)
 	}
 
 	// P1-01: Check local live-process ownership BEFORE acquiring the SQLite command row
 	// or ACKing Control so an idle relay, concurrent readonly turn, or switch preflight
 	// relay NEVER steals and rejects another live process's abort/steer/approve_tool!
-	r.mu.Lock()
-	ownsRun := r.ownsRun
-	r.mu.Unlock()
-	if ownsRun != nil && !ownsRun(command.RunID) {
+	if ownsRun := r.ownsRunChecker(); ownsRun != nil && !ownsRun(command.RunID) {
 		return nil
 	}
 
-	// P1-06: Reject any dequeued command whose covered_room_seq or payload references a
-	// durably persisted quarantine tombstone before executing or admitting it, and FAIL CLOSED
-	// on ANY SQLite tombstone lookup error!
-	if command.CoveredSeq != nil && *command.CoveredSeq > 0 {
-		quarantined, qErr := r.store.IsSequenceOrEventQuarantined(ctx, r.workroomID, *command.CoveredSeq, "")
-		if qErr != nil {
-			return fmt.Errorf("check quarantine tombstone for command %s: %w", command.ID, qErr)
-		}
-		if quarantined {
-			return nil
-		}
+	quarantined, qErr := r.commandQuarantined(ctx, command)
+	if qErr != nil {
+		return qErr
 	}
-	if len(command.Payload) > 0 {
-		ids, qErr := r.store.ListQuarantinedEventIDs(ctx, r.workroomID)
-		if qErr != nil {
-			return fmt.Errorf("list quarantine tombstones for command %s: %w", command.ID, qErr)
-		}
-		rawPayload := string(command.Payload)
-		for _, id := range ids {
-			if id != "" && strings.Contains(rawPayload, id) {
-				return nil
-			}
-		}
+	if quarantined {
+		return nil
 	}
 
 	cmdKey := command.RunID + ":" + fmt.Sprintf("%d", command.CommandSeq) + ":" + command.ID
@@ -505,39 +457,32 @@ func (r *Relay) ApplyCommand(ctx context.Context, payload json.RawMessage) error
 	}
 	defer release()
 
-	var (
-		won           bool
-		existingState string
-	)
-	r.mu.Lock()
-	fenceLookup := r.runFence
-	r.mu.Unlock()
-	if fencedStore, ok := r.store.(FencedCommandStore); ok && fenceLookup != nil {
-		claimID, generation, runtimeEpoch, hasFence := fenceLookup(command.RunID)
-		if hasFence && claimID != "" {
-			won, existingState, err = fencedStore.AdmitCommandReceiptWithFence(ctx, command.RunID, command.CommandSeq, command.ID, claimID, generation, runtimeEpoch)
-		} else {
-			won, existingState, err = r.store.AdmitCommandReceipt(ctx, command.RunID, command.CommandSeq, command.ID)
-		}
-	} else {
-		won, existingState, err = r.store.AdmitCommandReceipt(ctx, command.RunID, command.CommandSeq, command.ID)
-	}
+	won, existingState, err := r.admitCommandReceipt(ctx, command)
 	if err != nil {
 		return err
 	}
 	if !won {
 		if existingState == "admitted" {
-			// We hold the exclusive in-process guard for cmdKey, so no live executor
-			// exists in this process: the previous winner crashed mid-command.
-			_, _ = r.store.RecordCommandReceipt(ctx, command.RunID, command.CommandSeq, command.ID, "unknown")
-			return r.sendAck(ctx, command, "unknown", "")
+			// The guard rules out a live executor; the previous winner crashed mid-command.
+			if steer {
+				return r.finishSteerCommand(ctx, command, "unknown", "", nil)
+			}
+			if _, recErr := r.store.RecordCommandReceipt(ctx, command.RunID, command.CommandSeq, command.ID, "unknown"); recErr != nil {
+				return recErr
+			}
+			return r.sendSettlementAck(ctx, command, "unknown")
 		}
-		// P1-03: Replay the persisted `applied_in_turn_id` verbatim on lost-ACK reconnect!
-		replayedTurnID := ""
-		if _, storedTurn, found, dErr := r.store.CommandReceiptDetail(ctx, command.RunID, command.CommandSeq, command.ID); dErr == nil && found {
-			replayedTurnID = storedTurn
+		replayedState, replayedTurn, found, detailErr := r.store.CommandReceiptDetail(ctx, command.RunID, command.CommandSeq, command.ID)
+		if steer {
+			if detailErr != nil {
+				return detailErr
+			}
+			if !found {
+				return fmt.Errorf("steer receipt for command %s vanished after admission loss", command.ID)
+			}
+			return r.sendSteerSettlement(ctx, command, replayedState, replayedTurn, nil)
 		}
-		return r.sendAck(ctx, command, existingState, replayedTurnID)
+		return r.sendSettlementAck(ctx, command, existingState)
 	}
 
 	if r.onCommandTurn == nil && r.onCommand == nil {
@@ -547,55 +492,162 @@ func (r *Relay) ApplyCommand(ctx context.Context, payload json.RawMessage) error
 	r.mu.Lock()
 	verifyCmd := r.verifyCommand
 	r.mu.Unlock()
-	if verifyCmd != nil {
-		if vErr := verifyCmd(ctx, command); vErr != nil {
-			_, _ = r.store.RecordCommandReceipt(ctx, command.RunID, command.CommandSeq, command.ID, "rejected")
-			_ = r.sendAck(ctx, command, "rejected", "")
-			return nil
+	if verifyCmd != nil && verifyCmd(ctx, command) != nil {
+		if steer {
+			return r.finishSteerCommand(ctx, command, "rejected", "", nil)
 		}
+		if _, recErr := r.store.RecordCommandReceipt(ctx, command.RunID, command.CommandSeq, command.ID, "rejected"); recErr != nil {
+			return recErr
+		}
+		_ = r.sendSettlementAck(ctx, command, "rejected")
+		return nil
 	}
 
 	commandCtx, cancel := context.WithTimeout(ctx, r.commandTimeout)
 	defer cancel()
-	var appliedTurnID string
-	var execErr error
-	if r.onCommandTurn != nil {
-		appliedTurnID, execErr = r.onCommandTurn(commandCtx, command)
-	} else {
-		execErr = r.onCommand(commandCtx, command)
+	turnID, execErr := r.executeCommand(commandCtx, command)
+	receiptState := "applied"
+	if execErr != nil {
+		receiptState = "rejected"
+		if isUnknownCommandOutcome(execErr, commandCtx) {
+			receiptState = "unknown"
+		}
+	}
+	if steer {
+		return r.finishSteerCommand(ctx, command, receiptState, turnID, execErr)
 	}
 	if execErr != nil {
-		if errors.Is(execErr, context.DeadlineExceeded) ||
-			errors.Is(commandCtx.Err(), context.DeadlineExceeded) ||
-			errors.Is(execErr, ErrTransportUncertain) {
-			// P1-03: Timeout OR stream EOF/transport loss after writing the steer does NOT prove
-			// non-application: classify as `unknown` instead of definite `rejected`!
-			_, _ = r.store.RecordCommandReceipt(ctx, command.RunID, command.CommandSeq, command.ID, "unknown")
-			_ = r.sendAck(ctx, command, "unknown", "")
+		if _, recErr := r.store.RecordCommandReceipt(ctx, command.RunID, command.CommandSeq, command.ID, receiptState); recErr != nil {
+			return recErr
+		}
+		_ = r.sendSettlementAck(ctx, command, receiptState)
+		if receiptState == "unknown" {
 			return fmt.Errorf("execute command %s (outcome unknown): %w", command.ID, execErr)
 		}
-		_, _ = r.store.RecordCommandReceipt(ctx, command.RunID, command.CommandSeq, command.ID, "rejected")
-		_ = r.sendAck(ctx, command, "rejected", "")
 		return fmt.Errorf("execute command %s: %w", command.ID, execErr)
 	}
 
-	if _, err := r.store.RecordCommandReceiptWithTurn(ctx, command.RunID, command.CommandSeq, command.ID, "applied", appliedTurnID); err != nil {
+	if _, err := r.store.RecordCommandReceiptWithTurn(ctx, command.RunID, command.CommandSeq, command.ID, "applied", turnID); err != nil {
 		return err
 	}
-	return r.sendAck(ctx, command, "applied", appliedTurnID)
+	return r.sendSettlementAck(ctx, command, "applied")
 }
 
-func (r *Relay) sendAck(ctx context.Context, command Command, outcome, appliedTurnID string) error {
-	if r.ackTurnOutcome != nil {
-		return r.ackTurnOutcome(ctx, command, outcome, appliedTurnID)
+func (r *Relay) finishSteerCommand(ctx context.Context, command Command, receiptState, turnID string, execErr error) error {
+	if turnID == "" {
+		turnID = steerTargetTurnID(command)
 	}
-	if r.ackOutcome != nil {
-		return r.ackOutcome(ctx, command, outcome)
+	if _, recErr := r.store.RecordCommandReceiptWithTurn(ctx, command.RunID, command.CommandSeq, command.ID, receiptState, turnID); recErr != nil {
+		return recErr
 	}
-	if r.ackCommand != nil {
-		return r.ackCommand(ctx, command)
+	return r.sendSteerSettlement(ctx, command, receiptState, turnID, execErr)
+}
+
+func (r *Relay) sendSteerSettlement(ctx context.Context, command Command, receiptState, turnID string, execErr error) error {
+	outcome, ok := steerOutcomeForState(receiptState)
+	if !ok {
+		return fmt.Errorf("unexpected steer receipt state %q for command %s", receiptState, command.ID)
 	}
-	return nil
+	ackErr := r.sendDeliveryAck(ctx, command)
+	settleErr := r.settleSteerCommand(ctx, command, outcome, turnID)
+	if execErr != nil {
+		return errors.Join(fmt.Errorf("execute command %s (outcome %s): %w", command.ID, outcome, execErr), settleErr, ackErr)
+	}
+	return errors.Join(settleErr, ackErr)
+}
+
+func (r *Relay) admitCommandReceipt(ctx context.Context, command Command) (bool, string, error) {
+	claimID, generation, runtimeEpoch, hasFence := r.commandFence(ctx, command)
+	if fencedStore, ok := r.store.(FencedCommandStore); ok && hasFence && claimID != "" {
+		return fencedStore.AdmitCommandReceiptWithFence(ctx, command.RunID, command.CommandSeq, command.ID, claimID, generation, runtimeEpoch)
+	}
+	return r.store.AdmitCommandReceipt(ctx, command.RunID, command.CommandSeq, command.ID)
+}
+
+func (r *Relay) commandFence(ctx context.Context, command Command) (string, int64, int64, bool) {
+	if reader, ok := r.store.(FencedCommandReceiptReader); ok {
+		if claimID, generation, runtimeEpoch, ok := reader.CommandReceiptFenceFor(ctx, command.RunID, command.CommandSeq, command.ID); ok && claimID != "" {
+			return claimID, generation, runtimeEpoch, true
+		}
+	}
+	r.mu.Lock()
+	lookup := r.runFence
+	r.mu.Unlock()
+	if lookup == nil {
+		return "", 0, 0, false
+	}
+	return lookup(command.RunID)
+}
+
+func (r *Relay) ownsRunChecker() CommandOwnershipChecker {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.ownsRun
+}
+
+func (r *Relay) commandQuarantined(ctx context.Context, command Command) (bool, error) {
+	// P1-06: Reject any dequeued command whose covered_room_seq or payload references a
+	// durably persisted quarantine tombstone before executing or admitting it, and FAIL CLOSED
+	// on ANY SQLite tombstone lookup error!
+	if command.CoveredSeq != nil && *command.CoveredSeq > 0 {
+		quarantined, qErr := r.store.IsSequenceOrEventQuarantined(ctx, r.workroomID, *command.CoveredSeq, "")
+		if qErr != nil {
+			return false, fmt.Errorf("check quarantine tombstone for command %s: %w", command.ID, qErr)
+		}
+		if quarantined {
+			return true, nil
+		}
+	}
+	if len(command.Payload) > 0 {
+		ids, qErr := r.store.ListQuarantinedEventIDs(ctx, r.workroomID)
+		if qErr != nil {
+			return false, fmt.Errorf("list quarantine tombstones for command %s: %w", command.ID, qErr)
+		}
+		return MatchingQuarantinedEventID(command.Payload, ids...) != "", nil
+	}
+	return false, nil
+}
+
+func (r *Relay) executeCommand(commandCtx context.Context, command Command) (string, error) {
+	if r.onCommandTurn != nil {
+		return r.onCommandTurn(commandCtx, command)
+	}
+	return "", r.onCommand(commandCtx, command)
+}
+
+func (r *Relay) settleSteerCommand(ctx context.Context, command Command, outcome, turnID string) error {
+	r.mu.Lock()
+	settle := r.settleSteer
+	r.mu.Unlock()
+	if settle == nil {
+		return nil
+	}
+	if turnID == "" {
+		turnID = steerTargetTurnID(command)
+	}
+	if turnID == "" {
+		return fmt.Errorf("steer command %s settlement requires turn_id", command.ID)
+	}
+	claimID, generation, runtimeEpoch, ok := r.commandFence(ctx, command)
+	if !ok || claimID == "" {
+		return fmt.Errorf("steer command %s settlement requires run fence", command.ID)
+	}
+	covered := int64(0)
+	if command.CoveredSeq != nil {
+		covered = *command.CoveredSeq
+	}
+	if outcome == SteerOutcomeApplied && covered <= 0 {
+		return fmt.Errorf("steer command %s applied settlement requires covered_room_seq", command.ID)
+	}
+	return settle(ctx, outcome, SteerSettlement{
+		RunID:          command.RunID,
+		CommandID:      command.ID,
+		TurnID:         turnID,
+		CoveredRoomSeq: covered,
+		ClaimID:        claimID,
+		Generation:     generation,
+		RuntimeEpoch:   runtimeEpoch,
+	})
 }
 
 func (r *Relay) applyLocked(ctx context.Context, event Event) error {
@@ -659,7 +711,6 @@ func (r *Relay) emitEvent(ctx context.Context, event Event) {
 		key := event.SourceRunID + ":" + event.SourceTurn
 		delete(r.active, key)
 		delete(r.lastChunk, key)
-		delete(r.chunkInc, key)
 	}
 
 	if r.sink == nil {
@@ -685,7 +736,6 @@ func (r *Relay) pruneInactiveChunkMarksLocked() {
 	for key := range r.lastChunk {
 		if _, ok := r.active[key]; !ok {
 			delete(r.lastChunk, key)
-			delete(r.chunkInc, key)
 		}
 	}
 }

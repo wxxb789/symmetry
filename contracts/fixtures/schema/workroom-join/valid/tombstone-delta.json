@@ -1,32 +1,44 @@
 {
   "schema_version": "symmetry.v2.workroom_join",
   "mode": "delta",
-  "workroom_id": "0193ad10-0000-7000-8000-000000000001",
-  "cut_seq": 7,
+  "workroom_id": "0193ad20-1234-7abc-8def-0123456789ab",
+  "room_seq": 7,
+  "state_version": 4,
   "redaction_version": 1,
   "active_turns": [],
   "events": [
     {
       "seq": 6,
-      "id": "0193ad11-0000-7000-8000-000000000003",
+      "id": "0193ad20-1234-7abc-8def-0123456789ad",
       "kind": "quarantined_tombstone",
-      "redacted_event_id": "0193ad11-0000-7000-8000-000000000003",
+      "redacted_event_id": "0193ad20-1234-7abc-8def-0123456789ad",
       "occurred_at": "2026-12-09T14:06:02Z"
     },
     {
       "schema_version": "symmetry.v2.room_event",
-      "workroom_id": "0193ad10-0000-7000-8000-000000000001",
-      "seq": 7,
-      "id": "0193ad11-0000-7000-8000-000000000004",
+      "workroom_id": "0193ad20-1234-7abc-8def-0123456789ab",
+      "seq": 10,
+      "id": "0193ad20-1234-7abc-8def-0123456789ac",
       "kind": "redaction_applied",
       "author_kind": "user",
-      "author_user_id": "0193ad01-0000-7000-8000-000000000005",
       "payload": {
-        "target_event_id": "0193ad11-0000-7000-8000-000000000003",
-        "target_seq": 6,
+        "target_event_id": "0193ad20-1234-7abc-8def-0123456789ab",
+        "target_seq": 9,
         "redaction_version": 1
       },
-      "occurred_at": "2026-09-09T14:06:03Z"
+      "occurred_at": "2026-12-09T14:06:02Z",
+      "author_user_id": "0193ad20-1234-7abc-8def-0123456789ad"
     }
-  ]
+  ],
+  "projection": {
+    "state_version": 4,
+    "driver": null,
+    "worktree_claim": null,
+    "active_runs": [],
+    "gdd_stage": null,
+    "plan": [],
+    "diff": null,
+    "pending_approvals": [],
+    "latest_switch": null
+  }
 }

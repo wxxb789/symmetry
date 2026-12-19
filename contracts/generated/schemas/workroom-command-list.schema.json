@@ -5,7 +5,9 @@
   "properties": {
     "commands": {
       "type": "array",
-      "items": {},
+      "items": {
+        "$ref": "run-command-frame-payload.schema.json"
+      },
       "maxItems": 256
     }
   },

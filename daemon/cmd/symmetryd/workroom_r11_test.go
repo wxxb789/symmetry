@@ -202,10 +202,13 @@ func TestRelayImportRollbackMarkerWriteFailurePreservesBackupAndFences(t *testin
 	}
 }
 
-// P1-06: Synchronized Go test proving:
-//  1. A quarantine committed RIGHT BEFORE dispatch authorization blocks launch (zero child bytes ever disclosed),
-//  2. A quarantine committed RIGHT AFTER dispatch authorization rejects StartTurn cleanly!
-func TestDispatchOnlyQuarantineOrderingBeforeAndAfterDispatch(t *testing.T) {
+// P1-06 & Goal 0032: Synchronized Go test proving the single StartTurn transition
+// blocks child launch on a quarantine race before any seed bytes are disclosed:
+//  1. A quarantine committed BEFORE StartTurn rejects stale_redaction_version,
+//  2. A quarantine racing at StartTurn commit rejects the transition;
+//
+// in both cases the child never launches and no seed bytes reach it.
+func TestSingleStartTurnQuarantineRejectsBeforeChildLaunch(t *testing.T) {
 	ctx := context.Background()
 	repo := initWorkroomTestRepo(t)
 	id, err := worktreeid.Resolve(ctx, repo)
@@ -219,12 +222,11 @@ func TestDispatchOnlyQuarantineOrderingBeforeAndAfterDispatch(t *testing.T) {
 	codexWrapper := writeTestCodexWrapper(t, exe)
 	t.Setenv("SYMMETRY_TEST_HELPER_MODE", "consume_seed")
 
-	runCase := func(t *testing.T, quarantineBeforeDispatch bool) {
+	runCase := func(t *testing.T, quarantineBeforeStart bool) {
 		var (
 			mu                sync.Mutex
 			roomRV            int64
-			dispatchedRV      int64 = -1
-			dispatchSeen      bool
+			startTurnCalled   bool
 			startTurnRejected bool
 		)
 		const (
@@ -240,9 +242,11 @@ func TestDispatchOnlyQuarantineOrderingBeforeAndAfterDispatch(t *testing.T) {
 		sum := sha256.Sum256(seedJSON)
 		seedSHA := hex.EncodeToString(sum[:])
 
-		if quarantineBeforeDispatch {
+		if quarantineBeforeStart {
 			roomRV = 1
 		}
+		childMarker := filepath.Join(t.TempDir(), "child-started")
+		t.Setenv("SYMMETRY_CHILD_STARTED_FILE", childMarker)
 
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("content-type", "application/json")
@@ -253,36 +257,35 @@ func TestDispatchOnlyQuarantineOrderingBeforeAndAfterDispatch(t *testing.T) {
 			case r.Method == http.MethodPost && r.URL.Path == "/api/v2/runs/"+runID+"/turns":
 				var req control.StartTurnRequest
 				_ = json.Unmarshal(body, &req)
-				if req.RedactionVersion == nil || *req.RedactionVersion != roomRV {
+				startTurnCalled = true
+				if req.RedactionVersion == nil || *req.RedactionVersion != roomRV || !quarantineBeforeStart {
+					// In the race case, quarantine commits before Control's commit lock.
+					roomRV = 1
 					startTurnRejected = true
 					w.WriteHeader(http.StatusConflict)
 					_ = json.NewEncoder(w).Encode(map[string]any{"error": "stale_redaction_version"})
 					return
 				}
-				if req.DispatchOnly {
-					dispatchSeen = true
-					dispatchedRV = roomRV
-					// Simulate quarantine committing IMMEDIATELY AFTER dispatch authorization!
-					if !quarantineBeforeDispatch {
-						roomRV = 1
-					}
-					rv := dispatchedRV
-					_ = json.NewEncoder(w).Encode(control.StartTurnReceipt{
-						Authorized:                 true,
-						RunID:                      runID,
-						TurnID:                     req.TurnID,
-						RedactionVersion:           &rv,
-						DispatchedRedactionVersion: &rv,
-						DispatchedAt:               time.Now().UTC().Format("2006-01-02T15:04:05.000000Z"),
-						CanonicalSeedJSON:          string(seedJSON),
-						SeedSHA256:                 seedSHA,
-						ObservedRoomSeq:            0,
-					})
-					return
-				}
-				_ = json.NewEncoder(w).Encode(control.StartTurnReceipt{RunID: runID, TurnID: req.TurnID})
+				_ = json.NewEncoder(w).Encode(control.StartTurnReceipt{
+					RunID:             runID,
+					TurnID:            req.TurnID,
+					RoomSeq:           1,
+					StateVersion:      1,
+					RedactionVersion:  roomRV,
+					CanonicalSeedJSON: string(seedJSON),
+					SeedSHA256:        seedSHA,
+					ObservedRoomSeq:   0,
+				})
 			case r.Method == http.MethodPut && r.URL.Path == "/api/v2/tasks/"+taskID+"/diff":
-				_ = json.NewEncoder(w).Encode(map[string]any{"task_id": taskID, "diff": map[string]any{}})
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"task_id": taskID,
+					"diff": map[string]any{
+						"branch":        "",
+						"head":          "0123456789012345678901234567890123456789",
+						"dirty":         false,
+						"changed_paths": 0,
+					},
+				})
 			case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/worktree-claims/release"):
 				_ = json.NewEncoder(w).Encode(map[string]any{
 					"schema_version":    "symmetry.v2.worktree_ack",
@@ -336,25 +339,23 @@ func TestDispatchOnlyQuarantineOrderingBeforeAndAfterDispatch(t *testing.T) {
 		if execErr == nil {
 			t.Fatal("expected quarantine to fail turn execution")
 		}
+		if _, statErr := os.Stat(childMarker); statErr == nil {
+			t.Fatal("child process launched despite rejected StartTurn")
+		}
+		release, relErr := rt.store.WorktreeReleaseFor(ctx, id.WorktreeID, runID)
+		if relErr != nil || release == nil {
+			t.Fatalf("expected a recorded no-launch stop outcome for the rejected turn, got (%+v, %v)", release, relErr)
+		}
 		mu.Lock()
 		defer mu.Unlock()
-		if quarantineBeforeDispatch {
-			if dispatchSeen {
-				t.Fatal("dispatch should not have authorized when quarantine committed beforehand")
-			}
-			if !strings.Contains(execErr.Error(), "pre-launch dispatch authorization rejected") {
-				t.Fatalf("expected pre-launch dispatch rejection, got %v", execErr)
-			}
-		} else {
-			if !dispatchSeen || !startTurnRejected {
-				t.Fatalf("expected dispatchSeen=true and startTurnRejected=true, got (%v, %v)", dispatchSeen, startTurnRejected)
-			}
-			if !strings.Contains(execErr.Error(), "start admitted turn") {
-				t.Fatalf("expected StartTurn rejection after post-dispatch quarantine, got %v", execErr)
-			}
+		if !startTurnCalled || !startTurnRejected {
+			t.Fatalf("expected startTurnCalled=true and startTurnRejected=true, got (%v, %v)", startTurnCalled, startTurnRejected)
+		}
+		if !strings.Contains(execErr.Error(), "start admitted turn rejected before child launch") {
+			t.Fatalf("expected StartTurn rejection before child launch, got %v", execErr)
 		}
 	}
 
-	t.Run("quarantine_before_dispatch_blocks_launch", func(t *testing.T) { runCase(t, true) })
-	t.Run("quarantine_after_dispatch_rejects_start_turn", func(t *testing.T) { runCase(t, false) })
+	t.Run("quarantine_before_start_turn_blocks_launch", func(t *testing.T) { runCase(t, true) })
+	t.Run("quarantine_race_at_start_turn_rejects_transition", func(t *testing.T) { runCase(t, false) })
 }

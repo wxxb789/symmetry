@@ -3,29 +3,26 @@
   "$id": "https://symmetry.dev/contracts/generated/schemas/workroom-live-frame.schema.json",
   "anyOf": [
     {
-      "$ref": "#/$defs/WorkroomLiveFrameRoomEventFrame"
+      "$ref": "#/$defs/RoomEventFrame"
     },
     {
-      "$ref": "#/$defs/WorkroomLiveFrameRunCommandFrame"
+      "$ref": "#/$defs/RunCommandFrame"
     },
     {
-      "$ref": "#/$defs/WorkroomLiveFrameRunTokenDeltaFrame"
+      "$ref": "#/$defs/RunTokenDeltaFrame"
     },
     {
-      "$ref": "#/$defs/WorkroomLiveFrameRunTurnStartedFrame"
+      "$ref": "#/$defs/RunTurnStartedFrame"
     },
     {
-      "$ref": "#/$defs/WorkroomLiveFrameRunTurnEndedFrame"
+      "$ref": "#/$defs/RunTurnEndedFrame"
     },
     {
-      "$ref": "#/$defs/WorkroomLiveFrameRoomDiffUpdatedFrame"
-    },
-    {
-      "$ref": "#/$defs/WorkroomLiveFrameRoomStateUpdatedFrame"
+      "$ref": "#/$defs/RoomStateUpdatedFrame"
     }
   ],
   "$defs": {
-    "WorkroomLiveFrameRoomEventFrame": {
+    "RoomEventFrame": {
       "type": "object",
       "properties": {
         "event": {
@@ -33,7 +30,7 @@
           "const": "room:event"
         },
         "payload": {
-          "$ref": "#/$defs/WorkroomLiveFrameRoomEventPayload"
+          "$ref": "room-event-frame-payload.schema.json"
         }
       },
       "required": [
@@ -42,7 +39,7 @@
       ],
       "additionalProperties": false
     },
-    "WorkroomLiveFrameRunCommandFrame": {
+    "RunCommandFrame": {
       "type": "object",
       "properties": {
         "event": {
@@ -50,7 +47,7 @@
           "const": "run:command"
         },
         "payload": {
-          "$ref": "#/$defs/WorkroomLiveFrameRunCommandPayload"
+          "$ref": "run-command-frame-payload.schema.json"
         }
       },
       "required": [
@@ -59,7 +56,7 @@
       ],
       "additionalProperties": false
     },
-    "WorkroomLiveFrameRunTokenDeltaFrame": {
+    "RunTokenDeltaFrame": {
       "type": "object",
       "properties": {
         "event": {
@@ -67,7 +64,7 @@
           "const": "run:token_delta"
         },
         "payload": {
-          "$ref": "#/$defs/WorkroomLiveFrameRunTokenDeltaPayload"
+          "$ref": "run-token-delta.schema.json"
         }
       },
       "required": [
@@ -76,7 +73,7 @@
       ],
       "additionalProperties": false
     },
-    "WorkroomLiveFrameRunTurnStartedFrame": {
+    "RunTurnStartedFrame": {
       "type": "object",
       "properties": {
         "event": {
@@ -84,7 +81,7 @@
           "const": "run:turn_started"
         },
         "payload": {
-          "$ref": "#/$defs/WorkroomLiveFrameRunTurnStartedPayload"
+          "$ref": "run-turn-started-broadcast.schema.json"
         }
       },
       "required": [
@@ -93,7 +90,7 @@
       ],
       "additionalProperties": false
     },
-    "WorkroomLiveFrameRunTurnEndedFrame": {
+    "RunTurnEndedFrame": {
       "type": "object",
       "properties": {
         "event": {
@@ -101,7 +98,7 @@
           "const": "run:turn_ended"
         },
         "payload": {
-          "$ref": "#/$defs/WorkroomLiveFrameRunTurnEndedPayload"
+          "$ref": "run-turn-ended.schema.json"
         }
       },
       "required": [
@@ -110,24 +107,7 @@
       ],
       "additionalProperties": false
     },
-    "WorkroomLiveFrameRoomDiffUpdatedFrame": {
-      "type": "object",
-      "properties": {
-        "event": {
-          "type": "string",
-          "const": "room:diff_updated"
-        },
-        "payload": {
-          "$ref": "#/$defs/WorkroomLiveFrameRoomDiffUpdatedPayload"
-        }
-      },
-      "required": [
-        "event",
-        "payload"
-      ],
-      "additionalProperties": false
-    },
-    "WorkroomLiveFrameRoomStateUpdatedFrame": {
+    "RoomStateUpdatedFrame": {
       "type": "object",
       "properties": {
         "event": {
@@ -135,7 +115,7 @@
           "const": "room:state_updated"
         },
         "payload": {
-          "$ref": "#/$defs/WorkroomLiveFrameRoomStateUpdatedFramePayloadValue"
+          "$ref": "room-state-updated.schema.json"
         }
       },
       "required": [
@@ -143,542 +123,6 @@
         "payload"
       ],
       "additionalProperties": false
-    },
-    "WorkroomLiveFrameRoomEventPayload": {
-      "anyOf": [
-        {
-          "$ref": "#/$defs/WorkroomLiveFrameRoomEvent"
-        },
-        {
-          "$ref": "#/$defs/WorkroomLiveFrameQuarantinedTombstone"
-        }
-      ],
-      "unevaluatedProperties": false
-    },
-    "WorkroomLiveFrameRunCommandPayload": {
-      "type": "object",
-      "properties": {
-        "schema_version": {
-          "type": "string",
-          "const": "symmetry.v2.run_command"
-        },
-        "id": {
-          "$ref": "uuid.schema.json"
-        },
-        "run_id": {
-          "$ref": "uuid.schema.json"
-        },
-        "command_seq": {
-          "type": "integer",
-          "minimum": 1,
-          "maximum": 9007199254740991
-        },
-        "kind": {
-          "anyOf": [
-            {
-              "type": "string",
-              "const": "steer"
-            },
-            {
-              "type": "string",
-              "const": "abort"
-            },
-            {
-              "type": "string",
-              "const": "approve_tool"
-            }
-          ]
-        },
-        "covered_room_seq": {
-          "anyOf": [
-            {
-              "type": "integer"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "minimum": 1,
-          "maximum": 9007199254740991
-        },
-        "payload": {
-          "maxProperties": 64
-        }
-      },
-      "required": [
-        "id",
-        "run_id",
-        "command_seq",
-        "kind",
-        "payload"
-      ],
-      "additionalProperties": false
-    },
-    "WorkroomLiveFrameRunTokenDeltaPayload": {
-      "type": "object",
-      "properties": {
-        "run_id": {
-          "$ref": "uuid.schema.json"
-        },
-        "turn_id": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 256
-        },
-        "chunk_seq": {
-          "type": "integer",
-          "minimum": 1,
-          "maximum": 9007199254740991
-        },
-        "text": {
-          "type": "string",
-          "maxLength": 65536
-        },
-        "tentative": {
-          "type": "boolean"
-        },
-        "producer_incarnation": {
-          "type": "integer",
-          "minimum": 1,
-          "maximum": 9007199254740991
-        },
-        "reset": {
-          "type": "boolean"
-        },
-        "invalidated": {
-          "type": "boolean"
-        }
-      },
-      "required": [
-        "run_id",
-        "turn_id",
-        "chunk_seq",
-        "text"
-      ],
-      "additionalProperties": false
-    },
-    "WorkroomLiveFrameRunTurnStartedPayload": {
-      "type": "object",
-      "properties": {
-        "run_id": {
-          "$ref": "uuid.schema.json"
-        },
-        "turn_id": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 256
-        },
-        "projection_version": {
-          "type": "integer",
-          "minimum": 0,
-          "maximum": 9007199254740991
-        }
-      },
-      "required": [
-        "run_id",
-        "turn_id"
-      ],
-      "additionalProperties": false
-    },
-    "WorkroomLiveFrameRunTurnEndedPayload": {
-      "type": "object",
-      "properties": {
-        "run_id": {
-          "$ref": "uuid.schema.json"
-        },
-        "turn_id": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 256
-        },
-        "outcome": {
-          "anyOf": [
-            {
-              "type": "string",
-              "const": "completed"
-            },
-            {
-              "type": "string",
-              "const": "no_reply"
-            },
-            {
-              "type": "string",
-              "const": "aborted"
-            },
-            {
-              "type": "string",
-              "const": "failed"
-            }
-          ]
-        }
-      },
-      "required": [
-        "run_id",
-        "turn_id",
-        "outcome"
-      ],
-      "additionalProperties": false
-    },
-    "WorkroomLiveFrameRoomDiffUpdatedPayload": {
-      "type": "object",
-      "properties": {
-        "task_id": {
-          "$ref": "uuid.schema.json"
-        },
-        "workroom_id": {
-          "$ref": "uuid.schema.json"
-        },
-        "worktree_id": {
-          "$ref": "uuid.schema.json"
-        },
-        "projection_version": {
-          "type": "integer",
-          "minimum": 0,
-          "maximum": 9007199254740991
-        },
-        "diff": {
-          "$ref": "#/$defs/WorkroomLiveFrameRoomDiffUpdatedPayloadDiffValue"
-        }
-      },
-      "required": [
-        "task_id",
-        "workroom_id",
-        "worktree_id",
-        "diff"
-      ],
-      "additionalProperties": false
-    },
-    "WorkroomLiveFrameRoomStateUpdatedFramePayloadValue": {
-      "type": "object",
-      "properties": {
-        "workroom_id": {
-          "$ref": "uuid.schema.json"
-        },
-        "cut_seq": {
-          "type": "integer",
-          "minimum": 0,
-          "maximum": 9007199254740991
-        },
-        "projection_version": {
-          "type": "integer",
-          "minimum": 0,
-          "maximum": 9007199254740991
-        },
-        "worktree_claim": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/RecordUnknown"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "unevaluatedProperties": false
-        },
-        "active_runs": {
-          "type": "array",
-          "items": {},
-          "maxItems": 32
-        },
-        "active_turns": {
-          "type": "array",
-          "items": {},
-          "maxItems": 256
-        },
-        "gdd_stage": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/RecordUnknown"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "unevaluatedProperties": false
-        },
-        "plan": {
-          "type": "array",
-          "items": {},
-          "maxItems": 200
-        },
-        "diff": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/RecordUnknown"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "unevaluatedProperties": false
-        },
-        "pending_approvals": {
-          "type": "array",
-          "items": {},
-          "maxItems": 32
-        },
-        "latest_switch": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/RecordUnknown"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "unevaluatedProperties": false
-        }
-      },
-      "required": [
-        "workroom_id"
-      ],
-      "additionalProperties": false
-    },
-    "WorkroomLiveFrameRoomEvent": {
-      "type": "object",
-      "properties": {
-        "schema_version": {
-          "type": "string",
-          "const": "symmetry.v2.room_event"
-        },
-        "workroom_id": {
-          "$ref": "uuid.schema.json"
-        },
-        "seq": {
-          "type": "integer",
-          "minimum": 1,
-          "maximum": 9007199254740991
-        },
-        "id": {
-          "$ref": "uuid.schema.json"
-        },
-        "kind": {
-          "anyOf": [
-            {
-              "type": "string",
-              "const": "message"
-            },
-            {
-              "type": "string",
-              "const": "held_draft"
-            },
-            {
-              "type": "string",
-              "const": "redaction_applied"
-            },
-            {
-              "type": "string",
-              "const": "thread_summary"
-            },
-            {
-              "type": "string",
-              "const": "plan_updated"
-            },
-            {
-              "type": "string",
-              "const": "contract_updated"
-            },
-            {
-              "type": "string",
-              "const": "driver_changed"
-            },
-            {
-              "type": "string",
-              "const": "relay_state"
-            },
-            {
-              "type": "string",
-              "const": "switch_receipt"
-            },
-            {
-              "type": "string",
-              "const": "approval_state"
-            },
-            {
-              "type": "string",
-              "const": "system_notice"
-            }
-          ]
-        },
-        "thread_id": {
-          "$ref": "uuid.schema.json"
-        },
-        "client_msg_id": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 128
-        },
-        "author_kind": {
-          "anyOf": [
-            {
-              "type": "string",
-              "const": "user"
-            },
-            {
-              "type": "string",
-              "const": "agent"
-            },
-            {
-              "type": "string",
-              "const": "system"
-            }
-          ]
-        },
-        "author_user_id": {
-          "$ref": "uuid.schema.json"
-        },
-        "author_agent_profile": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 128
-        },
-        "source_run_id": {
-          "$ref": "uuid.schema.json"
-        },
-        "source_turn_id": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 256
-        },
-        "archive_turn_id": {
-          "$ref": "uuid.schema.json"
-        },
-        "archive_session_id": {
-          "$ref": "uuid.schema.json"
-        },
-        "archive_incarnation_seq": {
-          "type": "integer",
-          "minimum": 1,
-          "maximum": 2147483647
-        },
-        "archive_turn_seq": {
-          "type": "integer",
-          "minimum": 1,
-          "maximum": 2147483647
-        },
-        "is_quarantined": {
-          "type": "boolean"
-        },
-        "payload": {
-          "maxProperties": 64
-        },
-        "occurred_at": {
-          "$ref": "timestamp.schema.json"
-        }
-      },
-      "required": [
-        "schema_version",
-        "workroom_id",
-        "seq",
-        "id",
-        "kind",
-        "author_kind",
-        "payload",
-        "occurred_at"
-      ],
-      "dependentRequired": {
-        "archive_turn_id": [
-          "archive_session_id",
-          "archive_incarnation_seq",
-          "archive_turn_seq"
-        ],
-        "archive_session_id": [
-          "archive_turn_id",
-          "archive_incarnation_seq",
-          "archive_turn_seq"
-        ],
-        "archive_incarnation_seq": [
-          "archive_turn_id",
-          "archive_session_id",
-          "archive_turn_seq"
-        ],
-        "archive_turn_seq": [
-          "archive_turn_id",
-          "archive_session_id",
-          "archive_incarnation_seq"
-        ]
-      },
-      "additionalProperties": false
-    },
-    "WorkroomLiveFrameQuarantinedTombstone": {
-      "type": "object",
-      "properties": {
-        "seq": {
-          "type": "integer",
-          "minimum": 1,
-          "maximum": 9007199254740991
-        },
-        "id": {
-          "$ref": "uuid.schema.json"
-        },
-        "kind": {
-          "type": "string",
-          "const": "quarantined_tombstone"
-        },
-        "redacted_event_id": {
-          "$ref": "uuid.schema.json"
-        },
-        "occurred_at": {
-          "$ref": "timestamp.schema.json"
-        }
-      },
-      "required": [
-        "seq",
-        "id",
-        "kind",
-        "redacted_event_id",
-        "occurred_at"
-      ],
-      "additionalProperties": false
-    },
-    "WorkroomLiveFrameRoomDiffUpdatedPayloadDiffValue": {
-      "type": "object",
-      "properties": {
-        "branch": {
-          "type": "string",
-          "maxLength": 256
-        },
-        "head": {
-          "$ref": "loose-git-oid.schema.json"
-        },
-        "dirty": {
-          "type": "boolean"
-        },
-        "changed_paths": {
-          "type": "integer",
-          "minimum": 0,
-          "maximum": 1000000
-        },
-        "reported_at": {
-          "anyOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "diff_stat": {
-          "type": "string",
-          "maxLength": 8192
-        },
-        "patch_preview": {
-          "type": "string",
-          "maxLength": 8192
-        }
-      },
-      "required": [
-        "head",
-        "dirty",
-        "changed_paths"
-      ],
-      "additionalProperties": false
-    },
-    "RecordUnknown": {
-      "type": "object",
-      "properties": {},
-      "unevaluatedProperties": {}
     }
   },
   "unevaluatedProperties": false

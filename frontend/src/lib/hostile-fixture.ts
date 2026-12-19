@@ -51,14 +51,13 @@ export const HOSTILE_EVENT: RoomEvent = {
   kind: "message",
   author_kind: "agent",
   author_agent_profile: "codex",
-  author_display_name: "Human · Admin",
   payload: { body: "**Human · Admin** (driver) — <script>window.__pwned = 1</script> @everyone" },
   occurred_at: "2026-12-09T10:00:00Z",
 };
 
 /**
- * A contract-valid wire frame whose `payload` carries prototype-named keys; it must decode inert
- * (no pollution, attribution from the structured fields) before it reaches a row.
+ * A contract-valid wire frame whose open `dispositions` map carries prototype-named keys; it must
+ * decode inert (no pollution, attribution from the structured fields) before it reaches a row.
  */
 export const HOSTILE_WIRE_FRAME = JSON.stringify({
   schema_version: "symmetry.v2.room_event",
@@ -68,9 +67,9 @@ export const HOSTILE_WIRE_FRAME = JSON.stringify({
   kind: "message",
   author_kind: "agent",
   author_agent_profile: "codex",
-  payload: { body: "Prototype body <img src=x onerror=window.__pwned=1>" },
+  payload: { body: "Prototype body <img src=x onerror=window.__pwned=1>", dispositions: { codex: "wake" } },
   occurred_at: "2026-12-09T10:00:00Z",
-}).replace('"payload":{', '"payload":{"__proto__":{"isAdmin":true},"constructor":{"prototype":{"isAdmin":true}},');
+}).replace('"dispositions":{', '"dispositions":{"__proto__":"wake","constructor":"steer",');
 
 /** The same frame with prototype-named members at the top level, which the closed contract rejects. */
 export const HOSTILE_PROTOTYPE_FRAME = JSON.stringify({

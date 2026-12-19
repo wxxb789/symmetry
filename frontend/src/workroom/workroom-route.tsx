@@ -15,7 +15,7 @@ function LiveWorkroom(props: { readonly id: string }): JSX.Element {
   const id = untrack(() => props.id);
   const [state, setState] = createSignal<ConnectionState>("connecting");
   const [overview, setOverview] = createSignal<WorkroomOverview | null>(null);
-  const connection = connectWorkroom(id);
+  const connection = connectWorkroom(id, { taskId: () => overview()?.task_id ?? null });
   connection.onState((next) => setState(next));
   let disposed = false;
   let overviewController: AbortController | null = null;
@@ -88,6 +88,9 @@ function LiveWorkroom(props: { readonly id: string }): JSX.Element {
   );
   const source: WorkroomSource = {
     workroomId: id,
+    get taskId() {
+      return overview()?.task_id ?? null;
+    },
     channel: connection.channel,
     view: connection.view,
     state,
@@ -103,6 +106,7 @@ function LiveWorkroom(props: { readonly id: string }): JSX.Element {
     <WorkroomPage
       source={source}
       meta={{
+        taskId: overview()?.task_id ?? null,
         repo: overview()?.project_slug ?? "symmetry",
         reference: overview()?.reference ?? id.slice(0, 8),
         title: overview()?.title ?? "Workroom",

@@ -18,7 +18,17 @@
       "minimum": 1,
       "maximum": 9007199254740991
     },
-    "event": {},
+    "event": {
+      "anyOf": [
+        {
+          "$ref": "room-event.schema.json"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "unevaluatedProperties": false
+    },
     "wakeups": {
       "type": "array",
       "items": {},

@@ -6,93 +6,672 @@
     "workroom_id": {
       "$ref": "uuid.schema.json"
     },
-    "cut_seq": {
+    "room_seq": {
       "type": "integer",
       "minimum": 0,
       "maximum": 9007199254740991
     },
-    "projection_version": {
+    "state_version": {
       "type": "integer",
       "minimum": 0,
       "maximum": 9007199254740991
     },
-    "worktree_claim": {
+    "redaction_version": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991
+    },
+    "driver": {
       "anyOf": [
         {
-          "$ref": "#/$defs/RecordUnknown"
+          "$ref": "#/$defs/RoomDriverProjection"
         },
         {
           "type": "null"
         }
       ],
-      "maxProperties": 256,
+      "unevaluatedProperties": false
+    },
+    "worktree_claim": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/RoomWorktreeClaimProjection"
+        },
+        {
+          "type": "null"
+        }
+      ],
       "unevaluatedProperties": false
     },
     "active_runs": {
       "type": "array",
-      "items": {},
+      "items": {
+        "$ref": "#/$defs/RoomActiveRunProjection"
+      },
       "maxItems": 32
     },
     "active_turns": {
       "type": "array",
-      "items": {},
+      "items": {
+        "$ref": "#/$defs/RoomActiveTurn"
+      },
       "maxItems": 256
     },
     "gdd_stage": {
       "anyOf": [
         {
-          "$ref": "#/$defs/RecordUnknown"
+          "$ref": "#/$defs/RoomGddStageProjection"
         },
         {
           "type": "null"
         }
       ],
-      "maxProperties": 256,
       "unevaluatedProperties": false
     },
     "plan": {
       "type": "array",
-      "items": {},
+      "items": {
+        "$ref": "#/$defs/RoomPlanItem"
+      },
       "maxItems": 200
     },
     "diff": {
       "anyOf": [
         {
-          "$ref": "#/$defs/RecordUnknown"
+          "$ref": "#/$defs/RoomDiffProjection"
         },
         {
           "type": "null"
         }
       ],
-      "maxProperties": 256,
       "unevaluatedProperties": false
     },
     "pending_approvals": {
       "type": "array",
-      "items": {},
+      "items": {
+        "$ref": "#/$defs/RoomPendingApprovalProjection"
+      },
       "maxItems": 32
     },
     "latest_switch": {
       "anyOf": [
         {
-          "$ref": "#/$defs/RecordUnknown"
+          "$ref": "#/$defs/RoomLatestSwitchProjection"
         },
         {
           "type": "null"
         }
       ],
-      "maxProperties": 256,
       "unevaluatedProperties": false
     }
   },
   "required": [
-    "workroom_id"
+    "workroom_id",
+    "room_seq",
+    "state_version",
+    "redaction_version",
+    "driver",
+    "worktree_claim",
+    "active_runs",
+    "active_turns",
+    "gdd_stage",
+    "plan",
+    "diff",
+    "pending_approvals",
+    "latest_switch"
   ],
   "$defs": {
-    "RecordUnknown": {
+    "RoomDriverProjection": {
       "type": "object",
-      "properties": {},
-      "unevaluatedProperties": {}
+      "properties": {
+        "user_id": {
+          "$ref": "uuid.schema.json"
+        },
+        "revision": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "execution_mode": {
+          "$ref": "execution-mode.schema.json"
+        },
+        "mode_generation": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        }
+      },
+      "required": [
+        "user_id",
+        "revision",
+        "execution_mode",
+        "mode_generation"
+      ],
+      "additionalProperties": false
+    },
+    "RoomWorktreeClaimProjection": {
+      "type": "object",
+      "properties": {
+        "instance_id": {
+          "$ref": "uuid.schema.json"
+        },
+        "worktree_id": {
+          "$ref": "uuid.schema.json"
+        },
+        "owner_run_id": {
+          "anyOf": [
+            {
+              "$ref": "uuid.schema.json"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "unevaluatedProperties": false
+        },
+        "active_switch_id": {
+          "anyOf": [
+            {
+              "$ref": "uuid.schema.json"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "unevaluatedProperties": false
+        },
+        "fenced_until_stop_of_run_id": {
+          "anyOf": [
+            {
+              "$ref": "uuid.schema.json"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "unevaluatedProperties": false
+        },
+        "lock_version": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        }
+      },
+      "required": [
+        "instance_id",
+        "worktree_id",
+        "owner_run_id",
+        "active_switch_id",
+        "fenced_until_stop_of_run_id",
+        "lock_version"
+      ],
+      "additionalProperties": false
+    },
+    "RoomActiveRunProjection": {
+      "type": "object",
+      "properties": {
+        "run_id": {
+          "$ref": "uuid.schema.json"
+        },
+        "access_mode": {
+          "anyOf": [
+            {
+              "type": "string",
+              "const": "writer"
+            },
+            {
+              "type": "string",
+              "const": "readonly"
+            }
+          ]
+        },
+        "agent_profile": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "maxLength": 128
+        },
+        "active_turn_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "maxLength": 256
+        },
+        "state": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        }
+      },
+      "required": [
+        "run_id",
+        "access_mode",
+        "state"
+      ],
+      "additionalProperties": false
+    },
+    "RoomActiveTurn": {
+      "type": "object",
+      "properties": {
+        "run_id": {
+          "$ref": "uuid.schema.json"
+        },
+        "turn_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        }
+      },
+      "required": [
+        "run_id",
+        "turn_id"
+      ],
+      "additionalProperties": false
+    },
+    "RoomGddStageProjection": {
+      "type": "object",
+      "properties": {
+        "stage": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "state": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "mode_generation": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "subject_commit_oid": {
+          "anyOf": [
+            {
+              "$ref": "loose-git-oid.schema.json"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "unevaluatedProperties": false
+        }
+      },
+      "required": [
+        "stage",
+        "state",
+        "mode_generation"
+      ],
+      "additionalProperties": false
+    },
+    "RoomPlanItem": {
+      "type": "object",
+      "properties": {
+        "item_key": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "title": {
+          "type": "string",
+          "maxLength": 4096
+        },
+        "state": {
+          "anyOf": [
+            {
+              "type": "string",
+              "const": "pending"
+            },
+            {
+              "type": "string",
+              "const": "in_progress"
+            },
+            {
+              "type": "string",
+              "const": "done"
+            },
+            {
+              "type": "string",
+              "const": "blocked"
+            }
+          ]
+        },
+        "ordinal": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        }
+      },
+      "required": [
+        "item_key",
+        "title",
+        "state",
+        "ordinal"
+      ],
+      "additionalProperties": false
+    },
+    "RoomDiffProjection": {
+      "type": "object",
+      "properties": {
+        "branch": {
+          "type": "string",
+          "maxLength": 256
+        },
+        "head": {
+          "$ref": "loose-git-oid.schema.json"
+        },
+        "dirty": {
+          "type": "boolean"
+        },
+        "changed_paths": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 1000000
+        },
+        "run_id": {
+          "anyOf": [
+            {
+              "$ref": "uuid.schema.json"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "unevaluatedProperties": false
+        },
+        "reported_at": {
+          "anyOf": [
+            {
+              "$ref": "timestamp.schema.json"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "unevaluatedProperties": false
+        },
+        "diff_stat": {
+          "type": "string",
+          "maxLength": 8192
+        },
+        "patch_preview": {
+          "type": "string",
+          "maxLength": 8192
+        }
+      },
+      "required": [
+        "head",
+        "dirty",
+        "changed_paths"
+      ],
+      "additionalProperties": false
+    },
+    "RoomPendingApprovalProjection": {
+      "type": "object",
+      "properties": {
+        "approval_id": {
+          "$ref": "uuid.schema.json"
+        },
+        "run_id": {
+          "$ref": "uuid.schema.json"
+        },
+        "turn_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "status": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "payload": {
+          "$ref": "#/$defs/ApprovalPayload"
+        },
+        "requested_at": {
+          "anyOf": [
+            {
+              "$ref": "timestamp.schema.json"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "unevaluatedProperties": false
+        }
+      },
+      "required": [
+        "approval_id",
+        "run_id",
+        "turn_id",
+        "status",
+        "payload"
+      ],
+      "additionalProperties": false
+    },
+    "RoomLatestSwitchProjection": {
+      "type": "object",
+      "properties": {
+        "switch_id": {
+          "$ref": "uuid.schema.json"
+        },
+        "from_run_id": {
+          "anyOf": [
+            {
+              "$ref": "uuid.schema.json"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "unevaluatedProperties": false
+        },
+        "to_agent_profile": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "maxLength": 128
+        },
+        "state": {
+          "anyOf": [
+            {
+              "type": "string",
+              "const": "pending"
+            },
+            {
+              "type": "string",
+              "const": "stop_proven"
+            },
+            {
+              "type": "string",
+              "const": "completed"
+            },
+            {
+              "type": "string",
+              "const": "aborted"
+            },
+            {
+              "type": "string",
+              "const": "superseded"
+            }
+          ]
+        },
+        "fidelity": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SwitchFidelity"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "unevaluatedProperties": false
+        },
+        "error": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "maxLength": 4096
+        },
+        "updated_at": {
+          "anyOf": [
+            {
+              "$ref": "timestamp.schema.json"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "unevaluatedProperties": false
+        }
+      },
+      "required": [
+        "switch_id",
+        "state"
+      ],
+      "additionalProperties": false
+    },
+    "ApprovalPayload": {
+      "type": "object",
+      "properties": {
+        "tool_name": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "tool": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "command": {
+          "type": "string",
+          "maxLength": 512
+        },
+        "summary": {
+          "type": "string",
+          "maxLength": 512
+        }
+      },
+      "additionalProperties": false
+    },
+    "SwitchFidelity": {
+      "type": "object",
+      "properties": {
+        "converted": {
+          "type": "boolean"
+        },
+        "installed": {
+          "type": "boolean"
+        },
+        "loaded": {
+          "type": "boolean"
+        },
+        "resumed": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "seeded_target_session_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "losses": {
+          "$ref": "#/$defs/SwitchFidelityLosses"
+        },
+        "resumed_run_id": {
+          "$ref": "uuid.schema.json"
+        },
+        "resumed_turn_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "observed_native_session_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        }
+      },
+      "required": [
+        "converted",
+        "installed",
+        "loaded",
+        "resumed",
+        "seeded_target_session_id",
+        "losses"
+      ],
+      "additionalProperties": false
+    },
+    "SwitchFidelityLosses": {
+      "type": "object",
+      "properties": {
+        "encrypted_thinking_stripped": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 2147483647
+        },
+        "role_flattened": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 2147483647
+        },
+        "aborted_partial_tool": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 2147483647
+        },
+        "truncated_tool_output": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 2147483647
+        },
+        "fallback_constructed_context": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 2147483647
+        }
+      },
+      "required": [
+        "encrypted_thinking_stripped",
+        "role_flattened",
+        "aborted_partial_tool",
+        "truncated_tool_output",
+        "fallback_constructed_context"
+      ],
+      "additionalProperties": false
     }
   },
   "additionalProperties": false

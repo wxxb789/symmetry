@@ -1,6 +1,8 @@
 import * as v from "valibot";
+import { roomEvent } from "./room-event.ts";
 import { uuid } from "./uuid.ts";
 
-const defRecordUnknown = v.record(v.string(), v.unknown());
+const defSwitchFidelityLosses = v.strictObject({ encrypted_thinking_stripped: v.pipe(v.number(), v.integer(), v.minValue(0), v.maxValue(2147483647)), role_flattened: v.pipe(v.number(), v.integer(), v.minValue(0), v.maxValue(2147483647)), aborted_partial_tool: v.pipe(v.number(), v.integer(), v.minValue(0), v.maxValue(2147483647)), truncated_tool_output: v.pipe(v.number(), v.integer(), v.minValue(0), v.maxValue(2147483647)), fallback_constructed_context: v.pipe(v.number(), v.integer(), v.minValue(0), v.maxValue(2147483647)) });
+const defSwitchFidelity = v.strictObject({ converted: v.boolean(), installed: v.boolean(), loaded: v.boolean(), resumed: v.nullable(v.boolean()), seeded_target_session_id: v.nullable(v.string()), losses: defSwitchFidelityLosses, resumed_run_id: v.optional(uuid), resumed_turn_id: v.optional(v.pipe(v.string(), v.check((value) => [...value].length >= 1, "minLength"), v.check((value) => [...value].length <= 256, "maxLength"))), observed_native_session_id: v.optional(v.pipe(v.string(), v.check((value) => [...value].length >= 1, "minLength"), v.check((value) => [...value].length <= 256, "maxLength"))) });
 
-export const workroomSwitchCompletionReceipt = v.strictObject({ switch_id: uuid, event: v.optional(v.unknown()), replayed: v.boolean(), state: v.pipe(v.string(), v.check((value) => [...value].length >= 1, "minLength"), v.check((value) => [...value].length <= 32, "maxLength")), fidelity: defRecordUnknown, wake_request_id: v.optional(v.nullable(uuid)), error: v.optional(v.nullable(v.string())) });
+export const workroomSwitchCompletionReceipt = v.strictObject({ switch_id: uuid, event: v.optional(v.nullable(roomEvent)), replayed: v.boolean(), state: v.pipe(v.string(), v.check((value) => [...value].length >= 1, "minLength"), v.check((value) => [...value].length <= 32, "maxLength")), fidelity: defSwitchFidelity, wake_request_id: v.optional(v.nullable(uuid)), error: v.optional(v.nullable(v.string())) });

@@ -7,7 +7,7 @@ import { page, userEvent } from "vitest/browser";
 import "./styles/app.css";
 import { PrimitivesFixture } from "./primitives/primitives-fixture.tsx";
 import { LoginPage } from "./shell/login.tsx";
-import { fixtureEvent } from "./workroom/fixture-data.ts";
+import { FIXTURE_WORKROOM, fixtureEventId } from "./workroom/fixture-data.ts";
 import { createFixtureSource } from "./workroom/fixture-source.ts";
 import { FixtureWorkroom } from "./workroom/fixture-workroom.tsx";
 import type { WorkroomSource } from "./workroom/source.ts";
@@ -78,7 +78,17 @@ describe.each(THEMES)("axe-core WCAG 2.1 AA (%s)", (theme) => {
     render(() => <FixtureWorkroom source={() => (source = createFixtureSource({ cutSeq: 60, windowSize: 60, driver }))} />);
     await settle(800);
     if (source === undefined) throw new Error("fixture source not created");
-    source.channel.receiveFrame({ ...fixtureEvent(61), kind: "held_draft", author_kind: "agent", author_agent_profile: "codex", payload: { body: "Held for review before relay." } });
+    source.channel.receiveFrame({
+      schema_version: "symmetry.v2.room_event",
+      workroom_id: FIXTURE_WORKROOM,
+      seq: 61,
+      id: fixtureEventId(61),
+      kind: "held_draft",
+      author_kind: "agent",
+      author_agent_profile: "codex",
+      occurred_at: "2026-12-10T10:00:00Z",
+      payload: { body: "Held for review before relay.", observed_room_seq: 60, room_seq: 61, turn_id: "t-held" },
+    });
     source.view.sync();
     await settle(600);
     const held = [...document.querySelectorAll("span")].find((span) => span.textContent === "held draft");

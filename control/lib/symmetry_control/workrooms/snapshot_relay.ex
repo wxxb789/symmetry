@@ -21,8 +21,8 @@ defmodule SymmetryControl.Workrooms.SnapshotRelay do
   alias SymmetryControl.Workrooms.Driver
   alias SymmetryControl.Workrooms.EventLog
   alias SymmetryControl.Workrooms.Notify
-  alias SymmetryControl.Workrooms.Query
   alias SymmetryControl.Workrooms.RoomAccess
+  alias SymmetryControl.Workrooms.StateVersion
   alias SymmetryControl.Worktrees.WriterLock
 
   @default_ttl_seconds 300
@@ -273,8 +273,9 @@ defmodule SymmetryControl.Workrooms.SnapshotRelay do
   @doc """
   Accepts a daemon-reported live worktree Diff projection (`branch`, `head`, `dirty`,
   `changed_paths`, scrubbed `diff_stat`, scrubbed `patch_preview`), persists it into
-  `worktrees.read_only` for the bound task worktree, and broadcasts `room:diff_updated`
-  to connected Workroom Channel subscribers (P2-09).
+  the dedicated `worktrees.diff_projection` column for the bound task worktree, bumps
+  every bound room's `state_version`, and broadcasts `room:state_updated` to connected
+  Workroom Channel subscribers.
   """
   @spec report_diff_projection(String.t(), Credential.t(), map()) :: {:ok, map()} | {:error, term()}
   def report_diff_projection(task_id, %Credential{kind: :instance_token, instance_id: instance_id} = credential, attrs) do
@@ -327,8 +328,22 @@ defmodule SymmetryControl.Workrooms.SnapshotRelay do
       true ->
         result =
           Repo.transaction(fn ->
+            task_preview = fetch_task_binding!(task_id)
+
+            room_ids =
+              if is_binary(task_preview.worktree_id) and task_preview.worktree_id != "" do
+                WriterLock.lock_scope_for_worktree!(instance_id, task_preview.worktree_id, [task_id])
+              else
+                []
+              end
+
             {task, room} = Command.lock_task_and_room_by_task!(task_id)
             Driver.authorize_task_member!(task, credential)
+
+            if task.host_instance_id != task_preview.host_instance_id or
+                 task.worktree_id != task_preview.worktree_id do
+              Repo.rollback(:ownership_lost)
+            end
 
             if task.host_instance_id != instance_id or is_nil(task.worktree_id) do
               Repo.rollback(:host_instance_mismatch)
@@ -358,14 +373,15 @@ defmodule SymmetryControl.Workrooms.SnapshotRelay do
             authorize_diff_writer!(task.id, instance_id, claim, run_id, launch_id, receipt_id, attrs)
             now = Clock.now()
 
-            read_only =
+            diff_projection =
               %{
                 "branch" => branch,
                 "head" => head,
                 "dirty" => dirty,
-                "changed_paths" => changed_paths
+                "changed_paths" => changed_paths,
+                "run_id" => run_id,
+                "reported_at" => DateTime.to_iso8601(now)
               }
-              |> maybe_put_run_id(run_id)
               |> maybe_put_truncated("diff_stat", diff_stat, 8_192)
               |> maybe_put_truncated("patch_preview", patch_preview, 8_192)
 
@@ -375,59 +391,30 @@ defmodule SymmetryControl.Workrooms.SnapshotRelay do
                   w.id == type(^UUID.cast!(task.worktree_id), :binary_id) and
                     w.instance_id == type(^UUID.cast!(instance_id), :binary_id)
               ),
-              set: [read_only: read_only, reported_at: now, updated_at: now]
+              set: [diff_projection: diff_projection, updated_at: now]
             )
 
-            projection = Map.put(read_only, "reported_at", DateTime.to_iso8601(now))
+            all_room_ids = Enum.uniq(room_ids ++ [room.id]) |> Enum.sort()
+            Enum.each(all_room_ids, &StateVersion.bump!/1)
 
-            %{
+            payload = %{
               "task_id" => task.id,
               "workroom_id" => room.id,
               "worktree_id" => task.worktree_id,
-              "diff" => projection
+              "diff" => diff_projection
             }
+
+            {payload, all_room_ids}
           end)
 
-        with {:ok, payload} <- result do
-          broadcast_diff(payload)
+        with {:ok, {payload, room_ids}} <- result do
+          Enum.each(room_ids, &Notify.room_state/1)
           {:ok, payload}
         end
     end
   end
 
   def report_diff_projection(_task_id, _credential, _attrs), do: {:error, :unauthorized_credential_class}
-
-  # P2-02: Re-read the committed Diff under the ordered projection lock so `room:diff_updated`
-  # carries a `projection_version` comparable with join snapshots and `room:state_updated`. A relay
-  # may rebind the task between commit and this read: a former worktree's Diff is then suppressed
-  # so it can never be stamped newer than the current binding's projection.
-  defp broadcast_diff(payload) do
-    read =
-      Query.ordered_projection_read(payload["workroom_id"], fn version ->
-        if bound_worktree_id(payload["task_id"]) == UUID.string(payload["worktree_id"]) do
-          {version, Query.worktree_diff_projection(payload["worktree_id"])}
-        else
-          {version, nil}
-        end
-      end)
-
-    case read do
-      {:ok, {version, diff}} when is_map(diff) ->
-        Notify.diff_updated(
-          payload["workroom_id"],
-          Map.merge(payload, %{"diff" => diff, "projection_version" => version})
-        )
-
-      _ ->
-        :ok
-    end
-  end
-
-  defp bound_worktree_id(task_id) do
-    from(t in "tasks", where: t.id == type(^UUID.cast!(task_id), :binary_id), select: t.worktree_id)
-    |> Repo.one()
-    |> UUID.string()
-  end
 
   defp authorize_diff_writer!(task_id, instance_id, claim, run_id, launch_id, receipt_id, attrs) do
     run_bin = UUID.dump!(UUID.cast!(run_id))
@@ -519,11 +506,19 @@ defmodule SymmetryControl.Workrooms.SnapshotRelay do
     if Fence.matches?(run_row, lease, attrs), do: :ok, else: Repo.rollback(:ownership_lost)
   end
 
-  defp maybe_put_run_id(map, run_id) when is_binary(run_id) and run_id != "" do
-    Map.put(map, "run_id", run_id)
-  end
+  defp fetch_task_binding!(task_id) do
+    task_uuid = UUID.cast!(task_id)
 
-  defp maybe_put_run_id(map, _), do: map
+    case Repo.one(
+           from(t in "tasks",
+             where: t.id == type(^task_uuid, :binary_id),
+             select: %{host_instance_id: t.host_instance_id, worktree_id: t.worktree_id}
+           )
+         ) do
+      nil -> Repo.rollback(:task_not_found)
+      row -> %{host_instance_id: UUID.string(row.host_instance_id), worktree_id: UUID.string(row.worktree_id)}
+    end
+  end
 
   defp maybe_put_truncated(map, key, value, limit) when is_binary(value) and value != "" do
     Map.put(map, key, Text.truncate_utf8_bytes(value, limit))
@@ -857,6 +852,8 @@ defmodule SymmetryControl.Workrooms.SnapshotRelay do
                 }
               })
 
+            StateVersion.bump!(room.id)
+
             %{
               replayed: false,
               transfer_id: transfer.id,
@@ -868,7 +865,11 @@ defmodule SymmetryControl.Workrooms.SnapshotRelay do
       end)
 
     with {:ok, receipt} <- result do
-      if receipt.event, do: Notify.event(receipt.event)
+      if receipt.event do
+        Notify.event(receipt.event)
+        Notify.room_state(receipt.event["workroom_id"])
+      end
+
       {:ok, receipt}
     end
   end

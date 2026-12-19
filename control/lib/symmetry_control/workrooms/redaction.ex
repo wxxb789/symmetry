@@ -14,6 +14,7 @@ defmodule SymmetryControl.Workrooms.Redaction do
   alias SymmetryControl.Workrooms.Driver
   alias SymmetryControl.Workrooms.EventLog
   alias SymmetryControl.Workrooms.RoomAccess
+  alias SymmetryControl.Workrooms.StateVersion
 
   @spec redact(String.t(), Credential.t(), integer(), String.t() | nil, String.t() | nil) ::
           {:ok, map()} | {:error, term()}
@@ -51,8 +52,13 @@ defmodule SymmetryControl.Workrooms.Redaction do
   defp apply_redaction(room, credential, seq, reason) do
     event = EventLog.redact!(room, seq, credential.user_id, reason)
     redaction_version = event["payload"]["redaction_version"]
+    StateVersion.bump!(room.id)
 
-    {%{"redaction_version" => redaction_version, "event" => event}, [{:event, event}]}
+    {%{"redaction_version" => redaction_version, "event" => event}, [
+      {:event, event},
+      {:preview_invalidate, room.id, %{}},
+      {:room_state, room.id}
+    ]}
   end
 
   defp receipt(stored) do

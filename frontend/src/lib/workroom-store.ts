@@ -5,8 +5,11 @@ import type {
   ActiveRunProjection,
   DriverState,
   GddStageProjection,
+  LatestSwitchProjection,
   PendingApprovalProjection,
+  PlanItem,
   RoomEvent,
+  WorktreeClaimProjection,
   WorktreeDiffProjection,
 } from "./wire-schemas.ts";
 
@@ -26,19 +29,20 @@ export interface WorkroomView {
   readonly peek: (key: string) => RowModel | undefined;
   readonly streamText: Readonly<Record<string, string>>;
   readonly driver: Accessor<DriverState | null>;
-  readonly plan: Accessor<unknown>;
-  readonly worktreeClaim: Accessor<unknown>;
+  readonly plan: Accessor<readonly PlanItem[]>;
+  readonly worktreeClaim: Accessor<WorktreeClaimProjection | null>;
   readonly diff: Accessor<WorktreeDiffProjection | null>;
   readonly gddStage: Accessor<GddStageProjection | null>;
   /** Undefined until loaded from snapshot or live room state; `[]` is an authoritative empty list. */
   readonly activeRuns: Accessor<readonly ActiveRunProjection[] | undefined>;
-  /** Undefined until loaded from snapshot or live approval event; `[]` is an authoritative empty list (P2-06). */
+  /** Undefined until loaded from snapshot or live projection; `[]` is an authoritative empty list. */
   readonly pendingApprovals: Accessor<readonly PendingApprovalProjection[] | undefined>;
+  readonly latestSwitch: Accessor<LatestSwitchProjection | null>;
   readonly activeTurnCount: Accessor<number>;
   readonly commands: Accessor<readonly CommandEntry[]>;
-  /** Viewport-independent switch progress map keyed by `switch_id` (P1-05). */
+  /** Viewport-independent switch progress derived strictly from the projection's `latest_switch`. */
   readonly switchProgress: Accessor<ReadonlyMap<string, SwitchProgressEntry>>;
-  /** Latest switch receipt seen across the room regardless of viewport trimming (P1-05). */
+  /** Latest switch receipt derived from the projection's `latest_switch`. */
   readonly latestSwitchReceipt: Accessor<FidelityReceiptView | null>;
   /** Pulls reducer changes into the stores (call after every reducer input). */
   readonly sync: () => void;
@@ -54,39 +58,43 @@ const animationFrame: FrameScheduler = (cb) => {
   return () => cancelAnimationFrame(handle);
 };
 
+const EMPTY_PLAN: readonly PlanItem[] = [];
+
+function copyIfChanged<T>(previous: readonly T[], next: readonly T[]): readonly T[] {
+  if (previous.length !== next.length) return next.slice();
+  for (let i = 0; i < next.length; i += 1) {
+    if (previous[i] !== next[i]) return next.slice();
+  }
+  return previous;
+}
+
 export function createWorkroomView(channel: WorkroomChannel, options: { readonly scheduleFrame?: FrameScheduler } = {}): WorkroomView {
   const scheduleFrame = options.scheduleFrame ?? animationFrame;
   const [keys, setKeys] = createSignal<readonly string[]>([]);
   const rowSignals = new Map<string, Signal<RowModel | undefined>>();
   const [streamText, setStreamText] = createStore<Record<string, string>>({});
   const [driver, setDriver] = createSignal<DriverState | null>(null);
-  const [plan, setPlan] = createSignal<unknown>(null);
-  const [worktreeClaim, setWorktreeClaim] = createSignal<unknown>(null);
+  const [plan, setPlan] = createSignal<readonly PlanItem[]>(EMPTY_PLAN);
+  const [worktreeClaim, setWorktreeClaim] = createSignal<WorktreeClaimProjection | null>(null);
   const [diff, setDiff] = createSignal<WorktreeDiffProjection | null>(null);
   const [gddStage, setGddStage] = createSignal<GddStageProjection | null>(null);
   const [activeRuns, setActiveRuns] = createSignal<readonly ActiveRunProjection[] | undefined>(undefined);
   const [pendingApprovals, setPendingApprovals] = createSignal<readonly PendingApprovalProjection[] | undefined>(undefined);
+  const [latestSwitch, setLatestSwitch] = createSignal<LatestSwitchProjection | null>(null);
   const [activeTurnCount, setActiveTurnCount] = createSignal<number>(0);
   const [commands, setCommands] = createSignal<readonly CommandEntry[]>([]);
-  const [switchProgress, setSwitchProgress] = createSignal<ReadonlyMap<string, SwitchProgressEntry>>(new Map());
+  const [switchProgress, setSwitchProgress] = createSignal(channel.switchProgress);
   const [latestSwitchReceipt, setLatestSwitchReceipt] = createSignal<FidelityReceiptView | null>(null);
   const [entries, setEntries] = createSignal<readonly TimelineEntry[]>([]);
   let current = new Map<string, RowModel>();
+  let nextModels = new Map<string, RowModel>();
+  const nextKeys: string[] = [];
+  const nextCommands: CommandEntry[] = [];
 
   const entryModels = new WeakMap<TimelineEntry, RowModel>();
   const streamModels = new Map<TurnKey, RowModel>();
   const pendingModels = new Map<string, { command: CommandEntry; model: RowModel }>();
   let lastRevision = -1;
-  let prevDriver: DriverState | null = null;
-  let prevPlan: unknown = null;
-  let prevWorktreeClaim: unknown = null;
-  let prevDiff: WorktreeDiffProjection | null = null;
-  let prevGddStage: GddStageProjection | null = null;
-  let prevActiveRuns: readonly ActiveRunProjection[] | undefined = undefined;
-  let prevPendingApprovals: readonly PendingApprovalProjection[] | undefined = undefined;
-  let prevActiveTurnCount = 0;
-  let prevLatestSwitchReceipt: FidelityReceiptView | null = null;
-  let prevSwitchProgress: ReadonlyMap<string, SwitchProgressEntry> = channel.switchProgress;
   let cancelFrame: (() => void) | undefined;
   let frameRequested = false;
   let disposed = false;
@@ -104,8 +112,8 @@ export function createWorkroomView(channel: WorkroomChannel, options: { readonly
   };
 
   function project(): void {
-    const nextKeys: string[] = [];
-    const nextModels = new Map<string, RowModel>();
+    nextKeys.length = 0;
+    nextCommands.length = 0;
     for (const entry of channel.entries) {
       nextKeys.push(entry.key);
       nextModels.set(entry.key, modelForEntry(entry));
@@ -120,16 +128,17 @@ export function createWorkroomView(channel: WorkroomChannel, options: { readonly
         nextKeys.push(model.key);
         nextModels.set(model.key, model);
       }
-      for (const command of channel.commands.values()) {
-        if (command.kind !== "post_message" || command.status === "synced") continue;
-        let cached = pendingModels.get(command.clientMsgId);
-        if (cached?.command !== command) {
-          cached = { command, model: { kind: "pending", key: `pending:${command.clientMsgId}`, command } };
-          pendingModels.set(command.clientMsgId, cached);
-        }
-        nextKeys.push(cached.model.key);
-        nextModels.set(cached.model.key, cached.model);
+    }
+    for (const command of channel.commands.values()) {
+      nextCommands.push(command);
+      if (channel.hasNewer || command.kind !== "post_message" || command.status === "synced") continue;
+      let cached = pendingModels.get(command.clientMsgId);
+      if (cached?.command !== command) {
+        cached = { command, model: { kind: "pending", key: `pending:${command.clientMsgId}`, command } };
+        pendingModels.set(command.clientMsgId, cached);
       }
+      nextKeys.push(cached.model.key);
+      nextModels.set(cached.model.key, cached.model);
     }
     for (const turnKey of streamModels.keys()) if (!channel.streamingBuffers.has(turnKey)) streamModels.delete(turnKey);
     for (const id of pendingModels.keys()) {
@@ -147,59 +156,30 @@ export function createWorkroomView(channel: WorkroomChannel, options: { readonly
       if (signal === undefined) rowSignals.set(key, createSignal<RowModel | undefined>(model));
       else if (current.get(key) !== model) signal[1](model);
     }
+    const previousModels = current;
     current = nextModels;
+    nextModels = previousModels;
+    nextModels.clear();
     setStreamText((draft) => {
       for (const key of Object.keys(draft)) {
         // eslint-disable-next-line @typescript-eslint/no-dynamic-delete
         if (!channel.streamingBuffers.has(key)) delete draft[key];
       }
     });
-    setKeys(nextKeys);
+    setKeys((previous) => copyIfChanged(previous, nextKeys));
     setEntries(channel.entries);
-    if (channel.driver !== prevDriver) {
-      prevDriver = channel.driver;
-      setDriver(channel.driver);
-    }
-    if (channel.plan !== prevPlan) {
-      prevPlan = channel.plan;
-      setPlan(() => channel.plan);
-    }
-    if (channel.worktreeClaim !== prevWorktreeClaim) {
-      prevWorktreeClaim = channel.worktreeClaim;
-      setWorktreeClaim(() => channel.worktreeClaim);
-    }
-    if (channel.diff !== prevDiff) {
-      prevDiff = channel.diff;
-      setDiff(channel.diff);
-    }
-    if (channel.gddStage !== prevGddStage) {
-      prevGddStage = channel.gddStage;
-      setGddStage(channel.gddStage);
-    }
-    const nextRuns = channel.activeRunsLoaded ? channel.activeRuns : undefined;
-    if (nextRuns !== prevActiveRuns) {
-      prevActiveRuns = nextRuns;
-      setActiveRuns(nextRuns);
-    }
-    const nextApprovals = channel.pendingApprovalsLoaded ? channel.pendingApprovals : undefined;
-    if (nextApprovals !== prevPendingApprovals) {
-      prevPendingApprovals = nextApprovals;
-      setPendingApprovals(nextApprovals);
-    }
-    const turnCount = channel.activeTurns.size;
-    if (turnCount !== prevActiveTurnCount) {
-      prevActiveTurnCount = turnCount;
-      setActiveTurnCount(turnCount);
-    }
-    if (channel.latestSwitchReceipt !== prevLatestSwitchReceipt) {
-      prevLatestSwitchReceipt = channel.latestSwitchReceipt;
-      setLatestSwitchReceipt(channel.latestSwitchReceipt);
-    }
-    if (channel.switchProgress !== prevSwitchProgress) {
-      prevSwitchProgress = channel.switchProgress;
-      setSwitchProgress(channel.switchProgress);
-    }
-    setCommands([...channel.commands.values()]);
+    setDriver(channel.driver);
+    setPlan(channel.plan);
+    setWorktreeClaim(channel.worktreeClaim);
+    setDiff(channel.diff);
+    setGddStage(channel.gddStage);
+    setActiveRuns(channel.activeRunsLoaded ? channel.activeRuns : undefined);
+    setPendingApprovals(channel.pendingApprovalsLoaded ? channel.pendingApprovals : undefined);
+    setLatestSwitch(channel.latestSwitch);
+    setActiveTurnCount(channel.activeTurns.size);
+    setLatestSwitchReceipt(channel.latestSwitchReceipt);
+    setSwitchProgress(channel.switchProgress);
+    setCommands((previous) => copyIfChanged(previous, nextCommands));
   }
 
   function flushStreams(): void {
@@ -257,6 +237,7 @@ export function createWorkroomView(channel: WorkroomChannel, options: { readonly
     gddStage,
     activeRuns,
     pendingApprovals,
+    latestSwitch,
     activeTurnCount,
     commands,
     switchProgress,

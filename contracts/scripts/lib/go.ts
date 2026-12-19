@@ -25,6 +25,7 @@ const SCALAR_TYPES: Readonly<Record<string, string>> = {
   "error-code": "ErrorCode",
   "retry-disposition": "RetryDisposition",
   "wire-error": "WireError",
+  RecordString: "map[string]string",
 };
 
 interface TypeContext {
@@ -144,7 +145,7 @@ export const formatGo = (source: string): string => {
   return result.stdout;
 };
 
-const errorSource = (errors: ErrorCatalogArtifact): string => {
+const errorSource = (errors: ErrorCatalogArtifact, wireErrorContext: JsonRecord): string => {
   const retry = errors.retry_dispositions.map((value) => `\tRetry${goIdentifier(value)} RetryDisposition = ${goString(value)}`).join("\n");
   const codes = Object.keys(errors.codes)
     .map((code) => `\tError${goIdentifier(code)} ErrorCode = ${goString(code)}`)
@@ -152,6 +153,7 @@ const errorSource = (errors: ErrorCatalogArtifact): string => {
   const mapEntries = Object.entries(errors.codes)
     .map(([code, retryValue]) => `\tError${goIdentifier(code)}: Retry${goIdentifier(retryValue)},`)
     .join("\n");
+  const contextStruct = goStruct(wireErrorContext, { emitted: new Set() }, 0);
   return `${HEADER}package gen
 
 const ProtocolVersion = ${goString(errors.protocol_version)}
@@ -173,11 +175,13 @@ var ErrorRetry = map[ErrorCode]RetryDisposition{
 ${mapEntries}
 }
 
+type WireErrorContext ${contextStruct}
+
 type WireError struct {
 	Error   ErrorCode         \`json:"error"\`
 	Retry   RetryDisposition  \`json:"retry"\`
 	Detail  string            \`json:"detail,omitempty"\`
-	Context map[string]any    \`json:"context,omitempty"\`
+	Context *WireErrorContext \`json:"context,omitempty"\`
 }
 `;
 };
@@ -219,8 +223,9 @@ export const generateGoSources = (
   manifest: ProtocolManifest,
   errors: ErrorCatalogArtifact,
   schemas: Map<string, JsonRecord>,
+  wireErrorContext: JsonRecord,
 ): Array<{ name: string; source: string }> => [
-  { name: "protocol.gen.go", source: formatGo(errorSource(errors)) },
+  { name: "protocol.gen.go", source: formatGo(errorSource(errors, wireErrorContext)) },
   { name: "routes.gen.go", source: formatGo(routeSource(manifest)) },
   { name: "types.gen.go", source: formatGo(typeSource(schemas)) },
 ];

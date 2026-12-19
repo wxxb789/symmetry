@@ -1,12 +1,12 @@
 import type { JSX } from "@solidjs/web";
 import { createMemo, createSignal, For, Show, untrack } from "solid-js";
+import { extractFidelityReceipt } from "../lib/switch-receipt.ts";
 import { createVirtualList } from "../lib/virtualizer.ts";
 import type { ActiveRunProjection, PendingApprovalProjection, PlanItem } from "../lib/wire-schemas.ts";
 import type { CommandEntry } from "../lib/workroom-channel.ts";
 import { Tabs, TabsPanel, UnderlineTabList } from "../primitives/tabs.tsx";
 import { Icon } from "../shell/icons.tsx";
 import { parseUnifiedDiff, type DiffFile, type DiffLine } from "./diff.ts";
-import { extractFidelityReceipt } from "./dialogs.tsx";
 import { authorLabel, profileLabel, resolveUserName, type UserNameLookup } from "./rows.tsx";
 import type { WorkroomSource } from "./source.ts";
 
@@ -167,46 +167,9 @@ export function takeoverLabel(command: CommandEntry | undefined, idle: string): 
   return command?.status === "unknown" ? "Retry takeover" : idle;
 }
 
-function normalizePlanItems(raw: unknown): readonly PlanItem[] {
-  const list = Array.isArray(raw)
-    ? raw
-    : typeof raw === "object" && raw !== null && "items" in raw && Array.isArray((raw as Record<string, unknown>)["items"])
-      ? ((raw as Record<string, unknown>)["items"] as unknown[])
-      : null;
-  if (Array.isArray(list)) {
-    const out: PlanItem[] = [];
-    for (let i = 0; i < list.length; i += 1) {
-      const entry: unknown = list[i];
-      if (typeof entry !== "object" || entry === null) continue;
-      const rec = entry as Record<string, unknown>;
-      const key = typeof rec["item_key"] === "string" ? rec["item_key"] : `item-${String(i)}`;
-      const title = typeof rec["title"] === "string" ? rec["title"] : null;
-      const rawState = rec["state"];
-      const state: PlanItem["state"] =
-        rawState === "pending" || rawState === "in_progress" || rawState === "done" || rawState === "blocked" ? rawState : "pending";
-      const ordinal = typeof rec["ordinal"] === "number" ? rec["ordinal"] : i;
-      if (title !== null) out.push({ item_key: key, title, state, ordinal });
-    }
-    return out;
-  }
-  // Legacy `{ steps, done }` shape tolerated for fixture compatibility.
-  if (typeof raw === "object" && raw !== null && "steps" in raw && Array.isArray((raw as Record<string, unknown>)["steps"])) {
-    const rec = raw as Record<string, unknown>;
-    const done = typeof rec["done"] === "number" ? rec["done"] : 0;
-    return (rec["steps"] as unknown[])
-      .filter((s): s is string => typeof s === "string")
-      .map((title, i): PlanItem => ({
-        item_key: `step-${String(i)}`,
-        title,
-        state: i < done ? "done" : "pending",
-        ordinal: i,
-      }));
-  }
-  return [];
-}
-
 export function Inspector(props: {
   readonly source: WorkroomSource;
+  readonly taskId?: string | null;
   readonly userId: string;
   readonly tab: string;
   readonly onTab: (tab: string) => void;
@@ -242,25 +205,27 @@ export function Inspector(props: {
     }
     return map;
   });
-  const planItems = createMemo(() => normalizePlanItems(view().plan()));
+  const planItems = createMemo<readonly PlanItem[]>(() => view().plan().toSorted((a, b) => a.ordinal - b.ordinal));
 
   const claimInfo = createMemo(() => {
     const raw = view().worktreeClaim();
-    if (typeof raw !== "object" || raw === null) return null;
-    const rec = raw as Record<string, unknown>;
+    if (raw === null) return null;
+    const runs = view().activeRuns() ?? props.overviewActiveRuns ?? [];
+    const ownerRun = raw.owner_run_id === null ? undefined : runs.find((run) => run.run_id === raw.owner_run_id);
     return {
-      instanceId: typeof rec["instance_id"] === "string" ? rec["instance_id"] : null,
-      worktreeId: typeof rec["worktree_id"] === "string" ? rec["worktree_id"] : null,
-      ownerRunId: typeof rec["owner_run_id"] === "string" ? rec["owner_run_id"] : null,
-      holderProfile:
-        typeof rec["owner_agent_profile"] === "string"
-          ? rec["owner_agent_profile"]
-          : typeof rec["holder_profile"] === "string"
-            ? rec["holder_profile"]
-            : null,
-      activeSwitchId: typeof rec["active_switch_id"] === "string" ? rec["active_switch_id"] : null,
-      branch: authoritativeDiff()?.branch ?? (typeof rec["branch"] === "string" ? rec["branch"] : null),
+      instanceId: raw.instance_id,
+      worktreeId: raw.worktree_id,
+      ownerRunId: raw.owner_run_id,
+      holderProfile: ownerRun?.agent_profile ?? null,
+      activeSwitchId: raw.active_switch_id,
+      branch: authoritativeDiff()?.branch ?? null,
     };
+  });
+
+  const latestSwitchInfo = createMemo(() => {
+    const latest = view().latestSwitch();
+    if (latest === null) return null;
+    return { latest, progress: view().switchProgress().get(latest.switch_id) };
   });
 
   // P2-02 & P2-06: Distinguish unloaded (`undefined`) from authoritative empty (`[]`)!
@@ -288,7 +253,7 @@ export function Inspector(props: {
   });
 
   const receipts = createMemo(() => {
-    if (props.tab !== "memory") return [] as Record<string, unknown>[];
+    if (props.tab !== "memory") return [];
     return view()
       .entries()
       .flatMap((entry) => (entry.type === "event" && entry.event.kind === "switch_receipt" ? [entry.event.payload] : []))
@@ -463,14 +428,9 @@ export function Inspector(props: {
                 <For each={pendingApprovals()}>
                   {(req) => {
                     // P2-06: Render daemon's real `tool` key as well as `tool_name`, plus `command` and `summary`.
-                    const tool =
-                      typeof req.payload["tool_name"] === "string" && req.payload["tool_name"] !== ""
-                        ? req.payload["tool_name"]
-                        : typeof req.payload["tool"] === "string" && req.payload["tool"] !== ""
-                          ? req.payload["tool"]
-                          : "tool";
-                    const cmd = typeof req.payload["command"] === "string" ? req.payload["command"] : "";
-                    const summary = typeof req.payload["summary"] === "string" ? req.payload["summary"] : "";
+                    const tool = req.payload.tool_name || req.payload.tool || "tool";
+                    const cmd = req.payload.command ?? "";
+                    const summary = req.payload.summary ?? "";
                     const reqCmd = (): CommandEntry | undefined => approvalByRequestId().get(req.approval_id);
                     const unknownDecision = (): string | null => {
                       const entry = reqCmd();
@@ -546,7 +506,7 @@ export function Inspector(props: {
             <div class="flex flex-col gap-sm rounded bg-surface-float p-md text-body-sm milled-bevel">
               <div class="flex items-baseline justify-between gap-sm">
                 <span class="text-ink-secondary">Host instance</span>
-                <span class="font-mono text-mono-xs text-on-surface">{props.hostHostname ?? claimInfo()?.instanceId?.slice(0, 8) ?? "unassigned"}</span>
+                <span class="font-mono text-mono-xs text-on-surface">{props.hostHostname ?? claimInfo()?.instanceId.slice(0, 8) ?? "unassigned"}</span>
               </div>
               <div class="flex items-baseline justify-between gap-sm">
                 <span class="text-ink-secondary">Writer lock</span>
@@ -574,11 +534,28 @@ export function Inspector(props: {
               <div class="flex items-baseline justify-between gap-sm border-t border-hairline pt-sm">
                 <span class="text-ink-secondary">Driver</span>
                 <span class="font-mono text-mono-xs tabular-nums text-on-surface">
-                  {view().driver()?.driver_user_id ? resolveUserName(view().driver()?.driver_user_id, null, props.userNames) : "none"} · rev{" "}
+                  {view().driver()?.driver_user_id ? resolveUserName(view().driver()?.driver_user_id, props.userNames) : "none"} · rev{" "}
                   {String(view().driver()?.driver_revision ?? 0)}
                 </span>
               </div>
             </div>
+            <Show when={latestSwitchInfo()}>
+              {(info) => (
+                <div class="flex flex-col gap-xs rounded bg-surface-float p-md text-body-sm milled-bevel">
+                  <div class="flex items-baseline justify-between gap-sm">
+                    <span class="text-ink-secondary">Switch progress</span>
+                    <span class="font-mono text-mono-xs tabular-nums text-primary">{info().latest.state}</span>
+                  </div>
+                  <div class="flex items-baseline justify-between gap-sm font-mono text-mono-xs">
+                    <span class="truncate text-ink-secondary">{info().latest.to_agent_profile ?? "target agent"}</span>
+                    <span class="text-ink-secondary">{info().progress?.status ?? "pending"}</span>
+                  </div>
+                  <Show when={info().latest.error}>
+                    {(error) => <p class="font-mono text-mono-xs text-rose">{error()}</p>}
+                  </Show>
+                </div>
+              )}
+            </Show>
             {/* An unknown takeover keeps its same-id retry even when a snapshot already shows this user driving. */}
             <Show when={!isDriver() || takeover()?.status === "unknown"}>
               <button
@@ -590,7 +567,9 @@ export function Inspector(props: {
                   const current = takeover();
                   if (current?.status === "unknown") props.source.send(current.kind, current.payload, current.clientMsgId);
                   else {
+                    const boundTask = props.taskId ?? props.source.taskId ?? null;
                     props.source.send("take_driver", {
+                      ...(boundTask === null ? {} : { task_id: boundTask }),
                       expected_driver_user_id: view().driver()?.driver_user_id ?? null,
                       expected_driver_revision: view().driver()?.driver_revision ?? 0,
                     });
@@ -615,7 +594,6 @@ export function Inspector(props: {
                     return (
                       <div class="flex flex-col gap-xs border-t border-hairline pt-xs first:border-0 first:pt-0">
                         <p class="font-mono text-mono-xs tabular-nums text-on-surface">
-                          {r.fromProfile ? `${profileLabel(r.fromProfile)} → ` : ""}
                           {r.toProfile ? profileLabel(r.toProfile) : "target"}
                         </p>
                         <p class="font-mono text-mono-xs text-ink-secondary">
@@ -665,9 +643,9 @@ export function Inspector(props: {
             {(d) => (
               <>
                 {d().branch || "detached"}
-                {d().head ? `@${d().head?.slice(0, 7) ?? ""}` : ""} ·{" "}
+                {d().head ? `@${d().head.slice(0, 7)}` : ""} ·{" "}
                 {d().dirty ? (
-                  <span class="text-amber-ink">{String(d().changed_paths ?? diffs().length)} dirty paths</span>
+                  <span class="text-amber-ink">{String(d().changed_paths)} dirty paths</span>
                 ) : (
                   <span class="text-emerald">clean</span>
                 )}

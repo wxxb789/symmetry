@@ -2,6 +2,7 @@ import type { Browser } from "playwright";
 import { check } from "../assert.ts";
 import { REPLY_MARKER } from "../config.ts";
 import type { E2eStack } from "../stack.ts";
+import { PROTOCOL_VERSION } from "./protocol.ts";
 import {
   openSession,
   parseJsonRecord,
@@ -60,7 +61,7 @@ export async function journeyDriverHandoff(
     headers: {
       origin: stack.origin,
       "x-symmetry-csrf": aliceAuth.csrfToken,
-      "x-symmetry-protocol-version": "2.0.0",
+      "x-symmetry-protocol-version": PROTOCOL_VERSION,
       "content-type": "application/json",
     },
     data: { expected_driver_user_id: aliceAuth.userId, expected_driver_revision: 1, client_command_id: crypto.randomUUID() },

@@ -17,7 +17,6 @@ import (
 	"time"
 
 	"github.com/wxxb789/symmetry/daemon/internal/agentswitch"
-	"github.com/wxxb789/symmetry/daemon/internal/contracts/gen"
 	"github.com/wxxb789/symmetry/daemon/internal/control"
 	"github.com/wxxb789/symmetry/daemon/internal/harness"
 	"github.com/wxxb789/symmetry/daemon/internal/harness/registry"
@@ -29,9 +28,9 @@ import (
 	"github.com/wxxb789/symmetry/daemon/internal/ws"
 )
 
-// startWorkroomLiveRelay creates and connects a real live Workroom relay+sink+client
-// bound to the active turn so `abort`, `steer`, `approve_tool`, quarantine evictions,
-// and live Diff updates all flow through ONE shared sink/consumer map (P1-01, P1-06, P1-08, P2-09).
+// startWorkroomLiveRelay connects before child launch so commands can reach the live
+// consumer and quarantine updates can invalidate queued commands and local artifacts.
+// Diff projection is submitted separately over HTTP, not by the relay.
 func startWorkroomLiveRelay(
 	parentCtx context.Context,
 	rt *daemonRuntime,
@@ -54,8 +53,9 @@ func startWorkroomLiveRelay(
 		return rt.store.CommandReceiptFence(parentCtx, runID)
 	}
 	relay.SetRunFenceLookup(client.RunFence)
-	relay.SetTurnOutcomeCommandAcknowledger(client.AckCommandOutcomeForTurn)
-	// P1-01: Restrict command admission strictly to runs owned by THIS live process!
+	relay.SetCommandAcknowledger(client.AckCommand)
+	relay.SetOutcomeCommandAcknowledger(client.AckCommandOutcome)
+	relay.SetSteerSettler(controlSteerSettler(rt, sink))
 	relay.SetCommandOwnershipChecker(sink.OwnsLiveRun)
 	relay.SetCommandResultHandler(func(cmdCtx context.Context, cmd workroom.Command) (string, error) {
 		return sink.DeliverCommand(cmdCtx, cmd)
@@ -83,13 +83,8 @@ func startWorkroomLiveRelay(
 		}
 		if ids, idErr := rt.store.ListQuarantinedEventIDs(vCtx, workroomID); idErr != nil {
 			return idErr
-		} else if len(ids) > 0 && len(cmd.Payload) > 0 {
-			raw := string(cmd.Payload)
-			for _, id := range ids {
-				if id != "" && strings.Contains(raw, id) {
-					return fmt.Errorf("command %s references quarantined event %q", cmd.ID, id)
-				}
-			}
+		} else if id := workroom.MatchingQuarantinedEventID(cmd.Payload, ids...); id != "" {
+			return fmt.Errorf("command %s references quarantined event %q", cmd.ID, id)
 		}
 		return nil
 	})
@@ -105,7 +100,6 @@ func startWorkroomLiveRelay(
 		case <-time.After(2 * time.Second):
 		}
 	}
-	// P1-06: Fail closed if initial join/redaction synchronization fails!
 	joinCtx, cancelJoin := context.WithTimeout(parentCtx, 5*time.Second)
 	joinErr := client.WaitInitialJoin(joinCtx)
 	cancelJoin()
@@ -114,6 +108,75 @@ func startWorkroomLiveRelay(
 		return nil, nil, func() {}, fmt.Errorf("initial workroom join/redaction synchronization failed: %w", joinErr)
 	}
 	return client, relay, stop, nil
+}
+
+// controlSteerSettler settles steer outcomes exclusively through Control's idempotent
+// HTTP steer endpoints using the live run token when available and the enrolled instance
+// token for post-restart/reconnect replay.
+func controlSteerSettler(rt *daemonRuntime, sink *workroomTimelineSink) workroom.SteerSettleFunc {
+	return func(ctx context.Context, outcome string, settlement workroom.SteerSettlement) error {
+		if rt == nil || rt.client == nil {
+			return errors.New("steer settlement requires a control client")
+		}
+		token := rt.token
+		if sink != nil {
+			if runToken, ok := sink.RunToken(settlement.RunID); ok {
+				token = runToken
+			}
+		}
+		switch outcome {
+		case workroom.SteerOutcomeApplied:
+			_, err := rt.client.AckSteerApplied(ctx, token, settlement.RunID, settlement.CommandID, control.SteerAppliedRequest{
+				TurnID:         settlement.TurnID,
+				CoveredRoomSeq: settlement.CoveredRoomSeq,
+				RuntimeEpoch:   settlement.RuntimeEpoch,
+				ClaimID:        settlement.ClaimID,
+				Generation:     settlement.Generation,
+			})
+			return err
+		case workroom.SteerOutcomeNotApplied, workroom.SteerOutcomeUnknown:
+			_, err := rt.client.SteerUnapplied(ctx, token, settlement.RunID, settlement.CommandID, control.SteerUnappliedRequest{
+				TurnID:       settlement.TurnID,
+				Status:       outcome,
+				RuntimeEpoch: settlement.RuntimeEpoch,
+				ClaimID:      settlement.ClaimID,
+				Generation:   settlement.Generation,
+			})
+			return err
+		default:
+			return fmt.Errorf("unsupported steer settlement outcome %q", outcome)
+		}
+	}
+}
+
+// validateStartTurnReceipt enforces the committed turn-start receipt BEFORE any seed
+// bytes reach a child process: matching run/turn, the authoritative redaction version,
+// and the canonical seed digest.
+func validateStartTurnReceipt(receipt *control.StartTurnReceipt, runID, turnID string, expectedRV int64) error {
+	if receipt == nil {
+		return errors.New("missing start-turn receipt")
+	}
+	if strings.TrimSpace(receipt.RunID) != runID {
+		return fmt.Errorf("start-turn receipt run_id mismatch: got %q want %q", receipt.RunID, runID)
+	}
+	if strings.TrimSpace(receipt.TurnID) != turnID {
+		return fmt.Errorf("start-turn receipt turn_id mismatch: got %q want %q", receipt.TurnID, turnID)
+	}
+	if receipt.RedactionVersion != expectedRV {
+		return fmt.Errorf("start-turn receipt redaction_version %d != expected %d", receipt.RedactionVersion, expectedRV)
+	}
+	if receipt.CanonicalSeedJSON == "" {
+		return errors.New("start-turn receipt missing canonical_seed_json")
+	}
+	gotSHA := strings.TrimSpace(receipt.SeedSHA256)
+	if gotSHA == "" {
+		return errors.New("start-turn receipt missing seed_sha256")
+	}
+	computedSHA := sha256Hex([]byte(receipt.CanonicalSeedJSON))
+	if !strings.EqualFold(gotSHA, computedSHA) {
+		return fmt.Errorf("start-turn receipt seed_sha256 %q does not match canonical_seed_json digest %q", gotSHA, computedSHA)
+	}
+	return nil
 }
 
 // verifyAdmittedWorktreeIdentity confirms the resolved physical `--path` matches Control's
@@ -170,26 +233,18 @@ func verifyAdmittedWorktreeIdentity(
 	return nil
 }
 
-// verifyMaterializedSeedReceipt reads back the exact materialized `seed.json` from disk,
-// verifies its SHA-256 equals Control's authoritative `expectedSHA` (when supplied), and
-// emits the daemon/adapter-owned `SeedReceipt` bound to `(run_id, turn_id, seed_room_seq,
-// seed_sha256)` (P1-03).
-func verifyMaterializedSeedReceipt(seedPath, runID, turnID string, expectedSeq int64, expectedSHA string) (*control.SeedReceipt, string, error) {
+// verifySeedFileDigest reads back the exact materialized `seed.json` from disk and
+// verifies its SHA-256 equals Control's authoritative `expectedSHA` (P1-03).
+func verifySeedFileDigest(seedPath, expectedSHA string) (string, error) {
 	raw, err := os.ReadFile(seedPath)
 	if err != nil {
-		return nil, "", fmt.Errorf("read materialized seed %q: %w", seedPath, err)
+		return "", fmt.Errorf("read materialized seed %q: %w", seedPath, err)
 	}
-	sum := sha256.Sum256(raw)
-	actualSHA := hex.EncodeToString(sum[:])
+	actualSHA := sha256Hex(raw)
 	if expectedSHA != "" && actualSHA != expectedSHA {
-		return nil, "", fmt.Errorf("materialized seed digest %q != Control authoritative seed_sha256 %q", actualSHA, expectedSHA)
+		return "", fmt.Errorf("materialized seed digest %q != Control authoritative seed_sha256 %q", actualSHA, expectedSHA)
 	}
-	return &control.SeedReceipt{
-		RunID:       runID,
-		TurnID:      turnID,
-		SeedRoomSeq: expectedSeq,
-		SeedSHA256:  actualSHA,
-	}, actualSHA, nil
+	return actualSHA, nil
 }
 
 // knownHarnessAdapter identifies a supported native harness binary whose CLI flags,
@@ -237,7 +292,6 @@ func resolveTrustedHarnessExecutable(binaryPath string) (string, harness.Adapter
 // prepareNativeHarnessInvocation binds the verified canonical seed file into the
 // native harness's own CLI prompt/input contract (and read-only sandbox flags when
 // accessMode == "readonly") instead of relying on an unread env hint (P1-03, P1-04, P1-11).
-// Returns `(resolvedExe, args, adapterName, trustedProvider, nativeSeedBound, steerMode, err)`.
 func prepareNativeHarnessInvocation(argv []string, accessMode, liveWorktreeDir, execDir, seedFile string, canonicalSeedBytes []byte) (string, []string, string, bool, bool, string, error) {
 	if len(argv) == 0 {
 		return "", nil, "", false, false, "unsupported", errors.New("turn requires a non-empty command")
@@ -437,8 +491,7 @@ func hashTreeReadOnly(rootDir string) (string, error) {
 		if err != nil {
 			return err
 		}
-		sum := sha256.Sum256(data)
-		_, _ = h.Write([]byte(hex.EncodeToString(sum[:]) + "\n"))
+		_, _ = h.Write([]byte(sha256Hex(data) + "\n"))
 		return nil
 	})
 	if err != nil {
@@ -662,52 +715,6 @@ func runWorkroomDiff(ctx context.Context, args []string, stdout io.Writer) error
 	})
 }
 
-// validateDispatchReceipt enforces Control's irreversible dispatch_only boundary receipt
-// BEFORE launching or disclosing any seed bytes to a child process (P1-06).
-func validateDispatchReceipt(receipt *control.StartTurnReceipt, runID, turnID string, expectedRV int64, expectedSeedSHA string) error {
-	if receipt == nil {
-		return errors.New("missing dispatch receipt")
-	}
-	if !receipt.Authorized {
-		return errors.New("dispatch receipt not authorized")
-	}
-	if strings.TrimSpace(receipt.RunID) != runID {
-		return fmt.Errorf("dispatch receipt run_id mismatch: got %q want %q", receipt.RunID, runID)
-	}
-	if strings.TrimSpace(receipt.TurnID) != turnID {
-		return fmt.Errorf("dispatch receipt turn_id mismatch: got %q want %q", receipt.TurnID, turnID)
-	}
-	if receipt.RedactionVersion == nil || receipt.DispatchedRedactionVersion == nil {
-		return errors.New("dispatch receipt missing redaction_version or dispatched_redaction_version")
-	}
-	if *receipt.RedactionVersion != expectedRV || *receipt.DispatchedRedactionVersion != expectedRV {
-		return fmt.Errorf("dispatch receipt redaction_version mismatch: got (%d,%d) want %d", *receipt.RedactionVersion, *receipt.DispatchedRedactionVersion, expectedRV)
-	}
-	dispatchedAt := strings.TrimSpace(receipt.DispatchedAt)
-	if dispatchedAt == "" {
-		return errors.New("dispatch receipt missing dispatched_at")
-	}
-	if _, err := time.Parse(time.RFC3339Nano, dispatchedAt); err != nil {
-		return fmt.Errorf("dispatch receipt invalid dispatched_at timestamp %q: %w", dispatchedAt, err)
-	}
-	if strings.TrimSpace(receipt.CanonicalSeedJSON) == "" {
-		return errors.New("dispatch receipt missing canonical_seed_json")
-	}
-	gotSHA := strings.TrimSpace(receipt.SeedSHA256)
-	if gotSHA == "" {
-		return errors.New("dispatch receipt missing seed_sha256")
-	}
-	sum := sha256.Sum256([]byte(receipt.CanonicalSeedJSON))
-	computedSHA := hex.EncodeToString(sum[:])
-	if !strings.EqualFold(gotSHA, computedSHA) {
-		return fmt.Errorf("dispatch receipt seed_sha256 %q does not match canonical_seed_json digest %q", gotSHA, computedSHA)
-	}
-	if expectedSeedSHA != "" && !strings.EqualFold(gotSHA, strings.TrimSpace(expectedSeedSHA)) {
-		return fmt.Errorf("dispatch receipt seed_sha256 %q does not match admitted seed_sha256 %q", gotSHA, expectedSeedSHA)
-	}
-	return nil
-}
-
 func seedPayloadRedactionVersion(payload map[string]any) (int64, bool) {
 	if payload == nil {
 		return 0, false
@@ -799,63 +806,4 @@ func settleUnstartedAdmittedWriter(
 		return fmt.Errorf("release unstarted writer claim after join failure: %w", err)
 	}
 	return nil
-}
-
-// shouldPublishLiveDiff reports whether this turn may publish the live diff
-// projection: only the writer holding the evidence lock, and only with a HEAD.
-// Readonly and reconciliation turns never push live diff state.
-func shouldPublishLiveDiff(accessMode string, snapshot agentswitch.GitSnapshot) bool {
-	return accessMode == "writer" && snapshot.HEAD != ""
-}
-
-// scrubbedLiveDiffProjection scrubs the Git snapshot through the egress
-// boundary before building the typed live diff frame. Control's fenced diff PUT
-// remains the authoritative projection.
-func scrubbedLiveDiffProjection(
-	rt *daemonRuntime,
-	admitted *control.AdmittedRun,
-	worktreeID, launchID, receiptID string,
-	snapshot agentswitch.GitSnapshot,
-) (gen.DiffProjectionRequest, error) {
-	physical := worktreeID
-	local := admitted.LocalWorktreeID
-	if local == "" {
-		local = worktreeID
-	}
-	head := snapshot.HEAD
-	branch := snapshot.Branch
-	dirty := snapshot.Dirty > 0
-	changed := int64(snapshot.Dirty)
-	diffStat := snapshot.DiffStat
-	patchPreview := snapshot.PatchPreview
-	projection := gen.DiffProjectionRequest{
-		ClaimId:            admitted.ClaimID,
-		Generation:         admitted.Generation,
-		RuntimeEpoch:       admitted.RuntimeEpoch,
-		RunId:              admitted.RunID,
-		WorktreeId:         &physical,
-		PhysicalWorktreeId: &physical,
-		LocalWorktreeId:    local,
-		LaunchId:           launchID,
-		ReceiptId:          receiptID,
-		Head:               &head,
-		Branch:             &branch,
-		Dirty:              &dirty,
-		ChangedPaths:       &changed,
-		DiffStat:           &diffStat,
-		PatchPreview:       &patchPreview,
-	}
-	raw, err := json.Marshal(projection)
-	if err != nil {
-		return gen.DiffProjectionRequest{}, err
-	}
-	scrubbed, err := rt.scrubStructured(raw)
-	if err != nil {
-		return gen.DiffProjectionRequest{}, err
-	}
-	var clean gen.DiffProjectionRequest
-	if err := json.Unmarshal(scrubbed, &clean); err != nil {
-		return gen.DiffProjectionRequest{}, err
-	}
-	return clean, nil
 }

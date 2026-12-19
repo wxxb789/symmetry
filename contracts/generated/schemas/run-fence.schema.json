@@ -3,14 +3,6 @@
   "$id": "https://symmetry.dev/contracts/generated/schemas/run-fence.schema.json",
   "type": "object",
   "properties": {
-    "runtime_id": {
-      "$ref": "uuid.schema.json"
-    },
-    "runtime_epoch": {
-      "type": "integer",
-      "minimum": 0,
-      "maximum": 9007199254740991
-    },
     "run_id": {
       "$ref": "uuid.schema.json"
     },
@@ -22,19 +14,27 @@
     "claim_id": {
       "$ref": "uuid.schema.json"
     },
+    "runtime_epoch": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991
+    },
     "lease_token": {
       "type": "string",
       "minLength": 1,
       "maxLength": 256
+    },
+    "instance_id": {
+      "$ref": "uuid.schema.json"
     }
   },
   "required": [
-    "runtime_id",
-    "runtime_epoch",
     "run_id",
     "generation",
     "claim_id",
-    "lease_token"
+    "runtime_epoch",
+    "lease_token",
+    "instance_id"
   ],
   "additionalProperties": false
 }

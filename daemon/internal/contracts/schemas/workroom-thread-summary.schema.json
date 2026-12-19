@@ -3,7 +3,9 @@
   "$id": "https://symmetry.dev/contracts/generated/schemas/workroom-thread-summary.schema.json",
   "type": "object",
   "properties": {
-    "event": {},
+    "event": {
+      "$ref": "room-event.schema.json"
+    },
     "seq": {
       "type": "integer",
       "minimum": 1,

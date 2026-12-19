@@ -1,8 +1,9 @@
 {
   "schema_version": "symmetry.v2.workroom_join",
   "mode": "snapshot",
-  "workroom_id": "0193ad10-0000-7000-8000-000000000001",
-  "cut_seq": 0,
+  "workroom_id": "0193ad20-1234-7abc-8def-0123456789ab",
+  "room_seq": 0,
+  "state_version": 0,
   "redaction_version": 0,
   "active_turns": [],
   "snapshot": {
@@ -11,7 +12,12 @@
     "contract_revision": null,
     "plan": [],
     "gdd_stage": null,
+    "active_runs": [],
+    "pending_approvals": [],
+    "diff": null,
+    "artifacts": [],
     "recent_events": [],
-    "finalized_turns": []
+    "finalized_turns": [],
+    "latest_switch": null
   }
 }

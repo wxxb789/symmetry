@@ -7,7 +7,7 @@ import type { CommandEntry } from "../lib/workroom-channel.ts";
 import { Composer } from "./composer.tsx";
 import { DiffLines } from "./inspector.tsx";
 import { RowBody } from "./rows.tsx";
-import { fixtureFrames } from "./fixture-data.ts";
+import { fixtureEventId, fixtureFrames } from "./fixture-data.ts";
 import { advanceFixtureCut, createFixtureSource } from "./fixture-source.ts";
 import type { WorkroomSource } from "./source.ts";
 import { Timeline } from "./timeline.tsx";
@@ -55,7 +55,7 @@ describe("timeline windows", () => {
     const get = mount("jump");
     await until(() => get().channel.phase === "live" && document.querySelector("[data-row-key]") !== null);
     const source = get();
-    expect(source.channel.replaceWindow({ events: fixtureFrames(300, 500), redaction_version: 0 }, source.channel.historyTicket())).toBe("applied");
+    expect(source.channel.replaceWindow({ events: fixtureFrames(300, 500), redaction_version: 0 })).toBe(true);
     source.view.sync();
     advanceFixtureCut(source, 2010);
     flush();
@@ -63,7 +63,7 @@ describe("timeline windows", () => {
     await until(() => [...document.querySelectorAll("button")].some((button) => button.textContent.includes("Jump to latest")));
     const jump = [...document.querySelectorAll("button")].find((button) => button.textContent.includes("Jump to latest"));
     jump?.click();
-    await until(() => !source.channel.hasNewer && document.querySelector(`[data-row-key="evt-1-2010"]`) !== null);
+    await until(() => !source.channel.hasNewer && document.querySelector(`[data-row-key="${fixtureEventId(2010)}"]`) !== null);
     const log = scroller();
     await until(() => log.scrollHeight - log.scrollTop - log.clientHeight <= 24);
     expect(source.channel.entries.at(-1)?.seq).toBe(2010);
@@ -74,10 +74,10 @@ describe("timeline windows", () => {
     await page.viewport(1200, 900);
     const first = mount("restore");
     await until(() => first().channel.phase === "live" && document.querySelector("[data-row-key]") !== null);
-    expect(first().channel.replaceWindow({ events: fixtureFrames(1000, 1200), redaction_version: 0 }, first().channel.historyTicket())).toBe("applied");
+    expect(first().channel.replaceWindow({ events: fixtureFrames(1000, 1200), redaction_version: 0 })).toBe(true);
     first().view.sync();
     flush();
-    await until(() => document.querySelector('[data-row-key="evt-1-1100"]') !== null || scroller().scrollHeight > 0);
+    await until(() => document.querySelector(`[data-row-key="${fixtureEventId(1100)}"]`) !== null || scroller().scrollHeight > 0);
     scroller().scrollTop = Math.round(scroller().scrollHeight / 2);
     await until(() => scroller().querySelector("[data-row-key]") !== null);
     const { promise, resolve } = Promise.withResolvers<undefined>();
@@ -93,8 +93,8 @@ describe("timeline windows", () => {
 
     const second = mount("restore");
     await until(() => second().channel.phase === "live");
-    // The tail window (1401..2000) does not contain the anchor: the slice around it is loaded and scrolled to.
-    const key = `evt-1-${String(seq)}`;
+    // The live-tail snapshot window does not contain the paged-away anchor: the slice around it is loaded and scrolled to.
+    const key = fixtureEventId(seq);
     await until(() => document.querySelector(`[data-row-key="${key}"]`) !== null);
     await until(() => {
       const row = document.querySelector(`[data-row-key="${key}"]`);

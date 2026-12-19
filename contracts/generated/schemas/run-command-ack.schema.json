@@ -42,14 +42,6 @@
           "const": "unknown"
         }
       ]
-    },
-    "turn_id": {
-      "type": "string"
-    },
-    "applied_in_turn_id": {
-      "type": "string",
-      "minLength": 1,
-      "maxLength": 256
     }
   },
   "required": [

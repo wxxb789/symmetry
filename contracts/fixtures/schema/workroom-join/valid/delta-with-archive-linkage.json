@@ -1,25 +1,38 @@
 {
   "schema_version": "symmetry.v2.workroom_join",
   "mode": "delta",
-  "workroom_id": "01958b30-7a4b-7c1d-9e2f-111111111111",
-  "cut_seq": 5,
+  "workroom_id": "0193ad20-1234-7abc-8def-0123456789ab",
+  "room_seq": 5,
+  "state_version": 3,
   "redaction_version": 0,
   "active_turns": [],
   "events": [
     {
       "schema_version": "symmetry.v2.room_event",
-      "workroom_id": "01958b30-7a4b-7c1d-9e2f-111111111111",
+      "workroom_id": "0193ad20-1234-7abc-8def-0123456789ab",
       "seq": 5,
-      "id": "01958b30-7a4b-7c1d-9e2f-222222222222",
+      "id": "0193ad20-1234-7abc-8def-0123456789ac",
       "kind": "message",
-      "author_kind": "agent",
-      "author_agent_profile": "codex",
-      "archive_turn_id": "01958b30-7a4b-7c1d-9e2f-333333333333",
-      "archive_session_id": "01958b30-7a4b-7c1d-9e2f-444444444444",
+      "author_kind": "system",
+      "payload": {
+        "body": "linked"
+      },
+      "occurred_at": "2026-12-09T14:06:02Z",
+      "archive_turn_id": "0193ad20-1234-7abc-8def-0123456789ad",
+      "archive_session_id": "0193ad20-1234-7abc-8def-0123456789ab",
       "archive_incarnation_seq": 1,
-      "archive_turn_seq": 2,
-      "payload": {"body": "linked"},
-      "occurred_at": "2026-12-10T10:00:00Z"
+      "archive_turn_seq": 2
     }
-  ]
+  ],
+  "projection": {
+    "state_version": 3,
+    "driver": null,
+    "worktree_claim": null,
+    "active_runs": [],
+    "gdd_stage": null,
+    "plan": [],
+    "diff": null,
+    "pending_approvals": [],
+    "latest_switch": null
+  }
 }

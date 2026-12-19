@@ -15,6 +15,7 @@ defmodule SymmetryControl.Workrooms.Threads do
   alias SymmetryControl.Workrooms.EventLog
   alias SymmetryControl.Workrooms.Notify
   alias SymmetryControl.Workrooms.RoomAccess
+  alias SymmetryControl.Workrooms.StateVersion
 
   @max_body_bytes 65_536
 
@@ -250,7 +251,8 @@ defmodule SymmetryControl.Workrooms.Threads do
             payload: %{"items" => items, "updated_item_key" => item_key, "state" => next_state}
           })
 
-        {%{"event_seq" => event["seq"], "plan" => items, "event" => event}, [{:event, event}]}
+        StateVersion.bump!(room.id)
+        {%{"event_seq" => event["seq"], "plan" => items, "event" => event}, [{:event, event}, {:room_state, room.id}]}
 
       _ ->
         Repo.rollback(:plan_item_not_found)

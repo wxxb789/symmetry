@@ -158,14 +158,14 @@ const api = {
     source.view.sync();
   },
   appendLive: (count: number) => {
-    if (source !== undefined) advanceFixtureCut(source, source.channel.contiguousSeq + count);
+    if (source !== undefined) advanceFixtureCut(source, source.channel.roomSeq + count);
   },
   stats: () => ({
     entries: source?.channel.entries.length ?? 0,
     windowBytes: source?.channel.windowBytes ?? 0,
     firstSeq: source?.channel.entries[0]?.seq ?? 0,
     lastSeq: source?.channel.entries.at(-1)?.seq ?? 0,
-    contiguousSeq: source?.channel.contiguousSeq ?? 0,
+    contiguousSeq: source?.channel.roomSeq ?? 0,
     hasNewer: source?.channel.hasNewer ?? false,
     hidden: source?.channel.hidden ?? false,
     phase: source?.channel.phase ?? "idle",

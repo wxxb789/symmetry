@@ -1,0 +1,36 @@
+{
+  "schema_version": "symmetry.v2.room_event",
+  "workroom_id": "0193ad20-1234-7abc-8def-0123456789ab",
+  "seq": 10,
+  "id": "0193ad20-1234-7abc-8def-0123456789ac",
+  "kind": "switch_receipt",
+  "author_kind": "system",
+  "payload": {
+    "switch_id": "0193ad20-1234-7abc-8def-0123456789ab",
+    "worktree_id": "0193ad20-1234-7abc-8def-0123456789ac",
+    "from_run_id": "0193ad20-1234-7abc-8def-0123456789ad",
+    "to_agent_profile": "claude_code",
+    "stop_proof": {
+      "wait_stopped": true,
+      "os_mechanism": "linux_process_group",
+      "launch_id": "launch-1",
+      "receipt_id": "rcpt-1",
+      "owner_session_id": "sess-1"
+    },
+    "fidelity": {
+      "converted": true,
+      "installed": true,
+      "loaded": true,
+      "resumed": null,
+      "seeded_target_session_id": "target-session",
+      "losses": {
+        "encrypted_thinking_stripped": 0,
+        "role_flattened": 0,
+        "aborted_partial_tool": 0,
+        "truncated_tool_output": 0,
+        "fallback_constructed_context": 0
+      }
+    }
+  },
+  "occurred_at": "2026-12-09T14:06:02Z"
+}

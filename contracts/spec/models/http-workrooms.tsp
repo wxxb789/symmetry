@@ -16,7 +16,7 @@ model WorkroomEventsPage {
   @maxValue(9007199254740991)
   cut_seq: int64;
   @maxItems(500)
-  events: unknown[];
+  events: RoomEventFramePayload[];
 }
 
 @jsonSchema
@@ -39,7 +39,7 @@ model WorkroomInboxItems is WorkroomInboxItem[];
 
 @jsonSchema
 model WorkroomRedactReceipt {
-  event?: unknown;
+  event?: RoomEvent | null;
   @minValue(0)
   @maxValue(9007199254740991)
   redaction_version: int64;
@@ -55,7 +55,7 @@ model WorkroomThreadSubscription {
 
 @jsonSchema
 model WorkroomThreadSummary {
-  event: unknown;
+  event: RoomEvent;
   @minValue(1)
   @maxValue(9007199254740991)
   seq: int64;
@@ -124,12 +124,12 @@ model WorkroomSwitchHandoff {
 @jsonSchema
 model WorkroomSwitchCompletionReceipt {
   switch_id: Uuid;
-  event?: unknown;
+  event?: RoomEvent | null;
   replayed: boolean;
   @minLength(1)
   @maxLength(32)
   state: string;
-  fidelity: Record<unknown>;
+  fidelity: SwitchFidelity;
   wake_request_id?: (Uuid | null);
   @maxLength(4096)
   error?: (string | null);
@@ -147,7 +147,7 @@ model WorkroomSwitchResumedReceipt {
   @minLength(1)
   @maxLength(256)
   observed_native_session_id: string;
-  fidelity: Record<unknown>;
+  fidelity: SwitchFidelity;
 }
 
 @jsonSchema
@@ -225,18 +225,16 @@ model WorkroomDiffProjectionReceipt {
   task_id: Uuid;
   workroom_id?: (Uuid | null);
   worktree_id?: (Uuid | null);
-  diff: Record<unknown>;
+  diff: RoomDiffProjection;
 }
 
 @jsonSchema
 model WorkroomApprovalReply {
   replayed: boolean;
   approval_id: Uuid;
-  @minLength(1)
-  @maxLength(32)
-  status: string;
-  event?: unknown;
-  command?: unknown;
+  status: "approved" | "rejected";
+  event?: RoomEvent | null;
+  command?: RunCommandFramePayload | null;
 }
 
 // ---------------------------------------------------------------- channel reply bodies
@@ -251,7 +249,7 @@ model WorkroomMutationAck {
   @maxLength(128)
   client_msg_id?: (string | null);
   replayed: boolean;
-  dispositions?: Record<unknown>;
+  dispositions?: Record<"wake" | "steer">;
   @minValue(0)
   @maxValue(9007199254740991)
   epoch_id?: (int64 | null);
@@ -263,36 +261,34 @@ model WorkroomMutationAck {
 @jsonSchema
 model WorkroomCommandList {
   @maxItems(256)
-  commands: unknown[];
-}
-
-@jsonSchema
-model WorkroomSwitchLookup {
-  switch: Record<unknown> | null;
+  commands: RunCommandFramePayload[];
 }
 
 @jsonSchema
 model WorkroomPlanReply {
   replayed: boolean;
-  event?: unknown;
+  event?: RoomEvent | null;
   @minValue(1)
   @maxValue(9007199254740991)
   event_seq: int64;
   @maxItems(200)
-  plan: unknown[];
+  plan: RoomPlanItem[];
 }
 
 @jsonSchema
-union WorkroomOkReply {
-  ack: OperationAck,
-  mutation: WorkroomMutationAck,
-  driver: RunDriverReceipt,
-  switch_receipt: TaskSwitchReceipt,
-  switch_lookup: WorkroomSwitchLookup,
-  commands: WorkroomCommandList,
-  join: WorkroomJoinResponse,
-  redaction: WorkroomRedactReceipt,
-  diff: WorkroomDiffProjectionReceipt,
-  approval: WorkroomApprovalReply,
-  plan: WorkroomPlanReply,
+model WorkroomChunkReply {
+  accepted: true;
+  run_id: Uuid;
+  @minLength(1)
+  @maxLength(256)
+  turn_id: string;
+  @minValue(1)
+  @maxValue(9007199254740991)
+  chunk_seq: int64;
+}
+
+@jsonSchema
+model WorkroomCommandAckReply {
+  accepted: true;
+  command_id: Uuid;
 }

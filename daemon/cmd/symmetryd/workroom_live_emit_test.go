@@ -13,7 +13,6 @@ import (
 
 	"github.com/wxxb789/symmetry/daemon/internal/agentswitch"
 	"github.com/wxxb789/symmetry/daemon/internal/contracts/gen"
-	"github.com/wxxb789/symmetry/daemon/internal/control"
 	"github.com/wxxb789/symmetry/daemon/internal/workroom"
 )
 
@@ -25,7 +24,6 @@ type stalledLivePublish struct {
 	once    sync.Once
 
 	mu     sync.Mutex
-	turns  []gen.RunTurnStarted
 	chunks []gen.RunChunk
 }
 
@@ -43,16 +41,6 @@ func (publish *stalledLivePublish) stall(ctx context.Context) error {
 	}
 }
 
-func (publish *stalledLivePublish) TurnStarted(ctx context.Context, started gen.RunTurnStarted) error {
-	if err := publish.stall(ctx); err != nil {
-		return err
-	}
-	publish.mu.Lock()
-	defer publish.mu.Unlock()
-	publish.turns = append(publish.turns, started)
-	return nil
-}
-
 func (publish *stalledLivePublish) RunChunk(ctx context.Context, chunk gen.RunChunk) error {
 	if err := publish.stall(ctx); err != nil {
 		return err
@@ -63,14 +51,10 @@ func (publish *stalledLivePublish) RunChunk(ctx context.Context, chunk gen.RunCh
 	return nil
 }
 
-func (publish *stalledLivePublish) DiffUpdated(context.Context, gen.DiffProjectionRequest) error {
-	return nil
-}
-
-func (publish *stalledLivePublish) snapshot() ([]gen.RunTurnStarted, []gen.RunChunk) {
+func (publish *stalledLivePublish) snapshot() []gen.RunChunk {
 	publish.mu.Lock()
 	defer publish.mu.Unlock()
-	return append([]gen.RunTurnStarted(nil), publish.turns...), append([]gen.RunChunk(nil), publish.chunks...)
+	return append([]gen.RunChunk(nil), publish.chunks...)
 }
 
 func emitterFor(publish livePublish) *liveWorkroomEmitter {
@@ -82,7 +66,7 @@ func emitterFor(publish livePublish) *liveWorkroomEmitter {
 func TestLiveWorkroomEmitterDropsInsteadOfBlocking(t *testing.T) {
 	publish := newStalledLivePublish()
 	emitter := emitterFor(publish)
-	emitter.TurnStarted("run-1", "turn-1")
+	emitter.Chunk("run-1", "turn-1", "first")
 	select {
 	case <-publish.entered:
 	case <-time.After(5 * time.Second):
@@ -97,18 +81,15 @@ func TestLiveWorkroomEmitterDropsInsteadOfBlocking(t *testing.T) {
 	}
 	close(publish.release)
 	emitter.Close(2 * time.Second)
-	turns, chunks := publish.snapshot()
-	if len(turns) != 1 || turns[0].RunId != "run-1" || turns[0].TurnId != "turn-1" {
-		t.Fatalf("turn_started frames = %+v", turns)
-	}
-	if len(chunks) != liveEmitQueueCap {
-		t.Fatalf("delivered %d chunks, want the bounded queue capacity %d", len(chunks), liveEmitQueueCap)
+	chunks := publish.snapshot()
+	if len(chunks) != liveEmitQueueCap+1 {
+		t.Fatalf("delivered %d chunks, want bounded queue capacity + initial = %d", len(chunks), liveEmitQueueCap+1)
 	}
 	for index, chunk := range chunks {
 		if chunk.ChunkSeq != int64(index+1) {
 			t.Fatalf("chunk %d carries chunk_seq %d, want a gap-free %d", index, chunk.ChunkSeq, index+1)
 		}
-		if chunk.Text != "delta" {
+		if index > 0 && chunk.Text != "delta" {
 			t.Fatalf("chunk %d text = %q", index, chunk.Text)
 		}
 	}
@@ -131,8 +112,7 @@ func TestLiveWorkroomEmitterCloseIsBounded(t *testing.T) {
 	}
 	emitter.Close(time.Second)
 	emitter.Chunk("run-1", "turn-1", "late")
-	emitter.DiffUpdated(gen.DiffProjectionRequest{RunId: "run-1"})
-	_, chunks := publish.snapshot()
+	chunks := publish.snapshot()
 	if len(chunks) != 0 {
 		t.Fatalf("closed emitter still delivered %+v", chunks)
 	}
@@ -154,10 +134,6 @@ func newScriptedLivePublish(fail func(attempt int, chunk gen.RunChunk) error) *s
 	return &scriptedLivePublish{fail: fail, seen: make(chan struct{}, liveEmitQueueCap)}
 }
 
-func (publish *scriptedLivePublish) TurnStarted(context.Context, gen.RunTurnStarted) error {
-	return nil
-}
-
 func (publish *scriptedLivePublish) RunChunk(_ context.Context, chunk gen.RunChunk) error {
 	publish.mu.Lock()
 	publish.attempts++
@@ -175,10 +151,6 @@ func (publish *scriptedLivePublish) RunChunk(_ context.Context, chunk gen.RunChu
 	publish.mu.Unlock()
 	publish.seen <- struct{}{}
 	return err
-}
-
-func (publish *scriptedLivePublish) DiffUpdated(context.Context, gen.DiffProjectionRequest) error {
-	return nil
 }
 
 func (publish *scriptedLivePublish) snapshot() (attempted, accepted []gen.RunChunk) {
@@ -264,27 +236,51 @@ func TestLiveWorkroomEmitterAdoptsControlWatermarkAfterLostReply(t *testing.T) {
 	}
 }
 
-func TestScrubbedLiveDiffProjectionRedactsSecrets(t *testing.T) {
-	server := httptest.NewServer(http.NotFoundHandler())
+func TestHTTPScubbedDiffProjectionRedactsSecrets(t *testing.T) {
+	const (
+		secret = "sk-ant-live-diff-0123456789abcdef"
+		taskID = "0193ad11-0000-7000-8000-000000000044"
+		runID  = "0193ad11-0000-7000-8000-000000000011"
+		claim  = "0193ad11-0000-7000-8000-000000000033"
+		wtID   = "0193ad11-0000-7000-8000-000000000055"
+		head   = "0123456789012345678901234567890123456789"
+	)
+	var seenBody map[string]any
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		if request.Method != http.MethodPut || request.URL.Path != "/api/v2/tasks/"+taskID+"/diff" {
+			http.NotFound(writer, request)
+			return
+		}
+		if err := json.NewDecoder(request.Body).Decode(&seenBody); err != nil {
+			t.Errorf("decode diff request: %v", err)
+		}
+		writer.Header().Set("content-type", "application/json")
+		_ = json.NewEncoder(writer).Encode(map[string]any{
+			"task_id": taskID,
+			"diff": map[string]any{
+				"branch":        "main",
+				"head":          head,
+				"dirty":         true,
+				"changed_paths": 2,
+			},
+		})
+	}))
 	defer server.Close()
-	const secret = "sk-ant-live-diff-0123456789abcdef"
 	runtime := newTestRuntime(t, server, secret)
 
-	admitted := &control.AdmittedRun{RunID: "run-live-1", LocalWorktreeID: "wt-local"}
 	snapshot := agentswitch.GitSnapshot{
-		HEAD:         "deadbeef",
+		HEAD:         head,
 		Branch:       "feature/" + secret,
 		Dirty:        2,
 		DiffStat:     "2 files changed " + secret,
 		PatchPreview: "+token " + secret,
 	}
-	projection, err := scrubbedLiveDiffProjection(runtime, admitted, "wt-physical", "launch-1", "rcpt-1", snapshot)
-	if err != nil {
-		t.Fatalf("projection: %v", err)
+	if err := pushScrubbedDiffProjection(context.Background(), runtime, taskID, runID, claim, 1, 0, wtID, "wt-local", "launch-1", "rcpt-1", snapshot); err != nil {
+		t.Fatalf("push diff projection: %v", err)
 	}
-	raw, err := json.Marshal(projection)
+	raw, err := json.Marshal(seenBody)
 	if err != nil {
-		t.Fatalf("marshal projection: %v", err)
+		t.Fatalf("marshal seen body: %v", err)
 	}
 	if strings.Contains(string(raw), secret) {
 		t.Fatalf("live diff projection leaked the registered secret: %s", raw)
@@ -292,22 +288,8 @@ func TestScrubbedLiveDiffProjectionRedactsSecrets(t *testing.T) {
 	if !strings.Contains(string(raw), "[REDACTED:") {
 		t.Fatalf("live diff projection carries no redaction marker: %s", raw)
 	}
-	if projection.RunId != "run-live-1" || projection.LocalWorktreeId != "wt-local" ||
-		projection.PhysicalWorktreeId == nil || *projection.PhysicalWorktreeId != "wt-physical" ||
-		projection.LaunchId != "launch-1" || projection.ReceiptId != "rcpt-1" {
+	if seenBody["run_id"] != runID || seenBody["local_worktree_id"] != "wt-local" ||
+		seenBody["worktree_id"] != wtID || seenBody["launch_id"] != "launch-1" || seenBody["receipt_id"] != "rcpt-1" {
 		t.Fatalf("projection identity was not preserved: %s", raw)
-	}
-}
-
-func TestShouldPublishLiveDiffSuppressesReadonlyTurns(t *testing.T) {
-	snapshot := agentswitch.GitSnapshot{HEAD: "deadbeef"}
-	if !shouldPublishLiveDiff("writer", snapshot) {
-		t.Fatal("writer turn with a HEAD must publish the live diff")
-	}
-	if shouldPublishLiveDiff("readonly", snapshot) {
-		t.Fatal("readonly turn must never publish a live diff")
-	}
-	if shouldPublishLiveDiff("writer", agentswitch.GitSnapshot{}) {
-		t.Fatal("writer turn without a HEAD must not publish a live diff")
 	}
 }

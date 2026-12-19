@@ -13,6 +13,7 @@ import "./models/http-instances.tsp";
 import "./models/http-gdd.tsp";
 import "./models/http-workrooms.tsp";
 import "./models/http-runs.tsp";
+import "./models/workroom-wire.tsp";
 import "./models/hotpath.tsp";
 import "./channels.tsp";
 import "./models/legacy/archive-ingest-request.tsp";
@@ -49,8 +50,6 @@ import "./models/legacy/recall-token-request.tsp";
 import "./models/legacy/receipt-ack.tsp";
 import "./models/legacy/receipts.tsp";
 import "./models/legacy/relay-envelope.tsp";
-import "./models/legacy/room-event.tsp";
-import "./models/legacy/run-command.tsp";
 import "./models/legacy/switch-completion.tsp";
 import "./models/legacy/terminal-receipt.tsp";
 import "./models/legacy/terminal-transition.tsp";
@@ -77,5 +76,5 @@ import "./http/mcp.tsp";
 import "./http/shell.tsp";
 
 @service(#{ title: "Symmetry v2 Protocol" })
-@TypeSpec.OpenAPI.info(#{ title: "Symmetry v2 Protocol", version: "2.0.0" })
+@TypeSpec.OpenAPI.info(#{ title: "Symmetry v2 Protocol", version: "2.1.0" })
 namespace Symmetry.Protocol;

@@ -16,17 +16,18 @@ model RunStartTurnReceipt {
   @minValue(0)
   @maxValue(9007199254740991)
   observed_room_seq: int64;
-  authorized?: boolean;
   @minValue(0)
   @maxValue(9007199254740991)
-  redaction_version?: int64;
+  room_seq: int64;
   @minValue(0)
   @maxValue(9007199254740991)
-  dispatched_redaction_version?: (int64 | null);
-  dispatched_at?: (Timestamp | null);
-  canonical_seed_json?: string;
-  @pattern("^([0-9a-f]{64}|)$")
-  seed_sha256?: string;
+  state_version: int64;
+  @minValue(0)
+  @maxValue(9007199254740991)
+  redaction_version: int64;
+  canonical_seed_json: string;
+  @pattern("^[0-9a-f]{64}$")
+  seed_sha256: string;
 }
 
 @jsonSchema
@@ -37,12 +38,13 @@ model RunSteerAppliedReceipt {
   @maxValue(9007199254740991)
   seq: int64;
   advanced?: boolean;
-  settled: "applied";
+  outcome: SteerOutcome.applied;
 }
 
 @jsonSchema
 model RunSteerUnappliedReceipt {
   replayed: boolean;
+  outcome: SteerOutcome.not_applied_proven | SteerOutcome.unknown_outcome;
   disposition: "wake" | "steer_unknown";
   @minLength(1)
   @maxLength(32)
@@ -55,7 +57,7 @@ model RunRoomMessageReceipt {
   @minValue(1)
   @maxValue(9007199254740991)
   seq: (int64 | null);
-  event: unknown;
+  event: RoomEvent | null;
   @maxItems(64)
   wakeups: unknown[];
   @minValue(0)
@@ -66,7 +68,7 @@ model RunRoomMessageReceipt {
 @jsonSchema
 model RunHeldDraftReceipt {
   replayed?: boolean;
-  event?: unknown;
+  event?: RoomEvent | null;
   @minValue(1)
   @maxValue(9007199254740991)
   seq: int64;
@@ -86,7 +88,7 @@ model RunApprovalReceipt {
   state: string;
   status: string;
   decision?: ("approved" | "rejected" | null);
-  event?: unknown;
+  event?: RoomEvent | null;
   @minValue(1)
   @maxValue(9007199254740991)
   seq?: int64;

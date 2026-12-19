@@ -1,61 +1,245 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://symmetry.dev/contracts/generated/schemas/run-command-frame-payload.schema.json",
-  "type": "object",
-  "properties": {
-    "schema_version": {
-      "type": "string",
-      "const": "symmetry.v2.run_command"
+  "anyOf": [
+    {
+      "$ref": "#/$defs/RunCommandFrameSteer"
     },
-    "id": {
-      "$ref": "uuid.schema.json"
+    {
+      "$ref": "#/$defs/RunCommandFrameAbort"
     },
-    "run_id": {
-      "$ref": "uuid.schema.json"
-    },
-    "command_seq": {
-      "type": "integer",
-      "minimum": 1,
-      "maximum": 9007199254740991
-    },
-    "kind": {
-      "anyOf": [
-        {
+    {
+      "$ref": "#/$defs/RunCommandFrameApproveTool"
+    }
+  ],
+  "$defs": {
+    "RunCommandFrameSteer": {
+      "type": "object",
+      "properties": {
+        "schema_version": {
+          "type": "string",
+          "const": "symmetry.v2.run_command"
+        },
+        "id": {
+          "$ref": "uuid.schema.json"
+        },
+        "run_id": {
+          "$ref": "uuid.schema.json"
+        },
+        "command_seq": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "kind": {
           "type": "string",
           "const": "steer"
         },
-        {
+        "covered_room_seq": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "payload": {
+          "$ref": "#/$defs/RunCommandSteerPayload"
+        }
+      },
+      "required": [
+        "id",
+        "run_id",
+        "command_seq",
+        "kind",
+        "covered_room_seq",
+        "payload"
+      ],
+      "additionalProperties": false
+    },
+    "RunCommandFrameAbort": {
+      "type": "object",
+      "properties": {
+        "schema_version": {
+          "type": "string",
+          "const": "symmetry.v2.run_command"
+        },
+        "id": {
+          "$ref": "uuid.schema.json"
+        },
+        "run_id": {
+          "$ref": "uuid.schema.json"
+        },
+        "command_seq": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "kind": {
           "type": "string",
           "const": "abort"
         },
-        {
+        "covered_room_seq": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "payload": {
+          "$ref": "#/$defs/RunCommandAbortPayload"
+        }
+      },
+      "required": [
+        "id",
+        "run_id",
+        "command_seq",
+        "kind",
+        "payload"
+      ],
+      "additionalProperties": false
+    },
+    "RunCommandFrameApproveTool": {
+      "type": "object",
+      "properties": {
+        "schema_version": {
+          "type": "string",
+          "const": "symmetry.v2.run_command"
+        },
+        "id": {
+          "$ref": "uuid.schema.json"
+        },
+        "run_id": {
+          "$ref": "uuid.schema.json"
+        },
+        "command_seq": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "kind": {
           "type": "string",
           "const": "approve_tool"
-        }
-      ]
-    },
-    "covered_room_seq": {
-      "anyOf": [
-        {
-          "type": "integer"
         },
-        {
-          "type": "null"
+        "covered_room_seq": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "payload": {
+          "$ref": "#/$defs/RunCommandApproveToolPayload"
         }
+      },
+      "required": [
+        "id",
+        "run_id",
+        "command_seq",
+        "kind",
+        "payload"
       ],
-      "minimum": 1,
-      "maximum": 9007199254740991
+      "additionalProperties": false
     },
-    "payload": {
-      "maxProperties": 64
+    "RunCommandSteerPayload": {
+      "type": "object",
+      "properties": {
+        "body": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32768
+        },
+        "target_agent_profile": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "target_turn_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "source_event_seq": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "relayed_by_user_id": {
+          "$ref": "uuid.schema.json"
+        }
+      },
+      "required": [
+        "body",
+        "target_agent_profile",
+        "target_turn_id",
+        "source_event_seq",
+        "relayed_by_user_id"
+      ],
+      "additionalProperties": false
+    },
+    "RunCommandAbortPayload": {
+      "type": "object",
+      "properties": {
+        "reason": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "switch_id": {
+          "$ref": "uuid.schema.json"
+        }
+      },
+      "required": [
+        "reason"
+      ],
+      "additionalProperties": false
+    },
+    "RunCommandApproveToolPayload": {
+      "type": "object",
+      "properties": {
+        "approval_request_id": {
+          "$ref": "uuid.schema.json"
+        },
+        "decision": {
+          "anyOf": [
+            {
+              "type": "string",
+              "const": "approved"
+            },
+            {
+              "type": "string",
+              "const": "rejected"
+            }
+          ]
+        },
+        "run_id": {
+          "$ref": "uuid.schema.json"
+        },
+        "turn_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "resolved_by_user_id": {
+          "$ref": "uuid.schema.json"
+        }
+      },
+      "required": [
+        "approval_request_id",
+        "decision",
+        "run_id",
+        "turn_id",
+        "resolved_by_user_id"
+      ],
+      "additionalProperties": false
     }
   },
-  "required": [
-    "id",
-    "run_id",
-    "command_seq",
-    "kind",
-    "payload"
-  ],
-  "additionalProperties": false
+  "unevaluatedProperties": false
 }

@@ -239,25 +239,34 @@ describe("portal-schemas & contract decoders", () => {
           worktree_id: "0193ad10-0000-7000-8000-000000000101",
           from_run_id: "0193ad10-0000-7000-8000-000000000102",
           to_agent_profile: "omp",
+          stop_proof: { wait_stopped: true, os_mechanism: "linux_process_group" },
           fidelity: {
             converted: true,
             installed: true,
             loaded: false,
             resumed: null,
-            losses: ["dropped_thinking_blocks", "dropped_tool_binary_blob"],
+            seeded_target_session_id: null,
+            losses: {
+              encrypted_thinking_stripped: 2,
+              role_flattened: 1,
+              aborted_partial_tool: 0,
+              truncated_tool_output: 0,
+              fallback_constructed_context: 0,
+            },
           },
         },
       }),
     );
     expect(initial.ok).toBe(true);
     if (initial.ok) {
+      if (initial.data.kind !== "switch_receipt") throw new Error("expected a switch receipt");
       const view = extractFidelityReceipt(initial.data.payload);
       expect(view.toProfile).toBe("omp");
       expect(view.converted).toBe("yes");
       expect(view.installed).toBe("yes");
       expect(view.loaded).toBe("no");
       expect(view.resumed).toBe("pending");
-      expect(view.losses).toEqual(["dropped_thinking_blocks", "dropped_tool_binary_blob"]);
+      expect(view.losses).toEqual(["encrypted_thinking_stripped: 2", "role_flattened: 1"]);
     }
 
     const resumed = decodeWire(
@@ -272,24 +281,36 @@ describe("portal-schemas & contract decoders", () => {
         occurred_at: "2026-12-10T10:01:00Z",
         payload: {
           switch_id: "0193ad10-0000-7000-8000-000000000100",
+          worktree_id: "0193ad10-0000-7000-8000-000000000101",
+          from_run_id: "0193ad10-0000-7000-8000-000000000102",
           to_agent_profile: "omp",
+          stop_proof: { wait_stopped: true, os_mechanism: "linux_process_group" },
           observed_native_session_id: "omp-sess-99",
           fidelity: {
             converted: true,
             installed: true,
             loaded: true,
             resumed: true,
-            losses: ["dropped_thinking_blocks"],
+            seeded_target_session_id: "omp-seed-1",
+            losses: {
+              encrypted_thinking_stripped: 1,
+              role_flattened: 0,
+              aborted_partial_tool: 0,
+              truncated_tool_output: 0,
+              fallback_constructed_context: 0,
+            },
           },
         },
       }),
     );
     expect(resumed.ok).toBe(true);
     if (resumed.ok) {
+      if (resumed.data.kind !== "switch_receipt") throw new Error("expected a switch receipt");
       const view = extractFidelityReceipt(resumed.data.payload);
       expect(view.loaded).toBe("yes");
       expect(view.resumed).toBe("yes");
       expect(view.observedNativeSessionId).toBe("omp-sess-99");
+      expect(view.losses).toEqual(["encrypted_thinking_stripped: 1"]);
     }
   });
 
@@ -300,7 +321,8 @@ describe("portal-schemas & contract decoders", () => {
         schema_version: "symmetry.v2.workroom_join",
         mode: "snapshot",
         workroom_id: "0193ad10-0000-7000-8000-0000000000aa",
-        cut_seq: 1,
+        room_seq: 1,
+        state_version: 1,
         redaction_version: 0,
         active_turns: [],
         snapshot: {
@@ -317,6 +339,7 @@ describe("portal-schemas & contract decoders", () => {
           plan: [{ item_key: "k1", title: "Step 1", state: "done", ordinal: 0 }],
           gdd_stage: { stage: "review", state: "running", mode_generation: 3, subject_commit_oid: "deadbeef1234567890deadbeef1234567890dead" },
           diff: { branch: "feat/x", head: "deadbeefdeadbeefdeadbeefdeadbeefdeadbeef", dirty: true, changed_paths: 1, patch_preview: "--- a/x.go\n+++ b/x.go\n@@ -1 +1 @@\n-a\n+b\n" },
+          artifacts: [],
           recent_events: [],
           finalized_turns: [],
           active_runs: [{ run_id: "0193ad14-0000-7000-8000-0000000000dd", access_mode: "readonly", agent_profile: "reviewer", state: "running" }],
@@ -329,15 +352,16 @@ describe("portal-schemas & contract decoders", () => {
               payload: { tool_name: "bash" },
             },
           ],
+          latest_switch: null,
         },
       }),
     );
     expect(join.ok).toBe(true);
     if (join.ok && join.data.mode === "snapshot") {
-      expect(join.data.gdd_stage_detail?.subject_commit_oid).toBe("deadbeef1234567890deadbeef1234567890dead");
+      expect(join.data.gdd_stage?.subject_commit_oid).toBe("deadbeef1234567890deadbeef1234567890dead");
       expect(join.data.diff?.patch_preview).toContain("+b");
-      expect(join.data.active_runs?.length).toBe(1);
-      expect(join.data.pending_approvals?.length).toBe(1);
+      expect(join.data.active_runs.length).toBe(1);
+      expect(join.data.pending_approvals.length).toBe(1);
     }
   });
 

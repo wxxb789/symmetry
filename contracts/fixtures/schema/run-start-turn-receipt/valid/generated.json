@@ -1,6 +1,11 @@
 {
-  "observed_room_seq": 0,
   "replayed": false,
-  "run_id": "00000000-0000-7000-8000-000000000000",
-  "turn_id": "a"
+  "run_id": "0193ad20-1234-7abc-8def-0123456789ab",
+  "turn_id": "turn-1",
+  "observed_room_seq": 4,
+  "room_seq": 12,
+  "state_version": 4,
+  "redaction_version": 0,
+  "canonical_seed_json": "{}",
+  "seed_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 }

@@ -3,6 +3,8 @@ package workroom
 import (
 	"context"
 	"encoding/json"
+	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -43,33 +45,13 @@ func TestTypedSendersPushContractValidEvents(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("run:chunk: %v", err)
 	}
-	if err := sender.TurnStarted(context.Background(), gen.RunTurnStarted{
-		ClaimId: "0193ad11-0000-7000-8000-000000000033", Generation: 1, RuntimeEpoch: 0,
-		RunId: "0193ad11-0000-7000-8000-000000000011", TurnId: "turn-1",
-	}); err != nil {
-		t.Fatalf("run:turn_started: %v", err)
-	}
-	if err := sender.DiffUpdated(context.Background(), gen.DiffProjectionRequest{
-		ClaimId:         "0193ad11-0000-7000-8000-000000000033",
-		Generation:      1,
-		RuntimeEpoch:    0,
-		RunId:           "0193ad11-0000-7000-8000-000000000011",
-		LocalWorktreeId: "wt-1",
-		LaunchId:        "launch-1",
-		ReceiptId:       "receipt-1",
-	}); err != nil {
-		t.Fatalf("run:diff_update: %v", err)
-	}
 
 	events := fake.Events()
-	if len(events) != 3 {
-		t.Fatalf("events = %d, want 3", len(events))
+	if len(events) != 1 {
+		t.Fatalf("events = %d, want 1", len(events))
 	}
-	want := []string{"run:chunk", "run:turn_started", "run:diff_update"}
-	for index, event := range events {
-		if event.Event != want[index] {
-			t.Fatalf("event[%d] = %q, want %q", index, event.Event, want[index])
-		}
+	if events[0].Event != "run:chunk" {
+		t.Fatalf("event = %q, want run:chunk", events[0].Event)
 	}
 	var chunk gen.RunChunk
 	if err := json.Unmarshal(events[0].Payload, &chunk); err != nil {
@@ -84,8 +66,87 @@ func TestTypedSendersPushContractValidEvents(t *testing.T) {
 	}); err == nil {
 		t.Fatal("expected schema rejection for missing turn_id")
 	}
-	if len(fake.Events()) != 3 {
+	if len(fake.Events()) != 1 {
 		t.Fatal("invalid payload reached the socket")
+	}
+}
+
+func TestChunkReplyMustMatchChunkIdentity(t *testing.T) {
+	chunk := gen.RunChunk{
+		RunId: "0193ad11-0000-7000-8000-000000000011", TurnId: "turn-1", ChunkSeq: 3,
+	}
+	if err := validateChunkReply(json.RawMessage(`{"accepted":true,"run_id":"0193ad11-0000-7000-8000-000000000011","turn_id":"turn-1","chunk_seq":3}`), chunk); err != nil {
+		t.Fatalf("matching chunk reply: %v", err)
+	}
+	if err := validateChunkReply(json.RawMessage(`{"accepted":true,"run_id":"0193ad11-0000-7000-8000-000000000011","turn_id":"turn-1","chunk_seq":4}`), chunk); err == nil {
+		t.Fatal("mismatched chunk_seq reply was accepted")
+	}
+	if err := validateChunkReply(json.RawMessage(`{"accepted":true,"run_id":"0193ad11-0000-7000-8000-000000000011","turn_id":"turn-2","chunk_seq":3}`), chunk); err == nil {
+		t.Fatal("mismatched turn_id reply was accepted")
+	}
+}
+
+func TestRunChunkRejectsMissingReplyEnvelope(t *testing.T) {
+	const roomID = "0193ad10-0000-7000-8000-000000000001"
+	const topic = "workroom:" + roomID
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	socket := newDuplexFakeSocket()
+	session, err := phx.Dial(ctx, phx.Options{
+		BaseURL: "http://127.0.0.1:4000",
+		Dial: func(context.Context, string, []string, http.Header) (phx.Socket, error) {
+			return socket, nil
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer session.Close()
+	socket.inCh <- mustJoinReplyFrame(t, topic, "1", roomID, 0, 0, 0)
+	channel, err := session.Join(ctx, topic, map[string]any{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	<-socket.outCh // phx_join
+	validator, err := contracts.Shared()
+	if err != nil {
+		t.Fatal(err)
+	}
+	sender := &Sender{channel: channel, validator: validator}
+	chunk := gen.RunChunk{
+		ClaimId: "0193ad11-0000-7000-8000-000000000033", Generation: 1,
+		RunId: "0193ad11-0000-7000-8000-000000000011", TurnId: "turn-1", ChunkSeq: 3, Text: "hello",
+	}
+	for _, tc := range []struct{ name, response string }{
+		{"empty object", "{}"}, {"missing", ""}, {"null", "null"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			result := make(chan error, 1)
+			go func() { result <- sender.RunChunk(ctx, chunk) }()
+			select {
+			case raw := <-socket.outCh:
+				frame, err := phx.Decode(raw)
+				if err != nil || frame.Event != "run:chunk" {
+					t.Fatalf("expected run:chunk frame, got %s (%v)", raw, err)
+				}
+				reply := map[string]any{"status": "ok"}
+				if tc.response != "" {
+					reply["response"] = json.RawMessage(tc.response)
+				}
+				encoded, err := phx.Encode(frame.JoinRef, frame.Ref, topic, "phx_reply", reply)
+				if err != nil {
+					t.Fatal(err)
+				}
+				socket.inCh <- encoded
+			case err := <-result:
+				t.Fatalf("run:chunk failed before reaching the socket: %v", err)
+			case <-ctx.Done():
+				t.Fatal(ctx.Err())
+			}
+			if err := <-result; err == nil || !strings.Contains(err.Error(), "run:chunk reply:") {
+				t.Fatalf("expected run:chunk reply rejection for %q, got %v", tc.response, err)
+			}
+		})
 	}
 }
 

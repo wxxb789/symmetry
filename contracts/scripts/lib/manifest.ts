@@ -26,6 +26,7 @@ export interface ChannelOperation {
   inbound_producers?: Record<string, string>;
   inbound_credentials?: Record<string, string>;
   inbound: Array<{ event: string; schema: string | null }>;
+  inbound_replies?: Record<string, string>;
   outbound: Array<{ event: string; schema: string | null }>;
   replies: Array<{ event: string; schema: string | null }>;
   control_events: Array<{ event: string; value: string }>;
@@ -192,6 +193,19 @@ const stringMap = (container: unknown): Record<string, string> | undefined => {
   return entries.length > 0 ? Object.fromEntries(entries) : undefined;
 };
 
+const schemaMap = (container: unknown): Record<string, string> | undefined => {
+  if (!isRecord(container)) return undefined;
+  const properties = container["properties"];
+  if (!isRecord(properties)) return undefined;
+  const entries = Object.keys(properties)
+    .sort()
+    .flatMap((key) => {
+      const schema = schemaNameOf(properties[key]);
+      return schema === null ? [] : [[key, schema] as const];
+    });
+  return entries.length > 0 ? Object.fromEntries(entries) : undefined;
+};
+
 const channelFrom = (topicKey: string, contract: unknown): ChannelOperation => {
   if (!isRecord(contract) || !isRecord(contract["properties"])) {
     throw new Error(`channel ${topicKey} has no properties`);
@@ -203,6 +217,7 @@ const channelFrom = (topicKey: string, contract: unknown): ChannelOperation => {
   const control = get("control_events");
   const inboundProducers = stringMap(get("inbound_producers"));
   const inboundCredentials = stringMap(get("inbound_credentials"));
+  const inboundReplies = schemaMap(get("inbound_replies"));
   return {
     topic: literal(contract, "topic"),
     producer: literal(contract, "producer"),
@@ -218,6 +233,7 @@ const channelFrom = (topicKey: string, contract: unknown): ChannelOperation => {
           },
     ...(inboundProducers !== undefined ? { inbound_producers: inboundProducers } : {}),
     ...(inboundCredentials !== undefined ? { inbound_credentials: inboundCredentials } : {}),
+    ...(inboundReplies !== undefined ? { inbound_replies: inboundReplies } : {}),
     inbound: eventList(get("inbound")),
     outbound: eventList(get("outbound")),
     replies: eventList(get("replies")),
@@ -254,6 +270,7 @@ export const manifestSchemaNames = (manifest: Omit<ProtocolManifest, "shared_sch
     for (const event of [...channel.inbound, ...channel.outbound, ...channel.replies]) {
       if (event.schema !== null) names.add(event.schema);
     }
+    for (const schema of Object.values(channel.inbound_replies ?? {})) names.add(schema);
   }
   return [...names].sort();
 };

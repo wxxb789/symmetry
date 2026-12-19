@@ -1,6 +1,6 @@
 {
-  "command_id": "00000000-0000-7000-8000-000000000000",
   "replayed": false,
-  "seq": 0,
-  "settled": "applied"
+  "command_id": "0193ad20-1234-7abc-8def-0123456789ab",
+  "seq": 5,
+  "outcome": "applied"
 }

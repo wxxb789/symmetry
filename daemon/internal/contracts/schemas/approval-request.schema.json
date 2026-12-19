@@ -30,7 +30,7 @@
       "maxLength": 256
     },
     "payload": {
-      "maxProperties": 64
+      "$ref": "#/$defs/ApprovalPayload"
     }
   },
   "required": [
@@ -42,5 +42,29 @@
     "approval_id",
     "payload"
   ],
+  "$defs": {
+    "ApprovalPayload": {
+      "type": "object",
+      "properties": {
+        "tool_name": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "tool": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "command": {
+          "type": "string",
+          "maxLength": 512
+        },
+        "summary": {
+          "type": "string",
+          "maxLength": 512
+        }
+      },
+      "additionalProperties": false
+    }
+  },
   "additionalProperties": false
 }

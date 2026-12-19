@@ -5,11 +5,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
+	"github.com/wxxb789/symmetry/daemon/internal/contracts"
 	"github.com/wxxb789/symmetry/daemon/internal/contracts/gen"
 	"github.com/wxxb789/symmetry/daemon/internal/phx"
 )
@@ -221,10 +221,7 @@ func commandReferencesQuarantined(raw json.RawMessage, targetSeq int64, targetEv
 	if targetSeq > 0 && meta.CoveredRoomSeq != nil && *meta.CoveredRoomSeq == targetSeq {
 		return true
 	}
-	if targetEventID != "" && len(meta.Payload) > 0 && strings.Contains(string(meta.Payload), targetEventID) {
-		return true
-	}
-	return false
+	return MatchingQuarantinedEventID(meta.Payload, targetEventID) != ""
 }
 
 // NewClient builds a relay client for the configured control origin.
@@ -459,8 +456,8 @@ func (c *Client) handleFrame(ctx context.Context, frame phx.Frame) error {
 			return err
 		}
 		return c.enqueueCommand(ctx, frame.Payload)
-	case "room:diff_updated":
-		return decodeDiffUpdated(frame.Payload)
+	case "room:state_updated":
+		return decodeStateUpdated(frame.Payload)
 	default:
 		return nil
 	}
@@ -571,7 +568,7 @@ func (c *Client) prunePullRefLocked(now time.Time) {
 
 // PullEventsNow pushes a synchronous `pull_events` frame over the live channel and
 // applies Control's authoritative repeatable-read response (`redaction_version`,
-// `cut_seq`, and any new events/tombstones) before returning (P1-06).
+// `room_seq`, and any new events/tombstones) before returning (P1-06).
 func (c *Client) PullEventsNow(ctx context.Context) (int64, error) {
 	cursor, version := int64(0), int64(0)
 	if c.Relay != nil {
@@ -604,17 +601,6 @@ func (c *Client) AckCommand(ctx context.Context, command Command) error {
 
 // AckCommandOutcome sends a correlated `run:command_ack` with optional terminal outcome (`applied`/`rejected`/`unknown`).
 func (c *Client) AckCommandOutcome(ctx context.Context, command Command, outcome string) error {
-	return c.AckCommandOutcomeForTurn(ctx, command, outcome, "")
-}
-
-// AckCommandOutcomeForTurn sends a correlated `run:command_ack` carrying the daemon-verified
-// `applied_in_turn_id` when a native steer was actually applied to a live turn (P1-03, P1-07).
-func (c *Client) AckCommandOutcomeForTurn(ctx context.Context, command Command, outcome, appliedTurnID string) error {
-	payload := map[string]any{
-		"run_id":      command.RunID,
-		"command_seq": command.CommandSeq,
-		"command_id":  command.ID,
-	}
 	if c.RunFence == nil {
 		return fmt.Errorf("workroom: run:command_ack for run %s requires RunFence lookup", command.RunID)
 	}
@@ -622,17 +608,44 @@ func (c *Client) AckCommandOutcomeForTurn(ctx context.Context, command Command, 
 	if !ok || claimID == "" {
 		return fmt.Errorf("workroom: missing run fence for run %s", command.RunID)
 	}
-	payload["claim_id"] = claimID
-	payload["generation"] = generation
-	payload["runtime_epoch"] = runtimeEpoch
+	payload := gen.RunCommandAck{
+		ClaimId:      claimID,
+		Generation:   generation,
+		RuntimeEpoch: runtimeEpoch,
+		RunId:        command.RunID,
+		CommandSeq:   command.CommandSeq,
+		CommandId:    command.ID,
+	}
 	if outcome != "" {
-		payload["outcome"] = outcome
+		payload.Outcome = &outcome
 	}
-	if appliedTurnID != "" {
-		payload["applied_in_turn_id"] = appliedTurnID
+	response, err := c.pushAndWait(ctx, "run:command_ack", payload)
+	if err != nil {
+		return err
 	}
-	_, err := c.pushAndWait(ctx, "run:command_ack", payload)
-	return err
+	return validateCommandAckReply(response, command.ID)
+}
+
+func validateCommandAckReply(response json.RawMessage, expectedCommandID string) error {
+	value, err := contracts.DecodeWireValue(response)
+	if err != nil {
+		return fmt.Errorf("workroom: decode run:command_ack reply: %w", err)
+	}
+	validator, err := contracts.Shared()
+	if err != nil {
+		return fmt.Errorf("load contract validator: %w", err)
+	}
+	if err := validator.Validate("workroom-command-ack-reply", value); err != nil {
+		return fmt.Errorf("validate run:command_ack reply: %w", err)
+	}
+	var reply gen.WorkroomCommandAckReply
+	if err := json.Unmarshal(response, &reply); err != nil {
+		return fmt.Errorf("decode run:command_ack reply: %w", err)
+	}
+	if !reply.Accepted || reply.CommandId != expectedCommandID {
+		return fmt.Errorf("run:command_ack reply for %s was not accepted (accepted=%v command_id=%q)", expectedCommandID, reply.Accepted, reply.CommandId)
+	}
+	return nil
 }
 
 func (c *Client) pushAndWait(ctx context.Context, event string, payload any) (json.RawMessage, error) {

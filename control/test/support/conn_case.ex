@@ -23,7 +23,11 @@ defmodule SymmetryControl.ConnCase do
   end
 
   def build_conn do
-    put_req_header(Phoenix.ConnTest.build_conn(), "x-symmetry-protocol-version", "2.0.0")
+    put_req_header(
+      Phoenix.ConnTest.build_conn(),
+      "x-symmetry-protocol-version",
+      SymmetryControl.Contracts.protocol_version()
+    )
   end
 
   def json_body(conn), do: Jason.decode!(conn.resp_body)
@@ -68,7 +72,7 @@ defmodule SymmetryControl.ConnCase do
 
   defp put_default_protocol_version(conn) do
     case get_req_header(conn, "x-symmetry-protocol-version") do
-      [] -> put_req_header(conn, "x-symmetry-protocol-version", "2.0.0")
+      [] -> put_req_header(conn, "x-symmetry-protocol-version", SymmetryControl.Contracts.protocol_version())
       _ -> conn
     end
   end

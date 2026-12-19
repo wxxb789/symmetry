@@ -65,7 +65,8 @@ func TestClientTurnEndedOverLoopbackWebSocket(t *testing.T) {
 				"schema_version":    "symmetry.v2.workroom_join",
 				"mode":              "snapshot",
 				"workroom_id":       roomID,
-				"cut_seq":           0,
+				"room_seq":          0,
+				"state_version":     0,
 				"redaction_version": 0,
 				"active_turns":      []any{},
 				"snapshot": map[string]any{
@@ -74,8 +75,13 @@ func TestClientTurnEndedOverLoopbackWebSocket(t *testing.T) {
 					"contract_revision": nil,
 					"plan":              []any{},
 					"gdd_stage":         nil,
+					"active_runs":       []any{},
+					"pending_approvals": []any{},
+					"diff":              nil,
+					"artifacts":         []any{},
 					"recent_events":     []any{},
 					"finalized_turns":   []any{},
+					"latest_switch":     nil,
 				},
 			},
 		}})
@@ -87,7 +93,7 @@ func TestClientTurnEndedOverLoopbackWebSocket(t *testing.T) {
 			serverErr <- err
 			return
 		}
-		started := []byte(`["` + ref + `",null,"workroom:` + roomID + `","run:turn_started",{"run_id":"` + runID + `","turn_id":"turn-1"}]`)
+		started := []byte(`["` + ref + `",null,"workroom:` + roomID + `","run:turn_started",{"run_id":"` + runID + `","turn_id":"turn-1","room_seq":1,"state_version":1,"redaction_version":0}]`)
 		if err := writeLoopbackFrame(conn, 0x1, started); err != nil {
 			serverErr <- err
 			return

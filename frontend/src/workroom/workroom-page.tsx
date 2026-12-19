@@ -24,6 +24,7 @@ type Lens = (typeof LENSES)[number]["value"];
 const MODE_LABEL = { interactive: "Co-working", gdd: "GDD Auto", trigger: "PR Review Auto" } as const;
 
 export interface WorkroomMeta {
+  readonly taskId?: string | null;
   readonly repo: string;
   readonly reference: string;
   readonly title: string;
@@ -63,23 +64,21 @@ export function WorkroomPage(props: { readonly source: WorkroomSource; readonly 
   const streamingActive = createMemo(() => source.view.activeTurnCount() > 0);
   const latestReceipt = source.view.latestSwitchReceipt;
   const isDriver = (): boolean => driver()?.driver_user_id === props.userId;
+  const taskId = (): string | null => source.taskId ?? props.meta.taskId ?? null;
   const claim = createMemo(() => {
     const value = source.view.worktreeClaim();
-    const rec = typeof value === "object" && value !== null ? (value as Record<string, unknown>) : null;
-    const ownerRunId = rec !== null && typeof rec["owner_run_id"] === "string" ? rec["owner_run_id"] : null;
-    const holder =
-      rec !== null && typeof rec["owner_agent_profile"] === "string"
-        ? rec["owner_agent_profile"]
-        : rec !== null && typeof rec["holder_profile"] === "string"
-          ? rec["holder_profile"]
-          : null;
-    const diffBranch = source.view.diff()?.branch ?? (rec !== null && typeof rec["branch"] === "string" ? rec["branch"] : null);
+    if (value === null) return null;
+    const ownerRunId = value.owner_run_id;
+    const runs = source.view.activeRuns() ?? props.meta.activeRuns ?? [];
+    const ownerRun = ownerRunId === null ? undefined : runs.find((run) => run.run_id === ownerRunId);
+    const holder = ownerRun?.agent_profile ?? null;
+    if (ownerRunId === null && holder === null) return null;
+    const diffBranch = source.view.diff()?.branch ?? null;
     const headOid =
       source.view.gddStage()?.subject_commit_oid ??
       props.meta.gddStageSubjectOid ??
       source.view.diff()?.head ??
-      (rec !== null && typeof rec["oid"] === "string" ? rec["oid"] : null);
-    if (ownerRunId === null && holder === null) return null;
+      null;
     const ref = diffBranch !== null && headOid !== null ? ` · ${diffBranch}@${headOid.slice(0, 7)}` : diffBranch !== null ? ` · ${diffBranch}` : "";
     return { ownerRunId, holder, ref };
   });
@@ -94,11 +93,6 @@ export function WorkroomPage(props: { readonly source: WorkroomSource; readonly 
       }
       const selfName = props.meta.currentUserName ?? null;
       if (selfName !== null && selfName.trim() !== "") map.set(props.userId, selfName);
-      for (const entry of source.view.entries()) {
-        if (entry.type === "event" && entry.event.author_user_id && entry.event.author_display_name && entry.event.author_display_name.trim() !== "") {
-          map.set(entry.event.author_user_id, entry.event.author_display_name);
-        }
-      }
       return map;
     },
     {
@@ -117,10 +111,9 @@ export function WorkroomPage(props: { readonly source: WorkroomSource; readonly 
       const entry = entries[i];
       if (entry?.type === "event" && entry.event.kind === "relay_state") {
         const payload = entry.event.payload;
-        const invited = typeof payload["invited_display_name"] === "string" ? payload["invited_display_name"] : null;
-        const fromName = resolveUserName(entry.event.author_user_id, entry.event.author_display_name, userNames());
-        const state = typeof payload["state"] === "string" ? payload["state"] : "active";
-        return { fromName, invited, state };
+        const invited = payload.invited_display_name ?? null;
+        const fromName = resolveUserName(entry.event.author_user_id, userNames());
+        return { fromName, invited, state: payload.state };
       }
     }
     return null;
@@ -205,7 +198,9 @@ export function WorkroomPage(props: { readonly source: WorkroomSource; readonly 
                   // A takeover without a receipt is retried under its original id and payload (read back, never applied twice).
                   if (current?.status === "unknown") source.send(current.kind, current.payload, current.clientMsgId);
                   else {
+                    const boundTask = taskId();
                     source.send("pause_takeover", {
+                      ...(boundTask === null ? {} : { task_id: boundTask }),
                       expected_driver_revision: driver()?.driver_revision ?? 0,
                       expected_mode_generation: driver()?.mode_generation ?? 0,
                     });
@@ -217,6 +212,7 @@ export function WorkroomPage(props: { readonly source: WorkroomSource; readonly 
             </Show>
             <SwitchAgentDialog
               source={source}
+              taskId={taskId()}
               currentProfile={claim()?.holder ?? null}
               ownerRunId={claim()?.ownerRunId ?? null}
               isDriver={isDriver()}
@@ -319,6 +315,7 @@ export function WorkroomPage(props: { readonly source: WorkroomSource; readonly 
         <div class="h-full" style={{ width: `${String(shell.inspectorWidth())}px` }}>
           <Inspector
             source={source}
+            taskId={taskId()}
             userId={props.userId}
             tab={tab()}
             onTab={(next) => setSearch({ tab: next })}

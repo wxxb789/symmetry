@@ -14,6 +14,7 @@ defmodule SymmetryControl.Workrooms.Notify do
   twice.
   """
 
+  alias SymmetryControl.Workrooms.Command
   alias SymmetryControl.Workrooms.Query
   alias SymmetryControlWeb.Endpoint
 
@@ -58,24 +59,24 @@ defmodule SymmetryControl.Workrooms.Notify do
     })
   end
 
-  @spec diff_updated(String.t(), map()) :: :ok
-  def diff_updated(workroom_id, payload) when is_binary(workroom_id) and is_map(payload) do
-    Endpoint.broadcast(topic(workroom_id), "room:diff_updated", payload)
-  end
-
   @spec run_command(String.t() | nil, map()) :: :ok
   def run_command(workroom_id, command) when is_binary(workroom_id) and is_map(command) do
-    Endpoint.broadcast(topic(workroom_id), "run:command", %{
-      run_id: command.run_id,
-      id: command.id,
-      command_seq: command.command_seq,
-      kind: command.kind,
-      covered_room_seq: command.covered_room_seq,
-      payload: command.payload || %{}
-    })
+    Endpoint.broadcast(topic(workroom_id), "run:command", Command.public_command(command))
   end
 
   def run_command(_workroom_id, _command), do: :ok
+
+  @doc """
+  Drops cached per-socket preview authorizations for a workroom after a committed
+  lease rotation, fence supersession, or turn settlement. The notification is an
+  internal invalidation hint consumed by channels; it is never pushed to clients.
+  """
+  @spec invalidate_previews(String.t() | nil, map()) :: :ok
+  def invalidate_previews(nil, _attrs), do: :ok
+
+  def invalidate_previews(workroom_id, attrs) when is_binary(workroom_id) and is_map(attrs) do
+    Endpoint.broadcast(topic(workroom_id), "preview_invalidate", attrs)
+  end
 
   @spec room_state(String.t() | nil) :: :ok
   def room_state(nil), do: :ok
@@ -101,15 +102,6 @@ defmodule SymmetryControl.Workrooms.Notify do
   rescue
     _ -> :ok
   end
-
-  @spec room_state_for_worktree(String.t() | nil, String.t() | nil) :: :ok
-  def room_state_for_worktree(instance_id, worktree_id) when is_binary(instance_id) and is_binary(worktree_id) do
-    Enum.each(Query.room_ids_for_worktree(instance_id, worktree_id), &room_state/1)
-  rescue
-    _ -> :ok
-  end
-
-  def room_state_for_worktree(_instance_id, _worktree_id), do: :ok
 
   defp topic(workroom_id), do: "workroom:events:" <> workroom_id
 

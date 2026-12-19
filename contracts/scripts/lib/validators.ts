@@ -48,11 +48,13 @@ const emitNumber = (schema: JsonRecord): string => {
 
 const objectChecks = (schema: JsonRecord): string[] => {
   const checks: string[] = [];
+  const guarded = (condition: string, name: string): string =>
+    `v.check((value) => { if (typeof value !== "object" || value === null || Array.isArray(value)) return true; return ${condition}; }, ${quote(name)})`;
   if (typeof schema["minProperties"] === "number") {
-    checks.push(`v.check((value) => Object.keys(value).length >= ${String(schema["minProperties"])}, "minProperties")`);
+    checks.push(guarded(`Object.keys(value).length >= ${String(schema["minProperties"])}`, "minProperties"));
   }
   if (typeof schema["maxProperties"] === "number") {
-    checks.push(`v.check((value) => Object.keys(value).length <= ${String(schema["maxProperties"])}, "maxProperties")`);
+    checks.push(guarded(`Object.keys(value).length <= ${String(schema["maxProperties"])}`, "maxProperties"));
   }
   const dependent = schema["dependentRequired"];
   if (isRecord(dependent)) {
@@ -62,7 +64,7 @@ const objectChecks = (schema: JsonRecord): string[] => {
       return [`!(${quote(key)} in value) || (${deps.map((dep) => `${quote(dep)} in value`).join(" && ")})`];
     });
     if (clauses.length > 0) {
-      checks.push(`v.check((value) => ${clauses.map((clause) => `(${clause})`).join(" && ")}, "dependentRequired")`);
+      checks.push(guarded(clauses.map((clause) => `(${clause})`).join(" && "), "dependentRequired"));
     }
   }
   return checks;
@@ -157,7 +159,11 @@ const emitSchema = (schema: unknown, context: EmitContext): string => {
     const values = schema["enum"];
     return values.every((value) => typeof value === "string") ? `v.picklist([${values.map((value) => JSON.stringify(value)).join(", ")}])` : literalList(values);
   }
-  if (schema["anyOf"] !== undefined || schema["oneOf"] !== undefined) return emitUnion(schema, context);
+  if (schema["anyOf"] !== undefined || schema["oneOf"] !== undefined) {
+    const union = emitUnion(schema, context);
+    const checks = objectChecks(schema);
+    return checks.length === 0 ? union : `v.pipe(${union}, ${checks.join(", ")})`;
+  }
   if (Array.isArray(schema["allOf"])) {
     // `v.strictObject` branches under `v.intersect` reject each other's members, so an `allOf`
     // closed by `unevaluatedProperties: false` cannot be reproduced faithfully. Fail the build

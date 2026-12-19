@@ -1,4 +1,13 @@
 {
-  "diff": {},
-  "task_id": "00000000-0000-7000-8000-000000000000"
+  "task_id": "0193ad20-1234-7abc-8def-0123456789ab",
+  "workroom_id": "0193ad20-1234-7abc-8def-0123456789ac",
+  "worktree_id": "0193ad20-1234-7abc-8def-0123456789ad",
+  "diff": {
+    "branch": "main",
+    "head": "0123456789abcdef0123456789abcdef01234567",
+    "dirty": false,
+    "changed_paths": 0,
+    "run_id": "0193ad20-1234-7abc-8def-0123456789ab",
+    "reported_at": "2026-12-09T14:06:02Z"
+  }
 }

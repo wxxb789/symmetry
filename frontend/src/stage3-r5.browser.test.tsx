@@ -463,29 +463,28 @@ describe("Goal 0016 Stage 3 Round 5 browser verifications", () => {
     document.documentElement.dataset["theme"] = "light";
     const channel = new WorkroomChannel({
       join: () => undefined,
-      armGapTimer: () => undefined,
-      cancelGapTimer: () => undefined,
-      fetchGap: () => undefined,
-      fetchSwitch: () => undefined,
+      pullSnapshot: () => undefined,
     });
     channel.connect();
     channel.applyJoinReply({
       mode: "snapshot",
-      cut_seq: 1,
+      room_seq: 1,
+      state_version: 1,
       redaction_version: 0,
       recent_events: [],
       finalized_turns: [],
       active_turns: [],
-      contract_rev: 1,
+      contract_revision: null,
       driver: {
         driver_user_id: FIXTURE_USER.id,
         driver_revision: 1,
         execution_mode: "interactive",
         mode_generation: 1,
       },
-      plan: null,
+      plan: [],
       worktree_claim: null,
       gdd_stage: null,
+      active_runs: [],
       pending_approvals: [
         {
           approval_id: "0193ad10-0000-7000-8000-00000000a101",
@@ -495,6 +494,9 @@ describe("Goal 0016 Stage 3 Round 5 browser verifications", () => {
           payload: { tool: "shell", command: "rm -rf /tmp/x" },
         },
       ],
+      diff: null,
+      artifacts: [],
+      latest_switch: null,
     });
 
     const sent: { kind: string; payload: Readonly<Record<string, unknown>>; id: string }[] = [];

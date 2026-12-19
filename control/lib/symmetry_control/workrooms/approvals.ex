@@ -22,6 +22,7 @@ defmodule SymmetryControl.Workrooms.Approvals do
   alias SymmetryControl.Workrooms.EventLog
   alias SymmetryControl.Workrooms.Notify
   alias SymmetryControl.Workrooms.RoomAccess
+  alias SymmetryControl.Workrooms.StateVersion
   alias SymmetryControl.Worktrees.WriterLock
 
   @active_states ["claimed", "running", "stopping"]
@@ -173,6 +174,8 @@ defmodule SymmetryControl.Workrooms.Approvals do
                     payload: approval_pending_event_payload(approval_id, run.id, turn_id, requested_payload)
                   })
 
+                StateVersion.bump!(room.id)
+
                 %{
                   replayed: false,
                   approval_id: approval_id,
@@ -187,29 +190,36 @@ defmodule SymmetryControl.Workrooms.Approvals do
 
     with {:ok, receipt} <- result do
       if receipt.event, do: Notify.event(receipt.event)
+      if receipt.replayed == false, do: Notify.room_state(workroom_id)
       {:ok, receipt}
     end
   end
 
-  # P2-06: Include bounded tool preview metadata in live pending approval_state events
-  # so browsers see the exact prompt before deciding without waiting for an HTTP refresh.
-  # Normalize both daemon's real `tool` key and explicit `tool_name` key.
   defp approval_pending_event_payload(approval_id, run_id, turn_id, requested_payload) do
-    base = %{
+    requested_payload
+    |> bounded_approval_payload()
+    |> Map.merge(%{
       "approval_request_id" => approval_id,
       "status" => "pending",
       "run_id" => run_id,
       "turn_id" => turn_id
-    }
-
-    tool_name = non_empty_string(requested_payload["tool_name"]) || non_empty_string(requested_payload["tool"])
-
-    base
-    |> maybe_put_preview("tool_name", tool_name, 128)
-    |> maybe_put_preview("tool", non_empty_string(requested_payload["tool"]), 128)
-    |> maybe_put_preview("command", requested_payload["command"], 512)
-    |> maybe_put_preview("summary", requested_payload["summary"], 512)
+    })
   end
+
+  @doc "Projects bounded tool preview metadata for live events and pending approvals."
+  @spec bounded_approval_payload(term()) :: map()
+  def bounded_approval_payload(payload) when is_map(payload) do
+    tool = non_empty_string(payload["tool"])
+    tool_name = non_empty_string(payload["tool_name"]) || tool
+
+    %{}
+    |> maybe_put_preview("tool_name", tool_name, 128)
+    |> maybe_put_preview("tool", tool, 128)
+    |> maybe_put_preview("command", payload["command"], 512)
+    |> maybe_put_preview("summary", payload["summary"], 512)
+  end
+
+  def bounded_approval_payload(_payload), do: %{}
 
   defp non_empty_string(val) when is_binary(val) and val != "", do: val
   defp non_empty_string(_), do: nil
@@ -280,8 +290,17 @@ defmodule SymmetryControl.Workrooms.Approvals do
     if run.state not in @active_states or run.active_turn_id != approval.turn_id or
          is_nil(lease) or DateTime.after?(Clock.now(), lease.expires_at) or
          switch_fenced?(room.task_id) do
-      expire_events = expire_for_run!(room, run.id)
-      {:error_commit, :approval_expired, [{:events, expire_events}]}
+      notifications =
+        case expire_for_run!(room, run.id) do
+          [] ->
+            []
+
+          events ->
+            StateVersion.bump!(room.id)
+            [{:events, events}, {:room_state, room.id}]
+        end
+
+      {:error_commit, :approval_expired, notifications}
     else
       Repo.update_all(
         from(a in "approval_requests", where: a.id == type(^approval.id, :binary_id)),
@@ -293,7 +312,8 @@ defmodule SymmetryControl.Workrooms.Approvals do
       )
 
       command =
-        Command.insert_run_command!(run.id, "approve_tool",
+        run.id
+        |> Command.insert_run_command!("approve_tool",
           target_turn_id: approval.turn_id,
           payload: %{
             "approval_request_id" => approval.id,
@@ -303,6 +323,7 @@ defmodule SymmetryControl.Workrooms.Approvals do
             "resolved_by_user_id" => credential.user_id
           }
         )
+        |> Command.public_command()
 
       event =
         EventLog.append!(room, %{
@@ -318,9 +339,11 @@ defmodule SymmetryControl.Workrooms.Approvals do
           }
         })
 
+      StateVersion.bump!(room.id)
+
       stored = %{"approval_id" => approval.id, "status" => decision, "event_seq" => event["seq"]}
       receipt = Map.merge(stored, %{"event" => event, "command" => command})
-      {:store, stored, receipt, [{:event, event}, {:run_command, room.id, command}]}
+      {:store, stored, receipt, [{:event, event}, {:run_command, room.id, command}, {:room_state, room.id}]}
     end
   end
 
@@ -412,11 +435,17 @@ defmodule SymmetryControl.Workrooms.Approvals do
             {expired, last_seq}
           end)
 
-        List.flatten(events)
+        events = List.flatten(events)
+        if events != [], do: StateVersion.bump!(room.id)
+        events
       end)
 
     with {:ok, events} <- result do
       Notify.events(events)
+      if events != [] do
+        Notify.invalidate_previews(workroom_id, %{})
+        Notify.room_state(workroom_id)
+      end
       {:ok, events}
     end
   end

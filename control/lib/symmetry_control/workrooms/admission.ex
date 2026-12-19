@@ -21,6 +21,7 @@ defmodule SymmetryControl.Workrooms.Admission do
   alias SymmetryControl.Workrooms.Command
   alias SymmetryControl.Workrooms.EventLog
   alias SymmetryControl.Workrooms.Notify
+  alias SymmetryControl.Workrooms.StateVersion
   alias SymmetryControl.Workrooms.RoomAccess
   alias SymmetryControl.Worktrees.WriterLock
 
@@ -52,8 +53,18 @@ defmodule SymmetryControl.Workrooms.Admission do
 
     result =
       Repo.transaction(fn ->
+        preview = preview_task_binding!(workroom_id)
+
+        scope_room_ids =
+          if worktree_binding?(preview) do
+            WriterLock.lock_scope_for_worktree!(preview.host_instance_id, preview.worktree_id, [preview.task_id])
+          else
+            []
+          end
+
         # Canonical lock ordering: task -> room -> request -> worktree -> claim -> run (New P2).
         {task, room} = Command.lock_task_and_room!(workroom_id)
+        verify_task_binding_unchanged!(preview, task)
         RoomAccess.authorize_room_member!(room, credential)
 
         request = lock_next_runnable_request(room.id, request_id, target_profile)
@@ -63,6 +74,13 @@ defmodule SymmetryControl.Workrooms.Admission do
         end
 
         writer_bound? = (request.access_mode == "writer" and task) && not is_nil(task.worktree_id)
+
+        room_state_ids =
+          if writer_bound? do
+            scope_room_ids |> Kernel.++([room.id]) |> Enum.uniq() |> Enum.sort()
+          else
+            [room.id]
+          end
 
         # Writer requests on a worktree-bound task lock the physical worktree row first
         # (serializing against snapshot relay & first claim insertion), then verify the
@@ -177,37 +195,42 @@ defmodule SymmetryControl.Workrooms.Admission do
           )
         end
 
-        %{
-          "run_id" => run_id,
-          "execution_request_id" => request.id,
-          "workroom_id" => room.id,
-          "task_id" => room.task_id,
-          "worktree_id" => task && task.worktree_id,
-          "local_worktree_id" => local_worktree_id,
-          "target_agent_profile" => request.target_agent_profile,
-          "access_mode" => request.access_mode,
-          "kind" => request.kind,
-          "stage" => request.stage,
-          "generation" => generation,
-          "claim_id" => claim_id,
-          "runtime_epoch" => 0,
-          "run_token" => raw_run_token,
-          "lease_expires_at" => DateTime.to_iso8601(expires_at),
-          "seed_room_seq" => seed_room_seq,
-          "seed_sha256" => seed_sha256,
-          "owner_session_id" => seeded_session,
-          "launch_id" => launch_id,
-          "receipt_id" => receipt_id,
-          "redaction_version" => room.redaction_version,
-          "observed_room_seq" => 0,
-          "epoch_id" => request.epoch_id,
-          "seed_payload" => enriched_seed,
-          "canonical_seed_json" => canonical_seed_json
+        Enum.each(room_state_ids, &StateVersion.bump!/1)
+
+        {
+          %{
+            "run_id" => run_id,
+            "execution_request_id" => request.id,
+            "workroom_id" => room.id,
+            "task_id" => room.task_id,
+            "worktree_id" => task && task.worktree_id,
+            "local_worktree_id" => local_worktree_id,
+            "target_agent_profile" => request.target_agent_profile,
+            "access_mode" => request.access_mode,
+            "kind" => request.kind,
+            "stage" => request.stage,
+            "generation" => generation,
+            "claim_id" => claim_id,
+            "runtime_epoch" => 0,
+            "run_token" => raw_run_token,
+            "lease_expires_at" => DateTime.to_iso8601(expires_at),
+            "seed_room_seq" => seed_room_seq,
+            "seed_sha256" => seed_sha256,
+            "owner_session_id" => seeded_session,
+            "launch_id" => launch_id,
+            "receipt_id" => receipt_id,
+            "redaction_version" => room.redaction_version,
+            "observed_room_seq" => 0,
+            "epoch_id" => request.epoch_id,
+            "seed_payload" => enriched_seed,
+            "canonical_seed_json" => canonical_seed_json
+          },
+          room_state_ids
         }
       end)
 
-    with {:ok, admitted} <- result do
-      Notify.room_state(admitted["workroom_id"])
+    with {:ok, {admitted, room_state_ids}} <- result do
+      Enum.each(room_state_ids, &Notify.room_state/1)
       {:ok, admitted}
     end
   end
@@ -355,6 +378,56 @@ defmodule SymmetryControl.Workrooms.Admission do
 
       req ->
         %{req | id: UUID.string(req.id), workroom_id: UUID.string(req.workroom_id)}
+    end
+  end
+
+  defp preview_task_binding!(workroom_id) do
+    case UUID.cast(workroom_id) do
+      {:ok, uuid} ->
+        row =
+          Repo.one(
+            from(w in "workrooms",
+              left_join: t in "tasks",
+              on: t.id == w.task_id,
+              where: w.id == type(^uuid, :binary_id),
+              select: %{
+                task_id: w.task_id,
+                host_instance_id: t.host_instance_id,
+                worktree_id: t.worktree_id
+              }
+            )
+          )
+
+        case row do
+          nil ->
+            Repo.rollback(:workroom_not_found)
+
+          row ->
+            %{
+              task_id: UUID.string(row.task_id),
+              host_instance_id: UUID.string(row.host_instance_id),
+              worktree_id: UUID.string(row.worktree_id)
+            }
+        end
+
+      :error ->
+        Repo.rollback(:workroom_not_found)
+    end
+  end
+
+  defp worktree_binding?(%{task_id: task_id, host_instance_id: host_id, worktree_id: wt_id}) do
+    is_binary(task_id) and is_binary(host_id) and is_binary(wt_id)
+  end
+
+  defp verify_task_binding_unchanged!(preview, task) do
+    locked = %{
+      task_id: task && task.id,
+      host_instance_id: task && task.host_instance_id,
+      worktree_id: task && task.worktree_id
+    }
+
+    if preview != locked do
+      Repo.rollback(:ownership_lost)
     end
   end
 

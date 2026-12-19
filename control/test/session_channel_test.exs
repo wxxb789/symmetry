@@ -22,7 +22,7 @@ defmodule SymmetryControlWeb.SessionChannelTest do
     {:ok, socket} =
       Phoenix.ChannelTest.connect(SymmetryControlWeb.UserSocket, %{}, connect_info: %{auth_token: grant.token})
 
-    {:ok, _reply, channel} = subscribe_and_join(socket, "session:test", %{"protocol_version" => "2.0.0"})
+    {:ok, _reply, channel} = subscribe_and_join(socket, "session:test", %{"protocol_version" => "2.1.0"})
     monitor = Process.monitor(channel.channel_pid)
 
     ref = Phoenix.ChannelTest.push(channel, "checkin", %{})
@@ -43,7 +43,7 @@ defmodule SymmetryControlWeb.SessionChannelTest do
     {:ok, socket} =
       Phoenix.ChannelTest.connect(SymmetryControlWeb.UserSocket, %{}, connect_info: %{auth_token: grant.token})
 
-    {:ok, _reply, channel} = subscribe_and_join(socket, "session:test", %{"protocol_version" => "2.0.0"})
+    {:ok, _reply, channel} = subscribe_and_join(socket, "session:test", %{"protocol_version" => "2.1.0"})
 
     parent = self()
     handler = "session-checkin-#{System.unique_integer([:positive])}"
@@ -84,7 +84,7 @@ defmodule SymmetryControlWeb.SessionChannelTest do
     {:ok, socket} =
       Phoenix.ChannelTest.connect(SymmetryControlWeb.UserSocket, %{}, connect_info: %{auth_token: raw_token})
 
-    {:ok, _reply, channel} = subscribe_and_join(socket, "session:instance", %{"protocol_version" => "2.0.0"})
+    {:ok, _reply, channel} = subscribe_and_join(socket, "session:instance", %{"protocol_version" => "2.1.0"})
     ref = Phoenix.ChannelTest.push(channel, "checkin", %{})
     assert_reply ref, :ok
 
@@ -98,7 +98,7 @@ defmodule SymmetryControlWeb.SessionChannelTest do
     {:ok, socket} =
       Phoenix.ChannelTest.connect(SymmetryControlWeb.UserSocket, %{}, connect_info: %{auth_token: raw_token})
 
-    {:ok, _reply, channel} = subscribe_and_join(socket, "session:instance", %{"protocol_version" => "2.0.0"})
+    {:ok, _reply, channel} = subscribe_and_join(socket, "session:instance", %{"protocol_version" => "2.1.0"})
     monitor = Process.monitor(channel.channel_pid)
 
     ref = Phoenix.ChannelTest.push(channel, "checkin", %{})
@@ -119,7 +119,7 @@ defmodule SymmetryControlWeb.SessionChannelTest do
     {:ok, socket} =
       Phoenix.ChannelTest.connect(SymmetryControlWeb.UserSocket, %{}, connect_info: %{auth_token: grant.token})
 
-    {:ok, _reply, _channel} = subscribe_and_join(socket, "session:test", %{"protocol_version" => "2.0.0"})
+    {:ok, _reply, _channel} = subscribe_and_join(socket, "session:test", %{"protocol_version" => "2.1.0"})
 
     {:ok, sibling_cred} = Accounts.authenticate_session(sibling_raw)
     {:ok, sibling_grant} = Accounts.create_ws_grant(sibling_cred)

@@ -7,7 +7,7 @@ defmodule SymmetryControl.Worktrees.WriterLock do
   clears it, and an active **Agent Switch** keeps the row fenced so a replacement writer
   cannot be admitted early. Every acquire is fenced by the mandatory 6-tuple
   `(run_id, generation, claim_id, runtime_epoch, lease_token, instance)` re-verified under
-  `task -> worktree -> run -> lease -> claim -> instance` row locks.
+  `task -> room -> worktree -> run -> lease -> claim` row locks.
 
   Every function except `fetch/2`, `view/1`, `reserved?/3`, `writer_active?/2`,
   `switch_fenced?/2`, `valid_stop_proof?/1`, `fence/1`, and `same_fence?/2` must run inside
@@ -23,6 +23,8 @@ defmodule SymmetryControl.Worktrees.WriterLock do
   alias SymmetryControl.Repo
   alias SymmetryControl.UUID
   alias SymmetryControl.Workrooms.Notify
+  alias SymmetryControl.Workrooms.Query
+  alias SymmetryControl.Workrooms.StateVersion
 
   @active_run_states ["claimed", "running", "stopping"]
   @stop_mechanisms ["windows_job_object", "linux_process_group", "systemd_scope"]
@@ -277,15 +279,18 @@ defmodule SymmetryControl.Worktrees.WriterLock do
     if valid_fence?(claim_id, generation, runtime_epoch) do
       result =
         Repo.transaction(fn ->
-          task = lock_task_for_run!(run_id)
-          worktree_bin = lock_worktree!(worktree_id, instance_id)
+          worktree_bin = UUID.string(UUID.cast!(worktree_id))
+          task_id = task_id_for_run(run_id)
+          room_ids = lock_scope_for_worktree!(instance_id, worktree_bin, [task_id])
+          task = fetch_task(task_id)
+          worktree_bin = lock_worktree!(worktree_bin, instance_id)
           run = lock_run!(run_id, instance_id)
           lease = lock_lease!(run)
           verify_authority!(run, lease, task, worktree_bin, attrs, claim_id, generation, runtime_epoch, opts)
           claim = lock_or_create!(instance_id, worktree_bin)
           owner_fence = fence_for(run, attrs, claim_id, generation, runtime_epoch)
 
-          cond_result =
+          receipt =
             cond do
               reserved?(instance_id, worktree_bin) ->
                 Repo.rollback(:worktree_claimed)
@@ -304,11 +309,12 @@ defmodule SymmetryControl.Worktrees.WriterLock do
                 Repo.rollback(:worktree_claimed)
             end
 
-          Map.merge(cond_result, %{acquired: true, state: "writer", owner_run_id: run.id, claim_id: claim_id})
+          room_ids = affected_rooms!(room_ids, not receipt.replayed)
+          {Map.merge(receipt, %{acquired: true, state: "writer", owner_run_id: run.id, claim_id: claim_id}), room_ids}
         end)
 
-      with {:ok, receipt} <- result do
-        Notify.room_state_for_worktree(instance_id, worktree_id)
+      with {:ok, {receipt, room_ids}} <- result do
+        Enum.each(room_ids, &Notify.room_state/1)
         {:ok, receipt}
       end
     else
@@ -356,10 +362,14 @@ defmodule SymmetryControl.Worktrees.WriterLock do
     proof = Params.get(attrs, :stop_proof)
 
     if valid_stop_proof?(proof) do
+      # Admission and release must take task locks in the same order, including
+      # every pausing task in ascending id order before locking the worktree.
       fn ->
         run_id = Params.get(attrs, :run_id)
-        lock_pausing_tasks!(run_id)
-        worktree_bin = lock_worktree!(worktree_id, instance_id)
+        worktree_bin = UUID.string(UUID.cast!(worktree_id))
+        task_ids = pausing_task_ids(run_id) ++ [task_id_for_run(run_id)]
+        room_ids = lock_scope_for_worktree!(instance_id, worktree_bin, task_ids)
+        worktree_bin = lock_worktree!(worktree_bin, instance_id)
         run = lock_run!(run_id, instance_id)
         claim_id = Params.get(attrs, :claim_id, run.claim_id)
         generation = Params.get(attrs, :generation, run.generation)
@@ -373,39 +383,40 @@ defmodule SymmetryControl.Worktrees.WriterLock do
 
         claim = lock!(instance_id, worktree_bin)
 
-        cond do
-          is_nil(claim) ->
-            %{released: false, replayed: false, run_id: run.id, lock_version: 1}
+        receipt =
+          cond do
+            is_nil(claim) ->
+              %{released: false, replayed: false, run_id: run.id, lock_version: 1}
 
-          is_nil(claim.owner_run_id) and is_nil(claim.fenced_until_stop_of_run_id) ->
-            if same_fence?(claim.last_stop_proof, proof) do
-              %{released: true, replayed: true, run_id: run.id, lock_version: claim.lock_version}
-            else
+            is_nil(claim.owner_run_id) and is_nil(claim.fenced_until_stop_of_run_id) ->
+              if same_fence?(claim.last_stop_proof, proof) do
+                %{released: true, replayed: true, run_id: run.id, lock_version: claim.lock_version}
+              else
+                Repo.rollback(:worktree_claim_not_owned)
+              end
+
+            not is_nil(claim.active_switch_id) ->
+              Repo.rollback(:switch_in_progress)
+
+            claim.owner_run_id != run.id and claim.fenced_until_stop_of_run_id != run.id ->
               Repo.rollback(:worktree_claim_not_owned)
-            end
 
-          not is_nil(claim.active_switch_id) ->
-            Repo.rollback(:switch_in_progress)
+            not release_fence_matches?(claim.owner_fence, run, attrs, proof, claim_id, generation, runtime_epoch) ->
+              Repo.rollback(:ownership_lost)
 
-          claim.owner_run_id != run.id and claim.fenced_until_stop_of_run_id != run.id ->
-            Repo.rollback(:worktree_claim_not_owned)
+            true ->
+              clear_owner!(claim, proof, run.id)
+              %{released: true, replayed: false, run_id: run.id, lock_version: claim.lock_version + 1}
+          end
 
-          not release_fence_matches?(claim.owner_fence, run, attrs, proof, claim_id, generation, runtime_epoch) ->
-            Repo.rollback(:ownership_lost)
-
-          true ->
-            clear_owner!(claim, proof, run.id)
-            %{released: true, replayed: false, run_id: run.id, lock_version: claim.lock_version + 1}
-        end
+        {receipt, affected_rooms!(room_ids, receipt.released and not receipt.replayed)}
       end
       |> Repo.transaction()
       |> case do
-        {:ok, _receipt} = ok ->
-          Notify.room_state_for_worktree(instance_id, worktree_id)
-          ok
+        {:ok, {receipt, room_ids}} ->
+          Enum.each(room_ids, &Notify.room_state/1)
+          {:ok, receipt}
 
-        # Global lock order: task (including every pausing task, ascending id) -> worktree ->
-        # run -> claim. Admission and release must acquire tasks in the same direction.
         error ->
           error
       end
@@ -415,6 +426,68 @@ defmodule SymmetryControl.Worktrees.WriterLock do
   end
 
   def release!(_worktree_id, _credential, _attrs), do: {:error, :unauthorized}
+
+  defp affected_rooms!(room_ids, changed?) do
+    if changed?, do: Enum.each(room_ids, &StateVersion.bump!/1)
+    room_ids
+  end
+
+  @doc false
+  @spec lock_scope_for_worktree!(term(), term(), [term()]) :: [String.t()]
+  def lock_scope_for_worktree!(instance_id, worktree_id, extra_task_ids \\ []) do
+    with {:ok, inst_uuid} <- UUID.cast(instance_id),
+         {:ok, wt_uuid} <- UUID.cast(worktree_id) do
+      bound_task_ids =
+        Repo.all(
+          from t in "tasks",
+            where:
+              t.host_instance_id == type(^inst_uuid, :binary_id) and
+                t.worktree_id == type(^wt_uuid, :binary_id),
+            select: t.id
+        )
+        |> Enum.map(&UUID.string/1)
+
+      task_ids =
+        (bound_task_ids ++ Enum.reject(extra_task_ids, &is_nil/1))
+        |> Enum.map(&UUID.string/1)
+        |> Enum.uniq()
+        |> Enum.sort()
+
+      if task_ids != [] do
+        task_bins = Enum.map(task_ids, &UUID.dump!/1)
+
+        Repo.all(
+          from t in "tasks",
+            where: t.id in ^task_bins,
+            order_by: [asc: t.id],
+            select: t.id,
+            lock: "FOR UPDATE"
+        )
+      end
+
+      room_ids =
+        instance_id
+        |> Query.room_ids_for_worktree(worktree_id)
+        |> Enum.uniq()
+        |> Enum.sort()
+
+      if room_ids != [] do
+        room_bins = Enum.map(room_ids, &UUID.dump!/1)
+
+        Repo.all(
+          from w in "workrooms",
+            where: w.id in ^room_bins,
+            order_by: [asc: w.id],
+            select: w.id,
+            lock: "FOR UPDATE"
+        )
+      end
+
+      room_ids
+    else
+      _other -> []
+    end
+  end
 
   @doc "Fences the claim for an Agent Switch handoff and clears any pausing barrier later."
   @spec fence_for_switch!(claim_view(), String.t(), String.t()) :: :ok
@@ -461,21 +534,21 @@ defmodule SymmetryControl.Worktrees.WriterLock do
     if set == 1, do: :ok, else: Repo.rollback(:worktree_claim_not_found)
   end
 
-  @doc "Locks every task pausing on `run_id` in ascending id order."
-  @spec lock_pausing_tasks!(String.t() | nil) :: :ok
-  def lock_pausing_tasks!(nil), do: :ok
+  defp pausing_task_ids(nil), do: []
 
-  def lock_pausing_tasks!(run_id) do
-    Repo.all(
-      from(t in "tasks",
-        where: t.pausing_until_stop_of_run_id == type(^UUID.cast!(run_id), :binary_id),
-        order_by: [asc: t.id],
-        select: t.id,
-        lock: "FOR UPDATE"
-      )
-    )
+  defp pausing_task_ids(run_id) do
+    case UUID.cast(run_id) do
+      {:ok, run_uuid} ->
+        Repo.all(
+          from t in "tasks",
+            where: t.pausing_until_stop_of_run_id == type(^run_uuid, :binary_id),
+            select: t.id
+        )
+        |> Enum.map(&UUID.string/1)
 
-    :ok
+      :error ->
+        []
+    end
   end
 
   @doc "Clears `tasks.pausing_until_stop_of_run_id` for every task waiting on `run_id`."
@@ -519,49 +592,45 @@ defmodule SymmetryControl.Worktrees.WriterLock do
     clear_pausing_tasks!(run_id)
   end
 
-  defp lock_task_for_run!(run_id) do
+  defp task_id_for_run(run_id) do
     case UUID.cast(run_id) do
       {:ok, run_uuid} ->
-        task_id =
-          Repo.one(
-            from(r in "runs",
-              join: req in "execution_requests",
-              on: req.id == r.execution_request_id,
-              left_join: wr in "workrooms",
-              on: wr.id == req.workroom_id,
-              where: r.id == type(^run_uuid, :binary_id),
-              select: coalesce(req.task_id, wr.task_id)
-            )
-          )
-
-        if task_id do
-          task_uuid = UUID.string(task_id)
-
-          from(t in "tasks",
-            where: t.id == type(^task_uuid, :binary_id),
-            select: %{
-              id: t.id,
-              host_instance_id: t.host_instance_id,
-              worktree_id: t.worktree_id
-            },
-            lock: "FOR UPDATE"
-          )
-          |> Repo.one()
-          |> case do
-            nil ->
-              nil
-
-            task ->
-              %{
-                id: UUID.string(task.id),
-                host_instance_id: UUID.string(task.host_instance_id),
-                worktree_id: UUID.string(task.worktree_id)
-              }
-          end
-        end
+        Repo.one(
+          from r in "runs",
+            join: req in "execution_requests",
+            on: req.id == r.execution_request_id,
+            left_join: wr in "workrooms",
+            on: wr.id == req.workroom_id,
+            where: r.id == type(^run_uuid, :binary_id),
+            select: coalesce(req.task_id, wr.task_id)
+        )
+        |> UUID.string()
 
       :error ->
         nil
+    end
+  end
+
+  defp fetch_task(nil), do: nil
+
+  defp fetch_task(task_id) do
+    task_uuid = UUID.string(task_id)
+
+    from(t in "tasks",
+      where: t.id == type(^task_uuid, :binary_id),
+      select: %{id: t.id, host_instance_id: t.host_instance_id, worktree_id: t.worktree_id}
+    )
+    |> Repo.one()
+    |> case do
+      nil ->
+        nil
+
+      task ->
+        %{
+          id: UUID.string(task.id),
+          host_instance_id: UUID.string(task.host_instance_id),
+          worktree_id: UUID.string(task.worktree_id)
+        }
     end
   end
 

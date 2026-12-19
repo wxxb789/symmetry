@@ -1,0 +1,13 @@
+{
+  "schema_version": "symmetry.v2.run_command",
+  "run_id": "0193ad20-1234-7abc-8def-0123456789ac",
+  "command_seq": 9,
+  "kind": "approve_tool",
+  "payload": {
+    "approval_request_id": "0193ad20-1234-7abc-8def-0123456789ab",
+    "decision": "approved",
+    "run_id": "0193ad20-1234-7abc-8def-0123456789ac",
+    "turn_id": "turn-1",
+    "resolved_by_user_id": "0193ad20-1234-7abc-8def-0123456789ad"
+  }
+}

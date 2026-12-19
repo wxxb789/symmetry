@@ -22,6 +22,8 @@ defmodule SymmetryControl.Accounts do
   alias SymmetryControl.Accounts.UserSession
   alias SymmetryControl.Repo
   alias SymmetryControl.Settings
+  alias SymmetryControl.Workrooms.Notify
+  alias SymmetryControl.Workrooms.Query
 
   @instance_token_days 90
   @recall_token_max_seconds 43_200
@@ -246,14 +248,32 @@ defmodule SymmetryControl.Accounts do
   @spec enroll_instance(String.t(), map()) ::
           {:ok, %{user: User.t(), instance: Instance.t(), token: String.t(), outcome: :issued | :replayed}}
           | {:error, term()}
-  def enroll_instance(access_token, attrs), do: consume_enrollment(access_token, attrs, nil)
+  def enroll_instance(access_token, attrs) do
+    access_token
+    |> consume_enrollment(attrs, nil)
+    |> notify_enrollment_previews()
+  end
 
   @spec re_enroll_instance(String.t(), String.t(), map()) ::
           {:ok, %{user: User.t(), instance: Instance.t(), token: String.t(), outcome: :issued}}
           | {:error, term()}
   def re_enroll_instance(instance_id, access_token, attrs) do
-    consume_enrollment(access_token, attrs, instance_id)
+    access_token
+    |> consume_enrollment(attrs, instance_id)
+    |> notify_enrollment_previews()
   end
+
+  defp notify_enrollment_previews({:ok, %{instance: %{id: instance_id}, outcome: :issued}} = result) do
+    from(r in "runs",
+      where: r.instance_id == type(^instance_id, :binary_id) and r.state in ["claimed", "running", "stopping"]
+    )
+    |> Query.room_ids_for_runs()
+    |> Enum.each(&Notify.invalidate_previews(&1, %{}))
+
+    result
+  end
+
+  defp notify_enrollment_previews(other), do: other
 
   @doc """
   Explicit operator-granted authorization for a dedicated Mode 3 PR review poster

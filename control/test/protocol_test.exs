@@ -128,7 +128,7 @@ defmodule SymmetryControlWeb.ProtocolTest do
     end
 
     test "a join naming another protocol version fails closed" do
-      assert {:error, %{error: "protocol_version_mismatch", retry: "never", context: %{expected: "2.0.0"}}} =
+      assert {:error, %{error: "protocol_version_mismatch", retry: "never", context: %{expected: "2.1.0"}}} =
                Protocol.check_join("workroom:" <> Ecto.UUID.generate(), %{"protocol_version" => "1.0.0"})
     end
 
