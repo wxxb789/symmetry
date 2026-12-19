@@ -1,0 +1,459 @@
+{
+  "#meta": {
+    "format": "ITF",
+    "format-description": "https://apalache-mc.org/docs/adr/015adr-trace.html",
+    "source": "specs/quint/run_fence_witnesses.qnt",
+    "status": "observed"
+  },
+  "states": [
+    {
+      "#meta": {
+        "index": 0
+      },
+      "clock": {
+        "#bigint": "0"
+      },
+      "currentEpoch": {
+        "#map": [
+          [
+            "inst1",
+            {
+              "#bigint": "0"
+            }
+          ],
+          [
+            "inst2",
+            {
+              "#bigint": "0"
+            }
+          ]
+        ]
+      },
+      "lastCode": "init",
+      "mailbox": [],
+      "revokedInstances": {
+        "#set": []
+      },
+      "runs": {
+        "#map": [
+          [
+            "r1",
+            {
+              "generation": {
+                "#bigint": "0"
+              },
+              "leaseExpiresAt": {
+                "#bigint": "0"
+              },
+              "phase": {
+                "tag": "Pending",
+                "value": {
+                  "#tup": []
+                }
+              },
+              "progressed": false,
+              "runtimeEpoch": {
+                "#bigint": "0"
+              },
+              "terminalBodyDigest": "",
+              "terminalSettledEpoch": {
+                "#bigint": "-1"
+              },
+              "terminalTransitionId": ""
+            }
+          ],
+          [
+            "r2",
+            {
+              "generation": {
+                "#bigint": "0"
+              },
+              "leaseExpiresAt": {
+                "#bigint": "0"
+              },
+              "phase": {
+                "tag": "Pending",
+                "value": {
+                  "#tup": []
+                }
+              },
+              "progressed": false,
+              "runtimeEpoch": {
+                "#bigint": "0"
+              },
+              "terminalBodyDigest": "",
+              "terminalSettledEpoch": {
+                "#bigint": "-1"
+              },
+              "terminalTransitionId": ""
+            }
+          ]
+        ]
+      },
+      "violations": {
+        "#set": []
+      }
+    },
+    {
+      "#meta": {
+        "index": 1
+      },
+      "clock": {
+        "#bigint": "0"
+      },
+      "currentEpoch": {
+        "#map": [
+          [
+            "inst1",
+            {
+              "#bigint": "0"
+            }
+          ],
+          [
+            "inst2",
+            {
+              "#bigint": "0"
+            }
+          ]
+        ]
+      },
+      "lastCode": "none",
+      "mailbox": [],
+      "revokedInstances": {
+        "#set": []
+      },
+      "runs": {
+        "#map": [
+          [
+            "r1",
+            {
+              "generation": {
+                "#bigint": "1"
+              },
+              "leaseExpiresAt": {
+                "#bigint": "10"
+              },
+              "phase": {
+                "tag": "Active",
+                "value": {
+                  "#tup": []
+                }
+              },
+              "progressed": false,
+              "runtimeEpoch": {
+                "#bigint": "0"
+              },
+              "terminalBodyDigest": "",
+              "terminalSettledEpoch": {
+                "#bigint": "-1"
+              },
+              "terminalTransitionId": ""
+            }
+          ],
+          [
+            "r2",
+            {
+              "generation": {
+                "#bigint": "0"
+              },
+              "leaseExpiresAt": {
+                "#bigint": "0"
+              },
+              "phase": {
+                "tag": "Pending",
+                "value": {
+                  "#tup": []
+                }
+              },
+              "progressed": false,
+              "runtimeEpoch": {
+                "#bigint": "0"
+              },
+              "terminalBodyDigest": "",
+              "terminalSettledEpoch": {
+                "#bigint": "-1"
+              },
+              "terminalTransitionId": ""
+            }
+          ]
+        ]
+      },
+      "violations": {
+        "#set": []
+      }
+    },
+    {
+      "#meta": {
+        "index": 2
+      },
+      "clock": {
+        "#bigint": "0"
+      },
+      "currentEpoch": {
+        "#map": [
+          [
+            "inst1",
+            {
+              "#bigint": "0"
+            }
+          ],
+          [
+            "inst2",
+            {
+              "#bigint": "0"
+            }
+          ]
+        ]
+      },
+      "lastCode": "none",
+      "mailbox": [],
+      "revokedInstances": {
+        "#set": []
+      },
+      "runs": {
+        "#map": [
+          [
+            "r1",
+            {
+              "generation": {
+                "#bigint": "1"
+              },
+              "leaseExpiresAt": {
+                "#bigint": "10"
+              },
+              "phase": {
+                "tag": "Settled",
+                "value": {
+                  "#tup": []
+                }
+              },
+              "progressed": false,
+              "runtimeEpoch": {
+                "#bigint": "0"
+              },
+              "terminalBodyDigest": "d1",
+              "terminalSettledEpoch": {
+                "#bigint": "0"
+              },
+              "terminalTransitionId": "t1"
+            }
+          ],
+          [
+            "r2",
+            {
+              "generation": {
+                "#bigint": "0"
+              },
+              "leaseExpiresAt": {
+                "#bigint": "0"
+              },
+              "phase": {
+                "tag": "Pending",
+                "value": {
+                  "#tup": []
+                }
+              },
+              "progressed": false,
+              "runtimeEpoch": {
+                "#bigint": "0"
+              },
+              "terminalBodyDigest": "",
+              "terminalSettledEpoch": {
+                "#bigint": "-1"
+              },
+              "terminalTransitionId": ""
+            }
+          ]
+        ]
+      },
+      "violations": {
+        "#set": []
+      }
+    },
+    {
+      "#meta": {
+        "index": 3
+      },
+      "clock": {
+        "#bigint": "22"
+      },
+      "currentEpoch": {
+        "#map": [
+          [
+            "inst1",
+            {
+              "#bigint": "0"
+            }
+          ],
+          [
+            "inst2",
+            {
+              "#bigint": "0"
+            }
+          ]
+        ]
+      },
+      "lastCode": "none",
+      "mailbox": [],
+      "revokedInstances": {
+        "#set": []
+      },
+      "runs": {
+        "#map": [
+          [
+            "r1",
+            {
+              "generation": {
+                "#bigint": "1"
+              },
+              "leaseExpiresAt": {
+                "#bigint": "10"
+              },
+              "phase": {
+                "tag": "Settled",
+                "value": {
+                  "#tup": []
+                }
+              },
+              "progressed": false,
+              "runtimeEpoch": {
+                "#bigint": "0"
+              },
+              "terminalBodyDigest": "d1",
+              "terminalSettledEpoch": {
+                "#bigint": "0"
+              },
+              "terminalTransitionId": "t1"
+            }
+          ],
+          [
+            "r2",
+            {
+              "generation": {
+                "#bigint": "0"
+              },
+              "leaseExpiresAt": {
+                "#bigint": "0"
+              },
+              "phase": {
+                "tag": "Pending",
+                "value": {
+                  "#tup": []
+                }
+              },
+              "progressed": false,
+              "runtimeEpoch": {
+                "#bigint": "0"
+              },
+              "terminalBodyDigest": "",
+              "terminalSettledEpoch": {
+                "#bigint": "-1"
+              },
+              "terminalTransitionId": ""
+            }
+          ]
+        ]
+      },
+      "violations": {
+        "#set": []
+      }
+    },
+    {
+      "#meta": {
+        "index": 4
+      },
+      "clock": {
+        "#bigint": "22"
+      },
+      "currentEpoch": {
+        "#map": [
+          [
+            "inst1",
+            {
+              "#bigint": "0"
+            }
+          ],
+          [
+            "inst2",
+            {
+              "#bigint": "0"
+            }
+          ]
+        ]
+      },
+      "lastCode": "witness_exact_replay_after_grace",
+      "mailbox": [],
+      "revokedInstances": {
+        "#set": []
+      },
+      "runs": {
+        "#map": [
+          [
+            "r1",
+            {
+              "generation": {
+                "#bigint": "1"
+              },
+              "leaseExpiresAt": {
+                "#bigint": "10"
+              },
+              "phase": {
+                "tag": "Settled",
+                "value": {
+                  "#tup": []
+                }
+              },
+              "progressed": false,
+              "runtimeEpoch": {
+                "#bigint": "0"
+              },
+              "terminalBodyDigest": "d1",
+              "terminalSettledEpoch": {
+                "#bigint": "0"
+              },
+              "terminalTransitionId": "t1"
+            }
+          ],
+          [
+            "r2",
+            {
+              "generation": {
+                "#bigint": "0"
+              },
+              "leaseExpiresAt": {
+                "#bigint": "0"
+              },
+              "phase": {
+                "tag": "Pending",
+                "value": {
+                  "#tup": []
+                }
+              },
+              "progressed": false,
+              "runtimeEpoch": {
+                "#bigint": "0"
+              },
+              "terminalBodyDigest": "",
+              "terminalSettledEpoch": {
+                "#bigint": "-1"
+              },
+              "terminalTransitionId": ""
+            }
+          ]
+        ]
+      },
+      "violations": {
+        "#set": []
+      }
+    }
+  ],
+  "vars": [
+    "clock",
+    "runs",
+    "mailbox",
+    "currentEpoch",
+    "revokedInstances",
+    "violations",
+    "lastCode"
+  ]
+}

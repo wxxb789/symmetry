@@ -1,0 +1,138 @@
+{
+  "specsDir": "specs/quint-must-fail",
+  "cases": [
+    {
+      "id": "reachable-invariant-violation",
+      "kind": "safety",
+      "spec": "reachable_violation.qnt",
+      "invariant": "Safety",
+      "expectedReason": "invariant_violation"
+    },
+    {
+      "id": "deadlock",
+      "kind": "safety",
+      "spec": "deadlock.qnt",
+      "invariant": "Safety",
+      "requireQuintVerify": true,
+      "expectedReason": "deadlock"
+    },
+    {
+      "id": "failing-test",
+      "kind": "tests",
+      "spec": "failing_test.qnt",
+      "expectedReason": "test_failure"
+    },
+    {
+      "id": "surviving-mutant",
+      "kind": "mutant",
+      "spec": "surviving_mutant.qnt",
+      "invariant": "Safety",
+      "anchor": "// mutant:survivor",
+      "find": "x < 2",
+      "replace": "x < 3",
+      "limits": { "timeLimitSeconds": 30, "memoryLimitMb": 512 },
+      "expectedReason": "mutant_survived"
+    },
+    {
+      "id": "non-typechecking-mutant",
+      "kind": "mutant",
+      "spec": "non_typechecking_mutant.qnt",
+      "invariant": "Safety",
+      "anchor": "// mutant:type-error",
+      "find": "x + 1",
+      "replace": "true",
+      "limits": { "timeLimitSeconds": 30, "memoryLimitMb": 512 },
+      "expectedReason": "mutant_typecheck_failed"
+    },
+    {
+      "id": "counterexample-missing-target",
+      "kind": "mutant",
+      "spec": "deadlock_mutant.qnt",
+      "invariant": "Safety",
+      "anchor": "// mutant:deadlock",
+      "find": "x > 0",
+      "replace": "x < 0",
+      "limits": { "timeLimitSeconds": 30, "memoryLimitMb": 512 },
+      "expectedReason": "counterexample_missing_target"
+    },
+    {
+      "id": "safety-invariant-without-anchor",
+      "kind": "invariant-anchor",
+      "spec": "anchorless_invariant.qnt",
+      "invariants": ["Safety"],
+      "anchor": "// mutant:absent-anchor",
+      "find": "x == 0",
+      "replace": "true",
+      "expectedReason": "mutant_anchor_missing"
+    },
+    {
+      "id": "unreached-witness",
+      "kind": "witness",
+      "spec": "unreached_witness.qnt",
+      "witness": {
+        "name": "NeverTarget",
+        "seed": 1,
+        "maxSteps": 3,
+        "init": "init",
+        "step": "step"
+      },
+      "expectedReason": "witness_unreached"
+    },
+    {
+      "id": "trace-drift",
+      "kind": "trace-drift",
+      "spec": "witness_ok.qnt",
+      "witness": {
+        "name": "Target",
+        "seed": 1,
+        "maxSteps": 3,
+        "init": "init",
+        "step": "step"
+      },
+      "trace": "specs/quint-must-fail/traces/drifted.itf.json",
+      "expectedReason": "trace_drift"
+    },
+    {
+      "id": "host-path-absolute",
+      "kind": "host-path",
+      "trace": "specs/quint-must-fail/traces/host-absolute.itf.json",
+      "expectedReason": "host_path_absolute"
+    },
+    {
+      "id": "host-path-drive-letter",
+      "kind": "host-path",
+      "trace": "specs/quint-must-fail/traces/host-drive-letter.itf.json",
+      "expectedReason": "host_path_drive_letter"
+    },
+    {
+      "id": "host-path-backslash",
+      "kind": "host-path",
+      "trace": "specs/quint-must-fail/traces/host-backslash.itf.json",
+      "expectedReason": "host_path_backslash"
+    },
+    {
+      "id": "host-path-file-uri",
+      "kind": "host-path",
+      "trace": "specs/quint-must-fail/traces/host-file-uri.itf.json",
+      "expectedReason": "host_path_file_uri"
+    },
+    {
+      "id": "no-production-spec",
+      "kind": "production-discovery",
+      "spec": "no-production-spec",
+      "expectedReason": "no_production_spec"
+    },
+    {
+      "id": "no-production-invariant",
+      "kind": "production-discovery",
+      "spec": "no-production-invariant",
+      "expectedReason": "no_production_invariant"
+    },
+    {
+      "id": "no-production-witness",
+      "kind": "production-discovery",
+      "spec": "no-production-witness",
+      "expectedReason": "no_production_witness"
+    }
+  ]
+}

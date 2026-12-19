@@ -18,8 +18,11 @@ bun x tsc --noEmit -p tsconfig.harness.json  # harness typecheck
 
 ## Groups
 
-Each group matches one `.github/workflows/ci.yml` job; `hygiene.ci-parity` and
-`.harness/tests/ci-parity.test.ts` fail if jobs and groups diverge.
+Each group matches one CI job: `formal` is owned by the manual
+`.github/workflows/formal.yml` workflow (`workflow_dispatch` and `workflow_call`),
+while every other group is owned by `.github/workflows/ci.yml`.
+`hygiene.ci-parity` and `.harness/tests/ci-parity.test.ts` fail if jobs and groups
+diverge.
 
 | Group | Checks |
 | --- | --- |
@@ -29,6 +32,7 @@ Each group matches one `.github/workflows/ci.yml` job; `hygiene.ci-parity` and
 | `containers` | Compose mode resolution (solo, bundled PG, external PG, BYO proxy), Traefik v3 edge config + real-config TLS-mode issuance attempts (`acme-http`, `acme-dns`, `tailscale`) + custom-cert end-to-end smoke (301/308, exact CSP, `101` WebSocket), control/daemon/solo image builds, solo supervisor Go tests, solo lifecycle + persistence + crash smoke, TS+Bun release smoke, zero-human E2E toolchain + J1-J6 journeys |
 | `contracts` | Elixir deps, TypeSpec compile + schema sync, TypeScript typecheck, contract tests, Draft 2020-12 parity (transitioning from Draft 7 in Goal `0024`) |
 | `frontend` | Solid 2 typecheck, lint, vitest, build, Playwright Chromium + vitest browser suite |
+| `formal` | pinned Quint 0.35.0 + Temurin JDK 25 toolchain check, `quint typecheck` and `quint test` for every specification under `specs/quint/`, exhaustive `quint verify --backend=tlc` + direct TLC (`CHECK_DEADLOCK TRUE`) of the Run Fence safety invariants, 11 seeded witness ITF traces, 13 seeded mutants against their targeted invariants, and must-fail fixtures covering every gate rejection reason |
 | `hygiene` | gofmt, tracked-file LF, lockfile hygiene, zero-JS/zero-`npm` scan, SHA-pinned CI parity, gitleaks, typecheck, self-tests |
 | `release` | release workflow, artifact matrix and production env audit, Helm chart lint/render/schema checks across AKS, EKS, GKE, ACK and Traefik-cluster fixtures |
 
@@ -48,8 +52,15 @@ Every job installs its toolchain plus SHA-pinned actions (`oven-sh/setup-bun`
 `bun run .harness/check.ts --group <name>`; no job restates an
 individual check. The only conditional step allowed is SHA-pinned
 `actions/upload-artifact` gated on `if: failure()` with no `run:` payload.
-`hygiene.ci-parity` parses workflows via `Bun.YAML.parse` and enforces exact
-group parity, SHA-pinned `uses:`, and no `continue-on-error` or disabled jobs.
+`formal.yml` installs the pinned toolchain (including Temurin JDK 25 through
+`actions/setup-java`) and runs only `pnpm install --frozen-lockfile` and
+`bun run .harness/check.ts --group formal`; it never runs in per-PR `ci.yml`.
+`hygiene.ci-parity` parses every workflow via `Bun.YAML.parse` and enforces exact
+group ownership across `ci.yml`/`formal.yml`, SHA-pinned `uses:`, and no
+`continue-on-error` or disabled jobs. The `formal` gate runs Quint/TLC in OS
+temporary directories so no `_apalache-out/` or TLC scratch files land in the
+repository, and `release.assets` rejects Quint/JVM dependencies in runtime stages
+of `docker/*.Dockerfile`, `control/mix.exs`, and `daemon/go.mod`.
 
 ## Self-tests and dependencies
 
@@ -59,7 +70,10 @@ rewriting, zero-executed failure, empty EOL failure, lockfile hygiene, gitleaks
 local/CI policy, the zero-JavaScript/zero-`npm` scan (tracked `.js`/`.mjs`/`.cjs`
 files, `package.json` scripts, workflow `run:` steps, tooling sources, with
 `npm:` package aliases permitted), `dockerProblem` memoization, Windows
-`PATHEXT`/batch/timeout tree-kill, and must-fail CI mutations. The harness uses Bun built-ins
+`PATHEXT`/batch/timeout tree-kill, must-fail CI mutations across
+`ci.yml`/`formal.yml`, `.qnt` LOC coverage, ITF canonicalization/host-path
+fixtures, and the formal checks' missing-toolchain fail-closed behavior (with no
+JVM required under `hygiene`). The harness uses Bun built-ins
 (`Bun.spawn`, `Bun.which`, `Bun.YAML.parse`, `Bun.file`) and root `typescript` +
 `@types/node` with no separate lockfile. `.harness/waivers/` does not exist;
 `.gitleaks.toml` holds repo-owned secret-scan allowlist paths.
@@ -71,6 +85,9 @@ files, `package.json` scripts, workflow `run:` steps, tooling sources, with
   `docker/solo/supervisor` Go tests need Go, Compose mode resolution needs the Compose plugin,
   and the Traefik edge smokes need the `openssl` CLI and the `traefik:v3.8.2` image);
   `daemon-windows` returns `BOUNDARY` off Windows (rewritten to `FAIL`).
+- `formal` needs `@informalsystems/quint` 0.35.0 from the frozen pnpm install plus
+  Temurin JDK 25 (`java` on PATH); Quint fetches the pinned Apalache 0.62.4
+  distribution on first use (`QUINT_HOME` otherwise defaults to `~/.quint`).
 - Windows runs never invoke a shell: executables resolve via `Bun.which`/
   `PATHEXT`, `.cmd`/`.bat` arguments reject metacharacters, stdio uses temp
   files, and timed-out trees are killed with `taskkill /T /F` + `windowsHide`.

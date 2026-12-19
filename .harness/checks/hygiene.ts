@@ -2,7 +2,7 @@ import { copyFileSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, 
 import { tmpdir } from "node:os";
 import path from "node:path";
 import process from "node:process";
-import { verifyCiParity, verifyWorkflowActionPins } from "../lib/ci-parity.ts";
+import { verifyWorkflowSet } from "../lib/ci-parity.ts";
 import { assertOk, MissingToolError } from "../lib/process.ts";
 import type { Check } from "../lib/types.ts";
 import eolCheck from "./eol.ts";
@@ -42,19 +42,26 @@ const checks: Check[] = [
   ...noJavaScriptChecks,
   {
     id: "hygiene.ci-parity",
-    title: "every ci.yml job calls exactly one harness group and all workflow actions are SHA-pinned",
+    title: "ci.yml and formal.yml own exact harness groups with SHA-pinned actions and no continue-on-error",
     group: "hygiene",
     run(context) {
       const workflowsDir = path.join(context.root, ".github", "workflows");
-      const ciFile = path.join(workflowsDir, "ci.yml");
-      const findings = verifyCiParity(readFileSync(ciFile, "utf8"), { groups: context.groups });
+      const workflows: Record<string, unknown> = {};
+      const findings: string[] = [];
       for (const name of readdirSync(workflowsDir).sort()) {
-        if (!/\.ya?ml$/i.test(name) || name === "ci.yml") continue;
-        const parsed = Bun.YAML.parse(readFileSync(path.join(workflowsDir, name), "utf8"));
-        findings.push(...verifyWorkflowActionPins(name, parsed));
+        if (!/\.ya?ml$/i.test(name)) continue;
+        try {
+          workflows[name] = Bun.YAML.parse(readFileSync(path.join(workflowsDir, name), "utf8"));
+        } catch (error) {
+          findings.push(`${name} is not valid YAML: ${error instanceof Error ? error.message : String(error)}`);
+        }
       }
+      findings.push(...verifyWorkflowSet(workflows, { groups: context.groups }));
       if (findings.length > 0) throw new Error(findings.join("\n"));
-      return { status: "PASS", detail: `${Object.keys(context.groups).length} jobs` };
+      return {
+        status: "PASS",
+        detail: `${Object.keys(context.groups).length} groups across ${Object.keys(workflows).length} workflows`,
+      };
     },
   },
   {

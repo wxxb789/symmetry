@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { readFileSync, readdirSync } from "node:fs";
 import { resolve } from "node:path";
 import { verifyWorkflowActionPins } from "../lib/ci-parity.ts";
 import { at, isRecord, records, strings, text } from "../lib/shape.ts";
@@ -8,6 +8,175 @@ import { assertCspPinsFrontend, TRAEFIK_IMAGE, TLS_MODES } from "./traefik-gatew
 export interface ReleaseAuditResult {
   failures: string[];
   summary: string;
+}
+
+export interface RuntimeToolchainInput {
+  dockerfiles: Record<string, string>;
+  mixExs: string;
+  goMod: string;
+}
+
+const RUNTIME_FORBIDDEN = /\b(?:quint|jvm|java|javac|jdk|jre|temurin|openjdk|apalache|tla2tools|tlc)\b|\.jar\b/i;
+
+interface DockerStage {
+  name: string;
+  from: string;
+  index: number;
+  lines: string[];
+}
+
+function expandDockerArgs(value: string, args: ReadonlyMap<string, string>): string {
+  return value.replace(
+    /\$\{([A-Za-z_][A-Za-z0-9_]*)\}|\$([A-Za-z_][A-Za-z0-9_]*)/g,
+    (match, braced: string | undefined, bare: string | undefined) => {
+      const name = braced ?? bare ?? "";
+      return args.has(name) ? args.get(name) ?? match : match;
+    },
+  );
+}
+
+function dockerfileStages(dockerfile: string): DockerStage[] {
+  const args = new Map<string, string>();
+  const stages: DockerStage[] = [];
+  let current: DockerStage | null = null;
+  for (const line of dockerfile.split(/\r?\n/)) {
+    const from = /^\s*FROM\s+(.+)$/i.exec(line);
+    if (from) {
+      if (current) stages.push(current);
+      const expanded = expandDockerArgs(from[1] ?? "", args);
+      const alias = /\bAS\s+([A-Za-z0-9_.-]+)\s*$/i.exec(expanded);
+      const tokens = expanded.trim().split(/\s+/);
+      let image = "";
+      for (const token of tokens) {
+        if (token.startsWith("--")) continue;
+        if (/^AS$/i.test(token)) break;
+        image = token;
+        break;
+      }
+      current = {
+        name: alias?.[1] ?? `stage-${String(stages.length)}`,
+        from: image,
+        index: stages.length,
+        lines: [expanded],
+      };
+    } else if (current) {
+      current.lines.push(line);
+    } else {
+      const arg = /^\s*ARG\s+([A-Za-z_][A-Za-z0-9_]*)(?:=(.*))?\s*$/i.exec(line);
+      if (!arg) continue;
+      const name = arg[1] ?? "";
+      const rawDefault = (arg[2] ?? "").trim().replace(/^"(.*)"$/, "$1").replace(/^'(.*)'$/, "$1");
+      if (rawDefault.length > 0) args.set(name, expandDockerArgs(rawDefault, args));
+      else if (!args.has(name)) args.set(name, "");
+    }
+  }
+  if (current) stages.push(current);
+  return stages;
+}
+
+function inheritedStages(stages: readonly DockerStage[], runtime: DockerStage): DockerStage[] {
+  const byName = new Map(stages.map((stage) => [stage.name.toLowerCase(), stage]));
+  const chain: DockerStage[] = [];
+  const seen = new Set<number>();
+  const visit = (stage: DockerStage): void => {
+    if (seen.has(stage.index)) return;
+    seen.add(stage.index);
+    chain.push(stage);
+    const parent = byName.get(stage.from.toLowerCase());
+    if (parent && parent.index < stage.index) visit(parent);
+  };
+  visit(runtime);
+  return chain;
+}
+
+function logicalInstructionLines(lines: readonly string[]): string[] {
+  const out: string[] = [];
+  let buffer = "";
+  for (const raw of lines) {
+    const trimmed = raw.trim();
+    if (trimmed === "" || trimmed.startsWith("#")) continue;
+    if (trimmed.endsWith("\\")) {
+      buffer += `${trimmed.slice(0, -1).trim()} `;
+      continue;
+    }
+    out.push(`${buffer}${trimmed}`);
+    buffer = "";
+  }
+  if (buffer.trim().length > 0) out.push(buffer.trim());
+  return out;
+}
+
+function copyFromSources(stage: DockerStage): string[] {
+  const sources: string[] = [];
+  for (const line of logicalInstructionLines(stage.lines)) {
+    const copy = /^COPY\s+(.*)$/i.exec(line);
+    if (!copy || copy[1] === undefined) continue;
+    for (const token of copy[1].trim().split(/\s+/)) {
+      if (!token.startsWith("--")) break;
+      if (!token.startsWith("--from=")) continue;
+      const source = token.slice("--from=".length).replace(/^["']|["']$/g, "");
+      if (source.length > 0) sources.push(source);
+    }
+  }
+  return sources;
+}
+
+function resolveCopySourceStage(
+  stages: readonly DockerStage[],
+  byName: ReadonlyMap<string, DockerStage>,
+  current: DockerStage,
+  source: string,
+): DockerStage | undefined {
+  const numeric = /^\d+$/.test(source) ? stages[Number(source)] : undefined;
+  if (numeric && numeric.index < current.index) return numeric;
+  const named = byName.get(source.toLowerCase());
+  if (named && named.index < current.index) return named;
+  return undefined;
+}
+
+function runtimeDependencyStages(stages: readonly DockerStage[], runtime: DockerStage): DockerStage[] {
+  const byName = new Map(stages.map((stage) => [stage.name.toLowerCase(), stage]));
+  const seen = new Set<number>();
+  const ordered: DockerStage[] = [];
+  const queue: DockerStage[] = [];
+  const enqueue = (stage: DockerStage): void => {
+    if (seen.has(stage.index)) return;
+    seen.add(stage.index);
+    ordered.push(stage);
+    queue.push(stage);
+  };
+  enqueue(runtime);
+  while (queue.length > 0) {
+    const current = queue.shift();
+    if (!current) continue;
+    for (const inherited of inheritedStages(stages, current)) enqueue(inherited);
+    for (const source of copyFromSources(current)) {
+      const resolved = resolveCopySourceStage(stages, byName, current, source);
+      if (resolved) enqueue(resolved);
+    }
+  }
+  return ordered;
+}
+
+export function auditRuntimeToolchain({ dockerfiles, mixExs, goMod }: RuntimeToolchainInput): string[] {
+  const failures: string[] = [];
+  for (const [file, dockerfile] of Object.entries(dockerfiles).sort(([a], [b]) => a.localeCompare(b))) {
+    const stages = dockerfileStages(dockerfile);
+    stages.forEach((stage, index) => {
+      const runtime = index === stages.length - 1 || /^runtime$/i.test(stage.name);
+      if (!runtime) return;
+      const chainText = runtimeDependencyStages(stages, stage)
+        .map((entry) => entry.lines.join("\n"))
+        .join("\n");
+      const match = RUNTIME_FORBIDDEN.exec(chainText);
+      if (match) failures.push(`${file} runtime stage ${stage.name} depends on ${match[0]}`);
+    });
+  }
+  const mixMatch = RUNTIME_FORBIDDEN.exec(mixExs);
+  if (mixMatch) failures.push(`control/mix.exs declares ${mixMatch[0]}`);
+  const goMatch = RUNTIME_FORBIDDEN.exec(goMod);
+  if (goMatch) failures.push(`daemon/go.mod declares ${goMatch[0]}`);
+  return failures;
 }
 
 export function auditRelease(repoRoot: string): ReleaseAuditResult {
@@ -504,9 +673,16 @@ export function auditRelease(repoRoot: string): ReleaseAuditResult {
     check(!/pglite/i.test(read(file)), `${file} must not reference PGlite; symmetry-solo runs real PostgreSQL 18`);
   }
 
+  const dockerfiles: Record<string, string> = {};
+  for (const name of readdirSync(resolve(repoRoot, "docker")).sort()) {
+    if (!/\.Dockerfile$/i.test(name)) continue;
+    dockerfiles[`docker/${name}`] = read(`docker/${name}`);
+  }
+  failures.push(...auditRuntimeToolchain({ dockerfiles, mixExs: read("control/mix.exs"), goMod: read("daemon/go.mod") }));
+
   return {
     failures,
-    summary: `release assets: OK (${composeVars.size} production compose vars, ${soloVars.size} solo compose vars, ${runtimeVars.size} runtime vars, ${targets.size} targets)`,
+    summary: `release assets: OK (${composeVars.size} production compose vars, ${soloVars.size} solo compose vars, ${runtimeVars.size} runtime vars, ${targets.size} targets, ${Object.keys(dockerfiles).length} runtime Dockerfiles clean)`,
   };
 }
 
