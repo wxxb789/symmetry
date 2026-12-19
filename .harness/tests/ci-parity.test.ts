@@ -113,7 +113,7 @@ test("must-fail: formal.yml must invoke the formal group and stay manual-only", 
   );
 });
 
-test("must-fail: ci-parity rejects release.yml whose publish no longer needs the formal call", () => {
+test("must-fail: ci-parity rejects release.yml whose publish or containers no longer needs the formal call", () => {
   const workflows = {
     "ci.yml": Bun.YAML.parse(CI),
     "formal.yml": Bun.YAML.parse(FORMAL),
@@ -133,6 +133,20 @@ test("must-fail: ci-parity rejects release.yml whose publish no longer needs the
   assert.ok(
     needFindings.some((finding) => finding.includes("publish job must need the formal workflow call")),
     `expected a missing formal need finding, got ${JSON.stringify(needFindings)}`,
+  );
+  const missingContainerNeed = Bun.YAML.parse(RELEASE) as {
+    jobs: Record<string, { needs?: unknown }>;
+  };
+  const containers = missingContainerNeed.jobs.containers;
+  assert.ok(containers);
+  containers.needs = [];
+  const containerFindings = verifyWorkflowSet(
+    { ...workflows, "release.yml": missingContainerNeed },
+    { groups: GROUPS },
+  );
+  assert.ok(
+    containerFindings.some((finding) => finding.includes("containers job must need the formal workflow call")),
+    `expected a missing formal need finding for containers, got ${JSON.stringify(containerFindings)}`,
   );
   const missingCall = Bun.YAML.parse(RELEASE) as {
     jobs: Record<string, unknown>;

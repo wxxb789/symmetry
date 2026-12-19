@@ -86,6 +86,7 @@ jobs:
 
   containers:
     name: containers (control, daemon, solo)
+    needs: [formal]
     runs-on: ubuntu-latest
     timeout-minutes: 45
     permissions:

@@ -1,8 +1,8 @@
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { dockerProblem } from "../lib/docker.ts";
-import { inspectImageTar } from "../lib/image-scan.ts";
+import { inspectImageTarFile } from "../lib/image-scan.ts";
 import { assertOk, MissingToolError } from "../lib/process.ts";
 import type { Check, HarnessContext } from "../lib/types.ts";
 import postgresTlsChecks from "./postgres-tls.ts";
@@ -93,7 +93,7 @@ const checks: Check[] = [
               }),
               `export ${name} image`,
             );
-            const violations = inspectImageTar(readFileSync(tarPath));
+            const violations = inspectImageTarFile(tarPath);
             rmSync(tarPath, { force: true });
             if (violations.length > 0) {
               throw new Error(

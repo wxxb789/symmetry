@@ -105,12 +105,14 @@ defmodule SymmetryControl.Execution.Fence do
   def lock_and_authorize_instance!(run_id, instance_id) do
     {run, task, room} = lock_head_and_run!(run_id)
 
-    if run.instance_id != UUID.cast!(instance_id) do
-      Repo.rollback(:unauthorized)
+    case authorize_run_owner(run, instance_id, fn -> authorize_instance_owner(run, instance_id) end) do
+      :ok -> lock_tail!(%__MODULE__{task: task, room: room, run: run})
+      {:error, reason} -> Repo.rollback(reason)
     end
-    if instance_revoked?(run.instance_id), do: Repo.rollback(:credential_revoked)
+  end
 
-    lock_tail!(%__MODULE__{task: task, room: room, run: run})
+  defp authorize_instance_owner(run, instance_id) do
+    if run.instance_id == UUID.cast!(instance_id), do: :ok, else: {:error, :unauthorized}
   end
 
   defp lock_head_and_run!(run_id) do
@@ -238,7 +240,7 @@ defmodule SymmetryControl.Execution.Fence do
     with {:ok, uuid} <- UUID.cast(run_id),
          %{} = run <- stream_run(uuid, workroom_id),
          %{} = lease <- stream_lease(uuid),
-         :ok <- authorize_owner(run, credential),
+         :ok <- authorize_credential_owner(run, credential),
          :ok <- verify_stream_lease_token(lease, credential),
          :ok <- verify_stream_binding(run, lease, opts),
          :ok <- verify_stream_writer_claim(run, stream_task_id(workroom_id, opts)) do
@@ -390,12 +392,34 @@ defmodule SymmetryControl.Execution.Fence do
   @doc "Raises the closed fence rejection when `credential` does not own `run`."
   @spec authorize_owner!(map(), Credential.t()) :: :ok
   def authorize_owner!(run, credential) do
-    if instance_revoked?(run.instance_id), do: Repo.rollback(:credential_revoked)
-
-    case authorize_owner(run, credential) do
+    case authorize_credential_owner(run, credential) do
       :ok -> :ok
       {:error, reason} -> Repo.rollback(reason)
     end
+  end
+
+  # Ownership vs revocation precedence shared by every fence entry point:
+  # caller revocation -> ownership -> run instance revocation. Checking the owned run's
+  # revocation first would leak its status to an unrevoked unrelated caller.
+  defp authorize_credential_owner(run, credential) do
+    authorize_run_owner(run, credential_instance_id(credential), fn -> authorize_owner(run, credential) end)
+  end
+
+  defp authorize_run_owner(run, caller_instance_id, ownership) do
+    with :ok <- check_instance_revoked(caller_instance_id),
+         :ok <- ownership.(),
+         :ok <- check_instance_revoked(run.instance_id) do
+      :ok
+    end
+  end
+
+  defp credential_instance_id(%Credential{instance_id: instance_id}), do: instance_id
+  defp credential_instance_id(_credential), do: nil
+
+  defp check_instance_revoked(nil), do: :ok
+
+  defp check_instance_revoked(instance_id) do
+    if instance_revoked?(instance_id), do: {:error, :credential_revoked}, else: :ok
   end
 
   defp instance_revoked?(instance_id) do

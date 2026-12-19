@@ -278,29 +278,34 @@ export function verifyParsedReleaseFormalGate(workflow: unknown): string[] {
     if (!isRecord(jobValue)) continue;
     const uses = typeof jobValue.uses === "string" ? jobValue.uses.trim() : "";
     if (uses !== FORMAL_WORKFLOW_CALL) continue;
+    if (jobValue.if !== undefined) {
+      findings.push(`${RELEASE_WORKFLOW} job ${jobName} is conditional`);
+      continue;
+    }
     formalCallJobs.push(jobName);
-    if (jobValue.if !== undefined) findings.push(`${RELEASE_WORKFLOW} job ${jobName} is conditional`);
   }
   if (formalCallJobs.length === 0) {
     findings.push(`${RELEASE_WORKFLOW} must call ${FORMAL_WORKFLOW_CALL} through workflow_call`);
     return findings;
   }
-  const publish = jobs.publish;
-  if (!isRecord(publish)) {
-    findings.push(`${RELEASE_WORKFLOW} declares no publish job`);
-    return findings;
-  }
-  const rawNeeds = publish.needs;
-  const needs =
-    typeof rawNeeds === "string"
-      ? [rawNeeds]
-      : Array.isArray(rawNeeds)
-        ? rawNeeds.filter((entry): entry is string => typeof entry === "string")
-        : [];
-  if (!formalCallJobs.some((jobName) => needs.includes(jobName))) {
-    findings.push(
-      `${RELEASE_WORKFLOW} publish job must need the formal workflow call (${formalCallJobs.join(", ")})`,
-    );
+  for (const dependent of ["publish", "containers"]) {
+    const job = jobs[dependent];
+    if (!isRecord(job)) {
+      findings.push(`${RELEASE_WORKFLOW} declares no ${dependent} job`);
+      continue;
+    }
+    const rawNeeds = job.needs;
+    const needs =
+      typeof rawNeeds === "string"
+        ? [rawNeeds]
+        : Array.isArray(rawNeeds)
+          ? rawNeeds.filter((entry): entry is string => typeof entry === "string")
+          : [];
+    if (!formalCallJobs.some((jobName) => needs.includes(jobName))) {
+      findings.push(
+        `${RELEASE_WORKFLOW} ${dependent} job must need the formal workflow call (${formalCallJobs.join(", ")})`,
+      );
+    }
   }
   return findings;
 }

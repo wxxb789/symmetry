@@ -55,12 +55,13 @@ individual check. The only conditional step allowed is SHA-pinned
 `formal.yml` installs the pinned toolchain (including Temurin JDK 25 through
 `actions/setup-java`) and runs only `pnpm install --frozen-lockfile` and
 `bun run .harness/check.ts --group formal`; it never runs in per-PR `ci.yml`.
-`release.yml` calls `formal.yml` through `workflow_call` and its `publish` job
-needs that call, so no GitHub Release is published unless the formal gate passes.
+`release.yml` calls `formal.yml` through `workflow_call` and both its `publish`
+and `containers` jobs need that call, so neither a GitHub Release nor GHCR images
+ship unless the formal gate passes.
 `hygiene.ci-parity` parses every workflow via `Bun.YAML.parse` and enforces exact
 group ownership across `ci.yml`/`formal.yml`, SHA-pinned `uses:`, and no
 `continue-on-error` or disabled jobs, plus the release workflow's formal call
-and publish dependency. The `formal` gate runs Quint/TLC in OS
+and publish/containers dependencies. The `formal` gate runs Quint/TLC in OS
 temporary directories so no `_apalache-out/` or TLC scratch files land in the
 repository, and `release.assets` rejects Quint/JVM dependencies in runtime stages
 of `docker/*.Dockerfile`, `control/mix.exs`, and `daemon/go.mod`.
@@ -77,9 +78,9 @@ local/CI policy, the zero-JavaScript/zero-`npm` scan (tracked `.js`/`.mjs`/`.cjs
 files, `package.json` scripts, workflow `run:` steps, tooling sources, with
 `npm:` package aliases permitted), `dockerProblem` memoization, Windows
 `PATHEXT`/batch/timeout tree-kill, must-fail CI mutations across
-`ci.yml`/`formal.yml` (including a `release.yml` whose `publish` drops the formal
-call), `.qnt` LOC coverage, ITF canonicalization/host-path fixtures, the built-image
-tar scan with planted `java`/Quint fixtures, and the formal checks'
+`ci.yml`/`formal.yml` (including a `release.yml` whose `publish` or `containers`
+drops the formal call), `.qnt` LOC coverage, ITF canonicalization/host-path fixtures,
+the streaming built-image tar scan with planted `java`/Quint fixtures, and the formal checks'
 missing-toolchain fail-closed behavior (with no JVM required under `hygiene`).
 The harness uses Bun built-ins
 (`Bun.spawn`, `Bun.which`, `Bun.YAML.parse`, `Bun.file`) and root `typescript` +
