@@ -4,10 +4,17 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { test } from "bun:test";
 import { GROUPS } from "../check.ts";
-import { verifyCiParity, verifyParsedCi, verifyWorkflowActionPins } from "../lib/ci-parity.ts";
+import {
+  verifyCiParity,
+  verifyFormalWorkflow,
+  verifyParsedCi,
+  verifyWorkflowActionPins,
+  verifyWorkflowSet,
+} from "../lib/ci-parity.ts";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 const CI = readFileSync(path.join(ROOT, ".github", "workflows", "ci.yml"), "utf8");
+const FORMAL = readFileSync(path.join(ROOT, ".github", "workflows", "formal.yml"), "utf8");
 const RELEASE = readFileSync(path.join(ROOT, ".github", "workflows", "release.yml"), "utf8");
 const CHECKOUT_PIN = "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1";
 const UPLOAD_PIN = "actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9";
@@ -20,14 +27,90 @@ interface CiWorkflow {
   jobs: Record<string, CiJob>;
 }
 
-test("real ci.yml and release.yml map every job to one harness group and SHA-pin all actions", () => {
+test("real ci.yml and formal.yml own every harness group exactly once and SHA-pin all actions", () => {
   assert.deepEqual(verifyCiParity(CI, { groups: GROUPS }), []);
+  assert.deepEqual(verifyFormalWorkflow(FORMAL, { groups: GROUPS }), []);
+  assert.deepEqual(
+    verifyWorkflowSet(
+      {
+        "ci.yml": Bun.YAML.parse(CI),
+        "formal.yml": Bun.YAML.parse(FORMAL),
+        "release.yml": Bun.YAML.parse(RELEASE),
+      },
+      { groups: GROUPS },
+    ),
+    [],
+  );
   assert.deepEqual(verifyWorkflowActionPins("release.yml", Bun.YAML.parse(RELEASE)), []);
   const workflow = Bun.YAML.parse(CI) as CiWorkflow;
-  assert.deepEqual(Object.keys(workflow.jobs).sort(), Object.keys(GROUPS).sort());
+  assert.deepEqual(
+    Object.keys(workflow.jobs).sort(),
+    Object.keys(GROUPS).filter((group) => group !== "formal").sort(),
+  );
+  const formalWorkflow = Bun.YAML.parse(FORMAL) as CiWorkflow;
+  assert.deepEqual(Object.keys(formalWorkflow.jobs).sort(), ["formal"]);
   for (const [group, ids] of Object.entries(GROUPS)) {
     assert.ok(ids.length > 0, `group ${group} has no checks`);
   }
+});
+
+test("must-fail: ci-parity rejects a formal job added to ci.yml", () => {
+  const withFormal = Bun.YAML.parse(CI) as CiWorkflow;
+  const hygiene = withFormal.jobs.hygiene;
+  assert.ok(hygiene);
+  withFormal.jobs.formal = {
+    steps: [
+      { uses: CHECKOUT_PIN },
+      { run: "bun run .harness/check.ts --group formal" },
+    ],
+  };
+  const findings = verifyParsedCi(withFormal, { groups: GROUPS });
+  assert.ok(findings.some((finding) => finding.includes("ci.yml job formal belongs in formal.yml")));
+  const setFindings = verifyWorkflowSet(
+    { "ci.yml": withFormal, "formal.yml": Bun.YAML.parse(FORMAL), "release.yml": Bun.YAML.parse(RELEASE) },
+    { groups: GROUPS },
+  );
+  assert.ok(setFindings.some((finding) => finding.includes("ci.yml job formal belongs in formal.yml")));
+});
+
+test("must-fail: formal.yml must invoke the formal group and stay manual-only", () => {
+  const missingInvocation = FORMAL.replace("      - run: bun run .harness/check.ts --group formal\n", "");
+  assert.ok(
+    verifyFormalWorkflow(missingInvocation, { groups: GROUPS }).some((finding) =>
+      finding.includes("does not invoke bun run .harness/check.ts --group formal"),
+    ),
+  );
+  const withPush = FORMAL.replace("  workflow_call:\n", "  workflow_call:\n  push:\n");
+  assert.ok(
+    verifyFormalWorkflow(withPush, { groups: GROUPS }).some((finding) => finding.includes("forbidden trigger push")),
+  );
+  const withPullRequest = FORMAL.replace("  workflow_call:\n", "  workflow_call:\n  pull_request:\n");
+  assert.ok(
+    verifyFormalWorkflow(withPullRequest, { groups: GROUPS }).some((finding) =>
+      finding.includes("forbidden trigger pull_request"),
+    ),
+  );
+  const restated = FORMAL.replace(
+    "      - run: bun run .harness/check.ts --group formal\n",
+    "      - run: bun run .harness/check.ts --group formal\n      - run: go test ./...\n",
+  );
+  assert.ok(
+    verifyFormalWorkflow(restated, { groups: GROUPS }).some((finding) =>
+      finding.includes("restates an individual command: go test ./..."),
+    ),
+  );
+  const unpinnedJava = FORMAL.replace("actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880", "actions/setup-java@v6");
+  assert.ok(
+    verifyFormalWorkflow(unpinnedJava, { groups: GROUPS }).some((finding) =>
+      finding.includes("uses unpinned action: actions/setup-java@v6"),
+    ),
+  );
+  const continueOnError = FORMAL.replace("    timeout-minutes: 30\n", "    timeout-minutes: 30\n    continue-on-error: true\n");
+  assert.ok(
+    verifyFormalWorkflow(continueOnError, { groups: GROUPS }).some((finding) =>
+      finding.includes("sets continue-on-error"),
+    ),
+  );
 });
 
 test("mutations that weaken CI wiring or unpin actions fail the parity proof", () => {

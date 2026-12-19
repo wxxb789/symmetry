@@ -9,6 +9,7 @@ import containersChecks from "./checks/containers.ts";
 import contractsChecks from "./checks/contracts.ts";
 import controlChecks from "./checks/control.ts";
 import daemonChecks from "./checks/daemon.ts";
+import formalChecks from "./checks/formal.ts";
 import frontendChecks from "./checks/frontend.ts";
 import frontendCspChecks from "./checks/frontend-csp.ts";
 import hygieneChecks from "./checks/hygiene.ts";
@@ -22,6 +23,7 @@ const ROOT = path.dirname(path.dirname(REAL_SELF));
 const MODULES: readonly Check[][] = [
   controlChecks,
   daemonChecks,
+  formalChecks,
   containersChecks,
   contractsChecks,
   frontendChecks,

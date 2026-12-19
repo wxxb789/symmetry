@@ -14,6 +14,7 @@ passed because CI is unavailable locally.
 | `daemon/` | `bun run .harness/check.ts --group daemon` |
 | `contracts/spec/`, `contracts/generated/`, wire scanners, envelope types | `bun run .harness/check.ts --group contracts` (TypeSpec compile + drift check + raw scan + Draft 2020-12 parity with format assertions in Elixir `jsv`, Go `jsonschema/v6`, Bun/TS `Ajv2020` + zero-`eval` SPA validator parity) |
 | `frontend/` | `bun run .harness/check.ts --group frontend` |
+| `specs/quint/`, `specs/quint-must-fail/`, `.harness/lib/formal*.ts`, `.harness/checks/formal.ts`, `.github/workflows/formal.yml` | `bun run .harness/check.ts --group formal` (pinned Quint 0.35.0 + Temurin JDK 25: typecheck/test every spec, exhaustive TLC on the documented Run Fence bounds, seeded witnesses and ITF traces, seeded mutants, must-fail fixtures); `bun run .harness/check.ts --group release` when runtime images or workflows change; the formal group is manual (`workflow_dispatch`/`workflow_call`) and stays out of per-PR `ci.yml` |
 | `docker/`, `docker/solo/supervisor/`, `deploy/helm/`, `compose*.yaml`, `.github/workflows/`, `.env.production.example`, `.env.solo.example` | `bun run .harness/check.ts --group release`; `bun run .harness/check.ts --group hygiene` (Go formatting, typecheck); `bun run .harness/check.ts --group containers` when Docker is available |
 | docs only | link and command accuracy; no runtime suite is implied |
 

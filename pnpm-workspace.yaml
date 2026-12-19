@@ -9,3 +9,4 @@ overrides:
   "@typespec/openapi": 1.9.0
 allowBuilds:
   esbuild: false
+  protobufjs: false

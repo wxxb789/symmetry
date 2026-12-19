@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { readFileSync, readdirSync } from "node:fs";
 import { resolve } from "node:path";
 import { verifyWorkflowActionPins } from "../lib/ci-parity.ts";
 import { at, isRecord, records, strings, text } from "../lib/shape.ts";
@@ -8,6 +8,55 @@ import { assertCspPinsFrontend, TRAEFIK_IMAGE, TLS_MODES } from "./traefik-gatew
 export interface ReleaseAuditResult {
   failures: string[];
   summary: string;
+}
+
+export interface RuntimeToolchainInput {
+  dockerfiles: Record<string, string>;
+  mixExs: string;
+  goMod: string;
+}
+
+const RUNTIME_FORBIDDEN = /\b(?:quint|jvm|java|javac|jdk|jre|temurin|openjdk|apalache|tla2tools|tlc)\b|\.jar\b/i;
+
+interface DockerStage {
+  name: string;
+  lines: string[];
+}
+
+function dockerStages(dockerfile: string): DockerStage[] {
+  const stages: DockerStage[] = [];
+  let current: DockerStage | null = null;
+  const lines = dockerfile.split(/\r?\n/);
+  for (const line of lines) {
+    const from = /^\s*FROM\s+(.+)$/i.exec(line);
+    if (from) {
+      if (current) stages.push(current);
+      const alias = /\bAS\s+([A-Za-z0-9_.-]+)\s*$/i.exec(from[1] ?? "");
+      current = { name: alias?.[1] ?? `stage-${String(stages.length)}`, lines: [line] };
+    } else if (current) {
+      current.lines.push(line);
+    }
+  }
+  if (current) stages.push(current);
+  return stages;
+}
+
+export function auditRuntimeToolchain({ dockerfiles, mixExs, goMod }: RuntimeToolchainInput): string[] {
+  const failures: string[] = [];
+  for (const [file, dockerfile] of Object.entries(dockerfiles).sort(([a], [b]) => a.localeCompare(b))) {
+    const stages = dockerStages(dockerfile);
+    stages.forEach((stage, index) => {
+      const runtime = index === stages.length - 1 || /^runtime$/i.test(stage.name);
+      if (!runtime) return;
+      const match = RUNTIME_FORBIDDEN.exec(stage.lines.join("\n"));
+      if (match) failures.push(`${file} runtime stage ${stage.name} depends on ${match[0]}`);
+    });
+  }
+  const mixMatch = RUNTIME_FORBIDDEN.exec(mixExs);
+  if (mixMatch) failures.push(`control/mix.exs declares ${mixMatch[0]}`);
+  const goMatch = RUNTIME_FORBIDDEN.exec(goMod);
+  if (goMatch) failures.push(`daemon/go.mod declares ${goMatch[0]}`);
+  return failures;
 }
 
 export function auditRelease(repoRoot: string): ReleaseAuditResult {
@@ -504,9 +553,16 @@ export function auditRelease(repoRoot: string): ReleaseAuditResult {
     check(!/pglite/i.test(read(file)), `${file} must not reference PGlite; symmetry-solo runs real PostgreSQL 18`);
   }
 
+  const dockerfiles: Record<string, string> = {};
+  for (const name of readdirSync(resolve(repoRoot, "docker")).sort()) {
+    if (!/\.Dockerfile$/i.test(name)) continue;
+    dockerfiles[`docker/${name}`] = read(`docker/${name}`);
+  }
+  failures.push(...auditRuntimeToolchain({ dockerfiles, mixExs: read("control/mix.exs"), goMod: read("daemon/go.mod") }));
+
   return {
     failures,
-    summary: `release assets: OK (${composeVars.size} production compose vars, ${soloVars.size} solo compose vars, ${runtimeVars.size} runtime vars, ${targets.size} targets)`,
+    summary: `release assets: OK (${composeVars.size} production compose vars, ${soloVars.size} solo compose vars, ${runtimeVars.size} runtime vars, ${targets.size} targets, ${Object.keys(dockerfiles).length} runtime Dockerfiles clean)`,
   };
 }
 

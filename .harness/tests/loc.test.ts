@@ -126,6 +126,21 @@ test("countLines and isGuardedSourceFile handle boundary cases", () => {
   assert.equal(isGuardedSourceFile("e2e/daemon.Dockerfile"), true);
   assert.equal(isGuardedSourceFile("Dockerfile"), true);
   assert.equal(isGuardedSourceFile("docker/traefik/dynamic/policy.yaml"), true);
+  assert.equal(isGuardedSourceFile("specs/quint/run_fence.qnt"), true);
+  assert.equal(isGuardedSourceFile("specs/quint/fixtures/ignored.qnt"), false);
+});
+
+test("must-fail: a hand-written .qnt file over 1,000 LOC fails the LOC guard", async () => {
+  const check = locChecks[0];
+  assert.ok(check);
+  const oversized = await repositoryWith({
+    "specs/quint/too-big.qnt": linesOf(MAX_SOURCE_LOC + 1),
+    "specs/quint/ok.qnt": linesOf(MAX_SOURCE_LOC),
+  });
+  await assert.rejects(
+    async () => { await check.run(makeContext(oversized)); },
+    /specs\/quint\/too-big\.qnt: 1001 LOC \(limit 1000\)/,
+  );
 });
 
 test("must-fail: maintained Compose, CI, and Docker files > 1,000 LOC fail the guard", async () => {

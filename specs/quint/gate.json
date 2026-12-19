@@ -1,0 +1,218 @@
+{
+  "toolchain": {
+    "quintVersion": "0.35.0",
+    "javaMajor": 25,
+    "javaDistribution": "temurin",
+    "apalacheVersion": "0.62.4"
+  },
+  "specsDir": "specs/quint",
+  "safetySpec": "run_fence.qnt",
+  "witnessSpec": "run_fence_witnesses.qnt",
+  "witnessInit": "init_w",
+  "witnessStep": "step_w",
+  "bounds": {
+    "Instances": 2,
+    "RunIds": 2,
+    "MaxGeneration": 2,
+    "LeaseTtl": 10,
+    "TerminalGrace": 8,
+    "MaxClock": 19,
+    "MaxMailbox": 2,
+    "TerminalIds": 2,
+    "BodyStates": 2,
+    "CredentialKinds": 2,
+    "FenceFaults": 6
+  },
+  "invariants": [
+    "InvFenceMatch",
+    "InvSupersededNeverMutates",
+    "InvPhysicalAttemptsBounded",
+    "InvNonTerminalLiveLease",
+    "InvTerminalBeforeGrace",
+    "InvExactReplayStored",
+    "InvBodyConflict",
+    "InvSecondTerminalSettled",
+    "InvRevokedNeverMutates",
+    "InvGraceNeverNewWork"
+  ],
+  "witnesses": [
+    {
+      "name": "WitnessLeaseExpiryInGrace",
+      "seed": 13,
+      "maxSteps": 20,
+      "code": "witness_lease_expiry_in_grace",
+      "trace": "specs/quint/traces/lease-expiry-in-grace.itf.json"
+    },
+    {
+      "name": "WitnessTerminalGraceExpired",
+      "seed": 105,
+      "maxSteps": 20,
+      "code": "witness_terminal_grace_expired",
+      "trace": "specs/quint/traces/terminal-grace-expired.itf.json"
+    },
+    {
+      "name": "WitnessExactReplayAfterGrace",
+      "seed": 3552,
+      "maxSteps": 20,
+      "code": "witness_exact_replay_after_grace",
+      "trace": "specs/quint/traces/exact-replay-after-grace.itf.json"
+    },
+    {
+      "name": "WitnessIdempotencyConflict",
+      "seed": 8,
+      "maxSteps": 20,
+      "code": "witness_idempotency_conflict",
+      "trace": "specs/quint/traces/idempotency-conflict.itf.json"
+    },
+    {
+      "name": "WitnessSecondTerminalSettled",
+      "seed": 8,
+      "maxSteps": 20,
+      "code": "witness_terminal_already_settled",
+      "trace": "specs/quint/traces/second-terminal-settled.itf.json"
+    },
+    {
+      "name": "WitnessNonTerminalLeaseExpired",
+      "seed": 152,
+      "maxSteps": 20,
+      "code": "witness_non_terminal_lease_expired",
+      "trace": "specs/quint/traces/non-terminal-lease-expired.itf.json"
+    },
+    {
+      "name": "WitnessSupersededGeneration",
+      "seed": 2201,
+      "maxSteps": 20,
+      "code": "witness_superseded_generation",
+      "trace": "specs/quint/traces/superseded-generation.itf.json"
+    },
+    {
+      "name": "WitnessGenerationTwoRetry",
+      "seed": 13,
+      "maxSteps": 20,
+      "code": "witness_generation_two_retry",
+      "trace": "specs/quint/traces/generation-two-retry.itf.json"
+    },
+    {
+      "name": "WitnessRestartInstanceTokenReplay",
+      "seed": 1373,
+      "maxSteps": 20,
+      "code": "witness_restart_instance_token_replay",
+      "trace": "specs/quint/traces/restart-instance-token-replay.itf.json"
+    },
+    {
+      "name": "WitnessRevocationRejected",
+      "seed": 0,
+      "maxSteps": 20,
+      "code": "witness_revocation_rejected",
+      "trace": "specs/quint/traces/revocation-rejected.itf.json"
+    },
+    {
+      "name": "WitnessSupersededRuntimeEpoch",
+      "seed": 55,
+      "maxSteps": 20,
+      "code": "witness_superseded_runtime_epoch",
+      "trace": "specs/quint/traces/superseded-runtime-epoch.itf.json"
+    }
+  ],
+  "mutants": [
+    {
+      "id": "fence-match",
+      "invariant": "InvFenceMatch",
+      "anchor": "// mutant:fence-match",
+      "find": "and f.leaseToken == tokenFor(runId, r.generation) and\n    f.instanceId == instanceOf(runId) and generationEpochMatches(f, r)",
+      "replace": "and true and\n    f.instanceId == instanceOf(runId) and generationEpochMatches(f, r)",
+      "limits": { "timeLimitSeconds": 300, "memoryLimitMb": 8192 },
+      "fallback": { "seed": 13, "maxSteps": 20 }
+    },
+    {
+      "id": "superseded-generation",
+      "invariant": "InvSupersededNeverMutates",
+      "anchor": "// mutant:superseded-generation",
+      "find": "f.generation == r.generation and f.runtimeEpoch == r.runtimeEpoch",
+      "replace": "true and f.runtimeEpoch == r.runtimeEpoch",
+      "limits": { "timeLimitSeconds": 300, "memoryLimitMb": 8192 },
+      "fallback": { "seed": 2201, "maxSteps": 20 }
+    },
+    {
+      "id": "superseded-runtime-epoch",
+      "invariant": "InvSupersededNeverMutates",
+      "anchor": "// mutant:superseded-runtime-epoch",
+      "find": "f.generation == r.generation and f.runtimeEpoch == r.runtimeEpoch",
+      "replace": "f.generation == r.generation",
+      "limits": { "timeLimitSeconds": 300, "memoryLimitMb": 8192 },
+      "fallback": { "seed": 55, "maxSteps": 20 }
+    },
+    {
+      "id": "max-attempts",
+      "invariant": "InvPhysicalAttemptsBounded",
+      "anchor": "// mutant:max-attempts",
+      "find": "r.generation < MaxGeneration",
+      "replace": "true",
+      "limits": { "timeLimitSeconds": 300, "memoryLimitMb": 8192 },
+      "fallback": { "seed": 13, "maxSteps": 20 }
+    },
+    {
+      "id": "live-lease",
+      "invariant": "InvNonTerminalLiveLease",
+      "anchor": "// mutant:live-lease",
+      "find": "pure def liveLeaseAllows(r: Run, now: int): bool =\n    now <= leaseExpiry(r)",
+      "replace": "pure def liveLeaseAllows(r: Run, now: int): bool =\n    true",
+      "limits": { "timeLimitSeconds": 300, "memoryLimitMb": 8192 },
+      "fallback": { "seed": 152, "maxSteps": 20 }
+    },
+    {
+      "id": "terminal-window",
+      "invariant": "InvTerminalBeforeGrace",
+      "anchor": "// mutant:terminal-window",
+      "find": "pure def terminalWindowAllows(r: Run, now: int): bool =\n    now <= leaseDeadline(r)",
+      "replace": "pure def terminalWindowAllows(r: Run, now: int): bool =\n    true",
+      "limits": { "timeLimitSeconds": 300, "memoryLimitMb": 8192 },
+      "fallback": { "seed": 105, "maxSteps": 20 }
+    },
+    {
+      "id": "grace-new-work",
+      "invariant": "InvGraceNeverNewWork",
+      "anchor": "// mutant:grace-new-work",
+      "find": "pure def terminalWindowAllows(r: Run, now: int): bool =\n    now <= leaseDeadline(r)",
+      "replace": "pure def terminalWindowAllows(r: Run, now: int): bool =\n    now <= leaseDeadline(r) + 1",
+      "limits": { "timeLimitSeconds": 300, "memoryLimitMb": 8192 },
+      "fallback": { "seed": 105, "maxSteps": 20 }
+    },
+    {
+      "id": "exact-replay",
+      "invariant": "InvExactReplayStored",
+      "anchor": "// mutant:exact-replay",
+      "find": "r.terminalBodyDigest == digest",
+      "replace": "false",
+      "limits": { "timeLimitSeconds": 300, "memoryLimitMb": 8192 },
+      "fallback": { "seed": 3552, "maxSteps": 20 }
+    },
+    {
+      "id": "body-conflict",
+      "invariant": "InvBodyConflict",
+      "anchor": "// mutant:body-conflict",
+      "find": "r.terminalBodyDigest == digest",
+      "replace": "true",
+      "limits": { "timeLimitSeconds": 300, "memoryLimitMb": 8192 },
+      "fallback": { "seed": 8, "maxSteps": 20 }
+    },
+    {
+      "id": "second-terminal",
+      "invariant": "InvSecondTerminalSettled",
+      "anchor": "// mutant:second-terminal",
+      "find": "r.terminalTransitionId != \"\"",
+      "replace": "false",
+      "limits": { "timeLimitSeconds": 300, "memoryLimitMb": 8192 },
+      "fallback": { "seed": 8, "maxSteps": 20 }
+    },
+    {
+      "id": "revoked-credential",
+      "invariant": "InvRevokedNeverMutates",
+      "anchor": "// mutant:revoked-credential",
+      "find": "credentialIsRevoked(runId, r, cred, revokedInstances)",
+      "replace": "false",
+      "limits": { "timeLimitSeconds": 300, "memoryLimitMb": 8192 },
+      "fallback": { "seed": 0, "maxSteps": 20 }
+    }
+  ]
+}

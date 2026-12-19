@@ -25,6 +25,7 @@ export const SOURCE_EXTENSIONS: Readonly<Record<string, true>> = {
   ".py": true,
   ".rs": true,
   ".sql": true,
+  ".qnt": true,
 };
 
 export const GENERATED_PREFIXES: readonly string[] = [
