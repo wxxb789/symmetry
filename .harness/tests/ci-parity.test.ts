@@ -113,6 +113,41 @@ test("must-fail: formal.yml must invoke the formal group and stay manual-only", 
   );
 });
 
+test("must-fail: ci-parity rejects release.yml whose publish no longer needs the formal call", () => {
+  const workflows = {
+    "ci.yml": Bun.YAML.parse(CI),
+    "formal.yml": Bun.YAML.parse(FORMAL),
+    "release.yml": Bun.YAML.parse(RELEASE),
+  };
+  assert.deepEqual(verifyWorkflowSet(workflows, { groups: GROUPS }), []);
+  const missingNeed = Bun.YAML.parse(RELEASE) as {
+    jobs: Record<string, { needs?: unknown }>;
+  };
+  const publish = missingNeed.jobs.publish;
+  assert.ok(publish);
+  publish.needs = ["binaries", "containers"];
+  const needFindings = verifyWorkflowSet(
+    { ...workflows, "release.yml": missingNeed },
+    { groups: GROUPS },
+  );
+  assert.ok(
+    needFindings.some((finding) => finding.includes("publish job must need the formal workflow call")),
+    `expected a missing formal need finding, got ${JSON.stringify(needFindings)}`,
+  );
+  const missingCall = Bun.YAML.parse(RELEASE) as {
+    jobs: Record<string, unknown>;
+  };
+  delete missingCall.jobs.formal;
+  const callFindings = verifyWorkflowSet(
+    { ...workflows, "release.yml": missingCall },
+    { groups: GROUPS },
+  );
+  assert.ok(
+    callFindings.some((finding) => finding.includes("must call ./.github/workflows/formal.yml through workflow_call")),
+    `expected a missing formal workflow call finding, got ${JSON.stringify(callFindings)}`,
+  );
+});
+
 test("mutations that weaken CI wiring or unpin actions fail the parity proof", () => {
   const wrongGroup = CI.replace("--group hygiene", "--group release");
   assert.ok(verifyCiParity(wrongGroup, { groups: GROUPS }).some((finding) => finding.includes("invokes group release")));

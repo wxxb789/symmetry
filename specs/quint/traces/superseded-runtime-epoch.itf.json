@@ -30,6 +30,29 @@
         ]
       },
       "lastCode": "init",
+      "lastStep": {
+        "credentialKind": "",
+        "digest": "",
+        "error": "",
+        "fault": "",
+        "fence": {
+          "claimId": "",
+          "generation": {
+            "#bigint": "0"
+          },
+          "instanceId": "",
+          "leaseToken": "",
+          "runId": "",
+          "runtimeEpoch": {
+            "#bigint": "0"
+          }
+        },
+        "instanceId": "",
+        "outcome": "",
+        "runId": "",
+        "stepAction": "",
+        "tid": ""
+      },
       "mailbox": [],
       "revokedInstances": {
         "#set": []
@@ -118,6 +141,29 @@
         ]
       },
       "lastCode": "none",
+      "lastStep": {
+        "credentialKind": "instance_token",
+        "digest": "",
+        "error": "",
+        "fault": "",
+        "fence": {
+          "claimId": "",
+          "generation": {
+            "#bigint": "0"
+          },
+          "instanceId": "",
+          "leaseToken": "",
+          "runId": "",
+          "runtimeEpoch": {
+            "#bigint": "0"
+          }
+        },
+        "instanceId": "inst1",
+        "outcome": "accepted",
+        "runId": "r1",
+        "stepAction": "admit_next",
+        "tid": ""
+      },
       "mailbox": [],
       "revokedInstances": {
         "#set": []
@@ -206,6 +252,29 @@
         ]
       },
       "lastCode": "none",
+      "lastStep": {
+        "credentialKind": "",
+        "digest": "",
+        "error": "",
+        "fault": "",
+        "fence": {
+          "claimId": "",
+          "generation": {
+            "#bigint": "0"
+          },
+          "instanceId": "",
+          "leaseToken": "",
+          "runId": "",
+          "runtimeEpoch": {
+            "#bigint": "0"
+          }
+        },
+        "instanceId": "inst1",
+        "outcome": "accepted",
+        "runId": "r1",
+        "stepAction": "daemon_restart",
+        "tid": ""
+      },
       "mailbox": [],
       "revokedInstances": {
         "#set": []
@@ -294,6 +363,29 @@
         ]
       },
       "lastCode": "witness_superseded_runtime_epoch",
+      "lastStep": {
+        "credentialKind": "run_token",
+        "digest": "",
+        "error": "ownership_lost",
+        "fault": "",
+        "fence": {
+          "claimId": "c1a",
+          "generation": {
+            "#bigint": "1"
+          },
+          "instanceId": "inst1",
+          "leaseToken": "t1a",
+          "runId": "r1",
+          "runtimeEpoch": {
+            "#bigint": "0"
+          }
+        },
+        "instanceId": "inst1",
+        "outcome": "rejected",
+        "runId": "r1",
+        "stepAction": "progress",
+        "tid": ""
+      },
       "mailbox": [],
       "revokedInstances": {
         "#set": []
@@ -366,6 +458,7 @@
     "currentEpoch",
     "revokedInstances",
     "violations",
-    "lastCode"
+    "lastCode",
+    "lastStep"
   ]
 }

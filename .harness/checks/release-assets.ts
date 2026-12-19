@@ -1,6 +1,6 @@
 import { readFileSync, readdirSync } from "node:fs";
 import { resolve } from "node:path";
-import { verifyWorkflowActionPins } from "../lib/ci-parity.ts";
+import { verifyParsedReleaseFormalGate, verifyWorkflowActionPins } from "../lib/ci-parity.ts";
 import { at, isRecord, records, strings, text } from "../lib/shape.ts";
 import type { Check } from "../lib/types.ts";
 import { assertCspPinsFrontend, TRAEFIK_IMAGE, TLS_MODES } from "./traefik-gateway.ts";
@@ -207,6 +207,7 @@ export function auditRelease(repoRoot: string): ReleaseAuditResult {
 
   const release = parse(".github/workflows/release.yml");
   failures.push(...verifyWorkflowActionPins("release.yml", release));
+  failures.push(...verifyParsedReleaseFormalGate(release));
   const triggers = release.on;
   check(isRecord(triggers), "release.yml must declare on:");
   const triggerRecord = isRecord(triggers) ? triggers : {};

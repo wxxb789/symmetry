@@ -19,6 +19,10 @@ env:
   SOLO_IMAGE: ghcr.io/wxxb789/symmetry-solo
 
 jobs:
+  formal:
+    name: formal gate
+    uses: ./.github/workflows/formal.yml
+
   binaries:
     name: symmetryd (${{ matrix.goos }}/${{ matrix.goarch }})
     runs-on: ubuntu-latest
@@ -185,7 +189,7 @@ jobs:
   publish:
     name: publish GitHub Release
     if: github.event_name == 'push' && github.ref_type == 'tag'
-    needs: [binaries, containers]
+    needs: [binaries, containers, formal]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:

@@ -1,5 +1,8 @@
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import { dockerProblem } from "../lib/docker.ts";
+import { inspectImageTar } from "../lib/image-scan.ts";
 import { assertOk, MissingToolError } from "../lib/process.ts";
 import type { Check, HarnessContext } from "../lib/types.ts";
 import postgresTlsChecks from "./postgres-tls.ts";
@@ -58,6 +61,66 @@ const checks: Check[] = [
         "daemon image",
       );
       return { status: "PASS", detail: daemonImage(context) };
+    },
+  },
+  {
+    id: "containers.images-toolchain-free",
+    title: "built control, daemon and solo images contain no java binary and no Quint package",
+    group: "containers",
+    async run(context) {
+      const problem = await dockerProblem(context);
+      if (problem) return { status: "SKIP", detail: problem };
+      const images: Array<[string, string]> = [
+        ["control", controlImage(context)],
+        ["daemon", daemonImage(context)],
+        ["solo", context.env.SYMMETRY_SOLO_IMAGE ?? "symmetry-solo:ci"],
+      ];
+      const scratch = mkdtempSync(path.join(tmpdir(), "symmetry-image-scan-"));
+      try {
+        for (const [name, image] of images) {
+          const inspect = await context.run("docker", ["image", "inspect", image], {
+            cwd: context.root,
+            timeoutMs: 60000,
+          });
+          if (inspect.code !== 0) {
+            throw new Error(`${name} image ${image} is missing; build it before inspecting`);
+          }
+          const created = assertOk(
+            await context.run("docker", ["create", "--entrypoint", "/", image], { cwd: context.root, timeoutMs: 60000 }),
+            `create ${name} container`,
+          );
+          const container = created.stdout.trim().split(/\r?\n/).at(-1)?.trim() ?? "";
+          if (container === "") throw new Error(`docker create ${image} returned no container id`);
+          try {
+            const tarPath = path.join(scratch, `${name}.tar`);
+            assertOk(
+              await context.run("docker", ["export", "-o", tarPath, container], {
+                cwd: context.root,
+                timeoutMs: 300000,
+              }),
+              `export ${name} image`,
+            );
+            const violations = inspectImageTar(readFileSync(tarPath));
+            rmSync(tarPath, { force: true });
+            if (violations.length > 0) {
+              throw new Error(
+                `${name} image ${image} contains forbidden runtime toolchain: ` +
+                  violations.map((violation) => `${violation.kind} ${violation.path} (${violation.reason})`).join("; "),
+              );
+            }
+          } finally {
+            await context.run("docker", ["rm", "--force", container], { cwd: context.root, timeoutMs: 60000 }).catch(
+              () => undefined,
+            );
+          }
+        }
+      } finally {
+        rmSync(scratch, { recursive: true, force: true });
+      }
+      return {
+        status: "PASS",
+        detail: `${images.map(([name]) => name).join(", ")} images: no java binary, no @informalsystems/quint package`,
+      };
     },
   },
   {

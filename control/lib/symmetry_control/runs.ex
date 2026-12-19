@@ -43,6 +43,7 @@ defmodule SymmetryControl.Runs do
           | :terminal_already_settled
           | :terminal_grace_expired
           | :lease_expired
+          | :credential_revoked
 
   @spec settle_terminal(String.t(), String.t(), map(), Credential.t()) ::
           {:ok, {:accepted | :replayed, map()}} | {:error, settlement_error()}

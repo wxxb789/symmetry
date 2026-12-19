@@ -14,7 +14,8 @@ defmodule SymmetryControl.Execution.Fence do
   Cached preview chunks do not call the verifier.
 
   Every rejection rolls the caller's transaction back with a closed catalog code:
-  `:ownership_lost`, `:lease_expired`, `:terminal_grace_expired`, `:unauthorized`.
+  `:credential_revoked`, `:ownership_lost`, `:lease_expired`, `:terminal_grace_expired`,
+  `:unauthorized`.
   """
 
   import Ecto.Query
@@ -107,6 +108,7 @@ defmodule SymmetryControl.Execution.Fence do
     if run.instance_id != UUID.cast!(instance_id) do
       Repo.rollback(:unauthorized)
     end
+    if instance_revoked?(run.instance_id), do: Repo.rollback(:credential_revoked)
 
     lock_tail!(%__MODULE__{task: task, room: room, run: run})
   end
@@ -388,9 +390,23 @@ defmodule SymmetryControl.Execution.Fence do
   @doc "Raises the closed fence rejection when `credential` does not own `run`."
   @spec authorize_owner!(map(), Credential.t()) :: :ok
   def authorize_owner!(run, credential) do
+    if instance_revoked?(run.instance_id), do: Repo.rollback(:credential_revoked)
+
     case authorize_owner(run, credential) do
       :ok -> :ok
       {:error, reason} -> Repo.rollback(reason)
+    end
+  end
+
+  defp instance_revoked?(instance_id) do
+    case UUID.cast(instance_id) do
+      {:ok, uuid} ->
+        Repo.exists?(
+          from(i in "instances", where: i.id == type(^uuid, :binary_id) and not is_nil(i.revoked_at))
+        )
+
+      :error ->
+        true
     end
   end
 
