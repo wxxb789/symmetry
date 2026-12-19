@@ -1,0 +1,2038 @@
+{
+  "#meta": {
+    "format": "ITF",
+    "format-description": "https://apalache-mc.org/docs/adr/015adr-trace.html",
+    "source": "specs/quint/run_authority_witnesses.qnt",
+    "status": "observed"
+  },
+  "states": [
+    {
+      "#meta": {
+        "index": 0
+      },
+      "claims": {
+        "#map": [
+          [
+            "wt1",
+            {
+              "activeSwitchId": "",
+              "fencedUntilStopOfRunId": "",
+              "instanceId": "inst1",
+              "ownerFence": {
+                "claimId": "",
+                "generation": {
+                  "#bigint": "0"
+                },
+                "runtimeEpoch": {
+                  "#bigint": "0"
+                }
+              },
+              "ownerRunId": "",
+              "worktreeId": "wt1"
+            }
+          ]
+        ]
+      },
+      "clock": {
+        "#bigint": "0"
+      },
+      "currentEpoch": {
+        "#map": [
+          [
+            "inst1",
+            {
+              "#bigint": "0"
+            }
+          ],
+          [
+            "inst2",
+            {
+              "#bigint": "0"
+            }
+          ]
+        ]
+      },
+      "handoffs": {
+        "#map": [
+          [
+            "s1",
+            {
+              "durableStopReceipt": false,
+              "fromFence": {
+                "claimId": "",
+                "generation": {
+                  "#bigint": "0"
+                },
+                "runtimeEpoch": {
+                  "#bigint": "0"
+                }
+              },
+              "fromRunId": "",
+              "interrupted": false,
+              "state": "",
+              "stopProofGeneration": {
+                "#bigint": "0"
+              },
+              "stopProofWaitStopped": false,
+              "targetStarted": false
+            }
+          ],
+          [
+            "s2",
+            {
+              "durableStopReceipt": false,
+              "fromFence": {
+                "claimId": "",
+                "generation": {
+                  "#bigint": "0"
+                },
+                "runtimeEpoch": {
+                  "#bigint": "0"
+                }
+              },
+              "fromRunId": "",
+              "interrupted": false,
+              "state": "",
+              "stopProofGeneration": {
+                "#bigint": "0"
+              },
+              "stopProofWaitStopped": false,
+              "targetStarted": false
+            }
+          ]
+        ]
+      },
+      "heldClaims": {
+        "#map": [
+          [
+            "r1",
+            ""
+          ],
+          [
+            "r2",
+            ""
+          ],
+          [
+            "r3",
+            ""
+          ]
+        ]
+      },
+      "lastCode": "init",
+      "lastStep": {
+        "credentialKind": "",
+        "digest": "",
+        "error": "",
+        "fault": "",
+        "fence": {
+          "claimId": "",
+          "generation": {
+            "#bigint": "0"
+          },
+          "instanceId": "",
+          "leaseToken": "",
+          "runId": "",
+          "runtimeEpoch": {
+            "#bigint": "0"
+          }
+        },
+        "instanceId": "",
+        "outcome": "",
+        "proofGeneration": {
+          "#bigint": "0"
+        },
+        "proofKind": "",
+        "proofWaitStopped": false,
+        "runId": "",
+        "stepAction": "",
+        "switchId": "",
+        "switchOutcome": "",
+        "tid": "",
+        "toProfile": ""
+      },
+      "mailbox": [],
+      "pausingRunId": "",
+      "reservations": {
+        "#map": [
+          [
+            "wt1",
+            false
+          ]
+        ]
+      },
+      "revokedInstances": {
+        "#set": []
+      },
+      "runs": {
+        "#map": [
+          [
+            "r1",
+            {
+              "generation": {
+                "#bigint": "0"
+              },
+              "leaseExpiresAt": {
+                "#bigint": "0"
+              },
+              "phase": {
+                "tag": "Pending",
+                "value": {
+                  "#tup": []
+                }
+              },
+              "progressed": false,
+              "runtimeEpoch": {
+                "#bigint": "0"
+              },
+              "terminalBodyDigest": "",
+              "terminalSettledEpoch": {
+                "#bigint": "-1"
+              },
+              "terminalTransitionId": ""
+            }
+          ],
+          [
+            "r2",
+            {
+              "generation": {
+                "#bigint": "0"
+              },
+              "leaseExpiresAt": {
+                "#bigint": "0"
+              },
+              "phase": {
+                "tag": "Pending",
+                "value": {
+                  "#tup": []
+                }
+              },
+              "progressed": false,
+              "runtimeEpoch": {
+                "#bigint": "0"
+              },
+              "terminalBodyDigest": "",
+              "terminalSettledEpoch": {
+                "#bigint": "-1"
+              },
+              "terminalTransitionId": ""
+            }
+          ],
+          [
+            "r3",
+            {
+              "generation": {
+                "#bigint": "0"
+              },
+              "leaseExpiresAt": {
+                "#bigint": "0"
+              },
+              "phase": {
+                "tag": "Pending",
+                "value": {
+                  "#tup": []
+                }
+              },
+              "progressed": false,
+              "runtimeEpoch": {
+                "#bigint": "0"
+              },
+              "terminalBodyDigest": "",
+              "terminalSettledEpoch": {
+                "#bigint": "-1"
+              },
+              "terminalTransitionId": ""
+            }
+          ]
+        ]
+      },
+      "violations": {
+        "#set": []
+      },
+      "witnessLog": {
+        "#set": []
+      },
+      "witnessMode": "disconnect"
+    },
+    {
+      "#meta": {
+        "index": 1
+      },
+      "claims": {
+        "#map": [
+          [
+            "wt1",
+            {
+              "activeSwitchId": "",
+              "fencedUntilStopOfRunId": "",
+              "instanceId": "inst1",
+              "ownerFence": {
+                "claimId": "c1a",
+                "generation": {
+                  "#bigint": "1"
+                },
+                "runtimeEpoch": {
+                  "#bigint": "0"
+                }
+              },
+              "ownerRunId": "r1",
+              "worktreeId": "wt1"
+            }
+          ]
+        ]
+      },
+      "clock": {
+        "#bigint": "0"
+      },
+      "currentEpoch": {
+        "#map": [
+          [
+            "inst1",
+            {
+              "#bigint": "0"
+            }
+          ],
+          [
+            "inst2",
+            {
+              "#bigint": "0"
+            }
+          ]
+        ]
+      },
+      "handoffs": {
+        "#map": [
+          [
+            "s1",
+            {
+              "durableStopReceipt": false,
+              "fromFence": {
+                "claimId": "",
+                "generation": {
+                  "#bigint": "0"
+                },
+                "runtimeEpoch": {
+                  "#bigint": "0"
+                }
+              },
+              "fromRunId": "",
+              "interrupted": false,
+              "state": "",
+              "stopProofGeneration": {
+                "#bigint": "0"
+              },
+              "stopProofWaitStopped": false,
+              "targetStarted": false
+            }
+          ],
+          [
+            "s2",
+            {
+              "durableStopReceipt": false,
+              "fromFence": {
+                "claimId": "",
+                "generation": {
+                  "#bigint": "0"
+                },
+                "runtimeEpoch": {
+                  "#bigint": "0"
+                }
+              },
+              "fromRunId": "",
+              "interrupted": false,
+              "state": "",
+              "stopProofGeneration": {
+                "#bigint": "0"
+              },
+              "stopProofWaitStopped": false,
+              "targetStarted": false
+            }
+          ]
+        ]
+      },
+      "heldClaims": {
+        "#map": [
+          [
+            "r1",
+            "wt1"
+          ],
+          [
+            "r2",
+            ""
+          ],
+          [
+            "r3",
+            ""
+          ]
+        ]
+      },
+      "lastCode": "none",
+      "lastStep": {
+        "credentialKind": "instance_token",
+        "digest": "",
+        "error": "",
+        "fault": "",
+        "fence": {
+          "claimId": "",
+          "generation": {
+            "#bigint": "0"
+          },
+          "instanceId": "",
+          "leaseToken": "",
+          "runId": "",
+          "runtimeEpoch": {
+            "#bigint": "0"
+          }
+        },
+        "instanceId": "inst1",
+        "outcome": "accepted",
+        "proofGeneration": {
+          "#bigint": "0"
+        },
+        "proofKind": "",
+        "proofWaitStopped": false,
+        "runId": "r1",
+        "stepAction": "admit_writer",
+        "switchId": "",
+        "switchOutcome": "",
+        "tid": "",
+        "toProfile": ""
+      },
+      "mailbox": [],
+      "pausingRunId": "",
+      "reservations": {
+        "#map": [
+          [
+            "wt1",
+            false
+          ]
+        ]
+      },
+      "revokedInstances": {
+        "#set": []
+      },
+      "runs": {
+        "#map": [
+          [
+            "r1",
+            {
+              "generation": {
+                "#bigint": "1"
+              },
+              "leaseExpiresAt": {
+                "#bigint": "10"
+              },
+              "phase": {
+                "tag": "Active",
+                "value": {
+                  "#tup": []
+                }
+              },
+              "progressed": false,
+              "runtimeEpoch": {
+                "#bigint": "0"
+              },
+              "terminalBodyDigest": "",
+              "terminalSettledEpoch": {
+                "#bigint": "-1"
+              },
+              "terminalTransitionId": ""
+            }
+          ],
+          [
+            "r2",
+            {
+              "generation": {
+                "#bigint": "0"
+              },
+              "leaseExpiresAt": {
+                "#bigint": "0"
+              },
+              "phase": {
+                "tag": "Pending",
+                "value": {
+                  "#tup": []
+                }
+              },
+              "progressed": false,
+              "runtimeEpoch": {
+                "#bigint": "0"
+              },
+              "terminalBodyDigest": "",
+              "terminalSettledEpoch": {
+                "#bigint": "-1"
+              },
+              "terminalTransitionId": ""
+            }
+          ],
+          [
+            "r3",
+            {
+              "generation": {
+                "#bigint": "0"
+              },
+              "leaseExpiresAt": {
+                "#bigint": "0"
+              },
+              "phase": {
+                "tag": "Pending",
+                "value": {
+                  "#tup": []
+                }
+              },
+              "progressed": false,
+              "runtimeEpoch": {
+                "#bigint": "0"
+              },
+              "terminalBodyDigest": "",
+              "terminalSettledEpoch": {
+                "#bigint": "-1"
+              },
+              "terminalTransitionId": ""
+            }
+          ]
+        ]
+      },
+      "violations": {
+        "#set": []
+      },
+      "witnessLog": {
+        "#set": [
+          "admitted"
+        ]
+      },
+      "witnessMode": "disconnect"
+    },
+    {
+      "#meta": {
+        "index": 2
+      },
+      "claims": {
+        "#map": [
+          [
+            "wt1",
+            {
+              "activeSwitchId": "s1",
+              "fencedUntilStopOfRunId": "r1",
+              "instanceId": "inst1",
+              "ownerFence": {
+                "claimId": "c1a",
+                "generation": {
+                  "#bigint": "1"
+                },
+                "runtimeEpoch": {
+                  "#bigint": "0"
+                }
+              },
+              "ownerRunId": "r1",
+              "worktreeId": "wt1"
+            }
+          ]
+        ]
+      },
+      "clock": {
+        "#bigint": "0"
+      },
+      "currentEpoch": {
+        "#map": [
+          [
+            "inst1",
+            {
+              "#bigint": "0"
+            }
+          ],
+          [
+            "inst2",
+            {
+              "#bigint": "0"
+            }
+          ]
+        ]
+      },
+      "handoffs": {
+        "#map": [
+          [
+            "s1",
+            {
+              "durableStopReceipt": false,
+              "fromFence": {
+                "claimId": "c1a",
+                "generation": {
+                  "#bigint": "1"
+                },
+                "runtimeEpoch": {
+                  "#bigint": "0"
+                }
+              },
+              "fromRunId": "r1",
+              "interrupted": false,
+              "state": "pending",
+              "stopProofGeneration": {
+                "#bigint": "0"
+              },
+              "stopProofWaitStopped": false,
+              "targetStarted": false
+            }
+          ],
+          [
+            "s2",
+            {
+              "durableStopReceipt": false,
+              "fromFence": {
+                "claimId": "",
+                "generation": {
+                  "#bigint": "0"
+                },
+                "runtimeEpoch": {
+                  "#bigint": "0"
+                }
+              },
+              "fromRunId": "",
+              "interrupted": false,
+              "state": "",
+              "stopProofGeneration": {
+                "#bigint": "0"
+              },
+              "stopProofWaitStopped": false,
+              "targetStarted": false
+            }
+          ]
+        ]
+      },
+      "heldClaims": {
+        "#map": [
+          [
+            "r1",
+            "wt1"
+          ],
+          [
+            "r2",
+            ""
+          ],
+          [
+            "r3",
+            ""
+          ]
+        ]
+      },
+      "lastCode": "none",
+      "lastStep": {
+        "credentialKind": "",
+        "digest": "",
+        "error": "",
+        "fault": "",
+        "fence": {
+          "claimId": "",
+          "generation": {
+            "#bigint": "0"
+          },
+          "instanceId": "",
+          "leaseToken": "",
+          "runId": "",
+          "runtimeEpoch": {
+            "#bigint": "0"
+          }
+        },
+        "instanceId": "inst1",
+        "outcome": "accepted",
+        "proofGeneration": {
+          "#bigint": "0"
+        },
+        "proofKind": "",
+        "proofWaitStopped": false,
+        "runId": "r1",
+        "stepAction": "initiate_switch",
+        "switchId": "s1",
+        "switchOutcome": "",
+        "tid": "",
+        "toProfile": "claude_code"
+      },
+      "mailbox": [],
+      "pausingRunId": "",
+      "reservations": {
+        "#map": [
+          [
+            "wt1",
+            false
+          ]
+        ]
+      },
+      "revokedInstances": {
+        "#set": []
+      },
+      "runs": {
+        "#map": [
+          [
+            "r1",
+            {
+              "generation": {
+                "#bigint": "1"
+              },
+              "leaseExpiresAt": {
+                "#bigint": "10"
+              },
+              "phase": {
+                "tag": "Active",
+                "value": {
+                  "#tup": []
+                }
+              },
+              "progressed": false,
+              "runtimeEpoch": {
+                "#bigint": "0"
+              },
+              "terminalBodyDigest": "",
+              "terminalSettledEpoch": {
+                "#bigint": "-1"
+              },
+              "terminalTransitionId": ""
+            }
+          ],
+          [
+            "r2",
+            {
+              "generation": {
+                "#bigint": "0"
+              },
+              "leaseExpiresAt": {
+                "#bigint": "0"
+              },
+              "phase": {
+                "tag": "Pending",
+                "value": {
+                  "#tup": []
+                }
+              },
+              "progressed": false,
+              "runtimeEpoch": {
+                "#bigint": "0"
+              },
+              "terminalBodyDigest": "",
+              "terminalSettledEpoch": {
+                "#bigint": "-1"
+              },
+              "terminalTransitionId": ""
+            }
+          ],
+          [
+            "r3",
+            {
+              "generation": {
+                "#bigint": "0"
+              },
+              "leaseExpiresAt": {
+                "#bigint": "0"
+              },
+              "phase": {
+                "tag": "Pending",
+                "value": {
+                  "#tup": []
+                }
+              },
+              "progressed": false,
+              "runtimeEpoch": {
+                "#bigint": "0"
+              },
+              "terminalBodyDigest": "",
+              "terminalSettledEpoch": {
+                "#bigint": "-1"
+              },
+              "terminalTransitionId": ""
+            }
+          ]
+        ]
+      },
+      "violations": {
+        "#set": []
+      },
+      "witnessLog": {
+        "#set": [
+          "admitted",
+          "initiated"
+        ]
+      },
+      "witnessMode": "disconnect"
+    },
+    {
+      "#meta": {
+        "index": 3
+      },
+      "claims": {
+        "#map": [
+          [
+            "wt1",
+            {
+              "activeSwitchId": "s1",
+              "fencedUntilStopOfRunId": "r1",
+              "instanceId": "inst1",
+              "ownerFence": {
+                "claimId": "c1a",
+                "generation": {
+                  "#bigint": "1"
+                },
+                "runtimeEpoch": {
+                  "#bigint": "0"
+                }
+              },
+              "ownerRunId": "r1",
+              "worktreeId": "wt1"
+            }
+          ]
+        ]
+      },
+      "clock": {
+        "#bigint": "0"
+      },
+      "currentEpoch": {
+        "#map": [
+          [
+            "inst1",
+            {
+              "#bigint": "0"
+            }
+          ],
+          [
+            "inst2",
+            {
+              "#bigint": "0"
+            }
+          ]
+        ]
+      },
+      "handoffs": {
+        "#map": [
+          [
+            "s1",
+            {
+              "durableStopReceipt": false,
+              "fromFence": {
+                "claimId": "c1a",
+                "generation": {
+                  "#bigint": "1"
+                },
+                "runtimeEpoch": {
+                  "#bigint": "0"
+                }
+              },
+              "fromRunId": "r1",
+              "interrupted": false,
+              "state": "pending",
+              "stopProofGeneration": {
+                "#bigint": "0"
+              },
+              "stopProofWaitStopped": false,
+              "targetStarted": false
+            }
+          ],
+          [
+            "s2",
+            {
+              "durableStopReceipt": false,
+              "fromFence": {
+                "claimId": "",
+                "generation": {
+                  "#bigint": "0"
+                },
+                "runtimeEpoch": {
+                  "#bigint": "0"
+                }
+              },
+              "fromRunId": "",
+              "interrupted": false,
+              "state": "",
+              "stopProofGeneration": {
+                "#bigint": "0"
+              },
+              "stopProofWaitStopped": false,
+              "targetStarted": false
+            }
+          ]
+        ]
+      },
+      "heldClaims": {
+        "#map": [
+          [
+            "r1",
+            "wt1"
+          ],
+          [
+            "r2",
+            ""
+          ],
+          [
+            "r3",
+            ""
+          ]
+        ]
+      },
+      "lastCode": "none",
+      "lastStep": {
+        "credentialKind": "",
+        "digest": "",
+        "error": "stop_not_proven",
+        "fault": "",
+        "fence": {
+          "claimId": "",
+          "generation": {
+            "#bigint": "0"
+          },
+          "instanceId": "",
+          "leaseToken": "",
+          "runId": "",
+          "runtimeEpoch": {
+            "#bigint": "0"
+          }
+        },
+        "instanceId": "inst1",
+        "outcome": "rejected",
+        "proofGeneration": {
+          "#bigint": "0"
+        },
+        "proofKind": "",
+        "proofWaitStopped": false,
+        "runId": "r1",
+        "stepAction": "complete_switch",
+        "switchId": "s1",
+        "switchOutcome": "completed",
+        "tid": "",
+        "toProfile": ""
+      },
+      "mailbox": [],
+      "pausingRunId": "",
+      "reservations": {
+        "#map": [
+          [
+            "wt1",
+            false
+          ]
+        ]
+      },
+      "revokedInstances": {
+        "#set": []
+      },
+      "runs": {
+        "#map": [
+          [
+            "r1",
+            {
+              "generation": {
+                "#bigint": "1"
+              },
+              "leaseExpiresAt": {
+                "#bigint": "10"
+              },
+              "phase": {
+                "tag": "Active",
+                "value": {
+                  "#tup": []
+                }
+              },
+              "progressed": false,
+              "runtimeEpoch": {
+                "#bigint": "0"
+              },
+              "terminalBodyDigest": "",
+              "terminalSettledEpoch": {
+                "#bigint": "-1"
+              },
+              "terminalTransitionId": ""
+            }
+          ],
+          [
+            "r2",
+            {
+              "generation": {
+                "#bigint": "0"
+              },
+              "leaseExpiresAt": {
+                "#bigint": "0"
+              },
+              "phase": {
+                "tag": "Pending",
+                "value": {
+                  "#tup": []
+                }
+              },
+              "progressed": false,
+              "runtimeEpoch": {
+                "#bigint": "0"
+              },
+              "terminalBodyDigest": "",
+              "terminalSettledEpoch": {
+                "#bigint": "-1"
+              },
+              "terminalTransitionId": ""
+            }
+          ],
+          [
+            "r3",
+            {
+              "generation": {
+                "#bigint": "0"
+              },
+              "leaseExpiresAt": {
+                "#bigint": "0"
+              },
+              "phase": {
+                "tag": "Pending",
+                "value": {
+                  "#tup": []
+                }
+              },
+              "progressed": false,
+              "runtimeEpoch": {
+                "#bigint": "0"
+              },
+              "terminalBodyDigest": "",
+              "terminalSettledEpoch": {
+                "#bigint": "-1"
+              },
+              "terminalTransitionId": ""
+            }
+          ]
+        ]
+      },
+      "violations": {
+        "#set": []
+      },
+      "witnessLog": {
+        "#set": [
+          "admitted",
+          "initiated",
+          "premature"
+        ]
+      },
+      "witnessMode": "disconnect"
+    },
+    {
+      "#meta": {
+        "index": 4
+      },
+      "claims": {
+        "#map": [
+          [
+            "wt1",
+            {
+              "activeSwitchId": "s1",
+              "fencedUntilStopOfRunId": "r1",
+              "instanceId": "inst1",
+              "ownerFence": {
+                "claimId": "c1a",
+                "generation": {
+                  "#bigint": "1"
+                },
+                "runtimeEpoch": {
+                  "#bigint": "0"
+                }
+              },
+              "ownerRunId": "r1",
+              "worktreeId": "wt1"
+            }
+          ]
+        ]
+      },
+      "clock": {
+        "#bigint": "0"
+      },
+      "currentEpoch": {
+        "#map": [
+          [
+            "inst1",
+            {
+              "#bigint": "0"
+            }
+          ],
+          [
+            "inst2",
+            {
+              "#bigint": "0"
+            }
+          ]
+        ]
+      },
+      "handoffs": {
+        "#map": [
+          [
+            "s1",
+            {
+              "durableStopReceipt": false,
+              "fromFence": {
+                "claimId": "c1a",
+                "generation": {
+                  "#bigint": "1"
+                },
+                "runtimeEpoch": {
+                  "#bigint": "0"
+                }
+              },
+              "fromRunId": "r1",
+              "interrupted": true,
+              "state": "pending",
+              "stopProofGeneration": {
+                "#bigint": "0"
+              },
+              "stopProofWaitStopped": false,
+              "targetStarted": false
+            }
+          ],
+          [
+            "s2",
+            {
+              "durableStopReceipt": false,
+              "fromFence": {
+                "claimId": "",
+                "generation": {
+                  "#bigint": "0"
+                },
+                "runtimeEpoch": {
+                  "#bigint": "0"
+                }
+              },
+              "fromRunId": "",
+              "interrupted": false,
+              "state": "",
+              "stopProofGeneration": {
+                "#bigint": "0"
+              },
+              "stopProofWaitStopped": false,
+              "targetStarted": false
+            }
+          ]
+        ]
+      },
+      "heldClaims": {
+        "#map": [
+          [
+            "r1",
+            "wt1"
+          ],
+          [
+            "r2",
+            ""
+          ],
+          [
+            "r3",
+            ""
+          ]
+        ]
+      },
+      "lastCode": "none",
+      "lastStep": {
+        "credentialKind": "",
+        "digest": "",
+        "error": "",
+        "fault": "",
+        "fence": {
+          "claimId": "",
+          "generation": {
+            "#bigint": "0"
+          },
+          "instanceId": "",
+          "leaseToken": "",
+          "runId": "",
+          "runtimeEpoch": {
+            "#bigint": "0"
+          }
+        },
+        "instanceId": "inst1",
+        "outcome": "accepted",
+        "proofGeneration": {
+          "#bigint": "0"
+        },
+        "proofKind": "",
+        "proofWaitStopped": false,
+        "runId": "r1",
+        "stepAction": "switch_disconnect",
+        "switchId": "s1",
+        "switchOutcome": "",
+        "tid": "",
+        "toProfile": ""
+      },
+      "mailbox": [],
+      "pausingRunId": "",
+      "reservations": {
+        "#map": [
+          [
+            "wt1",
+            false
+          ]
+        ]
+      },
+      "revokedInstances": {
+        "#set": []
+      },
+      "runs": {
+        "#map": [
+          [
+            "r1",
+            {
+              "generation": {
+                "#bigint": "1"
+              },
+              "leaseExpiresAt": {
+                "#bigint": "10"
+              },
+              "phase": {
+                "tag": "Active",
+                "value": {
+                  "#tup": []
+                }
+              },
+              "progressed": false,
+              "runtimeEpoch": {
+                "#bigint": "0"
+              },
+              "terminalBodyDigest": "",
+              "terminalSettledEpoch": {
+                "#bigint": "-1"
+              },
+              "terminalTransitionId": ""
+            }
+          ],
+          [
+            "r2",
+            {
+              "generation": {
+                "#bigint": "0"
+              },
+              "leaseExpiresAt": {
+                "#bigint": "0"
+              },
+              "phase": {
+                "tag": "Pending",
+                "value": {
+                  "#tup": []
+                }
+              },
+              "progressed": false,
+              "runtimeEpoch": {
+                "#bigint": "0"
+              },
+              "terminalBodyDigest": "",
+              "terminalSettledEpoch": {
+                "#bigint": "-1"
+              },
+              "terminalTransitionId": ""
+            }
+          ],
+          [
+            "r3",
+            {
+              "generation": {
+                "#bigint": "0"
+              },
+              "leaseExpiresAt": {
+                "#bigint": "0"
+              },
+              "phase": {
+                "tag": "Pending",
+                "value": {
+                  "#tup": []
+                }
+              },
+              "progressed": false,
+              "runtimeEpoch": {
+                "#bigint": "0"
+              },
+              "terminalBodyDigest": "",
+              "terminalSettledEpoch": {
+                "#bigint": "-1"
+              },
+              "terminalTransitionId": ""
+            }
+          ]
+        ]
+      },
+      "violations": {
+        "#set": []
+      },
+      "witnessLog": {
+        "#set": [
+          "admitted",
+          "disconnected",
+          "initiated",
+          "premature"
+        ]
+      },
+      "witnessMode": "disconnect"
+    },
+    {
+      "#meta": {
+        "index": 5
+      },
+      "claims": {
+        "#map": [
+          [
+            "wt1",
+            {
+              "activeSwitchId": "s1",
+              "fencedUntilStopOfRunId": "r1",
+              "instanceId": "inst1",
+              "ownerFence": {
+                "claimId": "c1a",
+                "generation": {
+                  "#bigint": "1"
+                },
+                "runtimeEpoch": {
+                  "#bigint": "0"
+                }
+              },
+              "ownerRunId": "r1",
+              "worktreeId": "wt1"
+            }
+          ]
+        ]
+      },
+      "clock": {
+        "#bigint": "0"
+      },
+      "currentEpoch": {
+        "#map": [
+          [
+            "inst1",
+            {
+              "#bigint": "0"
+            }
+          ],
+          [
+            "inst2",
+            {
+              "#bigint": "0"
+            }
+          ]
+        ]
+      },
+      "handoffs": {
+        "#map": [
+          [
+            "s1",
+            {
+              "durableStopReceipt": false,
+              "fromFence": {
+                "claimId": "c1a",
+                "generation": {
+                  "#bigint": "1"
+                },
+                "runtimeEpoch": {
+                  "#bigint": "0"
+                }
+              },
+              "fromRunId": "r1",
+              "interrupted": true,
+              "state": "pending",
+              "stopProofGeneration": {
+                "#bigint": "0"
+              },
+              "stopProofWaitStopped": false,
+              "targetStarted": false
+            }
+          ],
+          [
+            "s2",
+            {
+              "durableStopReceipt": false,
+              "fromFence": {
+                "claimId": "",
+                "generation": {
+                  "#bigint": "0"
+                },
+                "runtimeEpoch": {
+                  "#bigint": "0"
+                }
+              },
+              "fromRunId": "",
+              "interrupted": false,
+              "state": "",
+              "stopProofGeneration": {
+                "#bigint": "0"
+              },
+              "stopProofWaitStopped": false,
+              "targetStarted": false
+            }
+          ]
+        ]
+      },
+      "heldClaims": {
+        "#map": [
+          [
+            "r1",
+            "wt1"
+          ],
+          [
+            "r2",
+            ""
+          ],
+          [
+            "r3",
+            ""
+          ]
+        ]
+      },
+      "lastCode": "none",
+      "lastStep": {
+        "credentialKind": "instance_token",
+        "digest": "",
+        "error": "switch_in_progress",
+        "fault": "",
+        "fence": {
+          "claimId": "",
+          "generation": {
+            "#bigint": "0"
+          },
+          "instanceId": "",
+          "leaseToken": "",
+          "runId": "",
+          "runtimeEpoch": {
+            "#bigint": "0"
+          }
+        },
+        "instanceId": "inst1",
+        "outcome": "rejected",
+        "proofGeneration": {
+          "#bigint": "0"
+        },
+        "proofKind": "",
+        "proofWaitStopped": false,
+        "runId": "r2",
+        "stepAction": "admit_writer",
+        "switchId": "",
+        "switchOutcome": "",
+        "tid": "",
+        "toProfile": ""
+      },
+      "mailbox": [],
+      "pausingRunId": "",
+      "reservations": {
+        "#map": [
+          [
+            "wt1",
+            false
+          ]
+        ]
+      },
+      "revokedInstances": {
+        "#set": []
+      },
+      "runs": {
+        "#map": [
+          [
+            "r1",
+            {
+              "generation": {
+                "#bigint": "1"
+              },
+              "leaseExpiresAt": {
+                "#bigint": "10"
+              },
+              "phase": {
+                "tag": "Active",
+                "value": {
+                  "#tup": []
+                }
+              },
+              "progressed": false,
+              "runtimeEpoch": {
+                "#bigint": "0"
+              },
+              "terminalBodyDigest": "",
+              "terminalSettledEpoch": {
+                "#bigint": "-1"
+              },
+              "terminalTransitionId": ""
+            }
+          ],
+          [
+            "r2",
+            {
+              "generation": {
+                "#bigint": "0"
+              },
+              "leaseExpiresAt": {
+                "#bigint": "0"
+              },
+              "phase": {
+                "tag": "Pending",
+                "value": {
+                  "#tup": []
+                }
+              },
+              "progressed": false,
+              "runtimeEpoch": {
+                "#bigint": "0"
+              },
+              "terminalBodyDigest": "",
+              "terminalSettledEpoch": {
+                "#bigint": "-1"
+              },
+              "terminalTransitionId": ""
+            }
+          ],
+          [
+            "r3",
+            {
+              "generation": {
+                "#bigint": "0"
+              },
+              "leaseExpiresAt": {
+                "#bigint": "0"
+              },
+              "phase": {
+                "tag": "Pending",
+                "value": {
+                  "#tup": []
+                }
+              },
+              "progressed": false,
+              "runtimeEpoch": {
+                "#bigint": "0"
+              },
+              "terminalBodyDigest": "",
+              "terminalSettledEpoch": {
+                "#bigint": "-1"
+              },
+              "terminalTransitionId": ""
+            }
+          ]
+        ]
+      },
+      "violations": {
+        "#set": []
+      },
+      "witnessLog": {
+        "#set": [
+          "admitted",
+          "disconnected",
+          "initiated",
+          "premature",
+          "r2_rejected"
+        ]
+      },
+      "witnessMode": "disconnect"
+    },
+    {
+      "#meta": {
+        "index": 6
+      },
+      "claims": {
+        "#map": [
+          [
+            "wt1",
+            {
+              "activeSwitchId": "s1",
+              "fencedUntilStopOfRunId": "r1",
+              "instanceId": "inst1",
+              "ownerFence": {
+                "claimId": "c1a",
+                "generation": {
+                  "#bigint": "1"
+                },
+                "runtimeEpoch": {
+                  "#bigint": "0"
+                }
+              },
+              "ownerRunId": "r1",
+              "worktreeId": "wt1"
+            }
+          ]
+        ]
+      },
+      "clock": {
+        "#bigint": "0"
+      },
+      "currentEpoch": {
+        "#map": [
+          [
+            "inst1",
+            {
+              "#bigint": "0"
+            }
+          ],
+          [
+            "inst2",
+            {
+              "#bigint": "0"
+            }
+          ]
+        ]
+      },
+      "handoffs": {
+        "#map": [
+          [
+            "s1",
+            {
+              "durableStopReceipt": false,
+              "fromFence": {
+                "claimId": "c1a",
+                "generation": {
+                  "#bigint": "1"
+                },
+                "runtimeEpoch": {
+                  "#bigint": "0"
+                }
+              },
+              "fromRunId": "r1",
+              "interrupted": true,
+              "state": "pending",
+              "stopProofGeneration": {
+                "#bigint": "0"
+              },
+              "stopProofWaitStopped": false,
+              "targetStarted": false
+            }
+          ],
+          [
+            "s2",
+            {
+              "durableStopReceipt": false,
+              "fromFence": {
+                "claimId": "",
+                "generation": {
+                  "#bigint": "0"
+                },
+                "runtimeEpoch": {
+                  "#bigint": "0"
+                }
+              },
+              "fromRunId": "",
+              "interrupted": false,
+              "state": "",
+              "stopProofGeneration": {
+                "#bigint": "0"
+              },
+              "stopProofWaitStopped": false,
+              "targetStarted": false
+            }
+          ]
+        ]
+      },
+      "heldClaims": {
+        "#map": [
+          [
+            "r1",
+            "wt1"
+          ],
+          [
+            "r2",
+            ""
+          ],
+          [
+            "r3",
+            ""
+          ]
+        ]
+      },
+      "lastCode": "none",
+      "lastStep": {
+        "credentialKind": "",
+        "digest": "",
+        "error": "switch_already_active",
+        "fault": "",
+        "fence": {
+          "claimId": "",
+          "generation": {
+            "#bigint": "0"
+          },
+          "instanceId": "",
+          "leaseToken": "",
+          "runId": "",
+          "runtimeEpoch": {
+            "#bigint": "0"
+          }
+        },
+        "instanceId": "inst1",
+        "outcome": "rejected",
+        "proofGeneration": {
+          "#bigint": "0"
+        },
+        "proofKind": "",
+        "proofWaitStopped": false,
+        "runId": "r1",
+        "stepAction": "initiate_switch",
+        "switchId": "s2",
+        "switchOutcome": "",
+        "tid": "",
+        "toProfile": "codex"
+      },
+      "mailbox": [],
+      "pausingRunId": "",
+      "reservations": {
+        "#map": [
+          [
+            "wt1",
+            false
+          ]
+        ]
+      },
+      "revokedInstances": {
+        "#set": []
+      },
+      "runs": {
+        "#map": [
+          [
+            "r1",
+            {
+              "generation": {
+                "#bigint": "1"
+              },
+              "leaseExpiresAt": {
+                "#bigint": "10"
+              },
+              "phase": {
+                "tag": "Active",
+                "value": {
+                  "#tup": []
+                }
+              },
+              "progressed": false,
+              "runtimeEpoch": {
+                "#bigint": "0"
+              },
+              "terminalBodyDigest": "",
+              "terminalSettledEpoch": {
+                "#bigint": "-1"
+              },
+              "terminalTransitionId": ""
+            }
+          ],
+          [
+            "r2",
+            {
+              "generation": {
+                "#bigint": "0"
+              },
+              "leaseExpiresAt": {
+                "#bigint": "0"
+              },
+              "phase": {
+                "tag": "Pending",
+                "value": {
+                  "#tup": []
+                }
+              },
+              "progressed": false,
+              "runtimeEpoch": {
+                "#bigint": "0"
+              },
+              "terminalBodyDigest": "",
+              "terminalSettledEpoch": {
+                "#bigint": "-1"
+              },
+              "terminalTransitionId": ""
+            }
+          ],
+          [
+            "r3",
+            {
+              "generation": {
+                "#bigint": "0"
+              },
+              "leaseExpiresAt": {
+                "#bigint": "0"
+              },
+              "phase": {
+                "tag": "Pending",
+                "value": {
+                  "#tup": []
+                }
+              },
+              "progressed": false,
+              "runtimeEpoch": {
+                "#bigint": "0"
+              },
+              "terminalBodyDigest": "",
+              "terminalSettledEpoch": {
+                "#bigint": "-1"
+              },
+              "terminalTransitionId": ""
+            }
+          ]
+        ]
+      },
+      "violations": {
+        "#set": []
+      },
+      "witnessLog": {
+        "#set": [
+          "admitted",
+          "disconnected",
+          "initiated",
+          "premature",
+          "r2_rejected",
+          "s2_attempt"
+        ]
+      },
+      "witnessMode": "disconnect"
+    },
+    {
+      "#meta": {
+        "index": 7
+      },
+      "claims": {
+        "#map": [
+          [
+            "wt1",
+            {
+              "activeSwitchId": "s1",
+              "fencedUntilStopOfRunId": "r1",
+              "instanceId": "inst1",
+              "ownerFence": {
+                "claimId": "c1a",
+                "generation": {
+                  "#bigint": "1"
+                },
+                "runtimeEpoch": {
+                  "#bigint": "0"
+                }
+              },
+              "ownerRunId": "r1",
+              "worktreeId": "wt1"
+            }
+          ]
+        ]
+      },
+      "clock": {
+        "#bigint": "0"
+      },
+      "currentEpoch": {
+        "#map": [
+          [
+            "inst1",
+            {
+              "#bigint": "0"
+            }
+          ],
+          [
+            "inst2",
+            {
+              "#bigint": "0"
+            }
+          ]
+        ]
+      },
+      "handoffs": {
+        "#map": [
+          [
+            "s1",
+            {
+              "durableStopReceipt": false,
+              "fromFence": {
+                "claimId": "c1a",
+                "generation": {
+                  "#bigint": "1"
+                },
+                "runtimeEpoch": {
+                  "#bigint": "0"
+                }
+              },
+              "fromRunId": "r1",
+              "interrupted": true,
+              "state": "pending",
+              "stopProofGeneration": {
+                "#bigint": "0"
+              },
+              "stopProofWaitStopped": false,
+              "targetStarted": false
+            }
+          ],
+          [
+            "s2",
+            {
+              "durableStopReceipt": false,
+              "fromFence": {
+                "claimId": "",
+                "generation": {
+                  "#bigint": "0"
+                },
+                "runtimeEpoch": {
+                  "#bigint": "0"
+                }
+              },
+              "fromRunId": "",
+              "interrupted": false,
+              "state": "",
+              "stopProofGeneration": {
+                "#bigint": "0"
+              },
+              "stopProofWaitStopped": false,
+              "targetStarted": false
+            }
+          ]
+        ]
+      },
+      "heldClaims": {
+        "#map": [
+          [
+            "r1",
+            "wt1"
+          ],
+          [
+            "r2",
+            ""
+          ],
+          [
+            "r3",
+            ""
+          ]
+        ]
+      },
+      "lastCode": "witness_switch_blocked_across_disconnect",
+      "lastStep": {
+        "credentialKind": "",
+        "digest": "",
+        "error": "",
+        "fault": "",
+        "fence": {
+          "claimId": "",
+          "generation": {
+            "#bigint": "0"
+          },
+          "instanceId": "",
+          "leaseToken": "",
+          "runId": "",
+          "runtimeEpoch": {
+            "#bigint": "0"
+          }
+        },
+        "instanceId": "inst1",
+        "outcome": "accepted",
+        "proofGeneration": {
+          "#bigint": "0"
+        },
+        "proofKind": "",
+        "proofWaitStopped": false,
+        "runId": "r1",
+        "stepAction": "switch_timeout",
+        "switchId": "s1",
+        "switchOutcome": "",
+        "tid": "",
+        "toProfile": ""
+      },
+      "mailbox": [],
+      "pausingRunId": "",
+      "reservations": {
+        "#map": [
+          [
+            "wt1",
+            false
+          ]
+        ]
+      },
+      "revokedInstances": {
+        "#set": []
+      },
+      "runs": {
+        "#map": [
+          [
+            "r1",
+            {
+              "generation": {
+                "#bigint": "1"
+              },
+              "leaseExpiresAt": {
+                "#bigint": "10"
+              },
+              "phase": {
+                "tag": "Active",
+                "value": {
+                  "#tup": []
+                }
+              },
+              "progressed": false,
+              "runtimeEpoch": {
+                "#bigint": "0"
+              },
+              "terminalBodyDigest": "",
+              "terminalSettledEpoch": {
+                "#bigint": "-1"
+              },
+              "terminalTransitionId": ""
+            }
+          ],
+          [
+            "r2",
+            {
+              "generation": {
+                "#bigint": "0"
+              },
+              "leaseExpiresAt": {
+                "#bigint": "0"
+              },
+              "phase": {
+                "tag": "Pending",
+                "value": {
+                  "#tup": []
+                }
+              },
+              "progressed": false,
+              "runtimeEpoch": {
+                "#bigint": "0"
+              },
+              "terminalBodyDigest": "",
+              "terminalSettledEpoch": {
+                "#bigint": "-1"
+              },
+              "terminalTransitionId": ""
+            }
+          ],
+          [
+            "r3",
+            {
+              "generation": {
+                "#bigint": "0"
+              },
+              "leaseExpiresAt": {
+                "#bigint": "0"
+              },
+              "phase": {
+                "tag": "Pending",
+                "value": {
+                  "#tup": []
+                }
+              },
+              "progressed": false,
+              "runtimeEpoch": {
+                "#bigint": "0"
+              },
+              "terminalBodyDigest": "",
+              "terminalSettledEpoch": {
+                "#bigint": "-1"
+              },
+              "terminalTransitionId": ""
+            }
+          ]
+        ]
+      },
+      "violations": {
+        "#set": []
+      },
+      "witnessLog": {
+        "#set": [
+          "admitted",
+          "disconnected",
+          "done",
+          "initiated",
+          "premature",
+          "r2_rejected",
+          "s2_attempt"
+        ]
+      },
+      "witnessMode": "disconnect"
+    }
+  ],
+  "vars": [
+    "handoffs",
+    "witnessMode",
+    "heldClaims",
+    "pausingRunId",
+    "clock",
+    "currentEpoch",
+    "revokedInstances",
+    "runs",
+    "witnessLog",
+    "violations",
+    "mailbox",
+    "lastCode",
+    "reservations",
+    "lastStep",
+    "claims"
+  ]
+}

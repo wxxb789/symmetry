@@ -4,6 +4,7 @@ defmodule SymmetryControl.RunFenceConformanceMustFailTest do
   alias SymmetryControl.RunFenceConformanceTest, as: Replay
 
   @trace_path Path.expand("../../specs/quint/traces/superseded-generation.itf.json", __DIR__)
+  @writer_trace_path Path.expand("../../specs/quint/traces/writer-contention-readers-proceed.itf.json", __DIR__)
 
   defp load_document, do: Replay.decode_trace!(File.read!(@trace_path))
 
@@ -56,6 +57,22 @@ defmodule SymmetryControl.RunFenceConformanceMustFailTest do
   test "must-fail: an empty trace set fails closed" do
     error = assert_raise RuntimeError, fn -> Replay.replay_traces!([]) end
     assert error.message =~ "empty"
+  end
+
+  test "must-fail: altering one recorded Writer Lock error code fails at exactly that step" do
+    document = Jason.decode!(File.read!(@writer_trace_path))
+    step = Enum.find_index(document["states"], fn state -> get_in(state, ["lastStep", "error"]) == "worktree_claimed" end)
+    assert is_integer(step) and step > 0
+    altered = put_in(document, ["states", Access.at(step), "lastStep", "error"], "lease_expired")
+
+    error =
+      assert_raise RuntimeError, fn ->
+        Replay.replay_traces!([{"altered-writer-error", altered}])
+      end
+
+    assert error.message =~ "step #{step}"
+    assert error.message =~ "lease_expired"
+    assert error.message =~ "worktree_claimed"
   end
 
   test "must-fail: a trace without steps fails closed" do

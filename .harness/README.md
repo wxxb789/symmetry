@@ -26,13 +26,13 @@ diverge.
 
 | Group | Checks |
 | --- | --- |
-| `control` | mix deps, dev compile, PostgreSQL 18 reset, mix test (including the Run Fence ITF trace conformance replay against `Admission.admit_next/3`, `Runs.record_progress/3`, `Runs.settle_terminal/4`, and `Accounts` revocation), prod compile, prod auth surface, runtime guards |
+| `control` | mix deps, dev compile, PostgreSQL 18 reset, mix test (including the Run Fence, Writer Lock, and Agent Switch ITF trace conformance replay against `Admission.admit_next/3`, `Runs.record_progress/3`, `Runs.record_stop_proof/3`, `Runs.settle_terminal/4`, `Switches`, `Driver.pause_take_over/3`, and `Accounts` revocation), prod compile, prod auth surface, runtime guards |
 | `daemon` | go vet, go test -race |
 | `daemon-windows` | Windows Job Object process-tree test |
 | `containers` | Compose mode resolution (solo, bundled PG, external PG, BYO proxy), Traefik v3 edge config + real-config TLS-mode issuance attempts (`acme-http`, `acme-dns`, `tailscale`) + custom-cert end-to-end smoke (301/308, exact CSP, `101` WebSocket), control/daemon/solo image builds, built-image rootfs inspection proving no `java` binary and no Quint package, solo supervisor Go tests, solo lifecycle + persistence + crash smoke, TS+Bun release smoke, zero-human E2E toolchain + J1-J6 journeys |
 | `contracts` | Elixir deps, TypeSpec compile + schema sync, TypeScript typecheck, contract tests, Draft 2020-12 parity (transitioning from Draft 7 in Goal `0024`) |
 | `frontend` | Solid 2 typecheck, lint, vitest, build, Playwright Chromium + vitest browser suite |
-| `formal` | pinned Quint 0.35.0 + Temurin JDK 25 toolchain check, `quint typecheck` and `quint test` for every specification under `specs/quint/`, exhaustive `quint verify --backend=tlc` + direct TLC (`CHECK_DEADLOCK TRUE`) of the Run Fence safety invariants, 11 seeded witness ITF traces, 13 seeded mutants against their targeted invariants, and must-fail fixtures covering every gate rejection reason |
+| `formal` | pinned Quint 0.35.0 + Temurin JDK 25 toolchain check, `quint typecheck` and `quint test` for every specification under `specs/quint/`, exhaustive `quint verify --backend=tlc` + direct TLC (`CHECK_DEADLOCK TRUE`) of the `run-fence` and composed `run-authority` (Run Fence + Writer Lock + Agent Switch) configurations (31 named safety invariants), 18 seeded witness ITF traces, 34 seeded mutants against their targeted invariants, and must-fail fixtures covering every gate rejection reason |
 | `hygiene` | gofmt, tracked-file LF, lockfile hygiene, zero-JS/zero-`npm` scan, SHA-pinned CI parity, gitleaks, typecheck, self-tests |
 | `release` | release workflow, artifact matrix and production env audit, Helm chart lint/render/schema checks across AKS, EKS, GKE, ACK and Traefik-cluster fixtures |
 
@@ -96,7 +96,9 @@ The harness uses Bun built-ins
   `daemon-windows` returns `BOUNDARY` off Windows (rewritten to `FAIL`).
 - `formal` needs `@informalsystems/quint` 0.35.0 from the frozen pnpm install plus
   Temurin JDK 25 (`java` on PATH); Quint fetches the pinned Apalache 0.62.4
-  distribution on first use (`QUINT_HOME` otherwise defaults to `~/.quint`).
+  distribution on first use (`QUINT_HOME` otherwise defaults to `~/.quint`). It
+  runs exhaustive TLC over the documented `run-fence` and `run-authority` bounds
+  declared in `specs/quint/gate.json`.
 - Windows runs never invoke a shell: executables resolve via `Bun.which`/
   `PATHEXT`, `.cmd`/`.bat` arguments reject metacharacters, stdio uses temp
   files, and timed-out trees are killed with `taskkill /T /F` + `windowsHide`.
