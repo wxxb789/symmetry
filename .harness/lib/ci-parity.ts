@@ -7,6 +7,8 @@ const ARTIFACT_UPLOAD_CONDITION = "failure()";
 
 export const FORMAL_WORKFLOW = "formal.yml";
 export const FORMAL_GROUP = "formal";
+export const RELEASE_WORKFLOW = "release.yml";
+export const FORMAL_WORKFLOW_CALL = "./.github/workflows/formal.yml";
 
 export const ALLOWED_CI_RUN_COMMANDS = Object.freeze([
   "pnpm install --frozen-lockfile",
@@ -248,6 +250,7 @@ export function verifyWorkflowSet(
     if (name === "ci.yml" || name === FORMAL_WORKFLOW) continue;
     findings.push(...verifyWorkflowActionPins(name, workflow));
     findings.push(...verifyNoContinueOnError(name, workflow));
+    if (name === RELEASE_WORKFLOW) findings.push(...verifyParsedReleaseFormalGate(workflow));
     if (!isRecord(workflow) || !isRecord(workflow.jobs)) continue;
     for (const [jobName, jobValue] of Object.entries(workflow.jobs)) {
       if (!isRecord(jobValue) || !Array.isArray(jobValue.steps)) continue;
@@ -260,6 +263,56 @@ export function verifyWorkflowSet(
           }
         }
       });
+    }
+  }
+  return findings;
+}
+
+export function verifyParsedReleaseFormalGate(workflow: unknown): string[] {
+  const findings: string[] = [];
+  if (!isRecord(workflow)) return [`${RELEASE_WORKFLOW} is not a YAML mapping`];
+  const jobs = workflow.jobs;
+  if (!isRecord(jobs)) return [`${RELEASE_WORKFLOW} declares no jobs`];
+  const formalCallJobs: string[] = [];
+  for (const [jobName, jobValue] of Object.entries(jobs)) {
+    if (!isRecord(jobValue)) continue;
+    const uses = typeof jobValue.uses === "string" ? jobValue.uses.trim() : "";
+    if (uses !== FORMAL_WORKFLOW_CALL) continue;
+    if (jobValue.if !== undefined) {
+      findings.push(`${RELEASE_WORKFLOW} job ${jobName} is conditional`);
+      continue;
+    }
+    formalCallJobs.push(jobName);
+  }
+  if (formalCallJobs.length === 0) {
+    findings.push(`${RELEASE_WORKFLOW} must call ${FORMAL_WORKFLOW_CALL} through workflow_call`);
+    return findings;
+  }
+  for (const dependent of ["publish", "containers"]) {
+    const job = jobs[dependent];
+    if (!isRecord(job)) {
+      findings.push(`${RELEASE_WORKFLOW} declares no ${dependent} job`);
+      continue;
+    }
+    const rawNeeds = job.needs;
+    const needs =
+      typeof rawNeeds === "string"
+        ? [rawNeeds]
+        : Array.isArray(rawNeeds)
+          ? rawNeeds.filter((entry): entry is string => typeof entry === "string")
+          : [];
+    if (!formalCallJobs.some((jobName) => needs.includes(jobName))) {
+      findings.push(
+        `${RELEASE_WORKFLOW} ${dependent} job must need the formal workflow call (${formalCallJobs.join(", ")})`,
+      );
+    }
+    if (typeof job.if === "string" && /\b(?:always|failure|cancelled|success)\s*\(/i.test(job.if)) {
+      findings.push(
+        `${RELEASE_WORKFLOW} ${dependent} job must not override implicit success() via status function in if: ${job.if}`,
+      );
+    }
+    if (dependent === "containers" && job.if !== undefined) {
+      findings.push(`${RELEASE_WORKFLOW} containers job must not set a job-level if condition`);
     }
   }
   return findings;

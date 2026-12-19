@@ -14,7 +14,8 @@ defmodule SymmetryControl.Execution.Fence do
   Cached preview chunks do not call the verifier.
 
   Every rejection rolls the caller's transaction back with a closed catalog code:
-  `:ownership_lost`, `:lease_expired`, `:terminal_grace_expired`, `:unauthorized`.
+  `:credential_revoked`, `:ownership_lost`, `:lease_expired`, `:terminal_grace_expired`,
+  `:unauthorized`.
   """
 
   import Ecto.Query
@@ -104,11 +105,14 @@ defmodule SymmetryControl.Execution.Fence do
   def lock_and_authorize_instance!(run_id, instance_id) do
     {run, task, room} = lock_head_and_run!(run_id)
 
-    if run.instance_id != UUID.cast!(instance_id) do
-      Repo.rollback(:unauthorized)
+    case authorize_run_owner(run, instance_id, fn -> authorize_instance_owner(run, instance_id) end) do
+      :ok -> lock_tail!(%__MODULE__{task: task, room: room, run: run})
+      {:error, reason} -> Repo.rollback(reason)
     end
+  end
 
-    lock_tail!(%__MODULE__{task: task, room: room, run: run})
+  defp authorize_instance_owner(run, instance_id) do
+    if run.instance_id == UUID.cast!(instance_id), do: :ok, else: {:error, :unauthorized}
   end
 
   defp lock_head_and_run!(run_id) do
@@ -235,8 +239,8 @@ defmodule SymmetryControl.Execution.Fence do
 
     with {:ok, uuid} <- UUID.cast(run_id),
          %{} = run <- stream_run(uuid, workroom_id),
+         :ok <- authorize_credential_owner(run, credential),
          %{} = lease <- stream_lease(uuid),
-         :ok <- authorize_owner(run, credential),
          :ok <- verify_stream_lease_token(lease, credential),
          :ok <- verify_stream_binding(run, lease, opts),
          :ok <- verify_stream_writer_claim(run, stream_task_id(workroom_id, opts)) do
@@ -388,9 +392,61 @@ defmodule SymmetryControl.Execution.Fence do
   @doc "Raises the closed fence rejection when `credential` does not own `run`."
   @spec authorize_owner!(map(), Credential.t()) :: :ok
   def authorize_owner!(run, credential) do
-    case authorize_owner(run, credential) do
+    case authorize_credential_owner(run, credential) do
       :ok -> :ok
       {:error, reason} -> Repo.rollback(reason)
+    end
+  end
+
+  # Ownership vs revocation precedence shared by every fence entry point:
+  # caller revocation -> ownership -> run instance revocation. Checking the owned run's
+  # revocation first would leak its status to an unrevoked unrelated caller.
+  defp authorize_credential_owner(run, credential) do
+    authorize_run_owner(run, credential_instance_id(credential), fn -> authorize_owner(run, credential) end)
+  end
+
+  defp authorize_run_owner(run, caller_instance_id, ownership) do
+    with :ok <- check_instance_revoked(caller_instance_id),
+         :ok <- ownership.(),
+         :ok <-
+           if(
+             not is_nil(caller_instance_id) and UUID.string(caller_instance_id) == UUID.string(run.instance_id),
+             do: :ok,
+             else: check_instance_revoked(run.instance_id)
+           ) do
+      :ok
+    end
+  end
+
+  defp credential_instance_id(%Credential{instance_id: instance_id}), do: instance_id
+  defp credential_instance_id(_credential), do: nil
+
+  defp check_instance_revoked(nil), do: :ok
+
+  defp check_instance_revoked(instance_id) do
+    if instance_revoked?(instance_id), do: {:error, :credential_revoked}, else: :ok
+  end
+
+  defp instance_revoked?(instance_id) do
+    case UUID.cast(instance_id) do
+      {:ok, uuid} ->
+        # Take a FOR SHARE lock on the instance row: Accounts.revoke_instance only updates
+        # non-key columns (FOR NO KEY UPDATE), which is compatible with FOR KEY SHARE but
+        # strictly conflicts with FOR SHARE, serializing revocation against fenced mutations.
+        case Repo.one(
+               from(i in "instances",
+                 where: i.id == type(^uuid, :binary_id),
+                 select: not is_nil(i.revoked_at),
+                 lock: "FOR SHARE"
+               )
+             ) do
+          true -> true
+          false -> false
+          nil -> true
+        end
+
+      :error ->
+        true
     end
   end
 

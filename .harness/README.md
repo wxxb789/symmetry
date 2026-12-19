@@ -26,10 +26,10 @@ diverge.
 
 | Group | Checks |
 | --- | --- |
-| `control` | mix deps, dev compile, PostgreSQL 18 reset, mix test, prod compile, prod auth surface, runtime guards |
+| `control` | mix deps, dev compile, PostgreSQL 18 reset, mix test (including the Run Fence ITF trace conformance replay against `Admission.admit_next/3`, `Runs.record_progress/3`, `Runs.settle_terminal/4`, and `Accounts` revocation), prod compile, prod auth surface, runtime guards |
 | `daemon` | go vet, go test -race |
 | `daemon-windows` | Windows Job Object process-tree test |
-| `containers` | Compose mode resolution (solo, bundled PG, external PG, BYO proxy), Traefik v3 edge config + real-config TLS-mode issuance attempts (`acme-http`, `acme-dns`, `tailscale`) + custom-cert end-to-end smoke (301/308, exact CSP, `101` WebSocket), control/daemon/solo image builds, solo supervisor Go tests, solo lifecycle + persistence + crash smoke, TS+Bun release smoke, zero-human E2E toolchain + J1-J6 journeys |
+| `containers` | Compose mode resolution (solo, bundled PG, external PG, BYO proxy), Traefik v3 edge config + real-config TLS-mode issuance attempts (`acme-http`, `acme-dns`, `tailscale`) + custom-cert end-to-end smoke (301/308, exact CSP, `101` WebSocket), control/daemon/solo image builds, built-image rootfs inspection proving no `java` binary and no Quint package, solo supervisor Go tests, solo lifecycle + persistence + crash smoke, TS+Bun release smoke, zero-human E2E toolchain + J1-J6 journeys |
 | `contracts` | Elixir deps, TypeSpec compile + schema sync, TypeScript typecheck, contract tests, Draft 2020-12 parity (transitioning from Draft 7 in Goal `0024`) |
 | `frontend` | Solid 2 typecheck, lint, vitest, build, Playwright Chromium + vitest browser suite |
 | `formal` | pinned Quint 0.35.0 + Temurin JDK 25 toolchain check, `quint typecheck` and `quint test` for every specification under `specs/quint/`, exhaustive `quint verify --backend=tlc` + direct TLC (`CHECK_DEADLOCK TRUE`) of the Run Fence safety invariants, 11 seeded witness ITF traces, 13 seeded mutants against their targeted invariants, and must-fail fixtures covering every gate rejection reason |
@@ -55,12 +55,19 @@ individual check. The only conditional step allowed is SHA-pinned
 `formal.yml` installs the pinned toolchain (including Temurin JDK 25 through
 `actions/setup-java`) and runs only `pnpm install --frozen-lockfile` and
 `bun run .harness/check.ts --group formal`; it never runs in per-PR `ci.yml`.
+`release.yml` calls `formal.yml` through `workflow_call` and both its `publish`
+and `containers` jobs need that call, so neither a GitHub Release nor GHCR images
+ship unless the formal gate passes.
 `hygiene.ci-parity` parses every workflow via `Bun.YAML.parse` and enforces exact
 group ownership across `ci.yml`/`formal.yml`, SHA-pinned `uses:`, and no
-`continue-on-error` or disabled jobs. The `formal` gate runs Quint/TLC in OS
+`continue-on-error` or disabled jobs, plus the release workflow's formal call
+and publish/containers dependencies. The `formal` gate runs Quint/TLC in OS
 temporary directories so no `_apalache-out/` or TLC scratch files land in the
 repository, and `release.assets` rejects Quint/JVM dependencies in runtime stages
 of `docker/*.Dockerfile`, `control/mix.exs`, and `daemon/go.mod`.
+The `containers` group exports each built image (`docker create` + `docker export`)
+and parses the tar without running a shell inside it, so scratch/distroless images
+are inspected the same way as Debian-based ones.
 
 ## Self-tests and dependencies
 
@@ -71,9 +78,11 @@ local/CI policy, the zero-JavaScript/zero-`npm` scan (tracked `.js`/`.mjs`/`.cjs
 files, `package.json` scripts, workflow `run:` steps, tooling sources, with
 `npm:` package aliases permitted), `dockerProblem` memoization, Windows
 `PATHEXT`/batch/timeout tree-kill, must-fail CI mutations across
-`ci.yml`/`formal.yml`, `.qnt` LOC coverage, ITF canonicalization/host-path
-fixtures, and the formal checks' missing-toolchain fail-closed behavior (with no
-JVM required under `hygiene`). The harness uses Bun built-ins
+`ci.yml`/`formal.yml` (including a `release.yml` whose `publish` or `containers`
+drops the formal call), `.qnt` LOC coverage, ITF canonicalization/host-path fixtures,
+the streaming built-image tar scan with planted `java`/Quint fixtures, and the formal checks'
+missing-toolchain fail-closed behavior (with no JVM required under `hygiene`).
+The harness uses Bun built-ins
 (`Bun.spawn`, `Bun.which`, `Bun.YAML.parse`, `Bun.file`) and root `typescript` +
 `@types/node` with no separate lockfile. `.harness/waivers/` does not exist;
 `.gitleaks.toml` holds repo-owned secret-scan allowlist paths.

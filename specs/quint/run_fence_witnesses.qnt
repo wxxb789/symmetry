@@ -1,6 +1,34 @@
 module run_fence_witnesses {
   import run_fence.* from "./run_fence"
 
+  // Recorded step observation for the Elixir conformance replay: instrumentation only,
+  // never consulted by any transition policy.
+  type StepRecord = {
+    stepAction: str,
+    runId: str,
+    instanceId: str,
+    credentialKind: str,
+    fence: Fence,
+    fault: str,
+    tid: str,
+    digest: str,
+    outcome: str,
+    error: str,
+  }
+
+  pure val emptyStep: StepRecord = {
+    stepAction: "",
+    runId: "",
+    instanceId: "",
+    credentialKind: "",
+    fence: emptyFence,
+    fault: "",
+    tid: "",
+    digest: "",
+    outcome: "",
+    error: "",
+  }
+
   // Witness instrumentation shadows no transition policy: every wrapper action calls the
   // same parameterized core action and records the observed branch for reachability targets.
   pure def progressWitnessCode(
@@ -78,10 +106,12 @@ module run_fence_witnesses {
   }
 
   var lastCode: str
+  var lastStep: StepRecord
 
   action init_w: bool = all {
     init,
     lastCode' = "init",
+    lastStep' = emptyStep,
   }
 
   action admit_next_w: bool = {
@@ -89,6 +119,14 @@ module run_fence_witnesses {
     all {
       admit_next_for("r1"),
       lastCode' = if (before.generation + 1 == 2) "witness_generation_two_retry" else "none",
+      lastStep' = {
+        ...emptyStep,
+        stepAction: "admit_next",
+        runId: "r1",
+        instanceId: instanceOf("r1"),
+        credentialKind: "instance_token",
+        outcome: "accepted",
+      },
     }
   }
 
@@ -96,6 +134,13 @@ module run_fence_witnesses {
     all {
       crash_requeue_for("r1"),
       lastCode' = "none",
+      lastStep' = {
+        ...emptyStep,
+        stepAction: "crash_requeue",
+        runId: "r1",
+        instanceId: instanceOf("r1"),
+        outcome: "accepted",
+      },
     }
   }
 
@@ -105,6 +150,13 @@ module run_fence_witnesses {
       runs.get("r1").phase != Pending,
       advance_clock_for(tick),
       lastCode' = "none",
+      lastStep' = {
+        ...emptyStep,
+        stepAction: "advance_clock",
+        runId: "r1",
+        instanceId: instanceOf("r1"),
+        outcome: "accepted",
+      },
     }
   }
 
@@ -114,6 +166,13 @@ module run_fence_witnesses {
       before.phase != Pending,
       daemon_restart_for("inst1"),
       lastCode' = "none",
+      lastStep' = {
+        ...emptyStep,
+        stepAction: "daemon_restart",
+        runId: "r1",
+        instanceId: "inst1",
+        outcome: "accepted",
+      },
     }
   }
 
@@ -123,6 +182,13 @@ module run_fence_witnesses {
       before.phase == Active,
       revoke_instance_for("inst1"),
       lastCode' = "none",
+      lastStep' = {
+        ...emptyStep,
+        stepAction: "revoke_instance",
+        runId: "r1",
+        instanceId: "inst1",
+        outcome: "accepted",
+      },
     }
   }
 
@@ -134,6 +200,16 @@ module run_fence_witnesses {
     all {
       attempt_progress_valid_for("r1", "run_token"),
       lastCode' = progressWitnessCode("r1", before, fence, cred, clock, res, currentEpoch),
+      lastStep' = {
+        ...emptyStep,
+        stepAction: "progress",
+        runId: "r1",
+        instanceId: fence.instanceId,
+        credentialKind: "run_token",
+        fence: fence,
+        outcome: res.outcome,
+        error: res.error,
+      },
     }
   }
 
@@ -146,6 +222,17 @@ module run_fence_witnesses {
       before.generation == MaxGeneration,
       attempt_progress_fault_for("r1", "generation"),
       lastCode' = progressWitnessCode("r1", before, fence, cred, clock, res, currentEpoch),
+      lastStep' = {
+        ...emptyStep,
+        stepAction: "progress",
+        runId: "r1",
+        instanceId: fence.instanceId,
+        credentialKind: "run_token",
+        fence: fence,
+        fault: "generation",
+        outcome: res.outcome,
+        error: res.error,
+      },
     }
   }
 
@@ -161,12 +248,31 @@ module run_fence_witnesses {
     all {
       attempt_terminal_valid_for("r1", credKind, tid, bodyState),
       lastCode' = terminalWitnessCode("r1", before, fence, cred, tid, digest, clock, res, currentEpoch),
+      lastStep' = {
+        ...emptyStep,
+        stepAction: "terminal",
+        runId: "r1",
+        instanceId: fence.instanceId,
+        credentialKind: credKind,
+        fence: fence,
+        tid: tid,
+        digest: digest,
+        outcome: res.outcome,
+        error: res.error,
+      },
     }
   }
 
   action wait_at_bound_w: bool = all {
     wait_at_bound,
     lastCode' = lastCode,
+    lastStep' = {
+      ...emptyStep,
+      stepAction: "wait_at_bound",
+      runId: "r1",
+      instanceId: instanceOf("r1"),
+      outcome: "accepted",
+    },
   }
 
   action step_w: bool = any {
@@ -204,6 +310,7 @@ module run_fence_witnesses {
       revokedInstances' = revokedInstances,
       violations' = violations,
       lastCode' = lastCode,
+      lastStep' = lastStep,
     })
   }
 }

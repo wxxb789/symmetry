@@ -113,6 +113,94 @@ test("must-fail: formal.yml must invoke the formal group and stay manual-only", 
   );
 });
 
+test("must-fail: ci-parity rejects release.yml whose publish or containers no longer needs the formal call", () => {
+  const workflows = {
+    "ci.yml": Bun.YAML.parse(CI),
+    "formal.yml": Bun.YAML.parse(FORMAL),
+    "release.yml": Bun.YAML.parse(RELEASE),
+  };
+  assert.deepEqual(verifyWorkflowSet(workflows, { groups: GROUPS }), []);
+  const missingNeed = Bun.YAML.parse(RELEASE) as {
+    jobs: Record<string, { needs?: unknown }>;
+  };
+  const publish = missingNeed.jobs.publish;
+  assert.ok(publish);
+  publish.needs = ["binaries", "containers"];
+  const needFindings = verifyWorkflowSet(
+    { ...workflows, "release.yml": missingNeed },
+    { groups: GROUPS },
+  );
+  assert.ok(
+    needFindings.some((finding) => finding.includes("publish job must need the formal workflow call")),
+    `expected a missing formal need finding, got ${JSON.stringify(needFindings)}`,
+  );
+  const missingContainerNeed = Bun.YAML.parse(RELEASE) as {
+    jobs: Record<string, { needs?: unknown }>;
+  };
+  const containers = missingContainerNeed.jobs.containers;
+  assert.ok(containers);
+  containers.needs = [];
+  const containerFindings = verifyWorkflowSet(
+    { ...workflows, "release.yml": missingContainerNeed },
+    { groups: GROUPS },
+  );
+  assert.ok(
+    containerFindings.some((finding) => finding.includes("containers job must need the formal workflow call")),
+    `expected a missing formal need finding for containers, got ${JSON.stringify(containerFindings)}`,
+  );
+  const missingCall = Bun.YAML.parse(RELEASE) as {
+    jobs: Record<string, unknown>;
+  };
+  delete missingCall.jobs.formal;
+  const callFindings = verifyWorkflowSet(
+    { ...workflows, "release.yml": missingCall },
+    { groups: GROUPS },
+  );
+  assert.ok(
+    callFindings.some((finding) => finding.includes("must call ./.github/workflows/formal.yml through workflow_call")),
+    `expected a missing formal workflow call finding, got ${JSON.stringify(callFindings)}`,
+  );
+  const bypassedPublish = Bun.YAML.parse(RELEASE) as {
+    jobs: Record<string, { if?: unknown }>;
+  };
+  assert.ok(bypassedPublish.jobs.publish);
+  bypassedPublish.jobs.publish.if = "ALWAYS() && github.event_name == 'push' && github.ref_type == 'tag'";
+  const bypassFindings = verifyWorkflowSet(
+    { ...workflows, "release.yml": bypassedPublish },
+    { groups: GROUPS },
+  );
+  assert.ok(
+    bypassFindings.some((finding) => finding.includes("publish job must not override implicit success()")),
+    `expected a bypass-via-always() finding, got ${JSON.stringify(bypassFindings)}`,
+  );
+  const negatedSuccessPublish = Bun.YAML.parse(RELEASE) as {
+    jobs: Record<string, { if?: unknown }>;
+  };
+  assert.ok(negatedSuccessPublish.jobs.publish);
+  negatedSuccessPublish.jobs.publish.if = "!success() || github.event_name == 'push'";
+  const negatedFindings = verifyWorkflowSet(
+    { ...workflows, "release.yml": negatedSuccessPublish },
+    { groups: GROUPS },
+  );
+  assert.ok(
+    negatedFindings.some((finding) => finding.includes("publish job must not override implicit success()")),
+    `expected a negated-success() finding, got ${JSON.stringify(negatedFindings)}`,
+  );
+  const conditionalContainers = Bun.YAML.parse(RELEASE) as {
+    jobs: Record<string, { if?: unknown }>;
+  };
+  assert.ok(conditionalContainers.jobs.containers);
+  conditionalContainers.jobs.containers.if = "always()";
+  const conditionalContainerFindings = verifyWorkflowSet(
+    { ...workflows, "release.yml": conditionalContainers },
+    { groups: GROUPS },
+  );
+  assert.ok(
+    conditionalContainerFindings.some((finding) => finding.includes("containers job must not set a job-level if")),
+    `expected a conditional-containers finding, got ${JSON.stringify(conditionalContainerFindings)}`,
+  );
+});
+
 test("mutations that weaken CI wiring or unpin actions fail the parity proof", () => {
   const wrongGroup = CI.replace("--group hygiene", "--group release");
   assert.ok(verifyCiParity(wrongGroup, { groups: GROUPS }).some((finding) => finding.includes("invokes group release")));

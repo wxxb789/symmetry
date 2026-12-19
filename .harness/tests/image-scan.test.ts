@@ -1,0 +1,265 @@
+import assert from "node:assert/strict";
+import { test } from "bun:test";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { inspectImageTar, inspectImageTarFile } from "../lib/image-scan.ts";
+
+interface TarEntry {
+  path: string;
+  data?: string | Uint8Array;
+  typeflag?: string;
+  linkname?: string;
+  headerSize?: number;
+}
+
+function tarHeader(path: string, size: number, typeflag: string, linkname = ""): Uint8Array {
+  const header = new Uint8Array(512);
+  const encoder = new TextEncoder();
+  header.set(encoder.encode(path).subarray(0, 100), 0);
+  header.set(encoder.encode("0000644\0"), 100);
+  header.set(encoder.encode("0000000\0"), 108);
+  header.set(encoder.encode("0000000\0"), 116);
+  header.set(encoder.encode(`${size.toString(8).padStart(11, "0")}\0`), 124);
+  header.set(encoder.encode("00000000000\0"), 136);
+  header[156] = typeflag.charCodeAt(0);
+  if (linkname.length > 0) header.set(encoder.encode(linkname).subarray(0, 100), 157);
+  header.set(encoder.encode("ustar\0"), 257);
+  header.set(encoder.encode("00"), 263);
+  for (let index = 148; index < 156; index += 1) header[index] = 32;
+  let sum = 0;
+  for (const byte of header) sum += byte;
+  header.set(encoder.encode(`${sum.toString(8).padStart(6, "0")}\0 `), 148);
+  return header;
+}
+
+function buildTar(entries: readonly TarEntry[]): Uint8Array {
+  const encoder = new TextEncoder();
+  const chunks: Uint8Array[] = [];
+  for (const entry of entries) {
+    const data = typeof entry.data === "string" ? encoder.encode(entry.data) : (entry.data ?? new Uint8Array());
+    const typeflag = entry.typeflag ?? (entry.data === undefined ? "5" : "0");
+    chunks.push(tarHeader(entry.path, entry.headerSize ?? data.byteLength, typeflag, entry.linkname));
+    if (data.byteLength > 0) {
+      chunks.push(data);
+      const pad = (512 - (data.byteLength % 512)) % 512;
+      if (pad > 0) chunks.push(new Uint8Array(pad));
+    }
+  }
+  chunks.push(new Uint8Array(1024));
+  const length = chunks.reduce((total, chunk) => total + chunk.byteLength, 0);
+  const out = new Uint8Array(length);
+  let offset = 0;
+  for (const chunk of chunks) {
+    out.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return out;
+}
+
+function setBase256Size(header: Uint8Array, value: number): void {
+  header.fill(0, 124, 136);
+  header[124] = 0x80;
+  let remaining = value;
+  for (let index = 135; index > 124; index -= 1) {
+    header[index] = remaining % 256;
+    remaining = Math.floor(remaining / 256);
+  }
+  if (remaining !== 0) throw new Error("test size does not fit in a base-256 tar header");
+  for (let index = 148; index < 156; index += 1) header[index] = 32;
+  let sum = 0;
+  for (const byte of header) sum += byte;
+  header.set(new TextEncoder().encode(`${sum.toString(8).padStart(6, "0")}\0 `), 148);
+}
+
+function buildBase256Tar(): Uint8Array {
+  const encoder = new TextEncoder();
+  const manifest = encoder.encode('{"dependencies":{"@informalsystems/quint":"0.35.0"}}\n');
+  const manifestHeader = tarHeader("workspace/package.json", 0, "0");
+  setBase256Size(manifestHeader, manifest.byteLength);
+  const java = buildTar([{ path: "opt/temurin-25/bin/java", data: "ELF java\n" }]);
+  const manifestPadding = (512 - (manifest.byteLength % 512)) % 512;
+  return concatBytes(manifestHeader, manifest, new Uint8Array(manifestPadding), java);
+}
+
+function concatBytes(...chunks: readonly Uint8Array[]): Uint8Array {
+  const length = chunks.reduce((total, chunk) => total + chunk.byteLength, 0);
+  const out = new Uint8Array(length);
+  let offset = 0;
+  for (const chunk of chunks) {
+    out.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return out;
+}
+
+function paxRecord(key: string, value: string): Uint8Array {
+  const encoder = new TextEncoder();
+  const body = encoder.encode(` ${key}=${value}\n`);
+  let length = body.byteLength + 1;
+  let digits = String(length);
+  while (digits.length + body.byteLength !== length) {
+    length = digits.length + body.byteLength;
+    digits = String(length);
+  }
+  return concatBytes(encoder.encode(digits), body);
+}
+
+test("image inspection accepts a runtime filesystem without java or Quint", () => {
+  const tar = buildTar([
+    { path: "app/bin/symmetry_control" },
+    { path: "app/bin/symmetry_control", data: "#!/bin/sh\nexec erl\n" },
+    { path: "app/releases/0.3.0/elixir" },
+    { path: "usr/lib/erlang/erts-16/bin/beam.smp" },
+    { path: "usr/share/ca-certificates/ca-certificates.crt" },
+  ]);
+  assert.deepEqual(inspectImageTar(tar), []);
+});
+
+test("must-fail: image inspection detects a planted java binary and a planted Quint package", () => {
+  const tar = buildTar([
+    { path: "usr/lib/jvm/temurin-25-jdk/bin/java", data: "ELF java\n" },
+    { path: "app/node_modules/@informalsystems/quint/package.json", data: '{"name":"@informalsystems/quint"}\n' },
+  ]);
+  const violations = inspectImageTar(tar);
+  assert.ok(
+    violations.some((violation) => violation.kind === "java" && violation.path === "usr/lib/jvm/temurin-25-jdk/bin/java"),
+    `expected java violation, got ${JSON.stringify(violations)}`,
+  );
+  assert.ok(
+    violations.some(
+      (violation) =>
+        violation.kind === "quint" && violation.path === "app/node_modules/@informalsystems/quint/package.json",
+    ),
+    `expected quint violation, got ${JSON.stringify(violations)}`,
+  );
+});
+
+test("must-fail: image inspection detects a Quint binary and a manifest dependency mention", () => {
+  const binary = inspectImageTar(buildTar([{ path: "usr/local/bin/quint", data: "#!/usr/bin/env node\n" }]));
+  assert.ok(binary.some((violation) => violation.kind === "quint" && violation.path === "usr/local/bin/quint"));
+  const manifest = inspectImageTar(
+    buildTar([{ path: "workspace/package.json", data: '{"devDependencies":{"@informalsystems/quint":"0.35.0"}}\n' }]),
+  );
+  assert.ok(manifest.some((violation) => violation.kind === "quint" && violation.path === "workspace/package.json"));
+});
+
+test("must-fail: image inspection follows a GNU longname path to a planted java binary", () => {
+  const longPath = `usr/lib/${"nested/".repeat(18)}jvm/bin/java`;
+  assert.ok(longPath.length > 100);
+  const tar = buildTar([
+    { path: "././@LongLink", typeflag: "L", data: `${longPath}\0` },
+    { path: "usr/lib/truncated-header-path", data: "ELF java\n" },
+  ]);
+  const violations = inspectImageTar(tar);
+  assert.ok(
+    violations.some((violation) => violation.kind === "java" && violation.path === longPath),
+    `expected java violation at ${longPath}, got ${JSON.stringify(violations)}`,
+  );
+});
+
+test("must-fail: image inspection parses non-ASCII PAX paths by byte length", () => {
+  const longPath = `app/${"é".repeat(48)}/@informalsystems/quint/package.json`;
+  const pax = concatBytes(
+    paxRecord("comment", "élan-".repeat(20)),
+    paxRecord("path", longPath),
+  );
+  const tar = buildTar([
+    { path: "PaxHeaders/entry", typeflag: "x", data: pax },
+    { path: "app/truncated-header-path", data: '{"name":"@informalsystems/quint"}\n' },
+  ]);
+  const violations = inspectImageTar(tar);
+  assert.ok(
+    violations.some((violation) => violation.kind === "quint" && violation.path === longPath),
+    `expected quint violation at ${longPath}, got ${JSON.stringify(violations)}`,
+  );
+});
+
+test("must-fail: image inspection scans manifests larger than 2 MB for Quint references", () => {
+  const padding = "x".repeat(2_100_000);
+  const data = `{"padding":"${padding}","devDependencies":{"@informalsystems/quint":"0.35.0"}}\n`;
+  const violations = inspectImageTar(buildTar([{ path: "workspace/package.json", data }]));
+  assert.ok(
+    violations.some((violation) => violation.kind === "quint" && violation.path === "workspace/package.json"),
+    `expected quarantined oversize manifest, got ${JSON.stringify(violations)}`,
+  );
+});
+
+test("must-fail: image inspection follows symlink and hardlink targets to planted toolchains", () => {
+  const tar = buildTar([
+    { path: "usr/local/bin/runtime", typeflag: "2", linkname: "/opt/temurin-25/bin/java" },
+    { path: "usr/local/bin/runtime-hard", typeflag: "1", linkname: "/opt/temurin-25/bin/javac" },
+    { path: "app/bin/checker", typeflag: "2", linkname: "/opt/node_modules/@informalsystems/quint/dist/src/cli.js" },
+    { path: "app/bin/checker-hard", typeflag: "1", linkname: "/opt/node_modules/@informalsystems/quint/package.json" },
+  ]);
+  assert.deepEqual(inspectImageTar(tar), [
+    { kind: "java", path: "/opt/temurin-25/bin/java", reason: "java artifact java" },
+    { kind: "java", path: "/opt/temurin-25/bin/javac", reason: "java artifact javac" },
+    {
+      kind: "quint",
+      path: "/opt/node_modules/@informalsystems/quint/dist/src/cli.js",
+      reason: "Quint package @informalsystems/quint",
+    },
+    {
+      kind: "quint",
+      path: "/opt/node_modules/@informalsystems/quint/package.json",
+      reason: "Quint package @informalsystems/quint",
+    },
+  ]);
+});
+
+test("must-fail: image inspection follows GNU K long linknames and PAX linkpaths", () => {
+  const longJavaLink = `/opt/${"nested/".repeat(18)}temurin-25/bin/java`;
+  const longQuintLink = `/opt/${"nested/".repeat(18)}node_modules/@informalsystems/quint/dist/src/cli.js`;
+  assert.ok(longJavaLink.length > 100 && longQuintLink.length > 100);
+  const tar = buildTar([
+    { path: "././@LongLink", typeflag: "K", data: `${longJavaLink}\0` },
+    { path: "usr/local/bin/runtime", typeflag: "2", linkname: "truncated" },
+    { path: "PaxHeaders/link", typeflag: "x", data: paxRecord("linkpath", longQuintLink) },
+    { path: "app/bin/checker", typeflag: "2", linkname: "truncated" },
+  ]);
+  assert.deepEqual(inspectImageTar(tar), [
+    { kind: "java", path: longJavaLink, reason: "java artifact java" },
+    { kind: "quint", path: longQuintLink, reason: "Quint package @informalsystems/quint" },
+  ]);
+});
+
+test("must-fail: image inspection honors a PAX size override when skipping entries", () => {
+  const manifest = '{"dependencies":{"@informalsystems/quint":"0.35.0"}}\n';
+  const pax = paxRecord("size", String(new TextEncoder().encode(manifest).byteLength));
+  const tar = buildTar([
+    { path: "PaxHeaders/package", typeflag: "x", data: pax },
+    { path: "workspace/package.json", data: manifest, headerSize: 0 },
+    { path: "opt/temurin-25/bin/java", data: "ELF java\n" },
+  ]);
+  assert.deepEqual(inspectImageTar(tar), [
+    { kind: "java", path: "opt/temurin-25/bin/java", reason: "java artifact java" },
+    { kind: "quint", path: "workspace/package.json", reason: "manifest references @informalsystems/quint" },
+  ]);
+});
+
+test("must-fail: image inspection parses GNU base-256 binary sizes", () => {
+  assert.deepEqual(inspectImageTar(buildBase256Tar()), [
+    { kind: "java", path: "opt/temurin-25/bin/java", reason: "java artifact java" },
+    { kind: "quint", path: "workspace/package.json", reason: "manifest references @informalsystems/quint" },
+  ]);
+});
+
+test("must-fail: file-backed image inspection matches in-memory inspection on disk", () => {
+  const dir = mkdtempSync(path.join(tmpdir(), "symmetry-image-scan-test-"));
+  try {
+    const tar = buildTar([
+      { path: "usr/local/bin/runtime", typeflag: "2", linkname: "/opt/temurin-25/bin/java" },
+      { path: "workspace/package.json", data: '{"devDependencies":{"@informalsystems/quint":"0.35.0"}}\n' },
+    ]);
+    const tarPath = path.join(dir, "rootfs.tar");
+    writeFileSync(tarPath, tar);
+    assert.deepEqual(inspectImageTarFile(tarPath), inspectImageTar(tar));
+    assert.deepEqual(inspectImageTarFile(tarPath), [
+      { kind: "java", path: "/opt/temurin-25/bin/java", reason: "java artifact java" },
+      { kind: "quint", path: "workspace/package.json", reason: "manifest references @informalsystems/quint" },
+    ]);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
