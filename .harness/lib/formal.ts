@@ -1,7 +1,7 @@
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import path from "node:path";
-import { auditMutantSource, auditProductionGate, extractInvariants } from "./formal-config.ts";
+import { auditMutantSource, auditProductionGate, extractInvariants, listQuintSpecs } from "./formal-config.ts";
 import type { FixtureCase, FixtureConfig, FormalConfig, MutantConfig, WitnessConfig } from "./formal-config.ts";
 import { canonicalizeItf, detectHostPathReasons, firstStateWithCode, hasVolatileMetadata, parseItfDocument } from "./formal-trace.ts";
 import { MissingToolError, TimeoutError } from "./process.ts";
@@ -31,6 +31,7 @@ export interface SafetyResult {
   distinctStates: number;
   depth: number;
   wallMs: number;
+  tlcWallMs: number;
   tlcSeconds: number;
 }
 
@@ -75,6 +76,7 @@ interface DirectTlcResult {
   depth: number;
   counterexampleDepth: number;
   tlcSeconds: number;
+  tlcWallMs: number;
 }
 
 type CompiledTla =
@@ -95,6 +97,30 @@ async function runFormal(
   }
 }
 
+function resolveQuint(context: HarnessContext): string | null {
+  const binDir = path.join(context.root, "node_modules", ".bin");
+  const names = context.platform === "win32" ? ["quint.cmd", "quint"] : ["quint"];
+  for (const name of names) {
+    const candidate = path.join(binDir, name);
+    if (existsSync(candidate)) return candidate;
+  }
+  return null;
+}
+
+function quintCommand(context: HarnessContext): string {
+  const resolved = resolveQuint(context);
+  if (!resolved) throw new FormalError("missing_toolchain", path.join("node_modules", ".bin", "quint"));
+  return resolved;
+}
+
+function runQuint(
+  context: HarnessContext,
+  args: readonly string[],
+  options: RunOptions = {},
+): Promise<ProcessResult> {
+  return runFormal(context, quintCommand(context), args, options);
+}
+
 function firstLine(value: string): string {
   const line = value.split(/\r?\n/).find((entry) => entry.trim().length > 0) ?? "";
   return line.trim();
@@ -104,7 +130,9 @@ const toolchainCache = new WeakMap<object, Promise<ToolchainStatus>>();
 
 async function probeToolchain(context: HarnessContext, config: FormalConfig): Promise<ToolchainStatus> {
   try {
-    const quintResult = await context.run("quint", ["--version"], { timeoutMs: 60000 });
+    const quint = resolveQuint(context);
+    if (!quint) return { ok: false, detail: "missing_toolchain: node_modules/.bin/quint" };
+    const quintResult = await context.run(quint, ["--version"], { timeoutMs: 60000 });
     if (quintResult.code !== 0) {
       return { ok: false, detail: `toolchain_failure: quint --version exited ${String(quintResult.code)}` };
     }
@@ -178,13 +206,19 @@ function parseCount(value: string): number {
   return Number(value.replaceAll(",", ""));
 }
 
-function parseTlcSeconds(output: string): number {
-  const match = /Finished in (?:(?:(\d+)h )?(\d+)m )?(\d+)s/.exec(output);
+export function parseTlcSeconds(output: string): number {
+  const match = /Finished in (?:(\d+)h )?(?:(\d+)min )?(\d+)s/.exec(output);
   if (!match) return 0;
   const hours = Number(match[1] ?? "0");
   const minutes = Number(match[2] ?? "0");
   const seconds = Number(match[3] ?? "0");
   return hours * 3600 + minutes * 60 + seconds;
+}
+
+function parseTlcWallMs(output: string, seconds: number): number {
+  const ms = /No violation found \((\d+)ms\)/.exec(output);
+  if (ms && ms[1] !== undefined) return Number(ms[1]);
+  return seconds * 1000;
 }
 
 function parseCounterexampleDepth(output: string): number {
@@ -210,9 +244,8 @@ async function compileTlaModule(
 ): Promise<CompiledTla> {
   let compile: ProcessResult;
   try {
-    compile = await runFormal(
+    compile = await runQuint(
       context,
-      "quint",
       ["compile", specPath, "--target=tlaplus", `--apalache-version=${apalacheVersion}`, "--verbosity=0"],
       { cwd: dir, timeoutMs: 180000, maxOutputBytes: 20_000_000 },
     );
@@ -267,7 +300,7 @@ export async function runQuintTypecheck(
 ): Promise<{ ok: boolean; reason: string; detail: string }> {
   const dir = tempWorkDir("typecheck");
   try {
-    const result = await runFormal(context, "quint", ["typecheck", path.join(root, specRel)], {
+    const result = await runQuint(context, ["typecheck", path.join(root, specRel)], {
       cwd: dir,
       timeoutMs: 180000,
       maxOutputBytes: 2_000_000,
@@ -286,7 +319,7 @@ export async function runQuintTests(
 ): Promise<{ ok: boolean; reason: string; detail: string }> {
   const dir = tempWorkDir("test");
   try {
-    const result = await runFormal(context, "quint", ["test", path.join(root, specRel)], {
+    const result = await runQuint(context, ["test", path.join(root, specRel)], {
       cwd: dir,
       timeoutMs: 180000,
       maxOutputBytes: 2_000_000,
@@ -326,6 +359,7 @@ async function runDirectTlc(
     depth: 0,
     counterexampleDepth: 0,
     tlcSeconds: 0,
+    tlcWallMs: 0,
   };
   if (invariants.length === 0) return { ...base, reason: "no_production_invariant", detail: specRel };
   const dir = tempWorkDir("tlc");
@@ -335,6 +369,7 @@ async function runDirectTlc(
     const cfgLines = ["INIT q_init", "NEXT q_step", "CHECK_DEADLOCK TRUE", ...invariants.map((invariant) => `INVARIANT ${invariant}`)];
     writeFileSync(path.join(dir, `${compiled.moduleName}.cfg`), `${cfgLines.join("\n")}\n`);
     let tlc: ProcessResult;
+    const tlcStartedAt = Date.now();
     try {
       tlc = await spawnTlc(context, dir, compiled.moduleName, compiled.jar, options);
     } catch (error) {
@@ -342,6 +377,7 @@ async function runDirectTlc(
       if (error instanceof FormalError) return { ...base, reason: error.reason, detail: error.message };
       throw error;
     }
+    const tlcWallMs = Date.now() - tlcStartedAt;
     const output = `${tlc.stdout}\n${tlc.stderr}`;
     const seconds = parseTlcSeconds(output);
     const counterexampleDepth = parseCounterexampleDepth(output);
@@ -354,6 +390,7 @@ async function runDirectTlc(
         detail: `violated=${violation[1] ?? "unknown"}`,
         counterexampleDepth,
         tlcSeconds: seconds,
+        tlcWallMs,
       };
     }
     if (/Deadlock reached/i.test(output)) {
@@ -363,15 +400,22 @@ async function runDirectTlc(
         detail: "TLC reported a deadlock with deadlock checking enabled",
         counterexampleDepth,
         tlcSeconds: seconds,
+        tlcWallMs,
       };
     }
     if (tlc.code !== 0) {
-      return { ...base, reason: "tlc_error", detail: firstLine(output) || `TLC exited ${String(tlc.code)}`, tlcSeconds: seconds };
+      return {
+        ...base,
+        reason: "tlc_error",
+        detail: firstLine(output) || `TLC exited ${String(tlc.code)}`,
+        tlcSeconds: seconds,
+        tlcWallMs,
+      };
     }
     const counts = /([\d,]+) states generated,\s*([\d,]+) distinct states found/.exec(output);
     const depthMatch = /The depth of the complete state graph search is (\d+)\./.exec(output);
     if (!counts || !depthMatch || !/No error has been found/.test(output)) {
-      return { ...base, reason: "tlc_output_unparsed", detail: firstLine(output), tlcSeconds: seconds };
+      return { ...base, reason: "tlc_output_unparsed", detail: firstLine(output), tlcSeconds: seconds, tlcWallMs };
     }
     return {
       ...base,
@@ -380,6 +424,7 @@ async function runDirectTlc(
       distinctStates: parseCount(counts[2] ?? "0"),
       depth: Number(depthMatch[1] ?? "0"),
       tlcSeconds: seconds,
+      tlcWallMs,
     };
   } finally {
     cleanupWorkDir(dir);
@@ -411,6 +456,7 @@ export async function runTlcSafety(
     distinctStates: 0,
     depth: 0,
     wallMs: 0,
+    tlcWallMs: 0,
     tlcSeconds: 0,
   };
   if (options.expectedInvariants && JSON.stringify(invariants) !== JSON.stringify(options.expectedInvariants)) {
@@ -425,11 +471,10 @@ export async function runTlcSafety(
     try {
       let verify: ProcessResult;
       try {
-        verify = await runFormal(
+        verify = await runQuint(
           context,
-          "quint",
           ["verify", path.join(root, specRel), "--backend=tlc", `--apalache-version=${apalacheVersion}`, "--verbosity=3"],
-          { cwd: dir, timeoutMs: 900000, maxOutputBytes: 8_000_000 },
+          { cwd: dir, timeoutMs: options.timeoutMs ?? 900000, maxOutputBytes: 8_000_000 },
         );
       } catch (error) {
         if (error instanceof TimeoutError) return { ...base, reason: "quint_verify_timeout", detail: error.message, wallMs: Date.now() - startedAt };
@@ -450,7 +495,14 @@ export async function runTlcSafety(
       if (/Deadlock reached/i.test(output)) {
         return { ...base, reason: "deadlock", detail: "quint verify reported a deadlock", wallMs: Date.now() - startedAt };
       }
-      if (verify.code !== 0 || !/No error has been found|No violation found/.test(output)) {
+      const counts = /([\d,]+) states generated,\s*([\d,]+) distinct states found/.exec(output);
+      const depthMatch = /The depth of the complete state graph search is (\d+)\./.exec(output);
+      if (
+        verify.code !== 0 ||
+        !/No error has been found|No violation found/.test(output) ||
+        !counts ||
+        !depthMatch
+      ) {
         return {
           ...base,
           reason: "quint_verify_failed",
@@ -458,6 +510,17 @@ export async function runTlcSafety(
           wallMs: Date.now() - startedAt,
         };
       }
+      const tlcSeconds = parseTlcSeconds(output);
+      return {
+        ...base,
+        ok: true,
+        statesGenerated: parseCount(counts[1] ?? "0"),
+        distinctStates: parseCount(counts[2] ?? "0"),
+        depth: Number(depthMatch[1] ?? "0"),
+        tlcSeconds,
+        tlcWallMs: parseTlcWallMs(output, tlcSeconds),
+        wallMs: Date.now() - startedAt,
+      };
     } finally {
       cleanupWorkDir(dir);
     }
@@ -476,6 +539,7 @@ export async function runTlcSafety(
       distinctStates: direct.distinctStates,
       depth: direct.counterexampleDepth > 0 ? direct.counterexampleDepth : direct.depth,
       tlcSeconds: direct.tlcSeconds,
+      tlcWallMs: direct.tlcWallMs,
       wallMs: Date.now() - startedAt,
     };
   }
@@ -486,6 +550,7 @@ export async function runTlcSafety(
     distinctStates: direct.distinctStates,
     depth: direct.depth,
     tlcSeconds: direct.tlcSeconds,
+    tlcWallMs: direct.tlcWallMs,
     wallMs: Date.now() - startedAt,
   };
 }
@@ -509,9 +574,8 @@ export async function runWitnessCandidate(
     const itfPath = path.join(dir, "trace.itf.json");
     let result: ProcessResult;
     try {
-      result = await runFormal(
+      result = await runQuint(
         context,
-        "quint",
         [
           "run",
           path.join(root, specRel),
@@ -636,9 +700,8 @@ async function runMutantFallback(
     exceededLimit: exceeded,
   };
   const itfPath = path.join(dir, "fallback.itf.json");
-  const result = await runFormal(
+  const result = await runQuint(
     context,
-    "quint",
     [
       "run",
       mutatedPath,
@@ -650,7 +713,7 @@ async function runMutantFallback(
       `--max-steps=${String(mutant.fallback.maxSteps)}`,
       "--max-samples=1",
       `--out-itf=${itfPath}`,
-      "--verbosity=0",
+      "--verbosity=1",
     ],
     { cwd: dir, timeoutMs: 180000, maxOutputBytes: 2_000_000 },
   );
@@ -662,11 +725,11 @@ async function runMutantFallback(
       detail: `tlc exceeded ${exceeded}; quint run seed=${String(mutant.fallback.seed)} did not find a violation`,
     };
   }
-  if (!output.includes(mutant.invariant)) {
+  if (!quintRunNamesViolation(output, mutant.invariant)) {
     return {
       ...base,
       reason: "counterexample_missing_target",
-      detail: `tlc exceeded ${exceeded}; quint run did not name ${mutant.invariant}`,
+      detail: `tlc exceeded ${exceeded}; quint run did not report a [violation] naming ${mutant.invariant}`,
     };
   }
   let depth = 0;
@@ -691,6 +754,15 @@ async function runMutantFallback(
     detail: `tlc exceeded ${exceeded}; fallback quint run seed=${String(mutant.fallback.seed)} maxSteps=${String(mutant.fallback.maxSteps)}`,
     depth,
   };
+}
+
+export function quintRunNamesViolation(output: string, invariant: string): boolean {
+  if (!/\[violation\]/.test(output)) return false;
+  const escaped = invariant.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return (
+    new RegExp(`(?:❌|✗)\\s*${escaped}\\b`).test(output) ||
+    new RegExp(`\\bInvariant\\s+${escaped}\\s+(?:is\\s+)?violated\\b`).test(output)
+  );
 }
 
 export async function checkMutant(
@@ -729,7 +801,7 @@ export async function checkMutant(
     writeFileSync(mutatedPath, mutated);
     let typecheck: ProcessResult;
     try {
-      typecheck = await runFormal(context, "quint", ["typecheck", mutatedPath], {
+      typecheck = await runQuint(context, ["typecheck", mutatedPath], {
         cwd: dir,
         timeoutMs: 180000,
         maxOutputBytes: 2_000_000,
@@ -859,10 +931,17 @@ export async function runFixtureCase(
   }
   if (fixtureCase.kind === "invariant-anchor") {
     const source = readFileSync(path.join(root, specRel), "utf8");
-    const findings = auditMutantSource(source, fixtureCase.invariants ?? [], []);
+    const findings = auditMutantSource(source, fixtureCase.invariants ?? [], [
+      {
+        id: fixtureCase.id,
+        invariant: fixtureCase.invariant ?? fixtureCase.invariants?.[0] ?? "",
+        anchor: fixtureCase.anchor ?? "// mutant:missing-anchor",
+        find: fixtureCase.find ?? "",
+      },
+    ]);
     if (findings.length === 0) return { accepted: true, reason: "accepted", detail: "" };
     const first = findings[0];
-    return { accepted: false, reason: first?.reason ?? "invariant_anchor_missing", detail: first?.detail ?? "" };
+    return { accepted: false, reason: first?.reason ?? "mutant_anchor_missing", detail: first?.detail ?? "" };
   }
   if (fixtureCase.kind === "witness" && fixtureCase.witness) {
     const result = await runWitnessCandidate(context, root, specRel, fixtureCase.witness);
@@ -886,16 +965,28 @@ export async function runFixtureCase(
     return { accepted: false, reason: reasons[0] ?? "host_path_unknown", detail: fixtureCase.trace };
   }
   if (fixtureCase.kind === "production-discovery") {
-    const scenario = fixtureCase.scenario ?? "";
-    const input =
-      scenario === "no_spec"
-        ? { specFiles: [], invariantNames: ["Safety"], witnessCount: 1 }
-        : scenario === "no_invariant"
-          ? { specFiles: ["specs/quint/run_fence.qnt"], invariantNames: [], witnessCount: 1 }
-          : { specFiles: ["specs/quint/run_fence.qnt"], invariantNames: ["InvFenceMatch"], witnessCount: 0 };
-    const reasons = auditProductionGate(input);
-    if (reasons.length === 0) return { accepted: true, reason: "accepted", detail: scenario };
-    return { accepted: false, reason: reasons[0] ?? "accepted", detail: scenario };
+    const fixtureDir = path.join(root, fixtureConfig.specsDir, fixtureCase.spec ?? fixtureCase.id);
+    const configPath = path.join(fixtureDir, "gate.json");
+    let raw: unknown;
+    try {
+      raw = JSON.parse(readFileSync(configPath, "utf8"));
+    } catch (error) {
+      throw new FormalError(
+        "fixture_config_error",
+        `${configPath}: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
+    if (!isRecordValue(raw)) throw new FormalError("fixture_config_error", configPath);
+    const specsDir = typeof raw.specsDir === "string" ? raw.specsDir : "specs/quint";
+    const invariantNames = Array.isArray(raw.invariants)
+      ? raw.invariants.filter((value): value is string => typeof value === "string")
+      : [];
+    const witnessCount = Array.isArray(raw.witnesses) ? raw.witnesses.length : 0;
+    const specFiles = listQuintSpecs(fixtureDir, specsDir);
+    const reasons = auditProductionGate({ specFiles, invariantNames, witnessCount });
+    const detail = `${fixtureCase.spec ?? fixtureCase.id}:specs=${String(specFiles.length)},invariants=${String(invariantNames.length)},witnesses=${String(witnessCount)}`;
+    if (reasons.length === 0) return { accepted: true, reason: "accepted", detail };
+    return { accepted: false, reason: reasons[0] ?? "accepted", detail };
   }
   throw new FormalError("fixture_kind_unknown", fixtureCase.kind);
 }

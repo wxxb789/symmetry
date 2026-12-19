@@ -20,35 +20,86 @@ const RUNTIME_FORBIDDEN = /\b(?:quint|jvm|java|javac|jdk|jre|temurin|openjdk|apa
 
 interface DockerStage {
   name: string;
+  from: string;
+  index: number;
   lines: string[];
 }
 
-function dockerStages(dockerfile: string): DockerStage[] {
+function expandDockerArgs(value: string, args: ReadonlyMap<string, string>): string {
+  return value.replace(
+    /\$\{([A-Za-z_][A-Za-z0-9_]*)\}|\$([A-Za-z_][A-Za-z0-9_]*)/g,
+    (match, braced: string | undefined, bare: string | undefined) => {
+      const name = braced ?? bare ?? "";
+      return args.has(name) ? args.get(name) ?? match : match;
+    },
+  );
+}
+
+function dockerfileStages(dockerfile: string): DockerStage[] {
+  const args = new Map<string, string>();
   const stages: DockerStage[] = [];
   let current: DockerStage | null = null;
-  const lines = dockerfile.split(/\r?\n/);
-  for (const line of lines) {
+  for (const line of dockerfile.split(/\r?\n/)) {
     const from = /^\s*FROM\s+(.+)$/i.exec(line);
     if (from) {
       if (current) stages.push(current);
-      const alias = /\bAS\s+([A-Za-z0-9_.-]+)\s*$/i.exec(from[1] ?? "");
-      current = { name: alias?.[1] ?? `stage-${String(stages.length)}`, lines: [line] };
+      const expanded = expandDockerArgs(from[1] ?? "", args);
+      const alias = /\bAS\s+([A-Za-z0-9_.-]+)\s*$/i.exec(expanded);
+      const tokens = expanded.trim().split(/\s+/);
+      let image = "";
+      for (const token of tokens) {
+        if (token.startsWith("--")) continue;
+        if (/^AS$/i.test(token)) break;
+        image = token;
+        break;
+      }
+      current = {
+        name: alias?.[1] ?? `stage-${String(stages.length)}`,
+        from: image,
+        index: stages.length,
+        lines: [expanded],
+      };
     } else if (current) {
       current.lines.push(line);
+    } else {
+      const arg = /^\s*ARG\s+([A-Za-z_][A-Za-z0-9_]*)(?:=(.*))?\s*$/i.exec(line);
+      if (!arg) continue;
+      const name = arg[1] ?? "";
+      const rawDefault = (arg[2] ?? "").trim().replace(/^"(.*)"$/, "$1").replace(/^'(.*)'$/, "$1");
+      if (rawDefault.length > 0) args.set(name, expandDockerArgs(rawDefault, args));
+      else if (!args.has(name)) args.set(name, "");
     }
   }
   if (current) stages.push(current);
   return stages;
 }
 
+function inheritedStages(stages: readonly DockerStage[], runtime: DockerStage): DockerStage[] {
+  const byName = new Map(stages.map((stage) => [stage.name.toLowerCase(), stage]));
+  const chain: DockerStage[] = [];
+  const seen = new Set<number>();
+  const visit = (stage: DockerStage): void => {
+    if (seen.has(stage.index)) return;
+    seen.add(stage.index);
+    chain.push(stage);
+    const parent = byName.get(stage.from.toLowerCase());
+    if (parent && parent.index < stage.index) visit(parent);
+  };
+  visit(runtime);
+  return chain;
+}
+
 export function auditRuntimeToolchain({ dockerfiles, mixExs, goMod }: RuntimeToolchainInput): string[] {
   const failures: string[] = [];
   for (const [file, dockerfile] of Object.entries(dockerfiles).sort(([a], [b]) => a.localeCompare(b))) {
-    const stages = dockerStages(dockerfile);
+    const stages = dockerfileStages(dockerfile);
     stages.forEach((stage, index) => {
       const runtime = index === stages.length - 1 || /^runtime$/i.test(stage.name);
       if (!runtime) return;
-      const match = RUNTIME_FORBIDDEN.exec(stage.lines.join("\n"));
+      const chainText = inheritedStages(stages, stage)
+        .map((entry) => entry.lines.join("\n"))
+        .join("\n");
+      const match = RUNTIME_FORBIDDEN.exec(chainText);
       if (match) failures.push(`${file} runtime stage ${stage.name} depends on ${match[0]}`);
     });
   }

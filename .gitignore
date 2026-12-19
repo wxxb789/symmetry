@@ -17,6 +17,7 @@ __pycache__/
 *.bak
 .tmp-*
 /.tmp/
+_apalache-out/
 
 # Local agent session artifacts
 /.omo/

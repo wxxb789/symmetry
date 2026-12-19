@@ -11,7 +11,12 @@ import {
   loadFixtureConfig,
   loadFormalConfig,
 } from "../lib/formal-config.ts";
-import { auditTraceText } from "../lib/formal.ts";
+import {
+  auditTraceText,
+  parseTlcSeconds,
+  quintRunNamesViolation,
+  runFixtureCase,
+} from "../lib/formal.ts";
 import { canonicalizeItf, detectHostPathReasons, hasVolatileMetadata } from "../lib/formal-trace.ts";
 import { makeContext } from "../lib/process.ts";
 import { executeChecks } from "../lib/report.ts";
@@ -87,7 +92,11 @@ test("production discovery and anchor audit report the required failure reasons"
     ["no_production_witness"],
   );
   const anchorless = readFileSync(path.join(ROOT, "specs/quint-must-fail/anchorless_invariant.qnt"), "utf8");
-  assert.ok(auditMutantSource(anchorless, ["Safety"], []).some((finding) => finding.reason === "invariant_anchor_missing"));
+  assert.ok(
+    auditMutantSource(anchorless, ["Safety"], [
+      { id: "missing-anchor", invariant: "Safety", anchor: "// mutant:absent-anchor", find: "x == 0" },
+    ]).some((finding) => finding.reason === "mutant_anchor_missing"),
+  );
   const duplicateFind = `module duplicate_find {
   invariant Safety = x == 0
 
@@ -119,7 +128,46 @@ test("production discovery and anchor audit report the required failure reasons"
   const config = loadFormalConfig(ROOT);
   assert.equal(config.invariants.length, 10);
   assert.equal(config.witnesses.length, 11);
-  assert.equal(config.mutants.length, 11);
+  assert.equal(config.mutants.length, 12);
+});
+
+test("production-discovery and missing-anchor fixtures load actual fixture directories", async () => {
+  const fixtures = loadFixtureConfig(ROOT);
+  const context = makeContext(ROOT);
+  const expected: Array<[string, string]> = [
+    ["no-production-spec", "no_production_spec"],
+    ["no-production-invariant", "no_production_invariant"],
+    ["no-production-witness", "no_production_witness"],
+    ["safety-invariant-without-anchor", "mutant_anchor_missing"],
+  ];
+  for (const [id, reason] of expected) {
+    const fixtureCase = fixtures.cases.find((entry) => entry.id === id);
+    assert.ok(fixtureCase, `missing fixture case ${id}`);
+    const outcome = await runFixtureCase(context, ROOT, fixtures, fixtureCase, "0.62.4");
+    assert.equal(outcome.accepted, false, `${id} was accepted`);
+    assert.equal(outcome.reason, reason, `${id} rejected for ${outcome.reason}`);
+  }
+});
+
+test("TLC duration parsing handles seconds, minutes, and hours", () => {
+  assert.equal(parseTlcSeconds("Finished in 3s at (2026-12-19)"), 3);
+  assert.equal(parseTlcSeconds("Finished in 01min 12s at (2026-12-19)"), 72);
+  assert.equal(parseTlcSeconds("Finished in 1h 02min 03s at (2026-12-19)"), 3723);
+  assert.equal(parseTlcSeconds("no duration here"), 0);
+});
+
+test("quint run fallback requires a real [violation] naming the target invariant", () => {
+  const real = [
+    "[violation] Found an issue (13ms at 77 traces/second).",
+    "  ❌ Safety",
+    "Use --seed=0x1 --backend=typescript to reproduce.",
+    "error: Invariant violated",
+  ].join("\n");
+  assert.equal(quintRunNamesViolation(real, "Safety"), true);
+  assert.equal(quintRunNamesViolation(real, "Other"), false);
+  assert.equal(quintRunNamesViolation("Safety", "Safety"), false);
+  assert.equal(quintRunNamesViolation("[violation]\n  ❌ Other\nSafety", "Safety"), false);
+  assert.equal(quintRunNamesViolation("[violation] Invariant Safety violated", "Safety"), true);
 });
 
 test("mutant limit audit rejects limits below the unmutated TLC baseline", () => {

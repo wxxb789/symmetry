@@ -105,7 +105,7 @@ test("must-fail: formal.yml must invoke the formal group and stay manual-only", 
       finding.includes("uses unpinned action: actions/setup-java@v6"),
     ),
   );
-  const continueOnError = FORMAL.replace("    timeout-minutes: 30\n", "    timeout-minutes: 30\n    continue-on-error: true\n");
+  const continueOnError = FORMAL.replace("    timeout-minutes: 45\n", "    timeout-minutes: 45\n    continue-on-error: true\n");
   assert.ok(
     verifyFormalWorkflow(continueOnError, { groups: GROUPS }).some((finding) =>
       finding.includes("sets continue-on-error"),

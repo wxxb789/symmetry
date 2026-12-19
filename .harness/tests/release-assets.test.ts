@@ -37,6 +37,51 @@ test("must-fail: runtime toolchain audit rejects a runtime stage that installs a
   assert.ok(failures.some((failure) => /docker\/bad\.Dockerfile runtime stage runtime depends on jdk/i.test(failure)));
 });
 
+test("must-fail: runtime toolchain audit rejects a JVM runtime image selected through a top-level ARG", () => {
+  const withArgImage = {
+    ...BASE,
+    dockerfiles: {
+      ...BASE.dockerfiles,
+      "docker/arg-image.Dockerfile": [
+        "ARG RUNTIME_IMAGE=eclipse-temurin:25-jre",
+        "FROM ${RUNTIME_IMAGE} AS runtime",
+        "RUN true",
+      ].join("\n"),
+      "docker/arg-image-bare.Dockerfile": [
+        "ARG RUNTIME_IMAGE=openjdk:25-jre",
+        "FROM $RUNTIME_IMAGE AS runtime",
+        "RUN true",
+      ].join("\n"),
+    },
+  };
+  const failures = auditRuntimeToolchain(withArgImage);
+  assert.ok(
+    failures.some((failure) => /docker\/arg-image\.Dockerfile runtime stage runtime depends on (?:temurin|jre|java)/i.test(failure)),
+  );
+  assert.ok(
+    failures.some((failure) => /docker\/arg-image-bare\.Dockerfile runtime stage runtime depends on (?:openjdk|jre|java)/i.test(failure)),
+  );
+});
+
+test("must-fail: runtime toolchain audit follows FROM <stage> inheritance into an ancestor that installs a JDK", () => {
+  const withAncestorJdk = {
+    ...BASE,
+    dockerfiles: {
+      ...BASE.dockerfiles,
+      "docker/inherited.Dockerfile": [
+        "FROM eclipse-temurin:25 AS base",
+        "RUN apt-get update && apt-get install -y default-jdk",
+        "FROM base AS runtime",
+        "COPY --from=base /opt /opt",
+      ].join("\n"),
+    },
+  };
+  const failures = auditRuntimeToolchain(withAncestorJdk);
+  assert.ok(
+    failures.some((failure) => /docker\/inherited\.Dockerfile runtime stage runtime depends on (?:temurin|jdk)/i.test(failure)),
+  );
+});
+
 test("must-fail: runtime toolchain audit rejects Quint or JVM declarations in runtime manifests", () => {
   assert.ok(
     auditRuntimeToolchain({

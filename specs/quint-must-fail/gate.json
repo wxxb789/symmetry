@@ -52,7 +52,10 @@
       "kind": "invariant-anchor",
       "spec": "anchorless_invariant.qnt",
       "invariants": ["Safety"],
-      "expectedReason": "invariant_anchor_missing"
+      "anchor": "// mutant:absent-anchor",
+      "find": "x == 0",
+      "replace": "true",
+      "expectedReason": "mutant_anchor_missing"
     },
     {
       "id": "unreached-witness",
@@ -108,19 +111,19 @@
     {
       "id": "no-production-spec",
       "kind": "production-discovery",
-      "scenario": "no_spec",
+      "spec": "no-production-spec",
       "expectedReason": "no_production_spec"
     },
     {
       "id": "no-production-invariant",
       "kind": "production-discovery",
-      "scenario": "no_invariant",
+      "spec": "no-production-invariant",
       "expectedReason": "no_production_invariant"
     },
     {
       "id": "no-production-witness",
       "kind": "production-discovery",
-      "scenario": "no_witness",
+      "spec": "no-production-witness",
       "expectedReason": "no_production_witness"
     }
   ]

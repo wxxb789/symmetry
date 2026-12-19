@@ -85,7 +85,6 @@ export interface FixtureCase {
   limits?: MutantLimits;
   witness?: FixtureWitness;
   trace?: string;
-  scenario?: string;
 }
 
 export interface FixtureConfig {
@@ -217,7 +216,6 @@ export function loadFixtureConfig(root: string): FixtureConfig {
     if (typeof item.find === "string") fixtureCase.find = item.find;
     if (typeof item.replace === "string") fixtureCase.replace = item.replace;
     if (typeof item.trace === "string") fixtureCase.trace = item.trace;
-    if (typeof item.scenario === "string") fixtureCase.scenario = item.scenario;
     if (Array.isArray(item.invariants)) {
       fixtureCase.invariants = item.invariants.filter((value): value is string => typeof value === "string");
     }
@@ -311,16 +309,34 @@ export function auditBounds(specText: string, bounds: FormalBounds): string[] {
   if (bounds.MaxGeneration !== 2) problems.push("bound_mismatch:MaxGeneration_limit");
   if (bounds.LeaseTtl <= 0) problems.push("bound_invalid:LeaseTtl");
   if (bounds.TerminalGrace !== 8) problems.push("bound_mismatch:TerminalGrace_limit");
-  if (bounds.MaxClock < bounds.LeaseTtl + bounds.TerminalGrace) problems.push("bound_invalid:MaxClock");
   if (bounds.MaxMailbox < 2) problems.push("bound_too_small:MaxMailbox");
   const clockTicks = parseIntSet(specText, "ClockTicks");
-  const graceDeadline = bounds.LeaseTtl + bounds.TerminalGrace;
-  if (!clockTicks.some((tick) => tick > bounds.LeaseTtl && tick <= graceDeadline)) {
-    problems.push("bound_invalid:ClockTicks_grace");
+  const retryAdmit = bounds.LeaseTtl + 1;
+  const baseDeadline = bounds.LeaseTtl + bounds.TerminalGrace;
+  const retryExpiry = retryAdmit + bounds.LeaseTtl;
+  const retryDeadline = retryExpiry + bounds.TerminalGrace;
+  const requiredTicks = [
+    bounds.LeaseTtl,
+    bounds.LeaseTtl + 1,
+    baseDeadline,
+    baseDeadline + 1,
+    retryExpiry,
+    retryExpiry + 1,
+    retryDeadline,
+    retryDeadline + 1,
+  ];
+  for (const tick of requiredTicks) {
+    if (!clockTicks.includes(tick)) problems.push(`bound_invalid:ClockTicks_${String(tick)}`);
   }
-  if (!clockTicks.some((tick) => tick > graceDeadline)) {
-    problems.push("bound_invalid:ClockTicks_after_grace");
+  const admissionTicks = parseIntSet(specText, "AdmissionTicks");
+  if (
+    admissionTicks.length !== 2 ||
+    !admissionTicks.includes(0) ||
+    !admissionTicks.includes(retryAdmit)
+  ) {
+    problems.push("bound_invalid:AdmissionTicks");
   }
+  if (bounds.MaxClock < retryDeadline + 1) problems.push("bound_invalid:MaxClock");
   const instances = parseStringSet(specText, "Instances");
   if (!instances.includes("inst1") || !instances.includes("inst2")) problems.push("bound_invalid:Instances");
   const runIds = parseStringSet(specText, "RunIds");

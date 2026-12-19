@@ -30,7 +30,7 @@ const REQUIRED_FIXTURE_REASONS = [
   "mutant_survived",
   "mutant_typecheck_failed",
   "counterexample_missing_target",
-  "invariant_anchor_missing",
+  "mutant_anchor_missing",
   "witness_unreached",
   "trace_drift",
   "host_path_absolute",
@@ -234,13 +234,14 @@ function buildChecks(): Check[] {
           requireQuintVerify: true,
         });
         if (!result.ok) throw new FormalError(result.reason, result.detail);
-        unmutatedWallMs.set(context.root, result.wallMs);
+        unmutatedWallMs.set(context.root, result.tlcWallMs);
         return {
           status: "PASS",
           detail:
             `invariants=${String(result.invariants.length)} [${result.invariants.join(", ")}] ` +
             `states_generated=${String(result.statesGenerated)} distinct=${String(result.distinctStates)} ` +
-            `depth=${String(result.depth)} tlc=${String(result.tlcSeconds)}s wall=${(result.wallMs / 1000).toFixed(1)}s ` +
+            `depth=${String(result.depth)} tlc=${String(result.tlcSeconds)}s ` +
+            `tlc_wall=${(result.tlcWallMs / 1000).toFixed(1)}s wall=${(result.wallMs / 1000).toFixed(1)}s ` +
             `quint_verify=tlc no_step_cap=true deadlock_check=enabled`,
         };
       },

@@ -8,14 +8,31 @@ module run_fence {
   pure val MaxGeneration: int = 2
   pure val LeaseTtl: int = 10
   pure val TerminalGrace: int = 8
-  pure val MaxClock: int = 19
+  pure val MaxClock: int = 30
   pure val MaxMailbox: int = 2
-  pure val ClockTicks: Set[int] = Set(11, 19)
+  pure val MaxEpoch: int = 1
+  // Admissions at t=0 and t=11 (initial or post-expiry retry/reclaim) keep both leases'
+  // exact expiry and grace boundaries inside MaxClock.
+  pure val AdmissionTicks: Set[int] = Set(0, 11)
+  pure val ClockTicks: Set[int] = Set(10, 11, 18, 19, 21, 22, 29, 30)
   pure val TerminalIds: Set[str] = Set("t1", "t2")
   pure val BodyStates: Set[str] = Set("ok", "fail")
   pure val CredentialKinds: Set[str] = Set("run_token", "instance_token")
   pure val FenceFaults: Set[str] = Set("generation", "claim", "token", "runtime_epoch", "instance", "run")
   pure val MessageKinds: Set[str] = Set("progress", "terminal")
+
+  // The core step advances to the next boundary tick so TLC discovers every clock
+  // state without redundant jump edges; advance_clock_for keeps direct jumps for tests.
+  pure def nextClockTick(now: int): int =
+    if (now < 10) 10
+    else if (now < 11) 11
+    else if (now < 18) 18
+    else if (now < 19) 19
+    else if (now < 21) 21
+    else if (now < 22) 22
+    else if (now < 29) 29
+    else if (now < 30) 30
+    else now
 
   type Phase = Pending | Active | Settled
 
@@ -37,20 +54,27 @@ module run_fence {
     phase: Phase,
     generation: int,
     runtimeEpoch: int,
+    leaseExpiresAt: int,
     progressed: bool,
     terminalTransitionId: str,
     terminalBodyDigest: str,
+    terminalSettledEpoch: int,
   }
 
   type Request = {
+    runId: str,
     kind: str,
+    fence: Fence,
+    tid: str,
+    body: str,
+    credential: Credential,
   }
 
   type Decision = {
     outcome: str,
     error: str,
     runAfter: Run,
-    changed: bool,
+    storedBody: str,
     violations: Set[str],
   }
 
@@ -58,16 +82,41 @@ module run_fence {
     phase: Pending,
     generation: 0,
     runtimeEpoch: 0,
+    leaseExpiresAt: 0,
     progressed: false,
     terminalTransitionId: "",
     terminalBodyDigest: "",
+    terminalSettledEpoch: -1,
+  }
+
+  pure val emptyFence: Fence = {
+    runId: "",
+    generation: 0,
+    claimId: "",
+    runtimeEpoch: 0,
+    leaseToken: "",
+    instanceId: "",
+  }
+
+  pure val emptyCredential: Credential = { kind: "", subject: "" }
+
+  pure val emptyRequest: Request = {
+    runId: "r1",
+    kind: "",
+    fence: emptyFence,
+    tid: "",
+    body: "",
+    credential: emptyCredential,
   }
 
   pure def instanceOf(runId: str): str =
     if (runId == "r1") "inst1" else "inst2"
 
-  pure def leaseExpiry(r: Run): int = LeaseTtl
-  pure def leaseDeadline(r: Run): int = LeaseTtl + TerminalGrace
+  pure def runForInstance(inst: str): str =
+    if (inst == "inst1") "r1" else "r2"
+
+  pure def leaseExpiry(r: Run): int = r.leaseExpiresAt
+  pure def leaseDeadline(r: Run): int = r.leaseExpiresAt + TerminalGrace
 
   pure def windowOf(r: Run, now: int): str =
     if (r.generation == 0) "none"
@@ -130,6 +179,13 @@ module run_fence {
     f.runId == runId and f.claimId == claimFor(runId, r.generation) and f.leaseToken == tokenFor(runId, r.generation) and
     f.instanceId == instanceOf(runId) and generationEpochMatches(f, r)
 
+  // mutant:restarted-runtime-epoch
+  pure def currentEpochMatches(runId: str, r: Run, f: Fence, epochs: str -> int): bool =
+    f.runtimeEpoch == epochs.get(instanceOf(runId)) and r.runtimeEpoch == epochs.get(instanceOf(runId))
+
+  pure def runTokenDroppedByRestart(runId: str, r: Run, cred: Credential, epochs: str -> int): bool =
+    cred.kind == "run_token" and r.runtimeEpoch < epochs.get(instanceOf(runId))
+
   pure def fenceError(runId: str, r: Run, f: Fence): str =
     if (f.runId != runId or f.generation != r.generation or f.claimId != claimFor(runId, r.generation) or f.runtimeEpoch != r.runtimeEpoch)
       "ownership_lost"
@@ -143,8 +199,11 @@ module run_fence {
     now <= leaseExpiry(r)
 
   // mutant:terminal-window
-  // mutant:grace-new-work
   pure def terminalWindowAllows(r: Run, now: int): bool =
+    now <= leaseDeadline(r)
+
+  // mutant:grace-new-work
+  pure def graceNewWorkAllows(r: Run, now: int): bool =
     now <= leaseDeadline(r)
 
   // mutant:exact-replay
@@ -168,30 +227,121 @@ module run_fence {
     (cred.kind == "run_token" and cred.subject == runId) or
     (cred.kind == "instance_token" and cred.subject == instanceOf(runId))
 
-  pure def rejectedDecision(r: Run, error: str, violations: Set[str]): Decision = {
+  pure def admissionTickAllows(now: int): bool =
+    AdmissionTicks.contains(now)
+
+  pure def rejectedRaw(r: Run, error: str): Decision = {
     outcome: "rejected",
     error: error,
     runAfter: r,
-    changed: false,
-    violations: violations,
+    storedBody: "",
+    violations: Set(),
+  }
+
+  pure def acceptedRaw(after: Run): Decision = {
+    outcome: "accepted",
+    error: "",
+    runAfter: after,
+    storedBody: "",
+    violations: Set(),
+  }
+
+  pure def replayedRaw(r: Run, storedBody: str): Decision = {
+    outcome: "replayed",
+    error: "",
+    runAfter: r,
+    storedBody: storedBody,
+    violations: Set(),
+  }
+
+  pure def withViolations(res: Decision, flags: Set[str]): Decision = {
+    ...res,
+    violations: flags,
   }
 
   pure def progressFlags(
     runId: str,
     before: Run,
+    res: Decision,
     fence: Fence,
     cred: Credential,
     now: int,
-    changed: bool,
+    epochs: str -> int,
     revokedInstances: Set[str],
-  ): Set[str] =
+  ): Set[str] = {
+    val changed = res.runAfter != before
     if (not(changed)) Set()
     else Set()
       .union(if (not(fullFenceMatch(runId, before, fence))) Set("fence_match") else Set())
-      .union(if (fence.generation != before.generation or fence.runtimeEpoch != before.runtimeEpoch) Set("superseded") else Set())
+      .union(if (fence.generation != before.generation or fence.runtimeEpoch != before.runtimeEpoch or epochs.get(instanceOf(runId)) != before.runtimeEpoch) Set("superseded") else Set())
       .union(if (now > leaseExpiry(before)) Set("non_terminal_expired") else Set())
+      .union(if (credentialIsRevoked(runId, before, cred, revokedInstances)) Set("revoked") else Set())
+  }
+
+  pure def terminalFlags(
+    runId: str,
+    before: Run,
+    res: Decision,
+    fence: Fence,
+    cred: Credential,
+    tid: str,
+    digest: str,
+    now: int,
+    epochs: str -> int,
+    revokedInstances: Set[str],
+  ): Set[str] = {
+    val changed = res.runAfter != before
+    val authorized =
+      credentialOwnsRun(runId, before, cred) and
+      not(credentialIsRevoked(runId, before, cred, revokedInstances)) and
+      not(runTokenDroppedByRestart(runId, before, cred, epochs)) and
+      fullFenceMatch(runId, before, fence)
+    val exactStored = before.terminalTransitionId == tid and before.terminalBodyDigest == digest
+    val bodyDiffers = before.terminalTransitionId == tid and before.terminalBodyDigest != digest
+    val secondDistinct = before.terminalTransitionId != "" and before.terminalTransitionId != tid
+    val revoked = credentialIsRevoked(runId, before, cred, revokedInstances)
+    Set()
+      .union(if (changed and not(fullFenceMatch(runId, before, fence))) Set("fence_match") else Set())
+      .union(if (changed and (fence.generation != before.generation or fence.runtimeEpoch != before.runtimeEpoch)) Set("superseded") else Set())
+      .union(if (changed and now > leaseDeadline(before)) Set("terminal_before_grace") else Set())
+      .union(if ((changed or res.outcome == "replayed") and revoked) Set("revoked") else Set())
+      .union(if (res.outcome == "replayed" and (not(authorized) or not(exactStored) or res.storedBody != before.terminalBodyDigest or changed)) Set("exact_replay") else Set())
+      .union(if (authorized and exactStored and (res.outcome != "replayed" or res.storedBody != before.terminalBodyDigest)) Set("exact_replay") else Set())
+      .union(if (authorized and bodyDiffers and (res.error != "idempotency_conflict" or res.outcome != "rejected" or changed)) Set("body_conflict") else Set())
+      .union(if (authorized and secondDistinct and (res.error != "terminal_already_settled" or res.outcome != "rejected" or changed)) Set("second_terminal") else Set())
+  }
+
+  pure def newWorkFlags(
+    runId: str,
+    before: Run,
+    res: Decision,
+    fence: Fence,
+    cred: Credential,
+    now: int,
+    epochs: str -> int,
+    revokedInstances: Set[str],
+  ): Set[str] = {
+    val changed = res.runAfter != before
+    if (not(changed)) Set()
+    else Set()
+      .union(if (not(fullFenceMatch(runId, before, fence))) Set("fence_match") else Set())
+      .union(if (fence.generation != before.generation or fence.runtimeEpoch != before.runtimeEpoch or epochs.get(instanceOf(runId)) != before.runtimeEpoch) Set("superseded") else Set())
       .union(if (now > leaseDeadline(before)) Set("grace_new_work") else Set())
       .union(if (credentialIsRevoked(runId, before, cred, revokedInstances)) Set("revoked") else Set())
+  }
+
+  // First settlement uses canonical (t1, ok); t2 and fail remain available for the
+  // distinct-second-terminal and body-conflict branches, keeping the TLC state space tight.
+  // Settlement clears the live effect flag, which no post-settlement rule can observe.
+  pure def acceptedTerminal(before: Run, tid: str, digest: str, settledEpoch: int): Run =
+    {
+      ...before,
+      phase: Settled,
+      progressed: false,
+      terminalTransitionId: tid,
+      terminalBodyDigest: digest,
+      terminalSettledEpoch: settledEpoch,
+    }
 
   pure def progressDecision(
     runId: str,
@@ -199,72 +349,24 @@ module run_fence {
     fence: Fence,
     cred: Credential,
     now: int,
+    epochs: str -> int,
     revokedInstances: Set[str],
   ): Decision = {
     val reject =
       if (revocationBlocks(runId, before, cred, revokedInstances)) "credential_revoked"
       else if (not(credentialOwnsRun(runId, before, cred)) or cred.kind != "run_token") "unauthorized"
       else if (not(fenceTupleAllows(runId, before, fence))) fenceError(runId, before, fence)
+      else if (not(currentEpochMatches(runId, before, fence, epochs))) "ownership_lost"
       else ""
-    if (reject != "")
-      rejectedDecision(before, reject, progressFlags(runId, before, fence, cred, now, false, revokedInstances))
-    else if (before.phase == Settled)
-      rejectedDecision(before, "terminal_already_settled", progressFlags(runId, before, fence, cred, now, false, revokedInstances))
-    else if (before.phase != Active)
-      rejectedDecision(before, "ownership_lost", progressFlags(runId, before, fence, cred, now, false, revokedInstances))
-    else if (not(liveLeaseAllows(before, now)))
-      rejectedDecision(before, "lease_expired", progressFlags(runId, before, fence, cred, now, false, revokedInstances))
-    else if (before.progressed)
-      rejectedDecision(before, "progress_cap", progressFlags(runId, before, fence, cred, now, false, revokedInstances))
-    else {
-      val after = { ...before, progressed: true }
-      {
-        outcome: "accepted",
-        error: "",
-        runAfter: after,
-        changed: true,
-        violations: progressFlags(runId, before, fence, cred, now, true, revokedInstances),
-      }
-    }
+    val raw =
+      if (reject != "") rejectedRaw(before, reject)
+      else if (before.phase == Settled) rejectedRaw(before, "terminal_already_settled")
+      else if (before.phase != Active) rejectedRaw(before, "ownership_lost")
+      else if (not(liveLeaseAllows(before, now))) rejectedRaw(before, "lease_expired")
+      else if (before.progressed) rejectedRaw(before, "progress_cap")
+      else acceptedRaw({ ...before, progressed: true })
+    withViolations(raw, progressFlags(runId, before, raw, fence, cred, now, epochs, revokedInstances))
   }
-
-  pure def terminalFlags(
-    runId: str,
-    before: Run,
-    fence: Fence,
-    cred: Credential,
-    tid: str,
-    digest: str,
-    now: int,
-    outcome: str,
-    changed: bool,
-    revokedInstances: Set[str],
-  ): Set[str] = {
-    val authorized =
-      credentialOwnsRun(runId, before, cred) and
-      not(credentialIsRevoked(runId, before, cred, revokedInstances)) and
-      fullFenceMatch(runId, before, fence)
-    val exactStored = before.terminalTransitionId == tid and before.terminalBodyDigest == digest
-    val bodyDiffers = before.terminalTransitionId == tid and before.terminalBodyDigest != digest
-    val secondDistinct = before.terminalTransitionId != "" and before.terminalTransitionId != tid
-    Set()
-      .union(if (changed and not(fullFenceMatch(runId, before, fence))) Set("fence_match") else Set())
-      .union(if (changed and (fence.generation != before.generation or fence.runtimeEpoch != before.runtimeEpoch)) Set("superseded") else Set())
-      .union(if (changed and now > leaseDeadline(before)) Set("terminal_before_grace") else Set())
-      .union(if (changed and now > leaseDeadline(before)) Set("grace_new_work") else Set())
-      .union(if ((changed or outcome == "replayed") and credentialIsRevoked(runId, before, cred, revokedInstances)) Set("revoked") else Set())
-      .union(if (authorized and exactStored and outcome != "replayed") Set("exact_replay") else Set())
-      .union(if (authorized and bodyDiffers and outcome != "idempotency_conflict") Set("body_conflict") else Set())
-      .union(if (authorized and secondDistinct and changed) Set("second_terminal") else Set())
-  }
-
-  pure def acceptedTerminal(before: Run, tid: str, digest: str): Run =
-    {
-      ...before,
-      phase: Settled,
-      terminalTransitionId: tid,
-      terminalBodyDigest: digest,
-    }
 
   pure def terminalDecision(
     runId: str,
@@ -274,57 +376,54 @@ module run_fence {
     tid: str,
     digest: str,
     now: int,
+    epochs: str -> int,
     revokedInstances: Set[str],
   ): Decision = {
     val reject =
       if (revocationBlocks(runId, before, cred, revokedInstances)) "credential_revoked"
       else if (not(credentialOwnsRun(runId, before, cred))) "unauthorized"
+      else if (runTokenDroppedByRestart(runId, before, cred, epochs)) "unauthorized"
       else if (not(fenceTupleAllows(runId, before, fence))) fenceError(runId, before, fence)
       else ""
-    if (reject != "")
-      rejectedDecision(before, reject, terminalFlags(runId, before, fence, cred, tid, digest, now, "rejected", false, revokedInstances))
-    else if (before.terminalTransitionId != "")
-      if (before.terminalTransitionId == tid)
-        if (replayBodyMatches(before, digest)) {
-          outcome: "replayed",
-          error: "",
-          runAfter: before,
-          changed: false,
-          violations: terminalFlags(runId, before, fence, cred, tid, digest, now, "replayed", false, revokedInstances),
-        }
-        else {
-          outcome: "rejected",
-          error: "idempotency_conflict",
-          runAfter: before,
-          changed: false,
-          violations: terminalFlags(runId, before, fence, cred, tid, digest, now, "idempotency_conflict", false, revokedInstances),
-        }
-      else if (distinctTerminalBlocks(before))
-        rejectedDecision(before, "terminal_already_settled", terminalFlags(runId, before, fence, cred, tid, digest, now, "rejected", false, revokedInstances))
-      else {
-        val after = acceptedTerminal(before, tid, digest)
-        {
-          outcome: "accepted",
-          error: "",
-          runAfter: after,
-          changed: true,
-          violations: terminalFlags(runId, before, fence, cred, tid, digest, now, "accepted", true, revokedInstances),
-        }
-      }
-    else if (before.phase != Active)
-      rejectedDecision(before, "ownership_lost", terminalFlags(runId, before, fence, cred, tid, digest, now, "rejected", false, revokedInstances))
-    else if (not(terminalWindowAllows(before, now)))
-      rejectedDecision(before, "terminal_grace_expired", terminalFlags(runId, before, fence, cred, tid, digest, now, "rejected", false, revokedInstances))
-    else {
-      val after = acceptedTerminal(before, tid, digest)
-      {
-        outcome: "accepted",
-        error: "",
-        runAfter: after,
-        changed: true,
-        violations: terminalFlags(runId, before, fence, cred, tid, digest, now, "accepted", true, revokedInstances),
-      }
-    }
+    val settledEpoch = epochs.get(instanceOf(runId))
+    val raw =
+      if (reject != "") rejectedRaw(before, reject)
+      else if (before.terminalTransitionId != "")
+        if (before.terminalTransitionId == tid)
+          if (replayBodyMatches(before, digest)) replayedRaw(before, before.terminalBodyDigest)
+          else rejectedRaw(before, "idempotency_conflict")
+        else if (distinctTerminalBlocks(before)) rejectedRaw(before, "terminal_already_settled")
+        else acceptedRaw(acceptedTerminal(before, tid, digest, settledEpoch))
+      else if (before.phase != Active) rejectedRaw(before, "ownership_lost")
+      else if (not(terminalWindowAllows(before, now))) rejectedRaw(before, "terminal_grace_expired")
+      else acceptedRaw(acceptedTerminal(before, tid, digest, settledEpoch))
+    withViolations(raw, terminalFlags(runId, before, raw, fence, cred, tid, digest, now, epochs, revokedInstances))
+  }
+
+  pure def newWorkDecision(
+    runId: str,
+    before: Run,
+    fence: Fence,
+    cred: Credential,
+    now: int,
+    epochs: str -> int,
+    revokedInstances: Set[str],
+  ): Decision = {
+    // New work is a distinct guarded action (graceNewWorkAllows) sharing the single
+    // effect flag with live-lease progress so the two rules stay separate yet bounded.
+    val reject =
+      if (revocationBlocks(runId, before, cred, revokedInstances)) "credential_revoked"
+      else if (not(credentialOwnsRun(runId, before, cred)) or cred.kind != "run_token") "unauthorized"
+      else if (not(fenceTupleAllows(runId, before, fence))) fenceError(runId, before, fence)
+      else if (not(currentEpochMatches(runId, before, fence, epochs))) "ownership_lost"
+      else ""
+    val raw =
+      if (reject != "") rejectedRaw(before, reject)
+      else if (before.phase != Active) rejectedRaw(before, "ownership_lost")
+      else if (not(graceNewWorkAllows(before, now))) rejectedRaw(before, "grace_expired")
+      else if (before.progressed) rejectedRaw(before, "work_cap")
+      else acceptedRaw({ ...before, progressed: true })
+    withViolations(raw, newWorkFlags(runId, before, raw, fence, cred, now, epochs, revokedInstances))
   }
 
   pure def removeAt(msgs: List[Request], idx: int): List[Request] =
@@ -335,16 +434,16 @@ module run_fence {
   var clock: int
   var runs: str -> Run
   var mailbox: List[Request]
+  var currentEpoch: str -> int
   var revokedInstances: Set[str]
-  var restartedInstances: Set[str]
   var violations: Set[str]
 
   action init: bool = all {
     clock' = 0,
     runs' = Map("r1" -> pendingRun, "r2" -> pendingRun),
     mailbox' = List(),
+    currentEpoch' = Map("inst1" -> 0, "inst2" -> 0),
     revokedInstances' = Set(),
-    restartedInstances' = Set(),
     violations' = Set(),
   }
 
@@ -352,26 +451,30 @@ module run_fence {
     val before = runs.get(runId)
     val inst = instanceOf(runId)
     val nextGen = before.generation + 1
-    val epoch = if (restartedInstances.contains(inst)) 1 else 0
+    val epoch = currentEpoch.get(inst)
     val after = {
       ...before,
       phase: Active,
       generation: nextGen,
       runtimeEpoch: epoch,
+      leaseExpiresAt: clock + LeaseTtl,
       progressed: false,
       terminalTransitionId: "",
       terminalBodyDigest: "",
+      terminalSettledEpoch: -1,
     }
     all {
       before.phase == Pending,
+      admissionTickAllows(clock),
+      // Redundant under maxAttemptsAllows, but bounds the TLC domain when a
+      // max-attempts mutant disables that rule so the violation is still found quickly.
       before.generation < MaxGeneration + 1,
-      clock == 0,
       maxAttemptsAllows(before),
       clock' = clock,
       runs' = runs.set(runId, after),
       mailbox' = mailbox,
+      currentEpoch' = currentEpoch,
       revokedInstances' = revokedInstances,
-      restartedInstances' = restartedInstances,
       violations' = violations,
     }
   }
@@ -385,11 +488,12 @@ module run_fence {
     val before = runs.get(runId)
     all {
       before.phase == Active,
+      // A crashed attempt drops its lease and local effect; re-admission starts fresh.
       clock' = clock,
-      runs' = runs.set(runId, { ...before, phase: Pending }),
+      runs' = runs.set(runId, { ...before, phase: Pending, runtimeEpoch: 0, leaseExpiresAt: 0, progressed: false }),
       mailbox' = mailbox,
+      currentEpoch' = currentEpoch,
       revokedInstances' = revokedInstances,
-      restartedInstances' = restartedInstances,
       violations' = violations,
     }
   }
@@ -404,23 +508,22 @@ module run_fence {
     clock' = tick,
     runs' = runs,
     mailbox' = mailbox,
+    currentEpoch' = currentEpoch,
     revokedInstances' = revokedInstances,
-    restartedInstances' = restartedInstances,
     violations' = violations,
   }
 
   action advance_clock: bool = {
-    nondet tick = oneOf(ClockTicks)
-    all { advance_clock_for(tick) }
+    advance_clock_for(nextClockTick(clock))
   }
 
   action daemon_restart_for(inst: str): bool = all {
-    not(restartedInstances.contains(inst)),
+    currentEpoch.get(inst) < MaxEpoch,
     clock' = clock,
     runs' = runs,
     mailbox' = mailbox,
+    currentEpoch' = currentEpoch.set(inst, currentEpoch.get(inst) + 1),
     revokedInstances' = revokedInstances,
-    restartedInstances' = restartedInstances.union(Set(inst)),
     violations' = violations,
   }
 
@@ -434,8 +537,8 @@ module run_fence {
     clock' = clock,
     runs' = runs,
     mailbox' = mailbox,
+    currentEpoch' = currentEpoch,
     revokedInstances' = revokedInstances.union(Set(inst)),
-    restartedInstances' = restartedInstances,
     violations' = violations,
   }
 
@@ -448,13 +551,15 @@ module run_fence {
     val before = runs.get(runId)
     val fence = currentFence(runId, before)
     val cred = makeCredential(runId, before, credKind)
-    val res = progressDecision(runId, before, fence, cred, clock, revokedInstances)
+    val res = progressDecision(runId, before, fence, cred, clock, currentEpoch, revokedInstances)
+    val changed = res.runAfter != before
     all {
+      before.phase == Active,
       clock' = clock,
-      runs' = if (res.changed) runs.set(runId, res.runAfter) else runs,
+      runs' = if (changed) runs.set(runId, res.runAfter) else runs,
       mailbox' = mailbox,
+      currentEpoch' = currentEpoch,
       revokedInstances' = revokedInstances,
-      restartedInstances' = restartedInstances,
       violations' = violations.union(res.violations),
     }
   }
@@ -469,13 +574,15 @@ module run_fence {
     val before = runs.get(runId)
     val fence = faultedFence(runId, before, fault)
     val cred = makeCredential(runId, before, "run_token")
-    val res = progressDecision(runId, before, fence, cred, clock, revokedInstances)
+    val res = progressDecision(runId, before, fence, cred, clock, currentEpoch, revokedInstances)
+    val changed = res.runAfter != before
     all {
+      before.phase == Active,
       clock' = clock,
-      runs' = if (res.changed) runs.set(runId, res.runAfter) else runs,
+      runs' = if (changed) runs.set(runId, res.runAfter) else runs,
       mailbox' = mailbox,
+      currentEpoch' = currentEpoch,
       revokedInstances' = revokedInstances,
-      restartedInstances' = restartedInstances,
       violations' = violations.union(res.violations),
     }
   }
@@ -491,13 +598,16 @@ module run_fence {
     val fence = currentFence(runId, before)
     val cred = makeCredential(runId, before, credKind)
     val digest = bodyDigest(tid, bodyState)
-    val res = terminalDecision(runId, before, fence, cred, tid, digest, clock, revokedInstances)
+    val res = terminalDecision(runId, before, fence, cred, tid, digest, clock, currentEpoch, revokedInstances)
+    val changed = res.runAfter != before
     all {
+      before.phase != Pending,
+      before.terminalTransitionId != "" or (tid == "t1" and bodyState == "ok"),
       clock' = clock,
-      runs' = if (res.changed) runs.set(runId, res.runAfter) else runs,
+      runs' = if (changed) runs.set(runId, res.runAfter) else runs,
       mailbox' = mailbox,
+      currentEpoch' = currentEpoch,
       revokedInstances' = revokedInstances,
-      restartedInstances' = restartedInstances,
       violations' = violations.union(res.violations),
     }
   }
@@ -515,13 +625,15 @@ module run_fence {
     val fence = faultedFence(runId, before, fault)
     val cred = makeCredential(runId, before, "run_token")
     val digest = bodyDigest("t1", "ok")
-    val res = terminalDecision(runId, before, fence, cred, "t1", digest, clock, revokedInstances)
+    val res = terminalDecision(runId, before, fence, cred, "t1", digest, clock, currentEpoch, revokedInstances)
+    val changed = res.runAfter != before
     all {
+      before.phase == Active,
       clock' = clock,
-      runs' = if (res.changed) runs.set(runId, res.runAfter) else runs,
+      runs' = if (changed) runs.set(runId, res.runAfter) else runs,
       mailbox' = mailbox,
+      currentEpoch' = currentEpoch,
       revokedInstances' = revokedInstances,
-      restartedInstances' = restartedInstances,
       violations' = violations.union(res.violations),
     }
   }
@@ -532,17 +644,51 @@ module run_fence {
     all { attempt_terminal_fault_for(runId, fault) }
   }
 
+  action authorize_new_work_for(runId: str): bool = {
+    val before = runs.get(runId)
+    val fence = currentFence(runId, before)
+    val cred = makeCredential(runId, before, "run_token")
+    val res = newWorkDecision(runId, before, fence, cred, clock, currentEpoch, revokedInstances)
+    val changed = res.runAfter != before
+    all {
+      before.phase == Active,
+      clock' = clock,
+      runs' = if (changed) runs.set(runId, res.runAfter) else runs,
+      mailbox' = mailbox,
+      currentEpoch' = currentEpoch,
+      revokedInstances' = revokedInstances,
+      violations' = violations.union(res.violations),
+    }
+  }
+
+  action authorize_new_work: bool = {
+    nondet runId = oneOf(RunIds)
+    all { authorize_new_work_for(runId) }
+  }
+
   action send_message_for(msgKind: str): bool = {
     val before = runs.get("r1")
+    val fence = currentFence("r1", before)
+    val cred = makeCredential("r1", before, "run_token")
     all {
       before.phase == Active,
       before.generation == 1,
+      // Pre-restart epoch-0 messages are the canonical stale-fence variant, keeping
+      // captured mailbox values bounded while still testing delayed delivery.
+      before.runtimeEpoch == 0,
       mailbox.length() < MaxMailbox,
       clock' = clock,
       runs' = runs,
-      mailbox' = mailbox.append({ kind: msgKind }),
+      mailbox' = mailbox.append({
+        runId: "r1",
+        kind: msgKind,
+        fence: fence,
+        tid: "t1",
+        body: bodyDigest("t1", "ok"),
+        credential: cred,
+      }),
+      currentEpoch' = currentEpoch,
       revokedInstances' = revokedInstances,
-      restartedInstances' = restartedInstances,
       violations' = violations,
     }
   }
@@ -553,15 +699,15 @@ module run_fence {
   }
 
   action duplicate_message_for(idx: int): bool = {
-    val req = if (idx < mailbox.length()) mailbox.nth(idx) else { kind: "" }
+    val req = if (idx < mailbox.length()) mailbox.nth(idx) else emptyRequest
     all {
       idx < mailbox.length(),
       mailbox.length() < MaxMailbox,
       clock' = clock,
       runs' = runs,
       mailbox' = mailbox.append(req),
+      currentEpoch' = currentEpoch,
       revokedInstances' = revokedInstances,
-      restartedInstances' = restartedInstances,
       violations' = violations,
     }
   }
@@ -578,8 +724,8 @@ module run_fence {
       clock' = clock,
       runs' = runs,
       mailbox' = remaining,
+      currentEpoch' = currentEpoch,
       revokedInstances' = revokedInstances,
-      restartedInstances' = restartedInstances,
       violations' = violations,
     }
   }
@@ -591,30 +737,22 @@ module run_fence {
 
   action deliver_message_for(idx: int): bool = {
     val inBounds = idx < mailbox.length()
-    val req = if (inBounds) mailbox.nth(idx) else { kind: "" }
-    val before = runs.get("r1")
-    val fence = {
-      runId: "r1",
-      generation: 1,
-      claimId: claimFor("r1", 1),
-      runtimeEpoch: before.runtimeEpoch,
-      leaseToken: tokenFor("r1", 1),
-      instanceId: instanceOf("r1"),
-    }
-    val cred = { kind: "run_token", subject: "r1" }
+    val req = if (inBounds) mailbox.nth(idx) else emptyRequest
+    val before = runs.get(req.runId)
     val res =
       if (req.kind == "terminal")
-        terminalDecision("r1", before, fence, cred, "t1", bodyDigest("t1", "ok"), clock, revokedInstances)
+        terminalDecision(req.runId, before, req.fence, req.credential, req.tid, req.body, clock, currentEpoch, revokedInstances)
       else
-        progressDecision("r1", before, fence, cred, clock, revokedInstances)
+        progressDecision(req.runId, before, req.fence, req.credential, clock, currentEpoch, revokedInstances)
+    val changed = res.runAfter != before
     all {
       inBounds,
       req.kind == "progress" or req.kind == "terminal",
       clock' = clock,
-      runs' = if (res.changed and inBounds) runs.set("r1", res.runAfter) else runs,
+      runs' = if (changed) runs.set(req.runId, res.runAfter) else runs,
       mailbox' = if (inBounds) removeAt(mailbox, idx) else mailbox,
+      currentEpoch' = currentEpoch,
       revokedInstances' = revokedInstances,
-      restartedInstances' = restartedInstances,
       violations' = violations.union(res.violations),
     }
   }
@@ -629,8 +767,8 @@ module run_fence {
     clock' = clock,
     runs' = runs,
     mailbox' = mailbox,
+    currentEpoch' = currentEpoch,
     revokedInstances' = revokedInstances,
-    restartedInstances' = restartedInstances,
     violations' = violations,
   }
 
@@ -644,6 +782,7 @@ module run_fence {
     attempt_progress_fault,
     attempt_terminal_valid,
     attempt_terminal_fault,
+    authorize_new_work,
     send_message,
     duplicate_message,
     drop_message,
@@ -666,8 +805,8 @@ module run_fence {
     clock' = clock,
     runs' = runs,
     mailbox' = mailbox,
+    currentEpoch' = currentEpoch,
     revokedInstances' = revokedInstances,
-    restartedInstances' = restartedInstances,
     violations' = violations,
   }
 
@@ -675,12 +814,18 @@ module run_fence {
     init
       .then(admit_next_for("r1"))
       .then(attempt_progress_valid_for("r1", "run_token"))
+      .then(all {
+        assert(runs.get("r1").progressed),
+        hold,
+      })
       .then(attempt_terminal_valid_for("r1", "run_token", "t1", "ok"))
       .then(all {
         assert(runs.get("r1").phase == Settled),
         assert(runs.get("r1").terminalTransitionId == "t1"),
         assert(runs.get("r1").terminalBodyDigest == "d1"),
-        assert(runs.get("r1").progressed),
+        assert(runs.get("r1").terminalSettledEpoch == 0),
+        assert(not(runs.get("r1").progressed)),
+        assert(runs.get("r1").leaseExpiresAt == 10),
         assert(violations == Set()),
         hold,
       })
@@ -727,6 +872,24 @@ module run_fence {
       })
   }
 
+  run retryLeaseBoundaryTest = {
+    init
+      .then(admit_next_for("r1"))
+      .then(crash_requeue_for("r1"))
+      .then(advance_clock_for(11))
+      .then(admit_next_for("r1"))
+      .then(advance_clock_for(29))
+      .then(attempt_terminal_valid_for("r1", "instance_token", "t1", "ok"))
+      .then(all {
+        assert(runs.get("r1").generation == 2),
+        assert(runs.get("r1").leaseExpiresAt == 21),
+        assert(runs.get("r1").phase == Settled),
+        assert(windowOf(runs.get("r1"), clock) == "grace"),
+        assert(violations == Set()),
+        hold,
+      })
+  }
+
   run terminalGraceExpiredTest = {
     init
       .then(admit_next_for("r1"))
@@ -758,6 +921,22 @@ module run_fence {
       .then(admit_next_for("r1"))
       .then(all {
         assert(runs.get("r1").runtimeEpoch == 1),
+        assert(violations == Set()),
+        hold,
+      })
+  }
+
+  run restartedRunRejectsProgressTest = {
+    init
+      .then(admit_next_for("r1"))
+      .then(daemon_restart_for("inst1"))
+      .then(attempt_progress_valid_for("r1", "run_token"))
+      .then(attempt_terminal_valid_for("r1", "run_token", "t1", "ok"))
+      .then(attempt_terminal_valid_for("r1", "instance_token", "t1", "ok"))
+      .then(all {
+        assert(not(runs.get("r1").progressed)),
+        assert(runs.get("r1").phase == Settled),
+        assert(runs.get("r1").terminalSettledEpoch == 1),
         assert(violations == Set()),
         hold,
       })

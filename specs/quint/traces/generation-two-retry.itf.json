@@ -13,11 +13,24 @@
       "clock": {
         "#bigint": "0"
       },
+      "currentEpoch": {
+        "#map": [
+          [
+            "inst1",
+            {
+              "#bigint": "0"
+            }
+          ],
+          [
+            "inst2",
+            {
+              "#bigint": "0"
+            }
+          ]
+        ]
+      },
       "lastCode": "init",
       "mailbox": [],
-      "restartedInstances": {
-        "#set": []
-      },
       "revokedInstances": {
         "#set": []
       },
@@ -29,6 +42,9 @@
               "generation": {
                 "#bigint": "0"
               },
+              "leaseExpiresAt": {
+                "#bigint": "0"
+              },
               "phase": {
                 "tag": "Pending",
                 "value": {
@@ -40,6 +56,9 @@
                 "#bigint": "0"
               },
               "terminalBodyDigest": "",
+              "terminalSettledEpoch": {
+                "#bigint": "-1"
+              },
               "terminalTransitionId": ""
             }
           ],
@@ -49,6 +68,9 @@
               "generation": {
                 "#bigint": "0"
               },
+              "leaseExpiresAt": {
+                "#bigint": "0"
+              },
               "phase": {
                 "tag": "Pending",
                 "value": {
@@ -60,6 +82,9 @@
                 "#bigint": "0"
               },
               "terminalBodyDigest": "",
+              "terminalSettledEpoch": {
+                "#bigint": "-1"
+              },
               "terminalTransitionId": ""
             }
           ]
@@ -76,11 +101,24 @@
       "clock": {
         "#bigint": "0"
       },
+      "currentEpoch": {
+        "#map": [
+          [
+            "inst1",
+            {
+              "#bigint": "0"
+            }
+          ],
+          [
+            "inst2",
+            {
+              "#bigint": "0"
+            }
+          ]
+        ]
+      },
       "lastCode": "none",
       "mailbox": [],
-      "restartedInstances": {
-        "#set": []
-      },
       "revokedInstances": {
         "#set": []
       },
@@ -91,6 +129,9 @@
             {
               "generation": {
                 "#bigint": "1"
+              },
+              "leaseExpiresAt": {
+                "#bigint": "10"
               },
               "phase": {
                 "tag": "Active",
@@ -103,6 +144,9 @@
                 "#bigint": "0"
               },
               "terminalBodyDigest": "",
+              "terminalSettledEpoch": {
+                "#bigint": "-1"
+              },
               "terminalTransitionId": ""
             }
           ],
@@ -110,6 +154,9 @@
             "r2",
             {
               "generation": {
+                "#bigint": "0"
+              },
+              "leaseExpiresAt": {
                 "#bigint": "0"
               },
               "phase": {
@@ -123,6 +170,9 @@
                 "#bigint": "0"
               },
               "terminalBodyDigest": "",
+              "terminalSettledEpoch": {
+                "#bigint": "-1"
+              },
               "terminalTransitionId": ""
             }
           ]
@@ -139,13 +189,24 @@
       "clock": {
         "#bigint": "0"
       },
-      "lastCode": "none",
-      "mailbox": [],
-      "restartedInstances": {
-        "#set": [
-          "inst1"
+      "currentEpoch": {
+        "#map": [
+          [
+            "inst1",
+            {
+              "#bigint": "0"
+            }
+          ],
+          [
+            "inst2",
+            {
+              "#bigint": "0"
+            }
+          ]
         ]
       },
+      "lastCode": "none",
+      "mailbox": [],
       "revokedInstances": {
         "#set": []
       },
@@ -157,24 +218,7 @@
               "generation": {
                 "#bigint": "1"
               },
-              "phase": {
-                "tag": "Active",
-                "value": {
-                  "#tup": []
-                }
-              },
-              "progressed": false,
-              "runtimeEpoch": {
-                "#bigint": "0"
-              },
-              "terminalBodyDigest": "",
-              "terminalTransitionId": ""
-            }
-          ],
-          [
-            "r2",
-            {
-              "generation": {
+              "leaseExpiresAt": {
                 "#bigint": "0"
               },
               "phase": {
@@ -188,6 +232,35 @@
                 "#bigint": "0"
               },
               "terminalBodyDigest": "",
+              "terminalSettledEpoch": {
+                "#bigint": "-1"
+              },
+              "terminalTransitionId": ""
+            }
+          ],
+          [
+            "r2",
+            {
+              "generation": {
+                "#bigint": "0"
+              },
+              "leaseExpiresAt": {
+                "#bigint": "0"
+              },
+              "phase": {
+                "tag": "Pending",
+                "value": {
+                  "#tup": []
+                }
+              },
+              "progressed": false,
+              "runtimeEpoch": {
+                "#bigint": "0"
+              },
+              "terminalBodyDigest": "",
+              "terminalSettledEpoch": {
+                "#bigint": "-1"
+              },
               "terminalTransitionId": ""
             }
           ]
@@ -204,351 +277,26 @@
       "clock": {
         "#bigint": "0"
       },
-      "lastCode": "none",
-      "mailbox": [],
-      "restartedInstances": {
-        "#set": [
-          "inst1"
-        ]
-      },
-      "revokedInstances": {
-        "#set": []
-      },
-      "runs": {
+      "currentEpoch": {
         "#map": [
           [
-            "r1",
+            "inst1",
             {
-              "generation": {
-                "#bigint": "1"
-              },
-              "phase": {
-                "tag": "Pending",
-                "value": {
-                  "#tup": []
-                }
-              },
-              "progressed": false,
-              "runtimeEpoch": {
-                "#bigint": "0"
-              },
-              "terminalBodyDigest": "",
-              "terminalTransitionId": ""
+              "#bigint": "0"
             }
           ],
           [
-            "r2",
+            "inst2",
             {
-              "generation": {
-                "#bigint": "0"
-              },
-              "phase": {
-                "tag": "Pending",
-                "value": {
-                  "#tup": []
-                }
-              },
-              "progressed": false,
-              "runtimeEpoch": {
-                "#bigint": "0"
-              },
-              "terminalBodyDigest": "",
-              "terminalTransitionId": ""
+              "#bigint": "0"
             }
           ]
         ]
-      },
-      "violations": {
-        "#set": []
-      }
-    },
-    {
-      "#meta": {
-        "index": 4
-      },
-      "clock": {
-        "#bigint": "0"
-      },
-      "lastCode": "none",
-      "mailbox": [],
-      "restartedInstances": {
-        "#set": [
-          "inst1"
-        ]
-      },
-      "revokedInstances": {
-        "#set": []
-      },
-      "runs": {
-        "#map": [
-          [
-            "r1",
-            {
-              "generation": {
-                "#bigint": "1"
-              },
-              "phase": {
-                "tag": "Pending",
-                "value": {
-                  "#tup": []
-                }
-              },
-              "progressed": false,
-              "runtimeEpoch": {
-                "#bigint": "0"
-              },
-              "terminalBodyDigest": "",
-              "terminalTransitionId": ""
-            }
-          ],
-          [
-            "r2",
-            {
-              "generation": {
-                "#bigint": "0"
-              },
-              "phase": {
-                "tag": "Pending",
-                "value": {
-                  "#tup": []
-                }
-              },
-              "progressed": false,
-              "runtimeEpoch": {
-                "#bigint": "0"
-              },
-              "terminalBodyDigest": "",
-              "terminalTransitionId": ""
-            }
-          ]
-        ]
-      },
-      "violations": {
-        "#set": []
-      }
-    },
-    {
-      "#meta": {
-        "index": 5
-      },
-      "clock": {
-        "#bigint": "0"
-      },
-      "lastCode": "none",
-      "mailbox": [],
-      "restartedInstances": {
-        "#set": [
-          "inst1"
-        ]
-      },
-      "revokedInstances": {
-        "#set": [
-          "inst2"
-        ]
-      },
-      "runs": {
-        "#map": [
-          [
-            "r1",
-            {
-              "generation": {
-                "#bigint": "1"
-              },
-              "phase": {
-                "tag": "Pending",
-                "value": {
-                  "#tup": []
-                }
-              },
-              "progressed": false,
-              "runtimeEpoch": {
-                "#bigint": "0"
-              },
-              "terminalBodyDigest": "",
-              "terminalTransitionId": ""
-            }
-          ],
-          [
-            "r2",
-            {
-              "generation": {
-                "#bigint": "0"
-              },
-              "phase": {
-                "tag": "Pending",
-                "value": {
-                  "#tup": []
-                }
-              },
-              "progressed": false,
-              "runtimeEpoch": {
-                "#bigint": "0"
-              },
-              "terminalBodyDigest": "",
-              "terminalTransitionId": ""
-            }
-          ]
-        ]
-      },
-      "violations": {
-        "#set": []
-      }
-    },
-    {
-      "#meta": {
-        "index": 6
-      },
-      "clock": {
-        "#bigint": "0"
-      },
-      "lastCode": "none",
-      "mailbox": [],
-      "restartedInstances": {
-        "#set": [
-          "inst1",
-          "inst2"
-        ]
-      },
-      "revokedInstances": {
-        "#set": [
-          "inst2"
-        ]
-      },
-      "runs": {
-        "#map": [
-          [
-            "r1",
-            {
-              "generation": {
-                "#bigint": "1"
-              },
-              "phase": {
-                "tag": "Pending",
-                "value": {
-                  "#tup": []
-                }
-              },
-              "progressed": false,
-              "runtimeEpoch": {
-                "#bigint": "0"
-              },
-              "terminalBodyDigest": "",
-              "terminalTransitionId": ""
-            }
-          ],
-          [
-            "r2",
-            {
-              "generation": {
-                "#bigint": "0"
-              },
-              "phase": {
-                "tag": "Pending",
-                "value": {
-                  "#tup": []
-                }
-              },
-              "progressed": false,
-              "runtimeEpoch": {
-                "#bigint": "0"
-              },
-              "terminalBodyDigest": "",
-              "terminalTransitionId": ""
-            }
-          ]
-        ]
-      },
-      "violations": {
-        "#set": []
-      }
-    },
-    {
-      "#meta": {
-        "index": 7
-      },
-      "clock": {
-        "#bigint": "0"
-      },
-      "lastCode": "witness_revocation_rejected",
-      "mailbox": [],
-      "restartedInstances": {
-        "#set": [
-          "inst1",
-          "inst2"
-        ]
-      },
-      "revokedInstances": {
-        "#set": [
-          "inst2"
-        ]
-      },
-      "runs": {
-        "#map": [
-          [
-            "r1",
-            {
-              "generation": {
-                "#bigint": "1"
-              },
-              "phase": {
-                "tag": "Pending",
-                "value": {
-                  "#tup": []
-                }
-              },
-              "progressed": false,
-              "runtimeEpoch": {
-                "#bigint": "0"
-              },
-              "terminalBodyDigest": "",
-              "terminalTransitionId": ""
-            }
-          ],
-          [
-            "r2",
-            {
-              "generation": {
-                "#bigint": "0"
-              },
-              "phase": {
-                "tag": "Pending",
-                "value": {
-                  "#tup": []
-                }
-              },
-              "progressed": false,
-              "runtimeEpoch": {
-                "#bigint": "0"
-              },
-              "terminalBodyDigest": "",
-              "terminalTransitionId": ""
-            }
-          ]
-        ]
-      },
-      "violations": {
-        "#set": []
-      }
-    },
-    {
-      "#meta": {
-        "index": 8
-      },
-      "clock": {
-        "#bigint": "0"
       },
       "lastCode": "witness_generation_two_retry",
       "mailbox": [],
-      "restartedInstances": {
-        "#set": [
-          "inst1",
-          "inst2"
-        ]
-      },
       "revokedInstances": {
-        "#set": [
-          "inst2"
-        ]
+        "#set": []
       },
       "runs": {
         "#map": [
@@ -558,6 +306,9 @@
               "generation": {
                 "#bigint": "2"
               },
+              "leaseExpiresAt": {
+                "#bigint": "10"
+              },
               "phase": {
                 "tag": "Active",
                 "value": {
@@ -566,9 +317,12 @@
               },
               "progressed": false,
               "runtimeEpoch": {
-                "#bigint": "1"
+                "#bigint": "0"
               },
               "terminalBodyDigest": "",
+              "terminalSettledEpoch": {
+                "#bigint": "-1"
+              },
               "terminalTransitionId": ""
             }
           ],
@@ -576,6 +330,9 @@
             "r2",
             {
               "generation": {
+                "#bigint": "0"
+              },
+              "leaseExpiresAt": {
                 "#bigint": "0"
               },
               "phase": {
@@ -589,6 +346,9 @@
                 "#bigint": "0"
               },
               "terminalBodyDigest": "",
+              "terminalSettledEpoch": {
+                "#bigint": "-1"
+              },
               "terminalTransitionId": ""
             }
           ]
@@ -603,8 +363,8 @@
     "clock",
     "runs",
     "mailbox",
+    "currentEpoch",
     "revokedInstances",
-    "restartedInstances",
     "violations",
     "lastCode"
   ]

@@ -10,11 +10,22 @@ module run_fence_witnesses {
     cred: Credential,
     now: int,
     res: Decision,
+    epochs: str -> int,
   ): str =
-    if (res.error == "credential_revoked") "witness_revocation_rejected"
-    else if (res.error == "ownership_lost" and fence.generation < before.generation) "witness_superseded_generation"
-    else if (res.error == "ownership_lost" and fence.runtimeEpoch < before.runtimeEpoch) "witness_superseded_runtime_epoch"
-    else if (res.error == "lease_expired") "witness_non_terminal_lease_expired"
+    if (res.error == "credential_revoked" and before.phase == Active and fullFenceMatch(runId, before, fence) and
+        credentialOwnsRun(runId, before, cred) and cred.kind == "run_token" and now <= leaseExpiry(before) and
+        not(before.progressed) and epochs.get(instanceOf(runId)) == before.runtimeEpoch)
+      "witness_revocation_rejected"
+    else if (res.error == "ownership_lost" and before.phase == Active and fence.generation < before.generation and
+        fence.runtimeEpoch == before.runtimeEpoch and epochs.get(instanceOf(runId)) == before.runtimeEpoch)
+      "witness_superseded_generation"
+    else if (res.error == "ownership_lost" and before.phase == Active and fullFenceMatch(runId, before, fence) and
+        credentialOwnsRun(runId, before, cred) and epochs.get(instanceOf(runId)) > before.runtimeEpoch)
+      "witness_superseded_runtime_epoch"
+    else if (res.error == "lease_expired" and before.phase == Active and fullFenceMatch(runId, before, fence) and
+        credentialOwnsRun(runId, before, cred) and now > leaseExpiry(before) and not(before.progressed) and
+        epochs.get(instanceOf(runId)) == before.runtimeEpoch)
+      "witness_non_terminal_lease_expired"
     else "none"
 
   pure def terminalWitnessCode(
@@ -22,20 +33,49 @@ module run_fence_witnesses {
     before: Run,
     fence: Fence,
     cred: Credential,
+    tid: str,
+    digest: str,
     now: int,
     res: Decision,
-    restartedInstances: Set[str],
-  ): str =
-    if (res.error == "credential_revoked") "witness_revocation_rejected"
-    else if (res.error == "terminal_grace_expired") "witness_terminal_grace_expired"
-    else if (res.error == "idempotency_conflict") "witness_idempotency_conflict"
-    else if (res.error == "terminal_already_settled") "witness_terminal_already_settled"
-    else if (res.error == "ownership_lost" and fence.generation < before.generation) "witness_superseded_generation"
-    else if (res.error == "ownership_lost" and fence.runtimeEpoch < before.runtimeEpoch) "witness_superseded_runtime_epoch"
-    else if (res.outcome == "accepted" and windowOf(before, now) == "grace") "witness_lease_expiry_in_grace"
-    else if (res.outcome == "replayed" and windowOf(before, now) == "after_grace") "witness_exact_replay_after_grace"
-    else if (res.outcome == "replayed" and cred.kind == "instance_token" and restartedInstances.contains(instanceOf(runId))) "witness_restart_instance_token_replay"
+    epochs: str -> int,
+  ): str = {
+    val exactStored = before.terminalTransitionId == tid and before.terminalBodyDigest == digest
+    val wouldAuthorize =
+      before.phase == Active and fullFenceMatch(runId, before, fence) and credentialOwnsRun(runId, before, cred) and
+      not(runTokenDroppedByRestart(runId, before, cred, epochs)) and terminalWindowAllows(before, now) and
+      before.terminalTransitionId == ""
+    if (res.error == "credential_revoked" and wouldAuthorize)
+      "witness_revocation_rejected"
+    else if (res.error == "terminal_grace_expired" and before.phase == Active and fullFenceMatch(runId, before, fence) and
+        credentialOwnsRun(runId, before, cred) and not(runTokenDroppedByRestart(runId, before, cred, epochs)) and
+        before.terminalTransitionId == "" and now > leaseDeadline(before))
+      "witness_terminal_grace_expired"
+    else if (res.error == "idempotency_conflict" and before.terminalTransitionId == tid and before.terminalBodyDigest != digest and
+        fullFenceMatch(runId, before, fence) and credentialOwnsRun(runId, before, cred) and
+        not(runTokenDroppedByRestart(runId, before, cred, epochs)))
+      "witness_idempotency_conflict"
+    else if (res.error == "terminal_already_settled" and before.terminalTransitionId != "" and before.terminalTransitionId != tid and
+        fullFenceMatch(runId, before, fence) and credentialOwnsRun(runId, before, cred) and
+        not(runTokenDroppedByRestart(runId, before, cred, epochs)))
+      "witness_terminal_already_settled"
+    else if (res.error == "ownership_lost" and before.phase == Active and fence.generation < before.generation and
+        fence.runtimeEpoch == before.runtimeEpoch and epochs.get(instanceOf(runId)) == before.runtimeEpoch)
+      "witness_superseded_generation"
+    else if (res.outcome == "accepted" and windowOf(before, now) == "grace" and before.phase == Active and
+        fullFenceMatch(runId, before, fence) and credentialOwnsRun(runId, before, cred) and
+        not(runTokenDroppedByRestart(runId, before, cred, epochs)) and before.terminalTransitionId == "")
+      "witness_lease_expiry_in_grace"
+    else if (res.outcome == "replayed" and windowOf(before, now) == "after_grace" and cred.kind == "run_token" and
+        epochs.get(instanceOf(runId)) == before.runtimeEpoch and before.phase == Settled and exactStored and
+        res.storedBody == before.terminalBodyDigest and fullFenceMatch(runId, before, fence))
+      "witness_exact_replay_after_grace"
+    else if (res.outcome == "replayed" and cred.kind == "instance_token" and before.phase == Settled and
+        before.terminalSettledEpoch == before.runtimeEpoch and epochs.get(instanceOf(runId)) > before.runtimeEpoch and
+        fence.runtimeEpoch == before.runtimeEpoch and fullFenceMatch(runId, before, fence) and exactStored and
+        res.storedBody == before.terminalBodyDigest)
+      "witness_restart_instance_token_replay"
     else "none"
+  }
 
   var lastCode: str
 
@@ -45,19 +85,21 @@ module run_fence_witnesses {
   }
 
   action admit_next_w: bool = {
-    nondet runId = oneOf(RunIds)
-    val before = runs.get(runId)
-    val nextGen = before.generation + 1
+    val before = runs.get("r1")
     all {
-      admit_next_for(runId),
-      lastCode' = if (nextGen == 2) "witness_generation_two_retry" else "none",
+      before.phase == Pending,
+      admissionTickAllows(clock),
+      maxAttemptsAllows(before),
+      admit_next_for("r1"),
+      lastCode' = if (before.generation + 1 == 2) "witness_generation_two_retry" else "none",
     }
   }
 
   action crash_requeue_w: bool = {
-    nondet runId = oneOf(RunIds)
+    val before = runs.get("r1")
     all {
-      crash_requeue_for(runId),
+      before.phase == Active,
+      crash_requeue_for("r1"),
       lastCode' = "none",
     }
   }
@@ -65,134 +107,71 @@ module run_fence_witnesses {
   action advance_clock_w: bool = {
     nondet tick = oneOf(ClockTicks)
     all {
+      runs.get("r1").phase != Pending,
+      tick > clock,
       advance_clock_for(tick),
       lastCode' = "none",
     }
   }
 
   action daemon_restart_w: bool = {
-    nondet inst = oneOf(Instances)
+    val before = runs.get("r1")
     all {
-      daemon_restart_for(inst),
+      before.phase != Pending,
+      currentEpoch.get("inst1") < MaxEpoch,
+      daemon_restart_for("inst1"),
       lastCode' = "none",
     }
   }
 
   action revoke_instance_w: bool = {
-    nondet inst = oneOf(Instances)
+    val before = runs.get("r1")
     all {
-      revoke_instance_for(inst),
+      before.phase == Active,
+      not(revokedInstances.contains("inst1")),
+      revoke_instance_for("inst1"),
       lastCode' = "none",
     }
   }
 
   action attempt_progress_valid_w: bool = {
-    nondet runId = oneOf(RunIds)
-    nondet credKind = oneOf(CredentialKinds)
-    val before = runs.get(runId)
-    val fence = currentFence(runId, before)
-    val cred = makeCredential(runId, before, credKind)
-    val res = progressDecision(runId, before, fence, cred, clock, revokedInstances)
+    val before = runs.get("r1")
+    val fence = currentFence("r1", before)
+    val cred = makeCredential("r1", before, "run_token")
+    val res = progressDecision("r1", before, fence, cred, clock, currentEpoch, revokedInstances)
     all {
-      attempt_progress_valid_for(runId, credKind),
-      lastCode' = progressWitnessCode(runId, before, fence, cred, clock, res),
+      before.phase == Active,
+      attempt_progress_valid_for("r1", "run_token"),
+      lastCode' = progressWitnessCode("r1", before, fence, cred, clock, res, currentEpoch),
     }
   }
 
   action attempt_progress_fault_w: bool = {
-    nondet runId = oneOf(RunIds)
-    nondet fault = oneOf(FenceFaults)
-    val before = runs.get(runId)
-    val fence = faultedFence(runId, before, fault)
-    val cred = makeCredential(runId, before, "run_token")
-    val res = progressDecision(runId, before, fence, cred, clock, revokedInstances)
+    val before = runs.get("r1")
+    val fence = faultedFence("r1", before, "generation")
+    val cred = makeCredential("r1", before, "run_token")
+    val res = progressDecision("r1", before, fence, cred, clock, currentEpoch, revokedInstances)
     all {
-      attempt_progress_fault_for(runId, fault),
-      lastCode' = progressWitnessCode(runId, before, fence, cred, clock, res),
+      before.phase == Active,
+      before.generation == MaxGeneration,
+      attempt_progress_fault_for("r1", "generation"),
+      lastCode' = progressWitnessCode("r1", before, fence, cred, clock, res, currentEpoch),
     }
   }
 
   action attempt_terminal_valid_w: bool = {
-    nondet runId = oneOf(RunIds)
-    nondet credKind = oneOf(CredentialKinds)
+    val credKind = if (currentEpoch.get("inst1") == runs.get("r1").runtimeEpoch) "run_token" else "instance_token"
     nondet tid = oneOf(TerminalIds)
     nondet bodyState = oneOf(BodyStates)
-    val before = runs.get(runId)
-    val fence = currentFence(runId, before)
-    val cred = makeCredential(runId, before, credKind)
-    val digest = bodyDigest(tid, bodyState)
-    val res = terminalDecision(runId, before, fence, cred, tid, digest, clock, revokedInstances)
-    all {
-      attempt_terminal_valid_for(runId, credKind, tid, bodyState),
-      lastCode' = terminalWitnessCode(runId, before, fence, cred, clock, res, restartedInstances),
-    }
-  }
-
-  action attempt_terminal_fault_w: bool = {
-    nondet runId = oneOf(RunIds)
-    nondet fault = oneOf(FenceFaults)
-    val before = runs.get(runId)
-    val fence = faultedFence(runId, before, fault)
-    val cred = makeCredential(runId, before, "run_token")
-    val digest = bodyDigest("t1", "ok")
-    val res = terminalDecision(runId, before, fence, cred, "t1", digest, clock, revokedInstances)
-    all {
-      attempt_terminal_fault_for(runId, fault),
-      lastCode' = terminalWitnessCode(runId, before, fence, cred, clock, res, restartedInstances),
-    }
-  }
-
-  action send_message_w: bool = {
-    nondet msgKind = oneOf(MessageKinds)
-    all {
-      send_message_for(msgKind),
-      lastCode' = "none",
-    }
-  }
-
-  action duplicate_message_w: bool = {
-    nondet idx = oneOf(Set(0, 1))
-    all {
-      duplicate_message_for(idx),
-      lastCode' = "none",
-    }
-  }
-
-  action drop_message_w: bool = {
-    nondet idx = oneOf(Set(0, 1))
-    all {
-      drop_message_for(idx),
-      lastCode' = "none",
-    }
-  }
-
-  action deliver_message_w: bool = {
-    nondet idx = oneOf(Set(0, 1))
-    val inBounds = idx < mailbox.length()
-    val req = if (inBounds) mailbox.nth(idx) else { kind: "" }
     val before = runs.get("r1")
-    val fence = {
-      runId: "r1",
-      generation: 1,
-      claimId: claimFor("r1", 1),
-      runtimeEpoch: before.runtimeEpoch,
-      leaseToken: tokenFor("r1", 1),
-      instanceId: instanceOf("r1"),
-    }
-    val cred = { kind: "run_token", subject: "r1" }
-    val res =
-      if (req.kind == "terminal")
-        terminalDecision("r1", before, fence, cred, "t1", bodyDigest("t1", "ok"), clock, revokedInstances)
-      else
-        progressDecision("r1", before, fence, cred, clock, revokedInstances)
-    val nextCode =
-      if (req.kind == "terminal")
-        terminalWitnessCode("r1", before, fence, cred, clock, res, restartedInstances)
-      else
-        progressWitnessCode("r1", before, fence, cred, clock, res)
+    val fence = currentFence("r1", before)
+    val cred = makeCredential("r1", before, credKind)
+    val digest = bodyDigest(tid, bodyState)
+    val res = terminalDecision("r1", before, fence, cred, tid, digest, clock, currentEpoch, revokedInstances)
     all {
-      deliver_message_for(idx),
-      lastCode' = if (inBounds) nextCode else "none",
+      before.phase != Pending,
+      attempt_terminal_valid_for("r1", credKind, tid, bodyState),
+      lastCode' = terminalWitnessCode("r1", before, fence, cred, tid, digest, clock, res, currentEpoch),
     }
   }
 
@@ -210,11 +189,6 @@ module run_fence_witnesses {
     attempt_progress_valid_w,
     attempt_progress_fault_w,
     attempt_terminal_valid_w,
-    attempt_terminal_fault_w,
-    send_message_w,
-    duplicate_message_w,
-    drop_message_w,
-    deliver_message_w,
     wait_at_bound_w,
   }
 
@@ -237,8 +211,8 @@ module run_fence_witnesses {
       clock' = clock,
       runs' = runs,
       mailbox' = mailbox,
+      currentEpoch' = currentEpoch,
       revokedInstances' = revokedInstances,
-      restartedInstances' = restartedInstances,
       violations' = violations,
       lastCode' = lastCode,
     })
