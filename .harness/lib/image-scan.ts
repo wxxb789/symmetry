@@ -150,27 +150,28 @@ function parsePax(data: Uint8Array): PendingOverrides {
   let offset = 0;
   while (offset < data.byteLength) {
     const space = data.indexOf(0x20, offset);
-    if (space < 0) break;
+    if (space < 0) throw new Error("malformed PAX record: missing length delimiter");
     const lengthText = decoder.decode(data.subarray(offset, space));
-    if (!/^[0-9]+$/.test(lengthText)) break;
+    if (!/^[0-9]+$/.test(lengthText)) throw new Error(`malformed PAX record length ${JSON.stringify(lengthText)}`);
     const length = Number.parseInt(lengthText, 10);
-    if (!Number.isSafeInteger(length) || length <= 0) break;
+    if (!Number.isSafeInteger(length) || length <= 0) throw new Error(`invalid PAX record length ${lengthText}`);
     const recordEnd = offset + length;
-    if (recordEnd > data.byteLength || recordEnd <= space + 1 || data[recordEnd - 1] !== 0x0a) break;
+    if (recordEnd > data.byteLength || recordEnd <= space + 1 || data[recordEnd - 1] !== 0x0a) {
+      throw new Error("malformed or truncated PAX record");
+    }
     const record = data.subarray(space + 1, recordEnd - 1);
     const equals = record.indexOf(0x3d);
-    if (equals >= 0) {
-      const key = decoder.decode(record.subarray(0, equals));
-      const value = record.subarray(equals + 1);
-      if (key === "path") parsed.path = decoder.decode(value);
-      else if (key === "linkpath") parsed.linkpath = decoder.decode(value);
-      else if (key === "size") {
-        const raw = decoder.decode(value);
-        if (!/^[0-9]+$/.test(raw)) throw new Error(`invalid PAX size ${JSON.stringify(raw)}`);
-        const size = Number.parseInt(raw, 10);
-        if (!Number.isSafeInteger(size)) throw new Error(`PAX size ${raw} exceeds safe integer range`);
-        parsed.size = size;
-      }
+    if (equals < 0) throw new Error("malformed PAX record: missing '='");
+    const key = decoder.decode(record.subarray(0, equals));
+    const value = record.subarray(equals + 1);
+    if (key === "path") parsed.path = decoder.decode(value);
+    else if (key === "linkpath") parsed.linkpath = decoder.decode(value);
+    else if (key === "size") {
+      const raw = decoder.decode(value);
+      if (!/^[0-9]+$/.test(raw)) throw new Error(`invalid PAX size ${JSON.stringify(raw)}`);
+      const size = Number.parseInt(raw, 10);
+      if (!Number.isSafeInteger(size)) throw new Error(`PAX size ${raw} exceeds safe integer range`);
+      parsed.size = size;
     }
     offset = recordEnd;
   }
@@ -204,18 +205,19 @@ function inspectTarSource(source: TarSource): ImageToolchainViolation[] {
   };
   let offset = 0;
   let pending: PendingOverrides = { path: null, linkpath: null, size: null };
+  let globalPax: PendingOverrides = { path: null, linkpath: null, size: null };
   while (offset + 512 <= source.totalBytes) {
     const headerBytes = source.read(offset, 512);
     if (isZeroBlock(headerBytes)) break;
     const header = parseHeader(headerBytes);
     const auxiliary = Object.hasOwn(AUXILIARY_TYPEFLAGS, header.typeflag);
-    const size = auxiliary ? header.size : (pending.size ?? header.size);
+    const size = auxiliary ? header.size : (pending.size ?? globalPax.size ?? header.size);
     const dataStart = offset + 512;
     const dataEnd = dataStart + size;
     if (dataEnd > source.totalBytes) throw new Error("truncated tar entry");
     const headerPath = header.prefix.length > 0 ? `${header.prefix}/${header.name}` : header.name;
-    const entryPath = pending.path ?? headerPath;
-    const linkTarget = pending.linkpath ?? header.linkname;
+    const entryPath = pending.path ?? globalPax.path ?? headerPath;
+    const linkTarget = pending.linkpath ?? globalPax.linkpath ?? header.linkname;
     if (header.typeflag === "L") {
       pending = { ...pending, path: new TextDecoder().decode(readData(source, dataStart, size)).replace(/\0+$/, "") };
     } else if (header.typeflag === "K") {
@@ -223,7 +225,10 @@ function inspectTarSource(source: TarSource): ImageToolchainViolation[] {
     } else if (header.typeflag === "x") {
       const pax = parsePax(readData(source, dataStart, size));
       pending = { path: pax.path ?? pending.path, linkpath: pax.linkpath ?? pending.linkpath, size: pax.size ?? pending.size };
-    } else if (header.typeflag !== "g") {
+    } else if (header.typeflag === "g") {
+      const pax = parsePax(readData(source, dataStart, size));
+      globalPax = { path: pax.path ?? globalPax.path, linkpath: pax.linkpath ?? globalPax.linkpath, size: pax.size ?? globalPax.size };
+    } else {
       pending = { path: null, linkpath: null, size: null };
       recordPath(entryPath);
       if ((header.typeflag === "1" || header.typeflag === "2") && linkTarget !== "") recordPath(linkTarget);

@@ -239,8 +239,8 @@ defmodule SymmetryControl.Execution.Fence do
 
     with {:ok, uuid} <- UUID.cast(run_id),
          %{} = run <- stream_run(uuid, workroom_id),
-         %{} = lease <- stream_lease(uuid),
          :ok <- authorize_credential_owner(run, credential),
+         %{} = lease <- stream_lease(uuid),
          :ok <- verify_stream_lease_token(lease, credential),
          :ok <- verify_stream_binding(run, lease, opts),
          :ok <- verify_stream_writer_claim(run, stream_task_id(workroom_id, opts)) do
@@ -408,7 +408,12 @@ defmodule SymmetryControl.Execution.Fence do
   defp authorize_run_owner(run, caller_instance_id, ownership) do
     with :ok <- check_instance_revoked(caller_instance_id),
          :ok <- ownership.(),
-         :ok <- check_instance_revoked(run.instance_id) do
+         :ok <-
+           if(
+             not is_nil(caller_instance_id) and UUID.string(caller_instance_id) == UUID.string(run.instance_id),
+             do: :ok,
+             else: check_instance_revoked(run.instance_id)
+           ) do
       :ok
     end
   end
