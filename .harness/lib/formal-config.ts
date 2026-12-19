@@ -21,6 +21,10 @@ export interface FormalBounds {
   BodyStates: number;
   CredentialKinds: number;
   FenceFaults: number;
+  Worktrees?: number;
+  WriterRuns?: number;
+  ReadonlyRuns?: number;
+  SwitchIds?: number;
 }
 
 export interface MutantLimits {
@@ -54,6 +58,11 @@ export interface WitnessConfig {
 export interface FormalConfig {
   toolchain: FormalToolchain;
   specsDir: string;
+  configurations: FormalConfiguration[];
+}
+
+export interface FormalConfiguration {
+  id: string;
   safetySpec: string;
   witnessSpec: string;
   witnessInit: string;
@@ -128,11 +137,8 @@ function parseLimits(value: unknown, label: string): MutantLimits {
   };
 }
 
-export function loadFormalConfig(root: string): FormalConfig {
-  const raw: unknown = JSON.parse(readFileSync(path.join(root, "specs/quint/gate.json"), "utf8"));
-  const record = expectRecord(raw, "formal config");
-  const toolchain = expectRecord(record.toolchain, "formal config.toolchain");
-  const boundsRecord = expectRecord(record.bounds, "formal config.bounds");
+function parseBounds(value: unknown, label: string): FormalBounds {
+  const boundsRecord = expectRecord(value, label);
   const boundKeys: Array<keyof FormalBounds> = [
     "Instances",
     "RunIds",
@@ -147,15 +153,16 @@ export function loadFormalConfig(root: string): FormalConfig {
     "FenceFaults",
   ];
   const bounds = {} as FormalBounds;
-  for (const key of boundKeys) bounds[key] = expectNumber(boundsRecord, key, "formal config.bounds");
-  const invariants = expectArray(record, "invariants", "formal config").map((entry, index) => {
-    if (typeof entry !== "string" || entry.length === 0) {
-      throw new Error(`formal config.invariants[${String(index)}] must be a string`);
-    }
-    return entry;
-  });
-  const witnesses = expectArray(record, "witnesses", "formal config").map((entry, index) => {
-    const item = expectRecord(entry, `formal config.witnesses[${String(index)}]`);
+  for (const key of boundKeys) bounds[key] = expectNumber(boundsRecord, key, label);
+  for (const key of ["Worktrees", "WriterRuns", "ReadonlyRuns", "SwitchIds"] as const) {
+    if (boundsRecord[key] !== undefined) bounds[key] = expectNumber(boundsRecord, key, label);
+  }
+  return bounds;
+}
+
+function parseWitnesses(record: Record<string, unknown>, label: string): WitnessConfig[] {
+  return expectArray(record, "witnesses", label).map((entry, index) => {
+    const item = expectRecord(entry, `${label}.witnesses[${String(index)}]`);
     return {
       name: expectString(item, "name", "witness"),
       seed: expectNumber(item, "seed", "witness"),
@@ -164,8 +171,11 @@ export function loadFormalConfig(root: string): FormalConfig {
       trace: expectString(item, "trace", "witness"),
     };
   });
-  const mutants = expectArray(record, "mutants", "formal config").map((entry, index) => {
-    const item = expectRecord(entry, `formal config.mutants[${String(index)}]`);
+}
+
+function parseMutants(record: Record<string, unknown>, label: string): MutantConfig[] {
+  return expectArray(record, "mutants", label).map((entry, index) => {
+    const item = expectRecord(entry, `${label}.mutants[${String(index)}]`);
     const fallbackRecord = expectRecord(item.fallback, "mutant.fallback");
     const replace = item.replace;
     if (typeof replace !== "string") throw new Error("mutant.replace must be a string");
@@ -182,6 +192,45 @@ export function loadFormalConfig(root: string): FormalConfig {
       },
     };
   });
+}
+
+function parseConfiguration(record: Record<string, unknown>, defaultId: string): FormalConfiguration {
+  const label = `formal config.${defaultId}`;
+  const id = record.id === undefined ? defaultId : expectString(record, "id", label);
+  const invariants = expectArray(record, "invariants", label).map((entry, index) => {
+    if (typeof entry !== "string" || entry.length === 0) {
+      throw new Error(`${label}.invariants[${String(index)}] must be a string`);
+    }
+    return entry;
+  });
+  return {
+    id,
+    safetySpec: expectString(record, "safetySpec", label),
+    witnessSpec: expectString(record, "witnessSpec", label),
+    witnessInit: expectString(record, "witnessInit", label),
+    witnessStep: expectString(record, "witnessStep", label),
+    bounds: parseBounds(record.bounds, `${label}.bounds`),
+    invariants,
+    witnesses: parseWitnesses(record, label),
+    mutants: parseMutants(record, label),
+  };
+}
+
+export function loadFormalConfig(root: string): FormalConfig {
+  const raw: unknown = JSON.parse(readFileSync(path.join(root, "specs/quint/gate.json"), "utf8"));
+  const record = expectRecord(raw, "formal config");
+  const toolchain = expectRecord(record.toolchain, "formal config.toolchain");
+  const configurations = Array.isArray(record.configs)
+    ? expectArray(record, "configs", "formal config").map((entry, index) =>
+        parseConfiguration(expectRecord(entry, `formal config.configs[${String(index)}]`), `config-${String(index)}`),
+      )
+    : [parseConfiguration(record, "default")];
+  if (configurations.length === 0) throw new Error("formal config.configs must be non-empty");
+  const ids = new Set<string>();
+  for (const configuration of configurations) {
+    if (ids.has(configuration.id)) throw new Error(`formal config.configs duplicate id ${configuration.id}`);
+    ids.add(configuration.id);
+  }
   return {
     toolchain: {
       quintVersion: expectString(toolchain, "quintVersion", "toolchain"),
@@ -190,14 +239,7 @@ export function loadFormalConfig(root: string): FormalConfig {
       apalacheVersion: expectString(toolchain, "apalacheVersion", "toolchain"),
     },
     specsDir: expectString(record, "specsDir", "formal config"),
-    safetySpec: expectString(record, "safetySpec", "formal config"),
-    witnessSpec: expectString(record, "witnessSpec", "formal config"),
-    witnessInit: expectString(record, "witnessInit", "formal config"),
-    witnessStep: expectString(record, "witnessStep", "formal config"),
-    bounds,
-    invariants,
-    witnesses,
-    mutants,
+    configurations,
   };
 }
 
@@ -362,6 +404,42 @@ export function auditBounds(specText: string, bounds: FormalBounds): string[] {
   ]) {
     if (!new RegExp(`action ${action}\\b`).test(specText)) problems.push(`missing_race_action:${action}`);
   }
+  if (bounds.Worktrees !== undefined) {
+    checkSetCount("Worktrees", bounds.Worktrees);
+    checkSetCount("WriterRuns", bounds.WriterRuns ?? -1);
+    checkSetCount("ReadonlyRuns", bounds.ReadonlyRuns ?? -1);
+    checkSetCount("SwitchIds", bounds.SwitchIds ?? -1);
+    const worktrees = parseStringSet(specText, "Worktrees");
+    const writerRuns = parseStringSet(specText, "WriterRuns");
+    const readonlyRuns = parseStringSet(specText, "ReadonlyRuns");
+    const switchIds = parseStringSet(specText, "SwitchIds");
+    if (worktrees.length < 1) problems.push("bound_too_small:Worktrees");
+    if (writerRuns.length < 2) problems.push("bound_too_small:WriterRuns");
+    if (readonlyRuns.length < 1) problems.push("bound_invalid:ReadonlyRuns");
+    if (switchIds.length < 2) problems.push("bound_too_small:SwitchIds");
+    if (!worktrees.includes("wt1")) problems.push("bound_invalid:Worktrees");
+    if (!writerRuns.includes("r1") || !writerRuns.includes("r2")) problems.push("bound_invalid:WriterRuns");
+    if (!readonlyRuns.includes("r3")) problems.push("bound_invalid:ReadonlyRuns");
+    if (!switchIds.includes("s1") || !switchIds.includes("s2")) problems.push("bound_invalid:SwitchIds");
+    if (!messageKinds.includes("stop_proof")) problems.push("bound_invalid:MessageKinds_stop_proof");
+    for (const action of [
+      "admit_writer",
+      "admit_reader",
+      "publish_reply",
+      "hold_stale_reply",
+      "release_claim",
+      "pause_take_over",
+      "relay_reserve",
+      "relay_release",
+      "initiate_switch",
+      "record_stop_proof",
+      "complete_switch",
+      "switch_disconnect",
+      "switch_timeout",
+    ]) {
+      if (!new RegExp(`action ${action}\\b`).test(specText)) problems.push(`missing_race_action:${action}`);
+    }
+  }
   return problems;
 }
 
@@ -462,55 +540,69 @@ export function auditProductionNonVacuity(
   config: FormalConfig,
 ): { ok: boolean; reason: string; detail: string } {
   const specFiles = listQuintSpecs(root, config.specsDir);
+  const invariantNames = config.configurations.flatMap((configuration) => configuration.invariants);
+  const witnessCount = config.configurations.reduce((total, configuration) => total + configuration.witnesses.length, 0);
   const discovery = auditProductionGate({
     specFiles,
-    invariantNames: config.invariants,
-    witnessCount: config.witnesses.length,
+    invariantNames,
+    witnessCount,
   });
   if (discovery.length > 0) return { ok: false, reason: discovery[0] ?? "no_production_spec", detail: config.specsDir };
-  const safetyRel = path.posix.join(config.specsDir, config.safetySpec);
-  const witnessRel = path.posix.join(config.specsDir, config.witnessSpec);
-  if (!existsSync(path.join(root, safetyRel))) return { ok: false, reason: "no_production_spec", detail: safetyRel };
-  if (!existsSync(path.join(root, witnessRel))) return { ok: false, reason: "no_production_spec", detail: witnessRel };
-  const safetyText = readFileSync(path.join(root, safetyRel), "utf8");
-  const witnessText = readFileSync(path.join(root, witnessRel), "utf8");
-  const actualInvariants = extractInvariants(safetyText);
-  if (actualInvariants.length === 0) return { ok: false, reason: "no_production_invariant", detail: safetyRel };
-  if (JSON.stringify(actualInvariants) !== JSON.stringify(config.invariants)) {
-    return {
-      ok: false,
-      reason: "invariant_mismatch",
-      detail: `spec=${actualInvariants.join(",")} config=${config.invariants.join(",")}`,
-    };
-  }
-  const mutantFindings = auditMutantSource(safetyText, actualInvariants, config.mutants);
-  if (mutantFindings.length > 0) {
-    const first = mutantFindings[0];
-    return { ok: false, reason: first?.reason ?? "mutant_anchor_missing", detail: first?.detail ?? "" };
-  }
-  const boundProblems = auditBounds(safetyText, config.bounds);
-  if (boundProblems.length > 0) return { ok: false, reason: boundProblems[0] ?? "bound_invalid", detail: boundProblems.join(",") };
-  for (const witness of config.witnesses) {
-    const pattern = new RegExp(`val ${witness.name}: bool = lastCode == "${witness.code}"`);
-    if (!pattern.test(witnessText)) return { ok: false, reason: "witness_target_missing", detail: witness.name };
-    if (!witness.trace.startsWith(`${config.specsDir}/traces/`)) {
-      return { ok: false, reason: "witness_trace_path_invalid", detail: witness.trace };
+  const details: string[] = [];
+  for (const configuration of config.configurations) {
+    const safetyRel = path.posix.join(config.specsDir, configuration.safetySpec);
+    const witnessRel = path.posix.join(config.specsDir, configuration.witnessSpec);
+    if (!existsSync(path.join(root, safetyRel))) return { ok: false, reason: "no_production_spec", detail: safetyRel };
+    if (!existsSync(path.join(root, witnessRel))) return { ok: false, reason: "no_production_spec", detail: witnessRel };
+    const safetyText = readFileSync(path.join(root, safetyRel), "utf8");
+    const witnessText = readFileSync(path.join(root, witnessRel), "utf8");
+    const actualInvariants = extractInvariants(safetyText);
+    if (actualInvariants.length === 0) return { ok: false, reason: "no_production_invariant", detail: safetyRel };
+    if (JSON.stringify(actualInvariants) !== JSON.stringify(configuration.invariants)) {
+      return {
+        ok: false,
+        reason: "invariant_mismatch",
+        detail: `${configuration.id}: spec=${actualInvariants.join(",")} config=${configuration.invariants.join(",")}`,
+      };
     }
+    const mutantFindings = auditMutantSource(safetyText, actualInvariants, configuration.mutants);
+    if (mutantFindings.length > 0) {
+      const first = mutantFindings[0];
+      return { ok: false, reason: first?.reason ?? "mutant_anchor_missing", detail: first?.detail ?? "" };
+    }
+    const boundProblems = auditBounds(safetyText, configuration.bounds);
+    if (boundProblems.length > 0) {
+      return { ok: false, reason: boundProblems[0] ?? "bound_invalid", detail: boundProblems.join(",") };
+    }
+    for (const witness of configuration.witnesses) {
+      const pattern = new RegExp(`val ${witness.name}: bool = lastCode == "${witness.code}"`);
+      if (!pattern.test(witnessText)) return { ok: false, reason: "witness_target_missing", detail: witness.name };
+      if (!witness.trace.startsWith(`${config.specsDir}/traces/`)) {
+        return { ok: false, reason: "witness_trace_path_invalid", detail: witness.trace };
+      }
+    }
+    const clockTicks = parseIntSet(safetyText, "ClockTicks");
+    const maxEpoch = parseIntConst(safetyText, "MaxEpoch");
+    const extra = configuration.bounds.Worktrees === undefined
+      ? ""
+      : ` Worktrees=${String(configuration.bounds.Worktrees)} WriterRuns=${String(configuration.bounds.WriterRuns)} ` +
+        `ReadonlyRuns=${String(configuration.bounds.ReadonlyRuns)} SwitchIds=${String(configuration.bounds.SwitchIds)}; ` +
+        `writer lock/switch/reservation/stop-proof races`;
+    details.push(
+      `config=${configuration.id} bounds Instances=${String(configuration.bounds.Instances)} ` +
+        `RunIds=${String(configuration.bounds.RunIds)} MaxGeneration=${String(configuration.bounds.MaxGeneration)} ` +
+        `MaxEpoch=${String(maxEpoch)} LeaseTtl=${String(configuration.bounds.LeaseTtl)} ` +
+        `TerminalGrace=${String(configuration.bounds.TerminalGrace)} MaxClock=${String(configuration.bounds.MaxClock)} ` +
+        `MaxMailbox=${String(configuration.bounds.MaxMailbox)} ClockTicks=${clockTicks.join(",")} ` +
+        `TerminalIds=${String(configuration.bounds.TerminalIds)} BodyStates=${String(configuration.bounds.BodyStates)} ` +
+        `CredentialKinds=${String(configuration.bounds.CredentialKinds)} FenceFaults=${String(configuration.bounds.FenceFaults)}${extra}; ` +
+        `mailbox duplicate/drop/reorder/deliver; restart/revoke; invariants=${String(configuration.invariants.length)} ` +
+        `witnesses=${String(configuration.witnesses.length)} mutants=${String(configuration.mutants.length)}`,
+    );
   }
-  const clockTicks = parseIntSet(safetyText, "ClockTicks");
-  const maxEpoch = parseIntConst(safetyText, "MaxEpoch");
   return {
     ok: true,
     reason: "",
-    detail:
-      `bounds Instances=${String(config.bounds.Instances)} RunIds=${String(config.bounds.RunIds)} ` +
-      `MaxGeneration=${String(config.bounds.MaxGeneration)} MaxEpoch=${String(maxEpoch)} ` +
-      `LeaseTtl=${String(config.bounds.LeaseTtl)} ` +
-      `TerminalGrace=${String(config.bounds.TerminalGrace)} MaxClock=${String(config.bounds.MaxClock)} ` +
-      `MaxMailbox=${String(config.bounds.MaxMailbox)} ClockTicks=${clockTicks.join(",")} TerminalIds=${String(config.bounds.TerminalIds)} ` +
-      `BodyStates=${String(config.bounds.BodyStates)} CredentialKinds=${String(config.bounds.CredentialKinds)} ` +
-      `FenceFaults=${String(config.bounds.FenceFaults)}; mailbox duplicate/drop/reorder/deliver; ` +
-      `restart/revoke; invariants=${String(config.invariants.length)} witnesses=${String(config.witnesses.length)} ` +
-      `mutants=${String(config.mutants.length)}`,
+    detail: details.join(" | "),
   };
 }

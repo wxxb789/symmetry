@@ -1,0 +1,593 @@
+module run_authority_witnesses {
+  import run_authority.* from "./run_authority"
+  import run_authority_lib.* from "./run_authority_lib"
+
+  type StepRecord = {
+    stepAction: str,
+    runId: str,
+    instanceId: str,
+    credentialKind: str,
+    fence: Fence,
+    fault: str,
+    tid: str,
+    digest: str,
+    outcome: str,
+    error: str,
+    switchId: str,
+    toProfile: str,
+    switchOutcome: str,
+    proofKind: str,
+    proofGeneration: int,
+    proofWaitStopped: bool,
+  }
+
+  pure val emptyStep: StepRecord = {
+    stepAction: "",
+    runId: "",
+    instanceId: "",
+    credentialKind: "",
+    fence: emptyFence,
+    fault: "",
+    tid: "",
+    digest: "",
+    outcome: "",
+    error: "",
+    switchId: "",
+    toProfile: "",
+    switchOutcome: "",
+    proofKind: "",
+    proofGeneration: 0,
+    proofWaitStopped: false,
+  }
+
+  var witnessMode: str
+  var witnessLog: Set[str]
+  var lastCode: str
+  var lastStep: StepRecord
+
+  pure def baseProofFor(c: Claim): StopProof = {
+    waitStopped: true,
+    osMechanism: "windows_job_object",
+    claimId: c.ownerFence.claimId,
+    generation: c.ownerFence.generation,
+    runtimeEpoch: c.ownerFence.runtimeEpoch,
+  }
+
+  pure def proofForKind(c: Claim, kind: str): StopProof = {
+    val base = baseProofFor(c)
+    if (kind == "stale") staleProofFor(c, base)
+    else if (kind == "unproven") unprovenProofFor(c, base)
+    else base
+  }
+
+  action recordStep(ok: bool, code: str, step: StepRecord, log: Set[str]): bool = all {
+    ok,
+    lastCode' = code,
+    lastStep' = step,
+    witnessMode' = witnessMode,
+    witnessLog' = log,
+  }
+
+  action init_w: bool = {
+    nondet mode = oneOf(Set("contention", "reserved", "claim_survives", "pausing", "seed_b", "disconnect", "stale"))
+    all {
+      init,
+      witnessMode' = mode,
+      witnessLog' = Set(),
+      lastCode' = "init",
+      lastStep' = emptyStep,
+    }
+  }
+
+  // Witness 1: writer contention with a readonly run admitted and progressing.
+  action contention_admit_r1: bool = {
+    val error = writerAdmissionError(claims.get("wt1"), reservations.get("wt1"))
+    val accepted = error == ""
+    all {
+      witnessMode == "contention", witnessLog == Set(),
+      runs.get("r1").phase == Pending, admissionTickAllows(clock),
+      admit_writer_for("r1"),
+      recordStep(true, "none", {
+        ...emptyStep, stepAction: "admit_writer", runId: "r1", instanceId: "inst1",
+        credentialKind: "instance_token", outcome: if (accepted) "accepted" else "rejected", error: error,
+      }, Set("r1_admitted")),
+    }
+  }
+
+  action contention_admit_r2: bool = {
+    val error = writerAdmissionError(claims.get("wt1"), reservations.get("wt1"))
+    val accepted = error == ""
+    all {
+      witnessMode == "contention", witnessLog.contains("r1_admitted"), not(witnessLog.contains("r2_done")),
+      runs.get("r2").phase == Pending, admissionTickAllows(clock),
+      admit_writer_for("r2"),
+      recordStep(true, "none", {
+        ...emptyStep, stepAction: "admit_writer", runId: "r2", instanceId: "inst1",
+        credentialKind: "instance_token", outcome: if (accepted) "accepted" else "rejected", error: error,
+      }, witnessLog.union(Set("r2_done"))),
+    }
+  }
+
+  action contention_admit_r3: bool = {
+    val error = readerAdmissionError(claims.get("wt1"), reservations.get("wt1"))
+    val accepted = error == ""
+    all {
+      witnessMode == "contention", witnessLog.contains("r2_done"), not(witnessLog.contains("r3_done")),
+      runs.get("r3").phase == Pending, admissionTickAllows(clock),
+      admit_reader_for("r3"),
+      recordStep(true, "none", {
+        ...emptyStep, stepAction: "admit_reader", runId: "r3", instanceId: "inst1",
+        credentialKind: "instance_token", outcome: if (accepted) "accepted" else "rejected", error: error,
+      }, witnessLog.union(Set("r3_done"))),
+    }
+  }
+
+  action contention_progress_r3: bool = {
+    val before = runs.get("r3")
+    val fence = currentFence("r3", before)
+    val cred = makeCredential("r3", before, "run_token")
+    val res = progressDecision("r3", before, fence, cred, clock, currentEpoch, revokedInstances)
+    val code =
+      if (res.outcome == "accepted" and claims.get("wt1").ownerRunId == "r1" and
+          heldClaims.get("r1") == "wt1" and heldClaims.get("r3") == "")
+        "witness_writer_contention_readers_proceed"
+      else "none"
+    all {
+      witnessMode == "contention", witnessLog.contains("r3_done"), not(witnessLog.contains("done")),
+      runs.get("r3").phase == Active,
+      attempt_progress_valid_for("r3", "run_token"),
+      recordStep(true, code, {
+        ...emptyStep, stepAction: "progress", runId: "r3", instanceId: "inst1",
+        credentialKind: "run_token", fence: fence, outcome: res.outcome, error: res.error,
+      }, witnessLog.union(Set("done"))),
+    }
+  }
+
+  // Witness 2: a new writer is rejected while the worktree is relay-reserved.
+  action reserved_relay_reserve: bool = all {
+    witnessMode == "reserved", witnessLog == Set(),
+    not(reservations.get("wt1")), writerClaimAvailable(claims.get("wt1")),
+    relay_reserve_for("wt1"),
+    recordStep(true, "none", {
+      ...emptyStep, stepAction: "relay_reserve", runId: "", instanceId: "inst1", outcome: "accepted",
+    }, Set("reserved")),
+  }
+
+  action reserved_admit_r1: bool = {
+    val error = writerAdmissionError(claims.get("wt1"), reservations.get("wt1"))
+    val accepted = error == ""
+    val code =
+      if (not(accepted) and error == "worktree_claimed" and reservations.get("wt1"))
+        "witness_reserved_rejects_writer"
+      else "none"
+    all {
+      witnessMode == "reserved", witnessLog.contains("reserved"), not(witnessLog.contains("rejected")),
+      runs.get("r1").phase == Pending, admissionTickAllows(clock),
+      admit_writer_for("r1"),
+      recordStep(true, code, {
+        ...emptyStep, stepAction: "admit_writer", runId: "r1", instanceId: "inst1",
+        credentialKind: "instance_token", outcome: if (accepted) "accepted" else "rejected", error: error,
+      }, witnessLog.union(Set("rejected"))),
+    }
+  }
+
+  // Witness 3: claim survives reply publication, stale held reply, and lease expiry until the stop proof.
+  action claim_admit_r1: bool = {
+    val error = writerAdmissionError(claims.get("wt1"), reservations.get("wt1"))
+    val accepted = error == ""
+    all {
+      witnessMode == "claim_survives", witnessLog == Set(),
+      runs.get("r1").phase == Pending, admissionTickAllows(clock),
+      admit_writer_for("r1"),
+      recordStep(true, "none", {
+        ...emptyStep, stepAction: "admit_writer", runId: "r1", instanceId: "inst1",
+        credentialKind: "instance_token", outcome: if (accepted) "accepted" else "rejected", error: error,
+      }, Set("admitted")),
+    }
+  }
+
+  action claim_publish_reply: bool = all {
+    witnessMode == "claim_survives", witnessLog.contains("admitted"), not(witnessLog.contains("published")),
+    runs.get("r1").phase == Active, claims.get("wt1").ownerRunId == "r1",
+    publish_reply_for("r1"),
+    recordStep(true, "none", {
+      ...emptyStep, stepAction: "publish_reply", runId: "r1", instanceId: "inst1", outcome: "accepted",
+    }, witnessLog.union(Set("published"))),
+  }
+
+  action claim_hold_stale_reply: bool = all {
+    witnessMode == "claim_survives", witnessLog.contains("published"), not(witnessLog.contains("held")),
+    runs.get("r1").phase == Active, claims.get("wt1").ownerRunId == "r1",
+    hold_stale_reply_for("r1"),
+    recordStep(true, "none", {
+      ...emptyStep, stepAction: "hold_stale_reply", runId: "r1", instanceId: "inst1", outcome: "accepted",
+    }, witnessLog.union(Set("held"))),
+  }
+
+  action claim_advance_expired: bool = all {
+    witnessMode == "claim_survives", witnessLog.contains("held"), not(witnessLog.contains("expired")),
+    clock < 19,
+    advance_clock_for(19),
+    recordStep(true, "none", {
+      ...emptyStep, stepAction: "advance_clock", runId: "r1", instanceId: "inst1", outcome: "accepted",
+    }, witnessLog.union(Set("expired"))),
+  }
+
+  action claim_progress_expired: bool = {
+    val before = runs.get("r1")
+    val fence = currentFence("r1", before)
+    val cred = makeCredential("r1", before, "run_token")
+    val res = progressDecision("r1", before, fence, cred, clock, currentEpoch, revokedInstances)
+    all {
+      witnessMode == "claim_survives", witnessLog.contains("expired"), not(witnessLog.contains("lease_rejected")),
+      runs.get("r1").phase == Active,
+      attempt_progress_valid_for("r1", "run_token"),
+      recordStep(true, "none", {
+        ...emptyStep, stepAction: "progress", runId: "r1", instanceId: "inst1",
+        credentialKind: "run_token", fence: fence, outcome: res.outcome, error: res.error,
+      }, witnessLog.union(Set("lease_rejected"))),
+    }
+  }
+
+  action claim_release_valid: bool = {
+    val c = claims.get("wt1")
+    val proof = proofForKind(c, "valid")
+    val error = releaseError(c, "r1", proof)
+    val accepted = error == ""
+    val code =
+      if (accepted and c.ownerRunId == "r1" and c.activeSwitchId == "" and
+          witnessLog.contains("published") and witnessLog.contains("held") and
+          witnessLog.contains("expired") and witnessLog.contains("lease_rejected") and
+          runs.get("r1").leaseExpiresAt < clock)
+        "witness_claim_survives_outcomes"
+      else "none"
+    all {
+      witnessMode == "claim_survives", witnessLog.contains("lease_rejected"), not(witnessLog.contains("done")),
+      runs.get("r1").phase != Pending,
+      release_claim_for("r1", "valid"),
+      recordStep(true, code, {
+        ...emptyStep, stepAction: "release_claim", runId: "r1", instanceId: "inst1",
+        proofKind: "valid", proofGeneration: c.ownerFence.generation, proofWaitStopped: true,
+        outcome: if (accepted) "accepted" else "rejected", error: error,
+      }, witnessLog.union(Set("done"))),
+    }
+  }
+
+  // Witness 4: pausing_until_stop_of_run_id clears only on the owner's valid stop proof.
+  action pausing_admit_r1: bool = {
+    val error = writerAdmissionError(claims.get("wt1"), reservations.get("wt1"))
+    val accepted = error == ""
+    all {
+      witnessMode == "pausing", witnessLog == Set(),
+      runs.get("r1").phase == Pending, admissionTickAllows(clock),
+      admit_writer_for("r1"),
+      recordStep(true, "none", {
+        ...emptyStep, stepAction: "admit_writer", runId: "r1", instanceId: "inst1",
+        credentialKind: "instance_token", outcome: if (accepted) "accepted" else "rejected", error: error,
+      }, Set("admitted")),
+    }
+  }
+
+  action pausing_pause: bool = all {
+    witnessMode == "pausing", witnessLog.contains("admitted"), not(witnessLog.contains("paused")),
+    runs.get("r1").phase == Active, accessModeOf("r1") == "writer", claims.get("wt1").ownerRunId == "r1",
+    pause_take_over_for("r1"),
+    recordStep(true, "none", {
+      ...emptyStep, stepAction: "pause_take_over", runId: "r1", instanceId: "inst1", outcome: "accepted",
+    }, witnessLog.union(Set("paused"))),
+  }
+
+  action pausing_release_unproven: bool = {
+    val c = claims.get("wt1")
+    val proof = proofForKind(c, "unproven")
+    val error = releaseError(c, "r1", proof)
+    val accepted = error == ""
+    all {
+      witnessMode == "pausing", witnessLog.contains("paused"), not(witnessLog.contains("unproven")),
+      runs.get("r1").phase != Pending,
+      release_claim_for("r1", "unproven"),
+      recordStep(true, "none", {
+        ...emptyStep, stepAction: "release_claim", runId: "r1", instanceId: "inst1",
+        proofKind: "unproven", proofGeneration: c.ownerFence.generation, proofWaitStopped: false,
+        outcome: if (accepted) "accepted" else "rejected", error: error,
+      }, witnessLog.union(Set("unproven"))),
+    }
+  }
+
+  action pausing_release_valid: bool = {
+    val c = claims.get("wt1")
+    val proof = proofForKind(c, "valid")
+    val error = releaseError(c, "r1", proof)
+    val accepted = error == ""
+    val code =
+      if (accepted and pausingRunId == "r1" and c.activeSwitchId == "")
+        "witness_pausing_cleared_by_stop_proof"
+      else "none"
+    all {
+      witnessMode == "pausing", witnessLog.contains("unproven"), not(witnessLog.contains("done")),
+      pausingRunId == "r1", runs.get("r1").phase != Pending,
+      release_claim_for("r1", "valid"),
+      recordStep(true, code, {
+        ...emptyStep, stepAction: "release_claim", runId: "r1", instanceId: "inst1",
+        proofKind: "valid", proofGeneration: c.ownerFence.generation, proofWaitStopped: true,
+        outcome: if (accepted) "accepted" else "rejected", error: error,
+      }, witnessLog.union(Set("done"))),
+    }
+  }
+
+  // Witness 5: Agent Switch drains to WaitStopped and seeds target writer B.
+  action seed_admit_r1: bool = {
+    val error = writerAdmissionError(claims.get("wt1"), reservations.get("wt1"))
+    val accepted = error == ""
+    all {
+      witnessMode == "seed_b", witnessLog == Set(),
+      runs.get("r1").phase == Pending, admissionTickAllows(clock),
+      admit_writer_for("r1"),
+      recordStep(true, "none", {
+        ...emptyStep, stepAction: "admit_writer", runId: "r1", instanceId: "inst1",
+        credentialKind: "instance_token", outcome: if (accepted) "accepted" else "rejected", error: error,
+      }, Set("admitted")),
+    }
+  }
+
+  action seed_initiate_s1: bool = {
+    val c = claims.get("wt1")
+    val error = initiateSwitchError("s1", "r1", c, handoffs)
+    val accepted = error == ""
+    all {
+      witnessMode == "seed_b", witnessLog.contains("admitted"), not(witnessLog.contains("initiated")),
+      runs.get("r1").phase == Active, c.ownerRunId == "r1",
+      initiate_switch_for("s1", "claude_code"),
+      recordStep(true, "none", {
+        ...emptyStep, stepAction: "initiate_switch", runId: "r1", instanceId: "inst1",
+        switchId: "s1", toProfile: "claude_code", outcome: if (accepted) "accepted" else "rejected", error: error,
+      }, witnessLog.union(Set("initiated"))),
+    }
+  }
+
+  action seed_complete_premature: bool = {
+    val h = handoffs.get("s1")
+    val c = claims.get("wt1")
+    val error = completeSwitchError(h, c, "s1", "completed")
+    val accepted = error == ""
+    all {
+      witnessMode == "seed_b", witnessLog.contains("initiated"), not(witnessLog.contains("premature")),
+      h.state == "pending",
+      complete_switch_for("s1", "completed"),
+      recordStep(true, "none", {
+        ...emptyStep, stepAction: "complete_switch", runId: "r1", instanceId: "inst1",
+        switchId: "s1", switchOutcome: "completed", outcome: if (accepted) "accepted" else "rejected", error: error,
+      }, witnessLog.union(Set("premature"))),
+    }
+  }
+
+  action seed_record_stop_proof: bool = {
+    val h = handoffs.get("s1")
+    val c = claims.get("wt1")
+    val proof = proofForKind(c, "valid")
+    val error = recordStopProofError(h, c, proof)
+    val accepted = error == ""
+    all {
+      witnessMode == "seed_b", witnessLog.contains("premature"), not(witnessLog.contains("proved")),
+      h.state == "pending", c.ownerRunId == "r1",
+      record_stop_proof_for("s1", "valid"),
+      recordStep(true, "none", {
+        ...emptyStep, stepAction: "record_stop_proof", runId: "r1", instanceId: "inst1",
+        switchId: "s1", proofKind: "valid", proofGeneration: proof.generation,
+        proofWaitStopped: proof.waitStopped, outcome: if (accepted) "accepted" else "rejected", error: error,
+      }, witnessLog.union(Set("proved"))),
+    }
+  }
+
+  action seed_complete: bool = {
+    val h = handoffs.get("s1")
+    val c = claims.get("wt1")
+    val error = completeSwitchError(h, c, "s1", "completed")
+    val accepted = error == ""
+    all {
+      witnessMode == "seed_b", witnessLog.contains("proved"), not(witnessLog.contains("completed_switch")),
+      h.state == "stop_proven",
+      complete_switch_for("s1", "completed"),
+      recordStep(true, "none", {
+        ...emptyStep, stepAction: "complete_switch", runId: "r1", instanceId: "inst1",
+        switchId: "s1", switchOutcome: "completed", outcome: if (accepted) "accepted" else "rejected", error: error,
+      }, witnessLog.union(Set("completed_switch"))),
+    }
+  }
+
+  action seed_admit_r2: bool = {
+    val h = handoffs.get("s1")
+    val error = writerAdmissionError(claims.get("wt1"), reservations.get("wt1"))
+    val accepted = error == ""
+    val code =
+      if (accepted and h.state == "completed" and h.fromRunId != "r2")
+        "witness_switch_seed_b"
+      else "none"
+    all {
+      witnessMode == "seed_b", witnessLog.contains("completed_switch"), not(witnessLog.contains("done")),
+      runs.get("r2").phase == Pending, admissionTickAllows(clock),
+      admit_writer_for("r2"),
+      recordStep(true, code, {
+        ...emptyStep, stepAction: "admit_writer", runId: "r2", instanceId: "inst1",
+        credentialKind: "instance_token", outcome: if (accepted) "accepted" else "rejected", error: error,
+      }, witnessLog.union(Set("done"))),
+    }
+  }
+
+  // Witness 6: disconnect and timeout leave the claim switch-blocked.
+  action blocked_admit_r1: bool = {
+    val error = writerAdmissionError(claims.get("wt1"), reservations.get("wt1"))
+    val accepted = error == ""
+    all {
+      witnessMode == "disconnect", witnessLog == Set(),
+      runs.get("r1").phase == Pending, admissionTickAllows(clock),
+      admit_writer_for("r1"),
+      recordStep(true, "none", {
+        ...emptyStep, stepAction: "admit_writer", runId: "r1", instanceId: "inst1",
+        credentialKind: "instance_token", outcome: if (accepted) "accepted" else "rejected", error: error,
+      }, Set("admitted")),
+    }
+  }
+
+  action blocked_initiate_s1: bool = {
+    val c = claims.get("wt1")
+    val error = initiateSwitchError("s1", "r1", c, handoffs)
+    val accepted = error == ""
+    all {
+      witnessMode == "disconnect", witnessLog.contains("admitted"), not(witnessLog.contains("initiated")),
+      runs.get("r1").phase == Active, c.ownerRunId == "r1",
+      initiate_switch_for("s1", "claude_code"),
+      recordStep(true, "none", {
+        ...emptyStep, stepAction: "initiate_switch", runId: "r1", instanceId: "inst1",
+        switchId: "s1", toProfile: "claude_code", outcome: if (accepted) "accepted" else "rejected", error: error,
+      }, witnessLog.union(Set("initiated"))),
+    }
+  }
+
+  action blocked_complete_premature: bool = {
+    val h = handoffs.get("s1")
+    val c = claims.get("wt1")
+    val error = completeSwitchError(h, c, "s1", "completed")
+    val accepted = error == ""
+    all {
+      witnessMode == "disconnect", witnessLog.contains("initiated"), not(witnessLog.contains("premature")),
+      h.state == "pending",
+      complete_switch_for("s1", "completed"),
+      recordStep(true, "none", {
+        ...emptyStep, stepAction: "complete_switch", runId: "r1", instanceId: "inst1",
+        switchId: "s1", switchOutcome: "completed", outcome: if (accepted) "accepted" else "rejected", error: error,
+      }, witnessLog.union(Set("premature"))),
+    }
+  }
+
+  action blocked_disconnect: bool = all {
+    witnessMode == "disconnect", witnessLog.contains("premature"), not(witnessLog.contains("disconnected")),
+    handoffs.get("s1").state == "pending",
+    switch_disconnect_for("s1"),
+    recordStep(true, "none", {
+      ...emptyStep, stepAction: "switch_disconnect", runId: "r1", instanceId: "inst1",
+      switchId: "s1", outcome: "accepted",
+    }, witnessLog.union(Set("disconnected"))),
+  }
+
+  action blocked_admit_r2: bool = {
+    val error = writerAdmissionError(claims.get("wt1"), reservations.get("wt1"))
+    val accepted = error == ""
+    all {
+      witnessMode == "disconnect", witnessLog.contains("disconnected"), not(witnessLog.contains("r2_rejected")),
+      runs.get("r2").phase == Pending, admissionTickAllows(clock),
+      admit_writer_for("r2"),
+      recordStep(true, "none", {
+        ...emptyStep, stepAction: "admit_writer", runId: "r2", instanceId: "inst1",
+        credentialKind: "instance_token", outcome: if (accepted) "accepted" else "rejected", error: error,
+      }, witnessLog.union(Set("r2_rejected"))),
+    }
+  }
+
+  action blocked_initiate_s2: bool = {
+    val c = claims.get("wt1")
+    val error = initiateSwitchError("s2", "r1", c, handoffs)
+    val accepted = error == ""
+    all {
+      witnessMode == "disconnect", witnessLog.contains("r2_rejected"), not(witnessLog.contains("s2_attempt")),
+      handoffs.get("s2").state == "", c.ownerRunId == "r1",
+      initiate_switch_for("s2", "codex"),
+      recordStep(true, "none", {
+        ...emptyStep, stepAction: "initiate_switch", runId: "r1", instanceId: "inst1",
+        switchId: "s2", toProfile: "codex", outcome: if (accepted) "accepted" else "rejected", error: error,
+      }, witnessLog.union(Set("s2_attempt"))),
+    }
+  }
+
+  action blocked_timeout: bool = {
+    val h = handoffs.get("s1")
+    val c = claims.get("wt1")
+    val code =
+      if (c.activeSwitchId == "s1" and c.fencedUntilStopOfRunId == "r1" and c.ownerRunId == "r1" and
+          h.state == "pending" and h.interrupted and witnessLog.contains("r2_rejected") and
+          witnessLog.contains("s2_attempt"))
+        "witness_switch_blocked_across_disconnect"
+      else "none"
+    all {
+      witnessMode == "disconnect", witnessLog.contains("s2_attempt"), not(witnessLog.contains("done")),
+      h.state == "pending",
+      switch_timeout_for("s1"),
+      recordStep(true, code, {
+        ...emptyStep, stepAction: "switch_timeout", runId: "r1", instanceId: "inst1",
+        switchId: "s1", outcome: "accepted",
+      }, witnessLog.union(Set("done"))),
+    }
+  }
+
+  // Witness 7: a stale-generation receipt is rejected by the handoff.
+  action stale_admit_r1: bool = {
+    val error = writerAdmissionError(claims.get("wt1"), reservations.get("wt1"))
+    val accepted = error == ""
+    all {
+      witnessMode == "stale", witnessLog == Set(),
+      runs.get("r1").phase == Pending, admissionTickAllows(clock),
+      admit_writer_for("r1"),
+      recordStep(true, "none", {
+        ...emptyStep, stepAction: "admit_writer", runId: "r1", instanceId: "inst1",
+        credentialKind: "instance_token", outcome: if (accepted) "accepted" else "rejected", error: error,
+      }, Set("admitted")),
+    }
+  }
+
+  action stale_initiate_s1: bool = {
+    val c = claims.get("wt1")
+    val error = initiateSwitchError("s1", "r1", c, handoffs)
+    val accepted = error == ""
+    all {
+      witnessMode == "stale", witnessLog.contains("admitted"), not(witnessLog.contains("initiated")),
+      runs.get("r1").phase == Active, c.ownerRunId == "r1",
+      initiate_switch_for("s1", "claude_code"),
+      recordStep(true, "none", {
+        ...emptyStep, stepAction: "initiate_switch", runId: "r1", instanceId: "inst1",
+        switchId: "s1", toProfile: "claude_code", outcome: if (accepted) "accepted" else "rejected", error: error,
+      }, witnessLog.union(Set("initiated"))),
+    }
+  }
+
+  action stale_record_stop_proof: bool = {
+    val h = handoffs.get("s1")
+    val c = claims.get("wt1")
+    val proof = proofForKind(c, "stale")
+    val error = recordStopProofError(h, c, proof)
+    val accepted = error == ""
+    val code =
+      if (not(accepted) and error == "ownership_lost" and h.state == "pending")
+        "witness_stale_generation_receipt_rejected"
+      else "none"
+    all {
+      witnessMode == "stale", witnessLog.contains("initiated"), not(witnessLog.contains("done")),
+      h.state == "pending", c.ownerRunId == "r1",
+      record_stop_proof_for("s1", "stale"),
+      recordStep(true, code, {
+        ...emptyStep, stepAction: "record_stop_proof", runId: "r1", instanceId: "inst1",
+        switchId: "s1", proofKind: "stale", proofGeneration: proof.generation,
+        proofWaitStopped: proof.waitStopped, outcome: if (accepted) "accepted" else "rejected", error: error,
+      }, witnessLog.union(Set("done"))),
+    }
+  }
+
+  action step_w: bool = any {
+    contention_admit_r1, contention_admit_r2, contention_admit_r3, contention_progress_r3,
+    reserved_relay_reserve, reserved_admit_r1,
+    claim_admit_r1, claim_publish_reply, claim_hold_stale_reply, claim_advance_expired,
+    claim_progress_expired, claim_release_valid,
+    pausing_admit_r1, pausing_pause, pausing_release_unproven, pausing_release_valid,
+    seed_admit_r1, seed_initiate_s1, seed_complete_premature, seed_record_stop_proof, seed_complete, seed_admit_r2,
+    blocked_admit_r1, blocked_initiate_s1, blocked_complete_premature, blocked_disconnect,
+    blocked_admit_r2, blocked_initiate_s2, blocked_timeout,
+    stale_admit_r1, stale_initiate_s1, stale_record_stop_proof,
+  }
+
+  val WitnessWriterContentionReadersProceed: bool = lastCode == "witness_writer_contention_readers_proceed"
+  val WitnessReservedRejectsWriter: bool = lastCode == "witness_reserved_rejects_writer"
+  val WitnessClaimSurvivesOutcomes: bool = lastCode == "witness_claim_survives_outcomes"
+  val WitnessPausingClearedByStopProof: bool = lastCode == "witness_pausing_cleared_by_stop_proof"
+  val WitnessSwitchSeedB: bool = lastCode == "witness_switch_seed_b"
+  val WitnessSwitchBlockedAcrossDisconnect: bool = lastCode == "witness_switch_blocked_across_disconnect"
+  val WitnessStaleGenerationReceiptRejected: bool = lastCode == "witness_stale_generation_receipt_rejected"
+}

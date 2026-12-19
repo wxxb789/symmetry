@@ -111,6 +111,32 @@ defmodule SymmetryControl.Workrooms.SwitchesTest do
     assert replay.switch_id == initiated.switch_id
   end
 
+  test "stop proof acceptance rejects a proof without wait_stopped and keeps the claim fenced", ctx do
+    {:ok, initiated} =
+      Switches.initiate(ctx.task, user_credential(ctx.user), %{
+        from_run_id: ctx.run.run_id,
+        to_agent_profile: "claude_code",
+        expected_driver_revision: 1
+      })
+
+    stop_body = %{
+      "schema_version" => "symmetry.v2.switch_receipt",
+      "switch_id" => initiated.switch_id,
+      "worktree_id" => ctx.worktree,
+      "from_run_id" => ctx.run.run_id,
+      "stop_proof" => Map.put(fenced_proof(ctx.run), "wait_stopped", false),
+      "fidelity" => %{"converted" => true, "installed" => false, "loaded" => false, "losses" => []}
+    }
+
+    assert {:error, :unproven_stop} =
+             Runs.record_stop_proof(initiated.switch_id, stop_body, ctx.instance_credential)
+
+    claim = WriterLock.fetch(ctx.instance.id, ctx.worktree)
+    assert claim.owner_run_id == ctx.run.run_id
+    assert claim.active_switch_id == initiated.switch_id
+    assert claim.fenced_until_stop_of_run_id == ctx.run.run_id
+  end
+
   test "stop proof then completion reports four fidelity states and admits the target writer", ctx do
     {:ok, initiated} =
       Switches.initiate(ctx.task, user_credential(ctx.user), %{

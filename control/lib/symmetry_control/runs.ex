@@ -33,6 +33,7 @@ defmodule SymmetryControl.Runs do
           | :unauthorized
           | :idempotency_conflict
           | :invalid_receipt
+          | :unproven_stop
           | :ownership_lost
 
   @type settlement_error ::
@@ -411,6 +412,9 @@ defmodule SymmetryControl.Runs do
 
             handoff.state != "pending" ->
               Repo.rollback(:ownership_lost)
+
+            not WriterLock.valid_stop_proof?(body["stop_proof"]) ->
+              Repo.rollback(:unproven_stop)
 
             true ->
               authorize_active_switch_claim!(claim, handoff, switch_uuid, from_run_uuid, body["stop_proof"])

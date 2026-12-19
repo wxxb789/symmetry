@@ -126,9 +126,14 @@ test("production discovery and anchor audit report the required failure reasons"
     ]).some((finding) => finding.reason === "mutant_anchor_misplaced"),
   );
   const config = loadFormalConfig(ROOT);
-  assert.equal(config.invariants.length, 10);
-  assert.equal(config.witnesses.length, 11);
-  assert.equal(config.mutants.length, 13);
+  const [fence, authority] = config.configurations;
+  assert.ok(fence && authority);
+  assert.equal(fence.invariants.length, 10);
+  assert.equal(fence.witnesses.length, 11);
+  assert.equal(fence.mutants.length, 13);
+  assert.equal(authority.invariants.length, 21);
+  assert.equal(authority.witnesses.length, 7);
+  assert.equal(authority.mutants.length, 21);
 });
 
 test("production-discovery and missing-anchor fixtures load actual fixture directories", async () => {

@@ -56,6 +56,10 @@ try {
 
 const unmutatedWallMs = new Map<string, number>();
 
+function baselineKey(root: string, configurationId: string): string {
+  return `${root}::${configurationId}`;
+}
+
 function slug(value: string): string {
   return value
     .replace(/([a-z0-9])([A-Z])/g, "$1-$2")
@@ -101,48 +105,58 @@ function buildSpecRunCheck(
 }
 
 function buildWitnessChecks(config: FormalConfig): Check[] {
-  return config.witnesses.map((witness) => ({
-    id: `formal.witness.${slug(witness.name)}`,
-    title: `witness ${witness.name}`,
-    group: "formal",
-    async run(context): Promise<CheckResult> {
-      await requireToolchain(context, config);
-      const result = await checkWitness(context, context.root, config, witness);
-      if (!result.ok) throw new FormalError(result.reason, result.detail);
-      return {
-        status: "PASS",
-        detail:
-          `witness=${witness.name} seed=${String(witness.seed)} maxSteps=${String(witness.maxSteps)} ` +
-          `heldStep=${String(result.heldStep)} trace=${witness.trace}`,
-      };
-    },
-  }));
+  return config.configurations.flatMap((configuration) =>
+    configuration.witnesses.map((witness) => ({
+      id: `formal.witness.${slug(witness.name)}`,
+      title: `witness ${witness.name} (${configuration.id})`,
+      group: "formal",
+      async run(context): Promise<CheckResult> {
+        await requireToolchain(context, config);
+        const result = await checkWitness(context, context.root, config, configuration, witness);
+        if (!result.ok) throw new FormalError(result.reason, result.detail);
+        return {
+          status: "PASS",
+          detail:
+            `config=${configuration.id} witness=${witness.name} seed=${String(witness.seed)} ` +
+            `maxSteps=${String(witness.maxSteps)} heldStep=${String(result.heldStep)} trace=${witness.trace}`,
+        };
+      },
+    })),
+  );
 }
 
 function buildMutantChecks(config: FormalConfig): Check[] {
-  return config.mutants.map((mutant) => ({
-    id: `formal.mutant.${slug(mutant.id)}`,
-    title: `mutant ${mutant.id} (${mutant.invariant})`,
-    group: "formal",
-    async run(context): Promise<CheckResult> {
-      await requireToolchain(context, config);
-      const wallMs = unmutatedWallMs.get(context.root);
-      if (wallMs === undefined) {
-        throw new FormalError("unmutated_tlc_not_measured", "verify check did not record an unmutated TLC baseline");
-      }
-      const violation = auditMutantLimits([mutant], wallMs)[0];
-      if (violation) throw new FormalError(violation.reason, violation.detail);
-      const result = await checkMutant(context, context.root, path.posix.join(config.specsDir, config.safetySpec), mutant, config.toolchain.apalacheVersion);
-      if (!result.ok) throw new FormalError(result.reason, result.detail);
-      return {
-        status: "PASS",
-        detail:
-          `invariant=${mutant.invariant} mutant=${mutant.id} checker=${result.checker} ` +
-          `counterexample_depth=${String(result.depth)}` +
-          (result.tlcExceeded ? ` tlc_exceeded=${result.exceededLimit}` : ""),
-      };
-    },
-  }));
+  return config.configurations.flatMap((configuration) =>
+    configuration.mutants.map((mutant) => ({
+      id: `formal.mutant.${slug(mutant.id)}`,
+      title: `mutant ${mutant.id} (${mutant.invariant}, ${configuration.id})`,
+      group: "formal",
+      async run(context): Promise<CheckResult> {
+        await requireToolchain(context, config);
+        const wallMs = unmutatedWallMs.get(baselineKey(context.root, configuration.id));
+        if (wallMs === undefined) {
+          throw new FormalError("unmutated_tlc_not_measured", "verify check did not record an unmutated TLC baseline");
+        }
+        const violation = auditMutantLimits([mutant], wallMs)[0];
+        if (violation) throw new FormalError(violation.reason, violation.detail);
+        const result = await checkMutant(
+          context,
+          context.root,
+          path.posix.join(config.specsDir, configuration.safetySpec),
+          mutant,
+          config.toolchain.apalacheVersion,
+        );
+        if (!result.ok) throw new FormalError(result.reason, result.detail);
+        return {
+          status: "PASS",
+          detail:
+            `config=${configuration.id} invariant=${mutant.invariant} mutant=${mutant.id} checker=${result.checker} ` +
+            `counterexample_depth=${String(result.depth)}` +
+            (result.tlcExceeded ? ` tlc_exceeded=${result.exceededLimit}` : ""),
+        };
+      },
+    })),
+  );
 }
 
 function buildFixtureChecks(config: FormalConfig, fixtures: FixtureConfig): Check[] {
@@ -220,33 +234,33 @@ function buildChecks(): Check[] {
       verb: "test",
       runner: runQuintTests,
     }),
-    {
-      id: "formal.verify.tlc",
-      title: "exhaustive TLC verifies every Run Fence safety invariant",
+    ...config.configurations.map((configuration): Check => ({
+      id: `formal.verify.tlc.${slug(configuration.id)}`,
+      title: `exhaustive TLC verifies ${configuration.id} safety invariants`,
       group: "formal",
       async run(context): Promise<CheckResult> {
         await requireToolchain(context, config);
-        const safetyRel = path.posix.join(config.specsDir, config.safetySpec);
+        const safetyRel = path.posix.join(config.specsDir, configuration.safetySpec);
         const invariants = extractInvariants(readFileSync(path.join(context.root, safetyRel), "utf8"));
         if (invariants.length === 0) throw new FormalError("no_production_invariant", safetyRel);
         const result = await runTlcSafety(context, context.root, safetyRel, config.toolchain.apalacheVersion, {
-          expectedInvariants: config.invariants,
+          expectedInvariants: configuration.invariants,
           timeoutMs: 900000,
           requireQuintVerify: true,
         });
         if (!result.ok) throw new FormalError(result.reason, result.detail);
-        unmutatedWallMs.set(context.root, result.tlcWallMs);
+        unmutatedWallMs.set(baselineKey(context.root, configuration.id), result.tlcWallMs);
         return {
           status: "PASS",
           detail:
-            `invariants=${String(result.invariants.length)} [${result.invariants.join(", ")}] ` +
+            `config=${configuration.id} invariants=${String(result.invariants.length)} [${result.invariants.join(", ")}] ` +
             `states_generated=${String(result.statesGenerated)} distinct=${String(result.distinctStates)} ` +
             `depth=${String(result.depth)} tlc=${String(result.tlcSeconds)}s ` +
             `tlc_wall=${(result.tlcWallMs / 1000).toFixed(1)}s wall=${(result.wallMs / 1000).toFixed(1)}s ` +
             `quint_verify=tlc no_step_cap=true deadlock_check=enabled`,
         };
       },
-    },
+    })),
     ...buildWitnessChecks(config),
     ...buildMutantChecks(config),
     {

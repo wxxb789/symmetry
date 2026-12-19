@@ -1,8 +1,8 @@
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import path from "node:path";
 import { auditMutantSource, extractInvariants } from "./formal-config.ts";
-import type { FormalConfig, MutantConfig, WitnessConfig } from "./formal-config.ts";
+import type { FormalConfig, FormalConfiguration, MutantConfig, WitnessConfig } from "./formal-config.ts";
 import { canonicalizeItf, detectHostPathReasons, firstStateWithCode, hasVolatileMetadata, parseItfDocument } from "./formal-trace.ts";
 import { MissingToolError, TimeoutError } from "./process.ts";
 import type { HarnessContext, ProcessResult, RunOptions } from "./types.ts";
@@ -615,9 +615,10 @@ export async function checkWitness(
   context: HarnessContext,
   root: string,
   config: FormalConfig,
+  configuration: FormalConfiguration,
   witness: WitnessConfig,
 ): Promise<WitnessCheckResult> {
-  const specRel = path.posix.join(config.specsDir, config.witnessSpec);
+  const specRel = path.posix.join(config.specsDir, configuration.witnessSpec);
   const tracePath = path.join(root, witness.trace);
   const base: WitnessCheckResult = {
     ok: false,
@@ -636,8 +637,8 @@ export async function checkWitness(
     name: witness.name,
     seed: witness.seed,
     maxSteps: witness.maxSteps,
-    init: config.witnessInit,
-    step: config.witnessStep,
+    init: configuration.witnessInit,
+    step: configuration.witnessStep,
   });
   if (!candidate.ok || !candidate.document) return { ...base, ...candidate, tracePath: witness.trace };
   const heldStep = firstStateWithCode(candidate.document, witness.code);
@@ -774,6 +775,10 @@ export async function checkMutant(
   const mutated = `${source.slice(0, findIndex)}${mutant.replace}${source.slice(findIndex + mutant.find.length)}`;
   const dir = tempWorkDir("mutant");
   try {
+    const sourceDir = path.dirname(path.join(root, specRel));
+    for (const entry of readdirSync(sourceDir)) {
+      if (entry.endsWith(".qnt")) copyFileSync(path.join(sourceDir, entry), path.join(dir, entry));
+    }
     const mutatedPath = path.join(dir, path.basename(specRel));
     writeFileSync(mutatedPath, mutated);
     let typecheck: ProcessResult;
