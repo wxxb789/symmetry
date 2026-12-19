@@ -102,9 +102,9 @@ const checks: Check[] = [
               );
             }
           } finally {
-            await context.run("docker", ["rm", "--force", container], { cwd: context.root, timeoutMs: 60000 }).catch(
-              () => undefined,
-            );
+            await context
+              .run("docker", ["rm", "--force", "--volumes", container], { cwd: context.root, timeoutMs: 60000 })
+              .catch(() => undefined);
           }
         }
       } finally {

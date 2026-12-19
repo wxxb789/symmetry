@@ -223,8 +223,9 @@ defmodule SymmetryControl.RunFenceConformanceTest do
           # daemon_restart advances active lease epochs to currentEpoch while the model keeps
           # the admission epoch on the run; settled leases keep their admitted runtimeEpoch.
           current_epoch = Map.get(state["currentEpoch"] || %{}, instance_of(run_id), model["runtimeEpoch"])
+          progressed_ok? = if(model["progressed"], do: row.advisory_progress_seq > 0, else: row.advisory_progress_seq == 0)
           unless row.generation == model["generation"] and row.state in @active_states and
-                   is_nil(row.terminal_transition_id) and row.lease_runtime_epoch == current_epoch do
+                   is_nil(row.terminal_transition_id) and row.lease_runtime_epoch == current_epoch and progressed_ok? do
             raise("trace #{name} step #{step}: active run row mismatch #{inspect(row)}")
           end
         "Settled" ->
@@ -263,7 +264,8 @@ defmodule SymmetryControl.RunFenceConformanceTest do
   defp fetch_run!(run_id) do
     Repo.one!(from(r in "runs", join: l in "leases", on: l.run_id == r.id, where: r.id == type(^run_id, :binary_id),
       select: %{id: r.id, generation: r.generation, state: r.state, terminal_transition_id: r.terminal_transition_id,
-                terminal_body_sha256: r.terminal_body_sha256, lease_runtime_epoch: l.runtime_epoch}))
+                terminal_body_sha256: r.terminal_body_sha256, advisory_progress_seq: r.advisory_progress_seq,
+                lease_runtime_epoch: l.runtime_epoch}))
   end
   defp latest_run!(ctx, run_id, step), do: Map.get(ctx.runs, run_id) || raise("trace #{ctx.name} step #{step}: no admitted run for #{run_id}")
   defp instance_info!(ctx, name, step), do: Map.get(ctx.instances, name) || raise("trace #{ctx.name} step #{step}: unknown instance #{inspect(name)}")

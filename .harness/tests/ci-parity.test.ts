@@ -160,6 +160,19 @@ test("must-fail: ci-parity rejects release.yml whose publish or containers no lo
     callFindings.some((finding) => finding.includes("must call ./.github/workflows/formal.yml through workflow_call")),
     `expected a missing formal workflow call finding, got ${JSON.stringify(callFindings)}`,
   );
+  const bypassedPublish = Bun.YAML.parse(RELEASE) as {
+    jobs: Record<string, { if?: unknown }>;
+  };
+  assert.ok(bypassedPublish.jobs.publish);
+  bypassedPublish.jobs.publish.if = "always() && github.event_name == 'push' && github.ref_type == 'tag'";
+  const bypassFindings = verifyWorkflowSet(
+    { ...workflows, "release.yml": bypassedPublish },
+    { groups: GROUPS },
+  );
+  assert.ok(
+    bypassFindings.some((finding) => finding.includes("publish job must not bypass formal gate failures")),
+    `expected a bypass-via-always() finding, got ${JSON.stringify(bypassFindings)}`,
+  );
 });
 
 test("mutations that weaken CI wiring or unpin actions fail the parity proof", () => {

@@ -177,7 +177,7 @@ test("must-fail: image inspection parses non-ASCII PAX paths by byte length", ()
 
 test("must-fail: image inspection scans manifests larger than 2 MB for Quint references", () => {
   const padding = "x".repeat(2_100_000);
-  const data = `{"devDependencies":{"@informalsystems/quint":"0.35.0"},"padding":"${padding}"}\n`;
+  const data = `{"padding":"${padding}","devDependencies":{"@informalsystems/quint":"0.35.0"}}\n`;
   const violations = inspectImageTar(buildTar([{ path: "workspace/package.json", data }]));
   assert.ok(
     violations.some((violation) => violation.kind === "quint" && violation.path === "workspace/package.json"),
@@ -188,15 +188,21 @@ test("must-fail: image inspection scans manifests larger than 2 MB for Quint ref
 test("must-fail: image inspection follows symlink and hardlink targets to planted toolchains", () => {
   const tar = buildTar([
     { path: "usr/local/bin/runtime", typeflag: "2", linkname: "/opt/temurin-25/bin/java" },
-    { path: "usr/local/bin/runtime-hard", typeflag: "1", linkname: "/opt/temurin-25/bin/java" },
+    { path: "usr/local/bin/runtime-hard", typeflag: "1", linkname: "/opt/temurin-25/bin/javac" },
     { path: "app/bin/checker", typeflag: "2", linkname: "/opt/node_modules/@informalsystems/quint/dist/src/cli.js" },
-    { path: "app/bin/checker-hard", typeflag: "1", linkname: "/opt/node_modules/@informalsystems/quint/dist/src/cli.js" },
+    { path: "app/bin/checker-hard", typeflag: "1", linkname: "/opt/node_modules/@informalsystems/quint/package.json" },
   ]);
   assert.deepEqual(inspectImageTar(tar), [
     { kind: "java", path: "/opt/temurin-25/bin/java", reason: "java artifact java" },
+    { kind: "java", path: "/opt/temurin-25/bin/javac", reason: "java artifact javac" },
     {
       kind: "quint",
       path: "/opt/node_modules/@informalsystems/quint/dist/src/cli.js",
+      reason: "Quint package @informalsystems/quint",
+    },
+    {
+      kind: "quint",
+      path: "/opt/node_modules/@informalsystems/quint/package.json",
       reason: "Quint package @informalsystems/quint",
     },
   ]);
