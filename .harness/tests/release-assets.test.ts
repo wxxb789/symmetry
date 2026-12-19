@@ -102,10 +102,10 @@ test("must-fail: runtime toolchain audit follows COPY --from into a stage that i
         "ENTRYPOINT [\"/app/bin/app\"]",
       ].join("\n"),
       "docker/transitive-jdk.Dockerfile": [
-        "FROM debian:trixie-slim AS jdk",
+        "FROM debian:trixie-slim AS toolchain",
         "RUN apt-get update && apt-get install -y default-jdk",
         "FROM debian:trixie-slim AS build",
-        "COPY --from=jdk /opt/tools /opt/tools",
+        "COPY --from=toolchain /opt/tools /opt/tools",
         "FROM debian:trixie-slim AS runtime",
         "COPY --from=build /opt/tools /opt/tools",
       ].join("\n"),
