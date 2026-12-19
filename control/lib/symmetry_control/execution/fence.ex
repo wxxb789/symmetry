@@ -430,13 +430,14 @@ defmodule SymmetryControl.Execution.Fence do
   defp instance_revoked?(instance_id) do
     case UUID.cast(instance_id) do
       {:ok, uuid} ->
-        # Take a FOR KEY SHARE lock on the instance row so concurrent Accounts.revoke_instance
-        # (UPDATE instances SET revoked_at = ...) serializes strictly against fenced mutations.
+        # Take a FOR SHARE lock on the instance row: Accounts.revoke_instance only updates
+        # non-key columns (FOR NO KEY UPDATE), which is compatible with FOR KEY SHARE but
+        # strictly conflicts with FOR SHARE, serializing revocation against fenced mutations.
         case Repo.one(
                from(i in "instances",
                  where: i.id == type(^uuid, :binary_id),
                  select: not is_nil(i.revoked_at),
-                 lock: "FOR KEY SHARE"
+                 lock: "FOR SHARE"
                )
              ) do
           true -> true

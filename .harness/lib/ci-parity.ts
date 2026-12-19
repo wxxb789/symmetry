@@ -306,10 +306,13 @@ export function verifyParsedReleaseFormalGate(workflow: unknown): string[] {
         `${RELEASE_WORKFLOW} ${dependent} job must need the formal workflow call (${formalCallJobs.join(", ")})`,
       );
     }
-    if (typeof job.if === "string" && /\b(?:always|failure|cancelled)\s*\(/.test(job.if)) {
+    if (typeof job.if === "string" && /\b(?:always|failure|cancelled|success)\s*\(/i.test(job.if)) {
       findings.push(
-        `${RELEASE_WORKFLOW} ${dependent} job must not bypass formal gate failures via if: ${job.if}`,
+        `${RELEASE_WORKFLOW} ${dependent} job must not override implicit success() via status function in if: ${job.if}`,
       );
+    }
+    if (dependent === "containers" && job.if !== undefined) {
+      findings.push(`${RELEASE_WORKFLOW} containers job must not set a job-level if condition`);
     }
   }
   return findings;

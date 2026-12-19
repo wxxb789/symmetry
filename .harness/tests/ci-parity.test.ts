@@ -164,14 +164,40 @@ test("must-fail: ci-parity rejects release.yml whose publish or containers no lo
     jobs: Record<string, { if?: unknown }>;
   };
   assert.ok(bypassedPublish.jobs.publish);
-  bypassedPublish.jobs.publish.if = "always() && github.event_name == 'push' && github.ref_type == 'tag'";
+  bypassedPublish.jobs.publish.if = "ALWAYS() && github.event_name == 'push' && github.ref_type == 'tag'";
   const bypassFindings = verifyWorkflowSet(
     { ...workflows, "release.yml": bypassedPublish },
     { groups: GROUPS },
   );
   assert.ok(
-    bypassFindings.some((finding) => finding.includes("publish job must not bypass formal gate failures")),
+    bypassFindings.some((finding) => finding.includes("publish job must not override implicit success()")),
     `expected a bypass-via-always() finding, got ${JSON.stringify(bypassFindings)}`,
+  );
+  const negatedSuccessPublish = Bun.YAML.parse(RELEASE) as {
+    jobs: Record<string, { if?: unknown }>;
+  };
+  assert.ok(negatedSuccessPublish.jobs.publish);
+  negatedSuccessPublish.jobs.publish.if = "!success() || github.event_name == 'push'";
+  const negatedFindings = verifyWorkflowSet(
+    { ...workflows, "release.yml": negatedSuccessPublish },
+    { groups: GROUPS },
+  );
+  assert.ok(
+    negatedFindings.some((finding) => finding.includes("publish job must not override implicit success()")),
+    `expected a negated-success() finding, got ${JSON.stringify(negatedFindings)}`,
+  );
+  const conditionalContainers = Bun.YAML.parse(RELEASE) as {
+    jobs: Record<string, { if?: unknown }>;
+  };
+  assert.ok(conditionalContainers.jobs.containers);
+  conditionalContainers.jobs.containers.if = "always()";
+  const conditionalContainerFindings = verifyWorkflowSet(
+    { ...workflows, "release.yml": conditionalContainers },
+    { groups: GROUPS },
+  );
+  assert.ok(
+    conditionalContainerFindings.some((finding) => finding.includes("containers job must not set a job-level if")),
+    `expected a conditional-containers finding, got ${JSON.stringify(conditionalContainerFindings)}`,
   );
 });
 
