@@ -79,7 +79,6 @@ module run_authority_witnesses {
     }
   }
 
-  // Witness 1: writer contention with a readonly run admitted and progressing.
   action contention_admit_r1: bool = {
     val error = writerAdmissionError(claims.get("wt1"), reservations.get("wt1"))
     val accepted = error == ""
@@ -143,7 +142,6 @@ module run_authority_witnesses {
     }
   }
 
-  // Witness 2: a new writer is rejected while the worktree is relay-reserved.
   action reserved_relay_reserve: bool = all {
     witnessMode == "reserved", witnessLog == Set(),
     not(reservations.get("wt1")), writerClaimAvailable(claims.get("wt1")),
@@ -171,7 +169,6 @@ module run_authority_witnesses {
     }
   }
 
-  // Witness 3: claim survives reply publication, stale held reply, and lease expiry until the stop proof.
   action claim_admit_r1: bool = {
     val error = writerAdmissionError(claims.get("wt1"), reservations.get("wt1"))
     val accepted = error == ""
@@ -218,6 +215,10 @@ module run_authority_witnesses {
     val fence = currentFence("r1", before)
     val cred = makeCredential("r1", before, "run_token")
     val res = progressDecision("r1", before, fence, cred, clock, currentEpoch, revokedInstances)
+    val nextLog =
+      if (res.outcome == "rejected" and res.error == "lease_expired" and res.runAfter == before)
+        witnessLog.union(Set("lease_rejected"))
+      else witnessLog
     all {
       witnessMode == "claim_survives", witnessLog.contains("expired"), not(witnessLog.contains("lease_rejected")),
       runs.get("r1").phase == Active,
@@ -225,7 +226,7 @@ module run_authority_witnesses {
       recordStep(true, "none", {
         ...emptyStep, stepAction: "progress", runId: "r1", instanceId: "inst1",
         credentialKind: "run_token", fence: fence, outcome: res.outcome, error: res.error,
-      }, witnessLog.union(Set("lease_rejected"))),
+      }, nextLog),
     }
   }
 
@@ -253,7 +254,6 @@ module run_authority_witnesses {
     }
   }
 
-  // Witness 4: pausing_until_stop_of_run_id clears only on the owner's valid stop proof.
   action pausing_admit_r1: bool = {
     val error = writerAdmissionError(claims.get("wt1"), reservations.get("wt1"))
     val accepted = error == ""
@@ -315,7 +315,6 @@ module run_authority_witnesses {
     }
   }
 
-  // Witness 5: Agent Switch drains to WaitStopped and seeds target writer B.
   action seed_admit_r1: bool = {
     val error = writerAdmissionError(claims.get("wt1"), reservations.get("wt1"))
     val accepted = error == ""
@@ -414,7 +413,6 @@ module run_authority_witnesses {
     }
   }
 
-  // Witness 6: disconnect and timeout leave the claim switch-blocked.
   action blocked_admit_r1: bool = {
     val error = writerAdmissionError(claims.get("wt1"), reservations.get("wt1"))
     val accepted = error == ""
@@ -519,7 +517,6 @@ module run_authority_witnesses {
     }
   }
 
-  // Witness 7: a stale-generation receipt is rejected by the handoff.
   action stale_admit_r1: bool = {
     val error = writerAdmissionError(claims.get("wt1"), reservations.get("wt1"))
     val accepted = error == ""

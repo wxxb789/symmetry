@@ -776,10 +776,11 @@ export async function checkMutant(
   const dir = tempWorkDir("mutant");
   try {
     const sourceDir = path.dirname(path.join(root, specRel));
+    const targetName = path.basename(specRel);
     for (const entry of readdirSync(sourceDir)) {
-      if (entry.endsWith(".qnt")) copyFileSync(path.join(sourceDir, entry), path.join(dir, entry));
+      if (entry.endsWith(".qnt") && entry !== targetName) copyFileSync(path.join(sourceDir, entry), path.join(dir, entry));
     }
-    const mutatedPath = path.join(dir, path.basename(specRel));
+    const mutatedPath = path.join(dir, targetName);
     writeFileSync(mutatedPath, mutated);
     let typecheck: ProcessResult;
     try {

@@ -1,10 +1,6 @@
 module run_authority {
   import run_authority_lib.* from "./run_authority_lib"
 
-  // Composed Run Fence + Writer Lock + Agent Switch safety model for Goal 0033c.
-  // Time is minutes; LeaseTtl is 10 and the late-terminal grace window is
-  // lease_expires_at + 8. Two writer runs contend for wt1 beside one readonly run,
-  // with two switch ids, two instances, retries to generation 2, and two epochs.
   pure val Instances: Set[str] = Set("inst1", "inst2")
   pure val RunIds: Set[str] = Set("r1", "r2", "r3")
   pure val WriterRuns: Set[str] = Set("r1", "r2")
@@ -26,7 +22,6 @@ module run_authority {
   pure val MessageKinds: Set[str] = Set("progress", "terminal", "stop_proof")
   pure val StopMechanisms: Set[str] = Set("windows_job_object", "linux_process_group", "systemd_scope")
 
-  // Run Fence policy rules (anchored for the composed configuration mutants).
   pure def admissionTickAllows(now: int): bool = AdmissionTicks.contains(now)
 
   // mutant:authority-superseded-generation
@@ -189,7 +184,6 @@ module run_authority {
     withViolations(raw, newWorkFlags(runId, before, raw, fence, cred, now, epochs, revokedInstances))
   }
 
-  // Writer Lock and Agent Switch policy rules.
   pure def validStopMechanism(mech: str): bool = StopMechanisms.contains(mech)
 
   // mutant:authority-claim-clear-authority
@@ -237,14 +231,14 @@ module run_authority {
   // mutant:authority-grace-retains-stop-marker
   pure def graceClearsStopMarker(r: Run, now: int, c: Claim): bool = false
 
-  pure def activeHandoffOnWorktree(hs: str -> Handoff, wt: str): bool =
+  pure def hasActiveHandoff(hs: str -> Handoff): bool =
     SwitchIds.exists(s => handoffActive(hs.get(s)))
 
   // mutant:authority-one-active-switch
   pure def switchInitiationAllowed(activeExists: bool): bool = not(activeExists)
 
   pure def initiateSwitchError(switchId: str, fromRunId: str, c: Claim, hs: str -> Handoff): str = {
-    val active = activeHandoffOnWorktree(hs, "wt1")
+    val active = hasActiveHandoff(hs)
     val target = hs.get(switchId)
     if (target.state != "") "switch_already_active"
     else if (c.ownerRunId != fromRunId) "worktree_claim_not_owned"
@@ -488,7 +482,7 @@ module run_authority {
     val before = runs.get(runId)
     val fence = currentFence(runId, before)
     val cred = makeCredential(runId, before, credKind)
-    val digest = bodyDigest(tid, bodyState)
+    val digest = bodyDigest(bodyState)
     val res = terminalDecision(runId, before, fence, cred, tid, digest, clock, currentEpoch, revokedInstances)
     val changed = res.runAfter != before
     all {
@@ -511,7 +505,7 @@ module run_authority {
     val before = runs.get(runId)
     val fence = faultedFence(runId, before, fault)
     val cred = makeCredential(runId, before, "run_token")
-    val res = terminalDecision(runId, before, fence, cred, "t1", bodyDigest("t1", "ok"), clock, currentEpoch, revokedInstances)
+    val res = terminalDecision(runId, before, fence, cred, "t1", bodyDigest("ok"), clock, currentEpoch, revokedInstances)
     val changed = res.runAfter != before
     all {
       before.phase == Active,
@@ -566,7 +560,7 @@ module run_authority {
           tid: "t1", body: "", credential: cred, switchId: switchId,
           proofGeneration: stopHandoff.fromFence.generation, proofWaitStopped: true,
         } else {
-          runId: "r1", kind: msgKind, fence: fence, tid: "t1", body: bodyDigest("t1", "ok"),
+          runId: "r1", kind: msgKind, fence: fence, tid: "t1", body: bodyDigest("ok"),
           credential: cred, switchId: "", proofGeneration: 0, proofWaitStopped: false,
         }
       ),
@@ -649,10 +643,10 @@ module run_authority {
     all { deliver_message_for(idx) }
   }
 
-  action publish_reply_for(runId: str): bool = {
+  action record_reply_outcome_for(runId: str, kind: str): bool = {
     val beforeRun = runs.get(runId)
     val cBefore = claims.get("wt1")
-    val release = outcomeReleasesClaim(cBefore, "publish_reply")
+    val release = outcomeReleasesClaim(cBefore, kind)
     val cAfter = if (release) emptyClaim else cBefore
     val lost = release and (cBefore.ownerRunId != "" or hasStopMarker(cBefore))
     all {
@@ -663,26 +657,15 @@ module run_authority {
       violations' = violations.union(if (lost) Set("claim_lost_on_outcome") else Set()),
     }
   }
+
+  action publish_reply_for(runId: str): bool = record_reply_outcome_for(runId, "publish_reply")
 
   action publish_reply: bool = {
     nondet runId = oneOf(WriterRuns)
     all { mailbox.length() == 0, publish_reply_for(runId) }
   }
 
-  action hold_stale_reply_for(runId: str): bool = {
-    val beforeRun = runs.get(runId)
-    val cBefore = claims.get("wt1")
-    val release = outcomeReleasesClaim(cBefore, "hold_stale_reply")
-    val cAfter = if (release) emptyClaim else cBefore
-    val lost = release and (cBefore.ownerRunId != "" or hasStopMarker(cBefore))
-    all {
-      beforeRun.phase == Active, claims.get("wt1").ownerRunId == runId,
-      keepClock, keepRuns, keepMailbox, keepCurrentEpoch, keepRevoked, keepHeldClaims,
-      keepPausingRunId, keepReservations, keepHandoffs,
-      claims' = claims.set("wt1", cAfter),
-      violations' = violations.union(if (lost) Set("claim_lost_on_outcome") else Set()),
-    }
-  }
+  action hold_stale_reply_for(runId: str): bool = record_reply_outcome_for(runId, "hold_stale_reply")
 
   action hold_stale_reply: bool = {
     nondet runId = oneOf(WriterRuns)
@@ -960,6 +943,12 @@ module run_authority {
       .then(record_stop_proof_for("s1", "valid"))
       .then(complete_switch_for("s1", "completed"))
       .then(admit_writer_for("r2"))
-      .then(all { assert(runs.get("r2").phase == Active), assert(handoffs.get("s1").targetStarted), assert(violations == Set()), hold })
+      .then(all {
+        assert(leaseDeadline(runs.get("r2")) == runs.get("r2").leaseExpiresAt + TerminalGrace),
+        assert(runs.get("r2").phase == Active),
+        assert(handoffs.get("s1").targetStarted),
+        assert(violations == Set()),
+        hold
+      })
   }
 }

@@ -235,7 +235,7 @@ defmodule SymmetryControl.RunFenceConformanceTest do
       "outcome" => outcome, "stop_proof" => proof, "fidelity" => fidelity}
     case Switches.complete(switch_id, instance_credential(ctx.instances["inst1"]), body) do
       {:ok, completed} ->
-        wake = Map.get(completed, :wake_request_id) || Map.get(completed, "wake_request_id")
+        wake = completed.wake_request_id
         ctx = if outcome == "completed" and is_binary(wake), do: Map.merge(ctx, %{wake_request_id: wake, expected_seed: @seeded_target, requests: Map.put(ctx.requests, "r2", wake)}), else: ctx
         {ctx, "accepted", ""}
       {:error, reason} -> {ctx, "rejected", Atom.to_string(reason)}

@@ -145,14 +145,12 @@ module run_authority_lib {
     else now
 
   pure def instanceOf(runId: str): str = "inst1"
-  pure def worktreeOf(runId: str): str = "wt1"
 
   pure def accessModeOf(runId: str): str =
     if (runId == "r3") "readonly" else "writer"
 
   pure def leaseExpiry(r: Run): int = r.leaseExpiresAt
   pure def leaseDeadline(r: Run): int = r.leaseExpiresAt + 8
-  pure def graceElapsed(r: Run, now: int): bool = now > leaseDeadline(r)
 
   pure def windowOf(r: Run, now: int): str =
     if (r.generation == 0) "none"
@@ -160,7 +158,7 @@ module run_authority_lib {
     else if (now <= leaseDeadline(r)) "grace"
     else "after_grace"
 
-  pure def bodyDigest(tid: str, state: str): str =
+  pure def bodyDigest(state: str): str =
     if (state == "ok") "d1" else "d2"
 
   pure def claimFor(runId: str, generation: int): str =
@@ -353,9 +351,9 @@ module run_authority_lib {
   run helperDefinitionsTest = all {
     assert(instanceOf("r1") == "inst1"),
     assert(accessModeOf("r3") == "readonly"),
-    assert(bodyDigest("t1", "ok") == "d1" and bodyDigest("t1", "fail") == "d2"),
+    assert(bodyDigest("ok") == "d1" and bodyDigest("fail") == "d2"),
     assert(nextClockTick(0) == 10 and nextClockTick(29) == 30),
     assert(claimFor("r1", 1) == "c1a" and tokenFor("r2", 2) == "t2b"),
-    assert(removeAt(List(emptyRequest, emptyRequest), 0).length() == 1),
+    assert(removeAt(List({ ...emptyRequest, runId: "r1" }, { ...emptyRequest, runId: "r2" }), 0) == List({ ...emptyRequest, runId: "r2" })),
   }
 }

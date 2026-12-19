@@ -1005,20 +1005,20 @@
     }
   ],
   "vars": [
+    "handoffs",
     "witnessMode",
-    "reservations",
-    "claims",
+    "heldClaims",
+    "pausingRunId",
     "clock",
     "currentEpoch",
-    "handoffs",
-    "witnessLog",
     "revokedInstances",
-    "heldClaims",
     "runs",
-    "lastCode",
-    "pausingRunId",
+    "witnessLog",
     "violations",
+    "mailbox",
+    "lastCode",
+    "reservations",
     "lastStep",
-    "mailbox"
+    "claims"
   ]
 }
