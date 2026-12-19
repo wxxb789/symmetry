@@ -87,18 +87,13 @@ module run_fence_witnesses {
   action admit_next_w: bool = {
     val before = runs.get("r1")
     all {
-      before.phase == Pending,
-      admissionTickAllows(clock),
-      maxAttemptsAllows(before),
       admit_next_for("r1"),
       lastCode' = if (before.generation + 1 == 2) "witness_generation_two_retry" else "none",
     }
   }
 
   action crash_requeue_w: bool = {
-    val before = runs.get("r1")
     all {
-      before.phase == Active,
       crash_requeue_for("r1"),
       lastCode' = "none",
     }
@@ -108,7 +103,6 @@ module run_fence_witnesses {
     nondet tick = oneOf(ClockTicks)
     all {
       runs.get("r1").phase != Pending,
-      tick > clock,
       advance_clock_for(tick),
       lastCode' = "none",
     }
@@ -118,7 +112,6 @@ module run_fence_witnesses {
     val before = runs.get("r1")
     all {
       before.phase != Pending,
-      currentEpoch.get("inst1") < MaxEpoch,
       daemon_restart_for("inst1"),
       lastCode' = "none",
     }
@@ -128,7 +121,6 @@ module run_fence_witnesses {
     val before = runs.get("r1")
     all {
       before.phase == Active,
-      not(revokedInstances.contains("inst1")),
       revoke_instance_for("inst1"),
       lastCode' = "none",
     }
@@ -140,7 +132,6 @@ module run_fence_witnesses {
     val cred = makeCredential("r1", before, "run_token")
     val res = progressDecision("r1", before, fence, cred, clock, currentEpoch, revokedInstances)
     all {
-      before.phase == Active,
       attempt_progress_valid_for("r1", "run_token"),
       lastCode' = progressWitnessCode("r1", before, fence, cred, clock, res, currentEpoch),
     }
@@ -152,7 +143,6 @@ module run_fence_witnesses {
     val cred = makeCredential("r1", before, "run_token")
     val res = progressDecision("r1", before, fence, cred, clock, currentEpoch, revokedInstances)
     all {
-      before.phase == Active,
       before.generation == MaxGeneration,
       attempt_progress_fault_for("r1", "generation"),
       lastCode' = progressWitnessCode("r1", before, fence, cred, clock, res, currentEpoch),
@@ -169,7 +159,6 @@ module run_fence_witnesses {
     val digest = bodyDigest(tid, bodyState)
     val res = terminalDecision("r1", before, fence, cred, tid, digest, clock, currentEpoch, revokedInstances)
     all {
-      before.phase != Pending,
       attempt_terminal_valid_for("r1", credKind, tid, bodyState),
       lastCode' = terminalWitnessCode("r1", before, fence, cred, tid, digest, clock, res, currentEpoch),
     }

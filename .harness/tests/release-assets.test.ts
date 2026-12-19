@@ -82,6 +82,47 @@ test("must-fail: runtime toolchain audit follows FROM <stage> inheritance into a
   );
 });
 
+test("must-fail: runtime toolchain audit follows COPY --from into a stage that installs a JDK or Quint", () => {
+  const withCopiedJdk = {
+    ...BASE,
+    dockerfiles: {
+      ...BASE.dockerfiles,
+      "docker/copied-jdk.Dockerfile": [
+        "FROM debian:trixie-slim AS build",
+        "RUN apt-get update && apt-get install -y default-jdk",
+        "FROM debian:trixie-slim AS runtime",
+        "COPY --from=build /opt/app /opt/app",
+        "ENTRYPOINT [\"/app/bin/app\"]",
+      ].join("\n"),
+      "docker/copied-quint.Dockerfile": [
+        "FROM oven/bun:1.4.5 AS build",
+        "RUN pnpm install --frozen-lockfile @informalsystems/quint@0.35.0",
+        "FROM debian:trixie-slim AS runtime",
+        "COPY --from=0 /opt/app /opt/app",
+        "ENTRYPOINT [\"/app/bin/app\"]",
+      ].join("\n"),
+      "docker/transitive-jdk.Dockerfile": [
+        "FROM debian:trixie-slim AS jdk",
+        "RUN apt-get update && apt-get install -y default-jdk",
+        "FROM debian:trixie-slim AS build",
+        "COPY --from=jdk /opt/tools /opt/tools",
+        "FROM debian:trixie-slim AS runtime",
+        "COPY --from=build /opt/tools /opt/tools",
+      ].join("\n"),
+    },
+  };
+  const failures = auditRuntimeToolchain(withCopiedJdk);
+  assert.ok(
+    failures.some((failure) => /docker\/copied-jdk\.Dockerfile runtime stage runtime depends on jdk/i.test(failure)),
+  );
+  assert.ok(
+    failures.some((failure) => /docker\/copied-quint\.Dockerfile runtime stage runtime depends on quint/i.test(failure)),
+  );
+  assert.ok(
+    failures.some((failure) => /docker\/transitive-jdk\.Dockerfile runtime stage runtime depends on jdk/i.test(failure)),
+  );
+});
+
 test("must-fail: runtime toolchain audit rejects Quint or JVM declarations in runtime manifests", () => {
   assert.ok(
     auditRuntimeToolchain({

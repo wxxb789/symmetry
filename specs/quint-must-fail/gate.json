@@ -9,6 +9,14 @@
       "expectedReason": "invariant_violation"
     },
     {
+      "id": "deadlock",
+      "kind": "safety",
+      "spec": "deadlock.qnt",
+      "invariant": "Safety",
+      "requireQuintVerify": true,
+      "expectedReason": "deadlock"
+    },
+    {
       "id": "failing-test",
       "kind": "tests",
       "spec": "failing_test.qnt",

@@ -182,10 +182,19 @@
       "id": "grace-new-work",
       "invariant": "InvGraceNeverNewWork",
       "anchor": "// mutant:grace-new-work",
-      "find": "pure def graceNewWorkAllows(r: Run, now: int): bool =\n    now <= leaseDeadline(r)",
+      "find": "pure def graceNewWorkAllows(r: Run, now: int): bool =\n    now <= leaseExpiry(r)",
       "replace": "pure def graceNewWorkAllows(r: Run, now: int): bool =\n    true",
       "limits": { "timeLimitSeconds": 600, "memoryLimitMb": 8192 },
       "fallback": { "seed": 105, "maxSteps": 20 }
+    },
+    {
+      "id": "restart-run-token",
+      "invariant": "InvSupersededNeverMutates",
+      "anchor": "// mutant:restart-run-token",
+      "find": "pure def runTokenDroppedByRestart(runId: str, r: Run, cred: Credential, epochs: str -> int): bool =\n    cred.kind == \"run_token\" and r.runtimeEpoch < epochs.get(instanceOf(runId))",
+      "replace": "pure def runTokenDroppedByRestart(runId: str, r: Run, cred: Credential, epochs: str -> int): bool =\n    false",
+      "limits": { "timeLimitSeconds": 600, "memoryLimitMb": 8192 },
+      "fallback": { "seed": 55, "maxSteps": 20 }
     },
     {
       "id": "exact-replay",

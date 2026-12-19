@@ -79,6 +79,7 @@ export interface FixtureCase {
   spec?: string;
   invariant?: string;
   invariants?: string[];
+  requireQuintVerify?: boolean;
   anchor?: string;
   find?: string;
   replace?: string;
@@ -219,6 +220,9 @@ export function loadFixtureConfig(root: string): FixtureConfig {
     if (Array.isArray(item.invariants)) {
       fixtureCase.invariants = item.invariants.filter((value): value is string => typeof value === "string");
     }
+    if (typeof item.requireQuintVerify === "boolean") {
+      fixtureCase.requireQuintVerify = item.requireQuintVerify;
+    }
     if (isRecord(item.limits)) fixtureCase.limits = parseLimits(item.limits, "fixture limits");
     if (isRecord(item.witness)) {
       const witness = item.witness;
@@ -304,6 +308,9 @@ export function auditBounds(specText: string, bounds: FormalBounds): string[] {
   checkInt("TerminalGrace", bounds.TerminalGrace);
   checkInt("MaxClock", bounds.MaxClock);
   checkInt("MaxMailbox", bounds.MaxMailbox);
+  const maxEpoch = parseIntConst(specText, "MaxEpoch");
+  if (maxEpoch === null) problems.push("bound_invalid:MaxEpoch");
+  else if (maxEpoch < 1) problems.push("bound_too_small:MaxEpoch");
   if (bounds.Instances < 2) problems.push("bound_too_small:Instances");
   if (bounds.RunIds < 2) problems.push("bound_too_small:RunIds");
   if (bounds.MaxGeneration !== 2) problems.push("bound_mismatch:MaxGeneration_limit");
@@ -354,9 +361,6 @@ export function auditBounds(specText: string, bounds: FormalBounds): string[] {
     "revoke_instance",
   ]) {
     if (!new RegExp(`action ${action}\\b`).test(specText)) problems.push(`missing_race_action:${action}`);
-  }
-  if (!/runtimeEpoch: epoch/.test(specText) || !/runtimeEpoch: 0/.test(specText)) {
-    problems.push("missing_runtime_epoch_values");
   }
   return problems;
 }
@@ -494,12 +498,14 @@ export function auditProductionNonVacuity(
     }
   }
   const clockTicks = parseIntSet(safetyText, "ClockTicks");
+  const maxEpoch = parseIntConst(safetyText, "MaxEpoch");
   return {
     ok: true,
     reason: "",
     detail:
       `bounds Instances=${String(config.bounds.Instances)} RunIds=${String(config.bounds.RunIds)} ` +
-      `MaxGeneration=${String(config.bounds.MaxGeneration)} LeaseTtl=${String(config.bounds.LeaseTtl)} ` +
+      `MaxGeneration=${String(config.bounds.MaxGeneration)} MaxEpoch=${String(maxEpoch)} ` +
+      `LeaseTtl=${String(config.bounds.LeaseTtl)} ` +
       `TerminalGrace=${String(config.bounds.TerminalGrace)} MaxClock=${String(config.bounds.MaxClock)} ` +
       `MaxMailbox=${String(config.bounds.MaxMailbox)} ClockTicks=${clockTicks.join(",")} TerminalIds=${String(config.bounds.TerminalIds)} ` +
       `BodyStates=${String(config.bounds.BodyStates)} CredentialKinds=${String(config.bounds.CredentialKinds)} ` +

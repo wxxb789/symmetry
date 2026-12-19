@@ -1,8 +1,8 @@
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import path from "node:path";
-import { auditMutantSource, auditProductionGate, extractInvariants, listQuintSpecs } from "./formal-config.ts";
-import type { FixtureCase, FixtureConfig, FormalConfig, MutantConfig, WitnessConfig } from "./formal-config.ts";
+import { auditMutantSource, extractInvariants } from "./formal-config.ts";
+import type { FormalConfig, MutantConfig, WitnessConfig } from "./formal-config.ts";
 import { canonicalizeItf, detectHostPathReasons, firstStateWithCode, hasVolatileMetadata, parseItfDocument } from "./formal-trace.ts";
 import { MissingToolError, TimeoutError } from "./process.ts";
 import type { HarnessContext, ProcessResult, RunOptions } from "./types.ts";
@@ -58,12 +58,6 @@ export interface MutantResult {
   depth: number;
   tlcExceeded: boolean;
   exceededLimit: string;
-}
-
-export interface FixtureOutcome {
-  accepted: boolean;
-  reason: string;
-  detail: string;
 }
 
 interface DirectTlcResult {
@@ -213,12 +207,6 @@ export function parseTlcSeconds(output: string): number {
   const minutes = Number(match[2] ?? "0");
   const seconds = Number(match[3] ?? "0");
   return hours * 3600 + minutes * 60 + seconds;
-}
-
-function parseTlcWallMs(output: string, seconds: number): number {
-  const ms = /No violation found \((\d+)ms\)/.exec(output);
-  if (ms && ms[1] !== undefined) return Number(ms[1]);
-  return seconds * 1000;
 }
 
 function parseCounterexampleDepth(output: string): number {
@@ -510,17 +498,6 @@ export async function runTlcSafety(
           wallMs: Date.now() - startedAt,
         };
       }
-      const tlcSeconds = parseTlcSeconds(output);
-      return {
-        ...base,
-        ok: true,
-        statesGenerated: parseCount(counts[1] ?? "0"),
-        distinctStates: parseCount(counts[2] ?? "0"),
-        depth: Number(depthMatch[1] ?? "0"),
-        tlcSeconds,
-        tlcWallMs: parseTlcWallMs(output, tlcSeconds),
-        wallMs: Date.now() - startedAt,
-      };
     } finally {
       cleanupWorkDir(dir);
     }
@@ -888,105 +865,3 @@ export async function checkMutant(
   }
 }
 
-export async function runFixtureCase(
-  context: HarnessContext,
-  root: string,
-  fixtureConfig: FixtureConfig,
-  fixtureCase: FixtureCase,
-  apalacheVersion: string,
-): Promise<FixtureOutcome> {
-  const specRel = fixtureCase.spec ? path.posix.join(fixtureConfig.specsDir, fixtureCase.spec) : "";
-  if (fixtureCase.kind === "safety") {
-    const result = await runTlcSafety(
-      context,
-      root,
-      specRel,
-      apalacheVersion,
-      fixtureCase.invariant
-        ? { expectedInvariants: [fixtureCase.invariant], timeoutMs: 120000, memoryLimitMb: 512 }
-        : { timeoutMs: 120000, memoryLimitMb: 512 },
-    );
-    if (result.ok) return { accepted: true, reason: "accepted", detail: "" };
-    if (result.reason === "invariant_violation" && fixtureCase.invariant && result.violatedInvariant !== fixtureCase.invariant) {
-      return { accepted: false, reason: "wrong_invariant_violated", detail: result.detail };
-    }
-    return { accepted: false, reason: result.reason, detail: result.detail };
-  }
-  if (fixtureCase.kind === "tests") {
-    const result = await runQuintTests(context, root, specRel);
-    return result.ok ? { accepted: true, reason: "accepted", detail: "" } : { accepted: false, reason: result.reason, detail: result.detail };
-  }
-  if (fixtureCase.kind === "mutant") {
-    const mutant: MutantConfig = {
-      id: fixtureCase.id,
-      invariant: fixtureCase.invariant ?? "",
-      anchor: fixtureCase.anchor ?? "",
-      find: fixtureCase.find ?? "",
-      replace: fixtureCase.replace ?? "",
-      limits: fixtureCase.limits ?? { timeLimitSeconds: 30, memoryLimitMb: 512 },
-      fallback: { seed: 1, maxSteps: 10 },
-    };
-    const result = await checkMutant(context, root, specRel, mutant, apalacheVersion);
-    return result.ok ? { accepted: true, reason: "accepted", detail: "" } : { accepted: false, reason: result.reason, detail: result.detail };
-  }
-  if (fixtureCase.kind === "invariant-anchor") {
-    const source = readFileSync(path.join(root, specRel), "utf8");
-    const findings = auditMutantSource(source, fixtureCase.invariants ?? [], [
-      {
-        id: fixtureCase.id,
-        invariant: fixtureCase.invariant ?? fixtureCase.invariants?.[0] ?? "",
-        anchor: fixtureCase.anchor ?? "// mutant:missing-anchor",
-        find: fixtureCase.find ?? "",
-      },
-    ]);
-    if (findings.length === 0) return { accepted: true, reason: "accepted", detail: "" };
-    const first = findings[0];
-    return { accepted: false, reason: first?.reason ?? "mutant_anchor_missing", detail: first?.detail ?? "" };
-  }
-  if (fixtureCase.kind === "witness" && fixtureCase.witness) {
-    const result = await runWitnessCandidate(context, root, specRel, fixtureCase.witness);
-    return result.ok ? { accepted: true, reason: "accepted", detail: "" } : { accepted: false, reason: result.reason, detail: result.detail };
-  }
-  if (fixtureCase.kind === "trace-drift" && fixtureCase.witness && fixtureCase.trace) {
-    const candidate = await runWitnessCandidate(context, root, specRel, fixtureCase.witness);
-    if (!candidate.ok) return { accepted: false, reason: candidate.reason, detail: candidate.detail };
-    const traceFile = path.join(root, fixtureCase.trace);
-    if (!existsSync(traceFile)) return { accepted: false, reason: "trace_missing", detail: fixtureCase.trace };
-    const checkedIn = readFileSync(traceFile, "utf8");
-    const differences = compareTraceText(checkedIn, candidate.traceText);
-    if (differences.length === 0) return { accepted: true, reason: "accepted", detail: "" };
-    return { accepted: false, reason: differences[0] ?? "trace_drift", detail: fixtureCase.trace };
-  }
-  if (fixtureCase.kind === "host-path" && fixtureCase.trace) {
-    const traceFile = path.join(root, fixtureCase.trace);
-    if (!existsSync(traceFile)) return { accepted: false, reason: "trace_missing", detail: fixtureCase.trace };
-    const reasons = auditTraceText(readFileSync(traceFile, "utf8"));
-    if (reasons.length === 0) return { accepted: true, reason: "accepted", detail: "" };
-    return { accepted: false, reason: reasons[0] ?? "host_path_unknown", detail: fixtureCase.trace };
-  }
-  if (fixtureCase.kind === "production-discovery") {
-    const fixtureDir = path.join(root, fixtureConfig.specsDir, fixtureCase.spec ?? fixtureCase.id);
-    const configPath = path.join(fixtureDir, "gate.json");
-    let raw: unknown;
-    try {
-      raw = JSON.parse(readFileSync(configPath, "utf8"));
-    } catch (error) {
-      throw new FormalError(
-        "fixture_config_error",
-        `${configPath}: ${error instanceof Error ? error.message : String(error)}`,
-      );
-    }
-    if (!isRecordValue(raw)) throw new FormalError("fixture_config_error", configPath);
-    const specsDir = typeof raw.specsDir === "string" ? raw.specsDir : "specs/quint";
-    const invariantNames = Array.isArray(raw.invariants)
-      ? raw.invariants.filter((value): value is string => typeof value === "string")
-      : [];
-    const witnessCount = Array.isArray(raw.witnesses) ? raw.witnesses.length : 0;
-    const specFiles = listQuintSpecs(fixtureDir, specsDir);
-    const reasons = auditProductionGate({ specFiles, invariantNames, witnessCount });
-    const detail = `${fixtureCase.spec ?? fixtureCase.id}:specs=${String(specFiles.length)},invariants=${String(invariantNames.length)},witnesses=${String(witnessCount)}`;
-    if (reasons.length === 0) return { accepted: true, reason: "accepted", detail };
-    return { accepted: false, reason: reasons[0] ?? "accepted", detail };
-  }
-  throw new FormalError("fixture_kind_unknown", fixtureCase.kind);
-}

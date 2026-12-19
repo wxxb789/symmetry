@@ -15,8 +15,8 @@ import {
   auditTraceText,
   parseTlcSeconds,
   quintRunNamesViolation,
-  runFixtureCase,
 } from "../lib/formal.ts";
+import { runFixtureCase } from "../lib/formal-fixtures.ts";
 import { canonicalizeItf, detectHostPathReasons, hasVolatileMetadata } from "../lib/formal-trace.ts";
 import { makeContext } from "../lib/process.ts";
 import { executeChecks } from "../lib/report.ts";
@@ -128,7 +128,7 @@ test("production discovery and anchor audit report the required failure reasons"
   const config = loadFormalConfig(ROOT);
   assert.equal(config.invariants.length, 10);
   assert.equal(config.witnesses.length, 11);
-  assert.equal(config.mutants.length, 12);
+  assert.equal(config.mutants.length, 13);
 });
 
 test("production-discovery and missing-anchor fixtures load actual fixture directories", async () => {

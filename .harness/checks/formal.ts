@@ -16,16 +16,17 @@ import {
   checkToolchain,
   checkWitness,
   requireToolchain,
-  runFixtureCase,
   runQuintTests,
   runQuintTypecheck,
   runTlcSafety,
 } from "../lib/formal.ts";
+import { runFixtureCase } from "../lib/formal-fixtures.ts";
 import type { Check, CheckResult } from "../lib/types.ts";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 const REQUIRED_FIXTURE_REASONS = [
   "invariant_violation",
+  "deadlock",
   "test_failure",
   "mutant_survived",
   "mutant_typecheck_failed",

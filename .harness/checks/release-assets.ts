@@ -89,6 +89,75 @@ function inheritedStages(stages: readonly DockerStage[], runtime: DockerStage): 
   return chain;
 }
 
+function logicalInstructionLines(lines: readonly string[]): string[] {
+  const out: string[] = [];
+  let buffer = "";
+  for (const raw of lines) {
+    const trimmed = raw.trim();
+    if (trimmed === "" || trimmed.startsWith("#")) continue;
+    if (trimmed.endsWith("\\")) {
+      buffer += `${trimmed.slice(0, -1).trim()} `;
+      continue;
+    }
+    out.push(`${buffer}${trimmed}`);
+    buffer = "";
+  }
+  if (buffer.trim().length > 0) out.push(buffer.trim());
+  return out;
+}
+
+function copyFromSources(stage: DockerStage): string[] {
+  const sources: string[] = [];
+  for (const line of logicalInstructionLines(stage.lines)) {
+    const copy = /^COPY\s+(.*)$/i.exec(line);
+    if (!copy || copy[1] === undefined) continue;
+    for (const token of copy[1].trim().split(/\s+/)) {
+      if (!token.startsWith("--")) break;
+      if (!token.startsWith("--from=")) continue;
+      const source = token.slice("--from=".length).replace(/^["']|["']$/g, "");
+      if (source.length > 0) sources.push(source);
+    }
+  }
+  return sources;
+}
+
+function resolveCopySourceStage(
+  stages: readonly DockerStage[],
+  byName: ReadonlyMap<string, DockerStage>,
+  current: DockerStage,
+  source: string,
+): DockerStage | undefined {
+  const numeric = /^\d+$/.test(source) ? stages[Number(source)] : undefined;
+  if (numeric && numeric.index < current.index) return numeric;
+  const named = byName.get(source.toLowerCase());
+  if (named && named.index < current.index) return named;
+  return undefined;
+}
+
+function runtimeDependencyStages(stages: readonly DockerStage[], runtime: DockerStage): DockerStage[] {
+  const byName = new Map(stages.map((stage) => [stage.name.toLowerCase(), stage]));
+  const seen = new Set<number>();
+  const ordered: DockerStage[] = [];
+  const queue: DockerStage[] = [];
+  const enqueue = (stage: DockerStage): void => {
+    if (seen.has(stage.index)) return;
+    seen.add(stage.index);
+    ordered.push(stage);
+    queue.push(stage);
+  };
+  enqueue(runtime);
+  while (queue.length > 0) {
+    const current = queue.shift();
+    if (!current) continue;
+    for (const inherited of inheritedStages(stages, current)) enqueue(inherited);
+    for (const source of copyFromSources(current)) {
+      const resolved = resolveCopySourceStage(stages, byName, current, source);
+      if (resolved) enqueue(resolved);
+    }
+  }
+  return ordered;
+}
+
 export function auditRuntimeToolchain({ dockerfiles, mixExs, goMod }: RuntimeToolchainInput): string[] {
   const failures: string[] = [];
   for (const [file, dockerfile] of Object.entries(dockerfiles).sort(([a], [b]) => a.localeCompare(b))) {
@@ -96,7 +165,7 @@ export function auditRuntimeToolchain({ dockerfiles, mixExs, goMod }: RuntimeToo
     stages.forEach((stage, index) => {
       const runtime = index === stages.length - 1 || /^runtime$/i.test(stage.name);
       if (!runtime) return;
-      const chainText = inheritedStages(stages, stage)
+      const chainText = runtimeDependencyStages(stages, stage)
         .map((entry) => entry.lines.join("\n"))
         .join("\n");
       const match = RUNTIME_FORBIDDEN.exec(chainText);

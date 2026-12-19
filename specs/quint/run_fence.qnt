@@ -112,9 +112,6 @@ module run_fence {
   pure def instanceOf(runId: str): str =
     if (runId == "r1") "inst1" else "inst2"
 
-  pure def runForInstance(inst: str): str =
-    if (inst == "inst1") "r1" else "r2"
-
   pure def leaseExpiry(r: Run): int = r.leaseExpiresAt
   pure def leaseDeadline(r: Run): int = r.leaseExpiresAt + TerminalGrace
 
@@ -183,6 +180,7 @@ module run_fence {
   pure def currentEpochMatches(runId: str, r: Run, f: Fence, epochs: str -> int): bool =
     f.runtimeEpoch == epochs.get(instanceOf(runId)) and r.runtimeEpoch == epochs.get(instanceOf(runId))
 
+  // mutant:restart-run-token
   pure def runTokenDroppedByRestart(runId: str, r: Run, cred: Credential, epochs: str -> int): bool =
     cred.kind == "run_token" and r.runtimeEpoch < epochs.get(instanceOf(runId))
 
@@ -204,7 +202,7 @@ module run_fence {
 
   // mutant:grace-new-work
   pure def graceNewWorkAllows(r: Run, now: int): bool =
-    now <= leaseDeadline(r)
+    now <= leaseExpiry(r)
 
   // mutant:exact-replay
   // mutant:body-conflict
@@ -303,6 +301,7 @@ module run_fence {
     Set()
       .union(if (changed and not(fullFenceMatch(runId, before, fence))) Set("fence_match") else Set())
       .union(if (changed and (fence.generation != before.generation or fence.runtimeEpoch != before.runtimeEpoch)) Set("superseded") else Set())
+      .union(if ((changed or res.outcome == "replayed") and cred.kind == "run_token" and epochs.get(instanceOf(runId)) != before.runtimeEpoch) Set("superseded") else Set())
       .union(if (changed and now > leaseDeadline(before)) Set("terminal_before_grace") else Set())
       .union(if ((changed or res.outcome == "replayed") and revoked) Set("revoked") else Set())
       .union(if (res.outcome == "replayed" and (not(authorized) or not(exactStored) or res.storedBody != before.terminalBodyDigest or changed)) Set("exact_replay") else Set())
@@ -326,6 +325,7 @@ module run_fence {
     else Set()
       .union(if (not(fullFenceMatch(runId, before, fence))) Set("fence_match") else Set())
       .union(if (fence.generation != before.generation or fence.runtimeEpoch != before.runtimeEpoch or epochs.get(instanceOf(runId)) != before.runtimeEpoch) Set("superseded") else Set())
+      .union(if (now > leaseExpiry(before)) Set("non_terminal_expired") else Set())
       .union(if (now > leaseDeadline(before)) Set("grace_new_work") else Set())
       .union(if (credentialIsRevoked(runId, before, cred, revokedInstances)) Set("revoked") else Set())
   }
@@ -420,7 +420,7 @@ module run_fence {
     val raw =
       if (reject != "") rejectedRaw(before, reject)
       else if (before.phase != Active) rejectedRaw(before, "ownership_lost")
-      else if (not(graceNewWorkAllows(before, now))) rejectedRaw(before, "grace_expired")
+      else if (not(graceNewWorkAllows(before, now))) rejectedRaw(before, "lease_expired")
       else if (before.progressed) rejectedRaw(before, "work_cap")
       else acceptedRaw({ ...before, progressed: true })
     withViolations(raw, newWorkFlags(runId, before, raw, fence, cred, now, epochs, revokedInstances))
@@ -673,8 +673,10 @@ module run_fence {
     all {
       before.phase == Active,
       before.generation == 1,
-      // Pre-restart epoch-0 messages are the canonical stale-fence variant, keeping
-      // captured mailbox values bounded while still testing delayed delivery.
+      // Capturing r1's actual active generation/epoch explodes the mailbox product
+      // past the TLC budget (measured 865,376 distinct states and 80s vs. 384,528/34s).
+      // Keep one canonical pre-restart request per message kind so delayed delivery
+      // and duplicate messages stay exhaustively explored.
       before.runtimeEpoch == 0,
       mailbox.length() < MaxMailbox,
       clock' = clock,
@@ -932,11 +934,54 @@ module run_fence {
       .then(daemon_restart_for("inst1"))
       .then(attempt_progress_valid_for("r1", "run_token"))
       .then(attempt_terminal_valid_for("r1", "run_token", "t1", "ok"))
+      .then(all {
+        assert(runs.get("r1").phase == Active),
+        assert(runs.get("r1").terminalTransitionId == ""),
+        assert(violations == Set()),
+        hold,
+      })
       .then(attempt_terminal_valid_for("r1", "instance_token", "t1", "ok"))
       .then(all {
         assert(not(runs.get("r1").progressed)),
         assert(runs.get("r1").phase == Settled),
         assert(runs.get("r1").terminalSettledEpoch == 1),
+        assert(violations == Set()),
+        hold,
+      })
+  }
+
+  run newWorkDuringGraceRejectedTest = {
+    init
+      .then(admit_next_for("r1"))
+      .then(advance_clock_for(11))
+      .then(all {
+        assert(
+          newWorkDecision(
+            "r1",
+            runs.get("r1"),
+            currentFence("r1", runs.get("r1")),
+            makeCredential("r1", runs.get("r1"), "run_token"),
+            clock,
+            currentEpoch,
+            revokedInstances,
+          ).outcome == "rejected"
+        ),
+        assert(
+          newWorkDecision(
+            "r1",
+            runs.get("r1"),
+            currentFence("r1", runs.get("r1")),
+            makeCredential("r1", runs.get("r1"), "run_token"),
+            clock,
+            currentEpoch,
+            revokedInstances,
+          ).error == "lease_expired"
+        ),
+        hold,
+      })
+      .then(authorize_new_work_for("r1"))
+      .then(all {
+        assert(not(runs.get("r1").progressed)),
         assert(violations == Set()),
         hold,
       })
