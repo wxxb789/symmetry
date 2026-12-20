@@ -364,7 +364,7 @@ defmodule SymmetryControl.RunFenceConformanceTest do
   defp map_claim!(ctx, name, step) when is_binary(name), do: Map.get(ctx.claims, name) || raise("trace #{ctx.name} step #{step}: unknown model claim id #{inspect(name)}")
   defp map_token!(_ctx, "wrong-token", _step), do: "wrong-token"
   defp map_token!(ctx, name, step) when is_binary(name), do: Map.get(ctx.tokens, name) || raise("trace #{ctx.name} step #{step}: unknown model lease token #{inspect(name)}")
-  defp instance_of(run_id) when run_id in ["r1", "r2", "r3"], do: "inst1"
+  defp instance_of(run_id) when run_id in ["r1", "r2", "r3", "r5"], do: "inst1"
   defp instance_of("r4"), do: "inst2"
   defp model_claim_name(run_id, generation), do: "c" <> String.last(run_id) <> generation_letter(generation)
   defp model_token_name(run_id, generation), do: "t" <> String.last(run_id) <> generation_letter(generation)

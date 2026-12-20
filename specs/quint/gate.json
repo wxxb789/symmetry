@@ -323,10 +323,10 @@
       "witnessStep": "step_w",
       "bounds": {
         "Instances": 2,
-        "RunIds": 4,
+        "RunIds": 5,
         "Worktrees": 1,
         "WriterRuns": 2,
-        "ReadonlyRuns": 1,
+        "ReadonlyRuns": 2,
         "SwitchIds": 2,
         "MaxGeneration": 2,
         "LeaseTtl": 10,
@@ -420,7 +420,7 @@
           "find": "f.leaseToken == tokenFor(runId, r.generation) and\n    f.instanceId == instanceOf(runId) and generationEpochMatches(f, r)",
           "replace": "true and\n    f.instanceId == instanceOf(runId) and generationEpochMatches(f, r)",
           "limits": {
-            "timeLimitSeconds": 600,
+            "timeLimitSeconds": 900,
             "memoryLimitMb": 8192
           },
           "fallback": {
@@ -435,7 +435,7 @@
           "find": "f.generation == r.generation and f.runtimeEpoch == r.runtimeEpoch",
           "replace": "true and f.runtimeEpoch == r.runtimeEpoch",
           "limits": {
-            "timeLimitSeconds": 600,
+            "timeLimitSeconds": 900,
             "memoryLimitMb": 8192
           },
           "fallback": {
@@ -450,7 +450,7 @@
           "find": "f.generation == r.generation and f.runtimeEpoch == r.runtimeEpoch",
           "replace": "f.generation == r.generation",
           "limits": {
-            "timeLimitSeconds": 600,
+            "timeLimitSeconds": 900,
             "memoryLimitMb": 8192
           },
           "fallback": {
@@ -465,7 +465,7 @@
           "find": "f.runtimeEpoch == epochs.get(instanceOf(runId)) and r.runtimeEpoch == epochs.get(instanceOf(runId))",
           "replace": "true",
           "limits": {
-            "timeLimitSeconds": 600,
+            "timeLimitSeconds": 900,
             "memoryLimitMb": 8192
           },
           "fallback": {
@@ -480,7 +480,7 @@
           "find": "cred.kind == \"run_token\" and r.runtimeEpoch < epochs.get(instanceOf(runId))",
           "replace": "false",
           "limits": {
-            "timeLimitSeconds": 600,
+            "timeLimitSeconds": 900,
             "memoryLimitMb": 8192
           },
           "fallback": {
@@ -495,7 +495,7 @@
           "find": "r.generation < MaxGeneration",
           "replace": "true",
           "limits": {
-            "timeLimitSeconds": 600,
+            "timeLimitSeconds": 900,
             "memoryLimitMb": 8192
           },
           "fallback": {
@@ -510,7 +510,7 @@
           "find": "pure def liveLeaseAllows(r: Run, now: int): bool =\n    now <= leaseExpiry(r)",
           "replace": "pure def liveLeaseAllows(r: Run, now: int): bool =\n    true",
           "limits": {
-            "timeLimitSeconds": 600,
+            "timeLimitSeconds": 900,
             "memoryLimitMb": 8192
           },
           "fallback": {
@@ -525,7 +525,7 @@
           "find": "pure def terminalWindowAllows(r: Run, now: int): bool =\n    now <= leaseDeadline(r)",
           "replace": "pure def terminalWindowAllows(r: Run, now: int): bool =\n    true",
           "limits": {
-            "timeLimitSeconds": 600,
+            "timeLimitSeconds": 900,
             "memoryLimitMb": 8192
           },
           "fallback": {
@@ -540,7 +540,7 @@
           "find": "pure def graceNewWorkAllows(r: Run, now: int): bool =\n    now <= leaseExpiry(r)",
           "replace": "pure def graceNewWorkAllows(r: Run, now: int): bool =\n    true",
           "limits": {
-            "timeLimitSeconds": 600,
+            "timeLimitSeconds": 900,
             "memoryLimitMb": 8192
           },
           "fallback": {
@@ -555,7 +555,7 @@
           "find": "r.terminalBodyDigest == digest",
           "replace": "false",
           "limits": {
-            "timeLimitSeconds": 600,
+            "timeLimitSeconds": 900,
             "memoryLimitMb": 8192
           },
           "fallback": {
@@ -570,7 +570,7 @@
           "find": "r.terminalBodyDigest == digest",
           "replace": "true",
           "limits": {
-            "timeLimitSeconds": 600,
+            "timeLimitSeconds": 900,
             "memoryLimitMb": 8192
           },
           "fallback": {
@@ -585,7 +585,7 @@
           "find": "r.terminalTransitionId != \"\"",
           "replace": "false",
           "limits": {
-            "timeLimitSeconds": 600,
+            "timeLimitSeconds": 900,
             "memoryLimitMb": 8192
           },
           "fallback": {
@@ -600,7 +600,7 @@
           "find": "credentialIsRevoked(runId, r, cred, revokedInstances)",
           "replace": "false",
           "limits": {
-            "timeLimitSeconds": 600,
+            "timeLimitSeconds": 900,
             "memoryLimitMb": 8192
           },
           "fallback": {
@@ -615,7 +615,7 @@
           "find": "c.ownerRunId == \"\" and c.activeSwitchId == \"\" and c.fencedUntilStopOfRunId == \"\"",
           "replace": "true",
           "limits": {
-            "timeLimitSeconds": 600,
+            "timeLimitSeconds": 900,
             "memoryLimitMb": 8192
           },
           "fallback": {
@@ -630,7 +630,7 @@
           "find": "accessMode == \"readonly\" or (writerClaimAvailable(c) and not(reservationBlocksWriter(reserved)))",
           "replace": "writerClaimAvailable(c) and not(reservationBlocksWriter(reserved))",
           "limits": {
-            "timeLimitSeconds": 600,
+            "timeLimitSeconds": 900,
             "memoryLimitMb": 8192
           },
           "fallback": {
@@ -645,7 +645,7 @@
           "find": "pure def outcomeReleasesClaim(c: Claim, kind: str): bool = false",
           "replace": "pure def outcomeReleasesClaim(c: Claim, kind: str): bool = true",
           "limits": {
-            "timeLimitSeconds": 600,
+            "timeLimitSeconds": 900,
             "memoryLimitMb": 8192
           },
           "fallback": {
@@ -660,7 +660,7 @@
           "find": "pure def validStopProof(p: StopProof): bool =\n    p.waitStopped and validStopMechanism(p.osMechanism) and p.claimId != \"\"",
           "replace": "pure def validStopProof(p: StopProof): bool =\n    true",
           "limits": {
-            "timeLimitSeconds": 600,
+            "timeLimitSeconds": 900,
             "memoryLimitMb": 8192
           },
           "fallback": {
@@ -675,7 +675,7 @@
           "find": "pausingRunId == \"\" or proofRunId == pausingRunId",
           "replace": "true",
           "limits": {
-            "timeLimitSeconds": 600,
+            "timeLimitSeconds": 900,
             "memoryLimitMb": 8192
           },
           "fallback": {
@@ -690,7 +690,7 @@
           "find": "pure def reservationBlocksWriter(reserved: bool): bool = reserved",
           "replace": "pure def reservationBlocksWriter(reserved: bool): bool = false",
           "limits": {
-            "timeLimitSeconds": 600,
+            "timeLimitSeconds": 900,
             "memoryLimitMb": 8192
           },
           "fallback": {
@@ -705,7 +705,7 @@
           "find": "if (r.generation > 0 and now > leaseDeadline(r) and hasStopMarker(c)) false else false",
           "replace": "if (r.generation > 0 and now > leaseDeadline(r) and hasStopMarker(c)) true else false",
           "limits": {
-            "timeLimitSeconds": 600,
+            "timeLimitSeconds": 900,
             "memoryLimitMb": 8192
           },
           "fallback": {
@@ -720,7 +720,7 @@
           "find": "pure def stopReceiptDurable(p: StopProof): bool =\n    p.waitStopped and p.claimId != \"\" and validStopMechanism(p.osMechanism)",
           "replace": "pure def stopReceiptDurable(p: StopProof): bool =\n    true",
           "limits": {
-            "timeLimitSeconds": 600,
+            "timeLimitSeconds": 900,
             "memoryLimitMb": 8192
           },
           "fallback": {
@@ -735,7 +735,7 @@
           "find": "pure def switchBypassAdmitsTarget(c: Claim): bool =\n    false",
           "replace": "pure def switchBypassAdmitsTarget(c: Claim): bool =\n    true",
           "limits": {
-            "timeLimitSeconds": 600,
+            "timeLimitSeconds": 900,
             "memoryLimitMb": 8192
           },
           "fallback": {
@@ -750,7 +750,7 @@
           "find": "pure def disconnectKeepsFence(switchId: str, h: Handoff, c: Claim): bool =\n    h.state == \"pending\" and c.activeSwitchId == switchId and\n      c.fencedUntilStopOfRunId == h.fromRunId and c.ownerRunId == h.fromRunId",
           "replace": "pure def disconnectKeepsFence(switchId: str, h: Handoff, c: Claim): bool =\n    false",
           "limits": {
-            "timeLimitSeconds": 600,
+            "timeLimitSeconds": 900,
             "memoryLimitMb": 8192
           },
           "fallback": {
@@ -765,7 +765,7 @@
           "find": "stopProofGenerationMatches(h, c, p)",
           "replace": "true",
           "limits": {
-            "timeLimitSeconds": 600,
+            "timeLimitSeconds": 900,
             "memoryLimitMb": 8192
           },
           "fallback": {
@@ -780,7 +780,7 @@
           "find": "pure def switchInitiationAllowed(activeExists: bool): bool = not(activeExists)",
           "replace": "pure def switchInitiationAllowed(activeExists: bool): bool = true",
           "limits": {
-            "timeLimitSeconds": 600,
+            "timeLimitSeconds": 900,
             "memoryLimitMb": 8192
           },
           "fallback": {

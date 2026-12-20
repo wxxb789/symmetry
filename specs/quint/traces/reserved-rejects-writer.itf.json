@@ -140,6 +140,10 @@
           [
             "r4",
             ""
+          ],
+          [
+            "r5",
+            ""
           ]
         ]
       },
@@ -270,6 +274,32 @@
           ],
           [
             "r4",
+            {
+              "generation": {
+                "#bigint": "0"
+              },
+              "leaseExpiresAt": {
+                "#bigint": "0"
+              },
+              "phase": {
+                "tag": "Pending",
+                "value": {
+                  "#tup": []
+                }
+              },
+              "progressed": false,
+              "runtimeEpoch": {
+                "#bigint": "0"
+              },
+              "terminalBodyDigest": "",
+              "terminalSettledEpoch": {
+                "#bigint": "-1"
+              },
+              "terminalTransitionId": ""
+            }
+          ],
+          [
+            "r5",
             {
               "generation": {
                 "#bigint": "0"
@@ -438,6 +468,10 @@
           [
             "r4",
             ""
+          ],
+          [
+            "r5",
+            ""
           ]
         ]
       },
@@ -568,6 +602,32 @@
           ],
           [
             "r4",
+            {
+              "generation": {
+                "#bigint": "0"
+              },
+              "leaseExpiresAt": {
+                "#bigint": "0"
+              },
+              "phase": {
+                "tag": "Pending",
+                "value": {
+                  "#tup": []
+                }
+              },
+              "progressed": false,
+              "runtimeEpoch": {
+                "#bigint": "0"
+              },
+              "terminalBodyDigest": "",
+              "terminalSettledEpoch": {
+                "#bigint": "-1"
+              },
+              "terminalTransitionId": ""
+            }
+          ],
+          [
+            "r5",
             {
               "generation": {
                 "#bigint": "0"
@@ -738,6 +798,10 @@
           [
             "r4",
             ""
+          ],
+          [
+            "r5",
+            ""
           ]
         ]
       },
@@ -891,6 +955,32 @@
               },
               "terminalTransitionId": ""
             }
+          ],
+          [
+            "r5",
+            {
+              "generation": {
+                "#bigint": "0"
+              },
+              "leaseExpiresAt": {
+                "#bigint": "0"
+              },
+              "phase": {
+                "tag": "Pending",
+                "value": {
+                  "#tup": []
+                }
+              },
+              "progressed": false,
+              "runtimeEpoch": {
+                "#bigint": "0"
+              },
+              "terminalBodyDigest": "",
+              "terminalSettledEpoch": {
+                "#bigint": "-1"
+              },
+              "terminalTransitionId": ""
+            }
           ]
         ]
       },
@@ -907,20 +997,20 @@
     }
   ],
   "vars": [
-    "reservations",
-    "claims",
-    "clock",
-    "currentEpoch",
-    "witnessMode",
     "handoffs",
     "revokedInstances",
     "heldClaims",
-    "witnessLog",
+    "witnessMode",
     "runs",
     "pausingRunId",
-    "lastCode",
     "violations",
+    "witnessLog",
     "mailbox",
-    "lastStep"
+    "lastCode",
+    "reservations",
+    "claims",
+    "lastStep",
+    "clock",
+    "currentEpoch"
   ]
 }

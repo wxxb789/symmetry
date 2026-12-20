@@ -121,6 +121,20 @@ module run_authority_witnesses {
     }
   }
 
+  action contention_admit_r5: bool = {
+    val error = readerAdmissionError(claims.get("wt1"), reservations.get("wt1"))
+    val accepted = error == ""
+    all {
+      witnessMode == "contention", witnessLog.contains("r3_done"), not(witnessLog.contains("r5_done")),
+      runs.get("r5").phase == Pending, admissionTickAllows(clock),
+      admit_reader_for("r5"),
+      recordStep(true, "none", {
+        ...emptyStep, stepAction: "admit_reader", runId: "r5", instanceId: "inst1",
+        credentialKind: "instance_token", outcome: if (accepted) "accepted" else "rejected", error: error,
+      }, witnessLog.union(Set("r5_done"))),
+    }
+  }
+
   action contention_progress_r3: bool = {
     val before = runs.get("r3")
     val fence = currentFence("r3", before)
@@ -128,11 +142,12 @@ module run_authority_witnesses {
     val res = progressDecision("r3", before, fence, cred, clock, currentEpoch, revokedInstances)
     val code =
       if (res.outcome == "accepted" and claims.get("wt1").ownerRunId == "r1" and
-          heldClaims.get("r1") == "wt1" and heldClaims.get("r3") == "")
+          heldClaims.get("r1") == "wt1" and heldClaims.get("r3") == "" and
+          runs.get("r5").phase == Active and heldClaims.get("r5") == "")
         "witness_writer_contention_readers_proceed"
       else "none"
     all {
-      witnessMode == "contention", witnessLog.contains("r3_done"), not(witnessLog.contains("done")),
+      witnessMode == "contention", witnessLog.contains("r5_done"), not(witnessLog.contains("done")),
       runs.get("r3").phase == Active,
       attempt_progress_valid_for("r3", "run_token"),
       recordStep(true, code, {
@@ -635,7 +650,7 @@ module run_authority_witnesses {
   }
 
   action step_w: bool = any {
-    contention_admit_r1, contention_admit_r2, contention_admit_r3, contention_progress_r3,
+    contention_admit_r1, contention_admit_r2, contention_admit_r3, contention_admit_r5, contention_progress_r3,
     reserved_relay_reserve, reserved_admit_r1,
     claim_admit_r1, claim_publish_reply, claim_hold_stale_reply, claim_advance_expired,
     claim_progress_expired, claim_release_valid,

@@ -198,7 +198,7 @@ module run_authority_lib {
     if (runId == "r4") "inst2" else "inst1"
 
   pure def accessModeOf(runId: str): str =
-    if (runId == "r3") "readonly" else "writer"
+    if (runId == "r3" or runId == "r5") "readonly" else "writer"
 
   pure def leaseExpiry(r: Run): int = r.leaseExpiresAt
   pure def leaseDeadline(r: Run): int = r.leaseExpiresAt + 8
@@ -219,6 +219,8 @@ module run_authority_lib {
       if (generation == 1) "c2a" else if (generation == 2) "c2b" else "c2c"
     ) else if (runId == "r4") (
       if (generation == 1) "c4a" else if (generation == 2) "c4b" else "c4c"
+    ) else if (runId == "r5") (
+      if (generation == 1) "c5a" else if (generation == 2) "c5b" else "c5c"
     ) else (
       if (generation == 1) "c3a" else if (generation == 2) "c3b" else "c3c"
     )
@@ -230,6 +232,8 @@ module run_authority_lib {
       if (generation == 1) "t2a" else if (generation == 2) "t2b" else "t2c"
     ) else if (runId == "r4") (
       if (generation == 1) "t4a" else if (generation == 2) "t4b" else "t4c"
+    ) else if (runId == "r5") (
+      if (generation == 1) "t5a" else if (generation == 2) "t5b" else "t5c"
     ) else (
       if (generation == 1) "t3a" else if (generation == 2) "t3b" else "t3c"
     )
