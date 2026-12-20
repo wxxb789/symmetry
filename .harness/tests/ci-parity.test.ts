@@ -199,6 +199,36 @@ test("must-fail: ci-parity rejects release.yml whose publish or containers no lo
     conditionalContainerFindings.some((finding) => finding.includes("containers job must not set a job-level if")),
     `expected a conditional-containers finding, got ${JSON.stringify(conditionalContainerFindings)}`,
   );
+  const extraImagePushJob = Bun.YAML.parse(RELEASE) as {
+    jobs: Record<string, { needs?: unknown; steps?: Array<Record<string, unknown>> }>;
+  };
+  extraImagePushJob.jobs.push_extra = {
+    needs: [],
+    steps: [{ uses: "docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc" }],
+  };
+  const extraPushFindings = verifyWorkflowSet(
+    { ...workflows, "release.yml": extraImagePushJob },
+    { groups: GROUPS },
+  );
+  assert.ok(
+    extraPushFindings.some((finding) => finding.includes("push_extra job must need the formal workflow call")),
+    `expected a missing formal need finding for extra image push job, got ${JSON.stringify(extraPushFindings)}`,
+  );
+  const extraShellPushJob = Bun.YAML.parse(RELEASE) as {
+    jobs: Record<string, { needs?: unknown; steps?: Array<Record<string, unknown>> }>;
+  };
+  extraShellPushJob.jobs.push_shell = {
+    needs: [],
+    steps: [{ run: "docker image push ghcr.io/wxxb789/symmetry-control:latest" }],
+  };
+  const extraShellPushFindings = verifyWorkflowSet(
+    { ...workflows, "release.yml": extraShellPushJob },
+    { groups: GROUPS },
+  );
+  assert.ok(
+    extraShellPushFindings.some((finding) => finding.includes("push_shell job must need the formal workflow call")),
+    `expected a missing formal need finding for shell docker push job, got ${JSON.stringify(extraShellPushFindings)}`,
+  );
 });
 
 test("mutations that weaken CI wiring or unpin actions fail the parity proof", () => {

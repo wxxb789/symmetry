@@ -12,14 +12,7 @@ defmodule SymmetryControl.RunFenceConformanceTest do
   @required_errors ~w(ownership_lost lease_expired terminal_grace_expired idempotency_conflict terminal_already_settled
                       credential_revoked worktree_claimed switch_in_progress switch_already_active stop_not_proven unproven_stop)
   test "replays every checked-in run-authority witness trace through the production seams" do
-    seen = Enum.reduce(discover_traces!(), MapSet.new(), fn {name, document}, acc ->
-      :ok = Sandbox.checkout(Repo)
-      try do
-        MapSet.union(acc, replay_trace!(name, document))
-      after
-        Sandbox.checkin(Repo)
-      end
-    end)
+    seen = replay_traces!(discover_traces!(), isolate: true)
     for code <- @required_errors, do: assert(code in seen, "replayed traces never asserted #{code}; seen=#{inspect(MapSet.to_list(seen))}")
     closed = Path.expand("../../contracts/generated/errors.json", __DIR__) |> File.read!() |> Jason.decode!() |> Map.fetch!("codes") |> Map.keys()
     for code <- seen, do: assert(code in closed, "replayed error code #{code} is not in contracts/generated/errors.json")
@@ -35,9 +28,21 @@ defmodule SymmetryControl.RunFenceConformanceTest do
       _other -> raise("trace is not an ITF document with states")
     end
   end
-  def replay_traces!(traces) when is_list(traces) do
+  def replay_traces!(traces, opts \\ []) when is_list(traces) do
     if traces == [], do: raise("run-authority trace set is empty")
-    Enum.reduce(traces, MapSet.new(), fn {name, document}, seen -> MapSet.union(seen, replay_trace!(name, document)) end)
+    isolate? = Keyword.get(opts, :isolate, false)
+    Enum.reduce(traces, MapSet.new(), fn {name, document}, seen ->
+      if isolate? do
+        :ok = Sandbox.checkout(Repo)
+        try do
+          MapSet.union(seen, replay_trace!(name, document))
+        after
+          Sandbox.checkin(Repo)
+        end
+      else
+        MapSet.union(seen, replay_trace!(name, document))
+      end
+    end)
   end
   def replay_trace!(name, %{"states" => states}) when is_list(states) and length(states) > 1 do
     {_ctx, seen} = run_steps(name, init_context(name), Enum.map(states, &decode_itf_state/1))
@@ -152,7 +157,7 @@ defmodule SymmetryControl.RunFenceConformanceTest do
     end
   end
   defp run_credential(entry, raw_token), do: %Credential{kind: :run_token, id: entry.run_id, instance_id: entry.instance.id, user_id: entry.instance.owner_user_id, raw_token: raw_token}
-  defp instance_credential(instance), do: %Credential{kind: :instance_token, id: instance.id, instance_id: instance.id, user_id: instance.owner_user_id}
+  defp instance_credential(instance), do: %Credential{kind: :instance_token, id: instance.id, instance_id: instance.id, user_id: instance.owner_user_id, record: instance}
   defp ensure_request!(ctx, run_id, mode) do
     case Map.get(ctx.requests, run_id) do
       nil ->

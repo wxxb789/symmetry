@@ -1,4 +1,6 @@
 import { closeSync, fstatSync, openSync, readSync } from "node:fs";
+import path from "node:path";
+import { gunzipSync, zstdDecompressSync } from "node:zlib";
 
 export type ImageToolchainKind = "java" | "quint";
 
@@ -17,6 +19,7 @@ const JAVA_BASENAMES: Record<string, true> = {
   "libjvm.dylib": true,
 };
 const JAVA_SEGMENTS: Record<string, true> = { jvm: true, jdk: true, jre: true };
+const JAVA_PATTERNS = /(?:^|\/)(?:openjdk|temurin|tla2tools|apalache)[^/]*(?:\/|$)|\.jar$/i;
 const QUINT_SEGMENTS: Record<string, true> = {
   quint: true,
   "quint.exe": true,
@@ -70,6 +73,8 @@ function pathViolations(entryPath: string): ImageToolchainViolation[] {
     violations.push({ kind: "java", path: normalized, reason: `java artifact ${basename}` });
   } else if (segments.some((segment) => Object.hasOwn(JAVA_SEGMENTS, segment.toLowerCase()))) {
     violations.push({ kind: "java", path: normalized, reason: "JVM/JDK/JRE path segment" });
+  } else if (JAVA_PATTERNS.test(lowerPath)) {
+    violations.push({ kind: "java", path: normalized, reason: `JVM/TLC artifact ${basename}` });
   }
 
   if (lowerPath.includes(QUINT_PACKAGE)) {
@@ -194,16 +199,19 @@ function readData(source: TarSource, offset: number, size: number): Uint8Array {
   return source.read(offset, size);
 }
 
-function inspectTarSource(source: TarSource): ImageToolchainViolation[] {
+function inspectTarSource(source: TarSource, options?: { prefix?: string; allowEmpty?: boolean }): ImageToolchainViolation[] {
   const found = new Map<string, ImageToolchainViolation>();
+  const prefix = options?.prefix ?? "";
   const record = (violation: ImageToolchainViolation): void => {
-    const key = `${violation.kind}:${violation.path}`;
-    if (!found.has(key)) found.set(key, violation);
+    const scopedPath = prefix !== "" ? `${prefix}:${violation.path}` : violation.path;
+    const key = `${violation.kind}:${scopedPath}`;
+    if (!found.has(key)) found.set(key, { ...violation, path: scopedPath });
   };
   const recordPath = (entryPath: string): void => {
     for (const violation of pathViolations(entryPath)) record(violation);
   };
   let offset = 0;
+  let entries = 0;
   let pending: PendingOverrides = { path: null, linkpath: null, size: null };
   let globalPax: PendingOverrides = { path: null, linkpath: null, size: null };
   while (offset + 512 <= source.totalBytes) {
@@ -230,6 +238,7 @@ function inspectTarSource(source: TarSource): ImageToolchainViolation[] {
       globalPax = { path: pax.path ?? globalPax.path, linkpath: pax.linkpath ?? globalPax.linkpath, size: pax.size ?? globalPax.size };
     } else {
       pending = { path: null, linkpath: null, size: null };
+      entries += 1;
       recordPath(entryPath);
       if ((header.typeflag === "1" || header.typeflag === "2") && linkTarget !== "") recordPath(linkTarget);
       if ((header.typeflag === "0" || header.typeflag === "\0" || header.typeflag === "7") && isManifestPath(entryPath)) {
@@ -238,6 +247,243 @@ function inspectTarSource(source: TarSource): ImageToolchainViolation[] {
     }
     offset = dataStart + Math.ceil(size / 512) * 512;
   }
+  if (offset < source.totalBytes && offset + 512 > source.totalBytes) {
+    throw new Error("truncated tar header");
+  }
+  if (entries === 0 && !options?.allowEmpty) {
+    throw new Error("empty tar archive: expected at least one filesystem entry");
+  }
+  return [...found.values()].sort((left, right) =>
+    left.kind.localeCompare(right.kind) || left.path.localeCompare(right.path),
+  );
+}
+
+function inspectSavedImageSource(source: TarSource): ImageToolchainViolation[] {
+  const found = new Map<string, ImageToolchainViolation>();
+  const record = (violation: ImageToolchainViolation): void => {
+    const key = `${violation.kind}:${violation.path}`;
+    if (!found.has(key)) found.set(key, violation);
+  };
+  let offset = 0;
+  let pending: PendingOverrides = { path: null, linkpath: null, size: null };
+  let globalPax: PendingOverrides = { path: null, linkpath: null, size: null };
+  const layerLocations = new Map<string, { dataStart: number; size: number }>();
+  const entryLinks = new Map<string, string>();
+  let manifestBytes: Uint8Array | null = null;
+  let ociIndexBytes: Uint8Array | null = null;
+
+  while (offset + 512 <= source.totalBytes) {
+    const headerBytes = source.read(offset, 512);
+    if (isZeroBlock(headerBytes)) break;
+    const header = parseHeader(headerBytes);
+    const auxiliary = Object.hasOwn(AUXILIARY_TYPEFLAGS, header.typeflag);
+    const size = auxiliary ? header.size : (pending.size ?? globalPax.size ?? header.size);
+    const dataStart = offset + 512;
+    const dataEnd = dataStart + size;
+    if (dataEnd > source.totalBytes) throw new Error("truncated tar entry");
+    const headerPath = header.prefix.length > 0 ? `${header.prefix}/${header.name}` : header.name;
+    const entryPath = normalizePath(pending.path ?? globalPax.path ?? headerPath);
+    const linkTarget = normalizePath(pending.linkpath ?? globalPax.linkpath ?? header.linkname);
+    if (header.typeflag === "L") {
+      pending = { ...pending, path: new TextDecoder().decode(readData(source, dataStart, size)).replace(/\0+$/, "") };
+    } else if (header.typeflag === "K") {
+      pending = { ...pending, linkpath: new TextDecoder().decode(readData(source, dataStart, size)).replace(/\0+$/, "") };
+    } else if (header.typeflag === "x") {
+      const pax = parsePax(readData(source, dataStart, size));
+      pending = { path: pax.path ?? pending.path, linkpath: pax.linkpath ?? pending.linkpath, size: pax.size ?? pending.size };
+    } else if (header.typeflag === "g") {
+      const pax = parsePax(readData(source, dataStart, size));
+      globalPax = { path: pax.path ?? globalPax.path, linkpath: pax.linkpath ?? globalPax.linkpath, size: pax.size ?? globalPax.size };
+    } else {
+      pending = { path: null, linkpath: null, size: null };
+      if (header.typeflag === "0" || header.typeflag === "\0" || header.typeflag === "7") {
+        if (entryPath === "manifest.json") {
+          manifestBytes = readData(source, dataStart, size);
+        } else if (entryPath === "index.json") {
+          ociIndexBytes = readData(source, dataStart, size);
+        }
+        layerLocations.set(entryPath, { dataStart, size });
+      } else if ((header.typeflag === "1" || header.typeflag === "2") && linkTarget !== "") {
+        const dir = entryPath.includes("/") ? entryPath.slice(0, entryPath.lastIndexOf("/")) : "";
+        const joined =
+          header.typeflag === "2" && !linkTarget.startsWith("/") && dir !== ""
+            ? path.posix.normalize(`${dir}/${linkTarget}`)
+            : path.posix.normalize(linkTarget);
+        const resolved = normalizePath(joined).replace(/^\/+/, "");
+        entryLinks.set(entryPath, resolved);
+      }
+    }
+    offset = dataStart + Math.ceil(size / 512) * 512;
+  }
+  if (offset < source.totalBytes && offset + 512 > source.totalBytes) {
+    throw new Error("truncated outer tar header");
+  }
+
+  const resolveLocation = (targetPath: string): { dataStart: number; size: number } | undefined => {
+    let current = normalizePath(targetPath);
+    const visited = new Set<string>();
+    while (!layerLocations.has(current) && entryLinks.has(current) && !visited.has(current)) {
+      visited.add(current);
+      current = entryLinks.get(current) ?? current;
+    }
+    return layerLocations.get(current);
+  };
+
+  const layerPaths: string[] = [];
+  if (manifestBytes !== null) {
+    const parsed = JSON.parse(new TextDecoder().decode(manifestBytes)) as Array<{ Layers?: unknown }>;
+    if (Array.isArray(parsed)) {
+      for (const item of parsed) {
+        if (item && Array.isArray(item.Layers)) {
+          for (const layer of item.Layers) {
+            if (typeof layer === "string") layerPaths.push(normalizePath(layer));
+          }
+        }
+      }
+    }
+  }
+  if (ociIndexBytes !== null) {
+    const index = JSON.parse(new TextDecoder().decode(ociIndexBytes)) as {
+      manifests?: Array<{
+        digest?: string;
+        annotations?: Record<string, unknown>;
+        platform?: { architecture?: string; os?: string };
+      }>;
+    };
+    const seenDigests = new Set<string>();
+    const isAttestationDescriptor = (desc: {
+      annotations?: Record<string, unknown>;
+      platform?: { architecture?: string; os?: string };
+    } | undefined): boolean => {
+      if (desc?.annotations?.["vnd.docker.reference.type"] !== "attestation-manifest") return false;
+      const arch = desc.platform?.architecture;
+      const os = desc.platform?.os;
+      if (arch === "unknown" && os === "unknown") return true;
+      throw new Error(
+        `contradictory OCI attestation-manifest descriptor with runnable platform ${String(os)}/${String(arch)}`,
+      );
+    };
+    const visitManifest = (digest: string): void => {
+      if (seenDigests.has(digest)) return;
+      seenDigests.add(digest);
+      const [algo, hex] = digest.split(":");
+      const blobPath = algo && hex ? `blobs/${algo}/${hex}` : "";
+      const loc = blobPath !== "" ? resolveLocation(blobPath) : undefined;
+      if (!loc) throw new Error(`saved image archive missing referenced OCI manifest ${digest}`);
+      const doc = JSON.parse(new TextDecoder().decode(readData(source, loc.dataStart, loc.size))) as {
+        manifests?: Array<{
+          digest?: string;
+          annotations?: Record<string, unknown>;
+          platform?: { architecture?: string; os?: string };
+        }>;
+        layers?: Array<{ digest?: string; mediaType?: string }>;
+      };
+      if (Array.isArray(doc.manifests)) {
+        for (const child of doc.manifests) {
+          if (isAttestationDescriptor(child)) continue;
+          if (typeof child?.digest === "string") visitManifest(child.digest);
+        }
+      }
+      if (Array.isArray(doc.layers)) {
+        for (const layer of doc.layers) {
+          if (typeof layer?.mediaType === "string" && layer.mediaType.startsWith("application/vnd.in-toto+json")) {
+            continue;
+          }
+          if (typeof layer?.digest === "string") {
+            const [lAlgo, lHex] = layer.digest.split(":");
+            if (lAlgo && lHex) layerPaths.push(`blobs/${lAlgo}/${lHex}`);
+          }
+        }
+      }
+    };
+    for (const entry of index.manifests ?? []) {
+      if (isAttestationDescriptor(entry)) continue;
+      if (typeof entry?.digest === "string") visitManifest(entry.digest);
+    }
+  }
+
+  if (layerPaths.length === 0) {
+    throw new Error("saved image archive contains no inspectable layers");
+  }
+
+  const inspectBufferLayer = (layerPath: string, raw: Uint8Array): void => {
+    if (raw.byteLength === 0) return;
+    if (raw.byteLength < 512) {
+      throw new Error(`saved image layer ${layerPath} is truncated (${raw.byteLength} bytes)`);
+    }
+    if (isZeroBlock(raw.subarray(0, 512))) {
+      for (let pos = 512; pos < raw.byteLength; pos += 512) {
+        if (!isZeroBlock(raw.subarray(pos, Math.min(pos + 512, raw.byteLength)))) {
+          throw new Error(`saved image layer ${layerPath} has non-zero trailing data after empty header`);
+        }
+      }
+      return;
+    }
+    for (const v of inspectTarSource(
+      {
+        totalBytes: raw.byteLength,
+        read(off: number, len: number): Uint8Array {
+          if (off < 0 || len < 0 || off + len > raw.byteLength) throw new Error("truncated tar entry");
+          return raw.subarray(off, off + len);
+        },
+      },
+      { prefix: `layer(${layerPath})`, allowEmpty: true },
+    )) {
+      record(v);
+    }
+  };
+
+  let inspectedLayers = 0;
+  for (const layerPath of new Set(layerPaths)) {
+    const loc = resolveLocation(layerPath);
+    if (!loc) throw new Error(`saved image archive missing referenced layer ${layerPath}`);
+    if (loc.size === 0) continue;
+    const probe = source.read(loc.dataStart, Math.min(512, loc.size));
+    if (probe.byteLength >= 2 && probe[0] === 0x1f && probe[1] === 0x8b) {
+      const raw = gunzipSync(readData(source, loc.dataStart, loc.size));
+      inspectBufferLayer(layerPath, raw);
+      if (raw.byteLength >= 512 && !isZeroBlock(raw.subarray(0, 512))) inspectedLayers += 1;
+    } else if (
+      probe.byteLength >= 4 &&
+      probe[0] === 0x28 &&
+      probe[1] === 0xb5 &&
+      probe[2] === 0x2f &&
+      probe[3] === 0xfd
+    ) {
+      const raw = new Uint8Array(zstdDecompressSync(readData(source, loc.dataStart, loc.size)));
+      inspectBufferLayer(layerPath, raw);
+      if (raw.byteLength >= 512 && !isZeroBlock(raw.subarray(0, 512))) inspectedLayers += 1;
+    } else if (probe.byteLength < 512) {
+      throw new Error(`saved image layer ${layerPath} is truncated or unrecognized (${loc.size} bytes)`);
+    } else if (isZeroBlock(probe)) {
+      // Standard empty tar layer (zero blocks only); verify every remaining 512-byte block is zero.
+      for (let pos = 512; pos < loc.size; pos += 512) {
+        const chunk = source.read(loc.dataStart + pos, Math.min(512, loc.size - pos));
+        if (!isZeroBlock(chunk)) {
+          throw new Error(`saved image layer ${layerPath} has non-zero trailing data after empty header`);
+        }
+      }
+    } else {
+      inspectedLayers += 1;
+      for (const v of inspectTarSource(
+        {
+          totalBytes: loc.size,
+          read(off: number, len: number): Uint8Array {
+            if (off < 0 || len < 0 || off + len > loc.size) throw new Error("truncated tar entry");
+            return source.read(loc.dataStart + off, len);
+          },
+        },
+        { prefix: `layer(${layerPath})`, allowEmpty: true },
+      )) {
+        record(v);
+      }
+    }
+  }
+
+  if (inspectedLayers === 0) {
+    throw new Error("saved image archive had zero non-empty tar layers");
+  }
+
   return [...found.values()].sort((left, right) =>
     left.kind.localeCompare(right.kind) || left.path.localeCompare(right.path),
   );
@@ -269,6 +515,42 @@ export function inspectImageTarFile(tarPath: string): ImageToolchainViolation[] 
   try {
     const totalBytes = fstatSync(fd).size;
     return inspectTarSource({
+      totalBytes,
+      read(offset: number, length: number): Uint8Array {
+        const buffer = Buffer.allocUnsafe(length);
+        let read = 0;
+        while (read < length) {
+          const count = readSync(fd, buffer, read, length - read, offset + read);
+          if (count <= 0) throw new Error("truncated tar entry");
+          read += count;
+        }
+        return buffer;
+      },
+    });
+  } finally {
+    closeSync(fd);
+  }
+}
+
+/**
+ * Inspect every layer of a `docker save` / OCI image archive so a forbidden toolchain
+ * copied into an earlier final-stage layer and deleted in a later layer is still caught.
+ */
+export function inspectSavedImageTar(tar: Uint8Array): ImageToolchainViolation[] {
+  return inspectSavedImageSource({
+    totalBytes: tar.byteLength,
+    read(offset: number, length: number): Uint8Array {
+      if (offset < 0 || length < 0 || offset + length > tar.byteLength) throw new Error("truncated tar entry");
+      return tar.subarray(offset, offset + length);
+    },
+  });
+}
+
+export function inspectSavedImageTarFile(tarPath: string): ImageToolchainViolation[] {
+  const fd = openSync(tarPath, "r");
+  try {
+    const totalBytes = fstatSync(fd).size;
+    return inspectSavedImageSource({
       totalBytes,
       read(offset: number, length: number): Uint8Array {
         const buffer = Buffer.allocUnsafe(length);

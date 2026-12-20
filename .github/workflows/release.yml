@@ -95,6 +95,10 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: "1.4.5"
+
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
 
       - name: login to GHCR
@@ -141,12 +145,14 @@ jobs:
             echo "TAGS"
           } >> "$GITHUB_OUTPUT"
 
-      - name: build and push control image
+      - name: build control image
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
         with:
           context: .
           file: docker/control.Dockerfile
-          push: ${{ github.event_name == 'push' && github.ref_type == 'tag' }}
+          load: true # scanned before push; local docker exporter disables Buildx default provenance
+          push: false
+          provenance: false
           tags: ${{ steps.version.outputs.control_tags }}
           labels: |
             org.opencontainers.image.source=https://github.com/${{ github.repository }}
@@ -155,12 +161,14 @@ jobs:
           cache-from: type=gha,scope=control
           cache-to: type=gha,scope=control,mode=max
 
-      - name: build and push daemon image
+      - name: build daemon image
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
         with:
           context: .
           file: docker/daemon.Dockerfile
-          push: ${{ github.event_name == 'push' && github.ref_type == 'tag' }}
+          load: true # scanned before push; local docker exporter disables Buildx default provenance
+          push: false
+          provenance: false
           tags: ${{ steps.version.outputs.daemon_tags }}
           build-args: |
             VERSION=${{ steps.version.outputs.version }}
@@ -173,12 +181,14 @@ jobs:
           cache-from: type=gha,scope=daemon
           cache-to: type=gha,scope=daemon,mode=max
 
-      - name: build and push solo image
+      - name: build solo image
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
         with:
           context: .
           file: docker/solo.Dockerfile
-          push: ${{ github.event_name == 'push' && github.ref_type == 'tag' }}
+          load: true # scanned before push; local docker exporter disables Buildx default provenance
+          push: false
+          provenance: false
           tags: ${{ steps.version.outputs.solo_tags }}
           labels: |
             org.opencontainers.image.source=https://github.com/${{ github.repository }}
@@ -186,6 +196,27 @@ jobs:
             org.opencontainers.image.version=${{ steps.version.outputs.version }}
           cache-from: type=gha,scope=solo
           cache-to: type=gha,scope=solo,mode=max
+
+      - name: scan built release image layers (java/JVM & Quint free)
+        shell: bash
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: bun run .harness/scan-image.ts --images "${CONTROL_IMAGE}:${VERSION}" "${DAEMON_IMAGE}:${VERSION}" "${SOLO_IMAGE}:${VERSION}"
+
+      - name: push verified release images
+        if: github.event_name == 'push' && github.ref_type == 'tag'
+        shell: bash
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          LATEST: ${{ steps.version.outputs.latest }}
+        run: |
+          set -euo pipefail
+          for image in "${CONTROL_IMAGE}" "${DAEMON_IMAGE}" "${SOLO_IMAGE}"; do
+            docker push "${image}:${VERSION}"
+            if [ "$LATEST" = "true" ]; then
+              docker push "${image}:latest"
+            fi
+          done
 
   publish:
     name: publish GitHub Release

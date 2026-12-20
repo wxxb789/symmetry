@@ -288,7 +288,19 @@ export function verifyParsedReleaseFormalGate(workflow: unknown): string[] {
     findings.push(`${RELEASE_WORKFLOW} must call ${FORMAL_WORKFLOW_CALL} through workflow_call`);
     return findings;
   }
-  for (const dependent of ["publish", "containers"]) {
+  const imagePushJobs: string[] = [];
+  for (const [jobName, jobValue] of Object.entries(jobs)) {
+    if (!isRecord(jobValue) || !Array.isArray(jobValue.steps)) continue;
+    const pushesImage = jobValue.steps.some(
+      (step) =>
+        isRecord(step) &&
+        ((typeof step.uses === "string" && step.uses.startsWith("docker/build-push-action")) ||
+          (typeof step.run === "string" && /\bdocker\s+(?:image\s+)?push\b/.test(step.run))),
+    );
+    if (pushesImage) imagePushJobs.push(jobName);
+  }
+  const dependents = Array.from(new Set(["publish", "containers", ...imagePushJobs]));
+  for (const dependent of dependents) {
     const job = jobs[dependent];
     if (!isRecord(job)) {
       findings.push(`${RELEASE_WORKFLOW} declares no ${dependent} job`);
@@ -311,8 +323,8 @@ export function verifyParsedReleaseFormalGate(workflow: unknown): string[] {
         `${RELEASE_WORKFLOW} ${dependent} job must not override implicit success() via status function in if: ${job.if}`,
       );
     }
-    if (dependent === "containers" && job.if !== undefined) {
-      findings.push(`${RELEASE_WORKFLOW} containers job must not set a job-level if condition`);
+    if ((dependent === "containers" || imagePushJobs.includes(dependent)) && job.if !== undefined) {
+      findings.push(`${RELEASE_WORKFLOW} ${dependent} job must not set a job-level if condition`);
     }
   }
   return findings;

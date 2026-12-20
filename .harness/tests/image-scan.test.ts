@@ -3,7 +3,13 @@ import { test } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { inspectImageTar, inspectImageTarFile } from "../lib/image-scan.ts";
+import { gzipSync, zstdCompressSync } from "node:zlib";
+import {
+  inspectImageTar,
+  inspectImageTarFile,
+  inspectSavedImageTar,
+  inspectSavedImageTarFile,
+} from "../lib/image-scan.ts";
 
 interface TarEntry {
   path: string;
@@ -262,4 +268,200 @@ test("must-fail: file-backed image inspection matches in-memory inspection on di
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("must-fail: image inspection fails closed on an empty tar archive", () => {
+  assert.throws(() => inspectImageTar(new Uint8Array(0)), /empty tar archive/);
+  assert.throws(() => inspectImageTar(new Uint8Array(1024)), /empty tar archive/);
+});
+
+test("must-fail: image inspection detects JAR and temurin/tla2tools artifacts outside jvm/jdk/jre segments", () => {
+  const tar = buildTar([
+    { path: "opt/tlc/tla2tools.jar", data: "PK\x03\x04" },
+    { path: "opt/temurin-25-runtime/lib/server/libjsig.so", data: "ELF" },
+  ]);
+  const violations = inspectImageTar(tar);
+  assert.ok(violations.some((v) => v.kind === "java" && v.path === "opt/tlc/tla2tools.jar"));
+  assert.ok(violations.some((v) => v.kind === "java" && v.path === "opt/temurin-25-runtime/lib/server/libjsig.so"));
+});
+
+test("must-fail: saved image layer scan catches java/Quint planted in a lower layer and whiteout-deleted later", () => {
+  const lowerLayer = buildTar([
+    { path: "usr/local/bin/java", data: "ELF java\n" },
+  ]);
+  const upperLayer = buildTar([
+    { path: "usr/local/bin/.wh.java", data: "" },
+    { path: "app/bin/symmetry_control", data: "#!/bin/sh\n" },
+    { path: "app/node_modules/@informalsystems/quint/package.json", data: '{"name":"@informalsystems/quint"}\n' },
+  ]);
+  const manifest = JSON.stringify([{ Config: "cfg.json", Layers: ["blobs/layer1.tar", "blobs/layer2.tar.gz"] }]);
+  const savedTar = buildTar([
+    { path: "manifest.json", data: manifest },
+    { path: "blobs/layer1.tar", data: lowerLayer },
+    { path: "blobs/layer2.tar.gz", data: gzipSync(upperLayer) },
+  ]);
+  const violations = inspectSavedImageTar(savedTar);
+  assert.ok(violations.some((v) => v.kind === "java" && v.path.includes("usr/local/bin/java")));
+  assert.ok(violations.some((v) => v.kind === "quint" && v.path.includes("@informalsystems/quint")));
+
+  const dir = mkdtempSync(path.join(tmpdir(), "symmetry-saved-image-test-"));
+  try {
+    const tarPath = path.join(dir, "saved.tar");
+    writeFileSync(tarPath, savedTar);
+    assert.deepEqual(inspectSavedImageTarFile(tarPath), violations);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("must-fail: saved image layer scan decodes zstd layers and rejects truncated layers or missing OCI manifests", () => {
+  const zstdLayer = zstdCompressSync(buildTar([{ path: "usr/bin/java", data: "ELF java\n" }]));
+  const cleanLayer = buildTar([{ path: "app/bin/symmetry_control", data: "#!/bin/sh\n" }]);
+  const zstdManifest = JSON.stringify([{ Config: "cfg.json", Layers: ["blobs/clean.tar", "blobs/zstd.tar.zst"] }]);
+  const zstdViolations = inspectSavedImageTar(
+    buildTar([
+      { path: "manifest.json", data: zstdManifest },
+      { path: "blobs/clean.tar", data: cleanLayer },
+      { path: "blobs/zstd.tar.zst", data: zstdLayer },
+    ]),
+  );
+  assert.ok(zstdViolations.some((v) => v.kind === "java" && v.path.includes("usr/bin/java")));
+
+  const truncatedManifest = JSON.stringify([{ Config: "cfg.json", Layers: ["blobs/clean.tar", "blobs/short.bin"] }]);
+  assert.throws(
+    () =>
+      inspectSavedImageTar(
+        buildTar([
+          { path: "manifest.json", data: truncatedManifest },
+          { path: "blobs/clean.tar", data: cleanLayer },
+          { path: "blobs/short.bin", data: new Uint8Array([1, 2, 3, 4]) },
+        ]),
+      ),
+    /truncated or unrecognized/,
+  );
+
+  const indexJson = JSON.stringify({
+    manifests: [{ digest: "sha256:aaaa" }, { digest: "sha256:bbbb" }],
+  });
+  const manifestA = JSON.stringify({ layers: [{ digest: "sha256:cccc" }] });
+  assert.throws(
+    () =>
+      inspectSavedImageTar(
+        buildTar([
+          { path: "index.json", data: indexJson },
+          { path: "blobs/sha256/aaaa", data: manifestA },
+          { path: "blobs/sha256/cccc", data: cleanLayer },
+        ]),
+      ),
+    /missing referenced OCI manifest sha256:bbbb/,
+  );
+});
+
+test("must-fail: saved image scan checks OCI layers alongside manifest.json, multi-level symlinks, hardlinks, and mid-stream truncated headers", () => {
+  const cleanLayer = buildTar([{ path: "app/bin/symmetry_control", data: "#!/bin/sh\n" }]);
+  const hiddenOciLayer = buildTar([{ path: "usr/bin/java", data: "ELF java\n" }]);
+  // Mixed Docker manifest.json (clean) + OCI index.json referencing a second platform layer with java
+  const mixed = buildTar([
+    { path: "manifest.json", data: JSON.stringify([{ Config: "cfg.json", Layers: ["blobs/sha256/clean"] }]) },
+    { path: "index.json", data: JSON.stringify({ manifests: [{ digest: "sha256:ocim" }] }) },
+    { path: "blobs/sha256/ocim", data: JSON.stringify({ layers: [{ digest: "sha256:dirty" }] }) },
+    { path: "blobs/sha256/clean", data: cleanLayer },
+    { path: "blobs/sha256/dirty", data: hiddenOciLayer },
+  ]);
+  assert.ok(inspectSavedImageTar(mixed).some((v) => v.kind === "java" && v.path.includes("usr/bin/java")));
+
+  // Multi-level relative symlink (../../blobs/...) and root-relative hardlink resolving layers
+  const linked = buildTar([
+    {
+      path: "manifest.json",
+      data: JSON.stringify([{ Config: "cfg.json", Layers: ["a/b/sym.tar", "c/hard.tar"] }]),
+    },
+    { path: "blobs/sha256/target", data: hiddenOciLayer },
+    { path: "a/b/sym.tar", typeflag: "2", linkname: "../../blobs/sha256/target" },
+    { path: "c/hard.tar", typeflag: "1", linkname: "blobs/sha256/target" },
+  ]);
+  assert.ok(inspectSavedImageTar(linked).some((v) => v.kind === "java" && v.path.includes("usr/bin/java")));
+
+  // Layer truncated partway through a second header (after one valid clean entry)
+  const oneEntry = concatBytes(
+    tarHeader("app/bin/symmetry_control", 4, "0"),
+    new TextEncoder().encode("#!/\n"),
+    new Uint8Array(508),
+    new Uint8Array(128).fill(0x41),
+  );
+  assert.throws(() => inspectImageTar(oneEntry), /truncated tar header/);
+
+  // OCI index with BuildKit in-toto provenance attestation manifest alongside clean runnable platform
+  const attestIndex = buildTar([
+    {
+      path: "index.json",
+      data: JSON.stringify({
+        manifests: [
+          { digest: "sha256:runnable" },
+          {
+            digest: "sha256:attest",
+            annotations: { "vnd.docker.reference.type": "attestation-manifest" },
+            platform: { architecture: "unknown", os: "unknown" },
+          },
+        ],
+      }),
+    },
+    { path: "blobs/sha256/runnable", data: JSON.stringify({ layers: [{ digest: "sha256:clean" }] }) },
+    { path: "blobs/sha256/clean", data: cleanLayer },
+  ]);
+  assert.deepEqual(inspectSavedImageTar(attestIndex), []);
+
+  // Contradictory attestation-manifest with a concrete runnable platform fails closed
+  const contradictoryAttest = buildTar([
+    {
+      path: "index.json",
+      data: JSON.stringify({
+        manifests: [
+          { digest: "sha256:runnable" },
+          {
+            digest: "sha256:bad",
+            annotations: { "vnd.docker.reference.type": "attestation-manifest" },
+            platform: { architecture: "arm64", os: "linux" },
+          },
+        ],
+      }),
+    },
+    { path: "blobs/sha256/runnable", data: JSON.stringify({ layers: [{ digest: "sha256:clean" }] }) },
+    { path: "blobs/sha256/clean", data: cleanLayer },
+  ]);
+  assert.throws(() => inspectSavedImageTar(contradictoryAttest), /contradictory OCI attestation-manifest/);
+
+  // Independent in-toto layer skip inside a non-annotated manifest alongside a clean tar layer
+  const intotoLayerIndex = buildTar([
+    { path: "index.json", data: JSON.stringify({ manifests: [{ digest: "sha256:m1" }] }) },
+    {
+      path: "blobs/sha256/m1",
+      data: JSON.stringify({
+        layers: [
+          { digest: "sha256:clean" },
+          { digest: "sha256:intoto", mediaType: "application/vnd.in-toto+json" },
+        ],
+      }),
+    },
+    { path: "blobs/sha256/clean", data: cleanLayer },
+    { path: "blobs/sha256/intoto", data: '{"_type":"https://in-toto.io/Statement/v0.1"}\n' },
+  ]);
+  assert.deepEqual(inspectSavedImageTar(intotoLayerIndex), []);
+
+  // Compressed layer with 512-byte zero header followed by non-zero trailing data fails closed
+  const corruptZeroHeader = concatBytes(new Uint8Array(512), new Uint8Array(512).fill(0x55));
+  assert.throws(
+    () =>
+      inspectSavedImageTar(
+        buildTar([
+          {
+            path: "manifest.json",
+            data: JSON.stringify([{ Config: "cfg.json", Layers: ["blobs/clean.tar", "blobs/corrupt.tar.gz"] }]),
+          },
+          { path: "blobs/clean.tar", data: cleanLayer },
+          { path: "blobs/corrupt.tar.gz", data: gzipSync(corruptZeroHeader) },
+        ]),
+      ),
+    /non-zero trailing data after empty header/,
+  );
 });

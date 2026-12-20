@@ -15,6 +15,7 @@ defmodule SymmetryControl.Workrooms.Admission do
   alias SymmetryControl.Accounts.Token
   alias SymmetryControl.CanonicalJson
   alias SymmetryControl.Clock
+  alias SymmetryControl.Execution.Fence
   alias SymmetryControl.Params
   alias SymmetryControl.Repo
   alias SymmetryControl.UUID
@@ -62,7 +63,7 @@ defmodule SymmetryControl.Workrooms.Admission do
             []
           end
 
-        # Canonical lock ordering: task -> room -> request -> worktree -> claim -> run (New P2).
+        # Canonical lock ordering: task -> room -> request -> worktree -> claim -> instances (FOR SHARE) -> run.
         {task, room} = Command.lock_task_and_room!(workroom_id)
         verify_task_binding_unchanged!(preview, task)
         RoomAccess.authorize_room_member!(room, credential)
@@ -94,6 +95,11 @@ defmodule SymmetryControl.Workrooms.Admission do
             lock_worktree_row!(instance_id, task.worktree_id)
             lock_free_claim!(instance_id, task.worktree_id)
           end
+
+        # Acquire `instances FOR SHARE` AFTER `worktrees FOR UPDATE` so writer admission matches
+        # Worktrees.heartbeat/2 (`worktrees -> instances`) while still serializing against
+        # Accounts.revoke_instance/2 and re-enrollment token rotation before minting a run.
+        Fence.verify_instance_active!(credential)
 
         local_worktree_id =
           if task && not is_nil(task.worktree_id) do

@@ -3,9 +3,9 @@ defmodule SymmetryControl.Execution.Fence do
   The single Run Fence verifier for the control plane.
 
   A run mutation is only ever admitted after the canonical PostgreSQL row-lock chain
-  `task -> workroom -> run -> execution_request -> lease` is held and the exact
-  6-tuple fence `(run_id, generation, claim_id, runtime_epoch, lease_token, instance)`
-  re-verifies inside that transaction. Callers inside `Repo.transaction/1` use
+  `task -> workroom -> run -> instances (FOR SHARE) -> execution_request -> lease` is
+  held and the exact 6-tuple fence `(run_id, generation, claim_id, runtime_epoch,
+  lease_token, instance)` re-verifies inside that transaction. Callers inside `Repo.transaction/1` use
   `lock_and_verify!/4`; callers that need one verification step at a time compose
   `lock_and_authorize!/2` with the `verify_*!` pairs.
 
@@ -101,11 +101,16 @@ defmodule SymmetryControl.Execution.Fence do
   credential (GDD run subject freezing, admitted-run verification) share this fence so
   lock order and owner checks never diverge from the credential paths.
   """
-  @spec lock_and_authorize_instance!(String.t(), String.t()) :: t()
-  def lock_and_authorize_instance!(run_id, instance_id) do
+  @spec lock_and_authorize_instance!(String.t(), String.t(), keyword()) :: t()
+  def lock_and_authorize_instance!(run_id, instance_id, opts \\ []) do
     {run, task, room} = lock_head_and_run!(run_id)
+    expected_token_sha256 =
+      case Keyword.get(opts, :credential) do
+        %Credential{} = credential -> credential_instance_token_sha256(credential)
+        _ -> nil
+      end
 
-    case authorize_run_owner(run, instance_id, fn -> authorize_instance_owner(run, instance_id) end) do
+    case authorize_run_owner(run, instance_id, expected_token_sha256, fn -> authorize_instance_owner(run, instance_id) end) do
       :ok -> lock_tail!(%__MODULE__{task: task, room: room, run: run})
       {:error, reason} -> Repo.rollback(reason)
     end
@@ -402,17 +407,22 @@ defmodule SymmetryControl.Execution.Fence do
   # caller revocation -> ownership -> run instance revocation. Checking the owned run's
   # revocation first would leak its status to an unrevoked unrelated caller.
   defp authorize_credential_owner(run, credential) do
-    authorize_run_owner(run, credential_instance_id(credential), fn -> authorize_owner(run, credential) end)
+    authorize_run_owner(
+      run,
+      credential_instance_id(credential),
+      credential_instance_token_sha256(credential),
+      fn -> authorize_owner(run, credential) end
+    )
   end
 
-  defp authorize_run_owner(run, caller_instance_id, ownership) do
-    with :ok <- check_instance_revoked(caller_instance_id),
+  defp authorize_run_owner(run, caller_instance_id, expected_token_sha256, ownership) do
+    with :ok <- check_instance_active(caller_instance_id, expected_token_sha256),
          :ok <- ownership.(),
          :ok <-
            if(
              not is_nil(caller_instance_id) and UUID.string(caller_instance_id) == UUID.string(run.instance_id),
              do: :ok,
-             else: check_instance_revoked(run.instance_id)
+             else: check_instance_active(run.instance_id, nil)
            ) do
       :ok
     end
@@ -421,32 +431,65 @@ defmodule SymmetryControl.Execution.Fence do
   defp credential_instance_id(%Credential{instance_id: instance_id}), do: instance_id
   defp credential_instance_id(_credential), do: nil
 
-  defp check_instance_revoked(nil), do: :ok
+  defp credential_instance_token_sha256(%Credential{kind: :instance_token, raw_token: raw_token})
+       when is_binary(raw_token) and raw_token != "",
+       do: Token.hash(raw_token)
 
-  defp check_instance_revoked(instance_id) do
-    if instance_revoked?(instance_id), do: {:error, :credential_revoked}, else: :ok
+  defp credential_instance_token_sha256(%Credential{kind: :instance_token, record: %{token_sha256: token_sha256}})
+       when is_binary(token_sha256) and token_sha256 != "",
+       do: token_sha256
+
+  defp credential_instance_token_sha256(_credential), do: nil
+
+  @doc """
+  Serializes an instance-scoped transaction against `Accounts.revoke_instance/2` and
+  re-enrollment token rotation by taking `FOR SHARE` on the `instances` row.
+  """
+  @spec verify_instance_active!(Credential.t()) :: :ok
+  def verify_instance_active!(%Credential{instance_id: instance_id} = credential) when is_binary(instance_id) do
+    case check_instance_active(instance_id, credential_instance_token_sha256(credential)) do
+      :ok -> :ok
+      {:error, reason} -> Repo.rollback(reason)
+    end
   end
 
-  defp instance_revoked?(instance_id) do
-    case UUID.cast(instance_id) do
-      {:ok, uuid} ->
-        # Take a FOR SHARE lock on the instance row: Accounts.revoke_instance only updates
-        # non-key columns (FOR NO KEY UPDATE), which is compatible with FOR KEY SHARE but
-        # strictly conflicts with FOR SHARE, serializing revocation against fenced mutations.
-        case Repo.one(
-               from(i in "instances",
-                 where: i.id == type(^uuid, :binary_id),
-                 select: not is_nil(i.revoked_at),
-                 lock: "FOR SHARE"
-               )
-             ) do
-          true -> true
-          false -> false
-          nil -> true
+  def verify_instance_active!(_credential), do: :ok
+
+  defp check_instance_active(nil, _expected_token_sha256), do: :ok
+
+  defp check_instance_active(instance_id, expected_token_sha256) do
+    case lock_instance_auth_state(instance_id) do
+      %{revoked?: false, token_sha256: current_sha256} ->
+        if is_nil(expected_token_sha256) or
+             (is_binary(current_sha256) and byte_size(current_sha256) == byte_size(expected_token_sha256) and
+                Token.secure_compare(current_sha256, expected_token_sha256)) do
+          :ok
+        else
+          {:error, :credential_revoked}
         end
 
+      _revoked_or_missing ->
+        {:error, :credential_revoked}
+    end
+  end
+
+  defp lock_instance_auth_state(instance_id) do
+    case UUID.cast(instance_id) do
+      {:ok, uuid} ->
+        # Take a FOR SHARE lock on the instance row: Accounts.revoke_instance and
+        # re-enrollment token rotation update non-key columns (FOR NO KEY UPDATE /
+        # FOR UPDATE), which strictly conflicts with FOR SHARE and serializes
+        # revocation and enrollment rotation against fenced mutations.
+        Repo.one(
+          from(i in "instances",
+            where: i.id == type(^uuid, :binary_id),
+            select: %{revoked?: not is_nil(i.revoked_at), token_sha256: i.token_sha256},
+            lock: "FOR SHARE"
+          )
+        )
+
       :error ->
-        true
+        nil
     end
   end
 
