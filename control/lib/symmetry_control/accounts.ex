@@ -558,7 +558,7 @@ defmodule SymmetryControl.Accounts do
          :ok <- check_instance(instance),
          %User{} = user <- Repo.get(User, instance.owner_user_id),
          :ok <- check_user(user) do
-      {:ok, Credential.instance(instance, user, raw_token)}
+      {:ok, Credential.instance(instance, user)}
     else
       nil -> {:error, :credential_not_found}
       {:error, reason} -> {:error, reason}

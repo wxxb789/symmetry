@@ -3,7 +3,7 @@ import { test } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { gzipSync } from "node:zlib";
+import { gzipSync, zstdCompressSync } from "node:zlib";
 import {
   inspectImageTar,
   inspectImageTarFile,
@@ -288,11 +288,11 @@ test("must-fail: image inspection detects JAR and temurin/tla2tools artifacts ou
 test("must-fail: saved image layer scan catches java/Quint planted in a lower layer and whiteout-deleted later", () => {
   const lowerLayer = buildTar([
     { path: "usr/local/bin/java", data: "ELF java\n" },
-    { path: "app/node_modules/@informalsystems/quint/package.json", data: '{"name":"@informalsystems/quint"}\n' },
   ]);
   const upperLayer = buildTar([
     { path: "usr/local/bin/.wh.java", data: "" },
     { path: "app/bin/symmetry_control", data: "#!/bin/sh\n" },
+    { path: "app/node_modules/@informalsystems/quint/package.json", data: '{"name":"@informalsystems/quint"}\n' },
   ]);
   const manifest = JSON.stringify([{ Config: "cfg.json", Layers: ["blobs/layer1.tar", "blobs/layer2.tar.gz"] }]);
   const savedTar = buildTar([
@@ -312,4 +312,47 @@ test("must-fail: saved image layer scan catches java/Quint planted in a lower la
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("must-fail: saved image layer scan decodes zstd layers and rejects truncated layers or missing OCI manifests", () => {
+  const zstdLayer = zstdCompressSync(buildTar([{ path: "usr/bin/java", data: "ELF java\n" }]));
+  const cleanLayer = buildTar([{ path: "app/bin/symmetry_control", data: "#!/bin/sh\n" }]);
+  const zstdManifest = JSON.stringify([{ Config: "cfg.json", Layers: ["blobs/clean.tar", "blobs/zstd.tar.zst"] }]);
+  const zstdViolations = inspectSavedImageTar(
+    buildTar([
+      { path: "manifest.json", data: zstdManifest },
+      { path: "blobs/clean.tar", data: cleanLayer },
+      { path: "blobs/zstd.tar.zst", data: zstdLayer },
+    ]),
+  );
+  assert.ok(zstdViolations.some((v) => v.kind === "java" && v.path.includes("usr/bin/java")));
+
+  const truncatedManifest = JSON.stringify([{ Config: "cfg.json", Layers: ["blobs/clean.tar", "blobs/short.bin"] }]);
+  assert.throws(
+    () =>
+      inspectSavedImageTar(
+        buildTar([
+          { path: "manifest.json", data: truncatedManifest },
+          { path: "blobs/clean.tar", data: cleanLayer },
+          { path: "blobs/short.bin", data: new Uint8Array([1, 2, 3, 4]) },
+        ]),
+      ),
+    /truncated or unrecognized/,
+  );
+
+  const indexJson = JSON.stringify({
+    manifests: [{ digest: "sha256:aaaa" }, { digest: "sha256:bbbb" }],
+  });
+  const manifestA = JSON.stringify({ layers: [{ digest: "sha256:cccc" }] });
+  assert.throws(
+    () =>
+      inspectSavedImageTar(
+        buildTar([
+          { path: "index.json", data: indexJson },
+          { path: "blobs/sha256/aaaa", data: manifestA },
+          { path: "blobs/sha256/cccc", data: cleanLayer },
+        ]),
+      ),
+    /missing referenced OCI manifest sha256:bbbb/,
+  );
 });

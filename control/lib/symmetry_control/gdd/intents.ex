@@ -210,8 +210,11 @@ defmodule SymmetryControl.Gdd.Intents do
          {:ok, run_uuid} <- optional_uuid(run_id) do
       incoming_destination = Keyword.get(opts, :destination)
       fence_attrs = Keyword.get(opts, :fence)
+      credential = Keyword.get(opts, :credential)
 
-      Repo.transaction(fn -> admit_tx(intent_uuid, instance_uuid, run_uuid, incoming_destination, fence_attrs) end)
+      Repo.transaction(fn ->
+        admit_tx(intent_uuid, instance_uuid, run_uuid, incoming_destination, fence_attrs, credential)
+      end)
       |> unwrap()
       |> notify_room_state()
     else
@@ -219,7 +222,7 @@ defmodule SymmetryControl.Gdd.Intents do
     end
   end
 
-  defp admit_tx(intent_uuid, instance_uuid, run_uuid, incoming_destination, fence_attrs) do
+  defp admit_tx(intent_uuid, instance_uuid, run_uuid, incoming_destination, fence_attrs, credential) do
     {task, intent} = lock_task_and_intent!(intent_uuid)
     normalized_incoming = normalize_destination(incoming_destination)
 
@@ -239,7 +242,7 @@ defmodule SymmetryControl.Gdd.Intents do
           Repo.rollback(:tuple_mismatch)
         end
 
-        verify_admitted_run!(task, intent, instance_uuid, run_uuid, fence: fence_attrs)
+        verify_admitted_run!(task, intent, instance_uuid, run_uuid, fence: fence_attrs, credential: credential)
         {Grants.attach_human_grant(intent), :replay_readback_only}
 
       intent.state in @admitted_states ->
@@ -261,7 +264,7 @@ defmodule SymmetryControl.Gdd.Intents do
         Repo.rollback(:fresh_stages_required)
 
       true ->
-        verify_admitted_run!(task, intent, instance_uuid, run_uuid, fence: fence_attrs)
+        verify_admitted_run!(task, intent, instance_uuid, run_uuid, fence: fence_attrs, credential: credential)
 
         Repo.update_all(
           from(g in "gdd_stage_intents", where: g.id == type(^intent_uuid, :binary_id)),
@@ -686,7 +689,7 @@ defmodule SymmetryControl.Gdd.Intents do
     # The caller already holds the task lock, so the fence re-locks the canonical
     # `task -> room -> run -> request -> lease` head in that same order and owns the
     # owner/lease/epoch checks instead of hand-rolled `FOR UPDATE` joins.
-    fence = Fence.lock_and_authorize_instance!(run_id, instance_id)
+    fence = Fence.lock_and_authorize_instance!(run_id, instance_id, Keyword.take(opts, [:credential]))
 
     case Keyword.get(opts, :fence) do
       %{} = attrs ->

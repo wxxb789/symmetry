@@ -319,16 +319,30 @@ export function auditRelease(repoRoot: string): ReleaseAuditResult {
   for (const { jobID, step } of imageBuilds) {
     const rawPush = at(step, "with", "push");
     const pushDisabled = rawPush === false || text(rawPush).trim() === "false";
-    const tagOnlyPush = text(rawPush).includes("event_name == 'push'") && text(rawPush).includes("ref_type == 'tag'");
+    const rawLoad = at(step, "with", "load");
+    const loadEnabled = rawLoad === true || text(rawLoad).trim() === "true";
     check(
-      pushDisabled || tagOnlyPush,
-      `release.yml ${jobID}/${text(step.name) || "image"} must not push unverified or non-tag images, found push: ${String(rawPush)}`,
+      pushDisabled && loadEnabled,
+      `release.yml ${jobID}/${text(step.name) || "image"} must build locally (load: true, push: false) before layer scanning`,
     );
   }
   const containerSteps = jobSteps(at(release, "jobs", "containers"));
   const scanStepIndex = containerSteps.findIndex((step) => text(step.run).includes("bun run .harness/scan-image.ts"));
-  const pushStepIndex = containerSteps.findIndex((step) => text(step.run).includes("docker push"));
+  const pushSteps = containerSteps
+    .map((step, index) => ({ step, index }))
+    .filter(({ step }) => /\bdocker\s+push\b/.test(text(step.run)));
   check(scanStepIndex >= 0, "release.yml containers job must scan built release image layers via .harness/scan-image.ts");
+  if (scanStepIndex >= 0) {
+    const scanStep = containerSteps[scanStepIndex];
+    check(at(scanStep, "if") === undefined, "release.yml layer scan step must run unconditionally (no if:)");
+    check(at(scanStep, "continue-on-error") === undefined, "release.yml layer scan step must not set continue-on-error");
+    const scanRun = text(scanStep?.run);
+    for (const imageVar of ["CONTROL_IMAGE", "DAEMON_IMAGE", "SOLO_IMAGE"]) {
+      check(scanRun.includes(imageVar), `release.yml layer scan step must save and scan ${imageVar}`);
+    }
+  }
+  check(pushSteps.length === 1, `release.yml containers job must have one verified image push step, found ${pushSteps.length}`);
+  const pushStepIndex = pushSteps[0]?.index ?? -1;
   check(
     pushStepIndex > scanStepIndex,
     "release.yml containers job must push release images only after scanning their layers",
@@ -338,6 +352,10 @@ export function auditRelease(repoRoot: string): ReleaseAuditResult {
     check(
       pushGate.includes("event_name == 'push'") && pushGate.includes("ref_type == 'tag'"),
       `release.yml image push step must run only from a tag push, found if: ${pushGate}`,
+    );
+    check(
+      !/\b(?:always|failure|cancelled|success)\s*\(/i.test(pushGate),
+      `release.yml image push step must not override implicit success() via status function in if: ${pushGate}`,
     );
   }
   for (const dockerfile of ["docker/control.Dockerfile", "docker/daemon.Dockerfile", "docker/solo.Dockerfile"]) {

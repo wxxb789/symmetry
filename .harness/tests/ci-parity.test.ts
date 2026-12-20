@@ -214,6 +214,21 @@ test("must-fail: ci-parity rejects release.yml whose publish or containers no lo
     extraPushFindings.some((finding) => finding.includes("push_extra job must need the formal workflow call")),
     `expected a missing formal need finding for extra image push job, got ${JSON.stringify(extraPushFindings)}`,
   );
+  const extraShellPushJob = Bun.YAML.parse(RELEASE) as {
+    jobs: Record<string, { needs?: unknown; steps?: Array<Record<string, unknown>> }>;
+  };
+  extraShellPushJob.jobs.push_shell = {
+    needs: [],
+    steps: [{ run: "docker push ghcr.io/wxxb789/symmetry-control:latest" }],
+  };
+  const extraShellPushFindings = verifyWorkflowSet(
+    { ...workflows, "release.yml": extraShellPushJob },
+    { groups: GROUPS },
+  );
+  assert.ok(
+    extraShellPushFindings.some((finding) => finding.includes("push_shell job must need the formal workflow call")),
+    `expected a missing formal need finding for shell docker push job, got ${JSON.stringify(extraShellPushFindings)}`,
+  );
 });
 
 test("mutations that weaken CI wiring or unpin actions fail the parity proof", () => {

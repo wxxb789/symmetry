@@ -101,11 +101,16 @@ defmodule SymmetryControl.Execution.Fence do
   credential (GDD run subject freezing, admitted-run verification) share this fence so
   lock order and owner checks never diverge from the credential paths.
   """
-  @spec lock_and_authorize_instance!(String.t(), String.t()) :: t()
-  def lock_and_authorize_instance!(run_id, instance_id) do
+  @spec lock_and_authorize_instance!(String.t(), String.t(), keyword()) :: t()
+  def lock_and_authorize_instance!(run_id, instance_id, opts \\ []) do
     {run, task, room} = lock_head_and_run!(run_id)
+    expected_token_sha256 =
+      case Keyword.get(opts, :credential) do
+        %Credential{} = credential -> credential_instance_token_sha256(credential)
+        _ -> nil
+      end
 
-    case authorize_run_owner(run, instance_id, nil, fn -> authorize_instance_owner(run, instance_id) end) do
+    case authorize_run_owner(run, instance_id, expected_token_sha256, fn -> authorize_instance_owner(run, instance_id) end) do
       :ok -> lock_tail!(%__MODULE__{task: task, room: room, run: run})
       {:error, reason} -> Repo.rollback(reason)
     end

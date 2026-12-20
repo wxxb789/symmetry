@@ -292,7 +292,10 @@ export function verifyParsedReleaseFormalGate(workflow: unknown): string[] {
   for (const [jobName, jobValue] of Object.entries(jobs)) {
     if (!isRecord(jobValue) || !Array.isArray(jobValue.steps)) continue;
     const pushesImage = jobValue.steps.some(
-      (step) => isRecord(step) && typeof step.uses === "string" && step.uses.startsWith("docker/build-push-action"),
+      (step) =>
+        isRecord(step) &&
+        ((typeof step.uses === "string" && step.uses.startsWith("docker/build-push-action")) ||
+          (typeof step.run === "string" && /\bdocker\s+push\b/.test(step.run))),
     );
     if (pushesImage) imagePushJobs.push(jobName);
   }

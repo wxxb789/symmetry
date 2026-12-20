@@ -47,7 +47,7 @@ defmodule SymmetryControl.RunsConcurrencyTest do
     assert results |> Enum.map(&outcome/1) |> Enum.sort() == [:accepted, {:error, :idempotency_conflict}]
   end
 
-  test "Fence FOR SHARE serializes concurrent Accounts.revoke_instance/2 against Runs.settle_terminal/4" do
+  test "Fence.authorize_owner!/2 FOR SHARE lock blocks concurrent Accounts.revoke_instance/2 in PostgreSQL" do
     run = committed_run()
     parent = self()
 
@@ -97,12 +97,35 @@ defmodule SymmetryControl.RunsConcurrencyTest do
         end
       end)
 
-    # Revocation MUST block while FOR SHARE is held (FOR KEY SHARE would let update_all complete immediately).
-    refute_receive {:revoked, _}, 150
+    # Wait until PostgreSQL actually reports the revoker blocked on a lock (proves real PG contention,
+    # not merely a slow worker spawn; FOR KEY SHARE would let revoke_instance commit without blocking).
+    assert wait_for_pg_lock_wait!(run.instance_credential.instance_id),
+           "expected Accounts.revoke_instance/2 to block on instances FOR SHARE in pg_stat_activity"
+    refute_receive {:revoked, _}, 0
     send(holder.pid, :release)
     assert {:ok, :ok} = Task.await(holder, 5_000)
     assert :ok = Task.await(revoker, 5_000)
     assert_receive {:revoked, :ok}, 5_000
+  end
+
+  defp wait_for_pg_lock_wait!(_instance_id, attempts \\ 50)
+  defp wait_for_pg_lock_wait!(_instance_id, 0), do: false
+
+  defp wait_for_pg_lock_wait!(instance_id, attempts) do
+    waiting? =
+      Repo.one!(
+        from(a in fragment("pg_stat_activity"),
+          where: a.wait_event_type == "Lock" and ilike(a.query, "%UPDATE \"instances\"%"),
+          select: count(a.pid) > 0
+        )
+      )
+
+    if waiting? do
+      true
+    else
+      Process.sleep(20)
+      wait_for_pg_lock_wait!(instance_id, attempts - 1)
+    end
   end
 
   defp committed_run do

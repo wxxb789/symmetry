@@ -1,5 +1,5 @@
 import { closeSync, fstatSync, openSync, readSync } from "node:fs";
-import { gunzipSync } from "node:zlib";
+import { gunzipSync, zstdDecompressSync } from "node:zlib";
 
 export type ImageToolchainKind = "java" | "quint";
 
@@ -264,6 +264,7 @@ function inspectSavedImageSource(source: TarSource): ImageToolchainViolation[] {
   let pending: PendingOverrides = { path: null, linkpath: null, size: null };
   let globalPax: PendingOverrides = { path: null, linkpath: null, size: null };
   const layerLocations = new Map<string, { dataStart: number; size: number }>();
+  const entryLinks = new Map<string, string>();
   let manifestBytes: Uint8Array | null = null;
   let ociIndexBytes: Uint8Array | null = null;
 
@@ -278,6 +279,7 @@ function inspectSavedImageSource(source: TarSource): ImageToolchainViolation[] {
     if (dataEnd > source.totalBytes) throw new Error("truncated tar entry");
     const headerPath = header.prefix.length > 0 ? `${header.prefix}/${header.name}` : header.name;
     const entryPath = normalizePath(pending.path ?? globalPax.path ?? headerPath);
+    const linkTarget = normalizePath(pending.linkpath ?? globalPax.linkpath ?? header.linkname);
     if (header.typeflag === "L") {
       pending = { ...pending, path: new TextDecoder().decode(readData(source, dataStart, size)).replace(/\0+$/, "") };
     } else if (header.typeflag === "K") {
@@ -297,10 +299,27 @@ function inspectSavedImageSource(source: TarSource): ImageToolchainViolation[] {
           ociIndexBytes = readData(source, dataStart, size);
         }
         layerLocations.set(entryPath, { dataStart, size });
+      } else if ((header.typeflag === "1" || header.typeflag === "2") && linkTarget !== "") {
+        const dir = entryPath.includes("/") ? entryPath.slice(0, entryPath.lastIndexOf("/")) : "";
+        const resolved =
+          header.typeflag === "2" && !linkTarget.startsWith("/") && dir !== ""
+            ? normalizePath(`${dir}/${linkTarget}`.replace(/[^/]+\/\.\.\//g, ""))
+            : linkTarget.replace(/^\/+/, "");
+        entryLinks.set(entryPath, resolved);
       }
     }
     offset = dataStart + Math.ceil(size / 512) * 512;
   }
+
+  const resolveLocation = (targetPath: string): { dataStart: number; size: number } | undefined => {
+    let current = normalizePath(targetPath);
+    const visited = new Set<string>();
+    while (!layerLocations.has(current) && entryLinks.has(current) && !visited.has(current)) {
+      visited.add(current);
+      current = entryLinks.get(current) ?? current;
+    }
+    return layerLocations.get(current);
+  };
 
   const layerPaths: string[] = [];
   if (manifestBytes !== null) {
@@ -318,10 +337,14 @@ function inspectSavedImageSource(source: TarSource): ImageToolchainViolation[] {
     const index = JSON.parse(new TextDecoder().decode(ociIndexBytes)) as {
       manifests?: Array<{ digest?: string }>;
     };
+    const seenDigests = new Set<string>();
     const visitManifest = (digest: string): void => {
+      if (seenDigests.has(digest)) return;
+      seenDigests.add(digest);
       const [algo, hex] = digest.split(":");
-      const loc = algo && hex ? layerLocations.get(`blobs/${algo}/${hex}`) : undefined;
-      if (!loc) return;
+      const blobPath = algo && hex ? `blobs/${algo}/${hex}` : "";
+      const loc = blobPath !== "" ? resolveLocation(blobPath) : undefined;
+      if (!loc) throw new Error(`saved image archive missing referenced OCI manifest ${digest}`);
       const doc = JSON.parse(new TextDecoder().decode(readData(source, loc.dataStart, loc.size))) as {
         manifests?: Array<{ digest?: string }>;
         layers?: Array<{ digest?: string }>;
@@ -349,30 +372,57 @@ function inspectSavedImageSource(source: TarSource): ImageToolchainViolation[] {
     throw new Error("saved image archive contains no inspectable layers");
   }
 
+  const inspectBufferLayer = (layerPath: string, raw: Uint8Array): void => {
+    if (raw.byteLength === 0) return;
+    if (raw.byteLength < 512) {
+      throw new Error(`saved image layer ${layerPath} is truncated (${raw.byteLength} bytes)`);
+    }
+    if (isZeroBlock(raw.subarray(0, 512))) return;
+    for (const v of inspectTarSource(
+      {
+        totalBytes: raw.byteLength,
+        read(off: number, len: number): Uint8Array {
+          if (off < 0 || len < 0 || off + len > raw.byteLength) throw new Error("truncated tar entry");
+          return raw.subarray(off, off + len);
+        },
+      },
+      { prefix: `layer(${layerPath})`, allowEmpty: true },
+    )) {
+      record(v);
+    }
+  };
+
   let inspectedLayers = 0;
   for (const layerPath of new Set(layerPaths)) {
-    const loc = layerLocations.get(layerPath);
+    const loc = resolveLocation(layerPath);
     if (!loc) throw new Error(`saved image archive missing referenced layer ${layerPath}`);
     if (loc.size === 0) continue;
     const probe = source.read(loc.dataStart, Math.min(512, loc.size));
     if (probe.byteLength >= 2 && probe[0] === 0x1f && probe[1] === 0x8b) {
       const raw = gunzipSync(readData(source, loc.dataStart, loc.size));
-      if (raw.byteLength >= 512 && !isZeroBlock(raw.subarray(0, 512))) {
-        inspectedLayers += 1;
-        for (const v of inspectTarSource(
-          {
-            totalBytes: raw.byteLength,
-            read(off: number, len: number): Uint8Array {
-              if (off < 0 || len < 0 || off + len > raw.byteLength) throw new Error("truncated tar entry");
-              return raw.subarray(off, off + len);
-            },
-          },
-          { prefix: `layer(${layerPath})`, allowEmpty: true },
-        )) {
-          record(v);
+      inspectBufferLayer(layerPath, raw);
+      if (raw.byteLength >= 512 && !isZeroBlock(raw.subarray(0, 512))) inspectedLayers += 1;
+    } else if (
+      probe.byteLength >= 4 &&
+      probe[0] === 0x28 &&
+      probe[1] === 0xb5 &&
+      probe[2] === 0x2f &&
+      probe[3] === 0xfd
+    ) {
+      const raw = new Uint8Array(zstdDecompressSync(readData(source, loc.dataStart, loc.size)));
+      inspectBufferLayer(layerPath, raw);
+      if (raw.byteLength >= 512 && !isZeroBlock(raw.subarray(0, 512))) inspectedLayers += 1;
+    } else if (probe.byteLength < 512) {
+      throw new Error(`saved image layer ${layerPath} is truncated or unrecognized (${loc.size} bytes)`);
+    } else if (isZeroBlock(probe)) {
+      // Standard empty tar layer (zero blocks only); verify every remaining 512-byte block is zero.
+      for (let pos = 512; pos < loc.size; pos += 512) {
+        const chunk = source.read(loc.dataStart + pos, Math.min(512, loc.size - pos));
+        if (!isZeroBlock(chunk)) {
+          throw new Error(`saved image layer ${layerPath} has non-zero trailing data after empty header`);
         }
       }
-    } else if (probe.byteLength >= 512 && !isZeroBlock(probe.subarray(0, 512))) {
+    } else {
       inspectedLayers += 1;
       for (const v of inspectTarSource(
         {

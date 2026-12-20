@@ -221,10 +221,11 @@ defmodule SymmetryControl.ExecutionFenceTest do
              )
 
     # Simulate restart rotating ephemeral lease_token while preserving settled/unsettled epoch fencing:
-    # run_token is rejected with :unauthorized, while durable instance_token with the current fence settles.
+    # run_token is rejected with :unauthorized, stale epoch is rejected with :ownership_lost,
+    # and durable instance_token with the current epoch settles and replays idempotently.
     Repo.update_all(
       from(l in "leases", where: l.run_id == type(^admitted["run_id"], :binary_id)),
-      set: [lease_token_sha256: Token.hash("post-restart-invalidated")]
+      set: [runtime_epoch: 1, lease_token_sha256: Token.hash("post-restart-invalidated")]
     )
 
     body = %{
@@ -237,7 +238,9 @@ defmodule SymmetryControl.ExecutionFenceTest do
     }
 
     assert {:error, :unauthorized} = Runs.settle_terminal(admitted["run_id"], "post-restart-t1", body, run_cred)
-    assert {:ok, {:accepted, _}} = Runs.settle_terminal(admitted["run_id"], "post-restart-t1", body, inst_cred)
-    assert {:ok, {:replayed, _}} = Runs.settle_terminal(admitted["run_id"], "post-restart-t1", body, inst_cred)
+    assert {:error, :ownership_lost} = Runs.settle_terminal(admitted["run_id"], "post-restart-t1", body, inst_cred)
+    current_body = Map.put(body, "runtime_epoch", 1)
+    assert {:ok, {:accepted, _}} = Runs.settle_terminal(admitted["run_id"], "post-restart-t1", current_body, inst_cred)
+    assert {:ok, {:replayed, _}} = Runs.settle_terminal(admitted["run_id"], "post-restart-t1", current_body, inst_cred)
   end
 end

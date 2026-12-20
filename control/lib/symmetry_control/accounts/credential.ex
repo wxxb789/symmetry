@@ -40,13 +40,12 @@ defmodule SymmetryControl.Accounts.Credential do
     }
   end
 
-  def instance(%Instance{} = instance, %User{} = user, raw_token \\ nil) do
+  def instance(%Instance{} = instance, %User{} = user) do
     %__MODULE__{
       kind: :instance_token,
       id: instance.id,
       user_id: user.id,
       instance_id: instance.id,
-      raw_token: raw_token,
       expires_at: instance.token_expires_at,
       group_verified_at: instance.group_verified_at || user.group_verified_at,
       user: user,
