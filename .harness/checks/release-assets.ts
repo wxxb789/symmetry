@@ -317,10 +317,84 @@ export function auditRelease(repoRoot: string): ReleaseAuditResult {
   );
   const builtDockerfiles = imageBuilds.map(({ step }) => text(at(step, "with", "file")));
   for (const { jobID, step } of imageBuilds) {
-    const push = text(at(step, "with", "push"));
+    const withBlock = at(step, "with");
+    const withEntries = isRecord(withBlock) ? Object.entries(withBlock) : [];
+    const ciGet = (key: string): unknown => withEntries.find(([k]) => k.toLowerCase() === key)?.[1];
+    const rawPush = ciGet("push");
+    const pushDisabled = rawPush === false || text(rawPush).trim().toLowerCase() === "false";
+    const rawLoad = ciGet("load");
+    const loadEnabled = rawLoad === true || text(rawLoad).trim().toLowerCase() === "true";
+    const hasExplicitOutputs = withEntries.some(
+      ([k, v]) => k.toLowerCase() === "outputs" && v !== undefined && v !== null && String(v).trim() !== "",
+    );
     check(
-      push.includes("event_name == 'push'") && push.includes("ref_type == 'tag'"),
-      `release.yml ${jobID}/${text(step.name) || "image"} must push images only from a tag push, found push: ${push}`,
+      jobID === "containers" && pushDisabled && loadEnabled && !hasExplicitOutputs,
+      `release.yml ${jobID}/${text(step.name) || "image"} must build locally in containers (load: true, push: false, no explicit outputs) before layer scanning`,
+    );
+  }
+  for (const { jobID, step } of releaseSteps) {
+    if (jobID !== "containers" && /\bdocker\s+(?:image\s+)?push\b/.test(text(step.run))) {
+      check(false, `release.yml ${jobID} must not run docker push outside the scanned containers job`);
+    }
+  }
+  const containerSteps = jobSteps(at(release, "jobs", "containers"));
+  const expectedScanCmd =
+    'bun run .harness/scan-image.ts --images "${CONTROL_IMAGE}:${VERSION}" "${DAEMON_IMAGE}:${VERSION}" "${SOLO_IMAGE}:${VERSION}"';
+  const scanStepIndex = containerSteps.findIndex((step) => text(step.run).trim() === expectedScanCmd);
+  const pushSteps = containerSteps
+    .map((step, index) => ({ step, index }))
+    .filter(({ step }) => /\bdocker\s+(?:image\s+)?push\b/.test(text(step.run)));
+  check(
+    scanStepIndex >= 0,
+    `release.yml containers job must have a direct single-command scan step: ${expectedScanCmd}`,
+  );
+  if (scanStepIndex >= 0) {
+    const scanStep = containerSteps[scanStepIndex];
+    check(at(scanStep, "if") === undefined, "release.yml layer scan step must run unconditionally (no if:)");
+    check(at(scanStep, "continue-on-error") === undefined, "release.yml layer scan step must not set continue-on-error");
+    const scanEnv = at(scanStep, "env");
+    const scanEnvKeys = isRecord(scanEnv) ? Object.keys(scanEnv).sort() : [];
+    check(
+      scanEnvKeys.length === 1 &&
+        scanEnvKeys[0] === "VERSION" &&
+        text(at(scanStep, "env", "VERSION")).trim() === "${{ steps.version.outputs.version }}",
+      `release.yml layer scan step env must bind only VERSION to steps.version.outputs.version, found ${JSON.stringify(scanEnvKeys)}`,
+    );
+  }
+  check(pushSteps.length === 1, `release.yml containers job must have one verified image push step, found ${pushSteps.length}`);
+  const pushStepIndex = pushSteps[0]?.index ?? -1;
+  check(
+    pushStepIndex > scanStepIndex,
+    "release.yml containers job must push release images only after scanning their layers",
+  );
+  if (pushStepIndex >= 0) {
+    const pushStep = containerSteps[pushStepIndex];
+    const pushGate = text(at(pushStep, "if"));
+    check(
+      pushGate.trim() === "github.event_name == 'push' && github.ref_type == 'tag'",
+      `release.yml image push step must run only from a tag push, found if: ${pushGate}`,
+    );
+    check(
+      !/\b(?:always|failure|cancelled|success)\s*\(/i.test(pushGate),
+      `release.yml image push step must not override implicit success() via status function in if: ${pushGate}`,
+    );
+    const pushEnv = at(pushStep, "env");
+    const pushEnvKeys = isRecord(pushEnv) ? Object.keys(pushEnv).sort() : [];
+    check(
+      pushEnvKeys.length === 2 &&
+        pushEnvKeys[0] === "LATEST" &&
+        pushEnvKeys[1] === "VERSION" &&
+        text(at(pushStep, "env", "VERSION")).trim() === "${{ steps.version.outputs.version }}" &&
+        text(at(pushStep, "env", "LATEST")).trim() === "${{ steps.version.outputs.latest }}",
+      `release.yml image push step env must bind only LATEST and VERSION to steps.version.outputs, found ${JSON.stringify(pushEnvKeys)}`,
+    );
+    const pushRun = text(pushStep?.run);
+    for (const imageVar of ["CONTROL_IMAGE", "DAEMON_IMAGE", "SOLO_IMAGE"]) {
+      check(pushRun.includes(imageVar), `release.yml image push step must reference ${imageVar}`);
+    }
+    check(
+      pushRun.includes('docker push "${image}:${VERSION}"'),
+      "release.yml image push step must push the scanned ${image}:${VERSION} tag",
     );
   }
   for (const dockerfile of ["docker/control.Dockerfile", "docker/daemon.Dockerfile", "docker/solo.Dockerfile"]) {

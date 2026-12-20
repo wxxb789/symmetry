@@ -6,13 +6,13 @@ Status: ready
 
 Goal `0033a` built Symmetry's formal gate (`bun run .harness/check.ts --group formal`, run manually by `.github/workflows/formal.yml` outside the per-PR `ci.yml`) and proved it on the 6-tuple **Run Fence**: exhaustive TLC, reachability witnesses that emit checked-in ITF traces, seeded mutants, and gate must-fail fixtures. Two gaps keep that proof from binding what ships. Nothing yet shows that the real Elixir code behaves as the model does, so a model that drifted from `SymmetryControl.Execution.Fence` would still pass; and nothing yet runs the gate before a release or proves that its Quint and JVM toolchain never reaches a shipped image.
 
-This goal closes both gaps: one thin ExUnit test replays every Run Fence witness trace against the real code on PostgreSQL 18 and asserts the same outcome at every step, and `release.yml` cannot publish unless the formal gate passes, while the built images are inspected and proven free of Quint and any JVM. Goal `0033c` then adds the **Writer Lock** and **Agent Switch** and extends the same replay. Goals `0033a`–`0033c` together replace the superseded [Goal 0033](archive/0033-quint-run-fence-writer-lock-and-agent-switch.md).
+This goal closes both gaps: one thin ExUnit test replays every Run Fence witness trace against the real code on PostgreSQL 18 and asserts the same outcome at every step, and `release.yml` cannot publish unless the formal gate passes, while the built images are inspected and proven free of Quint and any JVM. Goal `0033c` then adds the **Writer Lock** and **Agent Switch** and extends the same replay. Goals `0033a`–`0033c` together replace the superseded [Goal 0033](0033-quint-run-fence-writer-lock-and-agent-switch.md).
 
 Governing documents:
-- [Core Design — Enduring Design Principles](../design/README.md#enduring-design-principles)
-- [Architecture Deepening & Protocol Seam §5.2](../design/architecture-refactor-v2.md#52-formal-verification-scope-goals-00330034) (formal scope, toolchain, and CI boundary)
-- [Collaboration & Context](../design/collaboration-and-context.md) (§7 transition table)
-- [Core Design §6.3](../design/README.md#6-clean-break-maintenance-cutover-fence-v1--v2) (late-terminal settlement parity), [Quality gates](../design/quality.md), [Domain Glossary](../../GLOSSARY.md), [ADR-0003](../adr/0003-typescript-only-bun-pnpm-tooling.md)
+- [Core Design — Enduring Design Principles](../../design/README.md#enduring-design-principles)
+- [Architecture Deepening & Protocol Seam §5.2](../../design/architecture-refactor-v2.md#52-formal-verification-scope-goals-00330034) (formal scope, toolchain, and CI boundary)
+- [Collaboration & Context](../../design/collaboration-and-context.md) (§7 transition table)
+- [Core Design §6.3](../../design/README.md#6-clean-break-maintenance-cutover-fence-v1--v2) (late-terminal settlement parity), [Quality gates](../../design/quality.md), [Domain Glossary](../../../GLOSSARY.md), [ADR-0003](../../adr/0003-typescript-only-bun-pnpm-tooling.md)
 
 **Prerequisite:** Goal `0033a` accepted (its formal gate, Run Fence specification, witnesses and ITF traces, must-fail fixtures, and `formal.yml` are reused, not rebuilt).
 

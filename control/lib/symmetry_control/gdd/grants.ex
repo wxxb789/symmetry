@@ -213,15 +213,15 @@ defmodule SymmetryControl.Gdd.Grants do
   Binds the frozen checkpoint `subject_commit_oid` onto an active writer `implement`/`simplify`
   stage run owned by `instance_id` (write-once; conflicting OID fails closed).
   """
-  @spec freeze_run_subject(String.t(), String.t(), String.t(), map()) :: {:ok, map()} | {:error, term()}
-  def freeze_run_subject(run_id, instance_id, subject_commit_oid, fence_attrs) when is_map(fence_attrs) do
+  @spec freeze_run_subject(String.t(), String.t(), String.t(), map(), keyword()) :: {:ok, map()} | {:error, term()}
+  def freeze_run_subject(run_id, instance_id, subject_commit_oid, fence_attrs, opts \\ []) when is_map(fence_attrs) do
     with {:ok, run_uuid} <- Ecto.UUID.cast(run_id),
          {:ok, _instance_uuid} <- Ecto.UUID.cast(instance_id),
          true <- is_binary(subject_commit_oid) and Regex.match?(@oid_regex, subject_commit_oid) do
       Repo.transaction(fn ->
         # The single Run Fence owns the canonical `task -> room -> run -> request -> lease`
         # lock head and the lease/epoch verification, so freezing never inverts lock order.
-        fence = Fence.lock_and_authorize_instance!(run_uuid, instance_id)
+        fence = Fence.lock_and_authorize_instance!(run_uuid, instance_id, opts)
 
         fence
         |> Fence.verify_identity!(fence_attrs)

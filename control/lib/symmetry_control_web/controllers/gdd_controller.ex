@@ -38,7 +38,8 @@ defmodule SymmetryControlWeb.GddController do
                claim_id: body["claim_id"],
                generation: body["generation"],
                runtime_epoch: body["runtime_epoch"]
-             }
+             },
+             credential: conn.assigns.credential
            ) do
       Protocol.json(conn, :ok, result)
     else
@@ -72,7 +73,8 @@ defmodule SymmetryControlWeb.GddController do
                claim_id: body["claim_id"],
                generation: body["generation"],
                runtime_epoch: body["runtime_epoch"]
-             }
+             },
+             credential: conn.assigns.credential
            ) do
       admission_disposition =
         if disposition == :replay_readback_only, do: "replay_readback_only", else: "fresh"

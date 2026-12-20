@@ -37,7 +37,7 @@ defmodule SymmetryControl.Gdd do
   defdelegate grant_human_confirmation(task_id, credential, attrs), to: Grants
   defdelegate default_check_policy_sha256(), to: Intents
   defdelegate list_stage_requests_for_instance(instance_id, opts \\ []), to: Grants
-  defdelegate freeze_run_subject(run_id, instance_id, subject_commit_oid, fence_attrs), to: Grants
+  defdelegate freeze_run_subject(run_id, instance_id, subject_commit_oid, fence_attrs, opts \\ []), to: Grants
 
   @doc "Next GDD stage after a positively settled stage, or nil after `publish`."
   defdelegate next_stage(stage), to: Advance
