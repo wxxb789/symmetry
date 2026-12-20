@@ -166,11 +166,16 @@ module run_authority {
   pure def writerClaimAvailable(c: Claim): bool =
     c.ownerRunId == "" and c.activeSwitchId == "" and c.fencedUntilStopOfRunId == ""
 
+  // mutant:authority-target-admit-during-switch
+  pure def switchBypassAdmitsTarget(c: Claim): bool =
+    false
+
   // mutant:authority-reserved-blocks-writer
   pure def reservationBlocksWriter(reserved: bool): bool = reserved
 
   pure def writerAdmissionError(c: Claim, reserved: bool): str =
-    if (c.activeSwitchId != "") "switch_in_progress"
+    if (c.activeSwitchId != "" and switchBypassAdmitsTarget(c)) ""
+    else if (c.activeSwitchId != "") "switch_in_progress"
     else if (not(writerClaimAvailable(c)) or reservationBlocksWriter(reserved)) "worktree_claimed"
     else ""
 
@@ -378,7 +383,7 @@ module run_authority {
 
   action advance_clock_for(tick: int): bool = {
     val beforeClaim = claims.get("wt1")
-    val fencedRunId = stopMarkerRunId(beforeClaim)
+    val fencedRunId = stopMarkerRunId(beforeClaim, handoffs)
     val fencedRun = if (fencedRunId == "") pendingRun else runs.get(fencedRunId)
     val clearByGrace = fencedRunId != "" and graceClearsStopMarker(fencedRun, tick, beforeClaim)
     val ownerRun = if (beforeClaim.ownerRunId == "") pendingRun else runs.get(beforeClaim.ownerRunId)
@@ -716,10 +721,7 @@ module run_authority {
     val beforeRun = runs.get(runId)
     val claimKey = claimKeyFor(runId)
     val cBefore = claims.get(claimKey)
-    val baseProof: StopProof = { waitStopped: true, osMechanism: "windows_job_object",
-      claimId: cBefore.ownerFence.claimId, generation: cBefore.ownerFence.generation,
-      runtimeEpoch: cBefore.ownerFence.runtimeEpoch }
-    val proof = if (proofKind == "unproven") unprovenProofFor(cBefore, baseProof) else baseProof
+    val proof = makeStopProof(cBefore.ownerFence, proofKind)
     val inst = instanceOf(runId)
     val revoked = revokedInstances.contains(inst)
     val accepted = not(instanceRevocationBlocks(inst, revokedInstances)) and releaseError(cBefore, runId, proof) == ""
@@ -813,12 +815,7 @@ module run_authority {
   action record_stop_proof_for(switchId: str, proofKind: str): bool = {
     val h = handoffs.get(switchId)
     val c = claims.get("wt1")
-    val baseProof: StopProof = { waitStopped: true, osMechanism: "windows_job_object",
-      claimId: h.fromFence.claimId, generation: h.fromFence.generation, runtimeEpoch: h.fromFence.runtimeEpoch }
-    val proof =
-      if (proofKind == "stale") staleProofFor(c, baseProof)
-      else if (proofKind == "unproven") unprovenProofFor(c, baseProof)
-      else baseProof
+    val proof = makeStopProof(h.fromFence, proofKind)
     val revoked = h.fromRunId != "" and revokedInstances.contains(instanceOf(h.fromRunId))
     val blocked = h.fromRunId != "" and instanceRevocationBlocks(instanceOf(h.fromRunId), revokedInstances)
     val apply = not(blocked) and recordStopProofError(h, c, proof) == "" and h.state == "pending"
@@ -869,7 +866,7 @@ module run_authority {
   action complete_switch: bool = {
     nondet switchId = oneOf(SwitchIds)
     nondet outcome = oneOf(Set("completed", "aborted"))
-    all { mailbox.length() == 0, complete_switch_for(switchId, outcome) }
+    all { complete_switch_for(switchId, outcome) }
   }
 
   action switch_disconnect_for(switchId: str): bool = {
@@ -978,10 +975,12 @@ module run_authority {
       .then(complete_switch_for("s1", "completed"))
       .then(all { assert(handoffs.get("s1").state == "pending"), assert(claims.get("wt1").activeSwitchId == "s1"), hold })
       .then(send_message_for("stop_proof"))
+      .then(duplicate_message_for(0))
       .then(deliver_message_for(0))
       .then(complete_switch_for("s1", "completed"))
       .then(admit_writer_for("r2"))
-      .then(all { assert(runs.get("r2").phase == Active), assert(handoffs.get("s1").targetStarted), assert(violations == Set()), hold })
+      .then(deliver_message_for(0))
+      .then(all { assert(claims.get("wt1").ownerRunId == "r2"), assert(handoffs.get("s1").state == "completed"), assert(handoffs.get("s1").targetStarted), assert(violations == Set()), hold })
   }
 
   run revokedCompleteSwitchBlockedTest = {
@@ -989,6 +988,8 @@ module run_authority {
       .then(admit_writer_for("r1"))
       .then(initiate_switch_for("s1", "claude_code"))
       .then(record_stop_proof_for("s1", "valid"))
+      .then(advance_clock_for(19))
+      .then(all { assert(claims.get("wt1").activeSwitchId == "s1"), assert(handoffs.get("s1").state == "stop_proven"), hold })
       .then(revoke_instance_for("inst1"))
       .then(complete_switch_for("s1", "completed"))
       .then(all { assert(handoffs.get("s1").state == "stop_proven"), assert(claims.get("wt1").activeSwitchId == "s1"), assert(violations == Set()), hold })

@@ -230,7 +230,7 @@ defmodule SymmetryControl.RunFenceConformanceTest do
     switch_id = Map.get(ctx.switches, key) || raise("trace #{ctx.name} step #{step}: unknown switch #{key}")
     entry = latest_run!(ctx, required_string!(ctx, observation, "runId", step), step)
     claim = WriterLock.fetch(ctx.instances["inst1"].id, ctx.worktree_id) || raise("trace #{ctx.name} step #{step}: no claim")
-    proof = Map.get(ctx.proofs, key) || stop_proof(claim.owner_fence || raise("trace #{ctx.name} step #{step}: no owner fence"), %{"proofKind" => "valid"})
+    proof = Map.get(ctx.proofs, key) || synthetic_proof(claim.owner_fence || raise("trace #{ctx.name} step #{step}: no owner fence"))
     fidelity = %{"converted" => true, "installed" => false, "loaded" => false, "resumed" => nil, "seeded_target_session_id" => @seeded_target,
       "losses" => %{"encrypted_thinking_stripped" => 0, "role_flattened" => 0, "aborted_partial_tool" => 0, "truncated_tool_output" => 0, "fallback_constructed_context" => 0}}
     outcome = observation["switchOutcome"] || "completed"
@@ -272,12 +272,11 @@ defmodule SymmetryControl.RunFenceConformanceTest do
       do: raise("trace #{ctx.name} step #{step}: switch claim is not blocked across disconnect/timeout"))
     {ctx, "accepted", ""}
   end
+  defp synthetic_proof(fence), do: %{"wait_stopped" => true, "os_mechanism" => "windows_job_object", "claim_id" => fence["claim_id"], "generation" => fence["generation"], "runtime_epoch" => fence["runtime_epoch"], "owner_session_id" => fence["owner_session_id"], "launch_id" => fence["launch_id"], "receipt_id" => fence["receipt_id"]}
   defp stop_proof(fence, observation) do
-    kind = observation["proofKind"]
-    wait_stopped = if(is_boolean(observation["proofWaitStopped"]), do: observation["proofWaitStopped"], else: kind != "unproven")
-    gen = if(is_integer(observation["proofGeneration"]) and observation["proofGeneration"] > 0, do: observation["proofGeneration"], else: fence["generation"])
-    %{"wait_stopped" => wait_stopped, "os_mechanism" => "windows_job_object", "claim_id" => fence["claim_id"], "generation" => gen,
-      "runtime_epoch" => fence["runtime_epoch"], "owner_session_id" => fence["owner_session_id"], "launch_id" => fence["launch_id"], "receipt_id" => fence["receipt_id"]}
+    wait_stopped = if(is_boolean(observation["proofWaitStopped"]), do: observation["proofWaitStopped"], else: raise("missing proofWaitStopped"))
+    gen = if(is_integer(observation["proofGeneration"]) and observation["proofGeneration"] > 0, do: observation["proofGeneration"], else: raise("invalid proofGeneration"))
+    Map.merge(synthetic_proof(fence), %{"wait_stopped" => wait_stopped, "generation" => gen})
   end
   defp validate_outcome!(name, step, action, observation, outcome, error) do
     expected = {observation["outcome"], observation["error"]}

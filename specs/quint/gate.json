@@ -729,6 +729,21 @@
           }
         },
         {
+          "id": "authority-target-admit-during-switch",
+          "invariant": "InvTargetNeedsStopReceipt",
+          "anchor": "// mutant:authority-target-admit-during-switch",
+          "find": "pure def switchBypassAdmitsTarget(c: Claim): bool =\n    false",
+          "replace": "pure def switchBypassAdmitsTarget(c: Claim): bool =\n    true",
+          "limits": {
+            "timeLimitSeconds": 600,
+            "memoryLimitMb": 8192
+          },
+          "fallback": {
+            "seed": 13,
+            "maxSteps": 20
+          }
+        },
+        {
           "id": "authority-switch-blocked-disconnect",
           "invariant": "InvSwitchBlockedAcrossDisconnect",
           "anchor": "// mutant:authority-switch-blocked-disconnect",

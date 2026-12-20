@@ -73,8 +73,11 @@ module run_authority_lib {
   pure def claimKeyFor(runId: str): str =
     if (instanceOf(runId) == "inst2") "wt2" else "wt1"
 
-  pure def stopMarkerRunId(c: Claim): str =
-    if (c.fencedUntilStopOfRunId != "") c.fencedUntilStopOfRunId else c.ownerRunId
+  pure def stopMarkerRunId(c: Claim, hs: str -> Handoff): str =
+    if (c.fencedUntilStopOfRunId != "") c.fencedUntilStopOfRunId
+    else if (c.ownerRunId != "") c.ownerRunId
+    else if (c.activeSwitchId != "") hs.get(c.activeSwitchId).fromRunId
+    else ""
 
   pure def handoffStopProven(h: Handoff): bool =
     h.state == "stop_proven" and h.durableStopReceipt and h.stopProofGeneration == h.fromFence.generation
@@ -102,10 +105,18 @@ module run_authority_lib {
   pure def markTargetStarted(switchIds: Set[str], hs: str -> Handoff, runId: str): str -> Handoff =
     switchIds.fold(hs, (acc, s) => {
       val h = acc.get(s)
-      if (runId == "r2" and h.state == "completed" and h.fromRunId != runId)
+      if (runId == "r2" and h.state != "" and h.state != "aborted" and h.fromRunId != runId)
         acc.set(s, { ...h, targetStarted: true })
       else acc
     })
+
+  pure def makeStopProof(fence: OwnerFence, kind: str): StopProof = {
+    val base: StopProof = { waitStopped: true, osMechanism: "windows_job_object",
+      claimId: fence.claimId, generation: fence.generation, runtimeEpoch: fence.runtimeEpoch }
+    if (kind == "stale") { ...base, generation: if (base.generation > 1) base.generation - 1 else base.generation + 1 }
+    else if (kind == "unproven") { ...base, waitStopped: false }
+    else base
+  }
 
   type StopProof = {
     waitStopped: bool,

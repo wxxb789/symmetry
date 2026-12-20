@@ -285,11 +285,11 @@ defmodule SymmetryControl.Worktrees.WriterLock do
           room_ids = lock_scope_for_worktree!(instance_id, worktree_bin, [task_id])
           task = fetch_task(task_id)
           worktree_bin = lock_worktree!(worktree_bin, instance_id)
+          Fence.verify_instance_active!(credential)
           run = lock_run!(run_id, instance_id)
           lease = lock_lease!(run)
           verify_authority!(run, lease, task, worktree_bin, attrs, claim_id, generation, runtime_epoch, opts)
           claim = lock_or_create!(instance_id, worktree_bin)
-          Fence.verify_instance_active!(credential)
           owner_fence = fence_for(run, attrs, claim_id, generation, runtime_epoch)
 
           receipt =
