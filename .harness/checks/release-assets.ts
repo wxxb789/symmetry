@@ -364,7 +364,8 @@ export function auditRelease(repoRoot: string): ReleaseAuditResult {
     "release.yml containers job must push release images only after scanning their layers",
   );
   if (pushStepIndex >= 0) {
-    const pushGate = text(at(containerSteps[pushStepIndex], "if"));
+    const pushStep = containerSteps[pushStepIndex];
+    const pushGate = text(at(pushStep, "if"));
     check(
       pushGate.trim() === "github.event_name == 'push' && github.ref_type == 'tag'",
       `release.yml image push step must run only from a tag push, found if: ${pushGate}`,
@@ -372,6 +373,22 @@ export function auditRelease(repoRoot: string): ReleaseAuditResult {
     check(
       !/\b(?:always|failure|cancelled|success)\s*\(/i.test(pushGate),
       `release.yml image push step must not override implicit success() via status function in if: ${pushGate}`,
+    );
+    check(
+      text(at(pushStep, "env", "VERSION")).trim() === "${{ steps.version.outputs.version }}",
+      "release.yml image push step must bind env.VERSION to steps.version.outputs.version",
+    );
+    check(
+      text(at(pushStep, "env", "LATEST")).trim() === "${{ steps.version.outputs.latest }}",
+      "release.yml image push step must bind env.LATEST to steps.version.outputs.latest",
+    );
+    const pushRun = text(pushStep?.run);
+    for (const imageVar of ["CONTROL_IMAGE", "DAEMON_IMAGE", "SOLO_IMAGE"]) {
+      check(pushRun.includes(imageVar), `release.yml image push step must reference ${imageVar}`);
+    }
+    check(
+      pushRun.includes('docker push "${image}:${VERSION}"'),
+      "release.yml image push step must push the scanned ${image}:${VERSION} tag",
     );
   }
   for (const dockerfile of ["docker/control.Dockerfile", "docker/daemon.Dockerfile", "docker/solo.Dockerfile"]) {
