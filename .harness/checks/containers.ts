@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { dockerProblem } from "../lib/docker.ts";
-import { inspectImageTarFile } from "../lib/image-scan.ts";
+import { inspectSavedImageTarFile } from "../lib/image-scan.ts";
 import { assertOk, MissingToolError } from "../lib/process.ts";
 import type { Check, HarnessContext } from "../lib/types.ts";
 import postgresTlsChecks from "./postgres-tls.ts";
@@ -78,33 +78,21 @@ const checks: Check[] = [
       const scratch = mkdtempSync(path.join(tmpdir(), "symmetry-image-scan-"));
       try {
         for (const [name, image] of images) {
-          const created = assertOk(
-            await context.run("docker", ["create", image], { cwd: context.root, timeoutMs: 60000 }),
-            `create ${name} container from ${image}`,
+          const tarPath = path.join(scratch, `${name}.tar`);
+          assertOk(
+            await context.run("docker", ["save", "-o", tarPath, image], {
+              cwd: context.root,
+              timeoutMs: 300000,
+            }),
+            `save ${name} image`,
           );
-          const container = created.stdout.trim().split(/\r?\n/).at(-1)?.trim() ?? "";
-          if (container === "") throw new Error(`docker create ${image} returned no container id`);
-          try {
-            const tarPath = path.join(scratch, `${name}.tar`);
-            assertOk(
-              await context.run("docker", ["export", "-o", tarPath, container], {
-                cwd: context.root,
-                timeoutMs: 300000,
-              }),
-              `export ${name} image`,
+          const violations = inspectSavedImageTarFile(tarPath);
+          rmSync(tarPath, { force: true });
+          if (violations.length > 0) {
+            throw new Error(
+              `${name} image ${image} contains forbidden runtime toolchain: ` +
+                violations.map((violation) => `${violation.kind} ${violation.path} (${violation.reason})`).join("; "),
             );
-            const violations = inspectImageTarFile(tarPath);
-            rmSync(tarPath, { force: true });
-            if (violations.length > 0) {
-              throw new Error(
-                `${name} image ${image} contains forbidden runtime toolchain: ` +
-                  violations.map((violation) => `${violation.kind} ${violation.path} (${violation.reason})`).join("; "),
-              );
-            }
-          } finally {
-            await context
-              .run("docker", ["rm", "--force", "--volumes", container], { cwd: context.root, timeoutMs: 60000 })
-              .catch(() => undefined);
           }
         }
       } finally {
@@ -112,7 +100,7 @@ const checks: Check[] = [
       }
       return {
         status: "PASS",
-        detail: `${images.map(([name]) => name).join(", ")} images: no java binary, no @informalsystems/quint package`,
+        detail: `${images.map(([name]) => name).join(", ")} image layers: no java binary, no @informalsystems/quint package`,
       };
     },
   },

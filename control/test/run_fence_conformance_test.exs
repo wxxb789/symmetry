@@ -14,15 +14,7 @@ defmodule SymmetryControl.RunFenceConformanceTest do
                       terminal_already_settled credential_revoked)
 
   test "replays every checked-in Run Fence witness trace through the production seams" do
-    seen =
-      Enum.reduce(discover_traces!(), MapSet.new(), fn {name, document}, acc ->
-        :ok = Sandbox.checkout(Repo)
-        try do
-          MapSet.union(acc, replay_trace!(name, document))
-        after
-          Sandbox.checkin(Repo)
-        end
-      end)
+    seen = replay_traces!(discover_traces!(), isolate: true)
     for code <- @required_errors do
       assert code in seen, "replayed traces never asserted #{code}; seen=#{inspect(MapSet.to_list(seen))}"
     end
@@ -41,10 +33,20 @@ defmodule SymmetryControl.RunFenceConformanceTest do
     end
   end
 
-  def replay_traces!(traces) when is_list(traces) do
+  def replay_traces!(traces, opts \\ []) when is_list(traces) do
     if traces == [], do: raise("Run Fence trace set is empty")
+    isolate? = Keyword.get(opts, :isolate, false)
     Enum.reduce(traces, MapSet.new(), fn {name, document}, seen ->
-      MapSet.union(seen, replay_trace!(name, document))
+      if isolate? do
+        :ok = Sandbox.checkout(Repo)
+        try do
+          MapSet.union(seen, replay_trace!(name, document))
+        after
+          Sandbox.checkin(Repo)
+        end
+      else
+        MapSet.union(seen, replay_trace!(name, document))
+      end
     end)
   end
 
@@ -177,7 +179,7 @@ defmodule SymmetryControl.RunFenceConformanceTest do
   end
 
   defp instance_credential(ctx, instance) do
-    %Credential{kind: :instance_token, id: instance.id, instance_id: instance.id, user_id: ctx.user.id}
+    %Credential{kind: :instance_token, id: instance.id, instance_id: instance.id, user_id: ctx.user.id, record: instance}
   end
 
   defp ensure_request!(ctx, run_id) do

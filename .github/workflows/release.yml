@@ -95,6 +95,10 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: "1.4.5"
+
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
 
       - name: login to GHCR
@@ -146,7 +150,8 @@ jobs:
         with:
           context: .
           file: docker/control.Dockerfile
-          push: ${{ github.event_name == 'push' && github.ref_type == 'tag' }}
+          load: true
+          push: false
           tags: ${{ steps.version.outputs.control_tags }}
           labels: |
             org.opencontainers.image.source=https://github.com/${{ github.repository }}
@@ -160,7 +165,8 @@ jobs:
         with:
           context: .
           file: docker/daemon.Dockerfile
-          push: ${{ github.event_name == 'push' && github.ref_type == 'tag' }}
+          load: true
+          push: false
           tags: ${{ steps.version.outputs.daemon_tags }}
           build-args: |
             VERSION=${{ steps.version.outputs.version }}
@@ -178,7 +184,8 @@ jobs:
         with:
           context: .
           file: docker/solo.Dockerfile
-          push: ${{ github.event_name == 'push' && github.ref_type == 'tag' }}
+          load: true
+          push: false
           tags: ${{ steps.version.outputs.solo_tags }}
           labels: |
             org.opencontainers.image.source=https://github.com/${{ github.repository }}
@@ -186,6 +193,34 @@ jobs:
             org.opencontainers.image.version=${{ steps.version.outputs.version }}
           cache-from: type=gha,scope=solo
           cache-to: type=gha,scope=solo,mode=max
+
+      - name: scan built release image layers (java/JVM & Quint free)
+        shell: bash
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          scratch="$(mktemp -d)"
+          trap 'rm -rf "$scratch"' EXIT
+          docker save -o "$scratch/control.tar" "${CONTROL_IMAGE}:${VERSION}"
+          docker save -o "$scratch/daemon.tar" "${DAEMON_IMAGE}:${VERSION}"
+          docker save -o "$scratch/solo.tar" "${SOLO_IMAGE}:${VERSION}"
+          bun run .harness/scan-image.ts "$scratch/control.tar" "$scratch/daemon.tar" "$scratch/solo.tar"
+
+      - name: push verified release images
+        if: github.event_name == 'push' && github.ref_type == 'tag'
+        shell: bash
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          LATEST: ${{ steps.version.outputs.latest }}
+        run: |
+          set -euo pipefail
+          for image in "${CONTROL_IMAGE}" "${DAEMON_IMAGE}" "${SOLO_IMAGE}"; do
+            docker push "${image}:${VERSION}"
+            if [ "$LATEST" = "true" ]; then
+              docker push "${image}:latest"
+            fi
+          done
 
   publish:
     name: publish GitHub Release

@@ -3,7 +3,13 @@ import { test } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { inspectImageTar, inspectImageTarFile } from "../lib/image-scan.ts";
+import { gzipSync } from "node:zlib";
+import {
+  inspectImageTar,
+  inspectImageTarFile,
+  inspectSavedImageTar,
+  inspectSavedImageTarFile,
+} from "../lib/image-scan.ts";
 
 interface TarEntry {
   path: string;
@@ -259,6 +265,50 @@ test("must-fail: file-backed image inspection matches in-memory inspection on di
       { kind: "java", path: "/opt/temurin-25/bin/java", reason: "java artifact java" },
       { kind: "quint", path: "workspace/package.json", reason: "manifest references @informalsystems/quint" },
     ]);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("must-fail: image inspection fails closed on an empty tar archive", () => {
+  assert.throws(() => inspectImageTar(new Uint8Array(0)), /empty tar archive/);
+  assert.throws(() => inspectImageTar(new Uint8Array(1024)), /empty tar archive/);
+});
+
+test("must-fail: image inspection detects JAR and temurin/tla2tools artifacts outside jvm/jdk/jre segments", () => {
+  const tar = buildTar([
+    { path: "opt/tlc/tla2tools.jar", data: "PK\x03\x04" },
+    { path: "opt/temurin-25-runtime/lib/server/libjsig.so", data: "ELF" },
+  ]);
+  const violations = inspectImageTar(tar);
+  assert.ok(violations.some((v) => v.kind === "java" && v.path === "opt/tlc/tla2tools.jar"));
+  assert.ok(violations.some((v) => v.kind === "java" && v.path === "opt/temurin-25-runtime/lib/server/libjsig.so"));
+});
+
+test("must-fail: saved image layer scan catches java/Quint planted in a lower layer and whiteout-deleted later", () => {
+  const lowerLayer = buildTar([
+    { path: "usr/local/bin/java", data: "ELF java\n" },
+    { path: "app/node_modules/@informalsystems/quint/package.json", data: '{"name":"@informalsystems/quint"}\n' },
+  ]);
+  const upperLayer = buildTar([
+    { path: "usr/local/bin/.wh.java", data: "" },
+    { path: "app/bin/symmetry_control", data: "#!/bin/sh\n" },
+  ]);
+  const manifest = JSON.stringify([{ Config: "cfg.json", Layers: ["blobs/layer1.tar", "blobs/layer2.tar.gz"] }]);
+  const savedTar = buildTar([
+    { path: "manifest.json", data: manifest },
+    { path: "blobs/layer1.tar", data: lowerLayer },
+    { path: "blobs/layer2.tar.gz", data: gzipSync(upperLayer) },
+  ]);
+  const violations = inspectSavedImageTar(savedTar);
+  assert.ok(violations.some((v) => v.kind === "java" && v.path.includes("usr/local/bin/java")));
+  assert.ok(violations.some((v) => v.kind === "quint" && v.path.includes("@informalsystems/quint")));
+
+  const dir = mkdtempSync(path.join(tmpdir(), "symmetry-saved-image-test-"));
+  try {
+    const tarPath = path.join(dir, "saved.tar");
+    writeFileSync(tarPath, savedTar);
+    assert.deepEqual(inspectSavedImageTarFile(tarPath), violations);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

@@ -15,6 +15,7 @@ defmodule SymmetryControl.Workrooms.Admission do
   alias SymmetryControl.Accounts.Token
   alias SymmetryControl.CanonicalJson
   alias SymmetryControl.Clock
+  alias SymmetryControl.Execution.Fence
   alias SymmetryControl.Params
   alias SymmetryControl.Repo
   alias SymmetryControl.UUID
@@ -65,6 +66,7 @@ defmodule SymmetryControl.Workrooms.Admission do
         # Canonical lock ordering: task -> room -> request -> worktree -> claim -> run (New P2).
         {task, room} = Command.lock_task_and_room!(workroom_id)
         verify_task_binding_unchanged!(preview, task)
+        Fence.verify_instance_active!(credential)
         RoomAccess.authorize_room_member!(room, credential)
 
         request = lock_next_runnable_request(room.id, request_id, target_profile)
