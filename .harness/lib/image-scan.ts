@@ -344,7 +344,11 @@ function inspectSavedImageSource(source: TarSource): ImageToolchainViolation[] {
   }
   if (ociIndexBytes !== null) {
     const index = JSON.parse(new TextDecoder().decode(ociIndexBytes)) as {
-      manifests?: Array<{ digest?: string }>;
+      manifests?: Array<{
+        digest?: string;
+        annotations?: Record<string, unknown>;
+        platform?: { architecture?: string; os?: string };
+      }>;
     };
     const seenDigests = new Set<string>();
     const visitManifest = (digest: string): void => {
@@ -355,16 +359,25 @@ function inspectSavedImageSource(source: TarSource): ImageToolchainViolation[] {
       const loc = blobPath !== "" ? resolveLocation(blobPath) : undefined;
       if (!loc) throw new Error(`saved image archive missing referenced OCI manifest ${digest}`);
       const doc = JSON.parse(new TextDecoder().decode(readData(source, loc.dataStart, loc.size))) as {
-        manifests?: Array<{ digest?: string }>;
-        layers?: Array<{ digest?: string }>;
+        manifests?: Array<{
+          digest?: string;
+          annotations?: Record<string, unknown>;
+          platform?: { architecture?: string; os?: string };
+        }>;
+        layers?: Array<{ digest?: string; mediaType?: string }>;
       };
       if (Array.isArray(doc.manifests)) {
         for (const child of doc.manifests) {
+          const refType = child?.annotations?.["vnd.docker.reference.type"];
+          if (refType === "attestation-manifest") continue;
           if (typeof child?.digest === "string") visitManifest(child.digest);
         }
       }
       if (Array.isArray(doc.layers)) {
         for (const layer of doc.layers) {
+          if (typeof layer?.mediaType === "string" && layer.mediaType.startsWith("application/vnd.in-toto+json")) {
+            continue;
+          }
           if (typeof layer?.digest === "string") {
             const [lAlgo, lHex] = layer.digest.split(":");
             if (lAlgo && lHex) layerPaths.push(`blobs/${lAlgo}/${lHex}`);
@@ -373,6 +386,8 @@ function inspectSavedImageSource(source: TarSource): ImageToolchainViolation[] {
       }
     };
     for (const entry of index.manifests ?? []) {
+      const refType = entry?.annotations?.["vnd.docker.reference.type"];
+      if (refType === "attestation-manifest") continue;
       if (typeof entry?.digest === "string") visitManifest(entry.digest);
     }
   }

@@ -390,4 +390,44 @@ test("must-fail: saved image scan checks OCI layers alongside manifest.json, mul
     new Uint8Array(128).fill(0x41),
   );
   assert.throws(() => inspectImageTar(oneEntry), /truncated tar header/);
+
+  // OCI index with BuildKit in-toto provenance attestation manifest alongside clean runnable platform
+  const attestIndex = buildTar([
+    {
+      path: "index.json",
+      data: JSON.stringify({
+        manifests: [
+          { digest: "sha256:runnable" },
+          { digest: "sha256:attest", annotations: { "vnd.docker.reference.type": "attestation-manifest" } },
+        ],
+      }),
+    },
+    { path: "blobs/sha256/runnable", data: JSON.stringify({ layers: [{ digest: "sha256:clean" }] }) },
+    {
+      path: "blobs/sha256/attest",
+      data: JSON.stringify({
+        layers: [{ digest: "sha256:intoto", mediaType: "application/vnd.in-toto+json" }],
+      }),
+    },
+    { path: "blobs/sha256/clean", data: cleanLayer },
+    { path: "blobs/sha256/intoto", data: '{"_type":"https://in-toto.io/Statement/v0.1"}\n' },
+  ]);
+  assert.deepEqual(inspectSavedImageTar(attestIndex), []);
+
+  // Compressed layer with 512-byte zero header followed by non-zero trailing data fails closed
+  const corruptZeroHeader = concatBytes(new Uint8Array(512), new Uint8Array(512).fill(0x55));
+  assert.throws(
+    () =>
+      inspectSavedImageTar(
+        buildTar([
+          {
+            path: "manifest.json",
+            data: JSON.stringify([{ Config: "cfg.json", Layers: ["blobs/clean.tar", "blobs/corrupt.tar.gz"] }]),
+          },
+          { path: "blobs/clean.tar", data: cleanLayer },
+          { path: "blobs/corrupt.tar.gz", data: gzipSync(corruptZeroHeader) },
+        ]),
+      ),
+    /non-zero trailing data after empty header/,
+  );
 });

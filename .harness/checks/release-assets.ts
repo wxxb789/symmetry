@@ -321,11 +321,11 @@ export function auditRelease(repoRoot: string): ReleaseAuditResult {
     const pushDisabled = rawPush === false || text(rawPush).trim() === "false";
     const rawLoad = at(step, "with", "load");
     const loadEnabled = rawLoad === true || text(rawLoad).trim() === "true";
-    const rawOutputs = text(at(step, "with", "outputs"));
-    const pushesViaOutputs = /\btype=registry\b|\bpush=true\b/i.test(rawOutputs);
+    const rawOutputs = at(step, "with", "outputs");
+    const hasExplicitOutputs = rawOutputs !== undefined && rawOutputs !== null && String(rawOutputs).trim() !== "";
     check(
-      jobID === "containers" && pushDisabled && loadEnabled && !pushesViaOutputs,
-      `release.yml ${jobID}/${text(step.name) || "image"} must build locally in containers (load: true, push: false, no registry outputs) before layer scanning`,
+      jobID === "containers" && pushDisabled && loadEnabled && !hasExplicitOutputs,
+      `release.yml ${jobID}/${text(step.name) || "image"} must build locally in containers (load: true, push: false, no explicit outputs) before layer scanning`,
     );
   }
   for (const { jobID, step } of releaseSteps) {
@@ -346,6 +346,14 @@ export function auditRelease(repoRoot: string): ReleaseAuditResult {
     const scanRun = text(scanStep?.run);
     for (const imageVar of ["CONTROL_IMAGE", "DAEMON_IMAGE", "SOLO_IMAGE"]) {
       check(scanRun.includes(imageVar), `release.yml layer scan step must save and scan ${imageVar}`);
+    }
+    const scanCmdMatch = /bun run \.harness\/scan-image\.ts[^\r\n]*/.exec(scanRun);
+    const scanCmd = scanCmdMatch?.[0] ?? "";
+    for (const archive of ["control.tar", "daemon.tar", "solo.tar"]) {
+      check(
+        scanRun.includes(archive) && scanCmd.includes(archive),
+        `release.yml layer scan step must pass ${archive} to .harness/scan-image.ts`,
+      );
     }
   }
   check(pushSteps.length === 1, `release.yml containers job must have one verified image push step, found ${pushSteps.length}`);
