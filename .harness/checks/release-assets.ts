@@ -352,9 +352,13 @@ export function auditRelease(repoRoot: string): ReleaseAuditResult {
     const scanStep = containerSteps[scanStepIndex];
     check(at(scanStep, "if") === undefined, "release.yml layer scan step must run unconditionally (no if:)");
     check(at(scanStep, "continue-on-error") === undefined, "release.yml layer scan step must not set continue-on-error");
+    const scanEnv = at(scanStep, "env");
+    const scanEnvKeys = isRecord(scanEnv) ? Object.keys(scanEnv).sort() : [];
     check(
-      text(at(scanStep, "env", "VERSION")).trim() === "${{ steps.version.outputs.version }}",
-      "release.yml layer scan step must bind env.VERSION to steps.version.outputs.version",
+      scanEnvKeys.length === 1 &&
+        scanEnvKeys[0] === "VERSION" &&
+        text(at(scanStep, "env", "VERSION")).trim() === "${{ steps.version.outputs.version }}",
+      `release.yml layer scan step env must bind only VERSION to steps.version.outputs.version, found ${JSON.stringify(scanEnvKeys)}`,
     );
   }
   check(pushSteps.length === 1, `release.yml containers job must have one verified image push step, found ${pushSteps.length}`);
@@ -374,13 +378,15 @@ export function auditRelease(repoRoot: string): ReleaseAuditResult {
       !/\b(?:always|failure|cancelled|success)\s*\(/i.test(pushGate),
       `release.yml image push step must not override implicit success() via status function in if: ${pushGate}`,
     );
+    const pushEnv = at(pushStep, "env");
+    const pushEnvKeys = isRecord(pushEnv) ? Object.keys(pushEnv).sort() : [];
     check(
-      text(at(pushStep, "env", "VERSION")).trim() === "${{ steps.version.outputs.version }}",
-      "release.yml image push step must bind env.VERSION to steps.version.outputs.version",
-    );
-    check(
-      text(at(pushStep, "env", "LATEST")).trim() === "${{ steps.version.outputs.latest }}",
-      "release.yml image push step must bind env.LATEST to steps.version.outputs.latest",
+      pushEnvKeys.length === 2 &&
+        pushEnvKeys[0] === "LATEST" &&
+        pushEnvKeys[1] === "VERSION" &&
+        text(at(pushStep, "env", "VERSION")).trim() === "${{ steps.version.outputs.version }}" &&
+        text(at(pushStep, "env", "LATEST")).trim() === "${{ steps.version.outputs.latest }}",
+      `release.yml image push step env must bind only LATEST and VERSION to steps.version.outputs, found ${JSON.stringify(pushEnvKeys)}`,
     );
     const pushRun = text(pushStep?.run);
     for (const imageVar of ["CONTROL_IMAGE", "DAEMON_IMAGE", "SOLO_IMAGE"]) {
