@@ -5,6 +5,7 @@ defmodule SymmetryControl.RunFenceConformanceMustFailTest do
 
   @trace_path Path.expand("../../specs/quint/traces/superseded-generation.itf.json", __DIR__)
   @writer_trace_path Path.expand("../../specs/quint/traces/writer-contention-readers-proceed.itf.json", __DIR__)
+  @stale_trace_path Path.expand("../../specs/quint/traces/stale-generation-receipt-rejected.itf.json", __DIR__)
 
   defp load_document, do: Replay.decode_trace!(File.read!(@trace_path))
 
@@ -73,6 +74,22 @@ defmodule SymmetryControl.RunFenceConformanceMustFailTest do
     assert error.message =~ "step #{step}"
     assert error.message =~ "lease_expired"
     assert error.message =~ "worktree_claimed"
+  end
+
+  test "must-fail: altering a recorded stop-proof generation fails at that step" do
+    document = Replay.decode_trace!(File.read!(@stale_trace_path))
+    step = Enum.find_index(document["states"], fn state -> get_in(state, ["lastStep", "stepAction"]) == "record_stop_proof" end)
+    assert is_integer(step) and step > 0
+    altered = put_in(document, ["states", Access.at(step), "lastStep", "proofGeneration"], 2)
+
+    error =
+      assert_raise RuntimeError, fn ->
+        Replay.replay_traces!([{"altered-proof-gen", altered}])
+      end
+
+    assert error.message =~ "step #{step}"
+    assert error.message =~ "rejected"
+    assert error.message =~ "accepted"
   end
 
   test "must-fail: a trace without steps fails closed" do

@@ -556,6 +556,7 @@ defmodule SymmetryControl.Workrooms.Switches do
       fn ctx ->
         room_ids = ctx.bound_room_ids
         locked = lock_handoff!(handoff.switch_id)
+        SymmetryControl.Execution.Fence.verify_instance_active!(credential)
 
         if locked.state in @terminal_handoff_states do
           receipt = replay_completion!(locked, body)

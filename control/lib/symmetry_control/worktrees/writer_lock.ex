@@ -271,7 +271,7 @@ defmodule SymmetryControl.Worktrees.WriterLock do
   @spec acquire!(term(), Credential.t(), map(), keyword()) :: {:ok, map()} | {:error, atom()}
   def acquire!(worktree_id, credential, attrs, opts \\ [])
 
-  def acquire!(worktree_id, %Credential{kind: :instance_token, instance_id: instance_id}, attrs, opts) do
+  def acquire!(worktree_id, %Credential{kind: :instance_token, instance_id: instance_id} = credential, attrs, opts) do
     run_id = Params.get(attrs, :run_id)
     claim_id = Params.get(attrs, :claim_id)
     generation = Params.get(attrs, :generation)
@@ -289,6 +289,7 @@ defmodule SymmetryControl.Worktrees.WriterLock do
           lease = lock_lease!(run)
           verify_authority!(run, lease, task, worktree_bin, attrs, claim_id, generation, runtime_epoch, opts)
           claim = lock_or_create!(instance_id, worktree_bin)
+          Fence.verify_instance_active!(credential)
           owner_fence = fence_for(run, attrs, claim_id, generation, runtime_epoch)
 
           receipt =

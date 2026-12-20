@@ -32,16 +32,8 @@ defmodule SymmetryControl.RunFenceConformanceTest do
     if traces == [], do: raise("run-authority trace set is empty")
     isolate? = Keyword.get(opts, :isolate, false)
     Enum.reduce(traces, MapSet.new(), fn {name, document}, seen ->
-      if isolate? do
-        :ok = Sandbox.checkout(Repo)
-        try do
-          MapSet.union(seen, replay_trace!(name, document))
-        after
-          Sandbox.checkin(Repo)
-        end
-      else
-        MapSet.union(seen, replay_trace!(name, document))
-      end
+      if(isolate?, do: (:ok = Sandbox.checkout(Repo); try do replay_trace!(name, document) after Sandbox.checkin(Repo) end), else: replay_trace!(name, document))
+      |> then(&MapSet.union(seen, &1))
     end)
   end
   def replay_trace!(name, %{"states" => states}) when is_list(states) and length(states) > 1 do
@@ -75,7 +67,7 @@ defmodule SymmetryControl.RunFenceConformanceTest do
       "admit_writer" -> admit_next!(ctx, observation, step, "writer")
       "admit_reader" -> admit_next!(ctx, observation, step, "readonly")
       "crash_requeue" -> crash_requeue!(ctx, observation, step)
-      "advance_clock" -> {ctx, "accepted", ""}
+      "advance_clock" -> advance_clock!(ctx, state, step)
       "daemon_restart" -> daemon_restart!(ctx, observation, state, step)
       "revoke_instance" -> revoke_instance!(ctx, observation, step)
       "progress" -> progress!(ctx, observation, before_state, step)
@@ -89,29 +81,35 @@ defmodule SymmetryControl.RunFenceConformanceTest do
       "initiate_switch" -> initiate_switch!(ctx, observation, step)
       "complete_switch" -> complete_switch!(ctx, observation, step)
       "record_stop_proof" -> record_stop_proof!(ctx, observation, step)
-      "switch_disconnect" -> assert_switch_blocked!(ctx, observation, step)
-      "switch_timeout" -> assert_switch_blocked!(ctx, observation, step)
+      "switch_disconnect" -> assert_switch_blocked!(ctx, observation, state, step)
+      "switch_timeout" -> assert_switch_blocked!(ctx, observation, state, step)
       "wait_at_bound" -> {ctx, "accepted", ""}
       other -> raise("trace #{ctx.name} step #{step}: unrecognized step action #{inspect(other)}")
     end
   end
   defp admit_next!(ctx, observation, step, mode) do
     run_id = required_string!(ctx, observation, "runId", step)
-    {request_id, ctx} = ensure_request!(ctx, run_id, mode)
+    switch_target? = run_id == "r2" and Map.get(ctx, :expect_switch_target, false)
+    {request_id, ctx} = if(switch_target?, do: {Map.get(ctx, :wake_request_id) || raise("trace #{ctx.name} step #{step}: missing switch wake request for r2"), ctx}, else: ensure_request!(ctx, run_id, mode))
     instance = instance_info!(ctx, observation["instanceId"] || instance_of(run_id), step)
     attrs = %{request_id: request_id, launch_id: "launch-" <> run_id, receipt_id: "rcpt-" <> run_id}
     case Admission.admit_next(ctx.workroom_id, instance_credential(instance), attrs) do
       {:ok, admitted} ->
         generation = admitted["generation"]
         entry = %{run_id: admitted["run_id"], instance: instance, claim_id: admitted["claim_id"], generation: generation, run_token: admitted["run_token"]}
-        if run_id == "r2" and Map.get(ctx, :expected_seed) != nil and get_in(admitted, ["seed_payload", "seeded_target_session_id"]) != Map.get(ctx, :expected_seed) do
-          raise("trace #{ctx.name} step #{step}: target B was not seeded")
+        if switch_target? do
+          unless(admitted["execution_request_id"] == request_id and admitted["target_agent_profile"] == ctx.expected_profile and get_in(admitted, ["seed_payload", "switch_id"]) == ctx.expected_switch_id and get_in(admitted, ["seed_payload", "seeded_target_session_id"]) == ctx.expected_seed,
+            do: raise("trace #{ctx.name} step #{step}: target B wake/seed mismatch #{inspect(admitted)}"))
         end
         ctx = Map.merge(ctx, %{runs: Map.put(ctx.runs, run_id, entry), claims: Map.put(ctx.claims, model_claim_name(run_id, generation), admitted["claim_id"]),
           tokens: Map.put(ctx.tokens, model_token_name(run_id, generation), admitted["run_token"])})
         {ctx, "accepted", ""}
       {:error, reason} -> {ctx, "rejected", Atom.to_string(reason)}
     end
+  end
+  defp advance_clock!(ctx, state, step) do
+    for {logical_run, entry} <- ctx.runs, get_in(state, ["runs", logical_run, "phase"]) == "Active", do: align_lease!(state, logical_run, entry.run_id, step)
+    {ctx, "accepted", ""}
   end
   defp crash_requeue!(ctx, observation, step) do
     run_id = required_string!(ctx, observation, "runId", step)
@@ -179,17 +177,15 @@ defmodule SymmetryControl.RunFenceConformanceTest do
   defp publish_reply!(ctx, observation, step) do
     entry = latest_run!(ctx, required_string!(ctx, observation, "runId", step), step)
     with {:ok, _} <- start_turn(entry, "turn-publish"),
-         {:ok, _} <- Messages.publish_reply(ctx.workroom_id, entry.run_id, run_credential(entry, entry.run_token), Map.merge(run_attrs(entry), %{turn_id: "turn-publish", body: "conformance publish"})) do
-      {ctx, "accepted", ""}
-    else {:error, reason} -> {ctx, "rejected", Atom.to_string(reason)} end
+         {:ok, _} <- Messages.publish_reply(ctx.workroom_id, entry.run_id, run_credential(entry, entry.run_token), Map.merge(run_attrs(entry), %{turn_id: "turn-publish", body: "conformance publish"})),
+         do: {ctx, "accepted", ""}, else: ({:error, reason} -> {ctx, "rejected", Atom.to_string(reason)})
   end
   defp hold_stale_reply!(ctx, observation, step) do
     entry = latest_run!(ctx, required_string!(ctx, observation, "runId", step), step)
     with {:ok, _} <- start_turn(entry, "turn-hold"),
          {:ok, _} <- Messages.post_message(ctx.workroom_id, GraphFixtures.user_credential(ctx.user), %{body: "conformance newer", client_msg_id: "hold-#{System.unique_integer([:positive])}"}),
-         {:ok, _} <- Messages.hold_stale_reply(ctx.workroom_id, entry.run_id, run_credential(entry, entry.run_token), Map.merge(run_attrs(entry), %{turn_id: "turn-hold", body: "conformance held"})) do
-      {ctx, "accepted", ""}
-    else {:error, reason} -> {ctx, "rejected", Atom.to_string(reason)} end
+         {:ok, _} <- Messages.hold_stale_reply(ctx.workroom_id, entry.run_id, run_credential(entry, entry.run_token), Map.merge(run_attrs(entry), %{turn_id: "turn-hold", body: "conformance held"})),
+         do: {ctx, "accepted", ""}, else: ({:error, reason} -> {ctx, "rejected", Atom.to_string(reason)})
   end
   defp start_turn(entry, turn_id), do: Steering.start_turn(entry.run_id, run_credential(entry, entry.run_token), Map.merge(run_attrs(entry), %{turn_id: turn_id, steer_mode: "native_mid_turn", seed_room_seq: 0, redaction_version: 0}))
   defp run_attrs(entry), do: %{claim_id: entry.claim_id, generation: entry.generation, runtime_epoch: 0}
@@ -199,7 +195,7 @@ defmodule SymmetryControl.RunFenceConformanceTest do
     claim = WriterLock.fetch(instance.id, ctx.worktree_id) || raise("trace #{ctx.name} step #{step}: no claim")
     fence = claim.owner_fence || raise("trace #{ctx.name} step #{step}: claim has no owner fence")
     attrs = %{run_id: entry.run_id, claim_id: fence["claim_id"], generation: fence["generation"], runtime_epoch: fence["runtime_epoch"],
-      owner_session_id: fence["owner_session_id"], launch_id: fence["launch_id"], receipt_id: fence["receipt_id"], stop_proof: stop_proof(fence, observation["proofKind"])}
+      owner_session_id: fence["owner_session_id"], launch_id: fence["launch_id"], receipt_id: fence["receipt_id"], stop_proof: stop_proof(fence, observation)}
     case WriterLock.release!(ctx.worktree_id, instance_credential(instance), attrs) do {:ok, _} -> {ctx, "accepted", ""}; {:error, reason} -> {ctx, "rejected", Atom.to_string(reason)} end
   end
   defp pause_take_over!(ctx, _observation, _step) do
@@ -223,7 +219,9 @@ defmodule SymmetryControl.RunFenceConformanceTest do
     entry = latest_run!(ctx, required_string!(ctx, observation, "runId", step), step)
     revision = Repo.one!(from t in "tasks", where: t.id == type(^ctx.task_id, :binary_id), select: t.driver_revision)
     case Switches.initiate(ctx.task_id, GraphFixtures.user_credential(ctx.user), %{from_run_id: entry.run_id, to_agent_profile: profile, expected_driver_revision: revision}) do
-      {:ok, initiated} -> {Map.put(ctx, :switches, Map.put(ctx.switches, key, initiated.switch_id)), "accepted", ""}
+      {:ok, initiated} ->
+        ctx = %{ctx | switches: Map.put(ctx.switches, key, initiated.switch_id)}
+        {Map.put(ctx, :switch_profiles, Map.put(Map.get(ctx, :switch_profiles, %{}), key, profile)), "accepted", ""}
       {:error, reason} -> {ctx, "rejected", Atom.to_string(reason)}
     end
   end
@@ -232,7 +230,7 @@ defmodule SymmetryControl.RunFenceConformanceTest do
     switch_id = Map.get(ctx.switches, key) || raise("trace #{ctx.name} step #{step}: unknown switch #{key}")
     entry = latest_run!(ctx, required_string!(ctx, observation, "runId", step), step)
     claim = WriterLock.fetch(ctx.instances["inst1"].id, ctx.worktree_id) || raise("trace #{ctx.name} step #{step}: no claim")
-    proof = Map.get(ctx.proofs, key) || stop_proof(claim.owner_fence || raise("trace #{ctx.name} step #{step}: no owner fence"), "valid")
+    proof = Map.get(ctx.proofs, key) || stop_proof(claim.owner_fence || raise("trace #{ctx.name} step #{step}: no owner fence"), %{"proofKind" => "valid"})
     fidelity = %{"converted" => true, "installed" => false, "loaded" => false, "resumed" => nil, "seeded_target_session_id" => @seeded_target,
       "losses" => %{"encrypted_thinking_stripped" => 0, "role_flattened" => 0, "aborted_partial_tool" => 0, "truncated_tool_output" => 0, "fallback_constructed_context" => 0}}
     outcome = observation["switchOutcome"] || "completed"
@@ -241,7 +239,9 @@ defmodule SymmetryControl.RunFenceConformanceTest do
     case Switches.complete(switch_id, instance_credential(ctx.instances["inst1"]), body) do
       {:ok, completed} ->
         wake = completed.wake_request_id
-        ctx = if outcome == "completed" and is_binary(wake), do: Map.merge(ctx, %{wake_request_id: wake, expected_seed: @seeded_target, requests: Map.put(ctx.requests, "r2", wake)}), else: ctx
+        if outcome == "completed" and not (is_binary(wake) and wake != ""), do: raise("trace #{ctx.name} step #{step}: completed switch returned no wake_request_id")
+        ctx = if outcome == "completed", do: Map.merge(ctx, %{expect_switch_target: true, wake_request_id: wake, expected_seed: @seeded_target,
+          expected_switch_id: switch_id, expected_profile: Map.fetch!(Map.get(ctx, :switch_profiles, %{}), key), requests: Map.put(ctx.requests, "r2", wake)}), else: ctx
         {ctx, "accepted", ""}
       {:error, reason} -> {ctx, "rejected", Atom.to_string(reason)}
     end
@@ -251,7 +251,7 @@ defmodule SymmetryControl.RunFenceConformanceTest do
     switch_id = Map.get(ctx.switches, key) || raise("trace #{ctx.name} step #{step}: unknown switch #{key}")
     entry = latest_run!(ctx, required_string!(ctx, observation, "runId", step), step)
     claim = WriterLock.fetch(ctx.instances["inst1"].id, ctx.worktree_id) || raise("trace #{ctx.name} step #{step}: no claim")
-    proof = stop_proof(claim.owner_fence || raise("trace #{ctx.name} step #{step}: no owner fence"), observation["proofKind"])
+    proof = stop_proof(claim.owner_fence || raise("trace #{ctx.name} step #{step}: no owner fence"), observation)
     body = %{"schema_version" => "symmetry.v2.switch_receipt", "switch_id" => switch_id, "worktree_id" => ctx.worktree_id, "from_run_id" => entry.run_id,
       "stop_proof" => proof, "fidelity" => %{"converted" => false, "installed" => false, "loaded" => false, "losses" => []}}
     case Runs.record_stop_proof(switch_id, body, instance_credential(ctx.instances["inst1"])) do
@@ -261,27 +261,28 @@ defmodule SymmetryControl.RunFenceConformanceTest do
       {:error, reason} -> {ctx, "rejected", Atom.to_string(reason)}
     end
   end
-  defp assert_switch_blocked!(ctx, observation, step) do
+  defp assert_switch_blocked!(ctx, observation, state, step) do
     key = required_string!(ctx, observation, "switchId", step)
     switch_id = Map.get(ctx.switches, key) || raise("trace #{ctx.name} step #{step}: unknown switch #{key}")
-    entry = latest_run!(ctx, required_string!(ctx, observation, "runId", step), step)
+    logical = required_string!(ctx, observation, "runId", step); entry = latest_run!(ctx, logical, step)
+    align_lease!(state, logical, entry.run_id, step)
     claim = WriterLock.fetch(ctx.instances["inst1"].id, ctx.worktree_id) || raise("trace #{ctx.name} step #{step}: no claim")
-    state = Repo.one!(from h in "agent_switch_handoffs", where: h.switch_id == type(^switch_id, :binary_id), select: h.state)
-    unless claim.active_switch_id == switch_id and claim.fenced_until_stop_of_run_id == entry.run_id and claim.owner_run_id == entry.run_id and state == "pending" do
-      raise("trace #{ctx.name} step #{step}: switch claim is not blocked across disconnect/timeout")
-    end
+    h_state = Repo.one!(from h in "agent_switch_handoffs", where: h.switch_id == type(^switch_id, :binary_id), select: h.state)
+    unless(claim.active_switch_id == switch_id and claim.fenced_until_stop_of_run_id == entry.run_id and claim.owner_run_id == entry.run_id and h_state == "pending",
+      do: raise("trace #{ctx.name} step #{step}: switch claim is not blocked across disconnect/timeout"))
     {ctx, "accepted", ""}
   end
-  defp stop_proof(fence, kind) do
-    proof = %{"wait_stopped" => kind != "unproven", "os_mechanism" => "windows_job_object", "claim_id" => fence["claim_id"], "generation" => fence["generation"],
+  defp stop_proof(fence, observation) do
+    kind = observation["proofKind"]
+    wait_stopped = if(is_boolean(observation["proofWaitStopped"]), do: observation["proofWaitStopped"], else: kind != "unproven")
+    gen = if(is_integer(observation["proofGeneration"]) and observation["proofGeneration"] > 0, do: observation["proofGeneration"], else: fence["generation"])
+    %{"wait_stopped" => wait_stopped, "os_mechanism" => "windows_job_object", "claim_id" => fence["claim_id"], "generation" => gen,
       "runtime_epoch" => fence["runtime_epoch"], "owner_session_id" => fence["owner_session_id"], "launch_id" => fence["launch_id"], "receipt_id" => fence["receipt_id"]}
-    if kind == "stale", do: Map.put(proof, "generation", fence["generation"] + 1), else: proof
   end
   defp validate_outcome!(name, step, action, observation, outcome, error) do
     expected = {observation["outcome"], observation["error"]}
-    unless {outcome, error} == expected do
-      raise("trace #{name} step #{step} action=#{action}: expected outcome=#{inspect(elem(expected, 0))} error=#{inspect(elem(expected, 1))} got outcome=#{inspect(outcome)} error=#{inspect(error)}")
-    end
+    unless({outcome, error} == expected,
+      do: raise("trace #{name} step #{step} action=#{action}: expected outcome=#{inspect(elem(expected, 0))} error=#{inspect(elem(expected, 1))} got outcome=#{inspect(outcome)} error=#{inspect(error)}"))
   end
   defp assert_post_state!(ctx, name, step, observation, state) do
     run_id = observation["runId"]
@@ -322,18 +323,14 @@ defmodule SymmetryControl.RunFenceConformanceTest do
     model_claim = get_in(state, ["claims", "wt1"])
     if is_map(model_claim) do
       actual = WriterLock.fetch(ctx.instances["inst1"].id, ctx.worktree_id) || %{owner_run_id: nil, active_switch_id: nil, fenced_until_stop_of_run_id: nil}
-      unless actual.owner_run_id == run_ref(ctx, model_claim["ownerRunId"], step) and actual.active_switch_id == switch_ref(ctx, model_claim["activeSwitchId"], step) and
-               actual.fenced_until_stop_of_run_id == run_ref(ctx, model_claim["fencedUntilStopOfRunId"], step) do
-        raise("trace #{name} step #{step}: claim row mismatch #{inspect(actual)}")
-      end
+      unless(actual.owner_run_id == run_ref(ctx, model_claim["ownerRunId"], step) and actual.active_switch_id == switch_ref(ctx, model_claim["activeSwitchId"], step) and actual.fenced_until_stop_of_run_id == run_ref(ctx, model_claim["fencedUntilStopOfRunId"], step),
+        do: raise("trace #{name} step #{step}: claim row mismatch #{inspect(actual)}"))
     end
   end
   defp check_handoffs!(ctx, name, step, state) do
-    model_handoffs = state["handoffs"]
-    if is_map(model_handoffs) do
-      for {key, model} <- model_handoffs, is_map(model), model["state"] != "" do
-        switch_id = switch_ref(ctx, key, step)
-        actual = Repo.one!(from h in "agent_switch_handoffs", where: h.switch_id == type(^switch_id, :binary_id), select: h.state)
+    if is_map(state["handoffs"]) do
+      for {key, model} <- state["handoffs"], is_map(model), model["state"] != "" do
+        actual = Repo.one!(from h in "agent_switch_handoffs", where: h.switch_id == type(^switch_ref(ctx, key, step), :binary_id), select: h.state)
         unless actual == model["state"], do: raise("trace #{name} step #{step}: handoff #{key} state #{actual} != #{model["state"]}")
       end
     end
@@ -369,6 +366,7 @@ defmodule SymmetryControl.RunFenceConformanceTest do
   defp map_token!(_ctx, "wrong-token", _step), do: "wrong-token"
   defp map_token!(ctx, name, step) when is_binary(name), do: Map.get(ctx.tokens, name) || raise("trace #{ctx.name} step #{step}: unknown model lease token #{inspect(name)}")
   defp instance_of(run_id) when run_id in ["r1", "r2", "r3"], do: "inst1"
+  defp instance_of("r4"), do: "inst2"
   defp model_claim_name(run_id, generation), do: "c" <> String.last(run_id) <> generation_letter(generation)
   defp model_token_name(run_id, generation), do: "t" <> String.last(run_id) <> generation_letter(generation)
   defp generation_letter(1), do: "a"
@@ -384,12 +382,10 @@ defmodule SymmetryControl.RunFenceConformanceTest do
   defp terminal_state!("d2", _step), do: "failed"
   defp terminal_state!(other, step), do: raise("step #{step}: unknown body digest #{inspect(other)}")
   defp required_string!(ctx, map, key, step) do
-    value = Map.get(map, key)
-    if is_binary(value) and value != "", do: value, else: raise("trace #{ctx.name} step #{step}: #{key} must be a non-empty string, got #{inspect(value)}")
+    case Map.get(map, key) do v when is_binary(v) and v != "" -> v; v -> raise("trace #{ctx.name} step #{step}: #{key} must be a non-empty string, got #{inspect(v)}") end
   end
   defp required_map!(ctx, map, key, step) do
-    value = Map.get(map, key)
-    if is_map(value), do: value, else: raise("trace #{ctx.name} step #{step}: #{key} must be a map, got #{inspect(value)}")
+    case Map.get(map, key) do v when is_map(v) -> v; v -> raise("trace #{ctx.name} step #{step}: #{key} must be a map, got #{inspect(v)}") end
   end
   defp decode_itf_state(state) when is_map(state), do: Map.new(state, fn {key, value} -> {key, decode_itf(value)} end)
   defp decode_itf(%{"#bigint" => value}) when is_binary(value), do: String.to_integer(value)

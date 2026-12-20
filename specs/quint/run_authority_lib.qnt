@@ -70,6 +70,43 @@ module run_authority_lib {
     targetStarted: bool,
   }
 
+  pure def claimKeyFor(runId: str): str =
+    if (instanceOf(runId) == "inst2") "wt2" else "wt1"
+
+  pure def stopMarkerRunId(c: Claim): str =
+    if (c.fencedUntilStopOfRunId != "") c.fencedUntilStopOfRunId else c.ownerRunId
+
+  pure def handoffStopProven(h: Handoff): bool =
+    h.state == "stop_proven" and h.durableStopReceipt and h.stopProofGeneration == h.fromFence.generation
+
+  pure def completeSwitchError(h: Handoff, c: Claim, switchId: str, outcome: str): str =
+    if (h.state == "") "switch_not_found"
+    else if (outcome != "completed" and outcome != "aborted") "invalid_outcome"
+    else if (not(handoffStopProven(h))) "stop_not_proven"
+    else if (c.ownerRunId != "") "replacement_owner_present"
+    else if (c.activeSwitchId != switchId) "switch_fence_lost"
+    else ""
+
+  pure def activeSwitchCountAtMostOne(switchIds: Set[str], hs: str -> Handoff): bool =
+    not(switchIds.exists(s1 => switchIds.exists(s2 =>
+      s1 != s2 and handoffActive(hs.get(s1)) and handoffActive(hs.get(s2)))))
+
+  pure def pendingSwitchId(hs: str -> Handoff): str =
+    if (hs.get("s1").state == "pending") "s1"
+    else if (hs.get("s2").state == "pending") "s2"
+    else ""
+
+  pure def hasActiveHandoff(switchIds: Set[str], hs: str -> Handoff): bool =
+    switchIds.exists(s => handoffActive(hs.get(s)))
+
+  pure def markTargetStarted(switchIds: Set[str], hs: str -> Handoff, runId: str): str -> Handoff =
+    switchIds.fold(hs, (acc, s) => {
+      val h = acc.get(s)
+      if (runId == "r2" and h.state == "completed" and h.fromRunId != runId)
+        acc.set(s, { ...h, targetStarted: true })
+      else acc
+    })
+
   type StopProof = {
     waitStopped: bool,
     osMechanism: str,

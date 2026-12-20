@@ -2121,20 +2121,20 @@
     }
   ],
   "vars": [
+    "reservations",
+    "claims",
     "clock",
     "currentEpoch",
-    "handoffs",
     "witnessMode",
+    "handoffs",
     "revokedInstances",
     "heldClaims",
+    "witnessLog",
     "runs",
     "pausingRunId",
-    "witnessLog",
+    "lastCode",
     "violations",
     "mailbox",
-    "lastCode",
-    "reservations",
-    "lastStep",
-    "claims"
+    "lastStep"
   ]
 }

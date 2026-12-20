@@ -230,6 +230,7 @@ defmodule SymmetryControl.Worktrees do
   # writer lock reports each precise cause so callers outside the wire boundary keep it.
   defp claim_error(:worktree_not_found), do: :worktree_not_found
   defp claim_error(:unauthorized), do: :unauthorized
+  defp claim_error(:credential_revoked), do: :credential_revoked
   defp claim_error(:run_not_found), do: :run_not_found
   defp claim_error(:run_not_writer), do: :run_not_writer
   defp claim_error(:unproven_stop), do: :unproven_stop

@@ -300,6 +300,73 @@ defmodule SymmetryControl.Workrooms.SwitchesTest do
                receipt_id: fence["receipt_id"],
                stop_proof: fenced_proof(ctx.run)
              })
+
+    assert {:error, :credential_revoked} =
+             WriterLock.acquire!(ctx.worktree, ctx.instance_credential, %{
+               run_id: ctx.run.run_id,
+               claim_id: fence["claim_id"],
+               generation: fence["generation"],
+               runtime_epoch: fence["runtime_epoch"],
+               owner_session_id: fence["owner_session_id"],
+               launch_id: fence["launch_id"],
+               receipt_id: fence["receipt_id"]
+             })
+
+    local_wt =
+      Repo.one!(from(w in "worktrees", where: w.id == type(^ctx.worktree, :binary_id), select: w.local_worktree_id))
+
+    assert {:error, :credential_revoked} =
+             SymmetryControl.Worktrees.release(
+               %{
+                 "local_worktree_id" => local_wt,
+                 "owner_run_id" => ctx.run.run_id,
+                 "claim_id" => fence["claim_id"],
+                 "generation" => fence["generation"],
+                 "runtime_epoch" => fence["runtime_epoch"],
+                 "owner_session_id" => fence["owner_session_id"],
+                 "launch_id" => fence["launch_id"],
+                 "receipt_id" => fence["receipt_id"],
+                 "stop_proof" => fenced_proof(ctx.run)
+               },
+               ctx.instance_credential
+             )
+  end
+
+  test "revoked instance credential cannot complete a stop_proven switch or enqueue target B", ctx do
+    {:ok, initiated} =
+      Switches.initiate(ctx.task, user_credential(ctx.user), %{
+        from_run_id: ctx.run.run_id,
+        to_agent_profile: "claude_code",
+        expected_driver_revision: 1
+      })
+
+    stop_body = %{
+      "schema_version" => "symmetry.v2.switch_receipt",
+      "switch_id" => initiated.switch_id,
+      "worktree_id" => ctx.worktree,
+      "from_run_id" => ctx.run.run_id,
+      "stop_proof" => fenced_proof(ctx.run),
+      "fidelity" => %{"converted" => true, "installed" => false, "loaded" => false, "losses" => []}
+    }
+
+    assert {:ok, {:accepted, _}} = Runs.record_stop_proof(initiated.switch_id, stop_body, ctx.instance_credential)
+    assert :ok = SymmetryControl.Accounts.revoke_instance(ctx.instance.id, ctx.user.id)
+
+    body =
+      initiated.switch_id
+      |> completion_body(ctx.worktree, ctx.run.run_id, "claude_code")
+      |> Map.put("stop_proof", fenced_proof(ctx.run))
+
+    assert {:error, :credential_revoked} = Switches.complete(initiated.switch_id, ctx.instance_credential, body)
+    assert WriterLock.fetch(ctx.instance.id, ctx.worktree).active_switch_id == initiated.switch_id
+
+    refute Repo.exists?(
+             from(e in "execution_requests",
+               where:
+                 e.workroom_id == type(^ctx.room, :binary_id) and e.target_agent_profile == "claude_code" and
+                   e.disposition == "wake"
+             )
+           )
   end
 
   defp completion_body(switch_id, worktree_id, from_run_id, target) do

@@ -502,6 +502,7 @@ export function auditMutantSource(
       break;
     }
     const findLine = source.slice(0, first).split(/\r?\n/).length - 1;
+    const findEndLine = findLine + mutant.find.split(/\r?\n/).length - 1;
     if (definitionIndex < 0 || findLine < definitionIndex) {
       findings.push({ reason: "mutant_anchor_misplaced", detail: mutant.id });
       continue;
@@ -517,7 +518,9 @@ export function auditMutantSource(
         break;
       }
     }
-    if (findLine >= nextDefinition) findings.push({ reason: "mutant_anchor_misplaced", detail: mutant.id });
+    if (findLine >= nextDefinition || findEndLine >= nextDefinition) {
+      findings.push({ reason: "mutant_anchor_misplaced", detail: mutant.id });
+    }
   }
   if (options?.checkUnreferencedAnchors ?? true) {
     const configuredAnchors = new Set(mutants.map((mutant) => mutant.anchor.trim()));
