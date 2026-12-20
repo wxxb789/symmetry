@@ -762,7 +762,7 @@ export async function checkMutant(
     exceededLimit: "",
   };
   const source = readFileSync(path.join(root, specRel), "utf8");
-  const anchors = auditMutantSource(source, [mutant.invariant], [mutant]);
+  const anchors = auditMutantSource(source, [mutant.invariant], [mutant], { checkUnreferencedAnchors: false });
   if (anchors.length > 0) {
     const finding = anchors[0];
     return {

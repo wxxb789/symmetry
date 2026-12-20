@@ -133,7 +133,37 @@ test("production discovery and anchor audit report the required failure reasons"
   assert.equal(fence.mutants.length, 13);
   assert.equal(authority.invariants.length, 21);
   assert.equal(authority.witnesses.length, 7);
-  assert.equal(authority.mutants.length, 21);
+  assert.equal(authority.mutants.length, 24);
+  assert.ok(
+    auditMutantSource(
+      `module unreferenced_anchor {
+  invariant Safety = x == 0
+
+  // mutant:stale
+  // mutant:active
+  pure def guarded(x: int): bool = x < 2
+}
+`,
+      ["Safety"],
+      [{ id: "active", invariant: "Safety", anchor: "// mutant:active", find: "x < 2" }],
+    ).some((finding) => finding.reason === "mutant_anchor_unreferenced"),
+  );
+  assert.equal(
+    auditMutantSource(
+      `module unreferenced_anchor {
+  invariant Safety = x == 0
+
+  // mutant:stale
+  // mutant:active
+  pure def guarded(x: int): bool = x < 2
+}
+`,
+      ["Safety"],
+      [{ id: "active", invariant: "Safety", anchor: "// mutant:active", find: "x < 2" }],
+      { checkUnreferencedAnchors: false },
+    ).length,
+    0,
+  );
 });
 
 test("production-discovery and missing-anchor fixtures load actual fixture directories", async () => {

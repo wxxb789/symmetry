@@ -497,17 +497,25 @@ module run_authority_witnesses {
     }
   }
 
+  action blocked_advance_timeout: bool = all {
+    witnessMode == "disconnect", witnessLog.contains("s2_attempt"), not(witnessLog.contains("timed_out")),
+    advance_clock_for(19),
+    recordStep(true, "none", {
+      ...emptyStep, stepAction: "advance_clock", runId: "r1", instanceId: "inst1", outcome: "accepted",
+    }, witnessLog.union(Set("timed_out"))),
+  }
+
   action blocked_timeout: bool = {
     val h = handoffs.get("s1")
     val c = claims.get("wt1")
     val code =
       if (c.activeSwitchId == "s1" and c.fencedUntilStopOfRunId == "r1" and c.ownerRunId == "r1" and
           h.state == "pending" and h.interrupted and witnessLog.contains("r2_rejected") and
-          witnessLog.contains("s2_attempt"))
+          witnessLog.contains("s2_attempt") and clock > leaseDeadline(runs.get("r1")))
         "witness_switch_blocked_across_disconnect"
       else "none"
     all {
-      witnessMode == "disconnect", witnessLog.contains("s2_attempt"), not(witnessLog.contains("done")),
+      witnessMode == "disconnect", witnessLog.contains("timed_out"), not(witnessLog.contains("done")),
       h.state == "pending",
       switch_timeout_for("s1"),
       recordStep(true, code, {
@@ -576,7 +584,7 @@ module run_authority_witnesses {
     pausing_admit_r1, pausing_pause, pausing_release_unproven, pausing_release_valid,
     seed_admit_r1, seed_initiate_s1, seed_complete_premature, seed_record_stop_proof, seed_complete, seed_admit_r2,
     blocked_admit_r1, blocked_initiate_s1, blocked_complete_premature, blocked_disconnect,
-    blocked_admit_r2, blocked_initiate_s2, blocked_timeout,
+    blocked_admit_r2, blocked_initiate_s2, blocked_advance_timeout, blocked_timeout,
     stale_admit_r1, stale_initiate_s1, stale_record_stop_proof,
   }
 

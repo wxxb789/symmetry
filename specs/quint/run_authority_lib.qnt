@@ -61,6 +61,7 @@ module run_authority_lib {
   type Handoff = {
     state: str,
     fromRunId: str,
+    toProfile: str,
     fromFence: OwnerFence,
     interrupted: bool,
     durableStopReceipt: bool,
@@ -125,6 +126,7 @@ module run_authority_lib {
   pure val emptyHandoff: Handoff = {
     state: "",
     fromRunId: "",
+    toProfile: "",
     fromFence: emptyOwnerFence,
     interrupted: false,
     durableStopReceipt: false,
@@ -144,7 +146,8 @@ module run_authority_lib {
     else if (now < 30) 30
     else now
 
-  pure def instanceOf(runId: str): str = "inst1"
+  pure def instanceOf(runId: str): str =
+    if (runId == "r4") "inst2" else "inst1"
 
   pure def accessModeOf(runId: str): str =
     if (runId == "r3") "readonly" else "writer"
@@ -166,6 +169,8 @@ module run_authority_lib {
       if (generation == 1) "c1a" else if (generation == 2) "c1b" else "c1c"
     ) else if (runId == "r2") (
       if (generation == 1) "c2a" else if (generation == 2) "c2b" else "c2c"
+    ) else if (runId == "r4") (
+      if (generation == 1) "c4a" else if (generation == 2) "c4b" else "c4c"
     ) else (
       if (generation == 1) "c3a" else if (generation == 2) "c3b" else "c3c"
     )
@@ -175,6 +180,8 @@ module run_authority_lib {
       if (generation == 1) "t1a" else if (generation == 2) "t1b" else "t1c"
     ) else if (runId == "r2") (
       if (generation == 1) "t2a" else if (generation == 2) "t2b" else "t2c"
+    ) else if (runId == "r4") (
+      if (generation == 1) "t4a" else if (generation == 2) "t4b" else "t4c"
     ) else (
       if (generation == 1) "t3a" else if (generation == 2) "t3b" else "t3c"
     )
@@ -303,14 +310,15 @@ module run_authority_lib {
 
   pure def staleProofFor(c: Claim, p: StopProof): StopProof = {
     val base = validProofFor(c, p)
-    { ...base, generation: if (base.generation == 1) 2 else 1 }
+    { ...base, generation: if (base.generation > 1) base.generation - 1 else base.generation + 1 }
   }
 
   pure def unprovenProofFor(c: Claim, p: StopProof): StopProof =
     { ...validProofFor(c, p), waitStopped: false }
 
   pure def releaseFenceMatches(c: Claim, runId: str, p: StopProof): bool =
-    c.ownerRunId == runId and p.claimId == c.ownerFence.claimId and
+    (c.ownerRunId == runId or c.fencedUntilStopOfRunId == runId) and
+    p.claimId == c.ownerFence.claimId and p.generation == c.ownerFence.generation and
     p.runtimeEpoch == c.ownerFence.runtimeEpoch
 
   pure def stopProofGenerationMatches(h: Handoff, c: Claim, p: StopProof): bool =
@@ -348,8 +356,43 @@ module run_authority_lib {
     else if (idx == msgs.length() - 1) msgs.slice(0, idx)
     else msgs.slice(0, idx).concat(msgs.slice(idx + 1, msgs.length()))
 
+  pure def terminalFlags(
+    runId: str,
+    before: Run,
+    res: Decision,
+    fence: Fence,
+    cred: Credential,
+    tid: str,
+    digest: str,
+    now: int,
+    epochs: str -> int,
+    revokedInstances: Set[str],
+    runTokenDropped: bool,
+  ): Set[str] = {
+    val changed = res.runAfter != before
+    val authorized =
+      credentialOwnsRun(runId, before, cred) and
+      not(credentialIsRevoked(runId, before, cred, revokedInstances)) and
+      not(runTokenDropped) and
+      fullFenceMatch(runId, before, fence)
+    val exactStored = before.terminalTransitionId == tid and before.terminalBodyDigest == digest
+    val bodyDiffers = before.terminalTransitionId == tid and before.terminalBodyDigest != digest
+    val secondDistinct = before.terminalTransitionId != "" and before.terminalTransitionId != tid
+    val revoked = credentialIsRevoked(runId, before, cred, revokedInstances)
+    Set()
+      .union(if (changed and not(fullFenceMatch(runId, before, fence))) Set("fence_match") else Set())
+      .union(if (changed and (fence.generation != before.generation or fence.runtimeEpoch != before.runtimeEpoch)) Set("superseded") else Set())
+      .union(if ((changed or res.outcome == "replayed") and cred.kind == "run_token" and epochs.get(instanceOf(runId)) != before.runtimeEpoch) Set("superseded") else Set())
+      .union(if (changed and now > leaseDeadline(before)) Set("terminal_before_grace") else Set())
+      .union(if ((changed or res.outcome == "replayed") and revoked) Set("revoked") else Set())
+      .union(if (res.outcome == "replayed" and (not(authorized) or not(exactStored) or res.storedBody != before.terminalBodyDigest or changed)) Set("exact_replay") else Set())
+      .union(if (authorized and exactStored and (res.outcome != "replayed" or res.storedBody != before.terminalBodyDigest)) Set("exact_replay") else Set())
+      .union(if (authorized and bodyDiffers and (res.error != "idempotency_conflict" or res.outcome != "rejected" or changed)) Set("body_conflict") else Set())
+      .union(if (authorized and secondDistinct and (res.error != "terminal_already_settled" or res.outcome != "rejected" or changed)) Set("second_terminal") else Set())
+  }
+
   run helperDefinitionsTest = all {
-    assert(instanceOf("r1") == "inst1"),
+    assert(instanceOf("r1") == "inst1" and instanceOf("r4") == "inst2"),
     assert(accessModeOf("r3") == "readonly"),
     assert(bodyDigest("ok") == "d1" and bodyDigest("fail") == "d2"),
     assert(nextClockTick(0) == 10 and nextClockTick(29) == 30),

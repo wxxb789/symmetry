@@ -13,7 +13,7 @@ permissions:
 
 jobs:
   formal:
-    name: formal (Quint + TLC Run Fence)
+    name: formal (Quint + TLC)
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:

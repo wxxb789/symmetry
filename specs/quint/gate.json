@@ -323,7 +323,7 @@
       "witnessStep": "step_w",
       "bounds": {
         "Instances": 2,
-        "RunIds": 3,
+        "RunIds": 4,
         "Worktrees": 1,
         "WriterRuns": 2,
         "ReadonlyRuns": 1,
@@ -434,6 +434,51 @@
           "anchor": "// mutant:authority-superseded-generation",
           "find": "f.generation == r.generation and f.runtimeEpoch == r.runtimeEpoch",
           "replace": "true and f.runtimeEpoch == r.runtimeEpoch",
+          "limits": {
+            "timeLimitSeconds": 600,
+            "memoryLimitMb": 8192
+          },
+          "fallback": {
+            "seed": 13,
+            "maxSteps": 20
+          }
+        },
+        {
+          "id": "authority-superseded-runtime-epoch",
+          "invariant": "InvSupersededNeverMutates",
+          "anchor": "// mutant:authority-superseded-runtime-epoch",
+          "find": "f.generation == r.generation and f.runtimeEpoch == r.runtimeEpoch",
+          "replace": "f.generation == r.generation",
+          "limits": {
+            "timeLimitSeconds": 600,
+            "memoryLimitMb": 8192
+          },
+          "fallback": {
+            "seed": 13,
+            "maxSteps": 20
+          }
+        },
+        {
+          "id": "authority-restarted-runtime-epoch",
+          "invariant": "InvSupersededNeverMutates",
+          "anchor": "// mutant:authority-restarted-runtime-epoch",
+          "find": "f.runtimeEpoch == epochs.get(instanceOf(runId)) and r.runtimeEpoch == epochs.get(instanceOf(runId))",
+          "replace": "true",
+          "limits": {
+            "timeLimitSeconds": 600,
+            "memoryLimitMb": 8192
+          },
+          "fallback": {
+            "seed": 13,
+            "maxSteps": 20
+          }
+        },
+        {
+          "id": "authority-restart-run-token",
+          "invariant": "InvSupersededNeverMutates",
+          "anchor": "// mutant:authority-restart-run-token",
+          "find": "cred.kind == \"run_token\" and r.runtimeEpoch < epochs.get(instanceOf(runId))",
+          "replace": "false",
           "limits": {
             "timeLimitSeconds": 600,
             "memoryLimitMb": 8192
@@ -657,8 +702,8 @@
           "id": "authority-grace-retains-stop-marker",
           "invariant": "InvGraceNeverClearsStopMarker",
           "anchor": "// mutant:authority-grace-retains-stop-marker",
-          "find": "pure def graceClearsStopMarker(r: Run, now: int, c: Claim): bool = false",
-          "replace": "pure def graceClearsStopMarker(r: Run, now: int, c: Claim): bool = true",
+          "find": "if (r.generation > 0 and now > leaseDeadline(r) and hasStopMarker(c)) false else false",
+          "replace": "if (r.generation > 0 and now > leaseDeadline(r) and hasStopMarker(c)) true else false",
           "limits": {
             "timeLimitSeconds": 600,
             "memoryLimitMb": 8192

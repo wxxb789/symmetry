@@ -107,7 +107,7 @@ function buildSpecRunCheck(
 function buildWitnessChecks(config: FormalConfig): Check[] {
   return config.configurations.flatMap((configuration) =>
     configuration.witnesses.map((witness) => ({
-      id: `formal.witness.${slug(witness.name)}`,
+      id: `formal.witness.${slug(configuration.id)}.${slug(witness.name)}`,
       title: `witness ${witness.name} (${configuration.id})`,
       group: "formal",
       async run(context): Promise<CheckResult> {
@@ -128,7 +128,7 @@ function buildWitnessChecks(config: FormalConfig): Check[] {
 function buildMutantChecks(config: FormalConfig): Check[] {
   return config.configurations.flatMap((configuration) =>
     configuration.mutants.map((mutant) => ({
-      id: `formal.mutant.${slug(mutant.id)}`,
+      id: `formal.mutant.${slug(configuration.id)}.${slug(mutant.id)}`,
       title: `mutant ${mutant.id} (${mutant.invariant}, ${configuration.id})`,
       group: "formal",
       async run(context): Promise<CheckResult> {

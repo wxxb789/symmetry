@@ -227,9 +227,24 @@ export function loadFormalConfig(root: string): FormalConfig {
     : [parseConfiguration(record, "default")];
   if (configurations.length === 0) throw new Error("formal config.configs must be non-empty");
   const ids = new Set<string>();
+  const witnessNames = new Set<string>();
+  const mutantIds = new Set<string>();
+  const tracePaths = new Set<string>();
   for (const configuration of configurations) {
     if (ids.has(configuration.id)) throw new Error(`formal config.configs duplicate id ${configuration.id}`);
     ids.add(configuration.id);
+    for (const witness of configuration.witnesses) {
+      const scoped = `${configuration.id}:${witness.name}`;
+      if (witnessNames.has(scoped)) throw new Error(`formal config duplicate witness ${scoped}`);
+      witnessNames.add(scoped);
+      if (tracePaths.has(witness.trace)) throw new Error(`formal config duplicate witness trace ${witness.trace}`);
+      tracePaths.add(witness.trace);
+    }
+    for (const mutant of configuration.mutants) {
+      const scoped = `${configuration.id}:${mutant.id}`;
+      if (mutantIds.has(scoped)) throw new Error(`formal config duplicate mutant ${scoped}`);
+      mutantIds.add(scoped);
+    }
   }
   return {
     toolchain: {
@@ -447,6 +462,7 @@ export function auditMutantSource(
   source: string,
   invariants: readonly string[],
   mutants: readonly Pick<MutantConfig, "id" | "invariant" | "anchor" | "find">[],
+  options?: { readonly checkUnreferencedAnchors?: boolean },
 ): Array<{ reason: string; detail: string }> {
   const findings: Array<{ reason: string; detail: string }> = [];
   for (const invariant of invariants) {
@@ -503,6 +519,15 @@ export function auditMutantSource(
     }
     if (findLine >= nextDefinition) findings.push({ reason: "mutant_anchor_misplaced", detail: mutant.id });
   }
+  if (options?.checkUnreferencedAnchors ?? true) {
+    const configuredAnchors = new Set(mutants.map((mutant) => mutant.anchor.trim()));
+    for (const line of source.split(/\r?\n/)) {
+      const trimmed = line.trim();
+      if (/^\/\/\s*mutant:[A-Za-z0-9_-]+$/.test(trimmed) && !configuredAnchors.has(trimmed)) {
+        findings.push({ reason: "mutant_anchor_unreferenced", detail: trimmed });
+      }
+    }
+  }
   return findings;
 }
 
@@ -548,6 +573,28 @@ export function auditProductionNonVacuity(
     witnessCount,
   });
   if (discovery.length > 0) return { ok: false, reason: discovery[0] ?? "no_production_spec", detail: config.specsDir };
+  const configuredSafetySpecs = new Set(
+    config.configurations.map((configuration) => path.posix.join(config.specsDir, configuration.safetySpec)),
+  );
+  for (const specRel of specFiles) {
+    const specText = readFileSync(path.join(root, specRel), "utf8");
+    if (extractInvariants(specText).length > 0 && !configuredSafetySpecs.has(specRel)) {
+      return { ok: false, reason: "unconfigured_safety_spec", detail: specRel };
+    }
+  }
+  const tracesDir = path.join(root, config.specsDir, "traces");
+  if (existsSync(tracesDir)) {
+    const configuredTraces = new Set(
+      config.configurations.flatMap((configuration) => configuration.witnesses.map((witness) => witness.trace)),
+    );
+    for (const entry of readdirSync(tracesDir).sort()) {
+      if (!entry.endsWith(".itf.json")) continue;
+      const rel = path.posix.join(config.specsDir, "traces", entry);
+      if (!configuredTraces.has(rel)) {
+        return { ok: false, reason: "unconfigured_witness_trace", detail: rel };
+      }
+    }
+  }
   const details: string[] = [];
   for (const configuration of config.configurations) {
     const safetyRel = path.posix.join(config.specsDir, configuration.safetySpec);
