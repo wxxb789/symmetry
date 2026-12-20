@@ -321,16 +321,23 @@ export function auditRelease(repoRoot: string): ReleaseAuditResult {
     const pushDisabled = rawPush === false || text(rawPush).trim() === "false";
     const rawLoad = at(step, "with", "load");
     const loadEnabled = rawLoad === true || text(rawLoad).trim() === "true";
+    const rawOutputs = text(at(step, "with", "outputs"));
+    const pushesViaOutputs = /\btype=registry\b|\bpush=true\b/i.test(rawOutputs);
     check(
-      pushDisabled && loadEnabled,
-      `release.yml ${jobID}/${text(step.name) || "image"} must build locally (load: true, push: false) before layer scanning`,
+      jobID === "containers" && pushDisabled && loadEnabled && !pushesViaOutputs,
+      `release.yml ${jobID}/${text(step.name) || "image"} must build locally in containers (load: true, push: false, no registry outputs) before layer scanning`,
     );
+  }
+  for (const { jobID, step } of releaseSteps) {
+    if (jobID !== "containers" && /\bdocker\s+(?:image\s+)?push\b/.test(text(step.run))) {
+      check(false, `release.yml ${jobID} must not run docker push outside the scanned containers job`);
+    }
   }
   const containerSteps = jobSteps(at(release, "jobs", "containers"));
   const scanStepIndex = containerSteps.findIndex((step) => text(step.run).includes("bun run .harness/scan-image.ts"));
   const pushSteps = containerSteps
     .map((step, index) => ({ step, index }))
-    .filter(({ step }) => /\bdocker\s+push\b/.test(text(step.run)));
+    .filter(({ step }) => /\bdocker\s+(?:image\s+)?push\b/.test(text(step.run)));
   check(scanStepIndex >= 0, "release.yml containers job must scan built release image layers via .harness/scan-image.ts");
   if (scanStepIndex >= 0) {
     const scanStep = containerSteps[scanStepIndex];

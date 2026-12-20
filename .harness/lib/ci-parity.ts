@@ -295,7 +295,7 @@ export function verifyParsedReleaseFormalGate(workflow: unknown): string[] {
       (step) =>
         isRecord(step) &&
         ((typeof step.uses === "string" && step.uses.startsWith("docker/build-push-action")) ||
-          (typeof step.run === "string" && /\bdocker\s+push\b/.test(step.run))),
+          (typeof step.run === "string" && /\bdocker\s+(?:image\s+)?push\b/.test(step.run))),
     );
     if (pushesImage) imagePushJobs.push(jobName);
   }

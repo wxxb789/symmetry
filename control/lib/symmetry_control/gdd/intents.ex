@@ -323,14 +323,15 @@ defmodule SymmetryControl.Gdd.Intents do
   """
   @spec record_receipt(String.t(), map(), Credential.t()) ::
           {:ok, {:accepted | :replayed, map()}} | {:error, term()}
-  def record_receipt(action_key, body, %Credential{kind: :instance_token, instance_id: instance_id}) when is_map(body) do
+  def record_receipt(action_key, body, %Credential{kind: :instance_token, instance_id: instance_id} = credential)
+      when is_map(body) do
     state = Map.get(body, "state")
 
     with true <- is_binary(action_key) and body["action_key"] == action_key,
          true <- state in @settle_states,
          true <- is_map(body["remote_receipt"]),
          {:ok, task_uuid} <- Ecto.UUID.cast(body["task_id"] || "") do
-      Repo.transaction(fn -> record_receipt_tx(action_key, task_uuid, body, instance_id) end)
+      Repo.transaction(fn -> record_receipt_tx(action_key, task_uuid, body, instance_id, credential) end)
       |> notify_room_state(task_uuid)
     else
       false -> {:error, :invalid_receipt}
@@ -340,7 +341,7 @@ defmodule SymmetryControl.Gdd.Intents do
 
   def record_receipt(_action_key, _body, _credential), do: {:error, :unauthorized}
 
-  defp record_receipt_tx(action_key, task_uuid, body, instance_id) do
+  defp record_receipt_tx(action_key, task_uuid, body, instance_id, credential) do
     task = lock_receipt_task!(task_uuid)
     intent = lock_receipt_intent!(task_uuid, action_key)
     state = body["state"]
@@ -365,7 +366,7 @@ defmodule SymmetryControl.Gdd.Intents do
       intent.state in @admitted_states or
           (intent.state in ["unknown_needs_readback", "potentially_issued"] and
              state in ["succeeded", "already_issued", "failed", "aborted_before_send"]) ->
-        accept_receipt!(task, intent, state, remote_receipt, action_key)
+        accept_receipt!(task, intent, state, remote_receipt, action_key, credential)
 
       intent.state in @final_states ->
         if equivalent_final_receipt?(intent, state, remote_receipt) do
@@ -379,7 +380,7 @@ defmodule SymmetryControl.Gdd.Intents do
     end
   end
 
-  defp accept_receipt!(task, intent, state, remote_receipt, action_key) do
+  defp accept_receipt!(task, intent, state, remote_receipt, action_key, credential) do
     if task.mode_generation != intent.mode_generation or not authoritative_tuple_matches?(task, intent) do
       Repo.rollback(:ownership_lost)
     end
@@ -391,7 +392,8 @@ defmodule SymmetryControl.Gdd.Intents do
     # run/intent state after transient receipt transport loss before commit/ACK!).
     verify_admitted_run!(task, intent, intent.admitted_instance_id, intent.admitted_run_id,
       allow_terminal_state: allow_terminal_state,
-      fence: :admitted
+      fence: :admitted,
+      credential: credential
     )
 
     case ReceiptValidation.validate(intent.stage, state, intent.subject_commit_oid, remote_receipt) do

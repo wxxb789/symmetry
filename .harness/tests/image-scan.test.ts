@@ -356,3 +356,38 @@ test("must-fail: saved image layer scan decodes zstd layers and rejects truncate
     /missing referenced OCI manifest sha256:bbbb/,
   );
 });
+
+test("must-fail: saved image scan checks OCI layers alongside manifest.json, multi-level symlinks, hardlinks, and mid-stream truncated headers", () => {
+  const cleanLayer = buildTar([{ path: "app/bin/symmetry_control", data: "#!/bin/sh\n" }]);
+  const hiddenOciLayer = buildTar([{ path: "usr/bin/java", data: "ELF java\n" }]);
+  // Mixed Docker manifest.json (clean) + OCI index.json referencing a second platform layer with java
+  const mixed = buildTar([
+    { path: "manifest.json", data: JSON.stringify([{ Config: "cfg.json", Layers: ["blobs/sha256/clean"] }]) },
+    { path: "index.json", data: JSON.stringify({ manifests: [{ digest: "sha256:ocim" }] }) },
+    { path: "blobs/sha256/ocim", data: JSON.stringify({ layers: [{ digest: "sha256:dirty" }] }) },
+    { path: "blobs/sha256/clean", data: cleanLayer },
+    { path: "blobs/sha256/dirty", data: hiddenOciLayer },
+  ]);
+  assert.ok(inspectSavedImageTar(mixed).some((v) => v.kind === "java" && v.path.includes("usr/bin/java")));
+
+  // Multi-level relative symlink (../../blobs/...) and root-relative hardlink resolving layers
+  const linked = buildTar([
+    {
+      path: "manifest.json",
+      data: JSON.stringify([{ Config: "cfg.json", Layers: ["a/b/sym.tar", "c/hard.tar"] }]),
+    },
+    { path: "blobs/sha256/target", data: hiddenOciLayer },
+    { path: "a/b/sym.tar", typeflag: "2", linkname: "../../blobs/sha256/target" },
+    { path: "c/hard.tar", typeflag: "1", linkname: "blobs/sha256/target" },
+  ]);
+  assert.ok(inspectSavedImageTar(linked).some((v) => v.kind === "java" && v.path.includes("usr/bin/java")));
+
+  // Layer truncated partway through a second header (after one valid clean entry)
+  const oneEntry = concatBytes(
+    tarHeader("app/bin/symmetry_control", 4, "0"),
+    new TextEncoder().encode("#!/\n"),
+    new Uint8Array(508),
+    new Uint8Array(128).fill(0x41),
+  );
+  assert.throws(() => inspectImageTar(oneEntry), /truncated tar header/);
+});

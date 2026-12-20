@@ -150,8 +150,9 @@ jobs:
         with:
           context: .
           file: docker/control.Dockerfile
-          load: true
+          load: true # scanned before push; local docker exporter disables Buildx default provenance
           push: false
+          provenance: false
           tags: ${{ steps.version.outputs.control_tags }}
           labels: |
             org.opencontainers.image.source=https://github.com/${{ github.repository }}
@@ -165,8 +166,9 @@ jobs:
         with:
           context: .
           file: docker/daemon.Dockerfile
-          load: true
+          load: true # scanned before push; local docker exporter disables Buildx default provenance
           push: false
+          provenance: false
           tags: ${{ steps.version.outputs.daemon_tags }}
           build-args: |
             VERSION=${{ steps.version.outputs.version }}
@@ -184,8 +186,9 @@ jobs:
         with:
           context: .
           file: docker/solo.Dockerfile
-          load: true
+          load: true # scanned before push; local docker exporter disables Buildx default provenance
           push: false
+          provenance: false
           tags: ${{ steps.version.outputs.solo_tags }}
           labels: |
             org.opencontainers.image.source=https://github.com/${{ github.repository }}

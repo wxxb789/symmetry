@@ -219,7 +219,7 @@ test("must-fail: ci-parity rejects release.yml whose publish or containers no lo
   };
   extraShellPushJob.jobs.push_shell = {
     needs: [],
-    steps: [{ run: "docker push ghcr.io/wxxb789/symmetry-control:latest" }],
+    steps: [{ run: "docker image push ghcr.io/wxxb789/symmetry-control:latest" }],
   };
   const extraShellPushFindings = verifyWorkflowSet(
     { ...workflows, "release.yml": extraShellPushJob },

@@ -1,4 +1,5 @@
 import { closeSync, fstatSync, openSync, readSync } from "node:fs";
+import path from "node:path";
 import { gunzipSync, zstdDecompressSync } from "node:zlib";
 
 export type ImageToolchainKind = "java" | "quint";
@@ -246,6 +247,9 @@ function inspectTarSource(source: TarSource, options?: { prefix?: string; allowE
     }
     offset = dataStart + Math.ceil(size / 512) * 512;
   }
+  if (offset < source.totalBytes && offset + 512 > source.totalBytes) {
+    throw new Error("truncated tar header");
+  }
   if (entries === 0 && !options?.allowEmpty) {
     throw new Error("empty tar archive: expected at least one filesystem entry");
   }
@@ -301,14 +305,18 @@ function inspectSavedImageSource(source: TarSource): ImageToolchainViolation[] {
         layerLocations.set(entryPath, { dataStart, size });
       } else if ((header.typeflag === "1" || header.typeflag === "2") && linkTarget !== "") {
         const dir = entryPath.includes("/") ? entryPath.slice(0, entryPath.lastIndexOf("/")) : "";
-        const resolved =
+        const joined =
           header.typeflag === "2" && !linkTarget.startsWith("/") && dir !== ""
-            ? normalizePath(`${dir}/${linkTarget}`.replace(/[^/]+\/\.\.\//g, ""))
-            : linkTarget.replace(/^\/+/, "");
+            ? path.posix.normalize(`${dir}/${linkTarget}`)
+            : path.posix.normalize(linkTarget);
+        const resolved = normalizePath(joined).replace(/^\/+/, "");
         entryLinks.set(entryPath, resolved);
       }
     }
     offset = dataStart + Math.ceil(size / 512) * 512;
+  }
+  if (offset < source.totalBytes && offset + 512 > source.totalBytes) {
+    throw new Error("truncated outer tar header");
   }
 
   const resolveLocation = (targetPath: string): { dataStart: number; size: number } | undefined => {
@@ -333,7 +341,8 @@ function inspectSavedImageSource(source: TarSource): ImageToolchainViolation[] {
         }
       }
     }
-  } else if (ociIndexBytes !== null) {
+  }
+  if (ociIndexBytes !== null) {
     const index = JSON.parse(new TextDecoder().decode(ociIndexBytes)) as {
       manifests?: Array<{ digest?: string }>;
     };
@@ -377,7 +386,14 @@ function inspectSavedImageSource(source: TarSource): ImageToolchainViolation[] {
     if (raw.byteLength < 512) {
       throw new Error(`saved image layer ${layerPath} is truncated (${raw.byteLength} bytes)`);
     }
-    if (isZeroBlock(raw.subarray(0, 512))) return;
+    if (isZeroBlock(raw.subarray(0, 512))) {
+      for (let pos = 512; pos < raw.byteLength; pos += 512) {
+        if (!isZeroBlock(raw.subarray(pos, Math.min(pos + 512, raw.byteLength)))) {
+          throw new Error(`saved image layer ${layerPath} has non-zero trailing data after empty header`);
+        }
+      }
+      return;
+    }
     for (const v of inspectTarSource(
       {
         totalBytes: raw.byteLength,
