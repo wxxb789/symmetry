@@ -201,14 +201,7 @@ jobs:
         shell: bash
         env:
           VERSION: ${{ steps.version.outputs.version }}
-        run: |
-          set -euo pipefail
-          scratch="$(mktemp -d)"
-          trap 'rm -rf "$scratch"' EXIT
-          docker save -o "$scratch/control.tar" "${CONTROL_IMAGE}:${VERSION}"
-          docker save -o "$scratch/daemon.tar" "${DAEMON_IMAGE}:${VERSION}"
-          docker save -o "$scratch/solo.tar" "${SOLO_IMAGE}:${VERSION}"
-          bun run .harness/scan-image.ts "$scratch/control.tar" "$scratch/daemon.tar" "$scratch/solo.tar"
+        run: bun run .harness/scan-image.ts --images "${CONTROL_IMAGE}:${VERSION}" "${DAEMON_IMAGE}:${VERSION}" "${SOLO_IMAGE}:${VERSION}"
 
       - name: push verified release images
         if: github.event_name == 'push' && github.ref_type == 'tag'

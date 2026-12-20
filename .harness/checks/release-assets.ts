@@ -338,39 +338,24 @@ export function auditRelease(repoRoot: string): ReleaseAuditResult {
     }
   }
   const containerSteps = jobSteps(at(release, "jobs", "containers"));
-  const normalizeShellLines = (raw: string): string[] =>
-    raw
-      .replace(/\\\r?\n/g, " ")
-      .split(/\r?\n/)
-      .map((line) => line.replace(/(^|\s)#.*$/, "").trim())
-      .filter((line) => line.length > 0);
-  const scanStepIndex = containerSteps.findIndex((step) =>
-    normalizeShellLines(text(step.run)).some((line) => /^bun run \.harness\/scan-image\.ts\b/.test(line)),
-  );
+  const expectedScanCmd =
+    'bun run .harness/scan-image.ts --images "${CONTROL_IMAGE}:${VERSION}" "${DAEMON_IMAGE}:${VERSION}" "${SOLO_IMAGE}:${VERSION}"';
+  const scanStepIndex = containerSteps.findIndex((step) => text(step.run).trim() === expectedScanCmd);
   const pushSteps = containerSteps
     .map((step, index) => ({ step, index }))
     .filter(({ step }) => /\bdocker\s+(?:image\s+)?push\b/.test(text(step.run)));
-  check(scanStepIndex >= 0, "release.yml containers job must scan built release image layers via .harness/scan-image.ts");
+  check(
+    scanStepIndex >= 0,
+    `release.yml containers job must have a direct single-command scan step: ${expectedScanCmd}`,
+  );
   if (scanStepIndex >= 0) {
     const scanStep = containerSteps[scanStepIndex];
     check(at(scanStep, "if") === undefined, "release.yml layer scan step must run unconditionally (no if:)");
     check(at(scanStep, "continue-on-error") === undefined, "release.yml layer scan step must not set continue-on-error");
-    const scanLines = normalizeShellLines(text(scanStep?.run));
-    const scanExecBody = scanLines.join("\n");
-    for (const imageVar of ["CONTROL_IMAGE", "DAEMON_IMAGE", "SOLO_IMAGE"]) {
-      check(scanExecBody.includes(imageVar), `release.yml layer scan step must save and scan ${imageVar}`);
-    }
-    const scanCmdLine = scanLines.find((line) => /^bun run \.harness\/scan-image\.ts\b/.test(line)) ?? "";
-    const hasShellMeta = /[<>|;&`()]/.test(scanCmdLine);
-    check(!hasShellMeta, `release.yml layer scan invocation must be a plain command without shell redirection/chaining: ${scanCmdLine}`);
-    const scanArgs = scanCmdLine.split(/\s+/).slice(3);
-    for (const archive of ["control.tar", "daemon.tar", "solo.tar"]) {
-      check(
-        scanLines.some((line) => /\bdocker\s+save\b/.test(line) && line.includes(archive)) &&
-          scanArgs.some((arg) => /^"?\$scratch\/[a-z]+\.tar"?$/.test(arg) && arg.includes(archive)),
-        `release.yml layer scan step must pass ${archive} to .harness/scan-image.ts`,
-      );
-    }
+    check(
+      text(at(scanStep, "env", "VERSION")).includes("steps.version.outputs.version"),
+      "release.yml layer scan step must bind env.VERSION to steps.version.outputs.version",
+    );
   }
   check(pushSteps.length === 1, `release.yml containers job must have one verified image push step, found ${pushSteps.length}`);
   const pushStepIndex = pushSteps[0]?.index ?? -1;

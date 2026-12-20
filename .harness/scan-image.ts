@@ -1,6 +1,40 @@
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import { inspectSavedImageTarFile } from "./lib/image-scan.ts";
 
-const tarPaths = process.argv.slice(2);
+const args = process.argv.slice(2);
+if (args[0] === "--images") {
+  const images = args.slice(1);
+  if (images.length === 0) {
+    console.error("usage: bun run .harness/scan-image.ts --images <image:tag> [...]");
+    process.exit(2);
+  }
+  const scratch = mkdtempSync(path.join(tmpdir(), "symmetry-release-image-scan-"));
+  try {
+    for (let index = 0; index < images.length; index += 1) {
+      const image = images[index] ?? "";
+      const tarPath = path.join(scratch, `image-${index}.tar`);
+      execFileSync("docker", ["save", "-o", tarPath, image], { stdio: "inherit" });
+      const violations = inspectSavedImageTarFile(tarPath);
+      rmSync(tarPath, { force: true });
+      if (violations.length > 0) {
+        console.error(
+          `${image} contains forbidden runtime toolchain: ` +
+            violations.map((v) => `${v.kind} ${v.path} (${v.reason})`).join("; "),
+        );
+        process.exit(1);
+      }
+      console.log(`PASS: ${image} layers free of java/JVM and Quint`);
+    }
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
+  }
+  process.exit(0);
+}
+
+const tarPaths = args;
 if (tarPaths.length === 0) {
   console.error("usage: bun run .harness/scan-image.ts <saved-image.tar> [...]");
   process.exit(2);
