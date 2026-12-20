@@ -353,7 +353,7 @@ export function auditRelease(repoRoot: string): ReleaseAuditResult {
     check(at(scanStep, "if") === undefined, "release.yml layer scan step must run unconditionally (no if:)");
     check(at(scanStep, "continue-on-error") === undefined, "release.yml layer scan step must not set continue-on-error");
     check(
-      text(at(scanStep, "env", "VERSION")).includes("steps.version.outputs.version"),
+      text(at(scanStep, "env", "VERSION")).trim() === "${{ steps.version.outputs.version }}",
       "release.yml layer scan step must bind env.VERSION to steps.version.outputs.version",
     );
   }
@@ -366,7 +366,7 @@ export function auditRelease(repoRoot: string): ReleaseAuditResult {
   if (pushStepIndex >= 0) {
     const pushGate = text(at(containerSteps[pushStepIndex], "if"));
     check(
-      pushGate.includes("event_name == 'push'") && pushGate.includes("ref_type == 'tag'"),
+      pushGate.trim() === "github.event_name == 'push' && github.ref_type == 'tag'",
       `release.yml image push step must run only from a tag push, found if: ${pushGate}`,
     );
     check(

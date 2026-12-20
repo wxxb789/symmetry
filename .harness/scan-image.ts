@@ -12,6 +12,7 @@ if (args[0] === "--images") {
     process.exit(2);
   }
   const scratch = mkdtempSync(path.join(tmpdir(), "symmetry-release-image-scan-"));
+  let failed = false;
   try {
     for (let index = 0; index < images.length; index += 1) {
       const image = images[index] ?? "";
@@ -24,14 +25,15 @@ if (args[0] === "--images") {
           `${image} contains forbidden runtime toolchain: ` +
             violations.map((v) => `${v.kind} ${v.path} (${v.reason})`).join("; "),
         );
-        process.exit(1);
+        failed = true;
+        break;
       }
       console.log(`PASS: ${image} layers free of java/JVM and Quint`);
     }
   } finally {
     rmSync(scratch, { recursive: true, force: true });
   }
-  process.exit(0);
+  process.exit(failed ? 1 : 0);
 }
 
 const tarPaths = args;
