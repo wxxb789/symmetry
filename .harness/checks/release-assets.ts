@@ -317,12 +317,16 @@ export function auditRelease(repoRoot: string): ReleaseAuditResult {
   );
   const builtDockerfiles = imageBuilds.map(({ step }) => text(at(step, "with", "file")));
   for (const { jobID, step } of imageBuilds) {
-    const rawPush = at(step, "with", "push");
-    const pushDisabled = rawPush === false || text(rawPush).trim() === "false";
-    const rawLoad = at(step, "with", "load");
-    const loadEnabled = rawLoad === true || text(rawLoad).trim() === "true";
-    const rawOutputs = at(step, "with", "outputs");
-    const hasExplicitOutputs = rawOutputs !== undefined && rawOutputs !== null && String(rawOutputs).trim() !== "";
+    const withBlock = at(step, "with");
+    const withEntries = isRecord(withBlock) ? Object.entries(withBlock) : [];
+    const ciGet = (key: string): unknown => withEntries.find(([k]) => k.toLowerCase() === key)?.[1];
+    const rawPush = ciGet("push");
+    const pushDisabled = rawPush === false || text(rawPush).trim().toLowerCase() === "false";
+    const rawLoad = ciGet("load");
+    const loadEnabled = rawLoad === true || text(rawLoad).trim().toLowerCase() === "true";
+    const hasExplicitOutputs = withEntries.some(
+      ([k, v]) => k.toLowerCase() === "outputs" && v !== undefined && v !== null && String(v).trim() !== "",
+    );
     check(
       jobID === "containers" && pushDisabled && loadEnabled && !hasExplicitOutputs,
       `release.yml ${jobID}/${text(step.name) || "image"} must build locally in containers (load: true, push: false, no explicit outputs) before layer scanning`,
@@ -343,15 +347,21 @@ export function auditRelease(repoRoot: string): ReleaseAuditResult {
     const scanStep = containerSteps[scanStepIndex];
     check(at(scanStep, "if") === undefined, "release.yml layer scan step must run unconditionally (no if:)");
     check(at(scanStep, "continue-on-error") === undefined, "release.yml layer scan step must not set continue-on-error");
-    const scanRun = text(scanStep?.run);
+    const scanLines = text(scanStep?.run)
+      .replace(/\\\r?\n/g, " ")
+      .split(/\r?\n/)
+      .map((line) => line.replace(/(^|\s)#.*$/, "").trim())
+      .filter((line) => line.length > 0);
+    const scanExecBody = scanLines.join("\n");
     for (const imageVar of ["CONTROL_IMAGE", "DAEMON_IMAGE", "SOLO_IMAGE"]) {
-      check(scanRun.includes(imageVar), `release.yml layer scan step must save and scan ${imageVar}`);
+      check(scanExecBody.includes(imageVar), `release.yml layer scan step must save and scan ${imageVar}`);
     }
-    const scanCmdMatch = /bun run \.harness\/scan-image\.ts[^\r\n]*/.exec(scanRun);
-    const scanCmd = scanCmdMatch?.[0] ?? "";
+    const scanCmdLine = scanLines.find((line) => /^bun run \.harness\/scan-image\.ts\b/.test(line)) ?? "";
+    const scanArgs = scanCmdLine.split(/\s+/).slice(3);
     for (const archive of ["control.tar", "daemon.tar", "solo.tar"]) {
       check(
-        scanRun.includes(archive) && scanCmd.includes(archive),
+        scanLines.some((line) => /\bdocker\s+save\b/.test(line) && line.includes(archive)) &&
+          scanArgs.some((arg) => arg.includes(archive)),
         `release.yml layer scan step must pass ${archive} to .harness/scan-image.ts`,
       );
     }

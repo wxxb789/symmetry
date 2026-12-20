@@ -398,21 +398,55 @@ test("must-fail: saved image scan checks OCI layers alongside manifest.json, mul
       data: JSON.stringify({
         manifests: [
           { digest: "sha256:runnable" },
-          { digest: "sha256:attest", annotations: { "vnd.docker.reference.type": "attestation-manifest" } },
+          {
+            digest: "sha256:attest",
+            annotations: { "vnd.docker.reference.type": "attestation-manifest" },
+            platform: { architecture: "unknown", os: "unknown" },
+          },
         ],
       }),
     },
     { path: "blobs/sha256/runnable", data: JSON.stringify({ layers: [{ digest: "sha256:clean" }] }) },
+    { path: "blobs/sha256/clean", data: cleanLayer },
+  ]);
+  assert.deepEqual(inspectSavedImageTar(attestIndex), []);
+
+  // Contradictory attestation-manifest with a concrete runnable platform fails closed
+  const contradictoryAttest = buildTar([
     {
-      path: "blobs/sha256/attest",
+      path: "index.json",
       data: JSON.stringify({
-        layers: [{ digest: "sha256:intoto", mediaType: "application/vnd.in-toto+json" }],
+        manifests: [
+          { digest: "sha256:runnable" },
+          {
+            digest: "sha256:bad",
+            annotations: { "vnd.docker.reference.type": "attestation-manifest" },
+            platform: { architecture: "arm64", os: "linux" },
+          },
+        ],
+      }),
+    },
+    { path: "blobs/sha256/runnable", data: JSON.stringify({ layers: [{ digest: "sha256:clean" }] }) },
+    { path: "blobs/sha256/clean", data: cleanLayer },
+  ]);
+  assert.throws(() => inspectSavedImageTar(contradictoryAttest), /contradictory OCI attestation-manifest/);
+
+  // Independent in-toto layer skip inside a non-annotated manifest alongside a clean tar layer
+  const intotoLayerIndex = buildTar([
+    { path: "index.json", data: JSON.stringify({ manifests: [{ digest: "sha256:m1" }] }) },
+    {
+      path: "blobs/sha256/m1",
+      data: JSON.stringify({
+        layers: [
+          { digest: "sha256:clean" },
+          { digest: "sha256:intoto", mediaType: "application/vnd.in-toto+json" },
+        ],
       }),
     },
     { path: "blobs/sha256/clean", data: cleanLayer },
     { path: "blobs/sha256/intoto", data: '{"_type":"https://in-toto.io/Statement/v0.1"}\n' },
   ]);
-  assert.deepEqual(inspectSavedImageTar(attestIndex), []);
+  assert.deepEqual(inspectSavedImageTar(intotoLayerIndex), []);
 
   // Compressed layer with 512-byte zero header followed by non-zero trailing data fails closed
   const corruptZeroHeader = concatBytes(new Uint8Array(512), new Uint8Array(512).fill(0x55));

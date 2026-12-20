@@ -351,6 +351,18 @@ function inspectSavedImageSource(source: TarSource): ImageToolchainViolation[] {
       }>;
     };
     const seenDigests = new Set<string>();
+    const isAttestationDescriptor = (desc: {
+      annotations?: Record<string, unknown>;
+      platform?: { architecture?: string; os?: string };
+    } | undefined): boolean => {
+      if (desc?.annotations?.["vnd.docker.reference.type"] !== "attestation-manifest") return false;
+      const arch = desc.platform?.architecture;
+      const os = desc.platform?.os;
+      if (arch === "unknown" && os === "unknown") return true;
+      throw new Error(
+        `contradictory OCI attestation-manifest descriptor with runnable platform ${String(os)}/${String(arch)}`,
+      );
+    };
     const visitManifest = (digest: string): void => {
       if (seenDigests.has(digest)) return;
       seenDigests.add(digest);
@@ -368,8 +380,7 @@ function inspectSavedImageSource(source: TarSource): ImageToolchainViolation[] {
       };
       if (Array.isArray(doc.manifests)) {
         for (const child of doc.manifests) {
-          const refType = child?.annotations?.["vnd.docker.reference.type"];
-          if (refType === "attestation-manifest") continue;
+          if (isAttestationDescriptor(child)) continue;
           if (typeof child?.digest === "string") visitManifest(child.digest);
         }
       }
@@ -386,8 +397,7 @@ function inspectSavedImageSource(source: TarSource): ImageToolchainViolation[] {
       }
     };
     for (const entry of index.manifests ?? []) {
-      const refType = entry?.annotations?.["vnd.docker.reference.type"];
-      if (refType === "attestation-manifest") continue;
+      if (isAttestationDescriptor(entry)) continue;
       if (typeof entry?.digest === "string") visitManifest(entry.digest);
     }
   }
