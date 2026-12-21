@@ -18,16 +18,24 @@ const (
 )
 
 // verifyWALIntegrity parses an existing `-wal` file against the official SQLite
-// WAL binary format (https://sqlite.org/walformat.html) and fails closed if a
-// non-empty `-wal` has a corrupt header, invalid page size, partial/truncated
-// frame, or checksum mismatch within the active salt epoch.
+// WAL binary format (https://sqlite.org/fileformat2.html#walformat) and fails
+// closed if a non-empty `-wal` has a corrupt header, invalid page size,
+// partial/truncated frame, or ANY frame whose salt/checksum does not form an
+// unbroken current-epoch WAL chain.
 //
 // Why this is required: SQLite's own WAL recovery intentionally ignores a
 // corrupt WAL header or stops silently at the first invalid frame, treating the
 // remaining frames as absent. If pending worktree releases or locks sat in a
 // corrupt/truncated `-wal`, SQLite's query view would report 0 rows and
-// `PRAGMA quick_check` would return `ok`! Failing closed here ensures corrupt
-// WAL bytes can never masquerade as a drained daemon.
+// `PRAGMA quick_check` would return `ok`!
+//
+// Likewise, if SQLite has un-truncated older-checkpoint suffix frames after a
+// WAL reset (salt mismatch on trailing frames), no offline header-only parser
+// can mathematically distinguish a legitimate prior-epoch suffix from a
+// corrupted final commit frame whose salt was clobbered — so this verifier
+// fails closed on ANY salt-mismatched frame and directs the operator to
+// checkpoint/truncate (e.g., via `PRAGMA wal_checkpoint(TRUNCATE)` after
+// verifying `enrollment.scope`) before re-attesting.
 func verifyWALIntegrity(walPath string) error {
 	f, err := os.Open(walPath)
 	if err != nil {
@@ -94,9 +102,6 @@ func verifyWALIntegrity(walPath string) error {
 	frameHdr := make([]byte, walFrameHeaderSize)
 	pageBuf := make([]byte, pageSize)
 	s0, s1 := calcCk1, calcCk2
-	sawOlderSalt := false
-	var olderSalt1, olderSalt2 uint32
-	var olderS0, olderS1 uint32
 
 	for idx := int64(0); idx < numFrames; idx++ {
 		if _, err := io.ReadFull(r, frameHdr); err != nil {
@@ -109,52 +114,7 @@ func verifyWALIntegrity(walPath string) error {
 		frameSalt1 := binary.BigEndian.Uint32(frameHdr[8:12])
 		frameSalt2 := binary.BigEndian.Uint32(frameHdr[12:16])
 		if frameSalt1 != salt1 || frameSalt2 != salt2 {
-			// SQLite reuses WAL file space across checkpoint cycles without
-			// shrinking the file: once a frame has a prior checkpoint's salt,
-			// every remaining frame from the prior cycle shares that prior
-			// epoch's salt (with salt1 strictly less than current salt1 —
-			// SQLite increments salt1 by 1 on each reset — or wraparound) and
-			// maintains an unbroken cumulative checksum chain from the first
-			// older-epoch frame onward. A corrupted frame in the current
-			// commit whose salt bytes were overwritten will have an arbitrary
-			// salt/checksum mismatch and fail closed here instead of silently
-			// truncating the active WAL!
-			pageNo := binary.BigEndian.Uint32(frameHdr[0:4])
-			if pageNo == 0 {
-				return fmt.Errorf("wal trailing frame %d has invalid page number 0", idx)
-			}
-			frameCk1 := binary.BigEndian.Uint32(frameHdr[16:20])
-			frameCk2 := binary.BigEndian.Uint32(frameHdr[20:24])
-			if !sawOlderSalt {
-				// A legitimate prior checkpoint cycle has salt1 == current salt1 - 1
-				// (or a prior increment) and non-zero salt. Any frame that disagrees
-				// with the previous checkpoint salt1 (e.g. bit-flipped current frame)
-				// fails closed immediately.
-				if frameSalt1 != salt1-1 {
-					return fmt.Errorf("wal frame %d salt mismatch (got %08x/%08x, active %08x/%08x): cannot prove clean checkpoint boundary", idx, frameSalt1, frameSalt2, salt1, salt2)
-				}
-				sawOlderSalt = true
-				olderSalt1 = frameSalt1
-				olderSalt2 = frameSalt2
-				// Seed the older epoch's running checksum with the first older frame's
-				// recorded cumulative checksum so every subsequent older-epoch frame
-				// must form a cryptographically consistent chain.
-				olderS0 = frameCk1
-				olderS1 = frameCk2
-				continue
-			}
-			if frameSalt1 != olderSalt1 || frameSalt2 != olderSalt2 {
-				return fmt.Errorf("wal trailing frame %d salt changed within older suffix (%08x/%08x -> %08x/%08x)", idx, olderSalt1, olderSalt2, frameSalt1, frameSalt2)
-			}
-			olderS0, olderS1 = walChecksumBytes(bigEndianChecksum, frameHdr[0:8], olderS0, olderS1)
-			olderS0, olderS1 = walChecksumBytes(bigEndianChecksum, pageBuf, olderS0, olderS1)
-			if olderS0 != frameCk1 || olderS1 != frameCk2 {
-				return fmt.Errorf("wal trailing frame %d checksum mismatch within older suffix", idx)
-			}
-			continue
-		}
-		if sawOlderSalt {
-			return fmt.Errorf("wal frame %d re-entered current salt epoch after older/invalid salt frame", idx)
+			return fmt.Errorf("wal frame %d salt mismatch (got %08x/%08x, active %08x/%08x): cannot prove trailing WAL frames are inert without truncating WAL", idx, frameSalt1, frameSalt2, salt1, salt2)
 		}
 
 		pageNo := binary.BigEndian.Uint32(frameHdr[0:4])

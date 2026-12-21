@@ -63,7 +63,7 @@ async function main(): Promise<void> {
 
   try {
     const { bridgeBin, bridgeCommit, imageIds } = await ensureBuiltImages(tempRoot, skipBuild);
-    await topo.startInfra();
+    await topo.startInfra(imageIds.bridgeControl);
 
     // =========================================================================
     // STAGE 1: Legacy baseline (`73070bd7`) with 3 real daemons + PG18 + WAL

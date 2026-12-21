@@ -384,10 +384,10 @@ export class RehearsalTopology {
     return Object.entries(envs).flatMap(([k, v]) => ["-e", `${k}=${v}`]);
   }
 
-  async startInfra(): Promise<void> {
+  async startInfra(bridgeControlImage: string = BRIDGE_CONTROL_IMAGE): Promise<void> {
     const baseBundle = await runChecked(
       "docker",
-      ["run", "--rm", "--entrypoint", "cat", BRIDGE_CONTROL_IMAGE, "/etc/ssl/certs/ca-certificates.crt"],
+      ["run", "--rm", "--entrypoint", "cat", bridgeControlImage, "/etc/ssl/certs/ca-certificates.crt"],
       { timeoutMs: 120_000 },
     );
     ensureE2eCerts(this.certDir, baseBundle.stdout);

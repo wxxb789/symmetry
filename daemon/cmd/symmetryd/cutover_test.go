@@ -130,8 +130,7 @@ func TestCutoverCLIAttestAndGateRoundTrip(t *testing.T) {
 		t.Fatalf("cutover gate failed: %v\nstdout=%s", err, stdout.String())
 	}
 
-	// Re-verifying with --prior-verdict WITHOUT live Control fetch must fail closed by default
-	// (unless --allow-offline-prior-recheck is passed without --out for non-authorizing diagnostics).
+	// Re-verifying with --prior-verdict WITHOUT live Control fetch must ALWAYS fail closed.
 	stdout.Reset()
 	err = run([]string{
 		"cutover", "gate",
@@ -143,53 +142,6 @@ func TestCutoverCLIAttestAndGateRoundTrip(t *testing.T) {
 	}, &stdout, &stderr)
 	if err == nil || !strings.Contains(err.Error(), "requires live Control inventory fetch") {
 		t.Fatalf("expected --prior-verdict without live Control fetch to fail closed, got %v", err)
-	}
-
-	// Explicit offline diagnostic recheck passes without --out, but still refuses --out authorization.
-	stdout.Reset()
-	if err := run([]string{
-		"cutover", "gate",
-		"--inventory", invFile,
-		"--attestation", attFile,
-		"--control", controlURL,
-		"--prior-verdict", verdictFile,
-		"--allow-offline-prior-recheck",
-		"--live-reverify",
-	}, &stdout, &stderr); err != nil {
-		t.Fatalf("offline diagnostic recheck failed: %v\nstdout=%s", err, stdout.String())
-	}
-	stdout.Reset()
-	err = run([]string{
-		"cutover", "gate",
-		"--inventory", invFile,
-		"--attestation", attFile,
-		"--control", controlURL,
-		"--prior-verdict", verdictFile,
-		"--allow-offline-prior-recheck",
-		"--live-reverify",
-		"--out", filepath.Join(dir, "offline-out.json"),
-	}, &stdout, &stderr)
-	if err == nil || !strings.Contains(err.Error(), "cannot write an authorizing --out verdict") {
-		t.Fatalf("expected --allow-offline-prior-recheck with --out to fail closed, got %v", err)
-	}
-
-	// Mutating inventory revision between readiness and cutover fails closed.
-	inv.Revision = strings.Repeat("e", 64)
-	invRaw, _ = json.MarshalIndent(inv, "", "  ")
-	if err := os.WriteFile(invFile, invRaw, 0o600); err != nil {
-		t.Fatalf("rewrite inventory: %v", err)
-	}
-	stdout.Reset()
-	err = run([]string{
-		"cutover", "gate",
-		"--inventory", invFile,
-		"--attestation", attFile,
-		"--control", controlURL,
-		"--prior-verdict", verdictFile,
-		"--allow-offline-prior-recheck",
-	}, &stdout, &stderr)
-	if err == nil || !strings.Contains(err.Error(), "prior_verdict_control_revision_changed") {
-		t.Fatalf("expected prior_verdict_control_revision_changed failure, got err=%v stdout=%s", err, stdout.String())
 	}
 
 	// Stray positional arguments must fail closed instead of silently dropping trailing flags.
@@ -262,6 +214,22 @@ func TestCutoverCLIAttestAndGateRoundTrip(t *testing.T) {
 	}, &stdout, &stderr); err != nil {
 		t.Fatalf("live Control gate should pass while drain active: %v\nstdout=%s", err, stdout.String())
 	}
+	// Mutating Control's live inventory revision between readiness and cutover MUST fail closed.
+	inv.Revision = strings.Repeat("e", 64)
+	stdout.Reset()
+	err = run([]string{
+		"cutover", "gate",
+		"--control", controlURL,
+		"--inventory-url", srv.URL,
+		"--control-cookie", "sym_sess=tok",
+		"--attestations-dir", filepath.Join(dir, "attestations"),
+		"--prior-verdict", verdictFile,
+		"--live-reverify",
+	}, &stdout, &stderr)
+	if err == nil || !strings.Contains(err.Error(), "prior_verdict_control_revision_changed") {
+		t.Fatalf("expected prior_verdict_control_revision_changed via live Control fetch, got err=%v stdout=%s", err, stdout.String())
+	}
+	inv.Revision = strings.Repeat("f", 64)
 	drainActive = false
 	stdout.Reset()
 	if err := run([]string{

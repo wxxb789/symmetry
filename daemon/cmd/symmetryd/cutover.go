@@ -19,7 +19,7 @@ import (
 
 // runCutover handles read-only daemon cutover attestation and fail-closed fleet gate subcommands:
 //   - `symmetryd cutover attest --drain-id UUID [--state PATH] [--control URL] [--out FILE]`
-//   - `symmetryd cutover gate [--inventory FILE] [--control URL] [--control-cookie COOKIE] [--inventory-url URL] [--attestation FILE]... [--attestations-dir DIR] [--prior-verdict FILE] [--allow-offline-prior-recheck] [--live-reverify] [--out FILE]`
+//   - `symmetryd cutover gate [--inventory FILE] [--control URL] [--control-cookie COOKIE] [--inventory-url URL] [--attestation FILE]... [--attestations-dir DIR] [--prior-verdict FILE] [--live-reverify] [--out FILE]`
 //
 // Neither command ever opens a write transaction on state.db. `cutover attest` is strictly offline;
 // `cutover gate` reads `--inventory` offline or fetches live `/api/v2/cutover/inventory` via
@@ -90,7 +90,6 @@ func runCutoverGate(ctx context.Context, args []string, stdout io.Writer) error 
 	controlURL := flags.String("control", "", "optional expected Control base URL")
 	inventoryControlURL := flags.String("inventory-url", "", "optional Control base URL to fetch /api/v2/cutover/inventory from (defaults to --control)")
 	priorVerdictPath := flags.String("prior-verdict", "", "optional prior passing gate verdict JSON file to re-verify")
-	allowOfflinePriorRecheck := flags.Bool("allow-offline-prior-recheck", false, "permit offline --inventory recheck with --prior-verdict (diagnostic only; refuses --out authorization)")
 	liveReverify := flags.Bool("live-reverify", false, "re-run read-only attestation against each recorded state_path")
 	liveControlCookie := flags.String("control-cookie", "", "optional operator session Cookie header (e.g. __Host-sym_sess=...) to fetch fresh /api/v2/cutover/inventory from --control")
 	outPath := flags.String("out", "", "optional file path to write JSON gate verdict")
@@ -135,12 +134,7 @@ func runCutoverGate(ctx context.Context, args []string, stdout io.Writer) error 
 			return errors.New("cutover gate requires --control <url> when --prior-verdict is supplied")
 		}
 		if trimmedCookie == "" {
-			if !*allowOfflinePriorRecheck {
-				return errors.New("cutover gate with --prior-verdict requires live Control inventory fetch via --control-cookie / SYMMETRY_CUTOVER_COOKIE (or explicit --allow-offline-prior-recheck for non-authorizing diagnostics)")
-			}
-			if strings.TrimSpace(*outPath) != "" {
-				return errors.New("cutover gate --allow-offline-prior-recheck cannot write an authorizing --out verdict without live Control verification")
-			}
+			return errors.New("cutover gate with --prior-verdict requires live Control inventory fetch via --control-cookie / SYMMETRY_CUTOVER_COOKIE")
 		}
 	}
 
@@ -256,10 +250,22 @@ func canonicalPathKey(p string) string {
 	if resolved, err := filepath.EvalSymlinks(abs); err == nil && resolved != "" {
 		return filepath.Clean(resolved)
 	}
-	if dirResolved, err := filepath.EvalSymlinks(filepath.Dir(abs)); err == nil && dirResolved != "" {
-		return filepath.Clean(filepath.Join(dirResolved, filepath.Base(abs)))
+	// Walk up to the deepest existing ancestor so non-existent nested paths
+	// beneath a symlinked directory still resolve to the real target tree.
+	var tail []string
+	cur := abs
+	for {
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return filepath.Clean(abs)
+		}
+		tail = append([]string{filepath.Base(cur)}, tail...)
+		cur = parent
+		if resolved, err := filepath.EvalSymlinks(cur); err == nil && resolved != "" {
+			parts := append([]string{resolved}, tail...)
+			return filepath.Clean(filepath.Join(parts...))
+		}
 	}
-	return filepath.Clean(abs)
 }
 
 func ensureSafeOutputPath(outPath string, protected []string, protectedDirs ...string) error {

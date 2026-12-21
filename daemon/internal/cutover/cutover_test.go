@@ -900,8 +900,14 @@ VALUES ('` + testWorktreeID + `', '` + testRunID + `', 'sess-corrupt', 'launch-c
 	saltCorruptDir := t.TempDir()
 	saltCorruptDB := seedCleanStateDB(t, saltCorruptDir, testInstance1, testControlURL)
 	saltCorruptWAL := append([]byte(nil), walBytes...)
-	// Frame 0 starts at byte 32; salt1 is at bytes 8..12 of frame header (offset 40..44).
-	saltCorruptWAL[40] ^= 0x55
+	// Specifically set frame 0's salt1 to exact `header.salt1 - 1` while keeping salt2 unchanged
+	// to verify even an exact adjacent-epoch salt collision fails closed on trailing WAL frames.
+	hdrSalt1 := uint32(saltCorruptWAL[16])<<24 | uint32(saltCorruptWAL[17])<<16 | uint32(saltCorruptWAL[18])<<8 | uint32(saltCorruptWAL[19])
+	adjSalt1 := hdrSalt1 - 1
+	saltCorruptWAL[40] = byte(adjSalt1 >> 24)
+	saltCorruptWAL[41] = byte(adjSalt1 >> 16)
+	saltCorruptWAL[42] = byte(adjSalt1 >> 8)
+	saltCorruptWAL[43] = byte(adjSalt1)
 	if err := os.WriteFile(saltCorruptDB+"-wal", saltCorruptWAL, 0o600); err != nil {
 		t.Fatalf("write salt-corrupt wal: %v", err)
 	}
