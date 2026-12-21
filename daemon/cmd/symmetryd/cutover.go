@@ -62,7 +62,8 @@ func runCutoverAttest(ctx context.Context, args []string, stdout io.Writer) erro
 		}
 		resolvedPath = loaded.StatePath
 	}
-	if err := ensureSafeOutputPath(*outPath, protectedStatePaths(resolvedPath)); err != nil {
+	safeOutPath, err := resolveSafeOutputPath(*outPath, protectedStatePaths(resolvedPath))
+	if err != nil {
 		return err
 	}
 
@@ -74,7 +75,7 @@ func runCutoverAttest(ctx context.Context, args []string, stdout io.Writer) erro
 	if err != nil {
 		return err
 	}
-	if err := emitCutoverJSON(att, *outPath, att.Passed, stdout); err != nil {
+	if err := emitCutoverJSON(att, safeOutPath, att.Passed, stdout); err != nil {
 		return err
 	}
 	if !att.Passed {
@@ -150,12 +151,14 @@ func runCutoverGate(ctx context.Context, args []string, stdout io.Writer) error 
 		protectedInputs = append(protectedInputs, trimmed)
 	}
 	protectedInputs = append(protectedInputs, discoveredAttFiles...)
-	if err := ensureSafeOutputPath(*outPath, protectedInputs, strings.TrimSpace(*attestationsDir)); err != nil {
+	safeOutPath, err := resolveSafeOutputPath(*outPath, protectedInputs, strings.TrimSpace(*attestationsDir))
+	if err != nil {
 		return err
 	}
 
 	var inv *cutover.ControlInventory
-	if trimmedCookie != "" && trimmedFetchURL != "" {
+	liveControlFetch := trimmedCookie != "" && trimmedFetchURL != ""
+	if liveControlFetch {
 		inv, err = fetchLiveControlInventory(ctx, trimmedFetchURL, trimmedCookie)
 		if err != nil {
 			return err
@@ -178,7 +181,8 @@ func runCutoverGate(ctx context.Context, args []string, stdout io.Writer) error 
 			protectedInputs = append(protectedInputs, att.DBMetadata.ResidentLockPath)
 		}
 	}
-	if err := ensureSafeOutputPath(*outPath, protectedInputs, strings.TrimSpace(*attestationsDir)); err != nil {
+	safeOutPath, err = resolveSafeOutputPath(*outPath, protectedInputs, strings.TrimSpace(*attestationsDir))
+	if err != nil {
 		return err
 	}
 	var prior *cutover.GateVerdict
@@ -196,7 +200,26 @@ func runCutoverGate(ctx context.Context, args []string, stdout io.Writer) error 
 		PriorVerdict:       prior,
 		LiveReverify:       *liveReverify,
 	})
-	if err := emitCutoverJSON(verdict, *outPath, verdict.Passed, stdout); err != nil {
+	// When evaluating against live Control, re-fetch Control inventory AFTER all
+	// daemon receipts and `--live-reverify` checks finish: if Control exited drain
+	// or mutated inventory revision mid-gate, refuse to publish a passing verdict!
+	if liveControlFetch && verdict.Passed {
+		postInv, postErr := fetchLiveControlInventory(ctx, trimmedFetchURL, trimmedCookie)
+		if postErr != nil {
+			return fmt.Errorf("post-evaluation live Control recheck failed (refusing to authorize cutover): %w", postErr)
+		}
+		if postInv.Drain.State != "draining" ||
+			postInv.DrainID != inv.DrainID ||
+			postInv.DrainEpoch != inv.DrainEpoch ||
+			postInv.Revision != inv.Revision ||
+			!postInv.ControlDrained {
+			return fmt.Errorf(
+				"Control drain or inventory changed during cutover gate evaluation (drain_id %s->%s, epoch %d->%d, revision %s->%s, drained=%v): refusing to authorize cutover",
+				inv.DrainID, postInv.DrainID, inv.DrainEpoch, postInv.DrainEpoch, inv.Revision, postInv.Revision, postInv.ControlDrained,
+			)
+		}
+	}
+	if err := emitCutoverJSON(verdict, safeOutPath, verdict.Passed, stdout); err != nil {
 		return err
 	}
 	if !verdict.Passed {
@@ -243,45 +266,69 @@ func protectedStatePaths(statePath string) []string {
 }
 
 func canonicalPathKey(p string) string {
-	abs, err := filepath.Abs(strings.TrimSpace(p))
-	if err != nil {
-		return filepath.Clean(strings.TrimSpace(p))
+	trimmed := strings.TrimSpace(p)
+	if trimmed == "" {
+		return ""
 	}
-	if resolved, err := filepath.EvalSymlinks(abs); err == nil && resolved != "" {
+	// Resolve symlinks component-by-component BEFORE collapsing `..` so paths like
+	// `/safe/hop/../verdict.json` (where `/safe/hop` -> `/evidence/attestations/sub`)
+	// resolve identically to the OS kernel instead of lexically collapsing `hop/..`.
+	raw := trimmed
+	if !filepath.IsAbs(raw) {
+		if wd, err := os.Getwd(); err == nil {
+			raw = wd + string(os.PathSeparator) + raw
+		}
+	}
+	if resolved, err := filepath.EvalSymlinks(raw); err == nil && resolved != "" {
 		return filepath.Clean(resolved)
 	}
-	// Walk up to the deepest existing ancestor so non-existent nested paths
-	// beneath a symlinked directory still resolve to the real target tree.
-	var tail []string
-	cur := abs
-	for {
-		parent := filepath.Dir(cur)
-		if parent == cur {
-			return filepath.Clean(abs)
+	vol := filepath.VolumeName(raw)
+	rest := strings.TrimPrefix(raw, vol)
+	parts := strings.FieldsFunc(rest, func(r rune) bool {
+		return r == '/' || r == '\\'
+	})
+	cur := vol + string(os.PathSeparator)
+	if resolved, err := filepath.EvalSymlinks(cur); err == nil && resolved != "" {
+		cur = resolved
+	}
+	for _, part := range parts {
+		if part == "." || part == "" {
+			continue
 		}
-		tail = append([]string{filepath.Base(cur)}, tail...)
-		cur = parent
-		if resolved, err := filepath.EvalSymlinks(cur); err == nil && resolved != "" {
-			parts := append([]string{resolved}, tail...)
-			return filepath.Clean(filepath.Join(parts...))
+		if part == ".." {
+			cur = filepath.Dir(cur)
+			if resolved, err := filepath.EvalSymlinks(cur); err == nil && resolved != "" {
+				cur = resolved
+			}
+			continue
+		}
+		next := filepath.Join(cur, part)
+		if resolved, err := filepath.EvalSymlinks(next); err == nil && resolved != "" {
+			cur = resolved
+		} else {
+			cur = next
 		}
 	}
+	return filepath.Clean(cur)
 }
 
-func ensureSafeOutputPath(outPath string, protected []string, protectedDirs ...string) error {
+func resolveSafeOutputPath(outPath string, protected []string, protectedDirs ...string) (string, error) {
 	trimmed := strings.TrimSpace(outPath)
 	if trimmed == "" {
-		return nil
+		return "", nil
+	}
+	if linfo, lerr := os.Lstat(trimmed); lerr == nil && linfo.Mode()&os.ModeSymlink != 0 {
+		return "", fmt.Errorf("--out %q refuses to write through symlink", trimmed)
 	}
 	outKey := canonicalPathKey(trimmed)
-	outInfo, outStatErr := os.Stat(trimmed)
+	outInfo, outStatErr := os.Stat(outKey)
 	for _, dir := range protectedDirs {
 		if strings.TrimSpace(dir) == "" {
 			continue
 		}
 		dirKey := canonicalPathKey(dir)
 		if outKey == dirKey || isPathWithinDir(outKey, dirKey) {
-			return fmt.Errorf("--out %q refuses to write inside protected attestations directory %q", trimmed, dir)
+			return "", fmt.Errorf("--out %q refuses to write inside protected attestations directory %q", trimmed, dir)
 		}
 	}
 	for _, p := range protected {
@@ -289,15 +336,15 @@ func ensureSafeOutputPath(outPath string, protected []string, protectedDirs ...s
 			continue
 		}
 		if canonicalPathKey(p) == outKey {
-			return fmt.Errorf("--out %q refuses to overwrite protected evidence/input path %q", trimmed, p)
+			return "", fmt.Errorf("--out %q refuses to overwrite protected evidence/input path %q", trimmed, p)
 		}
 		if outStatErr == nil {
 			if pInfo, pErr := os.Stat(p); pErr == nil && os.SameFile(outInfo, pInfo) {
-				return fmt.Errorf("--out %q refuses to overwrite protected evidence/input path %q", trimmed, p)
+				return "", fmt.Errorf("--out %q refuses to overwrite protected evidence/input path %q", trimmed, p)
 			}
 		}
 	}
-	return nil
+	return outKey, nil
 }
 
 func isPathWithinDir(candidate, dir string) bool {

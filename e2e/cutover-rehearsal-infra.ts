@@ -114,25 +114,22 @@ export function instHeaders(token: string): Record<string, string> {
   };
 }
 
-async function dockerImageExists(image: string): Promise<boolean> {
-  const res = await runCommand("docker", ["image", "inspect", image], { timeoutMs: 30_000 });
-  return res.code === 0;
+async function inspectImageWithCommitLabel(image: string, expectedCommit: string): Promise<string | null> {
+  const res = await runCommand(
+    "docker",
+    ["image", "inspect", "--format", '{{.Id}}|{{index .Config.Labels "dev.symmetry.rehearsal.commit"}}', image],
+    { timeoutMs: 30_000 },
+  );
+  if (res.code !== 0) return null;
+  const [id, label] = res.stdout.trim().split("|");
+  if (!id || label !== expectedCommit) return null;
+  return id;
 }
 
-async function dockerImageLabel(image: string, label: string): Promise<string> {
-  const res = await runCommand("docker", ["image", "inspect", "--format", `{{index .Config.Labels "${label}"}}`, image], { timeoutMs: 30_000 });
-  return res.code === 0 ? res.stdout.trim() : "";
-}
-
-async function dockerImageId(image: string): Promise<string> {
-  const res = await runChecked("docker", ["image", "inspect", "--format", "{{.Id}}", image], { timeoutMs: 30_000 });
-  return res.stdout.trim();
-}
-
-async function imageMatchesCommit(image: string, expectedCommit: string): Promise<boolean> {
-  if (!(await dockerImageExists(image))) return false;
-  const label = await dockerImageLabel(image, "dev.symmetry.rehearsal.commit");
-  return label === expectedCommit;
+async function requireImageIdForCommit(image: string, expectedCommit: string): Promise<string> {
+  const id = await inspectImageWithCommitLabel(image, expectedCommit);
+  check(id !== null, `docker image ${image} does not carry expected commit label ${expectedCommit}`);
+  return id;
 }
 
 export async function currentBridgeCommit(): Promise<string> {
@@ -251,12 +248,12 @@ export async function ensureBuiltImages(tempRoot: string, skipBuild: boolean): P
   const bridgeLabel = allowDirty ? `${bridgeCommit}-dirty-${Date.now()}` : bridgeCommit;
   const combinedLabel = `${bridgeLabel}+${CANDIDATE_COMMIT}`;
 
-  const needLegacyControl = !skipBuild || !(await imageMatchesCommit(LEGACY_CONTROL_IMAGE, LEGACY_COMMIT));
-  const needLegacyDaemon = !skipBuild || !(await imageMatchesCommit(LEGACY_DAEMON_IMAGE, LEGACY_COMMIT));
-  const needBridgeControl = allowDirty || !skipBuild || !(await imageMatchesCommit(bridgeControlTag, bridgeLabel));
-  const needBridgeDaemon = allowDirty || !skipBuild || !(await imageMatchesCommit(bridgeDaemonTag, bridgeLabel));
-  const needCandidateControl = !skipBuild || !(await imageMatchesCommit(CANDIDATE_CONTROL_IMAGE, CANDIDATE_COMMIT));
-  const needCombinedCandidate = allowDirty || !skipBuild || !(await imageMatchesCommit(combinedCandidateTag, combinedLabel));
+  const needLegacyControl = !skipBuild || (await inspectImageWithCommitLabel(LEGACY_CONTROL_IMAGE, LEGACY_COMMIT)) === null;
+  const needLegacyDaemon = !skipBuild || (await inspectImageWithCommitLabel(LEGACY_DAEMON_IMAGE, LEGACY_COMMIT)) === null;
+  const needBridgeControl = allowDirty || !skipBuild || (await inspectImageWithCommitLabel(bridgeControlTag, bridgeLabel)) === null;
+  const needBridgeDaemon = allowDirty || !skipBuild || (await inspectImageWithCommitLabel(bridgeDaemonTag, bridgeLabel)) === null;
+  const needCandidateControl = !skipBuild || (await inspectImageWithCommitLabel(CANDIDATE_CONTROL_IMAGE, CANDIDATE_COMMIT)) === null;
+  const needCombinedCandidate = allowDirty || !skipBuild || (await inspectImageWithCommitLabel(combinedCandidateTag, combinedLabel)) === null;
 
   if (needLegacyControl || needLegacyDaemon) {
     logStep(`exporting legacy baseline commit ${LEGACY_COMMIT.slice(0, 12)} into isolated temp dir`);
@@ -320,12 +317,12 @@ export async function ensureBuiltImages(tempRoot: string, skipBuild: boolean): P
   });
 
   const imageIds = {
-    legacyControl: await dockerImageId(LEGACY_CONTROL_IMAGE),
-    legacyDaemon: await dockerImageId(LEGACY_DAEMON_IMAGE),
-    bridgeControl: await dockerImageId(bridgeControlTag),
-    bridgeDaemon: await dockerImageId(bridgeDaemonTag),
-    candidateControl: await dockerImageId(CANDIDATE_CONTROL_IMAGE),
-    combinedCandidateControl: await dockerImageId(combinedCandidateTag),
+    legacyControl: await requireImageIdForCommit(LEGACY_CONTROL_IMAGE, LEGACY_COMMIT),
+    legacyDaemon: await requireImageIdForCommit(LEGACY_DAEMON_IMAGE, LEGACY_COMMIT),
+    bridgeControl: await requireImageIdForCommit(bridgeControlTag, bridgeLabel),
+    bridgeDaemon: await requireImageIdForCommit(bridgeDaemonTag, bridgeLabel),
+    candidateControl: await requireImageIdForCommit(CANDIDATE_CONTROL_IMAGE, CANDIDATE_COMMIT),
+    combinedCandidateControl: await requireImageIdForCommit(combinedCandidateTag, combinedLabel),
   };
   await runChecked("docker", ["run", "--rm", imageIds.legacyDaemon, "version"], { timeoutMs: 60_000 });
   await runChecked("docker", ["run", "--rm", imageIds.bridgeDaemon, "version"], { timeoutMs: 60_000 });

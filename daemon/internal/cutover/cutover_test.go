@@ -900,14 +900,22 @@ VALUES ('` + testWorktreeID + `', '` + testRunID + `', 'sess-corrupt', 'launch-c
 	saltCorruptDir := t.TempDir()
 	saltCorruptDB := seedCleanStateDB(t, saltCorruptDir, testInstance1, testControlURL)
 	saltCorruptWAL := append([]byte(nil), walBytes...)
-	// Specifically set frame 0's salt1 to exact `header.salt1 - 1` while keeping salt2 unchanged
-	// to verify even an exact adjacent-epoch salt collision fails closed on trailing WAL frames.
+	// Mutate the FINAL commit frame's salt1 to exact `header.salt1 - 1` (leaving a valid
+	// active-epoch prefix before it!) so an older-suffix heuristic would have silently dropped
+	// the final commit frame, while the strict verifier MUST fail closed with state_db_wal_corrupt.
+	walPageSize := int(uint32(saltCorruptWAL[8])<<24 | uint32(saltCorruptWAL[9])<<16 | uint32(saltCorruptWAL[10])<<8 | uint32(saltCorruptWAL[11]))
+	walFrameLen := walFrameHeaderSize + walPageSize
+	walFrameCount := (len(saltCorruptWAL) - walHeaderSize) / walFrameLen
+	if walFrameCount < 2 {
+		t.Fatalf("expected >= 2 WAL frames so active-epoch prefix precedes mutated final frame, got %d", walFrameCount)
+	}
+	lastFrameOffset := walHeaderSize + (walFrameCount-1)*walFrameLen
 	hdrSalt1 := uint32(saltCorruptWAL[16])<<24 | uint32(saltCorruptWAL[17])<<16 | uint32(saltCorruptWAL[18])<<8 | uint32(saltCorruptWAL[19])
 	adjSalt1 := hdrSalt1 - 1
-	saltCorruptWAL[40] = byte(adjSalt1 >> 24)
-	saltCorruptWAL[41] = byte(adjSalt1 >> 16)
-	saltCorruptWAL[42] = byte(adjSalt1 >> 8)
-	saltCorruptWAL[43] = byte(adjSalt1)
+	saltCorruptWAL[lastFrameOffset+8] = byte(adjSalt1 >> 24)
+	saltCorruptWAL[lastFrameOffset+9] = byte(adjSalt1 >> 16)
+	saltCorruptWAL[lastFrameOffset+10] = byte(adjSalt1 >> 8)
+	saltCorruptWAL[lastFrameOffset+11] = byte(adjSalt1)
 	if err := os.WriteFile(saltCorruptDB+"-wal", saltCorruptWAL, 0o600); err != nil {
 		t.Fatalf("write salt-corrupt wal: %v", err)
 	}

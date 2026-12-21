@@ -691,6 +691,21 @@ async function main(): Promise<void> {
       "--out", finalVerdictFile,
     ], { timeoutMs: 30_000 });
 
+    // Runbook Step 3 final pre-cutover authorization check: pass `--prior-verdict`
+    // against live bridge Control + `--live-reverify` and verify it PASSES before Stage 4A boot!
+    const authorizedCutoverVerdict = join(tempRoot, "verdict-authorized.json");
+    const preCutoverPass = await runChecked(bridgeBin, [
+      "cutover", "gate",
+      "--control", CONTAINER_CONTROL_URL,
+      "--inventory-url", topo.controlOrigin,
+      "--control-cookie", op.sessionCookie,
+      "--attestations-dir", attDir,
+      "--prior-verdict", finalVerdictFile,
+      "--live-reverify",
+      "--out", authorizedCutoverVerdict,
+    ], { timeoutMs: 30_000 });
+    check(preCutoverPass.stdout.includes('"passed": true'), `final --prior-verdict authorization check must pass before Stage 4A: ${preCutoverPass.stdout}`);
+
     // =========================================================================
     // STAGE 4A: Production cutover sequence — boot combined envelope+bridge
     // candidate WHILE STILL DRAINING on the SAME PG18, confirm drain persists

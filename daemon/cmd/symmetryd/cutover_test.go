@@ -187,18 +187,24 @@ func TestCutoverCLIAttestAndGateRoundTrip(t *testing.T) {
 	// Live Control inventory fetch (`--control-cookie` / `--inventory-url`): fails closed if Control exits drain
 	// even while local daemon DBs and attestation files are completely unchanged.
 	drainActive := true
+	exitAfterFirstFetch := false
+	fetchCalls := 0
 	inv.Revision = strings.Repeat("f", 64)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/api/v2/cutover/inventory" || r.Header.Get("cookie") != "sym_sess=tok" {
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
 			return
 		}
+		fetchCalls++
 		if !drainActive {
 			http.Error(w, `{"error":"cutover_drain_inactive"}`, http.StatusConflict)
 			return
 		}
 		w.Header().Set("content-type", "application/json")
 		_ = json.NewEncoder(w).Encode(inv)
+		if exitAfterFirstFetch {
+			drainActive = false
+		}
 	}))
 	defer srv.Close()
 
@@ -230,6 +236,27 @@ func TestCutoverCLIAttestAndGateRoundTrip(t *testing.T) {
 		t.Fatalf("expected prior_verdict_control_revision_changed via live Control fetch, got err=%v stdout=%s", err, stdout.String())
 	}
 	inv.Revision = strings.Repeat("f", 64)
+	// Mid-gate Control drain exit (drain active on pre-fetch, exited before post-evaluation recheck)
+	// MUST fail closed and refuse to publish or authorize a passing verdict!
+	exitAfterFirstFetch = true
+	midGateOut := filepath.Join(dir, "mid-gate-should-not-exist.json")
+	stdout.Reset()
+	if err := run([]string{
+		"cutover", "gate",
+		"--control", controlURL,
+		"--inventory-url", srv.URL,
+		"--control-cookie", "sym_sess=tok",
+		"--attestations-dir", filepath.Join(dir, "attestations"),
+		"--prior-verdict", verdictFile,
+		"--live-reverify",
+		"--out", midGateOut,
+	}, &stdout, &stderr); err == nil {
+		t.Fatalf("mid-gate Control drain exit MUST fail closed")
+	}
+	if _, statErr := os.Stat(midGateOut); !os.IsNotExist(statErr) {
+		t.Fatalf("mid-gate failed verdict must not be written to --out %s", midGateOut)
+	}
+	exitAfterFirstFetch = false
 	drainActive = false
 	stdout.Reset()
 	if err := run([]string{

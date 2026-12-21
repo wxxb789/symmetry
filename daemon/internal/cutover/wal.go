@@ -33,9 +33,10 @@ const (
 // WAL reset (salt mismatch on trailing frames), no offline header-only parser
 // can mathematically distinguish a legitimate prior-epoch suffix from a
 // corrupted final commit frame whose salt was clobbered — so this verifier
-// fails closed on ANY salt-mismatched frame and directs the operator to
-// checkpoint/truncate (e.g., via `PRAGMA wal_checkpoint(TRUNCATE)` after
-// verifying `enrollment.scope`) before re-attesting.
+// fails closed on ANY salt-mismatched frame. Operators MUST preserve both
+// `state.db` and `state.db-wal` intact and hold cutover until the discrepancy
+// is investigated; never blindly checkpoint or truncate away unverified WAL
+// bytes.
 func verifyWALIntegrity(walPath string) error {
 	f, err := os.Open(walPath)
 	if err != nil {
@@ -114,7 +115,7 @@ func verifyWALIntegrity(walPath string) error {
 		frameSalt1 := binary.BigEndian.Uint32(frameHdr[8:12])
 		frameSalt2 := binary.BigEndian.Uint32(frameHdr[12:16])
 		if frameSalt1 != salt1 || frameSalt2 != salt2 {
-			return fmt.Errorf("wal frame %d salt mismatch (got %08x/%08x, active %08x/%08x): cannot prove trailing WAL frames are inert without truncating WAL", idx, frameSalt1, frameSalt2, salt1, salt2)
+			return fmt.Errorf("wal frame %d salt mismatch (got %08x/%08x, active %08x/%08x): preserve state.db and state.db-wal and hold cutover until WAL discrepancy is resolved", idx, frameSalt1, frameSalt2, salt1, salt2)
 		}
 
 		pageNo := binary.BigEndian.Uint32(frameHdr[0:4])
