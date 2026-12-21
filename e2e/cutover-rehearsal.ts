@@ -409,6 +409,20 @@ async function main(): Promise<void> {
     check(wsAtt.code !== 0 && wsAtt.stdout.includes("enrollment_scope_empty"), `wrong-scope attest should fail: ${wsAtt.stdout}`);
     check(readFileSync(badScopeDB).equals(wsBytesBefore), "wrong-scope DB was mutated during attestation");
 
+    // Runbook Step 2 ordering check: verify `scope_verified: true` via read-only attestation
+    // BEFORE invoking legacy `symmetryd recover` on both d1 and d2!
+    for (const d of [d1, d2]) {
+      const preRecoverAtt = await runCommand(
+        bridgeBin,
+        ["cutover", "attest", "--drain-id", drainId, "--control", CONTAINER_CONTROL_URL, "--state", d.stateDB],
+        runCmdOpts(d),
+      );
+      check(
+        preRecoverAtt.code !== 0 && preRecoverAtt.stdout.includes('"scope_verified": true'),
+        `pre-recover read-only attestation for ${d.label} must prove scope_verified=true before recover: ${preRecoverAtt.stdout}`,
+      );
+    }
+
     // Drain d1 and d2 using the ACTUAL legacy `symmetryd recover` against bridge Control during active drain
     // (zero manual SQL DELETE against live daemon DBs).
     logStep("draining d1 & d2 via legacy `symmetryd recover` against bridge Control during active drain");
@@ -630,9 +644,10 @@ async function main(): Promise<void> {
     // (changing DBMetadata.Fingerprint), so re-verifying against the earlier readiness verdict MUST fail closed!
     const invalidatedAfterRestart = await runCommand(bridgeBin, [
       "cutover", "gate",
-      "--inventory", invFile,
       "--attestations-dir", attDir,
       "--control", CONTAINER_CONTROL_URL,
+      "--inventory-url", topo.controlOrigin,
+      "--control-cookie", op.sessionCookie,
       "--prior-verdict", verdictFile,
       "--live-reverify",
     ], { timeoutMs: 30_000 });
@@ -652,9 +667,10 @@ async function main(): Promise<void> {
     // because d2's DB fingerprint changed since readiness (prior_verdict_daemon_state_changed)!
     const priorInvalidatedEvenWithFreshAtt = await runCommand(bridgeBin, [
       "cutover", "gate",
-      "--inventory", invFile,
       "--attestations-dir", attDir,
       "--control", CONTAINER_CONTROL_URL,
+      "--inventory-url", topo.controlOrigin,
+      "--control-cookie", op.sessionCookie,
       "--prior-verdict", verdictFile,
       "--live-reverify",
     ], { timeoutMs: 30_000 });
@@ -675,12 +691,35 @@ async function main(): Promise<void> {
       "--out", finalVerdictFile,
     ], { timeoutMs: 30_000 });
 
-    // Note on Stage 4 drain exit sequencing:
-    // In production, the merged envelope release includes both `0035a`+`0035b` cutover routes and `0033c`
-    // WriterLock hardening, so runbook Step 4 exits drain AFTER booting the envelope image.
-    // Here, frozen draft PR #444 (`4c1f521f`) predates `0035a` and must remain strictly untouched, so it
-    // has no `/api/v2/cutover/drain/exit` route; we exit drain cleanly on the bridge immediately before
-    // swapping Control to the isolated #444 candidate on the same PostgreSQL 18 database.
+    // =========================================================================
+    // STAGE 4A: Production cutover sequence — boot combined envelope+bridge
+    // candidate WHILE STILL DRAINING on the SAME PG18, confirm drain persists
+    // across upgrade, then exit drain AFTER boot!
+    // =========================================================================
+    logStep(`=== STAGE 4A: Boot combined post-merge candidate (${bridgeCommit.slice(0, 12)} + #444 ${CANDIDATE_COMMIT.slice(0, 12)}) STILL DRAINING on SAME PG18 ===`);
+    await topo.bootControl(imageIds.combinedCandidateControl, `combined candidate (${bridgeCommit.slice(0, 12)} + #444)`);
+
+    // Confirm drain persisted across the upgrade to the envelope candidate (zero admission gap!).
+    const drainOnEnvelope = await httpJson(`${topo.controlOrigin}/api/v2/cutover/drain`, {
+      headers: opHeaders(op, topo.controlOrigin, false),
+    });
+    check(
+      drainOnEnvelope.status === 200 &&
+        drainOnEnvelope.json["state"] === "draining" &&
+        drainOnEnvelope.json["drain_id"] === drainId,
+      `drain did not persist across upgrade to combined envelope candidate: ${drainOnEnvelope.text}`,
+    );
+    const blockedOnEnvelopeWhileDraining = await httpJson(`${topo.controlOrigin}/api/v2/workrooms/${workroomId}/admit`, {
+      method: "POST",
+      headers: instHeaders(d3.instanceToken),
+      body: JSON.stringify({}),
+    });
+    check(
+      blockedOnEnvelopeWhileDraining.status === 409 && blockedOnEnvelopeWhileDraining.json["error"] === "cutover_drain_active",
+      `combined envelope candidate did not keep blocking admissions before drain exit: ${blockedOnEnvelopeWhileDraining.text}`,
+    );
+
+    // Now exit drain AFTER booting the envelope Control release (exact runbook Step 4 order!).
     const exitResp = await httpJson(`${topo.controlOrigin}/api/v2/cutover/drain/exit`, {
       method: "POST",
       headers: opHeaders(op, topo.controlOrigin, true),
@@ -704,9 +743,10 @@ async function main(): Promise<void> {
     );
 
     // =========================================================================
-    // STAGE 4: Upgrade to isolated pinned PR #444 candidate (`4c1f521f...`)
+    // STAGE 4B: Boot verbatim frozen PR #444 candidate (`4c1f521f...`) on SAME PG18
+    // and verify bare legacy rejection (409) + envelope store/replay/mismatch.
     // =========================================================================
-    logStep(`=== STAGE 4: Upgrade Control to isolated pinned #444 candidate (${CANDIDATE_COMMIT.slice(0, 12)}) on SAME PG18 ===`);
+    logStep(`=== STAGE 4B: Boot verbatim pinned #444 candidate (${CANDIDATE_COMMIT.slice(0, 12)}) on SAME PG18 ===`);
     await topo.bootControl(imageIds.candidateControl, `pinned #444 candidate (${CANDIDATE_COMMIT.slice(0, 12)})`);
 
     // 4a. Legacy bare replay fails closed (409 worktree_claim_conflict, row unchanged).
@@ -803,7 +843,7 @@ async function main(): Promise<void> {
     );
 
     logStep(
-      `PASS in ${String(Date.now() - started)}ms — legacy=${LEGACY_COMMIT} (${imageIds.legacyControl}) -> bridge=${bridgeCommit} (${imageIds.bridgeControl}) -> candidate=${CANDIDATE_COMMIT} (${imageIds.candidateControl}) (3/3 daemons, real PG18, uncheckpointed WAL, all negative controls & #444 envelope assertions verified)`,
+      `PASS in ${String(Date.now() - started)}ms — legacy=${LEGACY_COMMIT} (${imageIds.legacyControl}) -> bridge=${bridgeCommit} (${imageIds.bridgeControl}) -> combined=${imageIds.combinedCandidateControl} -> candidate=${CANDIDATE_COMMIT} (${imageIds.candidateControl}) (3/3 daemons, real PG18, uncheckpointed WAL, post-upgrade drain exit, all negative controls & #444 envelope assertions verified)`,
     );
   } finally {
     await topo.cleanup().catch(() => undefined);

@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"sort"
@@ -495,12 +496,28 @@ func DiscoverAttestationFiles(paths []string, dir string) ([]string, error) {
 	return files, nil
 }
 
+func readBoundedFile(path string, maxBytes int64) ([]byte, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	raw, err := io.ReadAll(io.LimitReader(f, maxBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(raw)) > maxBytes {
+		return nil, fmt.Errorf("file %s exceeds maximum allowed size of %d bytes", path, maxBytes)
+	}
+	return raw, nil
+}
+
 // LoadInventoryFile scans raw JSON (rejecting duplicate keys/control chars),
 // validates against the canonical `cutover-affected-fleet-inventory` Draft
 // 2020-12 schema (failing closed on missing/null `instances` or `residuals` or
 // unknown fields), and decodes into ControlInventory.
 func LoadInventoryFile(path string) (*ControlInventory, error) {
-	raw, err := os.ReadFile(path)
+	raw, err := readBoundedFile(path, maxCutoverFileBytes)
 	if err != nil {
 		return nil, fmt.Errorf("read inventory file %s: %w", path, err)
 	}
@@ -538,7 +555,7 @@ func LoadAttestations(paths []string, dir string) ([]Attestation, error) {
 	}
 	result := make([]Attestation, 0, len(files))
 	for _, file := range files {
-		raw, err := os.ReadFile(file)
+		raw, err := readBoundedFile(file, maxCutoverFileBytes)
 		if err != nil {
 			return nil, fmt.Errorf("read attestation %s: %w", file, err)
 		}
@@ -562,7 +579,7 @@ func LoadAttestations(paths []string, dir string) ([]Attestation, error) {
 
 // LoadGateVerdictFile decodes a prior `GateVerdict` JSON file for pre-cutover re-verification.
 func LoadGateVerdictFile(path string) (*GateVerdict, error) {
-	raw, err := os.ReadFile(path)
+	raw, err := readBoundedFile(path, maxCutoverFileBytes)
 	if err != nil {
 		return nil, fmt.Errorf("read prior verdict %s: %w", path, err)
 	}
@@ -672,6 +689,51 @@ func validateAttestationEnvelope(rawVal any) error {
 			return err
 		}
 	}
+	if err := validateBlockersArray(obj["blockers"].([]any)); err != nil {
+		return err
+	}
+	for i, item := range obj["local_worktree_locks"].([]any) {
+		m, err := requireObject(item, fmt.Sprintf("local_worktree_locks[%d]", i))
+		if err != nil {
+			return err
+		}
+		for _, k := range []string{"worktree_id", "owner_run_id", "owner_session_id", "launch_id", "launch_state", "state"} {
+			if err := requireStringField(m, k); err != nil {
+				return fmt.Errorf("local_worktree_locks[%d]: %w", i, err)
+			}
+		}
+	}
+	for i, item := range obj["pending_releases"].([]any) {
+		m, err := requireObject(item, fmt.Sprintf("pending_releases[%d]", i))
+		if err != nil {
+			return err
+		}
+		for _, k := range []string{"worktree_id", "owner_run_id", "launch_id", "receipt_id"} {
+			if err := requireStringField(m, k); err != nil {
+				return fmt.Errorf("pending_releases[%d]: %w", i, err)
+			}
+		}
+		if err := requireNonNegIntField(m, "ready_for_release"); err != nil {
+			return fmt.Errorf("pending_releases[%d]: %w", i, err)
+		}
+		if err := requireBoolField(m, "acknowledged"); err != nil {
+			return fmt.Errorf("pending_releases[%d]: %w", i, err)
+		}
+	}
+	for i, item := range obj["pending_outbox"].([]any) {
+		m, err := requireObject(item, fmt.Sprintf("pending_outbox[%d]", i))
+		if err != nil {
+			return err
+		}
+		for _, k := range []string{"id", "kind", "created_at"} {
+			if err := requireStringField(m, k); err != nil {
+				return fmt.Errorf("pending_outbox[%d]: %w", i, err)
+			}
+		}
+		if err := requireNonNegIntField(m, "attempts"); err != nil {
+			return fmt.Errorf("pending_outbox[%d]: %w", i, err)
+		}
+	}
 	countsObj, err := requireObject(obj["counts"], "counts")
 	if err != nil {
 		return err
@@ -726,9 +788,39 @@ func validateGateVerdictEnvelope(rawVal any) error {
 			return err
 		}
 	}
+	for _, listKey := range []string{"missing_instances", "unknown_instances"} {
+		for i, item := range obj[listKey].([]any) {
+			if _, ok := item.(string); !ok {
+				return fmt.Errorf("%s[%d] must be a string", listKey, i)
+			}
+		}
+	}
+	if err := validateBlockersArray(obj["blockers"].([]any)); err != nil {
+		return err
+	}
 	for _, k := range []string{"daemon_fingerprints", "attestation_digests"} {
 		if err := requireStringMapField(obj, k); err != nil {
 			return err
+		}
+	}
+	return nil
+}
+
+func validateBlockersArray(items []any) error {
+	for i, item := range items {
+		m, err := requireObject(item, fmt.Sprintf("blockers[%d]", i))
+		if err != nil {
+			return err
+		}
+		for _, k := range []string{"code", "detail"} {
+			if err := requireStringField(m, k); err != nil {
+				return fmt.Errorf("blockers[%d]: %w", i, err)
+			}
+		}
+		if v, exists := m["instance_id"]; exists && v != nil {
+			if _, ok := v.(string); !ok {
+				return fmt.Errorf("blockers[%d]: field \"instance_id\" must be a string", i)
+			}
 		}
 	}
 	return nil

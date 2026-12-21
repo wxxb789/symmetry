@@ -24,6 +24,11 @@ export const LEGACY_DAEMON_IMAGE = process.env["CUTOVER_LEGACY_DAEMON_IMAGE"] ??
 export const BRIDGE_CONTROL_IMAGE = process.env["CUTOVER_BRIDGE_CONTROL_IMAGE"] ?? "symmetry-control:rehearsal-bridge";
 export const BRIDGE_DAEMON_IMAGE = process.env["CUTOVER_BRIDGE_DAEMON_IMAGE"] ?? "symmetryd:rehearsal-bridge";
 export const CANDIDATE_CONTROL_IMAGE = process.env["CUTOVER_CANDIDATE_CONTROL_IMAGE"] ?? "symmetry-control:rehearsal-444";
+export const COMBINED_CANDIDATE_CONTROL_IMAGE =
+  process.env["CUTOVER_COMBINED_CANDIDATE_CONTROL_IMAGE"] ?? "symmetry-control:rehearsal-444-with-bridge";
+const BRIDGE_CONTROL_DIRTY_IMAGE = "symmetry-control:rehearsal-bridge-dirty";
+const BRIDGE_DAEMON_DIRTY_IMAGE = "symmetryd:rehearsal-bridge-dirty";
+const COMBINED_CANDIDATE_DIRTY_IMAGE = "symmetry-control:rehearsal-444-with-bridge-dirty";
 
 const PG_USER = "symmetry";
 const PG_PASS = "symmetry";
@@ -189,21 +194,69 @@ export interface RehearsalArtifacts {
     readonly bridgeControl: string;
     readonly bridgeDaemon: string;
     readonly candidateControl: string;
+    readonly combinedCandidateControl: string;
   };
+}
+
+async function buildCombinedCandidateSource(bridgeSrcDir: string, combinedDir: string): Promise<void> {
+  // Build an isolated ephemeral post-merge candidate source tree in $TEMP by starting
+  // from the exact bridge Control tree (which owns 0035a+0035b cutover drain/exit routes)
+  // and applying the exact `#444` (`4c1f521f`) WriterLock/runs/switches hardening on top
+  // — preserving PR #444's branch untouched while proving runbook Step 4's exact production
+  // cutover sequence: boot envelope Control while STILL DRAINING -> exit drain AFTER boot!
+  mkdirSync(combinedDir, { recursive: true });
+  const tarFile = join(combinedDir, "..", "bridge-to-combined.tar");
+  await runChecked("tar", ["-C", bridgeSrcDir, "-cf", tarFile, "."], { timeoutMs: 120_000 });
+  await runChecked("tar", ["-C", combinedDir, "-xf", tarFile], { timeoutMs: 120_000 });
+  rmSync(tarFile, { force: true });
+
+  // Extract the exact `#444` envelope-format `writer_lock.ex` and `runs.ex` from pinned
+  // `CANDIDATE_COMMIT` (strictly read-only `git show`), then re-insert the single 0035a
+  // `Cutover.verify_not_draining!()` guard line into `acquire!/4` so the combined candidate
+  // has BOTH `#444`'s exact envelope hardening AND `0035a`'s durable drain guard + exit route.
+  const wl444 = (
+    await runChecked("git", ["show", `${CANDIDATE_COMMIT}:control/lib/symmetry_control/worktrees/writer_lock.ex`], {
+      cwd: REPO_ROOT,
+      timeoutMs: 30_000,
+    })
+  ).stdout;
+  const runs444 = (
+    await runChecked("git", ["show", `${CANDIDATE_COMMIT}:control/lib/symmetry_control/runs.ex`], {
+      cwd: REPO_ROOT,
+      timeoutMs: 30_000,
+    })
+  ).stdout;
+  const wlWithDrain = wl444
+    .replace("  alias SymmetryControl.Clock\n", "  alias SymmetryControl.Clock\n  alias SymmetryControl.Cutover\n")
+    .replace(
+      "        Repo.transaction(fn ->\n          worktree_bin = UUID.string(UUID.cast!(worktree_id))\n",
+      "        Repo.transaction(fn ->\n          Cutover.verify_not_draining!()\n          worktree_bin = UUID.string(UUID.cast!(worktree_id))\n",
+    );
+  check(wlWithDrain.includes("Cutover.verify_not_draining!()"), "failed to compose 0035a drain guard onto #444 writer_lock.ex");
+  check(wlWithDrain.includes('%{"run_id" => run.id, "fence" => release_fence, "stop_proof" => proof}'), "expected #444 envelope write in writer_lock.ex");
+  writeFileSync(join(combinedDir, "control", "lib", "symmetry_control", "worktrees", "writer_lock.ex"), wlWithDrain);
+  writeFileSync(join(combinedDir, "control", "lib", "symmetry_control", "runs.ex"), runs444);
 }
 
 export async function ensureBuiltImages(tempRoot: string, skipBuild: boolean): Promise<RehearsalArtifacts> {
   const legacyDir = join(tempRoot, "src-legacy");
   const bridgeDir = join(tempRoot, "src-bridge");
   const candidateDir = join(tempRoot, "src-candidate");
+  const combinedDir = join(tempRoot, "src-combined-candidate");
   const bridgeCommit = await currentBridgeCommit();
   const allowDirty = process.env["CUTOVER_ALLOW_DIRTY"] === "1";
+  const bridgeControlTag = allowDirty ? BRIDGE_CONTROL_DIRTY_IMAGE : BRIDGE_CONTROL_IMAGE;
+  const bridgeDaemonTag = allowDirty ? BRIDGE_DAEMON_DIRTY_IMAGE : BRIDGE_DAEMON_IMAGE;
+  const combinedCandidateTag = allowDirty ? COMBINED_CANDIDATE_DIRTY_IMAGE : COMBINED_CANDIDATE_CONTROL_IMAGE;
+  const bridgeLabel = allowDirty ? `${bridgeCommit}-dirty-${Date.now()}` : bridgeCommit;
+  const combinedLabel = `${bridgeLabel}+${CANDIDATE_COMMIT}`;
 
   const needLegacyControl = !skipBuild || !(await imageMatchesCommit(LEGACY_CONTROL_IMAGE, LEGACY_COMMIT));
   const needLegacyDaemon = !skipBuild || !(await imageMatchesCommit(LEGACY_DAEMON_IMAGE, LEGACY_COMMIT));
-  const needBridgeControl = allowDirty || !skipBuild || !(await imageMatchesCommit(BRIDGE_CONTROL_IMAGE, bridgeCommit));
-  const needBridgeDaemon = allowDirty || !skipBuild || !(await imageMatchesCommit(BRIDGE_DAEMON_IMAGE, bridgeCommit));
+  const needBridgeControl = allowDirty || !skipBuild || !(await imageMatchesCommit(bridgeControlTag, bridgeLabel));
+  const needBridgeDaemon = allowDirty || !skipBuild || !(await imageMatchesCommit(bridgeDaemonTag, bridgeLabel));
   const needCandidateControl = !skipBuild || !(await imageMatchesCommit(CANDIDATE_CONTROL_IMAGE, CANDIDATE_COMMIT));
+  const needCombinedCandidate = allowDirty || !skipBuild || !(await imageMatchesCommit(combinedCandidateTag, combinedLabel));
 
   if (needLegacyControl || needLegacyDaemon) {
     logStep(`exporting legacy baseline commit ${LEGACY_COMMIT.slice(0, 12)} into isolated temp dir`);
@@ -218,6 +271,10 @@ export async function ensureBuiltImages(tempRoot: string, skipBuild: boolean): P
     logStep(`exporting pinned #444 candidate commit ${CANDIDATE_COMMIT.slice(0, 12)} into isolated temp dir (read-only)`);
     await exportCommitToDir(CANDIDATE_COMMIT, candidateDir);
   }
+  if (needCombinedCandidate) {
+    logStep(`composing isolated post-merge candidate (${bridgeCommit.slice(0, 12)} + #444 ${CANDIDATE_COMMIT.slice(0, 12)}) in temp dir`);
+    await buildCombinedCandidateSource(bridgeSrcDir, combinedDir);
+  }
 
   if (needLegacyControl) {
     logStep(`building legacy Control image ${LEGACY_CONTROL_IMAGE}`);
@@ -231,12 +288,12 @@ export async function ensureBuiltImages(tempRoot: string, skipBuild: boolean): P
     });
   }
   if (needBridgeControl) {
-    logStep(`building bridge Control image ${BRIDGE_CONTROL_IMAGE} from ${allowDirty ? "worktree" : bridgeCommit.slice(0, 12)}`);
-    await buildControlImageForRehearsal(bridgeSrcDir, BRIDGE_CONTROL_IMAGE, bridgeCommit, tempRoot);
+    logStep(`building bridge Control image ${bridgeControlTag} from ${allowDirty ? "worktree" : bridgeCommit.slice(0, 12)}`);
+    await buildControlImageForRehearsal(bridgeSrcDir, bridgeControlTag, bridgeLabel, tempRoot);
   }
   if (needBridgeDaemon) {
-    logStep(`building bridge daemon image ${BRIDGE_DAEMON_IMAGE} from ${allowDirty ? "worktree" : bridgeCommit.slice(0, 12)}`);
-    await runChecked("docker", ["build", "-f", "docker/daemon.Dockerfile", "--label", `dev.symmetry.rehearsal.commit=${bridgeCommit}`, "-t", BRIDGE_DAEMON_IMAGE, "."], {
+    logStep(`building bridge daemon image ${bridgeDaemonTag} from ${allowDirty ? "worktree" : bridgeCommit.slice(0, 12)}`);
+    await runChecked("docker", ["build", "-f", "docker/daemon.Dockerfile", "--label", `dev.symmetry.rehearsal.commit=${bridgeLabel}`, "-t", bridgeDaemonTag, "."], {
       cwd: bridgeSrcDir,
       timeoutMs: 1_200_000,
     });
@@ -244,6 +301,10 @@ export async function ensureBuiltImages(tempRoot: string, skipBuild: boolean): P
   if (needCandidateControl) {
     logStep(`building pinned #444 candidate Control image ${CANDIDATE_CONTROL_IMAGE}`);
     await buildControlImageForRehearsal(candidateDir, CANDIDATE_CONTROL_IMAGE, CANDIDATE_COMMIT, tempRoot);
+  }
+  if (needCombinedCandidate) {
+    logStep(`building combined post-merge candidate Control image ${combinedCandidateTag}`);
+    await buildControlImageForRehearsal(combinedDir, combinedCandidateTag, combinedLabel, tempRoot);
   }
 
   const binDir = join(tempRoot, "bin");
@@ -261,9 +322,10 @@ export async function ensureBuiltImages(tempRoot: string, skipBuild: boolean): P
   const imageIds = {
     legacyControl: await dockerImageId(LEGACY_CONTROL_IMAGE),
     legacyDaemon: await dockerImageId(LEGACY_DAEMON_IMAGE),
-    bridgeControl: await dockerImageId(BRIDGE_CONTROL_IMAGE),
-    bridgeDaemon: await dockerImageId(BRIDGE_DAEMON_IMAGE),
+    bridgeControl: await dockerImageId(bridgeControlTag),
+    bridgeDaemon: await dockerImageId(bridgeDaemonTag),
     candidateControl: await dockerImageId(CANDIDATE_CONTROL_IMAGE),
+    combinedCandidateControl: await dockerImageId(combinedCandidateTag),
   };
   await runChecked("docker", ["run", "--rm", imageIds.legacyDaemon, "version"], { timeoutMs: 60_000 });
   await runChecked("docker", ["run", "--rm", imageIds.bridgeDaemon, "version"], { timeoutMs: 60_000 });

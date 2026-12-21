@@ -130,7 +130,22 @@ func TestCutoverCLIAttestAndGateRoundTrip(t *testing.T) {
 		t.Fatalf("cutover gate failed: %v\nstdout=%s", err, stdout.String())
 	}
 
-	// Re-verifying with --prior-verdict passes while unchanged.
+	// Re-verifying with --prior-verdict WITHOUT live Control fetch must fail closed by default
+	// (unless --allow-offline-prior-recheck is passed without --out for non-authorizing diagnostics).
+	stdout.Reset()
+	err = run([]string{
+		"cutover", "gate",
+		"--inventory", invFile,
+		"--attestation", attFile,
+		"--control", controlURL,
+		"--prior-verdict", verdictFile,
+		"--live-reverify",
+	}, &stdout, &stderr)
+	if err == nil || !strings.Contains(err.Error(), "requires live Control inventory fetch") {
+		t.Fatalf("expected --prior-verdict without live Control fetch to fail closed, got %v", err)
+	}
+
+	// Explicit offline diagnostic recheck passes without --out, but still refuses --out authorization.
 	stdout.Reset()
 	if err := run([]string{
 		"cutover", "gate",
@@ -138,9 +153,24 @@ func TestCutoverCLIAttestAndGateRoundTrip(t *testing.T) {
 		"--attestation", attFile,
 		"--control", controlURL,
 		"--prior-verdict", verdictFile,
+		"--allow-offline-prior-recheck",
 		"--live-reverify",
 	}, &stdout, &stderr); err != nil {
-		t.Fatalf("re-verify cutover gate failed: %v\nstdout=%s", err, stdout.String())
+		t.Fatalf("offline diagnostic recheck failed: %v\nstdout=%s", err, stdout.String())
+	}
+	stdout.Reset()
+	err = run([]string{
+		"cutover", "gate",
+		"--inventory", invFile,
+		"--attestation", attFile,
+		"--control", controlURL,
+		"--prior-verdict", verdictFile,
+		"--allow-offline-prior-recheck",
+		"--live-reverify",
+		"--out", filepath.Join(dir, "offline-out.json"),
+	}, &stdout, &stderr)
+	if err == nil || !strings.Contains(err.Error(), "cannot write an authorizing --out verdict") {
+		t.Fatalf("expected --allow-offline-prior-recheck with --out to fail closed, got %v", err)
 	}
 
 	// Mutating inventory revision between readiness and cutover fails closed.
@@ -156,6 +186,7 @@ func TestCutoverCLIAttestAndGateRoundTrip(t *testing.T) {
 		"--attestation", attFile,
 		"--control", controlURL,
 		"--prior-verdict", verdictFile,
+		"--allow-offline-prior-recheck",
 	}, &stdout, &stderr)
 	if err == nil || !strings.Contains(err.Error(), "prior_verdict_control_revision_changed") {
 		t.Fatalf("expected prior_verdict_control_revision_changed failure, got err=%v stdout=%s", err, stdout.String())
@@ -180,15 +211,20 @@ func TestCutoverCLIAttestAndGateRoundTrip(t *testing.T) {
 		t.Fatalf("expected --out state.db overwrite refusal, got %v", err)
 	}
 	stdout.Reset()
-	err = run([]string{"cutover", "gate", "--inventory", invFile, "--attestation", attFile, "--control", controlURL, "--prior-verdict", verdictFile, "--out", verdictFile}, &stdout, &stderr)
+	err = run([]string{"cutover", "gate", "--inventory", invFile, "--attestation", attFile, "--control", controlURL, "--out", invFile}, &stdout, &stderr)
 	if err == nil || !strings.Contains(err.Error(), "refuses to overwrite protected") {
-		t.Fatalf("expected --out prior-verdict overwrite refusal, got %v", err)
+		t.Fatalf("expected --out inventory overwrite refusal, got %v", err)
 	}
-	// --out inside --attestations-dir or targeting attested state.db MUST fail closed.
+	// --out inside --attestations-dir (including nested subdirectories) or targeting attested state.db MUST fail closed.
 	stdout.Reset()
 	err = run([]string{"cutover", "gate", "--inventory", invFile, "--attestations-dir", filepath.Join(dir, "attestations"), "--control", controlURL, "--out", filepath.Join(dir, "attestations", "verdict.json")}, &stdout, &stderr)
 	if err == nil || !strings.Contains(err.Error(), "refuses to write inside protected attestations directory") {
 		t.Fatalf("expected --out inside attestations-dir refusal, got %v", err)
+	}
+	stdout.Reset()
+	err = run([]string{"cutover", "gate", "--inventory", invFile, "--attestations-dir", filepath.Join(dir, "attestations"), "--control", controlURL, "--out", filepath.Join(dir, "attestations", "nested", "verdict.json")}, &stdout, &stderr)
+	if err == nil || !strings.Contains(err.Error(), "refuses to write inside protected attestations directory") {
+		t.Fatalf("expected --out inside nested attestations-dir refusal, got %v", err)
 	}
 	stdout.Reset()
 	err = run([]string{"cutover", "gate", "--inventory", invFile, "--attestations-dir", filepath.Join(dir, "attestations"), "--control", controlURL, "--out", dbPath}, &stdout, &stderr)

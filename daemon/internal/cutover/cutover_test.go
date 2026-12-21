@@ -895,6 +895,24 @@ VALUES ('` + testWorktreeID + `', '` + testRunID + `', 'sess-corrupt', 'launch-c
 		}
 	}
 
+	// Corrupting the salt on the trailing commit frame in WAL (which SQLite would treat as
+	// an older checkpoint boundary and silently truncate!) MUST fail closed with state_db_wal_corrupt.
+	saltCorruptDir := t.TempDir()
+	saltCorruptDB := seedCleanStateDB(t, saltCorruptDir, testInstance1, testControlURL)
+	saltCorruptWAL := append([]byte(nil), walBytes...)
+	// Frame 0 starts at byte 32; salt1 is at bytes 8..12 of frame header (offset 40..44).
+	saltCorruptWAL[40] ^= 0x55
+	if err := os.WriteFile(saltCorruptDB+"-wal", saltCorruptWAL, 0o600); err != nil {
+		t.Fatalf("write salt-corrupt wal: %v", err)
+	}
+	sAtt, err := Attest(ctx, AttestOptions{StatePath: saltCorruptDB, DrainID: testDrainID1, ExpectedControlURL: testControlURL})
+	if err != nil {
+		t.Fatalf("Attest salt-corrupt error: %v", err)
+	}
+	if sAtt.Passed || !hasBlocker(sAtt.Blockers, "state_db_wal_corrupt") {
+		t.Fatalf("salt-corrupt WAL frame must fail closed with state_db_wal_corrupt, got passed=%v blockers=%+v", sAtt.Passed, sAtt.Blockers)
+	}
+
 	// Non-empty rollback -journal file must fail closed with state_db_hot_journal.
 	journalDir := t.TempDir()
 	journalDB := seedCleanStateDB(t, journalDir, testInstance1, testControlURL)

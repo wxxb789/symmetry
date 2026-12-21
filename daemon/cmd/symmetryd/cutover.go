@@ -17,11 +17,13 @@ import (
 	"github.com/wxxb789/symmetry/daemon/internal/cutover"
 )
 
-// runCutover handles the offline cutover attestation and fail-closed fleet gate subcommands:
+// runCutover handles read-only daemon cutover attestation and fail-closed fleet gate subcommands:
 //   - `symmetryd cutover attest --drain-id UUID [--state PATH] [--control URL] [--out FILE]`
-//   - `symmetryd cutover gate --inventory FILE [--attestation FILE]... [--attestations-dir DIR] [--control URL] [--prior-verdict FILE] [--live-reverify] [--out FILE]`
+//   - `symmetryd cutover gate [--inventory FILE] [--control URL] [--control-cookie COOKIE] [--inventory-url URL] [--attestation FILE]... [--attestations-dir DIR] [--prior-verdict FILE] [--allow-offline-prior-recheck] [--live-reverify] [--out FILE]`
 //
-// Both commands stay strictly offline and never open a write transaction on state.db.
+// Neither command ever opens a write transaction on state.db. `cutover attest` is strictly offline;
+// `cutover gate` reads `--inventory` offline or fetches live `/api/v2/cutover/inventory` via
+// `--control-cookie` / `SYMMETRY_CUTOVER_COOKIE` (mandatory for final `--prior-verdict` authorization).
 func runCutover(ctx context.Context, args []string, stdout io.Writer) error {
 	if len(args) == 0 {
 		return errors.New("cutover requires a subcommand: attest|gate")
@@ -88,6 +90,7 @@ func runCutoverGate(ctx context.Context, args []string, stdout io.Writer) error 
 	controlURL := flags.String("control", "", "optional expected Control base URL")
 	inventoryControlURL := flags.String("inventory-url", "", "optional Control base URL to fetch /api/v2/cutover/inventory from (defaults to --control)")
 	priorVerdictPath := flags.String("prior-verdict", "", "optional prior passing gate verdict JSON file to re-verify")
+	allowOfflinePriorRecheck := flags.Bool("allow-offline-prior-recheck", false, "permit offline --inventory recheck with --prior-verdict (diagnostic only; refuses --out authorization)")
 	liveReverify := flags.Bool("live-reverify", false, "re-run read-only attestation against each recorded state_path")
 	liveControlCookie := flags.String("control-cookie", "", "optional operator session Cookie header (e.g. __Host-sym_sess=...) to fetch fresh /api/v2/cutover/inventory from --control")
 	outPath := flags.String("out", "", "optional file path to write JSON gate verdict")
@@ -112,8 +115,12 @@ func runCutoverGate(ctx context.Context, args []string, stdout io.Writer) error 
 	if trimmedFetchURL == "" {
 		trimmedFetchURL = trimmedControlURL
 	}
-	trimmedCookie := strings.TrimSpace(*liveControlCookie)
-	if trimmedCookie == "" {
+	explicitCookie := strings.TrimSpace(*liveControlCookie)
+	if trimmedInvPath != "" && explicitCookie != "" {
+		return errors.New("cutover gate accepts either --inventory <file> or --control-cookie, not both")
+	}
+	trimmedCookie := explicitCookie
+	if trimmedCookie == "" && trimmedInvPath == "" {
 		trimmedCookie = strings.TrimSpace(os.Getenv("SYMMETRY_CUTOVER_COOKIE"))
 	}
 	if trimmedInvPath == "" && trimmedCookie == "" {
@@ -122,8 +129,19 @@ func runCutoverGate(ctx context.Context, args []string, stdout io.Writer) error 
 	if trimmedInvPath == "" && trimmedFetchURL == "" {
 		return errors.New("cutover gate requires --control <url> when fetching live inventory")
 	}
-	if strings.TrimSpace(*priorVerdictPath) != "" && trimmedControlURL == "" {
-		return errors.New("cutover gate requires --control <url> when --prior-verdict is supplied")
+	hasPrior := strings.TrimSpace(*priorVerdictPath) != ""
+	if hasPrior {
+		if trimmedControlURL == "" {
+			return errors.New("cutover gate requires --control <url> when --prior-verdict is supplied")
+		}
+		if trimmedCookie == "" {
+			if !*allowOfflinePriorRecheck {
+				return errors.New("cutover gate with --prior-verdict requires live Control inventory fetch via --control-cookie / SYMMETRY_CUTOVER_COOKIE (or explicit --allow-offline-prior-recheck for non-authorizing diagnostics)")
+			}
+			if strings.TrimSpace(*outPath) != "" {
+				return errors.New("cutover gate --allow-offline-prior-recheck cannot write an authorizing --out verdict without live Control verification")
+			}
+		}
 	}
 
 	discoveredAttFiles, err := cutover.DiscoverAttestationFiles(attestationFiles, strings.TrimSpace(*attestationsDir))
@@ -251,13 +269,12 @@ func ensureSafeOutputPath(outPath string, protected []string, protectedDirs ...s
 	}
 	outKey := canonicalPathKey(trimmed)
 	outInfo, outStatErr := os.Stat(trimmed)
-	outDirKey := canonicalPathKey(filepath.Dir(trimmed))
 	for _, dir := range protectedDirs {
 		if strings.TrimSpace(dir) == "" {
 			continue
 		}
 		dirKey := canonicalPathKey(dir)
-		if outKey == dirKey || outDirKey == dirKey {
+		if outKey == dirKey || isPathWithinDir(outKey, dirKey) {
 			return fmt.Errorf("--out %q refuses to write inside protected attestations directory %q", trimmed, dir)
 		}
 	}
@@ -275,6 +292,14 @@ func ensureSafeOutputPath(outPath string, protected []string, protectedDirs ...s
 		}
 	}
 	return nil
+}
+
+func isPathWithinDir(candidate, dir string) bool {
+	rel, err := filepath.Rel(dir, candidate)
+	if err != nil {
+		return false
+	}
+	return rel == "." || (rel != ".." && !strings.HasPrefix(rel, ".."+string(os.PathSeparator)))
 }
 
 func emitCutoverJSON(payload any, outPath string, writeOutFile bool, stdout io.Writer) error {

@@ -95,6 +95,8 @@ func verifyWALIntegrity(walPath string) error {
 	pageBuf := make([]byte, pageSize)
 	s0, s1 := calcCk1, calcCk2
 	sawOlderSalt := false
+	var olderSalt1, olderSalt2 uint32
+	var olderS0, olderS1 uint32
 
 	for idx := int64(0); idx < numFrames; idx++ {
 		if _, err := io.ReadFull(r, frameHdr); err != nil {
@@ -109,10 +111,46 @@ func verifyWALIntegrity(walPath string) error {
 		if frameSalt1 != salt1 || frameSalt2 != salt2 {
 			// SQLite reuses WAL file space across checkpoint cycles without
 			// shrinking the file: once a frame has a prior checkpoint's salt,
-			// the active WAL ends cleanly at the previous frame.
-			// However, if a later frame claims the CURRENT salt again after a
-			// mismatched salt, the WAL is corrupted.
-			sawOlderSalt = true
+			// every remaining frame from the prior cycle shares that prior
+			// epoch's salt (with salt1 strictly less than current salt1 —
+			// SQLite increments salt1 by 1 on each reset — or wraparound) and
+			// maintains an unbroken cumulative checksum chain from the first
+			// older-epoch frame onward. A corrupted frame in the current
+			// commit whose salt bytes were overwritten will have an arbitrary
+			// salt/checksum mismatch and fail closed here instead of silently
+			// truncating the active WAL!
+			pageNo := binary.BigEndian.Uint32(frameHdr[0:4])
+			if pageNo == 0 {
+				return fmt.Errorf("wal trailing frame %d has invalid page number 0", idx)
+			}
+			frameCk1 := binary.BigEndian.Uint32(frameHdr[16:20])
+			frameCk2 := binary.BigEndian.Uint32(frameHdr[20:24])
+			if !sawOlderSalt {
+				// A legitimate prior checkpoint cycle has salt1 == current salt1 - 1
+				// (or a prior increment) and non-zero salt. Any frame that disagrees
+				// with the previous checkpoint salt1 (e.g. bit-flipped current frame)
+				// fails closed immediately.
+				if frameSalt1 != salt1-1 {
+					return fmt.Errorf("wal frame %d salt mismatch (got %08x/%08x, active %08x/%08x): cannot prove clean checkpoint boundary", idx, frameSalt1, frameSalt2, salt1, salt2)
+				}
+				sawOlderSalt = true
+				olderSalt1 = frameSalt1
+				olderSalt2 = frameSalt2
+				// Seed the older epoch's running checksum with the first older frame's
+				// recorded cumulative checksum so every subsequent older-epoch frame
+				// must form a cryptographically consistent chain.
+				olderS0 = frameCk1
+				olderS1 = frameCk2
+				continue
+			}
+			if frameSalt1 != olderSalt1 || frameSalt2 != olderSalt2 {
+				return fmt.Errorf("wal trailing frame %d salt changed within older suffix (%08x/%08x -> %08x/%08x)", idx, olderSalt1, olderSalt2, frameSalt1, frameSalt2)
+			}
+			olderS0, olderS1 = walChecksumBytes(bigEndianChecksum, frameHdr[0:8], olderS0, olderS1)
+			olderS0, olderS1 = walChecksumBytes(bigEndianChecksum, pageBuf, olderS0, olderS1)
+			if olderS0 != frameCk1 || olderS1 != frameCk2 {
+				return fmt.Errorf("wal trailing frame %d checksum mismatch within older suffix", idx)
+			}
 			continue
 		}
 		if sawOlderSalt {

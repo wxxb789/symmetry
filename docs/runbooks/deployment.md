@@ -589,7 +589,7 @@ post-cutover fallback accepting unauthenticated bare stop receipts.
 Authoritative source references:
 - Control durable drain and inventory: `control/lib/symmetry_control/cutover.ex:58` (`enter_drain/2`), `control/lib/symmetry_control/cutover/inventory.ex:27` (`build/2`), `control/lib/symmetry_control_web/controllers/cutover_controller.ex:18` (`inventory/2`)
 - Legacy `last_stop_proof` write path on the bridge: `control/lib/symmetry_control/worktrees/writer_lock.ex:364` (`release!/3`)
-- Daemon read-only WAL-aware attestation and fail-closed fleet gate: `daemon/internal/cutover/attest.go:136` (`Attest`), `daemon/internal/cutover/gate.go:102` (`EvaluateGate`), `daemon/cmd/symmetryd/cutover.go:25` (`runCutover`)
+- Daemon read-only WAL-aware attestation and fail-closed fleet gate: `daemon/internal/cutover/attest.go:136` (`Attest`), `daemon/internal/cutover/gate.go:102` (`EvaluateGate`), `daemon/cmd/symmetryd/cutover.go:27` (`runCutover`)
 - Daemon `AdoptEnrollmentScope` reset behavior during `recover`: `daemon/internal/state/harness.go:299` (`AdoptEnrollmentScope`), `daemon/cmd/symmetryd/runtime.go:91` (`openRuntimeAt`)
 
 #### Hard-stop rules (fail closed — never bypass)
