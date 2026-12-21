@@ -67,7 +67,7 @@ async function main(): Promise<void> {
   });
 
   try {
-    const { bridgeBin } = await ensureBuiltImages(tempRoot, skipBuild);
+    const { bridgeBin, bridgeCommit, imageIds } = await ensureBuiltImages(tempRoot, skipBuild);
     await topo.startInfra();
 
     // =========================================================================
@@ -331,6 +331,10 @@ async function main(): Promise<void> {
     check(invResp1.status === 200 && invResp1.json["control_drained"] === false, `expected control_drained=false: ${invResp1.text}`);
     check(Number(invResp1.json["instance_count"]) === 3, `expected 3 instances in inventory: ${invResp1.text}`);
     writeFileSync(invFile, JSON.stringify(invResp1.json, null, 2));
+    // Preserve the Control-residual inventory snapshot to prove cutover gate blocks on Control residuals
+    // even if all 3 daemons are otherwise cleanly attested.
+    const residualInvFile = join(tempRoot, "inventory-with-residual.json");
+    writeFileSync(residualInvFile, JSON.stringify(invResp1.json, null, 2));
 
     // Negative control A: d1 uncheckpointed WAL pending release fails read-only attestation & leaves WAL untouched.
     const d1WalBeforeAtt = readFileSync(`${d1.stateDB}-wal`);
@@ -429,6 +433,18 @@ async function main(): Promise<void> {
       "--control", CONTAINER_CONTROL_URL,
     ], { timeoutMs: 30_000 });
     check(missingGate.code !== 0 && missingGate.stdout.includes("missing_instance_attestation"), `offline/missing daemon should fail gate: ${missingGate.stdout}`);
+
+    // Negative control D2: Control-side residual blocks cutover gate even when all 3 daemons are cleanly attested.
+    const controlResidualGate = await runCommand(bridgeBin, [
+      "cutover", "gate",
+      "--inventory", residualInvFile,
+      "--attestations-dir", attDir,
+      "--control", CONTAINER_CONTROL_URL,
+    ], { timeoutMs: 30_000 });
+    check(
+      controlResidualGate.code !== 0 && controlResidualGate.stdout.includes("control_residual_worktree_claims"),
+      `Control residual must block cutover gate even with 3/3 clean daemons: ${controlResidualGate.stdout}`,
+    );
 
     // Negative control E: stale drain_id attestation fails closed.
     const staleAttFile = join(tempRoot, "stale-d3.json");
@@ -563,7 +579,9 @@ async function main(): Promise<void> {
       "--live-reverify",
     ], { timeoutMs: 30_000 });
     check(
-      invalidatedAfterRestart.code !== 0 && invalidatedAfterRestart.stdout.includes("post_attestation_state_changed"),
+      invalidatedAfterRestart.code !== 0 &&
+        invalidatedAfterRestart.stdout.includes("post_attestation_state_changed") &&
+        invalidatedAfterRestart.stdout.includes("prior_verdict_daemon_state_changed"),
       `post-readiness restart/state change must invalidate earlier verdict: ${invalidatedAfterRestart.stdout}`,
     );
 
@@ -572,6 +590,21 @@ async function main(): Promise<void> {
       ["cutover", "attest", "--drain-id", drainId, "--control", CONTAINER_CONTROL_URL, "--state", d2.stateDB, "--out", attFiles[1]!],
       runCmdOpts(d2),
     );
+    // Even after re-attesting d2 cleanly, passing the OLD verdictFile as --prior-verdict MUST still fail
+    // because d2's DB fingerprint changed since readiness (prior_verdict_daemon_state_changed)!
+    const priorInvalidatedEvenWithFreshAtt = await runCommand(bridgeBin, [
+      "cutover", "gate",
+      "--inventory", invFile,
+      "--attestations-dir", attDir,
+      "--control", CONTAINER_CONTROL_URL,
+      "--prior-verdict", verdictFile,
+      "--live-reverify",
+    ], { timeoutMs: 30_000 });
+    check(
+      priorInvalidatedEvenWithFreshAtt.code !== 0 && priorInvalidatedEvenWithFreshAtt.stdout.includes("prior_verdict_daemon_state_changed"),
+      `prior readiness verdict must remain invalidated after d2 restart: ${priorInvalidatedEvenWithFreshAtt.stdout}`,
+    );
+    // Fresh clean gate verdict (new readiness baseline after re-attestation) passes.
     await runChecked(bridgeBin, [
       "cutover", "gate",
       "--inventory", invFile,
@@ -694,7 +727,7 @@ async function main(): Promise<void> {
     );
 
     logStep(
-      `PASS in ${String(Date.now() - started)}ms — legacy=${LEGACY_COMMIT.slice(0, 12)} -> bridge=HEAD -> candidate=${CANDIDATE_COMMIT.slice(0, 12)} (3/3 daemons, real PG18, uncheckpointed WAL, all negative controls & #444 envelope assertions verified)`,
+      `PASS in ${String(Date.now() - started)}ms — legacy=${LEGACY_COMMIT.slice(0, 12)} (${imageIds.legacyControl.slice(0, 19)}) -> bridge=${bridgeCommit.slice(0, 20)} (${imageIds.bridgeControl.slice(0, 19)}) -> candidate=${CANDIDATE_COMMIT.slice(0, 12)} (${imageIds.candidateControl.slice(0, 19)}) (3/3 daemons, real PG18, uncheckpointed WAL, all negative controls & #444 envelope assertions verified)`,
     );
   } finally {
     await topo.cleanup().catch(() => undefined);

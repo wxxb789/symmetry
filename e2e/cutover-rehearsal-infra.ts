@@ -114,6 +114,29 @@ async function dockerImageExists(image: string): Promise<boolean> {
   return res.code === 0;
 }
 
+async function dockerImageLabel(image: string, label: string): Promise<string> {
+  const res = await runCommand("docker", ["image", "inspect", "--format", `{{index .Config.Labels "${label}"}}`, image], { timeoutMs: 30_000 });
+  return res.code === 0 ? res.stdout.trim() : "";
+}
+
+async function dockerImageId(image: string): Promise<string> {
+  const res = await runChecked("docker", ["image", "inspect", "--format", "{{.Id}}", image], { timeoutMs: 30_000 });
+  return res.stdout.trim();
+}
+
+async function imageMatchesCommit(image: string, expectedCommit: string): Promise<boolean> {
+  if (!(await dockerImageExists(image))) return false;
+  const label = await dockerImageLabel(image, "dev.symmetry.rehearsal.commit");
+  return label === expectedCommit;
+}
+
+export async function currentBridgeCommit(): Promise<string> {
+  const head = (await runChecked("git", ["rev-parse", "HEAD"], { cwd: REPO_ROOT, timeoutMs: 30_000 })).stdout.trim();
+  const status = (await runChecked("git", ["status", "--porcelain"], { cwd: REPO_ROOT, timeoutMs: 30_000 })).stdout.trim();
+  if (status === "") return head;
+  return `${head}-dirty-${sha256Hex(status).slice(0, 8)}`;
+}
+
 async function exportCommitToDir(commit: string, destDir: string): Promise<void> {
   mkdirSync(destDir, { recursive: true });
   const tarPath = join(destDir, "..", `export-${commit.slice(0, 8)}.tar`);
@@ -122,8 +145,8 @@ async function exportCommitToDir(commit: string, destDir: string): Promise<void>
   rmSync(tarPath, { force: true });
 }
 
-async function buildControlImageForRehearsal(srcDir: string, tag: string, tempRoot: string): Promise<void> {
-  const direct = await runCommand("docker", ["build", "-f", "docker/control.Dockerfile", "-t", tag, "."], {
+async function buildControlImageForRehearsal(srcDir: string, tag: string, commitLabel: string, tempRoot: string): Promise<void> {
+  const direct = await runCommand("docker", ["build", "-f", "docker/control.Dockerfile", "--label", `dev.symmetry.rehearsal.commit=${commitLabel}`, "-t", tag, "."], {
     cwd: srcDir,
     timeoutMs: 1_800_000,
   });
@@ -149,50 +172,69 @@ async function buildControlImageForRehearsal(srcDir: string, tag: string, tempRo
       );
   writeFileSync(rehearsalDockerfile, stripped);
   logStep(`retrying ${tag} build without browser portal stage (API-only rehearsal image)`);
-  await runChecked("docker", ["build", "-f", rehearsalDockerfile, "-t", tag, "."], {
+  await runChecked("docker", ["build", "-f", rehearsalDockerfile, "--label", `dev.symmetry.rehearsal.commit=${commitLabel}`, "-t", tag, "."], {
     cwd: srcDir,
     timeoutMs: 1_800_000,
   });
 }
 
-export async function ensureBuiltImages(tempRoot: string, skipBuild: boolean): Promise<{ bridgeBin: string }> {
+export interface RehearsalArtifacts {
+  readonly bridgeBin: string;
+  readonly bridgeCommit: string;
+  readonly imageIds: {
+    readonly legacyControl: string;
+    readonly legacyDaemon: string;
+    readonly bridgeControl: string;
+    readonly bridgeDaemon: string;
+    readonly candidateControl: string;
+  };
+}
+
+export async function ensureBuiltImages(tempRoot: string, skipBuild: boolean): Promise<RehearsalArtifacts> {
   const legacyDir = join(tempRoot, "src-legacy");
   const candidateDir = join(tempRoot, "src-candidate");
+  const bridgeCommit = await currentBridgeCommit();
 
-  if (!skipBuild || !(await dockerImageExists(LEGACY_CONTROL_IMAGE)) || !(await dockerImageExists(LEGACY_DAEMON_IMAGE))) {
+  const needLegacyControl = !skipBuild || !(await imageMatchesCommit(LEGACY_CONTROL_IMAGE, LEGACY_COMMIT));
+  const needLegacyDaemon = !skipBuild || !(await imageMatchesCommit(LEGACY_DAEMON_IMAGE, LEGACY_COMMIT));
+  const needBridgeControl = !skipBuild || !(await imageMatchesCommit(BRIDGE_CONTROL_IMAGE, bridgeCommit));
+  const needBridgeDaemon = !skipBuild || !(await imageMatchesCommit(BRIDGE_DAEMON_IMAGE, bridgeCommit));
+  const needCandidateControl = !skipBuild || !(await imageMatchesCommit(CANDIDATE_CONTROL_IMAGE, CANDIDATE_COMMIT));
+
+  if (needLegacyControl || needLegacyDaemon) {
     logStep(`exporting legacy baseline commit ${LEGACY_COMMIT.slice(0, 12)} into isolated temp dir`);
     await exportCommitToDir(LEGACY_COMMIT, legacyDir);
   }
-  if (!skipBuild || !(await dockerImageExists(CANDIDATE_CONTROL_IMAGE))) {
+  if (needCandidateControl) {
     logStep(`exporting pinned #444 candidate commit ${CANDIDATE_COMMIT.slice(0, 12)} into isolated temp dir (read-only)`);
     await exportCommitToDir(CANDIDATE_COMMIT, candidateDir);
   }
 
-  if (!skipBuild || !(await dockerImageExists(LEGACY_CONTROL_IMAGE))) {
+  if (needLegacyControl) {
     logStep(`building legacy Control image ${LEGACY_CONTROL_IMAGE}`);
-    await buildControlImageForRehearsal(legacyDir, LEGACY_CONTROL_IMAGE, tempRoot);
+    await buildControlImageForRehearsal(legacyDir, LEGACY_CONTROL_IMAGE, LEGACY_COMMIT, tempRoot);
   }
-  if (!skipBuild || !(await dockerImageExists(LEGACY_DAEMON_IMAGE))) {
+  if (needLegacyDaemon) {
     logStep(`building legacy daemon image ${LEGACY_DAEMON_IMAGE}`);
-    await runChecked("docker", ["build", "-f", "docker/daemon.Dockerfile", "-t", LEGACY_DAEMON_IMAGE, "."], {
+    await runChecked("docker", ["build", "-f", "docker/daemon.Dockerfile", "--label", `dev.symmetry.rehearsal.commit=${LEGACY_COMMIT}`, "-t", LEGACY_DAEMON_IMAGE, "."], {
       cwd: legacyDir,
       timeoutMs: 1_200_000,
     });
   }
-  if (!skipBuild || !(await dockerImageExists(BRIDGE_CONTROL_IMAGE))) {
+  if (needBridgeControl) {
     logStep(`building bridge Control image ${BRIDGE_CONTROL_IMAGE} from current worktree`);
-    await buildControlImageForRehearsal(REPO_ROOT, BRIDGE_CONTROL_IMAGE, tempRoot);
+    await buildControlImageForRehearsal(REPO_ROOT, BRIDGE_CONTROL_IMAGE, bridgeCommit, tempRoot);
   }
-  if (!skipBuild || !(await dockerImageExists(BRIDGE_DAEMON_IMAGE))) {
+  if (needBridgeDaemon) {
     logStep(`building bridge daemon image ${BRIDGE_DAEMON_IMAGE} from current worktree`);
-    await runChecked("docker", ["build", "-f", "docker/daemon.Dockerfile", "-t", BRIDGE_DAEMON_IMAGE, "."], {
+    await runChecked("docker", ["build", "-f", "docker/daemon.Dockerfile", "--label", `dev.symmetry.rehearsal.commit=${bridgeCommit}`, "-t", BRIDGE_DAEMON_IMAGE, "."], {
       cwd: REPO_ROOT,
       timeoutMs: 1_200_000,
     });
   }
-  if (!skipBuild || !(await dockerImageExists(CANDIDATE_CONTROL_IMAGE))) {
+  if (needCandidateControl) {
     logStep(`building pinned #444 candidate Control image ${CANDIDATE_CONTROL_IMAGE}`);
-    await buildControlImageForRehearsal(candidateDir, CANDIDATE_CONTROL_IMAGE, tempRoot);
+    await buildControlImageForRehearsal(candidateDir, CANDIDATE_CONTROL_IMAGE, CANDIDATE_COMMIT, tempRoot);
   }
 
   const binDir = join(tempRoot, "bin");
@@ -210,7 +252,17 @@ export async function ensureBuiltImages(tempRoot: string, skipBuild: boolean): P
   await runChecked("docker", ["run", "--rm", LEGACY_DAEMON_IMAGE, "version"], { timeoutMs: 60_000 });
   await runChecked("docker", ["run", "--rm", BRIDGE_DAEMON_IMAGE, "version"], { timeoutMs: 60_000 });
 
-  return { bridgeBin };
+  return {
+    bridgeBin,
+    bridgeCommit,
+    imageIds: {
+      legacyControl: await dockerImageId(LEGACY_CONTROL_IMAGE),
+      legacyDaemon: await dockerImageId(LEGACY_DAEMON_IMAGE),
+      bridgeControl: await dockerImageId(BRIDGE_CONTROL_IMAGE),
+      bridgeDaemon: await dockerImageId(BRIDGE_DAEMON_IMAGE),
+      candidateControl: await dockerImageId(CANDIDATE_CONTROL_IMAGE),
+    },
+  };
 }
 
 export class RehearsalTopology {

@@ -86,6 +86,15 @@ func TestCutoverCLIAttestAndGateRoundTrip(t *testing.T) {
 				Reasons:      []string{"unrevoked"},
 			},
 		},
+		Residuals: cutover.ControlResiduals{
+			WorktreeClaims:       []json.RawMessage{},
+			ActiveRuns:           []json.RawMessage{},
+			ActiveSwitchHandoffs: []json.RawMessage{},
+			PausingTasks:         []json.RawMessage{},
+			ActiveRelayTransfers: []json.RawMessage{},
+			UnsettledGddIntents:  []json.RawMessage{},
+			UnsettledPrReviews:   []json.RawMessage{},
+		},
 	}
 	invFile := filepath.Join(dir, "inventory.json")
 	invRaw, _ := json.MarshalIndent(inv, "", "  ")
@@ -148,5 +157,17 @@ func TestCutoverCLIAttestAndGateRoundTrip(t *testing.T) {
 	err = run([]string{"cutover", "gate", "--inventory", invFile, "stray-arg", "--live-reverify"}, &stdout, &stderr)
 	if err == nil || !strings.Contains(err.Error(), "positional arguments") {
 		t.Fatalf("expected positional argument rejection for gate, got %v", err)
+	}
+
+	// --out must refuse to overwrite state.db, WAL, or protected gate inputs (--prior-verdict/--inventory).
+	stdout.Reset()
+	err = run([]string{"cutover", "attest", "--drain-id", drainID, "--state", dbPath, "--out", dbPath}, &stdout, &stderr)
+	if err == nil || !strings.Contains(err.Error(), "refuses to overwrite protected") {
+		t.Fatalf("expected --out state.db overwrite refusal, got %v", err)
+	}
+	stdout.Reset()
+	err = run([]string{"cutover", "gate", "--inventory", invFile, "--attestation", attFile, "--prior-verdict", verdictFile, "--out", verdictFile}, &stdout, &stderr)
+	if err == nil || !strings.Contains(err.Error(), "refuses to overwrite protected") {
+		t.Fatalf("expected --out prior-verdict overwrite refusal, got %v", err)
 	}
 }

@@ -403,8 +403,37 @@ PRAGMA wal_checkpoint(TRUNCATE);`); err != nil {
 		if att.Passed ||
 			!hasBlocker(att.Blockers, "enrollment_scope_empty") ||
 			!hasBlocker(att.Blockers, "pending_worktree_releases") ||
-			!hasBlocker(att.Blockers, "local_worktree_locks_present") {
+			!hasBlocker(att.Blockers, "local_worktree_locks_present") ||
+			!hasBlocker(att.Blockers, "state_db_schema_incomplete") {
 			t.Fatalf("legacy schema must fail closed with scope+release+lock blockers without migration: %+v", att.Blockers)
+		}
+	})
+
+	t.Run("missing_required_residual_table_fails_closed", func(t *testing.T) {
+		dbPath := seedCleanStateDB(t, t.TempDir(), testInstance1, testControlURL)
+		execSQL(t, dbPath, `DROP TABLE outbox`)
+		before := snapshotDBFiles(t, dbPath)
+		att, err := Attest(ctx, AttestOptions{StatePath: dbPath, DrainID: testDrainID1})
+		if err != nil {
+			t.Fatalf("attest: %v", err)
+		}
+		assertDBUnmodified(t, dbPath, before)
+		if att.Passed || !hasBlocker(att.Blockers, "state_db_schema_incomplete") {
+			t.Fatalf("missing outbox table must fail closed with state_db_schema_incomplete, got %+v", att.Blockers)
+		}
+	})
+
+	t.Run("trailing_whitespace_in_scope_fails_closed_matching_adopt_scope", func(t *testing.T) {
+		dbPath := seedCleanStateDB(t, t.TempDir(), testInstance1, testControlURL)
+		execSQL(t, dbPath, `UPDATE enrollment SET scope = scope || ' ' WHERE id = 1`)
+		before := snapshotDBFiles(t, dbPath)
+		att, err := Attest(ctx, AttestOptions{StatePath: dbPath, DrainID: testDrainID1})
+		if err != nil {
+			t.Fatalf("attest: %v", err)
+		}
+		assertDBUnmodified(t, dbPath, before)
+		if att.Passed || att.ScopeVerified || !hasBlocker(att.Blockers, "enrollment_scope_mismatch") {
+			t.Fatalf("trailing whitespace in enrollment.scope must fail closed, got passed=%v scopeVerified=%v blockers=%+v", att.Passed, att.ScopeVerified, att.Blockers)
 		}
 	})
 
@@ -664,6 +693,70 @@ func TestEvaluateGateCoverageNegativeControlsAndPostReadinessInvalidation(t *tes
 		!hasBlocker(badRevVerdict.Blockers, "invalid_inventory_revision") ||
 		!hasBlocker(badRevVerdict.Blockers, "invalid_drain_state_version") {
 		t.Fatalf("expected invalid_inventory_revision & invalid_drain_state_version, got %+v", badRevVerdict.Blockers)
+	}
+
+	// Reusing stale attestation files against --prior-verdict WITHOUT --live-reverify must fail closed,
+	// whereas fresh attestations strictly newer than prior.EvaluatedAt with unchanged fingerprints pass.
+	nonLivePrior := EvaluateGate(ctx, GateOptions{
+		Inventory:          inv,
+		Attestations:       []Attestation{*att1, *att2, *att3},
+		ExpectedControlURL: testControlURL,
+		LiveReverify:       false,
+	})
+	if !nonLivePrior.Passed {
+		t.Fatalf("expected non-live prior verdict to pass: %+v", nonLivePrior.Blockers)
+	}
+	reusedWithoutLive := EvaluateGate(ctx, GateOptions{
+		Inventory:          inv,
+		Attestations:       []Attestation{*att1, *att2, *att3},
+		ExpectedControlURL: testControlURL,
+		PriorVerdict:       nonLivePrior,
+		LiveReverify:       false,
+	})
+	if reusedWithoutLive.Passed || !hasBlocker(reusedWithoutLive.Blockers, "prior_verdict_stale_attestation_reused") {
+		t.Fatalf("expected prior_verdict_stale_attestation_reused without --live-reverify, got %+v", reusedWithoutLive.Blockers)
+	}
+	// Re-attesting db1/db2/db3 with timestamps strictly newer than nonLivePrior.EvaluatedAt passes.
+	futureNow := func() time.Time { return time.Now().UTC().Add(2 * time.Second) }
+	att2After, _ := Attest(ctx, AttestOptions{StatePath: db2, DrainID: testDrainID1, ExpectedControlURL: testControlURL})
+	baselineAfterMut := EvaluateGate(ctx, GateOptions{
+		Inventory:          inv,
+		Attestations:       []Attestation{*att1, *att2After, *att3After},
+		ExpectedControlURL: testControlURL,
+		LiveReverify:       false,
+	})
+	if !baselineAfterMut.Passed {
+		t.Fatalf("expected fresh baseline verdict to pass: %+v", baselineAfterMut.Blockers)
+	}
+	fresh1, _ := Attest(ctx, AttestOptions{StatePath: db1, DrainID: testDrainID1, ExpectedControlURL: testControlURL, Now: futureNow})
+	fresh2, _ := Attest(ctx, AttestOptions{StatePath: db2, DrainID: testDrainID1, ExpectedControlURL: testControlURL, Now: futureNow})
+	fresh3, _ := Attest(ctx, AttestOptions{StatePath: db3, DrainID: testDrainID1, ExpectedControlURL: testControlURL, Now: futureNow})
+	freshVerdict := EvaluateGate(ctx, GateOptions{
+		Inventory:          inv,
+		Attestations:       []Attestation{*fresh1, *fresh2, *fresh3},
+		ExpectedControlURL: testControlURL,
+		PriorVerdict:       baselineAfterMut,
+		LiveReverify:       false,
+	})
+	if !freshVerdict.Passed {
+		t.Fatalf("expected fresh attestations against prior verdict to pass, got %+v", freshVerdict.Blockers)
+	}
+
+	// LoadInventoryFile must fail closed on missing/null `instances` or `residuals` or unknown fields.
+	badInvDir := t.TempDir()
+	truncatedInv := filepath.Join(badInvDir, "truncated.json")
+	if err := os.WriteFile(truncatedInv, []byte(`{"drain":{"state":"draining","drain_id":"`+testDrainID1+`","drain_epoch":1,"state_version":1},"drain_id":"`+testDrainID1+`","drain_epoch":1,"revision":"`+strings.Repeat("a", 64)+`","control_drained":true}`), 0o600); err != nil {
+		t.Fatalf("write truncated inv: %v", err)
+	}
+	if _, err := LoadInventoryFile(truncatedInv); err == nil {
+		t.Fatal("LoadInventoryFile must reject inventory missing required instances/residuals fields")
+	}
+	unknownFieldInv := filepath.Join(badInvDir, "unknown.json")
+	if err := os.WriteFile(unknownFieldInv, []byte(`{"drain":{"state":"draining","drain_id":"`+testDrainID1+`","drain_epoch":1,"state_version":1},"drain_id":"`+testDrainID1+`","drain_epoch":1,"revision":"`+strings.Repeat("a", 64)+`","control_drained":true,"instance_count":0,"instances":[],"residuals":{"worktree_claims":[],"active_runs":[],"active_switch_handoffs":[],"pausing_tasks":[],"active_relay_transfers":[],"unsettled_gdd_intents":[],"unsettled_pr_reviews":[]},"extra":1}`), 0o600); err != nil {
+		t.Fatalf("write unknown-field inv: %v", err)
+	}
+	if _, err := LoadInventoryFile(unknownFieldInv); err == nil {
+		t.Fatal("LoadInventoryFile must reject inventory containing unknown fields")
 	}
 }
 

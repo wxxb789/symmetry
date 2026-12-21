@@ -1,6 +1,7 @@
 package cutover
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -12,16 +13,22 @@ import (
 	"strings"
 	"time"
 
+	"github.com/wxxb789/symmetry/daemon/internal/contracts"
 	"github.com/wxxb789/symmetry/daemon/internal/state"
 )
 
 // DrainStatus mirrors Control's `CutoverDrainStatus` response from `/api/v2/cutover/drain`.
 type DrainStatus struct {
-	State        string  `json:"state"`
-	DrainID      *string `json:"drain_id,omitempty"`
-	DrainEpoch   int64   `json:"drain_epoch"`
-	StateVersion int64   `json:"state_version"`
-	Reason       *string `json:"reason,omitempty"`
+	State           string  `json:"state"`
+	DrainID         *string `json:"drain_id,omitempty"`
+	DrainEpoch      int64   `json:"drain_epoch"`
+	StateVersion    int64   `json:"state_version"`
+	Reason          *string `json:"reason,omitempty"`
+	EnteredByUserID *string `json:"entered_by_user_id,omitempty"`
+	EnteredAt       *string `json:"entered_at,omitempty"`
+	ExitedByUserID  *string `json:"exited_by_user_id,omitempty"`
+	ExitedAt        *string `json:"exited_at,omitempty"`
+	UpdatedAt       *string `json:"updated_at,omitempty"`
 }
 
 // AffectedInstance mirrors Control's `CutoverAffectedInstance`.
@@ -71,6 +78,7 @@ type GateVerdict struct {
 	MissingInstances   []string          `json:"missing_instances"`
 	UnknownInstances   []string          `json:"unknown_instances"`
 	DaemonFingerprints map[string]string `json:"daemon_fingerprints"`
+	AttestationDigests map[string]string `json:"attestation_digests"`
 	Blockers           []Blocker         `json:"blockers"`
 	VerdictDigest      string            `json:"verdict_digest"`
 }
@@ -102,6 +110,7 @@ func EvaluateGate(ctx context.Context, opts GateOptions) *GateVerdict {
 		MissingInstances:   []string{},
 		UnknownInstances:   []string{},
 		DaemonFingerprints: map[string]string{},
+		AttestationDigests: map[string]string{},
 		Blockers:           []Blocker{},
 	}
 
@@ -132,7 +141,7 @@ func EvaluateGate(ctx context.Context, opts GateOptions) *GateVerdict {
 	if inv.Drain.StateVersion < 1 {
 		verdict.addBlocker("invalid_drain_state_version", fmt.Sprintf("Control inventory drain.state_version=%d must be >= 1", inv.Drain.StateVersion), "")
 	}
-	if len(verdict.InventoryRevision) != 64 || !isHexString(verdict.InventoryRevision) {
+	if len(verdict.InventoryRevision) != 64 || !isLowerHexString(verdict.InventoryRevision) {
 		verdict.addBlocker("invalid_inventory_revision", "Control inventory revision must be a 64-hex SHA-256 digest", "")
 	}
 	if int64(len(inv.Instances)) != inv.InstanceCount {
@@ -263,6 +272,8 @@ func EvaluateGate(ctx context.Context, opts GateOptions) *GateVerdict {
 
 		// Optional live re-verification against the recorded local state.db catches
 		// any daemon restart or SQLite/WAL write after the attestation was written.
+		observedFingerprint := att.DBMetadata.Fingerprint
+		observedAttDigest := att.AttestationDigest
 		if opts.LiveReverify {
 			expectedLiveControl := opts.ExpectedControlURL
 			if strings.TrimSpace(expectedLiveControl) == "" {
@@ -277,6 +288,8 @@ func EvaluateGate(ctx context.Context, opts GateOptions) *GateVerdict {
 			if err != nil {
 				verdict.addBlocker("live_reverify_error", fmt.Sprintf("instance %s live re-attestation failed: %v", instID, err), instID)
 			} else {
+				observedFingerprint = live.DBMetadata.Fingerprint
+				observedAttDigest = live.AttestationDigest
 				if !live.Passed {
 					if len(live.Blockers) == 0 {
 						verdict.addBlocker("post_attestation_failed", fmt.Sprintf("instance %s live re-attestation returned passed=false", instID), instID)
@@ -310,7 +323,8 @@ func EvaluateGate(ctx context.Context, opts GateOptions) *GateVerdict {
 			}
 		}
 
-		verdict.DaemonFingerprints[instID] = att.DBMetadata.Fingerprint
+		verdict.DaemonFingerprints[instID] = observedFingerprint
+		verdict.AttestationDigests[instID] = observedAttDigest
 	}
 
 	// 5. Require 100% coverage of every instance in Control's authoritative inventory.
@@ -325,15 +339,19 @@ func EvaluateGate(ctx context.Context, opts GateOptions) *GateVerdict {
 	// 6. Optional prior readiness verdict invalidation check: if Control revision,
 	// drain epoch, drain_id, inventory set, or ANY daemon DB fingerprint changed
 	// between readiness and cutover, invalidate the prior verdict fail-closed.
+	// When --prior-verdict is supplied WITHOUT --live-reverify (multi-host cutover),
+	// EVERY instance must supply a FRESH attestation from this final pass (strictly
+	// newer attested_at and distinct attestation_digest) so replaying stale JSON
+	// files from the prior pass can never pass as fresh proof for an offline host!
 	if opts.PriorVerdict != nil {
-		validatePriorVerdict(verdict, opts.PriorVerdict)
+		validatePriorVerdict(verdict, opts.PriorVerdict, attestedByID, opts.LiveReverify)
 	}
 
 	verdict.finalize()
 	return verdict
 }
 
-func validatePriorVerdict(current, prior *GateVerdict) {
+func validatePriorVerdict(current, prior *GateVerdict, attestedByID map[string]Attestation, liveReverified bool) {
 	if !VerifyGateVerdictDigest(*prior) {
 		current.addBlocker("prior_verdict_tampered", "prior readiness verdict failed digest verification", "")
 		return
@@ -374,6 +392,27 @@ func validatePriorVerdict(current, prior *GateVerdict) {
 				fmt.Sprintf("instance %s DB state fingerprint changed since prior readiness verdict (%s -> %s)", id, oldFP, newFP),
 				id,
 			)
+		}
+		if !liveReverified {
+			oldDigest := prior.AttestationDigests[id]
+			curDigest := current.AttestationDigests[id]
+			if oldDigest == "" || curDigest == oldDigest {
+				current.addBlocker(
+					"prior_verdict_stale_attestation_reused",
+					fmt.Sprintf("instance %s reused the prior attestation file without fresh re-attestation or --live-reverify", id),
+					id,
+				)
+			} else if att, hasAtt := attestedByID[id]; hasAtt {
+				priorEvalAt, priorErr := time.Parse(time.RFC3339Nano, prior.EvaluatedAt)
+				curAttAt, attErr := time.Parse(time.RFC3339Nano, att.AttestedAt)
+				if priorErr != nil || attErr != nil || !curAttAt.After(priorEvalAt) {
+					current.addBlocker(
+						"prior_verdict_attestation_not_fresh",
+						fmt.Sprintf("instance %s attestation timestamp (%s) is not strictly newer than prior readiness verdict (%s)", id, att.AttestedAt, prior.EvaluatedAt),
+						id,
+					)
+				}
+			}
 		}
 	}
 }
@@ -421,19 +460,40 @@ func VerifyGateVerdictDigest(v GateVerdict) bool {
 	return computeGateVerdictDigest(v) == v.VerdictDigest
 }
 
-func isHexString(s string) bool {
-	_, err := hex.DecodeString(s)
-	return err == nil
+func isLowerHexString(s string) bool {
+	for i := range len(s) {
+		c := s[i]
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
+			return false
+		}
+	}
+	return len(s) > 0
 }
 
-// LoadInventoryFile decodes a Control `/api/v2/cutover/inventory` JSON file.
+// LoadInventoryFile scans raw JSON (rejecting duplicate keys/control chars),
+// validates against the canonical `cutover-affected-fleet-inventory` Draft
+// 2020-12 schema (failing closed on missing/null `instances` or `residuals` or
+// unknown fields), and decodes into ControlInventory.
 func LoadInventoryFile(path string) (*ControlInventory, error) {
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		return nil, fmt.Errorf("read inventory file %s: %w", path, err)
 	}
+	wireVal, err := contracts.DecodeWireValue(raw)
+	if err != nil {
+		return nil, fmt.Errorf("scan inventory file %s: %w", path, err)
+	}
+	validator, err := contracts.Shared()
+	if err != nil {
+		return nil, fmt.Errorf("compile contract validator: %w", err)
+	}
+	if err := validator.Validate("cutover-affected-fleet-inventory", wireVal); err != nil {
+		return nil, fmt.Errorf("validate inventory file %s against cutover-affected-fleet-inventory schema: %w", path, err)
+	}
 	var inv ControlInventory
-	if err := json.Unmarshal(raw, &inv); err != nil {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&inv); err != nil {
 		return nil, fmt.Errorf("decode inventory file %s: %w", path, err)
 	}
 	return &inv, nil
@@ -461,8 +521,13 @@ func LoadAttestations(paths []string, dir string) ([]Attestation, error) {
 		if err != nil {
 			return nil, fmt.Errorf("read attestation %s: %w", file, err)
 		}
+		if err := contracts.ScanWireJSON(raw); err != nil {
+			return nil, fmt.Errorf("scan attestation %s: %w", file, err)
+		}
 		var att Attestation
-		if err := json.Unmarshal(raw, &att); err != nil {
+		dec := json.NewDecoder(bytes.NewReader(raw))
+		dec.DisallowUnknownFields()
+		if err := dec.Decode(&att); err != nil {
 			return nil, fmt.Errorf("decode attestation %s: %w", file, err)
 		}
 		result = append(result, att)
@@ -476,8 +541,13 @@ func LoadGateVerdictFile(path string) (*GateVerdict, error) {
 	if err != nil {
 		return nil, fmt.Errorf("read prior verdict %s: %w", path, err)
 	}
+	if err := contracts.ScanWireJSON(raw); err != nil {
+		return nil, fmt.Errorf("scan prior verdict %s: %w", path, err)
+	}
 	var verdict GateVerdict
-	if err := json.Unmarshal(raw, &verdict); err != nil {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&verdict); err != nil {
 		return nil, fmt.Errorf("decode prior verdict %s: %w", path, err)
 	}
 	return &verdict, nil

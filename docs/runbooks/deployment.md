@@ -642,8 +642,10 @@ Authoritative source references:
 
 For **every** instance listed in `/tmp/cutover-inventory.json`:
 
-1. Stop `symmetryd serve` cleanly on the host and back up `state.db` (plus `state.db-wal` and
-   `state.db-shm` if present).
+1. Stop `symmetryd serve` cleanly on the host, disable automatic restart (`systemctl --user stop` /
+   service stop), upgrade the host binary to the bridge `symmetryd` (so any accidental restart bumps
+   `meta.serve_boot_generation`), and back up `state.db` (plus `state.db-wal` and `state.db-shm` if
+   present).
 2. **Before running `symmetryd recover`**, inspect `state.db` in strict read-only mode (including any
    committed-but-uncheckpointed SQLite WAL frames) using the bridge `symmetryd` binary:
 
@@ -651,16 +653,17 @@ For **every** instance listed in `/tmp/cutover-inventory.json`:
    symmetryd cutover attest --drain-id <DRAIN_ID> --control "https://<PHX_HOST>" --state <STATE_DB>
    ```
 
-   Or verify `enrollment.scope` and residual tables read-only with `sqlite3` (never opening a write
-   transaction or mutating the database):
+   Or copy `state.db` and `state.db-wal` (omitting any stale `-shm`) into a private temporary directory
+   and run these exact read-only queries against the copy via `sqlite3` (`PRAGMA query_only = ON`, never
+   mutating the real `state.db`):
 
    ```sql
    SELECT id, instance_id, control_url, scope FROM enrollment WHERE id = 1;
    SELECT worktree_id, owner_run_id, launch_id, receipt_id, ready_for_release, acknowledged_at
-     FROM worktree_releases WHERE acknowledged_at IS NULL OR ready_for_release = 0;
+     FROM worktree_releases WHERE acknowledged_at IS NULL OR TRIM(acknowledged_at) = '' OR COALESCE(ready_for_release, 0) != 1;
    SELECT worktree_id, owner_run_id, owner_session_id, launch_id, launch_state, state
      FROM local_worktree_locks;
-   SELECT id, kind, created_at, attempts FROM outbox WHERE acked_at IS NULL;
+   SELECT id, kind, created_at, attempts FROM outbox WHERE acked_at IS NULL OR TRIM(acked_at) = '';
    ```
 
    If `enrollment.scope` is empty or does not match `EnrollmentScope(control_url, instance_id)`,
@@ -711,10 +714,13 @@ For **every** instance listed in `/tmp/cutover-inventory.json`:
      --out /tmp/cutover-verdict.json
    ```
 
-3. Immediately before upgrading Control, refresh `/tmp/cutover-inventory.json` (and re-attest any
-   host that could have changed) and re-verify against `--prior-verdict /tmp/cutover-verdict.json`
-   (add `--live-reverify` when state paths are local). Any Control revision drift, drain epoch change,
-   restarted daemon, or SQLite/WAL write fails closed and blocks cutover.
+3. Immediately before upgrading Control, refresh `/tmp/cutover-inventory.json`, collect a **fresh**
+   `symmetryd cutover attest` receipt from **every** host in the inventory (strictly newer than the
+   prior verdict; `--prior-verdict` without `--live-reverify` rejects any reused attestation file so an
+   offline or restarted host cannot slip through), and re-run `symmetryd cutover gate --prior-verdict /tmp/cutover-verdict.json`
+   (on single-host/shared-filesystem runs, `--live-reverify` re-attests every host live in-place). Any
+   Control revision drift, drain epoch change, restarted daemon, stale attestation reuse, or SQLite/WAL
+   write fails closed and blocks cutover.
 
 #### Step 4 — Upgrade Control to the envelope-format release and exit drain
 
@@ -732,7 +738,8 @@ For **every** instance listed in `/tmp/cutover-inventory.json`:
      -d '{"drain_id":"<DRAIN_ID>"}'
    ```
 
-3. Upgrade each daemon binary and restart `symmetryd serve`.
+3. Restart `symmetryd serve` across the fleet (upgrading any remaining daemon binary first if not already
+   replaced in Step 2).
 
 ## 12. Cloak key rotation
 

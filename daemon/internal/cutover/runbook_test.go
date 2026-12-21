@@ -74,6 +74,18 @@ func TestRunbookSQLiteQueriesAndSourceReferences(t *testing.T) {
 	}
 
 	dbPath := seedCleanStateDB(t, t.TempDir(), testInstance1, testControlURL)
+	// Seed every blocker class (including empty-string ack and non-1 ready_for_release)
+	// so the test proves the runbook SQL queries actually DETECT blockers, not just parse.
+	execSQL(t, dbPath, `
+INSERT INTO worktree_releases
+  (worktree_id, owner_run_id, owner_session_id, launch_id, receipt_id, os_mechanism, pid, proven_at, acknowledged_at, ready_for_release)
+VALUES ('`+testWorktreeID+`', '`+testRunID+`', 'sess-rb', 'launch-rb', 'rcpt-rb', 'linux_process_group', 11, '2026-12-21T00:00:00Z', '', 2);
+INSERT INTO local_worktree_locks
+  (worktree_id, owner_run_id, owner_session_id, launch_id, receipt_id, launch_state, state, claimed_at, updated_at)
+VALUES ('`+testWorktreeID+`', '`+testRunID+`', 'sess-rb', 'launch-rb', 'rcpt-rb', 'starting', 'claimed', '2026-12-21T00:00:00Z', '2026-12-21T00:00:00Z');
+INSERT INTO outbox (id, kind, payload, created_at, attempts, acked_at)
+VALUES ('rb-outbox-1', 'switch_completion', X'7B7D', '2026-12-21T00:00:00Z', 1, '');`)
+
 	db, err := sql.Open("sqlite", sqlitecfg.ReadOnlyWALDSN(dbPath))
 	if err != nil {
 		t.Fatalf("open read-only db: %v", err)
@@ -91,13 +103,18 @@ func TestRunbookSQLiteQueriesAndSourceReferences(t *testing.T) {
 		if err != nil {
 			t.Fatalf("runbook Step 2 SQLite query failed:\n%s\nerr: %v", stmt, err)
 		}
+		rowCount := 0
 		for rows.Next() {
+			rowCount++
 		}
 		if err := rows.Err(); err != nil {
 			rows.Close()
 			t.Fatalf("runbook Step 2 SQLite query rows err: %v", err)
 		}
 		rows.Close()
+		if rowCount != 1 {
+			t.Fatalf("runbook Step 2 SQLite query %d returned %d rows, want 1 seeded blocker row:\n%s", executed+1, rowCount, stmt)
+		}
 		executed++
 	}
 	if executed != 4 {

@@ -162,12 +162,11 @@ func Attest(ctx context.Context, opts AttestOptions) (*Attestation, error) {
 		att.finalize()
 		return att, nil
 	}
-	att.StatePath = absPath
-	att.DBMetadata.StatePath = absPath
-	att.DBMetadata.ResidentLockPath = residentLockPath(absPath)
-
 	info, err := os.Stat(absPath)
 	if err != nil {
+		att.StatePath = absPath
+		att.DBMetadata.StatePath = absPath
+		att.DBMetadata.ResidentLockPath = residentLockPath(absPath)
 		if errors.Is(err, os.ErrNotExist) {
 			att.addBlocker("state_db_missing", fmt.Sprintf("state database %s does not exist", absPath), "")
 		} else {
@@ -176,6 +175,22 @@ func Attest(ctx context.Context, opts AttestOptions) (*Attestation, error) {
 		att.finalize()
 		return att, nil
 	}
+	// Resolve symlinks to the canonical real path BEFORE deriving `-wal`, resident lock,
+	// and IPC endpoint paths so a symlink alias in another directory can never bypass WAL
+	// or running-serve detection.
+	if resolved, evalErr := filepath.EvalSymlinks(absPath); evalErr == nil && strings.TrimSpace(resolved) != "" {
+		absPath = resolved
+	} else if evalErr != nil {
+		att.StatePath = absPath
+		att.DBMetadata.StatePath = absPath
+		att.DBMetadata.ResidentLockPath = residentLockPath(absPath)
+		att.addBlocker("state_db_unreadable", fmt.Sprintf("resolve symlinks for %s: %v", absPath, evalErr), "")
+		att.finalize()
+		return att, nil
+	}
+	att.StatePath = absPath
+	att.DBMetadata.StatePath = absPath
+	att.DBMetadata.ResidentLockPath = residentLockPath(absPath)
 	if info.IsDir() {
 		att.addBlocker("state_db_unreadable", fmt.Sprintf("state database path %s is a directory", absPath), "")
 		att.finalize()
@@ -198,8 +213,14 @@ func Attest(ctx context.Context, opts AttestOptions) (*Attestation, error) {
 
 	inspectSQLiteReadOnly(ctx, absPath, strings.TrimSpace(opts.ExpectedControlURL), att)
 
-	// Re-check file metadata after reading SQLite: if a writer modified the DB or
-	// restarted serve concurrently during read, fail closed with a clear blocker.
+	// Re-check both resident-stopped status AND file metadata after reading SQLite:
+	// if serve started (acquiring the lock before writing boot generation) or any
+	// writer modified DB/WAL concurrently during read, fail closed.
+	postStopped, postResidentDetail := probeResidentStopped(ctx, absPath)
+	if !postStopped {
+		att.ResidentStopped = false
+		att.addBlocker("resident_serve_running", postResidentDetail, att.InstanceID)
+	}
 	var postMeta DBMetadata
 	postMeta.StatePath = absPath
 	postMeta.ResidentLockPath = att.DBMetadata.ResidentLockPath
@@ -402,13 +423,19 @@ func inspectSQLiteReadOnly(ctx context.Context, absPath, expectedControlURL stri
 		inspectEnrollment(ctx, tx, expectedControlURL, att)
 	}
 
-	if tables["worktree_releases"] {
+	if !tables["worktree_releases"] {
+		att.addBlocker("state_db_schema_incomplete", "required table worktree_releases is missing from state.db", att.InstanceID)
+	} else {
 		inspectWorktreeReleases(ctx, tx, att)
 	}
-	if tables["local_worktree_locks"] {
+	if !tables["local_worktree_locks"] {
+		att.addBlocker("state_db_schema_incomplete", "required table local_worktree_locks is missing from state.db", att.InstanceID)
+	} else {
 		inspectLocalWorktreeLocks(ctx, tx, att)
 	}
-	if tables["outbox"] {
+	if !tables["outbox"] {
+		att.addBlocker("state_db_schema_incomplete", "required table outbox is missing from state.db", att.InstanceID)
+	} else {
 		inspectOutbox(ctx, tx, att)
 	}
 	if tables["meta"] {
@@ -485,15 +512,18 @@ func inspectEnrollment(ctx context.Context, tx *sql.Tx, expectedControlURL strin
 		return
 	}
 
-	att.InstanceID = strings.TrimSpace(instanceID)
-	att.ControlURL = strings.TrimSpace(controlURL)
-	att.StoredScope = strings.TrimSpace(storedScope)
-	if att.InstanceID == "" {
-		att.addBlocker("enrollment_invalid", "enrollment.instance_id is empty", "")
+	// Compare EXACT raw persisted values (never TrimSpace) so pre-recover inspection
+	// matches Store.AdoptEnrollmentScope byte-for-byte: trailing whitespace in stored
+	// scope would trigger AdoptEnrollmentScope table deletion during `symmetryd recover`!
+	att.InstanceID = instanceID
+	att.ControlURL = controlURL
+	att.StoredScope = storedScope
+	if att.InstanceID == "" || strings.TrimSpace(att.InstanceID) != att.InstanceID {
+		att.addBlocker("enrollment_invalid", fmt.Sprintf("enrollment.instance_id %q is empty or has surrounding whitespace", att.InstanceID), "")
 		return
 	}
-	if att.ControlURL == "" {
-		att.addBlocker("enrollment_invalid", "enrollment.control_url is empty", att.InstanceID)
+	if att.ControlURL == "" || strings.TrimSpace(att.ControlURL) != att.ControlURL {
+		att.addBlocker("enrollment_invalid", fmt.Sprintf("enrollment.control_url %q is empty or has surrounding whitespace", att.ControlURL), att.InstanceID)
 		return
 	}
 	expectedScope := state.EnrollmentScope(att.ControlURL, att.InstanceID)
@@ -595,7 +625,7 @@ ORDER BY worktree_id ASC, owner_run_id ASC`, selectLaunch, selectReceipt, select
 	if att.Counts.EvidencePendingReleases > 0 {
 		att.addBlocker(
 			"evidence_pending_worktree_releases",
-			fmt.Sprintf("%d worktree_releases row(s) have ready_for_release = 0", att.Counts.EvidencePendingReleases),
+			fmt.Sprintf("%d worktree_releases row(s) have ready_for_release != 1", att.Counts.EvidencePendingReleases),
 			att.InstanceID,
 		)
 	}

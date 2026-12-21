@@ -58,6 +58,9 @@ func runCutoverAttest(ctx context.Context, args []string, stdout io.Writer) erro
 		}
 		resolvedPath = loaded.StatePath
 	}
+	if err := ensureSafeOutputPath(*outPath, protectedStatePaths(resolvedPath)); err != nil {
+		return err
+	}
 
 	att, err := cutover.Attest(ctx, cutover.AttestOptions{
 		StatePath:          resolvedPath,
@@ -67,7 +70,7 @@ func runCutoverAttest(ctx context.Context, args []string, stdout io.Writer) erro
 	if err != nil {
 		return err
 	}
-	if err := emitCutoverJSON(att, *outPath, stdout); err != nil {
+	if err := emitCutoverJSON(att, *outPath, att.Passed, stdout); err != nil {
 		return err
 	}
 	if !att.Passed {
@@ -103,6 +106,15 @@ func runCutoverGate(ctx context.Context, args []string, stdout io.Writer) error 
 		return errors.New("cutover gate requires --inventory <file>")
 	}
 
+	protectedInputs := []string{strings.TrimSpace(*inventoryPath)}
+	if trimmed := strings.TrimSpace(*priorVerdictPath); trimmed != "" {
+		protectedInputs = append(protectedInputs, trimmed)
+	}
+	protectedInputs = append(protectedInputs, attestationFiles...)
+	if err := ensureSafeOutputPath(*outPath, protectedInputs); err != nil {
+		return err
+	}
+
 	inv, err := cutover.LoadInventoryFile(strings.TrimSpace(*inventoryPath))
 	if err != nil {
 		return err
@@ -126,7 +138,7 @@ func runCutoverGate(ctx context.Context, args []string, stdout io.Writer) error 
 		PriorVerdict:       prior,
 		LiveReverify:       *liveReverify,
 	})
-	if err := emitCutoverJSON(verdict, *outPath, stdout); err != nil {
+	if err := emitCutoverJSON(verdict, *outPath, verdict.Passed, stdout); err != nil {
 		return err
 	}
 	if !verdict.Passed {
@@ -135,13 +147,62 @@ func runCutoverGate(ctx context.Context, args []string, stdout io.Writer) error 
 	return nil
 }
 
-func emitCutoverJSON(payload any, outPath string, stdout io.Writer) error {
+func protectedStatePaths(statePath string) []string {
+	abs, err := filepath.Abs(statePath)
+	if err != nil {
+		return []string{statePath, statePath + "-wal", statePath + "-shm"}
+	}
+	paths := []string{abs, abs + "-wal", abs + "-shm", filepath.Join(filepath.Dir(abs), "resident", "state.db.lock")}
+	if resolved, err := filepath.EvalSymlinks(abs); err == nil && resolved != "" && resolved != abs {
+		paths = append(paths, resolved, resolved+"-wal", resolved+"-shm", filepath.Join(filepath.Dir(resolved), "resident", "state.db.lock"))
+	}
+	return paths
+}
+
+func canonicalPathKey(p string) string {
+	abs, err := filepath.Abs(strings.TrimSpace(p))
+	if err != nil {
+		return filepath.Clean(strings.TrimSpace(p))
+	}
+	if resolved, err := filepath.EvalSymlinks(abs); err == nil && resolved != "" {
+		return filepath.Clean(resolved)
+	}
+	if dirResolved, err := filepath.EvalSymlinks(filepath.Dir(abs)); err == nil && dirResolved != "" {
+		return filepath.Clean(filepath.Join(dirResolved, filepath.Base(abs)))
+	}
+	return filepath.Clean(abs)
+}
+
+func ensureSafeOutputPath(outPath string, protected []string) error {
+	trimmed := strings.TrimSpace(outPath)
+	if trimmed == "" {
+		return nil
+	}
+	outKey := canonicalPathKey(trimmed)
+	outInfo, outStatErr := os.Stat(trimmed)
+	for _, p := range protected {
+		if strings.TrimSpace(p) == "" {
+			continue
+		}
+		if canonicalPathKey(p) == outKey {
+			return fmt.Errorf("--out %q refuses to overwrite protected evidence/input path %q", trimmed, p)
+		}
+		if outStatErr == nil {
+			if pInfo, pErr := os.Stat(p); pErr == nil && os.SameFile(outInfo, pInfo) {
+				return fmt.Errorf("--out %q refuses to overwrite protected evidence/input path %q", trimmed, p)
+			}
+		}
+	}
+	return nil
+}
+
+func emitCutoverJSON(payload any, outPath string, writeOutFile bool, stdout io.Writer) error {
 	encoded, err := json.MarshalIndent(payload, "", "  ")
 	if err != nil {
 		return fmt.Errorf("encode cutover JSON: %w", err)
 	}
 	encoded = append(encoded, '\n')
-	if trimmed := strings.TrimSpace(outPath); trimmed != "" {
+	if trimmed := strings.TrimSpace(outPath); trimmed != "" && writeOutFile {
 		if err := os.MkdirAll(filepath.Dir(trimmed), 0o700); err != nil {
 			return fmt.Errorf("create output directory for %s: %w", trimmed, err)
 		}
