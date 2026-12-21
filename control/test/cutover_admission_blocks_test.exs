@@ -389,8 +389,7 @@ defmodule SymmetryControlWeb.CutoverAdmissionBlocksTest do
     writer_runs =
       for stage <- ["implement", "simplify"] do
         run_fx = stage_run.(task_id, room_id, stage, "gdd_stage", "writer")
-        {:ok, intent, :created} = Gdd.create_intent(base_attrs.(task_id, stage), instance_credential(instance))
-        {stage, run_fx, intent}
+        {stage, run_fx}
       end
 
     fresh_cases =
@@ -447,7 +446,10 @@ defmodule SymmetryControlWeb.CutoverAdmissionBlocksTest do
       assert stage in ["review", "gates", "publish"]
     end
 
-    for {stage, run_fx, intent} <- writer_runs do
+    for {stage, run_fx} <- writer_runs do
+      # Production daemon sequence: pre-drain writer run finishes after drain begins, then freezes
+      # subject / creates intent, admits it, and settles the receipt during drain.
+      {:ok, intent, :created} = Gdd.create_intent(base_attrs.(task_id, stage), instance_credential(instance))
       fence = %{claim_id: run_fx.claim_id, generation: run_fx.generation, runtime_epoch: 0}
 
       assert {:ok, admitted, :admitted} = Gdd.admit_intent(intent.id, instance.id, run_fx.run_id, fence: fence)

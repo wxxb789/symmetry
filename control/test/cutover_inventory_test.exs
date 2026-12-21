@@ -513,6 +513,42 @@ defmodule SymmetryControlWeb.CutoverInventoryTest do
     after_reregister = inventory!(alice)
     assert after_reregister["revision"] != after_worktree["revision"]
 
+    # ABA re-registration back to original display_path/git_common_dir_fs_id must still invalidate
+    # the earlier revision via monotonic worktrees.registration_version.
+    assert {:ok, {:updated, _ack}} =
+             SymmetryControl.Worktrees.register(
+               %{
+                 "instance_id" => instance.id,
+                 "worktree_id" => local_worktree_id,
+                 "git_dir_fs_id" => "git-dir-#{local_worktree_id}",
+                 "toplevel_fs_id" => "toplevel-#{local_worktree_id}",
+                 "git_common_dir_fs_id" => "common-#{local_worktree_id}",
+                 "display_path" => "C:/wt"
+               },
+               instance_credential(instance)
+             )
+
+    after_aba_reregister = inventory!(alice)
+    assert after_aba_reregister["revision"] != after_reregister["revision"]
+    assert after_aba_reregister["revision"] != after_worktree["revision"]
+
+    # Identical no-op re-registration leaves revision stable while heartbeat also stays stable.
+    assert {:ok, {:updated, _ack}} =
+             SymmetryControl.Worktrees.register(
+               %{
+                 "instance_id" => instance.id,
+                 "worktree_id" => local_worktree_id,
+                 "git_dir_fs_id" => "git-dir-#{local_worktree_id}",
+                 "toplevel_fs_id" => "toplevel-#{local_worktree_id}",
+                 "git_common_dir_fs_id" => "common-#{local_worktree_id}",
+                 "display_path" => "C:/wt"
+               },
+               instance_credential(instance)
+             )
+
+    after_noop_reregister = inventory!(alice)
+    assert after_noop_reregister["revision"] == after_aba_reregister["revision"]
+
     worktree_id =
       Repo.one!(
         from(w in "worktrees",

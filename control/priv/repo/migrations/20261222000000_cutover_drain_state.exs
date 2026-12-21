@@ -52,9 +52,17 @@ defmodule SymmetryControl.Repo.Migrations.CutoverDrainState do
     VALUES (1, 'inactive', 0, 0)
     ON CONFLICT (id) DO NOTHING
     """)
+
+    alter table(:worktrees) do
+      add :registration_version, :bigint, null: false, default: 1
+    end
   end
 
   def down do
+    alter table(:worktrees) do
+      remove :registration_version
+    end
+
     drop table(:cutover_drain_state)
   end
 end

@@ -120,7 +120,7 @@ const emitArray = (schema: JsonRecord, context: EmitContext): string => {
 };
 
 const STRING_CONSTRAINT_KEYS = ["minLength", "maxLength", "pattern", "format"] as const;
-const NUMBER_CONSTRAINT_KEYS = ["minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum", "multipleOf"] as const;
+const NUMBER_CONSTRAINT_KEYS = ["minimum", "maximum"] as const;
 
 /**
  * Scalar keywords beside `anyOf`/`oneOf` apply only to the matching branch type; carry them
