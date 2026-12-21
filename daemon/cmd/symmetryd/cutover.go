@@ -167,16 +167,21 @@ func runCutoverGate(ctx context.Context, args []string, stdout io.Writer) error 
 			return err
 		}
 	} else {
-		inv, err = cutover.LoadInventoryFile(trimmedInvPath)
+		var invInfo os.FileInfo
+		inv, invInfo, err = cutover.LoadInventoryFileWithInfo(trimmedInvPath)
 		if err != nil {
 			return err
 		}
+		guard.addReadHandle(trimmedInvPath, invInfo)
 	}
 	// Load the EXACT file list captured by DiscoverAttestationFiles above (no second
 	// directory scan that could ingest an unprotected symlink added mid-run).
-	attestations, err := cutover.LoadAttestations(discoveredAttFiles, "")
+	attestations, attInfos, err := cutover.LoadAttestationsWithInfo(discoveredAttFiles, "")
 	if err != nil {
 		return err
+	}
+	for i, info := range attInfos {
+		guard.addReadHandle(discoveredAttFiles[i], info)
 	}
 	extraProtected := []string{}
 	for _, att := range attestations {
@@ -195,10 +200,12 @@ func runCutoverGate(ctx context.Context, args []string, stdout io.Writer) error 
 	}
 	var prior *cutover.GateVerdict
 	if trimmed := strings.TrimSpace(*priorVerdictPath); trimmed != "" {
-		prior, err = cutover.LoadGateVerdictFile(trimmed)
+		var priorInfo os.FileInfo
+		prior, priorInfo, err = cutover.LoadGateVerdictFileWithInfo(trimmed)
 		if err != nil {
 			return err
 		}
+		guard.addReadHandle(trimmed, priorInfo)
 	}
 
 	verdict := cutover.EvaluateGate(ctx, cutover.GateOptions{
@@ -343,7 +350,27 @@ type outputGuard struct {
 	dirs  []protectedDirSnapshot
 }
 
+// handleStat captures an eager filesystem identity (`os.FileInfo` with volume/inode
+// populated immediately) without ever blocking on a Unix FIFO/named pipe:
+//   - On Unix, `os.Stat` populates dev/ino directly without opening the stream.
+//   - On Windows, `os.Stat` defers file-ID lookup until `os.SameFile`, so we open
+//     regular files and directories via `os.Open` + `f.Stat()` only after checking
+//     non-blocking `os.Stat` confirms it is a regular file or directory.
 func handleStat(path string) os.FileInfo {
+	if runtime.GOOS != "windows" {
+		info, err := os.Stat(path)
+		if err != nil {
+			return nil
+		}
+		return info
+	}
+	pre, err := os.Stat(path)
+	if err != nil {
+		return nil
+	}
+	if !pre.Mode().IsRegular() && !pre.IsDir() {
+		return pre
+	}
 	f, err := os.Open(path)
 	if err != nil {
 		return nil
@@ -371,6 +398,20 @@ func snapshotOutputGuard(protected []string, protectedDirs []string) outputGuard
 	}
 	g.addFiles(protected)
 	return g
+}
+
+func (g *outputGuard) addReadHandle(raw string, info os.FileInfo) {
+	if info == nil {
+		return
+	}
+	canon := canonicalPathKey(raw)
+	g.files = append(g.files, protectedFileSnapshot{
+		raw:        raw,
+		canon:      canon,
+		base:       filepath.Base(canon),
+		fileInfo:   info,
+		parentInfo: handleStat(filepath.Dir(canon)),
+	})
 }
 
 func (g *outputGuard) addFiles(protected []string) {
@@ -467,24 +508,22 @@ func emitCutoverJSON(payload any, outPath string, writeOutFile bool, guard outpu
 		if err := os.MkdirAll(dir, 0o700); err != nil {
 			return fmt.Errorf("create output directory for %s: %w", resolvedOut, err)
 		}
-		// Re-check after MkdirAll so any directory symlink swapped into place
-		// before or during MkdirAll is caught immediately before opening root.
+		// Open the destination directory handle FIRST via os.OpenRoot, and perform
+		// final output verification against the ACTUAL opened directory handle
+		// (walking opened parent handles up to root on POSIX/Windows) so no
+		// path-vs-handle redirect can slip between check and rename.
 		resolvedAfter, err := resolveSafeOutputPath(resolvedOut, guard)
 		if err != nil {
 			return err
 		}
 		dir = filepath.Dir(resolvedAfter)
 		base := filepath.Base(resolvedAfter)
-		expectedDirInfo := handleStat(dir)
-		if expectedDirInfo == nil {
-			return fmt.Errorf("stat validated output directory %s failed", dir)
-		}
 		root, err := os.OpenRoot(dir)
 		if err != nil {
 			return fmt.Errorf("open output directory %s: %w", dir, err)
 		}
 		defer root.Close()
-		if err := verifyOpenedRootSafe(root, dir, base, resolvedAfter, expectedDirInfo, guard); err != nil {
+		if err := verifyOpenedRootSafe(root, base, resolvedAfter, guard); err != nil {
 			return err
 		}
 		if linfo, lerr := root.Lstat(base); lerr == nil && linfo.Mode()&os.ModeSymlink != 0 {
@@ -532,27 +571,31 @@ func summarizeBlockers(blockers []cutover.Blocker) string {
 	}
 	return strings.Join(parts, "; ")
 }
-func verifyOpenedRootSafe(root *os.Root, openedDirPath, base, displayOut string, expectedDirInfo os.FileInfo, guard outputGuard) error {
+func verifyOpenedRootSafe(root *os.Root, base, displayOut string, guard outputGuard) error {
 	dirInfo, err := root.Stat(".")
 	if err != nil {
 		return fmt.Errorf("stat opened output directory for %s: %w", displayOut, err)
 	}
-	if expectedDirInfo != nil && !os.SameFile(dirInfo, expectedDirInfo) {
-		return fmt.Errorf("--out %q destination directory changed before open", displayOut)
-	}
-	// Walk ancestor identities from openedDirPath up to root so even a nested
-	// subdirectory inside a renamed protected tree is caught by handle identity.
+	// Collect the opened directory's own handle identity AND walk its actual
+	// ancestor chain directly from `root.Name()` resolved via EvalSymlinks,
+	// refusing if `root` itself or ANY protected directory (captured or live)
+	// contains `dirInfo` as a subdirectory.
 	ancestors := []os.FileInfo{dirInfo}
-	cur := filepath.Clean(openedDirPath)
-	for {
-		parent := filepath.Dir(cur)
-		if parent == cur {
-			break
+	if realOpenedDir, evalErr := filepath.EvalSymlinks(root.Name()); evalErr == nil && realOpenedDir != "" {
+		if realInfo := handleStat(realOpenedDir); realInfo != nil && !os.SameFile(dirInfo, realInfo) {
+			return fmt.Errorf("--out %q opened directory identity diverged from resolved path %q", displayOut, realOpenedDir)
 		}
-		if pInfo := handleStat(parent); pInfo != nil {
-			ancestors = append(ancestors, pInfo)
+		cur := filepath.Clean(realOpenedDir)
+		for {
+			parent := filepath.Dir(cur)
+			if parent == cur {
+				break
+			}
+			if pInfo := handleStat(parent); pInfo != nil {
+				ancestors = append(ancestors, pInfo)
+			}
+			cur = parent
 		}
-		cur = parent
 	}
 	// Check opened directory + every ancestor identity (dev/ino via os.SameFile)
 	// against both captured AND live protected directory identities so a directory
@@ -565,6 +608,23 @@ func verifyOpenedRootSafe(root *os.Root, openedDirPath, base, displayOut string,
 			}
 			if liveDirInfo != nil && os.SameFile(anc, liveDirInfo) {
 				return fmt.Errorf("--out %q opened protected directory %q", displayOut, d.raw)
+			}
+		}
+		// Also refuse if `dirInfo` matches ANY existing subdirectory inside the protected dir.
+		if d.canon != "" {
+			var matchedSubdir bool
+			_ = filepath.WalkDir(d.canon, func(sub string, entry os.DirEntry, walkErr error) error {
+				if walkErr != nil || !entry.IsDir() {
+					return nil
+				}
+				if subInfo := handleStat(sub); subInfo != nil && os.SameFile(dirInfo, subInfo) {
+					matchedSubdir = true
+					return filepath.SkipAll
+				}
+				return nil
+			})
+			if matchedSubdir {
+				return fmt.Errorf("--out %q opened subdirectory inside protected directory %q", displayOut, d.raw)
 			}
 		}
 	}

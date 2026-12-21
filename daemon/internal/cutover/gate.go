@@ -496,20 +496,24 @@ func DiscoverAttestationFiles(paths []string, dir string) ([]string, error) {
 	return files, nil
 }
 
-func readBoundedFile(path string, maxBytes int64) ([]byte, error) {
+func readBoundedFileWithInfo(path string, maxBytes int64) ([]byte, os.FileInfo, error) {
 	f, err := os.Open(path)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return nil, nil, err
+	}
 	raw, err := io.ReadAll(io.LimitReader(f, maxBytes+1))
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if int64(len(raw)) > maxBytes {
-		return nil, fmt.Errorf("file %s exceeds maximum allowed size of %d bytes", path, maxBytes)
+		return nil, nil, fmt.Errorf("file %s exceeds maximum allowed size of %d bytes", path, maxBytes)
 	}
-	return raw, nil
+	return raw, info, nil
 }
 
 // LoadInventoryFile scans raw JSON (rejecting duplicate keys/control chars),
@@ -517,11 +521,22 @@ func readBoundedFile(path string, maxBytes int64) ([]byte, error) {
 // 2020-12 schema (failing closed on missing/null `instances` or `residuals` or
 // unknown fields), and decodes into ControlInventory.
 func LoadInventoryFile(path string) (*ControlInventory, error) {
-	raw, err := readBoundedFile(path, maxCutoverFileBytes)
+	inv, _, err := LoadInventoryFileWithInfo(path)
+	return inv, err
+}
+
+// LoadInventoryFileWithInfo loads an inventory file and returns the exact
+// handle-derived os.FileInfo of the file handle actually read.
+func LoadInventoryFileWithInfo(path string) (*ControlInventory, os.FileInfo, error) {
+	raw, info, err := readBoundedFileWithInfo(path, maxCutoverFileBytes)
 	if err != nil {
-		return nil, fmt.Errorf("read inventory file %s: %w", path, err)
+		return nil, nil, fmt.Errorf("read inventory file %s: %w", path, err)
 	}
-	return ParseInventoryJSON(raw, path)
+	inv, err := ParseInventoryJSON(raw, path)
+	if err != nil {
+		return nil, nil, err
+	}
+	return inv, info, nil
 }
 
 // ParseInventoryJSON validates raw inventory JSON bytes against the canonical
@@ -549,54 +564,70 @@ func ParseInventoryJSON(raw []byte, label string) (*ControlInventory, error) {
 
 // LoadAttestations loads JSON attestation files from explicit paths and/or a directory.
 func LoadAttestations(paths []string, dir string) ([]Attestation, error) {
+	atts, _, err := LoadAttestationsWithInfo(paths, dir)
+	return atts, err
+}
+
+// LoadAttestationsWithInfo loads attestation files and returns the exact
+// handle-derived os.FileInfo for every file handle actually read.
+func LoadAttestationsWithInfo(paths []string, dir string) ([]Attestation, []os.FileInfo, error) {
 	files, err := DiscoverAttestationFiles(paths, dir)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	result := make([]Attestation, 0, len(files))
+	infos := make([]os.FileInfo, 0, len(files))
 	for _, file := range files {
-		raw, err := readBoundedFile(file, maxCutoverFileBytes)
+		raw, info, err := readBoundedFileWithInfo(file, maxCutoverFileBytes)
 		if err != nil {
-			return nil, fmt.Errorf("read attestation %s: %w", file, err)
+			return nil, nil, fmt.Errorf("read attestation %s: %w", file, err)
 		}
 		wireVal, err := contracts.DecodeJSONValueWithLimit(raw, maxCutoverFileBytes)
 		if err != nil {
-			return nil, fmt.Errorf("scan attestation %s: %w", file, err)
+			return nil, nil, fmt.Errorf("scan attestation %s: %w", file, err)
 		}
 		if err := validateAttestationEnvelope(wireVal); err != nil {
-			return nil, fmt.Errorf("validate attestation %s: %w", file, err)
+			return nil, nil, fmt.Errorf("validate attestation %s: %w", file, err)
 		}
 		var att Attestation
 		dec := json.NewDecoder(bytes.NewReader(raw))
 		dec.DisallowUnknownFields()
 		if err := dec.Decode(&att); err != nil {
-			return nil, fmt.Errorf("decode attestation %s: %w", file, err)
+			return nil, nil, fmt.Errorf("decode attestation %s: %w", file, err)
 		}
 		result = append(result, att)
+		infos = append(infos, info)
 	}
-	return result, nil
+	return result, infos, nil
 }
 
 // LoadGateVerdictFile decodes a prior `GateVerdict` JSON file for pre-cutover re-verification.
 func LoadGateVerdictFile(path string) (*GateVerdict, error) {
-	raw, err := readBoundedFile(path, maxCutoverFileBytes)
+	v, _, err := LoadGateVerdictFileWithInfo(path)
+	return v, err
+}
+
+// LoadGateVerdictFileWithInfo decodes a prior `GateVerdict` file and returns
+// the exact handle-derived os.FileInfo of the file handle actually read.
+func LoadGateVerdictFileWithInfo(path string) (*GateVerdict, os.FileInfo, error) {
+	raw, info, err := readBoundedFileWithInfo(path, maxCutoverFileBytes)
 	if err != nil {
-		return nil, fmt.Errorf("read prior verdict %s: %w", path, err)
+		return nil, nil, fmt.Errorf("read prior verdict %s: %w", path, err)
 	}
 	wireVal, err := contracts.DecodeJSONValueWithLimit(raw, maxCutoverFileBytes)
 	if err != nil {
-		return nil, fmt.Errorf("scan prior verdict %s: %w", path, err)
+		return nil, nil, fmt.Errorf("scan prior verdict %s: %w", path, err)
 	}
 	if err := validateGateVerdictEnvelope(wireVal); err != nil {
-		return nil, fmt.Errorf("validate prior verdict %s: %w", path, err)
+		return nil, nil, fmt.Errorf("validate prior verdict %s: %w", path, err)
 	}
 	var verdict GateVerdict
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&verdict); err != nil {
-		return nil, fmt.Errorf("decode prior verdict %s: %w", path, err)
+		return nil, nil, fmt.Errorf("decode prior verdict %s: %w", path, err)
 	}
-	return &verdict, nil
+	return &verdict, info, nil
 }
 
 func requireObject(val any, label string) (map[string]any, error) {
