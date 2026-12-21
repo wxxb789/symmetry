@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -162,6 +163,15 @@ func TestCutoverCLIAttestAndGateRoundTrip(t *testing.T) {
 	err = run([]string{"cutover", "attest", "--drain-id", drainID, "--state", dbPath, "--out", dbPath}, &stdout, &stderr)
 	if err == nil || !strings.Contains(err.Error(), "refuses to overwrite protected") {
 		t.Fatalf("expected --out state.db overwrite refusal, got %v", err)
+	}
+	// Case-alias sidecar creation (e.g. STATE.DB-WAL on Windows/macOS when absent) must also fail closed.
+	if runtime.GOOS == "windows" || runtime.GOOS == "darwin" {
+		stdout.Reset()
+		upperWAL := filepath.Join(filepath.Dir(dbPath), strings.ToUpper(filepath.Base(dbPath)+"-wal"))
+		err = run([]string{"cutover", "attest", "--drain-id", drainID, "--state", dbPath, "--out", upperWAL}, &stdout, &stderr)
+		if err == nil || !strings.Contains(err.Error(), "refuses to overwrite protected") {
+			t.Fatalf("expected case-alias sidecar refusal for %s, got %v", upperWAL, err)
+		}
 	}
 	stdout.Reset()
 	err = run([]string{"cutover", "gate", "--inventory", invFile, "--attestation", attFile, "--control", controlURL, "--out", invFile}, &stdout, &stderr)

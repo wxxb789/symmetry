@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 
@@ -63,7 +64,8 @@ func runCutoverAttest(ctx context.Context, args []string, stdout io.Writer) erro
 		resolvedPath = loaded.StatePath
 	}
 	protectedState := protectedStatePaths(resolvedPath)
-	if _, err := resolveSafeOutputPath(*outPath, protectedState); err != nil {
+	guard := snapshotOutputGuard(protectedState, nil)
+	if _, err := resolveSafeOutputPath(*outPath, guard); err != nil {
 		return err
 	}
 
@@ -75,7 +77,7 @@ func runCutoverAttest(ctx context.Context, args []string, stdout io.Writer) erro
 	if err != nil {
 		return err
 	}
-	if err := emitCutoverJSON(att, *outPath, att.Passed, protectedState, nil, stdout); err != nil {
+	if err := emitCutoverJSON(att, *outPath, att.Passed, guard, stdout); err != nil {
 		return err
 	}
 	if !att.Passed {
@@ -152,7 +154,8 @@ func runCutoverGate(ctx context.Context, args []string, stdout io.Writer) error 
 	}
 	protectedInputs = append(protectedInputs, discoveredAttFiles...)
 	protectedDirs := []string{strings.TrimSpace(*attestationsDir)}
-	if _, err := resolveSafeOutputPath(*outPath, protectedInputs, protectedDirs...); err != nil {
+	guard := snapshotOutputGuard(protectedInputs, protectedDirs)
+	if _, err := resolveSafeOutputPath(*outPath, guard); err != nil {
 		return err
 	}
 
@@ -169,7 +172,9 @@ func runCutoverGate(ctx context.Context, args []string, stdout io.Writer) error 
 			return err
 		}
 	}
-	attestations, err := cutover.LoadAttestations(attestationFiles, strings.TrimSpace(*attestationsDir))
+	// Load the EXACT file list captured by DiscoverAttestationFiles above (no second
+	// directory scan that could ingest an unprotected symlink added mid-run).
+	attestations, err := cutover.LoadAttestations(discoveredAttFiles, "")
 	if err != nil {
 		return err
 	}
@@ -181,7 +186,8 @@ func runCutoverGate(ctx context.Context, args []string, stdout io.Writer) error 
 			protectedInputs = append(protectedInputs, att.DBMetadata.ResidentLockPath)
 		}
 	}
-	if _, err := resolveSafeOutputPath(*outPath, protectedInputs, protectedDirs...); err != nil {
+	guard = snapshotOutputGuard(protectedInputs, protectedDirs)
+	if _, err := resolveSafeOutputPath(*outPath, guard); err != nil {
 		return err
 	}
 	var prior *cutover.GateVerdict
@@ -218,7 +224,7 @@ func runCutoverGate(ctx context.Context, args []string, stdout io.Writer) error 
 			)
 		}
 	}
-	if err := emitCutoverJSON(verdict, *outPath, verdict.Passed, protectedInputs, protectedDirs, stdout); err != nil {
+	if err := emitCutoverJSON(verdict, *outPath, verdict.Passed, guard, stdout); err != nil {
 		return err
 	}
 	if !verdict.Passed {
@@ -311,7 +317,75 @@ func canonicalPathKey(p string) string {
 	return filepath.Clean(cur)
 }
 
-func resolveSafeOutputPath(outPath string, protected []string, protectedDirs ...string) (string, error) {
+// protectedFileSnapshot pins a protected file's canonical path plus its captured
+// filesystem identity (inode/file-ID) and parent directory identity at read time,
+// so even a subsequent directory rename/exchange cannot redirect `--out` onto a
+// protected DB, sidecar, lock, or receipt.
+type protectedFileSnapshot struct {
+	raw        string
+	canon      string
+	base       string
+	fileInfo   os.FileInfo
+	parentInfo os.FileInfo
+}
+
+type protectedDirSnapshot struct {
+	raw   string
+	canon string
+	info  os.FileInfo
+}
+
+type outputGuard struct {
+	files []protectedFileSnapshot
+	dirs  []protectedDirSnapshot
+}
+
+func snapshotOutputGuard(protected []string, protectedDirs []string) outputGuard {
+	g := outputGuard{
+		files: make([]protectedFileSnapshot, 0, len(protected)),
+		dirs:  make([]protectedDirSnapshot, 0, len(protectedDirs)),
+	}
+	for _, d := range protectedDirs {
+		if strings.TrimSpace(d) == "" {
+			continue
+		}
+		canon := canonicalPathKey(d)
+		info, _ := os.Stat(canon)
+		g.dirs = append(g.dirs, protectedDirSnapshot{raw: d, canon: canon, info: info})
+	}
+	for _, p := range protected {
+		if strings.TrimSpace(p) == "" {
+			continue
+		}
+		canon := canonicalPathKey(p)
+		fInfo, _ := os.Stat(canon)
+		pInfo, _ := os.Stat(filepath.Dir(canon))
+		g.files = append(g.files, protectedFileSnapshot{
+			raw:        p,
+			canon:      canon,
+			base:       filepath.Base(canon),
+			fileInfo:   fInfo,
+			parentInfo: pInfo,
+		})
+	}
+	return g
+}
+
+func sameBaseName(a, b string) bool {
+	if runtime.GOOS == "windows" || runtime.GOOS == "darwin" {
+		return strings.EqualFold(a, b)
+	}
+	return a == b
+}
+
+func sameCanonicalPath(a, b string) bool {
+	if runtime.GOOS == "windows" || runtime.GOOS == "darwin" {
+		return strings.EqualFold(a, b)
+	}
+	return a == b
+}
+
+func resolveSafeOutputPath(outPath string, guard outputGuard) (string, error) {
 	trimmed := strings.TrimSpace(outPath)
 	if trimmed == "" {
 		return "", nil
@@ -321,25 +395,21 @@ func resolveSafeOutputPath(outPath string, protected []string, protectedDirs ...
 	}
 	outKey := canonicalPathKey(trimmed)
 	outInfo, outStatErr := os.Stat(outKey)
-	for _, dir := range protectedDirs {
-		if strings.TrimSpace(dir) == "" {
-			continue
-		}
-		dirKey := canonicalPathKey(dir)
-		if outKey == dirKey || isPathWithinDir(outKey, dirKey) {
-			return "", fmt.Errorf("--out %q refuses to write inside protected attestations directory %q", trimmed, dir)
+	for _, d := range guard.dirs {
+		if sameCanonicalPath(outKey, d.canon) || isPathWithinDir(outKey, d.canon) {
+			return "", fmt.Errorf("--out %q refuses to write inside protected attestations directory %q", trimmed, d.raw)
 		}
 	}
-	for _, p := range protected {
-		if strings.TrimSpace(p) == "" {
-			continue
-		}
-		if canonicalPathKey(p) == outKey {
-			return "", fmt.Errorf("--out %q refuses to overwrite protected evidence/input path %q", trimmed, p)
+	for _, f := range guard.files {
+		if sameCanonicalPath(f.canon, outKey) {
+			return "", fmt.Errorf("--out %q refuses to overwrite protected evidence/input path %q", trimmed, f.raw)
 		}
 		if outStatErr == nil {
-			if pInfo, pErr := os.Stat(p); pErr == nil && os.SameFile(outInfo, pInfo) {
-				return "", fmt.Errorf("--out %q refuses to overwrite protected evidence/input path %q", trimmed, p)
+			if f.fileInfo != nil && os.SameFile(outInfo, f.fileInfo) {
+				return "", fmt.Errorf("--out %q refuses to overwrite protected evidence/input path %q", trimmed, f.raw)
+			}
+			if pInfo, pErr := os.Stat(f.raw); pErr == nil && os.SameFile(outInfo, pInfo) {
+				return "", fmt.Errorf("--out %q refuses to overwrite protected evidence/input path %q", trimmed, f.raw)
 			}
 		}
 	}
@@ -347,14 +417,19 @@ func resolveSafeOutputPath(outPath string, protected []string, protectedDirs ...
 }
 
 func isPathWithinDir(candidate, dir string) bool {
-	rel, err := filepath.Rel(dir, candidate)
+	c, d := candidate, dir
+	if runtime.GOOS == "windows" || runtime.GOOS == "darwin" {
+		c = strings.ToLower(c)
+		d = strings.ToLower(d)
+	}
+	rel, err := filepath.Rel(d, c)
 	if err != nil {
 		return false
 	}
 	return rel == "." || (rel != ".." && !strings.HasPrefix(rel, ".."+string(os.PathSeparator)))
 }
 
-func emitCutoverJSON(payload any, outPath string, writeOutFile bool, protected []string, protectedDirs []string, stdout io.Writer) error {
+func emitCutoverJSON(payload any, outPath string, writeOutFile bool, guard outputGuard, stdout io.Writer) error {
 	encoded, err := json.MarshalIndent(payload, "", "  ")
 	if err != nil {
 		return fmt.Errorf("encode cutover JSON: %w", err)
@@ -364,29 +439,32 @@ func emitCutoverJSON(payload any, outPath string, writeOutFile bool, protected [
 		// Re-validate and create/open the exact destination directory right at
 		// write time, verifying the opened directory via os.OpenRoot so the
 		// guard and final rename are bound to the same directory handle!
-		resolvedOut, err := resolveSafeOutputPath(trimmed, protected, protectedDirs...)
+		resolvedOut, err := resolveSafeOutputPath(trimmed, guard)
 		if err != nil {
 			return err
 		}
 		dir := filepath.Dir(resolvedOut)
-		base := filepath.Base(resolvedOut)
 		if err := os.MkdirAll(dir, 0o700); err != nil {
 			return fmt.Errorf("create output directory for %s: %w", resolvedOut, err)
 		}
 		// Re-check after MkdirAll so any directory symlink swapped into place
 		// before or during MkdirAll is caught immediately before opening root.
-		resolvedAfter, err := resolveSafeOutputPath(resolvedOut, protected, protectedDirs...)
+		resolvedAfter, err := resolveSafeOutputPath(resolvedOut, guard)
 		if err != nil {
 			return err
 		}
 		dir = filepath.Dir(resolvedAfter)
-		base = filepath.Base(resolvedAfter)
+		base := filepath.Base(resolvedAfter)
+		expectedDirInfo, err := os.Stat(dir)
+		if err != nil {
+			return fmt.Errorf("stat validated output directory %s: %w", dir, err)
+		}
 		root, err := os.OpenRoot(dir)
 		if err != nil {
 			return fmt.Errorf("open output directory %s: %w", dir, err)
 		}
 		defer root.Close()
-		if err := verifyOpenedRootSafe(root, base, resolvedAfter, protected, protectedDirs); err != nil {
+		if err := verifyOpenedRootSafe(root, base, resolvedAfter, expectedDirInfo, guard); err != nil {
 			return err
 		}
 		if linfo, lerr := root.Lstat(base); lerr == nil && linfo.Mode()&os.ModeSymlink != 0 {
@@ -434,37 +512,46 @@ func summarizeBlockers(blockers []cutover.Blocker) string {
 	}
 	return strings.Join(parts, "; ")
 }
-func verifyOpenedRootSafe(root *os.Root, base, displayOut string, protected []string, protectedDirs []string) error {
+func verifyOpenedRootSafe(root *os.Root, base, displayOut string, expectedDirInfo os.FileInfo, guard outputGuard) error {
 	dirInfo, err := root.Stat(".")
 	if err != nil {
 		return fmt.Errorf("stat opened output directory for %s: %w", displayOut, err)
 	}
-	// Check opened directory identity (dev/ino via os.SameFile) against every
-	// protected directory so a directory swap between path check and OpenRoot
-	// can never target `--attestations-dir`.
-	for _, pDir := range protectedDirs {
-		if strings.TrimSpace(pDir) == "" {
-			continue
+	if expectedDirInfo != nil && !os.SameFile(dirInfo, expectedDirInfo) {
+		return fmt.Errorf("--out %q destination directory changed before open", displayOut)
+	}
+	// Check opened directory identity (dev/ino via os.SameFile) against both
+	// captured AND live protected directory identities so a directory exchange
+	// or symlink swap can never target `--attestations-dir`.
+	for _, d := range guard.dirs {
+		if d.info != nil && os.SameFile(dirInfo, d.info) {
+			return fmt.Errorf("--out %q opened protected directory %q", displayOut, d.raw)
 		}
-		if pDirInfo, pErr := os.Stat(pDir); pErr == nil && os.SameFile(dirInfo, pDirInfo) {
-			return fmt.Errorf("--out %q opened protected directory %q", displayOut, pDir)
+		if pDirInfo, pErr := os.Stat(d.raw); pErr == nil && os.SameFile(dirInfo, pDirInfo) {
+			return fmt.Errorf("--out %q opened protected directory %q", displayOut, d.raw)
 		}
 	}
 	// Check opened target entry identity (if it exists) and opened parent dir +
-	// base against every protected file (state.db, WAL, SHM, lock, inputs).
+	// base (case-insensitive on Windows/macOS so absent sidecars like STATE.DB-WAL
+	// cannot be created via case alias) against BOTH captured AND live identities
+	// of every protected file (state.db, WAL, SHM, journal, lock, inputs).
 	targetInfo, targetErr := root.Lstat(base)
-	for _, p := range protected {
-		if strings.TrimSpace(p) == "" {
-			continue
-		}
+	for _, f := range guard.files {
 		if targetErr == nil {
-			if pInfo, pErr := os.Stat(p); pErr == nil && os.SameFile(targetInfo, pInfo) {
-				return fmt.Errorf("--out %q refuses to overwrite protected evidence/input path %q", displayOut, p)
+			if f.fileInfo != nil && os.SameFile(targetInfo, f.fileInfo) {
+				return fmt.Errorf("--out %q refuses to overwrite protected evidence/input path %q", displayOut, f.raw)
+			}
+			if pInfo, pErr := os.Stat(f.raw); pErr == nil && os.SameFile(targetInfo, pInfo) {
+				return fmt.Errorf("--out %q refuses to overwrite protected evidence/input path %q", displayOut, f.raw)
 			}
 		}
-		pCanon := canonicalPathKey(p)
-		if pParentInfo, pErr := os.Stat(filepath.Dir(pCanon)); pErr == nil && os.SameFile(dirInfo, pParentInfo) && filepath.Base(pCanon) == base {
-			return fmt.Errorf("--out %q refuses to overwrite protected evidence/input path %q", displayOut, p)
+		if sameBaseName(f.base, base) {
+			if f.parentInfo != nil && os.SameFile(dirInfo, f.parentInfo) {
+				return fmt.Errorf("--out %q refuses to overwrite protected evidence/input path %q", displayOut, f.raw)
+			}
+			if pParentInfo, pErr := os.Stat(filepath.Dir(f.canon)); pErr == nil && os.SameFile(dirInfo, pParentInfo) {
+				return fmt.Errorf("--out %q refuses to overwrite protected evidence/input path %q", displayOut, f.raw)
+			}
 		}
 	}
 	return nil
