@@ -241,6 +241,9 @@ collector is configured (`--config`/`--roots`/`--repo`, or `SYMMETRY_COLLECT_CON
 
 ## 7. Upgrade and troubleshoot
 
+- For the Control writer-release receipt format change, see the
+  [receipt cutover hold](deployment.md#111-writer-release-receipt-cutover--blocked).
+  Neither `status` nor a successful `recover` proves this daemon has no local writer locks.
 - Stop `serve`, back up the state database, replace the binary, then run `status` before
   restarting `serve`.
 - `symmetryd status` prints `not enrolled` and still exits `0`; read its output, not its

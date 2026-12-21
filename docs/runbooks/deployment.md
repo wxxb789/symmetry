@@ -554,6 +554,10 @@ empty once the proxy terminates TLS.
 
 ## 11. Upgrade
 
+For a Control version that starts storing authenticated writer-release receipts, the
+[receipt cutover hold](#111-writer-release-receipt-cutover--blocked) takes precedence over
+the ordinary Compose steps below, including the solo image update in §4.
+
 1. Back up the PostgreSQL database and record the current image tag.
 2. Set `SYMMETRY_CONTROL_IMAGE` to the new tag, then run `docker compose pull control
    control-migrate` (with `-f compose.production.yaml --env-file .env.production`), or
@@ -565,6 +569,109 @@ empty once the proxy terminates TLS.
 
 Migrations are forward-only. There is no supported downgrade path before the first
 tagged release; restoring the database backup is the rollback.
+
+### 11.1 Writer-release receipt cutover — blocked
+
+**Do not start the upgrade on the basis of this procedure.** The old Control can clear a
+claim and commit a bare `worktree_claims.last_stop_proof` before the daemon sees the HTTP
+acknowledgement. The new Control requires a stored `{run_id, fence, stop_proof}` envelope
+to acknowledge an exact replay. It rejects replay against a bare row with HTTP `409
+worktree_claim_conflict` (`:worktree_claim_not_owned` in `WriterLock`). A bare row alone
+neither proves a pending daemon receipt nor supplies the missing release identity. Do not
+rewrite or delete it, reset daemon state, or re-enroll to remove unresolved receipts.
+Agent Switch completion can also store a bare stop proof; that is a switch receipt, not
+an acknowledgement of a worktree release. Switch stop-proof and completion receipts are
+recovered from the daemon's `outbox`, separately from `worktree_releases`.
+
+**Required order and abort criteria (draft):**
+
+1. Keep the old Control serving recovery and releases. Before draining, enforce a fleet-wide
+   freeze on new runs, writer claims and enrollment/identity changes, and account for requests
+   already in flight. Keep the freeze in place through the final evidence read and replacement
+   of the old Control. **This is the blocking gap:** Control exposes workroom admission and
+   explicit claims alongside release, without a selective drain mode. Workroom admission can
+   create a writer claim even if the explicit claim route is blocked. Stopping a resident
+   prevents work through its local IPC, not through another resident, a supervisor restart,
+   or a direct caller with a valid instance token. Portal can queue work or initiate a switch;
+   it is not the admission gate. Revocation also denies release. The shipped Traefik, Compose
+   and Helm configurations do not ship a selective freeze. A site-specific proxy policy is
+   not evidence unless it covers all mutation paths, existing connections, and direct access
+   to Control while keeping recovery usable. No such policy is supplied or rehearsed here.
+2. Enumerate the affected identities from PostgreSQL, not `/portal/api/fleet` (team-scoped,
+   unrevoked only, capped at 200). Include all unrevoked identities and any identity, including
+   revoked ones, referenced by a worktree, claim, or active run. Also reconcile historical
+   identities against the host/service inventory: PostgreSQL cannot prove that a revoked
+   identity without those references has no receipts on disk. Match instance UUID **and Control
+   URL** to every original service account/state directory; hostname and last heartbeat are
+   hints, not attribution or acknowledgement. An empty database list is not proof of an empty
+   fleet. Any unknown, offline, unreachable, or unattributed state directory blocks cutover.
+3. Stop the service supervisor on every affected daemon host and verify `serve` has exited
+   and stays stopped. SIGINT/SIGTERM cancels resident commands; the IPC drain has a 60-second
+   timeout, not a guarantee that every process stopped or every receipt reached Control. On
+   each host run the **old** `symmetryd recover` against the enrolled old Control URL, using
+   the original service account and state path as in [daemon recovery](symmetryd-onboarding.md#6-after-a-crash-or-restart).
+   This replays durable effects and worktree releases (including stops awaiting final evidence)
+   without starting `serve`. A recovery error blocks cutover. Do not treat exit 0, the absence
+   of a `replayed … worktree release(s)` line, a `status` result, or a heartbeat as drain proof:
+   replay starts from receipt rows and can miss a lock with no stop receipt. Heartbeat does not
+   include the receipt queue, and Control persists the read-only worktree summary, not the
+   reported `worktrees[].claim`.
+4. While the freeze and daemon shutdown are still in force, inspect the original SQLite
+   database on each host with a read-only connection that sees any WAL. Verify exactly one
+   expected enrollment and zero unresolved releases, unacknowledged outbox entries, and
+   local writer locks (queries below).
+   Read PostgreSQL for any remaining claim owner, stop fence, active switch, active run, or
+   task pause. Any residual row, schema/read error, unverifiable identity or incomplete host
+   evidence is a hard stop, even when every other host is drained. Keep the old version and
+   the unresolved receipts; do not bypass the hold. Only an enforced freeze and complete,
+   independently verified evidence would allow proceeding to the normal upgrade steps.
+
+Read-only PostgreSQL inventory and drain observations (all rows are unpaginated):
+
+```sql
+SELECT i.id, i.hostname, i.instance_kind, i.status, i.revoked_at, i.last_heartbeat_at,
+       (i.revoked_at IS NULL
+        OR EXISTS (SELECT 1 FROM worktrees w WHERE w.instance_id = i.id)
+        OR EXISTS (SELECT 1 FROM worktree_claims c WHERE c.instance_id = i.id)
+        OR EXISTS (SELECT 1 FROM runs r WHERE r.instance_id = i.id
+                   AND r.state IN ('claimed', 'running', 'stopping'))) AS required_by_control
+FROM instances i
+ORDER BY i.id;
+
+SELECT instance_id, worktree_id, owner_run_id, fenced_until_stop_of_run_id, active_switch_id
+FROM worktree_claims
+WHERE owner_run_id IS NOT NULL OR fenced_until_stop_of_run_id IS NOT NULL OR active_switch_id IS NOT NULL;
+
+SELECT instance_id, id, state FROM runs WHERE state IN ('claimed', 'running', 'stopping');
+SELECT id, pausing_until_stop_of_run_id FROM tasks WHERE pausing_until_stop_of_run_id IS NOT NULL;
+```
+
+Read-only SQLite observations on each matched `state.db` (read the actual database including
+its WAL, not a copy of the main file alone; missing database or query failure is not empty):
+
+```sql
+SELECT instance_id, control_url FROM enrollment WHERE id = 1;
+SELECT worktree_id, owner_run_id, launch_id, receipt_id, ready_for_release, acknowledged_at
+FROM worktree_releases WHERE acknowledged_at IS NULL OR ready_for_release IS NOT 1;
+SELECT worktree_id, owner_run_id, launch_id, state FROM local_worktree_locks;
+SELECT id, kind FROM outbox WHERE acked_at IS NULL;
+```
+
+The evidence is local to each daemon. A successful release acknowledgement marks the exact
+receipt and deletes only the matching local lock in one SQLite transaction. A read-only
+inspection can detect residual rows, but it cannot make an offline or unknown host verifiable.
+There is no fleet-wide receipt attestation in the current CLI or Portal.
+
+Implementation references: [Control routes](../../control/lib/symmetry_control_web/router.ex#L98-L135),
+[admission and writer binding](../../control/lib/symmetry_control/workrooms/admission.ex#L83-L200),
+[release and replay](../../control/lib/symmetry_control/worktrees/writer_lock.ex#L365-L428),
+[revocation check](../../control/lib/symmetry_control/execution/fence.ex#L449-L468),
+[fleet projection](../../control/lib/symmetry_control/portal/fleet.ex#L19-L44),
+[heartbeat handling](../../control/lib/symmetry_control/worktrees.ex#L78-L114),
+[resident shutdown](../../daemon/cmd/symmetryd/serve.go#L131-L174),
+[offline recovery](../../daemon/cmd/symmetryd/main.go#L290-L386),
+[local receipt queries and acknowledgement](../../daemon/internal/state/worktree_releases.go#L211-L406),
+and [switch receipt journaling](../../daemon/cmd/symmetryd/workroom_handoff.go#L332-L353).
 
 ## 12. Cloak key rotation
 

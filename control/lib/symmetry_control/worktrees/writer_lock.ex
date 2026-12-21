@@ -786,8 +786,8 @@ defmodule SymmetryControl.Worktrees.WriterLock do
 
       attr_expected =
         cond do
-          field == :run_id or is_nil(attr) -> attr
-          text_field? and attr == "" -> ""
+          field == :run_id -> attr
+          text_field? and attr in [nil, ""] -> attr
           true -> expected
         end
 

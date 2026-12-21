@@ -225,7 +225,9 @@ the metric would stay permanently unknown.
 ## Operations
 
 - **Image updates:** bump `image.tag` (or the chart version) and run `helm upgrade`;
-  the migration Job runs first.
+  the migration Job runs first. For the Control writer-release receipt format change, the
+  [receipt cutover hold](deployment.md#111-writer-release-receipt-cutover--blocked)
+  takes precedence. A migration Job does not drain the daemon fleet.
 - **Secret rotation:** rotate the external Secret, then restart pods
   (`kubectl rollout restart deployment -l app.kubernetes.io/instance=<release>`). Cloak
   rotation follows the Compose procedure: keep the retired id/key and assign a new

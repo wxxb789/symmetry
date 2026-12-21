@@ -302,8 +302,59 @@ defmodule SymmetryControl.Workrooms.ClaimsTest do
                WriterLock.release!(ctx.worktree, credential, Map.put(release, key, Ecto.UUID.generate()))
     end
 
-    assert {:ok, %{released: true, replayed: false}} =
-             WriterLock.release!(ctx.worktree, credential, Map.put(release, :owner_run_id, run.run_id))
+    exact = Map.put(release, :owner_run_id, run.run_id)
+    assert {:ok, %{released: true, replayed: false}} = WriterLock.release!(ctx.worktree, credential, exact)
+
+    for owner_fields <- [%{}, %{owner_run_id: run.run_id}, %{"owner_run_id" => run.run_id}] do
+      assert {:ok, %{released: true, replayed: true}} =
+               WriterLock.release!(ctx.worktree, credential, Map.merge(release, owner_fields))
+    end
+  end
+
+  for {location, spelling} <- [
+        attrs: :atom,
+        attrs: :string,
+        attrs: :atom_nil_with_matching_string,
+        attrs: :string_nil_with_matching_atom,
+        stop_proof: :atom,
+        stop_proof: :string
+      ] do
+    test "release rejects nil owner_run_id in #{location} (#{spelling}) without clearing the claim or pause", ctx do
+      run = run(ctx.instance, ctx.user, ctx.room)
+      credential = instance_credential(ctx.instance)
+      claim(ctx.instance, ctx.worktree, run)
+      fence = WriterLock.fetch(ctx.instance.id, ctx.worktree).owner_fence
+      task_id = task(ctx.project, ctx.user, %{host_instance_id: ctx.instance.id, worktree_id: ctx.worktree})
+      paused_run = Ecto.UUID.dump!(run.run_id)
+
+      Repo.update_all(from(t in "tasks", where: t.id == type(^task_id, :binary_id)),
+        set: [pausing_until_stop_of_run_id: paused_run]
+      )
+
+      proof = %{"wait_stopped" => true, "os_mechanism" => "windows_job_object"}
+      release = Map.merge(fence, %{"run_id" => run.run_id, "stop_proof" => proof})
+
+      fields =
+        case unquote(spelling) do
+          :atom -> %{owner_run_id: nil}
+          :string -> %{"owner_run_id" => nil}
+          :atom_nil_with_matching_string -> %{"owner_run_id" => run.run_id, owner_run_id: nil}
+          :string_nil_with_matching_atom -> %{"owner_run_id" => nil, owner_run_id: run.run_id}
+        end
+
+      invalid =
+        case unquote(location) do
+          :attrs -> Map.merge(release, fields)
+          :stop_proof -> %{release | "stop_proof" => Map.merge(proof, fields)}
+        end
+
+      assert {:error, :ownership_lost} = WriterLock.release!(ctx.worktree, credential, invalid)
+      assert WriterLock.fetch(ctx.instance.id, ctx.worktree).owner_run_id == run.run_id
+      assert pausing_run_id(task_id) == paused_run
+
+      assert {:ok, %{released: true, replayed: false}} = WriterLock.release!(ctx.worktree, credential, release)
+      assert {:ok, %{released: true, replayed: true}} = WriterLock.release!(ctx.worktree, credential, release)
+    end
   end
 
   for field <- [:owner_session_id, :launch_id, :receipt_id] do
@@ -340,27 +391,16 @@ defmodule SymmetryControl.Workrooms.ClaimsTest do
     claim(ctx.instance, worktree, run)
     path = "/api/v2/instances/#{ctx.instance.id}/worktree-claims/release"
     conn = send_bearer(ctx.conn, ctx.token)
-
-    release = %{
-      "schema_version" => "symmetry.v2.worktree_release",
-      "local_worktree_id" => local_id,
-      "owner_run_id" => run.run_id,
-      "owner_session_id" => run.harness_session_id,
-      "claim_id" => run.claim_id,
-      "generation" => 1,
-      "runtime_epoch" => 0,
-      "launch_id" => "launch-" <> run.run_id,
-      "stop_proof" => %{
-        "wait_stopped" => true,
-        "os_mechanism" => "windows_job_object",
-        "launch_id" => "launch-" <> run.run_id,
-        "receipt_id" => "rcpt-" <> run.run_id
-      }
-    }
+    release = http_release(run, local_id)
+    fence = WriterLock.fetch(ctx.instance.id, worktree).owner_fence
 
     released = json_post(conn, path, release)
     assert released.status == 200
     assert json_body(released)["state"] == "unclaimed"
+
+    recorded = WriterLock.fetch(ctx.instance.id, worktree)
+    assert recorded.owner_run_id == nil
+    assert recorded.last_stop_proof == %{"run_id" => run.run_id, "fence" => fence, "stop_proof" => release["stop_proof"]}
 
     for {field, wrong} <- [
           {"generation", 2},
@@ -376,6 +416,36 @@ defmodule SymmetryControl.Workrooms.ClaimsTest do
     replay = json_post(conn, path, release)
     assert replay.status == 200
     assert json_body(replay) == json_body(released)
+    assert WriterLock.fetch(ctx.instance.id, worktree) == recorded
+  end
+
+  test "a pre-upgrade bare release receipt rejects exact replay without being rewritten", ctx do
+    local_id = String.duplicate("a", 64)
+    worktree = worktree(ctx.instance, %{local_worktree_id: local_id})
+    run = run(ctx.instance, ctx.user, ctx.room)
+    release = http_release(run, local_id)
+
+    # The old release committed and cleared the owner fence, but the daemon did not see the ACK.
+    Repo.insert_all("worktree_claims", [
+      %{
+        instance_id: Ecto.UUID.dump!(ctx.instance.id),
+        worktree_id: Ecto.UUID.dump!(worktree),
+        last_stop_proof: release["stop_proof"],
+        lock_version: 3
+      }
+    ])
+
+    recorded = WriterLock.fetch(ctx.instance.id, worktree)
+    attrs = Map.put(release, "run_id", run.run_id)
+
+    assert {:error, :worktree_claim_not_owned} =
+             WriterLock.release!(worktree, instance_credential(ctx.instance), attrs)
+
+    conn = send_bearer(ctx.conn, ctx.token)
+    rejected = json_post(conn, "/api/v2/instances/#{ctx.instance.id}/worktree-claims/release", release)
+    assert rejected.status == 409
+    assert json_body(rejected)["error"] == "worktree_claim_conflict"
+    assert WriterLock.fetch(ctx.instance.id, worktree) == recorded
   end
 
   test "release without runtime_epoch fails closed instead of matching an epoch-0 claim", ctx do
@@ -421,6 +491,45 @@ defmodule SymmetryControl.Workrooms.ClaimsTest do
              })
 
     assert WriterLock.fetch(ctx.instance.id, ctx.worktree).owner_run_id == nil
+  end
+
+  test "explicit nil cannot stand in for a required release identity under either spelling", ctx do
+    run = run(ctx.instance, ctx.user, ctx.room)
+    credential = instance_credential(ctx.instance)
+    claim(ctx.instance, ctx.worktree, run)
+
+    fence = WriterLock.fetch(ctx.instance.id, ctx.worktree).owner_fence
+    proof = %{"wait_stopped" => true, "os_mechanism" => "windows_job_object"}
+    release = Map.merge(fence, %{"run_id" => run.run_id, "stop_proof" => proof})
+
+    for field <- [:claim_id, :generation, :runtime_epoch] do
+      key = Atom.to_string(field)
+
+      for invalid <- [
+            Map.put(release, key, nil),
+            release |> Map.delete(key) |> Map.put(field, nil),
+            Map.put(release, field, nil)
+          ] do
+        assert {:error, :invalid_fence} = WriterLock.release!(ctx.worktree, credential, invalid)
+      end
+
+      shadowed_nil = Map.merge(release, %{key => nil, field => Map.fetch!(release, key)})
+      assert {:error, :ownership_lost} = WriterLock.release!(ctx.worktree, credential, shadowed_nil)
+    end
+
+    for invalid <- [
+          Map.put(release, "run_id", nil),
+          Map.put(release, :run_id, nil),
+          release |> Map.delete("run_id") |> Map.put(:run_id, nil)
+        ] do
+      assert_raise ArgumentError, "invalid UUID nil", fn ->
+        WriterLock.release!(ctx.worktree, credential, invalid)
+      end
+    end
+
+    shadowed_nil = Map.merge(release, %{"run_id" => nil, run_id: run.run_id})
+    assert {:error, :ownership_lost} = WriterLock.release!(ctx.worktree, credential, shadowed_nil)
+    assert WriterLock.fetch(ctx.instance.id, ctx.worktree).owner_run_id == run.run_id
   end
 
   test "release rejects a stop proof receipt the stored owner fence never bound", ctx do
@@ -537,6 +646,25 @@ defmodule SymmetryControl.Workrooms.ClaimsTest do
                generation: 1,
                runtime_epoch: 0
              })
+  end
+
+  defp http_release(run, local_id) do
+    %{
+      "schema_version" => "symmetry.v2.worktree_release",
+      "local_worktree_id" => local_id,
+      "owner_run_id" => run.run_id,
+      "owner_session_id" => run.harness_session_id,
+      "claim_id" => run.claim_id,
+      "generation" => run.generation,
+      "runtime_epoch" => run.runtime_epoch,
+      "launch_id" => "launch-" <> run.run_id,
+      "stop_proof" => %{
+        "wait_stopped" => true,
+        "os_mechanism" => "windows_job_object",
+        "launch_id" => "launch-" <> run.run_id,
+        "receipt_id" => "rcpt-" <> run.run_id
+      }
+    }
   end
 
   defp pausing_run_id(task_id) do
