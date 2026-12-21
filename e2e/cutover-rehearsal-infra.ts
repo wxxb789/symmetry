@@ -121,7 +121,11 @@ async function inspectImageWithCommitLabel(image: string, expectedCommit: string
     { timeoutMs: 30_000 },
   );
   if (res.code !== 0) return null;
-  const [id, label] = res.stdout.trim().split("|");
+  const line = res.stdout.trim();
+  const sep = line.indexOf("|");
+  if (sep <= 0) return null;
+  const id = line.slice(0, sep);
+  const label = line.slice(sep + 1);
   if (!id || label !== expectedCommit) return null;
   return id;
 }

@@ -62,8 +62,8 @@ func runCutoverAttest(ctx context.Context, args []string, stdout io.Writer) erro
 		}
 		resolvedPath = loaded.StatePath
 	}
-	safeOutPath, err := resolveSafeOutputPath(*outPath, protectedStatePaths(resolvedPath))
-	if err != nil {
+	protectedState := protectedStatePaths(resolvedPath)
+	if _, err := resolveSafeOutputPath(*outPath, protectedState); err != nil {
 		return err
 	}
 
@@ -75,7 +75,7 @@ func runCutoverAttest(ctx context.Context, args []string, stdout io.Writer) erro
 	if err != nil {
 		return err
 	}
-	if err := emitCutoverJSON(att, safeOutPath, att.Passed, stdout); err != nil {
+	if err := emitCutoverJSON(att, *outPath, att.Passed, protectedState, nil, stdout); err != nil {
 		return err
 	}
 	if !att.Passed {
@@ -151,8 +151,8 @@ func runCutoverGate(ctx context.Context, args []string, stdout io.Writer) error 
 		protectedInputs = append(protectedInputs, trimmed)
 	}
 	protectedInputs = append(protectedInputs, discoveredAttFiles...)
-	safeOutPath, err := resolveSafeOutputPath(*outPath, protectedInputs, strings.TrimSpace(*attestationsDir))
-	if err != nil {
+	protectedDirs := []string{strings.TrimSpace(*attestationsDir)}
+	if _, err := resolveSafeOutputPath(*outPath, protectedInputs, protectedDirs...); err != nil {
 		return err
 	}
 
@@ -181,8 +181,7 @@ func runCutoverGate(ctx context.Context, args []string, stdout io.Writer) error 
 			protectedInputs = append(protectedInputs, att.DBMetadata.ResidentLockPath)
 		}
 	}
-	safeOutPath, err = resolveSafeOutputPath(*outPath, protectedInputs, strings.TrimSpace(*attestationsDir))
-	if err != nil {
+	if _, err := resolveSafeOutputPath(*outPath, protectedInputs, protectedDirs...); err != nil {
 		return err
 	}
 	var prior *cutover.GateVerdict
@@ -219,7 +218,7 @@ func runCutoverGate(ctx context.Context, args []string, stdout io.Writer) error 
 			)
 		}
 	}
-	if err := emitCutoverJSON(verdict, safeOutPath, verdict.Passed, stdout); err != nil {
+	if err := emitCutoverJSON(verdict, *outPath, verdict.Passed, protectedInputs, protectedDirs, stdout); err != nil {
 		return err
 	}
 	if !verdict.Passed {
@@ -285,7 +284,7 @@ func canonicalPathKey(p string) string {
 	vol := filepath.VolumeName(raw)
 	rest := strings.TrimPrefix(raw, vol)
 	parts := strings.FieldsFunc(rest, func(r rune) bool {
-		return r == '/' || r == '\\'
+		return r <= 0x7f && os.IsPathSeparator(uint8(r))
 	})
 	cur := vol + string(os.PathSeparator)
 	if resolved, err := filepath.EvalSymlinks(cur); err == nil && resolved != "" {
@@ -355,42 +354,63 @@ func isPathWithinDir(candidate, dir string) bool {
 	return rel == "." || (rel != ".." && !strings.HasPrefix(rel, ".."+string(os.PathSeparator)))
 }
 
-func emitCutoverJSON(payload any, outPath string, writeOutFile bool, stdout io.Writer) error {
+func emitCutoverJSON(payload any, outPath string, writeOutFile bool, protected []string, protectedDirs []string, stdout io.Writer) error {
 	encoded, err := json.MarshalIndent(payload, "", "  ")
 	if err != nil {
 		return fmt.Errorf("encode cutover JSON: %w", err)
 	}
 	encoded = append(encoded, '\n')
 	if trimmed := strings.TrimSpace(outPath); trimmed != "" && writeOutFile {
-		dir := filepath.Dir(trimmed)
-		if err := os.MkdirAll(dir, 0o700); err != nil {
-			return fmt.Errorf("create output directory for %s: %w", trimmed, err)
-		}
-		if linfo, lerr := os.Lstat(trimmed); lerr == nil && linfo.Mode()&os.ModeSymlink != 0 {
-			return fmt.Errorf("--out %q refuses to write through symlink", trimmed)
-		}
-		tmp, err := os.CreateTemp(dir, ".cutover-out-*.tmp")
+		// Re-validate and create/open the exact destination directory right at
+		// write time, verifying the opened directory via os.OpenRoot so the
+		// guard and final rename are bound to the same directory handle!
+		resolvedOut, err := resolveSafeOutputPath(trimmed, protected, protectedDirs...)
 		if err != nil {
-			return fmt.Errorf("create temp output for %s: %w", trimmed, err)
+			return err
 		}
-		tmpName := tmp.Name()
+		dir := filepath.Dir(resolvedOut)
+		base := filepath.Base(resolvedOut)
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			return fmt.Errorf("create output directory for %s: %w", resolvedOut, err)
+		}
+		// Re-check after MkdirAll so any directory symlink swapped into place
+		// before or during MkdirAll is caught immediately before opening root.
+		resolvedAfter, err := resolveSafeOutputPath(resolvedOut, protected, protectedDirs...)
+		if err != nil {
+			return err
+		}
+		dir = filepath.Dir(resolvedAfter)
+		base = filepath.Base(resolvedAfter)
+		root, err := os.OpenRoot(dir)
+		if err != nil {
+			return fmt.Errorf("open output directory %s: %w", dir, err)
+		}
+		defer root.Close()
+		if linfo, lerr := root.Lstat(base); lerr == nil && linfo.Mode()&os.ModeSymlink != 0 {
+			return fmt.Errorf("--out %q refuses to write through symlink", resolvedAfter)
+		}
+		tmpBase := fmt.Sprintf(".cutover-out-%d-%d.tmp", os.Getpid(), time.Now().UnixNano())
+		tmp, err := root.OpenFile(tmpBase, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+		if err != nil {
+			return fmt.Errorf("create temp output in %s: %w", dir, err)
+		}
 		if err := tmp.Chmod(0o600); err != nil {
 			_ = tmp.Close()
-			_ = os.Remove(tmpName)
-			return fmt.Errorf("chmod temp output for %s: %w", trimmed, err)
+			_ = root.Remove(tmpBase)
+			return fmt.Errorf("chmod temp output for %s: %w", resolvedAfter, err)
 		}
 		if _, err := tmp.Write(encoded); err != nil {
 			_ = tmp.Close()
-			_ = os.Remove(tmpName)
-			return fmt.Errorf("write temp output for %s: %w", trimmed, err)
+			_ = root.Remove(tmpBase)
+			return fmt.Errorf("write temp output for %s: %w", resolvedAfter, err)
 		}
 		if err := tmp.Close(); err != nil {
-			_ = os.Remove(tmpName)
-			return fmt.Errorf("close temp output for %s: %w", trimmed, err)
+			_ = root.Remove(tmpBase)
+			return fmt.Errorf("close temp output for %s: %w", resolvedAfter, err)
 		}
-		if err := os.Rename(tmpName, trimmed); err != nil {
-			_ = os.Remove(tmpName)
-			return fmt.Errorf("rename output %s: %w", trimmed, err)
+		if err := root.Rename(tmpBase, base); err != nil {
+			_ = root.Remove(tmpBase)
+			return fmt.Errorf("rename output %s: %w", resolvedAfter, err)
 		}
 	}
 	_, err = stdout.Write(encoded)

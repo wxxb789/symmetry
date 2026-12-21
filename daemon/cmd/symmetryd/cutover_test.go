@@ -238,10 +238,11 @@ func TestCutoverCLIAttestAndGateRoundTrip(t *testing.T) {
 	inv.Revision = strings.Repeat("f", 64)
 	// Mid-gate Control drain exit (drain active on pre-fetch, exited before post-evaluation recheck)
 	// MUST fail closed and refuse to publish or authorize a passing verdict!
+	fetchCallsBeforeMid := fetchCalls
 	exitAfterFirstFetch = true
 	midGateOut := filepath.Join(dir, "mid-gate-should-not-exist.json")
 	stdout.Reset()
-	if err := run([]string{
+	err = run([]string{
 		"cutover", "gate",
 		"--control", controlURL,
 		"--inventory-url", srv.URL,
@@ -250,8 +251,15 @@ func TestCutoverCLIAttestAndGateRoundTrip(t *testing.T) {
 		"--prior-verdict", verdictFile,
 		"--live-reverify",
 		"--out", midGateOut,
-	}, &stdout, &stderr); err == nil {
-		t.Fatalf("mid-gate Control drain exit MUST fail closed")
+	}, &stdout, &stderr)
+	if err == nil || !strings.Contains(err.Error(), "post-evaluation live Control recheck failed") {
+		t.Fatalf("expected post-evaluation live Control recheck failure, got err=%v stdout=%s", err, stdout.String())
+	}
+	if gotCalls := fetchCalls - fetchCallsBeforeMid; gotCalls != 2 {
+		t.Fatalf("expected exactly 2 live inventory fetches during mid-gate recheck, got %d", gotCalls)
+	}
+	if stdout.Len() != 0 {
+		t.Fatalf("mid-gate failure must not publish a passing verdict to stdout, got %s", stdout.String())
 	}
 	if _, statErr := os.Stat(midGateOut); !os.IsNotExist(statErr) {
 		t.Fatalf("mid-gate failed verdict must not be written to --out %s", midGateOut)
