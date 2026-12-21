@@ -325,8 +325,7 @@ module run_fence {
     else Set()
       .union(if (not(fullFenceMatch(runId, before, fence))) Set("fence_match") else Set())
       .union(if (fence.generation != before.generation or fence.runtimeEpoch != before.runtimeEpoch or epochs.get(instanceOf(runId)) != before.runtimeEpoch) Set("superseded") else Set())
-      .union(if (now > leaseExpiry(before)) Set("non_terminal_expired") else Set())
-      .union(if (now > leaseDeadline(before)) Set("grace_new_work") else Set())
+      .union(if (now > leaseExpiry(before)) Set("non_terminal_expired", "grace_new_work") else Set())
       .union(if (credentialIsRevoked(runId, before, cred, revokedInstances)) Set("revoked") else Set())
   }
 

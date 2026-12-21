@@ -24,6 +24,9 @@ module run_authority {
 
   pure def admissionTickAllows(now: int): bool = AdmissionTicks.contains(now)
 
+  pure def peerOwnershipConsistent(peer: Claim, held: str): bool =
+    held != "wt1" and (peer.ownerRunId == "" or (peer.ownerRunId == "r4" and held == "wt2"))
+
   // mutant:authority-superseded-generation
   // mutant:authority-superseded-runtime-epoch
   pure def generationEpochMatches(f: Fence, r: Run): bool =
@@ -54,6 +57,7 @@ module run_authority {
     now <= leaseDeadline(r)
 
   // mutant:authority-grace-new-work
+  // mutant:authority-grace-deadline-new-work
   pure def graceNewWorkAllows(r: Run, now: int): bool =
     now <= leaseExpiry(r)
 
@@ -112,7 +116,6 @@ module run_authority {
       else if (runTokenDroppedByRestart(runId, before, cred, epochs)) "unauthorized"
       else if (not(fenceTupleAllows(runId, before, fence))) fenceError(runId, before, fence)
       else ""
-    val settledEpoch = epochs.get(instanceOf(runId))
     val raw =
       if (reject != "") rejectedRaw(before, reject)
       else if (before.terminalTransitionId != "")
@@ -120,10 +123,10 @@ module run_authority {
           if (replayBodyMatches(before, digest)) replayedRaw(before, before.terminalBodyDigest)
           else rejectedRaw(before, "idempotency_conflict")
         else if (distinctTerminalBlocks(before)) rejectedRaw(before, "terminal_already_settled")
-        else acceptedRaw(acceptedTerminal(before, tid, digest, settledEpoch))
+        else acceptedRaw(acceptedTerminal(before, tid, digest))
       else if (before.phase != Active) rejectedRaw(before, "ownership_lost")
       else if (not(terminalWindowAllows(before, now))) rejectedRaw(before, "terminal_grace_expired")
-      else acceptedRaw(acceptedTerminal(before, tid, digest, settledEpoch))
+      else acceptedRaw(acceptedTerminal(before, tid, digest))
     withViolations(raw, terminalFlags(runId, before, raw, fence, cred, tid, digest, now, epochs, revokedInstances, runTokenDroppedByRestart(runId, before, cred, epochs)))
   }
 
@@ -226,6 +229,7 @@ module run_authority {
   }
 
   // mutant:authority-stale-generation-no-advance
+  // mutant:authority-switch-claim-generation
   pure def stopProofGenerationMatchesRule(h: Handoff, c: Claim, p: StopProof): bool =
     stopProofGenerationMatches(h, c, p)
 
@@ -249,9 +253,14 @@ module run_authority {
     h.state == "pending" and c.activeSwitchId == switchId and
       c.fencedUntilStopOfRunId == h.fromRunId and c.ownerRunId == h.fromRunId
 
+  // mutant:authority-continuation-owner-fence
+  pure def continuationOwnsClaim(c: Claim, f: Fence): bool =
+    c.activeSwitchId == "" and c.fencedUntilStopOfRunId == "" and c.ownerRunId == f.runId and
+    c.ownerFence == { claimId: f.claimId, generation: f.generation, runtimeEpoch: f.runtimeEpoch }
+
   var clock: int
   var runs: str -> Run
-  var mailbox: List[Request]
+  var mailbox: List[int]
   var currentEpoch: str -> int
   var revokedInstances: Set[str]
   var violations: Set[str]
@@ -298,9 +307,9 @@ module run_authority {
     val revoked = revokedInstances.contains(inst)
     val accepted = not(instanceRevocationBlocks(inst, revokedInstances)) and writerAdmissionError(claim, reserved) == ""
     val after = { ...before, phase: Active, generation: nextGen, runtimeEpoch: epoch, leaseExpiresAt: clock + LeaseTtl,
-      progressed: false, terminalTransitionId: "", terminalBodyDigest: "", terminalSettledEpoch: -1 }
+      progressed: false, terminalTransitionId: "", terminalBodyDigest: "" }
     val boundClaim = { ...claim, ownerRunId: runId, ownerFence: { claimId: claimFor(runId, nextGen), generation: nextGen, runtimeEpoch: epoch },
-      activeSwitchId: "", fencedUntilStopOfRunId: "" }
+      activeSwitchId: "", fencedUntilStopOfRunId: "", warmTurn: false }
     all {
       before.phase == Pending,
       admissionTickAllows(clock) or (clock == 19 and runId == "r2" and hasActiveHandoff(SwitchIds, handoffs)),
@@ -347,7 +356,7 @@ module run_authority {
     val gateAllowed = readerAdmissionError(claim, reserved) == ""
     val accepted = not(instanceRevocationBlocks(inst, revokedInstances)) and gateAllowed
     val after = { ...before, phase: Active, generation: nextGen, runtimeEpoch: epoch, leaseExpiresAt: admittedAt + LeaseTtl,
-      progressed: false, terminalTransitionId: "", terminalBodyDigest: "", terminalSettledEpoch: -1 }
+      progressed: false, terminalTransitionId: "", terminalBodyDigest: "" }
     all {
       before.phase == Pending, admissionTickAllows(clock), before.generation < MaxGeneration + 1, maxAttemptsAllows(before),
       keepClock, keepMailbox, keepCurrentEpoch, keepRevoked, keepClaims, keepHeldClaims, keepPausingRunId,
@@ -387,16 +396,33 @@ module run_authority {
     val ownerRun = if (beforeClaim.ownerRunId == "") pendingRun else runs.get(beforeClaim.ownerRunId)
     val leaseExpired = beforeClaim.ownerRunId != "" and ownerRun.generation > 0 and tick > leaseExpiry(ownerRun)
     val loseOwnerOnExpiry = leaseExpired and outcomeReleasesClaim(beforeClaim, "lease_expiry")
-    val claimAfterExpiry = if (loseOwnerOnExpiry) { ...beforeClaim, ownerRunId: "", ownerFence: emptyOwnerFence } else beforeClaim
+    val liveClaim = if (leaseExpired) endWarmTurn(beforeClaim) else beforeClaim
+    val claimAfterExpiry = if (loseOwnerOnExpiry) { ...liveClaim, ownerRunId: "", ownerFence: emptyOwnerFence } else liveClaim
     val afterClaim = if (clearByGrace) clearStopMarker(claimAfterExpiry) else claimAfterExpiry
     val graceFlag = hasStopMarker(beforeClaim) and not(hasStopMarker(afterClaim))
     val ownerLostFlag = beforeClaim.ownerRunId != "" and afterClaim.ownerRunId == ""
+    // The peer's actions are enabled only at tick zero. After that, use one
+    // representative of its frozen safe states; this is not a physical release.
+    val freezePeer = clock == 0 and runs.get("r4").generation <= MaxGeneration and
+      peerOwnershipConsistent(claims.get("wt2"), heldClaims.get("r4"))
+    // r5 is admission-only; after the last admission tick its run payload is
+    // unobserved except for the attempt bound. Its independent claim check stays.
+    val freezeReader = tick > LeaseTtl + 1 and clock <= LeaseTtl + 1 and runs.get("r5").generation <= MaxGeneration
+    val nextRuns = runs
+      .set("r1", elapsedLease(runs.get("r1"), tick, TerminalGrace, LeaseTtl))
+      .set("r2", elapsedLease(runs.get("r2"), tick, TerminalGrace, LeaseTtl))
+      .set("r3", elapsedLease(runs.get("r3"), tick, 0, LeaseTtl))
+    val withPeer = if (freezePeer) nextRuns.set("r4", pendingRun) else nextRuns
+    val nextClaims = claims.set("wt1", afterClaim)
+    val nextHeld = if (loseOwnerOnExpiry) heldClaims.set(beforeClaim.ownerRunId, "") else heldClaims
     all {
-      tick > clock, keepRuns, keepMailbox, keepCurrentEpoch, keepRevoked, keepPausingRunId,
+      tick > clock, keepMailbox, keepCurrentEpoch, keepPausingRunId,
       keepReservations, keepHandoffs,
       clock' = tick,
-      claims' = claims.set("wt1", afterClaim),
-      heldClaims' = if (loseOwnerOnExpiry) heldClaims.set(beforeClaim.ownerRunId, "") else heldClaims,
+      runs' = if (freezeReader) withPeer.set("r5", pendingRun) else withPeer,
+      claims' = if (freezePeer) nextClaims.set("wt2", { ...emptyClaim, instanceId: "inst2" }) else nextClaims,
+      heldClaims' = if (freezePeer) nextHeld.set("r4", "") else nextHeld,
+      revokedInstances' = if (freezePeer) revokedInstances.exclude(Set("inst2")) else revokedInstances,
       violations' = violations
         .union(if (graceFlag) Set("grace_clears_stop_marker") else Set())
         .union(if (ownerLostFlag) Set("claim_lost_on_outcome") else Set()),
@@ -407,8 +433,9 @@ module run_authority {
 
   action daemon_restart_for(inst: str): bool = all {
     currentEpoch.get(inst) < MaxEpoch,
-    keepClock, keepRuns, keepMailbox, keepRevoked, keepViolations, keepClaims, keepHeldClaims,
+    keepClock, keepRuns, keepMailbox, keepRevoked, keepViolations, keepHeldClaims,
     keepPausingRunId, keepReservations, keepHandoffs,
+    claims' = if (inst == "inst1") claims.set("wt1", endWarmTurn(claims.get("wt1"))) else claims,
     currentEpoch' = currentEpoch.set(inst, currentEpoch.get(inst) + 1),
   }
 
@@ -416,8 +443,9 @@ module run_authority {
 
   action revoke_instance_for(inst: str): bool = all {
     not(revokedInstances.contains(inst)),
-    keepClock, keepRuns, keepMailbox, keepCurrentEpoch, keepViolations, keepClaims, keepHeldClaims,
+    keepClock, keepRuns, keepMailbox, keepCurrentEpoch, keepViolations, keepHeldClaims,
     keepPausingRunId, keepReservations, keepHandoffs,
+    claims' = if (inst == "inst1") claims.set("wt1", endWarmTurn(claims.get("wt1"))) else claims,
     revokedInstances' = revokedInstances.union(Set(inst)),
   }
 
@@ -477,41 +505,38 @@ module run_authority {
     val cred = makeCredential(runId, before, credKind)
     val digest = bodyDigest(bodyState)
     val res = terminalDecision(runId, before, fence, cred, tid, digest, clock, currentEpoch, revokedInstances)
-    val changed = res.runAfter != before
     all {
       before.phase != Pending, before.terminalTransitionId != "" or (tid == "t1" and bodyState == "ok"),
-      keepClock, keepMailbox, keepCurrentEpoch, keepRevoked, keepClaims, keepHeldClaims, keepPausingRunId,
-      keepReservations, keepHandoffs,
-      runs' = if (changed) runs.set(runId, res.runAfter) else runs,
-      violations' = violations.union(res.violations),
+      apply_terminal_decision(runId, before, res),
     }
   }
 
   action attempt_terminal_valid: bool = {
     nondet credKind = oneOf(CredentialKinds)
-    nondet tid = oneOf(TerminalIds)
-    nondet bodyState = oneOf(BodyStates)
-    all { mailbox.length() == 0, claims.get("wt1").ownerRunId == "r1", attempt_terminal_valid_for("r1", credKind, tid, bodyState) }
-  }
-
-  action attempt_terminal_fault_for(runId: str, fault: str): bool = {
-    val before = runs.get(runId)
-    val fence = faultedFence(runId, before, fault)
-    val cred = makeCredential(runId, before, "run_token")
-    val res = terminalDecision(runId, before, fence, cred, "t1", bodyDigest("ok"), clock, currentEpoch, revokedInstances)
-    val changed = res.runAfter != before
-    all {
-      before.phase == Active,
-      keepClock, keepMailbox, keepCurrentEpoch, keepRevoked, keepClaims, keepHeldClaims, keepPausingRunId,
-      keepReservations, keepHandoffs,
-      runs' = if (changed) runs.set(runId, res.runAfter) else runs,
-      violations' = violations.union(res.violations),
+    if (runs.get("r1").terminalTransitionId == "") attempt_terminal_valid_for("r1", credKind, "t1", "ok")
+    else {
+      nondet tid = oneOf(TerminalIds)
+      nondet bodyState = oneOf(BodyStates)
+      attempt_terminal_valid_for("r1", credKind, tid, bodyState)
     }
   }
 
   action attempt_terminal_fault: bool = {
-    nondet fault = oneOf(FenceFaults)
-    all { mailbox.length() == 0, claims.get("wt1").ownerRunId == "r1", attempt_terminal_fault_for("r1", fault) }
+    val before = runs.get("r1")
+    all {
+      before.phase == Active,
+      { nondet fault = oneOf(FenceFaults)
+        val res = terminalDecision("r1", before, faultedFence("r1", before, fault),
+          makeCredential("r1", before, "run_token"), "t1", bodyDigest("ok"), clock, currentEpoch, revokedInstances)
+        apply_terminal_decision("r1", before, res) },
+    }
+  }
+
+  action apply_terminal_decision(runId: str, before: Run, res: Decision): bool = all {
+    keepClock, keepMailbox, keepCurrentEpoch, keepRevoked, keepHeldClaims, keepPausingRunId, keepReservations, keepHandoffs,
+    claims' = retainAfterRunDecision(claims, runId, res.runAfter),
+    runs' = if (res.runAfter != before) runs.set(runId, res.runAfter) else runs,
+    violations' = violations.union(res.violations),
   }
 
   action authorize_new_work_for(runId: str): bool = {
@@ -533,52 +558,50 @@ module run_authority {
 
   action send_message_for(msgKind: str): bool = {
     val before = runs.get("r1")
-    val fence = currentFence("r1", before)
-    val cred = makeCredential("r1", before, "run_token")
-    val switchId = pendingSwitchId(handoffs)
-    val stopHandoff = if (switchId == "") emptyHandoff else handoffs.get(switchId)
-    val stopAllowed = msgKind != "stop_proof" or (switchId != "" and stopHandoff.state == "pending")
+    val request = RunRequest({ kind: msgKind, fence: currentFence("r1", before) })
     all {
-      before.phase == Active, before.runtimeEpoch == 0, stopAllowed,
-      clock == 0,
-      msgKind == "stop_proof" or before.generation == 1,
-      msgKind == "stop_proof" or (not(before.progressed) and before.terminalTransitionId == ""),
-      mailbox.length() < MaxMailbox,
-      keepClock, keepRuns, keepCurrentEpoch, keepRevoked, keepViolations, keepClaims, keepHeldClaims,
-      keepPausingRunId, keepReservations, keepHandoffs,
-      mailbox' = mailbox.append(
-        if (msgKind == "stop_proof") {
-          runId: stopHandoff.fromRunId, kind: "stop_proof",
-          fence: currentFence(stopHandoff.fromRunId, runs.get(stopHandoff.fromRunId)),
-          tid: "t1", body: "", credential: cred, switchId: switchId,
-          proofGeneration: stopHandoff.fromFence.generation, proofWaitStopped: true,
-        } else {
-          runId: "r1", kind: msgKind, fence: fence, tid: "t1", body: bodyDigest("ok"),
-          credential: cred, switchId: "", proofGeneration: 0, proofWaitStopped: false,
-        }
-      ),
+      before.phase == Active,
+      if (msgKind == "progress")
+        clock == 0 and before.runtimeEpoch == 0 and before.generation == 1 and not(before.progressed) and claims.get("wt1").ownerRunId == "r1"
+      else msgKind == "terminal",
+      enqueue_message(requestKey(request)),
+    }
+  }
+
+  action send_stop_proof_for(switchId: str, proofKind: str): bool = {
+    val h = handoffs.get(switchId)
+    all {
+      h.state != "", h.state == "pending" or (h.durableStopReceipt and proofKind == "valid"),
+      proofKind != "stale" or h.fromFence.generation > 1,
+      enqueue_message(requestKey(SwitchStop({ switchId: switchId, proof: makeStopProof(h.fromFence, proofKind) }))),
     }
   }
 
   action send_message: bool = {
-    nondet msgKind = oneOf(MessageKinds)
-    all { claims.get("wt1").ownerRunId == "r1", send_message_for(msgKind) }
-  }
-
-  action duplicate_message_for(idx: int): bool = {
-    val req = if (idx < mailbox.length()) mailbox.nth(idx) else emptyRequest
     all {
-      idx < mailbox.length(), mailbox.length() < MaxMailbox,
-      keepClock, keepRuns, keepCurrentEpoch, keepRevoked, keepViolations, keepClaims, keepHeldClaims,
-      keepPausingRunId, keepReservations, keepHandoffs,
-      mailbox' = mailbox.append(req),
+      mailbox.length() < MaxMailbox,
+      { nondet kind = oneOf(MessageKinds)
+        if (kind == "stop_proof") {
+          nondet switchId = oneOf(SwitchIds)
+          nondet proofKind = oneOf(Set("valid", "stale"))
+          send_stop_proof_for(switchId, proofKind)
+        } else send_message_for(kind) },
     }
   }
 
-  action duplicate_message: bool = {
-    nondet idx = oneOf(Set(0, 1))
-    all { duplicate_message_for(idx) }
+  action enqueue_message(req: int): bool = all {
+    mailbox.length() < MaxMailbox,
+    keepClock, keepRuns, keepCurrentEpoch, keepRevoked, keepViolations, keepClaims, keepHeldClaims,
+    keepPausingRunId, keepReservations, keepHandoffs,
+    mailbox' = enqueue(mailbox, req),
   }
+
+  action duplicate_message_for(idx: int): bool = {
+    val req = if (idx < mailbox.length()) mailbox.nth(idx) else 0
+    all { idx < mailbox.length(), enqueue_message(req) }
+  }
+
+  action duplicate_message: bool = all { mailbox.length() == 1, duplicate_message_for(0) }
 
   action drop_message_for(idx: int): bool = {
     val remaining = if (idx < mailbox.length()) removeAt(mailbox, idx) else mailbox
@@ -591,59 +614,41 @@ module run_authority {
   }
 
   action drop_message: bool = {
-    nondet idx = oneOf(Set(0, 1))
+    nondet idx = oneOf(distinctSlots(mailbox))
     all { drop_message_for(idx) }
   }
 
   action deliver_message_for(idx: int): bool = {
-    val inBounds = idx < mailbox.length()
-    val req = if (inBounds) mailbox.nth(idx) else emptyRequest
-    val before = runs.get(req.runId)
+    val present = idx < mailbox.length()
+    val request = requestFromKey(if (present) mailbox.nth(idx) else 0)
+    all {
+      present,
+      mailbox' = if (present) removeAt(mailbox, idx) else mailbox,
+      match request {
+        | RunRequest(req) => deliver_run_message(req)
+        | SwitchStop(req) => apply_switch_stop(req.switchId, req.proof)
+      },
+    }
+  }
+
+  action deliver_run_message(req: RunMessage): bool = {
+    val runId = req.fence.runId
+    val before = runs.get(runId)
+    val cred = makeCredential(runId, before, "run_token")
     val res =
       if (req.kind == "terminal")
-        terminalDecision(req.runId, before, req.fence, req.credential, req.tid, req.body, clock, currentEpoch, revokedInstances)
-      else if (req.kind == "progress")
-        progressDecision(req.runId, before, req.fence, req.credential, clock, currentEpoch, revokedInstances)
-      else acceptedRaw(before)
-    val changed = res.runAfter != before
-    val stopHandoff = if (req.switchId == "") emptyHandoff else handoffs.get(req.switchId)
-    val stopClaim = claims.get("wt1")
-    val stopProof: StopProof = { waitStopped: req.proofWaitStopped, osMechanism: "windows_job_object",
-      claimId: stopHandoff.fromFence.claimId, generation: req.proofGeneration,
-      runtimeEpoch: stopHandoff.fromFence.runtimeEpoch }
-    val stopRevoked = req.kind == "stop_proof" and revokedInstances.contains(instanceOf(stopHandoff.fromRunId))
-    val stopRevocationBlocked = req.kind == "stop_proof" and stopHandoff.fromRunId != "" and instanceRevocationBlocks(instanceOf(stopHandoff.fromRunId), revokedInstances)
-    val stopError =
-      if (req.kind != "stop_proof") "none"
-      else if (stopRevocationBlocked) "credential_revoked"
-      else recordStopProofError(stopHandoff, stopClaim, stopProof)
-    val applyStop = req.kind == "stop_proof" and stopError == "" and stopHandoff.state == "pending"
-    val clearedClaim = { ...stopClaim, ownerRunId: "", ownerFence: emptyOwnerFence,
-      fencedUntilStopOfRunId: "", activeSwitchId: req.switchId }
-    val stopUnlawful = applyStop and (stopClaim.ownerRunId != stopHandoff.fromRunId or not(stopProof.waitStopped) or not(validStopMechanism(stopProof.osMechanism)))
-    val stopPausingAfter = if (applyStop) (if (stopProofClearsPausing(stopHandoff.fromRunId, pausingRunId)) "" else pausingRunId) else pausingRunId
-    val stopPausingBad = applyStop and pausingRunId != "" and stopPausingAfter == "" and pausingRunId != stopHandoff.fromRunId
-    val stopFlags = Set()
-      .union(if (stopUnlawful) Set("claim_cleared_unlawful") else Set())
-      .union(if (stopPausingBad) Set("pausing_cleared_unlawfully") else Set())
-      .union(if (applyStop and stopRevoked) Set("revoked") else Set())
+        terminalDecision(runId, before, req.fence, cred, "t1", bodyDigest("ok"), clock, currentEpoch, revokedInstances)
+      else progressDecision(runId, before, req.fence, cred, clock, currentEpoch, revokedInstances)
     all {
-      inBounds, req.kind == "progress" or req.kind == "terminal" or req.kind == "stop_proof",
-      keepClock, keepCurrentEpoch, keepRevoked, keepReservations,
-      runs' = if (req.kind != "stop_proof" and changed) runs.set(req.runId, res.runAfter) else runs,
-      mailbox' = if (inBounds) removeAt(mailbox, idx) else mailbox,
-      violations' = if (req.kind == "stop_proof") violations.union(stopFlags) else violations.union(res.violations),
-      claims' = if (applyStop) claims.set("wt1", clearedClaim) else claims,
-      heldClaims' = if (applyStop) heldClaims.set(stopHandoff.fromRunId, "") else heldClaims,
-      pausingRunId' = stopPausingAfter,
-      handoffs' = if (applyStop) handoffs.set(req.switchId, { ...stopHandoff, state: "stop_proven",
-        durableStopReceipt: stopReceiptDurable(stopProof), stopProofGeneration: stopProof.generation,
-        stopProofWaitStopped: stopProof.waitStopped }) else handoffs,
+      keepClock, keepCurrentEpoch, keepRevoked, keepReservations, keepHeldClaims, keepPausingRunId, keepHandoffs,
+      claims' = retainAfterRunDecision(claims, runId, res.runAfter),
+      runs' = if (res.runAfter != before) runs.set(runId, res.runAfter) else runs,
+      violations' = violations.union(res.violations),
     }
   }
 
   action deliver_message: bool = {
-    nondet idx = oneOf(Set(0, 1))
+    nondet idx = oneOf(distinctSlots(mailbox))
     all { deliver_message_for(idx) }
   }
 
@@ -651,7 +656,7 @@ module run_authority {
     val beforeRun = runs.get(runId)
     val cBefore = claims.get("wt1")
     val release = outcomeReleasesClaim(cBefore, kind)
-    val cAfter = if (release) emptyClaim else cBefore
+    val cAfter = if (release) emptyClaim else endWarmTurn(cBefore)
     val lost = release and (cBefore.ownerRunId != "" or hasStopMarker(cBefore))
     all {
       beforeRun.phase == Active, claims.get("wt1").ownerRunId == runId,
@@ -719,16 +724,14 @@ module run_authority {
     val inst = instanceOf(runId)
     val revoked = revokedInstances.contains(inst)
     val accepted = not(instanceRevocationBlocks(inst, revokedInstances)) and releaseError(cBefore, runId, proof) == ""
-    val cleared = { ...cBefore, ownerRunId: "", ownerFence: emptyOwnerFence, fencedUntilStopOfRunId: "" }
-    val unlawful = accepted and (cBefore.ownerRunId != runId or not(proof.waitStopped) or not(validStopMechanism(proof.osMechanism)) or
-      proof.claimId != cBefore.ownerFence.claimId or proof.generation != cBefore.ownerFence.generation or proof.runtimeEpoch != cBefore.ownerFence.runtimeEpoch)
+    val unlawful = accepted and wrongStopOwner(cBefore, runId, proof)
     val clearPausing = accepted and claimKey == "wt1" and stopProofClearsPausing(runId, pausingRunId)
     val pausingAfter = if (clearPausing) "" else pausingRunId
     val pausingBad = clearPausing and pausingRunId != "" and pausingRunId != runId
     all {
       beforeRun.phase != Pending,
       keepClock, keepRuns, keepMailbox, keepCurrentEpoch, keepRevoked, keepReservations, keepHandoffs,
-      claims' = if (accepted) claims.set(claimKey, cleared) else claims,
+      claims' = if (accepted) claims.set(claimKey, clearedOwner(cBefore)) else claims,
       heldClaims' = if (accepted) heldClaims.set(runId, "") else heldClaims,
       pausingRunId' = pausingAfter,
       violations' = violations.union(if (unlawful) Set("claim_cleared_unlawful") else Set())
@@ -763,28 +766,29 @@ module run_authority {
     }
   }
 
-  // Verified same-owner continuation retains the physical claim for the exact same owner
-  // (re-binding generation/epoch without releasing the worktree to any other writer).
-  action verified_continuation_for(runId: str): bool = {
+  // Like Steering.start_turn, a warm continuation starts a new turn under the
+  // original live run and process fence; it does not rebind the writer or its epoch.
+  action verified_continuation_for(runId: str, fault: str): bool = {
     val before = runs.get(runId)
     val c = claims.get("wt1")
+    val f = faultedFence(runId, before, fault)
+    val accepted = continuationOwnsClaim(c, f) and graceNewWorkAllows(before, clock) and
+      before.runtimeEpoch == currentEpoch.get(instanceOf(runId)) and not(revokedInstances.contains(instanceOf(runId)))
+    val unauthorized = c.ownerRunId != runId or hasStopMarker(c) or f.claimId != c.ownerFence.claimId or
+      f.generation != c.ownerFence.generation or f.runtimeEpoch != c.ownerFence.runtimeEpoch
     all {
-      before.phase == Active, accessModeOf(runId) == "writer", c.ownerRunId == runId,
-      c.activeSwitchId == "", c.fencedUntilStopOfRunId == "",
-      not(revokedInstances.contains(instanceOf(runId))),
-      keepClock, keepRuns, keepMailbox, keepCurrentEpoch, keepRevoked, keepViolations,
-      keepHeldClaims, keepPausingRunId, keepReservations, keepHandoffs,
-      claims' = claims.set("wt1", { ...c, ownerRunId: runId, ownerFence: {
-        claimId: claimFor(runId, before.generation),
-        generation: before.generation,
-        runtimeEpoch: before.runtimeEpoch,
-      }}),
+      before.phase == Active, accessModeOf(runId) == "writer", not(c.warmTurn),
+      keepClock, keepRuns, keepMailbox, keepCurrentEpoch, keepRevoked, keepHeldClaims, keepPausingRunId, keepReservations, keepHandoffs,
+      claims' = if (accepted) claims.set("wt1", { ...c, warmTurn: true }) else claims,
+      violations' = violations.union(if (accepted and unauthorized) Set("claim_cleared_unlawful") else Set())
+        .union(if (accepted and clock > leaseExpiry(before)) Set("grace_new_work", "non_terminal_expired") else Set()),
     }
   }
 
   action verified_continuation: bool = {
     nondet runId = oneOf(WriterRuns)
-    all { mailbox.length() == 0, verified_continuation_for(runId) }
+    nondet fault = oneOf(Set("none", "claim", "generation", "runtime_epoch"))
+    all { mailbox.length() == 0, verified_continuation_for(runId, fault) }
   }
 
   action initiate_switch_for(switchId: str, toProfile: str): bool = {
@@ -800,7 +804,7 @@ module run_authority {
       not(SwitchIds.exists(s => handoffs.get(s).state == "completed" or handoffs.get(s).state == "aborted")),
       keepClock, keepRuns, keepMailbox, keepCurrentEpoch, keepRevoked, keepViolations, keepHeldClaims,
       keepPausingRunId, keepReservations,
-      claims' = if (accepted) claims.set("wt1", { ...c, activeSwitchId: switchId, fencedUntilStopOfRunId: "r1" }) else claims,
+      claims' = if (accepted) claims.set("wt1", { ...endWarmTurn(c), activeSwitchId: switchId, fencedUntilStopOfRunId: "r1" }) else claims,
       handoffs' = if (accepted) handoffs.set(switchId, newHandoff) else handoffs,
     }
   }
@@ -813,21 +817,23 @@ module run_authority {
 
   action record_stop_proof_for(switchId: str, proofKind: str): bool = {
     val h = handoffs.get(switchId)
+    all { h.state == "pending", keepMailbox, apply_switch_stop(switchId, makeStopProof(h.fromFence, proofKind)) }
+  }
+
+  action apply_switch_stop(switchId: str, proof: StopProof): bool = {
+    val h = handoffs.get(switchId)
     val c = claims.get("wt1")
-    val proof = makeStopProof(h.fromFence, proofKind)
     val revoked = h.fromRunId != "" and revokedInstances.contains(instanceOf(h.fromRunId))
     val blocked = h.fromRunId != "" and instanceRevocationBlocks(instanceOf(h.fromRunId), revokedInstances)
-    val apply = not(blocked) and recordStopProofError(h, c, proof) == "" and h.state == "pending"
-    val newHandoff: Handoff = { ...h, state: "stop_proven", durableStopReceipt: stopReceiptDurable(proof),
+    val apply = h.state == "pending" and not(blocked) and recordStopProofError(h, c, proof) == ""
+    val newHandoff: Handoff = { ...h, state: "stop_proven", interrupted: false, durableStopReceipt: stopReceiptDurable(proof),
       stopProofGeneration: proof.generation, stopProofWaitStopped: proof.waitStopped }
-    val clearedClaim: Claim = { ...c, ownerRunId: "", ownerFence: emptyOwnerFence,
-      fencedUntilStopOfRunId: "", activeSwitchId: switchId }
-    val unlawful = apply and (c.ownerRunId != h.fromRunId or not(proof.waitStopped) or not(validStopMechanism(proof.osMechanism)))
+    val clearedClaim: Claim = { ...clearedOwner(c), activeSwitchId: switchId }
+    val unlawful = apply and (c.activeSwitchId != switchId or wrongStopOwner(c, h.fromRunId, proof))
     val pausingAfter = if (apply) (if (stopProofClearsPausing(h.fromRunId, pausingRunId)) "" else pausingRunId) else pausingRunId
     val pausingBad = apply and pausingRunId != "" and pausingAfter == "" and pausingRunId != h.fromRunId
     all {
-      h.state == "pending",
-      keepClock, keepRuns, keepMailbox, keepCurrentEpoch, keepRevoked, keepReservations,
+      keepClock, keepRuns, keepCurrentEpoch, keepRevoked, keepReservations,
       claims' = if (apply) claims.set("wt1", clearedClaim) else claims,
       heldClaims' = if (apply) heldClaims.set(h.fromRunId, "") else heldClaims,
       pausingRunId' = pausingAfter,
@@ -939,11 +945,10 @@ module run_authority {
   invariant InvWriterMutualExclusion =
     not(heldClaims.get("r1") == "wt1" and heldClaims.get("r2") == "wt1") and
     not(heldClaims.get("r3") == "wt1") and not(heldClaims.get("r5") == "wt1") and
-    not(heldClaims.get("r4") == "wt1") and
+    peerOwnershipConsistent(claims.get("wt2"), heldClaims.get("r4")) and
     (claims.get("wt1").ownerRunId == "" or
       (claims.get("wt1").ownerRunId == "r1" and heldClaims.get("r1") == "wt1") or
-      (claims.get("wt1").ownerRunId == "r2" and heldClaims.get("r2") == "wt1")) and
-    (claims.get("wt2").ownerRunId == "" or (claims.get("wt2").ownerRunId == "r4" and heldClaims.get("r4") == "wt2"))
+       (claims.get("wt1").ownerRunId == "r2" and heldClaims.get("r2") == "wt1"))
   invariant InvReadonlyNeverBlockedOrClaims =
     heldClaims.get("r3") == "" and heldClaims.get("r5") == "" and
     claims.get("wt1").ownerRunId != "r3" and claims.get("wt1").ownerRunId != "r5" and
@@ -959,31 +964,6 @@ module run_authority {
   invariant InvSwitchBlockedAcrossDisconnect = SwitchIds.forall(s => switchBlocked(s, handoffs, claims.get("wt1")))
   invariant InvStaleGenerationNoAdvance = SwitchIds.forall(s => staleGenerationSafe(s, handoffs))
   invariant InvOneActiveSwitch = activeSwitchCountAtMostOne(SwitchIds, handoffs)
-
-  run switchAndQueuedMessageRaceTest = {
-    init
-      .then(admit_reader_for("r3")).then(admit_reader_for("r5"))
-      .then(admit_writer_for("r1"))
-      .then(send_message_for("terminal"))
-      .then(release_claim_for("r1", "stale"))
-      .then(all { assert(claims.get("wt1").ownerRunId == "r1"), hold })
-      .then(release_claim_for("r1", "valid"))
-      .then(crash_requeue_for("r1"))
-      .then(admit_writer_for("r1"))
-      .then(deliver_message_for(0))
-      .then(all { assert(runs.get("r1").generation == 2), assert(runs.get("r1").phase == Active), assert(mailbox.length() == 0), hold })
-      .then(initiate_switch_for("s1", "claude_code"))
-      .then(complete_switch_for("s1", "completed"))
-      .then(all { assert(handoffs.get("s1").state == "pending"), assert(claims.get("wt1").activeSwitchId == "s1"), hold })
-      .then(send_message_for("stop_proof"))
-      .then(duplicate_message_for(0))
-      .then(deliver_message_for(0))
-      .then(complete_switch_for("s1", "completed"))
-      .then(admit_writer_for("r2"))
-      .then(deliver_message_for(0))
-      .then(advance_clock)
-      .then(all { assert(clock == 10), assert(runs.get("r5").phase == Active), assert(claims.get("wt1").ownerRunId == "r2"), assert(handoffs.get("s1").state == "completed"), assert(recordStopProofError(handoffs.get("s1"), claims.get("wt1"), makeStopProof(handoffs.get("s1").fromFence, "valid")) == ""), assert(handoffs.get("s1").targetStarted), assert(violations == Set()), hold })
-  }
 
   run revokedCompleteSwitchBlockedTest = {
     init

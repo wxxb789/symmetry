@@ -386,8 +386,15 @@ defmodule SymmetryControl.Worktrees.WriterLock do
         claim = lock!(instance_id, worktree_bin)
         Fence.verify_instance_active!(credential)
 
-        # The HTTP stop proof omits generation; an explicit value must match the release fence.
-        if Map.get(proof, "generation", generation) !== generation, do: Repo.rollback(:ownership_lost)
+        release_fence = run |> fence_for(attrs, claim_id, generation, runtime_epoch) |> put_proof_receipt(attrs, proof)
+
+        if not proof_fence_consistent?(proof, release_fence) or not launch_proof_matches?(attrs, proof) do
+          Repo.rollback(:ownership_lost)
+        end
+
+        # The wire proof can omit the fence triple. Retain the authenticated release identity
+        # with the raw proof, since clearing owner_fence must not turn retries into wildcards.
+        release = %{"run_id" => run.id, "fence" => release_fence, "stop_proof" => proof}
 
         receipt =
           cond do
@@ -395,7 +402,7 @@ defmodule SymmetryControl.Worktrees.WriterLock do
               %{released: false, replayed: false, run_id: run.id, lock_version: 1}
 
             is_nil(claim.owner_run_id) and is_nil(claim.fenced_until_stop_of_run_id) ->
-              if same_fence?(claim.last_stop_proof, proof) do
+              if same_fence?(claim.last_stop_proof, release) do
                 %{released: true, replayed: true, run_id: run.id, lock_version: claim.lock_version}
               else
                 Repo.rollback(:worktree_claim_not_owned)
@@ -407,11 +414,12 @@ defmodule SymmetryControl.Worktrees.WriterLock do
             claim.owner_run_id != run.id and claim.fenced_until_stop_of_run_id != run.id ->
               Repo.rollback(:worktree_claim_not_owned)
 
-            not release_fence_matches?(claim.owner_fence, run, attrs, proof, claim_id, generation, runtime_epoch) ->
+            not same_fence?(claim.owner_fence, release_fence) ->
               Repo.rollback(:ownership_lost)
 
             true ->
-              clear_owner!(claim, proof, run.id)
+              release_columns(claim, [], last_stop_proof: release)
+              clear_pausing_tasks!(run.id)
               %{released: true, replayed: false, run_id: run.id, lock_version: claim.lock_version + 1}
           end
 
@@ -593,11 +601,6 @@ defmodule SymmetryControl.Worktrees.WriterLock do
     |> elem(0)
   end
 
-  defp clear_owner!(claim, proof, run_id) do
-    release_columns(claim, [], last_stop_proof: proof)
-    clear_pausing_tasks!(run_id)
-  end
-
   defp task_id_for_run(run_id) do
     case UUID.cast(run_id) do
       {:ok, run_uuid} ->
@@ -775,12 +778,12 @@ defmodule SymmetryControl.Worktrees.WriterLock do
     })
   end
 
-  defp release_fence_matches?(owner_fence, run, attrs, proof, claim_id, generation, runtime_epoch) do
-    expected = fence_for(run, attrs, claim_id, generation, runtime_epoch)
-
-    expected = put_proof_receipt(expected, attrs, proof)
-
-    same_fence?(owner_fence, expected) and launch_proof_matches?(attrs, proof)
+  defp proof_fence_consistent?(proof, fence) do
+    Enum.all?([:claim_id, :generation, :runtime_epoch], fn field ->
+      key = Atom.to_string(field)
+      expected = Map.fetch!(fence, key)
+      Map.get(proof, key, expected) === expected and Map.get(proof, field, expected) === expected
+    end)
   end
 
   # The HTTP release contract carries `receipt_id` only inside `stop_proof`, so the fence the

@@ -20,20 +20,13 @@ module run_authority_lib {
     progressed: bool,
     terminalTransitionId: str,
     terminalBodyDigest: str,
-    terminalSettledEpoch: int,
   }
 
-  type Request = {
-    runId: str,
-    kind: str,
-    fence: Fence,
-    tid: str,
-    body: str,
-    credential: Credential,
-    switchId: str,
-    proofGeneration: int,
-    proofWaitStopped: bool,
-  }
+  // Queued run requests use the canonical first terminal body and the run token
+  // whose subject is fence.runId. The captured fence, not delivery state, binds it.
+  type RunMessage = { kind: str, fence: Fence }
+
+  type Request = RunRequest(RunMessage) | SwitchStop({ switchId: str, proof: StopProof })
 
   type Decision = {
     outcome: str,
@@ -56,6 +49,7 @@ module run_authority_lib {
     ownerFence: OwnerFence,
     activeSwitchId: str,
     fencedUntilStopOfRunId: str,
+    warmTurn: bool,
   }
 
   type Handoff = {
@@ -94,11 +88,6 @@ module run_authority_lib {
     not(switchIds.exists(s1 => switchIds.exists(s2 =>
       s1 != s2 and handoffActive(hs.get(s1)) and handoffActive(hs.get(s2)))))
 
-  pure def pendingSwitchId(hs: str -> Handoff): str =
-    if (hs.get("s1").state == "pending") "s1"
-    else if (hs.get("s2").state == "pending") "s2"
-    else ""
-
   pure def hasActiveHandoff(switchIds: Set[str], hs: str -> Handoff): bool =
     switchIds.exists(s => handoffActive(hs.get(s)))
 
@@ -118,6 +107,25 @@ module run_authority_lib {
     else base
   }
 
+  // Mutation oracles check the write against the pre-state, not the rule that authorized it.
+  pure def wrongStopOwner(c: Claim, runId: str, p: StopProof): bool =
+    c.ownerRunId != runId or not(p.waitStopped) or
+    not(Set("windows_job_object", "linux_process_group", "systemd_scope").contains(p.osMechanism)) or
+    p.claimId != c.ownerFence.claimId or p.generation != c.ownerFence.generation or
+    p.runtimeEpoch != c.ownerFence.runtimeEpoch
+
+  pure def clearedOwner(c: Claim): Claim =
+    { ...c, ownerRunId: "", ownerFence: emptyOwnerFence, fencedUntilStopOfRunId: "", warmTurn: false }
+
+  // Turn authority may end while the physical claim stays held. Once fenced,
+  // revoked, expired or settled, the old continuation cannot authorize new work.
+  pure def endWarmTurn(c: Claim): Claim = if (c.warmTurn) { ...c, warmTurn: false } else c
+
+  pure def retainAfterRunDecision(cs: str -> Claim, runId: str, after: Run): str -> Claim = {
+    val c = cs.get("wt1")
+    if (c.warmTurn and c.ownerRunId == runId and after.phase == Settled) cs.set("wt1", endWarmTurn(c)) else cs
+  }
+
   type StopProof = {
     waitStopped: bool,
     osMechanism: str,
@@ -134,7 +142,6 @@ module run_authority_lib {
     progressed: false,
     terminalTransitionId: "",
     terminalBodyDigest: "",
-    terminalSettledEpoch: -1,
   }
 
   pure val emptyFence: Fence = {
@@ -148,18 +155,6 @@ module run_authority_lib {
 
   pure val emptyCredential: Credential = { kind: "", subject: "" }
 
-  pure val emptyRequest: Request = {
-    runId: "r1",
-    kind: "",
-    fence: emptyFence,
-    tid: "",
-    body: "",
-    credential: emptyCredential,
-    switchId: "",
-    proofGeneration: 0,
-    proofWaitStopped: false,
-  }
-
   pure val emptyOwnerFence: OwnerFence = { claimId: "", generation: 0, runtimeEpoch: 0 }
 
   pure val emptyClaim: Claim = {
@@ -169,6 +164,7 @@ module run_authority_lib {
     ownerFence: emptyOwnerFence,
     activeSwitchId: "",
     fencedUntilStopOfRunId: "",
+    warmTurn: false,
   }
 
   pure val emptyHandoff: Handoff = {
@@ -202,6 +198,13 @@ module run_authority_lib {
 
   pure def leaseExpiry(r: Run): int = r.leaseExpiresAt
   pure def leaseDeadline(r: Run): int = r.leaseExpiresAt + 8
+
+  // Once every window a run can use has elapsed, all future monotone ticks see
+  // the same answers. Requeue/admission overwrite this representative as before.
+  pure def elapsedLease(r: Run, tick: int, grace: int, earliestExpiry: int): Run =
+    if (r.phase != Pending and r.leaseExpiresAt > earliestExpiry and tick > r.leaseExpiresAt + grace)
+      { ...r, leaseExpiresAt: earliestExpiry }
+    else r
 
   pure def windowOf(r: Run, now: int): str =
     if (r.generation == 0) "none"
@@ -238,12 +241,14 @@ module run_authority_lib {
       if (generation == 1) "t3a" else if (generation == 2) "t3b" else "t3c"
     )
 
-  pure def currentFence(runId: str, r: Run): Fence = {
+  pure def currentFence(runId: str, r: Run): Fence = incarnationFence(runId, r.generation, r.runtimeEpoch)
+
+  pure def incarnationFence(runId: str, generation: int, epoch: int): Fence = {
     runId: runId,
-    generation: r.generation,
-    claimId: claimFor(runId, r.generation),
-    runtimeEpoch: r.runtimeEpoch,
-    leaseToken: tokenFor(runId, r.generation),
+    generation: generation,
+    claimId: claimFor(runId, generation),
+    runtimeEpoch: epoch,
+    leaseToken: tokenFor(runId, generation),
     instanceId: instanceOf(runId),
   }
 
@@ -305,13 +310,13 @@ module run_authority_lib {
 
   pure def withViolations(res: Decision, flags: Set[str]): Decision = { ...res, violations: flags }
 
-  pure def acceptedTerminal(before: Run, tid: str, digest: str, settledEpoch: int): Run = {
+  // The daemon epoch at settlement is not read by any composed transition or invariant.
+  pure def acceptedTerminal(before: Run, tid: str, digest: str): Run = {
     ...before,
     phase: Settled,
     progressed: false,
     terminalTransitionId: tid,
     terminalBodyDigest: digest,
-    terminalSettledEpoch: settledEpoch,
   }
 
   pure def progressFlags(
@@ -348,8 +353,7 @@ module run_authority_lib {
     else Set()
       .union(if (not(fullFenceMatch(runId, before, fence))) Set("fence_match") else Set())
       .union(if (fence.generation != before.generation or fence.runtimeEpoch != before.runtimeEpoch or epochs.get(instanceOf(runId)) != before.runtimeEpoch) Set("superseded") else Set())
-      .union(if (now > leaseExpiry(before)) Set("non_terminal_expired") else Set())
-      .union(if (now > leaseDeadline(before)) Set("grace_new_work") else Set())
+      .union(if (now > leaseExpiry(before)) Set("non_terminal_expired", "grace_new_work") else Set())
       .union(if (credentialIsRevoked(runId, before, cred, revokedInstances)) Set("revoked") else Set())
   }
 
@@ -398,10 +402,46 @@ module run_authority_lib {
     h.state == "" or h.state == "pending" or h.stopProofGeneration == h.fromFence.generation
   }
 
-  pure def removeAt(msgs: List[Request], idx: int): List[Request] =
-    if (idx == 0) msgs.tail()
-    else if (idx == msgs.length() - 1) msgs.slice(0, idx)
-    else msgs.slice(0, idx).concat(msgs.slice(idx + 1, msgs.length()))
+  // The mailbox is a sorted two-slot bag of value keys, not a queue or a set.
+  // Only r1 sends run requests or supplies switch proofs. Run claim/token/instance
+  // are functions of that sender and generation. Switch proofs retain both the
+  // claim's generation and the submitted generation; they need not agree.
+  // The third generation fits too, so the max-attempts mutant cannot alias a key.
+  pure def requestKey(msg: Request): int = match msg {
+    | RunRequest(r) => (if (r.kind == "progress") 0 else 8) + 2 * (r.fence.generation - 1) + r.fence.runtimeEpoch
+    | SwitchStop(s) => 16 + (if (s.switchId == "s1") 0 else 64) +
+        16 * (if (s.proof.claimId == "c1a") 0 else if (s.proof.claimId == "c1b") 1 else 2) +
+        4 * (s.proof.generation - 1) + 2 * s.proof.runtimeEpoch + (if (s.proof.waitStopped) 0 else 1)
+  }
+
+  pure def requestFromKey(key: int): Request =
+    if (key < 16) RunRequest({ kind: if (key < 8) "progress" else "terminal",
+      fence: incarnationFence("r1", (key % 8) / 2 + 1, key % 2) })
+    else {
+      val payload = (key - 16) % 64
+      // Decode the submitted snapshot without reading the latest run or handoff.
+      SwitchStop({ switchId: if (key < 80) "s1" else "s2", proof: {
+        claimId: claimFor("r1", payload / 16 + 1), generation: (payload % 16) / 4 + 1,
+        runtimeEpoch: (payload % 4) / 2, waitStopped: payload % 2 == 0, osMechanism: "windows_job_object",
+      } })
+    }
+
+  pure def removeAt(msgs: List[int], idx: int): List[int] =
+    if (idx == 0) msgs.tail() else msgs.slice(0, idx)
+
+  // Equal slots yield the same successor whichever copy is delivered/dropped.
+  pure def distinctSlots(msgs: List[int]): Set[int] = {
+    val count = msgs.length()
+    if (count == 0) Set()
+    else if (count == 1) Set(0)
+    else if (msgs.nth(0) == msgs.nth(1)) Set(0)
+    else Set(0, 1)
+  }
+
+  pure def enqueue(msgs: List[int], msg: int): List[int] =
+    if (msgs.length() == 0) List(msg)
+    else if (msgs.head() <= msg) msgs.append(msg)
+    else List(msg, msgs.head())
 
   pure def terminalFlags(
     runId: str,
@@ -426,7 +466,8 @@ module run_authority_lib {
     val bodyDiffers = before.terminalTransitionId == tid and before.terminalBodyDigest != digest
     val secondDistinct = before.terminalTransitionId != "" and before.terminalTransitionId != tid
     val revoked = credentialIsRevoked(runId, before, cred, revokedInstances)
-    Set()
+    if (not(changed) and res.outcome == "rejected" and before.terminalTransitionId == "" and tid != "") Set()
+    else Set()
       .union(if (changed and not(fullFenceMatch(runId, before, fence))) Set("fence_match") else Set())
       .union(if (changed and (fence.generation != before.generation or fence.runtimeEpoch != before.runtimeEpoch)) Set("superseded") else Set())
       .union(if ((changed or res.outcome == "replayed") and cred.kind == "run_token" and epochs.get(instanceOf(runId)) != before.runtimeEpoch) Set("superseded") else Set())
@@ -444,6 +485,18 @@ module run_authority_lib {
     assert(bodyDigest("ok") == "d1" and bodyDigest("fail") == "d2"),
     assert(nextClockTick(0) == 10 and nextClockTick(29) == 30),
     assert(claimFor("r1", 1) == "c1a" and tokenFor("r2", 2) == "t2b"),
-    assert(removeAt(List({ ...emptyRequest, runId: "r1" }, { ...emptyRequest, runId: "r2" }), 0) == List({ ...emptyRequest, runId: "r2" })),
+  }
+
+  run mailboxKeysPreservePayloadTest = {
+    val generations = Set(1, 2, 3)
+    val epochs = Set(0, 1)
+    val runs = tuples(Set("progress", "terminal"), generations, epochs).map(args =>
+      RunRequest({ kind: args._1, fence: incarnationFence("r1", args._2, args._3) }))
+    val stops = tuples(Set("s1", "s2"), generations, generations, epochs, Set(false, true)).map(args =>
+      SwitchStop({ switchId: args._1, proof: {
+        claimId: claimFor("r1", args._2), generation: args._3, runtimeEpoch: args._4,
+        waitStopped: args._5, osMechanism: "windows_job_object",
+      } }))
+    assert(runs.union(stops).forall(req => requestFromKey(requestKey(req)) == req))
   }
 }

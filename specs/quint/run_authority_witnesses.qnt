@@ -669,4 +669,153 @@ module run_authority_witnesses {
   val WitnessSwitchSeedB: bool = lastCode == "witness_switch_seed_b"
   val WitnessSwitchBlockedAcrossDisconnect: bool = lastCode == "witness_switch_blocked_across_disconnect"
   val WitnessStaleGenerationReceiptRejected: bool = lastCode == "witness_stale_generation_receipt_rejected"
+
+  run postReleaseDirectTerminalInGraceTest = {
+    init
+      .then(admit_writer_for("r1"))
+      .then(release_claim_for("r1", "valid"))
+      .then(advance_clock_for(18))
+      .then(attempt_terminal_valid_for("r1", "run_token", "t1", "ok"))
+      .then(all {
+        assert(claims.get("wt1").ownerRunId == ""),
+        assert(runs.get("r1").phase == Settled and windowOf(runs.get("r1"), clock) == "grace"),
+        assert(violations == Set()), hold,
+      })
+  }
+
+  run postReleaseQueuedTerminalInGraceTest = {
+    init
+      .then(admit_writer_for("r1"))
+      .then(release_claim_for("r1", "valid"))
+      .then(advance_clock_for(11))
+      .then(send_message_for("terminal"))
+      .then(advance_clock_for(18))
+      .then(deliver_message_for(0))
+      .then(all {
+        assert(claims.get("wt1").ownerRunId == ""),
+        assert(runs.get("r1").phase == Settled and windowOf(runs.get("r1"), clock) == "grace"),
+        assert(violations == Set()), hold,
+      })
+  }
+
+  run staleSwitchProofDirectAndReorderedTest = {
+    val stale = makeStopProof({ claimId: "c1b", generation: 2, runtimeEpoch: 1 }, "stale")
+    init
+      .then(admit_writer_for("r1"))
+      .then(release_claim_for("r1", "valid"))
+      .then(crash_requeue_for("r1"))
+      .then(daemon_restart_for("inst1"))
+      .then(advance_clock_for(11))
+      .then(admit_writer_for("r1"))
+      .then(initiate_switch_for("s1", "claude_code"))
+      .then(record_stop_proof_for("s1", "stale"))
+      .then(all { assert(InvClaimClearedOnlyByAuthority and handoffs.get("s1").state == "pending"), hold })
+      .then(send_stop_proof_for("s1", "stale"))
+      .then(send_stop_proof_for("s1", "valid"))
+      .then(advance_clock_for(18))
+      .then(all { assert(requestFromKey(mailbox.nth(0)) == SwitchStop({ switchId: "s1", proof: stale })), hold })
+      .then(deliver_message_for(0))
+      .then(all {
+        assert(InvClaimClearedOnlyByAuthority and handoffs.get("s1").state == "pending"),
+        assert(claims.get("wt1").ownerFence.generation == 2 and mailbox.length() == 1), hold,
+      })
+      .then(send_stop_proof_for("s1", "stale"))
+      .then(deliver_message_for(1))
+      .then(deliver_message_for(0))
+      .then(all {
+        assert(InvClaimClearedOnlyByAuthority and handoffs.get("s1").state == "stop_proven"),
+        assert(handoffs.get("s1").stopProofGeneration == 2 and mailbox.length() == 0), hold,
+      })
+  }
+
+  run oldSwitchProofSurvivesRestartAndReadmissionTest = {
+    val old = makeStopProof({ claimId: "c1a", generation: 1, runtimeEpoch: 0 }, "valid")
+    init
+      .then(admit_writer_for("r1"))
+      .then(initiate_switch_for("s1", "claude_code"))
+      .then(send_stop_proof_for("s1", "valid"))
+      .then(duplicate_message_for(0))
+      .then(deliver_message_for(0))
+      .then(complete_switch_for("s1", "completed"))
+      .then(crash_requeue_for("r1"))
+      .then(daemon_restart_for("inst1"))
+      .then(advance_clock_for(11))
+      .then(admit_writer_for("r1"))
+      .then(send_stop_proof_for("s1", "valid"))
+      .then(all {
+        assert(mailbox.length() == 2 and mailbox.nth(0) == mailbox.nth(1)),
+        assert(requestFromKey(mailbox.nth(0)) == SwitchStop({ switchId: "s1", proof: old })),
+        assert(claims.get("wt1").ownerFence == { claimId: "c1b", generation: 2, runtimeEpoch: 1 }), hold,
+      })
+      .then(deliver_message_for(1))
+      .then(deliver_message_for(0))
+      .then(all {
+        assert(claims.get("wt1").ownerFence == { claimId: "c1b", generation: 2, runtimeEpoch: 1 }),
+        assert(handoffs.get("s1").state == "completed" and mailbox.length() == 0),
+        assert(violations == Set()), hold,
+      })
+  }
+
+  run warmContinuationRequiresOwnerFenceTest = {
+    init
+      .then(admit_writer_for("r1"))
+      .then(publish_reply_for("r1"))
+      .then(verified_continuation_for("r1", "claim"))
+      .then(verified_continuation_for("r1", "generation"))
+      .then(verified_continuation_for("r1", "runtime_epoch"))
+      .then(all { assert(not(claims.get("wt1").warmTurn) and InvClaimClearedOnlyByAuthority), hold })
+      .then(verified_continuation_for("r1", "none"))
+      .then(all {
+        assert(claims.get("wt1").warmTurn and claims.get("wt1").ownerRunId == "r1"),
+        assert(claims.get("wt1").ownerFence == { claimId: "c1a", generation: 1, runtimeEpoch: 0 }),
+        assert(heldClaims.get("r1") == "wt1" and violations == Set()), hold,
+      })
+      .then(hold_stale_reply_for("r1"))
+      .then(all { assert(not(claims.get("wt1").warmTurn) and claims.get("wt1").ownerRunId == "r1"), hold })
+  }
+
+  run switchAndQueuedMessageRaceTest = {
+    init
+      .then(admit_reader_for("r3")).then(admit_reader_for("r5"))
+      .then(admit_writer_for("r1"))
+      .then(send_message_for("terminal"))
+      .then(release_claim_for("r1", "stale"))
+      .then(all { assert(claims.get("wt1").ownerRunId == "r1"), hold })
+      .then(release_claim_for("r1", "valid"))
+      .then(crash_requeue_for("r1"))
+      .then(admit_writer_for("r1"))
+      .then(deliver_message_for(0))
+      .then(all { assert(runs.get("r1").generation == 2), assert(runs.get("r1").phase == Active), assert(mailbox.length() == 0), hold })
+      .then(initiate_switch_for("s1", "claude_code"))
+      .then(complete_switch_for("s1", "completed"))
+      .then(all { assert(handoffs.get("s1").state == "pending"), assert(claims.get("wt1").activeSwitchId == "s1"), hold })
+      .then(send_stop_proof_for("s1", "valid"))
+      .then(duplicate_message_for(0))
+      .then(deliver_message_for(0))
+      .then(complete_switch_for("s1", "completed"))
+      .then(admit_writer_for("r2"))
+      .then(deliver_message_for(0))
+      .then(advance_clock)
+      .then(all { assert(clock == 10), assert(runs.get("r5").phase == Active), assert(claims.get("wt1").ownerRunId == "r2"), assert(handoffs.get("s1").state == "completed"), assert(recordStopProofError(handoffs.get("s1"), claims.get("wt1"), makeStopProof(handoffs.get("s1").fromFence, "valid")) == ""), assert(handoffs.get("s1").targetStarted), assert(violations == Set()), hold })
+  }
+
+  run revokedPeerDoesNotBlockPrimaryMailboxTest = {
+    init
+      .then(admit_peer_instance)
+      .then(admit_writer_for("r1"))
+      .then(revoke_instance_for("inst2"))
+      .then(release_peer_instance)
+      .then(all {
+        assert(claims.get("wt1").ownerRunId == "r1" and claims.get("wt2").ownerRunId == "r4"),
+        assert(InvRevokedNeverMutates and InvWriterMutualExclusion), hold,
+      })
+      .then(release_claim_for("r1", "valid"))
+      .then(send_message_for("terminal"))
+      .then(advance_clock).then(advance_clock)
+      .then(deliver_message_for(0))
+      .then(all {
+        assert(runs.get("r1").phase == Settled and windowOf(runs.get("r1"), clock) == "grace"),
+        assert(claims.get("wt1").ownerRunId == "" and violations == Set()), hold,
+      })
+  }
 }

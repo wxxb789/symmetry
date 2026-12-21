@@ -549,6 +549,21 @@
           }
         },
         {
+          "id": "authority-grace-deadline-new-work",
+          "invariant": "InvGraceNeverNewWork",
+          "anchor": "// mutant:authority-grace-deadline-new-work",
+          "find": "pure def graceNewWorkAllows(r: Run, now: int): bool =\n    now <= leaseExpiry(r)",
+          "replace": "pure def graceNewWorkAllows(r: Run, now: int): bool =\n    now <= leaseDeadline(r)",
+          "limits": {
+            "timeLimitSeconds": 900,
+            "memoryLimitMb": 8192
+          },
+          "fallback": {
+            "seed": 13,
+            "maxSteps": 20
+          }
+        },
+        {
           "id": "authority-exact-replay",
           "invariant": "InvExactReplayStored",
           "anchor": "// mutant:authority-exact-replay",
@@ -778,6 +793,36 @@
           "invariant": "InvStaleGenerationNoAdvance",
           "anchor": "// mutant:authority-stale-generation-no-advance",
           "find": "stopProofGenerationMatches(h, c, p)",
+          "replace": "true",
+          "limits": {
+            "timeLimitSeconds": 900,
+            "memoryLimitMb": 8192
+          },
+          "fallback": {
+            "seed": 13,
+            "maxSteps": 20
+          }
+        },
+        {
+          "id": "authority-switch-claim-generation",
+          "invariant": "InvClaimClearedOnlyByAuthority",
+          "anchor": "// mutant:authority-switch-claim-generation",
+          "find": "stopProofGenerationMatches(h, c, p)",
+          "replace": "true",
+          "limits": {
+            "timeLimitSeconds": 900,
+            "memoryLimitMb": 8192
+          },
+          "fallback": {
+            "seed": 13,
+            "maxSteps": 20
+          }
+        },
+        {
+          "id": "authority-continuation-owner-fence",
+          "invariant": "InvClaimClearedOnlyByAuthority",
+          "anchor": "// mutant:authority-continuation-owner-fence",
+          "find": "c.ownerRunId == f.runId and\n    c.ownerFence == { claimId: f.claimId, generation: f.generation, runtimeEpoch: f.runtimeEpoch }",
           "replace": "true",
           "limits": {
             "timeLimitSeconds": 900,

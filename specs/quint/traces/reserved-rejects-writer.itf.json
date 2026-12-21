@@ -28,6 +28,7 @@
                 }
               },
               "ownerRunId": "",
+              "warmTurn": false,
               "worktreeId": "wt1"
             }
           ],
@@ -47,6 +48,7 @@
                 }
               },
               "ownerRunId": "",
+              "warmTurn": false,
               "worktreeId": "wt1"
             }
           ]
@@ -214,9 +216,6 @@
                 "#bigint": "0"
               },
               "terminalBodyDigest": "",
-              "terminalSettledEpoch": {
-                "#bigint": "-1"
-              },
               "terminalTransitionId": ""
             }
           ],
@@ -240,9 +239,6 @@
                 "#bigint": "0"
               },
               "terminalBodyDigest": "",
-              "terminalSettledEpoch": {
-                "#bigint": "-1"
-              },
               "terminalTransitionId": ""
             }
           ],
@@ -266,9 +262,6 @@
                 "#bigint": "0"
               },
               "terminalBodyDigest": "",
-              "terminalSettledEpoch": {
-                "#bigint": "-1"
-              },
               "terminalTransitionId": ""
             }
           ],
@@ -292,9 +285,6 @@
                 "#bigint": "0"
               },
               "terminalBodyDigest": "",
-              "terminalSettledEpoch": {
-                "#bigint": "-1"
-              },
               "terminalTransitionId": ""
             }
           ],
@@ -318,9 +308,6 @@
                 "#bigint": "0"
               },
               "terminalBodyDigest": "",
-              "terminalSettledEpoch": {
-                "#bigint": "-1"
-              },
               "terminalTransitionId": ""
             }
           ]
@@ -356,6 +343,7 @@
                 }
               },
               "ownerRunId": "",
+              "warmTurn": false,
               "worktreeId": "wt1"
             }
           ],
@@ -375,6 +363,7 @@
                 }
               },
               "ownerRunId": "",
+              "warmTurn": false,
               "worktreeId": "wt1"
             }
           ]
@@ -542,9 +531,6 @@
                 "#bigint": "0"
               },
               "terminalBodyDigest": "",
-              "terminalSettledEpoch": {
-                "#bigint": "-1"
-              },
               "terminalTransitionId": ""
             }
           ],
@@ -568,9 +554,6 @@
                 "#bigint": "0"
               },
               "terminalBodyDigest": "",
-              "terminalSettledEpoch": {
-                "#bigint": "-1"
-              },
               "terminalTransitionId": ""
             }
           ],
@@ -594,9 +577,6 @@
                 "#bigint": "0"
               },
               "terminalBodyDigest": "",
-              "terminalSettledEpoch": {
-                "#bigint": "-1"
-              },
               "terminalTransitionId": ""
             }
           ],
@@ -620,9 +600,6 @@
                 "#bigint": "0"
               },
               "terminalBodyDigest": "",
-              "terminalSettledEpoch": {
-                "#bigint": "-1"
-              },
               "terminalTransitionId": ""
             }
           ],
@@ -646,9 +623,6 @@
                 "#bigint": "0"
               },
               "terminalBodyDigest": "",
-              "terminalSettledEpoch": {
-                "#bigint": "-1"
-              },
               "terminalTransitionId": ""
             }
           ]
@@ -686,6 +660,7 @@
                 }
               },
               "ownerRunId": "",
+              "warmTurn": false,
               "worktreeId": "wt1"
             }
           ],
@@ -705,6 +680,7 @@
                 }
               },
               "ownerRunId": "",
+              "warmTurn": false,
               "worktreeId": "wt1"
             }
           ]
@@ -872,9 +848,6 @@
                 "#bigint": "0"
               },
               "terminalBodyDigest": "",
-              "terminalSettledEpoch": {
-                "#bigint": "-1"
-              },
               "terminalTransitionId": ""
             }
           ],
@@ -898,9 +871,6 @@
                 "#bigint": "0"
               },
               "terminalBodyDigest": "",
-              "terminalSettledEpoch": {
-                "#bigint": "-1"
-              },
               "terminalTransitionId": ""
             }
           ],
@@ -924,9 +894,6 @@
                 "#bigint": "0"
               },
               "terminalBodyDigest": "",
-              "terminalSettledEpoch": {
-                "#bigint": "-1"
-              },
               "terminalTransitionId": ""
             }
           ],
@@ -950,9 +917,6 @@
                 "#bigint": "0"
               },
               "terminalBodyDigest": "",
-              "terminalSettledEpoch": {
-                "#bigint": "-1"
-              },
               "terminalTransitionId": ""
             }
           ],
@@ -976,9 +940,6 @@
                 "#bigint": "0"
               },
               "terminalBodyDigest": "",
-              "terminalSettledEpoch": {
-                "#bigint": "-1"
-              },
               "terminalTransitionId": ""
             }
           ]
@@ -998,19 +959,19 @@
   ],
   "vars": [
     "witnessMode",
-    "reservations",
-    "handoffs",
+    "heldClaims",
+    "pausingRunId",
     "violations",
     "mailbox",
+    "reservations",
     "claims",
     "clock",
-    "currentEpoch",
     "witnessLog",
+    "currentEpoch",
+    "handoffs",
     "lastCode",
     "revokedInstances",
-    "heldClaims",
     "runs",
-    "lastStep",
-    "pausingRunId"
+    "lastStep"
   ]
 }
