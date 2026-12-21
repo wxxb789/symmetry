@@ -29,6 +29,8 @@ defmodule SymmetryControl.Worktrees.WriterLock do
 
   @active_run_states ["claimed", "running", "stopping"]
   @stop_mechanisms ["windows_job_object", "linux_process_group", "systemd_scope"]
+  @proof_text_fields [:owner_session_id, :launch_id, :receipt_id]
+  @release_proof_fields [:claim_id, :generation, :runtime_epoch, :run_id, :owner_run_id] ++ @proof_text_fields
 
   @type claim_view :: %{
           instance_id: String.t(),
@@ -219,9 +221,9 @@ defmodule SymmetryControl.Worktrees.WriterLock do
   @spec valid_stop_proof?(term()) :: boolean()
   def valid_stop_proof?(%{"wait_stopped" => true, "os_mechanism" => mechanism} = proof) do
     mechanism in @stop_mechanisms and
-      present_or_nil?(proof["launch_id"]) and
-      present_or_nil?(proof["receipt_id"]) and
-      present_or_nil?(proof["owner_session_id"])
+      Enum.all?(@proof_text_fields, fn field ->
+        present_or_nil?(Map.get(proof, field)) and present_or_nil?(Map.get(proof, Atom.to_string(field)))
+      end)
   end
 
   def valid_stop_proof?(_proof), do: false
@@ -387,13 +389,10 @@ defmodule SymmetryControl.Worktrees.WriterLock do
         Fence.verify_instance_active!(credential)
 
         release_fence = run |> fence_for(attrs, claim_id, generation, runtime_epoch) |> put_proof_receipt(attrs, proof)
-
-        if not proof_fence_consistent?(proof, release_fence) or not launch_proof_matches?(attrs, proof) do
-          Repo.rollback(:ownership_lost)
-        end
+        proof = validate_release_proof!(proof, attrs, release_fence, run.id)
 
         # The wire proof can omit the fence triple. Retain the authenticated release identity
-        # with the raw proof, since clearing owner_fence must not turn retries into wildcards.
+        # with the stop proof, since clearing owner_fence must not turn retries into wildcards.
         release = %{"run_id" => run.id, "fence" => release_fence, "stop_proof" => proof}
 
         receipt =
@@ -778,12 +777,38 @@ defmodule SymmetryControl.Worktrees.WriterLock do
     })
   end
 
-  defp proof_fence_consistent?(proof, fence) do
-    Enum.all?([:claim_id, :generation, :runtime_epoch], fn field ->
+  defp validate_release_proof!(proof, attrs, fence, run_id) do
+    Enum.reduce(@release_proof_fields, proof, fn field, proof ->
       key = Atom.to_string(field)
-      expected = Map.fetch!(fence, key)
-      Map.get(proof, key, expected) === expected and Map.get(proof, field, expected) === expected
+      expected = if field in [:run_id, :owner_run_id], do: run_id, else: Map.fetch!(fence, key)
+      attr = Params.get(attrs, field)
+      text_field? = field in @proof_text_fields
+
+      attr_expected =
+        cond do
+          field == :run_id or is_nil(attr) -> attr
+          text_field? and attr == "" -> ""
+          true -> expected
+        end
+
+      # Optional text fields may be nil, but nil cannot override a value under the other spelling.
+      proof_expected = if text_field? and is_nil(Params.get(proof, field)), do: nil, else: expected
+
+      if not field_matches?(attrs, field, key, attr_expected) or
+           not field_matches?(proof, field, key, proof_expected) do
+        Repo.rollback(:ownership_lost)
+      end
+
+      # Persist one JSON member when both spellings agree; JSONB cannot retain duplicate keys.
+      case :maps.take(field, proof) do
+        {value, proof} -> Map.put(proof, key, value)
+        :error -> proof
+      end
     end)
+  end
+
+  defp field_matches?(map, field, key, expected) do
+    Map.get(map, field, expected) === expected and Map.get(map, key, expected) === expected
   end
 
   # The HTTP release contract carries `receipt_id` only inside `stop_proof`, so the fence the
@@ -792,23 +817,13 @@ defmodule SymmetryControl.Worktrees.WriterLock do
   # (Substituting the *stored* receipt here let a matching launch_id clear a claim it never
   # proved, clearing the physical writer claim and the task pausing barrier.)
   defp put_proof_receipt(expected, attrs, proof) do
-    proof_receipt = non_empty(Map.get(proof, "receipt_id"))
+    proof_receipt = Params.get(proof, :receipt_id)
 
-    if is_nil(non_empty(Params.get(attrs, :receipt_id))) and not is_nil(proof_receipt) do
+    if is_nil(non_empty(Params.get(attrs, :receipt_id))) and is_binary(proof_receipt) do
       Map.put(expected, "receipt_id", proof_receipt)
     else
       expected
     end
-  end
-
-  defp launch_proof_matches?(attrs, proof) do
-    attrs_launch = non_empty(Params.get(attrs, :launch_id))
-    attrs_receipt = non_empty(Params.get(attrs, :receipt_id))
-    proof_launch = non_empty(Map.get(proof, "launch_id"))
-    proof_receipt = non_empty(Map.get(proof, "receipt_id"))
-
-    (is_nil(attrs_launch) or is_nil(proof_launch) or attrs_launch == proof_launch) and
-      (is_nil(proof_receipt) or is_nil(attrs_receipt) or proof_receipt == attrs_receipt)
   end
 
   defp normalize_run(run) do
