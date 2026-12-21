@@ -523,7 +523,7 @@ defmodule SymmetryControlWeb.CutoverInventoryTest do
                  "git_dir_fs_id" => "git-dir-#{local_worktree_id}",
                  "toplevel_fs_id" => "toplevel-#{local_worktree_id}",
                  "git_common_dir_fs_id" => "common-#{local_worktree_id}",
-                 "display_path" => "C:/wt"
+                 "display_path" => "C:/aba"
                },
                instance_credential(instance)
              )
@@ -541,7 +541,7 @@ defmodule SymmetryControlWeb.CutoverInventoryTest do
                  "git_dir_fs_id" => "git-dir-#{local_worktree_id}",
                  "toplevel_fs_id" => "toplevel-#{local_worktree_id}",
                  "git_common_dir_fs_id" => "common-#{local_worktree_id}",
-                 "display_path" => "C:/wt"
+                 "display_path" => "C:/aba"
                },
                instance_credential(instance)
              )
@@ -570,7 +570,7 @@ defmodule SymmetryControlWeb.CutoverInventoryTest do
     after_claim = inventory!(alice)
     assert after_claim["control_drained"] == true
     assert after_claim["residuals"]["worktree_claims"] == []
-    assert after_claim["revision"] != after_reregister["revision"]
+    assert after_claim["revision"] != after_noop_reregister["revision"]
 
     Repo.update_all(
       from(c in "worktree_claims",
