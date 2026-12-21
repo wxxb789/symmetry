@@ -1,0 +1,92 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://symmetry.dev/contracts/generated/schemas/cutover-unsettled-gdd-intent-residual.schema.json",
+  "type": "object",
+  "properties": {
+    "intent_id": {
+      "$ref": "uuid.schema.json"
+    },
+    "task_id": {
+      "$ref": "uuid.schema.json"
+    },
+    "stage": {
+      "anyOf": [
+        {
+          "type": "string",
+          "const": "implement"
+        },
+        {
+          "type": "string",
+          "const": "simplify"
+        },
+        {
+          "type": "string",
+          "const": "review"
+        },
+        {
+          "type": "string",
+          "const": "gates"
+        },
+        {
+          "type": "string",
+          "const": "publish"
+        }
+      ]
+    },
+    "action_key": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 512
+    },
+    "state": {
+      "anyOf": [
+        {
+          "type": "string",
+          "const": "dispatch_admitted"
+        },
+        {
+          "type": "string",
+          "const": "running"
+        },
+        {
+          "type": "string",
+          "const": "potentially_issued"
+        },
+        {
+          "type": "string",
+          "const": "unknown_needs_readback"
+        }
+      ]
+    },
+    "admitted_instance_id": {
+      "anyOf": [
+        {
+          "$ref": "uuid.schema.json"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "unevaluatedProperties": false
+    },
+    "admitted_run_id": {
+      "anyOf": [
+        {
+          "$ref": "uuid.schema.json"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "unevaluatedProperties": false
+    }
+  },
+  "required": [
+    "intent_id",
+    "task_id",
+    "stage",
+    "action_key",
+    "state"
+  ],
+  "additionalProperties": false
+}

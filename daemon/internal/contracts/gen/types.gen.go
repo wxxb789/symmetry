@@ -167,6 +167,17 @@ type CreateTaskRequest struct {
 	ProjectId           *string `json:"project_id,omitempty"`
 }
 
+type CutoverActiveRelayTransferResidual struct {
+	TransferId               string  `json:"transfer_id"`
+	TaskId                   string  `json:"task_id"`
+	WorkroomId               string  `json:"workroom_id"`
+	SourceInstanceId         string  `json:"source_instance_id"`
+	SourceWorktreeId         string  `json:"source_worktree_id"`
+	TargetInstanceId         string  `json:"target_instance_id"`
+	VerifiedTargetWorktreeId *string `json:"verified_target_worktree_id,omitempty"`
+	State                    string  `json:"state"`
+}
+
 type CutoverActiveRunResidual struct {
 	RunId              string `json:"run_id"`
 	ExecutionRequestId string `json:"execution_request_id"`
@@ -224,6 +235,10 @@ type CutoverEnterDrainRequest struct {
 	Reason *string `json:"reason,omitempty"`
 }
 
+type CutoverExitDrainRequest struct {
+	DrainId string `json:"drain_id"`
+}
+
 type CutoverPausingTaskResidual struct {
 	TaskId                  string  `json:"task_id"`
 	PausingUntilStopOfRunId string  `json:"pausing_until_stop_of_run_id"`
@@ -231,10 +246,32 @@ type CutoverPausingTaskResidual struct {
 }
 
 type CutoverResiduals struct {
-	WorktreeClaims       []CutoverWorktreeClaimResidual `json:"worktree_claims"`
-	ActiveRuns           []CutoverActiveRunResidual     `json:"active_runs"`
-	ActiveSwitchHandoffs []CutoverActiveSwitchResidual  `json:"active_switch_handoffs"`
-	PausingTasks         []CutoverPausingTaskResidual   `json:"pausing_tasks"`
+	WorktreeClaims       []CutoverWorktreeClaimResidual       `json:"worktree_claims"`
+	ActiveRuns           []CutoverActiveRunResidual           `json:"active_runs"`
+	ActiveSwitchHandoffs []CutoverActiveSwitchResidual        `json:"active_switch_handoffs"`
+	PausingTasks         []CutoverPausingTaskResidual         `json:"pausing_tasks"`
+	ActiveRelayTransfers []CutoverActiveRelayTransferResidual `json:"active_relay_transfers"`
+	UnsettledGddIntents  []CutoverUnsettledGddIntentResidual  `json:"unsettled_gdd_intents"`
+	UnsettledPrReviews   []CutoverUnsettledPrReviewResidual   `json:"unsettled_pr_reviews"`
+}
+
+type CutoverUnsettledGddIntentResidual struct {
+	IntentId           string  `json:"intent_id"`
+	TaskId             string  `json:"task_id"`
+	Stage              string  `json:"stage"`
+	ActionKey          string  `json:"action_key"`
+	State              string  `json:"state"`
+	AdmittedInstanceId *string `json:"admitted_instance_id,omitempty"`
+	AdmittedRunId      *string `json:"admitted_run_id,omitempty"`
+}
+
+type CutoverUnsettledPrReviewResidual struct {
+	RequestId                string  `json:"request_id"`
+	TaskId                   *string `json:"task_id,omitempty"`
+	ActionKey                string  `json:"action_key"`
+	State                    string  `json:"state"`
+	AdmittedInstanceId       *string `json:"admitted_instance_id,omitempty"`
+	AssignedPosterInstanceId *string `json:"assigned_poster_instance_id,omitempty"`
 }
 
 type CutoverWorktreeClaimResidual struct {

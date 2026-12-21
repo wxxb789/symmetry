@@ -30,7 +30,10 @@ op enterCutoverDrain(
 @extension("x-credential", "user_session_privileged")
 @extension("x-idempotency", "natural_key")
 @extension("x-body-cap-bytes", 1048576)
-op exitCutoverDrain(...ProtocolHeaders): CutoverDrainStatus;
+op exitCutoverDrain(
+  ...ProtocolHeaders,
+  @body body: CutoverExitDrainRequest,
+): CutoverDrainStatus;
 
 @route("/api/v2/cutover/inventory")
 @get

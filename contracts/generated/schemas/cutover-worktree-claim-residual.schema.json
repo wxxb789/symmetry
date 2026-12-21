@@ -50,7 +50,20 @@
     "reasons": {
       "type": "array",
       "items": {
-        "type": "string"
+        "anyOf": [
+          {
+            "type": "string",
+            "const": "owner_run"
+          },
+          {
+            "type": "string",
+            "const": "fenced_until_stop_of_run"
+          },
+          {
+            "type": "string",
+            "const": "active_switch"
+          }
+        ]
       }
     }
   },

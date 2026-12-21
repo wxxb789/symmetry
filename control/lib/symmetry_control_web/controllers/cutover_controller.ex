@@ -20,7 +20,7 @@ defmodule SymmetryControlWeb.CutoverController do
   end
 
   def enter(conn, _params) do
-    case Protocol.decode(conn) do
+    case Protocol.decode_optional(conn) do
       {:ok, body} ->
         WireErrors.respond(conn, Cutover.enter_drain(conn.assigns.credential, body))
 
@@ -31,8 +31,8 @@ defmodule SymmetryControlWeb.CutoverController do
 
   def exit(conn, _params) do
     case Protocol.decode(conn) do
-      {:ok, _body} ->
-        WireErrors.respond(conn, Cutover.exit_drain(conn.assigns.credential, %{}))
+      {:ok, body} ->
+        WireErrors.respond(conn, Cutover.exit_drain(conn.assigns.credential, body))
 
       {:error, code, message} ->
         WireErrors.malformed(conn, code, message)

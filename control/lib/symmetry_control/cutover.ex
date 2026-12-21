@@ -5,29 +5,33 @@ defmodule SymmetryControl.Cutover do
   Goal 0035a adds one PostgreSQL singleton row (`cutover_drain_state.id = 1`)
   shared by every Control replica and restart. `enter_drain/2` and `exit_drain/2`
   lock only that row (`FOR UPDATE`) and never touch task, worktree, run, instance,
-  or claim rows, so `verify_not_draining!/0` acquiring `FOR SHARE` inside any
+  or claim rows, so the cutover guard acquiring `FOR SHARE` first inside any
   new-work transaction can never form a lock cycle with the canonical
   `task -> room -> worktree -> run -> lease -> claim -> instances` order.
 
-  Every blocked entry point calls `verify_not_draining!/0` first inside its own
-  transaction: if a drain activation holds the row lock, the entry blocks until
-  commit and then observes `"draining"` and rolls back; if the entry already holds
-  `FOR SHARE`, drain activation blocks until the entry commits and the resulting
-  rows are immediately visible to `inventory/1` for the new drain epoch.
+  New-work entry points acquire `cutover_drain_state FOR SHARE` as their first
+  locked statement (before locking any domain table): if drain activation holds
+  the row lock they block until commit and then observe `"draining"`; if they
+  already hold `FOR SHARE`, drain activation blocks until they commit and the
+  resulting rows are immediately visible to the next drain inventory.
+
+  `inventory/1` reads under one PostgreSQL `REPEATABLE READ` transaction snapshot
+  and retries bounded serialization failures so `drain`, references, instances,
+  and residuals can never be torn across statements.
   """
 
   import Ecto.Query
 
+  alias Ecto.Adapters.SQL.Sandbox
   alias SymmetryControl.Accounts.Credential
-  alias SymmetryControl.CanonicalJson
   alias SymmetryControl.Clock
+  alias SymmetryControl.Cutover.Inventory
   alias SymmetryControl.Params
   alias SymmetryControl.Repo
   alias SymmetryControl.UUID
 
-  @active_run_states ["claimed", "running", "stopping"]
-  @terminal_handoff_states ["completed", "aborted", "superseded"]
   @max_reason_length 512
+  @inventory_attempts 3
   @state_columns [
     :state,
     :drain_id,
@@ -40,18 +44,6 @@ defmodule SymmetryControl.Cutover do
     :exited_at,
     :updated_at
   ]
-  @inactive_status %{
-    "state" => "inactive",
-    "drain_id" => nil,
-    "drain_epoch" => 0,
-    "state_version" => 0,
-    "reason" => nil,
-    "entered_by_user_id" => nil,
-    "entered_at" => nil,
-    "exited_by_user_id" => nil,
-    "exited_at" => nil,
-    "updated_at" => nil
-  }
 
   @type status :: %{String.t() => term()}
   @type inventory :: %{String.t() => term()}
@@ -60,7 +52,7 @@ defmodule SymmetryControl.Cutover do
   Enters a new monotonic drain epoch, or returns the active epoch unchanged.
 
   Requires an operator `:user_session` credential. The PostgreSQL row lock
-  serializes against every `verify_not_draining!/0` transaction.
+  serializes against every cutover-guarded transaction.
   """
   @spec enter_drain(Credential.t(), map()) :: {:ok, status()} | {:error, term()}
   def enter_drain(credential, attrs \\ %{})
@@ -69,7 +61,10 @@ defmodule SymmetryControl.Cutover do
     with :ok <- authorize_operator(credential),
          {:ok, reason} <- normalize_reason(Params.get(attrs, :reason)) do
       Repo.transaction(fn ->
-        case ensure_locked_row() do
+        case lock_row("FOR UPDATE") do
+          nil ->
+            Repo.rollback(:cutover_drain_state_missing)
+
           %{state: "draining"} = row ->
             status_map(row)
 
@@ -104,22 +99,24 @@ defmodule SymmetryControl.Cutover do
   def enter_drain(_credential, _attrs), do: {:error, :unauthorized_credential_class}
 
   @doc """
-  Exits the active drain epoch. Fails closed when no drain is active.
+  Exits the active drain epoch bound to the caller-supplied `drain_id`.
+  Fails closed when no drain is active or another epoch is active.
   """
   @spec exit_drain(Credential.t(), map()) :: {:ok, status()} | {:error, term()}
   def exit_drain(credential, attrs \\ %{})
 
   def exit_drain(%Credential{} = credential, attrs) when is_map(attrs) do
-    with :ok <- authorize_operator(credential) do
+    with :ok <- authorize_operator(credential),
+         {:ok, drain_id} <- normalize_drain_id(Params.get(attrs, :drain_id)) do
       Repo.transaction(fn ->
         case lock_row("FOR UPDATE") do
           nil ->
-            Repo.rollback(:cutover_drain_inactive)
+            Repo.rollback(:cutover_drain_state_missing)
 
           %{state: "inactive"} ->
             Repo.rollback(:cutover_drain_inactive)
 
-          row ->
+          %{drain_id: ^drain_id} = row ->
             now = Clock.now()
 
             {1, _rows} =
@@ -135,6 +132,9 @@ defmodule SymmetryControl.Cutover do
               )
 
             row |> drain_row() |> status_map()
+
+          _other ->
+            Repo.rollback(:cutover_drain_mismatch)
         end
       end)
     end
@@ -149,11 +149,23 @@ defmodule SymmetryControl.Cutover do
   @spec drain_status(Credential.t()) :: {:ok, status()} | {:error, term()}
   def drain_status(%Credential{} = credential) do
     with :ok <- authorize_operator(credential) do
-      {:ok, drain_row() |> status_map()}
+      case select_row() do
+        nil -> {:error, :cutover_drain_state_missing}
+        row -> {:ok, status_map(row)}
+      end
     end
   end
 
   def drain_status(_credential), do: {:error, :unauthorized_credential_class}
+
+  @doc false
+  @spec lock_drain_state!() :: String.t()
+  def lock_drain_state! do
+    case lock_row("FOR SHARE") do
+      nil -> Repo.rollback(:cutover_drain_state_missing)
+      row -> row.state
+    end
+  end
 
   @doc """
   Transactional drain guard for every new-work / identity-mutation entry point.
@@ -164,9 +176,9 @@ defmodule SymmetryControl.Cutover do
   """
   @spec verify_not_draining!() :: :ok
   def verify_not_draining! do
-    case lock_row("FOR SHARE") do
-      %{state: "inactive"} -> :ok
-      _other -> Repo.rollback(:cutover_drain_active)
+    case lock_drain_state!() do
+      "inactive" -> :ok
+      _state -> Repo.rollback(:cutover_drain_active)
     end
   end
 
@@ -177,25 +189,86 @@ defmodule SymmetryControl.Cutover do
 
   Every unrevoked instance across all teams is included, plus every revoked
   instance still referenced by worktrees, worktree claims, active runs, active
-  switch handoffs, or pausing tasks. Control-side residual blockers are listed
-  separately and `control_drained` is true only when all four lists are empty.
+  switch handoffs, pausing tasks, active relay transfers, unsettled GDD intents,
+  or unsettled PR reviews. Control-side residual blockers are listed separately
+  and `control_drained` is true only when every residual list is empty.
   """
   @spec inventory(Credential.t()) :: {:ok, inventory()} | {:error, term()}
   def inventory(%Credential{} = credential) do
     with :ok <- authorize_operator(credential) do
-      Repo.transaction(fn ->
-        case lock_row("FOR SHARE") do
-          %{state: "draining"} = drain ->
-            build_inventory(drain)
-
-          _other ->
-            Repo.rollback(:cutover_drain_inactive)
-        end
-      end)
+      read_inventory(@inventory_attempts, true)
     end
   end
 
   def inventory(_credential), do: {:error, :unauthorized_credential_class}
+
+  # ---------------------------------------------------------------------------
+  # Inventory snapshot transaction
+  # ---------------------------------------------------------------------------
+
+  defp read_inventory(attempts, isolated?) do
+    result =
+      try do
+        Repo.transaction(fn ->
+          ensure_repeatable_read!(isolated?)
+          lock_and_build_inventory()
+        end)
+      rescue
+        error in Postgrex.Error -> {:error, error}
+      end
+
+    case result do
+      {:ok, inventory} ->
+        {:ok, inventory}
+
+      {:error, %Postgrex.Error{} = error} ->
+        cond do
+          serialization_failure?(error) and attempts > 1 ->
+            read_inventory(attempts - 1, isolated?)
+
+          serialization_failure?(error) ->
+            {:error, :version_conflict}
+
+          true ->
+            raise error
+        end
+
+      {:error, {:isolation_unavailable, %Postgrex.Error{} = error}} ->
+        if sandbox_pool?() do
+          read_inventory(attempts, false)
+        else
+          raise error
+        end
+
+      {:error, {:isolation_unavailable, other}} ->
+        raise "cutover inventory repeatable-read setup failed: #{inspect(other)}"
+
+      {:error, reason} ->
+        {:error, reason}
+    end
+  end
+
+  defp ensure_repeatable_read!(true) do
+    case Repo.query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ") do
+      {:ok, _result} -> :ok
+      {:error, error} -> Repo.rollback({:isolation_unavailable, error})
+    end
+  end
+
+  defp ensure_repeatable_read!(false), do: :ok
+
+  defp lock_and_build_inventory do
+    case lock_row("FOR SHARE") do
+      %{state: "draining"} = drain -> Inventory.build(drain, status_map(drain))
+      %{state: "inactive"} -> Repo.rollback(:cutover_drain_inactive)
+      nil -> Repo.rollback(:cutover_drain_state_missing)
+    end
+  end
+
+  defp serialization_failure?(%Postgrex.Error{postgres: %{code: code}}),
+    do: code in [:serialization_failure, :deadlock_detected]
+
+  defp sandbox_pool?, do: Repo.config()[:pool] == Sandbox
 
   # ---------------------------------------------------------------------------
   # Drain state persistence
@@ -212,32 +285,21 @@ defmodule SymmetryControl.Cutover do
 
     cond do
       trimmed == "" -> {:ok, nil}
-      String.length(trimmed) <= @max_reason_length -> {:ok, trimmed}
+      length(String.to_charlist(trimmed)) <= @max_reason_length -> {:ok, trimmed}
       true -> {:error, :invalid_request}
     end
   end
 
   defp normalize_reason(_value), do: {:error, :invalid_request}
 
-  defp ensure_locked_row do
-    case lock_row("FOR UPDATE") do
-      nil ->
-        now = Clock.now()
-
-        Repo.insert_all(
-          "cutover_drain_state",
-          [%{id: 1, state: "inactive", drain_epoch: 0, state_version: 0, inserted_at: now, updated_at: now}],
-          on_conflict: :nothing
-        )
-
-        lock_row("FOR UPDATE")
-
-      row ->
-        row
+  defp normalize_drain_id(value) when is_binary(value) do
+    case UUID.cast(value) do
+      {:ok, drain_id} -> {:ok, drain_id}
+      :error -> {:error, :invalid_request}
     end
   end
 
-  defp drain_row, do: normalize_row(select_row())
+  defp normalize_drain_id(_value), do: {:error, :invalid_request}
 
   # Re-read after a transaction-local update; the row lock is already held.
   defp drain_row(%{}), do: normalize_row(select_row())
@@ -288,8 +350,6 @@ defmodule SymmetryControl.Cutover do
     }
   end
 
-  defp status_map(nil), do: @inactive_status
-
   defp status_map(row) do
     %{
       "state" => row.state,
@@ -303,297 +363,5 @@ defmodule SymmetryControl.Cutover do
       "exited_at" => Params.iso8601(row.exited_at),
       "updated_at" => Params.iso8601(row.updated_at)
     }
-  end
-
-  # ---------------------------------------------------------------------------
-  # Authoritative affected-fleet inventory
-  # ---------------------------------------------------------------------------
-
-  defp build_inventory(drain) do
-    references = reference_reasons()
-    instances = load_affected_instances(references)
-    residuals = load_residuals()
-    control_drained = Enum.all?(residuals, fn {_name, list} -> list == [] end)
-
-    revision_body = %{
-      "drain_id" => drain.drain_id,
-      "drain_epoch" => drain.drain_epoch,
-      "instances" => instances,
-      "residuals" => residuals,
-      "control_drained" => control_drained
-    }
-
-    revision = revision_body |> CanonicalJson.sha256() |> Base.encode16(case: :lower)
-
-    %{
-      "drain" => status_map(drain),
-      "drain_id" => drain.drain_id,
-      "drain_epoch" => drain.drain_epoch,
-      "revision" => revision,
-      "control_drained" => control_drained,
-      "instance_count" => length(instances),
-      "instances" => instances,
-      "residuals" => residuals
-    }
-  end
-
-  defp reference_reasons do
-    %{}
-    |> add_reasons(instance_ids("worktrees"), "worktree")
-    |> add_reasons(instance_ids("worktree_claims"), "worktree_claim")
-    |> add_reasons(active_run_instance_ids(), "active_run")
-    |> add_handoff_reasons()
-    |> add_pausing_task_reasons()
-  end
-
-  defp instance_ids(table) do
-    Repo.all(
-      from(row in table,
-        distinct: true,
-        select: row.instance_id
-      )
-    )
-  end
-
-  defp active_run_instance_ids do
-    Repo.all(
-      from(r in "runs",
-        where: r.state in ^@active_run_states,
-        distinct: true,
-        select: r.instance_id
-      )
-    )
-  end
-
-  defp add_reasons(acc, ids, reason) do
-    Enum.reduce(ids, acc, &add_reason(&2, &1, reason))
-  end
-
-  defp add_reason(acc, nil, _reason), do: acc
-
-  defp add_reason(acc, instance_id, reason) do
-    Map.update(acc, instance_id, MapSet.new([reason]), &MapSet.put(&1, reason))
-  end
-
-  defp add_handoff_reasons(acc) do
-    rows =
-      Repo.all(
-        from(h in "agent_switch_handoffs",
-          join: from_run in "runs",
-          on: from_run.id == h.from_run_id,
-          left_join: to_run in "runs",
-          on: to_run.id == h.to_run_id,
-          left_join: worktree in "worktrees",
-          on: worktree.id == h.worktree_id,
-          left_join: task in "tasks",
-          on: task.id == h.task_id,
-          where: h.state not in ^@terminal_handoff_states,
-          select: %{
-            from_instance_id: from_run.instance_id,
-            to_instance_id: to_run.instance_id,
-            worktree_instance_id: worktree.instance_id,
-            task_host_instance_id: task.host_instance_id
-          }
-        )
-      )
-
-    Enum.reduce(rows, acc, fn row, inner ->
-      inner
-      |> add_reason(row.from_instance_id, "active_switch_handoff")
-      |> add_reason(row.to_instance_id, "active_switch_handoff")
-      |> add_reason(row.worktree_instance_id, "active_switch_handoff")
-      |> add_reason(row.task_host_instance_id, "active_switch_handoff")
-    end)
-  end
-
-  defp add_pausing_task_reasons(acc) do
-    rows =
-      Repo.all(
-        from(t in "tasks",
-          join: paused_run in "runs",
-          on: paused_run.id == t.pausing_until_stop_of_run_id,
-          where: not is_nil(t.pausing_until_stop_of_run_id),
-          select: %{
-            host_instance_id: t.host_instance_id,
-            run_instance_id: paused_run.instance_id
-          }
-        )
-      )
-
-    Enum.reduce(rows, acc, fn row, inner ->
-      inner
-      |> add_reason(row.host_instance_id, "pausing_task")
-      |> add_reason(row.run_instance_id, "pausing_task")
-    end)
-  end
-
-  defp load_affected_instances(references) do
-    rows =
-      Repo.all(
-        from(i in "instances",
-          join: u in "users",
-          on: u.id == i.owner_user_id,
-          order_by: [asc: i.id],
-          select: %{
-            id: i.id,
-            team_id: u.team_id,
-            instance_kind: i.instance_kind,
-            hostname: i.hostname,
-            revoked_at: i.revoked_at
-          }
-        )
-      )
-
-    Enum.flat_map(rows, fn row ->
-      ref_reasons = references |> Map.get(row.id, MapSet.new()) |> MapSet.to_list()
-      revoked? = not is_nil(row.revoked_at)
-
-      if revoked? and ref_reasons == [] do
-        []
-      else
-        reasons = Enum.sort(Enum.uniq([revoked_reason(revoked?) | ref_reasons]))
-
-        [
-          %{
-            "instance_id" => UUID.string(row.id),
-            "team_id" => UUID.string(row.team_id),
-            "instance_kind" => row.instance_kind,
-            "hostname" => row.hostname,
-            "revoked" => revoked?,
-            "revoked_at" => Params.iso8601(row.revoked_at),
-            "reasons" => reasons
-          }
-        ]
-      end
-    end)
-  end
-
-  defp revoked_reason(true), do: "revoked"
-  defp revoked_reason(false), do: "unrevoked"
-
-  defp load_residuals do
-    %{
-      "worktree_claims" => load_claim_residuals(),
-      "active_runs" => load_active_run_residuals(),
-      "active_switch_handoffs" => load_active_switch_residuals(),
-      "pausing_tasks" => load_pausing_task_residuals()
-    }
-  end
-
-  defp load_claim_residuals do
-    Repo.all(
-      from(c in "worktree_claims",
-        where:
-          not is_nil(c.owner_run_id) or not is_nil(c.fenced_until_stop_of_run_id) or
-            not is_nil(c.active_switch_id),
-        order_by: [asc: c.instance_id, asc: c.worktree_id],
-        select: %{
-          instance_id: c.instance_id,
-          worktree_id: c.worktree_id,
-          owner_run_id: c.owner_run_id,
-          active_switch_id: c.active_switch_id,
-          fenced_until_stop_of_run_id: c.fenced_until_stop_of_run_id,
-          lock_version: c.lock_version
-        }
-      )
-    )
-    |> Enum.map(fn row ->
-      reasons =
-        []
-        |> append_reason(not is_nil(row.owner_run_id), "owner_run")
-        |> append_reason(not is_nil(row.fenced_until_stop_of_run_id), "fenced_until_stop_of_run")
-        |> append_reason(not is_nil(row.active_switch_id), "active_switch")
-        |> Enum.sort()
-
-      %{
-        "instance_id" => UUID.string(row.instance_id),
-        "worktree_id" => UUID.string(row.worktree_id),
-        "owner_run_id" => UUID.string(row.owner_run_id),
-        "active_switch_id" => UUID.string(row.active_switch_id),
-        "fenced_until_stop_of_run_id" => UUID.string(row.fenced_until_stop_of_run_id),
-        "lock_version" => row.lock_version,
-        "reasons" => reasons
-      }
-    end)
-  end
-
-  defp append_reason(list, true, reason), do: [reason | list]
-  defp append_reason(list, false, _reason), do: list
-
-  defp load_active_run_residuals do
-    Repo.all(
-      from(r in "runs",
-        where: r.state in ^@active_run_states,
-        order_by: [asc: r.id],
-        select: %{
-          id: r.id,
-          execution_request_id: r.execution_request_id,
-          instance_id: r.instance_id,
-          state: r.state,
-          generation: r.generation,
-          access_mode: r.access_mode
-        }
-      )
-    )
-    |> Enum.map(fn row ->
-      %{
-        "run_id" => UUID.string(row.id),
-        "execution_request_id" => UUID.string(row.execution_request_id),
-        "instance_id" => UUID.string(row.instance_id),
-        "state" => row.state,
-        "generation" => row.generation,
-        "access_mode" => row.access_mode
-      }
-    end)
-  end
-
-  defp load_active_switch_residuals do
-    Repo.all(
-      from(h in "agent_switch_handoffs",
-        where: h.state not in ^@terminal_handoff_states,
-        order_by: [asc: h.switch_id, asc: h.id],
-        select: %{
-          id: h.id,
-          switch_id: h.switch_id,
-          task_id: h.task_id,
-          worktree_id: h.worktree_id,
-          from_run_id: h.from_run_id,
-          to_run_id: h.to_run_id,
-          state: h.state
-        }
-      )
-    )
-    |> Enum.map(fn row ->
-      %{
-        "handoff_id" => UUID.string(row.id),
-        "switch_id" => UUID.string(row.switch_id),
-        "task_id" => UUID.string(row.task_id),
-        "worktree_id" => UUID.string(row.worktree_id),
-        "from_run_id" => UUID.string(row.from_run_id),
-        "to_run_id" => UUID.string(row.to_run_id),
-        "state" => row.state
-      }
-    end)
-  end
-
-  defp load_pausing_task_residuals do
-    Repo.all(
-      from(t in "tasks",
-        where: not is_nil(t.pausing_until_stop_of_run_id),
-        order_by: [asc: t.id],
-        select: %{
-          id: t.id,
-          pausing_until_stop_of_run_id: t.pausing_until_stop_of_run_id,
-          host_instance_id: t.host_instance_id
-        }
-      )
-    )
-    |> Enum.map(fn row ->
-      %{
-        "task_id" => UUID.string(row.id),
-        "pausing_until_stop_of_run_id" => UUID.string(row.pausing_until_stop_of_run_id),
-        "host_instance_id" => UUID.string(row.host_instance_id)
-      }
-    end)
   end
 end

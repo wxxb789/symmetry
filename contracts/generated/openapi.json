@@ -484,6 +484,16 @@
             }
           }
         },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CutoverExitDrainRequest"
+              }
+            }
+          }
+        },
         "x-body-cap-bytes": 1048576,
         "x-idempotency": "natural_key",
         "x-credential": "user_session_privileged",
@@ -6428,6 +6438,58 @@
           "not": {}
         }
       },
+      "CutoverActiveRelayTransferResidual": {
+        "type": "object",
+        "required": [
+          "transfer_id",
+          "task_id",
+          "workroom_id",
+          "source_instance_id",
+          "source_worktree_id",
+          "target_instance_id",
+          "state"
+        ],
+        "properties": {
+          "transfer_id": {
+            "$ref": "#/components/schemas/Uuid"
+          },
+          "task_id": {
+            "$ref": "#/components/schemas/Uuid"
+          },
+          "workroom_id": {
+            "$ref": "#/components/schemas/Uuid"
+          },
+          "source_instance_id": {
+            "$ref": "#/components/schemas/Uuid"
+          },
+          "source_worktree_id": {
+            "$ref": "#/components/schemas/Uuid"
+          },
+          "target_instance_id": {
+            "$ref": "#/components/schemas/Uuid"
+          },
+          "verified_target_worktree_id": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Uuid"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "reserved",
+              "rolling_back"
+            ]
+          }
+        },
+        "unevaluatedProperties": {
+          "not": {}
+        }
+      },
       "CutoverActiveRunResidual": {
         "type": "object",
         "required": [
@@ -6616,7 +6678,19 @@
           "reasons": {
             "type": "array",
             "items": {
-              "type": "string"
+              "type": "string",
+              "enum": [
+                "revoked",
+                "unrevoked",
+                "worktree",
+                "worktree_claim",
+                "active_run",
+                "active_switch_handoff",
+                "pausing_task",
+                "active_relay_transfer",
+                "unsettled_gdd_intent",
+                "unsettled_pr_review"
+              ]
             }
           }
         },
@@ -6739,6 +6813,20 @@
           "not": {}
         }
       },
+      "CutoverExitDrainRequest": {
+        "type": "object",
+        "required": [
+          "drain_id"
+        ],
+        "properties": {
+          "drain_id": {
+            "$ref": "#/components/schemas/Uuid"
+          }
+        },
+        "unevaluatedProperties": {
+          "not": {}
+        }
+      },
       "CutoverPausingTaskResidual": {
         "type": "object",
         "required": [
@@ -6773,7 +6861,10 @@
           "worktree_claims",
           "active_runs",
           "active_switch_handoffs",
-          "pausing_tasks"
+          "pausing_tasks",
+          "active_relay_transfers",
+          "unsettled_gdd_intents",
+          "unsettled_pr_reviews"
         ],
         "properties": {
           "worktree_claims": {
@@ -6799,6 +6890,148 @@
             "items": {
               "$ref": "#/components/schemas/CutoverPausingTaskResidual"
             }
+          },
+          "active_relay_transfers": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CutoverActiveRelayTransferResidual"
+            }
+          },
+          "unsettled_gdd_intents": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CutoverUnsettledGddIntentResidual"
+            }
+          },
+          "unsettled_pr_reviews": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CutoverUnsettledPrReviewResidual"
+            }
+          }
+        },
+        "unevaluatedProperties": {
+          "not": {}
+        }
+      },
+      "CutoverUnsettledGddIntentResidual": {
+        "type": "object",
+        "required": [
+          "intent_id",
+          "task_id",
+          "stage",
+          "action_key",
+          "state"
+        ],
+        "properties": {
+          "intent_id": {
+            "$ref": "#/components/schemas/Uuid"
+          },
+          "task_id": {
+            "$ref": "#/components/schemas/Uuid"
+          },
+          "stage": {
+            "type": "string",
+            "enum": [
+              "implement",
+              "simplify",
+              "review",
+              "gates",
+              "publish"
+            ]
+          },
+          "action_key": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 512
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "dispatch_admitted",
+              "running",
+              "potentially_issued",
+              "unknown_needs_readback"
+            ]
+          },
+          "admitted_instance_id": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Uuid"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "admitted_run_id": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Uuid"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "unevaluatedProperties": {
+          "not": {}
+        }
+      },
+      "CutoverUnsettledPrReviewResidual": {
+        "type": "object",
+        "required": [
+          "request_id",
+          "action_key",
+          "state"
+        ],
+        "properties": {
+          "request_id": {
+            "$ref": "#/components/schemas/Uuid"
+          },
+          "task_id": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Uuid"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "action_key": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 512
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "dispatch_admitted",
+              "potentially_issued",
+              "unknown_needs_readback"
+            ]
+          },
+          "admitted_instance_id": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Uuid"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "assigned_poster_instance_id": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Uuid"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "unevaluatedProperties": {
@@ -6859,7 +7092,12 @@
           "reasons": {
             "type": "array",
             "items": {
-              "type": "string"
+              "type": "string",
+              "enum": [
+                "owner_run",
+                "fenced_until_stop_of_run",
+                "active_switch"
+              ]
             }
           }
         },
@@ -7081,6 +7319,8 @@
           "covered_seq_mismatch",
           "cutover_drain_active",
           "cutover_drain_inactive",
+          "cutover_drain_mismatch",
+          "cutover_drain_state_missing",
           "destination_immutable",
           "dev_login_failed",
           "dispatch_required",
@@ -7379,6 +7619,18 @@
             "type": "string",
             "enum": [
               "after_refresh"
+            ]
+          },
+          "cutover_drain_mismatch": {
+            "type": "string",
+            "enum": [
+              "after_refresh"
+            ]
+          },
+          "cutover_drain_state_missing": {
+            "type": "string",
+            "enum": [
+              "never"
             ]
           },
           "destination_immutable": {
@@ -8757,6 +9009,8 @@
           "covered_seq_mismatch",
           "cutover_drain_active",
           "cutover_drain_inactive",
+          "cutover_drain_mismatch",
+          "cutover_drain_state_missing",
           "destination_immutable",
           "dev_login_failed",
           "dispatch_required",

@@ -17,9 +17,9 @@ defmodule SymmetryControl.Repo.Migrations.CutoverDrainState do
       add :drain_epoch, :bigint, null: false, default: 0
       add :state_version, :bigint, null: false, default: 0
       add :reason, :text
-      add :entered_by_user_id, references(:users, type: :uuid, on_delete: :nilify_all)
+      add :entered_by_user_id, :uuid
       add :entered_at, :timestamptz
-      add :exited_by_user_id, references(:users, type: :uuid, on_delete: :nilify_all)
+      add :exited_by_user_id, :uuid
       add :exited_at, :timestamptz
       add :inserted_at, :timestamptz, null: false, default: fragment("now()")
       add :updated_at, :timestamptz, null: false, default: fragment("now()")

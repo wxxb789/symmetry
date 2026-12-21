@@ -17,6 +17,8 @@ enum ErrorCode {
   covered_seq_mismatch: "covered_seq_mismatch",
   cutover_drain_active: "cutover_drain_active",
   cutover_drain_inactive: "cutover_drain_inactive",
+  cutover_drain_mismatch: "cutover_drain_mismatch",
+  cutover_drain_state_missing: "cutover_drain_state_missing",
   destination_immutable: "destination_immutable",
   dev_login_failed: "dev_login_failed",
   dispatch_required: "dispatch_required",
@@ -259,6 +261,8 @@ model ErrorCatalog {
   covered_seq_mismatch: "after_refresh";
   cutover_drain_active: "after_refresh";
   cutover_drain_inactive: "after_refresh";
+  cutover_drain_mismatch: "after_refresh";
+  cutover_drain_state_missing: "never";
   destination_immutable: "never";
   dev_login_failed: "never";
   dispatch_required: "never";

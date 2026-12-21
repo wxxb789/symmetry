@@ -13,6 +13,7 @@ defmodule SymmetryControl.Gdd.Intents do
   alias SymmetryControl.Accounts.Credential
   alias SymmetryControl.CanonicalJson
   alias SymmetryControl.Clock
+  alias SymmetryControl.Cutover
   alias SymmetryControl.Execution.Fence
   alias SymmetryControl.Gdd.Advance
   alias SymmetryControl.Gdd.Grants
@@ -223,6 +224,7 @@ defmodule SymmetryControl.Gdd.Intents do
   end
 
   defp admit_tx(intent_uuid, instance_uuid, run_uuid, incoming_destination, fence_attrs, credential) do
+    Cutover.lock_drain_state!()
     {task, intent} = lock_task_and_intent!(intent_uuid)
     normalized_incoming = normalize_destination(incoming_destination)
 
@@ -264,6 +266,7 @@ defmodule SymmetryControl.Gdd.Intents do
         Repo.rollback(:fresh_stages_required)
 
       true ->
+        Cutover.verify_not_draining!()
         verify_admitted_run!(task, intent, instance_uuid, run_uuid, fence: fence_attrs, credential: credential)
 
         Repo.update_all(

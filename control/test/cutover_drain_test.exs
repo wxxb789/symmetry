@@ -16,6 +16,11 @@ defmodule SymmetryControlWeb.CutoverDrainTest do
   @local_id String.duplicate("a", 64)
   @proof %{"wait_stopped" => true, "os_mechanism" => "windows_job_object"}
 
+  setup do
+    :ok = SymmetryControl.CutoverTestSupport.reset_store!()
+    :ok
+  end
+
   defp operator_conn(user) do
     {_session, raw} = session_token(user)
 
@@ -88,7 +93,7 @@ defmodule SymmetryControlWeb.CutoverDrainTest do
     assert shown.status == 200
     assert json_body(shown)["drain_id"] == status["drain_id"]
 
-    exited = json_post(operator_conn(operator), "/api/v2/cutover/drain/exit", %{})
+    exited = json_post(operator_conn(operator), "/api/v2/cutover/drain/exit", %{"drain_id" => status["drain_id"]})
     assert exited.status == 200
     exited_status = json_body(exited)
     assert exited_status["state"] == "inactive"
@@ -98,7 +103,7 @@ defmodule SymmetryControlWeb.CutoverDrainTest do
     assert exited_status["exited_by_user_id"] == operator.id
     assert String.ends_with?(exited_status["exited_at"], "Z")
 
-    inactive_exit = json_post(operator_conn(operator), "/api/v2/cutover/drain/exit", %{})
+    inactive_exit = json_post(operator_conn(operator), "/api/v2/cutover/drain/exit", %{"drain_id" => status["drain_id"]})
     assert inactive_exit.status == 409
     assert json_body(inactive_exit)["error"] == "cutover_drain_inactive"
 
@@ -180,7 +185,7 @@ defmodule SymmetryControlWeb.CutoverDrainTest do
         state: "pending"
       })
 
-    assert {:ok, _} = Cutover.enter_drain(user_credential(alice))
+    assert {:ok, %{"drain_id" => drain_id}} = Cutover.enter_drain(user_credential(alice))
 
     for request_id <- [writer_request, readonly_request] do
       blocked =
@@ -213,7 +218,7 @@ defmodule SymmetryControlWeb.CutoverDrainTest do
 
     assert Enum.all?(request_states, fn {_id, state} -> state == "pending" end)
 
-    assert {:ok, _} = Cutover.exit_drain(user_credential(alice))
+    assert {:ok, _} = Cutover.exit_drain(user_credential(alice), %{"drain_id" => drain_id})
 
     assert {:ok, admitted} = Admission.admit_next(room, instance_cred, %{request_id: writer_request})
     assert admitted["access_mode"] == "writer"
@@ -265,7 +270,7 @@ defmodule SymmetryControlWeb.CutoverDrainTest do
     end
 
     before_claim = snapshot.()
-    assert {:ok, _} = Cutover.enter_drain(user_credential(alice))
+    assert {:ok, %{"drain_id" => drain_id}} = Cutover.enter_drain(user_credential(alice))
 
     claim_body = %{
       "schema_version" => "symmetry.v2.worktree_claim",
@@ -322,7 +327,7 @@ defmodule SymmetryControlWeb.CutoverDrainTest do
     assert table_count!("agent_switch_handoffs") == 0
     assert table_count!("run_commands") == 0
 
-    assert {:ok, _} = Cutover.exit_drain(user_credential(alice))
+    assert {:ok, _} = Cutover.exit_drain(user_credential(alice), %{"drain_id" => drain_id})
 
     restored_claim =
       build_conn()
@@ -365,7 +370,7 @@ defmodule SymmetryControlWeb.CutoverDrainTest do
       table_count!("enrollment_receipts")
     }
 
-    assert {:ok, _} = Cutover.enter_drain(user_credential(alice))
+    assert {:ok, %{"drain_id" => drain_id}} = Cutover.enter_drain(user_credential(alice))
 
     blocked_enroll =
       json_post(
@@ -410,7 +415,7 @@ defmodule SymmetryControlWeb.CutoverDrainTest do
     assert revoked_after.revoked_at != nil
     assert revoked_after.token_sha256 == revoked_before.token_sha256
 
-    assert {:ok, _} = Cutover.exit_drain(user_credential(alice))
+    assert {:ok, _} = Cutover.exit_drain(user_credential(alice), %{"drain_id" => drain_id})
 
     assert {:ok, %{outcome: :issued, instance: issued}} =
              Accounts.enroll_instance(enroll_proof, Map.put(attrs, :machine_fingerprint, fresh_fingerprint))
@@ -722,6 +727,17 @@ defmodule SymmetryControlWeb.CutoverDrainTest do
 
     assert rejected.status == 401
     assert json_body(rejected)["error"] == "credential_revoked"
+
+    assert {:error, :credential_revoked} =
+             WriterLock.release!(worktree_id, instance_credential(instance), %{
+               run_id: run.run_id,
+               claim_id: run.claim_id,
+               generation: 1,
+               runtime_epoch: 0,
+               owner_session_id: "session-" <> run.run_id,
+               launch_id: "launch-" <> run.run_id,
+               stop_proof: release_body["stop_proof"]
+             })
 
     assert Repo.one!(
              from(c in "worktree_claims",

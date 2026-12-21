@@ -13,6 +13,11 @@ model CutoverEnterDrainRequest {
 }
 
 @jsonSchema
+model CutoverExitDrainRequest {
+  drain_id: Uuid;
+}
+
+@jsonSchema
 model CutoverDrainStatus {
   state: "inactive" | "draining";
   drain_id?: (Uuid | null);
@@ -42,7 +47,18 @@ model CutoverAffectedInstance {
   hostname: string;
   revoked: boolean;
   revoked_at?: (Timestamp | null);
-  reasons: string[];
+  reasons: (
+    | "revoked"
+    | "unrevoked"
+    | "worktree"
+    | "worktree_claim"
+    | "active_run"
+    | "active_switch_handoff"
+    | "pausing_task"
+    | "active_relay_transfer"
+    | "unsettled_gdd_intent"
+    | "unsettled_pr_review"
+  )[];
 }
 
 @jsonSchema
@@ -55,7 +71,7 @@ model CutoverWorktreeClaimResidual {
   @minValue(1)
   @maxValue(9007199254740991)
   lock_version: int64;
-  reasons: string[];
+  reasons: ("owner_run" | "fenced_until_stop_of_run" | "active_switch")[];
 }
 
 @jsonSchema
@@ -89,11 +105,51 @@ model CutoverPausingTaskResidual {
 }
 
 @jsonSchema
+model CutoverActiveRelayTransferResidual {
+  transfer_id: Uuid;
+  task_id: Uuid;
+  workroom_id: Uuid;
+  source_instance_id: Uuid;
+  source_worktree_id: Uuid;
+  target_instance_id: Uuid;
+  verified_target_worktree_id?: (Uuid | null);
+  state: "reserved" | "rolling_back";
+}
+
+@jsonSchema
+model CutoverUnsettledGddIntentResidual {
+  intent_id: Uuid;
+  task_id: Uuid;
+  stage: "implement" | "simplify" | "review" | "gates" | "publish";
+  @minLength(1)
+  @maxLength(512)
+  action_key: string;
+  state: "dispatch_admitted" | "running" | "potentially_issued" | "unknown_needs_readback";
+  admitted_instance_id?: (Uuid | null);
+  admitted_run_id?: (Uuid | null);
+}
+
+@jsonSchema
+model CutoverUnsettledPrReviewResidual {
+  request_id: Uuid;
+  task_id?: (Uuid | null);
+  @minLength(1)
+  @maxLength(512)
+  action_key: string;
+  state: "dispatch_admitted" | "potentially_issued" | "unknown_needs_readback";
+  admitted_instance_id?: (Uuid | null);
+  assigned_poster_instance_id?: (Uuid | null);
+}
+
+@jsonSchema
 model CutoverResiduals {
   worktree_claims: CutoverWorktreeClaimResidual[];
   active_runs: CutoverActiveRunResidual[];
   active_switch_handoffs: CutoverActiveSwitchResidual[];
   pausing_tasks: CutoverPausingTaskResidual[];
+  active_relay_transfers: CutoverActiveRelayTransferResidual[];
+  unsettled_gdd_intents: CutoverUnsettledGddIntentResidual[];
+  unsettled_pr_reviews: CutoverUnsettledPrReviewResidual[];
 }
 
 @jsonSchema

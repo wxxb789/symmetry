@@ -20,6 +20,7 @@ defmodule SymmetryControl.Worktrees.WriterLock do
   alias SymmetryControl.CanonicalJson
   alias SymmetryControl.Clock
   alias SymmetryControl.Cutover
+  alias SymmetryControl.Execution.Fence
   alias SymmetryControl.Params
   alias SymmetryControl.Repo
   alias SymmetryControl.UUID
@@ -360,7 +361,7 @@ defmodule SymmetryControl.Worktrees.WriterLock do
   stop-fenced claim, or an active Agent Switch fails closed.
   """
   @spec release!(term(), Credential.t(), map()) :: {:ok, map()} | {:error, atom()}
-  def release!(worktree_id, %Credential{kind: :instance_token, instance_id: instance_id}, attrs) do
+  def release!(worktree_id, %Credential{kind: :instance_token, instance_id: instance_id} = credential, attrs) do
     proof = Params.get(attrs, :stop_proof)
 
     if valid_stop_proof?(proof) do
@@ -384,6 +385,7 @@ defmodule SymmetryControl.Worktrees.WriterLock do
         end
 
         claim = lock!(instance_id, worktree_bin)
+        Fence.verify_instance_active!(credential)
 
         receipt =
           cond do

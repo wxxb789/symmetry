@@ -28,6 +28,8 @@ const (
 	ErrorCoveredSeqMismatch                   ErrorCode = "covered_seq_mismatch"
 	ErrorCutoverDrainActive                   ErrorCode = "cutover_drain_active"
 	ErrorCutoverDrainInactive                 ErrorCode = "cutover_drain_inactive"
+	ErrorCutoverDrainMismatch                 ErrorCode = "cutover_drain_mismatch"
+	ErrorCutoverDrainStateMissing             ErrorCode = "cutover_drain_state_missing"
 	ErrorDestinationImmutable                 ErrorCode = "destination_immutable"
 	ErrorDevLoginFailed                       ErrorCode = "dev_login_failed"
 	ErrorDispatchRequired                     ErrorCode = "dispatch_required"
@@ -269,6 +271,8 @@ var ErrorRetry = map[ErrorCode]RetryDisposition{
 	ErrorCoveredSeqMismatch:                   RetryAfterRefresh,
 	ErrorCutoverDrainActive:                   RetryAfterRefresh,
 	ErrorCutoverDrainInactive:                 RetryAfterRefresh,
+	ErrorCutoverDrainMismatch:                 RetryAfterRefresh,
+	ErrorCutoverDrainStateMissing:             RetryNever,
 	ErrorDestinationImmutable:                 RetryNever,
 	ErrorDevLoginFailed:                       RetryNever,
 	ErrorDispatchRequired:                     RetryNever,

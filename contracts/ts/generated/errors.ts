@@ -17,6 +17,8 @@ export const ERROR_RETRY = {
   "covered_seq_mismatch": "after_refresh",
   "cutover_drain_active": "after_refresh",
   "cutover_drain_inactive": "after_refresh",
+  "cutover_drain_mismatch": "after_refresh",
+  "cutover_drain_state_missing": "never",
   "destination_immutable": "never",
   "dev_login_failed": "never",
   "dispatch_required": "never",

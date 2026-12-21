@@ -10,6 +10,11 @@ defmodule SymmetryControlWeb.CutoverInventoryTest do
   alias SymmetryControl.Settings
   alias SymmetryControl.UUID
 
+  setup do
+    :ok = SymmetryControl.CutoverTestSupport.reset_store!()
+    :ok
+  end
+
   defp operator_conn(user) do
     {_session, raw} = session_token(user)
 
@@ -120,7 +125,10 @@ defmodule SymmetryControlWeb.CutoverInventoryTest do
              "worktree_claims" => [],
              "active_runs" => [],
              "active_switch_handoffs" => [],
-             "pausing_tasks" => []
+             "pausing_tasks" => [],
+             "active_relay_transfers" => [],
+             "unsettled_gdd_intents" => [],
+             "unsettled_pr_reviews" => []
            }
 
     assert first["instance_count"] == 210
@@ -161,7 +169,7 @@ defmodule SymmetryControlWeb.CutoverInventoryTest do
     assert drained_again["revision"] != with_run_revision
     drained_revision = drained_again["revision"]
 
-    assert {:ok, _} = Cutover.exit_drain(user_credential(operator))
+    assert {:ok, _} = Cutover.exit_drain(user_credential(operator), %{"drain_id" => drain_status["drain_id"]})
 
     after_exit = Phoenix.ConnTest.get(operator_conn(operator), "/api/v2/cutover/inventory")
     assert after_exit.status == 409
@@ -432,7 +440,96 @@ defmodule SymmetryControlWeb.CutoverInventoryTest do
 
     clean = inventory!(alice)
     assert clean["control_drained"] == true
-    assert clean["residuals"] == %{"worktree_claims" => [], "active_runs" => [], "active_switch_handoffs" => [], "pausing_tasks" => []}
+    assert clean["residuals"] == %{
+             "worktree_claims" => [],
+             "active_runs" => [],
+             "active_switch_handoffs" => [],
+             "pausing_tasks" => [],
+             "active_relay_transfers" => [],
+             "unsettled_gdd_intents" => [],
+             "unsettled_pr_reviews" => []
+           }
     assert clean["revision"] != revision
+  end
+
+  test "inventory revision detects worktree registration, claim lock_version bumps, and create-then-settle ABA cycles" do
+    alice = user()
+    {instance, _token} = instance(alice)
+
+    assert {:ok, %{"drain_id" => _drain_id}} = Cutover.enter_drain(user_credential(alice))
+
+    before = inventory!(alice)
+    assert before["control_drained"] == true
+    refute Enum.any?(before["instances"], &("worktree" in &1["reasons"]))
+
+    local_worktree_id = "wt-aba-#{System.unique_integer([:positive])}"
+
+    assert {:ok, {:created, _ack}} =
+             SymmetryControl.Worktrees.register(
+               %{
+                 "instance_id" => instance.id,
+                 "worktree_id" => local_worktree_id,
+                 "git_dir_fs_id" => "git-dir-#{local_worktree_id}",
+                 "toplevel_fs_id" => "toplevel-#{local_worktree_id}",
+                 "git_common_dir_fs_id" => "common-#{local_worktree_id}",
+                 "display_path" => "C:/aba"
+               },
+               instance_credential(instance)
+             )
+
+    after_worktree = inventory!(alice)
+    assert after_worktree["revision"] != before["revision"]
+    assert Enum.any?(after_worktree["instances"], &(&1["instance_id"] == instance.id and "worktree" in &1["reasons"]))
+
+    worktree_id =
+      Repo.one!(
+        from(w in "worktrees",
+          where:
+            w.instance_id == type(^instance.id, :binary_id) and
+              w.local_worktree_id == ^local_worktree_id,
+          select: w.id
+        )
+      )
+
+    Repo.insert_all("worktree_claims", [
+      %{
+        instance_id: UUID.dump!(instance.id),
+        worktree_id: worktree_id,
+        lock_version: 1
+      }
+    ])
+
+    after_claim = inventory!(alice)
+    assert after_claim["control_drained"] == true
+    assert after_claim["residuals"]["worktree_claims"] == []
+    assert after_claim["revision"] != after_worktree["revision"]
+
+    Repo.update_all(
+      from(c in "worktree_claims",
+        where: c.instance_id == type(^instance.id, :binary_id) and c.worktree_id == ^worktree_id
+      ),
+      set: [lock_version: 2]
+    )
+
+    after_version_bump = inventory!(alice)
+    assert after_version_bump["revision"] != after_claim["revision"]
+    assert after_version_bump["residuals"]["worktree_claims"] == []
+
+    run_fx = run(instance)
+    with_active_run = inventory!(alice)
+    assert with_active_run["control_drained"] == false
+    assert Enum.any?(with_active_run["residuals"]["active_runs"], &(&1["run_id"] == run_fx.run_id))
+    assert with_active_run["revision"] != after_version_bump["revision"]
+
+    Repo.update_all(
+      from(r in "runs", where: r.id == type(^run_fx.run_id, :binary_id)),
+      set: [state: "succeeded"]
+    )
+
+    after_settlement = inventory!(alice)
+    assert after_settlement["control_drained"] == true
+    assert after_settlement["residuals"]["active_runs"] == []
+    assert after_settlement["revision"] != with_active_run["revision"]
+    assert after_settlement["revision"] != after_version_bump["revision"]
   end
 end
