@@ -1,0 +1,571 @@
+package cutover
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"database/sql"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/wxxb789/symmetry/daemon/internal/oslock"
+	"github.com/wxxb789/symmetry/daemon/internal/sqlitecfg"
+	"github.com/wxxb789/symmetry/daemon/internal/state"
+)
+
+const (
+	testDrainID1    = "0193bd00-0000-7000-8000-000000000001"
+	testDrainID2    = "0193bd00-0000-7000-8000-000000000002"
+	testInstance1   = "0193bd00-0000-7000-8000-000000000101"
+	testInstance2   = "0193bd00-0000-7000-8000-000000000102"
+	testInstance3   = "0193bd00-0000-7000-8000-000000000103"
+	testInstanceBad = "0193bd00-0000-7000-8000-000000000199"
+	testTeamID      = "0193bd00-0000-7000-8000-000000000201"
+	testControlURL  = "http://127.0.0.1:4000"
+	testRunID       = "0193bd00-0000-7000-8000-000000000301"
+	testWorktreeID  = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+)
+
+func seedCleanStateDB(t *testing.T, dir, instanceID, controlURL string) string {
+	t.Helper()
+	dbPath := filepath.Join(dir, "state.db")
+	store, err := state.Open(dbPath)
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	digest := sha256.Sum256([]byte("sym_inst_" + instanceID))
+	if err := store.SaveEnrollment(context.Background(), state.Enrollment{
+		InstanceID:   instanceID,
+		SecretRef:    "symmetryd/" + instanceID,
+		TokenSHA256:  digest[:],
+		ExpiresAt:    time.Now().UTC().Add(24 * time.Hour),
+		ControlURL:   controlURL,
+		InstanceKind: "member",
+		EnrolledAt:   time.Now().UTC(),
+	}); err != nil {
+		t.Fatalf("save enrollment: %v", err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatalf("close store: %v", err)
+	}
+	return dbPath
+}
+
+type fileSnapshot struct {
+	stateBytes []byte
+	walExists  bool
+	walBytes   []byte
+}
+
+func snapshotDBFiles(t *testing.T, dbPath string) fileSnapshot {
+	t.Helper()
+	stateBytes, err := os.ReadFile(dbPath)
+	if err != nil {
+		t.Fatalf("read %s: %v", dbPath, err)
+	}
+	snap := fileSnapshot{stateBytes: stateBytes}
+	if walBytes, err := os.ReadFile(dbPath + "-wal"); err == nil {
+		snap.walExists = true
+		snap.walBytes = walBytes
+	}
+	return snap
+}
+
+func assertDBUnmodified(t *testing.T, dbPath string, before fileSnapshot) {
+	t.Helper()
+	after := snapshotDBFiles(t, dbPath)
+	if !bytes.Equal(before.stateBytes, after.stateBytes) {
+		t.Fatalf("read-only attestation mutated main state.db bytes (len %d -> %d)", len(before.stateBytes), len(after.stateBytes))
+	}
+	if before.walExists != after.walExists || !bytes.Equal(before.walBytes, after.walBytes) {
+		t.Fatalf("read-only attestation mutated state.db-wal (existed %v->%v, len %d->%d)",
+			before.walExists, after.walExists, len(before.walBytes), len(after.walBytes))
+	}
+}
+
+func hasBlocker(blockers []Blocker, code string) bool {
+	for _, b := range blockers {
+		if b.Code == code {
+			return true
+		}
+	}
+	return false
+}
+
+func TestAttestCleanStateAndDigestVerification(t *testing.T) {
+	dbPath := seedCleanStateDB(t, t.TempDir(), testInstance1, testControlURL)
+	before := snapshotDBFiles(t, dbPath)
+
+	att, err := Attest(context.Background(), AttestOptions{
+		StatePath:          dbPath,
+		DrainID:            testDrainID1,
+		ExpectedControlURL: testControlURL,
+	})
+	if err != nil {
+		t.Fatalf("attest: %v", err)
+	}
+	assertDBUnmodified(t, dbPath, before)
+
+	if !att.Passed {
+		t.Fatalf("expected clean attestation to pass, blockers=%+v", att.Blockers)
+	}
+	if !att.ScopeVerified || !att.ResidentStopped {
+		t.Fatalf("expected scope verified & resident stopped: %+v", att)
+	}
+	if att.InstanceID != testInstance1 || att.ControlURL != testControlURL || att.DrainID != testDrainID1 {
+		t.Fatalf("unexpected identity fields: %+v", att)
+	}
+	if att.StoredScope != state.EnrollmentScope(testControlURL, testInstance1) {
+		t.Fatalf("unexpected stored scope %q", att.StoredScope)
+	}
+	if !VerifyAttestationDigest(*att) {
+		t.Fatal("attestation digest verification failed")
+	}
+
+	tampered := *att
+	tampered.DrainID = testDrainID2
+	if VerifyAttestationDigest(tampered) {
+		t.Fatal("tampered attestation must fail digest verification")
+	}
+}
+
+// Proves that a committed-but-uncheckpointed SQLite WAL write (verified NOT in main state.db)
+// is observed by the read-only attestor, causes fail-closed rejection, and leaves WAL & DB untouched.
+func TestAttestObservesCommittedUncheckpointedWALWithoutMutating(t *testing.T) {
+	dbPath := seedCleanStateDB(t, t.TempDir(), testInstance1, testControlURL)
+
+	// Hold a read-only transaction open while committing a pending release so SQLite cannot
+	// auto-checkpoint the committed frame into state.db, then close connections without checkpointing.
+	mainBytesBefore, err := os.ReadFile(dbPath)
+	if err != nil {
+		t.Fatalf("read main db before: %v", err)
+	}
+
+	reader, err := sql.Open("sqlite", sqlitecfg.ReadDSN(dbPath))
+	if err != nil {
+		t.Fatalf("open reader: %v", err)
+	}
+	readTx, err := reader.BeginTx(context.Background(), &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		t.Fatalf("begin reader tx: %v", err)
+	}
+	var cnt int
+	if err := readTx.QueryRow(`SELECT count(*) FROM enrollment`).Scan(&cnt); err != nil {
+		t.Fatalf("pin wal snapshot: %v", err)
+	}
+
+	writer, err := sql.Open("sqlite", sqlitecfg.DSN(dbPath))
+	if err != nil {
+		t.Fatalf("open writer: %v", err)
+	}
+	if _, err := writer.Exec(`PRAGMA wal_autocheckpoint = 0`); err != nil {
+		t.Fatalf("disable autocheckpoint: %v", err)
+	}
+	const walMarkerRun = "0193bd00-0000-7000-8000-000000009999"
+	if _, err := writer.Exec(`
+INSERT INTO worktree_releases
+  (worktree_id, owner_run_id, owner_session_id, launch_id, receipt_id, claim_id, generation, runtime_epoch, os_mechanism, pid, proven_at, acknowledged_at, ready_for_release)
+VALUES (?, ?, 'sess-wal', 'launch-wal', 'rcpt-wal', ?, 1, 0, 'windows_job_object', 42, '2026-12-21T00:00:00Z', NULL, 1)`,
+		testWorktreeID, walMarkerRun, testInstance1); err != nil {
+		t.Fatalf("insert wal release: %v", err)
+	}
+
+	// Copy the live state.db + state.db-wal + state.db-shm into a fresh directory while the
+	// reader pins the WAL so the snapshot preserves an authentic uncheckpointed -wal file
+	// on disk even after closing our handles.
+	snapDir := t.TempDir()
+	snapDB := filepath.Join(snapDir, "state.db")
+	for _, suffix := range []string{"", "-wal", "-shm"} {
+		if raw, readErr := os.ReadFile(dbPath + suffix); readErr == nil {
+			if err := os.WriteFile(snapDB+suffix, raw, 0o600); err != nil {
+				t.Fatalf("copy %s: %v", suffix, err)
+			}
+		}
+	}
+	_ = readTx.Rollback()
+	_ = reader.Close()
+	_ = writer.Close()
+
+	// Verify the row is strictly in state.db-wal and NOT checkpointed into main state.db.
+	snapMain, err := os.ReadFile(snapDB)
+	if err != nil {
+		t.Fatalf("read snap main: %v", err)
+	}
+	if !bytes.Equal(mainBytesBefore, snapMain) {
+		t.Fatal("test setup failed: write leaked into main state.db instead of staying uncheckpointed in WAL")
+	}
+	snapWAL, err := os.ReadFile(snapDB + "-wal")
+	if err != nil || len(snapWAL) == 0 {
+		t.Fatalf("test setup failed: expected non-empty uncheckpointed -wal file, err=%v len=%d", err, len(snapWAL))
+	}
+	if !bytes.Contains(snapWAL, []byte(walMarkerRun)) {
+		t.Fatal("test setup failed: committed release row not found inside uncheckpointed -wal")
+	}
+	if bytes.Contains(snapMain, []byte(walMarkerRun)) {
+		t.Fatal("test setup failed: release row must not exist in main state.db")
+	}
+
+	beforeSnap := snapshotDBFiles(t, snapDB)
+	att, err := Attest(context.Background(), AttestOptions{
+		StatePath:          snapDB,
+		DrainID:            testDrainID1,
+		ExpectedControlURL: testControlURL,
+	})
+	if err != nil {
+		t.Fatalf("attest uncheckpointed wal: %v", err)
+	}
+	assertDBUnmodified(t, snapDB, beforeSnap)
+
+	if att.Passed {
+		t.Fatal("expected uncheckpointed WAL pending release to fail attestation")
+	}
+	if !att.DBMetadata.WALPresent || att.DBMetadata.WALSizeBytes == 0 {
+		t.Fatalf("expected WAL metadata recorded: %+v", att.DBMetadata)
+	}
+	if att.Counts.UnacknowledgedReleases != 1 || !hasBlocker(att.Blockers, "pending_worktree_releases") {
+		t.Fatalf("expected pending_worktree_releases count=1, got counts=%+v blockers=%+v", att.Counts, att.Blockers)
+	}
+}
+
+func TestAttestNegativeControlsPreserveEvidenceWithoutMutation(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("unacknowledged_worktree_release", func(t *testing.T) {
+		dbPath := seedCleanStateDB(t, t.TempDir(), testInstance1, testControlURL)
+		execSQL(t, dbPath, `
+INSERT INTO worktree_releases
+  (worktree_id, owner_run_id, owner_session_id, launch_id, receipt_id, os_mechanism, pid, proven_at, acknowledged_at, ready_for_release)
+VALUES ('`+testWorktreeID+`', '`+testRunID+`', 'sess-1', 'launch-1', 'rcpt-1', 'linux_process_group', 11, '2026-12-21T00:00:00Z', NULL, 1)`)
+		before := snapshotDBFiles(t, dbPath)
+		att, err := Attest(ctx, AttestOptions{StatePath: dbPath, DrainID: testDrainID1})
+		if err != nil {
+			t.Fatalf("attest: %v", err)
+		}
+		assertDBUnmodified(t, dbPath, before)
+		if att.Passed || att.Counts.UnacknowledgedReleases != 1 || !hasBlocker(att.Blockers, "pending_worktree_releases") {
+			t.Fatalf("unexpected result: passed=%v counts=%+v blockers=%+v", att.Passed, att.Counts, att.Blockers)
+		}
+	})
+
+	t.Run("evidence_pending_worktree_release", func(t *testing.T) {
+		dbPath := seedCleanStateDB(t, t.TempDir(), testInstance1, testControlURL)
+		execSQL(t, dbPath, `
+INSERT INTO worktree_releases
+  (worktree_id, owner_run_id, owner_session_id, launch_id, receipt_id, os_mechanism, pid, proven_at, acknowledged_at, ready_for_release)
+VALUES ('`+testWorktreeID+`', '`+testRunID+`', 'sess-1', 'launch-1', 'rcpt-1', 'linux_process_group', 11, '2026-12-21T00:00:00Z', '2026-12-21T00:01:00Z', 0)`)
+		before := snapshotDBFiles(t, dbPath)
+		att, err := Attest(ctx, AttestOptions{StatePath: dbPath, DrainID: testDrainID1})
+		if err != nil {
+			t.Fatalf("attest: %v", err)
+		}
+		assertDBUnmodified(t, dbPath, before)
+		if att.Passed || att.Counts.EvidencePendingReleases != 1 || !hasBlocker(att.Blockers, "evidence_pending_worktree_releases") {
+			t.Fatalf("unexpected result: passed=%v counts=%+v blockers=%+v", att.Passed, att.Counts, att.Blockers)
+		}
+	})
+
+	t.Run("lock_only_reports_launch_state_and_state", func(t *testing.T) {
+		dbPath := seedCleanStateDB(t, t.TempDir(), testInstance1, testControlURL)
+		execSQL(t, dbPath, `
+INSERT INTO local_worktree_locks
+  (worktree_id, owner_run_id, owner_session_id, launch_id, receipt_id, launch_state, state, claimed_at, updated_at)
+VALUES ('`+testWorktreeID+`', '`+testRunID+`', 'sess-lock', 'launch-lock', 'rcpt-lock', 'starting', 'claimed', '2026-12-21T00:00:00Z', '2026-12-21T00:00:00Z')`)
+		before := snapshotDBFiles(t, dbPath)
+		att, err := Attest(ctx, AttestOptions{StatePath: dbPath, DrainID: testDrainID1})
+		if err != nil {
+			t.Fatalf("attest: %v", err)
+		}
+		assertDBUnmodified(t, dbPath, before)
+		if att.Passed || att.Counts.LocalWorktreeLocks != 1 || !hasBlocker(att.Blockers, "local_worktree_locks_present") {
+			t.Fatalf("unexpected result: passed=%v counts=%+v blockers=%+v", att.Passed, att.Counts, att.Blockers)
+		}
+		if len(att.LocalWorktreeLocks) != 1 ||
+			att.LocalWorktreeLocks[0].LaunchState != "starting" ||
+			att.LocalWorktreeLocks[0].State != "claimed" {
+			t.Fatalf("lock diagnostics missing launch_state/state: %+v", att.LocalWorktreeLocks)
+		}
+		if !strings.Contains(att.Blockers[0].Detail, "launch_state=starting") || !strings.Contains(att.Blockers[0].Detail, "state=claimed") {
+			t.Fatalf("blocker detail must include launch_state and state: %q", att.Blockers[0].Detail)
+		}
+	})
+
+	t.Run("unacknowledged_outbox_row", func(t *testing.T) {
+		dbPath := seedCleanStateDB(t, t.TempDir(), testInstance1, testControlURL)
+		execSQL(t, dbPath, `
+INSERT INTO outbox (id, kind, payload, created_at, attempts, acked_at)
+VALUES ('switch-1', 'switch_completion', X'7B7D', '2026-12-21T00:00:00Z', 1, NULL)`)
+		before := snapshotDBFiles(t, dbPath)
+		att, err := Attest(ctx, AttestOptions{StatePath: dbPath, DrainID: testDrainID1})
+		if err != nil {
+			t.Fatalf("attest: %v", err)
+		}
+		assertDBUnmodified(t, dbPath, before)
+		if att.Passed || att.Counts.UnacknowledgedOutbox != 1 || !hasBlocker(att.Blockers, "pending_outbox_effects") {
+			t.Fatalf("unexpected result: passed=%v counts=%+v blockers=%+v", att.Passed, att.Counts, att.Blockers)
+		}
+	})
+
+	t.Run("empty_enrollment_scope_not_mutated_or_adopted", func(t *testing.T) {
+		dbPath := seedCleanStateDB(t, t.TempDir(), testInstance1, testControlURL)
+		execSQL(t, dbPath, `UPDATE enrollment SET scope = '' WHERE id = 1`)
+		execSQL(t, dbPath, `
+INSERT INTO worktree_releases
+  (worktree_id, owner_run_id, owner_session_id, launch_id, receipt_id, os_mechanism, pid, proven_at, acknowledged_at, ready_for_release)
+VALUES ('`+testWorktreeID+`', '`+testRunID+`', 'sess-1', 'launch-1', 'rcpt-1', 'linux_process_group', 11, '2026-12-21T00:00:00Z', NULL, 1)`)
+		before := snapshotDBFiles(t, dbPath)
+		att, err := Attest(ctx, AttestOptions{StatePath: dbPath, DrainID: testDrainID1})
+		if err != nil {
+			t.Fatalf("attest: %v", err)
+		}
+		assertDBUnmodified(t, dbPath, before)
+		if att.Passed || att.ScopeVerified || !hasBlocker(att.Blockers, "enrollment_scope_empty") || !hasBlocker(att.Blockers, "pending_worktree_releases") {
+			t.Fatalf("expected enrollment_scope_empty + preserved release, got %+v", att.Blockers)
+		}
+	})
+
+	t.Run("mismatched_enrollment_scope", func(t *testing.T) {
+		dbPath := seedCleanStateDB(t, t.TempDir(), testInstance1, testControlURL)
+		execSQL(t, dbPath, `UPDATE enrollment SET scope = 'deadbeefdeadbeefdeadbeefdeadbeef' WHERE id = 1`)
+		before := snapshotDBFiles(t, dbPath)
+		att, err := Attest(ctx, AttestOptions{StatePath: dbPath, DrainID: testDrainID1})
+		if err != nil {
+			t.Fatalf("attest: %v", err)
+		}
+		assertDBUnmodified(t, dbPath, before)
+		if att.Passed || att.ScopeVerified || !hasBlocker(att.Blockers, "enrollment_scope_mismatch") {
+			t.Fatalf("expected enrollment_scope_mismatch, got %+v", att.Blockers)
+		}
+	})
+
+	t.Run("missing_state_db", func(t *testing.T) {
+		missing := filepath.Join(t.TempDir(), "does-not-exist", "state.db")
+		att, err := Attest(ctx, AttestOptions{StatePath: missing, DrainID: testDrainID1})
+		if err != nil {
+			t.Fatalf("attest: %v", err)
+		}
+		if att.Passed || !hasBlocker(att.Blockers, "state_db_missing") {
+			t.Fatalf("expected state_db_missing, got %+v", att.Blockers)
+		}
+		if _, statErr := os.Stat(missing); !os.IsNotExist(statErr) {
+			t.Fatalf("read-only attestation created missing state.db")
+		}
+	})
+
+	t.Run("corrupt_state_db", func(t *testing.T) {
+		corrupt := filepath.Join(t.TempDir(), "state.db")
+		raw := []byte("not a valid sqlite database payload")
+		if err := os.WriteFile(corrupt, raw, 0o600); err != nil {
+			t.Fatalf("write corrupt db: %v", err)
+		}
+		att, err := Attest(ctx, AttestOptions{StatePath: corrupt, DrainID: testDrainID1})
+		if err != nil {
+			t.Fatalf("attest: %v", err)
+		}
+		if att.Passed || !hasBlocker(att.Blockers, "state_db_corrupt") {
+			t.Fatalf("expected state_db_corrupt, got %+v", att.Blockers)
+		}
+		after, _ := os.ReadFile(corrupt)
+		if !bytes.Equal(raw, after) {
+			t.Fatal("corrupt state.db was modified")
+		}
+	})
+
+	t.Run("resident_serve_running_lock_held", func(t *testing.T) {
+		dir := t.TempDir()
+		dbPath := seedCleanStateDB(t, dir, testInstance1, testControlURL)
+		lockPath := filepath.Join(dir, "resident", "state.db.lock")
+		lock, err := oslock.Acquire(lockPath, oslock.NonBlocking)
+		if err != nil {
+			t.Fatalf("acquire resident lock: %v", err)
+		}
+		defer lock.Release()
+
+		before := snapshotDBFiles(t, dbPath)
+		att, err := Attest(ctx, AttestOptions{StatePath: dbPath, DrainID: testDrainID1})
+		if err != nil {
+			t.Fatalf("attest: %v", err)
+		}
+		assertDBUnmodified(t, dbPath, before)
+		if att.Passed || att.ResidentStopped || !hasBlocker(att.Blockers, "resident_serve_running") {
+			t.Fatalf("expected resident_serve_running, got passed=%v stopped=%v blockers=%+v", att.Passed, att.ResidentStopped, att.Blockers)
+		}
+	})
+}
+
+func makeInventory(drainID string, epoch int64, revByte string, instanceIDs []string, residuals ControlResiduals) *ControlInventory {
+	dID := drainID
+	instances := make([]AffectedInstance, 0, len(instanceIDs))
+	for _, id := range instanceIDs {
+		instances = append(instances, AffectedInstance{
+			InstanceID:   id,
+			TeamID:       testTeamID,
+			InstanceKind: "member",
+			Hostname:     "host-" + id[len(id)-3:],
+			Revoked:      false,
+			Reasons:      []string{"unrevoked"},
+		})
+	}
+	drained := len(residuals.WorktreeClaims) == 0 &&
+		len(residuals.ActiveRuns) == 0 &&
+		len(residuals.ActiveSwitchHandoffs) == 0 &&
+		len(residuals.PausingTasks) == 0 &&
+		len(residuals.ActiveRelayTransfers) == 0 &&
+		len(residuals.UnsettledGddIntents) == 0 &&
+		len(residuals.UnsettledPrReviews) == 0
+	return &ControlInventory{
+		Drain: DrainStatus{
+			State:        "draining",
+			DrainID:      &dID,
+			DrainEpoch:   epoch,
+			StateVersion: epoch,
+		},
+		DrainID:        drainID,
+		DrainEpoch:     epoch,
+		Revision:       strings.Repeat(revByte, 64),
+		ControlDrained: drained,
+		InstanceCount:  int64(len(instances)),
+		Instances:      instances,
+		Residuals:      residuals,
+	}
+}
+
+func TestEvaluateGateCoverageNegativeControlsAndPostReadinessInvalidation(t *testing.T) {
+	ctx := context.Background()
+	db1 := seedCleanStateDB(t, t.TempDir(), testInstance1, testControlURL)
+	db2 := seedCleanStateDB(t, t.TempDir(), testInstance2, testControlURL)
+	db3 := seedCleanStateDB(t, t.TempDir(), testInstance3, testControlURL)
+	dbUnknown := seedCleanStateDB(t, t.TempDir(), testInstanceBad, testControlURL)
+
+	att1, _ := Attest(ctx, AttestOptions{StatePath: db1, DrainID: testDrainID1, ExpectedControlURL: testControlURL})
+	att2, _ := Attest(ctx, AttestOptions{StatePath: db2, DrainID: testDrainID1, ExpectedControlURL: testControlURL})
+	att3, _ := Attest(ctx, AttestOptions{StatePath: db3, DrainID: testDrainID1, ExpectedControlURL: testControlURL})
+	attUnknown, _ := Attest(ctx, AttestOptions{StatePath: dbUnknown, DrainID: testDrainID1, ExpectedControlURL: testControlURL})
+
+	inv := makeInventory(testDrainID1, 1, "a", []string{testInstance1, testInstance2, testInstance3}, ControlResiduals{})
+
+	// Happy path passes with 3/3 coverage and live re-verification.
+	passVerdict := EvaluateGate(ctx, GateOptions{
+		Inventory:          inv,
+		Attestations:       []Attestation{*att1, *att2, *att3},
+		ExpectedControlURL: testControlURL,
+		LiveReverify:       true,
+	})
+	if !passVerdict.Passed || passVerdict.AttestedCount != 3 || passVerdict.ExpectedCount != 3 {
+		t.Fatalf("expected passing gate verdict, got %+v", passVerdict)
+	}
+
+	// Missing / offline daemon fails closed even when other daemons are green.
+	missing := EvaluateGate(ctx, GateOptions{
+		Inventory:          inv,
+		Attestations:       []Attestation{*att1, *att2},
+		ExpectedControlURL: testControlURL,
+	})
+	if missing.Passed || !hasBlocker(missing.Blockers, "missing_instance_attestation") || len(missing.MissingInstances) != 1 || missing.MissingInstances[0] != testInstance3 {
+		t.Fatalf("expected missing_instance_attestation for %s, got %+v", testInstance3, missing)
+	}
+
+	// Unknown / unattributed daemon fails closed.
+	unknown := EvaluateGate(ctx, GateOptions{
+		Inventory:          inv,
+		Attestations:       []Attestation{*att1, *att2, *att3, *attUnknown},
+		ExpectedControlURL: testControlURL,
+	})
+	if unknown.Passed || !hasBlocker(unknown.Blockers, "unknown_instance") {
+		t.Fatalf("expected unknown_instance blocker, got %+v", unknown)
+	}
+
+	// Stale attestation bound to previous drain_id fails closed.
+	staleAtt3, _ := Attest(ctx, AttestOptions{StatePath: db3, DrainID: testDrainID2, ExpectedControlURL: testControlURL})
+	stale := EvaluateGate(ctx, GateOptions{
+		Inventory:          inv,
+		Attestations:       []Attestation{*att1, *att2, *staleAtt3},
+		ExpectedControlURL: testControlURL,
+	})
+	if stale.Passed || !hasBlocker(stale.Blockers, "stale_attestation_drain_id") {
+		t.Fatalf("expected stale_attestation_drain_id, got %+v", stale)
+	}
+
+	// Control-side residual blocks cutover even when all daemon attestations are clean.
+	withResidual := makeInventory(testDrainID1, 1, "b", []string{testInstance1, testInstance2, testInstance3}, ControlResiduals{
+		WorktreeClaims: []json.RawMessage{json.RawMessage(`{"worktree_id":"wt1"}`)},
+	})
+	residualVerdict := EvaluateGate(ctx, GateOptions{
+		Inventory:          withResidual,
+		Attestations:       []Attestation{*att1, *att2, *att3},
+		ExpectedControlURL: testControlURL,
+	})
+	if residualVerdict.Passed || !hasBlocker(residualVerdict.Blockers, "control_residual_worktree_claims") {
+		t.Fatalf("expected control_residual_worktree_claims, got %+v", residualVerdict)
+	}
+
+	// Control revision change between readiness and cutover invalidates prior verdict.
+	changedInv := makeInventory(testDrainID1, 1, "c", []string{testInstance1, testInstance2, testInstance3}, ControlResiduals{})
+	revChanged := EvaluateGate(ctx, GateOptions{
+		Inventory:          changedInv,
+		Attestations:       []Attestation{*att1, *att2, *att3},
+		ExpectedControlURL: testControlURL,
+		PriorVerdict:       passVerdict,
+	})
+	if revChanged.Passed || !hasBlocker(revChanged.Blockers, "prior_verdict_control_revision_changed") {
+		t.Fatalf("expected prior_verdict_control_revision_changed, got %+v", revChanged)
+	}
+
+	// Post-readiness restart of resident serve on db2 invalidates live re-verification.
+	lock2, err := oslock.Acquire(filepath.Join(filepath.Dir(db2), "resident", "state.db.lock"), oslock.NonBlocking)
+	if err != nil {
+		t.Fatalf("acquire resident lock for db2: %v", err)
+	}
+	restarted := EvaluateGate(ctx, GateOptions{
+		Inventory:          inv,
+		Attestations:       []Attestation{*att1, *att2, *att3},
+		ExpectedControlURL: testControlURL,
+		PriorVerdict:       passVerdict,
+		LiveReverify:       true,
+	})
+	_ = lock2.Release()
+	if restarted.Passed || !hasBlocker(restarted.Blockers, "post_attestation_resident_serve_running") {
+		t.Fatalf("expected post_attestation_resident_serve_running, got %+v", restarted.Blockers)
+	}
+
+	// Post-readiness SQLite mutation on db3 invalidates both live re-verification AND prior verdict.
+	execSQL(t, db3, `INSERT INTO meta (key, value) VALUES ('post_readiness_write', '1')`)
+	mutatedLive := EvaluateGate(ctx, GateOptions{
+		Inventory:          inv,
+		Attestations:       []Attestation{*att1, *att2, *att3},
+		ExpectedControlURL: testControlURL,
+		PriorVerdict:       passVerdict,
+		LiveReverify:       true,
+	})
+	if mutatedLive.Passed || !hasBlocker(mutatedLive.Blockers, "post_attestation_state_changed") {
+		t.Fatalf("expected post_attestation_state_changed, got %+v", mutatedLive.Blockers)
+	}
+	att3After, _ := Attest(ctx, AttestOptions{StatePath: db3, DrainID: testDrainID1, ExpectedControlURL: testControlURL})
+	mutatedPrior := EvaluateGate(ctx, GateOptions{
+		Inventory:          inv,
+		Attestations:       []Attestation{*att1, *att2, *att3After},
+		ExpectedControlURL: testControlURL,
+		PriorVerdict:       passVerdict,
+	})
+	if mutatedPrior.Passed || !hasBlocker(mutatedPrior.Blockers, "prior_verdict_daemon_state_changed") {
+		t.Fatalf("expected prior_verdict_daemon_state_changed, got %+v", mutatedPrior.Blockers)
+	}
+}
+
+func execSQL(t *testing.T, dbPath, statement string) {
+	t.Helper()
+	db, err := sql.Open("sqlite", sqlitecfg.DSN(dbPath))
+	if err != nil {
+		t.Fatalf("open writer %s: %v", dbPath, err)
+	}
+	defer db.Close()
+	if _, err := db.Exec(statement); err != nil {
+		t.Fatalf("exec %q: %v", statement, err)
+	}
+	if _, err := db.Exec(`PRAGMA wal_checkpoint(TRUNCATE)`); err != nil {
+		t.Fatalf("checkpoint: %v", err)
+	}
+}

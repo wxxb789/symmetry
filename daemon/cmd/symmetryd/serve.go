@@ -127,6 +127,13 @@ func runServe(ctx context.Context, args []string, stdout io.Writer) error {
 	if err != nil {
 		return err
 	}
+	// Record a monotonic serve boot generation in SQLite meta so starting and
+	// stopping `symmetryd serve` between cutover readiness and cutover ALWAYS
+	// invalidates any earlier read-only attestation fingerprint (Goal 0035b).
+	if err := runtime.store.BumpServeBootGeneration(ctx); err != nil {
+		_ = runtime.close()
+		return fmt.Errorf("record serve boot generation: %w", err)
+	}
 
 	endpoint, err := localipc.Resolve(absoluteStatePath, "serve")
 	if err != nil {

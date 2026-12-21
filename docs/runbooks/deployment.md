@@ -155,6 +155,14 @@ volume** is initialized with the image's ownership, so no host `chown` is needed
 host directory instead, create it and run `sudo chown -R 65532:65532 /srv/symmetry-solo`
 before `up`; otherwise the supervisor refuses to start with an ownership diagnostic.
 
+> **Cutover warning (before stopping or upgrading Solo across the `last_stop_proof` receipt-envelope boundary):**
+> If you are upgrading an existing legacy fleet across the authenticated `{run_id, fence, stop_proof}`
+> receipt-envelope cutover (Goal `0033c`), **do not** run the `docker compose stop` / image-upgrade commands
+> below until you complete the two-step bridge drain, pre-`recover` read-only SQLite `scope` check,
+> per-host `symmetryd cutover attest`, and `symmetryd cutover gate` verification in [§11.1](#111-legacy-fleet-cutover-bridge-last_stop_proof-envelope-upgrade).
+> Upgrading directly while any daemon still holds an unacknowledged legacy stop receipt causes fail-closed
+> `409 worktree_claim_conflict` replay rejections after cutover.
+
 ```sh
 # Graceful stop: SIGTERM stops symmetry_control first, then PostgreSQL 18, with no crash recovery.
 docker compose -f compose.solo.yaml --env-file .env.solo stop -t 60
@@ -554,6 +562,10 @@ empty once the proxy terminates TLS.
 
 ## 11. Upgrade
 
+If the upgrade crosses the legacy `worktree_claims.last_stop_proof` receipt-envelope format boundary
+(Goal `0033c`), follow [§11.1](#111-legacy-fleet-cutover-bridge-last_stop_proof-envelope-upgrade)
+**before** pulling or booting the envelope-format Control image.
+
 1. Back up the PostgreSQL database and record the current image tag.
 2. Set `SYMMETRY_CONTROL_IMAGE` to the new tag, then run `docker compose pull control
    control-migrate` (with `-f compose.production.yaml --env-file .env.production`), or
@@ -565,6 +577,154 @@ empty once the proxy terminates TLS.
 
 Migrations are forward-only. There is no supported downgrade path before the first
 tagged release; restoring the database backup is the rollback.
+
+### 11.1 Legacy-fleet cutover bridge (`last_stop_proof` envelope upgrade)
+
+Upgrading an existing fleet from a pre-envelope Control release to the Goal `0033c` authenticated
+`{run_id, fence, stop_proof}` receipt-envelope release requires a two-step cutover through the
+compatibility bridge (`0035a` + `0035b`). Control preserves the legacy `last_stop_proof` release format
+on the bridge release (`control/lib/symmetry_control/worktrees/writer_lock.ex`) and never adds a
+post-cutover fallback accepting unauthenticated bare stop receipts.
+
+Authoritative source references:
+- Control durable drain and inventory: `control/lib/symmetry_control/cutover.ex`, `control/lib/symmetry_control/cutover/inventory.ex`, `control/lib/symmetry_control_web/controllers/cutover_controller.ex`
+- Legacy `last_stop_proof` write path on the bridge: `control/lib/symmetry_control/worktrees/writer_lock.ex`
+- Daemon read-only WAL-aware attestation and fail-closed fleet gate: `daemon/internal/cutover/attest.go`, `daemon/internal/cutover/gate.go`, `daemon/cmd/symmetryd/cutover.go`
+- Daemon `AdoptEnrollmentScope` reset behavior during `recover`: `daemon/internal/state/harness.go`, `daemon/cmd/symmetryd/runtime.go`
+
+#### Hard-stop rules (fail closed — never bypass)
+
+- **Never run `symmetryd recover` before inspecting `enrollment.scope` read-only.** Calling
+  `symmetryd recover` invokes `openRuntimeAt` → `Store.AdoptEnrollmentScope`, which deletes rows from
+  `worktree_releases` and `local_worktree_locks` if `enrollment.scope` is empty or mismatched.
+- **Offline, unreachable, unknown, or unattributed hosts block cutover.** Every instance in
+  `GET /api/v2/cutover/inventory` (all teams, unpaginated, including revoked instances still referenced
+  by worktrees, claims, runs, switches, pausing tasks, relay transfers, or unsettled intents) must be
+  accounted for with a valid read-only attestation bound to the active `drain_id`. If any host is
+  offline or unverifiable, stop and hold the upgrade until the host is recovered or explicitly
+  remediated.
+- **Any daemon restart or state change between readiness and cutover invalidates the earlier verdict.**
+  Re-run `GET /api/v2/cutover/inventory` and `symmetryd cutover gate --prior-verdict ...` immediately
+  before switching Control to the envelope-format image.
+
+#### Step 1 — Upgrade Control to the compatibility bridge and enter durable drain
+
+1. Back up PostgreSQL 18 and roll Control to the compatibility bridge image (running
+   `SymmetryControl.Release.migrate()` first). Legacy daemons remain compatible with the bridge.
+2. Enter a durable drain epoch using a privileged operator session + CSRF header (persisted in
+   PostgreSQL `cutover_drain_state`, surviving Control restarts across all replicas):
+
+   ```sh
+   curl -fsS -X POST "https://<PHX_HOST>/api/v2/cutover/drain" \
+     -H "x-symmetry-protocol-version: 2.1.0" \
+     -H "origin: https://<PHX_HOST>" \
+     -H "x-symmetry-csrf: <CSRF_TOKEN>" \
+     -b "__Host-sym_sess=<SESSION_COOKIE>" \
+     -H "content-type: application/json" \
+     -d '{"reason":"0035 legacy-fleet envelope cutover"}'
+   ```
+
+   Record `drain_id` and `drain_epoch`. While draining, Control rejects new workroom admissions,
+   writer claim acquisitions, agent switches, and instance enrollments/re-enrollments while continuing
+   to accept authenticated in-flight settlement and `worktree-claims/release`.
+3. Capture the authoritative affected-fleet inventory:
+
+   ```sh
+   curl -fsS "https://<PHX_HOST>/api/v2/cutover/inventory" \
+     -H "x-symmetry-protocol-version: 2.1.0" \
+     -b "__Host-sym_sess=<SESSION_COOKIE>" \
+     -o /tmp/cutover-inventory.json
+   ```
+
+#### Step 2 — Drain each daemon host safely (read-only scope check before `recover`)
+
+For **every** instance listed in `/tmp/cutover-inventory.json`:
+
+1. Stop `symmetryd serve` cleanly on the host and back up `state.db` (plus `state.db-wal` and
+   `state.db-shm` if present).
+2. **Before running `symmetryd recover`**, inspect `state.db` in strict read-only mode (including any
+   committed-but-uncheckpointed SQLite WAL frames) using the bridge `symmetryd` binary:
+
+   ```sh
+   symmetryd cutover attest --drain-id <DRAIN_ID> --control "https://<PHX_HOST>" --state <STATE_DB>
+   ```
+
+   Or verify `enrollment.scope` and residual tables read-only with `sqlite3` (never opening a write
+   transaction or mutating the database):
+
+   ```sql
+   SELECT id, instance_id, control_url, scope FROM enrollment WHERE id = 1;
+   SELECT worktree_id, owner_run_id, launch_id, receipt_id, ready_for_release, acknowledged_at
+     FROM worktree_releases WHERE acknowledged_at IS NULL OR ready_for_release = 0;
+   SELECT worktree_id, owner_run_id, owner_session_id, launch_id, launch_state, state
+     FROM local_worktree_locks;
+   SELECT id, kind, created_at, attempts FROM outbox WHERE acked_at IS NULL;
+   ```
+
+   If `enrollment.scope` is empty or does not match `EnrollmentScope(control_url, instance_id)`,
+   **stop** — do not run `symmetryd recover` until you preserve the backup and inspect the rows above.
+3. Once `enrollment.scope` is verified and if pending `worktree_releases` or `outbox` rows exist, run
+   `SYMMETRY_CONTROL_URL="https://<PHX_HOST>" symmetryd recover --state <STATE_DB>` against the bridge
+   Control so all pending releases and effects settle on the legacy receipt format.
+4. Re-run read-only attestation and save the per-host JSON receipt (exits `0` only when `serve` is
+   stopped, `scope` is verified, and `worktree_releases`, `local_worktree_locks` — reporting both
+   `launch_state` and `state` on failure — and `outbox` all have zero pending rows):
+
+   ```sh
+   symmetryd cutover attest \
+     --drain-id <DRAIN_ID> \
+     --control "https://<PHX_HOST>" \
+     --state <STATE_DB> \
+     --out "/tmp/attestations/<INSTANCE_ID>.json"
+   ```
+
+#### Step 3 — Verify zero Control residuals and run the fail-closed cutover gate
+
+1. Refresh `/tmp/cutover-inventory.json` from `GET /api/v2/cutover/inventory` and verify
+   `control_drained == true` (and confirm with PostgreSQL read-only inspection if desired):
+
+   ```sql
+   SELECT state, drain_id, drain_epoch, state_version FROM cutover_drain_state WHERE id = 1;
+   SELECT count(*) AS active_claims FROM worktree_claims
+     WHERE owner_run_id IS NOT NULL OR fenced_until_stop_of_run_id IS NOT NULL OR active_switch_id IS NOT NULL;
+   SELECT count(*) AS active_runs FROM runs WHERE state IN ('claimed', 'running', 'stopping');
+   SELECT count(*) AS active_switches FROM agent_switch_handoffs
+     WHERE state NOT IN ('completed', 'aborted', 'superseded');
+   SELECT count(*) AS pausing_tasks FROM tasks WHERE pausing_until_stop_of_run_id IS NOT NULL;
+   ```
+
+2. Evaluate the fail-closed fleet cutover gate across all collected attestations:
+
+   ```sh
+   symmetryd cutover gate \
+     --inventory /tmp/cutover-inventory.json \
+     --attestations-dir /tmp/attestations \
+     --control "https://<PHX_HOST>" \
+     --out /tmp/cutover-verdict.json
+   ```
+
+3. Immediately before upgrading Control, refresh `/tmp/cutover-inventory.json` (and re-attest any
+   host that could have changed) and re-verify against `--prior-verdict /tmp/cutover-verdict.json`
+   (add `--live-reverify` when state paths are local). Any Control revision drift, drain epoch change,
+   restarted daemon, or SQLite/WAL write fails closed and blocks cutover.
+
+#### Step 4 — Upgrade Control to the envelope-format release and exit drain
+
+1. Back up PostgreSQL 18, deploy the envelope-format Control release (Goal `0033c`), and verify
+   `/healthz`.
+2. Exit the recorded drain epoch (fails closed if `drain_id` does not match the active epoch):
+
+   ```sh
+   curl -fsS -X POST "https://<PHX_HOST>/api/v2/cutover/drain/exit" \
+     -H "x-symmetry-protocol-version: 2.1.0" \
+     -H "origin: https://<PHX_HOST>" \
+     -H "x-symmetry-csrf: <CSRF_TOKEN>" \
+     -b "__Host-sym_sess=<SESSION_COOKIE>" \
+     -H "content-type: application/json" \
+     -d '{"drain_id":"<DRAIN_ID>"}'
+   ```
+
+3. Upgrade each daemon binary and restart `symmetryd serve`.
 
 ## 12. Cloak key rotation
 

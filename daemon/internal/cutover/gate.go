@@ -1,0 +1,465 @@
+package cutover
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/wxxb789/symmetry/daemon/internal/state"
+)
+
+// DrainStatus mirrors Control's `CutoverDrainStatus` response from `/api/v2/cutover/drain`.
+type DrainStatus struct {
+	State        string  `json:"state"`
+	DrainID      *string `json:"drain_id,omitempty"`
+	DrainEpoch   int64   `json:"drain_epoch"`
+	StateVersion int64   `json:"state_version"`
+	Reason       *string `json:"reason,omitempty"`
+}
+
+// AffectedInstance mirrors Control's `CutoverAffectedInstance`.
+type AffectedInstance struct {
+	InstanceID   string   `json:"instance_id"`
+	TeamID       string   `json:"team_id"`
+	InstanceKind string   `json:"instance_kind"`
+	Hostname     string   `json:"hostname"`
+	Revoked      bool     `json:"revoked"`
+	RevokedAt    *string  `json:"revoked_at,omitempty"`
+	Reasons      []string `json:"reasons"`
+}
+
+// ControlResiduals mirrors Control's `CutoverResiduals`.
+type ControlResiduals struct {
+	WorktreeClaims       []json.RawMessage `json:"worktree_claims"`
+	ActiveRuns           []json.RawMessage `json:"active_runs"`
+	ActiveSwitchHandoffs []json.RawMessage `json:"active_switch_handoffs"`
+	PausingTasks         []json.RawMessage `json:"pausing_tasks"`
+	ActiveRelayTransfers []json.RawMessage `json:"active_relay_transfers"`
+	UnsettledGddIntents  []json.RawMessage `json:"unsettled_gdd_intents"`
+	UnsettledPrReviews   []json.RawMessage `json:"unsettled_pr_reviews"`
+}
+
+// ControlInventory mirrors Control's authoritative `CutoverAffectedFleetInventory`.
+type ControlInventory struct {
+	Drain          DrainStatus        `json:"drain"`
+	DrainID        string             `json:"drain_id"`
+	DrainEpoch     int64              `json:"drain_epoch"`
+	Revision       string             `json:"revision"`
+	ControlDrained bool               `json:"control_drained"`
+	InstanceCount  int64              `json:"instance_count"`
+	Instances      []AffectedInstance `json:"instances"`
+	Residuals      ControlResiduals   `json:"residuals"`
+}
+
+// PriorReadinessReceipt binds a previously passed gate verdict so a pre-cutover
+// re-verification can fail closed whenever Control revision or any daemon DB
+// fingerprint changes between readiness and cutover.
+type PriorReadinessReceipt struct {
+	DrainID            string            `json:"drain_id"`
+	DrainEpoch         int64             `json:"drain_epoch"`
+	InventoryRevision  string            `json:"inventory_revision"`
+	DaemonFingerprints map[string]string `json:"daemon_fingerprints"`
+	VerdictDigest      string            `json:"verdict_digest"`
+}
+
+// GateVerdict is the machine-readable output of `symmetryd cutover gate`.
+type GateVerdict struct {
+	SchemaVersion      string            `json:"schema_version"`
+	EvaluatedAt        string            `json:"evaluated_at"`
+	Passed             bool              `json:"passed"`
+	DrainID            string            `json:"drain_id"`
+	DrainEpoch         int64             `json:"drain_epoch"`
+	InventoryRevision  string            `json:"inventory_revision"`
+	ExpectedCount      int               `json:"expected_count"`
+	AttestedCount      int               `json:"attested_count"`
+	MissingInstances   []string          `json:"missing_instances"`
+	UnknownInstances   []string          `json:"unknown_instances"`
+	DaemonFingerprints map[string]string `json:"daemon_fingerprints"`
+	Blockers           []Blocker         `json:"blockers"`
+	VerdictDigest      string            `json:"verdict_digest"`
+}
+
+// GateOptions configures one fail-closed fleet cutover evaluation.
+type GateOptions struct {
+	Inventory          *ControlInventory
+	Attestations       []Attestation
+	ExpectedControlURL string
+	PriorVerdict       *GateVerdict
+	// LiveReverify re-runs read-only Attest against every attestation's recorded
+	// StatePath (used on local/shared-host rehearsals or when verifying live hosts)
+	// and fails closed if resident serve restarted or DB state/WAL changed since
+	// the attestation was produced.
+	LiveReverify bool
+	Now          func() time.Time
+}
+
+// EvaluateGate verifies Control's active drain and authoritative fleet inventory
+// against every supplied daemon attestation and optional prior readiness verdict.
+func EvaluateGate(ctx context.Context, opts GateOptions) *GateVerdict {
+	nowFn := opts.Now
+	if nowFn == nil {
+		nowFn = func() time.Time { return time.Now().UTC() }
+	}
+	verdict := &GateVerdict{
+		SchemaVersion:      GateVerdictSchemaVersion,
+		EvaluatedAt:        nowFn().UTC().Format(time.RFC3339Nano),
+		MissingInstances:   []string{},
+		UnknownInstances:   []string{},
+		DaemonFingerprints: map[string]string{},
+		Blockers:           []Blocker{},
+	}
+
+	inv := opts.Inventory
+	if inv == nil {
+		verdict.addBlocker("inventory_missing", "Control inventory is required", "")
+		verdict.finalize()
+		return verdict
+	}
+	verdict.DrainID = strings.TrimSpace(inv.DrainID)
+	verdict.DrainEpoch = inv.DrainEpoch
+	verdict.InventoryRevision = strings.TrimSpace(inv.Revision)
+	verdict.ExpectedCount = len(inv.Instances)
+
+	// 1. Verify active Control drain epoch and revision integrity.
+	if inv.Drain.State != "draining" {
+		verdict.addBlocker("control_drain_inactive", fmt.Sprintf("Control drain state is %q, expected \"draining\"", inv.Drain.State), "")
+	}
+	if !uuidPattern.MatchString(verdict.DrainID) {
+		verdict.addBlocker("invalid_drain_id", fmt.Sprintf("Control inventory drain_id %q is invalid", verdict.DrainID), "")
+	}
+	if inv.Drain.DrainID == nil || strings.TrimSpace(*inv.Drain.DrainID) != verdict.DrainID {
+		verdict.addBlocker("drain_id_mismatch", "Control inventory drain.drain_id does not match top-level drain_id", "")
+	}
+	if inv.DrainEpoch < 1 || inv.Drain.DrainEpoch != inv.DrainEpoch {
+		verdict.addBlocker("invalid_drain_epoch", fmt.Sprintf("Control inventory drain_epoch=%d inconsistent with drain.drain_epoch=%d", inv.DrainEpoch, inv.Drain.DrainEpoch), "")
+	}
+	if len(verdict.InventoryRevision) != 64 {
+		verdict.addBlocker("invalid_inventory_revision", "Control inventory revision must be a 64-hex SHA-256 digest", "")
+	}
+	if int64(len(inv.Instances)) != inv.InstanceCount {
+		verdict.addBlocker("inventory_count_mismatch", fmt.Sprintf("Control inventory instance_count=%d does not match instances length=%d", inv.InstanceCount, len(inv.Instances)), "")
+	}
+
+	// 2. Verify zero Control-side residuals (independent of control_drained boolean).
+	residualCounts := []struct {
+		name  string
+		count int
+	}{
+		{"worktree_claims", len(inv.Residuals.WorktreeClaims)},
+		{"active_runs", len(inv.Residuals.ActiveRuns)},
+		{"active_switch_handoffs", len(inv.Residuals.ActiveSwitchHandoffs)},
+		{"pausing_tasks", len(inv.Residuals.PausingTasks)},
+		{"active_relay_transfers", len(inv.Residuals.ActiveRelayTransfers)},
+		{"unsettled_gdd_intents", len(inv.Residuals.UnsettledGddIntents)},
+		{"unsettled_pr_reviews", len(inv.Residuals.UnsettledPrReviews)},
+	}
+	anyResidual := false
+	for _, entry := range residualCounts {
+		if entry.count > 0 {
+			anyResidual = true
+			verdict.addBlocker(
+				"control_residual_"+entry.name,
+				fmt.Sprintf("Control reports %d active %s residual(s)", entry.count, entry.name),
+				"",
+			)
+		}
+	}
+	if !inv.ControlDrained && !anyResidual {
+		verdict.addBlocker("control_not_drained", "Control inventory reported control_drained=false", "")
+	}
+
+	// 3. Index authoritative inventory instances.
+	expectedByID := make(map[string]AffectedInstance, len(inv.Instances))
+	for _, inst := range inv.Instances {
+		id := strings.TrimSpace(inst.InstanceID)
+		if id == "" {
+			verdict.addBlocker("inventory_invalid_instance", "Control inventory contains an instance with empty instance_id", "")
+			continue
+		}
+		if _, dup := expectedByID[id]; dup {
+			verdict.addBlocker("inventory_duplicate_instance", fmt.Sprintf("Control inventory lists duplicate instance %s", id), id)
+			continue
+		}
+		expectedByID[id] = inst
+	}
+
+	// 4. Validate every supplied attestation fail-closed.
+	expectedControl := normalizeControlURL(opts.ExpectedControlURL)
+	attestedByID := make(map[string]Attestation, len(opts.Attestations))
+	for idx, att := range opts.Attestations {
+		instID := strings.TrimSpace(att.InstanceID)
+		label := instID
+		if label == "" {
+			label = fmt.Sprintf("attestation[%d]", idx)
+		}
+
+		if att.SchemaVersion != AttestationSchemaVersion {
+			verdict.addBlocker("attestation_schema_invalid", fmt.Sprintf("%s has unsupported schema_version %q", label, att.SchemaVersion), instID)
+			continue
+		}
+		if !VerifyAttestationDigest(att) {
+			verdict.addBlocker("attestation_tampered", fmt.Sprintf("%s failed attestation_digest or db_metadata.fingerprint verification", label), instID)
+			continue
+		}
+		if instID == "" {
+			verdict.addBlocker("unknown_instance", fmt.Sprintf("%s has empty instance_id", label), "")
+			continue
+		}
+		if _, known := expectedByID[instID]; !known {
+			verdict.UnknownInstances = append(verdict.UnknownInstances, instID)
+			verdict.addBlocker("unknown_instance", fmt.Sprintf("attestation for %s is not present in Control authoritative inventory", instID), instID)
+			continue
+		}
+		if _, dup := attestedByID[instID]; dup {
+			verdict.addBlocker("duplicate_attestation", fmt.Sprintf("multiple attestations supplied for instance %s", instID), instID)
+			continue
+		}
+		attestedByID[instID] = att
+
+		if strings.TrimSpace(att.DrainID) != verdict.DrainID {
+			verdict.addBlocker(
+				"stale_attestation_drain_id",
+				fmt.Sprintf("instance %s attestation drain_id=%q does not match active Control drain_id=%q", instID, att.DrainID, verdict.DrainID),
+				instID,
+			)
+		}
+		if expectedControl != "" && normalizeControlURL(att.ControlURL) != expectedControl {
+			verdict.addBlocker(
+				"control_url_mismatch",
+				fmt.Sprintf("instance %s enrolled control_url=%q does not match expected %q", instID, att.ControlURL, opts.ExpectedControlURL),
+				instID,
+			)
+		}
+		computedScope := state.EnrollmentScope(att.ControlURL, instID)
+		if !att.ScopeVerified || att.StoredScope == "" || att.StoredScope != computedScope || att.ExpectedScope != computedScope {
+			verdict.addBlocker(
+				"wrong_enrollment_scope",
+				fmt.Sprintf("instance %s failed enrollment scope verification (stored=%q expected=%q)", instID, att.StoredScope, computedScope),
+				instID,
+			)
+		}
+		if !att.ResidentStopped {
+			verdict.addBlocker("resident_serve_running", fmt.Sprintf("instance %s resident serve was not stopped at attestation", instID), instID)
+		}
+		if att.Counts.UnacknowledgedReleases > 0 {
+			verdict.addBlocker("pending_worktree_releases", fmt.Sprintf("instance %s has %d unacknowledged worktree_releases", instID, att.Counts.UnacknowledgedReleases), instID)
+		}
+		if att.Counts.EvidencePendingReleases > 0 {
+			verdict.addBlocker("evidence_pending_worktree_releases", fmt.Sprintf("instance %s has %d evidence-pending worktree_releases", instID, att.Counts.EvidencePendingReleases), instID)
+		}
+		if att.Counts.LocalWorktreeLocks > 0 {
+			verdict.addBlocker("local_worktree_locks_present", fmt.Sprintf("instance %s has %d local_worktree_locks", instID, att.Counts.LocalWorktreeLocks), instID)
+		}
+		if att.Counts.UnacknowledgedOutbox > 0 {
+			verdict.addBlocker("pending_outbox_effects", fmt.Sprintf("instance %s has %d unacknowledged outbox entries", instID, att.Counts.UnacknowledgedOutbox), instID)
+		}
+		if !att.Passed || len(att.Blockers) > 0 {
+			for _, b := range att.Blockers {
+				verdict.addBlocker("daemon_"+b.Code, fmt.Sprintf("instance %s: %s", instID, b.Detail), instID)
+			}
+			if len(att.Blockers) == 0 {
+				verdict.addBlocker("daemon_attestation_failed", fmt.Sprintf("instance %s attestation passed=false", instID), instID)
+			}
+		}
+
+		// Optional live re-verification against the recorded local state.db catches
+		// any daemon restart or SQLite/WAL write after the attestation was written.
+		if opts.LiveReverify {
+			live, err := Attest(ctx, AttestOptions{
+				StatePath:          att.StatePath,
+				DrainID:            verdict.DrainID,
+				ExpectedControlURL: opts.ExpectedControlURL,
+				Now:                nowFn,
+			})
+			if err != nil {
+				verdict.addBlocker("live_reverify_error", fmt.Sprintf("instance %s live re-attestation failed: %v", instID, err), instID)
+			} else {
+				if !live.Passed {
+					for _, b := range live.Blockers {
+						verdict.addBlocker("post_attestation_"+b.Code, fmt.Sprintf("instance %s changed after attestation: %s", instID, b.Detail), instID)
+					}
+				}
+				if live.DBMetadata.Fingerprint != att.DBMetadata.Fingerprint {
+					verdict.addBlocker(
+						"post_attestation_state_changed",
+						fmt.Sprintf("instance %s DB metadata fingerprint changed after attestation (%s -> %s)", instID, att.DBMetadata.Fingerprint, live.DBMetadata.Fingerprint),
+						instID,
+					)
+				}
+			}
+		}
+
+		verdict.DaemonFingerprints[instID] = att.DBMetadata.Fingerprint
+	}
+
+	// 5. Require 100% coverage of every instance in Control's authoritative inventory.
+	for id := range expectedByID {
+		if _, ok := attestedByID[id]; !ok {
+			verdict.MissingInstances = append(verdict.MissingInstances, id)
+			verdict.addBlocker("missing_instance_attestation", fmt.Sprintf("no attestation supplied for inventory instance %s", id), id)
+		}
+	}
+	verdict.AttestedCount = len(attestedByID)
+
+	// 6. Optional prior readiness verdict invalidation check: if Control revision,
+	// drain epoch, drain_id, inventory set, or ANY daemon DB fingerprint changed
+	// between readiness and cutover, invalidate the prior verdict fail-closed.
+	if opts.PriorVerdict != nil {
+		validatePriorVerdict(verdict, opts.PriorVerdict)
+	}
+
+	verdict.finalize()
+	return verdict
+}
+
+func validatePriorVerdict(current, prior *GateVerdict) {
+	if !VerifyGateVerdictDigest(*prior) {
+		current.addBlocker("prior_verdict_tampered", "prior readiness verdict failed digest verification", "")
+		return
+	}
+	if !prior.Passed {
+		current.addBlocker("prior_verdict_not_passed", "prior readiness verdict did not pass", "")
+	}
+	if prior.DrainID != current.DrainID || prior.DrainEpoch != current.DrainEpoch {
+		current.addBlocker(
+			"prior_verdict_drain_changed",
+			fmt.Sprintf("Control drain changed since prior readiness verdict (drain_id %s/epoch %d -> %s/epoch %d)", prior.DrainID, prior.DrainEpoch, current.DrainID, current.DrainEpoch),
+			"",
+		)
+	}
+	if prior.InventoryRevision != current.InventoryRevision {
+		current.addBlocker(
+			"prior_verdict_control_revision_changed",
+			fmt.Sprintf("Control inventory revision changed since prior readiness verdict (%s -> %s)", prior.InventoryRevision, current.InventoryRevision),
+			"",
+		)
+	}
+	if len(prior.DaemonFingerprints) != len(current.DaemonFingerprints) {
+		current.addBlocker(
+			"prior_verdict_fleet_changed",
+			fmt.Sprintf("attested fleet size changed since prior readiness verdict (%d -> %d)", len(prior.DaemonFingerprints), len(current.DaemonFingerprints)),
+			"",
+		)
+	}
+	for id, oldFP := range prior.DaemonFingerprints {
+		newFP, ok := current.DaemonFingerprints[id]
+		if !ok {
+			current.addBlocker("prior_verdict_instance_missing", fmt.Sprintf("previously attested instance %s missing at cutover", id), id)
+			continue
+		}
+		if newFP != oldFP {
+			current.addBlocker(
+				"prior_verdict_daemon_state_changed",
+				fmt.Sprintf("instance %s DB state fingerprint changed since prior readiness verdict (%s -> %s)", id, oldFP, newFP),
+				id,
+			)
+		}
+	}
+}
+
+func (v *GateVerdict) addBlocker(code, detail, instanceID string) {
+	v.Blockers = append(v.Blockers, Blocker{
+		Code:       code,
+		Detail:     detail,
+		InstanceID: instanceID,
+	})
+}
+
+func (v *GateVerdict) finalize() {
+	sort.Strings(v.MissingInstances)
+	sort.Strings(v.UnknownInstances)
+	sort.SliceStable(v.Blockers, func(i, j int) bool {
+		if v.Blockers[i].Code != v.Blockers[j].Code {
+			return v.Blockers[i].Code < v.Blockers[j].Code
+		}
+		if v.Blockers[i].InstanceID != v.Blockers[j].InstanceID {
+			return v.Blockers[i].InstanceID < v.Blockers[j].InstanceID
+		}
+		return v.Blockers[i].Detail < v.Blockers[j].Detail
+	})
+	v.Passed = len(v.Blockers) == 0 &&
+		len(v.MissingInstances) == 0 &&
+		len(v.UnknownInstances) == 0 &&
+		v.AttestedCount == v.ExpectedCount
+	v.VerdictDigest = computeGateVerdictDigest(*v)
+}
+
+func computeGateVerdictDigest(v GateVerdict) string {
+	copyV := v
+	copyV.VerdictDigest = ""
+	raw, _ := json.Marshal(copyV)
+	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:])
+}
+
+// VerifyGateVerdictDigest checks that a gate verdict JSON payload has not been altered.
+func VerifyGateVerdictDigest(v GateVerdict) bool {
+	if v.VerdictDigest == "" || v.SchemaVersion != GateVerdictSchemaVersion {
+		return false
+	}
+	return computeGateVerdictDigest(v) == v.VerdictDigest
+}
+
+// LoadInventoryFile decodes a Control `/api/v2/cutover/inventory` JSON file.
+func LoadInventoryFile(path string) (*ControlInventory, error) {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("read inventory file %s: %w", path, err)
+	}
+	var inv ControlInventory
+	if err := json.Unmarshal(raw, &inv); err != nil {
+		return nil, fmt.Errorf("decode inventory file %s: %w", path, err)
+	}
+	return &inv, nil
+}
+
+// LoadAttestations loads JSON attestation files from explicit paths and/or a directory.
+func LoadAttestations(paths []string, dir string) ([]Attestation, error) {
+	files := append([]string(nil), paths...)
+	if strings.TrimSpace(dir) != "" {
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			return nil, fmt.Errorf("read attestations dir %s: %w", dir, err)
+		}
+		for _, entry := range entries {
+			if entry.IsDir() || !strings.HasSuffix(strings.ToLower(entry.Name()), ".json") {
+				continue
+			}
+			files = append(files, filepath.Join(dir, entry.Name()))
+		}
+	}
+	sort.Strings(files)
+	result := make([]Attestation, 0, len(files))
+	for _, file := range files {
+		raw, err := os.ReadFile(file)
+		if err != nil {
+			return nil, fmt.Errorf("read attestation %s: %w", file, err)
+		}
+		var att Attestation
+		if err := json.Unmarshal(raw, &att); err != nil {
+			return nil, fmt.Errorf("decode attestation %s: %w", file, err)
+		}
+		result = append(result, att)
+	}
+	return result, nil
+}
+
+// LoadGateVerdictFile decodes a prior `GateVerdict` JSON file for pre-cutover re-verification.
+func LoadGateVerdictFile(path string) (*GateVerdict, error) {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("read prior verdict %s: %w", path, err)
+	}
+	var verdict GateVerdict
+	if err := json.Unmarshal(raw, &verdict); err != nil {
+		return nil, fmt.Errorf("decode prior verdict %s: %w", path, err)
+	}
+	return &verdict, nil
+}

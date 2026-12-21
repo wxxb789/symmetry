@@ -80,6 +80,8 @@ func run(args []string, stdout, stderr io.Writer) error {
 		return runEnroll(ctx, args[1:], stdout)
 	case "recover":
 		return runRecover(ctx, args[1:], stdout)
+	case "cutover":
+		return runCutover(ctx, args[1:], stdout)
 	case "probe":
 		return runProbe(ctx, args[1:], stdout)
 	case "help", "--help", "-h":
@@ -434,6 +436,8 @@ func printUsage(writer io.Writer) {
 Usage:
   symmetryd enroll [--re-enroll] [--instance-id ID] [--automation] [--hostname NAME] [--control URL] [--state PATH]
   symmetryd recover [--control URL] [--state PATH] [--config FILE] [--roots PATHS] [--repo slug=url[|root]]
+  symmetryd cutover attest --drain-id UUID [--state PATH] [--control URL] [--out FILE]
+  symmetryd cutover gate --inventory FILE [--attestation FILE]... [--attestations-dir DIR] [--control URL] [--prior-verdict FILE] [--live-reverify] [--out FILE]
   symmetryd collect [--once] [--roots PATHS] [--repo slug=url[|root]] [--config FILE] [--interval 30s]
   symmetryd mcp-proxy [--state PATH] [--path /mcp/symmetry] [--token-ttl 3600]
   symmetryd status [--state PATH]
