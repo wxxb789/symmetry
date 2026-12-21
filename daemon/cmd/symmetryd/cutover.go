@@ -548,9 +548,32 @@ func emitCutoverJSON(payload any, outPath string, writeOutFile bool, guard outpu
 			_ = root.Remove(tmpBase)
 			return fmt.Errorf("close temp output for %s: %w", resolvedAfter, err)
 		}
-		if err := root.Rename(tmpBase, base); err != nil {
+		// Re-verify the opened root right before publication. When destination does
+		// not exist, publish with atomic no-clobber (`root.Link` + remove temp) so a
+		// file moved into the slot concurrently cannot be overwritten; when an
+		// existing non-protected regular file is explicitly being refreshed, publish
+		// via `root.Rename` after verifying it is not a symlink or protected path.
+		if err := verifyOpenedRootSafe(root, base, resolvedAfter, guard); err != nil {
 			_ = root.Remove(tmpBase)
-			return fmt.Errorf("rename output %s: %w", resolvedAfter, err)
+			return err
+		}
+		if linfo, lerr := root.Lstat(base); os.IsNotExist(lerr) {
+			if err := root.Link(tmpBase, base); err != nil {
+				_ = root.Remove(tmpBase)
+				return fmt.Errorf("publish output %s without clobber: %w", resolvedAfter, err)
+			}
+			_ = root.Remove(tmpBase)
+		} else if lerr != nil {
+			_ = root.Remove(tmpBase)
+			return fmt.Errorf("stat destination %s: %w", resolvedAfter, lerr)
+		} else if linfo.Mode()&os.ModeSymlink != 0 {
+			_ = root.Remove(tmpBase)
+			return fmt.Errorf("--out %q refuses to write through symlink", resolvedAfter)
+		} else {
+			if err := root.Rename(tmpBase, base); err != nil {
+				_ = root.Remove(tmpBase)
+				return fmt.Errorf("rename output %s: %w", resolvedAfter, err)
+			}
 		}
 	}
 	_, err = stdout.Write(encoded)
@@ -576,26 +599,30 @@ func verifyOpenedRootSafe(root *os.Root, base, displayOut string, guard outputGu
 	if err != nil {
 		return fmt.Errorf("stat opened output directory for %s: %w", displayOut, err)
 	}
-	// Collect the opened directory's own handle identity AND walk its actual
-	// ancestor chain directly from `root.Name()` resolved via EvalSymlinks,
-	// refusing if `root` itself or ANY protected directory (captured or live)
-	// contains `dirInfo` as a subdirectory.
+	// Fail closed: require `filepath.EvalSymlinks(root.Name())` to succeed and
+	// match `root.Stat(".")` by `os.SameFile` so an unverified, vanished, or
+	// redirected directory handle can never publish output.
 	ancestors := []os.FileInfo{dirInfo}
-	if realOpenedDir, evalErr := filepath.EvalSymlinks(root.Name()); evalErr == nil && realOpenedDir != "" {
-		if realInfo := handleStat(realOpenedDir); realInfo != nil && !os.SameFile(dirInfo, realInfo) {
-			return fmt.Errorf("--out %q opened directory identity diverged from resolved path %q", displayOut, realOpenedDir)
+	realOpenedDir, evalErr := filepath.EvalSymlinks(root.Name())
+	if evalErr != nil || realOpenedDir == "" {
+		return fmt.Errorf("--out %q cannot verify opened output directory ancestry: %w", displayOut, evalErr)
+	}
+	realInfo := handleStat(realOpenedDir)
+	if realInfo == nil || !os.SameFile(dirInfo, realInfo) {
+		return fmt.Errorf("--out %q opened directory identity diverged from resolved path %q", displayOut, realOpenedDir)
+	}
+	cur := filepath.Clean(realOpenedDir)
+	for {
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			break
 		}
-		cur := filepath.Clean(realOpenedDir)
-		for {
-			parent := filepath.Dir(cur)
-			if parent == cur {
-				break
-			}
-			if pInfo := handleStat(parent); pInfo != nil {
-				ancestors = append(ancestors, pInfo)
-			}
-			cur = parent
+		pInfo := handleStat(parent)
+		if pInfo == nil {
+			return fmt.Errorf("--out %q cannot verify ancestor directory %q", displayOut, parent)
 		}
+		ancestors = append(ancestors, pInfo)
+		cur = parent
 	}
 	// Check opened directory + every ancestor identity (dev/ino via os.SameFile)
 	// against both captured AND live protected directory identities so a directory
@@ -611,13 +638,25 @@ func verifyOpenedRootSafe(root *os.Root, base, displayOut string, guard outputGu
 			}
 		}
 		// Also refuse if `dirInfo` matches ANY existing subdirectory inside the protected dir.
+		// Fail closed if the protected tree cannot be walked cleanly.
 		if d.canon != "" {
+			walkRoot := d.canon
+			if liveReal, rerr := filepath.EvalSymlinks(d.raw); rerr == nil && liveReal != "" {
+				walkRoot = liveReal
+			}
 			var matchedSubdir bool
-			_ = filepath.WalkDir(d.canon, func(sub string, entry os.DirEntry, walkErr error) error {
-				if walkErr != nil || !entry.IsDir() {
+			walkErr := filepath.WalkDir(walkRoot, func(sub string, entry os.DirEntry, err error) error {
+				if err != nil {
+					return err
+				}
+				if !entry.IsDir() {
 					return nil
 				}
-				if subInfo := handleStat(sub); subInfo != nil && os.SameFile(dirInfo, subInfo) {
+				subInfo := handleStat(sub)
+				if subInfo == nil {
+					return fmt.Errorf("cannot stat protected directory %q", sub)
+				}
+				if os.SameFile(dirInfo, subInfo) {
 					matchedSubdir = true
 					return filepath.SkipAll
 				}
@@ -625,6 +664,9 @@ func verifyOpenedRootSafe(root *os.Root, base, displayOut string, guard outputGu
 			})
 			if matchedSubdir {
 				return fmt.Errorf("--out %q opened subdirectory inside protected directory %q", displayOut, d.raw)
+			}
+			if walkErr != nil {
+				return fmt.Errorf("--out %q cannot verify protected directory tree %q: %w", displayOut, d.raw, walkErr)
 			}
 		}
 	}
