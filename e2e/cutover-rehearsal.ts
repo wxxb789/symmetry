@@ -36,7 +36,7 @@ import {
   seedOperatorAndFixtureData,
   type DaemonSpec,
 } from "./cutover-rehearsal-infra.ts";
-import { runChecked, runCommand, type CommandOptions } from "./docker.ts";
+import { runChecked, runCommand, startCommand, type CommandOptions } from "./docker.ts";
 import { pollUntil } from "./poll.ts";
 import { resolvePorts } from "./ports.ts";
 
@@ -285,6 +285,38 @@ async function main(): Promise<void> {
     });
     check(blockedSwitch.status === 409 && blockedSwitch.json["error"] === "cutover_drain_active", `switch not blocked: ${blockedSwitch.text}`);
 
+    // Also verify real `symmetryd enroll` (with real mock-Entra device-code approval) is blocked
+    // with `cutover_drain_active` after Control restart.
+    logStep("verifying instance enrollment is blocked during active drain after Control restart");
+    await topo.mock.setPersona("alice");
+    const blockedEnrollDir = join(tempRoot, "blocked-enroll");
+    mkdirSync(blockedEnrollDir, { recursive: true });
+    const enrollProc = startCommand(
+      "docker",
+      [
+        "run", "--rm",
+        "--network", `container:${topo.controlContainer}`,
+        "--user", "0:0",
+        "-v", `${blockedEnrollDir}:/var/lib/symmetry`,
+        "-v", `${topo.certDir}:/e2e-certs:ro`,
+        "-e", "XDG_STATE_HOME=/var/lib/symmetry",
+        "-e", "SYMMETRY_STATE_DB=/var/lib/symmetry/state.db",
+        "-e", "SYMMETRY_ALLOW_PLAINTEXT_FILE_STORE=1",
+        "-e", "SSL_CERT_FILE=/e2e-certs/ca-certificates.crt",
+        "--entrypoint", "symmetryd",
+        LEGACY_DAEMON_IMAGE,
+        "enroll", "--control", CONTAINER_CONTROL_URL, "--hostname", "blocked-during-drain",
+      ],
+      { timeoutMs: 60_000 },
+    );
+    await topo.mock.waitForPendingDeviceCode(30_000);
+    await topo.mock.approveDeviceCode("alice");
+    const enrollResult = await enrollProc.wait();
+    check(
+      enrollResult.code !== 0 && `${enrollResult.stdout}\n${enrollResult.stderr}`.includes("cutover_drain_active"),
+      `expected enrollment blocked with cutover_drain_active, got code=${String(enrollResult.code)} out=${enrollResult.stdout} err=${enrollResult.stderr}`,
+    );
+
     // =========================================================================
     // STAGE 3: Negative controls, safe drain, attestation & cutover gate
     // =========================================================================
@@ -520,8 +552,8 @@ async function main(): Promise<void> {
       await runCommand("docker", ["stop", "-t", "15", d2.containerName], { timeoutMs: 30_000 });
       await runCommand("docker", ["rm", "-f", d2.containerName], { timeoutMs: 15_000 });
     }
-    // Even after d2 stops cleanly again, the restart changed resident lock mtime / DB state so
-    // re-verifying against the earlier readiness verdict MUST fail closed!
+    // Even after d2 stops cleanly again, `serve` incremented `meta.serve_boot_generation`
+    // (changing DBMetadata.Fingerprint), so re-verifying against the earlier readiness verdict MUST fail closed!
     const invalidatedAfterRestart = await runCommand(bridgeBin, [
       "cutover", "gate",
       "--inventory", invFile,
@@ -549,6 +581,12 @@ async function main(): Promise<void> {
       "--out", join(tempRoot, "verdict-final.json"),
     ], { timeoutMs: 30_000 });
 
+    // Note on Stage 4 drain exit sequencing:
+    // In production, the merged envelope release includes both `0035a`+`0035b` cutover routes and `0033c`
+    // WriterLock hardening, so runbook Step 4 exits drain AFTER booting the envelope image.
+    // Here, frozen draft PR #444 (`4c1f521f`) predates `0035a` and must remain strictly untouched, so it
+    // has no `/api/v2/cutover/drain/exit` route; we exit drain cleanly on the bridge immediately before
+    // swapping Control to the isolated #444 candidate on the same PostgreSQL 18 database.
     const exitResp = await httpJson(`${topo.controlOrigin}/api/v2/cutover/drain/exit`, {
       method: "POST",
       headers: opHeaders(op, topo.controlOrigin, true),

@@ -58,17 +58,6 @@ type ControlInventory struct {
 	Residuals      ControlResiduals   `json:"residuals"`
 }
 
-// PriorReadinessReceipt binds a previously passed gate verdict so a pre-cutover
-// re-verification can fail closed whenever Control revision or any daemon DB
-// fingerprint changes between readiness and cutover.
-type PriorReadinessReceipt struct {
-	DrainID            string            `json:"drain_id"`
-	DrainEpoch         int64             `json:"drain_epoch"`
-	InventoryRevision  string            `json:"inventory_revision"`
-	DaemonFingerprints map[string]string `json:"daemon_fingerprints"`
-	VerdictDigest      string            `json:"verdict_digest"`
-}
-
 // GateVerdict is the machine-readable output of `symmetryd cutover gate`.
 type GateVerdict struct {
 	SchemaVersion      string            `json:"schema_version"`
@@ -140,7 +129,10 @@ func EvaluateGate(ctx context.Context, opts GateOptions) *GateVerdict {
 	if inv.DrainEpoch < 1 || inv.Drain.DrainEpoch != inv.DrainEpoch {
 		verdict.addBlocker("invalid_drain_epoch", fmt.Sprintf("Control inventory drain_epoch=%d inconsistent with drain.drain_epoch=%d", inv.DrainEpoch, inv.Drain.DrainEpoch), "")
 	}
-	if len(verdict.InventoryRevision) != 64 {
+	if inv.Drain.StateVersion < 1 {
+		verdict.addBlocker("invalid_drain_state_version", fmt.Sprintf("Control inventory drain.state_version=%d must be >= 1", inv.Drain.StateVersion), "")
+	}
+	if len(verdict.InventoryRevision) != 64 || !isHexString(verdict.InventoryRevision) {
 		verdict.addBlocker("invalid_inventory_revision", "Control inventory revision must be a 64-hex SHA-256 digest", "")
 	}
 	if int64(len(inv.Instances)) != inv.InstanceCount {
@@ -272,19 +264,41 @@ func EvaluateGate(ctx context.Context, opts GateOptions) *GateVerdict {
 		// Optional live re-verification against the recorded local state.db catches
 		// any daemon restart or SQLite/WAL write after the attestation was written.
 		if opts.LiveReverify {
+			expectedLiveControl := opts.ExpectedControlURL
+			if strings.TrimSpace(expectedLiveControl) == "" {
+				expectedLiveControl = att.ControlURL
+			}
 			live, err := Attest(ctx, AttestOptions{
 				StatePath:          att.StatePath,
 				DrainID:            verdict.DrainID,
-				ExpectedControlURL: opts.ExpectedControlURL,
+				ExpectedControlURL: expectedLiveControl,
 				Now:                nowFn,
 			})
 			if err != nil {
 				verdict.addBlocker("live_reverify_error", fmt.Sprintf("instance %s live re-attestation failed: %v", instID, err), instID)
 			} else {
 				if !live.Passed {
-					for _, b := range live.Blockers {
-						verdict.addBlocker("post_attestation_"+b.Code, fmt.Sprintf("instance %s changed after attestation: %s", instID, b.Detail), instID)
+					if len(live.Blockers) == 0 {
+						verdict.addBlocker("post_attestation_failed", fmt.Sprintf("instance %s live re-attestation returned passed=false", instID), instID)
+					} else {
+						for _, b := range live.Blockers {
+							verdict.addBlocker("post_attestation_"+b.Code, fmt.Sprintf("instance %s changed after attestation: %s", instID, b.Detail), instID)
+						}
 					}
+				}
+				if strings.TrimSpace(live.InstanceID) != instID {
+					verdict.addBlocker(
+						"post_attestation_instance_changed",
+						fmt.Sprintf("instance %s live re-attestation observed different instance_id %q", instID, live.InstanceID),
+						instID,
+					)
+				}
+				if normalizeControlURL(live.ControlURL) != normalizeControlURL(att.ControlURL) {
+					verdict.addBlocker(
+						"post_attestation_control_url_changed",
+						fmt.Sprintf("instance %s live re-attestation observed control_url %q (was %q)", instID, live.ControlURL, att.ControlURL),
+						instID,
+					)
 				}
 				if live.DBMetadata.Fingerprint != att.DBMetadata.Fingerprint {
 					verdict.addBlocker(
@@ -405,6 +419,11 @@ func VerifyGateVerdictDigest(v GateVerdict) bool {
 		return false
 	}
 	return computeGateVerdictDigest(v) == v.VerdictDigest
+}
+
+func isHexString(s string) bool {
+	_, err := hex.DecodeString(s)
+	return err == nil
 }
 
 // LoadInventoryFile decodes a Control `/api/v2/cutover/inventory` JSON file.

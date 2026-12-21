@@ -137,4 +137,16 @@ func TestCutoverCLIAttestAndGateRoundTrip(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "prior_verdict_control_revision_changed") {
 		t.Fatalf("expected prior_verdict_control_revision_changed failure, got err=%v stdout=%s", err, stdout.String())
 	}
+
+	// Stray positional arguments must fail closed instead of silently dropping trailing flags.
+	stdout.Reset()
+	err = run([]string{"cutover", "attest", "--drain-id", drainID, "--state", dbPath, "stray-arg"}, &stdout, &stderr)
+	if err == nil || !strings.Contains(err.Error(), "positional arguments") {
+		t.Fatalf("expected positional argument rejection for attest, got %v", err)
+	}
+	stdout.Reset()
+	err = run([]string{"cutover", "gate", "--inventory", invFile, "stray-arg", "--live-reverify"}, &stdout, &stderr)
+	if err == nil || !strings.Contains(err.Error(), "positional arguments") {
+		t.Fatalf("expected positional argument rejection for gate, got %v", err)
+	}
 }

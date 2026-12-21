@@ -18,7 +18,7 @@ defmodule SymmetryControl.CutoverRunbookSqlTest do
       |> Enum.map(&String.trim/1)
       |> Enum.reject(&(&1 == ""))
 
-    assert length(statements) == 5
+    assert length(statements) == 8
 
     for stmt <- statements do
       assert {:ok, %Postgrex.Result{}} = Repo.query(stmt, [])

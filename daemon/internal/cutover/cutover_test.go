@@ -229,6 +229,42 @@ VALUES (?, ?, 'sess-wal', 'launch-wal', 'rcpt-wal', ?, 1, 0, 'windows_job_object
 	if att.Counts.UnacknowledgedReleases != 1 || !hasBlocker(att.Blockers, "pending_worktree_releases") {
 		t.Fatalf("expected pending_worktree_releases count=1, got counts=%+v blockers=%+v", att.Counts, att.Blockers)
 	}
+
+	// Also verify WAL-without-SHM (e.g. crash/backup copy) and corrupt/stale-SHM:
+	// Attest MUST still observe committed WAL frames without mutating real files.
+	_ = os.Remove(snapDB + "-shm")
+	beforeNoShm := snapshotDBFiles(t, snapDB)
+	attNoShm, err := Attest(context.Background(), AttestOptions{
+		StatePath:          snapDB,
+		DrainID:            testDrainID1,
+		ExpectedControlURL: testControlURL,
+	})
+	if err != nil {
+		t.Fatalf("attest WAL without shm: %v", err)
+	}
+	assertDBUnmodified(t, snapDB, beforeNoShm)
+	if _, err := os.Stat(snapDB + "-shm"); !os.IsNotExist(err) {
+		t.Fatalf("read-only attestation created -shm file in real daemon directory")
+	}
+	if attNoShm.Passed || attNoShm.Counts.UnacknowledgedReleases != 1 || !hasBlocker(attNoShm.Blockers, "pending_worktree_releases") {
+		t.Fatalf("WAL without -shm must still detect pending_worktree_releases, got counts=%+v blockers=%+v", attNoShm.Counts, attNoShm.Blockers)
+	}
+
+	// Plant a stale/truncated -shm on disk and confirm snapshot rebuild still reads -wal cleanly.
+	if err := os.WriteFile(snapDB+"-shm", make([]byte, 32), 0o600); err != nil {
+		t.Fatalf("write stale shm: %v", err)
+	}
+	attStaleShm, err := Attest(context.Background(), AttestOptions{
+		StatePath:          snapDB,
+		DrainID:            testDrainID1,
+		ExpectedControlURL: testControlURL,
+	})
+	if err != nil {
+		t.Fatalf("attest WAL with stale shm: %v", err)
+	}
+	if attStaleShm.Passed || attStaleShm.Counts.UnacknowledgedReleases != 1 || !hasBlocker(attStaleShm.Blockers, "pending_worktree_releases") {
+		t.Fatalf("WAL with stale -shm must still detect pending_worktree_releases, got counts=%+v blockers=%+v", attStaleShm.Counts, attStaleShm.Blockers)
+	}
 }
 
 func TestAttestNegativeControlsPreserveEvidenceWithoutMutation(t *testing.T) {
@@ -306,6 +342,69 @@ VALUES ('switch-1', 'switch_completion', X'7B7D', '2026-12-21T00:00:00Z', 1, NUL
 		assertDBUnmodified(t, dbPath, before)
 		if att.Passed || att.Counts.UnacknowledgedOutbox != 1 || !hasBlocker(att.Blockers, "pending_outbox_effects") {
 			t.Fatalf("unexpected result: passed=%v counts=%+v blockers=%+v", att.Passed, att.Counts, att.Blockers)
+		}
+	})
+
+	t.Run("empty_string_acknowledged_at_and_acked_at_fail_closed", func(t *testing.T) {
+		dbPath := seedCleanStateDB(t, t.TempDir(), testInstance1, testControlURL)
+		execSQL(t, dbPath, `
+INSERT INTO worktree_releases
+  (worktree_id, owner_run_id, owner_session_id, launch_id, receipt_id, os_mechanism, pid, proven_at, acknowledged_at, ready_for_release)
+VALUES ('`+testWorktreeID+`', '`+testRunID+`', 'sess-1', 'launch-1', 'rcpt-1', 'linux_process_group', 11, '2026-12-21T00:00:00Z', '', 1);
+INSERT INTO outbox (id, kind, payload, created_at, attempts, acked_at)
+VALUES ('switch-empty-ack', 'switch_completion', X'7B7D', '2026-12-21T00:00:00Z', 1, '');`)
+		before := snapshotDBFiles(t, dbPath)
+		att, err := Attest(ctx, AttestOptions{StatePath: dbPath, DrainID: testDrainID1})
+		if err != nil {
+			t.Fatalf("attest: %v", err)
+		}
+		assertDBUnmodified(t, dbPath, before)
+		if att.Passed || att.Counts.UnacknowledgedReleases != 1 || att.Counts.UnacknowledgedOutbox != 1 {
+			t.Fatalf("empty-string ack timestamps must fail closed: counts=%+v blockers=%+v", att.Counts, att.Blockers)
+		}
+	})
+
+	t.Run("legacy_minimal_schema_without_scope_or_optional_columns", func(t *testing.T) {
+		dbPath := filepath.Join(t.TempDir(), "legacy-state.db")
+		db, err := sql.Open("sqlite", sqlitecfg.DSN(dbPath))
+		if err != nil {
+			t.Fatalf("open legacy db: %v", err)
+		}
+		if _, err := db.Exec(`
+CREATE TABLE enrollment (
+  id INTEGER PRIMARY KEY CHECK (id = 1),
+  instance_id TEXT NOT NULL,
+  control_url TEXT NOT NULL
+);
+INSERT INTO enrollment (id, instance_id, control_url) VALUES (1, '` + testInstance1 + `', '` + testControlURL + `');
+CREATE TABLE worktree_releases (
+  worktree_id TEXT NOT NULL,
+  owner_run_id TEXT NOT NULL,
+  acknowledged_at TEXT
+);
+INSERT INTO worktree_releases (worktree_id, owner_run_id, acknowledged_at) VALUES ('` + testWorktreeID + `', '` + testRunID + `', NULL);
+CREATE TABLE local_worktree_locks (
+  worktree_id TEXT NOT NULL,
+  owner_run_id TEXT NOT NULL,
+  owner_session_id TEXT NOT NULL
+);
+INSERT INTO local_worktree_locks (worktree_id, owner_run_id, owner_session_id) VALUES ('` + testWorktreeID + `', '` + testRunID + `', 'legacy-sess');
+PRAGMA wal_checkpoint(TRUNCATE);`); err != nil {
+			t.Fatalf("seed legacy schema: %v", err)
+		}
+		_ = db.Close()
+
+		before := snapshotDBFiles(t, dbPath)
+		att, err := Attest(ctx, AttestOptions{StatePath: dbPath, DrainID: testDrainID1})
+		if err != nil {
+			t.Fatalf("attest legacy schema: %v", err)
+		}
+		assertDBUnmodified(t, dbPath, before)
+		if att.Passed ||
+			!hasBlocker(att.Blockers, "enrollment_scope_empty") ||
+			!hasBlocker(att.Blockers, "pending_worktree_releases") ||
+			!hasBlocker(att.Blockers, "local_worktree_locks_present") {
+			t.Fatalf("legacy schema must fail closed with scope+release+lock blockers without migration: %+v", att.Blockers)
 		}
 	})
 
@@ -552,6 +651,19 @@ func TestEvaluateGateCoverageNegativeControlsAndPostReadinessInvalidation(t *tes
 	})
 	if mutatedPrior.Passed || !hasBlocker(mutatedPrior.Blockers, "prior_verdict_daemon_state_changed") {
 		t.Fatalf("expected prior_verdict_daemon_state_changed, got %+v", mutatedPrior.Blockers)
+	}
+
+	// Non-hex revision and zero state_version fail gate closed.
+	badRevInv := makeInventory(testDrainID1, 1, "z", []string{testInstance1, testInstance2, testInstance3}, ControlResiduals{})
+	badRevInv.Drain.StateVersion = 0
+	badRevVerdict := EvaluateGate(ctx, GateOptions{
+		Inventory:    badRevInv,
+		Attestations: []Attestation{*att1, *att2, *att3},
+	})
+	if badRevVerdict.Passed ||
+		!hasBlocker(badRevVerdict.Blockers, "invalid_inventory_revision") ||
+		!hasBlocker(badRevVerdict.Blockers, "invalid_drain_state_version") {
+		t.Fatalf("expected invalid_inventory_revision & invalid_drain_state_version, got %+v", badRevVerdict.Blockers)
 	}
 }
 

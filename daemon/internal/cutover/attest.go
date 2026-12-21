@@ -82,7 +82,6 @@ type DBMetadata struct {
 	WALSizeBytes          int64  `json:"wal_size_bytes"`
 	WALSHA256             string `json:"wal_sha256,omitempty"`
 	JournalMode           string `json:"journal_mode,omitempty"`
-	DataVersion           int64  `json:"data_version"`
 	SchemaVersion         int64  `json:"schema_version"`
 	ChangeCounter         uint32 `json:"change_counter"`
 	ServeBootGeneration   string `json:"serve_boot_generation,omitempty"`
@@ -325,11 +324,13 @@ func copyFileReadOnly(src, dst string) error {
 }
 
 func inspectSQLiteReadOnly(ctx context.Context, absPath, expectedControlURL string, att *Attestation) {
-	// Copy state.db plus any existing -wal/-shm sidecars into an ephemeral 0700
-	// temp directory before opening SQLite in read-only mode. This guarantees zero
-	// filesystem side effects on the real daemon directory (never creating -wal/-shm
-	// files or touching mtime) while replaying committed-but-uncheckpointed WAL
-	// frames faithfully.
+	// Copy state.db and (if present) state.db-wal — deliberately NOT copying any
+	// potentially stale or absent host -shm file — into a private ephemeral 0700
+	// temp directory, then open the snapshot with query_only=ON. SQLite rebuilds
+	// the ephemeral -shm index cleanly from the actual -wal frames, guaranteeing:
+	// (1) zero filesystem side effects on the real daemon directory, and
+	// (2) faithful observation of committed-but-uncheckpointed WAL frames even
+	// when -shm is missing (crash/backup) or stale on disk.
 	snapDir, err := os.MkdirTemp("", "symmetry-cutover-ro-*")
 	if err != nil {
 		att.addBlocker("state_db_unreadable", fmt.Sprintf("create read-only snapshot dir: %v", err), "")
@@ -342,20 +343,18 @@ func inspectSQLiteReadOnly(ctx context.Context, absPath, expectedControlURL stri
 		att.addBlocker("state_db_unreadable", fmt.Sprintf("snapshot state.db for read-only inspection: %v", err), "")
 		return
 	}
-	for _, suffix := range []string{"-wal", "-shm"} {
-		src := absPath + suffix
-		if _, statErr := os.Stat(src); statErr == nil {
-			if err := copyFileReadOnly(src, snapPath+suffix); err != nil {
-				att.addBlocker("state_db_unreadable", fmt.Sprintf("snapshot state.db%s for read-only inspection: %v", suffix, err), "")
-				return
-			}
-		} else if !errors.Is(statErr, os.ErrNotExist) {
-			att.addBlocker("state_db_unreadable", fmt.Sprintf("stat state.db%s: %v", suffix, statErr), "")
+	walSrc := absPath + "-wal"
+	if _, statErr := os.Stat(walSrc); statErr == nil {
+		if err := copyFileReadOnly(walSrc, snapPath+"-wal"); err != nil {
+			att.addBlocker("state_db_unreadable", fmt.Sprintf("snapshot state.db-wal for read-only inspection: %v", err), "")
 			return
 		}
+	} else if !errors.Is(statErr, os.ErrNotExist) {
+		att.addBlocker("state_db_unreadable", fmt.Sprintf("stat state.db-wal: %v", statErr), "")
+		return
 	}
 
-	db, err := sql.Open("sqlite", sqlitecfg.ReadOnlyWALDSN(snapPath))
+	db, err := sql.Open("sqlite", sqlitecfg.SnapshotReadOnlyDSN(snapPath))
 	if err != nil {
 		att.addBlocker("state_db_corrupt", fmt.Sprintf("open sqlite read-only: %v", err), "")
 		return
@@ -389,7 +388,6 @@ func inspectSQLiteReadOnly(ctx context.Context, absPath, expectedControlURL stri
 	}
 
 	_ = tx.QueryRowContext(ctx, `PRAGMA journal_mode`).Scan(&att.DBMetadata.JournalMode)
-	_ = tx.QueryRowContext(ctx, `PRAGMA data_version`).Scan(&att.DBMetadata.DataVersion)
 	_ = tx.QueryRowContext(ctx, `PRAGMA schema_version`).Scan(&att.DBMetadata.SchemaVersion)
 
 	tables, err := existingTables(ctx, tx)
@@ -547,9 +545,9 @@ func inspectWorktreeReleases(ctx context.Context, tx *sql.Tx, att *Attestation) 
 	}
 
 	query := fmt.Sprintf(`
-SELECT worktree_id, owner_run_id, %s, %s, %s, acknowledged_at
+SELECT worktree_id, owner_run_id, %s, %s, COALESCE(%s, 0), acknowledged_at
 FROM worktree_releases
-WHERE acknowledged_at IS NULL OR %s = 0
+WHERE acknowledged_at IS NULL OR TRIM(acknowledged_at) = '' OR COALESCE(%s, 0) != 1
 ORDER BY worktree_id ASC, owner_run_id ASC`, selectLaunch, selectReceipt, selectReady, selectReady)
 
 	rows, err := tx.QueryContext(ctx, query)
@@ -577,7 +575,7 @@ ORDER BY worktree_id ASC, owner_run_id ASC`, selectLaunch, selectReceipt, select
 		if !item.Acknowledged {
 			att.Counts.UnacknowledgedReleases++
 		}
-		if item.ReadyForRelease == 0 {
+		if item.ReadyForRelease != 1 {
 			att.Counts.EvidencePendingReleases++
 		}
 		att.PendingReleases = append(att.PendingReleases, item)
@@ -673,7 +671,7 @@ func inspectOutbox(ctx context.Context, tx *sql.Tx, att *Attestation) {
 	rows, err := tx.QueryContext(ctx, `
 SELECT id, kind, created_at, attempts
 FROM outbox
-WHERE acked_at IS NULL
+WHERE acked_at IS NULL OR TRIM(acked_at) = ''
 ORDER BY created_at ASC, id ASC`)
 	if err != nil {
 		att.addBlocker("state_db_corrupt", fmt.Sprintf("query outbox: %v", err), att.InstanceID)

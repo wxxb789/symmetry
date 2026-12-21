@@ -43,6 +43,9 @@ func runCutoverAttest(ctx context.Context, args []string, stdout io.Writer) erro
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
+	if flags.NArg() > 0 {
+		return fmt.Errorf("cutover attest does not accept positional arguments: %v", flags.Args())
+	}
 	if strings.TrimSpace(*drainID) == "" {
 		return errors.New("cutover attest requires --drain-id <uuid>")
 	}
@@ -92,6 +95,9 @@ func runCutoverGate(ctx context.Context, args []string, stdout io.Writer) error 
 	})
 	if err := flags.Parse(args); err != nil {
 		return err
+	}
+	if flags.NArg() > 0 {
+		return fmt.Errorf("cutover gate does not accept positional arguments: %v", flags.Args())
 	}
 	if strings.TrimSpace(*inventoryPath) == "" {
 		return errors.New("cutover gate requires --inventory <file>")
