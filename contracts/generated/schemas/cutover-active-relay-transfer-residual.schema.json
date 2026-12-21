@@ -1,0 +1,58 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://symmetry.dev/contracts/generated/schemas/cutover-active-relay-transfer-residual.schema.json",
+  "type": "object",
+  "properties": {
+    "transfer_id": {
+      "$ref": "uuid.schema.json"
+    },
+    "task_id": {
+      "$ref": "uuid.schema.json"
+    },
+    "workroom_id": {
+      "$ref": "uuid.schema.json"
+    },
+    "source_instance_id": {
+      "$ref": "uuid.schema.json"
+    },
+    "source_worktree_id": {
+      "$ref": "uuid.schema.json"
+    },
+    "target_instance_id": {
+      "$ref": "uuid.schema.json"
+    },
+    "verified_target_worktree_id": {
+      "anyOf": [
+        {
+          "$ref": "uuid.schema.json"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "unevaluatedProperties": false
+    },
+    "state": {
+      "anyOf": [
+        {
+          "type": "string",
+          "const": "reserved"
+        },
+        {
+          "type": "string",
+          "const": "rolling_back"
+        }
+      ]
+    }
+  },
+  "required": [
+    "transfer_id",
+    "task_id",
+    "workroom_id",
+    "source_instance_id",
+    "source_worktree_id",
+    "target_instance_id",
+    "state"
+  ],
+  "additionalProperties": false
+}

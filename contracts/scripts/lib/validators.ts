@@ -119,6 +119,30 @@ const emitArray = (schema: JsonRecord, context: EmitContext): string => {
   return checks.length === 0 ? array : `v.pipe(${array}, ${checks.join(", ")})`;
 };
 
+const STRING_CONSTRAINT_KEYS = ["minLength", "maxLength", "pattern", "format"] as const;
+const NUMBER_CONSTRAINT_KEYS = ["minimum", "maximum"] as const;
+
+/**
+ * Scalar keywords beside `anyOf`/`oneOf` apply only to the matching branch type; carry them
+ * into the non-null branch so nullable unions keep `maxLength`/`pattern`/bounds checks.
+ */
+const withUnionConstraints = (schema: JsonRecord, branch: unknown): unknown => {
+  if (!isRecord(branch)) return branch;
+  const type = branch["type"];
+  const keys =
+    type === "string" ? STRING_CONSTRAINT_KEYS : type === "integer" || type === "number" ? NUMBER_CONSTRAINT_KEYS : null;
+  if (keys === null) return branch;
+  const merged: JsonRecord = { ...branch };
+  let changed = false;
+  for (const key of keys) {
+    if (schema[key] !== undefined && merged[key] === undefined) {
+      merged[key] = schema[key];
+      changed = true;
+    }
+  }
+  return changed ? merged : branch;
+};
+
 const emitUnion = (schema: JsonRecord, context: EmitContext): string => {
   const options = (schema["anyOf"] ?? schema["oneOf"]) as unknown[];
   if (!Array.isArray(options)) return "v.unknown()";
@@ -126,7 +150,7 @@ const emitUnion = (schema: JsonRecord, context: EmitContext): string => {
     const nullIndex = options.findIndex((entry) => isRecord(entry) && entry["type"] === "null");
     if (nullIndex >= 0) {
       const other = options[1 - nullIndex];
-      return `v.nullable(${emitSchema(other, context)})`;
+      return `v.nullable(${emitSchema(withUnionConstraints(schema, other), context)})`;
     }
   }
   const values = options.filter((entry) => isRecord(entry) && typeof entry["const"] === "string").map((entry) => (entry as JsonRecord)["const"]);

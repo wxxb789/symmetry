@@ -1,0 +1,29 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://symmetry.dev/contracts/generated/schemas/cutover-pausing-task-residual.schema.json",
+  "type": "object",
+  "properties": {
+    "task_id": {
+      "$ref": "uuid.schema.json"
+    },
+    "pausing_until_stop_of_run_id": {
+      "$ref": "uuid.schema.json"
+    },
+    "host_instance_id": {
+      "anyOf": [
+        {
+          "$ref": "uuid.schema.json"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "unevaluatedProperties": false
+    }
+  },
+  "required": [
+    "task_id",
+    "pausing_until_stop_of_run_id"
+  ],
+  "additionalProperties": false
+}

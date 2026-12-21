@@ -18,6 +18,19 @@ import { artifactPinRequest } from "./artifact-pin-request.ts";
 import { authConfig } from "./auth-config.ts";
 import { authSession } from "./auth-session.ts";
 import { createTaskRequest } from "./create-task-request.ts";
+import { cutoverActiveRelayTransferResidual } from "./cutover-active-relay-transfer-residual.ts";
+import { cutoverActiveRunResidual } from "./cutover-active-run-residual.ts";
+import { cutoverActiveSwitchResidual } from "./cutover-active-switch-residual.ts";
+import { cutoverAffectedFleetInventory } from "./cutover-affected-fleet-inventory.ts";
+import { cutoverAffectedInstance } from "./cutover-affected-instance.ts";
+import { cutoverDrainStatus } from "./cutover-drain-status.ts";
+import { cutoverEnterDrainRequest } from "./cutover-enter-drain-request.ts";
+import { cutoverExitDrainRequest } from "./cutover-exit-drain-request.ts";
+import { cutoverPausingTaskResidual } from "./cutover-pausing-task-residual.ts";
+import { cutoverResiduals } from "./cutover-residuals.ts";
+import { cutoverUnsettledGddIntentResidual } from "./cutover-unsettled-gdd-intent-residual.ts";
+import { cutoverUnsettledPrReviewResidual } from "./cutover-unsettled-pr-review-residual.ts";
+import { cutoverWorktreeClaimResidual } from "./cutover-worktree-claim-residual.ts";
 import { diffProjectionRequest } from "./diff-projection-request.ts";
 import { driverCommand } from "./driver-command.ts";
 import { enrollRequest } from "./enroll-request.ts";
@@ -220,6 +233,19 @@ export const validators = {
   "auth-config": authConfig,
   "auth-session": authSession,
   "create-task-request": createTaskRequest,
+  "cutover-active-relay-transfer-residual": cutoverActiveRelayTransferResidual,
+  "cutover-active-run-residual": cutoverActiveRunResidual,
+  "cutover-active-switch-residual": cutoverActiveSwitchResidual,
+  "cutover-affected-fleet-inventory": cutoverAffectedFleetInventory,
+  "cutover-affected-instance": cutoverAffectedInstance,
+  "cutover-drain-status": cutoverDrainStatus,
+  "cutover-enter-drain-request": cutoverEnterDrainRequest,
+  "cutover-exit-drain-request": cutoverExitDrainRequest,
+  "cutover-pausing-task-residual": cutoverPausingTaskResidual,
+  "cutover-residuals": cutoverResiduals,
+  "cutover-unsettled-gdd-intent-residual": cutoverUnsettledGddIntentResidual,
+  "cutover-unsettled-pr-review-residual": cutoverUnsettledPrReviewResidual,
+  "cutover-worktree-claim-residual": cutoverWorktreeClaimResidual,
   "diff-projection-request": diffProjectionRequest,
   "driver-command": driverCommand,
   "enroll-request": enrollRequest,

@@ -37,7 +37,7 @@ defmodule SymmetryControl.Workrooms.Round3FixesTest do
     Sandbox.mode(Repo, :auto)
 
     on_exit(fn ->
-      cleanup_database!()
+      SymmetryControl.CutoverTestSupport.reset_store!()
       Sandbox.mode(Repo, :manual)
     end)
 
@@ -931,37 +931,6 @@ defmodule SymmetryControl.Workrooms.Round3FixesTest do
 
     assert {:error, :host_instance_mismatch} =
              SnapshotRelay.report_diff_projection(ctx.task_a, instance_credential(ctx.inst_a), attrs)
-  end
-
-  defp cleanup_database! do
-    Repo.query!("""
-    TRUNCATE TABLE
-      worktree_relay_transfers,
-      workroom_mutation_receipts,
-      user_inbox_items,
-      thread_subscriptions,
-      threads,
-      held_drafts,
-      approval_requests,
-      task_pinned_artifacts,
-      task_plan_items,
-      task_contract_revisions,
-      agent_switch_handoffs,
-      run_commands,
-      room_events,
-      worktree_claims,
-      leases,
-      runs,
-      execution_requests,
-      workrooms,
-      tasks,
-      worktrees,
-      instances,
-      projects,
-      user_sessions,
-      users
-    CASCADE
-    """)
   end
 
   defp await_delta(expected_text) do

@@ -69,7 +69,8 @@ defmodule SymmetryControl.Workrooms.Switches do
       cmd_attrs,
       fn ctx -> Driver.authorize_task_member!(ctx.task, credential) end,
       fn ctx -> do_initiate_locked(ctx, credential, to_profile, from_run_id, expected_revision) end,
-      lock_worktree_scope: true
+      lock_worktree_scope: true,
+      require_cutover_open: true
     )
     |> case do
       {:ok, stored} -> {:ok, initiate_receipt(stored)}

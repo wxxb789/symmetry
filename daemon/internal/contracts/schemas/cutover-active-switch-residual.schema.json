@@ -1,0 +1,54 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://symmetry.dev/contracts/generated/schemas/cutover-active-switch-residual.schema.json",
+  "type": "object",
+  "properties": {
+    "handoff_id": {
+      "$ref": "uuid.schema.json"
+    },
+    "switch_id": {
+      "$ref": "uuid.schema.json"
+    },
+    "task_id": {
+      "$ref": "uuid.schema.json"
+    },
+    "worktree_id": {
+      "$ref": "uuid.schema.json"
+    },
+    "from_run_id": {
+      "$ref": "uuid.schema.json"
+    },
+    "to_run_id": {
+      "anyOf": [
+        {
+          "$ref": "uuid.schema.json"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "unevaluatedProperties": false
+    },
+    "state": {
+      "anyOf": [
+        {
+          "type": "string",
+          "const": "pending"
+        },
+        {
+          "type": "string",
+          "const": "stop_proven"
+        }
+      ]
+    }
+  },
+  "required": [
+    "handoff_id",
+    "switch_id",
+    "task_id",
+    "worktree_id",
+    "from_run_id",
+    "state"
+  ],
+  "additionalProperties": false
+}
