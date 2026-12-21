@@ -221,6 +221,15 @@ sudo -u symmetry env XDG_STATE_HOME=/var/lib/symmetry \
 Stop the supervisor first — `systemctl --user stop symmetryd` for §5.1 or
 `sudo systemctl stop symmetryd` for §5.2 — so SQLite keeps a single writer, then:
 
+> **Pre-`recover` read-only check during a legacy-fleet cutover:** Before running
+> `symmetryd recover` during a receipt-envelope cutover, inspect `state.db` read-only with
+> `symmetryd cutover attest --drain-id <DRAIN_ID> --control https://<PHX_HOST> --state <STATE_DB>`
+> (see [`deployment.md` §11.1](deployment.md#111-legacy-fleet-cutover-bridge-last_stop_proof-envelope-upgrade)).
+> `recover` calls `Store.AdoptEnrollmentScope` (`daemon/internal/state/harness.go`), which clears
+> `worktree_releases` and `local_worktree_locks` if `enrollment.scope` is empty or mismatched, and
+> `recover` exiting `0` does not by itself prove `local_worktree_locks` (`launch_state`, `state`) is
+> empty.
+
 ```sh
 symmetryd recover
 ```
@@ -243,6 +252,10 @@ collector is configured (`--config`/`--roots`/`--repo`, or `SYMMETRY_COLLECT_CON
 
 - Stop `serve`, back up the state database, replace the binary, then run `status` before
   restarting `serve`.
+- For upgrades crossing the `last_stop_proof` receipt-envelope boundary, follow the two-step
+  compatibility bridge cutover in [`deployment.md` §11.1](deployment.md#111-legacy-fleet-cutover-bridge-last_stop_proof-envelope-upgrade)
+  (`symmetryd cutover attest` read-only WAL-aware check + `symmetryd cutover gate` across all
+  inventory instances; never bypass offline, unknown, or wrong-scope hosts).
 - `symmetryd status` prints `not enrolled` and still exits `0`; read its output, not its
   exit code, when checking enrollment.
 - `daemon is not enrolled` from `serve` or `recover` means the command resolved a

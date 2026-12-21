@@ -573,6 +573,20 @@ func (s *Store) MetaValue(ctx context.Context, key string) (string, bool, error)
 	return value, err == nil, classify(err)
 }
 
+// BumpServeBootGeneration atomically increments `meta.serve_boot_generation` on
+// every `symmetryd serve` startup so starting and cleanly stopping the resident
+// daemon between cutover readiness and cutover deterministically changes the DB
+// state fingerprint even if no domain rows were modified.
+func (s *Store) BumpServeBootGeneration(ctx context.Context) error {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+
+	_, err := s.writeDB.ExecContext(ctx, `
+INSERT INTO meta (key, value) VALUES ('serve_boot_generation', '1')
+ON CONFLICT (key) DO UPDATE SET value = CAST(COALESCE(NULLIF(meta.value, ''), '0') AS INTEGER) + 1`)
+	return classify(err)
+}
+
 // JournalMode reports the active SQLite journal mode.
 func (s *Store) JournalMode(ctx context.Context) (string, error) {
 	var mode string

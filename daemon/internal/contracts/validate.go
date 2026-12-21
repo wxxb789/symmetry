@@ -82,7 +82,13 @@ func schemaName(file string) string {
 // DecodeWireValue scans raw wire JSON, decodes it with json.Number, and
 // normalizes safe integral JSON numbers (such as `2.0`) to int64.
 func DecodeWireValue(raw []byte) (any, error) {
-	if failure := ScanWireJSON(raw); failure != nil {
+	return DecodeJSONValueWithLimit(raw, maxInputBytes)
+}
+
+// DecodeJSONValueWithLimit scans raw JSON using a custom byte cap, decodes it
+// with json.Number, and normalizes safe integral numbers to int64.
+func DecodeJSONValueWithLimit(raw []byte, limit int) (any, error) {
+	if failure := ScanJSONWithLimit(raw, limit); failure != nil {
 		return nil, failure
 	}
 	decoder := json.NewDecoder(bytes.NewReader(raw))
