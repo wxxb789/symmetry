@@ -470,37 +470,14 @@ func isLowerHexString(s string) bool {
 	return len(s) > 0
 }
 
-// LoadInventoryFile scans raw JSON (rejecting duplicate keys/control chars),
-// validates against the canonical `cutover-affected-fleet-inventory` Draft
-// 2020-12 schema (failing closed on missing/null `instances` or `residuals` or
-// unknown fields), and decodes into ControlInventory.
-func LoadInventoryFile(path string) (*ControlInventory, error) {
-	raw, err := os.ReadFile(path)
-	if err != nil {
-		return nil, fmt.Errorf("read inventory file %s: %w", path, err)
-	}
-	wireVal, err := contracts.DecodeWireValue(raw)
-	if err != nil {
-		return nil, fmt.Errorf("scan inventory file %s: %w", path, err)
-	}
-	validator, err := contracts.Shared()
-	if err != nil {
-		return nil, fmt.Errorf("compile contract validator: %w", err)
-	}
-	if err := validator.Validate("cutover-affected-fleet-inventory", wireVal); err != nil {
-		return nil, fmt.Errorf("validate inventory file %s against cutover-affected-fleet-inventory schema: %w", path, err)
-	}
-	var inv ControlInventory
-	dec := json.NewDecoder(bytes.NewReader(raw))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&inv); err != nil {
-		return nil, fmt.Errorf("decode inventory file %s: %w", path, err)
-	}
-	return &inv, nil
-}
+// maxCutoverFileBytes caps offline CLI cutover JSON files (inventory, attestations,
+// prior verdicts) at 32 MiB so large unpaginated multi-team fleet inventories
+// never hit the 1 MiB HTTP wire cap while still bounding memory usage.
+const maxCutoverFileBytes = 32 << 20
 
-// LoadAttestations loads JSON attestation files from explicit paths and/or a directory.
-func LoadAttestations(paths []string, dir string) ([]Attestation, error) {
+// DiscoverAttestationFiles resolves every explicit attestation path and every
+// `.json` file inside `dir` in deterministic sorted order.
+func DiscoverAttestationFiles(paths []string, dir string) ([]string, error) {
 	files := append([]string(nil), paths...)
 	if strings.TrimSpace(dir) != "" {
 		entries, err := os.ReadDir(dir)
@@ -515,14 +492,62 @@ func LoadAttestations(paths []string, dir string) ([]Attestation, error) {
 		}
 	}
 	sort.Strings(files)
+	return files, nil
+}
+
+// LoadInventoryFile scans raw JSON (rejecting duplicate keys/control chars),
+// validates against the canonical `cutover-affected-fleet-inventory` Draft
+// 2020-12 schema (failing closed on missing/null `instances` or `residuals` or
+// unknown fields), and decodes into ControlInventory.
+func LoadInventoryFile(path string) (*ControlInventory, error) {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("read inventory file %s: %w", path, err)
+	}
+	return ParseInventoryJSON(raw, path)
+}
+
+// ParseInventoryJSON validates raw inventory JSON bytes against the canonical
+// `cutover-affected-fleet-inventory` schema and decodes into ControlInventory.
+func ParseInventoryJSON(raw []byte, label string) (*ControlInventory, error) {
+	wireVal, err := contracts.DecodeJSONValueWithLimit(raw, maxCutoverFileBytes)
+	if err != nil {
+		return nil, fmt.Errorf("scan inventory %s: %w", label, err)
+	}
+	validator, err := contracts.Shared()
+	if err != nil {
+		return nil, fmt.Errorf("compile contract validator: %w", err)
+	}
+	if err := validator.Validate("cutover-affected-fleet-inventory", wireVal); err != nil {
+		return nil, fmt.Errorf("validate inventory %s against cutover-affected-fleet-inventory schema: %w", label, err)
+	}
+	var inv ControlInventory
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&inv); err != nil {
+		return nil, fmt.Errorf("decode inventory %s: %w", label, err)
+	}
+	return &inv, nil
+}
+
+// LoadAttestations loads JSON attestation files from explicit paths and/or a directory.
+func LoadAttestations(paths []string, dir string) ([]Attestation, error) {
+	files, err := DiscoverAttestationFiles(paths, dir)
+	if err != nil {
+		return nil, err
+	}
 	result := make([]Attestation, 0, len(files))
 	for _, file := range files {
 		raw, err := os.ReadFile(file)
 		if err != nil {
 			return nil, fmt.Errorf("read attestation %s: %w", file, err)
 		}
-		if err := contracts.ScanWireJSON(raw); err != nil {
+		wireVal, err := contracts.DecodeJSONValueWithLimit(raw, maxCutoverFileBytes)
+		if err != nil {
 			return nil, fmt.Errorf("scan attestation %s: %w", file, err)
+		}
+		if err := validateAttestationEnvelope(wireVal); err != nil {
+			return nil, fmt.Errorf("validate attestation %s: %w", file, err)
 		}
 		var att Attestation
 		dec := json.NewDecoder(bytes.NewReader(raw))
@@ -541,8 +566,12 @@ func LoadGateVerdictFile(path string) (*GateVerdict, error) {
 	if err != nil {
 		return nil, fmt.Errorf("read prior verdict %s: %w", path, err)
 	}
-	if err := contracts.ScanWireJSON(raw); err != nil {
+	wireVal, err := contracts.DecodeJSONValueWithLimit(raw, maxCutoverFileBytes)
+	if err != nil {
 		return nil, fmt.Errorf("scan prior verdict %s: %w", path, err)
+	}
+	if err := validateGateVerdictEnvelope(wireVal); err != nil {
+		return nil, fmt.Errorf("validate prior verdict %s: %w", path, err)
 	}
 	var verdict GateVerdict
 	dec := json.NewDecoder(bytes.NewReader(raw))
@@ -551,4 +580,156 @@ func LoadGateVerdictFile(path string) (*GateVerdict, error) {
 		return nil, fmt.Errorf("decode prior verdict %s: %w", path, err)
 	}
 	return &verdict, nil
+}
+
+func requireObject(val any, label string) (map[string]any, error) {
+	m, ok := val.(map[string]any)
+	if !ok || m == nil {
+		return nil, fmt.Errorf("%s must be a JSON object", label)
+	}
+	return m, nil
+}
+
+func requireStringField(obj map[string]any, key string) error {
+	v, exists := obj[key]
+	if !exists || v == nil {
+		return fmt.Errorf("missing required string field %q", key)
+	}
+	if _, ok := v.(string); !ok {
+		return fmt.Errorf("field %q must be a string", key)
+	}
+	return nil
+}
+
+func requireBoolField(obj map[string]any, key string) error {
+	v, exists := obj[key]
+	if !exists || v == nil {
+		return fmt.Errorf("missing required boolean field %q", key)
+	}
+	if _, ok := v.(bool); !ok {
+		return fmt.Errorf("field %q must be a boolean", key)
+	}
+	return nil
+}
+
+func requireArrayField(obj map[string]any, key string) error {
+	v, exists := obj[key]
+	if !exists || v == nil {
+		return fmt.Errorf("missing required array field %q", key)
+	}
+	if _, ok := v.([]any); !ok {
+		return fmt.Errorf("field %q must be an array", key)
+	}
+	return nil
+}
+
+func requireNonNegIntField(obj map[string]any, key string) error {
+	v, exists := obj[key]
+	if !exists || v == nil {
+		return fmt.Errorf("missing required integer field %q", key)
+	}
+	n, ok := v.(int64)
+	if !ok || n < 0 {
+		return fmt.Errorf("field %q must be a non-negative integer", key)
+	}
+	return nil
+}
+
+func requireStringMapField(obj map[string]any, key string) error {
+	v, exists := obj[key]
+	if !exists || v == nil {
+		return fmt.Errorf("missing required object field %q", key)
+	}
+	m, ok := v.(map[string]any)
+	if !ok {
+		return fmt.Errorf("field %q must be an object", key)
+	}
+	for k, elem := range m {
+		if _, ok := elem.(string); !ok {
+			return fmt.Errorf("field %q[%q] must be a string", key, k)
+		}
+	}
+	return nil
+}
+
+func validateAttestationEnvelope(rawVal any) error {
+	obj, err := requireObject(rawVal, "attestation")
+	if err != nil {
+		return err
+	}
+	for _, k := range []string{"schema_version", "drain_id", "attested_at", "state_path", "instance_id", "control_url", "stored_scope", "expected_scope", "attestation_digest"} {
+		if err := requireStringField(obj, k); err != nil {
+			return err
+		}
+	}
+	for _, k := range []string{"passed", "scope_verified", "resident_stopped"} {
+		if err := requireBoolField(obj, k); err != nil {
+			return err
+		}
+	}
+	for _, k := range []string{"local_worktree_locks", "pending_releases", "pending_outbox", "blockers"} {
+		if err := requireArrayField(obj, k); err != nil {
+			return err
+		}
+	}
+	countsObj, err := requireObject(obj["counts"], "counts")
+	if err != nil {
+		return err
+	}
+	for _, k := range []string{"unacknowledged_releases", "evidence_pending_releases", "local_worktree_locks", "unacknowledged_outbox"} {
+		if err := requireNonNegIntField(countsObj, k); err != nil {
+			return err
+		}
+	}
+	metaObj, err := requireObject(obj["db_metadata"], "db_metadata")
+	if err != nil {
+		return err
+	}
+	for _, k := range []string{"state_path", "resident_lock_path", "resident_lock_mtime_nano", "fingerprint"} {
+		if err := requireStringField(metaObj, k); err != nil {
+			return err
+		}
+	}
+	for _, k := range []string{"wal_present", "resident_lock_present"} {
+		if err := requireBoolField(metaObj, k); err != nil {
+			return err
+		}
+	}
+	for _, k := range []string{"state_size_bytes", "wal_size_bytes", "schema_version", "change_counter"} {
+		if err := requireNonNegIntField(metaObj, k); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func validateGateVerdictEnvelope(rawVal any) error {
+	obj, err := requireObject(rawVal, "prior verdict")
+	if err != nil {
+		return err
+	}
+	for _, k := range []string{"schema_version", "evaluated_at", "drain_id", "inventory_revision", "verdict_digest"} {
+		if err := requireStringField(obj, k); err != nil {
+			return err
+		}
+	}
+	if err := requireBoolField(obj, "passed"); err != nil {
+		return err
+	}
+	for _, k := range []string{"drain_epoch", "expected_count", "attested_count"} {
+		if err := requireNonNegIntField(obj, k); err != nil {
+			return err
+		}
+	}
+	for _, k := range []string{"missing_instances", "unknown_instances", "blockers"} {
+		if err := requireArrayField(obj, k); err != nil {
+			return err
+		}
+	}
+	for _, k := range []string{"daemon_fingerprints", "attestation_digests"} {
+		if err := requireStringMapField(obj, k); err != nil {
+			return err
+		}
+	}
+	return nil
 }

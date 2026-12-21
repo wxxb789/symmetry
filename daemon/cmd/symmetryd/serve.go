@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -96,6 +97,11 @@ func runServe(ctx context.Context, args []string, stdout io.Writer) error {
 	absoluteStatePath, err := filepath.Abs(loaded.StatePath)
 	if err != nil {
 		return fmt.Errorf("resolve state database path: %w", err)
+	}
+	if resolved, evalErr := filepath.EvalSymlinks(absoluteStatePath); evalErr == nil && strings.TrimSpace(resolved) != "" {
+		absoluteStatePath = resolved
+	} else if dirResolved, dirErr := filepath.EvalSymlinks(filepath.Dir(absoluteStatePath)); dirErr == nil && strings.TrimSpace(dirResolved) != "" {
+		absoluteStatePath = filepath.Join(dirResolved, filepath.Base(absoluteStatePath))
 	}
 	if err := os.MkdirAll(filepath.Dir(absoluteStatePath), 0o700); err != nil {
 		return fmt.Errorf("create state directory: %w", err)

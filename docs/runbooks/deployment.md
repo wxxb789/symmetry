@@ -587,10 +587,10 @@ on the bridge release (`control/lib/symmetry_control/worktrees/writer_lock.ex`) 
 post-cutover fallback accepting unauthenticated bare stop receipts.
 
 Authoritative source references:
-- Control durable drain and inventory: `control/lib/symmetry_control/cutover.ex`, `control/lib/symmetry_control/cutover/inventory.ex`, `control/lib/symmetry_control_web/controllers/cutover_controller.ex`
-- Legacy `last_stop_proof` write path on the bridge: `control/lib/symmetry_control/worktrees/writer_lock.ex`
-- Daemon read-only WAL-aware attestation and fail-closed fleet gate: `daemon/internal/cutover/attest.go`, `daemon/internal/cutover/gate.go`, `daemon/cmd/symmetryd/cutover.go`
-- Daemon `AdoptEnrollmentScope` reset behavior during `recover`: `daemon/internal/state/harness.go`, `daemon/cmd/symmetryd/runtime.go`
+- Control durable drain and inventory: `control/lib/symmetry_control/cutover.ex:58` (`enter_drain/2`), `control/lib/symmetry_control/cutover/inventory.ex:27` (`build/2`), `control/lib/symmetry_control_web/controllers/cutover_controller.ex:18` (`inventory/2`)
+- Legacy `last_stop_proof` write path on the bridge: `control/lib/symmetry_control/worktrees/writer_lock.ex:364` (`release!/3`)
+- Daemon read-only WAL-aware attestation and fail-closed fleet gate: `daemon/internal/cutover/attest.go:136` (`Attest`), `daemon/internal/cutover/gate.go:102` (`EvaluateGate`), `daemon/cmd/symmetryd/cutover.go:25` (`runCutover`)
+- Daemon `AdoptEnrollmentScope` reset behavior during `recover`: `daemon/internal/state/harness.go:299` (`AdoptEnrollmentScope`), `daemon/cmd/symmetryd/runtime.go:91` (`openRuntimeAt`)
 
 #### Hard-stop rules (fail closed — never bypass)
 
@@ -714,13 +714,24 @@ For **every** instance listed in `/tmp/cutover-inventory.json`:
      --out /tmp/cutover-verdict.json
    ```
 
-3. Immediately before upgrading Control, refresh `/tmp/cutover-inventory.json`, collect a **fresh**
-   `symmetryd cutover attest` receipt from **every** host in the inventory (strictly newer than the
-   prior verdict; `--prior-verdict` without `--live-reverify` rejects any reused attestation file so an
-   offline or restarted host cannot slip through), and re-run `symmetryd cutover gate --prior-verdict /tmp/cutover-verdict.json`
-   (on single-host/shared-filesystem runs, `--live-reverify` re-attests every host live in-place). Any
-   Control revision drift, drain epoch change, restarted daemon, stale attestation reuse, or SQLite/WAL
-   write fails closed and blocks cutover.
+3. Immediately before upgrading Control, collect a **fresh** `symmetryd cutover attest` receipt from
+   **every** host in the inventory (strictly newer than the prior verdict; `--prior-verdict` without
+   `--live-reverify` rejects any reused attestation file so an offline or restarted host cannot slip
+   through), and re-run the gate directly against live Control (`--control-cookie` / `SYMMETRY_CUTOVER_COOKIE`
+   so the gate itself fetches a fresh `/api/v2/cutover/inventory` from `--control` and fails closed if
+   Control exited drain or drifted):
+
+   ```sh
+   SYMMETRY_CUTOVER_COOKIE="__Host-sym_sess=<SESSION_COOKIE>" symmetryd cutover gate \
+     --control "https://<PHX_HOST>" \
+     --attestations-dir /tmp/attestations-final \
+     --prior-verdict /tmp/cutover-verdict.json \
+     --out /tmp/cutover-verdict-final.json
+   ```
+
+   (On single-host/shared-filesystem runs, add `--live-reverify` to re-attest every host live in-place.)
+   Any Control drain exit, revision drift, drain epoch change, restarted daemon, stale attestation reuse,
+   or SQLite/WAL write fails closed and blocks cutover.
 
 #### Step 4 — Upgrade Control to the envelope-format release and exit drain
 

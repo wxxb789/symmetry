@@ -7,7 +7,6 @@ defmodule SymmetryControl.CutoverRunbookSqlTest do
   import SymmetryControl.GraphFixtures
 
   alias SymmetryControl.Cutover
-  alias SymmetryControl.Gdd
   alias SymmetryControl.Repo
   alias SymmetryControl.UUID
 
@@ -93,27 +92,21 @@ defmodule SymmetryControl.CutoverRunbookSqlTest do
       }
     ])
 
-    {:ok, intent, :created} =
-      Gdd.create_intent(
-        %{
-          task_id: task_id,
-          mode_generation: 1,
-          stage: "review",
-          contract_rev: 1,
-          check_policy_sha256: :binary.copy(<<7>>, 32),
-          subject_commit_oid: String.duplicate("c", 40)
-        },
-        instance_credential(inst)
-      )
-
-    Repo.update_all(
-      from(g in "gdd_stage_intents", where: g.id == type(^intent.id, :binary_id)),
-      set: [
-        state: "dispatch_admitted",
+    Repo.insert_all("gdd_stage_intents", [
+      %{
+        id: UUID.dump!(Ecto.UUID.generate()),
+        task_id: UUID.dump!(task_id),
+        mode_generation: 1,
+        stage: "review",
+        subject_commit_oid: String.duplicate("c", 40),
+        contract_rev: 1,
+        check_policy_sha256: :binary.copy(<<7>>, 32),
         admitted_instance_id: UUID.dump!(inst.id),
-        admitted_run_id: UUID.dump!(run_fx.run_id)
-      ]
-    )
+        admitted_run_id: UUID.dump!(run_fx.run_id),
+        action_key: "gdd:stage:review:#{String.duplicate("0", 63)}",
+        state: "dispatch_admitted"
+      }
+    ])
 
     now = DateTime.utc_now()
 

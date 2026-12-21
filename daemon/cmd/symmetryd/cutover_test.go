@@ -5,6 +5,8 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -12,6 +14,7 @@ import (
 	"time"
 
 	"github.com/wxxb789/symmetry/daemon/internal/cutover"
+	"github.com/wxxb789/symmetry/daemon/internal/oslock"
 	"github.com/wxxb789/symmetry/daemon/internal/state"
 )
 
@@ -41,6 +44,17 @@ func TestCutoverCLIAttestAndGateRoundTrip(t *testing.T) {
 	}
 	if err := store.Close(); err != nil {
 		t.Fatalf("close store: %v", err)
+	}
+	// Simulate a stopped resident `serve` lock file left behind on disk (real Unix nanosecond mtime)
+	// so the CLI round-trip exercises `resident_lock_present=true` + string-encoded `resident_lock_mtime_nano`
+	// through `cutover attest --out` -> `cutover gate` raw JSON wire scanner!
+	lockPath := filepath.Join(filepath.Dir(dbPath), "resident", "state.db.lock")
+	lock, err := oslock.Acquire(lockPath, oslock.NonBlocking)
+	if err != nil {
+		t.Fatalf("acquire resident lock: %v", err)
+	}
+	if err := lock.Release(); err != nil {
+		t.Fatalf("release resident lock: %v", err)
 	}
 
 	attFile := filepath.Join(dir, "attestations", "d1.json")
@@ -166,8 +180,63 @@ func TestCutoverCLIAttestAndGateRoundTrip(t *testing.T) {
 		t.Fatalf("expected --out state.db overwrite refusal, got %v", err)
 	}
 	stdout.Reset()
-	err = run([]string{"cutover", "gate", "--inventory", invFile, "--attestation", attFile, "--prior-verdict", verdictFile, "--out", verdictFile}, &stdout, &stderr)
+	err = run([]string{"cutover", "gate", "--inventory", invFile, "--attestation", attFile, "--control", controlURL, "--prior-verdict", verdictFile, "--out", verdictFile}, &stdout, &stderr)
 	if err == nil || !strings.Contains(err.Error(), "refuses to overwrite protected") {
 		t.Fatalf("expected --out prior-verdict overwrite refusal, got %v", err)
+	}
+	// --out inside --attestations-dir or targeting attested state.db MUST fail closed.
+	stdout.Reset()
+	err = run([]string{"cutover", "gate", "--inventory", invFile, "--attestations-dir", filepath.Join(dir, "attestations"), "--control", controlURL, "--out", filepath.Join(dir, "attestations", "verdict.json")}, &stdout, &stderr)
+	if err == nil || !strings.Contains(err.Error(), "refuses to write inside protected attestations directory") {
+		t.Fatalf("expected --out inside attestations-dir refusal, got %v", err)
+	}
+	stdout.Reset()
+	err = run([]string{"cutover", "gate", "--inventory", invFile, "--attestations-dir", filepath.Join(dir, "attestations"), "--control", controlURL, "--out", dbPath}, &stdout, &stderr)
+	if err == nil || !strings.Contains(err.Error(), "refuses to overwrite protected") {
+		t.Fatalf("expected --out state.db refusal in gate, got %v", err)
+	}
+
+	// Live Control inventory fetch (`--control-cookie` / `--inventory-url`): fails closed if Control exits drain
+	// even while local daemon DBs and attestation files are completely unchanged.
+	drainActive := true
+	inv.Revision = strings.Repeat("f", 64)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/v2/cutover/inventory" || r.Header.Get("cookie") != "sym_sess=tok" {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		if !drainActive {
+			http.Error(w, `{"error":"cutover_drain_inactive"}`, http.StatusConflict)
+			return
+		}
+		w.Header().Set("content-type", "application/json")
+		_ = json.NewEncoder(w).Encode(inv)
+	}))
+	defer srv.Close()
+
+	stdout.Reset()
+	if err := run([]string{
+		"cutover", "gate",
+		"--control", controlURL,
+		"--inventory-url", srv.URL,
+		"--control-cookie", "sym_sess=tok",
+		"--attestations-dir", filepath.Join(dir, "attestations"),
+		"--prior-verdict", verdictFile,
+		"--live-reverify",
+	}, &stdout, &stderr); err != nil {
+		t.Fatalf("live Control gate should pass while drain active: %v\nstdout=%s", err, stdout.String())
+	}
+	drainActive = false
+	stdout.Reset()
+	if err := run([]string{
+		"cutover", "gate",
+		"--control", controlURL,
+		"--inventory-url", srv.URL,
+		"--control-cookie", "sym_sess=tok",
+		"--attestations-dir", filepath.Join(dir, "attestations"),
+		"--prior-verdict", verdictFile,
+		"--live-reverify",
+	}, &stdout, &stderr); err == nil {
+		t.Fatalf("live Control gate MUST fail closed once Control exits drain")
 	}
 }

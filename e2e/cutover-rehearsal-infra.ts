@@ -133,8 +133,10 @@ async function imageMatchesCommit(image: string, expectedCommit: string): Promis
 export async function currentBridgeCommit(): Promise<string> {
   const head = (await runChecked("git", ["rev-parse", "HEAD"], { cwd: REPO_ROOT, timeoutMs: 30_000 })).stdout.trim();
   const status = (await runChecked("git", ["status", "--porcelain"], { cwd: REPO_ROOT, timeoutMs: 30_000 })).stdout.trim();
-  if (status === "") return head;
-  return `${head}-dirty-${sha256Hex(status).slice(0, 8)}`;
+  if (status !== "" && process.env["CUTOVER_ALLOW_DIRTY"] !== "1") {
+    throw new Error(`cutover rehearsal requires a clean committed HEAD (or CUTOVER_ALLOW_DIRTY=1 for dev); dirty files:\n${status}`);
+  }
+  return head;
 }
 
 async function exportCommitToDir(commit: string, destDir: string): Promise<void> {
@@ -192,18 +194,25 @@ export interface RehearsalArtifacts {
 
 export async function ensureBuiltImages(tempRoot: string, skipBuild: boolean): Promise<RehearsalArtifacts> {
   const legacyDir = join(tempRoot, "src-legacy");
+  const bridgeDir = join(tempRoot, "src-bridge");
   const candidateDir = join(tempRoot, "src-candidate");
   const bridgeCommit = await currentBridgeCommit();
+  const allowDirty = process.env["CUTOVER_ALLOW_DIRTY"] === "1";
 
   const needLegacyControl = !skipBuild || !(await imageMatchesCommit(LEGACY_CONTROL_IMAGE, LEGACY_COMMIT));
   const needLegacyDaemon = !skipBuild || !(await imageMatchesCommit(LEGACY_DAEMON_IMAGE, LEGACY_COMMIT));
-  const needBridgeControl = !skipBuild || !(await imageMatchesCommit(BRIDGE_CONTROL_IMAGE, bridgeCommit));
-  const needBridgeDaemon = !skipBuild || !(await imageMatchesCommit(BRIDGE_DAEMON_IMAGE, bridgeCommit));
+  const needBridgeControl = allowDirty || !skipBuild || !(await imageMatchesCommit(BRIDGE_CONTROL_IMAGE, bridgeCommit));
+  const needBridgeDaemon = allowDirty || !skipBuild || !(await imageMatchesCommit(BRIDGE_DAEMON_IMAGE, bridgeCommit));
   const needCandidateControl = !skipBuild || !(await imageMatchesCommit(CANDIDATE_CONTROL_IMAGE, CANDIDATE_COMMIT));
 
   if (needLegacyControl || needLegacyDaemon) {
     logStep(`exporting legacy baseline commit ${LEGACY_COMMIT.slice(0, 12)} into isolated temp dir`);
     await exportCommitToDir(LEGACY_COMMIT, legacyDir);
+  }
+  const bridgeSrcDir = allowDirty ? REPO_ROOT : bridgeDir;
+  if (!allowDirty) {
+    logStep(`exporting bridge HEAD commit ${bridgeCommit.slice(0, 12)} into isolated temp dir`);
+    await exportCommitToDir(bridgeCommit, bridgeDir);
   }
   if (needCandidateControl) {
     logStep(`exporting pinned #444 candidate commit ${CANDIDATE_COMMIT.slice(0, 12)} into isolated temp dir (read-only)`);
@@ -222,13 +231,13 @@ export async function ensureBuiltImages(tempRoot: string, skipBuild: boolean): P
     });
   }
   if (needBridgeControl) {
-    logStep(`building bridge Control image ${BRIDGE_CONTROL_IMAGE} from current worktree`);
-    await buildControlImageForRehearsal(REPO_ROOT, BRIDGE_CONTROL_IMAGE, bridgeCommit, tempRoot);
+    logStep(`building bridge Control image ${BRIDGE_CONTROL_IMAGE} from ${allowDirty ? "worktree" : bridgeCommit.slice(0, 12)}`);
+    await buildControlImageForRehearsal(bridgeSrcDir, BRIDGE_CONTROL_IMAGE, bridgeCommit, tempRoot);
   }
   if (needBridgeDaemon) {
-    logStep(`building bridge daemon image ${BRIDGE_DAEMON_IMAGE} from current worktree`);
+    logStep(`building bridge daemon image ${BRIDGE_DAEMON_IMAGE} from ${allowDirty ? "worktree" : bridgeCommit.slice(0, 12)}`);
     await runChecked("docker", ["build", "-f", "docker/daemon.Dockerfile", "--label", `dev.symmetry.rehearsal.commit=${bridgeCommit}`, "-t", BRIDGE_DAEMON_IMAGE, "."], {
-      cwd: REPO_ROOT,
+      cwd: bridgeSrcDir,
       timeoutMs: 1_200_000,
     });
   }
@@ -242,27 +251,24 @@ export async function ensureBuiltImages(tempRoot: string, skipBuild: boolean): P
   const exe = process.platform === "win32" ? ".exe" : "";
   const bridgeBin = join(binDir, `symmetryd-bridge${exe}`);
 
-  logStep("compiling host bridge symmetryd binary from current worktree");
+  logStep(`compiling host bridge symmetryd binary from ${allowDirty ? "worktree" : bridgeCommit.slice(0, 12)}`);
   await runChecked("go", ["build", "-o", bridgeBin, "./cmd/symmetryd"], {
-    cwd: join(REPO_ROOT, "daemon"),
+    cwd: join(bridgeSrcDir, "daemon"),
     env: { ...process.env, GOROOT: "" },
     timeoutMs: 300_000,
   });
 
-  await runChecked("docker", ["run", "--rm", LEGACY_DAEMON_IMAGE, "version"], { timeoutMs: 60_000 });
-  await runChecked("docker", ["run", "--rm", BRIDGE_DAEMON_IMAGE, "version"], { timeoutMs: 60_000 });
-
-  return {
-    bridgeBin,
-    bridgeCommit,
-    imageIds: {
-      legacyControl: await dockerImageId(LEGACY_CONTROL_IMAGE),
-      legacyDaemon: await dockerImageId(LEGACY_DAEMON_IMAGE),
-      bridgeControl: await dockerImageId(BRIDGE_CONTROL_IMAGE),
-      bridgeDaemon: await dockerImageId(BRIDGE_DAEMON_IMAGE),
-      candidateControl: await dockerImageId(CANDIDATE_CONTROL_IMAGE),
-    },
+  const imageIds = {
+    legacyControl: await dockerImageId(LEGACY_CONTROL_IMAGE),
+    legacyDaemon: await dockerImageId(LEGACY_DAEMON_IMAGE),
+    bridgeControl: await dockerImageId(BRIDGE_CONTROL_IMAGE),
+    bridgeDaemon: await dockerImageId(BRIDGE_DAEMON_IMAGE),
+    candidateControl: await dockerImageId(CANDIDATE_CONTROL_IMAGE),
   };
+  await runChecked("docker", ["run", "--rm", imageIds.legacyDaemon, "version"], { timeoutMs: 60_000 });
+  await runChecked("docker", ["run", "--rm", imageIds.bridgeDaemon, "version"], { timeoutMs: 60_000 });
+
+  return { bridgeBin, bridgeCommit, imageIds };
 }
 
 export class RehearsalTopology {
@@ -567,6 +573,7 @@ export async function seedEnrolledDaemon(
   topo: RehearsalTopology,
   ownerUserId: string,
   spec: DaemonSpec,
+  legacyDaemonImage: string = LEGACY_DAEMON_IMAGE,
 ): Promise<void> {
   mkdirSync(spec.stateDir, { recursive: true });
   await initGitWorktree(spec.worktreeDir);
@@ -595,7 +602,7 @@ VALUES (
 );`);
 
   // Initialize state.db using the ACTUAL legacy Linux symmetryd binary inside Docker.
-  const statusInit = await topo.daemonExec(LEGACY_DAEMON_IMAGE, spec, ["status", "--state", spec.containerStateDB], 30_000);
+  const statusInit = await topo.daemonExec(legacyDaemonImage, spec, ["status", "--state", spec.containerStateDB], 30_000);
   check(statusInit.code === 0, `legacy status init failed: ${statusInit.stdout} ${statusInit.stderr}`);
 
   // Match daemon/internal/secrets.Ref(controlURL, instanceID) and FileStore format (`key + "\n" + secret`).
@@ -660,7 +667,7 @@ VALUES (
       "-e", `SYMMETRY_STATE_DB=${spec.containerStateDB}`,
       "-e", `SYMMETRY_CONTROL_URL=${containerControlUrl}`,
       "-e", "SYMMETRY_ALLOW_PLAINTEXT_FILE_STORE=1",
-      LEGACY_DAEMON_IMAGE,
+      legacyDaemonImage,
       "serve", "--state", spec.containerStateDB, "--interval", "60s",
     ],
     { timeoutMs: 30_000 },

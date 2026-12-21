@@ -18,13 +18,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { assertUuid, check } from "./assert.ts";
 import {
-  BRIDGE_CONTROL_IMAGE,
-  BRIDGE_DAEMON_IMAGE,
   CANDIDATE_COMMIT,
-  CANDIDATE_CONTROL_IMAGE,
   LEGACY_COMMIT,
-  LEGACY_CONTROL_IMAGE,
-  LEGACY_DAEMON_IMAGE,
   RehearsalTopology,
   ensureBuiltImages,
   httpJson,
@@ -74,7 +69,7 @@ async function main(): Promise<void> {
     // STAGE 1: Legacy baseline (`73070bd7`) with 3 real daemons + PG18 + WAL
     // =========================================================================
     logStep("=== STAGE 1: Legacy baseline (real legacy Control + 3 real legacy symmetryd daemons) ===");
-    await topo.bootControl(LEGACY_CONTROL_IMAGE, `legacy Control (${LEGACY_COMMIT.slice(0, 8)})`);
+    await topo.bootControl(imageIds.legacyControl, `legacy Control (${LEGACY_COMMIT.slice(0, 12)})`);
     const { op, taskId, workroomId } = await seedOperatorAndFixtureData(topo);
 
     const daemons: DaemonSpec[] = [1, 2, 3].map((n) => {
@@ -97,7 +92,7 @@ async function main(): Promise<void> {
     });
 
     for (const d of daemons) {
-      await seedEnrolledDaemon(topo, op.userId, d);
+      await seedEnrolledDaemon(topo, op.userId, d, imageIds.legacyDaemon);
     }
     const [d1, d2, d3] = daemons as [DaemonSpec, DaemonSpec, DaemonSpec];
 
@@ -212,12 +207,39 @@ async function main(): Promise<void> {
     check(d1MainBefore.equals(readFileSync(d1.stateDB)), "d1 pending release leaked into main state.db instead of staying in -wal");
     check(readFileSync(`${d1.stateDB}-wal`).includes(Buffer.from(d1Run.runId)), "d1 committed release not found in uncheckpointed -wal");
 
-    // Seed lock-only state on d2 to verify launch_state + state diagnostics.
+    // Seed a real pending writer claim + worktree_release on d2 as well (in addition to d1's
+    // uncheckpointed WAL release) so d2 ALSO drains via the supported `symmetryd recover` +
+    // authenticated terminal settlement path, while the intentionally unrecoverable lock-only
+    // state is tested on an isolated copy of d3's SQLite DB without ever hand-deleting rows
+    // from a live daemon's state.db.
+    const d2Run = await seedActiveWriterRun(topo, workroomId, taskId, d2, 1, 0);
+    const d2ClaimResp = await httpJson(`${topo.controlOrigin}/api/v2/instances/${d2.instanceId}/worktree-claims`, {
+      method: "POST",
+      headers: instHeaders(d2.instanceToken),
+      body: JSON.stringify({
+        schema_version: "symmetry.v2.worktree_claim",
+        local_worktree_id: d2.localWorktreeId,
+        owner_run_id: d2Run.runId,
+        owner_session_id: "sess-d2-recover",
+        access_mode: "writer",
+        launch_id: "launch-d2-recover",
+        receipt_id: "rcpt-d2-recover",
+        claim_id: d2Run.claimId,
+        generation: 1,
+        runtime_epoch: 0,
+      }),
+    });
+    check(d2ClaimResp.status === 200, `d2 legacy claim failed: ${String(d2ClaimResp.status)} ${d2ClaimResp.text}`);
     const d2Db = new Database(d2.stateDB);
     d2Db.run(
       `INSERT INTO local_worktree_locks (worktree_id, owner_run_id, owner_session_id, launch_id, receipt_id, claim_id, generation, runtime_epoch, launch_state, state, claimed_at, updated_at)
-       VALUES (?, ?, 'sess-d2-lockonly', 'launch-d2-lockonly', 'rcpt-d2-lockonly', ?, 1, 0, 'starting', 'claimed', ?, ?)`,
-      [d2.localWorktreeId, randomUUID(), randomUUID(), new Date().toISOString(), new Date().toISOString()],
+       VALUES (?, ?, 'sess-d2-recover', 'launch-d2-recover', 'rcpt-d2-recover', ?, 1, 0, 'stopped', 'claimed', ?, ?)`,
+      [d2.localWorktreeId, d2Run.runId, d2Run.claimId, new Date().toISOString(), new Date().toISOString()],
+    );
+    d2Db.run(
+      `INSERT INTO worktree_releases (worktree_id, owner_run_id, owner_session_id, launch_id, receipt_id, claim_id, generation, runtime_epoch, os_mechanism, pid, proven_at, acknowledged_at, ready_for_release)
+       VALUES (?, ?, 'sess-d2-recover', 'launch-d2-recover', 'rcpt-d2-recover', ?, 1, 0, 'linux_process_group', 41002, ?, NULL, 1)`,
+      [d2.localWorktreeId, d2Run.runId, d2Run.claimId, new Date().toISOString()],
     );
     d2Db.close();
 
@@ -225,7 +247,7 @@ async function main(): Promise<void> {
     // STAGE 2: Upgrade Control to compatibility bridge (`0035a`+`0035b`) & Drain
     // =========================================================================
     logStep("=== STAGE 2: Upgrade Control to compatibility bridge (0035a+0035b) & enter durable drain ===");
-    await topo.bootControl(BRIDGE_CONTROL_IMAGE, "bridge Control (0035a+0035b)");
+    await topo.bootControl(imageIds.bridgeControl, `bridge Control (${bridgeCommit.slice(0, 12)})`);
 
     const enterResp = await httpJson(`${topo.controlOrigin}/api/v2/cutover/drain`, {
       method: "POST",
@@ -304,7 +326,7 @@ async function main(): Promise<void> {
         "-e", "SYMMETRY_ALLOW_PLAINTEXT_FILE_STORE=1",
         "-e", "SSL_CERT_FILE=/e2e-certs/ca-certificates.crt",
         "--entrypoint", "symmetryd",
-        LEGACY_DAEMON_IMAGE,
+        imageIds.legacyDaemon,
         "enroll", "--control", CONTAINER_CONTROL_URL, "--hostname", "blocked-during-drain",
       ],
       { timeoutMs: 60_000 },
@@ -346,19 +368,32 @@ async function main(): Promise<void> {
     check(d1AttFail.code !== 0 && d1AttFail.stdout.includes("pending_worktree_releases"), `d1 WAL attest should fail: ${d1AttFail.stdout} ${d1AttFail.stderr}`);
     check(readFileSync(`${d1.stateDB}-wal`).equals(d1WalBeforeAtt), "read-only attestation mutated d1 uncheckpointed -wal");
 
-    // Negative control B: d2 lock-only state fails and reports BOTH launch_state and state.
-    const d2AttFail = await runCommand(
+    // Negative control B: isolated lock-only copy fails closed and reports BOTH launch_state and state
+    // without mutating the copy or deleting any rows.
+    const lockOnlyDB = join(tempRoot, "lock-only", "state.db");
+    mkdirSync(join(tempRoot, "lock-only"), { recursive: true });
+    cpSync(d3.stateDB, lockOnlyDB);
+    const loDb = new Database(lockOnlyDB);
+    loDb.run(
+      `INSERT INTO local_worktree_locks (worktree_id, owner_run_id, owner_session_id, launch_id, receipt_id, claim_id, generation, runtime_epoch, launch_state, state, claimed_at, updated_at)
+       VALUES (?, ?, 'sess-d3-lockonly', 'launch-d3-lockonly', 'rcpt-d3-lockonly', ?, 1, 0, 'starting', 'claimed', ?, ?)`,
+      [d3.localWorktreeId, randomUUID(), randomUUID(), new Date().toISOString(), new Date().toISOString()],
+    );
+    loDb.close();
+    const loBytesBefore = readFileSync(lockOnlyDB);
+    const lockOnlyAttFail = await runCommand(
       bridgeBin,
-      ["cutover", "attest", "--drain-id", drainId, "--control", CONTAINER_CONTROL_URL, "--state", d2.stateDB],
-      runCmdOpts(d2),
+      ["cutover", "attest", "--drain-id", drainId, "--control", CONTAINER_CONTROL_URL, "--state", lockOnlyDB],
+      { timeoutMs: 30_000 },
     );
     check(
-      d2AttFail.code !== 0 &&
-        d2AttFail.stdout.includes("local_worktree_locks_present") &&
-        d2AttFail.stdout.includes('"launch_state": "starting"') &&
-        d2AttFail.stdout.includes('"state": "claimed"'),
-      `d2 lock-only attest missing launch_state/state diagnostics: ${d2AttFail.stdout}`,
+      lockOnlyAttFail.code !== 0 &&
+        lockOnlyAttFail.stdout.includes("local_worktree_locks_present") &&
+        lockOnlyAttFail.stdout.includes('"launch_state": "starting"') &&
+        lockOnlyAttFail.stdout.includes('"state": "claimed"'),
+      `lock-only attest missing launch_state/state diagnostics: ${lockOnlyAttFail.stdout}`,
     );
+    check(readFileSync(lockOnlyDB).equals(loBytesBefore), "lock-only DB was mutated during attestation");
 
     // Negative control C: wrong/empty-scope copy fails closed without mutating scope or deleting rows.
     const badScopeDB = join(tempRoot, "wrong-scope", "state.db");
@@ -374,10 +409,11 @@ async function main(): Promise<void> {
     check(wsAtt.code !== 0 && wsAtt.stdout.includes("enrollment_scope_empty"), `wrong-scope attest should fail: ${wsAtt.stdout}`);
     check(readFileSync(badScopeDB).equals(wsBytesBefore), "wrong-scope DB was mutated during attestation");
 
-    // Drain d1 using the ACTUAL legacy `symmetryd recover` against bridge Control during active drain.
-    logStep("draining d1 via legacy `symmetryd recover` against bridge Control during active drain");
+    // Drain d1 and d2 using the ACTUAL legacy `symmetryd recover` against bridge Control during active drain
+    // (zero manual SQL DELETE against live daemon DBs).
+    logStep("draining d1 & d2 via legacy `symmetryd recover` against bridge Control during active drain");
     const d1Recover = await topo.daemonExec(
-      LEGACY_DAEMON_IMAGE,
+      imageIds.legacyDaemon,
       d1,
       ["recover", "--state", d1.containerStateDB, "--control", CONTAINER_CONTROL_URL],
       60_000,
@@ -385,6 +421,16 @@ async function main(): Promise<void> {
     check(
       d1Recover.code === 0 && d1Recover.stdout.includes("replayed 1 worktree release"),
       `expected d1 recover to replay 1 release: code=${String(d1Recover.code)} stdout=${d1Recover.stdout} stderr=${d1Recover.stderr}`,
+    );
+    const d2Recover = await topo.daemonExec(
+      imageIds.legacyDaemon,
+      d2,
+      ["recover", "--state", d2.containerStateDB, "--control", CONTAINER_CONTROL_URL],
+      60_000,
+    );
+    check(
+      d2Recover.code === 0 && d2Recover.stdout.includes("replayed 1 worktree release"),
+      `expected d2 recover to replay 1 release: code=${String(d2Recover.code)} stdout=${d2Recover.stdout} stderr=${d2Recover.stderr}`,
     );
 
     const termTransitionId = randomUUID();
@@ -403,9 +449,21 @@ async function main(): Promise<void> {
     });
     check(d1Term.status === 200, `d1 terminal settlement during drain failed: ${String(d1Term.status)} ${d1Term.text}`);
 
-    const d2Clean = new Database(d2.stateDB);
-    d2Clean.run("DELETE FROM local_worktree_locks");
-    d2Clean.close();
+    const d2TermId = randomUUID();
+    const d2Term = await httpJson(`${topo.controlOrigin}/api/v2/runs/${d2Run.runId}/terminal/${d2TermId}`, {
+      method: "PUT",
+      headers: instHeaders(d2.instanceToken),
+      body: JSON.stringify({
+        schema_version: "symmetry.v2.terminal_transition",
+        claim_id: d2Run.claimId,
+        generation: 1,
+        runtime_epoch: 0,
+        transition_id: d2TermId,
+        state: "stopped",
+        outcome: { exit_code: 0 },
+      }),
+    });
+    check(d2Term.status === 200, `d2 terminal settlement during drain failed: ${String(d2Term.status)} ${d2Term.text}`);
 
     const invResp2 = await httpJson(`${topo.controlOrigin}/api/v2/cutover/inventory`, {
       headers: opHeaders(op, topo.controlOrigin, false),
@@ -539,7 +597,7 @@ async function main(): Promise<void> {
         "-e", `SYMMETRY_STATE_DB=${d2.containerStateDB}`,
         "-e", `SYMMETRY_CONTROL_URL=${CONTAINER_CONTROL_URL}`,
         "-e", "SYMMETRY_ALLOW_PLAINTEXT_FILE_STORE=1",
-        BRIDGE_DAEMON_IMAGE,
+        imageIds.bridgeDaemon,
         "serve", "--state", d2.containerStateDB, "--interval", "60s",
       ],
       { timeoutMs: 30_000 },
@@ -604,14 +662,17 @@ async function main(): Promise<void> {
       priorInvalidatedEvenWithFreshAtt.code !== 0 && priorInvalidatedEvenWithFreshAtt.stdout.includes("prior_verdict_daemon_state_changed"),
       `prior readiness verdict must remain invalidated after d2 restart: ${priorInvalidatedEvenWithFreshAtt.stdout}`,
     );
-    // Fresh clean gate verdict (new readiness baseline after re-attestation) passes.
+    // Fresh clean gate verdict (new readiness baseline after re-attestation) passes,
+    // verified directly against live bridge Control inventory (`--control-cookie`).
+    const finalVerdictFile = join(tempRoot, "verdict-final.json");
     await runChecked(bridgeBin, [
       "cutover", "gate",
-      "--inventory", invFile,
-      "--attestations-dir", attDir,
       "--control", CONTAINER_CONTROL_URL,
+      "--inventory-url", topo.controlOrigin,
+      "--control-cookie", op.sessionCookie,
+      "--attestations-dir", attDir,
       "--live-reverify",
-      "--out", join(tempRoot, "verdict-final.json"),
+      "--out", finalVerdictFile,
     ], { timeoutMs: 30_000 });
 
     // Note on Stage 4 drain exit sequencing:
@@ -626,12 +687,27 @@ async function main(): Promise<void> {
       body: JSON.stringify({ drain_id: drainId }),
     });
     check(exitResp.status === 200 && exitResp.json["state"] === "inactive", `exit drain failed: ${exitResp.text}`);
+    // Prove that after Control exits drain, re-running the gate with `--control-cookie`
+    // fails closed even when local daemon DBs and attestation files are completely unchanged!
+    const postExitLiveGate = await runCommand(bridgeBin, [
+      "cutover", "gate",
+      "--control", CONTAINER_CONTROL_URL,
+      "--inventory-url", topo.controlOrigin,
+      "--control-cookie", op.sessionCookie,
+      "--attestations-dir", attDir,
+      "--prior-verdict", finalVerdictFile,
+      "--live-reverify",
+    ], { timeoutMs: 30_000 });
+    check(
+      postExitLiveGate.code !== 0,
+      `gate with live Control fetch must fail closed after Control exits drain: ${postExitLiveGate.stdout} ${postExitLiveGate.stderr}`,
+    );
 
     // =========================================================================
     // STAGE 4: Upgrade to isolated pinned PR #444 candidate (`4c1f521f...`)
     // =========================================================================
     logStep(`=== STAGE 4: Upgrade Control to isolated pinned #444 candidate (${CANDIDATE_COMMIT.slice(0, 12)}) on SAME PG18 ===`);
-    await topo.bootControl(CANDIDATE_CONTROL_IMAGE, `pinned #444 candidate (${CANDIDATE_COMMIT.slice(0, 12)})`);
+    await topo.bootControl(imageIds.candidateControl, `pinned #444 candidate (${CANDIDATE_COMMIT.slice(0, 12)})`);
 
     // 4a. Legacy bare replay fails closed (409 worktree_claim_conflict, row unchanged).
     const bareRowBefore = await topo.psql(
@@ -727,7 +803,7 @@ async function main(): Promise<void> {
     );
 
     logStep(
-      `PASS in ${String(Date.now() - started)}ms — legacy=${LEGACY_COMMIT.slice(0, 12)} (${imageIds.legacyControl.slice(0, 19)}) -> bridge=${bridgeCommit.slice(0, 20)} (${imageIds.bridgeControl.slice(0, 19)}) -> candidate=${CANDIDATE_COMMIT.slice(0, 12)} (${imageIds.candidateControl.slice(0, 19)}) (3/3 daemons, real PG18, uncheckpointed WAL, all negative controls & #444 envelope assertions verified)`,
+      `PASS in ${String(Date.now() - started)}ms — legacy=${LEGACY_COMMIT} (${imageIds.legacyControl}) -> bridge=${bridgeCommit} (${imageIds.bridgeControl}) -> candidate=${CANDIDATE_COMMIT} (${imageIds.candidateControl}) (3/3 daemons, real PG18, uncheckpointed WAL, all negative controls & #444 envelope assertions verified)`,
     );
   } finally {
     await topo.cleanup().catch(() => undefined);

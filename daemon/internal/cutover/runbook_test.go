@@ -1,11 +1,13 @@
 package cutover
 
 import (
+	"bufio"
 	"context"
 	"database/sql"
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -43,15 +45,33 @@ func TestRunbookSQLiteQueriesAndSourceReferences(t *testing.T) {
 		sec = sec[:nextIdx]
 	}
 
-	srcRefRe := regexp.MustCompile("`((?:control|daemon)/[A-Za-z0-9_./-]+\\.(?:ex|exs|go))`")
+	srcRefRe := regexp.MustCompile("`((?:control|daemon)/[A-Za-z0-9_./-]+\\.(?:ex|exs|go)):([0-9]+)`")
 	matches := srcRefRe.FindAllStringSubmatch(sec, -1)
 	if len(matches) < 6 {
-		t.Fatalf("expected >= 6 source file references in §11.1, found %d", len(matches))
+		t.Fatalf("expected >= 6 line-anchored source file references in §11.1, found %d", len(matches))
 	}
 	for _, m := range matches {
 		target := filepath.Join(repoRoot, filepath.FromSlash(m[1]))
-		if _, err := os.Stat(target); err != nil {
+		lineNo, err := strconv.Atoi(m[2])
+		if err != nil || lineNo < 1 {
+			t.Fatalf("invalid line anchor %s:%s", m[1], m[2])
+		}
+		f, err := os.Open(target)
+		if err != nil {
 			t.Fatalf("runbook §11.1 cites missing source file %s: %v", m[1], err)
+		}
+		scanner := bufio.NewScanner(f)
+		lines := 0
+		var targetLine string
+		for scanner.Scan() {
+			lines++
+			if lines == lineNo {
+				targetLine = strings.TrimSpace(scanner.Text())
+			}
+		}
+		_ = f.Close()
+		if lineNo > lines || targetLine == "" {
+			t.Fatalf("runbook §11.1 cites invalid or blank line anchor %s:%d (file has %d lines)", m[1], lineNo, lines)
 		}
 	}
 

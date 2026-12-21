@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -87,7 +88,7 @@ type DBMetadata struct {
 	ServeBootGeneration   string `json:"serve_boot_generation,omitempty"`
 	ResidentLockPath      string `json:"resident_lock_path"`
 	ResidentLockPresent   bool   `json:"resident_lock_present"`
-	ResidentLockMtimeNano int64  `json:"resident_lock_mtime_nano"`
+	ResidentLockMtimeNano string `json:"resident_lock_mtime_nano"`
 	Fingerprint           string `json:"fingerprint"`
 }
 
@@ -178,6 +179,7 @@ func Attest(ctx context.Context, opts AttestOptions) (*Attestation, error) {
 	// Resolve symlinks to the canonical real path BEFORE deriving `-wal`, resident lock,
 	// and IPC endpoint paths so a symlink alias in another directory can never bypass WAL
 	// or running-serve detection.
+	rawAbsPath := absPath
 	if resolved, evalErr := filepath.EvalSymlinks(absPath); evalErr == nil && strings.TrimSpace(resolved) != "" {
 		absPath = resolved
 	} else if evalErr != nil {
@@ -187,6 +189,10 @@ func Attest(ctx context.Context, opts AttestOptions) (*Attestation, error) {
 		att.addBlocker("state_db_unreadable", fmt.Sprintf("resolve symlinks for %s: %v", absPath, evalErr), "")
 		att.finalize()
 		return att, nil
+	}
+	probePaths := []string{absPath}
+	if rawAbsPath != absPath {
+		probePaths = append(probePaths, rawAbsPath)
 	}
 	att.StatePath = absPath
 	att.DBMetadata.StatePath = absPath
@@ -205,7 +211,7 @@ func Attest(ctx context.Context, opts AttestOptions) (*Attestation, error) {
 		return att, nil
 	}
 
-	stopped, residentDetail := probeResidentStopped(ctx, absPath)
+	stopped, residentDetail := probeResidentStoppedPaths(ctx, probePaths)
 	att.ResidentStopped = stopped
 	if !stopped {
 		att.addBlocker("resident_serve_running", residentDetail, "")
@@ -216,7 +222,7 @@ func Attest(ctx context.Context, opts AttestOptions) (*Attestation, error) {
 	// Re-check both resident-stopped status AND file metadata after reading SQLite:
 	// if serve started (acquiring the lock before writing boot generation) or any
 	// writer modified DB/WAL concurrently during read, fail closed.
-	postStopped, postResidentDetail := probeResidentStopped(ctx, absPath)
+	postStopped, postResidentDetail := probeResidentStoppedPaths(ctx, probePaths)
 	if !postStopped {
 		att.ResidentStopped = false
 		att.addBlocker("resident_serve_running", postResidentDetail, att.InstanceID)
@@ -241,6 +247,15 @@ func Attest(ctx context.Context, opts AttestOptions) (*Attestation, error) {
 
 func residentLockPath(absStatePath string) string {
 	return filepath.Join(filepath.Dir(absStatePath), "resident", "state.db.lock")
+}
+
+func probeResidentStoppedPaths(ctx context.Context, paths []string) (bool, string) {
+	for _, p := range paths {
+		if ok, detail := probeResidentStopped(ctx, p); !ok {
+			return false, detail
+		}
+	}
+	return true, ""
 }
 
 func probeResidentStopped(ctx context.Context, absStatePath string) (bool, string) {
@@ -296,7 +311,7 @@ func captureFileMetadata(absStatePath string, meta *DBMetadata) error {
 	lockPath := meta.ResidentLockPath
 	if lockInfo, lockErr := os.Stat(lockPath); lockErr == nil {
 		meta.ResidentLockPresent = true
-		meta.ResidentLockMtimeNano = lockInfo.ModTime().UTC().UnixNano()
+		meta.ResidentLockMtimeNano = strconv.FormatInt(lockInfo.ModTime().UTC().UnixNano(), 10)
 	} else if !errors.Is(lockErr, os.ErrNotExist) {
 		return fmt.Errorf("stat resident lock %s: %w", lockPath, lockErr)
 	}
@@ -370,8 +385,23 @@ func inspectSQLiteReadOnly(ctx context.Context, absPath, expectedControlURL stri
 			att.addBlocker("state_db_unreadable", fmt.Sprintf("snapshot state.db-wal for read-only inspection: %v", err), "")
 			return
 		}
+		if err := verifyWALIntegrity(snapPath + "-wal"); err != nil {
+			att.addBlocker("state_db_wal_corrupt", fmt.Sprintf("uncheckpointed state.db-wal failed integrity verification: %v", err), "")
+			return
+		}
 	} else if !errors.Is(statErr, os.ErrNotExist) {
 		att.addBlocker("state_db_unreadable", fmt.Sprintf("stat state.db-wal: %v", statErr), "")
+		return
+	}
+	// Fail closed on a non-empty legacy rollback journal (-journal) from a crash or manual rollback-mode backup.
+	journalSrc := absPath + "-journal"
+	if jInfo, jErr := os.Stat(journalSrc); jErr == nil {
+		if jInfo.IsDir() || jInfo.Size() > 0 {
+			att.addBlocker("state_db_hot_journal", fmt.Sprintf("non-empty rollback journal %s exists (%d bytes); cannot prove unrecovered DB clean", journalSrc, jInfo.Size()), "")
+			return
+		}
+	} else if !errors.Is(jErr, os.ErrNotExist) {
+		att.addBlocker("state_db_unreadable", fmt.Sprintf("stat state.db-journal: %v", jErr), "")
 		return
 	}
 

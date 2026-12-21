@@ -7,9 +7,11 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/wxxb789/symmetry/daemon/internal/config"
 	"github.com/wxxb789/symmetry/daemon/internal/cutover"
@@ -84,8 +86,10 @@ func runCutoverGate(ctx context.Context, args []string, stdout io.Writer) error 
 	inventoryPath := flags.String("inventory", "", "path to Control /api/v2/cutover/inventory JSON file")
 	attestationsDir := flags.String("attestations-dir", "", "directory containing daemon attestation JSON files")
 	controlURL := flags.String("control", "", "optional expected Control base URL")
+	inventoryControlURL := flags.String("inventory-url", "", "optional Control base URL to fetch /api/v2/cutover/inventory from (defaults to --control)")
 	priorVerdictPath := flags.String("prior-verdict", "", "optional prior passing gate verdict JSON file to re-verify")
 	liveReverify := flags.Bool("live-reverify", false, "re-run read-only attestation against each recorded state_path")
+	liveControlCookie := flags.String("control-cookie", "", "optional operator session Cookie header (e.g. __Host-sym_sess=...) to fetch fresh /api/v2/cutover/inventory from --control")
 	outPath := flags.String("out", "", "optional file path to write JSON gate verdict")
 	var attestationFiles []string
 	flags.Func("attestation", "path to one daemon attestation JSON file (repeatable)", func(value string) error {
@@ -102,25 +106,67 @@ func runCutoverGate(ctx context.Context, args []string, stdout io.Writer) error 
 	if flags.NArg() > 0 {
 		return fmt.Errorf("cutover gate does not accept positional arguments: %v", flags.Args())
 	}
-	if strings.TrimSpace(*inventoryPath) == "" {
-		return errors.New("cutover gate requires --inventory <file>")
+	trimmedInvPath := strings.TrimSpace(*inventoryPath)
+	trimmedControlURL := strings.TrimSpace(*controlURL)
+	trimmedFetchURL := strings.TrimSpace(*inventoryControlURL)
+	if trimmedFetchURL == "" {
+		trimmedFetchURL = trimmedControlURL
+	}
+	trimmedCookie := strings.TrimSpace(*liveControlCookie)
+	if trimmedCookie == "" {
+		trimmedCookie = strings.TrimSpace(os.Getenv("SYMMETRY_CUTOVER_COOKIE"))
+	}
+	if trimmedInvPath == "" && trimmedCookie == "" {
+		return errors.New("cutover gate requires --inventory <file> (or --control <url> with --control-cookie / SYMMETRY_CUTOVER_COOKIE)")
+	}
+	if trimmedInvPath == "" && trimmedFetchURL == "" {
+		return errors.New("cutover gate requires --control <url> when fetching live inventory")
+	}
+	if strings.TrimSpace(*priorVerdictPath) != "" && trimmedControlURL == "" {
+		return errors.New("cutover gate requires --control <url> when --prior-verdict is supplied")
 	}
 
-	protectedInputs := []string{strings.TrimSpace(*inventoryPath)}
+	discoveredAttFiles, err := cutover.DiscoverAttestationFiles(attestationFiles, strings.TrimSpace(*attestationsDir))
+	if err != nil {
+		return err
+	}
+	protectedInputs := []string{}
+	if trimmedInvPath != "" {
+		protectedInputs = append(protectedInputs, trimmedInvPath)
+	}
 	if trimmed := strings.TrimSpace(*priorVerdictPath); trimmed != "" {
 		protectedInputs = append(protectedInputs, trimmed)
 	}
-	protectedInputs = append(protectedInputs, attestationFiles...)
-	if err := ensureSafeOutputPath(*outPath, protectedInputs); err != nil {
+	protectedInputs = append(protectedInputs, discoveredAttFiles...)
+	if err := ensureSafeOutputPath(*outPath, protectedInputs, strings.TrimSpace(*attestationsDir)); err != nil {
 		return err
 	}
 
-	inv, err := cutover.LoadInventoryFile(strings.TrimSpace(*inventoryPath))
-	if err != nil {
-		return err
+	var inv *cutover.ControlInventory
+	if trimmedCookie != "" && trimmedFetchURL != "" {
+		inv, err = fetchLiveControlInventory(ctx, trimmedFetchURL, trimmedCookie)
+		if err != nil {
+			return err
+		}
+	} else {
+		inv, err = cutover.LoadInventoryFile(trimmedInvPath)
+		if err != nil {
+			return err
+		}
 	}
 	attestations, err := cutover.LoadAttestations(attestationFiles, strings.TrimSpace(*attestationsDir))
 	if err != nil {
+		return err
+	}
+	for _, att := range attestations {
+		if strings.TrimSpace(att.StatePath) != "" {
+			protectedInputs = append(protectedInputs, protectedStatePaths(att.StatePath)...)
+		}
+		if strings.TrimSpace(att.DBMetadata.ResidentLockPath) != "" {
+			protectedInputs = append(protectedInputs, att.DBMetadata.ResidentLockPath)
+		}
+	}
+	if err := ensureSafeOutputPath(*outPath, protectedInputs, strings.TrimSpace(*attestationsDir)); err != nil {
 		return err
 	}
 	var prior *cutover.GateVerdict
@@ -134,7 +180,7 @@ func runCutoverGate(ctx context.Context, args []string, stdout io.Writer) error 
 	verdict := cutover.EvaluateGate(ctx, cutover.GateOptions{
 		Inventory:          inv,
 		Attestations:       attestations,
-		ExpectedControlURL: strings.TrimSpace(*controlURL),
+		ExpectedControlURL: trimmedControlURL,
 		PriorVerdict:       prior,
 		LiveReverify:       *liveReverify,
 	})
@@ -147,14 +193,39 @@ func runCutoverGate(ctx context.Context, args []string, stdout io.Writer) error 
 	return nil
 }
 
+func fetchLiveControlInventory(ctx context.Context, controlBaseURL, cookieHeader string) (*cutover.ControlInventory, error) {
+	endpoint := strings.TrimRight(strings.TrimSpace(controlBaseURL), "/") + "/api/v2/cutover/inventory"
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return nil, fmt.Errorf("build live inventory request: %w", err)
+	}
+	req.Header.Set("accept", "application/json")
+	req.Header.Set("x-symmetry-protocol-version", "2.1.0")
+	req.Header.Set("cookie", cookieHeader)
+	client := &http.Client{Timeout: 30 * time.Second}
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("fetch live Control inventory %s: %w", endpoint, err)
+	}
+	defer resp.Body.Close()
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, (32<<20)+1))
+	if err != nil {
+		return nil, fmt.Errorf("read live Control inventory %s: %w", endpoint, err)
+	}
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("live Control inventory %s returned HTTP %d: %s", endpoint, resp.StatusCode, strings.TrimSpace(string(raw)))
+	}
+	return cutover.ParseInventoryJSON(raw, endpoint)
+}
+
 func protectedStatePaths(statePath string) []string {
 	abs, err := filepath.Abs(statePath)
 	if err != nil {
 		return []string{statePath, statePath + "-wal", statePath + "-shm"}
 	}
-	paths := []string{abs, abs + "-wal", abs + "-shm", filepath.Join(filepath.Dir(abs), "resident", "state.db.lock")}
+	paths := []string{abs, abs + "-wal", abs + "-shm", abs + "-journal", filepath.Join(filepath.Dir(abs), "resident", "state.db.lock")}
 	if resolved, err := filepath.EvalSymlinks(abs); err == nil && resolved != "" && resolved != abs {
-		paths = append(paths, resolved, resolved+"-wal", resolved+"-shm", filepath.Join(filepath.Dir(resolved), "resident", "state.db.lock"))
+		paths = append(paths, resolved, resolved+"-wal", resolved+"-shm", resolved+"-journal", filepath.Join(filepath.Dir(resolved), "resident", "state.db.lock"))
 	}
 	return paths
 }
@@ -173,13 +244,23 @@ func canonicalPathKey(p string) string {
 	return filepath.Clean(abs)
 }
 
-func ensureSafeOutputPath(outPath string, protected []string) error {
+func ensureSafeOutputPath(outPath string, protected []string, protectedDirs ...string) error {
 	trimmed := strings.TrimSpace(outPath)
 	if trimmed == "" {
 		return nil
 	}
 	outKey := canonicalPathKey(trimmed)
 	outInfo, outStatErr := os.Stat(trimmed)
+	outDirKey := canonicalPathKey(filepath.Dir(trimmed))
+	for _, dir := range protectedDirs {
+		if strings.TrimSpace(dir) == "" {
+			continue
+		}
+		dirKey := canonicalPathKey(dir)
+		if outKey == dirKey || outDirKey == dirKey {
+			return fmt.Errorf("--out %q refuses to write inside protected attestations directory %q", trimmed, dir)
+		}
+	}
 	for _, p := range protected {
 		if strings.TrimSpace(p) == "" {
 			continue
@@ -203,11 +284,35 @@ func emitCutoverJSON(payload any, outPath string, writeOutFile bool, stdout io.W
 	}
 	encoded = append(encoded, '\n')
 	if trimmed := strings.TrimSpace(outPath); trimmed != "" && writeOutFile {
-		if err := os.MkdirAll(filepath.Dir(trimmed), 0o700); err != nil {
+		dir := filepath.Dir(trimmed)
+		if err := os.MkdirAll(dir, 0o700); err != nil {
 			return fmt.Errorf("create output directory for %s: %w", trimmed, err)
 		}
-		if err := os.WriteFile(trimmed, encoded, 0o600); err != nil {
-			return fmt.Errorf("write %s: %w", trimmed, err)
+		if linfo, lerr := os.Lstat(trimmed); lerr == nil && linfo.Mode()&os.ModeSymlink != 0 {
+			return fmt.Errorf("--out %q refuses to write through symlink", trimmed)
+		}
+		tmp, err := os.CreateTemp(dir, ".cutover-out-*.tmp")
+		if err != nil {
+			return fmt.Errorf("create temp output for %s: %w", trimmed, err)
+		}
+		tmpName := tmp.Name()
+		if err := tmp.Chmod(0o600); err != nil {
+			_ = tmp.Close()
+			_ = os.Remove(tmpName)
+			return fmt.Errorf("chmod temp output for %s: %w", trimmed, err)
+		}
+		if _, err := tmp.Write(encoded); err != nil {
+			_ = tmp.Close()
+			_ = os.Remove(tmpName)
+			return fmt.Errorf("write temp output for %s: %w", trimmed, err)
+		}
+		if err := tmp.Close(); err != nil {
+			_ = os.Remove(tmpName)
+			return fmt.Errorf("close temp output for %s: %w", trimmed, err)
+		}
+		if err := os.Rename(tmpName, trimmed); err != nil {
+			_ = os.Remove(tmpName)
+			return fmt.Errorf("rename output %s: %w", trimmed, err)
 		}
 	}
 	_, err = stdout.Write(encoded)

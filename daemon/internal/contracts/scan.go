@@ -40,8 +40,15 @@ const maxSafeInteger = "9007199254740991"
 // object members at any depth, bare integers outside the IEEE-754 safe range, numbers
 // outside the finite double range, and trailing bytes.
 func ScanWireJSON(data []byte) *Failure {
-	if len(data) > maxInputBytes {
-		return &Failure{Code: codeTooLarge, Message: "payload exceeds the 1 MiB wire cap"}
+	return ScanJSONWithLimit(data, maxInputBytes)
+}
+
+// ScanJSONWithLimit applies the same strict raw-JSON scan as ScanWireJSON using a
+// caller-specified byte cap (for example, unpaginated offline CLI fleet inventories
+// that may legitimately exceed the 1 MiB HTTP wire cap).
+func ScanJSONWithLimit(data []byte, limit int) *Failure {
+	if limit > 0 && len(data) > limit {
+		return &Failure{Code: codeTooLarge, Message: fmt.Sprintf("payload exceeds the %d-byte JSON cap", limit)}
 	}
 	if !utf8.Valid(data) {
 		return &Failure{Code: codeInvalidUTF8, Message: "payload is not valid UTF-8"}

@@ -758,6 +758,156 @@ func TestEvaluateGateCoverageNegativeControlsAndPostReadinessInvalidation(t *tes
 	if _, err := LoadInventoryFile(unknownFieldInv); err == nil {
 		t.Fatal("LoadInventoryFile must reject inventory containing unknown fields")
 	}
+
+	// Large (>1 MiB) valid unpaginated inventory must NOT fail with the 1 MiB HTTP wire cap.
+	largeInstances := make([]AffectedInstance, 0, 5500)
+	for i := 0; i < 5500; i++ {
+		largeInstances = append(largeInstances, AffectedInstance{
+			InstanceID:   testInstance1,
+			TeamID:       testTeamID,
+			InstanceKind: "member",
+			Hostname:     "fleet-host-with-long-hostname-for-size-check.internal.example.com",
+			Revoked:      false,
+			Reasons:      []string{"unrevoked", "worktree"},
+		})
+	}
+	d1 := testDrainID1
+	largeInv := ControlInventory{
+		Drain:          DrainStatus{State: "draining", DrainID: &d1, DrainEpoch: 1, StateVersion: 1},
+		DrainID:        testDrainID1,
+		DrainEpoch:     1,
+		Revision:       strings.Repeat("b", 64),
+		ControlDrained: true,
+		InstanceCount:  int64(len(largeInstances)),
+		Instances:      largeInstances,
+		Residuals: ControlResiduals{
+			WorktreeClaims:       []json.RawMessage{},
+			ActiveRuns:           []json.RawMessage{},
+			ActiveSwitchHandoffs: []json.RawMessage{},
+			PausingTasks:         []json.RawMessage{},
+			ActiveRelayTransfers: []json.RawMessage{},
+			UnsettledGddIntents:  []json.RawMessage{},
+			UnsettledPrReviews:   []json.RawMessage{},
+		},
+	}
+	largeRaw, err := json.Marshal(largeInv)
+	if err != nil {
+		t.Fatalf("marshal large inventory: %v", err)
+	}
+	if len(largeRaw) <= (1 << 20) {
+		t.Fatalf("expected large inventory > 1 MiB, got %d bytes", len(largeRaw))
+	}
+	largeInvFile := filepath.Join(badInvDir, "large-inventory.json")
+	if err := os.WriteFile(largeInvFile, largeRaw, 0o600); err != nil {
+		t.Fatalf("write large inventory: %v", err)
+	}
+	if loadedLarge, err := LoadInventoryFile(largeInvFile); err != nil || loadedLarge.InstanceCount != int64(len(largeInstances)) {
+		t.Fatalf("LoadInventoryFile should load >1 MiB valid inventory, got err=%v", err)
+	}
+
+	// Attestation and prior verdict loaders must reject missing or null required fields (e.g., counts removed).
+	attMissingCounts := filepath.Join(badInvDir, "att-no-counts.json")
+	rawAtt, _ := json.Marshal(att1)
+	var attMap map[string]any
+	_ = json.Unmarshal(rawAtt, &attMap)
+	delete(attMap, "counts")
+	noCountsBytes, _ := json.Marshal(attMap)
+	_ = os.WriteFile(attMissingCounts, noCountsBytes, 0o600)
+	if _, err := LoadAttestations([]string{attMissingCounts}, ""); err == nil {
+		t.Fatal("LoadAttestations must reject attestation missing required `counts` object")
+	}
+	verdictNullMap := filepath.Join(badInvDir, "verdict-null-fp.json")
+	rawVerdict, _ := json.Marshal(passVerdict)
+	var verdictMap map[string]any
+	_ = json.Unmarshal(rawVerdict, &verdictMap)
+	verdictMap["daemon_fingerprints"] = nil
+	nullFpBytes, _ := json.Marshal(verdictMap)
+	_ = os.WriteFile(verdictNullMap, nullFpBytes, 0o600)
+	if _, err := LoadGateVerdictFile(verdictNullMap); err == nil {
+		t.Fatal("LoadGateVerdictFile must reject prior verdict with null daemon_fingerprints")
+	}
+}
+
+func TestAttestCorruptWALAndHotJournalFailClosed(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	dbPath := seedCleanStateDB(t, dir, testInstance1, testControlURL)
+
+	// Create an uncheckpointed WAL containing a pending worktree release, then corrupt
+	// the WAL header magic so SQLite's own recovery would silently ignore the WAL!
+	// Attest MUST fail closed with `state_db_wal_corrupt` instead of reporting clean.
+	writer, err := sql.Open("sqlite", sqlitecfg.DSN(dbPath))
+	if err != nil {
+		t.Fatalf("open writer: %v", err)
+	}
+	reader, err := sql.Open("sqlite", sqlitecfg.ReadOnlyWALDSN(dbPath))
+	if err != nil {
+		t.Fatalf("open reader: %v", err)
+	}
+	if _, err := writer.Exec(`PRAGMA wal_autocheckpoint = 0`); err != nil {
+		t.Fatalf("disable autocheckpoint: %v", err)
+	}
+	rTx, err := reader.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		t.Fatalf("begin reader tx: %v", err)
+	}
+	var n int
+	_ = rTx.QueryRow(`SELECT count(*) FROM enrollment`).Scan(&n)
+	if _, err := writer.Exec(`
+INSERT INTO worktree_releases
+  (worktree_id, owner_run_id, owner_session_id, launch_id, receipt_id, os_mechanism, pid, proven_at, acknowledged_at, ready_for_release)
+VALUES ('` + testWorktreeID + `', '` + testRunID + `', 'sess-corrupt', 'launch-corrupt', 'rcpt-corrupt', 'linux_process_group', 99, '2026-12-21T00:00:00Z', NULL, 1)`); err != nil {
+		t.Fatalf("insert wal release: %v", err)
+	}
+	walBytes, err := os.ReadFile(dbPath + "-wal")
+	if err != nil || len(walBytes) < 64 {
+		t.Fatalf("read uncheckpointed wal: err=%v len=%d", err, len(walBytes))
+	}
+	// Snapshot existing -shm bytes too so we also verify read-only attest never mutates -shm.
+	shmBytesBefore, shmErr := os.ReadFile(dbPath + "-shm")
+	_ = rTx.Rollback()
+	_ = reader.Close()
+	_ = writer.Close()
+
+	// Restore uncheckpointed WAL (plus -shm if captured) into a fresh copy and corrupt WAL header.
+	corruptDir := t.TempDir()
+	corruptDB := seedCleanStateDB(t, corruptDir, testInstance1, testControlURL)
+	corruptWAL := append([]byte(nil), walBytes...)
+	corruptWAL[0] ^= 0xff // invalid WAL magic
+	if err := os.WriteFile(corruptDB+"-wal", corruptWAL, 0o600); err != nil {
+		t.Fatalf("write corrupt wal: %v", err)
+	}
+	if shmErr == nil {
+		_ = os.WriteFile(corruptDB+"-shm", shmBytesBefore, 0o600)
+	}
+
+	att, err := Attest(ctx, AttestOptions{StatePath: corruptDB, DrainID: testDrainID1, ExpectedControlURL: testControlURL})
+	if err != nil {
+		t.Fatalf("Attest error: %v", err)
+	}
+	if att.Passed || !hasBlocker(att.Blockers, "state_db_wal_corrupt") {
+		t.Fatalf("corrupt WAL must fail closed with state_db_wal_corrupt, got passed=%v blockers=%+v", att.Passed, att.Blockers)
+	}
+	if shmErr == nil {
+		shmAfter, err := os.ReadFile(corruptDB + "-shm")
+		if err != nil || !bytes.Equal(shmBytesBefore, shmAfter) {
+			t.Fatalf("read-only attestation mutated existing -shm file")
+		}
+	}
+
+	// Non-empty rollback -journal file must fail closed with state_db_hot_journal.
+	journalDir := t.TempDir()
+	journalDB := seedCleanStateDB(t, journalDir, testInstance1, testControlURL)
+	if err := os.WriteFile(journalDB+"-journal", []byte("hot-journal-bytes"), 0o600); err != nil {
+		t.Fatalf("write hot journal: %v", err)
+	}
+	jAtt, err := Attest(ctx, AttestOptions{StatePath: journalDB, DrainID: testDrainID1, ExpectedControlURL: testControlURL})
+	if err != nil {
+		t.Fatalf("Attest journal error: %v", err)
+	}
+	if jAtt.Passed || !hasBlocker(jAtt.Blockers, "state_db_hot_journal") {
+		t.Fatalf("hot rollback journal must fail closed with state_db_hot_journal, got passed=%v blockers=%+v", jAtt.Passed, jAtt.Blockers)
+	}
 }
 
 func execSQL(t *testing.T, dbPath, statement string) {
