@@ -669,6 +669,21 @@
           }
         },
         {
+          "id": "authority-claim-release-fence",
+          "invariant": "InvClaimClearedOnlyByAuthority",
+          "anchor": "// mutant:authority-claim-release-fence",
+          "find": "p.claimId == c.ownerFence.claimId and p.generation == c.ownerFence.generation and\n    p.runtimeEpoch == c.ownerFence.runtimeEpoch",
+          "replace": "p.claimId == c.ownerFence.claimId and p.runtimeEpoch == c.ownerFence.runtimeEpoch",
+          "limits": {
+            "timeLimitSeconds": 900,
+            "memoryLimitMb": 8192
+          },
+          "fallback": {
+            "seed": 13,
+            "maxSteps": 20
+          }
+        },
+        {
           "id": "authority-pausing-stop-proof-only",
           "invariant": "InvPausingClearedOnlyByStopProof",
           "anchor": "// mutant:authority-pausing-stop-proof-only",

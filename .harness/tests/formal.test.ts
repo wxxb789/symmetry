@@ -133,7 +133,7 @@ test("production discovery and anchor audit report the required failure reasons"
   assert.equal(fence.mutants.length, 13);
   assert.equal(authority.invariants.length, 21);
   assert.equal(authority.witnesses.length, 7);
-  assert.equal(authority.mutants.length, 25);
+  assert.equal(authority.mutants.length, 26);
   assert.ok(
     auditMutantSource(
       `module unreferenced_anchor {

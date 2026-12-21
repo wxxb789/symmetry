@@ -368,11 +368,6 @@ module run_authority_lib {
   pure def unprovenProofFor(c: Claim, p: StopProof): StopProof =
     { ...validProofFor(c, p), waitStopped: false }
 
-  pure def releaseFenceMatches(c: Claim, runId: str, p: StopProof): bool =
-    (c.ownerRunId == runId or c.fencedUntilStopOfRunId == runId) and
-    p.claimId == c.ownerFence.claimId and p.generation == c.ownerFence.generation and
-    p.runtimeEpoch == c.ownerFence.runtimeEpoch
-
   pure def stopProofGenerationMatches(h: Handoff, c: Claim, p: StopProof): bool =
     p.generation == h.fromFence.generation and p.generation == c.ownerFence.generation
 

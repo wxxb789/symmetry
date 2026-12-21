@@ -194,8 +194,9 @@ defmodule SymmetryControl.RunFenceConformanceTest do
     instance = instance_info!(ctx, observation["instanceId"] || "inst1", step)
     claim = WriterLock.fetch(instance.id, ctx.worktree_id) || raise("trace #{ctx.name} step #{step}: no claim")
     fence = claim.owner_fence || raise("trace #{ctx.name} step #{step}: claim has no owner fence")
-    attrs = %{run_id: entry.run_id, claim_id: fence["claim_id"], generation: fence["generation"], runtime_epoch: fence["runtime_epoch"],
-      owner_session_id: fence["owner_session_id"], launch_id: fence["launch_id"], receipt_id: fence["receipt_id"], stop_proof: stop_proof(fence, observation)}
+    proof = stop_proof(fence, observation)
+    attrs = %{run_id: entry.run_id, claim_id: fence["claim_id"], generation: proof["generation"], runtime_epoch: fence["runtime_epoch"],
+      owner_session_id: fence["owner_session_id"], launch_id: fence["launch_id"], receipt_id: fence["receipt_id"], stop_proof: proof}
     case WriterLock.release!(ctx.worktree_id, instance_credential(instance), attrs) do {:ok, _} -> {ctx, "accepted", ""}; {:error, reason} -> {ctx, "rejected", Atom.to_string(reason)} end
   end
   defp pause_take_over!(ctx, _observation, _step) do

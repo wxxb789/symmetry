@@ -92,6 +92,30 @@ defmodule SymmetryControl.RunFenceConformanceMustFailTest do
     assert error.message =~ "accepted"
   end
 
+  test "must-fail: altering an accepted claim release proof generation fails at that step" do
+    document = Replay.decode_trace!(File.read!(@stale_trace_path))
+
+    step =
+      Enum.find_index(document["states"], fn state ->
+        observation = state["lastStep"]
+        observation["stepAction"] == "release_claim" and observation["outcome"] == "accepted"
+      end)
+
+    assert is_integer(step) and step > 0
+
+    altered =
+      update_in(document, ["states", Access.at(step), "lastStep", "proofGeneration", "#bigint"], fn generation ->
+        Integer.to_string(String.to_integer(generation) + 1)
+      end)
+
+    name = "altered-release-proof-gen"
+
+    assert_raise RuntimeError,
+                 "trace #{name} step #{step} action=release_claim: " <>
+                   ~s(expected outcome="accepted" error="" got outcome="rejected" error="ownership_lost"),
+                 fn -> Replay.replay_traces!([{name, altered}]) end
+  end
+
   test "must-fail: a trace without steps fails closed" do
     document = load_document()
     no_steps = Map.put(document, "states", [hd(document["states"])])

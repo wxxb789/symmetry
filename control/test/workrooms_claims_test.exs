@@ -160,6 +160,27 @@ defmodule SymmetryControl.Workrooms.ClaimsTest do
     assert WriterLock.fetch(ctx.instance.id, ctx.worktree).owner_run_id == run2.run_id
   end
 
+  test "release and replay reject a stop proof generation that disagrees with the release fence", ctx do
+    run = run(ctx.instance, ctx.user, ctx.room)
+    credential = instance_credential(ctx.instance)
+    attrs = %{run_id: run.run_id, claim_id: run.claim_id, generation: 1, runtime_epoch: 0}
+
+    assert {:ok, _} = WriterLock.acquire!(ctx.worktree, credential, attrs)
+
+    proof = %{"wait_stopped" => true, "os_mechanism" => "windows_job_object", "generation" => 1}
+    release = Map.put(attrs, :stop_proof, proof)
+
+    assert {:error, :ownership_lost} =
+             WriterLock.release!(ctx.worktree, credential, %{release | stop_proof: %{proof | "generation" => 2}})
+
+    assert WriterLock.fetch(ctx.instance.id, ctx.worktree).owner_run_id == run.run_id
+
+    assert {:ok, %{released: true, replayed: false}} = WriterLock.release!(ctx.worktree, credential, release)
+
+    assert {:error, :ownership_lost} = WriterLock.release!(ctx.worktree, credential, %{release | generation: 2})
+    assert {:ok, %{released: true, replayed: true}} = WriterLock.release!(ctx.worktree, credential, release)
+  end
+
   test "release without runtime_epoch fails closed instead of matching an epoch-0 claim", ctx do
     run1 = run(ctx.instance, ctx.user, ctx.room)
 

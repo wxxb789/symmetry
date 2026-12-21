@@ -386,6 +386,9 @@ defmodule SymmetryControl.Worktrees.WriterLock do
         claim = lock!(instance_id, worktree_bin)
         Fence.verify_instance_active!(credential)
 
+        # The HTTP stop proof omits generation; an explicit value must match the release fence.
+        if Map.get(proof, "generation", generation) !== generation, do: Repo.rollback(:ownership_lost)
+
         receipt =
           cond do
             is_nil(claim) ->
