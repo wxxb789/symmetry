@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -186,6 +187,7 @@ func TestCutoverCLIAttestAndGateRoundTrip(t *testing.T) {
 
 	// Live Control inventory fetch (`--control-cookie` / `--inventory-url`): fails closed if Control exits drain
 	// even while local daemon DBs and attestation files are completely unchanged.
+	var srvMu sync.Mutex
 	drainActive := true
 	exitAfterFirstFetch := false
 	fetchCalls := 0
@@ -195,16 +197,20 @@ func TestCutoverCLIAttestAndGateRoundTrip(t *testing.T) {
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
 			return
 		}
+		srvMu.Lock()
 		fetchCalls++
-		if !drainActive {
+		active := drainActive
+		invSnap := inv
+		if active && exitAfterFirstFetch {
+			drainActive = false
+		}
+		srvMu.Unlock()
+		if !active {
 			http.Error(w, `{"error":"cutover_drain_inactive"}`, http.StatusConflict)
 			return
 		}
 		w.Header().Set("content-type", "application/json")
-		_ = json.NewEncoder(w).Encode(inv)
-		if exitAfterFirstFetch {
-			drainActive = false
-		}
+		_ = json.NewEncoder(w).Encode(invSnap)
 	}))
 	defer srv.Close()
 
@@ -221,7 +227,9 @@ func TestCutoverCLIAttestAndGateRoundTrip(t *testing.T) {
 		t.Fatalf("live Control gate should pass while drain active: %v\nstdout=%s", err, stdout.String())
 	}
 	// Mutating Control's live inventory revision between readiness and cutover MUST fail closed.
+	srvMu.Lock()
 	inv.Revision = strings.Repeat("e", 64)
+	srvMu.Unlock()
 	stdout.Reset()
 	err = run([]string{
 		"cutover", "gate",
@@ -235,11 +243,13 @@ func TestCutoverCLIAttestAndGateRoundTrip(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "prior_verdict_control_revision_changed") {
 		t.Fatalf("expected prior_verdict_control_revision_changed via live Control fetch, got err=%v stdout=%s", err, stdout.String())
 	}
-	inv.Revision = strings.Repeat("f", 64)
 	// Mid-gate Control drain exit (drain active on pre-fetch, exited before post-evaluation recheck)
 	// MUST fail closed and refuse to publish or authorize a passing verdict!
+	srvMu.Lock()
+	inv.Revision = strings.Repeat("f", 64)
 	fetchCallsBeforeMid := fetchCalls
 	exitAfterFirstFetch = true
+	srvMu.Unlock()
 	midGateOut := filepath.Join(dir, "mid-gate-should-not-exist.json")
 	stdout.Reset()
 	err = run([]string{
@@ -255,7 +265,12 @@ func TestCutoverCLIAttestAndGateRoundTrip(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "post-evaluation live Control recheck failed") {
 		t.Fatalf("expected post-evaluation live Control recheck failure, got err=%v stdout=%s", err, stdout.String())
 	}
-	if gotCalls := fetchCalls - fetchCallsBeforeMid; gotCalls != 2 {
+	srvMu.Lock()
+	gotCalls := fetchCalls - fetchCallsBeforeMid
+	exitAfterFirstFetch = false
+	drainActive = false
+	srvMu.Unlock()
+	if gotCalls != 2 {
 		t.Fatalf("expected exactly 2 live inventory fetches during mid-gate recheck, got %d", gotCalls)
 	}
 	if stdout.Len() != 0 {
@@ -264,8 +279,6 @@ func TestCutoverCLIAttestAndGateRoundTrip(t *testing.T) {
 	if _, statErr := os.Stat(midGateOut); !os.IsNotExist(statErr) {
 		t.Fatalf("mid-gate failed verdict must not be written to --out %s", midGateOut)
 	}
-	exitAfterFirstFetch = false
-	drainActive = false
 	stdout.Reset()
 	if err := run([]string{
 		"cutover", "gate",

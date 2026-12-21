@@ -117,17 +117,22 @@ export function instHeaders(token: string): Record<string, string> {
 async function inspectImageWithCommitLabel(image: string, expectedCommit: string): Promise<string | null> {
   const res = await runCommand(
     "docker",
-    ["image", "inspect", "--format", '{{.Id}}|{{index .Config.Labels "dev.symmetry.rehearsal.commit"}}', image],
+    ["image", "inspect", "--format", '{{json .Id}}\n{{json (index .Config.Labels "dev.symmetry.rehearsal.commit")}}', image],
     { timeoutMs: 30_000 },
   );
   if (res.code !== 0) return null;
-  const line = res.stdout.trim();
-  const sep = line.indexOf("|");
-  if (sep <= 0) return null;
-  const id = line.slice(0, sep);
-  const label = line.slice(sep + 1);
-  if (!id || label !== expectedCommit) return null;
-  return id;
+  const lines = res.stdout.split(/\r?\n/).filter((l) => l.length > 0);
+  if (lines.length !== 2) return null;
+  try {
+    const id: unknown = JSON.parse(lines[0]!);
+    const label: unknown = JSON.parse(lines[1]!);
+    if (typeof id !== "string" || id === "" || typeof label !== "string" || label !== expectedCommit) {
+      return null;
+    }
+    return id;
+  } catch {
+    return null;
+  }
 }
 
 async function requireImageIdForCommit(image: string, expectedCommit: string): Promise<string> {

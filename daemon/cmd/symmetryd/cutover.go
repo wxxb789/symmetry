@@ -386,6 +386,9 @@ func emitCutoverJSON(payload any, outPath string, writeOutFile bool, protected [
 			return fmt.Errorf("open output directory %s: %w", dir, err)
 		}
 		defer root.Close()
+		if err := verifyOpenedRootSafe(root, base, resolvedAfter, protected, protectedDirs); err != nil {
+			return err
+		}
 		if linfo, lerr := root.Lstat(base); lerr == nil && linfo.Mode()&os.ModeSymlink != 0 {
 			return fmt.Errorf("--out %q refuses to write through symlink", resolvedAfter)
 		}
@@ -430,4 +433,39 @@ func summarizeBlockers(blockers []cutover.Blocker) string {
 		}
 	}
 	return strings.Join(parts, "; ")
+}
+func verifyOpenedRootSafe(root *os.Root, base, displayOut string, protected []string, protectedDirs []string) error {
+	dirInfo, err := root.Stat(".")
+	if err != nil {
+		return fmt.Errorf("stat opened output directory for %s: %w", displayOut, err)
+	}
+	// Check opened directory identity (dev/ino via os.SameFile) against every
+	// protected directory so a directory swap between path check and OpenRoot
+	// can never target `--attestations-dir`.
+	for _, pDir := range protectedDirs {
+		if strings.TrimSpace(pDir) == "" {
+			continue
+		}
+		if pDirInfo, pErr := os.Stat(pDir); pErr == nil && os.SameFile(dirInfo, pDirInfo) {
+			return fmt.Errorf("--out %q opened protected directory %q", displayOut, pDir)
+		}
+	}
+	// Check opened target entry identity (if it exists) and opened parent dir +
+	// base against every protected file (state.db, WAL, SHM, lock, inputs).
+	targetInfo, targetErr := root.Lstat(base)
+	for _, p := range protected {
+		if strings.TrimSpace(p) == "" {
+			continue
+		}
+		if targetErr == nil {
+			if pInfo, pErr := os.Stat(p); pErr == nil && os.SameFile(targetInfo, pInfo) {
+				return fmt.Errorf("--out %q refuses to overwrite protected evidence/input path %q", displayOut, p)
+			}
+		}
+		pCanon := canonicalPathKey(p)
+		if pParentInfo, pErr := os.Stat(filepath.Dir(pCanon)); pErr == nil && os.SameFile(dirInfo, pParentInfo) && filepath.Base(pCanon) == base {
+			return fmt.Errorf("--out %q refuses to overwrite protected evidence/input path %q", displayOut, p)
+		}
+	}
+	return nil
 }
