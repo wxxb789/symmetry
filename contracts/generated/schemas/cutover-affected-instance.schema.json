@@ -1,0 +1,51 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://symmetry.dev/contracts/generated/schemas/cutover-affected-instance.schema.json",
+  "type": "object",
+  "properties": {
+    "instance_id": {
+      "$ref": "uuid.schema.json"
+    },
+    "team_id": {
+      "$ref": "uuid.schema.json"
+    },
+    "instance_kind": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 32
+    },
+    "hostname": {
+      "type": "string",
+      "maxLength": 256
+    },
+    "revoked": {
+      "type": "boolean"
+    },
+    "revoked_at": {
+      "anyOf": [
+        {
+          "$ref": "timestamp.schema.json"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "unevaluatedProperties": false
+    },
+    "reasons": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    }
+  },
+  "required": [
+    "instance_id",
+    "team_id",
+    "instance_kind",
+    "hostname",
+    "revoked",
+    "reasons"
+  ],
+  "additionalProperties": false
+}

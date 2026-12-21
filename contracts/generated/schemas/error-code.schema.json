@@ -13,6 +13,8 @@
     "command_not_found",
     "conflicting_disposition",
     "covered_seq_mismatch",
+    "cutover_drain_active",
+    "cutover_drain_inactive",
     "destination_immutable",
     "dev_login_failed",
     "dispatch_required",

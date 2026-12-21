@@ -1,0 +1,36 @@
+{
+  "drain": {
+    "state": "draining",
+    "drain_id": "00000000-0000-4000-8000-000000000010",
+    "drain_epoch": 1,
+    "state_version": 1,
+    "reason": "legacy fleet cutover",
+    "entered_by_user_id": "00000000-0000-4000-8000-000000000011",
+    "entered_at": "2026-12-21T12:00:00Z",
+    "exited_by_user_id": null,
+    "exited_at": null,
+    "updated_at": "2026-12-21T12:00:00Z"
+  },
+  "drain_id": "00000000-0000-4000-8000-000000000010",
+  "drain_epoch": 1,
+  "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "control_drained": true,
+  "instance_count": 1,
+  "instances": [
+    {
+      "instance_id": "00000000-0000-4000-8000-000000000001",
+      "team_id": "00000000-0000-4000-8000-000000000002",
+      "instance_kind": "member",
+      "hostname": "eng-ws-01",
+      "revoked": false,
+      "revoked_at": null,
+      "reasons": ["unrevoked"]
+    }
+  ],
+  "residuals": {
+    "worktree_claims": [],
+    "active_runs": [],
+    "active_switch_handoffs": [],
+    "pausing_tasks": []
+  }
+}

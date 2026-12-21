@@ -1,0 +1,64 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://symmetry.dev/contracts/generated/schemas/cutover-worktree-claim-residual.schema.json",
+  "type": "object",
+  "properties": {
+    "instance_id": {
+      "$ref": "uuid.schema.json"
+    },
+    "worktree_id": {
+      "$ref": "uuid.schema.json"
+    },
+    "owner_run_id": {
+      "anyOf": [
+        {
+          "$ref": "uuid.schema.json"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "unevaluatedProperties": false
+    },
+    "active_switch_id": {
+      "anyOf": [
+        {
+          "$ref": "uuid.schema.json"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "unevaluatedProperties": false
+    },
+    "fenced_until_stop_of_run_id": {
+      "anyOf": [
+        {
+          "$ref": "uuid.schema.json"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "unevaluatedProperties": false
+    },
+    "lock_version": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 9007199254740991
+    },
+    "reasons": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    }
+  },
+  "required": [
+    "instance_id",
+    "worktree_id",
+    "lock_version",
+    "reasons"
+  ],
+  "additionalProperties": false
+}

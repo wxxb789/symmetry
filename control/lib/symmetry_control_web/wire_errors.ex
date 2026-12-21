@@ -36,6 +36,7 @@ defmodule SymmetryControlWeb.WireErrors do
 
   @conflict ~w(
     driver_revision_mismatch mode_generation_mismatch ownership_lost idempotency_conflict
+    cutover_drain_active cutover_drain_inactive
     worktree_claimed switch_in_progress switch_already_active switch_fence_lost
     stop_not_proven stop_proof_mismatch replacement_owner_present already_applied
     already_redacted non_monotonic_covered_seq non_contiguous_covered_seq

@@ -15,6 +15,7 @@ defmodule SymmetryControl.Workrooms.Admission do
   alias SymmetryControl.Accounts.Token
   alias SymmetryControl.CanonicalJson
   alias SymmetryControl.Clock
+  alias SymmetryControl.Cutover
   alias SymmetryControl.Execution.Fence
   alias SymmetryControl.Params
   alias SymmetryControl.Repo
@@ -54,6 +55,7 @@ defmodule SymmetryControl.Workrooms.Admission do
 
     result =
       Repo.transaction(fn ->
+        Cutover.verify_not_draining!()
         preview = preview_task_binding!(workroom_id)
 
         scope_room_ids =

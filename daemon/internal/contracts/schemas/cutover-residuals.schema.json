@@ -1,0 +1,38 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://symmetry.dev/contracts/generated/schemas/cutover-residuals.schema.json",
+  "type": "object",
+  "properties": {
+    "worktree_claims": {
+      "type": "array",
+      "items": {
+        "$ref": "cutover-worktree-claim-residual.schema.json"
+      }
+    },
+    "active_runs": {
+      "type": "array",
+      "items": {
+        "$ref": "cutover-active-run-residual.schema.json"
+      }
+    },
+    "active_switch_handoffs": {
+      "type": "array",
+      "items": {
+        "$ref": "cutover-active-switch-residual.schema.json"
+      }
+    },
+    "pausing_tasks": {
+      "type": "array",
+      "items": {
+        "$ref": "cutover-pausing-task-residual.schema.json"
+      }
+    }
+  },
+  "required": [
+    "worktree_claims",
+    "active_runs",
+    "active_switch_handoffs",
+    "pausing_tasks"
+  ],
+  "additionalProperties": false
+}

@@ -19,6 +19,7 @@ defmodule SymmetryControl.Worktrees.WriterLock do
   alias SymmetryControl.Accounts.Credential
   alias SymmetryControl.CanonicalJson
   alias SymmetryControl.Clock
+  alias SymmetryControl.Cutover
   alias SymmetryControl.Params
   alias SymmetryControl.Repo
   alias SymmetryControl.UUID
@@ -279,6 +280,7 @@ defmodule SymmetryControl.Worktrees.WriterLock do
     if valid_fence?(claim_id, generation, runtime_epoch) do
       result =
         Repo.transaction(fn ->
+          Cutover.verify_not_draining!()
           worktree_bin = UUID.string(UUID.cast!(worktree_id))
           task_id = task_id_for_run(run_id)
           room_ids = lock_scope_for_worktree!(instance_id, worktree_bin, [task_id])

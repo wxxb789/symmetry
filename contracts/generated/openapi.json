@@ -404,6 +404,118 @@
         "x-producer": "browser"
       }
     },
+    "/api/v2/cutover/drain": {
+      "get": {
+        "operationId": "Cutover_showCutoverDrain",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ProtocolHeaders"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The request has succeeded.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CutoverDrainStatus"
+                }
+              }
+            }
+          }
+        },
+        "x-body-cap-bytes": 0,
+        "x-idempotency": "read_only",
+        "x-credential": "user_session_privileged",
+        "x-producer": "browser"
+      },
+      "post": {
+        "operationId": "Cutover_enterCutoverDrain",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ProtocolHeaders"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The request has succeeded.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CutoverDrainStatus"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CutoverEnterDrainRequest"
+              }
+            }
+          }
+        },
+        "x-body-cap-bytes": 1048576,
+        "x-idempotency": "natural_key",
+        "x-credential": "user_session_privileged",
+        "x-producer": "browser"
+      }
+    },
+    "/api/v2/cutover/drain/exit": {
+      "post": {
+        "operationId": "Cutover_exitCutoverDrain",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ProtocolHeaders"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The request has succeeded.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CutoverDrainStatus"
+                }
+              }
+            }
+          }
+        },
+        "x-body-cap-bytes": 1048576,
+        "x-idempotency": "natural_key",
+        "x-credential": "user_session_privileged",
+        "x-producer": "browser"
+      }
+    },
+    "/api/v2/cutover/inventory": {
+      "get": {
+        "operationId": "Cutover_getCutoverFleetInventory",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ProtocolHeaders"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The request has succeeded.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CutoverAffectedFleetInventory"
+                }
+              }
+            }
+          }
+        },
+        "x-body-cap-bytes": 0,
+        "x-idempotency": "read_only",
+        "x-credential": "user_session_privileged",
+        "x-producer": "browser"
+      }
+    },
     "/api/v2/gdd/intents": {
       "post": {
         "operationId": "Gdd_createGddIntent",
@@ -6316,6 +6428,445 @@
           "not": {}
         }
       },
+      "CutoverActiveRunResidual": {
+        "type": "object",
+        "required": [
+          "run_id",
+          "execution_request_id",
+          "instance_id",
+          "state",
+          "generation",
+          "access_mode"
+        ],
+        "properties": {
+          "run_id": {
+            "$ref": "#/components/schemas/Uuid"
+          },
+          "execution_request_id": {
+            "$ref": "#/components/schemas/Uuid"
+          },
+          "instance_id": {
+            "$ref": "#/components/schemas/Uuid"
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "claimed",
+              "running",
+              "stopping"
+            ]
+          },
+          "generation": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1,
+            "maximum": 9007199254740991
+          },
+          "access_mode": {
+            "type": "string",
+            "enum": [
+              "writer",
+              "readonly"
+            ]
+          }
+        },
+        "unevaluatedProperties": {
+          "not": {}
+        }
+      },
+      "CutoverActiveSwitchResidual": {
+        "type": "object",
+        "required": [
+          "handoff_id",
+          "switch_id",
+          "task_id",
+          "worktree_id",
+          "from_run_id",
+          "state"
+        ],
+        "properties": {
+          "handoff_id": {
+            "$ref": "#/components/schemas/Uuid"
+          },
+          "switch_id": {
+            "$ref": "#/components/schemas/Uuid"
+          },
+          "task_id": {
+            "$ref": "#/components/schemas/Uuid"
+          },
+          "worktree_id": {
+            "$ref": "#/components/schemas/Uuid"
+          },
+          "from_run_id": {
+            "$ref": "#/components/schemas/Uuid"
+          },
+          "to_run_id": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Uuid"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "pending",
+              "stop_proven"
+            ]
+          }
+        },
+        "unevaluatedProperties": {
+          "not": {}
+        }
+      },
+      "CutoverAffectedFleetInventory": {
+        "type": "object",
+        "required": [
+          "drain",
+          "drain_id",
+          "drain_epoch",
+          "revision",
+          "control_drained",
+          "instance_count",
+          "instances",
+          "residuals"
+        ],
+        "properties": {
+          "drain": {
+            "$ref": "#/components/schemas/CutoverDrainStatus"
+          },
+          "drain_id": {
+            "$ref": "#/components/schemas/Uuid"
+          },
+          "drain_epoch": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1,
+            "maximum": 9007199254740991
+          },
+          "revision": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          },
+          "control_drained": {
+            "type": "boolean"
+          },
+          "instance_count": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "instances": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CutoverAffectedInstance"
+            }
+          },
+          "residuals": {
+            "$ref": "#/components/schemas/CutoverResiduals"
+          }
+        },
+        "unevaluatedProperties": {
+          "not": {}
+        }
+      },
+      "CutoverAffectedInstance": {
+        "type": "object",
+        "required": [
+          "instance_id",
+          "team_id",
+          "instance_kind",
+          "hostname",
+          "revoked",
+          "reasons"
+        ],
+        "properties": {
+          "instance_id": {
+            "$ref": "#/components/schemas/Uuid"
+          },
+          "team_id": {
+            "$ref": "#/components/schemas/Uuid"
+          },
+          "instance_kind": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 32
+          },
+          "hostname": {
+            "type": "string",
+            "maxLength": 256
+          },
+          "revoked": {
+            "type": "boolean"
+          },
+          "revoked_at": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Timestamp"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "reasons": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "unevaluatedProperties": {
+          "not": {}
+        }
+      },
+      "CutoverDrainStatus": {
+        "type": "object",
+        "required": [
+          "state",
+          "drain_epoch",
+          "state_version"
+        ],
+        "properties": {
+          "state": {
+            "type": "string",
+            "enum": [
+              "inactive",
+              "draining"
+            ]
+          },
+          "drain_id": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Uuid"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "drain_epoch": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "state_version": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "maxLength": 512
+          },
+          "entered_by_user_id": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Uuid"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "entered_at": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Timestamp"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "exited_by_user_id": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Uuid"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "exited_at": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Timestamp"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "updated_at": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Timestamp"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "unevaluatedProperties": {
+          "not": {}
+        }
+      },
+      "CutoverEnterDrainRequest": {
+        "type": "object",
+        "properties": {
+          "reason": {
+            "type": "string",
+            "maxLength": 512
+          }
+        },
+        "unevaluatedProperties": {
+          "not": {}
+        }
+      },
+      "CutoverPausingTaskResidual": {
+        "type": "object",
+        "required": [
+          "task_id",
+          "pausing_until_stop_of_run_id"
+        ],
+        "properties": {
+          "task_id": {
+            "$ref": "#/components/schemas/Uuid"
+          },
+          "pausing_until_stop_of_run_id": {
+            "$ref": "#/components/schemas/Uuid"
+          },
+          "host_instance_id": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Uuid"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "unevaluatedProperties": {
+          "not": {}
+        }
+      },
+      "CutoverResiduals": {
+        "type": "object",
+        "required": [
+          "worktree_claims",
+          "active_runs",
+          "active_switch_handoffs",
+          "pausing_tasks"
+        ],
+        "properties": {
+          "worktree_claims": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CutoverWorktreeClaimResidual"
+            }
+          },
+          "active_runs": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CutoverActiveRunResidual"
+            }
+          },
+          "active_switch_handoffs": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CutoverActiveSwitchResidual"
+            }
+          },
+          "pausing_tasks": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CutoverPausingTaskResidual"
+            }
+          }
+        },
+        "unevaluatedProperties": {
+          "not": {}
+        }
+      },
+      "CutoverWorktreeClaimResidual": {
+        "type": "object",
+        "required": [
+          "instance_id",
+          "worktree_id",
+          "lock_version",
+          "reasons"
+        ],
+        "properties": {
+          "instance_id": {
+            "$ref": "#/components/schemas/Uuid"
+          },
+          "worktree_id": {
+            "$ref": "#/components/schemas/Uuid"
+          },
+          "owner_run_id": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Uuid"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "active_switch_id": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Uuid"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "fenced_until_stop_of_run_id": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Uuid"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "lock_version": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1,
+            "maximum": 9007199254740991
+          },
+          "reasons": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "unevaluatedProperties": {
+          "not": {}
+        }
+      },
       "DiffProjectionRequest": {
         "type": "object",
         "required": [
@@ -6528,6 +7079,8 @@
           "command_not_found",
           "conflicting_disposition",
           "covered_seq_mismatch",
+          "cutover_drain_active",
+          "cutover_drain_inactive",
           "destination_immutable",
           "dev_login_failed",
           "dispatch_required",
@@ -6811,6 +7364,18 @@
             ]
           },
           "covered_seq_mismatch": {
+            "type": "string",
+            "enum": [
+              "after_refresh"
+            ]
+          },
+          "cutover_drain_active": {
+            "type": "string",
+            "enum": [
+              "after_refresh"
+            ]
+          },
+          "cutover_drain_inactive": {
             "type": "string",
             "enum": [
               "after_refresh"
@@ -8190,6 +8755,8 @@
           "command_not_found",
           "conflicting_disposition",
           "covered_seq_mismatch",
+          "cutover_drain_active",
+          "cutover_drain_inactive",
           "destination_immutable",
           "dev_login_failed",
           "dispatch_required",

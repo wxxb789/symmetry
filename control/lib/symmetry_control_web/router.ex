@@ -91,6 +91,20 @@ defmodule SymmetryControlWeb.Router do
   end
 
   scope "/api/v2", SymmetryControlWeb do
+    pipe_through [:api, :user_session_privileged]
+
+    get "/cutover/drain", CutoverController, :show
+    get "/cutover/inventory", CutoverController, :inventory
+  end
+
+  scope "/api/v2", SymmetryControlWeb do
+    pipe_through [:api, :user_session_privileged, :csrf]
+
+    post "/cutover/drain", CutoverController, :enter
+    post "/cutover/drain/exit", CutoverController, :exit
+  end
+
+  scope "/api/v2", SymmetryControlWeb do
     pipe_through [:api, :instance_token_privileged]
 
     post "/recall-tokens", RecallTokenController, :create

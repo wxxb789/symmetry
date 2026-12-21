@@ -26,6 +26,8 @@ const (
 	ErrorCommandNotFound                      ErrorCode = "command_not_found"
 	ErrorConflictingDisposition               ErrorCode = "conflicting_disposition"
 	ErrorCoveredSeqMismatch                   ErrorCode = "covered_seq_mismatch"
+	ErrorCutoverDrainActive                   ErrorCode = "cutover_drain_active"
+	ErrorCutoverDrainInactive                 ErrorCode = "cutover_drain_inactive"
 	ErrorDestinationImmutable                 ErrorCode = "destination_immutable"
 	ErrorDevLoginFailed                       ErrorCode = "dev_login_failed"
 	ErrorDispatchRequired                     ErrorCode = "dispatch_required"
@@ -265,6 +267,8 @@ var ErrorRetry = map[ErrorCode]RetryDisposition{
 	ErrorCommandNotFound:                      RetryNever,
 	ErrorConflictingDisposition:               RetryReconcile,
 	ErrorCoveredSeqMismatch:                   RetryAfterRefresh,
+	ErrorCutoverDrainActive:                   RetryAfterRefresh,
+	ErrorCutoverDrainInactive:                 RetryAfterRefresh,
 	ErrorDestinationImmutable:                 RetryNever,
 	ErrorDevLoginFailed:                       RetryNever,
 	ErrorDispatchRequired:                     RetryNever,

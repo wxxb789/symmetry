@@ -15,6 +15,8 @@ export const ERROR_RETRY = {
   "command_not_found": "never",
   "conflicting_disposition": "reconcile",
   "covered_seq_mismatch": "after_refresh",
+  "cutover_drain_active": "after_refresh",
+  "cutover_drain_inactive": "after_refresh",
   "destination_immutable": "never",
   "dev_login_failed": "never",
   "dispatch_required": "never",

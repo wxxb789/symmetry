@@ -233,6 +233,7 @@ defmodule SymmetryControl.Worktrees do
   defp claim_error(:run_not_found), do: :run_not_found
   defp claim_error(:run_not_writer), do: :run_not_writer
   defp claim_error(:unproven_stop), do: :unproven_stop
+  defp claim_error(:cutover_drain_active), do: :cutover_drain_active
   defp claim_error(_reason), do: :worktree_claim_conflict
 
   defp registration_ack(instance_id, worktree_id_bin, instance, attrs, outcome) do

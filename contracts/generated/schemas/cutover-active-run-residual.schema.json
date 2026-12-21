@@ -1,0 +1,58 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://symmetry.dev/contracts/generated/schemas/cutover-active-run-residual.schema.json",
+  "type": "object",
+  "properties": {
+    "run_id": {
+      "$ref": "uuid.schema.json"
+    },
+    "execution_request_id": {
+      "$ref": "uuid.schema.json"
+    },
+    "instance_id": {
+      "$ref": "uuid.schema.json"
+    },
+    "state": {
+      "anyOf": [
+        {
+          "type": "string",
+          "const": "claimed"
+        },
+        {
+          "type": "string",
+          "const": "running"
+        },
+        {
+          "type": "string",
+          "const": "stopping"
+        }
+      ]
+    },
+    "generation": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 9007199254740991
+    },
+    "access_mode": {
+      "anyOf": [
+        {
+          "type": "string",
+          "const": "writer"
+        },
+        {
+          "type": "string",
+          "const": "readonly"
+        }
+      ]
+    }
+  },
+  "required": [
+    "run_id",
+    "execution_request_id",
+    "instance_id",
+    "state",
+    "generation",
+    "access_mode"
+  ],
+  "additionalProperties": false
+}
