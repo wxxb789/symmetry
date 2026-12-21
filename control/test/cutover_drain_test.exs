@@ -11,6 +11,7 @@ defmodule SymmetryControlWeb.CutoverDrainTest do
   alias SymmetryControl.UUID
   alias SymmetryControl.Workrooms.Admission
   alias SymmetryControl.Workrooms.Switches
+  alias SymmetryControl.Worktrees
   alias SymmetryControl.Worktrees.WriterLock
 
   @local_id String.duplicate("a", 64)
@@ -738,6 +739,71 @@ defmodule SymmetryControlWeb.CutoverDrainTest do
                launch_id: "launch-" <> run.run_id,
                stop_proof: release_body["stop_proof"]
              })
+
+    assert Repo.one!(
+             from(c in "worktree_claims",
+               where:
+                 c.instance_id == type(^instance.id, :binary_id) and
+                   c.worktree_id == type(^worktree_id, :binary_id),
+               select: c.owner_run_id
+             )
+           ) == Ecto.UUID.dump!(run.run_id)
+  end
+
+  test "Worktrees.claim preserves :cutover_drain_state_missing when the drain row is absent" do
+    alice = user()
+    {instance, _instance_token} = instance(alice)
+    project_id = project()
+    worktree_id = worktree(instance, %{local_worktree_id: @local_id})
+    task_id = task(project_id, alice, %{host_instance_id: instance.id, worktree_id: worktree_id})
+    room = workroom(project_id, %{task_id: task_id, max_agent_hops: 3})
+    run = run(instance, alice, room, %{target_agent_profile: "codex", task_id: task_id})
+
+    Repo.query!("DELETE FROM cutover_drain_state WHERE id = 1")
+
+    claim_attrs = %{
+      "local_worktree_id" => @local_id,
+      "owner_run_id" => run.run_id,
+      "owner_session_id" => "session-" <> run.run_id,
+      "claim_id" => run.claim_id,
+      "generation" => 1,
+      "runtime_epoch" => 0,
+      "launch_id" => "launch-" <> run.run_id
+    }
+
+    assert {:error, :cutover_drain_state_missing} =
+             Worktrees.claim(claim_attrs, instance_credential(instance))
+
+    assert Repo.aggregate(
+             from(c in "worktree_claims", where: c.instance_id == type(^instance.id, :binary_id)),
+             :count
+           ) == 0
+  end
+
+  test "Worktrees.release preserves :credential_revoked for a revoked credential" do
+    alice = user()
+    {instance, _instance_token} = instance(alice)
+    project_id = project()
+    worktree_id = worktree(instance, %{local_worktree_id: @local_id})
+    task_id = task(project_id, alice, %{host_instance_id: instance.id, worktree_id: worktree_id})
+    room = workroom(project_id, %{task_id: task_id, max_agent_hops: 3})
+    run = run(instance, alice, room, %{target_agent_profile: "codex", task_id: task_id})
+    _claim_receipt = claim(instance, worktree_id, run)
+    assert :ok = Accounts.revoke_instance(instance.id, alice.id)
+
+    release_attrs = %{
+      "local_worktree_id" => @local_id,
+      "owner_run_id" => run.run_id,
+      "owner_session_id" => "session-" <> run.run_id,
+      "claim_id" => run.claim_id,
+      "generation" => 1,
+      "runtime_epoch" => 0,
+      "launch_id" => "launch-" <> run.run_id,
+      "stop_proof" => fenced_proof(run)
+    }
+
+    assert {:error, :credential_revoked} =
+             Worktrees.release(release_attrs, instance_credential(instance))
 
     assert Repo.one!(
              from(c in "worktree_claims",

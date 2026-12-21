@@ -466,6 +466,8 @@ defmodule SymmetryControl.Cutover.Inventory do
           instance_id: w.instance_id,
           worktree_id: w.id,
           local_worktree_id: w.local_worktree_id,
+          git_common_dir_fs_id: w.git_common_dir_fs_id,
+          display_path: w.display_path,
           lock_version: coalesce(c.lock_version, 0),
           last_stop_proof: fragment("? IS NOT NULL", c.last_stop_proof),
           owner_run_id: c.owner_run_id,

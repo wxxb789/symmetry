@@ -316,4 +316,169 @@ defmodule SymmetryControlWeb.CutoverAdmissionBlocksTest do
                rollback_completed: true
              })
   end
+
+  test "pre-drain implement/simplify writer settlement succeeds during drain while fresh external stages stay blocked" do
+    alice = user()
+    project_id = project()
+    {instance, instance_token} = instance(alice)
+    bundle_id = bundle_revision()
+
+    task_id =
+      task(project_id, alice, %{
+        execution_mode: "gdd",
+        mode_generation: 1,
+        title: "Cutover GDD writer settlement",
+        host_instance_id: instance.id
+      })
+
+    Repo.update_all(
+      from(t in "tasks", where: t.id == type(^task_id, :binary_id)),
+      set: [check_policy_sha256: @policy, active_bundle_revision_id: UUID.dump!(bundle_id)]
+    )
+
+    publish_task_id =
+      task(project_id, alice, %{
+        execution_mode: "trigger",
+        mode_generation: 1,
+        title: "Cutover GDD publish block",
+        host_instance_id: instance.id
+      })
+
+    Repo.update_all(
+      from(t in "tasks", where: t.id == type(^publish_task_id, :binary_id)),
+      set: [check_policy_sha256: @policy, active_bundle_revision_id: UUID.dump!(bundle_id)]
+    )
+
+    room_id = workroom(project_id, %{task_id: task_id})
+    publish_room_id = workroom(project_id, %{task_id: publish_task_id})
+
+    base_attrs = fn task, stage ->
+      %{
+        task_id: task,
+        mode_generation: 1,
+        stage: stage,
+        subject_commit_oid: @subject,
+        contract_rev: 1,
+        check_policy_sha256: @policy,
+        bundle_revision_id: bundle_id
+      }
+    end
+
+    stage_run = fn task, room, stage, kind, access_mode ->
+      fx =
+        run(instance, alice, room, %{
+          task_id: task,
+          kind: kind,
+          disposition: "stage",
+          access_mode: access_mode
+        })
+
+      Repo.update_all(
+        from(e in "execution_requests", where: e.id == type(^fx.request_id, :binary_id)),
+        set: [stage: stage]
+      )
+
+      Repo.update_all(
+        from(r in "runs", where: r.id == type(^fx.run_id, :binary_id)),
+        set: [subject_commit_oid: @subject, bundle_revision_id: UUID.dump!(bundle_id)]
+      )
+
+      fx
+    end
+
+    writer_runs =
+      for stage <- ["implement", "simplify"] do
+        run_fx = stage_run.(task_id, room_id, stage, "gdd_stage", "writer")
+        {:ok, intent, :created} = Gdd.create_intent(base_attrs.(task_id, stage), instance_credential(instance))
+        {stage, run_fx, intent}
+      end
+
+    fresh_cases =
+      for {stage, kind} <- [{"review", "gdd_stage"}, {"gates", "gate_check"}] do
+        run_fx = stage_run.(task_id, room_id, stage, kind, "readonly")
+        {:ok, intent, :created} = Gdd.create_intent(base_attrs.(task_id, stage), instance_credential(instance))
+        {stage, run_fx, intent}
+      end
+
+    publish_run = stage_run.(publish_task_id, publish_room_id, "publish", "external_effect", "readonly")
+
+    {:ok, publish_intent, :created} =
+      Gdd.create_intent(
+        Map.put(base_attrs.(publish_task_id, "publish"), :destination, %{
+          provider: "github",
+          repository: "acme/widgets",
+          source_branch: "symmetry/gdd/feature",
+          target_branch: "main",
+          expected_author: "symmetry-bot"
+        }),
+        instance_credential(instance)
+      )
+
+    fresh_cases = fresh_cases ++ [{"publish", publish_run, publish_intent}]
+
+    assert {:ok, %{"drain_id" => _}} = Cutover.enter_drain(user_credential(alice))
+
+    for {stage, run_fx, intent} <- fresh_cases do
+      fence = %{claim_id: run_fx.claim_id, generation: run_fx.generation, runtime_epoch: 0}
+
+      assert {:error, :cutover_drain_active} =
+               Gdd.admit_intent(intent.id, instance.id, run_fx.run_id, fence: fence)
+
+      blocked_http =
+        build_conn()
+        |> send_bearer(instance_token)
+        |> json_post("/api/v2/gdd/intents/#{intent.id}/admit", %{
+          "run_id" => run_fx.run_id,
+          "claim_id" => run_fx.claim_id,
+          "generation" => run_fx.generation,
+          "runtime_epoch" => 0
+        })
+
+      assert blocked_http.status == 409
+      assert json_body(blocked_http)["error"] == "cutover_drain_active"
+
+      assert Repo.one!(
+               from(g in "gdd_stage_intents",
+                 where: g.id == type(^intent.id, :binary_id),
+                 select: g.state
+               )
+             ) == "pending"
+
+      assert stage in ["review", "gates", "publish"]
+    end
+
+    for {stage, run_fx, intent} <- writer_runs do
+      fence = %{claim_id: run_fx.claim_id, generation: run_fx.generation, runtime_epoch: 0}
+
+      assert {:ok, admitted, :admitted} = Gdd.admit_intent(intent.id, instance.id, run_fx.run_id, fence: fence)
+      assert admitted.state == "dispatch_admitted"
+
+      receipt_resp =
+        build_conn()
+        |> send_bearer(instance_token)
+        |> json_put("/api/v2/receipts/effects/#{admitted.action_key}", %{
+          "schema_version" => "symmetry.v2.gdd_stage_receipt",
+          "action_key" => admitted.action_key,
+          "task_id" => task_id,
+          "stage" => stage,
+          "subject_commit_oid" => @subject,
+          "state" => "succeeded",
+          "remote_receipt" => %{
+            "outcome" => "created",
+            "passed" => true,
+            "verified_head_oid" => @subject
+          }
+        })
+
+      assert receipt_resp.status == 200
+      assert json_body(receipt_resp)["outcome"] == "accepted"
+
+      assert Repo.one!(
+               from(g in "gdd_stage_intents",
+                 where: g.id == type(^intent.id, :binary_id),
+                 select: g.state
+               )
+             ) == "succeeded"
+    end
+  end
 end

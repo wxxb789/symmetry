@@ -21,7 +21,7 @@ op showCutoverDrain(...ProtocolHeaders): CutoverDrainStatus;
 @extension("x-body-cap-bytes", 1048576)
 op enterCutoverDrain(
   ...ProtocolHeaders,
-  @body body: CutoverEnterDrainRequest,
+  @body body?: CutoverEnterDrainRequest,
 ): CutoverDrainStatus;
 
 @route("/api/v2/cutover/drain/exit")

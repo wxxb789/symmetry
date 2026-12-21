@@ -545,7 +545,7 @@ defmodule SymmetryControl.Workrooms.SnapshotRelay do
     target_worktree_id = Params.get(attrs, :target_worktree_id)
 
     Repo.transaction(fn ->
-      Cutover.lock_drain_state!()
+      drain_state = Cutover.lock_drain_state!()
       transfer_peek = fetch_transfer!(transfer_id)
       {task, _room} = Command.lock_task_and_room_by_task!(transfer_peek.task_id)
       Driver.authorize_task_member!(task, credential)
@@ -581,7 +581,7 @@ defmodule SymmetryControl.Workrooms.SnapshotRelay do
           Repo.rollback(:worktree_not_found)
 
         true ->
-          Cutover.verify_not_draining!()
+          Cutover.ensure_open!(drain_state)
 
           pairs =
             [

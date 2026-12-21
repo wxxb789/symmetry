@@ -305,7 +305,9 @@ defmodule SymmetryControl.CutoverConcurrencyTest do
     drain_task =
       raw_task(fn ->
         send(parent, {:drain_pid, pg_backend_pid()})
-        Cutover.enter_drain(user_credential(alice))
+        result = Cutover.enter_drain(user_credential(alice))
+        send(parent, {:drain_result, result})
+        result
       end)
 
     assert_receive {:drain_pid, drain_pid}, 5_000

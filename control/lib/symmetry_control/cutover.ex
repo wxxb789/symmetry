@@ -89,7 +89,7 @@ defmodule SymmetryControl.Cutover do
                 ]
               )
 
-            row |> drain_row() |> status_map()
+            status_map(drain_row())
         end
       end)
     end
@@ -131,7 +131,7 @@ defmodule SymmetryControl.Cutover do
                 ]
               )
 
-            row |> drain_row() |> status_map()
+            status_map(drain_row())
 
           _other ->
             Repo.rollback(:cutover_drain_mismatch)
@@ -176,11 +176,16 @@ defmodule SymmetryControl.Cutover do
   """
   @spec verify_not_draining!() :: :ok
   def verify_not_draining! do
-    case lock_drain_state!() do
-      "inactive" -> :ok
-      _state -> Repo.rollback(:cutover_drain_active)
-    end
+    ensure_open!(lock_drain_state!())
   end
+
+  @doc """
+  Transactional drain guard for callers that already hold the drain row `FOR SHARE`
+  via `lock_drain_state!/0`.
+  """
+  @spec ensure_open!(String.t()) :: :ok
+  def ensure_open!("inactive"), do: :ok
+  def ensure_open!(_state), do: Repo.rollback(:cutover_drain_active)
 
   @doc """
   Returns the complete, unpaginated, multi-team affected-fleet inventory bound to
@@ -284,6 +289,7 @@ defmodule SymmetryControl.Cutover do
     trimmed = String.trim(value)
 
     cond do
+      String.contains?(value, <<0>>) -> {:error, :invalid_request}
       trimmed == "" -> {:ok, nil}
       length(String.to_charlist(trimmed)) <= @max_reason_length -> {:ok, trimmed}
       true -> {:error, :invalid_request}
@@ -302,7 +308,7 @@ defmodule SymmetryControl.Cutover do
   defp normalize_drain_id(_value), do: {:error, :invalid_request}
 
   # Re-read after a transaction-local update; the row lock is already held.
-  defp drain_row(%{}), do: normalize_row(select_row())
+  defp drain_row, do: normalize_row(select_row())
 
   defp lock_row("FOR UPDATE") do
     from(s in "cutover_drain_state",

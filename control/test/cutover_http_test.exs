@@ -5,6 +5,7 @@ defmodule SymmetryControlWeb.CutoverHttpTest do
   import SymmetryControl.GraphFixtures
 
   alias SymmetryControl.Accounts
+  alias SymmetryControl.Accounts.Token
   alias SymmetryControl.Cutover
   alias SymmetryControl.Repo
   alias SymmetryControl.Settings
@@ -118,24 +119,89 @@ defmodule SymmetryControlWeb.CutoverHttpTest do
     assert {:ok, _} = Cutover.exit_drain(credential, %{"drain_id" => second["drain_id"]})
   end
 
-  test "cutover drain mutations reject a valid session cookie without Origin/CSRF and leave state unchanged" do
+  test "POST /cutover/drain rejects embedded NUL in reason with a structured 400 and leaves drain state unchanged" do
+    operator = user()
+    credential = user_credential(operator)
+
+    rejected = raw_post(operator_conn(operator), "/api/v2/cutover/drain", ~s({"reason":"\\u0000"}))
+    assert rejected.status == 400
+    assert json_body(rejected)["error"] == "invalid_request"
+
+    assert {:ok, %{"state" => "inactive", "drain_epoch" => 0}} = Cutover.drain_status(credential)
+    assert {:error, :invalid_request} = Cutover.enter_drain(credential, %{"reason" => <<0>>})
+    assert {:error, :invalid_request} = Cutover.enter_drain(credential, %{"reason" => "maintenance" <> <<0>>})
+    assert {:ok, %{"state" => "inactive", "drain_epoch" => 0}} = Cutover.drain_status(credential)
+  end
+
+  test "cutover drain mutations reject a valid session cookie with valid Origin but missing or wrong CSRF token" do
     operator = user()
     credential = user_credential(operator)
     {_session, raw} = session_token(operator)
+    origin = Settings.public_origin()
 
-    no_csrf = build_conn() |> send_cookie(Settings.session_cookie_name(), raw)
+    for csrf <- [nil, "wrong-token"] do
+      conn =
+        build_conn()
+        |> send_cookie(Settings.session_cookie_name(), raw)
+        |> put_req_header("origin", origin)
 
-    blocked_enter = raw_post(no_csrf, "/api/v2/cutover/drain", "{}")
-    assert blocked_enter.status == 403
-    assert json_body(blocked_enter)["error"] == "origin_or_csrf_rejected"
+      conn = if csrf, do: put_req_header(conn, "x-symmetry-csrf", csrf), else: conn
+
+      blocked_enter = raw_post(conn, "/api/v2/cutover/drain", "{}")
+      assert blocked_enter.status == 403
+      assert json_body(blocked_enter)["error"] == "origin_or_csrf_rejected"
+    end
+
     assert {:ok, %{"state" => "inactive", "drain_epoch" => 0}} = Cutover.drain_status(credential)
 
     assert {:ok, active} = Cutover.enter_drain(credential)
     {_session2, raw2} = session_token(operator)
-    no_csrf_exit = build_conn() |> send_cookie(Settings.session_cookie_name(), raw2)
 
     blocked_exit =
-      raw_post(no_csrf_exit, "/api/v2/cutover/drain/exit", Jason.encode!(%{"drain_id" => active["drain_id"]}))
+      build_conn()
+      |> send_cookie(Settings.session_cookie_name(), raw2)
+      |> put_req_header("origin", origin)
+      |> raw_post("/api/v2/cutover/drain/exit", Jason.encode!(%{"drain_id" => active["drain_id"]}))
+
+    assert blocked_exit.status == 403
+    assert json_body(blocked_exit)["error"] == "origin_or_csrf_rejected"
+
+    assert {:ok, unchanged} = Cutover.drain_status(credential)
+    assert unchanged["state"] == "draining"
+    assert unchanged["drain_id"] == active["drain_id"]
+    assert unchanged["state_version"] == active["state_version"]
+  end
+
+  test "cutover drain mutations reject a valid session cookie with valid CSRF token but missing or wrong Origin" do
+    operator = user()
+    credential = user_credential(operator)
+    {_session, raw} = session_token(operator)
+    csrf = Token.csrf_token(raw)
+
+    for origin <- [nil, "https://evil.example"] do
+      conn =
+        build_conn()
+        |> send_cookie(Settings.session_cookie_name(), raw)
+        |> put_req_header("x-symmetry-csrf", csrf)
+
+      conn = if origin, do: put_req_header(conn, "origin", origin), else: conn
+
+      blocked_enter = raw_post(conn, "/api/v2/cutover/drain", "{}")
+      assert blocked_enter.status == 403
+      assert json_body(blocked_enter)["error"] == "origin_or_csrf_rejected"
+    end
+
+    assert {:ok, %{"state" => "inactive", "drain_epoch" => 0}} = Cutover.drain_status(credential)
+
+    assert {:ok, active} = Cutover.enter_drain(credential)
+    {_session2, raw2} = session_token(operator)
+    csrf2 = Token.csrf_token(raw2)
+
+    blocked_exit =
+      build_conn()
+      |> send_cookie(Settings.session_cookie_name(), raw2)
+      |> put_req_header("x-symmetry-csrf", csrf2)
+      |> raw_post("/api/v2/cutover/drain/exit", Jason.encode!(%{"drain_id" => active["drain_id"]}))
 
     assert blocked_exit.status == 403
     assert json_body(blocked_exit)["error"] == "origin_or_csrf_rejected"

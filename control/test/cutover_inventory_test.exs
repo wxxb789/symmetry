@@ -481,6 +481,38 @@ defmodule SymmetryControlWeb.CutoverInventoryTest do
     assert after_worktree["revision"] != before["revision"]
     assert Enum.any?(after_worktree["instances"], &(&1["instance_id"] == instance.id and "worktree" in &1["reasons"]))
 
+    assert {:ok, _ack} =
+             SymmetryControl.Worktrees.heartbeat(
+               %{
+                 "instance_id" => instance.id,
+                 "worktrees" => [
+                   %{"local_worktree_id" => local_worktree_id, "read_only" => %{"branch" => "main"}}
+                 ],
+                 "harnesses" => [],
+                 "harness" => %{}
+               },
+               instance_credential(instance)
+             )
+
+    after_heartbeat = inventory!(alice)
+    assert after_heartbeat["revision"] == after_worktree["revision"]
+
+    assert {:ok, {:updated, _ack}} =
+             SymmetryControl.Worktrees.register(
+               %{
+                 "instance_id" => instance.id,
+                 "worktree_id" => local_worktree_id,
+                 "git_dir_fs_id" => "git-dir-#{local_worktree_id}",
+                 "toplevel_fs_id" => "toplevel-#{local_worktree_id}",
+                 "git_common_dir_fs_id" => "common-moved-#{local_worktree_id}",
+                 "display_path" => "C:/moved"
+               },
+               instance_credential(instance)
+             )
+
+    after_reregister = inventory!(alice)
+    assert after_reregister["revision"] != after_worktree["revision"]
+
     worktree_id =
       Repo.one!(
         from(w in "worktrees",
@@ -502,7 +534,7 @@ defmodule SymmetryControlWeb.CutoverInventoryTest do
     after_claim = inventory!(alice)
     assert after_claim["control_drained"] == true
     assert after_claim["residuals"]["worktree_claims"] == []
-    assert after_claim["revision"] != after_worktree["revision"]
+    assert after_claim["revision"] != after_reregister["revision"]
 
     Repo.update_all(
       from(c in "worktree_claims",
