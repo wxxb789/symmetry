@@ -178,15 +178,18 @@ func runCutoverGate(ctx context.Context, args []string, stdout io.Writer) error 
 	if err != nil {
 		return err
 	}
+	extraProtected := []string{}
 	for _, att := range attestations {
 		if strings.TrimSpace(att.StatePath) != "" {
-			protectedInputs = append(protectedInputs, protectedStatePaths(att.StatePath)...)
+			extraProtected = append(extraProtected, protectedStatePaths(att.StatePath)...)
 		}
 		if strings.TrimSpace(att.DBMetadata.ResidentLockPath) != "" {
-			protectedInputs = append(protectedInputs, att.DBMetadata.ResidentLockPath)
+			extraProtected = append(extraProtected, att.DBMetadata.ResidentLockPath)
 		}
 	}
-	guard = snapshotOutputGuard(protectedInputs, protectedDirs)
+	// Extend the existing guard in place so originally captured file/directory
+	// identities (inventory, attestations, attestations-dir) are NEVER discarded.
+	guard.addFiles(extraProtected)
 	if _, err := resolveSafeOutputPath(*outPath, guard); err != nil {
 		return err
 	}
@@ -340,6 +343,19 @@ type outputGuard struct {
 	dirs  []protectedDirSnapshot
 }
 
+func handleStat(path string) os.FileInfo {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return nil
+	}
+	return info
+}
+
 func snapshotOutputGuard(protected []string, protectedDirs []string) outputGuard {
 	g := outputGuard{
 		files: make([]protectedFileSnapshot, 0, len(protected)),
@@ -350,16 +366,21 @@ func snapshotOutputGuard(protected []string, protectedDirs []string) outputGuard
 			continue
 		}
 		canon := canonicalPathKey(d)
-		info, _ := os.Stat(canon)
+		info := handleStat(canon)
 		g.dirs = append(g.dirs, protectedDirSnapshot{raw: d, canon: canon, info: info})
 	}
+	g.addFiles(protected)
+	return g
+}
+
+func (g *outputGuard) addFiles(protected []string) {
 	for _, p := range protected {
 		if strings.TrimSpace(p) == "" {
 			continue
 		}
 		canon := canonicalPathKey(p)
-		fInfo, _ := os.Stat(canon)
-		pInfo, _ := os.Stat(filepath.Dir(canon))
+		fInfo := handleStat(canon)
+		pInfo := handleStat(filepath.Dir(canon))
 		g.files = append(g.files, protectedFileSnapshot{
 			raw:        p,
 			canon:      canon,
@@ -368,7 +389,6 @@ func snapshotOutputGuard(protected []string, protectedDirs []string) outputGuard
 			parentInfo: pInfo,
 		})
 	}
-	return g
 }
 
 func sameBaseName(a, b string) bool {
@@ -455,16 +475,16 @@ func emitCutoverJSON(payload any, outPath string, writeOutFile bool, guard outpu
 		}
 		dir = filepath.Dir(resolvedAfter)
 		base := filepath.Base(resolvedAfter)
-		expectedDirInfo, err := os.Stat(dir)
-		if err != nil {
-			return fmt.Errorf("stat validated output directory %s: %w", dir, err)
+		expectedDirInfo := handleStat(dir)
+		if expectedDirInfo == nil {
+			return fmt.Errorf("stat validated output directory %s failed", dir)
 		}
 		root, err := os.OpenRoot(dir)
 		if err != nil {
 			return fmt.Errorf("open output directory %s: %w", dir, err)
 		}
 		defer root.Close()
-		if err := verifyOpenedRootSafe(root, base, resolvedAfter, expectedDirInfo, guard); err != nil {
+		if err := verifyOpenedRootSafe(root, dir, base, resolvedAfter, expectedDirInfo, guard); err != nil {
 			return err
 		}
 		if linfo, lerr := root.Lstat(base); lerr == nil && linfo.Mode()&os.ModeSymlink != 0 {
@@ -512,7 +532,7 @@ func summarizeBlockers(blockers []cutover.Blocker) string {
 	}
 	return strings.Join(parts, "; ")
 }
-func verifyOpenedRootSafe(root *os.Root, base, displayOut string, expectedDirInfo os.FileInfo, guard outputGuard) error {
+func verifyOpenedRootSafe(root *os.Root, openedDirPath, base, displayOut string, expectedDirInfo os.FileInfo, guard outputGuard) error {
 	dirInfo, err := root.Stat(".")
 	if err != nil {
 		return fmt.Errorf("stat opened output directory for %s: %w", displayOut, err)
@@ -520,15 +540,32 @@ func verifyOpenedRootSafe(root *os.Root, base, displayOut string, expectedDirInf
 	if expectedDirInfo != nil && !os.SameFile(dirInfo, expectedDirInfo) {
 		return fmt.Errorf("--out %q destination directory changed before open", displayOut)
 	}
-	// Check opened directory identity (dev/ino via os.SameFile) against both
-	// captured AND live protected directory identities so a directory exchange
-	// or symlink swap can never target `--attestations-dir`.
-	for _, d := range guard.dirs {
-		if d.info != nil && os.SameFile(dirInfo, d.info) {
-			return fmt.Errorf("--out %q opened protected directory %q", displayOut, d.raw)
+	// Walk ancestor identities from openedDirPath up to root so even a nested
+	// subdirectory inside a renamed protected tree is caught by handle identity.
+	ancestors := []os.FileInfo{dirInfo}
+	cur := filepath.Clean(openedDirPath)
+	for {
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			break
 		}
-		if pDirInfo, pErr := os.Stat(d.raw); pErr == nil && os.SameFile(dirInfo, pDirInfo) {
-			return fmt.Errorf("--out %q opened protected directory %q", displayOut, d.raw)
+		if pInfo := handleStat(parent); pInfo != nil {
+			ancestors = append(ancestors, pInfo)
+		}
+		cur = parent
+	}
+	// Check opened directory + every ancestor identity (dev/ino via os.SameFile)
+	// against both captured AND live protected directory identities so a directory
+	// exchange or nested-subdirectory rename can never target `--attestations-dir`.
+	for _, d := range guard.dirs {
+		liveDirInfo := handleStat(d.raw)
+		for _, anc := range ancestors {
+			if d.info != nil && os.SameFile(anc, d.info) {
+				return fmt.Errorf("--out %q opened protected directory %q", displayOut, d.raw)
+			}
+			if liveDirInfo != nil && os.SameFile(anc, liveDirInfo) {
+				return fmt.Errorf("--out %q opened protected directory %q", displayOut, d.raw)
+			}
 		}
 	}
 	// Check opened target entry identity (if it exists) and opened parent dir +
@@ -541,7 +578,7 @@ func verifyOpenedRootSafe(root *os.Root, base, displayOut string, expectedDirInf
 			if f.fileInfo != nil && os.SameFile(targetInfo, f.fileInfo) {
 				return fmt.Errorf("--out %q refuses to overwrite protected evidence/input path %q", displayOut, f.raw)
 			}
-			if pInfo, pErr := os.Stat(f.raw); pErr == nil && os.SameFile(targetInfo, pInfo) {
+			if pInfo := handleStat(f.raw); pInfo != nil && os.SameFile(targetInfo, pInfo) {
 				return fmt.Errorf("--out %q refuses to overwrite protected evidence/input path %q", displayOut, f.raw)
 			}
 		}
@@ -549,7 +586,7 @@ func verifyOpenedRootSafe(root *os.Root, base, displayOut string, expectedDirInf
 			if f.parentInfo != nil && os.SameFile(dirInfo, f.parentInfo) {
 				return fmt.Errorf("--out %q refuses to overwrite protected evidence/input path %q", displayOut, f.raw)
 			}
-			if pParentInfo, pErr := os.Stat(filepath.Dir(f.canon)); pErr == nil && os.SameFile(dirInfo, pParentInfo) {
+			if pParentInfo := handleStat(filepath.Dir(f.canon)); pParentInfo != nil && os.SameFile(dirInfo, pParentInfo) {
 				return fmt.Errorf("--out %q refuses to overwrite protected evidence/input path %q", displayOut, f.raw)
 			}
 		}
