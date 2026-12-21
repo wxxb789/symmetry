@@ -664,7 +664,7 @@ async function main(): Promise<void> {
     for (const d of daemons) {
       await runChecked(
         bridgeBin,
-        ["cutover", "attest", "--drain-id", drainId, "--control", CONTAINER_CONTROL_URL, "--state", d.stateDB, "--out", join(attDirFinal, `${d.name}.json`)],
+        ["cutover", "attest", "--drain-id", drainId, "--control", CONTAINER_CONTROL_URL, "--state", d.stateDB, "--out", join(attDirFinal, `${d.label}.json`)],
         runCmdOpts(d),
       );
     }
@@ -753,12 +753,13 @@ async function main(): Promise<void> {
       "--control", CONTAINER_CONTROL_URL,
       "--inventory-url", topo.controlOrigin,
       "--control-cookie", op.sessionCookie,
-      "--attestations-dir", attDir,
+      "--attestations-dir", attDirFinal,
       "--prior-verdict", finalVerdictFile,
       "--live-reverify",
     ], { timeoutMs: 30_000 });
     check(
-      postExitLiveGate.code !== 0,
+      postExitLiveGate.code !== 0 &&
+        (postExitLiveGate.stdout.includes("cutover_drain_inactive") || postExitLiveGate.stderr.includes("cutover_drain_inactive")),
       `gate with live Control fetch must fail closed after Control exits drain: ${postExitLiveGate.stdout} ${postExitLiveGate.stderr}`,
     );
 

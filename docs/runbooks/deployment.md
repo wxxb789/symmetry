@@ -684,7 +684,9 @@ For **every** instance listed in `/tmp/cutover-inventory.json`:
    ```
 
    (`--out` writes atomically without clobbering existing files and requires a local filesystem
-   supporting atomic links such as ext4, XFS, APFS, or NTFS; choose a fresh filename when re-running.)
+   supporting atomic links such as ext4, XFS, APFS, or NTFS; when re-running, write to a fresh
+   attestations directory or pass one `--attestation` file per instance so the gate does not see
+   duplicate receipts for the same instance.)
 
 #### Step 3 — Verify zero Control residuals and run the fail-closed cutover gate
 
