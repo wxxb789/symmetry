@@ -658,16 +658,21 @@ async function main(): Promise<void> {
       `post-readiness restart/state change must invalidate earlier verdict: ${invalidatedAfterRestart.stdout}`,
     );
 
-    await runChecked(
-      bridgeBin,
-      ["cutover", "attest", "--drain-id", drainId, "--control", CONTAINER_CONTROL_URL, "--state", d2.stateDB, "--out", attFiles[1]!],
-      runCmdOpts(d2),
-    );
+    // Write refreshed attestations to a fresh directory (`--out` never overwrites existing receipts).
+    const attDirFinal = join(tempRoot, "attestations-final");
+    mkdirSync(attDirFinal, { recursive: true });
+    for (const d of daemons) {
+      await runChecked(
+        bridgeBin,
+        ["cutover", "attest", "--drain-id", drainId, "--control", CONTAINER_CONTROL_URL, "--state", d.stateDB, "--out", join(attDirFinal, `${d.name}.json`)],
+        runCmdOpts(d),
+      );
+    }
     // Even after re-attesting d2 cleanly, passing the OLD verdictFile as --prior-verdict MUST still fail
     // because d2's DB fingerprint changed since readiness (prior_verdict_daemon_state_changed)!
     const priorInvalidatedEvenWithFreshAtt = await runCommand(bridgeBin, [
       "cutover", "gate",
-      "--attestations-dir", attDir,
+      "--attestations-dir", attDirFinal,
       "--control", CONTAINER_CONTROL_URL,
       "--inventory-url", topo.controlOrigin,
       "--control-cookie", op.sessionCookie,
@@ -686,7 +691,7 @@ async function main(): Promise<void> {
       "--control", CONTAINER_CONTROL_URL,
       "--inventory-url", topo.controlOrigin,
       "--control-cookie", op.sessionCookie,
-      "--attestations-dir", attDir,
+      "--attestations-dir", attDirFinal,
       "--live-reverify",
       "--out", finalVerdictFile,
     ], { timeoutMs: 30_000 });
@@ -699,7 +704,7 @@ async function main(): Promise<void> {
       "--control", CONTAINER_CONTROL_URL,
       "--inventory-url", topo.controlOrigin,
       "--control-cookie", op.sessionCookie,
-      "--attestations-dir", attDir,
+      "--attestations-dir", attDirFinal,
       "--prior-verdict", finalVerdictFile,
       "--live-reverify",
       "--out", authorizedCutoverVerdict,

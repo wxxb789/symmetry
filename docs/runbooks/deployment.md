@@ -683,6 +683,9 @@ For **every** instance listed in `/tmp/cutover-inventory.json`:
      --out "/tmp/attestations/<INSTANCE_ID>.json"
    ```
 
+   (`--out` writes atomically without clobbering existing files and requires a local filesystem
+   supporting atomic links such as ext4, XFS, APFS, or NTFS; choose a fresh filename when re-running.)
+
 #### Step 3 — Verify zero Control residuals and run the fail-closed cutover gate
 
 1. Refresh `/tmp/cutover-inventory.json` from `GET /api/v2/cutover/inventory` and verify

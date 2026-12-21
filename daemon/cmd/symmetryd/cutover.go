@@ -433,17 +433,14 @@ func (g *outputGuard) addFiles(protected []string) {
 }
 
 func sameBaseName(a, b string) bool {
-	if runtime.GOOS == "windows" || runtime.GOOS == "darwin" {
-		return strings.EqualFold(a, b)
-	}
-	return a == b
+	// Compare case-insensitively on all platforms so case-insensitive mounts
+	// on Linux (e.g., exFAT/VFAT/Samba/WSL) cannot alias absent SQLite sidecars
+	// like STATE.DB-WAL against state.db-wal.
+	return strings.EqualFold(a, b)
 }
 
 func sameCanonicalPath(a, b string) bool {
-	if runtime.GOOS == "windows" || runtime.GOOS == "darwin" {
-		return strings.EqualFold(a, b)
-	}
-	return a == b
+	return strings.EqualFold(a, b)
 }
 
 func resolveSafeOutputPath(outPath string, guard outputGuard) (string, error) {
@@ -523,71 +520,43 @@ func emitCutoverJSON(payload any, outPath string, writeOutFile bool, guard outpu
 			return fmt.Errorf("open output directory %s: %w", dir, err)
 		}
 		defer root.Close()
-		existingTarget, err := verifyOpenedRootSafe(root, base, resolvedAfter, guard)
-		if err != nil {
+		if err := verifyOpenedRootSafe(root, base, resolvedAfter, guard); err != nil {
 			return err
 		}
-		if existingTarget == nil {
-			// Fresh `--out` file: atomically create with `O_CREATE|O_EXCL|O_WRONLY`
-			// inside the verified `os.Root`. Works on every filesystem (including
-			// exFAT/FAT32 without hard-link support) and guarantees a file moved
-			// into the slot concurrently can NEVER be clobbered.
-			outFile, err := root.OpenFile(base, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
-			if err != nil {
-				return fmt.Errorf("create output %s without clobber: %w", resolvedAfter, err)
-			}
-			if err := outFile.Chmod(0o600); err != nil {
-				_ = outFile.Close()
-				_ = root.Remove(base)
-				return fmt.Errorf("chmod output for %s: %w", resolvedAfter, err)
-			}
-			if _, err := outFile.Write(encoded); err != nil {
-				_ = outFile.Close()
-				_ = root.Remove(base)
-				return fmt.Errorf("write output for %s: %w", resolvedAfter, err)
-			}
-			if err := outFile.Close(); err != nil {
-				_ = root.Remove(base)
-				return fmt.Errorf("close output for %s: %w", resolvedAfter, err)
-			}
-		} else {
-			// Refreshing an existing, verified non-protected regular file: write
-			// to a sibling temp file, re-verify the destination still has the exact
-			// same verified identity (never a newly moved-in input), then atomically
-			// replace via `root.Rename`.
-			tmpBase := fmt.Sprintf(".cutover-out-%d-%d.tmp", os.Getpid(), time.Now().UnixNano())
-			tmp, err := root.OpenFile(tmpBase, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
-			if err != nil {
-				return fmt.Errorf("create temp output in %s: %w", dir, err)
-			}
-			if err := tmp.Chmod(0o600); err != nil {
-				_ = tmp.Close()
-				_ = root.Remove(tmpBase)
-				return fmt.Errorf("chmod temp output for %s: %w", resolvedAfter, err)
-			}
-			if _, err := tmp.Write(encoded); err != nil {
-				_ = tmp.Close()
-				_ = root.Remove(tmpBase)
-				return fmt.Errorf("write temp output for %s: %w", resolvedAfter, err)
-			}
-			if err := tmp.Close(); err != nil {
-				_ = root.Remove(tmpBase)
-				return fmt.Errorf("close temp output for %s: %w", resolvedAfter, err)
-			}
-			recheckedTarget, err := verifyOpenedRootSafe(root, base, resolvedAfter, guard)
-			if err != nil {
-				_ = root.Remove(tmpBase)
-				return err
-			}
-			if recheckedTarget == nil || !os.SameFile(existingTarget, recheckedTarget) {
-				_ = root.Remove(tmpBase)
-				return fmt.Errorf("--out %q destination identity changed before publish", resolvedAfter)
-			}
-			if err := root.Rename(tmpBase, base); err != nil {
-				_ = root.Remove(tmpBase)
-				return fmt.Errorf("rename output %s: %w", resolvedAfter, err)
-			}
+		// Stage the complete JSON receipt in a private sibling temp file inside
+		// the verified `os.Root` so a partial file is NEVER visible at `base`.
+		tmpBase := fmt.Sprintf(".cutover-out-%d-%d.tmp", os.Getpid(), time.Now().UnixNano())
+		tmp, err := root.OpenFile(tmpBase, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+		if err != nil {
+			return fmt.Errorf("create temp output in %s: %w", dir, err)
 		}
+		if err := tmp.Chmod(0o600); err != nil {
+			_ = tmp.Close()
+			_ = root.Remove(tmpBase)
+			return fmt.Errorf("chmod temp output for %s: %w", resolvedAfter, err)
+		}
+		if _, err := tmp.Write(encoded); err != nil {
+			_ = tmp.Close()
+			_ = root.Remove(tmpBase)
+			return fmt.Errorf("write temp output for %s: %w", resolvedAfter, err)
+		}
+		if err := tmp.Close(); err != nil {
+			_ = root.Remove(tmpBase)
+			return fmt.Errorf("close temp output for %s: %w", resolvedAfter, err)
+		}
+		if err := verifyOpenedRootSafe(root, base, resolvedAfter, guard); err != nil {
+			_ = root.Remove(tmpBase)
+			return err
+		}
+		// Publish strictly with atomic no-clobber (`root.Link` + remove temp).
+		// `--out` writes a fresh receipt file and NEVER overwrites an existing
+		// path (neither pre-existing nor concurrently moved into the slot).
+		// Requires a local filesystem supporting atomic links (ext4/XFS/APFS/NTFS).
+		if err := root.Link(tmpBase, base); err != nil {
+			_ = root.Remove(tmpBase)
+			return fmt.Errorf("publish output %s without clobber (destination must not already exist; filesystem must support atomic links): %w", resolvedAfter, err)
+		}
+		_ = root.Remove(tmpBase)
 	}
 	_, err = stdout.Write(encoded)
 	return err
@@ -607,10 +576,10 @@ func summarizeBlockers(blockers []cutover.Blocker) string {
 	}
 	return strings.Join(parts, "; ")
 }
-func verifyOpenedRootSafe(root *os.Root, base, displayOut string, guard outputGuard) (os.FileInfo, error) {
+func verifyOpenedRootSafe(root *os.Root, base, displayOut string, guard outputGuard) error {
 	dirInfo, err := root.Stat(".")
 	if err != nil {
-		return nil, fmt.Errorf("stat opened output directory for %s: %w", displayOut, err)
+		return fmt.Errorf("stat opened output directory for %s: %w", displayOut, err)
 	}
 	// Fail closed: require `filepath.EvalSymlinks(root.Name())` to succeed and
 	// match `root.Stat(".")` by `os.SameFile` so an unverified, vanished, or
@@ -618,11 +587,11 @@ func verifyOpenedRootSafe(root *os.Root, base, displayOut string, guard outputGu
 	ancestors := []os.FileInfo{dirInfo}
 	realOpenedDir, evalErr := filepath.EvalSymlinks(root.Name())
 	if evalErr != nil || realOpenedDir == "" {
-		return nil, fmt.Errorf("--out %q cannot verify opened output directory ancestry: %w", displayOut, evalErr)
+		return fmt.Errorf("--out %q cannot verify opened output directory ancestry: %w", displayOut, evalErr)
 	}
 	realInfo := handleStat(realOpenedDir)
 	if realInfo == nil || !os.SameFile(dirInfo, realInfo) {
-		return nil, fmt.Errorf("--out %q opened directory identity diverged from resolved path %q", displayOut, realOpenedDir)
+		return fmt.Errorf("--out %q opened directory identity diverged from resolved path %q", displayOut, realOpenedDir)
 	}
 	cur := filepath.Clean(realOpenedDir)
 	for {
@@ -632,7 +601,7 @@ func verifyOpenedRootSafe(root *os.Root, base, displayOut string, guard outputGu
 		}
 		pInfo := handleStat(parent)
 		if pInfo == nil {
-			return nil, fmt.Errorf("--out %q cannot verify ancestor directory %q", displayOut, parent)
+			return fmt.Errorf("--out %q cannot verify ancestor directory %q", displayOut, parent)
 		}
 		ancestors = append(ancestors, pInfo)
 		cur = parent
@@ -644,10 +613,10 @@ func verifyOpenedRootSafe(root *os.Root, base, displayOut string, guard outputGu
 		liveDirInfo := handleStat(d.raw)
 		for _, anc := range ancestors {
 			if d.info != nil && os.SameFile(anc, d.info) {
-				return nil, fmt.Errorf("--out %q opened protected directory %q", displayOut, d.raw)
+				return fmt.Errorf("--out %q opened protected directory %q", displayOut, d.raw)
 			}
 			if liveDirInfo != nil && os.SameFile(anc, liveDirInfo) {
-				return nil, fmt.Errorf("--out %q opened protected directory %q", displayOut, d.raw)
+				return fmt.Errorf("--out %q opened protected directory %q", displayOut, d.raw)
 			}
 		}
 		// Also refuse if `dirInfo` matches ANY existing subdirectory inside the protected dir.
@@ -676,47 +645,36 @@ func verifyOpenedRootSafe(root *os.Root, base, displayOut string, guard outputGu
 				return nil
 			})
 			if matchedSubdir {
-				return nil, fmt.Errorf("--out %q opened subdirectory inside protected directory %q", displayOut, d.raw)
+				return fmt.Errorf("--out %q opened subdirectory inside protected directory %q", displayOut, d.raw)
 			}
 			if walkErr != nil {
-				return nil, fmt.Errorf("--out %q cannot verify protected directory tree %q: %w", displayOut, d.raw, walkErr)
+				return fmt.Errorf("--out %q cannot verify protected directory tree %q: %w", displayOut, d.raw, walkErr)
 			}
 		}
 	}
 	// Check opened target entry identity (if it exists) and opened parent dir +
-	// base (case-insensitive on Windows/macOS so absent sidecars like STATE.DB-WAL
-	// cannot be created via case alias) against BOTH captured AND live identities
-	// of every protected file (state.db, WAL, SHM, journal, lock, inputs).
+	// base (case-insensitive across all platforms so absent sidecars like
+	// STATE.DB-WAL cannot be created via case alias on exFAT/VFAT/NTFS/APFS)
+	// against BOTH captured AND live identities of every protected file.
 	targetInfo, targetErr := root.Lstat(base)
 	if targetErr != nil && !os.IsNotExist(targetErr) {
-		return nil, fmt.Errorf("stat destination %s: %w", displayOut, targetErr)
+		return fmt.Errorf("stat destination %s: %w", displayOut, targetErr)
 	}
 	if targetErr == nil && targetInfo.Mode()&os.ModeSymlink != 0 {
-		return nil, fmt.Errorf("--out %q refuses to write through symlink", displayOut)
+		return fmt.Errorf("--out %q refuses to write through symlink", displayOut)
 	}
-	if targetErr == nil && !targetInfo.Mode().IsRegular() {
-		return nil, fmt.Errorf("--out %q refuses to overwrite non-regular file", displayOut)
+	if targetErr == nil {
+		return fmt.Errorf("--out %q refuses to overwrite existing file", displayOut)
 	}
 	for _, f := range guard.files {
-		if targetErr == nil {
-			if f.fileInfo != nil && os.SameFile(targetInfo, f.fileInfo) {
-				return nil, fmt.Errorf("--out %q refuses to overwrite protected evidence/input path %q", displayOut, f.raw)
-			}
-			if pInfo := handleStat(f.raw); pInfo != nil && os.SameFile(targetInfo, pInfo) {
-				return nil, fmt.Errorf("--out %q refuses to overwrite protected evidence/input path %q", displayOut, f.raw)
-			}
-		}
 		if sameBaseName(f.base, base) {
 			if f.parentInfo != nil && os.SameFile(dirInfo, f.parentInfo) {
-				return nil, fmt.Errorf("--out %q refuses to overwrite protected evidence/input path %q", displayOut, f.raw)
+				return fmt.Errorf("--out %q refuses to overwrite protected evidence/input path %q", displayOut, f.raw)
 			}
 			if pParentInfo := handleStat(filepath.Dir(f.canon)); pParentInfo != nil && os.SameFile(dirInfo, pParentInfo) {
-				return nil, fmt.Errorf("--out %q refuses to overwrite protected evidence/input path %q", displayOut, f.raw)
+				return fmt.Errorf("--out %q refuses to overwrite protected evidence/input path %q", displayOut, f.raw)
 			}
 		}
 	}
-	if targetErr != nil {
-		return nil, nil
-	}
-	return targetInfo, nil
+	return nil
 }
