@@ -234,350 +234,101 @@ the metric would stay permanently unknown.
   daemon's SQLite `enrollment.scope` read-only **before** `symmetryd recover` (including
   `launch_state` and `state` on `local_worktree_locks`), pass `symmetryd cutover attest` +
   `symmetryd cutover gate` across 100% of `GET /api/v2/cutover/inventory` (hard-stopping on any
-  offline, unknown, or mutated host), and only then `helm upgrade` to the envelope-format image
-  and verify the rollout **positively** before calling `POST /api/v2/cutover/drain/exit`.
-  Do not use an unqualified label-selected `kubectl rollout status` (which can exit `0` when no
-  Deployment matches, and checks Deployment counters while terminating bridge Pods may still serve
-  draining traffic) or rely on an ambient kubeconfig context or an unverified standalone Control URL
-  (which can verify a green staging rollout while exiting drain against production, or hit an
-  un-upgraded blue release sharing the same public hostname). Bind the `helm upgrade`, every
-  `kubectl` check, and the drain-status / `POST /api/v2/cutover/drain/exit` calls to the **same**
-  explicit Kubernetes context (`KUBE_CONTEXT`), namespace (`NAMESPACE`), release (`RELEASE`), named
-  Deployment (`DEPLOYMENT_NAME`, `<fullname>` from `symmetry.fullname`), and a direct
-  `kubectl port-forward` tunnel to a single verified ready Pod belonging to the upgraded
-  Deployment's current ReplicaSet revision on `EXPECTED_ENVELOPE_DIGEST` (sending the verified
-  `Host` and `Origin` headers with redirects disabled and rejecting inherited `HELM_KUBE*` /
-  `HELM_NAMESPACE` overrides):
+  offline, unknown, or mutated host).
 
-  ```sh
-  # Execute in an isolated subshell so every command is fail-closed regardless of the caller's
-  # interactive shell options. Every helm, kubectl, and direct drain API command is pinned to the
-  # same explicit target (KUBE_CONTEXT, NAMESPACE, RELEASE, DEPLOYMENT_NAME, CONTROL_ORIGIN).
-  (
-    set -eu
+  **Supported Kubernetes cutover topology (single Control installation, exclusive PostgreSQL database):**
+  Because `cutover_drain_state` is a single PostgreSQL row (`id = 1`) shared by every Control
+  process connected to that database, exiting drain immediately un-drains **every** Control
+  workload pointing at that PostgreSQL database. This runbook therefore supports **only a single
+  Helm Control installation** (one Deployment, single-replica or multi-replica) with **auditable
+  proof of exclusive PostgreSQL database ownership**. Multi-release, blue/green, shadow, or
+  cross-cluster Control deployments sharing one PostgreSQL database are **out of scope** for this
+  procedure; **if exclusive PostgreSQL database ownership cannot be proven, keep drain enabled and
+  do not call `POST /api/v2/cutover/drain/exit`.**
 
-    KUBE_CONTEXT="<KUBE_CONTEXT>"
-    NAMESPACE="<NAMESPACE>"
-    RELEASE="<RELEASE>"
-    DEPLOYMENT_NAME="<DEPLOYMENT_NAME>"
-    VALUES_FILE="<VALUES_FILE>"
-    ENVELOPE_IMAGE_TAG="<ENVELOPE_IMAGE_TAG>"
-    EXPECTED_ENVELOPE_DIGEST="<EXPECTED_ENVELOPE_DIGEST>"
-    CONTROL_ORIGIN="https://<PHX_HOST>"
-    DRAIN_ID="<DRAIN_ID>"
-    CSRF_TOKEN="<CSRF_TOKEN>"
-    SESSION_COOKIE="<SESSION_COOKIE>"
+  Execute the upgrade and manual verification checklist step by step against one explicit
+  `--kube-context` / `--context` and `--namespace` (do not run an automated one-click un-drain
+  script, and do not rely on ambient kubeconfig defaults or `HELM_KUBE*` / `HELM_NAMESPACE`
+  environment overrides):
 
-    # 0. Fail closed before any cluster mutation on:
-    #    - any unset, empty, whitespace-only, or unedited <...> placeholder input;
-    #    - any inherited HELM_KUBE* / HELM_NAMESPACE / HELM_DRIVER override (or non-empty
-    #      `--kube-apiserver` / client-identity override) that could redirect Helm to another
-    #      cluster, namespace, TLS trust store, or client identity;
-    #    - any KUBE_CONTEXT that does not resolve to one concrete cluster entry in kubeconfig.
-    for v in \
-      "$KUBE_CONTEXT" "$NAMESPACE" "$RELEASE" "$DEPLOYMENT_NAME" \
-      "$VALUES_FILE" "$ENVELOPE_IMAGE_TAG" "$EXPECTED_ENVELOPE_DIGEST" \
-      "$CONTROL_ORIGIN" "$DRAIN_ID" "$CSRF_TOKEN" "$SESSION_COOKIE"
-    do
-      case "$v" in
-        ""|*"<"*|*">"*) exit 1 ;;
-      esac
-      test -n "$(printf '%s' "$v" | tr -d '[:space:]')" || exit 1
-    done
-    test -f "$VALUES_FILE" || exit 1
-    printf '%s' "$DRAIN_ID" | grep -Eq '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$' || exit 1
+  1. **Prove exclusive PostgreSQL database ownership before upgrading or exiting drain.**
+     Record auditable evidence for the target database (`PGHOST`, `PGPORT`, `PGDATABASE`, and
+     Control database role `PGUSER`):
+     - From PostgreSQL itself, inspect live database sessions (`SELECT pid, usename,
+       application_name, client_addr, state, backend_start FROM pg_stat_activity WHERE datname =
+       current_database() AND pid <> pg_backend_pid();`) and your database/IAM access policy (roles,
+       network ACLs, private endpoints, or cloud IAM bindings) to confirm that **no other Control
+       release, cluster, Compose host, or bridge workload** holds credentials or active sessions to
+       this database.
+     - In the target Kubernetes cluster, confirm across namespaces that only this single Control
+       Deployment/release targets this database (no sibling blue/green release, second namespace, or
+       standalone migration Job running the bridge image), and confirm `https://<PHX_HOST>` routes
+       exclusively to this single Deployment's Service.
+     - **Hard stop:** if any other Control workload could connect to this PostgreSQL database — or
+       if you cannot positively audit all database clients — **stop here, leave drain active, and
+       do not exit drain.**
 
-    if env | grep -Eq '^(HELM_KUBE[A-Z0-9_]*|HELM_NAMESPACE|HELM_DRIVER)=.+'; then
-      exit 1
-    fi
-    unset HELM_KUBEAPISERVER HELM_KUBECONTEXT HELM_KUBETOKEN \
-      HELM_KUBEASUSER HELM_KUBEASGROUPS HELM_KUBECAFILE \
-      HELM_KUBEINSECURE_SKIP_TLS_VERIFY HELM_KUBETLS_SERVER_NAME \
-      HELM_NAMESPACE HELM_DRIVER
+  2. **Upgrade the single Control Helm release explicitly and wait for the named Deployment rollout.**
+     Confirm no inherited `HELM_KUBE*` or `HELM_NAMESPACE` variables are set in your shell, confirm
+     the target Deployment `<DEPLOYMENT_NAME>` (`<fullname>` from `symmetry.fullname`) in
+     `<KUBE_CONTEXT>` / `<NAMESPACE>` matches the expected `SYMMETRY_PUBLIC_ORIGIN` / `PHX_HOST`
+     and release selector (`app.kubernetes.io/instance=<RELEASE>`,
+     `app.kubernetes.io/component=control`), then run:
 
-    PF_PID=""
-    PF_DIR=""
-    cleanup() {
-      if [ -n "$PF_PID" ]; then
-        kill "$PF_PID" 2>/dev/null || true
-        wait "$PF_PID" 2>/dev/null || true
-      fi
-      if [ -n "$PF_DIR" ]; then
-        rm -rf "$PF_DIR" 2>/dev/null || true
-      fi
-    }
-    trap 'cleanup' EXIT
-    trap 'cleanup; exit 130' HUP INT TERM
+     ```sh
+     helm --kube-context "<KUBE_CONTEXT>" --namespace "<NAMESPACE>" upgrade "<RELEASE>" \
+       deploy/helm/symmetry --values "<VALUES_FILE>" \
+       --set-string "image.tag=<ENVELOPE_IMAGE_TAG>" --timeout 10m
+     kubectl --context "<KUBE_CONTEXT>" -n "<NAMESPACE>" rollout status \
+       "deployment/<DEPLOYMENT_NAME>" --timeout=10m
+     ```
 
-    KUBECONFIG_JSON="$(kubectl config view -o json)" || exit 1
-    RESOLVED_SERVER="$(printf '%s\n' "$KUBECONFIG_JSON" | jq -er --arg ctx "$KUBE_CONTEXT" '
-      [.contexts[]? | select(.name == $ctx) | .context.cluster] as $matched |
-      if ($matched | length) == 1 and ($matched[0] | type == "string" and length > 0) then
-        ([.clusters[]? | select(.name == $matched[0] and (.cluster.server | type == "string" and length > 0)) | .cluster.server] | if length == 1 then .[0] else empty end)
-      else empty end
-    ')" || exit 1
-    test -n "$RESOLVED_SERVER" || exit 1
+     Do not use an unqualified label-selected `kubectl rollout status` (which can exit `0` when no
+     Deployment matches and does not verify terminating Pods or container image digests).
 
-    # 1. Verify the pinned cluster/namespace/release already matches CONTROL_ORIGIN BEFORE
-    #    upgrading, upgrade that exact release in the pinned context and namespace, and wait for
-    #    the named Deployment rollout (fails if absent, mismatched, or stalled).
-    PRE_DEPLOYMENT_JSON="$(kubectl --context "$KUBE_CONTEXT" -n "$NAMESPACE" get \
-      "deployment/$DEPLOYMENT_NAME" -o json)" || exit 1
-    printf '%s\n' "$PRE_DEPLOYMENT_JSON" | jq -e \
-      --arg release "$RELEASE" \
-      --arg origin "$CONTROL_ORIGIN" '
-        def env_val($name):
-          ([.spec.template.spec.containers[]? | select(.name == "control") | .env[]? | select(.name == $name) | .value] | last);
-        ((env_val("SYMMETRY_PUBLIC_ORIGIN") // "") | rtrimstr("/")) as $o |
-        (env_val("PHX_HOST") // "") as $h |
-        ($origin | test("^https://[^/]+$")) and
-        (($o != "" and $o == $origin) or ($o == "" and $h != "" and ("https://" + $h) == $origin)) and
-        (.spec.selector.matchLabels?["app.kubernetes.io/instance"] == $release) and
-        (.spec.selector.matchLabels?["app.kubernetes.io/component"] == "control")
-      ' >/dev/null || exit 1
+  3. **Verify positively that every serving Control Pod is Ready on the exact envelope digest and
+     zero bridge or terminating Pods remain.**
+     Inspect the Deployment, ReplicaSets, and all Pods for the release in the same explicit context
+     and namespace:
 
-    helm --kube-context "$KUBE_CONTEXT" --namespace "$NAMESPACE" upgrade "$RELEASE" \
-      deploy/helm/symmetry --values "$VALUES_FILE" \
-      --set-string "image.tag=$ENVELOPE_IMAGE_TAG" --timeout 10m || exit 1
-    kubectl --context "$KUBE_CONTEXT" -n "$NAMESPACE" rollout status \
-      "deployment/$DEPLOYMENT_NAME" --timeout=10m || exit 1
+     ```sh
+     kubectl --context "<KUBE_CONTEXT>" -n "<NAMESPACE>" get "deployment/<DEPLOYMENT_NAME>" \
+       -o jsonpath='generation={.metadata.generation} observed={.status.observedGeneration} revision={.metadata.annotations.deployment\.kubernetes\.io/revision} desired={.spec.replicas} replicas={.status.replicas} updated={.status.updatedReplicas} ready={.status.readyReplicas}' && echo
+     kubectl --context "<KUBE_CONTEXT>" -n "<NAMESPACE>" get replicasets \
+       -l "app.kubernetes.io/instance=<RELEASE>,app.kubernetes.io/component=control" \
+       -o custom-columns="NAME:.metadata.name,REVISION:.metadata.annotations.deployment\.kubernetes\.io/revision,DESIRED:.spec.replicas,CURRENT:.status.replicas,READY:.status.readyReplicas"
+     kubectl --context "<KUBE_CONTEXT>" -n "<NAMESPACE>" get pods \
+       -l "app.kubernetes.io/instance=<RELEASE>,app.kubernetes.io/component=control" \
+       -o custom-columns="NAME:.metadata.name,OWNER:.metadata.ownerReferences[0].name,PHASE:.status.phase,DELETING:.metadata.deletionTimestamp,READY:.status.containerStatuses[?(@.name=='control')].ready,IMAGE_ID:.status.containerStatuses[?(@.name=='control')].imageID"
+     ```
 
-    # 2. Capture complete Deployment and Service JSON before parsing so any non-zero kubectl exit
-    #    aborts immediately (even after partial JSON). Fail closed unless:
-    #    - the Deployment is bound to this Helm release's control selector and has >=1 desired
-    #      replica at the current generation with all replicas updated and ready;
-    #    - the Deployment's control container SYMMETRY_PUBLIC_ORIGIN (or https://PHX_HOST) matches
-    #      CONTROL_ORIGIN verbatim and exposes a concrete UID and deployment.kubernetes.io/revision;
-    #    - the named Service exists in the same context/namespace with the same release/control
-    #      selector and http port targeting the verified Deployment;
-    #    - exactly one ReplicaSet owned by that Deployment UID matches the current revision with
-    #      all replicas ready.
-    DEPLOYMENT_JSON="$(kubectl --context "$KUBE_CONTEXT" -n "$NAMESPACE" get \
-      "deployment/$DEPLOYMENT_NAME" -o json)" || exit 1
-    DEPLOYMENT_META="$(printf '%s\n' "$DEPLOYMENT_JSON" | jq -er \
-      --arg release "$RELEASE" \
-      --arg origin "$CONTROL_ORIGIN" '
-        def env_val($name):
-          ([.spec.template.spec.containers[]? | select(.name == "control") | .env[]? | select(.name == $name) | .value] | last);
-        ($origin | test("^https://[^/]+$")) as $valid_origin |
-        ((env_val("SYMMETRY_PUBLIC_ORIGIN") // "") | rtrimstr("/")) as $dep_origin |
-        (env_val("PHX_HOST") // "") as $dep_host |
-        (($dep_origin != "" and $dep_origin == $origin) or ($dep_origin == "" and $dep_host != "" and ("https://" + $dep_host) == $origin)) as $origin_bound |
-        (.spec.replicas // 1) as $want |
-        (.metadata.uid // "") as $uid |
-        (.metadata.annotations?["deployment.kubernetes.io/revision"] // "") as $rev |
-        if $valid_origin and $origin_bound and
-           ($uid | type == "string" and length > 0) and
-           ($rev | test("^[0-9]+$")) and
-           (.spec.selector.matchLabels?["app.kubernetes.io/instance"] == $release) and
-           (.spec.selector.matchLabels?["app.kubernetes.io/component"] == "control") and
-           ($want | type == "number") and $want >= 1 and
-           (.metadata.generation | type == "number") and
-           .status.observedGeneration == .metadata.generation and
-           (.status.updatedReplicas // 0) == $want and
-           (.status.readyReplicas // 0) == $want and
-           (.status.replicas // 0) == $want
-        then "\($want) \($uid) \($rev)" else empty end
-    ')" || exit 1
-    read -r EXPECTED_REPLICAS DEPLOYMENT_UID DEPLOYMENT_REVISION <<EOF
-$DEPLOYMENT_META
-EOF
-    test -n "$EXPECTED_REPLICAS" && test -n "$DEPLOYMENT_UID" && test -n "$DEPLOYMENT_REVISION" || exit 1
+     Verify every item before proceeding (if any check fails, **keep drain active**):
+     - `deployment/<DEPLOYMENT_NAME>` has `observed == generation`, `desired == replicas ==
+       updated == ready >= 1` (note: `desired` defaults to `1` if omitted), and no concurrent
+       rollback or scale-up in progress.
+     - Only the active ReplicaSet whose `REVISION` matches the Deployment's `revision` has
+       `DESIRED == CURRENT == READY == desired` (all older bridge ReplicaSets have `DESIRED ==
+       CURRENT == READY == 0`).
+     - Every listed Pod has `OWNER` equal to that active ReplicaSet, `PHASE=Running`,
+       `DELETING=<none>`, `READY=true`, and `IMAGE_ID` ending with the exact pinned
+       `@<EXPECTED_ENVELOPE_DIGEST>` (`@sha256:...`) for the envelope-format release.
+     - The number of observed Pods equals the Deployment's `ready` count — zero bridge Pods and
+       zero terminating Pods remain.
+     - Re-check PostgreSQL `pg_stat_activity` (Step 1) and confirm only sessions from the verified
+       envelope-format Control Pods (and your audit session) are connected — no unexpected or
+       non-envelope Control client appeared during the rollout.
 
-    SERVICE_JSON="$(kubectl --context "$KUBE_CONTEXT" -n "$NAMESPACE" get \
-      "service/$DEPLOYMENT_NAME" -o json)" || exit 1
-    printf '%s\n' "$SERVICE_JSON" | jq -e --arg release "$RELEASE" '
-      (.spec.selector?["app.kubernetes.io/instance"] == $release) and
-      (.spec.selector?["app.kubernetes.io/component"] == "control") and
-      any(.spec.ports[]?; .name == "http" and (.targetPort == "http" or .targetPort == 4000))
-    ' >/dev/null || exit 1
-
-    RS_JSON="$(kubectl --context "$KUBE_CONTEXT" -n "$NAMESPACE" get replicasets \
-      -l "app.kubernetes.io/instance=$RELEASE,app.kubernetes.io/component=control" -o json)" || exit 1
-    ACTIVE_RS_UID="$(printf '%s\n' "$RS_JSON" | jq -er \
-      --arg dep_uid "$DEPLOYMENT_UID" \
-      --arg rev "$DEPLOYMENT_REVISION" \
-      --argjson expected "$EXPECTED_REPLICAS" '
-        [.items[]? | select(
-          any(.metadata.ownerReferences[]?; .kind == "Deployment" and .controller == true and .uid == $dep_uid) and
-          (.metadata.annotations?["deployment.kubernetes.io/revision"] == $rev) and
-          (.metadata.deletionTimestamp == null) and
-          (.status.replicas // 0) == $expected and
-          (.status.readyReplicas // 0) == $expected
-        ) | .metadata.uid] as $uids |
-        if ($uids | length) == 1 and ($uids[0] | type == "string" and length > 0) then $uids[0] else empty end
-    ')" || exit 1
-    test -n "$ACTIVE_RS_UID" || exit 1
-
-    # 3. Capture the complete release-wide control Pod list in the pinned context/namespace before
-    #    parsing so a failed paginated kubectl list that emitted partial JSON still aborts before jq.
-    #    Fail closed unless EVERY control Pod in the release is owned by the verified active
-    #    ReplicaSet, is Running+Ready (not terminating) on the exact envelope digest, observed Pods
-    #    equal the Deployment's readyReplicas, and ZERO bridge or terminating Pods remain.
-    PODS_JSON="$(kubectl --context "$KUBE_CONTEXT" -n "$NAMESPACE" get pods \
-      -l "app.kubernetes.io/instance=$RELEASE,app.kubernetes.io/component=control" -o json)" || exit 1
-    TARGET_POD_META="$(printf '%s\n' "$PODS_JSON" | jq -er \
-      --arg digest "$EXPECTED_ENVELOPE_DIGEST" \
-      --arg rs_uid "$ACTIVE_RS_UID" \
-      --argjson expected "$EXPECTED_REPLICAS" '
-        if ($digest | test("^sha256:[0-9a-f]{64}$")) and
-           ($expected >= 1) and
-           (.items | length) == $expected and
-           all(.items[];
-             .metadata.deletionTimestamp == null and
-             (.metadata.uid | type == "string" and length > 0) and
-             any(.metadata.ownerReferences[]?; .kind == "ReplicaSet" and .controller == true and .uid == $rs_uid) and
-             .status.phase == "Running" and
-             any(.status.conditions[]?; .type == "Ready" and .status == "True") and
-             (([.status.containerStatuses[]? | select(.name == "control")] | length) == 1) and
-             all(.status.containerStatuses[]? | select(.name == "control");
-               .ready == true and
-               (.imageID | type == "string" and endswith("@" + $digest))
-             )
-           )
-        then ([.items[] | {name: .metadata.name, uid: .metadata.uid}] | sort_by(.name) | first | "\(.name) \(.uid)")
-        else empty end
-    ')" || exit 1
-    read -r TARGET_POD TARGET_POD_UID <<EOF
-$TARGET_POD_META
-EOF
-    test -n "$TARGET_POD" && test -n "$TARGET_POD_UID" || exit 1
-
-    # 4. Bind both drain-status and drain-exit calls directly to the single verified upgraded Pod
-    #    via `kubectl port-forward` (never through public DNS/Ingress, eliminating blue/green
-    #    split-brain even when two releases advertise the same hostname). Preserve Control's exact
-    #    Host, Origin, __Host-sym_sess cookie, CSRF, and protocol-version checks; disallow
-    #    redirects and non-200 HTTP codes; and require the exit response JSON to confirm
-    #    `state == "inactive"` for the exact `DRAIN_ID` before reporting success.
-    VERIFIED_ORIGIN="$(printf '%s\n' "$DEPLOYMENT_JSON" | jq -er '
-      def env_val($name):
-        ([.spec.template.spec.containers[]? | select(.name == "control") | .env[]? | select(.name == $name) | .value] | last);
-      ((env_val("SYMMETRY_PUBLIC_ORIGIN") // "") | rtrimstr("/")) as $o |
-      (env_val("PHX_HOST") // "") as $h |
-      if $o != "" then (if ($o | test("^https://[^/]+$")) then $o else empty end)
-      elif ($h != "" and (("https://" + $h) | test("^https://[^/]+$"))) then ("https://" + $h)
-      else empty end
-    ')" || exit 1
-    test "$VERIFIED_ORIGIN" = "$CONTROL_ORIGIN" || exit 1
-    VERIFIED_HOST="${VERIFIED_ORIGIN#https://}"
-    test -n "$VERIFIED_HOST" || exit 1
-    POD_HTTP_PORT="$(printf '%s\n' "$DEPLOYMENT_JSON" | jq -er '
-      [.spec.template.spec.containers[]? | select(.name == "control") | .ports[]? | select(.name == "http") | .containerPort] as $ports |
-      if ($ports | length) == 1 and ($ports[0] | type == "number") and $ports[0] >= 1 and $ports[0] <= 65535
-      then $ports[0] else empty end
-    ')" || exit 1
-    test -n "$POD_HTTP_PORT" || exit 1
-
-    PF_DIR="$(umask 077 && mktemp -d)" || exit 1
-    PF_LOG="$PF_DIR/port-forward.log"
-    STATUS_BODY="$PF_DIR/status.json"
-    EXIT_BODY="$PF_DIR/exit.json"
-    : >"$PF_LOG" || exit 1
-    kubectl --context "$KUBE_CONTEXT" -n "$NAMESPACE" port-forward \
-      --address 127.0.0.1 "pod/$TARGET_POD" ":${POD_HTTP_PORT}" >"$PF_LOG" 2>&1 &
-    PF_PID=$!
-
-    LOCAL_PORT=""
-    i=0
-    while [ "$i" -lt 100 ]; do
-      if ! kill -0 "$PF_PID" 2>/dev/null; then
-        exit 1
-      fi
-      LOCAL_PORT="$(tr -d '\r' <"$PF_LOG" | sed -n "s/^Forwarding from 127\\.0\\.0\\.1:\\([0-9][0-9]*\\) -> ${POD_HTTP_PORT}\$/\\1/p" | head -n 1 || true)"
-      if [ -n "$LOCAL_PORT" ]; then
-        break
-      fi
-      i=$((i + 1))
-      sleep 0.1
-    done
-    test -n "$LOCAL_PORT" || exit 1
-
-    # Re-verify the exact target Pod is still owned by ACTIVE_RS_UID, not terminating, Ready, and
-    # running EXPECTED_ENVELOPE_DIGEST (and keep secrets off process argv via a mode-0600 curl
-    # config file inside PF_DIR) before sending any drain call through the tunnel.
-    TARGET_POD_JSON="$(kubectl --context "$KUBE_CONTEXT" -n "$NAMESPACE" get \
-      "pod/$TARGET_POD" -o json)" || exit 1
-    printf '%s\n' "$TARGET_POD_JSON" | jq -e \
-      --arg digest "$EXPECTED_ENVELOPE_DIGEST" \
-      --arg rs_uid "$ACTIVE_RS_UID" \
-      --arg pod_uid "$TARGET_POD_UID" '
-        .metadata.uid == $pod_uid and
-        .metadata.deletionTimestamp == null and
-        any(.metadata.ownerReferences[]?; .kind == "ReplicaSet" and .controller == true and .uid == $rs_uid) and
-        .status.phase == "Running" and
-        any(.status.conditions[]?; .type == "Ready" and .status == "True") and
-        (([.status.containerStatuses[]? | select(.name == "control")] | length) == 1) and
-        all(.status.containerStatuses[]? | select(.name == "control");
-          .ready == true and
-          (.imageID | type == "string" and endswith("@" + $digest))
-        )
-      ' >/dev/null || exit 1
-    CURL_AUTH_CFG="$PF_DIR/curl-auth.cfg"
-    (umask 077 && jq -nr --arg cookie "$SESSION_COOKIE" --arg csrf "$CSRF_TOKEN" '
-      "header = " + ("cookie: __Host-sym_sess=" + $cookie | tojson),
-      "header = " + ("x-symmetry-csrf: " + $csrf | tojson)
-    ' >"$CURL_AUTH_CFG") || exit 1
-
-    STATUS_CODE="$(curl -sS --max-redirs 0 --noproxy 127.0.0.1 \
-      -o "$STATUS_BODY" -w '%{http_code}' \
-      -K "$CURL_AUTH_CFG" \
-      "http://127.0.0.1:${LOCAL_PORT}/api/v2/cutover/drain" \
-      -H "host: ${VERIFIED_HOST}" \
-      -H "x-symmetry-protocol-version: 2.1.0")" || exit 1
-    test "$STATUS_CODE" = "200" || exit 1
-    jq -e --arg drain_id "$DRAIN_ID" '
-      (.state == "draining") and (.drain_id == $drain_id)
-    ' "$STATUS_BODY" >/dev/null || exit 1
-
-    # Confirm the port-forward process is still alive right before the mutating drain-exit call.
-    kill -0 "$PF_PID" 2>/dev/null || exit 1
-    TARGET_POD_PRE_EXIT_JSON="$(kubectl --context "$KUBE_CONTEXT" -n "$NAMESPACE" get \
-      "pod/$TARGET_POD" -o json)" || exit 1
-    printf '%s\n' "$TARGET_POD_PRE_EXIT_JSON" | jq -e \
-      --arg digest "$EXPECTED_ENVELOPE_DIGEST" \
-      --arg rs_uid "$ACTIVE_RS_UID" \
-      --arg pod_uid "$TARGET_POD_UID" '
-        .metadata.uid == $pod_uid and
-        .metadata.deletionTimestamp == null and
-        any(.metadata.ownerReferences[]?; .kind == "ReplicaSet" and .controller == true and .uid == $rs_uid) and
-        .status.phase == "Running" and
-        any(.status.conditions[]?; .type == "Ready" and .status == "True") and
-        (([.status.containerStatuses[]? | select(.name == "control")] | length) == 1) and
-        all(.status.containerStatuses[]? | select(.name == "control");
-          .ready == true and
-          (.imageID | type == "string" and endswith("@" + $digest))
-        )
-      ' >/dev/null || exit 1
-
-    EXIT_PAYLOAD="$(jq -nc --arg drain_id "$DRAIN_ID" '{drain_id: $drain_id}')" || exit 1
-    EXIT_CODE="$(curl -sS --max-redirs 0 --noproxy 127.0.0.1 \
-      -o "$EXIT_BODY" -w '%{http_code}' \
-      -K "$CURL_AUTH_CFG" \
-      -X POST "http://127.0.0.1:${LOCAL_PORT}/api/v2/cutover/drain/exit" \
-      -H "host: ${VERIFIED_HOST}" \
-      -H "x-symmetry-protocol-version: 2.1.0" \
-      -H "origin: ${VERIFIED_ORIGIN}" \
-      -H "content-type: application/json" \
-      -d "$EXIT_PAYLOAD")" || exit 1
-    test "$EXIT_CODE" = "200" || exit 1
-    jq -e --arg drain_id "$DRAIN_ID" '
-      (.state == "inactive") and (.drain_id == $drain_id)
-    ' "$EXIT_BODY" >/dev/null || exit 1
-
-    printf '%s\n' "ROLLOUT_VERIFIED_AND_DRAIN_EXITED"
-  )
-  ```
-
-  Any unset, empty, or unedited `<...>` placeholder input, any inherited `HELM_KUBE*` or
-  `HELM_NAMESPACE` override, an absent/unresolved `KUBE_CONTEXT`, a failed `helm` or `kubectl`
-  command (even after partial JSON output), a Deployment/Service/ReplicaSet ownership or selector
-  mismatch, a `CONTROL_ORIGIN` mismatch against the verified Deployment's
-  `SYMMETRY_PUBLIC_ORIGIN`/`PHX_HOST`, a `DRAIN_ID` mismatch or non-`200` / redirect / malformed
-  response from the directly port-forwarded upgraded Control Pod, a missing Deployment/Service/Pod,
-  zero observed ready envelope replicas, an empty/unknown/mismatched `imageID` digest, or any
-  remaining bridge or terminating control Pod fails closed (`exit != 0`), cleans up the
-  `kubectl port-forward` process and temporary directory, and never prints
-  `ROLLOUT_VERIFIED_AND_DRAIN_EXITED`.
+  4. **Exit drain manually and confirm the response only after Steps 1–3 are all proven.**
+     Confirm `GET /api/v2/cutover/drain` on `https://<PHX_HOST>` still reports
+     `"state":"draining"` with the expected `<DRAIN_ID>`, then execute the operator
+     `POST /api/v2/cutover/drain/exit` request from [`deployment.md` §11.1 Step 4](deployment.md#step-4--upgrade-control-to-the-envelope-format-release-and-exit-drain)
+     (using the authenticated operator `__Host-sym_sess` cookie, `x-symmetry-csrf`,
+     `origin: https://<PHX_HOST>`, `x-symmetry-protocol-version: 2.1.0`, and
+     `{"drain_id":"<DRAIN_ID>"}`, with redirects disabled). Verify HTTP `200` with a JSON body
+     reporting `"state":"inactive"` and the exact `"drain_id":"<DRAIN_ID>"` (or re-read
+     `GET /api/v2/cutover/drain` if the POST timed out). If the response is non-`200`, redirected,
+     malformed, or still `"draining"`, treat drain as **still active** and investigate before
+     restarting `symmetryd serve` across the fleet.
 - **Secret rotation:** rotate the external Secret, then restart pods
   (`kubectl rollout restart deployment -l app.kubernetes.io/instance=<release>`). Cloak
   rotation follows the Compose procedure: keep the retired id/key and assign a new
