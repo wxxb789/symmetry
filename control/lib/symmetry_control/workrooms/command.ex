@@ -17,6 +17,7 @@ defmodule SymmetryControl.Workrooms.Command do
   alias SymmetryControl.Accounts.Credential
   alias SymmetryControl.CanonicalJson
   alias SymmetryControl.Clock
+  alias SymmetryControl.Cutover
   alias SymmetryControl.Execution.Fence
   alias SymmetryControl.Params
   alias SymmetryControl.Repo
@@ -51,6 +52,8 @@ defmodule SymmetryControl.Workrooms.Command do
 
   `opts[:lock_worktree_scope]` acquires the canonical worktree task/room scope before
   locking a `{:task, task_id}` chain and exposes the locked `bound_room_ids` in `ctx`.
+  `opts[:require_cutover_open]` verifies the durable cutover drain guard before any
+  other row lock is taken, keeping the cutover singleton first in the lock order.
   """
   @type body_result ::
           {map(), [notification()]}
@@ -77,6 +80,7 @@ defmodule SymmetryControl.Workrooms.Command do
 
     result =
       Repo.transaction(fn ->
+        if Keyword.get(opts, :require_cutover_open, false), do: Cutover.verify_not_draining!()
         ctx = lock!(scope, credential, attrs, opts)
 
         case authorize.(ctx) do

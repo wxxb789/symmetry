@@ -1,0 +1,14 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://symmetry.dev/contracts/generated/schemas/cutover-exit-drain-request.schema.json",
+  "type": "object",
+  "properties": {
+    "drain_id": {
+      "$ref": "uuid.schema.json"
+    }
+  },
+  "required": [
+    "drain_id"
+  ],
+  "additionalProperties": false
+}

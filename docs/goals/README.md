@@ -4,7 +4,7 @@ Read [fixed design](../design/README.md) and root `AGENTS.md` before executing.
 Goal payloads define completion, not implementation plans; a listed dependency is
 a prerequisite for starting, never permission to merge a partial or broken state.
 
-- **Next unsuffixed goal number:** `0035` (`0001`–`0032` are archived in `docs/goals/archive/`; `0033a`–`0033c` and `0034a`–`0034e` are active; the unexecuted `0033` and `0034` were split into those lettered goals and are archived as superseded).
+- **Next unsuffixed goal number:** `0036` (`0001`–`0032` are archived in `docs/goals/archive/`; `0033c`, `0034a`–`0034e`, and legacy-fleet bridge `0035a`–`0035b` are active; the unexecuted `0033` and `0034` were split into those lettered goals and are archived as superseded).
 - **Archived carryovers:** refactor-acceptance contracts such as
   `archive/rf-acc-pi-subject-hash-carrier.md` are dated records, not active directives.
 - **Full historical closure narratives:** verbatim closure paragraphs and owner
@@ -74,6 +74,7 @@ a prerequisite for starting, never permission to merge a partial or broken state
 | 0020–0023 | Cloud PG 18, Multi-Mode Docker/Solo, Traefik v3 & Kubernetes Helm (`0020` → `0021` → `0022` → `0023`) | `0020` archived 2026-12-12 (`VERDICT: APPROVED`, 0 blocking); `0021` archived 2026-12-12 (independent Opus 5.5 review `VERDICT: APPROVED`, 0 blocking; Codex P2 resolved); `0022` archived 2026-12-12 (Stage 3 `CHANGES_REQUESTED` on tailnet issuance plus Codex P1s, all fixed); `0023` archived 2026-12-12 (Stage 3 `CHANGES_REQUESTED`: 1 P1 + 5 P2, also flagged by Codex, all fixed; CI 8/8) |
 | 0024–0031 | Architecture Deepening & TypeSpec Protocol Seam (`0024` → (`0025` → `0026`) ∥ (`0027` → `0028` → `0029` → `0030` → `0031`)) | All 8 archived 2026-12-13/14 (TypeSpec seam, Elixir track, Go track & Copilot CLI complete; all Neon `APPROVED`, 0 findings) |
 | 0032–0034 | Protocol Simplification & Quint Formal Verification (`0032` → `0033a` → `0033b` → `0033c` → `0034a` → `0034b` → `0034c` → `0034d` → `0034e`) | `0032` archived 2026-12-19 (Opus 5.5 R3 `APPROVED`); `0033a` archived 2026-12-19 (Opus 5.5 R3 `APPROVED`); `0033b` archived 2026-12-19 (dual Neon + GPT-6.2-Sol `APPROVED` while `m365` HTTP 400); `0033c`–`0034e` `ready`, executed serially; `0033` and `0034` superseded by this split (2026-12-19) |
+| 0035 | Legacy-Fleet Compatibility Bridge for Writer-Release Receipts (`0035a` → `0035b`, landing before `0033c` receipt-format cutover) | `0035a`–`0035b` `ready`, executed serially on `main` while `0033c` (PR `#444`) stays frozen in Draft |
 
 ## Active Goals
 
@@ -90,6 +91,8 @@ run time, so the order is serial even where the modeled guarantees are independe
 | [0034c](0034c-quint-room-sync-and-redaction-non-leakage.md) | Collaboration ledger III: contiguous room sync with Sequence Tombstones and redaction non-leakage across every Control response | `0034b` accepted | `ready` |
 | [0034d](0034d-quint-driver-seat-and-gdd-stage-intents.md) | Collaboration ledger IV: CAS driver seat (Take Driver, Pause & Take Over) and single-effect GDD Stage Intents across takeover, crash, and retry | `0034c` accepted | `ready` |
 | [0034e](0034e-quint-snapshot-relay-handoff.md) | Collaboration ledger V: Snapshot Relay host handoff (consent binding, reservation, readback-gated rebind, former-host fencing) and the complete series gate within `formal.yml`'s timeout | `0034d` accepted | `ready` |
+| [0035a](0035a-legacy-fleet-control-drain-and-inventory.md) | Legacy-fleet bridge I: durable PostgreSQL-backed selective Control drain and authoritative unpaginated multi-team affected-fleet inventory (preserving legacy bare `last_stop_proof` release format) | `0033b` accepted | `ready` |
+| [0035b](0035b-legacy-fleet-attestation-cutover-gate-and-rehearsal.md) | Legacy-fleet bridge II: read-only WAL-aware daemon attestation, fail-closed cutover gate, isolated multi-daemon `legacy → bridge → #444` upgrade rehearsal, and verified runbooks | `0035a` accepted | `ready` |
 
 ### Superseded (`0033`, `0034`)
 

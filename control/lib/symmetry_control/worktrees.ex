@@ -48,7 +48,7 @@ defmodule SymmetryControl.Worktrees do
             case matches do
               [existing] ->
                 if identity_matches?(existing, attrs) do
-                  worktree_id = update_worktree!(existing.id, attrs)
+                  worktree_id = update_worktree!(existing, attrs)
                   {:updated, registration_ack(instance_id, worktree_id, instance, attrs, "updated")}
                 else
                   Repo.rollback(:worktree_identity_conflict)
@@ -234,6 +234,9 @@ defmodule SymmetryControl.Worktrees do
   defp claim_error(:run_not_found), do: :run_not_found
   defp claim_error(:run_not_writer), do: :run_not_writer
   defp claim_error(:unproven_stop), do: :unproven_stop
+  defp claim_error(:cutover_drain_active), do: :cutover_drain_active
+  defp claim_error(:cutover_drain_state_missing), do: :cutover_drain_state_missing
+  defp claim_error(:credential_revoked), do: :credential_revoked
   defp claim_error(_reason), do: :worktree_claim_conflict
 
   defp registration_ack(instance_id, worktree_id_bin, instance, attrs, outcome) do
@@ -290,27 +293,40 @@ defmodule SymmetryControl.Worktrees do
           id: w.id,
           local_worktree_id: w.local_worktree_id,
           git_dir_fs_id: w.git_dir_fs_id,
-          toplevel_fs_id: w.toplevel_fs_id
+          toplevel_fs_id: w.toplevel_fs_id,
+          display_path: w.display_path,
+          git_common_dir_fs_id: w.git_common_dir_fs_id
         },
         lock: "FOR UPDATE"
     )
   end
 
-  defp update_worktree!(id, attrs) do
+  defp update_worktree!(existing, attrs) do
     now = now()
+    display_path = attrs["display_path"] || attrs["toplevel"]
+    git_common_dir_fs_id = attrs["git_common_dir_fs_id"] || ""
+
+    metadata_changed? =
+      existing.display_path != display_path or
+        existing.git_common_dir_fs_id != git_common_dir_fs_id
+
+    updates =
+      [
+        set: [
+          display_path: display_path,
+          git_common_dir_fs_id: git_common_dir_fs_id,
+          read_only: attrs["read_only"] || %{},
+          reported_at: now,
+          updated_at: now
+        ]
+      ] ++ if(metadata_changed?, do: [inc: [registration_version: 1]], else: [])
 
     Repo.update_all(
-      from(w in "worktrees", where: w.id == ^id),
-      set: [
-        display_path: attrs["display_path"] || attrs["toplevel"],
-        git_common_dir_fs_id: attrs["git_common_dir_fs_id"] || "",
-        read_only: attrs["read_only"] || %{},
-        reported_at: now,
-        updated_at: now
-      ]
+      from(w in "worktrees", where: w.id == ^existing.id),
+      updates
     )
 
-    id
+    existing.id
   end
 
   defp identity_matches?(existing, attrs) do

@@ -58,6 +58,31 @@ func Acquire(path string, mode Mode) (*Lock, error) {
 	return &Lock{path: path, file: file}, nil
 }
 
+// ProbeHeld reports whether another live owner currently holds the OS lock at
+// path WITHOUT creating the lock file or its parent directories. When the lock
+// file does not exist, no resident owner holds it.
+func ProbeHeld(path string) (bool, error) {
+	if path == "" {
+		return false, errors.New("oslock: lock path is required")
+	}
+	file, err := os.OpenFile(path, os.O_RDWR, 0)
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("oslock: probe lock file: %w", err)
+	}
+	defer func() { _ = file.Close() }()
+	if err := tryLock(file, NonBlocking); err != nil {
+		if errors.Is(err, ErrHeld) {
+			return true, nil
+		}
+		return false, err
+	}
+	_ = unlock(file)
+	return false, nil
+}
+
 // Release unlocks and closes the lock. It is idempotent.
 func (l *Lock) Release() error {
 	if l == nil || l.file == nil {

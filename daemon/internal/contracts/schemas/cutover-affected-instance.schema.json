@@ -1,0 +1,92 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://symmetry.dev/contracts/generated/schemas/cutover-affected-instance.schema.json",
+  "type": "object",
+  "properties": {
+    "instance_id": {
+      "$ref": "uuid.schema.json"
+    },
+    "team_id": {
+      "$ref": "uuid.schema.json"
+    },
+    "instance_kind": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 32
+    },
+    "hostname": {
+      "type": "string",
+      "maxLength": 256
+    },
+    "revoked": {
+      "type": "boolean"
+    },
+    "revoked_at": {
+      "anyOf": [
+        {
+          "$ref": "timestamp.schema.json"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "unevaluatedProperties": false
+    },
+    "reasons": {
+      "type": "array",
+      "items": {
+        "anyOf": [
+          {
+            "type": "string",
+            "const": "revoked"
+          },
+          {
+            "type": "string",
+            "const": "unrevoked"
+          },
+          {
+            "type": "string",
+            "const": "worktree"
+          },
+          {
+            "type": "string",
+            "const": "worktree_claim"
+          },
+          {
+            "type": "string",
+            "const": "active_run"
+          },
+          {
+            "type": "string",
+            "const": "active_switch_handoff"
+          },
+          {
+            "type": "string",
+            "const": "pausing_task"
+          },
+          {
+            "type": "string",
+            "const": "active_relay_transfer"
+          },
+          {
+            "type": "string",
+            "const": "unsettled_gdd_intent"
+          },
+          {
+            "type": "string",
+            "const": "unsettled_pr_review"
+          }
+        ]
+      }
+    }
+  },
+  "required": [
+    "instance_id",
+    "team_id",
+    "instance_kind",
+    "hostname",
+    "revoked",
+    "reasons"
+  ],
+  "additionalProperties": false
+}

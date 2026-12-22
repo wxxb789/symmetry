@@ -1,0 +1,9 @@
+{
+  "instance_id": "00000000-0000-4000-8000-000000000001",
+  "worktree_id": "00000000-0000-4000-8000-000000000002",
+  "owner_run_id": "00000000-0000-4000-8000-000000000003",
+  "active_switch_id": null,
+  "fenced_until_stop_of_run_id": "00000000-0000-4000-8000-000000000004",
+  "lock_version": 2,
+  "reasons": ["fenced_until_stop_of_run", "owner_run"]
+}

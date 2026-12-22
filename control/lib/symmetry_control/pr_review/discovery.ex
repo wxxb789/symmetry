@@ -18,6 +18,7 @@ defmodule SymmetryControl.PrReview.Discovery do
   alias SymmetryControl.Accounts.Credential
   alias SymmetryControl.CanonicalJson
   alias SymmetryControl.Clock
+  alias SymmetryControl.Cutover
   alias SymmetryControl.Params
   alias SymmetryControl.PrReview.Packet
   alias SymmetryControl.PrReview.PosterAuth
@@ -317,6 +318,7 @@ defmodule SymmetryControl.PrReview.Discovery do
 
   defp admit_tx(request_id, poster_instance_id) do
     # Canonical lock ordering: task -> pr_review_request -> instance (FOR UPDATE).
+    drain_state = Cutover.lock_drain_state!()
     {task, peek} = SymmetryControl.PrReview.lock_task_and_request!(request_id)
     # P1-07: Lock and revalidate dedicated poster capability INSIDE the atomic admission
     # transaction AFTER network preflight so concurrent revocation/rebinding cannot race past!
@@ -358,15 +360,18 @@ defmodule SymmetryControl.PrReview.Discovery do
         retire_in_tx(peek.id, :review_stale)
         {:error_retired, :review_stale}
 
-      SymmetryControl.PrReview.update_request(peek.id, ["awaiting_poster"], %{
-        state: "dispatch_admitted",
-        assigned_poster_instance_id: Ecto.UUID.dump!(poster.id),
-        admitted_instance_id: Ecto.UUID.dump!(poster.id),
-        admitted_poster_actor: poster.actor
-      }) != 1 ->
-        Repo.rollback(:superseded)
-
       true ->
+        Cutover.ensure_open!(drain_state)
+
+        if SymmetryControl.PrReview.update_request(peek.id, ["awaiting_poster"], %{
+             state: "dispatch_admitted",
+             assigned_poster_instance_id: Ecto.UUID.dump!(poster.id),
+             admitted_instance_id: Ecto.UUID.dump!(poster.id),
+             admitted_poster_actor: poster.actor
+           }) != 1 do
+          Repo.rollback(:superseded)
+        end
+
         repository = PosterAuth.repository_coordinates(peek.repository_id, peek.trigger_id, poster.actor)
         {PosterAuth.submission(peek, repository, "fresh"), :admitted}
     end

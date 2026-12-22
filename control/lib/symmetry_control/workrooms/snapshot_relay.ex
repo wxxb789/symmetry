@@ -12,6 +12,7 @@ defmodule SymmetryControl.Workrooms.SnapshotRelay do
 
   alias SymmetryControl.Accounts.Credential
   alias SymmetryControl.Clock
+  alias SymmetryControl.Cutover
   alias SymmetryControl.Execution.Fence
   alias SymmetryControl.Params
   alias SymmetryControl.Repo
@@ -544,6 +545,7 @@ defmodule SymmetryControl.Workrooms.SnapshotRelay do
     target_worktree_id = Params.get(attrs, :target_worktree_id)
 
     Repo.transaction(fn ->
+      drain_state = Cutover.lock_drain_state!()
       transfer_peek = fetch_transfer!(transfer_id)
       {task, _room} = Command.lock_task_and_room_by_task!(transfer_peek.task_id)
       Driver.authorize_task_member!(task, credential)
@@ -579,6 +581,8 @@ defmodule SymmetryControl.Workrooms.SnapshotRelay do
           Repo.rollback(:worktree_not_found)
 
         true ->
+          Cutover.ensure_open!(drain_state)
+
           pairs =
             [
               {transfer.source_instance_id, transfer.source_worktree_id},

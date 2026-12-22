@@ -225,9 +225,17 @@ the metric would stay permanently unknown.
 ## Operations
 
 - **Image updates:** bump `image.tag` (or the chart version) and run `helm upgrade`;
-  the migration Job runs first. For the Control writer-release receipt format change, the
-  [receipt cutover hold](deployment.md#111-writer-release-receipt-cutover--blocked)
-  takes precedence. A migration Job does not drain the daemon fleet.
+  the migration Job runs first.
+- **Legacy-fleet `last_stop_proof` envelope cutover (Goal `0033c` / `0035a`+`0035b`):**
+  Before upgrading across the receipt-envelope format boundary, follow the two-step bridge
+  procedure in [`deployment.md` §11.1](deployment.md#111-legacy-fleet-cutover-bridge-last_stop_proof-envelope-upgrade):
+  upgrade Control to the compatibility bridge first, enter durable PostgreSQL drain via
+  `POST /api/v2/cutover/drain` (shared automatically by all Helm replicas), inspect every
+  daemon's SQLite `enrollment.scope` read-only **before** `symmetryd recover` (including
+  `launch_state` and `state` on `local_worktree_locks`), pass `symmetryd cutover attest` +
+  `symmetryd cutover gate` across 100% of `GET /api/v2/cutover/inventory` (hard-stopping on any
+  offline, unknown, or mutated host), and only then `helm upgrade` to the envelope-format image
+  and call `POST /api/v2/cutover/drain/exit`.
 - **Secret rotation:** rotate the external Secret, then restart pods
   (`kubectl rollout restart deployment -l app.kubernetes.io/instance=<release>`). Cloak
   rotation follows the Compose procedure: keep the retired id/key and assign a new

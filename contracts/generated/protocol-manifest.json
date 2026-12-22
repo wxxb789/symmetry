@@ -272,6 +272,94 @@
       "parameters": []
     },
     {
+      "method": "GET",
+      "path": "/api/v2/cutover/drain",
+      "operation_id": "Cutover_showCutoverDrain",
+      "producer": "browser",
+      "credential": "user_session_privileged",
+      "idempotency": "read_only",
+      "body_cap_bytes": 0,
+      "protocol_version_required": true,
+      "request_schema": null,
+      "response": {
+        "status": 200,
+        "schema": "cutover-drain-status"
+      },
+      "responses": [
+        {
+          "status": 200,
+          "schema": "cutover-drain-status"
+        }
+      ],
+      "parameters": []
+    },
+    {
+      "method": "POST",
+      "path": "/api/v2/cutover/drain",
+      "operation_id": "Cutover_enterCutoverDrain",
+      "producer": "browser",
+      "credential": "user_session_privileged",
+      "idempotency": "natural_key",
+      "body_cap_bytes": 1048576,
+      "protocol_version_required": true,
+      "request_schema": "cutover-enter-drain-request",
+      "response": {
+        "status": 200,
+        "schema": "cutover-drain-status"
+      },
+      "responses": [
+        {
+          "status": 200,
+          "schema": "cutover-drain-status"
+        }
+      ],
+      "parameters": []
+    },
+    {
+      "method": "POST",
+      "path": "/api/v2/cutover/drain/exit",
+      "operation_id": "Cutover_exitCutoverDrain",
+      "producer": "browser",
+      "credential": "user_session_privileged",
+      "idempotency": "natural_key",
+      "body_cap_bytes": 1048576,
+      "protocol_version_required": true,
+      "request_schema": "cutover-exit-drain-request",
+      "response": {
+        "status": 200,
+        "schema": "cutover-drain-status"
+      },
+      "responses": [
+        {
+          "status": 200,
+          "schema": "cutover-drain-status"
+        }
+      ],
+      "parameters": []
+    },
+    {
+      "method": "GET",
+      "path": "/api/v2/cutover/inventory",
+      "operation_id": "Cutover_getCutoverFleetInventory",
+      "producer": "browser",
+      "credential": "user_session_privileged",
+      "idempotency": "read_only",
+      "body_cap_bytes": 0,
+      "protocol_version_required": true,
+      "request_schema": null,
+      "response": {
+        "status": 200,
+        "schema": "cutover-affected-fleet-inventory"
+      },
+      "responses": [
+        {
+          "status": 200,
+          "schema": "cutover-affected-fleet-inventory"
+        }
+      ],
+      "parameters": []
+    },
+    {
       "method": "POST",
       "path": "/api/v2/gdd/intents",
       "operation_id": "Gdd_createGddIntent",
@@ -3296,6 +3384,19 @@
     "auth-config",
     "auth-session",
     "create-task-request",
+    "cutover-active-relay-transfer-residual",
+    "cutover-active-run-residual",
+    "cutover-active-switch-residual",
+    "cutover-affected-fleet-inventory",
+    "cutover-affected-instance",
+    "cutover-drain-status",
+    "cutover-enter-drain-request",
+    "cutover-exit-drain-request",
+    "cutover-pausing-task-residual",
+    "cutover-residuals",
+    "cutover-unsettled-gdd-intent-residual",
+    "cutover-unsettled-pr-review-residual",
+    "cutover-worktree-claim-residual",
     "diff-projection-request",
     "driver-command",
     "enroll-request",
