@@ -391,7 +391,7 @@ async function main(): Promise<void> {
       ["cutover", "attest", "--drain-id", drainId, "--control", CONTAINER_CONTROL_URL, "--state", d1.stateDB],
       runCmdOpts(d1),
     );
-    check(d1AttFail.code !== 0 && d1AttFail.stdout.includes("pending_worktree_releases"), `d1 WAL attest should fail: ${d1AttFail.stdout} ${d1AttFail.stderr}`);
+    assertReleaseAttest(d1AttFail, 1, 0, true, false, "d1 WAL read-only attest");
     assertSqliteFilesUnchanged(d1.stateDB, d1SnapBeforeAtt, "d1 WAL read-only attestation");
 
     // Negative control B: isolated lock-only copy fails closed and reports BOTH launch_state and state
