@@ -15,13 +15,16 @@
 
 import { Database } from "bun:sqlite";
 import { createHash, randomUUID } from "node:crypto";
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { assertUuid, check } from "./assert.ts";
 import {
   LEGACY_COMMIT,
   RehearsalTopology,
+  assertReleaseAttest,
+  assertSqliteFilesUnchanged,
+  commitIntoUncheckpointedWal,
   ensureBuiltImages,
   httpJson,
   instHeaders,
@@ -30,6 +33,7 @@ import {
   seedActiveWriterRun,
   seedEnrolledDaemon,
   seedOperatorAndFixtureData,
+  snapshotSqliteFiles,
   type DaemonSpec,
 } from "./cutover-rehearsal-infra.ts";
 import { runChecked, runCommand, startCommand, type CommandOptions } from "./docker.ts";
@@ -37,53 +41,6 @@ import { pollUntil } from "./poll.ts";
 import { resolvePorts } from "./ports.ts";
 
 const CONTAINER_CONTROL_URL = "http://127.0.0.1:4000";
-
-const assertReleaseAttest = (
-  res: { code: number; stdout: string; stderr: string },
-  unack: number,
-  evPend: number,
-  hasPending: boolean,
-  hasEvPending: boolean,
-  label: string,
-): void => {
-  check(res.code !== 0, `${label} must fail closed: ${res.stdout} ${res.stderr}`);
-  const parsed = JSON.parse(res.stdout) as { passed?: boolean; counts?: { unacknowledged_releases?: number; evidence_pending_releases?: number }; blockers?: Array<{ code?: string }> };
-  const codes = (parsed.blockers ?? []).map((b) => b.code);
-  check(
-    parsed.passed === false && parsed.counts?.unacknowledged_releases === unack && parsed.counts?.evidence_pending_releases === evPend && codes.includes("pending_worktree_releases") === hasPending && codes.includes("evidence_pending_worktree_releases") === hasEvPending,
-    `${label} failed exact blocker/count check: ${res.stdout}`,
-  );
-};
-
-const SQLITE_SUFFIXES = ["", "-wal", "-shm"] as const;
-const snapshotSqliteFiles = (dbPath: string): Record<string, Buffer | null> =>
-  Object.fromEntries(SQLITE_SUFFIXES.map((s) => [s, existsSync(`${dbPath}${s}`) ? readFileSync(`${dbPath}${s}`) : null]));
-const assertSqliteFilesUnchanged = (dbPath: string, before: Record<string, Buffer | null>, label: string): void => {
-  for (const s of SQLITE_SUFFIXES) {
-    const p = `${dbPath}${s}`;
-    const prev = before[s] ?? null;
-    if (prev === null) check(!existsSync(p), `${label} created unexpected SQLite file ${p}`);
-    else {
-      check(existsSync(p), `${label} removed SQLite file ${p}`);
-      check(readFileSync(p).equals(prev), `${label} mutated SQLite file ${p}`);
-    }
-  }
-};
-
-function commitIntoUncheckpointedWal(dbPath: string, writeFn: (writer: Database) => void, tempSnapDir: string): void {
-  const reader = new Database(dbPath, { readonly: true });
-  reader.exec("BEGIN DEFERRED");
-  reader.query("SELECT count(*) FROM enrollment").get();
-  const writer = new Database(dbPath);
-  writer.exec("PRAGMA wal_autocheckpoint = 0;");
-  writeFn(writer);
-  mkdirSync(tempSnapDir, { recursive: true });
-  for (const s of SQLITE_SUFFIXES) if (existsSync(dbPath + s)) cpSync(dbPath + s, join(tempSnapDir, `state.db${s}`));
-  reader.exec("ROLLBACK");
-  reader.close();
-  writer.close();
-  for (const s of SQLITE_SUFFIXES) if (existsSync(join(tempSnapDir, `state.db${s}`))) cpSync(join(tempSnapDir, `state.db${s}`), dbPath + s);
-}
 
 async function main(): Promise<void> {
   const started = Date.now();
@@ -832,6 +789,34 @@ async function main(): Promise<void> {
     check(
       blockedOnEnvelopeWhileDraining.status === 409 && blockedOnEnvelopeWhileDraining.json["error"] === "cutover_drain_active",
       `combined envelope candidate did not keep blocking admissions before drain exit: ${blockedOnEnvelopeWhileDraining.text}`,
+    );
+
+    // Runbook Step 4 mandatory post-rollout live fleet gate against the upgraded
+    // candidate WHILE STILL DRAINING (before `POST /api/v2/cutover/drain/exit`):
+    // prove zero inventory/revision drift and fresh per-host attestations pass
+    // `--prior-verdict` against the live candidate Control before exiting drain.
+    const postRolloutAttDir = join(tempRoot, "attestations-post-rollout");
+    mkdirSync(postRolloutAttDir, { recursive: true });
+    for (const d of daemons) {
+      await runChecked(
+        bridgeBin,
+        ["cutover", "attest", "--drain-id", drainId, "--control", CONTAINER_CONTROL_URL, "--state", d.stateDB, "--out", join(postRolloutAttDir, `${d.label}.json`)],
+        runCmdOpts(d),
+      );
+    }
+    const postRolloutVerdictFile = join(tempRoot, "verdict-post-rollout.json");
+    const postRolloutLiveGate = await runChecked(bridgeBin, [
+      "cutover", "gate",
+      "--control", CONTAINER_CONTROL_URL,
+      "--inventory-url", topo.controlOrigin,
+      "--control-cookie", op.sessionCookie,
+      "--attestations-dir", postRolloutAttDir,
+      "--prior-verdict", authorizedCutoverVerdict,
+      "--out", postRolloutVerdictFile,
+    ], { timeoutMs: 30_000 });
+    check(
+      postRolloutLiveGate.stdout.includes('"passed": true'),
+      `post-rollout live gate against still-draining candidate must pass before drain exit: ${postRolloutLiveGate.stdout}`,
     );
 
     // Now exit drain AFTER booting the envelope Control release (exact runbook Step 4 order!).

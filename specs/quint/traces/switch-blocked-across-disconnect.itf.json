@@ -3198,8 +3198,8 @@
       "witnessLog": {
         "#set": [
           "admitted",
+          "after_timeout",
           "disconnected",
-          "done",
           "initiated",
           "premature",
           "r2_rejected",
@@ -3212,20 +3212,20 @@
     }
   ],
   "vars": [
-    "witnessMode",
-    "heldClaims",
-    "pausingRunId",
-    "violations",
-    "mailbox",
-    "reservations",
-    "claims",
     "clock",
-    "witnessLog",
     "currentEpoch",
-    "handoffs",
-    "lastCode",
+    "witnessMode",
     "revokedInstances",
     "runs",
-    "lastStep"
+    "handoffs",
+    "heldClaims",
+    "pausingRunId",
+    "witnessLog",
+    "violations",
+    "mailbox",
+    "lastCode",
+    "reservations",
+    "lastStep",
+    "claims"
   ]
 }

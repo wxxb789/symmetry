@@ -410,6 +410,13 @@
           "maxSteps": 12,
           "code": "witness_stale_generation_receipt_rejected",
           "trace": "specs/quint/traces/stale-generation-receipt-rejected.itf.json"
+        },
+        {
+          "name": "WitnessSwitchLateReconnectTargetAdmitted",
+          "seed": 2,
+          "maxSteps": 14,
+          "code": "witness_switch_late_reconnect_target_admitted",
+          "trace": "specs/quint/traces/switch-late-reconnect-target-admitted.itf.json"
         }
       ],
       "mutants": [
@@ -764,6 +771,21 @@
           "anchor": "// mutant:authority-target-admit-during-switch",
           "find": "pure def switchBypassAdmitsTarget(c: Claim): bool =\n    false",
           "replace": "pure def switchBypassAdmitsTarget(c: Claim): bool =\n    true",
+          "limits": {
+            "timeLimitSeconds": 900,
+            "memoryLimitMb": 8192
+          },
+          "fallback": {
+            "seed": 13,
+            "maxSteps": 20
+          }
+        },
+        {
+          "id": "authority-late-reconnect-target-needs-stop-receipt",
+          "invariant": "InvTargetNeedsStopReceipt",
+          "anchor": "// mutant:authority-late-reconnect-target-needs-stop-receipt",
+          "find": "pure def lateReconnectStopReceiptDurable(p: StopProof, now: int): bool =\n    stopReceiptDurable(p)",
+          "replace": "pure def lateReconnectStopReceiptDurable(p: StopProof, now: int): bool =\n    stopReceiptDurable(p) or now == 19",
           "limits": {
             "timeLimitSeconds": 900,
             "memoryLimitMb": 8192

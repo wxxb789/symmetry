@@ -265,6 +265,12 @@ the metric would stay permanently unknown.
        standalone migration Job running the bridge image), and confirm `<CONTROL_ORIGIN>` (the
        exact configured `SYMMETRY_PUBLIC_ORIGIN`, including any non-default port) routes
        exclusively to this single Deployment's Service.
+     - **Operational change freeze (must hold from Step 1 through Step 4 exit readback):** freeze
+       any GitOps reconciler (Argo CD / Flux auto-sync), Helm release mutation, HPA/manual scaling,
+       rollback automation, ingress/routing change, and PostgreSQL role/ACL/IAM change affecting
+       this installation or database until Step 4 confirms `"state":"inactive"` on readback. If any
+       deployment, routing, or database-access change occurs before drain exit completes, treat the
+       rollout proof as expired, **keep drain active**, and restart from Step 1.
      - **Hard stop:** if any other Control workload could connect to this PostgreSQL database — or
        if you cannot positively audit all database clients — **stop here, leave drain active, and
        do not exit drain.**
@@ -312,20 +318,36 @@ the metric would stay permanently unknown.
        -o custom-columns="NAME:.metadata.name,REVISION:.metadata.annotations.deployment\.kubernetes\.io/revision,DESIRED:.spec.replicas,CURRENT:.status.replicas,READY:.status.readyReplicas"
      kubectl --context "<KUBE_CONTEXT>" -n "<NAMESPACE>" get pods \
        -l "app.kubernetes.io/instance=<RELEASE>,app.kubernetes.io/component=control" \
-       -o custom-columns="NAME:.metadata.name,OWNER:.metadata.ownerReferences[0].name,PHASE:.status.phase,DELETING:.metadata.deletionTimestamp,READY:.status.containerStatuses[?(@.name=='control')].ready,IMAGE_ID:.status.containerStatuses[?(@.name=='control')].imageID"
+       -o custom-columns="NAME:.metadata.name,OWNER:.metadata.ownerReferences[0].name,PHASE:.status.phase,DELETING:.metadata.deletionTimestamp,READY:.status.containerStatuses[?(@.name=='control')].ready,SPEC_IMAGE:.spec.containers[?(@.name=='control')].image,STATUS_IMAGE:.status.containerStatuses[?(@.name=='control')].image,IMAGE_ID:.status.containerStatuses[?(@.name=='control')].imageID"
      ```
 
      Verify every item before proceeding (if any check fails, **keep drain active**):
      - `deployment/<DEPLOYMENT_NAME>` has `observed == generation`, `desired == replicas ==
        updated == ready >= 1` (note: `desired` defaults to `1` if omitted), and no concurrent
-       rollback or scale-up in progress.
+       rollback or scale-up in progress. Record the audited `revision` (`<AUDITED_REVISION>`) and
+       the exact set of serving Pod names (`<AUDITED_PODS>`).
      - Only the active ReplicaSet whose `REVISION` matches the Deployment's `revision` has
        `DESIRED == CURRENT == READY == desired` (all older bridge ReplicaSets have `DESIRED ==
        CURRENT == 0` and `READY` is `0` or `<none>`, because Kubernetes omits zero
        `status.readyReplicas` and `kubectl custom-columns` prints `<none>` for omitted fields).
      - Every listed Pod has `OWNER` equal to that active ReplicaSet, `PHASE=Running`,
-       `DELETING=<none>`, `READY=true`, and `IMAGE_ID` ending with the exact pinned
-       `@<EXPECTED_ENVELOPE_DIGEST>` (`@sha256:...`) for the envelope-format release.
+       `DELETING=<none>`, `READY=true`, and portable immutable digest proof for the `control`
+       container:
+       - `SPEC_IMAGE` on the live Pod ends with `@<EXPECTED_ENVELOPE_DIGEST>` (`@sha256:...`; a
+         tag-only `SPEC_IMAGE` without `@sha256:...` is a hard stop).
+       - `IMAGE_ID` is non-empty (not `<none>`) and reconciles positively to the exact
+         `<EXPECTED_ENVELOPE_DIGEST>` envelope image:
+         - On containerd and runtimes that surface the manifest/repo digest in `IMAGE_ID`, verify
+           `IMAGE_ID` ends with `@<EXPECTED_ENVELOPE_DIGEST>`.
+         - On runtimes such as CRI-O / Kubernetes 1.34 where kubelet prefers the CRI image config
+           digest (`ImageId`, `sha256:<CONFIG_DIGEST>`) over `ImageRef`, `STATUS_IMAGE` must retain
+           `@<EXPECTED_ENVELOPE_DIGEST>` **and** you must reconcile `IMAGE_ID` directly against the
+           authoritative config digest of `<ENVELOPE_IMAGE_REPO>@<EXPECTED_ENVELOPE_DIGEST>` (for
+           example via `crane config <REPO>@<EXPECTED_ENVELOPE_DIGEST> | sha256sum`, `skopeo
+           inspect --raw`, or `crictl inspecti <IMAGE_ID>` verifying `repoDigests` contains
+           `@<EXPECTED_ENVELOPE_DIGEST>`). Never accept a tag-only reference, an unverified
+           `IMAGE_ID`, or an unknown runtime mapping — **if the mapping to
+           `<EXPECTED_ENVELOPE_DIGEST>` cannot be proven, keep drain active.**
      - The number of observed Pods equals the Deployment's `ready` count — zero bridge Pods and
        zero terminating Pods remain.
      - Re-check PostgreSQL `pg_stat_activity` (Step 1) and confirm only sessions from the verified
@@ -333,26 +355,44 @@ the metric would stay permanently unknown.
        non-envelope Control client appeared during the rollout.
 
   4. **Exit drain manually and confirm the response only after Steps 1–3 are all proven.**
-     Keep `symmetryd serve` stopped on every host through exit readback. Immediately before
-     exiting drain, re-run the live `symmetryd cutover gate` check against `<CONTROL_ORIGIN>` with
-     fresh per-host `symmetryd cutover attest` receipts and `--prior-verdict` (matching
+     Keep the Step 1 operational change freeze in place and keep `symmetryd serve` stopped on every
+     host through exit readback.
+     - Re-run the live `symmetryd cutover gate` check against `<CONTROL_ORIGIN>` with fresh
+       per-host `symmetryd cutover attest` receipts and `--prior-verdict` (matching
      [`deployment.md` §11.1 Step 3](deployment.md#step-3--verify-zero-control-residuals-and-run-the-fail-closed-cutover-gate))
      to prove no daemon restarted, no SQLite state mutated, and the live drain epoch `<DRAIN_ID>`
-     did not drift during the Helm rollout. Then confirm `GET /api/v2/cutover/drain` on
-     `<CONTROL_ORIGIN>` still reports `"state":"draining"` with the expected `<DRAIN_ID>`, and
-     execute the operator
-     `POST /api/v2/cutover/drain/exit` request from [`deployment.md` §11.1 Step 4](deployment.md#step-4--upgrade-control-to-the-envelope-format-release-and-exit-drain)
-     against `<CONTROL_ORIGIN>/api/v2/cutover/drain/exit` (using the authenticated operator
-     `__Host-sym_sess` cookie, `x-symmetry-csrf`, `origin: <CONTROL_ORIGIN>` matching the exact
-     configured `SYMMETRY_PUBLIC_ORIGIN` including any non-default port,
-     `x-symmetry-protocol-version: 2.1.0`, and `{"drain_id":"<DRAIN_ID>"}`, with redirects
-     disabled). Verify HTTP `200` with a JSON body reporting `"state":"inactive"` and the exact
-     `"drain_id":"<DRAIN_ID>"`. Because `POST /api/v2/cutover/drain/exit` commits in PostgreSQL
-     before the HTTP response traverses proxies or gateways, treat any non-`200`, redirect,
-     timeout, or malformed response as **unknown** (never assume drain stayed active or exited):
-     immediately read back `GET <CONTROL_ORIGIN>/api/v2/cutover/drain` to observe the authoritative
-     `state` and `drain_id`, and resolve any anomaly before restarting `symmetryd serve` across the
-     fleet.
+       did not drift during the Helm rollout.
+     - **Immediately before sending `POST /api/v2/cutover/drain/exit`** (because the fleet
+       re-attestation above can take time and `POST /api/v2/cutover/drain/exit` clears the shared
+       PostgreSQL row without binding to a Deployment revision), re-run the Step 3 Deployment,
+       ReplicaSet, Pod, and PostgreSQL `pg_stat_activity` checks and confirm:
+       - `deployment/<DEPLOYMENT_NAME>` is still at the exact `<AUDITED_REVISION>` with
+         `observed == generation` and `desired == replicas == updated == ready >= 1`;
+       - the serving Pods match `<AUDITED_PODS>` (or every Pod still passes the full Step 3 active
+         ReplicaSet + portable digest proof with zero bridge/terminating Pods);
+       - PostgreSQL `pg_stat_activity` still shows no unexpected Control client;
+       - **Fail closed on any drift:** if the Deployment revision changed, any Pod drifted or
+         restarted onto an unproven image, any new/unknown DB client appeared, or the freeze was
+         broken, **abort drain exit, keep drain active**, and re-verify from Step 1.
+     - Confirm `GET <CONTROL_ORIGIN>/api/v2/cutover/drain` (with `-b "__Host-sym_sess=<SESSION_COOKIE>"`
+       and `-H "x-symmetry-protocol-version: 2.1.0"`) still reports HTTP `200` with
+       `"state":"draining"` and the expected `<DRAIN_ID>`, then execute the operator
+       `POST /api/v2/cutover/drain/exit` request from
+       [`deployment.md` §11.1 Step 4](deployment.md#step-4--upgrade-control-to-the-envelope-format-release-and-exit-drain)
+       against `<CONTROL_ORIGIN>/api/v2/cutover/drain/exit` (no trailing slash on
+       `<CONTROL_ORIGIN>`, using the authenticated operator `__Host-sym_sess` cookie,
+       `x-symmetry-csrf`, `origin: <CONTROL_ORIGIN>` matching the exact configured
+       `SYMMETRY_PUBLIC_ORIGIN` including any non-default port,
+       `x-symmetry-protocol-version: 2.1.0`, `{"drain_id":"<DRAIN_ID>"}`, and redirects disabled,
+       printing the HTTP status code explicitly). Verify HTTP `200` with a JSON body reporting
+       `"state":"inactive"` and the exact `"drain_id":"<DRAIN_ID>"`. Because
+       `POST /api/v2/cutover/drain/exit` commits in PostgreSQL before the HTTP response traverses
+       proxies or gateways, treat any non-`200`, redirect, timeout, or malformed response as
+       **unknown** (never assume drain stayed active or exited): immediately read back
+       `GET <CONTROL_ORIGIN>/api/v2/cutover/drain` (with `__Host-sym_sess` and
+       `x-symmetry-protocol-version: 2.1.0`) to observe the authoritative `state` and `drain_id`,
+       and resolve any anomaly before lifting the operational freeze or restarting `symmetryd serve`
+       across the fleet.
 - **Secret rotation:** rotate the external Secret, then restart pods
   (`kubectl rollout restart deployment -l app.kubernetes.io/instance=<release>`). Cloak
   rotation follows the Compose procedure: keep the retired id/key and assign a new

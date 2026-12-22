@@ -22,6 +22,8 @@ module run_authority {
   pure val MessageKinds: Set[str] = Set("progress", "terminal", "stop_proof")
   pure val StopMechanisms: Set[str] = Set("windows_job_object", "linux_process_group", "systemd_scope")
 
+  pure def nextClockTick(now: int): int = nextClockTickFrom(ClockTicks, MaxClock, now)
+
   pure def admissionTickAllows(now: int): bool = AdmissionTicks.contains(now)
 
   pure def peerOwnershipConsistent(peer: Claim, held: str): bool =
@@ -164,6 +166,10 @@ module run_authority {
   pure def stopReceiptDurable(p: StopProof): bool =
     p.waitStopped and p.claimId != "" and validStopMechanism(p.osMechanism)
 
+  // mutant:authority-late-reconnect-target-needs-stop-receipt
+  pure def lateReconnectStopReceiptDurable(p: StopProof, now: int): bool =
+    stopReceiptDurable(p)
+
   // mutant:authority-writer-mutual-exclusion
   pure def writerClaimAvailable(c: Claim): bool =
     c.ownerRunId == "" and c.activeSwitchId == "" and c.fencedUntilStopOfRunId == ""
@@ -234,6 +240,9 @@ module run_authority {
     stopProofGenerationMatches(h, c, p)
 
   pure def recordStopProofError(h: Handoff, c: Claim, p: StopProof): str =
+    recordStopProofErrorAt(h, c, p, 0)
+
+  pure def recordStopProofErrorAt(h: Handoff, c: Claim, p: StopProof, now: int): str =
     if (h.state == "") "receipt_not_found"
     else if (h.durableStopReceipt) (
       if (
@@ -243,7 +252,7 @@ module run_authority {
       else "idempotency_conflict"
     )
     else if (h.state != "pending") "ownership_lost"
-    else if (not(stopReceiptDurable(p))) "unproven_stop"
+    else if (not(lateReconnectStopReceiptDurable(p, now))) "unproven_stop"
     else if (not(stopProofGenerationMatchesRule(h, c, p))) "ownership_lost"
     else if (not(c.ownerRunId == h.fromRunId and p.claimId == c.ownerFence.claimId and p.runtimeEpoch == c.ownerFence.runtimeEpoch)) "ownership_lost"
     else ""
@@ -312,7 +321,9 @@ module run_authority {
       activeSwitchId: "", fencedUntilStopOfRunId: "", warmTurn: false }
     all {
       before.phase == Pending,
-      admissionTickAllows(clock) or (clock == 19 and runId == "r2" and hasActiveHandoff(SwitchIds, handoffs)),
+      admissionTickAllows(clock) or
+        (clock == 19 and runId == "r2" and
+          (hasActiveHandoff(SwitchIds, handoffs) or SwitchIds.exists(s => handoffs.get(s).state == "completed"))),
       before.generation < MaxGeneration + 1, maxAttemptsAllows(before),
       keepClock, keepMailbox, keepCurrentEpoch, keepRevoked, keepPausingRunId, keepReservations,
       runs' = if (accepted) runs.set(runId, after) else runs,
@@ -825,8 +836,8 @@ module run_authority {
     val c = claims.get("wt1")
     val revoked = h.fromRunId != "" and revokedInstances.contains(instanceOf(h.fromRunId))
     val blocked = h.fromRunId != "" and instanceRevocationBlocks(instanceOf(h.fromRunId), revokedInstances)
-    val apply = h.state == "pending" and not(blocked) and recordStopProofError(h, c, proof) == ""
-    val newHandoff: Handoff = { ...h, state: "stop_proven", interrupted: false, durableStopReceipt: stopReceiptDurable(proof),
+    val apply = h.state == "pending" and not(blocked) and recordStopProofErrorAt(h, c, proof, clock) == ""
+    val newHandoff: Handoff = { ...h, state: "stop_proven", interrupted: false, durableStopReceipt: lateReconnectStopReceiptDurable(proof, clock),
       stopProofGeneration: proof.generation, stopProofWaitStopped: proof.waitStopped }
     val clearedClaim: Claim = { ...clearedOwner(c), activeSwitchId: switchId }
     val unlawful = apply and (c.activeSwitchId != switchId or wrongStopOwner(c, h.fromRunId, proof))

@@ -5,6 +5,7 @@ import { fileURLToPath } from "node:url";
 import { test } from "bun:test";
 import formalChecks from "../checks/formal.ts";
 import {
+  auditBounds,
   auditMutantLimits,
   auditMutantSource,
   auditProductionGate,
@@ -133,8 +134,8 @@ test("production discovery and anchor audit report the required failure reasons"
   assert.equal(fence.witnesses.length, 11);
   assert.equal(fence.mutants.length, 13);
   assert.equal(authority.invariants.length, 21);
-  assert.equal(authority.witnesses.length, 7);
-  assert.equal(authority.mutants.length, 29);
+  assert.equal(authority.witnesses.length, 8);
+  assert.equal(authority.mutants.length, 30);
   const withoutAuthorityWitnesses = {
     ...config,
     configurations: [fence, { ...authority, witnesses: [] }],
@@ -226,4 +227,55 @@ test("mutant limit audit rejects limits below the unmutated TLC baseline", () =>
   assert.equal(below.length, 1);
   assert.equal(below[0]?.reason, "mutant_limit_below_baseline");
   assert.match(below[0]?.detail ?? "", /mutant limit=8s baseline=9s/);
+});
+
+test("composed bounds and ClockTicks/nextClockTick consistency fail closed on negative fixtures", () => {
+  const config = loadFormalConfig(ROOT);
+  const [fence, authority] = config.configurations;
+  assert.ok(fence && authority);
+  const fenceSpec = readFileSync(path.join(ROOT, "specs/quint", fence.safetySpec), "utf8");
+  const authoritySpec = readFileSync(path.join(ROOT, "specs/quint", authority.safetySpec), "utf8");
+  assert.deepEqual(auditBounds(fenceSpec, fence.bounds), []);
+  assert.deepEqual(auditBounds(authoritySpec, authority.bounds), []);
+
+  // Omitting optional Worktrees must NOT bypass composed-domain boundary validation.
+  const weakenedWriters = authoritySpec.replace('Set("r1", "r2")', 'Set("r1")');
+  const { Worktrees: _omittedWorktrees, ...boundsWithoutWorktrees } = authority.bounds;
+  const partialProblems = auditBounds(weakenedWriters, boundsWithoutWorktrees);
+  assert.ok(partialProblems.includes("bound_missing:Worktrees"), `expected bound_missing:Worktrees, got ${partialProblems.join(",")}`);
+  assert.ok(partialProblems.includes("bound_too_small:WriterRuns"), `expected bound_too_small:WriterRuns, got ${partialProblems.join(",")}`);
+
+  // Omitting all composed bounds on a composed spec must still fail closed.
+  const {
+    Worktrees: _w,
+    WriterRuns: _wr,
+    ReadonlyRuns: _rr,
+    SwitchIds: _sw,
+    ...baseBoundsOnly
+  } = authority.bounds;
+  const omittedAllProblems = auditBounds(weakenedWriters, baseBoundsOnly);
+  for (const key of ["Worktrees", "WriterRuns", "ReadonlyRuns", "SwitchIds"]) {
+    assert.ok(omittedAllProblems.includes(`bound_missing:${key}`), `expected bound_missing:${key}, got ${omittedAllProblems.join(",")}`);
+  }
+  assert.ok(omittedAllProblems.includes("bound_too_small:WriterRuns"));
+
+  // Hard-coded nextClockTick divorced from ClockTicks must be rejected on both specs.
+  const hardcodedAuthorityClock = authoritySpec.replace(
+    "pure def nextClockTick(now: int): int = nextClockTickFrom(ClockTicks, MaxClock, now)",
+    "pure def nextClockTick(now: int): int = if (now < 10) 10 else 30",
+  );
+  assert.ok(auditBounds(hardcodedAuthorityClock, authority.bounds).includes("bound_invalid:nextClockTick_not_derived_from_ClockTicks"));
+
+  const hardcodedFenceClock = fenceSpec.replace(
+    /pure def nextClockTick\(now: int\): int = \{[\s\S]*?\n  \}/,
+    "pure def nextClockTick(now: int): int = if (now < 10) 10 else 30",
+  );
+  assert.ok(auditBounds(hardcodedFenceClock, fence.bounds).includes("bound_invalid:nextClockTick_not_derived_from_ClockTicks"));
+
+  // Out-of-range ClockTicks (> MaxClock) must be rejected.
+  const outOfRangeClockTicks = authoritySpec.replace(
+    "Set(10, 11, 18, 19, 21, 22, 29, 30)",
+    "Set(10, 11, 18, 19, 21, 22, 29, 30, 35)",
+  );
+  assert.ok(auditBounds(outOfRangeClockTicks, authority.bounds).includes("bound_invalid:ClockTicks_out_of_range"));
 });

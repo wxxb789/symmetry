@@ -547,7 +547,61 @@ module run_authority_witnesses {
         "witness_switch_blocked_across_disconnect"
       else "none"
     all {
-      witnessMode == "disconnect", witnessLog.contains("timeout_marked"), not(witnessLog.contains("done")),
+      witnessMode == "disconnect", witnessLog.contains("timeout_marked"), not(witnessLog.contains("after_timeout")),
+      runs.get("r2").phase == Pending,
+      admit_writer_for("r2"),
+      recordStep(true, code, {
+        ...emptyStep, stepAction: "admit_writer", runId: "r2", instanceId: "inst1",
+        credentialKind: "instance_token", outcome: if (accepted) "accepted" else "rejected", error: error,
+      }, witnessLog.union(Set("after_timeout"))),
+    }
+  }
+
+  action blocked_reconnect_stop_proof: bool = {
+    val h = handoffs.get("s1")
+    val c = claims.get("wt1")
+    val proof = proofForKind(c, "valid")
+    val error = recordStopProofError(h, c, proof)
+    val accepted = error == ""
+    all {
+      witnessMode == "disconnect", witnessLog.contains("after_timeout"), not(witnessLog.contains("proved")),
+      h.state == "pending", c.ownerRunId == "r1",
+      record_stop_proof_for("s1", "valid"),
+      recordStep(true, "none", {
+        ...emptyStep, stepAction: "record_stop_proof", runId: "r1", instanceId: "inst1",
+        switchId: "s1", proofKind: "valid", proofGeneration: proof.generation,
+        proofWaitStopped: proof.waitStopped, outcome: if (accepted) "accepted" else "rejected", error: error,
+      }, witnessLog.union(Set("proved"))),
+    }
+  }
+
+  action blocked_reconnect_complete: bool = {
+    val h = handoffs.get("s1")
+    val c = claims.get("wt1")
+    val error = completeSwitchError(h, c, "s1", "completed")
+    val accepted = error == ""
+    all {
+      witnessMode == "disconnect", witnessLog.contains("proved"), not(witnessLog.contains("completed_switch")),
+      h.state == "stop_proven",
+      complete_switch_for("s1", "completed"),
+      recordStep(true, "none", {
+        ...emptyStep, stepAction: "complete_switch", runId: "r1", instanceId: "inst1",
+        switchId: "s1", switchOutcome: "completed", outcome: if (accepted) "accepted" else "rejected", error: error,
+      }, witnessLog.union(Set("completed_switch"))),
+    }
+  }
+
+  action blocked_reconnect_admit_r2: bool = {
+    val h = handoffs.get("s1")
+    val error = writerAdmissionError(claims.get("wt1"), reservations.get("wt1"))
+    val accepted = error == ""
+    val code =
+      if (accepted and clock == 19 and clock > leaseDeadline(runs.get("r1")) and
+          h.state == "completed" and h.fromRunId != "r2")
+        "witness_switch_late_reconnect_target_admitted"
+      else "none"
+    all {
+      witnessMode == "disconnect", witnessLog.contains("completed_switch"), not(witnessLog.contains("done")),
       runs.get("r2").phase == Pending,
       admit_writer_for("r2"),
       recordStep(true, code, {
@@ -658,6 +712,7 @@ module run_authority_witnesses {
     seed_admit_r1, seed_initiate_s1, seed_complete_premature, seed_record_stop_proof, seed_complete, seed_admit_r2,
     blocked_admit_r1, blocked_initiate_s1, blocked_complete_premature, blocked_disconnect,
     blocked_admit_r2, blocked_initiate_s2, blocked_advance_timeout, blocked_timeout, blocked_admit_r2_after_timeout,
+    blocked_reconnect_stop_proof, blocked_reconnect_complete, blocked_reconnect_admit_r2,
     stale_admit_r1, stale_release_r1, stale_crash_requeue_r1, stale_admit_r1_gen2,
     stale_initiate_s1, stale_record_stop_proof,
   }
@@ -669,6 +724,7 @@ module run_authority_witnesses {
   val WitnessSwitchSeedB: bool = lastCode == "witness_switch_seed_b"
   val WitnessSwitchBlockedAcrossDisconnect: bool = lastCode == "witness_switch_blocked_across_disconnect"
   val WitnessStaleGenerationReceiptRejected: bool = lastCode == "witness_stale_generation_receipt_rejected"
+  val WitnessSwitchLateReconnectTargetAdmitted: bool = lastCode == "witness_switch_late_reconnect_target_admitted"
 
   run postReleaseDirectTerminalInGraceTest = {
     init
@@ -797,6 +853,26 @@ module run_authority_witnesses {
       .then(deliver_message_for(0))
       .then(advance_clock)
       .then(all { assert(clock == 10), assert(runs.get("r5").phase == Active), assert(claims.get("wt1").ownerRunId == "r2"), assert(handoffs.get("s1").state == "completed"), assert(recordStopProofError(handoffs.get("s1"), claims.get("wt1"), makeStopProof(handoffs.get("s1").fromFence, "valid")) == ""), assert(handoffs.get("s1").targetStarted), assert(violations == Set()), hold })
+  }
+
+  run lateReconnectAfterGraceTargetAdmittedTest = {
+    init
+      .then(admit_writer_for("r1"))
+      .then(initiate_switch_for("s1", "claude_code"))
+      .then(advance_clock_for(19))
+      .then(switch_timeout_for("s1"))
+      .then(record_stop_proof_for("s1", "valid"))
+      .then(complete_switch_for("s1", "completed"))
+      .then(admit_writer_for("r2"))
+      .then(all {
+        assert(clock == 19),
+        assert(runs.get("r2").phase == Active),
+        assert(claims.get("wt1").ownerRunId == "r2"),
+        assert(handoffs.get("s1").state == "completed"),
+        assert(handoffs.get("s1").targetStarted),
+        assert(InvTargetNeedsStopReceipt and violations == Set()),
+        hold,
+      })
   }
 
   run revokedPeerDoesNotBlockPrimaryMailboxTest = {

@@ -154,6 +154,12 @@ function parseBounds(value: unknown, label: string): FormalBounds {
   ];
   const bounds = {} as FormalBounds;
   for (const key of boundKeys) bounds[key] = expectNumber(boundsRecord, key, label);
+  const composedKeys = ["Worktrees", "WriterRuns", "ReadonlyRuns", "SwitchIds"] as const;
+  const presentComposed = composedKeys.filter((key) => boundsRecord[key] !== undefined);
+  if (presentComposed.length > 0 && presentComposed.length < composedKeys.length) {
+    const missing = composedKeys.filter((key) => boundsRecord[key] === undefined);
+    throw new Error(`${label} missing composed bounds: ${missing.join(", ")}`);
+  }
   for (const key of ["Worktrees", "WriterRuns", "ReadonlyRuns", "SwitchIds"] as const) {
     if (boundsRecord[key] !== undefined) bounds[key] = expectNumber(boundsRecord, key, label);
   }
@@ -392,6 +398,25 @@ export function auditBounds(specText: string, bounds: FormalBounds): string[] {
   for (const tick of requiredTicks) {
     if (!clockTicks.includes(tick)) problems.push(`bound_invalid:ClockTicks_${String(tick)}`);
   }
+  if (clockTicks.some((tick) => tick <= 0 || tick > bounds.MaxClock)) {
+    problems.push("bound_invalid:ClockTicks_out_of_range");
+  }
+  if (!clockTicks.includes(bounds.MaxClock)) {
+    problems.push("bound_invalid:ClockTicks_missing_MaxClock");
+  }
+  const nextClockMatch = /pure def nextClockTick\s*\([^)]*\)\s*:\s*int\s*=\s*([^\n]+(?:\n[ \t]+[^\n]+)*)/.exec(specText);
+  const nextClockBody = nextClockMatch?.[1] ?? "";
+  if (!nextClockMatch) {
+    problems.push("bound_invalid:nextClockTick_missing");
+  } else if (!/\bClockTicks\b/.test(nextClockBody)) {
+    problems.push("bound_invalid:nextClockTick_not_derived_from_ClockTicks");
+  } else if (/\bif\s*\(\s*now\s*</.test(nextClockBody)) {
+    problems.push("bound_invalid:nextClockTick_hardcoded");
+  }
+  if (!/action advance_clock\b[^\n]*\bnextClockTick\s*\(\s*clock\s*\)/.test(specText) &&
+      !/action advance_clock\s*:\s*bool\s*=\s*\{\s*advance_clock_for\s*\(\s*nextClockTick\s*\(\s*clock\s*\)\s*\)\s*\}/.test(specText)) {
+    problems.push("bound_invalid:advance_clock_not_using_nextClockTick");
+  }
   const admissionTicks = parseIntSet(specText, "AdmissionTicks");
   if (
     admissionTicks.length !== 2 ||
@@ -419,11 +444,19 @@ export function auditBounds(specText: string, bounds: FormalBounds): string[] {
   ]) {
     if (!new RegExp(`action ${action}\\b`).test(specText)) problems.push(`missing_race_action:${action}`);
   }
-  if (bounds.Worktrees !== undefined) {
-    checkSetCount("Worktrees", bounds.Worktrees);
-    checkSetCount("WriterRuns", bounds.WriterRuns ?? -1);
-    checkSetCount("ReadonlyRuns", bounds.ReadonlyRuns ?? -1);
-    checkSetCount("SwitchIds", bounds.SwitchIds ?? -1);
+  const composedBoundKeys = ["Worktrees", "WriterRuns", "ReadonlyRuns", "SwitchIds"] as const;
+  const configHasComposed = composedBoundKeys.some((key) => bounds[key] !== undefined);
+  const specHasComposed =
+    composedBoundKeys.some((key) => parseStringSet(specText, key).length > 0) ||
+    /\b(?:action\s+(?:admit_writer|initiate_switch|record_stop_proof|complete_switch)|invariant\s+Inv(?:WriterMutualExclusion|TargetNeedsStopReceipt|OneActiveSwitch))\b/.test(specText);
+  if (configHasComposed || specHasComposed) {
+    for (const key of composedBoundKeys) {
+      if (bounds[key] === undefined) {
+        problems.push(`bound_missing:${key}`);
+      } else {
+        checkSetCount(key, bounds[key]);
+      }
+    }
     const worktrees = parseStringSet(specText, "Worktrees");
     const writerRuns = parseStringSet(specText, "WriterRuns");
     const readonlyRuns = parseStringSet(specText, "ReadonlyRuns");

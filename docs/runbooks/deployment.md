@@ -606,18 +606,28 @@ Authoritative source references:
 - **Any daemon restart or state change between readiness and cutover invalidates the earlier verdict.**
   Re-run `GET /api/v2/cutover/inventory` and `symmetryd cutover gate --prior-verdict ...` immediately
   before switching Control to the envelope-format image.
+- **Kubernetes / Helm deployments — exclusive PostgreSQL database hard stop:** if Control runs on
+  Kubernetes (Helm), you **must** also complete the single-installation, auditable exclusive
+  PostgreSQL database ownership proof, operational change freeze, and portable digest rollout checks
+  in [`kubernetes.md` Operations](kubernetes.md#operations) **before** upgrading or exiting drain in
+  Step 4. Multi-release, blue/green, shadow, or cross-cluster Control installations sharing one
+  PostgreSQL database are out of scope — **if exclusive database ownership cannot be proven, keep
+  drain enabled and do not call `POST /api/v2/cutover/drain/exit`.**
 
 #### Step 1 — Upgrade Control to the compatibility bridge and enter durable drain
 
 1. Back up PostgreSQL 18 and roll Control to the compatibility bridge image (running
    `SymmetryControl.Release.migrate()` first). Legacy daemons remain compatible with the bridge.
 2. Enter a durable drain epoch using a privileged operator session + CSRF header (persisted in
-   PostgreSQL `cutover_drain_state`, surviving Control restarts across all replicas):
+   PostgreSQL `cutover_drain_state`, surviving Control restarts across all replicas). Throughout
+   §11.1, `<CONTROL_ORIGIN>` is the **exact** configured `SYMMETRY_PUBLIC_ORIGIN` normalized without
+   a trailing slash (including any non-default port, for example `https://control.example:8443` —
+   never infer it from `PHX_HOST`, which strips ports):
 
    ```sh
-   curl -fsS -X POST "https://<PHX_HOST>/api/v2/cutover/drain" \
+   curl -fsS -X POST "<CONTROL_ORIGIN>/api/v2/cutover/drain" \
      -H "x-symmetry-protocol-version: 2.1.0" \
-     -H "origin: https://<PHX_HOST>" \
+     -H "origin: <CONTROL_ORIGIN>" \
      -H "x-symmetry-csrf: <CSRF_TOKEN>" \
      -b "__Host-sym_sess=<SESSION_COOKIE>" \
      -H "content-type: application/json" \
@@ -632,7 +642,7 @@ Authoritative source references:
 3. Capture the authoritative affected-fleet inventory:
 
    ```sh
-   curl -fsS "https://<PHX_HOST>/api/v2/cutover/inventory" \
+   curl -fsS "<CONTROL_ORIGIN>/api/v2/cutover/inventory" \
      -H "x-symmetry-protocol-version: 2.1.0" \
      -b "__Host-sym_sess=<SESSION_COOKIE>" \
      -o /tmp/cutover-inventory.json
@@ -647,10 +657,11 @@ For **every** instance listed in `/tmp/cutover-inventory.json`:
    `meta.serve_boot_generation`), and back up `state.db` (plus `state.db-wal` and `state.db-shm` if
    present).
 2. **Before running `symmetryd recover`**, inspect `state.db` in strict read-only mode (including any
-   committed-but-uncheckpointed SQLite WAL frames) using the bridge `symmetryd` binary:
+   committed-but-uncheckpointed SQLite WAL frames) using the bridge `symmetryd` binary (pass each
+   daemon's actual enrolled Control URL as `<ENROLLED_CONTROL_URL>`, normally `<CONTROL_ORIGIN>`):
 
    ```sh
-   symmetryd cutover attest --drain-id <DRAIN_ID> --control "https://<PHX_HOST>" --state <STATE_DB>
+   symmetryd cutover attest --drain-id <DRAIN_ID> --control "<ENROLLED_CONTROL_URL>" --state <STATE_DB>
    ```
 
    Or copy `state.db` and `state.db-wal` (omitting any stale `-shm`) into a private temporary directory
@@ -669,7 +680,7 @@ For **every** instance listed in `/tmp/cutover-inventory.json`:
    If `enrollment.scope` is empty or does not match `EnrollmentScope(control_url, instance_id)`,
    **stop** — do not run `symmetryd recover` until you preserve the backup and inspect the rows above.
 3. Once `enrollment.scope` is verified and if pending `worktree_releases` or `outbox` rows exist, run
-   `SYMMETRY_CONTROL_URL="https://<PHX_HOST>" symmetryd recover --state <STATE_DB>` against the bridge
+   `SYMMETRY_CONTROL_URL="<ENROLLED_CONTROL_URL>" symmetryd recover --state <STATE_DB>` against the bridge
    Control so all pending releases and effects settle on the legacy receipt format.
 4. Re-run read-only attestation and save the per-host JSON receipt (exits `0` only when `serve` is
    stopped, `scope` is verified, and `worktree_releases`, `local_worktree_locks` — reporting both
@@ -678,7 +689,7 @@ For **every** instance listed in `/tmp/cutover-inventory.json`:
    ```sh
    symmetryd cutover attest \
      --drain-id <DRAIN_ID> \
-     --control "https://<PHX_HOST>" \
+     --control "<ENROLLED_CONTROL_URL>" \
      --state <STATE_DB> \
      --out "/tmp/attestations/<INSTANCE_ID>.json"
    ```
@@ -715,7 +726,7 @@ For **every** instance listed in `/tmp/cutover-inventory.json`:
    symmetryd cutover gate \
      --inventory /tmp/cutover-inventory.json \
      --attestations-dir /tmp/attestations \
-     --control "https://<PHX_HOST>" \
+     --control "<ENROLLED_CONTROL_URL>" \
      --out /tmp/cutover-verdict.json
    ```
 
@@ -728,12 +739,14 @@ For **every** instance listed in `/tmp/cutover-inventory.json`:
 
    ```sh
    SYMMETRY_CUTOVER_COOKIE="__Host-sym_sess=<SESSION_COOKIE>" symmetryd cutover gate \
-     --control "https://<PHX_HOST>" \
+     --control "<ENROLLED_CONTROL_URL>" \
+     --inventory-url "<CONTROL_ORIGIN>" \
      --attestations-dir /tmp/attestations-final \
      --prior-verdict /tmp/cutover-verdict.json \
      --out /tmp/cutover-verdict-final.json
    ```
 
+   *(Omit `--inventory-url` when `<ENROLLED_CONTROL_URL>` equals `<CONTROL_ORIGIN>`.)*
    (On single-host/shared-filesystem runs, add `--live-reverify` to re-attest every host live in-place.)
    Any Control drain exit, revision drift, drain epoch change, restarted daemon, stale attestation reuse,
    or SQLite/WAL write fails closed and blocks cutover.
@@ -743,14 +756,22 @@ For **every** instance listed in `/tmp/cutover-inventory.json`:
 1. Back up PostgreSQL 18, deploy the envelope-format Control release (Goal `0033c`), and wait until
    the rollout has completed with **every** serving Control replica confirmed on the envelope-format
    image and passing `/healthz` (leaving drain active until zero bridge replicas remain serving).
+   - **Kubernetes / Helm hard stop before exiting drain:** do **not** run the drain-exit `POST`
+     below until you have completed all four steps of the single-installation, auditable exclusive
+     PostgreSQL database ownership, change-freeze, and portable digest rollout checklist in
+     [`kubernetes.md` Operations](kubernetes.md#operations). If exclusive database ownership cannot
+     be proven, or if Deployment revision / serving Pods / database sessions drifted before exit,
+     **keep drain enabled and do not exit drain.**
 2. Keep `symmetryd serve` stopped on every host through drain exit. Immediately after the rollout
    completes (and before un-draining), re-run the live Step 3 `symmetryd cutover gate --prior-verdict ...`
    check with fresh attestations to prove no host restarted or mutated during the upgrade, then exit
    the recorded drain epoch using the exact configured `SYMMETRY_PUBLIC_ORIGIN` (`<CONTROL_ORIGIN>`,
-   including any non-default port; fails closed if `drain_id` does not match the active epoch):
+   without a trailing slash and including any non-default port; fails closed if `drain_id` does not
+   match the active epoch):
 
    ```sh
-   curl -fsS --max-redirs 0 -X POST "<CONTROL_ORIGIN>/api/v2/cutover/drain/exit" \
+   curl -sS --max-redirs 0 -w '\nHTTP_STATUS:%{http_code}\n' -X POST \
+     "<CONTROL_ORIGIN>/api/v2/cutover/drain/exit" \
      -H "x-symmetry-protocol-version: 2.1.0" \
      -H "origin: <CONTROL_ORIGIN>" \
      -H "x-symmetry-csrf: <CSRF_TOKEN>" \
@@ -759,9 +780,17 @@ For **every** instance listed in `/tmp/cutover-inventory.json`:
      -d '{"drain_id":"<DRAIN_ID>"}'
    ```
 
-   Verify HTTP `200` with JSON confirming `"state":"inactive"` and `"drain_id":"<DRAIN_ID>"`; if the
-   response is non-`200`, timed out, or malformed, read back `GET <CONTROL_ORIGIN>/api/v2/cutover/drain`
-   before assuming drain stayed active or restarting daemons.
+   Verify `HTTP_STATUS:200` with JSON confirming `"state":"inactive"` and `"drain_id":"<DRAIN_ID>"`.
+   If the status is anything other than `200`, or the request timed out, redirected, or returned
+   malformed JSON, immediately read back the authoritative drain state before assuming drain stayed
+   active or restarting daemons:
+
+   ```sh
+   curl -sS --max-redirs 0 -w '\nHTTP_STATUS:%{http_code}\n' \
+     "<CONTROL_ORIGIN>/api/v2/cutover/drain" \
+     -H "x-symmetry-protocol-version: 2.1.0" \
+     -b "__Host-sym_sess=<SESSION_COOKIE>"
+   ```
 3. Restart `symmetryd serve` across the fleet (upgrading any remaining daemon binary first if not already
    replaced in Step 2).
 

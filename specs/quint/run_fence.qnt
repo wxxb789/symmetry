@@ -23,16 +23,11 @@ module run_fence {
 
   // The core step advances to the next boundary tick so TLC discovers every clock
   // state without redundant jump edges; advance_clock_for keeps direct jumps for tests.
-  pure def nextClockTick(now: int): int =
-    if (now < 10) 10
-    else if (now < 11) 11
-    else if (now < 18) 18
-    else if (now < 19) 19
-    else if (now < 21) 21
-    else if (now < 22) 22
-    else if (now < 29) 29
-    else if (now < 30) 30
-    else now
+  pure def nextClockTick(now: int): int = {
+    val future = ClockTicks.filter(t => t > now)
+    if (future.size() == 0) now
+    else future.fold(MaxClock, (best, t) => if (t < best) t else best)
+  }
 
   type Phase = Pending | Active | Settled
 

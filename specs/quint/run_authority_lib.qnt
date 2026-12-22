@@ -179,16 +179,11 @@ module run_authority_lib {
     targetStarted: false,
   }
 
-  pure def nextClockTick(now: int): int =
-    if (now < 10) 10
-    else if (now < 11) 11
-    else if (now < 18) 18
-    else if (now < 19) 19
-    else if (now < 21) 21
-    else if (now < 22) 22
-    else if (now < 29) 29
-    else if (now < 30) 30
-    else now
+  pure def nextClockTickFrom(ticks: Set[int], maxTick: int, now: int): int = {
+    val future = ticks.filter(t => t > now)
+    if (future.size() == 0) now
+    else future.fold(maxTick, (best, t) => if (t < best) t else best)
+  }
 
   pure def instanceOf(runId: str): str =
     if (runId == "r4") "inst2" else "inst1"
@@ -479,12 +474,15 @@ module run_authority_lib {
       .union(if (authorized and secondDistinct and (res.error != "terminal_already_settled" or res.outcome != "rejected" or changed)) Set("second_terminal") else Set())
   }
 
-  run helperDefinitionsTest = all {
-    assert(instanceOf("r1") == "inst1" and instanceOf("r4") == "inst2"),
-    assert(accessModeOf("r3") == "readonly"),
-    assert(bodyDigest("ok") == "d1" and bodyDigest("fail") == "d2"),
-    assert(nextClockTick(0) == 10 and nextClockTick(29) == 30),
-    assert(claimFor("r1", 1) == "c1a" and tokenFor("r2", 2) == "t2b"),
+  run helperDefinitionsTest = {
+    val ticks = Set(10, 11, 18, 19, 21, 22, 29, 30)
+    all {
+      assert(instanceOf("r1") == "inst1" and instanceOf("r4") == "inst2"),
+      assert(accessModeOf("r3") == "readonly"),
+      assert(bodyDigest("ok") == "d1" and bodyDigest("fail") == "d2"),
+      assert(nextClockTickFrom(ticks, 30, 0) == 10 and nextClockTickFrom(ticks, 30, 29) == 30 and nextClockTickFrom(ticks, 30, 30) == 30),
+      assert(claimFor("r1", 1) == "c1a" and tokenFor("r2", 2) == "t2b"),
+    }
   }
 
   run mailboxKeysPreservePayloadTest = {

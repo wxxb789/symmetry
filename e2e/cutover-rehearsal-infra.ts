@@ -5,7 +5,7 @@
 
 import { Database } from "bun:sqlite";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { assertUuid, check, isRecord } from "./assert.ts";
 import { ensureE2eCerts } from "./certs.ts";
@@ -739,4 +739,51 @@ VALUES ('${runId}'::uuid, '${claimId}'::uuid, decode('${leaseTokenHash}', 'hex')
 `);
 
   return { runId, claimId, generation, runtimeEpoch, reqId };
+}
+
+export const assertReleaseAttest = (
+  res: { code: number; stdout: string; stderr: string },
+  unack: number,
+  evPend: number,
+  hasPending: boolean,
+  hasEvPending: boolean,
+  label: string,
+): void => {
+  check(res.code !== 0, `${label} must fail closed: ${res.stdout} ${res.stderr}`);
+  const parsed = JSON.parse(res.stdout) as { passed?: boolean; counts?: { unacknowledged_releases?: number; evidence_pending_releases?: number }; blockers?: Array<{ code?: string }> };
+  const codes = (parsed.blockers ?? []).map((b) => b.code);
+  check(
+    parsed.passed === false && parsed.counts?.unacknowledged_releases === unack && parsed.counts?.evidence_pending_releases === evPend && codes.includes("pending_worktree_releases") === hasPending && codes.includes("evidence_pending_worktree_releases") === hasEvPending,
+    `${label} failed exact blocker/count check: ${res.stdout}`,
+  );
+};
+
+export const SQLITE_SUFFIXES = ["", "-wal", "-shm"] as const;
+export const snapshotSqliteFiles = (dbPath: string): Record<string, Buffer | null> =>
+  Object.fromEntries(SQLITE_SUFFIXES.map((s) => [s, existsSync(`${dbPath}${s}`) ? readFileSync(`${dbPath}${s}`) : null]));
+export const assertSqliteFilesUnchanged = (dbPath: string, before: Record<string, Buffer | null>, label: string): void => {
+  for (const s of SQLITE_SUFFIXES) {
+    const p = `${dbPath}${s}`;
+    const prev = before[s] ?? null;
+    if (prev === null) check(!existsSync(p), `${label} created unexpected SQLite file ${p}`);
+    else {
+      check(existsSync(p), `${label} removed SQLite file ${p}`);
+      check(readFileSync(p).equals(prev), `${label} mutated SQLite file ${p}`);
+    }
+  }
+};
+
+export function commitIntoUncheckpointedWal(dbPath: string, writeFn: (writer: Database) => void, tempSnapDir: string): void {
+  const reader = new Database(dbPath, { readonly: true });
+  reader.exec("BEGIN DEFERRED");
+  reader.query("SELECT count(*) FROM enrollment").get();
+  const writer = new Database(dbPath);
+  writer.exec("PRAGMA wal_autocheckpoint = 0;");
+  writeFn(writer);
+  mkdirSync(tempSnapDir, { recursive: true });
+  for (const s of SQLITE_SUFFIXES) if (existsSync(dbPath + s)) cpSync(dbPath + s, join(tempSnapDir, `state.db${s}`));
+  reader.exec("ROLLBACK");
+  reader.close();
+  writer.close();
+  for (const s of SQLITE_SUFFIXES) if (existsSync(join(tempSnapDir, `state.db${s}`))) cpSync(join(tempSnapDir, `state.db${s}`), dbPath + s);
 }
