@@ -63,7 +63,7 @@ async function main(): Promise<void> {
   });
 
   try {
-    const { bridgeBin, bridgeCommit, candidateCommit, imageIds } = await ensureBuiltImages(tempRoot, skipBuild);
+    const { bridgeBin, bridgeCommit, candidateCommit, candidateDirty, imageIds } = await ensureBuiltImages(tempRoot, skipBuild);
     await topo.startInfra(imageIds.bridgeControl);
 
     // =========================================================================
@@ -396,7 +396,8 @@ async function main(): Promise<void> {
     );
     check(readFileSync(lockOnlyDB).equals(loBytesBefore), "lock-only DB was mutated during attestation");
 
-    // Negative control C: wrong/empty-scope copy fails closed without mutating scope or deleting rows.
+    // Negative control C: empty-scope, nonempty wrong-scope, evidence-pending release, and missing DB copies
+    // all fail closed without mutating scope or deleting rows.
     const badScopeDB = join(tempRoot, "wrong-scope", "state.db");
     mkdirSync(join(tempRoot, "wrong-scope"), { recursive: true });
     cpSync(d2.stateDB, badScopeDB);
@@ -409,6 +410,42 @@ async function main(): Promise<void> {
     });
     check(wsAtt.code !== 0 && wsAtt.stdout.includes("enrollment_scope_empty"), `wrong-scope attest should fail: ${wsAtt.stdout}`);
     check(readFileSync(badScopeDB).equals(wsBytesBefore), "wrong-scope DB was mutated during attestation");
+
+    const mismatchScopeDB = join(tempRoot, "mismatch-scope", "state.db");
+    mkdirSync(join(tempRoot, "mismatch-scope"), { recursive: true });
+    cpSync(d2.stateDB, mismatchScopeDB);
+    const msDb = new Database(mismatchScopeDB);
+    msDb.run("UPDATE enrollment SET scope = '00000000000000000000000000000000' WHERE id = 1");
+    msDb.close();
+    const msBytesBefore = readFileSync(mismatchScopeDB);
+    const msAtt = await runCommand(bridgeBin, ["cutover", "attest", "--drain-id", drainId, "--control", CONTAINER_CONTROL_URL, "--state", mismatchScopeDB], {
+      timeoutMs: 30_000,
+    });
+    check(msAtt.code !== 0 && msAtt.stdout.includes("enrollment_scope_mismatch"), `mismatched-scope attest should fail: ${msAtt.stdout}`);
+    check(readFileSync(mismatchScopeDB).equals(msBytesBefore), "mismatched-scope DB was mutated during attestation");
+
+    const evidencePendingDB = join(tempRoot, "evidence-pending", "state.db");
+    mkdirSync(join(tempRoot, "evidence-pending"), { recursive: true });
+    cpSync(d3.stateDB, evidencePendingDB);
+    const epDb = new Database(evidencePendingDB);
+    epDb.run(
+      `INSERT INTO worktree_releases (worktree_id, owner_run_id, owner_session_id, launch_id, receipt_id, claim_id, generation, runtime_epoch, os_mechanism, pid, proven_at, acknowledged_at, ready_for_release)
+       VALUES (?, ?, 'sess-ep', 'launch-ep', 'rcpt-ep', ?, 1, 0, 'linux_process_group', 999, ?, NULL, 0)`,
+      [d3.localWorktreeId, randomUUID(), randomUUID(), new Date().toISOString()],
+    );
+    epDb.close();
+    const epBytesBefore = readFileSync(evidencePendingDB);
+    const epAtt = await runCommand(bridgeBin, ["cutover", "attest", "--drain-id", drainId, "--control", CONTAINER_CONTROL_URL, "--state", evidencePendingDB], {
+      timeoutMs: 30_000,
+    });
+    check(epAtt.code !== 0 && epAtt.stdout.includes("pending_worktree_releases"), `evidence-pending attest should fail: ${epAtt.stdout}`);
+    check(readFileSync(evidencePendingDB).equals(epBytesBefore), "evidence-pending DB was mutated during attestation");
+
+    const missingDBPath = join(tempRoot, "missing-db", "state.db");
+    const missingDBAtt = await runCommand(bridgeBin, ["cutover", "attest", "--drain-id", drainId, "--control", CONTAINER_CONTROL_URL, "--state", missingDBPath], {
+      timeoutMs: 30_000,
+    });
+    check(missingDBAtt.code !== 0 && missingDBAtt.stdout.includes("state_db_missing"), `missing state.db attest should fail: ${missingDBAtt.stdout}`);
 
     // Runbook Step 2 ordering check: verify `scope_verified: true` via read-only attestation
     // BEFORE invoking legacy `symmetryd recover` on both d1 and d2!
@@ -766,9 +803,9 @@ async function main(): Promise<void> {
     );
 
     // 4a. Legacy bare replay fails closed (409 worktree_claim_conflict, row unchanged).
-    const bareRowBefore = await topo.psql(
-      `SELECT lock_version || '|' || COALESCE(last_stop_proof::text, '') FROM worktree_claims WHERE instance_id = '${d3.instanceId}'::uuid AND worktree_id = '${d3.controlWorktreeId}'::uuid`,
-    );
+    const fullClaimSnapshotSQL =
+      `SELECT row_to_json(c)::text FROM worktree_claims c WHERE c.instance_id = '${d3.instanceId}'::uuid AND c.worktree_id = '${d3.controlWorktreeId}'::uuid`;
+    const bareRowBefore = await topo.psql(fullClaimSnapshotSQL);
     const bareReplayOn444 = await httpJson(`${topo.controlOrigin}/api/v2/instances/${d3.instanceId}/worktree-claims/release`, {
       method: "POST",
       headers: instHeaders(d3.instanceToken),
@@ -778,9 +815,7 @@ async function main(): Promise<void> {
       bareReplayOn444.status === 409 && bareReplayOn444.json["error"] === "worktree_claim_conflict",
       `expected 409 worktree_claim_conflict for legacy bare replay on #444, got ${String(bareReplayOn444.status)} ${bareReplayOn444.text}`,
     );
-    const bareRowAfter = await topo.psql(
-      `SELECT lock_version || '|' || COALESCE(last_stop_proof::text, '') FROM worktree_claims WHERE instance_id = '${d3.instanceId}'::uuid AND worktree_id = '${d3.controlWorktreeId}'::uuid`,
-    );
+    const bareRowAfter = await topo.psql(fullClaimSnapshotSQL);
     check(bareRowBefore === bareRowAfter, `legacy bare worktree_claims row changed on rejected replay: ${bareRowBefore} -> ${bareRowAfter}`);
 
     // 4b. Post-upgrade acquire -> stop -> release stores `{run_id, fence, stop_proof}` envelope (200),
@@ -827,12 +862,31 @@ async function main(): Promise<void> {
     });
     check(postRelease1.status === 200, `post-upgrade release on #444 failed: ${String(postRelease1.status)} ${postRelease1.text}`);
 
-    const envelopeRow1 = await topo.psql(
-      `SELECT lock_version || '|' || COALESCE(last_stop_proof::text, '') FROM worktree_claims WHERE instance_id = '${d3.instanceId}'::uuid AND worktree_id = '${d3.controlWorktreeId}'::uuid`,
-    );
+    const envelopeRow1 = await topo.psql(fullClaimSnapshotSQL);
+    const parsedClaim1 = JSON.parse(envelopeRow1) as {
+      owner_run_id: string | null;
+      owner_fence: unknown;
+      fenced_until_stop_of_run_id: string | null;
+      last_stop_proof: {
+        run_id?: string;
+        fence?: { claim_id?: string; generation?: number; runtime_epoch?: number; receipt_id?: string; launch_id?: string };
+        stop_proof?: { wait_stopped?: boolean; os_mechanism?: string; launch_id?: string; receipt_id?: string };
+      } | null;
+    };
     check(
-      envelopeRow1.includes('"run_id"') && envelopeRow1.includes('"fence"') && envelopeRow1.includes('"stop_proof"'),
-      `post-upgrade #444 did not persist {run_id, fence, stop_proof} envelope: ${envelopeRow1}`,
+      parsedClaim1.owner_run_id === null &&
+        parsedClaim1.owner_fence === null &&
+        parsedClaim1.fenced_until_stop_of_run_id === null &&
+        parsedClaim1.last_stop_proof?.run_id === postRun.runId &&
+        parsedClaim1.last_stop_proof?.fence?.claim_id === postRun.claimId &&
+        parsedClaim1.last_stop_proof?.fence?.generation === 2 &&
+        parsedClaim1.last_stop_proof?.fence?.runtime_epoch === 1 &&
+        parsedClaim1.last_stop_proof?.fence?.receipt_id === "rcpt-d3-post444" &&
+        parsedClaim1.last_stop_proof?.stop_proof?.wait_stopped === true &&
+        parsedClaim1.last_stop_proof?.stop_proof?.os_mechanism === "linux_process_group" &&
+        parsedClaim1.last_stop_proof?.stop_proof?.launch_id === "launch-d3-post444" &&
+        parsedClaim1.last_stop_proof?.stop_proof?.receipt_id === "rcpt-d3-post444",
+      `post-upgrade candidate did not persist expected {run_id, fence, stop_proof} envelope values: ${envelopeRow1}`,
     );
 
     const postRelease2 = await httpJson(`${topo.controlOrigin}/api/v2/instances/${d3.instanceId}/worktree-claims/release`, {
@@ -841,9 +895,7 @@ async function main(): Promise<void> {
       body: JSON.stringify(postReleaseBody),
     });
     check(postRelease2.status === 200, `exact idempotent replay on #444 failed: ${String(postRelease2.status)} ${postRelease2.text}`);
-    const envelopeRow2 = await topo.psql(
-      `SELECT lock_version || '|' || COALESCE(last_stop_proof::text, '') FROM worktree_claims WHERE instance_id = '${d3.instanceId}'::uuid AND worktree_id = '${d3.controlWorktreeId}'::uuid`,
-    );
+    const envelopeRow2 = await topo.psql(fullClaimSnapshotSQL);
     check(envelopeRow1 === envelopeRow2, `idempotent replay mutated worktree_claims row: ${envelopeRow1} -> ${envelopeRow2}`);
 
     const mismatchedBody = structuredClone(postReleaseBody);
@@ -857,9 +909,13 @@ async function main(): Promise<void> {
       postReleaseMismatch.status === 409 && postReleaseMismatch.json["error"] === "worktree_claim_conflict",
       `mismatched envelope replay should return 409, got ${String(postReleaseMismatch.status)} ${postReleaseMismatch.text}`,
     );
+    const envelopeRow3 = await topo.psql(fullClaimSnapshotSQL);
+    check(envelopeRow1 === envelopeRow3, `mismatched replay mutated worktree_claims row: ${envelopeRow1} -> ${envelopeRow3}`);
 
+    const verdictPrefix = candidateDirty ? "DEV-DIRTY-PASS (NON-ACCEPTANCE)" : "PASS";
+    const candidateTag = candidateDirty ? `${candidateCommit}-dirty` : candidateCommit;
     logStep(
-      `PASS in ${String(Date.now() - started)}ms — legacy=${LEGACY_COMMIT} (${imageIds.legacyControl}) -> bridge=${bridgeCommit} (${imageIds.bridgeControl}) -> candidate=${candidateCommit} (${imageIds.candidateControl}) (3/3 daemons, real PG18, uncheckpointed WAL, post-upgrade drain exit, all negative controls & final candidate envelope assertions verified)`,
+      `${verdictPrefix} in ${String(Date.now() - started)}ms — legacy=${LEGACY_COMMIT} (${imageIds.legacyControl}) -> bridge=${bridgeCommit} (${imageIds.bridgeControl}) -> candidate=${candidateTag} (${imageIds.candidateControl}) (3/3 daemons, real PG18, uncheckpointed WAL, post-upgrade drain exit, all negative controls & final candidate envelope assertions verified)`,
     );
   } finally {
     await topo.cleanup().catch(() => undefined);

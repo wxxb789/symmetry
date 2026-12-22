@@ -209,6 +209,12 @@ WantedBy=multi-user.target
 `/var/lib/symmetry/symmetry/v2/state.db` and the file store to
 `/var/lib/symmetry/symmetry/v2/secrets`. Check and recover with the same variable:
 
+> **Legacy-fleet cutover note:** During a receipt-envelope cutover, run read-only
+> `symmetryd cutover attest` to verify `enrollment.scope` **before** invoking `symmetryd recover`
+> (see §6 and [`deployment.md` §11.1](deployment.md#111-legacy-fleet-cutover-bridge-last_stop_proof-envelope-upgrade));
+> running `recover` on an empty or mismatched scope discards `worktree_releases` and
+> `local_worktree_locks`.
+
 ```sh
 sudo -u symmetry env XDG_STATE_HOME=/var/lib/symmetry symmetryd status
 sudo -u symmetry env XDG_STATE_HOME=/var/lib/symmetry \

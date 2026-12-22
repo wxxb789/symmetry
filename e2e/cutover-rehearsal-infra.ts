@@ -191,6 +191,7 @@ export interface RehearsalArtifacts {
   readonly bridgeBin: string;
   readonly bridgeCommit: string;
   readonly candidateCommit: string;
+  readonly candidateDirty: boolean;
   readonly imageIds: {
     readonly legacyControl: string;
     readonly legacyDaemon: string;
@@ -278,7 +279,7 @@ export async function ensureBuiltImages(tempRoot: string, skipBuild: boolean): P
   await runChecked("docker", ["run", "--rm", imageIds.legacyDaemon, "version"], { timeoutMs: 60_000 });
   await runChecked("docker", ["run", "--rm", imageIds.bridgeDaemon, "version"], { timeoutMs: 60_000 });
 
-  return { bridgeBin, bridgeCommit, candidateCommit, imageIds };
+  return { bridgeBin, bridgeCommit, candidateCommit, candidateDirty: allowDirty, imageIds };
 }
 
 export class RehearsalTopology {

@@ -235,7 +235,9 @@ the metric would stay permanently unknown.
   `launch_state` and `state` on `local_worktree_locks`), pass `symmetryd cutover attest` +
   `symmetryd cutover gate` across 100% of `GET /api/v2/cutover/inventory` (hard-stopping on any
   offline, unknown, or mutated host), and only then `helm upgrade` to the envelope-format image
-  and call `POST /api/v2/cutover/drain/exit`.
+  and wait for `kubectl rollout status deployment -l app.kubernetes.io/instance=<release>` to
+  complete (confirming zero bridge replicas remain serving) before calling
+  `POST /api/v2/cutover/drain/exit`.
 - **Secret rotation:** rotate the external Secret, then restart pods
   (`kubectl rollout restart deployment -l app.kubernetes.io/instance=<release>`). Cloak
   rotation follows the Compose procedure: keep the retired id/key and assign a new

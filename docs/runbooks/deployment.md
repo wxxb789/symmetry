@@ -740,9 +740,11 @@ For **every** instance listed in `/tmp/cutover-inventory.json`:
 
 #### Step 4 — Upgrade Control to the envelope-format release and exit drain
 
-1. Back up PostgreSQL 18, deploy the envelope-format Control release (Goal `0033c`), and verify
-   `/healthz`.
-2. Exit the recorded drain epoch (fails closed if `drain_id` does not match the active epoch):
+1. Back up PostgreSQL 18, deploy the envelope-format Control release (Goal `0033c`), and wait until
+   the rollout has completed with **every** serving Control replica confirmed on the envelope-format
+   image and passing `/healthz` (leaving drain active until zero bridge replicas remain serving).
+2. Only after every Control replica is confirmed on the envelope-format image, exit the recorded
+   drain epoch (fails closed if `drain_id` does not match the active epoch):
 
    ```sh
    curl -fsS -X POST "https://<PHX_HOST>/api/v2/cutover/drain/exit" \
