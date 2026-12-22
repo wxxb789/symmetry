@@ -8,6 +8,7 @@ import {
   auditMutantLimits,
   auditMutantSource,
   auditProductionGate,
+  auditProductionNonVacuity,
   loadFixtureConfig,
   loadFormalConfig,
 } from "../lib/formal-config.ts";
@@ -134,6 +135,14 @@ test("production discovery and anchor audit report the required failure reasons"
   assert.equal(authority.invariants.length, 21);
   assert.equal(authority.witnesses.length, 7);
   assert.equal(authority.mutants.length, 29);
+  const withoutAuthorityWitnesses = {
+    ...config,
+    configurations: [fence, { ...authority, witnesses: [] }],
+  };
+  const perConfigWitnessAudit = auditProductionNonVacuity(ROOT, withoutAuthorityWitnesses);
+  assert.equal(perConfigWitnessAudit.ok, false);
+  assert.equal(perConfigWitnessAudit.reason, "no_production_witness");
+  assert.equal(perConfigWitnessAudit.detail, authority.id);
   assert.ok(
     auditMutantSource(
       `module unreferenced_anchor {

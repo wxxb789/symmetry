@@ -262,27 +262,40 @@ the metric would stay permanently unknown.
        this database.
      - In the target Kubernetes cluster, confirm across namespaces that only this single Control
        Deployment/release targets this database (no sibling blue/green release, second namespace, or
-       standalone migration Job running the bridge image), and confirm `https://<PHX_HOST>` routes
+       standalone migration Job running the bridge image), and confirm `<CONTROL_ORIGIN>` (the
+       exact configured `SYMMETRY_PUBLIC_ORIGIN`, including any non-default port) routes
        exclusively to this single Deployment's Service.
      - **Hard stop:** if any other Control workload could connect to this PostgreSQL database — or
        if you cannot positively audit all database clients — **stop here, leave drain active, and
        do not exit drain.**
 
-  2. **Upgrade the single Control Helm release explicitly and wait for the named Deployment rollout.**
+  2. **Bind `<VALUES_FILE>` to the exact audited database and upgrade using an immutable digest-pinned image reference.**
      Confirm no inherited `HELM_KUBE*` or `HELM_NAMESPACE` variables are set in your shell, confirm
      the target Deployment `<DEPLOYMENT_NAME>` (`<fullname>` from `symmetry.fullname`) in
      `<KUBE_CONTEXT>` / `<NAMESPACE>` matches the expected `SYMMETRY_PUBLIC_ORIGIN` / `PHX_HOST`
      and release selector (`app.kubernetes.io/instance=<RELEASE>`,
-     `app.kubernetes.io/component=control`), then run:
+     `app.kubernetes.io/component=control`), and render the upgrade manifest first so you verify
+     **before** mutating the cluster that both the pre-upgrade migration Job and the Deployment in
+     `<VALUES_FILE>` target the **exact** audited PostgreSQL database (`PGHOST`, `PGPORT`,
+     `PGDATABASE`, `PGUSER`, and any proxy sidecar instance target such as Cloud SQL Auth Proxy
+     arguments) and the exact `<CONTROL_ORIGIN>` of the live Deployment that passed the cutover
+     gate:
 
      ```sh
+     helm template "<RELEASE>" deploy/helm/symmetry --namespace "<NAMESPACE>" \
+       --values "<VALUES_FILE>" \
+       --set-string "image.tag=<ENVELOPE_IMAGE_TAG>@<EXPECTED_ENVELOPE_DIGEST>" \
+       --show-only templates/migration-job.yaml --show-only templates/deployment.yaml
      helm --kube-context "<KUBE_CONTEXT>" --namespace "<NAMESPACE>" upgrade "<RELEASE>" \
        deploy/helm/symmetry --values "<VALUES_FILE>" \
-       --set-string "image.tag=<ENVELOPE_IMAGE_TAG>" --timeout 10m
+       --set-string "image.tag=<ENVELOPE_IMAGE_TAG>@<EXPECTED_ENVELOPE_DIGEST>" --timeout 10m
      kubectl --context "<KUBE_CONTEXT>" -n "<NAMESPACE>" rollout status \
        "deployment/<DEPLOYMENT_NAME>" --timeout=10m
      ```
 
+     Passing `<ENVELOPE_IMAGE_TAG>@<EXPECTED_ENVELOPE_DIGEST>` (for example
+     `0.4.0@sha256:...`) pins both the pre-upgrade migration Job and the Deployment to an immutable
+     OCI digest (never upgrade across a cutover boundary with a mutable tag alone).
      Do not use an unqualified label-selected `kubectl rollout status` (which can exit `0` when no
      Deployment matches and does not verify terminating Pods or container image digests).
 
@@ -308,7 +321,8 @@ the metric would stay permanently unknown.
        rollback or scale-up in progress.
      - Only the active ReplicaSet whose `REVISION` matches the Deployment's `revision` has
        `DESIRED == CURRENT == READY == desired` (all older bridge ReplicaSets have `DESIRED ==
-       CURRENT == READY == 0`).
+       CURRENT == 0` and `READY` is `0` or `<none>`, because Kubernetes omits zero
+       `status.readyReplicas` and `kubectl custom-columns` prints `<none>` for omitted fields).
      - Every listed Pod has `OWNER` equal to that active ReplicaSet, `PHASE=Running`,
        `DELETING=<none>`, `READY=true`, and `IMAGE_ID` ending with the exact pinned
        `@<EXPECTED_ENVELOPE_DIGEST>` (`@sha256:...`) for the envelope-format release.
@@ -319,16 +333,26 @@ the metric would stay permanently unknown.
        non-envelope Control client appeared during the rollout.
 
   4. **Exit drain manually and confirm the response only after Steps 1–3 are all proven.**
-     Confirm `GET /api/v2/cutover/drain` on `https://<PHX_HOST>` still reports
-     `"state":"draining"` with the expected `<DRAIN_ID>`, then execute the operator
+     Keep `symmetryd serve` stopped on every host through exit readback. Immediately before
+     exiting drain, re-run the live `symmetryd cutover gate` check against `<CONTROL_ORIGIN>` with
+     fresh per-host `symmetryd cutover attest` receipts and `--prior-verdict` (matching
+     [`deployment.md` §11.1 Step 3](deployment.md#step-3--verify-zero-control-residuals-and-run-the-fail-closed-cutover-gate))
+     to prove no daemon restarted, no SQLite state mutated, and the live drain epoch `<DRAIN_ID>`
+     did not drift during the Helm rollout. Then confirm `GET /api/v2/cutover/drain` on
+     `<CONTROL_ORIGIN>` still reports `"state":"draining"` with the expected `<DRAIN_ID>`, and
+     execute the operator
      `POST /api/v2/cutover/drain/exit` request from [`deployment.md` §11.1 Step 4](deployment.md#step-4--upgrade-control-to-the-envelope-format-release-and-exit-drain)
-     (using the authenticated operator `__Host-sym_sess` cookie, `x-symmetry-csrf`,
-     `origin: https://<PHX_HOST>`, `x-symmetry-protocol-version: 2.1.0`, and
-     `{"drain_id":"<DRAIN_ID>"}`, with redirects disabled). Verify HTTP `200` with a JSON body
-     reporting `"state":"inactive"` and the exact `"drain_id":"<DRAIN_ID>"` (or re-read
-     `GET /api/v2/cutover/drain` if the POST timed out). If the response is non-`200`, redirected,
-     malformed, or still `"draining"`, treat drain as **still active** and investigate before
-     restarting `symmetryd serve` across the fleet.
+     against `<CONTROL_ORIGIN>/api/v2/cutover/drain/exit` (using the authenticated operator
+     `__Host-sym_sess` cookie, `x-symmetry-csrf`, `origin: <CONTROL_ORIGIN>` matching the exact
+     configured `SYMMETRY_PUBLIC_ORIGIN` including any non-default port,
+     `x-symmetry-protocol-version: 2.1.0`, and `{"drain_id":"<DRAIN_ID>"}`, with redirects
+     disabled). Verify HTTP `200` with a JSON body reporting `"state":"inactive"` and the exact
+     `"drain_id":"<DRAIN_ID>"`. Because `POST /api/v2/cutover/drain/exit` commits in PostgreSQL
+     before the HTTP response traverses proxies or gateways, treat any non-`200`, redirect,
+     timeout, or malformed response as **unknown** (never assume drain stayed active or exited):
+     immediately read back `GET <CONTROL_ORIGIN>/api/v2/cutover/drain` to observe the authoritative
+     `state` and `drain_id`, and resolve any anomaly before restarting `symmetryd serve` across the
+     fleet.
 - **Secret rotation:** rotate the external Secret, then restart pods
   (`kubectl rollout restart deployment -l app.kubernetes.io/instance=<release>`). Cloak
   rotation follows the Compose procedure: keep the retired id/key and assign a new

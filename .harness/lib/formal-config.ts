@@ -576,6 +576,11 @@ export function auditProductionNonVacuity(
     witnessCount,
   });
   if (discovery.length > 0) return { ok: false, reason: discovery[0] ?? "no_production_spec", detail: config.specsDir };
+  for (const configuration of config.configurations) {
+    if (configuration.witnesses.length === 0) {
+      return { ok: false, reason: "no_production_witness", detail: configuration.id };
+    }
+  }
   const configuredSafetySpecs = new Set(
     config.configurations.map((configuration) => path.posix.join(config.specsDir, configuration.safetySpec)),
   );

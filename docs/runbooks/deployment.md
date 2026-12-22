@@ -589,7 +589,7 @@ post-cutover fallback accepting unauthenticated bare stop receipts.
 Authoritative source references:
 - Control durable drain and inventory: `control/lib/symmetry_control/cutover.ex:58` (`enter_drain/2`), `control/lib/symmetry_control/cutover/inventory.ex:27` (`build/2`), `control/lib/symmetry_control_web/controllers/cutover_controller.ex:18` (`inventory/2`)
 - Authenticated `{run_id, fence, stop_proof}` envelope write path (and post-cutover bare-receipt rejection): `control/lib/symmetry_control/worktrees/writer_lock.ex:367` (`release!/3`)
-- Daemon read-only WAL-aware attestation and fail-closed fleet gate: `daemon/internal/cutover/attest.go:136` (`Attest`), `daemon/internal/cutover/gate.go:102` (`EvaluateGate`), `daemon/cmd/symmetryd/cutover.go:27` (`runCutover`)
+- Daemon read-only WAL-aware attestation and fail-closed fleet gate: `daemon/internal/cutover/attest.go:136` (`Attest`), `daemon/internal/cutover/gate.go:103` (`EvaluateGate`), `daemon/cmd/symmetryd/cutover.go:28` (`runCutover`)
 - Daemon `AdoptEnrollmentScope` reset behavior during `recover`: `daemon/internal/state/harness.go:299` (`AdoptEnrollmentScope`), `daemon/cmd/symmetryd/runtime.go:91` (`openRuntimeAt`)
 
 #### Hard-stop rules (fail closed — never bypass)
@@ -743,19 +743,25 @@ For **every** instance listed in `/tmp/cutover-inventory.json`:
 1. Back up PostgreSQL 18, deploy the envelope-format Control release (Goal `0033c`), and wait until
    the rollout has completed with **every** serving Control replica confirmed on the envelope-format
    image and passing `/healthz` (leaving drain active until zero bridge replicas remain serving).
-2. Only after every Control replica is confirmed on the envelope-format image, exit the recorded
-   drain epoch (fails closed if `drain_id` does not match the active epoch):
+2. Keep `symmetryd serve` stopped on every host through drain exit. Immediately after the rollout
+   completes (and before un-draining), re-run the live Step 3 `symmetryd cutover gate --prior-verdict ...`
+   check with fresh attestations to prove no host restarted or mutated during the upgrade, then exit
+   the recorded drain epoch using the exact configured `SYMMETRY_PUBLIC_ORIGIN` (`<CONTROL_ORIGIN>`,
+   including any non-default port; fails closed if `drain_id` does not match the active epoch):
 
    ```sh
-   curl -fsS -X POST "https://<PHX_HOST>/api/v2/cutover/drain/exit" \
+   curl -fsS --max-redirs 0 -X POST "<CONTROL_ORIGIN>/api/v2/cutover/drain/exit" \
      -H "x-symmetry-protocol-version: 2.1.0" \
-     -H "origin: https://<PHX_HOST>" \
+     -H "origin: <CONTROL_ORIGIN>" \
      -H "x-symmetry-csrf: <CSRF_TOKEN>" \
      -b "__Host-sym_sess=<SESSION_COOKIE>" \
      -H "content-type: application/json" \
      -d '{"drain_id":"<DRAIN_ID>"}'
    ```
 
+   Verify HTTP `200` with JSON confirming `"state":"inactive"` and `"drain_id":"<DRAIN_ID>"`; if the
+   response is non-`200`, timed out, or malformed, read back `GET <CONTROL_ORIGIN>/api/v2/cutover/drain`
+   before assuming drain stayed active or restarting daemons.
 3. Restart `symmetryd serve` across the fleet (upgrading any remaining daemon binary first if not already
    replaced in Step 2).
 
