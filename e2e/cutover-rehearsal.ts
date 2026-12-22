@@ -38,6 +38,23 @@ import { resolvePorts } from "./ports.ts";
 
 const CONTAINER_CONTROL_URL = "http://127.0.0.1:4000";
 
+const assertReleaseAttest = (
+  res: { code: number; stdout: string; stderr: string },
+  unack: number,
+  evPend: number,
+  hasPending: boolean,
+  hasEvPending: boolean,
+  label: string,
+): void => {
+  check(res.code !== 0, `${label} must fail closed: ${res.stdout} ${res.stderr}`);
+  const parsed = JSON.parse(res.stdout) as { passed?: boolean; counts?: { unacknowledged_releases?: number; evidence_pending_releases?: number }; blockers?: Array<{ code?: string }> };
+  const codes = (parsed.blockers ?? []).map((b) => b.code);
+  check(
+    parsed.passed === false && parsed.counts?.unacknowledged_releases === unack && parsed.counts?.evidence_pending_releases === evPend && codes.includes("pending_worktree_releases") === hasPending && codes.includes("evidence_pending_worktree_releases") === hasEvPending,
+    `${label} failed exact blocker/count check: ${res.stdout}`,
+  );
+};
+
 const SQLITE_SUFFIXES = ["", "-wal", "-shm"] as const;
 const snapshotSqliteFiles = (dbPath: string): Record<string, Buffer | null> =>
   Object.fromEntries(SQLITE_SUFFIXES.map((s) => [s, existsSync(`${dbPath}${s}`) ? readFileSync(`${dbPath}${s}`) : null]));
@@ -445,15 +462,8 @@ async function main(): Promise<void> {
     );
     upDb.close();
     const upSnapBefore = snapshotSqliteFiles(unackPendingDB);
-    const upAtt = await runCommand(bridgeBin, ["cutover", "attest", "--drain-id", drainId, "--control", CONTAINER_CONTROL_URL, "--state", unackPendingDB], {
-      timeoutMs: 30_000,
-    });
-    check(
-      upAtt.code !== 0 &&
-        upAtt.stdout.includes("pending_worktree_releases") &&
-        upAtt.stdout.includes("evidence_pending_worktree_releases"),
-      `unacknowledged evidence-pending attest should fail with both blockers: ${upAtt.stdout}`,
-    );
+    const upAtt = await runCommand(bridgeBin, ["cutover", "attest", "--drain-id", drainId, "--control", CONTAINER_CONTROL_URL, "--state", unackPendingDB], { timeoutMs: 30_000 });
+    assertReleaseAttest(upAtt, 1, 1, true, true, "unacknowledged evidence-pending attest");
     assertSqliteFilesUnchanged(unackPendingDB, upSnapBefore, "unacknowledged release read-only attestation");
 
     // Negative control C3b: acknowledged (`acknowledged_at != NULL`) committed-but-uncheckpointed
@@ -481,24 +491,8 @@ async function main(): Promise<void> {
     check(readFileSync(`${evidencePendingDB}-wal`).includes(Buffer.from(epRunId)), "acknowledged ready_for_release=0 row not found in uncheckpointed -wal");
 
     const epSnapBefore = snapshotSqliteFiles(evidencePendingDB);
-    const epAtt = await runCommand(bridgeBin, ["cutover", "attest", "--drain-id", drainId, "--control", CONTAINER_CONTROL_URL, "--state", evidencePendingDB], {
-      timeoutMs: 30_000,
-    });
-    check(epAtt.code !== 0, `acknowledged ready_for_release=0 WAL attest must fail closed: ${epAtt.stdout} ${epAtt.stderr}`);
-    const epAttJson = JSON.parse(epAtt.stdout) as {
-      passed?: boolean;
-      counts?: { unacknowledged_releases?: number; evidence_pending_releases?: number };
-      blockers?: Array<{ code?: string }>;
-    };
-    const epBlockerCodes = (epAttJson.blockers ?? []).map((b) => b.code);
-    check(
-      epAttJson.passed === false &&
-        epAttJson.counts?.unacknowledged_releases === 0 &&
-        epAttJson.counts?.evidence_pending_releases === 1 &&
-        epBlockerCodes.includes("evidence_pending_worktree_releases") &&
-        !epBlockerCodes.includes("pending_worktree_releases"),
-      `acknowledged WAL ready_for_release=0 must fail specifically with evidence_pending_worktree_releases (not pending_worktree_releases): ${epAtt.stdout}`,
-    );
+    const epAtt = await runCommand(bridgeBin, ["cutover", "attest", "--drain-id", drainId, "--control", CONTAINER_CONTROL_URL, "--state", evidencePendingDB], { timeoutMs: 30_000 });
+    assertReleaseAttest(epAtt, 0, 1, false, true, "acknowledged WAL ready_for_release=0 attest");
     assertSqliteFilesUnchanged(evidencePendingDB, epSnapBefore, "evidence-pending WAL read-only attestation");
 
     const missingDBPath = join(tempRoot, "missing-db", "state.db");

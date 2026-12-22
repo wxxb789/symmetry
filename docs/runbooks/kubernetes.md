@@ -243,48 +243,72 @@ the metric would stay permanently unknown.
   envelope image digest (`sha256:...`) with zero remaining bridge Pods (including terminating ones):
 
   ```sh
-  # 1. Wait for the named Deployment in the explicit release namespace (fails if absent or stalled).
-  kubectl -n "<NAMESPACE>" rollout status "deployment/<DEPLOYMENT_NAME>" --timeout=10m
+  # Execute in an isolated subshell so every command is fail-closed regardless of the caller's
+  # interactive shell options. Only proceed to POST /api/v2/cutover/drain/exit if this block
+  # exits 0 and prints ROLLOUT_VERIFIED_SAFE_TO_EXIT_DRAIN.
+  (
+    set -eu
 
-  # 2. Fail closed unless the named Deployment exists with >=1 ready replica at the current
-  #    generation, every control Pod in the release namespace is Running+Ready (not terminating)
-  #    with containerStatuses[control].imageID matching the exact expected envelope digest,
-  #    observed ready envelope Pods match the Deployment's readyReplicas, and ZERO bridge or
-  #    terminating control Pods remain.
-  EXPECTED_REPLICAS="$(kubectl -n "<NAMESPACE>" get "deployment/<DEPLOYMENT_NAME>" -o json | jq -er '
-    (.spec.replicas // 1) as $want |
-    if $want >= 1 and
-       (.metadata.generation | type == "number") and
-       .status.observedGeneration == .metadata.generation and
-       (.status.updatedReplicas // 0) == $want and
-       (.status.readyReplicas // 0) == $want and
-       (.status.replicas // 0) == $want
-    then $want else empty end
-  ')"
-  test -n "$EXPECTED_REPLICAS"
+    NAMESPACE="<NAMESPACE>"
+    RELEASE="<RELEASE>"
+    DEPLOYMENT_NAME="<DEPLOYMENT_NAME>"
+    EXPECTED_ENVELOPE_DIGEST="<EXPECTED_ENVELOPE_DIGEST>"
 
-  kubectl -n "<NAMESPACE>" get pods \
-    -l "app.kubernetes.io/instance=<RELEASE>,app.kubernetes.io/component=control" -o json \
-    | jq -e --arg digest "<EXPECTED_ENVELOPE_DIGEST>" --argjson expected "$EXPECTED_REPLICAS" '
-      ($digest | test("^sha256:[0-9a-f]{64}$")) and
-      ($expected >= 1) and
-      (.items | length) == $expected and
-      all(.items[];
-        .metadata.deletionTimestamp == null and
-        .status.phase == "Running" and
-        any(.status.conditions[]?; .type == "Ready" and .status == "True") and
-        (([.status.containerStatuses[]? | select(.name == "control")] | length) == 1) and
-        all(.status.containerStatuses[]? | select(.name == "control");
-          .ready == true and
-          (.imageID | type == "string" and endswith("@" + $digest))
+    # 1. Wait for the named Deployment in the explicit release namespace (fails if absent or stalled).
+    kubectl -n "$NAMESPACE" rollout status "deployment/$DEPLOYMENT_NAME" --timeout=10m || exit 1
+
+    # 2. Capture complete Deployment JSON before parsing so any non-zero kubectl exit aborts
+    #    immediately (even after partial JSON). Fail closed unless the named Deployment is bound
+    #    to this Helm release's control selector, has >=1 desired replica at the current
+    #    generation, and all desired replicas are updated and ready.
+    DEPLOYMENT_JSON="$(kubectl -n "$NAMESPACE" get "deployment/$DEPLOYMENT_NAME" -o json)" || exit 1
+    EXPECTED_REPLICAS="$(printf '%s\n' "$DEPLOYMENT_JSON" | jq -er --arg release "$RELEASE" '
+      (.spec.replicas // 1) as $want |
+      if (.spec.selector.matchLabels?["app.kubernetes.io/instance"] == $release) and
+         (.spec.selector.matchLabels?["app.kubernetes.io/component"] == "control") and
+         ($want | type == "number") and $want >= 1 and
+         (.metadata.generation | type == "number") and
+         .status.observedGeneration == .metadata.generation and
+         (.status.updatedReplicas // 0) == $want and
+         (.status.readyReplicas // 0) == $want and
+         (.status.replicas // 0) == $want
+      then $want else empty end
+    ')" || exit 1
+    test -n "$EXPECTED_REPLICAS" || exit 1
+
+    # 3. Capture the complete release-wide control Pod list before parsing so a failed paginated
+    #    kubectl list that emitted partial JSON still aborts before jq. Fail closed unless every
+    #    control Pod in the release is Running+Ready (not terminating) on the exact envelope digest,
+    #    observed Pods equal the Deployment's readyReplicas, and ZERO bridge or terminating Pods remain.
+    PODS_JSON="$(kubectl -n "$NAMESPACE" get pods \
+      -l "app.kubernetes.io/instance=$RELEASE,app.kubernetes.io/component=control" -o json)" || exit 1
+    printf '%s\n' "$PODS_JSON" | jq -e \
+      --arg digest "$EXPECTED_ENVELOPE_DIGEST" \
+      --argjson expected "$EXPECTED_REPLICAS" '
+        ($digest | test("^sha256:[0-9a-f]{64}$")) and
+        ($expected >= 1) and
+        (.items | length) == $expected and
+        all(.items[];
+          .metadata.deletionTimestamp == null and
+          .status.phase == "Running" and
+          any(.status.conditions[]?; .type == "Ready" and .status == "True") and
+          (([.status.containerStatuses[]? | select(.name == "control")] | length) == 1) and
+          all(.status.containerStatuses[]? | select(.name == "control");
+            .ready == true and
+            (.imageID | type == "string" and endswith("@" + $digest))
+          )
         )
-      )
-    ' >/dev/null
+      ' >/dev/null || exit 1
+
+    printf '%s\n' "ROLLOUT_VERIFIED_SAFE_TO_EXIT_DRAIN"
+  )
   ```
 
-  A missing Deployment, zero observed ready envelope replicas, an empty/unknown/mismatched
-  `imageID` digest, or any remaining bridge or terminating control Pod fails closed (`exit != 0`)
-  and blocks calling `POST /api/v2/cutover/drain/exit`.
+  A failed rollout or `kubectl` error (even after partial JSON output), a Deployment selector that
+  does not match `<RELEASE>` + `component=control`, a missing Deployment, zero observed ready
+  envelope replicas, an empty/unknown/mismatched `imageID` digest, or any remaining bridge or
+  terminating control Pod fails closed (`exit != 0`) and never reaches
+  `ROLLOUT_VERIFIED_SAFE_TO_EXIT_DRAIN` / `POST /api/v2/cutover/drain/exit`.
 - **Secret rotation:** rotate the external Secret, then restart pods
   (`kubectl rollout restart deployment -l app.kubernetes.io/instance=<release>`). Cloak
   rotation follows the Compose procedure: keep the retired id/key and assign a new
