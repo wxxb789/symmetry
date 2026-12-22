@@ -239,16 +239,19 @@ the metric would stay permanently unknown.
   Do not use an unqualified label-selected `kubectl rollout status` (which can exit `0` when no
   Deployment matches, and checks Deployment counters while terminating bridge Pods may still serve
   draining traffic) or rely on an ambient kubeconfig context or an unverified standalone Control URL
-  (which can verify a green staging rollout while exiting drain against production). Bind the
-  `helm upgrade`, every `kubectl` check, and the `POST /api/v2/cutover/drain/exit` call to the
-  **same** explicit Kubernetes context (`KUBE_CONTEXT`), namespace (`NAMESPACE`), release
-  (`RELEASE`), named Deployment (`DEPLOYMENT_NAME`, `<fullname>` from `symmetry.fullname`), and
-  expected Control public origin (`CONTROL_ORIGIN`, verified against the target Deployment's
-  `SYMMETRY_PUBLIC_ORIGIN` / `PHX_HOST` env and matching Service selector) before exiting drain:
+  (which can verify a green staging rollout while exiting drain against production, or hit an
+  un-upgraded blue release sharing the same public hostname). Bind the `helm upgrade`, every
+  `kubectl` check, and the drain-status / `POST /api/v2/cutover/drain/exit` calls to the **same**
+  explicit Kubernetes context (`KUBE_CONTEXT`), namespace (`NAMESPACE`), release (`RELEASE`), named
+  Deployment (`DEPLOYMENT_NAME`, `<fullname>` from `symmetry.fullname`), and a direct
+  `kubectl port-forward` tunnel to a single verified ready Pod belonging to the upgraded
+  Deployment's current ReplicaSet revision on `EXPECTED_ENVELOPE_DIGEST` (sending the verified
+  `Host` and `Origin` headers with redirects disabled and rejecting inherited `HELM_KUBE*` /
+  `HELM_NAMESPACE` overrides):
 
   ```sh
   # Execute in an isolated subshell so every command is fail-closed regardless of the caller's
-  # interactive shell options. Every helm, kubectl, and drain-exit API command is pinned to the
+  # interactive shell options. Every helm, kubectl, and direct drain API command is pinned to the
   # same explicit target (KUBE_CONTEXT, NAMESPACE, RELEASE, DEPLOYMENT_NAME, CONTROL_ORIGIN).
   (
     set -eu
@@ -265,16 +268,55 @@ the metric would stay permanently unknown.
     CSRF_TOKEN="<CSRF_TOKEN>"
     SESSION_COOKIE="<SESSION_COOKIE>"
 
-    # 0. Fail closed unless the explicit target context exists in kubeconfig and resolves to a
-    #    concrete cluster entry (never fall back to the ambient current-context).
-    test -n "$KUBE_CONTEXT" || exit 1
+    # 0. Fail closed before any cluster mutation on:
+    #    - any unset, empty, whitespace-only, or unedited <...> placeholder input;
+    #    - any inherited HELM_KUBE* / HELM_NAMESPACE / HELM_DRIVER override (or non-empty
+    #      `--kube-apiserver` / client-identity override) that could redirect Helm to another
+    #      cluster, namespace, TLS trust store, or client identity;
+    #    - any KUBE_CONTEXT that does not resolve to one concrete cluster entry in kubeconfig.
+    for v in \
+      "$KUBE_CONTEXT" "$NAMESPACE" "$RELEASE" "$DEPLOYMENT_NAME" \
+      "$VALUES_FILE" "$ENVELOPE_IMAGE_TAG" "$EXPECTED_ENVELOPE_DIGEST" \
+      "$CONTROL_ORIGIN" "$DRAIN_ID" "$CSRF_TOKEN" "$SESSION_COOKIE"
+    do
+      case "$v" in
+        ""|*"<"*|*">"*) exit 1 ;;
+      esac
+      test -n "$(printf '%s' "$v" | tr -d '[:space:]')" || exit 1
+    done
+    test -f "$VALUES_FILE" || exit 1
+    printf '%s' "$DRAIN_ID" | grep -Eq '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$' || exit 1
+
+    if env | grep -Eq '^(HELM_KUBE[A-Z0-9_]*|HELM_NAMESPACE|HELM_DRIVER)=.+'; then
+      exit 1
+    fi
+    unset HELM_KUBEAPISERVER HELM_KUBECONTEXT HELM_KUBETOKEN \
+      HELM_KUBEASUSER HELM_KUBEASGROUPS HELM_KUBECAFILE \
+      HELM_KUBEINSECURE_SKIP_TLS_VERIFY HELM_KUBETLS_SERVER_NAME \
+      HELM_NAMESPACE HELM_DRIVER
+
+    PF_PID=""
+    PF_DIR=""
+    cleanup() {
+      if [ -n "$PF_PID" ]; then
+        kill "$PF_PID" 2>/dev/null || true
+        wait "$PF_PID" 2>/dev/null || true
+      fi
+      if [ -n "$PF_DIR" ]; then
+        rm -rf "$PF_DIR" 2>/dev/null || true
+      fi
+    }
+    trap 'cleanup' EXIT
+    trap 'cleanup; exit 130' HUP INT TERM
+
     KUBECONFIG_JSON="$(kubectl config view -o json)" || exit 1
-    printf '%s\n' "$KUBECONFIG_JSON" | jq -e --arg ctx "$KUBE_CONTEXT" '
+    RESOLVED_SERVER="$(printf '%s\n' "$KUBECONFIG_JSON" | jq -er --arg ctx "$KUBE_CONTEXT" '
       [.contexts[]? | select(.name == $ctx) | .context.cluster] as $matched |
-      ($matched | length) == 1 and
-      ($matched[0] | type == "string" and length > 0) and
-      any(.clusters[]?; .name == $matched[0] and (.cluster.server | type == "string" and length > 0))
-    ' >/dev/null || exit 1
+      if ($matched | length) == 1 and ($matched[0] | type == "string" and length > 0) then
+        ([.clusters[]? | select(.name == $matched[0] and (.cluster.server | type == "string" and length > 0)) | .cluster.server] | if length == 1 then .[0] else empty end)
+      else empty end
+    ')" || exit 1
+    test -n "$RESOLVED_SERVER" || exit 1
 
     # 1. Verify the pinned cluster/namespace/release already matches CONTROL_ORIGIN BEFORE
     #    upgrading, upgrade that exact release in the pinned context and namespace, and wait for
@@ -285,7 +327,7 @@ the metric would stay permanently unknown.
       --arg release "$RELEASE" \
       --arg origin "$CONTROL_ORIGIN" '
         def env_val($name):
-          ([.spec.template.spec.containers[]? | select(.name == "control") | .env[]? | select(.name == $name) | .value] | first);
+          ([.spec.template.spec.containers[]? | select(.name == "control") | .env[]? | select(.name == $name) | .value] | last);
         ((env_val("SYMMETRY_PUBLIC_ORIGIN") // "") | rtrimstr("/")) as $o |
         (env_val("PHX_HOST") // "") as $h |
         ($origin | test("^https://[^/]+$")) and
@@ -296,7 +338,7 @@ the metric would stay permanently unknown.
 
     helm --kube-context "$KUBE_CONTEXT" --namespace "$NAMESPACE" upgrade "$RELEASE" \
       deploy/helm/symmetry --values "$VALUES_FILE" \
-      --set "image.tag=$ENVELOPE_IMAGE_TAG" --timeout 10m || exit 1
+      --set-string "image.tag=$ENVELOPE_IMAGE_TAG" --timeout 10m || exit 1
     kubectl --context "$KUBE_CONTEXT" -n "$NAMESPACE" rollout status \
       "deployment/$DEPLOYMENT_NAME" --timeout=10m || exit 1
 
@@ -305,22 +347,28 @@ the metric would stay permanently unknown.
     #    - the Deployment is bound to this Helm release's control selector and has >=1 desired
     #      replica at the current generation with all replicas updated and ready;
     #    - the Deployment's control container SYMMETRY_PUBLIC_ORIGIN (or https://PHX_HOST) matches
-    #      CONTROL_ORIGIN verbatim, binding the verified rollout to the drain-exit Control endpoint;
+    #      CONTROL_ORIGIN verbatim and exposes a concrete UID and deployment.kubernetes.io/revision;
     #    - the named Service exists in the same context/namespace with the same release/control
-    #      selector and http port targeting the verified Deployment.
+    #      selector and http port targeting the verified Deployment;
+    #    - exactly one ReplicaSet owned by that Deployment UID matches the current revision with
+    #      all replicas ready.
     DEPLOYMENT_JSON="$(kubectl --context "$KUBE_CONTEXT" -n "$NAMESPACE" get \
       "deployment/$DEPLOYMENT_NAME" -o json)" || exit 1
-    EXPECTED_REPLICAS="$(printf '%s\n' "$DEPLOYMENT_JSON" | jq -er \
+    DEPLOYMENT_META="$(printf '%s\n' "$DEPLOYMENT_JSON" | jq -er \
       --arg release "$RELEASE" \
       --arg origin "$CONTROL_ORIGIN" '
         def env_val($name):
-          ([.spec.template.spec.containers[]? | select(.name == "control") | .env[]? | select(.name == $name) | .value] | first);
+          ([.spec.template.spec.containers[]? | select(.name == "control") | .env[]? | select(.name == $name) | .value] | last);
         ($origin | test("^https://[^/]+$")) as $valid_origin |
         ((env_val("SYMMETRY_PUBLIC_ORIGIN") // "") | rtrimstr("/")) as $dep_origin |
         (env_val("PHX_HOST") // "") as $dep_host |
         (($dep_origin != "" and $dep_origin == $origin) or ($dep_origin == "" and $dep_host != "" and ("https://" + $dep_host) == $origin)) as $origin_bound |
         (.spec.replicas // 1) as $want |
+        (.metadata.uid // "") as $uid |
+        (.metadata.annotations?["deployment.kubernetes.io/revision"] // "") as $rev |
         if $valid_origin and $origin_bound and
+           ($uid | type == "string" and length > 0) and
+           ($rev | test("^[0-9]+$")) and
            (.spec.selector.matchLabels?["app.kubernetes.io/instance"] == $release) and
            (.spec.selector.matchLabels?["app.kubernetes.io/component"] == "control") and
            ($want | type == "number") and $want >= 1 and
@@ -329,9 +377,12 @@ the metric would stay permanently unknown.
            (.status.updatedReplicas // 0) == $want and
            (.status.readyReplicas // 0) == $want and
            (.status.replicas // 0) == $want
-        then $want else empty end
+        then "\($want) \($uid) \($rev)" else empty end
     ')" || exit 1
-    test -n "$EXPECTED_REPLICAS" || exit 1
+    read -r EXPECTED_REPLICAS DEPLOYMENT_UID DEPLOYMENT_REVISION <<EOF
+$DEPLOYMENT_META
+EOF
+    test -n "$EXPECTED_REPLICAS" && test -n "$DEPLOYMENT_UID" && test -n "$DEPLOYMENT_REVISION" || exit 1
 
     SERVICE_JSON="$(kubectl --context "$KUBE_CONTEXT" -n "$NAMESPACE" get \
       "service/$DEPLOYMENT_NAME" -o json)" || exit 1
@@ -341,36 +392,66 @@ the metric would stay permanently unknown.
       any(.spec.ports[]?; .name == "http" and (.targetPort == "http" or .targetPort == 4000))
     ' >/dev/null || exit 1
 
+    RS_JSON="$(kubectl --context "$KUBE_CONTEXT" -n "$NAMESPACE" get replicasets \
+      -l "app.kubernetes.io/instance=$RELEASE,app.kubernetes.io/component=control" -o json)" || exit 1
+    ACTIVE_RS_UID="$(printf '%s\n' "$RS_JSON" | jq -er \
+      --arg dep_uid "$DEPLOYMENT_UID" \
+      --arg rev "$DEPLOYMENT_REVISION" \
+      --argjson expected "$EXPECTED_REPLICAS" '
+        [.items[]? | select(
+          any(.metadata.ownerReferences[]?; .kind == "Deployment" and .controller == true and .uid == $dep_uid) and
+          (.metadata.annotations?["deployment.kubernetes.io/revision"] == $rev) and
+          (.metadata.deletionTimestamp == null) and
+          (.status.replicas // 0) == $expected and
+          (.status.readyReplicas // 0) == $expected
+        ) | .metadata.uid] as $uids |
+        if ($uids | length) == 1 and ($uids[0] | type == "string" and length > 0) then $uids[0] else empty end
+    ')" || exit 1
+    test -n "$ACTIVE_RS_UID" || exit 1
+
     # 3. Capture the complete release-wide control Pod list in the pinned context/namespace before
     #    parsing so a failed paginated kubectl list that emitted partial JSON still aborts before jq.
-    #    Fail closed unless every control Pod in the release is Running+Ready (not terminating) on
-    #    the exact envelope digest, observed Pods equal the Deployment's readyReplicas, and ZERO
-    #    bridge or terminating Pods remain.
+    #    Fail closed unless EVERY control Pod in the release is owned by the verified active
+    #    ReplicaSet, is Running+Ready (not terminating) on the exact envelope digest, observed Pods
+    #    equal the Deployment's readyReplicas, and ZERO bridge or terminating Pods remain.
     PODS_JSON="$(kubectl --context "$KUBE_CONTEXT" -n "$NAMESPACE" get pods \
       -l "app.kubernetes.io/instance=$RELEASE,app.kubernetes.io/component=control" -o json)" || exit 1
-    printf '%s\n' "$PODS_JSON" | jq -e \
+    TARGET_POD_META="$(printf '%s\n' "$PODS_JSON" | jq -er \
       --arg digest "$EXPECTED_ENVELOPE_DIGEST" \
+      --arg rs_uid "$ACTIVE_RS_UID" \
       --argjson expected "$EXPECTED_REPLICAS" '
-        ($digest | test("^sha256:[0-9a-f]{64}$")) and
-        ($expected >= 1) and
-        (.items | length) == $expected and
-        all(.items[];
-          .metadata.deletionTimestamp == null and
-          .status.phase == "Running" and
-          any(.status.conditions[]?; .type == "Ready" and .status == "True") and
-          (([.status.containerStatuses[]? | select(.name == "control")] | length) == 1) and
-          all(.status.containerStatuses[]? | select(.name == "control");
-            .ready == true and
-            (.imageID | type == "string" and endswith("@" + $digest))
-          )
-        )
-      ' >/dev/null || exit 1
+        if ($digest | test("^sha256:[0-9a-f]{64}$")) and
+           ($expected >= 1) and
+           (.items | length) == $expected and
+           all(.items[];
+             .metadata.deletionTimestamp == null and
+             (.metadata.uid | type == "string" and length > 0) and
+             any(.metadata.ownerReferences[]?; .kind == "ReplicaSet" and .controller == true and .uid == $rs_uid) and
+             .status.phase == "Running" and
+             any(.status.conditions[]?; .type == "Ready" and .status == "True") and
+             (([.status.containerStatuses[]? | select(.name == "control")] | length) == 1) and
+             all(.status.containerStatuses[]? | select(.name == "control");
+               .ready == true and
+               (.imageID | type == "string" and endswith("@" + $digest))
+             )
+           )
+        then ([.items[] | {name: .metadata.name, uid: .metadata.uid}] | sort_by(.name) | first | "\(.name) \(.uid)")
+        else empty end
+    ')" || exit 1
+    read -r TARGET_POD TARGET_POD_UID <<EOF
+$TARGET_POD_META
+EOF
+    test -n "$TARGET_POD" && test -n "$TARGET_POD_UID" || exit 1
 
-    # 4. Derive the drain-exit endpoint directly from the verified Deployment's Control origin
-    #    (not an unverified standalone URL), confirm DRAIN_ID is still active, and exit drain.
+    # 4. Bind both drain-status and drain-exit calls directly to the single verified upgraded Pod
+    #    via `kubectl port-forward` (never through public DNS/Ingress, eliminating blue/green
+    #    split-brain even when two releases advertise the same hostname). Preserve Control's exact
+    #    Host, Origin, __Host-sym_sess cookie, CSRF, and protocol-version checks; disallow
+    #    redirects and non-200 HTTP codes; and require the exit response JSON to confirm
+    #    `state == "inactive"` for the exact `DRAIN_ID` before reporting success.
     VERIFIED_ORIGIN="$(printf '%s\n' "$DEPLOYMENT_JSON" | jq -er '
       def env_val($name):
-        ([.spec.template.spec.containers[]? | select(.name == "control") | .env[]? | select(.name == $name) | .value] | first);
+        ([.spec.template.spec.containers[]? | select(.name == "control") | .env[]? | select(.name == $name) | .value] | last);
       ((env_val("SYMMETRY_PUBLIC_ORIGIN") // "") | rtrimstr("/")) as $o |
       (env_val("PHX_HOST") // "") as $h |
       if $o != "" then (if ($o | test("^https://[^/]+$")) then $o else empty end)
@@ -378,32 +459,125 @@ the metric would stay permanently unknown.
       else empty end
     ')" || exit 1
     test "$VERIFIED_ORIGIN" = "$CONTROL_ORIGIN" || exit 1
+    VERIFIED_HOST="${VERIFIED_ORIGIN#https://}"
+    test -n "$VERIFIED_HOST" || exit 1
+    POD_HTTP_PORT="$(printf '%s\n' "$DEPLOYMENT_JSON" | jq -er '
+      [.spec.template.spec.containers[]? | select(.name == "control") | .ports[]? | select(.name == "http") | .containerPort] as $ports |
+      if ($ports | length) == 1 and ($ports[0] | type == "number") and $ports[0] >= 1 and $ports[0] <= 65535
+      then $ports[0] else empty end
+    ')" || exit 1
+    test -n "$POD_HTTP_PORT" || exit 1
 
-    STATUS_JSON="$(curl -fsS "${VERIFIED_ORIGIN}/api/v2/cutover/drain" \
-      -H "x-symmetry-protocol-version: 2.1.0" \
-      -b "__Host-sym_sess=${SESSION_COOKIE}")" || exit 1
-    printf '%s\n' "$STATUS_JSON" | jq -e --arg drain_id "$DRAIN_ID" '
+    PF_DIR="$(umask 077 && mktemp -d)" || exit 1
+    PF_LOG="$PF_DIR/port-forward.log"
+    STATUS_BODY="$PF_DIR/status.json"
+    EXIT_BODY="$PF_DIR/exit.json"
+    : >"$PF_LOG" || exit 1
+    kubectl --context "$KUBE_CONTEXT" -n "$NAMESPACE" port-forward \
+      --address 127.0.0.1 "pod/$TARGET_POD" ":${POD_HTTP_PORT}" >"$PF_LOG" 2>&1 &
+    PF_PID=$!
+
+    LOCAL_PORT=""
+    i=0
+    while [ "$i" -lt 100 ]; do
+      if ! kill -0 "$PF_PID" 2>/dev/null; then
+        exit 1
+      fi
+      LOCAL_PORT="$(tr -d '\r' <"$PF_LOG" | sed -n "s/^Forwarding from 127\\.0\\.0\\.1:\\([0-9][0-9]*\\) -> ${POD_HTTP_PORT}\$/\\1/p" | head -n 1 || true)"
+      if [ -n "$LOCAL_PORT" ]; then
+        break
+      fi
+      i=$((i + 1))
+      sleep 0.1
+    done
+    test -n "$LOCAL_PORT" || exit 1
+
+    # Re-verify the exact target Pod is still owned by ACTIVE_RS_UID, not terminating, Ready, and
+    # running EXPECTED_ENVELOPE_DIGEST (and keep secrets off process argv via a mode-0600 curl
+    # config file inside PF_DIR) before sending any drain call through the tunnel.
+    TARGET_POD_JSON="$(kubectl --context "$KUBE_CONTEXT" -n "$NAMESPACE" get \
+      "pod/$TARGET_POD" -o json)" || exit 1
+    printf '%s\n' "$TARGET_POD_JSON" | jq -e \
+      --arg digest "$EXPECTED_ENVELOPE_DIGEST" \
+      --arg rs_uid "$ACTIVE_RS_UID" \
+      --arg pod_uid "$TARGET_POD_UID" '
+        .metadata.uid == $pod_uid and
+        .metadata.deletionTimestamp == null and
+        any(.metadata.ownerReferences[]?; .kind == "ReplicaSet" and .controller == true and .uid == $rs_uid) and
+        .status.phase == "Running" and
+        any(.status.conditions[]?; .type == "Ready" and .status == "True") and
+        (([.status.containerStatuses[]? | select(.name == "control")] | length) == 1) and
+        all(.status.containerStatuses[]? | select(.name == "control");
+          .ready == true and
+          (.imageID | type == "string" and endswith("@" + $digest))
+        )
+      ' >/dev/null || exit 1
+    CURL_AUTH_CFG="$PF_DIR/curl-auth.cfg"
+    (umask 077 && jq -nr --arg cookie "$SESSION_COOKIE" --arg csrf "$CSRF_TOKEN" '
+      "header = " + ("cookie: __Host-sym_sess=" + $cookie | tojson),
+      "header = " + ("x-symmetry-csrf: " + $csrf | tojson)
+    ' >"$CURL_AUTH_CFG") || exit 1
+
+    STATUS_CODE="$(curl -sS --max-redirs 0 --noproxy 127.0.0.1 \
+      -o "$STATUS_BODY" -w '%{http_code}' \
+      -K "$CURL_AUTH_CFG" \
+      "http://127.0.0.1:${LOCAL_PORT}/api/v2/cutover/drain" \
+      -H "host: ${VERIFIED_HOST}" \
+      -H "x-symmetry-protocol-version: 2.1.0")" || exit 1
+    test "$STATUS_CODE" = "200" || exit 1
+    jq -e --arg drain_id "$DRAIN_ID" '
       (.state == "draining") and (.drain_id == $drain_id)
-    ' >/dev/null || exit 1
+    ' "$STATUS_BODY" >/dev/null || exit 1
 
-    curl -fsS -X POST "${VERIFIED_ORIGIN}/api/v2/cutover/drain/exit" \
+    # Confirm the port-forward process is still alive right before the mutating drain-exit call.
+    kill -0 "$PF_PID" 2>/dev/null || exit 1
+    TARGET_POD_PRE_EXIT_JSON="$(kubectl --context "$KUBE_CONTEXT" -n "$NAMESPACE" get \
+      "pod/$TARGET_POD" -o json)" || exit 1
+    printf '%s\n' "$TARGET_POD_PRE_EXIT_JSON" | jq -e \
+      --arg digest "$EXPECTED_ENVELOPE_DIGEST" \
+      --arg rs_uid "$ACTIVE_RS_UID" \
+      --arg pod_uid "$TARGET_POD_UID" '
+        .metadata.uid == $pod_uid and
+        .metadata.deletionTimestamp == null and
+        any(.metadata.ownerReferences[]?; .kind == "ReplicaSet" and .controller == true and .uid == $rs_uid) and
+        .status.phase == "Running" and
+        any(.status.conditions[]?; .type == "Ready" and .status == "True") and
+        (([.status.containerStatuses[]? | select(.name == "control")] | length) == 1) and
+        all(.status.containerStatuses[]? | select(.name == "control");
+          .ready == true and
+          (.imageID | type == "string" and endswith("@" + $digest))
+        )
+      ' >/dev/null || exit 1
+
+    EXIT_PAYLOAD="$(jq -nc --arg drain_id "$DRAIN_ID" '{drain_id: $drain_id}')" || exit 1
+    EXIT_CODE="$(curl -sS --max-redirs 0 --noproxy 127.0.0.1 \
+      -o "$EXIT_BODY" -w '%{http_code}' \
+      -K "$CURL_AUTH_CFG" \
+      -X POST "http://127.0.0.1:${LOCAL_PORT}/api/v2/cutover/drain/exit" \
+      -H "host: ${VERIFIED_HOST}" \
       -H "x-symmetry-protocol-version: 2.1.0" \
       -H "origin: ${VERIFIED_ORIGIN}" \
-      -H "x-symmetry-csrf: ${CSRF_TOKEN}" \
-      -b "__Host-sym_sess=${SESSION_COOKIE}" \
       -H "content-type: application/json" \
-      -d "{\"drain_id\":\"${DRAIN_ID}\"}" >/dev/null || exit 1
+      -d "$EXIT_PAYLOAD")" || exit 1
+    test "$EXIT_CODE" = "200" || exit 1
+    jq -e --arg drain_id "$DRAIN_ID" '
+      (.state == "inactive") and (.drain_id == $drain_id)
+    ' "$EXIT_BODY" >/dev/null || exit 1
 
     printf '%s\n' "ROLLOUT_VERIFIED_AND_DRAIN_EXITED"
   )
   ```
 
-  An absent/unresolved `KUBE_CONTEXT`, a failed `helm` or `kubectl` command (even after partial
-  JSON output), a Deployment or Service selector mismatch, a `CONTROL_ORIGIN` mismatch against the
-  verified Deployment's `SYMMETRY_PUBLIC_ORIGIN`/`PHX_HOST`, a `DRAIN_ID` mismatch on the target
-  Control endpoint, a missing Deployment/Service, zero observed ready envelope replicas, an
-  empty/unknown/mismatched `imageID` digest, or any remaining bridge or terminating control Pod
-  fails closed (`exit != 0`) and never calls `POST /api/v2/cutover/drain/exit`.
+  Any unset, empty, or unedited `<...>` placeholder input, any inherited `HELM_KUBE*` or
+  `HELM_NAMESPACE` override, an absent/unresolved `KUBE_CONTEXT`, a failed `helm` or `kubectl`
+  command (even after partial JSON output), a Deployment/Service/ReplicaSet ownership or selector
+  mismatch, a `CONTROL_ORIGIN` mismatch against the verified Deployment's
+  `SYMMETRY_PUBLIC_ORIGIN`/`PHX_HOST`, a `DRAIN_ID` mismatch or non-`200` / redirect / malformed
+  response from the directly port-forwarded upgraded Control Pod, a missing Deployment/Service/Pod,
+  zero observed ready envelope replicas, an empty/unknown/mismatched `imageID` digest, or any
+  remaining bridge or terminating control Pod fails closed (`exit != 0`), cleans up the
+  `kubectl port-forward` process and temporary directory, and never prints
+  `ROLLOUT_VERIFIED_AND_DRAIN_EXITED`.
 - **Secret rotation:** rotate the external Secret, then restart pods
   (`kubectl rollout restart deployment -l app.kubernetes.io/instance=<release>`). Cloak
   rotation follows the Compose procedure: keep the retired id/key and assign a new
