@@ -355,7 +355,7 @@ module run_authority {
     }
   }
 
-  action admit_reader_for(runId: str): bool = admit_reader_at(runId, clock, currentEpoch.get(instanceOf(runId)))
+  action admit_reader_for(runId: str): bool = all { ReadonlyRuns.contains(runId), admit_reader_at(runId, clock, currentEpoch.get(instanceOf(runId))) }
 
   action admit_reader_at(runId: str, admittedAt: int, epoch: int): bool = {
     val before = runs.get(runId)

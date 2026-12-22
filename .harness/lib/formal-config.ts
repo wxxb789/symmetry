@@ -339,7 +339,7 @@ function parseStringSet(specText: string, name: string): string[] {
   return [...match[1].matchAll(/"([^"]*)"/g)].map((m) => m[1] ?? "");
 }
 
-function parseIntSet(specText: string, name: string): number[] {
+export function parseIntSet(specText: string, name: string): number[] {
   const match = new RegExp(`pure val ${name}: Set\\[int\\] = Set\\(([^)]*)\\)`).exec(specText);
   if (!match || match[1] === undefined) return [];
   return [...match[1].matchAll(/-?\d+/g)].map((m) => Number(m[0]));
@@ -404,19 +404,6 @@ export function auditBounds(specText: string, bounds: FormalBounds): string[] {
   if (!clockTicks.includes(bounds.MaxClock)) {
     problems.push("bound_invalid:ClockTicks_missing_MaxClock");
   }
-  const nextClockMatch = /pure def nextClockTick\s*\([^)]*\)\s*:\s*int\s*=\s*([^\n]+(?:\n[ \t]+[^\n]+)*)/.exec(specText);
-  const nextClockBody = nextClockMatch?.[1] ?? "";
-  if (!nextClockMatch) {
-    problems.push("bound_invalid:nextClockTick_missing");
-  } else if (!/\bClockTicks\b/.test(nextClockBody)) {
-    problems.push("bound_invalid:nextClockTick_not_derived_from_ClockTicks");
-  } else if (/\bif\s*\(\s*now\s*</.test(nextClockBody)) {
-    problems.push("bound_invalid:nextClockTick_hardcoded");
-  }
-  if (!/action advance_clock\b[^\n]*\bnextClockTick\s*\(\s*clock\s*\)/.test(specText) &&
-      !/action advance_clock\s*:\s*bool\s*=\s*\{\s*advance_clock_for\s*\(\s*nextClockTick\s*\(\s*clock\s*\)\s*\)\s*\}/.test(specText)) {
-    problems.push("bound_invalid:advance_clock_not_using_nextClockTick");
-  }
   const admissionTicks = parseIntSet(specText, "AdmissionTicks");
   if (
     admissionTicks.length !== 2 ||
@@ -463,11 +450,11 @@ export function auditBounds(specText: string, bounds: FormalBounds): string[] {
     const switchIds = parseStringSet(specText, "SwitchIds");
     if (worktrees.length < 1) problems.push("bound_too_small:Worktrees");
     if (writerRuns.length < 2) problems.push("bound_too_small:WriterRuns");
-    if (readonlyRuns.length < 1) problems.push("bound_invalid:ReadonlyRuns");
+    if (readonlyRuns.length < 2) problems.push("bound_too_small:ReadonlyRuns");
     if (switchIds.length < 2) problems.push("bound_too_small:SwitchIds");
     if (!worktrees.includes("wt1")) problems.push("bound_invalid:Worktrees");
     if (!writerRuns.includes("r1") || !writerRuns.includes("r2")) problems.push("bound_invalid:WriterRuns");
-    if (!readonlyRuns.includes("r3")) problems.push("bound_invalid:ReadonlyRuns");
+    if (!readonlyRuns.includes("r3") || !readonlyRuns.includes("r5")) problems.push("bound_invalid:ReadonlyRuns");
     if (!switchIds.includes("s1") || !switchIds.includes("s2")) problems.push("bound_invalid:SwitchIds");
     if (!messageKinds.includes("stop_proof")) problems.push("bound_invalid:MessageKinds_stop_proof");
     for (const action of [

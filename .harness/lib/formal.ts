@@ -1,7 +1,7 @@
 import { copyFileSync, existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import path from "node:path";
-import { auditMutantSource, extractInvariants } from "./formal-config.ts";
+import { auditMutantSource, extractInvariants, parseIntSet } from "./formal-config.ts";
 import type { FormalConfig, FormalConfiguration, MutantConfig, WitnessConfig } from "./formal-config.ts";
 import { canonicalizeItf, detectHostPathReasons, firstStateWithCode, hasVolatileMetadata, parseItfDocument } from "./formal-trace.ts";
 import { MissingToolError, TimeoutError } from "./process.ts";
@@ -324,6 +324,96 @@ export async function runQuintTests(
       };
     }
     return { ok: true, reason: "", detail: specRel };
+  } finally {
+    cleanupWorkDir(dir);
+  }
+}
+
+export async function verifyExecutableClockSchedule(
+  context: HarnessContext,
+  root: string,
+  specRel: string,
+): Promise<{ ok: boolean; reason: string; detail: string }> {
+  const specPath = path.join(root, specRel);
+  const source = readFileSync(specPath, "utf8");
+  const moduleMatch = /^\s*module\s+([A-Za-z_][A-Za-z0-9_]*)\s*\{/m.exec(source);
+  if (!moduleMatch || !moduleMatch[1]) {
+    return { ok: false, reason: "clock_schedule_invalid", detail: `module name not found in ${specRel}` };
+  }
+  const moduleName = moduleMatch[1];
+  const declaredTicks = [...new Set(parseIntSet(source, "ClockTicks"))].sort((a, b) => a - b);
+  if (declaredTicks.length === 0) {
+    return { ok: false, reason: "bound_invalid:ClockTicks", detail: `${specRel} declares no ClockTicks` };
+  }
+  const stepMatch = /\baction\s+step\s*:\s*bool\s*=\s*any\s*\{([\s\S]*?)\n\s*\}/.exec(source);
+  const stepBodyNoComments = (stepMatch?.[1] ?? "").replace(/\/\/[^\n]*/g, "");
+  if (!/\badvance_clock\b/.test(stepBodyNoComments)) {
+    return { ok: false, reason: "clock_schedule_mismatch", detail: `${specRel}: step does not invoke advance_clock` };
+  }
+  const strippedSource = source.replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/[^\n]*/g, "");
+  const advanceClockMatch = /\baction\s+advance_clock\s*:\s*bool\s*=\s*(\{[\s\S]*?\n\s*\}|[^\n]+)/.exec(strippedSource);
+  const advanceClockBody = advanceClockMatch?.[1] ?? "";
+  if (!advanceClockMatch || !/\bnextClockTick\s*\(\s*clock\s*\)/.test(advanceClockBody)) {
+    return { ok: false, reason: "clock_schedule_mismatch", detail: `${specRel}: advance_clock does not call nextClockTick(clock)` };
+  }
+  const dir = tempWorkDir("clock");
+  try {
+    const sourceDir = path.dirname(specPath);
+    for (const entry of readdirSync(sourceDir)) {
+      if (entry.endsWith(".qnt")) copyFileSync(path.join(sourceDir, entry), path.join(dir, entry));
+    }
+    const steps: string[] = ["init", "all { assert(clock == 0), hold }"];
+    for (const tick of declaredTicks) {
+      steps.push("advance_clock");
+      steps.push(`all { assert(clock == ${String(tick)}), hold }`);
+    }
+    const maxTick = declaredTicks[declaredTicks.length - 1] ?? 0;
+    const nextAssertions = [
+      `assert(nextClockTick(0) == ${String(declaredTicks[0])})`,
+      ...declaredTicks.slice(0, -1).map((tick, index) => `assert(nextClockTick(${String(tick)}) == ${String(declaredTicks[index + 1])})`),
+      `assert(nextClockTick(${String(maxTick)}) == ${String(maxTick)})`,
+    ];
+    const runExpr = [
+      ...steps,
+      `all {\n        ${nextAssertions.join(",\n        ")},\n        hold,\n      }`,
+    ];
+    const probePath = path.join(dir, "__clock_probe.qnt");
+    const probeSource = [
+      `module __clock_probe {`,
+      `  import ${moduleName}.* from "./${path.basename(specRel, ".qnt")}"`,
+      ``,
+      `  run executableClockScheduleTest = {`,
+      `    ${runExpr[0]}`,
+      ...runExpr.slice(1).map((expr) => `      .then(${expr})`),
+      `  }`,
+      ``,
+      `  run executableClockStopsAtMaxTest = {`,
+      `    ${steps[0]}`,
+      ...steps.slice(1).map((expr) => `      .then(${expr})`),
+      `      .then(advance_clock)`,
+      `      .fail()`,
+      `  }`,
+      `}`,
+      ``,
+    ].join("\n");
+    writeFileSync(probePath, probeSource);
+    const result = await runQuint(
+      context,
+      ["test", probePath, "--main=__clock_probe", "--match=executableClock"],
+      { cwd: dir, timeoutMs: 180000, maxOutputBytes: 2_000_000 },
+    );
+    if (result.code !== 0) {
+      return {
+        ok: false,
+        reason: "clock_schedule_mismatch",
+        detail: `${specRel}: ${firstLine(result.stderr || result.stdout)}`,
+      };
+    }
+    return {
+      ok: true,
+      reason: "",
+      detail: `${specRel} advance_clock=0->${declaredTicks.join("->")}`,
+    };
   } finally {
     cleanupWorkDir(dir);
   }

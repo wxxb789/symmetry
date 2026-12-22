@@ -588,7 +588,7 @@ post-cutover fallback accepting unauthenticated bare stop receipts.
 
 Authoritative source references:
 - Control durable drain and inventory: `control/lib/symmetry_control/cutover.ex:58` (`enter_drain/2`), `control/lib/symmetry_control/cutover/inventory.ex:27` (`build/2`), `control/lib/symmetry_control_web/controllers/cutover_controller.ex:18` (`inventory/2`)
-- Authenticated `{run_id, fence, stop_proof}` envelope write path (and post-cutover bare-receipt rejection): `control/lib/symmetry_control/worktrees/writer_lock.ex:367` (`release!/3`)
+- Authenticated `{run_id, fence, stop_proof}` envelope write path (and post-cutover bare-receipt rejection): `control/lib/symmetry_control/worktrees/writer_lock.ex:366` (`release!/3`)
 - Daemon read-only WAL-aware attestation and fail-closed fleet gate: `daemon/internal/cutover/attest.go:136` (`Attest`), `daemon/internal/cutover/gate.go:103` (`EvaluateGate`), `daemon/cmd/symmetryd/cutover.go:28` (`runCutover`)
 - Daemon `AdoptEnrollmentScope` reset behavior during `recover`: `daemon/internal/state/harness.go:299` (`AdoptEnrollmentScope`), `daemon/cmd/symmetryd/runtime.go:91` (`openRuntimeAt`)
 
@@ -609,10 +609,20 @@ Authoritative source references:
 - **Kubernetes / Helm deployments — exclusive PostgreSQL database hard stop:** if Control runs on
   Kubernetes (Helm), you **must** also complete the single-installation, auditable exclusive
   PostgreSQL database ownership proof, operational change freeze, and portable digest rollout checks
-  in [`kubernetes.md` Operations](kubernetes.md#operations) **before** upgrading or exiting drain in
-  Step 4. Multi-release, blue/green, shadow, or cross-cluster Control installations sharing one
-  PostgreSQL database are out of scope — **if exclusive database ownership cannot be proven, keep
-  drain enabled and do not call `POST /api/v2/cutover/drain/exit`.**
+  in [`kubernetes.md` Operations](kubernetes.md#operations) instead of running the Compose Step 4
+  upgrade/exit instructions below. Multi-release, blue/green, shadow, or cross-cluster Control
+  installations sharing one PostgreSQL database are out of scope — **if exclusive database ownership
+  cannot be proven, keep drain enabled and do not call `POST /api/v2/cutover/drain/exit`.**
+- **Homogeneous enrolled Control URL prerequisite (verify before stopping the fleet):**
+  `symmetryd cutover gate --prior-verdict` requires a single `--control "<ENROLLED_CONTROL_URL>"`
+  flag and rejects any attestation whose normalized `enrollment.control_url` differs
+  (`control_url_mismatch`, `daemon/internal/cutover/gate.go:235`). Before stopping daemons in Step 2,
+  verify read-only across every host in `/tmp/cutover-inventory.json` (via `symmetryd status` or
+  read-only SQLite inspection of `enrollment.control_url`) that **every** daemon in the fleet shares
+  one exact normalized `<ENROLLED_CONTROL_URL>` (typically `<CONTROL_ORIGIN>`). If hosts are enrolled
+  under mixed URL aliases, **stop and hold cutover** until the fleet is standardized onto one
+  enrolled Control URL (or explicitly remediated) — mixed-alias fleets cannot pass the fail-closed
+  `--prior-verdict` gate.
 
 #### Step 1 — Upgrade Control to the compatibility bridge and enter durable drain
 
@@ -658,7 +668,8 @@ For **every** instance listed in `/tmp/cutover-inventory.json`:
    present).
 2. **Before running `symmetryd recover`**, inspect `state.db` in strict read-only mode (including any
    committed-but-uncheckpointed SQLite WAL frames) using the bridge `symmetryd` binary (pass each
-   daemon's actual enrolled Control URL as `<ENROLLED_CONTROL_URL>`, normally `<CONTROL_ORIGIN>`):
+   host the single fleet-wide normalized `<ENROLLED_CONTROL_URL>` verified in the prerequisite above,
+   normally `<CONTROL_ORIGIN>`; any mismatch fails closed with `control_url_mismatch`):
 
    ```sh
    symmetryd cutover attest --drain-id <DRAIN_ID> --control "<ENROLLED_CONTROL_URL>" --state <STATE_DB>
@@ -753,16 +764,17 @@ For **every** instance listed in `/tmp/cutover-inventory.json`:
 
 #### Step 4 — Upgrade Control to the envelope-format release and exit drain
 
-1. Back up PostgreSQL 18, deploy the envelope-format Control release (Goal `0033c`), and wait until
+*(Kubernetes / Helm deployments: **stop here** and execute Steps 1–4 of
+[`kubernetes.md` Operations](kubernetes.md#operations) as the sole procedure that upgrades Control,
+verifies exclusive PostgreSQL ownership and portable image digests under change freeze, authorizes
+and sends `POST /api/v2/cutover/drain/exit`, and completes mandatory exit readback. Do **not** run
+the Compose sub-steps 1–2 below for Helm releases; if exclusive database ownership cannot be proven
+or any check drifts, **keep drain enabled and do not exit drain.**)*
+
+1. *(Compose deployments)* Back up PostgreSQL 18, deploy the envelope-format Control release (Goal `0033c`), and wait until
    the rollout has completed with **every** serving Control replica confirmed on the envelope-format
    image and passing `/healthz` (leaving drain active until zero bridge replicas remain serving).
-   - **Kubernetes / Helm hard stop before exiting drain:** do **not** run the drain-exit `POST`
-     below until you have completed all four steps of the single-installation, auditable exclusive
-     PostgreSQL database ownership, change-freeze, and portable digest rollout checklist in
-     [`kubernetes.md` Operations](kubernetes.md#operations). If exclusive database ownership cannot
-     be proven, or if Deployment revision / serving Pods / database sessions drifted before exit,
-     **keep drain enabled and do not exit drain.**
-2. Keep `symmetryd serve` stopped on every host through drain exit. Immediately after the rollout
+2. *(Compose deployments)* Keep `symmetryd serve` stopped on every host through drain exit readback. Immediately after the rollout
    completes (and before un-draining), re-run the live Step 3 `symmetryd cutover gate --prior-verdict ...`
    check with fresh attestations to prove no host restarted or mutated during the upgrade, then exit
    the recorded drain epoch using the exact configured `SYMMETRY_PUBLIC_ORIGIN` (`<CONTROL_ORIGIN>`,
@@ -780,10 +792,10 @@ For **every** instance listed in `/tmp/cutover-inventory.json`:
      -d '{"drain_id":"<DRAIN_ID>"}'
    ```
 
-   Verify `HTTP_STATUS:200` with JSON confirming `"state":"inactive"` and `"drain_id":"<DRAIN_ID>"`.
-   If the status is anything other than `200`, or the request timed out, redirected, or returned
-   malformed JSON, immediately read back the authoritative drain state before assuming drain stayed
-   active or restarting daemons:
+   Verify `HTTP_STATUS:200` with JSON confirming `"state":"inactive"` and `"drain_id":"<DRAIN_ID>"`
+   (treat any non-`200`, timeout, redirect, or malformed JSON as **unknown**). Then — **even after
+   HTTP `200` on the `POST`** — perform an authenticated readback and confirm `HTTP_STATUS:200` with
+   `"state":"inactive"` and the exact `"drain_id":"<DRAIN_ID>"` before restarting daemons:
 
    ```sh
    curl -sS --max-redirs 0 -w '\nHTTP_STATUS:%{http_code}\n' \

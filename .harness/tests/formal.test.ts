@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { test } from "bun:test";
@@ -17,6 +18,8 @@ import {
   auditTraceText,
   parseTlcSeconds,
   quintRunNamesViolation,
+  runWitnessCandidate,
+  verifyExecutableClockSchedule,
 } from "../lib/formal.ts";
 import { runFixtureCase } from "../lib/formal-fixtures.ts";
 import { canonicalizeItf, detectHostPathReasons, hasVolatileMetadata } from "../lib/formal-trace.ts";
@@ -229,7 +232,7 @@ test("mutant limit audit rejects limits below the unmutated TLC baseline", () =>
   assert.match(below[0]?.detail ?? "", /mutant limit=8s baseline=9s/);
 });
 
-test("composed bounds and ClockTicks/nextClockTick consistency fail closed on negative fixtures", () => {
+test("composed bounds, ReadonlyRuns>=2, and executable clock schedule fail closed on negative fixtures", async () => {
   const config = loadFormalConfig(ROOT);
   const [fence, authority] = config.configurations;
   assert.ok(fence && authority);
@@ -259,18 +262,12 @@ test("composed bounds and ClockTicks/nextClockTick consistency fail closed on ne
   }
   assert.ok(omittedAllProblems.includes("bound_too_small:WriterRuns"));
 
-  // Hard-coded nextClockTick divorced from ClockTicks must be rejected on both specs.
-  const hardcodedAuthorityClock = authoritySpec.replace(
-    "pure def nextClockTick(now: int): int = nextClockTickFrom(ClockTicks, MaxClock, now)",
-    "pure def nextClockTick(now: int): int = if (now < 10) 10 else 30",
-  );
-  assert.ok(auditBounds(hardcodedAuthorityClock, authority.bounds).includes("bound_invalid:nextClockTick_not_derived_from_ClockTicks"));
-
-  const hardcodedFenceClock = fenceSpec.replace(
-    /pure def nextClockTick\(now: int\): int = \{[\s\S]*?\n  \}/,
-    "pure def nextClockTick(now: int): int = if (now < 10) 10 else 30",
-  );
-  assert.ok(auditBounds(hardcodedFenceClock, fence.bounds).includes("bound_invalid:nextClockTick_not_derived_from_ClockTicks"));
+  // Reducing ReadonlyRuns to a single reader ("r3") must fail both bounds audit and the contention witness.
+  const oneReaderSpec = authoritySpec.replace('Set("r3", "r5")', 'Set("r3")');
+  const oneReaderBounds = { ...authority.bounds, ReadonlyRuns: 1 };
+  const oneReaderProblems = auditBounds(oneReaderSpec, oneReaderBounds);
+  assert.ok(oneReaderProblems.includes("bound_too_small:ReadonlyRuns"), `expected bound_too_small:ReadonlyRuns, got ${oneReaderProblems.join(",")}`);
+  assert.ok(oneReaderProblems.includes("bound_invalid:ReadonlyRuns"), `expected bound_invalid:ReadonlyRuns, got ${oneReaderProblems.join(",")}`);
 
   // Out-of-range ClockTicks (> MaxClock) must be rejected.
   const outOfRangeClockTicks = authoritySpec.replace(
@@ -278,4 +275,61 @@ test("composed bounds and ClockTicks/nextClockTick consistency fail closed on ne
     "Set(10, 11, 18, 19, 21, 22, 29, 30, 35)",
   );
   assert.ok(auditBounds(outOfRangeClockTicks, authority.bounds).includes("bound_invalid:ClockTicks_out_of_range"));
-});
+
+  // Executable clock schedule + witness domain checks against the real Quint evaluator.
+  const context = makeContext(ROOT);
+  const posFence = await verifyExecutableClockSchedule(context, ROOT, path.posix.join("specs/quint", fence.safetySpec));
+  assert.equal(posFence.ok, true, posFence.detail);
+  const posAuthority = await verifyExecutableClockSchedule(context, ROOT, path.posix.join("specs/quint", authority.safetySpec));
+  assert.equal(posAuthority.ok, true, posAuthority.detail);
+
+  const scratch = mkdtempSync(path.join(tmpdir(), "symmetry-formal-neg-"));
+  try {
+    cpSync(path.join(ROOT, "specs/quint"), path.join(scratch, "specs/quint"), { recursive: true });
+    const scratchAuth = path.join(scratch, "specs/quint/run_authority.qnt");
+
+    // Must reject nextClockTick that keeps a ClockTicks reference but skips required tick 21.
+    writeFileSync(
+      scratchAuth,
+      authoritySpec.replace("nextClockTickFrom(ClockTicks, MaxClock, now)", "nextClockTickFrom(ClockTicks.exclude(Set(21)), MaxClock, now)"),
+    );
+    const skippedTick = await verifyExecutableClockSchedule(context, scratch, "specs/quint/run_authority.qnt");
+    assert.equal(skippedTick.ok, false);
+    assert.equal(skippedTick.reason, "clock_schedule_mismatch");
+
+    // Must reject advance_clock jumping to MaxClock with nextClockTick(clock) only in a comment.
+    writeFileSync(
+      scratchAuth,
+      authoritySpec.replace(
+        "action advance_clock: bool = advance_clock_for(nextClockTick(clock))",
+        "action advance_clock: bool = advance_clock_for(MaxClock) // nextClockTick(clock)",
+      ),
+    );
+    const commentedClock = await verifyExecutableClockSchedule(context, scratch, "specs/quint/run_authority.qnt");
+    assert.equal(commentedClock.ok, false);
+    assert.equal(commentedClock.reason, "clock_schedule_mismatch");
+
+    // Must reject step action when advance_clock is commented out / disconnected.
+    writeFileSync(
+      scratchAuth,
+      authoritySpec.replace("crash_requeue, advance_clock, daemon_restart,", "crash_requeue, // advance_clock\n    daemon_restart,"),
+    );
+    const disconnectedStep = await verifyExecutableClockSchedule(context, scratch, "specs/quint/run_authority.qnt");
+    assert.equal(disconnectedStep.ok, false);
+    assert.equal(disconnectedStep.reason, "clock_schedule_mismatch");
+
+    // Must-fail one-reader fixture: reducing ReadonlyRuns to Set("r3") prevents contention witness from bypassing its domain.
+    writeFileSync(scratchAuth, oneReaderSpec);
+    const oneReaderWitness = await runWitnessCandidate(context, scratch, "specs/quint/run_authority_witnesses.qnt", {
+      name: "WitnessWriterContentionReadersProceed",
+      seed: 1,
+      maxSteps: 12,
+      init: "init_w",
+      step: "step_w",
+    });
+    assert.equal(oneReaderWitness.ok, false);
+    assert.equal(oneReaderWitness.reason, "witness_unreached");
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
+  }
+}, 120_000);

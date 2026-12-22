@@ -112,7 +112,7 @@ module run_authority_witnesses {
     val accepted = error == ""
     all {
       witnessMode == "contention", witnessLog.contains("r2_done"), not(witnessLog.contains("r3_done")),
-      runs.get("r3").phase == Pending, admissionTickAllows(clock),
+      ReadonlyRuns.contains("r3"), runs.get("r3").phase == Pending, admissionTickAllows(clock),
       admit_reader_for("r3"),
       recordStep(true, "none", {
         ...emptyStep, stepAction: "admit_reader", runId: "r3", instanceId: "inst1",
@@ -126,7 +126,7 @@ module run_authority_witnesses {
     val accepted = error == ""
     all {
       witnessMode == "contention", witnessLog.contains("r3_done"), not(witnessLog.contains("r5_done")),
-      runs.get("r5").phase == Pending, admissionTickAllows(clock),
+      ReadonlyRuns.contains("r5"), runs.get("r5").phase == Pending, admissionTickAllows(clock),
       admit_reader_for("r5"),
       recordStep(true, "none", {
         ...emptyStep, stepAction: "admit_reader", runId: "r5", instanceId: "inst1",

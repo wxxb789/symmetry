@@ -265,12 +265,15 @@ the metric would stay permanently unknown.
        standalone migration Job running the bridge image), and confirm `<CONTROL_ORIGIN>` (the
        exact configured `SYMMETRY_PUBLIC_ORIGIN`, including any non-default port) routes
        exclusively to this single Deployment's Service.
-     - **Operational change freeze (must hold from Step 1 through Step 4 exit readback):** freeze
-       any GitOps reconciler (Argo CD / Flux auto-sync), Helm release mutation, HPA/manual scaling,
-       rollback automation, ingress/routing change, and PostgreSQL role/ACL/IAM change affecting
-       this installation or database until Step 4 confirms `"state":"inactive"` on readback. If any
-       deployment, routing, or database-access change occurs before drain exit completes, treat the
-       rollout proof as expired, **keep drain active**, and restart from Step 1.
+     - **Operational change freeze (must hold from Step 1 through Step 4 exit readback):** pause
+       and freeze every GitOps reconciler (Argo CD / Flux auto-sync), third-party or out-of-band
+       Helm mutation, HPA/manual scaling, rollback automation, ingress/routing change, and
+       PostgreSQL role/ACL/IAM change affecting this installation or database until Step 4 confirms
+       HTTP `200` with `"state":"inactive"` and the exact `<DRAIN_ID>` on authenticated readback.
+       The **only** permitted workload mutation during this freeze is the single audited Step 2
+       `helm upgrade` and its expected rollout to `<EXPECTED_ENVELOPE_DIGEST>`; if any other
+       deployment, routing, or database-access change occurs before drain exit readback completes,
+       treat the rollout proof as expired, **keep drain active**, and restart from Step 1.
      - **Hard stop:** if any other Control workload could connect to this PostgreSQL database — or
        if you cannot positively audit all database clients — **stop here, leave drain active, and
        do not exit drain.**
@@ -318,7 +321,7 @@ the metric would stay permanently unknown.
        -o custom-columns="NAME:.metadata.name,REVISION:.metadata.annotations.deployment\.kubernetes\.io/revision,DESIRED:.spec.replicas,CURRENT:.status.replicas,READY:.status.readyReplicas"
      kubectl --context "<KUBE_CONTEXT>" -n "<NAMESPACE>" get pods \
        -l "app.kubernetes.io/instance=<RELEASE>,app.kubernetes.io/component=control" \
-       -o custom-columns="NAME:.metadata.name,OWNER:.metadata.ownerReferences[0].name,PHASE:.status.phase,DELETING:.metadata.deletionTimestamp,READY:.status.containerStatuses[?(@.name=='control')].ready,SPEC_IMAGE:.spec.containers[?(@.name=='control')].image,STATUS_IMAGE:.status.containerStatuses[?(@.name=='control')].image,IMAGE_ID:.status.containerStatuses[?(@.name=='control')].imageID"
+       -o custom-columns="NAME:.metadata.name,NODE:.spec.nodeName,OWNER:.metadata.ownerReferences[0].name,PHASE:.status.phase,DELETING:.metadata.deletionTimestamp,READY:.status.containerStatuses[?(@.name=='control')].ready,SPEC_IMAGE:.spec.containers[?(@.name=='control')].image,CONTAINER_ID:.status.containerStatuses[?(@.name=='control')].containerID,IMAGE_ID:.status.containerStatuses[?(@.name=='control')].imageID"
      ```
 
      Verify every item before proceeding (if any check fails, **keep drain active**):
@@ -335,19 +338,27 @@ the metric would stay permanently unknown.
        container:
        - `SPEC_IMAGE` on the live Pod ends with `@<EXPECTED_ENVELOPE_DIGEST>` (`@sha256:...`; a
          tag-only `SPEC_IMAGE` without `@sha256:...` is a hard stop).
-       - `IMAGE_ID` is non-empty (not `<none>`) and reconciles positively to the exact
-         `<EXPECTED_ENVELOPE_DIGEST>` envelope image:
-         - On containerd and runtimes that surface the manifest/repo digest in `IMAGE_ID`, verify
-           `IMAGE_ID` ends with `@<EXPECTED_ENVELOPE_DIGEST>`.
-         - On runtimes such as CRI-O / Kubernetes 1.34 where kubelet prefers the CRI image config
-           digest (`ImageId`, `sha256:<CONFIG_DIGEST>`) over `ImageRef`, `STATUS_IMAGE` must retain
-           `@<EXPECTED_ENVELOPE_DIGEST>` **and** you must reconcile `IMAGE_ID` directly against the
-           authoritative config digest of `<ENVELOPE_IMAGE_REPO>@<EXPECTED_ENVELOPE_DIGEST>` (for
-           example via `crane config <REPO>@<EXPECTED_ENVELOPE_DIGEST> | sha256sum`, `skopeo
-           inspect --raw`, or `crictl inspecti <IMAGE_ID>` verifying `repoDigests` contains
-           `@<EXPECTED_ENVELOPE_DIGEST>`). Never accept a tag-only reference, an unverified
-           `IMAGE_ID`, or an unknown runtime mapping — **if the mapping to
-           `<EXPECTED_ENVELOPE_DIGEST>` cannot be proven, keep drain active.**
+       - `IMAGE_ID` and `CONTAINER_ID` are non-empty (not `<none>`) and positively prove that the
+         actual running container executes the exact pinned `<EXPECTED_ENVELOPE_DIGEST>` image:
+         - **Direct manifest-digest match (e.g. containerd):** if `IMAGE_ID` ends with
+           `@<EXPECTED_ENVELOPE_DIGEST>`, the runtime already reports the exact pinned manifest
+           digest.
+         - **CRI-reconciled match (required when `IMAGE_ID` does not end with
+           `@<EXPECTED_ENVELOPE_DIGEST>`, e.g. CRI-O / Kubernetes 1.34 where kubelet publishes CRI
+           `ImageRef` as the first locally known repo digest or a platform manifest digest, and
+           `status.containerStatuses[].image` may show a cached tag):** do **not** trust a tag
+           string or require `@sha256:...` in `status.containerStatuses[].image`. Inspect the
+           running container's CRI identity on `NODE` (using `crictl inspect <CONTAINER_ID_WITHOUT_SCHEME>`
+           to obtain the running container's `imageRef` / image ID, then `crictl inspecti <CRI_IMAGE_ID>`),
+           and verify that the running container's CRI image either (a) lists
+           `<ENVELOPE_IMAGE_REPO>@<EXPECTED_ENVELOPE_DIGEST>` (or the exact platform manifest
+           digest selected from the multi-arch index `<ENVELOPE_IMAGE_REPO>@<EXPECTED_ENVELOPE_DIGEST>`)
+           in `repoDigests`, **or** (b) matches the authoritative OCI image config digest of
+           `<ENVELOPE_IMAGE_REPO>@<EXPECTED_ENVELOPE_DIGEST>` for that node's OS/arch (computed
+           from the pinned manifest via `crane config --platform <OS/ARCH> <REPO>@<EXPECTED_ENVELOPE_DIGEST> | sha256sum`
+           or `skopeo inspect --raw`). Never accept a tag-only reference, an unverified `IMAGE_ID`,
+           or an unknown runtime mapping — **if the running container's identity cannot be proven to
+           match `<EXPECTED_ENVELOPE_DIGEST>`, keep drain active.**
      - The number of observed Pods equals the Deployment's `ready` count — zero bridge Pods and
        zero terminating Pods remain.
      - Re-check PostgreSQL `pg_stat_activity` (Step 1) and confirm only sessions from the verified
@@ -355,8 +366,10 @@ the metric would stay permanently unknown.
        non-envelope Control client appeared during the rollout.
 
   4. **Exit drain manually and confirm the response only after Steps 1–3 are all proven.**
-     Keep the Step 1 operational change freeze in place and keep `symmetryd serve` stopped on every
-     host through exit readback.
+     For Kubernetes/Helm deployments, this step is the **sole** procedure that authorizes and sends
+     `POST /api/v2/cutover/drain/exit` (do not run the Compose exit step in `deployment.md` §11.1
+     independently). Keep the Step 1 operational change freeze in place and keep `symmetryd serve`
+     stopped on every host through exit readback.
      - Re-run the live `symmetryd cutover gate` check against `<CONTROL_ORIGIN>` with fresh
        per-host `symmetryd cutover attest` receipts and `--prior-verdict` (matching
      [`deployment.md` §11.1 Step 3](deployment.md#step-3--verify-zero-control-residuals-and-run-the-fail-closed-cutover-gate))
@@ -375,24 +388,39 @@ the metric would stay permanently unknown.
          restarted onto an unproven image, any new/unknown DB client appeared, or the freeze was
          broken, **abort drain exit, keep drain active**, and re-verify from Step 1.
      - Confirm `GET <CONTROL_ORIGIN>/api/v2/cutover/drain` (with `-b "__Host-sym_sess=<SESSION_COOKIE>"`
-       and `-H "x-symmetry-protocol-version: 2.1.0"`) still reports HTTP `200` with
-       `"state":"draining"` and the expected `<DRAIN_ID>`, then execute the operator
-       `POST /api/v2/cutover/drain/exit` request from
-       [`deployment.md` §11.1 Step 4](deployment.md#step-4--upgrade-control-to-the-envelope-format-release-and-exit-drain)
-       against `<CONTROL_ORIGIN>/api/v2/cutover/drain/exit` (no trailing slash on
-       `<CONTROL_ORIGIN>`, using the authenticated operator `__Host-sym_sess` cookie,
-       `x-symmetry-csrf`, `origin: <CONTROL_ORIGIN>` matching the exact configured
-       `SYMMETRY_PUBLIC_ORIGIN` including any non-default port,
-       `x-symmetry-protocol-version: 2.1.0`, `{"drain_id":"<DRAIN_ID>"}`, and redirects disabled,
-       printing the HTTP status code explicitly). Verify HTTP `200` with a JSON body reporting
-       `"state":"inactive"` and the exact `"drain_id":"<DRAIN_ID>"`. Because
-       `POST /api/v2/cutover/drain/exit` commits in PostgreSQL before the HTTP response traverses
-       proxies or gateways, treat any non-`200`, redirect, timeout, or malformed response as
-       **unknown** (never assume drain stayed active or exited): immediately read back
-       `GET <CONTROL_ORIGIN>/api/v2/cutover/drain` (with `__Host-sym_sess` and
-       `x-symmetry-protocol-version: 2.1.0`) to observe the authoritative `state` and `drain_id`,
-       and resolve any anomaly before lifting the operational freeze or restarting `symmetryd serve`
-       across the fleet.
+       and `-H "x-symmetry-protocol-version: 2.1.0"`) still reports `HTTP_STATUS:200` with
+       `"state":"draining"` and the expected `<DRAIN_ID>`, then send the operator drain-exit request
+       (no trailing slash on `<CONTROL_ORIGIN>`, matching the exact configured
+       `SYMMETRY_PUBLIC_ORIGIN` including any non-default port):
+
+       ```sh
+       curl -sS --max-redirs 0 -w '\nHTTP_STATUS:%{http_code}\n' -X POST \
+         "<CONTROL_ORIGIN>/api/v2/cutover/drain/exit" \
+         -H "x-symmetry-protocol-version: 2.1.0" \
+         -H "origin: <CONTROL_ORIGIN>" \
+         -H "x-symmetry-csrf: <CSRF_TOKEN>" \
+         -b "__Host-sym_sess=<SESSION_COOKIE>" \
+         -H "content-type: application/json" \
+         -d '{"drain_id":"<DRAIN_ID>"}'
+       ```
+
+       Verify `HTTP_STATUS:200` with a JSON body reporting `"state":"inactive"` and the exact
+       `"drain_id":"<DRAIN_ID>"`. Because `POST /api/v2/cutover/drain/exit` commits in PostgreSQL
+       before the HTTP response traverses proxies or gateways, treat any non-`200`, redirect,
+       timeout, or malformed response as **unknown** (never assume drain stayed active or exited).
+     - **Mandatory authenticated readback (required even after HTTP `200` on the `POST`):** before
+       lifting the Step 1 operational change freeze or restarting `symmetryd serve`, execute:
+
+       ```sh
+       curl -sS --max-redirs 0 -w '\nHTTP_STATUS:%{http_code}\n' \
+         "<CONTROL_ORIGIN>/api/v2/cutover/drain" \
+         -H "x-symmetry-protocol-version: 2.1.0" \
+         -b "__Host-sym_sess=<SESSION_COOKIE>"
+       ```
+
+       Confirm `HTTP_STATUS:200` with `"state":"inactive"` and the exact `"drain_id":"<DRAIN_ID>"`
+       (and resolve any anomaly before lifting the operational freeze or restarting `symmetryd serve`
+       across the fleet).
 - **Secret rotation:** rotate the external Secret, then restart pods
   (`kubectl rollout restart deployment -l app.kubernetes.io/instance=<release>`). Cloak
   rotation follows the Compose procedure: keep the retired id/key and assign a new

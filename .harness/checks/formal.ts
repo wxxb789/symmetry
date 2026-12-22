@@ -19,6 +19,7 @@ import {
   runQuintTests,
   runQuintTypecheck,
   runTlcSafety,
+  verifyExecutableClockSchedule,
 } from "../lib/formal.ts";
 import { runFixtureCase } from "../lib/formal-fixtures.ts";
 import type { Check, CheckResult } from "../lib/types.ts";
@@ -217,7 +218,14 @@ function buildChecks(): Check[] {
         await requireToolchain(context, config);
         const audit = auditProductionNonVacuity(context.root, config);
         if (!audit.ok) throw new FormalError(audit.reason, audit.detail);
-        return { status: "PASS", detail: audit.detail };
+        const clockDetails: string[] = [];
+        for (const configuration of config.configurations) {
+          const safetyRel = path.posix.join(config.specsDir, configuration.safetySpec);
+          const clockCheck = await verifyExecutableClockSchedule(context, context.root, safetyRel);
+          if (!clockCheck.ok) throw new FormalError(clockCheck.reason, clockCheck.detail);
+          clockDetails.push(clockCheck.detail);
+        }
+        return { status: "PASS", detail: `${audit.detail} | clock=${clockDetails.join("; ")}` };
       },
     },
     buildSpecRunCheck(config, {
