@@ -652,7 +652,7 @@ export function auditProductionNonVacuity(
       return { ok: false, reason: boundProblems[0] ?? "bound_invalid", detail: boundProblems.join(",") };
     }
     for (const witness of configuration.witnesses) {
-      const pattern = new RegExp(`val ${witness.name}: bool = lastCode == "${witness.code}"`);
+      const pattern = new RegExp(`val ${witness.name}: bool =\\s*lastCode == "${witness.code}"`);
       if (!pattern.test(witnessText)) return { ok: false, reason: "witness_target_missing", detail: witness.name };
       if (!witness.trace.startsWith(`${config.specsDir}/traces/`)) {
         return { ok: false, reason: "witness_trace_path_invalid", detail: witness.trace };

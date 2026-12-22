@@ -22,12 +22,7 @@ defmodule SymmetryControl.RunFenceConformanceTest do
     if files == [], do: raise("no checked-in run-authority traces found under #{@traces_dir}")
     Enum.map(files, fn path -> {Path.basename(path), decode_trace!(File.read!(path))} end)
   end
-  def decode_trace!(json) do
-    case Jason.decode!(json) do
-      %{"states" => states} = document when is_list(states) -> document
-      _other -> raise("trace is not an ITF document with states")
-    end
-  end
+  def decode_trace!(json), do: case(Jason.decode!(json), do: (%{"states" => s} = d when is_list(s) -> d; _ -> raise("trace is not an ITF document with states")))
   def replay_traces!(traces, opts \\ []) when is_list(traces) do
     if traces == [], do: raise("run-authority trace set is empty")
     isolate? = Keyword.get(opts, :isolate, false)
@@ -36,10 +31,7 @@ defmodule SymmetryControl.RunFenceConformanceTest do
       |> then(&MapSet.union(seen, &1))
     end)
   end
-  def replay_trace!(name, %{"states" => states}) when is_list(states) and length(states) > 1 do
-    {_ctx, seen} = run_steps(name, init_context(name), Enum.map(states, &decode_itf_state/1))
-    seen
-  end
+  def replay_trace!(name, %{"states" => states}) when is_list(states) and length(states) > 1, do: elem(run_steps(name, init_context(name), Enum.map(states, &decode_itf_state/1)), 1)
   def replay_trace!(name, _document), do: raise("trace #{name} has no steps")
   defp run_steps(trace_name, ctx, states) do
     states |> Enum.with_index() |> Enum.drop(1) |> Enum.reduce({ctx, MapSet.new()}, fn {state, step}, {ctx, seen} ->
@@ -117,15 +109,13 @@ defmodule SymmetryControl.RunFenceConformanceTest do
     {ctx, "accepted", ""}
   end
   defp crash_requeue!(ctx, observation, step) do
-    run_id = required_string!(ctx, observation, "runId", step)
-    record = latest_run!(ctx, run_id, step); request_id = Map.fetch!(ctx.requests, run_id)
+    run_id = required_string!(ctx, observation, "runId", step); record = latest_run!(ctx, run_id, step); request_id = Map.fetch!(ctx.requests, run_id)
     Repo.update_all(from(r in "runs", where: r.id == type(^record.run_id, :binary_id)), set: [state: "stopped"])
     Repo.update_all(from(e in "execution_requests", where: e.id == type(^request_id, :binary_id)), set: [state: "pending"])
     {ctx, "accepted", ""}
   end
   defp daemon_restart!(ctx, observation, state, step) do
-    name = required_string!(ctx, observation, "instanceId", step); new_epoch = get_in(state, ["currentEpoch", name])
-    instance = instance_info!(ctx, name, step)
+    name = required_string!(ctx, observation, "instanceId", step); new_epoch = get_in(state, ["currentEpoch", name]); instance = instance_info!(ctx, name, step)
     run_ids = Repo.all(from(r in "runs", where: r.instance_id == type(^instance.id, :binary_id) and is_nil(r.terminal_transition_id), select: r.id))
     if run_ids != [], do: Repo.update_all(from(l in "leases", where: l.run_id in ^run_ids), set: [runtime_epoch: new_epoch])
     {ctx, "accepted", ""}
@@ -211,17 +201,14 @@ defmodule SymmetryControl.RunFenceConformanceTest do
     case Driver.pause_take_over(ctx.task_id, GraphFixtures.user_credential(ctx.user), %{expected_driver_revision: task.driver_revision, expected_mode_generation: task.mode_generation}) do {:ok, _} -> {ctx, "accepted", ""}; {:error, reason} -> {ctx, "rejected", Atom.to_string(reason)} end
   end
   defp relay_reserve!(ctx, _observation, _step) do
-    now = Clock.now()
-    id = Ecto.UUID.generate()
+    now = Clock.now(); id = Ecto.UUID.generate()
     Repo.insert_all("worktree_relay_transfers", [%{id: Ecto.UUID.dump!(id), task_id: Ecto.UUID.dump!(ctx.task_id), workroom_id: Ecto.UUID.dump!(ctx.workroom_id),
       source_instance_id: Ecto.UUID.dump!(ctx.instances["inst1"].id), source_worktree_id: Ecto.UUID.dump!(ctx.worktree_id),
       target_instance_id: Ecto.UUID.dump!(ctx.instances["inst2"].id), candidate_oid: String.duplicate("a", 40), file_manifest_sha256: String.duplicate("b", 64),
       manifest: %{}, excluded_paths: [], state: "reserved", expires_at: DateTime.shift(now, hour: 1), inserted_at: now, updated_at: now}])
     {Map.put(ctx, :relay_id, id), "accepted", ""}
   end
-  defp relay_release!(ctx, _observation, _step) do
-    Repo.update_all(from(t in "worktree_relay_transfers", where: t.id == type(^ctx.relay_id, :binary_id)), set: [state: "aborted", updated_at: Clock.now()]); {ctx, "accepted", ""}
-  end
+  defp relay_release!(ctx, _observation, _step), do: (Repo.update_all(from(t in "worktree_relay_transfers", where: t.id == type(^ctx.relay_id, :binary_id)), set: [state: "aborted", updated_at: Clock.now()]); {ctx, "accepted", ""})
   defp initiate_switch!(ctx, observation, step) do
     key = required_string!(ctx, observation, "switchId", step); profile = required_string!(ctx, observation, "toProfile", step)
     entry = latest_run!(ctx, required_string!(ctx, observation, "runId", step), step)
@@ -362,9 +349,7 @@ defmodule SymmetryControl.RunFenceConformanceTest do
   defp check_pending!(ctx, name, step, run_id) do
     case Map.get(ctx.requests, run_id) do
       nil -> :ok
-      request_id ->
-        query = from(r in "runs", where: r.execution_request_id == type(^request_id, :binary_id) and r.state in ^@active_states)
-        if Repo.aggregate(query, :count) != 0, do: raise("trace #{name} step #{step}: run should be pending but active rows exist")
+      request_id -> if Repo.aggregate(from(r in "runs", where: r.execution_request_id == type(^request_id, :binary_id) and r.state in ^@active_states), :count) != 0, do: raise("trace #{name} step #{step}: run should be pending but active rows exist")
     end
   end
   defp fetch_run!(run_id) do
@@ -380,26 +365,15 @@ defmodule SymmetryControl.RunFenceConformanceTest do
   defp map_token!(ctx, name, step) when is_binary(name), do: Map.get(ctx.tokens, name) || raise("trace #{ctx.name} step #{step}: unknown model lease token #{inspect(name)}")
   defp instance_of(run_id) when run_id in ["r1", "r2", "r3", "r5"], do: "inst1"
   defp instance_of("r4"), do: "inst2"
-  defp model_claim_name(run_id, generation), do: "c" <> String.last(run_id) <> generation_letter(generation)
-  defp model_token_name(run_id, generation), do: "t" <> String.last(run_id) <> generation_letter(generation)
-  defp generation_letter(1), do: "a"
-  defp generation_letter(2), do: "b"
-  defp generation_letter(_other), do: "c"
+  defp model_claim_name(run_id, generation), do: "c" <> String.last(run_id) <> Map.get(%{1 => "a", 2 => "b"}, generation, "c")
+  defp model_token_name(run_id, generation), do: "t" <> String.last(run_id) <> Map.get(%{1 => "a", 2 => "b"}, generation, "c")
   defp uuid_string(nil), do: nil
   defp uuid_string(v) when is_binary(v) and byte_size(v) == 16, do: Ecto.UUID.load!(v)
   defp uuid_string(v) when is_binary(v), do: v
-  defp transition_id!("t1", _step), do: "terminal-t1"
-  defp transition_id!("t2", _step), do: "terminal-t2"
-  defp transition_id!(other, step), do: raise("step #{step}: unknown terminal id #{inspect(other)}")
-  defp terminal_state!("d1", _step), do: "succeeded"
-  defp terminal_state!("d2", _step), do: "failed"
-  defp terminal_state!(other, step), do: raise("step #{step}: unknown body digest #{inspect(other)}")
-  defp required_string!(ctx, map, key, step) do
-    case Map.get(map, key) do v when is_binary(v) and v != "" -> v; v -> raise("trace #{ctx.name} step #{step}: #{key} must be a non-empty string, got #{inspect(v)}") end
-  end
-  defp required_map!(ctx, map, key, step) do
-    case Map.get(map, key) do v when is_map(v) -> v; v -> raise("trace #{ctx.name} step #{step}: #{key} must be a map, got #{inspect(v)}") end
-  end
+  defp transition_id!(id, step), do: Map.get(%{"t1" => "terminal-t1", "t2" => "terminal-t2"}, id) || raise("step #{step}: unknown terminal id #{inspect(id)}")
+  defp terminal_state!(d, step), do: Map.get(%{"d1" => "succeeded", "d2" => "failed"}, d) || raise("step #{step}: unknown body digest #{inspect(d)}")
+  defp required_string!(ctx, map, key, step), do: case(Map.get(map, key), do: (v when is_binary(v) and v != "" -> v; v -> raise("trace #{ctx.name} step #{step}: #{key} must be a non-empty string, got #{inspect(v)}")))
+  defp required_map!(ctx, map, key, step), do: case(Map.get(map, key), do: (v when is_map(v) -> v; v -> raise("trace #{ctx.name} step #{step}: #{key} must be a map, got #{inspect(v)}")))
   defp decode_itf_state(state) when is_map(state), do: Map.new(state, fn {key, value} -> {key, decode_itf(value)} end)
   defp decode_itf(%{"#bigint" => value}) when is_binary(value), do: String.to_integer(value)
   defp decode_itf(%{"#set" => values}) when is_list(values), do: MapSet.new(Enum.map(values, &decode_itf/1))

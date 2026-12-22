@@ -178,6 +178,22 @@
       "expectedReason": "clock_schedule_mismatch"
     },
     {
+      "id": "clock-schedule-nonzero-init-29",
+      "kind": "clock-schedule-mutation",
+      "spec": "specs/quint/run_authority.qnt",
+      "find": "clock' = 0,",
+      "replace": "clock' = 29,",
+      "expectedReason": "clock_schedule_mismatch"
+    },
+    {
+      "id": "clock-schedule-nonzero-init-30",
+      "kind": "clock-schedule-mutation",
+      "spec": "specs/quint/run_authority.qnt",
+      "find": "clock' = 0,",
+      "replace": "clock' = 30,",
+      "expectedReason": "clock_schedule_mismatch"
+    },
+    {
       "id": "witness-one-reader-domain",
       "kind": "witness-domain-mutation",
       "spec": "specs/quint/run_authority.qnt",

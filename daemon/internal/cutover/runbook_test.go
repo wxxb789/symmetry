@@ -162,18 +162,17 @@ func TestAttestChangedSnapshotFailsClosedAndQuiescentValidAttestation(t *testing
 	ctx := context.Background()
 
 	t.Run("changed_snapshot_emits_state_db_mutated_during_attestation", func(t *testing.T) {
+		t.Parallel()
 		dir := t.TempDir()
 		dbPath := seedCleanStateDB(t, dir, testInstance1, testControlURL)
 		const updatedURL = "https://changed-control.example:8443"
-		testBeforePostMetadataHook = func(absPath string) {
-			execSQL(t, absPath, `UPDATE enrollment SET control_url = '`+updatedURL+`' WHERE id = 1`)
-		}
-		t.Cleanup(func() { testBeforePostMetadataHook = nil })
 
-		att, err := Attest(ctx, AttestOptions{
+		att, err := attestWithBeforePostMetadataHook(ctx, AttestOptions{
 			StatePath:          dbPath,
 			DrainID:            testDrainID1,
 			ExpectedControlURL: testControlURL,
+		}, func(absPath string) {
+			execSQL(t, absPath, `UPDATE enrollment SET control_url = '`+updatedURL+`' WHERE id = 1`)
 		})
 		if err != nil {
 			t.Fatalf("Attest error: %v", err)
@@ -184,6 +183,7 @@ func TestAttestChangedSnapshotFailsClosedAndQuiescentValidAttestation(t *testing
 	})
 
 	t.Run("quiescent_running_serve_attestation_reports_url_without_mutation_blocker", func(t *testing.T) {
+		t.Parallel()
 		dir := t.TempDir()
 		dbPath := seedCleanStateDB(t, dir, testInstance1, testControlURL)
 		lockPath := filepath.Join(dir, "resident", "state.db.lock")

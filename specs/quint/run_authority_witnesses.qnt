@@ -727,19 +727,12 @@ module run_authority_witnesses {
   }
 
   action peer_advance_clock_preserves_claim: bool = {
-    val code =
-      if (claims.get("wt2").ownerRunId == "r4" and heldClaims.get("r4") == "wt2" and
-          revokedInstances.contains("inst2") and
-          not(peerClaimClearedOnClock(claims.get("wt2"))) and
-          not(peerRevocationClearedOnClock(claims.get("wt2"), revokedInstances)))
-        "witness_peer_claim_preserved_across_clock"
-      else "none"
     all {
       witnessMode == "peer_claim", witnessLog.contains("inst2_revoked"), not(witnessLog.contains("done")),
       clock == 0, claims.get("wt2").ownerRunId == "r4", heldClaims.get("r4") == "wt2",
       revokedInstances.contains("inst2"),
       advance_clock,
-      recordStep(true, code, {
+      recordStep(true, "witness_peer_claim_preserved_across_clock", {
         ...emptyStep, stepAction: "advance_clock", runId: "r4", instanceId: "inst2", outcome: "accepted",
       }, witnessLog.union(Set("done"))),
     }
@@ -768,7 +761,12 @@ module run_authority_witnesses {
   val WitnessSwitchBlockedAcrossDisconnect: bool = lastCode == "witness_switch_blocked_across_disconnect"
   val WitnessStaleGenerationReceiptRejected: bool = lastCode == "witness_stale_generation_receipt_rejected"
   val WitnessSwitchLateReconnectTargetAdmitted: bool = lastCode == "witness_switch_late_reconnect_target_admitted"
-  val WitnessPeerClaimPreservedAcrossClock: bool = lastCode == "witness_peer_claim_preserved_across_clock"
+  val WitnessPeerClaimPreservedAcrossClock: bool =
+    lastCode == "witness_peer_claim_preserved_across_clock" and
+    clock > 0 and
+    claims.get("wt2").ownerRunId == "r4" and
+    heldClaims.get("r4") == "wt2" and
+    revokedInstances.contains("inst2")
 
   run postReleaseDirectTerminalInGraceTest = {
     init
