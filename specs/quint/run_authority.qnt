@@ -29,6 +29,10 @@ module run_authority {
   pure def peerOwnershipConsistent(peer: Claim, held: str): bool =
     held != "wt1" and (peer.ownerRunId == "" or (peer.ownerRunId == "r4" and held == "wt2"))
 
+  // mutant:authority-peer-claim-cleared-on-clock
+  pure def peerClaimClearedOnClock(peer: Claim): bool =
+    false
+
   // mutant:authority-superseded-generation
   // mutant:authority-superseded-runtime-epoch
   pure def generationEpochMatches(f: Fence, r: Run): bool =
@@ -412,31 +416,33 @@ module run_authority {
     val afterClaim = if (clearByGrace) clearStopMarker(claimAfterExpiry) else claimAfterExpiry
     val graceFlag = hasStopMarker(beforeClaim) and not(hasStopMarker(afterClaim))
     val ownerLostFlag = beforeClaim.ownerRunId != "" and afterClaim.ownerRunId == ""
-    // The peer's actions are enabled only at tick zero. After that, use one
-    // representative of its frozen safe states; this is not a physical release.
+    // Preserve peer worktree ownership/heldClaims across clock ticks (no Stop Proof); canonicalize unclaimed r4/inst2 only.
+    val peerClaimBefore = claims.get("wt2")
     val freezePeer = clock == 0 and runs.get("r4").generation <= MaxGeneration and
-      peerOwnershipConsistent(claims.get("wt2"), heldClaims.get("r4"))
-    // r5 is admission-only; after the last admission tick its run payload is
-    // unobserved except for the attempt bound. Its independent claim check stays.
+      peerOwnershipConsistent(peerClaimBefore, heldClaims.get("r4"))
+    val clearPeerOnClock = freezePeer and peerClaimClearedOnClock(peerClaimBefore)
+    val peerClaimAfter = if (clearPeerOnClock) { ...emptyClaim, instanceId: "inst2" } else peerClaimBefore
+    val peerClaimUnlawful = peerClaimBefore.ownerRunId != "" and peerClaimAfter.ownerRunId == ""
+    // r5 is admission-only; canonicalize its unobserved payload after the last admission tick.
     val freezeReader = tick > LeaseTtl + 1 and clock <= LeaseTtl + 1 and runs.get("r5").generation <= MaxGeneration
     val nextRuns = runs
       .set("r1", elapsedLease(runs.get("r1"), tick, TerminalGrace, LeaseTtl))
       .set("r2", elapsedLease(runs.get("r2"), tick, TerminalGrace, LeaseTtl))
       .set("r3", elapsedLease(runs.get("r3"), tick, 0, LeaseTtl))
-    val withPeer = if (freezePeer) nextRuns.set("r4", pendingRun) else nextRuns
-    val nextClaims = claims.set("wt1", afterClaim)
-    val nextHeld = if (loseOwnerOnExpiry) heldClaims.set(beforeClaim.ownerRunId, "") else heldClaims
+    val withPeer = if (freezePeer and peerClaimAfter.ownerRunId == "") nextRuns.set("r4", pendingRun) else nextRuns
+    val nextClaims = claims.set("wt1", afterClaim).set("wt2", peerClaimAfter)
+    val heldAfterWt1 = if (loseOwnerOnExpiry) heldClaims.set(beforeClaim.ownerRunId, "") else heldClaims
+    val nextHeld = if (clearPeerOnClock) heldAfterWt1.set("r4", "") else heldAfterWt1
     all {
       tick > clock, keepMailbox, keepCurrentEpoch, keepPausingRunId,
       keepReservations, keepHandoffs,
       clock' = tick,
-      runs' = if (freezeReader) withPeer.set("r5", pendingRun) else withPeer,
-      claims' = if (freezePeer) nextClaims.set("wt2", { ...emptyClaim, instanceId: "inst2" }) else nextClaims,
-      heldClaims' = if (freezePeer) nextHeld.set("r4", "") else nextHeld,
+      runs' = if (freezeReader) withPeer.set("r5", pendingRun) else withPeer, claims' = nextClaims, heldClaims' = nextHeld,
       revokedInstances' = if (freezePeer) revokedInstances.exclude(Set("inst2")) else revokedInstances,
       violations' = violations
         .union(if (graceFlag) Set("grace_clears_stop_marker") else Set())
-        .union(if (ownerLostFlag) Set("claim_lost_on_outcome") else Set()),
+        .union(if (ownerLostFlag) Set("claim_lost_on_outcome") else Set())
+        .union(if (peerClaimUnlawful) Set("claim_cleared_unlawful") else Set()),
     }
   }
 
@@ -823,7 +829,8 @@ module run_authority {
   action initiate_switch: bool = {
     nondet switchId = oneOf(SwitchIds)
     // Switch IDs are interchangeable before the first initiation. Keep s2 as a competing ID.
-    all { switchId == "s1" or handoffs.get("s1").state != "", initiate_switch_for(switchId, "claude_code") }
+    // Peer inst2 (wt2) is disjoint from wt1 handoffs; keep switch exploration on the unclaimed-peer slice.
+    all { claims.get("wt2").ownerRunId == "", switchId == "s1" or handoffs.get("s1").state != "", initiate_switch_for(switchId, "claude_code") }
   }
 
   action record_stop_proof_for(switchId: str, proofKind: str): bool = {

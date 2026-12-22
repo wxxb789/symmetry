@@ -826,6 +826,16 @@ async function main(): Promise<void> {
       body: JSON.stringify({ drain_id: drainId }),
     });
     check(exitResp.status === 200 && exitResp.json["state"] === "inactive", `exit drain failed: ${exitResp.text}`);
+    // Mandatory runbook Step 4 authenticated readback after POST /api/v2/cutover/drain/exit:
+    // confirm GET /api/v2/cutover/drain returns HTTP 200, state="inactive", and exact drain_id.
+    const exitReadback = await httpJson(`${topo.controlOrigin}/api/v2/cutover/drain`, {
+      method: "GET",
+      headers: opHeaders(op, topo.controlOrigin, false),
+    });
+    check(
+      exitReadback.status === 200 && exitReadback.json["state"] === "inactive" && exitReadback.json["drain_id"] === drainId,
+      `post-exit authenticated GET /api/v2/cutover/drain readback failed: status=${String(exitReadback.status)} body=${exitReadback.text}`,
+    );
     // Prove that after Control exits drain, re-running the gate with `--control-cookie`
     // fails closed even when local daemon DBs and attestation files are completely unchanged!
     const postExitLiveGate = await runCommand(bridgeBin, [

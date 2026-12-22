@@ -69,7 +69,7 @@ module run_authority_witnesses {
   }
 
   action init_w: bool = {
-    nondet mode = oneOf(Set("contention", "reserved", "claim_survives", "pausing", "seed_b", "disconnect", "stale"))
+    nondet mode = oneOf(Set("contention", "reserved", "claim_survives", "pausing", "seed_b", "disconnect", "stale", "peer_claim"))
     all {
       init,
       witnessMode' = mode,
@@ -703,6 +703,36 @@ module run_authority_witnesses {
     }
   }
 
+  action peer_admit_r4: bool = {
+    val error = writerAdmissionError(claims.get("wt2"), false)
+    val accepted = error == ""
+    all {
+      witnessMode == "peer_claim", witnessLog == Set(),
+      runs.get("r4").phase == Pending, runs.get("r4").generation == 0, clock == 0,
+      admit_peer_instance,
+      recordStep(true, "none", {
+        ...emptyStep, stepAction: "admit_writer", runId: "r4", instanceId: "inst2",
+        credentialKind: "instance_token", outcome: if (accepted) "accepted" else "rejected", error: error,
+      }, Set("r4_admitted")),
+    }
+  }
+
+  action peer_advance_clock_preserves_claim: bool = {
+    val code =
+      if (claims.get("wt2").ownerRunId == "r4" and heldClaims.get("r4") == "wt2" and
+          not(peerClaimClearedOnClock(claims.get("wt2"))))
+        "witness_peer_claim_preserved_across_clock"
+      else "none"
+    all {
+      witnessMode == "peer_claim", witnessLog.contains("r4_admitted"), not(witnessLog.contains("done")),
+      clock == 0, claims.get("wt2").ownerRunId == "r4", heldClaims.get("r4") == "wt2",
+      advance_clock,
+      recordStep(true, code, {
+        ...emptyStep, stepAction: "advance_clock", runId: "r4", instanceId: "inst2", outcome: "accepted",
+      }, witnessLog.union(Set("done"))),
+    }
+  }
+
   action step_w: bool = any {
     contention_admit_r1, contention_admit_r2, contention_admit_r3, contention_admit_r5, contention_progress_r3,
     reserved_relay_reserve, reserved_admit_r1,
@@ -715,6 +745,7 @@ module run_authority_witnesses {
     blocked_reconnect_stop_proof, blocked_reconnect_complete, blocked_reconnect_admit_r2,
     stale_admit_r1, stale_release_r1, stale_crash_requeue_r1, stale_admit_r1_gen2,
     stale_initiate_s1, stale_record_stop_proof,
+    peer_admit_r4, peer_advance_clock_preserves_claim,
   }
 
   val WitnessWriterContentionReadersProceed: bool = lastCode == "witness_writer_contention_readers_proceed"
@@ -725,6 +756,7 @@ module run_authority_witnesses {
   val WitnessSwitchBlockedAcrossDisconnect: bool = lastCode == "witness_switch_blocked_across_disconnect"
   val WitnessStaleGenerationReceiptRejected: bool = lastCode == "witness_stale_generation_receipt_rejected"
   val WitnessSwitchLateReconnectTargetAdmitted: bool = lastCode == "witness_switch_late_reconnect_target_admitted"
+  val WitnessPeerClaimPreservedAcrossClock: bool = lastCode == "witness_peer_claim_preserved_across_clock"
 
   run postReleaseDirectTerminalInGraceTest = {
     init
@@ -891,7 +923,8 @@ module run_authority_witnesses {
       .then(deliver_message_for(0))
       .then(all {
         assert(runs.get("r1").phase == Settled and windowOf(runs.get("r1"), clock) == "grace"),
-        assert(claims.get("wt1").ownerRunId == "" and violations == Set()), hold,
+        assert(claims.get("wt1").ownerRunId == "" and claims.get("wt2").ownerRunId == "r4" and heldClaims.get("r4") == "wt2"),
+        assert(violations == Set()), hold,
       })
   }
 }

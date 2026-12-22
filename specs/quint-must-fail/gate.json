@@ -30,7 +30,10 @@
       "anchor": "// mutant:survivor",
       "find": "x < 2",
       "replace": "x < 3",
-      "limits": { "timeLimitSeconds": 30, "memoryLimitMb": 512 },
+      "limits": {
+        "timeLimitSeconds": 30,
+        "memoryLimitMb": 512
+      },
       "expectedReason": "mutant_survived"
     },
     {
@@ -41,7 +44,10 @@
       "anchor": "// mutant:type-error",
       "find": "x + 1",
       "replace": "true",
-      "limits": { "timeLimitSeconds": 30, "memoryLimitMb": 512 },
+      "limits": {
+        "timeLimitSeconds": 30,
+        "memoryLimitMb": 512
+      },
       "expectedReason": "mutant_typecheck_failed"
     },
     {
@@ -52,14 +58,19 @@
       "anchor": "// mutant:deadlock",
       "find": "x > 0",
       "replace": "x < 0",
-      "limits": { "timeLimitSeconds": 30, "memoryLimitMb": 512 },
+      "limits": {
+        "timeLimitSeconds": 30,
+        "memoryLimitMb": 512
+      },
       "expectedReason": "counterexample_missing_target"
     },
     {
       "id": "safety-invariant-without-anchor",
       "kind": "invariant-anchor",
       "spec": "anchorless_invariant.qnt",
-      "invariants": ["Safety"],
+      "invariants": [
+        "Safety"
+      ],
       "anchor": "// mutant:absent-anchor",
       "find": "x == 0",
       "replace": "true",
@@ -133,6 +144,46 @@
       "kind": "production-discovery",
       "spec": "no-production-witness",
       "expectedReason": "no_production_witness"
+    },
+    {
+      "id": "clock-schedule-missing-tick",
+      "kind": "clock-schedule-mutation",
+      "spec": "specs/quint/run_authority.qnt",
+      "find": "nextClockTickFrom(ClockTicks, MaxClock, now)",
+      "replace": "nextClockTickFrom(ClockTicks.exclude(Set(21)), MaxClock, now)",
+      "expectedReason": "clock_schedule_mismatch"
+    },
+    {
+      "id": "clock-schedule-disconnected-step",
+      "kind": "clock-schedule-mutation",
+      "spec": "specs/quint/run_authority.qnt",
+      "find": "crash_requeue, advance_clock, daemon_restart,",
+      "replace": "crash_requeue, /* advance_clock, */ daemon_restart,",
+      "expectedReason": "clock_schedule_mismatch"
+    },
+    {
+      "id": "clock-schedule-commented-jump",
+      "kind": "clock-schedule-mutation",
+      "spec": "specs/quint/run_authority.qnt",
+      "find": "action advance_clock: bool = advance_clock_for(nextClockTick(clock))",
+      "replace": "action advance_clock: bool = advance_clock_for(MaxClock) // nextClockTick(clock)",
+      "expectedReason": "clock_schedule_mismatch"
+    },
+    {
+      "id": "witness-one-reader-domain",
+      "kind": "witness-domain-mutation",
+      "spec": "specs/quint/run_authority.qnt",
+      "witnessSpec": "specs/quint/run_authority_witnesses.qnt",
+      "find": "Set(\"r3\", \"r5\")",
+      "replace": "Set(\"r3\")",
+      "witness": {
+        "name": "WitnessWriterContentionReadersProceed",
+        "seed": 5,
+        "maxSteps": 12,
+        "init": "init_w",
+        "step": "step_w"
+      },
+      "expectedReason": "witness_unreached"
     }
   ]
 }

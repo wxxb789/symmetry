@@ -229,12 +229,13 @@ async function compileTlaModule(
   dir: string,
   apalacheVersion: string,
   failureReason: string,
+  extraArgs: readonly string[] = [],
 ): Promise<CompiledTla> {
   let compile: ProcessResult;
   try {
     compile = await runQuint(
       context,
-      ["compile", specPath, "--target=tlaplus", `--apalache-version=${apalacheVersion}`, "--verbosity=0"],
+      ["compile", specPath, "--target=tlaplus", ...extraArgs, `--apalache-version=${apalacheVersion}`, "--verbosity=0"],
       { cwd: dir, timeoutMs: 180000, maxOutputBytes: 20_000_000 },
     );
   } catch (error) {
@@ -307,7 +308,7 @@ export async function runQuintTests(
 ): Promise<{ ok: boolean; reason: string; detail: string }> {
   const dir = tempWorkDir("test");
   try {
-    const result = await runQuint(context, ["test", path.join(root, specRel)], {
+    const result = await runQuint(context, ["test", "--backend=typescript", path.join(root, specRel)], {
       cwd: dir,
       timeoutMs: 180000,
       maxOutputBytes: 2_000_000,
@@ -333,6 +334,7 @@ export async function verifyExecutableClockSchedule(
   context: HarnessContext,
   root: string,
   specRel: string,
+  apalacheVersion: string,
 ): Promise<{ ok: boolean; reason: string; detail: string }> {
   const specPath = path.join(root, specRel);
   const source = readFileSync(specPath, "utf8");
@@ -345,74 +347,77 @@ export async function verifyExecutableClockSchedule(
   if (declaredTicks.length === 0) {
     return { ok: false, reason: "bound_invalid:ClockTicks", detail: `${specRel} declares no ClockTicks` };
   }
-  const stepMatch = /\baction\s+step\s*:\s*bool\s*=\s*any\s*\{([\s\S]*?)\n\s*\}/.exec(source);
-  const stepBodyNoComments = (stepMatch?.[1] ?? "").replace(/\/\/[^\n]*/g, "");
-  if (!/\badvance_clock\b/.test(stepBodyNoComments)) {
-    return { ok: false, reason: "clock_schedule_mismatch", detail: `${specRel}: step does not invoke advance_clock` };
-  }
-  const strippedSource = source.replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/[^\n]*/g, "");
-  const advanceClockMatch = /\baction\s+advance_clock\s*:\s*bool\s*=\s*(\{[\s\S]*?\n\s*\}|[^\n]+)/.exec(strippedSource);
-  const advanceClockBody = advanceClockMatch?.[1] ?? "";
-  if (!advanceClockMatch || !/\bnextClockTick\s*\(\s*clock\s*\)/.test(advanceClockBody)) {
-    return { ok: false, reason: "clock_schedule_mismatch", detail: `${specRel}: advance_clock does not call nextClockTick(clock)` };
-  }
   const dir = tempWorkDir("clock");
   try {
     const sourceDir = path.dirname(specPath);
     for (const entry of readdirSync(sourceDir)) {
       if (entry.endsWith(".qnt")) copyFileSync(path.join(sourceDir, entry), path.join(dir, entry));
     }
-    const steps: string[] = ["init", "all { assert(clock == 0), hold }"];
-    for (const tick of declaredTicks) {
-      steps.push("advance_clock");
-      steps.push(`all { assert(clock == ${String(tick)}), hold }`);
-    }
+    const schedule = [0, ...declaredTicks];
+    const lastStage = declaredTicks.length;
     const maxTick = declaredTicks[declaredTicks.length - 1] ?? 0;
-    const nextAssertions = [
-      `assert(nextClockTick(0) == ${String(declaredTicks[0])})`,
-      ...declaredTicks.slice(0, -1).map((tick, index) => `assert(nextClockTick(${String(tick)}) == ${String(declaredTicks[index + 1])})`),
-      `assert(nextClockTick(${String(maxTick)}) == ${String(maxTick)})`,
-    ];
-    const runExpr = [
-      ...steps,
-      `all {\n        ${nextAssertions.join(",\n        ")},\n        hold,\n      }`,
-    ];
+    const expectedClockBody = schedule
+      .map((tick, index) =>
+        index === schedule.length - 1 ? `else ${String(tick)}` : `${index === 0 ? "if" : "else if"} (s == ${String(index)}) ${String(tick)}`,
+      )
+      .join("\n    ");
     const probePath = path.join(dir, "__clock_probe.qnt");
-    const probeSource = [
-      `module __clock_probe {`,
-      `  import ${moduleName}.* from "./${path.basename(specRel, ".qnt")}"`,
-      ``,
-      `  run executableClockScheduleTest = {`,
-      `    ${runExpr[0]}`,
-      ...runExpr.slice(1).map((expr) => `      .then(${expr})`),
-      `  }`,
-      ``,
-      `  run executableClockStopsAtMaxTest = {`,
-      `    ${steps[0]}`,
-      ...steps.slice(1).map((expr) => `      .then(${expr})`),
-      `      .then(advance_clock)`,
-      `      .fail()`,
-      `  }`,
-      `}`,
-      ``,
-    ].join("\n");
+    const probeSource = `module __clock_probe {
+  import ${moduleName}.* from "./${path.basename(specRel, ".qnt")}"
+  var __stage: int
+  pure def __expectedClock(s: int): int =
+    ${expectedClockBody}
+  action __probe_init: bool = all { init, __stage' = 0 }
+  action __probe_step: bool = any {
+    all { __stage < ${String(lastStage)}, clock == __expectedClock(__stage), step, __stage' = __stage + 1 },
+    all { __stage == ${String(lastStage)}, clock == ${String(maxTick)}, step, __stage' = ${String(lastStage + 1)} },
+    all { __stage == ${String(lastStage + 1)} or clock != __expectedClock(__stage), hold, __stage' = __stage },
+  }
+  invariant ClockScheduleNotReached = not(__stage == ${String(lastStage)} and clock == ${String(maxTick)})
+  invariant ClockStepMatchesSchedule =
+    (__stage == 0 and clock == 0) or
+    (__stage >= 1 and __stage <= ${String(lastStage)} and (clock == __expectedClock(__stage - 1) or clock == __expectedClock(__stage))) or
+    (__stage == ${String(lastStage + 1)} and clock == ${String(maxTick)})
+}\n`;
     writeFileSync(probePath, probeSource);
-    const result = await runQuint(
+    const compiled = await compileTlaModule(
       context,
-      ["test", probePath, "--main=__clock_probe", "--match=executableClock"],
-      { cwd: dir, timeoutMs: 180000, maxOutputBytes: 2_000_000 },
+      probePath,
+      dir,
+      apalacheVersion,
+      "clock_schedule_mismatch",
+      ["--main=__clock_probe", "--init=__probe_init", "--step=__probe_step"],
     );
-    if (result.code !== 0) {
+    if (!compiled.ok) return { ok: false, reason: compiled.reason, detail: `${specRel}: ${compiled.detail}` };
+    // 1. Prove production `step` never jumps to an out-of-schedule clock value or past MaxClock.
+    const safetyCfg = ["INIT q_init", "NEXT q_step", "CHECK_DEADLOCK TRUE", "INVARIANT ClockStepMatchesSchedule"].join("\n") + "\n";
+    writeFileSync(path.join(dir, `${compiled.moduleName}.cfg`), safetyCfg);
+    const safetyTlc = await spawnTlc(context, dir, compiled.moduleName, compiled.jar, { timeoutMs: 120000, memoryLimitMb: 2048 });
+    const safetyOutput = `${safetyTlc.stdout}\n${safetyTlc.stderr}`;
+    if (safetyTlc.code !== 0 || !/No error has been found/.test(safetyOutput)) {
       return {
         ok: false,
         reason: "clock_schedule_mismatch",
-        detail: `${specRel}: ${firstLine(result.stderr || result.stdout)}`,
+        detail: `${specRel}: production step jumped off declared ClockTicks (${firstLine(safetyOutput)})`,
+      };
+    }
+    // 2. Prove production `step` exhaustively reaches every single required clock edge 0->t1->...->MaxClock.
+    const reachCfg = ["INIT q_init", "NEXT q_step", "CHECK_DEADLOCK TRUE", "INVARIANT ClockScheduleNotReached"].join("\n") + "\n";
+    writeFileSync(path.join(dir, `${compiled.moduleName}.cfg`), reachCfg);
+    const reachTlc = await spawnTlc(context, dir, compiled.moduleName, compiled.jar, { timeoutMs: 120000, memoryLimitMb: 2048 });
+    const reachOutput = `${reachTlc.stdout}\n${reachTlc.stderr}`;
+    const violated = /Invariant (\S+) is violated\.?/.exec(reachOutput)?.[1] ?? "";
+    if (violated !== "ClockScheduleNotReached") {
+      return {
+        ok: false,
+        reason: "clock_schedule_mismatch",
+        detail: `${specRel}: production step did not traverse 0->${declaredTicks.join("->")}`,
       };
     }
     return {
       ok: true,
       reason: "",
-      detail: `${specRel} advance_clock=0->${declaredTicks.join("->")}`,
+      detail: `${specRel} step=0->${declaredTicks.join("->")}`,
     };
   } finally {
     cleanupWorkDir(dir);

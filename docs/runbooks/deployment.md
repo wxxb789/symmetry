@@ -616,13 +616,25 @@ Authoritative source references:
 - **Homogeneous enrolled Control URL prerequisite (verify before stopping the fleet):**
   `symmetryd cutover gate --prior-verdict` requires a single `--control "<ENROLLED_CONTROL_URL>"`
   flag and rejects any attestation whose normalized `enrollment.control_url` differs
-  (`control_url_mismatch`, `daemon/internal/cutover/gate.go:235`). Before stopping daemons in Step 2,
-  verify read-only across every host in `/tmp/cutover-inventory.json` (via `symmetryd status` or
-  read-only SQLite inspection of `enrollment.control_url`) that **every** daemon in the fleet shares
-  one exact normalized `<ENROLLED_CONTROL_URL>` (typically `<CONTROL_ORIGIN>`). If hosts are enrolled
-  under mixed URL aliases, **stop and hold cutover** until the fleet is standardized onto one
-  enrolled Control URL (or explicitly remediated) — mixed-alias fleets cannot pass the fail-closed
-  `--prior-verdict` gate.
+  (`control_url_mismatch`, `daemon/internal/cutover/gate.go:235`, comparing lowercased scheme/host and
+  trimmed trailing slashes via `normalizeControlURL`). Before stopping daemons in Step 2, verify
+  genuinely read-only across every host in `/tmp/cutover-inventory.json` — without mutating
+  `state.db`, `state.db-wal`, or triggering SQLite WAL checkpoints (do **not** use `symmetryd status`,
+  which does not print `control_url` and opens SQLite read-write via `state.Open` with WAL checkpoint
+  on close) — by inspecting a private temporary copy of `state.db` + `state.db-wal` (omitting any
+  stale `-shm`) with `sqlite3` (`PRAGMA query_only = ON;` and
+  `SELECT id, instance_id, control_url, scope FROM enrollment WHERE id = 1;`) or running the bridge
+  `symmetryd cutover attest --drain-id <DRAIN_ID> --state <STATE_DB>` (which snapshots `state.db` +
+  `state.db-wal` read-only and prints the stored `control_url` in JSON without mutating the live DB).
+  Confirm that **every** daemon in the fleet shares one exact normalized `<ENROLLED_CONTROL_URL>`
+  (typically `<CONTROL_ORIGIN>`), and record each host's exact persisted `enrollment.control_url`
+  spelling (`<HOST_ENROLLED_CONTROL_URL>`). Note the two distinct comparisons:
+  `symmetryd cutover attest`/`gate` compare normalized URLs (lowercased scheme/host, trailing slash
+  trimmed), whereas `symmetryd recover` compares exact persisted spelling after trimming trailing
+  slashes only (`strings.TrimRight`, `daemon/cmd/symmetryd/runtime.go:126`). If hosts are enrolled
+  under mixed URL aliases (or any host's normalized URL disagrees with `<ENROLLED_CONTROL_URL>`),
+  **stop and hold cutover** until the fleet is standardized onto one enrolled Control URL (or
+  explicitly remediated) — mixed-alias fleets cannot pass the fail-closed `--prior-verdict` gate.
 
 #### Step 1 — Upgrade Control to the compatibility bridge and enter durable drain
 
@@ -691,8 +703,11 @@ For **every** instance listed in `/tmp/cutover-inventory.json`:
    If `enrollment.scope` is empty or does not match `EnrollmentScope(control_url, instance_id)`,
    **stop** — do not run `symmetryd recover` until you preserve the backup and inspect the rows above.
 3. Once `enrollment.scope` is verified and if pending `worktree_releases` or `outbox` rows exist, run
-   `SYMMETRY_CONTROL_URL="<ENROLLED_CONTROL_URL>" symmetryd recover --state <STATE_DB>` against the bridge
-   Control so all pending releases and effects settle on the legacy receipt format.
+   `SYMMETRY_CONTROL_URL="<HOST_ENROLLED_CONTROL_URL>" symmetryd recover --state <STATE_DB>` against
+   the bridge Control so all pending releases and effects settle on the legacy receipt format, where
+   `<HOST_ENROLLED_CONTROL_URL>` is that host's exact persisted `enrollment.control_url` spelling
+   verified read-only above (matching after trailing-slash trimming, even if host casing differs
+   from the lowercased `<ENROLLED_CONTROL_URL>` used by `cutover attest`/`gate`).
 4. Re-run read-only attestation and save the per-host JSON receipt (exits `0` only when `serve` is
    stopped, `scope` is verified, and `worktree_releases`, `local_worktree_locks` — reporting both
    `launch_state` and `state` on failure — and `outbox` all have zero pending rows):

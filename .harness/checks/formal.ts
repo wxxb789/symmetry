@@ -29,6 +29,7 @@ const REQUIRED_FIXTURE_REASONS = [
   "invariant_violation",
   "deadlock",
   "test_failure",
+  "clock_schedule_mismatch",
   "mutant_survived",
   "mutant_typecheck_failed",
   "counterexample_missing_target",
@@ -221,7 +222,12 @@ function buildChecks(): Check[] {
         const clockDetails: string[] = [];
         for (const configuration of config.configurations) {
           const safetyRel = path.posix.join(config.specsDir, configuration.safetySpec);
-          const clockCheck = await verifyExecutableClockSchedule(context, context.root, safetyRel);
+          const clockCheck = await verifyExecutableClockSchedule(
+            context,
+            context.root,
+            safetyRel,
+            config.toolchain.apalacheVersion,
+          );
           if (!clockCheck.ok) throw new FormalError(clockCheck.reason, clockCheck.detail);
           clockDetails.push(clockCheck.detail);
         }

@@ -364,7 +364,7 @@
       "witnesses": [
         {
           "name": "WitnessWriterContentionReadersProceed",
-          "seed": 1,
+          "seed": 5,
           "maxSteps": 12,
           "code": "witness_writer_contention_readers_proceed",
           "trace": "specs/quint/traces/writer-contention-readers-proceed.itf.json"
@@ -378,45 +378,52 @@
         },
         {
           "name": "WitnessClaimSurvivesOutcomes",
-          "seed": 12,
+          "seed": 2,
           "maxSteps": 12,
           "code": "witness_claim_survives_outcomes",
           "trace": "specs/quint/traces/claim-survives-outcomes.itf.json"
         },
         {
           "name": "WitnessPausingClearedByStopProof",
-          "seed": 27,
+          "seed": 3,
           "maxSteps": 12,
           "code": "witness_pausing_cleared_by_stop_proof",
           "trace": "specs/quint/traces/pausing-cleared-by-stop-proof.itf.json"
         },
         {
           "name": "WitnessSwitchSeedB",
-          "seed": 3,
+          "seed": 9,
           "maxSteps": 12,
           "code": "witness_switch_seed_b",
           "trace": "specs/quint/traces/switch-seed-b.itf.json"
         },
         {
           "name": "WitnessSwitchBlockedAcrossDisconnect",
-          "seed": 2,
+          "seed": 8,
           "maxSteps": 12,
           "code": "witness_switch_blocked_across_disconnect",
           "trace": "specs/quint/traces/switch-blocked-across-disconnect.itf.json"
         },
         {
           "name": "WitnessStaleGenerationReceiptRejected",
-          "seed": 28,
+          "seed": 6,
           "maxSteps": 12,
           "code": "witness_stale_generation_receipt_rejected",
           "trace": "specs/quint/traces/stale-generation-receipt-rejected.itf.json"
         },
         {
           "name": "WitnessSwitchLateReconnectTargetAdmitted",
-          "seed": 2,
+          "seed": 8,
           "maxSteps": 14,
           "code": "witness_switch_late_reconnect_target_admitted",
           "trace": "specs/quint/traces/switch-late-reconnect-target-admitted.itf.json"
+        },
+        {
+          "name": "WitnessPeerClaimPreservedAcrossClock",
+          "seed": 1,
+          "maxSteps": 12,
+          "code": "witness_peer_claim_preserved_across_clock",
+          "trace": "specs/quint/traces/peer-claim-preserved-across-clock.itf.json"
         }
       ],
       "mutants": [
@@ -861,6 +868,21 @@
           "anchor": "// mutant:authority-one-active-switch",
           "find": "pure def switchInitiationAllowed(activeExists: bool): bool = not(activeExists)",
           "replace": "pure def switchInitiationAllowed(activeExists: bool): bool = true",
+          "limits": {
+            "timeLimitSeconds": 900,
+            "memoryLimitMb": 8192
+          },
+          "fallback": {
+            "seed": 13,
+            "maxSteps": 20
+          }
+        },
+        {
+          "id": "authority-peer-claim-cleared-on-clock",
+          "invariant": "InvClaimClearedOnlyByAuthority",
+          "anchor": "// mutant:authority-peer-claim-cleared-on-clock",
+          "find": "pure def peerClaimClearedOnClock(peer: Claim): bool =\n    false",
+          "replace": "pure def peerClaimClearedOnClock(peer: Claim): bool =\n    peer.ownerRunId != \"\"",
           "limits": {
             "timeLimitSeconds": 900,
             "memoryLimitMb": 8192

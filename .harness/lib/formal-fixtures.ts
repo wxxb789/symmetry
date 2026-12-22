@@ -1,4 +1,5 @@
-import { existsSync, readFileSync } from "node:fs";
+import { cpSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import { auditMutantSource, auditProductionNonVacuity, loadFormalConfig } from "./formal-config.ts";
 import type { FixtureCase, FixtureConfig, FormalConfig, MutantConfig } from "./formal-config.ts";
@@ -11,6 +12,7 @@ import {
   runQuintTests,
   runTlcSafety,
   runWitnessCandidate,
+  verifyExecutableClockSchedule,
 } from "./formal.ts";
 
 export interface FixtureOutcome {
@@ -119,6 +121,42 @@ export async function runFixtureCase(
     const detail = `${fixtureCase.spec ?? fixtureCase.id}: ${audit.detail}`;
     if (audit.ok) return { accepted: true, reason: "accepted", detail };
     return { accepted: false, reason: audit.reason, detail };
+  }
+  if (fixtureCase.kind === "clock-schedule-mutation" && fixtureCase.spec && fixtureCase.find && fixtureCase.replace !== undefined) {
+    const scratch = mkdtempSync(path.join(tmpdir(), "symmetry-formal-clock-fixture-"));
+    try {
+      const srcDir = path.dirname(path.join(root, fixtureCase.spec));
+      const relDir = path.posix.dirname(fixtureCase.spec);
+      cpSync(srcDir, path.join(scratch, relDir), { recursive: true });
+      const targetPath = path.join(scratch, fixtureCase.spec);
+      const original = readFileSync(targetPath, "utf8");
+      if (!original.includes(fixtureCase.find)) {
+        return { accepted: false, reason: "fixture_find_missing", detail: `${fixtureCase.id}: pattern not found in ${fixtureCase.spec}` };
+      }
+      writeFileSync(targetPath, original.replace(fixtureCase.find, fixtureCase.replace));
+      const result = await verifyExecutableClockSchedule(context, scratch, fixtureCase.spec, apalacheVersion);
+      return result.ok ? { accepted: true, reason: "accepted", detail: "" } : { accepted: false, reason: result.reason, detail: result.detail };
+    } finally {
+      rmSync(scratch, { recursive: true, force: true });
+    }
+  }
+  if (fixtureCase.kind === "witness-domain-mutation" && fixtureCase.spec && fixtureCase.witnessSpec && fixtureCase.find && fixtureCase.replace !== undefined && fixtureCase.witness) {
+    const scratch = mkdtempSync(path.join(tmpdir(), "symmetry-formal-domain-fixture-"));
+    try {
+      const srcDir = path.dirname(path.join(root, fixtureCase.spec));
+      const relDir = path.posix.dirname(fixtureCase.spec);
+      cpSync(srcDir, path.join(scratch, relDir), { recursive: true });
+      const targetPath = path.join(scratch, fixtureCase.spec);
+      const original = readFileSync(targetPath, "utf8");
+      if (!original.includes(fixtureCase.find)) {
+        return { accepted: false, reason: "fixture_find_missing", detail: `${fixtureCase.id}: pattern not found in ${fixtureCase.spec}` };
+      }
+      writeFileSync(targetPath, original.replace(fixtureCase.find, fixtureCase.replace));
+      const result = await runWitnessCandidate(context, scratch, fixtureCase.witnessSpec, fixtureCase.witness);
+      return result.ok ? { accepted: true, reason: "accepted", detail: "" } : { accepted: false, reason: result.reason, detail: result.detail };
+    } finally {
+      rmSync(scratch, { recursive: true, force: true });
+    }
   }
   throw new FormalError("fixture_kind_unknown", fixtureCase.kind);
 }

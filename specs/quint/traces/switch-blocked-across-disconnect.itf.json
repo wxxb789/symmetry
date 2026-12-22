@@ -3212,20 +3212,20 @@
     }
   ],
   "vars": [
-    "pausingRunId",
-    "violations",
-    "mailbox",
-    "witnessMode",
-    "reservations",
-    "claims",
-    "witnessLog",
-    "clock",
-    "currentEpoch",
-    "lastCode",
-    "handoffs",
     "revokedInstances",
     "heldClaims",
+    "runs",
+    "pausingRunId",
+    "witnessMode",
+    "violations",
+    "mailbox",
+    "reservations",
+    "claims",
+    "clock",
+    "currentEpoch",
+    "witnessLog",
+    "lastCode",
     "lastStep",
-    "runs"
+    "handoffs"
   ]
 }

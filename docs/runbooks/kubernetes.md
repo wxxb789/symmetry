@@ -347,18 +347,26 @@ the metric would stay permanently unknown.
            `@<EXPECTED_ENVELOPE_DIGEST>`, e.g. CRI-O / Kubernetes 1.34 where kubelet publishes CRI
            `ImageRef` as the first locally known repo digest or a platform manifest digest, and
            `status.containerStatuses[].image` may show a cached tag):** do **not** trust a tag
-           string or require `@sha256:...` in `status.containerStatuses[].image`. Inspect the
-           running container's CRI identity on `NODE` (using `crictl inspect <CONTAINER_ID_WITHOUT_SCHEME>`
-           to obtain the running container's `imageRef` / image ID, then `crictl inspecti <CRI_IMAGE_ID>`),
-           and verify that the running container's CRI image either (a) lists
-           `<ENVELOPE_IMAGE_REPO>@<EXPECTED_ENVELOPE_DIGEST>` (or the exact platform manifest
-           digest selected from the multi-arch index `<ENVELOPE_IMAGE_REPO>@<EXPECTED_ENVELOPE_DIGEST>`)
-           in `repoDigests`, **or** (b) matches the authoritative OCI image config digest of
-           `<ENVELOPE_IMAGE_REPO>@<EXPECTED_ENVELOPE_DIGEST>` for that node's OS/arch (computed
-           from the pinned manifest via `crane config --platform <OS/ARCH> <REPO>@<EXPECTED_ENVELOPE_DIGEST> | sha256sum`
-           or `skopeo inspect --raw`). Never accept a tag-only reference, an unverified `IMAGE_ID`,
-           or an unknown runtime mapping — **if the running container's identity cannot be proven to
-           match `<EXPECTED_ENVELOPE_DIGEST>`, keep drain active.**
+           string, do **not** look up by `imageRef`/name, and do **not** require `@sha256:...` in
+           `status.containerStatuses[].image`. On `NODE`, run
+           `crictl inspect <CONTAINER_ID_WITHOUT_SCHEME>` and extract the running container's
+           immutable storage image ID (`status.imageId`, non-empty; fail closed if missing or
+           tag-only). Then run `crictl inspecti <STATUS_IMAGE_ID>` **by that exact immutable
+           `status.imageId`** and positively prove `inspecti.status.id == inspect.status.imageId`
+           (if `inspecti` fails or returns a different `status.id`, stop and keep drain active —
+           a name/`imageRef` cache lookup with a mismatched ID proves nothing about the running
+           container). Only after `inspecti.status.id == inspect.status.imageId` is proven,
+           reconcile that exact image object against `<ENVELOPE_IMAGE_REPO>@<EXPECTED_ENVELOPE_DIGEST>`
+           by verifying either (a) its `status.repoDigests` contains
+           `<ENVELOPE_IMAGE_REPO>@<EXPECTED_ENVELOPE_DIGEST>` or the exact platform manifest digest
+           selected from the pinned multi-arch index `<ENVELOPE_IMAGE_REPO>@<EXPECTED_ENVELOPE_DIGEST>`
+           for `NODE`'s OS/arch, **or** (b) its immutable `status.id` matches the authoritative OCI
+           image config digest of `<ENVELOPE_IMAGE_REPO>@<EXPECTED_ENVELOPE_DIGEST>` for `NODE`'s
+           OS/arch (computed from the pinned manifest via
+           `crane config --platform <OS/ARCH> <REPO>@<EXPECTED_ENVELOPE_DIGEST> | sha256sum` or
+           `skopeo inspect --raw`). Reject tag-only references, ID mismatches, and unknown runtime
+           mappings — **if the running container's immutable `imageId` cannot be proven to match
+           `<EXPECTED_ENVELOPE_DIGEST>`, keep drain active.**
      - The number of observed Pods equals the Deployment's `ready` count — zero bridge Pods and
        zero terminating Pods remain.
      - Re-check PostgreSQL `pg_stat_activity` (Step 1) and confirm only sessions from the verified

@@ -56,9 +56,13 @@ defmodule SymmetryControl.RunFenceConformanceTest do
   defp init_context(trace_name) do
     user = AuthFixtures.user(%{}); {instance1, _token1} = AuthFixtures.instance(user); {instance2, _token2} = AuthFixtures.instance(user)
     project = GraphFixtures.project(); worktree = GraphFixtures.worktree(instance1)
+    peer_worktree = GraphFixtures.worktree(instance2)
     task = GraphFixtures.task(project, user, %{host_instance_id: instance1.id, worktree_id: worktree, execution_mode: "gdd"})
+    peer_task = GraphFixtures.task(project, user, %{host_instance_id: instance2.id, worktree_id: peer_worktree, execution_mode: "gdd"})
     room = GraphFixtures.workroom(project, %{task_id: task, max_agent_hops: 3})
+    peer_room = GraphFixtures.workroom(project, %{task_id: peer_task, max_agent_hops: 3})
     %{name: trace_name, user: user, workroom_id: room, task_id: task, worktree_id: worktree, instances: %{"inst1" => instance1, "inst2" => instance2},
+      peer_workroom_id: peer_room, peer_task_id: peer_task, peer_worktree_id: peer_worktree,
       requests: %{}, runs: %{}, claims: %{}, tokens: %{}, switches: %{}, proofs: %{}, wrong_claim: Ecto.UUID.generate()}
   end
   defp dispatch!(ctx, action, observation, before_state, state, step) do
@@ -93,7 +97,8 @@ defmodule SymmetryControl.RunFenceConformanceTest do
     {request_id, ctx} = if(switch_target?, do: {Map.get(ctx, :wake_request_id) || raise("trace #{ctx.name} step #{step}: missing switch wake request for r2"), ctx}, else: ensure_request!(ctx, run_id, mode))
     instance = instance_info!(ctx, observation["instanceId"] || instance_of(run_id), step)
     attrs = %{request_id: request_id, launch_id: "launch-" <> run_id, receipt_id: "rcpt-" <> run_id}
-    case Admission.admit_next(ctx.workroom_id, instance_credential(instance), attrs) do
+    room_id = if(run_id == "r4", do: ctx.peer_workroom_id, else: ctx.workroom_id)
+    case Admission.admit_next(room_id, instance_credential(instance), attrs) do
       {:ok, admitted} ->
         generation = admitted["generation"]
         entry = %{run_id: admitted["run_id"], instance: instance, claim_id: admitted["claim_id"], generation: generation, run_token: admitted["run_token"]}
@@ -159,7 +164,9 @@ defmodule SymmetryControl.RunFenceConformanceTest do
   defp ensure_request!(ctx, run_id, mode) do
     case Map.get(ctx.requests, run_id) do
       nil ->
-        request_id = Admission.insert_request!(%{workroom_id: ctx.workroom_id, task_id: if(mode == "writer", do: ctx.task_id), root_request_id: nil, kind: "chat_turn",
+        room_id = if(run_id == "r4", do: ctx.peer_workroom_id, else: ctx.workroom_id)
+        task_id = if(run_id == "r4", do: ctx.peer_task_id, else: ctx.task_id)
+        request_id = Admission.insert_request!(%{workroom_id: room_id, task_id: if(mode == "writer", do: task_id), root_request_id: nil, kind: "chat_turn",
           stage: nil, disposition: "wake", access_mode: mode, target_agent_profile: "codex", cause_event_seq: System.unique_integer([:positive]),
           epoch_id: 0, reconcile_attempt: 0, seed_payload: nil, state: "pending"})
         {request_id, %{ctx | requests: Map.put(ctx.requests, run_id, request_id)}}
@@ -325,6 +332,12 @@ defmodule SymmetryControl.RunFenceConformanceTest do
       actual = WriterLock.fetch(ctx.instances["inst1"].id, ctx.worktree_id) || %{owner_run_id: nil, active_switch_id: nil, fenced_until_stop_of_run_id: nil}
       unless(actual.owner_run_id == run_ref(ctx, model_claim["ownerRunId"], step) and actual.active_switch_id == switch_ref(ctx, model_claim["activeSwitchId"], step) and actual.fenced_until_stop_of_run_id == run_ref(ctx, model_claim["fencedUntilStopOfRunId"], step),
         do: raise("trace #{name} step #{step}: claim row mismatch #{inspect(actual)}"))
+    end
+    peer_claim = get_in(state, ["claims", "wt2"])
+    if is_map(peer_claim) do
+      actual_peer = WriterLock.fetch(ctx.instances["inst2"].id, ctx.peer_worktree_id) || %{owner_run_id: nil, active_switch_id: nil, fenced_until_stop_of_run_id: nil}
+      unless(actual_peer.owner_run_id == run_ref(ctx, peer_claim["ownerRunId"], step),
+        do: raise("trace #{name} step #{step}: peer claim row mismatch #{inspect(actual_peer)}"))
     end
   end
   defp check_handoffs!(ctx, name, step, state) do

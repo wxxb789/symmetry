@@ -86,6 +86,7 @@ export interface FixtureCase {
   kind: string;
   expectedReason: string;
   spec?: string;
+  witnessSpec?: string;
   invariant?: string;
   invariants?: string[];
   requireQuintVerify?: boolean;
@@ -275,6 +276,7 @@ export function loadFixtureConfig(root: string): FixtureConfig {
       expectedReason: expectString(item, "expectedReason", "fixture case"),
     };
     if (typeof item.spec === "string") fixtureCase.spec = item.spec;
+    if (typeof item.witnessSpec === "string") fixtureCase.witnessSpec = item.witnessSpec;
     if (typeof item.invariant === "string") fixtureCase.invariant = item.invariant;
     if (typeof item.anchor === "string") fixtureCase.anchor = item.anchor;
     if (typeof item.find === "string") fixtureCase.find = item.find;
