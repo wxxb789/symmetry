@@ -134,7 +134,9 @@ export async function runFixtureCase(
         return { accepted: false, reason: "fixture_find_missing", detail: `${fixtureCase.id}: pattern not found in ${fixtureCase.spec}` };
       }
       writeFileSync(targetPath, original.replace(fixtureCase.find, fixtureCase.replace));
-      const result = await verifyExecutableClockSchedule(context, scratch, fixtureCase.spec, apalacheVersion);
+      const result = await verifyExecutableClockSchedule(context, scratch, fixtureCase.spec, apalacheVersion, {
+        checkAllTransitions: true,
+      });
       return result.ok ? { accepted: true, reason: "accepted", detail: "" } : { accepted: false, reason: result.reason, detail: result.detail };
     } finally {
       rmSync(scratch, { recursive: true, force: true });

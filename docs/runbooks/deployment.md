@@ -621,11 +621,17 @@ Authoritative source references:
   genuinely read-only across every host in `/tmp/cutover-inventory.json` — without mutating
   `state.db`, `state.db-wal`, or triggering SQLite WAL checkpoints (do **not** use `symmetryd status`,
   which does not print `control_url` and opens SQLite read-write via `state.Open` with WAL checkpoint
-  on close) — by inspecting a private temporary copy of `state.db` + `state.db-wal` (omitting any
-  stale `-shm`) with `sqlite3` (`PRAGMA query_only = ON;` and
-  `SELECT id, instance_id, control_url, scope FROM enrollment WHERE id = 1;`) or running the bridge
-  `symmetryd cutover attest --drain-id <DRAIN_ID> --state <STATE_DB>` (which snapshots `state.db` +
-  `state.db-wal` read-only and prints the stored `control_url` in JSON without mutating the live DB).
+  on close, and do **not** run manual separate `cp`/`sqlite3` copies against a running daemon because
+  a concurrent SQLite WAL checkpoint between copying `state.db` and `state.db-wal` can produce a
+  non-atomic stale snapshot) — by running the bridge read-only attestor
+  `symmetryd cutover attest --drain-id <DRAIN_ID> --state <STATE_DB>` (`daemon/internal/cutover/attest.go:210`).
+  While `symmetryd serve` is still running, expect the `resident_serve_running` blocker (non-zero exit),
+  and check the JSON `blockers` array before trusting the printed `control_url`: if
+  `state_db_mutated_during_attestation`, `state_db_unreadable`, `state_db_corrupt`,
+  `state_db_wal_corrupt`, or `state_db_hot_journal` is present, **fail closed — discard the printed
+  `control_url` and retry** (or stop `symmetryd serve` first) until a quiescent snapshot returns
+  without any mutation/corruption blocker. Any offline manual `sqlite3` inspection (`PRAGMA query_only = ON`)
+  requires `symmetryd serve` to be **stopped first** (as in Step 2 below).
   Confirm that **every** daemon in the fleet shares one exact normalized `<ENROLLED_CONTROL_URL>`
   (typically `<CONTROL_ORIGIN>`), and record each host's exact persisted `enrollment.control_url`
   spelling (`<HOST_ENROLLED_CONTROL_URL>`). Note the two distinct comparisons:

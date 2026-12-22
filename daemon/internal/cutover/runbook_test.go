@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/wxxb789/symmetry/daemon/internal/oslock"
 	"github.com/wxxb789/symmetry/daemon/internal/sqlitecfg"
 )
 
@@ -155,4 +156,61 @@ VALUES ('rb-outbox-1', 'switch_completion', X'7B7D', '2026-12-21T00:00:00Z', 1, 
 			t.Fatalf("%s must reference symmetryd cutover attest and launch_state", name)
 		}
 	}
+}
+
+func TestAttestChangedSnapshotFailsClosedAndQuiescentValidAttestation(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("changed_snapshot_emits_state_db_mutated_during_attestation", func(t *testing.T) {
+		dir := t.TempDir()
+		dbPath := seedCleanStateDB(t, dir, testInstance1, testControlURL)
+		const updatedURL = "https://changed-control.example:8443"
+		testBeforePostMetadataHook = func(absPath string) {
+			execSQL(t, absPath, `UPDATE enrollment SET control_url = '`+updatedURL+`' WHERE id = 1`)
+		}
+		t.Cleanup(func() { testBeforePostMetadataHook = nil })
+
+		att, err := Attest(ctx, AttestOptions{
+			StatePath:          dbPath,
+			DrainID:            testDrainID1,
+			ExpectedControlURL: testControlURL,
+		})
+		if err != nil {
+			t.Fatalf("Attest error: %v", err)
+		}
+		if att.Passed || !hasBlocker(att.Blockers, "state_db_mutated_during_attestation") {
+			t.Fatalf("concurrent snapshot mutation must fail closed with state_db_mutated_during_attestation, got passed=%v blockers=%+v", att.Passed, att.Blockers)
+		}
+	})
+
+	t.Run("quiescent_running_serve_attestation_reports_url_without_mutation_blocker", func(t *testing.T) {
+		dir := t.TempDir()
+		dbPath := seedCleanStateDB(t, dir, testInstance1, testControlURL)
+		lockPath := filepath.Join(dir, "resident", "state.db.lock")
+		lock, err := oslock.Acquire(lockPath, oslock.NonBlocking)
+		if err != nil {
+			t.Fatalf("acquire resident lock: %v", err)
+		}
+		defer lock.Release()
+
+		before := snapshotDBFiles(t, dbPath)
+		att, err := Attest(ctx, AttestOptions{
+			StatePath:          dbPath,
+			DrainID:            testDrainID1,
+			ExpectedControlURL: testControlURL,
+		})
+		if err != nil {
+			t.Fatalf("Attest error: %v", err)
+		}
+		assertDBUnmodified(t, dbPath, before)
+		if att.Passed || !hasBlocker(att.Blockers, "resident_serve_running") {
+			t.Fatalf("expected resident_serve_running on live serve, got passed=%v blockers=%+v", att.Passed, att.Blockers)
+		}
+		if hasBlocker(att.Blockers, "state_db_mutated_during_attestation") {
+			t.Fatalf("quiescent snapshot must not report state_db_mutated_during_attestation: %+v", att.Blockers)
+		}
+		if att.ControlURL != testControlURL {
+			t.Fatalf("expected ControlURL %q, got %q", testControlURL, att.ControlURL)
+		}
+	})
 }

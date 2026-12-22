@@ -881,8 +881,23 @@
           "id": "authority-peer-claim-cleared-on-clock",
           "invariant": "InvClaimClearedOnlyByAuthority",
           "anchor": "// mutant:authority-peer-claim-cleared-on-clock",
-          "find": "pure def peerClaimClearedOnClock(peer: Claim): bool =\n    false",
-          "replace": "pure def peerClaimClearedOnClock(peer: Claim): bool =\n    peer.ownerRunId != \"\"",
+          "find": "pure def peerClaimClearedOnClock(peer: Claim): bool = false",
+          "replace": "pure def peerClaimClearedOnClock(peer: Claim): bool = peer.ownerRunId != \"\"",
+          "limits": {
+            "timeLimitSeconds": 900,
+            "memoryLimitMb": 8192
+          },
+          "fallback": {
+            "seed": 13,
+            "maxSteps": 20
+          }
+        },
+        {
+          "id": "authority-peer-revocation-cleared-on-clock",
+          "invariant": "InvRevokedNeverMutates",
+          "anchor": "// mutant:authority-peer-revocation-cleared-on-clock",
+          "find": "pure def peerRevocationClearedOnClock(peer: Claim, revokedInstances: Set[str]): bool = false",
+          "replace": "pure def peerRevocationClearedOnClock(peer: Claim, revokedInstances: Set[str]): bool = peer.ownerRunId != \"\" and revokedInstances.contains(\"inst2\")",
           "limits": {
             "timeLimitSeconds": 900,
             "memoryLimitMb": 8192

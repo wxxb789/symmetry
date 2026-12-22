@@ -33,6 +33,7 @@ export interface SafetyResult {
   wallMs: number;
   tlcWallMs: number;
   tlcSeconds: number;
+  quintVerifyWallMs: number;
 }
 
 export interface WitnessCandidateResult {
@@ -223,6 +224,21 @@ function extractTlaModule(stdout: string): { name: string; code: string } | null
   return { name: start[1] ?? "", code };
 }
 
+function appendTlaDefinitions(moduleCode: string, extraDefs: string): string {
+  const end = /^={10,}\s*$/m.exec(moduleCode);
+  if (!end || end.index === undefined) return `${moduleCode}\n${extraDefs}\n`;
+  return `${moduleCode.slice(0, end.index)}\n${extraDefs}\n${moduleCode.slice(end.index)}`;
+}
+
+function buildClockEdgeDisjunction(declaredTicks: readonly number[]): string {
+  const schedule = [0, ...declaredTicks];
+  const edges: string[] = [];
+  for (let index = 0; index < schedule.length - 1; index += 1) {
+    edges.push(`(clock = ${String(schedule[index])} /\\ clock' = ${String(schedule[index + 1])})`);
+  }
+  return edges.join(" \\/ ");
+}
+
 async function compileTlaModule(
   context: HarnessContext,
   specPath: string,
@@ -335,74 +351,41 @@ export async function verifyExecutableClockSchedule(
   root: string,
   specRel: string,
   apalacheVersion: string,
+  options: { checkAllTransitions?: boolean; timeoutMs?: number } = {},
 ): Promise<{ ok: boolean; reason: string; detail: string }> {
   const specPath = path.join(root, specRel);
   const source = readFileSync(specPath, "utf8");
-  const moduleMatch = /^\s*module\s+([A-Za-z_][A-Za-z0-9_]*)\s*\{/m.exec(source);
-  if (!moduleMatch || !moduleMatch[1]) {
-    return { ok: false, reason: "clock_schedule_invalid", detail: `module name not found in ${specRel}` };
-  }
-  const moduleName = moduleMatch[1];
   const declaredTicks = [...new Set(parseIntSet(source, "ClockTicks"))].sort((a, b) => a - b);
   if (declaredTicks.length === 0) {
     return { ok: false, reason: "bound_invalid:ClockTicks", detail: `${specRel} declares no ClockTicks` };
   }
+  const maxTick = declaredTicks[declaredTicks.length - 1] ?? 0;
   const dir = tempWorkDir("clock");
   try {
     const sourceDir = path.dirname(specPath);
     for (const entry of readdirSync(sourceDir)) {
       if (entry.endsWith(".qnt")) copyFileSync(path.join(sourceDir, entry), path.join(dir, entry));
     }
-    const schedule = [0, ...declaredTicks];
-    const lastStage = declaredTicks.length;
-    const maxTick = declaredTicks[declaredTicks.length - 1] ?? 0;
-    const expectedClockBody = schedule
-      .map((tick, index) =>
-        index === schedule.length - 1 ? `else ${String(tick)}` : `${index === 0 ? "if" : "else if"} (s == ${String(index)}) ${String(tick)}`,
-      )
-      .join("\n    ");
-    const probePath = path.join(dir, "__clock_probe.qnt");
-    const probeSource = `module __clock_probe {
-  import ${moduleName}.* from "./${path.basename(specRel, ".qnt")}"
-  var __stage: int
-  pure def __expectedClock(s: int): int =
-    ${expectedClockBody}
-  action __probe_init: bool = all { init, __stage' = 0 }
-  action __probe_step: bool = any {
-    all { __stage < ${String(lastStage)}, clock == __expectedClock(__stage), step, __stage' = __stage + 1 },
-    all { __stage == ${String(lastStage)}, clock == ${String(maxTick)}, step, __stage' = ${String(lastStage + 1)} },
-    all { __stage == ${String(lastStage + 1)} or clock != __expectedClock(__stage), hold, __stage' = __stage },
-  }
-  invariant ClockScheduleNotReached = not(__stage == ${String(lastStage)} and clock == ${String(maxTick)})
-  invariant ClockStepMatchesSchedule =
-    (__stage == 0 and clock == 0) or
-    (__stage >= 1 and __stage <= ${String(lastStage)} and (clock == __expectedClock(__stage - 1) or clock == __expectedClock(__stage))) or
-    (__stage == ${String(lastStage + 1)} and clock == ${String(maxTick)})
-}\n`;
-    writeFileSync(probePath, probeSource);
+    const copiedSpecPath = path.join(dir, path.basename(specRel));
     const compiled = await compileTlaModule(
       context,
-      probePath,
+      copiedSpecPath,
       dir,
       apalacheVersion,
-      "clock_schedule_mismatch",
-      ["--main=__clock_probe", "--init=__probe_init", "--step=__probe_step"],
+      "clock_probe_compile_failed",
     );
     if (!compiled.ok) return { ok: false, reason: compiled.reason, detail: `${specRel}: ${compiled.detail}` };
-    // 1. Prove production `step` never jumps to an out-of-schedule clock value or past MaxClock.
-    const safetyCfg = ["INIT q_init", "NEXT q_step", "CHECK_DEADLOCK TRUE", "INVARIANT ClockStepMatchesSchedule"].join("\n") + "\n";
-    writeFileSync(path.join(dir, `${compiled.moduleName}.cfg`), safetyCfg);
-    const safetyTlc = await spawnTlc(context, dir, compiled.moduleName, compiled.jar, { timeoutMs: 120000, memoryLimitMb: 2048 });
-    const safetyOutput = `${safetyTlc.stdout}\n${safetyTlc.stderr}`;
-    if (safetyTlc.code !== 0 || !/No error has been found/.test(safetyOutput)) {
-      return {
-        ok: false,
-        reason: "clock_schedule_mismatch",
-        detail: `${specRel}: production step jumped off declared ClockTicks (${firstLine(safetyOutput)})`,
-      };
-    }
-    // 2. Prove production `step` exhaustively reaches every single required clock edge 0->t1->...->MaxClock.
-    const reachCfg = ["INIT q_init", "NEXT q_step", "CHECK_DEADLOCK TRUE", "INVARIANT ClockScheduleNotReached"].join("\n") + "\n";
+    const tlaPath = path.join(dir, `${compiled.moduleName}.tla`);
+    const baseTla = readFileSync(tlaPath, "utf8");
+    const edgeDisj = buildClockEdgeDisjunction(declaredTicks);
+    const extraTla = [
+      `ClockEdgeProperty == [][clock' = clock \\/ ${edgeDisj}]_clock`,
+      `ClockEdgeStep == q_step /\\ (${edgeDisj})`,
+      `ClockScheduleNotReached == clock /= ${String(maxTick)}`,
+    ].join("\n");
+    writeFileSync(tlaPath, appendTlaDefinitions(baseTla, extraTla));
+    // 1. Prove production `q_step` traverses every required clock edge 0->t1->...->MaxClock.
+    const reachCfg = ["INIT q_init", "NEXT ClockEdgeStep", "CHECK_DEADLOCK FALSE", "INVARIANT ClockScheduleNotReached"].join("\n") + "\n";
     writeFileSync(path.join(dir, `${compiled.moduleName}.cfg`), reachCfg);
     const reachTlc = await spawnTlc(context, dir, compiled.moduleName, compiled.jar, { timeoutMs: 120000, memoryLimitMb: 2048 });
     const reachOutput = `${reachTlc.stdout}\n${reachTlc.stderr}`;
@@ -413,6 +396,25 @@ export async function verifyExecutableClockSchedule(
         reason: "clock_schedule_mismatch",
         detail: `${specRel}: production step did not traverse 0->${declaredTicks.join("->")}`,
       };
+    }
+    // 2. When requested (e.g. negative clock-mutation fixtures), prove production `q_step`
+    // never takes an out-of-schedule clock transition across reachable production states.
+    // Production specs enforce the exact same ClockEdgeProperty during exhaustive runDirectTlc.
+    if (options.checkAllTransitions) {
+      const propCfg = ["INIT q_init", "NEXT q_step", "CHECK_DEADLOCK TRUE", "PROPERTY ClockEdgeProperty"].join("\n") + "\n";
+      writeFileSync(path.join(dir, `${compiled.moduleName}.cfg`), propCfg);
+      const propTlc = await spawnTlc(context, dir, compiled.moduleName, compiled.jar, {
+        timeoutMs: options.timeoutMs ?? 120000,
+        memoryLimitMb: 4096,
+      });
+      const propOutput = `${propTlc.stdout}\n${propTlc.stderr}`;
+      if (propTlc.code !== 0 || !/No error has been found/.test(propOutput)) {
+        return {
+          ok: false,
+          reason: "clock_schedule_mismatch",
+          detail: `${specRel}: production step violated ClockEdgeProperty (${firstLine(propOutput)})`,
+        };
+      }
     }
     return {
       ok: true,
@@ -430,7 +432,7 @@ async function runDirectTlc(
   specRel: string,
   invariants: readonly string[],
   apalacheVersion: string,
-  options: { timeoutMs: number; memoryLimitMb: number },
+  options: { timeoutMs: number; memoryLimitMb: number; clockTicks?: readonly number[] },
 ): Promise<DirectTlcResult> {
   const base: DirectTlcResult = {
     ok: false,
@@ -450,6 +452,15 @@ async function runDirectTlc(
     const compiled = await compileTlaModule(context, path.join(root, specRel), dir, apalacheVersion, "compile_failed");
     if (!compiled.ok) return { ...base, reason: compiled.reason, detail: compiled.detail };
     const cfgLines = ["INIT q_init", "NEXT q_step", "CHECK_DEADLOCK TRUE", ...invariants.map((invariant) => `INVARIANT ${invariant}`)];
+    if (options.clockTicks && options.clockTicks.length > 0) {
+      const tlaPath = path.join(dir, `${compiled.moduleName}.tla`);
+      const edgeDisj = buildClockEdgeDisjunction(options.clockTicks);
+      writeFileSync(
+        tlaPath,
+        appendTlaDefinitions(readFileSync(tlaPath, "utf8"), `ClockEdgeProperty == [][clock' = clock \\/ ${edgeDisj}]_clock`),
+      );
+      cfgLines.push("PROPERTY ClockEdgeProperty");
+    }
     writeFileSync(path.join(dir, `${compiled.moduleName}.cfg`), `${cfgLines.join("\n")}\n`);
     let tlc: ProcessResult;
     const tlcStartedAt = Date.now();
@@ -471,6 +482,16 @@ async function runDirectTlc(
         reason: "invariant_violation",
         violatedInvariant: violation[1] ?? "",
         detail: `violated=${violation[1] ?? "unknown"}`,
+        counterexampleDepth,
+        tlcSeconds: seconds,
+        tlcWallMs,
+      };
+    }
+    if (/Action property ClockEdgeProperty is violated\.?/.test(output)) {
+      return {
+        ...base,
+        reason: "clock_schedule_mismatch",
+        detail: `${specRel}: production step violated ClockEdgeProperty across reachable states`,
         counterexampleDepth,
         tlcSeconds: seconds,
         tlcWallMs,
@@ -524,11 +545,13 @@ export async function runTlcSafety(
     memoryLimitMb?: number;
     expectedInvariants?: readonly string[];
     requireQuintVerify?: boolean;
+    checkClockEdges?: boolean;
   } = {},
 ): Promise<SafetyResult> {
   const startedAt = Date.now();
   const specText = readFileSync(path.join(root, specRel), "utf8");
   const invariants = extractInvariants(specText);
+  const declaredTicks = options.checkClockEdges ? [...new Set(parseIntSet(specText, "ClockTicks"))].sort((a, b) => a - b) : [];
   const base: SafetyResult = {
     ok: false,
     reason: "",
@@ -541,6 +564,7 @@ export async function runTlcSafety(
     wallMs: 0,
     tlcWallMs: 0,
     tlcSeconds: 0,
+    quintVerifyWallMs: 0,
   };
   if (options.expectedInvariants && JSON.stringify(invariants) !== JSON.stringify(options.expectedInvariants)) {
     return {
@@ -549,8 +573,10 @@ export async function runTlcSafety(
       detail: `spec=${invariants.join(",")} config=${options.expectedInvariants.join(",")}`,
     };
   }
+  let quintVerifyWallMs = 0;
   if (options.requireQuintVerify) {
     const dir = tempWorkDir("verify");
+    const verifyStartedAt = Date.now();
     try {
       let verify: ProcessResult;
       try {
@@ -560,38 +586,24 @@ export async function runTlcSafety(
           { cwd: dir, timeoutMs: options.timeoutMs ?? 900000, maxOutputBytes: 8_000_000 },
         );
       } catch (error) {
-        if (error instanceof TimeoutError) return { ...base, reason: "quint_verify_timeout", detail: error.message, wallMs: Date.now() - startedAt };
-        if (error instanceof FormalError) return { ...base, reason: error.reason, detail: error.message, wallMs: Date.now() - startedAt };
+        quintVerifyWallMs = Date.now() - verifyStartedAt;
+        if (error instanceof TimeoutError) return { ...base, reason: "quint_verify_timeout", detail: error.message, quintVerifyWallMs, wallMs: Date.now() - startedAt };
+        if (error instanceof FormalError) return { ...base, reason: error.reason, detail: error.message, quintVerifyWallMs, wallMs: Date.now() - startedAt };
         throw error;
       }
+      quintVerifyWallMs = Date.now() - verifyStartedAt;
       const output = `${verify.stdout}\n${verify.stderr}`;
       const violation = /Invariant (\S+) is violated\.?/.exec(output);
       if (violation) {
-        return {
-          ...base,
-          reason: "invariant_violation",
-          violatedInvariant: violation[1] ?? "",
-          detail: `quint verify violated=${violation[1] ?? "unknown"}`,
-          wallMs: Date.now() - startedAt,
-        };
+        return { ...base, reason: "invariant_violation", violatedInvariant: violation[1] ?? "", detail: `quint verify violated=${violation[1] ?? "unknown"}`, quintVerifyWallMs, wallMs: Date.now() - startedAt };
       }
       if (/Deadlock reached/i.test(output)) {
-        return { ...base, reason: "deadlock", detail: "quint verify reported a deadlock", wallMs: Date.now() - startedAt };
+        return { ...base, reason: "deadlock", detail: "quint verify reported a deadlock", quintVerifyWallMs, wallMs: Date.now() - startedAt };
       }
       const counts = /([\d,]+) states generated,\s*([\d,]+) distinct states found/.exec(output);
       const depthMatch = /The depth of the complete state graph search is (\d+)\./.exec(output);
-      if (
-        verify.code !== 0 ||
-        !/No error has been found|No violation found/.test(output) ||
-        !counts ||
-        !depthMatch
-      ) {
-        return {
-          ...base,
-          reason: "quint_verify_failed",
-          detail: firstLine(output) || `quint verify exited ${String(verify.code)}`,
-          wallMs: Date.now() - startedAt,
-        };
+      if (verify.code !== 0 || !/No error has been found|No violation found/.test(output) || !counts || !depthMatch) {
+        return { ...base, reason: "quint_verify_failed", detail: firstLine(output) || `quint verify exited ${String(verify.code)}`, quintVerifyWallMs, wallMs: Date.now() - startedAt };
       }
     } finally {
       cleanupWorkDir(dir);
@@ -600,6 +612,7 @@ export async function runTlcSafety(
   const direct = await runDirectTlc(context, root, specRel, invariants, apalacheVersion, {
     timeoutMs: options.timeoutMs ?? 900000,
     memoryLimitMb: options.memoryLimitMb ?? 8192,
+    clockTicks: declaredTicks,
   });
   if (!direct.ok) {
     return {
@@ -612,6 +625,7 @@ export async function runTlcSafety(
       depth: direct.counterexampleDepth > 0 ? direct.counterexampleDepth : direct.depth,
       tlcSeconds: direct.tlcSeconds,
       tlcWallMs: direct.tlcWallMs,
+      quintVerifyWallMs,
       wallMs: Date.now() - startedAt,
     };
   }
@@ -623,6 +637,7 @@ export async function runTlcSafety(
     depth: direct.depth,
     tlcSeconds: direct.tlcSeconds,
     tlcWallMs: direct.tlcWallMs,
+    quintVerifyWallMs,
     wallMs: Date.now() - startedAt,
   };
 }

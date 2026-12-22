@@ -170,6 +170,14 @@
       "expectedReason": "clock_schedule_mismatch"
     },
     {
+      "id": "clock-schedule-jump-after-non-clock-step",
+      "kind": "clock-schedule-mutation",
+      "spec": "specs/quint/run_authority.qnt",
+      "find": "action advance_clock: bool = advance_clock_for(nextClockTick(clock))",
+      "replace": "action advance_clock: bool = any { advance_clock_for(nextClockTick(clock)), all { claims.get(\"wt1\").ownerRunId != \"\", clock == 0, advance_clock_for(MaxClock) } }",
+      "expectedReason": "clock_schedule_mismatch"
+    },
+    {
       "id": "witness-one-reader-domain",
       "kind": "witness-domain-mutation",
       "spec": "specs/quint/run_authority.qnt",

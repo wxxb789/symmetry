@@ -37,6 +37,8 @@ const (
 
 var uuidPattern = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
 
+var testBeforePostMetadataHook func(absPath string)
+
 // Blocker records one machine-readable reason why attestation or cutover cannot proceed.
 type Blocker struct {
 	Code       string `json:"code"`
@@ -218,6 +220,9 @@ func Attest(ctx context.Context, opts AttestOptions) (*Attestation, error) {
 	}
 
 	inspectSQLiteReadOnly(ctx, absPath, strings.TrimSpace(opts.ExpectedControlURL), att)
+	if testBeforePostMetadataHook != nil {
+		testBeforePostMetadataHook(absPath)
+	}
 
 	// Re-check both resident-stopped status AND file metadata after reading SQLite:
 	// if serve started (acquiring the lock before writing boot generation) or any

@@ -2240,7 +2240,6 @@
     }
   ],
   "vars": [
-    "revokedInstances",
     "heldClaims",
     "runs",
     "pausingRunId",
@@ -2249,10 +2248,11 @@
     "mailbox",
     "reservations",
     "claims",
-    "clock",
     "currentEpoch",
+    "revokedInstances",
     "witnessLog",
     "lastCode",
+    "clock",
     "lastStep",
     "handoffs"
   ]

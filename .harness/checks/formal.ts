@@ -261,6 +261,7 @@ function buildChecks(): Check[] {
           expectedInvariants: configuration.invariants,
           timeoutMs: 900000,
           requireQuintVerify: true,
+          checkClockEdges: true,
         });
         if (!result.ok) throw new FormalError(result.reason, result.detail);
         unmutatedWallMs.set(baselineKey(context.root, configuration.id), result.tlcWallMs);
@@ -270,8 +271,9 @@ function buildChecks(): Check[] {
             `config=${configuration.id} invariants=${String(result.invariants.length)} [${result.invariants.join(", ")}] ` +
             `states_generated=${String(result.statesGenerated)} distinct=${String(result.distinctStates)} ` +
             `depth=${String(result.depth)} tlc=${String(result.tlcSeconds)}s ` +
+            `quint_verify_wall=${(result.quintVerifyWallMs / 1000).toFixed(1)}s ` +
             `tlc_wall=${(result.tlcWallMs / 1000).toFixed(1)}s wall=${(result.wallMs / 1000).toFixed(1)}s ` +
-            `quint_verify=tlc no_step_cap=true deadlock_check=enabled`,
+            `quint_verify=tlc clock_edges=verified no_step_cap=true deadlock_check=enabled`,
         };
       },
     })),

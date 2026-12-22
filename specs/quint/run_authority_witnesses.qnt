@@ -717,15 +717,27 @@ module run_authority_witnesses {
     }
   }
 
+  action peer_revoke_inst2: bool = all {
+    witnessMode == "peer_claim", witnessLog.contains("r4_admitted"), not(witnessLog.contains("inst2_revoked")),
+    clock == 0, claims.get("wt2").ownerRunId == "r4", not(revokedInstances.contains("inst2")),
+    revoke_instance_for("inst2"),
+    recordStep(true, "none", {
+      ...emptyStep, stepAction: "revoke_instance", runId: "r4", instanceId: "inst2", outcome: "accepted",
+    }, witnessLog.union(Set("inst2_revoked"))),
+  }
+
   action peer_advance_clock_preserves_claim: bool = {
     val code =
       if (claims.get("wt2").ownerRunId == "r4" and heldClaims.get("r4") == "wt2" and
-          not(peerClaimClearedOnClock(claims.get("wt2"))))
+          revokedInstances.contains("inst2") and
+          not(peerClaimClearedOnClock(claims.get("wt2"))) and
+          not(peerRevocationClearedOnClock(claims.get("wt2"), revokedInstances)))
         "witness_peer_claim_preserved_across_clock"
       else "none"
     all {
-      witnessMode == "peer_claim", witnessLog.contains("r4_admitted"), not(witnessLog.contains("done")),
+      witnessMode == "peer_claim", witnessLog.contains("inst2_revoked"), not(witnessLog.contains("done")),
       clock == 0, claims.get("wt2").ownerRunId == "r4", heldClaims.get("r4") == "wt2",
+      revokedInstances.contains("inst2"),
       advance_clock,
       recordStep(true, code, {
         ...emptyStep, stepAction: "advance_clock", runId: "r4", instanceId: "inst2", outcome: "accepted",
@@ -745,7 +757,7 @@ module run_authority_witnesses {
     blocked_reconnect_stop_proof, blocked_reconnect_complete, blocked_reconnect_admit_r2,
     stale_admit_r1, stale_release_r1, stale_crash_requeue_r1, stale_admit_r1_gen2,
     stale_initiate_s1, stale_record_stop_proof,
-    peer_admit_r4, peer_advance_clock_preserves_claim,
+    peer_admit_r4, peer_revoke_inst2, peer_advance_clock_preserves_claim,
   }
 
   val WitnessWriterContentionReadersProceed: bool = lastCode == "witness_writer_contention_readers_proceed"
@@ -924,6 +936,7 @@ module run_authority_witnesses {
       .then(all {
         assert(runs.get("r1").phase == Settled and windowOf(runs.get("r1"), clock) == "grace"),
         assert(claims.get("wt1").ownerRunId == "" and claims.get("wt2").ownerRunId == "r4" and heldClaims.get("r4") == "wt2"),
+        assert(revokedInstances.contains("inst2")),
         assert(violations == Set()), hold,
       })
   }

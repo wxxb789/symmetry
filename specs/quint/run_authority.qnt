@@ -30,8 +30,10 @@ module run_authority {
     held != "wt1" and (peer.ownerRunId == "" or (peer.ownerRunId == "r4" and held == "wt2"))
 
   // mutant:authority-peer-claim-cleared-on-clock
-  pure def peerClaimClearedOnClock(peer: Claim): bool =
-    false
+  pure def peerClaimClearedOnClock(peer: Claim): bool = false
+
+  // mutant:authority-peer-revocation-cleared-on-clock
+  pure def peerRevocationClearedOnClock(peer: Claim, revokedInstances: Set[str]): bool = false
 
   // mutant:authority-superseded-generation
   // mutant:authority-superseded-runtime-epoch
@@ -418,11 +420,13 @@ module run_authority {
     val ownerLostFlag = beforeClaim.ownerRunId != "" and afterClaim.ownerRunId == ""
     // Preserve peer worktree ownership/heldClaims across clock ticks (no Stop Proof); canonicalize unclaimed r4/inst2 only.
     val peerClaimBefore = claims.get("wt2")
-    val freezePeer = clock == 0 and runs.get("r4").generation <= MaxGeneration and
-      peerOwnershipConsistent(peerClaimBefore, heldClaims.get("r4"))
+    val freezePeer = clock == 0 and runs.get("r4").generation <= MaxGeneration and peerOwnershipConsistent(peerClaimBefore, heldClaims.get("r4"))
     val clearPeerOnClock = freezePeer and peerClaimClearedOnClock(peerClaimBefore)
     val peerClaimAfter = if (clearPeerOnClock) { ...emptyClaim, instanceId: "inst2" } else peerClaimBefore
     val peerClaimUnlawful = peerClaimBefore.ownerRunId != "" and peerClaimAfter.ownerRunId == ""
+    val clearPeerRevocationOnClock = freezePeer and peerRevocationClearedOnClock(peerClaimBefore, revokedInstances)
+    val nextRevoked = if (freezePeer and (peerClaimAfter.ownerRunId == "" or clearPeerRevocationOnClock)) revokedInstances.exclude(Set("inst2")) else revokedInstances
+    val peerRevocationErased = peerClaimBefore.ownerRunId != "" and revokedInstances.contains("inst2") and not(nextRevoked.contains("inst2"))
     // r5 is admission-only; canonicalize its unobserved payload after the last admission tick.
     val freezeReader = tick > LeaseTtl + 1 and clock <= LeaseTtl + 1 and runs.get("r5").generation <= MaxGeneration
     val nextRuns = runs
@@ -434,15 +438,11 @@ module run_authority {
     val heldAfterWt1 = if (loseOwnerOnExpiry) heldClaims.set(beforeClaim.ownerRunId, "") else heldClaims
     val nextHeld = if (clearPeerOnClock) heldAfterWt1.set("r4", "") else heldAfterWt1
     all {
-      tick > clock, keepMailbox, keepCurrentEpoch, keepPausingRunId,
-      keepReservations, keepHandoffs,
-      clock' = tick,
+      tick > clock, keepMailbox, keepCurrentEpoch, keepPausingRunId, keepReservations, keepHandoffs, clock' = tick,
       runs' = if (freezeReader) withPeer.set("r5", pendingRun) else withPeer, claims' = nextClaims, heldClaims' = nextHeld,
-      revokedInstances' = if (freezePeer) revokedInstances.exclude(Set("inst2")) else revokedInstances,
-      violations' = violations
-        .union(if (graceFlag) Set("grace_clears_stop_marker") else Set())
-        .union(if (ownerLostFlag) Set("claim_lost_on_outcome") else Set())
-        .union(if (peerClaimUnlawful) Set("claim_cleared_unlawful") else Set()),
+      revokedInstances' = nextRevoked,
+      violations' = violations.union(if (graceFlag) Set("grace_clears_stop_marker") else Set()).union(if (ownerLostFlag) Set("claim_lost_on_outcome") else Set())
+        .union(if (peerClaimUnlawful) Set("claim_cleared_unlawful") else Set()).union(if (peerRevocationErased) Set("revoked") else Set()),
     }
   }
 
