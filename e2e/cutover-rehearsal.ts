@@ -38,6 +38,36 @@ import { resolvePorts } from "./ports.ts";
 
 const CONTAINER_CONTROL_URL = "http://127.0.0.1:4000";
 
+const SQLITE_SUFFIXES = ["", "-wal", "-shm"] as const;
+const snapshotSqliteFiles = (dbPath: string): Record<string, Buffer | null> =>
+  Object.fromEntries(SQLITE_SUFFIXES.map((s) => [s, existsSync(`${dbPath}${s}`) ? readFileSync(`${dbPath}${s}`) : null]));
+const assertSqliteFilesUnchanged = (dbPath: string, before: Record<string, Buffer | null>, label: string): void => {
+  for (const s of SQLITE_SUFFIXES) {
+    const p = `${dbPath}${s}`;
+    const prev = before[s] ?? null;
+    if (prev === null) check(!existsSync(p), `${label} created unexpected SQLite file ${p}`);
+    else {
+      check(existsSync(p), `${label} removed SQLite file ${p}`);
+      check(readFileSync(p).equals(prev), `${label} mutated SQLite file ${p}`);
+    }
+  }
+};
+
+function commitIntoUncheckpointedWal(dbPath: string, writeFn: (writer: Database) => void, tempSnapDir: string): void {
+  const reader = new Database(dbPath, { readonly: true });
+  reader.exec("BEGIN DEFERRED");
+  reader.query("SELECT count(*) FROM enrollment").get();
+  const writer = new Database(dbPath);
+  writer.exec("PRAGMA wal_autocheckpoint = 0;");
+  writeFn(writer);
+  mkdirSync(tempSnapDir, { recursive: true });
+  for (const s of SQLITE_SUFFIXES) if (existsSync(dbPath + s)) cpSync(dbPath + s, join(tempSnapDir, `state.db${s}`));
+  reader.exec("ROLLBACK");
+  reader.close();
+  writer.close();
+  for (const s of SQLITE_SUFFIXES) if (existsSync(join(tempSnapDir, `state.db${s}`))) cpSync(join(tempSnapDir, `state.db${s}`), dbPath + s);
+}
+
 async function main(): Promise<void> {
   const started = Date.now();
   const skipBuild = process.env["CUTOVER_SKIP_BUILD"] === "1";
@@ -167,44 +197,22 @@ async function main(): Promise<void> {
     check(d1ClaimResp.status === 200, `d1 legacy claim failed: ${String(d1ClaimResp.status)} ${d1ClaimResp.text}`);
 
     const d1MainBefore = readFileSync(d1.stateDB);
-    const d1Reader = new Database(d1.stateDB, { readonly: true });
-    d1Reader.exec("BEGIN DEFERRED");
-    d1Reader.query("SELECT count(*) FROM enrollment").get();
-
-    const d1Writer = new Database(d1.stateDB);
-    d1Writer.exec("PRAGMA wal_autocheckpoint = 0;");
-    d1Writer.run(
-      `INSERT INTO local_worktree_locks (worktree_id, owner_run_id, owner_session_id, launch_id, receipt_id, claim_id, generation, runtime_epoch, launch_state, state, claimed_at, updated_at)
-       VALUES (?, ?, 'sess-d1-wal', 'launch-d1-wal', 'rcpt-d1-wal', ?, 1, 0, 'stopped', 'claimed', ?, ?)`,
-      [d1.localWorktreeId, d1Run.runId, d1Run.claimId, new Date().toISOString(), new Date().toISOString()],
+    commitIntoUncheckpointedWal(
+      d1.stateDB,
+      (d1Writer) => {
+        d1Writer.run(
+          `INSERT INTO local_worktree_locks (worktree_id, owner_run_id, owner_session_id, launch_id, receipt_id, claim_id, generation, runtime_epoch, launch_state, state, claimed_at, updated_at)
+           VALUES (?, ?, 'sess-d1-wal', 'launch-d1-wal', 'rcpt-d1-wal', ?, 1, 0, 'stopped', 'claimed', ?, ?)`,
+          [d1.localWorktreeId, d1Run.runId, d1Run.claimId, new Date().toISOString(), new Date().toISOString()],
+        );
+        d1Writer.run(
+          `INSERT INTO worktree_releases (worktree_id, owner_run_id, owner_session_id, launch_id, receipt_id, claim_id, generation, runtime_epoch, os_mechanism, pid, proven_at, acknowledged_at, ready_for_release)
+           VALUES (?, ?, 'sess-d1-wal', 'launch-d1-wal', 'rcpt-d1-wal', ?, 1, 0, ?, 41001, ?, NULL, 1)`,
+          [d1.localWorktreeId, d1Run.runId, d1Run.claimId, "linux_process_group", new Date().toISOString()],
+        );
+      },
+      join(tempRoot, "d1-wal-snap"),
     );
-    d1Writer.run(
-      `INSERT INTO worktree_releases (worktree_id, owner_run_id, owner_session_id, launch_id, receipt_id, claim_id, generation, runtime_epoch, os_mechanism, pid, proven_at, acknowledged_at, ready_for_release)
-       VALUES (?, ?, 'sess-d1-wal', 'launch-d1-wal', 'rcpt-d1-wal', ?, 1, 0, ?, 41001, ?, NULL, 1)`,
-      [
-        d1.localWorktreeId,
-        d1Run.runId,
-        d1Run.claimId,
-        "linux_process_group",
-        new Date().toISOString(),
-      ],
-    );
-    const d1WalSnapDir = join(tempRoot, "d1-wal-snap");
-    mkdirSync(d1WalSnapDir, { recursive: true });
-    for (const suffix of ["", "-wal", "-shm"]) {
-      if (existsSync(d1.stateDB + suffix)) {
-        cpSync(d1.stateDB + suffix, join(d1WalSnapDir, `state.db${suffix}`));
-      }
-    }
-    d1Reader.exec("ROLLBACK");
-    d1Reader.close();
-    d1Writer.close();
-
-    for (const suffix of ["", "-wal", "-shm"]) {
-      if (existsSync(join(d1WalSnapDir, `state.db${suffix}`))) {
-        cpSync(join(d1WalSnapDir, `state.db${suffix}`), d1.stateDB + suffix);
-      }
-    }
     check(d1MainBefore.equals(readFileSync(d1.stateDB)), "d1 pending release leaked into main state.db instead of staying in -wal");
     check(readFileSync(`${d1.stateDB}-wal`).includes(Buffer.from(d1Run.runId)), "d1 committed release not found in uncheckpointed -wal");
 
@@ -360,14 +368,14 @@ async function main(): Promise<void> {
     writeFileSync(residualInvFile, JSON.stringify(invResp1.json, null, 2));
 
     // Negative control A: d1 uncheckpointed WAL pending release fails read-only attestation & leaves WAL untouched.
-    const d1WalBeforeAtt = readFileSync(`${d1.stateDB}-wal`);
+    const d1SnapBeforeAtt = snapshotSqliteFiles(d1.stateDB);
     const d1AttFail = await runCommand(
       bridgeBin,
       ["cutover", "attest", "--drain-id", drainId, "--control", CONTAINER_CONTROL_URL, "--state", d1.stateDB],
       runCmdOpts(d1),
     );
     check(d1AttFail.code !== 0 && d1AttFail.stdout.includes("pending_worktree_releases"), `d1 WAL attest should fail: ${d1AttFail.stdout} ${d1AttFail.stderr}`);
-    check(readFileSync(`${d1.stateDB}-wal`).equals(d1WalBeforeAtt), "read-only attestation mutated d1 uncheckpointed -wal");
+    assertSqliteFilesUnchanged(d1.stateDB, d1SnapBeforeAtt, "d1 WAL read-only attestation");
 
     // Negative control B: isolated lock-only copy fails closed and reports BOTH launch_state and state
     // without mutating the copy or deleting any rows.
@@ -381,7 +389,7 @@ async function main(): Promise<void> {
       [d3.localWorktreeId, randomUUID(), randomUUID(), new Date().toISOString(), new Date().toISOString()],
     );
     loDb.close();
-    const loBytesBefore = readFileSync(lockOnlyDB);
+    const loSnapBefore = snapshotSqliteFiles(lockOnlyDB);
     const lockOnlyAttFail = await runCommand(
       bridgeBin,
       ["cutover", "attest", "--drain-id", drainId, "--control", CONTAINER_CONTROL_URL, "--state", lockOnlyDB],
@@ -394,22 +402,23 @@ async function main(): Promise<void> {
         lockOnlyAttFail.stdout.includes('"state": "claimed"'),
       `lock-only attest missing launch_state/state diagnostics: ${lockOnlyAttFail.stdout}`,
     );
-    check(readFileSync(lockOnlyDB).equals(loBytesBefore), "lock-only DB was mutated during attestation");
+    assertSqliteFilesUnchanged(lockOnlyDB, loSnapBefore, "lock-only read-only attestation");
 
-    // Negative control C: empty-scope, nonempty wrong-scope, evidence-pending release, and missing DB copies
-    // all fail closed without mutating scope or deleting rows.
+    // Negative control C: empty-scope, nonempty wrong-scope, unacknowledged release, acknowledged
+    // uncheckpointed WAL evidence-pending release (`ready_for_release = 0`), and missing DB copies
+    // all fail closed without mutating DB/WAL/SHM bytes or creating absent files.
     const badScopeDB = join(tempRoot, "wrong-scope", "state.db");
     mkdirSync(join(tempRoot, "wrong-scope"), { recursive: true });
     cpSync(d2.stateDB, badScopeDB);
     const wsDb = new Database(badScopeDB);
     wsDb.run("UPDATE enrollment SET scope = '' WHERE id = 1");
     wsDb.close();
-    const wsBytesBefore = readFileSync(badScopeDB);
+    const wsSnapBefore = snapshotSqliteFiles(badScopeDB);
     const wsAtt = await runCommand(bridgeBin, ["cutover", "attest", "--drain-id", drainId, "--control", CONTAINER_CONTROL_URL, "--state", badScopeDB], {
       timeoutMs: 30_000,
     });
     check(wsAtt.code !== 0 && wsAtt.stdout.includes("enrollment_scope_empty"), `wrong-scope attest should fail: ${wsAtt.stdout}`);
-    check(readFileSync(badScopeDB).equals(wsBytesBefore), "wrong-scope DB was mutated during attestation");
+    assertSqliteFilesUnchanged(badScopeDB, wsSnapBefore, "empty-scope read-only attestation");
 
     const mismatchScopeDB = join(tempRoot, "mismatch-scope", "state.db");
     mkdirSync(join(tempRoot, "mismatch-scope"), { recursive: true });
@@ -417,35 +426,88 @@ async function main(): Promise<void> {
     const msDb = new Database(mismatchScopeDB);
     msDb.run("UPDATE enrollment SET scope = '00000000000000000000000000000000' WHERE id = 1");
     msDb.close();
-    const msBytesBefore = readFileSync(mismatchScopeDB);
+    const msSnapBefore = snapshotSqliteFiles(mismatchScopeDB);
     const msAtt = await runCommand(bridgeBin, ["cutover", "attest", "--drain-id", drainId, "--control", CONTAINER_CONTROL_URL, "--state", mismatchScopeDB], {
       timeoutMs: 30_000,
     });
     check(msAtt.code !== 0 && msAtt.stdout.includes("enrollment_scope_mismatch"), `mismatched-scope attest should fail: ${msAtt.stdout}`);
-    check(readFileSync(mismatchScopeDB).equals(msBytesBefore), "mismatched-scope DB was mutated during attestation");
+    assertSqliteFilesUnchanged(mismatchScopeDB, msSnapBefore, "mismatched-scope read-only attestation");
 
-    const evidencePendingDB = join(tempRoot, "evidence-pending", "state.db");
-    mkdirSync(join(tempRoot, "evidence-pending"), { recursive: true });
-    cpSync(d3.stateDB, evidencePendingDB);
-    const epDb = new Database(evidencePendingDB);
-    epDb.run(
+    // Negative control C3a: unacknowledged worktree_releases row (`acknowledged_at = NULL`, `ready_for_release = 0`).
+    const unackPendingDB = join(tempRoot, "unack-pending", "state.db");
+    mkdirSync(join(tempRoot, "unack-pending"), { recursive: true });
+    cpSync(d3.stateDB, unackPendingDB);
+    const upDb = new Database(unackPendingDB);
+    upDb.run(
       `INSERT INTO worktree_releases (worktree_id, owner_run_id, owner_session_id, launch_id, receipt_id, claim_id, generation, runtime_epoch, os_mechanism, pid, proven_at, acknowledged_at, ready_for_release)
-       VALUES (?, ?, 'sess-ep', 'launch-ep', 'rcpt-ep', ?, 1, 0, 'linux_process_group', 999, ?, NULL, 0)`,
+       VALUES (?, ?, 'sess-up', 'launch-up', 'rcpt-up', ?, 1, 0, 'linux_process_group', 999, ?, NULL, 0)`,
       [d3.localWorktreeId, randomUUID(), randomUUID(), new Date().toISOString()],
     );
-    epDb.close();
-    const epBytesBefore = readFileSync(evidencePendingDB);
+    upDb.close();
+    const upSnapBefore = snapshotSqliteFiles(unackPendingDB);
+    const upAtt = await runCommand(bridgeBin, ["cutover", "attest", "--drain-id", drainId, "--control", CONTAINER_CONTROL_URL, "--state", unackPendingDB], {
+      timeoutMs: 30_000,
+    });
+    check(
+      upAtt.code !== 0 &&
+        upAtt.stdout.includes("pending_worktree_releases") &&
+        upAtt.stdout.includes("evidence_pending_worktree_releases"),
+      `unacknowledged evidence-pending attest should fail with both blockers: ${upAtt.stdout}`,
+    );
+    assertSqliteFilesUnchanged(unackPendingDB, upSnapBefore, "unacknowledged release read-only attestation");
+
+    // Negative control C3b: acknowledged (`acknowledged_at != NULL`) committed-but-uncheckpointed
+    // SQLite WAL row with `ready_for_release = 0` — isolates the `ready_for_release != 1` guard
+    // and proves `evidence_pending_worktree_releases` (not `pending_worktree_releases`) blocks cutover
+    // while leaving DB, WAL, and SHM bytes untouched.
+    const evidencePendingDB = join(tempRoot, "evidence-pending-wal", "state.db");
+    mkdirSync(join(tempRoot, "evidence-pending-wal"), { recursive: true });
+    cpSync(d3.stateDB, evidencePendingDB);
+    const epMainBefore = readFileSync(evidencePendingDB);
+    const epRunId = randomUUID();
+    const epNow = new Date().toISOString();
+    commitIntoUncheckpointedWal(
+      evidencePendingDB,
+      (epWriter) => {
+        epWriter.run(
+          `INSERT INTO worktree_releases (worktree_id, owner_run_id, owner_session_id, launch_id, receipt_id, claim_id, generation, runtime_epoch, os_mechanism, pid, proven_at, acknowledged_at, ready_for_release)
+           VALUES (?, ?, 'sess-ep-wal', 'launch-ep-wal', 'rcpt-ep-wal', ?, 1, 0, 'linux_process_group', 41009, ?, ?, 0)`,
+          [d3.localWorktreeId, epRunId, randomUUID(), epNow, epNow],
+        );
+      },
+      join(tempRoot, "ep-wal-snap"),
+    );
+    check(epMainBefore.equals(readFileSync(evidencePendingDB)), "acknowledged ready_for_release=0 row leaked into main state.db instead of staying in -wal");
+    check(readFileSync(`${evidencePendingDB}-wal`).includes(Buffer.from(epRunId)), "acknowledged ready_for_release=0 row not found in uncheckpointed -wal");
+
+    const epSnapBefore = snapshotSqliteFiles(evidencePendingDB);
     const epAtt = await runCommand(bridgeBin, ["cutover", "attest", "--drain-id", drainId, "--control", CONTAINER_CONTROL_URL, "--state", evidencePendingDB], {
       timeoutMs: 30_000,
     });
-    check(epAtt.code !== 0 && epAtt.stdout.includes("pending_worktree_releases"), `evidence-pending attest should fail: ${epAtt.stdout}`);
-    check(readFileSync(evidencePendingDB).equals(epBytesBefore), "evidence-pending DB was mutated during attestation");
+    check(epAtt.code !== 0, `acknowledged ready_for_release=0 WAL attest must fail closed: ${epAtt.stdout} ${epAtt.stderr}`);
+    const epAttJson = JSON.parse(epAtt.stdout) as {
+      passed?: boolean;
+      counts?: { unacknowledged_releases?: number; evidence_pending_releases?: number };
+      blockers?: Array<{ code?: string }>;
+    };
+    const epBlockerCodes = (epAttJson.blockers ?? []).map((b) => b.code);
+    check(
+      epAttJson.passed === false &&
+        epAttJson.counts?.unacknowledged_releases === 0 &&
+        epAttJson.counts?.evidence_pending_releases === 1 &&
+        epBlockerCodes.includes("evidence_pending_worktree_releases") &&
+        !epBlockerCodes.includes("pending_worktree_releases"),
+      `acknowledged WAL ready_for_release=0 must fail specifically with evidence_pending_worktree_releases (not pending_worktree_releases): ${epAtt.stdout}`,
+    );
+    assertSqliteFilesUnchanged(evidencePendingDB, epSnapBefore, "evidence-pending WAL read-only attestation");
 
     const missingDBPath = join(tempRoot, "missing-db", "state.db");
+    const missingSnapBefore = snapshotSqliteFiles(missingDBPath);
     const missingDBAtt = await runCommand(bridgeBin, ["cutover", "attest", "--drain-id", drainId, "--control", CONTAINER_CONTROL_URL, "--state", missingDBPath], {
       timeoutMs: 30_000,
     });
     check(missingDBAtt.code !== 0 && missingDBAtt.stdout.includes("state_db_missing"), `missing state.db attest should fail: ${missingDBAtt.stdout}`);
+    assertSqliteFilesUnchanged(missingDBPath, missingSnapBefore, "missing state.db read-only attestation");
 
     // Runbook Step 2 ordering check: verify `scope_verified: true` via read-only attestation
     // BEFORE invoking legacy `symmetryd recover` on both d1 and d2!
@@ -612,14 +674,14 @@ async function main(): Promise<void> {
       [new Date().toISOString()],
     );
     obDb.close();
-    const outboxBytesBefore = readFileSync(outboxCopyDB);
+    const outboxSnapBefore = snapshotSqliteFiles(outboxCopyDB);
     const outboxAtt = await runCommand(
       bridgeBin,
       ["cutover", "attest", "--drain-id", drainId, "--control", CONTAINER_CONTROL_URL, "--state", outboxCopyDB],
       { timeoutMs: 30_000 },
     );
     check(outboxAtt.code !== 0 && outboxAtt.stdout.includes("pending_outbox_effects"), `pending outbox should fail attest: ${outboxAtt.stdout}`);
-    check(readFileSync(outboxCopyDB).equals(outboxBytesBefore), "read-only attestation mutated outbox DB");
+    assertSqliteFilesUnchanged(outboxCopyDB, outboxSnapBefore, "outbox read-only attestation");
 
     // Positive gate verdict: 3/3 attested, 0 Control residuals, 0 daemon residuals -> PASS.
     const verdictFile = join(tempRoot, "verdict-pass.json");
@@ -869,7 +931,14 @@ async function main(): Promise<void> {
       fenced_until_stop_of_run_id: string | null;
       last_stop_proof: {
         run_id?: string;
-        fence?: { claim_id?: string; generation?: number; runtime_epoch?: number; receipt_id?: string; launch_id?: string };
+        fence?: {
+          claim_id?: string;
+          generation?: number;
+          runtime_epoch?: number;
+          owner_session_id?: string;
+          launch_id?: string;
+          receipt_id?: string;
+        };
         stop_proof?: { wait_stopped?: boolean; os_mechanism?: string; launch_id?: string; receipt_id?: string };
       } | null;
     };
@@ -881,6 +950,8 @@ async function main(): Promise<void> {
         parsedClaim1.last_stop_proof?.fence?.claim_id === postRun.claimId &&
         parsedClaim1.last_stop_proof?.fence?.generation === 2 &&
         parsedClaim1.last_stop_proof?.fence?.runtime_epoch === 1 &&
+        parsedClaim1.last_stop_proof?.fence?.owner_session_id === "sess-d3-post444" &&
+        parsedClaim1.last_stop_proof?.fence?.launch_id === "launch-d3-post444" &&
         parsedClaim1.last_stop_proof?.fence?.receipt_id === "rcpt-d3-post444" &&
         parsedClaim1.last_stop_proof?.stop_proof?.wait_stopped === true &&
         parsedClaim1.last_stop_proof?.stop_proof?.os_mechanism === "linux_process_group" &&

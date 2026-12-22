@@ -235,9 +235,56 @@ the metric would stay permanently unknown.
   `launch_state` and `state` on `local_worktree_locks`), pass `symmetryd cutover attest` +
   `symmetryd cutover gate` across 100% of `GET /api/v2/cutover/inventory` (hard-stopping on any
   offline, unknown, or mutated host), and only then `helm upgrade` to the envelope-format image
-  and wait for `kubectl rollout status deployment -l app.kubernetes.io/instance=<release>` to
-  complete (confirming zero bridge replicas remain serving) before calling
-  `POST /api/v2/cutover/drain/exit`.
+  and verify the rollout **positively** before calling `POST /api/v2/cutover/drain/exit`.
+  Do not use an unqualified label-selected `kubectl rollout status` (which can exit `0` when no
+  Deployment matches, and checks Deployment counters while terminating bridge Pods may still serve
+  draining traffic). Target the named Deployment in the explicit release namespace (`<namespace>`,
+  `<fullname>` from `symmetry.fullname`) and verify all serving Pods run the exact expected
+  envelope image digest (`sha256:...`) with zero remaining bridge Pods (including terminating ones):
+
+  ```sh
+  # 1. Wait for the named Deployment in the explicit release namespace (fails if absent or stalled).
+  kubectl -n "<NAMESPACE>" rollout status "deployment/<DEPLOYMENT_NAME>" --timeout=10m
+
+  # 2. Fail closed unless the named Deployment exists with >=1 ready replica at the current
+  #    generation, every control Pod in the release namespace is Running+Ready (not terminating)
+  #    with containerStatuses[control].imageID matching the exact expected envelope digest,
+  #    observed ready envelope Pods match the Deployment's readyReplicas, and ZERO bridge or
+  #    terminating control Pods remain.
+  EXPECTED_REPLICAS="$(kubectl -n "<NAMESPACE>" get "deployment/<DEPLOYMENT_NAME>" -o json | jq -er '
+    (.spec.replicas // 1) as $want |
+    if $want >= 1 and
+       (.metadata.generation | type == "number") and
+       .status.observedGeneration == .metadata.generation and
+       (.status.updatedReplicas // 0) == $want and
+       (.status.readyReplicas // 0) == $want and
+       (.status.replicas // 0) == $want
+    then $want else empty end
+  ')"
+  test -n "$EXPECTED_REPLICAS"
+
+  kubectl -n "<NAMESPACE>" get pods \
+    -l "app.kubernetes.io/instance=<RELEASE>,app.kubernetes.io/component=control" -o json \
+    | jq -e --arg digest "<EXPECTED_ENVELOPE_DIGEST>" --argjson expected "$EXPECTED_REPLICAS" '
+      ($digest | test("^sha256:[0-9a-f]{64}$")) and
+      ($expected >= 1) and
+      (.items | length) == $expected and
+      all(.items[];
+        .metadata.deletionTimestamp == null and
+        .status.phase == "Running" and
+        any(.status.conditions[]?; .type == "Ready" and .status == "True") and
+        (([.status.containerStatuses[]? | select(.name == "control")] | length) == 1) and
+        all(.status.containerStatuses[]? | select(.name == "control");
+          .ready == true and
+          (.imageID | type == "string" and endswith("@" + $digest))
+        )
+      )
+    ' >/dev/null
+  ```
+
+  A missing Deployment, zero observed ready envelope replicas, an empty/unknown/mismatched
+  `imageID` digest, or any remaining bridge or terminating control Pod fails closed (`exit != 0`)
+  and blocks calling `POST /api/v2/cutover/drain/exit`.
 - **Secret rotation:** rotate the external Secret, then restart pods
   (`kubectl rollout restart deployment -l app.kubernetes.io/instance=<release>`). Cloak
   rotation follows the Compose procedure: keep the retired id/key and assign a new
