@@ -56,6 +56,32 @@ test("classifyTlcResult table-driven matrix enforces fail-closed -tool verdict c
       expectedDurationMs: 853,
     },
     {
+      name: "clean completion with pinned TLC2 optimistic + actual fingerprint probability footer",
+      input: {
+        code: 0,
+        stdout: [
+          toolMsg(
+            2193,
+            0,
+            [
+              "Model checking completed. No error has been found.",
+              "  Estimates of the probability that TLC did not check all reachable states",
+              "  because two distinct states had the same fingerprint:",
+              "  calculated (optimistic):  val = 1.6E-11",
+              "  based on the actual fingerprints:  val = 2.4E-12",
+            ].join("\n"),
+          ),
+          toolMsg(2199, 0, "10 states generated, 5 distinct states found, 0 states left on queue."),
+          toolMsg(2194, 0, "The depth of the complete state graph search is 3."),
+          toolMsg(2186, 0, "Finished in 853ms at (2026-12-23)"),
+        ].join("\n"),
+        stderr: "",
+      },
+      expectedKind: "ok",
+      expectedReason: "",
+      expectedDurationMs: 853,
+    },
+    {
       name: "unframed output with exit 0 fails closed as unparsed",
       input: {
         code: 0,
@@ -332,6 +358,63 @@ test("classifyTlcResult table-driven matrix enforces fail-closed -tool verdict c
       },
       expectedKind: "bad_exit",
       expectedReason: "tlc_bad_exit",
+    },
+    {
+      name: "EC 2193 completion on stdout with malformed stderr frame and non-zero exit fails closed as bad_exit",
+      input: {
+        code: 12,
+        stdout: toolMsg(2193, 0, "Model checking completed. No error has been found."),
+        stderr: "@!@!@STARTMSG 1000:1 @!@!@\nunterminated stderr frame",
+      },
+      expectedKind: "bad_exit",
+      expectedReason: "tlc_bad_exit",
+    },
+    {
+      name: "EC 2193 with fabricated probability footer fails closed as unparsed",
+      input: {
+        code: 0,
+        stdout: [
+          toolMsg(
+            2193,
+            0,
+            "Model checking completed. No error has been found.\n  Estimates of the probability that TLC did not check all reachable states\n  because two distinct states had the same fingerprint:\n  observed: not a probability",
+          ),
+          toolMsg(2199, 0, "10 states generated, 5 distinct states found, 0 states left on queue."),
+          toolMsg(2194, 0, "The depth of the complete state graph search is 3."),
+        ].join("\n"),
+        stderr: "",
+      },
+      expectedKind: "tlc_output_unparsed",
+      expectedReason: "tlc_output_unparsed",
+    },
+    {
+      name: "EC 2199 stats frame with non-zero MP kind (4) fails closed as unparsed",
+      input: {
+        code: 0,
+        stdout: [
+          toolMsg(2193, 0, "Model checking completed. No error has been found."),
+          toolMsg(2199, 4, "10 states generated, 5 distinct states found, 0 states left on queue."),
+          toolMsg(2194, 0, "The depth of the complete state graph search is 3."),
+        ].join("\n"),
+        stderr: "",
+      },
+      expectedKind: "tlc_output_unparsed",
+      expectedReason: "tlc_output_unparsed",
+    },
+    {
+      name: "EC 2110 paired with TLCBUG companion frame EC 2121:2 fails closed as mixed_error",
+      input: {
+        code: 12,
+        stdout: [
+          toolMsg(2110, 1, "Invariant Safety is violated."),
+          toolMsg(2121, 2, "TLC internal bug on companion code"),
+          toolMsg(2217, 4, "1: <Initial predicate>\nx = 0"),
+          toolMsg(2217, 4, "2: <q_step>\nx = 2"),
+        ].join("\n"),
+        stderr: "",
+      },
+      expectedKind: "mixed_error",
+      expectedReason: "tlc_mixed_error",
     },
     {
       name: "primary EC 2110 with MP kind=2 (TLCBUG) fails closed as mixed_error",
@@ -642,6 +725,43 @@ test("classifyTlcResult table-driven matrix enforces fail-closed -tool verdict c
       messageCode: EC_TLC_INVARIANT_VIOLATED_BEHAVIOR,
     }),
     false,
+  );
+  const nonAssignmentTrace = classifyTlcResult({
+    code: 12,
+    stdout: [
+      toolMsg(2110, 1, "Invariant Safety is violated."),
+      toolMsg(2121, 1, "The behavior up to this point is:"),
+      toolMsg(2217, 4, "1: <Initial predicate>\nclock == 29"),
+      toolMsg(2217, 4, "2: <q_step>\nclock => 30"),
+    ].join("\n"),
+    stderr: "",
+  });
+  assert.equal(
+    matchesExpectedTlcViolation(nonAssignmentTrace, {
+      kind: "invariant_violation",
+      name: "Safety",
+      messageCode: EC_TLC_INVARIANT_VIOLATED_BEHAVIOR,
+    }),
+    false,
+    "non-assignment lines (clock == 29 / clock => 30) must not satisfy expected behavioral violation",
+  );
+  const singleStateBehaviorViol = classifyTlcResult({
+    code: 12,
+    stdout: [
+      toolMsg(2110, 1, "Invariant Safety is violated."),
+      toolMsg(2121, 1, "The behavior up to this point is:"),
+      toolMsg(2217, 4, "1: <Initial predicate>\nclock = 0"),
+    ].join("\n"),
+    stderr: "",
+  });
+  assert.equal(
+    matchesExpectedTlcViolation(singleStateBehaviorViol, {
+      kind: "invariant_violation",
+      name: "Safety",
+      messageCode: EC_TLC_INVARIANT_VIOLATED_BEHAVIOR,
+    }),
+    false,
+    "1-state trace must not satisfy EC 2110 behavioral violation (requires predecessor + successor)",
   );
   assert.equal(
     matchesExpectedTlcViolation(safetyViol, {

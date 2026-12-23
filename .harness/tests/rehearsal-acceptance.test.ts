@@ -9,6 +9,7 @@ import {
   REHEARSAL_NON_ACCEPTANCE_EXIT_CODE,
   assessRehearsalAcceptance,
   buildRehearsalRunReceipt,
+  cleanupRehearsalDockerResources,
   executeRehearsalLifecycle,
   formatNonAcceptanceWarning,
   formatRehearsalVerdictBanner,
@@ -209,6 +210,56 @@ test("rehearsal acceptance assessment and verdict banner matrix never label fall
   }
 });
 
+test("cleanupRehearsalDockerResources fails closed when Docker resource deletion returns non-zero", async () => {
+  const containers = [
+    "sym-rehearsal-test-d1",
+    "sym-rehearsal-test-d2",
+    "sym-rehearsal-test-d3",
+    "sym-rehearsal-test-control",
+    "sym-rehearsal-test-mock",
+    "sym-rehearsal-test-pg",
+  ];
+  const networkName = "sym-rehearsal-test-net";
+  const failingDocker = async (_cmd: string, args: readonly string[]): Promise<DockerCommandResult> => {
+    if (args[0] === "rm") {
+      return { code: 1, stdout: "", stderr: "permission denied while trying to connect to the Docker daemon socket" };
+    }
+    if (args[0] === "network" && args[1] === "rm") {
+      return { code: 1, stdout: "", stderr: "error while removing network: network has active endpoints" };
+    }
+    return { code: 1, stdout: "", stderr: "docker daemon error" };
+  };
+  await assert.rejects(
+    () => cleanupRehearsalDockerResources({ containers, networkName, runDocker: failingDocker }),
+    /rehearsal topology cleanup failed.*permission denied.*active endpoints/i,
+  );
+  // Already-absent containers and network ("No such container" / "not found") succeed cleanly.
+  const absentDocker = async (_cmd: string, args: readonly string[]): Promise<DockerCommandResult> => {
+    if (args[0] === "rm" || (args[0] === "container" && args[1] === "inspect")) {
+      return { code: 1, stdout: "", stderr: `Error response from daemon: No such container: ${args[2] ?? ""}` };
+    }
+    if (args[0] === "network" && (args[1] === "rm" || args[1] === "inspect")) {
+      return { code: 1, stdout: "", stderr: `Error response from daemon: network ${args[2] ?? ""} not found` };
+    }
+    return { code: 0, stdout: "", stderr: "" };
+  };
+  await cleanupRehearsalDockerResources({ containers, networkName, runDocker: absentDocker });
+  // If deletion fails AND inspect shows the resource still exists, cleanup must reject.
+  const stillExistsDocker = async (_cmd: string, args: readonly string[]): Promise<DockerCommandResult> => {
+    if (args[0] === "rm") {
+      return { code: 1, stdout: "", stderr: "Error response from daemon: No such container? fake transient" };
+    }
+    if (args[0] === "container" && args[1] === "inspect") {
+      return { code: 0, stdout: "[{\"Id\":\"still-running\"}]", stderr: "" };
+    }
+    return { code: 0, stdout: "", stderr: "" };
+  };
+  await assert.rejects(
+    () => cleanupRehearsalDockerResources({ containers: ["sym-rehearsal-test-pg"], networkName, runDocker: stillExistsDocker }),
+    /rehearsal topology cleanup failed.*rm sym-rehearsal-test-pg/i,
+  );
+});
+
 test("buildControlImageForRehearsal fails closed by default and requires explicit opt-in for api-only fallback", async () => {
   const dir = mkdtempSync(path.join(tmpdir(), "rehearsal-guard-"));
   try {
@@ -300,8 +351,12 @@ test("early FAILED rehearsal receipts carry resolved 40-char SHAs on dirty-check
   const dir = mkdtempSync(path.join(tmpdir(), "rehearsal-early-fail-"));
   const sha40 = /^[0-9a-f]{40}$/;
   try {
-    // 1. Real subprocess scratch-allocation failure (bad TMPDIR): early FAILED receipt must still
-    //    resolve all three 40-char commit SHAs before scratch allocation runs.
+    // 1. Real subprocess scratch-allocation failure (bad TMPDIR) using hermetic short refs
+    //    present in a shallow (`git clone --depth 1`) checkout, proving early FAILED receipt
+    //    carries all three resolved 40-char SHAs before scratch allocation runs.
+    const headSha = Bun.spawnSync(["git", "rev-parse", "HEAD"], { stdout: "pipe", stderr: "pipe" }).stdout.toString().trim();
+    assert.match(headSha, sha40, `expected 40-char HEAD SHA, got ${headSha}`);
+    const shortHead = headSha.slice(0, 12);
     const receiptScratch = path.join(dir, "scratch-fail-receipt.json");
     const badTmp = path.join(dir, "does-not-exist", "nested");
     const proc = Bun.spawnSync(["bun", "run", "e2e/cutover-rehearsal.ts"], {
@@ -311,6 +366,8 @@ test("early FAILED rehearsal receipts carry resolved 40-char SHAs on dirty-check
         TEMP: badTmp,
         TMPDIR: badTmp,
         CUTOVER_ALLOW_DIRTY: "1",
+        CUTOVER_LEGACY_COMMIT: shortHead,
+        CUTOVER_CANDIDATE_COMMIT: shortHead,
         CUTOVER_REHEARSAL_RECEIPT_OUT: receiptScratch,
       },
       stdout: "pipe",
@@ -335,6 +392,9 @@ test("early FAILED rehearsal receipts carry resolved 40-char SHAs on dirty-check
     assert.match(receipt.commits.legacy, sha40, `legacy commit must be 40-char SHA, got ${receipt.commits.legacy}`);
     assert.match(receipt.commits.bridge, sha40, `bridge commit must be 40-char SHA, got ${receipt.commits.bridge}`);
     assert.match(receipt.commits.candidate, sha40, `candidate commit must be 40-char SHA, got ${receipt.commits.candidate}`);
+    assert.equal(receipt.commits.legacy, headSha);
+    assert.equal(receipt.commits.bridge, headSha);
+    assert.equal(receipt.commits.candidate, headSha);
 
     const resolved: RehearsalRunCommits = {
       legacyCommit: "73070bd719347703137057ce97b3bd011031ea1d",

@@ -14,12 +14,14 @@ import {
   REHEARSAL_ALLOW_API_ONLY_FALLBACK_ENV,
   REHEARSAL_IMAGE_VARIANT_LABEL,
   assessRehearsalAcceptance,
+  cleanupRehearsalDockerResources,
   isApiOnlyFallbackOptedIn,
   runControlImageBuildWithGuard,
   type ControlImageBuildReceipt,
   type ControlImageVariant,
   type RehearsalAcceptanceAssessment,
   type RehearsalImageIds,
+  type RunDockerCommand,
 } from "./cutover-rehearsal-acceptance.ts";
 import { runChecked, runCommand } from "./docker.ts";
 import { MockEntraControl } from "./mock-control.ts";
@@ -600,13 +602,19 @@ export class RehearsalTopology {
     return res.stdout.trim();
   }
 
-  async cleanup(): Promise<void> {
-    await runCommand(
-      "docker",
-      ["rm", "-f", `${this.project}-d1`, `${this.project}-d2`, `${this.project}-d3`, this.controlContainer, this.mockContainer, this.pgContainer],
-      { timeoutMs: 60_000 },
-    );
-    await runCommand("docker", ["network", "rm", this.netName], { timeoutMs: 30_000 });
+  async cleanup(execDocker: RunDockerCommand = runCommand): Promise<void> {
+    await cleanupRehearsalDockerResources({
+      containers: [
+        `${this.project}-d1`,
+        `${this.project}-d2`,
+        `${this.project}-d3`,
+        this.controlContainer,
+        this.mockContainer,
+        this.pgContainer,
+      ],
+      networkName: this.netName,
+      runDocker: execDocker,
+    });
   }
 
   async daemonExec(

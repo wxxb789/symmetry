@@ -131,6 +131,16 @@ const TLC_TEMPORAL_VIOLATION_COMPANIONS = new Set<number>([
   EC_TLC_COUNTER_EXAMPLE,
 ]);
 
+// Pinned TLC2 MP kinds for companion trace frames:
+// - EC 2121 (TLC_BEHAVIOR_UP_TO_THIS_POINT): MP.printError -> kind 1
+// - EC 2122 (TLC_BACK_TO_STATE): MP.printState -> kind 4
+// - EC 2264 (TLC_COUNTER_EXAMPLE): MP.printError -> kind 1
+const TLC_COMPANION_ALLOWED_KINDS = new Map<number, number>([
+  [EC_TLC_BEHAVIOR_UP_TO_THIS_POINT, MP_ERROR],
+  [EC_TLC_BACK_TO_STATE, 4],
+  [EC_TLC_COUNTER_EXAMPLE, MP_ERROR],
+]);
+
 // Match genuine JVM / HotSpot OOM diagnostics (not arbitrary quoted spec state values inside framed trace states).
 const JVM_OOM_LINE_PATTERN =
   /^(?:Exception in thread "[^"]*"\s+|Caused by:\s+|#\s+)?(?:java\.lang\.OutOfMemoryError(?::[^\r\n]*)?|Terminating due to java\.lang\.OutOfMemoryError|Native memory allocation \([^)]+\) failed to (?:map|allocate) .*|Error occurred during initialization of VM.*(?:Could not reserve enough space|OutOfMemoryError)|Could not reserve enough space for .*heap|.*:\s*java\.lang\.OutOfMemoryError\b.*|.*Java heap space\s*$|.*GC overhead limit exceeded\s*$|.*unable to create native thread.*)/m;
@@ -271,7 +281,8 @@ function parseFramedCounterexampleDepth(messages: readonly TlcToolMessage[]): nu
       .map((line) => line.trim())
       .filter((line) => line.length > 0);
     if (assignmentLines.length === 0) return 0;
-    if (!assignmentLines.some((line) => /^(?:\/\\\s+)?[A-Za-z_][A-Za-z0-9_]*\s*=\s*\S/.test(line))) return 0;
+    // Require concrete `name = <value>` assignment (excluding `==` and `=>` operators).
+    if (!assignmentLines.some((line) => /^(?:\/\\\s+)?[A-Za-z_][A-Za-z0-9_]*\s*=(?![=>])\s*\S/.test(line))) return 0;
     expectedIndex += 1;
   }
   return stateFrames.length;
@@ -297,7 +308,13 @@ function isErrorFrame(message: TlcToolMessage): boolean {
 }
 
 function hasOtherErrorFrames(messages: readonly TlcToolMessage[], allowedCodes: ReadonlySet<number>): TlcToolMessage | undefined {
-  return messages.find((entry) => isErrorFrame(entry) && !allowedCodes.has(entry.code));
+  return messages.find((entry) => {
+    if (!isErrorFrame(entry)) return false;
+    if (!allowedCodes.has(entry.code)) return true;
+    const companionKind = TLC_COMPANION_ALLOWED_KINDS.get(entry.code);
+    if (companionKind !== undefined) return entry.kind !== companionKind;
+    return false;
+  });
 }
 
 function hasOomSignal(
@@ -318,6 +335,7 @@ function parseSingleStats(statsMsg: TlcToolMessage): {
   distinctStates: number;
   statesLeftOnQueue: number;
 } | null {
+  if (statsMsg.kind !== 0) return null;
   const match =
     /^(\d+(?:,\d{3})*) states generated,\s*(\d+(?:,\d{3})*) distinct states found,\s*(\d+(?:,\d{3})*) states left on queue\.$/.exec(
       statsMsg.body.trim(),
@@ -353,18 +371,16 @@ function parseTerminalStats(messages: readonly TlcToolMessage[]): {
   return { ...lastParsed, anyNonEmptyQueue };
 }
 
+const TLC_PROBABILITY_VAL = String.raw`val = (?:0\.0|\d+(?:\.\d+)?(?:E-?\d+)?)`;
+const EC_2193_CLEAN_BODY_PATTERN = new RegExp(
+  `^Model checking completed\\.\\s*No error has been found\\.(?:\\r?\\n\\s*Estimates of the probability that TLC did not check all reachable states\\r?\\n\\s*because two distinct states had the same fingerprint:\\r?\\n\\s*calculated \\(optimistic\\):\\s+${TLC_PROBABILITY_VAL}(?:\\r?\\n\\s*based on the actual fingerprints:\\s+${TLC_PROBABILITY_VAL})?)?$`,
+);
+
 function hasCleanSuccessFrame(messages: readonly TlcToolMessage[]): boolean {
   const successFrames = messages.filter((entry) => entry.code === EC_TLC_SUCCESS);
   return (
     successFrames.length > 0 &&
-    successFrames.every(
-      (frame) =>
-        frame.kind === 0 &&
-        /^Model checking completed\.\s*No error has been found\.(?:\r?\n\s*Estimates of the probability that TLC did not check all reachable states[\r\n\s\S]*?(?:calculated \(optimistic\)|observed):[\s\S]{0,120})?$/.test(
-          frame.body.trim(),
-        ) &&
-        !JVM_OOM_LINE_PATTERN.test(frame.body),
-    )
+    successFrames.every((frame) => frame.kind === 0 && EC_2193_CLEAN_BODY_PATTERN.test(frame.body.trim()))
   );
 }
 
@@ -458,7 +474,7 @@ export function classifyTlcResult(result: TlcProcessInput): TlcVerdict {
         detail: `exit 0 with OOM signal: ${detailFromFrame(oomCheck.frame, firstLine(result.stderr || stream.unframedText))}`,
       };
     }
-    if (framed && hasAnySuccessFrame(messages)) {
+    if (hasAnySuccessFrame(messages)) {
       return {
         ...base,
         kind: "bad_exit",
@@ -473,6 +489,18 @@ export function classifyTlcResult(result: TlcProcessInput): TlcVerdict {
       reason: "tlc_oom",
       messageCode: oomCheck.frame?.code ?? null,
       detail: detailFromFrame(oomCheck.frame, firstLine(result.stderr || stream.unframedText) || `TLC OOM (exit ${String(result.code)})`),
+    };
+  }
+
+  // A complete EC 2193 success frame paired with any non-zero exit code is always a distinct bad_exit
+  // failure, even if the other stream ended with a malformed/truncated frame.
+  if (result.code !== TLC_EXIT_SUCCESS && hasAnySuccessFrame(messages)) {
+    return {
+      ...base,
+      kind: "bad_exit",
+      reason: "tlc_bad_exit",
+      messageCode: EC_TLC_SUCCESS,
+      detail: `TLC reported completion success with non-zero exit ${String(result.code)}${stream.malformedDetail ? ` (${stream.malformedDetail})` : ""}`,
     };
   }
 
@@ -806,11 +834,14 @@ export function classifyTlcResult(result: TlcProcessInput): TlcVerdict {
 export function matchesExpectedTlcViolation(verdict: TlcVerdict, expected: TlcExpectedViolation): boolean {
   if (verdict.kind !== expected.kind) return false;
   if (verdict.messageCode !== expected.messageCode) return false;
-  const requiresBehaviorTrace =
+  const minBehaviorDepth =
     expected.messageCode === EC_TLC_INVARIANT_VIOLATED_BEHAVIOR ||
-    expected.messageCode === EC_TLC_ACTION_PROPERTY_VIOLATED_BEHAVIOR ||
-    expected.messageCode === EC_TLC_TEMPORAL_PROPERTY_VIOLATED;
-  if (requiresBehaviorTrace && verdict.counterexampleDepth < 1) return false;
+    expected.messageCode === EC_TLC_ACTION_PROPERTY_VIOLATED_BEHAVIOR
+      ? 2
+      : expected.messageCode === EC_TLC_TEMPORAL_PROPERTY_VIOLATED
+        ? 1
+        : 0;
+  if (minBehaviorDepth > 0 && verdict.counterexampleDepth < minBehaviorDepth) return false;
   if (expected.kind === "invariant_violation") {
     return verdict.violatedInvariant === expected.name && expected.name.length > 0;
   }

@@ -330,6 +330,37 @@ export function formatNonAcceptanceWarning(assessment: RehearsalAcceptanceAssess
   );
 }
 
+export async function cleanupRehearsalDockerResources(input: {
+  readonly containers: readonly string[];
+  readonly networkName: string;
+  readonly runDocker: RunDockerCommand;
+}): Promise<void> {
+  const failures: string[] = [];
+  for (const container of input.containers) {
+    const rmRes = await input.runDocker("docker", ["rm", "-f", container], { timeoutMs: 60_000 });
+    if (rmRes.code !== 0) {
+      const inspectRes = await input.runDocker("docker", ["container", "inspect", container], { timeoutMs: 15_000 });
+      const inspectErr = `${inspectRes.stderr}\n${inspectRes.stdout}`.trim();
+      if (inspectRes.code === 0 || !/no such (?:container|object)/i.test(inspectErr)) {
+        const errText = `${rmRes.stderr}\n${rmRes.stdout}`.trim();
+        failures.push(`rm ${container} (exit ${String(rmRes.code)}): ${errText || "unknown error"}`);
+      }
+    }
+  }
+  const netRes = await input.runDocker("docker", ["network", "rm", input.networkName], { timeoutMs: 30_000 });
+  if (netRes.code !== 0) {
+    const inspectRes = await input.runDocker("docker", ["network", "inspect", input.networkName], { timeoutMs: 15_000 });
+    const inspectErr = `${inspectRes.stderr}\n${inspectRes.stdout}`.trim();
+    if (inspectRes.code === 0 || !/no such network|not found/i.test(inspectErr)) {
+      const errText = `${netRes.stderr}\n${netRes.stdout}`.trim();
+      failures.push(`network rm ${input.networkName} (exit ${String(netRes.code)}): ${errText || "unknown error"}`);
+    }
+  }
+  if (failures.length > 0) {
+    throw new Error(`rehearsal topology cleanup failed: ${failures.join("; ")}`);
+  }
+}
+
 export async function runControlImageBuildWithGuard(input: {
   readonly srcDir: string;
   readonly tag: string;
