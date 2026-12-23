@@ -19,20 +19,7 @@ import { canonicalizeItf, detectHostPathReasons, firstStateWithCode, hasVolatile
 import { MissingToolError, TimeoutError } from "./process.ts";
 import type { HarnessContext, ProcessResult, RunOptions } from "./types.ts";
 
-export {
-  appendTlaDefinitions,
-  buildClockTlaDefs,
-  classifyQuintVerifyResult,
-  classifyTlcResult,
-  formatTlcDuration,
-  mapClockEdgePropertyVerdict,
-  mapClockInitVerdict,
-  mapClockReachVerdict,
-  matchesExpectedTlcViolation,
-  parseTlcDurationMs,
-  parseTlcSeconds,
-} from "./formal-tlc.ts";
-export type { TlcExpectedViolation, TlcProcessInput, TlcToolMessage, TlcVerdict, TlcVerdictKind } from "./formal-tlc.ts";
+export * from "./formal-tlc.ts";
 
 export class FormalError extends Error {
   readonly reason: string;
@@ -54,13 +41,13 @@ export interface SafetyResult {
   detail: string;
   invariants: string[];
   violatedInvariant: string;
+  messageCode: number | null;
   statesGenerated: number;
   distinctStates: number;
   depth: number;
   wallMs: number;
   tlcWallMs: number;
   quintVerifyWallMs: number;
-  tlcSeconds: number;
   tlcDurationMs: number;
 }
 
@@ -94,11 +81,11 @@ interface DirectTlcResult {
   reason: string;
   detail: string;
   violatedInvariant: string;
+  messageCode: number | null;
   statesGenerated: number;
   distinctStates: number;
   depth: number;
   counterexampleDepth: number;
-  tlcSeconds: number;
   tlcDurationMs: number;
   tlcWallMs: number;
 }
@@ -243,7 +230,7 @@ async function compileTlaModule(
     );
   } catch (error) {
     if (error instanceof FormalError) return { ok: false, reason: error.reason, detail: error.message };
-    if (error instanceof TimeoutError) return { ok: false, reason: "tlc_timeout", detail: error.message };
+    if (error instanceof TimeoutError) return { ok: false, reason: "compile_timeout", detail: error.message };
     throw error;
   }
   if (compile.code !== 0) {
@@ -340,11 +327,11 @@ export async function verifyExecutableClockSchedule(
   root: string,
   specRel: string,
   apalacheVersion: string,
-  options: { checkAllTransitions?: boolean; timeoutMs?: number; nowMs?: () => number } = {},
+  options: { checkAllTransitions?: boolean; timeoutMs?: number; deadlineMs?: number; nowMs?: () => number } = {},
 ): Promise<{ ok: boolean; reason: string; detail: string }> {
   const nowMs = options.nowMs ?? (() => performance.now());
   const totalBudgetMs = options.timeoutMs ?? 120000;
-  const deadlineMs = nowMs() + totalBudgetMs;
+  const deadlineMs = options.deadlineMs ?? nowMs() + totalBudgetMs;
   const remaining = (): number => Math.floor(deadlineMs - nowMs());
   const specPath = path.join(root, specRel);
   const source = readFileSync(specPath, "utf8");
@@ -445,25 +432,24 @@ async function runDirectTlc(
   specRel: string,
   invariants: readonly string[],
   apalacheVersion: string,
-  options: { timeoutMs: number; memoryLimitMb: number; clockTicks?: readonly number[]; deadlineMs?: number; nowMs?: () => number },
+  options: { memoryLimitMb: number; clockTicks?: readonly number[]; deadlineMs: number; nowMs?: () => number },
 ): Promise<DirectTlcResult> {
   const base: DirectTlcResult = {
     ok: false,
     reason: "",
     detail: "",
     violatedInvariant: "",
+    messageCode: null,
     statesGenerated: 0,
     distinctStates: 0,
     depth: 0,
     counterexampleDepth: 0,
-    tlcSeconds: 0,
     tlcDurationMs: 0,
     tlcWallMs: 0,
   };
   if (invariants.length === 0) return { ...base, reason: "no_production_invariant", detail: specRel };
   const nowMs = options.nowMs ?? (() => performance.now());
-  const remaining = (): number =>
-    options.deadlineMs !== undefined ? Math.floor(options.deadlineMs - nowMs()) : options.timeoutMs;
+  const remaining = (): number => Math.floor(options.deadlineMs - nowMs());
   const compileBudget = remaining();
   if (compileBudget <= 0) {
     return { ...base, reason: "tlc_timeout", detail: `combined TLC deadline exhausted before compile for ${specRel}` };
@@ -521,6 +507,7 @@ export async function runTlcSafety(
   apalacheVersion: string,
   options: {
     timeoutMs?: number;
+    deadlineMs?: number;
     memoryLimitMb?: number;
     expectedInvariants?: readonly string[];
     requireQuintVerify?: boolean;
@@ -531,7 +518,7 @@ export async function runTlcSafety(
   const nowMs = options.nowMs ?? (() => performance.now());
   const startedMono = nowMs();
   const totalBudgetMs = options.timeoutMs ?? 900000;
-  const deadlineMs = startedMono + totalBudgetMs;
+  const deadlineMs = options.deadlineMs ?? startedMono + totalBudgetMs;
   const elapsedMs = (): number => Math.round(nowMs() - startedMono);
   const specText = readFileSync(path.join(root, specRel), "utf8");
   const invariants = extractInvariants(specText);
@@ -542,13 +529,13 @@ export async function runTlcSafety(
     detail: "",
     invariants,
     violatedInvariant: "",
+    messageCode: null,
     statesGenerated: 0,
     distinctStates: 0,
     depth: 0,
     wallMs: 0,
     tlcWallMs: 0,
     quintVerifyWallMs: 0,
-    tlcSeconds: 0,
     tlcDurationMs: 0,
   };
   if (options.expectedInvariants && JSON.stringify(invariants) !== JSON.stringify(options.expectedInvariants)) {
@@ -556,6 +543,13 @@ export async function runTlcSafety(
       ...base,
       reason: "invariant_mismatch",
       detail: `spec=${invariants.join(",")} config=${options.expectedInvariants.join(",")}`,
+    };
+  }
+  if (options.checkClockEdges && declaredTicks.length === 0) {
+    return {
+      ...base,
+      reason: "bound_invalid:ClockTicks",
+      detail: `${specRel}: checkClockEdges requested but no ClockTicks were parsed`,
     };
   }
   let quintVerifyWallMs = 0;
@@ -606,7 +600,6 @@ export async function runTlcSafety(
     }
   }
   const direct = await runDirectTlc(context, root, specRel, invariants, apalacheVersion, {
-    timeoutMs: totalBudgetMs,
     memoryLimitMb: options.memoryLimitMb ?? 8192,
     ...(declaredTicks.length > 0 ? { clockTicks: declaredTicks } : {}),
     deadlineMs,
@@ -618,10 +611,10 @@ export async function runTlcSafety(
       reason: direct.reason,
       detail: direct.detail,
       violatedInvariant: direct.violatedInvariant,
+      messageCode: direct.messageCode,
       statesGenerated: direct.statesGenerated,
       distinctStates: direct.distinctStates,
       depth: direct.counterexampleDepth > 0 ? direct.counterexampleDepth : direct.depth,
-      tlcSeconds: direct.tlcSeconds,
       tlcDurationMs: direct.tlcDurationMs,
       tlcWallMs: direct.tlcWallMs,
       quintVerifyWallMs,
@@ -631,10 +624,10 @@ export async function runTlcSafety(
   return {
     ...base,
     ok: true,
+    messageCode: direct.messageCode,
     statesGenerated: direct.statesGenerated,
     distinctStates: direct.distinctStates,
     depth: direct.depth,
-    tlcSeconds: direct.tlcSeconds,
     tlcDurationMs: direct.tlcDurationMs,
     tlcWallMs: direct.tlcWallMs,
     quintVerifyWallMs,

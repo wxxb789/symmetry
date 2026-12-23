@@ -20,6 +20,7 @@ import { assertUuid, check } from "./assert.ts";
 import {
   CANDIDATE_COMMIT,
   LEGACY_COMMIT,
+  REHEARSAL_NON_ACCEPTANCE_EXIT_CODE,
   RehearsalTopology,
   buildRehearsalRunReceipt,
   ensureBuiltImages,
@@ -902,6 +903,9 @@ async function main(): Promise<void> {
           "3/3 daemons, real PG18, uncheckpointed WAL, post-upgrade drain exit, all negative controls & #444 envelope assertions verified",
       }),
     );
+    if (!acceptance.acceptance) {
+      process.exitCode = REHEARSAL_NON_ACCEPTANCE_EXIT_CODE;
+    }
   } finally {
     await topo.cleanup().catch(() => undefined);
     rmSync(tempRoot, { recursive: true, force: true });

@@ -49,8 +49,13 @@ export async function runFixtureCase(
           },
     );
     if (result.ok) return { accepted: true, reason: "accepted", detail: "" };
-    if (result.reason === "invariant_violation" && fixtureCase.invariant && result.violatedInvariant !== fixtureCase.invariant) {
-      return { accepted: false, reason: "wrong_invariant_violated", detail: result.detail };
+    if (result.reason === "invariant_violation") {
+      if (!fixtureCase.invariant) {
+        return { accepted: false, reason: "fixture_missing_invariant", detail: `${fixtureCase.id}: invariant_violation fixture must name invariant` };
+      }
+      if (result.violatedInvariant !== fixtureCase.invariant) {
+        return { accepted: false, reason: "wrong_invariant_violated", detail: result.detail };
+      }
     }
     return { accepted: false, reason: result.reason, detail: result.detail };
   }
@@ -122,7 +127,10 @@ export async function runFixtureCase(
     if (audit.ok) return { accepted: true, reason: "accepted", detail };
     return { accepted: false, reason: audit.reason, detail };
   }
-  if (fixtureCase.kind === "clock-schedule-mutation" && fixtureCase.spec && fixtureCase.find && fixtureCase.replace !== undefined) {
+  if (fixtureCase.kind === "clock-schedule-mutation") {
+    if (!fixtureCase.spec || !fixtureCase.find || fixtureCase.replace === undefined) {
+      throw new FormalError("fixture_config_error", `${fixtureCase.id}: clock-schedule-mutation requires spec, find, and replace`);
+    }
     const scratch = mkdtempSync(path.join(tmpdir(), "symmetry-formal-clock-fixture-"));
     try {
       const srcDir = path.dirname(path.join(root, fixtureCase.spec));

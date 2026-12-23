@@ -13,6 +13,10 @@ import {
   loadFormalConfig,
 } from "../lib/formal-config.ts";
 import {
+  EC_TLC_ACTION_PROPERTY_VIOLATED_BEHAVIOR,
+  EC_TLC_INVARIANT_VIOLATED_BEHAVIOR,
+  EC_TLC_PROPERTY_VIOLATED_INITIAL,
+  EC_TLC_TEMPORAL_PROPERTY_VIOLATED,
   auditTraceText,
   classifyQuintVerifyResult,
   classifyTlcResult,
@@ -23,6 +27,7 @@ import {
   matchesExpectedTlcViolation,
   parseTlcDurationMs,
   parseTlcSeconds,
+  parseTlcToolStream,
   quintRunNamesViolation,
   runTlcSafety,
   verifyExecutableClockSchedule,
@@ -419,6 +424,71 @@ test("classifyTlcResult table-driven matrix enforces fail-closed -tool verdict c
       expectedReason: "property_violation",
       expectedProperty: "ClockEdgeProperty",
     },
+    {
+      name: "clean temporal property violation with EC 2264 companion (exit 13 + EC 2116)",
+      input: {
+        code: 13,
+        stdout: [
+          toolMsg(2116, 1, "Temporal property Liveness was violated."),
+          toolMsg(2264, 1, "Counterexample trace follows:"),
+          toolMsg(2217, 4, "1: <Initial predicate>\nx = 0"),
+        ].join("\n"),
+        stderr: "",
+      },
+      expectedKind: "property_violation",
+      expectedReason: "property_violation",
+      expectedProperty: "Liveness",
+    },
+    {
+      name: "action property evaluation failure (exit 13 + EC 2113) fails closed as runtime_error",
+      input: {
+        code: 13,
+        stdout: toolMsg(2113, 1, "Evaluating action property ClockEdgeProperty failed."),
+        stderr: "",
+      },
+      expectedKind: "runtime_error",
+      expectedReason: "tlc_runtime_error",
+    },
+    {
+      name: "unterminated STARTMSG error appended after valid ok frames fails closed as unparsed",
+      input: {
+        code: 0,
+        stdout: `${okFrames}\n@!@!@STARTMSG 1000:1 @!@!@\nTLC threw an unexpected exception.`,
+        stderr: "",
+      },
+      expectedKind: "tlc_output_unparsed",
+      expectedReason: "tlc_output_unparsed",
+    },
+    {
+      name: "contradictory EC 2199 stats with later non-empty queue fails closed as non_empty_queue",
+      input: {
+        code: 0,
+        stdout: [
+          toolMsg(2193, 0, "Model checking completed. No error has been found."),
+          toolMsg(2199, 0, "10 states generated, 5 distinct states found, 0 states left on queue."),
+          toolMsg(2199, 0, "12 states generated, 6 distinct states found, 3 states left on queue."),
+          toolMsg(2194, 0, "The depth of the complete state graph search is 3."),
+        ].join("\n"),
+        stderr: "",
+      },
+      expectedKind: "non_empty_queue",
+      expectedReason: "tlc_non_empty_queue",
+    },
+    {
+      name: "quoted OutOfMemoryError inside trace state frame does NOT misclassify violation as OOM",
+      input: {
+        code: 12,
+        stdout: [
+          toolMsg(2110, 1, "Invariant Safety is violated."),
+          toolMsg(2121, 1, "The behavior up to this point is:"),
+          toolMsg(2217, 4, '1: <Initial predicate>\nerr = "OutOfMemoryError"'),
+        ].join("\n"),
+        stderr: "",
+      },
+      expectedKind: "invariant_violation",
+      expectedReason: "invariant_violation",
+      expectedInvariant: "Safety",
+    },
   ];
 
   for (const entry of matrix) {
@@ -451,13 +521,33 @@ test("classifyTlcResult table-driven matrix enforces fail-closed -tool verdict c
     }
   }
 
-  // Exact name match required for expected violations.
+  // Exact name + exact EC messageCode match required for expected violations.
   const safetyViol = classifyTlcResult({ code: 12, stdout: toolMsg(2110, 1, "Invariant Safety is violated."), stderr: "" });
-  assert.equal(matchesExpectedTlcViolation(safetyViol, { kind: "invariant_violation", name: "Safety" }), true);
+  assert.equal(
+    matchesExpectedTlcViolation(safetyViol, {
+      kind: "invariant_violation",
+      name: "Safety",
+      messageCode: EC_TLC_INVARIANT_VIOLATED_BEHAVIOR,
+    }),
+    true,
+  );
   assert.equal(matchesExpectedTlcViolation(safetyViol, { kind: "invariant_violation", name: "Other" }), false);
   assert.equal(matchesExpectedTlcViolation(safetyViol, { kind: "property_violation", name: "Safety" }), false);
+  assert.equal(
+    matchesExpectedTlcViolation(safetyViol, { kind: "invariant_violation", name: "Safety", messageCode: EC_TLC_PROPERTY_VIOLATED_INITIAL }),
+    false,
+  );
+  const temporalViol = classifyTlcResult({ code: 13, stdout: toolMsg(2116, 1, "Temporal property Liveness was violated."), stderr: "" });
+  assert.equal(
+    matchesExpectedTlcViolation(temporalViol, { kind: "property_violation", name: "Liveness", messageCode: EC_TLC_TEMPORAL_PROPERTY_VIOLATED }),
+    true,
+  );
+  // Malformed frame boundaries rejected explicitly by parseTlcToolStream.
+  assert.ok(parseTlcToolStream("@!@!@ENDMSG 2193 @!@!@").malformedDetail !== null);
+  assert.ok(parseTlcToolStream("@!@!@STARTMSG 2193:0 @!@!@\nhi\n@!@!@ENDMSG 2194 @!@!@").malformedDetail !== null);
 
-  // quint verify classifier requires clean completion + 0 states left on queue.
+  // quint verify classifier is pass/fail only: requires clean completion + 0 states left on queue,
+  // and NEVER returns invariant_violation or deadlock on non-zero exit (even with Deadlock/Invariant text).
   const qvOk = [
     "Model checking completed. No error has been found.",
     "4 states generated, 3 distinct states found, 0 states left on queue.",
@@ -468,6 +558,22 @@ test("classifyTlcResult table-driven matrix enforces fail-closed -tool verdict c
   assert.equal(
     classifyQuintVerifyResult({ code: 0, stdout: qvOk.replace("0 states left on queue", "2 states left on queue"), stderr: "" }).kind,
     "non_empty_queue",
+  );
+  assert.equal(
+    classifyQuintVerifyResult({
+      code: 1,
+      stdout: "Error: Deadlock reached.\nTLC threw an unexpected exception.",
+      stderr: "",
+    }).reason,
+    "quint_verify_failed",
+  );
+  assert.equal(
+    classifyQuintVerifyResult({
+      code: 75,
+      stdout: "Invariant Safety is violated.\nTLC threw an unexpected exception.",
+      stderr: "",
+    }).reason,
+    "quint_verify_failed",
   );
 });
 
@@ -482,7 +588,16 @@ test("clock schedule mappers isolate ClockStartsAtZero from reachability and edg
     stdout: toolMsg(2108, 1, "Property ClockStartsAtZero is violated by the initial state:\nclock = 29"),
     stderr: "",
   });
+  assert.equal(initFail.messageCode, EC_TLC_PROPERTY_VIOLATED_INITIAL);
   assert.equal(mapClockInitVerdict(initFail, "spec.qnt").reason, "clock_init_nonzero");
+  // EC 2112 (action property) naming ClockStartsAtZero must NOT satisfy clock_init_nonzero (requires EC 2108).
+  const wrongEcInit = classifyTlcResult({
+    code: 13,
+    stdout: toolMsg(2112, 1, "Action property ClockStartsAtZero is violated."),
+    stderr: "",
+  });
+  assert.equal(wrongEcInit.messageCode, EC_TLC_ACTION_PROPERTY_VIOLATED_BEHAVIOR);
+  assert.equal(mapClockInitVerdict(wrongEcInit, "spec.qnt").reason, "property_violation");
   assert.equal(mapClockInitVerdict(classifyTlcResult({ code: 0, stdout: okOut, stderr: "" }), "spec.qnt").ok, true);
 
   // Reachability check expects ClockScheduleNotReached violation at depth === ticks.length + 1.

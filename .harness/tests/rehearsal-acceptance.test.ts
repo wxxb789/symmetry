@@ -6,6 +6,7 @@ import { test } from "bun:test";
 import {
   REHEARSAL_ALLOW_API_ONLY_FALLBACK_ENV,
   REHEARSAL_IMAGE_VARIANT_LABEL,
+  REHEARSAL_NON_ACCEPTANCE_EXIT_CODE,
   assessRehearsalAcceptance,
   buildRehearsalRunReceipt,
   formatRehearsalVerdictBanner,
@@ -69,6 +70,7 @@ test("rehearsal API-only fallback opt-in table-driven matrix enforces explicit e
 test("rehearsal acceptance assessment and verdict banner matrix never label fallback runs as candidate PASS", () => {
   const matrix: Array<{
     name: string;
+    dirty?: boolean;
     fallbackOptIn: boolean;
     overrides: Partial<Record<string, "canonical" | "api-only-fallback">>;
     expectAcceptance: boolean;
@@ -79,6 +81,14 @@ test("rehearsal acceptance assessment and verdict banner matrix never label fall
       fallbackOptIn: false,
       overrides: {},
       expectAcceptance: true,
+      expectFallbackCount: 0,
+    },
+    {
+      name: "dirty worktree build even with canonical label => NON-ACCEPTANCE",
+      dirty: true,
+      fallbackOptIn: false,
+      overrides: {},
+      expectAcceptance: false,
       expectFallbackCount: 0,
     },
     {
@@ -106,7 +116,11 @@ test("rehearsal acceptance assessment and verdict banner matrix never label fall
 
   for (const entry of matrix) {
     const controlImages = makeControlReceipts(entry.overrides);
-    const assessment = assessRehearsalAcceptance({ fallbackOptIn: entry.fallbackOptIn, controlImages });
+    const assessment = assessRehearsalAcceptance({
+      dirty: entry.dirty === true,
+      fallbackOptIn: entry.fallbackOptIn,
+      controlImages,
+    });
     assert.equal(assessment.acceptance, entry.expectAcceptance, entry.name);
     assert.equal(assessment.fallbackImages.length, entry.expectFallbackCount, entry.name);
     const banner = formatRehearsalVerdictBanner({
@@ -129,13 +143,15 @@ test("rehearsal acceptance assessment and verdict banner matrix never label fall
     });
     assert.equal(receipt.acceptance, entry.expectAcceptance, entry.name);
     assert.equal(receipt.api_only_fallback_opt_in, entry.fallbackOptIn, entry.name);
+    assert.equal(receipt.dirty, entry.dirty === true, entry.name);
+    assert.equal(REHEARSAL_NON_ACCEPTANCE_EXIT_CODE > 0, true);
     if (entry.expectAcceptance) {
       assert.match(banner, /^PASS in 1234ms — canonical_control_images=all /);
       assert.equal(receipt.verdict, "PASS");
     } else {
-      assert.match(banner, /^NON-ACCEPTANCE \(API-ONLY FALLBACK\) in 1234ms — NOT CANDIDATE ACCEPTANCE;/);
+      assert.match(banner, /^NON-ACCEPTANCE \([^)]+\) in 1234ms — NOT CANDIDATE ACCEPTANCE;/);
       assert.doesNotMatch(banner, /\bPASS\b/);
-      assert.equal(receipt.verdict, "NON-ACCEPTANCE (API-ONLY FALLBACK)");
+      assert.equal(receipt.verdict, "NON-ACCEPTANCE");
     }
   }
 });
@@ -169,9 +185,7 @@ test("buildControlImageForRehearsal fails closed by default and requires explici
           tempRoot: dir,
           allowApiOnlyFallback: false,
           runDocker: failingPortalDocker,
-          writeDockerfile: writeFileSync,
           logStep: (msg) => logs.push(msg),
-          joinPath: path.join,
         }),
       new RegExp(`fails closed by default.*${REHEARSAL_ALLOW_API_ONLY_FALLBACK_ENV}=1`, "s"),
     );
@@ -187,9 +201,7 @@ test("buildControlImageForRehearsal fails closed by default and requires explici
       tempRoot: dir,
       allowApiOnlyFallback: true,
       runDocker: failingPortalDocker,
-      writeDockerfile: writeFileSync,
       logStep: (msg) => logs.push(msg),
-      joinPath: path.join,
     });
     assert.equal(variant, "api-only-fallback");
     assert.equal(calls.length, 2);
@@ -213,9 +225,7 @@ test("buildControlImageForRehearsal fails closed by default and requires explici
         calls.push([...args]);
         return { code: 0, stdout: "built canonical", stderr: "" };
       },
-      writeDockerfile: writeFileSync,
       logStep: (msg) => logs.push(msg),
-      joinPath: path.join,
     });
     assert.equal(canonicalVariant, "canonical");
     assert.equal(calls.length, 1);

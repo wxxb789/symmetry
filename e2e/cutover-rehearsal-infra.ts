@@ -13,17 +13,16 @@ import { ENTRA_CLIENT_ID, ENTRA_REQUIRED_GROUP_ID, ENTRA_TENANT_ID, REPO_ROOT } 
 import {
   REHEARSAL_ALLOW_API_ONLY_FALLBACK_ENV,
   REHEARSAL_IMAGE_VARIANT_LABEL,
+  REHEARSAL_NON_ACCEPTANCE_EXIT_CODE,
   assessRehearsalAcceptance,
   buildRehearsalRunReceipt,
   formatRehearsalVerdictBanner,
   isApiOnlyFallbackOptedIn,
   runControlImageBuildWithGuard,
-  stripPortalStageForApiOnlyFallback,
   type ControlImageBuildReceipt,
   type ControlImageVariant,
   type RehearsalAcceptanceAssessment,
   type RehearsalImageIds,
-  type RehearsalRunReceipt,
 } from "./cutover-rehearsal-acceptance.ts";
 import { runChecked, runCommand } from "./docker.ts";
 import { MockEntraControl } from "./mock-control.ts";
@@ -32,18 +31,9 @@ import { allowedLoopbackPorts, endpointsFor } from "./ports.ts";
 import { PROTOCOL_VERSION } from "./tests/protocol.ts";
 
 export {
-  REHEARSAL_ALLOW_API_ONLY_FALLBACK_ENV,
-  REHEARSAL_IMAGE_VARIANT_LABEL,
-  assessRehearsalAcceptance,
+  REHEARSAL_NON_ACCEPTANCE_EXIT_CODE,
   buildRehearsalRunReceipt,
   formatRehearsalVerdictBanner,
-  isApiOnlyFallbackOptedIn,
-  stripPortalStageForApiOnlyFallback,
-  type ControlImageBuildReceipt,
-  type ControlImageVariant,
-  type RehearsalAcceptanceAssessment,
-  type RehearsalImageIds,
-  type RehearsalRunReceipt,
 };
 
 export const LEGACY_COMMIT = process.env["CUTOVER_LEGACY_COMMIT"] ?? "73070bd719347703137057ce97b3bd011031ea1d";
@@ -147,7 +137,7 @@ export function instHeaders(token: string): Record<string, string> {
 async function inspectImageWithCommitLabel(
   image: string,
   expectedCommit: string,
-  expectedVariant?: ControlImageVariant,
+  variantPolicy?: "canonical" | "any-known",
 ): Promise<{ id: string; variant: ControlImageVariant | null } | null> {
   const res = await runCommand(
     "docker",
@@ -172,9 +162,8 @@ async function inspectImageWithCommitLabel(
     }
     const variant: ControlImageVariant | null =
       rawVariant === "canonical" || rawVariant === "api-only-fallback" ? rawVariant : null;
-    if (expectedVariant !== undefined && variant !== expectedVariant) {
-      return null;
-    }
+    if (variantPolicy === "canonical" && variant !== "canonical") return null;
+    if (variantPolicy === "any-known" && variant === null) return null;
     return { id, variant };
   } catch {
     return null;
@@ -212,14 +201,13 @@ async function requireControlImageForCommit(
   };
 }
 
-export async function buildControlImageForRehearsal(
+async function buildControlImageForRehearsal(
   srcDir: string,
   tag: string,
   commitLabel: string,
   tempRoot: string,
   options: {
     readonly allowApiOnlyFallback?: boolean;
-    readonly runDocker?: typeof runCommand;
   } = {},
 ): Promise<ControlImageVariant> {
   return runControlImageBuildWithGuard({
@@ -228,12 +216,8 @@ export async function buildControlImageForRehearsal(
     commitLabel,
     tempRoot,
     allowApiOnlyFallback: options.allowApiOnlyFallback ?? isApiOnlyFallbackOptedIn(),
-    runDocker: options.runDocker ?? runCommand,
-    writeDockerfile: (filePath, content) => {
-      writeFileSync(filePath, content);
-    },
+    runDocker: runCommand,
     logStep,
-    joinPath: join,
   });
 }
 
@@ -316,22 +300,22 @@ export async function ensureBuiltImages(tempRoot: string, skipBuild: boolean): P
   const bridgeCommit = await currentBridgeCommit();
   const allowDirty = process.env["CUTOVER_ALLOW_DIRTY"] === "1";
   const allowApiOnlyFallback = isApiOnlyFallbackOptedIn();
-  const requiredVariant: ControlImageVariant | undefined = allowApiOnlyFallback ? undefined : "canonical";
+  const controlVariantPolicy: "canonical" | "any-known" = allowApiOnlyFallback ? "any-known" : "canonical";
   const bridgeControlTag = allowDirty ? BRIDGE_CONTROL_DIRTY_IMAGE : BRIDGE_CONTROL_IMAGE;
   const bridgeDaemonTag = allowDirty ? BRIDGE_DAEMON_DIRTY_IMAGE : BRIDGE_DAEMON_IMAGE;
   const combinedCandidateTag = allowDirty ? COMBINED_CANDIDATE_DIRTY_IMAGE : COMBINED_CANDIDATE_CONTROL_IMAGE;
   const bridgeLabel = allowDirty ? `${bridgeCommit}-dirty-${Date.now()}` : bridgeCommit;
   const combinedLabel = `${bridgeLabel}+${CANDIDATE_COMMIT}`;
 
-  const needLegacyControl = !skipBuild || (await inspectImageWithCommitLabel(LEGACY_CONTROL_IMAGE, LEGACY_COMMIT, requiredVariant)) === null;
+  const needLegacyControl = !skipBuild || (await inspectImageWithCommitLabel(LEGACY_CONTROL_IMAGE, LEGACY_COMMIT, controlVariantPolicy)) === null;
   const needLegacyDaemon = !skipBuild || (await inspectImageWithCommitLabel(LEGACY_DAEMON_IMAGE, LEGACY_COMMIT)) === null;
   const needBridgeControl =
-    allowDirty || !skipBuild || (await inspectImageWithCommitLabel(bridgeControlTag, bridgeLabel, requiredVariant)) === null;
+    allowDirty || !skipBuild || (await inspectImageWithCommitLabel(bridgeControlTag, bridgeLabel, controlVariantPolicy)) === null;
   const needBridgeDaemon = allowDirty || !skipBuild || (await inspectImageWithCommitLabel(bridgeDaemonTag, bridgeLabel)) === null;
   const needCandidateControl =
-    !skipBuild || (await inspectImageWithCommitLabel(CANDIDATE_CONTROL_IMAGE, CANDIDATE_COMMIT, requiredVariant)) === null;
+    !skipBuild || (await inspectImageWithCommitLabel(CANDIDATE_CONTROL_IMAGE, CANDIDATE_COMMIT, controlVariantPolicy)) === null;
   const needCombinedCandidate =
-    allowDirty || !skipBuild || (await inspectImageWithCommitLabel(combinedCandidateTag, combinedLabel, requiredVariant)) === null;
+    allowDirty || !skipBuild || (await inspectImageWithCommitLabel(combinedCandidateTag, combinedLabel, controlVariantPolicy)) === null;
 
   if (needLegacyControl || needLegacyDaemon) {
     logStep(`exporting legacy baseline commit ${LEGACY_COMMIT.slice(0, 12)} into isolated temp dir`);
@@ -408,7 +392,7 @@ export async function ensureBuiltImages(tempRoot: string, skipBuild: boolean): P
     candidateControl: controlImages.candidateControl.imageId,
     combinedCandidateControl: controlImages.combinedCandidateControl.imageId,
   };
-  const acceptance = assessRehearsalAcceptance({ fallbackOptIn: allowApiOnlyFallback, controlImages });
+  const acceptance = assessRehearsalAcceptance({ dirty: allowDirty, fallbackOptIn: allowApiOnlyFallback, controlImages });
   await runChecked("docker", ["run", "--rm", imageIds.legacyDaemon, "version"], { timeoutMs: 60_000 });
   await runChecked("docker", ["run", "--rm", imageIds.bridgeDaemon, "version"], { timeoutMs: 60_000 });
 

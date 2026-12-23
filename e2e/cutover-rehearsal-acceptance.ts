@@ -1,4 +1,5 @@
-import { readFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
+import path from "node:path";
 import { check } from "./assert.ts";
 
 export const REHEARSAL_ALLOW_API_ONLY_FALLBACK_ENV = "CUTOVER_ALLOW_API_ONLY_CONTROL_IMAGE";
@@ -12,19 +13,25 @@ export interface ControlImageBuildReceipt {
   readonly variant: ControlImageVariant;
 }
 
+export const REHEARSAL_NON_ACCEPTANCE_EXIT_CODE = 3;
+
 export interface RehearsalAcceptanceAssessment {
   readonly acceptance: boolean;
+  readonly dirty: boolean;
   readonly fallbackOptIn: boolean;
   readonly fallbackImages: readonly string[];
-  readonly verdictLabel: "PASS" | "NON-ACCEPTANCE (API-ONLY FALLBACK)";
+  readonly nonAcceptanceReasons: readonly string[];
+  readonly verdictLabel: "PASS" | "NON-ACCEPTANCE";
 }
 
 export interface RehearsalRunReceipt {
   readonly schema_version: 1;
   readonly acceptance: boolean;
-  readonly verdict: "PASS" | "NON-ACCEPTANCE (API-ONLY FALLBACK)";
+  readonly verdict: "PASS" | "NON-ACCEPTANCE";
+  readonly dirty: boolean;
   readonly api_only_fallback_opt_in: boolean;
   readonly fallback_images: readonly string[];
+  readonly non_acceptance_reasons: readonly string[];
   readonly commits: {
     readonly legacy: string;
     readonly bridge: string;
@@ -80,18 +87,26 @@ export function stripPortalStageForApiOnlyFallback(dockerfileContent: string, sr
 }
 
 export function assessRehearsalAcceptance(input: {
+  readonly dirty?: boolean;
   readonly fallbackOptIn: boolean;
   readonly controlImages: Readonly<Record<string, ControlImageBuildReceipt>>;
 }): RehearsalAcceptanceAssessment {
+  const dirty = input.dirty === true;
   const fallbackImages = Object.entries(input.controlImages)
     .filter(([, receipt]) => receipt.variant !== "canonical")
     .map(([role, receipt]) => `${role}:${receipt.tag}`);
-  const acceptance = !input.fallbackOptIn && fallbackImages.length === 0;
+  const nonAcceptanceReasons: string[] = [];
+  if (dirty) nonAcceptanceReasons.push("dirty_worktree");
+  if (input.fallbackOptIn) nonAcceptanceReasons.push("api_only_fallback_opt_in");
+  if (fallbackImages.length > 0) nonAcceptanceReasons.push("api_only_fallback_image");
+  const acceptance = nonAcceptanceReasons.length === 0;
   return {
     acceptance,
+    dirty,
     fallbackOptIn: input.fallbackOptIn,
     fallbackImages,
-    verdictLabel: acceptance ? "PASS" : "NON-ACCEPTANCE (API-ONLY FALLBACK)",
+    nonAcceptanceReasons,
+    verdictLabel: acceptance ? "PASS" : "NON-ACCEPTANCE",
   };
 }
 
@@ -112,10 +127,11 @@ export function formatRehearsalVerdictBanner(input: {
       `combined=${imageIds.combinedCandidateControl} -> candidate=${candidateCommit} (${imageIds.candidateControl}) (${details})`
     );
   }
-  const fallbackList = assessment.fallbackImages.length > 0 ? assessment.fallbackImages.join(",") : "opt-in-enabled";
+  const reasons = assessment.nonAcceptanceReasons.join(",");
+  const fallbackList = assessment.fallbackImages.length > 0 ? assessment.fallbackImages.join(",") : "none";
   return (
-    `NON-ACCEPTANCE (API-ONLY FALLBACK) in ${String(elapsedMs)}ms — NOT CANDIDATE ACCEPTANCE; ` +
-    `api_only_fallback_opt_in=${String(assessment.fallbackOptIn)} fallback_images=[${fallbackList}] ` +
+    `NON-ACCEPTANCE (${reasons}) in ${String(elapsedMs)}ms — NOT CANDIDATE ACCEPTANCE; ` +
+    `dirty=${String(assessment.dirty)} api_only_fallback_opt_in=${String(assessment.fallbackOptIn)} fallback_images=[${fallbackList}] ` +
     `legacy=${legacyCommit} (${imageIds.legacyControl}) -> bridge=${bridgeCommit} (${imageIds.bridgeControl}) -> ` +
     `combined=${imageIds.combinedCandidateControl} -> candidate=${candidateCommit} (${imageIds.candidateControl}) (${details})`
   );
@@ -134,8 +150,10 @@ export function buildRehearsalRunReceipt(input: {
     schema_version: 1,
     acceptance: input.assessment.acceptance,
     verdict: input.assessment.verdictLabel,
+    dirty: input.assessment.dirty,
     api_only_fallback_opt_in: input.assessment.fallbackOptIn,
     fallback_images: [...input.assessment.fallbackImages],
+    non_acceptance_reasons: [...input.assessment.nonAcceptanceReasons],
     commits: {
       legacy: input.legacyCommit,
       bridge: input.bridgeCommit,
@@ -158,9 +176,7 @@ export async function runControlImageBuildWithGuard(input: {
   readonly tempRoot: string;
   readonly allowApiOnlyFallback: boolean;
   readonly runDocker: RunDockerCommand;
-  readonly writeDockerfile: (filePath: string, content: string) => void;
   readonly logStep: (message: string) => void;
-  readonly joinPath: (...parts: string[]) => string;
 }): Promise<ControlImageVariant> {
   const direct = await input.runDocker(
     "docker",
@@ -194,12 +210,12 @@ export async function runControlImageBuildWithGuard(input: {
   // Explicit opt-in non-acceptance fallback when the container network cannot build
   // the canonical static portal stage: omit only the browser bundle stage and stamp
   // the image + artifacts as `api-only-fallback` so it can never be read as candidate PASS.
-  const rehearsalDockerfile = input.joinPath(
+  const rehearsalDockerfile = path.join(
     input.tempRoot,
     `control-rehearsal-${input.tag.replace(/[^a-zA-Z0-9_-]/g, "_")}.Dockerfile`,
   );
-  const stripped = readDockerfileForFallback(input.joinPath(input.srcDir, "docker", "control.Dockerfile"), input.srcDir);
-  input.writeDockerfile(rehearsalDockerfile, stripped);
+  const stripped = readDockerfileForFallback(path.join(input.srcDir, "docker", "control.Dockerfile"), input.srcDir);
+  writeFileSync(rehearsalDockerfile, stripped);
   input.logStep(
     `WARNING: ${REHEARSAL_ALLOW_API_ONLY_FALLBACK_ENV}=1 opted in; retrying ${input.tag} build without browser portal stage (NON-ACCEPTANCE api-only-fallback image)`,
   );
