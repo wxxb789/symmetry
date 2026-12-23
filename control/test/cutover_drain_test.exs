@@ -438,7 +438,7 @@ defmodule SymmetryControlWeb.CutoverDrainTest do
     assert re_enrolled.token_sha256 != revoked_before.token_sha256
   end
 
-  test "release succeeds during drain in the legacy bare last_stop_proof format and clears pausing barriers" do
+  test "release succeeds during drain in the canonical authenticated release envelope format and clears pausing barriers" do
     alice = user()
     {instance, instance_token} = instance(alice)
     project_id = project()
@@ -499,8 +499,18 @@ defmodule SymmetryControlWeb.CutoverDrainTest do
     assert stored.owner_run_id == nil
     assert stored.active_switch_id == nil
     assert stored.fenced_until_stop_of_run_id == nil
-    assert stored.last_stop_proof == stop_proof
-    refute Map.has_key?(stored.last_stop_proof, "stop_proof")
+    assert stored.last_stop_proof == %{
+             "run_id" => run.run_id,
+             "fence" => %{
+               "claim_id" => run.claim_id,
+               "generation" => 1,
+               "runtime_epoch" => 0,
+               "owner_session_id" => "session-" <> run.run_id,
+               "launch_id" => "launch-" <> run.run_id,
+               "receipt_id" => "rcpt-" <> run.run_id
+             },
+             "stop_proof" => stop_proof
+           }
 
     assert Repo.one!(
              from(t in "tasks", where: t.id == type(^task_id, :binary_id), select: t.pausing_until_stop_of_run_id)

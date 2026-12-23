@@ -562,6 +562,196 @@ defmodule SymmetryControl.Gdd.TakeoverTest do
     assert simp_seed["consented_paths"] == ["src/deliverable.ex"]
   end
 
+  test "release-before-pause clears pause marker at authoritative claim seam, still blocks resume while active, and resumes after terminal settlement",
+       ctx do
+    writer = stage_run(ctx, "gdd_stage", "simplify", "writer", @subject)
+    claim(ctx.instance, ctx.worktree_id, writer)
+
+    # Writer releases its physical claim with verified OS stop proof while the run row is still active.
+    assert {:ok, %{outcome: "released"}} =
+             Worktrees.release(
+               %{
+                 "local_worktree_id" => "wt-gdd-1",
+                 "owner_run_id" => writer.run_id,
+                 "owner_session_id" => "session-" <> writer.run_id,
+                 "claim_id" => writer.claim_id,
+                 "generation" => 1,
+                 "runtime_epoch" => 0,
+                 "launch_id" => "launch-" <> writer.run_id,
+                 "stop_proof" => %{
+                   "wait_stopped" => true,
+                   "os_mechanism" => "windows_job_object",
+                   "launch_id" => "launch-" <> writer.run_id,
+                   "receipt_id" => "rcpt-" <> writer.run_id
+                 }
+               },
+               Credential.instance(ctx.instance, ctx.alice)
+             )
+
+    # Driver pauses before terminal settlement arrives: authoritative claim already proves stop.
+    assert {:ok, pause_rcpt} =
+             Driver.pause_take_over(ctx.task, user_credential(ctx.bob), %{
+               expected_driver_revision: 1,
+               expected_mode_generation: 1
+             })
+
+    assert pause_rcpt.pausing == false
+
+    assert Repo.one!(
+             from(t in "tasks", where: t.id == type(^ctx.task, :binary_id), select: t.pausing_until_stop_of_run_id)
+           ) == nil
+
+    # Resume MUST still block while the writer run row is active/stopping.
+    assert {:error, :unproven_stop} =
+             Gdd.resume_gdd(ctx.task, user_credential(ctx.bob), %{
+               expected_driver_revision: 2,
+               expected_mode_generation: 2
+             })
+
+    # Once terminal settlement lands, resume succeeds because physical stop was already verified.
+    assert {:ok, {:accepted, _}} =
+             Runs.settle_terminal(
+               writer.run_id,
+               "term-release-before-pause-1",
+               %{
+                 "schema_version" => "symmetry.v2.terminal_transition",
+                 "run_id" => writer.run_id,
+                 "transition_id" => "term-release-before-pause-1",
+                 "claim_id" => writer.claim_id,
+                 "generation" => 1,
+                 "runtime_epoch" => 0,
+                 "state" => "stopped",
+                 "outcome" => %{"exit_code" => 0}
+               },
+               Credential.instance(ctx.instance, ctx.alice)
+             )
+
+    assert {:ok, resumed} =
+             Gdd.resume_gdd(ctx.task, user_credential(ctx.bob), %{
+               expected_driver_revision: 2,
+               expected_mode_generation: 2
+             })
+
+    assert resumed.mode_generation == 3
+    assert is_binary(resumed.execution_request_id)
+  end
+
+  test "fenced or unreleased writer keeps pause barrier across terminal settlement until verified stop clears it",
+       ctx do
+    writer = stage_run(ctx, "gdd_stage", "simplify", "writer", @subject)
+    claim(ctx.instance, ctx.worktree_id, writer)
+
+    # Simulate a stop-fenced claim (owner_run_id cleared, fenced_until_stop_of_run_id still set).
+    Repo.update_all(
+      from(c in "worktree_claims",
+        where: c.instance_id == type(^ctx.instance.id, :binary_id) and c.worktree_id == type(^ctx.worktree_id, :binary_id)
+      ),
+      set: [owner_run_id: nil, fenced_until_stop_of_run_id: Ecto.UUID.dump!(writer.run_id)]
+    )
+
+    assert {:ok, pause_rcpt} =
+             Driver.pause_take_over(ctx.task, user_credential(ctx.bob), %{
+               expected_driver_revision: 1,
+               expected_mode_generation: 1
+             })
+
+    assert pause_rcpt.pausing == true
+
+    assert Repo.one!(
+             from(t in "tasks", where: t.id == type(^ctx.task, :binary_id), select: t.pausing_until_stop_of_run_id)
+           ) == Ecto.UUID.dump!(writer.run_id)
+
+    # Terminal settlement alone MUST NOT clear the unproven physical stop barrier.
+    assert {:ok, {:accepted, _}} =
+             Runs.settle_terminal(
+               writer.run_id,
+               "term-fenced-1",
+               %{
+                 "schema_version" => "symmetry.v2.terminal_transition",
+                 "run_id" => writer.run_id,
+                 "transition_id" => "term-fenced-1",
+                 "claim_id" => writer.claim_id,
+                 "generation" => 1,
+                 "runtime_epoch" => 0,
+                 "state" => "stopped",
+                 "outcome" => %{"exit_code" => 0}
+               },
+               Credential.instance(ctx.instance, ctx.alice)
+             )
+
+    assert {:error, :unproven_stop} =
+             Gdd.resume_gdd(ctx.task, user_credential(ctx.bob), %{
+               expected_driver_revision: 2,
+               expected_mode_generation: 2
+             })
+
+    # Verified OS stop release clears both the fenced claim and the pausing barrier.
+    assert {:ok, %{outcome: "released"}} =
+             Worktrees.release(
+               %{
+                 "local_worktree_id" => "wt-gdd-1",
+                 "owner_run_id" => writer.run_id,
+                 "owner_session_id" => "session-" <> writer.run_id,
+                 "claim_id" => writer.claim_id,
+                 "generation" => 1,
+                 "runtime_epoch" => 0,
+                 "launch_id" => "launch-" <> writer.run_id,
+                 "stop_proof" => %{
+                   "wait_stopped" => true,
+                   "os_mechanism" => "windows_job_object",
+                   "launch_id" => "launch-" <> writer.run_id,
+                   "receipt_id" => "rcpt-" <> writer.run_id
+                 }
+               },
+               Credential.instance(ctx.instance, ctx.alice)
+             )
+
+    assert {:ok, resumed} =
+             Gdd.resume_gdd(ctx.task, user_credential(ctx.bob), %{
+               expected_driver_revision: 2,
+               expected_mode_generation: 2
+             })
+
+    assert resumed.mode_generation == 3
+  end
+
+  test "no-worktree task preserves pausing barrier until terminal settlement", ctx do
+    no_wt_task = task(ctx.project, ctx.alice, %{execution_mode: "gdd", mode_generation: 1})
+
+    Repo.update_all(
+      from(t in "tasks", where: t.id == type(^no_wt_task, :binary_id)),
+      set: [check_policy_sha256: @policy, active_bundle_revision_id: Ecto.UUID.dump!(ctx.bundle_id)]
+    )
+
+    no_wt_room = workroom(ctx.project, %{task_id: no_wt_task})
+
+    writer =
+      run(ctx.instance, ctx.alice, no_wt_room, %{
+        task_id: no_wt_task,
+        kind: "gdd_stage",
+        disposition: "stage",
+        access_mode: "writer"
+      })
+
+    assert {:ok, pause_rcpt} =
+             Driver.pause_take_over(no_wt_task, user_credential(ctx.bob), %{
+               expected_driver_revision: 1,
+               expected_mode_generation: 1
+             })
+
+    assert pause_rcpt.pausing == true
+
+    assert Repo.one!(
+             from(t in "tasks", where: t.id == type(^no_wt_task, :binary_id), select: t.pausing_until_stop_of_run_id)
+           ) == Ecto.UUID.dump!(writer.run_id)
+
+    assert {:error, :unproven_stop} =
+             Gdd.resume_gdd(no_wt_task, user_credential(ctx.bob), %{
+               expected_driver_revision: 2,
+               expected_mode_generation: 2
+             })
+  end
+
   defp create!(ctx, stage) do
     {:ok, intent, :created} =
       Gdd.create_intent(

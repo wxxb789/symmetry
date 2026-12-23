@@ -259,3 +259,59 @@ func TestReplayKeepsUnreadable403EffectPendingForRetry(t *testing.T) {
 		t.Fatalf("expected unreadable-body 403 receipt kept pending (ack=0, pending=1), got %+v", res)
 	}
 }
+
+func TestReplayOnReceiptAcceptedRunsOnlyAfterControlAcceptanceAndBlocksAckOnHookError(t *testing.T) {
+	const switchID = "0193ad20-0000-7000-8000-000000000310"
+	var rejectFirst sync.Once
+	store, secretStore, client := newR13ReplayFixture(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("content-type", "application/json")
+		if r.Method != http.MethodPut || r.URL.Path != "/api/v2/receipts/stop-proof/"+switchID {
+			http.NotFound(w, r)
+			return
+		}
+		rejected := false
+		rejectFirst.Do(func() {
+			rejected = true
+			w.WriteHeader(http.StatusConflict)
+			_ = json.NewEncoder(w).Encode(map[string]string{"error": "ownership_lost"})
+		})
+		if rejected {
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"kind": "stop_proof", "id": switchID, "replayed": false, "outcome": "accepted",
+		})
+	})
+	if err := store.EnqueueOutbox(context.Background(), "sp-1", StopProofKind(switchID), stopProofTestBody(switchID)); err != nil {
+		t.Fatal(err)
+	}
+
+	var hookCalls int
+	hookErr := errors.New("local ack failed")
+	runner := &Runner{
+		Store:   store,
+		Secrets: secretStore,
+		Client:  client,
+		OnReceiptAccepted: func(_ context.Context, kind, id string, _ []byte) error {
+			hookCalls++
+			if kind != StopProofKindPrefix || id != switchID {
+				t.Errorf("unexpected hook args: %q %q", kind, id)
+			}
+			return hookErr
+		},
+	}
+
+	// 1. Control rejects -> hook MUST NOT run and outbox stays pending.
+	if res, err := runner.Run(context.Background()); err == nil || hookCalls != 0 || res.Pending != 1 {
+		t.Fatalf("rejected stop-proof should not invoke hook: res=%+v err=%v hookCalls=%d", res, err, hookCalls)
+	}
+	// 2. Control accepts, hook errors -> outbox MUST remain pending so retry runs again.
+	if res, err := runner.Run(context.Background()); err == nil || hookCalls != 1 || res.Pending != 1 {
+		t.Fatalf("hook error should keep outbox pending: res=%+v err=%v hookCalls=%d", res, err, hookCalls)
+	}
+	// 3. Hook succeeds -> outbox is acknowledged cleanly.
+	hookErr = nil
+	if res, err := runner.Run(context.Background()); err != nil || hookCalls != 2 || res.Acknowledged != 1 || res.Pending != 0 {
+		t.Fatalf("accepted stop-proof with ok hook should ack: res=%+v err=%v hookCalls=%d", res, err, hookCalls)
+	}
+}

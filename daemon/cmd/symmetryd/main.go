@@ -361,6 +361,7 @@ func runRecover(ctx context.Context, args []string, stdout io.Writer) error {
 		Client:               client,
 		OnEffectDisposition:  settleGddEffectForRunner(recoverRT),
 		OnEffectAcknowledged: completeGddSettlementAfterAck(recoverRT),
+		OnReceiptAccepted:    settleSwitchStopProofReleaseForRunner(recoverRT),
 		Out:                  stdout,
 	}
 	result, outboxErr := runner.Run(ctx)

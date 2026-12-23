@@ -1,8 +1,11 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -13,7 +16,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/wxxb789/symmetry/daemon/internal/control"
+	"github.com/wxxb789/symmetry/daemon/internal/cutover"
+	"github.com/wxxb789/symmetry/daemon/internal/secrets"
 	"github.com/wxxb789/symmetry/daemon/internal/state"
+	"github.com/wxxb789/symmetry/daemon/internal/worktreeid"
 )
 
 var (
@@ -493,4 +500,358 @@ func TestHeartbeatReplayDoesNotClipTailReceiptIntoStarvation(t *testing.T) {
 		orderMu.Unlock()
 		t.Fatalf("expected tail receipt C to settle on heartbeat 2; pending=%+v calls=%v", pending, allCalls)
 	}
+}
+
+// Verifies live switch and recovery replay paths for Defect 1:
+//   - Rejected stop-proof leaves the local pending release unacknowledged and cutover attestation reports the blocker.
+//   - Live switch acknowledges the matching local release only after Control accepts stop proof; cutover attestation passes cleanly.
+//   - Lost ACK / recovery replay acknowledges the matching local release after replayed switch acceptance (and leaves it pending on rejection),
+//     and a successor writer can subsequently acquire and release cleanly.
+func TestSwitchStopProofAndRecoveryAcknowledgeLocalReleaseOnlyAfterControlAcceptance(t *testing.T) {
+	ctx := context.Background()
+	const (
+		switchID      = "0193ad20-0000-7000-8000-000000000210"
+		taskID        = "0193ad20-0000-7000-8000-000000000220"
+		workroomID    = "0193ad20-0000-7000-8000-000000000230"
+		ctrlWT        = "0193ad20-0000-7000-8000-000000000240"
+		fromRunID     = "0193ad20-0000-7000-8000-000000000250"
+		succRunID     = "0193ad20-0000-7000-8000-000000000251"
+		claimID       = "0193ad20-0000-7000-8000-000000000280"
+		succClaimID   = "0193ad20-0000-7000-8000-000000000281"
+		wakeReqID     = "0193ad20-0000-7000-8000-000000000260"
+		drainID       = "0193ad20-0000-7000-8000-000000000290"
+		instanceToken = "sym_inst_switch_ack_test_token_12345"
+		launchA       = "launch-switch-a"
+		receiptA      = "rcpt-switch-a"
+		sessA         = "sess-switch-a"
+		launchB       = "launch-switch-b"
+		receiptB      = "rcpt-switch-b"
+		sessB         = "sess-switch-b"
+	)
+
+	t.Run("live_switch_reject_keeps_pending_then_accept_clears_and_attests", func(t *testing.T) {
+		repo := initWorkroomTestRepo(t)
+		id, err := worktreeid.Resolve(ctx, repo)
+		if err != nil {
+			t.Fatalf("resolve: %v", err)
+		}
+
+		var (
+			mu            sync.Mutex
+			rejectStop    = true
+			stopProofHits int
+			releaseHits   int
+		)
+		wsCmdCh := make(chan []byte, 1)
+		wsDropCh := make(chan struct{}, 1)
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/socket/websocket" {
+				handleTestPhoenixWS(w, r, workroomID, wsCmdCh, wsDropCh, func(testCommandAck) {}, func() {})
+				return
+			}
+			_, _ = io.ReadAll(r.Body)
+			w.Header().Set("content-type", "application/json")
+			mu.Lock()
+			defer mu.Unlock()
+			switch {
+			case r.Method == http.MethodGet && r.URL.Path == "/api/v2/switches/"+switchID:
+				_ = json.NewEncoder(w).Encode(control.SwitchHandoff{
+					SwitchID:        switchID,
+					TaskID:          taskID,
+					WorkroomID:      workroomID,
+					WorktreeID:      ctrlWT,
+					LocalWorktreeID: id.WorktreeID,
+					FromRunID:       fromRunID,
+					FromFence: map[string]any{
+						"claim_id": claimID, "generation": 1, "runtime_epoch": 0,
+						"launch_id": launchA, "receipt_id": receiptA, "owner_session_id": sessA,
+					},
+					ToAgentProfile: "codex", SourceSessionID: sessA,
+					Plan: []string{"- [in_progress] step 1"}, TailTurns: []string{"[seq 1 message] turn"}, State: "pending",
+				})
+			case r.Method == http.MethodPut && r.URL.Path == "/api/v2/receipts/stop-proof/"+switchID:
+				stopProofHits++
+				if rejectStop {
+					w.WriteHeader(http.StatusConflict)
+					_ = json.NewEncoder(w).Encode(map[string]any{"error": "ownership_lost"})
+					return
+				}
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"kind": "stop_proof", "id": switchID, "replayed": false, "outcome": "accepted",
+				})
+			case r.Method == http.MethodPut && r.URL.Path == "/api/v2/receipts/switch-completion/"+switchID:
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"switch_id": switchID, "state": "completed", "wake_request_id": wakeReqID, "replayed": false,
+					"fidelity": map[string]any{
+						"converted": false, "installed": false, "loaded": false, "resumed": nil,
+						"seeded_target_session_id": "seed-1",
+						"losses": map[string]any{
+							"encrypted_thinking_stripped": 0, "role_flattened": 0, "aborted_partial_tool": 0,
+							"truncated_tool_output": 0, "fallback_constructed_context": 1,
+						},
+					},
+				})
+			case r.Method == http.MethodPost && r.URL.Path == "/api/v2/instances/"+testInstanceID+"/worktree-claims":
+				ack := worktreeAck()
+				ack["state"] = "writer"
+				ack["outcome"] = "updated"
+				ack["owner_run_id"] = succRunID
+				ack["owner_session_id"] = sessB
+				_ = json.NewEncoder(w).Encode(ack)
+			case r.Method == http.MethodPost && r.URL.Path == "/api/v2/instances/"+testInstanceID+"/worktree-claims/release":
+				releaseHits++
+				ack := worktreeAck()
+				ack["state"] = "unclaimed"
+				ack["outcome"] = "released"
+				ack["owner_run_id"] = nil
+				ack["owner_session_id"] = nil
+				_ = json.NewEncoder(w).Encode(ack)
+			default:
+				w.WriteHeader(http.StatusNotFound)
+			}
+		}))
+		defer srv.Close()
+
+		dataDir := t.TempDir()
+		statePath := filepath.Join(dataDir, "state.db")
+		t.Setenv("SYMMETRY_CONTROL_URL", srv.URL)
+		t.Setenv("SYMMETRY_STATE_DB", statePath)
+		t.Setenv("SYMMETRY_DATA_DIR", dataDir)
+		t.Setenv("SYMMETRY_COLLECT_CONFIG", "")
+		t.Setenv("SYMMETRY_COLLECT_ROOTS", "")
+		useHeadlessSecretStore(t)
+
+		store, err := state.Open(statePath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		secretRef := secrets.Ref(srv.URL, testInstanceID)
+		dig := sha256.Sum256([]byte(instanceToken))
+		_ = secrets.Default().Set(ctx, secretRef, instanceToken)
+		t.Cleanup(func() { _ = secrets.Default().Delete(context.Background(), secretRef) })
+		_ = store.SaveEnrollment(ctx, state.Enrollment{
+			InstanceID: testInstanceID, SecretRef: secretRef, TokenSHA256: dig[:],
+			ExpiresAt: time.Now().UTC().Add(time.Hour), ControlURL: srv.URL,
+			InstanceKind: "member", EnrolledAt: time.Now().UTC(),
+		})
+		_ = store.AcquireWorktreeLock(ctx, state.WorktreeLock{
+			WorktreeID: id.WorktreeID, OwnerRunID: fromRunID, OwnerSessionID: sessA,
+			LaunchID: launchA, ReceiptID: receiptA, ClaimID: claimID,
+			Generation: 1, RuntimeEpoch: 0, LaunchState: state.LaunchStateStarted, State: "writer",
+		})
+		_ = store.RecordWorktreeRelease(ctx, state.WorktreeRelease{
+			WorktreeID: id.WorktreeID, OwnerRunID: fromRunID, OwnerSessionID: sessA,
+			LaunchID: launchA, ReceiptID: receiptA, ClaimID: claimID,
+			Generation: 1, RuntimeEpoch: 0, OSMechanism: "windows_job_object", Pid: 1234,
+			ProvenAt: time.Now().UTC(),
+		})
+		_ = store.Close()
+
+		// 1. Rejected stop-proof MUST NOT acknowledge local release; cutover attest reports the blocker.
+		if err := runWorkroomSwitch(ctx, []string{
+			"--switch", switchID, "--worktree", ctrlWT, "--path", repo,
+			"--from-run", fromRunID, "--claim", claimID, "--generation", "1",
+			"--target", "codex", "--state", statePath,
+		}, io.Discard); err == nil {
+			t.Fatal("expected rejected stop-proof switch to return error")
+		}
+		attFail, err := cutover.Attest(ctx, cutover.AttestOptions{StatePath: statePath, DrainID: drainID, ExpectedControlURL: srv.URL})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if attFail.Passed || attFail.Counts.UnacknowledgedReleases != 1 || attFail.Counts.UnacknowledgedOutbox == 0 {
+			t.Fatalf("expected failed cutover attestation with pending release & outbox after rejected proof, got %+v", attFail)
+		}
+
+		// 2. Once Control accepts stop-proof + completion on live switch retry, local release is durably acknowledged.
+		mu.Lock()
+		rejectStop = false
+		mu.Unlock()
+		var swOut bytes.Buffer
+		if err := runWorkroomSwitch(ctx, []string{
+			"--switch", switchID, "--worktree", ctrlWT, "--path", repo,
+			"--from-run", fromRunID, "--claim", claimID, "--generation", "1",
+			"--target", "codex", "--state", statePath,
+		}, &swOut); err != nil {
+			t.Fatalf("live switch after acceptance failed: %v", err)
+		}
+
+		attPass, err := cutover.Attest(ctx, cutover.AttestOptions{StatePath: statePath, DrainID: drainID, ExpectedControlURL: srv.URL})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !attPass.Passed || attPass.Counts.UnacknowledgedReleases != 0 || attPass.Counts.LocalWorktreeLocks != 0 || attPass.Counts.UnacknowledgedOutbox != 0 {
+			t.Fatalf("expected clean cutover attestation after live switch, got %+v", attPass)
+		}
+
+		// 3. Successor writer acquires and releases cleanly on the same worktree.
+		rt, err := openRuntimeAt(ctx, statePath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := claimWriterWithOptions(ctx, rt, id.WorktreeID, succRunID, sessB, claimWriterOptions{
+			LaunchID: launchB, ReceiptID: receiptB, ClaimID: succClaimID, Generation: 1, RuntimeEpoch: 0, HasEpoch: true,
+		}); err != nil {
+			rt.close()
+			t.Fatalf("successor claimWriterWithOptions: %v", err)
+		}
+		if err := rt.store.RecordWorktreeRelease(ctx, state.WorktreeRelease{
+			WorktreeID: id.WorktreeID, OwnerRunID: succRunID, OwnerSessionID: sessB,
+			LaunchID: launchB, ReceiptID: receiptB, ClaimID: succClaimID,
+			Generation: 1, RuntimeEpoch: 0, OSMechanism: "windows_job_object", Pid: 2345, ProvenAt: utcNow(),
+		}); err != nil {
+			rt.close()
+			t.Fatalf("successor RecordWorktreeRelease: %v", err)
+		}
+		if _, err := releaseWriter(ctx, rt, id.WorktreeID, succRunID, sessB); err != nil {
+			rt.close()
+			t.Fatalf("successor releaseWriter: %v", err)
+		}
+		rt.close()
+
+		attAfterSucc, err := cutover.Attest(ctx, cutover.AttestOptions{StatePath: statePath, DrainID: drainID, ExpectedControlURL: srv.URL})
+		if err != nil || !attAfterSucc.Passed || attAfterSucc.Counts.UnacknowledgedReleases != 0 {
+			t.Fatalf("expected clean attestation after successor acquire/release, got att=%+v err=%v", attAfterSucc, err)
+		}
+	})
+
+	t.Run("recover_replays_stop_proof_and_completion_and_acks_local_release", func(t *testing.T) {
+		repo := initWorkroomTestRepo(t)
+		id, err := worktreeid.Resolve(ctx, repo)
+		if err != nil {
+			t.Fatalf("resolve: %v", err)
+		}
+
+		var (
+			mu              sync.Mutex
+			failFirstReplay = true
+		)
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("content-type", "application/json")
+			mu.Lock()
+			defer mu.Unlock()
+			switch {
+			case r.Method == http.MethodPut && r.URL.Path == "/api/v2/receipts/stop-proof/"+switchID:
+				if failFirstReplay {
+					w.WriteHeader(http.StatusInternalServerError)
+					_ = json.NewEncoder(w).Encode(map[string]any{"error": "transient_error"})
+					return
+				}
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"kind": "stop_proof", "id": switchID, "replayed": true, "outcome": "replayed",
+				})
+			case r.Method == http.MethodPut && r.URL.Path == "/api/v2/receipts/switch-completion/"+switchID:
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"switch_id": switchID, "state": "completed", "wake_request_id": wakeReqID, "replayed": true,
+					"fidelity": map[string]any{
+						"converted": false, "installed": false, "loaded": false, "resumed": nil,
+						"seeded_target_session_id": "seed-1",
+						"losses": map[string]any{
+							"encrypted_thinking_stripped": 0, "role_flattened": 0, "aborted_partial_tool": 0,
+							"truncated_tool_output": 0, "fallback_constructed_context": 1,
+						},
+					},
+				})
+			case r.Method == http.MethodPost && r.URL.Path == "/api/v2/instances/"+testInstanceID+"/worktree-claims/release":
+				w.WriteHeader(http.StatusConflict)
+				_ = json.NewEncoder(w).Encode(map[string]any{"error": "worktree_claim_conflict"})
+			default:
+				w.WriteHeader(http.StatusNotFound)
+			}
+		}))
+		defer srv.Close()
+
+		dataDir := t.TempDir()
+		statePath := filepath.Join(dataDir, "state.db")
+		t.Setenv("SYMMETRY_CONTROL_URL", srv.URL)
+		t.Setenv("SYMMETRY_STATE_DB", statePath)
+		t.Setenv("SYMMETRY_DATA_DIR", dataDir)
+		t.Setenv("SYMMETRY_COLLECT_CONFIG", "")
+		t.Setenv("SYMMETRY_COLLECT_ROOTS", "")
+		useHeadlessSecretStore(t)
+
+		store, err := state.Open(statePath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		secretRef := secrets.Ref(srv.URL, testInstanceID)
+		dig := sha256.Sum256([]byte(instanceToken))
+		_ = secrets.Default().Set(ctx, secretRef, instanceToken)
+		t.Cleanup(func() { _ = secrets.Default().Delete(context.Background(), secretRef) })
+		_ = store.SaveEnrollment(ctx, state.Enrollment{
+			InstanceID: testInstanceID, SecretRef: secretRef, TokenSHA256: dig[:],
+			ExpiresAt: time.Now().UTC().Add(time.Hour), ControlURL: srv.URL,
+			InstanceKind: "member", EnrolledAt: time.Now().UTC(),
+		})
+		_ = store.AcquireWorktreeLock(ctx, state.WorktreeLock{
+			WorktreeID: id.WorktreeID, OwnerRunID: fromRunID, OwnerSessionID: sessA,
+			LaunchID: launchA, ReceiptID: receiptA, ClaimID: claimID,
+			Generation: 1, RuntimeEpoch: 0, LaunchState: state.LaunchStateStarted, State: "writer",
+		})
+		_ = store.RecordWorktreeRelease(ctx, state.WorktreeRelease{
+			WorktreeID: id.WorktreeID, OwnerRunID: fromRunID, OwnerSessionID: sessA,
+			LaunchID: launchA, ReceiptID: receiptA, ClaimID: claimID,
+			Generation: 1, RuntimeEpoch: 0, OSMechanism: "windows_job_object", Pid: 1234, ProvenAt: time.Now().UTC(),
+		})
+		_ = store.RecordSwitchSeedAttempt(ctx, state.SwitchSeedAttempt{
+			SwitchID: switchID, StagingDir: t.TempDir(), TargetKind: "codex",
+			LocalWorktreeID: id.WorktreeID, ControlWorktreeID: ctrlWT, FromRunID: fromRunID,
+			ClaimID: claimID, Generation: 1, RuntimeEpoch: 0, State: "installed",
+		})
+		stopProofObj := map[string]any{
+			"wait_stopped": true, "os_mechanism": "windows_job_object",
+			"launch_id": launchA, "receipt_id": receiptA,
+			"owner_session_id": sessA, "claim_id": claimID, "generation": 1, "runtime_epoch": 0,
+		}
+		stopBody, _ := json.Marshal(map[string]any{
+			"schema_version": "symmetry.v2.switch_receipt",
+			"switch_id":      switchID, "worktree_id": ctrlWT, "from_run_id": fromRunID,
+			"stop_proof": stopProofObj,
+			"fidelity":   map[string]any{"converted": false, "installed": false, "loaded": false, "losses": []string{}},
+		})
+		compBody, _ := json.Marshal(map[string]any{
+			"schema_version": "symmetry.v2.switch_completion",
+			"switch_id":      switchID, "worktree_id": ctrlWT, "from_run_id": fromRunID,
+			"outcome": "completed", "stop_proof": stopProofObj,
+			"fidelity": map[string]any{
+				"converted": false, "installed": false, "loaded": false, "resumed": nil,
+				"seeded_target_session_id": "seed-1",
+				"losses": map[string]any{
+					"encrypted_thinking_stripped": 0, "role_flattened": 0, "aborted_partial_tool": 0,
+					"truncated_tool_output": 0, "fallback_constructed_context": 1,
+				},
+			},
+		})
+		store.SetOutboxScrubber(func(raw []byte) ([]byte, error) { return raw, nil })
+		if err := store.EnqueueOutbox(ctx, "stop_proof:"+switchID, "stop_proof:"+switchID, stopBody); err != nil {
+			t.Fatal(err)
+		}
+		if err := store.EnqueueOutbox(ctx, "switch_completion:"+switchID, "switch_completion:"+switchID, compBody); err != nil {
+			t.Fatal(err)
+		}
+		_ = store.Close()
+
+		// First recover fails transiently on stop-proof -> local release MUST remain pending.
+		var out1, err1 bytes.Buffer
+		if rErr := run([]string{"recover", "--state", statePath, "--control", srv.URL}, &out1, &err1); rErr == nil {
+			t.Fatal("expected first recover to fail while stop-proof returns 500")
+		}
+		attPending, err := cutover.Attest(ctx, cutover.AttestOptions{StatePath: statePath, DrainID: drainID, ExpectedControlURL: srv.URL})
+		if err != nil || attPending.Passed || attPending.Counts.UnacknowledgedReleases != 1 {
+			t.Fatalf("expected failed attestation with pending release after failed replay, got att=%+v err=%v", attPending, err)
+		}
+
+		// Second recover succeeds on replayed stop-proof + completion -> local release is acknowledged before replayWorktreeReleases runs!
+		mu.Lock()
+		failFirstReplay = false
+		mu.Unlock()
+		var out2, err2 bytes.Buffer
+		if rErr := run([]string{"recover", "--state", statePath, "--control", srv.URL}, &out2, &err2); rErr != nil {
+			t.Fatalf("second recover failed: %v\nstdout=%s\nstderr=%s", rErr, out2.String(), err2.String())
+		}
+		attClean, err := cutover.Attest(ctx, cutover.AttestOptions{StatePath: statePath, DrainID: drainID, ExpectedControlURL: srv.URL})
+		if err != nil || !attClean.Passed || attClean.Counts.UnacknowledgedReleases != 0 || attClean.Counts.LocalWorktreeLocks != 0 || attClean.Counts.UnacknowledgedOutbox != 0 {
+			t.Fatalf("expected clean cutover attestation after recovery replay, got att=%+v err=%v", attClean, err)
+		}
+	})
 }

@@ -103,6 +103,13 @@ type ReceiptHandler func(ctx context.Context, instanceToken, kind, id string, bo
 // subsequent recovery retries until any dependent terminal transition is durably persisted.
 type EffectDispositionHook func(ctx context.Context, actionKey string, accepted bool) error
 
+// ReceiptAcceptedHook is invoked after a non-effect recovery receipt (such as
+// `stop_proof` or `switch_completion`) receives durable 2xx Control acceptance and
+// BEFORE its outbox row is acknowledged. Returning an error keeps the outbox row
+// pending so subsequent recovery retries local settlement (for example, acknowledging
+// the matching local `worktree_releases` row after a switch stop-proof lands).
+type ReceiptAcceptedHook func(ctx context.Context, kind, id string, body []byte) error
+
 // IsRefreshableAuthRejection reports whether err is a pre-controller credential or policy
 // revalidation denial (`401`, or `403` with `group_revalidation_required`,
 // `credential_expired`, or `revalidation_required`) that remains deliverable after
@@ -160,6 +167,7 @@ type Runner struct {
 	ReceiptSubmit        ReceiptHandler
 	OnEffectDisposition  EffectDispositionHook
 	OnEffectAcknowledged EffectDispositionHook
+	OnReceiptAccepted    ReceiptAcceptedHook
 	Out                  io.Writer
 	Limit                int
 }
@@ -377,6 +385,11 @@ func (r *Runner) processItem(
 		if prefix == EffectKindPrefix && r.OnEffectDisposition != nil {
 			if hookErr := r.OnEffectDisposition(ctx, id, true); hookErr != nil {
 				return fmt.Errorf("settle effect %s before ack: %w", item.ID, hookErr)
+			}
+		}
+		if prefix != EffectKindPrefix && r.OnReceiptAccepted != nil {
+			if hookErr := r.OnReceiptAccepted(ctx, prefix, id, item.Payload); hookErr != nil {
+				return fmt.Errorf("settle receipt %s before ack: %w", item.ID, hookErr)
 			}
 		}
 		if err := r.Store.AckOutbox(ctx, item.ID); err != nil {

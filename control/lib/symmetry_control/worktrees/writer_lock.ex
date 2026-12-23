@@ -30,6 +30,9 @@ defmodule SymmetryControl.Worktrees.WriterLock do
 
   @active_run_states ["claimed", "running", "stopping"]
   @stop_mechanisms ["windows_job_object", "linux_process_group", "systemd_scope"]
+  @proof_text_fields [:owner_session_id, :launch_id, :receipt_id]
+  @release_proof_fields [:claim_id, :generation, :runtime_epoch, :run_id, :owner_run_id] ++ @proof_text_fields
+  @wire_stop_proof_keys ["wait_stopped", "os_mechanism", "launch_id", "receipt_id"]
 
   @type claim_view :: %{
           instance_id: String.t(),
@@ -220,9 +223,9 @@ defmodule SymmetryControl.Worktrees.WriterLock do
   @spec valid_stop_proof?(term()) :: boolean()
   def valid_stop_proof?(%{"wait_stopped" => true, "os_mechanism" => mechanism} = proof) do
     mechanism in @stop_mechanisms and
-      present_or_nil?(proof["launch_id"]) and
-      present_or_nil?(proof["receipt_id"]) and
-      present_or_nil?(proof["owner_session_id"])
+      Enum.all?(@proof_text_fields, fn field ->
+        present_or_nil?(Map.get(proof, field)) and present_or_nil?(Map.get(proof, Atom.to_string(field)))
+      end)
   end
 
   def valid_stop_proof?(_proof), do: false
@@ -272,7 +275,7 @@ defmodule SymmetryControl.Worktrees.WriterLock do
   @spec acquire!(term(), Credential.t(), map(), keyword()) :: {:ok, map()} | {:error, atom()}
   def acquire!(worktree_id, credential, attrs, opts \\ [])
 
-  def acquire!(worktree_id, %Credential{kind: :instance_token, instance_id: instance_id}, attrs, opts) do
+  def acquire!(worktree_id, %Credential{kind: :instance_token, instance_id: instance_id} = credential, attrs, opts) do
     run_id = Params.get(attrs, :run_id)
     claim_id = Params.get(attrs, :claim_id)
     generation = Params.get(attrs, :generation)
@@ -287,6 +290,7 @@ defmodule SymmetryControl.Worktrees.WriterLock do
           room_ids = lock_scope_for_worktree!(instance_id, worktree_bin, [task_id])
           task = fetch_task(task_id)
           worktree_bin = lock_worktree!(worktree_bin, instance_id)
+          Fence.verify_instance_active!(credential)
           run = lock_run!(run_id, instance_id)
           lease = lock_lease!(run)
           verify_authority!(run, lease, task, worktree_bin, attrs, claim_id, generation, runtime_epoch, opts)
@@ -387,13 +391,21 @@ defmodule SymmetryControl.Worktrees.WriterLock do
         claim = lock!(instance_id, worktree_bin)
         Fence.verify_instance_active!(credential)
 
+        release_fence = run |> fence_for(attrs, claim_id, generation, runtime_epoch) |> put_proof_receipt(attrs, proof)
+        proof = validate_release_proof!(proof, attrs, release_fence, run.id)
+
+        # Both direct release and switch completion persist this shared authenticated
+        # release representation so an exact replay matches idempotently across paths
+        # without turning cleared `owner_fence` rows into bare-proof wildcards.
+        release = authenticated_release(run.id, release_fence, proof)
+
         receipt =
           cond do
             is_nil(claim) ->
               %{released: false, replayed: false, run_id: run.id, lock_version: 1}
 
             is_nil(claim.owner_run_id) and is_nil(claim.fenced_until_stop_of_run_id) ->
-              if same_fence?(claim.last_stop_proof, proof) do
+              if same_fence?(claim.last_stop_proof, release) do
                 %{released: true, replayed: true, run_id: run.id, lock_version: claim.lock_version}
               else
                 Repo.rollback(:worktree_claim_not_owned)
@@ -405,11 +417,12 @@ defmodule SymmetryControl.Worktrees.WriterLock do
             claim.owner_run_id != run.id and claim.fenced_until_stop_of_run_id != run.id ->
               Repo.rollback(:worktree_claim_not_owned)
 
-            not release_fence_matches?(claim.owner_fence, run, attrs, proof, claim_id, generation, runtime_epoch) ->
+            not same_fence?(claim.owner_fence, release_fence) ->
               Repo.rollback(:ownership_lost)
 
             true ->
-              clear_owner!(claim, proof, run.id)
+              release_columns(claim, [], last_stop_proof: release)
+              clear_pausing_tasks!(run.id)
               %{released: true, replayed: false, run_id: run.id, lock_version: claim.lock_version + 1}
           end
 
@@ -531,11 +544,67 @@ defmodule SymmetryControl.Worktrees.WriterLock do
     if set == 1, do: :ok, else: Repo.rollback(:worktree_claim_not_found)
   end
 
+  @doc """
+  Builds the canonical authenticated release envelope persisted in
+  `worktree_claims.last_stop_proof` by both direct `release!/3` and Agent Switch
+  completion.
+
+  `stop_proof` is normalized to the canonical wire stop-proof projection so a
+  direct daemon `worktree-claims/release` replay matches a claim released through
+  switch completion with the exact same `(run_id, owner_fence, wire stop_proof)`
+  while rejecting any mismatched fence or proof field.
+  """
+  @spec authenticated_release(String.t(), map(), map()) :: map()
+  def authenticated_release(run_id, %{} = owner_fence, %{} = stop_proof) when is_binary(run_id) do
+    %{
+      "run_id" => run_id,
+      "fence" => owner_fence,
+      "stop_proof" => canonical_wire_stop_proof(stop_proof, owner_fence)
+    }
+  end
+
   @doc "Clears the claim once an Agent Switch completion receipt settles its fence."
-  @spec clear_on_switch_complete!(claim_view(), map() | nil) :: :ok
-  def clear_on_switch_complete!(claim, stop_proof) do
-    set = release_columns(claim, [active_switch_id: nil], last_stop_proof: stop_proof)
+  @spec clear_on_switch_complete!(claim_view(), String.t(), map(), map()) :: :ok
+  def clear_on_switch_complete!(claim, run_id, %{} = owner_fence, %{} = stop_proof) do
+    release = authenticated_release(run_id, owner_fence, stop_proof)
+    set = release_columns(claim, [active_switch_id: nil], last_stop_proof: release)
     if set == 1, do: :ok, else: Repo.rollback(:worktree_claim_not_found)
+  end
+
+  @doc """
+  Returns the physical run ID that still requires a verified OS Stop Proof before
+  pause/takeover can consider the worktree stopped, or `nil` when the authoritative
+  `worktree_claims` row already proves no unreleased/fenced physical writer remains.
+
+  Must run inside the caller's transaction after locking the canonical
+  `task -> room` scope (`lock_worktree_scope: true`). Locks `worktrees` and
+  `worktree_claims` in canonical `task -> room -> worktree -> claim` order.
+  """
+  @spec pausing_run_id_for_worktree!(term(), term(), [String.t()]) :: String.t() | nil
+  def pausing_run_id_for_worktree!(_instance_id, nil, [first | _]), do: first
+  def pausing_run_id_for_worktree!(_instance_id, nil, []), do: nil
+  def pausing_run_id_for_worktree!(nil, _worktree_id, [first | _]), do: first
+  def pausing_run_id_for_worktree!(nil, _worktree_id, []), do: nil
+
+  def pausing_run_id_for_worktree!(instance_id, worktree_id, active_writer_run_ids) do
+    worktree_bin = lock_worktree!(worktree_id, instance_id)
+    claim = lock!(instance_id, worktree_bin)
+
+    cond do
+      is_nil(claim) ->
+        List.first(active_writer_run_ids)
+
+      is_binary(claim.owner_run_id) ->
+        claim.owner_run_id
+
+      is_binary(claim.fenced_until_stop_of_run_id) ->
+        claim.fenced_until_stop_of_run_id
+
+      true ->
+        Enum.find(active_writer_run_ids, fn run_id ->
+          not verified_stop_for_run?(claim.last_stop_proof, run_id)
+        end)
+    end
   end
 
   defp pausing_task_ids(nil), do: []
@@ -589,11 +658,6 @@ defmodule SymmetryControl.Worktrees.WriterLock do
     )
     |> Repo.update_all(set: set)
     |> elem(0)
-  end
-
-  defp clear_owner!(claim, proof, run_id) do
-    release_columns(claim, [], last_stop_proof: proof)
-    clear_pausing_tasks!(run_id)
   end
 
   defp task_id_for_run(run_id) do
@@ -773,12 +837,61 @@ defmodule SymmetryControl.Worktrees.WriterLock do
     })
   end
 
-  defp release_fence_matches?(owner_fence, run, attrs, proof, claim_id, generation, runtime_epoch) do
-    expected = fence_for(run, attrs, claim_id, generation, runtime_epoch)
+  defp canonical_wire_stop_proof(stop_proof, owner_fence) do
+    stop_proof
+    |> Map.take(@wire_stop_proof_keys)
+    |> maybe_put_proof_field("launch_id", Map.get(owner_fence, "launch_id"))
+    |> maybe_put_proof_field("receipt_id", Map.get(owner_fence, "receipt_id"))
+    |> Enum.reject(fn {_k, v} -> is_nil(v) end)
+    |> Map.new()
+  end
 
-    expected = put_proof_receipt(expected, attrs, proof)
+  defp maybe_put_proof_field(proof, key, fallback) do
+    case Map.get(proof, key) do
+      v when is_binary(v) and v != "" -> proof
+      _ -> Map.put(proof, key, fallback)
+    end
+  end
 
-    same_fence?(owner_fence, expected) and launch_proof_matches?(attrs, proof)
+  defp verified_stop_for_run?(%{"run_id" => stopped_run_id, "fence" => %{} = fence, "stop_proof" => %{} = proof}, run_id) do
+    stopped_run_id == run_id and valid_stop_proof?(proof) and
+      valid_fence?(fence["claim_id"], fence["generation"], fence["runtime_epoch"])
+  end
+
+  defp verified_stop_for_run?(_last_stop_proof, _run_id), do: false
+
+  defp validate_release_proof!(proof, attrs, fence, run_id) do
+    Enum.reduce(@release_proof_fields, proof, fn field, proof ->
+      key = Atom.to_string(field)
+      expected = if field in [:run_id, :owner_run_id], do: run_id, else: Map.fetch!(fence, key)
+      attr = Params.get(attrs, field)
+      text_field? = field in @proof_text_fields
+
+      attr_expected =
+        cond do
+          field == :run_id -> attr
+          text_field? and attr in [nil, ""] -> attr
+          true -> expected
+        end
+
+      # Optional text fields may be nil, but nil cannot override a value under the other spelling.
+      proof_expected = if text_field? and is_nil(Params.get(proof, field)), do: nil, else: expected
+
+      if not field_matches?(attrs, field, key, attr_expected) or
+           not field_matches?(proof, field, key, proof_expected) do
+        Repo.rollback(:ownership_lost)
+      end
+
+      # Persist one JSON member when both spellings agree; JSONB cannot retain duplicate keys.
+      case :maps.take(field, proof) do
+        {value, proof} -> Map.put(proof, key, value)
+        :error -> proof
+      end
+    end)
+  end
+
+  defp field_matches?(map, field, key, expected) do
+    Map.get(map, field, expected) === expected and Map.get(map, key, expected) === expected
   end
 
   # The HTTP release contract carries `receipt_id` only inside `stop_proof`, so the fence the
@@ -787,23 +900,13 @@ defmodule SymmetryControl.Worktrees.WriterLock do
   # (Substituting the *stored* receipt here let a matching launch_id clear a claim it never
   # proved, clearing the physical writer claim and the task pausing barrier.)
   defp put_proof_receipt(expected, attrs, proof) do
-    proof_receipt = non_empty(Map.get(proof, "receipt_id"))
+    proof_receipt = Params.get(proof, :receipt_id)
 
-    if is_nil(non_empty(Params.get(attrs, :receipt_id))) and not is_nil(proof_receipt) do
+    if is_nil(non_empty(Params.get(attrs, :receipt_id))) and is_binary(proof_receipt) do
       Map.put(expected, "receipt_id", proof_receipt)
     else
       expected
     end
-  end
-
-  defp launch_proof_matches?(attrs, proof) do
-    attrs_launch = non_empty(Params.get(attrs, :launch_id))
-    attrs_receipt = non_empty(Params.get(attrs, :receipt_id))
-    proof_launch = non_empty(Map.get(proof, "launch_id"))
-    proof_receipt = non_empty(Map.get(proof, "receipt_id"))
-
-    (is_nil(attrs_launch) or is_nil(proof_launch) or attrs_launch == proof_launch) and
-      (is_nil(proof_receipt) or is_nil(attrs_receipt) or proof_receipt == attrs_receipt)
   end
 
   defp normalize_run(run) do

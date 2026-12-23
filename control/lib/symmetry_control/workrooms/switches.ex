@@ -557,6 +557,7 @@ defmodule SymmetryControl.Workrooms.Switches do
       fn ctx ->
         room_ids = ctx.bound_room_ids
         locked = lock_handoff!(handoff.switch_id)
+        Fence.verify_instance_active!(credential)
 
         if locked.state in @terminal_handoff_states do
           receipt = replay_completion!(locked, body)
@@ -633,7 +634,7 @@ defmodule SymmetryControl.Workrooms.Switches do
       ]
     )
 
-    WriterLock.clear_on_switch_complete!(claim, handoff.stop_proof)
+    WriterLock.clear_on_switch_complete!(claim, handoff.from_run_id, handoff.from_fence, handoff.stop_proof)
     Enum.each(room_ids, &StateVersion.bump!/1)
 
     if outcome == "completed" do
