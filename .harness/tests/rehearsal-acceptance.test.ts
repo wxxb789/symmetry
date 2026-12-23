@@ -9,6 +9,7 @@ import {
   REHEARSAL_NON_ACCEPTANCE_EXIT_CODE,
   assessRehearsalAcceptance,
   buildRehearsalRunReceipt,
+  executeRehearsalLifecycle,
   formatNonAcceptanceWarning,
   formatRehearsalVerdictBanner,
   isApiOnlyFallbackOptedIn,
@@ -18,6 +19,7 @@ import {
   type ControlImageBuildReceipt,
   type DockerCommandResult,
   type RehearsalImageIds,
+  type RehearsalRunCommits,
 } from "../../e2e/cutover-rehearsal-acceptance.ts";
 
 const SAMPLE_DOCKERFILE = [
@@ -292,4 +294,152 @@ test("stripPortalStageForApiOnlyFallback preserves ELIXIR/RUNTIME ARGs and drops
   assert.ok(stripped.includes("ARG ELIXIR_IMAGE=elixir:1.20.4-otp-29-slim"));
   assert.ok(stripped.includes("ARG RUNTIME_IMAGE=debian:trixie-slim"));
   assert.ok(stripped.includes("RUN mkdir -p ./priv/static/portal"));
+});
+
+test("early FAILED rehearsal receipts carry resolved 40-char SHAs on dirty-checkout and scratch-allocation failures, and cleanup failure never leaves a PASS receipt", async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), "rehearsal-early-fail-"));
+  const sha40 = /^[0-9a-f]{40}$/;
+  try {
+    // 1. Real subprocess scratch-allocation failure (bad TMPDIR): early FAILED receipt must still
+    //    resolve all three 40-char commit SHAs before scratch allocation runs.
+    const receiptScratch = path.join(dir, "scratch-fail-receipt.json");
+    const badTmp = path.join(dir, "does-not-exist", "nested");
+    const proc = Bun.spawnSync(["bun", "run", "e2e/cutover-rehearsal.ts"], {
+      env: {
+        ...process.env,
+        TMP: badTmp,
+        TEMP: badTmp,
+        TMPDIR: badTmp,
+        CUTOVER_ALLOW_DIRTY: "1",
+        CUTOVER_REHEARSAL_RECEIPT_OUT: receiptScratch,
+      },
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    assert.notEqual(proc.exitCode, 0, "rehearsal must fail when scratch allocation fails");
+    const receipt = JSON.parse(readFileSync(receiptScratch, "utf8")) as {
+      completed: boolean;
+      acceptance: boolean;
+      verdict: string;
+      failure_reason?: string;
+      commits: { legacy: string; bridge: string; candidate: string };
+    };
+    assert.equal(receipt.completed, false);
+    assert.equal(receipt.acceptance, false);
+    assert.equal(receipt.verdict, "FAILED");
+    assert.doesNotMatch(
+      receipt.failure_reason ?? "",
+      /requires a clean committed HEAD/,
+      "subprocess must fail on scratch allocation, not dirty worktree",
+    );
+    assert.match(receipt.commits.legacy, sha40, `legacy commit must be 40-char SHA, got ${receipt.commits.legacy}`);
+    assert.match(receipt.commits.bridge, sha40, `bridge commit must be 40-char SHA, got ${receipt.commits.bridge}`);
+    assert.match(receipt.commits.candidate, sha40, `candidate commit must be 40-char SHA, got ${receipt.commits.candidate}`);
+
+    const resolved: RehearsalRunCommits = {
+      legacyCommit: "73070bd719347703137057ce97b3bd011031ea1d",
+      bridgeCommit: "76a067ccf412dc4371c7e70722f5094b5e5faa49",
+      candidateCommit: "4c1f521f826182fd1c37d63316d984157e4d7db2",
+    };
+
+    // 2. Dirty-checkout policy failure after commit resolution writes FAILED receipt with all 3 resolved SHAs
+    //    and never allocates scratch.
+    const receiptDirty = path.join(dir, "dirty-fail-receipt.json");
+    let allocatedOnDirty = false;
+    await assert.rejects(
+      () =>
+        executeRehearsalLifecycle({
+          receiptOut: receiptDirty,
+          started: Date.now(),
+          fallbackDirty: false,
+          fallbackOptIn: false,
+          initialCommits: { legacyCommit: "73070bd7", bridgeCommit: "", candidateCommit: "4c1f521f" },
+          clearStaleReceipt: (p) => rmSync(p, { force: true }),
+          resolveCommits: async () => resolved,
+          enforceCleanWorktree: async () => {
+            throw new Error("cutover rehearsal requires a clean committed HEAD");
+          },
+          allocateScratch: () => {
+            allocatedOnDirty = true;
+            return path.join(dir, "never");
+          },
+          runBody: async () => {
+            throw new Error("unreachable");
+          },
+          cleanupTopology: async () => undefined,
+          cleanupScratch: () => undefined,
+          logStep: () => undefined,
+        }),
+      /requires a clean committed HEAD/,
+    );
+    assert.equal(allocatedOnDirty, false);
+    const dirtyJson = JSON.parse(readFileSync(receiptDirty, "utf8")) as {
+      completed: boolean;
+      acceptance: boolean;
+      verdict: string;
+      commits: { legacy: string; bridge: string; candidate: string };
+    };
+    assert.equal(dirtyJson.completed, false);
+    assert.equal(dirtyJson.acceptance, false);
+    assert.equal(dirtyJson.verdict, "FAILED");
+    assert.deepEqual(dirtyJson.commits, {
+      legacy: resolved.legacyCommit,
+      bridge: resolved.bridgeCommit,
+      candidate: resolved.candidateCommit,
+    });
+
+    // 3. Cleanup failure (rmSync throws) after rehearsal body completes must reject and write a FAILED
+    //    receipt — never leaving a durable PASS receipt or printing a PASS banner for a nonzero run.
+    const receiptCleanup = path.join(dir, "cleanup-fail-receipt.json");
+    const cleanupLogs: string[] = [];
+    const controlImages = makeControlReceipts();
+    const acceptance = assessRehearsalAcceptance({ dirty: false, fallbackOptIn: false, controlImages });
+    let scratchCleanupCalls = 0;
+    await assert.rejects(
+      () =>
+        executeRehearsalLifecycle({
+          receiptOut: receiptCleanup,
+          started: Date.now(),
+          fallbackDirty: false,
+          fallbackOptIn: false,
+          initialCommits: { legacyCommit: "73070bd7", bridgeCommit: "", candidateCommit: "4c1f521f" },
+          clearStaleReceipt: (p) => rmSync(p, { force: true }),
+          resolveCommits: async () => resolved,
+          enforceCleanWorktree: async () => undefined,
+          allocateScratch: () => path.join(dir, "scratch"),
+          runBody: async (_tempRoot, commits, onArtifactsReady) => {
+            onArtifactsReady({ assessment: acceptance, commits, controlImages, imageIds: SAMPLE_IDS });
+            return { assessment: acceptance, commits, controlImages, imageIds: SAMPLE_IDS, details: "ok" };
+          },
+          cleanupTopology: async () => undefined,
+          cleanupScratch: () => {
+            scratchCleanupCalls += 1;
+            throw new Error("EBUSY: scratch dir locked");
+          },
+          logStep: (msg) => cleanupLogs.push(msg),
+        }),
+      /EBUSY: scratch dir locked/,
+    );
+    assert.ok(scratchCleanupCalls >= 1);
+    assert.equal(scratchCleanupCalls, 1, "cleanupScratch should not be retried after throwing");
+    assert.ok(!cleanupLogs.some((line) => /\bPASS\b/.test(line)), "cleanup failure must never print PASS banner");
+    const cleanupJson = JSON.parse(readFileSync(receiptCleanup, "utf8")) as {
+      completed: boolean;
+      acceptance: boolean;
+      verdict: string;
+      failure_reason?: string;
+      commits: { legacy: string; bridge: string; candidate: string };
+    };
+    assert.equal(cleanupJson.completed, false);
+    assert.equal(cleanupJson.acceptance, false);
+    assert.equal(cleanupJson.verdict, "FAILED");
+    assert.match(cleanupJson.failure_reason ?? "", /EBUSY: scratch dir locked/);
+    assert.deepEqual(cleanupJson.commits, {
+      legacy: resolved.legacyCommit,
+      bridge: resolved.bridgeCommit,
+      candidate: resolved.candidateCommit,
+    });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

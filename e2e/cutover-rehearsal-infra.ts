@@ -214,11 +214,15 @@ async function buildControlImageForRehearsal(
 
 export async function currentBridgeCommit(): Promise<string> {
   const head = (await runChecked("git", ["rev-parse", "HEAD"], { cwd: REPO_ROOT, timeoutMs: 30_000 })).stdout.trim();
+  check(/^[0-9a-f]{40}$/.test(head), `expected 40-char commit SHA for HEAD, got ${head}`);
+  return head;
+}
+
+export async function assertCleanRehearsalWorktree(): Promise<void> {
   const status = (await runChecked("git", ["status", "--porcelain"], { cwd: REPO_ROOT, timeoutMs: 30_000 })).stdout.trim();
   if (status !== "" && process.env["CUTOVER_ALLOW_DIRTY"] !== "1") {
     throw new Error(`cutover rehearsal requires a clean committed HEAD (or CUTOVER_ALLOW_DIRTY=1 for dev); dirty files:\n${status}`);
   }
-  return head;
 }
 
 export async function resolveImmutableCommit(ref: string): Promise<string> {

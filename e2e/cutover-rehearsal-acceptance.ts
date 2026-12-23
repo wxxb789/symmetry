@@ -184,6 +184,145 @@ export function writeRehearsalReceiptAtomic(receiptPath: string, receipt: Rehear
   renameSync(tmpPath, receiptPath);
 }
 
+export interface RehearsalRunCommits {
+  readonly legacyCommit: string;
+  readonly bridgeCommit: string;
+  readonly candidateCommit: string;
+}
+
+export interface RehearsalCompletedOutcome {
+  readonly assessment: RehearsalAcceptanceAssessment;
+  readonly commits: RehearsalRunCommits;
+  readonly controlImages: Readonly<Record<string, ControlImageBuildReceipt>>;
+  readonly imageIds: RehearsalImageIds;
+  readonly details: string;
+}
+
+export interface RehearsalPartialArtifacts {
+  readonly assessment: RehearsalAcceptanceAssessment;
+  readonly commits: RehearsalRunCommits;
+  readonly controlImages: Readonly<Record<string, ControlImageBuildReceipt>>;
+  readonly imageIds: RehearsalImageIds;
+}
+
+export async function executeRehearsalLifecycle(input: {
+  readonly receiptOut: string;
+  readonly started: number;
+  readonly fallbackDirty: boolean;
+  readonly fallbackOptIn: boolean;
+  readonly initialCommits: RehearsalRunCommits;
+  readonly clearStaleReceipt: (receiptPath: string) => void;
+  readonly resolveCommits: () => Promise<RehearsalRunCommits>;
+  readonly enforceCleanWorktree: () => Promise<void>;
+  readonly allocateScratch: () => string;
+  readonly runBody: (
+    tempRoot: string,
+    commits: RehearsalRunCommits,
+    onArtifactsReady: (partial: RehearsalPartialArtifacts) => void,
+  ) => Promise<RehearsalCompletedOutcome>;
+  readonly cleanupTopology: () => Promise<void>;
+  readonly cleanupScratch: (tempRoot: string) => void;
+  readonly logStep: (message: string) => void;
+}): Promise<{ readonly exitCode: number }> {
+  input.clearStaleReceipt(input.receiptOut);
+  let activeTempRoot: string | null = null;
+  let resolvedCommits: RehearsalRunCommits = input.initialCommits;
+  let worktreeDirty = input.fallbackDirty;
+  const state: { partialArtifacts: RehearsalPartialArtifacts | null } = { partialArtifacts: null };
+  let completedOutcome: RehearsalCompletedOutcome | null = null;
+  let failureReason = "";
+  try {
+    resolvedCommits = await input.resolveCommits();
+    try {
+      await input.enforceCleanWorktree();
+    } catch (cleanErr) {
+      worktreeDirty = true;
+      throw cleanErr;
+    }
+    const tempRoot = input.allocateScratch();
+    activeTempRoot = tempRoot;
+    completedOutcome = await input.runBody(tempRoot, resolvedCommits, (partial) => {
+      state.partialArtifacts = partial;
+    });
+    await input.cleanupTopology();
+    const scratchToClean = tempRoot;
+    activeTempRoot = null;
+    input.cleanupScratch(scratchToClean);
+    const elapsedMs = Date.now() - input.started;
+    writeRehearsalReceiptAtomic(
+      input.receiptOut,
+      buildRehearsalRunReceipt({
+        assessment: completedOutcome.assessment,
+        completed: true,
+        elapsedMs,
+        legacyCommit: completedOutcome.commits.legacyCommit,
+        bridgeCommit: completedOutcome.commits.bridgeCommit,
+        candidateCommit: completedOutcome.commits.candidateCommit,
+        controlImages: completedOutcome.controlImages,
+        imageIds: completedOutcome.imageIds,
+      }),
+    );
+    input.logStep(`wrote rehearsal receipt artifact to ${input.receiptOut}`);
+    input.logStep(
+      formatRehearsalVerdictBanner({
+        assessment: completedOutcome.assessment,
+        elapsedMs,
+        legacyCommit: completedOutcome.commits.legacyCommit,
+        bridgeCommit: completedOutcome.commits.bridgeCommit,
+        candidateCommit: completedOutcome.commits.candidateCommit,
+        imageIds: completedOutcome.imageIds,
+        details: completedOutcome.details,
+      }),
+    );
+    return {
+      exitCode: completedOutcome.assessment.acceptance ? 0 : REHEARSAL_NON_ACCEPTANCE_EXIT_CODE,
+    };
+  } catch (error) {
+    failureReason = error instanceof Error ? error.message : String(error);
+    const partial = state.partialArtifacts;
+    const receiptCommits = partial?.commits ?? resolvedCommits;
+    await input.cleanupTopology().catch(() => undefined);
+    if (activeTempRoot !== null) {
+      const scratchToClean = activeTempRoot;
+      activeTempRoot = null;
+      try {
+        input.cleanupScratch(scratchToClean);
+      } catch {
+        // Best-effort scratch cleanup after a prior failure so the original error propagates.
+      }
+    }
+    const fallbackAssessment =
+      partial?.assessment ??
+      assessRehearsalAcceptance({
+        dirty: worktreeDirty,
+        fallbackOptIn: input.fallbackOptIn,
+        controlImages: {},
+      });
+    try {
+      writeRehearsalReceiptAtomic(
+        input.receiptOut,
+        buildRehearsalRunReceipt({
+          assessment: fallbackAssessment,
+          completed: false,
+          failureReason: failureReason || "rehearsal aborted before completion",
+          elapsedMs: Date.now() - input.started,
+          legacyCommit: receiptCommits.legacyCommit,
+          bridgeCommit: receiptCommits.bridgeCommit,
+          candidateCommit: receiptCommits.candidateCommit,
+          controlImages: partial?.controlImages ?? {},
+          imageIds: partial?.imageIds ?? null,
+        }),
+      );
+      input.logStep(`wrote FAILED rehearsal receipt artifact to ${input.receiptOut}`);
+    } catch (receiptError) {
+      input.logStep(
+        `failed to write FAILED rehearsal receipt to ${input.receiptOut}: ${receiptError instanceof Error ? receiptError.message : String(receiptError)}`,
+      );
+    }
+    throw error;
+  }
+}
+
 export function formatNonAcceptanceWarning(assessment: RehearsalAcceptanceAssessment): string {
   return (
     `WARNING: running in NON-ACCEPTANCE mode (reasons=[${assessment.nonAcceptanceReasons.join(",")}] ` +

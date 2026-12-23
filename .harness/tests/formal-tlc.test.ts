@@ -321,6 +321,19 @@ test("classifyTlcResult table-driven matrix enforces fail-closed -tool verdict c
       expectedReason: "tlc_bad_exit",
     },
     {
+      name: "EC 2193 completion followed by EC 1001 OOM with non-zero exit fails closed as bad_exit",
+      input: {
+        code: 255,
+        stdout: [
+          toolMsg(2193, 0, "Model checking completed. No error has been found."),
+          toolMsg(1001, 1, "TLC ran out of memory."),
+        ].join("\n"),
+        stderr: "",
+      },
+      expectedKind: "bad_exit",
+      expectedReason: "tlc_bad_exit",
+    },
+    {
       name: "primary EC 2110 with MP kind=2 (TLCBUG) fails closed as mixed_error",
       input: {
         code: 12,

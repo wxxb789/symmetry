@@ -458,6 +458,15 @@ export function classifyTlcResult(result: TlcProcessInput): TlcVerdict {
         detail: `exit 0 with OOM signal: ${detailFromFrame(oomCheck.frame, firstLine(result.stderr || stream.unframedText))}`,
       };
     }
+    if (framed && hasAnySuccessFrame(messages)) {
+      return {
+        ...base,
+        kind: "bad_exit",
+        reason: "tlc_bad_exit",
+        messageCode: EC_TLC_SUCCESS,
+        detail: `TLC reported completion success with non-zero exit ${String(result.code)} and OOM signal: ${detailFromFrame(oomCheck.frame, firstLine(result.stderr || stream.unframedText))}`,
+      };
+    }
     return {
       ...base,
       kind: "oom",
