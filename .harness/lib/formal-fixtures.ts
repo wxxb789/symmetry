@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { auditMutantSource, auditProductionNonVacuity, loadFormalConfig } from "./formal-config.ts";
 import type { FixtureCase, FixtureConfig, FormalConfig, MutantConfig } from "./formal-config.ts";
+import { matchesExpectedTlcViolation } from "./formal-tlc.ts";
 import type { HarnessContext } from "./types.ts";
 import {
   FormalError,
@@ -64,6 +65,20 @@ export async function runFixtureCase(
           accepted: false,
           reason: "wrong_message_code",
           detail: `${fixtureCase.id}: expected EC ${String(fixtureCase.expectedMessageCode)} got EC ${String(result.messageCode)}`,
+        };
+      }
+      if (
+        !result.verdict ||
+        !matchesExpectedTlcViolation(result.verdict, {
+          kind: "invariant_violation",
+          name: fixtureCase.invariant,
+          messageCode: fixtureCase.expectedMessageCode,
+        })
+      ) {
+        return {
+          accepted: false,
+          reason: "missing_counterexample_trace",
+          detail: `${fixtureCase.id}: invariant violation lacked validated EC 2217 counterexample trace`,
         };
       }
     }

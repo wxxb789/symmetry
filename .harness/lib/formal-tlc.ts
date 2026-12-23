@@ -120,8 +120,6 @@ const TLC_VIOLATION_TRACE_COMPANIONS = new Set<number>([
   EC_TLC_COUNTER_EXAMPLE,
 ]);
 
-const TLC_INIT_VIOLATION_COMPANIONS = new Set<number>([]);
-
 const TLC_BEHAVIOR_VIOLATION_COMPANIONS = new Set<number>([
   EC_TLC_BEHAVIOR_UP_TO_THIS_POINT,
   EC_TLC_BACK_TO_STATE,
@@ -146,158 +144,6 @@ function parseStrictCount(value: string): number | null {
   if (!/^\d{1,3}(?:,\d{3})*$|^\d+$/.test(value)) return null;
   const parsed = Number(value.replaceAll(",", ""));
   return Number.isSafeInteger(parsed) && parsed >= 0 ? parsed : null;
-}
-
-export function extractTlaModule(stdout: string): { name: string; code: string } | null {
-  const start = /^-+\s*MODULE\s+([A-Za-z0-9_]+)\s*-+\s*$/m.exec(stdout);
-  if (!start || start.index === undefined) return null;
-  const tail = stdout.slice(start.index);
-  const end = /^={10,}\s*$/m.exec(tail);
-  const code = end ? `${tail.slice(0, end.index + end[0].length)}\n` : tail;
-  return { name: start[1] ?? "", code };
-}
-
-export function appendTlaDefinitions(moduleCode: string, extraDefs: string): string {
-  const end = /^={10,}\s*$/m.exec(moduleCode);
-  if (!end || end.index === undefined) return `${moduleCode}\n${extraDefs}\n`;
-  return `${moduleCode.slice(0, end.index)}\n${extraDefs}\n${moduleCode.slice(end.index)}`;
-}
-
-export function buildClockEdgeDisjunction(declaredTicks: readonly number[]): string {
-  const schedule = [0, ...declaredTicks];
-  const edges: string[] = [];
-  for (let index = 0; index < schedule.length - 1; index += 1) {
-    edges.push(`(clock = ${String(schedule[index])} /\\ clock' = ${String(schedule[index + 1])})`);
-  }
-  return edges.join(" \\/ ");
-}
-
-export function buildClockTlaDefs(declaredTicks: readonly number[], includeReachability: boolean): string {
-  const edgeDisj = buildClockEdgeDisjunction(declaredTicks);
-  const maxTick = declaredTicks[declaredTicks.length - 1] ?? 0;
-  const lines = [
-    "ClockStartsAtZero == clock = 0",
-    "ClockInitStep == q_step /\\ FALSE",
-    `ClockEdgeProperty == [][clock' = clock \\/ ${edgeDisj}]_clock`,
-  ];
-  if (includeReachability) {
-    lines.push(`ClockEdgeStep == q_step /\\ (${edgeDisj})`);
-    lines.push(`ClockScheduleNotReached == clock /= ${String(maxTick)}`);
-  }
-  return lines.join("\n");
-}
-
-function mapClockPropertyFailure(
-  verdict: TlcVerdict,
-  specRel: string,
-  options: { allowInit?: boolean; allowEdge?: boolean },
-): { ok: false; reason: string; detail: string } | null {
-  if (
-    options.allowInit &&
-    matchesExpectedTlcViolation(verdict, {
-      kind: "property_violation",
-      name: "ClockStartsAtZero",
-      messageCode: EC_TLC_PROPERTY_VIOLATED_INITIAL,
-    })
-  ) {
-    return {
-      ok: false,
-      reason: "clock_init_nonzero",
-      detail: `${specRel}: initial state violated ClockStartsAtZero (${verdict.detail})`,
-    };
-  }
-  if (
-    options.allowEdge &&
-    matchesExpectedTlcViolation(verdict, {
-      kind: "property_violation",
-      name: "ClockEdgeProperty",
-      messageCode: EC_TLC_ACTION_PROPERTY_VIOLATED_BEHAVIOR,
-    })
-  ) {
-    return {
-      ok: false,
-      reason: "clock_schedule_mismatch",
-      detail: `${specRel}: production step violated ClockEdgeProperty (${verdict.detail})`,
-    };
-  }
-  return null;
-}
-
-export function mapClockInitVerdict(
-  verdict: TlcVerdict,
-  specRel: string,
-): { ok: boolean; reason: string; detail: string } {
-  const mapped = mapClockPropertyFailure(verdict, specRel, { allowInit: true });
-  if (mapped) return mapped;
-  if (verdict.kind === "ok") return { ok: true, reason: "", detail: "" };
-  return {
-    ok: false,
-    reason: verdict.reason,
-    detail: `${specRel}: initial clock proof failed (${verdict.detail})`,
-  };
-}
-
-export function mapClockReachVerdict(
-  verdict: TlcVerdict,
-  specRel: string,
-  declaredTicks: readonly number[],
-): { ok: boolean; reason: string; detail: string } {
-  const expectedDepth = declaredTicks.length + 1;
-  if (
-    matchesExpectedTlcViolation(verdict, {
-      kind: "invariant_violation",
-      name: "ClockScheduleNotReached",
-      messageCode: EC_TLC_INVARIANT_VIOLATED_BEHAVIOR,
-    })
-  ) {
-    if (verdict.counterexampleDepth < expectedDepth) {
-      return {
-        ok: false,
-        reason: "clock_schedule_mismatch",
-        detail: `${specRel}: reached MaxClock without traversing 0->${declaredTicks.join("->")} (depth=${String(verdict.counterexampleDepth)})`,
-      };
-    }
-    return { ok: true, reason: "", detail: "" };
-  }
-  if (
-    matchesExpectedTlcViolation(verdict, {
-      kind: "invariant_violation",
-      name: "ClockScheduleNotReached",
-      messageCode: EC_TLC_INVARIANT_VIOLATED_INITIAL,
-    })
-  ) {
-    return {
-      ok: false,
-      reason: "clock_schedule_mismatch",
-      detail: `${specRel}: reached MaxClock in initial state without traversing 0->${declaredTicks.join("->")}`,
-    };
-  }
-  if (verdict.kind === "ok") {
-    return {
-      ok: false,
-      reason: "clock_schedule_mismatch",
-      detail: `${specRel}: production step did not traverse 0->${declaredTicks.join("->")}`,
-    };
-  }
-  return {
-    ok: false,
-    reason: verdict.reason,
-    detail: `${specRel}: clock reachability failed (${verdict.detail})`,
-  };
-}
-
-export function mapClockEdgePropertyVerdict(
-  verdict: TlcVerdict,
-  specRel: string,
-): { ok: boolean; reason: string; detail: string } {
-  const mapped = mapClockPropertyFailure(verdict, specRel, { allowInit: true, allowEdge: true });
-  if (mapped) return mapped;
-  if (verdict.kind === "ok") return { ok: true, reason: "", detail: "" };
-  return {
-    ok: false,
-    reason: verdict.reason,
-    detail: `${specRel}: clock edge verification failed (${verdict.detail})`,
-  };
 }
 
 export function parseTlcDurationMs(output: string): number {
@@ -325,36 +171,37 @@ export interface ParsedTlcToolStream {
 }
 
 // Strictly parse `@!@!@STARTMSG <code>:<kind> @!@!@ ... @!@!@ENDMSG <code> @!@!@` frames.
-// Rejects unterminated, nested, mismatched-code, stray ENDMSG, or any remaining malformed `@!@!@`
-// delimiter so truncated or corrupted markers can never be silently dropped.
+// Requires standalone line boundaries for STARTMSG/ENDMSG delimiters, accepts properly balanced
+// nested frames emitted by pinned TLC (e.g. EC 2179 nested inside EC 2111 on evaluation failure),
+// and rejects unterminated, mismatched-code, stray ENDMSG, invalid MP kinds, or any remaining
+// malformed `@!@!@` marker.
 export function parseTlcToolStream(output: string): ParsedTlcToolStream {
   const messages: TlcToolMessage[] = [];
   const unframedParts: string[] = [];
-  const markerPattern = /@!@!@(STARTMSG (\d+):(\d+)|ENDMSG (\d+)) @!@!@/g;
-  let open: { code: number; kind: number; bodyStart: number } | null = null;
+  const markerPattern = /^@!@!@(STARTMSG (\d+):(\d+)|ENDMSG (\d+)) @!@!@\r?$/gm;
+  const stack: Array<{ code: number; kind: number; bodyParts: string[] }> = [];
   let lastIndex = 0;
 
   for (const match of output.matchAll(markerPattern)) {
     const idx = match.index ?? 0;
     const isStart = match[2] !== undefined;
+    const chunk = output.slice(lastIndex, idx);
     if (isStart) {
-      if (open !== null) {
-        return {
-          messages,
-          malformedDetail: `nested or unterminated STARTMSG ${String(open.code)} before STARTMSG ${String(match[2])}`,
-          unframedText: unframedParts.join("\n"),
-        };
+      if (stack.length > 0) {
+        if (chunk.length > 0) stack[stack.length - 1]!.bodyParts.push(chunk);
+      } else if (chunk.length > 0) {
+        unframedParts.push(chunk);
       }
-      if (idx > lastIndex) unframedParts.push(output.slice(lastIndex, idx));
-      open = {
+      stack.push({
         code: Number(match[2]),
         kind: Number(match[3]),
-        bodyStart: idx + match[0].length,
-      };
+        bodyParts: [],
+      });
       lastIndex = idx + match[0].length;
     } else {
       const endCode = Number(match[4]);
-      if (open === null) {
+      const open = stack.pop();
+      if (!open) {
         return {
           messages,
           malformedDetail: `stray ENDMSG ${String(endCode)} without matching STARTMSG`,
@@ -368,17 +215,18 @@ export function parseTlcToolStream(output: string): ParsedTlcToolStream {
           unframedText: unframedParts.join("\n"),
         };
       }
+      if (chunk.length > 0) open.bodyParts.push(chunk);
       messages.push({
         code: open.code,
         kind: open.kind,
-        body: output.slice(open.bodyStart, idx).trim(),
+        body: open.bodyParts.join("").trim(),
       });
-      open = null;
       lastIndex = idx + match[0].length;
     }
   }
 
-  if (open !== null) {
+  if (stack.length > 0) {
+    const open = stack[stack.length - 1]!;
     return {
       messages,
       malformedDetail: `unterminated STARTMSG ${String(open.code)}:${String(open.kind)}`,
@@ -406,7 +254,7 @@ export function parseTlcToolStream(output: string): ParsedTlcToolStream {
 }
 
 // Direct TLC counterexample depth is derived exclusively from validated, consecutive 1..N
-// EC 2217 state frames with MP kind=4 and non-empty structured state bodies.
+// EC 2217 state frames with MP kind=4 and concrete variable assignment lines (`/\ name = ...` or `name = ...`).
 // Returns 0 if any state frame is missing, malformed, out-of-order, or empty.
 function parseFramedCounterexampleDepth(messages: readonly TlcToolMessage[]): number {
   const stateFrames = messages.filter((entry) => entry.code === EC_TLC_STATE_PRINT2);
@@ -414,17 +262,38 @@ function parseFramedCounterexampleDepth(messages: readonly TlcToolMessage[]): nu
   let expectedIndex = 1;
   for (const frame of stateFrames) {
     if (frame.kind !== 4) return 0;
-    const match = /^(\d+):\s*<[^>]+>\r?\n[\s\S]*\S[\s\S]*$/.exec(frame.body);
+    const match = /^(\d+):\s*<[^>]+>\r?\n([\s\S]+)$/.exec(frame.body);
     if (!match) return 0;
     const stateNum = Number(match[1]);
     if (stateNum !== expectedIndex) return 0;
+    const assignmentLines = (match[2] ?? "")
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter((line) => line.length > 0);
+    if (assignmentLines.length === 0) return 0;
+    if (!assignmentLines.some((line) => /^(?:\/\\\s+)?[A-Za-z_][A-Za-z0-9_]*\s*=/.test(line))) return 0;
     expectedIndex += 1;
   }
   return stateFrames.length;
 }
 
+const TLC_ALL_VIOLATION_CODES = new Set<number>([
+  EC_TLC_INVARIANT_VIOLATED_INITIAL,
+  EC_TLC_INVARIANT_VIOLATED_BEHAVIOR,
+  EC_TLC_PROPERTY_VIOLATED_INITIAL,
+  EC_TLC_ACTION_PROPERTY_VIOLATED_BEHAVIOR,
+  EC_TLC_TEMPORAL_PROPERTY_VIOLATED,
+  EC_TLC_DEADLOCK_REACHED,
+]);
+
 function isErrorFrame(message: TlcToolMessage): boolean {
-  return message.kind === MP_ERROR || message.kind === MP_TLCBUG;
+  return (
+    message.kind === MP_ERROR ||
+    message.kind === MP_TLCBUG ||
+    TLC_EVAL_RUNTIME_CODES.has(message.code) ||
+    TLC_SYNTAX_CODES.has(message.code) ||
+    TLC_ALL_VIOLATION_CODES.has(message.code)
+  );
 }
 
 function hasOtherErrorFrames(messages: readonly TlcToolMessage[], allowedCodes: ReadonlySet<number>): TlcToolMessage | undefined {
@@ -488,7 +357,13 @@ function hasCleanSuccessFrame(messages: readonly TlcToolMessage[]): boolean {
   const successFrames = messages.filter((entry) => entry.code === EC_TLC_SUCCESS);
   return (
     successFrames.length > 0 &&
-    successFrames.every((frame) => /Model checking completed\.\s*No error has been found\./.test(frame.body))
+    successFrames.every(
+      (frame) =>
+        frame.kind === 0 &&
+        /^Model checking completed\.\s*No error has been found\.(?:\s*Estimates of the probability[\s\S]*)?$/.test(
+          frame.body.trim(),
+        ),
+    )
   );
 }
 
@@ -660,13 +535,17 @@ export function classifyTlcResult(result: TlcProcessInput): TlcVerdict {
   if (result.code === TLC_EXIT_VIOLATION_DEADLOCK && deadlockMsg) {
     const allowed = new Set<number>([EC_TLC_DEADLOCK_REACHED, ...TLC_BEHAVIOR_VIOLATION_COMPANIONS]);
     const extraErr = hasOtherErrorFrames(messages, allowed);
-    if (extraErr || deadlockMsgs.length > 1) {
+    if (extraErr || deadlockMsgs.length > 1 || deadlockMsg.kind !== MP_ERROR) {
       return {
         ...base,
         kind: "mixed_error",
         reason: "tlc_mixed_error",
         messageCode: extraErr?.code ?? EC_TLC_DEADLOCK_REACHED,
-        detail: extraErr ? `deadlock mixed with ${detailFromFrame(extraErr, "")}` : "multiple deadlock frames",
+        detail: extraErr
+          ? `deadlock mixed with ${detailFromFrame(extraErr, "")}`
+          : deadlockMsg.kind !== MP_ERROR
+            ? `deadlock frame had non-error MP kind ${String(deadlockMsg.kind)}`
+            : "multiple deadlock frames",
       };
     }
     return {
@@ -687,11 +566,13 @@ export function classifyTlcResult(result: TlcProcessInput): TlcVerdict {
   const stepInvMsg = invMsgs.find((entry) => entry.code === EC_TLC_INVARIANT_VIOLATED_BEHAVIOR);
   if (result.code === TLC_EXIT_VIOLATION_SAFETY && invMsgs.length > 0) {
     const primary = invMsgs[0]!;
-    const companions =
-      primary.code === EC_TLC_INVARIANT_VIOLATED_INITIAL ? TLC_INIT_VIOLATION_COMPANIONS : TLC_BEHAVIOR_VIOLATION_COMPANIONS;
-    const allowed = new Set<number>([primary.code, ...companions]);
+    const allowed = new Set<number>(
+      primary.code === EC_TLC_INVARIANT_VIOLATED_INITIAL
+        ? [primary.code]
+        : [primary.code, ...TLC_BEHAVIOR_VIOLATION_COMPANIONS],
+    );
     const extraErr = hasOtherErrorFrames(messages, allowed);
-    if (extraErr || invMsgs.length > 1) {
+    if (extraErr || invMsgs.length > 1 || primary.kind !== MP_ERROR) {
       return {
         ...base,
         kind: "mixed_error",
@@ -699,7 +580,9 @@ export function classifyTlcResult(result: TlcProcessInput): TlcVerdict {
         messageCode: extraErr?.code ?? invMsgs[1]?.code ?? primary.code,
         detail: extraErr
           ? `invariant violation mixed with ${detailFromFrame(extraErr, "")}`
-          : `multiple invariant violation frames (${String(invMsgs.length)})`,
+          : primary.kind !== MP_ERROR
+            ? `invariant violation frame had non-error MP kind ${String(primary.kind)}`
+            : `multiple invariant violation frames (${String(invMsgs.length)})`,
       };
     }
     if (primary.code === EC_TLC_INVARIANT_VIOLATED_INITIAL) {
@@ -751,15 +634,15 @@ export function classifyTlcResult(result: TlcProcessInput): TlcVerdict {
   const temporalPropMsg = propMsgs.find((entry) => entry.code === EC_TLC_TEMPORAL_PROPERTY_VIOLATED);
   if (result.code === TLC_EXIT_VIOLATION_LIVENESS && propMsgs.length > 0) {
     const primary = propMsgs[0]!;
-    const companions =
+    const allowed = new Set<number>(
       primary.code === EC_TLC_PROPERTY_VIOLATED_INITIAL
-        ? TLC_INIT_VIOLATION_COMPANIONS
+        ? [primary.code]
         : primary.code === EC_TLC_TEMPORAL_PROPERTY_VIOLATED
-          ? TLC_TEMPORAL_VIOLATION_COMPANIONS
-          : TLC_BEHAVIOR_VIOLATION_COMPANIONS;
-    const allowed = new Set<number>([primary.code, ...companions]);
+          ? [primary.code, ...TLC_TEMPORAL_VIOLATION_COMPANIONS]
+          : [primary.code, ...TLC_BEHAVIOR_VIOLATION_COMPANIONS],
+    );
     const extraErr = hasOtherErrorFrames(messages, allowed);
-    if (extraErr || propMsgs.length > 1) {
+    if (extraErr || propMsgs.length > 1 || primary.kind !== MP_ERROR) {
       return {
         ...base,
         kind: "mixed_error",
@@ -767,7 +650,9 @@ export function classifyTlcResult(result: TlcProcessInput): TlcVerdict {
         messageCode: extraErr?.code ?? propMsgs[1]?.code ?? primary.code,
         detail: extraErr
           ? `property violation mixed with ${detailFromFrame(extraErr, "")}`
-          : `multiple property violation frames (${String(propMsgs.length)})`,
+          : primary.kind !== MP_ERROR
+            ? `property violation frame had non-error MP kind ${String(primary.kind)}`
+            : `multiple property violation frames (${String(propMsgs.length)})`,
       };
     }
     if (primary.code === EC_TLC_PROPERTY_VIOLATED_INITIAL) {
@@ -852,12 +737,13 @@ export function classifyTlcResult(result: TlcProcessInput): TlcVerdict {
   // Syntax / SANY / config parse errors (exit 150 / 151 or EC 3002 / 5001-5007).
   const syntaxFrame = messages.find((entry) => TLC_SYNTAX_CODES.has(entry.code));
   if (result.code === EXIT_ERROR_SPEC_PARSE || result.code === EXIT_ERROR_CONFIG_PARSE || syntaxFrame) {
+    const primarySyntax = syntaxFrame ?? messages.find(isErrorFrame);
     return {
       ...base,
       kind: "syntax_error",
       reason: "tlc_syntax_error",
-      messageCode: syntaxFrame?.code ?? null,
-      detail: detailFromFrame(syntaxFrame, `TLC syntax/config error (exit ${String(result.code)})`),
+      messageCode: primarySyntax?.code ?? null,
+      detail: detailFromFrame(primarySyntax, `TLC syntax/config error (exit ${String(result.code)})`),
     };
   }
 
@@ -923,7 +809,7 @@ export function checkQuintVerifyWrapperStatus(result: TlcProcessInput): { ok: bo
   if (result.code !== 0) {
     return { ok: false, reason: "quint_verify_failed", detail: firstLine(result.stderr || result.stdout) || `quint verify exited ${String(result.code)}` };
   }
-  const countMatches = [...output.matchAll(/^(\d+(?:,\d{3})*) states generated,\s*(\d+(?:,\d{3})*) distinct states found,\s*(\d+(?:,\d{3})*) states left on queue\.$/gm)];
+  const countMatches = [...output.matchAll(/^(\d+(?:,\d{3})*) states generated,\s*(\d+(?:,\d{3})*) distinct states found,\s*(\d+(?:,\d{3})*) states left on queue\.\r?$/gm)];
   const lastCount = countMatches[countMatches.length - 1];
   const depthMatch = /The depth of the complete state graph search is (\d+)\./.exec(output);
   const cleanMarker =
@@ -955,6 +841,7 @@ export function mapDirectTlcVerdict(
   counterexampleDepth: number;
   tlcDurationMs: number;
   tlcWallMs: number;
+  verdict: TlcVerdict;
 } {
   const base = {
     ok: false,
@@ -968,9 +855,34 @@ export function mapDirectTlcVerdict(
     counterexampleDepth: verdict.counterexampleDepth,
     tlcDurationMs: verdict.tlcDurationMs,
     tlcWallMs,
+    verdict,
   };
   if (verdict.kind === "ok") return { ...base, ok: true, reason: "", detail: "" };
-  const clockFailure = mapClockPropertyFailure(verdict, specRel, { allowInit: true, allowEdge: true });
-  if (clockFailure) return { ...base, reason: clockFailure.reason, detail: clockFailure.detail };
+  if (
+    matchesExpectedTlcViolation(verdict, {
+      kind: "property_violation",
+      name: "ClockStartsAtZero",
+      messageCode: EC_TLC_PROPERTY_VIOLATED_INITIAL,
+    })
+  ) {
+    return {
+      ...base,
+      reason: "clock_init_nonzero",
+      detail: `${specRel}: initial state violated ClockStartsAtZero (${verdict.detail})`,
+    };
+  }
+  if (
+    matchesExpectedTlcViolation(verdict, {
+      kind: "property_violation",
+      name: "ClockEdgeProperty",
+      messageCode: EC_TLC_ACTION_PROPERTY_VIOLATED_BEHAVIOR,
+    })
+  ) {
+    return {
+      ...base,
+      reason: "clock_schedule_mismatch",
+      detail: `${specRel}: production step violated ClockEdgeProperty (${verdict.detail})`,
+    };
+  }
   return base;
 }

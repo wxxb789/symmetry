@@ -29,6 +29,7 @@ export interface RehearsalRunReceipt {
   readonly completed: boolean;
   readonly acceptance: boolean;
   readonly verdict: "PASS" | "NON-ACCEPTANCE" | "FAILED";
+  readonly failure_reason?: string;
   readonly dirty: boolean;
   readonly api_only_fallback_opt_in: boolean;
   readonly fallback_images: readonly string[];
@@ -39,7 +40,7 @@ export interface RehearsalRunReceipt {
     readonly candidate: string;
   };
   readonly control_images: Readonly<Record<string, ControlImageBuildReceipt>>;
-  readonly image_ids: RehearsalImageIds;
+  readonly image_ids: RehearsalImageIds | null;
   readonly elapsed_ms: number;
 }
 
@@ -131,10 +132,9 @@ export function formatRehearsalVerdictBanner(input: {
     );
   }
   const reasons = assessment.nonAcceptanceReasons.join(",");
-  const fallbackList = assessment.fallbackImages.length > 0 ? assessment.fallbackImages.join(",") : "none";
   return (
     `NON-ACCEPTANCE (${reasons}) in ${String(elapsedMs)}ms — NOT CANDIDATE ACCEPTANCE; ` +
-    `dirty=${String(assessment.dirty)} api_only_fallback_opt_in=${String(assessment.fallbackOptIn)} fallback_images=[${fallbackList}] ` +
+    `dirty=${String(assessment.dirty)} api_only_fallback_opt_in=${String(assessment.fallbackOptIn)} fallback_image_count=${String(assessment.fallbackImages.length)} ` +
     `legacy=${legacyCommit} (${imageIds.legacyControl}) -> bridge=${bridgeCommit} (${imageIds.bridgeControl}) -> ` +
     `combined=${imageIds.combinedCandidateControl} -> candidate=${candidateCommit} (${imageIds.candidateControl}) (${details})`
   );
@@ -143,12 +143,13 @@ export function formatRehearsalVerdictBanner(input: {
 export function buildRehearsalRunReceipt(input: {
   readonly assessment: RehearsalAcceptanceAssessment;
   readonly completed: boolean;
+  readonly failureReason?: string;
   readonly elapsedMs: number;
   readonly legacyCommit: string;
   readonly bridgeCommit: string;
   readonly candidateCommit: string;
   readonly controlImages: Readonly<Record<string, ControlImageBuildReceipt>>;
-  readonly imageIds: RehearsalImageIds;
+  readonly imageIds: RehearsalImageIds | null;
 }): RehearsalRunReceipt {
   const acceptance = input.completed && input.assessment.acceptance;
   const verdict: RehearsalRunReceipt["verdict"] = !input.completed
@@ -161,6 +162,7 @@ export function buildRehearsalRunReceipt(input: {
     completed: input.completed,
     acceptance,
     verdict,
+    ...(input.failureReason ? { failure_reason: input.failureReason } : {}),
     dirty: input.assessment.dirty,
     api_only_fallback_opt_in: input.assessment.fallbackOptIn,
     fallback_images: [...input.assessment.fallbackImages],
@@ -185,7 +187,7 @@ export function writeRehearsalReceiptAtomic(receiptPath: string, receipt: Rehear
 export function formatNonAcceptanceWarning(assessment: RehearsalAcceptanceAssessment): string {
   return (
     `WARNING: running in NON-ACCEPTANCE mode (reasons=[${assessment.nonAcceptanceReasons.join(",")}] ` +
-    `fallback_images=[${assessment.fallbackImages.join(",")}]); NOT candidate acceptance`
+    `fallback_image_count=${String(assessment.fallbackImages.length)}); NOT candidate acceptance`
   );
 }
 

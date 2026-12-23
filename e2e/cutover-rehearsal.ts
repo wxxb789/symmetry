@@ -19,9 +19,11 @@ import { join } from "node:path";
 import { assertUuid, check } from "./assert.ts";
 import {
   REHEARSAL_NON_ACCEPTANCE_EXIT_CODE,
+  assessRehearsalAcceptance,
   buildRehearsalRunReceipt,
   formatNonAcceptanceWarning,
   formatRehearsalVerdictBanner,
+  isApiOnlyFallbackOptedIn,
   writeRehearsalReceiptAtomic,
 } from "./cutover-rehearsal-acceptance.ts";
 import {
@@ -53,31 +55,32 @@ async function main(): Promise<void> {
   const receiptOut =
     explicitReceiptOut || join(tmpdir(), `symmetry-cutover-rehearsal-receipt-${String(process.pid)}-${String(started)}.json`);
   rmSync(receiptOut, { force: true });
-  const ports = await resolvePorts();
-  const topo = new RehearsalTopology(
-    `sym-rehearsal-${String(process.pid)}`,
-    join(tempRoot, "certs"),
-    ports.control,
-    ports.mockControl,
-    ports.mockProxy,
-  );
-
-  const runCmdOpts = (spec: DaemonSpec): CommandOptions => ({
-    env: {
-      ...process.env,
-      XDG_STATE_HOME: spec.stateDir,
-      SYMMETRY_STATE_DB: spec.stateDB,
-      SYMMETRY_CONTROL_URL: topo.controlOrigin,
-      SYMMETRY_ALLOW_PLAINTEXT_FILE_STORE: "1",
-    },
-    timeoutMs: 60_000,
-  });
-
+  let activeTopo: RehearsalTopology | null = null;
   let builtArtifacts: RehearsalArtifacts | null = null;
   let rehearsalCompleted = false;
+  let failureReason = "";
   try {
+    const ports = await resolvePorts();
+    const topo = new RehearsalTopology(
+      `sym-rehearsal-${String(process.pid)}`,
+      join(tempRoot, "certs"),
+      ports.control,
+      ports.mockControl,
+      ports.mockProxy,
+    );
+    activeTopo = topo;
+    const runCmdOpts = (spec: DaemonSpec): CommandOptions => ({
+      env: {
+        ...process.env,
+        XDG_STATE_HOME: spec.stateDir,
+        SYMMETRY_STATE_DB: spec.stateDB,
+        SYMMETRY_CONTROL_URL: topo.controlOrigin,
+        SYMMETRY_ALLOW_PLAINTEXT_FILE_STORE: "1",
+      },
+      timeoutMs: 60_000,
+    });
     builtArtifacts = await ensureBuiltImages(tempRoot, skipBuild);
-    const { bridgeBin, bridgeCommit, acceptance, controlImages, imageIds } = builtArtifacts;
+    const { bridgeBin, legacyCommit, bridgeCommit, candidateCommit, acceptance, controlImages, imageIds } = builtArtifacts;
     logStep(
       `image receipts: acceptance=${String(acceptance.acceptance)} fallback_opt_in=${String(acceptance.fallbackOptIn)} ` +
         `legacy=${controlImages.legacyControl.variant} bridge=${controlImages.bridgeControl.variant} ` +
@@ -894,9 +897,9 @@ async function main(): Promise<void> {
         assessment: acceptance,
         completed: true,
         elapsedMs,
-        legacyCommit: LEGACY_COMMIT,
+        legacyCommit,
         bridgeCommit,
-        candidateCommit: CANDIDATE_COMMIT,
+        candidateCommit,
         controlImages,
         imageIds,
       }),
@@ -906,9 +909,9 @@ async function main(): Promise<void> {
       formatRehearsalVerdictBanner({
         assessment: acceptance,
         elapsedMs,
-        legacyCommit: LEGACY_COMMIT,
+        legacyCommit,
         bridgeCommit,
-        candidateCommit: CANDIDATE_COMMIT,
+        candidateCommit,
         imageIds,
         details:
           "3/3 daemons, real PG18, uncheckpointed WAL, post-upgrade drain exit, all negative controls & #444 envelope assertions verified",
@@ -917,28 +920,39 @@ async function main(): Promise<void> {
     if (!acceptance.acceptance) {
       process.exitCode = REHEARSAL_NON_ACCEPTANCE_EXIT_CODE;
     }
+  } catch (error) {
+    failureReason = error instanceof Error ? error.message : String(error);
+    throw error;
   } finally {
-    if (!rehearsalCompleted && builtArtifacts !== null) {
+    if (!rehearsalCompleted) {
       try {
+        const fallbackAssessment =
+          builtArtifacts?.acceptance ??
+          assessRehearsalAcceptance({
+            dirty: process.env["CUTOVER_ALLOW_DIRTY"] === "1",
+            fallbackOptIn: isApiOnlyFallbackOptedIn(),
+            controlImages: {},
+          });
         writeRehearsalReceiptAtomic(
           receiptOut,
           buildRehearsalRunReceipt({
-            assessment: builtArtifacts.acceptance,
+            assessment: fallbackAssessment,
             completed: false,
+            failureReason: failureReason || "rehearsal aborted before completion",
             elapsedMs: Date.now() - started,
-            legacyCommit: LEGACY_COMMIT,
-            bridgeCommit: builtArtifacts.bridgeCommit,
-            candidateCommit: CANDIDATE_COMMIT,
-            controlImages: builtArtifacts.controlImages,
-            imageIds: builtArtifacts.imageIds,
+            legacyCommit: builtArtifacts?.legacyCommit ?? LEGACY_COMMIT,
+            bridgeCommit: builtArtifacts?.bridgeCommit ?? "",
+            candidateCommit: builtArtifacts?.candidateCommit ?? CANDIDATE_COMMIT,
+            controlImages: builtArtifacts?.controlImages ?? {},
+            imageIds: builtArtifacts?.imageIds ?? null,
           }),
         );
         logStep(`wrote FAILED rehearsal receipt artifact to ${receiptOut}`);
-      } catch {
-        // best-effort failure receipt
+      } catch (receiptError) {
+        logStep(`failed to write FAILED rehearsal receipt to ${receiptOut}: ${receiptError instanceof Error ? receiptError.message : String(receiptError)}`);
       }
     }
-    await topo.cleanup().catch(() => undefined);
+    await activeTopo?.cleanup().catch(() => undefined);
     rmSync(tempRoot, { recursive: true, force: true });
   }
 }

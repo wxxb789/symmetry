@@ -118,6 +118,9 @@ test("rehearsal acceptance assessment and verdict banner matrix never label fall
 
   for (const entry of matrix) {
     const controlImages = makeControlReceipts(entry.overrides);
+    if (entry.overrides.bridgeControl === "api-only-fallback") {
+      controlImages.bridgeControl = { ...controlImages.bridgeControl!, tag: "symmetry-control:PASS" };
+    }
     const assessment = assessRehearsalAcceptance({
       dirty: entry.dirty === true,
       fallbackOptIn: entry.fallbackOptIn,

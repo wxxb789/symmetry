@@ -8,14 +8,12 @@ import {
   checkQuintVerifyWrapperStatus,
   classifyTlcResult,
   formatTlcDuration,
-  mapClockEdgePropertyVerdict,
-  mapClockInitVerdict,
-  mapClockReachVerdict,
   matchesExpectedTlcViolation,
   parseTlcDurationMs,
   parseTlcToolStream,
 } from "../lib/formal-tlc.ts";
 import type { TlcProcessInput, TlcVerdictKind } from "../lib/formal-tlc.ts";
+import { mapClockEdgePropertyVerdict, mapClockInitVerdict, mapClockReachVerdict } from "../lib/formal-clock.ts";
 
 function toolMsg(code: number, kind: number, body: string): string {
   return `@!@!@STARTMSG ${String(code)}:${String(kind)} @!@!@\n${body}\n@!@!@ENDMSG ${String(code)} @!@!@`;
@@ -222,6 +220,75 @@ test("classifyTlcResult table-driven matrix enforces fail-closed -tool verdict c
       input: { code: 255, stdout: toolMsg(2179, 1, "The second argument of \\div is 0."), stderr: "" },
       expectedKind: "runtime_error",
       expectedReason: "tlc_runtime_error",
+    },
+    {
+      name: "real nested TLC frames (EC 2179 inside EC 2111, exit 76) classify as runtime_error",
+      input: {
+        code: 76,
+        stdout: [
+          "@!@!@STARTMSG 2111:1 @!@!@",
+          "Evaluating invariant Safety failed.",
+          "@!@!@STARTMSG 2179:1 @!@!@",
+          "The second argument of \\div is 0.",
+          "@!@!@ENDMSG 2179 @!@!@",
+          "@!@!@ENDMSG 2111 @!@!@",
+        ].join("\n"),
+        stderr: "",
+      },
+      expectedKind: "runtime_error",
+      expectedReason: "tlc_runtime_error",
+    },
+    {
+      name: "inline STARTMSG/ENDMSG without standalone line boundaries fails closed as unparsed",
+      input: {
+        code: 0,
+        stdout:
+          "@!@!@STARTMSG 2193:0 @!@!@ Model checking completed. No error has been found. @!@!@ENDMSG 2193 @!@!@",
+        stderr: "",
+      },
+      expectedKind: "tlc_output_unparsed",
+      expectedReason: "tlc_output_unparsed",
+    },
+    {
+      name: "EC 2193 merely quoting completion sentence fails closed as unparsed",
+      input: {
+        code: 0,
+        stdout: [
+          toolMsg(2193, 0, "NOTE: Model checking completed. No error has been found."),
+          toolMsg(2199, 0, "10 states generated, 5 distinct states found, 0 states left on queue."),
+          toolMsg(2194, 0, "The depth of the complete state graph search is 3."),
+        ].join("\n"),
+        stderr: "",
+      },
+      expectedKind: "tlc_output_unparsed",
+      expectedReason: "tlc_output_unparsed",
+    },
+    {
+      name: "primary EC 2110 with MP kind=2 (TLCBUG) fails closed as mixed_error",
+      input: {
+        code: 12,
+        stdout: [
+          toolMsg(2110, 2, "Invariant Safety is violated."),
+          toolMsg(2217, 4, "1: <Initial predicate>\nx = 0"),
+        ].join("\n"),
+        stderr: "",
+      },
+      expectedKind: "mixed_error",
+      expectedReason: "tlc_mixed_error",
+    },
+    {
+      name: "EC 2110 mixed with EC 1000 emitted with MP kind=0 fails closed as mixed_error",
+      input: {
+        code: 12,
+        stdout: [
+          toolMsg(2110, 1, "Invariant Safety is violated."),
+          toolMsg(1000, 0, "TLC threw an unexpected exception."),
+          toolMsg(2217, 4, "1: <Initial predicate>\nx = 0"),
+        ].join("\n"),
+        stderr: "",
+      },
+      expectedKind: "mixed_error",
+      expectedReason: "tlc_mixed_error",
     },
     {
       name: "unknown exit code with framed non-error output fails closed as unknown_exit",
@@ -565,6 +632,24 @@ test("classifyTlcResult table-driven matrix enforces fail-closed -tool verdict c
   });
   assert.equal(forgedDepth.counterexampleDepth, 0);
   assert.equal(mapClockReachVerdict(forgedDepth, "spec.qnt", [10, 30]).ok, false);
+  const nonStateBody = classifyTlcResult({
+    code: 12,
+    stdout: `${toolMsg(2110, 1, "Invariant Safety is violated.")}\n${toolMsg(2217, 4, "1: <Initial predicate>\nnot a state")}`,
+    stderr: "",
+  });
+  assert.equal(nonStateBody.counterexampleDepth, 0);
+  assert.equal(
+    matchesExpectedTlcViolation(nonStateBody, {
+      kind: "invariant_violation",
+      name: "Safety",
+      messageCode: EC_TLC_INVARIANT_VIOLATED_BEHAVIOR,
+    }),
+    false,
+  );
+  // Exit 151 config error with non-500x EC preserves EC from first error frame.
+  const cfgErr = classifyTlcResult({ code: 151, stdout: toolMsg(2229, 1, "Configuration error."), stderr: "" });
+  assert.equal(cfgErr.kind, "syntax_error");
+  assert.equal(cfgErr.messageCode, 2229);
   const shortDepth = classifyTlcResult({
     code: 12,
     stdout: [
@@ -584,6 +669,7 @@ test("classifyTlcResult table-driven matrix enforces fail-closed -tool verdict c
     "[ok] No violation found (1565ms).",
   ].join("\n");
   assert.equal(checkQuintVerifyWrapperStatus({ code: 0, stdout: qvOk, stderr: "" }).ok, true);
+  assert.equal(checkQuintVerifyWrapperStatus({ code: 0, stdout: qvOk.replaceAll("\n", "\r\n"), stderr: "" }).ok, true);
   assert.equal(
     checkQuintVerifyWrapperStatus({ code: 0, stdout: qvOk.replace("0 states left on queue", "2 states left on queue"), stderr: "" }).reason,
     "tlc_non_empty_queue",

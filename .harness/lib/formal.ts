@@ -5,17 +5,20 @@ import { auditMutantSource, extractInvariants, parseIntSet } from "./formal-conf
 import type { FormalConfig, MutantConfig, WitnessConfig } from "./formal-config.ts";
 import {
   EC_TLC_INVARIANT_VIOLATED_BEHAVIOR,
-  appendTlaDefinitions,
-  buildClockTlaDefs,
   checkQuintVerifyWrapperStatus,
   classifyTlcResult,
+  mapDirectTlcVerdict,
+  matchesExpectedTlcViolation,
+} from "./formal-tlc.ts";
+import type { TlcVerdict } from "./formal-tlc.ts";
+import {
+  appendTlaDefinitions,
+  buildClockTlaDefs,
   extractTlaModule,
   mapClockEdgePropertyVerdict,
   mapClockInitVerdict,
   mapClockReachVerdict,
-  mapDirectTlcVerdict,
-  matchesExpectedTlcViolation,
-} from "./formal-tlc.ts";
+} from "./formal-clock.ts";
 import { canonicalizeItf, detectHostPathReasons, firstStateWithCode, hasVolatileMetadata, parseItfDocument } from "./formal-trace.ts";
 import { MissingToolError, TimeoutError } from "./process.ts";
 import type { HarnessContext, ProcessResult, RunOptions } from "./types.ts";
@@ -41,6 +44,7 @@ export interface SafetyResult {
   invariants: string[];
   violatedInvariant: string;
   messageCode: number | null;
+  verdict?: TlcVerdict;
   statesGenerated: number;
   distinctStates: number;
   depth: number;
@@ -81,6 +85,7 @@ interface DirectTlcResult {
   detail: string;
   violatedInvariant: string;
   messageCode: number | null;
+  verdict?: TlcVerdict;
   statesGenerated: number;
   distinctStates: number;
   depth: number;
@@ -610,6 +615,7 @@ export async function runTlcSafety(
       detail: direct.detail,
       violatedInvariant: direct.violatedInvariant,
       messageCode: direct.messageCode,
+      ...(direct.verdict ? { verdict: direct.verdict } : {}),
       statesGenerated: direct.statesGenerated,
       distinctStates: direct.distinctStates,
       depth: direct.counterexampleDepth > 0 ? direct.counterexampleDepth : direct.depth,
