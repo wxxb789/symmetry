@@ -22,6 +22,7 @@ import {
   buildRehearsalRunReceipt,
   formatNonAcceptanceWarning,
   formatRehearsalVerdictBanner,
+  writeRehearsalReceiptAtomic,
 } from "./cutover-rehearsal-acceptance.ts";
 import {
   CANDIDATE_COMMIT,
@@ -36,6 +37,7 @@ import {
   seedEnrolledDaemon,
   seedOperatorAndFixtureData,
   type DaemonSpec,
+  type RehearsalArtifacts,
 } from "./cutover-rehearsal-infra.ts";
 import { runChecked, runCommand, startCommand, type CommandOptions } from "./docker.ts";
 import { pollUntil } from "./poll.ts";
@@ -47,10 +49,10 @@ async function main(): Promise<void> {
   const started = Date.now();
   const skipBuild = process.env["CUTOVER_SKIP_BUILD"] === "1";
   const tempRoot = mkdtempSync(join(tmpdir(), "symmetry-cutover-rehearsal-"));
-  const receiptOut = process.env["CUTOVER_REHEARSAL_RECEIPT_OUT"]?.trim() || join(tempRoot, "rehearsal-receipt.json");
-  if (process.env["CUTOVER_REHEARSAL_RECEIPT_OUT"]?.trim()) {
-    rmSync(receiptOut, { force: true });
-  }
+  const explicitReceiptOut = process.env["CUTOVER_REHEARSAL_RECEIPT_OUT"]?.trim() || "";
+  const receiptOut =
+    explicitReceiptOut || join(tmpdir(), `symmetry-cutover-rehearsal-receipt-${String(process.pid)}-${String(started)}.json`);
+  rmSync(receiptOut, { force: true });
   const ports = await resolvePorts();
   const topo = new RehearsalTopology(
     `sym-rehearsal-${String(process.pid)}`,
@@ -71,21 +73,11 @@ async function main(): Promise<void> {
     timeoutMs: 60_000,
   });
 
+  let builtArtifacts: RehearsalArtifacts | null = null;
+  let rehearsalCompleted = false;
   try {
-    const { bridgeBin, bridgeCommit, acceptance, controlImages, imageIds } = await ensureBuiltImages(tempRoot, skipBuild);
-    const writeReceipt = (elapsedMs: number): void => {
-      const receipt = buildRehearsalRunReceipt({
-        assessment: acceptance,
-        elapsedMs,
-        legacyCommit: LEGACY_COMMIT,
-        bridgeCommit,
-        candidateCommit: CANDIDATE_COMMIT,
-        controlImages,
-        imageIds,
-      });
-      writeFileSync(receiptOut, `${JSON.stringify(receipt, null, 2)}\n`);
-    };
-    writeReceipt(Date.now() - started);
+    builtArtifacts = await ensureBuiltImages(tempRoot, skipBuild);
+    const { bridgeBin, bridgeCommit, acceptance, controlImages, imageIds } = builtArtifacts;
     logStep(
       `image receipts: acceptance=${String(acceptance.acceptance)} fallback_opt_in=${String(acceptance.fallbackOptIn)} ` +
         `legacy=${controlImages.legacyControl.variant} bridge=${controlImages.bridgeControl.variant} ` +
@@ -894,8 +886,21 @@ async function main(): Promise<void> {
       `mismatched envelope replay should return 409, got ${String(postReleaseMismatch.status)} ${postReleaseMismatch.text}`,
     );
 
+    rehearsalCompleted = true;
     const elapsedMs = Date.now() - started;
-    writeReceipt(elapsedMs);
+    writeRehearsalReceiptAtomic(
+      receiptOut,
+      buildRehearsalRunReceipt({
+        assessment: acceptance,
+        completed: true,
+        elapsedMs,
+        legacyCommit: LEGACY_COMMIT,
+        bridgeCommit,
+        candidateCommit: CANDIDATE_COMMIT,
+        controlImages,
+        imageIds,
+      }),
+    );
     logStep(`wrote rehearsal receipt artifact to ${receiptOut}`);
     logStep(
       formatRehearsalVerdictBanner({
@@ -913,6 +918,26 @@ async function main(): Promise<void> {
       process.exitCode = REHEARSAL_NON_ACCEPTANCE_EXIT_CODE;
     }
   } finally {
+    if (!rehearsalCompleted && builtArtifacts !== null) {
+      try {
+        writeRehearsalReceiptAtomic(
+          receiptOut,
+          buildRehearsalRunReceipt({
+            assessment: builtArtifacts.acceptance,
+            completed: false,
+            elapsedMs: Date.now() - started,
+            legacyCommit: LEGACY_COMMIT,
+            bridgeCommit: builtArtifacts.bridgeCommit,
+            candidateCommit: CANDIDATE_COMMIT,
+            controlImages: builtArtifacts.controlImages,
+            imageIds: builtArtifacts.imageIds,
+          }),
+        );
+        logStep(`wrote FAILED rehearsal receipt artifact to ${receiptOut}`);
+      } catch {
+        // best-effort failure receipt
+      }
+    }
     await topo.cleanup().catch(() => undefined);
     rmSync(tempRoot, { recursive: true, force: true });
   }

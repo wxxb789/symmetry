@@ -14,6 +14,7 @@ import {
   isApiOnlyFallbackOptedIn,
   runControlImageBuildWithGuard,
   stripPortalStageForApiOnlyFallback,
+  writeRehearsalReceiptAtomic,
   type ControlImageBuildReceipt,
   type DockerCommandResult,
   type RehearsalImageIds,
@@ -135,6 +136,7 @@ test("rehearsal acceptance assessment and verdict banner matrix never label fall
     });
     const receipt = buildRehearsalRunReceipt({
       assessment,
+      completed: true,
       elapsedMs: 1234,
       legacyCommit: "73070bd7",
       bridgeCommit: "e175b848",
@@ -143,9 +145,25 @@ test("rehearsal acceptance assessment and verdict banner matrix never label fall
       imageIds: SAMPLE_IDS,
     });
     assert.equal(receipt.acceptance, entry.expectAcceptance, entry.name);
+    assert.equal(receipt.completed, true, entry.name);
     assert.equal(receipt.api_only_fallback_opt_in, entry.fallbackOptIn, entry.name);
     assert.equal(receipt.dirty, entry.dirty === true, entry.name);
     assert.equal(REHEARSAL_NON_ACCEPTANCE_EXIT_CODE > 0, true);
+
+    // An incomplete/failed rehearsal MUST NEVER emit acceptance: true or verdict: "PASS".
+    const failedReceipt = buildRehearsalRunReceipt({
+      assessment,
+      completed: false,
+      elapsedMs: 500,
+      legacyCommit: "73070bd7",
+      bridgeCommit: "e175b848",
+      candidateCommit: "4c1f521f",
+      controlImages,
+      imageIds: SAMPLE_IDS,
+    });
+    assert.equal(failedReceipt.completed, false, entry.name);
+    assert.equal(failedReceipt.acceptance, false, entry.name);
+    assert.equal(failedReceipt.verdict, "FAILED", entry.name);
     if (entry.expectAcceptance) {
       assert.match(banner, /^PASS in 1234ms — canonical_control_images=all /);
       assert.equal(receipt.verdict, "PASS");
@@ -156,6 +174,33 @@ test("rehearsal acceptance assessment and verdict banner matrix never label fall
       assert.doesNotMatch(fullNonAcceptanceLog, /\bPASS\b/);
       assert.equal(receipt.verdict, "NON-ACCEPTANCE");
     }
+  }
+
+  // Atomic receipt writer creates durable JSON without leaving tmp artifacts behind.
+  const dir = mkdtempSync(path.join(tmpdir(), "rehearsal-receipt-atomic-"));
+  try {
+    const outPath = path.join(dir, "receipt.json");
+    const controlImages = makeControlReceipts();
+    const assessment = assessRehearsalAcceptance({ dirty: false, fallbackOptIn: false, controlImages });
+    writeRehearsalReceiptAtomic(
+      outPath,
+      buildRehearsalRunReceipt({
+        assessment,
+        completed: true,
+        elapsedMs: 100,
+        legacyCommit: "73070bd7",
+        bridgeCommit: "e175b848",
+        candidateCommit: "4c1f521f",
+        controlImages,
+        imageIds: SAMPLE_IDS,
+      }),
+    );
+    const parsed = JSON.parse(readFileSync(outPath, "utf8")) as { verdict: string; completed: boolean; acceptance: boolean };
+    assert.equal(parsed.verdict, "PASS");
+    assert.equal(parsed.completed, true);
+    assert.equal(parsed.acceptance, true);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
   }
 });
 

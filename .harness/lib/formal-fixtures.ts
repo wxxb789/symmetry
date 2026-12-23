@@ -53,10 +53,13 @@ export async function runFixtureCase(
       if (!fixtureCase.invariant) {
         return { accepted: false, reason: "fixture_missing_invariant", detail: `${fixtureCase.id}: invariant_violation fixture must name invariant` };
       }
+      if (fixtureCase.expectedMessageCode === undefined) {
+        return { accepted: false, reason: "fixture_missing_message_code", detail: `${fixtureCase.id}: invariant_violation fixture must name expectedMessageCode` };
+      }
       if (result.violatedInvariant !== fixtureCase.invariant) {
         return { accepted: false, reason: "wrong_invariant_violated", detail: result.detail };
       }
-      if (fixtureCase.expectedMessageCode !== undefined && result.messageCode !== fixtureCase.expectedMessageCode) {
+      if (result.messageCode !== fixtureCase.expectedMessageCode) {
         return {
           accepted: false,
           reason: "wrong_message_code",

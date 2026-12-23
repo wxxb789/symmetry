@@ -1,4 +1,4 @@
-import { readFileSync, writeFileSync } from "node:fs";
+import { readFileSync, renameSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { check } from "./assert.ts";
 
@@ -26,8 +26,9 @@ export interface RehearsalAcceptanceAssessment {
 
 export interface RehearsalRunReceipt {
   readonly schema_version: 1;
+  readonly completed: boolean;
   readonly acceptance: boolean;
-  readonly verdict: "PASS" | "NON-ACCEPTANCE";
+  readonly verdict: "PASS" | "NON-ACCEPTANCE" | "FAILED";
   readonly dirty: boolean;
   readonly api_only_fallback_opt_in: boolean;
   readonly fallback_images: readonly string[];
@@ -71,8 +72,10 @@ export function stripPortalStageForApiOnlyFallback(dockerfileContent: string, sr
   const buildStageStart = dockerfileContent.indexOf("FROM ${ELIXIR_IMAGE} AS build");
   check(buildStageStart >= 0, `control.Dockerfile in ${srcLabel} missing ELIXIR_IMAGE build stage`);
   const header = dockerfileContent.slice(0, buildStageStart);
-  const elixirArg = /^ARG\s+ELIXIR_IMAGE=.*$/m.exec(header)?.[0] ?? "ARG ELIXIR_IMAGE=elixir:1.20.4-otp-29-slim";
-  const runtimeArg = /^ARG\s+RUNTIME_IMAGE=.*$/m.exec(header)?.[0] ?? "ARG RUNTIME_IMAGE=debian:trixie-slim";
+  const elixirArg = /^ARG\s+ELIXIR_IMAGE=.*$/m.exec(header)?.[0];
+  const runtimeArg = /^ARG\s+RUNTIME_IMAGE=.*$/m.exec(header)?.[0];
+  check(elixirArg !== undefined, `control.Dockerfile in ${srcLabel} missing ARG ELIXIR_IMAGE`);
+  check(runtimeArg !== undefined, `control.Dockerfile in ${srcLabel} missing ARG RUNTIME_IMAGE`);
   return (
     "# syntax=docker/dockerfile:1\n" +
     `${elixirArg}\n` +
@@ -139,6 +142,7 @@ export function formatRehearsalVerdictBanner(input: {
 
 export function buildRehearsalRunReceipt(input: {
   readonly assessment: RehearsalAcceptanceAssessment;
+  readonly completed: boolean;
   readonly elapsedMs: number;
   readonly legacyCommit: string;
   readonly bridgeCommit: string;
@@ -146,10 +150,17 @@ export function buildRehearsalRunReceipt(input: {
   readonly controlImages: Readonly<Record<string, ControlImageBuildReceipt>>;
   readonly imageIds: RehearsalImageIds;
 }): RehearsalRunReceipt {
+  const acceptance = input.completed && input.assessment.acceptance;
+  const verdict: RehearsalRunReceipt["verdict"] = !input.completed
+    ? "FAILED"
+    : acceptance
+      ? "PASS"
+      : "NON-ACCEPTANCE";
   return {
     schema_version: 1,
-    acceptance: input.assessment.acceptance,
-    verdict: input.assessment.verdictLabel,
+    completed: input.completed,
+    acceptance,
+    verdict,
     dirty: input.assessment.dirty,
     api_only_fallback_opt_in: input.assessment.fallbackOptIn,
     fallback_images: [...input.assessment.fallbackImages],
@@ -163,6 +174,12 @@ export function buildRehearsalRunReceipt(input: {
     image_ids: input.imageIds,
     elapsed_ms: input.elapsedMs,
   };
+}
+
+export function writeRehearsalReceiptAtomic(receiptPath: string, receipt: RehearsalRunReceipt): void {
+  const tmpPath = `${receiptPath}.tmp-${String(process.pid)}`;
+  writeFileSync(tmpPath, `${JSON.stringify(receipt, null, 2)}\n`);
+  renameSync(tmpPath, receiptPath);
 }
 
 export function formatNonAcceptanceWarning(assessment: RehearsalAcceptanceAssessment): string {
