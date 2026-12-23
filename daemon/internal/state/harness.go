@@ -383,6 +383,7 @@ func (s *Store) VerifyAndBindEnrollmentScope(ctx context.Context, scope string) 
 	s.boundScope = scope
 	return nil
 }
+
 // verifyEnrollmentScopeTx atomically checks inside a SQLite transaction that
 // the active enrollment row still matches this store's pinned scope.
 func (s *Store) verifyEnrollmentScopeTx(ctx context.Context, tx *sql.Tx) error {
