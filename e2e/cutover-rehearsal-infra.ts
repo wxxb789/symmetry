@@ -290,14 +290,18 @@ async function buildCombinedCandidateSource(bridgeSrcDir: string, combinedDir: s
   writeFileSync(join(combinedDir, "control", "lib", "symmetry_control", "runs.ex"), runs444);
 }
 
-export async function ensureBuiltImages(tempRoot: string, skipBuild: boolean): Promise<RehearsalArtifacts> {
+export async function ensureBuiltImages(
+  tempRoot: string,
+  skipBuild: boolean,
+  resolvedCommits?: { readonly legacyCommit: string; readonly bridgeCommit: string; readonly candidateCommit: string },
+): Promise<RehearsalArtifacts> {
   const legacyDir = join(tempRoot, "src-legacy");
   const bridgeDir = join(tempRoot, "src-bridge");
   const candidateDir = join(tempRoot, "src-candidate");
   const combinedDir = join(tempRoot, "src-combined-candidate");
-  const legacyCommit = await resolveImmutableCommit(LEGACY_COMMIT);
-  const bridgeCommit = await currentBridgeCommit();
-  const candidateCommit = await resolveImmutableCommit(CANDIDATE_COMMIT);
+  const legacyCommit = resolvedCommits?.legacyCommit ?? (await resolveImmutableCommit(LEGACY_COMMIT));
+  const bridgeCommit = resolvedCommits?.bridgeCommit ?? (await currentBridgeCommit());
+  const candidateCommit = resolvedCommits?.candidateCommit ?? (await resolveImmutableCommit(CANDIDATE_COMMIT));
   const allowDirty = process.env["CUTOVER_ALLOW_DIRTY"] === "1";
   const allowApiOnlyFallback = isApiOnlyFallbackOptedIn();
   const controlVariantPolicy: "canonical" | "any-known" = allowApiOnlyFallback ? "any-known" : "canonical";

@@ -30,11 +30,13 @@ import {
   CANDIDATE_COMMIT,
   LEGACY_COMMIT,
   RehearsalTopology,
+  currentBridgeCommit,
   ensureBuiltImages,
   httpJson,
   instHeaders,
   logStep,
   opHeaders,
+  resolveImmutableCommit,
   seedActiveWriterRun,
   seedEnrolledDaemon,
   seedOperatorAndFixtureData,
@@ -50,16 +52,24 @@ const CONTAINER_CONTROL_URL = "http://127.0.0.1:4000";
 async function main(): Promise<void> {
   const started = Date.now();
   const skipBuild = process.env["CUTOVER_SKIP_BUILD"] === "1";
-  const tempRoot = mkdtempSync(join(tmpdir(), "symmetry-cutover-rehearsal-"));
   const explicitReceiptOut = process.env["CUTOVER_REHEARSAL_RECEIPT_OUT"]?.trim() || "";
   const receiptOut =
     explicitReceiptOut || join(tmpdir(), `symmetry-cutover-rehearsal-receipt-${String(process.pid)}-${String(started)}.json`);
   rmSync(receiptOut, { force: true });
+  let activeTempRoot: string | null = null;
   let activeTopo: RehearsalTopology | null = null;
   let builtArtifacts: RehearsalArtifacts | null = null;
+  let resolvedLegacyCommit = LEGACY_COMMIT;
+  let resolvedBridgeCommit = "";
+  let resolvedCandidateCommit = CANDIDATE_COMMIT;
   let rehearsalCompleted = false;
   let failureReason = "";
   try {
+    const tempRoot = mkdtempSync(join(tmpdir(), "symmetry-cutover-rehearsal-"));
+    activeTempRoot = tempRoot;
+    resolvedLegacyCommit = await resolveImmutableCommit(LEGACY_COMMIT);
+    resolvedBridgeCommit = await currentBridgeCommit();
+    resolvedCandidateCommit = await resolveImmutableCommit(CANDIDATE_COMMIT);
     const ports = await resolvePorts();
     const topo = new RehearsalTopology(
       `sym-rehearsal-${String(process.pid)}`,
@@ -79,7 +89,11 @@ async function main(): Promise<void> {
       },
       timeoutMs: 60_000,
     });
-    builtArtifacts = await ensureBuiltImages(tempRoot, skipBuild);
+    builtArtifacts = await ensureBuiltImages(tempRoot, skipBuild, {
+      legacyCommit: resolvedLegacyCommit,
+      bridgeCommit: resolvedBridgeCommit,
+      candidateCommit: resolvedCandidateCommit,
+    });
     const { bridgeBin, legacyCommit, bridgeCommit, candidateCommit, acceptance, controlImages, imageIds } = builtArtifacts;
     logStep(
       `image receipts: acceptance=${String(acceptance.acceptance)} fallback_opt_in=${String(acceptance.fallbackOptIn)} ` +
@@ -889,7 +903,6 @@ async function main(): Promise<void> {
       `mismatched envelope replay should return 409, got ${String(postReleaseMismatch.status)} ${postReleaseMismatch.text}`,
     );
 
-    rehearsalCompleted = true;
     const elapsedMs = Date.now() - started;
     writeRehearsalReceiptAtomic(
       receiptOut,
@@ -904,6 +917,7 @@ async function main(): Promise<void> {
         imageIds,
       }),
     );
+    rehearsalCompleted = true;
     logStep(`wrote rehearsal receipt artifact to ${receiptOut}`);
     logStep(
       formatRehearsalVerdictBanner({
@@ -940,9 +954,9 @@ async function main(): Promise<void> {
             completed: false,
             failureReason: failureReason || "rehearsal aborted before completion",
             elapsedMs: Date.now() - started,
-            legacyCommit: builtArtifacts?.legacyCommit ?? LEGACY_COMMIT,
-            bridgeCommit: builtArtifacts?.bridgeCommit ?? "",
-            candidateCommit: builtArtifacts?.candidateCommit ?? CANDIDATE_COMMIT,
+            legacyCommit: builtArtifacts?.legacyCommit ?? resolvedLegacyCommit,
+            bridgeCommit: builtArtifacts?.bridgeCommit ?? resolvedBridgeCommit,
+            candidateCommit: builtArtifacts?.candidateCommit ?? resolvedCandidateCommit,
             controlImages: builtArtifacts?.controlImages ?? {},
             imageIds: builtArtifacts?.imageIds ?? null,
           }),
@@ -953,7 +967,9 @@ async function main(): Promise<void> {
       }
     }
     await activeTopo?.cleanup().catch(() => undefined);
-    rmSync(tempRoot, { recursive: true, force: true });
+    if (activeTempRoot !== null) {
+      rmSync(activeTempRoot, { recursive: true, force: true });
+    }
   }
 }
 

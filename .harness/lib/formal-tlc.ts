@@ -271,7 +271,7 @@ function parseFramedCounterexampleDepth(messages: readonly TlcToolMessage[]): nu
       .map((line) => line.trim())
       .filter((line) => line.length > 0);
     if (assignmentLines.length === 0) return 0;
-    if (!assignmentLines.some((line) => /^(?:\/\\\s+)?[A-Za-z_][A-Za-z0-9_]*\s*=/.test(line))) return 0;
+    if (!assignmentLines.some((line) => /^(?:\/\\\s+)?[A-Za-z_][A-Za-z0-9_]*\s*=\s*\S/.test(line))) return 0;
     expectedIndex += 1;
   }
   return stateFrames.length;
@@ -360,11 +360,16 @@ function hasCleanSuccessFrame(messages: readonly TlcToolMessage[]): boolean {
     successFrames.every(
       (frame) =>
         frame.kind === 0 &&
-        /^Model checking completed\.\s*No error has been found\.(?:\s*Estimates of the probability[\s\S]*)?$/.test(
+        /^Model checking completed\.\s*No error has been found\.(?:\r?\n\s*Estimates of the probability that TLC did not check all reachable states[\r\n\s\S]*?(?:calculated \(optimistic\)|observed):[\s\S]{0,120})?$/.test(
           frame.body.trim(),
-        ),
+        ) &&
+        !JVM_OOM_LINE_PATTERN.test(frame.body),
     )
   );
+}
+
+function hasAnySuccessFrame(messages: readonly TlcToolMessage[]): boolean {
+  return messages.some((entry) => entry.code === EC_TLC_SUCCESS);
 }
 
 function detailFromFrame(message: TlcToolMessage | undefined, fallback: string): string {
@@ -387,7 +392,13 @@ function detailFromFrame(message: TlcToolMessage | undefined, fallback: string):
 //   - EC 2194 search depth frame
 export function classifyTlcResult(result: TlcProcessInput): TlcVerdict {
   const output = `${result.stdout}\n${result.stderr}`;
-  const stream = parseTlcToolStream(output);
+  const stdoutStream = parseTlcToolStream(result.stdout);
+  const stderrStream = parseTlcToolStream(result.stderr);
+  const stream: ParsedTlcToolStream = {
+    messages: [...stdoutStream.messages, ...stderrStream.messages],
+    malformedDetail: stdoutStream.malformedDetail ?? stderrStream.malformedDetail,
+    unframedText: [stdoutStream.unframedText, stderrStream.unframedText].filter((part) => part.length > 0).join("\n"),
+  };
   const messages = stream.messages;
   const framed = messages.length > 0 && stream.malformedDetail === null;
   const lastByCode = (code: number): TlcToolMessage | undefined => {
@@ -401,7 +412,10 @@ export function classifyTlcResult(result: TlcProcessInput): TlcVerdict {
   const counterexampleDepth = parseFramedCounterexampleDepth(messages);
   const stats = parseTerminalStats(messages);
   const depthMsg = lastByCode(EC_TLC_SEARCH_DEPTH);
-  const depthMatch = depthMsg ? /The depth of the complete state graph search is (\d+)\./.exec(depthMsg.body) : null;
+  const depthMatch =
+    depthMsg && depthMsg.kind === 0
+      ? /^The depth of the complete state graph search is (\d+)\.$/.exec(depthMsg.body.trim())
+      : null;
   const depth = depthMatch ? Number(depthMatch[1] ?? "0") : 0;
 
   const base: TlcVerdict = {
@@ -519,7 +533,7 @@ export function classifyTlcResult(result: TlcProcessInput): TlcVerdict {
   }
 
   // Success message paired with any non-zero exit code is always a distinct bad_exit failure.
-  if (cleanSuccess) {
+  if (cleanSuccess || hasAnySuccessFrame(messages)) {
     return {
       ...base,
       kind: "bad_exit",

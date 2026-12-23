@@ -51,16 +51,10 @@ export async function runFixtureCase(
     );
     if (result.ok) return { accepted: true, reason: "accepted", detail: "" };
     if (result.reason === "invariant_violation") {
-      if (!fixtureCase.invariant) {
-        return { accepted: false, reason: "fixture_missing_invariant", detail: `${fixtureCase.id}: invariant_violation fixture must name invariant` };
-      }
-      if (fixtureCase.expectedMessageCode === undefined) {
-        return { accepted: false, reason: "fixture_missing_message_code", detail: `${fixtureCase.id}: invariant_violation fixture must name expectedMessageCode` };
-      }
-      if (result.violatedInvariant !== fixtureCase.invariant) {
+      if (!fixtureCase.invariant || result.violatedInvariant !== fixtureCase.invariant) {
         return { accepted: false, reason: "wrong_invariant_violated", detail: result.detail };
       }
-      if (result.messageCode !== fixtureCase.expectedMessageCode) {
+      if (fixtureCase.expectedMessageCode === undefined || result.messageCode !== fixtureCase.expectedMessageCode) {
         return {
           accepted: false,
           reason: "wrong_message_code",

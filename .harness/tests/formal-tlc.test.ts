@@ -264,6 +264,63 @@ test("classifyTlcResult table-driven matrix enforces fail-closed -tool verdict c
       expectedReason: "tlc_output_unparsed",
     },
     {
+      name: "stdout unterminated frame closed by stderr ENDMSG fails closed as unparsed",
+      input: {
+        code: 0,
+        stdout: `@!@!@STARTMSG 2193:0 @!@!@\nModel checking completed. No error has been found.\n${toolMsg(2199, 0, "10 states generated, 5 distinct states found, 0 states left on queue.")}\n${toolMsg(2194, 0, "The depth of the complete state graph search is 3.")}`,
+        stderr: "@!@!@ENDMSG 2193 @!@!@",
+      },
+      expectedKind: "tlc_output_unparsed",
+      expectedReason: "tlc_output_unparsed",
+    },
+    {
+      name: "EC 2194 depth frame with trailing unparsed text fails closed as unparsed",
+      input: {
+        code: 0,
+        stdout: [
+          toolMsg(2193, 0, "Model checking completed. No error has been found."),
+          toolMsg(2199, 0, "10 states generated, 5 distinct states found, 0 states left on queue."),
+          toolMsg(2194, 0, "The depth of the complete state graph search is 3.\nextra garbage"),
+        ].join("\n"),
+        stderr: "",
+      },
+      expectedKind: "tlc_output_unparsed",
+      expectedReason: "tlc_output_unparsed",
+    },
+    {
+      name: "EC 2193 containing JVM OOM diagnostic after probability footer fails closed as unparsed",
+      input: {
+        code: 0,
+        stdout: [
+          toolMsg(
+            2193,
+            0,
+            "Model checking completed. No error has been found.\nEstimates of the probability that TLC did not check all reachable states\njava.lang.OutOfMemoryError: Java heap space",
+          ),
+          toolMsg(2199, 0, "10 states generated, 5 distinct states found, 0 states left on queue."),
+          toolMsg(2194, 0, "The depth of the complete state graph search is 3."),
+        ].join("\n"),
+        stderr: "",
+      },
+      expectedKind: "tlc_output_unparsed",
+      expectedReason: "tlc_output_unparsed",
+    },
+    {
+      name: "EC 2193 success plus invalid duplicate EC 2193 paired with EC 2110 fails closed as bad_exit",
+      input: {
+        code: 12,
+        stdout: [
+          toolMsg(2193, 0, "Model checking completed. No error has been found."),
+          toolMsg(2193, 0, "corrupted duplicate"),
+          toolMsg(2110, 1, "Invariant Safety is violated."),
+          toolMsg(2217, 4, "1: <Initial predicate>\nx = 0"),
+        ].join("\n"),
+        stderr: "",
+      },
+      expectedKind: "bad_exit",
+      expectedReason: "tlc_bad_exit",
+    },
+    {
       name: "primary EC 2110 with MP kind=2 (TLCBUG) fails closed as mixed_error",
       input: {
         code: 12,
@@ -638,6 +695,12 @@ test("classifyTlcResult table-driven matrix enforces fail-closed -tool verdict c
     stderr: "",
   });
   assert.equal(nonStateBody.counterexampleDepth, 0);
+  const emptyRhsBody = classifyTlcResult({
+    code: 12,
+    stdout: `${toolMsg(2110, 1, "Invariant Safety is violated.")}\n${toolMsg(2217, 4, "1: <Initial predicate>\nx =")}\n${toolMsg(2217, 4, "2: <q_step>\nx =")}`,
+    stderr: "",
+  });
+  assert.equal(emptyRhsBody.counterexampleDepth, 0);
   assert.equal(
     matchesExpectedTlcViolation(nonStateBody, {
       kind: "invariant_violation",
