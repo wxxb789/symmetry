@@ -290,11 +290,11 @@ defmodule SymmetryControl.Worktrees.WriterLock do
           room_ids = lock_scope_for_worktree!(instance_id, worktree_bin, [task_id])
           task = fetch_task(task_id)
           worktree_bin = lock_worktree!(worktree_bin, instance_id)
-          Fence.verify_instance_active!(credential)
           run = lock_run!(run_id, instance_id)
           lease = lock_lease!(run)
           verify_authority!(run, lease, task, worktree_bin, attrs, claim_id, generation, runtime_epoch, opts)
           claim = lock_or_create!(instance_id, worktree_bin)
+          Fence.verify_instance_active!(credential)
           owner_fence = fence_for(run, attrs, claim_id, generation, runtime_epoch)
 
           receipt =
@@ -402,14 +402,14 @@ defmodule SymmetryControl.Worktrees.WriterLock do
         receipt =
           cond do
             is_nil(claim) ->
-              %{released: false, replayed: false, run_id: run.id, lock_version: 1}
+              Repo.rollback(:worktree_claim_not_owned)
+
+            same_fence?(claim.last_stop_proof, release) and
+                claim.owner_run_id != run.id and claim.fenced_until_stop_of_run_id != run.id ->
+              %{released: true, replayed: true, run_id: run.id, lock_version: claim.lock_version}
 
             is_nil(claim.owner_run_id) and is_nil(claim.fenced_until_stop_of_run_id) ->
-              if same_fence?(claim.last_stop_proof, release) do
-                %{released: true, replayed: true, run_id: run.id, lock_version: claim.lock_version}
-              else
-                Repo.rollback(:worktree_claim_not_owned)
-              end
+              Repo.rollback(:worktree_claim_not_owned)
 
             not is_nil(claim.active_switch_id) ->
               Repo.rollback(:switch_in_progress)
@@ -530,19 +530,22 @@ defmodule SymmetryControl.Worktrees.WriterLock do
   Clears the claim after a verified Stop Proof and releases every task pausing on that run.
 
   `active_switch_id` intentionally survives: an Agent Switch handoff still owns the
-  fence until its completion receipt settles it through `clear_on_switch_complete!/2`.
-  Both writes belong to the same authority: a claim cleared without clearing the pausing
-  barrier would strand the task, and a barrier cleared without the claim would admit a
-  replacement writer early.
+  fence until its completion receipt settles it through `clear_on_switch_complete!/4`.
+  Persisting the canonical authenticated release envelope here ensures both the
+  `stop_proven` pause seam and exact release replay recognize the verified stop
+  immediately inside the same transaction.
   """
-  @spec clear_on_stop_proof!(claim_view(), String.t()) :: :ok
-  def clear_on_stop_proof!(claim, run_id) do
-    set = release_columns(claim, [], [])
+  @spec clear_on_stop_proof!(claim_view(), String.t(), map(), map()) :: :ok
+  def clear_on_stop_proof!(claim, run_id, %{} = owner_fence, %{} = stop_proof) do
+    release = authenticated_release(run_id, owner_fence, stop_proof)
+    set = release_columns(claim, [], last_stop_proof: release)
 
     clear_pausing_tasks!(run_id)
 
     if set == 1, do: :ok, else: Repo.rollback(:worktree_claim_not_found)
   end
+
+  def clear_on_stop_proof!(_claim, _run_id, _owner_fence, _stop_proof), do: Repo.rollback(:ownership_lost)
 
   @doc """
   Builds the canonical authenticated release envelope persisted in
@@ -568,8 +571,11 @@ defmodule SymmetryControl.Worktrees.WriterLock do
   def clear_on_switch_complete!(claim, run_id, %{} = owner_fence, %{} = stop_proof) do
     release = authenticated_release(run_id, owner_fence, stop_proof)
     set = release_columns(claim, [active_switch_id: nil], last_stop_proof: release)
+    clear_pausing_tasks!(run_id)
     if set == 1, do: :ok, else: Repo.rollback(:worktree_claim_not_found)
   end
+
+  def clear_on_switch_complete!(_claim, _run_id, _owner_fence, _stop_proof), do: Repo.rollback(:ownership_lost)
 
   @doc """
   Returns the physical run ID that still requires a verified OS Stop Proof before

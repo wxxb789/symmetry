@@ -479,10 +479,9 @@ func settleSwitchStopProofReleaseForRunner(rt *daemonRuntime) replay.ReceiptAcce
 		if err != nil || attempt == nil || attempt.LocalWorktreeID == "" {
 			return err
 		}
-		// AdoptEnrollmentScope runs before AcknowledgeWorktreeRelease so recover never
-		// silently clears unscoped legacy rows prior to outbox replay and still verifies
-		// enrollment scope on the matching release acknowledgement.
-		if err := rt.store.AdoptEnrollmentScope(ctx, rt.enrollment.Scope()); err != nil {
+		// VerifyAndBindEnrollmentScope checks the active scope non-destructively so
+		// recover fails closed on empty/mismatched scopes instead of deleting pending rows.
+		if err := rt.store.VerifyAndBindEnrollmentScope(ctx, rt.enrollment.Scope()); err != nil {
 			return err
 		}
 		return acknowledgeSwitchStopProofRelease(ctx, rt.store, rt.enrollment.Scope(), attempt.LocalWorktreeID, envelope.FromRunID, envelope.StopProof)

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -19,8 +20,10 @@ import (
 	"github.com/wxxb789/symmetry/daemon/internal/control"
 	"github.com/wxxb789/symmetry/daemon/internal/cutover"
 	"github.com/wxxb789/symmetry/daemon/internal/secrets"
+	"github.com/wxxb789/symmetry/daemon/internal/sqlitecfg"
 	"github.com/wxxb789/symmetry/daemon/internal/state"
 	"github.com/wxxb789/symmetry/daemon/internal/worktreeid"
+	_ "modernc.org/sqlite"
 )
 
 var (
@@ -627,24 +630,32 @@ func TestSwitchStopProofAndRecoveryAcknowledgeLocalReleaseOnlyAfterControlAccept
 		}
 		secretRef := secrets.Ref(srv.URL, testInstanceID)
 		dig := sha256.Sum256([]byte(instanceToken))
-		_ = secrets.Default().Set(ctx, secretRef, instanceToken)
+		if err := secrets.Default().Set(ctx, secretRef, instanceToken); err != nil {
+			t.Fatalf("set secret: %v", err)
+		}
 		t.Cleanup(func() { _ = secrets.Default().Delete(context.Background(), secretRef) })
-		_ = store.SaveEnrollment(ctx, state.Enrollment{
+		if err := store.SaveEnrollment(ctx, state.Enrollment{
 			InstanceID: testInstanceID, SecretRef: secretRef, TokenSHA256: dig[:],
 			ExpiresAt: time.Now().UTC().Add(time.Hour), ControlURL: srv.URL,
 			InstanceKind: "member", EnrolledAt: time.Now().UTC(),
-		})
-		_ = store.AcquireWorktreeLock(ctx, state.WorktreeLock{
+		}); err != nil {
+			t.Fatalf("save enrollment: %v", err)
+		}
+		if err := store.AcquireWorktreeLock(ctx, state.WorktreeLock{
 			WorktreeID: id.WorktreeID, OwnerRunID: fromRunID, OwnerSessionID: sessA,
 			LaunchID: launchA, ReceiptID: receiptA, ClaimID: claimID,
 			Generation: 1, RuntimeEpoch: 0, LaunchState: state.LaunchStateStarted, State: "writer",
-		})
-		_ = store.RecordWorktreeRelease(ctx, state.WorktreeRelease{
+		}); err != nil {
+			t.Fatalf("acquire worktree lock: %v", err)
+		}
+		if err := store.RecordWorktreeRelease(ctx, state.WorktreeRelease{
 			WorktreeID: id.WorktreeID, OwnerRunID: fromRunID, OwnerSessionID: sessA,
 			LaunchID: launchA, ReceiptID: receiptA, ClaimID: claimID,
 			Generation: 1, RuntimeEpoch: 0, OSMechanism: "windows_job_object", Pid: 1234,
 			ProvenAt: time.Now().UTC(),
-		})
+		}); err != nil {
+			t.Fatalf("record worktree release: %v", err)
+		}
 		_ = store.Close()
 
 		// 1. Rejected stop-proof MUST NOT acknowledge local release; cutover attest reports the blocker.
@@ -776,28 +787,38 @@ func TestSwitchStopProofAndRecoveryAcknowledgeLocalReleaseOnlyAfterControlAccept
 		}
 		secretRef := secrets.Ref(srv.URL, testInstanceID)
 		dig := sha256.Sum256([]byte(instanceToken))
-		_ = secrets.Default().Set(ctx, secretRef, instanceToken)
+		if err := secrets.Default().Set(ctx, secretRef, instanceToken); err != nil {
+			t.Fatalf("set secret: %v", err)
+		}
 		t.Cleanup(func() { _ = secrets.Default().Delete(context.Background(), secretRef) })
-		_ = store.SaveEnrollment(ctx, state.Enrollment{
+		if err := store.SaveEnrollment(ctx, state.Enrollment{
 			InstanceID: testInstanceID, SecretRef: secretRef, TokenSHA256: dig[:],
 			ExpiresAt: time.Now().UTC().Add(time.Hour), ControlURL: srv.URL,
 			InstanceKind: "member", EnrolledAt: time.Now().UTC(),
-		})
-		_ = store.AcquireWorktreeLock(ctx, state.WorktreeLock{
+		}); err != nil {
+			t.Fatalf("save enrollment: %v", err)
+		}
+		if err := store.AcquireWorktreeLock(ctx, state.WorktreeLock{
 			WorktreeID: id.WorktreeID, OwnerRunID: fromRunID, OwnerSessionID: sessA,
 			LaunchID: launchA, ReceiptID: receiptA, ClaimID: claimID,
 			Generation: 1, RuntimeEpoch: 0, LaunchState: state.LaunchStateStarted, State: "writer",
-		})
-		_ = store.RecordWorktreeRelease(ctx, state.WorktreeRelease{
+		}); err != nil {
+			t.Fatalf("acquire worktree lock: %v", err)
+		}
+		if err := store.RecordWorktreeRelease(ctx, state.WorktreeRelease{
 			WorktreeID: id.WorktreeID, OwnerRunID: fromRunID, OwnerSessionID: sessA,
 			LaunchID: launchA, ReceiptID: receiptA, ClaimID: claimID,
 			Generation: 1, RuntimeEpoch: 0, OSMechanism: "windows_job_object", Pid: 1234, ProvenAt: time.Now().UTC(),
-		})
-		_ = store.RecordSwitchSeedAttempt(ctx, state.SwitchSeedAttempt{
+		}); err != nil {
+			t.Fatalf("record worktree release: %v", err)
+		}
+		if err := store.RecordSwitchSeedAttempt(ctx, state.SwitchSeedAttempt{
 			SwitchID: switchID, StagingDir: t.TempDir(), TargetKind: "codex",
 			LocalWorktreeID: id.WorktreeID, ControlWorktreeID: ctrlWT, FromRunID: fromRunID,
 			ClaimID: claimID, Generation: 1, RuntimeEpoch: 0, State: "installed",
-		})
+		}); err != nil {
+			t.Fatalf("record switch seed attempt: %v", err)
+		}
 		stopProofObj := map[string]any{
 			"wait_stopped": true, "os_mechanism": "windows_job_object",
 			"launch_id": launchA, "receipt_id": receiptA,
@@ -852,6 +873,110 @@ func TestSwitchStopProofAndRecoveryAcknowledgeLocalReleaseOnlyAfterControlAccept
 		attClean, err := cutover.Attest(ctx, cutover.AttestOptions{StatePath: statePath, DrainID: drainID, ExpectedControlURL: srv.URL})
 		if err != nil || !attClean.Passed || attClean.Counts.UnacknowledgedReleases != 0 || attClean.Counts.LocalWorktreeLocks != 0 || attClean.Counts.UnacknowledgedOutbox != 0 {
 			t.Fatalf("expected clean cutover attestation after recovery replay, got att=%+v err=%v", attClean, err)
+		}
+	})
+
+	t.Run("recover_unscoped_enrollment_fails_closed_without_deleting_pending_rows", func(t *testing.T) {
+		repo := initWorkroomTestRepo(t)
+		id, err := worktreeid.Resolve(ctx, repo)
+		if err != nil {
+			t.Fatalf("resolve: %v", err)
+		}
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("content-type", "application/json")
+			switch {
+			case r.Method == http.MethodPut && r.URL.Path == "/api/v2/receipts/stop-proof/"+switchID:
+				_ = json.NewEncoder(w).Encode(map[string]any{"kind": "stop_proof", "id": switchID, "replayed": true, "outcome": "replayed"})
+			default:
+				w.WriteHeader(http.StatusNotFound)
+			}
+		}))
+		defer srv.Close()
+
+		dataDir := t.TempDir()
+		statePath := filepath.Join(dataDir, "state.db")
+		t.Setenv("SYMMETRY_CONTROL_URL", srv.URL)
+		t.Setenv("SYMMETRY_STATE_DB", statePath)
+		t.Setenv("SYMMETRY_DATA_DIR", dataDir)
+		t.Setenv("SYMMETRY_COLLECT_CONFIG", "")
+		t.Setenv("SYMMETRY_COLLECT_ROOTS", "")
+		useHeadlessSecretStore(t)
+
+		store, err := state.Open(statePath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		secretRef := secrets.Ref(srv.URL, testInstanceID)
+		dig := sha256.Sum256([]byte(instanceToken))
+		if err := secrets.Default().Set(ctx, secretRef, instanceToken); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = secrets.Default().Delete(context.Background(), secretRef) })
+		if err := store.SaveEnrollment(ctx, state.Enrollment{
+			InstanceID: testInstanceID, SecretRef: secretRef, TokenSHA256: dig[:],
+			ExpiresAt: time.Now().UTC().Add(time.Hour), ControlURL: srv.URL,
+			InstanceKind: "member", EnrolledAt: time.Now().UTC(),
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if err := store.AcquireWorktreeLock(ctx, state.WorktreeLock{
+			WorktreeID: id.WorktreeID, OwnerRunID: fromRunID, OwnerSessionID: sessA,
+			LaunchID: launchA, ReceiptID: receiptA, ClaimID: claimID,
+			Generation: 1, RuntimeEpoch: 0, LaunchState: state.LaunchStateStarted, State: "writer",
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if err := store.RecordWorktreeRelease(ctx, state.WorktreeRelease{
+			WorktreeID: id.WorktreeID, OwnerRunID: fromRunID, OwnerSessionID: sessA,
+			LaunchID: launchA, ReceiptID: receiptA, ClaimID: claimID,
+			Generation: 1, RuntimeEpoch: 0, OSMechanism: "windows_job_object", Pid: 1234, ProvenAt: time.Now().UTC(),
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if err := store.RecordSwitchSeedAttempt(ctx, state.SwitchSeedAttempt{
+			SwitchID: switchID, StagingDir: t.TempDir(), TargetKind: "codex",
+			LocalWorktreeID: id.WorktreeID, ControlWorktreeID: ctrlWT, FromRunID: fromRunID,
+			ClaimID: claimID, Generation: 1, RuntimeEpoch: 0, State: "installed",
+		}); err != nil {
+			t.Fatal(err)
+		}
+		stopBody, _ := json.Marshal(map[string]any{
+			"schema_version": "symmetry.v2.switch_receipt",
+			"switch_id":      switchID, "worktree_id": ctrlWT, "from_run_id": fromRunID,
+			"stop_proof": map[string]any{
+				"wait_stopped": true, "os_mechanism": "windows_job_object",
+				"launch_id": launchA, "receipt_id": receiptA,
+				"owner_session_id": sessA, "claim_id": claimID, "generation": 1, "runtime_epoch": 0,
+			},
+			"fidelity": map[string]any{"converted": false, "installed": false, "loaded": false, "losses": []string{}},
+		})
+		store.SetOutboxScrubber(func(raw []byte) ([]byte, error) { return raw, nil })
+		if err := store.EnqueueOutbox(ctx, "stop_proof:"+switchID, "stop_proof:"+switchID, stopBody); err != nil {
+			t.Fatal(err)
+		}
+		_ = store.Close()
+
+		// Simulate an unscoped legacy enrollment row (scope = '').
+		rawDB, err := sql.Open("sqlite", sqlitecfg.DSN(statePath))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := rawDB.ExecContext(ctx, `UPDATE enrollment SET scope = '' WHERE id = 1`); err != nil {
+			_ = rawDB.Close()
+			t.Fatal(err)
+		}
+		_ = rawDB.Close()
+
+		var out, errOut bytes.Buffer
+		if rErr := run([]string{"recover", "--state", statePath, "--control", srv.URL}, &out, &errOut); rErr == nil {
+			t.Fatal("expected recover to fail closed on unscoped enrollment")
+		}
+		att, err := cutover.Attest(ctx, cutover.AttestOptions{StatePath: statePath, DrainID: drainID, ExpectedControlURL: srv.URL})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if att.Passed || att.Counts.UnacknowledgedReleases != 1 || att.Counts.LocalWorktreeLocks != 1 {
+			t.Fatalf("expected unscoped recover to preserve pending release & lock rows, got att=%+v", att)
 		}
 	})
 }

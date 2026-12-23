@@ -378,6 +378,12 @@ func runRecover(ctx context.Context, args []string, stdout io.Writer) error {
 
 	// Always run local stopped run-env cleanup and worktree-release replay even
 	// when generic outbox replay returns an error.
+	// Verify enrollment scope non-destructively first so recover never silently
+	// deletes pending worktree_releases / local_worktree_locks on an unscoped or
+	// mismatched enrollment row.
+	if scopeErr := store.VerifyAndBindEnrollmentScope(ctx, enrollment.Scope()); scopeErr != nil {
+		return errors.Join(outboxErr, writeErr, scopeErr)
+	}
 	runtime, runtimeErr := openRuntimeAt(ctx, loaded.StatePath)
 	if runtimeErr != nil {
 		return errors.Join(outboxErr, writeErr, runtimeErr)

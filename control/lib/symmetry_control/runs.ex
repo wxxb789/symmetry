@@ -433,7 +433,7 @@ defmodule SymmetryControl.Runs do
                 ]
               )
 
-              WriterLock.clear_on_stop_proof!(claim, from_run_uuid)
+              WriterLock.clear_on_stop_proof!(claim, from_run_uuid, handoff.from_fence, body["stop_proof"])
 
               Enum.each(room_ids, &StateVersion.bump!/1)
 

@@ -321,7 +321,16 @@ defmodule SymmetryControl.Workrooms.SwitchesTest do
     claim_with_run2 = WriterLock.fetch(ctx.instance.id, ctx.worktree)
     assert claim_with_run2.owner_run_id == run2.run_id
 
-    assert {:error, :worktree_claim_conflict} = Worktrees.release(wire_release, ctx.instance_credential)
+    # Exact historical authenticated replay succeeds idempotently without writing or disturbing successor.
+    assert {:ok, replay_under_run2} = Worktrees.release(wire_release, ctx.instance_credential)
+    assert replay_under_run2.outcome == "released"
+    assert replay_under_run2.lock_version == claim_with_run2.lock_version
+    assert WriterLock.fetch(ctx.instance.id, ctx.worktree) == claim_with_run2
+
+    # Mismatched replay while successor holds the claim still fails closed without touching successor.
+    assert {:error, :worktree_claim_conflict} =
+             Worktrees.release(Map.put(wire_release, "runtime_epoch", 1), ctx.instance_credential)
+
     assert WriterLock.fetch(ctx.instance.id, ctx.worktree) == claim_with_run2
 
     run2_release = %{
@@ -355,6 +364,13 @@ defmodule SymmetryControl.Workrooms.SwitchesTest do
     bare_before = WriterLock.fetch(ctx.instance.id, ctx.worktree)
     assert {:error, :worktree_claim_conflict} = Worktrees.release(run2_release, ctx.instance_credential)
     assert WriterLock.fetch(ctx.instance.id, ctx.worktree) == bare_before
+
+    # Release against a registered worktree with no claim row fails closed (409 conflict, never 200).
+    unclaimed_wt = worktree(ctx.instance, %{local_worktree_id: "wt-never-claimed"})
+    assert WriterLock.fetch(ctx.instance.id, unclaimed_wt) == nil
+
+    assert {:error, :worktree_claim_conflict} =
+             Worktrees.release(Map.put(run2_release, "local_worktree_id", "wt-never-claimed"), ctx.instance_credential)
   end
 
   defp completion_body(switch_id, worktree_id, from_run_id, target) do

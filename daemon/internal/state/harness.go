@@ -348,6 +348,41 @@ func (s *Store) AdoptEnrollmentScope(ctx context.Context, scope string) error {
 	return nil
 }
 
+// VerifyAndBindEnrollmentScope non-destructively checks that the persisted
+// enrollment row already carries the exact active `scope` and pins it on this
+// Store handle without deleting any local worktree_releases or lock rows.
+// Empty or mismatched stored scopes fail closed with ErrEnrollmentScopeMismatch.
+func (s *Store) VerifyAndBindEnrollmentScope(ctx context.Context, scope string) error {
+	if scope == "" {
+		return errors.New("enrollment scope is required")
+	}
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+
+	tx, err := s.writeDB.BeginTx(ctx, nil)
+	if err != nil {
+		return classify(err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var stored, instanceID, controlURL string
+	err = tx.QueryRowContext(ctx, `SELECT scope, instance_id, control_url FROM enrollment WHERE id = 1`).
+		Scan(&stored, &instanceID, &controlURL)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrEnrollmentScopeMismatch
+	}
+	if err != nil {
+		return fmt.Errorf("read enrollment scope: %w", classify(err))
+	}
+	if stored == "" || stored != scope || EnrollmentScope(controlURL, instanceID) != scope {
+		return ErrEnrollmentScopeMismatch
+	}
+	if err := tx.Commit(); err != nil {
+		return classify(err)
+	}
+	s.boundScope = scope
+	return nil
+}
 // verifyEnrollmentScopeTx atomically checks inside a SQLite transaction that
 // the active enrollment row still matches this store's pinned scope.
 func (s *Store) verifyEnrollmentScopeTx(ctx context.Context, tx *sql.Tx) error {

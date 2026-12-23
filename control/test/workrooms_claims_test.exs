@@ -148,7 +148,9 @@ defmodule SymmetryControl.Workrooms.ClaimsTest do
                runtime_epoch: 0
              })
 
-    assert {:error, :worktree_claim_not_owned} =
+    claim_with_run2 = WriterLock.fetch(ctx.instance.id, ctx.worktree)
+
+    assert {:ok, replay_under_successor} =
              WriterLock.release!(ctx.worktree, instance_credential(ctx.instance), %{
                run_id: run1.run_id,
                claim_id: run1.claim_id,
@@ -157,7 +159,20 @@ defmodule SymmetryControl.Workrooms.ClaimsTest do
                stop_proof: proof
              })
 
-    assert WriterLock.fetch(ctx.instance.id, ctx.worktree).owner_run_id == run2.run_id
+    assert replay_under_successor.replayed
+    assert replay_under_successor.lock_version == claim_with_run2.lock_version
+    assert WriterLock.fetch(ctx.instance.id, ctx.worktree) == claim_with_run2
+
+    assert {:error, :worktree_claim_not_owned} =
+             WriterLock.release!(ctx.worktree, instance_credential(ctx.instance), %{
+               run_id: run1.run_id,
+               claim_id: run1.claim_id,
+               generation: 1,
+               runtime_epoch: 1,
+               stop_proof: proof
+             })
+
+    assert WriterLock.fetch(ctx.instance.id, ctx.worktree) == claim_with_run2
   end
 
   test "release without runtime_epoch fails closed instead of matching an epoch-0 claim", ctx do

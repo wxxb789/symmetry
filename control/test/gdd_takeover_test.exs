@@ -715,7 +715,107 @@ defmodule SymmetryControl.Gdd.TakeoverTest do
     assert resumed.mode_generation == 3
   end
 
-  test "no-worktree task preserves pausing barrier until terminal settlement", ctx do
+  test "pause during switch stop_proven window does not strand pausing barrier", ctx do
+    writer = stage_run(ctx, "gdd_stage", "implement", "writer", @subject)
+    claim(ctx.instance, ctx.worktree_id, writer)
+
+    assert {:ok, initiated} =
+             SymmetryControl.Workrooms.Switches.initiate(ctx.task, user_credential(ctx.alice), %{
+               from_run_id: writer.run_id,
+               to_agent_profile: "claude_code",
+               expected_driver_revision: 1
+             })
+
+    stop_proof = %{
+      "wait_stopped" => true,
+      "os_mechanism" => "windows_job_object",
+      "launch_id" => "launch-" <> writer.run_id,
+      "receipt_id" => "rcpt-" <> writer.run_id,
+      "owner_session_id" => "session-" <> writer.run_id,
+      "claim_id" => writer.claim_id,
+      "generation" => 1,
+      "runtime_epoch" => 0
+    }
+
+    assert {:ok, {:accepted, _}} =
+             Runs.record_stop_proof(
+               initiated.switch_id,
+               %{
+                 "schema_version" => "symmetry.v2.switch_receipt",
+                 "switch_id" => initiated.switch_id,
+                 "worktree_id" => ctx.worktree_id,
+                 "from_run_id" => writer.run_id,
+                 "stop_proof" => stop_proof,
+                 "fidelity" => %{"converted" => false, "installed" => false, "loaded" => false, "losses" => []}
+               },
+               Credential.instance(ctx.instance, ctx.alice)
+             )
+
+    # Pause in the stop_proven window (after record_stop_proof, before switch completion).
+    assert {:ok, pause_rcpt} =
+             Driver.pause_take_over(ctx.task, user_credential(ctx.bob), %{
+               expected_driver_revision: 1,
+               expected_mode_generation: 1
+             })
+
+    refute pause_rcpt.pausing
+
+    assert Repo.one!(
+             from(t in "tasks", where: t.id == type(^ctx.task, :binary_id), select: t.pausing_until_stop_of_run_id)
+           ) == nil
+
+    assert {:ok, _} =
+             SymmetryControl.Workrooms.Switches.complete(
+               initiated.switch_id,
+               Credential.instance(ctx.instance, ctx.alice),
+               %{
+                 "schema_version" => "symmetry.v2.switch_completion",
+                 "switch_id" => initiated.switch_id,
+                 "worktree_id" => ctx.worktree_id,
+                 "from_run_id" => writer.run_id,
+                 "outcome" => "completed",
+                 "stop_proof" => stop_proof,
+                 "fidelity" => %{
+                   "converted" => false,
+                   "installed" => false,
+                   "loaded" => false,
+                   "resumed" => nil,
+                   "seeded_target_session_id" => "seed-stop-proven",
+                   "losses" => %{
+                     "encrypted_thinking_stripped" => 0,
+                     "role_flattened" => 0,
+                     "aborted_partial_tool" => 0,
+                     "truncated_tool_output" => 0,
+                     "fallback_constructed_context" => 1
+                   }
+                 }
+               }
+             )
+
+    assert {:ok, {:accepted, _}} =
+             Runs.settle_terminal(
+               writer.run_id,
+               Ecto.UUID.generate(),
+               %{
+                 "claim_id" => writer.claim_id,
+                 "generation" => 1,
+                 "runtime_epoch" => 0,
+                 "state" => "stopped",
+                 "outcome" => %{"exit_code" => 0}
+               },
+               Credential.instance(ctx.instance, ctx.alice)
+             )
+
+    assert {:ok, resumed} =
+             Gdd.resume_gdd(ctx.task, user_credential(ctx.bob), %{
+               expected_driver_revision: 2,
+               expected_mode_generation: 2
+             })
+
+    assert resumed.mode_generation == 3
+  end
+
+  test "no-worktree task preserves pausing barrier when writer is active", ctx do
     no_wt_task = task(ctx.project, ctx.alice, %{execution_mode: "gdd", mode_generation: 1})
 
     Repo.update_all(
