@@ -20,6 +20,7 @@ defmodule SymmetryControl.Workrooms.Driver do
   alias SymmetryControl.Workrooms.EventLog
   alias SymmetryControl.Workrooms.RoomAccess
   alias SymmetryControl.Workrooms.StateVersion
+  alias SymmetryControl.Worktrees.WriterLock
 
   @spec take_driver(String.t(), Credential.t(), map()) :: {:ok, map()} | {:error, term()}
   def take_driver(task_id, credential, attrs) do
@@ -126,7 +127,8 @@ defmodule SymmetryControl.Workrooms.Driver do
           "pause_take_over",
           cmd_attrs,
           fn ctx -> authorize_task_member!(ctx.task, credential) end,
-          fn ctx -> apply_pause_take_over(ctx.task, ctx.room, credential, expected_driver, expected_mode) end
+          fn ctx -> apply_pause_take_over(ctx.task, ctx.room, credential, expected_driver, expected_mode) end,
+          lock_worktree_scope: true
         )
         |> case do
           {:ok, stored} -> {:ok, detail(stored)}
@@ -172,7 +174,13 @@ defmodule SymmetryControl.Workrooms.Driver do
             )
           )
 
-        pausing_run_id = List.first(run_ids)
+        active_writer_run_ids = Enum.map(run_ids, &UUID.string/1)
+
+        pausing_run_id =
+          case WriterLock.pausing_run_id_for_worktree!(task.host_instance_id, task.worktree_id, active_writer_run_ids) do
+            nil -> nil
+            id -> Ecto.UUID.dump!(id)
+          end
         next_mode = task.mode_generation + 1
         next_revision = task.driver_revision + 1
 

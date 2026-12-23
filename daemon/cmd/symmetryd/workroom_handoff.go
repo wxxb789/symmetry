@@ -335,11 +335,13 @@ func runWorkroomSwitch(ctx context.Context, args []string, stdout io.Writer) err
 		return err
 	}
 
-	if _, err := rt.client.SubmitReceipt(ctx, rt.token, "stop_proof", *switchID, stopPayload); err == nil {
-		_ = rt.store.AckOutbox(ctx, stopOutboxID)
-	} else {
+	if _, err := rt.client.SubmitReceipt(ctx, rt.token, "stop_proof", *switchID, stopPayload); err != nil {
 		return fmt.Errorf("submit stop proof (journaled for replay): %w", err)
 	}
+	if err := acknowledgeSwitchStopProofRelease(ctx, rt.store, rt.enrollment.Scope(), identity.WorktreeID, *fromRunID, result.StopProof); err != nil {
+		return fmt.Errorf("acknowledge local worktree release after switch stop proof: %w", err)
+	}
+	_ = rt.store.AckOutbox(ctx, stopOutboxID)
 
 	ack, err := rt.client.SubmitSwitchCompletion(ctx, rt.token, *switchID, completionBody)
 	if err != nil {
@@ -416,6 +418,74 @@ func runWorkroomSwitch(ctx context.Context, args []string, stdout io.Writer) err
 		"seed_path":       result.SeedPath,
 		"replayed":        ack.Replayed,
 	})
+}
+
+// acknowledgeSwitchStopProofRelease acknowledges the exact local `worktree_releases`
+// row (and clears only the matching `local_worktree_locks` row + stopped run-env dir)
+// ONLY AFTER Control durably accepted the matching switch stop-proof or completion.
+// Missing local release rows are ignored so a switch without a local release record
+// (or an already-acknowledged replay) stays idempotent.
+func acknowledgeSwitchStopProofRelease(
+	ctx context.Context,
+	store *state.Store,
+	enrollmentScope string,
+	localWorktreeID string,
+	fromRunID string,
+	proof agentswitch.StopProof,
+) error {
+	if store == nil || localWorktreeID == "" || fromRunID == "" || proof.LaunchID == "" || proof.ReceiptID == "" ||
+		proof.OwnerSessionID == "" || proof.ClaimID == "" || proof.Generation <= 0 || proof.RuntimeEpoch == nil {
+		return nil
+	}
+	release, err := store.WorktreeReleaseFor(ctx, localWorktreeID, fromRunID)
+	if err != nil {
+		return err
+	}
+	if release == nil || release.LaunchID != proof.LaunchID || release.ReceiptID != proof.ReceiptID ||
+		release.OwnerSessionID != proof.OwnerSessionID || release.ClaimID != proof.ClaimID ||
+		release.Generation != proof.Generation || release.RuntimeEpoch != *proof.RuntimeEpoch {
+		return nil
+	}
+	if enrollmentScope != "" {
+		if err := purgeStaleLaunchRunEnv(enrollmentScope, release.OwnerRunID, release.LaunchID); err != nil {
+			return fmt.Errorf("purge stopped launch run-env for run %s launch %s: %w", release.OwnerRunID, release.LaunchID, err)
+		}
+	}
+	if err := store.AcknowledgeWorktreeRelease(ctx, localWorktreeID, fromRunID, release.LaunchID, release.ReceiptID, utcNow()); err != nil {
+		if errors.Is(err, state.ErrWorktreeReleaseNotProven) {
+			return nil
+		}
+		return err
+	}
+	return nil
+}
+
+// settleSwitchStopProofReleaseForRunner reconciles the matching local `worktree_releases`
+// row during `symmetryd recover` once Control durably accepts a replayed `stop_proof` or
+// `switch_completion` outbox receipt.
+func settleSwitchStopProofReleaseForRunner(rt *daemonRuntime) replay.ReceiptAcceptedHook {
+	return func(ctx context.Context, kind, switchID string, body []byte) error {
+		if kind != replay.StopProofKindPrefix && kind != replay.SwitchCompletionKindPrefix {
+			return nil
+		}
+		var envelope struct {
+			FromRunID string                `json:"from_run_id"`
+			StopProof agentswitch.StopProof `json:"stop_proof"`
+		}
+		if err := json.Unmarshal(body, &envelope); err != nil || envelope.FromRunID == "" {
+			return nil
+		}
+		attempt, err := rt.store.SwitchSeedAttempt(ctx, switchID)
+		if err != nil || attempt == nil || attempt.LocalWorktreeID == "" {
+			return err
+		}
+		// VerifyAndBindEnrollmentScope checks the active scope non-destructively so
+		// recover fails closed on empty/mismatched scopes instead of deleting pending rows.
+		if err := rt.store.VerifyAndBindEnrollmentScope(ctx, rt.enrollment.Scope()); err != nil {
+			return err
+		}
+		return acknowledgeSwitchStopProofRelease(ctx, rt.store, rt.enrollment.Scope(), attempt.LocalWorktreeID, envelope.FromRunID, envelope.StopProof)
+	}
 }
 
 func runWorkroomStageRelay(ctx context.Context, args []string, stdout io.Writer) error {

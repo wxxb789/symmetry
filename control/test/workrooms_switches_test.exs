@@ -9,6 +9,7 @@ defmodule SymmetryControl.Workrooms.SwitchesTest do
   alias SymmetryControl.Runs
   alias SymmetryControl.Workrooms.Approvals
   alias SymmetryControl.Workrooms.Switches
+  alias SymmetryControl.Worktrees
   alias SymmetryControl.Worktrees.WriterLock
 
   @proof %{"wait_stopped" => true, "os_mechanism" => "windows_job_object"}
@@ -236,6 +237,178 @@ defmodule SymmetryControl.Workrooms.SwitchesTest do
       |> put_in(["stop_proof", "os_mechanism"], "systemd_scope")
 
     assert {:error, :stop_proof_mismatch} = Switches.complete(initiated.switch_id, ctx.instance_credential, body)
+  end
+
+  test "old-writer wire release replays idempotently after switch completion without extra write or disturbing successor, while mismatches and bare rows fail closed",
+       ctx do
+    local_wt =
+      Repo.one!(from(w in "worktrees", where: w.id == type(^ctx.worktree, :binary_id), select: w.local_worktree_id))
+
+    {:ok, initiated} =
+      Switches.initiate(ctx.task, user_credential(ctx.user), %{
+        from_run_id: ctx.run.run_id,
+        to_agent_profile: "claude_code",
+        expected_driver_revision: 1
+      })
+
+    stop_body = %{
+      "schema_version" => "symmetry.v2.switch_receipt",
+      "switch_id" => initiated.switch_id,
+      "worktree_id" => ctx.worktree,
+      "from_run_id" => ctx.run.run_id,
+      "stop_proof" => fenced_proof(ctx.run),
+      "fidelity" => %{"converted" => true, "installed" => false, "loaded" => false, "losses" => []}
+    }
+
+    assert {:ok, {:accepted, _}} = Runs.record_stop_proof(initiated.switch_id, stop_body, ctx.instance_credential)
+
+    comp_body =
+      initiated.switch_id
+      |> completion_body(ctx.worktree, ctx.run.run_id, "claude_code")
+      |> Map.put("stop_proof", fenced_proof(ctx.run))
+
+    assert {:ok, %{state: "completed"}} = Switches.complete(initiated.switch_id, ctx.instance_credential, comp_body)
+
+    claim_after_switch = WriterLock.fetch(ctx.instance.id, ctx.worktree)
+    assert claim_after_switch.owner_run_id == nil
+    assert claim_after_switch.active_switch_id == nil
+    assert claim_after_switch.last_stop_proof["run_id"] == ctx.run.run_id
+    assert claim_after_switch.last_stop_proof["fence"]["claim_id"] == ctx.run.claim_id
+
+    assert claim_after_switch.last_stop_proof["stop_proof"] == %{
+             "wait_stopped" => true,
+             "os_mechanism" => "windows_job_object",
+             "launch_id" => "launch-" <> ctx.run.run_id,
+             "receipt_id" => "rcpt-" <> ctx.run.run_id
+           }
+
+    # Exact old-writer wire release replay succeeds idempotently without bumping lock_version.
+    wire_release = %{
+      "local_worktree_id" => local_wt,
+      "owner_run_id" => ctx.run.run_id,
+      "owner_session_id" => "session-" <> ctx.run.run_id,
+      "claim_id" => ctx.run.claim_id,
+      "generation" => 1,
+      "runtime_epoch" => 0,
+      "launch_id" => "launch-" <> ctx.run.run_id,
+      "stop_proof" => %{
+        "wait_stopped" => true,
+        "os_mechanism" => "windows_job_object",
+        "launch_id" => "launch-" <> ctx.run.run_id,
+        "receipt_id" => "rcpt-" <> ctx.run.run_id
+      }
+    }
+
+    assert {:ok, ack} = Worktrees.release(wire_release, ctx.instance_credential)
+    assert ack.state == "unclaimed"
+    assert ack.outcome == "released"
+    assert ack.lock_version == claim_after_switch.lock_version
+    assert WriterLock.fetch(ctx.instance.id, ctx.worktree) == claim_after_switch
+
+    # Mismatched fence or proof fields remain rejected.
+    assert {:error, :worktree_claim_conflict} =
+             Worktrees.release(Map.put(wire_release, "runtime_epoch", 1), ctx.instance_credential)
+
+    assert {:error, :worktree_claim_conflict} =
+             Worktrees.release(put_in(wire_release, ["stop_proof", "receipt_id"], "rcpt-other"), ctx.instance_credential)
+
+    assert {:error, :worktree_claim_conflict} =
+             Worktrees.release(Map.put(wire_release, "owner_session_id", "session-other"), ctx.instance_credential)
+
+    # Successor writer acquires, old-writer replay cannot disturb successor, successor releases cleanly.
+    run2 = run(ctx.instance, ctx.user, ctx.room, %{target_agent_profile: "claude_code", task_id: ctx.task})
+    claim(ctx.instance, ctx.worktree, run2)
+    claim_with_run2 = WriterLock.fetch(ctx.instance.id, ctx.worktree)
+    assert claim_with_run2.owner_run_id == run2.run_id
+
+    # Exact historical authenticated replay succeeds idempotently without writing or disturbing successor.
+    assert {:ok, replay_under_run2} = Worktrees.release(wire_release, ctx.instance_credential)
+    assert replay_under_run2.outcome == "released"
+    assert replay_under_run2.lock_version == claim_with_run2.lock_version
+    assert WriterLock.fetch(ctx.instance.id, ctx.worktree) == claim_with_run2
+
+    # Mismatched replay while successor holds the claim still fails closed without touching successor.
+    assert {:error, :worktree_claim_conflict} =
+             Worktrees.release(Map.put(wire_release, "runtime_epoch", 1), ctx.instance_credential)
+
+    assert {:error, :worktree_claim_conflict} =
+             Worktrees.release(put_in(wire_release, ["stop_proof", "receipt_id"], "rcpt-other"), ctx.instance_credential)
+
+    assert {:error, :worktree_claim_conflict} =
+             Worktrees.release(Map.put(wire_release, "owner_session_id", "session-other"), ctx.instance_credential)
+
+    assert WriterLock.fetch(ctx.instance.id, ctx.worktree) == claim_with_run2
+
+    run2_release = %{
+      "local_worktree_id" => local_wt,
+      "owner_run_id" => run2.run_id,
+      "owner_session_id" => "session-" <> run2.run_id,
+      "claim_id" => run2.claim_id,
+      "generation" => 1,
+      "runtime_epoch" => 0,
+      "launch_id" => "launch-" <> run2.run_id,
+      "stop_proof" => %{
+        "wait_stopped" => true,
+        "os_mechanism" => "windows_job_object",
+        "launch_id" => "launch-" <> run2.run_id,
+        "receipt_id" => "rcpt-" <> run2.run_id
+      }
+    }
+
+    assert {:ok, run2_ack} = Worktrees.release(run2_release, ctx.instance_credential)
+    assert run2_ack.state == "unclaimed"
+    assert WriterLock.fetch(ctx.instance.id, ctx.worktree).owner_run_id == nil
+
+    # Even after successor run2 overwrites `last_stop_proof`, run1's exact authenticated
+    # replay reconciles against the durable completed `agent_switch_handoffs` record without
+    # writing or disturbing the claim, while mismatched run1 proofs remain rejected.
+    claim_after_run2 = WriterLock.fetch(ctx.instance.id, ctx.worktree)
+    assert {:ok, reconciled_after_run2} = Worktrees.release(wire_release, ctx.instance_credential)
+    assert reconciled_after_run2.outcome == "released"
+    assert reconciled_after_run2.lock_version == claim_after_run2.lock_version
+    assert WriterLock.fetch(ctx.instance.id, ctx.worktree) == claim_after_run2
+
+    assert {:error, :worktree_claim_conflict} =
+             Worktrees.release(put_in(wire_release, ["stop_proof", "receipt_id"], "rcpt-wrong"), ctx.instance_credential)
+
+    # Legacy pre-upgrade completed switch: `worktree_claims.last_stop_proof` holds a legacy
+    # bare 8-field switch proof, while `agent_switch_handoffs` holds the verified completed
+    # handoff (`from_run_id`, `from_fence`, `stop_proof`). Exact old-writer wire release
+    # reconciles idempotently against the durable handoff (never via bare `last_stop_proof`).
+    Repo.update_all(
+      from(c in "worktree_claims",
+        where: c.instance_id == type(^ctx.instance.id, :binary_id) and c.worktree_id == type(^ctx.worktree, :binary_id)
+      ),
+      set: [last_stop_proof: fenced_proof(ctx.run)]
+    )
+
+    legacy_switch_claim = WriterLock.fetch(ctx.instance.id, ctx.worktree)
+    assert {:ok, legacy_reconciled} = Worktrees.release(wire_release, ctx.instance_credential)
+    assert legacy_reconciled.outcome == "released"
+    assert legacy_reconciled.lock_version == legacy_switch_claim.lock_version
+    assert WriterLock.fetch(ctx.instance.id, ctx.worktree) == legacy_switch_claim
+
+    assert {:error, :worktree_claim_conflict} =
+             Worktrees.release(Map.put(wire_release, "runtime_epoch", 1), ctx.instance_credential)
+
+    # A pre-existing legacy bare last_stop_proof row fails closed (no bare-proof fallback).
+    Repo.update_all(
+      from(c in "worktree_claims",
+        where: c.instance_id == type(^ctx.instance.id, :binary_id) and c.worktree_id == type(^ctx.worktree, :binary_id)
+      ),
+      set: [last_stop_proof: run2_release["stop_proof"]]
+    )
+
+    bare_before = WriterLock.fetch(ctx.instance.id, ctx.worktree)
+    assert {:error, :worktree_claim_conflict} = Worktrees.release(run2_release, ctx.instance_credential)
+    assert WriterLock.fetch(ctx.instance.id, ctx.worktree) == bare_before
+
+    # Release against a registered worktree with no claim row fails closed (409 conflict, never 200).
+    unclaimed_wt = worktree(ctx.instance, %{local_worktree_id: "wt-never-claimed"})
+    assert WriterLock.fetch(ctx.instance.id, unclaimed_wt) == nil
+
+    assert {:error, :worktree_claim_conflict} =
+             Worktrees.release(Map.put(run2_release, "local_worktree_id", "wt-never-claimed"), ctx.instance_credential)
   end
 
   defp completion_body(switch_id, worktree_id, from_run_id, target) do

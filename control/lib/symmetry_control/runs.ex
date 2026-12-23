@@ -31,8 +31,10 @@ defmodule SymmetryControl.Runs do
   @type receipt_error ::
           :receipt_not_found
           | :unauthorized
+          | :credential_revoked
           | :idempotency_conflict
           | :invalid_receipt
+          | :unproven_stop
           | :ownership_lost
 
   @type settlement_error ::
@@ -322,7 +324,7 @@ defmodule SymmetryControl.Runs do
   """
   @spec record_stop_proof(String.t(), map(), Credential.t()) ::
           {:ok, {:accepted | :replayed, map()}} | {:error, receipt_error()}
-  def record_stop_proof(switch_id, body, %Credential{kind: :instance_token, instance_id: instance_id}) do
+  def record_stop_proof(switch_id, body, %Credential{kind: :instance_token, instance_id: instance_id} = credential) do
     with {:ok, switch_uuid} <- Ecto.UUID.cast(switch_id),
          {:ok, from_run_uuid} <- Ecto.UUID.cast(body["from_run_id"] || ""),
          {:ok, worktree_uuid} <- Ecto.UUID.cast(body["worktree_id"] || ""),
@@ -352,6 +354,7 @@ defmodule SymmetryControl.Runs do
             )
 
           claim = WriterLock.lock!(instance_id, worktree_uuid)
+          Fence.verify_instance_active!(credential)
 
           handoff =
             Repo.one(
@@ -412,6 +415,9 @@ defmodule SymmetryControl.Runs do
             handoff.state != "pending" ->
               Repo.rollback(:ownership_lost)
 
+            not WriterLock.valid_stop_proof?(body["stop_proof"]) ->
+              Repo.rollback(:unproven_stop)
+
             true ->
               authorize_active_switch_claim!(claim, handoff, switch_uuid, from_run_uuid, body["stop_proof"])
 
@@ -427,7 +433,7 @@ defmodule SymmetryControl.Runs do
                 ]
               )
 
-              WriterLock.clear_on_stop_proof!(claim, from_run_uuid)
+              WriterLock.clear_on_stop_proof!(claim, from_run_uuid, handoff.from_fence, body["stop_proof"])
 
               Enum.each(room_ids, &StateVersion.bump!/1)
 
