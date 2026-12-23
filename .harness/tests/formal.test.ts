@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { test } from "bun:test";
@@ -368,7 +369,12 @@ test("TLC verdict classifier and clock mappers enforce fail-closed outcome matri
 });
 
 test("runTlcSafety enforces one shared monotonic deadline across quint verify and direct TLC", async () => {
-  const baseContext = makeContext(ROOT);
+  const fakeQuintHome = mkdtempSync(path.join(tmpdir(), "symmetry-quint-home-"));
+  try {
+  const fakeJarDir = path.join(fakeQuintHome, "apalache-dist-0.62.4", "apalache", "lib");
+  mkdirSync(fakeJarDir, { recursive: true });
+  writeFileSync(path.join(fakeJarDir, "apalache.jar"), "");
+  const baseContext = makeContext(ROOT, { env: { QUINT_HOME: fakeQuintHome } });
   const verifyOk = [
     "No error has been found",
     "10 states generated, 5 distinct states found",
@@ -451,4 +457,7 @@ test("runTlcSafety enforces one shared monotonic deadline across quint verify an
   assert.equal(withinResult.tlcWallMs, 330_000);
   assert.equal(withinResult.wallMs, 685_000);
   assert.equal(within.calls.map((entry) => entry.phase).join(","), "verify,compile,tlc");
+  } finally {
+    rmSync(fakeQuintHome, { recursive: true, force: true });
+  }
 });
