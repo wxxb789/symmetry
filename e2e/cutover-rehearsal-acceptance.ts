@@ -165,8 +165,11 @@ export function buildRehearsalRunReceipt(input: {
   };
 }
 
-export function readDockerfileForFallback(dockerfilePath: string, srcLabel: string): string {
-  return stripPortalStageForApiOnlyFallback(readFileSync(dockerfilePath, "utf8"), srcLabel);
+export function formatNonAcceptanceWarning(assessment: RehearsalAcceptanceAssessment): string {
+  return (
+    `WARNING: running in NON-ACCEPTANCE mode (reasons=[${assessment.nonAcceptanceReasons.join(",")}] ` +
+    `fallback_images=[${assessment.fallbackImages.join(",")}]); NOT candidate acceptance`
+  );
 }
 
 export async function runControlImageBuildWithGuard(input: {
@@ -214,7 +217,10 @@ export async function runControlImageBuildWithGuard(input: {
     input.tempRoot,
     `control-rehearsal-${input.tag.replace(/[^a-zA-Z0-9_-]/g, "_")}.Dockerfile`,
   );
-  const stripped = readDockerfileForFallback(path.join(input.srcDir, "docker", "control.Dockerfile"), input.srcDir);
+  const stripped = stripPortalStageForApiOnlyFallback(
+    readFileSync(path.join(input.srcDir, "docker", "control.Dockerfile"), "utf8"),
+    input.srcDir,
+  );
   writeFileSync(rehearsalDockerfile, stripped);
   input.logStep(
     `WARNING: ${REHEARSAL_ALLOW_API_ONLY_FALLBACK_ENV}=1 opted in; retrying ${input.tag} build without browser portal stage (NON-ACCEPTANCE api-only-fallback image)`,

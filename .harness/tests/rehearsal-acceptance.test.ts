@@ -9,6 +9,7 @@ import {
   REHEARSAL_NON_ACCEPTANCE_EXIT_CODE,
   assessRehearsalAcceptance,
   buildRehearsalRunReceipt,
+  formatNonAcceptanceWarning,
   formatRehearsalVerdictBanner,
   isApiOnlyFallbackOptedIn,
   runControlImageBuildWithGuard,
@@ -149,8 +150,10 @@ test("rehearsal acceptance assessment and verdict banner matrix never label fall
       assert.match(banner, /^PASS in 1234ms — canonical_control_images=all /);
       assert.equal(receipt.verdict, "PASS");
     } else {
+      const warning = formatNonAcceptanceWarning(assessment);
+      const fullNonAcceptanceLog = `${warning}\n${banner}`;
       assert.match(banner, /^NON-ACCEPTANCE \([^)]+\) in 1234ms — NOT CANDIDATE ACCEPTANCE;/);
-      assert.doesNotMatch(banner, /\bPASS\b/);
+      assert.doesNotMatch(fullNonAcceptanceLog, /\bPASS\b/);
       assert.equal(receipt.verdict, "NON-ACCEPTANCE");
     }
   }

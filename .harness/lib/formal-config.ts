@@ -76,6 +76,7 @@ export interface FixtureCase {
   id: string;
   kind: string;
   expectedReason: string;
+  expectedMessageCode?: number;
   spec?: string;
   invariant?: string;
   invariants?: string[];
@@ -213,6 +214,9 @@ export function loadFixtureConfig(root: string): FixtureConfig {
     };
     if (typeof item.spec === "string") fixtureCase.spec = item.spec;
     if (typeof item.invariant === "string") fixtureCase.invariant = item.invariant;
+    if (typeof item.expectedMessageCode === "number" && Number.isInteger(item.expectedMessageCode)) {
+      fixtureCase.expectedMessageCode = item.expectedMessageCode;
+    }
     if (typeof item.anchor === "string") fixtureCase.anchor = item.anchor;
     if (typeof item.find === "string") fixtureCase.find = item.find;
     if (typeof item.replace === "string") fixtureCase.replace = item.replace;

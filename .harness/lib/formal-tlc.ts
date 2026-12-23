@@ -32,7 +32,6 @@ export interface TlcVerdict {
   statesLeftOnQueue: number | null;
   depth: number;
   counterexampleDepth: number;
-  tlcSeconds: number;
   tlcDurationMs: number;
   framed: boolean;
 }
@@ -47,7 +46,7 @@ export interface TlcProcessInput {
 export interface TlcExpectedViolation {
   kind: "invariant_violation" | "property_violation";
   name: string;
-  messageCode?: number;
+  messageCode: number;
 }
 
 // Pinned TLC2 (Apalache 0.62.4 / tla2tools) exit codes from tlc2.output.EC$ExitStatus.
@@ -120,17 +119,19 @@ const TLC_VIOLATION_TRACE_COMPANIONS = new Set<number>([
   EC_TLC_COUNTER_EXAMPLE,
 ]);
 
-// Match genuine JVM OOM diagnostics (not arbitrary quoted spec state values inside framed trace states).
+// Match genuine JVM / HotSpot OOM diagnostics (not arbitrary quoted spec state values inside framed trace states).
 const JVM_OOM_LINE_PATTERN =
-  /^(?:Exception in thread "[^"]*"\s+|Caused by:\s+|#\s+)?(?:java\.lang\.OutOfMemoryError(?::[^\r\n]*)?|Terminating due to java\.lang\.OutOfMemoryError|Error occurred during initialization of VM.*(?:Could not reserve enough space|OutOfMemoryError)|Could not reserve enough space for .*heap|.*:\s*java\.lang\.OutOfMemoryError\b.*|.*Java heap space\s*$|.*GC overhead limit exceeded\s*$|.*unable to create native thread.*)/m;
+  /^(?:Exception in thread "[^"]*"\s+|Caused by:\s+|#\s+)?(?:java\.lang\.OutOfMemoryError(?::[^\r\n]*)?|Terminating due to java\.lang\.OutOfMemoryError|Native memory allocation \([^)]+\) failed to map .*|Error occurred during initialization of VM.*(?:Could not reserve enough space|OutOfMemoryError)|Could not reserve enough space for .*heap|.*:\s*java\.lang\.OutOfMemoryError\b.*|.*Java heap space\s*$|.*GC overhead limit exceeded\s*$|.*unable to create native thread.*)/m;
 
 function firstLine(value: string): string {
   const line = value.split(/\r?\n/).find((entry) => entry.trim().length > 0) ?? "";
   return line.trim();
 }
 
-function parseCount(value: string): number {
-  return Number(value.replaceAll(",", ""));
+function parseStrictCount(value: string): number | null {
+  if (!/^\d{1,3}(?:,\d{3})*$|^\d+$/.test(value)) return null;
+  const parsed = Number(value.replaceAll(",", ""));
+  return Number.isSafeInteger(parsed) && parsed >= 0 ? parsed : null;
 }
 
 export function extractTlaModule(stdout: string): { name: string; code: string } | null {
@@ -232,16 +233,30 @@ export function mapClockReachVerdict(
     matchesExpectedTlcViolation(verdict, {
       kind: "invariant_violation",
       name: "ClockScheduleNotReached",
+      messageCode: EC_TLC_INVARIANT_VIOLATED_BEHAVIOR,
     })
   ) {
-    if (verdict.violatedAtInit || verdict.counterexampleDepth < expectedDepth) {
+    if (verdict.counterexampleDepth < expectedDepth) {
       return {
         ok: false,
         reason: "clock_schedule_mismatch",
-        detail: `${specRel}: reached MaxClock without traversing 0->${declaredTicks.join("->")} (depth=${String(verdict.counterexampleDepth)} initViolation=${String(verdict.violatedAtInit)})`,
+        detail: `${specRel}: reached MaxClock without traversing 0->${declaredTicks.join("->")} (depth=${String(verdict.counterexampleDepth)})`,
       };
     }
     return { ok: true, reason: "", detail: "" };
+  }
+  if (
+    matchesExpectedTlcViolation(verdict, {
+      kind: "invariant_violation",
+      name: "ClockScheduleNotReached",
+      messageCode: EC_TLC_INVARIANT_VIOLATED_INITIAL,
+    })
+  ) {
+    return {
+      ok: false,
+      reason: "clock_schedule_mismatch",
+      detail: `${specRel}: reached MaxClock in initial state without traversing 0->${declaredTicks.join("->")}`,
+    };
   }
   if (verdict.kind === "ok") {
     return {
@@ -282,10 +297,6 @@ export function parseTlcDurationMs(output: string): number {
   return (hours * 3600 + minutes * 60 + seconds) * 1000;
 }
 
-export function parseTlcSeconds(output: string): number {
-  return parseTlcDurationMs(output) / 1000;
-}
-
 export function formatTlcDuration(tlcDurationMs: number): string {
   if (tlcDurationMs <= 0) return "0s";
   if (tlcDurationMs < 1000) return `${String(tlcDurationMs)}ms`;
@@ -300,8 +311,8 @@ export interface ParsedTlcToolStream {
 }
 
 // Strictly parse `@!@!@STARTMSG <code>:<kind> @!@!@ ... @!@!@ENDMSG <code> @!@!@` frames.
-// Rejects unterminated, nested, mismatched-code, or stray ENDMSG markers so truncated error frames
-// can never be silently dropped. Also collects unframed lines outside frames (e.g. JVM stderr).
+// Rejects unterminated, nested, mismatched-code, stray ENDMSG, or any remaining malformed `@!@!@`
+// delimiter so truncated or corrupted markers can never be silently dropped.
 export function parseTlcToolStream(output: string): ParsedTlcToolStream {
   const messages: TlcToolMessage[] = [];
   const unframedParts: string[] = [];
@@ -361,22 +372,25 @@ export function parseTlcToolStream(output: string): ParsedTlcToolStream {
     };
   }
   if (lastIndex < output.length) unframedParts.push(output.slice(lastIndex));
-  return { messages, malformedDetail: null, unframedText: unframedParts.join("\n") };
+  const unframedText = unframedParts.join("\n");
+  if (/@!@!@/.test(unframedText) || messages.some((entry) => /@!@!@/.test(entry.body))) {
+    return {
+      messages,
+      malformedDetail: "malformed or unclosed @!@!@ framing marker",
+      unframedText,
+    };
+  }
+  return { messages, malformedDetail: null, unframedText };
 }
 
-export function parseTlcToolMessages(output: string): TlcToolMessage[] {
-  return parseTlcToolStream(output).messages;
-}
-
-export function parseCounterexampleDepth(output: string, messages?: readonly TlcToolMessage[]): number {
-  const parsed = messages ?? parseTlcToolMessages(output);
-  const toolStates = parsed
+// Direct TLC counterexample depth is derived exclusively from validated EC 2217 state frames
+// (never from unframed `State N:` text).
+function parseFramedCounterexampleDepth(messages: readonly TlcToolMessage[]): number {
+  const toolStates = messages
     .filter((entry) => entry.code === EC_TLC_STATE_PRINT2)
     .map((entry) => Number(/^(\d+):/.exec(entry.body)?.[1] ?? "0"))
     .filter((value) => value > 0);
-  if (toolStates.length > 0) return Math.max(...toolStates);
-  const plainStates = [...output.matchAll(/^State (\d+):/gm)].map((match) => Number(match[1] ?? "0"));
-  return plainStates.length > 0 ? Math.max(...plainStates) : 0;
+  return toolStates.length > 0 ? Math.max(...toolStates) : 0;
 }
 
 function isErrorFrame(message: TlcToolMessage): boolean {
@@ -405,13 +419,16 @@ function parseSingleStats(statsMsg: TlcToolMessage): {
   distinctStates: number;
   statesLeftOnQueue: number;
 } | null {
-  const match = /([\d,]+) states generated,\s*([\d,]+) distinct states found,\s*([\d,]+) states left on queue\./.exec(statsMsg.body);
+  const match =
+    /^(\d+(?:,\d{3})*) states generated,\s*(\d+(?:,\d{3})*) distinct states found,\s*(\d+(?:,\d{3})*) states left on queue\.$/m.exec(
+      statsMsg.body,
+    );
   if (!match) return null;
-  return {
-    statesGenerated: parseCount(match[1] ?? "0"),
-    distinctStates: parseCount(match[2] ?? "0"),
-    statesLeftOnQueue: parseCount(match[3] ?? "0"),
-  };
+  const statesGenerated = parseStrictCount(match[1] ?? "");
+  const distinctStates = parseStrictCount(match[2] ?? "");
+  const statesLeftOnQueue = parseStrictCount(match[3] ?? "");
+  if (statesGenerated === null || distinctStates === null || statesLeftOnQueue === null) return null;
+  return { statesGenerated, distinctStates, statesLeftOnQueue };
 }
 
 function parseTerminalStats(messages: readonly TlcToolMessage[]): {
@@ -456,13 +473,14 @@ function detailFromFrame(message: TlcToolMessage | undefined, fallback: string):
 }
 
 // Pure fail-closed classifier over pinned TLC2 `-tool` structured message frames and exit status.
-// Positive pass requires ALL of:
+// Positive pass (`kind === "ok"`) requires ALL of:
 //   - timedOut !== true
 //   - exit code === 0
-//   - well-formed framed `-tool` output (non-empty frames, zero malformed/unterminated markers)
+//   - well-formed framed `-tool` output (non-empty frames, zero malformed/unterminated/stray `@!@!@` markers)
 //   - zero error/bug frames (kind 1 or 2) and zero OOM signals
 //   - EC 2193 clean completion frame ("Model checking completed. No error has been found.")
-//   - EC 2199 stats frame(s) with terminal and all observed queues at `0 states left on queue.`
+//   - EC 2199 stats frame(s) with valid integer counts and `0 states left on queue.` (queue-exhaustion applies
+//     strictly to clean completion; TLC legitimately halts BFS on counterexamples with remaining queued states)
 //   - EC 2194 search depth frame
 export function classifyTlcResult(result: TlcProcessInput): TlcVerdict {
   const output = `${result.stdout}\n${result.stderr}`;
@@ -478,8 +496,7 @@ export function classifyTlcResult(result: TlcProcessInput): TlcVerdict {
   };
   const finishedBody = lastByCode(EC_TLC_FINISHED)?.body ?? output;
   const tlcDurationMs = parseTlcDurationMs(finishedBody);
-  const tlcSeconds = tlcDurationMs / 1000;
-  const counterexampleDepth = parseCounterexampleDepth(output, messages);
+  const counterexampleDepth = parseFramedCounterexampleDepth(messages);
   const stats = parseTerminalStats(messages);
   const depthMsg = lastByCode(EC_TLC_SEARCH_DEPTH);
   const depthMatch = depthMsg ? /The depth of the complete state graph search is (\d+)\./.exec(depthMsg.body) : null;
@@ -498,7 +515,6 @@ export function classifyTlcResult(result: TlcProcessInput): TlcVerdict {
     statesLeftOnQueue: stats.statesLeftOnQueue,
     depth,
     counterexampleDepth,
-    tlcSeconds,
     tlcDurationMs,
     framed,
   };
@@ -834,81 +850,46 @@ export function classifyTlcResult(result: TlcProcessInput): TlcVerdict {
 }
 
 // Strict matcher for expected violations (e.g. must-fail fixtures, clock proofs, and mutant kills).
-// Returns true ONLY when the verdict is a clean, unmixed violation of the exact expected kind,
-// exact message code (when specified), and exact symbol name.
+// Returns true ONLY when the verdict is a clean, unmixed violation whose kind, exact EC message code,
+// and exact property/invariant symbol name all match.
 export function matchesExpectedTlcViolation(verdict: TlcVerdict, expected: TlcExpectedViolation): boolean {
   if (verdict.kind !== expected.kind) return false;
-  if (expected.messageCode !== undefined && verdict.messageCode !== expected.messageCode) return false;
+  if (verdict.messageCode !== expected.messageCode) return false;
   if (expected.kind === "invariant_violation") {
     return verdict.violatedInvariant === expected.name && expected.name.length > 0;
   }
   return verdict.violatedProperty === expected.name && expected.name.length > 0;
 }
 
-// Fail-closed classifier for `quint verify --backend=tlc` output (which does not emit TLC `-tool` frames).
-// `quint verify` is an auxiliary pass/fail gate ONLY: on non-zero exit it NEVER returns `invariant_violation`
-// or `deadlock` (so unframed Quint output can never satisfy a must-fail fixture); only direct framed TLC
-// can produce expected violation / deadlock verdicts.
-export function classifyQuintVerifyResult(result: TlcProcessInput): TlcVerdict {
+// Auxiliary wrapper status check for `quint verify --backend=tlc` (which does not emit TLC `-tool` frames).
+// This is strictly a wrapper pass/fail check, NEVER a TLC verdict classifier: on failure it returns only
+// `quint_verify_timeout`, `tlc_oom`, `tlc_non_empty_queue`, or `quint_verify_failed`, and the final safety
+// or must-fail TLC verdict always comes exclusively from `classifyTlcResult` over framed direct TLC.
+export function checkQuintVerifyWrapperStatus(result: TlcProcessInput): { ok: boolean; reason: string; detail: string } {
   const output = `${result.stdout}\n${result.stderr}`;
-  const tlcDurationMs = parseTlcDurationMs(output);
-  const countMatches = [...output.matchAll(/([\d,]+) states generated,\s*([\d,]+) distinct states found,\s*([\d,]+) states left on queue\./g)];
-  const lastCount = countMatches[countMatches.length - 1];
-  const anyNonEmptyQueue = countMatches.some((match) => parseCount(match[3] ?? "0") !== 0);
-  const depthMatch = /The depth of the complete state graph search is (\d+)\./.exec(output);
-  const statesLeftOnQueue = lastCount && lastCount[3] !== undefined ? parseCount(lastCount[3]) : null;
-  const base: TlcVerdict = {
-    kind: "tlc_output_unparsed",
-    reason: "quint_verify_failed",
-    detail: "",
-    messageCode: null,
-    violatedInvariant: "",
-    violatedProperty: "",
-    violatedAtInit: false,
-    statesGenerated: lastCount ? parseCount(lastCount[1] ?? "0") : 0,
-    distinctStates: lastCount ? parseCount(lastCount[2] ?? "0") : 0,
-    statesLeftOnQueue,
-    depth: depthMatch ? Number(depthMatch[1] ?? "0") : 0,
-    counterexampleDepth: parseCounterexampleDepth(output),
-    tlcSeconds: tlcDurationMs / 1000,
-    tlcDurationMs,
-    framed: false,
-  };
-
   if (result.timedOut) {
-    return { ...base, kind: "timeout", reason: "quint_verify_timeout", detail: firstLine(output) || "quint verify timed out" };
+    return { ok: false, reason: "quint_verify_timeout", detail: firstLine(output) || "quint verify timed out" };
   }
   if (JVM_OOM_LINE_PATTERN.test(result.stderr) || JVM_OOM_LINE_PATTERN.test(result.stdout)) {
-    return { ...base, kind: "oom", reason: "tlc_oom", detail: firstLine(result.stderr || result.stdout) || "quint verify OOM" };
+    return { ok: false, reason: "tlc_oom", detail: firstLine(result.stderr || result.stdout) || "quint verify OOM" };
   }
-  if (result.code === 0) {
-    const cleanMarker =
-      /Model checking completed\.\s*No error has been found\./.test(output) &&
-      /\[ok\]\s*No violation found/.test(output);
-    if (!cleanMarker || !lastCount || !depthMatch || statesLeftOnQueue === null) {
-      return {
-        ...base,
-        kind: "tlc_output_unparsed",
-        reason: "quint_verify_failed",
-        detail: firstLine(output) || "quint verify exited 0 without completion proof",
-      };
-    }
-    if (statesLeftOnQueue !== 0 || anyNonEmptyQueue) {
-      return {
-        ...base,
-        kind: "non_empty_queue",
-        reason: "tlc_non_empty_queue",
-        detail: `quint verify exited 0 with non-empty state queue (terminal=${String(statesLeftOnQueue)})`,
-      };
-    }
-    return { ...base, kind: "ok", reason: "", detail: "" };
+  if (result.code !== 0) {
+    return { ok: false, reason: "quint_verify_failed", detail: firstLine(result.stderr || result.stdout) || `quint verify exited ${String(result.code)}` };
   }
-  return {
-    ...base,
-    kind: "runtime_error",
-    reason: "quint_verify_failed",
-    detail: firstLine(result.stderr || result.stdout) || `quint verify exited ${String(result.code)}`,
-  };
+  const countMatches = [...output.matchAll(/^(\d+(?:,\d{3})*) states generated,\s*(\d+(?:,\d{3})*) distinct states found,\s*(\d+(?:,\d{3})*) states left on queue\.$/gm)];
+  const lastCount = countMatches[countMatches.length - 1];
+  const depthMatch = /The depth of the complete state graph search is (\d+)\./.exec(output);
+  const cleanMarker =
+    /Model checking completed\.\s*No error has been found\./.test(output) &&
+    /\[ok\]\s*No violation found/.test(output);
+  if (!cleanMarker || !lastCount || !depthMatch) {
+    return { ok: false, reason: "quint_verify_failed", detail: firstLine(output) || "quint verify exited 0 without completion proof" };
+  }
+  const anyNonEmptyQueue = countMatches.some((match) => parseStrictCount(match[3] ?? "") !== 0);
+  if (anyNonEmptyQueue) {
+    return { ok: false, reason: "tlc_non_empty_queue", detail: "quint verify exited 0 with non-empty state queue" };
+  }
+  return { ok: true, reason: "", detail: "" };
 }
 
 export function mapDirectTlcVerdict(

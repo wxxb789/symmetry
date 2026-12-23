@@ -4,9 +4,10 @@ import path from "node:path";
 import { auditMutantSource, extractInvariants, parseIntSet } from "./formal-config.ts";
 import type { FormalConfig, MutantConfig, WitnessConfig } from "./formal-config.ts";
 import {
+  EC_TLC_INVARIANT_VIOLATED_BEHAVIOR,
   appendTlaDefinitions,
   buildClockTlaDefs,
-  classifyQuintVerifyResult,
+  checkQuintVerifyWrapperStatus,
   classifyTlcResult,
   extractTlaModule,
   mapClockEdgePropertyVerdict,
@@ -18,8 +19,6 @@ import {
 import { canonicalizeItf, detectHostPathReasons, firstStateWithCode, hasVolatileMetadata, parseItfDocument } from "./formal-trace.ts";
 import { MissingToolError, TimeoutError } from "./process.ts";
 import type { HarnessContext, ProcessResult, RunOptions } from "./types.ts";
-
-export * from "./formal-tlc.ts";
 
 export class FormalError extends Error {
   readonly reason: string;
@@ -584,13 +583,12 @@ export async function runTlcSafety(
         throw error;
       }
       quintVerifyWallMs = Math.round(nowMs() - verifyStartedMono);
-      const verifyVerdict = classifyQuintVerifyResult(verify);
-      if (verifyVerdict.kind !== "ok") {
+      const wrapperStatus = checkQuintVerifyWrapperStatus(verify);
+      if (!wrapperStatus.ok) {
         return {
           ...base,
-          reason: verifyVerdict.reason,
-          detail: verifyVerdict.detail,
-          violatedInvariant: verifyVerdict.violatedInvariant,
+          reason: wrapperStatus.reason,
+          detail: wrapperStatus.detail,
           quintVerifyWallMs,
           wallMs: elapsedMs(),
         };
@@ -949,11 +947,17 @@ export async function checkMutant(
         detail: verdict.detail,
       };
     }
-    if (!matchesExpectedTlcViolation(verdict, { kind: "invariant_violation", name: mutant.invariant })) {
+    if (
+      !matchesExpectedTlcViolation(verdict, {
+        kind: "invariant_violation",
+        name: mutant.invariant,
+        messageCode: EC_TLC_INVARIANT_VIOLATED_BEHAVIOR,
+      })
+    ) {
       return {
         ...base,
         reason: "counterexample_missing_target",
-        detail: `TLC named ${verdict.violatedInvariant || "unknown"} instead of ${mutant.invariant}`,
+        detail: `TLC reported EC ${String(verdict.messageCode)} (${verdict.violatedInvariant || "unknown"}) instead of EC ${String(EC_TLC_INVARIANT_VIOLATED_BEHAVIOR)} (${mutant.invariant})`,
       };
     }
     if (verdict.counterexampleDepth < 2) {

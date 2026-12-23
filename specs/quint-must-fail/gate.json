@@ -6,6 +6,7 @@
       "kind": "safety",
       "spec": "reachable_violation.qnt",
       "invariant": "Safety",
+      "expectedMessageCode": 2110,
       "expectedReason": "invariant_violation"
     },
     {

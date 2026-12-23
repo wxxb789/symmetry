@@ -15,13 +15,13 @@ import {
   checkMutant,
   checkToolchain,
   checkWitness,
-  formatTlcDuration,
   requireToolchain,
   runQuintTests,
   runQuintTypecheck,
   runTlcSafety,
   verifyExecutableClockSchedule,
 } from "../lib/formal.ts";
+import { formatTlcDuration } from "../lib/formal-tlc.ts";
 import { runFixtureCase } from "../lib/formal-fixtures.ts";
 import type { Check, CheckResult } from "../lib/types.ts";
 
@@ -59,21 +59,8 @@ try {
 }
 
 const unmutatedWallMs = new Map<string, number>();
-const specDeadlinesMs = new Map<string, number>();
+const specClockElapsedMs = new Map<string, number>();
 const PER_SPEC_BUDGET_MS = 900000;
-
-function specDeadlineKey(root: string, specRel: string): string {
-  return `${root}::${specRel}`;
-}
-
-function sharedSpecDeadline(root: string, specRel: string): number {
-  const key = specDeadlineKey(root, specRel);
-  const existing = specDeadlinesMs.get(key);
-  if (existing !== undefined) return existing;
-  const deadline = performance.now() + PER_SPEC_BUDGET_MS;
-  specDeadlinesMs.set(key, deadline);
-  return deadline;
-}
 
 function slug(value: string): string {
   return value
@@ -223,14 +210,15 @@ function buildChecks(): Check[] {
         const audit = auditProductionNonVacuity(context.root, config);
         if (!audit.ok) throw new FormalError(audit.reason, audit.detail);
         const safetyRel = path.posix.join(config.specsDir, config.safetySpec);
-        const deadlineMs = sharedSpecDeadline(context.root, safetyRel);
+        const clockStartedMono = performance.now();
         const clockCheck = await verifyExecutableClockSchedule(
           context,
           context.root,
           safetyRel,
           config.toolchain.apalacheVersion,
-          { deadlineMs },
+          { timeoutMs: PER_SPEC_BUDGET_MS },
         );
+        specClockElapsedMs.set(`${context.root}::${safetyRel}`, Math.round(performance.now() - clockStartedMono));
         if (!clockCheck.ok) throw new FormalError(clockCheck.reason, clockCheck.detail);
         return { status: "PASS", detail: `${audit.detail} | clock=${clockCheck.detail}` };
       },
@@ -256,13 +244,13 @@ function buildChecks(): Check[] {
       async run(context): Promise<CheckResult> {
         await requireToolchain(context, config);
         const safetyRel = path.posix.join(config.specsDir, config.safetySpec);
-        const deadlineMs = sharedSpecDeadline(context.root, safetyRel);
+        const clockSpentMs = specClockElapsedMs.get(`${context.root}::${safetyRel}`) ?? 0;
+        const remainingSpecBudgetMs = Math.max(0, PER_SPEC_BUDGET_MS - clockSpentMs);
         const invariants = extractInvariants(readFileSync(path.join(context.root, safetyRel), "utf8"));
         if (invariants.length === 0) throw new FormalError("no_production_invariant", safetyRel);
         const result = await runTlcSafety(context, context.root, safetyRel, config.toolchain.apalacheVersion, {
           expectedInvariants: config.invariants,
-          timeoutMs: PER_SPEC_BUDGET_MS,
-          deadlineMs,
+          timeoutMs: remainingSpecBudgetMs,
           requireQuintVerify: true,
           checkClockEdges: true,
         });

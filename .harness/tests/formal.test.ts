@@ -13,12 +13,17 @@ import {
   loadFormalConfig,
 } from "../lib/formal-config.ts";
 import {
+  auditTraceText,
+  quintRunNamesViolation,
+  runTlcSafety,
+  verifyExecutableClockSchedule,
+} from "../lib/formal.ts";
+import {
   EC_TLC_ACTION_PROPERTY_VIOLATED_BEHAVIOR,
   EC_TLC_INVARIANT_VIOLATED_BEHAVIOR,
   EC_TLC_PROPERTY_VIOLATED_INITIAL,
   EC_TLC_TEMPORAL_PROPERTY_VIOLATED,
-  auditTraceText,
-  classifyQuintVerifyResult,
+  checkQuintVerifyWrapperStatus,
   classifyTlcResult,
   formatTlcDuration,
   mapClockEdgePropertyVerdict,
@@ -26,13 +31,9 @@ import {
   mapClockReachVerdict,
   matchesExpectedTlcViolation,
   parseTlcDurationMs,
-  parseTlcSeconds,
   parseTlcToolStream,
-  quintRunNamesViolation,
-  runTlcSafety,
-  verifyExecutableClockSchedule,
-} from "../lib/formal.ts";
-import type { TlcProcessInput, TlcVerdictKind } from "../lib/formal.ts";
+} from "../lib/formal-tlc.ts";
+import type { TlcProcessInput, TlcVerdictKind } from "../lib/formal-tlc.ts";
 import { runFixtureCase } from "../lib/formal-fixtures.ts";
 import { canonicalizeItf, detectHostPathReasons, hasVolatileMetadata } from "../lib/formal-trace.ts";
 import { TimeoutError, makeContext } from "../lib/process.ts";
@@ -173,15 +174,14 @@ test("production-discovery and missing-anchor fixtures load actual fixture direc
 
 test("TLC duration parsing handles milliseconds, seconds, minutes, and hours", () => {
   assert.equal(parseTlcDurationMs("Finished in 853ms at (2026-12-23)"), 853);
-  assert.equal(parseTlcSeconds("Finished in 853ms at (2026-12-23)"), 0.853);
   assert.equal(formatTlcDuration(853), "853ms");
   assert.equal(formatTlcDuration(0), "0s");
   assert.equal(formatTlcDuration(3000), "3s");
   assert.equal(formatTlcDuration(1250), "1.25s");
-  assert.equal(parseTlcSeconds("Finished in 3s at (2026-12-19)"), 3);
-  assert.equal(parseTlcSeconds("Finished in 01min 12s at (2026-12-19)"), 72);
-  assert.equal(parseTlcSeconds("Finished in 1h 02min 03s at (2026-12-19)"), 3723);
-  assert.equal(parseTlcSeconds("no duration here"), 0);
+  assert.equal(parseTlcDurationMs("Finished in 3s at (2026-12-19)"), 3000);
+  assert.equal(parseTlcDurationMs("Finished in 01min 12s at (2026-12-19)"), 72000);
+  assert.equal(parseTlcDurationMs("Finished in 1h 02min 03s at (2026-12-19)"), 3723000);
+  assert.equal(parseTlcDurationMs("no duration here"), 0);
 });
 
 test("classifyTlcResult table-driven matrix enforces fail-closed -tool verdict classification", () => {
@@ -489,6 +489,40 @@ test("classifyTlcResult table-driven matrix enforces fail-closed -tool verdict c
       expectedReason: "invariant_violation",
       expectedInvariant: "Safety",
     },
+    {
+      name: "HotSpot native memory allocation failure fails closed as oom",
+      input: {
+        code: 1,
+        stdout: "",
+        stderr: "# Native memory allocation (mmap) failed to map 1073741824 bytes for committing reserved memory.",
+      },
+      expectedKind: "oom",
+      expectedReason: "tlc_oom",
+    },
+    {
+      name: "malformed STARTMSG 1000:x remnant after valid ok frames fails closed as unparsed",
+      input: {
+        code: 0,
+        stdout: `${okFrames}\n@!@!@STARTMSG 1000:x @!@!@\nTLC threw an unexpected exception.\n@!@!@ENDMSG 1000 @!@!@`,
+        stderr: "",
+      },
+      expectedKind: "tlc_output_unparsed",
+      expectedReason: "tlc_output_unparsed",
+    },
+    {
+      name: "corrupted comma-only states left on queue fails closed as unparsed",
+      input: {
+        code: 0,
+        stdout: [
+          toolMsg(2193, 0, "Model checking completed. No error has been found."),
+          toolMsg(2199, 0, "10 states generated, 5 distinct states found, , states left on queue."),
+          toolMsg(2194, 0, "The depth of the complete state graph search is 3."),
+        ].join("\n"),
+        stderr: "",
+      },
+      expectedKind: "tlc_output_unparsed",
+      expectedReason: "tlc_output_unparsed",
+    },
   ];
 
   for (const entry of matrix) {
@@ -507,14 +541,22 @@ test("classifyTlcResult table-driven matrix enforces fail-closed -tool verdict c
     // None of the abnormal failures may ever match an expected violation.
     if (entry.expectedKind !== "invariant_violation") {
       assert.equal(
-        matchesExpectedTlcViolation(verdict, { kind: "invariant_violation", name: "Safety" }),
+        matchesExpectedTlcViolation(verdict, {
+          kind: "invariant_violation",
+          name: "Safety",
+          messageCode: EC_TLC_INVARIANT_VIOLATED_BEHAVIOR,
+        }),
         false,
         `${entry.name} must never match expected invariant_violation`,
       );
     }
     if (entry.expectedKind !== "property_violation") {
       assert.equal(
-        matchesExpectedTlcViolation(verdict, { kind: "property_violation", name: "ClockStartsAtZero" }),
+        matchesExpectedTlcViolation(verdict, {
+          kind: "property_violation",
+          name: "ClockStartsAtZero",
+          messageCode: EC_TLC_PROPERTY_VIOLATED_INITIAL,
+        }),
         false,
         `${entry.name} must never match expected property_violation`,
       );
@@ -531,8 +573,22 @@ test("classifyTlcResult table-driven matrix enforces fail-closed -tool verdict c
     }),
     true,
   );
-  assert.equal(matchesExpectedTlcViolation(safetyViol, { kind: "invariant_violation", name: "Other" }), false);
-  assert.equal(matchesExpectedTlcViolation(safetyViol, { kind: "property_violation", name: "Safety" }), false);
+  assert.equal(
+    matchesExpectedTlcViolation(safetyViol, {
+      kind: "invariant_violation",
+      name: "Other",
+      messageCode: EC_TLC_INVARIANT_VIOLATED_BEHAVIOR,
+    }),
+    false,
+  );
+  assert.equal(
+    matchesExpectedTlcViolation(safetyViol, {
+      kind: "property_violation",
+      name: "Safety",
+      messageCode: EC_TLC_INVARIANT_VIOLATED_BEHAVIOR,
+    }),
+    false,
+  );
   assert.equal(
     matchesExpectedTlcViolation(safetyViol, { kind: "invariant_violation", name: "Safety", messageCode: EC_TLC_PROPERTY_VIOLATED_INITIAL }),
     false,
@@ -545,8 +601,18 @@ test("classifyTlcResult table-driven matrix enforces fail-closed -tool verdict c
   // Malformed frame boundaries rejected explicitly by parseTlcToolStream.
   assert.ok(parseTlcToolStream("@!@!@ENDMSG 2193 @!@!@").malformedDetail !== null);
   assert.ok(parseTlcToolStream("@!@!@STARTMSG 2193:0 @!@!@\nhi\n@!@!@ENDMSG 2194 @!@!@").malformedDetail !== null);
+  assert.ok(parseTlcToolStream(`${okFrames}\n@!@!@STARTMSG 1000:x @!@!@`).malformedDetail !== null);
 
-  // quint verify classifier is pass/fail only: requires clean completion + 0 states left on queue,
+  // Direct TLC counterexample depth must come only from validated EC 2217 frames, not unframed `State N:` text.
+  const unframedDepth = classifyTlcResult({
+    code: 12,
+    stdout: `${toolMsg(2110, 1, "Invariant ClockScheduleNotReached is violated.")}\nState 9:\nclock = 30`,
+    stderr: "",
+  });
+  assert.equal(unframedDepth.counterexampleDepth, 0);
+  assert.equal(mapClockReachVerdict(unframedDepth, "spec.qnt", [10, 30]).reason, "clock_schedule_mismatch");
+
+  // quint verify wrapper check is pass/fail only: requires clean completion + 0 states left on queue,
   // and NEVER returns invariant_violation or deadlock on non-zero exit (even with Deadlock/Invariant text).
   const qvOk = [
     "Model checking completed. No error has been found.",
@@ -554,13 +620,13 @@ test("classifyTlcResult table-driven matrix enforces fail-closed -tool verdict c
     "The depth of the complete state graph search is 3.",
     "[ok] No violation found (1565ms).",
   ].join("\n");
-  assert.equal(classifyQuintVerifyResult({ code: 0, stdout: qvOk, stderr: "" }).kind, "ok");
+  assert.equal(checkQuintVerifyWrapperStatus({ code: 0, stdout: qvOk, stderr: "" }).ok, true);
   assert.equal(
-    classifyQuintVerifyResult({ code: 0, stdout: qvOk.replace("0 states left on queue", "2 states left on queue"), stderr: "" }).kind,
-    "non_empty_queue",
+    checkQuintVerifyWrapperStatus({ code: 0, stdout: qvOk.replace("0 states left on queue", "2 states left on queue"), stderr: "" }).reason,
+    "tlc_non_empty_queue",
   );
   assert.equal(
-    classifyQuintVerifyResult({
+    checkQuintVerifyWrapperStatus({
       code: 1,
       stdout: "Error: Deadlock reached.\nTLC threw an unexpected exception.",
       stderr: "",
@@ -568,7 +634,7 @@ test("classifyTlcResult table-driven matrix enforces fail-closed -tool verdict c
     "quint_verify_failed",
   );
   assert.equal(
-    classifyQuintVerifyResult({
+    checkQuintVerifyWrapperStatus({
       code: 75,
       stdout: "Invariant Safety is violated.\nTLC threw an unexpected exception.",
       stderr: "",

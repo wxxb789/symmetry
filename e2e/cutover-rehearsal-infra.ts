@@ -13,10 +13,7 @@ import { ENTRA_CLIENT_ID, ENTRA_REQUIRED_GROUP_ID, ENTRA_TENANT_ID, REPO_ROOT } 
 import {
   REHEARSAL_ALLOW_API_ONLY_FALLBACK_ENV,
   REHEARSAL_IMAGE_VARIANT_LABEL,
-  REHEARSAL_NON_ACCEPTANCE_EXIT_CODE,
   assessRehearsalAcceptance,
-  buildRehearsalRunReceipt,
-  formatRehearsalVerdictBanner,
   isApiOnlyFallbackOptedIn,
   runControlImageBuildWithGuard,
   type ControlImageBuildReceipt,
@@ -29,12 +26,6 @@ import { MockEntraControl } from "./mock-control.ts";
 import { pollUntil } from "./poll.ts";
 import { allowedLoopbackPorts, endpointsFor } from "./ports.ts";
 import { PROTOCOL_VERSION } from "./tests/protocol.ts";
-
-export {
-  REHEARSAL_NON_ACCEPTANCE_EXIT_CODE,
-  buildRehearsalRunReceipt,
-  formatRehearsalVerdictBanner,
-};
 
 export const LEGACY_COMMIT = process.env["CUTOVER_LEGACY_COMMIT"] ?? "73070bd719347703137057ce97b3bd011031ea1d";
 export const CANDIDATE_COMMIT = process.env["CUTOVER_CANDIDATE_COMMIT"] ?? "4c1f521f826182fd1c37d63316d984157e4d7db2";
@@ -241,7 +232,6 @@ async function exportCommitToDir(commit: string, destDir: string): Promise<void>
 export interface RehearsalArtifacts {
   readonly bridgeBin: string;
   readonly bridgeCommit: string;
-  readonly fallbackOptIn: boolean;
   readonly acceptance: RehearsalAcceptanceAssessment;
   readonly controlImages: {
     readonly legacyControl: ControlImageBuildReceipt;
@@ -396,7 +386,7 @@ export async function ensureBuiltImages(tempRoot: string, skipBuild: boolean): P
   await runChecked("docker", ["run", "--rm", imageIds.legacyDaemon, "version"], { timeoutMs: 60_000 });
   await runChecked("docker", ["run", "--rm", imageIds.bridgeDaemon, "version"], { timeoutMs: 60_000 });
 
-  return { bridgeBin, bridgeCommit, fallbackOptIn: allowApiOnlyFallback, acceptance, controlImages, imageIds };
+  return { bridgeBin, bridgeCommit, acceptance, controlImages, imageIds };
 }
 
 export class RehearsalTopology {

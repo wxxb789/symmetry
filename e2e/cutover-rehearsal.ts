@@ -18,13 +18,16 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { assertUuid, check } from "./assert.ts";
 import {
+  REHEARSAL_NON_ACCEPTANCE_EXIT_CODE,
+  buildRehearsalRunReceipt,
+  formatNonAcceptanceWarning,
+  formatRehearsalVerdictBanner,
+} from "./cutover-rehearsal-acceptance.ts";
+import {
   CANDIDATE_COMMIT,
   LEGACY_COMMIT,
-  REHEARSAL_NON_ACCEPTANCE_EXIT_CODE,
   RehearsalTopology,
-  buildRehearsalRunReceipt,
   ensureBuiltImages,
-  formatRehearsalVerdictBanner,
   httpJson,
   instHeaders,
   logStep,
@@ -44,6 +47,10 @@ async function main(): Promise<void> {
   const started = Date.now();
   const skipBuild = process.env["CUTOVER_SKIP_BUILD"] === "1";
   const tempRoot = mkdtempSync(join(tmpdir(), "symmetry-cutover-rehearsal-"));
+  const receiptOut = process.env["CUTOVER_REHEARSAL_RECEIPT_OUT"]?.trim() || join(tempRoot, "rehearsal-receipt.json");
+  if (process.env["CUTOVER_REHEARSAL_RECEIPT_OUT"]?.trim()) {
+    rmSync(receiptOut, { force: true });
+  }
   const ports = await resolvePorts();
   const topo = new RehearsalTopology(
     `sym-rehearsal-${String(process.pid)}`,
@@ -66,15 +73,26 @@ async function main(): Promise<void> {
 
   try {
     const { bridgeBin, bridgeCommit, acceptance, controlImages, imageIds } = await ensureBuiltImages(tempRoot, skipBuild);
+    const writeReceipt = (elapsedMs: number): void => {
+      const receipt = buildRehearsalRunReceipt({
+        assessment: acceptance,
+        elapsedMs,
+        legacyCommit: LEGACY_COMMIT,
+        bridgeCommit,
+        candidateCommit: CANDIDATE_COMMIT,
+        controlImages,
+        imageIds,
+      });
+      writeFileSync(receiptOut, `${JSON.stringify(receipt, null, 2)}\n`);
+    };
+    writeReceipt(Date.now() - started);
     logStep(
       `image receipts: acceptance=${String(acceptance.acceptance)} fallback_opt_in=${String(acceptance.fallbackOptIn)} ` +
         `legacy=${controlImages.legacyControl.variant} bridge=${controlImages.bridgeControl.variant} ` +
         `combined=${controlImages.combinedCandidateControl.variant} candidate=${controlImages.candidateControl.variant}`,
     );
     if (!acceptance.acceptance) {
-      logStep(
-        `WARNING: running in NON-ACCEPTANCE mode (fallback_images=[${acceptance.fallbackImages.join(",")}]); result cannot be used as candidate PASS`,
-      );
+      logStep(formatNonAcceptanceWarning(acceptance));
     }
     await topo.startInfra(imageIds.bridgeControl);
 
@@ -877,20 +895,8 @@ async function main(): Promise<void> {
     );
 
     const elapsedMs = Date.now() - started;
-    const receipt = buildRehearsalRunReceipt({
-      assessment: acceptance,
-      elapsedMs,
-      legacyCommit: LEGACY_COMMIT,
-      bridgeCommit,
-      candidateCommit: CANDIDATE_COMMIT,
-      controlImages,
-      imageIds,
-    });
-    const receiptOut = process.env["CUTOVER_REHEARSAL_RECEIPT_OUT"];
-    if (receiptOut && receiptOut.trim() !== "") {
-      writeFileSync(receiptOut, `${JSON.stringify(receipt, null, 2)}\n`);
-      logStep(`wrote rehearsal receipt artifact to ${receiptOut}`);
-    }
+    writeReceipt(elapsedMs);
+    logStep(`wrote rehearsal receipt artifact to ${receiptOut}`);
     logStep(
       formatRehearsalVerdictBanner({
         assessment: acceptance,

@@ -56,6 +56,13 @@ export async function runFixtureCase(
       if (result.violatedInvariant !== fixtureCase.invariant) {
         return { accepted: false, reason: "wrong_invariant_violated", detail: result.detail };
       }
+      if (fixtureCase.expectedMessageCode !== undefined && result.messageCode !== fixtureCase.expectedMessageCode) {
+        return {
+          accepted: false,
+          reason: "wrong_message_code",
+          detail: `${fixtureCase.id}: expected EC ${String(fixtureCase.expectedMessageCode)} got EC ${String(result.messageCode)}`,
+        };
+      }
     }
     return { accepted: false, reason: result.reason, detail: result.detail };
   }
