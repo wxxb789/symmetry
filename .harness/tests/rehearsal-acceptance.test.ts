@@ -154,7 +154,7 @@ test("buildControlImageForRehearsal fails closed by default and requires explici
       const dfIndex = args.indexOf("-f");
       const dfPath = dfIndex >= 0 ? (args[dfIndex + 1] ?? "") : "";
       if (dfPath === "docker/control.Dockerfile") {
-        return { code: 1, stdout: "", stderr: "portal npm registry unreachable" };
+        return { code: 1, stdout: "", stderr: "portal package registry unreachable" };
       }
       return { code: 0, stdout: "built fallback", stderr: "" };
     };
