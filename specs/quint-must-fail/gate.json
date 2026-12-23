@@ -133,6 +133,38 @@
       "kind": "production-discovery",
       "spec": "no-production-witness",
       "expectedReason": "no_production_witness"
+    },
+    {
+      "id": "clock-schedule-nonzero-init-29",
+      "kind": "clock-schedule-mutation",
+      "spec": "specs/quint/run_fence.qnt",
+      "find": "clock' = 0,",
+      "replace": "clock' = 29,",
+      "expectedReason": "clock_init_nonzero"
+    },
+    {
+      "id": "clock-schedule-nonzero-init-30",
+      "kind": "clock-schedule-mutation",
+      "spec": "specs/quint/run_fence.qnt",
+      "find": "clock' = 0,",
+      "replace": "clock' = 30,",
+      "expectedReason": "clock_init_nonzero"
+    },
+    {
+      "id": "clock-schedule-missing-tick",
+      "kind": "clock-schedule-mutation",
+      "spec": "specs/quint/run_fence.qnt",
+      "find": "else if (now < 21) 21",
+      "replace": "else if (now < 21) 22",
+      "expectedReason": "clock_schedule_mismatch"
+    },
+    {
+      "id": "clock-schedule-out-of-schedule-jump",
+      "kind": "clock-schedule-mutation",
+      "spec": "specs/quint/run_fence.qnt",
+      "find": "advance_clock_for(nextClockTick(clock))",
+      "replace": "any { advance_clock_for(nextClockTick(clock)), all { clock == 0, advance_clock_for(MaxClock) } }",
+      "expectedReason": "clock_schedule_mismatch"
     }
   ]
 }

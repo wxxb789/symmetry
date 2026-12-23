@@ -1,0 +1,230 @@
+import { readFileSync } from "node:fs";
+import { check } from "./assert.ts";
+
+export const REHEARSAL_ALLOW_API_ONLY_FALLBACK_ENV = "CUTOVER_ALLOW_API_ONLY_CONTROL_IMAGE";
+export const REHEARSAL_IMAGE_VARIANT_LABEL = "dev.symmetry.rehearsal.image_variant";
+export type ControlImageVariant = "canonical" | "api-only-fallback";
+
+export interface ControlImageBuildReceipt {
+  readonly tag: string;
+  readonly imageId: string;
+  readonly commit: string;
+  readonly variant: ControlImageVariant;
+}
+
+export interface RehearsalAcceptanceAssessment {
+  readonly acceptance: boolean;
+  readonly fallbackOptIn: boolean;
+  readonly fallbackImages: readonly string[];
+  readonly verdictLabel: "PASS" | "NON-ACCEPTANCE (API-ONLY FALLBACK)";
+}
+
+export interface RehearsalRunReceipt {
+  readonly schema_version: 1;
+  readonly acceptance: boolean;
+  readonly verdict: "PASS" | "NON-ACCEPTANCE (API-ONLY FALLBACK)";
+  readonly api_only_fallback_opt_in: boolean;
+  readonly fallback_images: readonly string[];
+  readonly commits: {
+    readonly legacy: string;
+    readonly bridge: string;
+    readonly candidate: string;
+  };
+  readonly control_images: Readonly<Record<string, ControlImageBuildReceipt>>;
+  readonly image_ids: RehearsalImageIds;
+  readonly elapsed_ms: number;
+}
+
+export interface RehearsalImageIds {
+  readonly legacyControl: string;
+  readonly legacyDaemon: string;
+  readonly bridgeControl: string;
+  readonly bridgeDaemon: string;
+  readonly candidateControl: string;
+  readonly combinedCandidateControl: string;
+}
+
+export interface DockerCommandResult {
+  readonly code: number;
+  readonly stdout: string;
+  readonly stderr: string;
+}
+
+export type RunDockerCommand = (
+  command: string,
+  args: readonly string[],
+  options?: { readonly cwd?: string; readonly timeoutMs?: number },
+) => Promise<DockerCommandResult>;
+
+export function isApiOnlyFallbackOptedIn(env: Readonly<Record<string, string | undefined>> = process.env): boolean {
+  return env[REHEARSAL_ALLOW_API_ONLY_FALLBACK_ENV] === "1";
+}
+
+export function stripPortalStageForApiOnlyFallback(dockerfileContent: string, srcLabel: string): string {
+  const buildStageStart = dockerfileContent.indexOf("FROM ${ELIXIR_IMAGE} AS build");
+  check(buildStageStart >= 0, `control.Dockerfile in ${srcLabel} missing ELIXIR_IMAGE build stage`);
+  const header = dockerfileContent.slice(0, buildStageStart);
+  const elixirArg = /^ARG\s+ELIXIR_IMAGE=.*$/m.exec(header)?.[0] ?? "ARG ELIXIR_IMAGE=elixir:1.20.4-otp-29-slim";
+  const runtimeArg = /^ARG\s+RUNTIME_IMAGE=.*$/m.exec(header)?.[0] ?? "ARG RUNTIME_IMAGE=debian:trixie-slim";
+  return (
+    "# syntax=docker/dockerfile:1\n" +
+    `${elixirArg}\n` +
+    `${runtimeArg}\n\n` +
+    dockerfileContent
+      .slice(buildStageStart)
+      .replace(
+        "COPY --from=frontend /workspace/control/priv/static/portal/ ./priv/static/portal/",
+        "RUN mkdir -p ./priv/static/portal",
+      )
+  );
+}
+
+export function assessRehearsalAcceptance(input: {
+  readonly fallbackOptIn: boolean;
+  readonly controlImages: Readonly<Record<string, ControlImageBuildReceipt>>;
+}): RehearsalAcceptanceAssessment {
+  const fallbackImages = Object.entries(input.controlImages)
+    .filter(([, receipt]) => receipt.variant !== "canonical")
+    .map(([role, receipt]) => `${role}:${receipt.tag}`);
+  const acceptance = !input.fallbackOptIn && fallbackImages.length === 0;
+  return {
+    acceptance,
+    fallbackOptIn: input.fallbackOptIn,
+    fallbackImages,
+    verdictLabel: acceptance ? "PASS" : "NON-ACCEPTANCE (API-ONLY FALLBACK)",
+  };
+}
+
+export function formatRehearsalVerdictBanner(input: {
+  readonly assessment: RehearsalAcceptanceAssessment;
+  readonly elapsedMs: number;
+  readonly legacyCommit: string;
+  readonly bridgeCommit: string;
+  readonly candidateCommit: string;
+  readonly imageIds: RehearsalImageIds;
+  readonly details: string;
+}): string {
+  const { assessment, elapsedMs, legacyCommit, bridgeCommit, candidateCommit, imageIds, details } = input;
+  if (assessment.acceptance) {
+    return (
+      `PASS in ${String(elapsedMs)}ms — canonical_control_images=all ` +
+      `legacy=${legacyCommit} (${imageIds.legacyControl}) -> bridge=${bridgeCommit} (${imageIds.bridgeControl}) -> ` +
+      `combined=${imageIds.combinedCandidateControl} -> candidate=${candidateCommit} (${imageIds.candidateControl}) (${details})`
+    );
+  }
+  const fallbackList = assessment.fallbackImages.length > 0 ? assessment.fallbackImages.join(",") : "opt-in-enabled";
+  return (
+    `NON-ACCEPTANCE (API-ONLY FALLBACK) in ${String(elapsedMs)}ms — NOT CANDIDATE ACCEPTANCE; ` +
+    `api_only_fallback_opt_in=${String(assessment.fallbackOptIn)} fallback_images=[${fallbackList}] ` +
+    `legacy=${legacyCommit} (${imageIds.legacyControl}) -> bridge=${bridgeCommit} (${imageIds.bridgeControl}) -> ` +
+    `combined=${imageIds.combinedCandidateControl} -> candidate=${candidateCommit} (${imageIds.candidateControl}) (${details})`
+  );
+}
+
+export function buildRehearsalRunReceipt(input: {
+  readonly assessment: RehearsalAcceptanceAssessment;
+  readonly elapsedMs: number;
+  readonly legacyCommit: string;
+  readonly bridgeCommit: string;
+  readonly candidateCommit: string;
+  readonly controlImages: Readonly<Record<string, ControlImageBuildReceipt>>;
+  readonly imageIds: RehearsalImageIds;
+}): RehearsalRunReceipt {
+  return {
+    schema_version: 1,
+    acceptance: input.assessment.acceptance,
+    verdict: input.assessment.verdictLabel,
+    api_only_fallback_opt_in: input.assessment.fallbackOptIn,
+    fallback_images: [...input.assessment.fallbackImages],
+    commits: {
+      legacy: input.legacyCommit,
+      bridge: input.bridgeCommit,
+      candidate: input.candidateCommit,
+    },
+    control_images: input.controlImages,
+    image_ids: input.imageIds,
+    elapsed_ms: input.elapsedMs,
+  };
+}
+
+export function readDockerfileForFallback(dockerfilePath: string, srcLabel: string): string {
+  return stripPortalStageForApiOnlyFallback(readFileSync(dockerfilePath, "utf8"), srcLabel);
+}
+
+export async function runControlImageBuildWithGuard(input: {
+  readonly srcDir: string;
+  readonly tag: string;
+  readonly commitLabel: string;
+  readonly tempRoot: string;
+  readonly allowApiOnlyFallback: boolean;
+  readonly runDocker: RunDockerCommand;
+  readonly writeDockerfile: (filePath: string, content: string) => void;
+  readonly logStep: (message: string) => void;
+  readonly joinPath: (...parts: string[]) => string;
+}): Promise<ControlImageVariant> {
+  const direct = await input.runDocker(
+    "docker",
+    [
+      "build",
+      "-f",
+      "docker/control.Dockerfile",
+      "--label",
+      `dev.symmetry.rehearsal.commit=${input.commitLabel}`,
+      "--label",
+      `${REHEARSAL_IMAGE_VARIANT_LABEL}=canonical`,
+      "-t",
+      input.tag,
+      ".",
+    ],
+    {
+      cwd: input.srcDir,
+      timeoutMs: 1_800_000,
+    },
+  );
+  if (direct.code === 0) return "canonical";
+
+  if (!input.allowApiOnlyFallback) {
+    const tail = (direct.stderr || direct.stdout).trim().split(/\r?\n/).slice(-12).join("\n");
+    throw new Error(
+      `canonical Control image build failed for ${input.tag} (exit ${String(direct.code)}); ` +
+        `rehearsal fails closed by default. Set ${REHEARSAL_ALLOW_API_ONLY_FALLBACK_ENV}=1 ONLY for explicit non-acceptance local API-only runs.\n${tail}`,
+    );
+  }
+
+  // Explicit opt-in non-acceptance fallback when the container network cannot build
+  // the canonical static portal stage: omit only the browser bundle stage and stamp
+  // the image + artifacts as `api-only-fallback` so it can never be read as candidate PASS.
+  const rehearsalDockerfile = input.joinPath(
+    input.tempRoot,
+    `control-rehearsal-${input.tag.replace(/[^a-zA-Z0-9_-]/g, "_")}.Dockerfile`,
+  );
+  const stripped = readDockerfileForFallback(input.joinPath(input.srcDir, "docker", "control.Dockerfile"), input.srcDir);
+  input.writeDockerfile(rehearsalDockerfile, stripped);
+  input.logStep(
+    `WARNING: ${REHEARSAL_ALLOW_API_ONLY_FALLBACK_ENV}=1 opted in; retrying ${input.tag} build without browser portal stage (NON-ACCEPTANCE api-only-fallback image)`,
+  );
+  const fallback = await input.runDocker(
+    "docker",
+    [
+      "build",
+      "-f",
+      rehearsalDockerfile,
+      "--label",
+      `dev.symmetry.rehearsal.commit=${input.commitLabel}`,
+      "--label",
+      `${REHEARSAL_IMAGE_VARIANT_LABEL}=api-only-fallback`,
+      "-t",
+      input.tag,
+      ".",
+    ],
+    {
+      cwd: input.srcDir,
+      timeoutMs: 1_800_000,
+    },
+  );
+  if (fallback.code !== 0) {
+    const tail = (fallback.stderr || fallback.stdout).trim().split(/\r?\n/).slice(-12).join("\n");
+    throw new Error(`API-only fallback Control image build failed for ${input.tag} (exit ${String(fallback.code)}):\n${tail}`);
+  }
+  return "api-only-fallback";
+}

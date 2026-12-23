@@ -21,7 +21,9 @@ import {
   CANDIDATE_COMMIT,
   LEGACY_COMMIT,
   RehearsalTopology,
+  buildRehearsalRunReceipt,
   ensureBuiltImages,
+  formatRehearsalVerdictBanner,
   httpJson,
   instHeaders,
   logStep,
@@ -62,7 +64,17 @@ async function main(): Promise<void> {
   });
 
   try {
-    const { bridgeBin, bridgeCommit, imageIds } = await ensureBuiltImages(tempRoot, skipBuild);
+    const { bridgeBin, bridgeCommit, acceptance, controlImages, imageIds } = await ensureBuiltImages(tempRoot, skipBuild);
+    logStep(
+      `image receipts: acceptance=${String(acceptance.acceptance)} fallback_opt_in=${String(acceptance.fallbackOptIn)} ` +
+        `legacy=${controlImages.legacyControl.variant} bridge=${controlImages.bridgeControl.variant} ` +
+        `combined=${controlImages.combinedCandidateControl.variant} candidate=${controlImages.candidateControl.variant}`,
+    );
+    if (!acceptance.acceptance) {
+      logStep(
+        `WARNING: running in NON-ACCEPTANCE mode (fallback_images=[${acceptance.fallbackImages.join(",")}]); result cannot be used as candidate PASS`,
+      );
+    }
     await topo.startInfra(imageIds.bridgeControl);
 
     // =========================================================================
@@ -863,8 +875,32 @@ async function main(): Promise<void> {
       `mismatched envelope replay should return 409, got ${String(postReleaseMismatch.status)} ${postReleaseMismatch.text}`,
     );
 
+    const elapsedMs = Date.now() - started;
+    const receipt = buildRehearsalRunReceipt({
+      assessment: acceptance,
+      elapsedMs,
+      legacyCommit: LEGACY_COMMIT,
+      bridgeCommit,
+      candidateCommit: CANDIDATE_COMMIT,
+      controlImages,
+      imageIds,
+    });
+    const receiptOut = process.env["CUTOVER_REHEARSAL_RECEIPT_OUT"];
+    if (receiptOut && receiptOut.trim() !== "") {
+      writeFileSync(receiptOut, `${JSON.stringify(receipt, null, 2)}\n`);
+      logStep(`wrote rehearsal receipt artifact to ${receiptOut}`);
+    }
     logStep(
-      `PASS in ${String(Date.now() - started)}ms — legacy=${LEGACY_COMMIT} (${imageIds.legacyControl}) -> bridge=${bridgeCommit} (${imageIds.bridgeControl}) -> combined=${imageIds.combinedCandidateControl} -> candidate=${CANDIDATE_COMMIT} (${imageIds.candidateControl}) (3/3 daemons, real PG18, uncheckpointed WAL, post-upgrade drain exit, all negative controls & #444 envelope assertions verified)`,
+      formatRehearsalVerdictBanner({
+        assessment: acceptance,
+        elapsedMs,
+        legacyCommit: LEGACY_COMMIT,
+        bridgeCommit,
+        candidateCommit: CANDIDATE_COMMIT,
+        imageIds,
+        details:
+          "3/3 daemons, real PG18, uncheckpointed WAL, post-upgrade drain exit, all negative controls & #444 envelope assertions verified",
+      }),
     );
   } finally {
     await topo.cleanup().catch(() => undefined);

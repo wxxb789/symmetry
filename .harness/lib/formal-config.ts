@@ -276,7 +276,7 @@ function parseStringSet(specText: string, name: string): string[] {
   return [...match[1].matchAll(/"([^"]*)"/g)].map((m) => m[1] ?? "");
 }
 
-function parseIntSet(specText: string, name: string): number[] {
+export function parseIntSet(specText: string, name: string): number[] {
   const match = new RegExp(`pure val ${name}: Set\\[int\\] = Set\\(([^)]*)\\)`).exec(specText);
   if (!match || match[1] === undefined) return [];
   return [...match[1].matchAll(/-?\d+/g)].map((m) => Number(m[0]));

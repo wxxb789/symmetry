@@ -15,10 +15,12 @@ import {
   checkMutant,
   checkToolchain,
   checkWitness,
+  formatTlcDuration,
   requireToolchain,
   runQuintTests,
   runQuintTypecheck,
   runTlcSafety,
+  verifyExecutableClockSchedule,
 } from "../lib/formal.ts";
 import { runFixtureCase } from "../lib/formal-fixtures.ts";
 import type { Check, CheckResult } from "../lib/types.ts";
@@ -28,6 +30,8 @@ const REQUIRED_FIXTURE_REASONS = [
   "invariant_violation",
   "deadlock",
   "test_failure",
+  "clock_init_nonzero",
+  "clock_schedule_mismatch",
   "mutant_survived",
   "mutant_typecheck_failed",
   "counterexample_missing_target",
@@ -203,7 +207,15 @@ function buildChecks(): Check[] {
         await requireToolchain(context, config);
         const audit = auditProductionNonVacuity(context.root, config);
         if (!audit.ok) throw new FormalError(audit.reason, audit.detail);
-        return { status: "PASS", detail: audit.detail };
+        const safetyRel = path.posix.join(config.specsDir, config.safetySpec);
+        const clockCheck = await verifyExecutableClockSchedule(
+          context,
+          context.root,
+          safetyRel,
+          config.toolchain.apalacheVersion,
+        );
+        if (!clockCheck.ok) throw new FormalError(clockCheck.reason, clockCheck.detail);
+        return { status: "PASS", detail: `${audit.detail} | clock=${clockCheck.detail}` };
       },
     },
     buildSpecRunCheck(config, {
@@ -233,6 +245,7 @@ function buildChecks(): Check[] {
           expectedInvariants: config.invariants,
           timeoutMs: 900000,
           requireQuintVerify: true,
+          checkClockEdges: true,
         });
         if (!result.ok) throw new FormalError(result.reason, result.detail);
         unmutatedWallMs.set(context.root, result.tlcWallMs);
@@ -241,9 +254,10 @@ function buildChecks(): Check[] {
           detail:
             `invariants=${String(result.invariants.length)} [${result.invariants.join(", ")}] ` +
             `states_generated=${String(result.statesGenerated)} distinct=${String(result.distinctStates)} ` +
-            `depth=${String(result.depth)} tlc=${String(result.tlcSeconds)}s ` +
+            `depth=${String(result.depth)} tlc=${formatTlcDuration(result.tlcDurationMs)} ` +
+            `quint_verify_wall=${(result.quintVerifyWallMs / 1000).toFixed(1)}s ` +
             `tlc_wall=${(result.tlcWallMs / 1000).toFixed(1)}s wall=${(result.wallMs / 1000).toFixed(1)}s ` +
-            `quint_verify=tlc no_step_cap=true deadlock_check=enabled`,
+            `quint_verify=tlc clock_edges=verified no_step_cap=true deadlock_check=enabled`,
         };
       },
     },
