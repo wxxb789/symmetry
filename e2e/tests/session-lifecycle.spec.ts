@@ -1,3 +1,4 @@
+import { once } from "node:events";
 import { check, isRecord } from "../assert.ts";
 import type { E2eStack } from "../stack.ts";
 import { pollUntil } from "../poll.ts";
@@ -14,33 +15,52 @@ import {
 } from "./session.ts";
 
 const LOGOUT_RESPONSE_MS = 30_000;
+const SOCKET_TIMEOUT_MS = 10_000;
 
 async function expectSignOut(stack: E2eStack, session: BrowserSession): Promise<void> {
-  const active = session.sockets
-    .filter((tracked) => tracked.lastFrameAt > 0)
-    .sort((left, right) => right.lastFrameAt - left.lastFrameAt)[0];
-  check(active !== undefined, `${session.name} had no active portal WebSocket before logout`);
-  check(!active.socket.isClosed() && active.closedAt === null, `${session.name}'s most recent portal WebSocket was already closed`);
+  const grant = await mutate(session, stack, "/portal/api/ws-grant", {});
+  const token = grant.body["token"];
+  check(grant.status === 201 && typeof token === "string" && token !== "", `could not mint ${session.name}'s logout WebSocket grant`);
 
-  const clickedAt = Date.now();
-  const logout = session.page.waitForResponse(
-    (response) => response.request().method() === "POST" && pathnameOf(response.url()) === "/portal/api/logout",
-    { timeout: LOGOUT_RESPONSE_MS },
-  );
-  await session.page.getByRole("button", { name: /, account menu$/ }).click();
-  await session.page.getByRole("button", { name: "Sign out" }).click();
-  const response = await logout;
-  check(response.status() === 204, `POST /portal/api/logout answered ${String(response.status())}, want 204`);
+  // Logout navigates the browser document. Observe the same session from a separate
+  // connection so only Control, not navigation or SPA cleanup, can close it.
+  const url = new URL("/socket/websocket", stack.origin);
+  url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
+  url.search = new URLSearchParams({ vsn: "2.0.0", token }).toString();
+  const socket = new WebSocket(url);
+  try {
+    await once(socket, "open", { signal: AbortSignal.timeout(SOCKET_TIMEOUT_MS) });
+    // A reply proves Phoenix has initialized the transport and subscribed to revocation.
+    const ready = once(socket, "message", { signal: AbortSignal.timeout(SOCKET_TIMEOUT_MS) });
+    socket.send(JSON.stringify([null, "logout", "phoenix", "heartbeat", {}]));
+    const [reply]: MessageEvent<string>[] = await ready;
+    const frame: unknown = JSON.parse(reply.data);
+    check(
+      Array.isArray(frame) && frame[1] === "logout" && frame[2] === "phoenix" && frame[3] === "phx_reply" &&
+        isRecord(frame[4]) && frame[4]["status"] === "ok",
+      `${session.name}'s logout WebSocket did not acknowledge its heartbeat`,
+    );
+
+    await session.page.getByRole("button", { name: /, account menu$/ }).click();
+    check(socket.readyState === WebSocket.OPEN, `${session.name}'s logout WebSocket closed before sign out`);
+    const [response, closeEvents] = await Promise.all([
+      session.page.waitForResponse(
+        (response) => response.request().method() === "POST" && pathnameOf(response.url()) === "/portal/api/logout",
+        { timeout: LOGOUT_RESPONSE_MS },
+      ),
+      once(socket, "close", { signal: AbortSignal.timeout(SOCKET_TIMEOUT_MS) }).catch((cause: unknown) => {
+        throw new Error(`timed out after ${SOCKET_TIMEOUT_MS}ms waiting for Control to close ${session.name}'s logout WebSocket`, { cause });
+      }),
+      session.page.getByRole("button", { name: "Sign out" }).click(),
+    ]);
+    check(response.status() === 204, `POST /portal/api/logout answered ${String(response.status())}, want 204`);
+    const [closed]: CloseEvent[] = closeEvents;
+    check(closed.wasClean, `${session.name}'s logout WebSocket closed without a clean handshake (code ${closed.code})`);
+  } finally {
+    socket.close();
+  }
   await session.page.waitForURL((url) => url.pathname === "/portal/login", { timeout: LOGOUT_RESPONSE_MS });
   await expectSessionCookie(session, stack, false);
-
-  await pollUntil({
-    what: `${session.name}'s active portal WebSocket to close after logout`,
-    timeoutMs: 10_000,
-    intervalMs: 100,
-    probe: async () => (active.socket.isClosed() || active.closedAt !== null ? true : null),
-  });
-  check((active.closedAt ?? Date.now()) - clickedAt < 10_000, `${session.name}'s active portal WebSocket did not close promptly`);
 
   const protoHeaders = { "x-symmetry-protocol-version": PROTOCOL_VERSION };
   const sessionResponse = await session.page.request.get(`${stack.origin}/portal/api/session`, { headers: protoHeaders });
