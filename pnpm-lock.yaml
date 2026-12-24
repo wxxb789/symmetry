@@ -280,8 +280,8 @@ importers:
         specifier: 18.4.0
         version: 18.4.0
       phoenix:
-        specifier: 1.8.17
-        version: 1.8.17
+        specifier: 1.8.19
+        version: 1.8.19
       shiki:
         specifier: 4.6.1
         version: 4.6.1
@@ -3150,8 +3150,8 @@ packages:
     resolution: {integrity: sha512-//nshmD55c46FuFw26xV/xFAaB5HF9Xdap7HJBBnrKdAd6/GxDBaNA1870O79+9ueg61cZLSVc+OaFlfmObYVQ==}
     engines: {node: '>= 14.16'}
 
-  phoenix@1.8.17:
-    resolution: {integrity: sha512-lu+Cnz+o6QGG3rmTg4rAJbnBLSEjKDTtkD3PeTC3DLBP0zjBfEmQ7yOZniMTRpmMowlrUVRfoC693xxv+Yqa4Q==}
+  phoenix@1.8.19:
+    resolution: {integrity: sha512-sHm1ecGxB5nLTPWy4/zpuN/HIhr5cgRpclPLhw2FARqaH1elLMpG5zzb897zVaSqik5jMeMfsXy/qxu7OHQf+A==}
 
   picocolors@1.1.1:
     resolution: {integrity: sha512-xceH2snhtb5M9liqDsmEw56le376mTZkEX/jEb/RxNFyegNul7eNslCXP9FDj/Lcu0X8KEyMceP2ntpaHrDEVA==}
@@ -6302,7 +6302,7 @@ snapshots:
 
   pathval@2.0.1: {}
 
-  phoenix@1.8.17: {}
+  phoenix@1.8.19: {}
 
   picocolors@1.1.1: {}
 
