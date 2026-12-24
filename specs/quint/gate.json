@@ -20,11 +20,11 @@
     "WitnessIdempotencyConflict",
     "WitnessSecondTerminalSettled",
     "WitnessNonTerminalLeaseExpired",
-    "WitnessSupersededGeneration",
-    "WitnessGenerationTwoRetry",
-    "WitnessRestartInstanceTokenReplay",
+    "WitnessWrongGeneration",
+    "WitnessProgressAtExpiry",
+    "WitnessInstanceTokenReplay",
     "WitnessRevocationRejected",
-    "WitnessSupersededRuntimeEpoch"
+    "WitnessWrongRuntimeEpoch"
   ],
   "mutants": [
     {"id": "fence-match", "invariant": "InvFenceMatch", "target": "fenceTupleAllows", "replacement": "Mut(runId, r, f) == f.runId = runId /\\ f.claimId = claimFor(runId, r.generation) /\\ f.instanceId = instanceOf(runId) /\\ generationEpochMatches(f, r)"},

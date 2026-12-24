@@ -1,4 +1,4 @@
-import { mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { homedir, tmpdir } from "node:os";
 import path from "node:path";
@@ -28,12 +28,16 @@ const statsSchema = v.object({ generated: count, distinct: count, diameter: coun
 const state = v.tuple([count, v.record(v.string(), v.unknown())]);
 const traceSchema = v.object({
   vars: names,
-  counterexample: v.object({ state: v.pipe(v.array(state), v.nonEmpty()), action: v.array(v.unknown()) }),
+  counterexample: v.object({ state: v.pipe(v.array(state), v.nonEmpty()), action: v.array(v.tuple([state, v.object({ name: nonempty }), state])) }),
 });
 const testSchema = v.object({ stage: v.literal("testing"), passed: v.array(v.string()), failed: v.array(v.string()) });
 
+async function json(file: string): Promise<unknown> {
+  return JSON.parse(await Bun.file(file).text());
+}
+
 async function evidence<T>(file: string, schema: v.GenericSchema<unknown, T>): Promise<T> {
-  return v.parse(schema, JSON.parse(await Bun.file(file).text()));
+  return v.parse(schema, await json(file));
 }
 
 function expectExit(result: ProcessResult, expected: number, label: string): void {
@@ -79,8 +83,9 @@ async function runTlc(context: HarnessContext, cwd: string, jar: string, check: 
   ], { cwd, timeoutMs: 900_000 });
   expectExit(result, check.expectedExit, `${check.module}/${check.invariant}`);
   if (check.expectedExit === INVARIANT_VIOLATION) {
-    const trace = await evidence(traceFile, traceSchema);
-    return { detail: `exit 12, counterexample length ${trace.counterexample.state.length}`, trace };
+    const trace = await json(traceFile);
+    const checked = v.parse(traceSchema, trace);
+    return { detail: `exit 12, counterexample length ${checked.counterexample.state.length}`, trace, traceFile };
   }
   if (check.expectedExit !== 0) return { detail: `exit ${check.expectedExit}` };
   const stats = await evidence(statsFile, statsSchema);
@@ -136,7 +141,7 @@ export async function runFormal(context: HarnessContext, record: (detail: string
     const check = async (spec: TlcCheck) => {
       const result = await runTlc(context, cwd, jar, spec);
       record(`${spec.module}/${spec.invariant}: ${result.detail}`);
-      return result.trace;
+      return result;
     };
 
     await compile(SPECS, cfg.safety, "init", "step");
@@ -145,12 +150,21 @@ export async function runFormal(context: HarnessContext, record: (detail: string
     for (const mutant of cfg.mutants) await check(mutantCheck(cwd, cfg.safety, mutant));
 
     await compile(SPECS, cfg.witness, "init_w", "step_w");
+    const snapshots = path.join(root, SPECS, "traces");
+    const output = context.env.SYMMETRY_TLC_TRACE_OUTPUT;
+    if (output) mkdirSync(output, { recursive: true });
+    const drift = new Set(readdirSync(snapshots).filter((file) => file.endsWith(".json")));
     for (const witness of cfg.witnesses) {
       const module = extension(cwd, `MC_${witness}`, cfg.witness, `NotReached == ~${witness}`);
       const spec: TlcCheck = { module, invariant: "NotReached", expectedExit: INVARIANT_VIOLATION, deadlock: false, workers: 1 };
-      const trace = await check(spec);
-      if (!isDeepStrictEqual(trace, (await runTlc(context, cwd, jar, spec)).trace)) throw new Error(`${witness}: BFS JSON trace drift`);
+      const { trace, traceFile } = await check(spec);
+      const name = `${witness}.tlc.json`;
+      const snapshot = path.join(snapshots, name);
+      if (existsSync(snapshot) && isDeepStrictEqual(trace, await json(snapshot))) drift.delete(name);
+      else drift.add(name);
+      if (output && traceFile) copyFileSync(traceFile, path.join(output, name));
     }
+    if (drift.size) throw new Error(`BFS JSON trace drift: ${[...drift].sort().join(", ")}`);
 
     const fixture = "reachable_violation";
     await compile(FIXTURES, fixture, "init", "step");
