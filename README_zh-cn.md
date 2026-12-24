@@ -71,7 +71,7 @@ flowchart LR
 
 - **`control/`** —— Elixir/OTP/Phoenix **控制平面**。它拥有认证、Workroom、任务、GDD 运行、运行栅栏、会话归档搜索与 Team Dreaming。
 - **`daemon/`** —— Go **实例监督器**（`symmetryd`）。它注册机器，用单写者 SQLite WAL 数据库持久化 outbox/恢复状态，并监督已安装的编码智能体 CLI，而不实现自己的智能体循环。
-- **`contracts/`** —— 规范 **JSON Schema Draft 7**（`contracts/v2/`），经严格 raw-JSON 扫描后由 Elixir、Go 与 TypeScript 共享。
+- **`contracts/`** —— 以 **TypeSpec**（`contracts/spec/`）为规范源，生成 OpenAPI 3.1 和 **JSON Schema Draft 2020-12**；Elixir、Go 与 TypeScript 均先执行严格的 raw-JSON 扫描，再按生成的契约验证。
 - **`frontend/`** —— **Solid 2.0** 门户，使用 Vite 8 构建并写入 `control/priv/static/portal/`，由单一 release 二进制提供。
 - **PostgreSQL 18** 是控制状态、运行栅栏、归档搜索与 Dreaming 声明的权威存储。
 
@@ -121,7 +121,7 @@ Symmetry v2 使用**零密钥 Microsoft Entra ID**：
 | 控制平面 | Elixir 1.20、Erlang/OTP 29、Phoenix 1.8、Ecto、Oban、Bandit |
 | 执行守护进程 | Go 1.27、原生 CLI 监督、Windows Job Objects / POSIX 进程组、modernc SQLite WAL |
 | 状态 | PostgreSQL 18（权威）、Phoenix Channels 仅用于唤醒提示 |
-| 契约 | JSON Schema Draft 7（`contracts/v2/`）、严格 raw-JSON 扫描器、`ex_json_schema` / `jsonschema` / valibot |
+| 契约 | TypeSpec、OpenAPI 3.1、JSON Schema Draft 2020-12、严格 raw-JSON 扫描器、`jsv` / `jsonschema/v6` / `Ajv2020` |
 | 门户 | Solid 2.0、Vite 8、Tailwind 4、`@ui-sdk` primitives |
 | 部署 | 开发用 Docker Compose；生产用 Traefik v3 TLS 边缘（四种 TLS 模式）或自带反向代理 + GHCR 镜像；AKS、EKS、GKE、ACK 使用云中立 Helm chart |
 | 验证 | PostgreSQL 18 上的 ExUnit、`go test -race`、`pnpm contracts:check`、`pnpm --filter @symmetry/frontend build`、全栈容器 smoke |

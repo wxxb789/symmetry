@@ -224,7 +224,7 @@ defmodule SymmetryControl.Gdd.TakeoverTest do
     assert admitted_run["stage"] == "implement"
     assert admitted_run["execution_request_id"] == body["execution_request_id"]
 
-    # P2-01: Freeze subject, create & admit intent via HTTP and verify Draft 7 schema parity!
+    # P2-01: Freeze the subject, create and admit the intent via HTTP, and verify schema parity.
     freeze_resp =
       build_conn()
       |> send_bearer(ctx.instance_token)

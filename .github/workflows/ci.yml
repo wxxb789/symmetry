@@ -137,7 +137,7 @@ jobs:
           retention-days: 7
 
   contracts:
-    name: contracts (Draft 7 parity)
+    name: contracts (Draft 2020-12 parity)
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:

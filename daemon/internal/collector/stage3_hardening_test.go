@@ -316,7 +316,7 @@ func TestEnginePersistsDurableBlockOnPermanentRejectAndAuthFailure(t *testing.T)
 
 // P2-3: Verify new optional wire fields (parent_entry_id, model,
 // structured_payload, content_truncated, omitted_bytes, seeded_from_harness_kind),
-// empty content_text on tool-only turns, PG int32 bounds, and Draft 7 schema conformance.
+// empty content_text on tool-only turns, PG int32 bounds, and protocol schema conformance.
 func TestIngestWireConformsToUpdatedSchemaWithNewFieldsAndInt32Bounds(t *testing.T) {
 	schema := generatedSchema(t, "archive-ingest-request")
 

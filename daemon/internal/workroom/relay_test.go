@@ -402,7 +402,7 @@ func TestConcurrentCommandLoserPreservesLiveWinnerAdmittedRow(t *testing.T) {
 	}
 }
 
-// P2-06: Strict Draft 7 validation rejects extra fields on live commands, tombstones, chunks, and turn starts.
+// P2-06: Strict schema validation rejects extra fields on live commands, tombstones, chunks, and turn starts.
 func TestLiveFrameStrictDraft7RejectsExtraAndInvalidFields(t *testing.T) {
 	relay := NewRelay("0193ad10-0000-7000-8000-000000000001", &fakeCursorStore{receipts: map[string]string{}}, &fakeSink{})
 	if err := relay.ApplyCommand(context.Background(), json.RawMessage(`{"id":"0193ad10-0000-7000-8000-0000000000bb","run_id":"0193ad10-0000-7000-8000-0000000000aa","command_seq":1,"kind":"steer","payload":{},"extra":true}`)); err == nil {

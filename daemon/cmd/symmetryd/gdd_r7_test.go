@@ -694,7 +694,7 @@ func TestP101AllowlistedReceiptPermanent4xxRetirementAdmissionReconcileAndBundle
 	policyHex := hex.EncodeToString(pSum[:])
 
 	// (a) CLI returning 70+ arbitrary extra properties -> allowlisted compact remote_receipt
-	//     passes Draft 7 receipts.schema.json (<= 64 properties)!
+	//     passes the receipt schema (<= 64 properties).
 	bigCLI := map[string]any{"verdict": "approved", "summary": "ok", "findings": []any{}}
 	for i := range 75 {
 		bigCLI[fmt.Sprintf("extra_metric_%02d", i)] = i
@@ -725,7 +725,7 @@ func TestP101AllowlistedReceiptPermanent4xxRetirementAdmissionReconcileAndBundle
 		"remote_receipt":     compact,
 	})
 	if err := validateStageReceiptSchema(envRaw); err != nil {
-		t.Fatalf("allowlisted receipt failed Draft 7 validation: %v", err)
+		t.Fatalf("allowlisted receipt failed schema validation: %v", err)
 	}
 
 	store, err := state.Open(filepath.Join(t.TempDir(), "state.db"))

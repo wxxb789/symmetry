@@ -30,7 +30,7 @@ diverge.
 | `daemon` | go vet, go test -race |
 | `daemon-windows` | Windows Job Object process-tree test |
 | `containers` | Compose mode resolution (solo, bundled PG, external PG, BYO proxy), Traefik v3 edge config + real-config TLS-mode issuance attempts (`acme-http`, `acme-dns`, `tailscale`) + custom-cert end-to-end smoke (301/308, exact CSP, `101` WebSocket), control/daemon/solo image builds, built-image rootfs inspection proving no `java` binary and no Quint package, solo supervisor Go tests, solo lifecycle + persistence + crash smoke, TS+Bun release smoke, zero-human E2E toolchain + J1-J6 journeys |
-| `contracts` | Elixir deps, TypeSpec compile + schema sync, TypeScript typecheck, contract tests, Draft 2020-12 parity (transitioning from Draft 7 in Goal `0024`) |
+| `contracts` | Elixir deps, TypeSpec compile + schema sync, TypeScript typecheck, contract tests, Draft 2020-12 parity |
 | `frontend` | Solid 2 typecheck, lint, vitest, build, Playwright Chromium + vitest browser suite |
 | `storybook` | Playwright Chromium, axe in both Storybook themes, and Step 1A interactions; serious or critical findings and page errors fail the gate |
 | `formal` | pinned Quint 0.35.0 + Temurin JDK 25 toolchain check, `quint typecheck` and `quint test` for every specification under `specs/quint/`, exhaustive `quint verify --backend=tlc` + direct TLC (`CHECK_DEADLOCK TRUE`) of the Run Fence safety invariants, 11 seeded witness ITF traces, 13 seeded mutants against their targeted invariants, and must-fail fixtures covering every gate rejection reason |

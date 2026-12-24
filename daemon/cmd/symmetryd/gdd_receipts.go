@@ -228,7 +228,7 @@ func admitGddIntentWithReconcile(
 	return nil, err
 }
 
-// submitDurableStageReceipt validates the GDD stage receipt against the embedded Draft 7
+// submitDurableStageReceipt validates the GDD stage receipt against the embedded
 // `receipts` schema, scrubs it through the mandatory egress boundary, journals it into the
 // durable SQLite outbox BEFORE HTTP PUT, and delivers it to Control (P1-01). When
 // `deferredRun` is non-nil (for positive stage receipts whose run terminal must wait for

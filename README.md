@@ -101,8 +101,8 @@ The repository is a small monorepo with two independently deployable services:
 - **`daemon/`** — the Go **instance supervisor** (`symmetryd`). It enrolls the machine,
   persists outbox/recovery state in a single-writer SQLite WAL database, and supervises
   installed coding-agent CLIs without implementing an agent loop.
-- **`contracts/`** — canonical **JSON Schema Draft 7** (`contracts/v2/`) shared by
-  Elixir, Go and TypeScript after a strict raw-JSON scan.
+- **`contracts/`** — canonical **TypeSpec** (`contracts/spec/`), generating OpenAPI 3.1
+  and **JSON Schema Draft 2020-12** shared by Elixir, Go and TypeScript after a strict raw-JSON scan.
 - **`frontend/`** — the **Solid 2.0** portal, built with Vite 8 and staged into
   `control/priv/static/portal/` for the single release binary.
 - **PostgreSQL 18** is the authoritative store for control state, run fences, archive
@@ -179,7 +179,7 @@ unsupported controls fail closed. v2 retired exact binary SHA-256 promotion gate
 | Control plane | Elixir 1.20, Erlang/OTP 29, Phoenix 1.8, Ecto, Oban, Bandit |
 | Execution daemon | Go 1.27, supervised native CLIs, Windows Job Objects / POSIX process groups, modernc SQLite WAL |
 | State | PostgreSQL 18 (authoritative), Phoenix Channels for wake hints only |
-| Contracts | JSON Schema Draft 7 (`contracts/v2/`), strict raw-JSON scanner, `ex_json_schema` / `jsonschema` / valibot |
+| Contracts | TypeSpec, OpenAPI 3.1, JSON Schema Draft 2020-12, strict raw-JSON scanner, `jsv` / `jsonschema/v6` / `Ajv2020` |
 | Portal | Solid 2.0, Vite 8, Tailwind 4, `@ui-sdk` primitives |
 | Deployment | Docker Compose for development; Traefik v3 TLS edge (four TLS modes) or a BYO reverse proxy + GHCR images for production; cloud-agnostic Helm chart for AKS, EKS, GKE and ACK |
 | Verification | ExUnit on PostgreSQL 18, `go test -race`, `pnpm contracts:check`, `pnpm --filter @symmetry/frontend build`, full-stack container smoke |

@@ -196,7 +196,7 @@ func TestSubmitTerminalAndReceiptValidateStrictDraft7Schemas(t *testing.T) {
 				t.Fatalf("client: %v", err)
 			}
 			if _, err := client.SubmitTerminal(context.Background(), "sym_inst_x", runID, transitionID, []byte(`{}`)); err == nil {
-				t.Fatalf("%s: expected strict Draft 7 rejection", name)
+				t.Fatalf("%s: expected strict schema rejection", name)
 			}
 		})
 	}
