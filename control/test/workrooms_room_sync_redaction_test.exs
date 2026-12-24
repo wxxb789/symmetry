@@ -359,41 +359,50 @@ defmodule SymmetryControl.Workrooms.RoomSyncRedactionTest do
   @tag timeout: 180_000
   test "generated delivery orders retain a contiguous committed prefix", ctx do
     check all(
-            event_count <- integer(2..5),
-            cursor <- integer(0..5),
+            first_count <- integer(1..3),
+            extra_count <- integer(0..2),
+            cursor <- integer(0..7),
             duplicate? <- boolean(),
-            stale? <- boolean(),
             max_runs: 30
           ) do
       room = workroom(ctx.project, %{max_agent_hops: 0})
-      publish_events(room, ctx.credential, event_count)
-      cut = room_seq(room)
-      reader = new_reader()
+      publish_events(room, ctx.credential, first_count)
+      cut = first_count
+      assert room_seq(room) == cut
 
       snapshot = join!(room, ctx.credential, 0, 0)
-      reader = apply_response(reader, snapshot)
+      reader = apply_response(new_reader(), snapshot)
       assert reader.room_seq == cut
       assert event_seqs(reader) == Enum.to_list(1..cut)
 
-      after_seq = min(cursor, cut)
-      delta = join!(room, ctx.credential, after_seq, 0)
-      assert contiguous_from?(response_events(delta), after_seq)
+      # Commit more events after the reader's cut, so deltas must actually advance it.
+      publish_events(room, ctx.credential, extra_count, "extra")
+      cut_after = room_seq(room)
+      assert cut_after == cut + extra_count
+
+      # Deliver a generated cursor that is not the contiguous covering delta; delivery may
+      # be duplicated. Every intermediate state must stay a contiguous committed prefix.
+      distractor = cursor |> min(cut_after) |> max(0)
+      distractor_response = join!(room, ctx.credential, distractor, 0)
+      assert contiguous_from?(response_events(distractor_response), distractor)
+
+      reader = apply_response(reader, distractor_response)
+      assert reader.room_seq >= cut and reader.room_seq <= cut_after
+      assert event_seqs(reader) == Enum.to_list(1..reader.room_seq)
 
       reader =
-        if duplicate?, do: apply_response(apply_response(reader, delta), delta), else: apply_response(reader, delta)
+        if duplicate?,
+          do: apply_response(reader, distractor_response),
+          else: reader
 
-      assert reader.room_seq == cut
-      assert event_seqs(reader) == Enum.to_list(1..cut)
+      # The covering delta from the reader's own cut always closes the range.
+      covering = join!(room, ctx.credential, reader.room_seq, 0)
+      recovered = apply_response(reader, covering)
+      assert recovered.room_seq == cut_after
+      assert event_seqs(recovered) == Enum.to_list(1..cut_after)
 
-      if stale? do
-        # A real earlier response replayed after a newer one must be ignored.
-        publish_events(room, ctx.credential, 1, "stale-extra")
-        newer = join!(room, ctx.credential, 0, 0)
-        newer_reader = apply_response(reader, newer)
-        assert newer_reader.room_seq == cut + 1
-        assert apply_response(newer_reader, snapshot) == newer_reader
-        assert event_seqs(newer_reader) == Enum.to_list(1..(cut + 1))
-      end
+      # A real earlier response replayed after the recovered state must be ignored.
+      assert apply_response(recovered, snapshot) == recovered
     end
   end
 
@@ -473,7 +482,11 @@ defmodule SymmetryControl.Workrooms.RoomSyncRedactionTest do
   # Production calls
   # ---------------------------------------------------------------------------
 
-  defp publish_events(room, credential, count, prefix \\ "sync") do
+  defp publish_events(room, credential, count, prefix \\ "sync")
+
+  defp publish_events(_room, _credential, 0, _prefix), do: []
+
+  defp publish_events(room, credential, count, prefix) do
     for index <- 1..count do
       assert {:ok, receipt} =
                Messages.post_message(room, credential, %{
