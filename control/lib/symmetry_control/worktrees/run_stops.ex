@@ -56,6 +56,19 @@ defmodule SymmetryControl.Worktrees.RunStops do
     end
   end
 
+  @doc "Verifies a switch replay against its immutable fact when one exists."
+  def verify_switch_replay!(worktree_id, run_id, %{"launch_id" => launch_id} = fence, proof)
+      when is_binary(launch_id) do
+    if full_fence_match?(proof, fence) do
+      replay!(worktree_id, evidence(run_id, fence, proof))
+    else
+      if stopped?(run_id, launch_id), do: Repo.rollback(:idempotency_conflict)
+      false
+    end
+  end
+
+  def verify_switch_replay!(_worktree_id, _run_id, _fence, _proof), do: false
+
   @doc "Records newly authorized evidence in the same transaction as releasing its claim."
   def insert!(worktree_id, evidence) do
     Repo.insert_all("run_stops", [

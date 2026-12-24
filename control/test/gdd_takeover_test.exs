@@ -835,13 +835,11 @@ defmodule SymmetryControl.Gdd.TakeoverTest do
         access_mode: "writer"
       })
 
-    assert {:ok, pause_rcpt} =
+    assert {:ok, %{pausing: true}} =
              Driver.pause_take_over(no_wt_task, user_credential(ctx.bob), %{
                expected_driver_revision: 1,
                expected_mode_generation: 1
              })
-
-    assert pause_rcpt.pausing == true
 
     assert Repo.one!(
              from(t in "tasks",

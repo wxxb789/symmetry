@@ -14,6 +14,7 @@ defmodule SymmetryControl.Worktrees.Claim do
     field :active_switch_id, :binary_id
     field :fenced_until_stop_of_run_id, :binary_id
     field :lock_version, :integer, default: 1
+    field :last_stop_proof, :map
     field :inserted_at, :utc_datetime_usec
     field :updated_at, :utc_datetime_usec
   end

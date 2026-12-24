@@ -14,8 +14,6 @@ defmodule SymmetryControl.Repo.Migrations.ImmutableRunStops do
       add :accepted_at, :timestamptz, null: false
     end
 
-    create index(:run_stops, [:worktree_id])
-
     alter table(:tasks) do
       add :pausing_until_stop_of_launch_id, :text
     end
@@ -24,8 +22,7 @@ defmodule SymmetryControl.Repo.Migrations.ImmutableRunStops do
     backfill(repo())
 
     # The attested drain leaves no open pre-migration physical pause targets.
-    # Keep raw historical columns inert: unauthenticated legacy receipts cannot
-    # populate an authoritative stop fact, but this migration need not erase them.
+    # Legacy proof sources are left untouched, including colliding receipts.
   end
 
   def down,
@@ -52,10 +49,24 @@ defmodule SymmetryControl.Repo.Migrations.ImmutableRunStops do
       []
     )
     |> Map.fetch!(:rows)
-    |> Enum.each(&backfill_stop(repo, &1))
+    |> Enum.reduce(%{}, fn row, by_incarnation ->
+      case stop_fact(row) do
+        nil -> by_incarnation
+        fact -> Map.update(by_incarnation, {fact.run_id, fact.launch_id}, fact, &agree(&1, fact))
+      end
+    end)
+    |> Map.values()
+    |> Enum.reject(&is_nil/1)
+    |> Enum.chunk_every(1_000)
+    |> Enum.each(&repo.insert_all("run_stops", &1))
   end
 
-  defp backfill_stop(repo, [run, worktree, fence, proof, claim, generation, accepted_at]) do
+  defp agree(%{worktree_id: worktree, proof_sha256: digest} = first, %{worktree_id: worktree, proof_sha256: digest}),
+    do: first
+
+  defp agree(_first, _next), do: nil
+
+  defp stop_fact([run, worktree, fence, proof, claim, generation, accepted_at]) do
     with %{
            "claim_id" => claim_id,
            "generation" => ^generation,
@@ -88,35 +99,17 @@ defmodule SymmetryControl.Repo.Migrations.ImmutableRunStops do
           "stop_proof" => proof
         })
 
-      {count, _} =
-        repo.insert_all(
-          "run_stops",
-          [
-            %{
-              run_id: run,
-              launch_id: launch,
-              worktree_id: worktree,
-              fence: fence,
-              stop_proof: proof,
-              proof_sha256: digest,
-              accepted_at: accepted_at
-            }
-          ],
-          on_conflict: :nothing,
-          conflict_target: [:run_id, :launch_id]
-        )
-
-      if count == 0 do
-        %{rows: rows} =
-          Ecto.Adapters.SQL.query!(
-            repo,
-            "SELECT worktree_id, proof_sha256 FROM run_stops WHERE run_id = $1 AND launch_id = $2",
-            [run, launch]
-          )
-
-        if rows != [[worktree, digest]],
-          do: raise("conflicting retained Control stops for #{Ecto.UUID.load!(run)} / #{launch}")
-      end
+      %{
+        run_id: run,
+        launch_id: launch,
+        worktree_id: worktree,
+        fence: fence,
+        stop_proof: proof,
+        proof_sha256: digest,
+        accepted_at: accepted_at
+      }
+    else
+      _ -> nil
     end
   end
 end

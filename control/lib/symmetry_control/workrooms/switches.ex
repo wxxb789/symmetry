@@ -560,20 +560,16 @@ defmodule SymmetryControl.Workrooms.Switches do
         locked = lock_handoff!(handoff.switch_id)
         Fence.verify_instance_active!(credential)
 
-        if locked.state in ["stop_proven" | @terminal_handoff_states] do
-          if not RunStops.full_fence_match?(stop_proof, locked.from_fence) or
-               not RunStops.replay!(
-                 locked.worktree_id,
-                 RunStops.evidence(locked.from_run_id, locked.from_fence, stop_proof)
-               ),
-             do: Repo.rollback(:idempotency_conflict)
-        end
-
         if locked.state in @terminal_handoff_states do
+          RunStops.verify_switch_replay!(locked.worktree_id, locked.from_run_id, locked.from_fence, stop_proof)
           receipt = replay_completion!(locked, body)
           {:replay_store, receipt, receipt, Enum.map(room_ids, &{:room_state, &1})}
         else
           if locked.state != "stop_proven", do: Repo.rollback(:stop_not_proven)
+
+          if not RunStops.verify_switch_replay!(locked.worktree_id, locked.from_run_id, locked.from_fence, stop_proof) and
+               CanonicalJson.sha256(locked.stop_proof) != CanonicalJson.sha256(stop_proof),
+             do: Repo.rollback(:stop_proof_mismatch)
 
           claim = WriterLock.lock!(ctx.task.host_instance_id, ctx.task.worktree_id)
           if is_nil(claim), do: Repo.rollback(:worktree_claim_not_found)
