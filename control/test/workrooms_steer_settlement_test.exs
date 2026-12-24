@@ -710,8 +710,11 @@ defmodule SymmetryControl.Workrooms.SteerSettlementTest do
           assert tracker.state == "applied"
           assert tracker.disposition == "steer"
 
-        "rejected" -> assert tracker.disposition == "wake"
-        "unknown" -> assert tracker.disposition == "steer_unknown"
+        "rejected" ->
+          assert tracker.disposition == "wake"
+
+        "unknown" ->
+          assert tracker.disposition == "steer_unknown"
       end
     end
 
