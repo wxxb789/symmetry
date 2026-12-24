@@ -194,7 +194,7 @@ export async function runProcess(command: string, args: readonly string[] = [], 
     stdioDir = mkdtempSync(path.join(tmpdir(), "symmetry-proc-"));
     const [stdoutPath, stderrPath] = [path.join(stdioDir, "stdout.log"), path.join(stdioDir, "stderr.log")];
     const child = Bun.spawn(argv, {
-      cwd, env, stdin: "ignore", stdout: Bun.file(stdoutPath), stderr: Bun.file(stderrPath),
+      cwd, env, stdin: "ignore", stdout: Bun.file(options.outputFile ?? stdoutPath), stderr: Bun.file(stderrPath),
       windowsHide: true, windowsVerbatimArguments: verbatim, detached: platform !== "win32",
     });
 
@@ -219,7 +219,10 @@ export async function runProcess(command: string, args: readonly string[] = [], 
     const code = await Promise.race([child.exited, deadline.promise]);
     clearTimeout(timer);
     cleanupSignals();
-    const [stdout, stderr] = await Promise.all([readTailBounded(stdoutPath, maxOutputBytes), readTailBounded(stderrPath, maxOutputBytes)]);
+    const [stdout, stderr] = await Promise.all([
+      options.outputFile === undefined ? readTailBounded(stdoutPath, maxOutputBytes) : "",
+      readTailBounded(stderrPath, maxOutputBytes),
+    ]);
     const result: ProcessResult = {
       command, args: [...args], code: timedOut ? null : code,
       signal: child.signalCode ?? (timedOut ? "SIGKILL" : null),

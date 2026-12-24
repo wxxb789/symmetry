@@ -1,954 +1,173 @@
-import { copyFileSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { createServer } from "node:net";
 import { homedir, tmpdir } from "node:os";
 import path from "node:path";
-import { auditMutantSource, extractInvariants, parseIntSet } from "./formal-config.ts";
-import type { FormalConfig, MutantConfig, WitnessConfig } from "./formal-config.ts";
-import {
-  EC_TLC_INVARIANT_VIOLATED_BEHAVIOR,
-  checkQuintVerifyWrapperStatus,
-  classifyTlcResult,
-  mapDirectTlcVerdict,
-  matchesExpectedTlcViolation,
-} from "./formal-tlc.ts";
-import type { DirectTlcResult, TlcProcessInput, TlcVerdict } from "./formal-tlc.ts";
-import {
-  appendTlaDefinitions,
-  buildClockTlaDefs,
-  extractTlaModule,
-  mapClockEdgePropertyVerdict,
-  mapClockInitVerdict,
-  mapClockReachVerdict,
-} from "./formal-clock.ts";
-import { canonicalizeItf, detectHostPathReasons, firstStateWithCode, hasVolatileMetadata, parseItfDocument } from "./formal-trace.ts";
-import { MissingToolError, TimeoutError } from "./process.ts";
-import type { HarnessContext, ProcessResult, RunOptions } from "./types.ts";
+import { isDeepStrictEqual } from "node:util";
+import * as v from "valibot";
+import { assertOk, ProcessFailure } from "./process.ts";
+import type { HarnessContext, ProcessResult } from "./types.ts";
 
-export class FormalError extends Error {
-  readonly reason: string;
-  constructor(reason: string, detail = "") {
-    super(detail ? `${reason}: ${detail}` : reason);
-    this.name = "FormalError";
-    this.reason = reason;
-  }
+const APALACHE = "0.62.4";
+const QUINT = "0.35.0";
+const SPECS = "specs/quint";
+const FIXTURES = "specs/quint-must-fail";
+const INVARIANT_VIOLATION = 12;
+const UNKNOWN_NAME = 151;
+const nonempty = v.pipe(v.string(), v.nonEmpty());
+const names = v.pipe(v.array(nonempty), v.nonEmpty());
+const mutantSchema = v.object({ id: nonempty, invariant: nonempty, target: nonempty, replacement: nonempty });
+const configSchema = v.object({
+  safety: nonempty,
+  witness: nonempty,
+  invariants: names,
+  witnesses: names,
+  mutants: v.pipe(v.array(mutantSchema), v.nonEmpty()),
+});
+const count = v.pipe(v.number(), v.safeInteger(), v.minValue(0));
+const statsSchema = v.object({ generated: count, distinct: count, diameter: count, initial: count, queue: count });
+const state = v.tuple([count, v.record(v.string(), v.unknown())]);
+const traceSchema = v.object({
+  vars: names,
+  counterexample: v.object({ state: v.pipe(v.array(state), v.nonEmpty()), action: v.array(v.unknown()) }),
+});
+const testSchema = v.object({ stage: v.literal("testing"), passed: v.array(v.string()), failed: v.array(v.string()) });
+
+async function evidence<T>(file: string, schema: v.GenericSchema<unknown, T>): Promise<T> {
+  return v.parse(schema, JSON.parse(await Bun.file(file).text()));
 }
 
-export interface ToolchainStatus {
-  ok: boolean;
-  detail: string;
+function expectExit(result: ProcessResult, expected: number, label: string): void {
+  if (result.code !== expected) throw new ProcessFailure(result, `${label} expected exit ${expected}`);
 }
 
-export interface SafetyResult {
-  ok: boolean;
-  reason: string;
-  detail: string;
-  invariants: string[];
-  violatedInvariant: string;
-  messageCode: number | null;
-  verdict?: TlcVerdict;
-  statesGenerated: number;
-  distinctStates: number;
-  depth: number;
-  wallMs: number;
-  tlcWallMs: number;
-  quintVerifyWallMs: number;
-  tlcDurationMs: number;
+// Use a fresh endpoint: the Windows Apalache wrapper can exit before its JVM releases the old port.
+function apalacheEndpoint(): Promise<string> {
+  const { promise, resolve, reject } = Promise.withResolvers<string>();
+  const server = createServer().once("error", reject).listen(0, "localhost", () => {
+    const address = server.address();
+    server.close((error) => {
+      if (error || !address || typeof address === "string") reject(error ?? new Error("expected a TCP address"));
+      else resolve(`localhost:${address.port}`);
+    });
+  });
+  return promise;
 }
 
-export interface WitnessCandidateResult {
-  ok: boolean;
-  reason: string;
-  detail: string;
-  heldStep: number;
-  traceText: string;
-  document: Record<string, unknown> | null;
-}
-
-interface WitnessCheckResult extends WitnessCandidateResult {
-  tracePath: string;
-}
-
-export interface MutantResult {
-  ok: boolean;
-  reason: string;
-  detail: string;
+interface TlcCheck {
+  module: string;
   invariant: string;
-  mutant: string;
-  checker: string;
-  depth: number;
-  tlcExceeded: boolean;
-  exceededLimit: string;
+  expectedExit: number;
+  deadlock?: false;
+  workers?: 1;
+  next?: string;
+  override?: string;
 }
 
-type CompiledTla =
-  | { ok: true; moduleName: string; jar: string }
-  | { ok: false; reason: string; detail: string };
+async function runTlc(context: HarnessContext, cwd: string, jar: string, check: TlcCheck) {
+  const statsFile = path.join(cwd, "stats.json");
+  const traceFile = path.join(cwd, "counterexample.json");
+  const meta = path.join(cwd, "states");
+  for (const file of [statsFile, traceFile, meta]) rmSync(file, { force: true, recursive: true });
+  writeFileSync(path.join(cwd, "Check.cfg"), [
+    "INIT q_init", `NEXT ${check.next ?? "q_step"}`, `INVARIANT ${check.invariant}`, check.override ?? "",
+  ].join("\n"));
+  const result = await context.run("java", [
+    "-Xmx4096m", "-XX:+UseParallelGC", "-XX:+ExitOnOutOfMemoryError", `-Djava.io.tmpdir=${cwd}`,
+    "-cp", jar, "tlc2.TLC", "-workers", String(check.workers ?? "auto"), "-metadir", meta,
+    ...(check.deadlock === false ? ["-deadlock"] : []),
+    "-config", "Check.cfg", "-postCondition", "SymmetryPost!WriteStats", "-dumpTrace", "json", traceFile, check.module,
+  ], { cwd, timeoutMs: 900_000 });
+  expectExit(result, check.expectedExit, `${check.module}/${check.invariant}`);
+  if (check.expectedExit === INVARIANT_VIOLATION) {
+    const trace = await evidence(traceFile, traceSchema);
+    return { detail: `exit 12, counterexample length ${trace.counterexample.state.length}`, trace };
+  }
+  if (check.expectedExit !== 0) return { detail: `exit ${check.expectedExit}` };
+  const stats = await evidence(statsFile, statsSchema);
+  if (!stats.initial || !stats.distinct || stats.queue) throw new Error(`${check.invariant}: TLC did not complete a nonempty search`);
+  return { detail: `exit 0, generated=${stats.generated} distinct=${stats.distinct} depth=${stats.diameter}` };
+}
 
-async function runFormal(
-  context: HarnessContext,
-  command: string,
-  args: readonly string[],
-  options: RunOptions = {},
-): Promise<ProcessResult> {
+function extension(cwd: string, name: string, base: string, ...definitions: string[]) {
+  writeFileSync(path.join(cwd, `${name}.tla`), [`---- MODULE ${name} ----`, `EXTENDS ${base}`, ...definitions, "====", ""].join("\n"));
+  return name;
+}
+
+function mutantCheck(cwd: string, spec: string, mutant: v.InferOutput<typeof mutantSchema>): TlcCheck {
+  const module = extension(cwd, `MC_${mutant.id.replaceAll("-", "_")}`, spec, mutant.replacement);
+  return { module, invariant: mutant.invariant, expectedExit: INVARIANT_VIOLATION, override: `CONSTANT ${mutant.target} <- Mut` };
+}
+
+export async function runFormal(context: HarnessContext, record: (detail: string) => void): Promise<void> {
+  const { root, platform } = context;
+  const cwd = mkdtempSync(path.join(tmpdir(), "symmetry-formal-"));
   try {
-    return await context.run(command, args, options);
-  } catch (error) {
-    if (error instanceof MissingToolError) throw new FormalError("missing_toolchain", error.command);
-    throw error;
-  }
-}
-
-function resolveQuint(context: HarnessContext): string | null {
-  const binDir = path.join(context.root, "node_modules", ".bin");
-  const names = context.platform === "win32" ? ["quint.cmd", "quint"] : ["quint"];
-  for (const name of names) {
-    const candidate = path.join(binDir, name);
-    if (existsSync(candidate)) return candidate;
-  }
-  return null;
-}
-
-function quintCommand(context: HarnessContext): string {
-  const resolved = resolveQuint(context);
-  if (!resolved) throw new FormalError("missing_toolchain", path.join("node_modules", ".bin", "quint"));
-  return resolved;
-}
-
-function runQuint(
-  context: HarnessContext,
-  args: readonly string[],
-  options: RunOptions = {},
-): Promise<ProcessResult> {
-  return runFormal(context, quintCommand(context), args, options);
-}
-
-function firstLine(value: string): string {
-  const line = value.split(/\r?\n/).find((entry) => entry.trim().length > 0) ?? "";
-  return line.trim();
-}
-
-const toolchainCache = new WeakMap<object, Promise<ToolchainStatus>>();
-
-async function probeToolchain(context: HarnessContext, config: FormalConfig): Promise<ToolchainStatus> {
-  try {
-    const quint = resolveQuint(context);
-    if (!quint) return { ok: false, detail: "missing_toolchain: node_modules/.bin/quint" };
-    const quintResult = await context.run(quint, ["--version"], { timeoutMs: 60000 });
-    if (quintResult.code !== 0) {
-      return { ok: false, detail: `toolchain_failure: quint --version exited ${String(quintResult.code)}` };
+    const quint = path.join(root, "node_modules", ".bin", platform === "win32" ? "quint.cmd" : "quint");
+    const installation = path.join(root, "node_modules", "@informalsystems", "quint", "package.json");
+    await evidence(installation, v.object({ version: v.literal(QUINT) }));
+    const tool = (args: string[], outputFile?: string) =>
+      context.run(quint, args, { cwd, timeoutMs: 180_000, ...(outputFile ? { outputFile } : {}) });
+    // Java's own exit status enforces the version/vendor, without reading -version text.
+    writeFileSync(path.join(cwd, "CheckJava.java"), `void main() {
+      if (Runtime.version().feature() != 25 || !"Eclipse Adoptium".equals(System.getProperty("java.vendor"))) System.exit(1);
+    }`);
+    assertOk(await context.run("java", ["--source", "25", "CheckJava.java"], { cwd, timeoutMs: 60_000 }), "Temurin JDK 25");
+    const cfg = await evidence(path.join(root, SPECS, "gate.json"), configSchema);
+    for (const file of readdirSync(path.join(root, SPECS))) {
+      if (!file.endsWith(".qnt")) continue;
+      const spec = path.join(root, SPECS, file);
+      assertOk(await tool(["typecheck", spec]), file);
+      const output = path.join(cwd, "tests.json");
+      rmSync(output, { force: true });
+      assertOk(await tool(["test", spec, `--out=${output}`]), file);
+      const tests = await evidence(output, testSchema);
+      record(`${file}: typecheck and test exit 0, stage=${tests.stage}, ${tests.passed.length} tests passed`);
     }
-    const version = (quintResult.stdout || quintResult.stderr).trim().match(/\d+\.\d+\.\d+/)?.[0] ?? "";
-    if (version !== config.toolchain.quintVersion) {
-      return { ok: false, detail: `toolchain_failure: quint ${version || "unknown"} != ${config.toolchain.quintVersion}` };
+    const compile = async (folder: string, module: string, init: string, step: string) => {
+      const output = path.join(cwd, `${module}.tla`);
+      const args = ["compile", path.join(root, folder, `${module}.qnt`), "--target=tlaplus", "--verbosity=0",
+        `--apalache-version=${APALACHE}`, `--server-endpoint=${await apalacheEndpoint()}`, `--init=${init}`, `--step=${step}`];
+      // Quint's TLA+ target is an output stream, distinct from its --out JSON.
+      // Write it directly to TLC's input file; do not inspect or reframe it.
+      assertOk(await tool(args, output), module);
+    };
+    const jar = path.join(context.env.QUINT_HOME || path.join(homedir(), ".quint"), `apalache-dist-${APALACHE}`, "apalache", "lib", "apalache.jar");
+    writeFileSync(path.join(cwd, "SymmetryPost.tla"), '---- MODULE SymmetryPost ----\nEXTENDS TLC, Json\nWriteStats == JsonSerialize("stats.json", TLCGet("stats"))\n====\n');
+    const check = async (spec: TlcCheck) => {
+      const result = await runTlc(context, cwd, jar, spec);
+      record(`${spec.module}/${spec.invariant}: ${result.detail}`);
+      return result.trace;
+    };
+
+    await compile(SPECS, cfg.safety, "init", "step");
+    const init = extension(cwd, "MC_ClockInit", cfg.safety, "ClockStartsAtZero == clock = 0", "NoStep == q_step /\\ FALSE");
+    await check({ module: init, invariant: "ClockStartsAtZero", next: "NoStep", expectedExit: 0, deadlock: false, workers: 1 });
+    for (const mutant of cfg.mutants) await check(mutantCheck(cwd, cfg.safety, mutant));
+
+    await compile(SPECS, cfg.witness, "init_w", "step_w");
+    for (const witness of cfg.witnesses) {
+      const module = extension(cwd, `MC_${witness}`, cfg.witness, `NotReached == ~${witness}`);
+      const spec: TlcCheck = { module, invariant: "NotReached", expectedExit: INVARIANT_VIOLATION, deadlock: false, workers: 1 };
+      const trace = await check(spec);
+      if (!isDeepStrictEqual(trace, (await runTlc(context, cwd, jar, spec)).trace)) throw new Error(`${witness}: BFS JSON trace drift`);
     }
-    const packageJson: unknown = JSON.parse(readFileSync(path.join(context.root, "package.json"), "utf8"));
-    const devDependencies = isRecordValue(packageJson) && isRecordValue(packageJson.devDependencies) ? packageJson.devDependencies : {};
-    if (devDependencies["@informalsystems/quint"] !== config.toolchain.quintVersion) {
-      return {
-        ok: false,
-        detail: `toolchain_failure: package.json does not pin @informalsystems/quint to ${config.toolchain.quintVersion}`,
-      };
-    }
-    const javaResult = await context.run("java", ["-version"], { timeoutMs: 60000 });
-    if (javaResult.code !== 0) {
-      return { ok: false, detail: `toolchain_failure: java -version exited ${String(javaResult.code)}` };
-    }
-    const javaText = `${javaResult.stdout}\n${javaResult.stderr}`;
-    const major = Number(/version "(\d+)/.exec(javaText)?.[1] ?? "");
-    if (major !== config.toolchain.javaMajor) {
-      return { ok: false, detail: `toolchain_failure: java major ${String(major)} != ${String(config.toolchain.javaMajor)}` };
-    }
-    if (!javaText.toLowerCase().includes(config.toolchain.javaDistribution.toLowerCase())) {
-      return { ok: false, detail: `toolchain_failure: java distribution is not ${config.toolchain.javaDistribution}` };
-    }
-    return { ok: true, detail: `quint ${version}; ${config.toolchain.javaDistribution} JDK ${String(major)}` };
-  } catch (error) {
-    if (error instanceof MissingToolError) return { ok: false, detail: `missing_toolchain: ${error.command}` };
-    if (error instanceof TimeoutError) return { ok: false, detail: `toolchain_failure: ${error.message}` };
-    return { ok: false, detail: `toolchain_failure: ${error instanceof Error ? error.message : String(error)}` };
-  }
-}
 
-function isRecordValue(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
+    const fixture = "reachable_violation";
+    await compile(FIXTURES, fixture, "init", "step");
+    await check({ module: fixture, invariant: "Safety", expectedExit: INVARIANT_VIOLATION, workers: 1 });
+    await check({ module: fixture, invariant: "UnknownInvariant", expectedExit: UNKNOWN_NAME, workers: 1 });
+    const unreachable = extension(cwd, "MC_Unreachable", fixture, "NotReached == ~NeverTarget");
+    await check({ module: unreachable, invariant: "NotReached", expectedExit: 0, deadlock: false, workers: 1 });
+    await check({ ...mutantCheck(cwd, fixture, { id: "fixture", invariant: "Bound", target: "Limit", replacement: "Mut == 3" }), deadlock: false, workers: 1 });
+    const testOut = path.join(cwd, "failing-test.json");
+    const test = await tool(["test", path.join(root, FIXTURES, "failing_test.qnt"), `--out=${testOut}`]);
+    expectExit(test, 1, "failing Quint test fixture");
+    const control = await evidence(testOut, testSchema);
+    if (!isDeepStrictEqual(control.failed, ["failingTest"])) throw new Error("Quint fixture did not fail only failingTest");
+    record("failing Quint test: exit 1, stage=testing");
 
-export function checkToolchain(context: HarnessContext, config: FormalConfig): Promise<ToolchainStatus> {
-  let cached = toolchainCache.get(context);
-  if (!cached) {
-    cached = probeToolchain(context, config);
-    toolchainCache.set(context, cached);
-  }
-  return cached;
-}
-
-export async function requireToolchain(context: HarnessContext, config: FormalConfig): Promise<ToolchainStatus> {
-  const status = await checkToolchain(context, config);
-  if (!status.ok) throw new FormalError("missing_toolchain", status.detail);
-  return status;
-}
-
-function tempWorkDir(prefix: string): string {
-  return mkdtempSync(path.join(tmpdir(), `symmetry-formal-${prefix}-`));
-}
-
-function cleanupWorkDir(dir: string): void {
-  try {
-    rmSync(dir, { recursive: true, force: true });
-  } catch { /* best-effort scratch cleanup */ }
-}
-
-function apalacheJarPath(context: HarnessContext, version: string): string {
-  const home = context.env.QUINT_HOME && context.env.QUINT_HOME.length > 0 ? context.env.QUINT_HOME : path.join(homedir(), ".quint");
-  return path.join(home, `apalache-dist-${version}`, "apalache", "lib", "apalache.jar");
-}
-
-async function compileTlaModule(
-  context: HarnessContext,
-  specPath: string,
-  dir: string,
-  apalacheVersion: string,
-  failureReason: string,
-  timeoutMs = 180000,
-): Promise<CompiledTla> {
-  let compile: ProcessResult;
-  try {
-    compile = await runQuint(
-      context,
-      ["compile", specPath, "--target=tlaplus", `--apalache-version=${apalacheVersion}`, "--verbosity=0"],
-      { cwd: dir, timeoutMs, maxOutputBytes: 20_000_000 },
-    );
-  } catch (error) {
-    if (error instanceof FormalError) return { ok: false, reason: error.reason, detail: error.message };
-    if (error instanceof TimeoutError) return { ok: false, reason: "compile_timeout", detail: error.message };
-    throw error;
-  }
-  if (compile.code !== 0) {
-    return { ok: false, reason: failureReason, detail: firstLine(compile.stderr || compile.stdout) };
-  }
-  const module = extractTlaModule(compile.stdout);
-  if (!module || !module.name) {
-    return { ok: false, reason: failureReason, detail: "TLA+ module not found in compile output" };
-  }
-  writeFileSync(path.join(dir, `${module.name}.tla`), module.code);
-  const jar = apalacheJarPath(context, apalacheVersion);
-  if (!existsSync(jar)) return { ok: false, reason: "apalache_jar_missing", detail: jar };
-  return { ok: true, moduleName: module.name, jar };
-}
-
-function readEvidence(file: string): unknown {
-  try {
-    return JSON.parse(readFileSync(file, "utf8"));
-  } catch (error) {
-    if (error instanceof SyntaxError) return null;
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
-    throw error;
-  }
-}
-
-async function spawnTlc(
-  context: HarnessContext,
-  dir: string,
-  moduleName: string,
-  jar: string,
-  options: { timeoutMs: number; memoryLimitMb: number },
-): Promise<TlcProcessInput> {
-  const stats = path.join(dir, "tlc_stats.json");
-  const trace = path.join(dir, "tlc_trace.json");
-  const meta = path.join(dir, "meta");
-  for (const file of [stats, trace]) rmSync(file, { force: true });
-  rmSync(meta, { recursive: true, force: true });
-  writeFileSync(path.join(dir, "SymmetryPost.tla"),
-    '---- MODULE SymmetryPost ----\nEXTENDS TLC, Json\nWriteStats == JsonSerialize("tlc_stats.json", TLCGet("stats"))\n====\n',
-  );
-  // Suppressing SANY_START buffers successful SANY chatter. -userFile redirects _JsonTrace's PrintT notice.
-  const result = await runFormal(context, "java", [
-    `-Xmx${String(options.memoryLimitMb)}m`, "-XX:+UseParallelGC", "-XX:+ExitOnOutOfMemoryError", `-Djava.io.tmpdir=${dir}`,
-    "-cp", jar, "tlc2.TLC", "-tool", "-workers", "auto", "-metadir", meta,
-    "-suppressMessages", "2220", "-userFile", path.join(dir, "tlc_user.log"),
-    "-postCondition", "SymmetryPost!WriteStats", "-dumpTrace", "json", trace, moduleName,
-  ], { cwd: dir, timeoutMs: options.timeoutMs, maxOutputBytes: 4_000_000 });
-  return { ...result, statsJson: readEvidence(stats), traceJson: readEvidence(trace) };
-}
-
-export async function runQuintTypecheck(
-  context: HarnessContext,
-  root: string,
-  specRel: string,
-): Promise<{ ok: boolean; reason: string; detail: string }> {
-  const dir = tempWorkDir("typecheck");
-  try {
-    const result = await runQuint(context, ["typecheck", path.join(root, specRel)], {
-      cwd: dir,
-      timeoutMs: 180000,
-      maxOutputBytes: 2_000_000,
-    });
-    if (result.code !== 0) return { ok: false, reason: "typecheck_failed", detail: firstLine(result.stderr || result.stdout) };
-    return { ok: true, reason: "", detail: specRel };
+    for (const invariant of cfg.invariants) await check({ module: cfg.safety, invariant, expectedExit: 0 });
   } finally {
-    cleanupWorkDir(dir);
+    rmSync(cwd, { recursive: true, force: true });
   }
 }
-
-export async function runQuintTests(
-  context: HarnessContext,
-  root: string,
-  specRel: string,
-): Promise<{ ok: boolean; reason: string; detail: string }> {
-  const dir = tempWorkDir("test");
-  try {
-    const result = await runQuint(context, ["test", path.join(root, specRel)], {
-      cwd: dir,
-      timeoutMs: 180000,
-      maxOutputBytes: 2_000_000,
-    });
-    if (result.code !== 0) {
-      const output = `${result.stdout}\n${result.stderr}`;
-      const failed = [...output.matchAll(/✗\s*([A-Za-z0-9_]+)/g)]
-        .map((match) => match[1])
-        .filter((name): name is string => Boolean(name));
-      return {
-        ok: false,
-        reason: "test_failure",
-        detail: failed.length > 0 ? `failed tests: ${failed.join(", ")}` : firstLine(output),
-      };
-    }
-    return { ok: true, reason: "", detail: specRel };
-  } finally {
-    cleanupWorkDir(dir);
-  }
-}
-
-export async function verifyExecutableClockSchedule(
-  context: HarnessContext,
-  root: string,
-  specRel: string,
-  apalacheVersion: string,
-  options: { checkAllTransitions?: boolean; timeoutMs?: number; deadlineMs?: number; nowMs?: () => number } = {},
-): Promise<{ ok: boolean; reason: string; detail: string }> {
-  const nowMs = options.nowMs ?? (() => performance.now());
-  const totalBudgetMs = options.timeoutMs ?? 120000;
-  const deadlineMs = options.deadlineMs ?? nowMs() + totalBudgetMs;
-  const remaining = (): number => Math.floor(deadlineMs - nowMs());
-  const specPath = path.join(root, specRel);
-  const source = readFileSync(specPath, "utf8");
-  const declaredTicks = [...new Set(parseIntSet(source, "ClockTicks"))].sort((a, b) => a - b);
-  if (declaredTicks.length === 0) {
-    return { ok: false, reason: "bound_invalid:ClockTicks", detail: `${specRel} declares no ClockTicks` };
-  }
-  const compileBudget = remaining();
-  if (compileBudget <= 0) {
-    return { ok: false, reason: "tlc_timeout", detail: `clock schedule budget exhausted before compile for ${specRel}` };
-  }
-  const dir = tempWorkDir("clock");
-  try {
-    const sourceDir = path.dirname(specPath);
-    for (const entry of readdirSync(sourceDir)) {
-      if (entry.endsWith(".qnt")) copyFileSync(path.join(sourceDir, entry), path.join(dir, entry));
-    }
-    const copiedSpecPath = path.join(dir, path.basename(specRel));
-    const compiled = await compileTlaModule(
-      context,
-      copiedSpecPath,
-      dir,
-      apalacheVersion,
-      "clock_probe_compile_failed",
-      Math.min(180000, compileBudget),
-    );
-    if (!compiled.ok) return { ok: false, reason: compiled.reason, detail: `${specRel}: ${compiled.detail}` };
-    const tlaPath = path.join(dir, `${compiled.moduleName}.tla`);
-    const baseTla = readFileSync(tlaPath, "utf8");
-    writeFileSync(tlaPath, appendTlaDefinitions(baseTla, buildClockTlaDefs(declaredTicks, true)));
-
-    const runClockTlc = async (cfgLines: readonly string[], memoryLimitMb: number, phase: string): Promise<TlcProcessInput | { ok: false; reason: string; detail: string }> => {
-      const budget = remaining();
-      if (budget <= 0) {
-        return { ok: false, reason: "tlc_timeout", detail: `clock schedule budget exhausted before ${phase} for ${specRel}` };
-      }
-      writeFileSync(path.join(dir, `${compiled.moduleName}.cfg`), `${cfgLines.join("\n")}\n`);
-      try {
-        return await spawnTlc(context, dir, compiled.moduleName, compiled.jar, {
-          timeoutMs: budget,
-          memoryLimitMb,
-        });
-      } catch (error) {
-        if (error instanceof TimeoutError) return { ok: false, reason: "tlc_timeout", detail: error.message };
-        if (error instanceof FormalError) return { ok: false, reason: error.reason, detail: error.message };
-        throw error;
-      }
-    };
-
-    // 1. Isolated initial clock proof: check ClockStartsAtZero alone without ClockScheduleNotReached
-    // so nonzero starting clocks (e.g. 29 or 30) fail explicitly as clock_init_nonzero.
-    const initTlc = await runClockTlc(
-      ["INIT q_init", "NEXT ClockInitStep", "CHECK_DEADLOCK FALSE", "PROPERTY ClockStartsAtZero"],
-      2048,
-      "initial clock proof",
-    );
-    if ("ok" in initTlc) return initTlc;
-    const initOutcome = mapClockInitVerdict(classifyTlcResult(initTlc), specRel);
-    if (!initOutcome.ok) return initOutcome;
-
-    // 2. Scheduled reachability proof: prove production `q_step` traverses every required
-    // clock edge 0->t1->...->MaxClock in sequence.
-    const reachTlc = await runClockTlc(
-      ["INIT q_init", "NEXT ClockEdgeStep", "CHECK_DEADLOCK FALSE", "INVARIANT ClockScheduleNotReached"],
-      2048,
-      "clock reachability proof",
-    );
-    if ("ok" in reachTlc) return reachTlc;
-    const reachOutcome = mapClockReachVerdict(classifyTlcResult(reachTlc), specRel, declaredTicks);
-    if (!reachOutcome.ok) return reachOutcome;
-
-    // 3. When requested (e.g. negative clock-mutation fixtures), prove production `q_step`
-    // never takes an out-of-schedule clock transition across reachable production states.
-    if (options.checkAllTransitions) {
-      const propTlc = await runClockTlc(
-        ["INIT q_init", "NEXT q_step", "CHECK_DEADLOCK TRUE", "PROPERTY ClockEdgeProperty"],
-        4096,
-        "clock edge property proof",
-      );
-      if ("ok" in propTlc) return propTlc;
-      const propOutcome = mapClockEdgePropertyVerdict(classifyTlcResult(propTlc), specRel);
-      if (!propOutcome.ok) return propOutcome;
-    }
-
-    return {
-      ok: true,
-      reason: "",
-      detail: `${specRel} step=0->${declaredTicks.join("->")}`,
-    };
-  } finally {
-    cleanupWorkDir(dir);
-  }
-}
-
-async function runDirectTlc(
-  context: HarnessContext,
-  root: string,
-  specRel: string,
-  invariants: readonly string[],
-  apalacheVersion: string,
-  options: { memoryLimitMb: number; clockTicks?: readonly number[]; deadlineMs: number; nowMs?: () => number },
-): Promise<DirectTlcResult> {
-  const base: DirectTlcResult = {
-    ok: false,
-    reason: "",
-    detail: "",
-    violatedInvariant: "",
-    messageCode: null,
-    statesGenerated: 0,
-    distinctStates: 0,
-    depth: 0,
-    counterexampleDepth: 0,
-    tlcDurationMs: 0,
-    tlcWallMs: 0,
-  };
-  if (invariants.length === 0) return { ...base, reason: "no_production_invariant", detail: specRel };
-  const nowMs = options.nowMs ?? (() => performance.now());
-  const remaining = (): number => Math.floor(options.deadlineMs - nowMs());
-  const compileBudget = remaining();
-  if (compileBudget <= 0) {
-    return { ...base, reason: "tlc_timeout", detail: `combined TLC deadline exhausted before compile for ${specRel}` };
-  }
-  const dir = tempWorkDir("tlc");
-  try {
-    const compiled = await compileTlaModule(
-      context,
-      path.join(root, specRel),
-      dir,
-      apalacheVersion,
-      "compile_failed",
-      Math.min(180000, compileBudget),
-    );
-    if (!compiled.ok) return { ...base, reason: compiled.reason, detail: compiled.detail };
-    const cfgLines = ["INIT q_init", "NEXT q_step", "CHECK_DEADLOCK TRUE", ...invariants.map((invariant) => `INVARIANT ${invariant}`)];
-    if (options.clockTicks && options.clockTicks.length > 0) {
-      const tlaPath = path.join(dir, `${compiled.moduleName}.tla`);
-      writeFileSync(
-        tlaPath,
-        appendTlaDefinitions(readFileSync(tlaPath, "utf8"), buildClockTlaDefs(options.clockTicks, false)),
-      );
-      cfgLines.push("PROPERTY ClockStartsAtZero");
-      cfgLines.push("PROPERTY ClockEdgeProperty");
-    }
-    writeFileSync(path.join(dir, `${compiled.moduleName}.cfg`), `${cfgLines.join("\n")}\n`);
-    const tlcBudget = remaining();
-    if (tlcBudget <= 0) {
-      return { ...base, reason: "tlc_timeout", detail: `combined TLC deadline exhausted before direct TLC for ${specRel}` };
-    }
-    let tlc: TlcProcessInput;
-    const tlcStartedMono = nowMs();
-    try {
-      tlc = await spawnTlc(context, dir, compiled.moduleName, compiled.jar, {
-        timeoutMs: tlcBudget,
-        memoryLimitMb: options.memoryLimitMb,
-      });
-    } catch (error) {
-      const tlcWallMs = Math.round(nowMs() - tlcStartedMono);
-      if (error instanceof TimeoutError) return { ...base, reason: "tlc_timeout", detail: error.message, tlcWallMs };
-      if (error instanceof FormalError) return { ...base, reason: error.reason, detail: error.message, tlcWallMs };
-      throw error;
-    }
-    const tlcWallMs = Math.round(nowMs() - tlcStartedMono);
-    return mapDirectTlcVerdict(classifyTlcResult(tlc), specRel, tlcWallMs);
-  } finally {
-    cleanupWorkDir(dir);
-  }
-}
-
-export async function runTlcSafety(
-  context: HarnessContext,
-  root: string,
-  specRel: string,
-  apalacheVersion: string,
-  options: {
-    timeoutMs?: number;
-    deadlineMs?: number;
-    memoryLimitMb?: number;
-    expectedInvariants?: readonly string[];
-    requireQuintVerify?: boolean;
-    checkClockEdges?: boolean;
-    nowMs?: () => number;
-  } = {},
-): Promise<SafetyResult> {
-  const nowMs = options.nowMs ?? (() => performance.now());
-  const startedMono = nowMs();
-  const totalBudgetMs = options.timeoutMs ?? 900000;
-  const deadlineMs = options.deadlineMs ?? startedMono + totalBudgetMs;
-  const elapsedMs = (): number => Math.round(nowMs() - startedMono);
-  const specText = readFileSync(path.join(root, specRel), "utf8");
-  const invariants = extractInvariants(specText);
-  const declaredTicks = options.checkClockEdges ? [...new Set(parseIntSet(specText, "ClockTicks"))].sort((a, b) => a - b) : [];
-  const base: SafetyResult = {
-    ok: false,
-    reason: "",
-    detail: "",
-    invariants,
-    violatedInvariant: "",
-    messageCode: null,
-    statesGenerated: 0,
-    distinctStates: 0,
-    depth: 0,
-    wallMs: 0,
-    tlcWallMs: 0,
-    quintVerifyWallMs: 0,
-    tlcDurationMs: 0,
-  };
-  if (options.expectedInvariants && JSON.stringify(invariants) !== JSON.stringify(options.expectedInvariants)) {
-    return {
-      ...base,
-      reason: "invariant_mismatch",
-      detail: `spec=${invariants.join(",")} config=${options.expectedInvariants.join(",")}`,
-    };
-  }
-  if (options.checkClockEdges && declaredTicks.length === 0) {
-    return {
-      ...base,
-      reason: "bound_invalid:ClockTicks",
-      detail: `${specRel}: checkClockEdges requested but no ClockTicks were parsed`,
-    };
-  }
-  let quintVerifyWallMs = 0;
-  if (options.requireQuintVerify) {
-    const verifyBudget = Math.floor(deadlineMs - nowMs());
-    if (verifyBudget <= 0) {
-      return {
-        ...base,
-        reason: "tlc_timeout",
-        detail: `combined budget (${String(totalBudgetMs)}ms) exhausted before quint verify`,
-        wallMs: elapsedMs(),
-      };
-    }
-    const dir = tempWorkDir("verify");
-    const verifyOutput = path.join(dir, "verify.json");
-    const verifyStartedMono = nowMs();
-    try {
-      let verify: ProcessResult;
-      try {
-        verify = await runQuint(
-          context,
-          ["verify", path.join(root, specRel), "--backend=tlc", `--apalache-version=${apalacheVersion}`, "--verbosity=3", `--out=${verifyOutput}`],
-          { cwd: dir, timeoutMs: verifyBudget, maxOutputBytes: 8_000_000 },
-        );
-      } catch (error) {
-        quintVerifyWallMs = Math.round(nowMs() - verifyStartedMono);
-        if (error instanceof TimeoutError) {
-          return { ...base, reason: "quint_verify_timeout", detail: error.message, quintVerifyWallMs, wallMs: elapsedMs() };
-        }
-        if (error instanceof FormalError) {
-          return { ...base, reason: error.reason, detail: error.message, quintVerifyWallMs, wallMs: elapsedMs() };
-        }
-        throw error;
-      }
-      quintVerifyWallMs = Math.round(nowMs() - verifyStartedMono);
-      const wrapperStatus = checkQuintVerifyWrapperStatus(verify, readEvidence(verifyOutput));
-      if (!wrapperStatus.ok) {
-        return {
-          ...base,
-          reason: wrapperStatus.reason,
-          detail: wrapperStatus.detail,
-          quintVerifyWallMs,
-          wallMs: elapsedMs(),
-        };
-      }
-    } finally {
-      cleanupWorkDir(dir);
-    }
-  }
-  const direct = await runDirectTlc(context, root, specRel, invariants, apalacheVersion, {
-    memoryLimitMb: options.memoryLimitMb ?? 8192,
-    ...(declaredTicks.length > 0 ? { clockTicks: declaredTicks } : {}),
-    deadlineMs,
-    nowMs,
-  });
-  return {
-    ...base,
-    ok: direct.ok,
-    reason: direct.reason,
-    detail: direct.detail,
-    violatedInvariant: direct.violatedInvariant,
-    messageCode: direct.messageCode,
-    ...(!direct.ok && direct.verdict ? { verdict: direct.verdict } : {}),
-    statesGenerated: direct.statesGenerated,
-    distinctStates: direct.distinctStates,
-    depth: direct.counterexampleDepth || direct.depth,
-    tlcDurationMs: direct.tlcDurationMs,
-    tlcWallMs: direct.tlcWallMs,
-    quintVerifyWallMs,
-    wallMs: elapsedMs(),
-  };
-}
-
-export async function runWitnessCandidate(
-  context: HarnessContext,
-  root: string,
-  specRel: string,
-  witness: { name: string; seed: number; maxSteps: number; init: string; step: string },
-): Promise<WitnessCandidateResult> {
-  const empty: WitnessCandidateResult = {
-    ok: false,
-    reason: "",
-    detail: "",
-    heldStep: -1,
-    traceText: "",
-    document: null,
-  };
-  const dir = tempWorkDir("witness");
-  try {
-    const itfPath = path.join(dir, "trace.itf.json");
-    let result: ProcessResult;
-    try {
-      result = await runQuint(
-        context,
-        [
-          "run",
-          path.join(root, specRel),
-          "--backend=typescript",
-          `--init=${witness.init}`,
-          `--step=${witness.step}`,
-          "--no-invariant",
-          `--observation=${witness.name}`,
-          `--seed=${String(witness.seed)}`,
-          `--max-steps=${String(witness.maxSteps)}`,
-          "--max-samples=1",
-          `--out-itf=${itfPath}`,
-          "--verbosity=0",
-        ],
-        { cwd: dir, timeoutMs: 180000, maxOutputBytes: 2_000_000 },
-      );
-    } catch (error) {
-      if (error instanceof FormalError) return { ...empty, reason: error.reason, detail: error.message };
-      if (error instanceof TimeoutError) return { ...empty, reason: "witness_timeout", detail: error.message };
-      throw error;
-    }
-    const output = `${result.stdout}\n${result.stderr}`;
-    if (result.code !== 0 || !existsSync(itfPath)) {
-      const reason = /Observation not reached|No trace reached|was observed in 0/.test(output) ? "witness_unreached" : "witness_run_failed";
-      return { ...empty, reason, detail: firstLine(output) || `quint run exited ${String(result.code)}` };
-    }
-    const raw = readFileSync(itfPath, "utf8");
-    let canonical;
-    try {
-      canonical = canonicalizeItf(raw, root, specRel.replace(/\\/g, "/"));
-    } catch (error) {
-      return { ...empty, reason: "invalid_itf", detail: error instanceof Error ? error.message : String(error) };
-    }
-    const document = parseItfDocument(canonical.text);
-    return { ok: true, reason: "", detail: "", heldStep: -1, traceText: canonical.text, document };
-  } finally {
-    cleanupWorkDir(dir);
-  }
-}
-
-export function auditTraceText(text: string): string[] {
-  const hostReasons = detectHostPathReasons(text);
-  if (hostReasons.length > 0) return hostReasons;
-  if (hasVolatileMetadata(text)) return ["volatile_metadata"];
-  try {
-    JSON.parse(text);
-  } catch {
-    return ["invalid_itf"];
-  }
-  return [];
-}
-
-export function compareTraceText(checkedIn: string, regenerated: string): string[] {
-  const audit = auditTraceText(checkedIn);
-  if (audit.length > 0) return audit;
-  return checkedIn === regenerated ? [] : ["trace_drift"];
-}
-
-export async function checkWitness(
-  context: HarnessContext,
-  root: string,
-  config: FormalConfig,
-  witness: WitnessConfig,
-): Promise<WitnessCheckResult> {
-  const specRel = path.posix.join(config.specsDir, config.witnessSpec);
-  const tracePath = path.join(root, witness.trace);
-  const base: WitnessCheckResult = {
-    ok: false,
-    reason: "",
-    detail: "",
-    heldStep: -1,
-    traceText: "",
-    document: null,
-    tracePath: witness.trace,
-  };
-  if (!existsSync(tracePath)) return { ...base, reason: "trace_missing", detail: witness.trace };
-  const checkedIn = readFileSync(tracePath, "utf8");
-  const preAudit = auditTraceText(checkedIn);
-  if (preAudit.length > 0) return { ...base, reason: preAudit[0] ?? "invalid_itf", detail: witness.trace };
-  const candidate = await runWitnessCandidate(context, root, specRel, {
-    name: witness.name,
-    seed: witness.seed,
-    maxSteps: witness.maxSteps,
-    init: config.witnessInit,
-    step: config.witnessStep,
-  });
-  if (!candidate.ok || !candidate.document) return { ...base, ...candidate, tracePath: witness.trace };
-  const heldStep = firstStateWithCode(candidate.document, witness.code);
-  if (heldStep < 1) {
-    return {
-      ...base,
-      ...candidate,
-      ok: false,
-      reason: "witness_target_not_in_trace",
-      detail: `${witness.name} code=${witness.code}`,
-      heldStep,
-    };
-  }
-  const differences = compareTraceText(checkedIn, candidate.traceText);
-  if (differences.length > 0) {
-    return { ...base, ...candidate, ok: false, reason: differences[0] ?? "trace_drift", detail: witness.trace, heldStep };
-  }
-  return { ...base, ...candidate, ok: true, heldStep, tracePath: witness.trace };
-}
-
-async function runMutantFallback(
-  context: HarnessContext,
-  dir: string,
-  mutatedPath: string,
-  mutant: MutantConfig,
-  exceeded: string,
-): Promise<MutantResult> {
-  const base: MutantResult = {
-    ok: false,
-    reason: "",
-    detail: "",
-    invariant: mutant.invariant,
-    mutant: mutant.id,
-    checker: "quint-run",
-    depth: 0,
-    tlcExceeded: true,
-    exceededLimit: exceeded,
-  };
-  const itfPath = path.join(dir, "fallback.itf.json");
-  const result = await runQuint(
-    context,
-    [
-      "run",
-      mutatedPath,
-      "--backend=typescript",
-      "--init=init",
-      "--step=step",
-      `--invariant=${mutant.invariant}`,
-      `--seed=${String(mutant.fallback.seed)}`,
-      `--max-steps=${String(mutant.fallback.maxSteps)}`,
-      "--max-samples=1",
-      `--out-itf=${itfPath}`,
-      "--verbosity=1",
-    ],
-    { cwd: dir, timeoutMs: 180000, maxOutputBytes: 2_000_000 },
-  );
-  const output = `${result.stdout}\n${result.stderr}`;
-  if (result.code === 0) {
-    return {
-      ...base,
-      reason: "mutant_survived",
-      detail: `tlc exceeded ${exceeded}; quint run seed=${String(mutant.fallback.seed)} did not find a violation`,
-    };
-  }
-  if (!quintRunNamesViolation(output, mutant.invariant)) {
-    return {
-      ...base,
-      reason: "counterexample_missing_target",
-      detail: `tlc exceeded ${exceeded}; quint run did not report a [violation] naming ${mutant.invariant}`,
-    };
-  }
-  let depth = 0;
-  if (existsSync(itfPath)) {
-    try {
-      const doc = parseItfDocument(readFileSync(itfPath, "utf8"));
-      depth = Array.isArray(doc.states) ? Math.max(0, doc.states.length - 1) : 0;
-    } catch {
-      depth = 0;
-    }
-  }
-  if (depth < 1) {
-    return {
-      ...base,
-      reason: "counterexample_missing_target",
-      detail: "quint run produced no concrete trace",
-    };
-  }
-  return {
-    ...base,
-    ok: true,
-    detail: `tlc exceeded ${exceeded}; fallback quint run seed=${String(mutant.fallback.seed)} maxSteps=${String(mutant.fallback.maxSteps)}`,
-    depth,
-  };
-}
-
-export function quintRunNamesViolation(output: string, invariant: string): boolean {
-  if (!/\[violation\]/.test(output)) return false;
-  const escaped = invariant.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  return (
-    new RegExp(`(?:❌|✗)\\s*${escaped}\\b`).test(output) ||
-    new RegExp(`\\bInvariant\\s+${escaped}\\s+(?:is\\s+)?violated\\b`).test(output)
-  );
-}
-
-export async function checkMutant(
-  context: HarnessContext,
-  root: string,
-  specRel: string,
-  mutant: MutantConfig,
-  apalacheVersion: string,
-): Promise<MutantResult> {
-  const base: MutantResult = {
-    ok: false,
-    reason: "",
-    detail: "",
-    invariant: mutant.invariant,
-    mutant: mutant.id,
-    checker: "tlc",
-    depth: 0,
-    tlcExceeded: false,
-    exceededLimit: "",
-  };
-  const source = readFileSync(path.join(root, specRel), "utf8");
-  const anchors = auditMutantSource(source, [mutant.invariant], [mutant]);
-  if (anchors.length > 0) {
-    const finding = anchors[0];
-    return {
-      ...base,
-      reason: finding?.reason ?? "mutant_anchor_missing",
-      detail: finding?.detail ?? mutant.id,
-    };
-  }
-  const findIndex = source.indexOf(mutant.find);
-  const mutated = `${source.slice(0, findIndex)}${mutant.replace}${source.slice(findIndex + mutant.find.length)}`;
-  const dir = tempWorkDir("mutant");
-  try {
-    const mutatedPath = path.join(dir, path.basename(specRel));
-    writeFileSync(mutatedPath, mutated);
-    let typecheck: ProcessResult;
-    try {
-      typecheck = await runQuint(context, ["typecheck", mutatedPath], {
-        cwd: dir,
-        timeoutMs: 180000,
-        maxOutputBytes: 2_000_000,
-      });
-    } catch (error) {
-      if (error instanceof FormalError) return { ...base, reason: error.reason, detail: error.message };
-      throw error;
-    }
-    if (typecheck.code !== 0) {
-      return {
-        ...base,
-        reason: "mutant_typecheck_failed",
-        detail: firstLine(typecheck.stderr || typecheck.stdout),
-      };
-    }
-    const compiled = await compileTlaModule(context, mutatedPath, dir, apalacheVersion, "mutant_compile_failed");
-    if (!compiled.ok) return { ...base, reason: compiled.reason, detail: compiled.detail };
-    writeFileSync(
-      path.join(dir, `${compiled.moduleName}.cfg`),
-      `INIT q_init\nNEXT q_step\nCHECK_DEADLOCK TRUE\nINVARIANT ${mutant.invariant}\n`,
-    );
-    let tlc: TlcProcessInput;
-    try {
-      tlc = await spawnTlc(context, dir, compiled.moduleName, compiled.jar, {
-        timeoutMs: mutant.limits.timeLimitSeconds * 1000,
-        memoryLimitMb: mutant.limits.memoryLimitMb,
-      });
-    } catch (error) {
-      if (error instanceof TimeoutError) {
-        return await runMutantFallback(
-          context,
-          dir,
-          mutatedPath,
-          mutant,
-          `time limit ${String(mutant.limits.timeLimitSeconds)}s`,
-        );
-      }
-      if (error instanceof FormalError) return { ...base, reason: error.reason, detail: error.message };
-      throw error;
-    }
-    const verdict = classifyTlcResult(tlc);
-    if (verdict.kind === "oom") {
-      return await runMutantFallback(
-        context,
-        dir,
-        mutatedPath,
-        mutant,
-        `memory limit ${String(mutant.limits.memoryLimitMb)} MB`,
-      );
-    }
-    if (verdict.kind === "ok") {
-      return { ...base, reason: "mutant_survived", detail: "TLC found no invariant violation" };
-    }
-    if (verdict.kind === "deadlock") {
-      return {
-        ...base,
-        reason: "counterexample_missing_target",
-        detail: "TLC deadlock counterexample names no targeted invariant",
-      };
-    }
-    if (verdict.kind !== "invariant_violation") {
-      return {
-        ...base,
-        reason: verdict.reason,
-        detail: verdict.detail,
-      };
-    }
-    if (
-      !matchesExpectedTlcViolation(verdict, {
-        kind: "invariant_violation",
-        name: mutant.invariant,
-        messageCode: EC_TLC_INVARIANT_VIOLATED_BEHAVIOR,
-      })
-    ) {
-      return {
-        ...base,
-        reason: "counterexample_missing_target",
-        detail: `TLC reported EC ${String(verdict.messageCode)} (${verdict.violatedInvariant || "unknown"}) instead of EC ${String(EC_TLC_INVARIANT_VIOLATED_BEHAVIOR)} (${mutant.invariant})`,
-      };
-    }
-    return { ...base, ok: true, depth: verdict.counterexampleDepth };
-  } finally {
-    cleanupWorkDir(dir);
-  }
-}
-
