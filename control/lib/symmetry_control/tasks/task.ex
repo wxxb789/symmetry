@@ -21,6 +21,7 @@ defmodule SymmetryControl.Tasks.Task do
     field :current_contract_rev, :integer, default: 1
     field :lock_version, :integer, default: 1
     field :pausing_until_stop_of_run_id, :binary_id
+    field :pausing_until_stop_of_launch_id, :string
     field :check_policy_sha256, :binary
     field :gdd_base_branch, :string
     field :active_bundle_revision_id, :binary_id

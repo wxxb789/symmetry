@@ -7,6 +7,7 @@ defmodule SymmetryControl.Workrooms.ClaimsTest do
 
   alias Ecto.Adapters.SQL.Sandbox
   alias SymmetryControl.Repo
+  alias SymmetryControl.Worktrees.RunStops
   alias SymmetryControl.Worktrees.WriterLock
 
   setup do
@@ -117,7 +118,7 @@ defmodule SymmetryControl.Workrooms.ClaimsTest do
                stop_proof: %{"wait_stopped" => false, "os_mechanism" => "windows_job_object"}
              })
 
-    proof = %{"wait_stopped" => true, "os_mechanism" => "windows_job_object"}
+    proof = stop_proof(run1)
 
     assert {:ok, released} =
              WriterLock.release!(ctx.worktree, instance_credential(ctx.instance), %{
@@ -164,7 +165,7 @@ defmodule SymmetryControl.Workrooms.ClaimsTest do
     assert replay_under_successor.lock_version == claim_with_run2.lock_version
     assert WriterLock.fetch(ctx.instance.id, ctx.worktree) == claim_with_run2
 
-    assert {:error, :worktree_claim_not_owned} =
+    assert {:error, :idempotency_conflict} =
              WriterLock.release!(ctx.worktree, instance_credential(ctx.instance), %{
                run_id: run1.run_id,
                claim_id: run1.claim_id,
@@ -187,7 +188,7 @@ defmodule SymmetryControl.Workrooms.ClaimsTest do
                runtime_epoch: 0
              })
 
-    proof = %{"wait_stopped" => true, "os_mechanism" => "windows_job_object"}
+    proof = stop_proof(run1)
 
     assert {:error, :invalid_fence} =
              WriterLock.release!(ctx.worktree, instance_credential(ctx.instance), %{
@@ -242,7 +243,7 @@ defmodule SymmetryControl.Workrooms.ClaimsTest do
 
     Repo.update_all(
       from(t in "tasks", where: t.id == type(^bound_task, :binary_id)),
-      set: [pausing_until_stop_of_run_id: Ecto.UUID.dump!(run1.run_id)]
+      set: [pausing_until_stop_of_run_id: Ecto.UUID.dump!(run1.run_id), pausing_until_stop_of_launch_id: launch_id]
     )
 
     # The HTTP release contract carries `receipt_id` only inside `stop_proof`, so this request
@@ -285,7 +286,7 @@ defmodule SymmetryControl.Workrooms.ClaimsTest do
 
     refute released.replayed
     assert WriterLock.fetch(ctx.instance.id, ctx.worktree).owner_run_id == nil
-    assert pausing_run_id(bound_task) == nil
+    refute RunStops.pause_blocked?(SymmetryControl.Tasks.lock!(bound_task))
   end
 
   test "a stale generation cannot acquire and an active switch blocks admission", ctx do
@@ -346,7 +347,10 @@ defmodule SymmetryControl.Workrooms.ClaimsTest do
     paused_run = Ecto.UUID.dump!(run.run_id)
 
     Repo.update_all(from(t in "tasks", where: t.id == type(^task_id, :binary_id)),
-      set: [pausing_until_stop_of_run_id: paused_run]
+      set: [
+        pausing_until_stop_of_run_id: paused_run,
+        pausing_until_stop_of_launch_id: claim_before.owner_fence["launch_id"]
+      ]
     )
 
     proof = %{"wait_stopped" => true, "os_mechanism" => "windows_job_object"}
@@ -396,7 +400,7 @@ defmodule SymmetryControl.Workrooms.ClaimsTest do
     full_proof = Map.merge(proof, %{"generation" => generation, generation: generation})
     exact = %{release | "stop_proof" => full_proof}
     assert {:ok, %{released: true, replayed: false}} = WriterLock.release!(ctx.worktree, credential, exact)
-    assert pausing_run_id(task_id) == nil
+    refute RunStops.pause_blocked?(SymmetryControl.Tasks.lock!(task_id))
 
     for field <- identity_fields do
       key = Atom.to_string(field)
@@ -540,7 +544,7 @@ defmodule SymmetryControl.Workrooms.ClaimsTest do
           {"owner_session_id", "other-session"}
         ] do
       assert %{status: 409} = rejected = json_post(conn, path, Map.put(release, field, wrong))
-      assert json_body(rejected)["error"] == "worktree_claim_conflict"
+      assert json_body(rejected)["error"] == "idempotency_conflict"
     end
 
     assert %{status: 200} = replay = json_post(conn, path, release)
@@ -555,5 +559,14 @@ defmodule SymmetryControl.Workrooms.ClaimsTest do
         select: t.pausing_until_stop_of_run_id
       )
     )
+  end
+
+  defp stop_proof(run) do
+    %{
+      "wait_stopped" => true,
+      "os_mechanism" => "windows_job_object",
+      "launch_id" => "launch-" <> run.run_id,
+      "receipt_id" => "rcpt-" <> run.run_id
+    }
   end
 end

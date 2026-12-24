@@ -20,6 +20,7 @@ defmodule SymmetryControl.Workrooms.Driver do
   alias SymmetryControl.Workrooms.EventLog
   alias SymmetryControl.Workrooms.RoomAccess
   alias SymmetryControl.Workrooms.StateVersion
+  alias SymmetryControl.Worktrees.RunStops
   alias SymmetryControl.Worktrees.WriterLock
 
   @spec take_driver(String.t(), Credential.t(), map()) :: {:ok, map()} | {:error, term()}
@@ -99,7 +100,9 @@ defmodule SymmetryControl.Workrooms.Driver do
           })
 
         StateVersion.bump!(room.id)
-        {%{"driver_revision" => next_revision, "event" => event, "event_seq" => event["seq"]}, [{:event, event}, {:room_state, room.id}]}
+
+        {%{"driver_revision" => next_revision, "event" => event, "event_seq" => event["seq"]},
+         [{:event, event}, {:room_state, room.id}]}
     end
   end
 
@@ -155,7 +158,7 @@ defmodule SymmetryControl.Workrooms.Driver do
           "event" => nil,
           "event_seq" => room.room_seq,
           "fenced_effects" => [],
-          "pausing" => not is_nil(task.pausing_until_stop_of_run_id)
+          "pausing" => RunStops.pause_blocked?(task)
         }
 
         {:replay_store, stored, stored, []}
@@ -176,11 +179,13 @@ defmodule SymmetryControl.Workrooms.Driver do
 
         active_writer_run_ids = Enum.map(run_ids, &UUID.string/1)
 
-        pausing_run_id =
-          case WriterLock.pausing_run_id_for_worktree!(task.host_instance_id, task.worktree_id, active_writer_run_ids) do
-            nil -> nil
-            id -> Ecto.UUID.dump!(id)
+        {pausing_run_id, pausing_launch_id} =
+          if RunStops.pause_blocked?(task) do
+            {task.pausing_until_stop_of_run_id, task.pausing_until_stop_of_launch_id}
+          else
+            WriterLock.pause_target!(task.host_instance_id, task.worktree_id, active_writer_run_ids)
           end
+
         next_mode = task.mode_generation + 1
         next_revision = task.driver_revision + 1
 
@@ -191,7 +196,8 @@ defmodule SymmetryControl.Workrooms.Driver do
             mode_generation: next_mode,
             driver_user_id: Ecto.UUID.dump!(credential.user_id),
             driver_revision: next_revision,
-            pausing_until_stop_of_run_id: pausing_run_id,
+            pausing_until_stop_of_run_id: UUID.dump(pausing_run_id),
+            pausing_until_stop_of_launch_id: pausing_launch_id,
             updated_at: Clock.now()
           ]
         )

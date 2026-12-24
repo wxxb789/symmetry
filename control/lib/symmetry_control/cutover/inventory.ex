@@ -16,6 +16,9 @@ defmodule SymmetryControl.Cutover.Inventory do
   alias SymmetryControl.Params
   alias SymmetryControl.Repo
   alias SymmetryControl.UUID
+  alias SymmetryControl.Worktrees.RunStops
+
+  require RunStops
 
   @active_run_states ["claimed", "running", "stopping"]
   @terminal_handoff_states ["completed", "aborted", "superseded"]
@@ -173,7 +176,7 @@ defmodule SymmetryControl.Cutover.Inventory do
         from(t in "tasks",
           left_join: paused_run in "runs",
           on: paused_run.id == t.pausing_until_stop_of_run_id,
-          where: not is_nil(t.pausing_until_stop_of_run_id),
+          where: RunStops.pause_blocked(t.pausing_until_stop_of_run_id, t.pausing_until_stop_of_launch_id),
           select: %{
             host_instance_id: t.host_instance_id,
             run_instance_id: paused_run.instance_id
@@ -347,7 +350,7 @@ defmodule SymmetryControl.Cutover.Inventory do
   defp load_pausing_task_residuals do
     Repo.all(
       from(t in "tasks",
-        where: not is_nil(t.pausing_until_stop_of_run_id),
+        where: RunStops.pause_blocked(t.pausing_until_stop_of_run_id, t.pausing_until_stop_of_launch_id),
         order_by: [asc: t.id],
         select: %{
           id: t.id,
@@ -470,7 +473,7 @@ defmodule SymmetryControl.Cutover.Inventory do
           display_path: w.display_path,
           registration_version: w.registration_version,
           lock_version: coalesce(c.lock_version, 0),
-          last_stop_proof: fragment("? IS NOT NULL", c.last_stop_proof),
+          stopped: fragment("EXISTS (SELECT 1 FROM run_stops s WHERE s.worktree_id = ?)", w.id),
           owner_run_id: c.owner_run_id,
           active_switch_id: c.active_switch_id,
           fenced_until_stop_of_run_id: c.fenced_until_stop_of_run_id
@@ -525,6 +528,7 @@ defmodule SymmetryControl.Cutover.Inventory do
           host_instance_id: t.host_instance_id,
           worktree_id: t.worktree_id,
           pausing_until_stop_of_run_id: t.pausing_until_stop_of_run_id,
+          pausing_until_stop_of_launch_id: t.pausing_until_stop_of_launch_id,
           state: t.state,
           mode_generation: t.mode_generation,
           lock_version: t.lock_version,

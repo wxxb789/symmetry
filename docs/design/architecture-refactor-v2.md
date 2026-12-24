@@ -78,7 +78,7 @@ Symmetry v2 proved its core product pillars across Goals `0011`–`0023`, but ac
 
 3. **`Worktrees.WriterLock` (Single Owner of `worktree_claims`)**:
    - Consolidates all ~22 raw `worktree_claims` query sites behind `lock!/2`, `acquire!/2` (enforcing `access_mode == "writer"` and relay-reservation exclusion), `release!/2`, `fence_for_switch!/2`, `clear_on_stop_proof!/2`, `writer_active?/2`, and `view/1`.
-   - Owns clearing `tasks.pausing_until_stop_of_run_id`.
+   - Selects the physical pause target under the claim lock. `run_stops` satisfies the barrier only for that run and launch; a run-only target without a physical claim remains fail-closed.
    - Deletes test-only `Workrooms.Claims.acquire/release` so all tests cross the production seam.
 
 4. **`Workrooms.Command` Pipeline & Dissolving `Workrooms.Support`**:
