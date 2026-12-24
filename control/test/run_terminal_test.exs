@@ -212,11 +212,6 @@ defmodule SymmetryControlWeb.RunTerminalTest do
     # Instance-token new terminal settlement requires matching runtime_epoch.
     run2 = run(instance)
 
-    Repo.update_all(
-      from(l in "leases", where: l.run_id == type(^run2.run_id, :binary_id)),
-      set: [runtime_epoch: 3]
-    )
-
     stale_terminal =
       conn
       |> send_bearer(instance_token)
@@ -240,7 +235,7 @@ defmodule SymmetryControlWeb.RunTerminalTest do
     assert json_body(omitted_terminal)["error"] == "malformed_wire_json"
 
     # Run-token terminal submission MUST reject omitted or fractional runtime_epoch, while
-    # exact integral JSON numbers (e.g., `3.0`) normalize and match the authoritative lease epoch.
+    # exact integral JSON numbers (e.g., `0.0`) normalize and match the authoritative lease epoch.
     omitted_run_terminal =
       conn
       |> send_bearer(run2.run_token)
@@ -253,7 +248,7 @@ defmodule SymmetryControlWeb.RunTerminalTest do
     assert json_body(omitted_run_terminal)["error"] == "malformed_wire_json"
 
     fractional_epoch_body =
-      ~s({"schema_version":"symmetry.v2.terminal_transition","generation":1,"claim_id":"#{run2.claim_id}","transition_id":"terminal-frac-epoch","state":"succeeded","runtime_epoch":3.5})
+      ~s({"schema_version":"symmetry.v2.terminal_transition","generation":1,"claim_id":"#{run2.claim_id}","transition_id":"terminal-frac-epoch","state":"succeeded","runtime_epoch":0.5})
 
     fractional_run_terminal =
       conn
@@ -282,10 +277,10 @@ defmodule SymmetryControlWeb.RunTerminalTest do
     assert stale_run_terminal.status == 409
     assert json_body(stale_run_terminal)["error"] == "ownership_lost"
 
-    # Integral float encoding (`3.0` matching lease runtime_epoch 3) is accepted and replays
-    # identically against canonical integer spelling (`3`).
+    # Integral float encoding matching the admitted runtime_epoch is accepted and
+    # replays identically against the canonical integer spelling.
     integral_float_body =
-      ~s({"schema_version":"symmetry.v2.terminal_transition","generation":1.0,"claim_id":"#{run2.claim_id}","transition_id":"terminal-integral-float","state":"succeeded","runtime_epoch":3.0})
+      ~s({"schema_version":"symmetry.v2.terminal_transition","generation":1.0,"claim_id":"#{run2.claim_id}","transition_id":"terminal-integral-float","state":"succeeded","runtime_epoch":0.0})
 
     integral_float_resp =
       conn
@@ -311,7 +306,7 @@ defmodule SymmetryControlWeb.RunTerminalTest do
         "claim_id" => run2.claim_id,
         "transition_id" => "terminal-integral-float",
         "state" => "succeeded",
-        "runtime_epoch" => 3
+        "runtime_epoch" => 0
       })
 
     assert integral_replay_resp.status == 200

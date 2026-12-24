@@ -22,6 +22,7 @@ defmodule SymmetryControl.RunFenceConformanceTest do
     "admit_next_w" => "admit_next",
     "clock_w" => "advance_clock",
     "revoke_w" => "revoke_instance",
+    "restart_w" => "daemon_restart",
     "progress_w" => "progress",
     "terminal_w" => "terminal"
   }
@@ -153,6 +154,10 @@ defmodule SymmetryControl.RunFenceConformanceTest do
     {ctx, outcome(Accounts.revoke_instance(instance.id, instance.user_id))}
   end
 
+  defp dispatch!(ctx, "daemon_restart", run, _step, _label) do
+    {put_in(ctx.runs[run].token, nil), :accepted}
+  end
+
   defp dispatch!(ctx, "progress", run, step, _label) do
     record = Map.fetch!(ctx.runs, run)
     {identity, credential} = authority!(ctx, run, record, step)
@@ -209,8 +214,12 @@ defmodule SymmetryControl.RunFenceConformanceTest do
       assert not is_nil(Repo.get!(Instance, instance.id).revoked_at) == expected_revoked
 
       case ctx.runs[run] do
-        nil -> assert %{"generation" => 0, "phase" => %{"Pending" => _}} = model
-        record -> assert_run!(ctx, record.id, model)
+        nil ->
+          assert %{"generation" => 0, "phase" => %{"Pending" => _}} = model
+
+        record ->
+          assert is_nil(record.token) == run in state["lostRunTokens"]
+          assert_run!(ctx, record.id, model)
       end
     end
   end

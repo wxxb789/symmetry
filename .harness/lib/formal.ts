@@ -12,6 +12,7 @@ const QUINT = "0.35.0";
 const SPECS = "specs/quint";
 const FIXTURES = "specs/quint-must-fail";
 const INVARIANT_VIOLATION = 12;
+const TEMPORAL_VIOLATION = 13;
 const UNKNOWN_NAME = 151;
 const nonempty = v.pipe(v.string(), v.nonEmpty());
 const names = v.pipe(v.array(nonempty), v.nonEmpty());
@@ -57,31 +58,29 @@ function apalacheEndpoint(): Promise<string> {
   return promise;
 }
 
-interface TlcCheck {
+type TlcCheck = {
   module: string;
-  invariant: string;
   expectedExit: number;
   deadlock?: false;
   workers?: 1;
   next?: string;
   override?: string;
-}
+} & ({ invariant: string; property?: never } | { property: string; invariant?: never });
 
 async function runTlc(context: HarnessContext, cwd: string, jar: string, check: TlcCheck) {
   const statsFile = path.join(cwd, "stats.json");
   const traceFile = path.join(cwd, "counterexample.json");
   const meta = path.join(cwd, "states");
   for (const file of [statsFile, traceFile, meta]) rmSync(file, { force: true, recursive: true });
-  writeFileSync(path.join(cwd, "Check.cfg"), [
-    "INIT q_init", `NEXT ${check.next ?? "q_step"}`, `INVARIANT ${check.invariant}`, check.override ?? "",
-  ].join("\n"));
+  const assertion = check.property ? `PROPERTY ${check.property}` : `INVARIANT ${check.invariant}`;
+  writeFileSync(path.join(cwd, "Check.cfg"), ["INIT q_init", `NEXT ${check.next ?? "q_step"}`, assertion, check.override ?? ""].join("\n"));
   const result = await context.run("java", [
     "-Xmx4096m", "-XX:+UseParallelGC", "-XX:+ExitOnOutOfMemoryError", `-Djava.io.tmpdir=${cwd}`,
     "-cp", jar, "tlc2.TLC", "-workers", String(check.workers ?? "auto"), "-metadir", meta,
     ...(check.deadlock === false ? ["-deadlock"] : []),
     "-config", "Check.cfg", "-postCondition", "SymmetryPost!WriteStats", "-dumpTrace", "json", traceFile, check.module,
   ], { cwd, timeoutMs: 900_000 });
-  expectExit(result, check.expectedExit, `${check.module}/${check.invariant}`);
+  expectExit(result, check.expectedExit, `${check.module}/${assertion}`);
   if (check.expectedExit === INVARIANT_VIOLATION) {
     const trace = await json(traceFile);
     const checked = v.parse(traceSchema, trace);
@@ -89,7 +88,7 @@ async function runTlc(context: HarnessContext, cwd: string, jar: string, check: 
   }
   if (check.expectedExit !== 0) return { detail: `exit ${check.expectedExit}` };
   const stats = await evidence(statsFile, statsSchema);
-  if (!stats.initial || !stats.distinct || stats.queue) throw new Error(`${check.invariant}: TLC did not complete a nonempty search`);
+  if (!stats.initial || !stats.distinct || stats.queue) throw new Error(`${assertion}: TLC did not complete a nonempty search`);
   return { detail: `exit 0, generated=${stats.generated} distinct=${stats.distinct} depth=${stats.diameter}` };
 }
 
@@ -140,7 +139,7 @@ export async function runFormal(context: HarnessContext, record: (detail: string
     writeFileSync(path.join(cwd, "SymmetryPost.tla"), '---- MODULE SymmetryPost ----\nEXTENDS TLC, Json\nWriteStats == JsonSerialize("stats.json", TLCGet("stats"))\n====\n');
     const check = async (spec: TlcCheck) => {
       const result = await runTlc(context, cwd, jar, spec);
-      record(`${spec.module}/${spec.invariant}: ${result.detail}`);
+      record(`${spec.module}/${spec.invariant ?? spec.property}: ${result.detail}`);
       return result;
     };
 
@@ -148,6 +147,7 @@ export async function runFormal(context: HarnessContext, record: (detail: string
     const init = extension(cwd, "MC_ClockInit", cfg.safety, "ClockStartsAtZero == clock = 0", "NoStep == q_step /\\ FALSE");
     await check({ module: init, invariant: "ClockStartsAtZero", next: "NoStep", expectedExit: 0, deadlock: false, workers: 1 });
     for (const mutant of cfg.mutants) await check(mutantCheck(cwd, cfg.safety, mutant));
+    await check({ module: cfg.safety, property: "EventuallyClearsStoppedRun", expectedExit: TEMPORAL_VIOLATION });
 
     await compile(SPECS, cfg.witness, "init_w", "step_w");
     const snapshots = path.join(root, SPECS, "traces");

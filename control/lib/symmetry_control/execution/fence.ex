@@ -132,16 +132,14 @@ defmodule SymmetryControl.Execution.Fence do
 
   @doc "Verifies claim id, generation, request generation, and request binding."
   @spec verify_identity!(t(), map()) :: t()
-  def verify_identity!(%__MODULE__{run: run, request: request} = fence, attrs) do
+  def verify_identity!(%__MODULE__{run: run} = fence, attrs) do
     claim_id = attr(attrs, :claim_id, nil)
     generation = attr(attrs, :generation, nil)
 
     cond do
       not is_binary(claim_id) or claim_id != run.claim_id -> Repo.rollback(:ownership_lost)
       not is_integer(generation) or generation != run.generation -> Repo.rollback(:ownership_lost)
-      request.current_generation != run.generation -> Repo.rollback(:ownership_lost)
-      run.execution_request_id != request.id -> Repo.rollback(:ownership_lost)
-      true -> fence
+      true -> verify_request_binding!(fence)
     end
   end
 
@@ -185,16 +183,27 @@ defmodule SymmetryControl.Execution.Fence do
     if is_nil(lease) or lease.claim_id != run.claim_id, do: Repo.rollback(:ownership_lost), else: fence
   end
 
+  @doc "A run lease is live through its exact expiry instant."
+  @spec lease_live?(DateTime.t(), DateTime.t()) :: boolean()
+  def lease_live?(expires_at, now), do: DateTime.compare(now, expires_at) != :gt
+
+  @doc "SQL counterpart of `lease_live?/2` for Ecto query predicates."
+  defmacro live_lease_where(expires_at, now) do
+    quote do: unquote(expires_at) >= unquote(now)
+  end
+
   @doc "Requires a live lease, or one inside the bounded terminal grace window."
   @spec verify_lease_window!(t(), :live | :grace | :none) :: t()
   def verify_lease_window!(fence, :none), do: fence
 
   def verify_lease_window!(%__MODULE__{lease: lease} = fence, :live) do
-    if DateTime.after?(Clock.now(), lease.expires_at), do: Repo.rollback(:lease_expired), else: fence
+    if lease_live?(lease.expires_at, Clock.now()), do: fence, else: Repo.rollback(:lease_expired)
   end
 
   def verify_lease_window!(%__MODULE__{lease: lease} = fence, :grace) do
-    if DateTime.after?(Clock.now(), DateTime.shift(lease.expires_at, second: @terminal_grace_seconds)) do
+    deadline = DateTime.shift(lease.expires_at, second: @terminal_grace_seconds)
+
+    if DateTime.after?(Clock.now(), deadline) do
       Repo.rollback(:terminal_grace_expired)
     else
       fence
@@ -314,13 +323,12 @@ defmodule SymmetryControl.Execution.Fence do
   defp verify_stream_binding(run, lease, opts) do
     turn_id = Keyword.get(opts, :turn_id)
     fence_attrs = Keyword.get(opts, :fence)
-    live? = DateTime.after?(lease.expires_at, Clock.now())
     state? = run.state in @active_states
     turn? = is_nil(turn_id) or run.active_turn_id == turn_id
 
     cond do
       not matches?(run, lease, fence_attrs) -> {:error, :ownership_lost}
-      not live? -> {:error, :lease_expired}
+      not lease_live?(lease.expires_at, Clock.now()) -> {:error, :lease_expired}
       not state? -> {:error, :turn_not_active}
       not turn? -> {:error, :turn_not_active}
       true -> :ok
@@ -606,9 +614,10 @@ defmodule SymmetryControl.Execution.Fence do
     end
   end
 
-  @doc "Locks the run lease `FOR UPDATE`, or rolls back `:terminal_grace_expired`."
+  @doc "Locks the run lease `FOR UPDATE`, or rolls back with the caller's expiry error."
   @spec lock_lease!(map()) :: map()
-  def lock_lease!(run) do
+  @spec lock_lease!(map(), :terminal_grace_expired | :lease_expired) :: map()
+  def lock_lease!(run, missing_error \\ :terminal_grace_expired) do
     from(l in "leases",
       where: l.run_id == type(^run.id, :binary_id),
       select: %{
@@ -621,7 +630,7 @@ defmodule SymmetryControl.Execution.Fence do
     )
     |> Repo.one()
     |> case do
-      nil -> Repo.rollback(:terminal_grace_expired)
+      nil -> Repo.rollback(missing_error)
       lease -> Map.update!(lease, :claim_id, &UUID.string/1)
     end
   end

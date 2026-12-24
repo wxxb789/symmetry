@@ -10,7 +10,9 @@ defmodule SymmetryControl.Credentials do
   import Ecto.Query
 
   alias SymmetryControl.Accounts.Credential
+  alias SymmetryControl.Clock
   alias SymmetryControl.Credentials.TeamCredential
+  alias SymmetryControl.Execution.Fence
   alias SymmetryControl.Repo
 
   @active_run_states ["claimed", "running", "stopping"]
@@ -152,7 +154,7 @@ defmodule SymmetryControl.Credentials do
       )
 
     not is_nil(lease) and lease.claim_id == Ecto.UUID.dump!(claim_uuid) and lease.runtime_epoch == runtime_epoch and
-      DateTime.after?(lease.expires_at, DateTime.utc_now())
+      Fence.lease_live?(lease.expires_at, Clock.now())
   end
 
   defp credential_row(team_id, name) do

@@ -25,6 +25,8 @@ defmodule SymmetryControl.Workrooms.Approvals do
   alias SymmetryControl.Workrooms.StateVersion
   alias SymmetryControl.Worktrees.WriterLock
 
+  require Fence
+
   @active_states ["claimed", "running", "stopping"]
 
   @spec request(String.t(), String.t(), Credential.t(), map()) :: {:ok, map()} | {:error, term()}
@@ -288,7 +290,7 @@ defmodule SymmetryControl.Workrooms.Approvals do
     approval = lock_pending!(room.id, approval_id)
 
     if run.state not in @active_states or run.active_turn_id != approval.turn_id or
-         is_nil(lease) or DateTime.after?(Clock.now(), lease.expires_at) or
+         is_nil(lease) or not Fence.lease_live?(lease.expires_at, Clock.now()) or
          switch_fenced?(room.task_id) do
       notifications =
         case expire_for_run!(room, run.id) do
@@ -385,7 +387,7 @@ defmodule SymmetryControl.Workrooms.Approvals do
               where:
                 a.workroom_id == type(^room.id, :binary_id) and
                   a.status == "pending" and
-                  (r.state not in ^@active_states or is_nil(l.expires_at) or l.expires_at < ^now or
+                  (r.state not in ^@active_states or is_nil(l.expires_at) or not Fence.live_lease_where(l.expires_at, ^now) or
                      is_nil(r.active_turn_id) or r.active_turn_id != a.turn_id),
               distinct: true,
               order_by: [asc: r.id],
@@ -416,7 +418,7 @@ defmodule SymmetryControl.Workrooms.Approvals do
 
             run_stale? =
               run.state not in @active_states or is_nil(lease) or
-                DateTime.after?(locked_now, lease.expires_at) or
+                not Fence.lease_live?(lease.expires_at, locked_now) or
                 switch_fenced?(room.task_id)
 
             stale_rows =
@@ -467,7 +469,7 @@ defmodule SymmetryControl.Workrooms.Approvals do
         on: l.run_id == r.id,
         where:
           a.status == "pending" and
-            (r.state not in ^@active_states or is_nil(l.expires_at) or l.expires_at < ^now or
+            (r.state not in ^@active_states or is_nil(l.expires_at) or not Fence.live_lease_where(l.expires_at, ^now) or
                is_nil(r.active_turn_id) or r.active_turn_id != a.turn_id),
         distinct: true,
         order_by: [asc: a.workroom_id],

@@ -1,8 +1,7 @@
 module run_fence_witnesses {
   import run_fence.* from "./run_fence"
 
-  // The replay uses only production-reachable steps. Restart and automatic
-  // re-admission in the safety model are not part of this transition relation.
+  // The replay's restart drops only a local token. Durable state stays owned by Control.
   type StepRecord = {
     stepAction: str,
     runId: str,
@@ -55,11 +54,18 @@ module run_fence_witnesses {
     lastReply' = accepted,
   }
 
+  action restart_w(runId: str): bool = all {
+    runs.get(runId).phase == Settled,
+    daemon_restart_for(instanceOf(runId), true),
+    lastStep' = { ...emptyStep, stepAction: "daemon_restart", runId: runId },
+    lastReply' = accepted,
+  }
+
   action progress_w(runId: str, fault: str): bool = {
     val before = runs.get(runId)
     val fence = faultedFence(runId, before, fault)
     val cred = makeCredential(runId, before, "run_token")
-    val res = progressDecision(runId, before, fence, cred, clock, currentEpoch, revokedInstances)
+    val res = progressDecision(runId, before, fence, cred, clock, revokedInstances)
     all {
       not(before.progressed),
       if (fault == "") attempt_progress_valid_for(runId, "run_token") else attempt_progress_fault_for(runId, fault),
@@ -76,7 +82,7 @@ module run_fence_witnesses {
     val fence = currentFence(runId, before)
     val cred = makeCredential(runId, before, credKind)
     val digest = bodyDigest(tid, bodyState)
-    val res = terminalDecision(runId, before, fence, cred, tid, digest, clock, currentEpoch, revokedInstances)
+    val res = terminalDecision(runId, before, fence, cred, tid, digest, clock, revokedInstances)
     all {
       attempt_terminal_valid_for(runId, credKind, tid, bodyState),
       lastStep' = {
@@ -93,6 +99,7 @@ module run_fence_witnesses {
       any {
         admit_next_w(runId),
         revoke_w(runId),
+        restart_w(runId),
         progress_w(runId, ""),
         progress_w(runId, "generation"),
         progress_w(runId, "runtime_epoch"),
@@ -115,7 +122,7 @@ module run_fence_witnesses {
   val WitnessProgressAtExpiry: bool = lastStep.runId == "r1" and lastStep.stepAction == "progress" and
     lastReply.outcome == "accepted" and clock == leaseExpiry(lastRun)
   val WitnessInstanceTokenReplay: bool = lastReply.outcome == "replayed" and lastStep.credentialKind == "instance_token" and
-    windowOf(lastRun, clock) == "after_grace"
+    lostRunTokens.contains(lastStep.runId) and windowOf(lastRun, clock) == "after_grace"
   val WitnessRevocationRejected: bool = lastReply.error == "credential_revoked" and
     lastStep.fence == currentFence(lastStep.runId, lastRun) and windowOf(lastRun, clock) == "live"
 }

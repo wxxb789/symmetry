@@ -7,6 +7,7 @@ defmodule SymmetryControl.Gdd.IntentsTest do
 
   alias SymmetryControl.Accounts
   alias SymmetryControl.Accounts.Credential
+  alias SymmetryControl.Clock
   alias SymmetryControl.Gdd
   alias SymmetryControl.Repo
   alias SymmetryControl.Runs
@@ -371,7 +372,12 @@ defmodule SymmetryControl.Gdd.IntentsTest do
       set: [updated_at: DateTime.shift(DateTime.utc_now(), minute: -5)]
     )
 
-    assert [] = Gdd.list_intents_for_instance(ctx.instance.id, limit: 1)
+    expiry = Repo.one!(from(l in "leases", where: l.run_id == type(^pub_run.run_id, :binary_id), select: l.expires_at))
+    Clock.put_test_time(expiry)
+
+    for mode <- [:all, :reconcilable_publish] do
+      assert [] = Gdd.list_intents_for_instance(ctx.instance.id, mode: mode, limit: 1)
+    end
 
     assert {:ok, still_admitted, :replayed} =
              Gdd.reconcile_intent(pub_intent.id, ctx.instance.id, "unknown_needs_readback", %{
@@ -382,17 +388,15 @@ defmodule SymmetryControl.Gdd.IntentsTest do
 
     assert still_admitted.state == "dispatch_admitted"
 
-    # Once the sender's lease expires (simulating crash after admission before receipt),
-    # the stale `dispatch_admitted` publish intent IS discoverable AND reconcilable!
-    Repo.update_all(
-      from(l in "leases", where: l.run_id == type(^pub_run.run_id, :binary_id)),
-      set: [expires_at: DateTime.shift(DateTime.utc_now(), minute: -10)]
-    )
+    # The same still-admitted sender becomes discoverable just after expiry.
+    Clock.put_test_time(DateTime.add(expiry, 1, :microsecond))
 
-    assert [%{id: found_id, state: "dispatch_admitted"}] =
-             Gdd.list_intents_for_instance(ctx.instance.id, limit: 1)
+    for mode <- [:all, :reconcilable_publish] do
+      assert [%{id: found_id, state: "dispatch_admitted"}] =
+               Gdd.list_intents_for_instance(ctx.instance.id, mode: mode, limit: 1)
 
-    assert found_id == pub_intent.id
+      assert found_id == pub_intent.id
+    end
 
     # Reconciling aborted_before_send with an empty map MUST fail closed!
     assert {:error, :unverified_readback} =

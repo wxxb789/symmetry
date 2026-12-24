@@ -71,6 +71,9 @@ TLC writes stats via `-postCondition` and counterexamples via `-dumpTrace json`;
 a counterexample to the negated witness predicate from one TLC worker is its
 shortest trace. `formal` compares the full JSON to `specs/quint/traces/*.tlc.json`;
 the JVM-free Control conformance tests read those checked-in files directly.
+The separate Run Fence `PROPERTY` expects exit `13` for the known stuck-run
+outcome after a stopped tree loses its memory-only run token and no terminal
+was recovered before grace ended. Exit `0` on that check is contract drift.
 To update the snapshots after a model change, set `SYMMETRY_TLC_TRACE_OUTPUT`
 to an empty scratch directory and run `--group formal`. The gate still reports
 drift until the new TLC files replace the old snapshots and the gate is rerun.

@@ -20,7 +20,9 @@ defmodule SymmetryControl.Accounts do
   alias SymmetryControl.Accounts.Token
   alias SymmetryControl.Accounts.User
   alias SymmetryControl.Accounts.UserSession
+  alias SymmetryControl.Clock
   alias SymmetryControl.Cutover
+  alias SymmetryControl.Execution.Fence
   alias SymmetryControl.Repo
   alias SymmetryControl.Settings
   alias SymmetryControl.Workrooms.Notify
@@ -668,7 +670,7 @@ defmodule SymmetryControl.Accounts do
         kind: :run_token,
         record: %{run: run, lease: %{expires_at: expires_at, claim_id: claim_id}}
       }) do
-    run.current_generation == run.generation and claim_id == run.claim_id and DateTime.before?(now(), expires_at)
+    run.current_generation == run.generation and claim_id == run.claim_id and Fence.lease_live?(expires_at, Clock.now())
   end
 
   def live_run_credential?(_credential), do: true
