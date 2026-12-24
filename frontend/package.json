@@ -22,7 +22,7 @@
     "@solidjs/router": "2.0.1",
     "@solidjs/web": "2.0.5",
     "@tanstack/virtual-core": "3.21.0",
-    "@ui-sdk/core": "0.1.0-beta.23",
+    "@ui-sdk/core": "0.1.0-beta.25",
     "@ui-sdk/solid": "0.1.0-beta.25",
     "@symmetry/contracts": "workspace:*",
     "dompurify": "3.5.0",
