@@ -21,9 +21,13 @@ defmodule SymmetryControl.Archive.Quarantine do
   alias SymmetryControl.Archive.QuarantineRemediationWorker
   alias SymmetryControl.Archive.Scope
   alias SymmetryControl.Archive.UUID
+  alias SymmetryControl.Clock
+  alias SymmetryControl.Execution.Fence
   alias SymmetryControl.Repo
   alias SymmetryControl.Workrooms.Notify
   alias SymmetryControl.Workrooms.Query
+
+  require Fence
 
   @type result :: {:ok, map()} | {:error, :forbidden | :project_not_found | :invalid}
 
@@ -664,7 +668,7 @@ defmodule SymmetryControl.Archive.Quarantine do
   end
 
   defp revoke_credential_leases!(credential_uuids, already_locked_runs) do
-    now = DateTime.truncate(DateTime.utc_now(), :microsecond)
+    now = Clock.now()
 
     %{rows: run_rows} =
       Repo.query!(
@@ -682,28 +686,24 @@ defmodule SymmetryControl.Archive.Quarantine do
     if run_uuids == [] do
       0
     else
-      %{rows: [[count]]} =
-        Repo.query!(
-          """
-          WITH locked_leases AS (
-            SELECT run_id
-            FROM leases
-            WHERE run_id = ANY($1::uuid[]) AND expires_at > $2
-            ORDER BY run_id ASC
-            FOR UPDATE
-          ),
-          updated AS (
-            UPDATE leases l
-            SET lease_token_sha256 = $3,
-                expires_at = LEAST(l.expires_at, $2)
-            FROM locked_leases ll
-            WHERE l.run_id = ll.run_id
-            RETURNING l.run_id
-          )
-          SELECT count(*) FROM updated
-          """,
-          [run_uuids, now, Token.hash(Token.random("sym_rotated_", 32))]
+      locked_leases =
+        from(l in "leases",
+          where: l.run_id in ^run_uuids and Fence.live_lease_where(l.expires_at, ^now),
+          order_by: [asc: l.run_id],
+          select: %{run_id: l.run_id},
+          lock: "FOR UPDATE"
         )
+
+      token_hash = Token.hash(Token.random("sym_rotated_", 32))
+
+      {count, _} =
+        from(l in "leases",
+          join: locked in "locked_leases",
+          on: locked.run_id == l.run_id,
+          update: [set: [lease_token_sha256: ^token_hash, expires_at: fragment("LEAST(?, ?)", l.expires_at, ^now)]]
+        )
+        |> with_cte("locked_leases", as: ^locked_leases)
+        |> Repo.update_all([])
 
       count
     end
