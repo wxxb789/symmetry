@@ -39,6 +39,6 @@
     {"id": "exact-replay", "invariant": "InvExactReplayStored", "target": "replayBodyMatches", "replacement": "Mut(r, digest) == FALSE"},
     {"id": "body-conflict", "invariant": "InvBodyConflict", "target": "replayBodyMatches", "replacement": "Mut(r, digest) == TRUE"},
     {"id": "second-terminal", "invariant": "InvSecondTerminalSettled", "target": "distinctTerminalBlocks", "replacement": "Mut(r) == FALSE"},
-    {"id": "revoked-credential", "invariant": "InvRevokedNeverMutates", "target": "revocationBlocks", "replacement": "Mut(runId, r, cred, revokedInstances) == FALSE"}
+    {"id": "revoked-credential", "invariant": "InvRevokedNeverMutates", "target": "revocationBlocks", "replacement": "Mut(runId, r, cred, revoked) == FALSE"}
   ]
 }
