@@ -22,6 +22,7 @@ config :symmetry_control, SymmetryControl.Repo, migration_lock: :pg_advisory_loc
 config :symmetry_control, SymmetryControlWeb.Endpoint,
   url: [host: "localhost"],
   adapter: Bandit.PhoenixAdapter,
+  http: [http_1_options: [max_header_length: 10_000]],
   render_errors: [formats: [json: SymmetryControlWeb.ErrorJSON], layout: false],
   pubsub_server: SymmetryControl.PubSub
 

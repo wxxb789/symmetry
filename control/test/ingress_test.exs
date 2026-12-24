@@ -42,6 +42,15 @@ defmodule SymmetryControlWeb.IngressTest do
     assert Jason.decode!(response.resp_body)["error"] == "payload_too_large"
   end
 
+  test "Bandit rejects an HTTP/1 header over 10,000 bytes" do
+    options = Keyword.merge(@endpoint.config(:http), plug: @endpoint, ip: {127, 0, 0, 1}, port: 0)
+    server = start_supervised!({Bandit, options})
+    {:ok, {_address, port}} = ThousandIsland.listener_info(server)
+
+    assert http_status(port, 9_000) == 200
+    assert http_status(port, 10_001) == 431
+  end
+
   test "the recall-token request is scanned before decoding", %{conn: conn} do
     {_instance, token} = instance(user())
 
@@ -117,6 +126,24 @@ defmodule SymmetryControlWeb.IngressTest do
 
     assert response.status == 200
     assert json_body(response)["result"]["serverInfo"]["version"] == expected
+  end
+
+  defp http_status(port, header_bytes) do
+    {:ok, socket} = :gen_tcp.connect({127, 0, 0, 1}, port, [:binary, active: false, packet: :http_bin], 2_000)
+
+    try do
+      :ok =
+        :gen_tcp.send(socket, [
+          "GET /healthz/live HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nX-Test: ",
+          String.duplicate("a", header_bytes),
+          "\r\n\r\n"
+        ])
+
+      assert {:ok, {:http_response, {1, 1}, status, _reason}} = :gen_tcp.recv(socket, 0, 2_000)
+      status
+    after
+      :gen_tcp.close(socket)
+    end
   end
 
   defp mcp(conn, token, path) do
