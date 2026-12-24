@@ -77,6 +77,7 @@ type CheckpointResult struct {
 
 // OutboxItem is one durable pending external effect.
 type OutboxItem struct {
+	Seq       int64
 	ID        string
 	Kind      string
 	Payload   []byte
@@ -366,53 +367,29 @@ ON CONFLICT (id) DO NOTHING`, item.ID, item.Kind, item.Payload, now)
 	return classify(tx.Commit())
 }
 
-// PendingOutbox lists unacknowledged effects in creation order.
+// PendingOutbox lists unacknowledged effects in durable append order.
 func (s *Store) PendingOutbox(ctx context.Context, limit int) ([]OutboxItem, error) {
-	if limit <= 0 {
-		limit = 100
-	}
-	rows, err := s.readDB.QueryContext(ctx, `
-SELECT id, kind, payload, created_at, attempts
-FROM outbox WHERE acked_at IS NULL ORDER BY created_at, id LIMIT ?`, limit)
-	if err != nil {
-		return nil, classify(err)
-	}
-	defer rows.Close()
-	return scanOutboxRows(rows)
+	return s.PendingOutboxAfter(ctx, 0, limit)
 }
 
 // PendingOutboxByKindPrefix lists up to limit unacknowledged effects whose `kind` starts
 // with prefix, filtered in SQL BEFORE LIMIT so unrelated older rows can never mask them.
 func (s *Store) PendingOutboxByKindPrefix(ctx context.Context, prefix string, limit int) ([]OutboxItem, error) {
-	return s.PendingOutboxByKindPrefixAfter(ctx, prefix, time.Time{}, "", limit)
+	return s.PendingOutboxByKindPrefixAfter(ctx, prefix, 0, limit)
 }
 
 // PendingOutboxByKindPrefixAfter lists up to limit unacknowledged effects whose `kind`
-// starts with prefix strictly after the `(afterCreatedAt, afterID)` keyset cursor,
+// starts with prefix strictly after the sequence cursor,
 // allowing callers to paginate past deferred/transiently failing rows without head-of-line blocking.
-func (s *Store) PendingOutboxByKindPrefixAfter(ctx context.Context, prefix string, afterCreatedAt time.Time, afterID string, limit int) ([]OutboxItem, error) {
+func (s *Store) PendingOutboxByKindPrefixAfter(ctx context.Context, prefix string, afterSeq int64, limit int) ([]OutboxItem, error) {
 	if limit <= 0 {
 		limit = 100
 	}
-	upper := prefix + "\xff"
-	var (
-		rows *sql.Rows
-		err  error
-	)
-	if afterID == "" {
-		rows, err = s.readDB.QueryContext(ctx, `
-SELECT id, kind, payload, created_at, attempts
+	rows, err := s.readDB.QueryContext(ctx, `
+SELECT seq, id, kind, payload, created_at, attempts
 FROM outbox
-WHERE acked_at IS NULL AND kind >= ? AND kind < ?
-ORDER BY created_at, id LIMIT ?`, prefix, upper, limit)
-	} else {
-		afterStr := formatTime(afterCreatedAt)
-		rows, err = s.readDB.QueryContext(ctx, `
-SELECT id, kind, payload, created_at, attempts
-FROM outbox
-WHERE acked_at IS NULL AND kind >= ? AND kind < ? AND (created_at > ? OR (created_at = ? AND id > ?))
-ORDER BY created_at, id LIMIT ?`, prefix, upper, afterStr, afterStr, afterID, limit)
-	}
+WHERE acked_at IS NULL AND seq > ? AND kind >= ? AND kind < ?
+ORDER BY seq LIMIT ?`, afterSeq, prefix, prefix+"\xff", limit)
 	if err != nil {
 		return nil, classify(err)
 	}
@@ -425,7 +402,7 @@ func scanOutboxRows(rows *sql.Rows) ([]OutboxItem, error) {
 	for rows.Next() {
 		var item OutboxItem
 		var createdAt string
-		if err := rows.Scan(&item.ID, &item.Kind, &item.Payload, &createdAt, &item.Attempts); err != nil {
+		if err := rows.Scan(&item.Seq, &item.ID, &item.Kind, &item.Payload, &createdAt, &item.Attempts); err != nil {
 			return nil, classify(err)
 		}
 		created, err := parseTime(createdAt)
@@ -448,25 +425,16 @@ func (s *Store) PendingOutboxCount(ctx context.Context) (int, error) {
 }
 
 // PendingOutboxAfter lists up to limit unacknowledged effects strictly after the
-// `(createdAt, id)` keyset cursor, allowing callers to drain past blocked/deferred rows.
-func (s *Store) PendingOutboxAfter(ctx context.Context, afterCreatedAt time.Time, afterID string, limit int) ([]OutboxItem, error) {
+// sequence cursor, allowing callers to drain past blocked/deferred rows.
+func (s *Store) PendingOutboxAfter(ctx context.Context, afterSeq int64, limit int) ([]OutboxItem, error) {
 	if limit <= 0 {
 		limit = 100
 	}
-	var rows *sql.Rows
-	var err error
-	if afterID == "" {
-		rows, err = s.readDB.QueryContext(ctx, `
-SELECT id, kind, payload, created_at, attempts
-FROM outbox WHERE acked_at IS NULL ORDER BY created_at, id LIMIT ?`, limit)
-	} else {
-		afterStr := formatTime(afterCreatedAt)
-		rows, err = s.readDB.QueryContext(ctx, `
-SELECT id, kind, payload, created_at, attempts
+	rows, err := s.readDB.QueryContext(ctx, `
+SELECT seq, id, kind, payload, created_at, attempts
 FROM outbox
-WHERE acked_at IS NULL AND (created_at > ? OR (created_at = ? AND id > ?))
-ORDER BY created_at, id LIMIT ?`, afterStr, afterStr, afterID, limit)
-	}
+WHERE acked_at IS NULL AND seq > ?
+ORDER BY seq LIMIT ?`, afterSeq, limit)
 	if err != nil {
 		return nil, classify(err)
 	}

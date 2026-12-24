@@ -259,7 +259,7 @@ func TestOutboxReadsClassifySQLiteFullErrors(t *testing.T) {
 	if _, err := store.PendingOutbox(ctx, 10); !errors.Is(err, ErrDiskFull) {
 		t.Fatalf("PendingOutbox query SQLITE_FULL must classify as ErrDiskFull, got %v", err)
 	}
-	if _, err := store.PendingOutboxAfter(ctx, time.Time{}, "", 10); !errors.Is(err, ErrDiskFull) {
+	if _, err := store.PendingOutboxAfter(ctx, 0, 10); !errors.Is(err, ErrDiskFull) {
 		t.Fatalf("PendingOutboxAfter query SQLITE_FULL must classify as ErrDiskFull, got %v", err)
 	}
 	if _, err := store.PendingOutboxCount(ctx); !errors.Is(err, ErrDiskFull) {
@@ -274,7 +274,7 @@ func TestOutboxReadsClassifySQLiteFullErrors(t *testing.T) {
 	if _, err := store.PendingOutbox(ctx, 10); !errors.Is(err, ErrDiskFull) {
 		t.Fatalf("PendingOutbox rows.Err SQLITE_FULL must classify as ErrDiskFull, got %v", err)
 	}
-	if _, err := store.PendingOutboxAfter(ctx, time.Time{}, "", 10); !errors.Is(err, ErrDiskFull) {
+	if _, err := store.PendingOutboxAfter(ctx, 0, 10); !errors.Is(err, ErrDiskFull) {
 		t.Fatalf("PendingOutboxAfter rows.Err SQLITE_FULL must classify as ErrDiskFull, got %v", err)
 	}
 }

@@ -4,7 +4,7 @@ Read [fixed design](../design/README.md) and root `AGENTS.md` before executing.
 Goal payloads define completion, not implementation plans; a listed dependency is
 a prerequisite for starting, never permission to merge a partial or broken state.
 
-- **Next unsuffixed goal number:** `0045`. `0034a`–`0034e` retain executable collaboration coverage; `0036`–`0043` carry the accepted M1–M8 migration. `0044` tracks historical stop reconciliation deferred from M4.
+- **Next unsuffixed goal number:** `0046`. `0034a`–`0034e` retain executable collaboration coverage; `0036`–`0043` carry the accepted M1–M8 migration. `0044` tracks historical stop reconciliation deferred from M4; `0045` tracks default-deny drain and operator recovery deferred from M6.
 - **Archived carryovers:** refactor-acceptance contracts such as
   `archive/rf-acc-pi-subject-hash-carrier.md` are dated records, not active directives.
 - **Full historical closure narratives:** verbatim closure paragraphs and owner
@@ -75,7 +75,7 @@ a prerequisite for starting, never permission to merge a partial or broken state
 | 0032–0033 | Protocol simplification and Run Fence verification (`0032` → `0033a` → `0033b`) | Archived; `0033c` superseded by the narrower M7 contract |
 | 0034 | Executable collaboration coverage (`0034a` → `0034b` → `0034c` → `0034d` → `0034e`) | Ready; no new formal models |
 | 0035 | Legacy-Fleet Compatibility Bridge (`0035a` → `0035b`) | [0035a](0035a-legacy-fleet-control-drain-and-inventory.md) shipped in #446; [0035b](0035b-legacy-fleet-attestation-cutover-gate-and-rehearsal.md) shipped in #447; neither requires landing #444 |
-| 0036–0043 | Formal-gate and release-seam migration (M1–M8, prerequisites below) | M1–M3 completed; M4 active; M5–M8 provisional |
+| 0036–0043 | Formal-gate and release-seam migration (M1–M8, prerequisites below) | M1–M4 completed; M6 ready; M5, M7 and M8 provisional |
 
 ## Active Goals
 
@@ -92,12 +92,13 @@ and [ADR-0004](../adr/0004-structured-gate-evidence.md). Start a ready goal only
 | [0036 (M1)](0036-structured-formal-gate.md) | Structured formal verdicts on Linux and Windows | M0 | Completed in #467 |
 | [0037 (M2)](0037-checker-trace-conformance.md) | TLC trace replay and injectable test clock | M1 | Completed in #470 |
 | [0038 (M3)](0038-run-fence-production-semantics.md) | Shared lease boundary and production-faithful Run Fence | M2 | Completed in #471 |
-| [0039 (M4)](0039-immutable-run-stops.md) | Prospective immutable Control stops, unambiguous backfill, and launch-bound pause | M3 | `active` |
+| [0039 (M4)](0039-immutable-run-stops.md) | Prospective immutable Control stops, unambiguous backfill, and launch-bound pause | M3 | Completed in #472 |
 | [0040 (M5)](0040-one-wire-stop-proof.md) | Single wire StopProof | M4 and next authorized wire bump | `provisional` |
-| [0041 (M6)](0041-structural-drain-and-outbox-sequence.md) | Default-on drain and monotonic outbox sequence | M4 | `provisional` |
+| [0041 (M6)](0041-structural-drain-and-outbox-sequence.md) | Monotonic daemon outbox sequence and forward-only replay | M4 | `ready` |
 | [0042 (M7)](0042-release-seam-model.md) | Bounded release, replay, and ACK liveness model | M3, M4, M6 | `provisional` |
 | [0043 (M8)](0043-retire-cutover-bridge.md) | Retire the one-time rehearsal and handwritten WAL parser | Evidenced legacy cutover completion | `provisional` |
 | [0044](0044-reconcile-historical-run-stops.md) | Reconcile colliding legacy stop history and remove legacy storage and replay | M4 and approved historical reconciliation policy | `provisional` |
+| [0045](0045-default-deny-drain-with-operator-recovery.md) | Default-deny Control drain with authenticated operator recovery | M6 and approved drain exception inventory | `provisional` |
 
 ### Superseded (`0033`, `0033c`, `0034`)
 
