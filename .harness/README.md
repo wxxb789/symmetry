@@ -33,7 +33,7 @@ diverge.
 | `contracts` | Elixir deps, TypeSpec compile + schema sync, TypeScript typecheck, contract tests, Draft 2020-12 parity |
 | `frontend` | Solid 2 typecheck, lint, vitest, build, Playwright Chromium + vitest browser suite |
 | `storybook` | Playwright Chromium, axe in both Storybook themes, and Step 1A interactions; serious or critical findings and page errors fail the gate |
-| `formal` | pinned Quint 0.35.0 + Temurin JDK 25, typecheck and test every Quint spec, compile once per spec, then run TLC directly for Run Fence safety, shortest BFS witnesses, definition-override mutants, and tool exit/JSON controls |
+| `formal` | pinned Quint 0.35.0 + Temurin JDK 25, typecheck and test every Quint spec, compile once per spec, then run TLC directly for Run Fence and release seam safety, shortest Run Fence BFS witnesses, release liveness, and definition-override and tool exit/JSON controls |
 | `hygiene` | gofmt, tracked-file LF, lockfile hygiene, zero-JS/zero-`npm` scan, formal verdict AST check, SHA-pinned CI parity, gitleaks, typecheck, self-tests |
 | `release` | release workflow, artifact matrix and production env audit, Helm chart lint/render/schema checks across AKS, EKS, GKE, ACK and Traefik-cluster fixtures |
 
@@ -74,6 +74,10 @@ the JVM-free Control conformance tests read those checked-in files directly.
 The separate Run Fence `PROPERTY` expects exit `13` for the known stuck-run
 outcome after a stopped tree loses its memory-only run token and no terminal
 was recovered before grace ended. Exit `0` on that check is contract drift.
+The release seam checks both fair liveness properties with exit `0`. Its
+pre-#448 replay and sticky-pause overrides must emit native JSON traces with
+exits `12` and `13`, respectively; with `SYMMETRY_TLC_TRACE_OUTPUT` set, the
+checker saves those two traces under `release-seam/` in the output directory.
 To update the snapshots after a model change, set `SYMMETRY_TLC_TRACE_OUTPUT`
 to an empty scratch directory and run `--group formal`. The gate still reports
 drift until the new TLC files replace the old snapshots and the gate is rerun.
