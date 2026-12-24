@@ -13,3 +13,6 @@ Status: provisional — refine before activation
 ## Inputs from PR #444
 
 Use [the pinned claim test cases](https://github.com/wxxb789/symmetry/blob/337a1e2c5a24149ecd4e4b5acf89976008c10a02/control/test/workrooms_claims_test.exs) as inputs where they depend on a durable stop fact: bind replay to the original complete fence/proof even after the mutable claim no longer carries it, and cover pre-migration bare proofs without inventing missing identity. Do not copy the proposed replacement envelope or its rule that exact legacy replay must always fail; the backfill and the new digest contract determine the outcome. See [M7](0042-release-seam-model.md) for the I1/I4 statements.
+
+- **Replay after a successor releases:** Exercise the original fence after both direct releases and when the original stop came through switch completion. The immutable fact, not whichever claim or handoff record happened to survive, decides the outcome.
+- **Pre-upgrade bare receipt:** Preserve the fail-closed case with no authenticated source for the missing fence. Separately exercise a bare receipt with matching authoritative handoff evidence so a supported backfill can reconcile it without inventing identity.
