@@ -83,7 +83,9 @@ const pageErrors: string[] = [];
 page.on("pageerror", (error) => pageErrors.push(String(error)));
 
 async function openStory(id: string, theme: string): Promise<void> {
-  await page.goto(`${origin}/iframe.html?id=${id}&viewMode=story&globals=theme:${theme}`);
+  // The gate runs axe itself; prevent the addon's automatic scan from racing it.
+  const query = new URLSearchParams({ id, viewMode: "story", globals: `theme:${theme};a11y.manual:!true` });
+  await page.goto(`${origin}/iframe.html?${query}`);
   await page.waitForFunction(() => (document.querySelector("#storybook-root")?.childElementCount ?? 0) > 0, null, { timeout: 15_000 });
   await page.waitForFunction((t) => document.documentElement.dataset["theme"] === t, theme);
 }

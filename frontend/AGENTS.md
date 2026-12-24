@@ -50,7 +50,7 @@ untrusted-content boundary, HCI contract, reducer bounds, the six gates) and
 | 2 types | `pnpm typecheck` |
 | 3, 5, 1A | `pnpm test:browser` (Vitest Browser, Playwright Chromium) |
 | 4 perf | `pnpm test:perf` (production build + preview, trace-based frame work, anchors, heap, soaks) |
-| 5 Storybook | `pnpm test:storybook` (builds Storybook 10, axe in both themes, Step 1A drive) |
+| 5 Storybook | `pnpm test:storybook` (builds Storybook, runs axe in both themes and exercises Step 1A) |
 | 6 properties | `pnpm test` (fast-check, coverage floors in `vitest.config.ts`) |
 | build | `pnpm build` (Vite build, then stages into `control/priv/static/portal/`) |
 
