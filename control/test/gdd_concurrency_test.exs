@@ -148,7 +148,10 @@ defmodule SymmetryControl.GddConcurrencyTest do
 
     Repo.update_all(
       from(t in "tasks", where: t.id == type(^task_id, :binary_id)),
-      set: [pausing_until_stop_of_run_id: Ecto.UUID.dump!(writer.run_id)]
+      set: [
+        pausing_until_stop_of_run_id: Ecto.UUID.dump!(writer.run_id),
+        pausing_until_stop_of_launch_id: "launch-" <> writer.run_id
+      ]
     )
 
     # Queued next writer request on the same worktree/workroom.
@@ -310,10 +313,13 @@ defmodule SymmetryControl.GddConcurrencyTest do
       }
     ])
 
-    # Commit pausing reference on the task so BOTH stop-proof clearing AND terminal settlement touch (task, run)!
+    # Stop-proof and terminal settlement race while this physical pause target exists.
     Repo.update_all(
       from(t in "tasks", where: t.id == type(^task_id, :binary_id)),
-      set: [pausing_until_stop_of_run_id: Ecto.UUID.dump!(writer.run_id)]
+      set: [
+        pausing_until_stop_of_run_id: Ecto.UUID.dump!(writer.run_id),
+        pausing_until_stop_of_launch_id: owner_fence["launch_id"]
+      ]
     )
 
     inst_cred = Credential.instance(inst, alice)
@@ -355,12 +361,7 @@ defmodule SymmetryControl.GddConcurrencyTest do
 
     assert {:ok, {:accepted, _}} = stop_res
     assert {:ok, {:accepted, _}} = term_res
-    # Pausing barrier is cleared cleanly by stop-proof!
-    assert is_nil(
-             Repo.one!(
-               from(t in "tasks", where: t.id == type(^task_id, :binary_id), select: t.pausing_until_stop_of_run_id)
-             )
-           )
+    refute SymmetryControl.Worktrees.RunStops.pause_blocked?(SymmetryControl.Tasks.lock!(task_id))
   end
 
   test "R2-P2-01 (c): concurrent heartbeat + register vs release + claim on the SAME existing worktree never deadlocks on PG" do

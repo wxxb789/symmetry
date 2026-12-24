@@ -43,6 +43,7 @@ defmodule SymmetryControl.CutoverTestSupport do
     "task_contract_revisions",
     "task_plan_items",
     "task_pinned_artifacts",
+    "run_stops",
     "runs",
     "execution_requests",
     "workrooms",

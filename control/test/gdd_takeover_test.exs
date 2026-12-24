@@ -16,7 +16,9 @@ defmodule SymmetryControl.Gdd.TakeoverTest do
   alias SymmetryControl.Settings
   alias SymmetryControl.Workrooms.Admission
   alias SymmetryControl.Workrooms.Driver
+  alias SymmetryControl.Workrooms.Switches
   alias SymmetryControl.Worktrees
+  alias SymmetryControl.Worktrees.WriterLock
 
   @subject "0123456789abcdef0123456789abcdef01234567"
   @policy :binary.copy(<<9>>, 32)
@@ -720,7 +722,7 @@ defmodule SymmetryControl.Gdd.TakeoverTest do
     claim(ctx.instance, ctx.worktree_id, writer)
 
     assert {:ok, initiated} =
-             SymmetryControl.Workrooms.Switches.initiate(ctx.task, user_credential(ctx.alice), %{
+             Switches.initiate(ctx.task, user_credential(ctx.alice), %{
                from_run_id: writer.run_id,
                to_agent_profile: "claude_code",
                expected_driver_revision: 1
@@ -765,7 +767,7 @@ defmodule SymmetryControl.Gdd.TakeoverTest do
            ) == nil
 
     assert {:ok, _} =
-             SymmetryControl.Workrooms.Switches.complete(
+             Switches.complete(
                initiated.switch_id,
                Credential.instance(ctx.instance, ctx.alice),
                %{
@@ -815,7 +817,7 @@ defmodule SymmetryControl.Gdd.TakeoverTest do
     assert resumed.mode_generation == 3
   end
 
-  test "no-worktree task preserves pausing barrier when writer is active", ctx do
+  test "no-worktree writer pause retains its target across terminal settlement without a stop fact", ctx do
     no_wt_task = task(ctx.project, ctx.alice, %{execution_mode: "gdd", mode_generation: 1})
 
     Repo.update_all(
@@ -833,20 +835,123 @@ defmodule SymmetryControl.Gdd.TakeoverTest do
         access_mode: "writer"
       })
 
-    assert {:ok, pause_rcpt} =
+    assert {:ok, %{pausing: true}} =
              Driver.pause_take_over(no_wt_task, user_credential(ctx.bob), %{
                expected_driver_revision: 1,
                expected_mode_generation: 1
              })
 
-    assert pause_rcpt.pausing == true
+    assert Repo.one!(
+             from(t in "tasks",
+               where: t.id == type(^no_wt_task, :binary_id),
+               select: {t.pausing_until_stop_of_run_id, t.pausing_until_stop_of_launch_id}
+             )
+           ) == {Ecto.UUID.dump!(writer.run_id), nil}
+
+    assert {:ok, {:accepted, _}} =
+             Runs.settle_terminal(
+               writer.run_id,
+               Ecto.UUID.generate(),
+               %{
+                 "claim_id" => writer.claim_id,
+                 "generation" => 1,
+                 "runtime_epoch" => 0,
+                 "state" => "stopped",
+                 "outcome" => %{"exit_code" => 0}
+               },
+               Credential.instance(ctx.instance, ctx.alice)
+             )
+
+    refute Repo.exists?(from(s in "run_stops", where: s.run_id == type(^writer.run_id, :binary_id)))
 
     assert Repo.one!(
-             from(t in "tasks", where: t.id == type(^no_wt_task, :binary_id), select: t.pausing_until_stop_of_run_id)
-           ) == Ecto.UUID.dump!(writer.run_id)
+             from(t in "tasks",
+               where: t.id == type(^no_wt_task, :binary_id),
+               select: {t.pausing_until_stop_of_run_id, t.pausing_until_stop_of_launch_id}
+             )
+           ) == {Ecto.UUID.dump!(writer.run_id), nil}
 
     assert {:error, :unproven_stop} =
              Gdd.resume_gdd(no_wt_task, user_credential(ctx.bob), %{
+               expected_driver_revision: 2,
+               expected_mode_generation: 2
+             })
+  end
+
+  test "a stopped launch never satisfies a pause bound to its same-run replacement", ctx do
+    writer = stage_run(ctx, "gdd_stage", "simplify", "writer", @subject)
+    claim(ctx.instance, ctx.worktree_id, writer)
+    credential = Credential.instance(ctx.instance, ctx.alice)
+    fence_a = WriterLock.fetch(ctx.instance.id, ctx.worktree_id).owner_fence
+    proof = %{"wait_stopped" => true, "os_mechanism" => "windows_job_object"}
+    attrs = fn fence -> Map.merge(fence, %{"run_id" => writer.run_id, "stop_proof" => proof}) end
+    release = fn fence -> WriterLock.release!(ctx.worktree_id, credential, attrs.(fence)) end
+
+    assert {:ok, %{replayed: false}} = release.(fence_a)
+    assert {:error, :ownership_lost} = WriterLock.acquire!(ctx.worktree_id, credential, attrs.(fence_a))
+
+    fence_b = %{fence_a | "launch_id" => "same-run-launch-b", "receipt_id" => "same-run-receipt-b"}
+    assert {:ok, %{acquired: true}} = WriterLock.acquire!(ctx.worktree_id, credential, attrs.(fence_b))
+
+    assert {:ok, %{pausing: true}} =
+             Driver.pause_take_over(ctx.task, user_credential(ctx.bob), %{
+               expected_driver_revision: 1,
+               expected_mode_generation: 1
+             })
+
+    read_target = fn ->
+      Repo.one!(
+        from(t in "tasks",
+          where: t.id == type(^ctx.task, :binary_id),
+          select: {t.pausing_until_stop_of_run_id, t.pausing_until_stop_of_launch_id}
+        )
+      )
+    end
+
+    read_stops = fn ->
+      Repo.all(
+        from(s in "run_stops",
+          where: s.run_id == type(^writer.run_id, :binary_id),
+          order_by: s.launch_id,
+          select: {s.launch_id, s.proof_sha256, s.accepted_at}
+        )
+      )
+    end
+
+    target = {Ecto.UUID.dump!(writer.run_id), fence_b["launch_id"]}
+    assert read_target.() == target
+    claim_b = WriterLock.fetch(ctx.instance.id, ctx.worktree_id)
+    assert [{launch_a, _, _}] = a_stop = read_stops.()
+    assert launch_a == fence_a["launch_id"]
+
+    assert {:ok, %{replayed: true}} = release.(fence_a)
+
+    assert {:ok, %{pausing: true}} =
+             Driver.pause_take_over(ctx.task, user_credential(ctx.bob), %{
+               expected_driver_revision: 2,
+               expected_mode_generation: 2
+             })
+
+    assert {:error, :idempotency_conflict} =
+             WriterLock.release!(
+               ctx.worktree_id,
+               credential,
+               put_in(attrs.(fence_a), ["stop_proof", "os_mechanism"], "linux_process_group")
+             )
+
+    assert WriterLock.fetch(ctx.instance.id, ctx.worktree_id) == claim_b
+    assert read_stops.() == a_stop
+    assert read_target.() == target
+
+    assert {:ok, %{replayed: false}} = release.(fence_b)
+    stops = read_stops.()
+    assert Enum.map(stops, &elem(&1, 0)) == [launch_a, fence_b["launch_id"]]
+    assert {:ok, %{replayed: true}} = release.(fence_a)
+    assert read_stops.() == stops
+    assert read_target.() == target
+
+    assert {:ok, %{pausing: false}} =
+             Driver.pause_take_over(ctx.task, user_credential(ctx.bob), %{
                expected_driver_revision: 2,
                expected_mode_generation: 2
              })

@@ -33,6 +33,7 @@ defmodule SymmetryControl.Tasks do
     :gdd_base_branch,
     :active_bundle_revision_id,
     :pausing_until_stop_of_run_id,
+    :pausing_until_stop_of_launch_id,
     :state,
     :number
   ]

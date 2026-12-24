@@ -26,6 +26,7 @@ defmodule SymmetryControl.Runs do
   alias SymmetryControl.Workrooms.Approvals
   alias SymmetryControl.Workrooms.Notify
   alias SymmetryControl.Workrooms.StateVersion
+  alias SymmetryControl.Worktrees.RunStops
   alias SymmetryControl.Worktrees.WriterLock
 
   @type receipt_error ::
@@ -323,10 +324,7 @@ defmodule SymmetryControl.Runs do
 
       tx_result =
         Repo.transaction(fn ->
-          # R2-P2-01: Canonical global lock ordering `task -> room -> worktree -> claim -> handoff/run`!
-          # Lock ALL involved tasks (handoff task, run's task, any task pausing on `from_run_id`,
-          # and tasks bound to the worktree) then every bound workroom in ascending id order
-          # BEFORE locking `worktrees`, `worktree_claims`, `agent_switch_handoffs`, or `runs`.
+          # Lock task and room scope before worktree, claim and handoff/run.
           room_ids =
             WriterLock.lock_scope_for_worktree!(
               instance_id,
@@ -382,21 +380,9 @@ defmodule SymmetryControl.Runs do
 
             handoff.state in ["stop_proven", "completed", "aborted", "superseded"] and
                 not is_nil(handoff.stop_proof) ->
-              matches? =
-                cond do
-                  is_binary(handoff.stop_receipt_sha256) and
-                      byte_size(handoff.stop_receipt_sha256) == byte_size(stop_digest) ->
-                    Token.secure_compare(handoff.stop_receipt_sha256, stop_digest)
+              RunStops.verify_switch_replay!(worktree_uuid, from_run_uuid, handoff.from_fence, body["stop_proof"])
 
-                  is_map(handoff.stop_receipt_body) ->
-                    CanonicalJson.sha256(handoff.stop_receipt_body) == stop_digest
-
-                  true ->
-                    CanonicalJson.sha256(handoff.stop_proof) == CanonicalJson.sha256(body["stop_proof"]) and
-                      CanonicalJson.sha256(handoff.fidelity || %{}) == CanonicalJson.sha256(body["fidelity"])
-                end
-
-              if matches? do
+              if stop_receipt_matches?(handoff, body, stop_digest) do
                 {:replayed, %{"kind" => "stop_proof", "id" => switch_id, "replayed" => true, "outcome" => "replayed"}}
               else
                 Repo.rollback(:idempotency_conflict)
@@ -409,7 +395,9 @@ defmodule SymmetryControl.Runs do
               Repo.rollback(:unproven_stop)
 
             true ->
-              authorize_active_switch_claim!(claim, handoff, switch_uuid, from_run_uuid, body["stop_proof"])
+              proof = body["stop_proof"]
+              authorize_active_switch_claim!(claim, handoff, switch_uuid, from_run_uuid, proof)
+              RunStops.insert!(worktree_uuid, RunStops.evidence(from_run_uuid, handoff.from_fence, proof))
 
               Repo.update_all(
                 from(h in "agent_switch_handoffs", where: h.id == ^handoff.id),
@@ -418,12 +406,11 @@ defmodule SymmetryControl.Runs do
                   stop_proof: body["stop_proof"],
                   fidelity: body["fidelity"],
                   stop_receipt_body: body,
-                  stop_receipt_sha256: stop_digest,
                   updated_at: Clock.now()
                 ]
               )
 
-              WriterLock.clear_on_stop_proof!(claim, from_run_uuid, handoff.from_fence, body["stop_proof"])
+              WriterLock.clear_on_stop_proof!(claim)
 
               Enum.each(room_ids, &StateVersion.bump!/1)
 
@@ -444,6 +431,18 @@ defmodule SymmetryControl.Runs do
   end
 
   def record_stop_proof(_switch_id, _body, _credential), do: {:error, :unauthorized}
+
+  defp stop_receipt_matches?(%{stop_receipt_sha256: stored}, _body, digest)
+       when is_binary(stored) and byte_size(stored) == byte_size(digest),
+       do: Token.secure_compare(stored, digest)
+
+  defp stop_receipt_matches?(%{stop_receipt_body: %{} = stored}, _body, digest),
+    do: CanonicalJson.sha256(stored) == digest
+
+  defp stop_receipt_matches?(handoff, body, _digest),
+    do:
+      CanonicalJson.sha256(handoff.stop_proof) == CanonicalJson.sha256(body["stop_proof"]) and
+        CanonicalJson.sha256(handoff.fidelity || %{}) == CanonicalJson.sha256(body["fidelity"])
 
   defp stop_proof_task_ids(switch_uuid, from_run_uuid) do
     handoff_tasks =
@@ -466,15 +465,7 @@ defmodule SymmetryControl.Runs do
         )
       )
 
-    pausing_tasks =
-      Repo.all(
-        from(t in "tasks",
-          where: t.pausing_until_stop_of_run_id == type(^from_run_uuid, :binary_id),
-          select: t.id
-        )
-      )
-
-    (handoff_tasks ++ run_tasks ++ pausing_tasks)
+    (handoff_tasks ++ run_tasks)
     |> Enum.reject(&is_nil/1)
     |> Enum.map(&UUID.string/1)
     |> Enum.uniq()
@@ -500,10 +491,7 @@ defmodule SymmetryControl.Runs do
         handoff.from_fence["runtime_epoch"] == claim.owner_fence["runtime_epoch"] and
         CanonicalJson.sha256(handoff.from_fence) == CanonicalJson.sha256(claim.owner_fence)
 
-    # P1-09: Verify the submitted OS stop_proof receipt against the locked claim/handoff fence
-    # whenever launch_id / claim_id / generation / runtime_epoch are present (and require
-    # matching launch_id when the claim owner_fence carries one!).
-    proof_matches? = stop_proof_matches_fence?(stop_proof, claim.owner_fence)
+    proof_matches? = RunStops.full_fence_match?(stop_proof, claim.owner_fence)
 
     if claim.active_switch_id == switch_uuid and owner_matches? and fence_matches? and proof_matches? do
       :ok
@@ -511,31 +499,6 @@ defmodule SymmetryControl.Runs do
       Repo.rollback(:ownership_lost)
     end
   end
-
-  defp stop_proof_matches_fence?(%{} = proof, %{} = owner_fence) do
-    # P1-09: Require ALL six incarnation/fence fields (`claim_id`, `generation`, `runtime_epoch`,
-    # `owner_session_id`, `launch_id`, `receipt_id`) to be non-empty and EXACTLY match the
-    # locked claim/handoff owner_fence — zero missing-field wildcards!
-    claim_ok? = proof["claim_id"] == owner_fence["claim_id"]
-    gen_ok? = proof["generation"] == owner_fence["generation"]
-    epoch_ok? = proof["runtime_epoch"] == owner_fence["runtime_epoch"]
-
-    session_ok? =
-      is_binary(owner_fence["owner_session_id"]) and owner_fence["owner_session_id"] != "" and
-        proof["owner_session_id"] == owner_fence["owner_session_id"]
-
-    launch_ok? =
-      is_binary(owner_fence["launch_id"]) and owner_fence["launch_id"] != "" and
-        proof["launch_id"] == owner_fence["launch_id"]
-
-    receipt_ok? =
-      is_binary(owner_fence["receipt_id"]) and owner_fence["receipt_id"] != "" and
-        proof["receipt_id"] == owner_fence["receipt_id"]
-
-    claim_ok? and gen_ok? and epoch_ok? and session_ok? and launch_ok? and receipt_ok?
-  end
-
-  defp stop_proof_matches_fence?(_proof, _owner_fence), do: false
 
   defp valid_fence?(%{"claim_id" => cid, "generation" => gen, "runtime_epoch" => epoch}),
     do: WriterLock.valid_fence?(cid, gen, epoch)

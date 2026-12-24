@@ -667,7 +667,13 @@ defmodule SymmetryControl.Workrooms.Round3FixesTest do
     r_lock = run(ctx.inst_a, ctx.alice, room_c, %{task_id: task_c, access_mode: "writer"})
     claim(ctx.inst_a, ctx.wt_a, r_lock)
 
-    proof = %{"wait_stopped" => true, "os_mechanism" => "windows_job_object"}
+    proof = %{
+      "wait_stopped" => true,
+      "os_mechanism" => "windows_job_object",
+      "launch_id" => "launch-" <> r_lock.run_id,
+      "receipt_id" => "rcpt-" <> r_lock.run_id
+    }
+
     cred = instance_credential(ctx.inst_a)
     parent = self()
 
@@ -712,7 +718,11 @@ defmodule SymmetryControl.Workrooms.Round3FixesTest do
     send(t_rel.pid, :go)
 
     [acq_results, rel_results] = Task.await_many([t_acq, t_rel], 10_000)
-    assert Enum.all?(acq_results, &match?({:ok, _}, &1))
+
+    assert Enum.all?(acq_results, fn result ->
+             match?({:ok, %{replayed: true}}, result) or result == {:error, :ownership_lost}
+           end)
+
     assert Enum.all?(rel_results, &match?({:ok, _}, &1))
   end
 
@@ -818,6 +828,7 @@ defmodule SymmetryControl.Workrooms.Round3FixesTest do
     assert started.state_version > v2
 
     turn_v = started.state_version
+
     assert_push "run:turn_started", %{
       "run_id" => _,
       "turn_id" => "turn-r4",

@@ -413,7 +413,7 @@ defmodule SymmetryControlWeb.CutoverDrainTest do
            } == counts_before
 
     revoked_after = Repo.get!(Accounts.Instance, revoked.id)
-    assert revoked_after.revoked_at != nil
+    assert revoked_after.revoked_at
     assert revoked_after.token_sha256 == revoked_before.token_sha256
 
     assert {:ok, _} = Cutover.exit_drain(user_credential(alice), %{"drain_id" => drain_id})
@@ -450,7 +450,10 @@ defmodule SymmetryControlWeb.CutoverDrainTest do
 
     Repo.update_all(
       from(t in "tasks", where: t.id == type(^task_id, :binary_id)),
-      set: [pausing_until_stop_of_run_id: Ecto.UUID.dump!(run.run_id)]
+      set: [
+        pausing_until_stop_of_run_id: Ecto.UUID.dump!(run.run_id),
+        pausing_until_stop_of_launch_id: "launch-" <> run.run_id
+      ]
     )
 
     assert {:ok, _} = Cutover.enter_drain(user_credential(alice))
@@ -482,26 +485,31 @@ defmodule SymmetryControlWeb.CutoverDrainTest do
     assert released.status == 200
     assert json_body(released)["state"] == "unclaimed"
 
-    stored = Repo.one!(
-      from(c in "worktree_claims",
-        where:
-          c.instance_id == type(^instance.id, :binary_id) and
-            c.worktree_id == type(^worktree_id, :binary_id),
-        select: %{
-          owner_run_id: c.owner_run_id,
-          active_switch_id: c.active_switch_id,
-          fenced_until_stop_of_run_id: c.fenced_until_stop_of_run_id,
-          last_stop_proof: c.last_stop_proof
-        }
+    stored =
+      Repo.one!(
+        from(c in "worktree_claims",
+          where:
+            c.instance_id == type(^instance.id, :binary_id) and
+              c.worktree_id == type(^worktree_id, :binary_id),
+          select: %{
+            owner_run_id: c.owner_run_id,
+            active_switch_id: c.active_switch_id,
+            fenced_until_stop_of_run_id: c.fenced_until_stop_of_run_id
+          }
+        )
       )
-    )
 
     assert stored.owner_run_id == nil
     assert stored.active_switch_id == nil
     assert stored.fenced_until_stop_of_run_id == nil
-    assert stored.last_stop_proof == %{
-             "run_id" => run.run_id,
-             "fence" => %{
+
+    assert Repo.one!(
+             from(s in "run_stops",
+               where: s.run_id == type(^run.run_id, :binary_id),
+               select: {s.fence, s.stop_proof}
+             )
+           ) == {
+             %{
                "claim_id" => run.claim_id,
                "generation" => 1,
                "runtime_epoch" => 0,
@@ -509,12 +517,10 @@ defmodule SymmetryControlWeb.CutoverDrainTest do
                "launch_id" => "launch-" <> run.run_id,
                "receipt_id" => "rcpt-" <> run.run_id
              },
-             "stop_proof" => stop_proof
+             stop_proof
            }
 
-    assert Repo.one!(
-             from(t in "tasks", where: t.id == type(^task_id, :binary_id), select: t.pausing_until_stop_of_run_id)
-           ) == nil
+    refute SymmetryControl.Worktrees.RunStops.pause_blocked?(SymmetryControl.Tasks.lock!(task_id))
   end
 
   test "stop-proof and switch-completion settle authenticated in-flight switches during drain" do
@@ -593,14 +599,15 @@ defmodule SymmetryControlWeb.CutoverDrainTest do
     assert completed_body["state"] == "completed"
     refute completed_body["replayed"]
 
-    claim_row = Repo.one!(
-      from(c in "worktree_claims",
-        where:
-          c.instance_id == type(^instance.id, :binary_id) and
-            c.worktree_id == type(^worktree_id, :binary_id),
-        select: %{owner_run_id: c.owner_run_id, active_switch_id: c.active_switch_id}
+    claim_row =
+      Repo.one!(
+        from(c in "worktree_claims",
+          where:
+            c.instance_id == type(^instance.id, :binary_id) and
+              c.worktree_id == type(^worktree_id, :binary_id),
+          select: %{owner_run_id: c.owner_run_id, active_switch_id: c.active_switch_id}
+        )
       )
-    )
 
     assert claim_row.owner_run_id == nil
     assert claim_row.active_switch_id == nil

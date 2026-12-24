@@ -13,6 +13,7 @@ defmodule SymmetryControl.Workrooms.InvariantsPropertyTest do
   alias SymmetryControl.Runs
   alias SymmetryControl.Workrooms.Admission
   alias SymmetryControl.Workrooms.Approvals
+  alias SymmetryControl.Workrooms.Driver
   alias SymmetryControl.Workrooms.Messages
   alias SymmetryControl.Workrooms.Steering
   alias SymmetryControl.Workrooms.Switches
@@ -109,6 +110,9 @@ defmodule SymmetryControl.Workrooms.InvariantsPropertyTest do
       pending_reconcile_id: nil,
       lease_expired: false,
       pending_approval_id: nil,
+      unacked_release: nil,
+      released_run2: false,
+      paused: false,
       counter: 0
     }
   end
@@ -152,8 +156,14 @@ defmodule SymmetryControl.Workrooms.InvariantsPropertyTest do
       :request_approval_and_expire_lease
     )
     |> maybe(model.lease_expired, :renew_lease)
-    |> maybe(model.owner == nil and model.switch_state == nil, :acquire_run2)
+    |> maybe(
+      model.owner == nil and model.switch_state == nil and not model.released_run2 and not model.paused,
+      :acquire_run2
+    )
     |> maybe(model.owner == model.run2_id and model.switch_state == nil, :release)
+    |> maybe(model.owner == model.run2_id and model.switch_state == nil, :drop_ack)
+    |> maybe(model.unacked_release != nil, :replay_release)
+    |> maybe(model.owner == model.run1_id and model.switch_state == nil and not model.paused, :release_before_pause)
     |> maybe(model.owner == model.run1_id and model.switch_id == nil, :switch_initiate)
     |> maybe(model.switch_state == "pending", :switch_stop)
     |> maybe(model.switch_state == "pending", :switch_complete_premature)
@@ -171,13 +181,19 @@ defmodule SymmetryControl.Workrooms.InvariantsPropertyTest do
 
   defp apply_operation(:competing_claim_attempt, model, world) do
     # Competing room on the exact same physical worktree must be rejected whenever owned or fenced (I1).
-    res =
-      WriterLock.acquire!(world.worktree, instance_credential(world.instance), %{
-        run_id: world.competing_run.run_id,
-        claim_id: world.competing_run.claim_id,
-        generation: 1,
-        runtime_epoch: 0
-      })
+    run = world.competing_run
+    launch = "competing-" <> Integer.to_string(model.counter)
+
+    fence = %{
+      run_id: run.run_id,
+      claim_id: run.claim_id,
+      generation: 1,
+      runtime_epoch: 0,
+      launch_id: launch,
+      receipt_id: "receipt-" <> launch
+    }
+
+    res = WriterLock.acquire!(world.worktree, instance_credential(world.instance), fence)
 
     if model.owner != nil or model.switch_state in ["pending", "stop_proven"] do
       assert {:error, reason} = res
@@ -185,13 +201,7 @@ defmodule SymmetryControl.Workrooms.InvariantsPropertyTest do
     else
       if match?({:ok, _}, res) do
         {:ok, _} =
-          WriterLock.release!(world.worktree, instance_credential(world.instance), %{
-            run_id: world.competing_run.run_id,
-            claim_id: world.competing_run.claim_id,
-            generation: 1,
-            runtime_epoch: 0,
-            stop_proof: @proof
-          })
+          WriterLock.release!(world.worktree, instance_credential(world.instance), Map.put(fence, :stop_proof, @proof))
       end
     end
 
@@ -546,17 +556,52 @@ defmodule SymmetryControl.Workrooms.InvariantsPropertyTest do
   end
 
   defp apply_operation(:release, model, world) do
-    {:ok, _receipt} =
-      WriterLock.release!(world.worktree, instance_credential(world.instance), %{
-        run_id: model.owner,
-        claim_id: owner_claim_id(world),
-        generation: 1,
-        runtime_epoch: 0,
-        stop_proof: @proof
-      })
+    {:ok, %{replayed: false}} = release(world, model.owner)
 
     assert current_owner(world) == nil
-    bump(%{model | owner: nil})
+    bump(%{model | owner: nil, released_run2: true})
+  end
+
+  defp apply_operation(:drop_ack, model, world) do
+    owner = model.owner
+    %{apply_operation(:release, model, world) | unacked_release: owner}
+  end
+
+  defp apply_operation(:replay_release, model, world) do
+    claim = WriterLock.fetch(world.instance.id, world.worktree)
+    assert {:ok, %{replayed: true}} = release(world, model.unacked_release)
+    assert WriterLock.fetch(world.instance.id, world.worktree) == claim
+    bump(%{model | unacked_release: nil})
+  end
+
+  defp apply_operation(:release_before_pause, model, world) do
+    # The other active writer in this fixture has no persisted physical claim.
+    # Settle it first so the operation isolates the released physical writer.
+    run2 = world.run2
+
+    assert {:ok, {:accepted, _}} =
+             Runs.settle_terminal(
+               run2.run_id,
+               Ecto.UUID.generate(),
+               %{
+                 "claim_id" => run2.claim_id,
+                 "generation" => run2.generation,
+                 "runtime_epoch" => 0,
+                 "state" => "stopped",
+                 "outcome" => %{"exit_code" => 0}
+               },
+               instance_credential(world.instance)
+             )
+
+    assert {:ok, %{replayed: false}} = release(world, model.owner)
+
+    assert {:ok, %{pausing: false, event: event}} =
+             Driver.pause_take_over(world.task, user_credential(world.user), %{
+               expected_driver_revision: 1,
+               expected_mode_generation: 1
+             })
+
+    bump(%{model | owner: nil, paused: true, active_turn: nil, room_seq: event["seq"]})
   end
 
   defp apply_operation(:switch_initiate, model, world) do
@@ -771,16 +816,16 @@ defmodule SymmetryControl.Workrooms.InvariantsPropertyTest do
     |> normalize_uuid()
   end
 
-  defp owner_claim_id(world) do
-    case Repo.one(
-           from(c in "worktree_claims",
-             where: c.worktree_id == type(^world.worktree, :binary_id),
-             select: c.owner_fence
-           )
-         ) do
-      %{"claim_id" => claim_id} -> claim_id
-      _other -> Ecto.UUID.generate()
-    end
+  defp release(world, owner) do
+    run = if owner == world.run1.run_id, do: world.run1, else: world.run2
+
+    WriterLock.release!(world.worktree, instance_credential(world.instance), %{
+      run_id: owner,
+      claim_id: run.claim_id,
+      generation: 1,
+      runtime_epoch: 0,
+      stop_proof: Map.merge(@proof, %{"launch_id" => "launch-" <> owner, "receipt_id" => "rcpt-" <> owner})
+    })
   end
 
   defp latest_command_id(world, active_turn) when is_binary(active_turn) do
