@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"io"
 	"strings"
-	"time"
 
 	"github.com/wxxb789/symmetry/daemon/internal/control"
 	"github.com/wxxb789/symmetry/daemon/internal/secrets"
@@ -149,7 +148,7 @@ type Result struct {
 // OutboxStore is the durable storage subset required by Runner (implemented by *state.Store).
 type OutboxStore interface {
 	Enrollment(ctx context.Context) (*state.Enrollment, error)
-	PendingOutboxAfter(ctx context.Context, afterCreatedAt time.Time, afterID string, limit int) ([]state.OutboxItem, error)
+	PendingOutboxAfter(ctx context.Context, afterSeq int64, limit int) ([]state.OutboxItem, error)
 	PendingOutboxCount(ctx context.Context) (int, error)
 	RecoveryReceipt(ctx context.Context, runID, transitionID string) ([]byte, error)
 	RecordDeliveryAttempt(ctx context.Context, id string) error
@@ -191,14 +190,12 @@ func (r *Runner) Run(ctx context.Context) (Result, error) {
 	}
 
 	var (
-		cursorTime     = time.Time{}
-		cursorID       string
+		cursor         int64
 		deferredErrors []error
-		seenExpired    map[string]struct{}
 	)
 
 	for {
-		items, err := r.Store.PendingOutboxAfter(ctx, cursorTime, cursorID, limit)
+		items, err := r.Store.PendingOutboxAfter(ctx, cursor, limit)
 		if err != nil {
 			return result, joinDeferredErrors(deferredErrors, fmt.Errorf("read pending outbox: %w", err))
 		}
@@ -207,51 +204,14 @@ func (r *Runner) Run(ctx context.Context) (Result, error) {
 		}
 
 		for _, item := range items {
-			cursorTime = item.CreatedAt
-			cursorID = item.ID
+			cursor = item.Seq
 
-			if err := r.processItem(ctx, token, item, &result, &deferredErrors, &seenExpired); err != nil {
+			if err := r.processItem(ctx, token, item, &result, &deferredErrors); err != nil {
 				count, countErr := r.Store.PendingOutboxCount(ctx)
 				if countErr == nil {
 					result.Pending = count
 				}
 				return result, joinDeferredErrors(deferredErrors, err, wrapPendingCountErr(countErr))
-			}
-		}
-	}
-
-	// A post-effect hook (e.g. deferred GDD stage settlement) may enqueue a new
-	// `terminal_transition` row whose created_at/id falls at or before cursorTime/cursorID
-	// on coarse Windows clocks (same timestamp + lexicographically smaller id). Re-scan
-	// from the start once if any new outbox items were enqueued by hooks during this pass.
-	if r.OnEffectDisposition != nil {
-		cursorTime = time.Time{}
-		cursorID = ""
-		for {
-			items, err := r.Store.PendingOutboxAfter(ctx, cursorTime, cursorID, limit)
-			if err != nil {
-				return result, joinDeferredErrors(deferredErrors, fmt.Errorf("read follow-up pending outbox: %w", err))
-			}
-			if len(items) == 0 {
-				break
-			}
-			for _, item := range items {
-				cursorTime = item.CreatedAt
-				cursorID = item.ID
-				// Skip non-terminal rows that were already deferred in the first pass.
-				if _, _, ok := ParseTerminalKind(item.Kind); !ok {
-					continue
-				}
-				if _, skipped := seenExpired[item.ID]; skipped {
-					continue
-				}
-				if err := r.processItem(ctx, token, item, &result, &deferredErrors, &seenExpired); err != nil {
-					count, countErr := r.Store.PendingOutboxCount(ctx)
-					if countErr == nil {
-						result.Pending = count
-					}
-					return result, joinDeferredErrors(deferredErrors, err, wrapPendingCountErr(countErr))
-				}
 			}
 		}
 	}
@@ -286,7 +246,6 @@ func (r *Runner) processItem(
 	item state.OutboxItem,
 	result *Result,
 	deferredErrors *[]error,
-	seenExpired *map[string]struct{},
 ) error {
 	if runID, transitionID, ok := ParseTerminalKind(item.Kind); ok {
 		body, err := r.receiptBody(ctx, item, runID, transitionID)
@@ -300,10 +259,6 @@ func (r *Runner) processItem(
 				return errors.Join(fmt.Errorf("replay %s: %w", item.ID, err), fmt.Errorf("record delivery attempt %s: %w", item.ID, attemptErr))
 			}
 			if IsTerminalGraceExpired(err) {
-				if *seenExpired == nil {
-					*seenExpired = make(map[string]struct{})
-				}
-				(*seenExpired)[item.ID] = struct{}{}
 				result.Deferred++
 				result.Expired++
 				*deferredErrors = append(*deferredErrors, fmt.Errorf("unresolved expired terminal %s: %w", item.ID, err))

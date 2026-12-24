@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"time"
 
 	"github.com/wxxb789/symmetry/daemon/internal/control"
 	"github.com/wxxb789/symmetry/daemon/internal/replay"
@@ -344,13 +343,12 @@ func replayPendingGddEffectOutbox(ctx context.Context, rt *daemonRuntime, limit 
 		limit = 20
 	}
 	var (
-		cursorTime time.Time
-		cursorID   string
-		drained    int
-		errs       []error
+		cursor  int64
+		drained int
+		errs    []error
 	)
 	for {
-		items, err := rt.store.PendingOutboxByKindPrefixAfter(ctx, replay.EffectKindPrefix+":", cursorTime, cursorID, limit)
+		items, err := rt.store.PendingOutboxByKindPrefixAfter(ctx, replay.EffectKindPrefix+":", cursor, limit)
 		if err != nil {
 			return drained, errors.Join(append(errs, err)...)
 		}
@@ -358,8 +356,7 @@ func replayPendingGddEffectOutbox(ctx context.Context, rt *daemonRuntime, limit 
 			break
 		}
 		for _, item := range items {
-			cursorTime = item.CreatedAt
-			cursorID = item.ID
+			cursor = item.Seq
 			prefix, actionKey, ok := replay.ParseReceiptKind(item.Kind)
 			if !ok || prefix != replay.EffectKindPrefix {
 				continue
@@ -433,13 +430,12 @@ func replayPendingGddTerminalOutbox(ctx context.Context, rt *daemonRuntime, limi
 		limit = 20
 	}
 	var (
-		cursorTime time.Time
-		cursorID   string
-		drained    int
-		errs       []error
+		cursor  int64
+		drained int
+		errs    []error
 	)
 	for {
-		items, err := rt.store.PendingOutboxByKindPrefixAfter(ctx, replay.TerminalKindPrefix+":", cursorTime, cursorID, limit)
+		items, err := rt.store.PendingOutboxByKindPrefixAfter(ctx, replay.TerminalKindPrefix+":", cursor, limit)
 		if err != nil {
 			return drained, errors.Join(append(errs, err)...)
 		}
@@ -447,8 +443,7 @@ func replayPendingGddTerminalOutbox(ctx context.Context, rt *daemonRuntime, limi
 			break
 		}
 		for _, item := range items {
-			cursorTime = item.CreatedAt
-			cursorID = item.ID
+			cursor = item.Seq
 			runID, transitionID, ok := replay.ParseTerminalKind(item.Kind)
 			if !ok {
 				continue

@@ -501,7 +501,7 @@ func TestReplayEffectDispositionHookEnqueuesTerminalBeforeEffectAckAndHandles4xx
 	}
 
 	// 2. Permanent 409 rejection invokes hook with accepted=false BEFORE retiring effect,
-	//    and the follow-up pass delivers the enqueued `failed` terminal transition!
+	//    and the same pass delivers the enqueued `failed` terminal transition.
 	mu.Lock()
 	effectStatus = http.StatusConflict
 	mu.Unlock()
@@ -690,11 +690,11 @@ type failingReadStore struct {
 	failCount error
 }
 
-func (f *failingReadStore) PendingOutboxAfter(ctx context.Context, afterCreatedAt time.Time, afterID string, limit int) ([]state.OutboxItem, error) {
+func (f *failingReadStore) PendingOutboxAfter(ctx context.Context, afterSeq int64, limit int) ([]state.OutboxItem, error) {
 	if f.failAfter != nil {
 		return nil, f.failAfter
 	}
-	return f.Store.PendingOutboxAfter(ctx, afterCreatedAt, afterID, limit)
+	return f.Store.PendingOutboxAfter(ctx, afterSeq, limit)
 }
 
 func (f *failingReadStore) PendingOutboxCount(ctx context.Context) (int, error) {
