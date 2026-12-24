@@ -278,6 +278,74 @@ defmodule SymmetryControl.Workrooms.EpochBudgetTest do
     assert reply.notice == nil
   end
 
+  test "chained stale reconciliation stays inside the I2 logical-turn factor", ctx do
+    room = workroom(ctx.project, %{max_agent_hops: 1})
+
+    assert {:ok, posted} = human_post(room, ctx.credential, "@codex begin", "i2-chain-1")
+    epoch = posted.epoch_id
+    [request] = request_rows(room, posted.seq)
+    assert request.epoch_id == epoch
+
+    {credential, admitted} = admit_and_start(room, ctx.instance, ctx.user, request.id, "i2-turn-1")
+
+    {chain, _last} =
+      Enum.reduce(1..3, {[], {credential, admitted}}, fn attempt, {chain, {credential, admitted}} ->
+        assert {:ok, interleaved} =
+                 human_post(room, ctx.credential, "moved #{attempt}", "i2-chain-move-#{attempt}")
+
+        assert interleaved.epoch_id > epoch
+
+        assert {:ok, held} =
+                 hold(room, admitted, credential, "i2-turn-#{attempt}", "stale draft #{attempt}")
+
+        assert held.event["kind"] == "held_draft"
+
+        next =
+          case held.reconcile_request_id do
+            nil -> nil
+            request_id -> admit_and_start(room, ctx.instance, ctx.user, request_id, "i2-turn-#{attempt + 1}")
+          end
+
+        {[held | chain], next || {credential, admitted}}
+      end)
+
+    assert Enum.map(Enum.reverse(chain), & &1.state) == ["reconciling", "reconciling", "held_for_human"]
+
+    # The reconcile requests inherit the original epoch, so they count against its bound.
+    requests =
+      Repo.all(
+        from(e in "execution_requests",
+          where: e.workroom_id == type(^room, :binary_id),
+          select: %{id: e.id, epoch_id: e.epoch_id, kind: e.kind, access_mode: e.access_mode}
+        )
+      )
+
+    epoch_requests = Enum.filter(requests, &(&1.epoch_id == epoch))
+    assert length(epoch_requests) == 1 + @max_reconcile_attempts
+
+    reconciles = Enum.filter(epoch_requests, &(&1.kind == "reconcile_draft"))
+    assert length(reconciles) == @max_reconcile_attempts
+    assert Enum.all?(reconciles, &(&1.access_mode == "readonly"))
+
+    logical_turns = length(epoch_requests)
+    initial_targets = map_size(posted.dispositions)
+    assert logical_turns <= (initial_targets + 1) * (1 + @max_reconcile_attempts)
+
+    physical_runs =
+      Repo.aggregate(
+        from(r in "runs",
+          join: e in "execution_requests",
+          on: e.id == r.execution_request_id,
+          where: e.workroom_id == type(^room, :binary_id) and e.epoch_id == ^epoch
+        ),
+        :count
+      )
+
+    assert physical_runs == logical_turns
+    assert physical_runs <= logical_turns * @max_physical_attempts
+    assert room_row(room).agent_hops_remaining >= 0
+  end
+
   @tag timeout: 240_000
   test "generated epoch interleavings preserve the I2 termination bound", ctx do
     check all(
@@ -291,10 +359,12 @@ defmodule SymmetryControl.Workrooms.EpochBudgetTest do
       # Seed one human epoch so the generated tail always has requests to account for.
       {:ok, seed} = human_post(room, ctx.credential, "@codex seed epoch", "prop-seed")
 
+      # Bootstrap one reconciliation so the generated tail always exercises the
+      # (1 + max_reconcile_attempts) factor instead of leaving it inert.
       state =
-        Enum.reduce(choices, %{epochs: %{seed.epoch_id => map_size(seed.dispositions)}, counter: 0}, fn choice, state ->
-          step(choice, state, world)
-        end)
+        %{epochs: %{seed.epoch_id => map_size(seed.dispositions)}, counter: 0}
+        |> bootstrap_reconcile!(world)
+        |> then(fn state -> Enum.reduce(choices, state, fn choice, state -> step(choice, state, world) end) end)
 
       assert_epoch_bound(state, world, max_hops)
     end
@@ -375,6 +445,24 @@ defmodule SymmetryControl.Workrooms.EpochBudgetTest do
     end
   end
 
+  defp bootstrap_reconcile!(state, world) do
+    request = pending_wake_request(world.room)
+    {credential, admitted} = admit_and_start(world.room, world.instance, world.user, request.id, "prop-boot")
+
+    {:ok, interleaved} =
+      human_post(world.room, world.credential, "@codex bootstrap", "prop-boot-interleave")
+
+    assert {:ok, held} = hold(world.room, admitted, credential, "prop-boot", "bootstrap stale draft")
+    assert held.event["kind"] == "held_draft"
+    assert is_binary(held.reconcile_request_id)
+
+    %{
+      state
+      | epochs: Map.put(state.epochs, interleaved.epoch_id, map_size(interleaved.dispositions)),
+        counter: state.counter + 1
+    }
+  end
+
   defp human_post_step(state, world) do
     body =
       case rem(state.counter, 3) do
@@ -422,11 +510,29 @@ defmodule SymmetryControl.Workrooms.EpochBudgetTest do
         turn_id = "prop-turn-#{state.counter}"
 
         {credential, admitted} = admit_and_start(world.room, world.instance, world.user, request.id, turn_id)
-        body = if rem(state.counter, 2) == 0, do: "@claude_code follow on", else: "plain reply"
 
-        case publish(world.room, admitted, credential, turn_id, body) do
-          {:ok, _receipt} -> %{state | counter: state.counter + 1}
-          {:error, _reason} -> %{state | counter: state.counter + 1}
+        if rem(state.counter, 3) == 0 do
+          # Interleave one human post so the turn goes stale and chains a bounded reconcile.
+          {:ok, interleaved} =
+            human_post(world.room, world.credential, "@codex interleave #{state.counter}", "prop-int-#{state.counter}")
+
+          state = %{
+            state
+            | epochs: Map.put(state.epochs, interleaved.epoch_id, map_size(interleaved.dispositions))
+          }
+
+          assert {:ok, held} =
+                   hold(world.room, admitted, credential, turn_id, "stale draft #{state.counter}")
+
+          assert held.event["kind"] == "held_draft"
+          %{state | counter: state.counter + 1}
+        else
+          body = if rem(state.counter, 2) == 0, do: "@claude_code follow on", else: "plain reply"
+
+          case publish(world.room, admitted, credential, turn_id, body) do
+            {:ok, _receipt} -> %{state | counter: state.counter + 1}
+            {:error, _reason} -> %{state | counter: state.counter + 1}
+          end
         end
     end
   end
@@ -443,6 +549,7 @@ defmodule SymmetryControl.Workrooms.EpochBudgetTest do
       )
 
     assert requests != [], "the generated sequence must mint at least one request"
+    assert Enum.any?(requests, &(&1.kind == "reconcile_draft")), "the generated sequence must reach reconciliation"
 
     Enum.each(requests, fn request ->
       assert Map.has_key?(state.epochs, request.epoch_id),
@@ -466,6 +573,10 @@ defmodule SymmetryControl.Workrooms.EpochBudgetTest do
         )
 
       assert physical_runs <= logical_turns * @max_physical_attempts
+
+      # Control has no producer that requeues a running request, so every logical turn
+      # owns at most one run; the tighter measured bound still proves the factor holds.
+      assert physical_runs <= logical_turns
     end)
 
     credit = room_row(room).agent_hops_remaining
@@ -513,6 +624,16 @@ defmodule SymmetryControl.Workrooms.EpochBudgetTest do
 
   defp publish(room, admitted, credential, turn_id, body) do
     Messages.publish_reply(room, admitted["run_id"], credential, %{
+      claim_id: admitted["claim_id"],
+      generation: admitted["generation"],
+      runtime_epoch: admitted["runtime_epoch"],
+      turn_id: turn_id,
+      body: body
+    })
+  end
+
+  defp hold(room, admitted, credential, turn_id, body) do
+    Messages.hold_stale_reply(room, admitted["run_id"], credential, %{
       claim_id: admitted["claim_id"],
       generation: admitted["generation"],
       runtime_epoch: admitted["runtime_epoch"],
