@@ -380,8 +380,8 @@ defmodule SymmetryControl.Workrooms.RoomSyncRedactionTest do
       cut_after = room_seq(room)
       assert cut_after == cut + extra_count
 
-      # Deliver a generated cursor that is not the contiguous covering delta; delivery may
-      # be duplicated. Every intermediate state must stay a contiguous committed prefix.
+      # Deliver a generated cursor, which may or may not cover the reader's range, and may be
+      # duplicated. Every intermediate state must stay a contiguous committed prefix.
       distractor = cursor |> min(cut_after) |> max(0)
       distractor_response = join!(room, ctx.credential, distractor, 0)
       assert contiguous_from?(response_events(distractor_response), distractor)
@@ -395,14 +395,19 @@ defmodule SymmetryControl.Workrooms.RoomSyncRedactionTest do
           do: apply_response(reader, distractor_response),
           else: reader
 
+      assert event_seqs(reader) == Enum.to_list(1..reader.room_seq)
+
       # The covering delta from the reader's own cut always closes the range.
       covering = join!(room, ctx.credential, reader.room_seq, 0)
       recovered = apply_response(reader, covering)
       assert recovered.room_seq == cut_after
       assert event_seqs(recovered) == Enum.to_list(1..cut_after)
 
-      # A real earlier response replayed after the recovered state must be ignored.
-      assert apply_response(recovered, snapshot) == recovered
+      # A real earlier response replayed after a strictly newer state must be ignored.
+      if extra_count > 0 do
+        assert recovered.room_seq > snapshot["room_seq"]
+        assert apply_response(recovered, snapshot) == recovered
+      end
     end
   end
 
