@@ -18,6 +18,7 @@ const LOGOUT_RESPONSE_MS = 30_000;
 const SOCKET_TIMEOUT_MS = 10_000;
 
 async function expectSignOut(stack: E2eStack, session: BrowserSession): Promise<void> {
+  await session.page.getByRole("button", { name: /, account menu$/ }).click();
   const grant = await mutate(session, stack, "/portal/api/ws-grant", {});
   const token = grant.body["token"];
   check(grant.status === 201 && typeof token === "string" && token !== "", `could not mint ${session.name}'s logout WebSocket grant`);
@@ -29,9 +30,10 @@ async function expectSignOut(stack: E2eStack, session: BrowserSession): Promise<
   url.search = new URLSearchParams({ vsn: "2.0.0", token }).toString();
   const socket = new WebSocket(url);
   try {
-    await once(socket, "open", { signal: AbortSignal.timeout(SOCKET_TIMEOUT_MS) });
+    const readiness = AbortSignal.timeout(SOCKET_TIMEOUT_MS);
+    await once(socket, "open", { signal: readiness });
     // A reply proves Phoenix has initialized the transport and subscribed to revocation.
-    const ready = once(socket, "message", { signal: AbortSignal.timeout(SOCKET_TIMEOUT_MS) });
+    const ready = once(socket, "message", { signal: readiness });
     socket.send(JSON.stringify([null, "logout", "phoenix", "heartbeat", {}]));
     const [reply]: MessageEvent<string>[] = await ready;
     const frame: unknown = JSON.parse(reply.data);
@@ -41,7 +43,6 @@ async function expectSignOut(stack: E2eStack, session: BrowserSession): Promise<
       `${session.name}'s logout WebSocket did not acknowledge its heartbeat`,
     );
 
-    await session.page.getByRole("button", { name: /, account menu$/ }).click();
     check(socket.readyState === WebSocket.OPEN, `${session.name}'s logout WebSocket closed before sign out`);
     const [response, closeEvents] = await Promise.all([
       session.page.waitForResponse(
