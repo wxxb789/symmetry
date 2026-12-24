@@ -27,6 +27,8 @@ export interface RunOptions {
   env?: NodeJS.ProcessEnv;
   timeoutMs?: number;
   maxOutputBytes?: number;
+  /** Redirect a producer's primary output to an artifact instead of capturing diagnostic text. */
+  outputFile?: string;
   platform?: NodeJS.Platform;
 }
 
