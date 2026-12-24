@@ -72,7 +72,7 @@ export async function runFixtureCase(
         return {
           accepted: false,
           reason: "missing_counterexample_trace",
-          detail: `${fixtureCase.id}: invariant violation lacked validated EC 2217 counterexample trace`,
+          detail: `${fixtureCase.id}: invariant violation lacked validated TLC counterexample JSON`,
         };
       }
     }

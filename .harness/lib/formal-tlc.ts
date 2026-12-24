@@ -1,3 +1,5 @@
+import * as v from "valibot";
+
 export type TlcVerdictKind =
   | "ok"
   | "invariant_violation"
@@ -12,12 +14,6 @@ export type TlcVerdictKind =
   | "bad_exit"
   | "unknown_exit"
   | "tlc_output_unparsed";
-
-export interface TlcToolMessage {
-  code: number;
-  kind: number;
-  body: string;
-}
 
 export interface TlcVerdict {
   kind: TlcVerdictKind;
@@ -36,854 +32,7 @@ export interface TlcVerdict {
   framed: boolean;
 }
 
-export interface TlcProcessInput {
-  code: number | null;
-  stdout: string;
-  stderr: string;
-  timedOut?: boolean;
-}
-
-export interface TlcExpectedViolation {
-  kind: "invariant_violation" | "property_violation";
-  name: string;
-  messageCode: number;
-}
-
-// Pinned TLC2 (Apalache 0.62.4 / tla2tools) exit codes from tlc2.output.EC$ExitStatus.
-export const TLC_EXIT_SUCCESS = 0;
-export const TLC_EXIT_VIOLATION_DEADLOCK = 11;
-export const TLC_EXIT_VIOLATION_SAFETY = 12;
-export const TLC_EXIT_VIOLATION_LIVENESS = 13;
-const EXIT_FAILURE_SPEC_EVAL = 75;
-const EXIT_FAILURE_SAFETY_EVAL = 76;
-const EXIT_FAILURE_LIVENESS_EVAL = 77;
-const EXIT_ERROR_SPEC_PARSE = 150;
-const EXIT_ERROR_CONFIG_PARSE = 151;
-const EXIT_ERROR_SYSTEM = 153;
-const EXIT_ERROR_GENERIC = 255;
-
-// Pinned TLC2 message codes from tlc2.output.EC and message kinds from tlc2.output.MP.
-const MP_ERROR = 1;
-const MP_TLCBUG = 2;
-const VALID_MP_KINDS = new Set<number>([0, 1, 2, 3, 4]);
-
-export const EC_GENERAL = 1000;
-export const EC_SYSTEM_OUT_OF_MEMORY = 1001;
-export const EC_SYSTEM_OUT_OF_MEMORY_TOO_MANY_INIT = 1002;
-export const EC_SYSTEM_OUT_OF_MEMORY_LIVENESS = 1003;
-const EC_SYSTEM_STACK_OVERFLOW = 1005;
-export const EC_TLC_INVARIANT_VIOLATED_INITIAL = 2107;
-export const EC_TLC_PROPERTY_VIOLATED_INITIAL = 2108;
-export const EC_TLC_INVARIANT_VIOLATED_BEHAVIOR = 2110;
-const EC_TLC_INVARIANT_EVALUATION_FAILED = 2111;
-export const EC_TLC_ACTION_PROPERTY_VIOLATED_BEHAVIOR = 2112;
-const EC_TLC_ACTION_PROPERTY_EVALUATION_FAILED = 2113;
-export const EC_TLC_DEADLOCK_REACHED = 2114;
-export const EC_TLC_TEMPORAL_PROPERTY_VIOLATED = 2116;
-const EC_TLC_BEHAVIOR_UP_TO_THIS_POINT = 2121;
-const EC_TLC_BACK_TO_STATE = 2122;
-const EC_TLC_FINISHED = 2186;
-const EC_TLC_SUCCESS = 2193;
-const EC_TLC_SEARCH_DEPTH = 2194;
-const EC_TLC_STATS = 2199;
-const EC_TLC_STATE_PRINT2 = 2217;
-const EC_TLC_COUNTER_EXAMPLE = 2264;
-const EC_TLC_PARSING_FAILED = 3002;
-
-const TLC_OOM_CODES = new Set<number>([
-  EC_SYSTEM_OUT_OF_MEMORY,
-  EC_SYSTEM_OUT_OF_MEMORY_TOO_MANY_INIT,
-  EC_SYSTEM_OUT_OF_MEMORY_LIVENESS,
-]);
-
-const TLC_SYNTAX_CODES = new Set<number>([
-  EC_TLC_PARSING_FAILED,
-  5001,
-  5002,
-  5003,
-  5004,
-  5005,
-  5006,
-  5007,
-]);
-
-const TLC_EVAL_RUNTIME_CODES = new Set<number>([
-  EC_GENERAL,
-  EC_SYSTEM_STACK_OVERFLOW,
-  EC_TLC_INVARIANT_EVALUATION_FAILED,
-  EC_TLC_ACTION_PROPERTY_EVALUATION_FAILED,
-]);
-
-const TLC_VIOLATION_TRACE_COMPANIONS = new Set<number>([
-  EC_TLC_BEHAVIOR_UP_TO_THIS_POINT,
-  EC_TLC_BACK_TO_STATE,
-  EC_TLC_COUNTER_EXAMPLE,
-]);
-
-const TLC_BEHAVIOR_VIOLATION_COMPANIONS = new Set<number>([
-  EC_TLC_BEHAVIOR_UP_TO_THIS_POINT,
-  EC_TLC_BACK_TO_STATE,
-]);
-
-const TLC_TEMPORAL_VIOLATION_COMPANIONS = new Set<number>([
-  EC_TLC_BEHAVIOR_UP_TO_THIS_POINT,
-  EC_TLC_BACK_TO_STATE,
-  EC_TLC_COUNTER_EXAMPLE,
-]);
-
-// Pinned TLC2 MP kinds for companion trace frames:
-// - EC 2121 (TLC_BEHAVIOR_UP_TO_THIS_POINT): MP.printError -> kind 1
-// - EC 2122 (TLC_BACK_TO_STATE): MP.printState -> kind 4
-// - EC 2264 (TLC_COUNTER_EXAMPLE): MP.printError -> kind 1
-const TLC_COMPANION_ALLOWED_KINDS = new Map<number, number>([
-  [EC_TLC_BEHAVIOR_UP_TO_THIS_POINT, MP_ERROR],
-  [EC_TLC_BACK_TO_STATE, 4],
-  [EC_TLC_COUNTER_EXAMPLE, MP_ERROR],
-]);
-
-// Match genuine JVM / HotSpot OOM diagnostics (not arbitrary quoted spec state values inside framed trace states).
-const JVM_OOM_LINE_PATTERN =
-  /^(?:Exception in thread "[^"]*"\s+|Caused by:\s+|#\s+)?(?:java\.lang\.OutOfMemoryError(?::[^\r\n]*)?|Terminating due to java\.lang\.OutOfMemoryError|Native memory allocation \([^)]+\) failed to (?:map|allocate) .*|Error occurred during initialization of VM.*(?:Could not reserve enough space|OutOfMemoryError)|Could not reserve enough space for .*heap|.*:\s*java\.lang\.OutOfMemoryError\b.*|.*Java heap space\s*$|.*GC overhead limit exceeded\s*$|.*unable to create native thread.*)/m;
-
-function firstLine(value: string): string {
-  const line = value.split(/\r?\n/).find((entry) => entry.trim().length > 0) ?? "";
-  return line.trim();
-}
-
-function parseStrictCount(value: string): number | null {
-  if (!/^\d{1,3}(?:,\d{3})*$|^\d+$/.test(value)) return null;
-  const parsed = Number(value.replaceAll(",", ""));
-  return Number.isSafeInteger(parsed) && parsed >= 0 ? parsed : null;
-}
-
-export function parseTlcDurationMs(output: string): number {
-  const msMatch = /Finished in (\d+)ms\b/.exec(output);
-  if (msMatch) return Number(msMatch[1] ?? "0");
-  const hmsMatch = /Finished in (?:(\d+)h )?(?:(\d+)min )?(\d+)s\b/.exec(output);
-  if (!hmsMatch) return 0;
-  const hours = Number(hmsMatch[1] ?? "0");
-  const minutes = Number(hmsMatch[2] ?? "0");
-  const seconds = Number(hmsMatch[3] ?? "0");
-  return (hours * 3600 + minutes * 60 + seconds) * 1000;
-}
-
-export function formatTlcDuration(tlcDurationMs: number): string {
-  if (tlcDurationMs <= 0) return "0s";
-  if (tlcDurationMs < 1000) return `${String(tlcDurationMs)}ms`;
-  const seconds = tlcDurationMs / 1000;
-  return Number.isInteger(seconds) ? `${String(seconds)}s` : `${seconds.toFixed(3).replace(/\.?0+$/, "")}s`;
-}
-
-export interface ParsedTlcToolStream {
-  messages: TlcToolMessage[];
-  malformedDetail: string | null;
-  unframedText: string;
-}
-
-// Strictly parse `@!@!@STARTMSG <code>:<kind> @!@!@ ... @!@!@ENDMSG <code> @!@!@` frames.
-// Requires standalone line boundaries for STARTMSG/ENDMSG delimiters, accepts properly balanced
-// nested frames emitted by pinned TLC (e.g. EC 2179 nested inside EC 2111 on evaluation failure),
-// and rejects unterminated, mismatched-code, stray ENDMSG, invalid MP kinds, or any remaining
-// malformed `@!@!@` marker.
-export function parseTlcToolStream(output: string): ParsedTlcToolStream {
-  const messages: TlcToolMessage[] = [];
-  const unframedParts: string[] = [];
-  const markerPattern = /^@!@!@(STARTMSG (\d+):(\d+)|ENDMSG (\d+)) @!@!@\r?$/gm;
-  const stack: Array<{ code: number; kind: number; bodyParts: string[] }> = [];
-  let lastIndex = 0;
-
-  for (const match of output.matchAll(markerPattern)) {
-    const idx = match.index ?? 0;
-    const isStart = match[2] !== undefined;
-    const chunk = output.slice(lastIndex, idx);
-    if (isStart) {
-      if (stack.length > 0) {
-        if (chunk.length > 0) stack[stack.length - 1]!.bodyParts.push(chunk);
-      } else if (chunk.length > 0) {
-        unframedParts.push(chunk);
-      }
-      stack.push({
-        code: Number(match[2]),
-        kind: Number(match[3]),
-        bodyParts: [],
-      });
-      lastIndex = idx + match[0].length;
-    } else {
-      const endCode = Number(match[4]);
-      const open = stack.pop();
-      if (!open) {
-        return {
-          messages,
-          malformedDetail: `stray ENDMSG ${String(endCode)} without matching STARTMSG`,
-          unframedText: unframedParts.join("\n"),
-        };
-      }
-      if (open.code !== endCode) {
-        return {
-          messages,
-          malformedDetail: `mismatched ENDMSG ${String(endCode)} for STARTMSG ${String(open.code)}`,
-          unframedText: unframedParts.join("\n"),
-        };
-      }
-      if (chunk.length > 0) open.bodyParts.push(chunk);
-      messages.push({
-        code: open.code,
-        kind: open.kind,
-        body: open.bodyParts.join("").trim(),
-      });
-      lastIndex = idx + match[0].length;
-    }
-  }
-
-  if (stack.length > 0) {
-    const open = stack[stack.length - 1]!;
-    return {
-      messages,
-      malformedDetail: `unterminated STARTMSG ${String(open.code)}:${String(open.kind)}`,
-      unframedText: unframedParts.join("\n"),
-    };
-  }
-  if (lastIndex < output.length) unframedParts.push(output.slice(lastIndex));
-  const unframedText = unframedParts.join("\n");
-  if (/@!@!@/.test(unframedText) || messages.some((entry) => /@!@!@/.test(entry.body))) {
-    return {
-      messages,
-      malformedDetail: "malformed or unclosed @!@!@ framing marker",
-      unframedText,
-    };
-  }
-  const invalidKind = messages.find((entry) => !VALID_MP_KINDS.has(entry.kind));
-  if (invalidKind) {
-    return {
-      messages,
-      malformedDetail: `invalid MP message kind ${String(invalidKind.kind)} on EC ${String(invalidKind.code)}`,
-      unframedText,
-    };
-  }
-  return { messages, malformedDetail: null, unframedText };
-}
-
-// Direct TLC counterexample depth is derived exclusively from validated, consecutive 1..N
-// EC 2217 state frames with MP kind=4 and concrete variable assignment lines (`/\ name = ...` or `name = ...`).
-// Returns 0 if any state frame is missing, malformed, out-of-order, or empty.
-function parseFramedCounterexampleDepth(messages: readonly TlcToolMessage[]): number {
-  const stateFrames = messages.filter((entry) => entry.code === EC_TLC_STATE_PRINT2);
-  if (stateFrames.length === 0) return 0;
-  let expectedIndex = 1;
-  for (const frame of stateFrames) {
-    if (frame.kind !== 4) return 0;
-    const match = /^(\d+):\s*<[^>]+>\r?\n([\s\S]+)$/.exec(frame.body);
-    if (!match) return 0;
-    const stateNum = Number(match[1]);
-    if (stateNum !== expectedIndex) return 0;
-    const assignmentLines = (match[2] ?? "")
-      .split(/\r?\n/)
-      .map((line) => line.trim())
-      .filter((line) => line.length > 0);
-    if (assignmentLines.length === 0) return 0;
-    // Require concrete `name = <value>` assignment (excluding `==` and `=>` operators).
-    if (!assignmentLines.some((line) => /^(?:\/\\\s+)?[A-Za-z_][A-Za-z0-9_]*\s*=(?![=>])\s*\S/.test(line))) return 0;
-    expectedIndex += 1;
-  }
-  return stateFrames.length;
-}
-
-const TLC_ALL_VIOLATION_CODES = new Set<number>([
-  EC_TLC_INVARIANT_VIOLATED_INITIAL,
-  EC_TLC_INVARIANT_VIOLATED_BEHAVIOR,
-  EC_TLC_PROPERTY_VIOLATED_INITIAL,
-  EC_TLC_ACTION_PROPERTY_VIOLATED_BEHAVIOR,
-  EC_TLC_TEMPORAL_PROPERTY_VIOLATED,
-  EC_TLC_DEADLOCK_REACHED,
-]);
-
-function isErrorFrame(message: TlcToolMessage): boolean {
-  return (
-    message.kind === MP_ERROR ||
-    message.kind === MP_TLCBUG ||
-    TLC_EVAL_RUNTIME_CODES.has(message.code) ||
-    TLC_SYNTAX_CODES.has(message.code) ||
-    TLC_ALL_VIOLATION_CODES.has(message.code)
-  );
-}
-
-function hasOtherErrorFrames(messages: readonly TlcToolMessage[], allowedCodes: ReadonlySet<number>): TlcToolMessage | undefined {
-  return messages.find((entry) => {
-    if (!isErrorFrame(entry)) return false;
-    if (!allowedCodes.has(entry.code)) return true;
-    const companionKind = TLC_COMPANION_ALLOWED_KINDS.get(entry.code);
-    if (companionKind !== undefined) return entry.kind !== companionKind;
-    return false;
-  });
-}
-
-function hasOomSignal(
-  messages: readonly TlcToolMessage[],
-  stderr: string,
-  unframedText: string,
-): { oom: boolean; frame?: TlcToolMessage } {
-  const oomFrame = messages.find((entry) => TLC_OOM_CODES.has(entry.code));
-  if (oomFrame) return { oom: true, frame: oomFrame };
-  if (JVM_OOM_LINE_PATTERN.test(stderr) || JVM_OOM_LINE_PATTERN.test(unframedText)) {
-    return { oom: true };
-  }
-  return { oom: false };
-}
-
-function parseSingleStats(statsMsg: TlcToolMessage): {
-  statesGenerated: number;
-  distinctStates: number;
-  statesLeftOnQueue: number;
-} | null {
-  if (statsMsg.kind !== 0) return null;
-  const match =
-    /^(\d+(?:,\d{3})*) states generated,\s*(\d+(?:,\d{3})*) distinct states found,\s*(\d+(?:,\d{3})*) states left on queue\.$/.exec(
-      statsMsg.body.trim(),
-    );
-  if (!match) return null;
-  const statesGenerated = parseStrictCount(match[1] ?? "");
-  const distinctStates = parseStrictCount(match[2] ?? "");
-  const statesLeftOnQueue = parseStrictCount(match[3] ?? "");
-  if (statesGenerated === null || distinctStates === null || statesLeftOnQueue === null) return null;
-  return { statesGenerated, distinctStates, statesLeftOnQueue };
-}
-
-function parseTerminalStats(messages: readonly TlcToolMessage[]): {
-  statesGenerated: number;
-  distinctStates: number;
-  statesLeftOnQueue: number | null;
-  anyNonEmptyQueue: boolean;
-} {
-  const statFrames = messages.filter((entry) => entry.code === EC_TLC_STATS);
-  if (statFrames.length === 0) {
-    return { statesGenerated: 0, distinctStates: 0, statesLeftOnQueue: null, anyNonEmptyQueue: false };
-  }
-  let anyNonEmptyQueue = false;
-  let lastParsed = { statesGenerated: 0, distinctStates: 0, statesLeftOnQueue: 0 };
-  for (const frame of statFrames) {
-    const parsed = parseSingleStats(frame);
-    if (!parsed) {
-      return { statesGenerated: 0, distinctStates: 0, statesLeftOnQueue: null, anyNonEmptyQueue };
-    }
-    if (parsed.statesLeftOnQueue !== 0) anyNonEmptyQueue = true;
-    lastParsed = parsed;
-  }
-  return { ...lastParsed, anyNonEmptyQueue };
-}
-
-const TLC_PROBABILITY_VAL = String.raw`val = (?:0\.0|\d+(?:\.\d+)?(?:E-?\d+)?)`;
-const EC_2193_CLEAN_BODY_PATTERN = new RegExp(
-  `^Model checking completed\\.\\s*No error has been found\\.(?:\\r?\\n\\s*Estimates of the probability that TLC did not check all reachable states\\r?\\n\\s*because two distinct states had the same fingerprint:\\r?\\n\\s*calculated \\(optimistic\\):\\s+${TLC_PROBABILITY_VAL}(?:\\r?\\n\\s*based on the actual fingerprints:\\s+${TLC_PROBABILITY_VAL})?)?$`,
-);
-
-function hasCleanSuccessFrame(messages: readonly TlcToolMessage[]): boolean {
-  const successFrames = messages.filter((entry) => entry.code === EC_TLC_SUCCESS);
-  return (
-    successFrames.length > 0 &&
-    successFrames.every((frame) => frame.kind === 0 && EC_2193_CLEAN_BODY_PATTERN.test(frame.body.trim()))
-  );
-}
-
-function hasAnySuccessFrame(messages: readonly TlcToolMessage[]): boolean {
-  return messages.some((entry) => entry.code === EC_TLC_SUCCESS);
-}
-
-function detailFromFrame(message: TlcToolMessage | undefined, fallback: string): string {
-  if (message) {
-    const line = firstLine(message.body);
-    return line ? `EC ${String(message.code)}: ${line}` : `EC ${String(message.code)}`;
-  }
-  return fallback;
-}
-
-// Pure fail-closed classifier over pinned TLC2 `-tool` structured message frames and exit status.
-// Positive pass (`kind === "ok"`) requires ALL of:
-//   - timedOut !== true
-//   - exit code === 0
-//   - well-formed framed `-tool` output (non-empty frames, zero malformed/unterminated/stray `@!@!@` markers)
-//   - zero error/bug frames (kind 1 or 2) and zero OOM signals
-//   - EC 2193 clean completion frame ("Model checking completed. No error has been found.")
-//   - EC 2199 stats frame(s) with valid integer counts and `0 states left on queue.` (queue-exhaustion applies
-//     strictly to clean completion; TLC legitimately halts BFS on counterexamples with remaining queued states)
-//   - EC 2194 search depth frame
-export function classifyTlcResult(result: TlcProcessInput): TlcVerdict {
-  const output = `${result.stdout}\n${result.stderr}`;
-  const stdoutStream = parseTlcToolStream(result.stdout);
-  const stderrStream = parseTlcToolStream(result.stderr);
-  const stream: ParsedTlcToolStream = {
-    messages: [...stdoutStream.messages, ...stderrStream.messages],
-    malformedDetail: stdoutStream.malformedDetail ?? stderrStream.malformedDetail,
-    unframedText: [stdoutStream.unframedText, stderrStream.unframedText].filter((part) => part.length > 0).join("\n"),
-  };
-  const messages = stream.messages;
-  const framed = messages.length > 0 && stream.malformedDetail === null;
-  const lastByCode = (code: number): TlcToolMessage | undefined => {
-    for (let index = messages.length - 1; index >= 0; index -= 1) {
-      if (messages[index]?.code === code) return messages[index];
-    }
-    return undefined;
-  };
-  const finishedBody = lastByCode(EC_TLC_FINISHED)?.body ?? output;
-  const tlcDurationMs = parseTlcDurationMs(finishedBody);
-  const counterexampleDepth = parseFramedCounterexampleDepth(messages);
-  const stats = parseTerminalStats(messages);
-  const depthMsg = lastByCode(EC_TLC_SEARCH_DEPTH);
-  const depthMatch =
-    depthMsg && depthMsg.kind === 0
-      ? /^The depth of the complete state graph search is (\d+)\.$/.exec(depthMsg.body.trim())
-      : null;
-  const depth = depthMatch ? Number(depthMatch[1] ?? "0") : 0;
-
-  const base: TlcVerdict = {
-    kind: "tlc_output_unparsed",
-    reason: "tlc_output_unparsed",
-    detail: "",
-    messageCode: null,
-    violatedInvariant: "",
-    violatedProperty: "",
-    violatedAtInit: false,
-    statesGenerated: stats.statesGenerated,
-    distinctStates: stats.distinctStates,
-    statesLeftOnQueue: stats.statesLeftOnQueue,
-    depth,
-    counterexampleDepth,
-    tlcDurationMs,
-    framed,
-  };
-
-  if (result.timedOut) {
-    return {
-      ...base,
-      kind: "timeout",
-      reason: "tlc_timeout",
-      detail: firstLine(result.stderr || result.stdout) || "TLC timed out",
-    };
-  }
-
-  // OOM takes precedence over unframed / exit checks because JVM OOM may crash before printing -tool frames.
-  // Only structured TLC OOM codes (EC 1001-1003) or unframed/stderr JVM OOM diagnostic lines count as OOM
-  // (never quoted spec state strings inside trace frames).
-  const oomCheck = hasOomSignal(messages, result.stderr, stream.unframedText);
-  if (oomCheck.oom) {
-    if (result.code === TLC_EXIT_SUCCESS) {
-      return {
-        ...base,
-        kind: "mixed_error",
-        reason: "tlc_mixed_error",
-        messageCode: oomCheck.frame?.code ?? null,
-        detail: `exit 0 with OOM signal: ${detailFromFrame(oomCheck.frame, firstLine(result.stderr || stream.unframedText))}`,
-      };
-    }
-    if (hasAnySuccessFrame(messages)) {
-      return {
-        ...base,
-        kind: "bad_exit",
-        reason: "tlc_bad_exit",
-        messageCode: EC_TLC_SUCCESS,
-        detail: `TLC reported completion success with non-zero exit ${String(result.code)} and OOM signal: ${detailFromFrame(oomCheck.frame, firstLine(result.stderr || stream.unframedText))}`,
-      };
-    }
-    return {
-      ...base,
-      kind: "oom",
-      reason: "tlc_oom",
-      messageCode: oomCheck.frame?.code ?? null,
-      detail: detailFromFrame(oomCheck.frame, firstLine(result.stderr || stream.unframedText) || `TLC OOM (exit ${String(result.code)})`),
-    };
-  }
-
-  // A complete EC 2193 success frame paired with any non-zero exit code is always a distinct bad_exit
-  // failure, even if the other stream ended with a malformed/truncated frame.
-  if (result.code !== TLC_EXIT_SUCCESS && hasAnySuccessFrame(messages)) {
-    return {
-      ...base,
-      kind: "bad_exit",
-      reason: "tlc_bad_exit",
-      messageCode: EC_TLC_SUCCESS,
-      detail: `TLC reported completion success with non-zero exit ${String(result.code)}${stream.malformedDetail ? ` (${stream.malformedDetail})` : ""}`,
-    };
-  }
-
-  if (stream.malformedDetail !== null) {
-    return {
-      ...base,
-      kind: "tlc_output_unparsed",
-      reason: "tlc_output_unparsed",
-      detail: `malformed TLC -tool framing (exit ${String(result.code)}): ${stream.malformedDetail}`,
-    };
-  }
-
-  if (!framed) {
-    if (result.code !== TLC_EXIT_SUCCESS && result.code !== null && output.trim() === "") {
-      return {
-        ...base,
-        kind: "unknown_exit",
-        reason: "tlc_unknown_exit",
-        detail: `TLC exited ${String(result.code)} with no output`,
-      };
-    }
-    return {
-      ...base,
-      kind: "tlc_output_unparsed",
-      reason: "tlc_output_unparsed",
-      detail: `unframed TLC output (exit ${String(result.code)}): ${firstLine(output) || "empty"}`,
-    };
-  }
-
-  const cleanSuccess = hasCleanSuccessFrame(messages);
-
-  if (result.code === TLC_EXIT_SUCCESS) {
-    const errFrame = messages.find(isErrorFrame);
-    if (errFrame) {
-      return {
-        ...base,
-        kind: "mixed_error",
-        reason: "tlc_mixed_error",
-        messageCode: errFrame.code,
-        detail: `exit 0 with error frame ${detailFromFrame(errFrame, "")}`,
-      };
-    }
-    if (!cleanSuccess || stats.statesLeftOnQueue === null || !depthMatch) {
-      return {
-        ...base,
-        kind: "tlc_output_unparsed",
-        reason: "tlc_output_unparsed",
-        detail: firstLine(output) || "TLC exited 0 without positive completion proof",
-      };
-    }
-    if (stats.statesLeftOnQueue !== 0 || stats.anyNonEmptyQueue) {
-      return {
-        ...base,
-        kind: "non_empty_queue",
-        reason: "tlc_non_empty_queue",
-        messageCode: EC_TLC_STATS,
-        detail: `TLC exited 0 with non-empty state queue (terminal=${String(stats.statesLeftOnQueue)})`,
-      };
-    }
-    return {
-      ...base,
-      kind: "ok",
-      reason: "",
-      detail: "",
-      messageCode: EC_TLC_SUCCESS,
-    };
-  }
-
-  // Success message paired with any non-zero exit code is always a distinct bad_exit failure.
-  if (cleanSuccess || hasAnySuccessFrame(messages)) {
-    return {
-      ...base,
-      kind: "bad_exit",
-      reason: "tlc_bad_exit",
-      messageCode: EC_TLC_SUCCESS,
-      detail: `TLC reported completion success with non-zero exit ${String(result.code)}`,
-    };
-  }
-
-  // Deadlock: requires exit 11 + EC 2114 and zero unexpected error frames.
-  const deadlockMsgs = messages.filter((entry) => entry.code === EC_TLC_DEADLOCK_REACHED);
-  const deadlockMsg = deadlockMsgs[0];
-  if (result.code === TLC_EXIT_VIOLATION_DEADLOCK && deadlockMsg) {
-    const allowed = new Set<number>([EC_TLC_DEADLOCK_REACHED, ...TLC_BEHAVIOR_VIOLATION_COMPANIONS]);
-    const extraErr = hasOtherErrorFrames(messages, allowed);
-    if (extraErr || deadlockMsgs.length > 1 || deadlockMsg.kind !== MP_ERROR) {
-      return {
-        ...base,
-        kind: "mixed_error",
-        reason: "tlc_mixed_error",
-        messageCode: extraErr?.code ?? EC_TLC_DEADLOCK_REACHED,
-        detail: extraErr
-          ? `deadlock mixed with ${detailFromFrame(extraErr, "")}`
-          : deadlockMsg.kind !== MP_ERROR
-            ? `deadlock frame had non-error MP kind ${String(deadlockMsg.kind)}`
-            : "multiple deadlock frames",
-      };
-    }
-    return {
-      ...base,
-      kind: "deadlock",
-      reason: "deadlock",
-      messageCode: EC_TLC_DEADLOCK_REACHED,
-      detail: "TLC reported a deadlock with deadlock checking enabled",
-    };
-  }
-
-  // Safety / invariant violation: requires exit 12 + exactly ONE primary EC 2107/2110 frame,
-  // named invariant, and zero unexpected error frames.
-  const invMsgs = messages.filter(
-    (entry) => entry.code === EC_TLC_INVARIANT_VIOLATED_INITIAL || entry.code === EC_TLC_INVARIANT_VIOLATED_BEHAVIOR,
-  );
-  const initInvMsg = invMsgs.find((entry) => entry.code === EC_TLC_INVARIANT_VIOLATED_INITIAL);
-  const stepInvMsg = invMsgs.find((entry) => entry.code === EC_TLC_INVARIANT_VIOLATED_BEHAVIOR);
-  if (result.code === TLC_EXIT_VIOLATION_SAFETY && invMsgs.length > 0) {
-    const primary = invMsgs[0]!;
-    const allowed = new Set<number>(
-      primary.code === EC_TLC_INVARIANT_VIOLATED_INITIAL
-        ? [primary.code]
-        : [primary.code, ...TLC_BEHAVIOR_VIOLATION_COMPANIONS],
-    );
-    const extraErr = hasOtherErrorFrames(messages, allowed);
-    if (extraErr || invMsgs.length > 1 || primary.kind !== MP_ERROR) {
-      return {
-        ...base,
-        kind: "mixed_error",
-        reason: "tlc_mixed_error",
-        messageCode: extraErr?.code ?? invMsgs[1]?.code ?? primary.code,
-        detail: extraErr
-          ? `invariant violation mixed with ${detailFromFrame(extraErr, "")}`
-          : primary.kind !== MP_ERROR
-            ? `invariant violation frame had non-error MP kind ${String(primary.kind)}`
-            : `multiple invariant violation frames (${String(invMsgs.length)})`,
-      };
-    }
-    if (primary.code === EC_TLC_INVARIANT_VIOLATED_INITIAL) {
-      const match = /^Invariant (\S+) is violated by the initial state:?/.exec(primary.body);
-      if (match && match[1]) {
-        return {
-          ...base,
-          kind: "invariant_violation",
-          reason: "invariant_violation",
-          messageCode: EC_TLC_INVARIANT_VIOLATED_INITIAL,
-          violatedInvariant: match[1],
-          violatedAtInit: true,
-          detail: `violated=${match[1]} (initial state)`,
-        };
-      }
-    }
-    if (primary.code === EC_TLC_INVARIANT_VIOLATED_BEHAVIOR) {
-      const match = /^Invariant (\S+) is violated\.?/.exec(primary.body);
-      if (match && match[1]) {
-        return {
-          ...base,
-          kind: "invariant_violation",
-          reason: "invariant_violation",
-          messageCode: EC_TLC_INVARIANT_VIOLATED_BEHAVIOR,
-          violatedInvariant: match[1],
-          detail: `violated=${match[1]}`,
-        };
-      }
-    }
-    return {
-      ...base,
-      kind: "tlc_output_unparsed",
-      reason: "tlc_output_unparsed",
-      messageCode: primary.code,
-      detail: `exit 12 invariant frame missing invariant name: ${firstLine(primary.body)}`,
-    };
-  }
-
-  // Property violation: requires exit 13 + exactly ONE primary EC 2108/2112/2116 frame,
-  // named property, and zero unexpected error frames.
-  const propMsgs = messages.filter(
-    (entry) =>
-      entry.code === EC_TLC_PROPERTY_VIOLATED_INITIAL ||
-      entry.code === EC_TLC_ACTION_PROPERTY_VIOLATED_BEHAVIOR ||
-      entry.code === EC_TLC_TEMPORAL_PROPERTY_VIOLATED,
-  );
-  const initPropMsg = propMsgs.find((entry) => entry.code === EC_TLC_PROPERTY_VIOLATED_INITIAL);
-  const actionPropMsg = propMsgs.find((entry) => entry.code === EC_TLC_ACTION_PROPERTY_VIOLATED_BEHAVIOR);
-  const temporalPropMsg = propMsgs.find((entry) => entry.code === EC_TLC_TEMPORAL_PROPERTY_VIOLATED);
-  if (result.code === TLC_EXIT_VIOLATION_LIVENESS && propMsgs.length > 0) {
-    const primary = propMsgs[0]!;
-    const allowed = new Set<number>(
-      primary.code === EC_TLC_PROPERTY_VIOLATED_INITIAL
-        ? [primary.code]
-        : primary.code === EC_TLC_TEMPORAL_PROPERTY_VIOLATED
-          ? [primary.code, ...TLC_TEMPORAL_VIOLATION_COMPANIONS]
-          : [primary.code, ...TLC_BEHAVIOR_VIOLATION_COMPANIONS],
-    );
-    const extraErr = hasOtherErrorFrames(messages, allowed);
-    if (extraErr || propMsgs.length > 1 || primary.kind !== MP_ERROR) {
-      return {
-        ...base,
-        kind: "mixed_error",
-        reason: "tlc_mixed_error",
-        messageCode: extraErr?.code ?? propMsgs[1]?.code ?? primary.code,
-        detail: extraErr
-          ? `property violation mixed with ${detailFromFrame(extraErr, "")}`
-          : primary.kind !== MP_ERROR
-            ? `property violation frame had non-error MP kind ${String(primary.kind)}`
-            : `multiple property violation frames (${String(propMsgs.length)})`,
-      };
-    }
-    if (primary.code === EC_TLC_PROPERTY_VIOLATED_INITIAL) {
-      const match = /^Property (\S+) is violated by the initial state:?/.exec(primary.body);
-      if (match && match[1]) {
-        return {
-          ...base,
-          kind: "property_violation",
-          reason: "property_violation",
-          messageCode: EC_TLC_PROPERTY_VIOLATED_INITIAL,
-          violatedProperty: match[1],
-          violatedAtInit: true,
-          detail: `property=${match[1]} violated by initial state`,
-        };
-      }
-    }
-    if (primary.code === EC_TLC_ACTION_PROPERTY_VIOLATED_BEHAVIOR) {
-      const match = /^Action property (\S+) is violated\.?/.exec(primary.body);
-      if (match && match[1]) {
-        return {
-          ...base,
-          kind: "property_violation",
-          reason: "property_violation",
-          messageCode: EC_TLC_ACTION_PROPERTY_VIOLATED_BEHAVIOR,
-          violatedProperty: match[1],
-          detail: `property=${match[1]} violated`,
-        };
-      }
-    }
-    if (primary.code === EC_TLC_TEMPORAL_PROPERTY_VIOLATED) {
-      const match = /^Temporal property (\S+) was violated\.?/.exec(primary.body);
-      if (match && match[1]) {
-        return {
-          ...base,
-          kind: "property_violation",
-          reason: "property_violation",
-          messageCode: EC_TLC_TEMPORAL_PROPERTY_VIOLATED,
-          violatedProperty: match[1],
-          detail: `property=${match[1]} violated`,
-        };
-      }
-    }
-    return {
-      ...base,
-      kind: "tlc_output_unparsed",
-      reason: "tlc_output_unparsed",
-      messageCode: primary.code,
-      detail: `exit 13 property frame missing property name: ${firstLine(primary.body)}`,
-    };
-  }
-
-  // Violation frames paired with an unexpected exit code or mixed with other error frames (e.g. EC 1000).
-  if (initInvMsg || stepInvMsg || initPropMsg || actionPropMsg || temporalPropMsg || deadlockMsg) {
-    const allowedViolationCodes = new Set<number>([
-      EC_TLC_INVARIANT_VIOLATED_INITIAL,
-      EC_TLC_INVARIANT_VIOLATED_BEHAVIOR,
-      EC_TLC_PROPERTY_VIOLATED_INITIAL,
-      EC_TLC_ACTION_PROPERTY_VIOLATED_BEHAVIOR,
-      EC_TLC_TEMPORAL_PROPERTY_VIOLATED,
-      EC_TLC_DEADLOCK_REACHED,
-      ...TLC_VIOLATION_TRACE_COMPANIONS,
-    ]);
-    const extraErr = messages.find((entry) => isErrorFrame(entry) && !allowedViolationCodes.has(entry.code));
-    if (extraErr) {
-      return {
-        ...base,
-        kind: "mixed_error",
-        reason: "tlc_mixed_error",
-        messageCode: extraErr.code,
-        detail: `exit ${String(result.code)} violation frame mixed with ${detailFromFrame(extraErr, "")}`,
-      };
-    }
-    return {
-      ...base,
-      kind: "bad_exit",
-      reason: "tlc_bad_exit",
-      messageCode: (initInvMsg ?? stepInvMsg ?? initPropMsg ?? actionPropMsg ?? temporalPropMsg ?? deadlockMsg)?.code ?? null,
-      detail: `violation frame paired with mismatched exit code ${String(result.code)}`,
-    };
-  }
-
-  // Syntax / SANY / config parse errors (exit 150 / 151 or EC 3002 / 5001-5007).
-  const syntaxFrame = messages.find((entry) => TLC_SYNTAX_CODES.has(entry.code));
-  if (result.code === EXIT_ERROR_SPEC_PARSE || result.code === EXIT_ERROR_CONFIG_PARSE || syntaxFrame) {
-    const primarySyntax = syntaxFrame ?? messages.find(isErrorFrame);
-    return {
-      ...base,
-      kind: "syntax_error",
-      reason: "tlc_syntax_error",
-      messageCode: primarySyntax?.code ?? null,
-      detail: detailFromFrame(primarySyntax, `TLC syntax/config error (exit ${String(result.code)})`),
-    };
-  }
-
-  // Runtime / evaluation / system errors (exit 75, 76, 77, 153, 255 or EC 1000 / 1005 / 2111 / 2113).
-  const evalErrFrame = messages.find((entry) => TLC_EVAL_RUNTIME_CODES.has(entry.code));
-  const errFrame = evalErrFrame ?? messages.find(isErrorFrame);
-  if (
-    result.code === EXIT_FAILURE_SPEC_EVAL ||
-    result.code === EXIT_FAILURE_SAFETY_EVAL ||
-    result.code === EXIT_FAILURE_LIVENESS_EVAL ||
-    result.code === EXIT_ERROR_SYSTEM ||
-    result.code === EXIT_ERROR_GENERIC ||
-    evalErrFrame !== undefined
-  ) {
-    return {
-      ...base,
-      kind: "runtime_error",
-      reason: "tlc_runtime_error",
-      messageCode: errFrame?.code ?? null,
-      detail: detailFromFrame(errFrame, `TLC runtime error (exit ${String(result.code)})`),
-    };
-  }
-
-  // Unknown exit code (neither known clean completion, violation, syntax, runtime, nor OOM).
-  return {
-    ...base,
-    kind: "unknown_exit",
-    reason: "tlc_unknown_exit",
-    messageCode: errFrame?.code ?? null,
-    detail: `TLC exited with unknown status ${String(result.code)}${errFrame ? ` (${detailFromFrame(errFrame, "")})` : ""}`,
-  };
-}
-
-// Strict matcher for expected violations (e.g. must-fail fixtures, clock proofs, and mutant kills).
-// Returns true ONLY when the verdict is a clean, unmixed violation whose kind, exact EC message code,
-// and exact property/invariant symbol name all match.
-export function matchesExpectedTlcViolation(verdict: TlcVerdict, expected: TlcExpectedViolation): boolean {
-  if (verdict.kind !== expected.kind) return false;
-  if (verdict.messageCode !== expected.messageCode) return false;
-  const minBehaviorDepth =
-    expected.messageCode === EC_TLC_INVARIANT_VIOLATED_BEHAVIOR ||
-    expected.messageCode === EC_TLC_ACTION_PROPERTY_VIOLATED_BEHAVIOR
-      ? 2
-      : expected.messageCode === EC_TLC_TEMPORAL_PROPERTY_VIOLATED
-        ? 1
-        : 0;
-  if (minBehaviorDepth > 0 && verdict.counterexampleDepth < minBehaviorDepth) return false;
-  if (expected.kind === "invariant_violation") {
-    return verdict.violatedInvariant === expected.name && expected.name.length > 0;
-  }
-  return verdict.violatedProperty === expected.name && expected.name.length > 0;
-}
-
-// Auxiliary wrapper status check for `quint verify --backend=tlc` (which does not emit TLC `-tool` frames).
-// This is strictly a wrapper pass/fail check, NEVER a TLC verdict classifier: on failure it returns only
-// `quint_verify_timeout`, `tlc_oom`, `tlc_non_empty_queue`, or `quint_verify_failed`, and the final safety
-// or must-fail TLC verdict always comes exclusively from `classifyTlcResult` over framed direct TLC.
-export function checkQuintVerifyWrapperStatus(result: TlcProcessInput): { ok: boolean; reason: string; detail: string } {
-  const output = `${result.stdout}\n${result.stderr}`;
-  if (result.timedOut) {
-    return { ok: false, reason: "quint_verify_timeout", detail: firstLine(output) || "quint verify timed out" };
-  }
-  if (JVM_OOM_LINE_PATTERN.test(result.stderr) || JVM_OOM_LINE_PATTERN.test(result.stdout)) {
-    return { ok: false, reason: "tlc_oom", detail: firstLine(result.stderr || result.stdout) || "quint verify OOM" };
-  }
-  if (result.code !== 0) {
-    return { ok: false, reason: "quint_verify_failed", detail: firstLine(result.stderr || result.stdout) || `quint verify exited ${String(result.code)}` };
-  }
-  const countMatches = [...output.matchAll(/^(\d+(?:,\d{3})*) states generated,\s*(\d+(?:,\d{3})*) distinct states found,\s*(\d+(?:,\d{3})*) states left on queue\.\r?$/gm)];
-  const lastCount = countMatches[countMatches.length - 1];
-  const depthMatch = /The depth of the complete state graph search is (\d+)\./.exec(output);
-  const cleanMarker =
-    /Model checking completed\.\s*No error has been found\./.test(output) &&
-    /\[ok\]\s*No violation found/.test(output);
-  if (!cleanMarker || !lastCount || !depthMatch) {
-    return { ok: false, reason: "quint_verify_failed", detail: firstLine(output) || "quint verify exited 0 without completion proof" };
-  }
-  const anyNonEmptyQueue = countMatches.some((match) => parseStrictCount(match[3] ?? "") !== 0);
-  if (anyNonEmptyQueue) {
-    return { ok: false, reason: "tlc_non_empty_queue", detail: "quint verify exited 0 with non-empty state queue" };
-  }
-  return { ok: true, reason: "", detail: "" };
-}
-
-export function mapDirectTlcVerdict(
-  verdict: TlcVerdict,
-  specRel: string,
-  tlcWallMs: number,
-): {
+export interface DirectTlcResult {
   ok: boolean;
   reason: string;
   detail: string;
@@ -895,48 +44,332 @@ export function mapDirectTlcVerdict(
   counterexampleDepth: number;
   tlcDurationMs: number;
   tlcWallMs: number;
-  verdict: TlcVerdict;
-} {
-  const base = {
-    ok: false,
-    reason: verdict.reason,
-    detail: verdict.detail,
-    messageCode: verdict.messageCode,
-    violatedInvariant: verdict.violatedInvariant,
-    statesGenerated: verdict.statesGenerated,
-    distinctStates: verdict.distinctStates,
-    depth: verdict.depth,
-    counterexampleDepth: verdict.counterexampleDepth,
-    tlcDurationMs: verdict.tlcDurationMs,
-    tlcWallMs,
-    verdict,
-  };
-  if (verdict.kind === "ok") return { ...base, ok: true, reason: "", detail: "" };
-  if (
-    matchesExpectedTlcViolation(verdict, {
-      kind: "property_violation",
-      name: "ClockStartsAtZero",
-      messageCode: EC_TLC_PROPERTY_VIOLATED_INITIAL,
-    })
-  ) {
-    return {
-      ...base,
-      reason: "clock_init_nonzero",
-      detail: `${specRel}: initial state violated ClockStartsAtZero (${verdict.detail})`,
-    };
+  verdict?: TlcVerdict;
+}
+
+type ProcessStatus = { code: number | null; stdout: string; stderr: string; timedOut?: boolean };
+
+export interface TlcProcessInput extends ProcessStatus {
+  durationMs?: number;
+  statsJson?: unknown;
+  traceJson?: unknown;
+}
+
+export interface TlcExpectedViolation {
+  kind: "invariant_violation" | "property_violation";
+  name: string;
+  messageCode: number;
+}
+
+const count = v.pipe(v.number(), v.safeInteger(), v.minValue(0));
+const statsSchema = v.strictObject({
+  queue: count, distinct: count, initial: count, generated: count, diameter: count, duration: count, worker: count,
+});
+const stateObject = v.pipe(v.record(v.string(), v.unknown()), v.check((state) => Object.keys(state).length > 0));
+const stateEntry = v.strictTuple([count, stateObject]);
+const traceSchema = v.strictObject({
+  counterexample: v.strictObject({
+    state: v.pipe(v.array(stateEntry), v.nonEmpty(), v.check((states) => states.every(([level], index) => level === index + 1))),
+    action: v.array(v.strictTuple([stateEntry, stateObject, stateEntry])),
+  }),
+  vars: v.pipe(v.array(v.pipe(v.string(), v.nonEmpty())), v.nonEmpty()),
+});
+const verifySchema = v.object({
+  stage: v.literal("verifying"), status: v.literal("ok"), errors: v.strictTuple([]), invariants: v.array(v.string()),
+});
+
+export const EC_TLC_INVARIANT_VIOLATED_INITIAL = 2107;
+export const EC_TLC_PROPERTY_VIOLATED_INITIAL = 2108;
+export const EC_TLC_INVARIANT_VIOLATED_BEHAVIOR = 2110;
+export const EC_TLC_ACTION_PROPERTY_VIOLATED_BEHAVIOR = 2112;
+export const EC_TLC_TEMPORAL_PROPERTY_VIOLATED = 2116;
+
+// Apalache 0.62.4 / tlc2.output.EC$ExitStatus, plus HotSpot ExitOnOutOfMemoryError.
+const knownExits = new Set([0, 3, 11, 12, 13, 75, 76, 77, 150, 151, 152, 153, 255]);
+const oomCodes = new Set([1001, 1002, 1003]);
+const syntaxExits = new Set([150, 151]);
+const syntaxCodes = new Set([3002, 2229, 5001, 5002, 5003, 5004, 5005, 5006, 5007]);
+const runtimeExits = new Set([75, 76, 77, 152, 153, 255]);
+const runtimeCodes = new Set([1000, 1005, 2111, 2113, 2179]);
+const infoCodes = new Set([
+  2185, 2186, 2187, 2189, 2190, 2191, 2192, 2193, 2194, 2195, 2196, 2199, 2200, 2207, 2208, 2211, 2212,
+  2219, 2220, 2262, 2267, 2268, 2269,
+]);
+const preludeOrder = new Map([
+  [2262, 0], [2187, 1], [2220, 2], [2219, 3], [2185, 4], [2255, 5], [2212, 5],
+  [2189, 6], [2269, 7], [2190, 8], [2191, 8], [2207, 8], [2208, 8],
+]);
+const trailerCodes = new Set([2199, 2194, 2268, 2186]);
+const traceKinds = new Map([[2121, 1], [2264, 1], [2217, 4], [2218, 4], [2122, 4]]);
+const behaviorFrames = [2121, 2217, 2218, 2122];
+const violationRules = new Map<number, {
+  exit: 11 | 12 | 13; prefix: string; suffix: string; depth: number; atInit: boolean; traceFrames: readonly number[];
+}>([
+  [2114, { exit: 11, prefix: "", suffix: "Deadlock reached.", depth: 1, atInit: false, traceFrames: behaviorFrames }],
+  [2107, { exit: 12, prefix: "Invariant ", suffix: " is violated by the initial state:", depth: 1, atInit: true, traceFrames: [] }],
+  [2110, { exit: 12, prefix: "Invariant ", suffix: " is violated.", depth: 2, atInit: false, traceFrames: behaviorFrames }],
+  [2108, { exit: 13, prefix: "Property ", suffix: " is violated by the initial state:", depth: 1, atInit: true, traceFrames: [] }],
+  [2112, { exit: 13, prefix: "Action property ", suffix: " is violated.", depth: 2, atInit: false, traceFrames: behaviorFrames }],
+  [2116, { exit: 13, prefix: "Temporal property ", suffix: " was violated.", depth: 1, atInit: false, traceFrames: [...behaviorFrames, 2264] }],
+]);
+
+type Frame = { code: number; kind: number; body: string[]; nested: boolean };
+const marker = "@!@!@";
+const startMarker = `${marker}STARTMSG `;
+const endMarker = `${marker}ENDMSG `;
+const tailMarker = ` ${marker}`;
+
+function decimalInteger(text: string): number | null {
+  const value = Number(text);
+  return Number.isSafeInteger(value) && value >= 0 && String(value) === text ? value : null;
+}
+
+// Keep only closed frames. Malformed output cannot prove a verdict, but a later closed 2193 still contradicts a failing exit.
+function parseTlcToolStream(stdout: string): { frames: Frame[]; malformedDetail: string | null } {
+  const frames: Frame[] = [];
+  const stack: Frame[] = [];
+  let malformedDetail: string | null = null;
+  for (const raw of stdout.split("\n")) {
+    const line = raw.endsWith("\r") ? raw.slice(0, -1) : raw;
+    if (line.startsWith(startMarker) && line.endsWith(tailMarker)) {
+      const payload = line.slice(startMarker.length, -tailMarker.length);
+      const colon = payload.indexOf(":");
+      const code = colon > 0 ? decimalInteger(payload.slice(0, colon)) : null;
+      const kind = colon > 0 ? decimalInteger(payload.slice(colon + 1)) : null;
+      if (code !== null && kind !== null && kind <= 4) {
+        stack.push({ code, kind, body: [], nested: stack.length > 0 });
+      } else {
+        malformedDetail ??= `invalid STARTMSG ${payload}`;
+      }
+    } else if (line.startsWith(endMarker) && line.endsWith(tailMarker)) {
+      const code = decimalInteger(line.slice(endMarker.length, -tailMarker.length));
+      const frame = stack.pop();
+      if (!frame || code !== frame.code) {
+        malformedDetail ??= `stray or mismatched ENDMSG: ${line}`;
+        stack.length = 0;
+      } else {
+        frames.push(frame);
+      }
+    } else if (line.includes(marker)) {
+      malformedDetail ??= "malformed TLC framing marker";
+    } else {
+      const frame = stack.at(-1);
+      if (frame) frame.body.push(line);
+      else if (line) malformedDetail ??= `unframed stdout: ${line}`;
+    }
   }
-  if (
-    matchesExpectedTlcViolation(verdict, {
-      kind: "property_violation",
-      name: "ClockEdgeProperty",
-      messageCode: EC_TLC_ACTION_PROPERTY_VIOLATED_BEHAVIOR,
-    })
-  ) {
-    return {
-      ...base,
-      reason: "clock_schedule_mismatch",
-      detail: `${specRel}: production step violated ClockEdgeProperty (${verdict.detail})`,
-    };
+  if (stack.length) malformedDetail ??= `unterminated STARTMSG ${String(stack.at(-1)?.code)}`;
+  return { frames, malformedDetail };
+}
+
+function probabilityLine(line: string | undefined, prefix: string): boolean {
+  if (!line?.startsWith(prefix)) return false;
+  const text = line.slice(prefix.length);
+  const value = Number(text);
+  if (!text || !Number.isFinite(value) || value < 0 || value > 1) return false;
+  const [mantissa = "", exponent, ...extra] = text.split("E");
+  const [whole = "", fraction, ...extraDots] = mantissa.split(".");
+  const digits = (part: string): boolean => part.length > 0 && Array.from(part).every((char) => char >= "0" && char <= "9");
+  return extra.length === 0 && extraDots.length === 0 &&
+    (fraction === undefined ? digits(whole) : (whole === "" || digits(whole)) && digits(fraction)) &&
+    (whole.length <= 1 || !whole.startsWith("0")) &&
+    (exponent === undefined || digits(exponent.startsWith("-") ? exponent.slice(1) : exponent));
+}
+
+function isCompletion({ kind, body }: Frame): boolean {
+  if (kind !== 0 || body[0] !== "Model checking completed. No error has been found.") return false;
+  return body.length === 1 ||
+    ((body.length === 4 || body.length === 5) &&
+      body[1] === "  Estimates of the probability that TLC did not check all reachable states" &&
+      body[2] === "  because two distinct states had the same fingerprint:" &&
+      probabilityLine(body[3], "  calculated (optimistic):  val = ") &&
+      (body.length === 4 || probabilityLine(body[4], "  based on the actual fingerprints:  val = ")));
+}
+
+function violationSymbol(frame: Frame, rule: { prefix: string; suffix: string; atInit: boolean }): string | null {
+  const line = frame.body[0] ?? "";
+  if (!line.startsWith(rule.prefix) || !line.endsWith(rule.suffix) ||
+    (!rule.atInit && frame.body.slice(1).some((part) => part.length > 0))) return null;
+  const symbol = line.slice(rule.prefix.length, -rule.suffix.length);
+  const letter = (char: string): boolean => (char >= "A" && char <= "Z") || (char >= "a" && char <= "z") || char === "_";
+  return Array.from(symbol).every((char, index) => letter(char) || (index > 0 && char >= "0" && char <= "9")) ? symbol : null;
+}
+
+function isOrdinary({ code, kind, nested }: Frame): boolean {
+  return !nested && ((kind === 0 && infoCodes.has(code)) || (kind === 3 && (code === 2255 || code === 2401)));
+}
+
+function isError({ code, kind }: Frame): boolean {
+  return kind === 1 || kind === 2 || violationRules.has(code) || oomCodes.has(code) || syntaxCodes.has(code) || runtimeCodes.has(code);
+}
+
+function unorderedFrames(frames: readonly Frame[], primary: Frame): boolean {
+  // TLC emits one terminal result before terminal statistics and finishes last. Progress can interleave.
+  let sawPrimary = false;
+  let preludePhase = -1;
+  let tracePhase = 0;
+  let trailerPhase = -1;
+  const headers = new Set<number>();
+  for (const frame of frames) {
+    const prelude = preludeOrder.get(frame.code);
+    if (frame === primary) {
+      sawPrimary = true;
+    } else if (prelude !== undefined) {
+      if (sawPrimary || prelude < preludePhase) return true;
+      preludePhase = prelude;
+    } else if (trailerCodes.has(frame.code)) {
+      const next = frame.code === 2199 ? 0 : frame.code === 2194 ? 1 : frame.code === 2268 ? 2 : 3;
+      if (!sawPrimary || next <= trailerPhase) return true;
+      trailerPhase = next;
+    } else if (traceKinds.has(frame.code)) {
+      if (!sawPrimary || trailerPhase >= 0) return true;
+      if (frame.code === 2121 || frame.code === 2264) {
+        if (tracePhase > 1 || headers.has(frame.code)) return true;
+        headers.add(frame.code);
+        tracePhase = 1;
+      } else if (frame.code === 2217) {
+        if (tracePhase > 2) return true;
+        tracePhase = 2;
+      } else {
+        if (tracePhase !== 2) return true;
+        tracePhase = 3;
+      }
+    } else if (trailerPhase === 3) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function firstLine(text: string): string {
+  return text.trimStart().split("\n", 1)[0]?.trimEnd() ?? "";
+}
+
+export function formatTlcDuration(tlcDurationMs: number): string {
+  if (tlcDurationMs <= 0) return "0s";
+  if (tlcDurationMs < 1000) return `${String(tlcDurationMs)}ms`;
+  return `${String(Number((tlcDurationMs / 1000).toFixed(3)))}s`;
+}
+
+export function classifyTlcResult(result: TlcProcessInput): TlcVerdict {
+  const parsedStats = v.safeParse(statsSchema, result.statsJson);
+  const stats = parsedStats.success ? parsedStats.output : undefined;
+  const base: TlcVerdict = {
+    kind: "tlc_output_unparsed", reason: "tlc_output_unparsed", detail: "", messageCode: null,
+    violatedInvariant: "", violatedProperty: "", violatedAtInit: false,
+    statesGenerated: stats?.generated ?? 0, distinctStates: stats?.distinct ?? 0,
+    statesLeftOnQueue: stats?.queue ?? null, depth: stats?.diameter ?? 0,
+    counterexampleDepth: 0, tlcDurationMs: (stats?.duration ?? 0) * 1000, framed: false,
+  };
+  const verdict = (kind: TlcVerdictKind, detail: string, messageCode: number | null = null): TlcVerdict => ({
+    ...base, kind, messageCode, detail,
+    reason: kind === "ok" ? "" : kind === "invariant_violation" || kind === "property_violation" ||
+      kind === "deadlock" || kind === "tlc_output_unparsed" ? kind : `tlc_${kind}`,
+  });
+  const unparsed = (detail: string, code?: number): TlcVerdict => verdict("tlc_output_unparsed", detail, code);
+  const frameFailure = (kind: TlcVerdictKind, frame: Frame): TlcVerdict =>
+    verdict(kind, `EC ${String(frame.code)}:${String(frame.kind)}: ${frame.body[0] ?? ""}`, frame.code);
+  if (result.timedOut) return verdict("timeout", firstLine(result.stderr || result.stdout) || "TLC timed out");
+
+  const { code } = result;
+  const { frames, malformedDetail } = parseTlcToolStream(result.stdout);
+  base.framed = frames.length > 0 && malformedDetail === null;
+  const success = frames.find((frame) => frame.code === 2193);
+  if (code !== 0 && success) return verdict("bad_exit", `TLC reported completion with exit ${String(code)}`, 2193);
+  if (code === 3) return verdict("oom", firstLine(result.stderr || result.stdout) || "JVM exited on out of memory");
+  if (code === null || !knownExits.has(code)) return verdict("unknown_exit", `undocumented TLC exit ${String(code)}`);
+  if (result.stderr.trim()) return unparsed(`unexpected stderr: ${firstLine(result.stderr)}`);
+  if (malformedDetail) return unparsed(malformedDetail);
+
+  if (code === 0) {
+    let unexpected: Frame | undefined;
+    for (const frame of frames) {
+      if (isOrdinary(frame)) continue;
+      if (isError(frame)) return frameFailure("mixed_error", frame);
+      unexpected ??= frame;
+    }
+    if (unexpected) return frameFailure("tlc_output_unparsed", unexpected);
+    if (!success || !isCompletion(success) || frames.some((frame) => frame !== success && frame.code === 2193) ||
+      unorderedFrames(frames, success)) return unparsed("missing, malformed, or out-of-order TLC completion frame");
+    if (result.traceJson !== undefined) return unparsed("unexpected counterexample JSON on exit 0");
+    if (!stats) return unparsed("missing or invalid TLC statistics JSON");
+    if (stats.queue !== 0) return verdict("non_empty_queue", `TLC exited 0 with ${String(stats.queue)} states on queue`, 2199);
+    return verdict("ok", "", 2193);
+  }
+
+  const primary = frames.find((frame) => violationRules.has(frame.code));
+  const rule = primary && violationRules.get(primary.code);
+  if (primary && rule) {
+    if (primary.kind !== 1 || primary.nested) return frameFailure("mixed_error", primary);
+    let unexpected: Frame | undefined;
+    for (const frame of frames) {
+      if (frame === primary || isOrdinary(frame)) continue;
+      const kind = traceKinds.get(frame.code);
+      if (kind !== undefined && !frame.nested && kind === frame.kind && rule.traceFrames.includes(frame.code)) continue;
+      if (kind !== undefined || isError(frame)) return frameFailure("mixed_error", frame);
+      unexpected ??= frame;
+    }
+    if (unexpected) return frameFailure("tlc_output_unparsed", unexpected);
+    if (code !== rule.exit) return verdict("bad_exit", `violation frame paired with mismatched exit ${String(code)}`, primary.code);
+    if (unorderedFrames(frames, primary)) return unparsed("out-of-order TLC violation frames", primary.code);
+    const symbol = violationSymbol(primary, rule);
+    if (symbol === null || (code !== 11 && !symbol)) return unparsed("malformed TLC violation body", primary.code);
+    if (code === 11 && !stats) return unparsed("missing or invalid TLC statistics JSON", primary.code);
+    const trace = v.safeParse(traceSchema, result.traceJson);
+    if (!trace.success || trace.output.counterexample.state.length < rule.depth ||
+      (rule.depth === 2 && trace.output.counterexample.action.length === 0)) {
+      return unparsed("missing or invalid TLC counterexample JSON", primary.code);
+    }
+    base.counterexampleDepth = trace.output.counterexample.state.length;
+    if (code === 11) return verdict("deadlock", "TLC reported a deadlock with deadlock checking enabled", primary.code);
+    base.violatedAtInit = rule.atInit;
+    if (code === 12) base.violatedInvariant = symbol;
+    else base.violatedProperty = symbol;
+    return verdict(code === 12 ? "invariant_violation" : "property_violation",
+      `${code === 12 ? "violated" : "property"}=${symbol}${rule.atInit ? " (initial state)" : ""}`, primary.code);
+  }
+
+  const errors = frames.filter((frame) => !isOrdinary(frame));
+  const oom = errors.find((frame) => !frame.nested && frame.kind === 1 && oomCodes.has(frame.code));
+  if (oom) {
+    if (errors.length !== 1) return verdict("mixed_error", "OOM mixed with other TLC frames", oom.code);
+    if (unorderedFrames(frames, oom)) return unparsed("out-of-order TLC OOM frame", oom.code);
+    return frameFailure("oom", oom);
+  }
+  const syntax = errors.find((frame) => frame.kind === 1 && syntaxCodes.has(frame.code));
+  const runtime = errors.find((frame) => !frame.nested && frame.kind === 1 && runtimeCodes.has(frame.code));
+  const error = errors.find((frame) => frame.kind !== 1 || (!syntaxCodes.has(frame.code) && !runtimeCodes.has(frame.code)));
+  if (error) return frameFailure("tlc_output_unparsed", error);
+  if (syntaxExits.has(code) || syntax) return syntax ? frameFailure("syntax_error", syntax) : verdict("syntax_error", `TLC syntax/config error (exit ${String(code)})`);
+  if (runtimeExits.has(code) || runtime) return runtime ? frameFailure("runtime_error", runtime) : verdict("runtime_error", `TLC runtime error (exit ${String(code)})`);
+  return unparsed(`TLC exit ${String(code)} without a matching framed verdict`);
+}
+
+export function matchesExpectedTlcViolation(verdict: TlcVerdict, expected: TlcExpectedViolation): boolean {
+  return verdict.kind === expected.kind && verdict.messageCode === expected.messageCode && expected.name.length > 0 &&
+    (expected.kind === "invariant_violation" ? verdict.violatedInvariant : verdict.violatedProperty) === expected.name;
+}
+
+export function checkQuintVerifyWrapperStatus(result: ProcessStatus, verifyJson: unknown): { ok: boolean; reason: string; detail: string } {
+  if (result.timedOut) return { ok: false, reason: "quint_verify_timeout", detail: "quint verify timed out" };
+  if (result.code !== 0 || result.stderr.trim() || !v.is(verifySchema, verifyJson)) {
+    return { ok: false, reason: "quint_verify_failed", detail: firstLine(result.stderr || result.stdout) ||
+      `quint verify exited ${String(result.code)} without valid verification JSON` };
+  }
+  return { ok: true, reason: "", detail: "" };
+}
+
+export function mapDirectTlcVerdict(verdict: TlcVerdict, specRel: string, tlcWallMs: number): DirectTlcResult & { verdict: TlcVerdict } {
+  const base = {
+    ok: verdict.kind === "ok", reason: verdict.reason, detail: verdict.detail, messageCode: verdict.messageCode,
+    violatedInvariant: verdict.violatedInvariant, statesGenerated: verdict.statesGenerated, distinctStates: verdict.distinctStates,
+    depth: verdict.depth, counterexampleDepth: verdict.counterexampleDepth, tlcDurationMs: verdict.tlcDurationMs, tlcWallMs, verdict,
+  };
+  if (matchesExpectedTlcViolation(verdict, { kind: "property_violation", name: "ClockStartsAtZero", messageCode: EC_TLC_PROPERTY_VIOLATED_INITIAL })) {
+    return { ...base, reason: "clock_init_nonzero", detail: `${specRel}: initial state violated ClockStartsAtZero (${verdict.detail})` };
+  }
+  if (matchesExpectedTlcViolation(verdict, { kind: "property_violation", name: "ClockEdgeProperty", messageCode: EC_TLC_ACTION_PROPERTY_VIOLATED_BEHAVIOR })) {
+    return { ...base, reason: "clock_schedule_mismatch", detail: `${specRel}: production step violated ClockEdgeProperty (${verdict.detail})` };
   }
   return base;
 }

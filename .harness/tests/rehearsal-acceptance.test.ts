@@ -210,54 +210,49 @@ test("rehearsal acceptance assessment and verdict banner matrix never label fall
   }
 });
 
-test("cleanupRehearsalDockerResources fails closed when Docker resource deletion returns non-zero", async () => {
-  const containers = [
-    "sym-rehearsal-test-d1",
-    "sym-rehearsal-test-d2",
-    "sym-rehearsal-test-d3",
-    "sym-rehearsal-test-control",
-    "sym-rehearsal-test-mock",
-    "sym-rehearsal-test-pg",
+test("Docker cleanup needs a successful structured listing after any failed removal", async () => {
+  const empty = { code: 0, stdout: "\r\n", stderr: "" };
+  const plugin = { code: 1, stdout: "", stderr: "Error response from daemon: authorization denied by plugin: policy not found" };
+  const listed = (stdout: string): DockerCommandResult => ({ ...empty, stdout });
+  const cases = [
+    { id: "empty lists", containers: empty, networks: empty },
+    { id: "prefixes are not names", containers: listed('{"Names":"pg-2"}\r\n\r\n'), networks: listed('{"Name":"net-2"}\n') },
+    { id: "R8-P1-1: authorization plugin error is not proof of absence", containers: empty, networks: plugin, failure: "network rm net" },
+    { id: "container list exits nonzero with otherwise valid JSON", containers: { ...listed('{"Names":"db"}'), code: 1 }, networks: empty, failure: "rm pg" },
+    { id: "malformed container NDJSON", containers: listed('{"Names":"pg-2"}\nnot JSON'), networks: empty, failure: "rm pg" },
+    { id: "malformed network NDJSON", containers: empty, networks: listed('{"Name":"net-2"}\nnot JSON'), failure: "network rm net" },
+    { id: "container row missing Names", containers: listed('{"ID":"00"}'), networks: empty, failure: "rm pg" },
+    { id: "network row with wrong Name type", containers: empty, networks: listed('{"Name":42}'), failure: "network rm net" },
+    { id: "container still present under exact normalized alias", containers: listed('{"Names":"db-2, /pg , db-3"}'), networks: empty, failure: "rm pg" },
+    { id: "network still present under exact name", containers: empty, networks: listed('{"Name":"net-2"}\n{"Name":"net"}'), failure: "network rm net" },
+    { id: "both present", containers: listed('{"Names":"pg"}'), networks: listed('{"Name":"net"}'), failure: "rm pg (exit 1): permission denied; network rm net" },
   ];
-  const networkName = "sym-rehearsal-test-net";
-  const failingDocker = async (_cmd: string, args: readonly string[]): Promise<DockerCommandResult> => {
-    if (args[0] === "rm") {
-      return { code: 1, stdout: "", stderr: "permission denied while trying to connect to the Docker daemon socket" };
+  for (const entry of cases) {
+    const runDocker = async (_cmd: string, args: readonly string[]): Promise<DockerCommandResult> => {
+      switch (args.join(" ")) {
+        case "rm -f pg":
+        case "network rm net":
+          return { code: 1, stdout: "", stderr: "permission denied" };
+        case "container ls -a --format json":
+          return entry.containers;
+        case "network ls --format json":
+          return entry.networks;
+        case "network inspect net":
+          return plugin;
+        case "container inspect pg":
+          return { code: 1, stdout: "", stderr: "Error response from daemon: No such container: pg" };
+        default:
+          assert.fail(`unexpected Docker command: ${args.join(" ")}`);
+      }
+    };
+    const cleanup = cleanupRehearsalDockerResources({ containers: ["pg"], networkName: "net", runDocker });
+    if (entry.failure) {
+      const expected = `rehearsal topology cleanup failed: ${entry.failure}`;
+      await assert.rejects(cleanup, (error: Error) => error.message.startsWith(expected), entry.id);
+    } else {
+      await cleanup;
     }
-    if (args[0] === "network" && args[1] === "rm") {
-      return { code: 1, stdout: "", stderr: "error while removing network: network has active endpoints" };
-    }
-    return { code: 1, stdout: "", stderr: "docker daemon error" };
-  };
-  await assert.rejects(
-    () => cleanupRehearsalDockerResources({ containers, networkName, runDocker: failingDocker }),
-    /rehearsal topology cleanup failed.*permission denied.*active endpoints/i,
-  );
-  // Already-absent containers and network ("No such container" / "not found") succeed cleanly.
-  const absentDocker = async (_cmd: string, args: readonly string[]): Promise<DockerCommandResult> => {
-    if (args[0] === "rm" || (args[0] === "container" && args[1] === "inspect")) {
-      return { code: 1, stdout: "", stderr: `Error response from daemon: No such container: ${args[2] ?? ""}` };
-    }
-    if (args[0] === "network" && (args[1] === "rm" || args[1] === "inspect")) {
-      return { code: 1, stdout: "", stderr: `Error response from daemon: network ${args[2] ?? ""} not found` };
-    }
-    return { code: 0, stdout: "", stderr: "" };
-  };
-  await cleanupRehearsalDockerResources({ containers, networkName, runDocker: absentDocker });
-  // If deletion fails AND inspect shows the resource still exists, cleanup must reject.
-  const stillExistsDocker = async (_cmd: string, args: readonly string[]): Promise<DockerCommandResult> => {
-    if (args[0] === "rm") {
-      return { code: 1, stdout: "", stderr: "Error response from daemon: No such container? fake transient" };
-    }
-    if (args[0] === "container" && args[1] === "inspect") {
-      return { code: 0, stdout: "[{\"Id\":\"still-running\"}]", stderr: "" };
-    }
-    return { code: 0, stdout: "", stderr: "" };
-  };
-  await assert.rejects(
-    () => cleanupRehearsalDockerResources({ containers: ["sym-rehearsal-test-pg"], networkName, runDocker: stillExistsDocker }),
-    /rehearsal topology cleanup failed.*rm sym-rehearsal-test-pg/i,
-  );
+  }
 });
 
 test("buildControlImageForRehearsal fails closed by default and requires explicit opt-in for api-only fallback", async () => {

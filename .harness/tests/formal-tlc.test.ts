@@ -1,946 +1,243 @@
 import assert from "node:assert/strict";
 import { test } from "bun:test";
-import {
-  EC_TLC_ACTION_PROPERTY_VIOLATED_BEHAVIOR,
-  EC_TLC_INVARIANT_VIOLATED_BEHAVIOR,
-  EC_TLC_PROPERTY_VIOLATED_INITIAL,
-  EC_TLC_TEMPORAL_PROPERTY_VIOLATED,
-  checkQuintVerifyWrapperStatus,
-  classifyTlcResult,
-  formatTlcDuration,
-  matchesExpectedTlcViolation,
-  parseTlcDurationMs,
-  parseTlcToolStream,
-} from "../lib/formal-tlc.ts";
-import type { TlcProcessInput, TlcVerdictKind } from "../lib/formal-tlc.ts";
 import { mapClockEdgePropertyVerdict, mapClockInitVerdict, mapClockReachVerdict } from "../lib/formal-clock.ts";
+import { checkQuintVerifyWrapperStatus, classifyTlcResult, formatTlcDuration, matchesExpectedTlcViolation } from "../lib/formal-tlc.ts";
+import type { TlcProcessInput, TlcVerdictKind } from "../lib/formal-tlc.ts";
 
-function toolMsg(code: number, kind: number, body: string): string {
+function frame(code: number, kind: number, body: string): string {
   return `@!@!@STARTMSG ${String(code)}:${String(kind)} @!@!@\n${body}\n@!@!@ENDMSG ${String(code)} @!@!@`;
 }
 
-test("TLC duration parsing handles milliseconds, seconds, minutes, and hours", () => {
-  assert.equal(parseTlcDurationMs("Finished in 853ms at (2026-12-23)"), 853);
-  assert.equal(formatTlcDuration(853), "853ms");
-  assert.equal(formatTlcDuration(0), "0s");
-  assert.equal(formatTlcDuration(3000), "3s");
-  assert.equal(formatTlcDuration(1250), "1.25s");
-  assert.equal(parseTlcDurationMs("Finished in 3s at (2026-12-19)"), 3000);
-  assert.equal(parseTlcDurationMs("Finished in 01min 12s at (2026-12-19)"), 72000);
-  assert.equal(parseTlcDurationMs("Finished in 1h 02min 03s at (2026-12-19)"), 3723000);
-  assert.equal(parseTlcDurationMs("no duration here"), 0);
-});
+function trace(...values: number[]) {
+  const state = values.map((clock, index) => [index + 1, { clock }]);
+  const action = state.slice(1).map((next, index) => [state[index], { name: "Step" }, next]);
+  return { counterexample: { state, action }, vars: ["clock"] };
+}
 
-test("classifyTlcResult table-driven matrix enforces fail-closed -tool verdict classification", () => {
-  const okFrames = [
-    toolMsg(2193, 0, "Model checking completed. No error has been found."),
-    toolMsg(2199, 0, "10 states generated, 5 distinct states found, 0 states left on queue."),
-    toolMsg(2194, 0, "The depth of the complete state graph search is 3."),
-    toolMsg(2186, 0, "Finished in 853ms at (2026-12-23)"),
+const completionText = "Model checking completed. No error has been found.";
+const complete = frame(2193, 0, completionText);
+const statsFrame = frame(2199, 0, "10 states generated, 5 distinct states found, 0 states left on queue.");
+const depthFrame = frame(2194, 0, "The depth of the complete state graph search is 3.");
+const finished = frame(2186, 0, "Finished in 853ms at (2026-12-23)");
+const stats = { queue: 0, distinct: 5, initial: 1, generated: 10, diameter: 3, duration: 2, worker: 0 };
+const pass = { code: 0, stdout: [complete, statsFrame, depthFrame, finished].join("\n"), stderr: "", statsJson: stats };
+const invariant = frame(2110, 1, "Invariant Safety is violated.");
+const initInvariant = frame(2107, 1, "Invariant Safety is violated by the initial state:\nclock = 29");
+const initProperty = frame(2108, 1, "Property ClockStartsAtZero is violated by the initial state:\nclock = 29");
+const actionProperty = frame(2112, 1, "Action property ClockEdgeProperty is violated.");
+const temporalProperty = frame(2116, 1, "Temporal property Liveness was violated.\n");
+const companion = frame(2121, 1, "The behavior up to this point is:");
+const firstState = frame(2217, 4, "1: <Initial predicate>\nclock = 0");
+const secondState = frame(2217, 4, "2: <Next>\nclock = 1");
+const states = `${firstState}\n${secondState}`;
+const safety = { code: 12, stdout: [invariant, companion, states].join("\n"), stderr: "", traceJson: trace(0, 1) };
+const runtime = frame(1000, 1, "TLC threw an unexpected exception.");
+const syntax = frame(3002, 1, "Parsing failed.");
+const queue = (value: string) => frame(2199, 0, `10 states generated, 5 distinct states found, ${value} states left on queue.`);
+
+function probabilityFooter(optimistic: string, actual?: string): string {
+  return [completionText,
+    "  Estimates of the probability that TLC did not check all reachable states",
+    "  because two distinct states had the same fingerprint:",
+    `  calculated (optimistic):  val = ${optimistic}`,
+    ...(actual === undefined ? [] : [`  based on the actual fingerprints:  val = ${actual}`]),
   ].join("\n");
+}
 
-  const matrix: Array<{
-    name: string;
-    input: TlcProcessInput;
-    expectedKind: TlcVerdictKind;
-    expectedReason: string;
-    expectedInvariant?: string;
-    expectedProperty?: string;
-    expectedDurationMs?: number;
-  }> = [
-    {
-      name: "clean completion with empty queue and sub-second duration",
-      input: { code: 0, stdout: okFrames, stderr: "" },
-      expectedKind: "ok",
-      expectedReason: "",
-      expectedDurationMs: 853,
-    },
-    {
-      name: "clean completion with pinned TLC2 optimistic + actual fingerprint probability footer",
-      input: {
-        code: 0,
-        stdout: [
-          toolMsg(
-            2193,
-            0,
-            [
-              "Model checking completed. No error has been found.",
-              "  Estimates of the probability that TLC did not check all reachable states",
-              "  because two distinct states had the same fingerprint:",
-              "  calculated (optimistic):  val = 1.6E-11",
-              "  based on the actual fingerprints:  val = 2.4E-12",
-            ].join("\n"),
-          ),
-          toolMsg(2199, 0, "10 states generated, 5 distinct states found, 0 states left on queue."),
-          toolMsg(2194, 0, "The depth of the complete state graph search is 3."),
-          toolMsg(2186, 0, "Finished in 853ms at (2026-12-23)"),
-        ].join("\n"),
-        stderr: "",
-      },
-      expectedKind: "ok",
-      expectedReason: "",
-      expectedDurationMs: 853,
-    },
-    {
-      name: "unframed output with exit 0 fails closed as unparsed",
-      input: {
-        code: 0,
-        stdout:
-          "Model checking completed. No error has been found.\n10 states generated, 5 distinct states found, 0 states left on queue.\nThe depth of the complete state graph search is 3.",
-        stderr: "",
-      },
-      expectedKind: "tlc_output_unparsed",
-      expectedReason: "tlc_output_unparsed",
-    },
-    {
-      name: "framed exit 0 missing completion proof fails closed as unparsed",
-      input: { code: 0, stdout: toolMsg(2262, 0, "TLC2 Version 2026"), stderr: "" },
-      expectedKind: "tlc_output_unparsed",
-      expectedReason: "tlc_output_unparsed",
-    },
-    {
-      name: "unframed violation text with exit 12 fails closed as unparsed",
-      input: { code: 12, stdout: "Invariant Safety is violated.", stderr: "" },
-      expectedKind: "tlc_output_unparsed",
-      expectedReason: "tlc_output_unparsed",
-    },
-    {
-      name: "success message with bad exit code fails closed as bad_exit",
-      input: { code: 1, stdout: okFrames, stderr: "" },
-      expectedKind: "bad_exit",
-      expectedReason: "tlc_bad_exit",
-    },
-    {
-      name: "non-empty state queue with exit 0 fails closed as non_empty_queue",
-      input: {
-        code: 0,
-        stdout: [
-          toolMsg(2193, 0, "Model checking completed. No error has been found."),
-          toolMsg(2199, 0, "10 states generated, 5 distinct states found, 2 states left on queue."),
-          toolMsg(2194, 0, "The depth of the complete state graph search is 3."),
-        ].join("\n"),
-        stderr: "",
-      },
-      expectedKind: "non_empty_queue",
-      expectedReason: "tlc_non_empty_queue",
-    },
-    {
-      name: "invariant violation mixed with EC 1000 error frame (exit 12) fails closed as mixed_error",
-      input: {
-        code: 12,
-        stdout: [
-          toolMsg(2110, 1, "Invariant Safety is violated."),
-          toolMsg(1000, 1, "TLC threw an unexpected exception."),
-        ].join("\n"),
-        stderr: "",
-      },
-      expectedKind: "mixed_error",
-      expectedReason: "tlc_mixed_error",
-    },
-    {
-      name: "invariant violation mixed with EC 1000 error frame (exit 75) fails closed as mixed_error",
-      input: {
-        code: 75,
-        stdout: [
-          toolMsg(2110, 1, "Invariant Safety is violated."),
-          toolMsg(1000, 1, "TLC threw an unexpected exception."),
-        ].join("\n"),
-        stderr: "",
-      },
-      expectedKind: "mixed_error",
-      expectedReason: "tlc_mixed_error",
-    },
-    {
-      name: "property violation mixed with EC 1000 error frame fails closed as mixed_error",
-      input: {
-        code: 13,
-        stdout: [
-          toolMsg(2108, 1, "Property ClockStartsAtZero is violated by the initial state:\nclock = 29"),
-          toolMsg(1000, 1, "TLC threw an unexpected exception."),
-        ].join("\n"),
-        stderr: "",
-      },
-      expectedKind: "mixed_error",
-      expectedReason: "tlc_mixed_error",
-    },
-    {
-      name: "exit 0 paired with error frame fails closed as mixed_error",
-      input: {
-        code: 0,
-        stdout: `${okFrames}\n${toolMsg(1000, 1, "TLC threw an unexpected exception.")}`,
-        stderr: "",
-      },
-      expectedKind: "mixed_error",
-      expectedReason: "tlc_mixed_error",
-    },
-    {
-      name: "violation frame with mismatched exit code fails closed as bad_exit",
-      input: {
-        code: 13,
-        stdout: toolMsg(2110, 1, "Invariant Safety is violated."),
-        stderr: "",
-      },
-      expectedKind: "bad_exit",
-      expectedReason: "tlc_bad_exit",
-    },
-    {
-      name: "timeout fails closed as timeout",
-      input: { code: null, stdout: okFrames, stderr: "timed out", timedOut: true },
-      expectedKind: "timeout",
-      expectedReason: "tlc_timeout",
-    },
-    {
-      name: "clean deadlock (exit 11 + EC 2114)",
-      input: {
-        code: 11,
-        stdout: `${toolMsg(2114, 1, "Deadlock reached.")}\n${toolMsg(2121, 1, "The behavior up to this point is:")}`,
-        stderr: "",
-      },
-      expectedKind: "deadlock",
-      expectedReason: "deadlock",
-    },
-    {
-      name: "JVM OutOfMemoryError fails closed as oom",
-      input: { code: 1, stdout: "", stderr: "java.lang.OutOfMemoryError: Java heap space" },
-      expectedKind: "oom",
-      expectedReason: "tlc_oom",
-    },
-    {
-      name: "TLC EC 1001 OOM fails closed as oom",
-      input: { code: 153, stdout: toolMsg(1001, 1, "TLC ran out of memory."), stderr: "" },
-      expectedKind: "oom",
-      expectedReason: "tlc_oom",
-    },
-    {
-      name: "TLC EC 1002 init OOM fails closed as oom",
-      input: { code: 153, stdout: toolMsg(1002, 1, "Too many initial states."), stderr: "" },
-      expectedKind: "oom",
-      expectedReason: "tlc_oom",
-    },
-    {
-      name: "TLC EC 1003 liveness OOM fails closed as oom",
-      input: { code: 153, stdout: toolMsg(1003, 1, "Liveness out of memory."), stderr: "" },
-      expectedKind: "oom",
-      expectedReason: "tlc_oom",
-    },
-    {
-      name: "SANY syntax error (exit 150 + EC 3002) fails closed as syntax_error",
-      input: { code: 150, stdout: toolMsg(3002, 1, "Parsing or semantic analysis failed."), stderr: "" },
-      expectedKind: "syntax_error",
-      expectedReason: "tlc_syntax_error",
-    },
-    {
-      name: "CFG parse error (exit 151 + EC 5002) fails closed as syntax_error",
-      input: { code: 151, stdout: toolMsg(5002, 1, "Config syntax error."), stderr: "" },
-      expectedKind: "syntax_error",
-      expectedReason: "tlc_syntax_error",
-    },
-    {
-      name: "runtime eval error (exit 75 + EC 1000) fails closed as runtime_error",
-      input: { code: 75, stdout: toolMsg(1000, 1, "TLC threw an unexpected exception."), stderr: "" },
-      expectedKind: "runtime_error",
-      expectedReason: "tlc_runtime_error",
-    },
-    {
-      name: "runtime division error (exit 255 + EC 2179) fails closed as runtime_error",
-      input: { code: 255, stdout: toolMsg(2179, 1, "The second argument of \\div is 0."), stderr: "" },
-      expectedKind: "runtime_error",
-      expectedReason: "tlc_runtime_error",
-    },
-    {
-      name: "real nested TLC frames (EC 2179 inside EC 2111, exit 76) classify as runtime_error",
-      input: {
-        code: 76,
-        stdout: [
-          "@!@!@STARTMSG 2111:1 @!@!@",
-          "Evaluating invariant Safety failed.",
-          "@!@!@STARTMSG 2179:1 @!@!@",
-          "The second argument of \\div is 0.",
-          "@!@!@ENDMSG 2179 @!@!@",
-          "@!@!@ENDMSG 2111 @!@!@",
-        ].join("\n"),
-        stderr: "",
-      },
-      expectedKind: "runtime_error",
-      expectedReason: "tlc_runtime_error",
-    },
-    {
-      name: "inline STARTMSG/ENDMSG without standalone line boundaries fails closed as unparsed",
-      input: {
-        code: 0,
-        stdout:
-          "@!@!@STARTMSG 2193:0 @!@!@ Model checking completed. No error has been found. @!@!@ENDMSG 2193 @!@!@",
-        stderr: "",
-      },
-      expectedKind: "tlc_output_unparsed",
-      expectedReason: "tlc_output_unparsed",
-    },
-    {
-      name: "EC 2193 merely quoting completion sentence fails closed as unparsed",
-      input: {
-        code: 0,
-        stdout: [
-          toolMsg(2193, 0, "NOTE: Model checking completed. No error has been found."),
-          toolMsg(2199, 0, "10 states generated, 5 distinct states found, 0 states left on queue."),
-          toolMsg(2194, 0, "The depth of the complete state graph search is 3."),
-        ].join("\n"),
-        stderr: "",
-      },
-      expectedKind: "tlc_output_unparsed",
-      expectedReason: "tlc_output_unparsed",
-    },
-    {
-      name: "stdout unterminated frame closed by stderr ENDMSG fails closed as unparsed",
-      input: {
-        code: 0,
-        stdout: `@!@!@STARTMSG 2193:0 @!@!@\nModel checking completed. No error has been found.\n${toolMsg(2199, 0, "10 states generated, 5 distinct states found, 0 states left on queue.")}\n${toolMsg(2194, 0, "The depth of the complete state graph search is 3.")}`,
-        stderr: "@!@!@ENDMSG 2193 @!@!@",
-      },
-      expectedKind: "tlc_output_unparsed",
-      expectedReason: "tlc_output_unparsed",
-    },
-    {
-      name: "EC 2194 depth frame with trailing unparsed text fails closed as unparsed",
-      input: {
-        code: 0,
-        stdout: [
-          toolMsg(2193, 0, "Model checking completed. No error has been found."),
-          toolMsg(2199, 0, "10 states generated, 5 distinct states found, 0 states left on queue."),
-          toolMsg(2194, 0, "The depth of the complete state graph search is 3.\nextra garbage"),
-        ].join("\n"),
-        stderr: "",
-      },
-      expectedKind: "tlc_output_unparsed",
-      expectedReason: "tlc_output_unparsed",
-    },
-    {
-      name: "EC 2193 containing JVM OOM diagnostic after probability footer fails closed as unparsed",
-      input: {
-        code: 0,
-        stdout: [
-          toolMsg(
-            2193,
-            0,
-            "Model checking completed. No error has been found.\nEstimates of the probability that TLC did not check all reachable states\njava.lang.OutOfMemoryError: Java heap space",
-          ),
-          toolMsg(2199, 0, "10 states generated, 5 distinct states found, 0 states left on queue."),
-          toolMsg(2194, 0, "The depth of the complete state graph search is 3."),
-        ].join("\n"),
-        stderr: "",
-      },
-      expectedKind: "tlc_output_unparsed",
-      expectedReason: "tlc_output_unparsed",
-    },
-    {
-      name: "EC 2193 success plus invalid duplicate EC 2193 paired with EC 2110 fails closed as bad_exit",
-      input: {
-        code: 12,
-        stdout: [
-          toolMsg(2193, 0, "Model checking completed. No error has been found."),
-          toolMsg(2193, 0, "corrupted duplicate"),
-          toolMsg(2110, 1, "Invariant Safety is violated."),
-          toolMsg(2217, 4, "1: <Initial predicate>\nx = 0"),
-        ].join("\n"),
-        stderr: "",
-      },
-      expectedKind: "bad_exit",
-      expectedReason: "tlc_bad_exit",
-    },
-    {
-      name: "EC 2193 completion followed by EC 1001 OOM with non-zero exit fails closed as bad_exit",
-      input: {
-        code: 255,
-        stdout: [
-          toolMsg(2193, 0, "Model checking completed. No error has been found."),
-          toolMsg(1001, 1, "TLC ran out of memory."),
-        ].join("\n"),
-        stderr: "",
-      },
-      expectedKind: "bad_exit",
-      expectedReason: "tlc_bad_exit",
-    },
-    {
-      name: "EC 2193 completion on stdout with malformed stderr frame and non-zero exit fails closed as bad_exit",
-      input: {
-        code: 12,
-        stdout: toolMsg(2193, 0, "Model checking completed. No error has been found."),
-        stderr: "@!@!@STARTMSG 1000:1 @!@!@\nunterminated stderr frame",
-      },
-      expectedKind: "bad_exit",
-      expectedReason: "tlc_bad_exit",
-    },
-    {
-      name: "EC 2193 with fabricated probability footer fails closed as unparsed",
-      input: {
-        code: 0,
-        stdout: [
-          toolMsg(
-            2193,
-            0,
-            "Model checking completed. No error has been found.\n  Estimates of the probability that TLC did not check all reachable states\n  because two distinct states had the same fingerprint:\n  observed: not a probability",
-          ),
-          toolMsg(2199, 0, "10 states generated, 5 distinct states found, 0 states left on queue."),
-          toolMsg(2194, 0, "The depth of the complete state graph search is 3."),
-        ].join("\n"),
-        stderr: "",
-      },
-      expectedKind: "tlc_output_unparsed",
-      expectedReason: "tlc_output_unparsed",
-    },
-    {
-      name: "EC 2199 stats frame with non-zero MP kind (4) fails closed as unparsed",
-      input: {
-        code: 0,
-        stdout: [
-          toolMsg(2193, 0, "Model checking completed. No error has been found."),
-          toolMsg(2199, 4, "10 states generated, 5 distinct states found, 0 states left on queue."),
-          toolMsg(2194, 0, "The depth of the complete state graph search is 3."),
-        ].join("\n"),
-        stderr: "",
-      },
-      expectedKind: "tlc_output_unparsed",
-      expectedReason: "tlc_output_unparsed",
-    },
-    {
-      name: "EC 2110 paired with TLCBUG companion frame EC 2121:2 fails closed as mixed_error",
-      input: {
-        code: 12,
-        stdout: [
-          toolMsg(2110, 1, "Invariant Safety is violated."),
-          toolMsg(2121, 2, "TLC internal bug on companion code"),
-          toolMsg(2217, 4, "1: <Initial predicate>\nx = 0"),
-          toolMsg(2217, 4, "2: <q_step>\nx = 2"),
-        ].join("\n"),
-        stderr: "",
-      },
-      expectedKind: "mixed_error",
-      expectedReason: "tlc_mixed_error",
-    },
-    {
-      name: "primary EC 2110 with MP kind=2 (TLCBUG) fails closed as mixed_error",
-      input: {
-        code: 12,
-        stdout: [
-          toolMsg(2110, 2, "Invariant Safety is violated."),
-          toolMsg(2217, 4, "1: <Initial predicate>\nx = 0"),
-        ].join("\n"),
-        stderr: "",
-      },
-      expectedKind: "mixed_error",
-      expectedReason: "tlc_mixed_error",
-    },
-    {
-      name: "EC 2110 mixed with EC 1000 emitted with MP kind=0 fails closed as mixed_error",
-      input: {
-        code: 12,
-        stdout: [
-          toolMsg(2110, 1, "Invariant Safety is violated."),
-          toolMsg(1000, 0, "TLC threw an unexpected exception."),
-          toolMsg(2217, 4, "1: <Initial predicate>\nx = 0"),
-        ].join("\n"),
-        stderr: "",
-      },
-      expectedKind: "mixed_error",
-      expectedReason: "tlc_mixed_error",
-    },
-    {
-      name: "unknown exit code with framed non-error output fails closed as unknown_exit",
-      input: { code: 42, stdout: toolMsg(2185, 0, "Starting..."), stderr: "" },
-      expectedKind: "unknown_exit",
-      expectedReason: "tlc_unknown_exit",
-    },
-    {
-      name: "unknown exit code with empty output fails closed as unknown_exit",
-      input: { code: 137, stdout: "", stderr: "" },
-      expectedKind: "unknown_exit",
-      expectedReason: "tlc_unknown_exit",
-    },
-    {
-      name: "clean invariant violation (exit 12 + EC 2110)",
-      input: {
-        code: 12,
-        stdout: [
-          toolMsg(2110, 1, "Invariant Safety is violated."),
-          toolMsg(2121, 1, "The behavior up to this point is:"),
-          toolMsg(2217, 4, "1: <Initial predicate>\nx = 0"),
-          toolMsg(2217, 4, "2: <q_step>\nx = 2"),
-        ].join("\n"),
-        stderr: "",
-      },
-      expectedKind: "invariant_violation",
-      expectedReason: "invariant_violation",
-      expectedInvariant: "Safety",
-    },
-    {
-      name: "clean initial property violation (exit 13 + EC 2108)",
-      input: {
-        code: 13,
-        stdout: toolMsg(2108, 1, "Property ClockStartsAtZero is violated by the initial state:\nclock = 29"),
-        stderr: "",
-      },
-      expectedKind: "property_violation",
-      expectedReason: "property_violation",
-      expectedProperty: "ClockStartsAtZero",
-    },
-    {
-      name: "clean action property violation (exit 13 + EC 2112)",
-      input: {
-        code: 13,
-        stdout: [
-          toolMsg(2112, 1, "Action property ClockEdgeProperty is violated."),
-          toolMsg(2121, 1, "The behavior up to this point is:"),
-          toolMsg(2217, 4, "1: <Initial predicate>\nclock = 0"),
-          toolMsg(2217, 4, "2: <q_step>\nclock = 29"),
-        ].join("\n"),
-        stderr: "",
-      },
-      expectedKind: "property_violation",
-      expectedReason: "property_violation",
-      expectedProperty: "ClockEdgeProperty",
-    },
-    {
-      name: "clean temporal property violation with EC 2264 companion (exit 13 + EC 2116)",
-      input: {
-        code: 13,
-        stdout: [
-          toolMsg(2116, 1, "Temporal property Liveness was violated."),
-          toolMsg(2264, 1, "Counterexample trace follows:"),
-          toolMsg(2217, 4, "1: <Initial predicate>\nx = 0"),
-        ].join("\n"),
-        stderr: "",
-      },
-      expectedKind: "property_violation",
-      expectedReason: "property_violation",
-      expectedProperty: "Liveness",
-    },
-    {
-      name: "action property evaluation failure (exit 13 + EC 2113) fails closed as runtime_error",
-      input: {
-        code: 13,
-        stdout: toolMsg(2113, 1, "Evaluating action property ClockEdgeProperty failed."),
-        stderr: "",
-      },
-      expectedKind: "runtime_error",
-      expectedReason: "tlc_runtime_error",
-    },
-    {
-      name: "unterminated STARTMSG error appended after valid ok frames fails closed as unparsed",
-      input: {
-        code: 0,
-        stdout: `${okFrames}\n@!@!@STARTMSG 1000:1 @!@!@\nTLC threw an unexpected exception.`,
-        stderr: "",
-      },
-      expectedKind: "tlc_output_unparsed",
-      expectedReason: "tlc_output_unparsed",
-    },
-    {
-      name: "contradictory EC 2199 stats with later non-empty queue fails closed as non_empty_queue",
-      input: {
-        code: 0,
-        stdout: [
-          toolMsg(2193, 0, "Model checking completed. No error has been found."),
-          toolMsg(2199, 0, "10 states generated, 5 distinct states found, 0 states left on queue."),
-          toolMsg(2199, 0, "12 states generated, 6 distinct states found, 3 states left on queue."),
-          toolMsg(2194, 0, "The depth of the complete state graph search is 3."),
-        ].join("\n"),
-        stderr: "",
-      },
-      expectedKind: "non_empty_queue",
-      expectedReason: "tlc_non_empty_queue",
-    },
-    {
-      name: "quoted OutOfMemoryError inside trace state frame does NOT misclassify violation as OOM",
-      input: {
-        code: 12,
-        stdout: [
-          toolMsg(2110, 1, "Invariant Safety is violated."),
-          toolMsg(2121, 1, "The behavior up to this point is:"),
-          toolMsg(2217, 4, '1: <Initial predicate>\nerr = "OutOfMemoryError"'),
-        ].join("\n"),
-        stderr: "",
-      },
-      expectedKind: "invariant_violation",
-      expectedReason: "invariant_violation",
-      expectedInvariant: "Safety",
-    },
-    {
-      name: "HotSpot native memory allocation failure fails closed as oom",
-      input: {
-        code: 1,
-        stdout: "",
-        stderr: "# Native memory allocation (mmap) failed to map 1073741824 bytes for committing reserved memory.",
-      },
-      expectedKind: "oom",
-      expectedReason: "tlc_oom",
-    },
-    {
-      name: "HotSpot malloc native memory allocation failure fails closed as oom",
-      input: {
-        code: 1,
-        stdout: "",
-        stderr: "# Native memory allocation (malloc) failed to allocate 32744 bytes for ChunkPool::allocate",
-      },
-      expectedKind: "oom",
-      expectedReason: "tlc_oom",
-    },
-    {
-      name: "invalid MP message kind (9) on EC 1000 after ok frames fails closed as unparsed",
-      input: {
-        code: 0,
-        stdout: `${okFrames}\n${toolMsg(1000, 9, "corrupted kind")}`,
-        stderr: "",
-      },
-      expectedKind: "tlc_output_unparsed",
-      expectedReason: "tlc_output_unparsed",
-    },
-    {
-      name: "EC 2199 stats frame with extra trailing unparsed payload fails closed as unparsed",
-      input: {
-        code: 0,
-        stdout: [
-          toolMsg(2193, 0, "Model checking completed. No error has been found."),
-          toolMsg(2199, 0, "10 states generated, 5 distinct states found, 0 states left on queue.\nunexpected trailing payload"),
-          toolMsg(2194, 0, "The depth of the complete state graph search is 3."),
-          toolMsg(2186, 0, "Finished in 853ms at (2026-12-23)"),
-        ].join("\n"),
-        stderr: "",
-      },
-      expectedKind: "tlc_output_unparsed",
-      expectedReason: "tlc_output_unparsed",
-    },
-    {
-      name: "competing EC 2110 invariant violation frames fail closed as mixed_error",
-      input: {
-        code: 12,
-        stdout: [
-          toolMsg(2110, 1, "Invariant Safety is violated."),
-          toolMsg(2110, 1, "Invariant OtherInv is violated."),
-          toolMsg(2217, 4, "1: <Initial predicate>\nx = 0"),
-        ].join("\n"),
-        stderr: "",
-      },
-      expectedKind: "mixed_error",
-      expectedReason: "tlc_mixed_error",
-    },
-    {
-      name: "competing EC 2108 and EC 2112 property violation frames fail closed as mixed_error",
-      input: {
-        code: 13,
-        stdout: [
-          toolMsg(2108, 1, "Property ClockStartsAtZero is violated by the initial state:\nclock = 29"),
-          toolMsg(2112, 1, "Action property ClockEdgeProperty is violated."),
-        ].join("\n"),
-        stderr: "",
-      },
-      expectedKind: "mixed_error",
-      expectedReason: "tlc_mixed_error",
-    },
-    {
-      name: "malformed STARTMSG 1000:x remnant after valid ok frames fails closed as unparsed",
-      input: {
-        code: 0,
-        stdout: `${okFrames}\n@!@!@STARTMSG 1000:x @!@!@\nTLC threw an unexpected exception.\n@!@!@ENDMSG 1000 @!@!@`,
-        stderr: "",
-      },
-      expectedKind: "tlc_output_unparsed",
-      expectedReason: "tlc_output_unparsed",
-    },
-    {
-      name: "corrupted comma-only states left on queue fails closed as unparsed",
-      input: {
-        code: 0,
-        stdout: [
-          toolMsg(2193, 0, "Model checking completed. No error has been found."),
-          toolMsg(2199, 0, "10 states generated, 5 distinct states found, , states left on queue."),
-          toolMsg(2194, 0, "The depth of the complete state graph search is 3."),
-        ].join("\n"),
-        stderr: "",
-      },
-      expectedKind: "tlc_output_unparsed",
-      expectedReason: "tlc_output_unparsed",
-    },
-  ];
+const expectedSafety = { kind: "invariant_violation", name: "Safety", messageCode: 2110 } as const;
+const expectedInitProperty = { kind: "property_violation", name: "ClockStartsAtZero", messageCode: 2108 } as const;
 
-  for (const entry of matrix) {
-    const verdict = classifyTlcResult(entry.input);
-    assert.equal(verdict.kind, entry.expectedKind, `${entry.name}: kind`);
-    assert.equal(verdict.reason, entry.expectedReason, `${entry.name}: reason`);
-    if (entry.expectedInvariant !== undefined) {
-      assert.equal(verdict.violatedInvariant, entry.expectedInvariant, `${entry.name}: invariant`);
-    }
-    if (entry.expectedProperty !== undefined) {
-      assert.equal(verdict.violatedProperty, entry.expectedProperty, `${entry.name}: property`);
-    }
-    if (entry.expectedDurationMs !== undefined) {
-      assert.equal(verdict.tlcDurationMs, entry.expectedDurationMs, `${entry.name}: durationMs`);
-    }
-    if (entry.expectedKind !== "invariant_violation") {
-      assert.equal(
-        matchesExpectedTlcViolation(verdict, {
-          kind: "invariant_violation",
-          name: "Safety",
-          messageCode: EC_TLC_INVARIANT_VIOLATED_BEHAVIOR,
-        }),
-        false,
-        `${entry.name} must never match expected invariant_violation`,
-      );
-    }
-    if (entry.expectedKind !== "property_violation") {
-      assert.equal(
-        matchesExpectedTlcViolation(verdict, {
-          kind: "property_violation",
-          name: "ClockStartsAtZero",
-          messageCode: EC_TLC_PROPERTY_VIOLATED_INITIAL,
-        }),
-        false,
-        `${entry.name} must never match expected property_violation`,
-      );
-    }
+test("TLC completion uses the pinned EC 2193 footer and JSON statistics, not console counters", () => {
+  for (const [optimistic, actual] of [[".0032", undefined], ["1.6E-11", "2.4E-12"], ["0.0", "0.001"]] as const) {
+    const stdout = pass.stdout.replace(complete, frame(2193, 0, probabilityFooter(optimistic, actual))).replaceAll("\n", "\r\n");
+    const result = classifyTlcResult({ ...pass, stdout });
+    assert.deepEqual([result.kind, result.statesGenerated, result.distinctStates, result.statesLeftOnQueue, result.depth, result.tlcDurationMs],
+      ["ok", 10, 5, 0, 3, 2000], optimistic);
   }
-
-  // Exact name + exact EC messageCode + validated trace match required for expected violations.
-  const safetyViol = classifyTlcResult({
-    code: 12,
-    stdout: [
-      toolMsg(2110, 1, "Invariant Safety is violated."),
-      toolMsg(2121, 1, "The behavior up to this point is:"),
-      toolMsg(2217, 4, "1: <Initial predicate>\nx = 0"),
-      toolMsg(2217, 4, "2: <q_step>\nx = 2"),
-    ].join("\n"),
-    stderr: "",
-  });
-  assert.equal(
-    matchesExpectedTlcViolation(safetyViol, {
-      kind: "invariant_violation",
-      name: "Safety",
-      messageCode: EC_TLC_INVARIANT_VIOLATED_BEHAVIOR,
-    }),
-    true,
-  );
-  const tracelessSafetyViol = classifyTlcResult({ code: 12, stdout: toolMsg(2110, 1, "Invariant Safety is violated."), stderr: "" });
-  assert.equal(
-    matchesExpectedTlcViolation(tracelessSafetyViol, {
-      kind: "invariant_violation",
-      name: "Safety",
-      messageCode: EC_TLC_INVARIANT_VIOLATED_BEHAVIOR,
-    }),
-    false,
-  );
-  const nonAssignmentTrace = classifyTlcResult({
-    code: 12,
-    stdout: [
-      toolMsg(2110, 1, "Invariant Safety is violated."),
-      toolMsg(2121, 1, "The behavior up to this point is:"),
-      toolMsg(2217, 4, "1: <Initial predicate>\nclock == 29"),
-      toolMsg(2217, 4, "2: <q_step>\nclock => 30"),
-    ].join("\n"),
-    stderr: "",
-  });
-  assert.equal(
-    matchesExpectedTlcViolation(nonAssignmentTrace, {
-      kind: "invariant_violation",
-      name: "Safety",
-      messageCode: EC_TLC_INVARIANT_VIOLATED_BEHAVIOR,
-    }),
-    false,
-    "non-assignment lines (clock == 29 / clock => 30) must not satisfy expected behavioral violation",
-  );
-  const singleStateBehaviorViol = classifyTlcResult({
-    code: 12,
-    stdout: [
-      toolMsg(2110, 1, "Invariant Safety is violated."),
-      toolMsg(2121, 1, "The behavior up to this point is:"),
-      toolMsg(2217, 4, "1: <Initial predicate>\nclock = 0"),
-    ].join("\n"),
-    stderr: "",
-  });
-  assert.equal(
-    matchesExpectedTlcViolation(singleStateBehaviorViol, {
-      kind: "invariant_violation",
-      name: "Safety",
-      messageCode: EC_TLC_INVARIANT_VIOLATED_BEHAVIOR,
-    }),
-    false,
-    "1-state trace must not satisfy EC 2110 behavioral violation (requires predecessor + successor)",
-  );
-  assert.equal(
-    matchesExpectedTlcViolation(safetyViol, {
-      kind: "invariant_violation",
-      name: "Other",
-      messageCode: EC_TLC_INVARIANT_VIOLATED_BEHAVIOR,
-    }),
-    false,
-  );
-  assert.equal(
-    matchesExpectedTlcViolation(safetyViol, {
-      kind: "property_violation",
-      name: "Safety",
-      messageCode: EC_TLC_INVARIANT_VIOLATED_BEHAVIOR,
-    }),
-    false,
-  );
-  assert.equal(
-    matchesExpectedTlcViolation(safetyViol, {
-      kind: "invariant_violation",
-      name: "Safety",
-      messageCode: EC_TLC_PROPERTY_VIOLATED_INITIAL,
-    }),
-    false,
-  );
-  const temporalViol = classifyTlcResult({
-    code: 13,
-    stdout: [
-      toolMsg(2116, 1, "Temporal property Liveness was violated."),
-      toolMsg(2264, 1, "Counterexample trace follows:"),
-      toolMsg(2217, 4, "1: <Initial predicate>\nx = 0"),
-    ].join("\n"),
-    stderr: "",
-  });
-  assert.equal(
-    matchesExpectedTlcViolation(temporalViol, {
-      kind: "property_violation",
-      name: "Liveness",
-      messageCode: EC_TLC_TEMPORAL_PROPERTY_VIOLATED,
-    }),
-    true,
-  );
-  assert.ok(parseTlcToolStream("@!@!@ENDMSG 2193 @!@!@").malformedDetail !== null);
-  assert.ok(parseTlcToolStream("@!@!@STARTMSG 2193:0 @!@!@\nhi\n@!@!@ENDMSG 2194 @!@!@").malformedDetail !== null);
-  assert.ok(parseTlcToolStream(`${okFrames}\n@!@!@STARTMSG 1000:x @!@!@`).malformedDetail !== null);
-
-  const unframedDepth = classifyTlcResult({
-    code: 12,
-    stdout: `${toolMsg(2110, 1, "Invariant ClockScheduleNotReached is violated.")}\nState 9:\nclock = 30`,
-    stderr: "",
-  });
-  assert.equal(unframedDepth.counterexampleDepth, 0);
-  assert.equal(mapClockReachVerdict(unframedDepth, "spec.qnt", [10, 30]).ok, false);
-  const forgedDepth = classifyTlcResult({
-    code: 12,
-    stdout: `${toolMsg(2110, 1, "Invariant ClockScheduleNotReached is violated.")}\n${toolMsg(2217, 4, "999: garbage")}`,
-    stderr: "",
-  });
-  assert.equal(forgedDepth.counterexampleDepth, 0);
-  assert.equal(mapClockReachVerdict(forgedDepth, "spec.qnt", [10, 30]).ok, false);
-  const nonStateBody = classifyTlcResult({
-    code: 12,
-    stdout: `${toolMsg(2110, 1, "Invariant Safety is violated.")}\n${toolMsg(2217, 4, "1: <Initial predicate>\nnot a state")}`,
-    stderr: "",
-  });
-  assert.equal(nonStateBody.counterexampleDepth, 0);
-  const emptyRhsBody = classifyTlcResult({
-    code: 12,
-    stdout: `${toolMsg(2110, 1, "Invariant Safety is violated.")}\n${toolMsg(2217, 4, "1: <Initial predicate>\nx =")}\n${toolMsg(2217, 4, "2: <q_step>\nx =")}`,
-    stderr: "",
-  });
-  assert.equal(emptyRhsBody.counterexampleDepth, 0);
-  assert.equal(
-    matchesExpectedTlcViolation(nonStateBody, {
-      kind: "invariant_violation",
-      name: "Safety",
-      messageCode: EC_TLC_INVARIANT_VIOLATED_BEHAVIOR,
-    }),
-    false,
-  );
-  // Exit 151 config error with non-500x EC preserves EC from first error frame.
-  const cfgErr = classifyTlcResult({ code: 151, stdout: toolMsg(2229, 1, "Configuration error."), stderr: "" });
-  assert.equal(cfgErr.kind, "syntax_error");
-  assert.equal(cfgErr.messageCode, 2229);
-  const shortDepth = classifyTlcResult({
-    code: 12,
-    stdout: [
-      toolMsg(2110, 1, "Invariant ClockScheduleNotReached is violated."),
-      toolMsg(2217, 4, "1: <Initial predicate>\nclock = 0"),
-      toolMsg(2217, 4, "2: <q_step>\nclock = 30"),
-    ].join("\n"),
-    stderr: "",
-  });
-  assert.equal(shortDepth.counterexampleDepth, 2);
-  assert.equal(mapClockReachVerdict(shortDepth, "spec.qnt", [10, 30]).reason, "clock_schedule_mismatch");
-
-  const qvOk = [
-    "Model checking completed. No error has been found.",
-    "4 states generated, 3 distinct states found, 0 states left on queue.",
-    "The depth of the complete state graph search is 3.",
-    "[ok] No violation found (1565ms).",
-  ].join("\n");
-  assert.equal(checkQuintVerifyWrapperStatus({ code: 0, stdout: qvOk, stderr: "" }).ok, true);
-  assert.equal(checkQuintVerifyWrapperStatus({ code: 0, stdout: qvOk.replaceAll("\n", "\r\n"), stderr: "" }).ok, true);
-  assert.equal(
-    checkQuintVerifyWrapperStatus({ code: 0, stdout: qvOk.replace("0 states left on queue", "2 states left on queue"), stderr: "" }).reason,
-    "tlc_non_empty_queue",
-  );
-  assert.equal(
-    checkQuintVerifyWrapperStatus({
-      code: 1,
-      stdout: "Error: Deadlock reached.\nTLC threw an unexpected exception.",
-      stderr: "",
-    }).reason,
-    "quint_verify_failed",
-  );
-  assert.equal(
-    checkQuintVerifyWrapperStatus({
-      code: 75,
-      stdout: "Invariant Safety is violated.\nTLC threw an unexpected exception.",
-      stderr: "",
-    }).reason,
-    "quint_verify_failed",
-  );
+  const result = classifyTlcResult({ ...pass, stdout: complete, statsJson: { ...stats, queue: 2 } });
+  assert.equal(result.kind, "non_empty_queue");
+  assert.equal(result.reason, "tlc_non_empty_queue");
+  assert.equal(result.statesLeftOnQueue, 2);
+  assert.deepEqual([0, 853, 1250, 3000, 3723000].map(formatTlcDuration), ["0s", "853ms", "1.25s", "3s", "3723s"]);
 });
 
-test("clock schedule mappers isolate ClockStartsAtZero from reachability and edge proofs", () => {
-  const okOut = [
-    toolMsg(2193, 0, "Model checking completed. No error has been found."),
-    toolMsg(2199, 0, "1 states generated, 1 distinct states found, 0 states left on queue."),
-    toolMsg(2194, 0, "The depth of the complete state graph search is 1."),
-  ].join("\n");
-  const initFail = classifyTlcResult({
-    code: 13,
-    stdout: toolMsg(2108, 1, "Property ClockStartsAtZero is violated by the initial state:\nclock = 29"),
-    stderr: "",
-  });
-  assert.equal(initFail.messageCode, EC_TLC_PROPERTY_VIOLATED_INITIAL);
-  assert.equal(mapClockInitVerdict(initFail, "spec.qnt").reason, "clock_init_nonzero");
-  const wrongEcInit = classifyTlcResult({
-    code: 13,
-    stdout: toolMsg(2112, 1, "Action property ClockStartsAtZero is violated."),
-    stderr: "",
-  });
-  assert.equal(wrongEcInit.messageCode, EC_TLC_ACTION_PROPERTY_VIOLATED_BEHAVIOR);
-  assert.equal(mapClockInitVerdict(wrongEcInit, "spec.qnt").reason, "property_violation");
-  assert.equal(mapClockInitVerdict(classifyTlcResult({ code: 0, stdout: okOut, stderr: "" }), "spec.qnt").ok, true);
+test("only exact framed violations with validated JSON counterexamples can satisfy targeted guards", () => {
+  const violation = classifyTlcResult(safety);
+  assert.equal(matchesExpectedTlcViolation(violation, expectedSafety), true);
+  assert.equal(violation.counterexampleDepth, 2);
+  assert.equal(matchesExpectedTlcViolation(violation, { ...expectedSafety, name: "Other" }), false);
+  assert.equal(matchesExpectedTlcViolation(violation, { ...expectedSafety, kind: "property_violation" }), false);
+  assert.equal(matchesExpectedTlcViolation(violation, { ...expectedSafety, messageCode: 2108 }), false);
+  const initial = classifyTlcResult({ ...safety, stdout: initInvariant, traceJson: trace(29) });
+  assert.deepEqual([initial.kind, initial.messageCode, initial.violatedInvariant, initial.violatedAtInit, initial.counterexampleDepth],
+    ["invariant_violation", 2107, "Safety", true, 1]);
+  const property = classifyTlcResult({ ...safety, code: 13, stdout: initProperty, traceJson: trace(29) });
+  assert.equal(matchesExpectedTlcViolation(property, expectedInitProperty), true);
+  const action = classifyTlcResult({ ...safety, code: 13, stdout: [actionProperty, companion, states].join("\n") });
+  assert.deepEqual([action.kind, action.messageCode, action.violatedProperty, action.counterexampleDepth],
+    ["property_violation", 2112, "ClockEdgeProperty", 2]);
+  const temporal = classifyTlcResult({ ...safety, code: 13, stdout: [temporalProperty,
+    frame(2264, 1, "The following behavior constitutes a counter-example:\n"), firstState, frame(2218, 4, "2: Stuttering")].join("\n"), traceJson: trace(0) });
+  assert.equal(matchesExpectedTlcViolation(temporal, { kind: "property_violation", name: "Liveness", messageCode: 2116 }), true);
+  const deadlock = classifyTlcResult({ ...safety, code: 11, stdout: [frame(2114, 1, "Deadlock reached."), companion, states].join("\n"), statsJson: stats });
+  assert.deepEqual([deadlock.kind, deadlock.messageCode, deadlock.counterexampleDepth], ["deadlock", 2114, 2]);
+  const quotedOom = classifyTlcResult({ ...safety, stdout: `${invariant}\n${firstState}\n${frame(2217, 4, '2: <Next>\nmsg = "java.lang.OutOfMemoryError"')}` });
+  assert.equal(matchesExpectedTlcViolation(quotedOom, expectedSafety), true);
+});
 
-  const fullReachOut = [
-    toolMsg(2110, 1, "Invariant ClockScheduleNotReached is violated."),
-    toolMsg(2217, 4, "1: <Initial predicate>\nclock = 0"),
-    toolMsg(2217, 4, "2: <ClockEdgeStep>\nclock = 10"),
-    toolMsg(2217, 4, "3: <ClockEdgeStep>\nclock = 30"),
-  ].join("\n");
-  assert.equal(mapClockReachVerdict(classifyTlcResult({ code: 12, stdout: fullReachOut, stderr: "" }), "spec.qnt", [10, 30]).ok, true);
-  assert.equal(
-    mapClockReachVerdict(
-      classifyTlcResult({ code: 12, stdout: toolMsg(2107, 1, "Invariant ClockScheduleNotReached is violated by the initial state:"), stderr: "" }),
-      "spec.qnt",
-      [10, 30],
-    ).reason,
-    "clock_schedule_mismatch",
-  );
-  assert.equal(mapClockReachVerdict(classifyTlcResult({ code: 0, stdout: okOut, stderr: "" }), "spec.qnt", [10, 30]).reason, "clock_schedule_mismatch");
+test("TLC rejects mixed, unframed, malformed, contradictory, or out-of-order evidence", () => {
+  const unparsed = "tlc_output_unparsed", mixed = "mixed_error";
+  const cases: [string, TlcProcessInput, TlcVerdictKind][] = [
+    ["unframed successful output", { ...pass, stdout: completionText }, unparsed],
+    ["missing completion", { ...pass, stdout: frame(2262, 0, "TLC2 Version") }, unparsed],
+    ["unframed violation text", { ...safety, stdout: "Invariant Safety is violated." }, unparsed],
+    ["stray unframed text after legitimate frames", { ...pass, stdout: `${pass.stdout}\nParsing file other.tla` }, unparsed],
+    ["completion with ordinary nonzero exit", { ...pass, code: 12 }, "bad_exit"],
+    ["completion with undocumented exit", { ...pass, code: 1 }, "bad_exit"],
+    ["completion contradicts JVM OOM exit", { ...pass, code: 3 }, "bad_exit"],
+    ["mismatched violation exit", { ...safety, code: 13 }, "bad_exit"],
+    ["mixed evaluation error with invariant", { ...safety, stdout: `${safety.stdout}\n${runtime}` }, mixed],
+    ["mixed evaluation error precedes exit mismatch", { ...safety, code: 75, stdout: `${safety.stdout}\n${runtime}` }, mixed],
+    ["mixed evaluation error with property", { ...safety, code: 13, stdout: `${actionProperty}\n${runtime}` }, mixed],
+    ["mixed error on exit 0", { ...pass, stdout: `${pass.stdout}\n${runtime}` }, mixed],
+    ["unlisted info cannot hide a later error on exit 0", { ...pass, stdout: [complete, frame(9999, 0, "Unknown"), runtime].join("\n") }, mixed],
+    ["unlisted info cannot hide a later mixed violation", { ...safety, stdout: [invariant, frame(9999, 0, "Unknown"), runtime].join("\n") }, mixed],
+    ["OOM frame on exit 0", { ...pass, stdout: `${pass.stdout}\n${frame(1001, 1, "OOM")}` }, mixed],
+    ["inline framing", { ...pass, stdout: complete.replaceAll("\n", " ") }, unparsed],
+    ["quoting completion", { ...pass, stdout: frame(2193, 0, `Quoting: ${completionText}`) }, unparsed],
+    ["footer plus OOM diagnostic", { ...pass, stdout: frame(2193, 0, `${probabilityFooter("0.0")}\njava.lang.OutOfMemoryError`) }, unparsed],
+    ["fabricated probability line", { ...pass, stdout: frame(2193, 0, probabilityFooter("0.0").replace("calculated", "guessed")) }, unparsed],
+    ["completion with duplicate invalid completion and violation", { ...safety, stdout: [complete, frame(2193, 1, "Fake"), invariant].join("\n") }, "bad_exit"],
+    ["completion followed by structured OOM on nonzero exit", { ...pass, code: 153, stdout: [complete, frame(1001, 1, "OOM")].join("\n") }, "bad_exit"],
+    ["completion with malformed stderr and nonzero exit", { ...pass, code: 12, stderr: "@!@!@STARTMSG 2110:1 @!@!@" }, "bad_exit"],
+    ["R8-P2-2: earlier stray ENDMSG cannot hide later completion", { ...safety, stdout: `@!@!@ENDMSG 2185 @!@!@\n${complete}` }, "bad_exit"],
+    ["earlier stray ENDMSG forbids a passing verdict", { ...pass, stdout: `@!@!@ENDMSG 2185 @!@!@\n${pass.stdout}` }, unparsed],
+    ["ENDMSG mismatch", { ...pass, stdout: complete.replace("ENDMSG 2193", "ENDMSG 2194") }, unparsed],
+    ["unterminated stdout cannot be closed on stderr", { ...pass, stdout: "@!@!@STARTMSG 2193:0 @!@!@", stderr: "@!@!@ENDMSG 2193 @!@!@" }, unparsed],
+    ["unterminated error after valid completion", { ...pass, stdout: `${pass.stdout}\n@!@!@STARTMSG 1000:1 @!@!@` }, unparsed],
+    ["bad MP kind", { ...pass, stdout: `${pass.stdout}\n${frame(1000, 9, "Failure")}` }, unparsed],
+    ["malformed STARTMSG", { ...pass, stdout: `${pass.stdout}\n@!@!@STARTMSG 1000:x @!@!@` }, unparsed],
+    ["stray marker in payload", { ...pass, stdout: `${pass.stdout}\n${frame(2185, 0, "unexpected @!@!@ marker")}` }, unparsed],
+    ["wrong stats MP kind", { ...pass, stdout: pass.stdout.replace(statsFrame, frame(2199, 4, "Not info")) }, unparsed],
+    ["unknown info EC", { ...pass, stdout: `${frame(9999, 0, "Unknown")}\n${pass.stdout}` }, unparsed],
+    ["ordinary warning with wrong kind", { ...pass, stdout: `${frame(2255, 0, "Not a warning")}\n${pass.stdout}` }, unparsed],
+    ["duplicate terminal statistics", { ...pass, stdout: [complete, statsFrame, queue("2"), depthFrame].join("\n") }, unparsed],
+    ["duplicate completion", { ...pass, stdout: `${complete}\n${pass.stdout}` }, unparsed],
+    ["stat trailer precedes completion", { ...pass, stdout: `${statsFrame}\n${complete}` }, unparsed],
+    ["startup frame follows completion", { ...pass, stdout: `${complete}\n${frame(2185, 0, "Starting...")}` }, unparsed],
+    ["misordered TLC prelude", { ...pass, stdout: [frame(2189, 0, "Computing initial states..."), frame(2185, 0, "Starting..."), complete].join("\n") }, unparsed],
+    ["nested completion", { ...pass, stdout: frame(2185, 0, complete) }, unparsed],
+    ["unexpected trace on exit 0", { ...pass, traceJson: trace(0) }, unparsed],
+    ["malformed trace artifact on exit 0", { ...pass, traceJson: null }, unparsed],
+    ["legacy depth text is not structured diameter", { ...pass, stdout: [complete, statsFrame, frame(2194, 0, "The depth of the complete state graph search is 3.\ntrailing text")].join("\n"), statsJson: { ...stats, diameter: "3" } }, unparsed],
+    ["legacy stats payload is not structured counters", { ...pass, stdout: [complete, queue(","), depthFrame].join("\n"), statsJson: { ...stats, queue: "," } }, unparsed],
+    ["legacy stats with trailing payload cannot replace structured counters", { ...pass, stdout: [complete, frame(2199, 0, "10 states generated, 5 distinct states found, 0 states left on queue.\ntrailing text"), depthFrame].join("\n"), statsJson: undefined }, unparsed],
+    ["missing stats JSON despite complete console fields", { ...pass, statsJson: undefined }, unparsed],
+    ["missing required structured duration", { ...pass, statsJson: { ...stats, duration: undefined } }, unparsed],
+    ["invalid stats count", { ...pass, statsJson: { ...stats, generated: -1 } }, unparsed],
+    ["unexpected successful stderr", { ...pass, stderr: "JVM emitted a diagnostic" }, unparsed],
+    ["R8-P1-3: cross-stream trace", { ...safety, stdout: invariant, stderr: states }, unparsed],
+    ["R8-P1-3: state frames precede primary", { ...safety, stdout: `${states}\n${invariant}` }, unparsed],
+    ["companion precedes primary", { ...safety, stdout: `${companion}\n${invariant}\n${states}` }, unparsed],
+    ["companion after states", { ...safety, stdout: `${invariant}\n${states}\n${companion}` }, unparsed],
+    ["R8-P2-3: framed stderr state string is not JVM OOM", { ...safety, stdout: invariant, stderr: frame(2217, 4, '2: <Next>\nmsg = "unable to create native thread"') }, unparsed],
+    ["wrong-kind violation primary", { ...safety, stdout: frame(2110, 2, "Invariant Safety is violated.") }, mixed],
+    ["runtime EC with info kind cannot accompany violation", { ...safety, stdout: `${safety.stdout}\n${frame(1000, 0, "TLC threw an unexpected exception.")}` }, mixed],
+    ["duplicate invariant violation", { ...safety, stdout: `${safety.stdout}\n${frame(2110, 1, "Invariant Other is violated.")}` }, mixed],
+    ["competing initial and action properties", { ...safety, code: 13, stdout: `${initProperty}\n${actionProperty}` }, mixed],
+    ["initial violation with behavior companion", { ...safety, stdout: `${initInvariant}\n${companion}`, traceJson: trace(0) }, mixed],
+    ["malformed violation symbol", { ...safety, stdout: frame(2110, 1, "Invariant Safety (original) is violated.") }, unparsed],
+    ["violation text with undocumented suffix", { ...safety, stdout: frame(2110, 1, "Invariant Safety is violated") }, unparsed],
+    ["initial violation missing JSON", { ...safety, stdout: initInvariant, traceJson: undefined }, unparsed],
+    ["real-looking console trace without structured data", { ...safety, traceJson: undefined }, unparsed],
+    ["forged unframed state", { ...safety, stdout: `${invariant}\nState 9:\nclock = 30` }, unparsed],
+    ["forged console state depth without JSON", { ...safety, stdout: `${invariant}\n${frame(2217, 4, "999: garbage")}`, traceJson: undefined }, unparsed],
+    ["invalid state tuple shape", { ...safety, traceJson: { ...trace(0), counterexample: { state: [[1, "clock == 29"], [2, "clock => 30"]], action: [] } } }, unparsed],
+    ["empty state object", { ...safety, traceJson: { ...trace(0), counterexample: { state: [[1, {}]], action: [] } } }, unparsed],
+    ["empty variable list", { ...safety, traceJson: { ...trace(0, 1), vars: [] } }, unparsed],
+    ["nonconsecutive levels", { ...safety, traceJson: { ...trace(0, 1), counterexample: { ...trace(0, 1).counterexample, state: [[1, { clock: 0 }], [3, { clock: 1 }]] } } }, unparsed],
+    ["one-state behavioral trace", { ...safety, traceJson: trace(0) }, unparsed],
+    ["no structured action", { ...safety, traceJson: { ...trace(0, 1), counterexample: { state: [[1, { clock: 0 }], [2, { clock: 1 }]], action: [] } } }, unparsed],
+    ["malformed structured action", { ...safety, traceJson: { ...trace(0, 1), counterexample: { state: [[1, { clock: 0 }], [2, { clock: 1 }]], action: [true] } } }, unparsed],
+    ["deadlock missing stats", { ...safety, code: 11, stdout: frame(2114, 1, "Deadlock reached.") }, unparsed],
+    ["deadlock missing trace", { ...safety, code: 11, stdout: frame(2114, 1, "Deadlock reached."), statsJson: stats, traceJson: undefined }, unparsed],
+  ];
+  for (const kind of [0, 2, 3, 4]) {
+    cases.push([`R8-P1-2: wrong MP companion kind ${String(kind)}`,
+      { ...safety, stdout: [invariant, frame(2121, kind, "The behavior up to this point is:"), states].join("\n") }, mixed]);
+  }
+  for (const value of ["0x0", "-0", "", "Infinity", "2", "1e-11", "1.2E-12 trailing text"]) {
+    cases.push([`invalid probability ${value}`, { ...pass, stdout: frame(2193, 0, probabilityFooter(value)) }, unparsed]);
+  }
+  for (const [name, input, expected] of cases) {
+    const verdict = classifyTlcResult(input);
+    assert.equal(verdict.kind, expected, `${name}: ${verdict.detail}`);
+    assert.equal(verdict.counterexampleDepth, 0, name);
+    assert.equal(matchesExpectedTlcViolation(verdict, expectedSafety), false, name);
+    assert.equal(matchesExpectedTlcViolation(verdict, expectedInitProperty), false, name);
+  }
+});
 
-  const edgeFail = classifyTlcResult({
-    code: 13,
-    stdout: [
-      toolMsg(2112, 1, "Action property ClockEdgeProperty is violated."),
-      toolMsg(2217, 4, "1: <Initial predicate>\nclock = 0"),
-      toolMsg(2217, 4, "2: <q_step>\nclock = 29"),
-    ].join("\n"),
-    stderr: "",
-  });
-  assert.equal(mapClockEdgePropertyVerdict(edgeFail, "spec.qnt").reason, "clock_schedule_mismatch");
-  const mixed = classifyTlcResult({
-    code: 13,
-    stdout: `${toolMsg(2112, 1, "Action property ClockEdgeProperty is violated.")}\n${toolMsg(1000, 1, "TLC threw an unexpected exception.")}`,
-    stderr: "",
-  });
-  assert.equal(mapClockEdgePropertyVerdict(mixed, "spec.qnt").reason, "tlc_mixed_error");
+test("TLC negative exits use the documented codes and exact typed error frames", () => {
+  for (const [code, stdout, stderr, kind, messageCode, timedOut] of [
+    [null, "", "Killed", "timeout", null, true],
+    [3, "", "Terminating due to java.lang.OutOfMemoryError: Java heap space", "oom", null],
+    [3, "", "Native memory allocation (mmap) failed to map 100 bytes", "oom", null],
+    [3, "", "Native memory allocation (malloc) failed to allocate 100 bytes", "oom", null],
+    [255, frame(1001, 1, "OOM"), "", "oom", 1001],
+    [255, frame(1002, 1, "Init OOM"), "", "oom", 1002],
+    [255, frame(1003, 1, "Liveness OOM"), "", "oom", 1003],
+    [255, frame(1001, 0, "Fake OOM"), "", "tlc_output_unparsed", 1001],
+    [255, frame(2185, 0, frame(1001, 1, "Nested OOM")), "", "tlc_output_unparsed", 1001],
+    [255, [finished, frame(1001, 1, "Late OOM")].join("\n"), "", "tlc_output_unparsed", 1001],
+    [150, syntax, "", "syntax_error", 3002],
+    [151, frame(5002, 1, "CFG parse error"), "", "syntax_error", 5002],
+    [151, frame(2229, 1, "Configuration error."), "", "syntax_error", 2229],
+    [75, runtime, "", "runtime_error", 1000],
+    [152, "", "", "runtime_error", null],
+    [255, frame(2179, 1, "Division by zero"), "", "runtime_error", 2179],
+    [76, frame(2111, 1, `Invariant evaluation failed:\n${frame(2179, 1, "Division by zero")}`), "", "runtime_error", 2111],
+    [13, frame(2113, 1, "Action property evaluation failed"), "", "runtime_error", 2113],
+    [9, frame(2262, 0, "Version"), "", "unknown_exit", null],
+    [10, "", "", "unknown_exit", null],
+    [14, "", "", "unknown_exit", null],
+    [127, "", "", "unknown_exit", null],
+    [255, "", "java.lang.OutOfMemoryError", "tlc_output_unparsed", null],
+  ] as const) {
+    const verdict = classifyTlcResult({ code, stdout, stderr, ...(timedOut === undefined ? {} : { timedOut }) });
+    assert.deepEqual([verdict.kind, verdict.messageCode], [kind, messageCode], verdict.detail);
+    assert.equal(verdict.reason, kind === "tlc_output_unparsed" ? kind : `tlc_${kind}`);
+  }
+});
+
+test("Quint wrapper pass requires verifying JSON alongside a clean process exit", () => {
+  const result = { code: 0, stdout: "[ok] No violation found (1565ms).", stderr: "" };
+  const evidence = { stage: "verifying", status: "ok", errors: [], invariants: ["Safety"] };
+  assert.equal(checkQuintVerifyWrapperStatus({ ...result, stdout: "" }, evidence).ok, true);
+  for (const invalid of [undefined, null, { ...evidence, stage: "compiling" }, { ...evidence, status: "violation" },
+    { ...evidence, errors: [{ message: "Failure" }] }, { ...evidence, invariants: "Safety" }]) {
+    assert.equal(checkQuintVerifyWrapperStatus(result, invalid).reason, "quint_verify_failed");
+  }
+  for (const code of [1, 3, 75]) assert.equal(checkQuintVerifyWrapperStatus({ ...result, code }, evidence).reason, "quint_verify_failed");
+  assert.equal(checkQuintVerifyWrapperStatus({ ...result, stderr: "unexpected diagnostic" }, evidence).reason, "quint_verify_failed");
+  assert.equal(checkQuintVerifyWrapperStatus({ ...result, timedOut: true }, evidence).reason, "quint_verify_timeout");
+});
+
+test("clock schedule guards isolate ClockStartsAtZero from reachability and edge proofs", () => {
+  const spec = "spec.qnt";
+  const clean = classifyTlcResult(pass);
+  const initFail = classifyTlcResult({ ...safety, code: 13, stdout: initProperty, traceJson: trace(29) });
+  assert.equal(mapClockInitVerdict(initFail, spec).reason, "clock_init_nonzero");
+  const wrongEcInit = classifyTlcResult({ ...safety, code: 13, stdout: actionProperty.replace("ClockEdgeProperty", "ClockStartsAtZero") });
+  assert.equal(mapClockInitVerdict(wrongEcInit, spec).reason, "property_violation");
+  assert.equal(mapClockInitVerdict(clean, spec).ok, true);
+  const reach = { ...safety, stdout: invariant.replace("Safety", "ClockScheduleNotReached") };
+  assert.equal(mapClockReachVerdict(classifyTlcResult({ ...reach, traceJson: trace(0, 10, 30) }), spec, [10, 30]).ok, true);
+  assert.equal(mapClockReachVerdict(classifyTlcResult({ ...reach, traceJson: trace(0, 30) }), spec, [10, 30]).reason, "clock_schedule_mismatch");
+  assert.equal(mapClockReachVerdict(classifyTlcResult({ ...reach, stdout: initInvariant.replace("Safety", "ClockScheduleNotReached"), traceJson: trace(30) }), spec, [10, 30]).reason, "clock_schedule_mismatch");
+  assert.equal(mapClockReachVerdict(clean, spec, [10, 30]).reason, "clock_schedule_mismatch");
+  const edge = classifyTlcResult({ ...safety, code: 13, stdout: actionProperty });
+  assert.equal(mapClockEdgePropertyVerdict(edge, spec).reason, "clock_schedule_mismatch");
+  const mixed = classifyTlcResult({ ...safety, code: 13, stdout: `${actionProperty}\n${runtime}` });
+  assert.equal(mapClockEdgePropertyVerdict(mixed, spec).reason, "tlc_mixed_error");
 });

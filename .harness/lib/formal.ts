@@ -10,7 +10,7 @@ import {
   mapDirectTlcVerdict,
   matchesExpectedTlcViolation,
 } from "./formal-tlc.ts";
-import type { TlcVerdict } from "./formal-tlc.ts";
+import type { DirectTlcResult, TlcProcessInput, TlcVerdict } from "./formal-tlc.ts";
 import {
   appendTlaDefinitions,
   buildClockTlaDefs,
@@ -77,21 +77,6 @@ export interface MutantResult {
   depth: number;
   tlcExceeded: boolean;
   exceededLimit: string;
-}
-
-interface DirectTlcResult {
-  ok: boolean;
-  reason: string;
-  detail: string;
-  violatedInvariant: string;
-  messageCode: number | null;
-  verdict?: TlcVerdict;
-  statesGenerated: number;
-  distinctStates: number;
-  depth: number;
-  counterexampleDepth: number;
-  tlcDurationMs: number;
-  tlcWallMs: number;
 }
 
 type CompiledTla =
@@ -250,32 +235,39 @@ async function compileTlaModule(
   return { ok: true, moduleName: module.name, jar };
 }
 
-function spawnTlc(
+function readEvidence(file: string): unknown {
+  try {
+    return JSON.parse(readFileSync(file, "utf8"));
+  } catch (error) {
+    if (error instanceof SyntaxError) return null;
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+    throw error;
+  }
+}
+
+async function spawnTlc(
   context: HarnessContext,
   dir: string,
   moduleName: string,
   jar: string,
   options: { timeoutMs: number; memoryLimitMb: number },
-): Promise<ProcessResult> {
-  return runFormal(
-    context,
-    "java",
-    [
-      `-Xmx${String(options.memoryLimitMb)}m`,
-      "-XX:+UseParallelGC",
-      `-Djava.io.tmpdir=${dir}`,
-      "-cp",
-      jar,
-      "tlc2.TLC",
-      "-tool",
-      "-workers",
-      "auto",
-      "-metadir",
-      path.join(dir, "meta"),
-      moduleName,
-    ],
-    { cwd: dir, timeoutMs: options.timeoutMs, maxOutputBytes: 4_000_000 },
+): Promise<TlcProcessInput> {
+  const stats = path.join(dir, "tlc_stats.json");
+  const trace = path.join(dir, "tlc_trace.json");
+  const meta = path.join(dir, "meta");
+  for (const file of [stats, trace]) rmSync(file, { force: true });
+  rmSync(meta, { recursive: true, force: true });
+  writeFileSync(path.join(dir, "SymmetryPost.tla"),
+    '---- MODULE SymmetryPost ----\nEXTENDS TLC, Json\nWriteStats == JsonSerialize("tlc_stats.json", TLCGet("stats"))\n====\n',
   );
+  // Suppressing SANY_START buffers successful SANY chatter. -userFile redirects _JsonTrace's PrintT notice.
+  const result = await runFormal(context, "java", [
+    `-Xmx${String(options.memoryLimitMb)}m`, "-XX:+UseParallelGC", "-XX:+ExitOnOutOfMemoryError", `-Djava.io.tmpdir=${dir}`,
+    "-cp", jar, "tlc2.TLC", "-tool", "-workers", "auto", "-metadir", meta,
+    "-suppressMessages", "2220", "-userFile", path.join(dir, "tlc_user.log"),
+    "-postCondition", "SymmetryPost!WriteStats", "-dumpTrace", "json", trace, moduleName,
+  ], { cwd: dir, timeoutMs: options.timeoutMs, maxOutputBytes: 4_000_000 });
+  return { ...result, statsJson: readEvidence(stats), traceJson: readEvidence(trace) };
 }
 
 export async function runQuintTypecheck(
@@ -367,7 +359,7 @@ export async function verifyExecutableClockSchedule(
     const baseTla = readFileSync(tlaPath, "utf8");
     writeFileSync(tlaPath, appendTlaDefinitions(baseTla, buildClockTlaDefs(declaredTicks, true)));
 
-    const runClockTlc = async (cfgLines: readonly string[], memoryLimitMb: number, phase: string): Promise<ProcessResult | { ok: false; reason: string; detail: string }> => {
+    const runClockTlc = async (cfgLines: readonly string[], memoryLimitMb: number, phase: string): Promise<TlcProcessInput | { ok: false; reason: string; detail: string }> => {
       const budget = remaining();
       if (budget <= 0) {
         return { ok: false, reason: "tlc_timeout", detail: `clock schedule budget exhausted before ${phase} for ${specRel}` };
@@ -484,7 +476,7 @@ async function runDirectTlc(
     if (tlcBudget <= 0) {
       return { ...base, reason: "tlc_timeout", detail: `combined TLC deadline exhausted before direct TLC for ${specRel}` };
     }
-    let tlc: ProcessResult;
+    let tlc: TlcProcessInput;
     const tlcStartedMono = nowMs();
     try {
       tlc = await spawnTlc(context, dir, compiled.moduleName, compiled.jar, {
@@ -568,13 +560,14 @@ export async function runTlcSafety(
       };
     }
     const dir = tempWorkDir("verify");
+    const verifyOutput = path.join(dir, "verify.json");
     const verifyStartedMono = nowMs();
     try {
       let verify: ProcessResult;
       try {
         verify = await runQuint(
           context,
-          ["verify", path.join(root, specRel), "--backend=tlc", `--apalache-version=${apalacheVersion}`, "--verbosity=3"],
+          ["verify", path.join(root, specRel), "--backend=tlc", `--apalache-version=${apalacheVersion}`, "--verbosity=3", `--out=${verifyOutput}`],
           { cwd: dir, timeoutMs: verifyBudget, maxOutputBytes: 8_000_000 },
         );
       } catch (error) {
@@ -588,7 +581,7 @@ export async function runTlcSafety(
         throw error;
       }
       quintVerifyWallMs = Math.round(nowMs() - verifyStartedMono);
-      const wrapperStatus = checkQuintVerifyWrapperStatus(verify);
+      const wrapperStatus = checkQuintVerifyWrapperStatus(verify, readEvidence(verifyOutput));
       if (!wrapperStatus.ok) {
         return {
           ...base,
@@ -608,30 +601,17 @@ export async function runTlcSafety(
     deadlineMs,
     nowMs,
   });
-  if (!direct.ok) {
-    return {
-      ...base,
-      reason: direct.reason,
-      detail: direct.detail,
-      violatedInvariant: direct.violatedInvariant,
-      messageCode: direct.messageCode,
-      ...(direct.verdict ? { verdict: direct.verdict } : {}),
-      statesGenerated: direct.statesGenerated,
-      distinctStates: direct.distinctStates,
-      depth: direct.counterexampleDepth > 0 ? direct.counterexampleDepth : direct.depth,
-      tlcDurationMs: direct.tlcDurationMs,
-      tlcWallMs: direct.tlcWallMs,
-      quintVerifyWallMs,
-      wallMs: elapsedMs(),
-    };
-  }
   return {
     ...base,
-    ok: true,
+    ok: direct.ok,
+    reason: direct.reason,
+    detail: direct.detail,
+    violatedInvariant: direct.violatedInvariant,
     messageCode: direct.messageCode,
+    ...(!direct.ok && direct.verdict ? { verdict: direct.verdict } : {}),
     statesGenerated: direct.statesGenerated,
     distinctStates: direct.distinctStates,
-    depth: direct.depth,
+    depth: direct.counterexampleDepth || direct.depth,
     tlcDurationMs: direct.tlcDurationMs,
     tlcWallMs: direct.tlcWallMs,
     quintVerifyWallMs,
@@ -907,7 +887,7 @@ export async function checkMutant(
       path.join(dir, `${compiled.moduleName}.cfg`),
       `INIT q_init\nNEXT q_step\nCHECK_DEADLOCK TRUE\nINVARIANT ${mutant.invariant}\n`,
     );
-    let tlc: ProcessResult;
+    let tlc: TlcProcessInput;
     try {
       tlc = await spawnTlc(context, dir, compiled.moduleName, compiled.jar, {
         timeoutMs: mutant.limits.timeLimitSeconds * 1000,
@@ -964,13 +944,6 @@ export async function checkMutant(
         ...base,
         reason: "counterexample_missing_target",
         detail: `TLC reported EC ${String(verdict.messageCode)} (${verdict.violatedInvariant || "unknown"}) instead of EC ${String(EC_TLC_INVARIANT_VIOLATED_BEHAVIOR)} (${mutant.invariant})`,
-      };
-    }
-    if (verdict.counterexampleDepth < 2) {
-      return {
-        ...base,
-        reason: "counterexample_missing_target",
-        detail: "TLC violation carried no concrete counterexample trace",
       };
     }
     return { ...base, ok: true, depth: verdict.counterexampleDepth };

@@ -1,5 +1,6 @@
 import { readFileSync, renameSync, writeFileSync } from "node:fs";
 import path from "node:path";
+import * as v from "valibot";
 import { check } from "./assert.ts";
 
 export const REHEARSAL_ALLOW_API_ONLY_FALLBACK_ENV = "CUTOVER_ALLOW_API_ONLY_CONTROL_IMAGE";
@@ -330,6 +331,23 @@ export function formatNonAcceptanceWarning(assessment: RehearsalAcceptanceAssess
   );
 }
 
+const DockerContainerRow = v.object({ Names: v.string() });
+const DockerNetworkRow = v.object({ Name: v.string() });
+
+function dockerListProvesAbsent<T>(
+  result: DockerCommandResult,
+  parseRow: (value: unknown) => T,
+  matches: (row: T) => boolean,
+): boolean {
+  if (result.code !== 0) return false;
+  try {
+    return result.stdout.split("\n").every((line) => !line.trim() || !matches(parseRow(JSON.parse(line))));
+  } catch (error) {
+    if (error instanceof SyntaxError || v.isValiError(error)) return false;
+    throw error;
+  }
+}
+
 export async function cleanupRehearsalDockerResources(input: {
   readonly containers: readonly string[];
   readonly networkName: string;
@@ -339,9 +357,13 @@ export async function cleanupRehearsalDockerResources(input: {
   for (const container of input.containers) {
     const rmRes = await input.runDocker("docker", ["rm", "-f", container], { timeoutMs: 60_000 });
     if (rmRes.code !== 0) {
-      const inspectRes = await input.runDocker("docker", ["container", "inspect", container], { timeoutMs: 15_000 });
-      const inspectErr = `${inspectRes.stderr}\n${inspectRes.stdout}`.trim();
-      if (inspectRes.code === 0 || !/no such (?:container|object)/i.test(inspectErr)) {
+      const listed = await input.runDocker("docker", ["container", "ls", "-a", "--format", "json"], { timeoutMs: 15_000 });
+      if (!dockerListProvesAbsent(listed, (value) => v.parse(DockerContainerRow, value), ({ Names }) =>
+        Names.split(",").some((entry) => {
+          const name = entry.trim();
+          return (name.startsWith("/") ? name.slice(1) : name) === container;
+        }),
+      )) {
         const errText = `${rmRes.stderr}\n${rmRes.stdout}`.trim();
         failures.push(`rm ${container} (exit ${String(rmRes.code)}): ${errText || "unknown error"}`);
       }
@@ -349,9 +371,8 @@ export async function cleanupRehearsalDockerResources(input: {
   }
   const netRes = await input.runDocker("docker", ["network", "rm", input.networkName], { timeoutMs: 30_000 });
   if (netRes.code !== 0) {
-    const inspectRes = await input.runDocker("docker", ["network", "inspect", input.networkName], { timeoutMs: 15_000 });
-    const inspectErr = `${inspectRes.stderr}\n${inspectRes.stdout}`.trim();
-    if (inspectRes.code === 0 || !/no such network|not found/i.test(inspectErr)) {
+    const listed = await input.runDocker("docker", ["network", "ls", "--format", "json"], { timeoutMs: 15_000 });
+    if (!dockerListProvesAbsent(listed, (value) => v.parse(DockerNetworkRow, value), ({ Name }) => Name === input.networkName)) {
       const errText = `${netRes.stderr}\n${netRes.stdout}`.trim();
       failures.push(`network rm ${input.networkName} (exit ${String(netRes.code)}): ${errText || "unknown error"}`);
     }

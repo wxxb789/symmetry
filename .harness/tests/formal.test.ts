@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -27,6 +27,8 @@ import type { HarnessContext, ProcessResult, RunOptions } from "../lib/types.ts"
 function toolMsg(code: number, kind: number, body: string): string {
   return `@!@!@STARTMSG ${String(code)}:${String(kind)} @!@!@\n${body}\n@!@!@ENDMSG ${String(code)} @!@!@`;
 }
+
+const tlcStats = { queue: 0, distinct: 5, initial: 1, generated: 10, diameter: 2, duration: 2, worker: 0 };
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 
@@ -175,6 +177,10 @@ test("verifyExecutableClockSchedule runs ClockStartsAtZero in isolation before r
       toolMsg(2110, 1, "Invariant ClockScheduleNotReached is violated."),
       ...Array.from({ length: 9 }, (_, i) => toolMsg(2217, 4, `${String(i + 1)}: <step>\nclock = ${String(i)}`)),
     ].join("\n");
+    const state = Array.from({ length: 9 }, (_, i) => [i + 1, { clock: i }]);
+    const reachTrace = { vars: ["clock"], counterexample: {
+      state, action: state.slice(1).map((next, i) => [state[i], { name: "Step" }, next]),
+    } };
 
     const makeCtx = (initFails: boolean): HarnessContext => ({
       ...baseContext,
@@ -195,14 +201,25 @@ test("verifyExecutableClockSchedule runs ClockStartsAtZero in isolation before r
         }
         timeouts.push(options?.timeoutMs ?? 0);
         clockMs += 2000;
-        const cfgText = readFileSync(path.join(options?.cwd ?? "", "stub.cfg"), "utf8");
+        const dir = options?.cwd ?? "";
+        const cfgText = readFileSync(path.join(dir, "stub.cfg"), "utf8");
         cfgs.push(cfgText);
+        const statsFile = path.join(dir, "tlc_stats.json");
+        const traceFile = path.join(dir, "tlc_trace.json");
+        const meta = path.join(dir, "meta");
+        assert.equal(existsSync(statsFile), false, "a previous phase's stats cannot be reused");
+        assert.equal(existsSync(traceFile), false, "a previous phase's trace cannot be reused");
+        assert.equal(existsSync(meta), false, "a previous phase's state database cannot be reused");
+        mkdirSync(meta);
+        writeFileSync(path.join(meta, "old-state.bin"), "previous phase");
+        writeFileSync(statsFile, JSON.stringify(tlcStats));
         if (cfgText.includes("PROPERTY ClockStartsAtZero")) {
-          return initFails
-            ? mk(13, toolMsg(2108, 1, "Property ClockStartsAtZero is violated by the initial state:\nclock = 29"))
-            : mk(0, okFrames);
+          if (!initFails) return mk(0, okFrames);
+          writeFileSync(traceFile, JSON.stringify({ vars: ["clock"], counterexample: { state: [[1, { clock: 29 }]], action: [] } }));
+          return mk(13, toolMsg(2108, 1, "Property ClockStartsAtZero is violated by the initial state:\nclock = 29"));
         }
         if (cfgText.includes("INVARIANT ClockScheduleNotReached")) {
+          writeFileSync(traceFile, JSON.stringify(reachTrace));
           return mk(12, reachFrames);
         }
         return mk(0, okFrames);
@@ -247,12 +264,7 @@ test("runTlcSafety enforces one shared monotonic deadline across quint verify an
     mkdirSync(fakeJarDir, { recursive: true });
     writeFileSync(path.join(fakeJarDir, "apalache.jar"), "");
     const baseContext = makeContext(ROOT, { env: { QUINT_HOME: fakeQuintHome } });
-    const verifyOk = [
-      "Model checking completed. No error has been found.",
-      "10 states generated, 5 distinct states found, 0 states left on queue.",
-      "The depth of the complete state graph search is 2.",
-      "[ok] No violation found (120ms).",
-    ].join("\n");
+    const verifyOk = { stage: "verifying", status: "ok", errors: [], invariants: [] };
     const tlcOk = [
       toolMsg(2193, 0, "Model checking completed. No error has been found."),
       toolMsg(2199, 0, "10 states generated, 5 distinct states found, 0 states left on queue."),
@@ -284,8 +296,13 @@ test("runTlcSafety enforces one shared monotonic deadline across quint verify an
             throw new TimeoutError(mkResult(null, "", true, timeoutMs), timeoutMs);
           }
           clockMs += delay;
-          if (phase === "verify") return mkResult(0, verifyOk);
+          if (phase === "verify") {
+            const out = args.find((arg) => arg.startsWith("--out="));
+            if (out) writeFileSync(out.slice("--out=".length), JSON.stringify(verifyOk));
+            return mkResult(0, "");
+          }
           if (phase === "compile") return mkResult(0, "---- MODULE stub ----\nVARIABLE clock\n====\n");
+          writeFileSync(path.join(options?.cwd ?? "", "tlc_stats.json"), JSON.stringify(tlcStats));
           return mkResult(0, tlcOk);
         },
       };
@@ -322,7 +339,7 @@ test("runTlcSafety enforces one shared monotonic deadline across quint verify an
       nowMs: within.nowMs,
     });
     assert.equal(withinResult.ok, true);
-    assert.equal(withinResult.tlcDurationMs, 853);
+    assert.equal(withinResult.tlcDurationMs, 2000);
     assert.equal(withinResult.quintVerifyWallMs, 350_000);
     assert.equal(withinResult.tlcWallMs, 330_000);
     assert.equal(withinResult.wallMs, 685_000);
