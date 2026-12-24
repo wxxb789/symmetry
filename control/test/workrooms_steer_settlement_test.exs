@@ -261,6 +261,65 @@ defmodule SymmetryControl.Workrooms.SteerSettlementTest do
     assert run_row(run.run_id).observed_room_seq == reply.event["seq"] - 1
   end
 
+  test "the turn seed advances the watermark to the admitted cut exactly once", ctx do
+    assert {:ok, posted} =
+             Messages.post_message(ctx.room, ctx.credential, %{body: "@claude_code seeded", client_msg_id: "seed-cut"})
+
+    [request] = requests(ctx.room, posted.seq)
+    admitted = admit!(ctx.room, ctx.instance, request.id)
+
+    admitted_run = admitted_run(admitted, ctx)
+
+    assert run_row(admitted["run_id"]).observed_room_seq == 0
+    assert admitted["seed_room_seq"] == posted.seq
+
+    seeded = start_turn(admitted_run, %{seed_room_seq: admitted["seed_room_seq"]})
+    assert run_row(admitted["run_id"]).observed_room_seq == admitted["seed_room_seq"]
+
+    assert {:ok, reply} = publish(admitted_run, seeded, "reply from the seeded turn")
+    assert reply.event["seq"] == posted.seq + 1
+    assert run_row(admitted["run_id"]).observed_room_seq == reply.event["seq"] - 1
+
+    # The consumed seed is now the floor: a later turn cannot move past S - 1 without a new receipt.
+    next_turn = start_turn(admitted_run, %{turn_id: "seed-cut-later"})
+    assert run_row(admitted["run_id"]).observed_room_seq == reply.event["seq"] - 1
+    assert run_row(admitted["run_id"]).active_turn_id == next_turn.turn_id
+    assert run_row(admitted["run_id"]).observed_room_seq == room_row(ctx.room).room_seq - 1
+  end
+
+  test "dispatch marks the command delivered without advancing the watermark", ctx do
+    run = run(ctx.instance, ctx.user, ctx.room, %{target_agent_profile: "codex"})
+    turn = start_turn(run)
+
+    assert {:ok, message} =
+             Messages.post_message(ctx.room, ctx.credential, %{body: "@codex deliver", client_msg_id: "dispatch"})
+
+    [command] = commands(run.run_id)
+    before = run_row(run.run_id)
+    assert before.observed_room_seq == 0
+
+    assert {:ok, delivered_id} =
+             Command.acknowledge(ctx.room, run_credential(run), %{
+               run_id: run.run_id,
+               command_id: command.id,
+               command_seq: command.command_seq,
+               claim_id: run.claim_id,
+               generation: run.generation,
+               runtime_epoch: run.runtime_epoch
+             })
+
+    assert delivered_id == command.id
+    assert command_row(command.id).state == "dispatched"
+    assert run_row(run.run_id) == before
+    assert run_row(run.run_id).observed_room_seq == 0
+    assert room_row(ctx.room).room_seq == message.seq
+
+    assert {:ok, receipt} = ack(run, command.id, turn)
+    assert receipt.advanced
+    assert receipt.seq == message.seq
+    assert run_row(run.run_id).observed_room_seq == message.seq
+  end
+
   test "a stale reply becomes a sequenced draft with at most two readonly reconciliations", ctx do
     run = run(ctx.instance, ctx.user, ctx.room, %{target_agent_profile: "codex"})
 
@@ -612,26 +671,42 @@ defmodule SymmetryControl.Workrooms.SteerSettlementTest do
     assert room_row(world.room).agent_hops_remaining >= 0
 
     assert_dispositions!(world.room)
-    assert_settled_commands(world.run.run_id)
+    assert_settled_commands(world.room, world.run.run_id)
   end
 
-  defp assert_settled_commands(run_id) do
+  defp assert_settled_commands(room_id, run_id) do
     rows =
       Repo.all(
         from(c in "run_commands",
           where: c.run_id == type(^run_id, :binary_id),
-          select: %{state: c.state, covered_room_seq: c.covered_room_seq}
+          select: %{state: c.state, covered_room_seq: c.covered_room_seq, payload: c.payload}
         )
       )
 
     assert Enum.all?(rows, &(&1.state in ["pending", "dispatched", "applied", "rejected", "unknown"]))
 
-    settled =
-      rows
-      |> Enum.reject(&(&1.state in ["pending", "dispatched"]))
-      |> Enum.map(&{&1.covered_room_seq, &1.state})
+    # A settled steer always owns exactly one settled tracker: applied settles it,
+    # proven non-application converts it to a wake, and unknown holds it as steer_unknown.
+    for row <- Enum.reject(rows, &(&1.state in ["pending", "dispatched"])) do
+      tracker =
+        Repo.one!(
+          from(e in "execution_requests",
+            where:
+              e.workroom_id == type(^room_id, :binary_id) and
+                e.cause_event_seq == ^row.covered_room_seq and e.reconcile_attempt == 0 and
+                e.target_agent_profile == ^row.payload["target_agent_profile"],
+            select: %{disposition: e.disposition, state: e.state}
+          )
+        )
 
-    assert length(settled) == length(Enum.uniq(settled))
+      case row.state do
+        "applied" -> assert tracker.state == "applied"
+        "rejected" -> assert tracker.disposition == "wake"
+        "unknown" -> assert tracker.disposition == "steer_unknown"
+      end
+    end
+
+    true
   end
 
   defp assert_dispositions!(room, cause_seq) do
@@ -669,6 +744,7 @@ defmodule SymmetryControl.Workrooms.SteerSettlementTest do
     rows
     |> Enum.group_by(& &1.target)
     |> Enum.each(fn {_target, entries} ->
+      assert length(entries) == 1
       dispositions = entries |> Enum.map(& &1.disposition) |> Enum.uniq()
       assert length(dispositions) == 1
       assert hd(dispositions) in ["wake", "steer", "steer_unknown"]
@@ -682,6 +758,26 @@ defmodule SymmetryControl.Workrooms.SteerSettlementTest do
   # ---------------------------------------------------------------------------
   # Production calls
   # ---------------------------------------------------------------------------
+
+  defp admit!(room, instance, request_id) do
+    assert {:ok, admitted} =
+             Admission.admit_next(room, instance_credential(instance), %{request_id: request_id})
+
+    admitted
+  end
+
+  defp admitted_run(admitted, ctx) do
+    %{
+      run_id: admitted["run_id"],
+      run_token: admitted["run_token"],
+      claim_id: admitted["claim_id"],
+      generation: admitted["generation"],
+      runtime_epoch: admitted["runtime_epoch"],
+      instance: ctx.instance,
+      user: ctx.user,
+      workroom_id: ctx.room
+    }
+  end
 
   defp publish(run, turn, body) do
     Messages.publish_reply(run.workroom_id, run.run_id, run_credential(run), %{
