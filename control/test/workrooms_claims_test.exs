@@ -1,5 +1,5 @@
 defmodule SymmetryControl.Workrooms.ClaimsTest do
-  use SymmetryControl.DataCase, async: false
+  use SymmetryControl.ConnCase, async: false
 
   import Ecto.Query
   import SymmetryControl.AuthFixtures
@@ -12,12 +12,13 @@ defmodule SymmetryControl.Workrooms.ClaimsTest do
   setup do
     user = user()
     project = project()
-    {instance_record, _token} = instance(user)
+    {instance_record, token} = instance(user)
     room = workroom(project, %{max_agent_hops: 2})
     worktree = worktree(instance_record)
 
     %{
       user: user,
+      token: token,
       project: project,
       instance: instance_record,
       room: room,
@@ -334,6 +335,217 @@ defmodule SymmetryControl.Workrooms.ClaimsTest do
                generation: 1,
                runtime_epoch: 0
              })
+  end
+
+  test "release rejects conflicting proof identity spellings without clearing the claim or pause", ctx do
+    run = run(ctx.instance, ctx.user, ctx.room)
+    credential = instance_credential(ctx.instance)
+    claim(ctx.instance, ctx.worktree, run)
+    claim_before = WriterLock.fetch(ctx.instance.id, ctx.worktree)
+    task_id = task(ctx.project, ctx.user, %{host_instance_id: ctx.instance.id, worktree_id: ctx.worktree})
+    paused_run = Ecto.UUID.dump!(run.run_id)
+
+    Repo.update_all(from(t in "tasks", where: t.id == type(^task_id, :binary_id)),
+      set: [pausing_until_stop_of_run_id: paused_run]
+    )
+
+    proof = %{"wait_stopped" => true, "os_mechanism" => "windows_job_object"}
+    release = Map.merge(claim_before.owner_fence, %{"run_id" => run.run_id, "stop_proof" => proof})
+    identities = Map.put(release, "owner_run_id", run.run_id)
+
+    identity_fields = [
+      :claim_id,
+      :generation,
+      :runtime_epoch,
+      :owner_session_id,
+      :launch_id,
+      :receipt_id,
+      :run_id,
+      :owner_run_id
+    ]
+
+    for field <- identity_fields do
+      key = Atom.to_string(field)
+      exact = Map.fetch!(identities, key)
+      wrong = if is_integer(exact), do: exact + 1, else: Ecto.UUID.generate()
+
+      for fields <- [%{key => wrong}, %{field => wrong}, %{key => exact, field => wrong}, %{key => wrong, field => exact}] do
+        assert {:error, :ownership_lost} =
+                 WriterLock.release!(ctx.worktree, credential, %{release | "stop_proof" => Map.merge(proof, fields)})
+      end
+    end
+
+    for fields <- [
+          %{owner_run_id: nil},
+          %{"owner_run_id" => nil},
+          %{"owner_run_id" => run.run_id, owner_run_id: nil},
+          %{"owner_run_id" => nil, owner_run_id: run.run_id},
+          %{"owner_run_id" => Ecto.UUID.generate()},
+          %{owner_run_id: Ecto.UUID.generate()}
+        ] do
+      assert {:error, :ownership_lost} = WriterLock.release!(ctx.worktree, credential, Map.merge(release, fields))
+
+      assert {:error, :ownership_lost} =
+               WriterLock.release!(ctx.worktree, credential, %{release | "stop_proof" => Map.merge(proof, fields)})
+    end
+
+    assert WriterLock.fetch(ctx.instance.id, ctx.worktree) == claim_before
+    assert pausing_run_id(task_id) == paused_run
+
+    generation = run.generation
+    full_proof = Map.merge(proof, %{"generation" => generation, generation: generation})
+    exact = %{release | "stop_proof" => full_proof}
+    assert {:ok, %{released: true, replayed: false}} = WriterLock.release!(ctx.worktree, credential, exact)
+    assert pausing_run_id(task_id) == nil
+
+    for field <- identity_fields do
+      key = Atom.to_string(field)
+      value = Map.fetch!(identities, key)
+
+      for spelling <- [%{key => value}, %{field => value}, %{key => value, field => value}] do
+        assert {:ok, %{released: true, replayed: true}} =
+                 WriterLock.release!(ctx.worktree, credential, %{release | "stop_proof" => Map.merge(proof, spelling)})
+      end
+    end
+
+    assert {:error, :ownership_lost} =
+             WriterLock.release!(ctx.worktree, credential, %{exact | "generation" => generation + 1})
+  end
+
+  test "proof receipt binds the release when the top-level receipt is omitted", ctx do
+    run = run(ctx.instance, ctx.user, ctx.room)
+    credential = instance_credential(ctx.instance)
+    claim(ctx.instance, ctx.worktree, run)
+    claim_before = WriterLock.fetch(ctx.instance.id, ctx.worktree)
+    fence = claim_before.owner_fence
+
+    proof = %{
+      "wait_stopped" => true,
+      "os_mechanism" => "windows_job_object",
+      launch_id: fence["launch_id"],
+      receipt_id: fence["receipt_id"]
+    }
+
+    release = Map.merge(Map.delete(fence, "receipt_id"), %{"run_id" => run.run_id, "stop_proof" => proof})
+    invalid = %{release | "stop_proof" => %{proof | receipt_id: "other-receipt"}}
+    assert {:error, :ownership_lost} = WriterLock.release!(ctx.worktree, credential, invalid)
+    assert WriterLock.fetch(ctx.instance.id, ctx.worktree) == claim_before
+    assert {:ok, %{released: true, replayed: false}} = WriterLock.release!(ctx.worktree, credential, release)
+    assert {:ok, %{released: true, replayed: true}} = WriterLock.release!(ctx.worktree, credential, release)
+
+    assert {:ok, %{released: true, replayed: true}} =
+             WriterLock.release!(ctx.worktree, credential, Map.put(release, :receipt_id, ""))
+  end
+
+  test "release accepts optional nil proof identity only without a conflicting spelling", ctx do
+    run = run(ctx.instance, ctx.user, ctx.room)
+    credential = instance_credential(ctx.instance)
+    claim(ctx.instance, ctx.worktree, run)
+    claim_before = WriterLock.fetch(ctx.instance.id, ctx.worktree)
+    fence = claim_before.owner_fence
+
+    proof = %{
+      "wait_stopped" => true,
+      "os_mechanism" => "windows_job_object",
+      "launch_id" => nil,
+      owner_session_id: nil,
+      receipt_id: nil
+    }
+
+    release = Map.merge(fence, %{"run_id" => run.run_id, "stop_proof" => proof})
+    invalid = %{release | "stop_proof" => Map.put(proof, "receipt_id", fence["receipt_id"])}
+    assert {:error, :ownership_lost} = WriterLock.release!(ctx.worktree, credential, invalid)
+    assert WriterLock.fetch(ctx.instance.id, ctx.worktree) == claim_before
+    assert {:ok, %{released: true, replayed: false}} = WriterLock.release!(ctx.worktree, credential, release)
+    assert {:ok, %{released: true, replayed: true}} = WriterLock.release!(ctx.worktree, credential, release)
+  end
+
+  test "release rejects nil required or contradictory top-level identities", ctx do
+    run = run(ctx.instance, ctx.user, ctx.room)
+    credential = instance_credential(ctx.instance)
+    claim(ctx.instance, ctx.worktree, run)
+    claim_before = WriterLock.fetch(ctx.instance.id, ctx.worktree)
+    proof = %{"wait_stopped" => true, "os_mechanism" => "windows_job_object"}
+    release = Map.merge(claim_before.owner_fence, %{"run_id" => run.run_id, "stop_proof" => proof})
+
+    for field <- [:claim_id, :generation, :runtime_epoch] do
+      key = Atom.to_string(field)
+
+      for invalid <- [
+            Map.put(release, key, nil),
+            Map.put(Map.delete(release, key), field, nil),
+            Map.put(release, field, nil)
+          ] do
+        assert {:error, :invalid_fence} = WriterLock.release!(ctx.worktree, credential, invalid)
+      end
+
+      assert {:error, :ownership_lost} =
+               WriterLock.release!(ctx.worktree, credential, Map.merge(release, %{key => nil, field => release[key]}))
+    end
+
+    for invalid <- [
+          Map.put(release, "run_id", nil),
+          Map.put(release, :run_id, nil),
+          Map.put(Map.delete(release, "run_id"), :run_id, nil)
+        ] do
+      assert_raise ArgumentError, fn -> WriterLock.release!(ctx.worktree, credential, invalid) end
+    end
+
+    assert {:error, :ownership_lost} =
+             WriterLock.release!(ctx.worktree, credential, Map.merge(release, %{"run_id" => nil, run_id: run.run_id}))
+
+    for field <- [:owner_session_id, :launch_id, :receipt_id] do
+      key = Atom.to_string(field)
+      invalid = Map.merge(release, %{field => release[key], key => "different"})
+      assert {:error, :ownership_lost} = WriterLock.release!(ctx.worktree, credential, invalid)
+    end
+
+    assert WriterLock.fetch(ctx.instance.id, ctx.worktree) == claim_before
+    assert {:ok, %{released: true, replayed: false}} = WriterLock.release!(ctx.worktree, credential, release)
+  end
+
+  test "HTTP release replays only the original fence when the proof omits it", ctx do
+    local_id = String.duplicate("a", 64)
+    worktree = worktree(ctx.instance, %{local_worktree_id: local_id})
+    run = run(ctx.instance, ctx.user, ctx.room)
+    claim(ctx.instance, worktree, run)
+    fence = WriterLock.fetch(ctx.instance.id, worktree).owner_fence
+    path = "/api/v2/instances/#{ctx.instance.id}/worktree-claims/release"
+    conn = send_bearer(ctx.conn, ctx.token)
+
+    release =
+      fence
+      |> Map.delete("receipt_id")
+      |> Map.merge(%{
+        "schema_version" => "symmetry.v2.worktree_release",
+        "local_worktree_id" => local_id,
+        "owner_run_id" => run.run_id,
+        "stop_proof" => %{
+          "wait_stopped" => true,
+          "os_mechanism" => "windows_job_object",
+          "launch_id" => fence["launch_id"],
+          "receipt_id" => fence["receipt_id"]
+        }
+      })
+
+    assert %{status: 200} = accepted = json_post(conn, path, release)
+    assert json_body(accepted)["state"] == "unclaimed"
+    released = WriterLock.fetch(ctx.instance.id, worktree)
+    assert released.owner_run_id == nil
+
+    for {field, wrong} <- [
+          {"generation", run.generation + 1},
+          {"runtime_epoch", run.runtime_epoch + 1},
+          {"claim_id", Ecto.UUID.generate()},
+          {"owner_session_id", "other-session"}
+        ] do
+      assert %{status: 409} = rejected = json_post(conn, path, Map.put(release, field, wrong))
+      assert json_body(rejected)["error"] == "worktree_claim_conflict"
+    end
+
+    assert %{status: 200} = replay = json_post(conn, path, release)
+    assert json_body(replay) == json_body(accepted)
+    assert WriterLock.fetch(ctx.instance.id, worktree) == released
   end
 
   defp pausing_run_id(task_id) do

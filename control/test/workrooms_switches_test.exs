@@ -411,6 +411,98 @@ defmodule SymmetryControl.Workrooms.SwitchesTest do
              Worktrees.release(Map.put(run2_release, "local_worktree_id", "wt-never-claimed"), ctx.instance_credential)
   end
 
+  test "a stop proof without WaitStopped leaves the source claim and switch fenced", ctx do
+    switch_id = initiate_for_stop_test(ctx)
+    claim_before = WriterLock.fetch(ctx.instance.id, ctx.worktree)
+    assert claim_before.owner_run_id == ctx.run.run_id
+    assert claim_before.active_switch_id == switch_id
+    assert claim_before.fenced_until_stop_of_run_id == ctx.run.run_id
+
+    proof = Map.put(fenced_proof(ctx.run), "wait_stopped", false)
+
+    assert {:error, :unproven_stop} =
+             Runs.record_stop_proof(switch_id, stop_receipt(ctx, switch_id, proof), ctx.instance_credential)
+
+    assert WriterLock.fetch(ctx.instance.id, ctx.worktree) == claim_before
+  end
+
+  test "revoked instance cannot prove stop, release or reacquire the writer claim", ctx do
+    switch_id = initiate_for_stop_test(ctx)
+    assert :ok = SymmetryControl.Accounts.revoke_instance(ctx.instance.id, ctx.user.id)
+    claim_before = WriterLock.fetch(ctx.instance.id, ctx.worktree)
+    proof = fenced_proof(ctx.run)
+
+    assert {:error, :credential_revoked} =
+             Runs.record_stop_proof(switch_id, stop_receipt(ctx, switch_id, proof), ctx.instance_credential)
+
+    attrs = Map.merge(claim_before.owner_fence, %{"run_id" => ctx.run.run_id, "stop_proof" => proof})
+    assert {:error, :credential_revoked} = WriterLock.release!(ctx.worktree, ctx.instance_credential, attrs)
+
+    assert {:error, :credential_revoked} =
+             WriterLock.acquire!(ctx.worktree, ctx.instance_credential, Map.delete(attrs, "stop_proof"))
+
+    local_id =
+      Repo.one!(from(w in "worktrees", where: w.id == type(^ctx.worktree, :binary_id), select: w.local_worktree_id))
+
+    wire =
+      attrs
+      |> Map.drop(["receipt_id", "run_id"])
+      |> Map.merge(%{
+        "local_worktree_id" => local_id,
+        "owner_run_id" => ctx.run.run_id,
+        "stop_proof" => Map.take(proof, ["wait_stopped", "os_mechanism", "launch_id", "receipt_id"])
+      })
+
+    assert {:error, :credential_revoked} = Worktrees.release(wire, ctx.instance_credential)
+    assert WriterLock.fetch(ctx.instance.id, ctx.worktree) == claim_before
+  end
+
+  test "revoked instance cannot complete a stop-proven switch or enqueue the target", ctx do
+    switch_id = initiate_for_stop_test(ctx)
+    proof = fenced_proof(ctx.run)
+
+    assert {:ok, {:accepted, _}} =
+             Runs.record_stop_proof(switch_id, stop_receipt(ctx, switch_id, proof), ctx.instance_credential)
+
+    assert :ok = SymmetryControl.Accounts.revoke_instance(ctx.instance.id, ctx.user.id)
+    claim_before = WriterLock.fetch(ctx.instance.id, ctx.worktree)
+    assert claim_before.active_switch_id == switch_id
+
+    body = switch_id |> completion_body(ctx.worktree, ctx.run.run_id, "claude_code") |> Map.put("stop_proof", proof)
+    assert {:error, :credential_revoked} = Switches.complete(switch_id, ctx.instance_credential, body)
+    assert WriterLock.fetch(ctx.instance.id, ctx.worktree) == claim_before
+
+    refute Repo.exists?(
+             from(e in "execution_requests",
+               where:
+                 e.workroom_id == type(^ctx.room, :binary_id) and e.target_agent_profile == "claude_code" and
+                   e.disposition == "wake"
+             )
+           )
+  end
+
+  defp initiate_for_stop_test(ctx) do
+    assert {:ok, %{switch_id: switch_id}} =
+             Switches.initiate(ctx.task, user_credential(ctx.user), %{
+               from_run_id: ctx.run.run_id,
+               to_agent_profile: "claude_code",
+               expected_driver_revision: 1
+             })
+
+    switch_id
+  end
+
+  defp stop_receipt(ctx, switch_id, proof) do
+    %{
+      "schema_version" => "symmetry.v2.switch_receipt",
+      "switch_id" => switch_id,
+      "worktree_id" => ctx.worktree,
+      "from_run_id" => ctx.run.run_id,
+      "stop_proof" => proof,
+      "fidelity" => %{"converted" => false, "installed" => false, "loaded" => false, "losses" => []}
+    }
+  end
+
   defp completion_body(switch_id, worktree_id, from_run_id, target) do
     %{
       "schema_version" => "symmetry.v2.switch_completion",
