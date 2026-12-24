@@ -199,17 +199,17 @@ importers:
         specifier: 1.9.0
         version: 1.9.0(@types/node@26.6.6)
       '@typespec/http':
-        specifier: 1.9.1
-        version: 1.9.1(@typespec/compiler@1.9.0(@types/node@26.6.6))
+        specifier: 1.19.0
+        version: 1.19.0(@typespec/compiler@1.9.0(@types/node@26.6.6))
       '@typespec/json-schema':
         specifier: 1.9.0
         version: 1.9.0(@typespec/compiler@1.9.0(@types/node@26.6.6))
       '@typespec/openapi':
         specifier: 1.9.0
-        version: 1.9.0(@typespec/compiler@1.9.0(@types/node@26.6.6))(@typespec/http@1.9.1(@typespec/compiler@1.9.0(@types/node@26.6.6)))
+        version: 1.9.0(@typespec/compiler@1.9.0(@types/node@26.6.6))(@typespec/http@1.19.0(@typespec/compiler@1.9.0(@types/node@26.6.6)))
       '@typespec/openapi3':
         specifier: 1.9.0
-        version: 1.9.0(@typespec/compiler@1.9.0(@types/node@26.6.6))(@typespec/http@1.9.1(@typespec/compiler@1.9.0(@types/node@26.6.6)))(@typespec/json-schema@1.9.0(@typespec/compiler@1.9.0(@types/node@26.6.6)))(@typespec/openapi@1.9.0(@typespec/compiler@1.9.0(@types/node@26.6.6))(@typespec/http@1.9.1(@typespec/compiler@1.9.0(@types/node@26.6.6))))
+        version: 1.9.0(@typespec/compiler@1.9.0(@types/node@26.6.6))(@typespec/http@1.19.0(@typespec/compiler@1.9.0(@types/node@26.6.6)))(@typespec/json-schema@1.9.0(@typespec/compiler@1.9.0(@types/node@26.6.6)))(@typespec/openapi@1.9.0(@typespec/compiler@1.9.0(@types/node@26.6.6))(@typespec/http@1.19.0(@typespec/compiler@1.9.0(@types/node@26.6.6))))
       ajv:
         specifier: 8.20.0
         version: 8.20.0
@@ -1906,12 +1906,12 @@ packages:
     engines: {node: '>=20.0.0'}
     hasBin: true
 
-  '@typespec/http@1.9.1':
-    resolution: {integrity: sha512-agcwmbB/hK/o9KmM38UB8OGZwLgB17lJ7b4EjqYGpyshqcRMTESMRxnJIH7rRzUq4HJDTqal0tsb8z0K0zXuDg==}
-    engines: {node: '>=20.0.0'}
+  '@typespec/http@1.19.0':
+    resolution: {integrity: sha512-6g8iEFGpUkWmB0ySaHpnJTSM6fdstfXl0hzpyxckA6JaQq55pe3ZRzUH4D8KBtgDyFO5aCN9TrwDKn0JOmvBSg==}
+    engines: {node: '>=22.0.0'}
     peerDependencies:
-      '@typespec/compiler': ^1.9.0
-      '@typespec/streams': ^0.79.0
+      '@typespec/compiler': ^1.19.0
+      '@typespec/streams': ^0.89.0
     peerDependenciesMeta:
       '@typespec/streams':
         optional: true
@@ -4692,7 +4692,7 @@ snapshots:
     transitivePeerDependencies:
       - '@types/node'
 
-  '@typespec/http@1.9.1(@typespec/compiler@1.9.0(@types/node@26.6.6))':
+  '@typespec/http@1.19.0(@typespec/compiler@1.9.0(@types/node@26.6.6))':
     dependencies:
       '@typespec/compiler': 1.9.0(@types/node@26.6.6)
 
@@ -4702,23 +4702,23 @@ snapshots:
       '@typespec/compiler': 1.9.0(@types/node@26.6.6)
       yaml: 2.8.4
 
-  '@typespec/openapi3@1.9.0(@typespec/compiler@1.9.0(@types/node@26.6.6))(@typespec/http@1.9.1(@typespec/compiler@1.9.0(@types/node@26.6.6)))(@typespec/json-schema@1.9.0(@typespec/compiler@1.9.0(@types/node@26.6.6)))(@typespec/openapi@1.9.0(@typespec/compiler@1.9.0(@types/node@26.6.6))(@typespec/http@1.9.1(@typespec/compiler@1.9.0(@types/node@26.6.6))))':
+  '@typespec/openapi3@1.9.0(@typespec/compiler@1.9.0(@types/node@26.6.6))(@typespec/http@1.19.0(@typespec/compiler@1.9.0(@types/node@26.6.6)))(@typespec/json-schema@1.9.0(@typespec/compiler@1.9.0(@types/node@26.6.6)))(@typespec/openapi@1.9.0(@typespec/compiler@1.9.0(@types/node@26.6.6))(@typespec/http@1.19.0(@typespec/compiler@1.9.0(@types/node@26.6.6))))':
     dependencies:
       '@scalar/json-magic': 0.9.6
       '@scalar/openapi-parser': 0.24.17
       '@scalar/openapi-types': 0.5.4
       '@typespec/asset-emitter': 0.79.0(@typespec/compiler@1.9.0(@types/node@26.6.6))
       '@typespec/compiler': 1.9.0(@types/node@26.6.6)
-      '@typespec/http': 1.9.1(@typespec/compiler@1.9.0(@types/node@26.6.6))
-      '@typespec/openapi': 1.9.0(@typespec/compiler@1.9.0(@types/node@26.6.6))(@typespec/http@1.9.1(@typespec/compiler@1.9.0(@types/node@26.6.6)))
+      '@typespec/http': 1.19.0(@typespec/compiler@1.9.0(@types/node@26.6.6))
+      '@typespec/openapi': 1.9.0(@typespec/compiler@1.9.0(@types/node@26.6.6))(@typespec/http@1.19.0(@typespec/compiler@1.9.0(@types/node@26.6.6)))
       yaml: 2.8.4
     optionalDependencies:
       '@typespec/json-schema': 1.9.0(@typespec/compiler@1.9.0(@types/node@26.6.6))
 
-  '@typespec/openapi@1.9.0(@typespec/compiler@1.9.0(@types/node@26.6.6))(@typespec/http@1.9.1(@typespec/compiler@1.9.0(@types/node@26.6.6)))':
+  '@typespec/openapi@1.9.0(@typespec/compiler@1.9.0(@types/node@26.6.6))(@typespec/http@1.19.0(@typespec/compiler@1.9.0(@types/node@26.6.6)))':
     dependencies:
       '@typespec/compiler': 1.9.0(@types/node@26.6.6)
-      '@typespec/http': 1.9.1(@typespec/compiler@1.9.0(@types/node@26.6.6))
+      '@typespec/http': 1.19.0(@typespec/compiler@1.9.0(@types/node@26.6.6))
 
   '@ui-sdk/core@0.1.0-beta.25': {}
 

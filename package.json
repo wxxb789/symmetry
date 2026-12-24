@@ -16,7 +16,7 @@
     "@informalsystems/quint": "0.35.0",
     "@types/node": "26.6.6",
     "@typespec/compiler": "1.9.0",
-    "@typespec/http": "1.9.1",
+    "@typespec/http": "1.19.0",
     "@typespec/json-schema": "1.9.0",
     "@typespec/openapi": "1.9.0",
     "@typespec/openapi3": "1.9.0",
