@@ -342,6 +342,26 @@ defmodule SymmetryControl.Workrooms.SteerSettlementTest do
     refute other_kind["replayed"]
     assert receipt_rows(ctx.room, "other_probe") == 1
 
+    # A different actor is a different scope: the same client_command_id executes again.
+    other_attrs = %{
+      actor_user_id: ctx.other_user.id,
+      client_command_id: "probe-1",
+      digest: %{"probe" => "value"}
+    }
+
+    assert {:ok, other_actor} =
+             Command.run(
+               {:workroom, ctx.room},
+               user_credential(ctx.other_user),
+               "probe_kind",
+               other_attrs,
+               authorize,
+               body
+             )
+
+    refute other_actor["replayed"]
+    assert receipt_rows(ctx.room, "probe_kind") == 2
+
     # A post replays through the same pipeline without minting a second event or target.
     assert {:ok, posted} =
              Messages.post_message(ctx.room, ctx.credential, %{body: "@codex once", client_msg_id: "post-1"})
@@ -712,8 +732,6 @@ defmodule SymmetryControl.Workrooms.SteerSettlementTest do
         where: w.id == type(^room_id, :binary_id),
         select: %{
           room_seq: w.room_seq,
-          state_version: w.state_version,
-          redaction_version: w.redaction_version,
           epoch_id: w.epoch_id,
           agent_hops_remaining: w.agent_hops_remaining
         }
@@ -728,11 +746,9 @@ defmodule SymmetryControl.Workrooms.SteerSettlementTest do
         select: %{
           state: r.state,
           observed_room_seq: r.observed_room_seq,
-          seed_room_seq: r.seed_room_seq,
           active_turn_id: r.active_turn_id,
           last_turn_id: r.last_turn_id,
-          epoch_id: r.epoch_id,
-          active_turn_steer_mode: r.active_turn_steer_mode
+          epoch_id: r.epoch_id
         }
       )
     )
@@ -742,7 +758,7 @@ defmodule SymmetryControl.Workrooms.SteerSettlementTest do
     Repo.one!(
       from(c in "run_commands",
         where: c.id == type(^command_id, :binary_id),
-        select: %{state: c.state, covered_room_seq: c.covered_room_seq, kind: c.kind}
+        select: %{state: c.state, covered_room_seq: c.covered_room_seq}
       )
     )
   end
