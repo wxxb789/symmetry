@@ -17,6 +17,7 @@ defmodule SymmetryControl.Workrooms.EpochBudgetTest do
 
   alias SymmetryControl.Accounts.Credential
   alias SymmetryControl.Repo
+  alias SymmetryControl.Runs
   alias SymmetryControl.Workrooms.Admission
   alias SymmetryControl.Workrooms.Messages
   alias SymmetryControl.Workrooms.Steering
@@ -346,6 +347,53 @@ defmodule SymmetryControl.Workrooms.EpochBudgetTest do
     assert room_row(room).agent_hops_remaining >= 0
   end
 
+  test "the physical attempt guard admits two runs and refuses the third", ctx do
+    room = workroom(ctx.project, %{max_agent_hops: 1})
+
+    assert {:ok, posted} = human_post(room, ctx.credential, "@codex retry", "retry-1")
+    [request] = request_rows(room, posted.seq)
+
+    # Control has no producer that returns a running request to `pending` (only
+    # `Admission.admit_next/3` writes `runs`, and it marks the request running in the same
+    # transaction), so the retry admission is driven by an explicit test-only requeue.
+    # The terminal reports below are the production daemon path.
+    for generation <- [1, 2] do
+      {:ok, admitted} =
+        Admission.admit_next(room, instance_credential(ctx.instance), %{request_id: request.id})
+
+      assert admitted["generation"] == generation
+      credential = admitted_credential(admitted, ctx.instance, ctx.user)
+      transition_id = "retry-terminal-#{generation}"
+
+      assert {:ok, {:accepted, _receipt}} =
+               Runs.settle_terminal(
+                 admitted["run_id"],
+                 transition_id,
+                 %{
+                   "schema_version" => "symmetry.v2.terminal_transition",
+                   "generation" => admitted["generation"],
+                   "claim_id" => admitted["claim_id"],
+                   "transition_id" => transition_id,
+                   "runtime_epoch" => admitted["runtime_epoch"],
+                   "state" => "failed"
+                 },
+                 credential
+               )
+
+      requeue_request!(request.id)
+    end
+
+    assert {:error, :physical_attempts_exhausted} =
+             Admission.admit_next(room, instance_credential(ctx.instance), %{request_id: request.id})
+
+    runs = runs_for(request.id)
+    assert Enum.map(runs, & &1.generation) == [1, 2]
+    assert length(runs) == @max_physical_attempts
+
+    logical_turns = length(requests_for_room(room))
+    assert length(runs) <= logical_turns * @max_physical_attempts
+  end
+
   @tag timeout: 240_000
   test "generated epoch interleavings preserve the I2 termination bound", ctx do
     check all(
@@ -640,6 +688,32 @@ defmodule SymmetryControl.Workrooms.EpochBudgetTest do
       turn_id: turn_id,
       body: body
     })
+  end
+
+  defp requeue_request!(request_id) do
+    Repo.update_all(
+      from(e in "execution_requests", where: e.id == type(^request_id, :binary_id)),
+      set: [state: "pending", updated_at: SymmetryControl.Clock.now()]
+    )
+  end
+
+  defp runs_for(request_id) do
+    Repo.all(
+      from(r in "runs",
+        where: r.execution_request_id == type(^request_id, :binary_id),
+        order_by: [asc: r.inserted_at],
+        select: %{generation: r.generation, state: r.state}
+      )
+    )
+  end
+
+  defp requests_for_room(room_id) do
+    Repo.all(
+      from(e in "execution_requests",
+        where: e.workroom_id == type(^room_id, :binary_id),
+        select: %{id: e.id, epoch_id: e.epoch_id}
+      )
+    )
   end
 
   # ---------------------------------------------------------------------------
