@@ -78,7 +78,7 @@ func TestPosterSubmitsGitHubCommitBoundReviewViaStdinJSONAndValidatesSchema(t *t
 		t.Fatalf("payload body missing action marker: %q", payload["body"])
 	}
 
-	// Validate real Go output against Draft 7 schema!
+	// Validate real Go output against the protocol schema.
 	validatePublicationEnvelope(t, env)
 
 	// P1-08: Absent remote commit_id MUST NOT be accepted or substituted with sub.CommitOID!
@@ -474,6 +474,6 @@ func validatePublicationEnvelope(t *testing.T, env map[string]any) {
 		t.Fatalf("unmarshal envelope: %v", err)
 	}
 	if err := validator.Validate("gdd-publication-result", generic); err != nil {
-		t.Fatalf("envelope failed Draft 7 validation: %v\n%s", err, raw)
+		t.Fatalf("envelope failed schema validation: %v\n%s", err, raw)
 	}
 }

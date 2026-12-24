@@ -305,13 +305,13 @@ func TestR3ExplicitSeedZero(t *testing.T) {
 			if _, err := DecodeBoundedArchiveIngestRequest(bytes.NewReader(comp)); err == nil || !errors.Is(err, ErrInvalidBatch) {
 				t.Fatalf("DecodeBoundedArchiveIngestRequest accepted explicit zero (%s): err=%v", tc.field, err)
 			}
-			// Confirm Draft 7 schema rejects the same payload.
+			// Confirm the protocol schema rejects the same payload.
 			var doc any
 			if err := json.Unmarshal([]byte(raw), &doc); err != nil {
 				t.Fatal(err)
 			}
 			if err := schema.Validate(doc); err == nil {
-				t.Fatalf("expected Draft 7 schema to reject %s", tc.field)
+				t.Fatalf("expected protocol schema to reject %s", tc.field)
 			}
 		})
 	}

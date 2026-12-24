@@ -181,25 +181,16 @@ Retained deliberately (Principle 2): the **Run Fence** row-lock chain for run mu
 
 ### 5.2 Formal verification scope (Goals `0033`–`0034`)
 
-Quint specifications under `specs/quint/` model the stateful Control ⇄ daemon protocol whose failure would corrupt work:
+Owner decision e4947 limits Quint/TLC to two bounded Control ⇄ daemon models:
 
-- **`0033a`–`0033c`**: the 6-tuple **Run Fence** (`run_id, generation, claim_id, runtime_epoch, lease_token, instance_id`), bounded physical retries, lease expiry and the `lease_expires_at + 8 minutes` terminal grace, exact `(transition_id, body_sha256)` terminal replay, and credential revocation (`0033a`, which also builds the formal gate, and `0033b`, which replays its traces against the real code and makes the gate a release gate); the **Writer Lock** and same-owner **Stop Proof**, `pausing_until_stop_of_run_id`, and **Agent Switch** handoffs (`0033c`; invariants I1 and I4 of [collaboration-and-context.md §7](collaboration-and-context.md#7-formal-state-table--required-property-suite)).
-- **`0034a`–`0034e`**: the CAS collaboration ledger: the single `steer → wake` conversion, the `observed_room_seq` watermark and Held-Draft reconciliation (I3, `0034a`); epoch hop budgets and the `wake` XOR `steer` disposition (I2, `0034b`); contiguous room sync with **Sequence Tombstones** and redaction non-leakage (`0034c`); the CAS driver seat and GDD **Stage Intent** single external effect (`0034d`); and **Snapshot Relay** host handoff (`0034e`).
+- **Run Fence:** the 6-tuple (`run_id, generation, claim_id, runtime_epoch, lease_token, instance_id`), lease expiry and terminal grace, exact terminal replay, credential revocation, and production restart and crash semantics. `0033a`–`0033b` established the gate and conformance replay; M2–M3 replace simulated database mutations with production behavior.
+- **Release seam:** a Control writer claim and immutable stop fact, daemon journal, release and acknowledgement loss/duplication/reordering, pause on either side of release, and restart on either side. M7 covers safety and weak-fairness liveness at that seam. It supersedes `0033c`'s larger run-authority model; it does not model full Writer Lock and Agent Switch behavior.
 
-Out of scope: the browser (Principle 3), cryptography and JWKS, JSON/UTF-8 parsing and wire scanners, CLI stdout and ACP parsing, scrubber patterns, Portal read views, Archive search, Dreaming and MCP recall, and OS internals beyond an abstract `WaitStopped` proof event.
+The CAS collaboration ledger and Snapshot Relay (`0034a`–`0034e`) are verified with executable property and integration tests against production seams, not additional Quint specs or trace replays. The browser remains outside the formal models (Principle 3). StreamData and the other [required property suites](collaboration-and-context.md#required-invariants-checked-via-streamdata--fast-check-stateful-generators--integration-tests) are per-PR gates; TLC checks a bounded configuration, not an unbounded proof.
 
-Toolchain and CI boundary: one `bun run .harness/check.ts --group formal` entrypoint; an exact pinned `@informalsystems/quint` installed through pnpm/Bun (zero `npm`/`npx`, [ADR-0003](../adr/0003-typescript-only-bun-pnpm-tooling.md)) and Temurin JDK 25 LTS for `quint verify --backend=tlc`; a dedicated `.github/workflows/formal.yml` run on `workflow_dispatch` and by `release.yml` through `workflow_call`, kept out of the per-PR `ci.yml`. No shipping binary, container, or hot path depends on Quint or a JVM. Evidence combines exhaustive finite-state TLC checking, pinned `quint run` reachability witnesses, one seeded mutant per safety invariant, and a thin Elixir replay of checked-in ITF traces against the real modules (so the per-PR `control` group needs no JVM). The StreamData and `fast-check` property suites in [collaboration-and-context.md §7](collaboration-and-context.md#7-formal-state-table--required-property-suite) stay as CI gates; TLC adds exhaustive checking of a bounded configuration, not an unbounded proof.
+Toolchain and CI boundary: use `bun run .harness/check.ts --group formal` with pinned Quint installed through pnpm/Bun and Temurin JDK 25. M1 moves TLC verdicts to its direct exit status and its JSON artifacts ([ADR-0004](../adr/0004-structured-gate-evidence.md)); M2 moves conformance onto those checker traces. Keep `.github/workflows/formal.yml` outside per-PR `ci.yml`, callable manually and by `release.yml`. No shipping artifact or runtime path depends on Quint or the JVM.
 
 ### 5.3 Roadmap
 
-```text
-0032 (single path per transition, room state_version, per-turn preview authorization, thin browser projection, typed carriers)
-  └──► 0033a (Quint foundation + formal gate, proven on the Run Fence)
-         └──► 0033b (Run Fence conformance replay; release-time gate with zero runtime tax)
-                └──► 0033c (Writer Lock, Agent Switch; I1, I4)
-                       └──► 0034a (steer settlement, observed_room_seq freshness, held drafts; I3)
-                              └──► 0034b (epochs, targeting, hop budget; I2)
-                                     └──► 0034c (room sync, Sequence Tombstones, redaction non-leakage)
-                                            └──► 0034d (CAS driver seat, single-effect GDD Stage Intents)
-                                                   └──► 0034e (Snapshot Relay host handoff)
-```
+`0032` simplified the protocol paths; `0033a`–`0033b` added Run Fence verification and conformance.
+The [goals index](../goals/README.md#active-goals) defines the migration order and the separately scoped executable collaboration tests.

@@ -361,7 +361,7 @@ func TestDaemonMode2PipelineAndCrashRecoveryEndToEnd(t *testing.T) {
 				"epoch_id":             0,
 			})
 		case r.Method == http.MethodPut && strings.Contains(r.URL.Path, "/terminal/"):
-			// P1-01: Strictly validate the daemon's EXACT terminal JSON against Draft 7 schema!
+			// P1-01: Validate the daemon's exact terminal JSON against the protocol schema.
 			rawTerm, _ := io.ReadAll(r.Body)
 			var termDoc any
 			if err := json.Unmarshal(rawTerm, &termDoc); err != nil {
@@ -381,7 +381,7 @@ func TestDaemonMode2PipelineAndCrashRecoveryEndToEnd(t *testing.T) {
 				"outcome":       "accepted",
 			})
 		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/worktree-claims/release"):
-			// P1-01: Strictly validate the daemon's EXACT worktree release JSON against Draft 7 schema!
+			// P1-01: Validate the daemon's exact worktree release JSON against the protocol schema.
 			rawRel, _ := io.ReadAll(r.Body)
 			var relDoc any
 			if err := json.Unmarshal(rawRel, &relDoc); err != nil {

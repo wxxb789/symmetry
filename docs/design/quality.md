@@ -52,4 +52,11 @@ records are outside the cap; the maintained code they describe remains inside it
   softened pass. Synthetic fixtures are labelled as such.
 - Do not delete, narrow, or skip a failing check to make a change look complete. A required contract
   change needs written rationale and review independent of the implementing model.
+- Gate verdicts use producer exit status and tool-written JSON, not console text
+  ([ADR-0004](../adr/0004-structured-gate-evidence.md)).
+- Stop point fixes when the same component (file and function) draws a P1 or P2 in two consecutive
+  review rounds, including new input variants of the same checker, or when production LOC grows
+  across two consecutive fix rounds. Treat this as a design defect: change the mechanism within the
+  agreed contract, or escalate with findings by component and round, production LOC growth, and
+  the share of findings on fix-authored lines. Do not restart the counter by changing reviewers.
 - Stop and report on spec/code conflict, repeated failed patches, or a request to weaken a boundary.
