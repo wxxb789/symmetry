@@ -261,7 +261,7 @@ defmodule SymmetryControl.Workrooms.SteerSettlementTest do
     assert run_row(run.run_id).observed_room_seq == reply.event["seq"] - 1
   end
 
-  test "the turn seed advances the watermark to the admitted cut exactly once", ctx do
+  test "the turn seed advances the watermark to the admitted cut and later turns hold it", ctx do
     assert {:ok, posted} =
              Messages.post_message(ctx.room, ctx.credential, %{body: "@claude_code seeded", client_msg_id: "seed-cut"})
 
@@ -685,9 +685,15 @@ defmodule SymmetryControl.Workrooms.SteerSettlementTest do
 
     assert Enum.all?(rows, &(&1.state in ["pending", "dispatched", "applied", "rejected", "unknown"]))
 
+    settled = Enum.reject(rows, &(&1.state in ["pending", "dispatched"]))
+
+    # Each settled steer keeps one tracker per cause, and a cause is never settled twice.
+    pairs = Enum.map(settled, &{&1.covered_room_seq, &1.payload["target_agent_profile"]})
+    assert length(pairs) == length(Enum.uniq(pairs))
+
     # A settled steer always owns exactly one settled tracker: applied settles it,
     # proven non-application converts it to a wake, and unknown holds it as steer_unknown.
-    for row <- Enum.reject(rows, &(&1.state in ["pending", "dispatched"])) do
+    for row <- settled do
       tracker =
         Repo.one!(
           from(e in "execution_requests",
@@ -700,7 +706,10 @@ defmodule SymmetryControl.Workrooms.SteerSettlementTest do
         )
 
       case row.state do
-        "applied" -> assert tracker.state == "applied"
+        "applied" ->
+          assert tracker.state == "applied"
+          assert tracker.disposition == "steer"
+
         "rejected" -> assert tracker.disposition == "wake"
         "unknown" -> assert tracker.disposition == "steer_unknown"
       end
