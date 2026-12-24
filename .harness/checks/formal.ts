@@ -19,7 +19,9 @@ import {
   runQuintTests,
   runQuintTypecheck,
   runTlcSafety,
+  verifyExecutableClockSchedule,
 } from "../lib/formal.ts";
+import { formatTlcDuration } from "../lib/formal-tlc.ts";
 import { runFixtureCase } from "../lib/formal-fixtures.ts";
 import type { Check, CheckResult } from "../lib/types.ts";
 
@@ -28,6 +30,8 @@ const REQUIRED_FIXTURE_REASONS = [
   "invariant_violation",
   "deadlock",
   "test_failure",
+  "clock_init_nonzero",
+  "clock_schedule_mismatch",
   "mutant_survived",
   "mutant_typecheck_failed",
   "counterexample_missing_target",
@@ -55,6 +59,8 @@ try {
 }
 
 const unmutatedWallMs = new Map<string, number>();
+const specClockElapsedMs = new Map<string, number>();
+const PER_SPEC_BUDGET_MS = 900000;
 
 function slug(value: string): string {
   return value
@@ -203,7 +209,18 @@ function buildChecks(): Check[] {
         await requireToolchain(context, config);
         const audit = auditProductionNonVacuity(context.root, config);
         if (!audit.ok) throw new FormalError(audit.reason, audit.detail);
-        return { status: "PASS", detail: audit.detail };
+        const safetyRel = path.posix.join(config.specsDir, config.safetySpec);
+        const clockStartedMono = performance.now();
+        const clockCheck = await verifyExecutableClockSchedule(
+          context,
+          context.root,
+          safetyRel,
+          config.toolchain.apalacheVersion,
+          { timeoutMs: PER_SPEC_BUDGET_MS },
+        );
+        specClockElapsedMs.set(`${context.root}::${safetyRel}`, Math.round(performance.now() - clockStartedMono));
+        if (!clockCheck.ok) throw new FormalError(clockCheck.reason, clockCheck.detail);
+        return { status: "PASS", detail: `${audit.detail} | clock=${clockCheck.detail}` };
       },
     },
     buildSpecRunCheck(config, {
@@ -227,12 +244,15 @@ function buildChecks(): Check[] {
       async run(context): Promise<CheckResult> {
         await requireToolchain(context, config);
         const safetyRel = path.posix.join(config.specsDir, config.safetySpec);
+        const clockSpentMs = specClockElapsedMs.get(`${context.root}::${safetyRel}`) ?? 0;
+        const remainingSpecBudgetMs = Math.max(0, PER_SPEC_BUDGET_MS - clockSpentMs);
         const invariants = extractInvariants(readFileSync(path.join(context.root, safetyRel), "utf8"));
         if (invariants.length === 0) throw new FormalError("no_production_invariant", safetyRel);
         const result = await runTlcSafety(context, context.root, safetyRel, config.toolchain.apalacheVersion, {
           expectedInvariants: config.invariants,
-          timeoutMs: 900000,
+          timeoutMs: remainingSpecBudgetMs,
           requireQuintVerify: true,
+          checkClockEdges: true,
         });
         if (!result.ok) throw new FormalError(result.reason, result.detail);
         unmutatedWallMs.set(context.root, result.tlcWallMs);
@@ -241,9 +261,10 @@ function buildChecks(): Check[] {
           detail:
             `invariants=${String(result.invariants.length)} [${result.invariants.join(", ")}] ` +
             `states_generated=${String(result.statesGenerated)} distinct=${String(result.distinctStates)} ` +
-            `depth=${String(result.depth)} tlc=${String(result.tlcSeconds)}s ` +
+            `depth=${String(result.depth)} tlc=${formatTlcDuration(result.tlcDurationMs)} ` +
+            `quint_verify_wall=${(result.quintVerifyWallMs / 1000).toFixed(1)}s ` +
             `tlc_wall=${(result.tlcWallMs / 1000).toFixed(1)}s wall=${(result.wallMs / 1000).toFixed(1)}s ` +
-            `quint_verify=tlc no_step_cap=true deadlock_check=enabled`,
+            `quint_verify=tlc clock_edges=verified no_step_cap=true deadlock_check=enabled`,
         };
       },
     },

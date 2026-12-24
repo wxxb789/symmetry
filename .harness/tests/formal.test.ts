@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { test } from "bun:test";
@@ -13,13 +14,21 @@ import {
 } from "../lib/formal-config.ts";
 import {
   auditTraceText,
-  parseTlcSeconds,
   quintRunNamesViolation,
+  runTlcSafety,
+  verifyExecutableClockSchedule,
 } from "../lib/formal.ts";
 import { runFixtureCase } from "../lib/formal-fixtures.ts";
 import { canonicalizeItf, detectHostPathReasons, hasVolatileMetadata } from "../lib/formal-trace.ts";
-import { makeContext } from "../lib/process.ts";
+import { TimeoutError, makeContext } from "../lib/process.ts";
 import { executeChecks } from "../lib/report.ts";
+import type { HarnessContext, ProcessResult, RunOptions } from "../lib/types.ts";
+
+function toolMsg(code: number, kind: number, body: string): string {
+  return `@!@!@STARTMSG ${String(code)}:${String(kind)} @!@!@\n${body}\n@!@!@ENDMSG ${String(code)} @!@!@`;
+}
+
+const tlcStats = { queue: 0, distinct: 5, initial: 1, generated: 10, diameter: 2, duration: 2, worker: 0 };
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 
@@ -149,11 +158,194 @@ test("production-discovery and missing-anchor fixtures load actual fixture direc
   }
 });
 
-test("TLC duration parsing handles seconds, minutes, and hours", () => {
-  assert.equal(parseTlcSeconds("Finished in 3s at (2026-12-19)"), 3);
-  assert.equal(parseTlcSeconds("Finished in 01min 12s at (2026-12-19)"), 72);
-  assert.equal(parseTlcSeconds("Finished in 1h 02min 03s at (2026-12-19)"), 3723);
-  assert.equal(parseTlcSeconds("no duration here"), 0);
+test("verifyExecutableClockSchedule runs ClockStartsAtZero in isolation before reachability and shares one monotonic budget", async () => {
+  const fakeQuintHome = mkdtempSync(path.join(tmpdir(), "symmetry-clock-iso-"));
+  try {
+    const fakeJarDir = path.join(fakeQuintHome, "apalache-dist-0.62.4", "apalache", "lib");
+    mkdirSync(fakeJarDir, { recursive: true });
+    writeFileSync(path.join(fakeJarDir, "apalache.jar"), "");
+    const baseContext = makeContext(ROOT, { env: { QUINT_HOME: fakeQuintHome } });
+    const cfgs: string[] = [];
+    const timeouts: number[] = [];
+    let clockMs = 1000;
+    const okFrames = [
+      toolMsg(2193, 0, "Model checking completed. No error has been found."),
+      toolMsg(2199, 0, "1 states generated, 1 distinct states found, 0 states left on queue."),
+      toolMsg(2194, 0, "The depth of the complete state graph search is 1."),
+    ].join("\n");
+    const reachFrames = [
+      toolMsg(2110, 1, "Invariant ClockScheduleNotReached is violated."),
+      ...Array.from({ length: 9 }, (_, i) => toolMsg(2217, 4, `${String(i + 1)}: <step>\nclock = ${String(i)}`)),
+    ].join("\n");
+    const state = Array.from({ length: 9 }, (_, i) => [i + 1, { clock: i }]);
+    const reachTrace = { vars: ["clock"], counterexample: {
+      state, action: state.slice(1).map((next, i) => [state[i], { name: "Step" }, next]),
+    } };
+
+    const makeCtx = (initFails: boolean): HarnessContext => ({
+      ...baseContext,
+      async run(command: string, args: readonly string[], options?: RunOptions): Promise<ProcessResult> {
+        const mk = (code: number, stdout: string): ProcessResult => ({
+          command,
+          args: [...args],
+          code,
+          signal: null,
+          stdout,
+          stderr: "",
+          timedOut: false,
+          durationMs: 100,
+        });
+        if (args.includes("compile")) {
+          clockMs += 1000;
+          return mk(0, "---- MODULE stub ----\nVARIABLE clock\n====\n");
+        }
+        timeouts.push(options?.timeoutMs ?? 0);
+        clockMs += 2000;
+        const dir = options?.cwd ?? "";
+        const cfgText = readFileSync(path.join(dir, "stub.cfg"), "utf8");
+        cfgs.push(cfgText);
+        const statsFile = path.join(dir, "tlc_stats.json");
+        const traceFile = path.join(dir, "tlc_trace.json");
+        const meta = path.join(dir, "meta");
+        assert.equal(existsSync(statsFile), false, "a previous phase's stats cannot be reused");
+        assert.equal(existsSync(traceFile), false, "a previous phase's trace cannot be reused");
+        assert.equal(existsSync(meta), false, "a previous phase's state database cannot be reused");
+        mkdirSync(meta);
+        writeFileSync(path.join(meta, "old-state.bin"), "previous phase");
+        writeFileSync(statsFile, JSON.stringify(tlcStats));
+        if (cfgText.includes("PROPERTY ClockStartsAtZero")) {
+          if (!initFails) return mk(0, okFrames);
+          writeFileSync(traceFile, JSON.stringify({ vars: ["clock"], counterexample: { state: [[1, { clock: 29 }]], action: [] } }));
+          return mk(13, toolMsg(2108, 1, "Property ClockStartsAtZero is violated by the initial state:\nclock = 29"));
+        }
+        if (cfgText.includes("INVARIANT ClockScheduleNotReached")) {
+          writeFileSync(traceFile, JSON.stringify(reachTrace));
+          return mk(12, reachFrames);
+        }
+        return mk(0, okFrames);
+      },
+    });
+
+    // Passing run executes 3 separate TLC invocations with ClockStartsAtZero strictly isolated from ClockScheduleNotReached.
+    const pass = await verifyExecutableClockSchedule(makeCtx(false), ROOT, "specs/quint/run_fence.qnt", "0.62.4", {
+      checkAllTransitions: true,
+      timeoutMs: 10_000,
+      nowMs: () => clockMs,
+    });
+    assert.equal(pass.ok, true);
+    assert.equal(cfgs.length, 3);
+    assert.ok(cfgs[0]?.includes("PROPERTY ClockStartsAtZero"));
+    assert.ok(!cfgs[0]?.includes("ClockScheduleNotReached"), "isolated init proof must not include ClockScheduleNotReached");
+    assert.ok(cfgs[1]?.includes("INVARIANT ClockScheduleNotReached"));
+    assert.ok(!cfgs[1]?.includes("ClockStartsAtZero"), "reachability proof must remain separate from ClockStartsAtZero");
+    assert.ok(cfgs[2]?.includes("PROPERTY ClockEdgeProperty"));
+    assert.deepEqual(timeouts, [9000, 7000, 5000]);
+
+    // Nonzero initial clock fails in phase 1 as clock_init_nonzero without ever launching reachability.
+    cfgs.length = 0;
+    clockMs = 1000;
+    const failInit = await verifyExecutableClockSchedule(makeCtx(true), ROOT, "specs/quint/run_fence.qnt", "0.62.4", {
+      checkAllTransitions: true,
+      timeoutMs: 10_000,
+      nowMs: () => clockMs,
+    });
+    assert.equal(failInit.ok, false);
+    assert.equal(failInit.reason, "clock_init_nonzero");
+    assert.equal(cfgs.length, 1);
+  } finally {
+    rmSync(fakeQuintHome, { recursive: true, force: true });
+  }
+});
+
+test("runTlcSafety enforces one shared monotonic deadline across quint verify and direct TLC", async () => {
+  const fakeQuintHome = mkdtempSync(path.join(tmpdir(), "symmetry-quint-home-"));
+  try {
+    const fakeJarDir = path.join(fakeQuintHome, "apalache-dist-0.62.4", "apalache", "lib");
+    mkdirSync(fakeJarDir, { recursive: true });
+    writeFileSync(path.join(fakeJarDir, "apalache.jar"), "");
+    const baseContext = makeContext(ROOT, { env: { QUINT_HOME: fakeQuintHome } });
+    const verifyOk = { stage: "verifying", status: "ok", errors: [], invariants: [] };
+    const tlcOk = [
+      toolMsg(2193, 0, "Model checking completed. No error has been found."),
+      toolMsg(2199, 0, "10 states generated, 5 distinct states found, 0 states left on queue."),
+      toolMsg(2194, 0, "The depth of the complete state graph search is 2."),
+      toolMsg(2186, 0, "Finished in 853ms at (2026-12-23)"),
+    ].join("\n");
+    const makeStubContext = (phaseDurationMs: { verify: number; compile: number; tlc: number }) => {
+      let clockMs = 1000;
+      const calls: Array<{ phase: string; timeoutMs: number }> = [];
+      const context: HarnessContext = {
+        ...baseContext,
+        async run(command: string, args: readonly string[], options?: RunOptions): Promise<ProcessResult> {
+          const timeoutMs = options?.timeoutMs ?? 0;
+          const phase = args.includes("verify") ? "verify" : args.includes("compile") ? "compile" : "tlc";
+          calls.push({ phase, timeoutMs });
+          const delay = phaseDurationMs[phase];
+          const mkResult = (code: number | null, stdout: string, timedOut = false, durationMs = delay): ProcessResult => ({
+            command,
+            args: [...args],
+            code,
+            signal: null,
+            stdout,
+            stderr: "",
+            timedOut,
+            durationMs,
+          });
+          if (timeoutMs > 0 && delay > timeoutMs) {
+            clockMs += timeoutMs;
+            throw new TimeoutError(mkResult(null, "", true, timeoutMs), timeoutMs);
+          }
+          clockMs += delay;
+          if (phase === "verify") {
+            const out = args.find((arg) => arg.startsWith("--out="));
+            if (out) writeFileSync(out.slice("--out=".length), JSON.stringify(verifyOk));
+            return mkResult(0, "");
+          }
+          if (phase === "compile") return mkResult(0, "---- MODULE stub ----\nVARIABLE clock\n====\n");
+          writeFileSync(path.join(options?.cwd ?? "", "tlc_stats.json"), JSON.stringify(tlcStats));
+          return mkResult(0, tlcOk);
+        },
+      };
+      return { context, calls, nowMs: () => clockMs };
+    };
+
+    const overrun = makeStubContext({ verify: 550_000, compile: 5_000, tlc: 550_000 });
+    const overrunResult = await runTlcSafety(overrun.context, ROOT, "specs/quint/run_fence.qnt", "0.62.4", {
+      timeoutMs: 900_000,
+      requireQuintVerify: true,
+      checkClockEdges: false,
+      nowMs: overrun.nowMs,
+    });
+    assert.equal(overrunResult.ok, false);
+    assert.equal(overrunResult.reason, "tlc_timeout");
+    assert.equal(overrun.calls.find((entry) => entry.phase === "tlc")?.timeoutMs, 345_000);
+
+    const exhausted = makeStubContext({ verify: 900_000, compile: 5_000, tlc: 100_000 });
+    const exhaustedResult = await runTlcSafety(exhausted.context, ROOT, "specs/quint/run_fence.qnt", "0.62.4", {
+      timeoutMs: 900_000,
+      requireQuintVerify: true,
+      checkClockEdges: false,
+      nowMs: exhausted.nowMs,
+    });
+    assert.equal(exhaustedResult.ok, false);
+    assert.equal(exhaustedResult.reason, "tlc_timeout");
+    assert.equal(exhausted.calls.some((entry) => entry.phase !== "verify"), false);
+
+    const within = makeStubContext({ verify: 350_000, compile: 5_000, tlc: 330_000 });
+    const withinResult = await runTlcSafety(within.context, ROOT, "specs/quint/run_fence.qnt", "0.62.4", {
+      timeoutMs: 900_000,
+      requireQuintVerify: true,
+      checkClockEdges: false,
+      nowMs: within.nowMs,
+    });
+    assert.equal(withinResult.ok, true);
+    assert.equal(withinResult.tlcDurationMs, 2000);
+    assert.equal(withinResult.quintVerifyWallMs, 350_000);
+    assert.equal(withinResult.tlcWallMs, 330_000);
+    assert.equal(withinResult.wallMs, 685_000);
+  } finally {
+    rmSync(fakeQuintHome, { recursive: true, force: true });
+  }
 });
 
 test("quint run fallback requires a real [violation] naming the target invariant", () => {

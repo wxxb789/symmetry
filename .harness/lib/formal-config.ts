@@ -76,6 +76,7 @@ export interface FixtureCase {
   id: string;
   kind: string;
   expectedReason: string;
+  expectedMessageCode?: number;
   spec?: string;
   invariant?: string;
   invariants?: string[];
@@ -213,6 +214,17 @@ export function loadFixtureConfig(root: string): FixtureConfig {
     };
     if (typeof item.spec === "string") fixtureCase.spec = item.spec;
     if (typeof item.invariant === "string") fixtureCase.invariant = item.invariant;
+    if (item.expectedMessageCode !== undefined) {
+      fixtureCase.expectedMessageCode = expectNumber(item, "expectedMessageCode", "fixture case");
+    }
+    if (fixtureCase.kind === "safety" && fixtureCase.expectedReason === "invariant_violation") {
+      if (!fixtureCase.invariant) {
+        throw new Error(`fixture case ${fixtureCase.id}: invariant_violation safety fixture requires invariant`);
+      }
+      if (fixtureCase.expectedMessageCode === undefined) {
+        throw new Error(`fixture case ${fixtureCase.id}: invariant_violation safety fixture requires expectedMessageCode`);
+      }
+    }
     if (typeof item.anchor === "string") fixtureCase.anchor = item.anchor;
     if (typeof item.find === "string") fixtureCase.find = item.find;
     if (typeof item.replace === "string") fixtureCase.replace = item.replace;
@@ -276,7 +288,7 @@ function parseStringSet(specText: string, name: string): string[] {
   return [...match[1].matchAll(/"([^"]*)"/g)].map((m) => m[1] ?? "");
 }
 
-function parseIntSet(specText: string, name: string): number[] {
+export function parseIntSet(specText: string, name: string): number[] {
   const match = new RegExp(`pure val ${name}: Set\\[int\\] = Set\\(([^)]*)\\)`).exec(specText);
   if (!match || match[1] === undefined) return [];
   return [...match[1].matchAll(/-?\d+/g)].map((m) => Number(m[0]));

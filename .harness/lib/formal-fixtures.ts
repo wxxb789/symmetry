@@ -1,7 +1,9 @@
-import { existsSync, readFileSync } from "node:fs";
+import { cpSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import { auditMutantSource, auditProductionNonVacuity, loadFormalConfig } from "./formal-config.ts";
 import type { FixtureCase, FixtureConfig, FormalConfig, MutantConfig } from "./formal-config.ts";
+import { matchesExpectedTlcViolation } from "./formal-tlc.ts";
 import type { HarnessContext } from "./types.ts";
 import {
   FormalError,
@@ -11,6 +13,7 @@ import {
   runQuintTests,
   runTlcSafety,
   runWitnessCandidate,
+  verifyExecutableClockSchedule,
 } from "./formal.ts";
 
 export interface FixtureOutcome {
@@ -47,8 +50,31 @@ export async function runFixtureCase(
           },
     );
     if (result.ok) return { accepted: true, reason: "accepted", detail: "" };
-    if (result.reason === "invariant_violation" && fixtureCase.invariant && result.violatedInvariant !== fixtureCase.invariant) {
-      return { accepted: false, reason: "wrong_invariant_violated", detail: result.detail };
+    if (result.reason === "invariant_violation") {
+      if (!fixtureCase.invariant || result.violatedInvariant !== fixtureCase.invariant) {
+        return { accepted: false, reason: "wrong_invariant_violated", detail: result.detail };
+      }
+      if (fixtureCase.expectedMessageCode === undefined || result.messageCode !== fixtureCase.expectedMessageCode) {
+        return {
+          accepted: false,
+          reason: "wrong_message_code",
+          detail: `${fixtureCase.id}: expected EC ${String(fixtureCase.expectedMessageCode)} got EC ${String(result.messageCode)}`,
+        };
+      }
+      if (
+        !result.verdict ||
+        !matchesExpectedTlcViolation(result.verdict, {
+          kind: "invariant_violation",
+          name: fixtureCase.invariant,
+          messageCode: fixtureCase.expectedMessageCode,
+        })
+      ) {
+        return {
+          accepted: false,
+          reason: "missing_counterexample_trace",
+          detail: `${fixtureCase.id}: invariant violation lacked validated TLC counterexample JSON`,
+        };
+      }
     }
     return { accepted: false, reason: result.reason, detail: result.detail };
   }
@@ -119,6 +145,35 @@ export async function runFixtureCase(
     const detail = `${fixtureCase.spec ?? fixtureCase.id}: ${audit.detail}`;
     if (audit.ok) return { accepted: true, reason: "accepted", detail };
     return { accepted: false, reason: audit.reason, detail };
+  }
+  if (fixtureCase.kind === "clock-schedule-mutation") {
+    if (!fixtureCase.spec || !fixtureCase.find || fixtureCase.replace === undefined) {
+      throw new FormalError("fixture_config_error", `${fixtureCase.id}: clock-schedule-mutation requires spec, find, and replace`);
+    }
+    const scratch = mkdtempSync(path.join(tmpdir(), "symmetry-formal-clock-fixture-"));
+    try {
+      const srcDir = path.dirname(path.join(root, fixtureCase.spec));
+      const relDir = path.posix.dirname(fixtureCase.spec);
+      cpSync(srcDir, path.join(scratch, relDir), { recursive: true });
+      const targetPath = path.join(scratch, fixtureCase.spec);
+      const original = readFileSync(targetPath, "utf8");
+      const first = original.indexOf(fixtureCase.find);
+      const last = original.lastIndexOf(fixtureCase.find);
+      if (first < 0) {
+        return { accepted: false, reason: "fixture_find_missing", detail: `${fixtureCase.id}: pattern not found in ${fixtureCase.spec}` };
+      }
+      if (first !== last) {
+        return { accepted: false, reason: "fixture_find_not_unique", detail: `${fixtureCase.id}: pattern matches multiple places in ${fixtureCase.spec}` };
+      }
+      const mutated = `${original.slice(0, first)}${fixtureCase.replace}${original.slice(first + fixtureCase.find.length)}`;
+      writeFileSync(targetPath, mutated);
+      const result = await verifyExecutableClockSchedule(context, scratch, fixtureCase.spec, apalacheVersion, {
+        checkAllTransitions: true,
+      });
+      return result.ok ? { accepted: true, reason: "accepted", detail: "" } : { accepted: false, reason: result.reason, detail: result.detail };
+    } finally {
+      rmSync(scratch, { recursive: true, force: true });
+    }
   }
   throw new FormalError("fixture_kind_unknown", fixtureCase.kind);
 }

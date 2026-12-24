@@ -5,11 +5,24 @@
 
 import { Database } from "bun:sqlite";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { assertUuid, check, isRecord } from "./assert.ts";
 import { ensureE2eCerts } from "./certs.ts";
 import { ENTRA_CLIENT_ID, ENTRA_REQUIRED_GROUP_ID, ENTRA_TENANT_ID, REPO_ROOT } from "./config.ts";
+import {
+  REHEARSAL_ALLOW_API_ONLY_FALLBACK_ENV,
+  REHEARSAL_IMAGE_VARIANT_LABEL,
+  assessRehearsalAcceptance,
+  cleanupRehearsalDockerResources,
+  isApiOnlyFallbackOptedIn,
+  runControlImageBuildWithGuard,
+  type ControlImageBuildReceipt,
+  type ControlImageVariant,
+  type RehearsalAcceptanceAssessment,
+  type RehearsalImageIds,
+  type RunDockerCommand,
+} from "./cutover-rehearsal-acceptance.ts";
 import { runChecked, runCommand } from "./docker.ts";
 import { MockEntraControl } from "./mock-control.ts";
 import { pollUntil } from "./poll.ts";
@@ -114,40 +127,110 @@ export function instHeaders(token: string): Record<string, string> {
   };
 }
 
-async function inspectImageWithCommitLabel(image: string, expectedCommit: string): Promise<string | null> {
+async function inspectImageWithCommitLabel(
+  image: string,
+  expectedCommit: string,
+  variantPolicy?: "canonical" | "any-known",
+): Promise<{ id: string; variant: ControlImageVariant | null } | null> {
   const res = await runCommand(
     "docker",
-    ["image", "inspect", "--format", '{{json .Id}}\n{{json (index .Config.Labels "dev.symmetry.rehearsal.commit")}}', image],
+    [
+      "image",
+      "inspect",
+      "--format",
+      `{{json .Id}}\n{{json (index .Config.Labels "dev.symmetry.rehearsal.commit")}}\n{{json (index .Config.Labels "${REHEARSAL_IMAGE_VARIANT_LABEL}")}}`,
+      image,
+    ],
     { timeoutMs: 30_000 },
   );
   if (res.code !== 0) return null;
   const lines = res.stdout.split(/\r?\n/).filter((l) => l.length > 0);
-  if (lines.length !== 2) return null;
+  if (lines.length !== 3) return null;
   try {
     const id: unknown = JSON.parse(lines[0]!);
     const label: unknown = JSON.parse(lines[1]!);
+    const rawVariant: unknown = JSON.parse(lines[2]!);
     if (typeof id !== "string" || id === "" || typeof label !== "string" || label !== expectedCommit) {
       return null;
     }
-    return id;
+    const variant: ControlImageVariant | null =
+      rawVariant === "canonical" || rawVariant === "api-only-fallback" ? rawVariant : null;
+    if (variantPolicy === "canonical" && variant !== "canonical") return null;
+    if (variantPolicy === "any-known" && variant === null) return null;
+    return { id, variant };
   } catch {
     return null;
   }
 }
 
 async function requireImageIdForCommit(image: string, expectedCommit: string): Promise<string> {
-  const id = await inspectImageWithCommitLabel(image, expectedCommit);
-  check(id !== null, `docker image ${image} does not carry expected commit label ${expectedCommit}`);
-  return id;
+  const inspected = await inspectImageWithCommitLabel(image, expectedCommit);
+  check(inspected !== null, `docker image ${image} does not carry expected commit label ${expectedCommit}`);
+  return inspected.id;
+}
+
+async function requireControlImageForCommit(
+  image: string,
+  expectedCommit: string,
+  allowApiOnlyFallback: boolean,
+): Promise<ControlImageBuildReceipt> {
+  const inspected = await inspectImageWithCommitLabel(image, expectedCommit);
+  check(inspected !== null, `docker image ${image} does not carry expected commit label ${expectedCommit}`);
+  check(
+    inspected.variant !== null,
+    `control image ${image} is missing required ${REHEARSAL_IMAGE_VARIANT_LABEL} label (canonical or api-only-fallback); rebuild without CUTOVER_SKIP_BUILD=1`,
+  );
+  if (!allowApiOnlyFallback) {
+    check(
+      inspected.variant === "canonical",
+      `control image ${image} is labeled ${inspected.variant}; acceptance rehearsal requires canonical Control images (set ${REHEARSAL_ALLOW_API_ONLY_FALLBACK_ENV}=1 only for explicit non-acceptance dev runs)`,
+    );
+  }
+  return {
+    tag: image,
+    imageId: inspected.id,
+    commit: expectedCommit,
+    variant: inspected.variant,
+  };
+}
+
+async function buildControlImageForRehearsal(
+  srcDir: string,
+  tag: string,
+  commitLabel: string,
+  tempRoot: string,
+  options: {
+    readonly allowApiOnlyFallback?: boolean;
+  } = {},
+): Promise<ControlImageVariant> {
+  return runControlImageBuildWithGuard({
+    srcDir,
+    tag,
+    commitLabel,
+    tempRoot,
+    allowApiOnlyFallback: options.allowApiOnlyFallback ?? isApiOnlyFallbackOptedIn(),
+    runDocker: runCommand,
+    logStep,
+  });
 }
 
 export async function currentBridgeCommit(): Promise<string> {
   const head = (await runChecked("git", ["rev-parse", "HEAD"], { cwd: REPO_ROOT, timeoutMs: 30_000 })).stdout.trim();
+  check(/^[0-9a-f]{40}$/.test(head), `expected 40-char commit SHA for HEAD, got ${head}`);
+  return head;
+}
+
+export async function assertCleanRehearsalWorktree(): Promise<void> {
   const status = (await runChecked("git", ["status", "--porcelain"], { cwd: REPO_ROOT, timeoutMs: 30_000 })).stdout.trim();
   if (status !== "" && process.env["CUTOVER_ALLOW_DIRTY"] !== "1") {
     throw new Error(`cutover rehearsal requires a clean committed HEAD (or CUTOVER_ALLOW_DIRTY=1 for dev); dirty files:\n${status}`);
   }
-  return head;
+}
+
+export async function resolveImmutableCommit(ref: string): Promise<string> {
+  const sha = (await runChecked("git", ["rev-parse", "--verify", `${ref}^{commit}`], { cwd: REPO_ROOT, timeoutMs: 30_000 })).stdout.trim();
+  check(/^[0-9a-f]{40}$/.test(sha), `expected 40-char commit SHA for ${ref}, got ${sha}`);
+  return sha;
 }
 
 async function exportCommitToDir(commit: string, destDir: string): Promise<void> {
@@ -158,53 +241,22 @@ async function exportCommitToDir(commit: string, destDir: string): Promise<void>
   rmSync(tarPath, { force: true });
 }
 
-async function buildControlImageForRehearsal(srcDir: string, tag: string, commitLabel: string, tempRoot: string): Promise<void> {
-  const direct = await runCommand("docker", ["build", "-f", "docker/control.Dockerfile", "--label", `dev.symmetry.rehearsal.commit=${commitLabel}`, "-t", tag, "."], {
-    cwd: srcDir,
-    timeoutMs: 1_800_000,
-  });
-  if (direct.code === 0) return;
-
-  // Rehearsal-only fallback when the container network cannot reach registry.npmjs.org
-  // for the static portal stage (e.g. TLS proxy/network policy in a local dev Docker VM):
-  // build the exact Elixir/OTP production release + contracts using a temporary Dockerfile
-  // that omits only the browser bundle stage (API rehearsal tests do not serve /portal).
-  const rehearsalDockerfile = join(tempRoot, `control-rehearsal-${tag.replace(/[^a-zA-Z0-9_-]/g, "_")}.Dockerfile`);
-  const raw = readFileSync(join(srcDir, "docker", "control.Dockerfile"), "utf8");
-  const buildStageStart = raw.indexOf("FROM ${ELIXIR_IMAGE} AS build");
-  check(buildStageStart >= 0, `control.Dockerfile in ${srcDir} missing ELIXIR_IMAGE build stage`);
-  const stripped =
-    "# syntax=docker/dockerfile:1\n" +
-    "ARG ELIXIR_IMAGE=elixir:1.20.4-otp-29-slim\n" +
-    "ARG RUNTIME_IMAGE=debian:trixie-slim\n\n" +
-    raw
-      .slice(buildStageStart)
-      .replace(
-        "COPY --from=frontend /workspace/control/priv/static/portal/ ./priv/static/portal/",
-        "RUN mkdir -p ./priv/static/portal",
-      );
-  writeFileSync(rehearsalDockerfile, stripped);
-  logStep(`retrying ${tag} build without browser portal stage (API-only rehearsal image)`);
-  await runChecked("docker", ["build", "-f", rehearsalDockerfile, "--label", `dev.symmetry.rehearsal.commit=${commitLabel}`, "-t", tag, "."], {
-    cwd: srcDir,
-    timeoutMs: 1_800_000,
-  });
-}
-
 export interface RehearsalArtifacts {
   readonly bridgeBin: string;
+  readonly legacyCommit: string;
   readonly bridgeCommit: string;
-  readonly imageIds: {
-    readonly legacyControl: string;
-    readonly legacyDaemon: string;
-    readonly bridgeControl: string;
-    readonly bridgeDaemon: string;
-    readonly candidateControl: string;
-    readonly combinedCandidateControl: string;
+  readonly candidateCommit: string;
+  readonly acceptance: RehearsalAcceptanceAssessment;
+  readonly controlImages: {
+    readonly legacyControl: ControlImageBuildReceipt;
+    readonly bridgeControl: ControlImageBuildReceipt;
+    readonly candidateControl: ControlImageBuildReceipt;
+    readonly combinedCandidateControl: ControlImageBuildReceipt;
   };
+  readonly imageIds: RehearsalImageIds;
 }
 
-async function buildCombinedCandidateSource(bridgeSrcDir: string, combinedDir: string): Promise<void> {
+async function buildCombinedCandidateSource(bridgeSrcDir: string, combinedDir: string, candidateCommit: string): Promise<void> {
   // Build an isolated ephemeral post-merge candidate source tree in $TEMP by starting
   // from the exact bridge Control tree (which owns 0035a+0035b cutover drain/exit routes)
   // and applying the exact `#444` (`4c1f521f`) WriterLock/runs/switches hardening on top
@@ -217,17 +269,17 @@ async function buildCombinedCandidateSource(bridgeSrcDir: string, combinedDir: s
   rmSync(tarFile, { force: true });
 
   // Extract the exact `#444` envelope-format `writer_lock.ex` and `runs.ex` from pinned
-  // `CANDIDATE_COMMIT` (strictly read-only `git show`), then re-insert the single 0035a
+  // `candidateCommit` (strictly read-only `git show`), then re-insert the single 0035a
   // `Cutover.verify_not_draining!()` guard line into `acquire!/4` so the combined candidate
   // has BOTH `#444`'s exact envelope hardening AND `0035a`'s durable drain guard + exit route.
   const wl444 = (
-    await runChecked("git", ["show", `${CANDIDATE_COMMIT}:control/lib/symmetry_control/worktrees/writer_lock.ex`], {
+    await runChecked("git", ["show", `${candidateCommit}:control/lib/symmetry_control/worktrees/writer_lock.ex`], {
       cwd: REPO_ROOT,
       timeoutMs: 30_000,
     })
   ).stdout;
   const runs444 = (
-    await runChecked("git", ["show", `${CANDIDATE_COMMIT}:control/lib/symmetry_control/runs.ex`], {
+    await runChecked("git", ["show", `${candidateCommit}:control/lib/symmetry_control/runs.ex`], {
       cwd: REPO_ROOT,
       timeoutMs: 30_000,
     })
@@ -244,29 +296,40 @@ async function buildCombinedCandidateSource(bridgeSrcDir: string, combinedDir: s
   writeFileSync(join(combinedDir, "control", "lib", "symmetry_control", "runs.ex"), runs444);
 }
 
-export async function ensureBuiltImages(tempRoot: string, skipBuild: boolean): Promise<RehearsalArtifacts> {
+export async function ensureBuiltImages(
+  tempRoot: string,
+  skipBuild: boolean,
+  resolvedCommits?: { readonly legacyCommit: string; readonly bridgeCommit: string; readonly candidateCommit: string },
+): Promise<RehearsalArtifacts> {
   const legacyDir = join(tempRoot, "src-legacy");
   const bridgeDir = join(tempRoot, "src-bridge");
   const candidateDir = join(tempRoot, "src-candidate");
   const combinedDir = join(tempRoot, "src-combined-candidate");
-  const bridgeCommit = await currentBridgeCommit();
+  const legacyCommit = resolvedCommits?.legacyCommit ?? (await resolveImmutableCommit(LEGACY_COMMIT));
+  const bridgeCommit = resolvedCommits?.bridgeCommit ?? (await currentBridgeCommit());
+  const candidateCommit = resolvedCommits?.candidateCommit ?? (await resolveImmutableCommit(CANDIDATE_COMMIT));
   const allowDirty = process.env["CUTOVER_ALLOW_DIRTY"] === "1";
+  const allowApiOnlyFallback = isApiOnlyFallbackOptedIn();
+  const controlVariantPolicy: "canonical" | "any-known" = allowApiOnlyFallback ? "any-known" : "canonical";
   const bridgeControlTag = allowDirty ? BRIDGE_CONTROL_DIRTY_IMAGE : BRIDGE_CONTROL_IMAGE;
   const bridgeDaemonTag = allowDirty ? BRIDGE_DAEMON_DIRTY_IMAGE : BRIDGE_DAEMON_IMAGE;
   const combinedCandidateTag = allowDirty ? COMBINED_CANDIDATE_DIRTY_IMAGE : COMBINED_CANDIDATE_CONTROL_IMAGE;
   const bridgeLabel = allowDirty ? `${bridgeCommit}-dirty-${Date.now()}` : bridgeCommit;
-  const combinedLabel = `${bridgeLabel}+${CANDIDATE_COMMIT}`;
+  const combinedLabel = `${bridgeLabel}+${candidateCommit}`;
 
-  const needLegacyControl = !skipBuild || (await inspectImageWithCommitLabel(LEGACY_CONTROL_IMAGE, LEGACY_COMMIT)) === null;
-  const needLegacyDaemon = !skipBuild || (await inspectImageWithCommitLabel(LEGACY_DAEMON_IMAGE, LEGACY_COMMIT)) === null;
-  const needBridgeControl = allowDirty || !skipBuild || (await inspectImageWithCommitLabel(bridgeControlTag, bridgeLabel)) === null;
+  const needLegacyControl = !skipBuild || (await inspectImageWithCommitLabel(LEGACY_CONTROL_IMAGE, legacyCommit, controlVariantPolicy)) === null;
+  const needLegacyDaemon = !skipBuild || (await inspectImageWithCommitLabel(LEGACY_DAEMON_IMAGE, legacyCommit)) === null;
+  const needBridgeControl =
+    allowDirty || !skipBuild || (await inspectImageWithCommitLabel(bridgeControlTag, bridgeLabel, controlVariantPolicy)) === null;
   const needBridgeDaemon = allowDirty || !skipBuild || (await inspectImageWithCommitLabel(bridgeDaemonTag, bridgeLabel)) === null;
-  const needCandidateControl = !skipBuild || (await inspectImageWithCommitLabel(CANDIDATE_CONTROL_IMAGE, CANDIDATE_COMMIT)) === null;
-  const needCombinedCandidate = allowDirty || !skipBuild || (await inspectImageWithCommitLabel(combinedCandidateTag, combinedLabel)) === null;
+  const needCandidateControl =
+    !skipBuild || (await inspectImageWithCommitLabel(CANDIDATE_CONTROL_IMAGE, candidateCommit, controlVariantPolicy)) === null;
+  const needCombinedCandidate =
+    allowDirty || !skipBuild || (await inspectImageWithCommitLabel(combinedCandidateTag, combinedLabel, controlVariantPolicy)) === null;
 
   if (needLegacyControl || needLegacyDaemon) {
-    logStep(`exporting legacy baseline commit ${LEGACY_COMMIT.slice(0, 12)} into isolated temp dir`);
-    await exportCommitToDir(LEGACY_COMMIT, legacyDir);
+    logStep(`exporting legacy baseline commit ${legacyCommit.slice(0, 12)} into isolated temp dir`);
+    await exportCommitToDir(legacyCommit, legacyDir);
   }
   const bridgeSrcDir = allowDirty ? REPO_ROOT : bridgeDir;
   if (!allowDirty) {
@@ -274,28 +337,28 @@ export async function ensureBuiltImages(tempRoot: string, skipBuild: boolean): P
     await exportCommitToDir(bridgeCommit, bridgeDir);
   }
   if (needCandidateControl) {
-    logStep(`exporting pinned #444 candidate commit ${CANDIDATE_COMMIT.slice(0, 12)} into isolated temp dir (read-only)`);
-    await exportCommitToDir(CANDIDATE_COMMIT, candidateDir);
+    logStep(`exporting pinned #444 candidate commit ${candidateCommit.slice(0, 12)} into isolated temp dir (read-only)`);
+    await exportCommitToDir(candidateCommit, candidateDir);
   }
   if (needCombinedCandidate) {
-    logStep(`composing isolated post-merge candidate (${bridgeCommit.slice(0, 12)} + #444 ${CANDIDATE_COMMIT.slice(0, 12)}) in temp dir`);
-    await buildCombinedCandidateSource(bridgeSrcDir, combinedDir);
+    logStep(`composing isolated post-merge candidate (${bridgeCommit.slice(0, 12)} + #444 ${candidateCommit.slice(0, 12)}) in temp dir`);
+    await buildCombinedCandidateSource(bridgeSrcDir, combinedDir, candidateCommit);
   }
 
   if (needLegacyControl) {
     logStep(`building legacy Control image ${LEGACY_CONTROL_IMAGE}`);
-    await buildControlImageForRehearsal(legacyDir, LEGACY_CONTROL_IMAGE, LEGACY_COMMIT, tempRoot);
+    await buildControlImageForRehearsal(legacyDir, LEGACY_CONTROL_IMAGE, legacyCommit, tempRoot, { allowApiOnlyFallback });
   }
   if (needLegacyDaemon) {
     logStep(`building legacy daemon image ${LEGACY_DAEMON_IMAGE}`);
-    await runChecked("docker", ["build", "-f", "docker/daemon.Dockerfile", "--label", `dev.symmetry.rehearsal.commit=${LEGACY_COMMIT}`, "-t", LEGACY_DAEMON_IMAGE, "."], {
+    await runChecked("docker", ["build", "-f", "docker/daemon.Dockerfile", "--label", `dev.symmetry.rehearsal.commit=${legacyCommit}`, "-t", LEGACY_DAEMON_IMAGE, "."], {
       cwd: legacyDir,
       timeoutMs: 1_200_000,
     });
   }
   if (needBridgeControl) {
     logStep(`building bridge Control image ${bridgeControlTag} from ${allowDirty ? "worktree" : bridgeCommit.slice(0, 12)}`);
-    await buildControlImageForRehearsal(bridgeSrcDir, bridgeControlTag, bridgeLabel, tempRoot);
+    await buildControlImageForRehearsal(bridgeSrcDir, bridgeControlTag, bridgeLabel, tempRoot, { allowApiOnlyFallback });
   }
   if (needBridgeDaemon) {
     logStep(`building bridge daemon image ${bridgeDaemonTag} from ${allowDirty ? "worktree" : bridgeCommit.slice(0, 12)}`);
@@ -306,11 +369,11 @@ export async function ensureBuiltImages(tempRoot: string, skipBuild: boolean): P
   }
   if (needCandidateControl) {
     logStep(`building pinned #444 candidate Control image ${CANDIDATE_CONTROL_IMAGE}`);
-    await buildControlImageForRehearsal(candidateDir, CANDIDATE_CONTROL_IMAGE, CANDIDATE_COMMIT, tempRoot);
+    await buildControlImageForRehearsal(candidateDir, CANDIDATE_CONTROL_IMAGE, candidateCommit, tempRoot, { allowApiOnlyFallback });
   }
   if (needCombinedCandidate) {
     logStep(`building combined post-merge candidate Control image ${combinedCandidateTag}`);
-    await buildControlImageForRehearsal(combinedDir, combinedCandidateTag, combinedLabel, tempRoot);
+    await buildControlImageForRehearsal(combinedDir, combinedCandidateTag, combinedLabel, tempRoot, { allowApiOnlyFallback });
   }
 
   const binDir = join(tempRoot, "bin");
@@ -325,18 +388,25 @@ export async function ensureBuiltImages(tempRoot: string, skipBuild: boolean): P
     timeoutMs: 300_000,
   });
 
-  const imageIds = {
-    legacyControl: await requireImageIdForCommit(LEGACY_CONTROL_IMAGE, LEGACY_COMMIT),
-    legacyDaemon: await requireImageIdForCommit(LEGACY_DAEMON_IMAGE, LEGACY_COMMIT),
-    bridgeControl: await requireImageIdForCommit(bridgeControlTag, bridgeLabel),
-    bridgeDaemon: await requireImageIdForCommit(bridgeDaemonTag, bridgeLabel),
-    candidateControl: await requireImageIdForCommit(CANDIDATE_CONTROL_IMAGE, CANDIDATE_COMMIT),
-    combinedCandidateControl: await requireImageIdForCommit(combinedCandidateTag, combinedLabel),
+  const controlImages = {
+    legacyControl: await requireControlImageForCommit(LEGACY_CONTROL_IMAGE, legacyCommit, allowApiOnlyFallback),
+    bridgeControl: await requireControlImageForCommit(bridgeControlTag, bridgeLabel, allowApiOnlyFallback),
+    candidateControl: await requireControlImageForCommit(CANDIDATE_CONTROL_IMAGE, candidateCommit, allowApiOnlyFallback),
+    combinedCandidateControl: await requireControlImageForCommit(combinedCandidateTag, combinedLabel, allowApiOnlyFallback),
   };
+  const imageIds = {
+    legacyControl: controlImages.legacyControl.imageId,
+    legacyDaemon: await requireImageIdForCommit(LEGACY_DAEMON_IMAGE, legacyCommit),
+    bridgeControl: controlImages.bridgeControl.imageId,
+    bridgeDaemon: await requireImageIdForCommit(bridgeDaemonTag, bridgeLabel),
+    candidateControl: controlImages.candidateControl.imageId,
+    combinedCandidateControl: controlImages.combinedCandidateControl.imageId,
+  };
+  const acceptance = assessRehearsalAcceptance({ dirty: allowDirty, fallbackOptIn: allowApiOnlyFallback, controlImages });
   await runChecked("docker", ["run", "--rm", imageIds.legacyDaemon, "version"], { timeoutMs: 60_000 });
   await runChecked("docker", ["run", "--rm", imageIds.bridgeDaemon, "version"], { timeoutMs: 60_000 });
 
-  return { bridgeBin, bridgeCommit, imageIds };
+  return { bridgeBin, legacyCommit, bridgeCommit, candidateCommit, acceptance, controlImages, imageIds };
 }
 
 export class RehearsalTopology {
@@ -532,13 +602,19 @@ export class RehearsalTopology {
     return res.stdout.trim();
   }
 
-  async cleanup(): Promise<void> {
-    await runCommand(
-      "docker",
-      ["rm", "-f", `${this.project}-d1`, `${this.project}-d2`, `${this.project}-d3`, this.controlContainer, this.mockContainer, this.pgContainer],
-      { timeoutMs: 60_000 },
-    );
-    await runCommand("docker", ["network", "rm", this.netName], { timeoutMs: 30_000 });
+  async cleanup(execDocker: RunDockerCommand = runCommand): Promise<void> {
+    await cleanupRehearsalDockerResources({
+      containers: [
+        `${this.project}-d1`,
+        `${this.project}-d2`,
+        `${this.project}-d3`,
+        this.controlContainer,
+        this.mockContainer,
+        this.pgContainer,
+      ],
+      networkName: this.netName,
+      runDocker: execDocker,
+    });
   }
 
   async daemonExec(
