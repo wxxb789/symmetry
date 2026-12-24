@@ -255,16 +255,16 @@ defmodule SymmetryControl.Runs do
           |> Fence.verify_lease_token!(credential)
           |> Fence.verify_epoch!(attrs)
 
-        if DateTime.after?(Clock.now(), fence.lease.expires_at) do
+        if Fence.lease_live?(fence.lease.expires_at, Clock.now()) do
+          if not is_nil(fence.run.terminal_transition_id), do: Repo.rollback(:terminal_already_settled)
+          apply_progress(fence.run, attrs)
+          {:ok, []}
+        else
           # P1-08: Lease expiry observed in the run lifecycle itself expires pending approvals
           # durably even when zero Phoenix Channels are open.
           approval_events = expire_pending_approvals!(fence.room, fence.run.id)
           if fence.room && approval_events != [], do: StateVersion.bump!(fence.room.id)
           {:lease_expired, fence.room && fence.room.id, approval_events}
-        else
-          authorize_progress!(fence.run, fence.request, fence.lease)
-          apply_progress(fence.run, attrs)
-          {:ok, []}
         end
       end)
 
@@ -283,16 +283,6 @@ defmodule SymmetryControl.Runs do
 
       {:error, reason} ->
         {:error, reason}
-    end
-  end
-
-  defp authorize_progress!(run, request, lease) do
-    cond do
-      not is_nil(run.terminal_transition_id) -> Repo.rollback(:terminal_already_settled)
-      request.current_generation != run.generation -> Repo.rollback(:ownership_lost)
-      lease.claim_id != run.claim_id -> Repo.rollback(:ownership_lost)
-      DateTime.after?(Clock.now(), lease.expires_at) -> Repo.rollback(:lease_expired)
-      true -> :ok
     end
   end
 

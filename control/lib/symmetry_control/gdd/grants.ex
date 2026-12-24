@@ -235,7 +235,7 @@ defmodule SymmetryControl.Gdd.Grants do
         cond do
           run.state not in ["claimed", "running"] or request.disposition != "stage" or
             request.stage not in ["implement", "simplify"] or
-              DateTime.after?(now, fence.lease.expires_at) ->
+              not Fence.lease_live?(fence.lease.expires_at, now) ->
             Repo.rollback(:ownership_lost)
 
           is_binary(run.subject_commit_oid) and run.subject_commit_oid != subject_commit_oid ->

@@ -1,8 +1,10 @@
 # Goal 0038 (M3) — One Lease Predicate and Production Run Fence Semantics
 
-Status: provisional — refine before activation
+Status: ready — M2 expiry boundary and production restart cases bound
 
 **Prerequisite:** [M2](0037-checker-trace-conformance.md) accepted. Align the model to production (D2), not production to the current model. Carry the exact expiry-boundary choice from M2; changing the production expiry contract or adding automatic crash re-admission is out of scope without an explicit amendment.
+
+**Boundary:** `now <= expires_at` is live. Restart drops daemon-local run tokens, not server-side identity or in-flight credentials. Windows Job Object close and orderly POSIX shutdown stop the child tree; abrupt POSIX daemon death does not itself prove tree stop. Even with proven stop, an expired run can remain active on Control without a durable terminal to replay. The bounded TLC liveness check expects a temporal counterexample, not successful automatic recovery.
 
 ## Done when
 

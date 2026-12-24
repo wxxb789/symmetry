@@ -336,7 +336,7 @@ defmodule SymmetryControlWeb.WorkroomChannel do
 
     case Map.get(cache, key) do
       {last_seq, _entry_access, lease_expires_at} ->
-        if DateTime.compare(Clock.now(), lease_expires_at) == :lt do
+        if Fence.lease_live?(lease_expires_at, Clock.now()) do
           cond do
             chunk_seq <= last_seq ->
               {:dropped,

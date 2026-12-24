@@ -91,7 +91,7 @@ and [ADR-0004](../adr/0004-structured-gate-evidence.md). Start a ready goal only
 | [0034e](0034e-quint-snapshot-relay-handoff.md) | Collaboration ledger V: Snapshot Relay host handoff (consent binding, reservation, readback-gated rebind, former-host fencing) | `0034d` accepted | `ready` |
 | [0036 (M1)](0036-structured-formal-gate.md) | Structured formal verdicts on Linux and Windows | M0 | `ready` |
 | [0037 (M2)](0037-checker-trace-conformance.md) | TLC trace replay and injectable test clock | M1 | `ready` |
-| [0038 (M3)](0038-run-fence-production-semantics.md) | Shared lease boundary and production-faithful Run Fence | M2 | `provisional` |
+| [0038 (M3)](0038-run-fence-production-semantics.md) | Shared lease boundary and production-faithful Run Fence | M2 | `ready` |
 | [0039 (M4)](0039-immutable-run-stops.md) | Immutable Control run stop fact and derived pause barrier | M3 | `provisional` |
 | [0040 (M5)](0040-one-wire-stop-proof.md) | Single wire StopProof | M4 and next authorized wire bump | `provisional` |
 | [0041 (M6)](0041-structural-drain-and-outbox-sequence.md) | Default-on drain and monotonic outbox sequence | M4 | `provisional` |

@@ -6,6 +6,7 @@ defmodule SymmetryControlWeb.EnrollmentTest do
   alias SymmetryControl.Accounts.Instance
   alias SymmetryControl.Accounts.User
   alias SymmetryControl.Repo
+  alias SymmetryControl.Runs
   alias SymmetryControl.Settings
   alias SymmetryControl.Workrooms.Notify
 
@@ -159,6 +160,9 @@ defmodule SymmetryControlWeb.EnrollmentTest do
     instance_record = Repo.get!(Instance, instance_id)
     {_recall, raw_recall} = recall_token(user, instance_record)
     live_run = run(instance_record)
+    {:ok, prior_run_credential} = SymmetryControl.Accounts.authenticate_run(live_run.run_id, live_run.run_token)
+    progress = %{claim_id: live_run.claim_id, generation: 1, runtime_epoch: 0, observed_room_seq: 1}
+    assert :ok = Runs.record_progress(live_run.run_id, progress, prior_run_credential)
 
     assert mcp(conn, raw_recall).status == 200
     assert :ok = SymmetryControl.Accounts.revoke_instance(instance_id, user.id)
@@ -179,6 +183,9 @@ defmodule SymmetryControlWeb.EnrollmentTest do
 
     # Old run token cannot be revived either.
     assert {:error, :credential_invalid} = SymmetryControl.Accounts.authenticate_run(live_run.run_id, live_run.run_token)
+
+    assert {:error, :unauthorized} =
+             Runs.record_progress(live_run.run_id, %{progress | observed_room_seq: 2}, prior_run_credential)
   end
 
   test "re-enrollment never extends an already-expired run lease's terminal grace window", %{conn: conn} do

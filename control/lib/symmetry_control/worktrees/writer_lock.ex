@@ -7,7 +7,7 @@ defmodule SymmetryControl.Worktrees.WriterLock do
   clears it, and an active **Agent Switch** keeps the row fenced so a replacement writer
   cannot be admitted early. Every acquire is fenced by the mandatory 6-tuple
   `(run_id, generation, claim_id, runtime_epoch, lease_token, instance)` re-verified under
-  `task -> room -> worktree -> run -> lease -> claim` row locks. Task-scope locking
+  `task -> room -> worktree -> run -> instance -> request -> lease -> claim` row locks. Task-scope locking
   (`lock_scope_for_worktree!/3` / `Command.run(..., lock_worktree_scope: true)`)
   serializes concurrent claim, switch, and pause transitions for a worktree.
 
@@ -293,10 +293,22 @@ defmodule SymmetryControl.Worktrees.WriterLock do
           task = fetch_task(task_id)
           worktree_bin = lock_worktree!(worktree_bin, instance_id)
           run = lock_run!(run_id, instance_id)
-          lease = lock_lease!(run)
-          verify_authority!(run, lease, task, worktree_bin, attrs, claim_id, generation, runtime_epoch, opts)
-          claim = lock_or_create!(instance_id, worktree_bin)
+          if run.state not in @active_run_states, do: Repo.rollback(:run_not_active)
+          if run.access_mode != "writer", do: Repo.rollback(:run_not_writer)
+
+          # Re-enrollment takes the instance before rotating its leases.
           Fence.verify_instance_active!(credential)
+          request = Fence.lock_request!(run.execution_request_id)
+          lease = Fence.lock_lease!(run, :lease_expired)
+
+          %Fence{run: run, request: request, lease: lease}
+          |> Fence.verify_lease_binding!()
+          |> Fence.verify_lease_window!(:live)
+          |> Fence.verify_identity!(attrs)
+          |> Fence.verify_epoch!(attrs)
+
+          verify_worktree_binding!(task, worktree_bin, run, attrs, Keyword.get(opts, :require_task_worktree, false))
+          claim = lock_or_create!(instance_id, worktree_bin)
           owner_fence = fence_for(run, attrs, claim_id, generation, runtime_epoch)
 
           receipt =
@@ -750,6 +762,7 @@ defmodule SymmetryControl.Worktrees.WriterLock do
           select: %{
             id: r.id,
             instance_id: r.instance_id,
+            execution_request_id: r.execution_request_id,
             state: r.state,
             access_mode: r.access_mode,
             harness_session_id: r.harness_session_id,
@@ -767,49 +780,12 @@ defmodule SymmetryControl.Worktrees.WriterLock do
     end
   end
 
-  defp lock_lease!(run) do
-    from(l in "leases",
-      where: l.run_id == type(^run.id, :binary_id),
-      select: %{claim_id: l.claim_id, runtime_epoch: l.runtime_epoch, expires_at: l.expires_at},
-      lock: "FOR UPDATE"
-    )
-    |> Repo.one()
-    |> case do
-      nil -> nil
-      lease -> Map.update!(lease, :claim_id, &UUID.string/1)
-    end
-  end
-
-  defp verify_authority!(run, lease, task, worktree_bin, attrs, claim_id, generation, runtime_epoch, opts) do
+  defp verify_worktree_binding!(task, worktree_bin, run, attrs, require_bound?) do
     attrs_session = non_empty(Params.get(attrs, :owner_session_id))
     run_session = non_empty(run.harness_session_id)
 
     cond do
-      run.state not in @active_run_states ->
-        Repo.rollback(:run_not_active)
-
-      run.access_mode != "writer" ->
-        Repo.rollback(:run_not_writer)
-
-      is_nil(lease) ->
-        Repo.rollback(:lease_expired)
-
-      lease.claim_id != run.claim_id ->
-        Repo.rollback(:worktree_claimed)
-
-      not DateTime.after?(lease.expires_at, Clock.now()) ->
-        Repo.rollback(:lease_expired)
-
-      claim_id != run.claim_id ->
-        Repo.rollback(:ownership_lost)
-
-      generation != run.generation ->
-        Repo.rollback(:ownership_lost)
-
-      runtime_epoch != lease.runtime_epoch ->
-        Repo.rollback(:ownership_lost)
-
-      not task_binding_matches?(task, worktree_bin, run, Keyword.get(opts, :require_task_worktree, false)) ->
+      not task_binding_matches?(task, worktree_bin, run, require_bound?) ->
         Repo.rollback(:worktree_claim_conflict)
 
       not is_nil(run_session) and not is_nil(attrs_session) and run_session != attrs_session ->
@@ -963,6 +939,7 @@ defmodule SymmetryControl.Worktrees.WriterLock do
       run
       | id: UUID.string(run.id),
         instance_id: UUID.string(run.instance_id),
+        execution_request_id: UUID.string(run.execution_request_id),
         claim_id: UUID.string(run.claim_id)
     }
   end

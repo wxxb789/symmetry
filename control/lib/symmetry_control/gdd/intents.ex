@@ -25,6 +25,8 @@ defmodule SymmetryControl.Gdd.Intents do
   alias SymmetryControl.Workrooms.Notify
   alias SymmetryControl.Workrooms.StateVersion
 
+  require Fence
+
   @stages ~w(implement simplify review gates publish)
   # Writer stages execute before their settlement intent is admitted; a pre-drain writer run
   # may still record its completion receipt during drain.
@@ -633,7 +635,7 @@ defmodule SymmetryControl.Gdd.Intents do
               (g.state in ["potentially_issued", "unknown_needs_readback"] or
                  (g.state == "dispatch_admitted" and
                     (is_nil(r.id) or r.state not in ["claimed", "running"] or is_nil(l.run_id) or
-                       l.claim_id != r.claim_id or l.expires_at <= ^now)))
+                       l.claim_id != r.claim_id or not Fence.live_lease_where(l.expires_at, ^now))))
           )
 
         :all ->
@@ -646,7 +648,7 @@ defmodule SymmetryControl.Gdd.Intents do
                  (g.state in ["potentially_issued", "unknown_needs_readback"] or
                     (g.state == "dispatch_admitted" and
                        (is_nil(r.id) or r.state not in ["claimed", "running"] or is_nil(l.run_id) or
-                          l.claim_id != r.claim_id or l.expires_at <= ^now))))
+                          l.claim_id != r.claim_id or not Fence.live_lease_where(l.expires_at, ^now)))))
           )
       end
 
@@ -736,7 +738,7 @@ defmodule SymmetryControl.Gdd.Intents do
 
     run_state_ok? = run.state in ["claimed", "running"] or terminal_replay_ok?
 
-    lease_ok? = terminal_replay_ok? or not DateTime.after?(now, fence.lease.expires_at)
+    lease_ok? = terminal_replay_ok? or Fence.lease_live?(fence.lease.expires_at, now)
 
     if (request.task_id || fence.room.task_id) != task.id or
          not run_state_ok? or
@@ -834,7 +836,7 @@ defmodule SymmetryControl.Gdd.Intents do
           r.id == type(^run_id, :binary_id) and
             r.state in ["claimed", "running"] and
             l.claim_id == r.claim_id and
-            l.expires_at > ^now
+            Fence.live_lease_where(l.expires_at, ^now)
       )
     )
   end
