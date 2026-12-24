@@ -1,6 +1,5 @@
 import { readFileSync, renameSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import * as v from "valibot";
 import { check } from "./assert.ts";
 
 export const REHEARSAL_ALLOW_API_ONLY_FALLBACK_ENV = "CUTOVER_ALLOW_API_ONLY_CONTROL_IMAGE";
@@ -331,19 +330,25 @@ export function formatNonAcceptanceWarning(assessment: RehearsalAcceptanceAssess
   );
 }
 
-const DockerContainerRow = v.object({ Names: v.string() });
-const DockerNetworkRow = v.object({ Name: v.string() });
+function hasDockerName<Field extends "Names" | "Name">(row: unknown, field: Field): row is Record<Field, string> {
+  return typeof row === "object" && row !== null && !Array.isArray(row) &&
+    typeof (row as Record<string, unknown>)[field] === "string";
+}
 
-function dockerListProvesAbsent<T>(
+function dockerListProvesAbsent(
   result: DockerCommandResult,
-  parseRow: (value: unknown) => T,
-  matches: (row: T) => boolean,
+  field: "Names" | "Name",
+  matches: (name: string) => boolean,
 ): boolean {
   if (result.code !== 0) return false;
   try {
-    return result.stdout.split("\n").every((line) => !line.trim() || !matches(parseRow(JSON.parse(line))));
+    return result.stdout.split("\n").every((line) => {
+      if (!line.trim()) return true;
+      const row: unknown = JSON.parse(line);
+      return hasDockerName(row, field) && !matches(row[field]);
+    });
   } catch (error) {
-    if (error instanceof SyntaxError || v.isValiError(error)) return false;
+    if (error instanceof SyntaxError) return false;
     throw error;
   }
 }
@@ -358,8 +363,8 @@ export async function cleanupRehearsalDockerResources(input: {
     const rmRes = await input.runDocker("docker", ["rm", "-f", container], { timeoutMs: 60_000 });
     if (rmRes.code !== 0) {
       const listed = await input.runDocker("docker", ["container", "ls", "-a", "--format", "json"], { timeoutMs: 15_000 });
-      if (!dockerListProvesAbsent(listed, (value) => v.parse(DockerContainerRow, value), ({ Names }) =>
-        Names.split(",").some((entry) => {
+      if (!dockerListProvesAbsent(listed, "Names", (names) =>
+        names.split(",").some((entry) => {
           const name = entry.trim();
           return (name.startsWith("/") ? name.slice(1) : name) === container;
         }),
@@ -372,7 +377,7 @@ export async function cleanupRehearsalDockerResources(input: {
   const netRes = await input.runDocker("docker", ["network", "rm", input.networkName], { timeoutMs: 30_000 });
   if (netRes.code !== 0) {
     const listed = await input.runDocker("docker", ["network", "ls", "--format", "json"], { timeoutMs: 15_000 });
-    if (!dockerListProvesAbsent(listed, (value) => v.parse(DockerNetworkRow, value), ({ Name }) => Name === input.networkName)) {
+    if (!dockerListProvesAbsent(listed, "Name", (name) => name === input.networkName)) {
       const errText = `${netRes.stderr}\n${netRes.stdout}`.trim();
       failures.push(`network rm ${input.networkName} (exit ${String(netRes.code)}): ${errText || "unknown error"}`);
     }

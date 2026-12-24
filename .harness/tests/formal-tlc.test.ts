@@ -179,6 +179,10 @@ test("TLC rejects mixed, unframed, malformed, contradictory, or out-of-order evi
 });
 
 test("TLC negative exits use the documented codes and exact typed error frames", () => {
+  const divZero = frame(2179, 0, "The second argument of \\div is 0.");
+  const invariantEvaluation = frame(2111, 1, `Evaluating invariant DivZ failed.\n${divZero}`);
+  const actionEvaluation = frame(2113, 1, `Evaluating action property ClockEdgeProperty failed.\n${divZero}`);
+  const evalTrace = [companion, states, statsFrame, depthFrame, finished];
   for (const [code, stdout, stderr, kind, messageCode, timedOut] of [
     [null, "", "Killed", "timeout", null, true],
     [3, "", "Terminating due to java.lang.OutOfMemoryError: Java heap space", "oom", null],
@@ -196,8 +200,12 @@ test("TLC negative exits use the documented codes and exact typed error frames",
     [75, runtime, "", "runtime_error", 1000],
     [152, "", "", "runtime_error", null],
     [255, frame(2179, 1, "Division by zero"), "", "runtime_error", 2179],
-    [76, frame(2111, 1, `Invariant evaluation failed:\n${frame(2179, 1, "Division by zero")}`), "", "runtime_error", 2111],
-    [13, frame(2113, 1, "Action property evaluation failed"), "", "runtime_error", 2113],
+    [76, [invariantEvaluation, ...evalTrace].join("\n"), "", "runtime_error", 2111],
+    [77, [actionEvaluation, ...evalTrace].join("\n"), "", "runtime_error", 2113],
+    [13, [actionEvaluation.replace("2179:0", "2179:1"), ...evalTrace].join("\n"), "", "runtime_error", 2113],
+    [76, [invariantEvaluation, states, companion].join("\n"), "", "tlc_output_unparsed", 2111],
+    [76, [frame(2185, 0, divZero), invariantEvaluation, ...evalTrace].join("\n"), "", "tlc_output_unparsed", 2179],
+    [75, [runtime, ...evalTrace].join("\n"), "", "tlc_output_unparsed", 2121],
     [9, frame(2262, 0, "Version"), "", "unknown_exit", null],
     [10, "", "", "unknown_exit", null],
     [14, "", "", "unknown_exit", null],
@@ -210,16 +218,16 @@ test("TLC negative exits use the documented codes and exact typed error frames",
   }
 });
 
-test("Quint wrapper pass requires verifying JSON alongside a clean process exit", () => {
+test("Quint wrapper pass requires verifying JSON and exit zero, not silent stderr", () => {
   const result = { code: 0, stdout: "[ok] No violation found (1565ms).", stderr: "" };
   const evidence = { stage: "verifying", status: "ok", errors: [], invariants: ["Safety"] };
   assert.equal(checkQuintVerifyWrapperStatus({ ...result, stdout: "" }, evidence).ok, true);
+  assert.equal(checkQuintVerifyWrapperStatus({ ...result, stderr: 'ERROR: The process "40944" not found.\r\n' }, evidence).ok, true);
   for (const invalid of [undefined, null, { ...evidence, stage: "compiling" }, { ...evidence, status: "violation" },
     { ...evidence, errors: [{ message: "Failure" }] }, { ...evidence, invariants: "Safety" }]) {
     assert.equal(checkQuintVerifyWrapperStatus(result, invalid).reason, "quint_verify_failed");
   }
   for (const code of [1, 3, 75]) assert.equal(checkQuintVerifyWrapperStatus({ ...result, code }, evidence).reason, "quint_verify_failed");
-  assert.equal(checkQuintVerifyWrapperStatus({ ...result, stderr: "unexpected diagnostic" }, evidence).reason, "quint_verify_failed");
   assert.equal(checkQuintVerifyWrapperStatus({ ...result, timedOut: true }, evidence).reason, "quint_verify_timeout");
 });
 

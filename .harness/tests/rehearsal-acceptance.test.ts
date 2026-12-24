@@ -237,10 +237,6 @@ test("Docker cleanup needs a successful structured listing after any failed remo
           return entry.containers;
         case "network ls --format json":
           return entry.networks;
-        case "network inspect net":
-          return plugin;
-        case "container inspect pg":
-          return { code: 1, stdout: "", stderr: "Error response from daemon: No such container: pg" };
         default:
           assert.fail(`unexpected Docker command: ${args.join(" ")}`);
       }

@@ -113,7 +113,7 @@ const violationRules = new Map<number, {
   [2116, { exit: 13, prefix: "Temporal property ", suffix: " was violated.", depth: 1, atInit: false, traceFrames: [...behaviorFrames, 2264] }],
 ]);
 
-type Frame = { code: number; kind: number; body: string[]; nested: boolean };
+type Frame = { code: number; kind: number; body: string[]; parent: Frame | undefined };
 const marker = "@!@!@";
 const startMarker = `${marker}STARTMSG `;
 const endMarker = `${marker}ENDMSG `;
@@ -137,7 +137,7 @@ function parseTlcToolStream(stdout: string): { frames: Frame[]; malformedDetail:
       const code = colon > 0 ? decimalInteger(payload.slice(0, colon)) : null;
       const kind = colon > 0 ? decimalInteger(payload.slice(colon + 1)) : null;
       if (code !== null && kind !== null && kind <= 4) {
-        stack.push({ code, kind, body: [], nested: stack.length > 0 });
+        stack.push({ code, kind, body: [], parent: stack.at(-1) });
       } else {
         malformedDetail ??= `invalid STARTMSG ${payload}`;
       }
@@ -195,8 +195,8 @@ function violationSymbol(frame: Frame, rule: { prefix: string; suffix: string; a
   return Array.from(symbol).every((char, index) => letter(char) || (index > 0 && char >= "0" && char <= "9")) ? symbol : null;
 }
 
-function isOrdinary({ code, kind, nested }: Frame): boolean {
-  return !nested && ((kind === 0 && infoCodes.has(code)) || (kind === 3 && (code === 2255 || code === 2401)));
+function isOrdinary({ code, kind, parent }: Frame): boolean {
+  return !parent && ((kind === 0 && infoCodes.has(code)) || (kind === 3 && (code === 2255 || code === 2401)));
 }
 
 function isError({ code, kind }: Frame): boolean {
@@ -300,12 +300,12 @@ export function classifyTlcResult(result: TlcProcessInput): TlcVerdict {
   const primary = frames.find((frame) => violationRules.has(frame.code));
   const rule = primary && violationRules.get(primary.code);
   if (primary && rule) {
-    if (primary.kind !== 1 || primary.nested) return frameFailure("mixed_error", primary);
+    if (primary.kind !== 1 || primary.parent) return frameFailure("mixed_error", primary);
     let unexpected: Frame | undefined;
     for (const frame of frames) {
       if (frame === primary || isOrdinary(frame)) continue;
       const kind = traceKinds.get(frame.code);
-      if (kind !== undefined && !frame.nested && kind === frame.kind && rule.traceFrames.includes(frame.code)) continue;
+      if (kind !== undefined && !frame.parent && kind === frame.kind && rule.traceFrames.includes(frame.code)) continue;
       if (kind !== undefined || isError(frame)) return frameFailure("mixed_error", frame);
       unexpected ??= frame;
     }
@@ -330,16 +330,26 @@ export function classifyTlcResult(result: TlcProcessInput): TlcVerdict {
   }
 
   const errors = frames.filter((frame) => !isOrdinary(frame));
-  const oom = errors.find((frame) => !frame.nested && frame.kind === 1 && oomCodes.has(frame.code));
+  const oom = errors.find((frame) => !frame.parent && frame.kind === 1 && oomCodes.has(frame.code));
   if (oom) {
     if (errors.length !== 1) return verdict("mixed_error", "OOM mixed with other TLC frames", oom.code);
     if (unorderedFrames(frames, oom)) return unparsed("out-of-order TLC OOM frame", oom.code);
     return frameFailure("oom", oom);
   }
   const syntax = errors.find((frame) => frame.kind === 1 && syntaxCodes.has(frame.code));
-  const runtime = errors.find((frame) => !frame.nested && frame.kind === 1 && runtimeCodes.has(frame.code));
-  const error = errors.find((frame) => frame.kind !== 1 || (!syntaxCodes.has(frame.code) && !runtimeCodes.has(frame.code)));
+  const runtime = errors.find((frame) => !frame.parent && frame.kind === 1 && runtimeCodes.has(frame.code));
+  const evaluation = runtime?.code === 2111 || runtime?.code === 2113 ? runtime : undefined;
+  const error = errors.find((frame) => {
+    if (evaluation) {
+      if (frame.code === 2179 && frame.parent) {
+        return frame.parent !== evaluation || (frame.kind !== 0 && frame.kind !== 1);
+      }
+      if (!frame.parent && traceKinds.get(frame.code) === frame.kind && behaviorFrames.includes(frame.code)) return false;
+    }
+    return frame.kind !== 1 || (!syntaxCodes.has(frame.code) && !runtimeCodes.has(frame.code));
+  });
   if (error) return frameFailure("tlc_output_unparsed", error);
+  if (evaluation && unorderedFrames(frames, evaluation)) return unparsed("out-of-order TLC evaluation frames", evaluation.code);
   if (syntaxExits.has(code) || syntax) return syntax ? frameFailure("syntax_error", syntax) : verdict("syntax_error", `TLC syntax/config error (exit ${String(code)})`);
   if (runtimeExits.has(code) || runtime) return runtime ? frameFailure("runtime_error", runtime) : verdict("runtime_error", `TLC runtime error (exit ${String(code)})`);
   return unparsed(`TLC exit ${String(code)} without a matching framed verdict`);
@@ -352,7 +362,7 @@ export function matchesExpectedTlcViolation(verdict: TlcVerdict, expected: TlcEx
 
 export function checkQuintVerifyWrapperStatus(result: ProcessStatus, verifyJson: unknown): { ok: boolean; reason: string; detail: string } {
   if (result.timedOut) return { ok: false, reason: "quint_verify_timeout", detail: "quint verify timed out" };
-  if (result.code !== 0 || result.stderr.trim() || !v.is(verifySchema, verifyJson)) {
+  if (result.code !== 0 || !v.is(verifySchema, verifyJson)) {
     return { ok: false, reason: "quint_verify_failed", detail: firstLine(result.stderr || result.stdout) ||
       `quint verify exited ${String(result.code)} without valid verification JSON` };
   }
