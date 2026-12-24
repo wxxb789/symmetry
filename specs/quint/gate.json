@@ -1,6 +1,13 @@
 {
   "safety": "run_fence",
   "witness": "run_fence_witnesses",
+  "release": {
+    "model": "release_seam",
+    "invariants": ["InvPhysicalExclusion", "InvStoppedHasNoControlClaim", "InvExactAck", "InvExactReplay"],
+    "properties": ["EventuallyClearsAcceptedStops", "EventuallyAcknowledgesReadyJournal"],
+    "safetyMutant": {"id": "pre-448-replay", "invariant": "InvExactReplay", "target": "replayAvailable", "replacement": "Mut(requestRoute, factRoute) == requestRoute = factRoute"},
+    "temporalMutant": {"id": "sticky-pause", "property": "EventuallyClearsAcceptedStops", "target": "physicalPause", "replacement": "Mut(target, stops) == target # 0"}
+  },
   "invariants": [
     "InvFenceMatch",
     "InvSupersededNeverMutates",

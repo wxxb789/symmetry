@@ -16,13 +16,22 @@ const TEMPORAL_VIOLATION = 13;
 const UNKNOWN_NAME = 151;
 const nonempty = v.pipe(v.string(), v.nonEmpty());
 const names = v.pipe(v.array(nonempty), v.nonEmpty());
-const mutantSchema = v.object({ id: nonempty, invariant: nonempty, target: nonempty, replacement: nonempty });
+const override = { id: nonempty, target: nonempty, replacement: nonempty };
+const mutantSchema = v.strictObject({ ...override, invariant: nonempty });
+const temporalMutantSchema = v.strictObject({ ...override, property: nonempty });
 const configSchema = v.object({
   safety: nonempty,
   witness: nonempty,
   invariants: names,
   witnesses: names,
   mutants: v.pipe(v.array(mutantSchema), v.nonEmpty()),
+  release: v.object({
+    model: nonempty,
+    invariants: names,
+    properties: names,
+    safetyMutant: mutantSchema,
+    temporalMutant: temporalMutantSchema,
+  }),
 });
 const count = v.pipe(v.number(), v.safeInteger(), v.minValue(0));
 const statsSchema = v.object({ generated: count, distinct: count, diameter: count, initial: count, queue: count });
@@ -81,10 +90,10 @@ async function runTlc(context: HarnessContext, cwd: string, jar: string, check: 
     "-config", "Check.cfg", "-postCondition", "SymmetryPost!WriteStats", "-dumpTrace", "json", traceFile, check.module,
   ], { cwd, timeoutMs: 900_000 });
   expectExit(result, check.expectedExit, `${check.module}/${assertion}`);
-  if (check.expectedExit === INVARIANT_VIOLATION) {
+  if (check.expectedExit === INVARIANT_VIOLATION || check.expectedExit === TEMPORAL_VIOLATION) {
     const trace = await json(traceFile);
     const checked = v.parse(traceSchema, trace);
-    return { detail: `exit 12, counterexample length ${checked.counterexample.state.length}`, trace, traceFile };
+    return { detail: `exit ${check.expectedExit}, counterexample length ${checked.counterexample.state.length}`, trace, traceFile };
   }
   if (check.expectedExit !== 0) return { detail: `exit ${check.expectedExit}` };
   const stats = await evidence(statsFile, statsSchema);
@@ -97,9 +106,12 @@ function extension(cwd: string, name: string, base: string, ...definitions: stri
   return name;
 }
 
-function mutantCheck(cwd: string, spec: string, mutant: v.InferOutput<typeof mutantSchema>): TlcCheck {
+function mutantCheck(cwd: string, spec: string, mutant: v.InferOutput<typeof mutantSchema | typeof temporalMutantSchema>): TlcCheck {
   const module = extension(cwd, `MC_${mutant.id.replaceAll("-", "_")}`, spec, mutant.replacement);
-  return { module, invariant: mutant.invariant, expectedExit: INVARIANT_VIOLATION, override: `CONSTANT ${mutant.target} <- Mut` };
+  const override = `CONSTANT ${mutant.target} <- Mut`;
+  return "property" in mutant
+    ? { module, property: mutant.property, expectedExit: TEMPORAL_VIOLATION, override }
+    : { module, invariant: mutant.invariant, expectedExit: INVARIANT_VIOLATION, override };
 }
 
 export async function runFormal(context: HarnessContext, record: (detail: string) => void): Promise<void> {
@@ -181,6 +193,21 @@ export async function runFormal(context: HarnessContext, record: (detail: string
     record("failing Quint test: exit 1, stage=testing");
 
     for (const invariant of cfg.invariants) await check({ module: cfg.safety, invariant, expectedExit: 0 });
+
+    const release = cfg.release;
+    await compile(SPECS, release.model, "init", "step");
+    for (const invariant of release.invariants) {
+      await check({ module: release.model, invariant, expectedExit: 0, workers: 1 });
+    }
+    for (const property of release.properties) {
+      await check({ module: release.model, property, expectedExit: 0, workers: 1 });
+    }
+    const releaseOutput = output && path.join(output, "release-seam");
+    if (releaseOutput) mkdirSync(releaseOutput, { recursive: true });
+    for (const mutant of [release.safetyMutant, release.temporalMutant]) {
+      const { traceFile } = await check({ ...mutantCheck(cwd, release.model, mutant), workers: 1 });
+      if (releaseOutput && traceFile) copyFileSync(traceFile, path.join(releaseOutput, `${mutant.id}.tlc.json`));
+    }
   } finally {
     rmSync(cwd, { recursive: true, force: true });
   }

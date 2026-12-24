@@ -3,7 +3,7 @@ import type { Check } from "../lib/types.ts";
 
 const checks: Check[] = [{
   id: "formal.run-fence",
-  title: "Run Fence safety, BFS reachability, mutants and producer controls",
+  title: "Run Fence and release seam safety, reachability, liveness and controls",
   group: "formal",
   async run(context) {
     const results: string[] = [];
