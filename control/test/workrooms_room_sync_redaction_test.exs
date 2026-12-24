@@ -92,9 +92,13 @@ defmodule SymmetryControl.Workrooms.RoomSyncRedactionTest do
     assert Enum.map(page["events"], & &1["seq"]) == [3, 4]
     assert page["cut_seq"] == 4
 
-    # No response may regress the reader watermark.
-    stale = Map.put(covering, "room_seq", 3)
-    assert apply_response(recovered, stale) == recovered
+    # No committed response may regress the reader watermark: a real earlier read replayed
+    # after a newer one is ignored, while the newer response keeps the full prefix.
+    publish_events(room, ctx.credential, 1, "after-stale")
+    later = apply_response(recovered, join!(room, ctx.credential, 0, 0))
+    assert later.room_seq == 5
+    assert apply_response(later, snapshot) == later
+    assert event_seqs(later) == [1, 2, 3, 4, 5]
   end
 
   test "joins and deltas keep every sequence including redaction tombstones", ctx do
@@ -297,10 +301,13 @@ defmodule SymmetryControl.Workrooms.RoomSyncRedactionTest do
     refute encoded(catch_up) =~ @secret
     assert tombstone?(catch_up["snapshot"]["recent_events"], target_seq)
 
-    # The current-epoch catch-up is a contiguous delta that carries the tombstone.
+    # The current-epoch catch-up is a contiguous delta that carries the redaction record
+    # naming the tombstoned sequence; the tombstone itself stays in the snapshot window.
     current = join!(room, ctx.credential, target_seq, 1)
     assert current["mode"] == "delta"
     assert Enum.map(current["events"], & &1["seq"]) == [2]
+    assert hd(current["events"])["kind"] == "redaction_applied"
+    assert hd(current["events"])["payload"]["target_seq"] == target_seq
     refute encoded(current) =~ @secret
     assert current["redaction_version"] == 1
 
@@ -379,8 +386,13 @@ defmodule SymmetryControl.Workrooms.RoomSyncRedactionTest do
       assert event_seqs(reader) == Enum.to_list(1..cut)
 
       if stale? do
-        stale = Map.put(delta, "room_seq", max(0, after_seq))
-        assert apply_response(reader, stale) == reader
+        # A real earlier response replayed after a newer one must be ignored.
+        publish_events(room, ctx.credential, 1, "stale-extra")
+        newer = join!(room, ctx.credential, 0, 0)
+        newer_reader = apply_response(reader, newer)
+        assert newer_reader.room_seq == cut + 1
+        assert apply_response(newer_reader, snapshot) == newer_reader
+        assert event_seqs(newer_reader) == Enum.to_list(1..(cut + 1))
       end
     end
   end
