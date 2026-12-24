@@ -1,5 +1,5 @@
-# No update groups: each pull request stays one reviewable bump, and the weekly
-# cadence with a small open-pull-requests ceiling bounds the noise.
+# Keep bumps separate except for packages that must move together. The weekly
+# cadence and open pull request limit bound the noise.
 version: 2
 updates:
   - package-ecosystem: gomod
@@ -17,6 +17,11 @@ updates:
     schedule:
       interval: weekly
     open-pull-requests-limit: 5
+    groups:
+      ui-sdk:
+        patterns:
+          - "@ui-sdk/core"
+          - "@ui-sdk/solid"
   - package-ecosystem: github-actions
     directory: /
     schedule:
