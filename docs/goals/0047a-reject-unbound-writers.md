@@ -1,6 +1,6 @@
 # Goal 0047a — Reject Unbound Writers Before Bind Ships
 
-Status: ready
+Status: completed in [#482](https://github.com/wxxb789/symmetry/pull/482)
 Cycle Budget: 4-8h (max 24h full cycle)
 
 **Prerequisite:** [0039](0039-immutable-run-stops.md) accepted; may run alongside `0046` under D0.
