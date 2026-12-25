@@ -832,16 +832,13 @@ defmodule SymmetryControl.Gdd.TakeoverTest do
   end
 
   test "P-B: new unbound writer requests are refused with binding_required instead of pinning a 0039 pause target", ctx do
-    no_wt_task = task(ctx.project, ctx.alice, %{execution_mode: "gdd", mode_generation: 1})
+    task_id = task(ctx.project, ctx.alice, %{execution_mode: "gdd", mode_generation: 1})
+    room = workroom(ctx.project, %{task_id: task_id})
 
-    no_wt_room = workroom(ctx.project, %{task_id: no_wt_task})
-
-    # Prevention on new Tasks: the unbound writer request is refused with `binding_required`
-    # and creates no run or claim for a later pause to target.
     request_id =
       Admission.insert_request!(%{
-        workroom_id: no_wt_room,
-        task_id: no_wt_task,
+        workroom_id: room,
+        task_id: task_id,
         kind: "gdd_stage",
         stage: "implement",
         disposition: "stage",
@@ -852,87 +849,15 @@ defmodule SymmetryControl.Gdd.TakeoverTest do
       })
 
     assert {:error, :binding_required} =
-             Admission.admit_next(no_wt_room, Credential.instance(ctx.instance, ctx.alice), %{
+             Admission.admit_next(room, Credential.instance(ctx.instance, ctx.alice), %{
                request_id: request_id
              })
 
     assert Repo.one!(
-             from(e in "execution_requests",
-               where: e.id == type(^request_id, :binary_id),
-               select: e.state
-             )
+             from(e in "execution_requests", where: e.id == type(^request_id, :binary_id), select: e.state)
            ) == "pending"
 
-    refute Repo.exists?(
-             from(r in "runs",
-               join: e in "execution_requests",
-               on: e.id == r.execution_request_id,
-               where: e.task_id == type(^no_wt_task, :binary_id)
-             )
-           )
-  end
-
-  test "P-B historical: terminal settlement is not Stop for an existing unbound pause", ctx do
-    no_wt_task = task(ctx.project, ctx.alice, %{execution_mode: "gdd", mode_generation: 1})
-
-    Repo.update_all(
-      from(t in "tasks", where: t.id == type(^no_wt_task, :binary_id)),
-      set: [check_policy_sha256: @policy, active_bundle_revision_id: Ecto.UUID.dump!(ctx.bundle_id)]
-    )
-
-    no_wt_room = workroom(ctx.project, %{task_id: no_wt_task})
-
-    # Historical fail-closed check retained: a pre-cutover unbound writer pause is not
-    # satisfied by terminal settlement and keeps blocking resume.
-    writer =
-      run(ctx.instance, ctx.alice, no_wt_room, %{
-        task_id: no_wt_task,
-        kind: "gdd_stage",
-        disposition: "stage",
-        access_mode: "writer"
-      })
-
-    assert {:ok, %{pausing: true}} =
-             Driver.pause_take_over(no_wt_task, user_credential(ctx.bob), %{
-               expected_driver_revision: 1,
-               expected_mode_generation: 1
-             })
-
-    assert Repo.one!(
-             from(t in "tasks",
-               where: t.id == type(^no_wt_task, :binary_id),
-               select: {t.pausing_until_stop_of_run_id, t.pausing_until_stop_of_launch_id}
-             )
-           ) == {Ecto.UUID.dump!(writer.run_id), nil}
-
-    assert {:ok, {:accepted, _}} =
-             Runs.settle_terminal(
-               writer.run_id,
-               Ecto.UUID.generate(),
-               %{
-                 "claim_id" => writer.claim_id,
-                 "generation" => 1,
-                 "runtime_epoch" => 0,
-                 "state" => "stopped",
-                 "outcome" => %{"exit_code" => 0}
-               },
-               Credential.instance(ctx.instance, ctx.alice)
-             )
-
-    refute Repo.exists?(from(s in "run_stops", where: s.run_id == type(^writer.run_id, :binary_id)))
-
-    assert Repo.one!(
-             from(t in "tasks",
-               where: t.id == type(^no_wt_task, :binary_id),
-               select: {t.pausing_until_stop_of_run_id, t.pausing_until_stop_of_launch_id}
-             )
-           ) == {Ecto.UUID.dump!(writer.run_id), nil}
-
-    assert {:error, :unproven_stop} =
-             Gdd.resume_gdd(no_wt_task, user_credential(ctx.bob), %{
-               expected_driver_revision: 2,
-               expected_mode_generation: 2
-             })
+    refute Repo.exists?(from(r in "runs", where: r.execution_request_id == type(^request_id, :binary_id)))
   end
 
   test "a stopped launch never satisfies a pause bound to its same-run replacement", ctx do

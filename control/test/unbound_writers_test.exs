@@ -15,7 +15,9 @@ defmodule SymmetryControl.UnboundWritersTest do
   alias SymmetryControl.Contracts
   alias SymmetryControl.Gdd
   alias SymmetryControl.Repo
+  alias SymmetryControl.Runs
   alias SymmetryControl.Workrooms.Admission
+  alias SymmetryControl.Workrooms.Driver
   alias SymmetryControl.Worktrees.WriterLock
 
   @policy :binary.copy(<<9>>, 32)
@@ -197,6 +199,60 @@ defmodule SymmetryControl.UnboundWritersTest do
              Admission.admit_next(unbound_room, instance_credential(ctx.instance), %{request_id: readonly_request})
 
     assert readonly["access_mode"] == "readonly"
+  end
+
+  test "P-B historical: terminal settlement is not Stop for an existing unbound pause", ctx do
+    task_id = task(ctx.project, ctx.alice, %{execution_mode: "gdd", mode_generation: 1})
+
+    Repo.update_all(
+      from(t in "tasks", where: t.id == type(^task_id, :binary_id)),
+      set: [check_policy_sha256: @policy, active_bundle_revision_id: Ecto.UUID.dump!(ctx.bundle_id)]
+    )
+
+    room = workroom(ctx.project, %{task_id: task_id})
+
+    writer =
+      run(ctx.instance, ctx.alice, room, %{
+        task_id: task_id,
+        kind: "gdd_stage",
+        disposition: "stage",
+        access_mode: "writer"
+      })
+
+    assert {:ok, %{pausing: true}} =
+             Driver.pause_take_over(task_id, user_credential(ctx.alice), %{
+               expected_driver_revision: 1,
+               expected_mode_generation: 1
+             })
+
+    assert {:ok, {:accepted, _}} =
+             Runs.settle_terminal(
+               writer.run_id,
+               Ecto.UUID.generate(),
+               %{
+                 "claim_id" => writer.claim_id,
+                 "generation" => 1,
+                 "runtime_epoch" => 0,
+                 "state" => "stopped",
+                 "outcome" => %{"exit_code" => 0}
+               },
+               instance_credential(ctx.instance)
+             )
+
+    refute Repo.exists?(from(s in "run_stops", where: s.run_id == type(^writer.run_id, :binary_id)))
+
+    assert Repo.one!(
+             from(t in "tasks",
+               where: t.id == type(^task_id, :binary_id),
+               select: {t.pausing_until_stop_of_run_id, t.pausing_until_stop_of_launch_id}
+             )
+           ) == {Ecto.UUID.dump!(writer.run_id), nil}
+
+    assert {:error, :unproven_stop} =
+             Gdd.resume_gdd(task_id, user_credential(ctx.alice), %{
+               expected_driver_revision: 2,
+               expected_mode_generation: 2
+             })
   end
 
   defp request!(room, task_id, attrs) do
