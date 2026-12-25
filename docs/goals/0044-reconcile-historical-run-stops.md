@@ -3,7 +3,8 @@
 Status: provisional — revalidate before activation
 Cycle Budget: 8-12h (justified: migration, exact replay, and removal of old proof stores must land together; max 24h full cycle)
 
-**Prerequisite:** [0039 (M4)](0039-immutable-run-stops.md) accepted. Follow the
+**Prerequisite:** [0039 (M4)](0039-immutable-run-stops.md) accepted and the
+[D0 freeze](README.md#execution-lifecycle-queue) lifted. Follow the
 [release seam design](../design/architecture-refactor-v2.md#5-protocol-simplification--formal-verification-00320034)
 and [structured evidence policy](../adr/0004-structured-gate-evidence.md).
 

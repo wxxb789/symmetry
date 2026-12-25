@@ -30,8 +30,12 @@ switch I4 and carries no OS `StopProof`.
   Elixir, Go, and Bun/TypeScript validators. Judge structured verdicts and durable state.
 - Must-fail (P-A/P-D fence/replay class): presenting never-started evidence as `WaitStopped` cannot
   seed a switch. `NoLaunchStop` for a started Run or the wrong claim is refused without mutation.
-  The positive verified never-started settlement releases only the matching occupancy; exact
-  replay returns the same acknowledgement and cannot clear a successor or enable a switch.
+  On daemon restart, a journaled `NoLaunchStop` for the verified never-started Run settles once
+  with the current owning instance credential, without the in-memory run token. Withhold delivery
+  in a second case until `Expire` ends the Run beyond lease plus grace: the stop still settles
+  once without reopening the Run. In both cases exact replay returns the same acknowledgement,
+  cannot clear a successor, and cannot enable a switch. Restoring a live-lease requirement for
+  authenticated stop recovery must fail the expiry case.
 - `bun run .harness/check.ts --group contracts --json`, `--group control`, and `--group daemon`
   exit `0` on the common cutover head. Stop on an unapproved bump, missing authority, an invalid
   premise, or 24 hours active in the parent slice; report external wait separately.
