@@ -5,6 +5,12 @@
     "key": "no-durable-key",
     "replay": "consumes-request"
   },
+  "refuse-unbound-writer": {
+    "surface": "control",
+    "operation": "—",
+    "key": "—",
+    "replay": "—"
+  },
   "start-turn": {
     "surface": "daemon",
     "operation": "Runs_startTurn",

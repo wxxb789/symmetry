@@ -532,6 +532,15 @@ func runAdmittedGddStage(ctx context.Context, rt *daemonRuntime, deps automation
 	if workDir == "" && sr.WorktreePath != nil {
 		workDir = *sr.WorktreePath
 	}
+	// D2/D7: Control refuses unbound writer admission, so a writer stage without a worktree
+	// path is not a product-reachable request. If one reaches the daemon anyway (stale row or
+	// hand-built request), fail closed instead of running the writer command in the daemon's
+	// own working directory (probe G-CWD).
+	if (sr.AccessMode == "writer" || sr.Stage == "implement" || sr.Stage == "simplify") &&
+		strings.TrimSpace(workDir) == "" {
+		return fmt.Errorf("gdd writer stage %q has no bound worktree path; refusing to run in the daemon working directory", sr.Stage),
+			gddStageFailed, "", "", 0
+	}
 	subjectOID, _ := sr.SeedPayload["subject_commit_oid"].(string)
 	baseBranch, _ := sr.SeedPayload["base_branch"].(string)
 	if baseBranch == "" {

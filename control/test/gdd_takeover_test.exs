@@ -298,7 +298,14 @@ defmodule SymmetryControl.Gdd.TakeoverTest do
   test "P1-02 & P1-01: resume_gdd fails closed with :missing_bundle when team has no bundle, and propagates custom base_branch across successor stages",
        ctx do
     # Remove all team bundle revisions and task active_bundle_revision_id -> MUST fail with :missing_bundle!
-    no_bundle_task = task(ctx.project, ctx.alice, %{execution_mode: "interactive", mode_generation: 1})
+    no_bundle_task =
+      task(ctx.project, ctx.alice, %{
+        execution_mode: "interactive",
+        mode_generation: 1,
+        host_instance_id: ctx.instance.id,
+        worktree_id: ctx.worktree_id
+      })
+
     _no_bundle_room = workroom(ctx.project, %{task_id: no_bundle_task})
 
     Repo.update_all(
@@ -477,7 +484,14 @@ defmodule SymmetryControl.Gdd.TakeoverTest do
       ])
       |> then(fn {1, _} -> {:ok, :ok} end)
 
-    ado_task = task(ado_proj, ctx.bob, %{execution_mode: "interactive", mode_generation: 0})
+    ado_task =
+      task(ado_proj, ctx.bob, %{
+        execution_mode: "interactive",
+        mode_generation: 0,
+        host_instance_id: ctx.instance.id,
+        worktree_id: ctx.worktree_id
+      })
+
     ado_room = workroom(ado_proj, %{task_id: ado_task})
 
     Repo.update_all(
@@ -817,65 +831,32 @@ defmodule SymmetryControl.Gdd.TakeoverTest do
     assert resumed.mode_generation == 3
   end
 
-  test "no-worktree writer pause retains its target across terminal settlement without a stop fact", ctx do
-    no_wt_task = task(ctx.project, ctx.alice, %{execution_mode: "gdd", mode_generation: 1})
+  test "P-B: new unbound writer requests are refused with binding_required instead of pinning a 0039 pause target", ctx do
+    task_id = task(ctx.project, ctx.alice, %{execution_mode: "gdd", mode_generation: 1})
+    room = workroom(ctx.project, %{task_id: task_id})
 
-    Repo.update_all(
-      from(t in "tasks", where: t.id == type(^no_wt_task, :binary_id)),
-      set: [check_policy_sha256: @policy, active_bundle_revision_id: Ecto.UUID.dump!(ctx.bundle_id)]
-    )
-
-    no_wt_room = workroom(ctx.project, %{task_id: no_wt_task})
-
-    writer =
-      run(ctx.instance, ctx.alice, no_wt_room, %{
-        task_id: no_wt_task,
+    request_id =
+      Admission.insert_request!(%{
+        workroom_id: room,
+        task_id: task_id,
         kind: "gdd_stage",
+        stage: "implement",
         disposition: "stage",
-        access_mode: "writer"
+        access_mode: "writer",
+        target_agent_profile: "codex",
+        cause_event_seq: System.unique_integer([:positive]),
+        epoch_id: 0
       })
 
-    assert {:ok, %{pausing: true}} =
-             Driver.pause_take_over(no_wt_task, user_credential(ctx.bob), %{
-               expected_driver_revision: 1,
-               expected_mode_generation: 1
+    assert {:error, :binding_required} =
+             Admission.admit_next(room, Credential.instance(ctx.instance, ctx.alice), %{
+               request_id: request_id
              })
 
-    assert Repo.one!(
-             from(t in "tasks",
-               where: t.id == type(^no_wt_task, :binary_id),
-               select: {t.pausing_until_stop_of_run_id, t.pausing_until_stop_of_launch_id}
-             )
-           ) == {Ecto.UUID.dump!(writer.run_id), nil}
+    assert Repo.one!(from(e in "execution_requests", where: e.id == type(^request_id, :binary_id), select: e.state)) ==
+             "pending"
 
-    assert {:ok, {:accepted, _}} =
-             Runs.settle_terminal(
-               writer.run_id,
-               Ecto.UUID.generate(),
-               %{
-                 "claim_id" => writer.claim_id,
-                 "generation" => 1,
-                 "runtime_epoch" => 0,
-                 "state" => "stopped",
-                 "outcome" => %{"exit_code" => 0}
-               },
-               Credential.instance(ctx.instance, ctx.alice)
-             )
-
-    refute Repo.exists?(from(s in "run_stops", where: s.run_id == type(^writer.run_id, :binary_id)))
-
-    assert Repo.one!(
-             from(t in "tasks",
-               where: t.id == type(^no_wt_task, :binary_id),
-               select: {t.pausing_until_stop_of_run_id, t.pausing_until_stop_of_launch_id}
-             )
-           ) == {Ecto.UUID.dump!(writer.run_id), nil}
-
-    assert {:error, :unproven_stop} =
-             Gdd.resume_gdd(no_wt_task, user_credential(ctx.bob), %{
-               expected_driver_revision: 2,
-               expected_mode_generation: 2
-             })
+    refute Repo.exists?(from(r in "runs", where: r.execution_request_id == type(^request_id, :binary_id)))
   end
 
   test "a stopped launch never satisfies a pause bound to its same-run replacement", ctx do

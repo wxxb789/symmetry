@@ -107,6 +107,19 @@ defmodule SymmetryControl.Tasks do
     |> Kernel.+(1)
   end
 
+  @doc """
+  True when the Task is bound to a registered physical worktree on a host instance.
+
+  Product paths write both fields together only through an explicit driver-consented
+  `Bind` or a Snapshot Relay rebind; no Bind path exists before `0047b`. Unbound Tasks
+  refuse GDD resume and every writer admission with
+  `binding_required` (D2/D7); read-only work retains its behavior.
+  """
+  @spec bound?(map() | nil) :: boolean()
+  def bound?(%{host_instance_id: host_id, worktree_id: worktree_id}), do: is_binary(host_id) and is_binary(worktree_id)
+
+  def bound?(_other), do: false
+
   defp insert!(origin, attrs) do
     project_id = attrs |> Params.get(:project_id) |> require_uuid!(:project_id)
     title = attrs |> Params.get(:title) |> require_title!()

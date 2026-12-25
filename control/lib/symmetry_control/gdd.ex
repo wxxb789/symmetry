@@ -18,6 +18,7 @@ defmodule SymmetryControl.Gdd do
   alias SymmetryControl.Gdd.Intents
   alias SymmetryControl.Params
   alias SymmetryControl.Repo
+  alias SymmetryControl.Tasks
   alias SymmetryControl.UUID
   alias SymmetryControl.Workrooms.Command
   alias SymmetryControl.Workrooms.EventLog
@@ -154,6 +155,9 @@ defmodule SymmetryControl.Gdd do
 
       pausing_stop_unproven?(task, room) ->
         Repo.rollback(:unproven_stop)
+
+      not Tasks.bound?(task) ->
+        Repo.rollback(:binding_required)
 
       Intents.unresolved?(task.id) ->
         Repo.rollback(:unresolved_intents)

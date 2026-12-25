@@ -817,3 +817,43 @@ func runGitCmd(t *testing.T, dir string, args ...string) {
 		t.Fatalf("git %v: %v\n%s", args, err, out)
 	}
 }
+
+// G-CWD (Goal 0047a/D7): Control refuses unbound writer admission and does not list an
+// unbound writer stage, so a writer stage without a worktree path is not product reachable.
+// A stale or hand-built request must still fail closed before the writer process runs,
+// instead of executing the writer command in the daemon's own working directory.
+func TestUnboundGddWriterStageNeverRunsInDaemonCWD(t *testing.T) {
+	bundleID := "0193ad10-0000-7000-8000-0000000000aa"
+	sr := control.PendingGddStageRequest{
+		ExecutionRequestID: "0193ad10-0000-7000-8000-0000000000ab",
+		TaskID:             "0193ad10-0000-7000-8000-0000000000ac",
+		Kind:               "gdd_stage",
+		Stage:              "implement",
+		AccessMode:         "writer",
+		ModeGeneration:     1,
+		ContractRev:        1,
+		BundleRevisionID:   &bundleID,
+		SeedPayload:        map[string]any{},
+	}
+	deps := automationDeps{
+		runner:       &fakeCmdRunner{},
+		implementCmd: []string{"git", "--version"},
+	}
+
+	err, disposition, actionKey, mech, pid := runAdmittedGddStage(
+		context.Background(),
+		&daemonRuntime{},
+		deps,
+		sr,
+		&control.AdmittedRun{RunID: "0193ad10-0000-7000-8000-0000000000ad"},
+	)
+	if err == nil || !strings.Contains(err.Error(), "has no bound worktree path") {
+		t.Fatalf("G-CWD: unbound writer stage must fail closed before the writer process; got %v", err)
+	}
+	if disposition != gddStageFailed || actionKey != "" || mech != "" || pid != 0 {
+		t.Fatalf(
+			"G-CWD: refusal must not start a writer process tree: disposition=%v actionKey=%q mech=%q pid=%d",
+			disposition, actionKey, mech, pid,
+		)
+	}
+}

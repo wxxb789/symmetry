@@ -7582,6 +7582,7 @@
           "approval_expired",
           "approval_not_found",
           "batch_id_conflict",
+          "binding_required",
           "command_not_found",
           "conflicting_disposition",
           "covered_seq_mismatch",
@@ -7854,6 +7855,12 @@
             ]
           },
           "batch_id_conflict": {
+            "type": "string",
+            "enum": [
+              "never"
+            ]
+          },
+          "binding_required": {
             "type": "string",
             "enum": [
               "never"
@@ -9272,6 +9279,7 @@
           "approval_expired",
           "approval_not_found",
           "batch_id_conflict",
+          "binding_required",
           "command_not_found",
           "conflicting_disposition",
           "covered_seq_mismatch",
