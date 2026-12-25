@@ -41,7 +41,7 @@ check together; do not require that this slice deliver Bind or any other planned
   real unbound outcome and mark bound-only behavior not product-reachable. `0047b` carries the
   product-bound case and must adopt this seam when both land. Planned transitions stay explicitly unverified.
 - Must-fail: remove a route annotation or add a shipped wire row without a route (the dormant
-  `record_progress` identified in P-C2) and the contracts check rejects the mismatch. Claim durable
+  `record_progress` identified in analysis S1-2/F9) and the contracts check rejects the mismatch. Claim durable
   Admit replay (P-E) or Start-after-Publish protection (P-J) as shipped before their fixes and the
   applicable conformance/coverage assertion fails; unreachable SQL fixtures cannot certify either.
 - `bun run .harness/check.ts --group contracts --json` and `--group control --json` exit `0` on the

@@ -14,10 +14,10 @@ physical `local_worktree_id`. Control commits its claim in the admission transac
 writer workdirs from the physical identity, not `display_path` or the daemon's CWD. Retries return
 the same admission; while still admitted, recover an in-memory token by rotating its stored hash.
 Stopping and ending are independent: commit at most one immutable stop for a new Run, and keep
-its local lock until its exact Stop ACK. If no tree started, only verified `NoLaunchStop` can
-release that Run's occupancy; diff publication failure cannot indefinitely suppress Stop. Resolve
-[0040's open NoLaunchStop wire decision](0040-one-wire-stop-proof.md#purpose-and-bounds) before
-activation. NoLaunchStop is not OS stop evidence and cannot seed a switch.
+its local lock until its exact Stop ACK. A daemon releasing a Run that never started uses verified
+`NoLaunchStop`, a separate fenced, replayable transition. It is not OS stop evidence and cannot
+satisfy switch I4; [0040](0040-one-wire-stop-proof.md#purpose-and-bounds) reserves `StopProof` for
+actual `WaitStopped`. Diff publication failure cannot indefinitely suppress Stop.
 
 Remove the stand-alone `POST /instances/{id}/worktree-claims` acquisition, `launch_id`, `receipt_id`,
 `runtime_epoch`, `generation` and redundant incarnation echoes from the mutating wire, plus the
@@ -42,7 +42,7 @@ Keeping either legacy or new identities as simultaneous acquisition authorities 
 - Must-fail (P-D, P-E, P-H, G-ORD and retained P-F): restoring the source reacquire, mutable
   `pending`-only admission, any-409 tolerance, or Admit-before-Reserve fails its scoped probe.
   A busy local lock sends no Admit and creates no Control claim. Re-run the 0049a publish replay
-  control at the bump. Exercise the unknown-claim negative proof and validator controls in 0040.
+  control at the bump. Exercise 0040's unknown-claim, never-started and validator controls.
 - `bun run .harness/check.ts --group contracts --json`, `--group control --json`, and
   `--group daemon --json` exit `0` on the exact common head. On a drained upgrade test, older
   versions receive `protocol_version_mismatch` and current versions progress; verify retained

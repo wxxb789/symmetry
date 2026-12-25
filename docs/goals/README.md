@@ -125,7 +125,7 @@ full cycle; revalidate provisional slices before dispatch. This queue does not s
 | [0048b](0048b-renew-and-expire-runs.md) | Supervisor Renew and Oban grace-expiry settlement | `0048a` | `provisional` |
 | [0048c](0048c-forfeit-lost-instance.md) | Authorized Forfeit of a revoked or lost instance without fake stop proof | `0048b` | `provisional` |
 | [0049a](0049a-replay-turn-start-and-publish.md) | Journaled Start/Publish/Hold with immutable replay | `0048c`, `0041` | `provisional` |
-| [0049b](0049b-writer-occupancy-and-admission.md) + [0040](0040-one-wire-stop-proof.md) | Reserve before replayable Admit; slim fence, one StopProof and one wire bump | `0049a`, `0044`, and cutover authorization | `provisional` |
+| [0049b](0049b-writer-occupancy-and-admission.md) + [0040](0040-one-wire-stop-proof.md) | Reserve before replayable Admit; slim fence, WaitStopped proof and separate NoLaunchStop in one wire bump | `0049a`, `0044`, and cutover authorization | `provisional` |
 | [0049c](0049c-derived-pause-and-drain.md) | Fact-derived pause/drain, history retirement and heartbeat reconciliation | `0049b` + `0040`, `0044` | `provisional` |
 | `0042` replacement (not yet numbered) | Two Runs, one worktree, Reserve before Admit, End/Expire/Forfeit, fallible evidence; prove eventual end and free under fair delivery/reaper/forfeit | `0049c` and revalidation against the shipped protocol tables | `provisional` |
 

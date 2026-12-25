@@ -1,6 +1,6 @@
 # One run per execution incarnation
 
-**Accepted:** 2026-12-25, owner decisions D0–D9 (Orca item 194).
+**Accepted:** 2026-12-25, owner decisions D0–D9 and the NoLaunchStop wire clarification (Orca item 194).
 
 The [protocol analysis](../evidence/symmetry-protocol-analysis-2026-12-25.md#7-owner-decisions)
 found that an Execution Request, its Run, and physical worktree occupancy had no shared lifecycle.
@@ -20,6 +20,11 @@ an otherwise unused multi-launch Run and complicate every fence, stop, and repla
 | D7 | Even before Bind is available, refuse unbound `resume_gdd` and interactive/GDD writer admission with `binding_required`. Keep the fail-closed pause guard for existing unbound work until the derived barrier replaces it. |
 | D8 | Retain colliding historical proofs in an append-only set keyed by `(run_id, launch_id, receipt_id, source)`. Exact authenticated replay can match any member. Neither arrival order nor source type establishes a winner. |
 | D9 | One interactive Run per turn; the daemon sends End after reply settlement. Native session continuity does not reuse Run authority. |
+
+**NoLaunchStop wire clarification (2026-12-25, owner decision e5080):** At the D1 stage-2/D6
+cutover, the four-field `StopProof` is only for actual `WaitStopped`. Verified `NoLaunchStop`
+settles an attempt that never started through a separate fenced, replayable transition. It may
+release matching occupancy, but is not OS stop evidence and cannot satisfy Agent Switch I4.
 
 The [lifecycle design](../design/collaboration-and-context.md#7-formal-state-table--required-property-suite)
 is the approved target, not a claim about the current wire. The [goal queue](../goals/README.md#execution-lifecycle-queue)
