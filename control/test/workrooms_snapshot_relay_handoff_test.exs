@@ -57,6 +57,9 @@ defmodule SymmetryControl.Workrooms.SnapshotRelayHandoffTest do
   end
 
   test "staging binds the candidate, manifest, destination, and expiry on a free source worktree", ctx do
+    host_binding = task_binding(ctx)
+    claims_before = claim_rows(ctx)
+
     assert {:ok, staged} =
              stage(ctx, %{
                candidate_oid: @candidate,
@@ -91,6 +94,10 @@ defmodule SymmetryControl.Workrooms.SnapshotRelayHandoffTest do
     assert {:error, :invalid_manifest_digest} = stage(ctx, %{file_manifest_sha256: "short"})
     assert {:error, :invalid_target_instance} = stage(ctx, %{target_instance_id: "nope"})
     assert transfer_count(ctx) == 1
+    assert task_binding(ctx) == host_binding
+    assert claim_rows(ctx) == claims_before
+    refute WriterLock.reserved?(ctx.inst_a.id, ctx.wt_a)
+    refute WriterLock.reserved?(ctx.inst_b.id, ctx.wt_b)
 
     # Only the bound source instance may stage, and only while its physical claim is free.
     assert {:error, :host_instance_mismatch} = stage(ctx, %{source: ctx.inst_b})
@@ -99,9 +106,14 @@ defmodule SymmetryControl.Workrooms.SnapshotRelayHandoffTest do
     claim(ctx.inst_a, ctx.wt_a, run)
     assert {:error, :worktree_claimed} = stage(ctx)
     assert transfer_count(ctx) == 1
+    assert task_binding(ctx) == host_binding
+    assert length(claim_rows(ctx)) == length(claims_before) + 1
+    refute WriterLock.reserved?(ctx.inst_a.id, ctx.wt_a)
+    refute WriterLock.reserved?(ctx.inst_b.id, ctx.wt_b)
   end
 
   test "consent binds exactly the staged candidate, manifest, destination, and expiry", ctx do
+    host_binding = task_binding(ctx)
     transfer_id = staged_id(ctx)
 
     assert {:error, :relay_candidate_mismatch} =
@@ -126,6 +138,9 @@ defmodule SymmetryControl.Workrooms.SnapshotRelayHandoffTest do
              })
 
     assert transfer_row(transfer_id).state == "staged"
+    assert task_binding(ctx) == host_binding
+    refute WriterLock.reserved?(ctx.inst_a.id, ctx.wt_a)
+    refute WriterLock.reserved?(ctx.inst_b.id, ctx.wt_b)
 
     # The driver seat, not mere membership, authorizes consent.
     assert {:error, :driver_required} =
@@ -161,6 +176,9 @@ defmodule SymmetryControl.Workrooms.SnapshotRelayHandoffTest do
 
     assert replay.replayed == true
     assert replay.state == "consented"
+    assert task_binding(ctx) == host_binding
+    refute WriterLock.reserved?(ctx.inst_a.id, ctx.wt_a)
+    refute WriterLock.reserved?(ctx.inst_b.id, ctx.wt_b)
 
     # Expiry is judged against the frozen clock: exact binding cannot revive a stale consent.
     expired_id = staged_id(ctx)
@@ -176,6 +194,9 @@ defmodule SymmetryControl.Workrooms.SnapshotRelayHandoffTest do
     assert {:ok, expired_readback} = SnapshotRelay.get_transfer(expired_id, instance_credential(ctx.inst_b))
     assert expired_readback["state"] == "expired"
     assert expired_readback["consented"] == false
+    assert task_binding(ctx) == host_binding
+    refute WriterLock.reserved?(ctx.inst_a.id, ctx.wt_a)
+    refute WriterLock.reserved?(ctx.inst_b.id, ctx.wt_b)
   end
 
   test "reservation must precede transfer and records the verified destination worktree", ctx do
@@ -250,25 +271,35 @@ defmodule SymmetryControl.Workrooms.SnapshotRelayHandoffTest do
 
     assert transfer_row(transfer_id).state == "consented"
     assert task_binding(wctx) == {wctx.inst_a.id, wctx.wt_a}
+    refute WriterLock.reserved?(wctx.inst_a.id, wctx.wt_a)
+    refute WriterLock.reserved?(wctx.inst_b.id, wctx.wt_b)
+    assert [claim] = claim_rows(wctx)
+    assert claim.owner_run_id == run.run_id
   end
 
   test "must-fail: changed candidate, manifest, destination, or readback never rebinds the host", ctx do
     transfer_id = reserved_id(ctx)
     host_before = task_binding(ctx)
+    claims_before = claim_rows(ctx)
 
     assert {:error, :relay_candidate_mismatch} = complete(ctx, transfer_id, %{verified_candidate_oid: @other_candidate})
-    assert refused_binding(ctx, transfer_id, host_before)
+    assert refused_binding(ctx, transfer_id, host_before, claims_before)
 
     assert {:error, :relay_candidate_mismatch} =
              complete(ctx, transfer_id, %{verified_manifest_sha256: @other_manifest_sha})
 
-    assert refused_binding(ctx, transfer_id, host_before)
+    assert refused_binding(ctx, transfer_id, host_before, claims_before)
 
     assert {:error, :worktree_not_found} = complete(ctx, transfer_id, %{target_worktree_id: ctx.wt_b_spare})
-    assert refused_binding(ctx, transfer_id, host_before)
+    assert refused_binding(ctx, transfer_id, host_before, claims_before)
 
     assert {:error, :invalid_manifest_digest} = complete(ctx, transfer_id, %{verified_manifest_sha256: nil})
-    assert refused_binding(ctx, transfer_id, host_before)
+    assert refused_binding(ctx, transfer_id, host_before, claims_before)
+
+    # Only the destination instance may complete; the source host is refused even with the
+    # exact candidate and manifest readback.
+    assert {:error, :unauthorized} = complete_as(ctx, transfer_id, ctx.inst_a)
+    assert refused_binding(ctx, transfer_id, host_before, claims_before)
 
     assert {:ok, completed} = complete(ctx, transfer_id)
     assert completed.state == "transferred"
@@ -291,6 +322,8 @@ defmodule SymmetryControl.Workrooms.SnapshotRelayHandoffTest do
     assert {:ok, replay} = complete(ctx, transfer_id)
     assert replay.replayed == true
     assert replay.state == "transferred"
+    refute WriterLock.reserved?(ctx.inst_a.id, ctx.wt_a)
+    refute WriterLock.reserved?(ctx.inst_b.id, ctx.wt_b)
   end
 
   test "expired consent never rebinds the host and reconciles through rollback ordering", ctx do
@@ -300,8 +333,7 @@ defmodule SymmetryControl.Workrooms.SnapshotRelayHandoffTest do
     Clock.put_test_time(DateTime.shift(@t0, second: @ttl_seconds + 1))
 
     assert {:error, :relay_consent_expired} = complete(ctx, transfer_id)
-    assert task_binding(ctx) == host_before
-    assert transfer_row(transfer_id).state == "reserved"
+    assert refused_binding(ctx, transfer_id, host_before, [])
 
     # A reservation never jumps straight to aborted.
     assert {:error, :relay_invalid_state} =
@@ -393,7 +425,7 @@ defmodule SymmetryControl.Workrooms.SnapshotRelayHandoffTest do
   test "generated completion mutations never rebind and only exact destination readback does", ctx do
     check all(
             mutations <-
-              list_of(member_of([:candidate, :manifest, :destination, :missing_manifest]),
+              list_of(member_of([:candidate, :manifest, :destination, :missing_manifest, :foreign_instance]),
                 min_length: 1,
                 max_length: 4
               ),
@@ -404,17 +436,21 @@ defmodule SymmetryControl.Workrooms.SnapshotRelayHandoffTest do
       host_before = task_binding(wctx)
 
       Enum.each(mutations, fn mutation ->
-        {attrs, expected_error} =
+        {attrs, expected_error, instance} =
           case mutation do
-            :candidate -> {%{verified_candidate_oid: @other_candidate}, :relay_candidate_mismatch}
-            :manifest -> {%{verified_manifest_sha256: @other_manifest_sha}, :relay_candidate_mismatch}
-            :destination -> {%{target_worktree_id: wctx.wt_b_spare}, :worktree_not_found}
-            :missing_manifest -> {%{verified_manifest_sha256: nil}, :invalid_manifest_digest}
+            :candidate -> {%{verified_candidate_oid: @other_candidate}, :relay_candidate_mismatch, wctx.inst_b}
+            :manifest -> {%{verified_manifest_sha256: @other_manifest_sha}, :relay_candidate_mismatch, wctx.inst_b}
+            :destination -> {%{target_worktree_id: wctx.wt_b_spare}, :worktree_not_found, wctx.inst_b}
+            :missing_manifest -> {%{verified_manifest_sha256: nil}, :invalid_manifest_digest, wctx.inst_b}
+            :foreign_instance -> {%{}, :unauthorized, wctx.inst_a}
           end
 
-        assert {:error, ^expected_error} = complete(wctx, transfer_id, attrs)
+        assert {:error, ^expected_error} = complete_as(wctx, transfer_id, instance, attrs)
         assert task_binding(wctx) == host_before
         assert transfer_row(transfer_id).state == "reserved"
+        assert WriterLock.reserved?(wctx.inst_a.id, wctx.wt_a)
+        assert WriterLock.reserved?(wctx.inst_b.id, wctx.wt_b)
+        assert claim_rows(wctx) == []
 
         assert {:ok, readback} = SnapshotRelay.get_transfer(transfer_id, instance_credential(wctx.inst_b))
         assert readback["state"] == "reserved"
@@ -450,13 +486,27 @@ defmodule SymmetryControl.Workrooms.SnapshotRelayHandoffTest do
   end
 
   defp claim_rows(ctx) do
-    Repo.all(
-      from(c in "worktree_claims",
-        where: c.worktree_id == type(^ctx.wt_a, :binary_id) or c.worktree_id == type(^ctx.wt_b, :binary_id),
-        order_by: [asc: c.worktree_id],
-        select: {c.instance_id, c.worktree_id, c.owner_run_id, c.fenced_until_stop_of_run_id, c.owner_fence}
-      )
+    from(c in "worktree_claims",
+      where: c.worktree_id == type(^ctx.wt_a, :binary_id) or c.worktree_id == type(^ctx.wt_b, :binary_id),
+      order_by: [asc: c.worktree_id],
+      select: %{
+        instance_id: c.instance_id,
+        worktree_id: c.worktree_id,
+        owner_run_id: c.owner_run_id,
+        fenced_until_stop_of_run_id: c.fenced_until_stop_of_run_id,
+        owner_fence: c.owner_fence
+      }
     )
+    |> Repo.all()
+    |> Enum.map(fn row ->
+      %{
+        row
+        | instance_id: UUID.string(row.instance_id),
+          worktree_id: UUID.string(row.worktree_id),
+          owner_run_id: UUID.string(row.owner_run_id),
+          fenced_until_stop_of_run_id: UUID.string(row.fenced_until_stop_of_run_id)
+      }
+    end)
   end
 
   defp transfer_row(transfer_id) do
@@ -496,11 +546,13 @@ defmodule SymmetryControl.Workrooms.SnapshotRelayHandoffTest do
     Repo.one!(from(t in "worktree_relay_transfers", where: t.task_id == type(^ctx.task, :binary_id), select: count(t.id)))
   end
 
-  defp refused_binding(ctx, transfer_id, host_before) do
+  defp refused_binding(ctx, transfer_id, host_before, claims_before) do
     row = transfer_row(transfer_id)
 
     task_binding(ctx) == host_before and row.state == "reserved" and
-      row.verified_target_worktree_id == ctx.wt_b
+      row.verified_target_worktree_id == ctx.wt_b and
+      WriterLock.reserved?(ctx.inst_a.id, ctx.wt_a) and
+      WriterLock.reserved?(ctx.inst_b.id, ctx.wt_b) and claim_rows(ctx) == claims_before
   end
 
   # ---------------------------------------------------------------------------
@@ -555,13 +607,17 @@ defmodule SymmetryControl.Workrooms.SnapshotRelayHandoffTest do
   end
 
   defp complete(ctx, transfer_id, overrides \\ %{}) do
+    complete_as(ctx, transfer_id, ctx.inst_b, overrides)
+  end
+
+  defp complete_as(ctx, transfer_id, instance, overrides \\ %{}) do
     attrs =
       Map.merge(
         %{verified_candidate_oid: @candidate, verified_manifest_sha256: @manifest_sha, target_worktree_id: ctx.wt_b},
         overrides
       )
 
-    SnapshotRelay.complete_transfer(transfer_id, instance_credential(ctx.inst_b), attrs)
+    SnapshotRelay.complete_transfer(transfer_id, instance_credential(instance), attrs)
   end
 
   defp fresh_world(ctx) do
