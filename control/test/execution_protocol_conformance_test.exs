@@ -372,6 +372,10 @@ defmodule SymmetryControlWeb.ExecutionProtocolConformanceTest do
     assert discover.status == 200, discover.resp_body
     assert [%{"id" => ^intent, "action_key" => ^action, "state" => "pending"}] = json_body(discover)["intents"]
 
+    recoverable = build_conn() |> send_bearer(ctx.token) |> get("/api/v2/gdd/intents/pending")
+    assert recoverable.status == 200, recoverable.resp_body
+    refute Enum.any?(json_body(recoverable)["intents"], &(&1["id"] == intent))
+
     admit = "/api/v2/gdd/intents/#{intent}/admit"
     body = Map.merge(fence(run), %{"schema_version" => "symmetry.v2.gdd_intent_admit", "run_id" => run["run_id"]})
     response = post_as(ctx.token, admit, body)
