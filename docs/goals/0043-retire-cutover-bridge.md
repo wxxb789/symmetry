@@ -2,7 +2,7 @@
 
 Status: provisional — refine before activation
 
-**Prerequisite:** the one-time legacy cutover is complete and independently evidenced. Confirm whether a maintained upgrade rehearsal is still required. If retained, require real Bind and run end from [0047a](0047a-explicit-worktree-binding.md) and [0048c](0048c-forfeit-lost-instance.md). No deployment is authorized by this file.
+**Prerequisite:** the one-time legacy cutover is complete and independently evidenced. Confirm whether a maintained upgrade rehearsal is still required. If retained, require real Bind and run end from [0047b](0047b-explicit-worktree-binding.md) and [0048c](0048c-forfeit-lost-instance.md). No deployment is authorized by this file.
 
 ## Done when
 

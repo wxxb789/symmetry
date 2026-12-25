@@ -15,7 +15,9 @@ writer workdirs from the physical identity, not `display_path` or the daemon's C
 the same admission; while still admitted, recover an in-memory token by rotating its stored hash.
 Stopping and ending are independent: commit at most one immutable stop for a new Run, and keep
 its local lock until its exact Stop ACK. If no tree started, only verified `NoLaunchStop` can
-release that Run's occupancy; diff publication failure cannot indefinitely suppress Stop.
+release that Run's occupancy; diff publication failure cannot indefinitely suppress Stop. Resolve
+[0040's open NoLaunchStop wire decision](0040-one-wire-stop-proof.md#purpose-and-bounds) before
+activation. NoLaunchStop is not OS stop evidence and cannot seed a switch.
 
 Remove the stand-alone `POST /instances/{id}/worktree-claims` acquisition, `launch_id`, `receipt_id`,
 `runtime_epoch`, `generation` and redundant incarnation echoes from the mutating wire, plus the

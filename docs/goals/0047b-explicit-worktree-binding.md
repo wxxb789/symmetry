@@ -1,24 +1,23 @@
-# Goal 0047a — Explicit Worktree Bind and Fail-Closed Writer Admission
+# Goal 0047b — Explicit Driver-Consented Worktree Bind
 
-Status: ready
-Cycle Budget: 8-16h (justified: Bind authority and all unbound writer entry points must be proven together without shipping a portal with no working writer path; max 24h full cycle)
+Status: provisional — revalidate before activation
+Cycle Budget: 8-12h (justified: portal consent, binding CAS and admission-to-Relay proof use the same host authority boundary; max 24h full cycle)
 
-**Prerequisite:** [0039](0039-immutable-run-stops.md) and [0034e](0034e-quint-snapshot-relay-handoff.md) accepted; may run alongside `0046` under D0.
+**Prerequisite:** [0047a](0047a-reject-unbound-writers.md) and [0034e](0034e-quint-snapshot-relay-handoff.md) accepted; may run alongside `0046` under D0.
 **Core Design:** [D2/D7](../adr/0005-control-daemon-execution-lifecycle.md) and [Initial Bind](../design/collaboration-and-context.md#6-consented-human-relay--safe-same-worktree-agent-switching).
 
 ## Purpose and intended advance
 
-Bring a Task from no host to a driver-chosen registered worktree through the portal. Until Bind
-commits, refuse all interactive/GDD writer admission and `resume_gdd` with `binding_required`.
-Existing unbound pause guards stay fail-closed; a terminal does not become stop evidence.
+Bring a Task from no host to a driver-chosen registered worktree through the portal. Keep D7's
+unbound refusals until Bind commits. Existing unbound pause guards stay fail-closed; a terminal
+does not become stop evidence.
 
 ## Material scope and non-goals
 
 Use current credential/driver CAS boundaries; Bind is initial-only, Snapshot Relay is the only
-rebind. Supply the typed operation and error without a protocol version bump or removing existing
-daemon fields. No occupancy ordering, relaunch, renewal or terminal redesign. Bind-only would leave
-unbound writer paths open; a standalone refusal would leave the portal unable to start writers.
-Deliver both in one independently usable slice.
+rebind. Supply the typed operation without a protocol version bump or removing existing daemon
+fields. No occupancy ordering, relaunch, renewal or terminal redesign. The standalone D7 guard
+already removes the unsafe unbound paths; this slice proves an authorized product writer path.
 
 ## Done when
 
@@ -28,11 +27,10 @@ Deliver both in one independently usable slice.
   cannot alter the binding. Exercise the existing Relay path from that bound Task, with former-host
   writer fencing. Run an applicable admitted writer case for each of `0034a`–`0034c`'s collaboration
   invariants (freshness/steer, I2, room sync/redaction); no synthetic multi-turn product claim.
-- Must-fail (G-E2E, G-CWD, P-N, P-B): a fresh unbound task returns `binding_required` at interactive
-  Admit, GDD writer Admit and `resume_gdd`; no Run, claim, local lock or writer process is created.
-  Unbound GDD work is not offered as a runnable writer stage. Mutating any one guard re-exposes its
-  probe. Flip/rename the `gdd_takeover_test.exs` pin of the 0039 defect to assert prevention on new
-  tasks; keep separate coverage that existing unbound pauses do not accept a terminal as Stop.
+- Must-fail (P-N, G-CWD, G-E2E): bypass driver consent or bind the first polling instance and
+  the authorization and unchanged-binding assertions fail. Removing the product Bind leaves
+  the positive admission case at `binding_required`; bypassing admission with a SQL fixture is
+  not a pass. Re-run the 0047a unbound guard probes unchanged.
 - `bun run .harness/check.ts --group control --json`, `--group contracts --json`,
   `--group frontend --json`, `--group storybook --json`, and `--group daemon --json` are green on the final head. Record
   actual browser interaction and the production admission/refusal path. If `0046` is present,

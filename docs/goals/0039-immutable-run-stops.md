@@ -13,11 +13,12 @@ Status: completed in [#472](https://github.com/wxxb789/symmetry/pull/472)
 ## Known defects retained by M4 (2026-12-25)
 
 - A second launch under the same live Run can claim and release with a new `launch_id` (P-A/P-G).
-  This is operator-CLI/SQL-bound behavior, not a guarantee; [0047b](0047b-one-launch-per-run.md) removes it.
+  This is operator-CLI/SQL-bound behavior, not a guarantee; [0047c](0047c-one-launch-per-run.md) removes it.
 - The old unbound pause guard leaves resume permanently blocked even after terminal settlement
-  (P-B). The test in `gdd_takeover_test.exs` pins this defect, not desired semantics. [0047a](0047a-explicit-worktree-binding.md)
-  renames/replaces the pinned contract so new tasks exercise explicit Bind and `binding_required`
-  before writer admission (D2/D7), while existing unbound pauses still fail closed. D4 replaces the old guard.
+  (P-B). The test in `gdd_takeover_test.exs` pins this defect, not desired semantics. [0047a](0047a-reject-unbound-writers.md)
+  flips and renames it to prove `binding_required` prevents a new wedge, while existing unbound
+  pauses still fail closed. [0047b](0047b-explicit-worktree-binding.md) adds explicit Bind. D4
+  replaces the old guard.
 - The lost-ACK/successor-launch control drives Control directly: normal daemon acquire refuses B
   until A's ACK clears the local lock (G-B3). Switch-import lock deletion was not probed. The test
   is not evidence of a normal daemon path. See the [probe inventory](../evidence/symmetry-protocol-analysis-2026-12-25.md#appendix-a-probes-all-executed-all-pass-on-the-evidence-revision).

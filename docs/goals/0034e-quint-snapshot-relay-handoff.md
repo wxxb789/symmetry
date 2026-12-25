@@ -6,7 +6,7 @@ Status: completed in [#479](https://github.com/wxxb789/symmetry/pull/479)
 
 The writer cases use SQL-bound Task fixtures (`GraphFixtures.task`), not a product Bind flow.
 Do not extend this work during the [D0 freeze](README.md#execution-lifecycle-queue). Real Bind →
-writer admission → Relay coverage belongs to [0047a](0047a-explicit-worktree-binding.md).
+writer admission → Relay coverage belongs to [0047b](0047b-explicit-worktree-binding.md).
 
 ## Done when
 

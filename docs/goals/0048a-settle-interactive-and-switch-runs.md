@@ -3,7 +3,7 @@
 Status: provisional — revalidate before activation
 Cycle Budget: 8-12h (justified: Run/Request settlement and switch stop transaction must agree across daemon recovery and Control; max 24h full cycle)
 
-**Prerequisite:** [0046](0046-written-protocol-and-conformance.md) and [0047b](0047b-one-launch-per-run.md) accepted, with the merged Bind conformance case.
+**Prerequisite:** [0046](0046-written-protocol-and-conformance.md) and [0047c](0047c-one-launch-per-run.md) accepted, with the merged Bind conformance case.
 **Core Design:** [D3/D9](../adr/0005-control-daemon-execution-lifecycle.md) and `contracts/protocol.md` Run, Request and switch transitions.
 
 ## Purpose and scope

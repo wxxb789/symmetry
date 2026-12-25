@@ -1,9 +1,9 @@
-# Goal 0047b — One Launch Per Run on the Existing Wire
+# Goal 0047c — One Launch Per Run on the Existing Wire
 
 Status: provisional — revalidate before activation
 Cycle Budget: 4-8h (max 24h full cycle)
 
-**Prerequisite:** [0047a](0047a-explicit-worktree-binding.md) and [0039](0039-immutable-run-stops.md) accepted; D0 permits this `0047` slice before `0046` lands.
+**Prerequisite:** [0047b](0047b-explicit-worktree-binding.md) and [0039](0039-immutable-run-stops.md) accepted; D0 permits this `0047` slice before `0046` lands.
 **Core Design:** [D1 stage 1](../adr/0005-control-daemon-execution-lifecycle.md).
 
 ## Purpose and scope

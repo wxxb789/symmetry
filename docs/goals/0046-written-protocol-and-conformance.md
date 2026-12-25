@@ -38,7 +38,7 @@ check together; do not require that this slice deliver Bind or any other planned
 - One PostgreSQL 18 ExUnit conformance suite walks the shipped execution transition rows through
   public seams and checks outcomes and durable state. Shipped writer paths must enter via the actual
   binding/admission path when available, never SQL-created bindings; until Bind ships, witness the
-  real unbound outcome and mark bound-only behavior not product-reachable. `0047a` carries the
+  real unbound outcome and mark bound-only behavior not product-reachable. `0047b` carries the
   product-bound case and must adopt this seam when both land. Planned transitions stay explicitly unverified.
 - Must-fail: remove a route annotation or add a shipped wire row without a route (the dormant
   `record_progress` identified in P-C2) and the contracts check rejects the mismatch. Claim durable

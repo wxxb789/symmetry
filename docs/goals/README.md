@@ -91,7 +91,7 @@ and [ADR-0004](../adr/0004-structured-gate-evidence.md). Start a ready goal only
 | [0034b](0034b-quint-epoch-budgets-and-termination-bound.md) | Collaboration ledger II: human and zero-hop automation epochs, explicit Thread targeting, `wake` XOR `steer` per initial target, and the hop-budget termination bound (I2) | `0034a` accepted | Completed in #476 |
 | [0034c](0034c-quint-room-sync-and-redaction-non-leakage.md) | Collaboration ledger III: contiguous room sync with Sequence Tombstones and redaction non-leakage across every Control response | `0034b` accepted | Completed in #477 |
 | [0034d](0034d-quint-driver-seat-and-gdd-stage-intents.md) | Driver CAS and single-effect GDD intents; writer cases are SQL-bound | `0034c` accepted | Completed in #478 |
-| [0034e](0034e-quint-snapshot-relay-handoff.md) | Snapshot Relay handoff on SQL-bound tasks; real Bind coverage follows in `0047a` | `0034d` accepted | Completed in #479; no extension during D0 freeze |
+| [0034e](0034e-quint-snapshot-relay-handoff.md) | Snapshot Relay handoff on SQL-bound tasks; real Bind coverage follows in `0047b` | `0034d` accepted | Completed in #479; no extension during D0 freeze |
 | [0036 (M1)](0036-structured-formal-gate.md) | Structured formal verdicts on Linux and Windows | M0 | Completed in #467 |
 | [0037 (M2)](0037-checker-trace-conformance.md) | TLC trace replay and injectable test clock | M1 | Completed in #470 |
 | [0038 (M3)](0038-run-fence-production-semantics.md) | Shared lease boundary and production-faithful Run Fence | M2 | Completed in #471 |
@@ -99,7 +99,7 @@ and [ADR-0004](../adr/0004-structured-gate-evidence.md). Start a ready goal only
 | [0040 (M5)](0040-one-wire-stop-proof.md) | One four-field StopProof, on the `0049b` head | `0049b` prerequisites and same authorized wire bump | `provisional` |
 | [0041 (M6)](0041-structural-drain-and-outbox-sequence.md) | Monotonic daemon outbox sequence and forward-only replay | M4 | Completed in #474 |
 | [0042 (M7)](0042-release-seam-model.md) | Bounded historical release, replay, and ACK liveness model; not the wire contract | M3, M4, M6 | Completed in #475; frozen for extension |
-| [0043 (M8)](0043-retire-cutover-bridge.md) | Retire one-time bridge/WAL parser; retained rehearsal uses real lifecycle paths | Evidenced legacy cutover completion; if retained, `0047a` and `0048c` | `provisional` |
+| [0043 (M8)](0043-retire-cutover-bridge.md) | Retire one-time bridge/WAL parser; retained rehearsal uses real lifecycle paths | Evidenced legacy cutover completion; if retained, `0047b` and `0048c` | `provisional` |
 | [0044](0044-reconcile-historical-run-stops.md) | D8 append-only stop evidence set and retirement of old proof stores | M4 and lifted D0 freeze | `provisional` |
 | [0045](0045-default-deny-drain-with-operator-recovery.md) | Default-deny Control drain with authenticated recovery | M6, `0048c`, and approved drain exception inventory | `provisional` |
 
@@ -110,7 +110,7 @@ or new Run/claim work (`0040`, `0044`, extensions to `0042` or `0034e` included)
 track can run in parallel with `0046`; a completed goal is not reopened. See [ADR-0005](../adr/0005-control-daemon-execution-lifecycle.md)
 and the [analysis and probe evidence](../evidence/symmetry-protocol-analysis-2026-12-25.md).
 
-Order: `0046` ∥ (`0047a` → `0047b`), then `0048a` → `0048b` → `0048c`, then
+Order: `0046` ∥ (`0047a` → `0047b` → `0047c`), then `0048a` → `0048b` → `0048c`, then
 `0049a` → (`0049b` + `0040`, one cutover) → `0049c`, then the `0042` replacement model.
 `0044` can run after the freeze and must land before `0049b`. Every new slice has a maximum 24h
 full cycle; revalidate provisional slices before dispatch. This queue does not start any delivery.
@@ -118,9 +118,10 @@ full cycle; revalidate provisional slices before dispatch. This queue does not s
 | Goal | One-line scope | Prerequisite | Status |
 | --- | --- | --- | --- |
 | [0046](0046-written-protocol-and-conformance.md) | Written protocol, TypeSpec transition/key coverage and executable conformance | `0039`, `0041` | `ready` |
-| [0047a](0047a-explicit-worktree-binding.md) | Driver Bind, `binding_required` and new-task pause regression | `0039`, `0034e`; parallel with `0046` | `ready` |
-| [0047b](0047b-one-launch-per-run.md) | Reject same-Run reacquisition and remove legacy launch/claim/release CLI | `0047a`, `0039` | `provisional` |
-| [0048a](0048a-settle-interactive-and-switch-runs.md) | Durable interactive End and atomic switch-source Stop/End; terminal request states | `0046`, `0047b`, and Bind conformance | `provisional` |
+| [0047a](0047a-reject-unbound-writers.md) | D7 interim `binding_required` and new-task pause regression | `0039`; parallel with `0046` | `ready` |
+| [0047b](0047b-explicit-worktree-binding.md) | Driver-consented Bind and real admitted writer/Relay coverage | `0047a`, `0034e` | `provisional` |
+| [0047c](0047c-one-launch-per-run.md) | Reject same-Run reacquisition and remove legacy launch/claim/release CLI | `0047b`, `0039` | `provisional` |
+| [0048a](0048a-settle-interactive-and-switch-runs.md) | Durable interactive End and atomic switch-source Stop/End; terminal request states | `0046`, `0047c`, and Bind conformance | `provisional` |
 | [0048b](0048b-renew-and-expire-runs.md) | Supervisor Renew and Oban grace-expiry settlement | `0048a` | `provisional` |
 | [0048c](0048c-forfeit-lost-instance.md) | Authorized Forfeit of a revoked or lost instance without fake stop proof | `0048b` | `provisional` |
 | [0049a](0049a-replay-turn-start-and-publish.md) | Journaled Start/Publish/Hold with immutable replay | `0048c`, `0041` | `provisional` |
