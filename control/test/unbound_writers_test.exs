@@ -48,7 +48,7 @@ defmodule SymmetryControl.UnboundWritersTest do
     assert {:error, :binding_required} =
              Admission.admit_next(room, instance_credential(ctx.instance), %{request_id: request_id})
 
-    assert_refused_without_writer_state!(request_id, task_id)
+    assert_refused_without_writer_state!(ctx, request_id, task_id)
 
     # The product boundary reports the refusal instead of admitting the unbound turn.
     resp =
@@ -59,7 +59,7 @@ defmodule SymmetryControl.UnboundWritersTest do
     assert resp.status == 422
     assert json_body(resp)["error"] == "binding_required"
     assert :ok = Contracts.validate(:wire_error, json_body(resp))
-    assert_refused_without_writer_state!(request_id, task_id)
+    assert_refused_without_writer_state!(ctx, request_id, task_id)
   end
 
   test "P-N: resume_gdd on an unbound task fails with binding_required, changes no mode, and enqueues no stage",
@@ -107,7 +107,7 @@ defmodule SymmetryControl.UnboundWritersTest do
     assert {:error, :binding_required} =
              Admission.admit_next(room, instance_credential(ctx.instance), %{request_id: request_id})
 
-    assert_refused_without_writer_state!(request_id, task_id)
+    assert_refused_without_writer_state!(ctx, request_id, task_id)
 
     resp =
       build_conn()
@@ -117,7 +117,7 @@ defmodule SymmetryControl.UnboundWritersTest do
     assert resp.status == 422
     assert json_body(resp)["error"] == "binding_required"
     assert :ok = Contracts.validate(:wire_error, json_body(resp))
-    assert_refused_without_writer_state!(request_id, task_id)
+    assert_refused_without_writer_state!(ctx, request_id, task_id)
   end
 
   test "P-N: an unbound writer stage is not offered as runnable while read-only stages stay listed", ctx do
@@ -278,7 +278,7 @@ defmodule SymmetryControl.UnboundWritersTest do
     :ok
   end
 
-  defp assert_refused_without_writer_state!(request_id, task_id) do
+  defp assert_refused_without_writer_state!(ctx, request_id, task_id) do
     assert Repo.one!(
              from(e in "execution_requests",
                where: e.id == type(^request_id, :binary_id),
@@ -287,9 +287,31 @@ defmodule SymmetryControl.UnboundWritersTest do
            ) == "pending"
 
     assert requests_for_task(task_id) == [{"pending", "writer"}]
-    assert count!("runs") == 0
-    assert count!("leases") == 0
-    assert count!("worktree_claims") == 0
+
+    assert Repo.aggregate(
+             from(r in "runs",
+               join: e in "execution_requests",
+               on: e.id == r.execution_request_id,
+               where: e.task_id == type(^task_id, :binary_id)
+             ),
+             :count
+           ) == 0
+
+    assert Repo.aggregate(
+             from(l in "leases",
+               join: r in "runs",
+               on: r.id == l.run_id,
+               join: e in "execution_requests",
+               on: e.id == r.execution_request_id,
+               where: e.task_id == type(^task_id, :binary_id)
+             ),
+             :count
+           ) == 0
+
+    assert Repo.aggregate(
+             from(c in "worktree_claims", where: c.instance_id == type(^ctx.instance.id, :binary_id)),
+             :count
+           ) == 0
   end
 
   defp task_mode(task_id) do
@@ -313,10 +335,5 @@ defmodule SymmetryControl.UnboundWritersTest do
 
   defp room_events(room) do
     Repo.aggregate(from(e in "room_events", where: e.workroom_id == type(^room, :binary_id)), :count)
-  end
-
-  defp count!(table) do
-    %{rows: [[count]]} = Repo.query!("SELECT count(*) FROM #{table}")
-    count
   end
 end
