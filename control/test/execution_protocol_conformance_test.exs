@@ -52,7 +52,7 @@ defmodule SymmetryControlWeb.ExecutionProtocolConformanceTest do
         assert_error(response, 404, "no_runnable_request")
 
       "durable" ->
-        assert response.status == 200, "P-E durable Admit replay: #{response.resp_body}"
+        assert {response.status, json_body(response)["error"]} == {200, nil}
         receipt = json_body(response)
         assert {receipt["run_id"], receipt["claim_id"]} == {run["run_id"], run["claim_id"]}
     end
@@ -96,7 +96,7 @@ defmodule SymmetryControlWeb.ExecutionProtocolConformanceTest do
         assert_error(post_as(ctx.token, run_path(run, "room-messages"), body), 409, "stale_room_seq")
 
       "never-reopens" ->
-        assert is_nil(run_state(run["run_id"]).active_turn), "P-J Start-after-Publish protection: closed turn reopened"
+        assert run_state(run["run_id"]).active_turn == nil
     end
 
     assert event_sequences(run["run_id"], "message") == [seq]
