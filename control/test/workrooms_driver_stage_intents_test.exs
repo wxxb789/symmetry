@@ -566,6 +566,10 @@ defmodule SymmetryControl.Workrooms.DriverStageIntentsTest do
     assert stop_rows(run_one.run_id) == stops
   end
 
+  # ---------------------------------------------------------------------------
+  # Read models
+  # ---------------------------------------------------------------------------
+
   defp driver_state(ctx) do
     from(t in "tasks",
       where: t.id == type(^ctx.task, :binary_id),
@@ -621,12 +625,13 @@ defmodule SymmetryControl.Workrooms.DriverStageIntentsTest do
     )
   end
 
+  # ---------------------------------------------------------------------------
+  # Fixtures
+  # ---------------------------------------------------------------------------
+
   defp intent_attrs(ctx, stage, subject) do
     %{
       task_id: ctx.task,
-      # ---------------------------------------------------------------------------
-      # Read models
-      # ---------------------------------------------------------------------------
       mode_generation: 1,
       stage: stage,
       subject_commit_oid: subject,
@@ -682,9 +687,6 @@ defmodule SymmetryControl.Workrooms.DriverStageIntentsTest do
       set: [subject_commit_oid: subject, bundle_revision_id: Ecto.UUID.dump!(bundle_id)]
     )
 
-    # ---------------------------------------------------------------------------
-    # Fixtures
-    # ---------------------------------------------------------------------------
     fx
   end
 
