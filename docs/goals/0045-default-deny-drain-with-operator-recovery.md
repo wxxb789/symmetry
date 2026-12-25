@@ -3,7 +3,8 @@
 Status: provisional — revalidate before activation
 Cycle Budget: 8-16h (justified: the mutation boundary and authenticated recovery must land together; max 24h full cycle)
 
-**Prerequisite:** [0041](0041-structural-drain-and-outbox-sequence.md) accepted; agree on which
+**Prerequisite:** [0041](0041-structural-drain-and-outbox-sequence.md) and the complete run-end goal
+[0048c](0048c-forfeit-lost-instance.md) accepted (P-C/P-K: zombie runs otherwise strand drain); agree on which
 generated operations really mutate durable state and on the minimum drain exceptions before activation.
 **Core Design:** [Zero-Secret Authentication](../design/architecture-and-auth.md#3-zero-secret-microsoft-entra-id-authentication--credential-classes)
 and the [drain runbook](../runbooks/deployment.md#step-4--upgrade-control-to-the-envelope-format-release-and-exit-drain).

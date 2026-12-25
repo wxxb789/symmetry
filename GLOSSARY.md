@@ -35,19 +35,19 @@ The ordered, durable collaboration stream bound to a **Task** (or standalone roo
 _Avoid_: Chat room, thread channel
 
 **Execution Request**:
-A durable, independently retryable unit of work queued against a **Task** or **Workroom** that may spawn one or more fenced **Runs**.
+A durable unit of work queued against a **Task** or **Workroom**. A failed or expired **Run** does not automatically requeue its request.
 _Avoid_: Job, command request
 
 **Run**:
-One concrete execution attempt of an **Execution Request** on a specific **Instance**, governed by a **Run Fence** and a lease.
+One admitted execution attempt of an **Execution Request** on one **Instance**, with at most one supervised process-tree incarnation. A Run may end without starting; a new attempt always has a new Run. An interactive Run covers one turn, not the native session. See [owner decisions D1 and D9 (2026-12-25)](docs/adr/0005-control-daemon-execution-lifecycle.md).
 _Avoid_: Process, invocation, session
 
 **Run Fence**:
-The mandatory 6-tuple authority token `(run_id, generation, claim_id, runtime_epoch, lease_token, instance_id)` verified by `SymmetryControl.Execution.Fence` under PostgreSQL row locks before any run state mutation settles; `instance_id` is the owning **Instance** proven by the presented credential.
+The authority check that binds a mutation to the current **Run**, its incarnation, its lease, and its credential-proven **Instance**.
 _Avoid_: Lease check, run lock, fence token
 
 **Writer Lock**:
-The single-writer physical claim on `(instance_id, worktree_id)` held by at most one `:writer` **Run** and released only upon same-owner **Stop Proof** or verified continuation by that exact owner.
+The exclusive right of an admitted writer **Run** to mutate a physical **Worktree**. Reply, Run end, and lease expiry do not release it; release requires an immutable stop fact for that Run.
 _Avoid_: File lock, checkout lock, worktree claim
 
 **Stop Proof**:
@@ -73,8 +73,8 @@ An immutable, content-addressed revision of team-approved skills, rules, and MCP
 _Avoid_: Config bundle, dotfiles sync
 
 **Supervised Run**:
-One OS process-tree execution managed by the daemon's single lifecycle module, enforcing **Writer Lock** custody, child environment policy, pre-emission scrubbing, **Stop Proof**, and terminal receipt replay.
-_Avoid_: Launch path, child process
+The daemon's supervision of the single process tree of a **Run** that starts. It is not a second Run identity or a native session. See [owner decisions D1 and D9 (2026-12-25)](docs/adr/0005-control-daemon-execution-lifecycle.md).
+_Avoid_: Relaunch of a Run, native session
 
 **Record Decoder**:
 A pure, record-scoped parser inside a **Harness Adapter** that translates native CLI transcript records into turn drafts while leaving file scanning, byte offsets, digests, and partial-ACK checkpointing to the collector engine.
