@@ -15,6 +15,7 @@ defmodule SymmetryControlWeb.ExecutionProtocolConformanceTest do
   alias SymmetryControl.Tasks
   alias SymmetryControl.Workrooms.Messages
   alias SymmetryControl.Workrooms.Switches
+  alias SymmetryControlWeb.Protocol
 
   @transitions_file Path.join(Contracts.contracts_root(), "generated/protocol-transitions.json")
   @local_id String.duplicate("a", 64)
@@ -78,8 +79,8 @@ defmodule SymmetryControlWeb.ExecutionProtocolConformanceTest do
 
     body = turn_body(ctx, run, "turn-pj", "A contiguous reply")
     seq = seed + 1
-    # Use the public mutation owner for a visible reply: the existing HTTP response
-    # validator rejects the undeclared event.payload.turn_ref after Control commits.
+    # The next test pins the independently broken HTTP acknowledgement. Exercise
+    # the public mutation here so repairing that ACK does not mask the P-J witness.
     assert {:ok, credential} = Accounts.authenticate_run(run["run_id"], run["run_token"])
     assert {:ok, %{seq: ^seq, wakeups: []}} = Messages.publish_reply(ctx.room, run["run_id"], credential, body)
     assert %{active_turn: nil, last_turn: "turn-pj", state: "running", observed: ^seed} = run_state(run["run_id"])
@@ -102,12 +103,37 @@ defmodule SymmetryControlWeb.ExecutionProtocolConformanceTest do
     assert event_sequences(run["run_id"], "message") == [seq]
   end
 
+  test "visible Publish commits even though the closed wire receipt rejects turn_ref", ctx do
+    seed = post_wake(ctx, readonly: true)
+    run = accepted_admit(ctx)
+    start_turn(ctx, run, "turn-visible")
+
+    body = turn_body(ctx, run, "turn-visible", "A visible agent message")
+
+    assert_raise Protocol.ResponseError, ~r/Runs_publishRoomMessage.*turn_ref/, fn ->
+      post_as(run["run_token"], run_path(run, "room-messages"), body)
+    end
+
+    seq = seed + 1
+
+    assert [{^seq, %{"body" => "A visible agent message", "turn_ref" => nil}}] =
+             Repo.all(
+               from(e in "room_events",
+                 where: e.source_run_id == type(^run["run_id"], :binary_id) and e.kind == "message",
+                 select: {e.seq, e.payload}
+               )
+             )
+
+    assert %{active_turn: nil, last_turn: "turn-visible"} = run_state(run["run_id"])
+    assert_error(post_as(ctx.token, run_path(run, "room-messages"), body), 409, "turn_not_active")
+  end
+
   test "silent read-only reply publishes no event and closes the turn without ending the Run", ctx do
     seed = post_wake(ctx, readonly: true)
     run = accepted_admit(ctx)
     start_turn(ctx, run, "turn-silent")
 
-    body = turn_body(ctx, run, "turn-silent", "NO_REPLY") |> Map.put("mutation_evidence_status", "observed")
+    body = ctx |> turn_body(run, "turn-silent", "NO_REPLY") |> Map.put("mutation_evidence_status", "observed")
     response = post_as(run["run_token"], run_path(run, "room-messages"), body)
     assert response.status == 200, response.resp_body
     assert %{"room_seq" => ^seed, "silent" => true, "event" => nil, "seq" => nil} = json_body(response)
@@ -220,6 +246,39 @@ defmodule SymmetryControlWeb.ExecutionProtocolConformanceTest do
     assert_admission(ctx, run, "writer")
     assert is_nil(run["worktree_id"])
 
+    readonly = %{"head" => @subject, "dirty" => false, "changed_paths" => 0}
+
+    heartbeat =
+      post_as(ctx.token, "#{base}/heartbeat", %{
+        "schema_version" => "symmetry.v2.worktree_heartbeat",
+        "instance_id" => ctx.daemon,
+        "generated_at" => DateTime.to_iso8601(Clock.now()),
+        "worktrees" => [
+          %{
+            "local_worktree_id" => @local_id,
+            "claim" => %{"state" => "writer", "owner_run_id" => run["run_id"]},
+            "read_only" => readonly
+          }
+        ],
+        "harnesses" => [],
+        "harness" => %{
+          "drift" => Map.new(~w(missing modified untracked pending_approval merge_required), &{&1, []}),
+          "pending_merge_proposals" => 0
+        }
+      })
+
+    assert heartbeat.status == 200, heartbeat.resp_body
+
+    assert Repo.one!(from(w in "worktrees", where: w.instance_id == type(^ctx.daemon, :binary_id), select: w.read_only)) ==
+             readonly
+
+    assert {:ok, expiry, 0} = DateTime.from_iso8601(run["lease_expires_at"])
+
+    assert Repo.one!(from(l in "leases", where: l.run_id == type(^run["run_id"], :binary_id), select: l.expires_at)) ==
+             expiry
+
+    assert_unbound(ctx)
+
     launch = %{"launch_id" => run["launch_id"], "receipt_id" => run["receipt_id"]}
     coords = Map.merge(fence(run), Map.put(launch, "local_worktree_id", @local_id))
     diff = Map.put(coords, "run_id", run["run_id"])
@@ -272,7 +331,21 @@ defmodule SymmetryControlWeb.ExecutionProtocolConformanceTest do
     assert {:ok, resumed} =
              Gdd.resume_gdd(ctx.task, ctx.owner, %{expected_driver_revision: 1, expected_mode_generation: 1})
 
-    run = accepted_admit(ctx, %{"request_id" => resumed.execution_request_id})
+    request_id = resumed.execution_request_id
+    discover = build_conn() |> send_bearer(ctx.token) |> get("/api/v2/gdd/stage-requests/pending")
+    assert discover.status == 200, discover.resp_body
+
+    assert [
+             %{
+               "execution_request_id" => ^request_id,
+               "stage" => "implement",
+               "access_mode" => "writer",
+               "worktree_path" => nil
+             }
+           ] =
+             json_body(discover)["requests"]
+
+    run = accepted_admit(ctx, %{"request_id" => request_id})
     assert_admission(ctx, run, "writer")
     assert is_nil(run["worktree_id"])
 
@@ -295,6 +368,10 @@ defmodule SymmetryControlWeb.ExecutionProtocolConformanceTest do
     assert %{"id" => intent, "action_key" => action} = json_body(response)
     assert intent_state(intent) == "pending"
 
+    discover = build_conn() |> send_bearer(ctx.token) |> get("/api/v2/gdd/intents/pending?all=true")
+    assert discover.status == 200, discover.resp_body
+    assert [%{"id" => ^intent, "action_key" => ^action, "state" => "pending"}] = json_body(discover)["intents"]
+
     admit = "/api/v2/gdd/intents/#{intent}/admit"
     body = Map.merge(fence(run), %{"schema_version" => "symmetry.v2.gdd_intent_admit", "run_id" => run["run_id"]})
     response = post_as(ctx.token, admit, body)
@@ -304,6 +381,20 @@ defmodule SymmetryControlWeb.ExecutionProtocolConformanceTest do
     replay = post_as(ctx.token, admit, body)
     assert replay.status == 200, replay.resp_body
     assert json_body(replay)["admission_disposition"] == "replay_readback_only"
+
+    mismatched =
+      post_as(ctx.token, "/api/v2/gdd/intents/#{intent}/reconcile", %{
+        "schema_version" => "symmetry.v2.gdd_publication_result",
+        "action_key" => action,
+        "task_id" => ctx.task,
+        "stage" => "review",
+        "subject_commit_oid" => @subject,
+        "state" => "aborted_before_send",
+        "remote_receipt" => %{"provider" => "github", "outcome" => "aborted_before_send", "aborted_phase" => "preflight"}
+      })
+
+    assert_error(mismatched, 409, "idempotency_conflict")
+    assert intent_state(intent) == "dispatch_admitted"
 
     receipt_path = "/api/v2/receipts/effects/#{action}"
 

@@ -120,7 +120,7 @@ full cycle; revalidate provisional slices before dispatch. This queue does not s
 
 | Goal | One-line scope | Prerequisite | Status |
 | --- | --- | --- | --- |
-| [0046](0046-written-protocol-and-conformance.md) | Written protocol, TypeSpec transition/key coverage and executable conformance | `0039`, `0041` | Completed |
+| [0046](0046-written-protocol-and-conformance.md) | Written protocol, TypeSpec transition/key coverage and executable conformance | `0039`, `0041` | Completed in #481 |
 | [0047a](0047a-reject-unbound-writers.md) | D7 interim `binding_required` and new-task pause regression | `0039`; parallel with `0046` | `ready` |
 | [0047b](0047b-explicit-worktree-binding.md) | Driver-consented Bind and real admitted writer/Relay coverage | `0047a`, `0034e` | `provisional` |
 | [0047c](0047c-one-launch-per-run.md) | Reject same-Run reacquisition and remove legacy launch/claim/release CLI | `0047b`, `0039` | `provisional` |

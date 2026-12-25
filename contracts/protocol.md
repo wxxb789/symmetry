@@ -41,7 +41,7 @@ check and insertion. Relay locks affected physical worktree rows in sorted order
 | `turn_id`, `owner_session_id` / `observed_native_session_id` | Daemon `turn-` + random bytes in hex; native harness returns opaque ID. Control seeds or defaults owner session to `session-<run_id>` | `runs.active_turn_id` is mutable; `held_drafts` has unique `(run_id, turn_id)`. A closed turn can wrongly be reopened. Native session can carry context across Runs, not grant ownership. | Start, publish/hold, approvals, steer, preview and switch; target (`0048a`, `0049a`) one Run per turn with immutable start and result identity. |
 | `transition_id` | Daemon deterministic prelaunch hash or stage terminal ID (`gdd-term-` + random or deferred deterministic ID) | Stored once on the Run with canonical-body SHA-256; exact replay only, different body conflicts. | Terminal path/body and optional matching `Idempotency-Key` header. |
 | `switch_id`, `transfer_id` | Control `Ecto.UUID.generate/0` | PK of `agent_switch_handoffs` and `worktree_relay_transfers`; never reused, replay the same ID. | Handoff/read/Stop/complete/resumed; relay stage ACK, consent and target operations. |
-| `intent_id`, `action_key` | Control intent UUID and canonical action-key digest; distinct PR-review action-key derivation | `gdd_stage_intents.id` PK and `(task_id, action_key)` uniqueness; action binds the frozen Task generation, stage, subject, destination and policy. PR review has a separate request/receipt ledger. | Create/read/admit/reconcile intent; `action_key` in effect/PR receipt path. Never means permission to repeat the remote effect. |
+| `intent_id`, `action_key` | Control intent UUID and canonical action-key digest; distinct PR-review action-key derivation | `gdd_stage_intents.id` PK; `action_key` globally unique and binds Task ID, frozen Task generation, stage, subject, destination and policy. PR review has a separate request/receipt ledger. | Create/read/admit/reconcile intent; `action_key` in effect/PR receipt path. Never means permission to repeat the remote effect. |
 | `command_id`, `command_seq`, `approval_id` | Control `Ecto.UUID.generate/0` for command plus monotonic per-Run sequence; daemon UUID for approval | Commands keyed by ID and `(run_id, command_seq)`; approval ID is unique and must match its Run/turn. | Notification/pull/delivery ACK, steer settlement, approval request. `client_command_id` is scoped to the actor/operation in Control command receipts, not interchangeable with `command_id`. |
 
 Shipped mutating fence: `(run_id, generation, claim_id, runtime_epoch, lease_token, instance_id)`.
@@ -76,7 +76,7 @@ target:  ∅ ─Admit─> admitted ─Start─> running ─RequestEnd─> ending
 | --- | --- | --- | --- | --- | --- |
 | admit-run | daemon | Workrooms_admitNextRun | no-durable-key | consumes-request | None → `claimed`, pending request → `running`, 600s lease. Bound writer takes Control claim atomically, before daemon local lock. Before 0047a, an unbound writer admits with no Control claim; after 0047a it is refused with `binding_required`. Exact lost-ACK retry cannot read back admission (P-E). |
 | start-turn | daemon | Runs_startTurn | no-durable-key | reopens-after-publish | `claimed` → `running`; verify live fence, claim when applicable, redaction and seed cut; remember active turn and seed receipt. Same active turn/mode can replay if the seed cut remains valid; the same closed ID can reactivate with a valid seed cut (P-J). |
-| publish-reply | daemon | Runs_publishRoomMessage | no-durable-key | consumes-turn | Active with contiguous observed room cut → closed; publish one message (or silent `NO_REPLY` when warranted), spend epoch budget on valid wakeups. Run remains `running`. |
+| publish-reply | daemon | Runs_publishRoomMessage | no-durable-key | consumes-turn | Active with contiguous observed room cut → closed; publish one message (or silent `NO_REPLY` when warranted), spend epoch budget on valid wakeups. Run remains `running`. An ordinary visible reply commits, but its forbidden `event.payload.turn_ref` makes the shipped daemon reject the success receipt; see §5. |
 | hold-draft | daemon | Runs_holdRoomDraft | run_id,turn_id | existing-draft | Stale active turn → closed with sequenced Held Draft; schedule bounded read-only reconciliation or hold for human. Does not mark the Run terminal. |
 | request-approval | daemon | Runs_requestApproval | approval_id | existing-approval | Active fenced turn → pending approval; replay checks matching subject/payload. |
 | settle-terminal | daemon | Runs_settleTerminal | run_id,transition_id | canonical-body | `claimed/running/stopping` → terminal; live lease or +480s grace for a new terminal. Persist digest and receipt, clear active turn, expire approvals; same authenticated body can replay past grace. Does not release occupancy or settle request state. |
@@ -207,9 +207,10 @@ PR review has a separate poster-owned request and receipt state machine; no shar
 | settle-harness-apply | daemon | Harness_harnessProposalApplied | instance_id,proposal_id,proposal_sha256,attempt_id | applied-state | Admit → applied with matching attempt; already-applied readback checks the preview digest. |
 | release-harness-apply | daemon | Harness_harnessProposalReleaseAdmission | instance_id,proposal_id,proposal_sha256,attempt_id | current-admission | Clear only owning in-flight apply admission after no local write; no-op if already released while still consented. |
 | fleet-join | daemon | fleet:*/phx_join | no-durable-key | new-socket | Authorize team presence and establish socket. |
-| session-join | daemon | session:*/phx_join | no-durable-key | new-socket | Authorize credential-owned session presence. |
-| session-checkin | daemon | session:*/checkin | no-durable-key | fresh-sample | Acknowledge live session presence; not lease renewal. |
+| session-join | daemon | session:*/phx_join | no-durable-key | new-socket | Authorize credential-bound socket. Accepts an instance credential; no caller in the shipped Go daemon. |
+| session-checkin | daemon | session:*/checkin | no-durable-key | fresh-sample | Acknowledge live session presence; not lease renewal. No caller in the shipped Go daemon. |
 | drain | control | — | drain_id | current-epoch | Authorized cutover enter/exit fences new admission; inventory and local attestations judge completion. Not a daemon route and not a bypass for Stop. |
+| fetch-cutover-inventory | operator | — | read-only | fresh-read | `symmetryd cutover gate` fetches `GET /api/v2/cutover/inventory` with an operator's user session, not a daemon credential. |
 | retired-transport | retired | — | — | — | `/api/v1/*` gives `410 protocol_retired`; inbound `run:turn_started`, `run:diff_update` and browser channel command twins retired in `0032`. Outbound `run:turn_started` is still a notification. |
 
 ## 4. Derived predicates and reconciliation
@@ -247,6 +248,15 @@ A transport failure alone cannot distinguish pre-commit from post-commit.
 | `ack-command-delivery`, steer settlement, channel reads/preview | Commands ordered by `command_seq`; delivery ACK is distinct from the daemon's persisted turn-bound steer application/non-application evidence replayed by HTTP. Preview and socket refs are not journals. | Rejoin and pull after loss; gap/redaction resets the room cut. Only verified non-application may convert a steer to wake; unknown holds. Drop tentative previews after settlement; never use them to advance the watermark. |
 | Enrollment, registration, discovery/read, heartbeat, harness, recall, archive, approval | Use each row's key/status; archive batch and enrollment proof can read back a matching receipt. Registration/heartbeat refresh state; proposals use preview/attempt ownership; recall issuance has no same-token replay. | `never`: stop that request; `after_refresh`: read authoritative state before deciding whether still applicable; `backoff`: retry same eligible operation with backoff; `reconcile`: read back the uncertain effect/state before any new action. No ambiguous response authorizes a new external write. |
 
+**Visible Publish defect:** Control's ordinary agent message stores `payload.turn_ref`, even when
+the value is `null`. The closed `RoomEventMessagePayload` schema rejects that member in the HTTP
+receipt and in live `room:event` frames; the same event is invalid when replayed in a room cut.
+Control commits the event and closes the turn before validation. The Go daemon treats the invalid
+2xx receipt as `ProtocolError{AmbiguousResponse: true}` and fails the publish call. In `:test`, the
+Control HTTP validator instead raises after the same commit. `NO_REPLY` with verified clean
+evidence has no event and does not hit this defect; neither an error nor a retry undoes the first
+commit. This disclosure does not activate a wire or runtime fix.
+
 Target sequence for writers (`0049b` + `0040`): Reserve → journal Admit → Admit → execute → journal
 Stop → accept Stop → matching local ACK releases reservation. Journal Start/Publish/Hold in `0049a`.
 Renew from the supervisor, never revive after expiry and never use a heartbeat as Renew or Stop.
@@ -257,7 +267,7 @@ Control owns accepted state; the daemon owns retry custody until a matching ACK.
 | Entry | Shipped sequence and reach | Approved change |
 | --- | --- | --- |
 | Portal Task creation / promotion | Creates unbound Task/Workroom, no initial Bind. An enrolled daemon may register worktrees without binding any Task. | `0047a` D7 refuses unbound writers, `0047b` adds driver-consented Bind. |
-| Portal room post → daemon `workroom` | Post → wake/steer → Admit → local launch → Start → Publish/Hold → Stop attempt. Pre-0047a unbound writer may launch but no Control claim; diff and release can fail (G-E2E); no normal terminal call. Read-only remains admissible with no writer lock. | `0048a` End per turn, `0049a` durable turn delivery, `0049b` reserve first. Native session continuity is independent of Run continuity. |
+| Portal room post → daemon `workroom` | Post → wake/steer → Admit → local launch → Start → Publish/Hold → Stop attempt. An ordinary visible Publish can commit but still fail at the daemon's receipt validator (§5). Pre-0047a unbound writer can launch with no Control claim; diff and release can fail (G-E2E used fake Control, not a live Publish receipt); no normal terminal call. Read-only remains admissible with no writer lock. | `0048a` End per turn, `0049a` durable turn delivery, `0049b` reserve first. Native session continuity is independent of Run continuity. |
 | Portal `resume_gdd` → resident polling | Freeze Task tuple → list stage → Admit → freeze/verify stage subject → create/admit effect → execute or readback → effect and terminal outbox. Pre-0047a writer stage can be unbound and run in daemon CWD when configured; GDD has no corresponding local writer lock. | D7 refusal first; later same Bind and occupation sequence as interactive. |
 | Portal Pause & Take Over / Take Driver | Driver CAS, fence stage intents, abort, store launch-bound pause target. `resume_gdd` requires more than takeover or successful terminal. | `0049c` derive barriers; terminal and stop stay independent. |
 | Portal Switch Agent | Initiate → durable abort → `WaitStopped` → stop receipt → seed/install/fallback → completion → target Admit/Start → resumed receipt. Before Bind, successful path needs a SQL-bound fixture; a public route alone does not make it reachable. | `0047b` real admission from Bind; `0048a` End source atomically with accepted Stop. |
@@ -297,13 +307,24 @@ classification into [`ExecutionProtocolConformanceTest`](../control/test/executi
 `bun run .harness/check.ts --group control --json` runs the PostgreSQL 18 conformance suite.
 Requests enter through real Workroom request creation and admission, not a SQL-created Run,
 lease, or binding; assertions read the committed tables and wire responses. P-E uses the real
-read-only admission-loss case, not a synthetic bound writer; P-J sends the same Start after Publish.
-Visible publication uses the public `Messages.publish_reply/4` transition: the existing HTTP
-reply validator in `:test` rejects undeclared `event.payload.turn_ref` after the commit. Silent
-publication and rejected publication are tested over HTTP; this slice does not change that schema.
-Product-bound occupancy/stop/switch/relay successes require `0047b`; before Bind the suite may
-prove refusal or unbound behavior, not those successes. Planned rows are unverified. Formal
-Run Fence and historical release models cover their bounded seams, not this inventory or E1/E2.
+read-only admission-loss case, not a synthetic bound writer. P-J sends the same Start after Publish
+via the public mutation owner, independent of the separately tested visible wire-receipt defect.
+
+| Shipped execution rows | Conformance witness or explicit limit |
+| --- | --- |
+| `admit-run`, `start-turn`, `publish-reply` | P-E, P-J, visible Publish and silent `NO_REPLY` cases: actual admission, response or visible post-commit failure, one event/closed turn, and real retry outcomes. |
+| `hold-draft` | Stale reply case: refusal, one Held Draft, exact replay and admission of its real read-only reconcile request. |
+| `request-approval`, `settle-terminal` | Terminal/approval case: live rejection at expiry, new terminal in grace, approval expiry, authenticated recovery and conflict past grace, no Stop. |
+| `enqueue-or-steer`, `workroom-join`, `pull-commands`, `pull-events`, `forward-preview`, `ack-command-delivery`, `settle-steer-applied`, `settle-steer-unapplied` | Command-delivery case: public post and actual admitted Run, channel join/pull/preview, delivery ACK versus HTTP settlement, contiguous cursor and unknown tracker. Pre-0047a unbound writer path; `0047b` binds it through the portal. |
+| `register-worktree`, `heartbeat`, `claim-worktree`, `release-worktree`, `project-diff`, `initiate-switch`, `stage-relay` | Unbound-worktree case: real registration and heartbeat do not create a binding, owner or renewal; admission does not create a claim; claim/release/diff/switch/relay refuse without changing durable state. Bound successes require `0047b`. |
+| `get-switch-handoff`, `record-switch-stop`, `complete-switch`, `record-switch-resumed`, `consent-relay`, `get-relay-transfer`, `reserve-relay`, `complete-relay`, `reconcile-relay` | Topology for daemon routes only, not walked: no valid handoff or transfer ID can be created without a bound Task. `0047b` owns product-bound coverage; existing SQL-bound tests are not evidence of reachability. |
+| `resume-gdd`, `list-gdd-requests`, `freeze-gdd-subject`, `create-gdd-intent`, `list-gdd-intents`, `admit-gdd-intent`, `record-gdd-effect`, `reconcile-gdd-intent` | GDD case: real pre-0047a Resume/Admit, discoverable pending request and intent, frozen subject, fresh admission versus readback-only replay, mismatched reconcile rejected, accepted receipt schedules one successor. Positive publication readback is not walked; it needs a frozen publish subject and destination plus provider evidence, not an invented external outcome. |
+| `list-pr-reviews`, `admit-pr-review`, `record-pr-review` | Separate Mode 3 poster ledger, not a Workroom Run. Existing [webhook-to-poster HTTP suite](../control/test/pr_review_http_test.exs) exercises all three operations through real webhook intake and stored review, with loopback provider/reviewer boundaries. |
+| `stop-request`, `drain`, `fetch-cutover-inventory` | Control/authorized operator paths; existing [pause](../control/test/gdd_takeover_test.exs) and [drain](../control/test/cutover_drain_test.exs) regression suites, not claimed as product-bound results here. |
+| Other §3.7 credential, presence, archive and harness operations | Topology and key coverage, not Workroom execution transitions; no PG Run-lifecycle witness claimed. |
+
+Planned rows are unverified. Formal Run Fence and historical release models cover their bounded
+seams, not this inventory or E1/E2.
 
 Future cross-boundary goals cite the affected section here and update the table, TypeSpec and
 evidence together. Semantic changes need the same independent review as wire changes.
@@ -315,4 +336,4 @@ evidence together. Semantic changes need the same independent review as wire cha
 | `0032` / [#429](https://github.com/wxxb789/symmetry/pull/429) | Canonical HTTP steer outcomes and diff, Control-owned turn notification, removed duplicate inbound WS paths. |
 | `0039` / [#472](https://github.com/wxxb789/symmetry/pull/472) | Immutable per-launch stop fact and launch-bound pause. |
 | `0041` / [#474](https://github.com/wxxb789/symmetry/pull/474) | Monotonic outbox sequence and forward-only replay. |
-| [0046](../docs/goals/0046-written-protocol-and-conformance.md) | Written semantics and coverage; no runtime or version change. |
+| [0046](../docs/goals/0046-written-protocol-and-conformance.md) / [#481](https://github.com/wxxb789/symmetry/pull/481) | Written semantics and coverage; no runtime or version change. |
