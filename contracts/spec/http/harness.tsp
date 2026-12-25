@@ -43,6 +43,8 @@ op consentHarnessProposal(
 @route("/api/v2/instances/{instance_id}/harness/bundle")
 @get
 @extension("x-producer", "daemon")
+@extension("x-transition", "get-harness-bundle")
+@extension("x-idempotency-key", "read-only")
 @extension("x-credential", "instance_token_privileged")
 @extension("x-idempotency", "read_only")
 @extension("x-body-cap-bytes", 0)
@@ -56,6 +58,8 @@ op currentHarnessBundle(
 @route("/api/v2/instances/{instance_id}/harness/approvals")
 @get
 @extension("x-producer", "daemon")
+@extension("x-transition", "list-harness-approvals")
+@extension("x-idempotency-key", "read-only")
 @extension("x-credential", "instance_token_privileged")
 @extension("x-idempotency", "read_only")
 @extension("x-body-cap-bytes", 0)
@@ -64,6 +68,8 @@ op harnessApprovals(...ProtocolHeaders, @path instance_id: Uuid): HarnessApprova
 @route("/api/v2/instances/{instance_id}/harness/drift")
 @get
 @extension("x-producer", "daemon")
+@extension("x-transition", "read-harness-drift")
+@extension("x-idempotency-key", "read-only")
 @extension("x-credential", "instance_token_privileged")
 @extension("x-idempotency", "read_only")
 @extension("x-body-cap-bytes", 0)
@@ -80,6 +86,8 @@ op userHarnessDrift(...ProtocolHeaders, @path instance_id: Uuid): HarnessDrift;
 @route("/api/v2/instances/{instance_id}/harness/merge-proposals")
 @post
 @extension("x-producer", "daemon")
+@extension("x-transition", "submit-harness-proposal")
+@extension("x-idempotency-key", "instance_id,proposal_id")
 @extension("x-credential", "instance_token_privileged")
 @extension("x-idempotency", "natural_key")
 @extension("x-body-cap-bytes", 2097152)
@@ -92,6 +100,8 @@ op submitHarnessProposal(
 @route("/api/v2/instances/{instance_id}/harness/merge-proposals/{proposal_id}")
 @get
 @extension("x-producer", "daemon")
+@extension("x-transition", "observe-or-admit-harness-apply")
+@extension("x-idempotency-key", "instance_id,proposal_id,proposal_sha256,attempt_id")
 @extension("x-credential", "instance_token_privileged")
 @extension("x-idempotency", "read_only")
 @extension("x-body-cap-bytes", 0)
@@ -107,6 +117,8 @@ op harnessProposalStatus(
 @route("/api/v2/instances/{instance_id}/harness/merge-proposals/{proposal_id}/applied")
 @post
 @extension("x-producer", "daemon")
+@extension("x-transition", "settle-harness-apply")
+@extension("x-idempotency-key", "instance_id,proposal_id,proposal_sha256,attempt_id")
 @extension("x-credential", "instance_token_privileged")
 @extension("x-idempotency", "natural_key")
 @extension("x-body-cap-bytes", 1048576)
@@ -121,6 +133,8 @@ op harnessProposalApplied(
 @route("/api/v2/instances/{instance_id}/harness/merge-proposals/{proposal_id}/release-admission")
 @post
 @extension("x-producer", "daemon")
+@extension("x-transition", "release-harness-apply")
+@extension("x-idempotency-key", "instance_id,proposal_id,proposal_sha256,attempt_id")
 @extension("x-credential", "instance_token_privileged")
 @extension("x-idempotency", "natural_key")
 @extension("x-body-cap-bytes", 1048576)

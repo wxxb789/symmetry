@@ -8,6 +8,8 @@ namespace Symmetry.Protocol.Http.Gdd;
 @route("/api/v2/gdd/intents/pending")
 @get
 @extension("x-producer", "daemon")
+@extension("x-transition", "list-gdd-intents")
+@extension("x-idempotency-key", "read-only")
 @extension("x-credential", "instance_token_privileged")
 @extension("x-idempotency", "read_only")
 @extension("x-body-cap-bytes", 0)
@@ -20,6 +22,8 @@ op pendingGddIntents(
 @route("/api/v2/gdd/stage-requests/pending")
 @get
 @extension("x-producer", "daemon")
+@extension("x-transition", "list-gdd-requests")
+@extension("x-idempotency-key", "read-only")
 @extension("x-credential", "instance_token_privileged")
 @extension("x-idempotency", "read_only")
 @extension("x-body-cap-bytes", 0)
@@ -28,6 +32,8 @@ op pendingGddStageRequests(...ProtocolHeaders, @query limit?: int64): GddPending
 @route("/api/v2/gdd/runs/{run_id}/freeze-subject")
 @post
 @extension("x-producer", "daemon")
+@extension("x-transition", "freeze-gdd-subject")
+@extension("x-idempotency-key", "run_id")
 @extension("x-credential", "instance_token_privileged")
 @extension("x-idempotency", "natural_key")
 @extension("x-body-cap-bytes", 1048576)
@@ -40,6 +46,8 @@ op freezeGddSubject(
 @route("/api/v2/gdd/intents")
 @post
 @extension("x-producer", "daemon")
+@extension("x-transition", "create-gdd-intent")
+@extension("x-idempotency-key", "task_id,action_key")
 @extension("x-credential", "instance_token_privileged")
 @extension("x-idempotency", "natural_key")
 @extension("x-body-cap-bytes", 1048576)
@@ -48,6 +56,8 @@ op createGddIntent(...ProtocolHeaders, @body body: GddStageIntentCreate): Create
 @route("/api/v2/gdd/intents/{intent_id}/admit")
 @post
 @extension("x-producer", "daemon")
+@extension("x-transition", "admit-gdd-intent")
+@extension("x-idempotency-key", "intent_id,instance_id,run_id")
 @extension("x-credential", "instance_token_privileged")
 @extension("x-idempotency", "natural_key")
 @extension("x-body-cap-bytes", 1048576)
@@ -60,6 +70,8 @@ op admitGddIntent(
 @route("/api/v2/gdd/intents/{intent_id}/reconcile")
 @post
 @extension("x-producer", "daemon")
+@extension("x-transition", "reconcile-gdd-intent")
+@extension("x-idempotency-key", "intent_id")
 @extension("x-credential", "instance_token_privileged")
 @extension("x-idempotency", "natural_key")
 @extension("x-body-cap-bytes", 1048576)
@@ -72,6 +84,8 @@ op reconcileGddIntent(
 @route("/api/v2/receipts/stop-proof/{switch_id}")
 @put
 @extension("x-producer", "daemon")
+@extension("x-transition", "record-switch-stop")
+@extension("x-idempotency-key", "switch_id")
 @extension("x-credential", "instance_token_privileged")
 @extension("x-idempotency", "natural_key")
 @extension("x-body-cap-bytes", 1048576)
@@ -85,6 +99,8 @@ op recordStopProof(
 @route("/api/v2/receipts/effects/{action_key}")
 @put
 @extension("x-producer", "daemon")
+@extension("x-transition", "record-gdd-effect")
+@extension("x-idempotency-key", "task_id,action_key")
 @extension("x-credential", "instance_token_privileged")
 @extension("x-idempotency", "natural_key")
 @extension("x-body-cap-bytes", 2097152)
@@ -98,6 +114,8 @@ op recordEffectReceipt(
 @route("/api/v2/receipts/pr-reviews/{action_key}")
 @put
 @extension("x-producer", "daemon")
+@extension("x-transition", "record-pr-review")
+@extension("x-idempotency-key", "action_key")
 @extension("x-credential", "instance_token_privileged")
 @extension("x-idempotency", "natural_key")
 @extension("x-body-cap-bytes", 2097152)
@@ -110,6 +128,8 @@ op recordPrReviewReceipt(
 @route("/api/v2/pr-reviews/pending")
 @get
 @extension("x-producer", "daemon")
+@extension("x-transition", "list-pr-reviews")
+@extension("x-idempotency-key", "read-only")
 @extension("x-credential", "instance_token_privileged")
 @extension("x-idempotency", "read_only")
 @extension("x-body-cap-bytes", 0)
@@ -122,6 +142,8 @@ op pendingPrReviews(
 @route("/api/v2/pr-reviews/{request_id}/admit")
 @post
 @extension("x-producer", "daemon")
+@extension("x-transition", "admit-pr-review")
+@extension("x-idempotency-key", "request_id,instance_id")
 @extension("x-credential", "instance_token_privileged")
 @extension("x-idempotency", "natural_key")
 @extension("x-body-cap-bytes", 1048576)

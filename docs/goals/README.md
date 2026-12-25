@@ -78,7 +78,7 @@ a prerequisite for starting, never permission to merge a partial or broken state
 | 0034 | Executable collaboration coverage (`0034a` → `0034b` → `0034c` → `0034d` → `0034e`) | Completed in #473/#476/#477/#478/#479; no new formal models |
 | 0035 | Legacy-Fleet Compatibility Bridge (`0035a` → `0035b`) | [0035a](0035a-legacy-fleet-control-drain-and-inventory.md) shipped in #446; [0035b](0035b-legacy-fleet-attestation-cutover-gate-and-rehearsal.md) shipped in #447; neither requires landing #444 |
 | 0036–0043 | Formal-gate and release-seam migration (M1–M8, prerequisites below) | M1–M4, M6 and M7 completed; M5 re-scoped, M8 provisional |
-| 0046–0049 | [Control–daemon execution lifecycle](#execution-lifecycle-queue) | `0046` and `0047a` ready; later slices provisional |
+| 0046–0049 | [Control–daemon execution lifecycle](#execution-lifecycle-queue) | `0046` completed; `0047a` ready; later slices provisional |
 
 ## Active Goals
 
@@ -105,6 +105,9 @@ and [ADR-0004](../adr/0004-structured-gate-evidence.md). Start a ready goal only
 
 ### Execution lifecycle queue
 
+The [Control–daemon execution protocol](../../contracts/protocol.md) records shipped semantics and
+planned activation. Cross-boundary goals cite and update the sections they change.
+
 **D0 freeze (owner decision 2026-12-25):** Until `0046` lands, do not start protocol-touching goals
 or new Run/claim work (`0040`, `0044`, extensions to `0042` or `0034e` included). Only the `0047`
 track can run in parallel with `0046`; a completed goal is not reopened. See [ADR-0005](../adr/0005-control-daemon-execution-lifecycle.md)
@@ -117,7 +120,7 @@ full cycle; revalidate provisional slices before dispatch. This queue does not s
 
 | Goal | One-line scope | Prerequisite | Status |
 | --- | --- | --- | --- |
-| [0046](0046-written-protocol-and-conformance.md) | Written protocol, TypeSpec transition/key coverage and executable conformance | `0039`, `0041` | `ready` |
+| [0046](0046-written-protocol-and-conformance.md) | Written protocol, TypeSpec transition/key coverage and executable conformance | `0039`, `0041` | Completed |
 | [0047a](0047a-reject-unbound-writers.md) | D7 interim `binding_required` and new-task pause regression | `0039`; parallel with `0046` | `ready` |
 | [0047b](0047b-explicit-worktree-binding.md) | Driver-consented Bind and real admitted writer/Relay coverage | `0047a`, `0034e` | `provisional` |
 | [0047c](0047c-one-launch-per-run.md) | Reject same-Run reacquisition and remove legacy launch/claim/release CLI | `0047b`, `0039` | `provisional` |
