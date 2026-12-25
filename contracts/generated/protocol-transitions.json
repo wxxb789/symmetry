@@ -8,8 +8,8 @@
   "refuse-unbound-writer": {
     "surface": "control",
     "operation": "—",
-    "key": "task_id,client_command_id",
-    "replay": "never"
+    "key": "—",
+    "replay": "—"
   },
   "start-turn": {
     "surface": "daemon",

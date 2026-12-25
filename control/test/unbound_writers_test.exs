@@ -164,6 +164,48 @@ defmodule SymmetryControl.UnboundWritersTest do
     refute Enum.any?(listed, &(&1["execution_request_id"] == writer_request))
   end
 
+  test "P-N: without request_id, read-only admission behind an unbound writer stays reachable", ctx do
+    task_id = task(ctx.project, ctx.alice)
+    room = workroom(ctx.project, %{task_id: task_id})
+
+    writer_request =
+      request!(room, task_id,
+        kind: "chat_turn",
+        disposition: "wake",
+        cause_event_seq: 1
+      )
+
+    assert {:error, :binding_required} =
+             Admission.admit_next(room, instance_credential(ctx.instance), %{})
+
+    readonly_request =
+      request!(room, task_id,
+        kind: "chat_turn",
+        disposition: "wake",
+        access_mode: "readonly",
+        cause_event_seq: 2
+      )
+
+    assert {:ok, admitted} = Admission.admit_next(room, instance_credential(ctx.instance), %{})
+    assert admitted["access_mode"] == "readonly"
+    assert admitted["execution_request_id"] == readonly_request
+
+    assert Repo.one!(
+             from(e in "execution_requests",
+               where: e.id == type(^writer_request, :binary_id),
+               select: e.state
+             )
+           ) == "pending"
+
+    assert Repo.aggregate(
+             from(r in "runs", where: r.execution_request_id == type(^writer_request, :binary_id)),
+             :count
+           ) == 0
+
+    assert {:error, :binding_required} =
+             Admission.admit_next(room, instance_credential(ctx.instance), %{})
+  end
+
   test "bound writer admission and unbound read-only admission retain their behavior", ctx do
     worktree_id = worktree(ctx.instance)
 
@@ -264,7 +306,7 @@ defmodule SymmetryControl.UnboundWritersTest do
       disposition: Keyword.fetch!(attrs, :disposition),
       access_mode: Keyword.get(attrs, :access_mode, "writer"),
       target_agent_profile: Keyword.get(attrs, :target_agent_profile, "codex"),
-      cause_event_seq: System.unique_integer([:positive]),
+      cause_event_seq: Keyword.get(attrs, :cause_event_seq, System.unique_integer([:positive])),
       epoch_id: 0
     })
   end

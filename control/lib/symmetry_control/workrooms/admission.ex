@@ -73,7 +73,15 @@ defmodule SymmetryControl.Workrooms.Admission do
         verify_task_binding_unchanged!(preview, task)
         RoomAccess.authorize_room_member!(room, credential)
 
-        request = lock_next_runnable_request(room.id, request_id, target_profile)
+        skip_unbound_writers? = not is_nil(task) and not Tasks.bound?(task)
+        request = lock_next_runnable_request(room.id, request_id, target_profile, skip_unbound_writers?)
+
+        request =
+          if is_nil(request) and is_nil(request_id) and skip_unbound_writers? do
+            lock_next_runnable_request(room.id, nil, target_profile, false)
+          else
+            request
+          end
 
         if is_nil(request) do
           Repo.rollback(:no_runnable_request)
@@ -346,7 +354,7 @@ defmodule SymmetryControl.Workrooms.Admission do
     end
   end
 
-  defp lock_next_runnable_request(workroom_id, request_id, target_profile) do
+  defp lock_next_runnable_request(workroom_id, request_id, target_profile, skip_unbound_writers?) do
     query =
       from(e in "execution_requests",
         where:
@@ -372,6 +380,13 @@ defmodule SymmetryControl.Workrooms.Admission do
         },
         lock: "FOR UPDATE"
       )
+
+    query =
+      if is_nil(request_id) and skip_unbound_writers? do
+        where(query, [e], e.access_mode != "writer")
+      else
+        query
+      end
 
     query =
       if is_binary(request_id) do

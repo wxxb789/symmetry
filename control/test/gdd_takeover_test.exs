@@ -853,9 +853,8 @@ defmodule SymmetryControl.Gdd.TakeoverTest do
                request_id: request_id
              })
 
-    assert Repo.one!(
-             from(e in "execution_requests", where: e.id == type(^request_id, :binary_id), select: e.state)
-           ) == "pending"
+    assert Repo.one!(from(e in "execution_requests", where: e.id == type(^request_id, :binary_id), select: e.state)) ==
+             "pending"
 
     refute Repo.exists?(from(r in "runs", where: r.execution_request_id == type(^request_id, :binary_id)))
   end

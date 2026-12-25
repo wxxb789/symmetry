@@ -13,6 +13,7 @@ defmodule SymmetryControlWeb.ExecutionProtocolConformanceTest do
   alias SymmetryControl.Gdd
   alias SymmetryControl.Repo
   alias SymmetryControl.Tasks
+  alias SymmetryControl.Workrooms.Admission
   alias SymmetryControl.Workrooms.Messages
   alias SymmetryControl.Workrooms.Switches
   alias SymmetryControlWeb.Protocol
@@ -376,6 +377,50 @@ defmodule SymmetryControlWeb.ExecutionProtocolConformanceTest do
     assert json_body(discover)["requests"] == []
 
     assert_unbound(ctx)
+  end
+
+  test "list-gdd-requests offers read-only stages but no unbound writer stage", ctx do
+    Repo.update_all(
+      from(t in "tasks", where: t.id == type(^ctx.task, :binary_id)),
+      set: [execution_mode: "gdd", mode_generation: 1]
+    )
+
+    writer =
+      Admission.insert_request!(%{
+        workroom_id: ctx.room,
+        task_id: ctx.task,
+        kind: "gdd_stage",
+        stage: "implement",
+        disposition: "stage",
+        access_mode: "writer",
+        target_agent_profile: "codex",
+        cause_event_seq: 1,
+        epoch_id: 0
+      })
+
+    readonly =
+      Admission.insert_request!(%{
+        workroom_id: ctx.room,
+        task_id: ctx.task,
+        kind: "gdd_stage",
+        stage: "review",
+        disposition: "stage",
+        access_mode: "readonly",
+        target_agent_profile: "codex",
+        cause_event_seq: 2,
+        epoch_id: 0
+      })
+
+    discover = build_conn() |> send_bearer(ctx.token) |> get("/api/v2/gdd/stage-requests/pending")
+    assert discover.status == 200, discover.resp_body
+    assert Enum.map(json_body(discover)["requests"], & &1["execution_request_id"]) == [readonly]
+
+    assert Repo.one!(
+             from(e in "execution_requests",
+               where: e.id == type(^writer, :binary_id),
+               select: e.state
+             )
+           ) == "pending"
   end
 
   test "unbound writer wake refuses before a Run while a read-only Run joins, pulls and previews", ctx do

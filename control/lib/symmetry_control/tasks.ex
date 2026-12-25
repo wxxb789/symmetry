@@ -110,8 +110,9 @@ defmodule SymmetryControl.Tasks do
   @doc """
   True when the Task is bound to a registered physical worktree on a host instance.
 
-  Only an explicit driver-consented `Bind` or a Snapshot Relay rebind writes both fields
-  together. Unbound Tasks refuse GDD resume and every writer admission with
+  Product paths write both fields together only through an explicit driver-consented
+  `Bind` or a Snapshot Relay rebind; no Bind path exists before `0047b`. Unbound Tasks
+  refuse GDD resume and every writer admission with
   `binding_required` (D2/D7); read-only work retains its behavior.
   """
   @spec bound?(map() | nil) :: boolean()
