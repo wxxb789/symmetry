@@ -380,6 +380,11 @@ defmodule SymmetryControl.Workrooms.SnapshotRelayHandoffTest do
     assert {:ok, %{state: "transferred"}} = complete(ctx, transfer_id)
     assert task_binding(ctx) == {ctx.inst_b.id, ctx.wt_b}
 
+    transfer_before = transfer_row(transfer_id)
+    assert transfer_before.state == "transferred"
+    assert transfer_before.verified_target_worktree_id == ctx.wt_b
+    assert transfer_before.completed_at
+
     stale_run =
       run(ctx.inst_a, ctx.alice, ctx.room, %{
         task_id: ctx.task,
@@ -412,6 +417,7 @@ defmodule SymmetryControl.Workrooms.SnapshotRelayHandoffTest do
              SnapshotRelay.report_diff_projection(ctx.task, instance_credential(ctx.inst_a), diff_attrs)
 
     assert task_row(ctx) == task_before
+    assert transfer_row(transfer_id) == transfer_before
     assert claim_rows(ctx) == claims_before
 
     assert Repo.all(from(w in "worktrees", where: w.id == type(^ctx.wt_a, :binary_id), select: w.diff_projection)) ==
