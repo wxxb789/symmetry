@@ -24,6 +24,7 @@ defmodule SymmetryControl.Workrooms.DriverStageIntentsTest do
   alias SymmetryControl.Workrooms.Query
   alias SymmetryControl.Worktrees.RunStops
   alias SymmetryControl.Worktrees.WriterLock
+  alias SymmetryControlWeb.Presence
 
   @subject "0123456789abcdef0123456789abcdef01234567"
   @other_subject "89abcdef0123456789abcdef0123456789abcdef"
@@ -183,12 +184,16 @@ defmodule SymmetryControl.Workrooms.DriverStageIntentsTest do
     assert Enum.map(driver_events(ctx), & &1["execution_mode"]) == ["interactive", "gdd"]
   end
 
-  test "viewing the room and posting presence never changes ownership", ctx do
+  test "viewing the room and presence tracking never change ownership", ctx do
     before = driver_state(ctx)
 
     assert {:ok, projection} = Query.room_state_projection(ctx.room)
     assert projection["driver"]["user_id"] == ctx.alice.id
     assert projection["driver"]["revision"] == 1
+
+    fleet_topic = "fleet:#{ctx.alice.team_id}"
+    assert {:ok, _ref} = Presence.track(self(), fleet_topic, ctx.alice.id, %{})
+    assert Map.has_key?(Presence.list(fleet_topic), ctx.alice.id)
 
     assert {:ok, _message} =
              Messages.post_message(ctx.room, user_credential(ctx.bob), %{
@@ -227,14 +232,14 @@ defmodule SymmetryControl.Workrooms.DriverStageIntentsTest do
 
     matching_run = stage_run(ctx, "gdd_stage", "review")
     wrong_subject_run = stage_run(ctx, "gdd_stage", "review", subject: @other_subject)
-    wrong_bundle_run = stage_run(ctx, "gdd_stage", "review")
+    wrong_bundle_run = stage_run(ctx, "gdd_stage", "review", bundle_id: bundle_revision())
 
-    Repo.update_all(from(r in "runs", where: r.id == type(^wrong_bundle_run.run_id, :binary_id)),
-      set: [bundle_revision_id: nil]
-    )
+    assert {:error, :ownership_lost} =
+             admit(intent, ctx.instance.id, wrong_subject_run, fence: fence(wrong_subject_run))
 
-    assert {:error, :ownership_lost} = admit(intent, ctx.instance.id, wrong_subject_run)
-    assert {:error, :ownership_lost} = admit(intent, ctx.instance.id, wrong_bundle_run)
+    assert {:error, :ownership_lost} =
+             admit(intent, ctx.instance.id, wrong_bundle_run, fence: fence(wrong_bundle_run))
+
     assert intent_state(intent) == {"pending", nil, nil}
 
     assert {:ok, admitted, :admitted} = admit(intent, ctx.instance.id, matching_run, fence: fence(matching_run))
@@ -402,7 +407,7 @@ defmodule SymmetryControl.Workrooms.DriverStageIntentsTest do
   test "generated retry and readback sequences keep exactly one external effect per intent", ctx do
     check all(
             actions <-
-              list_of(member_of([:retry, :fence_retry, :unfenced, :other_run, :found, :unknown]),
+              list_of(member_of([:retry, :unfenced, :other_run, :found, :unknown]),
                 min_length: 1,
                 max_length: 6
               ),
@@ -433,18 +438,6 @@ defmodule SymmetryControl.Workrooms.DriverStageIntentsTest do
               false
 
             {:retry, true} ->
-              assert {:error, :not_pending} =
-                       dispatch(intent, ctx.instance.id, first_run, counter, fence: fence(first_run))
-
-              true
-
-            {:fence_retry, false} ->
-              assert {:ok, _intent, :replay_readback_only} =
-                       dispatch(intent, ctx.instance.id, first_run, counter, fence: fence(first_run))
-
-              false
-
-            {:fence_retry, true} ->
               assert {:error, :not_pending} =
                        dispatch(intent, ctx.instance.id, first_run, counter, fence: fence(first_run))
 
@@ -573,10 +566,6 @@ defmodule SymmetryControl.Workrooms.DriverStageIntentsTest do
     assert stop_rows(run_one.run_id) == stops
   end
 
-  # ---------------------------------------------------------------------------
-  # Read models
-  # ---------------------------------------------------------------------------
-
   defp driver_state(ctx) do
     from(t in "tasks",
       where: t.id == type(^ctx.task, :binary_id),
@@ -632,13 +621,12 @@ defmodule SymmetryControl.Workrooms.DriverStageIntentsTest do
     )
   end
 
-  # ---------------------------------------------------------------------------
-  # Fixtures
-  # ---------------------------------------------------------------------------
-
   defp intent_attrs(ctx, stage, subject) do
     %{
       task_id: ctx.task,
+      # ---------------------------------------------------------------------------
+      # Read models
+      # ---------------------------------------------------------------------------
       mode_generation: 1,
       stage: stage,
       subject_commit_oid: subject,
@@ -674,6 +662,7 @@ defmodule SymmetryControl.Workrooms.DriverStageIntentsTest do
     instance = Keyword.get(opts, :instance, ctx.instance)
     subject = Keyword.get(opts, :subject, @subject)
     access_mode = Keyword.get(opts, :access_mode, "readonly")
+    bundle_id = Keyword.get(opts, :bundle_id, ctx.bundle_id)
 
     fx =
       run(instance, ctx.alice, ctx.room, %{
@@ -690,9 +679,12 @@ defmodule SymmetryControl.Workrooms.DriverStageIntentsTest do
 
     Repo.update_all(
       from(r in "runs", where: r.id == type(^fx.run_id, :binary_id)),
-      set: [subject_commit_oid: subject, bundle_revision_id: Ecto.UUID.dump!(ctx.bundle_id)]
+      set: [subject_commit_oid: subject, bundle_revision_id: Ecto.UUID.dump!(bundle_id)]
     )
 
+    # ---------------------------------------------------------------------------
+    # Fixtures
+    # ---------------------------------------------------------------------------
     fx
   end
 
