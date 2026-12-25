@@ -1,0 +1,458 @@
+{
+  "admit-run": {
+    "surface": "daemon",
+    "operation": "Workrooms_admitNextRun",
+    "key": "no-durable-key",
+    "replay": "consumes-request"
+  },
+  "start-turn": {
+    "surface": "daemon",
+    "operation": "Runs_startTurn",
+    "key": "no-durable-key",
+    "replay": "reopens-after-publish"
+  },
+  "publish-reply": {
+    "surface": "daemon",
+    "operation": "Runs_publishRoomMessage",
+    "key": "no-durable-key",
+    "replay": "consumes-turn"
+  },
+  "hold-draft": {
+    "surface": "daemon",
+    "operation": "Runs_holdRoomDraft",
+    "key": "run_id,turn_id",
+    "replay": "existing-draft"
+  },
+  "request-approval": {
+    "surface": "daemon",
+    "operation": "Runs_requestApproval",
+    "key": "approval_id",
+    "replay": "existing-approval"
+  },
+  "settle-terminal": {
+    "surface": "daemon",
+    "operation": "Runs_settleTerminal",
+    "key": "run_id,transition_id",
+    "replay": "canonical-body"
+  },
+  "stop-request": {
+    "surface": "control",
+    "operation": "—",
+    "key": "task_id,client_command_id",
+    "replay": "command-receipt"
+  },
+  "renew-run": {
+    "surface": "planned",
+    "operation": "—",
+    "key": "run_id,observed_room_seq",
+    "replay": "unverified"
+  },
+  "end-interactive-and-switch-source": {
+    "surface": "planned",
+    "operation": "—",
+    "key": "run_id,transition_id",
+    "replay": "unverified"
+  },
+  "expire-run": {
+    "surface": "planned",
+    "operation": "—",
+    "key": "run_id",
+    "replay": "unverified"
+  },
+  "forfeit-instance": {
+    "surface": "planned",
+    "operation": "—",
+    "key": "instance_id,revoke_epoch",
+    "replay": "unverified"
+  },
+  "durable-start-publish-hold": {
+    "surface": "planned",
+    "operation": "—",
+    "key": "run_id,turn_id",
+    "replay": "unverified"
+  },
+  "replayable-admit": {
+    "surface": "planned",
+    "operation": "—",
+    "key": "claim_id",
+    "replay": "unverified"
+  },
+  "enqueue-or-steer": {
+    "surface": "control",
+    "operation": "—",
+    "key": "workroom_id,user_id,client_msg_id",
+    "replay": "command-receipt"
+  },
+  "settle-steer-applied": {
+    "surface": "daemon",
+    "operation": "Runs_steerApplied",
+    "key": "run_id,command_id",
+    "replay": "matching-outcome"
+  },
+  "settle-steer-unapplied": {
+    "surface": "daemon",
+    "operation": "Runs_steerUnapplied",
+    "key": "run_id,command_id",
+    "replay": "matching-outcome"
+  },
+  "ack-command-delivery": {
+    "surface": "daemon",
+    "operation": "workroom:*/run:command_ack",
+    "key": "run_id,command_id,command_seq",
+    "replay": "command-state"
+  },
+  "pull-commands": {
+    "surface": "daemon",
+    "operation": "workroom:*/pull_commands",
+    "key": "read-only",
+    "replay": "fresh-read"
+  },
+  "pull-events": {
+    "surface": "daemon",
+    "operation": "workroom:*/pull_events",
+    "key": "read-only",
+    "replay": "fresh-read"
+  },
+  "workroom-join": {
+    "surface": "daemon",
+    "operation": "workroom:*/phx_join",
+    "key": "no-durable-key",
+    "replay": "new-socket"
+  },
+  "forward-preview": {
+    "surface": "daemon",
+    "operation": "workroom:*/run:chunk",
+    "key": "no-durable-key",
+    "replay": "socket-watermark"
+  },
+  "settle-execution-request": {
+    "surface": "planned",
+    "operation": "—",
+    "key": "run_id",
+    "replay": "unverified"
+  },
+  "register-worktree": {
+    "surface": "daemon",
+    "operation": "Instances_registerWorktree",
+    "key": "instance_id,local_worktree_id",
+    "replay": "stable-id"
+  },
+  "claim-worktree": {
+    "surface": "daemon",
+    "operation": "Instances_claimWorktree",
+    "key": "no-durable-key",
+    "replay": "current-owner-only"
+  },
+  "release-worktree": {
+    "surface": "daemon",
+    "operation": "Instances_releaseWorktree",
+    "key": "run_id,launch_id",
+    "replay": "canonical-stop"
+  },
+  "record-switch-stop": {
+    "surface": "daemon",
+    "operation": "Gdd_recordStopProof",
+    "key": "switch_id",
+    "replay": "canonical-body"
+  },
+  "project-diff": {
+    "surface": "daemon",
+    "operation": "Tasks_updateDiffProjection",
+    "key": "no-durable-key",
+    "replay": "fenced-overwrite"
+  },
+  "local-release-ack": {
+    "surface": "local",
+    "operation": "—",
+    "key": "worktree_id,owner_run_id,launch_id,receipt_id",
+    "replay": "matching-ack"
+  },
+  "bind-fixture": {
+    "surface": "sql-only",
+    "operation": "—",
+    "key": "—",
+    "replay": "—"
+  },
+  "legacy-claim-cli": {
+    "surface": "operator",
+    "operation": "—",
+    "key": "—",
+    "replay": "—"
+  },
+  "bind-task": {
+    "surface": "planned",
+    "operation": "—",
+    "key": "task_id,expected_driver_revision",
+    "replay": "unverified"
+  },
+  "reserve-before-admit": {
+    "surface": "planned",
+    "operation": "—",
+    "key": "worktree_id,claim_id",
+    "replay": "unverified"
+  },
+  "wait-stopped-cutover": {
+    "surface": "planned",
+    "operation": "—",
+    "key": "run_id",
+    "replay": "unverified"
+  },
+  "no-launch-stop": {
+    "surface": "planned",
+    "operation": "—",
+    "key": "run_id",
+    "replay": "unverified"
+  },
+  "reconcile-historical-stops": {
+    "surface": "planned",
+    "operation": "—",
+    "key": "run_id,launch_id,receipt_id,source",
+    "replay": "unverified"
+  },
+  "initiate-switch": {
+    "surface": "control",
+    "operation": "—",
+    "key": "task_id,client_command_id",
+    "replay": "command-receipt"
+  },
+  "get-switch-handoff": {
+    "surface": "daemon",
+    "operation": "Workrooms_showSwitchHandoff",
+    "key": "read-only",
+    "replay": "fresh-read"
+  },
+  "complete-switch": {
+    "surface": "daemon",
+    "operation": "Workrooms_completeSwitch",
+    "key": "switch_id",
+    "replay": "canonical-body"
+  },
+  "record-switch-resumed": {
+    "surface": "daemon",
+    "operation": "Workrooms_recordSwitchResumed",
+    "key": "switch_id,target_run_id,target_turn_id",
+    "replay": "matching-receipt"
+  },
+  "stage-relay": {
+    "surface": "daemon",
+    "operation": "Tasks_stageRelayTransfer",
+    "key": "no-durable-key",
+    "replay": "creates-transfer"
+  },
+  "consent-relay": {
+    "surface": "control",
+    "operation": "—",
+    "key": "transfer_id",
+    "replay": "same-consent"
+  },
+  "get-relay-transfer": {
+    "surface": "daemon",
+    "operation": "Workrooms_showRelayTransfer",
+    "key": "read-only",
+    "replay": "fresh-read"
+  },
+  "reserve-relay": {
+    "surface": "daemon",
+    "operation": "Workrooms_reserveRelayTransfer",
+    "key": "transfer_id,target_worktree_id",
+    "replay": "current-reservation"
+  },
+  "complete-relay": {
+    "surface": "daemon",
+    "operation": "Workrooms_completeRelayTransfer",
+    "key": "transfer_id",
+    "replay": "matching-readback"
+  },
+  "reconcile-relay": {
+    "surface": "daemon",
+    "operation": "Workrooms_reconcileRelayTransfer",
+    "key": "transfer_id",
+    "replay": "current-state"
+  },
+  "resume-gdd": {
+    "surface": "control",
+    "operation": "—",
+    "key": "task_id,client_command_id",
+    "replay": "command-receipt"
+  },
+  "list-gdd-requests": {
+    "surface": "daemon",
+    "operation": "Gdd_pendingGddStageRequests",
+    "key": "read-only",
+    "replay": "fresh-read"
+  },
+  "freeze-gdd-subject": {
+    "surface": "daemon",
+    "operation": "Gdd_freezeGddSubject",
+    "key": "run_id",
+    "replay": "matching-oid"
+  },
+  "create-gdd-intent": {
+    "surface": "daemon",
+    "operation": "Gdd_createGddIntent",
+    "key": "task_id,action_key",
+    "replay": "matching-intent"
+  },
+  "list-gdd-intents": {
+    "surface": "daemon",
+    "operation": "Gdd_pendingGddIntents",
+    "key": "read-only",
+    "replay": "fresh-read"
+  },
+  "admit-gdd-intent": {
+    "surface": "daemon",
+    "operation": "Gdd_admitGddIntent",
+    "key": "intent_id,instance_id,run_id",
+    "replay": "readback-only"
+  },
+  "record-gdd-effect": {
+    "surface": "daemon",
+    "operation": "Gdd_recordEffectReceipt",
+    "key": "task_id,action_key",
+    "replay": "matching-outcome"
+  },
+  "reconcile-gdd-intent": {
+    "surface": "daemon",
+    "operation": "Gdd_reconcileGddIntent",
+    "key": "intent_id",
+    "replay": "matching-readback"
+  },
+  "list-pr-reviews": {
+    "surface": "daemon",
+    "operation": "Gdd_pendingPrReviews",
+    "key": "read-only",
+    "replay": "fresh-read"
+  },
+  "admit-pr-review": {
+    "surface": "daemon",
+    "operation": "Gdd_admitPrReview",
+    "key": "request_id,instance_id",
+    "replay": "readback-only"
+  },
+  "record-pr-review": {
+    "surface": "daemon",
+    "operation": "Gdd_recordPrReviewReceipt",
+    "key": "action_key",
+    "replay": "matching-outcome"
+  },
+  "auth-discovery": {
+    "surface": "daemon",
+    "operation": "Auth_authConfig",
+    "key": "read-only",
+    "replay": "fresh-read"
+  },
+  "enroll-instance": {
+    "surface": "daemon",
+    "operation": "Auth_enrollInstance",
+    "key": "proof_sha256",
+    "replay": "enrollment-receipt"
+  },
+  "re-enroll-instance": {
+    "surface": "daemon",
+    "operation": "Auth_reEnrollInstance",
+    "key": "proof_sha256",
+    "replay": "enrollment-receipt"
+  },
+  "heartbeat": {
+    "surface": "daemon",
+    "operation": "Instances_worktreeHeartbeat",
+    "key": "no-durable-key",
+    "replay": "fresh-sample"
+  },
+  "fetch-team-credential": {
+    "surface": "daemon",
+    "operation": "Instances_showCredential",
+    "key": "read-only",
+    "replay": "fresh-read"
+  },
+  "mint-recall-token": {
+    "surface": "daemon",
+    "operation": "Auth_createRecallToken",
+    "key": "no-durable-key",
+    "replay": "mints-token"
+  },
+  "ingest-archive": {
+    "surface": "daemon",
+    "operation": "Archive_ingestArchive",
+    "key": "instance_id,batch_id",
+    "replay": "canonical-body"
+  },
+  "get-harness-bundle": {
+    "surface": "daemon",
+    "operation": "Harness_currentHarnessBundle",
+    "key": "read-only",
+    "replay": "fresh-read"
+  },
+  "list-harness-approvals": {
+    "surface": "daemon",
+    "operation": "Harness_harnessApprovals",
+    "key": "read-only",
+    "replay": "fresh-read"
+  },
+  "read-harness-drift": {
+    "surface": "daemon",
+    "operation": "Harness_harnessDrift",
+    "key": "read-only",
+    "replay": "fresh-read"
+  },
+  "submit-harness-proposal": {
+    "surface": "daemon",
+    "operation": "Harness_submitHarnessProposal",
+    "key": "instance_id,proposal_id",
+    "replay": "current-preview"
+  },
+  "observe-or-admit-harness-apply": {
+    "surface": "daemon",
+    "operation": "Harness_harnessProposalStatus",
+    "key": "instance_id,proposal_id,proposal_sha256,attempt_id",
+    "replay": "current-admission"
+  },
+  "settle-harness-apply": {
+    "surface": "daemon",
+    "operation": "Harness_harnessProposalApplied",
+    "key": "instance_id,proposal_id,proposal_sha256,attempt_id",
+    "replay": "applied-state"
+  },
+  "release-harness-apply": {
+    "surface": "daemon",
+    "operation": "Harness_harnessProposalReleaseAdmission",
+    "key": "instance_id,proposal_id,proposal_sha256,attempt_id",
+    "replay": "current-admission"
+  },
+  "fleet-join": {
+    "surface": "daemon",
+    "operation": "fleet:*/phx_join",
+    "key": "no-durable-key",
+    "replay": "new-socket"
+  },
+  "session-join": {
+    "surface": "daemon",
+    "operation": "session:*/phx_join",
+    "key": "no-durable-key",
+    "replay": "new-socket"
+  },
+  "session-checkin": {
+    "surface": "daemon",
+    "operation": "session:*/checkin",
+    "key": "no-durable-key",
+    "replay": "fresh-sample"
+  },
+  "drain": {
+    "surface": "control",
+    "operation": "—",
+    "key": "drain_id",
+    "replay": "current-epoch"
+  },
+  "fetch-cutover-inventory": {
+    "surface": "operator",
+    "operation": "—",
+    "key": "read-only",
+    "replay": "fresh-read"
+  },
+  "retired-transport": {
+    "surface": "retired",
+    "operation": "—",
+    "key": "—",
+    "replay": "—"
+  }
+}

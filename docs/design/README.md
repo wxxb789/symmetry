@@ -67,6 +67,9 @@ Every goal and design amendment honors these four owner-locked principles. Each 
 
 ## 4. Design Document Map
 
+The [Control–daemon execution protocol](../../contracts/protocol.md) separates shipped behavior
+from the target design and names the goal and conformance seam for each transition.
+
 | Document | Scope & Required Contract Contents |
 | --- | --- |
 | [`simplification-audit.md`](simplification-audit.md) | Verified 1,449-file / 593,877-line codebase census, exact disjoint deletion file sets, package custody/durability obligations, and forecast footprint reduction. |

@@ -69,6 +69,8 @@ op summarizeThread(
 @route("/api/v2/workrooms/{workroom_id}/admit")
 @post
 @extension("x-producer", "daemon")
+@extension("x-transition", "admit-run")
+@extension("x-idempotency-key", "no-durable-key")
 @extension("x-credential", "instance_token_privileged")
 @extension("x-idempotency", "natural_key")
 @extension("x-body-cap-bytes", 1048576)
@@ -81,6 +83,8 @@ op admitNextRun(
 @route("/api/v2/switches/{switch_id}")
 @get
 @extension("x-producer", "daemon")
+@extension("x-transition", "get-switch-handoff")
+@extension("x-idempotency-key", "read-only")
 @extension("x-credential", "instance_token_privileged")
 @extension("x-idempotency", "read_only")
 @extension("x-body-cap-bytes", 0)
@@ -89,6 +93,8 @@ op showSwitchHandoff(...ProtocolHeaders, @path switch_id: Uuid): WorkroomSwitchH
 @route("/api/v2/receipts/switch-completion/{switch_id}")
 @put
 @extension("x-producer", "daemon")
+@extension("x-transition", "complete-switch")
+@extension("x-idempotency-key", "switch_id")
 @extension("x-credential", "instance_token_privileged")
 @extension("x-idempotency", "natural_key")
 @extension("x-body-cap-bytes", 1048576)
@@ -102,6 +108,8 @@ op completeSwitch(
 @route("/api/v2/switches/{switch_id}/resumed")
 @put
 @extension("x-producer", "daemon")
+@extension("x-transition", "record-switch-resumed")
+@extension("x-idempotency-key", "switch_id,target_run_id,target_turn_id")
 @extension("x-credential", "instance_token_privileged")
 @extension("x-idempotency", "natural_key")
 @extension("x-body-cap-bytes", 1048576)
@@ -114,6 +122,8 @@ op recordSwitchResumed(
 @route("/api/v2/relay-transfers/{transfer_id}")
 @get
 @extension("x-producer", "daemon")
+@extension("x-transition", "get-relay-transfer")
+@extension("x-idempotency-key", "read-only")
 @extension("x-credential", "instance_token_privileged")
 @extension("x-idempotency", "read_only")
 @extension("x-body-cap-bytes", 0)
@@ -134,6 +144,8 @@ op consentRelayTransfer(
 @route("/api/v2/relay-transfers/{transfer_id}/reserve")
 @post
 @extension("x-producer", "daemon")
+@extension("x-transition", "reserve-relay")
+@extension("x-idempotency-key", "transfer_id,target_worktree_id")
 @extension("x-credential", "instance_token_privileged")
 @extension("x-idempotency", "natural_key")
 @extension("x-body-cap-bytes", 1048576)
@@ -146,6 +158,8 @@ op reserveRelayTransfer(
 @route("/api/v2/relay-transfers/{transfer_id}/reconcile")
 @post
 @extension("x-producer", "daemon")
+@extension("x-transition", "reconcile-relay")
+@extension("x-idempotency-key", "transfer_id")
 @extension("x-credential", "instance_token_privileged")
 @extension("x-idempotency", "natural_key")
 @extension("x-body-cap-bytes", 1048576)
@@ -158,6 +172,8 @@ op reconcileRelayTransfer(
 @route("/api/v2/relay-transfers/{transfer_id}/complete")
 @post
 @extension("x-producer", "daemon")
+@extension("x-transition", "complete-relay")
+@extension("x-idempotency-key", "transfer_id")
 @extension("x-credential", "instance_token_privileged")
 @extension("x-idempotency", "natural_key")
 @extension("x-body-cap-bytes", 1048576)

@@ -1917,6 +1917,14 @@ export type components = {
                 };
                 /** @enum {string} */
                 readonly topic: "fleet:*";
+                readonly "x-idempotency-key": {
+                    /** @enum {string} */
+                    readonly phx_join: "no-durable-key";
+                };
+                readonly "x-transition": {
+                    /** @enum {string} */
+                    readonly phx_join: "fleet-join";
+                };
             };
             readonly session: {
                 /** @enum {number} */
@@ -1942,6 +1950,18 @@ export type components = {
                 };
                 /** @enum {string} */
                 readonly topic: "session:*";
+                readonly "x-idempotency-key": {
+                    /** @enum {string} */
+                    readonly checkin: "no-durable-key";
+                    /** @enum {string} */
+                    readonly phx_join: "no-durable-key";
+                };
+                readonly "x-transition": {
+                    /** @enum {string} */
+                    readonly checkin: "session-checkin";
+                    /** @enum {string} */
+                    readonly phx_join: "session-join";
+                };
             };
             readonly workroom: {
                 /** @enum {number} */
@@ -2022,6 +2042,30 @@ export type components = {
                 };
                 /** @enum {string} */
                 readonly topic: "workroom:*";
+                readonly "x-idempotency-key": {
+                    /** @enum {string} */
+                    readonly phx_join: "no-durable-key";
+                    /** @enum {string} */
+                    readonly pull_commands: "read-only";
+                    /** @enum {string} */
+                    readonly pull_events: "read-only";
+                    /** @enum {string} */
+                    readonly "run:chunk": "no-durable-key";
+                    /** @enum {string} */
+                    readonly "run:command_ack": "run_id,command_id,command_seq";
+                };
+                readonly "x-transition": {
+                    /** @enum {string} */
+                    readonly phx_join: "workroom-join";
+                    /** @enum {string} */
+                    readonly pull_commands: "pull-commands";
+                    /** @enum {string} */
+                    readonly pull_events: "pull-events";
+                    /** @enum {string} */
+                    readonly "run:chunk": "forward-preview";
+                    /** @enum {string} */
+                    readonly "run:command_ack": "ack-command-delivery";
+                };
             };
         };
         readonly CreateTaskRequest: {

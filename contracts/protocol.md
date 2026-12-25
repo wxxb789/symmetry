@@ -1,0 +1,339 @@
+# Control–daemon execution protocol
+
+TypeSpec owns [wire shapes](README.md); this document owns cross-boundary semantics. **Shipped**
+means an operation exists on the wire, not that all its preconditions can be reached by a product
+journey. **Planned** means approved target only, not implemented or conformance-tested. See
+[ADR-0005](../docs/adr/0005-control-daemon-execution-lifecycle.md) for D0–D9 and e5080, and the
+[execution lifecycle queue](../docs/goals/README.md#execution-lifecycle-queue) for activation order.
+Goal 0046 does not change runtime behavior or protocol version. The
+[v1 protocol](../docs/protocol-v1.md) and [baseline probes](../docs/evidence/symmetry-protocol-analysis-2026-12-25.md)
+are historical evidence, not contracts for the current revision.
+
+## 1. Authorities and boundaries
+
+| Fact | Authority | Boundary |
+| --- | --- | --- |
+| Enrollment, Task binding, driver revision, request, Run, fence, lease, logical outcome, room sequence, command/intent state | Control PostgreSQL 18 | Mutate under the owning domain transaction. Not granted by a model, a daemon/portal projection or a Phoenix notification. |
+| Physical worktree identity, process lifetime and `WaitStopped`, native session, locally issued effects, pending delivery | Resident `symmetryd` / OS; durable daemon SQLite `state.db` for journaled facts | An OS stop becomes a Control fact only after fenced acceptance. A dead socket, elapsed lease, `WaitTurn`, missing PID, or completed logical Run is not proof of stop. |
+| Writer occupancy | Shipped: both Control `worktree_claims` and daemon `local_worktree_locks`, not a single atomic grant. Target: Control is authoritative for admitted occupancy; daemon holds a prior local reservation and releases it on the exact Stop ACK. | Scope is the physical checkout on one instance, not the path, Task or Workroom. A heartbeat does not authorize work or clear an owner. |
+| Remote Git/PR result | Provider | Persist readback, not an inference from timeout, successful process exit, or an accepted local intent. |
+
+The portal owns presentation and human consent; it is not a second protocol state machine.
+Control revalidates user, token and parent-instance authority at use time. Run mutations use the
+[`Execution.Fence`](../control/lib/symmetry_control/execution/fence.ex) lock order (Task → Workroom
+→ Run → request → lease) and defer notifications until commit. Admission has no existing Run:
+it locks Task/room/request and, for bound writers, the worktree then claim before the instance
+check and insertion. Relay locks affected physical worktree rows in sorted order. The
+[auth design](../docs/design/architecture-and-auth.md) owns credential classes and expiry rules.
+
+## 2. Identity and wire carriers
+
+| Identity | Shipped minter and format | Scope, storage/uniqueness and reuse | Wire carriers / target |
+| --- | --- | --- | --- |
+| `instance_id` | Control enrollment; PG `uuidv7()` | `instances.id` PK; enrollment coalesces `(owner_user_id, machine_fingerprint)`. Stable on credential rotation, not a daemon start identifier. | Enroll response, instance paths, actor from bearer. |
+| `local_worktree_id` | Daemon Go `crypto/sha256`, hashing filesystem identities of git dir and top level (not pathname) | `worktrees(instance_id, local_worktree_id)` unique; stable across path aliases on the same host. Refuse when the FS identity cannot be proved. | Registration path, heartbeat and Admit response; target Admit also names the reserved local ID. |
+| `worktree_id` | Control PG `uuidv7()` on registration | `worktrees.id` PK; persistent mapping to local ID. | Admit, claims, relay and switch. |
+| `task_id`, `workroom_id` | Control `Ecto.UUID.generate/0` (UUIDv4) in `Tasks.create!` and room creation | PK per table, not interchangeable; Task number separately unique within project. Relay rebinds the Task, never reassigns its ID. | Paths, Admit/relay context. |
+| `execution_request_id`, `generation` | Control `Ecto.UUID.generate/0`; Control increments request generation at admission | Request PK; dedup `(workroom_id, cause_event_seq, target_agent_profile, reconcile_attempt)`. `(execution_request_id, generation)` unique on `runs` and request generation is checked against its attempt bound. No shipped automatic retry. | `request_id` selector, `execution_request_id` in response; `generation` in fence. D6 keeps the DB constraints and removes mutating wire generation. |
+| `run_id`, `claim_id` | Control `Ecto.UUID.generate/0` at admission | `runs.id` PK; `claim_id` is copied into the lease and owner fence, not a client idempotency key. A Run can incorrectly acquire a new launch under the same claim. | Run path/receipt and fence fields. Stage 2 (`0049b` + `0040`): daemon journals one `claim_id` UUIDv7 (`google/uuid.NewV7`) before Reserve/Admit; `runs.claim_id` becomes globally unique; immutable per incarnation. |
+| `run_token`, `runtime_epoch` | Control `Token.random` (`:crypto` 32 bytes, `sym_run_` + URL-safe base64); epoch `0` on admission | `leases.run_id` PK; store token hash, not cleartext. Terminal grace and token validity are distinct. No renewal or epoch increments. | Run bearer (lease token), Admit response, fence epoch. D6 drops epoch; stage 2 may rotate token on exact Admit replay only while still admitted. |
+| `launch_id`, `receipt_id` | Daemon prefixed random IDs or derived receipt from launch; Control accepts optional admission values or generates prefixed `Ecto.UUID` defaults; legacy claim logic can derive defaults from Run | `(run_id, launch_id)` PK in `run_stops`; `receipt_id` is a compared value, not a global key. The same Run can have more than one launch; receipt identity is redundant. | Admit, claim, diff, release and switch stop artifacts; absent from terminal fence. Both retire at stage 2. |
+| `turn_id`, `owner_session_id` / `observed_native_session_id` | Daemon `turn-` + random bytes in hex; native harness returns opaque ID. Control seeds or defaults owner session to `session-<run_id>` | `runs.active_turn_id` is mutable; `held_drafts` has unique `(run_id, turn_id)`. A closed turn can wrongly be reopened. Native session can carry context across Runs, not grant ownership. | Start, publish/hold, approvals, steer, preview and switch; target (`0048a`, `0049a`) one Run per turn with immutable start and result identity. |
+| `transition_id` | Daemon deterministic prelaunch hash or stage terminal ID (`gdd-term-` + random or deferred deterministic ID) | Stored once on the Run with canonical-body SHA-256; exact replay only, different body conflicts. | Terminal path/body and optional matching `Idempotency-Key` header. |
+| `switch_id`, `transfer_id` | Control `Ecto.UUID.generate/0` | PK of `agent_switch_handoffs` and `worktree_relay_transfers`; never reused, replay the same ID. | Handoff/read/Stop/complete/resumed; relay stage ACK, consent and target operations. |
+| `intent_id`, `action_key` | Control intent UUID and canonical action-key digest; distinct PR-review action-key derivation | `gdd_stage_intents.id` PK; `action_key` globally unique and binds Task ID, frozen Task generation, stage, subject, destination and policy. PR review has a separate request/receipt ledger. | Create/read/admit/reconcile intent; `action_key` in effect/PR receipt path. Never means permission to repeat the remote effect. |
+| `command_id`, `command_seq`, `approval_id` | Control `Ecto.UUID.generate/0` for command plus monotonic per-Run sequence; daemon UUID for approval | Commands keyed by ID and `(run_id, command_seq)`; approval ID is unique and must match its Run/turn. | Notification/pull/delivery ACK, steer settlement, approval request. `client_command_id` is scoped to the actor/operation in Control command receipts, not interchangeable with `command_id`. |
+
+Shipped mutating fence: `(run_id, generation, claim_id, runtime_epoch, lease_token, instance_id)`.
+HTTP takes Run from the path, claim/generation/epoch from the body and owner/token from verified
+credentials. Certain recovery routes accept the owning `instance_token`. The socket is not an
+alternative mutation authority. Target D6 drops generation and epoch echoes without dropping
+authorization, recovery fences or the database generation constraint.
+
+## 3. Transition tables
+
+`Operation` is the generated OpenAPI operation ID or `topic/event` in the Phoenix manifest.
+`daemon` rows are shipped wire operations, including routed operator-CLI operations; the checker
+uses `x-transition` and `x-idempotency-key` in both directions. `control` includes browser actions
+and internal Control actions (not daemon operations); `local`, `operator`, `sql-only`, `retired`,
+and `planned` are deliberately not daemon-wire rows. A durable key can guard a state change without
+guaranteeing an immutable response: read the Replay column. `no-durable-key` means do not infer
+durable replay from a mutable fence, timestamp, or a generated server ID. `read-only` means no
+durable mutation by that operation. `—` means not applicable.
+
+### 3.1 Run, turn and lease
+
+```text
+shipped: ∅ ─Admit─> claimed ─Start─> running ─Terminal─> succeeded/failed/stopped
+                      └─Pause─> stopping <─Pause─┘             ↑
+                                    └────────Terminal─────────┘
+         Publish/Hold closes the turn, not the Run. Stop releases occupancy, not Run state.
+target:  ∅ ─Admit─> admitted ─Start─> running ─RequestEnd─> ending ─End─> ended
+         End may settle from any non-ended state; Expire and Forfeit can also end it.
+```
+
+| Transition ID | Surface | Operation | Durable key | Replay | From → to; guard and effect |
+| --- | --- | --- | --- | --- | --- |
+| admit-run | daemon | Workrooms_admitNextRun | no-durable-key | consumes-request | None → `claimed`, pending request → `running`, 600s lease. Bound writer takes Control claim atomically, before daemon local lock. Before 0047a, an unbound writer admits with no Control claim; after 0047a it is refused with `binding_required`. Exact lost-ACK retry cannot read back admission (P-E). |
+| start-turn | daemon | Runs_startTurn | no-durable-key | reopens-after-publish | `claimed` → `running`; verify live fence, claim when applicable, redaction and seed cut; remember active turn and seed receipt. Same active turn/mode can replay if the seed cut remains valid; the same closed ID can reactivate with a valid seed cut (P-J). |
+| publish-reply | daemon | Runs_publishRoomMessage | no-durable-key | consumes-turn | Active with contiguous observed room cut → closed; publish one message (or silent `NO_REPLY` when warranted), spend epoch budget on valid wakeups. Run remains `running`. An ordinary visible reply commits, but its forbidden `event.payload.turn_ref` makes the shipped daemon reject the success receipt; see §5. |
+| hold-draft | daemon | Runs_holdRoomDraft | run_id,turn_id | existing-draft | Stale active turn → closed with sequenced Held Draft; schedule bounded read-only reconciliation or hold for human. Does not mark the Run terminal. |
+| request-approval | daemon | Runs_requestApproval | approval_id | existing-approval | Active fenced turn → pending approval; replay checks matching subject/payload. |
+| settle-terminal | daemon | Runs_settleTerminal | run_id,transition_id | canonical-body | `claimed/running/stopping` → terminal; live lease or +480s grace for a new terminal. Persist digest and receipt, clear active turn, expire approvals; same authenticated body can replay past grace. Does not release occupancy or settle request state. |
+| stop-request | control | — | task_id,client_command_id | command-receipt | Pause/Take Over stores target and marks writer Runs `stopping`; appends abort commands and supersedes pending GDD requests. Switch fences the source claim separately. |
+| renew-run | planned | — | run_id,observed_room_seq | unverified | `0048b`: supervisor, not heartbeat, renews only live and non-ended authority; dormant `Runs.record_progress/3` is not routed and does not currently renew. |
+| end-interactive-and-switch-source | planned | — | run_id,transition_id | unverified | `0048a`: daemon ends each interactive Run after reply settlement; accepted source Stop atomically ends switch source. No terminal can reopen a Run. |
+| expire-run | planned | — | run_id | unverified | `0048b`: Oban reaper ends non-ended Run strictly beyond lease plus grace, holds request for human, retains occupancy. |
+| forfeit-instance | planned | — | instance_id,revoke_epoch | unverified | `0048c`: authorized revoke/loss recovery records administrative stop, releases matching occupancy and ends unfinished Runs. It is not `WaitStopped` and cannot seed a switch. |
+| durable-start-publish-hold | planned | — | run_id,turn_id | unverified | `0049a`: journal and return immutable outcomes; replay after Publish must never reopen the turn. |
+| replayable-admit | planned | — | claim_id | unverified | `0049b`: require prior local reservation; eligible exact replay returns same Run/claim and fresh token instead of consuming another request. |
+
+### 3.2 Execution request and command delivery
+
+```text
+shipped: wake pending ─Admit─> running (terminal leaves request running)
+         stage pending ─Pause─> superseded
+         steer pending ─Applied─> applied / ─Unapplied─> wake pending or steer_unknown
+target:  pending ─Admit─> admitted ─End─> done or held_for_human (no automatic requeue)
+```
+
+| Transition ID | Surface | Operation | Durable key | Replay | From → to; guard and effect |
+| --- | --- | --- | --- | --- | --- |
+| enqueue-or-steer | control | — | workroom_id,user_id,client_msg_id | command-receipt | Human `post_message` starts an epoch; selects one wake XOR steer per initial target and commits event plus request/command. System epochs have zero agent hops. |
+| settle-steer-applied | daemon | Runs_steerApplied | run_id,command_id | matching-outcome | Matching native receipt → applied; advance contiguous sequence only on the matching active turn, never on delivery ACK. |
+| settle-steer-unapplied | daemon | Runs_steerUnapplied | run_id,command_id | matching-outcome | Proven non-application → wake once after settlement; unknown → `steer_unknown` and no wake. |
+| ack-command-delivery | daemon | workroom:*/run:command_ack | run_id,command_id,command_seq | command-state | Under live fence, mark delivered or settle a non-steer command. Steer outcome over WS is refused. |
+| pull-commands | daemon | workroom:*/pull_commands | read-only | fresh-read | Get ordered durable commands for the authorized Run/instance; push is a notification. |
+| pull-events | daemon | workroom:*/pull_events | read-only | fresh-read | Get a room cut/delta; sequence and redaction determine whether it can apply. |
+| workroom-join | daemon | workroom:*/phx_join | no-durable-key | new-socket | Authorize scope/version; return authoritative room cut, including active turns. |
+| forward-preview | daemon | workroom:*/run:chunk | no-durable-key | socket-watermark | Tentative per-socket preview for authorized active `(run_id, turn_id, runtime_epoch, chunk_seq)`; not a durable event or command receipt. |
+| settle-execution-request | planned | — | run_id | unverified | `0048a`/`0048b`/`0048c`: End, Expire or Forfeit settles the corresponding request unless already superseded. |
+
+### 3.3 Stop facts and occupancy
+
+```text
+Control: free ─bound Admit or Claim─> owned ─Release + accepted stop─> free
+                                      └─Switch─> fenced ─Stop─> fenced ─Complete─> free
+Daemon:  free ─local lock─> starting/started ─record stop─> stopped ─exact ACK─> free
+Target:  reserve locally ─Admit + claim─> occupied ─one authenticated Stop─> free on Control
+         daemon retains its stopped lock until exact ACK; End and Expire do not imply Stop
+```
+
+| Transition ID | Surface | Operation | Durable key | Replay | From → to; guard and effect |
+| --- | --- | --- | --- | --- | --- |
+| register-worktree | daemon | Instances_registerWorktree | instance_id,local_worktree_id | stable-id | Register/update physical checkout mapping for owning instance; do not bind a Task. |
+| claim-worktree | daemon | Instances_claimWorktree | no-durable-key | current-owner-only | Free → owned under the current Run fence. Used by operator CLI, not regular interactive admission. Same-fence replay while owning; same-Run reacquisition with new launch is a defect. |
+| release-worktree | daemon | Instances_releaseWorktree | run_id,launch_id | canonical-stop | Verify owning original/recovery authority and exact stop identity. Insert immutable `run_stops` with compared digest and release matching owner. Exact historical replay cannot clear a successor. Bound-only. |
+| record-switch-stop | daemon | Gdd_recordStopProof | switch_id | canonical-body | Source `WaitStopped` + receipt accepted → `stop_proven`, persist handoff digest and immutable `(run_id, launch_id)` fact, release matching owner while switch fence stays. Shipped Run state does not change. Bound-only. |
+| project-diff | daemon | Tasks_updateDiffProjection | no-durable-key | fenced-overwrite | Matching host and owner may refresh projections. This is evidence, not a Stop or a p2p ACK. |
+| local-release-ack | local | — | worktree_id,owner_run_id,launch_id,receipt_id | matching-ack | Local stop journal survives restart; evidence gate makes it ready; the matching Control ACK removes only its stopped lock. |
+| bind-fixture | sql-only | — | — | — | Pre-Bind tests and cutover rehearsal can seed a binding. This is not a product transition and does not qualify as evidence in this suite. |
+| legacy-claim-cli | operator | — | — | — | `symmetryd launch/claim/release` use existing wire/local transitions. `0047c` removes these commands and receipt-erasing reacquisition, not `recover`. |
+| bind-task | planned | — | task_id,expected_driver_revision | unverified | `0047b`: current driver consents to initial Bind on their enrolled instance and a registered worktree. Relay alone rebinds. |
+| reserve-before-admit | planned | — | worktree_id,claim_id | unverified | `0049b`: reserve locally before writer Admit on every path. No writer occupancy can be acquired through a second launch under the same Run. |
+| wait-stopped-cutover | planned | — | run_id | unverified | `0049b` + `0040`: four-field `StopProof` represents real `WaitStopped` only. At most one stop fact per Run. |
+| no-launch-stop | planned | — | run_id | unverified | e5080, `0049b` + `0040`: separate fenced transition for verified never-started attempts; original or recovery stop authority even after End or grace, exact replay, no reopened Run, no successor release, cannot satisfy I4. |
+| reconcile-historical-stops | planned | — | run_id,launch_id,receipt_id,source | unverified | `0044` retains all historical proof variants; authenticated exact replay can match any. `0049c` separately retires pre-cutover no-evidence history without manufacturing proof. |
+
+### 3.4 Agent Switch
+
+```text
+pending ─drain / proof─> stop_proven ─completion─> completed ─target turn─> resumed evidence
+   └───────────────completion(aborted)──────────> aborted
+The source Run is not ended by these shipped transitions; the target needs independent Admit.
+```
+
+| Transition ID | Surface | Operation | Durable key | Replay | From → to; guard and effect |
+| --- | --- | --- | --- | --- | --- |
+| initiate-switch | control | — | task_id,client_command_id | command-receipt | Driver revision CAS, bound host, source writer and no competing switch; lock claim and enqueue abort. Portal `POST /api/v2/tasks/{task_id}/switch`. |
+| get-switch-handoff | daemon | Workrooms_showSwitchHandoff | read-only | fresh-read | Read durable handoff and seeding coordinates for participating instance. |
+| complete-switch | daemon | Workrooms_completeSwitch | switch_id | canonical-body | Matching persisted stop, seeding/evidence and fence → `completed`; clear switch fence and queue target wake. Failure → `aborted` subject to guard; neither branch is source End. |
+| record-switch-resumed | daemon | Workrooms_recordSwitchResumed | switch_id,target_run_id,target_turn_id | matching-receipt | Matching target Run/turn/fence provides resumed evidence; cannot invent a target launch or grant authority. |
+
+### 3.5 Snapshot Relay
+
+```text
+staged ─driver consent─> consented ─target reservation─> reserved ─verified readback─> transferred
+  └─────────expiry / abort───────────────────────────────┘  └─reconcile─> rolling_back ─proof─> aborted
+```
+
+| Transition ID | Surface | Operation | Durable key | Replay | From → to; guard and effect |
+| --- | --- | --- | --- | --- | --- |
+| stage-relay | daemon | Tasks_stageRelayTransfer | no-durable-key | creates-transfer | Bound source, no active owner/switch; stage exact immutable Git candidate and manifest; retry can allocate another transfer. |
+| consent-relay | control | — | transfer_id | same-consent | Driver authorizes exact candidate, digest, target and expiry; not permission to regenerate the preview. |
+| get-relay-transfer | daemon | Workrooms_showRelayTransfer | read-only | fresh-read | Read current transfer state as an authorized participant. |
+| reserve-relay | daemon | Workrooms_reserveRelayTransfer | transfer_id,target_worktree_id | current-reservation | Valid consent, matching target checkout, no occupancy or conflicting reservation, drain open → reserve both worktree coordinates. |
+| complete-relay | daemon | Workrooms_completeRelayTransfer | transfer_id | matching-readback | Reserved → transferred on exact verified target checkout, candidate OID and manifest digest; rebind Task atomically and fence former host. |
+| reconcile-relay | daemon | Workrooms_reconcileRelayTransfer | transfer_id | current-state | Read transferred/aborted result or move reservation to `rolling_back`; complete rollback before dropping its fence. |
+
+### 3.6 GDD and PR-review intents
+
+```text
+GDD: pending ─admit─> dispatch_admitted ─validated receipt/reconcile─> final
+      └─pause─> superseded        └─pause or unknown─> potentially_issued/unknown_needs_readback ─readback─> final
+PR review has a separate poster-owned request and receipt state machine; no shared "success" flag.
+```
+
+| Transition ID | Surface | Operation | Durable key | Replay | From → to; guard and effect |
+| --- | --- | --- | --- | --- | --- |
+| resume-gdd | control | — | task_id,client_command_id | command-receipt | Driver/mode CAS, barrier and unresolved effects checks; freeze task policy/contract/bundle, enqueue first stage. Before 0047a accepts unbound; after 0047a refuses with `binding_required`. |
+| list-gdd-requests | daemon | Gdd_pendingGddStageRequests | read-only | fresh-read | List stage requests runnable for this instance. A list result is not admission. |
+| freeze-gdd-subject | daemon | Gdd_freezeGddSubject | run_id | matching-oid | Check live stage fence and pin commit OID; cannot replace a frozen subject for that Run. |
+| create-gdd-intent | daemon | Gdd_createGddIntent | task_id,action_key | matching-intent | Verify frozen coordinates, materialize pending intent or replay equivalent stored intent. |
+| list-gdd-intents | daemon | Gdd_pendingGddIntents | read-only | fresh-read | Daemon default lists recoverable publish intents scoped to the admitted instance; `all=true` also lists eligible pending intents. Discovery is not send authority. |
+| admit-gdd-intent | daemon | Gdd_admitGddIntent | intent_id,instance_id,run_id | readback-only | Pending → dispatch admitted on authoritative fences/destination. Exact owner replay allows readback, not duplicate send. |
+| record-gdd-effect | daemon | Gdd_recordEffectReceipt | task_id,action_key | matching-outcome | Validate admitted effect, subject, outcome and receipt; settle and advance GDD only through the durable owning transition. |
+| reconcile-gdd-intent | daemon | Gdd_reconcileGddIntent | intent_id | matching-readback | Supply authorized provider readback to settle potentially issued effects; unknown must remain unresolved. |
+| list-pr-reviews | daemon | Gdd_pendingPrReviews | read-only | fresh-read | Discover work scoped to the authorized dedicated poster. |
+| admit-pr-review | daemon | Gdd_admitPrReview | request_id,instance_id | readback-only | Authorize exact poster and frozen provider subject; take one send admission. |
+| record-pr-review | daemon | Gdd_recordPrReviewReceipt | action_key | matching-outcome | Validate provider receipt or conservative unknown against admitted request; do not publish again on replay. |
+
+### 3.7 Other daemon operations and drain
+
+| Transition ID | Surface | Operation | Durable key | Replay | From → to; guard and effect |
+| --- | --- | --- | --- | --- | --- |
+| auth-discovery | daemon | Auth_authConfig | read-only | fresh-read | Browser and daemon fetch Entra and protocol configuration. |
+| enroll-instance | daemon | Auth_enrollInstance | proof_sha256 | enrollment-receipt | Delegated Entra proof authorizes owner/machine enrollment; receipt stores the proof digest and protected response for exact replay within its validity. |
+| re-enroll-instance | daemon | Auth_reEnrollInstance | proof_sha256 | enrollment-receipt | Verify existing owner/machine; rotate credential, retain ID and record enrollment receipt. |
+| heartbeat | daemon | Instances_worktreeHeartbeat | no-durable-key | fresh-sample | Refresh instance/worktree observations; reported claims do not reconcile Control ownership. |
+| fetch-team-credential | daemon | Instances_showCredential | read-only | fresh-read | Check current scoped authority and fetch an allowed credential by name. |
+| mint-recall-token | daemon | Auth_createRecallToken | no-durable-key | mints-token | Issue separate scoped recall token tied to its parent; retry is not same-token replay. |
+| ingest-archive | daemon | Archive_ingestArchive | instance_id,batch_id | canonical-body | Scrubbed archive batches deduplicate by scoped batch ID and compare submitted digest; mismatched body cannot replay. |
+| get-harness-bundle | daemon | Harness_currentHarnessBundle | read-only | fresh-read | Read current or authorized pinned harness bundle. |
+| list-harness-approvals | daemon | Harness_harnessApprovals | read-only | fresh-read | Read team artifact approvals. |
+| read-harness-drift | daemon | Harness_harnessDrift | read-only | fresh-read | Read instance-projected harness drift. |
+| submit-harness-proposal | daemon | Harness_submitHarnessProposal | instance_id,proposal_id | current-preview | Create pending proposal; changed preview invalidates old consent except during admitted apply. Identical pending/consented preview returns current status. |
+| observe-or-admit-harness-apply | daemon | Harness_harnessProposalStatus | instance_id,proposal_id,proposal_sha256,attempt_id | current-admission | Status-only GET reads; with `admit=true` it persists the attempt for the exact consented digest. Legacy `x-idempotency: read_only` does not describe the mutating branch. |
+| settle-harness-apply | daemon | Harness_harnessProposalApplied | instance_id,proposal_id,proposal_sha256,attempt_id | applied-state | Admit → applied with matching attempt; already-applied readback checks the preview digest. |
+| release-harness-apply | daemon | Harness_harnessProposalReleaseAdmission | instance_id,proposal_id,proposal_sha256,attempt_id | current-admission | Clear only owning in-flight apply admission after no local write; no-op if already released while still consented. |
+| fleet-join | daemon | fleet:*/phx_join | no-durable-key | new-socket | Authorize team presence and establish socket. |
+| session-join | daemon | session:*/phx_join | no-durable-key | new-socket | Authorize credential-bound socket. Accepts an instance credential; no caller in the shipped Go daemon. |
+| session-checkin | daemon | session:*/checkin | no-durable-key | fresh-sample | Acknowledge live session presence; not lease renewal. No caller in the shipped Go daemon. |
+| drain | control | — | drain_id | current-epoch | Authorized cutover enter/exit fences new admission; inventory and local attestations judge completion. Not a daemon route and not a bypass for Stop. |
+| fetch-cutover-inventory | operator | — | read-only | fresh-read | `symmetryd cutover gate` fetches `GET /api/v2/cutover/inventory` with an operator's user session, not a daemon credential. |
+| retired-transport | retired | — | — | — | `/api/v1/*` gives `410 protocol_retired`; inbound `run:turn_started`, `run:diff_update` and browser channel command twins retired in `0032`. Outbound `run:turn_started` is still a notification. |
+
+## 4. Derived predicates and reconciliation
+
+Before `0049c` no shared SQL views implement these predicates. The names in the last column are
+planned view interfaces, not database objects or evidence. Current helper semantics are not the
+target predicate; notably the Cutover inventory's active states do not imply a live lease.
+
+| Predicate | Current owning query / effective behavior | Planned definition and SQL view (`0049c`) |
+| --- | --- | --- |
+| `live` | `Execution.Fence.lease_live?/2` gates activity; `Workrooms.Query.active_runs/1` and `Cutover.Inventory` separately read active state `claimed/running/stopping`. No single shipped row predicate; expired Runs can remain active on projections. | One Control query: non-ended Run and lease live, `protocol_live_runs`. Expiry is not Stop. |
+| `occupied` | `Worktrees.WriterLock.writer_active?/2` reads current claim, separately from daemon `local_worktree_locks`. | One Control query: admitted writer without qualifying stop, indexed by claim, `protocol_occupied_worktrees`. |
+| `pause_satisfied` | `Worktrees.WriterLock.pause_target!/3` and `Worktrees.RunStops` use the Task's stored `(run, launch)` target. A historical unbound target with NULL launch stays blocked. | One Control query: no unstopped post-cutover admitted writer for the Task, `protocol_pause_satisfied_tasks`; account for pre-cutover history separately. |
+| `resume_allowed` | `Gdd.resume_gdd/3` checks pause barrier, active writer and unsettled effects (plus independent driver, mode and plan authorization). | One Control query: pause satisfied, no live writer, no unresolved intent, `protocol_resume_allowed_tasks`. |
+| `drained` | `Cutover.inventory/1` → `Cutover.Inventory.build/2` requires empty residual sets; operator additionally needs daemon journal attestation. | One Control query for no live Run, occupied worktree, or open switch/relay/intent, `protocol_drain_residuals`; combine with authoritative daemon local journal attestation before calling fleet drained. |
+
+Target heartbeat reconciliation compares reported local occupancy with these facts and requests
+journal replay on divergence. The report is never itself evidence that a tree stopped. No historical
+missing proof, `legacy_retired` marker, lease expiry or silence authorizes switch seeding.
+
+## 5. Delivery and failure actions
+
+For every operation, look up method/path or topic, credential and models by `Operation` in the
+[manifest](generated/protocol-manifest.json). Use the single [error catalog](generated/errors.json)
+for code and retry disposition; below are lifecycle-specific actions, not a second status-code
+catalog. A reply before commit is not an ACK; committed state before ACK is possible on every path.
+A transport failure alone cannot distinguish pre-commit from post-commit.
+
+| Operations | First-send storage and acknowledgement | On failure or loss |
+| --- | --- | --- |
+| `admit-run`, `start-turn`, `publish-reply`, `hold-draft` | Shipped: inline without a sequenced transition outbox; Hold has a durable Control receipt, Start has an active-slot receipt, Admit/Publish consume mutable state. | `no_runnable_request` means no runnable selection, not proof an earlier Admit did not commit. `turn_not_active` is not a Publish receipt. On `stale_room_seq`, use Hold for a stale reply, not blind publication. Refresh seed/redaction on the applicable error; do not treat a rejected preview or reply as permission to relaunch. |
+| `settle-terminal`, `record-gdd-effect`, `record-pr-review`, switch stop/completion | Durable daemon outbox before first send when using the journaled product path; replay same operation/body in monotonically assigned outbox sequence (0041), not wall time or lexical ID. An accepted/replayed settlement ACK removes only the matching journal entry. | Ownership/token/grace loss does not grant a new terminal; exact authorized stored terminal replay is allowed after grace. `idempotency_conflict` and a different terminal cannot be retried as new outcomes. External-effect ambiguity requires readback, not a second send, even if intent admission replies again. |
+| `release-worktree`, `project-diff`, `claim-worktree` | Local stop receipt before release; interactive evidence projection gates readiness. Heartbeat/recovery replays ready release with exact launch/receipt. Control's Stop commit and the local ACK/delete are separate. Legacy claim uses a local `admitting` row first. | Ownership/fence mismatch never frees a successor. Shipped, the turn path tolerates any release 409 and failures in projection can prevent release (P-H/G-E2E); a local stopped row may remain blocked. Do not infer a durable ACK from that tolerance. |
+| Switch and relay preparation, reservation, completion, reconciliation | Read exact handoff and transfer state. Relay imports match the immutable candidate; reservation protects both checkouts. Switch local install requires exact `switch_id` marker (or Constructed Context fallback), not a CWD/time heuristic. | Failed/lost transfer after reservation must reconcile and complete rollback if requested; no fresh candidate under old consent. Without valid source Stop, a switch remains blocked, even after a timeout. |
+| `ack-command-delivery`, steer settlement, channel reads/preview | Commands ordered by `command_seq`; delivery ACK is distinct from the daemon's persisted turn-bound steer application/non-application evidence replayed by HTTP. Preview and socket refs are not journals. | Rejoin and pull after loss; gap/redaction resets the room cut. Only verified non-application may convert a steer to wake; unknown holds. Drop tentative previews after settlement; never use them to advance the watermark. |
+| Enrollment, registration, discovery/read, heartbeat, harness, recall, archive, approval | Use each row's key/status; archive batch and enrollment proof can read back a matching receipt. Registration/heartbeat refresh state; proposals use preview/attempt ownership; recall issuance has no same-token replay. | `never`: stop that request; `after_refresh`: read authoritative state before deciding whether still applicable; `backoff`: retry same eligible operation with backoff; `reconcile`: read back the uncertain effect/state before any new action. No ambiguous response authorizes a new external write. |
+
+**Visible Publish defect:** Control's ordinary agent message stores `payload.turn_ref`, even when
+the value is `null`. The closed `RoomEventMessagePayload` schema rejects that member in the HTTP
+receipt and in live `room:event` frames; the same event is invalid when replayed in a room cut.
+Control commits the event and closes the turn before validation. The Go daemon treats the invalid
+2xx receipt as `ProtocolError{AmbiguousResponse: true}` and fails the publish call. In `:test`, the
+Control HTTP validator instead raises after the same commit. `NO_REPLY` with verified clean
+evidence has no event and does not hit this defect; neither an error nor a retry undoes the first
+commit. This disclosure does not activate a wire or runtime fix.
+
+Target sequence for writers (`0049b` + `0040`): Reserve → journal Admit → Admit → execute → journal
+Stop → accept Stop → matching local ACK releases reservation. Journal Start/Publish/Hold in `0049a`.
+Renew from the supervisor, never revive after expiry and never use a heartbeat as Renew or Stop.
+Control owns accepted state; the daemon owns retry custody until a matching ACK.
+
+## 6. Product paths and loss
+
+| Entry | Shipped sequence and reach | Approved change |
+| --- | --- | --- |
+| Portal Task creation / promotion | Creates unbound Task/Workroom, no initial Bind. An enrolled daemon may register worktrees without binding any Task. | `0047a` D7 refuses unbound writers, `0047b` adds driver-consented Bind. |
+| Portal room post → daemon `workroom` | Post → wake/steer → Admit → local launch → Start → Publish/Hold → Stop attempt. An ordinary visible Publish can commit but still fail at the daemon's receipt validator (§5). Pre-0047a unbound writer can launch with no Control claim; diff and release can fail (G-E2E used fake Control, not a live Publish receipt); no normal terminal call. Read-only remains admissible with no writer lock. | `0048a` End per turn, `0049a` durable turn delivery, `0049b` reserve first. Native session continuity is independent of Run continuity. |
+| Portal `resume_gdd` → resident polling | Freeze Task tuple → list stage → Admit → freeze/verify stage subject → create/admit effect → execute or readback → effect and terminal outbox. Pre-0047a writer stage can be unbound and run in daemon CWD when configured; GDD has no corresponding local writer lock. | D7 refusal first; later same Bind and occupation sequence as interactive. |
+| Portal Pause & Take Over / Take Driver | Driver CAS, fence stage intents, abort, store launch-bound pause target. `resume_gdd` requires more than takeover or successful terminal. | `0049c` derive barriers; terminal and stop stay independent. |
+| Portal Switch Agent | Initiate → durable abort → `WaitStopped` → stop receipt → seed/install/fallback → completion → target Admit/Start → resumed receipt. Before Bind, successful path needs a SQL-bound fixture; a public route alone does not make it reachable. | `0047b` real admission from Bind; `0048a` End source atomically with accepted Stop. |
+| In-place relay / Snapshot Relay | Driver transfer needs no Git movement. Snapshot Relay stages exact candidate → consent → reserve → verified import → rebind; before Bind, successful path needs a bound fixture. | `0047b` must adopt the same public conformance seam and witness former-host fencing on real Bind. |
+| Daemon disconnect/restart or lost ACK | `serve`/`recover` replay sequenced outbox under surviving instance credential; heartbeat replays ready releases; recover exact stop/terminal without the memory-only Run token. Started SQLite rows do not prove OS stop; no guaranteed recovery for unjournaled Admit/turns. | `0049a`/`0049b` journal those requests; `0049c` reconcile reports, retain claim without proof. Abrupt POSIX death remains insufficient. |
+| Expired lease, revoked or lost instance | Lease blocks new activity; after grace rejects new terminal. Revocation shortens validity, not occupancy; no reaper, Forfeit or automatic requeue. | `0048b` per-supervisor Renew and reaper; `0048c` authorized Forfeit, no fabricated stop proof. |
+| Operator cutover / drain | Authorized drain epoch → inventory residuals → daemon attestation. Historical one-time hand-written SQL setup is rehearsal-only. | Align with fact-derived inventory and authorized recovery; do not retire the bridge before its goal's evidence. |
+
+## 7. Invariants and liveness targets
+
+- **I1, exclusion:** at most one live writer process tree per `(instance_id, worktree_id)` across
+  aliases and rooms; only same-occupancy accepted Stop releases the claim. Current limitations:
+  split stores/order and missing Control claim on pre-0047a unbound writers / missing local GDD lock.
+- **I2, bounded execution:** one initial wake XOR steer per target; only proven non-application
+  converts once. For epoch `E`, logical turns ≤ `(initial_targets + max_agent_hops) ×
+  (1 + max_reconcile_attempts)`, with `max_reconcile_attempts = 2`; old epoch cannot spend new credits.
+  Keep the physical generation constraint, not automatic retry. End with failure, expiry, or
+  forfeiture moves the target request to `held_for_human`, not another attempt.
+- **I3, freshness:** a published agent message at sequence S requires an authoritative contiguous
+  cut through S−1, from Start or matching applied steer receipts, not merely a command pushed/ACKed.
+- **I4, switch:** no target writer starts before durable source `WaitStopped`; `NoLaunchStop`,
+  `Forfeit`, logical End and timeouts are insufficient. Bound success is not product-reachable pre-Bind.
+- **E1, eventual End (target):** after Admit, fair supervisor delivery or a fair reaper eventually
+  settles each Run (for kept-live Runs assume the workload eventually completes or gets stopped).
+- **E2, eventual free (target):** given fair Stop delivery/ACK replay, fair reaping and authorized
+  Forfeit when required for a lost/revoked instance, occupancy eventually clears. A still-running
+  healthy workload, withheld operator recovery, or absent physical proof is not a liveness witness.
+
+## 8. Conformance and change rules
+
+`bun run .harness/check.ts --group contracts --json` compiles TypeSpec, checks protocol artifacts and
+reconciles daemon operations against these Markdown tables in both directions. The same group
+checks generated topology against the compiled Phoenix routes and channel handlers. A dormant
+Elixir helper cannot certify a wire transition. The generated transition table carries the Replay
+classification into [`ExecutionProtocolConformanceTest`](../control/test/execution_protocol_conformance_test.exs).
+
+`bun run .harness/check.ts --group control --json` runs the PostgreSQL 18 conformance suite.
+Requests enter through real Workroom request creation and admission, not a SQL-created Run,
+lease, or binding; assertions read the committed tables and wire responses. P-E uses the real
+read-only admission-loss case, not a synthetic bound writer. P-J sends the same Start after Publish
+via the public mutation owner, independent of the separately tested visible wire-receipt defect.
+
+| Shipped execution rows | Conformance witness or explicit limit |
+| --- | --- |
+| `admit-run`, `start-turn`, `publish-reply` | P-E, P-J, visible Publish and silent `NO_REPLY` cases: actual admission, response or visible post-commit failure, one event/closed turn, and real retry outcomes. |
+| `hold-draft` | Stale reply case: refusal, one Held Draft, exact replay and admission of its real read-only reconcile request. |
+| `request-approval`, `settle-terminal` | Terminal/approval case: live rejection at expiry, new terminal in grace, approval expiry, authenticated recovery and conflict past grace, no Stop. |
+| `enqueue-or-steer`, `workroom-join`, `pull-commands`, `pull-events`, `forward-preview`, `ack-command-delivery`, `settle-steer-applied`, `settle-steer-unapplied` | Command-delivery case: public post and actual admitted Run, channel join/pull/preview, delivery ACK versus HTTP settlement, contiguous cursor and unknown tracker. Pre-0047a unbound writer path; `0047b` binds it through the portal. |
+| `register-worktree`, `heartbeat`, `claim-worktree`, `release-worktree`, `project-diff`, `initiate-switch`, `stage-relay` | Unbound-worktree case: real registration and heartbeat do not create a binding, owner or renewal; admission does not create a claim; claim/release/diff/switch/relay refuse without changing durable state. Bound successes require `0047b`. |
+| `get-switch-handoff`, `record-switch-stop`, `complete-switch`, `record-switch-resumed`, `consent-relay`, `get-relay-transfer`, `reserve-relay`, `complete-relay`, `reconcile-relay` | Topology for daemon routes only, not walked: no valid handoff or transfer ID can be created without a bound Task. `0047b` owns product-bound coverage; existing SQL-bound tests are not evidence of reachability. |
+| `resume-gdd`, `list-gdd-requests`, `freeze-gdd-subject`, `create-gdd-intent`, `list-gdd-intents`, `admit-gdd-intent`, `record-gdd-effect`, `reconcile-gdd-intent` | GDD case: real pre-0047a Resume/Admit, pending request, pending intent present with `all=true` but excluded from daemon default readback, frozen subject, fresh admission versus readback-only replay, mismatched reconcile rejected, accepted receipt schedules one successor. Positive publication readback is not walked; it needs a frozen publish subject and destination plus provider evidence, not an invented external outcome. |
+| `list-pr-reviews`, `admit-pr-review`, `record-pr-review` | Separate Mode 3 poster ledger, not a Workroom Run. Existing [webhook-to-poster HTTP suite](../control/test/pr_review_http_test.exs) exercises all three operations through real webhook intake and stored review, with loopback provider/reviewer boundaries. |
+| `stop-request`, `drain`, `fetch-cutover-inventory` | Control/authorized operator paths; existing [pause](../control/test/gdd_takeover_test.exs) and [drain](../control/test/cutover_drain_test.exs) regression suites, not claimed as product-bound results here. |
+| Other §3.7 credential, presence, archive and harness operations | Topology and key coverage, not Workroom execution transitions; no PG Run-lifecycle witness claimed. |
+
+Planned rows are unverified. Formal Run Fence and historical release models cover their bounded
+seams, not this inventory or E1/E2.
+
+Future cross-boundary goals cite the affected section here and update the table, TypeSpec and
+evidence together. Semantic changes need the same independent review as wire changes.
+
+## 9. Protocol changelog
+
+| Goal / PR | Semantic delta |
+| --- | --- |
+| `0032` / [#429](https://github.com/wxxb789/symmetry/pull/429) | Canonical HTTP steer outcomes and diff, Control-owned turn notification, removed duplicate inbound WS paths. |
+| `0039` / [#472](https://github.com/wxxb789/symmetry/pull/472) | Immutable per-launch stop fact and launch-bound pause. |
+| `0041` / [#474](https://github.com/wxxb789/symmetry/pull/474) | Monotonic outbox sequence and forward-only replay. |
+| [0046](../docs/goals/0046-written-protocol-and-conformance.md) / [#481](https://github.com/wxxb789/symmetry/pull/481) | Written semantics and coverage; no runtime or version change. |

@@ -8,6 +8,8 @@ namespace Symmetry.Protocol.Http.Archive;
 @route("/api/v2/archive/ingest")
 @post
 @extension("x-producer", "daemon")
+@extension("x-transition", "ingest-archive")
+@extension("x-idempotency-key", "instance_id,batch_id")
 @extension("x-credential", "instance_token_privileged")
 @extension("x-idempotency", "natural_key")
 @extension("x-body-cap-bytes", 524288)

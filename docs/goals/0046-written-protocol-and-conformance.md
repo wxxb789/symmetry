@@ -1,6 +1,6 @@
 # Goal 0046 — Written Control–Daemon Protocol and Conformance
 
-Status: ready
+Status: completed in [#481](https://github.com/wxxb789/symmetry/pull/481)
 Cycle Budget: 8-12h (justified: transition inventory, metadata, and bidirectional checks must land together; max 24h full cycle)
 
 **Prerequisite:** [0039](0039-immutable-run-stops.md) and [0041](0041-structural-drain-and-outbox-sequence.md) accepted; no dependency on `0047`.

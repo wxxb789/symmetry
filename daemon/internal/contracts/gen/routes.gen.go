@@ -98,7 +98,7 @@ var Operations = []Operation{
 		Method:       "GET",
 		Path:         "/api/v2/auth/config",
 		OperationID:  "Auth_authConfig",
-		Producer:     "browser",
+		Producer:     "browser|daemon",
 		Credential:   "none",
 		Idempotency:  "read_only",
 		BodyCapBytes: 0,

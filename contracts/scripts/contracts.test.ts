@@ -4,6 +4,8 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { test } from "bun:test";
 import { compileAjv } from "./lib/ajv.ts";
+import type { ProtocolManifest } from "./lib/manifest.ts";
+import { protocolTransitions } from "./lib/transitions.ts";
 import { scanWireJson } from "../ts/wire-json.ts";
 import { DRAFT_2020_12, assertDraft2020, expectedRawCode, loadRawCorpus, loadSchemaCorpus, readSchemaSources } from "../ts/schemas.ts";
 
@@ -11,6 +13,32 @@ const SCRIPT_DIR = path.dirname(fileURLToPath(import.meta.url));
 const ROOT_DIR = path.resolve(SCRIPT_DIR, "../..");
 const GENERATED_DIR = path.join(ROOT_DIR, "contracts", "generated", "schemas");
 const DAEMON_DIR = path.join(ROOT_DIR, "daemon", "internal", "contracts", "schemas");
+
+test("daemon transition coverage rejects a missing HTTP or Channel annotation", () => {
+  const protocol = fs.readFileSync(path.join(ROOT_DIR, "contracts", "protocol.md"), "utf8");
+  const manifest = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, "contracts", "generated", "protocol-manifest.json"), "utf8")) as ProtocolManifest;
+  const admit = manifest.http.find((op) => op.operation_id === "Workrooms_admitNextRun");
+  assert.ok(admit);
+  delete admit["x-transition"];
+  assert.throws(() => protocolTransitions(protocol, manifest), /Workrooms_admitNextRun: missing x-transition/);
+
+  admit["x-transition"] = "admit-run";
+  const workroom = manifest.channels.find((channel) => channel.topic === "workroom:*");
+  assert.ok(workroom?.["x-idempotency-key"]);
+  delete workroom["x-idempotency-key"]["run:chunk"];
+  assert.throws(() => protocolTransitions(protocol, manifest), /workroom:\*\/run:chunk: missing x-idempotency-key/);
+});
+
+test("daemon transition coverage rejects an unrouted record_progress row", () => {
+  const protocol = fs.readFileSync(path.join(ROOT_DIR, "contracts", "protocol.md"), "utf8");
+  const manifest = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, "contracts", "generated", "protocol-manifest.json"), "utf8")) as ProtocolManifest;
+  const claimed = `${protocol}
+| Transition ID | Surface | Operation | Durable key | Replay | From → to; guard and effect |
+| --- | --- | --- | --- | --- | --- |
+| record-progress | daemon | Runs_recordProgress | run_id | matching | Claimed → running. |
+`;
+  assert.throws(() => protocolTransitions(claimed, manifest), /shipped daemon transition record-progress has no matching route/);
+});
 
 test("every generated schema declares JSON Schema Draft 2020-12", () => {
   assert.deepEqual(assertDraft2020(ROOT_DIR), []);

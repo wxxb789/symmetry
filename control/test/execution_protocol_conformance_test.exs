@@ -1,0 +1,622 @@
+defmodule SymmetryControlWeb.ExecutionProtocolConformanceTest do
+  use SymmetryControl.AuthCase, async: false
+
+  import Ecto.Query
+  import Phoenix.ChannelTest, only: [assert_reply: 3]
+  import SymmetryControl.GraphFixtures, only: [bundle_revision: 0, project: 0, user_credential: 1]
+
+  alias Phoenix.ChannelTest
+  alias SymmetryControl.Accounts
+  alias SymmetryControl.Accounts.Token
+  alias SymmetryControl.Clock
+  alias SymmetryControl.Contracts
+  alias SymmetryControl.Gdd
+  alias SymmetryControl.Repo
+  alias SymmetryControl.Tasks
+  alias SymmetryControl.Workrooms.Messages
+  alias SymmetryControl.Workrooms.Switches
+  alias SymmetryControlWeb.Protocol
+
+  @transitions_file Path.join(Contracts.contracts_root(), "generated/protocol-transitions.json")
+  @local_id String.duplicate("a", 64)
+  @subject String.duplicate("b", 40)
+
+  setup do
+    owner = user()
+    {daemon, token} = instance(owner)
+
+    %{task: task, workroom: room} =
+      Tasks.create!(:portal, %{
+        project_id: project(),
+        title: "Execution protocol conformance",
+        contract: "Verify the public execution lifecycle",
+        driver_user_id: owner.id,
+        default_agent_profile: "codex"
+      })
+
+    %{task: task.id, room: room.id, daemon: daemon.id, token: token, owner: user_credential(owner)}
+  end
+
+  test "P-E: a lost Admit acknowledgement cannot be read back by retrying the consumed request", ctx do
+    seed = post_wake(ctx, readonly: true)
+    request = request_at(ctx.room, seed)
+    assert request.state == "pending"
+
+    attrs = %{"request_id" => request.id, "launch_id" => "launch-pe", "receipt_id" => "rcpt-pe"}
+    run = accepted_admit(ctx, attrs)
+    assert_admission(ctx, run, "readonly")
+
+    response = post_as(ctx.token, "/api/v2/workrooms/#{ctx.room}/admit", attrs)
+
+    case replay_for("admit-run") do
+      "consumes-request" ->
+        assert_error(response, 404, "no_runnable_request")
+
+      "durable" ->
+        assert {response.status, json_body(response)["error"]} == {200, nil}
+        receipt = json_body(response)
+        assert {receipt["run_id"], receipt["claim_id"]} == {run["run_id"], run["claim_id"]}
+    end
+
+    assert request_at(ctx.room, seed).state == "running"
+    assert run_state(run["run_id"]).state == "claimed"
+
+    assert [run_id] =
+             Repo.all(from(r in "runs", where: r.execution_request_id == type(^request.id, :binary_id), select: r.id))
+
+    assert Ecto.UUID.load!(run_id) == run["run_id"]
+    assert_unbound(ctx)
+  end
+
+  test "P-J: Start replay after Publish checks durable turn state, not just a successful response", ctx do
+    seed = post_wake(ctx, readonly: true)
+    run = accepted_admit(ctx)
+    attrs = start_turn(ctx, run, "turn-pj")
+
+    replay = post_as(ctx.token, run_path(run, "turns"), attrs)
+    assert replay.status == 200
+    assert %{"replayed" => true, "observed_room_seq" => ^seed} = json_body(replay)
+
+    body = turn_body(ctx, run, "turn-pj", "A contiguous reply")
+    seq = seed + 1
+    # The next test pins the independently broken HTTP acknowledgement. Exercise
+    # the public mutation here so repairing that ACK does not mask the P-J witness.
+    assert {:ok, credential} = Accounts.authenticate_run(run["run_id"], run["run_token"])
+    assert {:ok, %{seq: ^seq, wakeups: []}} = Messages.publish_reply(ctx.room, run["run_id"], credential, body)
+    assert %{active_turn: nil, last_turn: "turn-pj", state: "running", observed: ^seed} = run_state(run["run_id"])
+    assert event_sequences(run["run_id"], "message") == [seq]
+    assert_error(post_as(ctx.token, run_path(run, "room-messages"), body), 409, "turn_not_active")
+
+    response = post_as(ctx.token, run_path(run, "turns"), attrs)
+
+    case replay_for("start-turn") do
+      "reopens-after-publish" ->
+        assert response.status == 200, response.resp_body
+        assert %{"replayed" => false} = json_body(response)
+        assert run_state(run["run_id"]).active_turn == "turn-pj"
+        assert_error(post_as(ctx.token, run_path(run, "room-messages"), body), 409, "stale_room_seq")
+
+      "never-reopens" ->
+        assert run_state(run["run_id"]).active_turn == nil
+    end
+
+    assert event_sequences(run["run_id"], "message") == [seq]
+  end
+
+  test "visible Publish commits even though the closed wire receipt rejects turn_ref", ctx do
+    seed = post_wake(ctx, readonly: true)
+    run = accepted_admit(ctx)
+    start_turn(ctx, run, "turn-visible")
+
+    body = turn_body(ctx, run, "turn-visible", "A visible agent message")
+
+    assert_raise Protocol.ResponseError, ~r/Runs_publishRoomMessage.*turn_ref/, fn ->
+      post_as(run["run_token"], run_path(run, "room-messages"), body)
+    end
+
+    seq = seed + 1
+
+    assert [{^seq, %{"body" => "A visible agent message", "turn_ref" => nil}}] =
+             Repo.all(
+               from(e in "room_events",
+                 where: e.source_run_id == type(^run["run_id"], :binary_id) and e.kind == "message",
+                 select: {e.seq, e.payload}
+               )
+             )
+
+    assert %{active_turn: nil, last_turn: "turn-visible"} = run_state(run["run_id"])
+    assert_error(post_as(ctx.token, run_path(run, "room-messages"), body), 409, "turn_not_active")
+  end
+
+  test "silent read-only reply publishes no event and closes the turn without ending the Run", ctx do
+    seed = post_wake(ctx, readonly: true)
+    run = accepted_admit(ctx)
+    start_turn(ctx, run, "turn-silent")
+
+    body = ctx |> turn_body(run, "turn-silent", "NO_REPLY") |> Map.put("mutation_evidence_status", "observed")
+    response = post_as(run["run_token"], run_path(run, "room-messages"), body)
+    assert response.status == 200, response.resp_body
+    assert %{"room_seq" => ^seed, "silent" => true, "event" => nil, "seq" => nil} = json_body(response)
+    assert %{active_turn: nil, last_turn: "turn-silent", state: "running"} = run_state(run["run_id"])
+    assert event_sequences(run["run_id"], "message") == []
+  end
+
+  test "stale reply holds once and enqueues a real read-only reconciliation", ctx do
+    seed = post_wake(ctx, readonly: true)
+    run = accepted_admit(ctx)
+    start_turn(ctx, run, "turn-held")
+    new_seq = post_wake(ctx, readonly: true, id: "new-input")
+
+    body = turn_body(ctx, run, "turn-held", "A stale draft")
+    rejected = post_as(run["run_token"], run_path(run, "room-messages"), body)
+    assert_error(rejected, 409, "stale_room_seq")
+    assert json_body(rejected)["context"]["current_room_seq"] == new_seq
+    assert event_sequences(run["run_id"], "message") == []
+
+    held = post_as(run["run_token"], run_path(run, "room-held-drafts"), body)
+    assert held.status == 200, held.resp_body
+    assert %{"seq" => seq, "state" => "reconciling", "reconcile_request_id" => request_id} = json_body(held)
+    assert event_sequences(run["run_id"], "held_draft") == [seq]
+    assert run_state(run["run_id"]).observed == seed
+    assert is_nil(run_state(run["run_id"]).active_turn)
+
+    replay = post_as(ctx.token, run_path(run, "room-held-drafts"), body)
+    assert replay.status == 200, replay.resp_body
+    assert %{"seq" => ^seq, "replayed" => true} = json_body(replay)
+    assert event_sequences(run["run_id"], "held_draft") == [seq]
+    assert %{id: ^request_id, state: "pending", kind: "reconcile_draft"} = request_at(ctx.room, seq)
+
+    reconciler = accepted_admit(ctx, %{"request_id" => request_id})
+    assert_admission(ctx, reconciler, "readonly")
+  end
+
+  test "terminal within grace ends the Run, expires approval, and replays after grace without the Run token", ctx do
+    seed = post_wake(ctx, readonly: true)
+    run = accepted_admit(ctx)
+    start_turn(ctx, run, "turn-end")
+
+    approval = Ecto.UUID.generate()
+
+    approval_body =
+      ctx
+      |> turn_body(run, "turn-end", "")
+      |> Map.delete("body")
+      |> Map.merge(%{"approval_id" => approval, "payload" => %{"tool_name" => "read"}})
+
+    opened = post_as(run["run_token"], run_path(run, "approvals"), approval_body)
+    assert opened.status == 200, opened.resp_body
+    assert %{"approval_id" => ^approval, "state" => "pending"} = json_body(opened)
+
+    transition = "terminal-conformance"
+
+    body =
+      Map.merge(fence(run), %{
+        "schema_version" => "symmetry.v2.terminal_transition",
+        "transition_id" => transition,
+        "state" => "succeeded"
+      })
+
+    path = run_path(run, "terminal/#{transition}")
+    {:ok, expiry, 0} = DateTime.from_iso8601(run["lease_expires_at"])
+    Clock.put_test_time(DateTime.shift(expiry, second: 1))
+    assert_error(post_as(ctx.token, run_path(run, "turns"), turn_start_attrs(run, "turn-end")), 409, "lease_expired")
+
+    settled = put_as(ctx.token, path, body)
+    assert settled.status == 200, settled.resp_body
+    assert %{"outcome" => "accepted", "state" => "succeeded"} = json_body(settled)
+    assert %{state: "succeeded", active_turn: nil, terminal: ^transition} = run_state(run["run_id"])
+    assert request_at(ctx.room, seed).state == "running"
+
+    Clock.put_test_time(DateTime.shift(expiry, second: 481))
+    replay = put_as(ctx.token, path, body)
+    assert replay.status == 200, replay.resp_body
+    assert %{"outcome" => "replayed", "transition_id" => ^transition} = json_body(replay)
+    assert_error(put_as(ctx.token, path, Map.put(body, "state", "failed")), 409, "idempotency_conflict")
+    assert %{state: "succeeded", terminal: ^transition} = run_state(run["run_id"])
+
+    approval_replay = post_as(ctx.token, run_path(run, "approvals"), approval_body)
+    assert approval_replay.status == 200, approval_replay.resp_body
+    assert %{"replayed" => true, "state" => "expired"} = json_body(approval_replay)
+
+    assert Repo.one!(from(a in "approval_requests", where: a.id == type(^approval, :binary_id), select: a.status)) ==
+             "expired"
+
+    refute Repo.exists?(from(s in "run_stops", where: s.run_id == type(^run["run_id"], :binary_id)))
+  end
+
+  test "registration does not bind the Task or make writer Stop, diff, Switch or Relay reachable", ctx do
+    base = "/api/v2/instances/#{ctx.daemon}"
+
+    registered =
+      put_as(ctx.token, "#{base}/worktrees/#{@local_id}", %{
+        "schema_version" => "symmetry.v2.worktree_registration",
+        "instance_id" => ctx.daemon,
+        "worktree_id" => @local_id,
+        "git_dir_fs_id" => "git-dir-id",
+        "toplevel_fs_id" => "checkout-id",
+        "toplevel" => "/workspace",
+        "git_dir" => "/workspace/.git"
+      })
+
+    assert registered.status == 201, registered.resp_body
+    assert_unbound(ctx)
+
+    post_wake(ctx)
+    run = accepted_admit(ctx)
+    assert_admission(ctx, run, "writer")
+    assert is_nil(run["worktree_id"])
+
+    readonly = %{"head" => @subject, "dirty" => false, "changed_paths" => 0}
+
+    heartbeat =
+      post_as(ctx.token, "#{base}/heartbeat", %{
+        "schema_version" => "symmetry.v2.worktree_heartbeat",
+        "instance_id" => ctx.daemon,
+        "generated_at" => DateTime.to_iso8601(Clock.now()),
+        "worktrees" => [
+          %{
+            "local_worktree_id" => @local_id,
+            "claim" => %{"state" => "writer", "owner_run_id" => run["run_id"]},
+            "read_only" => readonly
+          }
+        ],
+        "harnesses" => [],
+        "harness" => %{
+          "drift" => Map.new(~w(missing modified untracked pending_approval merge_required), &{&1, []}),
+          "pending_merge_proposals" => 0
+        }
+      })
+
+    assert heartbeat.status == 200, heartbeat.resp_body
+
+    assert Repo.one!(from(w in "worktrees", where: w.instance_id == type(^ctx.daemon, :binary_id), select: w.read_only)) ==
+             readonly
+
+    assert {:ok, expiry, 0} = DateTime.from_iso8601(run["lease_expires_at"])
+
+    assert Repo.one!(from(l in "leases", where: l.run_id == type(^run["run_id"], :binary_id), select: l.expires_at)) ==
+             expiry
+
+    assert_unbound(ctx)
+
+    launch = %{"launch_id" => run["launch_id"], "receipt_id" => run["receipt_id"]}
+    coords = Map.merge(fence(run), Map.put(launch, "local_worktree_id", @local_id))
+    diff = Map.put(coords, "run_id", run["run_id"])
+    assert_error(put_as(ctx.token, "/api/v2/tasks/#{ctx.task}/diff", diff), 409, "host_instance_mismatch")
+
+    claim =
+      Map.merge(coords, %{
+        "schema_version" => "symmetry.v2.worktree_claim",
+        "access_mode" => "writer",
+        "owner_run_id" => run["run_id"],
+        "owner_session_id" => run["owner_session_id"]
+      })
+
+    assert_error(post_as(ctx.token, "#{base}/worktree-claims", claim), 409, "worktree_claim_conflict")
+
+    release =
+      claim
+      |> Map.drop(["receipt_id", "access_mode"])
+      |> Map.put("schema_version", "symmetry.v2.worktree_release")
+      |> Map.put("stop_proof", Map.merge(launch, %{"wait_stopped" => true, "os_mechanism" => "linux_process_group"}))
+
+    assert_error(post_as(ctx.token, "#{base}/worktree-claims/release", release), 409, "worktree_claim_conflict")
+
+    assert {:error, :worktree_required} =
+             Switches.initiate(ctx.task, ctx.owner, %{
+               from_run_id: run["run_id"],
+               to_agent_profile: "pi",
+               expected_driver_revision: 1
+             })
+
+    assert_error(
+      post_as(ctx.token, "/api/v2/tasks/#{ctx.task}/relay-transfers", %{
+        "candidate_oid" => @subject,
+        "file_manifest_sha256" => @local_id,
+        "target_instance_id" => ctx.daemon
+      }),
+      409,
+      "host_instance_mismatch"
+    )
+
+    assert_unbound(ctx)
+    refute Repo.exists?(from(s in "run_stops", where: s.run_id == type(^run["run_id"], :binary_id)))
+    refute Repo.exists?(from(s in "agent_switch_handoffs", where: s.from_run_id == type(^run["run_id"], :binary_id)))
+    refute Repo.exists?(from(t in "worktree_relay_transfers", where: t.task_id == type(^ctx.task, :binary_id)))
+  end
+
+  test "GDD intent delivery starts from actual unbound Resume/Admit, not a fabricated writer claim", ctx do
+    bundle = bundle_revision()
+
+    assert {:ok, resumed} =
+             Gdd.resume_gdd(ctx.task, ctx.owner, %{expected_driver_revision: 1, expected_mode_generation: 1})
+
+    request_id = resumed.execution_request_id
+    discover = build_conn() |> send_bearer(ctx.token) |> get("/api/v2/gdd/stage-requests/pending")
+    assert discover.status == 200, discover.resp_body
+
+    assert [
+             %{
+               "execution_request_id" => ^request_id,
+               "stage" => "implement",
+               "access_mode" => "writer",
+               "worktree_path" => nil
+             }
+           ] =
+             json_body(discover)["requests"]
+
+    run = accepted_admit(ctx, %{"request_id" => request_id})
+    assert_admission(ctx, run, "writer")
+    assert is_nil(run["worktree_id"])
+
+    freeze = "/api/v2/gdd/runs/#{run["run_id"]}/freeze-subject"
+    assert post_as(ctx.token, freeze, Map.put(fence(run), "subject_commit_oid", @subject)).status == 200
+
+    intent_body = %{
+      "schema_version" => "symmetry.v2.gdd_intent_create",
+      "task_id" => ctx.task,
+      "mode_generation" => resumed.mode_generation,
+      "stage" => "implement",
+      "subject_commit_oid" => @subject,
+      "contract_rev" => resumed.contract_rev,
+      "check_policy_sha256" => resumed.check_policy_sha256,
+      "bundle_revision_id" => bundle
+    }
+
+    response = post_as(ctx.token, "/api/v2/gdd/intents", intent_body)
+    assert response.status == 201, response.resp_body
+    assert %{"id" => intent, "action_key" => action} = json_body(response)
+    assert intent_state(intent) == "pending"
+
+    discover = build_conn() |> send_bearer(ctx.token) |> get("/api/v2/gdd/intents/pending?all=true")
+    assert discover.status == 200, discover.resp_body
+    assert [%{"id" => ^intent, "action_key" => ^action, "state" => "pending"}] = json_body(discover)["intents"]
+
+    recoverable = build_conn() |> send_bearer(ctx.token) |> get("/api/v2/gdd/intents/pending")
+    assert recoverable.status == 200, recoverable.resp_body
+    refute Enum.any?(json_body(recoverable)["intents"], &(&1["id"] == intent))
+
+    admit = "/api/v2/gdd/intents/#{intent}/admit"
+    body = Map.merge(fence(run), %{"schema_version" => "symmetry.v2.gdd_intent_admit", "run_id" => run["run_id"]})
+    response = post_as(ctx.token, admit, body)
+    assert response.status == 200, response.resp_body
+    assert intent_state(intent) == "dispatch_admitted"
+
+    replay = post_as(ctx.token, admit, body)
+    assert replay.status == 200, replay.resp_body
+    assert json_body(replay)["admission_disposition"] == "replay_readback_only"
+
+    mismatched =
+      post_as(ctx.token, "/api/v2/gdd/intents/#{intent}/reconcile", %{
+        "schema_version" => "symmetry.v2.gdd_publication_result",
+        "action_key" => action,
+        "task_id" => ctx.task,
+        "stage" => "review",
+        "subject_commit_oid" => @subject,
+        "state" => "aborted_before_send",
+        "remote_receipt" => %{"provider" => "github", "outcome" => "aborted_before_send", "aborted_phase" => "preflight"}
+      })
+
+    assert_error(mismatched, 409, "idempotency_conflict")
+    assert intent_state(intent) == "dispatch_admitted"
+
+    receipt_path = "/api/v2/receipts/effects/#{action}"
+
+    receipt = %{
+      "schema_version" => "symmetry.v2.gdd_stage_receipt",
+      "action_key" => action,
+      "task_id" => ctx.task,
+      "stage" => "implement",
+      "subject_commit_oid" => @subject,
+      "state" => "succeeded",
+      "remote_receipt" => %{"passed" => true, "verified_head_oid" => @subject}
+    }
+
+    response = put_as(ctx.token, receipt_path, receipt)
+    assert response.status == 200, response.resp_body
+    assert json_body(response)["outcome"] == "accepted"
+    assert intent_state(intent) == "succeeded"
+    assert json_body(put_as(ctx.token, receipt_path, receipt))["outcome"] == "replayed"
+
+    assert Repo.one!(
+             from(e in "execution_requests",
+               where: e.task_id == type(^ctx.task, :binary_id) and e.stage == "simplify",
+               select: count()
+             )
+           ) == 1
+
+    assert_unbound(ctx)
+  end
+
+  test "workroom command delivery ACK cannot settle steer or advance the room cut", ctx do
+    seed = post_wake(ctx)
+    run = accepted_admit(ctx)
+    start_turn(ctx, run, "turn-steer", "native_mid_turn")
+
+    assert {:ok, %{seq: covered, commands: [command], dispositions: %{"codex" => "steer"}}} =
+             Messages.post_message(ctx.room, ctx.owner, %{body: "@codex adjust", client_msg_id: "steer-applied"})
+
+    assert {:ok, socket} =
+             ChannelTest.connect(SymmetryControlWeb.UserSocket, %{"run_id" => run["run_id"]},
+               connect_info: %{auth_token: ctx.token}
+             )
+
+    assert {:ok, joined, channel} =
+             ChannelTest.join(socket, "workroom:#{ctx.room}", %{
+               "protocol_version" => Contracts.protocol_version()
+             })
+
+    assert joined["active_turns"] == [%{"run_id" => run["run_id"], "turn_id" => "turn-steer"}]
+
+    pull = ChannelTest.push(channel, "pull_commands", %{})
+    assert_reply pull, :ok, %{commands: [%{"id" => command_id, "covered_room_seq" => ^covered}]}
+    assert command_id == command.id
+    events = ChannelTest.push(channel, "pull_events", %{"after_seq" => seed, "redaction_version" => 0})
+    assert_reply events, :ok, %{"room_seq" => ^covered}
+
+    ack =
+      Map.merge(fence(run), %{"run_id" => run["run_id"], "command_id" => command.id, "command_seq" => command.command_seq})
+
+    delivery = ChannelTest.push(channel, "run:command_ack", ack)
+    assert_reply delivery, :ok, %{accepted: true, command_id: ^command_id}
+    assert run_state(run["run_id"]).observed == seed
+    assert request_at(ctx.room, covered).disposition == "steer"
+
+    refused = ChannelTest.push(channel, "run:command_ack", Map.put(ack, "outcome", "applied"))
+    assert_reply refused, :error, %{error: "invalid_request"}
+
+    receipt =
+      put_as(
+        run["run_token"],
+        run_path(run, "steer/#{command.id}/applied"),
+        Map.merge(fence(run), %{"turn_id" => "turn-steer", "covered_room_seq" => covered})
+      )
+
+    assert receipt.status == 200, receipt.resp_body
+    assert %{"advanced" => true, "seq" => ^covered} = json_body(receipt)
+    assert run_state(run["run_id"]).observed == covered
+    assert request_at(ctx.room, covered).state == "applied"
+
+    assert {:ok, %{seq: missed, commands: [unapplied]}} =
+             Messages.post_message(ctx.room, ctx.owner, %{
+               body: "@codex do not duplicate",
+               client_msg_id: "steer-unapplied"
+             })
+
+    status = Map.merge(fence(run), %{"turn_id" => "turn-steer", "status" => "unknown"})
+    held = put_as(ctx.token, run_path(run, "steer/#{unapplied.id}/unapplied"), status)
+    assert held.status == 200, held.resp_body
+    assert %{"disposition" => "steer_unknown", "command_state" => "unknown"} = json_body(held)
+    assert request_at(ctx.room, missed).disposition == "steer_unknown"
+    assert run_state(run["run_id"]).observed == covered
+
+    preview =
+      ChannelTest.push(
+        channel,
+        "run:chunk",
+        Map.merge(fence(run), %{
+          "run_id" => run["run_id"],
+          "turn_id" => "turn-steer",
+          "chunk_seq" => 1,
+          "text" => "Tentative"
+        })
+      )
+
+    assert_reply preview, :ok, %{accepted: true, chunk_seq: 1}
+    assert event_sequences(run["run_id"], "message") == []
+  end
+
+  defp replay_for(transition) do
+    @transitions_file |> File.read!() |> Jason.decode!() |> get_in([Access.key!(transition), Access.key!("replay")])
+  end
+
+  defp post_wake(ctx, opts \\ []) do
+    readonly = if opts[:readonly], do: ["codex"], else: []
+    id = Keyword.get(opts, :id, "seed-input")
+
+    assert {:ok, %{seq: seq}} =
+             Messages.post_message(ctx.room, ctx.owner, %{
+               body: "@codex #{id}",
+               client_msg_id: id,
+               readonly_targets: readonly
+             })
+
+    seq
+  end
+
+  defp accepted_admit(ctx, attrs \\ %{}) do
+    response = post_as(ctx.token, "/api/v2/workrooms/#{ctx.room}/admit", attrs)
+    assert response.status == 200, response.resp_body
+    json_body(response)
+  end
+
+  defp assert_admission(ctx, run, access) do
+    assert run["workroom_id"] == ctx.room
+    assert run["task_id"] == ctx.task
+    assert run["access_mode"] == access
+    assert run_state(run["run_id"]).state == "claimed"
+    hash = Token.hash(run["run_token"])
+
+    assert Repo.one!(
+             from(l in "leases", where: l.run_id == type(^run["run_id"], :binary_id), select: l.lease_token_sha256)
+           ) == hash
+  end
+
+  defp assert_unbound(ctx) do
+    assert Repo.one!(
+             from(t in "tasks", where: t.id == type(^ctx.task, :binary_id), select: {t.host_instance_id, t.worktree_id})
+           ) == {nil, nil}
+
+    refute Repo.exists?(
+             from(w in "worktree_claims",
+               where: w.instance_id == type(^ctx.daemon, :binary_id) and not is_nil(w.owner_run_id)
+             )
+           )
+  end
+
+  defp start_turn(ctx, run, turn, mode \\ "unsupported") do
+    attrs = run |> turn_start_attrs(turn) |> Map.put("steer_mode", mode)
+    response = post_as(run["run_token"], run_path(run, "turns"), attrs)
+    assert response.status == 200, response.resp_body
+    assert %{"replayed" => false, "turn_id" => ^turn} = json_body(response)
+    assert run["workroom_id"] == ctx.room
+    assert %{state: "running", active_turn: ^turn} = run_state(run["run_id"])
+    attrs
+  end
+
+  defp turn_start_attrs(run, turn) do
+    Map.merge(fence(run), %{
+      "turn_id" => turn,
+      "steer_mode" => "unsupported",
+      "seed_room_seq" => run["seed_room_seq"],
+      "redaction_version" => run["redaction_version"]
+    })
+  end
+
+  defp turn_body(ctx, run, turn, body) do
+    Map.merge(fence(run), %{"turn_id" => turn, "workroom_id" => ctx.room, "body" => body})
+  end
+
+  defp fence(run), do: Map.take(run, ~w(claim_id generation runtime_epoch))
+  defp run_path(run, suffix), do: "/api/v2/runs/#{run["run_id"]}/#{suffix}"
+  defp post_as(token, path, body), do: build_conn() |> send_bearer(token) |> json_post(path, body)
+  defp put_as(token, path, body), do: build_conn() |> send_bearer(token) |> json_put(path, body)
+
+  defp assert_error(response, status, error) do
+    assert {response.status, json_body(response)["error"]} == {status, error}
+  end
+
+  defp request_at(room, seq) do
+    from(e in "execution_requests",
+      where: e.workroom_id == type(^room, :binary_id) and e.cause_event_seq == ^seq,
+      select: %{id: e.id, state: e.state, kind: e.kind, disposition: e.disposition}
+    )
+    |> Repo.one!()
+    |> Map.update!(:id, &Ecto.UUID.load!/1)
+  end
+
+  defp run_state(run_id) do
+    Repo.one!(
+      from(r in "runs",
+        where: r.id == type(^run_id, :binary_id),
+        select: %{
+          state: r.state,
+          active_turn: r.active_turn_id,
+          last_turn: r.last_turn_id,
+          observed: r.observed_room_seq,
+          terminal: r.terminal_transition_id
+        }
+      )
+    )
+  end
+
+  defp event_sequences(run_id, kind) do
+    Repo.all(
+      from(e in "room_events", where: e.source_run_id == type(^run_id, :binary_id) and e.kind == ^kind, select: e.seq)
+    )
+  end
+
+  defp intent_state(intent) do
+    Repo.one!(from(g in "gdd_stage_intents", where: g.id == type(^intent, :binary_id), select: g.state))
+  end
+end

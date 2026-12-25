@@ -92,6 +92,8 @@
         "x-body-cap-bytes": 524288,
         "x-idempotency": "natural_key",
         "x-credential": "instance_token_privileged",
+        "x-idempotency-key": "instance_id,batch_id",
+        "x-transition": "ingest-archive",
         "x-producer": "daemon"
       }
     },
@@ -401,7 +403,9 @@
         "x-body-cap-bytes": 0,
         "x-idempotency": "read_only",
         "x-credential": "none",
-        "x-producer": "browser"
+        "x-idempotency-key": "read-only",
+        "x-transition": "auth-discovery",
+        "x-producer": "browser|daemon"
       }
     },
     "/api/v2/cutover/drain": {
@@ -569,6 +573,8 @@
         "x-body-cap-bytes": 1048576,
         "x-idempotency": "natural_key",
         "x-credential": "instance_token_privileged",
+        "x-idempotency-key": "task_id,action_key",
+        "x-transition": "create-gdd-intent",
         "x-producer": "daemon"
       }
     },
@@ -614,6 +620,8 @@
         "x-body-cap-bytes": 0,
         "x-idempotency": "read_only",
         "x-credential": "instance_token_privileged",
+        "x-idempotency-key": "read-only",
+        "x-transition": "list-gdd-intents",
         "x-producer": "daemon"
       }
     },
@@ -658,6 +666,8 @@
         "x-body-cap-bytes": 1048576,
         "x-idempotency": "natural_key",
         "x-credential": "instance_token_privileged",
+        "x-idempotency-key": "intent_id,instance_id,run_id",
+        "x-transition": "admit-gdd-intent",
         "x-producer": "daemon"
       }
     },
@@ -702,6 +712,8 @@
         "x-body-cap-bytes": 1048576,
         "x-idempotency": "natural_key",
         "x-credential": "instance_token_privileged",
+        "x-idempotency-key": "intent_id",
+        "x-transition": "reconcile-gdd-intent",
         "x-producer": "daemon"
       }
     },
@@ -746,6 +758,8 @@
         "x-body-cap-bytes": 1048576,
         "x-idempotency": "natural_key",
         "x-credential": "instance_token_privileged",
+        "x-idempotency-key": "run_id",
+        "x-transition": "freeze-gdd-subject",
         "x-producer": "daemon"
       }
     },
@@ -782,6 +796,8 @@
         "x-body-cap-bytes": 0,
         "x-idempotency": "read_only",
         "x-credential": "instance_token_privileged",
+        "x-idempotency-key": "read-only",
+        "x-transition": "list-gdd-requests",
         "x-producer": "daemon"
       }
     },
@@ -944,6 +960,8 @@
         "x-body-cap-bytes": 1048576,
         "x-idempotency": "natural_key",
         "x-credential": "none",
+        "x-idempotency-key": "proof_sha256",
+        "x-transition": "enroll-instance",
         "x-producer": "daemon"
       }
     },
@@ -1024,6 +1042,8 @@
         "x-body-cap-bytes": 0,
         "x-idempotency": "read_only",
         "x-credential": "instance_token_privileged",
+        "x-idempotency-key": "read-only",
+        "x-transition": "fetch-team-credential",
         "x-producer": "daemon"
       }
     },
@@ -1100,6 +1120,8 @@
         "x-body-cap-bytes": 0,
         "x-idempotency": "read_only",
         "x-credential": "instance_token_privileged",
+        "x-idempotency-key": "read-only",
+        "x-transition": "list-harness-approvals",
         "x-producer": "daemon"
       }
     },
@@ -1152,6 +1174,8 @@
         "x-body-cap-bytes": 0,
         "x-idempotency": "read_only",
         "x-credential": "instance_token_privileged",
+        "x-idempotency-key": "read-only",
+        "x-transition": "get-harness-bundle",
         "x-producer": "daemon"
       }
     },
@@ -1186,6 +1210,8 @@
         "x-body-cap-bytes": 0,
         "x-idempotency": "read_only",
         "x-credential": "instance_token_privileged",
+        "x-idempotency-key": "read-only",
+        "x-transition": "read-harness-drift",
         "x-producer": "daemon"
       }
     },
@@ -1230,6 +1256,8 @@
         "x-body-cap-bytes": 2097152,
         "x-idempotency": "natural_key",
         "x-credential": "instance_token_privileged",
+        "x-idempotency-key": "instance_id,proposal_id",
+        "x-transition": "submit-harness-proposal",
         "x-producer": "daemon"
       }
     },
@@ -1299,6 +1327,8 @@
         "x-body-cap-bytes": 0,
         "x-idempotency": "read_only",
         "x-credential": "instance_token_privileged",
+        "x-idempotency-key": "instance_id,proposal_id,proposal_sha256,attempt_id",
+        "x-transition": "observe-or-admit-harness-apply",
         "x-producer": "daemon"
       }
     },
@@ -1359,6 +1389,8 @@
         "x-body-cap-bytes": 1048576,
         "x-idempotency": "natural_key",
         "x-credential": "instance_token_privileged",
+        "x-idempotency-key": "instance_id,proposal_id,proposal_sha256,attempt_id",
+        "x-transition": "settle-harness-apply",
         "x-producer": "daemon"
       }
     },
@@ -1419,6 +1451,8 @@
         "x-body-cap-bytes": 1048576,
         "x-idempotency": "natural_key",
         "x-credential": "instance_token_privileged",
+        "x-idempotency-key": "instance_id,proposal_id,proposal_sha256,attempt_id",
+        "x-transition": "release-harness-apply",
         "x-producer": "daemon"
       }
     },
@@ -1463,6 +1497,8 @@
         "x-body-cap-bytes": 1048576,
         "x-idempotency": "natural_key",
         "x-credential": "instance_token_privileged",
+        "x-idempotency-key": "no-durable-key",
+        "x-transition": "heartbeat",
         "x-producer": "daemon"
       }
     },
@@ -1561,6 +1597,8 @@
         "x-body-cap-bytes": 1048576,
         "x-idempotency": "natural_key",
         "x-credential": "none",
+        "x-idempotency-key": "proof_sha256",
+        "x-transition": "re-enroll-instance",
         "x-producer": "daemon"
       }
     },
@@ -1686,6 +1724,8 @@
         "x-body-cap-bytes": 1048576,
         "x-idempotency": "natural_key",
         "x-credential": "instance_token_privileged",
+        "x-idempotency-key": "no-durable-key",
+        "x-transition": "claim-worktree",
         "x-producer": "daemon"
       }
     },
@@ -1730,6 +1770,8 @@
         "x-body-cap-bytes": 1048576,
         "x-idempotency": "natural_key",
         "x-credential": "instance_token_privileged",
+        "x-idempotency-key": "run_id,launch_id",
+        "x-transition": "release-worktree",
         "x-producer": "daemon"
       }
     },
@@ -1792,6 +1834,8 @@
         "x-body-cap-bytes": 1048576,
         "x-idempotency": "natural_key",
         "x-credential": "instance_token_privileged",
+        "x-idempotency-key": "instance_id,local_worktree_id",
+        "x-transition": "register-worktree",
         "x-producer": "daemon"
       }
     },
@@ -1841,6 +1885,8 @@
         "x-body-cap-bytes": 0,
         "x-idempotency": "read_only",
         "x-credential": "instance_token_privileged",
+        "x-idempotency-key": "read-only",
+        "x-transition": "list-pr-reviews",
         "x-producer": "daemon"
       }
     },
@@ -1885,6 +1931,8 @@
         "x-body-cap-bytes": 1048576,
         "x-idempotency": "natural_key",
         "x-credential": "instance_token_privileged",
+        "x-idempotency-key": "request_id,instance_id",
+        "x-transition": "admit-pr-review",
         "x-producer": "daemon"
       }
     },
@@ -1921,6 +1969,8 @@
         "x-body-cap-bytes": 1048576,
         "x-idempotency": "natural_key",
         "x-credential": "instance_token_privileged",
+        "x-idempotency-key": "no-durable-key",
+        "x-transition": "mint-recall-token",
         "x-producer": "daemon"
       }
     },
@@ -1968,6 +2018,8 @@
         "x-body-cap-bytes": 2097152,
         "x-idempotency": "natural_key",
         "x-credential": "instance_token_privileged",
+        "x-idempotency-key": "task_id,action_key",
+        "x-transition": "record-gdd-effect",
         "x-producer": "daemon"
       }
     },
@@ -2012,6 +2064,8 @@
         "x-body-cap-bytes": 2097152,
         "x-idempotency": "natural_key",
         "x-credential": "instance_token_privileged",
+        "x-idempotency-key": "action_key",
+        "x-transition": "record-pr-review",
         "x-producer": "daemon"
       }
     },
@@ -2059,6 +2113,8 @@
         "x-body-cap-bytes": 1048576,
         "x-idempotency": "natural_key",
         "x-credential": "instance_token_privileged",
+        "x-idempotency-key": "switch_id",
+        "x-transition": "record-switch-stop",
         "x-producer": "daemon"
       }
     },
@@ -2106,6 +2162,8 @@
         "x-body-cap-bytes": 1048576,
         "x-idempotency": "natural_key",
         "x-credential": "instance_token_privileged",
+        "x-idempotency-key": "switch_id",
+        "x-transition": "complete-switch",
         "x-producer": "daemon"
       }
     },
@@ -2140,6 +2198,8 @@
         "x-body-cap-bytes": 0,
         "x-idempotency": "read_only",
         "x-credential": "instance_token_privileged",
+        "x-idempotency-key": "read-only",
+        "x-transition": "get-relay-transfer",
         "x-producer": "daemon"
       }
     },
@@ -2184,6 +2244,8 @@
         "x-body-cap-bytes": 1048576,
         "x-idempotency": "natural_key",
         "x-credential": "instance_token_privileged",
+        "x-idempotency-key": "transfer_id",
+        "x-transition": "complete-relay",
         "x-producer": "daemon"
       }
     },
@@ -2272,6 +2334,8 @@
         "x-body-cap-bytes": 1048576,
         "x-idempotency": "natural_key",
         "x-credential": "instance_token_privileged",
+        "x-idempotency-key": "transfer_id",
+        "x-transition": "reconcile-relay",
         "x-producer": "daemon"
       }
     },
@@ -2316,6 +2380,8 @@
         "x-body-cap-bytes": 1048576,
         "x-idempotency": "natural_key",
         "x-credential": "instance_token_privileged",
+        "x-idempotency-key": "transfer_id,target_worktree_id",
+        "x-transition": "reserve-relay",
         "x-producer": "daemon"
       }
     },
@@ -2360,6 +2426,8 @@
         "x-body-cap-bytes": 1048576,
         "x-idempotency": "natural_key",
         "x-credential": "run_or_instance_token",
+        "x-idempotency-key": "approval_id",
+        "x-transition": "request-approval",
         "x-producer": "daemon"
       }
     },
@@ -2404,6 +2472,8 @@
         "x-body-cap-bytes": 1048576,
         "x-idempotency": "natural_key",
         "x-credential": "run_or_instance_token",
+        "x-idempotency-key": "run_id,turn_id",
+        "x-transition": "hold-draft",
         "x-producer": "daemon"
       }
     },
@@ -2448,6 +2518,8 @@
         "x-body-cap-bytes": 1048576,
         "x-idempotency": "natural_key",
         "x-credential": "run_or_instance_token",
+        "x-idempotency-key": "no-durable-key",
+        "x-transition": "publish-reply",
         "x-producer": "daemon"
       }
     },
@@ -2500,6 +2572,8 @@
         "x-body-cap-bytes": 1048576,
         "x-idempotency": "natural_key",
         "x-credential": "run_or_instance_token",
+        "x-idempotency-key": "run_id,command_id",
+        "x-transition": "settle-steer-applied",
         "x-producer": "daemon"
       }
     },
@@ -2552,6 +2626,8 @@
         "x-body-cap-bytes": 1048576,
         "x-idempotency": "natural_key",
         "x-credential": "run_or_instance_token",
+        "x-idempotency-key": "run_id,command_id",
+        "x-transition": "settle-steer-unapplied",
         "x-producer": "daemon"
       }
     },
@@ -2607,6 +2683,8 @@
         "x-body-cap-bytes": 1048576,
         "x-idempotency": "natural_key",
         "x-credential": "run_or_instance_token",
+        "x-idempotency-key": "run_id,transition_id",
+        "x-transition": "settle-terminal",
         "x-producer": "daemon"
       }
     },
@@ -2651,6 +2729,8 @@
         "x-body-cap-bytes": 1048576,
         "x-idempotency": "natural_key",
         "x-credential": "run_or_instance_token",
+        "x-idempotency-key": "no-durable-key",
+        "x-transition": "start-turn",
         "x-producer": "daemon"
       }
     },
@@ -2685,6 +2765,8 @@
         "x-body-cap-bytes": 0,
         "x-idempotency": "read_only",
         "x-credential": "instance_token_privileged",
+        "x-idempotency-key": "read-only",
+        "x-transition": "get-switch-handoff",
         "x-producer": "daemon"
       }
     },
@@ -2729,6 +2811,8 @@
         "x-body-cap-bytes": 1048576,
         "x-idempotency": "natural_key",
         "x-credential": "instance_token_privileged",
+        "x-idempotency-key": "switch_id,target_run_id,target_turn_id",
+        "x-transition": "record-switch-resumed",
         "x-producer": "daemon"
       }
     },
@@ -2817,6 +2901,8 @@
         "x-body-cap-bytes": 1048576,
         "x-idempotency": "natural_key",
         "x-credential": "instance_token_privileged",
+        "x-idempotency-key": "no-durable-key",
+        "x-transition": "project-diff",
         "x-producer": "daemon"
       }
     },
@@ -3037,6 +3123,8 @@
         "x-body-cap-bytes": 2097152,
         "x-idempotency": "natural_key",
         "x-credential": "instance_token_privileged",
+        "x-idempotency-key": "no-durable-key",
+        "x-transition": "stage-relay",
         "x-producer": "daemon"
       }
     },
@@ -3249,6 +3337,8 @@
         "x-body-cap-bytes": 1048576,
         "x-idempotency": "natural_key",
         "x-credential": "instance_token_privileged",
+        "x-idempotency-key": "no-durable-key",
+        "x-transition": "admit-run",
         "x-producer": "daemon"
       }
     },
@@ -5897,6 +5987,96 @@
               "join_reply": {
                 "$ref": "#/components/schemas/WorkroomJoinResponse"
               },
+              "x-transition": {
+                "type": "object",
+                "properties": {
+                  "phx_join": {
+                    "type": "string",
+                    "enum": [
+                      "workroom-join"
+                    ]
+                  },
+                  "pull_commands": {
+                    "type": "string",
+                    "enum": [
+                      "pull-commands"
+                    ]
+                  },
+                  "pull_events": {
+                    "type": "string",
+                    "enum": [
+                      "pull-events"
+                    ]
+                  },
+                  "run:chunk": {
+                    "type": "string",
+                    "enum": [
+                      "forward-preview"
+                    ]
+                  },
+                  "run:command_ack": {
+                    "type": "string",
+                    "enum": [
+                      "ack-command-delivery"
+                    ]
+                  }
+                },
+                "required": [
+                  "phx_join",
+                  "pull_commands",
+                  "pull_events",
+                  "run:chunk",
+                  "run:command_ack"
+                ],
+                "unevaluatedProperties": {
+                  "not": {}
+                }
+              },
+              "x-idempotency-key": {
+                "type": "object",
+                "properties": {
+                  "phx_join": {
+                    "type": "string",
+                    "enum": [
+                      "no-durable-key"
+                    ]
+                  },
+                  "pull_commands": {
+                    "type": "string",
+                    "enum": [
+                      "read-only"
+                    ]
+                  },
+                  "pull_events": {
+                    "type": "string",
+                    "enum": [
+                      "read-only"
+                    ]
+                  },
+                  "run:chunk": {
+                    "type": "string",
+                    "enum": [
+                      "no-durable-key"
+                    ]
+                  },
+                  "run:command_ack": {
+                    "type": "string",
+                    "enum": [
+                      "run_id,command_id,command_seq"
+                    ]
+                  }
+                },
+                "required": [
+                  "phx_join",
+                  "pull_commands",
+                  "pull_events",
+                  "run:chunk",
+                  "run:command_ack"
+                ],
+                "unevaluatedProperties": {
+                  "not": {}
+                }
+              },
               "inbound_producers": {
                 "type": "object",
                 "properties": {
@@ -6169,6 +6349,8 @@
               "body_cap_bytes",
               "join",
               "join_reply",
+              "x-transition",
+              "x-idempotency-key",
               "inbound_producers",
               "inbound_credentials",
               "inbound",
@@ -6219,6 +6401,40 @@
               },
               "join_reply": {
                 "$ref": "#/components/schemas/FleetJoinReply"
+              },
+              "x-transition": {
+                "type": "object",
+                "properties": {
+                  "phx_join": {
+                    "type": "string",
+                    "enum": [
+                      "fleet-join"
+                    ]
+                  }
+                },
+                "required": [
+                  "phx_join"
+                ],
+                "unevaluatedProperties": {
+                  "not": {}
+                }
+              },
+              "x-idempotency-key": {
+                "type": "object",
+                "properties": {
+                  "phx_join": {
+                    "type": "string",
+                    "enum": [
+                      "no-durable-key"
+                    ]
+                  }
+                },
+                "required": [
+                  "phx_join"
+                ],
+                "unevaluatedProperties": {
+                  "not": {}
+                }
               },
               "inbound": {
                 "type": "object",
@@ -6288,6 +6504,8 @@
               "body_cap_bytes",
               "join",
               "join_reply",
+              "x-transition",
+              "x-idempotency-key",
               "inbound",
               "outbound",
               "replies",
@@ -6332,6 +6550,54 @@
               },
               "join": {
                 "$ref": "#/components/schemas/WorkroomJoinRequest"
+              },
+              "x-transition": {
+                "type": "object",
+                "properties": {
+                  "phx_join": {
+                    "type": "string",
+                    "enum": [
+                      "session-join"
+                    ]
+                  },
+                  "checkin": {
+                    "type": "string",
+                    "enum": [
+                      "session-checkin"
+                    ]
+                  }
+                },
+                "required": [
+                  "phx_join",
+                  "checkin"
+                ],
+                "unevaluatedProperties": {
+                  "not": {}
+                }
+              },
+              "x-idempotency-key": {
+                "type": "object",
+                "properties": {
+                  "phx_join": {
+                    "type": "string",
+                    "enum": [
+                      "no-durable-key"
+                    ]
+                  },
+                  "checkin": {
+                    "type": "string",
+                    "enum": [
+                      "no-durable-key"
+                    ]
+                  }
+                },
+                "required": [
+                  "phx_join",
+                  "checkin"
+                ],
+                "unevaluatedProperties": {
+                  "not": {}
+                }
               },
               "inbound": {
                 "type": "object",
@@ -6396,6 +6662,8 @@
               "idempotency",
               "body_cap_bytes",
               "join",
+              "x-transition",
+              "x-idempotency-key",
               "inbound",
               "outbound",
               "replies",

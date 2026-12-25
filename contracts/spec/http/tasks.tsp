@@ -56,6 +56,8 @@ op pinArtifact(...ProtocolHeaders, @path task_id: Uuid, @body body: ArtifactPinR
 @route("/api/v2/tasks/{task_id}/relay-transfers")
 @post
 @extension("x-producer", "daemon")
+@extension("x-transition", "stage-relay")
+@extension("x-idempotency-key", "no-durable-key")
 @extension("x-credential", "instance_token_privileged")
 @extension("x-idempotency", "natural_key")
 @extension("x-body-cap-bytes", 2097152)
@@ -68,6 +70,8 @@ op stageRelayTransfer(
 @route("/api/v2/tasks/{task_id}/diff")
 @put
 @extension("x-producer", "daemon")
+@extension("x-transition", "project-diff")
+@extension("x-idempotency-key", "no-durable-key")
 @extension("x-credential", "instance_token_privileged")
 @extension("x-idempotency", "natural_key")
 @extension("x-body-cap-bytes", 1048576)
