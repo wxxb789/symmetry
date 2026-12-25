@@ -298,7 +298,14 @@ defmodule SymmetryControl.Gdd.TakeoverTest do
   test "P1-02 & P1-01: resume_gdd fails closed with :missing_bundle when team has no bundle, and propagates custom base_branch across successor stages",
        ctx do
     # Remove all team bundle revisions and task active_bundle_revision_id -> MUST fail with :missing_bundle!
-    no_bundle_task = task(ctx.project, ctx.alice, %{execution_mode: "interactive", mode_generation: 1})
+    no_bundle_task =
+      task(ctx.project, ctx.alice, %{
+        execution_mode: "interactive",
+        mode_generation: 1,
+        host_instance_id: ctx.instance.id,
+        worktree_id: ctx.worktree_id
+      })
+
     _no_bundle_room = workroom(ctx.project, %{task_id: no_bundle_task})
 
     Repo.update_all(
@@ -477,7 +484,14 @@ defmodule SymmetryControl.Gdd.TakeoverTest do
       ])
       |> then(fn {1, _} -> {:ok, :ok} end)
 
-    ado_task = task(ado_proj, ctx.bob, %{execution_mode: "interactive", mode_generation: 0})
+    ado_task =
+      task(ado_proj, ctx.bob, %{
+        execution_mode: "interactive",
+        mode_generation: 0,
+        host_instance_id: ctx.instance.id,
+        worktree_id: ctx.worktree_id
+      })
+
     ado_room = workroom(ado_proj, %{task_id: ado_task})
 
     Repo.update_all(
@@ -817,7 +831,48 @@ defmodule SymmetryControl.Gdd.TakeoverTest do
     assert resumed.mode_generation == 3
   end
 
-  test "no-worktree writer pause retains its target across terminal settlement without a stop fact", ctx do
+  test "P-B: new unbound writer requests are refused with binding_required instead of pinning a 0039 pause target", ctx do
+    no_wt_task = task(ctx.project, ctx.alice, %{execution_mode: "gdd", mode_generation: 1})
+
+    no_wt_room = workroom(ctx.project, %{task_id: no_wt_task})
+
+    # Prevention on new Tasks: the unbound writer request is refused with `binding_required`
+    # and creates no run or claim for a later pause to target.
+    request_id =
+      Admission.insert_request!(%{
+        workroom_id: no_wt_room,
+        task_id: no_wt_task,
+        kind: "gdd_stage",
+        stage: "implement",
+        disposition: "stage",
+        access_mode: "writer",
+        target_agent_profile: "codex",
+        cause_event_seq: System.unique_integer([:positive]),
+        epoch_id: 0
+      })
+
+    assert {:error, :binding_required} =
+             Admission.admit_next(no_wt_room, Credential.instance(ctx.instance, ctx.alice), %{
+               request_id: request_id
+             })
+
+    assert Repo.one!(
+             from(e in "execution_requests",
+               where: e.id == type(^request_id, :binary_id),
+               select: e.state
+             )
+           ) == "pending"
+
+    refute Repo.exists?(
+             from(r in "runs",
+               join: e in "execution_requests",
+               on: e.id == r.execution_request_id,
+               where: e.task_id == type(^no_wt_task, :binary_id)
+             )
+           )
+  end
+
+  test "P-B historical: terminal settlement is not Stop for an existing unbound pause", ctx do
     no_wt_task = task(ctx.project, ctx.alice, %{execution_mode: "gdd", mode_generation: 1})
 
     Repo.update_all(
@@ -827,6 +882,8 @@ defmodule SymmetryControl.Gdd.TakeoverTest do
 
     no_wt_room = workroom(ctx.project, %{task_id: no_wt_task})
 
+    # Historical fail-closed check retained: a pre-cutover unbound writer pause is not
+    # satisfied by terminal settlement and keeps blocking resume.
     writer =
       run(ctx.instance, ctx.alice, no_wt_room, %{
         task_id: no_wt_task,

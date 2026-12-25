@@ -10,6 +10,7 @@
     "approval_expired",
     "approval_not_found",
     "batch_id_conflict",
+    "binding_required",
     "command_not_found",
     "conflicting_disposition",
     "covered_seq_mismatch",

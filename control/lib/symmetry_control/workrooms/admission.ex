@@ -7,6 +7,8 @@ defmodule SymmetryControl.Workrooms.Admission do
   reconciliation `seed_payload` into the admitted run. For `:writer` requests on a
   task with a bound physical worktree, admission requires the worktree claim to be
   unowned (or owned by this same run) and free of any active switch or stop fence.
+  Every writer admission on an unbound Task fails closed with `binding_required`
+  before any run, lease, or claim exists (D2/D7).
   """
 
   import Ecto.Query
@@ -19,12 +21,13 @@ defmodule SymmetryControl.Workrooms.Admission do
   alias SymmetryControl.Execution.Fence
   alias SymmetryControl.Params
   alias SymmetryControl.Repo
+  alias SymmetryControl.Tasks
   alias SymmetryControl.UUID
   alias SymmetryControl.Workrooms.Command
   alias SymmetryControl.Workrooms.EventLog
   alias SymmetryControl.Workrooms.Notify
-  alias SymmetryControl.Workrooms.StateVersion
   alias SymmetryControl.Workrooms.RoomAccess
+  alias SymmetryControl.Workrooms.StateVersion
   alias SymmetryControl.Worktrees.WriterLock
 
   @lease_ttl_seconds 600
@@ -74,6 +77,13 @@ defmodule SymmetryControl.Workrooms.Admission do
 
         if is_nil(request) do
           Repo.rollback(:no_runnable_request)
+        end
+
+        # D2/D7: only an explicit driver-consented Bind (or a Snapshot Relay rebind) may
+        # give a Task a host worktree. Refuse every writer admission on an unbound Task
+        # before minting a run/lease or binding a Control claim; read-only work is unaffected.
+        if request.access_mode == "writer" and not is_nil(task) and not Tasks.bound?(task) do
+          Repo.rollback(:binding_required)
         end
 
         writer_bound? = (request.access_mode == "writer" and task) && not is_nil(task.worktree_id)

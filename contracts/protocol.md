@@ -5,7 +5,8 @@ means an operation exists on the wire, not that all its preconditions can be rea
 journey. **Planned** means approved target only, not implemented or conformance-tested. See
 [ADR-0005](../docs/adr/0005-control-daemon-execution-lifecycle.md) for D0–D9 and e5080, and the
 [execution lifecycle queue](../docs/goals/README.md#execution-lifecycle-queue) for activation order.
-Goal 0046 does not change runtime behavior or protocol version. The
+Goal 0046 does not change runtime behavior or protocol version; Goal 0047a implements the D7
+interim `binding_required` refusal without a protocol version bump. The
 [v1 protocol](../docs/protocol-v1.md) and [baseline probes](../docs/evidence/symmetry-protocol-analysis-2026-12-25.md)
 are historical evidence, not contracts for the current revision.
 
@@ -74,7 +75,8 @@ target:  ∅ ─Admit─> admitted ─Start─> running ─RequestEnd─> ending
 
 | Transition ID | Surface | Operation | Durable key | Replay | From → to; guard and effect |
 | --- | --- | --- | --- | --- | --- |
-| admit-run | daemon | Workrooms_admitNextRun | no-durable-key | consumes-request | None → `claimed`, pending request → `running`, 600s lease. Bound writer takes Control claim atomically, before daemon local lock. Before 0047a, an unbound writer admits with no Control claim; after 0047a it is refused with `binding_required`. Exact lost-ACK retry cannot read back admission (P-E). |
+| admit-run | daemon | Workrooms_admitNextRun | no-durable-key | consumes-request | None → `claimed`, pending request → `running`, 600s lease. Bound writer takes Control claim atomically, before daemon local lock. An unbound writer is refused with `binding_required` before a Run, lease, Control claim, daemon lock or process (`0047a`); read-only admits without a claim. Exact lost-ACK retry cannot read back admission (P-E). |
+| refuse-unbound-writer | control | — | task_id,client_command_id | never | Writer `admit-run` and `resume-gdd` on an unbound Task → `binding_required` before any Run, lease, Control claim, daemon lock, process, mode change or stage enqueue (`0047a`, D7). Read-only work keeps its behavior. |
 | start-turn | daemon | Runs_startTurn | no-durable-key | reopens-after-publish | `claimed` → `running`; verify live fence, claim when applicable, redaction and seed cut; remember active turn and seed receipt. Same active turn/mode can replay if the seed cut remains valid; the same closed ID can reactivate with a valid seed cut (P-J). |
 | publish-reply | daemon | Runs_publishRoomMessage | no-durable-key | consumes-turn | Active with contiguous observed room cut → closed; publish one message (or silent `NO_REPLY` when warranted), spend epoch budget on valid wakeups. Run remains `running`. An ordinary visible reply commits, but its forbidden `event.payload.turn_ref` makes the shipped daemon reject the success receipt; see §5. |
 | hold-draft | daemon | Runs_holdRoomDraft | run_id,turn_id | existing-draft | Stale active turn → closed with sequenced Held Draft; schedule bounded read-only reconciliation or hold for human. Does not mark the Run terminal. |
@@ -176,8 +178,8 @@ PR review has a separate poster-owned request and receipt state machine; no shar
 
 | Transition ID | Surface | Operation | Durable key | Replay | From → to; guard and effect |
 | --- | --- | --- | --- | --- | --- |
-| resume-gdd | control | — | task_id,client_command_id | command-receipt | Driver/mode CAS, barrier and unresolved effects checks; freeze task policy/contract/bundle, enqueue first stage. Before 0047a accepts unbound; after 0047a refuses with `binding_required`. |
-| list-gdd-requests | daemon | Gdd_pendingGddStageRequests | read-only | fresh-read | List stage requests runnable for this instance. A list result is not admission. |
+| resume-gdd | control | — | task_id,client_command_id | command-receipt | Driver/mode CAS, pausing barrier and unresolved effects checks; an unbound Task is refused with `binding_required` before any mode change or stage enqueue (`0047a`). Bound Task freezes policy/contract/bundle and enqueues the first stage. |
+| list-gdd-requests | daemon | Gdd_pendingGddStageRequests | read-only | fresh-read | List stage requests runnable for this instance. An unbound writer stage is not offered as runnable (`0047a`); read-only stages stay listed. A list result is not admission. |
 | freeze-gdd-subject | daemon | Gdd_freezeGddSubject | run_id | matching-oid | Check live stage fence and pin commit OID; cannot replace a frozen subject for that Run. |
 | create-gdd-intent | daemon | Gdd_createGddIntent | task_id,action_key | matching-intent | Verify frozen coordinates, materialize pending intent or replay equivalent stored intent. |
 | list-gdd-intents | daemon | Gdd_pendingGddIntents | read-only | fresh-read | Daemon default lists recoverable publish intents scoped to the admitted instance; `all=true` also lists eligible pending intents. Discovery is not send authority. |
@@ -266,9 +268,9 @@ Control owns accepted state; the daemon owns retry custody until a matching ACK.
 
 | Entry | Shipped sequence and reach | Approved change |
 | --- | --- | --- |
-| Portal Task creation / promotion | Creates unbound Task/Workroom, no initial Bind. An enrolled daemon may register worktrees without binding any Task. | `0047a` D7 refuses unbound writers, `0047b` adds driver-consented Bind. |
-| Portal room post → daemon `workroom` | Post → wake/steer → Admit → local launch → Start → Publish/Hold → Stop attempt. An ordinary visible Publish can commit but still fail at the daemon's receipt validator (§5). Pre-0047a unbound writer can launch with no Control claim; diff and release can fail (G-E2E used fake Control, not a live Publish receipt); no normal terminal call. Read-only remains admissible with no writer lock. | `0048a` End per turn, `0049a` durable turn delivery, `0049b` reserve first. Native session continuity is independent of Run continuity. |
-| Portal `resume_gdd` → resident polling | Freeze Task tuple → list stage → Admit → freeze/verify stage subject → create/admit effect → execute or readback → effect and terminal outbox. Pre-0047a writer stage can be unbound and run in daemon CWD when configured; GDD has no corresponding local writer lock. | D7 refusal first; later same Bind and occupation sequence as interactive. |
+| Portal Task creation / promotion | Creates unbound Task/Workroom, no initial Bind. An enrolled daemon may register worktrees without binding any Task. `0047a` refuses unbound writer admission and `resume_gdd` with `binding_required`; read-only work remains admissible. | `0047b` adds driver-consented Bind; bound writers retain their behavior. |
+| Portal room post → daemon `workroom` | Post → wake/steer → Admit → local launch → Start → Publish/Hold → Stop attempt. An ordinary visible Publish can commit but still fail at the daemon's receipt validator (§5). `0047a` refuses an unbound writer Admit with `binding_required` before any Run, claim, local lock or process, so only read-only Runs are admissible on unbound Tasks; read-only remains admissible with no writer lock. | Bound writer launch and Stop await `0047b` Bind; then `0048a` End per turn, `0049a` durable turn delivery, `0049b` reserve first. Native session continuity is independent of Run continuity. |
+| Portal `resume_gdd` → resident polling | `0047a` refuses `resume_gdd` on an unbound Task with `binding_required` before a mode change or stage enqueue and lists no unbound writer stage; read-only stages keep their behavior. Bound Task path: freeze tuple → list stage → Admit → freeze/verify stage subject → create/admit effect → execute or readback → effect and terminal outbox; it awaits `0047b` Bind. GDD has no corresponding local writer lock. | `0047b` adds the same Bind and occupation sequence as interactive. |
 | Portal Pause & Take Over / Take Driver | Driver CAS, fence stage intents, abort, store launch-bound pause target. `resume_gdd` requires more than takeover or successful terminal. | `0049c` derive barriers; terminal and stop stay independent. |
 | Portal Switch Agent | Initiate → durable abort → `WaitStopped` → stop receipt → seed/install/fallback → completion → target Admit/Start → resumed receipt. Before Bind, successful path needs a SQL-bound fixture; a public route alone does not make it reachable. | `0047b` real admission from Bind; `0048a` End source atomically with accepted Stop. |
 | In-place relay / Snapshot Relay | Driver transfer needs no Git movement. Snapshot Relay stages exact candidate → consent → reserve → verified import → rebind; before Bind, successful path needs a bound fixture. | `0047b` must adopt the same public conformance seam and witness former-host fencing on real Bind. |
@@ -280,7 +282,8 @@ Control owns accepted state; the daemon owns retry custody until a matching ACK.
 
 - **I1, exclusion:** at most one live writer process tree per `(instance_id, worktree_id)` across
   aliases and rooms; only same-occupancy accepted Stop releases the claim. Current limitations:
-  split stores/order and missing Control claim on pre-0047a unbound writers / missing local GDD lock.
+  split stores/order and missing local GDD lock; `0047a` refuses unbound writer admission with
+  `binding_required`, leaving bound writer execution unreachable until `0047b` Bind.
 - **I2, bounded execution:** one initial wake XOR steer per target; only proven non-application
   converts once. For epoch `E`, logical turns ≤ `(initial_targets + max_agent_hops) ×
   (1 + max_reconcile_attempts)`, with `max_reconcile_attempts = 2`; old epoch cannot spend new credits.
@@ -309,16 +312,22 @@ Requests enter through real Workroom request creation and admission, not a SQL-c
 lease, or binding; assertions read the committed tables and wire responses. P-E uses the real
 read-only admission-loss case, not a synthetic bound writer. P-J sends the same Start after Publish
 via the public mutation owner, independent of the separately tested visible wire-receipt defect.
+After `0047a`, unbound writer admission and `resume_gdd` are refused with `binding_required`; the
+suite witnesses that refusal and keeps read-only execution rows walked. Bound writer-only
+transitions are marked not product-reachable until `0047b` Bind.
 
 | Shipped execution rows | Conformance witness or explicit limit |
 | --- | --- |
 | `admit-run`, `start-turn`, `publish-reply` | P-E, P-J, visible Publish and silent `NO_REPLY` cases: actual admission, response or visible post-commit failure, one event/closed turn, and real retry outcomes. |
 | `hold-draft` | Stale reply case: refusal, one Held Draft, exact replay and admission of its real read-only reconcile request. |
 | `request-approval`, `settle-terminal` | Terminal/approval case: live rejection at expiry, new terminal in grace, approval expiry, authenticated recovery and conflict past grace, no Stop. |
-| `enqueue-or-steer`, `workroom-join`, `pull-commands`, `pull-events`, `forward-preview`, `ack-command-delivery`, `settle-steer-applied`, `settle-steer-unapplied` | Command-delivery case: public post and actual admitted Run, channel join/pull/preview, delivery ACK versus HTTP settlement, contiguous cursor and unknown tracker. Pre-0047a unbound writer path; `0047b` binds it through the portal. |
-| `register-worktree`, `heartbeat`, `claim-worktree`, `release-worktree`, `project-diff`, `initiate-switch`, `stage-relay` | Unbound-worktree case: real registration and heartbeat do not create a binding, owner or renewal; admission does not create a claim; claim/release/diff/switch/relay refuse without changing durable state. Bound successes require `0047b`. |
+| `refuse-unbound-writer` | Unbound-refusal case: real unbound interactive and GDD writer Admit and `resume_gdd` return `binding_required` before a Run, lease, Control claim, daemon lock, process, mode change or stage enqueue; `list-gdd-requests` offers no writer stage. Read-only work keeps its behavior. |
+| `enqueue-or-steer`, `workroom-join`, `pull-commands`, `pull-events`, `forward-preview` | Unbound-refusal and read-only channel case (`0047a`): a real public post enqueues a pending wake that Admit refuses with `binding_required` before a Run or claim; a real read-only Run joins, pulls events and empty commands, and forwards a preview. Writer steer/command delivery awaits `0047b` Bind. |
+| `ack-command-delivery`, `settle-steer-applied`, `settle-steer-unapplied` | Bound writer-only until `0047b`: no active writer Run can exist on an unbound Task after `0047a`; existing steer settlement suites use fixture Runs and are not product-reachable evidence. |
+| `register-worktree`, `heartbeat`, `claim-worktree`, `release-worktree`, `project-diff`, `initiate-switch`, `stage-relay` | Unbound-worktree case: real registration and heartbeat do not create a binding, owner or renewal; an unbound writer Admit refuses with `binding_required` without creating a Run, lease or claim; the read-only incarnation proves claim (`run_not_writer`), release (`worktree_claim_conflict`), diff (`host_instance_mismatch`), switch (`worktree_required`) and relay (`host_instance_mismatch`) still refuse without changing durable state. Bound successes require `0047b`. |
 | `get-switch-handoff`, `record-switch-stop`, `complete-switch`, `record-switch-resumed`, `consent-relay`, `get-relay-transfer`, `reserve-relay`, `complete-relay`, `reconcile-relay` | Topology for daemon routes only, not walked: no valid handoff or transfer ID can be created without a bound Task. `0047b` owns product-bound coverage; existing SQL-bound tests are not evidence of reachability. |
-| `resume-gdd`, `list-gdd-requests`, `freeze-gdd-subject`, `create-gdd-intent`, `list-gdd-intents`, `admit-gdd-intent`, `record-gdd-effect`, `reconcile-gdd-intent` | GDD case: real pre-0047a Resume/Admit, pending request, pending intent present with `all=true` but excluded from daemon default readback, frozen subject, fresh admission versus readback-only replay, mismatched reconcile rejected, accepted receipt schedules one successor. Positive publication readback is not walked; it needs a frozen publish subject and destination plus provider evidence, not an invented external outcome. |
+| `resume-gdd`, `list-gdd-requests` | Unbound refusal case (`0047a`): real `resume_gdd` returns `binding_required` over HTTP and the public seam, leaving mode generation, driver revision, events and execution requests unchanged; `list-gdd-requests` offers no writer stage. Bound writer Resume awaits `0047b` Bind. |
+| `freeze-gdd-subject`, `create-gdd-intent`, `list-gdd-intents`, `admit-gdd-intent`, `record-gdd-effect`, `reconcile-gdd-intent` | Bound writer-only until `0047b`: the only public GDD entry now refuses unbound Tasks, so these rows are not product-reachable. Existing executable intent suites use fixture Runs; positive publication readback still needs provider evidence. |
 | `list-pr-reviews`, `admit-pr-review`, `record-pr-review` | Separate Mode 3 poster ledger, not a Workroom Run. Existing [webhook-to-poster HTTP suite](../control/test/pr_review_http_test.exs) exercises all three operations through real webhook intake and stored review, with loopback provider/reviewer boundaries. |
 | `stop-request`, `drain`, `fetch-cutover-inventory` | Control/authorized operator paths; existing [pause](../control/test/gdd_takeover_test.exs) and [drain](../control/test/cutover_drain_test.exs) regression suites, not claimed as product-bound results here. |
 | Other §3.7 credential, presence, archive and harness operations | Topology and key coverage, not Workroom execution transitions; no PG Run-lifecycle witness claimed. |

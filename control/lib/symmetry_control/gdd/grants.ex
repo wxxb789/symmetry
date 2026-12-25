@@ -152,6 +152,10 @@ defmodule SymmetryControl.Gdd.Grants do
   @doc """
   Lists pending Mode 2 GDD stage execution_requests belonging to this instance's team
   so the daemon's production loop can claim and drive stages end-to-end.
+
+  Writer stages are listed only for Tasks bound to this instance's worktree (D2/D7);
+  an unbound writer stage is not offered as runnable, so the daemon never admits or
+  executes one in its own working directory. Read-only stages keep their behavior.
   """
   @spec list_stage_requests_for_instance(String.t(), keyword()) :: [map()]
   def list_stage_requests_for_instance(instance_id, opts \\ []) do
@@ -171,6 +175,7 @@ defmodule SymmetryControl.Gdd.Grants do
       where:
         e.disposition == "stage" and e.state == "pending" and
           t.execution_mode == "gdd" and
+          (e.access_mode != "writer" or (not is_nil(t.worktree_id) and not is_nil(t.host_instance_id))) and
           (is_nil(t.host_instance_id) or t.host_instance_id == i.id),
       order_by: [asc: e.cause_event_seq, asc: e.inserted_at, asc: e.id],
       limit: ^limit,
