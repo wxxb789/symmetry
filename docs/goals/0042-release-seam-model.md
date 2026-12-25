@@ -1,6 +1,6 @@
 # Goal 0042 (M7) — Bounded Release-Seam Model
 
-Status: ready
+Status: completed in [#475](https://github.com/wxxb789/symmetry/pull/475); frozen for extension under D0
 Cycle Budget: 8-16h (justified: checker evidence and the release/ACK failure boundary must land together; max 24h full cycle)
 
 **Prerequisite:** [M3](0038-run-fence-production-semantics.md), [M4](0039-immutable-run-stops.md), and [M6](0041-structural-drain-and-outbox-sequence.md) accepted.
@@ -8,7 +8,7 @@ Cycle Budget: 8-16h (justified: checker evidence and the release/ACK failure bou
 
 ## Purpose and bounds
 
-Check the prospective release seam for one enrolled daemon, one physical worktree, and two launches
+This model checks the then-shipped Control release/ACK seam for one enrolled daemon, one physical worktree, and two launches
 of the same run. Full authenticated `(run_id, launch_id, fence, proof)` identities are abstracted as
 distinct launch keys. Include an authorized switch stop and direct release delivery; do not model
 switch staging, conversion, or completion. Model an exact local journal, Control claim and immutable
@@ -25,6 +25,18 @@ liveness input is a ready-to-release journal under stable authorization and avai
 There is no liveness claim for incomplete evidence, permanent local cleanup/credential failure,
 or unlimited transport loss. Direct release recovery uses the `worktree_releases` journal; the
 sequenced outbox orders switch receipt recovery, not direct release retries.
+
+**Known production divergences (2026-12-25):**
+
+1. `grant` precedes `start` and the model waits for a free local lock. The daemon can instead
+   abandon a Control-admitted Run when its local lock is busy (G-ORD).
+2. `markReady` cannot fail and is absent from `fairDelivery`; both liveness claims begin at
+   `stopped` or `ready`. They do not prove evidence becomes ready after stop (G-E2E).
+3. Two launches of one Run were reachable through the operator CLI and SQL-bound Control paths,
+   not portal admission. D1 removes the multi-launch domain.
+
+Retain this model and its negative controls as-is. It is not the reference for [0040](0040-one-wire-stop-proof.md).
+The [replacement queue](README.md#execution-lifecycle-queue) follows the new lifecycle and wire.
 
 **Non-goals:** new production state or wire behavior, historical collision reconciliation, the full
 Agent Switch/Writer Lock state machine, the Run Fence checker model, and the collaboration ledger.

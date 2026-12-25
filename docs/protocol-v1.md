@@ -232,6 +232,10 @@ or workspace operation cannot starve renewal. Renewal begins when the remaining
 lease reaches `min(90 seconds, 3/4 of the granted duration)`. Only a locally
 live, non-terminal agent process is eligible.
 
+Historical note: [owner decision D3 (2026-12-25)](adr/0005-control-daemon-execution-lifecycle.md)
+restores independent per-run renewal for the v2 target. This paragraph records v1 timing and does
+not set v2 lease duration, renewal threshold, or credentials.
+
 A runtime is online when its last valid heartbeat is no older than three
 heartbeat intervals. The control plane marks it offline after that threshold,
 but does not reassign its work until each run's durable lease expires.
