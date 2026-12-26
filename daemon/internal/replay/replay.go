@@ -130,6 +130,15 @@ func IsTerminalGraceExpired(err error) bool {
 	return errors.As(err, &apiErr) && apiErr.Status == 409 && apiErr.Code == "terminal_grace_expired"
 }
 
+// IsTerminalAlreadySettled reports whether Control already committed a different
+// terminal transition for this Run (`409 terminal_already_settled`). The pending
+// terminal row is resolved: a later switch-stop End owns the Run, so replay must
+// acknowledge this row instead of blocking the rest of the outbox.
+func IsTerminalAlreadySettled(err error) bool {
+	var apiErr *control.APIError
+	return errors.As(err, &apiErr) && apiErr.Status == 409 && apiErr.Code == "terminal_already_settled"
+}
+
 // BoundURLClient is an optional interface implemented by clients that expose their bound Control URL.
 type BoundURLClient interface {
 	BaseURL() string
@@ -262,6 +271,16 @@ func (r *Runner) processItem(
 				result.Deferred++
 				result.Expired++
 				*deferredErrors = append(*deferredErrors, fmt.Errorf("unresolved expired terminal %s: %w", item.ID, err))
+				return nil
+			}
+			if IsTerminalAlreadySettled(err) {
+				if ackErr := r.Store.AckOutbox(ctx, item.ID); ackErr != nil {
+					return fmt.Errorf("ack %s: %w", item.ID, ackErr)
+				}
+				result.Acknowledged++
+				r.report(item.ID, runID, transitionID, &control.TerminalReceipt{
+					RunID: runID, TransitionID: transitionID, Replayed: true, Outcome: "terminal_already_settled",
+				})
 				return nil
 			}
 			return fmt.Errorf("replay %s: %w", item.ID, err)

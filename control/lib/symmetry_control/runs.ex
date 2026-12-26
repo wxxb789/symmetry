@@ -23,8 +23,10 @@ defmodule SymmetryControl.Runs do
   alias SymmetryControl.Gdd.Intents
   alias SymmetryControl.Repo
   alias SymmetryControl.UUID
+  alias SymmetryControl.Workrooms.Admission
   alias SymmetryControl.Workrooms.Approvals
   alias SymmetryControl.Workrooms.Notify
+  alias SymmetryControl.Workrooms.Query
   alias SymmetryControl.Workrooms.StateVersion
   alias SymmetryControl.Worktrees.RunStops
   alias SymmetryControl.Worktrees.WriterLock
@@ -87,7 +89,9 @@ defmodule SymmetryControl.Runs do
             |> Fence.verify_epoch!(body)
             |> Fence.verify_lease_window!(:grace)
 
-            {status, r, approval_events} = settle(room, run, lease, locked_session_ids, transition_id, body, digest)
+            {status, r, approval_events} =
+              settle(room, run, request, lease, locked_session_ids, transition_id, body, digest)
+
             {status, r, approval_events, room && room.id}
         end
       end)
@@ -105,7 +109,7 @@ defmodule SymmetryControl.Runs do
     end
   end
 
-  defp settle(room, run, lease, locked_session_ids, transition_id, body, digest) do
+  defp settle(room, run, request, lease, locked_session_ids, transition_id, body, digest) do
     {updated, _rows} =
       Repo.update_all(
         from(r in "runs",
@@ -127,6 +131,7 @@ defmodule SymmetryControl.Runs do
 
     case updated do
       1 ->
+        settle_request!(request, body["state"])
         approval_events = expire_pending_approvals!(room, run.id)
         if room, do: StateVersion.bump!(room.id)
         propagate_run_outcome_to_sessions!(locked_session_ids, body["state"])
@@ -138,6 +143,23 @@ defmodule SymmetryControl.Runs do
         {status, r, []}
     end
   end
+
+  defp settle_request!(%{state: "superseded"}, _run_state), do: :ok
+
+  defp settle_request!(request, run_state) do
+    target = request_terminal_state(run_state)
+
+    if request.state != target do
+      Admission.update_request!(request.id, state: target)
+    end
+
+    :ok
+  end
+
+  defp request_terminal_state("succeeded"), do: "done"
+  defp request_terminal_state("stopped"), do: "done"
+  defp request_terminal_state("failed"), do: "held_for_human"
+  defp request_terminal_state(_other), do: "held_for_human"
 
   defp lock_run_sessions!(run_id, state) when state in ["succeeded", "failed", "aborted"] do
     %{rows: rows} =
@@ -412,15 +434,18 @@ defmodule SymmetryControl.Runs do
 
               WriterLock.clear_on_stop_proof!(claim)
 
-              Enum.each(room_ids, &StateVersion.bump!/1)
+              {approval_events, source_room_id} = settle_switch_source!(from_run_uuid, switch_id)
+              affected_room_ids = Enum.uniq(room_ids ++ [source_room_id])
+              Enum.each(affected_room_ids, &StateVersion.bump!/1)
 
               receipt = %{"kind" => "stop_proof", "id" => switch_id, "replayed" => false, "outcome" => "accepted"}
-              {:accepted, receipt, room_ids}
+              {:accepted, receipt, affected_room_ids, approval_events}
           end
         end)
 
-      with {:ok, {:accepted, receipt, room_ids}} <- tx_result do
+      with {:ok, {:accepted, receipt, room_ids, approval_events}} <- tx_result do
         invalidation = %{run_id: body["from_run_id"]}
+        Notify.events(approval_events)
         Enum.each(room_ids, &Notify.room_state/1)
         Enum.each(room_ids, &Notify.invalidate_previews(&1, invalidation))
         {:ok, {:accepted, receipt}}
@@ -431,6 +456,62 @@ defmodule SymmetryControl.Runs do
   end
 
   def record_stop_proof(_switch_id, _body, _credential), do: {:error, :unauthorized}
+
+  # The accepted switch Stop commits the source Run's End in the same transaction.
+  # The stored canonical TerminalTransition lets the existing terminal endpoint replay
+  # the exact outcome (including after grace with an instance token).
+  defp settle_switch_source!(from_run_uuid, switch_id) do
+    run = Fence.lock_run!(from_run_uuid)
+    request = Fence.lock_request!(run.execution_request_id)
+    source_room_id = request.workroom_id
+
+    if is_nil(run.terminal_transition_id) do
+      lease = Fence.lock_lease!(run)
+      transition_id = "switch-stop-" <> switch_id
+      body = switch_stop_terminal_body(run, lease, transition_id)
+      digest = CanonicalJson.sha256(body)
+      now = Clock.now()
+
+      {updated, _rows} =
+        Repo.update_all(
+          from(r in "runs",
+            where: r.id == type(^run.id, :binary_id) and is_nil(r.terminal_transition_id)
+          ),
+          set: [
+            state: "stopped",
+            terminal_transition_id: transition_id,
+            terminal_body_sha256: digest,
+            terminal_body: body,
+            terminal_accepted_at: now,
+            active_turn_id: nil,
+            active_turn_steer_mode: nil,
+            updated_at: now
+          ]
+        )
+
+      if updated != 1, do: Repo.rollback(:terminal_already_settled)
+
+      settle_request!(request, "stopped")
+      room = Query.fetch_room!(source_room_id)
+      {expire_pending_approvals!(room, run.id), source_room_id}
+    else
+      # Preserve an existing terminal. Legacy terminal rows may still have an active
+      # request; settle only that projection without reopening or changing the Run.
+      settle_request!(request, run.state)
+      {[], source_room_id}
+    end
+  end
+
+  defp switch_stop_terminal_body(run, lease, transition_id) do
+    %{
+      "schema_version" => "symmetry.v2.terminal_transition",
+      "generation" => run.generation,
+      "claim_id" => run.claim_id,
+      "transition_id" => transition_id,
+      "state" => "stopped",
+      "runtime_epoch" => lease.runtime_epoch
+    }
+  end
 
   defp stop_receipt_matches?(%{stop_receipt_sha256: stored}, _body, digest)
        when is_binary(stored) and byte_size(stored) == byte_size(digest),

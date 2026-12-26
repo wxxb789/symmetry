@@ -131,7 +131,7 @@ defmodule SymmetryControl.OneLaunchPerRunTest do
              })
 
     assert Repo.one!(from(r in "runs", where: r.id == type(^writer.run_id, :binary_id), select: r.state)) ==
-             "running"
+             "stopped"
 
     claim_after = WriterLock.fetch(ctx.instance.id, ctx.worktree)
     assert claim_after.owner_run_id == nil
@@ -141,14 +141,14 @@ defmodule SymmetryControl.OneLaunchPerRunTest do
     assert launch == fence["launch_id"]
 
     changed = %{fence | "launch_id" => "launch-after-switch", "receipt_id" => "rcpt-after-switch"}
-    assert {:error, :ownership_lost} = WriterLock.acquire!(ctx.worktree, credential, Map.put(changed, "run_id", writer.run_id))
+    assert {:error, :run_not_active} = WriterLock.acquire!(ctx.worktree, credential, Map.put(changed, "run_id", writer.run_id))
     assert WriterLock.fetch(ctx.instance.id, ctx.worktree) == claim_after
     assert stop_rows(writer.run_id) == stops
 
     new_run = run(ctx.instance, ctx.alice, ctx.room, %{task_id: ctx.task})
     assert {:ok, %{acquired: true}} = WriterLock.acquire!(ctx.worktree, credential, fence_for(new_run))
     assert WriterLock.fetch(ctx.instance.id, ctx.worktree).owner_run_id == new_run.run_id
-    assert {:error, :ownership_lost} = WriterLock.acquire!(ctx.worktree, credential, Map.put(changed, "run_id", writer.run_id))
+    assert {:error, :run_not_active} = WriterLock.acquire!(ctx.worktree, credential, Map.put(changed, "run_id", writer.run_id))
     assert stop_rows(writer.run_id) == stops
   end
 

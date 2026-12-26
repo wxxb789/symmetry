@@ -214,7 +214,7 @@ defmodule SymmetryControlWeb.ExecutionProtocolConformanceTest do
     assert settled.status == 200, settled.resp_body
     assert %{"outcome" => "accepted", "state" => "succeeded"} = json_body(settled)
     assert %{state: "succeeded", active_turn: nil, terminal: ^transition} = run_state(run["run_id"])
-    assert request_at(ctx.room, seed).state == "running"
+    assert request_at(ctx.room, seed).state == "done"
 
     Clock.put_test_time(DateTime.shift(expiry, second: 481))
     replay = put_as(ctx.token, path, body)

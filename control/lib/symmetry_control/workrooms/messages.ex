@@ -353,8 +353,7 @@ defmodule SymmetryControl.Workrooms.Messages do
                 active_turn_id: nil,
                 active_turn_steer_mode: nil,
                 last_turn_id: turn_id,
-                observed_native_session_id: observed_session,
-                state: "running"
+                observed_native_session_id: observed_session
               )
 
               approval_events = Approvals.expire_for_run!(room, run.id)
@@ -418,8 +417,7 @@ defmodule SymmetryControl.Workrooms.Messages do
                 active_turn_id: nil,
                 active_turn_steer_mode: nil,
                 last_turn_id: turn_id,
-                observed_native_session_id: observed_session,
-                state: "running"
+                observed_native_session_id: observed_session
               )
 
               approval_events = Approvals.expire_for_run!(%{room | room_seq: event["seq"]}, run.id)
@@ -453,8 +451,7 @@ defmodule SymmetryControl.Workrooms.Messages do
                 active_turn_id: nil,
                 active_turn_steer_mode: nil,
                 last_turn_id: turn_id,
-                observed_native_session_id: observed_session,
-                state: "running"
+                observed_native_session_id: observed_session
               )
 
               {wakeups, notice, hops} = spend_hops!(room, run, request, event, mentions, attrs)

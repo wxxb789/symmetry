@@ -413,7 +413,9 @@ func finalizeDeferredEffectOutboxItem(
 		return markErr
 	}
 	if _, submitErr := rt.client.SubmitTerminal(ctx, rt.token, meta.RunID, transitionID, payload); submitErr != nil {
-		return fmt.Errorf("settle gdd run %s (journaled for replay): %w", meta.RunID, submitErr)
+		if !replay.IsTerminalAlreadySettled(submitErr) {
+			return fmt.Errorf("settle gdd run %s (journaled for replay): %w", meta.RunID, submitErr)
+		}
 	}
 	_ = rt.store.AckOutbox(ctx, termOutboxID)
 	return nil
@@ -451,6 +453,14 @@ func replayPendingGddTerminalOutbox(ctx context.Context, rt *daemonRuntime, limi
 			receipt, err := rt.client.SubmitTerminal(ctx, rt.token, runID, transitionID, item.Payload)
 			if err != nil {
 				_ = rt.store.RecordDeliveryAttempt(ctx, item.ID)
+				if replay.IsTerminalAlreadySettled(err) {
+					if ackErr := rt.store.AckOutbox(ctx, item.ID); ackErr != nil {
+						errs = append(errs, fmt.Errorf("ack terminal %s: %w", item.ID, ackErr))
+						continue
+					}
+					drained++
+					continue
+				}
 				errs = append(errs, fmt.Errorf("replay terminal %s: %w", item.ID, err))
 				continue
 			}

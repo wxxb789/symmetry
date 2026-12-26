@@ -731,7 +731,7 @@ defmodule SymmetryControl.Gdd.TakeoverTest do
     assert resumed.mode_generation == 3
   end
 
-  test "pause during switch stop_proven window does not strand pausing barrier", ctx do
+  test "switch stop ends the source Run so pause during the stop_proven window does not strand pausing barrier", ctx do
     writer = stage_run(ctx, "gdd_stage", "implement", "writer", @subject)
     claim(ctx.instance, ctx.worktree_id, writer)
 
@@ -766,6 +766,8 @@ defmodule SymmetryControl.Gdd.TakeoverTest do
                },
                Credential.instance(ctx.instance, ctx.alice)
              )
+
+    assert Repo.one!(from(r in "runs", where: r.id == type(^writer.run_id, :binary_id), select: r.state)) == "stopped"
 
     # Pause in the stop_proven window (after record_stop_proof, before switch completion).
     assert {:ok, pause_rcpt} =
@@ -806,20 +808,6 @@ defmodule SymmetryControl.Gdd.TakeoverTest do
                    }
                  }
                }
-             )
-
-    assert {:ok, {:accepted, _}} =
-             Runs.settle_terminal(
-               writer.run_id,
-               Ecto.UUID.generate(),
-               %{
-                 "claim_id" => writer.claim_id,
-                 "generation" => 1,
-                 "runtime_epoch" => 0,
-                 "state" => "stopped",
-                 "outcome" => %{"exit_code" => 0}
-               },
-               Credential.instance(ctx.instance, ctx.alice)
              )
 
     assert {:ok, resumed} =

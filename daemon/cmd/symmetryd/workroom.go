@@ -14,7 +14,6 @@ import (
 	"time"
 
 	"github.com/wxxb789/symmetry/daemon/internal/agentswitch"
-	"github.com/wxxb789/symmetry/daemon/internal/contracts/gen"
 	"github.com/wxxb789/symmetry/daemon/internal/control"
 	"github.com/wxxb789/symmetry/daemon/internal/harness"
 	"github.com/wxxb789/symmetry/daemon/internal/proc"
@@ -57,6 +56,7 @@ type liveControlConsumer struct {
 	ch               chan workroom.Command
 	done             chan struct{}
 	closed           bool
+	aborted          bool
 	steerDeliver     func(ctx context.Context, cmd workroom.Command) error
 	pendingApprovals map[string]chan string // approval_request_id -> response channel (P1-08)
 	approvalAcks     map[string]chan error  // approval_request_id -> native delivery ack
@@ -140,6 +140,10 @@ func runWorkroomAdmit(ctx context.Context, args []string, stdout io.Writer) erro
 	if strings.TrimSpace(*workroomID) == "" {
 		return errors.New("workroom admit requires --workroom")
 	}
+	argv := flags.Args()
+	if len(argv) == 0 {
+		return errors.New("workroom admit requires an agent command")
+	}
 
 	rt, err := openRuntimeAt(ctx, *statePath)
 	if err != nil {
@@ -159,21 +163,15 @@ func runWorkroomAdmit(ctx context.Context, args []string, stdout io.Writer) erro
 		return err
 	}
 
-	argv := flags.Args()
-	if len(argv) == 0 {
-		return writeJSON(stdout, admitted)
-	}
-
 	// P1-01 & P1-08: Wire a REAL live relay sink & consumer directly into admit (NEVER pass nil!).
 	sink := newWorkroomTimelineSink(stdout)
 	liveClient, _, stopRelay, relayErr := startWorkroomLiveRelay(ctx, rt, *workroomID, sink)
 	if relayErr != nil {
 		// P1-06: Writer admission already committed on Control! Settle/release this unstarted
 		// writer claim immediately with a no-launch stop receipt so it is NEVER stranded!
-		if settleErr := settleUnstartedAdmittedWriter(ctx, rt, admitted, *worktreePath, launchID, receiptID); settleErr != nil {
-			return errors.Join(relayErr, settleErr)
-		}
-		return relayErr
+		endErr := settleUnstartedAdmittedRun(ctx, rt, admitted)
+		settleErr := settleUnstartedAdmittedWriter(ctx, rt, admitted, *worktreePath, launchID, receiptID)
+		return errors.Join(relayErr, endErr, settleErr)
 	}
 	defer stopRelay()
 
@@ -205,8 +203,33 @@ func executeAdmittedTurn(
 	sink *workroomTimelineSink,
 	liveClient *workroom.Client,
 	stdout io.Writer,
-) (turnExecutionOutcome, error) {
-	var outcome turnExecutionOutcome
+) (outcome turnExecutionOutcome, retErr error) {
+	turnID := "turn-" + newLaunchIncarnationID()
+	outcome.TurnID = turnID
+	prelaunchTransitionID := "prelaunch-" + sha256Hex([]byte(admitted.RunID + "|" + turnID))[:32]
+	endTransitionID := "end-" + sha256Hex([]byte(admitted.RunID + "|" + turnID))[:32]
+	startedProcess := false
+	terminalAttempted := false
+	sendTerminal := func(transitionID, state string) error {
+		if terminalAttempted {
+			return nil
+		}
+		terminalAttempted = true
+		return submitInteractiveTerminal(ctx, rt, admitted, transitionID, state)
+	}
+	defer func() {
+		if retErr == nil || terminalAttempted {
+			return
+		}
+		transitionID := prelaunchTransitionID
+		if startedProcess {
+			transitionID = endTransitionID
+		}
+		if endErr := sendTerminal(transitionID, "failed"); endErr != nil {
+			retErr = errors.Join(retErr, fmt.Errorf("settle failed admitted turn: %w", endErr))
+		}
+	}()
+
 	identity, err := worktreeid.Resolve(ctx, worktreePath)
 	if err != nil {
 		return outcome, fmt.Errorf("resolve worktree for admitted turn: %w", err)
@@ -216,8 +239,6 @@ func executeAdmittedTurn(
 		return outcome, err
 	}
 
-	turnID := "turn-" + newLaunchIncarnationID()
-	outcome.TurnID = turnID
 	if launchID == "" {
 		launchID = admitted.LaunchID
 	}
@@ -298,16 +319,24 @@ func executeAdmittedTurn(
 		return nil
 	}
 
+	failUnstarted := func(cause error) error {
+		if endErr := sendTerminal(prelaunchTransitionID, "failed"); endErr != nil {
+			cause = errors.Join(cause, fmt.Errorf("settle pre-launch failure: %w", endErr))
+		}
+		if relErr := releaseUnstartedWriter(); relErr != nil {
+			cause = errors.Join(cause, relErr)
+		}
+		return cause
+	}
+
 	beforeSnap, err := agentswitch.GitStatus(ctx, identity.Toplevel)
 	if err != nil {
-		_ = releaseUnstartedWriter()
-		return outcome, fmt.Errorf("capture before-turn worktree state: %w", err)
+		return outcome, failUnstarted(fmt.Errorf("capture before-turn worktree state: %w", err))
 	}
 
 	turnDir, err := os.MkdirTemp("", "symmetry-turn-*")
 	if err != nil {
-		_ = releaseUnstartedWriter()
-		return outcome, err
+		return outcome, failUnstarted(err)
 	}
 	defer os.RemoveAll(turnDir)
 
@@ -319,36 +348,30 @@ func executeAdmittedTurn(
 	}
 	if admitted.WorkroomID != "" {
 		if cursor, ok, cErr := rt.store.WorkroomCursor(ctx, admitted.WorkroomID); cErr != nil {
-			_ = releaseUnstartedWriter()
-			return outcome, fmt.Errorf("check authoritative workroom redaction version: %w", cErr)
+			return outcome, failUnstarted(fmt.Errorf("check authoritative workroom redaction version: %w", cErr))
 		} else if ok && cursor.RedactionVersion != admittedRV {
 			if cursor.RedactionVersion > admittedRV {
-				_ = releaseUnstartedWriter()
-				return outcome, fmt.Errorf("admitted seed redaction_version %d lags authoritative %d (quarantined)", admittedRV, cursor.RedactionVersion)
+				return outcome, failUnstarted(fmt.Errorf("admitted seed redaction_version %d lags authoritative %d (quarantined)", admittedRV, cursor.RedactionVersion))
 			}
 		}
 		qIDs, idErr := rt.store.ListQuarantinedEventIDs(ctx, admitted.WorkroomID)
 		if idErr != nil {
-			_ = releaseUnstartedWriter()
-			return outcome, fmt.Errorf("list durable quarantine tombstones before seed materialization: %w", idErr)
+			return outcome, failUnstarted(fmt.Errorf("list durable quarantine tombstones before seed materialization: %w", idErr))
 		}
 		if len(qIDs) > 0 && len(admitted.SeedPayload) > 0 {
 			if rawCheck, mErr := json.Marshal(admitted.SeedPayload); mErr == nil {
 				if qid := workroom.MatchingQuarantinedEventID(rawCheck, qIDs...); qid != "" {
-					_ = releaseUnstartedWriter()
-					return outcome, fmt.Errorf("admitted seed payload references quarantined event %q", qid)
+					return outcome, failUnstarted(fmt.Errorf("admitted seed payload references quarantined event %q", qid))
 				}
 			}
 		}
 		if localSeedPath != "" {
 			if quarantined, qErr := rt.store.HasQuarantineTombstoneUpTo(ctx, admitted.WorkroomID, admitted.SeedRoomSeq); qErr != nil {
-				_ = releaseUnstartedWriter()
-				return outcome, fmt.Errorf("check durable quarantine tombstones for %q: %w", localSeedPath, qErr)
+				return outcome, failUnstarted(fmt.Errorf("check durable quarantine tombstones for %q: %w", localSeedPath, qErr))
 			} else if quarantined {
 				_ = os.Chmod(localSeedPath, 0o600)
 				if rmErr := os.Remove(localSeedPath); rmErr != nil && !errors.Is(rmErr, os.ErrNotExist) {
-					_ = releaseUnstartedWriter()
-					return outcome, fmt.Errorf("remove quarantined local seed %q: %w", localSeedPath, rmErr)
+					return outcome, failUnstarted(fmt.Errorf("remove quarantined local seed %q: %w", localSeedPath, rmErr))
 				}
 				localSeedPath = ""
 			}
@@ -362,11 +385,11 @@ func executeAdmittedTurn(
 	var roBeforeDigest string
 	if admitted.AccessMode == "readonly" {
 		if err := enforceReadOnlyArgv(argv, identity.Toplevel); err != nil {
-			return outcome, err
+			return outcome, failUnstarted(err)
 		}
 		roDir, digest, cleanupRO, roErr := materializeReadOnlySnapshotFromShadow(ctx, identity.Toplevel)
 		if roErr != nil {
-			return outcome, fmt.Errorf("create isolated read-only snapshot: %w", roErr)
+			return outcome, failUnstarted(fmt.Errorf("create isolated read-only snapshot: %w", roErr))
 		}
 		defer cleanupRO()
 		execDir = roDir
@@ -376,8 +399,7 @@ func executeAdmittedTurn(
 	seedFile := filepath.Join(turnDir, "seed.json")
 	_, _, _, _, _, preSteerMode, prePrepErr := prepareNativeHarnessInvocation(argv, admitted.AccessMode, identity.Toplevel, execDir, seedFile, []byte("{}"))
 	if prePrepErr != nil {
-		_ = releaseUnstartedWriter()
-		return outcome, prePrepErr
+		return outcome, failUnstarted(prePrepErr)
 	}
 	seq := admitted.SeedRoomSeq
 	startReceipt, startErr := rt.client.StartTurnWithReceipt(ctx, admitted.RunToken, admitted.RunID, control.StartTurnRequest{
@@ -390,27 +412,12 @@ func executeAdmittedTurn(
 		Generation:       admitted.Generation,
 	})
 	if startErr != nil {
-		_ = releaseUnstartedWriter()
-		return outcome, fmt.Errorf("start admitted turn rejected before child launch: %w", startErr)
+		return outcome, failUnstarted(fmt.Errorf("start admitted turn rejected before child launch: %w", startErr))
 	}
 	// Control has marked the turn active; a failed launch must clear it even if ctx was canceled.
 	failPrelaunch := func(cause error) error {
 		defer releaseUnstartedWriter()
-		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), launchStopGrace)
-		defer cancel()
-		transitionID := "prelaunch-" + sha256Hex([]byte(admitted.RunID + "|" + turnID))[:32]
-		body, err := json.Marshal(gen.TerminalTransition{
-			SchemaVersion: "symmetry.v2.terminal_transition",
-			Generation:    admitted.Generation,
-			ClaimId:       admitted.ClaimID,
-			TransitionId:  transitionID,
-			State:         "failed",
-			RuntimeEpoch:  admitted.RuntimeEpoch,
-		})
-		if err != nil {
-			return errors.Join(cause, fmt.Errorf("encode pre-launch terminal transition: %w", err))
-		}
-		if _, err := rt.client.SubmitTerminal(cleanupCtx, admitted.RunToken, admitted.RunID, transitionID, body); err != nil {
+		if err := sendTerminal(prelaunchTransitionID, "failed"); err != nil {
 			return errors.Join(cause, fmt.Errorf("settle pre-launch failure: %w", err))
 		}
 		return cause
@@ -526,7 +533,6 @@ func executeAdmittedTurn(
 		steerDeliver = bridge.DeliverSteer
 	}
 
-	startedProcess := false
 	runOutcome, runErr := supervise.Run(ctx, supervise.Plan{
 		Command: supervise.Command{
 			Path:      resolvedExe,
@@ -561,6 +567,7 @@ func executeAdmittedTurn(
 			return nil
 		},
 	})
+	aborted := sink.RunAborted(admitted.RunID)
 	sink.UnregisterSessionControl(admitted.RunID)
 	closeStdinPipe()
 	outcome.ProcessExitErr = runOutcome.ExitErr
@@ -664,6 +671,12 @@ func executeAdmittedTurn(
 	if processFailed {
 		bridge.MarkStreamFailed()
 	}
+	terminalState := "succeeded"
+	if aborted {
+		terminalState = "stopped"
+	} else if processFailed || bridge.IsStreamFailed() {
+		terminalState = "failed"
+	}
 
 	mutatedFiles := 0
 	if afterSnap.ContentSHA256 != beforeSnap.ContentSHA256 || afterSnap.StatusSHA256 != beforeSnap.StatusSHA256 || afterSnap.HEAD != beforeSnap.HEAD {
@@ -761,6 +774,9 @@ func executeAdmittedTurn(
 			if holdErr := rt.client.HoldStaleReplyBody(ctx, admitted.RunToken, admitted.RunID, scrubbedHeldBody); holdErr != nil {
 				return outcome, fmt.Errorf("hold stale reply after %v: %w", pubErr, holdErr)
 			}
+			if endErr := sendTerminal(endTransitionID, terminalState); endErr != nil {
+				return outcome, fmt.Errorf("settle admitted turn End: %w", endErr)
+			}
 			return outcome, writeJSON(stdout, map[string]any{
 				"run_id":  admitted.RunID,
 				"turn_id": turnID,
@@ -770,6 +786,9 @@ func executeAdmittedTurn(
 		return outcome, fmt.Errorf("publish admitted turn reply: %w", pubErr)
 	}
 
+	if endErr := sendTerminal(endTransitionID, terminalState); endErr != nil {
+		return outcome, fmt.Errorf("settle admitted turn End: %w", endErr)
+	}
 	return outcome, writeJSON(stdout, map[string]any{
 		"run_id":        admitted.RunID,
 		"turn_id":       turnID,

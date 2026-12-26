@@ -488,6 +488,8 @@ func TestIntegratedDirtySwitchIntoBAndConsentedSnapshotImport(t *testing.T) {
 				CandidateOID: req.VerifiedCandidateOID,
 				Replayed:     false,
 			})
+		case testIsTerminalPUT(r):
+			serveTestTerminalReceipt(w, r, body)
 
 		default:
 			w.WriteHeader(http.StatusNotFound)

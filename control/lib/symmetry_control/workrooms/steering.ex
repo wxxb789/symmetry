@@ -24,6 +24,7 @@ defmodule SymmetryControl.Workrooms.Steering do
   alias SymmetryControl.Worktrees.WriterLock
 
   @active_states ["claimed", "running", "stopping"]
+  @startable_states ["claimed", "running"]
   @steer_modes ["native_mid_turn", "next_turn", "unsupported"]
   @spec start_turn(String.t(), Credential.t(), map()) :: {:ok, map()} | {:error, term()}
   def start_turn(run_id, credential, attrs) do
@@ -66,15 +67,15 @@ defmodule SymmetryControl.Workrooms.Steering do
             active_replay? = run.active_turn_id == turn_id and run.active_turn_steer_mode == mode
 
             cond do
+              run.state not in @startable_states ->
+                Repo.rollback(:run_not_active)
+
               active_replay? ->
                 %{
                   receipt:
                     replay_start_receipt(run, room, request, turn_id, requested_redaction_version),
                   room_id: nil
                 }
-
-              run.state not in @active_states ->
-                Repo.rollback(:run_not_active)
 
               not is_nil(run.active_turn_id) ->
                 Repo.rollback(:turn_already_active)
