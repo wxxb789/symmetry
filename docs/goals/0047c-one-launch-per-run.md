@@ -1,6 +1,6 @@
 # Goal 0047c — One Launch Per Run on the Existing Wire
 
-Status: ready — refined 2026-12-26; stage-1 scope
+Status: completed in [#487](https://github.com/wxxb789/symmetry/pull/487)
 Cycle Budget: 4-8h (max 24h full cycle)
 
 **Prerequisite:** [0047b](0047b-explicit-worktree-binding.md) and [0039](0039-immutable-run-stops.md) accepted; D0 permits this `0047` slice before `0046` lands.
