@@ -25,11 +25,11 @@ defmodule SymmetryControl.Execution.ForfeitWorker do
              is_boolean(declared_lost) do
     case Forfeit.settle_instance(instance_id, revoke_epoch, authority_user_id, declared_lost) do
       {:ok, _receipt} -> :ok
-      {:error, :not_found} -> {:discard, :not_found}
-      {:error, :stale_revoke_epoch} -> {:discard, :stale_revoke_epoch}
+      {:error, :not_found} -> {:cancel, :not_found}
+      {:error, :stale_revoke_epoch} -> {:cancel, :stale_revoke_epoch}
       {:error, reason} -> {:error, reason}
     end
   end
 
-  def perform(%Oban.Job{args: args}), do: {:discard, {:invalid_args, args}}
+  def perform(%Oban.Job{args: args}), do: {:cancel, {:invalid_args, args}}
 end

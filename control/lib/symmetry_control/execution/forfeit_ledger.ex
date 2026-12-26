@@ -12,6 +12,7 @@ defmodule SymmetryControl.Execution.ForfeitLedger do
 
   alias SymmetryControl.Execution.ForfeitWorker
   alias SymmetryControl.Repo
+  alias SymmetryControl.UUID
 
   @spec record_pending!(binary(), non_neg_integer(), binary(), boolean(), DateTime.t()) :: :ok
   def record_pending!(instance_uuid, revoke_epoch, authority_uuid, declared_lost?, now) do
@@ -67,6 +68,54 @@ defmodule SymmetryControl.Execution.ForfeitLedger do
         ]
       )
 
+    :ok
+  end
+
+  @doc """
+  Completes any pending settlement for `instance_id` before clearing it with an enrollment
+  transaction. Concurrent re-enrollment uses `assert_none_pending!/1` under the instance lock.
+  """
+  @spec settle_pending(String.t()) :: :ok | {:error, :instance_revoked}
+  def settle_pending(instance_id) do
+    with {:ok, uuid} <- Ecto.UUID.cast(instance_id),
+         %{} = pending <-
+           Repo.one(
+             from(f in "instance_forfeits",
+               where: f.instance_id == type(^uuid, :binary_id) and is_nil(f.settled_at),
+               order_by: [asc: f.revoke_epoch],
+               limit: 1,
+               select: %{
+                 revoke_epoch: f.revoke_epoch,
+                 authority_user_id: f.authority_user_id,
+                 declared_lost: f.declared_lost
+               }
+             )
+           ) do
+      case SymmetryControl.Execution.Forfeit.settle_instance(
+             instance_id,
+             pending.revoke_epoch,
+             UUID.string(pending.authority_user_id),
+             pending.declared_lost
+           ) do
+        {:ok, _receipt} -> :ok
+        {:error, _reason} -> {:error, :instance_revoked}
+      end
+    else
+      _ -> :ok
+    end
+  end
+
+  @doc "Refuses to rotate `revoked_at` while a pending settlement exists under the instance lock."
+  @spec assert_none_pending!(String.t()) :: :ok
+  def assert_none_pending!(instance_id) do
+    pending? =
+      Repo.exists?(
+        from(f in "instance_forfeits",
+          where: f.instance_id == type(^instance_id, :binary_id) and is_nil(f.settled_at)
+        )
+      )
+
+    if pending?, do: Repo.rollback(:instance_revoked)
     :ok
   end
 

@@ -299,6 +299,11 @@ defmodule SymmetryControl.ForfeitInstance0048cTest do
     assert claim_owner(ctx.instance.id, ctx.worktree) == Ecto.UUID.dump!(run.run_id)
     assert recovery_job(ctx.instance.id, 1, false)
 
+    assert {:error, :instance_revoked} =
+             Repo.transaction(fn -> ForfeitLedger.assert_none_pending!(ctx.instance.id) end)
+
+    assert [%{"settled_at" => nil, "forfeited_runs" => 0}] = readback!(ctx.instance.id)["forfeits"]
+
     job = recovery_job_struct(ctx.instance.id, 1)
     assert :ok = ForfeitWorker.perform(job)
     assert run_state(run.run_id) == "forfeited"
@@ -308,6 +313,7 @@ defmodule SymmetryControl.ForfeitInstance0048cTest do
     assert [forfeit] = readback!(ctx.instance.id)["forfeits"]
     assert forfeit["forfeited_runs"] == 1
     assert forfeit["administrative_stops"] == 1
+    assert is_binary(forfeit["settled_at"])
     assert Repo.one!(from(f in "instance_forfeits", where: f.instance_id == ^instance_uuid, select: f.settled_at))
 
     assert :ok = ForfeitWorker.perform(job)

@@ -24,6 +24,7 @@ defmodule SymmetryControl.Accounts do
   alias SymmetryControl.Cutover
   alias SymmetryControl.Execution.Fence
   alias SymmetryControl.Execution.Forfeit
+  alias SymmetryControl.Execution.ForfeitLedger
   alias SymmetryControl.Repo
   alias SymmetryControl.Settings
   alias SymmetryControl.Workrooms.Notify
@@ -262,41 +263,10 @@ defmodule SymmetryControl.Accounts do
           {:ok, %{user: User.t(), instance: Instance.t(), token: String.t(), outcome: :issued}}
           | {:error, term()}
   def re_enroll_instance(instance_id, access_token, attrs) do
-    with :ok <- settle_pending_forfeit(instance_id) do
+    with :ok <- ForfeitLedger.settle_pending(instance_id) do
       access_token
       |> consume_enrollment(attrs, instance_id)
       |> notify_enrollment_previews()
-    end
-  end
-
-  # A crash after the revocation transaction commits leaves a pending ledger intent; complete
-  # it before rotating the token and clearing `revoked_at`, so re-enrollment cannot bypass it.
-  defp settle_pending_forfeit(instance_id) do
-    with {:ok, uuid} <- Ecto.UUID.cast(instance_id),
-         %{} = pending <-
-           Repo.one(
-             from(f in "instance_forfeits",
-               where: f.instance_id == type(^uuid, :binary_id) and is_nil(f.settled_at),
-               order_by: [asc: f.revoke_epoch],
-               limit: 1,
-               select: %{
-                 revoke_epoch: f.revoke_epoch,
-                 authority_user_id: f.authority_user_id,
-                 declared_lost: f.declared_lost
-               }
-             )
-           ) do
-      case Forfeit.settle_instance(
-             instance_id,
-             pending.revoke_epoch,
-             uuid_string(pending.authority_user_id),
-             pending.declared_lost
-           ) do
-        {:ok, _receipt} -> :ok
-        {:error, _reason} -> {:error, :instance_revoked}
-      end
-    else
-      _ -> :ok
     end
   end
 
@@ -479,6 +449,7 @@ defmodule SymmetryControl.Accounts do
         existing = authorize_instance_transition!(instance, attrs, re_enroll_instance_id)
 
         if re_enroll_instance_id != nil do
+          ForfeitLedger.assert_none_pending!(existing.id)
           invalidate_instance_children!(existing.id)
         end
 

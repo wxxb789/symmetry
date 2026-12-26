@@ -78,7 +78,8 @@ defmodule SymmetryControl.Execution.Forfeit do
               forfeited_runs: f.forfeited_runs,
               administrative_stops: f.administrative_stops,
               preserved_terminals: f.preserved_terminals,
-              recorded_at: f.recorded_at
+              recorded_at: f.recorded_at,
+              settled_at: f.settled_at
             }
           )
         )
@@ -902,7 +903,8 @@ defmodule SymmetryControl.Execution.Forfeit do
       "forfeited_runs" => row.forfeited_runs,
       "administrative_stops" => row.administrative_stops,
       "preserved_terminals" => row.preserved_terminals,
-      "recorded_at" => iso8601(row.recorded_at)
+      "recorded_at" => iso8601(row.recorded_at),
+      "settled_at" => iso8601(row.settled_at)
     }
   end
 

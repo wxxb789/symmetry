@@ -25,7 +25,8 @@ committed terminals are never overwritten, and Forfeit never fabricates `run_sto
 Instance → Run → Request → Lease → Claim (no cycle with the canonical Task → Worktree →
 Instance order). Revocation records the pending ledger intent and its Oban `ForfeitWorker`
 recovery job in the same transaction as `revoke_epoch`; settlement locks that ledger row,
-is idempotent, and re-enrollment completes a pending settlement before rotating tokens.
+is idempotent, and re-enrollment completes a pending settlement before rotating tokens
+while refusing under the instance lock if a pending revocation appears concurrently.
 Expiry retains occupancy; `0049b` + `0040` still own NoLaunchStop, the
 slim D1 stage-2 fence/reservation order, and switch proofs; `0049c` owns derived pause/drain
 and `legacy_retired`. The early pre-`failUnstarted` writer-claim strand on an active instance
@@ -77,7 +78,8 @@ This independent operator path does not require the wire cutover or derived paus
     `:stale_revoke_epoch`/`:not_found`; exact replay returns the one ledger fact without
     mutation. A committed pending ledger intent is settled by `ForfeitWorker` after a crash
     before immediate settlement, and re-enrollment completes a pending settlement before
-    touching the instance. A stored `tasks.pausing_until_stop_of_run_id/launch_id` pause
+    touching the instance while refusing a concurrent pending revocation under the instance
+    lock. A stored `tasks.pausing_until_stop_of_run_id/launch_id` pause
     target remains blocked after Forfeit with no `run_stops` row; satisfying it is the
     `0049c` derived pause/drain residual, not fabricated evidence here.
 - `control/test/forfeit_instance_0048c_concurrency_test.exs` races on real PostgreSQL
