@@ -254,8 +254,8 @@ defmodule SymmetryControl.Runs do
   defp progress_transaction(run_id, attrs, credential) do
     result =
       Repo.transaction(fn ->
-        now = Clock.now()
         fence = Fence.lock_and_authorize!(run_id, credential)
+        now = Clock.now()
 
         fence =
           fence
@@ -356,6 +356,7 @@ defmodule SymmetryControl.Runs do
           where:
             is_nil(r.terminal_transition_id) and r.state in ^@active_states and
               l.expires_at < ^cutoff,
+          order_by: [asc: r.id],
           select: r.id
         )
       )

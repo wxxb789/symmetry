@@ -95,7 +95,7 @@ func TestReplayTerminalAlreadySettledAcksRowAndProcessesLaterOutboxItems(t *test
 	if result.Replayed != 0 {
 		t.Fatalf("replay result = %+v, want already-settled rows not counted as replayed", result)
 	}
-	if !strings.Contains(out.String(), "as settled") || strings.Contains(out.String(), "as replayed") {
+	if !strings.Contains(out.String(), "settled term-old") || strings.Contains(out.String(), "replayed term-old") {
 		t.Fatalf("replay output = %q, want already-settled terminal labelled settled, not replayed", out.String())
 	}
 	mu.Lock()
