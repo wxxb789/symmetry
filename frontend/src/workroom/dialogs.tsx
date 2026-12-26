@@ -1,6 +1,12 @@
 import type { JSX } from "@solidjs/web";
 import { createMemo, createSignal, For, Show } from "solid-js";
-import { bindTaskWorktree, consentRelayTransfer, formatApiError, sendRelayInvite } from "../lib/portal-api.ts";
+import {
+  bindTaskWorktree,
+  consentRelayTransfer,
+  formatApiError,
+  sendRelayInvite,
+  type BindWorktreePayload,
+} from "../lib/portal-api.ts";
 import type { OwnedInstanceSummary, RelayTransferPreview, Teammate } from "../lib/portal-schemas.ts";
 import type { FidelityReceiptView, StageEvidence } from "../lib/switch-receipt.ts";
 import { uuidv7 } from "../lib/uuidv7.ts";
@@ -356,7 +362,10 @@ export function BindWorktreeDialog(props: {
   const [busy, setBusy] = createSignal(false);
   const [status, setStatus] = createSignal<string | null>(null);
   const [error, setError] = createSignal<string | null>(null);
-  const [pendingCmdId, setPendingCmdId] = createSignal<string | null>(null);
+  const [pending, setPending] = createSignal<{
+    readonly cmdId: string;
+    readonly payload: BindWorktreePayload;
+  } | null>(null);
 
   const availableInstances = createMemo(() => props.ownedInstances.filter((instance) => instance.worktrees.length > 0));
   const currentInstanceId = createMemo(() => {
@@ -391,24 +400,27 @@ export function BindWorktreeDialog(props: {
     const instance = currentInstance();
     const worktree = currentWorktree();
     if (taskId === null || instance === undefined || worktree === undefined || !props.isDriver) return;
-    const cmdId = pendingCmdId() ?? uuidv7();
-    setPendingCmdId(cmdId);
-    setBusy(true);
-    setError(null);
-    setStatus("Binding worktree…");
-    const res = await bindTaskWorktree(taskId, {
+    const unresolved = pending();
+    const cmdId = unresolved?.cmdId ?? uuidv7();
+    const payload: BindWorktreePayload = unresolved?.payload ?? {
       instance_id: instance.instance_id,
       local_worktree_id: worktree.local_worktree_id,
       expected_driver_revision: props.driverRevision,
       client_command_id: cmdId,
-    });
+    };
+    if (unresolved === null) setPending({ cmdId, payload });
+    setBusy(true);
+    setError(null);
+    setStatus("Binding worktree…");
+    const res = await bindTaskWorktree(taskId, payload);
     setBusy(false);
     if (res.ok) {
-      setPendingCmdId(null);
+      setPending(null);
       const label = worktree.display_path ?? worktree.local_worktree_id.slice(0, 12);
       setStatus(`Bound ${label} on ${instance.hostname}${res.data.replayed ? " (replayed)" : ""}.`);
       props.onBound?.();
     } else {
+      if (res.error.kind === "http" && res.error.status < 500) setPending(null);
       setStatus(null);
       setError(formatApiError(res.error, "Worktree Bind rejected"));
     }
@@ -439,7 +451,7 @@ export function BindWorktreeDialog(props: {
               onChange={(e) => {
                 setSelectedInstanceId(e.currentTarget.value);
                 setSelectedLocalId("");
-                setPendingCmdId(null);
+                setPending(null);
                 setError(null);
               }}
             >
@@ -462,7 +474,7 @@ export function BindWorktreeDialog(props: {
               class="min-h-9 rounded-sm border border-hairline bg-canvas px-sm text-body-sm text-on-surface"
               onChange={(e) => {
                 setSelectedLocalId(e.currentTarget.value);
-                setPendingCmdId(null);
+                setPending(null);
                 setError(null);
               }}
             >

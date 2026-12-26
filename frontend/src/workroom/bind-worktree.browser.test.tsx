@@ -256,4 +256,62 @@ describe("0047b BindWorktree UI", () => {
     );
     expect(submit.disabled).toBe(true);
   });
+
+  it("retries an unknown Bind outcome with the original payload and command id", async () => {
+    const onBound = vi.fn();
+    const calls: { readonly url: string; readonly method: string | undefined; readonly body: Record<string, unknown> }[] = [];
+    let attempt = 0;
+    vi.spyOn(globalThis, "fetch").mockImplementation((input, init) => {
+      attempt += 1;
+      const body = typeof init?.body === "string" ? (JSON.parse(init.body) as Record<string, unknown>) : {};
+      calls.push({ url: fetchUrl(input), method: init?.method, body });
+      if (attempt === 1) return Promise.reject(new Error("response lost"));
+      return Promise.resolve(
+        jsonResponse({
+          task_id: TASK,
+          host_instance_id: SECOND_INSTANCE,
+          worktree_id: SECOND_WORKTREE,
+          local_worktree_id: SECOND_LOCAL,
+          driver_revision: 4,
+          replayed: true,
+        }),
+      );
+    });
+    renderBoundWorkroom({ onBound });
+    await settle();
+
+    const trigger = requireElement(
+      [...document.querySelectorAll<HTMLButtonElement>("button")].find((button) => button.textContent.trim() === "Bind Worktree"),
+      "Bind Worktree trigger",
+    );
+    await userEvent.click(trigger);
+    await until(() => document.querySelector<HTMLSelectElement>('select[aria-label="Enrolled instance"]'));
+    const instanceSelect = requireElement(
+      document.querySelector<HTMLSelectElement>('select[aria-label="Enrolled instance"]'),
+      "instance select",
+    );
+    await userEvent.selectOptions(instanceSelect, SECOND_INSTANCE);
+    await until(() => document.querySelector<HTMLSelectElement>('select[aria-label="Registered worktree"]')?.value === SECOND_LOCAL);
+
+    const submit = (): HTMLButtonElement =>
+      requireElement(
+        [...document.querySelectorAll<HTMLButtonElement>("button")].find(
+          (button) => button.textContent.trim() === "Bind Selected Worktree",
+        ),
+        "Bind Selected Worktree button",
+      );
+    await userEvent.click(submit());
+    await until(() => document.body.textContent.includes("Control is unreachable."));
+    expect(calls).toHaveLength(1);
+
+    await userEvent.click(submit());
+    await until(() => calls.length === 2 && document.body.textContent.includes("/srv/b"));
+    const firstCall = requireElement(calls[0], "first fetch call");
+    const secondCall = requireElement(calls[1], "retry fetch call");
+    expect(secondCall.body).toEqual(firstCall.body);
+    expect(secondCall.body.client_command_id).toMatch(
+      /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/,
+    );
+    expect(onBound).toHaveBeenCalledTimes(1);
+  });
 });
