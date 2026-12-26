@@ -1,6 +1,6 @@
 # Goal 0048c — Forfeit Occupancy on a Revoked or Lost Instance
 
-Status: provisional — refined 2026-12-27
+Status: completed in [#491](https://github.com/wxxb789/symmetry/pull/491)
 Cycle Budget: 8-12h (justified: revocation/loss settlement, optional claim cleanup and the
 Expire/End races must agree on one locked boundary; max 24h full cycle)
 
