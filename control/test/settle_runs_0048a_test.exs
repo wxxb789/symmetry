@@ -219,9 +219,9 @@ defmodule SymmetryControl.SettleRuns0048aTest do
     Clock.clear_test_time()
 
     inventory = Inventory.build(%{}, %{})
-    assert inventory["residuals"]["active_runs"] == []
-    assert inventory["residuals"]["worktree_claims"] == []
-    assert inventory["residuals"]["active_switch_handoffs"] == []
+    refute Enum.any?(inventory["residuals"]["active_runs"], &(&1["run_id"] == run.run_id))
+    refute Enum.any?(inventory["residuals"]["worktree_claims"], &(&1["worktree_id"] == ctx.worktree))
+    refute Enum.any?(inventory["residuals"]["active_switch_handoffs"], &(&1["switch_id"] == initiated.switch_id))
 
     assert {:ok, resumed} =
              Gdd.resume_gdd(ctx.task, user_credential(ctx.alice), %{

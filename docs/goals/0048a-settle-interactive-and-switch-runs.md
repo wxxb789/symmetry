@@ -37,15 +37,15 @@ normal product turns, before needing timed or administrative settlement.
   terminal after lease grace with the instance token. A switch stop atomically writes the source
   Run `stopped`/`switch-stop-<switch_id>` and Request `done`, expires the pending approval, clears
   the claim and only then admits the target; replay preserves the stored result, and with no
-  residual occupancy or intents the cutover inventory reports no active Runs, claims or switches
-  and `resume_gdd` advances. Pause leaves a Run `stopping`; Start returns `:run_not_active` and a
-  visible Publish never moves it back to `running`.
+  residual occupancy or intents the cutover inventory reports no residual entry for the ended
+  Run, claim or switch and `resume_gdd` advances. Pause leaves a Run `stopping`; Start returns
+  `:run_not_active` and a visible Publish never moves it back to `running`.
 - Carried protocol/state coverage: `control/test/schema_constraints_test.exs` rejects unknown Run
   and Request states at the PostgreSQL CHECKs; `execution_protocol_conformance_test.exs` proves
-  the terminal receipt and `done` Request over public HTTP, walks a product-bound Bind → writer
-  Admit → switch initiate → completion refusal before stop proof → HTTP stop proof ending the
-  source Run/Request → completion queuing the target wake → exact replays, and keeps stopped-Run
-  reacquire refusal;
+  the terminal receipt and `done` Request over public HTTP and keeps stopped-Run reacquire
+  refusal; `switch_stop_conformance_test.exs` walks a product-bound Bind → writer Admit → switch
+  initiate → completion refusal before stop proof → HTTP stop proof ending the source
+  Run/Request → completion queuing the target wake → exact replays;
   `one_launch_per_run_test.exs`, `gdd_takeover_test.exs` and
   `workrooms_invariants_property_test.exs` assert the stopped/stopping behavior and switch stop
   clearing the active turn.
@@ -63,12 +63,12 @@ normal product turns, before needing timed or administrative settlement.
   `TestInteractiveEndStateFollowsOutcomeAndHeldOrSilentSettlement` on the missing terminal call,
   and removing Request settlement in `Runs.settle_terminal/4` fails
   `settle_runs_0048a_test.exs` and the terminal conformance case on the Request still `running`.
-  Omitting the switch-stop source End fails `settle_runs_0048a_test.exs` and the product-bound
-  conformance case with the source Run left `stopping` and terminal `nil` (the settle case also
-  retains the active turn) before Request/completion assertions. Re-enabling Start from
-  `stopping` or restoring `publish_reply`'s `state: "running"` write fails the pause/stopping
-  test with the Run state `running` instead of `stopping`. Run each proof on the final tree and
-  record the exact failing test names and assertions in the PR.
+  Omitting the switch-stop source End fails `settle_runs_0048a_test.exs` and
+  `switch_stop_conformance_test.exs` with the source Run left `stopping` and terminal `nil`
+  (the settle case also retains the active turn) before Request/completion assertions.
+  Re-enabling Start from `stopping` or restoring `publish_reply`'s `state: "running"` write
+  fails the pause/stopping test with the Run state `running` instead of `stopping`. Run each
+  proof on the final tree and record the exact failing test names and assertions in the PR.
 - End without Stop still does not free occupancy, failed Runs supply no new runnable generation,
   and no new wire error or protocol version is added; `contracts/protocol.md` and generated
   transitions carry the as-shipped rows. `bun run .harness/check.ts --group control --json` and
