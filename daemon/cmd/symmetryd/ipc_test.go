@@ -18,14 +18,32 @@ import (
 )
 
 func TestRuntimeSubcommandClassification(t *testing.T) {
-	for _, name := range []string{"launch", "claim", "release", "worktree", "harness", "workroom", "collect", "gdd", "mcp-proxy", "heartbeat"} {
+	for _, name := range []string{"worktree", "harness", "workroom", "collect", "gdd", "mcp-proxy", "heartbeat"} {
 		if !isRuntimeSubcommand(name) {
 			t.Fatalf("%s must be forwarded to the resident daemon", name)
 		}
 	}
-	for _, name := range []string{"serve", "enroll", "probe", "recover", "status", "version"} {
+	for _, name := range []string{"serve", "enroll", "probe", "recover", "status", "version", "launch", "claim", "release"} {
 		if isRuntimeSubcommand(name) {
 			t.Fatalf("%s must stay an offline command", name)
+		}
+	}
+}
+
+func TestLegacyOperatorCLICommandsHaveNoDispatchPath(t *testing.T) {
+	for _, name := range []string{"launch", "claim", "release"} {
+		if _, ok := residentCommands[name]; ok {
+			t.Fatalf("residentCommands still dispatches legacy %q", name)
+		}
+		var stdout, stderr bytes.Buffer
+		err := run([]string{name, "--path", ".", "--run", "run-1", "--session", "session-1"}, &stdout, &stderr)
+		if err == nil || !strings.Contains(err.Error(), "unknown subcommand") {
+			t.Fatalf("legacy %s CLI dispatch = %v, want unknown subcommand", name, err)
+		}
+		dispatch := residentDispatch(&daemonRuntime{})
+		err = dispatch(context.Background(), []string{name, "--path", "."}, resident.Streams{})
+		if err == nil || !strings.Contains(err.Error(), "cannot execute") {
+			t.Fatalf("resident dispatch for legacy %q = %v, want refusal", name, err)
 		}
 	}
 }
@@ -36,10 +54,10 @@ func TestStateFlagValueStopsAtCommandSeparator(t *testing.T) {
 		args []string
 		want string
 	}{
-		{name: "long", args: []string{"launch", "--state", "a.db", "--run", "r"}, want: "a.db"},
+		{name: "long", args: []string{"workroom", "--state", "a.db", "--run", "r"}, want: "a.db"},
 		{name: "equals", args: []string{"collect", "--state=b.db"}, want: "b.db"},
 		{name: "single dash", args: []string{"gdd", "-state", "c.db"}, want: "c.db"},
-		{name: "supervised args", args: []string{"launch", "--", "--state", "not-a-flag"}, want: ""},
+		{name: "supervised args", args: []string{"workroom", "--", "--state", "not-a-flag"}, want: ""},
 		{name: "absent", args: []string{"harness", "status"}, want: ""},
 	}
 	for _, test := range cases {
@@ -60,8 +78,8 @@ func TestRewriteStateFlagUsesTheResolvedAbsolutePath(t *testing.T) {
 	}{
 		{
 			name: "separate value",
-			args: []string{"launch", "--state", "rel.db", "--run", "r"},
-			want: []string{"launch", "--state", absolute, "--run", "r"},
+			args: []string{"workroom", "--state", "rel.db", "--run", "r"},
+			want: []string{"workroom", "--state", absolute, "--run", "r"},
 		},
 		{
 			name: "equals value",
@@ -70,8 +88,8 @@ func TestRewriteStateFlagUsesTheResolvedAbsolutePath(t *testing.T) {
 		},
 		{
 			name: "supervised separator",
-			args: []string{"launch", "--", "--state", "keep"},
-			want: []string{"launch", "--", "--state", "keep"},
+			args: []string{"workroom", "--", "--state", "keep"},
+			want: []string{"workroom", "--", "--state", "keep"},
 		},
 		{
 			name: "absent",
@@ -148,7 +166,7 @@ func TestRunViaResidentFailsClosedWithoutServe(t *testing.T) {
 	statePath := filepath.Join(t.TempDir(), "state.db")
 	t.Setenv("SYMMETRY_STATE_DB", statePath)
 	var stdout, stderr bytes.Buffer
-	err := runViaResident(context.Background(), []string{"launch", "--state", statePath}, &stdout, &stderr)
+	err := runViaResident(context.Background(), []string{"worktree", "status", "--state", statePath}, &stdout, &stderr)
 	if err == nil {
 		t.Fatal("runtime command succeeded without a resident daemon")
 	}

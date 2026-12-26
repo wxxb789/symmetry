@@ -583,11 +583,13 @@ func TestSwitchStopProofAndRecoveryAcknowledgeLocalReleaseOnlyAfterControlAccept
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := claimWriterWithOptions(ctx, rt, id.WorktreeID, succRunID, sessB, claimWriterOptions{
-			LaunchID: launchB, ReceiptID: receiptB, ClaimID: succClaimID, Generation: 1, RuntimeEpoch: 0, HasEpoch: true,
+		if err := rt.store.AcquireWorktreeLock(ctx, state.WorktreeLock{
+			WorktreeID: id.WorktreeID, OwnerRunID: succRunID, OwnerSessionID: sessB,
+			LaunchID: launchB, ReceiptID: receiptB, ClaimID: succClaimID,
+			Generation: 1, RuntimeEpoch: 0, LaunchState: state.LaunchStateStarted, State: "writer",
 		}); err != nil {
 			rt.close()
-			t.Fatalf("successor claimWriterWithOptions: %v", err)
+			t.Fatalf("successor AcquireWorktreeLock: %v", err)
 		}
 		if err := rt.store.RecordWorktreeRelease(ctx, state.WorktreeRelease{
 			WorktreeID: id.WorktreeID, OwnerRunID: succRunID, OwnerSessionID: sessB,

@@ -48,14 +48,6 @@ func TestCopilotDispatchIsAdapterOwned(t *testing.T) {
 	}
 }
 
-func TestInferLaunchHarnessKindIsCanonical(t *testing.T) {
-	for _, binary := range []string{"claude", "claude-code", "claude_code", "claude.exe"} {
-		if got := inferLaunchHarnessKind("/usr/local/bin/" + binary); got != string(harness.ClaudeCode) {
-			t.Fatalf("%s launch kind = %q, want %q", binary, got, harness.ClaudeCode)
-		}
-	}
-}
-
 // G-E2E (Goal 0047a/D7): Control refuses an unbound interactive writer admission
 // with 422 binding_required. The daemon must surface that refusal before it opens
 // a local worktree lock or starts any process for the waiter/argv.

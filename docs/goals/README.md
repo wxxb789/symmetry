@@ -78,7 +78,7 @@ a prerequisite for starting, never permission to merge a partial or broken state
 | 0034 | Executable collaboration coverage (`0034a` → `0034b` → `0034c` → `0034d` → `0034e`) | Completed in #473/#476/#477/#478/#479; no new formal models |
 | 0035 | Legacy-Fleet Compatibility Bridge (`0035a` → `0035b`) | [0035a](0035a-legacy-fleet-control-drain-and-inventory.md) shipped in #446; [0035b](0035b-legacy-fleet-attestation-cutover-gate-and-rehearsal.md) shipped in #447; neither requires landing #444 |
 | 0036–0043 | Formal-gate and release-seam migration (M1–M8, prerequisites below) | M1–M4, M6 and M7 completed; M5 re-scoped, M8 provisional |
-| 0046–0049 | [Control–daemon execution lifecycle](#execution-lifecycle-queue) | `0046`, `0047a`, and `0047b` completed; later slices provisional |
+| 0046–0049 | [Control–daemon execution lifecycle](#execution-lifecycle-queue) | `0046`, `0047a`, `0047b`, and `0047c` completed; later slices provisional |
 
 ## Active Goals
 
@@ -123,7 +123,7 @@ full cycle; revalidate provisional slices before dispatch. This queue does not s
 | [0046](0046-written-protocol-and-conformance.md) | Written protocol, TypeSpec transition/key coverage and executable conformance | `0039`, `0041` | Completed in #481 |
 | [0047a](0047a-reject-unbound-writers.md) | D7 interim `binding_required` and new-task pause regression | `0039`; parallel with `0046` | Completed in #482 |
 | [0047b](0047b-explicit-worktree-binding.md) | Driver-consented Bind and real admitted writer/Relay coverage | `0047a`, `0034e` | Completed in [#484](https://github.com/wxxb789/symmetry/pull/484) |
-| [0047c](0047c-one-launch-per-run.md) | Reject same-Run reacquisition and remove legacy launch/claim/release CLI | `0047b`, `0039` | `provisional` |
+| [0047c](0047c-one-launch-per-run.md) | Reject same-Run reacquisition and remove legacy launch/claim/release CLI | `0047b`, `0039` | Completed in [#487](https://github.com/wxxb789/symmetry/pull/487) |
 | [0048a](0048a-settle-interactive-and-switch-runs.md) | Durable interactive End and atomic switch-source Stop/End; terminal request states | `0046`, `0047c`, and Bind conformance | `provisional` |
 | [0048b](0048b-renew-and-expire-runs.md) | Supervisor Renew and Oban grace-expiry settlement | `0048a` | `provisional` |
 | [0048c](0048c-forfeit-lost-instance.md) | Authorized Forfeit of a revoked or lost instance without fake stop proof | `0048b` | `provisional` |

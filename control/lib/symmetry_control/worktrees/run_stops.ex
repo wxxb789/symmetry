@@ -90,6 +90,11 @@ defmodule SymmetryControl.Worktrees.RunStops do
     Repo.exists?(from(s in "run_stops", where: s.run_id == type(^run_id, :binary_id) and s.launch_id == ^launch_id))
   end
 
+  @doc "True when any accepted stop fact exists for the run, regardless of launch incarnation."
+  def stopped?(run_id) do
+    Repo.exists?(from(s in "run_stops", where: s.run_id == type(^run_id, :binary_id)))
+  end
+
   @doc "A run-only target has no physical proof seam and remains fail-closed."
   def pause_blocked?(%{pausing_until_stop_of_run_id: nil}), do: false
   def pause_blocked?(%{pausing_until_stop_of_launch_id: nil}), do: true

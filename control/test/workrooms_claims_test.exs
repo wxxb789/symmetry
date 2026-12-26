@@ -552,6 +552,42 @@ defmodule SymmetryControl.Workrooms.ClaimsTest do
     assert WriterLock.fetch(ctx.instance.id, worktree) == released
   end
 
+  test "a stopped run cannot reacquire with another launch or receipt while a new run can", ctx do
+    credential = instance_credential(ctx.instance)
+    run1 = run(ctx.instance, ctx.user, ctx.room)
+    launch = "launch-" <> run1.run_id
+    fence = %{run_id: run1.run_id, claim_id: run1.claim_id, generation: 1, runtime_epoch: 0, launch_id: launch, receipt_id: "rcpt-" <> run1.run_id}
+
+    assert {:ok, %{acquired: true}} = WriterLock.acquire!(ctx.worktree, credential, fence)
+    assert {:ok, %{replayed: false}} = WriterLock.release!(ctx.worktree, credential, Map.put(fence, :stop_proof, stop_proof(run1)))
+    claim_after_stop = WriterLock.fetch(ctx.instance.id, ctx.worktree)
+    assert claim_after_stop.owner_run_id == nil
+    assert [{^launch, _, _, _}] = stops = stop_rows(run1.run_id)
+
+    assert {:error, :ownership_lost} = WriterLock.acquire!(ctx.worktree, credential, fence)
+    changed = %{fence | launch_id: "launch-second", receipt_id: "rcpt-second"}
+    assert {:error, :ownership_lost} = WriterLock.acquire!(ctx.worktree, credential, changed)
+    assert WriterLock.fetch(ctx.instance.id, ctx.worktree) == claim_after_stop
+    assert stop_rows(run1.run_id) == stops
+
+    run2 = run(ctx.instance, ctx.user, ctx.room)
+    assert {:ok, %{acquired: true}} = WriterLock.acquire!(ctx.worktree, credential, %{run_id: run2.run_id, claim_id: run2.claim_id, generation: 1, runtime_epoch: 0})
+    claim_run2 = WriterLock.fetch(ctx.instance.id, ctx.worktree)
+    assert claim_run2.owner_run_id == run2.run_id
+    assert {:error, :ownership_lost} = WriterLock.acquire!(ctx.worktree, credential, changed)
+    assert WriterLock.fetch(ctx.instance.id, ctx.worktree) == claim_run2
+    assert stop_rows(run1.run_id) == stops
+
+    assert {:ok, %{replayed: true}} = WriterLock.release!(ctx.worktree, credential, Map.put(fence, :stop_proof, stop_proof(run1)))
+    assert WriterLock.fetch(ctx.instance.id, ctx.worktree) == claim_run2
+    assert stop_rows(run1.run_id) == stops
+
+    changed_proof = Map.put(fence, :stop_proof, Map.put(stop_proof(run1), "os_mechanism", "linux_process_group"))
+    assert {:error, :idempotency_conflict} = WriterLock.release!(ctx.worktree, credential, changed_proof)
+    assert WriterLock.fetch(ctx.instance.id, ctx.worktree) == claim_run2
+    assert stop_rows(run1.run_id) == stops
+  end
+
   defp pausing_run_id(task_id) do
     Repo.one(
       from(t in "tasks",
@@ -568,5 +604,15 @@ defmodule SymmetryControl.Workrooms.ClaimsTest do
       "launch_id" => "launch-" <> run.run_id,
       "receipt_id" => "rcpt-" <> run.run_id
     }
+  end
+
+  defp stop_rows(run_id) do
+    Repo.all(
+      from(s in "run_stops",
+        where: s.run_id == type(^run_id, :binary_id),
+        order_by: s.launch_id,
+        select: {s.launch_id, s.proof_sha256, s.accepted_at, s.worktree_id}
+      )
+    )
   end
 end
