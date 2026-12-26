@@ -13,6 +13,9 @@ const (
 	defaultLeaseTTL         = 600 * time.Second
 	minLeaseRenewalInterval = 50 * time.Millisecond
 	leaseRenewalDenominator = 3
+	leaseRetryMinDelay      = time.Second
+	leaseRetryMaxDelay      = 30 * time.Second
+	leaseClockSkewAllowance = 5 * time.Second
 )
 
 // startLeaseRenewal starts the supervisor-owned lease Renew loop for one admitted
@@ -53,14 +56,25 @@ func renewLeaseLoop(ctx context.Context, rt *daemonRuntime, admitted *control.Ad
 		RuntimeEpoch:    admitted.RuntimeEpoch,
 		ObservedRoomSeq: admitted.SeedRoomSeq,
 	}
+	retryAttempt := 0
 
 	for {
-		timer := time.NewTimer(leaseRenewalInterval(time.Until(deadline)))
+		if leaseDeadlinePassed(time.Now(), deadline) {
+			return
+		}
+		wait := leaseRenewalInterval(time.Until(deadline))
+		if retryAttempt > 0 {
+			wait = leaseRetryDelay(retryAttempt)
+		}
+		timer := time.NewTimer(wait)
 		select {
 		case <-ctx.Done():
 			timer.Stop()
 			return
 		case <-timer.C:
+		}
+		if leaseDeadlinePassed(time.Now(), deadline) {
+			return
 		}
 
 		receipt, err := rt.client.RenewRun(ctx, admitted.RunToken, admitted.RunID, request)
@@ -68,8 +82,10 @@ func renewLeaseLoop(ctx context.Context, rt *daemonRuntime, admitted *control.Ad
 			if ctx.Err() != nil || stopLeaseRenewal(err) {
 				return
 			}
+			retryAttempt++
 			continue
 		}
+		retryAttempt = 0
 		if receipt == nil {
 			continue
 		}
@@ -88,6 +104,28 @@ func leaseRenewalInterval(remaining time.Duration) time.Duration {
 		return minLeaseRenewalInterval
 	}
 	return interval
+}
+
+func leaseRetryDelay(attempt int) time.Duration {
+	if attempt < 1 {
+		attempt = 1
+	}
+	delay := leaseRetryMinDelay
+	for step := 1; step < attempt && delay < leaseRetryMaxDelay; step++ {
+		delay *= 2
+		if delay > leaseRetryMaxDelay {
+			delay = leaseRetryMaxDelay
+		}
+	}
+	jitterSpan := int64(delay / 4)
+	if jitterSpan <= 0 {
+		return delay
+	}
+	return delay + time.Duration(time.Now().UnixNano()%jitterSpan)
+}
+
+func leaseDeadlinePassed(now, deadline time.Time) bool {
+	return now.After(deadline.Add(leaseClockSkewAllowance))
 }
 
 func parseLeaseDeadline(value string) (time.Time, bool) {
@@ -111,7 +149,7 @@ func stopLeaseRenewal(err error) bool {
 	if !errors.As(err, &protocolErr) {
 		return true
 	}
-	if protocolErr.Status == 408 || protocolErr.Status == 429 {
+	if protocolErr.Status == 408 || protocolErr.Status == 425 || protocolErr.Status == 429 {
 		return false
 	}
 	if protocolErr.Status >= 400 && protocolErr.Status < 500 {

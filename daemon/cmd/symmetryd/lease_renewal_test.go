@@ -434,13 +434,12 @@ func countInRange(times []time.Time, start, finish time.Time) int {
 // terminal rejection without waiting for ctx cancellation.
 func TestStartLeaseRenewalRetriesTransientAndStopsOnLeaseError(t *testing.T) {
 	admitted := &control.AdmittedRun{
-		RunID:          "0193ad10-0000-7000-8000-0000000049a1",
-		RunToken:       "sym_run_tok000000000000000000000000000",
-		ClaimID:        "0193ad10-0000-7000-8000-0000000049a2",
-		Generation:     1,
-		RuntimeEpoch:   0,
-		LeaseExpiresAt: time.Now().UTC().Add(300 * time.Millisecond).Format(time.RFC3339Nano),
-		SeedRoomSeq:    3,
+		RunID:        "0193ad10-0000-7000-8000-0000000049a1",
+		RunToken:     "sym_run_tok000000000000000000000000000",
+		ClaimID:      "0193ad10-0000-7000-8000-0000000049a2",
+		Generation:   1,
+		RuntimeEpoch: 0,
+		SeedRoomSeq:  3,
 	}
 
 	var (
@@ -478,10 +477,11 @@ func TestStartLeaseRenewalRetriesTransientAndStopsOnLeaseError(t *testing.T) {
 	defer server.Close()
 
 	rt := newTestRuntime(t, server, "sym_instance_token_renew_errors_1234567890")
+	admitted.LeaseExpiresAt = time.Now().UTC().Add(900 * time.Millisecond).Format(time.RFC3339Nano)
 	stop := startLeaseRenewal(context.Background(), rt, admitted)
 	defer stop()
 
-	deadline := time.Now().Add(4 * time.Second)
+	deadline := time.Now().Add(6 * time.Second)
 	for time.Now().Before(deadline) {
 		mu.Lock()
 		n := calls
@@ -520,5 +520,23 @@ func TestStopLeaseRenewalClassification(t *testing.T) {
 		if got := stopLeaseRenewal(tc.err); got != tc.stop {
 			t.Errorf("%s: stopLeaseRenewal = %v, want %v", tc.name, got, tc.stop)
 		}
+	}
+}
+
+func TestLeaseRetryDelayBacksOffAndDeadlineAllowance(t *testing.T) {
+	first := leaseRetryDelay(1)
+	if first < time.Second || first > 1250*time.Millisecond {
+		t.Fatalf("first retry delay = %s, want >= 1s with bounded jitter", first)
+	}
+	third := leaseRetryDelay(3)
+	if third <= first {
+		t.Fatalf("third retry delay = %s, want greater than first %s", third, first)
+	}
+	deadline := time.Now()
+	if leaseDeadlinePassed(deadline.Add(leaseClockSkewAllowance), deadline) {
+		t.Fatal("lease deadline must allow the clock-skew grace")
+	}
+	if !leaseDeadlinePassed(deadline.Add(leaseClockSkewAllowance).Add(time.Nanosecond), deadline) {
+		t.Fatal("lease deadline must pass just beyond the clock-skew grace")
 	}
 }
