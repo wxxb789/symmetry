@@ -522,37 +522,27 @@ func TestLegacyUnscopedEnrollmentPurgesOnReplacementAndFencesStaleRuntime(t *tes
 	}
 }
 
-func TestLaunchIncarnationExclusionAndOldStopReplayPrevention(t *testing.T) {
+func TestLaunchIncarnationExclusionAndDurableStopCannotReacquire(t *testing.T) {
 	store, _ := openStore(t)
 	ctx := context.Background()
 
-	// First physical launch incarnation acquires lock.
+	// First physical launch incarnation acquires the writer lock.
 	if err := store.AcquireWorktreeLock(ctx, WorktreeLock{
 		WorktreeID: "wt-a", OwnerRunID: "run-1", OwnerSessionID: "session-1", LaunchID: "launch-1",
-		ClaimID: "claim-1", Generation: 1, RuntimeEpoch: 0, LaunchState: LaunchStateAdmitting,
+		ClaimID: "claim-1", Generation: 1, RuntimeEpoch: 0, LaunchState: LaunchStateStarted,
 	}); err != nil {
 		t.Fatalf("acquire launch-1: %v", err)
 	}
-	// Concurrent second launch for the SAME run+session MUST be rejected even
-	// if it tries to reuse launch-1's launch_id while admitting or started.
+	// A concurrent second launch for the SAME run+session is rejected while active.
 	if err := store.AcquireWorktreeLock(ctx, WorktreeLock{
 		WorktreeID: "wt-a", OwnerRunID: "run-1", OwnerSessionID: "session-1", LaunchID: "launch-1",
-		ClaimID: "claim-1", Generation: 1, RuntimeEpoch: 0, LaunchState: LaunchStateAdmitting,
-	}); !errors.Is(err, ErrLaunchAlreadyActive) {
-		t.Fatalf("reused launch_id while admitting = %v, want ErrLaunchAlreadyActive", err)
-	}
-	if err := store.TransitionWorktreeLockLaunchState(ctx, "wt-a", "run-1", "session-1", "launch-1", LaunchStateAdmitting, LaunchStateStarted); err != nil {
-		t.Fatalf("transition admitting->started: %v", err)
-	}
-	if err := store.AcquireWorktreeLock(ctx, WorktreeLock{
-		WorktreeID: "wt-a", OwnerRunID: "run-1", OwnerSessionID: "session-1", LaunchID: "launch-1",
-		ClaimID: "claim-1", Generation: 1, RuntimeEpoch: 0, LaunchState: LaunchStateAdmitting,
+		ClaimID: "claim-1", Generation: 1, RuntimeEpoch: 0, LaunchState: LaunchStateStarted,
 	}); !errors.Is(err, ErrLaunchAlreadyActive) {
 		t.Fatalf("reused launch_id while started = %v, want ErrLaunchAlreadyActive", err)
 	}
 	if err := store.AcquireWorktreeLock(ctx, WorktreeLock{
 		WorktreeID: "wt-a", OwnerRunID: "run-1", OwnerSessionID: "session-1", LaunchID: "launch-2",
-		ClaimID: "claim-1", Generation: 1, RuntimeEpoch: 0, LaunchState: LaunchStateAdmitting,
+		ClaimID: "claim-1", Generation: 1, RuntimeEpoch: 0, LaunchState: LaunchStateStarted,
 	}); !errors.Is(err, ErrLaunchAlreadyActive) {
 		t.Fatalf("duplicate concurrent launch = %v, want ErrLaunchAlreadyActive", err)
 	}
@@ -569,7 +559,8 @@ func TestLaunchIncarnationExclusionAndOldStopReplayPrevention(t *testing.T) {
 		}
 	}
 
-	// Record and atomically acknowledge stop receipt for launch-1.
+	// Record the stop receipt for launch-1 (before ACK). Same-run reacquisition
+	// is already refused and the stopped lock + receipt stay intact.
 	if err := store.RecordWorktreeRelease(ctx, WorktreeRelease{
 		WorktreeID: "wt-a", OwnerRunID: "run-1", OwnerSessionID: "session-1",
 		LaunchID: "launch-1", ReceiptID: "rcpt-1", ClaimID: "claim-1", Generation: 1, RuntimeEpoch: 0,
@@ -577,40 +568,95 @@ func TestLaunchIncarnationExclusionAndOldStopReplayPrevention(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("record launch-1 release: %v", err)
 	}
+	for _, launchID := range []string{"launch-1", "launch-2"} {
+		if err := store.AcquireWorktreeLock(ctx, WorktreeLock{
+			WorktreeID: "wt-a", OwnerRunID: "run-1", OwnerSessionID: "session-1", LaunchID: launchID,
+		}); !errors.Is(err, ErrRunAlreadyStopped) {
+			t.Fatalf("reacquire %s before ACK = %v, want ErrRunAlreadyStopped", launchID, err)
+		}
+	}
+	if lock, found, err := store.WorktreeLockFor(ctx, "wt-a"); err != nil || !found || lock.LaunchState != LaunchStateStopped || lock.LaunchID != "launch-1" {
+		t.Fatalf("stopped lock = %+v found=%v err=%v, want launch-1/stopped", lock, found, err)
+	}
+
+	// Acknowledge the stop: the lock row is deleted but the journal is retained.
 	if err := store.AcknowledgeWorktreeRelease(ctx, "wt-a", "run-1", "launch-1", "rcpt-1", time.Now().UTC()); err != nil {
 		t.Fatalf("ack launch-1: %v", err)
 	}
-
-	// Reacquisition for launch-2 MUST clear the old stop receipt so old stop
-	// proof cannot be replayed against launch-2.
-	if err := store.AcquireWorktreeLock(ctx, WorktreeLock{
-		WorktreeID: "wt-a", OwnerRunID: "run-1", OwnerSessionID: "session-1", LaunchID: "launch-2",
-	}); err != nil {
-		t.Fatalf("acquire launch-2: %v", err)
+	if _, found, _ := store.WorktreeLockFor(ctx, "wt-a"); found {
+		t.Fatal("acknowledged lock row survived ACK")
 	}
-	if receipt, err := store.WorktreeReleaseFor(ctx, "wt-a", "run-1"); err != nil || receipt != nil {
-		t.Fatalf("prior stop receipt survived reacquisition: %+v err=%v", receipt, err)
-	}
-	if err := store.AcknowledgeWorktreeRelease(ctx, "wt-a", "run-1", "launch-1", "rcpt-1", time.Now().UTC()); !errors.Is(err, ErrWorktreeReleaseNotProven) {
-		t.Fatalf("ack without new receipt = %v, want ErrWorktreeReleaseNotProven", err)
+	acknowledged, err := store.WorktreeReleaseFor(ctx, "wt-a", "run-1")
+	if err != nil || acknowledged == nil || acknowledged.AcknowledgedAt.IsZero() ||
+		acknowledged.LaunchID != "launch-1" || acknowledged.ReceiptID != "rcpt-1" {
+		t.Fatalf("acknowledged journal = %+v err=%v", acknowledged, err)
 	}
 
-	// Record stop receipt for launch-2, then prove a delayed ACK for launch-1/rcpt-1
-	// can NEVER acknowledge launch-2's receipt or delete launch-2's lock.
+	// After Stop/ACK, the same run cannot reacquire with its own or a different
+	// launch/receipt, and no reacquisition erases the retained journal.
+	for _, lock := range []WorktreeLock{
+		{WorktreeID: "wt-a", OwnerRunID: "run-1", OwnerSessionID: "session-1", LaunchID: "launch-1", ReceiptID: "rcpt-1"},
+		{WorktreeID: "wt-a", OwnerRunID: "run-1", OwnerSessionID: "session-1", LaunchID: "launch-2", ReceiptID: "rcpt-2"},
+	} {
+		if err := store.AcquireWorktreeLock(ctx, lock); !errors.Is(err, ErrRunAlreadyStopped) {
+			t.Fatalf("reacquire %+v after ACK = %v, want ErrRunAlreadyStopped", lock, err)
+		}
+	}
+	if _, found, _ := store.WorktreeLockFor(ctx, "wt-a"); found {
+		t.Fatal("refused reacquisition created a lock row")
+	}
+	retained, err := store.WorktreeReleaseFor(ctx, "wt-a", "run-1")
+	if err != nil || retained == nil || retained.LaunchID != "launch-1" || retained.ReceiptID != "rcpt-1" ||
+		!retained.AcknowledgedAt.Equal(acknowledged.AcknowledgedAt) {
+		t.Fatalf("reacquisition mutated durable journal: %+v err=%v", retained, err)
+	}
+	if err := store.AcknowledgeWorktreeRelease(ctx, "wt-a", "run-1", "launch-1", "rcpt-old", time.Now().UTC()); !errors.Is(err, ErrWorktreeReleaseNotProven) {
+		t.Fatalf("mismatched late ACK = %v, want ErrWorktreeReleaseNotProven", err)
+	}
+	// Even a legacy/dangling lock row naming another launch cannot replay an
+	// acknowledged stop receipt away.
+	if _, err := store.writeDB.ExecContext(ctx, `
+INSERT INTO local_worktree_locks
+  (worktree_id, owner_run_id, owner_session_id, launch_id, receipt_id, claim_id, generation, runtime_epoch, launch_state, state, claimed_at, updated_at)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		"wt-a", "run-1", "session-1", "launch-2", "rcpt-2", "claim-1", 1, 0, LaunchStateStarted, "writer",
+		formatTime(time.Now().UTC()), formatTime(time.Now().UTC())); err != nil {
+		t.Fatalf("simulate dangling legacy lock: %v", err)
+	}
 	if err := store.RecordWorktreeRelease(ctx, WorktreeRelease{
 		WorktreeID: "wt-a", OwnerRunID: "run-1", OwnerSessionID: "session-1",
-		LaunchID: "launch-2", ReceiptID: "rcpt-2", OSMechanism: "windows_job_object", Pid: 200,
+		LaunchID: "launch-2", ReceiptID: "rcpt-2", ClaimID: "claim-1", Generation: 1, RuntimeEpoch: 0,
+		OSMechanism: "windows_job_object", Pid: 101,
+	}); !errors.Is(err, ErrWorktreeReleaseNotProven) {
+		t.Fatalf("different launch erased acknowledged journal: %v", err)
+	}
+	if stored, err := store.WorktreeReleaseFor(ctx, "wt-a", "run-1"); err != nil || stored == nil ||
+		stored.LaunchID != "launch-1" || stored.ReceiptID != "rcpt-1" || !stored.AcknowledgedAt.Equal(acknowledged.AcknowledgedAt) {
+		t.Fatalf("acknowledged journal changed after mismatched record: %+v err=%v", stored, err)
+	}
+	if _, err := store.writeDB.ExecContext(ctx, `DELETE FROM local_worktree_locks WHERE worktree_id = ?`, "wt-a"); err != nil {
+		t.Fatalf("remove simulated dangling legacy lock: %v", err)
+	}
+
+	// A new Run on the same worktree acquires and stops cleanly; the old journal stays.
+	if err := store.AcquireWorktreeLock(ctx, WorktreeLock{
+		WorktreeID: "wt-a", OwnerRunID: "run-2", OwnerSessionID: "session-2", LaunchID: "launch-b",
+		ReceiptID: "rcpt-b", ClaimID: "claim-2", Generation: 1, RuntimeEpoch: 0,
 	}); err != nil {
-		t.Fatalf("record launch-2 release: %v", err)
+		t.Fatalf("successor acquire: %v", err)
 	}
-	if err := store.AcknowledgeWorktreeRelease(ctx, "wt-a", "run-1", "launch-1", "rcpt-1", time.Now().UTC()); !errors.Is(err, ErrWorktreeReleaseNotProven) {
-		t.Fatalf("stale launch-1 ACK must fail closed against launch-2, got %v", err)
+	if err := store.RecordWorktreeRelease(ctx, WorktreeRelease{
+		WorktreeID: "wt-a", OwnerRunID: "run-2", OwnerSessionID: "session-2",
+		LaunchID: "launch-b", ReceiptID: "rcpt-b", ClaimID: "claim-2", Generation: 1,
+		OSMechanism: "windows_job_object", Pid: 200,
+	}); err != nil {
+		t.Fatalf("record successor release: %v", err)
 	}
-	if lock, found, _ := store.WorktreeLockFor(ctx, "wt-a"); !found || lock.LaunchID != "launch-2" {
-		t.Fatalf("stale launch-1 ACK corrupted launch-2 lock: found=%t lock=%+v", found, lock)
+	if err := store.AcknowledgeWorktreeRelease(ctx, "wt-a", "run-2", "launch-b", "rcpt-b", time.Now().UTC()); err != nil {
+		t.Fatalf("ack successor: %v", err)
 	}
-	if stored, _ := store.WorktreeReleaseFor(ctx, "wt-a", "run-1"); stored == nil || !stored.AcknowledgedAt.IsZero() {
-		t.Fatalf("stale launch-1 ACK mutated launch-2 receipt: %+v", stored)
+	if stored, err := store.WorktreeReleaseFor(ctx, "wt-a", "run-1"); err != nil || stored == nil || !stored.AcknowledgedAt.Equal(acknowledged.AcknowledgedAt) {
+		t.Fatalf("successor mutated old journal: %+v err=%v", stored, err)
 	}
 }
 

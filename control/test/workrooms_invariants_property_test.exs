@@ -113,6 +113,7 @@ defmodule SymmetryControl.Workrooms.InvariantsPropertyTest do
       unacked_release: nil,
       released_run2: false,
       paused: false,
+      competing_stopped: false,
       counter: 0
     }
   end
@@ -194,19 +195,25 @@ defmodule SymmetryControl.Workrooms.InvariantsPropertyTest do
     }
 
     res = WriterLock.acquire!(world.worktree, instance_credential(world.instance), fence)
+    competing_stopped = model.competing_stopped or match?({:ok, _}, res)
 
-    if model.owner != nil or model.switch_state in ["pending", "stop_proven"] do
-      assert {:error, reason} = res
-      assert reason in [:worktree_claimed, :switch_in_progress]
-    else
-      if match?({:ok, _}, res) do
-        {:ok, _} =
-          WriterLock.release!(world.worktree, instance_credential(world.instance), Map.put(fence, :stop_proof, @proof))
-      end
+    cond do
+      model.competing_stopped ->
+        assert {:error, :ownership_lost} = res
+
+      model.owner != nil or model.switch_state in ["pending", "stop_proven"] ->
+        assert {:error, reason} = res
+        assert reason in [:worktree_claimed, :switch_in_progress]
+
+      true ->
+        if match?({:ok, _}, res) do
+          {:ok, _} =
+            WriterLock.release!(world.worktree, instance_credential(world.instance), Map.put(fence, :stop_proof, @proof))
+        end
     end
 
     assert_one_owner(world)
-    bump(model)
+    bump(%{model | competing_stopped: competing_stopped})
   end
 
   defp apply_operation(:switch_complete_premature, model, world) do

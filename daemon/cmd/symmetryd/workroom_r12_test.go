@@ -756,11 +756,13 @@ func TestProviderStreamStrictValidationAndNonZeroExit(t *testing.T) {
 		w.Header().Set("content-type", "application/json")
 		body, _ := io.ReadAll(r.Body)
 		switch {
-		case r.Method == http.MethodPost && r.URL.Path == "/api/v2/runs/"+runID+"/turns":
+		case r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, "/api/v2/runs/") && strings.HasSuffix(r.URL.Path, "/turns"):
+			segments := strings.Split(strings.Trim(r.URL.Path, "/"), "/")
+			requestRunID := segments[3]
 			var req control.StartTurnRequest
 			_ = json.Unmarshal(body, &req)
 			_ = json.NewEncoder(w).Encode(control.StartTurnReceipt{
-				RunID:             runID,
+				RunID:             requestRunID,
 				TurnID:            req.TurnID,
 				ObservedRoomSeq:   1,
 				RoomSeq:           1,
@@ -779,7 +781,7 @@ func TestProviderStreamStrictValidationAndNonZeroExit(t *testing.T) {
 					"changed_paths": 0,
 				},
 			})
-		case r.Method == http.MethodPost && r.URL.Path == "/api/v2/runs/"+runID+"/room-messages":
+		case r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, "/api/v2/runs/") && strings.HasSuffix(r.URL.Path, "/room-messages"):
 			_ = json.Unmarshal(body, &published)
 			publishedSeen = true
 			_ = json.NewEncoder(w).Encode(map[string]any{"silent": false, "seq": 2, "event": nil, "wakeups": []any{}, "room_seq": 2})
@@ -879,6 +881,10 @@ func TestProviderStreamStrictValidationAndNonZeroExit(t *testing.T) {
 	published = control.RoomMessageRequest{}
 	publishedSeen = false
 	wrMutAdmitted := *admitted
+	wrMutAdmitted.RunID = "0193ad20-0000-7000-8000-0000000000f6"
+	wrMutAdmitted.ClaimID = "0193ad20-0000-7000-8000-0000000000f7"
+	wrMutAdmitted.LaunchID = "launch-fail-wr-mut"
+	wrMutAdmitted.ReceiptID = "rcpt-fail-wr-mut"
 	wrMutAdmitted.AccessMode = "writer"
 	wrMutAdmitted.TargetAgentProfile = "codex"
 	wrMutOutcome, wrMutErr := executeAdmittedTurn(ctx, rtFail, &wrMutAdmitted, repo, "", "", "launch-fail-wr-mut", []string{codexWrapper}, sink, nil, io.Discard)

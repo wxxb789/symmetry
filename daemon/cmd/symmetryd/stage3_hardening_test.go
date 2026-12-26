@@ -135,16 +135,20 @@ func TestTeamCredentialFromLaunchPathIsScrubbedBySeparateCollectorRuntime(t *tes
 	sessionFile := filepath.Join(sourceRoot, "projects", "s-p01.jsonl")
 	writeJSONL(t, sessionFile, claudeLine("u1", "s-p01", repoDir, "echo secret="+unformattedSecret+" done"))
 
-	// 1. Launch runtime fetches and registers the unformatted team credential.
+	// 1. The runtime fetches and registers the unformatted team credential.
 	launchRT := openTestDaemonRuntime(t, statePath, server.URL, instanceID, "member", instanceToken)
-	secret, err := resolveRunCredential(context.Background(), launchRT, harness.TeamCredential, "team-api", control.RunFence{
-		RunID:        runID,
-		ClaimID:      claimID,
-		Generation:   1,
-		RuntimeEpoch: 0,
+	credential, err := launchRT.client.FetchTeamCredential(context.Background(), launchRT.token, launchRT.instanceID(), "team-api", control.RunFence{
+		RunID: runID, ClaimID: claimID, Generation: 1, RuntimeEpoch: 0,
 	})
-	if err != nil || secret == nil {
-		t.Fatalf("resolveRunCredential: %v", err)
+	if err != nil || credential == nil {
+		t.Fatalf("FetchTeamCredential: %v", err)
+	}
+	secret, err := harness.NewTeamSecret(credential.ProviderKey, credential.Value)
+	if err != nil {
+		t.Fatalf("NewTeamSecret: %v", err)
+	}
+	if err := launchRT.registerTeamSecretForRun(runID, secret.ChildEnvValue()); err != nil {
+		t.Fatalf("registerTeamSecretForRun: %v", err)
 	}
 
 	// 2. The resident process registry is shared by every runtime, so the

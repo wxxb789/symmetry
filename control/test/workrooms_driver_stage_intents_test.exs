@@ -503,7 +503,7 @@ defmodule SymmetryControl.Workrooms.DriverStageIntentsTest do
     run_two = stage_run(ctx, "gdd_stage", "implement", access_mode: "writer")
     credential = instance_credential(ctx.instance)
 
-    # Launch A of run one stops and records an immutable (run, launch) fact.
+    # Run one launches once and stops, recording one immutable (run, launch) fact.
     fence_a = launch_fence(run_one, "a")
     assert {:ok, %{acquired: true}} = claim(ctx, credential, run_one, fence_a)
     assert {:ok, %{replayed: false}} = release(ctx, credential, run_one, fence_a)
@@ -511,22 +511,15 @@ defmodule SymmetryControl.Workrooms.DriverStageIntentsTest do
     stops_after_a = stop_rows(run_one.run_id)
     assert Enum.map(stops_after_a, &elem(&1, 0)) == [fence_a["launch_id"]]
 
-    # Launch B of the same run and launch C of a different run stop as well.
+    # A different launch or receipt for the stopped Run cannot create another occupancy.
     fence_b = launch_fence(run_one, "b")
-    assert {:ok, %{acquired: true}} = claim(ctx, credential, run_one, fence_b)
-    assert {:ok, %{replayed: false}} = release(ctx, credential, run_one, fence_b)
+    assert {:error, :ownership_lost} = claim(ctx, credential, run_one, fence_b)
+    assert stop_rows(run_one.run_id) == stops_after_a
+    assert WriterLock.fetch(ctx.instance.id, ctx.worktree_id).owner_run_id == nil
 
+    # Run two launches once and owns the claim when the driver pauses.
     fence_c = launch_fence(run_two, "c")
     assert {:ok, %{acquired: true}} = claim(ctx, credential, run_two, fence_c)
-    assert {:ok, %{replayed: false}} = release(ctx, credential, run_two, fence_c)
-
-    assert RunStops.stopped?(run_one.run_id, fence_a["launch_id"])
-    assert RunStops.stopped?(run_one.run_id, fence_b["launch_id"])
-    assert RunStops.stopped?(run_two.run_id, fence_c["launch_id"])
-
-    # A fresh launch D of run one owns the claim when the driver pauses.
-    fence_d = launch_fence(run_one, "d")
-    assert {:ok, %{acquired: true}} = claim(ctx, credential, run_one, fence_d)
 
     assert {:ok, takeover} =
              Driver.pause_take_over(ctx.task, user_credential(ctx.bob), %{
@@ -535,11 +528,11 @@ defmodule SymmetryControl.Workrooms.DriverStageIntentsTest do
              })
 
     assert takeover.pausing == true
-    assert pausing_target(ctx) == {run_one.run_id, fence_d["launch_id"]}
+    assert pausing_target(ctx) == {run_two.run_id, fence_c["launch_id"]}
     assert RunStops.pause_blocked?(locked_task(ctx))
 
-    # Every earlier stop names the same run or another run, so none opens the barrier.
-    refute RunStops.stopped?(run_one.run_id, fence_d["launch_id"])
+    # Run one's stop names a different Run, so it does not open run two's barrier.
+    refute RunStops.stopped?(run_two.run_id, fence_c["launch_id"])
 
     assert {:error, :unproven_stop} =
              Gdd.resume_gdd(ctx.task, user_credential(ctx.bob), %{
@@ -547,23 +540,20 @@ defmodule SymmetryControl.Workrooms.DriverStageIntentsTest do
                expected_mode_generation: 2
              })
 
-    stops_before_d = stop_rows(run_one.run_id) ++ stop_rows(run_two.run_id)
+    stops_before_c = stop_rows(run_one.run_id) ++ stop_rows(run_two.run_id)
 
     # Replaying a settled launch with a different proof conflicts and mutates no fact.
     changed_proof = put_in(release_attrs(run_one, fence_a), ["stop_proof", "os_mechanism"], "linux_process_group")
     assert {:error, :idempotency_conflict} = WriterLock.release!(ctx.worktree_id, credential, changed_proof)
-    assert stop_rows(run_one.run_id) ++ stop_rows(run_two.run_id) == stops_before_d
+    assert stop_rows(run_one.run_id) ++ stop_rows(run_two.run_id) == stops_before_c
 
-    # Only the launch named by the pause target opens the barrier.
-    assert {:ok, %{replayed: false}} = release(ctx, credential, run_one, fence_d)
-    assert RunStops.stopped?(run_one.run_id, fence_d["launch_id"])
+    # Only run two's stop opens the barrier.
+    assert {:ok, %{replayed: false}} = release(ctx, credential, run_two, fence_c)
+    assert RunStops.stopped?(run_two.run_id, fence_c["launch_id"])
     refute RunStops.pause_blocked?(locked_task(ctx))
 
-    stops = stop_rows(run_one.run_id)
-    assert Enum.map(stops, &elem(&1, 0)) == Enum.sort([fence_a["launch_id"], fence_b["launch_id"], fence_d["launch_id"]])
-
     assert {:ok, %{replayed: true}} = release(ctx, credential, run_one, fence_a)
-    assert stop_rows(run_one.run_id) == stops
+    assert stop_rows(run_one.run_id) == stops_after_a
   end
 
   # ---------------------------------------------------------------------------

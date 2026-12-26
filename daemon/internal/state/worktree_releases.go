@@ -89,33 +89,16 @@ WHERE worktree_id = ? AND owner_run_id = ? AND launch_id = ?`,
 	}
 
 	var existingSession, existingLaunch, existingReceipt string
-	var existingAck sql.NullString
 	existErr := tx.QueryRowContext(ctx, `
-SELECT owner_session_id, launch_id, receipt_id, acknowledged_at FROM worktree_releases
+SELECT owner_session_id, launch_id, receipt_id FROM worktree_releases
 WHERE worktree_id = ? AND owner_run_id = ?`,
-		release.WorktreeID, release.OwnerRunID).Scan(&existingSession, &existingLaunch, &existingReceipt, &existingAck)
+		release.WorktreeID, release.OwnerRunID).Scan(&existingSession, &existingLaunch, &existingReceipt)
 	if existErr == nil {
 		if existingSession != release.OwnerSessionID || existingLaunch != release.LaunchID || existingReceipt != release.ReceiptID {
-			if !existingAck.Valid {
-				return ErrWorktreeReleaseNotProven
-			}
-			if lockErr != nil || lockLaunch != release.LaunchID {
-				return ErrWorktreeReleaseNotProven
-			}
-			if _, err := tx.ExecContext(ctx, `
-UPDATE worktree_releases
-SET owner_session_id = ?, launch_id = ?, receipt_id = ?, claim_id = ?,
-    generation = ?, runtime_epoch = ?, os_mechanism = ?, pid = ?,
-    proven_at = ?, acknowledged_at = NULL, last_attempt_at = '', ready_for_release = ?,
-    task_id = ?, worktree_path = ?
-WHERE worktree_id = ? AND owner_run_id = ?`,
-				release.OwnerSessionID, release.LaunchID, release.ReceiptID, release.ClaimID,
-				release.Generation, release.RuntimeEpoch, release.OSMechanism, release.Pid,
-				formatTime(release.ProvenAt), readyInt, release.TaskID, release.WorktreePath,
-				release.WorktreeID, release.OwnerRunID); err != nil {
-				return fmt.Errorf("replace acknowledged worktree release: %w", classify(err))
-			}
-			return classify(tx.Commit())
+			// One Run has one durable stop journal (0047c): an existing proof
+			// for this owner is never erased by a different launch/receipt,
+			// even if a legacy/dangling lock row names the new incarnation.
+			return ErrWorktreeReleaseNotProven
 		}
 		return classify(tx.Commit())
 	} else if !errors.Is(existErr, sql.ErrNoRows) {

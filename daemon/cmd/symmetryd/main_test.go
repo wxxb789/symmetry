@@ -216,4 +216,9 @@ func TestUsageMentionsRecover(t *testing.T) {
 	if !strings.Contains(stdout.String(), "--re-enroll") {
 		t.Fatalf("usage must document --re-enroll: %q", stdout.String())
 	}
+	for _, removed := range []string{"symmetryd launch", "symmetryd claim", "symmetryd release"} {
+		if strings.Contains(stdout.String(), removed) {
+			t.Fatalf("usage still dispatches removed legacy command %q: %q", removed, stdout.String())
+		}
+	}
 }

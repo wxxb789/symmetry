@@ -257,7 +257,8 @@ func executeAdmittedTurn(
 			LaunchState:    state.LaunchStateStarted,
 			State:          "writer",
 		}); err != nil {
-			if errors.Is(err, state.ErrWorktreeClaimed) || errors.Is(err, state.ErrLaunchAlreadyActive) {
+			if errors.Is(err, state.ErrWorktreeClaimed) || errors.Is(err, state.ErrLaunchAlreadyActive) ||
+				errors.Is(err, state.ErrRunAlreadyStopped) {
 				return outcome, agentswitch.ErrWorktreeBusy
 			}
 			return outcome, fmt.Errorf("acquire local writer lock: %w", err)

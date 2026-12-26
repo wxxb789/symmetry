@@ -4,7 +4,9 @@ defmodule SymmetryControl.Worktrees.WriterLock do
 
   At most one `:writer` run holds a `(instance_id, worktree_id)` claim. Ownership is never
   released by prose, lease expiry, or reply publication: only a same-owner **Stop Proof**
-  clears it, and an active **Agent Switch** keeps the row fenced so a replacement writer
+  clears it. One Run is one incarnation (`0047c`): once any accepted stop fact exists for
+  the Run, it cannot acquire again under a different launch or receipt; a new writer is a
+  new Run. An active **Agent Switch** keeps the row fenced so a replacement writer
   cannot be admitted early. Every acquire is fenced by the mandatory 6-tuple
   `(run_id, generation, claim_id, runtime_epoch, lease_token, instance)` re-verified under
   `task -> room -> worktree -> run -> instance -> request -> lease -> claim` row locks. Task-scope locking
@@ -314,7 +316,7 @@ defmodule SymmetryControl.Worktrees.WriterLock do
 
           receipt =
             cond do
-              RunStops.stopped?(run.id, owner_fence["launch_id"]) ->
+              RunStops.stopped?(run.id) ->
                 Repo.rollback(:ownership_lost)
 
               reserved?(instance_id, worktree_bin) ->

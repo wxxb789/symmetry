@@ -39,19 +39,6 @@ type registrationBody struct {
 	ReadOnly         *readOnlySummary `json:"read_only,omitempty"`
 }
 
-type claimBody struct {
-	SchemaVersion   string `json:"schema_version"`
-	LocalWorktreeID string `json:"local_worktree_id"`
-	OwnerRunID      string `json:"owner_run_id"`
-	OwnerSessionID  string `json:"owner_session_id"`
-	AccessMode      string `json:"access_mode"`
-	ClaimID         string `json:"claim_id,omitempty"`
-	Generation      int64  `json:"generation,omitempty"`
-	RuntimeEpoch    *int64 `json:"runtime_epoch,omitempty"`
-	LaunchID        string `json:"launch_id,omitempty"`
-	ReceiptID       string `json:"receipt_id,omitempty"`
-}
-
 type releaseBody struct {
 	SchemaVersion   string        `json:"schema_version"`
 	LocalWorktreeID string        `json:"local_worktree_id"`
@@ -276,188 +263,6 @@ func registerWorktree(
 	return &worktree, nil
 }
 
-func runClaim(ctx context.Context, args []string, stdout io.Writer) error {
-	flags := flag.NewFlagSet("claim", flag.ContinueOnError)
-	path := flags.String("path", ".", "path inside the worktree")
-	runID := flags.String("run", "", "owning run id")
-	session := flags.String("session", "", "owning harness session id")
-	claimID := flags.String("claim", "", "authoritative run claim id")
-	generation := flags.Int64("generation", 0, "authoritative run generation")
-	runtimeEpoch := flags.Int64("runtime-epoch", 0, "authoritative lease runtime epoch")
-	launchID := flags.String("launch", "", "physical launch incarnation id")
-	receiptID := flags.String("receipt", "", "optional deterministic stop receipt id")
-	if err := flags.Parse(args); err != nil {
-		return err
-	}
-	if *runID == "" || *session == "" || *claimID == "" || *generation <= 0 || *launchID == "" {
-		return errors.New("claim requires --run, --session, --claim, --generation (>0), and --launch")
-	}
-
-	runtime, err := openRuntime(ctx)
-	if err != nil {
-		return err
-	}
-	defer runtime.close()
-
-	_, identity, err := summarizeWorktree(ctx, *path)
-	if err != nil {
-		return err
-	}
-
-	ack, err := claimWriterWithOptions(ctx, runtime, identity.WorktreeID, *runID, *session, claimWriterOptions{
-		LaunchID:           *launchID,
-		ReceiptID:          *receiptID,
-		ClaimID:            *claimID,
-		Generation:         *generation,
-		RuntimeEpoch:       *runtimeEpoch,
-		HasEpoch:           true,
-		ReconcileAdmitting: true,
-	})
-	if err != nil {
-		return err
-	}
-	return writeJSON(stdout, ack)
-}
-
-// claimWriterOptions carries optional fence and physical launch incarnation
-// identity so supervised launches bind exclusively to one OS process tree.
-type claimWriterOptions struct {
-	LaunchID     string
-	ReceiptID    string
-	ClaimID      string
-	Generation   int64
-	RuntimeEpoch int64
-	HasEpoch     bool
-	// ReconcileAdmitting allows exact retry of an interrupted `admitting` row
-	// (whose Control ACK was lost before StartTree was ever authorized). When
-	// true and an `admitting` row exists for the exact same owner+fence, its
-	// persisted LaunchID is reused so Control's claim reconciles idempotently,
-	// and an atomic CAS (`admitting -> starting`) ensures only one winner ever
-	// obtains the right to start a child process.
-	ReconcileAdmitting bool
-}
-
-func claimWriterWithOptions(
-	ctx context.Context,
-	runtime *daemonRuntime,
-	worktreeID, runID, session string,
-	opts claimWriterOptions,
-) (*state.WorktreeLock, error) {
-	if opts.LaunchID == "" || opts.ClaimID == "" || opts.Generation <= 0 {
-		return nil, errors.New("writer claim requires non-empty launch_id, claim_id, and generation")
-	}
-	receiptID := strings.TrimSpace(opts.ReceiptID)
-	if receiptID == "" {
-		receiptID = "rcpt-" + opts.LaunchID
-	}
-	lock := state.WorktreeLock{
-		WorktreeID:     worktreeID,
-		OwnerRunID:     runID,
-		OwnerSessionID: session,
-		LaunchID:       opts.LaunchID,
-		ReceiptID:      receiptID,
-		ClaimID:        opts.ClaimID,
-		Generation:     opts.Generation,
-		RuntimeEpoch:   opts.RuntimeEpoch,
-		LaunchState:    state.LaunchStateAdmitting,
-		State:          "writer",
-	}
-	// Exclusively admit this physical launch incarnation in SQLite BEFORE
-	// contacting Control or starting a child process so two concurrent launches
-	// for the same owner can never both start processes.
-	if opts.ReconcileAdmitting {
-		admitted, err := runtime.store.ReconcileAdmittingWorktreeLock(ctx, lock)
-		if err != nil {
-			return nil, err
-		}
-		lock = admitted
-		if lock.ReceiptID == "" {
-			lock.ReceiptID = "rcpt-" + lock.LaunchID
-		}
-	} else {
-		if err := runtime.store.AcquireWorktreeLock(ctx, lock); err != nil {
-			return nil, err
-		}
-	}
-
-	epoch := opts.RuntimeEpoch
-	req := claimBody{
-		SchemaVersion:   "symmetry.v2.worktree_claim",
-		LocalWorktreeID: worktreeID,
-		OwnerRunID:      runID,
-		OwnerSessionID:  session,
-		AccessMode:      "writer",
-		ClaimID:         opts.ClaimID,
-		Generation:      opts.Generation,
-		RuntimeEpoch:    &epoch,
-		LaunchID:        lock.LaunchID,
-		ReceiptID:       lock.ReceiptID,
-	}
-	body, err := json.Marshal(req)
-	if err != nil {
-		_ = runtime.store.AbortAdmittingWorktreeLock(ctx, worktreeID, runID, session, lock.LaunchID)
-		return nil, err
-	}
-	scrubbed, err := runtime.scrubStructured(body)
-	if err != nil {
-		_ = runtime.store.AbortAdmittingWorktreeLock(ctx, worktreeID, runID, session, lock.LaunchID)
-		return nil, err
-	}
-	if _, err := runtime.client.ClaimWorktree(ctx, runtime.token, runtime.instanceID(), scrubbed); err != nil {
-		// Roll back the local reservation ONLY when this caller created a
-		// fresh `admitting` row (not a replay of an already-persisted
-		// admitting incarnation where an earlier attempt may have committed on
-		// Control), AND only on a definite Control 4xx rejection, AND strictly
-		// guarded to `(worktree_id, run_id, session, launch_id, admitting)` so
-		// a losing concurrent replay can never delete a winner's `starting` or
-		// `started` row.
-		var apiErr *control.APIError
-		if errors.As(err, &apiErr) && apiErr.Status >= 400 && apiErr.Status < 500 && lock.LaunchID == opts.LaunchID {
-			_ = runtime.store.AbortAdmittingWorktreeLock(ctx, worktreeID, runID, session, lock.LaunchID)
-		}
-		return nil, err
-	}
-
-	// Single atomic winner CAS: `admitting -> starting`. Even if two callers
-	// reconciled an `admitting` row concurrently, only the sole CAS winner may
-	// proceed to launch a child process tree.
-	if err := runtime.store.TransitionWorktreeLockLaunchState(ctx, worktreeID, runID, session, lock.LaunchID, state.LaunchStateAdmitting, state.LaunchStateStarting); err != nil {
-		return nil, err
-	}
-	lock.LaunchState = state.LaunchStateStarting
-	return &lock, nil
-}
-
-func runRelease(ctx context.Context, args []string, stdout io.Writer) error {
-	flags := flag.NewFlagSet("release", flag.ContinueOnError)
-	path := flags.String("path", ".", "path inside the worktree")
-	runID := flags.String("run", "", "owning run id")
-	session := flags.String("session", "", "owning harness session id")
-	if err := flags.Parse(args); err != nil {
-		return err
-	}
-	if *runID == "" || *session == "" {
-		return errors.New("release requires --run and --session")
-	}
-
-	runtime, err := openRuntime(ctx)
-	if err != nil {
-		return err
-	}
-	defer runtime.close()
-
-	_, identity, err := summarizeWorktree(ctx, *path)
-	if err != nil {
-		return err
-	}
-
-	released, err := releaseWriter(ctx, runtime, identity.WorktreeID, *runID, *session)
-	if err != nil {
-		return err
-	}
-	return writeJSON(stdout, released)
-}
-
 // releaseWriter clears a writer claim only from a durable supervisor stop
 // receipt. The receipt is written after the OS proves the tree gone, so a lost
 // Control response replays instead of silently losing the release.
@@ -547,7 +352,7 @@ func sendWorktreeRelease(ctx context.Context, runtime *daemonRuntime, receipt *s
 			return err
 		}
 		if _, err := runtime.client.ReleaseWorktree(ctx, runtime.token, runtime.instanceID(), scrubbed); err != nil {
-			return fmt.Errorf("worktree release for run %s is journaled; replay with `symmetryd release`: %w", receipt.OwnerRunID, err)
+			return fmt.Errorf("worktree release for run %s is journaled; replay with `symmetryd recover` or heartbeat replay: %w", receipt.OwnerRunID, err)
 		}
 	}
 	return nil

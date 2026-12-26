@@ -546,6 +546,120 @@ defmodule SymmetryControlWeb.ExecutionProtocolConformanceTest do
            ) == "pending"
   end
 
+  test "one launch per run: a stopped writer run cannot reacquire after release while a new run can",
+       ctx do
+    local_id = String.duplicate("f", 64)
+    base = "/api/v2/instances/#{ctx.daemon}"
+
+    registered =
+      put_as(ctx.token, "#{base}/worktrees/#{local_id}", %{
+        "schema_version" => "symmetry.v2.worktree_registration",
+        "instance_id" => ctx.daemon,
+        "worktree_id" => local_id,
+        "git_dir_fs_id" => "git-dir-one-launch",
+        "toplevel_fs_id" => "checkout-one-launch",
+        "toplevel" => "/workspace/one-launch",
+        "git_dir" => "/workspace/one-launch/.git"
+      })
+
+    assert registered.status == 201, registered.resp_body
+    worktree_id = json_body(registered)["worktree_id"]
+
+    bound =
+      build_conn()
+      |> send_bearer(ctx.owner_token)
+      |> send_csrf(ctx.owner_token)
+      |> json_post("/api/v2/tasks/#{ctx.task}/bind", %{
+        "instance_id" => ctx.daemon,
+        "local_worktree_id" => local_id,
+        "expected_driver_revision" => 1
+      })
+
+    assert bound.status == 200, bound.resp_body
+
+    writer_seq = post_wake(ctx, id: "one-launch-wake")
+    writer_request = request_at(ctx.room, writer_seq)
+    run = accepted_admit(ctx, %{"request_id" => writer_request.id})
+    assert run["access_mode"] == "writer"
+
+    release = %{
+      "schema_version" => "symmetry.v2.worktree_release",
+      "local_worktree_id" => local_id,
+      "owner_run_id" => run["run_id"],
+      "owner_session_id" => run["owner_session_id"],
+      "claim_id" => run["claim_id"],
+      "generation" => run["generation"],
+      "runtime_epoch" => run["runtime_epoch"],
+      "launch_id" => run["launch_id"],
+      "stop_proof" => %{
+        "wait_stopped" => true,
+        "os_mechanism" => "linux_process_group",
+        "launch_id" => run["launch_id"],
+        "receipt_id" => run["receipt_id"]
+      }
+    }
+
+    released = post_as(ctx.token, "#{base}/worktree-claims/release", release)
+    assert released.status == 200, released.resp_body
+    assert json_body(released)["outcome"] == "released"
+
+    claim_state = fn ->
+      Repo.one!(
+        from(c in "worktree_claims",
+          where:
+            c.instance_id == type(^ctx.daemon, :binary_id) and
+              c.worktree_id == type(^worktree_id, :binary_id),
+          select: {c.owner_run_id, c.lock_version, c.owner_fence}
+        )
+      )
+    end
+
+    stops = fn ->
+      Repo.all(
+        from(s in "run_stops",
+          where: s.run_id == type(^run["run_id"], :binary_id),
+          select: {s.launch_id, s.proof_sha256, s.worktree_id}
+        )
+      )
+    end
+
+    assert {nil, lock_version, nil} = claim_state.()
+    assert [{launch, _digest, stored_wt}] = run_stops = stops.()
+    assert launch == run["launch_id"]
+    assert Ecto.UUID.load!(stored_wt) == worktree_id
+
+    reacquire =
+      release
+      |> Map.drop(["stop_proof"])
+      |> Map.merge(%{
+        "schema_version" => "symmetry.v2.worktree_claim",
+        "access_mode" => "writer",
+        "launch_id" => "launch-second",
+        "receipt_id" => "rcpt-second"
+      })
+
+    assert_error(post_as(ctx.token, "#{base}/worktree-claims", reacquire), 409, "worktree_claim_conflict")
+    assert {nil, ^lock_version, nil} = claim_state.()
+    assert stops.() == run_stops
+
+    second_seq = post_wake(ctx, id: "one-launch-wake-2")
+    second_request = request_at(ctx.room, second_seq)
+    next = accepted_admit(ctx, %{"request_id" => second_request.id})
+    assert {next_owner, next_version, _fence} = claim_state.()
+    assert next_owner == Ecto.UUID.dump!(next["run_id"])
+    assert next_version == lock_version + 1
+
+    assert_error(post_as(ctx.token, "#{base}/worktree-claims", reacquire), 409, "worktree_claim_conflict")
+    assert {^next_owner, ^next_version, _fence} = claim_state.()
+    assert stops.() == run_stops
+
+    replay = post_as(ctx.token, "#{base}/worktree-claims/release", release)
+    assert replay.status == 200, replay.resp_body
+    assert json_body(replay)["outcome"] == "released"
+    assert {^next_owner, ^next_version, _fence} = claim_state.()
+    assert stops.() == run_stops
+  end
+
   test "unbound writer wake refuses before a Run while a read-only Run joins, pulls and previews", ctx do
     writer_seq = post_wake(ctx)
     writer_request = request_at(ctx.room, writer_seq)

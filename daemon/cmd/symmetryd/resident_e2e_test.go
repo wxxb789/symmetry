@@ -5,6 +5,7 @@ import (
 	"compress/gzip"
 	"context"
 	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -13,7 +14,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -21,7 +21,6 @@ import (
 
 	"github.com/wxxb789/symmetry/daemon/internal/control"
 	"github.com/wxxb789/symmetry/daemon/internal/egress"
-	"github.com/wxxb789/symmetry/daemon/internal/harnesssync"
 	"github.com/wxxb789/symmetry/daemon/internal/localipc"
 	"github.com/wxxb789/symmetry/daemon/internal/oslock"
 	"github.com/wxxb789/symmetry/daemon/internal/resident"
@@ -32,9 +31,10 @@ import (
 
 const (
 	e2eClaimID           = "0193ad10-0000-7000-8000-0000000000a1"
-	e2eBundleRevisionID  = "0193ad10-0000-7000-8000-0000000000b1"
 	e2eControlWorktreeID = "0193ad10-0000-7000-8000-0000000000c1"
 	e2eTaskID            = "0193ad10-0000-7000-8000-0000000000d1"
+	e2eWorkroomID        = "0193ad10-0000-7000-8000-0000000000e1"
+	e2eRequestID         = "0193ad10-0000-7000-8000-0000000000f1"
 	e2eOriginURL         = "https://example.invalid/e2e.git"
 )
 
@@ -61,48 +61,105 @@ func (b *lockedBuffer) Contains(fragment string) bool {
 	return strings.Contains(b.String(), fragment)
 }
 
-// e2eControl is a minimal Control endpoint for one resident session: worktree
-// registration/claim/release, an empty sealed harness bundle, approvals, Recall
-// token minting, MCP replies that echo the live secrets, diff projection, and
-// archive ingest acknowledgement.
+// e2eControl is a minimal Control endpoint for one resident session: workroom
+// admission, turn start, worktree registration/release, Recall token minting,
+// MCP replies that echo the live secrets, diff projection, and archive ingest
+// acknowledgement.
 type e2eControl struct {
 	mu              sync.Mutex
 	localWorktreeID string
 	mintedToken     string
 	teamSecret      string
-	bundle          harnesssync.BundleRevision
 	uploads         int
+	canonicalSeed   string
+	seedSHA256      string
+	startTurnSeen   chan struct{}
 }
 
 func (c *e2eControl) serveHTTP(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Path == "/socket/websocket" {
+		commands := make(chan []byte)
+		forceDrop := make(chan struct{})
+		handleTestPhoenixWS(w, r, e2eWorkroomID, commands, forceDrop, func(testCommandAck) {}, func() {})
+		return
+	}
 	segments := strings.Split(strings.Trim(r.URL.Path, "/"), "/")
 	switch {
+	case r.Method == http.MethodPost && len(segments) == 5 && segments[4] == "admit":
+		var req control.AdmitRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		seedPayload := map[string]any{"redaction_version": 0, "seed_room_seq": 0}
+		canonical, _ := json.Marshal(seedPayload)
+		sum := sha256.Sum256(canonical)
+		digest := hex.EncodeToString(sum[:])
+		c.mu.Lock()
+		c.canonicalSeed, c.seedSHA256 = string(canonical), digest
+		c.mu.Unlock()
+		c.writeJSON(w, map[string]any{
+			"kind":                 "chat_turn",
+			"run_id":               testRunID,
+			"execution_request_id": e2eRequestID,
+			"workroom_id":          e2eWorkroomID,
+			"task_id":              e2eTaskID,
+			"worktree_id":          e2eControlWorktreeID,
+			"local_worktree_id":    c.localWorktreeID,
+			"owner_session_id":     "e2e-session",
+			"target_agent_profile": "codex",
+			"access_mode":          "writer",
+			"generation":           1,
+			"runtime_epoch":        0,
+			"epoch_id":             1,
+			"claim_id":             e2eClaimID,
+			"launch_id":            req.LaunchID,
+			"receipt_id":           req.ReceiptID,
+			"run_token":            "sym_run_e2e_token_123456",
+			"lease_expires_at":     time.Now().Add(time.Hour).UTC().Format(time.RFC3339),
+			"redaction_version":    0,
+			"seed_room_seq":        0,
+			"observed_room_seq":    0,
+			"seed_sha256":          digest,
+			"canonical_seed_json":  string(canonical),
+			"seed_payload":         seedPayload,
+		})
+	case r.Method == http.MethodPost && len(segments) == 5 && segments[2] == "runs" && segments[4] == "turns":
+		var req control.StartTurnRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		c.mu.Lock()
+		canonical, digest := c.canonicalSeed, c.seedSHA256
+		c.mu.Unlock()
+		select {
+		case c.startTurnSeen <- struct{}{}:
+		default:
+		}
+		c.writeJSON(w, map[string]any{
+			"replayed":            false,
+			"run_id":              segments[3],
+			"turn_id":             req.TurnID,
+			"observed_room_seq":   0,
+			"room_seq":            1,
+			"state_version":       1,
+			"redaction_version":   0,
+			"canonical_seed_json": canonical,
+			"seed_sha256":         digest,
+		})
+	case r.Method == http.MethodPost && len(segments) == 5 && segments[2] == "runs" && segments[4] == "room-messages":
+		c.writeJSON(w, map[string]any{
+			"silent":   false,
+			"seq":      1,
+			"event":    nil,
+			"wakeups":  []any{},
+			"room_seq": 2,
+		})
 	case r.Method == http.MethodPut && len(segments) == 6 && segments[4] == "worktrees":
 		c.ack(w, r, segments[5], "writer", "created")
-	case r.Method == http.MethodPost && len(segments) == 5 && segments[4] == "worktree-claims":
-		var claim struct {
-			OwnerSessionID string `json:"owner_session_id"`
-		}
-		_ = json.NewDecoder(r.Body).Decode(&claim)
-		c.ack(w, r, c.localWorktreeID, "writer", "retained")
 	case r.Method == http.MethodPost && len(segments) == 6 && segments[5] == "release":
 		c.ack(w, r, c.localWorktreeID, "unclaimed", "released")
-	case r.Method == http.MethodGet && len(segments) == 6 && segments[4] == "harness" && segments[5] == "bundle":
-		c.writeJSON(w, map[string]any{
-			"schema_version": "symmetry.v2.harness_bundle",
-			"bundle": map[string]any{
-				"revision_id":     c.bundle.ID,
-				"revision":        c.bundle.Revision,
-				"manifest_sha256": c.bundle.ManifestSHA256,
-				"git_commit_oid":  c.bundle.GitCommitOID,
-				"artifacts":       []any{},
-			},
-		})
-	case r.Method == http.MethodGet && len(segments) == 6 && segments[4] == "harness" && segments[5] == "approvals":
-		c.writeJSON(w, map[string]any{
-			"schema_version": "symmetry.v2.harness_approvals",
-			"approvals":      []any{},
-		})
 	case r.Method == http.MethodPost && len(segments) == 3 && segments[2] == "recall-tokens":
 		c.mu.Lock()
 		c.mintedToken = fmt.Sprintf("recall-e2e-%x", sha256.Sum256([]byte(time.Now().String())))[:24]
@@ -295,13 +352,14 @@ func newResidentE2ERuntime(t *testing.T, statePath, controlURL, token string) *d
 	return runtime
 }
 
-// TestResidentServeEndToEndLaunchCollectMCPProxyWorkroomAndShutdown exercises
+// TestResidentServeEndToEndWorkroomAdmitCollectMCPProxyWorkroomAndShutdown exercises
 // one live resident serve through the production dispatch: a real supervised
-// child run, real collector passes, the mcp-proxy client-forwarding path, and a
-// workroom diff, all sharing one state.db and one in-memory scrubbing registry.
+// admitted turn, real collector passes, the mcp-proxy client-forwarding path,
+// and a workroom diff, all sharing one state.db and one in-memory scrubbing
+// registry.
 // Cancelling the serve context is the SIGTERM equivalent: the child is stopped,
 // the durable stop receipt is journaled, and only then is the database closed.
-func TestResidentServeEndToEndLaunchCollectMCPProxyWorkroomAndShutdown(t *testing.T) {
+func TestResidentServeEndToEndWorkroomAdmitCollectMCPProxyWorkroomAndShutdown(t *testing.T) {
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skipf("git is required: %v", err)
 	}
@@ -314,8 +372,8 @@ func TestResidentServeEndToEndLaunchCollectMCPProxyWorkroomAndShutdown(t *testin
 	e2eGitRepo(t, repo)
 
 	controlState := &e2eControl{
-		bundle:     e2eSealedBundle(t),
-		teamSecret: "sk-ant-e2e-team-" + fmt.Sprintf("%x", sha256.Sum256([]byte(dir)))[:16],
+		teamSecret:    "sk-ant-e2e-team-" + fmt.Sprintf("%x", sha256.Sum256([]byte(dir)))[:16],
+		startTurnSeen: make(chan struct{}, 1),
 	}
 	server := httptest.NewServer(http.HandlerFunc(controlState.serveHTTP))
 	defer server.Close()
@@ -357,17 +415,44 @@ func TestResidentServeEndToEndLaunchCollectMCPProxyWorkroomAndShutdown(t *testin
 	go func() { serveDone <- agent.Serve(serveCtx, lock) }()
 	waitResidentHealth(t, endpoint)
 
+	testExe, err := os.Executable()
+	if err != nil {
+		t.Fatalf("resolve test executable: %v", err)
+	}
+	startedMarker := filepath.Join(dir, "child-started")
+	t.Setenv("SYMMETRY_TEST_HELPER_MODE", "consume_seed_sleep")
+	t.Setenv("SYMMETRY_CHILD_STARTED_FILE", startedMarker)
 	launchOut, launchErrOut := &lockedBuffer{}, &lockedBuffer{}
 	launchDone := make(chan error, 1)
 	go func() {
 		args := []string{
-			"launch", "--path", repo, "--run", testRunID, "--session", "e2e-session",
-			"--credential", "instance_local", "--claim", e2eClaimID, "--generation", "1", "--",
+			"workroom", "admit", "--workroom", e2eWorkroomID, "--path", repo, "--",
+			testExe, "-test.run=^TestWorkroomHelperProcess$",
 		}
-		args = append(args, e2eSleepCommand()...)
 		launchDone <- runViaResident(context.Background(), args, launchOut, launchErrOut)
 	}()
-	waitForResidentOutput(t, launchOut, "launched", launchDone, launchErrOut)
+	select {
+	case <-controlState.startTurnSeen:
+	case err := <-launchDone:
+		t.Fatalf("workroom admit exited before StartTurn: %v\nstdout: %s\nstderr: %s", err, launchOut.String(), launchErrOut.String())
+	case <-time.After(20 * time.Second):
+		t.Fatalf("workroom admit never reached StartTurn\nstdout: %s\nstderr: %s", launchOut.String(), launchErrOut.String())
+	}
+	deadline := time.Now().Add(20 * time.Second)
+	for {
+		if _, statErr := os.Stat(startedMarker); statErr == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("admitted child never started\nstdout: %s\nstderr: %s", launchOut.String(), launchErrOut.String())
+		}
+		select {
+		case err := <-launchDone:
+			t.Fatalf("workroom admit exited before child start: %v\nstdout: %s\nstderr: %s", err, launchOut.String(), launchErrOut.String())
+		default:
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
 
 	roots := filepath.Join(dir, "roots")
 	e2eSeedClaudeTranscript(t, roots, repo, controlState.teamSecret)
@@ -488,19 +573,6 @@ func TestResidentServeEndToEndLaunchCollectMCPProxyWorkroomAndShutdown(t *testin
 	}
 }
 
-func e2eSealedBundle(t *testing.T) harnesssync.BundleRevision {
-	t.Helper()
-	revision := harnesssync.BundleRevision{
-		ID:           e2eBundleRevisionID,
-		Revision:     1,
-		GitCommitOID: strings.Repeat("a", 40),
-	}
-	if err := harnesssync.SealBundle(&revision); err != nil {
-		t.Fatalf("seal bundle: %v", err)
-	}
-	return revision
-}
-
 func e2eGitRepo(t *testing.T, dir string) {
 	t.Helper()
 	run := func(args ...string) {
@@ -536,26 +608,3 @@ func e2eSeedClaudeTranscript(t *testing.T, roots, repo, secret string) {
 	}
 }
 
-func e2eSleepCommand() []string {
-	if runtime.GOOS == "windows" {
-		return []string{"cmd.exe", "/c", "ping -n 60 127.0.0.1 >NUL"}
-	}
-	return []string{"sh", "-c", "sleep 60"}
-}
-
-func waitForResidentOutput(t *testing.T, out *lockedBuffer, fragment string, done <-chan error, errOut *lockedBuffer) {
-	t.Helper()
-	deadline := time.Now().Add(20 * time.Second)
-	for time.Now().Before(deadline) {
-		if out.Contains(fragment) {
-			return
-		}
-		select {
-		case err := <-done:
-			t.Fatalf("launch exited before %q: %v (stderr %s)", fragment, err, errOut.String())
-		default:
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-	t.Fatalf("launch never printed %q: stdout %s stderr %s", fragment, out.String(), errOut.String())
-}
