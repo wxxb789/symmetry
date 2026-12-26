@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
-	"strconv"
 )
 
 // WorktreeAck is Control's authoritative worktree registration or claim state.
@@ -102,42 +101,6 @@ type MergeProposalAck struct {
 	UpdatedAt     string `json:"updated_at"`
 }
 
-// TeamCredential is one Control-decrypted provider credential for a live run.
-// It exists only in daemon memory and must never be persisted.
-type TeamCredential struct {
-	SchemaVersion string `json:"schema_version"`
-	Name          string `json:"name"`
-	ProviderKey   string `json:"provider_key"`
-	Value         string `json:"value"`
-}
-
-// RunFence is the live run identity a credential retrieval must prove.
-type RunFence struct {
-	RunID        string
-	ClaimID      string
-	Generation   int64
-	RuntimeEpoch int64
-}
-
-// FetchTeamCredential retrieves one team credential for a fenced live run.
-func (c *Client) FetchTeamCredential(ctx context.Context, instanceToken, instanceID, name string, fence RunFence) (*TeamCredential, error) {
-	query := url.Values{}
-	query.Set("run_id", fence.RunID)
-	query.Set("claim_id", fence.ClaimID)
-	query.Set("generation", strconv.FormatInt(fence.Generation, 10))
-	query.Set("runtime_epoch", strconv.FormatInt(fence.RuntimeEpoch, 10))
-	path := "/api/v2/instances/" + url.PathEscape(instanceID) + "/credentials/" + url.PathEscape(name) + "?" + query.Encode()
-
-	var credential TeamCredential
-	if err := c.doJSON(ctx, http.MethodGet, path, nil, "harness-team-credential", &credential, requestOptions{bearer: instanceToken}); err != nil {
-		return nil, err
-	}
-	if credential.Name != name {
-		return nil, fmt.Errorf("team credential name %q does not match requested %q", credential.Name, name)
-	}
-	return &credential, nil
-}
-
 // RegisterWorktree submits one physically identified worktree.
 func (c *Client) RegisterWorktree(ctx context.Context, instanceToken, instanceID, localWorktreeID string, body []byte) (*WorktreeAck, error) {
 	path := "/api/v2/instances/" + url.PathEscape(instanceID) + "/worktrees/" + url.PathEscape(localWorktreeID)
@@ -206,15 +169,6 @@ func (c *Client) ReleaseWorktree(ctx context.Context, instanceToken, instanceID 
 // FetchHarnessBundle returns the current Team Harness Bundle revision.
 func (c *Client) FetchHarnessBundle(ctx context.Context, instanceToken, instanceID string) (*HarnessBundleResponse, error) {
 	path := "/api/v2/instances/" + url.PathEscape(instanceID) + "/harness/bundle"
-	return c.fetchHarnessBundlePath(ctx, instanceToken, path)
-}
-
-// FetchHarnessBundleForRun returns the exact bundle revision bound to runID
-// (`runs.bundle_revision_id`) on Control.
-func (c *Client) FetchHarnessBundleForRun(ctx context.Context, instanceToken, instanceID, runID string) (*HarnessBundleResponse, error) {
-	query := url.Values{}
-	query.Set("run_id", runID)
-	path := "/api/v2/instances/" + url.PathEscape(instanceID) + "/harness/bundle?" + query.Encode()
 	return c.fetchHarnessBundlePath(ctx, instanceToken, path)
 }
 

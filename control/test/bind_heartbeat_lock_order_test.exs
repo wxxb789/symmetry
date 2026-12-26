@@ -49,6 +49,12 @@ defmodule SymmetryControl.BindHeartbeatLockOrderTest do
         default_agent_profile: "codex"
       })
 
+    on_exit(fn ->
+      :ok = Sandbox.checkout(Repo, sandbox: false)
+      cleanup_committed_rows(alice.id, project_id, instance.id, worktree_id, task.id)
+      Sandbox.checkin(Repo)
+    end)
+
     heartbeat_attrs = %{
       "instance_id" => instance.id,
       "generated_at" => DateTime.to_iso8601(DateTime.utc_now()),
@@ -125,6 +131,20 @@ defmodule SymmetryControl.BindHeartbeatLockOrderTest do
   defp pg_backend_pid do
     %{rows: [[pid]]} = Repo.query!("SELECT pg_backend_pid()")
     pid
+  end
+
+  defp cleanup_committed_rows(user_id, project_id, instance_id, worktree_id, task_id) do
+    dump = &Ecto.UUID.dump!/1
+
+    Repo.query!("DELETE FROM room_events WHERE workroom_id IN (SELECT id FROM workrooms WHERE project_id = $1)", [dump.(project_id)])
+    Repo.query!("DELETE FROM workrooms WHERE project_id = $1", [dump.(project_id)])
+    Repo.query!("DELETE FROM tasks WHERE id = $1", [dump.(task_id)])
+    Repo.query!("DELETE FROM worktrees WHERE id = $1", [dump.(worktree_id)])
+    Repo.query!("DELETE FROM instance_harness_status WHERE instance_id = $1", [dump.(instance_id)])
+    Repo.query!("DELETE FROM instances WHERE id = $1", [dump.(instance_id)])
+    Repo.query!("DELETE FROM projects WHERE id = $1", [dump.(project_id)])
+    Repo.query!("DELETE FROM users WHERE id = $1", [dump.(user_id)])
+    :ok
   end
 
   defp wait_blocked_on!(blocker_pid, worker_pid) do
