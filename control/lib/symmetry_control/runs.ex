@@ -342,8 +342,6 @@ defmodule SymmetryControl.Runs do
          {:ok, from_run_uuid} <- Ecto.UUID.cast(body["from_run_id"] || ""),
          {:ok, worktree_uuid} <- Ecto.UUID.cast(body["worktree_id"] || ""),
          true <- body["switch_id"] == switch_id do
-      stop_digest = CanonicalJson.sha256(body)
-
       tx_result =
         Repo.transaction(fn ->
           # Lock task and room scope before worktree, claim and handoff/run.
@@ -381,9 +379,7 @@ defmodule SymmetryControl.Runs do
                   instance_id: r.instance_id,
                   state: h.state,
                   stop_proof: h.stop_proof,
-                  fidelity: h.fidelity,
-                  stop_receipt_body: h.stop_receipt_body,
-                  stop_receipt_sha256: h.stop_receipt_sha256
+                  stop_receipt_body: h.stop_receipt_body
                 },
                 lock: "FOR UPDATE"
               )
@@ -402,9 +398,23 @@ defmodule SymmetryControl.Runs do
 
             handoff.state in ["stop_proven", "completed", "aborted", "superseded"] and
                 not is_nil(handoff.stop_proof) ->
-              RunStops.verify_switch_replay!(worktree_uuid, from_run_uuid, handoff.from_fence, body["stop_proof"])
+              matches? =
+                case handoff.stop_receipt_body do
+                  nil ->
+                    RunStops.historical_switch_replay?(
+                      switch_uuid,
+                      worktree_uuid,
+                      from_run_uuid,
+                      handoff.from_fence,
+                      body
+                    )
 
-              if stop_receipt_matches?(handoff, body, stop_digest) do
+                  stored ->
+                    RunStops.verify_switch_replay!(worktree_uuid, from_run_uuid, handoff.from_fence, body["stop_proof"])
+                    CanonicalJson.sha256(stored) == CanonicalJson.sha256(body)
+                end
+
+              if matches? do
                 {:replayed, %{"kind" => "stop_proof", "id" => switch_id, "replayed" => true, "outcome" => "replayed"}}
               else
                 Repo.rollback(:idempotency_conflict)
@@ -512,18 +522,6 @@ defmodule SymmetryControl.Runs do
       "runtime_epoch" => lease.runtime_epoch
     }
   end
-
-  defp stop_receipt_matches?(%{stop_receipt_sha256: stored}, _body, digest)
-       when is_binary(stored) and byte_size(stored) == byte_size(digest),
-       do: Token.secure_compare(stored, digest)
-
-  defp stop_receipt_matches?(%{stop_receipt_body: %{} = stored}, _body, digest),
-    do: CanonicalJson.sha256(stored) == digest
-
-  defp stop_receipt_matches?(handoff, body, _digest),
-    do:
-      CanonicalJson.sha256(handoff.stop_proof) == CanonicalJson.sha256(body["stop_proof"]) and
-        CanonicalJson.sha256(handoff.fidelity || %{}) == CanonicalJson.sha256(body["fidelity"])
 
   defp stop_proof_task_ids(switch_uuid, from_run_uuid) do
     handoff_tasks =
