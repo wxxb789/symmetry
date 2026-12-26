@@ -655,6 +655,14 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 	if err := store.AcknowledgeWorktreeRelease(ctx, "wt-a", "run-2", "launch-b", "rcpt-b", time.Now().UTC()); err != nil {
 		t.Fatalf("ack successor: %v", err)
 	}
+	if err := store.AcquireWorktreeLock(ctx, WorktreeLock{
+		WorktreeID: "wt-a", OwnerRunID: "run-1", OwnerSessionID: "session-1", LaunchID: "launch-3",
+	}); !errors.Is(err, ErrRunAlreadyStopped) {
+		t.Fatalf("stopped run reacquire after successor stop = %v, want ErrRunAlreadyStopped", err)
+	}
+	if _, found, _ := store.WorktreeLockFor(ctx, "wt-a"); found {
+		t.Fatal("stopped run reacquire created a lock after successor stop")
+	}
 	if stored, err := store.WorktreeReleaseFor(ctx, "wt-a", "run-1"); err != nil || stored == nil || !stored.AcknowledgedAt.Equal(acknowledged.AcknowledgedAt) {
 		t.Fatalf("successor mutated old journal: %+v err=%v", stored, err)
 	}
