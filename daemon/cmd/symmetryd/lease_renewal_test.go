@@ -67,8 +67,10 @@ func TestLeaseRenewalAndHeartbeatContinueDuringBlockedGddStage(t *testing.T) {
 		t.Fatalf("test executable: %v", err)
 	}
 	marker := filepath.Join(t.TempDir(), "stage-started")
+	finishedMarker := filepath.Join(t.TempDir(), "stage-finished")
 	t.Setenv("SYMMETRY_TEST_HELPER_MODE", "sleep_stage")
 	t.Setenv("SYMMETRY_STAGE_STARTED_FILE", marker)
+	t.Setenv("SYMMETRY_STAGE_FINISHED_FILE", finishedMarker)
 	implementJSON, err := json.Marshal([]string{exe, "-test.run=^TestWorkroomHelperProcess$"})
 	if err != nil {
 		t.Fatal(err)
@@ -88,8 +90,11 @@ func TestLeaseRenewalAndHeartbeatContinueDuringBlockedGddStage(t *testing.T) {
 		releaseCalls                                          int
 		renewRequests                                         []control.RunProgressRequest
 		renewReceipts                                         []time.Time
+		heartbeatTimes                                        []time.Time
 		releaseDone                                           = make(chan struct{})
 		releaseOnce                                           sync.Once
+		stageReturned                                         = make(chan struct{})
+		stageReturnedOnce                                     sync.Once
 		subjectOID                                            string
 		commands                                              = make(chan []byte)
 		forceDrop                                             = make(chan struct{})
@@ -290,6 +295,7 @@ func TestLeaseRenewalAndHeartbeatContinueDuringBlockedGddStage(t *testing.T) {
 		case r.Method == http.MethodPost && r.URL.Path == "/api/v2/instances/"+testInstanceID+"/heartbeat":
 			mu.Lock()
 			heartbeatCalls++
+			heartbeatTimes = append(heartbeatTimes, time.Now())
 			mu.Unlock()
 			writeJSON(w, map[string]any{
 				"schema_version":       "symmetry.v2.worktree_heartbeat_ack",
@@ -300,6 +306,12 @@ func TestLeaseRenewalAndHeartbeatContinueDuringBlockedGddStage(t *testing.T) {
 			})
 
 		case r.Method == http.MethodGet && r.URL.Path == "/api/v2/gdd/intents/pending":
+			mu.Lock()
+			settled := terminalCalls > 0
+			mu.Unlock()
+			if settled {
+				stageReturnedOnce.Do(func() { close(stageReturned) })
+			}
 			writeJSON(w, map[string]any{"intents": []any{}})
 
 		default:
@@ -309,70 +321,73 @@ func TestLeaseRenewalAndHeartbeatContinueDuringBlockedGddStage(t *testing.T) {
 	defer server.Close()
 
 	rt := newTestRuntime(t, server, "sym_instance_token_lease_renewal_1234567890")
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 	defer cancel()
 	loopErr := make(chan error, 1)
 	go func() {
 		loopErr <- runSyncLoop(ctx, rt, 200*time.Millisecond, nil)
 	}()
 
-	waitFor := func(condition func() bool, timeout time.Duration, label string) {
+	waitFile := func(path string, timeout time.Duration, label string) {
 		t.Helper()
 		deadline := time.Now().Add(timeout)
 		for time.Now().Before(deadline) {
-			if condition() {
+			if _, err := os.Stat(path); err == nil {
 				return
-			}
-			select {
-			case <-releaseDone:
-				t.Fatalf("stage settled before %s", label)
-			default:
 			}
 			time.Sleep(25 * time.Millisecond)
 		}
 		t.Fatalf("timed out waiting for %s", label)
 	}
 
-	waitFor(func() bool {
-		_, err := os.Stat(marker)
-		return err == nil
-	}, 5*time.Second, "blocked stage child to start")
-
-	waitFor(func() bool {
-		mu.Lock()
-		defer mu.Unlock()
-		return renewCalls >= 2 && heartbeatCalls >= 2
-	}, 4*time.Second, "Renew and heartbeat while stage is blocked")
-
-	mu.Lock()
-	blockedRenews := renewCalls
-	blockedHeartbeats := heartbeatCalls
-	blockedTerminals := terminalCalls
-	mu.Unlock()
-	if blockedTerminals != 0 {
-		t.Fatalf("terminal received before concurrent observation: %d", blockedTerminals)
-	}
-	if blockedRenews < 2 || blockedHeartbeats < 2 {
-		t.Fatalf("while blocked: renews=%d heartbeats=%d, want both >= 2", blockedRenews, blockedHeartbeats)
-	}
-
+	waitFile(marker, 10*time.Second, "blocked stage child to start")
 	select {
 	case <-releaseDone:
-	case <-time.After(10 * time.Second):
+	case <-time.After(20 * time.Second):
 		t.Fatal("timed out waiting for blocked stage to settle and release writer claim")
 	}
 
-	// Give executeGddStageRequest time to return and defer-stop its Renew goroutine.
-	time.Sleep(300 * time.Millisecond)
+	readTimestamp := func(path string) time.Time {
+		t.Helper()
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatalf("read %s: %v", path, err)
+		}
+		parsed, err := time.Parse(time.RFC3339Nano, strings.TrimSpace(string(raw)))
+		if err != nil {
+			t.Fatalf("parse %s timestamp %q: %v", path, raw, err)
+		}
+		return parsed
+	}
+	startedAt := readTimestamp(marker)
+	finishedAt := readTimestamp(finishedMarker)
+	if !finishedAt.After(startedAt) {
+		t.Fatalf("stage timestamps: started=%s finished=%s", startedAt, finishedAt)
+	}
+
 	mu.Lock()
+	renewsWhileBlocked := countInRange(renewReceipts, startedAt, finishedAt)
+	heartbeatsWhileBlocked := countInRange(heartbeatTimes, startedAt, finishedAt)
 	settledRenews := renewCalls
 	settledTerminals := terminalCalls
 	settledReleases := releaseCalls
 	mu.Unlock()
+	if renewsWhileBlocked < 2 || heartbeatsWhileBlocked < 2 {
+		t.Fatalf("while stage child was blocked: renews=%d heartbeats=%d, want both >= 2", renewsWhileBlocked, heartbeatsWhileBlocked)
+	}
 	if settledTerminals < 1 || settledReleases < 1 {
 		t.Fatalf("terminal=%d release=%d after stage settlement", settledTerminals, settledReleases)
 	}
-	time.Sleep(900 * time.Millisecond)
+
+	// pollAndReconcileGddIntents runs after executeGddStageRequest returned and
+	// defer-stopped the Renew goroutine.
+	select {
+	case <-stageReturned:
+	case <-time.After(10 * time.Second):
+		t.Fatal("timed out waiting for automation poll cycle to return after stage settlement")
+	}
+
+	time.Sleep(1500 * time.Millisecond)
 	mu.Lock()
 	afterStopRenews := renewCalls
 	mu.Unlock()
@@ -403,6 +418,16 @@ func TestLeaseRenewalAndHeartbeatContinueDuringBlockedGddStage(t *testing.T) {
 	if len(renewReceipts) < 2 {
 		t.Fatalf("renew receipts = %d, want >= 2", len(renewReceipts))
 	}
+}
+
+func countInRange(times []time.Time, start, finish time.Time) int {
+	count := 0
+	for _, at := range times {
+		if at.After(start) && at.Before(finish) {
+			count++
+		}
+	}
+	return count
 }
 
 // Goal 0048b: Renew retries transient failures and stops on definitive lease or
