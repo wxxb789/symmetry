@@ -118,8 +118,8 @@ async function journeyWorkroomTurn(stack: E2eStack, alice: BrowserSession, regis
 
   const instanceId = await stack.controlInstanceId();
   await page.getByRole("button", { name: "Bind Worktree" }).click();
-  await page.getByLabel("Enrolled instance").selectOption(instanceId);
-  await page.getByLabel("Registered worktree").selectOption(registration.localWorktreeId);
+  await page.getByLabel("Enrolled instance", { exact: true }).selectOption(instanceId);
+  await page.getByLabel("Registered worktree", { exact: true }).selectOption(registration.localWorktreeId);
   await page.getByRole("button", { name: "Bind Selected Worktree" }).click();
   await page.getByText("Host worktree").waitFor({ timeout: ACTION_TIMEOUT_MS });
   await page.getByText("e2e-daemon").first().waitFor({ timeout: ACTION_TIMEOUT_MS });
