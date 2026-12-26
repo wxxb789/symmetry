@@ -143,13 +143,32 @@ export const Teammate = v.object({
 });
 export type Teammate = v.InferOutput<typeof Teammate>;
 
+export const RegisteredWorktree = v.object({
+  worktree_id: Str,
+  local_worktree_id: Str,
+  display_path: OptStr,
+  reported_at: OptStr,
+});
+export type RegisteredWorktree = v.InferOutput<typeof RegisteredWorktree>;
+
 export const OwnedInstanceSummary = v.object({
   instance_id: Str,
   hostname: Str,
   os: Str,
   arch: Str,
+  worktrees: v.optional(v.array(RegisteredWorktree), []),
 });
 export type OwnedInstanceSummary = v.InferOutput<typeof OwnedInstanceSummary>;
+
+export const BindWorktreeReceipt = v.object({
+  task_id: Str,
+  host_instance_id: Str,
+  worktree_id: Str,
+  local_worktree_id: Str,
+  driver_revision: Num,
+  replayed: Bool,
+});
+export type BindWorktreeReceipt = v.InferOutput<typeof BindWorktreeReceipt>;
 
 export const WorkroomOverview = v.object({
   workroom_id: Str,
@@ -166,6 +185,8 @@ export const WorkroomOverview = v.object({
   driver_revision: Num,
   host_instance_id: v.nullable(Str),
   host_hostname: v.nullable(Str),
+  worktree_id: v.optional(v.nullable(Str)),
+  worktree_path: v.optional(v.nullable(Str)),
   default_agent_profile: Str,
   relay_transfers: v.array(RelayTransferPreview),
   teammates: v.array(Teammate),

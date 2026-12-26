@@ -1988,6 +1988,35 @@
       ]
     },
     {
+      "method": "POST",
+      "path": "/api/v2/tasks/{task_id}/bind",
+      "operation_id": "Tasks_bindTaskWorktree",
+      "producer": "browser",
+      "credential": "user_session_privileged",
+      "idempotency": "client_command_id",
+      "body_cap_bytes": 1048576,
+      "protocol_version_required": true,
+      "request_schema": "bind-worktree-request",
+      "response": {
+        "status": 200,
+        "schema": "bind-worktree-receipt"
+      },
+      "responses": [
+        {
+          "status": 200,
+          "schema": "bind-worktree-receipt"
+        }
+      ],
+      "parameters": [
+        {
+          "in": "path",
+          "name": "task_id",
+          "required": true,
+          "schema": "uuid"
+        }
+      ]
+    },
+    {
       "method": "PUT",
       "path": "/api/v2/tasks/{task_id}/diff",
       "operation_id": "Tasks_updateDiffProjection",
@@ -3501,6 +3530,8 @@
     "artifact-pin-request",
     "auth-config",
     "auth-session",
+    "bind-worktree-receipt",
+    "bind-worktree-request",
     "create-task-request",
     "cutover-active-relay-transfer-residual",
     "cutover-active-run-residual",
@@ -3583,6 +3614,7 @@
     "portal-owned-instance",
     "portal-pending-approval",
     "portal-project-ref",
+    "portal-registered-worktree",
     "portal-relay-invite-receipt",
     "portal-relay-transfer-summary",
     "portal-session-turns-view",

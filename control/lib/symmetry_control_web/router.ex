@@ -72,6 +72,7 @@ defmodule SymmetryControlWeb.Router do
     post "/instances/:instance_id/harness/approvals", HarnessController, :approve
     post "/harness/merge-proposals/:proposal_id/consent", HarnessController, :consent
     post "/tasks/:task_id/driver", TaskController, :take_driver
+    post "/tasks/:task_id/bind", TaskController, :bind
     post "/tasks/:task_id/pause-takeover", TaskController, :pause_take_over
     post "/tasks/:task_id/gdd", TaskController, :gdd
     post "/tasks/:task_id/gdd/human-grants", GddController, :grant_confirmation

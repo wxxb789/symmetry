@@ -17,6 +17,8 @@ import { archiveTurn } from "./archive-turn.ts";
 import { artifactPinRequest } from "./artifact-pin-request.ts";
 import { authConfig } from "./auth-config.ts";
 import { authSession } from "./auth-session.ts";
+import { bindWorktreeReceipt } from "./bind-worktree-receipt.ts";
+import { bindWorktreeRequest } from "./bind-worktree-request.ts";
 import { createTaskRequest } from "./create-task-request.ts";
 import { cutoverActiveRelayTransferResidual } from "./cutover-active-relay-transfer-residual.ts";
 import { cutoverActiveRunResidual } from "./cutover-active-run-residual.ts";
@@ -99,6 +101,7 @@ import { portalMemoryPinView } from "./portal-memory-pin-view.ts";
 import { portalOwnedInstance } from "./portal-owned-instance.ts";
 import { portalPendingApproval } from "./portal-pending-approval.ts";
 import { portalProjectRef } from "./portal-project-ref.ts";
+import { portalRegisteredWorktree } from "./portal-registered-worktree.ts";
 import { portalRelayInviteReceipt } from "./portal-relay-invite-receipt.ts";
 import { portalRelayTransferSummary } from "./portal-relay-transfer-summary.ts";
 import { portalSessionTurnsView } from "./portal-session-turns-view.ts";
@@ -232,6 +235,8 @@ export const validators = {
   "artifact-pin-request": artifactPinRequest,
   "auth-config": authConfig,
   "auth-session": authSession,
+  "bind-worktree-receipt": bindWorktreeReceipt,
+  "bind-worktree-request": bindWorktreeRequest,
   "create-task-request": createTaskRequest,
   "cutover-active-relay-transfer-residual": cutoverActiveRelayTransferResidual,
   "cutover-active-run-residual": cutoverActiveRunResidual,
@@ -314,6 +319,7 @@ export const validators = {
   "portal-owned-instance": portalOwnedInstance,
   "portal-pending-approval": portalPendingApproval,
   "portal-project-ref": portalProjectRef,
+  "portal-registered-worktree": portalRegisteredWorktree,
   "portal-relay-invite-receipt": portalRelayInviteReceipt,
   "portal-relay-transfer-summary": portalRelayTransferSummary,
   "portal-session-turns-view": portalSessionTurnsView,

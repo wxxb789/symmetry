@@ -272,6 +272,18 @@ model DriverCommand {
 }
 
 @jsonSchema
+model BindWorktreeRequest {
+  instance_id: Uuid;
+  local_worktree_id: Sha256Hex;
+  @minValue(1)
+  @maxValue(9007199254740991)
+  expected_driver_revision: int64;
+  @minLength(1)
+  @maxLength(128)
+  client_command_id?: string;
+}
+
+@jsonSchema
 model PauseTakeoverRequest {
   task_id?: Uuid;
   @minValue(1)

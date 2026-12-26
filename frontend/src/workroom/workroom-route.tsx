@@ -111,6 +111,8 @@ function LiveWorkroom(props: { readonly id: string }): JSX.Element {
         reference: overview()?.reference ?? id.slice(0, 8),
         title: overview()?.title ?? "Workroom",
         hostHostname: overview()?.host_hostname ?? null,
+        hostInstanceId: overview()?.host_instance_id ?? null,
+        boundWorktreePath: overview()?.worktree_path ?? null,
         teammates: overview()?.teammates ?? [],
         ownedInstances: overview()?.owned_instances ?? [],
         relayTransfers: overview()?.relay_transfers ?? [],
@@ -118,6 +120,7 @@ function LiveWorkroom(props: { readonly id: string }): JSX.Element {
         driverUserId: overview()?.driver_user_id ?? null,
         driverName: overview()?.driver_name ?? null,
         onRelayConsented: () => loadOverview(),
+        onBound: () => loadOverview(),
       }}
       userId={user.id}
     />

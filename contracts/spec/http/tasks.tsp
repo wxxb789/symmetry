@@ -45,6 +45,14 @@ op gddHumanGrant(...ProtocolHeaders, @path task_id: Uuid, @body body: GddHumanGr
 @extension("x-body-cap-bytes", 1048576)
 op switchAgent(...ProtocolHeaders, @path task_id: Uuid, @body body: SwitchAgentRequest): AcceptedTaskSwitchReceipt;
 
+@route("/api/v2/tasks/{task_id}/bind")
+@post
+@extension("x-producer", "browser")
+@extension("x-credential", "user_session_privileged")
+@extension("x-idempotency", "client_command_id")
+@extension("x-body-cap-bytes", 1048576)
+op bindTaskWorktree(...ProtocolHeaders, @path task_id: Uuid, @body body: BindWorktreeRequest): BindWorktreeReceipt;
+
 @route("/api/v2/tasks/{task_id}/artifacts")
 @post
 @extension("x-producer", "browser")

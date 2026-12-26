@@ -247,6 +247,8 @@ defmodule SymmetryControl.Portal.Workspace do
             on: u.id == t.driver_user_id,
             left_join: i in "instances",
             on: i.id == t.host_instance_id,
+            left_join: wt in "worktrees",
+            on: wt.id == t.worktree_id,
             where: w.id == ^room_bin and p.team_id == ^team_bin,
             select: %{
               workroom_id: w.id,
@@ -263,6 +265,8 @@ defmodule SymmetryControl.Portal.Workspace do
               driver_revision: t.driver_revision,
               host_instance_id: t.host_instance_id,
               host_hostname: i.hostname,
+              worktree_id: t.worktree_id,
+              worktree_path: wt.display_path,
               default_agent_profile: w.default_agent_profile,
               room_lock_version: w.lock_version
             }
@@ -295,6 +299,8 @@ defmodule SymmetryControl.Portal.Workspace do
              "allowed_actions" => allowed_actions(found.state, user_id, UUID.string(found.driver_user_id)),
              "host_instance_id" => UUID.string(found.host_instance_id),
              "host_hostname" => found.host_hostname,
+             "worktree_id" => UUID.string(found.worktree_id),
+             "worktree_path" => found.worktree_path,
              "default_agent_profile" => found.default_agent_profile || "codex",
              "relay_transfers" => active_relays(found.task_id),
              "teammates" => team_members(team_bin),
@@ -427,15 +433,56 @@ defmodule SymmetryControl.Portal.Workspace do
   defp user_instances(user_id) do
     user_bin = Ecto.UUID.dump!(user_id)
 
-    from(i in "instances",
-      where: i.owner_user_id == ^user_bin and is_nil(i.revoked_at),
-      order_by: [asc: i.hostname],
-      limit: 20,
-      select: %{id: i.id, hostname: i.hostname, os: i.os, arch: i.arch}
-    )
-    |> Repo.all()
-    |> Enum.map(fn i ->
-      %{"instance_id" => UUID.string(i.id), "hostname" => i.hostname, "os" => i.os, "arch" => i.arch}
+    instances =
+      Repo.all(
+        from(i in "instances",
+          where: i.owner_user_id == ^user_bin and i.status == "active" and is_nil(i.revoked_at),
+          order_by: [asc: i.hostname],
+          limit: 20,
+          select: %{id: i.id, hostname: i.hostname, os: i.os, arch: i.arch}
+        )
+      )
+
+    worktrees =
+      from(w in "worktrees",
+        join: i in "instances",
+        on: i.id == w.instance_id,
+        where:
+          i.owner_user_id == ^user_bin and i.status == "active" and is_nil(i.revoked_at) and
+            not is_nil(w.local_worktree_id) and fragment("? ~ '^[0-9a-f]{64}$'", w.local_worktree_id),
+        order_by: [asc: w.display_path, asc: w.id],
+        select: %{
+          instance_id: w.instance_id,
+          worktree_id: w.id,
+          local_worktree_id: w.local_worktree_id,
+          display_path: w.display_path,
+          reported_at: w.reported_at
+        }
+      )
+      |> Repo.all()
+      |> Enum.group_by(& &1.instance_id)
+
+    Enum.map(instances, fn i ->
+      entries =
+        worktrees
+        |> Map.get(i.id, [])
+        |> Enum.take(50)
+        |> Enum.map(fn w ->
+          %{
+            "worktree_id" => UUID.string(w.worktree_id),
+            "local_worktree_id" => w.local_worktree_id,
+            "display_path" => w.display_path,
+            "reported_at" => Params.iso8601(w.reported_at)
+          }
+        end)
+
+      %{
+        "instance_id" => UUID.string(i.id),
+        "hostname" => i.hostname,
+        "os" => i.os,
+        "arch" => i.arch,
+        "worktrees" => entries
+      }
     end)
   end
 

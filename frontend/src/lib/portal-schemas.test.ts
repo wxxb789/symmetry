@@ -1,10 +1,13 @@
 import { describe, expect, it } from "vitest";
 import { extractFidelityReceipt } from "./switch-receipt.ts";
 import {
+  BindWorktreeReceipt,
   BoardResponse,
   FleetResponse,
   InboxResponse,
   MemoryNotesResponse,
+  OwnedInstanceSummary,
+  RegisteredWorktree,
   SessionsResponse,
   SessionTurnsResponse,
 } from "./portal-schemas.ts";
@@ -386,5 +389,41 @@ describe("portal-schemas & contract decoders", () => {
   it("rejects duplicate keys in portal payloads (scanWireJson guard)", () => {
     const res = decodeWire(MemoryNotesResponse, '{"notes":[],"notes":[]}');
     expect(res.ok).toBe(false);
+  });
+
+  it("decodes Bind receipt and registered worktree worktrees with optional display fields", () => {
+    const receipt = decodeWire(
+      BindWorktreeReceipt,
+      JSON.stringify({
+        task_id: "0193ad10-0000-7000-8000-0000000000bb",
+        host_instance_id: "0193ad13-0000-7000-8000-0000000000a1",
+        worktree_id: "0193ad13-0000-7000-8000-0000000000b1",
+        local_worktree_id: "1".repeat(64),
+        driver_revision: 3,
+        replayed: true,
+      }),
+    );
+    expect(receipt.ok).toBe(true);
+    if (receipt.ok) expect(receipt.data.replayed).toBe(true);
+
+    const worktree = decodeWire(
+      RegisteredWorktree,
+      JSON.stringify({ worktree_id: "wt-1", local_worktree_id: "2".repeat(64), display_path: "/srv/a" }),
+    );
+    expect(worktree.ok).toBe(true);
+
+    const instance = decodeWire(
+      OwnedInstanceSummary,
+      JSON.stringify({ instance_id: "inst-1", hostname: "laptop", os: "linux", arch: "x64", worktrees: [] }),
+    );
+    expect(instance.ok).toBe(true);
+    if (instance.ok) expect(instance.data.worktrees).toEqual([]);
+
+    const legacy = decodeWire(
+      OwnedInstanceSummary,
+      JSON.stringify({ instance_id: "inst-1", hostname: "laptop", os: "linux", arch: "x64" }),
+    );
+    expect(legacy.ok).toBe(true);
+    if (legacy.ok) expect(legacy.data.worktrees).toEqual([]);
   });
 });

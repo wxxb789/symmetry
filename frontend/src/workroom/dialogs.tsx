@@ -1,6 +1,6 @@
 import type { JSX } from "@solidjs/web";
 import { createMemo, createSignal, For, Show } from "solid-js";
-import { consentRelayTransfer, formatApiError, sendRelayInvite } from "../lib/portal-api.ts";
+import { bindTaskWorktree, consentRelayTransfer, formatApiError, sendRelayInvite } from "../lib/portal-api.ts";
 import type { OwnedInstanceSummary, RelayTransferPreview, Teammate } from "../lib/portal-schemas.ts";
 import type { FidelityReceiptView, StageEvidence } from "../lib/switch-receipt.ts";
 import { uuidv7 } from "../lib/uuidv7.ts";
@@ -340,6 +340,177 @@ function formatBytes(bytes: number | null): string {
   if (bytes === null) return "—";
   if (bytes < 1024) return `${String(bytes)} B`;
   return `${(bytes / 1024).toFixed(1)} KiB`;
+}
+
+export function BindWorktreeDialog(props: {
+  readonly taskId: string | null;
+  readonly driverRevision: number;
+  readonly isDriver: boolean;
+  readonly ownedInstances: readonly OwnedInstanceSummary[];
+  readonly onBound?: () => void;
+}): JSX.Element {
+  const controller = createDialogController();
+  const [open, setOpen] = createSignal(false);
+  const [selectedInstanceId, setSelectedInstanceId] = createSignal("");
+  const [selectedLocalId, setSelectedLocalId] = createSignal("");
+  const [busy, setBusy] = createSignal(false);
+  const [status, setStatus] = createSignal<string | null>(null);
+  const [error, setError] = createSignal<string | null>(null);
+  const [pendingCmdId, setPendingCmdId] = createSignal<string | null>(null);
+
+  const availableInstances = createMemo(() => props.ownedInstances.filter((instance) => instance.worktrees.length > 0));
+  const currentInstanceId = createMemo(() => {
+    const chosen = selectedInstanceId();
+    return availableInstances().some((instance) => instance.instance_id === chosen)
+      ? chosen
+      : (availableInstances()[0]?.instance_id ?? "");
+  });
+  const currentInstance = createMemo(() =>
+    availableInstances().find((instance) => instance.instance_id === currentInstanceId()),
+  );
+  const worktrees = createMemo(() => currentInstance()?.worktrees ?? []);
+  const currentLocalId = createMemo(() => {
+    const chosen = selectedLocalId();
+    return worktrees().some((worktree) => worktree.local_worktree_id === chosen)
+      ? chosen
+      : (worktrees()[0]?.local_worktree_id ?? "");
+  });
+  const currentWorktree = createMemo(() =>
+    worktrees().find((worktree) => worktree.local_worktree_id === currentLocalId()),
+  );
+  const disabledReason = (): string | null => {
+    if (!props.isDriver) return "Only the current task driver can bind a worktree.";
+    if (availableInstances().length === 0) return "No registered worktrees on your enrolled instances.";
+    return null;
+  };
+  const canSubmit = (): boolean =>
+    props.taskId !== null && props.isDriver && currentInstance() !== undefined && currentWorktree() !== undefined && !busy();
+
+  const submit = async (): Promise<void> => {
+    const taskId = props.taskId;
+    const instance = currentInstance();
+    const worktree = currentWorktree();
+    if (taskId === null || instance === undefined || worktree === undefined || !props.isDriver) return;
+    const cmdId = pendingCmdId() ?? uuidv7();
+    setPendingCmdId(cmdId);
+    setBusy(true);
+    setError(null);
+    setStatus("Binding worktree…");
+    const res = await bindTaskWorktree(taskId, {
+      instance_id: instance.instance_id,
+      local_worktree_id: worktree.local_worktree_id,
+      expected_driver_revision: props.driverRevision,
+      client_command_id: cmdId,
+    });
+    setBusy(false);
+    if (res.ok) {
+      setPendingCmdId(null);
+      const label = worktree.display_path ?? worktree.local_worktree_id.slice(0, 12);
+      setStatus(`Bound ${label} on ${instance.hostname}${res.data.replayed ? " (replayed)" : ""}.`);
+      props.onBound?.();
+    } else {
+      setStatus(null);
+      setError(formatApiError(res.error, "Worktree Bind rejected"));
+    }
+  };
+
+  return (
+    <Dialog controller={controller} open={open()} onOpenChange={setOpen}>
+      <DialogTrigger class="inline-flex h-7 items-center rounded-sm bg-surface-float px-sm py-xs text-label-sm text-on-surface milled-bevel transition-colors duration-spring ease-spring hover:text-primary">
+        Bind Worktree
+      </DialogTrigger>
+      <DialogSurface
+        title="Bind Task to a registered worktree"
+        description="The current driver selects an enrolled instance they own and one of its registered checkouts. Admission refuses unbound writers; Snapshot Relay is the only rebind path."
+      >
+        <div class="flex flex-col gap-md">
+          <div class="flex flex-wrap items-center justify-between gap-xs rounded-sm bg-code-well px-md py-xs font-mono text-mono-xs text-ink-secondary">
+            <span>Task: {props.taskId ? props.taskId.slice(0, 12) : "unavailable"}</span>
+            <span>Driver rev: {String(props.driverRevision)}</span>
+          </div>
+
+          <label class="flex flex-col gap-xs text-label-sm text-ink-secondary">
+            Enrolled instance
+            <select
+              aria-label="Enrolled instance"
+              value={currentInstanceId()}
+              disabled={availableInstances().length === 0}
+              class="min-h-9 rounded-sm border border-hairline bg-canvas px-sm text-body-sm text-on-surface"
+              onChange={(e) => {
+                setSelectedInstanceId(e.currentTarget.value);
+                setSelectedLocalId("");
+                setPendingCmdId(null);
+                setError(null);
+              }}
+            >
+              <For each={availableInstances()}>
+                {(instance) => (
+                  <option value={instance.instance_id}>
+                    {instance.hostname} ({String(instance.worktrees.length)} worktree{instance.worktrees.length === 1 ? "" : "s"})
+                  </option>
+                )}
+              </For>
+            </select>
+          </label>
+
+          <label class="flex flex-col gap-xs text-label-sm text-ink-secondary">
+            Registered worktree
+            <select
+              aria-label="Registered worktree"
+              value={currentLocalId()}
+              disabled={worktrees().length === 0}
+              class="min-h-9 rounded-sm border border-hairline bg-canvas px-sm text-body-sm text-on-surface"
+              onChange={(e) => {
+                setSelectedLocalId(e.currentTarget.value);
+                setPendingCmdId(null);
+                setError(null);
+              }}
+            >
+              <For each={worktrees()}>
+                {(worktree) => (
+                  <option value={worktree.local_worktree_id}>
+                    {worktree.display_path ?? worktree.local_worktree_id.slice(0, 12)}
+                  </option>
+                )}
+              </For>
+            </select>
+          </label>
+
+          <Show when={disabledReason()}>
+            {(reason) => <p class="text-label-sm text-ink-secondary">{reason()}</p>}
+          </Show>
+          <Show when={status()}>
+            {(msg) => (
+              <p role="status" class="rounded-xs bg-surface-float px-sm py-xs text-label-sm text-emerald">
+                {msg()}
+              </p>
+            )}
+          </Show>
+          <Show when={error()}>
+            {(msg) => (
+              <p role="alert" class="rounded-xs bg-rose-tint px-sm py-xs text-label-sm text-rose">
+                {msg()}
+              </p>
+            )}
+          </Show>
+
+          <div class="flex items-center justify-end gap-sm pt-xs">
+            <DialogClose class="inline-flex min-h-9 items-center rounded-sm bg-surface px-md text-label-sm text-ink-secondary milled-bevel hover:text-on-surface">
+              Close
+            </DialogClose>
+            <button
+              type="button"
+              disabled={!canSubmit()}
+              class="inline-flex min-h-9 items-center rounded-sm bg-primary px-md text-label-sm font-semibold text-on-primary sapphire-sheen disabled:opacity-50"
+              onClick={() => void submit()}
+            >
+              {busy() ? "Binding…" : "Bind Selected Worktree"}
+            </button>
+          </div>
+        </div>
+      </DialogSurface>
+    </Dialog>
+  );
 }
 
 export function RelayDialog(props: {

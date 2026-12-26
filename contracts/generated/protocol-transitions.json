@@ -186,10 +186,10 @@
     "replay": "—"
   },
   "bind-task": {
-    "surface": "planned",
+    "surface": "control",
     "operation": "—",
     "key": "task_id,expected_driver_revision",
-    "replay": "unverified"
+    "replay": "matching-binding"
   },
   "reserve-before-admit": {
     "surface": "planned",

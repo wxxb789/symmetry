@@ -12,6 +12,7 @@ enum ErrorCode {
   approval_expired: "approval_expired",
   approval_not_found: "approval_not_found",
   batch_id_conflict: "batch_id_conflict",
+  binding_exists: "binding_exists",
   binding_required: "binding_required",
   command_not_found: "command_not_found",
   conflicting_disposition: "conflicting_disposition",
@@ -257,6 +258,7 @@ model ErrorCatalog {
   approval_expired: "never";
   approval_not_found: "never";
   batch_id_conflict: "never";
+  binding_exists: "after_refresh";
   binding_required: "never";
   command_not_found: "never";
   conflicting_disposition: "reconcile";

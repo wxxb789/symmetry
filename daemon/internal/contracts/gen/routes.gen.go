@@ -581,6 +581,15 @@ var Operations = []Operation{
 		BodyCapBytes: 1048576,
 	},
 	{
+		Method:       "POST",
+		Path:         "/api/v2/tasks/{task_id}/bind",
+		OperationID:  "Tasks_bindTaskWorktree",
+		Producer:     "browser",
+		Credential:   "user_session_privileged",
+		Idempotency:  "client_command_id",
+		BodyCapBytes: 1048576,
+	},
+	{
 		Method:       "PUT",
 		Path:         "/api/v2/tasks/{task_id}/diff",
 		OperationID:  "Tasks_updateDiffProjection",

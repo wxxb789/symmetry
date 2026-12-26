@@ -156,6 +156,18 @@ model TaskSwitchReceipt {
 }
 
 @jsonSchema
+model BindWorktreeReceipt {
+  task_id: Uuid;
+  host_instance_id: Uuid;
+  worktree_id: Uuid;
+  local_worktree_id: Sha256Hex;
+  @minValue(1)
+  @maxValue(9007199254740991)
+  driver_revision: int64;
+  replayed: boolean;
+}
+
+@jsonSchema
 model TaskRelayStageReceipt {
   transfer_id: Uuid;
   task_id: Uuid;
