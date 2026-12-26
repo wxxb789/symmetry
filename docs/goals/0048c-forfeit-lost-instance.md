@@ -28,6 +28,10 @@ slim D1 stage-2 fence/reservation order, and switch proofs; `0049c` owns derived
 and `legacy_retired`. The early pre-`failUnstarted` writer-claim strand on an active instance
 is not covered by Forfeit (only revoked/lost instances clear it) or Expire (intentionally
 retained), so it stays with `0049b` NoLaunchStop instead of fabricating a stop fact here.
+Per D4, a stored `tasks.pausing_until_stop_of_run_id/launch_id` pause target remains
+fail-closed after Forfeit: Forfeit is not physical stop evidence and never writes
+`run_stops`, so satisfied pause targets stay with `0049c` derived pause/drain instead of
+being cleared or satisfied here.
 
 Carry-forward loose ends from the 0048a/0048b reviews land in a separate commit in this PR:
 the near-deadline lease retry delay is capped by the normal remaining/3 renewal interval;
@@ -68,7 +72,9 @@ This independent operator path does not require the wire cutover or derived paus
   - Active instances without a loss declaration return `:instance_not_revoked`; unauthorized
     or unknown callers return `:not_found`; stale or unauthorized ledger replay returns
     `:stale_revoke_epoch`/`:not_found`; exact replay returns the one ledger fact without
-    mutation.
+    mutation. A stored `tasks.pausing_until_stop_of_run_id/launch_id` pause target remains
+    blocked after Forfeit with no `run_stops` row; satisfying it is the `0049c` derived
+    pause/drain residual, not fabricated evidence here.
 - `control/test/forfeit_instance_0048c_concurrency_test.exs` races on real PostgreSQL
   connections: Expire/Forfeit and End/Forfeit each serialize to one consistent terminal
   (preserving an already committed Expire/End terminal or settling Forfeit once), one

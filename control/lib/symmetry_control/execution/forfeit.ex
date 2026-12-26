@@ -701,7 +701,7 @@ defmodule SymmetryControl.Execution.Forfeit do
       end
 
     state = expire_approvals(run, room, state)
-    state = settle_request(request, room, state)
+    state = settle_request(request, run, room, state)
     maybe_admin_stop(run, state, Map.get(state.switches_by_run, run.id, []))
   end
 
@@ -762,10 +762,10 @@ defmodule SymmetryControl.Execution.Forfeit do
     end
   end
 
-  defp settle_request(nil, _room, state), do: state
+  defp settle_request(nil, _run, _room, state), do: state
 
-  defp settle_request(request, room, state) do
-    if request.state in @active_request_states do
+  defp settle_request(request, run, room, state) do
+    if request.state in @active_request_states and request.current_generation == run.generation do
       Admission.update_request!(request.id, state: "held_for_human")
 
       %{

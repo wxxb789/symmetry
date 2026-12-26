@@ -237,6 +237,46 @@ defmodule SymmetryControl.ForfeitInstance0048cTest do
     assert readback["occupied_worktrees"] == []
   end
 
+  test "a preserved terminal on an earlier generation does not hold a Request re-admitted on another instance",
+       ctx do
+    run = writer_run(ctx, %{task_id: ctx.task})
+    transition = "writer-ended-generation-one"
+
+    assert {:ok, {:accepted, _receipt}} =
+             Runs.settle_terminal(
+               run.run_id,
+               transition,
+               terminal_body(run, transition, "succeeded"),
+               instance_credential(ctx.instance)
+             )
+
+    other = other_instance_writer(ctx)
+    other_run_id = Ecto.UUID.generate()
+    other_claim_id = Ecto.UUID.generate()
+
+    Repo.insert_all("runs", [
+      %{
+        id: Ecto.UUID.dump!(other_run_id),
+        execution_request_id: Ecto.UUID.dump!(run.request_id),
+        instance_id: Ecto.UUID.dump!(other.instance.id),
+        generation: 2,
+        claim_id: Ecto.UUID.dump!(other_claim_id),
+        access_mode: "writer",
+        epoch_id: 0,
+        state: "running"
+      }
+    ])
+
+    Repo.update_all(
+      from(e in "execution_requests", where: e.id == type(^run.request_id, :binary_id)),
+      set: [state: "running", current_generation: 2]
+    )
+
+    assert :ok = Accounts.revoke_instance(ctx.instance.id, ctx.alice.id)
+    assert request_state(run.request_id) == "running"
+    assert run_state(other_run_id) == "running"
+  end
+
   test "End without Stop preserves its terminal, and forfeit releases the leftover claim with one administrative stop",
        ctx do
     run = writer_run(ctx, %{task_id: ctx.task})
@@ -615,6 +655,37 @@ defmodule SymmetryControl.ForfeitInstance0048cTest do
            )
   end
 
+  test "a stored pause target remains blocked after forfeit because Forfeit is not physical stop proof",
+       ctx do
+    run = writer_run(ctx, %{task_id: ctx.task})
+    launch_id = "launch-" <> run.run_id
+
+    Repo.update_all(
+      from(t in "tasks", where: t.id == type(^ctx.task, :binary_id)),
+      set: [
+        pausing_until_stop_of_run_id: Ecto.UUID.dump!(run.run_id),
+        pausing_until_stop_of_launch_id: launch_id
+      ]
+    )
+
+    assert :ok = Accounts.revoke_instance(ctx.instance.id, ctx.alice.id)
+
+    stored =
+      Repo.one!(
+        from(t in "tasks",
+          where: t.id == type(^ctx.task, :binary_id),
+          select: %{
+            pausing_until_stop_of_run_id: t.pausing_until_stop_of_run_id,
+            pausing_until_stop_of_launch_id: t.pausing_until_stop_of_launch_id
+          }
+        )
+      )
+
+    task = %{stored | pausing_until_stop_of_run_id: Ecto.UUID.load!(stored.pausing_until_stop_of_run_id)}
+    assert RunStops.pause_blocked?(task)
+    refute Repo.exists?(from(s in "run_stops", where: s.run_id == type(^run.run_id, :binary_id)))
+  end
+
   defp writer_run(ctx, attrs) do
     defaults = %{
       task_id: ctx.task,
@@ -672,6 +743,10 @@ defmodule SymmetryControl.ForfeitInstance0048cTest do
         }
       )
     )
+  end
+
+  defp run_state(run_id) do
+    Repo.one!(from(r in "runs", where: r.id == type(^run_id, :binary_id), select: r.state))
   end
 
   defp request_state(request_id) do
