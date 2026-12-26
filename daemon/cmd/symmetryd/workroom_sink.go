@@ -202,6 +202,15 @@ func (s *workroomTimelineSink) OwnsLiveRun(runID string) bool {
 	return ok && c != nil && !c.closed
 }
 
+// RunAborted reports whether an authoritative abort command was delivered to
+// the run's live control consumer (pause or switch stop) before it exited.
+func (s *workroomTimelineSink) RunAborted(runID string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	c, ok := s.consumers[runID]
+	return ok && c != nil && c.aborted
+}
+
 func (s *workroomTimelineSink) TurnStarted(_ context.Context, runID, turnID string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -330,6 +339,9 @@ func (s *workroomTimelineSink) DeliverCommand(ctx context.Context, cmd workroom.
 		if tree == nil {
 			return "", fmt.Errorf("run %s has no supervised process tree to abort", cmd.RunID)
 		}
+		s.mu.Lock()
+		consumer.aborted = true
+		s.mu.Unlock()
 		if err := tree.Stop(ctx, launchStopGrace); err != nil {
 			return "", fmt.Errorf("terminate supervised process tree for run %s: %w", cmd.RunID, err)
 		}

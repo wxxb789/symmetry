@@ -107,3 +107,43 @@ func TestUnboundInteractiveWriterAdmissionRefusedBeforeDaemonLockOrProcess(t *te
 		t.Fatalf("G-E2E: unbound writer refusal created daemon local locks: %+v", locks)
 	}
 }
+
+func TestWorkroomAdmitRejectsEmptyCommandBeforeAdmission(t *testing.T) {
+	const (
+		workroomID   = "0193ad10-0000-7000-8000-0000000000e9"
+		instanceID   = "0193ad10-0000-7000-8000-0000000000ea"
+		instanceCred = "sym_inst_no_argv_0048a_test_token_0001"
+	)
+	admitHits := 0
+	controlSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		admitHits++
+		http.Error(w, "must not admit without a command", http.StatusInternalServerError)
+	}))
+	defer controlSrv.Close()
+
+	store, err := state.Open(filepath.Join(t.TempDir(), "state.db"))
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	client, err := control.New(controlSrv.URL)
+	if err != nil {
+		_ = store.Close()
+		t.Fatalf("new control client: %v", err)
+	}
+	rt := &daemonRuntime{
+		client:     client,
+		store:      store,
+		enrollment: &state.Enrollment{InstanceID: instanceID, ControlURL: controlSrv.URL},
+		token:      instanceCred,
+	}
+	rt.refs.Store(1)
+	defer func() { _ = rt.close() }()
+
+	err = runWorkroomAdmit(withRuntime(context.Background(), rt), []string{"--workroom", workroomID}, io.Discard)
+	if err == nil {
+		t.Fatal("workroom admit without an agent command must fail before admission")
+	}
+	if admitHits != 0 {
+		t.Fatalf("empty-argv admit made %d Control admission request(s)", admitHits)
+	}
+}

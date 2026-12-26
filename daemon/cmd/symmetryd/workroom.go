@@ -56,6 +56,7 @@ type liveControlConsumer struct {
 	ch               chan workroom.Command
 	done             chan struct{}
 	closed           bool
+	aborted          bool
 	steerDeliver     func(ctx context.Context, cmd workroom.Command) error
 	pendingApprovals map[string]chan string // approval_request_id -> response channel (P1-08)
 	approvalAcks     map[string]chan error  // approval_request_id -> native delivery ack
@@ -139,6 +140,10 @@ func runWorkroomAdmit(ctx context.Context, args []string, stdout io.Writer) erro
 	if strings.TrimSpace(*workroomID) == "" {
 		return errors.New("workroom admit requires --workroom")
 	}
+	argv := flags.Args()
+	if len(argv) == 0 {
+		return errors.New("workroom admit requires an agent command")
+	}
 
 	rt, err := openRuntimeAt(ctx, *statePath)
 	if err != nil {
@@ -156,14 +161,6 @@ func runWorkroomAdmit(ctx context.Context, args []string, stdout io.Writer) erro
 	})
 	if err != nil {
 		return err
-	}
-
-	argv := flags.Args()
-	if len(argv) == 0 {
-		if endErr := settleUnstartedAdmittedRun(ctx, rt, admitted); endErr != nil {
-			return endErr
-		}
-		return writeJSON(stdout, admitted)
 	}
 
 	// P1-01 & P1-08: Wire a REAL live relay sink & consumer directly into admit (NEVER pass nil!).
@@ -570,6 +567,7 @@ func executeAdmittedTurn(
 			return nil
 		},
 	})
+	aborted := sink.RunAborted(admitted.RunID)
 	sink.UnregisterSessionControl(admitted.RunID)
 	closeStdinPipe()
 	outcome.ProcessExitErr = runOutcome.ExitErr
@@ -674,7 +672,9 @@ func executeAdmittedTurn(
 		bridge.MarkStreamFailed()
 	}
 	terminalState := "succeeded"
-	if processFailed || bridge.IsStreamFailed() {
+	if aborted {
+		terminalState = "stopped"
+	} else if processFailed || bridge.IsStreamFailed() {
 		terminalState = "failed"
 	}
 

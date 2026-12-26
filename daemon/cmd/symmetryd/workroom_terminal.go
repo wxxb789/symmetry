@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net/http"
 	"strings"
 
 	"github.com/wxxb789/symmetry/daemon/internal/contracts/gen"
@@ -46,7 +45,7 @@ func submitInteractiveTerminal(
 		token = rt.token
 	}
 	if _, err := rt.client.SubmitTerminal(cleanupCtx, token, admitted.RunID, transitionID, payload); err != nil {
-		if isTerminalAlreadySettled(err) {
+		if replay.IsTerminalAlreadySettled(err) {
 			_ = rt.store.AckOutbox(cleanupCtx, outboxID)
 			return nil
 		}
@@ -79,13 +78,8 @@ func buildInteractiveTerminalPayload(
 	return scrubbed, nil
 }
 
-func isTerminalAlreadySettled(err error) bool {
-	var apiErr *control.APIError
-	return errors.As(err, &apiErr) && apiErr.Status == http.StatusConflict && apiErr.Code == "terminal_already_settled"
-}
-
 // settleUnstartedAdmittedRun ends an admitted interactive Run that never reached
-// StartTurn (for example, no agent argv or live relay startup failure).
+// StartTurn (for example, live relay startup failure).
 func settleUnstartedAdmittedRun(ctx context.Context, rt *daemonRuntime, admitted *control.AdmittedRun) error {
 	if admitted == nil || strings.TrimSpace(admitted.RunID) == "" {
 		return nil

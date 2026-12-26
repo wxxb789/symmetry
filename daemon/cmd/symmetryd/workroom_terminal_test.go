@@ -21,6 +21,7 @@ import (
 	"github.com/wxxb789/symmetry/daemon/internal/replay"
 	"github.com/wxxb789/symmetry/daemon/internal/secrets"
 	"github.com/wxxb789/symmetry/daemon/internal/state"
+	"github.com/wxxb789/symmetry/daemon/internal/workroom"
 	"github.com/wxxb789/symmetry/daemon/internal/worktreeid"
 )
 
@@ -528,5 +529,146 @@ func TestInteractiveEndStateFollowsOutcomeAndHeldOrSilentSettlement(t *testing.T
 				t.Fatalf("outbox after accepted End = %d items err=%v, want empty", len(items), err)
 			}
 		})
+	}
+}
+
+func TestInteractiveAbortSendsStoppedEnd(t *testing.T) {
+	ctx := context.Background()
+	repo := initWorkroomTestRepo(t)
+	id, err := worktreeid.Resolve(ctx, repo)
+	if err != nil {
+		t.Fatalf("resolve repo: %v", err)
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatalf("os.Executable: %v", err)
+	}
+	wrapper := writeTestCodexWrapper(t, exe)
+	marker := filepath.Join(t.TempDir(), "child-started")
+	t.Setenv("SYMMETRY_TEST_HELPER_MODE", "run_writer_a")
+	t.Setenv("SYMMETRY_DATA_DIR", t.TempDir())
+	t.Setenv("SYMMETRY_A_READY_FILE", marker)
+
+	const (
+		runID     = "0193ad42-0000-7000-8000-000000000001"
+		taskID    = "0193ad42-0000-7000-8000-000000000002"
+		roomID    = "0193ad42-0000-7000-8000-000000000003"
+		ctrlWT    = "0193ad42-0000-7000-8000-000000000004"
+		claimID   = "0193ad42-0000-7000-8000-000000000005"
+		instToken = "sym_inst_terminal_abort_token_123456"
+		runToken  = "sym_run_terminal_abort_token_123456"
+	)
+	seedJSON, seedSHA, seedPayload := terminalTestSeed()
+	capture := &terminalCaptureServer{
+		runID:      runID,
+		taskID:     taskID,
+		workroomID: roomID,
+		ctrlWT:     ctrlWT,
+		localWT:    id.WorktreeID,
+		seedJSON:   seedJSON,
+		seedSHA:    seedSHA,
+	}
+	srv := httptest.NewServer(http.HandlerFunc(capture.serveHTTP))
+	defer srv.Close()
+
+	rt := newTestRuntime(t, srv, instToken)
+	_ = saveTerminalTestEnrollment(t, ctx, rt.store, srv.URL, instToken)
+	admitted := newTerminalTestAdmitted(runID, roomID, taskID, ctrlWT, id.WorktreeID, claimID, runToken, seedJSON, seedSHA, seedPayload)
+	sink := newWorkroomTimelineSink(io.Discard)
+	done := make(chan error, 1)
+	go func() {
+		_, err := executeAdmittedTurn(ctx, rt, admitted, repo, "", "", "launch-abort", []string{wrapper}, sink, nil, io.Discard)
+		done <- err
+	}()
+
+	deadline := time.Now().Add(15 * time.Second)
+	for {
+		if _, statErr := os.Stat(marker); statErr == nil {
+			break
+		}
+		select {
+		case err := <-done:
+			t.Fatalf("turn exited before abort: %v", err)
+		default:
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("child never became ready")
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+
+	if _, err := sink.DeliverCommand(ctx, workroom.Command{Kind: "abort", RunID: runID}); err != nil {
+		t.Fatalf("deliver abort: %v", err)
+	}
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("aborted turn: %v", err)
+		}
+	case <-time.After(15 * time.Second):
+		t.Fatal("timed out waiting for aborted turn")
+	}
+
+	turns, publishes, _, ids, states, _, _, _, unexpected := capture.snapshot()
+	if len(unexpected) != 0 {
+		t.Fatalf("unexpected control requests: %v", unexpected)
+	}
+	if turns != 1 || publishes != 1 {
+		t.Fatalf("turns=%d publishes=%d, want 1/1", turns, publishes)
+	}
+	if len(ids) != 1 || len(states) != 1 || states[0] != "stopped" {
+		t.Fatalf("terminal = ids %v states %v, want one stopped transition", ids, states)
+	}
+	items, err := rt.store.PendingOutbox(ctx, 10)
+	if err != nil || len(items) != 0 {
+		t.Fatalf("outbox after aborted End = %d items err=%v, want empty", len(items), err)
+	}
+}
+
+func TestReplayPendingGddTerminalOutboxAcksAlreadySettled(t *testing.T) {
+	ctx := context.Background()
+	const (
+		runID        = "0193ad43-0000-7000-8000-000000000001"
+		transitionID = "end-already-settled"
+		token        = "sym_inst_replay_terminal_settled_token_123456"
+	)
+	var (
+		mu   sync.Mutex
+		hits int
+	)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !testIsTerminalPUT(r) {
+			http.NotFound(w, r)
+			return
+		}
+		mu.Lock()
+		hits++
+		mu.Unlock()
+		w.Header().Set("content-type", "application/json")
+		w.WriteHeader(http.StatusConflict)
+		_ = json.NewEncoder(w).Encode(map[string]string{"error": "terminal_already_settled"})
+	}))
+	defer srv.Close()
+
+	rt := newTestRuntime(t, srv, token)
+	_ = saveTerminalTestEnrollment(t, ctx, rt.store, srv.URL, token)
+	payload := []byte(`{"schema_version":"symmetry.v2.terminal_transition","claim_id":"0193ad43-0000-7000-8000-000000000002","generation":1,"runtime_epoch":0,"state":"failed","transition_id":"` + transitionID + `"}`)
+	if err := rt.store.EnqueueOutbox(ctx, "run_terminal:"+runID+":"+transitionID, replay.TerminalKind(runID, transitionID), payload); err != nil {
+		t.Fatalf("enqueue terminal outbox: %v", err)
+	}
+
+	drained, err := replayPendingGddTerminalOutbox(ctx, rt, 10)
+	if err != nil || drained != 1 {
+		t.Fatalf("replayPendingGddTerminalOutbox = %d, err=%v; want drained=1 err=nil", drained, err)
+	}
+	mu.Lock()
+	gotHits := hits
+	mu.Unlock()
+	if gotHits != 1 {
+		t.Fatalf("terminal hits = %d, want 1", gotHits)
+	}
+	items, err := rt.store.PendingOutbox(ctx, 10)
+	if err != nil || len(items) != 0 {
+		t.Fatalf("outbox after already-settled replay = %d items err=%v, want empty", len(items), err)
 	}
 }
