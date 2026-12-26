@@ -393,7 +393,7 @@ func pollAndExecuteGddStages(ctx context.Context, rt *daemonRuntime, deps automa
 	return executed, errors.Join(errs...)
 }
 
-func executeGddStageRequest(ctx context.Context, rt *daemonRuntime, deps automationDeps, sr control.PendingGddStageRequest) error {
+func executeGddStageRequest(ctx context.Context, rt *daemonRuntime, deps automationDeps, sr control.PendingGddStageRequest) (retErr error) {
 	launchID, receiptID := newLaunchIncarnationID(), newLaunchIncarnationID()
 	admittedRun, err := rt.client.AdmitWorkroomRequest(ctx, rt.token, sr.WorkroomID, control.AdmitRequest{
 		RequestID: sr.ExecutionRequestID,
@@ -403,15 +403,15 @@ func executeGddStageRequest(ctx context.Context, rt *daemonRuntime, deps automat
 	if err != nil {
 		return err
 	}
-	defer startLeaseRenewal(ctx, rt, admittedRun)()
+	renewal := startLeaseRenewal(ctx, rt, admittedRun)
+	defer func() { retErr = joinLeaseRenewal(renewal, retErr) }()
 	if admittedRun.LaunchID != "" {
 		launchID = admittedRun.LaunchID
 	}
 	if admittedRun.ReceiptID != "" {
 		receiptID = admittedRun.ReceiptID
 	}
-	// P1-01: For review/gates, run the stage and ensure any failed intent receipt is
-	// journaled+submitted BEFORE settling the run terminal state.
+	// Run the stage and submit any failed intent receipt before settling the run terminal state.
 
 	// P1-01: Execute stage commands and capture real OS process-tree stop-proof for writer
 	// stages through `supervise.Run` before settling/releasing!

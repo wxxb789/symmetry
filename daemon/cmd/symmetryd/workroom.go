@@ -209,6 +209,7 @@ func executeAdmittedTurn(
 	prelaunchTransitionID := "prelaunch-" + sha256Hex([]byte(admitted.RunID + "|" + turnID))[:32]
 	endTransitionID := "end-" + sha256Hex([]byte(admitted.RunID + "|" + turnID))[:32]
 	startedProcess := false
+	aborted := false
 	terminalAttempted := false
 	sendTerminal := func(transitionID, state string) error {
 		if terminalAttempted {
@@ -225,11 +226,18 @@ func executeAdmittedTurn(
 		if startedProcess {
 			transitionID = endTransitionID
 		}
-		if endErr := sendTerminal(transitionID, "failed"); endErr != nil {
-			retErr = errors.Join(retErr, fmt.Errorf("settle failed admitted turn: %w", endErr))
+		state := "failed"
+		if aborted || (sink != nil && sink.RunAborted(admitted.RunID)) {
+			state = "stopped"
+		}
+		if endErr := sendTerminal(transitionID, state); endErr != nil {
+			retErr = errors.Join(retErr, fmt.Errorf("settle admitted turn terminal: %w", endErr))
 		}
 	}()
-	defer startLeaseRenewal(ctx, rt, admitted)()
+	renewal := startLeaseRenewal(ctx, rt, admitted)
+	defer func() {
+		retErr = joinLeaseRenewal(renewal, retErr)
+	}()
 
 	identity, err := worktreeid.Resolve(ctx, worktreePath)
 	if err != nil {
@@ -568,7 +576,7 @@ func executeAdmittedTurn(
 			return nil
 		},
 	})
-	aborted := sink.RunAborted(admitted.RunID)
+	aborted = sink.RunAborted(admitted.RunID)
 	sink.UnregisterSessionControl(admitted.RunID)
 	closeStdinPipe()
 	outcome.ProcessExitErr = runOutcome.ExitErr

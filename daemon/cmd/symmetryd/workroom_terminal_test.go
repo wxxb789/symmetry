@@ -625,6 +625,124 @@ func TestInteractiveAbortSendsStoppedEnd(t *testing.T) {
 	}
 }
 
+// Goal 0048a carry-forward: an abort delivered while an untrusted child is still
+// in the prelaunch WaitSeedConsumed handshake must settle as `stopped`, not `failed`.
+func TestPrelaunchAbortDuringWaitSeedConsumedSendsStopped(t *testing.T) {
+	ctx := context.Background()
+	repo := initWorkroomTestRepo(t)
+	id, err := worktreeid.Resolve(ctx, repo)
+	if err != nil {
+		t.Fatalf("resolve repo: %v", err)
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatalf("os.Executable: %v", err)
+	}
+	marker := filepath.Join(t.TempDir(), "child-started")
+	t.Setenv("SYMMETRY_TEST_HELPER_MODE", "ignore_seed_sleep")
+	t.Setenv("SYMMETRY_CHILD_STARTED_FILE", marker)
+	t.Setenv("SYMMETRY_DATA_DIR", t.TempDir())
+
+	const (
+		runID     = "0193ad44-0000-7000-8000-000000000001"
+		taskID    = "0193ad44-0000-7000-8000-000000000002"
+		roomID    = "0193ad44-0000-7000-8000-000000000003"
+		ctrlWT    = "0193ad44-0000-7000-8000-000000000004"
+		claimID   = "0193ad44-0000-7000-8000-000000000005"
+		instToken = "sym_inst_terminal_prelaunch_abort_123456"
+		runToken  = "sym_run_terminal_prelaunch_abort_123456"
+	)
+	seedJSON, seedSHA, seedPayload := terminalTestSeed()
+	capture := &terminalCaptureServer{
+		runID:      runID,
+		taskID:     taskID,
+		workroomID: roomID,
+		ctrlWT:     ctrlWT,
+		localWT:    id.WorktreeID,
+		seedJSON:   seedJSON,
+		seedSHA:    seedSHA,
+	}
+	srv := httptest.NewServer(http.HandlerFunc(capture.serveHTTP))
+	defer srv.Close()
+
+	rt := newTestRuntime(t, srv, instToken)
+	_ = saveTerminalTestEnrollment(t, ctx, rt.store, srv.URL, instToken)
+	admitted := newTerminalTestAdmitted(runID, roomID, taskID, ctrlWT, id.WorktreeID, claimID, runToken, seedJSON, seedSHA, seedPayload)
+	sink := newWorkroomTimelineSink(io.Discard)
+	type turnResult struct {
+		outcome turnExecutionOutcome
+		err     error
+	}
+	done := make(chan turnResult, 1)
+	go func() {
+		outcome, err := executeAdmittedTurn(
+			ctx, rt, admitted, repo, "", "", "launch-prelaunch-abort",
+			[]string{exe, "-test.run=^TestWorkroomHelperProcess$"}, sink, nil, io.Discard,
+		)
+		done <- turnResult{outcome: outcome, err: err}
+	}()
+
+	deadline := time.Now().Add(15 * time.Second)
+	for {
+		if _, statErr := os.Stat(marker); statErr == nil {
+			break
+		}
+		select {
+		case result := <-done:
+			t.Fatalf("turn exited before child start: %v", result.err)
+		default:
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("untrusted child never started")
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+
+	var abortErr error
+	for {
+		_, abortErr = sink.DeliverCommand(ctx, workroom.Command{
+			ID: "0193ad44-0000-7000-8000-000000000006", RunID: runID, CommandSeq: 1, Kind: "abort",
+		})
+		if abortErr == nil {
+			break
+		}
+		select {
+		case result := <-done:
+			t.Fatalf("turn exited before abort delivery: %v", result.err)
+		default:
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("could not deliver abort to live prelaunch consumer: %v", abortErr)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	var result turnResult
+	select {
+	case result = <-done:
+	case <-time.After(30 * time.Second):
+		t.Fatal("timed out waiting for aborted prelaunch turn to settle")
+	}
+	if result.err == nil {
+		t.Fatal("expected prelaunch WaitSeedConsumed error after abort")
+	}
+
+	turns, publishes, _, ids, states, _, _, _, unexpected := capture.snapshot()
+	if len(unexpected) != 0 {
+		t.Fatalf("unexpected control requests: %v", unexpected)
+	}
+	if turns != 1 || publishes != 0 {
+		t.Fatalf("turns=%d publishes=%d, want 1/0", turns, publishes)
+	}
+	wantID := "end-" + sha256Hex([]byte(runID + "|" + result.outcome.TurnID))[:32]
+	if len(ids) != 1 || len(states) != 1 || ids[0] != wantID || states[0] != "stopped" {
+		t.Fatalf("terminal = ids %v states %v, want one stopped %s", ids, states, wantID)
+	}
+	if items, outboxErr := rt.store.PendingOutbox(ctx, 10); outboxErr != nil || len(items) != 0 {
+		t.Fatalf("outbox after prelaunch abort = %d items err=%v, want empty", len(items), outboxErr)
+	}
+}
+
 func TestReplayPendingGddTerminalOutboxAcksAlreadySettled(t *testing.T) {
 	ctx := context.Background()
 	const (

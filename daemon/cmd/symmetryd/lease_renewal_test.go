@@ -1,10 +1,12 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"io"
+	"log"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -478,8 +480,8 @@ func TestStartLeaseRenewalRetriesTransientAndStopsOnLeaseError(t *testing.T) {
 
 	rt := newTestRuntime(t, server, "sym_instance_token_renew_errors_1234567890")
 	admitted.LeaseExpiresAt = time.Now().UTC().Add(900 * time.Millisecond).Format(time.RFC3339Nano)
-	stop := startLeaseRenewal(context.Background(), rt, admitted)
-	defer stop()
+	handle := startLeaseRenewal(context.Background(), rt, admitted)
+	defer func() { _ = handle.Stop() }()
 
 	deadline := time.Now().Add(6 * time.Second)
 	for time.Now().Before(deadline) {
@@ -498,6 +500,102 @@ func TestStartLeaseRenewalRetriesTransientAndStopsOnLeaseError(t *testing.T) {
 	mu.Unlock()
 	if total != 2 {
 		t.Fatalf("renew calls = %d, want transient retry then stop on lease_expired", total)
+	}
+	if stopErr := handle.Stop(); stopErr == nil || !strings.Contains(stopErr.Error(), "lease_expired") {
+		t.Fatalf("Stop error = %v, want surfaced lease_expired rejection", stopErr)
+	}
+}
+
+func TestLeaseRenewalWaitCapsRetryBackoffNearDeadline(t *testing.T) {
+	remaining := 900 * time.Millisecond
+	interval := remaining / leaseRenewalDenominator
+	for attempt := 1; attempt <= 5; attempt++ {
+		if got := leaseRenewalWait(attempt, remaining); got != interval {
+			t.Fatalf("leaseRenewalWait(%d, %s) = %s, want capped interval %s", attempt, remaining, got, interval)
+		}
+	}
+
+	first := leaseRenewalWait(1, 30*time.Second)
+	if first < leaseRetryMinDelay || first > leaseRetryMinDelay+leaseRetryMinDelay/4 {
+		t.Fatalf("far-deadline first retry wait = %s, want backoff in [1s, 1.25s]", first)
+	}
+}
+
+func TestStartLeaseRenewalLogsAndSurfacesFatalError(t *testing.T) {
+	admitted := &control.AdmittedRun{
+		RunID:          "0193ad10-0000-7000-8000-0000000049b1",
+		RunToken:       "sym_run_tok000000000000000000000000000",
+		ClaimID:        "0193ad10-0000-7000-8000-0000000049b2",
+		Generation:     1,
+		LeaseExpiresAt: time.Now().UTC().Add(2 * time.Second).Format(time.RFC3339Nano),
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("content-type", "application/json")
+		w.WriteHeader(http.StatusConflict)
+		_ = json.NewEncoder(w).Encode(map[string]any{"error": "lease_expired", "retry": "after_refresh"})
+	}))
+	defer server.Close()
+
+	var logs bytes.Buffer
+	previous := log.Writer()
+	log.SetOutput(&logs)
+	defer log.SetOutput(previous)
+
+	rt := newTestRuntime(t, server, "sym_instance_token_renew_surface_1234567890")
+	handle := startLeaseRenewal(context.Background(), rt, admitted)
+
+	var surfaced error
+	select {
+	case surfaced = <-handle.Failures():
+	case <-time.After(6 * time.Second):
+		t.Fatal("timed out waiting for renewal failure signal")
+	}
+	if surfaced == nil || !strings.Contains(surfaced.Error(), "lease_expired") {
+		t.Fatalf("failure channel = %v, want lease_expired rejection", surfaced)
+	}
+	if stopErr := handle.Stop(); stopErr == nil || stopErr.Error() != surfaced.Error() {
+		t.Fatalf("Stop error = %v, want same surfaced error %v", stopErr, surfaced)
+	}
+	logged := logs.String()
+	if !strings.Contains(logged, "lease renewal") || !strings.Contains(logged, admitted.RunID) || !strings.Contains(logged, "lease_expired") {
+		t.Fatalf("renewal exit log = %q, want run id and surfaced error", logged)
+	}
+}
+
+func TestStartLeaseRenewalSurfacesDeadlineExit(t *testing.T) {
+	admitted := &control.AdmittedRun{
+		RunID:          "0193ad10-0000-7000-8000-0000000049c1",
+		RunToken:       "sym_run_tok000000000000000000000000000",
+		ClaimID:        "0193ad10-0000-7000-8000-0000000049c2",
+		Generation:     1,
+		LeaseExpiresAt: time.Now().UTC().Add(-(leaseClockSkewAllowance + time.Second)).Format(time.RFC3339Nano),
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Errorf("unexpected Renew request after lease deadline: %s", r.URL.Path)
+		http.NotFound(w, r)
+	}))
+	defer server.Close()
+
+	var logs bytes.Buffer
+	previous := log.Writer()
+	log.SetOutput(&logs)
+	defer log.SetOutput(previous)
+
+	rt := newTestRuntime(t, server, "sym_instance_token_renew_deadline_1234567890")
+	handle := startLeaseRenewal(context.Background(), rt, admitted)
+	select {
+	case err := <-handle.Failures():
+		if err == nil || !strings.Contains(err.Error(), "deadline passed") {
+			t.Fatalf("failure channel = %v, want deadline exit error", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for deadline exit failure")
+	}
+	if stopErr := handle.Stop(); stopErr == nil || !strings.Contains(stopErr.Error(), "deadline passed") {
+		t.Fatalf("Stop error = %v, want deadline exit error", stopErr)
+	}
+	if logged := logs.String(); !strings.Contains(logged, "deadline passed") || !strings.Contains(logged, admitted.RunID) {
+		t.Fatalf("deadline exit log = %q, want run id and deadline error", logged)
 	}
 }
 
