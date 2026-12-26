@@ -54,10 +54,10 @@
     "replay": "unverified"
   },
   "end-interactive-and-switch-source": {
-    "surface": "planned",
+    "surface": "control",
     "operation": "—",
     "key": "run_id,transition_id",
-    "replay": "unverified"
+    "replay": "canonical-body"
   },
   "expire-run": {
     "surface": "planned",
@@ -132,10 +132,10 @@
     "replay": "socket-watermark"
   },
   "settle-execution-request": {
-    "surface": "planned",
+    "surface": "control",
     "operation": "—",
     "key": "run_id",
-    "replay": "unverified"
+    "replay": "canonical-body"
   },
   "register-worktree": {
     "surface": "daemon",

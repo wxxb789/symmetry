@@ -652,7 +652,17 @@ defmodule SymmetryControl.Workrooms.InvariantsPropertyTest do
 
     refute wake_request?(world.room, "pi")
     assert current_owner(world) == nil
-    bump(%{model | owner: nil, switch_state: "stop_proven"})
+    # The accepted switch Stop ends the source Run and clears its active turn.
+    bump(%{
+      model
+      | owner: nil,
+        switch_state: "stop_proven",
+        active_turn: nil,
+        command_id: nil,
+        command_covered: nil,
+        command_status: :none,
+        pending_approval_id: nil
+    })
   end
 
   defp apply_operation(:switch_complete, model, world) do

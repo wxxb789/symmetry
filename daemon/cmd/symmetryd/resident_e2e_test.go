@@ -202,6 +202,8 @@ func (c *e2eControl) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		}})
 	case r.Method == http.MethodPost && len(segments) == 4 && segments[3] == "ingest":
 		c.ackIngest(w, r)
+	case testIsTerminalPUT(r):
+		serveTestTerminalReceipt(w, r, nil)
 	default:
 		http.Error(w, `{"error":"unexpected path "+r.URL.Path+"}`, http.StatusNotFound)
 	}

@@ -306,6 +306,8 @@ func TestSingleStartTurnQuarantineRejectsBeforeChildLaunch(t *testing.T) {
 					"lock_version":      1,
 					"outcome":           "updated",
 				})
+			case testIsTerminalPUT(r):
+				serveTestTerminalReceipt(w, r, body)
 			default:
 				http.NotFound(w, r)
 			}

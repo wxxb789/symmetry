@@ -17,6 +17,7 @@ defmodule SymmetryControl.Workrooms.Switches do
   alias SymmetryControl.Execution.Fence
   alias SymmetryControl.Params
   alias SymmetryControl.Repo
+  alias SymmetryControl.Runs
   alias SymmetryControl.UUID
   alias SymmetryControl.Workrooms.Admission
   alias SymmetryControl.Workrooms.Approvals
@@ -160,6 +161,7 @@ defmodule SymmetryControl.Workrooms.Switches do
         ])
 
         WriterLock.fence_for_switch!(claim, switch_id, run.id)
+        Runs.update!(run.id, state: "stopping")
 
         abort =
           Command.insert_run_command!(run.id, "abort", payload: %{"reason" => "agent_switch", "switch_id" => switch_id})
@@ -571,6 +573,8 @@ defmodule SymmetryControl.Workrooms.Switches do
                CanonicalJson.sha256(locked.stop_proof) != CanonicalJson.sha256(stop_proof),
              do: Repo.rollback(:stop_proof_mismatch)
 
+          if is_nil(locked.terminal_transition_id), do: Repo.rollback(:stop_not_proven)
+
           claim = WriterLock.lock!(ctx.task.host_instance_id, ctx.task.worktree_id)
           if is_nil(claim), do: Repo.rollback(:worktree_claim_not_found)
           if not is_nil(claim.owner_run_id), do: Repo.rollback(:replacement_owner_present)
@@ -833,7 +837,8 @@ defmodule SymmetryControl.Workrooms.Switches do
         fidelity: h.fidelity,
         completion_body_sha256: h.completion_body_sha256,
         completion_error: h.completion_error,
-        instance_id: r.instance_id
+        instance_id: r.instance_id,
+        terminal_transition_id: r.terminal_transition_id
       },
       lock: "FOR UPDATE"
     )
