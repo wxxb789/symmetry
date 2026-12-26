@@ -1,6 +1,7 @@
+import type { JSX } from "@solidjs/web";
 import { createRouter, memoryHistory } from "@solidjs/router";
 import { cleanup, render } from "@solidjs/testing-library";
-import { createSignal, flush } from "solid-js";
+import { createSignal, flush, onSettled, Show } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { userEvent } from "vitest/browser";
 import "../styles/app.css";
@@ -9,6 +10,7 @@ import { createWorkroomView } from "../lib/workroom-store.ts";
 import type { JoinSnapshot } from "../lib/wire-schemas.ts";
 import type { OwnedInstanceSummary } from "../lib/portal-schemas.ts";
 import { AppShell } from "../shell/app-shell.tsx";
+import { BindWorktreeDialog } from "./dialogs.tsx";
 import { FIXTURE_WORKROOM } from "./fixture-data.ts";
 import { FIXTURE_USER } from "./fixture-workroom.tsx";
 import type { WorkroomSource } from "./source.ts";
@@ -165,6 +167,28 @@ function renderBoundWorkroom(options: { readonly driverId?: string; readonly onB
   render(() => <Router>{(routed) => routed.children}</Router>);
 }
 
+function RetryHarness(props: { readonly onBound: () => void; readonly onReady: (advance: () => void) => void }): JSX.Element {
+  const [revision, setRevision] = createSignal(4);
+  const [bound, setBound] = createSignal(false);
+  onSettled(() => {
+    props.onReady(() => setRevision(5));
+  });
+  return (
+    <Show when={!bound()}>
+      <BindWorktreeDialog
+        taskId={TASK}
+        driverRevision={revision()}
+        isDriver={true}
+        ownedInstances={OWNED_INSTANCES}
+        onBound={() => {
+          setBound(true);
+          props.onBound();
+        }}
+      />
+    </Show>
+  );
+}
+
 afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
@@ -258,7 +282,11 @@ describe("0047b BindWorktree UI", () => {
   });
 
   it("retries an unknown Bind outcome with the original payload and command id", async () => {
-    const onBound = vi.fn();
+    let bound = false;
+    const onBound = vi.fn(() => {
+      bound = true;
+    });
+    let advanceRevision: (() => void) | undefined;
     const calls: { readonly url: string; readonly method: string | undefined; readonly body: Record<string, unknown> }[] = [];
     let attempt = 0;
     vi.spyOn(globalThis, "fetch").mockImplementation((input, init) => {
@@ -277,8 +305,14 @@ describe("0047b BindWorktree UI", () => {
         }),
       );
     });
-    renderBoundWorkroom({ onBound });
-    await settle();
+    render(() => (
+      <RetryHarness
+        onBound={onBound}
+        onReady={(advance) => {
+          advanceRevision = advance;
+        }}
+      />
+    ));
 
     const trigger = requireElement(
       [...document.querySelectorAll<HTMLButtonElement>("button")].find((button) => button.textContent.trim() === "Bind Worktree"),
@@ -303,12 +337,16 @@ describe("0047b BindWorktree UI", () => {
     await userEvent.click(submit());
     await until(() => document.body.textContent.includes("Control is unreachable."));
     expect(calls).toHaveLength(1);
+    requireElement(advanceRevision, "revision setter")();
+    await settle();
+    expect(document.body.textContent).toContain("Driver rev: 5");
 
     await userEvent.click(submit());
-    await until(() => calls.length === 2 && document.body.textContent.includes("/srv/b"));
+    await until(() => calls.length === 2 && bound);
     const firstCall = requireElement(calls[0], "first fetch call");
     const secondCall = requireElement(calls[1], "retry fetch call");
     expect(secondCall.body).toEqual(firstCall.body);
+    expect(secondCall.body.expected_driver_revision).toBe(4);
     expect(secondCall.body.client_command_id).toMatch(
       /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/,
     );
