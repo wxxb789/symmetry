@@ -57,6 +57,17 @@ jobs:
           key: control-${{ runner.os }}-${{ hashFiles('control/mix.lock') }}
 
       - run: bun run .harness/check.ts --group control
+        env:
+          SYMMETRY_CONTROL_TEST_LOG: ${{ runner.temp }}/control-mix-test.log
+
+      - name: Upload ExUnit stdout
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: control-exunit-stdout
+          path: ${{ runner.temp }}/control-mix-test.log
+          if-no-files-found: ignore
+          retention-days: 7
 
   daemon:
     name: daemon (Go)

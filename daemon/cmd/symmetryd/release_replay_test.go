@@ -246,9 +246,8 @@ func TestHeartbeatReplayDoesNotStarveLaterReceiptWhenHeadStallsPastTimeout(t *te
 
 		assertHeartbeatReplay(t, ctx, rt, &calls, []string{runStallA, runFastB}, []string{runStallA})
 
-		// With a batch budget of one per-receipt timeout, C must run before A.
-		// C succeeds immediately, so the remaining budget can still be used for A.
-		heartbeatReleaseReplayBudget = worktreeReleasePerReceiptTimeout
+		// If A ran first again, it would leave less than a full attempt for C.
+		heartbeatReleaseReplayBudget = 120 * time.Millisecond
 		seedHeartbeatRelease(t, ctx, rt, wtFastC, runFastC, now.Add(2*time.Second))
 		assertHeartbeatReplay(t, ctx, rt, &calls, []string{runFastC, runStallA}, []string{runStallA})
 	})
