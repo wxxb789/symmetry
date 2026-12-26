@@ -64,8 +64,12 @@ func (s *sinkRecorder) joined() string {
 
 func newTestRuntime(t *testing.T, server *httptest.Server, token string) *daemonRuntime {
 	t.Helper()
+	return newTestRuntimeWithHTTPClient(t, server.URL, token, nil)
+}
 
-	client, err := control.New(server.URL)
+func newTestRuntimeWithHTTPClient(t *testing.T, baseURL, token string, httpClient *http.Client) *daemonRuntime {
+	t.Helper()
+	client, err := control.NewWithHTTPClient(baseURL, httpClient)
 	if err != nil {
 		t.Fatalf("control client: %v", err)
 	}
@@ -95,7 +99,7 @@ func newTestRuntime(t *testing.T, server *httptest.Server, token string) *daemon
 		store:  store,
 		enrollment: &state.Enrollment{
 			InstanceID:   testInstanceID,
-			ControlURL:   server.URL,
+			ControlURL:   baseURL,
 			InstanceKind: "member",
 		},
 		token:    token,

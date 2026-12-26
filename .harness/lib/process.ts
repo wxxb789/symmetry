@@ -30,7 +30,7 @@ export class ProcessFailure extends Error {
   readonly result: ProcessResult;
   constructor(result: ProcessResult, label = "") {
     const cmd = [result.command, ...result.args].join(" ");
-    const out = tail(result.stderr.trim() || result.stdout.trim(), 4000);
+    const out = [tail(result.stdout.trim(), 4000), tail(result.stderr.trim(), 4000)].filter(Boolean).join("\n");
     super(`${label ? `${label}: ` : ""}${cmd} exited ${result.code}${result.signal ? ` (signal ${result.signal})` : ""}${out ? `\n${out}` : ""}`);
     this.name = "ProcessFailure";
     this.result = result;

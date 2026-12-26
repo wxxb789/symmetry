@@ -8,6 +8,7 @@ import { fileURLToPath } from "node:url";
 import { afterEach, test } from "bun:test";
 import { GROUPS, parseArgs } from "../check.ts";
 import { dockerProblem } from "../lib/docker.ts";
+import controlChecks from "../checks/control.ts";
 import daemonChecks from "../checks/daemon.ts";
 import hygieneChecks from "../checks/hygiene.ts";
 import { fetchWithTimeout, runSmokeRelease } from "../checks/smoke-release.ts";
@@ -143,6 +144,29 @@ test("the Windows process-tree witness reports BOUNDARY off Windows", async () =
   const outcome = await check.run(makeContext(ROOT, { platform: "linux" }));
   assert.equal(outcome.status, "BOUNDARY");
   assert.match(outcome.detail ?? "", /Windows/);
+});
+
+test("a failed Control test reports its seed, stdout failure, and stderr warning", async () => {
+  const check = controlChecks.find((entry) => entry.id === "control.test");
+  assert.ok(check);
+  const context: HarnessContext = {
+    ...makeContext(ROOT),
+    run: async (command, args = []) => {
+      const result = await runProcess(process.execPath, ["--eval", `
+        console.error("warning: a test helper module is deprecated");
+        for (let i = 0; i < 24; i++) console.log("progress " + i);
+        console.log("1) test shared database state (ExampleTest)");
+        process.exit(2);
+      `]);
+      return { ...result, command, args: [...args] };
+    },
+  };
+  const result = await executeChecks([check], context);
+  const human = renderHuman(result);
+  assert.equal(result.ok, false);
+  assert.match(human, /mix test --seed [1-9]\d{0,5} exited 2/);
+  assert.match(human, /1\) test shared database state \(ExampleTest\)/);
+  assert.match(human, /warning: a test helper module is deprecated/);
 });
 
 test("optional checks may skip with a partial gate, but an optional failure still fails", async () => {
