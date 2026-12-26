@@ -143,7 +143,7 @@ Target:  reserve locally ─Admit + claim─> occupied ─one authenticated Stop
 | reserve-before-admit | planned | — | worktree_id,claim_id | unverified | `0049b`: reserve locally before writer Admit on every path. No writer occupancy can be acquired through a second launch under the same Run. |
 | wait-stopped-cutover | planned | — | run_id | unverified | `0049b` + `0040`: four-field `StopProof` represents real `WaitStopped` only. At most one stop fact per Run. |
 | no-launch-stop | planned | — | run_id | unverified | e5080, `0049b` + `0040`: separate fenced transition for verified never-started attempts; original or recovery stop authority even after End or grace, exact replay, no reopened Run, no successor release, cannot satisfy I4. |
-| reconcile-historical-stops | control | — | run_id,launch_id,receipt_id,source | exact-evidence | `0044` retains complete Control-authenticated historical proofs in an append-only set without selecting a winner. Exact release can match any retained variant; a switch-stop receipt must match its own acceptance. Neither replay mutates claims or handoffs. `0049c` separately retires pre-cutover no-evidence history without manufacturing proof. |
+| reconcile-historical-stops | control | — | run_id,launch_id,receipt_id,source | exact-evidence | `0044` retains complete Control-authenticated historical proofs in an append-only set without selecting a winner. Exact release replay can match any retained variant without changing a claim; a Run that still owns or fences the claim uses its current fence to release. A switch-stop ACK requires its own recorded full body or digest, never proof and fidelity alone. `0049c` separately retires pre-cutover no-evidence history without manufacturing proof. |
 
 ### 3.4 Agent Switch
 

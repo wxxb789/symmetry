@@ -421,7 +421,11 @@ defmodule SymmetryControl.Worktrees.WriterLock do
             is_nil(claim) ->
               Repo.rollback(:worktree_claim_not_owned)
 
-            RunStops.replay!(worktree_bin, evidence) ->
+            RunStops.replay!(
+              worktree_bin,
+              evidence,
+              claim.owner_run_id != run.id and claim.fenced_until_stop_of_run_id != run.id
+            ) ->
               %{released: true, replayed: true, run_id: run.id, lock_version: claim.lock_version}
 
             is_nil(claim.owner_run_id) and is_nil(claim.fenced_until_stop_of_run_id) ->

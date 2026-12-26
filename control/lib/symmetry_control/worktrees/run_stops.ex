@@ -34,8 +34,8 @@ defmodule SymmetryControl.Worktrees.RunStops do
     }
   end
 
-  @doc "Matches a release against the current fact or any retained historical variant under the caller's locks."
-  def replay!(worktree_id, evidence) do
+  @doc "Checks the immutable fact and, if this is not a live ownership decision, retained historical variants."
+  def replay!(worktree_id, evidence, historical?) do
     %{"run_id" => run_id, "launch_id" => launch_id, "fence" => %{"receipt_id" => receipt_id}} = evidence
     digest = CanonicalJson.sha256(evidence)
     current = current_replay(worktree_id, run_id, launch_id, digest)
@@ -43,22 +43,7 @@ defmodule SymmetryControl.Worktrees.RunStops do
     if current do
       true
     else
-      historical =
-        Repo.one(
-          from(s in "run_stops_legacy",
-            where: s.run_id == type(^run_id, :binary_id) and s.launch_id == ^launch_id,
-            select:
-              fragment(
-                "bool_or(? = ? AND ? = ? AND ? = ?)",
-                s.worktree_id,
-                type(^worktree_id, :binary_id),
-                s.receipt_id,
-                ^receipt_id,
-                s.release_digest,
-                type(^digest, :binary)
-              )
-          )
-        )
+      historical = if historical?, do: historical_release_replay(worktree_id, run_id, launch_id, receipt_id, digest)
 
       case {current, historical} do
         {_, true} -> true
@@ -66,6 +51,24 @@ defmodule SymmetryControl.Worktrees.RunStops do
         _ -> Repo.rollback(:idempotency_conflict)
       end
     end
+  end
+
+  defp historical_release_replay(worktree_id, run_id, launch_id, receipt_id, digest) do
+    Repo.one(
+      from(s in "run_stops_legacy",
+        where: s.run_id == type(^run_id, :binary_id) and s.launch_id == ^launch_id,
+        select:
+          fragment(
+            "bool_or(? = ? AND ? = ? AND ? = ?)",
+            s.worktree_id,
+            type(^worktree_id, :binary_id),
+            s.receipt_id,
+            ^receipt_id,
+            s.release_digest,
+            type(^digest, :binary)
+          )
+      )
+    )
   end
 
   @doc "Matches the exact historical switch-stop receipt, not a release or another switch's proof."

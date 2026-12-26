@@ -18,6 +18,9 @@ stores complete authenticated evidence as an append-only `run_stops_legacy` set 
 `(run_id, launch_id, receipt_id, source)`, with the original proof. Exact authenticated replay
 matches any member; never select a winner, reconstruct missing authority, or infer evidence from
 daemon journals. Current stop facts and barriers retain their behavior until D1/D4 cutover.
+Historical release replay does not replace a first release while that Run still owns or fences
+the claim. A settled handoff (including a superseded handoff with an accepted proof) can support
+release replay, but a switch-stop ACK requires its own exact recorded full body or digest.
 The [0049c](0049c-derived-pause-and-drain.md) cutover records `legacy_retired` for pre-cutover
 writers without *any* retained evidence, separately from this set. It is not replay evidence
 and must not satisfy a legacy physical stop guard.
@@ -39,6 +42,8 @@ remain on the existing wire until `0049b`.
    Each exact authenticated receipt replays, including the release projection of a switch stop;
    altered proof, fence, switch body or owning instance is rejected. Claim, handoff and stop
    facts are unchanged across all replays/rejections, including under a live successor.
+   An old receipt for a Run that still owns the claim cannot release it; the exact current
+   receipt still performs the first release even when the historical launch collides.
 3. PostgreSQL catalog assertions verify the upgraded schema has neither
    `worktree_claims.last_stop_proof` nor `agent_switch_handoffs.stop_receipt_sha256`.
    `git grep -n -e last_stop_proof -e stop_receipt_sha256 -e verified_handoff_release -e clear_pausing_tasks -- control/lib`

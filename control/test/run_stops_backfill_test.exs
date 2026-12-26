@@ -54,6 +54,7 @@ defmodule SymmetryControl.RunStopsBackfillTest do
     historical = run(instance, user, room)
     direct = stop(historical)
     switch = put_in(direct, ["stop_proof", "os_mechanism"], "windows_job_object")
+    live = stop(historical, %{receipt_id: "live-receipt"})
 
     other_receipt =
       stop(historical, %{
@@ -62,21 +63,22 @@ defmodule SymmetryControl.RunStopsBackfillTest do
       })
 
     earlier_launch = stop(historical, %{launch_id: "earlier-launch", receipt_id: "earlier-receipt"})
-    overwritten = stop(run(instance, user, room))
+    missing = stop(run(instance, user, room))
     backed = stop(run(instance, user, room))
     bare = stop(run(instance, user, room))
     mismatched = stop(run(instance, user, room))
     successor = run(instance, user, room)
 
-    insert_claim(instance.id, worktree, direct, successor)
+    insert_claim(instance.id, worktree, direct, live)
     insert_claim(instance.id, backed_worktree, backed["stop_proof"])
     insert_claim(instance.id, bare_worktree, bare["stop_proof"])
     switch_body = insert_handoff(task, worktree, switch, :with_digest)
     duplicate_body = insert_handoff(task, worktree, switch, :body_only)
     other_receipt_body = insert_handoff(task, worktree, other_receipt, :digest_only)
+    proof_only_body = insert_handoff(task, worktree, other_receipt, :proof_only)
     earlier_body = insert_handoff(task, worktree, earlier_launch, :with_digest)
     backed_body = insert_handoff(task, backed_worktree, backed, :with_digest)
-    insert_handoff(task, bare_worktree, mismatched, :wrong_fence)
+    mismatched_body = insert_handoff(task, bare_worktree, mismatched, :wrong_fence)
 
     migrations = Ecto.Migrator.migrations_path(Repo)
     assert [@m4] = Ecto.Migrator.run(UpgradeRepo, migrations, :up, to: @m4, log: false)
@@ -108,6 +110,7 @@ defmodule SymmetryControl.RunStopsBackfillTest do
             {switch, switch_body},
             {switch, duplicate_body},
             {other_receipt, other_receipt_body},
+            {other_receipt, proof_only_body},
             {earlier_launch, earlier_body},
             {backed, backed_body}
           ],
@@ -115,9 +118,19 @@ defmodule SymmetryControl.RunStopsBackfillTest do
         )
 
     assert legacy_evidence() == Enum.sort(expected)
+    after_upgrade = live_state(instance.id, worktree)
+    assert without_migrated_receipts(after_upgrade) == without_migrated_receipts(before_upgrade)
+    assert after_upgrade.claim.owner_run_id == historical.run_id
+
+    assert {:error, :ownership_lost} = WriterLock.release!(worktree, credential, release(direct))
+    assert live_state(instance.id, worktree) == after_upgrade
+    assert {:ok, %{replayed: false}} = WriterLock.release!(worktree, credential, release(live))
+    assert WriterLock.fetch(instance.id, worktree).owner_run_id == nil
+
+    claim(instance, worktree, successor)
     before_replay = live_state(instance.id, worktree)
-    assert without_migrated_receipts(before_replay) == without_migrated_receipts(before_upgrade)
     assert before_replay.claim.owner_run_id == successor.run_id
+    facts_after_live = stop_facts()
 
     # Mutant control: a different actual WaitStopped mechanism for the exact retained fence
     # is not a member; the two proven mechanisms must not act as wildcards.
@@ -137,7 +150,8 @@ defmodule SymmetryControl.RunStopsBackfillTest do
     end
 
     assert {:ok, %{replayed: true}} = WriterLock.release!(backed_worktree, credential, release(backed))
-    assert {:error, :worktree_claim_not_owned} = WriterLock.release!(worktree, credential, release(overwritten))
+    # A completely absent proof and one overwritten before M4 are indistinguishable here.
+    assert {:error, :worktree_claim_not_owned} = WriterLock.release!(worktree, credential, release(missing))
     assert {:error, :worktree_claim_not_owned} = WriterLock.release!(bare_worktree, credential, release(bare))
     assert {:error, :worktree_claim_not_owned} = WriterLock.release!(bare_worktree, credential, release(mismatched))
 
@@ -146,7 +160,9 @@ defmodule SymmetryControl.RunStopsBackfillTest do
 
     for body <- [
           put_in(switch_body, ["stop_proof", "os_mechanism"], direct["stop_proof"]["os_mechanism"]),
-          put_in(switch_body, ["fidelity", "converted"], true)
+          put_in(switch_body, ["fidelity", "converted"], true),
+          proof_only_body,
+          mismatched_body
         ] do
       assert {:error, :idempotency_conflict} = Runs.record_stop_proof(body["switch_id"], body, credential)
     end
@@ -154,7 +170,7 @@ defmodule SymmetryControl.RunStopsBackfillTest do
     assert {:error, :unauthorized} = Runs.record_stop_proof(switch_body["switch_id"], switch_body, foreign_credential)
     assert {:error, :worktree_not_found} = WriterLock.release!(worktree, foreign_credential, release(direct))
     assert live_state(instance.id, worktree) == before_replay
-    assert stop_facts() == facts
+    assert stop_facts() == facts_after_live
     assert legacy_evidence() == Enum.sort(expected)
 
     assert {:ok, %{replayed: false}} = WriterLock.release!(worktree, credential, release(stop(successor)))
@@ -165,13 +181,13 @@ defmodule SymmetryControl.RunStopsBackfillTest do
     assert live_state(instance.id, worktree) == after_successor
   end
 
-  defp insert_claim(instance, worktree, evidence, successor \\ nil) do
+  defp insert_claim(instance, worktree, evidence, owner \\ nil) do
     Repo.insert_all("worktree_claims", [
       %{
         instance_id: Ecto.UUID.dump!(instance),
         worktree_id: Ecto.UUID.dump!(worktree),
-        owner_run_id: if(successor, do: Ecto.UUID.dump!(successor.run_id)),
-        owner_fence: if(successor, do: stop(successor)["fence"]),
+        owner_run_id: if(owner, do: Ecto.UUID.dump!(owner["run_id"])),
+        owner_fence: if(owner, do: owner["fence"]),
         last_stop_proof: evidence
       }
     ])
@@ -198,9 +214,9 @@ defmodule SymmetryControl.RunStopsBackfillTest do
         from_run_id: Ecto.UUID.dump!(stop["run_id"]),
         from_fence: if(storage == :wrong_fence, do: Map.put(stop["fence"], "runtime_epoch", 1), else: stop["fence"]),
         stop_proof: proof,
-        stop_receipt_body: if(storage != :digest_only, do: body),
-        stop_receipt_sha256: if(storage != :body_only, do: CanonicalJson.sha256(body)),
-        state: "completed"
+        stop_receipt_body: if(storage not in [:digest_only, :proof_only], do: body),
+        stop_receipt_sha256: if(storage not in [:body_only, :proof_only], do: CanonicalJson.sha256(body)),
+        state: if(storage == :body_only, do: "superseded", else: "completed")
       }
     ])
 
