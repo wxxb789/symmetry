@@ -145,7 +145,14 @@ defmodule SymmetryControl.RunFenceConformanceTest do
     assert {:ok, admitted} = Admission.admit_next(ctx.room, Map.fetch!(ctx.instances, run), %{request_id: request})
     assert fence["runId"] == run
     assert fence["instanceId"] == Map.fetch!(@instances, run)
-    record = %{id: admitted["run_id"], claim: admitted["claim_id"], token: admitted["run_token"], fence: fence}
+    record = %{
+      id: admitted["run_id"],
+      claim: admitted["claim_id"],
+      token: admitted["run_token"],
+      fence: fence,
+      lease_expires_at: admitted["lease_expires_at"]
+    }
+
     {put_in(ctx.runs[run], record), :accepted}
   end
 
@@ -161,7 +168,17 @@ defmodule SymmetryControl.RunFenceConformanceTest do
   defp dispatch!(ctx, "progress", run, step, _label) do
     record = Map.fetch!(ctx.runs, run)
     {identity, credential} = authority!(ctx, run, record, step)
-    {ctx, outcome(Runs.record_progress(record.id, Map.put(identity, :observed_room_seq, 1), credential))}
+    result = Runs.record_progress(record.id, Map.put(identity, :observed_room_seq, 1), credential)
+
+    # The 0038 Quint model predates Renew and keeps the admitted lease expiry; track
+    # the real lease extension the accepted progress performs in the test harness.
+    ctx =
+      case result do
+        {:ok, receipt} -> put_in(ctx.runs[run].lease_expires_at, receipt["lease_expires_at"])
+        _error -> ctx
+      end
+
+    {ctx, outcome(result)}
   end
 
   defp dispatch!(ctx, "terminal", run, step, _label) do
@@ -219,12 +236,12 @@ defmodule SymmetryControl.RunFenceConformanceTest do
 
         record ->
           assert is_nil(record.token) == run in state["lostRunTokens"]
-          assert_run!(ctx, record.id, model)
+          assert_run!(ctx, record.id, model, record.lease_expires_at)
       end
     end
   end
 
-  defp assert_run!(ctx, id, model) do
+  defp assert_run!(ctx, id, model, lease_expires_at) do
     row =
       Repo.one!(
         from(r in "runs",
@@ -244,7 +261,13 @@ defmodule SymmetryControl.RunFenceConformanceTest do
 
     assert row.generation == model["generation"]
     assert row.epoch == model["runtimeEpoch"]
-    assert DateTime.compare(row.expiry, instant(ctx, model["leaseExpiresAt"])) == :eq
+    expected_expiry =
+      case DateTime.from_iso8601(lease_expires_at) do
+        {:ok, parsed, _offset} -> parsed
+        _error -> instant(ctx, model["leaseExpiresAt"])
+      end
+
+    assert DateTime.compare(row.expiry, expected_expiry) == :eq
 
     case model do
       %{"phase" => %{"Active" => _}, "terminalTransitionId" => ""} ->
@@ -259,6 +282,7 @@ defmodule SymmetryControl.RunFenceConformanceTest do
   end
 
   defp outcome(:ok), do: :accepted
+  defp outcome({:ok, receipt}) when is_map(receipt), do: :accepted
   defp outcome({:ok, {status, _receipt}}), do: status
   defp outcome({:error, reason}), do: {:error, Atom.to_string(reason)}
   defp instant(ctx, minutes), do: DateTime.shift(ctx.base, minute: minutes)

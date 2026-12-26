@@ -394,8 +394,7 @@ func pollAndExecuteGddStages(ctx context.Context, rt *daemonRuntime, deps automa
 }
 
 func executeGddStageRequest(ctx context.Context, rt *daemonRuntime, deps automationDeps, sr control.PendingGddStageRequest) error {
-	launchID := newLaunchIncarnationID()
-	receiptID := newLaunchIncarnationID()
+	launchID, receiptID := newLaunchIncarnationID(), newLaunchIncarnationID()
 	admittedRun, err := rt.client.AdmitWorkroomRequest(ctx, rt.token, sr.WorkroomID, control.AdmitRequest{
 		RequestID: sr.ExecutionRequestID,
 		LaunchID:  launchID,
@@ -404,6 +403,7 @@ func executeGddStageRequest(ctx context.Context, rt *daemonRuntime, deps automat
 	if err != nil {
 		return err
 	}
+	defer startLeaseRenewal(ctx, rt, admittedRun)()
 	if admittedRun.LaunchID != "" {
 		launchID = admittedRun.LaunchID
 	}

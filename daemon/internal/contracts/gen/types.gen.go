@@ -1254,6 +1254,19 @@ type RunHeldDraftReceipt struct {
 	Attempt            *int64  `json:"attempt,omitempty"`
 }
 
+type RunProgressReceipt struct {
+	RunId           string `json:"run_id"`
+	ObservedRoomSeq int64  `json:"observed_room_seq"`
+	LeaseExpiresAt  string `json:"lease_expires_at"`
+}
+
+type RunProgressRequest struct {
+	ClaimId         string `json:"claim_id"`
+	Generation      int64  `json:"generation"`
+	RuntimeEpoch    int64  `json:"runtime_epoch"`
+	ObservedRoomSeq int64  `json:"observed_room_seq"`
+}
+
 type RunRoomMessageReceipt struct {
 	Silent  bool   `json:"silent"`
 	Seq     *int64 `json:"seq"`

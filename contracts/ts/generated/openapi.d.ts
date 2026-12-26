@@ -831,6 +831,22 @@ export type paths = {
         readonly patch?: never;
         readonly trace?: never;
     };
+    readonly "/api/v2/runs/{run_id}/progress": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly get?: never;
+        readonly put?: never;
+        readonly post: operations["Runs_recordProgress"];
+        readonly delete?: never;
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch?: never;
+        readonly trace?: never;
+    };
     readonly "/api/v2/runs/{run_id}/room-held-drafts": {
         readonly parameters: {
             readonly query?: never;
@@ -4738,6 +4754,21 @@ export type components = {
             readonly seq: number;
             readonly state: string;
         };
+        readonly RunProgressReceipt: {
+            readonly lease_expires_at: components["schemas"]["Timestamp"];
+            /** Format: int64 */
+            readonly observed_room_seq: number;
+            readonly run_id: components["schemas"]["Uuid"];
+        };
+        readonly RunProgressRequest: {
+            readonly claim_id: components["schemas"]["Uuid"];
+            /** Format: int64 */
+            readonly generation: number;
+            /** Format: int64 */
+            readonly observed_room_seq: number;
+            /** Format: int64 */
+            readonly runtime_epoch: number;
+        };
         readonly RunRoomMessageReceipt: {
             readonly event: components["schemas"]["RoomEvent"] | null;
             /** Format: int64 */
@@ -7063,6 +7094,34 @@ export interface operations {
                 };
                 content: {
                     readonly "application/json": components["schemas"]["RunApprovalReceipt"];
+                };
+            };
+        };
+    };
+    readonly Runs_recordProgress: {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header: {
+                readonly "X-Symmetry-Protocol-Version": components["parameters"]["ProtocolHeaders"];
+            };
+            readonly path: {
+                readonly run_id: components["schemas"]["Uuid"];
+            };
+            readonly cookie?: never;
+        };
+        readonly requestBody: {
+            readonly content: {
+                readonly "application/json": components["schemas"]["RunProgressRequest"];
+            };
+        };
+        readonly responses: {
+            /** @description The request has succeeded. */
+            readonly 200: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "application/json": components["schemas"]["RunProgressReceipt"];
                 };
             };
         };

@@ -1694,6 +1694,37 @@
     },
     {
       "method": "POST",
+      "path": "/api/v2/runs/{run_id}/progress",
+      "operation_id": "Runs_recordProgress",
+      "producer": "daemon",
+      "credential": "run_or_instance_token",
+      "idempotency": "natural_key",
+      "x-transition": "renew-run",
+      "x-idempotency-key": "run_id,observed_room_seq",
+      "body_cap_bytes": 1048576,
+      "protocol_version_required": true,
+      "request_schema": "run-progress-request",
+      "response": {
+        "status": 200,
+        "schema": "run-progress-receipt"
+      },
+      "responses": [
+        {
+          "status": 200,
+          "schema": "run-progress-receipt"
+        }
+      ],
+      "parameters": [
+        {
+          "in": "path",
+          "name": "run_id",
+          "required": true,
+          "schema": "uuid"
+        }
+      ]
+    },
+    {
+      "method": "POST",
       "path": "/api/v2/runs/{run_id}/room-held-drafts",
       "operation_id": "Runs_holdRoomDraft",
       "producer": "daemon",
@@ -3662,6 +3693,8 @@
     "run-fence-tuple",
     "run-gdd-control-receipt",
     "run-held-draft-receipt",
+    "run-progress-receipt",
+    "run-progress-request",
     "run-room-message-receipt",
     "run-start-turn-receipt",
     "run-steer-applied-receipt",

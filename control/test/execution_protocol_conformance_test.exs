@@ -233,6 +233,52 @@ defmodule SymmetryControlWeb.ExecutionProtocolConformanceTest do
     refute Repo.exists?(from(s in "run_stops", where: s.run_id == type(^run["run_id"], :binary_id)))
   end
 
+  test "recordProgress renews a live lease, rejects past expiry without reviving, and never reopens a terminal Run", ctx do
+    post_wake(ctx, readonly: true)
+    run = accepted_admit(ctx)
+    assert replay_for("renew-run") == "unverified"
+    assert replay_for("expire-run") == "canonical-body"
+
+    {:ok, expiry, 0} = DateTime.from_iso8601(run["lease_expires_at"])
+    Clock.put_test_time(expiry)
+    path = run_path(run, "progress")
+    body = Map.merge(fence(run), %{"observed_room_seq" => 4})
+
+    renewed = post_as(run["run_token"], path, body)
+    assert renewed.status == 200, renewed.resp_body
+    receipt = json_body(renewed)
+    expected_expiry = DateTime.shift(expiry, second: 600)
+    assert receipt["run_id"] == run["run_id"]
+    assert receipt["observed_room_seq"] == 4
+    {:ok, receipt_expiry, 0} = DateTime.from_iso8601(receipt["lease_expires_at"])
+    assert DateTime.compare(receipt_expiry, expected_expiry) == :eq
+    assert %{state: "claimed", progress: 4} = run_state(run["run_id"])
+    assert lease_expiry(run["run_id"]) == expected_expiry
+
+    Clock.put_test_time(DateTime.add(expected_expiry, 1, :microsecond))
+    assert_error(post_as(run["run_token"], path, %{body | "observed_room_seq" => 5}), 409, "lease_expired")
+    assert %{state: "claimed", progress: 4} = run_state(run["run_id"])
+    assert lease_expiry(run["run_id"]) == expected_expiry
+
+    transition = "terminal-before-renew"
+
+    terminal_body =
+      Map.merge(fence(run), %{
+        "schema_version" => "symmetry.v2.terminal_transition",
+        "transition_id" => transition,
+        "state" => "succeeded"
+      })
+
+    settled = put_as(ctx.token, run_path(run, "terminal/#{transition}"), terminal_body)
+    assert settled.status == 200, settled.resp_body
+    assert %{"outcome" => "accepted"} = json_body(settled)
+
+    Clock.put_test_time(DateTime.shift(expected_expiry, second: 600))
+    assert_error(post_as(run["run_token"], path, %{body | "observed_room_seq" => 6}), 409, "terminal_already_settled")
+    assert %{state: "succeeded", progress: 4} = run_state(run["run_id"])
+    assert lease_expiry(run["run_id"]) == expected_expiry
+  end
+
   test "registration does not bind the Task; unbound writer Admit refuses while read-only admission and reads stay reachable",
        ctx do
     base = "/api/v2/instances/#{ctx.daemon}"
@@ -818,8 +864,18 @@ defmodule SymmetryControlWeb.ExecutionProtocolConformanceTest do
           active_turn: r.active_turn_id,
           last_turn: r.last_turn_id,
           observed: r.observed_room_seq,
+          progress: r.advisory_progress_seq,
           terminal: r.terminal_transition_id
         }
+      )
+    )
+  end
+
+  defp lease_expiry(run_id) do
+    Repo.one!(
+      from(l in "leases",
+        where: l.run_id == type(^run_id, :binary_id),
+        select: l.expires_at
       )
     )
   end

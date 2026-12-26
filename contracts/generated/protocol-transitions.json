@@ -48,8 +48,8 @@
     "replay": "command-receipt"
   },
   "renew-run": {
-    "surface": "planned",
-    "operation": "—",
+    "surface": "daemon",
+    "operation": "Runs_recordProgress",
     "key": "run_id,observed_room_seq",
     "replay": "unverified"
   },
@@ -60,10 +60,10 @@
     "replay": "canonical-body"
   },
   "expire-run": {
-    "surface": "planned",
+    "surface": "control",
     "operation": "—",
     "key": "run_id",
-    "replay": "unverified"
+    "replay": "canonical-body"
   },
   "forfeit-instance": {
     "surface": "planned",

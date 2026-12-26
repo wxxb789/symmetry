@@ -1,6 +1,7 @@
 package replay
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
@@ -82,13 +83,20 @@ func TestReplayTerminalAlreadySettledAcksRowAndProcessesLaterOutboxItems(t *test
 	_ = store.EnqueueOutbox(context.Background(), "term-old", TerminalKind(runID, "end-old-pending"), terminalTestBody("end-old-pending", "failed"))
 	_ = store.EnqueueOutbox(context.Background(), "term-new", TerminalKind(runID, "switch-stop-new"), terminalTestBody("switch-stop-new", "stopped"))
 
-	runner := &Runner{Store: store, Secrets: secretStore, Client: client}
+	var out bytes.Buffer
+	runner := &Runner{Store: store, Secrets: secretStore, Client: client, Out: &out}
 	result, err := runner.Run(context.Background())
 	if err != nil {
 		t.Fatalf("already-settled terminal must not block replay: %v", err)
 	}
 	if result.Acknowledged != 2 || result.Pending != 0 {
 		t.Fatalf("replay result = %+v, want both rows acknowledged and none pending", result)
+	}
+	if result.Replayed != 0 {
+		t.Fatalf("replay result = %+v, want already-settled rows not counted as replayed", result)
+	}
+	if !strings.Contains(out.String(), "settled term-old") || strings.Contains(out.String(), "replayed term-old") {
+		t.Fatalf("replay output = %q, want already-settled terminal labelled settled, not replayed", out.String())
 	}
 	mu.Lock()
 	got := append([]string(nil), terminals...)

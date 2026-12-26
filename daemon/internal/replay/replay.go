@@ -279,7 +279,7 @@ func (r *Runner) processItem(
 				}
 				result.Acknowledged++
 				r.report(item.ID, runID, transitionID, &control.TerminalReceipt{
-					RunID: runID, TransitionID: transitionID, Replayed: true, Outcome: "terminal_already_settled",
+					RunID: runID, TransitionID: transitionID, Replayed: false, Outcome: "terminal_already_settled",
 				})
 				return nil
 			}
@@ -467,9 +467,14 @@ func (r *Runner) report(id, runID, transitionID string, receipt *control.Termina
 	if r.Out == nil {
 		return
 	}
+	verb := "replayed"
 	outcome := "accepted"
 	if receipt.Replayed {
 		outcome = "replayed"
 	}
-	_, _ = fmt.Fprintf(r.Out, "replayed %s (%s %s) as %s\n", id, runID, transitionID, outcome)
+	if receipt.Outcome == "terminal_already_settled" {
+		verb = "settled"
+		outcome = "settled"
+	}
+	_, _ = fmt.Fprintf(r.Out, "%s %s (%s %s) as %s\n", verb, id, runID, transitionID, outcome)
 }

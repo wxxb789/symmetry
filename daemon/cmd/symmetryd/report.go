@@ -9,6 +9,7 @@ import (
 	"io"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/wxxb789/symmetry/daemon/internal/control"
@@ -529,6 +530,9 @@ func runSyncLoop(ctx context.Context, runtime *daemonRuntime, interval time.Dura
 	stopPresence, ensureFleetPresence := newFleetPresenceSupervisor(ctx, runtime)
 	defer stopPresence()
 
+	signalAutomation, stopAutomation := startAutomationWorker(ctx, runtime)
+	defer stopAutomation()
+
 	runOnce := func() {
 		ack, worktreeIDs, err := heartbeatOnce(ctx, runtime)
 		if err != nil {
@@ -536,7 +540,7 @@ func runSyncLoop(ctx context.Context, runtime *daemonRuntime, interval time.Dura
 		}
 		ensureFleetPresence(ack.TeamID)
 		_ = runtime.store.MarkWorktreesReported(ctx, worktreeIDs, utcNow())
-		pollAutomationTick(ctx, runtime, defaultAutomationDeps(runtime))
+		signalAutomation()
 		if stdout != nil {
 			_ = writeJSON(stdout, ack)
 		}
@@ -553,6 +557,39 @@ func runSyncLoop(ctx context.Context, runtime *daemonRuntime, interval time.Dura
 			runOnce()
 		}
 	}
+}
+
+// startAutomationWorker runs automation ticks off the heartbeat goroutine. The
+// heartbeat loop only signals; a buffered capacity of one coalesces ticks while
+// an automation pass is still executing.
+func startAutomationWorker(ctx context.Context, runtime *daemonRuntime) (func(), func()) {
+	workerCtx, cancel := context.WithCancel(ctx)
+	tick := make(chan struct{}, 1)
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for {
+			select {
+			case <-workerCtx.Done():
+				return
+			case <-tick:
+				pollAutomationTick(workerCtx, runtime, defaultAutomationDeps(runtime))
+			}
+		}
+	}()
+
+	signal := func() {
+		select {
+		case tick <- struct{}{}:
+		default:
+		}
+	}
+	stop := func() {
+		cancel()
+		wg.Wait()
+	}
+	return signal, stop
 }
 
 // heartbeatOnce scrubs one heartbeat document, posts it, and pulls the bundle

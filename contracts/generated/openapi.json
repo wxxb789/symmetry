@@ -2431,6 +2431,52 @@
         "x-producer": "daemon"
       }
     },
+    "/api/v2/runs/{run_id}/progress": {
+      "post": {
+        "operationId": "Runs_recordProgress",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ProtocolHeaders"
+          },
+          {
+            "name": "run_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/Uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The request has succeeded.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunProgressReceipt"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RunProgressRequest"
+              }
+            }
+          }
+        },
+        "x-body-cap-bytes": 1048576,
+        "x-idempotency": "natural_key",
+        "x-credential": "run_or_instance_token",
+        "x-idempotency-key": "run_id,observed_room_seq",
+        "x-transition": "renew-run",
+        "x-producer": "daemon"
+      }
+    },
     "/api/v2/runs/{run_id}/room-held-drafts": {
       "post": {
         "operationId": "Runs_holdRoomDraft",
@@ -19448,6 +19494,66 @@
           "attempt": {
             "type": "integer",
             "format": "int64"
+          }
+        },
+        "unevaluatedProperties": {
+          "not": {}
+        }
+      },
+      "RunProgressReceipt": {
+        "type": "object",
+        "required": [
+          "run_id",
+          "observed_room_seq",
+          "lease_expires_at"
+        ],
+        "properties": {
+          "run_id": {
+            "$ref": "#/components/schemas/Uuid"
+          },
+          "observed_room_seq": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "lease_expires_at": {
+            "$ref": "#/components/schemas/Timestamp"
+          }
+        },
+        "unevaluatedProperties": {
+          "not": {}
+        }
+      },
+      "RunProgressRequest": {
+        "type": "object",
+        "required": [
+          "claim_id",
+          "generation",
+          "runtime_epoch",
+          "observed_room_seq"
+        ],
+        "properties": {
+          "claim_id": {
+            "$ref": "#/components/schemas/Uuid"
+          },
+          "generation": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1,
+            "maximum": 9007199254740991
+          },
+          "runtime_epoch": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "observed_room_seq": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0,
+            "maximum": 9007199254740991
           }
         },
         "unevaluatedProperties": {

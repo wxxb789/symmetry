@@ -11,6 +11,11 @@ defmodule SymmetryControl.Runs do
   stored `(run_id, transition_id)` plus RFC 8785 canonical body replay stays idempotent
   forever, including after a daemon restart that presents only its durable
   `instance_token`.
+
+  A live, non-ended Run renews its lease through `record_progress/3`; the Oban expiry
+  reaper ends non-ended Runs strictly after `lease_expires_at + 8 minutes` through the
+  same locked settlement boundary without reviving leases, reopening Runs, or releasing
+  writer occupancy.
   """
 
   import Ecto.Query
@@ -30,6 +35,8 @@ defmodule SymmetryControl.Runs do
   alias SymmetryControl.Workrooms.StateVersion
   alias SymmetryControl.Worktrees.RunStops
   alias SymmetryControl.Worktrees.WriterLock
+
+  @active_states ["claimed", "running", "stopping"]
 
   @type receipt_error ::
           :receipt_not_found
@@ -90,7 +97,7 @@ defmodule SymmetryControl.Runs do
             |> Fence.verify_lease_window!(:grace)
 
             {status, r, approval_events} =
-              settle(room, run, request, lease, locked_session_ids, transition_id, body, digest)
+              settle(room, run, request, locked_session_ids, transition_id, body, digest)
 
             {status, r, approval_events, room && room.id}
         end
@@ -109,8 +116,8 @@ defmodule SymmetryControl.Runs do
     end
   end
 
-  defp settle(room, run, request, lease, locked_session_ids, transition_id, body, digest) do
-    {updated, _rows} =
+  defp settle(room, run, request, locked_session_ids, transition_id, body, digest) do
+    {1, _rows} =
       Repo.update_all(
         from(r in "runs",
           where:
@@ -129,19 +136,12 @@ defmodule SymmetryControl.Runs do
         ]
       )
 
-    case updated do
-      1 ->
-        settle_request!(request, body["state"])
-        approval_events = expire_pending_approvals!(room, run.id)
-        if room, do: StateVersion.bump!(room.id)
-        propagate_run_outcome_to_sessions!(locked_session_ids, body["state"])
-        accepted = %{run | terminal_transition_id: transition_id, state: body["state"], terminal_body_sha256: digest}
-        {:accepted, receipt(accepted, false), approval_events}
-
-      0 ->
-        {status, r} = classify_lost_race!(run, transition_id, digest, lease)
-        {status, r, []}
-    end
+    settle_request!(request, body["state"])
+    approval_events = expire_pending_approvals!(room, run.id)
+    if room, do: StateVersion.bump!(room.id)
+    propagate_run_outcome_to_sessions!(locked_session_ids, body["state"])
+    accepted = %{run | terminal_transition_id: transition_id, state: body["state"], terminal_body_sha256: digest}
+    {:accepted, receipt(accepted, false), approval_events}
   end
 
   defp settle_request!(%{state: "superseded"}, _run_state), do: :ok
@@ -161,7 +161,7 @@ defmodule SymmetryControl.Runs do
   defp request_terminal_state("failed"), do: "held_for_human"
   defp request_terminal_state(_other), do: "held_for_human"
 
-  defp lock_run_sessions!(run_id, state) when state in ["succeeded", "failed", "aborted"] do
+  defp lock_run_sessions!(run_id, state) when state in ["succeeded", "failed"] do
     %{rows: rows} =
       Repo.query!(
         """
@@ -188,7 +188,7 @@ defmodule SymmetryControl.Runs do
 
   defp propagate_run_outcome_to_sessions!([], _state), do: :ok
 
-  defp propagate_run_outcome_to_sessions!(session_uuids, state) when state in ["succeeded", "failed", "aborted"] do
+  defp propagate_run_outcome_to_sessions!(session_uuids, state) when state in ["succeeded", "failed"] do
     Repo.query!(
       """
       UPDATE collected_sessions
@@ -219,22 +219,6 @@ defmodule SymmetryControl.Runs do
     []
   end
 
-  defp classify_lost_race!(run, transition_id, digest, _lease) do
-    case Fence.lock_run!(run.id) do
-      %{terminal_transition_id: ^transition_id} = reloaded ->
-        case replay(reloaded, digest) do
-          {:replayed, receipt} -> {:replayed, receipt}
-          other -> other
-        end
-
-      %{terminal_transition_id: nil} ->
-        Repo.rollback(:ownership_lost)
-
-      _reloaded ->
-        Repo.rollback(:terminal_already_settled)
-    end
-  end
-
   defp replay(run, digest) do
     stored = run.terminal_body_sha256 || <<>>
 
@@ -254,12 +238,13 @@ defmodule SymmetryControl.Runs do
     }
   end
 
-  @spec record_progress(String.t(), map(), Credential.t()) :: :ok | {:error, settlement_error()}
+  @spec record_progress(String.t(), map(), Credential.t()) ::
+          {:ok, map()} | {:error, settlement_error()}
   def record_progress(run_id, attrs, %Credential{kind: :run_token, id: run_id} = credential) do
     run_id
     |> progress_transaction(attrs, credential)
     |> case do
-      {:ok, :ok} -> :ok
+      {:ok, receipt} -> {:ok, receipt}
       {:error, reason} -> {:error, reason}
     end
   end
@@ -270,6 +255,7 @@ defmodule SymmetryControl.Runs do
     result =
       Repo.transaction(fn ->
         fence = Fence.lock_and_authorize!(run_id, credential)
+        now = Clock.now()
 
         fence =
           fence
@@ -278,22 +264,35 @@ defmodule SymmetryControl.Runs do
           |> Fence.verify_lease_token!(credential)
           |> Fence.verify_epoch!(attrs)
 
-        if Fence.lease_live?(fence.lease.expires_at, Clock.now()) do
-          if not is_nil(fence.run.terminal_transition_id), do: Repo.rollback(:terminal_already_settled)
-          apply_progress(fence.run, attrs)
-          {:ok, []}
-        else
-          # P1-08: Lease expiry observed in the run lifecycle itself expires pending approvals
-          # durably even when zero Phoenix Channels are open.
-          approval_events = expire_pending_approvals!(fence.room, fence.run.id)
-          if fence.room && approval_events != [], do: StateVersion.bump!(fence.room.id)
-          {:lease_expired, fence.room && fence.room.id, approval_events}
+        cond do
+          not is_nil(fence.run.terminal_transition_id) ->
+            Repo.rollback(:terminal_already_settled)
+
+          not Fence.lease_live?(fence.lease.expires_at, now) ->
+            # P1-08: Lease expiry observed in the run lifecycle itself expires pending approvals
+            # durably even when zero Phoenix Channels are open.
+            approval_events = expire_pending_approvals!(fence.room, fence.run.id)
+            if fence.room && approval_events != [], do: StateVersion.bump!(fence.room.id)
+            {:lease_expired, fence.room && fence.room.id, approval_events}
+
+          true ->
+            observed_room_seq = observed_room_seq!(attrs)
+            expires_at = DateTime.shift(now, second: Fence.lease_ttl_seconds())
+            renew_lease!(fence.run, expires_at)
+            apply_progress(fence.run, observed_room_seq, now)
+
+            {:ok,
+             %{
+               "run_id" => fence.run.id,
+               "observed_room_seq" => observed_room_seq,
+               "lease_expires_at" => DateTime.to_iso8601(expires_at)
+             }}
         end
       end)
 
     case result do
-      {:ok, {:ok, _events}} ->
-        {:ok, :ok}
+      {:ok, {:ok, receipt}} ->
+        {:ok, receipt}
 
       {:ok, {:lease_expired, room_id, approval_events}} ->
         if is_binary(room_id) do
@@ -309,20 +308,120 @@ defmodule SymmetryControl.Runs do
     end
   end
 
-  defp apply_progress(run, attrs) do
-    {updated, _rows} =
+  defp observed_room_seq!(attrs) do
+    value = Map.get(attrs, :observed_room_seq, Map.get(attrs, "observed_room_seq", 0))
+    if is_integer(value) and value >= 0, do: value, else: 0
+  end
+
+  defp renew_lease!(run, expires_at) do
+    {1, _rows} =
       Repo.update_all(
-        from(r in "runs",
-          where:
-            r.id == type(^run.id, :binary_id) and is_nil(r.terminal_transition_id) and
-              r.advisory_progress_seq <= ^attrs.observed_room_seq
+        from(l in "leases",
+          where: l.run_id == type(^run.id, :binary_id) and l.claim_id == type(^run.claim_id, :binary_id)
         ),
-        set: [advisory_progress_seq: attrs.observed_room_seq, updated_at: Clock.now()]
+        set: [expires_at: expires_at]
       )
 
-    case updated do
-      1 -> :ok
-      0 -> Repo.rollback(:terminal_already_settled)
+    :ok
+  end
+
+  defp apply_progress(run, observed_room_seq, now) do
+    %{num_rows: 1} =
+      Repo.query!(
+        """
+        UPDATE runs
+        SET advisory_progress_seq = GREATEST(advisory_progress_seq, $1), updated_at = $2
+        WHERE id = $3
+        """,
+        [observed_room_seq, now, Ecto.UUID.dump!(run.id)]
+      )
+
+    :ok
+  end
+
+  @doc """
+  Ends every non-ended Run strictly beyond `lease_expires_at + 8 minutes`.
+
+  Called by the Oban expiry reaper. Returns the number of Runs it ended.
+  """
+  @spec expire_overdue_runs() :: non_neg_integer()
+  def expire_overdue_runs do
+    cutoff = DateTime.shift(Clock.now(), second: -Fence.terminal_grace_seconds())
+
+    run_ids =
+      Repo.all(
+        from(r in "runs",
+          join: l in "leases",
+          on: l.run_id == r.id,
+          where:
+            is_nil(r.terminal_transition_id) and r.state in ^@active_states and
+              l.expires_at < ^cutoff,
+          order_by: [asc: r.id],
+          select: r.id
+        )
+      )
+
+    Enum.reduce(run_ids, 0, fn run_id, count ->
+      case expire_run(UUID.string(run_id)) do
+        {:ok, :expired} -> count + 1
+        _other -> count
+      end
+    end)
+  end
+
+  @doc """
+  Ends one Run strictly beyond `lease_expires_at + 8 minutes` through the same locked
+  settlement boundary as terminal settlement.
+
+  The Request is held for a human; the Run is not a Stop and occupancy stays untouched.
+  """
+  @spec expire_run(String.t()) ::
+          {:ok, :expired | :already_settled | :not_expired} | {:error, term()}
+  def expire_run(run_id) do
+    result =
+      Repo.transaction(fn ->
+        # Canonical lock ordering: task -> room -> run -> request -> sessions -> lease.
+        {_task, room} = Fence.lock_task_and_room_for_run!(run_id)
+        run = Fence.lock_run!(run_id)
+
+        if not is_nil(run.terminal_transition_id) do
+          :already_settled
+        else
+          request = Fence.lock_request!(run.execution_request_id)
+          locked_session_ids = lock_run_sessions!(run.id, "failed")
+          lease = Fence.lock_lease!(run)
+          deadline = DateTime.shift(lease.expires_at, second: Fence.terminal_grace_seconds())
+
+          if not DateTime.after?(Clock.now(), deadline) do
+            :not_expired
+          else
+            transition_id = "expire-" <> run.id
+            body = canonical_terminal_body(run, lease, transition_id, "failed")
+            digest = CanonicalJson.sha256(body)
+
+            {:accepted, _receipt, approval_events} =
+              settle(room, run, request, locked_session_ids, transition_id, body, digest)
+
+            {:expired, approval_events, room && room.id}
+          end
+        end
+      end)
+
+    case result do
+      {:ok, :already_settled} ->
+        {:ok, :already_settled}
+
+      {:ok, :not_expired} ->
+        {:ok, :not_expired}
+
+      {:ok, {:expired, approval_events, room_id}} ->
+        Notify.events(approval_events)
+        Notify.invalidate_previews(room_id, %{run_id: run_id})
+        Notify.room_state(room_id)
+        {:ok, :expired}
+
+      {:error, reason} ->
+        {:error, reason}
     end
   end
 
@@ -478,11 +577,11 @@ defmodule SymmetryControl.Runs do
     if is_nil(run.terminal_transition_id) do
       lease = Fence.lock_lease!(run)
       transition_id = "switch-stop-" <> switch_id
-      body = switch_stop_terminal_body(run, lease, transition_id)
+      body = canonical_terminal_body(run, lease, transition_id, "stopped")
       digest = CanonicalJson.sha256(body)
       now = Clock.now()
 
-      {updated, _rows} =
+      {1, _rows} =
         Repo.update_all(
           from(r in "runs",
             where: r.id == type(^run.id, :binary_id) and is_nil(r.terminal_transition_id)
@@ -499,8 +598,6 @@ defmodule SymmetryControl.Runs do
           ]
         )
 
-      if updated != 1, do: Repo.rollback(:terminal_already_settled)
-
       settle_request!(request, "stopped")
       room = Query.fetch_room!(source_room_id)
       {expire_pending_approvals!(room, run.id), source_room_id}
@@ -512,13 +609,13 @@ defmodule SymmetryControl.Runs do
     end
   end
 
-  defp switch_stop_terminal_body(run, lease, transition_id) do
+  defp canonical_terminal_body(run, lease, transition_id, state) do
     %{
       "schema_version" => "symmetry.v2.terminal_transition",
       "generation" => run.generation,
       "claim_id" => run.claim_id,
       "transition_id" => transition_id,
-      "state" => "stopped",
+      "state" => state,
       "runtime_epoch" => lease.runtime_epoch
     }
   end

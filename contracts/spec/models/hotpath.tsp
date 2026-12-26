@@ -173,6 +173,14 @@ model StartTurnRequest {
 }
 
 @jsonSchema
+model RunProgressRequest {
+  ...RunFenceFields;
+  @minValue(0)
+  @maxValue(9007199254740991)
+  observed_room_seq: int64;
+}
+
+@jsonSchema
 model SteerAppliedRequest {
   ...RunFenceFields;
   @minLength(1)
