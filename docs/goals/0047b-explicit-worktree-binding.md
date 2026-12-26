@@ -1,6 +1,6 @@
 # Goal 0047b — Explicit Driver-Consented Worktree Bind
 
-Status: provisional — revalidate before activation
+Status: completed in [#484](https://github.com/wxxb789/symmetry/pull/484)
 Cycle Budget: 8-12h (justified: portal consent, binding CAS and admission-to-Relay proof use the same host authority boundary; max 24h full cycle)
 
 **Prerequisite:** [0047a](0047a-reject-unbound-writers.md) and [0034e](0034e-quint-snapshot-relay-handoff.md) accepted; may run alongside `0046` under D0.

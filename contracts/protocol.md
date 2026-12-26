@@ -354,3 +354,4 @@ evidence together. Semantic changes need the same independent review as wire cha
 | `0041` / [#474](https://github.com/wxxb789/symmetry/pull/474) | Monotonic outbox sequence and forward-only replay. |
 | [0046](../docs/goals/0046-written-protocol-and-conformance.md) / [#481](https://github.com/wxxb789/symmetry/pull/481) | Written semantics and coverage; no runtime or version change. |
 | [0047a](../docs/goals/0047a-reject-unbound-writers.md) / [#482](https://github.com/wxxb789/symmetry/pull/482) | D7 interim `binding_required` refusal for unbound writer admission and `resume_gdd`; unbound writer stages are not listed; no version bump. |
+| [0047b](../docs/goals/0047b-explicit-worktree-binding.md) / [#484](https://github.com/wxxb789/symmetry/pull/484) | Driver-consented initial Bind (`POST /api/v2/tasks/{task_id}/bind`, `binding_exists`, portal worktree picker) and product-bound writer/Relay witnesses; no version bump. |
