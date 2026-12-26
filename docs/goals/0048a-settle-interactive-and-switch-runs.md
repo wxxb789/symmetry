@@ -1,6 +1,6 @@
 # Goal 0048a — Settle Interactive and Switch-Source Runs
 
-Status: in review — refined 2026-12-26
+Status: completed in [#488](https://github.com/wxxb789/symmetry/pull/488)
 Cycle Budget: 8-12h (justified: Run/Request settlement and switch stop transaction must agree across daemon recovery and Control; max 24h full cycle)
 
 **Prerequisite:** [0046](0046-written-protocol-and-conformance.md) and [0047c](0047c-one-launch-per-run.md) accepted, with the merged Bind conformance case.
