@@ -66,10 +66,10 @@
     "replay": "canonical-body"
   },
   "forfeit-instance": {
-    "surface": "planned",
+    "surface": "control",
     "operation": "—",
     "key": "instance_id,revoke_epoch",
-    "replay": "unverified"
+    "replay": "ledger-receipt"
   },
   "durable-start-publish-hold": {
     "surface": "planned",

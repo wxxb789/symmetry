@@ -385,8 +385,22 @@ defmodule SymmetryControl.Workrooms.SwitchesTest do
 
   test "revoked instance cannot prove stop, release or reacquire the writer claim", ctx do
     switch_id = initiate_for_stop_test(ctx)
-    assert :ok = SymmetryControl.Accounts.revoke_instance(ctx.instance.id, ctx.user.id)
     claim_before = WriterLock.fetch(ctx.instance.id, ctx.worktree)
+    assert :ok = SymmetryControl.Accounts.revoke_instance(ctx.instance.id, ctx.user.id)
+    cleared_claim = WriterLock.fetch(ctx.instance.id, ctx.worktree)
+
+    assert Map.take(cleared_claim, [
+             :owner_run_id,
+             :owner_fence,
+             :active_switch_id,
+             :fenced_until_stop_of_run_id
+           ]) == %{
+             owner_run_id: nil,
+             owner_fence: nil,
+             active_switch_id: nil,
+             fenced_until_stop_of_run_id: nil
+           }
+
     proof = fenced_proof(ctx.run)
 
     assert {:error, :credential_revoked} =
@@ -411,7 +425,7 @@ defmodule SymmetryControl.Workrooms.SwitchesTest do
       })
 
     assert {:error, :credential_revoked} = Worktrees.release(wire, ctx.instance_credential)
-    assert WriterLock.fetch(ctx.instance.id, ctx.worktree) == claim_before
+    assert WriterLock.fetch(ctx.instance.id, ctx.worktree) == cleared_claim
   end
 
   test "revoked instance cannot complete a stop-proven switch or enqueue the target", ctx do
@@ -421,13 +435,27 @@ defmodule SymmetryControl.Workrooms.SwitchesTest do
     assert {:ok, {:accepted, _}} =
              Runs.record_stop_proof(switch_id, stop_receipt(ctx, switch_id, proof), ctx.instance_credential)
 
-    assert :ok = SymmetryControl.Accounts.revoke_instance(ctx.instance.id, ctx.user.id)
     claim_before = WriterLock.fetch(ctx.instance.id, ctx.worktree)
     assert claim_before.active_switch_id == switch_id
 
+    assert :ok = SymmetryControl.Accounts.revoke_instance(ctx.instance.id, ctx.user.id)
+    cleared_claim = WriterLock.fetch(ctx.instance.id, ctx.worktree)
+
+    assert Map.take(cleared_claim, [
+             :owner_run_id,
+             :owner_fence,
+             :active_switch_id,
+             :fenced_until_stop_of_run_id
+           ]) == %{
+             owner_run_id: nil,
+             owner_fence: nil,
+             active_switch_id: nil,
+             fenced_until_stop_of_run_id: nil
+           }
+
     body = switch_id |> completion_body(ctx.worktree, ctx.run.run_id, "claude_code") |> Map.put("stop_proof", proof)
     assert {:error, :credential_revoked} = Switches.complete(switch_id, ctx.instance_credential, body)
-    assert WriterLock.fetch(ctx.instance.id, ctx.worktree) == claim_before
+    assert WriterLock.fetch(ctx.instance.id, ctx.worktree) == cleared_claim
 
     refute Repo.exists?(
              from(e in "execution_requests",

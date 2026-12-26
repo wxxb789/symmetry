@@ -5,7 +5,7 @@ defmodule SymmetryControl.Runs.Run do
 
   use Ecto.Schema
 
-  @state_values [:claimed, :running, :stopping, :succeeded, :failed, :stopped]
+  @state_values [:claimed, :running, :stopping, :succeeded, :failed, :stopped, :forfeited]
 
   @primary_key {:id, :binary_id, autogenerate: true}
   schema "runs" do

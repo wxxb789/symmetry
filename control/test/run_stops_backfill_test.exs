@@ -4,6 +4,8 @@ defmodule SymmetryControl.RunStopsBackfillTest do
   import SymmetryControl.AuthFixtures
   import SymmetryControl.GraphFixtures
 
+  alias SymmetryControl.Accounts.Instance
+  alias SymmetryControl.Accounts.Token
   alias SymmetryControl.CanonicalJson
   alias SymmetryControl.Repo
   alias SymmetryControl.Runs
@@ -40,8 +42,11 @@ defmodule SymmetryControl.RunStopsBackfillTest do
 
   test "upgrade retains every authenticated variant and replays without settling a successor" do
     user = user()
-    {instance, _} = instance(user)
-    {foreign, _} = instance(user, %{machine_fingerprint: "foreign"})
+    # The upgrade DB is migrated only to M4 here, before the 0048c `revoke_epoch`
+    # column exists; insert the pre-0048c instance rows directly and keep the
+    # lightweight identity struct needed by the current fixtures.
+    instance = upgrade_instance(user, "machine:#{System.unique_integer([:positive])}")
+    foreign = upgrade_instance(user, "foreign")
     credential = instance_credential(instance)
     foreign_credential = instance_credential(foreign)
     project = project()
@@ -191,6 +196,30 @@ defmodule SymmetryControl.RunStopsBackfillTest do
         last_stop_proof: evidence
       }
     ])
+  end
+
+  defp upgrade_instance(user, fingerprint) do
+    id = Ecto.UUID.generate()
+    now = DateTime.truncate(DateTime.utc_now(), :microsecond)
+
+    Repo.insert_all("instances", [
+      %{
+        id: Ecto.UUID.dump!(id),
+        owner_user_id: Ecto.UUID.dump!(user.id),
+        instance_kind: "member",
+        hostname: "host-#{System.unique_integer([:positive])}",
+        os: "windows",
+        arch: "amd64",
+        machine_fingerprint: fingerprint,
+        token_sha256: Token.hash(Token.random("sym_inst_", 32)),
+        token_expires_at: DateTime.shift(now, hour: 1),
+        status: "active",
+        inserted_at: now,
+        updated_at: now
+      }
+    ])
+
+    %Instance{id: id, owner_user_id: user.id}
   end
 
   defp insert_handoff(task, worktree, stop, storage) do

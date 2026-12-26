@@ -757,6 +757,8 @@ defmodule SymmetryControlWeb.CutoverDrainTest do
                stop_proof: release_body["stop_proof"]
              })
 
+    # 0048c revocation forfeits the Run and releases its matching claim; the
+    # revoked credential is still rejected before any release mutation.
     assert Repo.one!(
              from(c in "worktree_claims",
                where:
@@ -764,7 +766,7 @@ defmodule SymmetryControlWeb.CutoverDrainTest do
                    c.worktree_id == type(^worktree_id, :binary_id),
                select: c.owner_run_id
              )
-           ) == Ecto.UUID.dump!(run.run_id)
+           ) == nil
   end
 
   test "Worktrees.claim preserves :cutover_drain_state_missing when the drain row is absent" do
@@ -829,6 +831,6 @@ defmodule SymmetryControlWeb.CutoverDrainTest do
                    c.worktree_id == type(^worktree_id, :binary_id),
                select: c.owner_run_id
              )
-           ) == Ecto.UUID.dump!(run.run_id)
+           ) == nil
   end
 end

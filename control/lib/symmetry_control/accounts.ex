@@ -810,35 +810,9 @@ defmodule SymmetryControl.Accounts do
     |> Base.url_encode64(padding: false)
   end
 
-  @spec revoke_instance(String.t(), String.t()) :: :ok | {:error, :not_found}
+  @spec revoke_instance(String.t(), String.t()) :: :ok | {:error, atom()}
   def revoke_instance(instance_id, user_id) do
-    case Ecto.UUID.cast(instance_id) do
-      {:ok, uuid} ->
-        {count, _rows} =
-          Repo.update_all(
-            from(i in Instance,
-              where: i.id == type(^uuid, :binary_id) and i.owner_user_id == ^user_id and is_nil(i.revoked_at)
-            ),
-            set: [
-              revoked_at: now(),
-              isolated_vcs_custody_verified: false,
-              isolated_vcs_provider: nil,
-              isolated_vcs_principal: nil,
-              isolated_vcs_credential_fingerprint: nil,
-              updated_at: now()
-            ]
-          )
-
-        if count == 1 do
-          disconnect_instance_and_children(instance_id)
-          :ok
-        else
-          {:error, :not_found}
-        end
-
-      :error ->
-        {:error, :not_found}
-    end
+    SymmetryControl.Execution.Forfeit.revoke_instance(instance_id, user_id)
   end
 
   @spec revoke_session(String.t(), String.t()) :: :ok | {:error, :not_found}
@@ -887,7 +861,8 @@ defmodule SymmetryControl.Accounts do
     end
   end
 
-  defp disconnect_instance_and_children(instance_id) do
+  @doc false
+  def disconnect_instance_and_children(instance_id) do
     disconnect_socket(:instance_token, instance_id)
 
     recall_ids =

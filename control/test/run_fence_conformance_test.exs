@@ -145,6 +145,7 @@ defmodule SymmetryControl.RunFenceConformanceTest do
     assert {:ok, admitted} = Admission.admit_next(ctx.room, Map.fetch!(ctx.instances, run), %{request_id: request})
     assert fence["runId"] == run
     assert fence["instanceId"] == Map.fetch!(@instances, run)
+
     record = %{
       id: admitted["run_id"],
       claim: admitted["claim_id"],
@@ -236,12 +237,12 @@ defmodule SymmetryControl.RunFenceConformanceTest do
 
         record ->
           assert is_nil(record.token) == run in state["lostRunTokens"]
-          assert_run!(ctx, record.id, model, record.lease_expires_at)
+          assert_run!(ctx, record.id, model, record.lease_expires_at, expected_revoked)
       end
     end
   end
 
-  defp assert_run!(ctx, id, model, lease_expires_at) do
+  defp assert_run!(ctx, id, model, lease_expires_at, expected_revoked) do
     row =
       Repo.one!(
         from(r in "runs",
@@ -261,6 +262,7 @@ defmodule SymmetryControl.RunFenceConformanceTest do
 
     assert row.generation == model["generation"]
     assert row.epoch == model["runtimeEpoch"]
+
     expected_expiry =
       case DateTime.from_iso8601(lease_expires_at) do
         {:ok, parsed, _offset} -> parsed
@@ -271,9 +273,17 @@ defmodule SymmetryControl.RunFenceConformanceTest do
 
     case model do
       %{"phase" => %{"Active" => _}, "terminalTransitionId" => ""} ->
-        assert is_nil(row.transition)
-        assert row.state in ~w(claimed running stopping)
-        assert row.progress == if(model["progressed"], do: 1, else: 0)
+        # 0038 model predates 0048c; an authorized revoke now forfeits its unended
+        # Runs (with an administrative stop when a writer is unstopped) while
+        # preserving immutable terminal replay and credential rejection.
+        if expected_revoked do
+          assert row.transition == "forfeit-" <> id
+          assert row.state == "forfeited"
+        else
+          assert is_nil(row.transition)
+          assert row.state in ~w(claimed running stopping)
+          assert row.progress == if(model["progressed"], do: 1, else: 0)
+        end
 
       %{"phase" => %{"Settled" => _}, "terminalTransitionId" => terminal} ->
         assert row.transition == Map.fetch!(@terminals, terminal)

@@ -291,11 +291,12 @@ defmodule SymmetryControl.Worktrees.WriterLock do
           task = fetch_task(task_id)
           worktree_bin = lock_worktree!(worktree_bin, instance_id)
           run = lock_run!(run_id, instance_id)
+          # Re-enrollment takes the instance before rotating its leases; revocation
+          # must win credential precedence even when Forfeit already ended the Run.
+          Fence.verify_instance_active!(credential)
           if run.state not in @active_run_states, do: Repo.rollback(:run_not_active)
           if run.access_mode != "writer", do: Repo.rollback(:run_not_writer)
 
-          # Re-enrollment takes the instance before rotating its leases.
-          Fence.verify_instance_active!(credential)
           request = Fence.lock_request!(run.execution_request_id)
           lease = Fence.lock_lease!(run, :lease_expired)
 
