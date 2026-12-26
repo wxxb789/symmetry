@@ -137,7 +137,8 @@ defmodule SymmetryControl.UnboundWritersTest do
         kind: "gdd_stage",
         stage: "review",
         disposition: "stage",
-        access_mode: "readonly"
+        access_mode: "readonly",
+        cause_event_seq: 0
       )
 
     listed = Gdd.list_stage_requests_for_instance(ctx.instance.id)
@@ -156,7 +157,9 @@ defmodule SymmetryControl.UnboundWritersTest do
       })
 
     bound_room = workroom(ctx.project, %{task_id: bound_task})
-    bound_request = request!(bound_room, bound_task, kind: "gdd_stage", stage: "implement", disposition: "stage")
+
+    bound_request =
+      request!(bound_room, bound_task, kind: "gdd_stage", stage: "implement", disposition: "stage", cause_event_seq: 3)
 
     listed = Gdd.list_stage_requests_for_instance(ctx.instance.id)
     assert Enum.map(listed, & &1["execution_request_id"]) == [readonly_request, bound_request]

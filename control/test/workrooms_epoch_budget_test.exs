@@ -701,7 +701,7 @@ defmodule SymmetryControl.Workrooms.EpochBudgetTest do
     Repo.all(
       from(r in "runs",
         where: r.execution_request_id == type(^request_id, :binary_id),
-        order_by: [asc: r.inserted_at],
+        order_by: [asc: r.generation],
         select: %{generation: r.generation, state: r.state}
       )
     )
