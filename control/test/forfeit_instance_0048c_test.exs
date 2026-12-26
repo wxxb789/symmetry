@@ -15,6 +15,8 @@ defmodule SymmetryControl.ForfeitInstance0048cTest do
   alias SymmetryControl.CanonicalJson
   alias SymmetryControl.Clock
   alias SymmetryControl.Execution.Forfeit
+  alias SymmetryControl.Execution.ForfeitLedger
+  alias SymmetryControl.Execution.ForfeitWorker
   alias SymmetryControl.Repo
   alias SymmetryControl.Runs
   alias SymmetryControl.Workrooms.Admission
@@ -151,6 +153,7 @@ defmodule SymmetryControl.ForfeitInstance0048cTest do
 
     terminal_before = run_row(writer.run_id)
     assert :ok = Accounts.revoke_instance(ctx.instance.id, ctx.alice.id)
+    assert recovery_job(ctx.instance.id, 1, false)
     assert {:ok, replay} = Forfeit.forfeit_instance(ctx.instance.id, ctx.alice.id)
     assert replay["outcome"] == "replayed"
     assert replay["revoke_epoch"] == 1
@@ -275,6 +278,62 @@ defmodule SymmetryControl.ForfeitInstance0048cTest do
     assert :ok = Accounts.revoke_instance(ctx.instance.id, ctx.alice.id)
     assert request_state(run.request_id) == "running"
     assert run_state(other_run_id) == "running"
+  end
+
+  test "the durable revocation intent is settled by its recovery worker after a crash before immediate settlement",
+       ctx do
+    run = writer_run(ctx, %{task_id: ctx.task})
+    {:ok, instance_uuid} = Ecto.UUID.dump(ctx.instance.id)
+    {:ok, user_uuid} = Ecto.UUID.dump(ctx.alice.id)
+
+    Repo.update_all(
+      from(i in "instances", where: i.id == ^instance_uuid),
+      set: [revoked_at: @fixed_base, revoke_epoch: 1]
+    )
+
+    Repo.transaction(fn ->
+      :ok = ForfeitLedger.record_pending!(instance_uuid, 1, user_uuid, false, @fixed_base)
+    end)
+
+    assert run_state(run.run_id) == "running"
+    assert claim_owner(ctx.instance.id, ctx.worktree) == Ecto.UUID.dump!(run.run_id)
+    assert recovery_job(ctx.instance.id, 1, false)
+
+    job = recovery_job_struct(ctx.instance.id, 1)
+    assert :ok = ForfeitWorker.perform(job)
+    assert run_state(run.run_id) == "forfeited"
+    assert admin_stop_count(run.run_id) == 1
+    assert claim_owner(ctx.instance.id, ctx.worktree) == nil
+
+    assert [forfeit] = readback!(ctx.instance.id)["forfeits"]
+    assert forfeit["forfeited_runs"] == 1
+    assert forfeit["administrative_stops"] == 1
+    assert Repo.one!(from(f in "instance_forfeits", where: f.instance_id == ^instance_uuid, select: f.settled_at))
+
+    assert :ok = ForfeitWorker.perform(job)
+    assert admin_stop_count(run.run_id) == 1
+    assert length(readback!(ctx.instance.id)["administrative_stops"]) == 1
+  end
+
+  test "re-enrollment completes a pending revocation settlement before touching the instance", ctx do
+    run = writer_run(ctx, %{task_id: ctx.task})
+    {:ok, instance_uuid} = Ecto.UUID.dump(ctx.instance.id)
+    {:ok, user_uuid} = Ecto.UUID.dump(ctx.alice.id)
+
+    Repo.update_all(
+      from(i in "instances", where: i.id == ^instance_uuid),
+      set: [revoked_at: @fixed_base, revoke_epoch: 1]
+    )
+
+    Repo.transaction(fn ->
+      :ok = ForfeitLedger.record_pending!(instance_uuid, 1, user_uuid, false, @fixed_base)
+    end)
+
+    assert {:error, _reason} = Accounts.re_enroll_instance(ctx.instance.id, "not-a-jwt", %{})
+    assert run_state(run.run_id) == "forfeited"
+    assert admin_stop_count(run.run_id) == 1
+    assert claim_owner(ctx.instance.id, ctx.worktree) == nil
+    assert Repo.one!(from(f in "instance_forfeits", where: f.instance_id == ^instance_uuid, select: f.settled_at))
   end
 
   test "End without Stop preserves its terminal, and forfeit releases the leftover claim with one administrative stop",
@@ -777,6 +836,26 @@ defmodule SymmetryControl.ForfeitInstance0048cTest do
 
   defp admin_stop_count(run_id) do
     Repo.aggregate(from(s in "run_admin_stops", where: s.run_id == type(^run_id, :binary_id)), :count)
+  end
+
+  defp recovery_job(instance_id, revoke_epoch, declared_lost?) do
+    Enum.any?(
+      Repo.all(
+        from(j in Oban.Job,
+          where: j.worker == "SymmetryControl.Execution.ForfeitWorker",
+          select: j.args
+        )
+      ),
+      &(&1["instance_id"] == instance_id and &1["revoke_epoch"] == revoke_epoch and
+          &1["declared_lost"] == declared_lost?)
+    )
+  end
+
+  defp recovery_job_struct(instance_id, revoke_epoch) do
+    Enum.find(
+      Repo.all(from(j in Oban.Job, where: j.worker == "SymmetryControl.Execution.ForfeitWorker")),
+      &(&1.args["instance_id"] == instance_id and &1.args["revoke_epoch"] == revoke_epoch)
+    )
   end
 
   defp select_legacy(run_id) do

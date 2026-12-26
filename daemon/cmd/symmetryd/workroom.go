@@ -211,11 +211,15 @@ func executeAdmittedTurn(
 	startedProcess := false
 	aborted := false
 	terminalAttempted := false
+	var renewal *leaseRenewalHandle
 	sendTerminal := func(transitionID, state string) error {
 		if terminalAttempted {
 			return nil
 		}
 		terminalAttempted = true
+		if renewal != nil {
+			renewal.Stop()
+		}
 		return submitInteractiveTerminal(ctx, rt, admitted, transitionID, state)
 	}
 	defer func() {
@@ -234,7 +238,7 @@ func executeAdmittedTurn(
 			retErr = errors.Join(retErr, fmt.Errorf("settle admitted turn terminal: %w", endErr))
 		}
 	}()
-	renewal := startLeaseRenewal(ctx, rt, admitted)
+	renewal = startLeaseRenewal(ctx, rt, admitted)
 	defer func() {
 		retErr = joinLeaseRenewal(renewal, retErr)
 	}()
@@ -576,6 +580,7 @@ func executeAdmittedTurn(
 			return nil
 		},
 	})
+	renewal.Stop()
 	aborted = sink.RunAborted(admitted.RunID)
 	sink.UnregisterSessionControl(admitted.RunID)
 	closeStdinPipe()

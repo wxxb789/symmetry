@@ -17,6 +17,7 @@ defmodule SymmetryControl.Execution.Forfeit do
   alias SymmetryControl.CanonicalJson
   alias SymmetryControl.Clock
   alias SymmetryControl.Execution.Fence
+  alias SymmetryControl.Execution.ForfeitLedger
   alias SymmetryControl.Repo
   alias SymmetryControl.UUID
   alias SymmetryControl.Workrooms.Admission
@@ -29,7 +30,7 @@ defmodule SymmetryControl.Execution.Forfeit do
 
   @spec revoke_instance(String.t(), String.t()) :: :ok | {:error, atom()}
   def revoke_instance(instance_id, user_id) do
-    with {:ok, epoch, newly_revoked?} <- revoke_instance_state(instance_id, user_id) do
+    with {:ok, epoch, newly_revoked?} <- revoke_instance_state(instance_id, user_id, false) do
       if newly_revoked?, do: Accounts.disconnect_instance_and_children(instance_id)
 
       case settle_instance(instance_id, epoch, user_id, false) do
@@ -146,7 +147,7 @@ defmodule SymmetryControl.Execution.Forfeit do
   defp declared_lost?(_opts), do: false
 
   defp forfeit_epoch(instance_id, user_id, true) do
-    case revoke_instance_state(instance_id, user_id) do
+    case revoke_instance_state(instance_id, user_id, true) do
       {:ok, epoch, newly_revoked?} ->
         if newly_revoked?, do: Accounts.disconnect_instance_and_children(instance_id)
         {:ok, epoch}
@@ -176,7 +177,7 @@ defmodule SymmetryControl.Execution.Forfeit do
     end
   end
 
-  defp revoke_instance_state(instance_id, user_id) do
+  defp revoke_instance_state(instance_id, user_id, declared_lost?) do
     with {:ok, instance_uuid} <- cast_uuid(instance_id),
          {:ok, user_uuid} <- cast_uuid(user_id) do
       fn ->
@@ -214,6 +215,8 @@ defmodule SymmetryControl.Execution.Forfeit do
                   updated_at: now
                 ]
               )
+
+            ForfeitLedger.record_pending!(instance_uuid, epoch, user_uuid, declared_lost?, now)
 
             {epoch, true}
 
@@ -270,57 +273,9 @@ defmodule SymmetryControl.Execution.Forfeit do
 
   defp settle_transaction(instance_uuid, revoke_epoch, authority_uuid, declared_lost?) do
     now = Clock.now()
+    ledger = ForfeitLedger.ensure_and_lock!(instance_uuid, revoke_epoch, authority_uuid, declared_lost?, now)
 
-    {inserted, _rows} =
-      Repo.insert_all(
-        "instance_forfeits",
-        [
-          %{
-            instance_id: instance_uuid,
-            revoke_epoch: revoke_epoch,
-            authority_user_id: authority_uuid,
-            declared_lost: declared_lost?,
-            forfeited_runs: 0,
-            administrative_stops: 0,
-            preserved_terminals: 0,
-            recorded_at: now
-          }
-        ],
-        on_conflict: :nothing,
-        returning: [:revoke_epoch]
-      )
-
-    if inserted == 0 do
-      verify_replay_instance!(
-        Repo.one(
-          from(i in "instances",
-            where: i.id == ^instance_uuid,
-            select: %{owner_user_id: i.owner_user_id, revoke_epoch: i.revoke_epoch},
-            lock: "FOR SHARE"
-          )
-        ),
-        authority_uuid,
-        revoke_epoch
-      )
-
-      ledger =
-        Repo.one!(
-          from(f in "instance_forfeits",
-            where: f.instance_id == ^instance_uuid and f.revoke_epoch == ^revoke_epoch,
-            select: %{
-              revoke_epoch: f.revoke_epoch,
-              authority_user_id: f.authority_user_id,
-              declared_lost: f.declared_lost,
-              forfeited_runs: f.forfeited_runs,
-              administrative_stops: f.administrative_stops,
-              preserved_terminals: f.preserved_terminals,
-              recorded_at: f.recorded_at
-            }
-          )
-        )
-
-      {:replayed, ledger_receipt(instance_uuid, ledger, "replayed")}
-    else
+    if is_nil(ledger.settled_at) do
       snapshot = snapshot_instance(instance_uuid)
       locks = lock_scope(instance_uuid, snapshot)
       verify_instance!(locks.instance, authority_uuid, revoke_epoch)
@@ -344,31 +299,35 @@ defmodule SymmetryControl.Execution.Forfeit do
       state = Enum.reduce(locks.runs, state, &settle_run/2)
 
       Enum.each(state.changed_rooms, &StateVersion.bump!/1)
-
-      Repo.update_all(
-        from(f in "instance_forfeits",
-          where: f.instance_id == ^instance_uuid and f.revoke_epoch == ^revoke_epoch
-        ),
-        set: [
-          forfeited_runs: state.forfeited_runs,
-          administrative_stops: state.administrative_stops,
-          preserved_terminals: state.preserved_terminals
-        ]
-      )
+      ForfeitLedger.mark_settled!(instance_uuid, revoke_epoch, state, now)
 
       receipt = %{
         "instance_id" => UUID.string(instance_uuid),
         "revoke_epoch" => revoke_epoch,
         "authority_user_id" => UUID.string(authority_uuid),
-        "declared_lost" => declared_lost?,
+        "declared_lost" => ledger.declared_lost,
         "forfeited_runs" => state.forfeited_runs,
         "administrative_stops" => state.administrative_stops,
         "preserved_terminals" => state.preserved_terminals,
-        "recorded_at" => iso8601(now),
+        "recorded_at" => iso8601(ledger.recorded_at),
         "outcome" => "accepted"
       }
 
       {:accepted, receipt, state.approval_events, MapSet.to_list(state.changed_rooms)}
+    else
+      verify_replay_instance!(
+        Repo.one(
+          from(i in "instances",
+            where: i.id == ^instance_uuid,
+            select: %{owner_user_id: i.owner_user_id, revoke_epoch: i.revoke_epoch},
+            lock: "FOR SHARE"
+          )
+        ),
+        authority_uuid,
+        revoke_epoch
+      )
+
+      {:replayed, ledger_receipt(instance_uuid, ledger, "replayed")}
     end
   end
 

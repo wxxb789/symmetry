@@ -23,7 +23,10 @@ only for that instance's run/switch; real stops (`run_stops`, `run_stops_legacy`
 committed terminals are never overwritten, and Forfeit never fabricates `run_stops` or
 `WaitStopped` and cannot seed a switch. The lock order stays Task → Room → Worktree →
 Instance → Run → Request → Lease → Claim (no cycle with the canonical Task → Worktree →
-Instance order). Expiry retains occupancy; `0049b` + `0040` still own NoLaunchStop, the
+Instance order). Revocation records the pending ledger intent and its Oban `ForfeitWorker`
+recovery job in the same transaction as `revoke_epoch`; settlement locks that ledger row,
+is idempotent, and re-enrollment completes a pending settlement before rotating tokens.
+Expiry retains occupancy; `0049b` + `0040` still own NoLaunchStop, the
 slim D1 stage-2 fence/reservation order, and switch proofs; `0049c` owns derived pause/drain
 and `legacy_retired`. The early pre-`failUnstarted` writer-claim strand on an active instance
 is not covered by Forfeit (only revoked/lost instances clear it) or Expire (intentionally
@@ -72,9 +75,11 @@ This independent operator path does not require the wire cutover or derived paus
   - Active instances without a loss declaration return `:instance_not_revoked`; unauthorized
     or unknown callers return `:not_found`; stale or unauthorized ledger replay returns
     `:stale_revoke_epoch`/`:not_found`; exact replay returns the one ledger fact without
-    mutation. A stored `tasks.pausing_until_stop_of_run_id/launch_id` pause target remains
-    blocked after Forfeit with no `run_stops` row; satisfying it is the `0049c` derived
-    pause/drain residual, not fabricated evidence here.
+    mutation. A committed pending ledger intent is settled by `ForfeitWorker` after a crash
+    before immediate settlement, and re-enrollment completes a pending settlement before
+    touching the instance. A stored `tasks.pausing_until_stop_of_run_id/launch_id` pause
+    target remains blocked after Forfeit with no `run_stops` row; satisfying it is the
+    `0049c` derived pause/drain residual, not fabricated evidence here.
 - `control/test/forfeit_instance_0048c_concurrency_test.exs` races on real PostgreSQL
   connections: Expire/Forfeit and End/Forfeit each serialize to one consistent terminal
   (preserving an already committed Expire/End terminal or settling Forfeit once), one
@@ -86,7 +91,9 @@ This independent operator path does not require the wire cutover or derived paus
   `releaseWriter` and `replayWorktreeReleases` deliver identical release bodies and acknowledge
   one receipt/lock idempotently; `workroom_terminal_test.go` proves an abort to an untrusted
   child during `WaitSeedConsumed` settles `end-<hash>` as `stopped` with no publish and an
-  empty outbox. The early pre-`failUnstarted` active-instance strand stays out of scope with
+  empty outbox, and that lease renewal stops at the terminal boundary so a post-End Renew
+  rejection cannot turn an accepted turn into an error. The early pre-`failUnstarted`
+  active-instance strand stays out of scope with
   `0049b`; Forfeit's test covers clearing a stranded unstopped claim only after revoke/loss.
 - Must-fail (P-C2/P-K residual-occupancy class, extended to instance loss; run each mutation
   on the final tree and record exact failing test names/assertions in the PR):

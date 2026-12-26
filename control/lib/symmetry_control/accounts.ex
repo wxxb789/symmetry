@@ -23,6 +23,7 @@ defmodule SymmetryControl.Accounts do
   alias SymmetryControl.Clock
   alias SymmetryControl.Cutover
   alias SymmetryControl.Execution.Fence
+  alias SymmetryControl.Execution.Forfeit
   alias SymmetryControl.Repo
   alias SymmetryControl.Settings
   alias SymmetryControl.Workrooms.Notify
@@ -261,9 +262,42 @@ defmodule SymmetryControl.Accounts do
           {:ok, %{user: User.t(), instance: Instance.t(), token: String.t(), outcome: :issued}}
           | {:error, term()}
   def re_enroll_instance(instance_id, access_token, attrs) do
-    access_token
-    |> consume_enrollment(attrs, instance_id)
-    |> notify_enrollment_previews()
+    with :ok <- settle_pending_forfeit(instance_id) do
+      access_token
+      |> consume_enrollment(attrs, instance_id)
+      |> notify_enrollment_previews()
+    end
+  end
+
+  # A crash after the revocation transaction commits leaves a pending ledger intent; complete
+  # it before rotating the token and clearing `revoked_at`, so re-enrollment cannot bypass it.
+  defp settle_pending_forfeit(instance_id) do
+    with {:ok, uuid} <- Ecto.UUID.cast(instance_id),
+         %{} = pending <-
+           Repo.one(
+             from(f in "instance_forfeits",
+               where: f.instance_id == type(^uuid, :binary_id) and is_nil(f.settled_at),
+               order_by: [asc: f.revoke_epoch],
+               limit: 1,
+               select: %{
+                 revoke_epoch: f.revoke_epoch,
+                 authority_user_id: f.authority_user_id,
+                 declared_lost: f.declared_lost
+               }
+             )
+           ) do
+      case Forfeit.settle_instance(
+             instance_id,
+             pending.revoke_epoch,
+             uuid_string(pending.authority_user_id),
+             pending.declared_lost
+           ) do
+        {:ok, _receipt} -> :ok
+        {:error, _reason} -> {:error, :instance_revoked}
+      end
+    else
+      _ -> :ok
+    end
   end
 
   defp notify_enrollment_previews({:ok, %{instance: %{id: instance_id}, outcome: :issued}} = result) do
@@ -812,7 +846,7 @@ defmodule SymmetryControl.Accounts do
 
   @spec revoke_instance(String.t(), String.t()) :: :ok | {:error, atom()}
   def revoke_instance(instance_id, user_id) do
-    SymmetryControl.Execution.Forfeit.revoke_instance(instance_id, user_id)
+    Forfeit.revoke_instance(instance_id, user_id)
   end
 
   @spec revoke_session(String.t(), String.t()) :: :ok | {:error, :not_found}

@@ -411,11 +411,10 @@ func executeGddStageRequest(ctx context.Context, rt *daemonRuntime, deps automat
 	if admittedRun.ReceiptID != "" {
 		receiptID = admittedRun.ReceiptID
 	}
-	// Run the stage and submit any failed intent receipt before settling the run terminal state.
-
 	// P1-01: Execute stage commands and capture real OS process-tree stop-proof for writer
 	// stages through `supervise.Run` before settling/releasing!
 	stageErr, disposition, actionKey, provenMech, provenPid := runAdmittedGddStage(ctx, rt, deps, sr, admittedRun)
+	renewal.Stop()
 
 	// P1-01: NEVER settle a run `succeeded` before Control accepts the effect receipt!
 	// When a positive effect receipt hits a retryable delivery error and is durably journaled,

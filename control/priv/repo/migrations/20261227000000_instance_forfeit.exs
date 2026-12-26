@@ -27,6 +27,7 @@ defmodule SymmetryControl.Repo.Migrations.InstanceForfeit do
       add :administrative_stops, :integer, null: false
       add :preserved_terminals, :integer, null: false
       add :recorded_at, :timestamptz, null: false
+      add :settled_at, :timestamptz
     end
 
     create constraint(:instance_forfeits, :instance_forfeits_revoke_epoch_check, check: "revoke_epoch >= 0")

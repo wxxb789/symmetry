@@ -274,6 +274,13 @@ defmodule SymmetryControl.ForfeitInstance0048cConcurrencyTest do
     Repo.query!("DELETE FROM instance_forfeits WHERE instance_id = $1", [instance])
 
     Repo.query!(
+      "DELETE FROM oban_jobs WHERE worker = 'SymmetryControl.Execution.ForfeitWorker' AND args->>'instance_id' = $1",
+      [
+        ctx.instance.id
+      ]
+    )
+
+    Repo.query!(
       "DELETE FROM run_stops_legacy WHERE run_id IN (SELECT r.id FROM runs r JOIN execution_requests e ON e.id = r.execution_request_id WHERE e.workroom_id = $1)",
       [workroom]
     )
