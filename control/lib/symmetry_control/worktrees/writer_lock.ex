@@ -37,7 +37,6 @@ defmodule SymmetryControl.Worktrees.WriterLock do
   @stop_mechanisms ["windows_job_object", "linux_process_group", "systemd_scope"]
   @proof_text_fields [:owner_session_id, :launch_id, :receipt_id]
   @release_proof_fields [:claim_id, :generation, :runtime_epoch, :run_id, :owner_run_id] ++ @proof_text_fields
-  @wire_stop_proof_keys ~w(wait_stopped os_mechanism launch_id receipt_id)
 
   @type claim_view :: %{
           instance_id: String.t(),
@@ -46,7 +45,6 @@ defmodule SymmetryControl.Worktrees.WriterLock do
           owner_fence: map() | nil,
           active_switch_id: String.t() | nil,
           fenced_until_stop_of_run_id: String.t() | nil,
-          last_stop_proof: map() | nil,
           lock_version: integer()
         }
 
@@ -77,7 +75,6 @@ defmodule SymmetryControl.Worktrees.WriterLock do
         owner_fence: c.owner_fence,
         active_switch_id: c.active_switch_id,
         fenced_until_stop_of_run_id: c.fenced_until_stop_of_run_id,
-        last_stop_proof: c.last_stop_proof,
         lock_version: c.lock_version
       }
     )
@@ -97,7 +94,6 @@ defmodule SymmetryControl.Worktrees.WriterLock do
       owner_fence: Map.get(claim, :owner_fence),
       active_switch_id: UUID.string(Map.get(claim, :active_switch_id)),
       fenced_until_stop_of_run_id: UUID.string(Map.get(claim, :fenced_until_stop_of_run_id)),
-      last_stop_proof: Map.get(claim, :last_stop_proof),
       lock_version: Map.get(claim, :lock_version) || 1
     }
   end
@@ -116,7 +112,6 @@ defmodule SymmetryControl.Worktrees.WriterLock do
         owner_fence: c.owner_fence,
         active_switch_id: c.active_switch_id,
         fenced_until_stop_of_run_id: c.fenced_until_stop_of_run_id,
-        last_stop_proof: c.last_stop_proof,
         lock_version: c.lock_version
       },
       lock: "FOR UPDATE"
@@ -426,7 +421,11 @@ defmodule SymmetryControl.Worktrees.WriterLock do
             is_nil(claim) ->
               Repo.rollback(:worktree_claim_not_owned)
 
-            RunStops.replay!(worktree_bin, evidence) or legacy_release_replay?(claim, evidence) ->
+            RunStops.replay!(
+              worktree_bin,
+              evidence,
+              claim.owner_run_id != run.id and claim.fenced_until_stop_of_run_id != run.id
+            ) ->
               %{released: true, replayed: true, run_id: run.id, lock_version: claim.lock_version}
 
             is_nil(claim.owner_run_id) and is_nil(claim.fenced_until_stop_of_run_id) ->
@@ -788,46 +787,6 @@ defmodule SymmetryControl.Worktrees.WriterLock do
 
   defp field_matches?(map, field, key, expected) do
     Map.get(map, field, expected) === expected and Map.get(map, key, expected) === expected
-  end
-
-  # Only a missing immutable fact reaches this read-only pre-upgrade replay path.
-  defp legacy_release_replay?(claim, evidence) do
-    run_id = evidence["run_id"]
-
-    if claim.owner_run_id != run_id and claim.fenced_until_stop_of_run_id != run_id do
-      release = Map.take(evidence, ~w(run_id fence stop_proof))
-      same_fence?(claim.last_stop_proof, release) or verified_handoff_release?(claim.worktree_id, run_id, release)
-    else
-      false
-    end
-  end
-
-  defp verified_handoff_release?(worktree_id, run_id, release) do
-    from(h in "agent_switch_handoffs",
-      where:
-        h.worktree_id == type(^worktree_id, :binary_id) and h.from_run_id == type(^run_id, :binary_id) and
-          h.state in ["stop_proven", "completed", "aborted"] and not is_nil(h.from_fence) and not is_nil(h.stop_proof),
-      select: {h.from_fence, h.stop_proof}
-    )
-    |> Repo.all()
-    |> Enum.any?(fn {fence, proof} ->
-      is_map(fence) and valid_stop_proof?(proof) and
-        valid_fence?(fence["claim_id"], fence["generation"], fence["runtime_epoch"]) and
-        same_fence?(
-          %{"run_id" => run_id, "fence" => fence, "stop_proof" => legacy_wire_stop_proof(proof, fence)},
-          release
-        )
-    end)
-  end
-
-  defp legacy_wire_stop_proof(proof, fence) do
-    proof
-    |> Map.take(@wire_stop_proof_keys)
-    |> Map.merge(%{
-      "launch_id" => non_empty(proof["launch_id"]) || fence["launch_id"],
-      "receipt_id" => non_empty(proof["receipt_id"]) || fence["receipt_id"]
-    })
-    |> Map.reject(fn {_key, value} -> is_nil(value) end)
   end
 
   # The HTTP release contract carries `receipt_id` only inside `stop_proof`, so the fence the

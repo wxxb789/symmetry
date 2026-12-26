@@ -210,10 +210,10 @@
     "replay": "unverified"
   },
   "reconcile-historical-stops": {
-    "surface": "planned",
+    "surface": "control",
     "operation": "—",
     "key": "run_id,launch_id,receipt_id,source",
-    "replay": "unverified"
+    "replay": "exact-evidence"
   },
   "initiate-switch": {
     "surface": "control",

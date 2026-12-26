@@ -34,33 +34,76 @@ defmodule SymmetryControl.Worktrees.RunStops do
     }
   end
 
-  @doc "Checks replay under the caller's authority and worktree locks without mutating durable state."
-  def replay!(worktree_id, evidence) do
-    run_id = evidence["run_id"]
-    launch_id = evidence["launch_id"]
+  @doc "Checks the immutable fact and, if this is not a live ownership decision, retained historical variants."
+  def replay!(worktree_id, evidence, historical?) do
+    %{"run_id" => run_id, "launch_id" => launch_id, "fence" => %{"receipt_id" => receipt_id}} = evidence
+    digest = CanonicalJson.sha256(evidence)
+    current = current_replay(worktree_id, run_id, launch_id, digest)
 
-    case Repo.one(
-           from(s in "run_stops",
-             where: s.run_id == type(^run_id, :binary_id) and s.launch_id == ^launch_id,
-             select: {s.worktree_id, s.proof_sha256}
-           )
-         ) do
-      nil ->
-        false
+    if current do
+      true
+    else
+      historical = if historical?, do: historical_release_replay(worktree_id, run_id, launch_id, receipt_id, digest)
 
-      {stored_worktree, digest} ->
-        if UUID.string(stored_worktree) != worktree_id or digest != CanonicalJson.sha256(evidence),
-          do: Repo.rollback(:idempotency_conflict)
+      case {current, historical} do
+        {_, true} -> true
+        {nil, nil} -> false
+        _ -> Repo.rollback(:idempotency_conflict)
+      end
+    end
+  end
 
-        true
+  defp historical_release_replay(worktree_id, run_id, launch_id, receipt_id, digest) do
+    Repo.one(
+      from(s in "run_stops_legacy",
+        where: s.run_id == type(^run_id, :binary_id) and s.launch_id == ^launch_id,
+        select:
+          fragment(
+            "bool_or(? = ? AND ? = ? AND ? = ?)",
+            s.worktree_id,
+            type(^worktree_id, :binary_id),
+            s.receipt_id,
+            ^receipt_id,
+            s.release_digest,
+            type(^digest, :binary)
+          )
+      )
+    )
+  end
+
+  @doc "Matches the exact historical switch-stop receipt, not a release or another switch's proof."
+  def historical_switch_replay?(switch_id, worktree_id, run_id, fence, body) do
+    proof = body["stop_proof"]
+
+    if full_fence_match?(proof, fence) do
+      source = "switch:" <> switch_id
+      launch_id = fence["launch_id"]
+      receipt_id = fence["receipt_id"]
+      digest = CanonicalJson.sha256(body)
+
+      Repo.exists?(
+        from(s in "run_stops_legacy",
+          where:
+            s.run_id == type(^run_id, :binary_id) and s.launch_id == ^launch_id and s.receipt_id == ^receipt_id and
+              s.source == ^source and s.worktree_id == type(^worktree_id, :binary_id) and
+              s.stop_proof == type(^proof, :map) and s.switch_body_digest == type(^digest, :binary)
+        )
+      )
+    else
+      false
     end
   end
 
   @doc "Verifies a switch replay against its immutable fact when one exists."
-  def verify_switch_replay!(worktree_id, run_id, %{"launch_id" => launch_id} = fence, proof)
-      when is_binary(launch_id) do
+  def verify_switch_replay!(worktree_id, run_id, %{"launch_id" => launch_id} = fence, proof) when is_binary(launch_id) do
     if full_fence_match?(proof, fence) do
-      replay!(worktree_id, evidence(run_id, fence, proof))
+      digest = CanonicalJson.sha256(evidence(run_id, fence, proof))
+
+      case current_replay(worktree_id, run_id, launch_id, digest) do
+        true -> true
+        nil -> false
+        false -> Repo.rollback(:idempotency_conflict)
+      end
     else
       if stopped?(run_id, launch_id), do: Repo.rollback(:idempotency_conflict)
       false
@@ -68,6 +111,15 @@ defmodule SymmetryControl.Worktrees.RunStops do
   end
 
   def verify_switch_replay!(_worktree_id, _run_id, _fence, _proof), do: false
+
+  defp current_replay(worktree_id, run_id, launch_id, digest) do
+    Repo.one(
+      from(s in "run_stops",
+        where: s.run_id == type(^run_id, :binary_id) and s.launch_id == ^launch_id,
+        select: s.worktree_id == type(^worktree_id, :binary_id) and s.proof_sha256 == type(^digest, :binary)
+      )
+    )
+  end
 
   @doc "Records newly authorized evidence in the same transaction as releasing its claim."
   def insert!(worktree_id, evidence) do
