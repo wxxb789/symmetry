@@ -90,7 +90,7 @@ defmodule SymmetryControl.Runs do
             |> Fence.verify_lease_window!(:grace)
 
             {status, r, approval_events} =
-              settle(room, run, request, lease, locked_session_ids, transition_id, body, digest)
+              settle(room, run, request, locked_session_ids, transition_id, body, digest)
 
             {status, r, approval_events, room && room.id}
         end
@@ -109,8 +109,8 @@ defmodule SymmetryControl.Runs do
     end
   end
 
-  defp settle(room, run, request, lease, locked_session_ids, transition_id, body, digest) do
-    {updated, _rows} =
+  defp settle(room, run, request, locked_session_ids, transition_id, body, digest) do
+    {1, _rows} =
       Repo.update_all(
         from(r in "runs",
           where:
@@ -129,19 +129,12 @@ defmodule SymmetryControl.Runs do
         ]
       )
 
-    case updated do
-      1 ->
-        settle_request!(request, body["state"])
-        approval_events = expire_pending_approvals!(room, run.id)
-        if room, do: StateVersion.bump!(room.id)
-        propagate_run_outcome_to_sessions!(locked_session_ids, body["state"])
-        accepted = %{run | terminal_transition_id: transition_id, state: body["state"], terminal_body_sha256: digest}
-        {:accepted, receipt(accepted, false), approval_events}
-
-      0 ->
-        {status, r} = classify_lost_race!(run, transition_id, digest, lease)
-        {status, r, []}
-    end
+    settle_request!(request, body["state"])
+    approval_events = expire_pending_approvals!(room, run.id)
+    if room, do: StateVersion.bump!(room.id)
+    propagate_run_outcome_to_sessions!(locked_session_ids, body["state"])
+    accepted = %{run | terminal_transition_id: transition_id, state: body["state"], terminal_body_sha256: digest}
+    {:accepted, receipt(accepted, false), approval_events}
   end
 
   defp settle_request!(%{state: "superseded"}, _run_state), do: :ok
@@ -161,7 +154,7 @@ defmodule SymmetryControl.Runs do
   defp request_terminal_state("failed"), do: "held_for_human"
   defp request_terminal_state(_other), do: "held_for_human"
 
-  defp lock_run_sessions!(run_id, state) when state in ["succeeded", "failed", "aborted"] do
+  defp lock_run_sessions!(run_id, state) when state in ["succeeded", "failed"] do
     %{rows: rows} =
       Repo.query!(
         """
@@ -188,7 +181,7 @@ defmodule SymmetryControl.Runs do
 
   defp propagate_run_outcome_to_sessions!([], _state), do: :ok
 
-  defp propagate_run_outcome_to_sessions!(session_uuids, state) when state in ["succeeded", "failed", "aborted"] do
+  defp propagate_run_outcome_to_sessions!(session_uuids, state) when state in ["succeeded", "failed"] do
     Repo.query!(
       """
       UPDATE collected_sessions
@@ -217,22 +210,6 @@ defmodule SymmetryControl.Runs do
     )
 
     []
-  end
-
-  defp classify_lost_race!(run, transition_id, digest, _lease) do
-    case Fence.lock_run!(run.id) do
-      %{terminal_transition_id: ^transition_id} = reloaded ->
-        case replay(reloaded, digest) do
-          {:replayed, receipt} -> {:replayed, receipt}
-          other -> other
-        end
-
-      %{terminal_transition_id: nil} ->
-        Repo.rollback(:ownership_lost)
-
-      _reloaded ->
-        Repo.rollback(:terminal_already_settled)
-    end
   end
 
   defp replay(run, digest) do
@@ -482,7 +459,7 @@ defmodule SymmetryControl.Runs do
       digest = CanonicalJson.sha256(body)
       now = Clock.now()
 
-      {updated, _rows} =
+      {1, _rows} =
         Repo.update_all(
           from(r in "runs",
             where: r.id == type(^run.id, :binary_id) and is_nil(r.terminal_transition_id)
@@ -498,8 +475,6 @@ defmodule SymmetryControl.Runs do
             updated_at: now
           ]
         )
-
-      if updated != 1, do: Repo.rollback(:terminal_already_settled)
 
       settle_request!(request, "stopped")
       room = Query.fetch_room!(source_room_id)
