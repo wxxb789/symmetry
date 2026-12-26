@@ -35,13 +35,14 @@ normal product turns, before needing timed or administrative settlement.
   (`succeeded`/`stopped` → `done`; `failed` → `held_for_human`, not admissible again; an already
   `superseded` Request stays `superseded`), clears the active turn and replays the stored
   terminal after lease grace with the instance token. A switch stop atomically writes the source
-  Run `stopped`/`switch-stop-<switch_id>` and Request `done`, expires the pending approval, clears
-  the claim and only then admits the target; replay preserves the stored result, and with no
-  residual occupancy or intents the cutover inventory reports no residual entry for the ended
-  Run, claim or switch and `resume_gdd` advances. A source `stopped` End that lands before the stop
-  proof preserves the stopped Run and `done` Request through completion and stored replay. End
-  without Stop keeps a writer claim owned. Pause leaves a Run `stopping`; Start returns
-  `:run_not_active` and a visible Publish never moves it back to `running`.
+  Run `stopped` with canonical `switch-stop-<switch_id>` and Request `done` when no source End
+  exists (a source `stopped` End that lands before the stop proof preserves that exact terminal
+  and the `done` Request through completion and stored replay), expires the pending approval,
+  clears the claim and only then admits the target; replay preserves the stored result, and with
+  no residual occupancy or intents the cutover inventory reports no residual entry for the ended
+  Run, claim or switch and `resume_gdd` advances. End without Stop keeps a writer claim owned.
+  Pause leaves a Run `stopping`; Start returns `:run_not_active` and a visible Publish never moves
+  it back to `running`.
 - Carried protocol/state coverage: `control/test/schema_constraints_test.exs` rejects unknown Run
   and Request states at the PostgreSQL CHECKs; `execution_protocol_conformance_test.exs` proves
   the terminal receipt and `done` Request over public HTTP and keeps stopped-Run reacquire
