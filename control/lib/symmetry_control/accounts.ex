@@ -23,6 +23,8 @@ defmodule SymmetryControl.Accounts do
   alias SymmetryControl.Clock
   alias SymmetryControl.Cutover
   alias SymmetryControl.Execution.Fence
+  alias SymmetryControl.Execution.Forfeit
+  alias SymmetryControl.Execution.ForfeitLedger
   alias SymmetryControl.Repo
   alias SymmetryControl.Settings
   alias SymmetryControl.Workrooms.Notify
@@ -261,9 +263,11 @@ defmodule SymmetryControl.Accounts do
           {:ok, %{user: User.t(), instance: Instance.t(), token: String.t(), outcome: :issued}}
           | {:error, term()}
   def re_enroll_instance(instance_id, access_token, attrs) do
-    access_token
-    |> consume_enrollment(attrs, instance_id)
-    |> notify_enrollment_previews()
+    with :ok <- ForfeitLedger.settle_pending(instance_id) do
+      access_token
+      |> consume_enrollment(attrs, instance_id)
+      |> notify_enrollment_previews()
+    end
   end
 
   defp notify_enrollment_previews({:ok, %{instance: %{id: instance_id}, outcome: :issued}} = result) do
@@ -445,6 +449,7 @@ defmodule SymmetryControl.Accounts do
         existing = authorize_instance_transition!(instance, attrs, re_enroll_instance_id)
 
         if re_enroll_instance_id != nil do
+          ForfeitLedger.assert_none_pending!(existing.id)
           invalidate_instance_children!(existing.id)
         end
 
@@ -810,35 +815,9 @@ defmodule SymmetryControl.Accounts do
     |> Base.url_encode64(padding: false)
   end
 
-  @spec revoke_instance(String.t(), String.t()) :: :ok | {:error, :not_found}
+  @spec revoke_instance(String.t(), String.t()) :: :ok | {:error, atom()}
   def revoke_instance(instance_id, user_id) do
-    case Ecto.UUID.cast(instance_id) do
-      {:ok, uuid} ->
-        {count, _rows} =
-          Repo.update_all(
-            from(i in Instance,
-              where: i.id == type(^uuid, :binary_id) and i.owner_user_id == ^user_id and is_nil(i.revoked_at)
-            ),
-            set: [
-              revoked_at: now(),
-              isolated_vcs_custody_verified: false,
-              isolated_vcs_provider: nil,
-              isolated_vcs_principal: nil,
-              isolated_vcs_credential_fingerprint: nil,
-              updated_at: now()
-            ]
-          )
-
-        if count == 1 do
-          disconnect_instance_and_children(instance_id)
-          :ok
-        else
-          {:error, :not_found}
-        end
-
-      :error ->
-        {:error, :not_found}
-    end
+    Forfeit.revoke_instance(instance_id, user_id)
   end
 
   @spec revoke_session(String.t(), String.t()) :: :ok | {:error, :not_found}
@@ -887,7 +866,8 @@ defmodule SymmetryControl.Accounts do
     end
   end
 
-  defp disconnect_instance_and_children(instance_id) do
+  @doc false
+  def disconnect_instance_and_children(instance_id) do
     disconnect_socket(:instance_token, instance_id)
 
     recall_ids =

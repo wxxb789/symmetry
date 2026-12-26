@@ -17,6 +17,7 @@ defmodule SymmetryControl.Accounts.Instance do
     field :token_sha256, :binary
     field :token_expires_at, :utc_datetime_usec
     field :revoked_at, :utc_datetime_usec
+    field :revoke_epoch, :integer, default: 0
     field :group_verified_at, :utc_datetime_usec
     field :dedicated_poster, :boolean, default: false
     field :poster_provider, :string

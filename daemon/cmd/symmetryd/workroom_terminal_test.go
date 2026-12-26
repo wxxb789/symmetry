@@ -85,19 +85,22 @@ type terminalCaptureServer struct {
 	dropFirstTerminalACK bool
 	stalePublish         bool
 	silentPublish        bool
+	terminalDelay        time.Duration
 
-	mu             sync.Mutex
-	turns          int
-	publishes      int
-	heldDrafts     int
-	terminalCalls  int
-	unexpected     []string
-	terminalIDs    []string
-	terminalStates []string
-	terminalBodies [][]byte
-	terminalAuths  []string
-	terminalKeys   []string
-	storedReceipt  *control.TerminalReceipt
+	mu              sync.Mutex
+	turns           int
+	publishes       int
+	heldDrafts      int
+	terminalCalls   int
+	progressCalls   int
+	renewedAfterEnd bool
+	unexpected      []string
+	terminalIDs     []string
+	terminalStates  []string
+	terminalBodies  [][]byte
+	terminalAuths   []string
+	terminalKeys    []string
+	storedReceipt   *control.TerminalReceipt
 }
 
 func (s *terminalCaptureServer) serveHTTP(w http.ResponseWriter, r *http.Request) {
@@ -123,6 +126,7 @@ func (s *terminalCaptureServer) serveHTTP(w http.ResponseWriter, r *http.Request
 		s.terminalBodies = append(s.terminalBodies, append([]byte(nil), body...))
 		s.terminalAuths = append(s.terminalAuths, r.Header.Get("Authorization"))
 		s.terminalKeys = append(s.terminalKeys, r.Header.Get("Idempotency-Key"))
+		delay := s.terminalDelay
 		if s.dropFirstTerminalACK && call == 1 {
 			s.storedReceipt = &control.TerminalReceipt{
 				RunID:        runID,
@@ -147,11 +151,34 @@ func (s *terminalCaptureServer) serveHTTP(w http.ResponseWriter, r *http.Request
 			receipt = *s.storedReceipt
 		}
 		s.mu.Unlock()
+		if delay > 0 {
+			time.Sleep(delay)
+		}
 		_ = json.NewEncoder(w).Encode(receipt)
 		return
 	}
 
 	switch {
+	case r.Method == http.MethodPost && r.URL.Path == "/api/v2/runs/"+s.runID+"/progress":
+		s.mu.Lock()
+		s.progressCalls++
+		afterEnd := s.terminalCalls > 0
+		if afterEnd {
+			s.renewedAfterEnd = true
+		}
+		s.mu.Unlock()
+		if afterEnd {
+			w.WriteHeader(http.StatusConflict)
+			_ = json.NewEncoder(w).Encode(map[string]any{"error": "terminal_already_settled", "retry": "after_refresh"})
+			return
+		}
+		var req control.RunProgressRequest
+		_ = json.Unmarshal(body, &req)
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"run_id":            s.runID,
+			"observed_room_seq": req.ObservedRoomSeq,
+			"lease_expires_at":  time.Now().UTC().Add(300 * time.Millisecond).Format(time.RFC3339Nano),
+		})
 	case r.Method == http.MethodPost && r.URL.Path == "/api/v2/runs/"+s.runID+"/turns":
 		var req control.StartTurnRequest
 		if err := json.Unmarshal(body, &req); err != nil {
@@ -246,6 +273,12 @@ func (s *terminalCaptureServer) snapshot() (turns, publishes, heldDrafts int, id
 	keys = append([]string(nil), s.terminalKeys...)
 	unexpected = append([]string(nil), s.unexpected...)
 	return s.turns, s.publishes, s.heldDrafts, ids, states, bodies, auths, keys, unexpected
+}
+
+func (s *terminalCaptureServer) progressAudit() (calls int, renewedAfterEnd bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.progressCalls, s.renewedAfterEnd
 }
 
 func terminalTestSeed() (string, string, map[string]any) {
@@ -532,6 +565,64 @@ func TestInteractiveEndStateFollowsOutcomeAndHeldOrSilentSettlement(t *testing.T
 	}
 }
 
+func TestInteractiveEndStopsLeaseRenewalBeforeTerminalBoundary(t *testing.T) {
+	ctx := context.Background()
+	repo := initWorkroomTestRepo(t)
+	id, err := worktreeid.Resolve(ctx, repo)
+	if err != nil {
+		t.Fatalf("resolve repo: %v", err)
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatalf("os.Executable: %v", err)
+	}
+	wrapper := writeTestCodexWrapper(t, exe)
+	t.Setenv("SYMMETRY_TEST_HELPER_MODE", "consume_seed")
+	t.Setenv("SYMMETRY_DATA_DIR", t.TempDir())
+
+	const (
+		runID     = "0193ad41-0000-7000-8000-000000000011"
+		taskID    = "0193ad41-0000-7000-8000-000000000012"
+		roomID    = "0193ad41-0000-7000-8000-000000000013"
+		ctrlWT    = "0193ad41-0000-7000-8000-000000000014"
+		claimID   = "0193ad41-0000-7000-8000-000000000015"
+		instToken = "sym_inst_terminal_0048a_renewal_token_123456"
+		runToken  = "sym_run_terminal_0048a_renewal_token_123456"
+	)
+	seedJSON, seedSHA, seedPayload := terminalTestSeed()
+	capture := &terminalCaptureServer{
+		runID:         runID,
+		taskID:        taskID,
+		workroomID:    roomID,
+		ctrlWT:        ctrlWT,
+		localWT:       id.WorktreeID,
+		seedJSON:      seedJSON,
+		seedSHA:       seedSHA,
+		terminalDelay: 250 * time.Millisecond,
+	}
+	srv := httptest.NewServer(http.HandlerFunc(capture.serveHTTP))
+	defer srv.Close()
+
+	rt := newTestRuntime(t, srv, instToken)
+	admitted := newTerminalTestAdmitted(runID, roomID, taskID, ctrlWT, id.WorktreeID, claimID, runToken, seedJSON, seedSHA, seedPayload)
+	admitted.LeaseExpiresAt = time.Now().UTC().Add(150 * time.Millisecond).Format(time.RFC3339Nano)
+	sink := newWorkroomTimelineSink(io.Discard)
+	_, execErr := executeAdmittedTurn(ctx, rt, admitted, repo, "", "", "launch-terminal-renewal", []string{wrapper}, sink, nil, io.Discard)
+	if execErr != nil {
+		t.Fatalf("executeAdmittedTurn error = %v, want nil after accepted End", execErr)
+	}
+	if _, renewedAfterEnd := capture.progressAudit(); renewedAfterEnd {
+		t.Fatal("lease Renew was sent after the terminal boundary")
+	}
+	_, _, _, ids, states, _, _, _, unexpected := capture.snapshot()
+	if len(unexpected) != 0 {
+		t.Fatalf("unexpected control requests: %v", unexpected)
+	}
+	if len(ids) != 1 || len(states) != 1 || states[0] != "succeeded" {
+		t.Fatalf("terminal = ids %v states %v, want one succeeded transition", ids, states)
+	}
+}
+
 func TestInteractiveAbortSendsStoppedEnd(t *testing.T) {
 	ctx := context.Background()
 	repo := initWorkroomTestRepo(t)
@@ -622,6 +713,124 @@ func TestInteractiveAbortSendsStoppedEnd(t *testing.T) {
 	items, err := rt.store.PendingOutbox(ctx, 10)
 	if err != nil || len(items) != 0 {
 		t.Fatalf("outbox after aborted End = %d items err=%v, want empty", len(items), err)
+	}
+}
+
+// Goal 0048a carry-forward: an abort delivered while an untrusted child is still
+// in the prelaunch WaitSeedConsumed handshake must settle as `stopped`, not `failed`.
+func TestPrelaunchAbortDuringWaitSeedConsumedSendsStopped(t *testing.T) {
+	ctx := context.Background()
+	repo := initWorkroomTestRepo(t)
+	id, err := worktreeid.Resolve(ctx, repo)
+	if err != nil {
+		t.Fatalf("resolve repo: %v", err)
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatalf("os.Executable: %v", err)
+	}
+	marker := filepath.Join(t.TempDir(), "child-started")
+	t.Setenv("SYMMETRY_TEST_HELPER_MODE", "ignore_seed_sleep")
+	t.Setenv("SYMMETRY_CHILD_STARTED_FILE", marker)
+	t.Setenv("SYMMETRY_DATA_DIR", t.TempDir())
+
+	const (
+		runID     = "0193ad44-0000-7000-8000-000000000001"
+		taskID    = "0193ad44-0000-7000-8000-000000000002"
+		roomID    = "0193ad44-0000-7000-8000-000000000003"
+		ctrlWT    = "0193ad44-0000-7000-8000-000000000004"
+		claimID   = "0193ad44-0000-7000-8000-000000000005"
+		instToken = "sym_inst_terminal_prelaunch_abort_123456"
+		runToken  = "sym_run_terminal_prelaunch_abort_123456"
+	)
+	seedJSON, seedSHA, seedPayload := terminalTestSeed()
+	capture := &terminalCaptureServer{
+		runID:      runID,
+		taskID:     taskID,
+		workroomID: roomID,
+		ctrlWT:     ctrlWT,
+		localWT:    id.WorktreeID,
+		seedJSON:   seedJSON,
+		seedSHA:    seedSHA,
+	}
+	srv := httptest.NewServer(http.HandlerFunc(capture.serveHTTP))
+	defer srv.Close()
+
+	rt := newTestRuntime(t, srv, instToken)
+	_ = saveTerminalTestEnrollment(t, ctx, rt.store, srv.URL, instToken)
+	admitted := newTerminalTestAdmitted(runID, roomID, taskID, ctrlWT, id.WorktreeID, claimID, runToken, seedJSON, seedSHA, seedPayload)
+	sink := newWorkroomTimelineSink(io.Discard)
+	type turnResult struct {
+		outcome turnExecutionOutcome
+		err     error
+	}
+	done := make(chan turnResult, 1)
+	go func() {
+		outcome, err := executeAdmittedTurn(
+			ctx, rt, admitted, repo, "", "", "launch-prelaunch-abort",
+			[]string{exe, "-test.run=^TestWorkroomHelperProcess$"}, sink, nil, io.Discard,
+		)
+		done <- turnResult{outcome: outcome, err: err}
+	}()
+
+	deadline := time.Now().Add(15 * time.Second)
+	for {
+		if _, statErr := os.Stat(marker); statErr == nil {
+			break
+		}
+		select {
+		case result := <-done:
+			t.Fatalf("turn exited before child start: %v", result.err)
+		default:
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("untrusted child never started")
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+
+	var abortErr error
+	for {
+		_, abortErr = sink.DeliverCommand(ctx, workroom.Command{
+			ID: "0193ad44-0000-7000-8000-000000000006", RunID: runID, CommandSeq: 1, Kind: "abort",
+		})
+		if abortErr == nil {
+			break
+		}
+		select {
+		case result := <-done:
+			t.Fatalf("turn exited before abort delivery: %v", result.err)
+		default:
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("could not deliver abort to live prelaunch consumer: %v", abortErr)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	var result turnResult
+	select {
+	case result = <-done:
+	case <-time.After(30 * time.Second):
+		t.Fatal("timed out waiting for aborted prelaunch turn to settle")
+	}
+	if result.err == nil {
+		t.Fatal("expected prelaunch WaitSeedConsumed error after abort")
+	}
+
+	turns, publishes, _, ids, states, _, _, _, unexpected := capture.snapshot()
+	if len(unexpected) != 0 {
+		t.Fatalf("unexpected control requests: %v", unexpected)
+	}
+	if turns != 1 || publishes != 0 {
+		t.Fatalf("turns=%d publishes=%d, want 1/0", turns, publishes)
+	}
+	wantID := "end-" + sha256Hex([]byte(runID + "|" + result.outcome.TurnID))[:32]
+	if len(ids) != 1 || len(states) != 1 || ids[0] != wantID || states[0] != "stopped" {
+		t.Fatalf("terminal = ids %v states %v, want one stopped %s", ids, states, wantID)
+	}
+	if items, outboxErr := rt.store.PendingOutbox(ctx, 10); outboxErr != nil || len(items) != 0 {
+		t.Fatalf("outbox after prelaunch abort = %d items err=%v, want empty", len(items), outboxErr)
 	}
 }
 

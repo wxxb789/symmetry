@@ -126,10 +126,13 @@ defmodule SymmetryControl.ExecutionFenceTest do
       set: [revoked_at: nil, token_sha256: Token.hash(new_raw_token)]
     )
 
+    # Revocation forfeits the pre-reenroll Run; the rotated token must authorize a new Run.
+    fresh_run = AuthFixtures.run(instance)
+
     body = %{
       "schema_version" => "symmetry.v2.terminal_transition",
       "generation" => 1,
-      "claim_id" => run.claim_id,
+      "claim_id" => fresh_run.claim_id,
       "transition_id" => "post-reenroll-stale",
       "runtime_epoch" => 0,
       "state" => "succeeded"
@@ -139,13 +142,16 @@ defmodule SymmetryControl.ExecutionFenceTest do
              Runs.settle_terminal(run.run_id, "post-reenroll-stale", body, stale_cred)
 
     assert {:error, :credential_revoked} =
-             Fence.verify_stream!(run.run_id, stale_cred, stream_opts(run))
+             Runs.settle_terminal(fresh_run.run_id, "post-reenroll-stale", body, stale_cred)
+
+    assert {:error, :credential_revoked} =
+             Fence.verify_stream!(fresh_run.run_id, stale_cred, stream_opts(fresh_run))
 
     {:ok, fresh_cred} = Accounts.authenticate_instance(new_raw_token)
 
     assert {:ok, {:accepted, _receipt}} =
              Runs.settle_terminal(
-               run.run_id,
+               fresh_run.run_id,
                "post-reenroll-fresh",
                Map.put(body, "transition_id", "post-reenroll-fresh"),
                fresh_cred
@@ -222,9 +228,9 @@ defmodule SymmetryControl.ExecutionFenceTest do
     assert {:ok, %{replayed: true}} = WriterLock.acquire!(worktree, inst_cred, writer)
     assert {:ok, %{"lease_expires_at" => renewed_expiry}} = Runs.record_progress(run_id, progress, run_cred)
     {:ok, parsed_renewed, 0} = DateTime.from_iso8601(renewed_expiry)
-    assert DateTime.compare(parsed_renewed, DateTime.shift(expiry, second: 600)) == :eq
+    assert DateTime.compare(parsed_renewed, DateTime.shift(expiry, minute: 10)) == :eq
 
-    Clock.put_test_time(DateTime.shift(expiry, second: 600) |> DateTime.add(1, :microsecond))
+    expiry |> DateTime.shift(minute: 10) |> DateTime.add(1, :microsecond) |> Clock.put_test_time()
     refute Accounts.live_run_credential?(run_cred)
     assert {:error, :lease_expired} = Fence.verify_stream!(run_id, run_cred, stream)
     assert {:error, :lease_expired} = WriterLock.acquire!(worktree, inst_cred, writer)

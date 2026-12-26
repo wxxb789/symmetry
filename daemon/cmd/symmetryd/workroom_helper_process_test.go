@@ -177,6 +177,12 @@ func TestWorkroomHelperProcess(t *testing.T) {
 	case "sleep_until_aborted":
 		time.Sleep(30 * time.Second)
 		os.Exit(0)
+	case "ignore_seed_sleep":
+		if marker := os.Getenv("SYMMETRY_CHILD_STARTED_FILE"); marker != "" {
+			_ = os.WriteFile(marker, []byte("started"), 0o600)
+		}
+		time.Sleep(30 * time.Second)
+		os.Exit(0)
 	case "consume_seed_sleep":
 		// Untrusted admitted child: acknowledge the canonical seed frame written
 		// to stdin by the daemon, then stay alive until the supervisor stops it.

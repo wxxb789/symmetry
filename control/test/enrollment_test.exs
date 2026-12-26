@@ -1,7 +1,10 @@
 defmodule SymmetryControlWeb.EnrollmentTest do
   use SymmetryControl.AuthCase, async: false
 
+  import SymmetryControl.GraphFixtures, only: [project: 0, task: 3, workroom: 2, worktree: 1, run: 4]
+
   alias Ecto.Adapters.SQL.Sandbox
+  alias Phoenix.Socket.Broadcast
   alias SymmetryControl.Accounts.EnrollmentReceipt
   alias SymmetryControl.Accounts.Instance
   alias SymmetryControl.Accounts.User
@@ -9,8 +12,6 @@ defmodule SymmetryControlWeb.EnrollmentTest do
   alias SymmetryControl.Runs
   alias SymmetryControl.Settings
   alias SymmetryControl.Workrooms.Notify
-
-  import SymmetryControl.GraphFixtures, only: [project: 0, task: 3, workroom: 2, worktree: 1, run: 4]
 
   test "delegated v2 API access token enrolls a member instance", %{conn: conn} do
     response = enroll(conn, enrollment_token())
@@ -118,8 +119,8 @@ defmodule SymmetryControlWeb.EnrollmentTest do
              })
 
     assert instance_id == instance_record.id
-    assert_receive %Phoenix.Socket.Broadcast{event: "preview_invalidate", topic: ^active_topic}, 1_000
-    refute_receive %Phoenix.Socket.Broadcast{event: "preview_invalidate", topic: ^terminal_topic}, 150
+    assert_receive %Broadcast{event: "preview_invalidate", topic: ^active_topic}, 1_000
+    refute_receive %Broadcast{event: "preview_invalidate", topic: ^terminal_topic}, 150
   end
 
   test "a revoked instance is never resurrected by enrollment and requires explicit re-enrollment", %{conn: conn} do
@@ -197,7 +198,7 @@ defmodule SymmetryControlWeb.EnrollmentTest do
 
     user = Repo.get_by!(User, entra_oid: oid)
     instance_record = Repo.get!(Instance, instance_id)
-    long_expired_run = run(instance_record, %{expires_at: DateTime.shift(DateTime.utc_now(), hour: -2)})
+    forfeited_run = run(instance_record, %{expires_at: DateTime.shift(DateTime.utc_now(), hour: -2)})
 
     assert :ok = SymmetryControl.Accounts.revoke_instance(instance_id, user.id)
 
@@ -210,6 +211,24 @@ defmodule SymmetryControlWeb.EnrollmentTest do
 
     assert re_enrolled.status == 201
     %{"instance_token" => new_instance_token} = json_body(re_enrolled)
+
+    # 0048c revocation forfeits the pre-reenroll Run without reopening it.
+    late_forfeited =
+      conn
+      |> send_bearer(new_instance_token)
+      |> json_put("/api/v2/runs/#{forfeited_run.run_id}/terminal/terminal-reopened-grace", %{
+        "schema_version" => "symmetry.v2.terminal_transition",
+        "generation" => 1,
+        "claim_id" => forfeited_run.claim_id,
+        "transition_id" => "terminal-reopened-grace",
+        "state" => "succeeded",
+        "runtime_epoch" => 0
+      })
+
+    assert late_forfeited.status == 409
+    assert json_body(late_forfeited)["error"] == "terminal_already_settled"
+
+    long_expired_run = run(instance_record, %{expires_at: DateTime.shift(DateTime.utc_now(), hour: -2)})
 
     # Attempting a new terminal settlement with the new instance token MUST fail with terminal_grace_expired.
     late =
