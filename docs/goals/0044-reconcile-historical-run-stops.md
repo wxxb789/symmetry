@@ -1,6 +1,6 @@
 # Goal 0044 — Reconcile Historical Run Stops and Retire Legacy Replay
 
-Status: completed
+Status: completed in [#489](https://github.com/wxxb789/symmetry/pull/489)
 Cycle Budget: 8-12h (justified: copying without switching replay cannot prove preserved authority, and dropping the old stores before switching breaks recovery; review covers both sides of the atomic schema change; max 24h full cycle)
 
 **Prerequisite:** [0039 (M4)](0039-immutable-run-stops.md) accepted and the

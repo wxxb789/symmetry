@@ -100,7 +100,7 @@ and [ADR-0004](../adr/0004-structured-gate-evidence.md). Start a ready goal only
 | [0041 (M6)](0041-structural-drain-and-outbox-sequence.md) | Monotonic daemon outbox sequence and forward-only replay | M4 | Completed in #474 |
 | [0042 (M7)](0042-release-seam-model.md) | Bounded historical release, replay, and ACK liveness model; not the wire contract | M3, M4, M6 | Completed in #475; frozen for extension |
 | [0043 (M8)](0043-retire-cutover-bridge.md) | Retire one-time bridge/WAL parser; retained rehearsal uses real lifecycle paths | Evidenced legacy cutover completion; if retained, `0047b` and `0048c` | `provisional` |
-| [0044](0044-reconcile-historical-run-stops.md) | D8 append-only stop evidence set and retirement of old proof stores | M4 and lifted D0 freeze | Completed |
+| [0044](0044-reconcile-historical-run-stops.md) | D8 append-only stop evidence set and retirement of old proof stores | M4 and lifted D0 freeze | Completed in [#489](https://github.com/wxxb789/symmetry/pull/489) |
 | [0045](0045-default-deny-drain-with-operator-recovery.md) | Default-deny Control drain with authenticated recovery | M6, `0048c`, and approved drain exception inventory | `provisional` |
 
 ### Execution lifecycle queue
