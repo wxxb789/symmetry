@@ -844,4 +844,3 @@ WHERE worktree_id = ? AND owner_run_id = ? AND owner_session_id = ?`,
 	}
 	return classify(tx.Commit())
 }
-

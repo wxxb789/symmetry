@@ -607,4 +607,3 @@ func e2eSeedClaudeTranscript(t *testing.T, roots, repo, secret string) {
 		t.Fatalf("write transcript: %v", err)
 	}
 }
-

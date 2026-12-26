@@ -523,4 +523,3 @@ func TestHeartbeatIsolatesReplacedUnreportedCheckout(t *testing.T) {
 		t.Fatalf("heartbeat body did not isolate bad checkout: %s", string(body))
 	}
 }
-
