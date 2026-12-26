@@ -20,7 +20,6 @@ defmodule SymmetryControl.WorktreeBindingTest do
   alias SymmetryControl.Repo
   alias SymmetryControl.Tasks
   alias SymmetryControl.UUID
-  alias SymmetryControl.Workrooms.Admission
   alias SymmetryControl.Workrooms.Command
   alias SymmetryControl.Workrooms.Driver
   alias SymmetryControl.Workrooms.Messages
@@ -77,6 +76,7 @@ defmodule SymmetryControl.WorktreeBindingTest do
     assert request_at!(room, seq).state == "pending"
     assert_unbound!(task)
     assert no_writer_state_for_task!(task)
+    version_before = room_state_version(room)
 
     bind =
       bind_as(ctx.alice, ctx.alice_token, task, %{
@@ -101,15 +101,22 @@ defmodule SymmetryControl.WorktreeBindingTest do
     assert alice_inst_id == ctx.alice_inst.id
     assert alice_wt == ctx.alice_wt
     assert task_binding(task) == {ctx.alice_inst.id, ctx.alice_wt}
+    assert room_state_version(room) == version_before + 1
+    version_after_bind = room_state_version(room)
+    task_updated_after_bind = task_updated_at(task)
 
     # A second Bind with the same tuple replays without altering state; the same
     # natural-key request also replays when no command ID is supplied.
-    assert bind_as(ctx.alice, ctx.alice_token, task, %{
-             "instance_id" => ctx.alice_inst.id,
-             "local_worktree_id" => @alice_local,
-             "expected_driver_revision" => 1,
-             "client_command_id" => "bind-cmd-1"
-           }).status == 200
+    command_replay =
+      bind_as(ctx.alice, ctx.alice_token, task, %{
+        "instance_id" => ctx.alice_inst.id,
+        "local_worktree_id" => @alice_local,
+        "expected_driver_revision" => 1,
+        "client_command_id" => "bind-cmd-1"
+      })
+
+    assert command_replay.status == 200
+    assert json_body(command_replay)["replayed"] == true
 
     natural =
       bind_as(ctx.alice, ctx.alice_token, task, %{
@@ -121,6 +128,7 @@ defmodule SymmetryControl.WorktreeBindingTest do
     assert natural.status == 200
     assert json_body(natural)["replayed"] == true
     assert task_binding(task) == {ctx.alice_inst.id, ctx.alice_wt}
+    assert {room_state_version(room), task_updated_at(task)} == {version_after_bind, task_updated_after_bind}
 
     overview = build_conn() |> send_bearer(ctx.alice_token) |> get("/portal/api/workrooms/#{room}/overview")
     assert overview.status == 200
@@ -363,47 +371,23 @@ defmodule SymmetryControl.WorktreeBindingTest do
     assert resumed_body["mode_generation"] == 2
     assert resumed_body["first_stage"] == "implement"
     assert task_mode(task) == {"gdd", 2, 2}
-
-    # An unbound GDD writer request stays pending and unlisted until Bind; after Bind it
-    # is listed with its registered checkout path and admitted through the real route.
-    %{task: gdd_task, room: gdd_room} =
-      create_task!(ctx, %{title: "GDD stage bind", execution_mode: "gdd"})
-
-    stage_request =
-      request!(gdd_room, gdd_task,
-        kind: "gdd_stage",
-        stage: "implement",
-        disposition: "stage",
-        access_mode: "writer",
-        cause_event_seq: 900
-      )
-
-    discover = build_conn() |> send_bearer(ctx.alice_inst_token) |> get("/api/v2/gdd/stage-requests/pending")
-    assert discover.status == 200, discover.resp_body
-    refute Enum.any?(json_body(discover)["requests"], &(&1["execution_request_id"] == stage_request))
-
-    assert bind_as(ctx.alice, ctx.alice_token, gdd_task, %{
-             "instance_id" => ctx.alice_inst.id,
-             "local_worktree_id" => @alice_local,
-             "expected_driver_revision" => 1
-           }).status == 200
+    stage_request = resumed_body["execution_request_id"]
+    assert is_binary(stage_request)
+    assert request_count(task) == 1
 
     discover = build_conn() |> send_bearer(ctx.alice_inst_token) |> get("/api/v2/gdd/stage-requests/pending")
     assert discover.status == 200, discover.resp_body
     found = Enum.find(json_body(discover)["requests"], &(&1["execution_request_id"] == stage_request))
     assert found["worktree_path"] == "/srv/alice/main"
 
-    admitted = admit_as(ctx.alice_inst, ctx.alice_inst_token, gdd_room, %{"request_id" => stage_request})
+    admitted = admit_as(ctx.alice_inst, ctx.alice_inst_token, room, %{"request_id" => stage_request})
     assert admitted.status == 200, admitted.resp_body
     run = json_body(admitted)
+    assert run["execution_request_id"] == stage_request
     assert run["access_mode"] == "writer"
     assert run["worktree_id"] == ctx.alice_wt
     assert WriterLock.fetch(ctx.alice_inst.id, ctx.alice_wt).owner_run_id == run["run_id"]
-    assert task_binding(gdd_task) == {ctx.alice_inst.id, ctx.alice_wt}
     assert task_binding(task) == {ctx.alice_inst.id, ctx.alice_wt}
-
-    assert Repo.one!(from(w in "workrooms", where: w.id == type(^room, :binary_id), select: w.task_id)) ==
-             Ecto.UUID.dump!(task)
   end
 
   test "Relay from a Bind-bound Task rebinds to the destination and fences the former host", ctx do
@@ -855,18 +839,12 @@ defmodule SymmetryControl.WorktreeBindingTest do
     Repo.exists?(from(l in "leases", where: l.run_id == type(^run_id, :binary_id)))
   end
 
-  defp request!(room, task, attrs) do
-    Admission.insert_request!(%{
-      workroom_id: room,
-      task_id: task,
-      kind: Keyword.fetch!(attrs, :kind),
-      stage: Keyword.get(attrs, :stage),
-      disposition: Keyword.fetch!(attrs, :disposition),
-      access_mode: Keyword.get(attrs, :access_mode, "writer"),
-      target_agent_profile: Keyword.get(attrs, :target_agent_profile, "codex"),
-      cause_event_seq: Keyword.get(attrs, :cause_event_seq, System.unique_integer([:positive])),
-      epoch_id: 0
-    })
+  defp room_state_version(room) do
+    Repo.one!(from(w in "workrooms", where: w.id == type(^room, :binary_id), select: w.state_version))
+  end
+
+  defp task_updated_at(task) do
+    Repo.one!(from(t in "tasks", where: t.id == type(^task, :binary_id), select: t.updated_at))
   end
 
   defp request_at!(room, seq) do

@@ -27,42 +27,26 @@ defmodule SymmetryControl.Workrooms.Bind do
     instance_id = Params.get(attrs, :instance_id)
     local_worktree_id = Params.get(attrs, :local_worktree_id)
 
-    cond do
-      not is_integer(expected_driver) or expected_driver < 1 ->
-        {:error, :invalid_driver_revision}
+    cmd_attrs = %{
+      client_command_id: Params.get(attrs, :client_command_id),
+      digest: %{
+        "task_id" => task_id,
+        "instance_id" => instance_id,
+        "local_worktree_id" => local_worktree_id,
+        "expected_driver_revision" => expected_driver
+      }
+    }
 
-      not match?({:ok, _}, UUID.cast(instance_id)) ->
-        {:error, :invalid_request}
-
-      not is_binary(local_worktree_id) or local_worktree_id == "" or byte_size(local_worktree_id) > 256 ->
-        {:error, :invalid_request}
-
-      true ->
-        cmd_attrs = %{
-          client_command_id: Params.get(attrs, :client_command_id),
-          digest: %{
-            "task_id" => task_id,
-            "instance_id" => instance_id,
-            "local_worktree_id" => local_worktree_id,
-            "expected_driver_revision" => expected_driver
-          }
-        }
-
-        {:task, task_id}
-        |> Command.run(
-          credential,
-          "bind_worktree",
-          cmd_attrs,
-          fn ctx -> Driver.authorize_task_member!(ctx.task, credential) end,
-          fn ctx ->
-            apply_bind(ctx.task, ctx.room, credential, expected_driver, instance_id, local_worktree_id)
-          end
-        )
-        |> case do
-          {:ok, receipt} -> {:ok, receipt}
-          {:error, reason} -> {:error, reason}
-        end
-    end
+    Command.run(
+      {:task, task_id},
+      credential,
+      "bind_worktree",
+      cmd_attrs,
+      fn ctx -> Driver.authorize_task_member!(ctx.task, credential) end,
+      fn ctx ->
+        apply_bind(ctx.task, ctx.room, credential, expected_driver, instance_id, local_worktree_id)
+      end
+    )
   end
 
   def bind_task(_task_id, _credential, _attrs), do: {:error, :unauthorized_credential_class}
@@ -76,9 +60,8 @@ defmodule SymmetryControl.Workrooms.Bind do
         Repo.rollback(:driver_revision_mismatch)
 
       true ->
-        instance = lock_owned_instance!(instance_id, credential.user_id)
-
         if Tasks.bound?(task) do
+          instance = lock_owned_instance!(instance_id, credential.user_id)
           existing = bound_worktree(task)
 
           if (task.host_instance_id == UUID.string(instance.id) and existing) &&
@@ -89,7 +72,7 @@ defmodule SymmetryControl.Workrooms.Bind do
             Repo.rollback(:binding_exists)
           end
         else
-          worktree = registered_worktree!(instance.id, local_worktree_id)
+          {instance, worktree} = lock_bind_target!(instance_id, local_worktree_id, credential.user_id)
           now = Clock.now()
 
           {updated, _rows} =
@@ -110,6 +93,55 @@ defmodule SymmetryControl.Workrooms.Bind do
           {:store, receipt(task, instance, worktree), receipt(task, instance, worktree), [{:room_state, room.id}]}
         end
     end
+  end
+
+  # Canonical order is task -> worktree -> instance (matching Admission and WriterLock):
+  # heartbeat holds the instance FOR KEY SHARE while locking worktrees FOR UPDATE, so Bind
+  # must never hold the instance lock while waiting for the worktree lock.
+  defp lock_bind_target!(instance_id, local_worktree_id, user_id) do
+    instance_uuid = UUID.cast!(instance_id)
+    user_bin = UUID.dump(user_id)
+
+    if Repo.one(
+         from(i in "instances",
+           where:
+             i.id == type(^instance_uuid, :binary_id) and i.owner_user_id == ^user_bin and
+               i.status == "active" and is_nil(i.revoked_at),
+           select: i.id
+         )
+       ) == nil do
+      Repo.rollback(:instance_not_found)
+    end
+
+    worktree =
+      case Repo.one(
+             from(w in "worktrees",
+               where:
+                 w.instance_id == type(^instance_uuid, :binary_id) and
+                   w.local_worktree_id == ^local_worktree_id,
+               select: %{id: w.id, local_worktree_id: w.local_worktree_id},
+               lock: "FOR SHARE"
+             )
+           ) do
+        nil -> Repo.rollback(:worktree_not_found)
+        worktree -> worktree
+      end
+
+    instance =
+      case Repo.one(
+             from(i in "instances",
+               where:
+                 i.id == type(^instance_uuid, :binary_id) and i.owner_user_id == ^user_bin and
+                   i.status == "active" and is_nil(i.revoked_at),
+               select: %{id: i.id},
+               lock: "FOR SHARE"
+             )
+           ) do
+        nil -> Repo.rollback(:instance_not_found)
+        instance -> instance
+      end
+
+    {instance, worktree}
   end
 
   defp lock_owned_instance!(instance_id, user_id) do
@@ -140,18 +172,6 @@ defmodule SymmetryControl.Workrooms.Bind do
   end
 
   defp bound_worktree(_task), do: nil
-
-  defp registered_worktree!(instance_id, local_worktree_id) do
-    case Repo.one(
-           from(w in "worktrees",
-             where: w.instance_id == ^UUID.dump(instance_id) and w.local_worktree_id == ^local_worktree_id,
-             select: %{id: w.id, local_worktree_id: w.local_worktree_id}
-           )
-         ) do
-      nil -> Repo.rollback(:worktree_not_found)
-      worktree -> worktree
-    end
-  end
 
   defp receipt(task, instance, worktree) do
     %{

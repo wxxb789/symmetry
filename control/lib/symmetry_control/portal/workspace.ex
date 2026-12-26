@@ -443,30 +443,42 @@ defmodule SymmetryControl.Portal.Workspace do
         )
       )
 
+    instance_bins = Enum.map(instances, & &1.id)
+
     worktrees =
-      from(w in "worktrees",
-        join: i in "instances",
-        on: i.id == w.instance_id,
-        where:
-          i.owner_user_id == ^user_bin and i.status == "active" and is_nil(i.revoked_at) and
-            not is_nil(w.local_worktree_id) and fragment("? ~ '^[0-9a-f]{64}$'", w.local_worktree_id),
-        order_by: [asc: w.display_path, asc: w.id],
-        select: %{
-          instance_id: w.instance_id,
-          worktree_id: w.id,
-          local_worktree_id: w.local_worktree_id,
-          display_path: w.display_path,
-          reported_at: w.reported_at
-        }
-      )
-      |> Repo.all()
-      |> Enum.group_by(& &1.instance_id)
+      if instance_bins == [] do
+        []
+      else
+        ranked =
+          from(w in "worktrees",
+            where:
+              w.instance_id in ^instance_bins and not is_nil(w.local_worktree_id) and
+                fragment("? ~ '^[0-9a-f]{64}$'", w.local_worktree_id),
+            select: %{
+              instance_id: w.instance_id,
+              worktree_id: w.id,
+              local_worktree_id: w.local_worktree_id,
+              display_path: w.display_path,
+              reported_at: w.reported_at,
+              rank:
+                fragment(
+                  "row_number() OVER (PARTITION BY ? ORDER BY ? ASC, ? ASC)",
+                  w.instance_id,
+                  w.display_path,
+                  w.id
+                )
+            }
+          )
+
+        from(r in subquery(ranked), where: r.rank <= 50, order_by: [asc: r.display_path, asc: r.worktree_id])
+        |> Repo.all()
+        |> Enum.group_by(& &1.instance_id)
+      end
 
     Enum.map(instances, fn i ->
       entries =
         worktrees
         |> Map.get(i.id, [])
-        |> Enum.take(50)
         |> Enum.map(fn w ->
           %{
             "worktree_id" => UUID.string(w.worktree_id),
