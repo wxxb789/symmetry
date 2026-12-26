@@ -12,6 +12,7 @@ export const ERROR_RETRY = {
   "approval_expired": "never",
   "approval_not_found": "never",
   "batch_id_conflict": "never",
+  "binding_exists": "after_refresh",
   "binding_required": "never",
   "command_not_found": "never",
   "conflicting_disposition": "reconcile",

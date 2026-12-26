@@ -110,6 +110,28 @@
       ],
       "maxLength": 256
     },
+    "worktree_id": {
+      "anyOf": [
+        {
+          "$ref": "uuid.schema.json"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "unevaluatedProperties": false
+    },
+    "worktree_path": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "maxLength": 1024
+    },
     "default_agent_profile": {
       "type": "string",
       "minLength": 1,

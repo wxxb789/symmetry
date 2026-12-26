@@ -379,6 +379,129 @@ defmodule SymmetryControlWeb.ExecutionProtocolConformanceTest do
     assert_unbound(ctx)
   end
 
+  test "bind-task: driver Bind authorizes a bound writer Admit, Start and publish without SQL binding", ctx do
+    assert replay_for("bind-task") == "matching-binding"
+    base = "/api/v2/instances/#{ctx.daemon}"
+    local_id = String.duplicate("d", 64)
+
+    registered =
+      put_as(ctx.token, "#{base}/worktrees/#{local_id}", %{
+        "schema_version" => "symmetry.v2.worktree_registration",
+        "instance_id" => ctx.daemon,
+        "worktree_id" => local_id,
+        "git_dir_fs_id" => "git-dir-bind",
+        "toplevel_fs_id" => "checkout-bind",
+        "toplevel" => "/workspace/bind",
+        "git_dir" => "/workspace/bind/.git"
+      })
+
+    assert registered.status == 201, registered.resp_body
+    worktree_id = json_body(registered)["worktree_id"]
+
+    writer_seq = post_wake(ctx, id: "bind-wake")
+    writer_request = request_at(ctx.room, writer_seq)
+
+    assert_error(
+      post_as(ctx.token, "/api/v2/workrooms/#{ctx.room}/admit", %{"request_id" => writer_request.id}),
+      422,
+      "binding_required"
+    )
+
+    assert request_at(ctx.room, writer_seq).state == "pending"
+    assert_unbound(ctx)
+
+    bob = user()
+    {_bob_session, bob_token} = session_token(bob)
+
+    non_driver =
+      build_conn()
+      |> send_bearer(bob_token)
+      |> send_csrf(bob_token)
+      |> json_post("/api/v2/tasks/#{ctx.task}/bind", %{
+        "instance_id" => ctx.daemon,
+        "local_worktree_id" => local_id,
+        "expected_driver_revision" => 1
+      })
+
+    assert_error(non_driver, 403, "driver_required")
+    assert_unbound(ctx)
+
+    stale =
+      build_conn()
+      |> send_bearer(ctx.owner_token)
+      |> send_csrf(ctx.owner_token)
+      |> json_post("/api/v2/tasks/#{ctx.task}/bind", %{
+        "instance_id" => ctx.daemon,
+        "local_worktree_id" => local_id,
+        "expected_driver_revision" => 2
+      })
+
+    assert_error(stale, 409, "driver_revision_mismatch")
+    assert_unbound(ctx)
+
+    bind_body = %{
+      "instance_id" => ctx.daemon,
+      "local_worktree_id" => local_id,
+      "expected_driver_revision" => 1,
+      "client_command_id" => "bind-conformance"
+    }
+
+    bound =
+      build_conn()
+      |> send_bearer(ctx.owner_token)
+      |> send_csrf(ctx.owner_token)
+      |> json_post("/api/v2/tasks/#{ctx.task}/bind", bind_body)
+
+    assert bound.status == 200, bound.resp_body
+
+    assert %{
+             "task_id" => task_id,
+             "host_instance_id" => host_id,
+             "worktree_id" => bound_wt,
+             "local_worktree_id" => ^local_id,
+             "driver_revision" => 1,
+             "replayed" => false
+           } = json_body(bound)
+
+    assert {task_id, host_id, bound_wt} == {ctx.task, ctx.daemon, worktree_id}
+
+    replay =
+      build_conn()
+      |> send_bearer(ctx.owner_token)
+      |> send_csrf(ctx.owner_token)
+      |> json_post("/api/v2/tasks/#{ctx.task}/bind", bind_body)
+
+    assert replay.status == 200
+    assert json_body(replay)["replayed"] == true
+    assert task_binding(ctx.task) == {ctx.daemon, worktree_id}
+
+    run = accepted_admit(ctx, %{"request_id" => writer_request.id})
+    assert_admission(ctx, run, "writer")
+    assert {run["worktree_id"], run["local_worktree_id"]} == {worktree_id, local_id}
+
+    assert Repo.one!(
+             from(c in "worktree_claims",
+               where: c.instance_id == type(^ctx.daemon, :binary_id) and c.worktree_id == type(^worktree_id, :binary_id),
+               select: c.owner_run_id
+             )
+           ) == Ecto.UUID.dump!(run["run_id"])
+
+    start_turn(ctx, run, "turn-bind")
+    assert {:ok, credential} = Accounts.authenticate_run(run["run_id"], run["run_token"])
+
+    assert {:ok, %{seq: reply_seq}} =
+             Messages.publish_reply(
+               ctx.room,
+               run["run_id"],
+               credential,
+               turn_body(ctx, run, "turn-bind", "Bound writer reply")
+             )
+
+    assert reply_seq == writer_seq + 1
+    assert run_state(run["run_id"]).active_turn == nil
+    assert task_binding(ctx.task) == {ctx.daemon, worktree_id}
+  end
+
   test "list-gdd-requests offers read-only stages but no unbound writer stage", ctx do
     Repo.update_all(
       from(t in "tasks", where: t.id == type(^ctx.task, :binary_id)),
@@ -517,6 +640,18 @@ defmodule SymmetryControlWeb.ExecutionProtocolConformanceTest do
                where: w.instance_id == type(^ctx.daemon, :binary_id) and not is_nil(w.owner_run_id)
              )
            )
+  end
+
+  defp task_binding(task_id) do
+    {host, wt} =
+      Repo.one!(
+        from(t in "tasks",
+          where: t.id == type(^task_id, :binary_id),
+          select: {t.host_instance_id, t.worktree_id}
+        )
+      )
+
+    {SymmetryControl.UUID.string(host), SymmetryControl.UUID.string(wt)}
   end
 
   defp start_turn(ctx, run, turn, mode \\ "unsupported") do

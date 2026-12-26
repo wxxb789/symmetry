@@ -116,7 +116,16 @@ async function journeyWorkroomTurn(stack: E2eStack, alice: BrowserSession, regis
   const timeline = page.getByRole("log", { name: "Workroom timeline" });
   await timeline.getByText("Run the deterministic approval turn.").waitFor();
 
-  await stack.bindTaskToWorktree(workroomId, registration);
+  const instanceId = await stack.controlInstanceId();
+  await page.getByRole("button", { name: "Bind Worktree" }).click();
+  await page.getByLabel("Enrolled instance", { exact: true }).selectOption(instanceId);
+  await page.getByLabel("Registered worktree", { exact: true }).selectOption(registration.localWorktreeId);
+  await page.getByRole("button", { name: "Bind Selected Worktree" }).click();
+  await page.getByText("Host worktree").waitFor({ timeout: ACTION_TIMEOUT_MS });
+  await page.getByText("e2e-daemon").first().waitFor({ timeout: ACTION_TIMEOUT_MS });
+  await page.getByText("/srv/e2e/repo").first().waitFor({ timeout: ACTION_TIMEOUT_MS });
+  await page.getByRole("button", { name: "Bind Worktree" }).waitFor({ state: "hidden", timeout: ACTION_TIMEOUT_MS });
+
   const admit = stack.admitWorkroom(workroomId);
 
   await page.getByRole("tab", { name: /Participants/ }).click();

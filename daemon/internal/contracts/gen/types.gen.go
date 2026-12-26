@@ -160,6 +160,22 @@ type AuthSession struct {
 	User                      any    `json:"user"`
 }
 
+type BindWorktreeReceipt struct {
+	TaskId          string `json:"task_id"`
+	HostInstanceId  string `json:"host_instance_id"`
+	WorktreeId      string `json:"worktree_id"`
+	LocalWorktreeId string `json:"local_worktree_id"`
+	DriverRevision  int64  `json:"driver_revision"`
+	Replayed        bool   `json:"replayed"`
+}
+
+type BindWorktreeRequest struct {
+	InstanceId             string  `json:"instance_id"`
+	LocalWorktreeId        string  `json:"local_worktree_id"`
+	ExpectedDriverRevision int64   `json:"expected_driver_revision"`
+	ClientCommandId        *string `json:"client_command_id,omitempty"`
+}
+
 type CreateTaskRequest struct {
 	Title               string  `json:"title"`
 	DefaultAgentProfile *string `json:"default_agent_profile,omitempty"`
@@ -814,10 +830,11 @@ type PortalMemoryPinView struct {
 }
 
 type PortalOwnedInstance struct {
-	InstanceId string  `json:"instance_id"`
-	Hostname   *string `json:"hostname,omitempty"`
-	Os         *string `json:"os,omitempty"`
-	Arch       *string `json:"arch,omitempty"`
+	InstanceId string                     `json:"instance_id"`
+	Hostname   *string                    `json:"hostname,omitempty"`
+	Os         *string                    `json:"os,omitempty"`
+	Arch       *string                    `json:"arch,omitempty"`
+	Worktrees  []PortalRegisteredWorktree `json:"worktrees"`
 }
 
 type PortalPendingApproval struct {
@@ -833,6 +850,13 @@ type PortalProjectRef struct {
 	Id   string  `json:"id"`
 	Name *string `json:"name,omitempty"`
 	Slug *string `json:"slug,omitempty"`
+}
+
+type PortalRegisteredWorktree struct {
+	WorktreeId      string  `json:"worktree_id"`
+	LocalWorktreeId string  `json:"local_worktree_id"`
+	DisplayPath     *string `json:"display_path,omitempty"`
+	ReportedAt      *string `json:"reported_at,omitempty"`
 }
 
 type PortalRelayInviteReceipt struct {
@@ -922,6 +946,8 @@ type PortalWorkroomOverviewView struct {
 	AllowedActions      PortalAllowedActions         `json:"allowed_actions"`
 	HostInstanceId      *string                      `json:"host_instance_id,omitempty"`
 	HostHostname        *string                      `json:"host_hostname,omitempty"`
+	WorktreeId          *string                      `json:"worktree_id,omitempty"`
+	WorktreePath        *string                      `json:"worktree_path,omitempty"`
 	DefaultAgentProfile string                       `json:"default_agent_profile"`
 	RelayTransfers      []PortalRelayTransferSummary `json:"relay_transfers"`
 	Teammates           []PortalTeammate             `json:"teammates"`

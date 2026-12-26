@@ -2860,6 +2860,50 @@
         "x-producer": "browser"
       }
     },
+    "/api/v2/tasks/{task_id}/bind": {
+      "post": {
+        "operationId": "Tasks_bindTaskWorktree",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ProtocolHeaders"
+          },
+          {
+            "name": "task_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/Uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The request has succeeded.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BindWorktreeReceipt"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BindWorktreeRequest"
+              }
+            }
+          }
+        },
+        "x-body-cap-bytes": 1048576,
+        "x-idempotency": "client_command_id",
+        "x-credential": "user_session_privileged",
+        "x-producer": "browser"
+      }
+    },
     "/api/v2/tasks/{task_id}/diff": {
       "put": {
         "operationId": "Tasks_updateDiffProjection",
@@ -5940,6 +5984,73 @@
           "not": {}
         }
       },
+      "BindWorktreeReceipt": {
+        "type": "object",
+        "required": [
+          "task_id",
+          "host_instance_id",
+          "worktree_id",
+          "local_worktree_id",
+          "driver_revision",
+          "replayed"
+        ],
+        "properties": {
+          "task_id": {
+            "$ref": "#/components/schemas/Uuid"
+          },
+          "host_instance_id": {
+            "$ref": "#/components/schemas/Uuid"
+          },
+          "worktree_id": {
+            "$ref": "#/components/schemas/Uuid"
+          },
+          "local_worktree_id": {
+            "$ref": "#/components/schemas/Sha256Hex"
+          },
+          "driver_revision": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1,
+            "maximum": 9007199254740991
+          },
+          "replayed": {
+            "type": "boolean"
+          }
+        },
+        "unevaluatedProperties": {
+          "not": {}
+        }
+      },
+      "BindWorktreeRequest": {
+        "type": "object",
+        "required": [
+          "instance_id",
+          "local_worktree_id",
+          "expected_driver_revision"
+        ],
+        "properties": {
+          "instance_id": {
+            "$ref": "#/components/schemas/Uuid"
+          },
+          "local_worktree_id": {
+            "$ref": "#/components/schemas/Sha256Hex"
+          },
+          "expected_driver_revision": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1,
+            "maximum": 9007199254740991
+          },
+          "client_command_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          }
+        },
+        "unevaluatedProperties": {
+          "not": {}
+        }
+      },
       "ChannelContract": {
         "type": "object",
         "required": [
@@ -7582,6 +7693,7 @@
           "approval_expired",
           "approval_not_found",
           "batch_id_conflict",
+          "binding_exists",
           "binding_required",
           "command_not_found",
           "conflicting_disposition",
@@ -7858,6 +7970,12 @@
             "type": "string",
             "enum": [
               "never"
+            ]
+          },
+          "binding_exists": {
+            "type": "string",
+            "enum": [
+              "after_refresh"
             ]
           },
           "binding_required": {
@@ -9279,6 +9397,7 @@
           "approval_expired",
           "approval_not_found",
           "batch_id_conflict",
+          "binding_exists",
           "binding_required",
           "command_not_found",
           "conflicting_disposition",
@@ -13643,7 +13762,8 @@
       "PortalOwnedInstance": {
         "type": "object",
         "required": [
-          "instance_id"
+          "instance_id",
+          "worktrees"
         ],
         "properties": {
           "instance_id": {
@@ -13681,6 +13801,13 @@
               }
             ],
             "maxLength": 64
+          },
+          "worktrees": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PortalRegisteredWorktree"
+            },
+            "maxItems": 50
           }
         },
         "unevaluatedProperties": {
@@ -13762,6 +13889,45 @@
               }
             ],
             "maxLength": 64
+          }
+        },
+        "unevaluatedProperties": {
+          "not": {}
+        }
+      },
+      "PortalRegisteredWorktree": {
+        "type": "object",
+        "required": [
+          "worktree_id",
+          "local_worktree_id"
+        ],
+        "properties": {
+          "worktree_id": {
+            "$ref": "#/components/schemas/Uuid"
+          },
+          "local_worktree_id": {
+            "$ref": "#/components/schemas/Sha256Hex"
+          },
+          "display_path": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "maxLength": 1024
+          },
+          "reported_at": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Timestamp"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "unevaluatedProperties": {
@@ -14307,6 +14473,27 @@
               }
             ],
             "maxLength": 256
+          },
+          "worktree_id": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Uuid"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "worktree_path": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "maxLength": 1024
           },
           "default_agent_profile": {
             "type": "string",

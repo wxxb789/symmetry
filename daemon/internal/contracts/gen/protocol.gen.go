@@ -23,6 +23,7 @@ const (
 	ErrorApprovalExpired                      ErrorCode = "approval_expired"
 	ErrorApprovalNotFound                     ErrorCode = "approval_not_found"
 	ErrorBatchIdConflict                      ErrorCode = "batch_id_conflict"
+	ErrorBindingExists                        ErrorCode = "binding_exists"
 	ErrorBindingRequired                      ErrorCode = "binding_required"
 	ErrorCommandNotFound                      ErrorCode = "command_not_found"
 	ErrorConflictingDisposition               ErrorCode = "conflicting_disposition"
@@ -267,6 +268,7 @@ var ErrorRetry = map[ErrorCode]RetryDisposition{
 	ErrorApprovalExpired:                      RetryNever,
 	ErrorApprovalNotFound:                     RetryNever,
 	ErrorBatchIdConflict:                      RetryNever,
+	ErrorBindingExists:                        RetryAfterRefresh,
 	ErrorBindingRequired:                      RetryNever,
 	ErrorCommandNotFound:                      RetryNever,
 	ErrorConflictingDisposition:               RetryReconcile,
