@@ -51,6 +51,21 @@ type TerminalReceipt struct {
 	Outcome      string `json:"outcome"`
 }
 
+// RunProgressRequest renews the current lease for a live, non-ended Run.
+type RunProgressRequest struct {
+	ClaimID         string `json:"claim_id"`
+	Generation      int64  `json:"generation"`
+	RuntimeEpoch    int64  `json:"runtime_epoch"`
+	ObservedRoomSeq int64  `json:"observed_room_seq"`
+}
+
+// RunProgressReceipt is Control's lease renewal receipt for a Run.
+type RunProgressReceipt struct {
+	RunID           string `json:"run_id"`
+	ObservedRoomSeq int64  `json:"observed_room_seq"`
+	LeaseExpiresAt  string `json:"lease_expires_at"`
+}
+
 // ReceiptAck is Control's authoritative acknowledgement for stop-proof or external-effect receipts.
 type ReceiptAck struct {
 	Kind     string `json:"kind"`
@@ -545,6 +560,27 @@ func (c *Client) StartTurnWithReceipt(ctx context.Context, runToken, runID strin
 	}
 	if receipt.RunID != runID || receipt.TurnID != req.TurnID {
 		return nil, fmt.Errorf("start turn receipt identity (%q, %q) does not match requested (%q, %q)", receipt.RunID, receipt.TurnID, runID, req.TurnID)
+	}
+	return &receipt, nil
+}
+
+// RenewRun submits `POST /api/v2/runs/:run_id/progress` and returns Control's
+// authoritative lease expiry receipt.
+func (c *Client) RenewRun(ctx context.Context, runToken, runID string, req RunProgressRequest) (*RunProgressReceipt, error) {
+	body, err := json.Marshal(req)
+	if err != nil {
+		return nil, err
+	}
+	path := "/api/v2/runs/" + url.PathEscape(runID) + "/progress"
+	var receipt RunProgressReceipt
+	if err := c.doJSON(ctx, http.MethodPost, path, body, "run-progress-receipt", &receipt, requestOptions{bearer: runToken, requestSchema: "run-progress-request"}); err != nil {
+		return nil, err
+	}
+	if receipt.RunID != runID || receipt.ObservedRoomSeq != req.ObservedRoomSeq {
+		return nil, fmt.Errorf("run progress receipt identity (%q, %d) does not match requested (%q, %d)", receipt.RunID, receipt.ObservedRoomSeq, runID, req.ObservedRoomSeq)
+	}
+	if _, err := time.Parse(time.RFC3339Nano, receipt.LeaseExpiresAt); err != nil {
+		return nil, fmt.Errorf("run progress receipt lease_expires_at is invalid: %w", err)
 	}
 	return &receipt, nil
 }

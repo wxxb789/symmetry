@@ -501,6 +501,15 @@ var Operations = []Operation{
 	},
 	{
 		Method:       "POST",
+		Path:         "/api/v2/runs/{run_id}/progress",
+		OperationID:  "Runs_recordProgress",
+		Producer:     "daemon",
+		Credential:   "run_or_instance_token",
+		Idempotency:  "natural_key",
+		BodyCapBytes: 1048576,
+	},
+	{
+		Method:       "POST",
 		Path:         "/api/v2/runs/{run_id}/room-held-drafts",
 		OperationID:  "Runs_holdRoomDraft",
 		Producer:     "daemon",

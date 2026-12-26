@@ -21,6 +21,20 @@ op settleTerminal(
   @body body: TerminalTransition,
 ): TerminalReceipt;
 
+@route("/api/v2/runs/{run_id}/progress")
+@post
+@extension("x-producer", "daemon")
+@extension("x-transition", "renew-run")
+@extension("x-idempotency-key", "run_id,observed_room_seq")
+@extension("x-credential", "run_or_instance_token")
+@extension("x-idempotency", "natural_key")
+@extension("x-body-cap-bytes", 1048576)
+op recordProgress(
+  ...ProtocolHeaders,
+  @path run_id: Uuid,
+  @body body: RunProgressRequest,
+): RunProgressReceipt;
+
 @route("/api/v2/runs/{run_id}/turns")
 @post
 @extension("x-producer", "daemon")

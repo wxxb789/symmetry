@@ -30,7 +30,6 @@ defmodule SymmetryControl.Workrooms.Admission do
   alias SymmetryControl.Workrooms.StateVersion
   alias SymmetryControl.Worktrees.WriterLock
 
-  @lease_ttl_seconds 600
   @reconcile_page_size 500
 
   @spec admit_next(String.t(), Credential.t(), map()) :: {:ok, map()} | {:error, term()}
@@ -150,7 +149,7 @@ defmodule SymmetryControl.Workrooms.Admission do
         claim_id = Ecto.UUID.generate()
         raw_run_token = Token.random("sym_run_", 32)
         now = Clock.now()
-        expires_at = DateTime.shift(now, second: @lease_ttl_seconds)
+        expires_at = DateTime.shift(now, second: Fence.lease_ttl_seconds())
 
         seeded_session =
           case request.seed_payload do

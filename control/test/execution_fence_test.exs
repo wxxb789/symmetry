@@ -220,9 +220,11 @@ defmodule SymmetryControl.ExecutionFenceTest do
     assert Accounts.live_run_credential?(run_cred)
     assert {:ok, _} = Fence.verify_stream!(run_id, run_cred, stream)
     assert {:ok, %{replayed: true}} = WriterLock.acquire!(worktree, inst_cred, writer)
-    assert :ok = Runs.record_progress(run_id, progress, run_cred)
+    assert {:ok, %{"lease_expires_at" => renewed_expiry}} = Runs.record_progress(run_id, progress, run_cred)
+    {:ok, parsed_renewed, 0} = DateTime.from_iso8601(renewed_expiry)
+    assert DateTime.compare(parsed_renewed, DateTime.shift(expiry, second: 600)) == :eq
 
-    Clock.put_test_time(DateTime.add(expiry, 1, :microsecond))
+    Clock.put_test_time(DateTime.shift(expiry, second: 600) |> DateTime.add(1, :microsecond))
     refute Accounts.live_run_credential?(run_cred)
     assert {:error, :lease_expired} = Fence.verify_stream!(run_id, run_cred, stream)
     assert {:error, :lease_expired} = WriterLock.acquire!(worktree, inst_cred, writer)

@@ -162,7 +162,7 @@ defmodule SymmetryControlWeb.EnrollmentTest do
     live_run = run(instance_record)
     {:ok, prior_run_credential} = SymmetryControl.Accounts.authenticate_run(live_run.run_id, live_run.run_token)
     progress = %{claim_id: live_run.claim_id, generation: 1, runtime_epoch: 0, observed_room_seq: 1}
-    assert :ok = Runs.record_progress(live_run.run_id, progress, prior_run_credential)
+    assert {:ok, _receipt} = Runs.record_progress(live_run.run_id, progress, prior_run_credential)
 
     assert mcp(conn, raw_recall).status == 200
     assert :ok = SymmetryControl.Accounts.revoke_instance(instance_id, user.id)

@@ -34,6 +34,23 @@ defmodule SymmetryControlWeb.RunController do
 
   defp respond_settlement(conn, {:error, reason}), do: settlement_error(conn, reason)
 
+  def record_progress(conn, %{"run_id" => run_id}) do
+    with_body(conn, fn body ->
+      attrs = %{
+        claim_id: body["claim_id"],
+        generation: body["generation"],
+        runtime_epoch: body["runtime_epoch"],
+        observed_room_seq: body["observed_room_seq"]
+      }
+
+      case Runs.record_progress(run_id, attrs, conn.assigns.credential) do
+        {:ok, receipt} -> Protocol.json(conn, :ok, receipt)
+        {:error, :unauthorized} -> WireErrors.error(conn, :unauthorized_credential_class)
+        {:error, reason} -> WireErrors.error(conn, reason)
+      end
+    end)
+  end
+
   defp check_transition_identity(conn, path_transition_id, body) do
     headers = get_req_header(conn, "idempotency-key")
 

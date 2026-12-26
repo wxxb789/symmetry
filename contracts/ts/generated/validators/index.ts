@@ -149,6 +149,8 @@ import { runFenceFields } from "./run-fence-fields.ts";
 import { runFenceTuple } from "./run-fence-tuple.ts";
 import { runGddControlReceipt } from "./run-gdd-control-receipt.ts";
 import { runHeldDraftReceipt } from "./run-held-draft-receipt.ts";
+import { runProgressReceipt } from "./run-progress-receipt.ts";
+import { runProgressRequest } from "./run-progress-request.ts";
 import { runRoomMessageReceipt } from "./run-room-message-receipt.ts";
 import { runStartTurnReceipt } from "./run-start-turn-receipt.ts";
 import { runSteerAppliedReceipt } from "./run-steer-applied-receipt.ts";
@@ -367,6 +369,8 @@ export const validators = {
   "run-fence-tuple": runFenceTuple,
   "run-gdd-control-receipt": runGddControlReceipt,
   "run-held-draft-receipt": runHeldDraftReceipt,
+  "run-progress-receipt": runProgressReceipt,
+  "run-progress-request": runProgressRequest,
   "run-room-message-receipt": runRoomMessageReceipt,
   "run-start-turn-receipt": runStartTurnReceipt,
   "run-steer-applied-receipt": runSteerAppliedReceipt,

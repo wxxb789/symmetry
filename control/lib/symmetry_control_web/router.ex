@@ -156,6 +156,7 @@ defmodule SymmetryControlWeb.Router do
     pipe_through [:api, :run_credential]
 
     put "/runs/:run_id/terminal/:transition_id", RunController, :terminal
+    post "/runs/:run_id/progress", RunController, :record_progress
     post "/runs/:run_id/turns", RunController, :start_turn
     put "/runs/:run_id/steer/:command_id/applied", RunController, :steer_applied
     put "/runs/:run_id/steer/:command_id/unapplied", RunController, :steer_unapplied

@@ -229,6 +229,8 @@ func executeAdmittedTurn(
 			retErr = errors.Join(retErr, fmt.Errorf("settle failed admitted turn: %w", endErr))
 		}
 	}()
+	stopRenewal := startLeaseRenewal(ctx, rt, admitted)
+	defer stopRenewal()
 
 	identity, err := worktreeid.Resolve(ctx, worktreePath)
 	if err != nil {

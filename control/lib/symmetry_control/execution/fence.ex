@@ -27,6 +27,7 @@ defmodule SymmetryControl.Execution.Fence do
   alias SymmetryControl.UUID
   alias SymmetryControl.Workrooms.Query
 
+  @lease_ttl_seconds 600
   @terminal_grace_seconds 480
   @active_states ["claimed", "running", "stopping"]
 
@@ -34,6 +35,14 @@ defmodule SymmetryControl.Execution.Fence do
   defstruct [:task, :room, :run, :request, :lease]
 
   @type t :: %__MODULE__{task: map() | nil, room: map() | nil, run: map(), request: map(), lease: map()}
+
+  @doc "Lease TTL in seconds minted at admission and extended by a live Renew."
+  @spec lease_ttl_seconds() :: pos_integer()
+  def lease_ttl_seconds, do: @lease_ttl_seconds
+
+  @doc "Bounded late-terminal grace window in seconds after lease expiry."
+  @spec terminal_grace_seconds() :: pos_integer()
+  def terminal_grace_seconds, do: @terminal_grace_seconds
 
   @run_columns [
     :id,

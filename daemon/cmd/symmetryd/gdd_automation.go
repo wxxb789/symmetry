@@ -404,6 +404,8 @@ func executeGddStageRequest(ctx context.Context, rt *daemonRuntime, deps automat
 	if err != nil {
 		return err
 	}
+	stopRenewal := startLeaseRenewal(ctx, rt, admittedRun)
+	defer stopRenewal()
 	if admittedRun.LaunchID != "" {
 		launchID = admittedRun.LaunchID
 	}
