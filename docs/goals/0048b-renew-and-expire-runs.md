@@ -1,6 +1,6 @@
 # Goal 0048b — Renew Supervised Runs and Reap Expired Runs
 
-Status: provisional — revalidate before activation
+Status: completed in [#490](https://github.com/wxxb789/symmetry/pull/490)
 Cycle Budget: 8-12h (justified: Renew and the grace reaper must land with their race proof at the same lease/settlement boundary; max 24h full cycle)
 
 **Prerequisite:** [0048a](0048a-settle-interactive-and-switch-runs.md) accepted.
