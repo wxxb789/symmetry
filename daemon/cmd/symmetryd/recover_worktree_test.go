@@ -105,16 +105,33 @@ func TestRecoverWorktreeWithoutReadyReceipt(t *testing.T) {
 		withProof bool
 	}{{"LockOnly", false}, {"MissingEvidence", true}} {
 		t.Run(tc.name, func(t *testing.T) {
+			instanceID := recoverFixtureInstanceID()
+			var releaseCalls int
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if tc.withProof && r.Method == http.MethodPost &&
+					r.URL.Path == "/api/v2/instances/"+instanceID+"/worktree-claims/release" {
+					releaseCalls++
+					w.Header().Set("content-type", "application/json")
+					_ = json.NewEncoder(w).Encode(map[string]any{
+						"schema_version": "symmetry.v2.worktree_ack", "instance_id": instanceID,
+						"worktree_id": "0193ac10-9999-7abc-8def-0123456789ab", "local_worktree_id": testWorktreeID,
+						"owner_run_id": nil, "state": "unclaimed", "lock_version": 2, "outcome": "released",
+					})
+					return
+				}
 				t.Errorf("unexpected recovery request: %s %s", r.Method, r.URL.Path)
 				http.NotFound(w, r)
 			}))
 			t.Cleanup(server.Close)
 			proof := recoverWorktreeProof()
 			proof.EvidencePending = tc.withProof
-			path := seedRecoverWorktree(t, server.URL, recoverFixtureInstanceID(), proof, tc.withProof)
+			path := seedRecoverWorktree(t, server.URL, instanceID, proof, tc.withProof)
 			before := readRecoverWorktree(t, path)
-			if len(before.locks) != 1 || len(before.ready) != 0 {
+			wantReady := 0
+			if tc.withProof {
+				wantReady = 1
+			}
+			if len(before.locks) != 1 || len(before.ready) != wantReady {
 				t.Fatalf("expected a writer lock and no ready release: %+v", before)
 			}
 			if tc.withProof {
@@ -128,7 +145,22 @@ func TestRecoverWorktreeWithoutReadyReceipt(t *testing.T) {
 			if (err != nil) != tc.withProof {
 				t.Fatalf("unexpected recover result: %v", err)
 			}
-			if got := readRecoverWorktree(t, path); !reflect.DeepEqual(got, before) {
+			got := readRecoverWorktree(t, path)
+			if tc.withProof {
+				if releaseCalls != 1 || got.release == nil || got.release.AcknowledgedAt.IsZero() ||
+					len(got.locks) != 0 || len(got.ready) != 0 || len(got.waiting) != 1 {
+					t.Fatalf("pending evidence suppressed stop delivery: calls=%d state=%+v", releaseCalls, got)
+				}
+				if err := run([]string{"recover", "--state", path}, io.Discard, io.Discard); err != nil || releaseCalls != 1 {
+					t.Fatalf("acknowledged evidence capture did not retire: calls=%d err=%v", releaseCalls, err)
+				}
+				clean := readRecoverWorktree(t, path)
+				if len(clean.waiting) != 0 || len(clean.ready) != 0 || clean.release == nil || clean.release.AcknowledgedAt.IsZero() {
+					t.Fatalf("retired evidence left pending worktree state: %+v", clean)
+				}
+				return
+			}
+			if got.release != nil || len(got.waiting) != 0 || releaseCalls != 0 || !reflect.DeepEqual(got, before) {
 				t.Fatalf("recover changed worktree state with no releasable receipt: got %+v, want %+v", got, before)
 			}
 		})

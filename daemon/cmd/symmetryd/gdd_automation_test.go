@@ -224,6 +224,7 @@ func TestDaemonMode2PipelineAndCrashRecoveryEndToEnd(t *testing.T) {
 		settledStages   []string
 		settledRuns     int
 		releasedClaims  int
+		noLaunchClaims  int
 		writerClaimed   bool
 		reconciledCnt   int
 		pubActionKey    = "gdd:stage:publish:pipeline0001"
@@ -397,6 +398,25 @@ func TestDaemonMode2PipelineAndCrashRecoveryEndToEnd(t *testing.T) {
 				"local_worktree_id": localWtID,
 				"owner_run_id":      nil,
 				"owner_session_id":  nil,
+				"state":             "unclaimed",
+				"lock_version":      2,
+				"outcome":           "released",
+			})
+		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/worktree-claims/no-launch-stop"):
+			rawStop, _ := io.ReadAll(r.Body)
+			var stopDoc any
+			if err := json.Unmarshal(rawStop, &stopDoc); err != nil {
+				t.Errorf("unmarshal no-launch-stop body: %v", err)
+			} else if err := schemaValidator.Validate("no-launch-stop", stopDoc); err != nil {
+				t.Errorf("no-launch-stop schema rejected daemon payload: %v\n%s", err, rawStop)
+			}
+			noLaunchClaims++
+			writerClaimed = false
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"schema_version":    "symmetry.v2.worktree_ack",
+				"instance_id":       "0193ad10-0000-7000-8000-0000000000cc",
+				"local_worktree_id": localWtID,
+				"owner_run_id":      nil,
 				"state":             "unclaimed",
 				"lock_version":      2,
 				"outcome":           "released",
@@ -620,8 +640,9 @@ func TestDaemonMode2PipelineAndCrashRecoveryEndToEnd(t *testing.T) {
 	if n, err := pollAndExecuteGddStages(context.Background(), rt, noWriterDeps, 5); err == nil || n != 0 {
 		t.Fatalf("nil implementCmd MUST fail closed without fake stop-probe; got n=%d err=%v", n, err)
 	}
-	// Reset writer claim simulated on server after failed unconfigured attempt (failed run had no stop-proof).
-	writerClaimed = false
+	if noLaunchClaims != 1 || writerClaimed {
+		t.Fatalf("failed unconfigured writer attempt did not settle via NoLaunchStop: noLaunch=%d claimed=%v", noLaunchClaims, writerClaimed)
+	}
 
 	// P1-01: First verify unconfigured reviewExec FAILS CLOSED (never synthesizes approval)!
 	// Drive implement -> simplify first so we hit review with nil reviewExec.

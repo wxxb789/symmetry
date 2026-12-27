@@ -599,6 +599,11 @@ func reconcilePendingWorktreeEvidence(ctx context.Context, rt *daemonRuntime, re
 		}
 		return empty, nil
 	}
+		if !fresh.AcknowledgedAt.IsZero() {
+			// Stop is already acknowledged and no local lock remains to capture
+			// from, so this optional Diff projection can never be produced.
+			return empty, rt.store.MarkWorktreeReleaseEvidenceReady(ctx, fresh.WorktreeID, fresh.OwnerRunID, fresh.LaunchID, fresh.ReceiptID)
+		}
 	if wtPath == "" {
 		return empty, fmt.Errorf("cannot recover pending worktree evidence for %s run %s: worktree_path unknown", fresh.WorktreeID, fresh.OwnerRunID)
 	}

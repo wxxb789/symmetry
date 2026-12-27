@@ -315,7 +315,7 @@ func TestP101UniversalFailedReceiptSQLKindFilterPostExecBundleAndConfiguredBytes
 			var req control.AdmitRequest
 			_ = json.NewDecoder(r.Body).Decode(&req)
 			_ = json.NewEncoder(w).Encode(map[string]any{
-				"run_id": "0193ad10-0000-7000-8000-000000000199", "execution_request_id": req.RequestID,
+				"run_id": req.ClaimID, "execution_request_id": req.RequestID,
 				"workroom_id": roomID, "task_id": taskID, "access_mode": "readonly", "kind": "gdd_stage",
 				"target_agent_profile": "gdd", "epoch_id": 0, "redaction_version": 0, "seed_room_seq": 0, "observed_room_seq": 0,
 				"seed_sha256": "", "canonical_seed_json": "{}", "seed_payload": map[string]any{},
@@ -773,7 +773,7 @@ func TestP101AllowlistedReceiptPermanent4xxRetirementAdmissionReconcileAndBundle
 			var req control.AdmitRequest
 			_ = json.NewDecoder(r.Body).Decode(&req)
 			_ = json.NewEncoder(w).Encode(map[string]any{
-				"run_id": "0193ad10-0000-7000-8000-000000000299", "execution_request_id": req.RequestID,
+				"run_id": req.ClaimID, "execution_request_id": req.RequestID,
 				"workroom_id": roomID, "task_id": taskID, "access_mode": "readonly", "kind": "gdd_stage",
 				"target_agent_profile": "gdd", "epoch_id": 0, "redaction_version": 0, "seed_room_seq": 0, "observed_room_seq": 0,
 				"seed_sha256": "", "canonical_seed_json": "{}", "seed_payload": map[string]any{},

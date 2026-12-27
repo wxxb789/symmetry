@@ -420,6 +420,15 @@ func runWorkroomSwitch(ctx context.Context, args []string, stdout io.Writer) err
 	})
 }
 
+// admitSwitchTargetWriter is the switch-target writer entry point: it uses the
+// same journaled local reservation and UUIDv7 claim_id admission as interactive
+// and GDD writer entries.
+func admitSwitchTargetWriter(ctx context.Context, rt *daemonRuntime, workroomID, wakeRequestID, targetKind, localWorktreeID string) (*control.AdmittedRun, func(), error) {
+	return admitWorkroom(ctx, rt, workroomID, control.AdmitRequest{
+		RequestID: wakeRequestID, TargetAgentProfile: targetKind, LocalWorktreeID: localWorktreeID,
+	})
+}
+
 // acknowledgeSwitchStopProofRelease acknowledges the exact local `worktree_releases`
 // row (and clears only the matching `local_worktree_locks` row + stopped run-env dir)
 // ONLY AFTER Control durably accepted the matching switch stop-proof or completion.
