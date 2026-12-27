@@ -361,6 +361,73 @@ func TestWriterOccupancyLostAdmitAckAfterExpirySettlesNoLaunch(t *testing.T) {
 	}
 }
 
+func TestWriterOccupancyLiveExpiredReplaySettlesNoLaunchAndRefuses(t *testing.T) {
+	ctx := context.Background()
+	repo := initWorkroomTestRepo(t)
+	var rt *daemonRuntime
+	var worktreeID string
+	var calls, noLaunchCalls int
+	var first []byte
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v2/workrooms/"+occupancyRoom+"/admit":
+			body, ok := occupancyReadBody(t, w, r, "workroom-admit-request")
+			if !ok {
+				return
+			}
+			calls++
+			var req control.AdmitRequest
+			_ = json.Unmarshal(body, &req)
+			assertAdmissionReserved(t, rt.store, worktreeID, body, req)
+			w.Header().Set("content-type", "application/json")
+			if first == nil {
+				first = body
+				w.WriteHeader(http.StatusOK)
+				_, _ = io.WriteString(w, `{"run_id":`)
+				return
+			}
+			if !bytes.Equal(body, first) {
+				t.Errorf("live expired replay changed body: %s != %s", body, first)
+			}
+			_ = json.NewEncoder(w).Encode(occupancyAdmission(req, ""))
+		case r.Method == http.MethodPut && strings.HasPrefix(r.URL.Path, "/api/v2/runs/"+occupancyRun+"/terminal/"):
+			if _, ok := occupancyReadBody(t, w, r, "terminal-transition"); !ok {
+				return
+			}
+			w.WriteHeader(http.StatusConflict)
+			_, _ = io.WriteString(w, `{"error":"terminal_already_settled","retry":"never"}`)
+		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/worktree-claims/no-launch-stop"):
+			noLaunchCalls++
+			if _, ok := occupancyReadBody(t, w, r, "no-launch-stop"); !ok {
+				return
+			}
+			w.Header().Set("content-type", "application/json")
+			_ = json.NewEncoder(w).Encode(occupancyStopAck(worktreeID))
+		default:
+			t.Errorf("unexpected request: %s %s", r.Method, r.URL.Path)
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	rt = newTestRuntime(t, srv, occupancyInst)
+	worktreeID = registerTestWriter(t, ctx, rt.store, repo).WorktreeID
+	req := control.AdmitRequest{RequestID: occupancyReq, LocalWorktreeID: worktreeID}
+
+	if _, _, err := admitWorkroom(ctx, rt, occupancyRoom, req); err == nil {
+		t.Fatal("lost Admit acknowledgement unexpectedly succeeded")
+	}
+	admitted, _, err := admitWorkroom(ctx, rt, occupancyRoom, req)
+	if err == nil || admitted != nil || calls != 2 || noLaunchCalls != 1 {
+		t.Fatalf("live expired replay must settle and refuse: admitted=%+v calls=%d noLaunch=%d err=%v", admitted, calls, noLaunchCalls, err)
+	}
+	if _, found, err := rt.store.WorktreeLockFor(ctx, worktreeID); err != nil || found {
+		t.Fatalf("live expired NoLaunchStop did not release local lock: found=%v err=%v", found, err)
+	}
+	if pending, err := rt.store.PendingAdmissions(ctx); err != nil || len(pending) != 0 {
+		t.Fatalf("live expired admission still pending after NoLaunchStop: %+v %v", pending, err)
+	}
+}
+
 func TestWriterOccupancyGDDUsesRegisteredWorktree(t *testing.T) {
 	ctx := context.Background()
 	repo := initWorkroomTestRepo(t)

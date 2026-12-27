@@ -490,7 +490,13 @@ defmodule SymmetryControl.Worktrees.WriterLock do
       run.state == "failed" and run.terminal_transition_id == prelaunch_id and is_nil(run.last_turn_id)
 
     expired_terminal? =
-      run.state == "failed" and run.terminal_transition_id == "expire-" <> run.id
+      run.state == "failed" and run.terminal_transition_id == "expire-" <> run.id and
+        is_nil(run.subject_commit_oid) and
+        not Repo.exists?(
+          from(i in "gdd_stage_intents",
+            where: i.admitted_run_id == type(^run.id, :binary_id)
+          )
+        )
 
     no_turn_receipt? =
       not Repo.exists?(
@@ -749,6 +755,7 @@ defmodule SymmetryControl.Worktrees.WriterLock do
             active_turn_id: r.active_turn_id,
             last_turn_id: r.last_turn_id,
             start_turn_receipt: r.start_turn_receipt,
+            subject_commit_oid: r.subject_commit_oid,
             terminal_transition_id: r.terminal_transition_id
           },
           lock: "FOR UPDATE"

@@ -573,6 +573,9 @@ defmodule SymmetryControl.Workrooms.Admission do
               RunStops.stopped?(run.id) ->
                 Repo.rollback(:run_not_active)
 
+              not is_nil(RunStops.no_launch_stop(run.id)) ->
+                Repo.rollback(:run_not_active)
+
               true ->
                 # Replay after Expire must still name this exact Run so the
                 # daemon can bind its never-launched reservation and settle

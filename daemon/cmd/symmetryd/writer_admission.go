@@ -68,7 +68,18 @@ func reserveAndAdmit(ctx context.Context, rt *daemonRuntime, workroomID, selecti
 	if err != nil {
 		return nil, err
 	}
-	return deliverAdmission(ctx, rt, journal)
+	admitted, err := deliverAdmission(ctx, rt, journal)
+	if err != nil {
+		return nil, err
+	}
+	if admitted.RunToken == "" {
+		// An expired admission replay names only the Run identity for recovery,
+		// never authority to launch a new process. Settle it as unstarted and
+		// refuse this live attempt instead of handing it to the caller.
+		settleErr := settleNeverLaunched(ctx, rt, admitted)
+		return nil, errors.Join(fmt.Errorf("admitted run %s expired before launch", admitted.RunID), settleErr)
+	}
+	return admitted, nil
 }
 
 func deliverAdmission(ctx context.Context, rt *daemonRuntime, a state.AdmissionJournal) (*control.AdmittedRun, error) {
