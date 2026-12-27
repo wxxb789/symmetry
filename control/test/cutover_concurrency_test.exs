@@ -10,7 +10,6 @@ defmodule SymmetryControl.CutoverConcurrencyTest do
   alias SymmetryControl.CutoverTestSupport
   alias SymmetryControl.Repo
   alias SymmetryControl.Workrooms.Admission
-  alias SymmetryControl.Worktrees.WriterLock
 
   @local_id String.duplicate("a", 64)
 
@@ -132,7 +131,14 @@ defmodule SymmetryControl.CutoverConcurrencyTest do
         state: "pending"
       })
 
-    %{user: user, instance: instance, worktree_id: worktree_id, task_id: task_id, room: room, request_id: request_id}
+    %{
+      user: user,
+      instance: instance,
+      worktree_id: worktree_id,
+      task_id: task_id,
+      room: room,
+      admit_attrs: %{request_id: request_id, claim_id: Ecto.UUID.generate(), local_worktree_id: @local_id}
+    }
   end
 
   test "production Admission holds drain FOR SHARE and blocks enter_drain until commit; inventory observes admitted run and claim" do
@@ -166,7 +172,7 @@ defmodule SymmetryControl.CutoverConcurrencyTest do
     admission =
       raw_task(fn ->
         send(parent, {:admission_started, pg_backend_pid()})
-        result = Admission.admit_next(ctx.room, instance_credential(ctx.instance), %{request_id: ctx.request_id})
+        result = Admission.admit_next(ctx.room, instance_credential(ctx.instance), ctx.admit_attrs)
         send(parent, {:admission_result, result})
         result
       end)
@@ -204,7 +210,8 @@ defmodule SymmetryControl.CutoverConcurrencyTest do
     assert Enum.any?(inventory["residuals"]["active_runs"], &(&1["run_id"] == admitted["run_id"]))
 
     assert Enum.any?(inventory["residuals"]["worktree_claims"], fn claim ->
-             claim["instance_id"] == ctx.instance.id and claim["worktree_id"] == ctx.worktree_id
+             claim["instance_id"] == ctx.instance.id and claim["worktree_id"] == ctx.worktree_id and
+               claim["owner_run_id"] == admitted["run_id"]
            end)
   end
 
@@ -243,7 +250,7 @@ defmodule SymmetryControl.CutoverConcurrencyTest do
     admission_task =
       raw_task(fn ->
         send(parent, {:admission_pid, pg_backend_pid()})
-        result = Admission.admit_next(ctx.room, instance_credential(ctx.instance), %{request_id: ctx.request_id})
+        result = Admission.admit_next(ctx.room, instance_credential(ctx.instance), ctx.admit_attrs)
         send(parent, {:admission_result, result})
         result
       end)
@@ -265,7 +272,7 @@ defmodule SymmetryControl.CutoverConcurrencyTest do
 
     assert Repo.one!(
              from(e in "execution_requests",
-               where: e.id == type(^ctx.request_id, :binary_id),
+               where: e.id == type(^ctx.admit_attrs.request_id, :binary_id),
                select: e.state
              )
            ) == "pending"
@@ -274,80 +281,6 @@ defmodule SymmetryControl.CutoverConcurrencyTest do
     assert inventory["control_drained"] == true
     assert inventory["residuals"]["active_runs"] == []
     assert inventory["residuals"]["worktree_claims"] == []
-  end
-
-  test "enter_drain queued before a writer claim blocks acquisition with zero claim rows" do
-    alice = user()
-    {instance, _token} = instance(alice)
-    project_id = project()
-    worktree_id = worktree(instance, %{local_worktree_id: @local_id})
-    task_id = task(project_id, alice, %{host_instance_id: instance.id, worktree_id: worktree_id})
-    room = workroom(project_id, %{task_id: task_id, max_agent_hops: 3})
-    run = run(instance, alice, room, %{task_id: task_id, target_agent_profile: "codex"})
-    parent = self()
-
-    blocker =
-      raw_task(fn ->
-        Repo.transaction(fn ->
-          _ = Repo.one!(from(s in "cutover_drain_state", where: s.id == 1, select: s.id, lock: "FOR UPDATE"))
-          send(parent, {:blocker_held, pg_backend_pid()})
-
-          receive do
-            :release -> :ok
-          after
-            5_000 -> Repo.rollback(:timeout)
-          end
-        end)
-      end)
-
-    assert_receive {:blocker_held, blocker_pid}, 5_000
-
-    drain_task =
-      raw_task(fn ->
-        send(parent, {:drain_pid, pg_backend_pid()})
-        result = Cutover.enter_drain(user_credential(alice))
-        send(parent, {:drain_result, result})
-        result
-      end)
-
-    assert_receive {:drain_pid, drain_pid}, 5_000
-    assert wait_for_blocker!(blocker_pid, drain_pid)
-    refute_received {:drain_result, _}
-
-    claim_task =
-      raw_task(fn ->
-        send(parent, {:claim_pid, pg_backend_pid()})
-
-        result =
-          WriterLock.acquire!(worktree_id, instance_credential(instance), %{
-            run_id: run.run_id,
-            claim_id: run.claim_id,
-            generation: 1,
-            runtime_epoch: 0,
-            owner_session_id: "session-" <> run.run_id,
-            launch_id: "launch-" <> run.run_id,
-            receipt_id: "rcpt-" <> run.run_id
-          })
-
-        send(parent, {:claim_result, result})
-        result
-      end)
-
-    assert_receive {:claim_pid, claim_pid}, 5_000
-    assert wait_for_blocked!(claim_pid)
-    refute_received {:claim_result, _}
-
-    send(blocker.pid, :release)
-    assert {:ok, :ok} = Task.await(blocker, 5_000)
-    assert {:ok, %{"state" => "draining"}} = Task.await(drain_task, 5_000)
-    assert {:error, :cutover_drain_active} = Task.await(claim_task, 5_000)
-
-    assert table_count!("worktree_claims") == 0
-    assert {:ok, inventory} = Cutover.inventory(user_credential(alice))
-    assert inventory["residuals"]["worktree_claims"] == []
-    assert inventory["control_drained"] == false
-    assert [%{"run_id" => run_id}] = inventory["residuals"]["active_runs"]
-    assert run_id == run.run_id
   end
 
   test "active drain persists across a fresh database session, exit restores the guard, and re-entry advances identity" do
@@ -386,30 +319,12 @@ defmodule SymmetryControl.CutoverConcurrencyTest do
     assert second_guard == {:error, :cutover_drain_active}
   end
 
-  test "active drain persists across a real Repo supervisor restart and keeps admission and writer claims blocked" do
-    alice = user()
-    {instance, _token} = instance(alice)
-    project_id = project()
-    worktree_id = worktree(instance, %{local_worktree_id: @local_id})
-    task_id = task(project_id, alice, %{host_instance_id: instance.id, worktree_id: worktree_id})
-    room = workroom(project_id, %{task_id: task_id, max_agent_hops: 3})
+  test "active drain persists across a real Repo supervisor restart and keeps writer admission blocked" do
+    ctx = admission_fixture()
+    run_fx = run(ctx.instance, ctx.user, ctx.room, %{task_id: ctx.task_id, target_agent_profile: "codex"})
+    claim(ctx.instance, ctx.worktree_id, run_fx)
 
-    request_id =
-      Admission.insert_request!(%{
-        workroom_id: room,
-        task_id: task_id,
-        kind: "chat_turn",
-        disposition: "wake",
-        access_mode: "writer",
-        target_agent_profile: "codex",
-        cause_event_seq: 1,
-        epoch_id: 0,
-        state: "pending"
-      })
-
-    run_fx = run(instance, alice, room, %{task_id: task_id, target_agent_profile: "codex"})
-
-    assert {:ok, entered} = Cutover.enter_drain(user_credential(alice))
+    assert {:ok, entered} = Cutover.enter_drain(user_credential(ctx.user))
     drain_id = entered["drain_id"]
     drain_epoch = entered["drain_epoch"]
 
@@ -436,26 +351,17 @@ defmodule SymmetryControl.CutoverConcurrencyTest do
               "state" => "draining",
               "drain_id" => ^drain_id,
               "drain_epoch" => ^drain_epoch
-            }} = Cutover.drain_status(user_credential(alice))
+            }} = Cutover.drain_status(user_credential(ctx.user))
 
     assert {:error, :cutover_drain_active} =
-             Admission.admit_next(room, instance_credential(instance), %{request_id: request_id})
+             Admission.admit_next(ctx.room, instance_credential(ctx.instance), ctx.admit_attrs)
 
-    assert {:error, :cutover_drain_active} =
-             WriterLock.acquire!(worktree_id, instance_credential(instance), %{
-               run_id: run_fx.run_id,
-               claim_id: run_fx.claim_id,
-               generation: 1,
-               runtime_epoch: 0,
-               owner_session_id: "session-" <> run_fx.run_id,
-               launch_id: "launch-" <> run_fx.run_id,
-               receipt_id: "rcpt-" <> run_fx.run_id
-             })
-
-    assert {:ok, inventory} = Cutover.inventory(user_credential(alice))
+    assert {:ok, inventory} = Cutover.inventory(user_credential(ctx.user))
     assert inventory["drain_id"] == drain_id
     assert inventory["drain_epoch"] == drain_epoch
     assert Enum.any?(inventory["residuals"]["active_runs"], &(&1["run_id"] == run_fx.run_id))
+    assert [%{"owner_run_id" => owner_run_id}] = inventory["residuals"]["worktree_claims"]
+    assert owner_run_id == run_fx.run_id
   end
 
   test "inventory runs under REPEATABLE READ and retries 40001 after concurrent drain exit or re-entry" do

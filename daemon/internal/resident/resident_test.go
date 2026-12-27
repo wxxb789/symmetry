@@ -251,7 +251,7 @@ func TestGracefulShutdownCancelsCommandsAndWaitsForCleanup(t *testing.T) {
 	})
 	execDone := make(chan error, 1)
 	go func() {
-		execDone <- Exec(context.Background(), agent.endpoint, []string{"launch"}, Streams{})
+		execDone <- Exec(context.Background(), agent.endpoint, []string{"workroom"}, Streams{})
 	}()
 	<-started
 	agent.cancel()
@@ -280,7 +280,7 @@ func TestExecFailsClosedWithoutAResidentDaemon(t *testing.T) {
 	if err != nil {
 		t.Fatalf("resolve: %v", err)
 	}
-	err = Exec(context.Background(), endpoint, []string{"launch"}, Streams{})
+	err = Exec(context.Background(), endpoint, []string{"workroom"}, Streams{})
 	if !localipc.NotRunning(err) {
 		t.Fatalf("exec error = %v, want a not-running failure", err)
 	}

@@ -80,7 +80,7 @@ defmodule SymmetryControl.Workrooms.Stage3FixesTest do
 
     {:ok, _reply, channel} =
       Phoenix.ChannelTest.join(socket, "workroom:" <> ctx.room_a, %{
-        "protocol_version" => "2.1.0",
+        "protocol_version" => "2.2.0",
         "after_seq" => 0,
         "redaction_version" => 0
       })
@@ -104,8 +104,6 @@ defmodule SymmetryControl.Workrooms.Stage3FixesTest do
     assert {:ok, approval} =
              Approvals.request(ctx.room_a, run_a.run_id, instance_credential(ctx.inst_a), %{
                claim_id: run_a.claim_id,
-               generation: run_a.generation,
-               runtime_epoch: 0,
                turn_id: turn.turn_id,
                payload: %{"tool" => "bash"}
              })
@@ -123,8 +121,6 @@ defmodule SymmetryControl.Workrooms.Stage3FixesTest do
     assert {:ok, replayed_resolved} =
              Approvals.request(ctx.room_a, run_a.run_id, instance_credential(ctx.inst_a), %{
                claim_id: run_a.claim_id,
-               generation: run_a.generation,
-               runtime_epoch: 0,
                turn_id: turn.turn_id,
                approval_id: approval.approval_id,
                payload: %{"tool" => "bash"}
@@ -139,8 +135,6 @@ defmodule SymmetryControl.Workrooms.Stage3FixesTest do
     assert {:ok, approval2} =
              Approvals.request(ctx.room_a, run_a.run_id, instance_credential(ctx.inst_a), %{
                claim_id: run_a.claim_id,
-               generation: run_a.generation,
-               runtime_epoch: 0,
                turn_id: turn.turn_id,
                payload: %{"tool" => "edit"}
              })
@@ -151,11 +145,9 @@ defmodule SymmetryControl.Workrooms.Stage3FixesTest do
         "trans-12345678",
         %{
           "schema_version" => "symmetry.v2.terminal_transition",
-          "generation" => 1,
           "claim_id" => run_a.claim_id,
           "transition_id" => "trans-12345678",
-          "state" => "succeeded",
-          "runtime_epoch" => 0
+          "state" => "succeeded"
         },
         instance_credential(ctx.inst_a)
       )
@@ -166,17 +158,14 @@ defmodule SymmetryControl.Workrooms.Stage3FixesTest do
              "expired"
   end
 
-  test "F1: approvals require the full run fence (claim_id, generation, runtime_epoch) and reject omitted or mismatched epochs",
-       ctx do
+  test "F1: approvals reject a missing or mismatched claim_id", ctx do
     run_a = run(ctx.inst_a, ctx.alice, ctx.room_a, %{task_id: ctx.task_a})
     claim(ctx.inst_a, ctx.wt_a, run_a)
     turn = start_turn(run_a)
 
     assert {:error, :ownership_lost} =
              Approvals.request(ctx.room_a, run_a.run_id, instance_credential(ctx.inst_a), %{
-               claim_id: run_a.claim_id,
-               generation: run_a.generation,
-               runtime_epoch: 1,
+               claim_id: Ecto.UUID.generate(),
                turn_id: turn.turn_id,
                payload: %{"tool" => "bash"}
              })
@@ -190,8 +179,6 @@ defmodule SymmetryControl.Workrooms.Stage3FixesTest do
     assert {:ok, approval} =
              Approvals.request(ctx.room_a, run_a.run_id, instance_credential(ctx.inst_a), %{
                claim_id: run_a.claim_id,
-               generation: run_a.generation,
-               runtime_epoch: 0,
                turn_id: turn.turn_id,
                payload: %{"tool" => "bash"}
              })
@@ -233,8 +220,6 @@ defmodule SymmetryControl.Workrooms.Stage3FixesTest do
     assert {:ok, %{silent: true}} =
              Messages.publish_reply(ctx.room_a, ro_run2.run_id, run_credential(ro_run2), %{
                claim_id: ro_run2.claim_id,
-               generation: ro_run2.generation,
-               runtime_epoch: 0,
                turn_id: ro_turn2.turn_id,
                body: "NO_REPLY",
                mutation_evidence_status: "observed"
@@ -388,7 +373,7 @@ defmodule SymmetryControl.Workrooms.Stage3FixesTest do
                target_worktree_id: ctx.wt_b
              })
 
-    # R3 New P1: Active reservation blocks writer admission on BOTH source and target worktrees!
+    # R3 New P1: Active reservation blocks writer admission on the source worktree.
     {:ok, _} =
       Messages.post_message(ctx.room_a, user_credential(ctx.alice), %{
         body: "@codex write while reserved",
@@ -396,7 +381,11 @@ defmodule SymmetryControl.Workrooms.Stage3FixesTest do
       })
 
     assert {:error, :worktree_claimed} =
-             Admission.admit_next(ctx.room_a, instance_credential(ctx.inst_a), %{target_agent_profile: "codex"})
+             Admission.admit_next(ctx.room_a, instance_credential(ctx.inst_a), %{
+               claim_id: Ecto.UUID.generate(),
+               local_worktree_id: local_worktree_id(ctx.wt_a),
+               target_agent_profile: "codex"
+             })
 
     assert {:ok, completed} =
              SnapshotRelay.complete_transfer(staged["transfer_id"], instance_credential(ctx.inst_b), %{
@@ -442,12 +431,10 @@ defmodule SymmetryControl.Workrooms.Stage3FixesTest do
 
     assert {:error, :worktree_claim_not_owned} =
              Steering.start_turn(other_run.run_id, run_credential(other_run), %{
-               runtime_epoch: 0,
                turn_id: "unowned-turn",
                steer_mode: "unsupported",
                redaction_version: 0,
-               claim_id: other_run.claim_id,
-               generation: 1
+               claim_id: other_run.claim_id
              })
 
     # Complete switch A -> B and verify admit_next carries seeded_target_session_id into B.
@@ -461,18 +448,7 @@ defmodule SymmetryControl.Workrooms.Stage3FixesTest do
     stop_body = %{
       "schema_version" => "symmetry.v2.switch_receipt",
       "switch_id" => sw.switch_id,
-      "worktree_id" => ctx.wt_a,
-      "from_run_id" => run_a.run_id,
-      "stop_proof" => %{
-        "wait_stopped" => true,
-        "os_mechanism" => "windows_job_object",
-        "claim_id" => run_a.claim_id,
-        "generation" => 1,
-        "runtime_epoch" => 0,
-        "owner_session_id" => "session-" <> run_a.run_id,
-        "launch_id" => "launch-" <> run_a.run_id,
-        "receipt_id" => "rcpt-" <> run_a.run_id
-      },
+      "stop_proof" => stop_proof(run_a, "windows_job_object"),
       "fidelity" => %{"converted" => true, "installed" => false, "loaded" => false, "losses" => []}
     }
 
@@ -482,19 +458,8 @@ defmodule SymmetryControl.Workrooms.Stage3FixesTest do
       Switches.complete(sw.switch_id, instance_credential(ctx.inst_a), %{
         "schema_version" => "symmetry.v2.switch_completion",
         "switch_id" => sw.switch_id,
-        "worktree_id" => ctx.wt_a,
-        "from_run_id" => run_a.run_id,
         "outcome" => "completed",
-        "stop_proof" => %{
-          "wait_stopped" => true,
-          "os_mechanism" => "windows_job_object",
-          "claim_id" => run_a.claim_id,
-          "generation" => 1,
-          "runtime_epoch" => 0,
-          "owner_session_id" => "session-" <> run_a.run_id,
-          "launch_id" => "launch-" <> run_a.run_id,
-          "receipt_id" => "rcpt-" <> run_a.run_id
-        },
+        "stop_proof" => stop_proof(run_a, "windows_job_object"),
         "fidelity" => %{
           "converted" => true,
           "installed" => true,
@@ -512,7 +477,11 @@ defmodule SymmetryControl.Workrooms.Stage3FixesTest do
       })
 
     {:ok, admitted} =
-      Admission.admit_next(ctx.room_a, instance_credential(ctx.inst_a), %{target_agent_profile: "claude_code"})
+      Admission.admit_next(ctx.room_a, instance_credential(ctx.inst_a), %{
+        claim_id: Ecto.UUID.generate(),
+        local_worktree_id: local_worktree_id(ctx.wt_a),
+        target_agent_profile: "claude_code"
+      })
 
     assert admitted["target_agent_profile"] == "claude_code"
     assert admitted["seed_payload"]["seeded_target_session_id"] == "seeded-claude-99"
@@ -556,7 +525,6 @@ defmodule SymmetryControl.Workrooms.Stage3FixesTest do
 
     {:ok, _} =
       Steering.start_turn(admitted["run_id"], b_cred, %{
-        runtime_epoch: 0,
         turn_id: "turn-b-resumed",
         steer_mode: "unsupported",
         seed_room_seq: admitted["seed_room_seq"],
@@ -568,13 +536,11 @@ defmodule SymmetryControl.Workrooms.Stage3FixesTest do
           "seed_room_seq" => admitted["seed_room_seq"],
           "seed_sha256" => admitted["seed_sha256"]
         },
-        claim_id: admitted["claim_id"],
-        generation: admitted["generation"]
+        claim_id: admitted["claim_id"]
       })
 
     {:ok, _} =
       Steering.start_turn(admitted["run_id"], b_cred, %{
-        runtime_epoch: 0,
         turn_id: "turn-b-resumed",
         steer_mode: "unsupported",
         seed_room_seq: admitted["seed_room_seq"],
@@ -585,8 +551,7 @@ defmodule SymmetryControl.Workrooms.Stage3FixesTest do
           "seed_room_seq" => admitted["seed_room_seq"],
           "seed_sha256" => admitted["seed_sha256"]
         },
-        claim_id: admitted["claim_id"],
-        generation: admitted["generation"]
+        claim_id: admitted["claim_id"]
       })
 
     # P2-05: Active unsettled turn (before publish_reply/hold_stale_reply) MUST NOT satisfy record_switch_resumed!
@@ -600,11 +565,9 @@ defmodule SymmetryControl.Workrooms.Stage3FixesTest do
 
     {:ok, _} =
       Messages.publish_reply(ctx.room_a, admitted["run_id"], b_cred, %{
-        runtime_epoch: 0,
         turn_id: "turn-b-resumed",
         body: "B resumed native session cleanly",
         claim_id: admitted["claim_id"],
-        generation: admitted["generation"],
         observed_native_session_id: "seeded-claude-99"
       })
 
@@ -683,7 +646,7 @@ defmodule SymmetryControl.Workrooms.Stage3FixesTest do
            )
   end
 
-  test "R8 fixes: exact 6-field stop-proof receipt_id match, rolling_back reservation fence, and hold_stale_reply settles via events/state_version",
+  test "R8 fixes: StopProof claim match, rolling_back reservation fence, and hold_stale_reply settles via events/state_version",
        ctx do
     run_a = run(ctx.inst_a, ctx.alice, ctx.room_a, %{task_id: ctx.task_a})
     claim(ctx.inst_a, ctx.wt_a, run_a)
@@ -695,26 +658,15 @@ defmodule SymmetryControl.Workrooms.Stage3FixesTest do
         expected_driver_revision: 1
       })
 
-    # P1-09: Non-empty but mismatched receipt_id MUST fail closed on FIRST stop-proof acceptance!
+    # P1-09: A shape-valid proof for the wrong claim must fail on first acceptance.
     wrong_receipt_body = %{
       "schema_version" => "symmetry.v2.switch_receipt",
       "switch_id" => sw.switch_id,
-      "worktree_id" => ctx.wt_a,
-      "from_run_id" => run_a.run_id,
-      "stop_proof" => %{
-        "wait_stopped" => true,
-        "os_mechanism" => "windows_job_object",
-        "claim_id" => run_a.claim_id,
-        "generation" => 1,
-        "runtime_epoch" => 0,
-        "owner_session_id" => "session-" <> run_a.run_id,
-        "launch_id" => "launch-" <> run_a.run_id,
-        "receipt_id" => "rcpt-WRONG"
-      },
+      "stop_proof" => stop_proof(%{run_a | claim_id: Ecto.UUID.generate()}, "windows_job_object"),
       "fidelity" => %{"converted" => false, "installed" => false, "loaded" => false, "losses" => []}
     }
 
-    assert {:error, :ownership_lost} =
+    assert {:error, :stop_proof_mismatch} =
              SymmetryControl.Runs.record_stop_proof(sw.switch_id, wrong_receipt_body, instance_credential(ctx.inst_a))
 
     # R3 New P1: reconcile_transfer transitions reserved -> rolling_back and keeps reservation fence active
@@ -776,8 +728,6 @@ defmodule SymmetryControl.Workrooms.Stage3FixesTest do
     {:ok, _held} =
       Messages.hold_stale_reply(ctx.room_b, r_hold.run_id, run_credential(r_hold), %{
         claim_id: r_hold.claim_id,
-        generation: r_hold.generation,
-        runtime_epoch: 0,
         turn_id: turn_hold.turn_id,
         body: "stale draft"
       })
@@ -803,127 +753,57 @@ defmodule SymmetryControl.Workrooms.Stage3FixesTest do
     Repo.delete_all(from(c in "worktree_claims", where: c.worktree_id == type(^ctx.wt_a, :binary_id)))
     claim(ctx.inst_a, ctx.wt_a, run_diff_b)
 
-    # Omitting physical/launch/receipt incarnation fields MUST be rejected (422 :invalid_diff_projection)!
-    assert {:error, :invalid_diff_projection} =
-             SnapshotRelay.report_diff_projection(ctx.task_a, instance_credential(ctx.inst_a), %{
+    cred = instance_credential(ctx.inst_a)
+    local_wt_a = local_worktree_id(ctx.wt_a)
+
+    successor_diff = %{
+      "claim_id" => run_diff_b.claim_id,
+      "run_id" => run_diff_b.run_id,
+      "worktree_id" => ctx.wt_a,
+      "local_worktree_id" => local_wt_a,
+      "branch" => "main",
+      "head" => String.duplicate("b", 40),
+      "dirty" => true,
+      "changed_paths" => 1
+    }
+
+    # A stale writer cannot report even with its own valid run and claim IDs.
+    assert {:error, :ownership_lost} =
+             SnapshotRelay.report_diff_projection(ctx.task_a, cred, %{
+               successor_diff
+               | "claim_id" => run_diff_a.claim_id,
                "run_id" => run_diff_a.run_id,
-               "branch" => "main",
-               "head" => String.duplicate("a", 40),
-               "dirty" => true,
-               "changed_paths" => 1
+               "head" => String.duplicate("a", 40)
              })
 
-    assert {:error, :invalid_diff_projection} =
-             SnapshotRelay.report_diff_projection(ctx.task_a, instance_credential(ctx.inst_a), %{
-               "run_id" => run_diff_b.run_id,
-               "branch" => "main",
-               "head" => String.duplicate("b", 40),
-               "dirty" => true,
-               "changed_paths" => 1
-             })
-
-    # Stale prior writer A with full incarnation fields MUST be rejected with :ownership_lost!
-    local_wt_a =
-      Repo.one!(from(w in "worktrees", where: w.id == type(^ctx.wt_a, :binary_id), select: w.local_worktree_id))
+    for field <- ["run_id", "local_worktree_id"] do
+      assert {:error, :invalid_diff_projection} =
+               SnapshotRelay.report_diff_projection(ctx.task_a, cred, Map.delete(successor_diff, field))
+    end
 
     assert {:error, :ownership_lost} =
-             SnapshotRelay.report_diff_projection(ctx.task_a, instance_credential(ctx.inst_a), %{
-               "run_id" => run_diff_a.run_id,
-               "worktree_id" => ctx.wt_a,
-               "local_worktree_id" => local_wt_a,
-               "launch_id" => "launch-" <> run_diff_a.run_id,
-               "receipt_id" => "rcpt-" <> run_diff_a.run_id,
-               "branch" => "main",
-               "head" => String.duplicate("a", 40),
-               "dirty" => true,
-               "changed_paths" => 1
-             })
+             SnapshotRelay.report_diff_projection(ctx.task_a, cred, Map.delete(successor_diff, "claim_id"))
 
-    # P1-01: UUID-only PUT without physical local_worktree_id MUST be rejected!
-    assert {:error, :invalid_diff_projection} =
-             SnapshotRelay.report_diff_projection(ctx.task_a, instance_credential(ctx.inst_a), %{
-               "run_id" => run_diff_b.run_id,
-               "worktree_id" => ctx.wt_a,
-               "launch_id" => "launch-" <> run_diff_b.run_id,
-               "receipt_id" => "rcpt-" <> run_diff_b.run_id,
-               "branch" => "main",
-               "head" => String.duplicate("b", 40),
-               "dirty" => true,
-               "changed_paths" => 1
-             })
+    assert {:error, :ownership_lost} =
+             SnapshotRelay.report_diff_projection(ctx.task_a, cred, %{successor_diff | "claim_id" => run_diff_a.claim_id})
 
-    # Exact matching writer B claim incarnation (worktree_id, local_worktree_id, launch_id, receipt_id) succeeds!
-    assert {:ok, _} =
-             SnapshotRelay.report_diff_projection(ctx.task_a, instance_credential(ctx.inst_a), %{
-               "claim_id" => run_diff_b.claim_id,
-               "generation" => run_diff_b.generation,
-               "runtime_epoch" => 0,
-               "run_id" => run_diff_b.run_id,
-               "worktree_id" => ctx.wt_a,
-               "local_worktree_id" => local_wt_a,
-               "launch_id" => "launch-" <> run_diff_b.run_id,
-               "receipt_id" => "rcpt-" <> run_diff_b.run_id,
-               "branch" => "main",
-               "head" => String.duplicate("b", 40),
-               "dirty" => true,
-               "changed_paths" => 1
-             })
+    assert {:ok, _} = SnapshotRelay.report_diff_projection(ctx.task_a, cred, successor_diff)
 
     # P1-01: A worktree row with null/unregistered local_worktree_id MUST NEVER fall back to UUID-only!
     Repo.update_all(from(w in "worktrees", where: w.id == type(^ctx.wt_a, :binary_id)), set: [local_worktree_id: nil])
 
-    assert {:error, :ownership_lost} =
-             SnapshotRelay.report_diff_projection(ctx.task_a, instance_credential(ctx.inst_a), %{
-               "run_id" => run_diff_b.run_id,
-               "worktree_id" => ctx.wt_a,
-               "local_worktree_id" => local_wt_a,
-               "launch_id" => "launch-" <> run_diff_b.run_id,
-               "receipt_id" => "rcpt-" <> run_diff_b.run_id,
-               "branch" => "main",
-               "head" => String.duplicate("b", 40),
-               "dirty" => true,
-               "changed_paths" => 1
-             })
+    assert {:error, :ownership_lost} = SnapshotRelay.report_diff_projection(ctx.task_a, cred, successor_diff)
 
     Repo.update_all(from(w in "worktrees", where: w.id == type(^ctx.wt_a, :binary_id)),
       set: [local_worktree_id: local_wt_a]
     )
 
-    # P1-01: Missing run_id, mismatched launch/receipt incarnation, and unclaimed worktree MUST all be rejected!
-    assert {:error, :invalid_diff_projection} =
-             SnapshotRelay.report_diff_projection(ctx.task_a, instance_credential(ctx.inst_a), %{
-               "branch" => "main",
-               "head" => String.duplicate("b", 40),
-               "dirty" => true,
-               "changed_paths" => 1
-             })
-
-    assert {:error, :ownership_lost} =
-             SnapshotRelay.report_diff_projection(ctx.task_a, instance_credential(ctx.inst_a), %{
-               "run_id" => run_diff_b.run_id,
-               "worktree_id" => ctx.wt_a,
-               "local_worktree_id" => local_wt_a,
-               "launch_id" => "launch-WRONG",
-               "receipt_id" => "rcpt-" <> run_diff_b.run_id,
-               "branch" => "main",
-               "head" => String.duplicate("b", 40),
-               "dirty" => true,
-               "changed_paths" => 1
-             })
-
     Repo.delete_all(from(c in "worktree_claims", where: c.worktree_id == type(^ctx.wt_a, :binary_id)))
 
-    assert {:error, :ownership_lost} =
-             SnapshotRelay.report_diff_projection(ctx.task_a, instance_credential(ctx.inst_a), %{
-               "run_id" => run_diff_b.run_id,
-               "worktree_id" => ctx.wt_a,
-               "local_worktree_id" => local_wt_a,
-               "launch_id" => "launch-" <> run_diff_b.run_id,
-               "receipt_id" => "rcpt-" <> run_diff_b.run_id,
-               "branch" => "main",
-               "head" => String.duplicate("b", 40),
-               "dirty" => true,
-               "changed_paths" => 1
-             })
+    assert {:error, :ownership_lost} = SnapshotRelay.report_diff_projection(ctx.task_a, cred, successor_diff)
+  end
+
+  defp local_worktree_id(worktree_id) do
+    Repo.one!(from(w in "worktrees", where: w.id == type(^worktree_id, :binary_id), select: w.local_worktree_id))
   end
 end

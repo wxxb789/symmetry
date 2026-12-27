@@ -166,7 +166,7 @@ defmodule SymmetryControlWeb.CutoverAdmissionBlocksTest do
     end
 
     fence_opts = fn run_fx ->
-      [fence: %{claim_id: run_fx.claim_id, generation: run_fx.generation, runtime_epoch: 0}]
+      [fence: %{claim_id: run_fx.claim_id}]
     end
 
     {:ok, fresh_intent, :created} = Gdd.create_intent(base_attrs.("review"), instance_credential(instance))
@@ -418,7 +418,7 @@ defmodule SymmetryControlWeb.CutoverAdmissionBlocksTest do
     assert {:ok, %{"drain_id" => _}} = Cutover.enter_drain(user_credential(alice))
 
     for {stage, run_fx, intent} <- fresh_cases do
-      fence = %{claim_id: run_fx.claim_id, generation: run_fx.generation, runtime_epoch: 0}
+      fence = %{claim_id: run_fx.claim_id}
 
       assert {:error, :cutover_drain_active} =
                Gdd.admit_intent(intent.id, instance.id, run_fx.run_id, fence: fence)
@@ -428,9 +428,7 @@ defmodule SymmetryControlWeb.CutoverAdmissionBlocksTest do
         |> send_bearer(instance_token)
         |> json_post("/api/v2/gdd/intents/#{intent.id}/admit", %{
           "run_id" => run_fx.run_id,
-          "claim_id" => run_fx.claim_id,
-          "generation" => run_fx.generation,
-          "runtime_epoch" => 0
+          "claim_id" => run_fx.claim_id
         })
 
       assert blocked_http.status == 409
@@ -450,7 +448,7 @@ defmodule SymmetryControlWeb.CutoverAdmissionBlocksTest do
       # Production daemon sequence: pre-drain writer run finishes after drain begins, then freezes
       # subject / creates intent, admits it, and settles the receipt during drain.
       {:ok, intent, :created} = Gdd.create_intent(base_attrs.(task_id, stage), instance_credential(instance))
-      fence = %{claim_id: run_fx.claim_id, generation: run_fx.generation, runtime_epoch: 0}
+      fence = %{claim_id: run_fx.claim_id}
 
       assert {:ok, admitted, :admitted} = Gdd.admit_intent(intent.id, instance.id, run_fx.run_id, fence: fence)
       assert admitted.state == "dispatch_admitted"

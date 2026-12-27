@@ -22,6 +22,7 @@ defmodule SymmetryControl.Gdd.TakeoverTest do
 
   @subject "0123456789abcdef0123456789abcdef01234567"
   @policy :binary.copy(<<9>>, 32)
+  @local_worktree_id String.duplicate("a", 64)
 
   setup do
     alice = user(%{"email" => "alice@example.com"})
@@ -30,7 +31,7 @@ defmodule SymmetryControl.Gdd.TakeoverTest do
     project = project()
     {instance, instance_token} = instance(alice)
     task = task(project, alice, %{execution_mode: "gdd", mode_generation: 1})
-    wt = worktree(instance, %{local_worktree_id: "wt-gdd-1"})
+    wt = worktree(instance, %{local_worktree_id: @local_worktree_id})
     bundle_id = bundle_revision()
 
     Repo.update_all(
@@ -70,14 +71,10 @@ defmodule SymmetryControl.Gdd.TakeoverTest do
     claim(ctx.instance, ctx.worktree_id, simplify_run)
 
     {:ok, _intent, :admitted} =
-      Intents.admit(admitted.id, ctx.instance.id, gates_run.run_id,
-        fence: %{claim_id: gates_run.claim_id, generation: gates_run.generation, runtime_epoch: 0}
-      )
+      Intents.admit(admitted.id, ctx.instance.id, gates_run.run_id, fence: %{claim_id: gates_run.claim_id})
 
     {:ok, _intent, :admitted} =
-      Intents.admit(running.id, ctx.instance.id, simplify_run.run_id,
-        fence: %{claim_id: simplify_run.claim_id, generation: simplify_run.generation, runtime_epoch: 0}
-      )
+      Intents.admit(running.id, ctx.instance.id, simplify_run.run_id, fence: %{claim_id: simplify_run.claim_id})
 
     # Mark running via intent state before takeover to test both admitted & running transitions.
     Repo.update_all(
@@ -129,11 +126,8 @@ defmodule SymmetryControl.Gdd.TakeoverTest do
                "term-stop-1",
                %{
                  "schema_version" => "symmetry.v2.terminal_transition",
-                 "run_id" => simplify_run.run_id,
                  "transition_id" => "term-stop-1",
                  "claim_id" => simplify_run.claim_id,
-                 "generation" => 1,
-                 "runtime_epoch" => 0,
                  "state" => "stopped",
                  "outcome" => %{"exit_code" => 0}
                },
@@ -150,21 +144,7 @@ defmodule SymmetryControl.Gdd.TakeoverTest do
     # Physical worktree release WITH stop-proof clears the pausing barrier!
     assert {:ok, %{outcome: "released"}} =
              Worktrees.release(
-               %{
-                 "local_worktree_id" => "wt-gdd-1",
-                 "owner_run_id" => simplify_run.run_id,
-                 "owner_session_id" => "session-" <> simplify_run.run_id,
-                 "claim_id" => simplify_run.claim_id,
-                 "generation" => 1,
-                 "runtime_epoch" => 0,
-                 "launch_id" => "launch-" <> simplify_run.run_id,
-                 "stop_proof" => %{
-                   "wait_stopped" => true,
-                   "os_mechanism" => "windows_job_object",
-                   "launch_id" => "launch-" <> simplify_run.run_id,
-                   "receipt_id" => "rcpt-" <> simplify_run.run_id
-                 }
-               },
+               release_attrs(simplify_run, @local_worktree_id),
                Credential.instance(ctx.instance, ctx.alice)
              )
 
@@ -217,7 +197,9 @@ defmodule SymmetryControl.Gdd.TakeoverTest do
       build_conn()
       |> send_bearer(ctx.instance_token)
       |> json_post("/api/v2/workrooms/#{ctx.room}/admit", %{
-        "request_id" => body["execution_request_id"]
+        "request_id" => body["execution_request_id"],
+        "claim_id" => Ecto.UUID.generate(),
+        "local_worktree_id" => @local_worktree_id
       })
 
     assert admit_resp.status == 200
@@ -232,8 +214,6 @@ defmodule SymmetryControl.Gdd.TakeoverTest do
       |> send_bearer(ctx.instance_token)
       |> json_post("/api/v2/gdd/runs/#{admitted_run["run_id"]}/freeze-subject", %{
         "claim_id" => admitted_run["claim_id"],
-        "generation" => admitted_run["generation"],
-        "runtime_epoch" => admitted_run["runtime_epoch"],
         "subject_commit_oid" => @subject
       })
 
@@ -263,8 +243,6 @@ defmodule SymmetryControl.Gdd.TakeoverTest do
       |> json_post("/api/v2/gdd/intents/#{created_intent["id"]}/admit", %{
         "schema_version" => "symmetry.v2.gdd_intent_admit",
         "claim_id" => admitted_run["claim_id"],
-        "generation" => admitted_run["generation"],
-        "runtime_epoch" => admitted_run["runtime_epoch"],
         "run_id" => admitted_run["run_id"]
       })
 
@@ -342,14 +320,14 @@ defmodule SymmetryControl.Gdd.TakeoverTest do
 
     {:ok, impl_admitted} =
       Admission.admit_next(no_bundle_room_id, Credential.instance(ctx.instance, ctx.alice), %{
-        request_id: resumed.execution_request_id
+        request_id: resumed.execution_request_id,
+        claim_id: Ecto.UUID.generate(),
+        local_worktree_id: @local_worktree_id
       })
 
     assert {:ok, _} =
              Gdd.freeze_run_subject(impl_admitted["run_id"], ctx.instance.id, @subject, %{
-               claim_id: impl_admitted["claim_id"],
-               generation: impl_admitted["generation"],
-               runtime_epoch: impl_admitted["runtime_epoch"]
+               claim_id: impl_admitted["claim_id"]
              })
 
     {:ok, impl_intent, :created} =
@@ -368,11 +346,7 @@ defmodule SymmetryControl.Gdd.TakeoverTest do
 
     {:ok, _, :admitted} =
       Gdd.admit_intent(impl_intent.id, ctx.instance.id, impl_admitted["run_id"],
-        fence: %{
-          claim_id: impl_admitted["claim_id"],
-          generation: impl_admitted["generation"],
-          runtime_epoch: impl_admitted["runtime_epoch"]
-        }
+        fence: %{claim_id: impl_admitted["claim_id"]}
       )
 
     {:ok, _, :accepted} =
@@ -424,31 +398,14 @@ defmodule SymmetryControl.Gdd.TakeoverTest do
     term_json =
       Jason.encode!(%{
         "schema_version" => "symmetry.v2.terminal_transition",
-        "generation" => 1,
         "claim_id" => Ecto.UUID.generate(),
-        "transition_id" => "gdd-term-launch-12345678",
+        "transition_id" => "gdd-term-12345678",
         "state" => "succeeded",
-        "runtime_epoch" => 0,
         "outcome" => %{"exit_code" => 0}
       })
 
-    rel_json =
-      Jason.encode!(%{
-        "schema_version" => "symmetry.v2.worktree_release",
-        "local_worktree_id" => String.duplicate("b", 64),
-        "owner_run_id" => Ecto.UUID.generate(),
-        "owner_session_id" => "sess-mode2",
-        "claim_id" => Ecto.UUID.generate(),
-        "generation" => 1,
-        "runtime_epoch" => 0,
-        "launch_id" => "launch-abc",
-        "stop_proof" => %{
-          "wait_stopped" => true,
-          "os_mechanism" => "windows_job_object",
-          "launch_id" => "launch-abc",
-          "receipt_id" => "rcpt-abc"
-        }
-      })
+    stop_identity = %{run_id: Ecto.UUID.generate(), claim_id: Ecto.UUID.generate()}
+    rel_json = Jason.encode!(release_attrs(stop_identity, @local_worktree_id))
 
     assert {:ok, _} = Contracts.decode(:terminal_transition, term_json, Settings.contracts_dir())
     assert {:ok, _} = Contracts.decode(:worktree_release, rel_json, Settings.contracts_dir())
@@ -555,9 +512,7 @@ defmodule SymmetryControl.Gdd.TakeoverTest do
       )
 
     {:ok, _, :admitted} =
-      Gdd.admit_intent(impl_intent.id, ctx.instance.id, impl_run.run_id,
-        fence: %{claim_id: impl_run.claim_id, generation: impl_run.generation, runtime_epoch: 0}
-      )
+      Gdd.admit_intent(impl_intent.id, ctx.instance.id, impl_run.run_id, fence: %{claim_id: impl_run.claim_id})
 
     {:ok, _, :accepted} =
       record_intent_receipt(impl_intent.id, ctx.instance.id, "succeeded", %{
@@ -586,21 +541,7 @@ defmodule SymmetryControl.Gdd.TakeoverTest do
     # Writer releases its physical claim with verified OS stop proof while the run row is still active.
     assert {:ok, %{outcome: "released"}} =
              Worktrees.release(
-               %{
-                 "local_worktree_id" => "wt-gdd-1",
-                 "owner_run_id" => writer.run_id,
-                 "owner_session_id" => "session-" <> writer.run_id,
-                 "claim_id" => writer.claim_id,
-                 "generation" => 1,
-                 "runtime_epoch" => 0,
-                 "launch_id" => "launch-" <> writer.run_id,
-                 "stop_proof" => %{
-                   "wait_stopped" => true,
-                   "os_mechanism" => "windows_job_object",
-                   "launch_id" => "launch-" <> writer.run_id,
-                   "receipt_id" => "rcpt-" <> writer.run_id
-                 }
-               },
+               release_attrs(writer, @local_worktree_id),
                Credential.instance(ctx.instance, ctx.alice)
              )
 
@@ -631,11 +572,8 @@ defmodule SymmetryControl.Gdd.TakeoverTest do
                "term-release-before-pause-1",
                %{
                  "schema_version" => "symmetry.v2.terminal_transition",
-                 "run_id" => writer.run_id,
                  "transition_id" => "term-release-before-pause-1",
                  "claim_id" => writer.claim_id,
-                 "generation" => 1,
-                 "runtime_epoch" => 0,
                  "state" => "stopped",
                  "outcome" => %{"exit_code" => 0}
                },
@@ -684,11 +622,8 @@ defmodule SymmetryControl.Gdd.TakeoverTest do
                "term-fenced-1",
                %{
                  "schema_version" => "symmetry.v2.terminal_transition",
-                 "run_id" => writer.run_id,
                  "transition_id" => "term-fenced-1",
                  "claim_id" => writer.claim_id,
-                 "generation" => 1,
-                 "runtime_epoch" => 0,
                  "state" => "stopped",
                  "outcome" => %{"exit_code" => 0}
                },
@@ -704,21 +639,7 @@ defmodule SymmetryControl.Gdd.TakeoverTest do
     # Verified OS stop release clears both the fenced claim and the pausing barrier.
     assert {:ok, %{outcome: "released"}} =
              Worktrees.release(
-               %{
-                 "local_worktree_id" => "wt-gdd-1",
-                 "owner_run_id" => writer.run_id,
-                 "owner_session_id" => "session-" <> writer.run_id,
-                 "claim_id" => writer.claim_id,
-                 "generation" => 1,
-                 "runtime_epoch" => 0,
-                 "launch_id" => "launch-" <> writer.run_id,
-                 "stop_proof" => %{
-                   "wait_stopped" => true,
-                   "os_mechanism" => "windows_job_object",
-                   "launch_id" => "launch-" <> writer.run_id,
-                   "receipt_id" => "rcpt-" <> writer.run_id
-                 }
-               },
+               release_attrs(writer, @local_worktree_id),
                Credential.instance(ctx.instance, ctx.alice)
              )
 
@@ -731,7 +652,7 @@ defmodule SymmetryControl.Gdd.TakeoverTest do
     assert resumed.mode_generation == 3
   end
 
-  test "pause during switch stop_proven window does not strand pausing barrier", ctx do
+  test "switch stop ends the source Run so pause during the stop_proven window does not strand pausing barrier", ctx do
     writer = stage_run(ctx, "gdd_stage", "implement", "writer", @subject)
     claim(ctx.instance, ctx.worktree_id, writer)
 
@@ -742,16 +663,7 @@ defmodule SymmetryControl.Gdd.TakeoverTest do
                expected_driver_revision: 1
              })
 
-    stop_proof = %{
-      "wait_stopped" => true,
-      "os_mechanism" => "windows_job_object",
-      "launch_id" => "launch-" <> writer.run_id,
-      "receipt_id" => "rcpt-" <> writer.run_id,
-      "owner_session_id" => "session-" <> writer.run_id,
-      "claim_id" => writer.claim_id,
-      "generation" => 1,
-      "runtime_epoch" => 0
-    }
+    stop_proof = stop_proof(writer)
 
     assert {:ok, {:accepted, _}} =
              Runs.record_stop_proof(
@@ -759,13 +671,13 @@ defmodule SymmetryControl.Gdd.TakeoverTest do
                %{
                  "schema_version" => "symmetry.v2.switch_receipt",
                  "switch_id" => initiated.switch_id,
-                 "worktree_id" => ctx.worktree_id,
-                 "from_run_id" => writer.run_id,
                  "stop_proof" => stop_proof,
                  "fidelity" => %{"converted" => false, "installed" => false, "loaded" => false, "losses" => []}
                },
                Credential.instance(ctx.instance, ctx.alice)
              )
+
+    assert Repo.one!(from(r in "runs", where: r.id == type(^writer.run_id, :binary_id), select: r.state)) == "stopped"
 
     # Pause in the stop_proven window (after record_stop_proof, before switch completion).
     assert {:ok, pause_rcpt} =
@@ -787,8 +699,6 @@ defmodule SymmetryControl.Gdd.TakeoverTest do
                %{
                  "schema_version" => "symmetry.v2.switch_completion",
                  "switch_id" => initiated.switch_id,
-                 "worktree_id" => ctx.worktree_id,
-                 "from_run_id" => writer.run_id,
                  "outcome" => "completed",
                  "stop_proof" => stop_proof,
                  "fidelity" => %{
@@ -806,20 +716,6 @@ defmodule SymmetryControl.Gdd.TakeoverTest do
                    }
                  }
                }
-             )
-
-    assert {:ok, {:accepted, _}} =
-             Runs.settle_terminal(
-               writer.run_id,
-               Ecto.UUID.generate(),
-               %{
-                 "claim_id" => writer.claim_id,
-                 "generation" => 1,
-                 "runtime_epoch" => 0,
-                 "state" => "stopped",
-                 "outcome" => %{"exit_code" => 0}
-               },
-               Credential.instance(ctx.instance, ctx.alice)
              )
 
     assert {:ok, resumed} =
@@ -850,7 +746,9 @@ defmodule SymmetryControl.Gdd.TakeoverTest do
 
     assert {:error, :binding_required} =
              Admission.admit_next(room, Credential.instance(ctx.instance, ctx.alice), %{
-               request_id: request_id
+               request_id: request_id,
+               claim_id: Ecto.UUID.generate(),
+               local_worktree_id: @local_worktree_id
              })
 
     assert Repo.one!(from(e in "execution_requests", where: e.id == type(^request_id, :binary_id), select: e.state)) ==
@@ -859,20 +757,56 @@ defmodule SymmetryControl.Gdd.TakeoverTest do
     refute Repo.exists?(from(r in "runs", where: r.execution_request_id == type(^request_id, :binary_id)))
   end
 
-  test "a stopped launch never satisfies a pause bound to its same-run replacement", ctx do
-    writer = stage_run(ctx, "gdd_stage", "simplify", "writer", @subject)
-    claim(ctx.instance, ctx.worktree_id, writer)
+  test "a stopped Run cannot be readmitted or change its successor's pause target", ctx do
     credential = Credential.instance(ctx.instance, ctx.alice)
-    fence_a = WriterLock.fetch(ctx.instance.id, ctx.worktree_id).owner_fence
-    proof = %{"wait_stopped" => true, "os_mechanism" => "windows_job_object"}
-    attrs = fn fence -> Map.merge(fence, %{"run_id" => writer.run_id, "stop_proof" => proof}) end
-    release = fn fence -> WriterLock.release!(ctx.worktree_id, credential, attrs.(fence)) end
+    {writer, admit_attrs} = start_admitted_writer(ctx, credential)
+    release_attrs = release_attrs(writer, @local_worktree_id)
 
-    assert {:ok, %{replayed: false}} = release.(fence_a)
-    assert {:error, :ownership_lost} = WriterLock.acquire!(ctx.worktree_id, credential, attrs.(fence_a))
+    assert {:ok, %{outcome: "released"} = release_ack} = Worktrees.release(release_attrs, credential)
+    assert {:error, :run_already_active} = Admission.admit_next(ctx.room, credential, admit_attrs)
 
-    fence_b = %{fence_a | "launch_id" => "same-run-launch-b", "receipt_id" => "same-run-receipt-b"}
-    assert {:ok, %{acquired: true}} = WriterLock.acquire!(ctx.worktree_id, credential, attrs.(fence_b))
+    assert {:ok, {:accepted, _}} =
+             Runs.settle_terminal(
+               writer.run_id,
+               "term-stopped-writer-1",
+               %{
+                 "schema_version" => "symmetry.v2.terminal_transition",
+                 "transition_id" => "term-stopped-writer-1",
+                 "claim_id" => writer.claim_id,
+                 "state" => "stopped"
+               },
+               credential
+             )
+
+    read_stops = fn ->
+      Repo.all(
+        from(s in "run_stops",
+          where: s.run_id == type(^writer.run_id, :binary_id),
+          select: {s.stop_proof, s.proof_sha256, s.accepted_at}
+        )
+      )
+    end
+
+    proof = release_attrs["stop_proof"]
+    assert [{^proof, _, _}] = accepted_stop = read_stops.()
+    claim_after_stop = WriterLock.fetch(ctx.instance.id, ctx.worktree_id)
+    assert claim_after_stop.owner_run_id == nil
+
+    assert {:error, :run_not_active} = Admission.admit_next(ctx.room, credential, admit_attrs)
+
+    assert {:error, :no_runnable_request} =
+             Admission.admit_next(ctx.room, credential, %{admit_attrs | claim_id: Ecto.UUID.generate()})
+
+    assert {:ok, ^release_ack} = Worktrees.release(release_attrs, credential)
+
+    changed_proof = put_in(release_attrs, ["stop_proof"], stop_proof(writer, "windows_job_object"))
+    assert {:error, :idempotency_conflict} = Worktrees.release(changed_proof, credential)
+    assert WriterLock.fetch(ctx.instance.id, ctx.worktree_id) == claim_after_stop
+    assert read_stops.() == accepted_stop
+
+    # A new Run on the same worktree owns the next pause barrier; the old Run cannot.
+    {successor, _attrs} = start_admitted_writer(ctx, credential)
+    refute successor.run_id == writer.run_id
 
     assert {:ok, %{pausing: true}} =
              Driver.pause_take_over(ctx.task, user_credential(ctx.bob), %{
@@ -880,62 +814,56 @@ defmodule SymmetryControl.Gdd.TakeoverTest do
                expected_mode_generation: 1
              })
 
-    read_target = fn ->
-      Repo.one!(
-        from(t in "tasks",
-          where: t.id == type(^ctx.task, :binary_id),
-          select: {t.pausing_until_stop_of_run_id, t.pausing_until_stop_of_launch_id}
-        )
-      )
-    end
-
-    read_stops = fn ->
-      Repo.all(
-        from(s in "run_stops",
-          where: s.run_id == type(^writer.run_id, :binary_id),
-          order_by: s.launch_id,
-          select: {s.launch_id, s.proof_sha256, s.accepted_at}
-        )
-      )
-    end
-
-    target = {Ecto.UUID.dump!(writer.run_id), fence_b["launch_id"]}
-    assert read_target.() == target
-    claim_b = WriterLock.fetch(ctx.instance.id, ctx.worktree_id)
-    assert [{launch_a, _, _}] = a_stop = read_stops.()
-    assert launch_a == fence_a["launch_id"]
-
-    assert {:ok, %{replayed: true}} = release.(fence_a)
-
-    assert {:ok, %{pausing: true}} =
-             Driver.pause_take_over(ctx.task, user_credential(ctx.bob), %{
-               expected_driver_revision: 2,
-               expected_mode_generation: 2
-             })
-
-    assert {:error, :idempotency_conflict} =
-             WriterLock.release!(
-               ctx.worktree_id,
-               credential,
-               put_in(attrs.(fence_a), ["stop_proof", "os_mechanism"], "linux_process_group")
+    assert Repo.one!(
+             from(t in "tasks",
+               where: t.id == type(^ctx.task, :binary_id),
+               select: {t.pausing_until_stop_of_run_id, t.pausing_until_stop_of_launch_id}
              )
+           ) == {Ecto.UUID.dump!(successor.run_id), successor.claim_id}
 
-    assert WriterLock.fetch(ctx.instance.id, ctx.worktree_id) == claim_b
-    assert read_stops.() == a_stop
-    assert read_target.() == target
+    successor_claim = WriterLock.fetch(ctx.instance.id, ctx.worktree_id)
+    assert {:error, :run_not_active} = Admission.admit_next(ctx.room, credential, admit_attrs)
+    assert {:ok, ^release_ack} = Worktrees.release(release_attrs, credential)
+    assert WriterLock.fetch(ctx.instance.id, ctx.worktree_id) == successor_claim
+    assert read_stops.() == accepted_stop
 
-    assert {:ok, %{replayed: false}} = release.(fence_b)
-    stops = read_stops.()
-    assert Enum.map(stops, &elem(&1, 0)) == [launch_a, fence_b["launch_id"]]
-    assert {:ok, %{replayed: true}} = release.(fence_a)
-    assert read_stops.() == stops
-    assert read_target.() == target
+    assert {:ok, %{outcome: "released"}} =
+             Worktrees.release(release_attrs(successor, @local_worktree_id), credential)
 
     assert {:ok, %{pausing: false}} =
              Driver.pause_take_over(ctx.task, user_credential(ctx.bob), %{
                expected_driver_revision: 2,
                expected_mode_generation: 2
              })
+  end
+
+  defp start_admitted_writer(ctx, credential) do
+    request_id =
+      Admission.insert_request!(%{
+        workroom_id: ctx.room,
+        task_id: ctx.task,
+        kind: "chat_turn",
+        disposition: "wake",
+        access_mode: "writer",
+        target_agent_profile: "codex",
+        cause_event_seq: System.unique_integer([:positive]),
+        epoch_id: 0
+      })
+
+    attrs = %{request_id: request_id, claim_id: Ecto.UUID.generate(), local_worktree_id: @local_worktree_id}
+    assert {:ok, admission} = Admission.admit_next(ctx.room, credential, attrs)
+
+    writer = %{
+      run_id: admission["run_id"],
+      claim_id: admission["claim_id"],
+      run_token: admission["run_token"],
+      instance: ctx.instance,
+      user: ctx.alice,
+      workroom_id: ctx.room
+    }
+
+    start_turn(writer, %{seed_room_seq: admission["seed_room_seq"], redaction_version: admission["redaction_version"]})
+    {writer, attrs}
   end
 
   defp create!(ctx, stage) do

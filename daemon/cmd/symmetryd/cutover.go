@@ -250,7 +250,7 @@ func fetchLiveControlInventory(ctx context.Context, controlBaseURL, cookieHeader
 		return nil, fmt.Errorf("build live inventory request: %w", err)
 	}
 	req.Header.Set("accept", "application/json")
-	req.Header.Set("x-symmetry-protocol-version", "2.1.0")
+	req.Header.Set("x-symmetry-protocol-version", "2.2.0")
 	req.Header.Set("cookie", cookieHeader)
 	client := &http.Client{Timeout: 30 * time.Second}
 	resp, err := client.Do(req)

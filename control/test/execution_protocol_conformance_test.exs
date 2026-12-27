@@ -3,7 +3,7 @@ defmodule SymmetryControlWeb.ExecutionProtocolConformanceTest do
 
   import Ecto.Query
   import Phoenix.ChannelTest, only: [assert_reply: 3]
-  import SymmetryControl.GraphFixtures, only: [bundle_revision: 0, project: 0, user_credential: 1]
+  import SymmetryControl.GraphFixtures, only: [bundle_revision: 0, project: 0, release_attrs: 2, user_credential: 1]
 
   alias Phoenix.ChannelTest
   alias SymmetryControl.Accounts
@@ -16,7 +16,6 @@ defmodule SymmetryControlWeb.ExecutionProtocolConformanceTest do
   alias SymmetryControl.Workrooms.Admission
   alias SymmetryControl.Workrooms.Messages
   alias SymmetryControl.Workrooms.Switches
-  alias SymmetryControlWeb.Protocol
 
   @transitions_file Path.join(Contracts.contracts_root(), "generated/protocol-transitions.json")
   @local_id String.duplicate("a", 64)
@@ -46,26 +45,22 @@ defmodule SymmetryControlWeb.ExecutionProtocolConformanceTest do
     }
   end
 
-  test "P-E: a lost Admit acknowledgement cannot be read back by retrying the consumed request", ctx do
+  test "P-E: retrying a lost Admit acknowledgement returns the same Run and rotates its token", ctx do
     seed = post_wake(ctx, readonly: true)
     request = request_at(ctx.room, seed)
     assert request.state == "pending"
 
-    attrs = %{"request_id" => request.id, "launch_id" => "launch-pe", "receipt_id" => "rcpt-pe"}
+    attrs = %{"request_id" => request.id, "claim_id" => Ecto.UUID.generate()}
     run = accepted_admit(ctx, attrs)
     assert_admission(ctx, run, "readonly")
 
-    response = post_as(ctx.token, "/api/v2/workrooms/#{ctx.room}/admit", attrs)
-
-    case replay_for("admit-run") do
-      "consumes-request" ->
-        assert_error(response, 404, "no_runnable_request")
-
-      "durable" ->
-        assert {response.status, json_body(response)["error"]} == {200, nil}
-        receipt = json_body(response)
-        assert {receipt["run_id"], receipt["claim_id"]} == {run["run_id"], run["claim_id"]}
-    end
+    assert replay_for("admit-run") == "stored-admission"
+    replay = accepted_admit(ctx, attrs)
+    assert Map.delete(replay, "run_token") == Map.delete(run, "run_token")
+    refute replay["run_token"] == run["run_token"]
+    assert {:error, _} = Accounts.authenticate_run(run["run_id"], run["run_token"])
+    assert {:ok, _} = Accounts.authenticate_run(replay["run_id"], replay["run_token"])
+    assert_admission(ctx, replay, "readonly")
 
     assert request_at(ctx.room, seed).state == "running"
     assert run_state(run["run_id"]).state == "claimed"
@@ -77,7 +72,9 @@ defmodule SymmetryControlWeb.ExecutionProtocolConformanceTest do
     assert_unbound(ctx)
   end
 
-  test "P-J: Start replay after Publish checks durable turn state, not just a successful response", ctx do
+  test "P-J/P-F: Publish exact replay returns the stored result and Start after close returns turn_closed", ctx do
+    assert replay_for("start-turn") == "open-receipt-closed-refused"
+    assert replay_for("publish-reply") == "stored-result"
     seed = post_wake(ctx, readonly: true)
     run = accepted_admit(ctx)
     attrs = start_turn(ctx, run, "turn-pj")
@@ -88,44 +85,49 @@ defmodule SymmetryControlWeb.ExecutionProtocolConformanceTest do
 
     body = turn_body(ctx, run, "turn-pj", "A contiguous reply")
     seq = seed + 1
-    # The next test pins the independently broken HTTP acknowledgement. Exercise
-    # the public mutation here so repairing that ACK does not mask the P-J witness.
-    assert {:ok, credential} = Accounts.authenticate_run(run["run_id"], run["run_token"])
-    assert {:ok, %{seq: ^seq, wakeups: []}} = Messages.publish_reply(ctx.room, run["run_id"], credential, body)
+    published = post_as(run["run_token"], run_path(run, "room-messages"), body)
+    assert published.status == 200, published.resp_body
+    assert %{"silent" => false, "seq" => ^seq, "room_seq" => ^seq} = json_body(published)
     assert %{active_turn: nil, last_turn: "turn-pj", state: "running", observed: ^seed} = run_state(run["run_id"])
+
+    replay = post_as(ctx.token, run_path(run, "room-messages"), body)
+    assert replay.status == 200, replay.resp_body
+    assert json_body(replay) == json_body(published)
     assert event_sequences(run["run_id"], "message") == [seq]
-    assert_error(post_as(ctx.token, run_path(run, "room-messages"), body), 409, "turn_not_active")
+
+    assert_error(
+      post_as(ctx.token, run_path(run, "room-messages"), Map.put(body, "body", "A different reply")),
+      409,
+      "idempotency_conflict"
+    )
+
+    assert event_sequences(run["run_id"], "message") == [seq]
 
     response = post_as(ctx.token, run_path(run, "turns"), attrs)
-
-    case replay_for("start-turn") do
-      "reopens-after-publish" ->
-        assert response.status == 200, response.resp_body
-        assert %{"replayed" => false} = json_body(response)
-        assert run_state(run["run_id"]).active_turn == "turn-pj"
-        assert_error(post_as(ctx.token, run_path(run, "room-messages"), body), 409, "stale_room_seq")
-
-      "never-reopens" ->
-        assert run_state(run["run_id"]).active_turn == nil
-    end
+    assert_error(response, 409, "turn_closed")
+    assert run_state(run["run_id"]).active_turn == nil
+    assert turn_receipt_status(run["run_id"], "turn-pj") == "closed"
 
     assert event_sequences(run["run_id"], "message") == [seq]
   end
 
-  test "visible Publish commits even though the closed wire receipt rejects turn_ref", ctx do
+  test "visible Publish commits with a schema-valid receipt and no forbidden turn_ref", ctx do
     seed = post_wake(ctx, readonly: true)
     run = accepted_admit(ctx)
     start_turn(ctx, run, "turn-visible")
 
     body = turn_body(ctx, run, "turn-visible", "A visible agent message")
-
-    assert_raise Protocol.ResponseError, ~r/Runs_publishRoomMessage.*turn_ref/, fn ->
-      post_as(run["run_token"], run_path(run, "room-messages"), body)
-    end
+    response = post_as(run["run_token"], run_path(run, "room-messages"), body)
+    assert response.status == 200, response.resp_body
 
     seq = seed + 1
+    receipt = json_body(response)
+    assert receipt["seq"] == seq
+    assert receipt["silent"] == false
+    assert receipt["event"]["kind"] == "message"
+    refute Map.has_key?(receipt["event"]["payload"], "turn_ref")
 
-    assert [{^seq, %{"body" => "A visible agent message", "turn_ref" => nil}}] =
+    assert [{^seq, %{"body" => "A visible agent message"} = payload}] =
              Repo.all(
                from(e in "room_events",
                  where: e.source_run_id == type(^run["run_id"], :binary_id) and e.kind == "message",
@@ -133,8 +135,9 @@ defmodule SymmetryControlWeb.ExecutionProtocolConformanceTest do
                )
              )
 
+    refute Map.has_key?(payload, "turn_ref")
     assert %{active_turn: nil, last_turn: "turn-visible"} = run_state(run["run_id"])
-    assert_error(post_as(ctx.token, run_path(run, "room-messages"), body), 409, "turn_not_active")
+    assert %{status: "closed"} = turn_receipt_row(run["run_id"], "turn-visible")
   end
 
   test "silent read-only reply publishes no event and closes the turn without ending the Run", ctx do
@@ -145,9 +148,18 @@ defmodule SymmetryControlWeb.ExecutionProtocolConformanceTest do
     body = ctx |> turn_body(run, "turn-silent", "NO_REPLY") |> Map.put("mutation_evidence_status", "observed")
     response = post_as(run["run_token"], run_path(run, "room-messages"), body)
     assert response.status == 200, response.resp_body
-    assert %{"room_seq" => ^seed, "silent" => true, "event" => nil, "seq" => nil} = json_body(response)
+    receipt = json_body(response)
+    assert %{"room_seq" => ^seed, "silent" => true, "event" => nil, "seq" => nil} = receipt
+
+    for token <- [run["run_token"], ctx.token] do
+      replay = post_as(token, run_path(run, "room-messages"), body)
+      assert replay.status == 200, replay.resp_body
+      assert json_body(replay) == receipt
+    end
+
     assert %{active_turn: nil, last_turn: "turn-silent", state: "running"} = run_state(run["run_id"])
     assert event_sequences(run["run_id"], "message") == []
+    assert %{status: "closed", closed_reason: "published"} = turn_receipt_row(run["run_id"], "turn-silent")
   end
 
   test "stale reply holds once and enqueues a real read-only reconciliation", ctx do
@@ -214,7 +226,7 @@ defmodule SymmetryControlWeb.ExecutionProtocolConformanceTest do
     assert settled.status == 200, settled.resp_body
     assert %{"outcome" => "accepted", "state" => "succeeded"} = json_body(settled)
     assert %{state: "succeeded", active_turn: nil, terminal: ^transition} = run_state(run["run_id"])
-    assert request_at(ctx.room, seed).state == "running"
+    assert request_at(ctx.room, seed).state == "done"
 
     Clock.put_test_time(DateTime.shift(expiry, second: 481))
     replay = put_as(ctx.token, path, body)
@@ -231,6 +243,52 @@ defmodule SymmetryControlWeb.ExecutionProtocolConformanceTest do
              "expired"
 
     refute Repo.exists?(from(s in "run_stops", where: s.run_id == type(^run["run_id"], :binary_id)))
+  end
+
+  test "recordProgress renews a live lease, rejects past expiry without reviving, and never reopens a terminal Run", ctx do
+    post_wake(ctx, readonly: true)
+    run = accepted_admit(ctx)
+    assert replay_for("renew-run") == "unverified"
+    assert replay_for("expire-run") == "canonical-body"
+
+    {:ok, expiry, 0} = DateTime.from_iso8601(run["lease_expires_at"])
+    Clock.put_test_time(expiry)
+    path = run_path(run, "progress")
+    body = Map.merge(fence(run), %{"observed_room_seq" => 4})
+
+    renewed = post_as(run["run_token"], path, body)
+    assert renewed.status == 200, renewed.resp_body
+    receipt = json_body(renewed)
+    expected_expiry = DateTime.shift(expiry, second: 600)
+    assert receipt["run_id"] == run["run_id"]
+    assert receipt["observed_room_seq"] == 4
+    {:ok, receipt_expiry, 0} = DateTime.from_iso8601(receipt["lease_expires_at"])
+    assert DateTime.compare(receipt_expiry, expected_expiry) == :eq
+    assert %{state: "claimed", progress: 4} = run_state(run["run_id"])
+    assert lease_expiry(run["run_id"]) == expected_expiry
+
+    Clock.put_test_time(DateTime.add(expected_expiry, 1, :microsecond))
+    assert_error(post_as(run["run_token"], path, %{body | "observed_room_seq" => 5}), 409, "lease_expired")
+    assert %{state: "claimed", progress: 4} = run_state(run["run_id"])
+    assert lease_expiry(run["run_id"]) == expected_expiry
+
+    transition = "terminal-before-renew"
+
+    terminal_body =
+      Map.merge(fence(run), %{
+        "schema_version" => "symmetry.v2.terminal_transition",
+        "transition_id" => transition,
+        "state" => "succeeded"
+      })
+
+    settled = put_as(ctx.token, run_path(run, "terminal/#{transition}"), terminal_body)
+    assert settled.status == 200, settled.resp_body
+    assert %{"outcome" => "accepted"} = json_body(settled)
+
+    Clock.put_test_time(DateTime.shift(expected_expiry, second: 600))
+    assert_error(post_as(run["run_token"], path, %{body | "observed_room_seq" => 6}), 409, "terminal_already_settled")
+    assert %{state: "succeeded", progress: 4} = run_state(run["run_id"])
+    assert lease_expiry(run["run_id"]) == expected_expiry
   end
 
   test "registration does not bind the Task; unbound writer Admit refuses while read-only admission and reads stay reachable",
@@ -256,7 +314,7 @@ defmodule SymmetryControlWeb.ExecutionProtocolConformanceTest do
     # or Control claim.
     writer_seq = post_wake(ctx)
     writer_request = request_at(ctx.room, writer_seq)
-    refused = post_as(ctx.token, "/api/v2/workrooms/#{ctx.room}/admit", %{"request_id" => writer_request.id})
+    refused = admit(ctx, %{"request_id" => writer_request.id})
     assert_error(refused, 422, "binding_required")
     assert request_at(ctx.room, writer_seq).state == "pending"
     assert_unbound(ctx)
@@ -300,28 +358,20 @@ defmodule SymmetryControlWeb.ExecutionProtocolConformanceTest do
 
     assert_unbound(ctx)
 
-    launch = %{"launch_id" => run["launch_id"], "receipt_id" => run["receipt_id"]}
-    coords = Map.merge(fence(run), Map.put(launch, "local_worktree_id", @local_id))
-    diff = Map.put(coords, "run_id", run["run_id"])
+    diff = Map.merge(fence(run), %{"run_id" => run["run_id"], "local_worktree_id" => @local_id})
     assert_error(put_as(ctx.token, "/api/v2/tasks/#{ctx.task}/diff", diff), 409, "host_instance_mismatch")
 
-    claim =
-      Map.merge(coords, %{
-        "schema_version" => "symmetry.v2.worktree_claim",
-        "access_mode" => "writer",
-        "owner_run_id" => run["run_id"],
-        "owner_session_id" => run["owner_session_id"]
-      })
+    release = release_attrs(run, @local_id)
+    assert_error(post_as(ctx.token, "#{base}/worktree-claims/release", release), 404, "worktree_claim_not_found")
 
-    assert_error(post_as(ctx.token, "#{base}/worktree-claims", claim), 409, "run_not_writer")
+    no_launch = %{
+      "schema_version" => "symmetry.v2.no_launch_stop",
+      "local_worktree_id" => @local_id,
+      "run_id" => run["run_id"],
+      "claim_id" => run["claim_id"]
+    }
 
-    release =
-      claim
-      |> Map.drop(["receipt_id", "access_mode"])
-      |> Map.put("schema_version", "symmetry.v2.worktree_release")
-      |> Map.put("stop_proof", Map.merge(launch, %{"wait_stopped" => true, "os_mechanism" => "linux_process_group"}))
-
-    assert_error(post_as(ctx.token, "#{base}/worktree-claims/release", release), 409, "worktree_claim_conflict")
+    assert_error(post_as(ctx.token, "#{base}/worktree-claims/no-launch-stop", no_launch), 409, "host_instance_mismatch")
 
     assert {:error, :worktree_required} =
              Switches.initiate(ctx.task, ctx.owner, %{
@@ -342,6 +392,7 @@ defmodule SymmetryControlWeb.ExecutionProtocolConformanceTest do
 
     assert_unbound(ctx)
     refute Repo.exists?(from(s in "run_stops", where: s.run_id == type(^run["run_id"], :binary_id)))
+    refute Repo.exists?(from(s in "run_no_launch_stops", where: s.run_id == type(^run["run_id"], :binary_id)))
     refute Repo.exists?(from(s in "agent_switch_handoffs", where: s.from_run_id == type(^run["run_id"], :binary_id)))
     refute Repo.exists?(from(t in "worktree_relay_transfers", where: t.task_id == type(^ctx.task, :binary_id)))
   end
@@ -402,7 +453,7 @@ defmodule SymmetryControlWeb.ExecutionProtocolConformanceTest do
     writer_request = request_at(ctx.room, writer_seq)
 
     assert_error(
-      post_as(ctx.token, "/api/v2/workrooms/#{ctx.room}/admit", %{"request_id" => writer_request.id}),
+      admit(ctx, %{"request_id" => writer_request.id}),
       422,
       "binding_required"
     )
@@ -475,7 +526,7 @@ defmodule SymmetryControlWeb.ExecutionProtocolConformanceTest do
     assert json_body(replay)["replayed"] == true
     assert task_binding(ctx.task) == {ctx.daemon, worktree_id}
 
-    run = accepted_admit(ctx, %{"request_id" => writer_request.id})
+    run = accepted_admit(ctx, %{"request_id" => writer_request.id, "local_worktree_id" => local_id})
     assert_admission(ctx, run, "writer")
     assert {run["worktree_id"], run["local_worktree_id"]} == {worktree_id, local_id}
 
@@ -546,10 +597,119 @@ defmodule SymmetryControlWeb.ExecutionProtocolConformanceTest do
            ) == "pending"
   end
 
+  test "P-D: a stopped writer Run cannot reacquire after release while a fresh Admit can",
+       ctx do
+    local_id = String.duplicate("f", 64)
+    base = "/api/v2/instances/#{ctx.daemon}"
+
+    registered =
+      put_as(ctx.token, "#{base}/worktrees/#{local_id}", %{
+        "schema_version" => "symmetry.v2.worktree_registration",
+        "instance_id" => ctx.daemon,
+        "worktree_id" => local_id,
+        "git_dir_fs_id" => "git-dir-one-launch",
+        "toplevel_fs_id" => "checkout-one-launch",
+        "toplevel" => "/workspace/one-launch",
+        "git_dir" => "/workspace/one-launch/.git"
+      })
+
+    assert registered.status == 201, registered.resp_body
+    worktree_id = json_body(registered)["worktree_id"]
+
+    bound =
+      build_conn()
+      |> send_bearer(ctx.owner_token)
+      |> send_csrf(ctx.owner_token)
+      |> json_post("/api/v2/tasks/#{ctx.task}/bind", %{
+        "instance_id" => ctx.daemon,
+        "local_worktree_id" => local_id,
+        "expected_driver_revision" => 1
+      })
+
+    assert bound.status == 200, bound.resp_body
+
+    writer_seq = post_wake(ctx, id: "one-launch-wake")
+    writer_request = request_at(ctx.room, writer_seq)
+    attrs = %{
+      "request_id" => writer_request.id,
+      "claim_id" => Ecto.UUID.generate(),
+      "local_worktree_id" => local_id
+    }
+
+    run = accepted_admit(ctx, attrs)
+    assert run["access_mode"] == "writer"
+    start_turn(ctx, run, "turn-before-release")
+    release = release_attrs(run, local_id)
+
+    released = post_as(ctx.token, "#{base}/worktree-claims/release", release)
+    assert released.status == 200, released.resp_body
+    assert json_body(released)["outcome"] == "released"
+
+    claim_state = fn ->
+      Repo.one!(
+        from(c in "worktree_claims",
+          where:
+            c.instance_id == type(^ctx.daemon, :binary_id) and
+              c.worktree_id == type(^worktree_id, :binary_id),
+          select: {c.owner_run_id, c.lock_version, c.owner_fence}
+        )
+      )
+    end
+
+    stops = fn ->
+      Repo.all(
+        from(s in "run_stops",
+          where: s.run_id == type(^run["run_id"], :binary_id),
+          select: {s.stop_proof, s.proof_sha256, s.worktree_id}
+        )
+      )
+    end
+
+    assert {nil, lock_version, nil} = claim_state.()
+    assert [{proof, _digest, stored_wt}] = run_stops = stops.()
+    assert proof == release["stop_proof"]
+    assert Ecto.UUID.load!(stored_wt) == worktree_id
+
+    assert post_as(ctx.token, "#{base}/worktree-claims", %{}).status == 404
+
+    assert_error(admit(ctx, attrs), 409, "run_already_active")
+    assert {nil, ^lock_version, nil} = claim_state.()
+    assert stops.() == run_stops
+
+    transition = "end-before-successor"
+
+    ended =
+      put_as(ctx.token, run_path(run, "terminal/#{transition}"), %{
+        "schema_version" => "symmetry.v2.terminal_transition",
+        "transition_id" => transition,
+        "claim_id" => run["claim_id"],
+        "state" => "stopped"
+      })
+
+    assert ended.status == 200, ended.resp_body
+
+    second_seq = post_wake(ctx, id: "one-launch-wake-2")
+    second_request = request_at(ctx.room, second_seq)
+    next = accepted_admit(ctx, %{"request_id" => second_request.id, "local_worktree_id" => local_id})
+    assert {next_owner, next_version, next_fence} = claim_state.()
+    assert next_owner == Ecto.UUID.dump!(next["run_id"])
+    assert next_version == lock_version + 1
+
+    assert_error(admit(ctx, attrs), 409, "run_not_active")
+    assert {^next_owner, ^next_version, ^next_fence} = claim_state.()
+    assert stops.() == run_stops
+
+    replay = post_as(ctx.token, "#{base}/worktree-claims/release", release)
+    assert replay.status == 200, replay.resp_body
+    assert json_body(replay) == json_body(released)
+    assert {^next_owner, ^next_version, ^next_fence} = claim_state.()
+    assert stops.() == run_stops
+  end
+
   test "unbound writer wake refuses before a Run while a read-only Run joins, pulls and previews", ctx do
     writer_seq = post_wake(ctx)
     writer_request = request_at(ctx.room, writer_seq)
-    refused = post_as(ctx.token, "/api/v2/workrooms/#{ctx.room}/admit", %{"request_id" => writer_request.id})
+    refused = admit(ctx, %{"request_id" => writer_request.id})
     assert_error(refused, 422, "binding_required")
     assert request_at(ctx.room, writer_seq).state == "pending"
     assert_unbound(ctx)
@@ -613,7 +773,7 @@ defmodule SymmetryControlWeb.ExecutionProtocolConformanceTest do
   end
 
   defp accepted_admit(ctx, attrs \\ %{}) do
-    response = post_as(ctx.token, "/api/v2/workrooms/#{ctx.room}/admit", attrs)
+    response = admit(ctx, attrs)
     assert response.status == 200, response.resp_body
     json_body(response)
   end
@@ -677,7 +837,11 @@ defmodule SymmetryControlWeb.ExecutionProtocolConformanceTest do
     Map.merge(fence(run), %{"turn_id" => turn, "workroom_id" => ctx.room, "body" => body})
   end
 
-  defp fence(run), do: Map.take(run, ~w(claim_id generation runtime_epoch))
+  defp admit(ctx, attrs) do
+    post_as(ctx.token, "/api/v2/workrooms/#{ctx.room}/admit", Map.put_new_lazy(attrs, "claim_id", &Ecto.UUID.generate/0))
+  end
+
+  defp fence(run), do: Map.take(run, ["claim_id"])
   defp run_path(run, suffix), do: "/api/v2/runs/#{run["run_id"]}/#{suffix}"
   defp post_as(token, path, body), do: build_conn() |> send_bearer(token) |> json_post(path, body)
   defp put_as(token, path, body), do: build_conn() |> send_bearer(token) |> json_put(path, body)
@@ -704,8 +868,29 @@ defmodule SymmetryControlWeb.ExecutionProtocolConformanceTest do
           active_turn: r.active_turn_id,
           last_turn: r.last_turn_id,
           observed: r.observed_room_seq,
+          progress: r.advisory_progress_seq,
           terminal: r.terminal_transition_id
         }
+      )
+    )
+  end
+
+  defp turn_receipt_row(run_id, turn_id) do
+    Repo.one!(
+      from(t in "turn_receipts",
+        where: t.run_id == type(^run_id, :binary_id) and t.turn_id == ^turn_id,
+        select: %{status: t.status, closed_reason: t.closed_reason}
+      )
+    )
+  end
+
+  defp turn_receipt_status(run_id, turn_id), do: turn_receipt_row(run_id, turn_id).status
+
+  defp lease_expiry(run_id) do
+    Repo.one!(
+      from(l in "leases",
+        where: l.run_id == type(^run_id, :binary_id),
+        select: l.expires_at
       )
     )
   end

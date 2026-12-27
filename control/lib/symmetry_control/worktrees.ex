@@ -4,9 +4,9 @@ defmodule SymmetryControl.Worktrees do
   claim keyed by `(instance_id, worktree_id)`.
 
   Registration collapses every caller path alias onto one Control row because the
-  daemon submits host filesystem identity, not a path. The writer claim is never
-  released by turn completion or a lease: only the same owning run may release it
-  and only with a durable `WaitStopped` proof.
+  daemon submits host filesystem identity, not a path. Writer occupancy is created
+  only by bound admission and released only by the same Run's durable stop fact
+  (`StopProof` or verified `NoLaunchStop`).
   """
 
   import Ecto.Query
@@ -161,55 +161,31 @@ defmodule SymmetryControl.Worktrees do
 
   def heartbeat(_attrs, _credential), do: {:error, :unauthorized}
 
-  @spec claim(map(), Credential.t()) :: {:ok, map()} | {:error, term()}
-  def claim(attrs, %Credential{kind: :instance_token, instance_id: instance_id} = credential) do
-    with {:ok, worktree_id} <- resolve_worktree_id(instance_id, attrs),
-         {:ok, result} <-
-           WriterLock.acquire!(
-             worktree_id,
-             credential,
-             %{
-               run_id: attrs["owner_run_id"],
-               claim_id: attrs["claim_id"],
-               generation: attrs["generation"],
-               runtime_epoch: attrs["runtime_epoch"],
-               owner_session_id: attrs["owner_session_id"],
-               launch_id: attrs["launch_id"],
-               receipt_id: attrs["receipt_id"]
-             },
-             require_task_worktree: true
-           ) do
-      ack_payload = ack(instance_id, worktree_id, attrs, result.state, result.lock_version, result.outcome)
-      {:ok, ack_payload}
-    else
-      {:error, reason} -> {:error, claim_error(reason)}
-    end
-  end
-
-  def claim(_attrs, _credential), do: {:error, :unauthorized}
-
   @spec release(map(), Credential.t()) :: {:ok, map()} | {:error, term()}
   def release(attrs, %Credential{kind: :instance_token, instance_id: instance_id} = credential) do
     with {:ok, worktree_id} <- resolve_worktree_id(instance_id, attrs),
-         {:ok, result} <-
-           WriterLock.release!(worktree_id, credential, %{
-             run_id: attrs["owner_run_id"],
-             claim_id: attrs["claim_id"],
-             generation: attrs["generation"],
-             runtime_epoch: attrs["runtime_epoch"],
-             owner_session_id: attrs["owner_session_id"],
-             launch_id: attrs["launch_id"],
-             receipt_id: attrs["receipt_id"],
-             stop_proof: attrs["stop_proof"]
-           }) do
+         {:ok, result} <- WriterLock.release!(worktree_id, credential, attrs) do
       ack_payload = ack(instance_id, worktree_id, attrs, "unclaimed", result.lock_version, "released")
       {:ok, ack_payload}
     else
-      {:error, reason} -> {:error, claim_error(reason)}
+      {:error, reason} -> {:error, wire_error(reason)}
     end
   end
 
   def release(_attrs, _credential), do: {:error, :unauthorized}
+
+  @spec no_launch_stop(map(), Credential.t()) :: {:ok, map()} | {:error, term()}
+  def no_launch_stop(attrs, %Credential{kind: :instance_token, instance_id: instance_id} = credential) do
+    with {:ok, worktree_id} <- resolve_worktree_id(instance_id, attrs),
+         {:ok, result} <- WriterLock.no_launch_stop!(worktree_id, credential, attrs) do
+      ack_payload = ack(instance_id, worktree_id, attrs, "unclaimed", result.lock_version, "released")
+      {:ok, ack_payload}
+    else
+      {:error, reason} -> {:error, wire_error(reason)}
+    end
+  end
+
+  def no_launch_stop(_attrs, _credential), do: {:error, :unauthorized}
 
   defp resolve_worktree_id(instance_id, attrs) do
     local_worktree_id = attrs["local_worktree_id"]
@@ -226,18 +202,26 @@ defmodule SymmetryControl.Worktrees do
     end
   end
 
-  # The daemon claim endpoint has one documented rejection for claim conflicts; the
-  # writer lock reports each precise cause so callers outside the wire boundary keep it.
-  defp claim_error(:worktree_not_found), do: :worktree_not_found
-  defp claim_error(:unauthorized), do: :unauthorized
-  defp claim_error(:run_not_found), do: :run_not_found
-  defp claim_error(:run_not_writer), do: :run_not_writer
-  defp claim_error(:unproven_stop), do: :unproven_stop
-  defp claim_error(:cutover_drain_active), do: :cutover_drain_active
-  defp claim_error(:cutover_drain_state_missing), do: :cutover_drain_state_missing
-  defp claim_error(:credential_revoked), do: :credential_revoked
-  defp claim_error(:idempotency_conflict), do: :idempotency_conflict
-  defp claim_error(_reason), do: :worktree_claim_conflict
+  # Every release/no-launch refusal keeps its documented wire code. There is no
+  # catch-all collapse to a generic worktree conflict.
+  defp wire_error(:worktree_not_found), do: :worktree_not_found
+  defp wire_error(:worktree_not_registered), do: :worktree_not_registered
+  defp wire_error(:unauthorized), do: :unauthorized
+  defp wire_error(:unproven_stop), do: :unproven_stop
+  defp wire_error(:stop_proof_mismatch), do: :stop_proof_mismatch
+  defp wire_error(:idempotency_conflict), do: :idempotency_conflict
+  defp wire_error(:worktree_claim_not_found), do: :worktree_claim_not_found
+  defp wire_error(:worktree_claim_not_owned), do: :worktree_claim_not_owned
+  defp wire_error(:switch_in_progress), do: :switch_in_progress
+  defp wire_error(:ownership_lost), do: :ownership_lost
+  defp wire_error(:host_instance_mismatch), do: :host_instance_mismatch
+  defp wire_error(:worktree_claimed), do: :worktree_claimed
+  defp wire_error(:run_not_active), do: :run_not_active
+  defp wire_error(:run_not_writer), do: :run_not_writer
+  defp wire_error(:credential_revoked), do: :credential_revoked
+  defp wire_error(:cutover_drain_active), do: :cutover_drain_active
+  defp wire_error(:cutover_drain_state_missing), do: :cutover_drain_state_missing
+  defp wire_error(:binding_mismatch), do: :binding_mismatch
 
   defp registration_ack(instance_id, worktree_id_bin, instance, attrs, outcome) do
     claim = WriterLock.lock!(instance.id, worktree_id_bin)
@@ -251,7 +235,6 @@ defmodule SymmetryControl.Worktrees do
       worktree_id: uuid_text(worktree_id_bin),
       local_worktree_id: attrs["worktree_id"],
       owner_run_id: if(state == "writer", do: uuid_text(owner)),
-      owner_session_id: nil,
       state: state,
       lock_version: lock_version,
       outcome: outcome
@@ -379,7 +362,6 @@ defmodule SymmetryControl.Worktrees do
       worktree_id: uuid_text(worktree_id),
       local_worktree_id: attrs["local_worktree_id"] || attrs["worktree_id"],
       owner_run_id: if(state == "writer", do: attrs["owner_run_id"]),
-      owner_session_id: if(state == "writer", do: attrs["owner_session_id"]),
       state: state,
       lock_version: lock_version,
       outcome: outcome

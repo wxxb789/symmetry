@@ -27,8 +27,6 @@ defmodule SymmetryControlWeb.RunApprovalsTest do
 
     body = %{
       "claim_id" => run.claim_id,
-      "generation" => run.generation,
-      "runtime_epoch" => 0,
       "workroom_id" => room,
       "turn_id" => turn.turn_id,
       "approval_id" => approval_id,
@@ -67,8 +65,6 @@ defmodule SymmetryControlWeb.RunApprovalsTest do
       |> send_bearer(run.run_token)
       |> json_post("/api/v2/runs/#{run.run_id}/approvals", %{
         "claim_id" => run.claim_id,
-        "generation" => run.generation,
-        "runtime_epoch" => 0,
         "workroom_id" => room,
         "turn_id" => turn.turn_id,
         "approval_id" => Ecto.UUID.generate(),
@@ -94,8 +90,6 @@ defmodule SymmetryControlWeb.RunApprovalsTest do
       |> send_bearer(run.run_token)
       |> json_post("/api/v2/runs/#{run.run_id}/approvals", %{
         "claim_id" => run.claim_id,
-        "generation" => run.generation,
-        "runtime_epoch" => 0,
         "workroom_id" => room,
         "turn_id" => turn.turn_id,
         "approval_id" => Ecto.UUID.generate(),
@@ -106,7 +100,7 @@ defmodule SymmetryControlWeb.RunApprovalsTest do
     assert pending_approvals(run.run_id) == []
   end
 
-  test "F1: stale-epoch or stale-generation daemon holding same instance token is rejected on POST /approvals", %{
+  test "F1: a daemon with a different claim holding same instance token is rejected on POST /approvals", %{
     conn: conn
   } do
     alice = user()
@@ -115,38 +109,19 @@ defmodule SymmetryControlWeb.RunApprovalsTest do
     run = run(instance_record, alice, room)
     turn = start_turn(run)
 
-    stale_epoch =
+    wrong_claim =
       conn
       |> send_bearer(instance_token)
       |> json_post("/api/v2/runs/#{run.run_id}/approvals", %{
-        "claim_id" => run.claim_id,
-        "generation" => run.generation,
-        "runtime_epoch" => 99,
+        "claim_id" => Ecto.UUID.generate(),
         "workroom_id" => room,
         "turn_id" => turn.turn_id,
         "approval_id" => Ecto.UUID.generate(),
         "payload" => %{"tool" => "bash"}
       })
 
-    assert stale_epoch.status == 409
-    assert json_body(stale_epoch)["error"] == "ownership_lost"
-    assert pending_approvals(run.run_id) == []
-
-    stale_gen =
-      conn
-      |> send_bearer(instance_token)
-      |> json_post("/api/v2/runs/#{run.run_id}/approvals", %{
-        "claim_id" => run.claim_id,
-        "generation" => run.generation + 1,
-        "runtime_epoch" => 0,
-        "workroom_id" => room,
-        "turn_id" => turn.turn_id,
-        "approval_id" => Ecto.UUID.generate(),
-        "payload" => %{"tool" => "bash"}
-      })
-
-    assert stale_gen.status == 409
-    assert json_body(stale_gen)["error"] == "ownership_lost"
+    assert wrong_claim.status == 409
+    assert json_body(wrong_claim)["error"] == "ownership_lost"
     assert pending_approvals(run.run_id) == []
   end
 

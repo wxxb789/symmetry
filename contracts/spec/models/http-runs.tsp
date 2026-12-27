@@ -7,6 +7,15 @@ namespace Symmetry.Protocol;
 // ---------------------------------------------------------------- runs
 
 @jsonSchema
+model RunProgressReceipt {
+  run_id: Uuid;
+  @minValue(0)
+  @maxValue(9007199254740991)
+  observed_room_seq: int64;
+  lease_expires_at: Timestamp;
+}
+
+@jsonSchema
 model RunStartTurnReceipt {
   replayed: boolean;
   run_id: Uuid;

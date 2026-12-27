@@ -71,7 +71,7 @@ defmodule SymmetryControl.WorktreeBindingTest do
     request = request_at!(room, seq)
     assert request.state == "pending" and request.access_mode == "writer"
 
-    refused = admit_as(ctx.alice_inst, ctx.alice_inst_token, room, %{"request_id" => request.id})
+    refused = admit_as(ctx.alice_inst_token, room, @alice_local, %{"request_id" => request.id})
     assert_error(refused, 422, "binding_required")
     assert request_at!(room, seq).state == "pending"
     assert_unbound!(task)
@@ -142,7 +142,7 @@ defmodule SymmetryControl.WorktreeBindingTest do
     assert Enum.any?(worktrees, &(&1["worktree_id"] == ctx.alice_wt and &1["local_worktree_id"] == @alice_local))
     assert no_writer_state_for_task!(task)
 
-    admitted = admit_as(ctx.alice_inst, ctx.alice_inst_token, room, %{})
+    admitted = admit_as(ctx.alice_inst_token, room, @alice_local, %{})
     assert admitted.status == 200, admitted.resp_body
     run = json_body(admitted)
     assert run["execution_request_id"] == request.id
@@ -160,13 +160,9 @@ defmodule SymmetryControl.WorktreeBindingTest do
     diff =
       put_as(ctx.alice_inst_token, "/api/v2/tasks/#{task}/diff", %{
         "claim_id" => run["claim_id"],
-        "generation" => run["generation"],
-        "runtime_epoch" => run["runtime_epoch"],
         "run_id" => run["run_id"],
         "worktree_id" => ctx.alice_wt,
         "local_worktree_id" => @alice_local,
-        "launch_id" => run["launch_id"],
-        "receipt_id" => run["receipt_id"],
         "head" => String.duplicate("1", 40),
         "branch" => "main",
         "dirty" => false,
@@ -378,9 +374,9 @@ defmodule SymmetryControl.WorktreeBindingTest do
     discover = build_conn() |> send_bearer(ctx.alice_inst_token) |> get("/api/v2/gdd/stage-requests/pending")
     assert discover.status == 200, discover.resp_body
     found = Enum.find(json_body(discover)["requests"], &(&1["execution_request_id"] == stage_request))
-    assert found["worktree_path"] == "/srv/alice/main"
+    assert found["local_worktree_id"] == @alice_local
 
-    admitted = admit_as(ctx.alice_inst, ctx.alice_inst_token, room, %{"request_id" => stage_request})
+    admitted = admit_as(ctx.alice_inst_token, room, @alice_local, %{"request_id" => stage_request})
     assert admitted.status == 200, admitted.resp_body
     run = json_body(admitted)
     assert run["execution_request_id"] == stage_request
@@ -401,7 +397,7 @@ defmodule SymmetryControl.WorktreeBindingTest do
 
     seq = wake!(ctx, room, "@codex pre-relay turn", "relay-wake")
     _request = request_at!(room, seq)
-    admitted = admit_as(ctx.alice_inst, ctx.alice_inst_token, room, %{})
+    admitted = admit_as(ctx.alice_inst_token, room, @alice_local, %{})
     assert admitted.status == 200, admitted.resp_body
     source_run = json_body(admitted)
     start_turn!(source_run, "turn-relay-source", "native_mid_turn")
@@ -477,7 +473,7 @@ defmodule SymmetryControl.WorktreeBindingTest do
     next_request = request_at!(room, next_seq)
 
     assert_error(
-      admit_as(ctx.alice_inst, ctx.alice_inst_token, room, %{"request_id" => next_request.id}),
+      admit_as(ctx.alice_inst_token, room, @alice_local, %{"request_id" => next_request.id}),
       409,
       "host_instance_mismatch"
     )
@@ -487,13 +483,9 @@ defmodule SymmetryControl.WorktreeBindingTest do
     stale_diff =
       put_as(ctx.alice_inst_token, "/api/v2/tasks/#{task}/diff", %{
         "claim_id" => source_run["claim_id"],
-        "generation" => source_run["generation"],
-        "runtime_epoch" => source_run["runtime_epoch"],
         "run_id" => source_run["run_id"],
         "worktree_id" => ctx.alice_wt,
         "local_worktree_id" => @alice_local,
-        "launch_id" => source_run["launch_id"],
-        "receipt_id" => source_run["receipt_id"],
         "head" => String.duplicate("2", 40),
         "branch" => "main",
         "dirty" => true,
@@ -506,7 +498,7 @@ defmodule SymmetryControl.WorktreeBindingTest do
     assert transfer_state(transfer_id) == "transferred"
 
     # The destination host admits the same pending request after the rebind.
-    rebound = admit_as(ctx.bob_inst, ctx.bob_inst_token, room, %{"request_id" => next_request.id})
+    rebound = admit_as(ctx.bob_inst_token, room, @bob_local, %{"request_id" => next_request.id})
     assert rebound.status == 200, rebound.resp_body
     new_run = json_body(rebound)
     assert {new_run["worktree_id"], new_run["local_worktree_id"]} == {ctx.bob_wt, @bob_local}
@@ -521,7 +513,7 @@ defmodule SymmetryControl.WorktreeBindingTest do
     request = request_at!(room, seed)
 
     bind_task!(ctx, task)
-    admitted = admit_as(ctx.alice_inst, ctx.alice_inst_token, room, %{"request_id" => request.id})
+    admitted = admit_as(ctx.alice_inst_token, room, @alice_local, %{"request_id" => request.id})
     assert admitted.status == 200, admitted.resp_body
     run = json_body(admitted)
     assert run["target_agent_profile"] == "codex"
@@ -556,8 +548,6 @@ defmodule SymmetryControl.WorktreeBindingTest do
     applied =
       put_as(run["run_token"], "/api/v2/runs/#{run["run_id"]}/steer/#{command.id}/applied", %{
         "claim_id" => run["claim_id"],
-        "generation" => run["generation"],
-        "runtime_epoch" => run["runtime_epoch"],
         "turn_id" => turn,
         "covered_room_seq" => message.seq
       })
@@ -599,7 +589,7 @@ defmodule SymmetryControl.WorktreeBindingTest do
     assert request.target == "codex" and request.disposition == "wake"
 
     bind_task!(ctx, task)
-    admitted = admit_as(ctx.alice_inst, ctx.alice_inst_token, room, %{"request_id" => request.id})
+    admitted = admit_as(ctx.alice_inst_token, room, @alice_local, %{"request_id" => request.id})
     assert admitted.status == 200, admitted.resp_body
     run = json_body(admitted)
     turn = start_turn!(run, "turn-i2", "native_mid_turn")
@@ -628,7 +618,7 @@ defmodule SymmetryControl.WorktreeBindingTest do
     request = request_at!(room, seed)
 
     bind_task!(ctx, task)
-    admitted = admit_as(ctx.alice_inst, ctx.alice_inst_token, room, %{"request_id" => request.id})
+    admitted = admit_as(ctx.alice_inst_token, room, @alice_local, %{"request_id" => request.id})
     assert admitted.status == 200, admitted.resp_body
     run = json_body(admitted)
     _turn = start_turn!(run, "turn-redact-1", "native_mid_turn")
@@ -743,10 +733,12 @@ defmodule SymmetryControl.WorktreeBindingTest do
     |> json_post("/api/v2/tasks/#{task}/bind", body)
   end
 
-  defp admit_as(_instance, token, room, body) do
-    build_conn()
-    |> send_bearer(token)
-    |> json_post("/api/v2/workrooms/#{room}/admit", body)
+  defp admit_as(token, room, local_worktree_id, body) do
+    post_as(
+      token,
+      "/api/v2/workrooms/#{room}/admit",
+      Map.merge(body, %{"claim_id" => Ecto.UUID.generate(), "local_worktree_id" => local_worktree_id})
+    )
   end
 
   defp start_turn!(run, turn_id, mode) do
@@ -765,22 +757,7 @@ defmodule SymmetryControl.WorktreeBindingTest do
   end
 
   defp release_as(token, instance, run, local_id) do
-    post_as(token, "/api/v2/instances/#{instance.id}/worktree-claims/release", %{
-      "schema_version" => "symmetry.v2.worktree_release",
-      "local_worktree_id" => local_id,
-      "owner_run_id" => run["run_id"],
-      "owner_session_id" => run["owner_session_id"],
-      "claim_id" => run["claim_id"],
-      "generation" => run["generation"],
-      "runtime_epoch" => run["runtime_epoch"],
-      "launch_id" => run["launch_id"],
-      "stop_proof" => %{
-        "wait_stopped" => true,
-        "os_mechanism" => "linux_process_group",
-        "launch_id" => run["launch_id"],
-        "receipt_id" => run["receipt_id"]
-      }
-    })
+    post_as(token, "/api/v2/instances/#{instance.id}/worktree-claims/release", release_attrs(run, local_id))
   end
 
   defp wake!(ctx, room, body, client_msg_id) do
@@ -800,7 +777,7 @@ defmodule SymmetryControl.WorktreeBindingTest do
   defp post_as(token, path, body), do: build_conn() |> send_bearer(token) |> json_post(path, body)
   defp put_as(token, path, body), do: build_conn() |> send_bearer(token) |> json_put(path, body)
 
-  defp fence(run), do: Map.take(run, ~w(claim_id generation runtime_epoch))
+  defp fence(run), do: Map.take(run, ["claim_id"])
 
   defp assert_error(response, status, error) do
     assert {response.status, json_body(response)["error"]} == {status, error}

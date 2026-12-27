@@ -1,0 +1,13 @@
+{
+  "execution_request_id": "0193ad20-1234-7abc-8def-0123456789ab",
+  "workroom_id": "0193ad20-1234-7abc-8def-0123456789ab",
+  "task_id": "0193ad20-1234-7abc-8def-0123456789ab",
+  "kind": "stage",
+  "stage": "implement",
+  "access_mode": "writer",
+  "mode_generation": 1,
+  "contract_rev": 1,
+  "check_policy_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "local_worktree_id": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+  "seed_payload": {}
+}

@@ -2,12 +2,10 @@ package control
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
-	"strconv"
 )
 
 // WorktreeAck is Control's authoritative worktree registration or claim state.
@@ -17,10 +15,10 @@ type WorktreeAck struct {
 	WorktreeID      string  `json:"worktree_id,omitempty"`
 	LocalWorktreeID string  `json:"local_worktree_id"`
 	OwnerRunID      *string `json:"owner_run_id"`
-	OwnerSessionID  *string `json:"owner_session_id"`
-	State           string  `json:"state"`
-	LockVersion     int64   `json:"lock_version"`
-	Outcome         string  `json:"outcome"`
+
+	State       string `json:"state"`
+	LockVersion int64  `json:"lock_version"`
+	Outcome     string `json:"outcome"`
 }
 
 // BundleSummary identifies the selected harness bundle revision.
@@ -102,42 +100,6 @@ type MergeProposalAck struct {
 	UpdatedAt     string `json:"updated_at"`
 }
 
-// TeamCredential is one Control-decrypted provider credential for a live run.
-// It exists only in daemon memory and must never be persisted.
-type TeamCredential struct {
-	SchemaVersion string `json:"schema_version"`
-	Name          string `json:"name"`
-	ProviderKey   string `json:"provider_key"`
-	Value         string `json:"value"`
-}
-
-// RunFence is the live run identity a credential retrieval must prove.
-type RunFence struct {
-	RunID        string
-	ClaimID      string
-	Generation   int64
-	RuntimeEpoch int64
-}
-
-// FetchTeamCredential retrieves one team credential for a fenced live run.
-func (c *Client) FetchTeamCredential(ctx context.Context, instanceToken, instanceID, name string, fence RunFence) (*TeamCredential, error) {
-	query := url.Values{}
-	query.Set("run_id", fence.RunID)
-	query.Set("claim_id", fence.ClaimID)
-	query.Set("generation", strconv.FormatInt(fence.Generation, 10))
-	query.Set("runtime_epoch", strconv.FormatInt(fence.RuntimeEpoch, 10))
-	path := "/api/v2/instances/" + url.PathEscape(instanceID) + "/credentials/" + url.PathEscape(name) + "?" + query.Encode()
-
-	var credential TeamCredential
-	if err := c.doJSON(ctx, http.MethodGet, path, nil, "harness-team-credential", &credential, requestOptions{bearer: instanceToken}); err != nil {
-		return nil, err
-	}
-	if credential.Name != name {
-		return nil, fmt.Errorf("team credential name %q does not match requested %q", credential.Name, name)
-	}
-	return &credential, nil
-}
-
 // RegisterWorktree submits one physically identified worktree.
 func (c *Client) RegisterWorktree(ctx context.Context, instanceToken, instanceID, localWorktreeID string, body []byte) (*WorktreeAck, error) {
 	path := "/api/v2/instances/" + url.PathEscape(instanceID) + "/worktrees/" + url.PathEscape(localWorktreeID)
@@ -166,39 +128,27 @@ func (c *Client) Heartbeat(ctx context.Context, instanceToken, instanceID string
 	return &ack, nil
 }
 
-// ClaimWorktree acquires or retains the single writer claim for one run.
-func (c *Client) ClaimWorktree(ctx context.Context, instanceToken, instanceID string, body []byte) (*WorktreeAck, error) {
-	path := "/api/v2/instances/" + url.PathEscape(instanceID) + "/worktree-claims"
-
-	var ack WorktreeAck
-	if err := c.doJSON(ctx, http.MethodPost, path, body, "worktree-ack", &ack, requestOptions{bearer: instanceToken, requestSchema: "worktree-claim"}); err != nil {
-		return nil, err
-	}
-	if ack.State != "writer" {
-		return nil, fmt.Errorf("worktree claim ack state %q is not writer", ack.State)
-	}
-	var request struct {
-		OwnerSessionID string `json:"owner_session_id"`
-	}
-	if err := json.Unmarshal(body, &request); err != nil {
-		return nil, fmt.Errorf("decode claim request: %w", err)
-	}
-	if ack.OwnerSessionID == nil || *ack.OwnerSessionID != request.OwnerSessionID {
-		return nil, errors.New("worktree claim ack does not retain the requesting session")
-	}
-	return &ack, nil
+// ReleaseWorktree clears the writer claim with a same-owner StopProof.
+func (c *Client) ReleaseWorktree(ctx context.Context, instanceToken, instanceID, localWorktreeID string, body []byte) (*WorktreeAck, error) {
+	return c.stopWorktreeClaim(ctx, instanceToken, instanceID, localWorktreeID, "release", "worktree-release", body)
 }
 
-// ReleaseWorktree clears the writer claim with a same-owner stop proof.
-func (c *Client) ReleaseWorktree(ctx context.Context, instanceToken, instanceID string, body []byte) (*WorktreeAck, error) {
-	path := "/api/v2/instances/" + url.PathEscape(instanceID) + "/worktree-claims/release"
+// StopUnlaunchedWorktree clears a verified never-started writer claim.
+func (c *Client) StopUnlaunchedWorktree(ctx context.Context, instanceToken, instanceID, localWorktreeID string, body []byte) (*WorktreeAck, error) {
+	return c.stopWorktreeClaim(ctx, instanceToken, instanceID, localWorktreeID, "no-launch-stop", "no-launch-stop", body)
+}
 
+func (c *Client) stopWorktreeClaim(ctx context.Context, instanceToken, instanceID, localWorktreeID, action, schema string, body []byte) (*WorktreeAck, error) {
+	path := "/api/v2/instances/" + url.PathEscape(instanceID) + "/worktree-claims/" + action
 	var ack WorktreeAck
-	if err := c.doJSON(ctx, http.MethodPost, path, body, "worktree-ack", &ack, requestOptions{bearer: instanceToken, requestSchema: "worktree-release"}); err != nil {
+	if err := c.doJSON(ctx, http.MethodPost, path, body, "worktree-ack", &ack, requestOptions{bearer: instanceToken, requestSchema: schema, skipScrub: true}); err != nil {
 		return nil, err
 	}
-	if ack.State != "unclaimed" {
-		return nil, fmt.Errorf("worktree release ack state %q is not unclaimed", ack.State)
+	if err := validateWorktreeAck(&ack, instanceID, localWorktreeID); err != nil {
+		return nil, err
+	}
+	if ack.State != "unclaimed" || ack.OwnerRunID != nil || ack.Outcome != "released" {
+		return nil, fmt.Errorf("%s did not acknowledge release of local worktree %q", action, localWorktreeID)
 	}
 	return &ack, nil
 }
@@ -206,15 +156,6 @@ func (c *Client) ReleaseWorktree(ctx context.Context, instanceToken, instanceID 
 // FetchHarnessBundle returns the current Team Harness Bundle revision.
 func (c *Client) FetchHarnessBundle(ctx context.Context, instanceToken, instanceID string) (*HarnessBundleResponse, error) {
 	path := "/api/v2/instances/" + url.PathEscape(instanceID) + "/harness/bundle"
-	return c.fetchHarnessBundlePath(ctx, instanceToken, path)
-}
-
-// FetchHarnessBundleForRun returns the exact bundle revision bound to runID
-// (`runs.bundle_revision_id`) on Control.
-func (c *Client) FetchHarnessBundleForRun(ctx context.Context, instanceToken, instanceID, runID string) (*HarnessBundleResponse, error) {
-	query := url.Values{}
-	query.Set("run_id", runID)
-	path := "/api/v2/instances/" + url.PathEscape(instanceID) + "/harness/bundle?" + query.Encode()
 	return c.fetchHarnessBundlePath(ctx, instanceToken, path)
 }
 

@@ -2,8 +2,8 @@
   "admit-run": {
     "surface": "daemon",
     "operation": "Workrooms_admitNextRun",
-    "key": "no-durable-key",
-    "replay": "consumes-request"
+    "key": "claim_id",
+    "replay": "stored-admission"
   },
   "refuse-unbound-writer": {
     "surface": "control",
@@ -14,14 +14,14 @@
   "start-turn": {
     "surface": "daemon",
     "operation": "Runs_startTurn",
-    "key": "no-durable-key",
-    "replay": "reopens-after-publish"
+    "key": "run_id,turn_id",
+    "replay": "open-receipt-closed-refused"
   },
   "publish-reply": {
     "surface": "daemon",
     "operation": "Runs_publishRoomMessage",
-    "key": "no-durable-key",
-    "replay": "consumes-turn"
+    "key": "run_id,turn_id",
+    "replay": "stored-result"
   },
   "hold-draft": {
     "surface": "daemon",
@@ -48,40 +48,28 @@
     "replay": "command-receipt"
   },
   "renew-run": {
-    "surface": "planned",
-    "operation": "—",
+    "surface": "daemon",
+    "operation": "Runs_recordProgress",
     "key": "run_id,observed_room_seq",
     "replay": "unverified"
   },
   "end-interactive-and-switch-source": {
-    "surface": "planned",
+    "surface": "control",
     "operation": "—",
     "key": "run_id,transition_id",
-    "replay": "unverified"
+    "replay": "canonical-body"
   },
   "expire-run": {
-    "surface": "planned",
+    "surface": "control",
     "operation": "—",
     "key": "run_id",
-    "replay": "unverified"
+    "replay": "canonical-body"
   },
   "forfeit-instance": {
-    "surface": "planned",
+    "surface": "control",
     "operation": "—",
     "key": "instance_id,revoke_epoch",
-    "replay": "unverified"
-  },
-  "durable-start-publish-hold": {
-    "surface": "planned",
-    "operation": "—",
-    "key": "run_id,turn_id",
-    "replay": "unverified"
-  },
-  "replayable-admit": {
-    "surface": "planned",
-    "operation": "—",
-    "key": "claim_id",
-    "replay": "unverified"
+    "replay": "ledger-receipt"
   },
   "enqueue-or-steer": {
     "surface": "control",
@@ -132,10 +120,10 @@
     "replay": "socket-watermark"
   },
   "settle-execution-request": {
-    "surface": "planned",
+    "surface": "control",
     "operation": "—",
     "key": "run_id",
-    "replay": "unverified"
+    "replay": "canonical-body"
   },
   "register-worktree": {
     "surface": "daemon",
@@ -144,16 +132,22 @@
     "replay": "stable-id"
   },
   "claim-worktree": {
-    "surface": "daemon",
-    "operation": "Instances_claimWorktree",
-    "key": "no-durable-key",
-    "replay": "current-owner-only"
+    "surface": "retired",
+    "operation": "—",
+    "key": "—",
+    "replay": "—"
   },
   "release-worktree": {
     "surface": "daemon",
     "operation": "Instances_releaseWorktree",
-    "key": "run_id,launch_id",
+    "key": "run_id,claim_id",
     "replay": "canonical-stop"
+  },
+  "no-launch-stop": {
+    "surface": "daemon",
+    "operation": "Instances_noLaunchStop",
+    "key": "run_id,claim_id",
+    "replay": "canonical-body"
   },
   "record-switch-stop": {
     "surface": "daemon",
@@ -170,7 +164,7 @@
   "local-release-ack": {
     "surface": "local",
     "operation": "—",
-    "key": "worktree_id,owner_run_id,launch_id,receipt_id",
+    "key": "worktree_id,owner_run_id,claim_id",
     "replay": "matching-ack"
   },
   "bind-fixture": {
@@ -180,7 +174,7 @@
     "replay": "—"
   },
   "legacy-claim-cli": {
-    "surface": "operator",
+    "surface": "retired",
     "operation": "—",
     "key": "—",
     "replay": "—"
@@ -191,29 +185,11 @@
     "key": "task_id,expected_driver_revision",
     "replay": "matching-binding"
   },
-  "reserve-before-admit": {
-    "surface": "planned",
-    "operation": "—",
-    "key": "worktree_id,claim_id",
-    "replay": "unverified"
-  },
-  "wait-stopped-cutover": {
-    "surface": "planned",
-    "operation": "—",
-    "key": "run_id",
-    "replay": "unverified"
-  },
-  "no-launch-stop": {
-    "surface": "planned",
-    "operation": "—",
-    "key": "run_id",
-    "replay": "unverified"
-  },
   "reconcile-historical-stops": {
-    "surface": "planned",
+    "surface": "control",
     "operation": "—",
     "key": "run_id,launch_id,receipt_id,source",
-    "replay": "unverified"
+    "replay": "exact-evidence"
   },
   "initiate-switch": {
     "surface": "control",

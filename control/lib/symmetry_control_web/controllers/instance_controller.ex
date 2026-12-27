@@ -26,6 +26,8 @@ defmodule SymmetryControlWeb.InstanceController do
     case Accounts.revoke_instance(instance_id, conn.assigns.credential.user_id) do
       :ok -> send_resp(conn, :no_content, "")
       {:error, :not_found} -> WireErrors.error(conn, :instance_not_found)
+      {:error, :stale_revoke_epoch} -> WireErrors.error(conn, :instance_revoked)
+      {:error, reason} -> WireErrors.error(conn, reason)
     end
   end
 

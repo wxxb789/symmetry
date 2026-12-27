@@ -26,12 +26,10 @@ func runWorkroomSwitch(ctx context.Context, args []string, stdout io.Writer) err
 	switchID := flags.String("switch", "", "switch UUID")
 	worktreeID := flags.String("worktree", "", "Control worktree UUID")
 	workroomID := flags.String("workroom", "", "optional workroom UUID for room-tail fallback context")
-	worktreePath := flags.String("path", ".", "path inside the physical worktree")
+	worktreePath := flags.String("path", "", "optional path to verify against the registered physical worktree")
 	fromRunID := flags.String("from-run", "", "prior writer run UUID")
 	fromSession := flags.String("from-session", "", "prior harness session id")
 	claimID := flags.String("claim", "", "prior writer claim UUID (fence verification)")
-	generation := flags.Int64("generation", 0, "prior writer generation (fence verification)")
-	runtimeEpoch := flags.Int64("runtime-epoch", 0, "prior writer runtime epoch (fence verification)")
 	sourceProvider := flags.String("source-provider", "", "prior harness provider (codex|claude_code|pi|omp|opencode|dsh)")
 	sourceOffset := flags.Int64("source-offset", 0, "daemon-observed source offset")
 	targetKind := flags.String("target", "", "target agent harness kind")
@@ -52,11 +50,6 @@ func runWorkroomSwitch(ctx context.Context, args []string, stdout io.Writer) err
 	}
 	defer rt.close()
 
-	identity, err := worktreeid.Resolve(ctx, *worktreePath)
-	if err != nil {
-		return fmt.Errorf("resolve worktree identity for switch: %w", err)
-	}
-
 	// P1-09 & P2-05: Fetch the matching authoritative Control switch handoff BEFORE
 	// emitting stop proof or converting so fences, worktree identity, native source session,
 	// and source boundary come from Control + verified local stop receipt (never bare flags!).
@@ -67,8 +60,18 @@ func runWorkroomSwitch(ctx context.Context, args []string, stdout io.Writer) err
 	if handoff.WorktreeID != *worktreeID || handoff.FromRunID != *fromRunID || handoff.ToAgentProfile != *targetKind {
 		return fmt.Errorf("switch %s Control handoff mismatch (wt=%s run=%s target=%s)", *switchID, handoff.WorktreeID, handoff.FromRunID, handoff.ToAgentProfile)
 	}
-	if handoff.LocalWorktreeID != "" && handoff.LocalWorktreeID != identity.WorktreeID {
-		return fmt.Errorf("switch %s physical worktree %q != Control handoff local_worktree_id %q", *switchID, identity.WorktreeID, handoff.LocalWorktreeID)
+	identity, err := registeredWriterIdentity(ctx, rt, handoff.LocalWorktreeID)
+	if err != nil {
+		return fmt.Errorf("resolve registered switch worktree: %w", err)
+	}
+	if *worktreePath != "" {
+		selected, err := worktreeid.Resolve(ctx, *worktreePath)
+		if err != nil {
+			return err
+		}
+		if selected.WorktreeID != identity.WorktreeID {
+			return errors.New("switch --path does not identify the registered physical worktree")
+		}
 	}
 	effectiveWorkroomID := *workroomID
 	if effectiveWorkroomID == "" {
@@ -81,23 +84,10 @@ func runWorkroomSwitch(ctx context.Context, args []string, stdout io.Writer) err
 		}
 		expectedClaimID = v
 	}
-	expectedGeneration := *generation
-	if v, ok := handoff.FromFence["generation"].(float64); ok && int64(v) > 0 {
-		if expectedGeneration > 0 && expectedGeneration != int64(v) {
-			return fmt.Errorf("switch %s --generation %d != Control handoff generation %d", *switchID, expectedGeneration, int64(v))
-		}
-		expectedGeneration = int64(v)
+	if expectedClaimID == "" {
+		return errors.New("Control switch handoff is missing its source claim")
 	}
-	expectedEpoch := *runtimeEpoch
-	if v, ok := handoff.FromFence["runtime_epoch"].(float64); ok {
-		expectedEpoch = int64(v)
-	}
-	expectedLaunchID, _ := handoff.FromFence["launch_id"].(string)
-	expectedReceiptID, _ := handoff.FromFence["receipt_id"].(string)
 	nativeSourceSession := handoff.SourceSessionID
-	if nativeSourceSession == "" {
-		nativeSourceSession, _ = handoff.FromFence["owner_session_id"].(string)
-	}
 	if nativeSourceSession == "" {
 		nativeSourceSession = *fromSession
 	}
@@ -129,74 +119,18 @@ func runWorkroomSwitch(ctx context.Context, args []string, stdout io.Writer) err
 		defer stopRelay()
 	}
 
-	// P1-09 & P2-05: StopObserver validates the durable stop receipt against the full
-	// `(local_worktree_id, from_run_id, owner_session_id, claim_id, generation, runtime_epoch,
-	// launch_id, receipt_id)` fence from Control + local OS stop receipt, and forwards the
-	// complete StopProof (including `*int64` RuntimeEpoch so `0` is NEVER omitted!) to Control!
+	// Only a real OS stop for the Control-named Run and claim can seed a switch.
 	stopObserver := func(stopCtx context.Context) (agentswitch.ObservedStopInfo, error) {
 		release, err := rt.store.WorktreeReleaseFor(stopCtx, identity.WorktreeID, *fromRunID)
 		if err != nil {
 			return agentswitch.ObservedStopInfo{}, err
 		}
-		if release == nil || release.OSMechanism == "" || release.LaunchID == "" || release.ReceiptID == "" {
+		if release == nil || release.OSMechanism == "" || release.Pid <= 0 || release.ClaimID != expectedClaimID {
 			return agentswitch.ObservedStopInfo{}, agentswitch.ErrStopUnproven
 		}
-		// P1-01: If the prior writer's final GitStatus/Diff evidence capture was interrupted
-		// (`EvidencePending == true`), reconcile and capture both Git status/content digest
-		// AND Diff projection BEFORE submitting stop proof or completion!
-		if release.EvidencePending {
-			if release.WorktreePath == "" {
-				release.WorktreePath = identity.Toplevel
-			}
-			if release.TaskID == "" {
-				release.TaskID = handoff.TaskID
-			}
-			if _, recErr := reconcilePendingWorktreeEvidence(stopCtx, rt, release); recErr != nil {
-				return agentswitch.ObservedStopInfo{}, fmt.Errorf("%w: prior writer evidence capture pending: %v", agentswitch.ErrStopUnproven, recErr)
-			}
-		}
-		if release.ClaimID == "" || release.Generation <= 0 || release.OwnerSessionID == "" {
-			return agentswitch.ObservedStopInfo{}, fmt.Errorf("%w: durable stop receipt missing complete fence or owner_session_id", agentswitch.ErrStopUnproven)
-		}
-		if expectedLaunchID != "" && release.LaunchID != expectedLaunchID {
-			return agentswitch.ObservedStopInfo{}, fmt.Errorf("%w: release launch_id %q != Control fence %q", agentswitch.ErrStopUnproven, release.LaunchID, expectedLaunchID)
-		}
-		if expectedReceiptID != "" && release.ReceiptID != expectedReceiptID {
-			return agentswitch.ObservedStopInfo{}, fmt.Errorf("%w: release receipt_id %q != Control fence %q", agentswitch.ErrStopUnproven, release.ReceiptID, expectedReceiptID)
-		}
-		if expectedClaimID != "" && release.ClaimID != expectedClaimID {
-			return agentswitch.ObservedStopInfo{}, fmt.Errorf("%w: release claim_id %q != Control fence %q", agentswitch.ErrStopUnproven, release.ClaimID, expectedClaimID)
-		}
-		if expectedGeneration > 0 && release.Generation != expectedGeneration {
-			return agentswitch.ObservedStopInfo{}, fmt.Errorf("%w: release generation %d != Control fence %d", agentswitch.ErrStopUnproven, release.Generation, expectedGeneration)
-		}
-		if release.RuntimeEpoch != expectedEpoch {
-			return agentswitch.ObservedStopInfo{}, fmt.Errorf("%w: release runtime_epoch %d != Control fence %d", agentswitch.ErrStopUnproven, release.RuntimeEpoch, expectedEpoch)
-		}
-		// P1-09: ALWAYS compare the durable local release's OwnerSessionID against the
-		// authoritative source session (NEVER transplanting handoff fields into the observation!).
-		if nativeSourceSession != "" && release.OwnerSessionID != nativeSourceSession {
-			return agentswitch.ObservedStopInfo{}, fmt.Errorf("%w: release owner_session_id %q != authoritative source session %q", agentswitch.ErrStopUnproven, release.OwnerSessionID, nativeSourceSession)
-		}
-
-		epochVal := release.RuntimeEpoch
 		return agentswitch.ObservedStopInfo{
-			Proof: agentswitch.StopProof{
-				WaitStopped:    true,
-				OSMechanism:    release.OSMechanism,
-				LaunchID:       release.LaunchID,
-				ReceiptID:      release.ReceiptID,
-				OwnerSessionID: release.OwnerSessionID,
-				ClaimID:        release.ClaimID,
-				Generation:     release.Generation,
-				RuntimeEpoch:   &epochVal,
-			},
-			SourceSession:  release.OwnerSessionID,
-			SourceProvider: *sourceProvider,
-			SourceOffset:   nativeSourceOffset,
-			ClaimID:        release.ClaimID,
-			Generation:     release.Generation,
-			RuntimeEpoch:   release.RuntimeEpoch,
+			Proof: worktreeStopProof(release), SourceSession: nativeSourceSession,
+			SourceProvider: *sourceProvider, SourceOffset: nativeSourceOffset, ClaimID: release.ClaimID,
 		}, nil
 	}
 
@@ -271,10 +205,7 @@ func runWorkroomSwitch(ctx context.Context, args []string, stdout io.Writer) err
 		TargetKind:      *targetKind,
 		FromRunID:       *fromRunID,
 		FromSession:     nativeSourceSession,
-		LaunchID:        expectedLaunchID,
 		ClaimID:         expectedClaimID,
-		Generation:      expectedGeneration,
-		RuntimeEpoch:    expectedEpoch,
 		Source: agentswitch.Source{
 			Provider: *sourceProvider,
 			ID:       nativeSourceSession,
@@ -301,8 +232,6 @@ func runWorkroomSwitch(ctx context.Context, args []string, stdout io.Writer) err
 	rawStopPayload, err := json.Marshal(map[string]any{
 		"schema_version": "symmetry.v2.switch_receipt",
 		"switch_id":      *switchID,
-		"worktree_id":    *worktreeID,
-		"from_run_id":    *fromRunID,
 		"stop_proof":     result.StopProof,
 		"fidelity": map[string]any{
 			"converted": result.Fidelity.Converted,
@@ -319,7 +248,7 @@ func runWorkroomSwitch(ctx context.Context, args []string, stdout io.Writer) err
 	if execErr != nil {
 		outcome = "aborted"
 	}
-	rawCompletionBody, err := agentswitch.BuildCompletionBody(*switchID, *worktreeID, *fromRunID, result, outcome, execErr)
+	rawCompletionBody, err := agentswitch.BuildCompletionBody(*switchID, result, outcome, execErr)
 	if err != nil {
 		return err
 	}
@@ -356,23 +285,16 @@ func runWorkroomSwitch(ctx context.Context, args []string, stdout io.Writer) err
 	// actually launches and consumes the seed!
 	argv := flags.Args()
 	if len(argv) > 0 && effectiveWorkroomID != "" && ack.State == "completed" {
-		bLaunchID := newLaunchIncarnationID()
-		bReceiptID := newLaunchIncarnationID()
-		admitReq := control.AdmitRequest{
-			RequestID:          ack.WakeRequestID,
-			TargetAgentProfile: *targetKind,
-			LaunchID:           bLaunchID,
-			ReceiptID:          bReceiptID,
-		}
-		admitted, admitErr := rt.client.AdmitWorkroomRequest(ctx, rt.token, effectiveWorkroomID, admitReq)
+		admitted, releaseAdmission, admitErr := admitSwitchTargetWriter(ctx, rt, effectiveWorkroomID, ack.WakeRequestID, *targetKind, identity.WorktreeID)
 		if admitErr != nil {
 			return fmt.Errorf("admit replacement writer %s after switch: %w", *targetKind, admitErr)
 		}
+		defer releaseAdmission()
 		convertedHome := ""
 		if result.Fidelity.Converted && result.Fidelity.Installed {
 			convertedHome = filepath.Join(stagingRoot, *switchID)
 		}
-		turnOutcome, turnErr := executeAdmittedTurn(ctx, rt, admitted, identity.Toplevel, result.SeedPath, convertedHome, bLaunchID, argv, sink, liveClient, stdout)
+		turnOutcome, turnErr := executeAdmittedTurn(ctx, rt, admitted, identity.Toplevel, result.SeedPath, convertedHome, argv, sink, liveClient, stdout)
 		// P2-05: Only report `resumed: true` when B actually ran a real native converted
 		// session (NOT Constructed Context fallback, NOT on embedded process error!) with
 		// an adapter-observed native session ID matching the seeded target session, AND
@@ -420,6 +342,15 @@ func runWorkroomSwitch(ctx context.Context, args []string, stdout io.Writer) err
 	})
 }
 
+// admitSwitchTargetWriter is the switch-target writer entry point: it uses the
+// same journaled local reservation and UUIDv7 claim_id admission as interactive
+// and GDD writer entries.
+func admitSwitchTargetWriter(ctx context.Context, rt *daemonRuntime, workroomID, wakeRequestID, targetKind, localWorktreeID string) (*control.AdmittedRun, func(), error) {
+	return admitWorkroom(ctx, rt, workroomID, control.AdmitRequest{
+		RequestID: wakeRequestID, TargetAgentProfile: targetKind, LocalWorktreeID: localWorktreeID,
+	})
+}
+
 // acknowledgeSwitchStopProofRelease acknowledges the exact local `worktree_releases`
 // row (and clears only the matching `local_worktree_locks` row + stopped run-env dir)
 // ONLY AFTER Control durably accepted the matching switch stop-proof or completion.
@@ -433,31 +364,18 @@ func acknowledgeSwitchStopProofRelease(
 	fromRunID string,
 	proof agentswitch.StopProof,
 ) error {
-	if store == nil || localWorktreeID == "" || fromRunID == "" || proof.LaunchID == "" || proof.ReceiptID == "" ||
-		proof.OwnerSessionID == "" || proof.ClaimID == "" || proof.Generation <= 0 || proof.RuntimeEpoch == nil {
-		return nil
+	if localWorktreeID == "" || fromRunID == "" || !proof.WaitStopped || proof.RunId != fromRunID {
+		return state.ErrWorktreeReleaseNotProven
 	}
 	release, err := store.WorktreeReleaseFor(ctx, localWorktreeID, fromRunID)
 	if err != nil {
 		return err
 	}
-	if release == nil || release.LaunchID != proof.LaunchID || release.ReceiptID != proof.ReceiptID ||
-		release.OwnerSessionID != proof.OwnerSessionID || release.ClaimID != proof.ClaimID ||
-		release.Generation != proof.Generation || release.RuntimeEpoch != *proof.RuntimeEpoch {
-		return nil
+	if release == nil || release.ClaimID != proof.ClaimId || release.OSMechanism != proof.OsMechanism {
+		return state.ErrWorktreeReleaseNotProven
 	}
-	if enrollmentScope != "" {
-		if err := purgeStaleLaunchRunEnv(enrollmentScope, release.OwnerRunID, release.LaunchID); err != nil {
-			return fmt.Errorf("purge stopped launch run-env for run %s launch %s: %w", release.OwnerRunID, release.LaunchID, err)
-		}
-	}
-	if err := store.AcknowledgeWorktreeRelease(ctx, localWorktreeID, fromRunID, release.LaunchID, release.ReceiptID, utcNow()); err != nil {
-		if errors.Is(err, state.ErrWorktreeReleaseNotProven) {
-			return nil
-		}
-		return err
-	}
-	return nil
+	purgeErr := purgeStaleLaunchRunEnv(enrollmentScope, release.OwnerRunID, release.LaunchID)
+	return errors.Join(purgeErr, store.AcknowledgeWriterStop(ctx, *release))
 }
 
 // settleSwitchStopProofReleaseForRunner reconciles the matching local `worktree_releases`
@@ -469,10 +387,9 @@ func settleSwitchStopProofReleaseForRunner(rt *daemonRuntime) replay.ReceiptAcce
 			return nil
 		}
 		var envelope struct {
-			FromRunID string                `json:"from_run_id"`
 			StopProof agentswitch.StopProof `json:"stop_proof"`
 		}
-		if err := json.Unmarshal(body, &envelope); err != nil || envelope.FromRunID == "" {
+		if err := json.Unmarshal(body, &envelope); err != nil || envelope.StopProof.RunId == "" {
 			return nil
 		}
 		attempt, err := rt.store.SwitchSeedAttempt(ctx, switchID)
@@ -484,7 +401,7 @@ func settleSwitchStopProofReleaseForRunner(rt *daemonRuntime) replay.ReceiptAcce
 		if err := rt.store.VerifyAndBindEnrollmentScope(ctx, rt.enrollment.Scope()); err != nil {
 			return err
 		}
-		return acknowledgeSwitchStopProofRelease(ctx, rt.store, rt.enrollment.Scope(), attempt.LocalWorktreeID, envelope.FromRunID, envelope.StopProof)
+		return acknowledgeSwitchStopProofRelease(ctx, rt.store, rt.enrollment.Scope(), attempt.LocalWorktreeID, envelope.StopProof.RunId, envelope.StopProof)
 	}
 }
 

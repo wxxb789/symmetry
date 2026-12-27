@@ -89,8 +89,7 @@ model GddStageRequestView {
   @pattern("^([0-9a-f]{64}|)$")
   check_policy_sha256?: (string | null);
   bundle_revision_id?: (Uuid | null);
-  @maxLength(1024)
-  worktree_path?: (string | null);
+  local_worktree_id?: (Sha256Hex | null);
   seed_payload: Record<unknown>;
 }
 

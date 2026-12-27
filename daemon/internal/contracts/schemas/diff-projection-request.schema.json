@@ -6,16 +6,6 @@
     "claim_id": {
       "$ref": "uuid.schema.json"
     },
-    "generation": {
-      "type": "integer",
-      "minimum": 1,
-      "maximum": 9007199254740991
-    },
-    "runtime_epoch": {
-      "type": "integer",
-      "minimum": 0,
-      "maximum": 9007199254740991
-    },
     "run_id": {
       "$ref": "uuid.schema.json"
     },
@@ -23,24 +13,7 @@
       "$ref": "uuid.schema.json"
     },
     "local_worktree_id": {
-      "type": "string",
-      "minLength": 1,
-      "maxLength": 256
-    },
-    "physical_worktree_id": {
-      "type": "string",
-      "minLength": 1,
-      "maxLength": 256
-    },
-    "launch_id": {
-      "type": "string",
-      "minLength": 1,
-      "maxLength": 256
-    },
-    "receipt_id": {
-      "type": "string",
-      "minLength": 1,
-      "maxLength": 256
+      "$ref": "sha256-hex.schema.json"
     },
     "head": {
       "$ref": "loose-git-oid.schema.json"
@@ -68,12 +41,8 @@
   },
   "required": [
     "claim_id",
-    "generation",
-    "runtime_epoch",
     "run_id",
-    "local_worktree_id",
-    "launch_id",
-    "receipt_id"
+    "local_worktree_id"
   ],
   "additionalProperties": false
 }

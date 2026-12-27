@@ -597,9 +597,9 @@ func TestReleaseWriterPurgesStaleLaunchRunEnv(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("content-type", "application/json")
 		ack := worktreeAck()
-		ack["state"] = "unclaimed"
+		ack["state"], ack["outcome"] = "unclaimed", "released"
 		ack["owner_run_id"] = nil
-		ack["owner_session_id"] = nil
+
 		_ = json.NewEncoder(w).Encode(ack)
 	}))
 	defer server.Close()
@@ -634,7 +634,7 @@ func TestReleaseWriterPurgesStaleLaunchRunEnv(t *testing.T) {
 		t.Fatalf("record stop receipt: %v", err)
 	}
 
-	if _, err := releaseWriter(ctx, rt, testWorktreeID, testRunID, "session-1"); err != nil {
+	if _, err := releaseWriter(ctx, rt, testWorktreeID, testRunID, testInstanceID); err != nil {
 		t.Fatalf("releaseWriter: %v", err)
 	}
 	if _, err := os.Stat(filepath.Dir(staleDir)); !os.IsNotExist(err) {
@@ -660,9 +660,9 @@ func TestReleasePurgesLocalRunEnvEvenWhenControlFailsAndHeartbeatReplays(t *test
 				return
 			}
 			ack := worktreeAck()
-			ack["state"] = "unclaimed"
+			ack["state"], ack["outcome"] = "unclaimed", "released"
 			ack["owner_run_id"] = nil
-			ack["owner_session_id"] = nil
+
 			_ = json.NewEncoder(w).Encode(ack)
 		case strings.HasSuffix(r.URL.Path, "/heartbeat"):
 			_ = json.NewEncoder(w).Encode(map[string]any{
@@ -710,7 +710,7 @@ func TestReleasePurgesLocalRunEnvEvenWhenControlFailsAndHeartbeatReplays(t *test
 
 	// 1. Control returns 500: releaseWriter MUST return an error AND still purge
 	// the local run-env directory immediately based on the matching stop proof.
-	if _, err := releaseWriter(ctx, rt, testWorktreeID, testRunID, "session-1"); err == nil {
+	if _, err := releaseWriter(ctx, rt, testWorktreeID, testRunID, testInstanceID); err == nil {
 		t.Fatal("releaseWriter unexpectedly succeeded on HTTP 500")
 	}
 	if _, err := os.Stat(filepath.Dir(staleDir)); !os.IsNotExist(err) {

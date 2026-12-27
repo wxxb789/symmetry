@@ -102,7 +102,7 @@ type PendingGddStageRequest struct {
 	ContractRev        int            `json:"contract_rev"`
 	CheckPolicySHA256  string         `json:"check_policy_sha256"`
 	BundleRevisionID   *string        `json:"bundle_revision_id,omitempty"`
-	WorktreePath       *string        `json:"worktree_path,omitempty"`
+	LocalWorktreeID    *string        `json:"local_worktree_id,omitempty"`
 	SeedPayload        map[string]any `json:"seed_payload,omitempty"`
 }
 
@@ -135,11 +135,10 @@ func (c *Client) ListPendingGddStageRequests(ctx context.Context, instanceToken 
 }
 
 // FreezeGddRunSubject binds the frozen checkpoint OID onto an active implement/simplify run.
-func (c *Client) FreezeGddRunSubject(ctx context.Context, instanceToken, runID, claimID string, generation, runtimeEpoch int64, subjectOID string) error {
+func (c *Client) FreezeGddRunSubject(ctx context.Context, instanceToken, runID, claimID string, subjectOID string) error {
 	body, err := json.Marshal(map[string]any{
-		"claim_id":           claimID,
-		"generation":         generation,
-		"runtime_epoch":      runtimeEpoch,
+		"claim_id": claimID,
+
 		"subject_commit_oid": subjectOID,
 	})
 	if err != nil {
@@ -227,13 +226,11 @@ func (c *Client) ListPendingGddIntents(ctx context.Context, instanceToken string
 
 // AdmitGddIntent atomically admits one GDD stage intent for runID.
 // Destination is frozen immutably on CreateGddIntent and never overwritten on Admit (P1-05).
-func (c *Client) AdmitGddIntent(ctx context.Context, instanceToken, intentID, runID, claimID string, generation, runtimeEpoch int64) (*GddIntentProjection, error) {
+func (c *Client) AdmitGddIntent(ctx context.Context, instanceToken, intentID, runID, claimID string) (*GddIntentProjection, error) {
 	payload := map[string]any{
 		"schema_version": "symmetry.v2.gdd_intent_admit",
 		"run_id":         runID,
 		"claim_id":       claimID,
-		"generation":     generation,
-		"runtime_epoch":  runtimeEpoch,
 	}
 	body, err := json.Marshal(payload)
 	if err != nil {

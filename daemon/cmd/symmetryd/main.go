@@ -451,9 +451,6 @@ Usage:
   symmetryd probe [--timeout 5s]
   symmetryd worktree status --path DIR
   symmetryd worktree register --path DIR
-  symmetryd claim --path DIR --run ID --session ID
-  symmetryd launch --path DIR --run ID --session ID --credential team|local [--credential-name NAME] [--claim ID --generation N --runtime-epoch N] -- COMMAND
-  symmetryd release --path DIR --run ID --session ID
   symmetryd harness sync
   symmetryd harness status
   symmetryd harness apply-merge --proposal ID

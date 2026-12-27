@@ -191,7 +191,7 @@ const fixtureFiles = (name: string, bucket: "valid" | "invalid"): string[] => {
 };
 
 test("protocol manifest is closed and fully populated", () => {
-  if (manifest.protocol_version !== "2.1.0") throw new Error(`protocol_version ${manifest.protocol_version}`);
+  if (manifest.protocol_version !== "2.2.0") throw new Error(`protocol_version ${manifest.protocol_version}`);
   if (manifest.http.length === 0) throw new Error("manifest has no HTTP operations");
   const seen = new Set<string>();
   for (const operation of manifest.http) {
@@ -448,10 +448,10 @@ test("every workroom live frame has one unique shape model", () => {
   }
 });
 
-test("RunFence carries exactly the six fence fields and tuple order", () => {
+test("RunFence carries exactly the four fence fields and tuple order", () => {
   const fence = schemas.get("run-fence");
   if (!isRecord(fence) || !isRecord(fence["properties"])) throw new Error("run-fence schema missing");
-  const fields = ["run_id", "generation", "claim_id", "runtime_epoch", "lease_token", "instance_id"].sort();
+  const fields = ["run_id", "claim_id", "lease_token", "instance_id"].sort();
   if (JSON.stringify(Object.keys(fence["properties"]).sort()) !== JSON.stringify(fields)) {
     throw new Error(`run-fence fields mismatch: ${JSON.stringify(Object.keys(fence["properties"]))}`);
   }
@@ -467,9 +467,68 @@ test("RunFence carries exactly the six fence fields and tuple order", () => {
     if (entry["type"] === "string") return entry["format"] === "uuid" || (typeof entry["pattern"] === "string" && entry["pattern"].includes("[0-9a-f]{8}-[0-9a-f]{4}")) ? "uuid" : "string";
     return "?";
   });
-  if (JSON.stringify(kinds) !== JSON.stringify(["uuid", "integer", "uuid", "integer", "string", "uuid"])) {
+  if (JSON.stringify(kinds) !== JSON.stringify(["uuid", "uuid", "string", "uuid"])) {
     throw new Error(`run-fence tuple order mismatch: ${JSON.stringify(kinds)}`);
   }
+});
+
+test("one StopProof model with exact four-field shape is the only proof shape", () => {
+  const specRoot = path.join(ROOT_DIR, "contracts", "spec");
+  const declarations: string[] = [];
+  const walk = (directory: string): void => {
+    for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
+      const full = path.join(directory, entry.name);
+      if (entry.isDirectory()) walk(full);
+      else if (entry.name.endsWith(".tsp")) {
+        const source = fs.readFileSync(full, "utf8");
+        for (const match of source.matchAll(/^\s*model\s+([A-Za-z0-9_]*StopProof)\b/gm)) {
+          declarations.push(`${path.relative(ROOT_DIR, full)}:${match[1]}`);
+        }
+      }
+    }
+  };
+  walk(specRoot);
+  const normalized = declarations.map((entry) => entry.replaceAll("\\", "/"));
+  if (JSON.stringify(normalized) !== JSON.stringify(["contracts/spec/primitives.tsp:StopProof"])) {
+    throw new Error(`expected one StopProof declaration, found ${JSON.stringify(normalized)}`);
+  }
+  const proof = schemas.get("stop-proof");
+  if (!isRecord(proof) || !isRecord(proof["properties"])) throw new Error("stop-proof schema missing");
+  const fields = ["run_id", "claim_id", "os_mechanism", "wait_stopped"].sort();
+  if (JSON.stringify(Object.keys(proof["properties"]).sort()) !== JSON.stringify(fields)) {
+    throw new Error(`stop-proof fields mismatch: ${JSON.stringify(Object.keys(proof["properties"]))}`);
+  }
+  const required = Array.isArray(proof["required"]) ? [...proof["required"]].sort() : [];
+  if (JSON.stringify(required) !== JSON.stringify(fields)) throw new Error("stop-proof required fields mismatch");
+  if (proof["additionalProperties"] !== false) throw new Error("stop-proof must be closed");
+  const waitStopped = (proof["properties"] as JsonRecord)["wait_stopped"];
+  if (!isRecord(waitStopped) || waitStopped["const"] !== true) throw new Error("stop-proof wait_stopped must be literal true");
+});
+
+test("retired incarnation fields are absent from proofs and mutating schemas", () => {
+  const retired: Record<string, true> = { launch_id: true, receipt_id: true, runtime_epoch: true, owner_session_id: true };
+  const schemaRoot = path.join(GENERATED_DIR, "schemas");
+  const forbidden: string[] = [];
+  const visit = (node: unknown, schemaName: string, trail: string): void => {
+    if (Array.isArray(node)) {
+      node.forEach((entry, index) => visit(entry, schemaName, `${trail}/${String(index)}`));
+      return;
+    }
+    if (!isRecord(node)) return;
+    if (isRecord(node["properties"])) {
+      for (const property of Object.keys(node["properties"])) {
+        if (Object.hasOwn(retired, property)) forbidden.push(`${schemaName}:${trail}.${property}`);
+        if (property === "generation" && schemaName !== "cutover-active-run-residual") {
+          forbidden.push(`${schemaName}:${trail}.generation`);
+        }
+      }
+    }
+    for (const [key, value] of Object.entries(node)) visit(value, schemaName, `${trail}/${key}`);
+  };
+  for (const file of fs.readdirSync(schemaRoot).filter((entry) => entry.endsWith(".schema.json"))) {
+    visit(readJson(path.join(schemaRoot, file)), file.slice(0, -".schema.json".length), "");
+  }
+  if (forbidden.length > 0) throw new Error(`retired wire fields remain: ${JSON.stringify(forbidden)}`);
 });
 
 test("steer outcome vocabulary is closed and RunCommandAck carries no steer settlement", () => {
@@ -529,8 +588,8 @@ test("protocol version constants agree across manifest, errors, Go and TypeScrip
   const spec = fs.readFileSync(path.join(ROOT_DIR, "contracts", "spec", "main.tsp"), "utf8");
   const specVersion = /@TypeSpec\.OpenAPI\.info\(#\{\s*title: "Symmetry v2 Protocol",\s*version: "([^"]+)"\s*\}\)/.exec(spec)?.[1] ?? "";
   const versions = [manifest.protocol_version, errors.protocol_version, tsVersion, goVersion, openapiVersion, specVersion];
-  if (versions.some((value) => value !== "2.1.0")) throw new Error(`protocol versions disagree: ${JSON.stringify(versions)}`);
-  if (compareSemver(manifest.protocol_version, "2.0.0") <= 0) throw new Error("protocol_version was not bumped above 2.0.0");
+  if (versions.some((value) => value !== "2.2.0")) throw new Error(`protocol versions disagree: ${JSON.stringify(versions)}`);
+  if (compareSemver(manifest.protocol_version, "2.1.0") <= 0) throw new Error("protocol_version was not bumped above 2.1.0");
 });
 
 const compareSemver = (left: string, right: string): number => {

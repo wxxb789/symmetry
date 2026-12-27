@@ -66,8 +66,6 @@ type SteerSettlement struct {
 	TurnID         string
 	CoveredRoomSeq int64
 	ClaimID        string
-	Generation     int64
-	RuntimeEpoch   int64
 }
 
 // SteerSettleFunc settles one steer outcome over Control's HTTP steer endpoints.
@@ -90,13 +88,13 @@ type Store interface {
 // FencedCommandStore is an optional extension implemented by *state.Store that persists the
 // authoritative RunFence atomically at command admission time before any side effect runs.
 type FencedCommandStore interface {
-	AdmitCommandReceiptWithFence(ctx context.Context, runID string, commandSeq int64, commandID, claimID string, generation, runtimeEpoch int64) (won bool, existingState string, err error)
+	AdmitCommandReceiptWithFence(ctx context.Context, runID string, commandSeq int64, commandID, claimID string) (won bool, existingState string, err error)
 }
 
 // FencedCommandReceiptReader is an optional extension implemented by *state.Store that
 // reads the exact fence persisted for one command receipt row.
 type FencedCommandReceiptReader interface {
-	CommandReceiptFenceFor(ctx context.Context, runID string, commandSeq int64, commandID string) (claimID string, generation, runtimeEpoch int64, ok bool)
+	CommandReceiptFenceFor(ctx context.Context, runID string, commandSeq int64, commandID string) (claimID string, ok bool)
 }
 
 // commandExecGuard serializes one command attempt across every relay in this
@@ -112,7 +110,7 @@ type Relay struct {
 	onCommand      CommandHandler
 	onCommandTurn  CommandResultHandler
 	ownsRun        CommandOwnershipChecker
-	runFence       func(runID string) (claimID string, generation int64, runtimeEpoch int64, ok bool)
+	runFence       func(runID string) (claimID string, ok bool)
 	ackCommand     CommandAcknowledger
 	ackOutcome     OutcomeCommandAcknowledger
 	settleSteer    SteerSettleFunc
@@ -155,7 +153,7 @@ func (r *Relay) SetCommandOwnershipChecker(fn CommandOwnershipChecker) {
 }
 
 // SetRunFenceLookup provides the owning run's fence so Relay persists it atomically with command admission.
-func (r *Relay) SetRunFenceLookup(fn func(runID string) (claimID string, generation int64, runtimeEpoch int64, ok bool)) {
+func (r *Relay) SetRunFenceLookup(fn func(runID string) (claimID string, ok bool)) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.runFence = fn
@@ -557,24 +555,24 @@ func (r *Relay) sendSteerSettlement(ctx context.Context, command Command, receip
 }
 
 func (r *Relay) admitCommandReceipt(ctx context.Context, command Command) (bool, string, error) {
-	claimID, generation, runtimeEpoch, hasFence := r.commandFence(ctx, command)
+	claimID, hasFence := r.commandFence(ctx, command)
 	if fencedStore, ok := r.store.(FencedCommandStore); ok && hasFence && claimID != "" {
-		return fencedStore.AdmitCommandReceiptWithFence(ctx, command.RunID, command.CommandSeq, command.ID, claimID, generation, runtimeEpoch)
+		return fencedStore.AdmitCommandReceiptWithFence(ctx, command.RunID, command.CommandSeq, command.ID, claimID)
 	}
 	return r.store.AdmitCommandReceipt(ctx, command.RunID, command.CommandSeq, command.ID)
 }
 
-func (r *Relay) commandFence(ctx context.Context, command Command) (string, int64, int64, bool) {
+func (r *Relay) commandFence(ctx context.Context, command Command) (string, bool) {
 	if reader, ok := r.store.(FencedCommandReceiptReader); ok {
-		if claimID, generation, runtimeEpoch, ok := reader.CommandReceiptFenceFor(ctx, command.RunID, command.CommandSeq, command.ID); ok && claimID != "" {
-			return claimID, generation, runtimeEpoch, true
+		if claimID, ok := reader.CommandReceiptFenceFor(ctx, command.RunID, command.CommandSeq, command.ID); ok && claimID != "" {
+			return claimID, true
 		}
 	}
 	r.mu.Lock()
 	lookup := r.runFence
 	r.mu.Unlock()
 	if lookup == nil {
-		return "", 0, 0, false
+		return "", false
 	}
 	return lookup(command.RunID)
 }
@@ -628,7 +626,7 @@ func (r *Relay) settleSteerCommand(ctx context.Context, command Command, outcome
 	if turnID == "" {
 		return fmt.Errorf("steer command %s settlement requires turn_id", command.ID)
 	}
-	claimID, generation, runtimeEpoch, ok := r.commandFence(ctx, command)
+	claimID, ok := r.commandFence(ctx, command)
 	if !ok || claimID == "" {
 		return fmt.Errorf("steer command %s settlement requires run fence", command.ID)
 	}
@@ -645,8 +643,6 @@ func (r *Relay) settleSteerCommand(ctx context.Context, command Command, outcome
 		TurnID:         turnID,
 		CoveredRoomSeq: covered,
 		ClaimID:        claimID,
-		Generation:     generation,
-		RuntimeEpoch:   runtimeEpoch,
 	})
 }
 

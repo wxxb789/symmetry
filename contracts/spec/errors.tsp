@@ -13,6 +13,7 @@ enum ErrorCode {
   approval_not_found: "approval_not_found",
   batch_id_conflict: "batch_id_conflict",
   binding_exists: "binding_exists",
+  binding_mismatch: "binding_mismatch",
   binding_required: "binding_required",
   command_not_found: "command_not_found",
   conflicting_disposition: "conflicting_disposition",
@@ -136,6 +137,7 @@ enum ErrorCode {
   tuple_mismatch: "tuple_mismatch",
   turn_already_active: "turn_already_active",
   turn_already_dispatched: "turn_already_dispatched",
+  turn_closed: "turn_closed",
   turn_mismatch: "turn_mismatch",
   turn_not_active: "turn_not_active",
   unauthorized: "unauthorized",
@@ -259,6 +261,7 @@ model ErrorCatalog {
   approval_not_found: "never";
   batch_id_conflict: "never";
   binding_exists: "after_refresh";
+  binding_mismatch: "never";
   binding_required: "never";
   command_not_found: "never";
   conflicting_disposition: "reconcile";
@@ -383,6 +386,7 @@ model ErrorCatalog {
   tuple_mismatch: "never";
   turn_already_active: "never";
   turn_already_dispatched: "never";
+  turn_closed: "never";
   turn_mismatch: "never";
   turn_not_active: "never";
   unauthorized: "never";

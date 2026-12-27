@@ -723,7 +723,10 @@ func runWriterStageTree(ctx context.Context, stage, workDir string, writerCmd []
 	if sink != nil {
 		sink.UnregisterSessionControl(runID)
 	}
-	mechanism := outcome.Proof.OSMechanism
+	var mechanism string
+	if outcome.Proof.Proven {
+		mechanism = outcome.Proof.OSMechanism
+	}
 	pid := outcome.Proof.Pid
 	if pid == 0 {
 		pid = outcome.Pid

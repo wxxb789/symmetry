@@ -31,10 +31,8 @@ func gddSettlementKey(actionKey string) string {
 }
 
 type deferredGddRunSettlement struct {
-	RunID        string `json:"run_id"`
-	ClaimID      string `json:"claim_id"`
-	Generation   int64  `json:"generation"`
-	RuntimeEpoch int64  `json:"runtime_epoch"`
+	RunID   string `json:"run_id"`
+	ClaimID string `json:"claim_id"`
 }
 
 // deferGddStageSettlement durably records the run-to-effect settlement binding under the
@@ -45,10 +43,8 @@ func deferGddStageSettlement(ctx context.Context, rt *daemonRuntime, actionKey s
 		return errors.New("gdd: cannot defer run settlement without store, admitted run, and action key")
 	}
 	meta, err := json.Marshal(deferredGddRunSettlement{
-		RunID:        admitted.RunID,
-		ClaimID:      admitted.ClaimID,
-		Generation:   admitted.Generation,
-		RuntimeEpoch: admitted.RuntimeEpoch,
+		RunID:   admitted.RunID,
+		ClaimID: admitted.ClaimID,
 	})
 	if err != nil {
 		return err
@@ -94,12 +90,12 @@ func buildGddTerminalPayload(
 ) ([]byte, error) {
 	termRaw, err := json.Marshal(gddTerminalBody{
 		SchemaVersion: "symmetry.v2.terminal_transition",
-		Generation:    admitted.Generation,
-		ClaimID:       admitted.ClaimID,
-		TransitionID:  transitionID,
-		State:         termState,
-		RuntimeEpoch:  admitted.RuntimeEpoch,
-		Outcome:       gddTerminalOutcome{ExitCode: exitCode},
+
+		ClaimID:      admitted.ClaimID,
+		TransitionID: transitionID,
+		State:        termState,
+
+		Outcome: gddTerminalOutcome{ExitCode: exitCode},
 	})
 	if err != nil {
 		return nil, err
@@ -140,10 +136,8 @@ func prepareDeferredGddRunTerminal(
 		termState, exitCode = "succeeded", 0
 	}
 	admitted := &control.AdmittedRun{
-		RunID:        parsed.RunID,
-		ClaimID:      parsed.ClaimID,
-		Generation:   parsed.Generation,
-		RuntimeEpoch: parsed.RuntimeEpoch,
+		RunID:   parsed.RunID,
+		ClaimID: parsed.ClaimID,
 	}
 	transitionID = gddDeferredTerminalID(actionKey, parsed.RunID, termState)
 	payload, err = buildGddTerminalPayload(rt, admitted, transitionID, termState, exitCode)
@@ -202,7 +196,7 @@ func admitGddIntentWithReconcile(
 	admittedRun *control.AdmittedRun,
 	binding gddStageBinding,
 ) (*control.GddIntentProjection, error) {
-	admitted, err := rt.client.AdmitGddIntent(ctx, rt.token, intent.ID, admittedRun.RunID, admittedRun.ClaimID, admittedRun.Generation, admittedRun.RuntimeEpoch)
+	admitted, err := rt.client.AdmitGddIntent(ctx, rt.token, intent.ID, admittedRun.RunID, admittedRun.ClaimID)
 	if err == nil {
 		return admitted, nil
 	}
@@ -210,7 +204,7 @@ func admitGddIntentWithReconcile(
 		return nil, err
 	}
 	// Ambiguous/lost HTTP response: retry admission idempotently on the SAME owning run.
-	if retryAdmitted, retryErr := rt.client.AdmitGddIntent(ctx, rt.token, intent.ID, admittedRun.RunID, admittedRun.ClaimID, admittedRun.Generation, admittedRun.RuntimeEpoch); retryErr == nil {
+	if retryAdmitted, retryErr := rt.client.AdmitGddIntent(ctx, rt.token, intent.ID, admittedRun.RunID, admittedRun.ClaimID); retryErr == nil {
 		return retryAdmitted, nil
 	} else {
 		err = retryErr
@@ -413,7 +407,9 @@ func finalizeDeferredEffectOutboxItem(
 		return markErr
 	}
 	if _, submitErr := rt.client.SubmitTerminal(ctx, rt.token, meta.RunID, transitionID, payload); submitErr != nil {
-		return fmt.Errorf("settle gdd run %s (journaled for replay): %w", meta.RunID, submitErr)
+		if !replay.IsTerminalAlreadySettled(submitErr) {
+			return fmt.Errorf("settle gdd run %s (journaled for replay): %w", meta.RunID, submitErr)
+		}
 	}
 	_ = rt.store.AckOutbox(ctx, termOutboxID)
 	return nil
@@ -451,6 +447,14 @@ func replayPendingGddTerminalOutbox(ctx context.Context, rt *daemonRuntime, limi
 			receipt, err := rt.client.SubmitTerminal(ctx, rt.token, runID, transitionID, item.Payload)
 			if err != nil {
 				_ = rt.store.RecordDeliveryAttempt(ctx, item.ID)
+				if replay.IsTerminalAlreadySettled(err) {
+					if ackErr := rt.store.AckOutbox(ctx, item.ID); ackErr != nil {
+						errs = append(errs, fmt.Errorf("ack terminal %s: %w", item.ID, ackErr))
+						continue
+					}
+					drained++
+					continue
+				}
 				errs = append(errs, fmt.Errorf("replay terminal %s: %w", item.ID, err))
 				continue
 			}

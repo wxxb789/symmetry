@@ -26,6 +26,17 @@ type ProtocolError struct {
 // APIError is retained as the established name for a control-wire response failure.
 type APIError = ProtocolError
 
+type requestValidationError struct{ error }
+
+func (e requestValidationError) Unwrap() error { return e.error }
+
+// IsRequestValidationFailure identifies a local schema refusal before sending
+// any bytes, not an ambiguous response that failed receipt validation.
+func IsRequestValidationFailure(err error) bool {
+	var invalid requestValidationError
+	return errors.As(err, &invalid)
+}
+
 func (e *ProtocolError) Error() string {
 	if e == nil {
 		return ""

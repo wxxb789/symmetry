@@ -51,6 +51,20 @@ type TerminalReceipt struct {
 	Outcome      string `json:"outcome"`
 }
 
+// RunProgressRequest renews the current lease for a live, non-ended Run.
+type RunProgressRequest struct {
+	ClaimID string `json:"claim_id"`
+
+	ObservedRoomSeq int64 `json:"observed_room_seq"`
+}
+
+// RunProgressReceipt is Control's lease renewal receipt for a Run.
+type RunProgressReceipt struct {
+	RunID           string `json:"run_id"`
+	ObservedRoomSeq int64  `json:"observed_room_seq"`
+	LeaseExpiresAt  string `json:"lease_expires_at"`
+}
+
 // ReceiptAck is Control's authoritative acknowledgement for stop-proof or external-effect receipts.
 type ReceiptAck struct {
 	Kind     string `json:"kind"`
@@ -69,38 +83,37 @@ type SwitchCompletionAck struct {
 
 // AdmitRequest filters optional workroom request admission.
 type AdmitRequest struct {
+	ClaimID            string `json:"claim_id"`
+	LocalWorktreeID    string `json:"local_worktree_id,omitempty"`
 	RequestID          string `json:"request_id,omitempty"`
 	TargetAgentProfile string `json:"target_agent_profile,omitempty"`
-	LaunchID           string `json:"launch_id,omitempty"`
-	ReceiptID          string `json:"receipt_id,omitempty"`
 }
 
 // AdmittedRun is Control's fenced admission receipt for one queued execution_request.
 type AdmittedRun struct {
-	RunID              string         `json:"run_id"`
-	ExecutionRequestID string         `json:"execution_request_id"`
-	WorkroomID         string         `json:"workroom_id"`
-	TaskID             string         `json:"task_id,omitempty"`
-	WorktreeID         string         `json:"worktree_id,omitempty"`
-	LocalWorktreeID    string         `json:"local_worktree_id,omitempty"`
-	TargetAgentProfile string         `json:"target_agent_profile"`
-	AccessMode         string         `json:"access_mode"`
-	Kind               string         `json:"kind"`
-	Generation         int64          `json:"generation"`
-	ClaimID            string         `json:"claim_id"`
-	RuntimeEpoch       int64          `json:"runtime_epoch"`
-	RunToken           string         `json:"run_token"`
-	LeaseExpiresAt     string         `json:"lease_expires_at"`
-	SeedRoomSeq        int64          `json:"seed_room_seq"`
-	SeedSHA256         string         `json:"seed_sha256,omitempty"`
-	OwnerSessionID     string         `json:"owner_session_id,omitempty"`
-	LaunchID           string         `json:"launch_id,omitempty"`
-	ReceiptID          string         `json:"receipt_id,omitempty"`
-	RedactionVersion   int64          `json:"redaction_version"`
-	ObservedRoomSeq    int64          `json:"observed_room_seq"`
-	EpochID            int64          `json:"epoch_id"`
-	SeedPayload        map[string]any `json:"seed_payload,omitempty"`
-	CanonicalSeedJSON  string         `json:"canonical_seed_json,omitempty"`
+	RunID              string `json:"run_id"`
+	ExecutionRequestID string `json:"execution_request_id"`
+	WorkroomID         string `json:"workroom_id"`
+	TaskID             string `json:"task_id,omitempty"`
+	WorktreeID         string `json:"worktree_id,omitempty"`
+	LocalWorktreeID    string `json:"local_worktree_id,omitempty"`
+	TargetAgentProfile string `json:"target_agent_profile"`
+	AccessMode         string `json:"access_mode"`
+	Kind               string `json:"kind"`
+	Stage              string `json:"stage,omitempty"`
+
+	ClaimID string `json:"claim_id"`
+
+	RunToken       string `json:"run_token"`
+	LeaseExpiresAt string `json:"lease_expires_at"`
+	SeedRoomSeq    int64  `json:"seed_room_seq"`
+	SeedSHA256     string `json:"seed_sha256,omitempty"`
+
+	RedactionVersion  int64          `json:"redaction_version"`
+	ObservedRoomSeq   int64          `json:"observed_room_seq"`
+	EpochID           int64          `json:"epoch_id"`
+	SeedPayload       map[string]any `json:"seed_payload"`
+	CanonicalSeedJSON string         `json:"canonical_seed_json,omitempty"`
 }
 
 // ApprovalPayload is the bounded, closed projection of a native approval prompt.
@@ -113,13 +126,12 @@ type ApprovalPayload struct {
 
 // ApprovalRequestBody creates a pending tool approval prompt on Control bound to `(run_id, turn_id)` (P1-08).
 type ApprovalRequestBody struct {
-	ClaimID      string          `json:"claim_id"`
-	Generation   int64           `json:"generation"`
-	RuntimeEpoch int64           `json:"runtime_epoch"`
-	WorkroomID   string          `json:"workroom_id"`
-	TurnID       string          `json:"turn_id"`
-	ApprovalID   string          `json:"approval_id,omitempty"`
-	Payload      ApprovalPayload `json:"payload"`
+	ClaimID string `json:"claim_id"`
+
+	WorkroomID string          `json:"workroom_id"`
+	TurnID     string          `json:"turn_id"`
+	ApprovalID string          `json:"approval_id,omitempty"`
+	Payload    ApprovalPayload `json:"payload"`
 }
 
 // ApprovalReceipt is Control's response when a native approval prompt is registered (P1-08).
@@ -137,9 +149,8 @@ type StartTurnRequest struct {
 	SteerMode        string `json:"steer_mode,omitempty"`
 	SeedRoomSeq      *int64 `json:"seed_room_seq,omitempty"`
 	RedactionVersion *int64 `json:"redaction_version,omitempty"`
-	RuntimeEpoch     int64  `json:"runtime_epoch"`
-	ClaimID          string `json:"claim_id"`
-	Generation       int64  `json:"generation"`
+
+	ClaimID string `json:"claim_id"`
 }
 
 // StartTurnReceipt is Control's response for `POST /api/v2/runs/:run_id/turns`,
@@ -160,13 +171,12 @@ type StartTurnReceipt struct {
 // MutatingTools uses `*[]string` with `omitempty` so `nil` (unknown) is omitted while `&[]string{}`
 // (measured zero mutations) serializes explicitly as `"mutating_tools": []`!
 type RoomMessageRequest struct {
-	WorkroomID             string    `json:"workroom_id"`
-	TurnID                 string    `json:"turn_id"`
-	Body                   string    `json:"body"`
-	SilenceIntent          bool      `json:"silence_intent,omitempty"`
-	ClaimID                string    `json:"claim_id"`
-	Generation             int64     `json:"generation"`
-	RuntimeEpoch           int64     `json:"runtime_epoch"`
+	WorkroomID    string `json:"workroom_id"`
+	TurnID        string `json:"turn_id"`
+	Body          string `json:"body"`
+	SilenceIntent bool   `json:"silence_intent,omitempty"`
+	ClaimID       string `json:"claim_id"`
+
 	BeforeHead             string    `json:"before_head,omitempty"`
 	AfterHead              string    `json:"after_head,omitempty"`
 	BeforeStatusSHA256     string    `json:"before_status_sha256,omitempty"`
@@ -188,12 +198,11 @@ type RoomMessageAck struct {
 
 // HeldDraftRequest holds a stale reply for bounded read-only reconciliation (P1-04).
 type HeldDraftRequest struct {
-	WorkroomID            string `json:"workroom_id"`
-	TurnID                string `json:"turn_id"`
-	Body                  string `json:"body"`
-	ClaimID               string `json:"claim_id"`
-	Generation            int64  `json:"generation"`
-	RuntimeEpoch          int64  `json:"runtime_epoch"`
+	WorkroomID string `json:"workroom_id"`
+	TurnID     string `json:"turn_id"`
+	Body       string `json:"body"`
+	ClaimID    string `json:"claim_id"`
+
 	ObservedNativeSession string `json:"observed_native_session_id,omitempty"`
 }
 
@@ -201,9 +210,8 @@ type HeldDraftRequest struct {
 type SteerAppliedRequest struct {
 	TurnID         string `json:"turn_id"`
 	CoveredRoomSeq int64  `json:"covered_room_seq"`
-	RuntimeEpoch   int64  `json:"runtime_epoch"`
-	ClaimID        string `json:"claim_id"`
-	Generation     int64  `json:"generation"`
+
+	ClaimID string `json:"claim_id"`
 }
 
 // SteerAppliedReceipt is Control's idempotent HTTP applied-steer response.
@@ -217,11 +225,10 @@ type SteerAppliedReceipt struct {
 
 // SteerUnappliedRequest reports a steer this turn could not apply.
 type SteerUnappliedRequest struct {
-	TurnID       string `json:"turn_id"`
-	Status       string `json:"status"`
-	RuntimeEpoch int64  `json:"runtime_epoch"`
-	ClaimID      string `json:"claim_id"`
-	Generation   int64  `json:"generation"`
+	TurnID string `json:"turn_id"`
+	Status string `json:"status"`
+
+	ClaimID string `json:"claim_id"`
 }
 
 // SteerUnappliedReceipt is Control's idempotent HTTP unapplied-steer response.
@@ -333,20 +340,18 @@ type SwitchHandoff struct {
 
 // DiffProjectionRequest reports scrubbed live worktree diff stats & patch preview to Control (P2-08/P2-09).
 type DiffProjectionRequest struct {
-	ClaimID         string `json:"claim_id"`
-	Generation      int64  `json:"generation"`
-	RuntimeEpoch    int64  `json:"runtime_epoch"`
+	ClaimID string `json:"claim_id"`
+
 	RunID           string `json:"run_id,omitempty"`
 	WorktreeID      string `json:"worktree_id,omitempty"`
 	LocalWorktreeID string `json:"local_worktree_id,omitempty"`
-	LaunchID        string `json:"launch_id,omitempty"`
-	ReceiptID       string `json:"receipt_id,omitempty"`
-	Branch          string `json:"branch"`
-	Head            string `json:"head"`
-	Dirty           bool   `json:"dirty"`
-	ChangedPaths    int    `json:"changed_paths"`
-	DiffStat        string `json:"diff_stat,omitempty"`
-	PatchPreview    string `json:"patch_preview,omitempty"`
+
+	Branch       string `json:"branch"`
+	Head         string `json:"head"`
+	Dirty        bool   `json:"dirty"`
+	ChangedPaths int    `json:"changed_paths"`
+	DiffStat     string `json:"diff_stat,omitempty"`
+	PatchPreview string `json:"patch_preview,omitempty"`
 }
 type enrollRequest struct {
 	SchemaVersion string `json:"schema_version"`
@@ -429,7 +434,7 @@ func (c *Client) SubmitTerminal(
 	path := "/api/v2/runs/" + url.PathEscape(runID) + "/terminal/" + url.PathEscape(transitionID)
 
 	var receipt TerminalReceipt
-	options := requestOptions{bearer: token, idempotencyKey: transitionID, requestSchema: "terminal-transition"}
+	options := requestOptions{bearer: token, idempotencyKey: transitionID, requestSchema: "terminal-transition", skipScrub: true}
 	if err := c.doJSON(ctx, http.MethodPut, path, body, "terminal-receipt", &receipt, options); err != nil {
 		return nil, err
 	}
@@ -457,7 +462,7 @@ func (c *Client) SubmitReceipt(
 	}
 
 	var ack ReceiptAck
-	options := requestOptions{bearer: instanceToken, idempotencyKey: id, requestSchema: receiptSchemaFor(body)}
+	options := requestOptions{bearer: instanceToken, idempotencyKey: id, requestSchema: receiptSchemaFor(body), skipScrub: kind == "stop_proof"}
 	if err := c.doJSON(ctx, http.MethodPut, path, body, "receipt-ack", &ack, options); err != nil {
 		return nil, err
 	}
@@ -498,7 +503,7 @@ func (c *Client) SubmitSwitchCompletion(
 	path := "/api/v2/receipts/switch-completion/" + url.PathEscape(switchID)
 
 	var ack SwitchCompletionAck
-	options := requestOptions{bearer: instanceToken, idempotencyKey: switchID, requestSchema: "switch-completion"}
+	options := requestOptions{bearer: instanceToken, idempotencyKey: switchID, requestSchema: "switch-completion", skipScrub: true}
 	if err := c.doJSON(ctx, http.MethodPut, path, body, "workroom-switch-completion-receipt", &ack, options); err != nil {
 		return nil, err
 	}
@@ -513,19 +518,11 @@ func (c *Client) SubmitSwitchCompletion(
 	return &ack, nil
 }
 
-// AdmitWorkroomRequest admits the next runnable workroom execution_request for this instance (P1-01).
-func (c *Client) AdmitWorkroomRequest(
-	ctx context.Context,
-	instanceToken, workroomID string,
-	req AdmitRequest,
-) (*AdmittedRun, error) {
-	body, err := json.Marshal(req)
-	if err != nil {
-		return nil, err
-	}
+// AdmitWorkroomRequestBody sends the exact journaled admission on both first send and replay.
+func (c *Client) AdmitWorkroomRequestBody(ctx context.Context, instanceToken, workroomID string, body []byte) (*AdmittedRun, error) {
 	path := "/api/v2/workrooms/" + url.PathEscape(workroomID) + "/admit"
 	var admitted AdmittedRun
-	if err := c.doJSON(ctx, http.MethodPost, path, body, "workroom-admit-receipt", &admitted, requestOptions{bearer: instanceToken, requestSchema: "workroom-admit-request"}); err != nil {
+	if err := c.doJSON(ctx, http.MethodPost, path, body, "workroom-admit-receipt", &admitted, requestOptions{bearer: instanceToken, requestSchema: "workroom-admit-request", skipScrub: true}); err != nil {
 		return nil, err
 	}
 	return &admitted, nil
@@ -538,9 +535,19 @@ func (c *Client) StartTurnWithReceipt(ctx context.Context, runToken, runID strin
 	if err != nil {
 		return nil, err
 	}
+	return c.StartTurnBodyWithReceipt(ctx, runToken, runID, body)
+}
+
+// StartTurnBodyWithReceipt submits the exact journaled StartTurn body and validates
+// the committed receipt identity against the request's turn identity.
+func (c *Client) StartTurnBodyWithReceipt(ctx context.Context, runToken, runID string, body []byte) (*StartTurnReceipt, error) {
+	var req StartTurnRequest
+	if err := json.Unmarshal(body, &req); err != nil {
+		return nil, fmt.Errorf("decode start turn request: %w", err)
+	}
 	path := "/api/v2/runs/" + url.PathEscape(runID) + "/turns"
 	var receipt StartTurnReceipt
-	if err := c.doJSON(ctx, http.MethodPost, path, body, "run-start-turn-receipt", &receipt, requestOptions{bearer: runToken, requestSchema: "start-turn-request"}); err != nil {
+	if err := c.doJSON(ctx, http.MethodPost, path, body, "run-start-turn-receipt", &receipt, requestOptions{bearer: runToken, requestSchema: "start-turn-request", skipScrub: true}); err != nil {
 		return nil, err
 	}
 	if receipt.RunID != runID || receipt.TurnID != req.TurnID {
@@ -549,11 +556,32 @@ func (c *Client) StartTurnWithReceipt(ctx context.Context, runToken, runID strin
 	return &receipt, nil
 }
 
+// RenewRun submits `POST /api/v2/runs/:run_id/progress` and returns Control's
+// authoritative lease expiry receipt.
+func (c *Client) RenewRun(ctx context.Context, runToken, runID string, req RunProgressRequest) (*RunProgressReceipt, error) {
+	body, err := json.Marshal(req)
+	if err != nil {
+		return nil, err
+	}
+	path := "/api/v2/runs/" + url.PathEscape(runID) + "/progress"
+	var receipt RunProgressReceipt
+	if err := c.doJSON(ctx, http.MethodPost, path, body, "run-progress-receipt", &receipt, requestOptions{bearer: runToken, requestSchema: "run-progress-request"}); err != nil {
+		return nil, err
+	}
+	if receipt.RunID != runID || receipt.ObservedRoomSeq != req.ObservedRoomSeq {
+		return nil, fmt.Errorf("run progress receipt identity (%q, %d) does not match requested (%q, %d)", receipt.RunID, receipt.ObservedRoomSeq, runID, req.ObservedRoomSeq)
+	}
+	if _, err := time.Parse(time.RFC3339Nano, receipt.LeaseExpiresAt); err != nil {
+		return nil, fmt.Errorf("run progress receipt lease_expires_at is invalid: %w", err)
+	}
+	return &receipt, nil
+}
+
 // PublishRoomMessageBody submits a pre-scrubbed JSON turn settlement payload to Control (P1-R10-01).
 func (c *Client) PublishRoomMessageBody(ctx context.Context, runToken, runID string, body []byte) (*RoomMessageAck, error) {
 	path := "/api/v2/runs/" + url.PathEscape(runID) + "/room-messages"
 	var ack RoomMessageAck
-	if err := c.doJSON(ctx, http.MethodPost, path, body, "run-room-message-receipt", &ack, requestOptions{bearer: runToken, requestSchema: "room-message-request"}); err != nil {
+	if err := c.doJSON(ctx, http.MethodPost, path, body, "run-room-message-receipt", &ack, requestOptions{bearer: runToken, requestSchema: "room-message-request", skipScrub: true}); err != nil {
 		return nil, err
 	}
 	return &ack, nil
@@ -562,7 +590,7 @@ func (c *Client) PublishRoomMessageBody(ctx context.Context, runToken, runID str
 // HoldStaleReplyBody submits a pre-scrubbed JSON held-draft payload to Control (P1-R10-01).
 func (c *Client) HoldStaleReplyBody(ctx context.Context, runToken, runID string, body []byte) error {
 	path := "/api/v2/runs/" + url.PathEscape(runID) + "/room-held-drafts"
-	return c.doJSON(ctx, http.MethodPost, path, body, "run-held-draft-receipt", nil, requestOptions{bearer: runToken, requestSchema: "room-held-draft-request"})
+	return c.doJSON(ctx, http.MethodPost, path, body, "run-held-draft-receipt", nil, requestOptions{bearer: runToken, requestSchema: "room-held-draft-request", skipScrub: true})
 }
 
 // RequestApproval registers a native CLI tool approval prompt on Control's real

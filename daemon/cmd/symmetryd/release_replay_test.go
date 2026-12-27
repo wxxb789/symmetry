@@ -19,6 +19,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/wxxb789/symmetry/daemon/internal/contracts/gen"
 	"github.com/wxxb789/symmetry/daemon/internal/control"
 	"github.com/wxxb789/symmetry/daemon/internal/cutover"
 	"github.com/wxxb789/symmetry/daemon/internal/secrets"
@@ -61,9 +62,9 @@ func TestReplayWorktreeReleasesPurgesAllLocalRunEnvsBeforeSlowRemoteRelease(t *t
 		switch {
 		case strings.HasSuffix(r.URL.Path, "/release"):
 			atomic.AddInt32(&releaseCalls, 1)
-			var body map[string]any
+			var body gen.WorktreeRelease
 			_ = json.NewDecoder(r.Body).Decode(&body)
-			if body["owner_run_id"] == runSlowA {
+			if body.StopProof.RunId == runSlowA {
 				select {
 				case releaseAStarted <- struct{}{}:
 				default:
@@ -78,9 +79,10 @@ func TestReplayWorktreeReleasesPurgesAllLocalRunEnvsBeforeSlowRemoteRelease(t *t
 				return
 			}
 			ack := worktreeAck()
-			ack["state"] = "unclaimed"
+			ack["state"], ack["outcome"] = "unclaimed", "released"
+			ack["local_worktree_id"] = body.LocalWorktreeId
 			ack["owner_run_id"] = nil
-			ack["owner_session_id"] = nil
+
 			_ = json.NewEncoder(w).Encode(ack)
 		case strings.HasSuffix(r.URL.Path, "/heartbeat"):
 			_ = json.NewEncoder(w).Encode(map[string]any{
@@ -354,19 +356,18 @@ func newHeartbeatReplayRuntime(t *testing.T, release func(context.Context, strin
 		var body map[string]any
 		switch {
 		case strings.HasSuffix(req.URL.Path, "/release"):
-			var payload struct {
-				RunID string `json:"owner_run_id"`
-			}
+			var payload gen.WorktreeRelease
 			if err := json.NewDecoder(req.Body).Decode(&payload); err != nil {
 				return nil, err
 			}
-			if err := release(req.Context(), payload.RunID); err != nil {
+			if err := release(req.Context(), payload.StopProof.RunId); err != nil {
 				return nil, err
 			}
 			body = worktreeAck()
-			body["state"] = "unclaimed"
+			body["state"], body["outcome"] = "unclaimed", "released"
+			body["local_worktree_id"] = payload.LocalWorktreeId
 			body["owner_run_id"] = nil
-			body["owner_session_id"] = nil
+
 		case strings.HasSuffix(req.URL.Path, "/heartbeat"):
 			body = map[string]any{
 				"schema_version":       "symmetry.v2.worktree_heartbeat_ack",
@@ -449,8 +450,7 @@ func TestSwitchStopProofAndRecoveryAcknowledgeLocalReleaseOnlyAfterControlAccept
 					LocalWorktreeID: id.WorktreeID,
 					FromRunID:       fromRunID,
 					FromFence: map[string]any{
-						"claim_id": claimID, "generation": 1, "runtime_epoch": 0,
-						"launch_id": launchA, "receipt_id": receiptA, "owner_session_id": sessA,
+						"claim_id": claimID,
 					},
 					ToAgentProfile: "codex", SourceSessionID: sessA,
 					Plan: []string{"- [in_progress] step 1"}, TailTurns: []string{"[seq 1 message] turn"}, State: "pending",
@@ -477,20 +477,14 @@ func TestSwitchStopProofAndRecoveryAcknowledgeLocalReleaseOnlyAfterControlAccept
 						},
 					},
 				})
-			case r.Method == http.MethodPost && r.URL.Path == "/api/v2/instances/"+testInstanceID+"/worktree-claims":
-				ack := worktreeAck()
-				ack["state"] = "writer"
-				ack["outcome"] = "updated"
-				ack["owner_run_id"] = succRunID
-				ack["owner_session_id"] = sessB
-				_ = json.NewEncoder(w).Encode(ack)
 			case r.Method == http.MethodPost && r.URL.Path == "/api/v2/instances/"+testInstanceID+"/worktree-claims/release":
 				releaseHits++
 				ack := worktreeAck()
+				ack["local_worktree_id"] = id.WorktreeID
 				ack["state"] = "unclaimed"
 				ack["outcome"] = "released"
 				ack["owner_run_id"] = nil
-				ack["owner_session_id"] = nil
+
 				_ = json.NewEncoder(w).Encode(ack)
 			default:
 				w.WriteHeader(http.StatusNotFound)
@@ -524,6 +518,7 @@ func TestSwitchStopProofAndRecoveryAcknowledgeLocalReleaseOnlyAfterControlAccept
 		}); err != nil {
 			t.Fatalf("save enrollment: %v", err)
 		}
+		registerTestWriter(t, ctx, store, repo)
 		if err := store.AcquireWorktreeLock(ctx, state.WorktreeLock{
 			WorktreeID: id.WorktreeID, OwnerRunID: fromRunID, OwnerSessionID: sessA,
 			LaunchID: launchA, ReceiptID: receiptA, ClaimID: claimID,
@@ -544,7 +539,7 @@ func TestSwitchStopProofAndRecoveryAcknowledgeLocalReleaseOnlyAfterControlAccept
 		// 1. Rejected stop-proof MUST NOT acknowledge local release; cutover attest reports the blocker.
 		if err := runWorkroomSwitch(ctx, []string{
 			"--switch", switchID, "--worktree", ctrlWT, "--path", repo,
-			"--from-run", fromRunID, "--claim", claimID, "--generation", "1",
+			"--from-run", fromRunID, "--claim", claimID,
 			"--target", "codex", "--state", statePath,
 		}, io.Discard); err == nil {
 			t.Fatal("expected rejected stop-proof switch to return error")
@@ -564,7 +559,7 @@ func TestSwitchStopProofAndRecoveryAcknowledgeLocalReleaseOnlyAfterControlAccept
 		var swOut bytes.Buffer
 		if err := runWorkroomSwitch(ctx, []string{
 			"--switch", switchID, "--worktree", ctrlWT, "--path", repo,
-			"--from-run", fromRunID, "--claim", claimID, "--generation", "1",
+			"--from-run", fromRunID, "--claim", claimID,
 			"--target", "codex", "--state", statePath,
 		}, &swOut); err != nil {
 			t.Fatalf("live switch after acceptance failed: %v", err)
@@ -583,11 +578,13 @@ func TestSwitchStopProofAndRecoveryAcknowledgeLocalReleaseOnlyAfterControlAccept
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := claimWriterWithOptions(ctx, rt, id.WorktreeID, succRunID, sessB, claimWriterOptions{
-			LaunchID: launchB, ReceiptID: receiptB, ClaimID: succClaimID, Generation: 1, RuntimeEpoch: 0, HasEpoch: true,
+		if err := rt.store.AcquireWorktreeLock(ctx, state.WorktreeLock{
+			WorktreeID: id.WorktreeID, OwnerRunID: succRunID, OwnerSessionID: sessB,
+			LaunchID: launchB, ReceiptID: receiptB, ClaimID: succClaimID,
+			Generation: 1, RuntimeEpoch: 0, LaunchState: state.LaunchStateStarted, State: "writer",
 		}); err != nil {
 			rt.close()
-			t.Fatalf("successor claimWriterWithOptions: %v", err)
+			t.Fatalf("successor AcquireWorktreeLock: %v", err)
 		}
 		if err := rt.store.RecordWorktreeRelease(ctx, state.WorktreeRelease{
 			WorktreeID: id.WorktreeID, OwnerRunID: succRunID, OwnerSessionID: sessB,
@@ -597,7 +594,7 @@ func TestSwitchStopProofAndRecoveryAcknowledgeLocalReleaseOnlyAfterControlAccept
 			rt.close()
 			t.Fatalf("successor RecordWorktreeRelease: %v", err)
 		}
-		if _, err := releaseWriter(ctx, rt, id.WorktreeID, succRunID, sessB); err != nil {
+		if _, err := releaseWriter(ctx, rt, id.WorktreeID, succRunID, succClaimID); err != nil {
 			rt.close()
 			t.Fatalf("successor releaseWriter: %v", err)
 		}
@@ -648,7 +645,7 @@ func TestSwitchStopProofAndRecoveryAcknowledgeLocalReleaseOnlyAfterControlAccept
 				})
 			case r.Method == http.MethodPost && r.URL.Path == "/api/v2/instances/"+testInstanceID+"/worktree-claims/release":
 				w.WriteHeader(http.StatusConflict)
-				_ = json.NewEncoder(w).Encode(map[string]any{"error": "worktree_claim_conflict"})
+				_ = json.NewEncoder(w).Encode(map[string]any{"error": "stop_proof_mismatch"})
 			default:
 				w.WriteHeader(http.StatusNotFound)
 			}
@@ -704,19 +701,18 @@ func TestSwitchStopProofAndRecoveryAcknowledgeLocalReleaseOnlyAfterControlAccept
 		}
 		stopProofObj := map[string]any{
 			"wait_stopped": true, "os_mechanism": "windows_job_object",
-			"launch_id": launchA, "receipt_id": receiptA,
-			"owner_session_id": sessA, "claim_id": claimID, "generation": 1, "runtime_epoch": 0,
-		}
+
+			"run_id": fromRunID, "claim_id": claimID}
 		stopBody, _ := json.Marshal(map[string]any{
 			"schema_version": "symmetry.v2.switch_receipt",
-			"switch_id":      switchID, "worktree_id": ctrlWT, "from_run_id": fromRunID,
-			"stop_proof": stopProofObj,
-			"fidelity":   map[string]any{"converted": false, "installed": false, "loaded": false, "losses": []string{}},
+			"switch_id":      switchID,
+			"stop_proof":     stopProofObj,
+			"fidelity":       map[string]any{"converted": false, "installed": false, "loaded": false, "losses": []string{}},
 		})
 		compBody, _ := json.Marshal(map[string]any{
 			"schema_version": "symmetry.v2.switch_completion",
-			"switch_id":      switchID, "worktree_id": ctrlWT, "from_run_id": fromRunID,
-			"outcome": "completed", "stop_proof": stopProofObj,
+			"switch_id":      switchID,
+			"outcome":        "completed", "stop_proof": stopProofObj,
 			"fidelity": map[string]any{
 				"converted": false, "installed": false, "loaded": false, "resumed": nil,
 				"seeded_target_session_id": "seed-1",
@@ -825,13 +821,9 @@ func TestSwitchStopProofAndRecoveryAcknowledgeLocalReleaseOnlyAfterControlAccept
 		}
 		stopBody, _ := json.Marshal(map[string]any{
 			"schema_version": "symmetry.v2.switch_receipt",
-			"switch_id":      switchID, "worktree_id": ctrlWT, "from_run_id": fromRunID,
-			"stop_proof": map[string]any{
-				"wait_stopped": true, "os_mechanism": "windows_job_object",
-				"launch_id": launchA, "receipt_id": receiptA,
-				"owner_session_id": sessA, "claim_id": claimID, "generation": 1, "runtime_epoch": 0,
-			},
-			"fidelity": map[string]any{"converted": false, "installed": false, "loaded": false, "losses": []string{}},
+			"switch_id":      switchID,
+			"stop_proof":     gen.StopProof{RunId: fromRunID, ClaimId: claimID, OsMechanism: "windows_job_object", WaitStopped: true},
+			"fidelity":       map[string]any{"converted": false, "installed": false, "loaded": false, "losses": []string{}},
 		})
 		store.SetOutboxScrubber(func(raw []byte) ([]byte, error) { return raw, nil })
 		if err := store.EnqueueOutbox(ctx, "stop_proof:"+switchID, "stop_proof:"+switchID, stopBody); err != nil {
