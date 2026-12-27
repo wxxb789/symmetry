@@ -24,6 +24,7 @@ defmodule SymmetryControl.Worktrees do
           | :worktree_not_found
 
   @ack_schema "symmetry.v2.worktree_ack"
+  @max_reconcile_entries 64
 
   @spec register(map(), Credential.t()) ::
           {:ok, {:created | :updated, map()}} | {:error, register_error()}
@@ -177,6 +178,9 @@ defmodule SymmetryControl.Worktrees do
       case Map.get(incoming_by_local, row.local_worktree_id) do
         nil ->
           case Predicates.occupied_owner(instance.id, row.id) do
+            {:ok, nil} ->
+              resolve_reconcile!(instance.id, row.id, now)
+
             {:ok, owner} when is_binary(owner) ->
               upsert_reconcile!(
                 instance.id,
@@ -244,6 +248,7 @@ defmodule SymmetryControl.Worktrees do
       from(q in "worktree_reconcile_requests",
         where: q.instance_id == ^instance.id and is_nil(q.resolved_at),
         order_by: [asc: q.worktree_id],
+        limit: @max_reconcile_entries,
         select: %{
           local_worktree_id: q.local_worktree_id,
           reason: q.reason,

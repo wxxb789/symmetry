@@ -24,8 +24,10 @@ defmodule SymmetryControl.DerivedPauseDrain0049cTest do
   alias SymmetryControl.UUID
   alias SymmetryControl.Workrooms.Admission
   alias SymmetryControl.Workrooms.Driver
+  alias SymmetryControl.Workrooms.Switches
   alias SymmetryControl.Worktrees
   alias SymmetryControl.Worktrees.RunStops
+  alias SymmetryControl.Worktrees.WriterLock
 
   setup do
     :ok = SymmetryControl.CutoverTestSupport.reset_store!()
@@ -136,6 +138,52 @@ defmodule SymmetryControl.DerivedPauseDrain0049cTest do
       expected_driver_revision: expected_driver,
       expected_mode_generation: expected_mode
     })
+  end
+
+  defp prelaunch_transition_id(run_id) do
+    "prelaunch-" <>
+      binary_part(:sha256 |> :crypto.hash(run_id) |> Base.encode16(case: :lower), 0, 32)
+  end
+
+  defp switch_completion_body(switch_id, proof) do
+    %{
+      "schema_version" => "symmetry.v2.switch_completion",
+      "switch_id" => switch_id,
+      "outcome" => "completed",
+      "stop_proof" => proof,
+      "fidelity" => %{
+        "converted" => true,
+        "installed" => true,
+        "loaded" => true,
+        "resumed" => nil,
+        "seeded_target_session_id" => "target-session-0049c",
+        "losses" => %{
+          "encrypted_thinking_stripped" => 0,
+          "role_flattened" => 0,
+          "aborted_partial_tool" => 0,
+          "truncated_tool_output" => 0,
+          "fallback_constructed_context" => 0
+        }
+      }
+    }
+  end
+
+  defp switch_stop_receipt(switch_id, proof) do
+    %{
+      "schema_version" => "symmetry.v2.switch_receipt",
+      "switch_id" => switch_id,
+      "stop_proof" => proof,
+      "fidelity" => %{"converted" => false, "installed" => false, "loaded" => false, "losses" => []}
+    }
+  end
+
+  defp handoff_state(switch_id) do
+    Repo.one!(
+      from(h in "agent_switch_handoffs",
+        where: h.switch_id == type(^switch_id, :binary_id),
+        select: h.state
+      )
+    )
   end
 
   test "derived pause is satisfied only by the current writer's real stop, and resume requires no live writer or effects" do
@@ -271,6 +319,123 @@ defmodule SymmetryControl.DerivedPauseDrain0049cTest do
     refute RunStops.no_launch_stopped?(writer.run_id)
     refute Repo.exists?(from(s in "run_stops", where: s.run_id == type(^writer.run_id, :binary_id)))
     refute Repo.exists?(from(s in "run_no_launch_stops", where: s.run_id == type(^writer.run_id, :binary_id)))
+  end
+
+  test "NoLaunchStop clears derived occupancy and pause without seeding release replay or a switch" do
+    ctx = world()
+    %{task_id: task_id, room_id: room_id} = bound_task!(ctx)
+    writer = admit_writer!(ctx, task_id, room_id)
+    refute Predicates.pause_satisfied?(task_id)
+    transition_id = prelaunch_transition_id(writer.run_id)
+
+    assert {:ok, {:accepted, _}} =
+             Runs.settle_terminal(
+               writer.run_id,
+               transition_id,
+               %{
+                 "schema_version" => "symmetry.v2.terminal_transition",
+                 "transition_id" => transition_id,
+                 "claim_id" => writer.claim_id,
+                 "state" => "failed",
+                 "outcome" => %{"exit_code" => 0}
+               },
+               instance_credential(ctx.alice_instance)
+             )
+
+    assert {:ok, %{released: true, replayed: false}} =
+             WriterLock.no_launch_stop!(
+               ctx.worktree_id,
+               instance_credential(ctx.alice_instance),
+               %{
+                 "schema_version" => "symmetry.v2.no_launch_stop",
+                 "local_worktree_id" => ctx.local_worktree_id,
+                 "run_id" => writer.run_id,
+                 "claim_id" => writer.claim_id
+               }
+             )
+
+    assert Predicates.pause_satisfied?(task_id)
+    assert Predicates.resume_allowed?(task_id)
+    refute Predicates.occupied?(ctx.alice_instance.id, ctx.worktree_id)
+    assert claim_row(ctx.alice_instance.id, ctx.worktree_id).owner_run_id == nil
+    assert RunStops.no_launch_stopped?(writer.run_id)
+    refute RunStops.stopped?(writer.run_id)
+    refute Repo.exists?(from(s in "run_stops", where: s.run_id == type(^writer.run_id, :binary_id)))
+    assert Repo.exists?(from(s in "run_no_launch_stops", where: s.run_id == type(^writer.run_id, :binary_id)))
+
+    assert {:error, :worktree_claim_not_found} =
+             Worktrees.release(release_body(ctx, writer), instance_credential(ctx.alice_instance))
+
+    refute Repo.exists?(from(s in "run_stops", where: s.run_id == type(^writer.run_id, :binary_id)))
+    before_handoffs = Repo.aggregate(from(h in "agent_switch_handoffs"), :count)
+
+    assert {:error, :run_not_active} =
+             Switches.initiate(task_id, user_credential(ctx.alice), %{
+               from_run_id: writer.run_id,
+               to_agent_profile: "claude_code",
+               expected_driver_revision: 1
+             })
+
+    assert Repo.aggregate(from(h in "agent_switch_handoffs"), :count) == before_handoffs
+  end
+
+  test "Forfeit never satisfies switch I4 or release replay for its forfeited writer" do
+    ctx = world()
+    %{task_id: task_id, room_id: room_id} = bound_task!(ctx)
+    writer = admit_writer!(ctx, task_id, room_id)
+
+    assert {:ok, %{switch_id: switch_id}} =
+             Switches.initiate(task_id, user_credential(ctx.alice), %{
+               from_run_id: writer.run_id,
+               to_agent_profile: "claude_code",
+               expected_driver_revision: 1
+             })
+
+    assert :ok = Accounts.revoke_instance(ctx.alice_instance.id, ctx.alice.id)
+    assert run_row(writer.run_id).state == "forfeited"
+    assert Repo.exists?(from(a in "run_admin_stops", where: a.run_id == type(^writer.run_id, :binary_id)))
+    refute RunStops.stopped?(writer.run_id)
+    refute Repo.exists?(from(s in "run_stops", where: s.run_id == type(^writer.run_id, :binary_id)))
+    claim = claim_row(ctx.alice_instance.id, ctx.worktree_id)
+    assert claim.owner_run_id == nil
+    assert claim.owner_fence == nil
+    assert claim.active_switch_id == nil
+    assert claim.fenced_until_stop_of_run_id == nil
+    proof = release_body(ctx, writer)["stop_proof"]
+
+    assert {:error, :credential_revoked} =
+             Switches.complete(
+               switch_id,
+               instance_credential(ctx.alice_instance),
+               switch_completion_body(switch_id, proof)
+             )
+
+    Repo.update_all(
+      from(i in "instances", where: i.id == type(^ctx.alice_instance.id, :binary_id)),
+      set: [revoked_at: nil]
+    )
+
+    assert {:error, :stop_not_proven} =
+             Switches.complete(
+               switch_id,
+               instance_credential(ctx.alice_instance),
+               switch_completion_body(switch_id, proof)
+             )
+
+    assert {:error, :ownership_lost} =
+             Runs.record_stop_proof(
+               switch_id,
+               switch_stop_receipt(switch_id, proof),
+               instance_credential(ctx.alice_instance)
+             )
+
+    assert handoff_state(switch_id) == "pending"
+
+    assert {:error, :worktree_claim_not_found} =
+             Worktrees.release(release_body(ctx, writer), instance_credential(ctx.alice_instance))
+
+    refute Repo.exists?(from(s in "run_stops", where: s.run_id == type(^writer.run_id, :binary_id)))
+    refute RunStops.stopped?(writer.run_id)
   end
 
   test "the five shared SQL views agree with Predicates, Gdd authority and Cutover.Inventory" do
@@ -473,6 +638,85 @@ defmodule SymmetryControl.DerivedPauseDrain0049cTest do
     assert open_reconcile(ctx) == nil
   end
 
+  test "heartbeat resolves reconcile requests for unreported worktrees once Control occupancy clears" do
+    ctx = world()
+    extra_local = sha256("worktree-extra-" <> Integer.to_string(System.unique_integer([:positive])))
+    extra_worktree = register_worktree!(ctx.alice_instance, ctx.alice_instance_token, extra_local, "/srv/symmetry-0049c/extra")
+    extra_ctx = Map.merge(ctx, %{local_worktree_id: extra_local, worktree_id: extra_worktree})
+    %{task_id: task_id, room_id: room_id} = bound_task!(extra_ctx)
+    writer = admit_writer!(extra_ctx, task_id, room_id)
+    instance_cred = instance_credential(ctx.alice_instance)
+
+    ack = heartbeat!(ctx, instance_cred, "unclaimed", nil)
+    assert_ack_schema!(ack)
+
+    assert [
+             %{
+               local_worktree_id: ^extra_local,
+               reason: "control_occupied_daemon_unclaimed",
+               authoritative_owner_run_id: owner,
+               reported_owner_run_id: nil
+             }
+           ] = ack[:reconcile]
+
+    assert owner == writer.run_id
+    refute is_nil(open_reconcile(ctx, extra_worktree))
+
+    stop_writer!(extra_ctx, writer)
+    resolved = heartbeat!(ctx, instance_cred, "unclaimed", nil)
+    assert_ack_schema!(resolved)
+    refute Map.has_key?(resolved, :reconcile)
+    assert open_reconcile(ctx, extra_worktree) == nil
+  end
+
+  test "heartbeat caps reconcile ack entries at the contract limit" do
+    ctx = world()
+    now = DateTime.utc_now()
+    instance_bin = UUID.dump!(ctx.alice_instance.id)
+
+    rows =
+      for index <- 1..65 do
+        id = UUID.dump!(Ecto.UUID.generate())
+        local = sha256("reconcile-cap-#{index}-" <> Integer.to_string(System.unique_integer([:positive])))
+
+        %{
+          id: id,
+          instance_id: instance_bin,
+          git_dir_fs_id: "git-#{local}",
+          toplevel_fs_id: "top-#{local}",
+          git_common_dir_fs_id: "common-#{local}",
+          local_worktree_id: local,
+          inserted_at: now,
+          updated_at: now
+        }
+      end
+
+    Repo.insert_all("worktrees", rows)
+
+    worktrees =
+      Enum.map(rows, fn row ->
+        %{
+          "local_worktree_id" => row.local_worktree_id,
+          "claim" => %{"state" => "writer", "owner_run_id" => Ecto.UUID.generate()},
+          "read_only" => %{"head" => String.duplicate("a", 40), "dirty" => false, "changed_paths" => 0}
+        }
+      end)
+
+    body = heartbeat_body(ctx, worktrees)
+    assert {:ok, ack} = Worktrees.heartbeat(body, instance_credential(ctx.alice_instance))
+    assert length(ack[:reconcile]) == 64
+    assert_ack_schema!(ack)
+
+    assert Repo.aggregate(
+             from(q in "worktree_reconcile_requests",
+               where:
+                 q.instance_id == type(^ctx.alice_instance.id, :binary_id) and
+                   is_nil(q.resolved_at)
+             ),
+             :count
+           ) == 65
+  end
+
   defp heartbeat!(ctx, credential, state, owner_run_id) do
     claim =
       if state == "writer" do
@@ -481,21 +725,30 @@ defmodule SymmetryControl.DerivedPauseDrain0049cTest do
         %{"state" => "unclaimed", "owner_run_id" => nil}
       end
 
+    worktrees = [
+      %{
+        "local_worktree_id" => ctx.local_worktree_id,
+        "claim" => claim,
+        "read_only" => %{
+          "head" => String.duplicate("a", 40),
+          "dirty" => false,
+          "changed_paths" => 0
+        }
+      }
+    ]
+
+    body = heartbeat_body(ctx, worktrees)
+    assert {:ok, _} = Contracts.decode(:worktree_heartbeat, Jason.encode!(body))
+    assert {:ok, ack} = Worktrees.heartbeat(body, credential)
+    ack
+  end
+
+  defp heartbeat_body(ctx, worktrees) do
     body = %{
       "schema_version" => "symmetry.v2.worktree_heartbeat",
       "instance_id" => ctx.alice_instance.id,
       "generated_at" => DateTime.utc_now() |> DateTime.to_iso8601(),
-      "worktrees" => [
-        %{
-          "local_worktree_id" => ctx.local_worktree_id,
-          "claim" => claim,
-          "read_only" => %{
-            "head" => String.duplicate("a", 40),
-            "dirty" => false,
-            "changed_paths" => 0
-          }
-        }
-      ],
+      "worktrees" => worktrees,
       "harnesses" => [],
       "harness" => %{
         "drift" => %{
@@ -509,9 +762,7 @@ defmodule SymmetryControl.DerivedPauseDrain0049cTest do
       }
     }
 
-    assert {:ok, _} = Contracts.decode(:worktree_heartbeat, Jason.encode!(body))
-    assert {:ok, ack} = Worktrees.heartbeat(body, credential)
-    ack
+    body
   end
 
   defp assert_ack_schema!(ack) do
@@ -519,12 +770,14 @@ defmodule SymmetryControl.DerivedPauseDrain0049cTest do
     assert {:ok, _} = Contracts.decode(:worktree_heartbeat_ack, Jason.encode!(payload))
   end
 
-  defp open_reconcile(ctx) do
+  defp open_reconcile(ctx, worktree_id \\ nil) do
+    target_worktree = worktree_id || ctx.worktree_id
+
     Repo.one(
       from(q in "worktree_reconcile_requests",
         where:
           q.instance_id == type(^ctx.alice_instance.id, :binary_id) and
-            q.worktree_id == type(^ctx.worktree_id, :binary_id) and
+            q.worktree_id == type(^target_worktree, :binary_id) and
             is_nil(q.resolved_at),
         select: %{
           reason: q.reason,
