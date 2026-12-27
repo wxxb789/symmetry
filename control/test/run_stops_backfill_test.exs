@@ -13,6 +13,7 @@ defmodule SymmetryControl.RunStopsBackfillTest do
 
   @m4 20_261_225_000_000
   @reconcile 20_261_226_120_000
+  @occupancy 20_261_229_000_000
 
   defmodule UpgradeRepo do
     use Ecto.Repo, otp_app: :symmetry_control, adapter: Ecto.Adapters.Postgres
@@ -40,7 +41,7 @@ defmodule SymmetryControl.RunStopsBackfillTest do
     :ok
   end
 
-  test "upgrade retains every authenticated variant and replays without settling a successor" do
+  test "upgrade retains every authenticated variant without accepting retired stop receipts" do
     user = user()
     # The upgrade DB is migrated only to M4 here, before the 0048c `revoke_epoch`
     # column exists; insert the pre-0048c instance rows directly and keep the
@@ -68,6 +69,7 @@ defmodule SymmetryControl.RunStopsBackfillTest do
       })
 
     earlier_launch = stop(historical, %{launch_id: "earlier-launch", receipt_id: "earlier-receipt"})
+    oldest_launch = stop(historical, %{launch_id: "oldest-launch", receipt_id: "oldest-receipt"})
     missing = stop(run(instance, user, room))
     backed = stop(run(instance, user, room))
     bare = stop(run(instance, user, room))
@@ -82,6 +84,7 @@ defmodule SymmetryControl.RunStopsBackfillTest do
     other_receipt_body = insert_handoff(task, worktree, other_receipt, :digest_only)
     proof_only_body = insert_handoff(task, worktree, other_receipt, :proof_only)
     earlier_body = insert_handoff(task, worktree, earlier_launch, :with_digest)
+    oldest_body = insert_handoff(task, worktree, oldest_launch, :with_digest)
     backed_body = insert_handoff(task, backed_worktree, backed, :with_digest)
     mismatched_body = insert_handoff(task, bare_worktree, mismatched, :wrong_fence)
 
@@ -92,6 +95,7 @@ defmodule SymmetryControl.RunStopsBackfillTest do
     assert Enum.sort(Enum.map(facts, fn [run_id, launch_id, _] -> {run_id, launch_id} end)) ==
              Enum.sort([
                {historical.run_id, earlier_launch["fence"]["launch_id"]},
+               {historical.run_id, oldest_launch["fence"]["launch_id"]},
                {backed["run_id"], backed["fence"]["launch_id"]}
              ])
 
@@ -117,6 +121,7 @@ defmodule SymmetryControl.RunStopsBackfillTest do
             {other_receipt, other_receipt_body},
             {other_receipt, proof_only_body},
             {earlier_launch, earlier_body},
+            {oldest_launch, oldest_body},
             {backed, backed_body}
           ],
           fn {stop, body} -> expected_evidence(stop, "switch:" <> body["switch_id"], body["stop_proof"]) end
@@ -127,63 +132,70 @@ defmodule SymmetryControl.RunStopsBackfillTest do
     assert without_migrated_receipts(after_upgrade) == without_migrated_receipts(before_upgrade)
     assert after_upgrade.claim.owner_run_id == historical.run_id
 
-    assert {:error, :ownership_lost} = WriterLock.release!(worktree, credential, release(direct))
-    assert live_state(instance.id, worktree) == after_upgrade
-    assert {:ok, %{replayed: false}} = WriterLock.release!(worktree, credential, release(live))
-    assert WriterLock.fetch(instance.id, worktree).owner_run_id == nil
+    assert @occupancy in Ecto.Migrator.run(UpgradeRepo, migrations, :up, to: @occupancy, log: false)
+    assert stop_facts() == facts
+    assert legacy_evidence() == Enum.sort(expected)
 
-    claim(instance, worktree, successor)
-    before_replay = live_state(instance.id, worktree)
-    assert before_replay.claim.owner_run_id == successor.run_id
-    facts_after_live = stop_facts()
+    after_cutover = live_state(instance.id, worktree)
+    assert after_cutover.claim == after_upgrade.claim
 
-    # Mutant control: a different actual WaitStopped mechanism for the exact retained fence
-    # is not a member; the two proven mechanisms must not act as wildcards.
-    assert {:error, :idempotency_conflict} =
-             WriterLock.release!(
-               worktree,
-               credential,
-               release(put_in(direct, ["stop_proof", "os_mechanism"], "systemd_scope"))
-             )
-
-    for receipt <- [direct, switch, other_receipt, earlier_launch] do
-      assert {:ok, %{replayed: true}} = WriterLock.release!(worktree, credential, release(receipt))
+    for receipt <- [direct, live, switch, other_receipt, earlier_launch, oldest_launch, missing] do
+      assert {:error, :unproven_stop} = WriterLock.release!(worktree, credential, release(receipt))
     end
 
-    for body <- [switch_body, duplicate_body, other_receipt_body, earlier_body, backed_body] do
-      assert {:ok, {:replayed, _}} = Runs.record_stop_proof(body["switch_id"], body, credential)
+    for {id, receipt} <- [{backed_worktree, backed}, {bare_worktree, bare}, {bare_worktree, mismatched}] do
+      assert {:error, :unproven_stop} = WriterLock.release!(id, credential, release(receipt))
     end
 
-    assert {:ok, %{replayed: true}} = WriterLock.release!(backed_worktree, credential, release(backed))
-    # A completely absent proof and one overwritten before M4 are indistinguishable here.
-    assert {:error, :worktree_claim_not_owned} = WriterLock.release!(worktree, credential, release(missing))
-    assert {:error, :worktree_claim_not_owned} = WriterLock.release!(bare_worktree, credential, release(bare))
-    assert {:error, :worktree_claim_not_owned} = WriterLock.release!(bare_worktree, credential, release(mismatched))
+    old_switch_receipts = [
+      switch_body,
+      duplicate_body,
+      other_receipt_body,
+      proof_only_body,
+      earlier_body,
+      oldest_body,
+      backed_body,
+      mismatched_body
+    ]
 
-    assert {:error, :idempotency_conflict} =
-             WriterLock.release!(worktree, credential, Map.put(release(direct), "runtime_epoch", 1))
-
-    for body <- [
-          put_in(switch_body, ["stop_proof", "os_mechanism"], direct["stop_proof"]["os_mechanism"]),
-          put_in(switch_body, ["fidelity", "converted"], true),
-          proof_only_body,
-          mismatched_body
-        ] do
-      assert {:error, :idempotency_conflict} = Runs.record_stop_proof(body["switch_id"], body, credential)
+    for body <- old_switch_receipts do
+      assert {:error, :unproven_stop} = Runs.record_stop_proof(body["switch_id"], body, credential)
     end
 
     assert {:error, :unauthorized} = Runs.record_stop_proof(switch_body["switch_id"], switch_body, foreign_credential)
-    assert {:error, :worktree_not_found} = WriterLock.release!(worktree, foreign_credential, release(direct))
+    assert {:error, :worktree_not_found} = WriterLock.release!(worktree, foreign_credential, %{stop_proof: stop_proof(historical)})
+    assert live_state(instance.id, worktree) == after_cutover
+
+    # Seed a successor without asking the retired wire to release historical occupancy.
+    Repo.query!(
+      "UPDATE worktree_claims SET owner_run_id = $1, owner_fence = $2 WHERE worktree_id = $3",
+      [Ecto.UUID.dump!(successor.run_id), %{"claim_id" => successor.claim_id}, Ecto.UUID.dump!(worktree)]
+    )
+
+    before_replay = live_state(instance.id, worktree)
+    assert before_replay.claim.owner_run_id == successor.run_id
+
+    # Multiple historical facts for one Run cannot be collapsed into a current replay receipt.
+    assert {:error, :idempotency_conflict} =
+             WriterLock.release!(worktree, credential, %{stop_proof: stop_proof(historical)})
+
+    for receipt <- [direct, switch, other_receipt, earlier_launch] do
+      assert {:error, :unproven_stop} = WriterLock.release!(worktree, credential, release(receipt))
+    end
+
     assert live_state(instance.id, worktree) == before_replay
-    assert stop_facts() == facts_after_live
+    assert stop_facts() == facts
     assert legacy_evidence() == Enum.sort(expected)
 
-    assert {:ok, %{replayed: false}} = WriterLock.release!(worktree, credential, release(stop(successor)))
+    successor_release = %{stop_proof: stop_proof(successor)}
+    assert {:ok, %{replayed: false, lock_version: version}} = WriterLock.release!(worktree, credential, successor_release)
     after_successor = live_state(instance.id, worktree)
     assert after_successor.claim.owner_run_id == nil
-    assert {:ok, %{replayed: true}} = WriterLock.release!(worktree, credential, release(direct))
-    assert {:ok, {:replayed, _}} = Runs.record_stop_proof(switch_body["switch_id"], switch_body, credential)
+
+    assert {:ok, %{replayed: true, lock_version: ^version}} = WriterLock.release!(worktree, credential, successor_release)
     assert live_state(instance.id, worktree) == after_successor
+    assert Enum.reject(stop_facts(), fn [id, _, _] -> id == successor.run_id end) == facts
+    assert legacy_evidence() == Enum.sort(expected)
   end
 
   defp insert_claim(instance, worktree, evidence, owner \\ nil) do
@@ -254,9 +266,14 @@ defmodule SymmetryControl.RunStopsBackfillTest do
 
   defp stop(run, overrides \\ %{}) do
     fence =
-      %{run_id: run.run_id, claim_id: run.claim_id, generation: 1, runtime_epoch: 0}
-      |> Map.merge(overrides)
-      |> WriterLock.fence()
+      %{
+        "claim_id" => run.claim_id,
+        "generation" => 1,
+        "runtime_epoch" => 0,
+        "owner_session_id" => "legacy-session-" <> run.run_id,
+        "launch_id" => Map.get(overrides, :launch_id, "launch-" <> run.run_id),
+        "receipt_id" => Map.get(overrides, :receipt_id, "rcpt-" <> run.run_id)
+      }
 
     %{
       "run_id" => run.run_id,

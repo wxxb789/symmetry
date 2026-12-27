@@ -617,7 +617,7 @@ defmodule SymmetryControl.ArchiveRound2HardeningTest do
              Credentials.fetch(
                ctx.instance.id,
                cred1_name,
-               %{"run_id" => run1.run_id, "claim_id" => run1.claim_id, "generation" => 1, "runtime_epoch" => 0},
+               %{"run_id" => run1.run_id, "claim_id" => run1.claim_id},
                inst_cred
              )
 
@@ -625,7 +625,7 @@ defmodule SymmetryControl.ArchiveRound2HardeningTest do
              Credentials.fetch(
                ctx.instance.id,
                cred2_name,
-               %{"run_id" => run2.run_id, "claim_id" => run2.claim_id, "generation" => 1, "runtime_epoch" => 0},
+               %{"run_id" => run2.run_id, "claim_id" => run2.claim_id},
                inst_cred
              )
 

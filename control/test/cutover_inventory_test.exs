@@ -243,7 +243,7 @@ defmodule SymmetryControlWeb.CutoverInventoryTest do
         switch_id: UUID.dump!(active_switch_id),
         from_run_id: UUID.dump!(handoff_from_run.run_id),
         to_run_id: UUID.dump!(handoff_to_run.run_id),
-        from_fence: %{},
+        from_fence: %{"claim_id" => handoff_from_run.claim_id},
         state: "pending"
       }
     ])
@@ -258,7 +258,7 @@ defmodule SymmetryControlWeb.CutoverInventoryTest do
         worktree_id: UUID.dump!(handoff_worktree),
         switch_id: UUID.dump!(stop_proven_switch_id),
         from_run_id: UUID.dump!(completed_run.run_id),
-        from_fence: %{},
+        from_fence: %{"claim_id" => completed_run.claim_id},
         state: "completed"
       }
     ])
@@ -269,7 +269,10 @@ defmodule SymmetryControlWeb.CutoverInventoryTest do
       |> then(fn task_id ->
         Repo.update_all(
           from(t in "tasks", where: t.id == type(^task_id, :binary_id)),
-          set: [pausing_until_stop_of_run_id: UUID.dump!(base_run_id)]
+          set: [
+            pausing_until_stop_of_run_id: UUID.dump!(base_run_id),
+            pausing_until_stop_of_launch_id: base_run.claim_id
+          ]
         )
 
         task_id
@@ -299,6 +302,7 @@ defmodule SymmetryControlWeb.CutoverInventoryTest do
         instance_id: UUID.dump!(base_instance.id),
         worktree_id: UUID.dump!(owner_wt),
         owner_run_id: UUID.dump!(base_run_id),
+        owner_fence: %{"claim_id" => base_run.claim_id},
         lock_version: 1
       },
       %{
@@ -317,6 +321,7 @@ defmodule SymmetryControlWeb.CutoverInventoryTest do
         instance_id: UUID.dump!(base_instance.id),
         worktree_id: UUID.dump!(all_wt),
         owner_run_id: UUID.dump!(base_run_id),
+        owner_fence: %{"claim_id" => base_run.claim_id},
         fenced_until_stop_of_run_id: UUID.dump!(base_run_id),
         active_switch_id: UUID.dump!(all_switch_id),
         lock_version: 1
@@ -402,7 +407,7 @@ defmodule SymmetryControlWeb.CutoverInventoryTest do
 
     Repo.update_all(
       from(c in "worktree_claims"),
-      set: [owner_run_id: nil, fenced_until_stop_of_run_id: nil, active_switch_id: nil]
+      set: [owner_run_id: nil, owner_fence: nil, fenced_until_stop_of_run_id: nil, active_switch_id: nil]
     )
 
     only_claims_cleared = inventory!(alice)
@@ -435,7 +440,7 @@ defmodule SymmetryControlWeb.CutoverInventoryTest do
 
     Repo.update_all(
       from(t in "tasks", where: not is_nil(t.pausing_until_stop_of_run_id)),
-      set: [pausing_until_stop_of_run_id: nil]
+      set: [pausing_until_stop_of_run_id: nil, pausing_until_stop_of_launch_id: nil]
     )
 
     clean = inventory!(alice)

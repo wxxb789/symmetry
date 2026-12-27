@@ -228,6 +228,7 @@ func TestSingleStartTurnQuarantineRejectsBeforeChildLaunch(t *testing.T) {
 			roomRV            int64
 			startTurnCalled   bool
 			startTurnRejected bool
+			noLaunchCalls     int
 		)
 		const (
 			runID      = "0193ad20-0000-7000-8000-0000000000c1"
@@ -286,7 +287,8 @@ func TestSingleStartTurnQuarantineRejectsBeforeChildLaunch(t *testing.T) {
 						"changed_paths": 0,
 					},
 				})
-			case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/worktree-claims/release"):
+			case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/worktree-claims/no-launch-stop"):
+				noLaunchCalls++
 				_ = json.NewEncoder(w).Encode(map[string]any{
 					"schema_version":    "symmetry.v2.worktree_ack",
 					"instance_id":       testInstanceID,
@@ -323,21 +325,19 @@ func TestSingleStartTurnQuarantineRejectsBeforeChildLaunch(t *testing.T) {
 			LocalWorktreeID:    id.WorktreeID,
 			TargetAgentProfile: "codex",
 			AccessMode:         "writer",
-			Generation:         1,
-			ClaimID:            claimID,
-			RuntimeEpoch:       0,
-			OwnerSessionID:     "sess-p106",
-			LaunchID:           "launch-p106",
-			ReceiptID:          "rcpt-p106",
-			RunToken:           "sym_run_p106_token",
-			SeedRoomSeq:        1,
-			SeedSHA256:         seedSHA,
-			RedactionVersion:   0,
-			SeedPayload:        seedMap,
-			CanonicalSeedJSON:  string(seedJSON),
+
+			ClaimID: claimID,
+
+			RunToken:          "sym_run_p106_token",
+			SeedRoomSeq:       1,
+			SeedSHA256:        seedSHA,
+			RedactionVersion:  0,
+			SeedPayload:       seedMap,
+			CanonicalSeedJSON: string(seedJSON),
 		}
 		sink := newWorkroomTimelineSink(io.Discard)
-		_, execErr := executeAdmittedTurn(ctx, rt, admitted, repo, "", "", "launch-p106", []string{codexWrapper}, sink, nil, io.Discard)
+		prepareAdmittedWriter(t, rt, admitted, repo)
+		_, execErr := executeAdmittedTurn(ctx, rt, admitted, repo, "", "", []string{codexWrapper}, sink, nil, io.Discard)
 		if execErr == nil {
 			t.Fatal("expected quarantine to fail turn execution")
 		}
@@ -345,11 +345,14 @@ func TestSingleStartTurnQuarantineRejectsBeforeChildLaunch(t *testing.T) {
 			t.Fatal("child process launched despite rejected StartTurn")
 		}
 		release, relErr := rt.store.WorktreeReleaseFor(ctx, id.WorktreeID, runID)
-		if relErr != nil || release == nil {
-			t.Fatalf("expected a recorded no-launch stop outcome for the rejected turn, got (%+v, %v)", release, relErr)
+		if relErr != nil || release != nil {
+			t.Fatalf("never-started attempt must not record OS evidence: %+v %v", release, relErr)
 		}
 		mu.Lock()
 		defer mu.Unlock()
+		if _, found, lockErr := rt.store.WorktreeLockFor(ctx, id.WorktreeID); lockErr != nil || found || noLaunchCalls != 1 {
+			t.Fatalf("NoLaunchStop did not settle occupancy: calls=%d lock=%v err=%v", noLaunchCalls, found, lockErr)
+		}
 		if !startTurnCalled || !startTurnRejected {
 			t.Fatalf("expected startTurnCalled=true and startTurnRejected=true, got (%v, %v)", startTurnCalled, startTurnRejected)
 		}

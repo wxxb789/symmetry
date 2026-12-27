@@ -29,7 +29,7 @@ type Client struct {
 	Token       string
 	RunID       string
 	WorkroomID  string
-	RunFence    func(runID string) (claimID string, generation int64, runtimeEpoch int64, ok bool)
+	RunFence    func(runID string) (claimID string, ok bool)
 	Relay       *Relay
 	Dial        Dialer
 	Heartbeat   time.Duration
@@ -604,17 +604,16 @@ func (c *Client) AckCommandOutcome(ctx context.Context, command Command, outcome
 	if c.RunFence == nil {
 		return fmt.Errorf("workroom: run:command_ack for run %s requires RunFence lookup", command.RunID)
 	}
-	claimID, generation, runtimeEpoch, ok := c.RunFence(command.RunID)
+	claimID, ok := c.RunFence(command.RunID)
 	if !ok || claimID == "" {
 		return fmt.Errorf("workroom: missing run fence for run %s", command.RunID)
 	}
 	payload := gen.RunCommandAck{
-		ClaimId:      claimID,
-		Generation:   generation,
-		RuntimeEpoch: runtimeEpoch,
-		RunId:        command.RunID,
-		CommandSeq:   command.CommandSeq,
-		CommandId:    command.ID,
+		ClaimId: claimID,
+
+		RunId:      command.RunID,
+		CommandSeq: command.CommandSeq,
+		CommandId:  command.ID,
 	}
 	if outcome != "" {
 		payload.Outcome = &outcome

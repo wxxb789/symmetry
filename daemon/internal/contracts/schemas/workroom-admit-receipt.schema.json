@@ -53,27 +53,11 @@
         }
       ]
     },
-    "owner_session_id": {
-      "anyOf": [
-        {
-          "type": "string"
-        },
-        {
-          "type": "null"
-        }
-      ]
-    },
     "target_agent_profile": {
       "type": "string"
     },
     "access_mode": {
       "type": "string"
-    },
-    "generation": {
-      "type": "integer"
-    },
-    "runtime_epoch": {
-      "type": "integer"
     },
     "epoch_id": {
       "type": "integer",
@@ -81,26 +65,6 @@
       "maximum": 9007199254740991
     },
     "stage": {
-      "anyOf": [
-        {
-          "type": "string"
-        },
-        {
-          "type": "null"
-        }
-      ]
-    },
-    "launch_id": {
-      "anyOf": [
-        {
-          "type": "string"
-        },
-        {
-          "type": "null"
-        }
-      ]
-    },
-    "receipt_id": {
       "anyOf": [
         {
           "type": "string"
@@ -149,8 +113,6 @@
     "claim_id",
     "target_agent_profile",
     "access_mode",
-    "generation",
-    "runtime_epoch",
     "epoch_id",
     "redaction_version",
     "seed_room_seq",

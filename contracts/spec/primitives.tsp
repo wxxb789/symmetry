@@ -57,7 +57,7 @@ enum RetryDisposition {
 
 @jsonSchema
 model RunFenceTuple {
-  authority: [Uuid, int64, Uuid, int64, string, Uuid];
+  authority: [Uuid, Uuid, string, Uuid];
 }
 
 @jsonSchema
@@ -68,17 +68,19 @@ model PhoenixFrameTuple {
 @jsonSchema
 model RunFence {
   run_id: Uuid;
-  @minValue(1)
-  @maxValue(9007199254740991)
-  generation: int64;
   claim_id: Uuid;
-  @minValue(0)
-  @maxValue(9007199254740991)
-  runtime_epoch: int64;
   @minLength(1)
   @maxLength(256)
   lease_token: string;
   instance_id: Uuid;
+}
+
+@jsonSchema
+model StopProof {
+  run_id: Uuid;
+  claim_id: Uuid;
+  os_mechanism: "windows_job_object" | "linux_process_group" | "systemd_scope";
+  wait_stopped: true;
 }
 
 @jsonSchema
@@ -91,12 +93,6 @@ enum SteerOutcome {
 @jsonSchema
 model RunFenceFields {
   claim_id: Uuid;
-  @minValue(1)
-  @maxValue(9007199254740991)
-  generation: int64;
-  @minValue(0)
-  @maxValue(9007199254740991)
-  runtime_epoch: int64;
 }
 
 @jsonSchema

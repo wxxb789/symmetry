@@ -1,8 +1,11 @@
 defmodule SymmetryControlWeb.HarnessWorktreeRound2Test do
   use SymmetryControl.AuthCase, async: false
 
+  alias SymmetryControl.GraphFixtures
   alias SymmetryControl.Repo
   alias SymmetryControl.Settings
+  alias SymmetryControl.Workrooms.Admission
+  alias SymmetryControl.Worktrees.WriterLock
 
   @local_id String.duplicate("a", 64)
   @local_id_alt String.duplicate("b", 64)
@@ -447,7 +450,7 @@ defmodule SymmetryControlWeb.HarnessWorktreeRound2Test do
       |> send_bearer(identity.token)
       |> get(
         "/api/v2/instances/#{identity.instance.id}/credentials/anthropic-team" <>
-          "?run_id=#{live.run_id}&claim_id=#{live.claim_id}&generation=1&runtime_epoch=0"
+          "?run_id=#{live.run_id}&claim_id=#{live.claim_id}"
       )
 
     assert ok.status == 200
@@ -462,14 +465,14 @@ defmodule SymmetryControlWeb.HarnessWorktreeRound2Test do
       |> send_bearer(identity.token)
       |> get(
         "/api/v2/instances/#{identity.instance.id}/credentials/anthropic-team" <>
-          "?run_id=#{live.run_id}&claim_id=#{Ecto.UUID.generate()}&generation=1&runtime_epoch=0"
+          "?run_id=#{live.run_id}&claim_id=#{Ecto.UUID.generate()}"
       )
 
     assert stale.status == 409
     assert json_body(stale)["error"] == "run_fence_stale"
   end
 
-  test "writer claim enforces authoritative run worktree, session, and full fence tuple", %{conn: conn} do
+  test "writer Admit enforces the authoritative task worktree and binds its exact claim", %{conn: conn} do
     identity = identity()
     reg_a = register(conn, identity, @local_id, "dev:1/ino:10", "ino:top-10")
     assert reg_a.status == 201
@@ -477,141 +480,48 @@ defmodule SymmetryControlWeb.HarnessWorktreeRound2Test do
 
     reg_b = register(conn, identity, @local_id_alt, "dev:1/ino:20", "ino:top-20")
     assert reg_b.status == 201
+    worktree_b_id = json_body(reg_b)["worktree_id"]
 
-    # A run without a bound authoritative worktree MUST fail closed on claim.
-    unbound_live = run(identity.instance)
+    project_id = GraphFixtures.project()
+    task_id = GraphFixtures.task(project_id, identity.user)
+    room = GraphFixtures.workroom(project_id, %{task_id: task_id})
 
-    unbound_claim =
-      conn
-      |> send_bearer(identity.token)
-      |> json_post("/api/v2/instances/#{identity.instance.id}/worktree-claims", %{
-        "schema_version" => "symmetry.v2.worktree_claim",
-        "local_worktree_id" => @local_id,
-        "owner_run_id" => unbound_live.run_id,
-        "owner_session_id" => "sess-unbound",
-        "claim_id" => unbound_live.claim_id,
-        "generation" => 1,
-        "runtime_epoch" => 0,
-        "launch_id" => "launch-unbound",
-        "access_mode" => "writer"
+    request_id =
+      Admission.insert_request!(%{
+        workroom_id: room,
+        task_id: task_id,
+        kind: "chat_turn",
+        disposition: "wake",
+        target_agent_profile: "codex",
+        cause_event_seq: 1,
+        epoch_id: 0
       })
 
-    assert unbound_claim.status == 409
-    assert json_body(unbound_claim)["error"] == "worktree_claim_conflict"
+    conn = send_bearer(conn, identity.token)
+    path = "/api/v2/workrooms/#{room}/admit"
+    attrs = %{"request_id" => request_id, "claim_id" => Ecto.UUID.generate(), "local_worktree_id" => @local_id}
 
-    live = run(identity.instance)
+    assert %{status: 422} = unbound = json_post(conn, path, attrs)
+    assert json_body(unbound)["error"] == "binding_required"
 
-    req_id =
-      Repo.one!(from r in "runs", where: r.id == ^Ecto.UUID.dump!(live.run_id), select: r.execution_request_id)
-
-    workroom_id =
-      Repo.one!(from er in "execution_requests", where: er.id == ^req_id, select: er.workroom_id)
-
-    project_id =
-      Repo.one!(from w in "workrooms", where: w.id == ^workroom_id, select: w.project_id)
-
-    task =
-      "tasks"
-      |> Repo.insert_all(
-        [
-          %{
-            project_id: project_id,
-            number: System.unique_integer([:positive]),
-            title: "Bound worktree task",
-            host_instance_id: Ecto.UUID.dump!(identity.instance.id),
-            worktree_id: Ecto.UUID.dump!(worktree_a_id)
-          }
-        ],
-        returning: [:id]
-      )
-      |> elem(1)
-      |> hd()
-
-    Repo.update_all(from(er in "execution_requests", where: er.id == ^req_id), set: [task_id: task.id])
-
-    Repo.update_all(from(r in "runs", where: r.id == ^Ecto.UUID.dump!(live.run_id)),
-      set: [harness_session_id: "sess-auth"]
+    Repo.update_all(from(t in "tasks", where: t.id == type(^task_id, :binary_id)),
+      set: [host_instance_id: Ecto.UUID.dump!(identity.instance.id), worktree_id: Ecto.UUID.dump!(worktree_a_id)]
     )
 
-    wrong_wt =
-      conn
-      |> send_bearer(identity.token)
-      |> json_post("/api/v2/instances/#{identity.instance.id}/worktree-claims", %{
-        "schema_version" => "symmetry.v2.worktree_claim",
-        "local_worktree_id" => @local_id_alt,
-        "owner_run_id" => live.run_id,
-        "owner_session_id" => "sess-auth",
-        "claim_id" => live.claim_id,
-        "generation" => 1,
-        "runtime_epoch" => 0,
-        "launch_id" => "launch-1",
-        "access_mode" => "writer"
-      })
+    assert %{status: 409} = wrong_worktree = json_post(conn, path, Map.put(attrs, "local_worktree_id", @local_id_alt))
+    assert json_body(wrong_worktree)["error"] == "binding_mismatch"
+    assert %{status: 400} = json_post(conn, path, Map.delete(attrs, "claim_id"))
+    assert WriterLock.fetch(identity.instance.id, worktree_a_id) == nil
+    assert WriterLock.fetch(identity.instance.id, worktree_b_id) == nil
 
-    assert wrong_wt.status == 409
-    assert json_body(wrong_wt)["error"] == "worktree_claim_conflict"
+    assert %{status: 200} = admitted = json_post(conn, path, attrs)
+    run = json_body(admitted)
+    assert {run["claim_id"], run["worktree_id"], run["local_worktree_id"]} ==
+             {attrs["claim_id"], worktree_a_id, @local_id}
 
-    wrong_sess =
-      conn
-      |> send_bearer(identity.token)
-      |> json_post("/api/v2/instances/#{identity.instance.id}/worktree-claims", %{
-        "schema_version" => "symmetry.v2.worktree_claim",
-        "local_worktree_id" => @local_id,
-        "owner_run_id" => live.run_id,
-        "owner_session_id" => "sess-other",
-        "claim_id" => live.claim_id,
-        "generation" => 1,
-        "runtime_epoch" => 0,
-        "launch_id" => "launch-1",
-        "access_mode" => "writer"
-      })
-
-    assert wrong_sess.status == 409
-
-    # Missing required fence / launch_id fails schema validation (400).
-    missing_fence =
-      conn
-      |> send_bearer(identity.token)
-      |> json_post("/api/v2/instances/#{identity.instance.id}/worktree-claims", %{
-        "schema_version" => "symmetry.v2.worktree_claim",
-        "local_worktree_id" => @local_id,
-        "owner_run_id" => live.run_id,
-        "owner_session_id" => "sess-auth",
-        "access_mode" => "writer"
-      })
-
-    assert missing_fence.status == 400
-
-    claimed =
-      conn
-      |> send_bearer(identity.token)
-      |> json_post("/api/v2/instances/#{identity.instance.id}/worktree-claims", %{
-        "schema_version" => "symmetry.v2.worktree_claim",
-        "local_worktree_id" => @local_id,
-        "owner_run_id" => live.run_id,
-        "owner_session_id" => "sess-auth",
-        "claim_id" => live.claim_id,
-        "generation" => 1,
-        "runtime_epoch" => 0,
-        "launch_id" => "launch-1",
-        "access_mode" => "writer"
-      })
-
-    assert claimed.status == 200
-
-    fence =
-      Repo.one!(
-        from c in "worktree_claims",
-          where:
-            c.instance_id == ^Ecto.UUID.dump!(identity.instance.id) and
-              c.worktree_id == ^Ecto.UUID.dump!(worktree_a_id),
-          select: c.owner_fence
-      )
-
-    assert fence["claim_id"] == live.claim_id
-    assert fence["generation"] == 1
-    assert fence["runtime_epoch"] == 0
-    assert fence["launch_id"] == "launch-1"
+    claim = WriterLock.fetch(identity.instance.id, worktree_a_id)
+    assert claim.owner_run_id == run["run_id"]
+    assert claim.owner_fence == %{"claim_id" => run["claim_id"]}
   end
 
   test "current_bundle with run_id returns the run's bound bundle_revision_id", %{conn: conn} do

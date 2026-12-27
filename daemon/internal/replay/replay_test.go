@@ -28,12 +28,12 @@ const testReceiptWorktreeID = "0193ad10-0000-7000-8000-000000000002"
 const testReceiptOID = "0123456789abcdef0123456789abcdef01234567"
 
 func terminalTestBody(transitionID, stateLabel string) []byte {
-	return []byte(fmt.Sprintf(`{"schema_version":"symmetry.v2.terminal_transition","claim_id":%q,"generation":1,"runtime_epoch":1,"state":%q,"transition_id":%q}`,
+	return []byte(fmt.Sprintf(`{"schema_version":"symmetry.v2.terminal_transition","claim_id":%q,"state":%q,"transition_id":%q}`,
 		testReceiptClaimID, stateLabel, transitionID))
 }
 
 func stopProofTestBody(switchID string) []byte {
-	return []byte(fmt.Sprintf(`{"schema_version":"symmetry.v2.switch_receipt","switch_id":%q,"worktree_id":%q,"from_run_id":%q,"stop_proof":{"wait_stopped":true,"os_mechanism":"windows_job_object"},"fidelity":{"converted":false,"installed":false,"loaded":false,"losses":[]}}`,
+	return []byte(fmt.Sprintf(`{"schema_version":"symmetry.v2.switch_receipt","switch_id":%q,"stop_proof":{"run_id":%q,"claim_id":%q,"wait_stopped":true,"os_mechanism":"windows_job_object"},"fidelity":{"converted":false,"installed":false,"loaded":false,"losses":[]}}`,
 		switchID, testReceiptWorktreeID, testReceiptRunID))
 }
 
@@ -538,7 +538,7 @@ func TestReplayPreservesTypedStorageErrorAndSupportsCommitBeforeAckLoss(t *testi
 	const runID = "0193ac11-1234-7abc-8def-0123456789ab"
 	const transitionID = "transition-ack-loss"
 	const secretToken = "sym_inst_commit_before_ack_loss_0123456789"
-	body := []byte(`{"schema_version":"symmetry.v2.terminal_transition","generation":1,"claim_id":"0193ac10-aaaa-7abc-8def-0123456789ab","transition_id":"transition-ack-loss","state":"succeeded","runtime_epoch":0}`)
+	body := []byte(`{"schema_version":"symmetry.v2.terminal_transition","claim_id":"0193ac10-aaaa-7abc-8def-0123456789ab","transition_id":"transition-ack-loss","state":"succeeded"}`)
 
 	var attempts int
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -810,7 +810,7 @@ func TestReplayPreservesOutboxAndDeferredBindingOn401And403RefreshableAuthFailur
 				Kind:            "gdd_stage_settlement",
 				Phase:           "pending_receipt",
 				State:           "pending",
-				DestinationJSON: `{"run_id":"0193ac11-1234-7abc-8def-012345678911","claim_id":"0193ac11-1234-7abc-8def-012345678912","generation":1,"runtime_epoch":0}`,
+				DestinationJSON: `{"run_id":"0193ac11-1234-7abc-8def-012345678911","claim_id":"0193ac11-1234-7abc-8def-012345678912"}`,
 			}); err != nil {
 				t.Fatal(err)
 			}

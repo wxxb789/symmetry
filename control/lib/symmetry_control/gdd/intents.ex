@@ -706,7 +706,6 @@ defmodule SymmetryControl.Gdd.Intents do
         fence
         |> Fence.verify_identity!(attrs)
         |> Fence.verify_lease_binding!()
-        |> Fence.verify_epoch!(attrs)
 
       :admitted ->
         # Effect-receipt settlement replays for an intent already bound at admission time

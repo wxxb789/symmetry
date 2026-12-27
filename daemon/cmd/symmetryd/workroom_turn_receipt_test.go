@@ -403,18 +403,15 @@ func newTurnTestAdmitted(runID, roomID, taskID, ctrlWT, localWT, claimID, runTok
 		LocalWorktreeID:    localWT,
 		TargetAgentProfile: "codex",
 		AccessMode:         "writer",
-		Generation:         1,
-		ClaimID:            claimID,
-		RuntimeEpoch:       0,
-		OwnerSessionID:     "sess-turn-" + runID,
-		LaunchID:           "launch-" + runID,
-		ReceiptID:          "rcpt-" + runID,
-		RunToken:           runToken,
-		SeedRoomSeq:        1,
-		SeedSHA256:         seedSHA,
-		RedactionVersion:   0,
-		SeedPayload:        map[string]any{"redaction_version": 0, "seed_room_seq": 1, "seeded_target_session_id": "sess-turn-receipt"},
-		CanonicalSeedJSON:  seedJSON,
+
+		ClaimID: claimID,
+
+		RunToken:          runToken,
+		SeedRoomSeq:       1,
+		SeedSHA256:        seedSHA,
+		RedactionVersion:  0,
+		SeedPayload:       map[string]any{"redaction_version": 0, "seed_room_seq": 1, "seeded_target_session_id": "sess-turn-receipt"},
+		CanonicalSeedJSON: seedJSON,
 	}
 }
 
@@ -533,7 +530,8 @@ func TestExecuteAdmittedTurnJournalsAndReplaysTurnReceiptsAcrossDroppedACKs(t *t
 
 			sink := newWorkroomTimelineSink(io.Discard)
 			var stdout bytes.Buffer
-			outcome, err := executeAdmittedTurn(ctx, rt, admitted, repo, "", "", "launch-turn-receipt", []string{wrapper}, sink, nil, &stdout)
+			prepareAdmittedWriter(t, rt, admitted, repo)
+			outcome, err := executeAdmittedTurn(ctx, rt, admitted, repo, "", "", []string{wrapper}, sink, nil, &stdout)
 			if err != nil {
 				t.Fatalf("executeAdmittedTurn: %v", err)
 			}
@@ -597,9 +595,8 @@ func TestTurnOutboxReplayRecoversCrashBoundariesAndRetiresClosedStart(t *testing
 			SteerMode:        "unsupported",
 			SeedRoomSeq:      new(int64(1)),
 			RedactionVersion: new(int64(0)),
-			RuntimeEpoch:     0,
-			ClaimID:          claimID,
-			Generation:       1,
+
+			ClaimID: claimID,
 		}
 		rawStart, _ := json.Marshal(startReq)
 		startPayload, err := rt.scrubStructured(rawStart)
@@ -611,12 +608,10 @@ func TestTurnOutboxReplayRecoversCrashBoundariesAndRetiresClosedStart(t *testing
 		}
 
 		pubReq := control.RoomMessageRequest{
-			WorkroomID:   workroomID,
-			TurnID:       "turn-crash-publish",
-			Body:         "A committed publish",
-			ClaimID:      claimID,
-			Generation:   1,
-			RuntimeEpoch: 0,
+			WorkroomID: workroomID,
+			TurnID:     "turn-crash-publish",
+			Body:       "A committed publish",
+			ClaimID:    claimID,
 		}
 		rawPub, _ := json.Marshal(pubReq)
 		pubPayload, err := rt.scrubStructured(rawPub)
@@ -628,12 +623,10 @@ func TestTurnOutboxReplayRecoversCrashBoundariesAndRetiresClosedStart(t *testing
 		}
 
 		holdReq := control.HeldDraftRequest{
-			WorkroomID:   workroomID,
-			TurnID:       "turn-crash-hold",
-			Body:         "A committed held draft",
-			ClaimID:      claimID,
-			Generation:   1,
-			RuntimeEpoch: 0,
+			WorkroomID: workroomID,
+			TurnID:     "turn-crash-hold",
+			Body:       "A committed held draft",
+			ClaimID:    claimID,
 		}
 		rawHold, _ := json.Marshal(holdReq)
 		holdPayload, err := rt.scrubStructured(rawHold)
@@ -717,9 +710,8 @@ func TestTurnOutboxReplayRecoversCrashBoundariesAndRetiresClosedStart(t *testing
 			TurnID:           "turn-pre-send",
 			SteerMode:        "unsupported",
 			RedactionVersion: new(int64(0)),
-			RuntimeEpoch:     0,
-			ClaimID:          claimID,
-			Generation:       1,
+
+			ClaimID: claimID,
 		}
 		raw, _ := json.Marshal(startReq)
 		payload, err := rt.scrubStructured(raw)
@@ -805,8 +797,7 @@ func TestTurnOutboxReplayRecoversCrashBoundariesAndRetiresClosedStart(t *testing
 		secretStore := saveTerminalTestEnrollment(t, ctx, rt.store, httpServer.URL, instToken)
 		req := control.RoomMessageRequest{
 			WorkroomID: workroomID, TurnID: "turn-missing-result", Body: "stored result is gone",
-			ClaimID: claimID, Generation: 1, RuntimeEpoch: 0,
-		}
+			ClaimID: claimID}
 		raw, _ := json.Marshal(req)
 		payload, err := rt.scrubStructured(raw)
 		if err != nil {
@@ -857,8 +848,7 @@ func TestTurnOutboxReplayRecoversCrashBoundariesAndRetiresClosedStart(t *testing
 		secretStore := saveTerminalTestEnrollment(t, ctx, rt.store, httpServer.URL, instToken)
 		startReq := control.StartTurnRequest{
 			TurnID: "turn-already-closed", SteerMode: "unsupported", RedactionVersion: new(int64(0)),
-			RuntimeEpoch: 0, ClaimID: claimID, Generation: 1,
-		}
+			ClaimID: claimID}
 		raw, _ := json.Marshal(startReq)
 		payload, err := rt.scrubStructured(raw)
 		if err != nil {
@@ -869,8 +859,7 @@ func TestTurnOutboxReplayRecoversCrashBoundariesAndRetiresClosedStart(t *testing
 		}
 		holdReq := control.HeldDraftRequest{
 			WorkroomID: workroomID, TurnID: "turn-after-closed", Body: "later row must still drain",
-			ClaimID: claimID, Generation: 1, RuntimeEpoch: 0,
-		}
+			ClaimID: claimID}
 		rawHold, _ := json.Marshal(holdReq)
 		holdPayload, err := rt.scrubStructured(rawHold)
 		if err != nil {

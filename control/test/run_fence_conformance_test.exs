@@ -142,7 +142,11 @@ defmodule SymmetryControl.RunFenceConformanceTest do
         state: "pending"
       })
 
-    assert {:ok, admitted} = Admission.admit_next(ctx.room, Map.fetch!(ctx.instances, run), %{request_id: request})
+    assert {:ok, admitted} =
+             Admission.admit_next(ctx.room, Map.fetch!(ctx.instances, run), %{
+               request_id: request,
+               claim_id: Ecto.UUID.generate()
+             })
     assert fence["runId"] == run
     assert fence["instanceId"] == Map.fetch!(@instances, run)
 
@@ -221,8 +225,14 @@ defmodule SymmetryControl.RunFenceConformanceTest do
           }
       end
 
-    {%{"claim_id" => record.claim, "generation" => fence["generation"], "runtime_epoch" => fence["runtimeEpoch"]},
-     credential}
+    # Older traces encode stale authority in generation/epoch coordinates. The current
+    # wire encodes a stale daemon fence as a different claim identity.
+    claim_id =
+      if Map.take(fence, ~w(generation runtimeEpoch)) == Map.take(record.fence, ~w(generation runtimeEpoch)),
+        do: record.claim,
+        else: Ecto.UUID.generate()
+
+    {%{"claim_id" => claim_id}, credential}
   end
 
   defp assert_post_state!(ctx, state) do

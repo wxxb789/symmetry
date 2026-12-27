@@ -2,8 +2,6 @@ package main
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
@@ -46,7 +44,7 @@ func TestStartTurnSeedScrubFailureSettlesBeforeChildLaunch(t *testing.T) {
 		runPath    = "/api/v2/runs/" + runID
 	)
 	const seed = `{"seeded_target_session_id":"` + instTok + `","redaction_version":0,"seed_room_seq":1}`
-	var terminalCalls atomic.Int32
+	var terminalCalls, noLaunchCalls atomic.Int32
 	terminalIDs := make(chan string, 1)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("content-type", "application/json")
@@ -73,7 +71,7 @@ func TestStartTurnSeedScrubFailureSettlesBeforeChildLaunch(t *testing.T) {
 				w.WriteHeader(http.StatusBadRequest)
 				return
 			}
-			if body.State != "failed" || body.ClaimId != claimID || body.Generation != 1 || body.RuntimeEpoch != 0 || body.TransitionId != transitionID {
+			if body.State != "failed" || body.ClaimId != claimID || body.TransitionId != transitionID {
 				t.Errorf("incorrect failed terminal transition: %+v", body)
 			}
 			if r.Header.Get("Authorization") != "Bearer "+runToken || r.Header.Get("Idempotency-Key") != transitionID {
@@ -82,7 +80,12 @@ func TestStartTurnSeedScrubFailureSettlesBeforeChildLaunch(t *testing.T) {
 			_ = json.NewEncoder(w).Encode(control.TerminalReceipt{
 				RunID: runID, TransitionID: transitionID, State: "failed", Outcome: "accepted",
 			})
-		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/worktree-claims/release"):
+		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/worktree-claims/no-launch-stop"):
+			noLaunchCalls.Add(1)
+			if terminalCalls.Load() != 1 {
+				t.Error("NoLaunchStop preceded prelaunch End")
+			}
+			_, _ = occupancyReadBody(t, w, r, "no-launch-stop")
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"schema_version": "symmetry.v2.worktree_ack", "instance_id": testInstanceID,
 				"worktree_id": ctrlWT, "local_worktree_id": id.WorktreeID,
@@ -98,18 +101,20 @@ func TestStartTurnSeedScrubFailureSettlesBeforeChildLaunch(t *testing.T) {
 	rt := newTestRuntime(t, srv, instTok)
 	admitted := &control.AdmittedRun{
 		RunID: runID, WorkroomID: workroomID, WorktreeID: ctrlWT, LocalWorktreeID: id.WorktreeID,
-		TargetAgentProfile: "codex", AccessMode: "writer", OwnerSessionID: "sess-prelaunch",
-		ClaimID: claimID, Generation: 1, RunToken: runToken, SeedRoomSeq: 1,
+		TargetAgentProfile: "codex", AccessMode: "writer", ClaimID: claimID, RunToken: runToken, SeedRoomSeq: 1,
 	}
-	outcome, err := executeAdmittedTurn(ctx, rt, admitted, repo, "", "", "launch-prelaunch", []string{codexWrapper}, nil, nil, io.Discard)
+	prepareAdmittedWriter(t, rt, admitted, repo)
+	_, err = executeAdmittedTurn(ctx, rt, admitted, repo, "", "", []string{codexWrapper}, nil, nil, io.Discard)
 	if err == nil || err.Error() != "start-turn canonical seed failed egress scrubbing" {
 		t.Fatalf("expected original seed scrub failure, got %v", err)
 	}
 	if calls := terminalCalls.Load(); calls != 1 {
 		t.Fatalf("terminal PUT calls = %d, want 1", calls)
 	}
-	sum := sha256.Sum256([]byte(runID + "|" + outcome.TurnID))
-	if got, want := <-terminalIDs, "prelaunch-"+hex.EncodeToString(sum[:16]); got != want {
+	if noLaunchCalls.Load() != 1 {
+		t.Fatalf("NoLaunchStop calls = %d, want 1", noLaunchCalls.Load())
+	}
+	if got, want := <-terminalIDs, prelaunchTransitionID(runID); got != want {
 		t.Fatalf("terminal transition ID = %q, want %q", got, want)
 	}
 	if _, err := os.Stat(marker); !errors.Is(err, os.ErrNotExist) {

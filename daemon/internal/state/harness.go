@@ -31,6 +31,7 @@ var enrollmentScopedTables = []string{
 	"local_worktrees",
 	"local_worktree_locks",
 	"worktree_releases",
+	"writer_admissions",
 	"managed_launches",
 	"switch_receipts",
 	"harness_bundles",
@@ -70,6 +71,27 @@ CREATE TABLE IF NOT EXISTS local_worktree_locks (
   claimed_at TEXT NOT NULL,
   updated_at TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS writer_admissions (
+  claim_id TEXT PRIMARY KEY,
+  workroom_id TEXT NOT NULL,
+  worktree_id TEXT NOT NULL,
+  selection TEXT NOT NULL,
+  body BLOB NOT NULL,
+  phase TEXT NOT NULL,
+  run_id TEXT NOT NULL DEFAULT '',
+  receipt BLOB,
+  no_launch_body BLOB
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS writer_admissions_pending_selection
+  ON writer_admissions (selection) WHERE phase IN ('reserved','admitted');
+
+CREATE UNIQUE INDEX IF NOT EXISTS writer_admissions_run
+  ON writer_admissions (run_id) WHERE run_id <> '';
+
+CREATE INDEX IF NOT EXISTS writer_admissions_pending_claims
+  ON writer_admissions (claim_id) WHERE phase IN ('reserved','admitted','no_launch');
 
 CREATE TABLE IF NOT EXISTS harness_bundles (
   revision_id TEXT PRIMARY KEY,
@@ -133,6 +155,7 @@ CREATE TABLE IF NOT EXISTS worktree_releases (
   acknowledged_at TEXT,
   last_attempt_at TEXT NOT NULL DEFAULT '',
   ready_for_release INTEGER NOT NULL DEFAULT 1,
+  diff_body BLOB,
   task_id TEXT NOT NULL DEFAULT '',
   worktree_path TEXT NOT NULL DEFAULT '',
   PRIMARY KEY (worktree_id, owner_run_id)
@@ -248,6 +271,9 @@ func (s *Store) applyWorktreeSchema(ctx context.Context) error {
 		if err := s.ensureColumn(ctx, "worktree_releases", column.name, column.definition); err != nil {
 			return err
 		}
+	}
+	if err := s.ensureColumn(ctx, "worktree_releases", "diff_body", "BLOB"); err != nil {
+		return err
 	}
 	for _, column := range mergeApplyIntentColumns {
 		if err := s.ensureColumn(ctx, "harness_merge_apply_intents", column.name, column.definition); err != nil {

@@ -330,7 +330,7 @@ defmodule SymmetryControlWeb.WorkroomChannel do
   defp relay(_event, _payload, socket), do: socket
 
   defp advance_preview(socket, run_id, turn_id, chunk_seq, payload) do
-    key = {run_id, turn_id, payload["runtime_epoch"]}
+    key = {run_id, turn_id, payload["claim_id"]}
     {clock, cache} = socket.assigns.preview_cache
     access = clock + 1
 
@@ -427,14 +427,15 @@ defmodule SymmetryControlWeb.WorkroomChannel do
     {clock, cache} = socket.assigns.preview_cache
     run_id = Params.get(attrs, :run_id)
     turn_id = Params.get(attrs, :turn_id)
-    epoch = Params.get(attrs, :runtime_epoch)
+    claim_id = Params.get(attrs, :claim_id)
 
     remaining =
-      if is_nil(run_id) and is_nil(turn_id) and is_nil(epoch) do
+      if is_nil(run_id) and is_nil(turn_id) and is_nil(claim_id) do
         %{}
       else
-        Map.reject(cache, fn {{cached_run, cached_turn, cached_epoch}, _entry} ->
-          matches?(run_id, cached_run) and matches?(turn_id, cached_turn) and matches?(epoch, cached_epoch)
+        Map.reject(cache, fn {{cached_run, cached_turn, cached_claim}, _entry} ->
+          matches?(run_id, cached_run) and matches?(turn_id, cached_turn) and
+            matches?(claim_id, cached_claim)
         end)
       end
 

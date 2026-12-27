@@ -20,13 +20,13 @@ import (
 
 // gddTerminalBody matches contracts/generated/schemas/terminal-transition.schema.json (no forbidden run_id!).
 type gddTerminalBody struct {
-	SchemaVersion string             `json:"schema_version"`
-	Generation    int64              `json:"generation"`
-	ClaimID       string             `json:"claim_id"`
-	TransitionID  string             `json:"transition_id"`
-	State         string             `json:"state"`
-	RuntimeEpoch  int64              `json:"runtime_epoch"`
-	Outcome       gddTerminalOutcome `json:"outcome"`
+	SchemaVersion string `json:"schema_version"`
+
+	ClaimID      string `json:"claim_id"`
+	TransitionID string `json:"transition_id"`
+	State        string `json:"state"`
+
+	Outcome gddTerminalOutcome `json:"outcome"`
 }
 
 type gddTerminalOutcome struct {
@@ -260,9 +260,11 @@ func pollAutomationTick(ctx context.Context, rt *daemonRuntime, deps automationD
 	if rt == nil || rt.enrollment == nil {
 		return
 	}
-	_, _ = replayPendingTurnOutbox(ctx, rt, 20)
+	_, turnReplayErr := replayPendingTurnOutbox(ctx, rt, 20)
 	_, _ = replayPendingGddEffectOutbox(ctx, rt, 20)
-	_, _ = replayPendingGddTerminalOutbox(ctx, rt, 20)
+	if !errors.Is(turnReplayErr, errTurnReplayOrderBlocked) {
+		_, _ = replayPendingGddTerminalOutbox(ctx, rt, 20)
+	}
 	if rt.enrollment.InstanceKind == "automation" {
 		_, _ = pollAndPostPrReviews(ctx, rt, deps, 10)
 	}
@@ -395,27 +397,29 @@ func pollAndExecuteGddStages(ctx context.Context, rt *daemonRuntime, deps automa
 }
 
 func executeGddStageRequest(ctx context.Context, rt *daemonRuntime, deps automationDeps, sr control.PendingGddStageRequest) (retErr error) {
-	launchID, receiptID := newLaunchIncarnationID(), newLaunchIncarnationID()
-	admittedRun, err := rt.client.AdmitWorkroomRequest(ctx, rt.token, sr.WorkroomID, control.AdmitRequest{
-		RequestID: sr.ExecutionRequestID,
-		LaunchID:  launchID,
-		ReceiptID: receiptID,
+	worktreeID := ""
+	if sr.AccessMode == "writer" || sr.Stage == "implement" || sr.Stage == "simplify" {
+		worktreeID = derefString(sr.LocalWorktreeID)
+		if worktreeID == "" {
+			return fmt.Errorf("gdd writer stage %q has no registered local_worktree_id", sr.Stage)
+		}
+	}
+	admittedRun, releaseAdmission, err := admitWorkroom(ctx, rt, sr.WorkroomID, control.AdmitRequest{
+		RequestID: sr.ExecutionRequestID, LocalWorktreeID: worktreeID,
 	})
 	if err != nil {
 		return err
 	}
+	defer releaseAdmission()
 	renewal := startLeaseRenewal(ctx, rt, admittedRun)
 	defer func() { retErr = joinLeaseRenewal(renewal, retErr) }()
-	if admittedRun.LaunchID != "" {
-		launchID = admittedRun.LaunchID
-	}
-	if admittedRun.ReceiptID != "" {
-		receiptID = admittedRun.ReceiptID
-	}
 	// P1-01: Execute stage commands and capture real OS process-tree stop-proof for writer
 	// stages through `supervise.Run` before settling/releasing!
-	stageErr, disposition, actionKey, provenMech, provenPid := runAdmittedGddStage(ctx, rt, deps, sr, admittedRun)
+	stageErr, disposition, actionKey, _, provenPid := runAdmittedGddStage(ctx, rt, deps, sr, admittedRun)
 	renewal.Stop()
+	if admittedRun.AccessMode == "writer" && provenPid == 0 {
+		return errors.Join(stageErr, failUnlaunchedRun(ctx, rt, admittedRun))
+	}
 
 	// P1-01: NEVER settle a run `succeeded` before Control accepts the effect receipt!
 	// When a positive effect receipt hits a retryable delivery error and is durably journaled,
@@ -423,7 +427,7 @@ func executeGddStageRequest(ctx context.Context, rt *daemonRuntime, deps automat
 	// send; release any writer worktree stop-proof now and hold the terminal transition until
 	// replay confirms acceptance (settling `succeeded`) OR permanent 4xx rejection (`failed`).
 	if disposition == gddStageDeferred {
-		relErr := releaseGddStageWriterWorktree(ctx, rt, admittedRun, launchID, receiptID, provenMech, provenPid)
+		relErr := releaseGddStageWriterWorktree(ctx, rt, admittedRun)
 		return errors.Join(stageErr, relErr)
 	}
 
@@ -440,7 +444,7 @@ func executeGddStageRequest(ctx context.Context, rt *daemonRuntime, deps automat
 	// terminal outbox row before ACKing the effect, deliver that exact transition_id so
 	// we never emit duplicate terminal rows for the same run/actionKey!
 	settleErr := submitGddRunTerminalForAction(ctx, rt, admittedRun, actionKey, termState, exitCode)
-	relErr := releaseGddStageWriterWorktree(ctx, rt, admittedRun, launchID, receiptID, provenMech, provenPid)
+	relErr := releaseGddStageWriterWorktree(ctx, rt, admittedRun)
 	return errors.Join(stageErr, settleErr, relErr)
 }
 
@@ -481,44 +485,24 @@ func submitGddRunTerminalForAction(
 	return nil
 }
 
-func releaseGddStageWriterWorktree(
-	ctx context.Context,
-	rt *daemonRuntime,
-	admitted *control.AdmittedRun,
-	launchID, receiptID string,
-	provenMech string,
-	provenPid int,
-) error {
-	if admitted.AccessMode == "writer" && admitted.LocalWorktreeID != "" {
-		if provenMech == "" {
-			return fmt.Errorf("writer worktree %s lacks verified OS process-tree stop proof", admitted.LocalWorktreeID)
-		}
-		ownerSession := admitted.OwnerSessionID
-		if ownerSession == "" {
-			ownerSession = "session-" + admitted.RunID
-		}
-		// P1-01: Reuse the existing durable SQLite stop-proof + typed `releaseBody`
-		// (`symmetry.v2.worktree_release`, NO forbidden `instance_id`!) replay path!
-		rec := state.WorktreeRelease{
-			WorktreeID:     admitted.LocalWorktreeID,
-			OwnerRunID:     admitted.RunID,
-			OwnerSessionID: ownerSession,
-			LaunchID:       launchID,
-			ReceiptID:      receiptID,
-			ClaimID:        admitted.ClaimID,
-			Generation:     admitted.Generation,
-			RuntimeEpoch:   admitted.RuntimeEpoch,
-			OSMechanism:    provenMech,
-			Pid:            provenPid,
-			ProvenAt:       utcNow(),
-			TaskID:         admitted.TaskID,
-		}
-		if rErr := rt.store.RecordWorktreeRelease(ctx, rec); rErr != nil {
-			return fmt.Errorf("journal writer worktree stop proof: %w", rErr)
-		}
-		if _, relErr := releaseWriter(ctx, rt, admitted.LocalWorktreeID, admitted.RunID, ownerSession); relErr != nil {
-			return fmt.Errorf("release writer worktree %s (journaled for replay): %w", admitted.LocalWorktreeID, relErr)
-		}
+func releaseGddStageWriterWorktree(ctx context.Context, rt *daemonRuntime, admitted *control.AdmittedRun) error {
+	if admitted.AccessMode != "writer" {
+		return nil
+	}
+	cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), launchStopGrace)
+	defer cancel()
+	_, err := releaseWriter(cleanupCtx, rt, admitted.LocalWorktreeID, admitted.RunID, admitted.ClaimID)
+	return err
+}
+
+func journalGddWriterStop(ctx context.Context, rt *daemonRuntime, admitted *control.AdmittedRun, mechanism string, pid int) error {
+	cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), launchStopGrace)
+	defer cancel()
+	if err := rt.store.RecordWriterStop(cleanupCtx, state.WorktreeRelease{
+		WorktreeID: admitted.LocalWorktreeID, OwnerRunID: admitted.RunID, ClaimID: admitted.ClaimID,
+		OSMechanism: mechanism, Pid: pid, TaskID: admitted.TaskID,
+	}); err != nil {
+		return fmt.Errorf("journal writer worktree stop proof: %w", err)
 	}
 	return nil
 }
@@ -529,17 +513,21 @@ func runAdmittedGddStage(ctx context.Context, rt *daemonRuntime, deps automation
 	}
 
 	workDir := deps.stageWorkDir
-	if workDir == "" && sr.WorktreePath != nil {
-		workDir = *sr.WorktreePath
-	}
-	// D2/D7: Control refuses unbound writer admission, so a writer stage without a worktree
-	// path is not a product-reachable request. If one reaches the daemon anyway (stale row or
-	// hand-built request), fail closed instead of running the writer command in the daemon's
-	// own working directory (probe G-CWD).
-	if (sr.AccessMode == "writer" || sr.Stage == "implement" || sr.Stage == "simplify") &&
-		strings.TrimSpace(workDir) == "" {
-		return fmt.Errorf("gdd writer stage %q has no bound worktree path; refusing to run in the daemon working directory", sr.Stage),
-			gddStageFailed, "", "", 0
+	if admittedRun.AccessMode == "writer" || sr.Stage == "implement" || sr.Stage == "simplify" {
+		if admittedRun.AccessMode != "writer" {
+			return errors.New("writer stage has no writer admission"), gddStageFailed, "", "", 0
+		}
+		identity, err := registeredWriterIdentity(ctx, rt, admittedRun.LocalWorktreeID)
+		if err != nil {
+			return fmt.Errorf("resolve registered gdd worktree: %w", err), gddStageFailed, "", "", 0
+		}
+		workDir = identity.Toplevel
+	} else if id := derefString(sr.LocalWorktreeID); workDir == "" && id != "" {
+		identity, err := registeredWriterIdentity(ctx, rt, id)
+		if err != nil {
+			return err, gddStageFailed, "", "", 0
+		}
+		workDir = identity.Toplevel
 	}
 	subjectOID, _ := sr.SeedPayload["subject_commit_oid"].(string)
 	baseBranch, _ := sr.SeedPayload["base_branch"].(string)
@@ -561,34 +549,46 @@ func runAdmittedGddStage(ctx context.Context, rt *daemonRuntime, deps automation
 		// pausing takeover forever. A relay that cannot connect never blocks stage
 		// execution; takeover still fences the run and converges once the writer exits.
 		writerSink := newWorkroomTimelineSink(io.Discard)
-		writerSink.RegisterRunFence(admittedRun.RunID, admittedRun.ClaimID, admittedRun.Generation, admittedRun.RuntimeEpoch)
+		writerSink.RegisterRunFence(admittedRun.RunID, admittedRun.ClaimID)
 		stopWriterRelay := func() {}
 		if strings.TrimSpace(sr.WorkroomID) != "" {
 			if _, _, stopRelay, relayErr := startWorkroomLiveRelay(ctx, rt, sr.WorkroomID, writerSink); relayErr == nil {
 				stopWriterRelay = stopRelay
 			}
 		}
+		defer stopWriterRelay()
+		defer writerSink.UnregisterRunFence(admittedRun.RunID)
+		if err := rt.store.SetWriterLaunch(ctx, admittedRun.LocalWorktreeID, admittedRun.RunID, admittedRun.ClaimID, true); err != nil {
+			return err, gddStageFailed, "", "", 0
+		}
 		mech, pid, pErr := runWriterStageTree(ctx, sr.Stage, workDir, writerCmd, writerSink, admittedRun.RunID)
-		stopWriterRelay()
-		writerSink.UnregisterRunFence(admittedRun.RunID)
-		if pErr != nil {
-			return pErr, gddStageFailed, "", mech, pid
-		} else {
-			provenMech, provenPid = mech, pid
+		if pid == 0 {
+			cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), launchStopGrace)
+			defer cancel()
+			pErr = errors.Join(pErr, rt.store.SetWriterLaunch(cleanupCtx, admittedRun.LocalWorktreeID, admittedRun.RunID, admittedRun.ClaimID, false))
 		}
-		// P1-01: ALWAYS capture the actual post-stop writer output commit OID for BOTH
-		// `implement` and `simplify` (NEVER skipping because an input/seed OID was present!).
-		// If dirty work exists and consented paths are specified, checkpoint cleanly;
-		// otherwise read actual post-stop `git rev-parse HEAD` (requiring clean tree!).
-		outputOID, oidErr := captureWriterOutputOID(ctx, deps, sr, workDir)
-		if oidErr != nil {
-			return oidErr, gddStageFailed, "", provenMech, provenPid
+		if pid == 0 {
+			return pErr, gddStageFailed, "", "", 0
 		}
+		if mech == "" {
+			return errors.Join(pErr, state.ErrWorktreeReleaseNotProven), gddStageFailed, "", "", pid
+		}
+		// Checkpoint the writer's output before releasing its physical lock. Once
+		// its last local write is complete, journal the OS stop before any HTTP
+		// requests or errors can interrupt settlement.
+		var outputOID string
+		if pErr == nil {
+			outputOID, pErr = captureWriterOutputOID(ctx, deps, sr, workDir)
+		}
+		if err := journalGddWriterStop(ctx, rt, admittedRun, mech, pid); err != nil || pErr != nil {
+			return errors.Join(pErr, err), gddStageFailed, "", mech, pid
+		}
+		provenMech, provenPid = mech, pid
 		subjectOID = outputOID
 		if err := gdd.ValidateOID(subjectOID); err != nil {
 			return fmt.Errorf("stage %s missing valid subject_commit_oid: %w", sr.Stage, err), gddStageFailed, "", provenMech, provenPid
 		}
-		if err := rt.client.FreezeGddRunSubject(ctx, rt.token, admittedRun.RunID, admittedRun.ClaimID, admittedRun.Generation, admittedRun.RuntimeEpoch, subjectOID); err != nil {
+		if err := rt.client.FreezeGddRunSubject(ctx, rt.token, admittedRun.RunID, admittedRun.ClaimID, subjectOID); err != nil {
 			return err, gddStageFailed, "", provenMech, provenPid
 		}
 		intent, err := rt.client.CreateGddIntent(ctx, rt.token, control.CreateGddIntentRequest{

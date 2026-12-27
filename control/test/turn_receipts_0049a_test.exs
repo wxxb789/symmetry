@@ -281,25 +281,11 @@ defmodule SymmetryControl.TurnReceipts0049aTest do
     assert initiate.status == 202, initiate.resp_body
     switch_id = json_body(initiate)["switch_id"]
 
-    proof = %{
-      "wait_stopped" => true,
-      "os_mechanism" => "linux_process_group",
-      "claim_id" => run["claim_id"],
-      "generation" => run["generation"],
-      "runtime_epoch" => run["runtime_epoch"],
-      "owner_session_id" => run["owner_session_id"],
-      # ---------------------------------------------------------------------------
-      # Helpers
-      # ---------------------------------------------------------------------------
-      "launch_id" => run["launch_id"],
-      "receipt_id" => run["receipt_id"]
-    }
+    proof = SymmetryControl.GraphFixtures.stop_proof(run)
 
     stop_body = %{
       "schema_version" => "symmetry.v2.switch_receipt",
       "switch_id" => switch_id,
-      "worktree_id" => run["worktree_id"],
-      "from_run_id" => run["run_id"],
       "stop_proof" => proof,
       "fidelity" => %{"converted" => true, "installed" => false, "loaded" => false, "losses" => []}
     }
@@ -413,7 +399,7 @@ defmodule SymmetryControl.TurnReceipts0049aTest do
              })
 
     request = request_at(ctx.room, seq)
-    run = accepted_admit(ctx, %{"request_id" => request.id})
+    run = accepted_admit(ctx, %{"request_id" => request.id, "local_worktree_id" => local_id})
     assert run["access_mode"] == "writer"
     assert run["worktree_id"] == worktree_id
     run
@@ -434,6 +420,7 @@ defmodule SymmetryControl.TurnReceipts0049aTest do
   end
 
   defp accepted_admit(ctx, attrs) do
+    attrs = Map.put(attrs, "claim_id", Ecto.UUID.generate())
     response = post_as(ctx.token, "/api/v2/workrooms/#{ctx.room}/admit", attrs)
     assert response.status == 200, response.resp_body
     json_body(response)
@@ -464,7 +451,7 @@ defmodule SymmetryControl.TurnReceipts0049aTest do
     })
   end
 
-  defp fence(run), do: Map.take(run, ~w(claim_id generation runtime_epoch))
+  defp fence(run), do: Map.take(run, ~w(claim_id))
   defp run_path(run, suffix), do: "/api/v2/runs/#{run["run_id"]}/#{suffix}"
   defp post_as(token, path, body), do: build_conn() |> send_bearer(token) |> json_post(path, body)
   defp put_as(token, path, body), do: build_conn() |> send_bearer(token) |> json_put(path, body)

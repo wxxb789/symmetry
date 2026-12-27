@@ -59,15 +59,16 @@ func TestIntegratedDirtySwitchIntoBAndConsentedSnapshotImport(t *testing.T) {
 		bRunIDCCC     = "0193ad20-0000-7000-8000-000000000052"
 		wakeRequestID = "0193ad20-0000-7000-8000-000000000060"
 		transferID    = "0193ad20-0000-7000-8000-000000000070"
-		claimID       = "0193ad20-0000-7000-8000-000000000080"
+
 		instanceToken = "sym_inst_integrated_test_token_123456"
 	)
 
 	var (
-		mu                   sync.Mutex
-		admitCount           int
-		aLaunchID            string
-		aReceiptID           string
+		admissionStore *state.Store
+		claimID        string
+		mu             sync.Mutex
+		admitCount     int
+
 		turnIDByRun          = map[string]string{}
 		diffCountByRun       = map[string]int{}
 		diffPayloadByRun     = map[string]control.DiffProjectionRequest{}
@@ -135,12 +136,7 @@ func TestIntegratedDirtySwitchIntoBAndConsentedSnapshotImport(t *testing.T) {
 				LocalWorktreeID: srcIdentity.WorktreeID,
 				FromRunID:       fromRunID,
 				FromFence: map[string]any{
-					"claim_id":         claimID,
-					"generation":       1,
-					"runtime_epoch":    0,
-					"launch_id":        aLaunchID,
-					"receipt_id":       aReceiptID,
-					"owner_session_id": "sess-a-native",
+					"claim_id": claimID,
 				},
 				ToAgentProfile:  "codex",
 				SourceSessionID: "sess-a-native",
@@ -159,9 +155,7 @@ func TestIntegratedDirtySwitchIntoBAndConsentedSnapshotImport(t *testing.T) {
 			}
 			_ = json.Unmarshal(body, &parsed)
 			sp := parsed.StopProof
-			if !sp.WaitStopped || sp.LaunchID != aLaunchID || sp.ReceiptID != aReceiptID || sp.ReceiptID == "" ||
-				sp.OwnerSessionID != "sess-a-native" || sp.ClaimID != claimID ||
-				sp.Generation != 1 || sp.RuntimeEpoch == nil || *sp.RuntimeEpoch != 0 {
+			if !sp.WaitStopped || sp.RunId != fromRunID || sp.ClaimId != claimID || sp.OsMechanism == "" {
 				w.WriteHeader(http.StatusConflict)
 				_ = json.NewEncoder(w).Encode(map[string]any{"error": "ownership_lost"})
 				return
@@ -274,16 +268,16 @@ func TestIntegratedDirtySwitchIntoBAndConsentedSnapshotImport(t *testing.T) {
 		case r.Method == http.MethodPost && r.URL.Path == "/api/v2/instances/"+testInstanceID+"/worktree-claims/release":
 			if activeSwitchFence {
 				w.WriteHeader(http.StatusConflict)
-				_ = json.NewEncoder(w).Encode(map[string]any{"error": "worktree_claim_conflict"})
+				_ = json.NewEncoder(w).Encode(map[string]any{"error": "switch_in_progress"})
 				return
 			}
 			var relReq struct {
-				OwnerRunID string `json:"owner_run_id"`
+				StopProof agentswitch.StopProof `json:"stop_proof"`
 			}
 			_ = json.Unmarshal(body, &relReq)
 			// P2-08: Correlate diffBeforeRelease strictly per-run (map keyed by run_id, NOT a global counter)!
-			if diffCountByRun[relReq.OwnerRunID] > 0 {
-				diffBeforeReleaseMap[relReq.OwnerRunID] = true
+			if diffCountByRun[relReq.StopProof.RunId] > 0 {
+				diffBeforeReleaseMap[relReq.StopProof.RunId] = true
 			}
 			normalReleases++
 			_ = json.NewEncoder(w).Encode(map[string]any{
@@ -299,19 +293,16 @@ func TestIntegratedDirtySwitchIntoBAndConsentedSnapshotImport(t *testing.T) {
 		case r.Method == http.MethodPost && r.URL.Path == "/api/v2/workrooms/"+workroomID+"/admit":
 			var req control.AdmitRequest
 			_ = json.Unmarshal(body, &req)
+			assertAdmissionReserved(t, admissionStore, srcIdentity.WorktreeID, body, req)
 			admitRequestedID = req.RequestID
 			admitCount++
 			runIDOut := fromRunID
-			ownerSess := "sess-a-native"
 			if admitCount == 1 {
-				aLaunchID = req.LaunchID
-				aReceiptID = req.ReceiptID
+				claimID = req.ClaimID
 			} else if admitCount == 2 {
 				runIDOut = bRunID
-				ownerSess = seededSession
 			} else {
 				runIDOut = bRunIDCCC
-				ownerSess = seededSession
 			}
 			seedPayload := map[string]any{
 				"redaction_version":        0,
@@ -335,20 +326,17 @@ func TestIntegratedDirtySwitchIntoBAndConsentedSnapshotImport(t *testing.T) {
 				TargetAgentProfile: "codex",
 				AccessMode:         "writer",
 				Kind:               "chat_turn",
-				Generation:         1,
-				ClaimID:            claimID,
-				RuntimeEpoch:       0,
-				OwnerSessionID:     ownerSess,
-				LaunchID:           req.LaunchID,
-				ReceiptID:          req.ReceiptID,
-				RunToken:           "sym_run_b_token_123456",
-				SeedRoomSeq:        5,
-				SeedSHA256:         seedDigest,
-				ObservedRoomSeq:    0,
-				EpochID:            1,
-				SeedPayload:        seedPayload,
-				CanonicalSeedJSON:  string(canonicalSeedBytes),
-				LeaseExpiresAt:     time.Now().UTC().Add(time.Hour).Format("2006-01-02T15:04:05Z"),
+
+				ClaimID: req.ClaimID,
+
+				RunToken:          "sym_run_b_token_123456",
+				SeedRoomSeq:       5,
+				SeedSHA256:        seedDigest,
+				ObservedRoomSeq:   0,
+				EpochID:           1,
+				SeedPayload:       seedPayload,
+				CanonicalSeedJSON: string(canonicalSeedBytes),
+				LeaseExpiresAt:    time.Now().UTC().Add(time.Hour).Format("2006-01-02T15:04:05Z"),
 			})
 
 		case r.Method == http.MethodPost && (r.URL.Path == "/api/v2/runs/"+fromRunID+"/turns" || r.URL.Path == "/api/v2/runs/"+bRunID+"/turns" || r.URL.Path == "/api/v2/runs/"+bRunIDCCC+"/turns"):
@@ -446,10 +434,10 @@ func TestIntegratedDirtySwitchIntoBAndConsentedSnapshotImport(t *testing.T) {
 				"worktree_id":       destCtrlWT,
 				"local_worktree_id": destIdentity.WorktreeID,
 				"owner_run_id":      nil,
-				"owner_session_id":  nil,
-				"state":             "unclaimed",
-				"lock_version":      1,
-				"outcome":           "created",
+
+				"state":        "unclaimed",
+				"lock_version": 1,
+				"outcome":      "created",
 			})
 
 		case r.Method == http.MethodPost && r.URL.Path == "/api/v2/relay-transfers/"+transferID+"/reserve":
@@ -553,16 +541,22 @@ func TestIntegratedDirtySwitchIntoBAndConsentedSnapshotImport(t *testing.T) {
 	activeSwitchFence = true
 	mu.Unlock()
 
-	launchA := newLaunchIncarnationID()
-	receiptA := newLaunchIncarnationID()
-	admittedA, err := rtA.client.AdmitWorkroomRequest(ctx, rtA.token, workroomID, control.AdmitRequest{
-		TargetAgentProfile: "codex",
-		LaunchID:           launchA,
-		ReceiptID:          receiptA,
+	registerTestWriter(t, ctx, rtA.store, srcRepo)
+	admissionStore, err = state.Open(statePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = admissionStore.Close() })
+	if err := admissionStore.VerifyAndBindEnrollmentScope(ctx, rtA.enrollment.Scope()); err != nil {
+		t.Fatal(err)
+	}
+	admittedA, releaseA, err := admitWorkroom(ctx, rtA, workroomID, control.AdmitRequest{
+		TargetAgentProfile: "codex", LocalWorktreeID: srcIdentity.WorktreeID,
 	})
 	if err != nil {
 		t.Fatalf("admit writer A: %v", err)
 	}
+	t.Cleanup(releaseA)
 	readyFile := filepath.Join(t.TempDir(), "a.ready")
 	t.Setenv("SYMMETRY_TEST_HELPER_MODE", "run_writer_a")
 	t.Setenv("SYMMETRY_A_READY_FILE", readyFile)
@@ -631,7 +625,7 @@ func TestIntegratedDirtySwitchIntoBAndConsentedSnapshotImport(t *testing.T) {
 		}
 	})
 	go func() {
-		_, err := executeAdmittedTurn(ctxA, rtA, admittedA, srcRepo, "", "", launchA, []string{codexWrapper}, sinkA, clientA, io.Discard)
+		_, err := executeAdmittedTurn(ctxA, rtA, admittedA, srcRepo, "", "", []string{codexWrapper}, sinkA, clientA, io.Discard)
 		aDone <- err
 	}()
 
@@ -649,7 +643,12 @@ func TestIntegratedDirtySwitchIntoBAndConsentedSnapshotImport(t *testing.T) {
 		time.Sleep(15 * time.Millisecond)
 	}
 	if !readySeen {
-		t.Fatal("writer A never wrote ready marker before timeout")
+		cancelA()
+		writerErr, _ := joinWriterA()
+		mu.Lock()
+		reachedStart := startTurnCalled
+		mu.Unlock()
+		t.Fatalf("writer A never wrote ready marker before timeout (StartTurn=%v, writer error=%v)", reachedStart, writerErr)
 	}
 
 	// P1-01: An idle relay that does NOT own run A MUST ignore A's abort command!
@@ -692,7 +691,7 @@ func TestIntegratedDirtySwitchIntoBAndConsentedSnapshotImport(t *testing.T) {
 	mu.Unlock()
 
 	wsSendCmdCh <- abortFrame
-	if err, ok := joinWriterA(); !ok || err != nil {
+	if err, ok := joinWriterA(); !ok || err == nil || !strings.Contains(err.Error(), "switch_in_progress") {
 		stopRelayA()
 		t.Fatalf("admitted writer A turn exit: %v", err)
 	}
@@ -732,7 +731,7 @@ func TestIntegratedDirtySwitchIntoBAndConsentedSnapshotImport(t *testing.T) {
 		"--path", srcRepo,
 		"--from-run", fromRunID,
 		"--claim", claimID,
-		"--generation", "1",
+
 		"--source-provider", "claude_code",
 		"--target", "codex",
 		"--contract", "Preserve dirty file app.txt",
@@ -747,8 +746,8 @@ func TestIntegratedDirtySwitchIntoBAndConsentedSnapshotImport(t *testing.T) {
 	if len(stopProofBytes) == 0 || len(completionBytes) == 0 {
 		t.Fatalf("missing stop proof or completion HTTP receipts")
 	}
-	if !strings.Contains(string(stopProofBytes), `"launch_id":"`+launchA+`"`) || !strings.Contains(string(stopProofBytes), `"runtime_epoch":0`) || !strings.Contains(string(stopProofBytes), `"owner_session_id":"sess-a-native"`) {
-		t.Fatalf("stop proof missing complete local fence/epoch/session binding: %s", string(stopProofBytes))
+	if !strings.Contains(string(stopProofBytes), `"claim_id":"`+claimID+`"`) || !strings.Contains(string(stopProofBytes), `"run_id":"`+fromRunID+`"`) {
+		t.Fatalf("stop proof missing Run/claim binding: %s", string(stopProofBytes))
 	}
 	// P2-05: Constructed Context fallback MUST NOT falsely claim native `resumed: true`!
 	// P2-08: Verify A's switch release was backed by A's OWN Diff payload (correlating strictly by run_id)!
@@ -797,7 +796,7 @@ func TestIntegratedDirtySwitchIntoBAndConsentedSnapshotImport(t *testing.T) {
 		"--path", srcRepo,
 		"--from-run", fromRunID,
 		"--claim", claimID,
-		"--generation", "1",
+
 		"--source-provider", "claude_code",
 		"--target", "codex",
 		"--state", statePath,

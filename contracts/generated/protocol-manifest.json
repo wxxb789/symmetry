@@ -1,5 +1,5 @@
 {
-  "protocol_version": "2.1.0",
+  "protocol_version": "2.2.0",
   "http": [
     {
       "method": "POST",
@@ -672,21 +672,9 @@
         },
         {
           "in": "query",
-          "name": "generation",
-          "required": false,
-          "schema": null
-        },
-        {
-          "in": "query",
           "name": "run_id",
           "required": false,
           "schema": "uuid"
-        },
-        {
-          "in": "query",
-          "name": "runtime_epoch",
-          "required": false,
-          "schema": null
         }
       ]
     },
@@ -1163,16 +1151,16 @@
     },
     {
       "method": "POST",
-      "path": "/api/v2/instances/{instance_id}/worktree-claims",
-      "operation_id": "Instances_claimWorktree",
+      "path": "/api/v2/instances/{instance_id}/worktree-claims/no-launch-stop",
+      "operation_id": "Instances_noLaunchStop",
       "producer": "daemon",
       "credential": "instance_token_privileged",
       "idempotency": "natural_key",
-      "x-transition": "claim-worktree",
-      "x-idempotency-key": "no-durable-key",
+      "x-transition": "no-launch-stop",
+      "x-idempotency-key": "run_id,claim_id",
       "body_cap_bytes": 1048576,
       "protocol_version_required": true,
-      "request_schema": "worktree-claim",
+      "request_schema": "no-launch-stop",
       "response": {
         "status": 200,
         "schema": "worktree-ack"
@@ -1200,7 +1188,7 @@
       "credential": "instance_token_privileged",
       "idempotency": "natural_key",
       "x-transition": "release-worktree",
-      "x-idempotency-key": "run_id,launch_id",
+      "x-idempotency-key": "run_id,claim_id",
       "body_cap_bytes": 1048576,
       "protocol_version_required": true,
       "request_schema": "worktree-release",
@@ -2339,7 +2327,7 @@
       "credential": "instance_token_privileged",
       "idempotency": "natural_key",
       "x-transition": "admit-run",
-      "x-idempotency-key": "no-durable-key",
+      "x-idempotency-key": "claim_id",
       "body_cap_bytes": 1048576,
       "protocol_version_required": true,
       "request_schema": "workroom-admit-request",
@@ -3627,6 +3615,7 @@
     "loose-git-oid",
     "mcp-request",
     "mcp-response",
+    "no-launch-stop",
     "operation-ack",
     "pause-takeover-request",
     "phoenix-frame-tuple",
@@ -3707,6 +3696,7 @@
     "start-turn-request",
     "steer-applied-request",
     "steer-unapplied-request",
+    "stop-proof",
     "switch-agent-request",
     "switch-completion",
     "switch-resumed-request",
@@ -3755,7 +3745,6 @@
     "workroom-thread-subscription",
     "workroom-thread-summary",
     "worktree-ack",
-    "worktree-claim",
     "worktree-heartbeat",
     "worktree-heartbeat-ack",
     "worktree-registration",

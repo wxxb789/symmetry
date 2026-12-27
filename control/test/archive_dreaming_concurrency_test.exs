@@ -335,9 +335,7 @@ defmodule SymmetryControl.ArchiveDreamingConcurrencyTest do
 
     fence = %{
       "run_id" => run_id,
-      "claim_id" => claim_id,
-      "generation" => 1,
-      "runtime_epoch" => 0
+      "claim_id" => claim_id
     }
 
     assert {:ok, _} = Credentials.fetch(ctx.instance.id, cred_name, fence, ctx.credential)
@@ -520,7 +518,7 @@ defmodule SymmetryControl.ArchiveDreamingConcurrencyTest do
     ])
 
     run_id = Ecto.UUID.load!(run.id)
-    fence = %{"run_id" => run_id, "claim_id" => claim_id, "generation" => 1, "runtime_epoch" => 0}
+    fence = %{"run_id" => run_id, "claim_id" => claim_id}
     assert {:ok, _} = Credentials.fetch(ctx.instance.id, cred_name, fence, ctx.credential)
 
     native = "four-way-sess-#{System.unique_integer([:positive])}"
@@ -581,17 +579,17 @@ defmodule SymmetryControl.ArchiveDreamingConcurrencyTest do
         :ok = Sandbox.checkout(Repo, sandbox: false)
 
         try do
+          transition_id = Ecto.UUID.generate()
+
           Runs.settle_terminal(
             run_id,
-            Ecto.UUID.generate(),
+            transition_id,
             %{
               "schema_version" => "symmetry.v2.terminal_transition",
-              "run_id" => run_id,
+              "transition_id" => transition_id,
               "claim_id" => claim_id,
-              "generation" => 1,
-              "runtime_epoch" => 0,
               "state" => "succeeded",
-              "summary" => "done"
+              "outcome" => %{"summary" => "done"}
             },
             ctx.credential
           )

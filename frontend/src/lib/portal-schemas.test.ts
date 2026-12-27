@@ -242,7 +242,12 @@ describe("portal-schemas & contract decoders", () => {
           worktree_id: "0193ad10-0000-7000-8000-000000000101",
           from_run_id: "0193ad10-0000-7000-8000-000000000102",
           to_agent_profile: "omp",
-          stop_proof: { wait_stopped: true, os_mechanism: "linux_process_group" },
+          stop_proof: {
+            run_id: "0193ad10-0000-7000-8000-000000000102",
+            claim_id: "0193ad10-0000-7000-8000-000000000103",
+            wait_stopped: true,
+            os_mechanism: "linux_process_group",
+          },
           fidelity: {
             converted: true,
             installed: true,
@@ -287,7 +292,12 @@ describe("portal-schemas & contract decoders", () => {
           worktree_id: "0193ad10-0000-7000-8000-000000000101",
           from_run_id: "0193ad10-0000-7000-8000-000000000102",
           to_agent_profile: "omp",
-          stop_proof: { wait_stopped: true, os_mechanism: "linux_process_group" },
+          stop_proof: {
+            run_id: "0193ad10-0000-7000-8000-000000000102",
+            claim_id: "0193ad10-0000-7000-8000-000000000103",
+            wait_stopped: true,
+            os_mechanism: "linux_process_group",
+          },
           observed_native_session_id: "omp-sess-99",
           fidelity: {
             converted: true,

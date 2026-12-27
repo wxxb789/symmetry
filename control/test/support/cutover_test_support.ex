@@ -47,6 +47,7 @@ defmodule SymmetryControl.CutoverTestSupport do
     "instance_forfeits",
     "run_stops_legacy",
     "run_stops",
+    "run_no_launch_stops",
     "runs",
     "execution_requests",
     "workrooms",

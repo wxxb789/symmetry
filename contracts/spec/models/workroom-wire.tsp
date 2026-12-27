@@ -110,27 +110,6 @@ model RoomDiffProjection {
   patch_preview?: string;
 }
 
-model SwitchStopProof {
-  wait_stopped: true;
-  os_mechanism: "windows_job_object" | "linux_process_group" | "systemd_scope";
-  @minLength(1)
-  @maxLength(128)
-  launch_id?: string | null;
-  @minLength(1)
-  @maxLength(128)
-  receipt_id?: string | null;
-  @minLength(1)
-  @maxLength(256)
-  owner_session_id?: string | null;
-  claim_id?: Uuid | null;
-  @minValue(1)
-  @maxValue(9007199254740991)
-  generation?: int64 | null;
-  @minValue(0)
-  @maxValue(9007199254740991)
-  runtime_epoch?: int64 | null;
-}
-
 model SwitchFidelityLosses {
   @minValue(0)
   @maxValue(2147483647)
@@ -393,7 +372,7 @@ model RoomEventSwitchReceiptPayload {
   @minLength(1)
   @maxLength(128)
   to_agent_profile: string;
-  stop_proof: SwitchStopProof;
+  stop_proof: StopProof;
   fidelity: SwitchFidelity;
   resumed_run_id?: Uuid;
   @minLength(1)

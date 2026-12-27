@@ -11,7 +11,6 @@ defmodule SymmetryControl.ExecutionFenceTest do
   alias SymmetryControl.Repo
   alias SymmetryControl.Runs
   alias SymmetryControl.Workrooms.Admission
-  alias SymmetryControl.Worktrees.WriterLock
 
   defp instance_credential(user, instance) do
     %Credential{kind: :instance_token, id: instance.id, instance_id: instance.id, user_id: user.id}
@@ -27,7 +26,7 @@ defmodule SymmetryControl.ExecutionFenceTest do
     }
   end
 
-  defp stream_opts(run), do: [fence: %{claim_id: run.claim_id, generation: 1, runtime_epoch: 0}]
+  defp stream_opts(run), do: [fence: %{claim_id: run.claim_id}]
 
   defp run_row(run_id) do
     row = Repo.one!(from(r in "runs", where: r.id == type(^run_id, :binary_id), select: map(r, [:id, :instance_id])))
@@ -131,10 +130,8 @@ defmodule SymmetryControl.ExecutionFenceTest do
 
     body = %{
       "schema_version" => "symmetry.v2.terminal_transition",
-      "generation" => 1,
       "claim_id" => fresh_run.claim_id,
       "transition_id" => "post-reenroll-stale",
-      "runtime_epoch" => 0,
       "state" => "succeeded"
     }
 
@@ -184,7 +181,7 @@ defmodule SymmetryControl.ExecutionFenceTest do
     assert :ok = Accounts.revoke_instance(instance.id, user.id)
 
     assert {:error, :credential_revoked} =
-             Admission.admit_next(workroom_id, cred, %{request_id: request_id})
+             Admission.admit_next(workroom_id, cred, %{request_id: request_id, claim_id: Ecto.UUID.generate()})
   end
 
   test "the admitted writer fence is live at expiry, not a microsecond later, without lease re-admission" do
@@ -192,7 +189,8 @@ defmodule SymmetryControl.ExecutionFenceTest do
     {instance, instance_token} = AuthFixtures.instance(user)
     {:ok, inst_cred} = Accounts.authenticate_instance(instance_token)
     project = GraphFixtures.project()
-    worktree = GraphFixtures.worktree(instance)
+    local_worktree_id = String.duplicate("a", 64)
+    worktree = GraphFixtures.worktree(instance, %{local_worktree_id: local_worktree_id})
     task = GraphFixtures.task(project, user, %{host_instance_id: instance.id, worktree_id: worktree})
     workroom_id = GraphFixtures.workroom(project, %{task_id: task})
 
@@ -213,19 +211,23 @@ defmodule SymmetryControl.ExecutionFenceTest do
         state: "pending"
       })
 
-    assert {:ok, admitted} = Admission.admit_next(workroom_id, inst_cred, %{request_id: request_id})
+    admit_attrs = %{request_id: request_id, claim_id: Ecto.UUID.generate(), local_worktree_id: local_worktree_id}
+    assert {:ok, admitted} = Admission.admit_next(workroom_id, inst_cred, admit_attrs)
     run_id = admitted["run_id"]
     {:ok, run_cred} = Accounts.authenticate_run(run_id, admitted["run_token"])
     {:ok, expiry, 0} = DateTime.from_iso8601(admitted["lease_expires_at"])
-    identity = Map.take(admitted, ~w(claim_id generation runtime_epoch))
-    writer = Map.merge(identity, Map.take(admitted, ~w(run_id owner_session_id launch_id receipt_id)))
+    identity = Map.take(admitted, ~w(claim_id))
     progress = Map.put(identity, :observed_room_seq, 3)
     stream = [workroom_id: workroom_id, fence: identity]
 
     Clock.put_test_time(expiry)
     assert Accounts.live_run_credential?(run_cred)
     assert {:ok, _} = Fence.verify_stream!(run_id, run_cred, stream)
-    assert {:ok, %{replayed: true}} = WriterLock.acquire!(worktree, inst_cred, writer)
+    assert {:ok, %{"run_id" => ^run_id, "run_token" => replay_token}} =
+             Admission.admit_next(workroom_id, inst_cred, admit_attrs)
+
+    assert replay_token != admitted["run_token"]
+    assert {:ok, run_cred} = Accounts.authenticate_run(run_id, replay_token)
     assert {:ok, %{"lease_expires_at" => renewed_expiry}} = Runs.record_progress(run_id, progress, run_cred)
     {:ok, parsed_renewed, 0} = DateTime.from_iso8601(renewed_expiry)
     assert DateTime.compare(parsed_renewed, DateTime.shift(expiry, minute: 10)) == :eq
@@ -233,9 +235,9 @@ defmodule SymmetryControl.ExecutionFenceTest do
     expiry |> DateTime.shift(minute: 10) |> DateTime.add(1, :microsecond) |> Clock.put_test_time()
     refute Accounts.live_run_credential?(run_cred)
     assert {:error, :lease_expired} = Fence.verify_stream!(run_id, run_cred, stream)
-    assert {:error, :lease_expired} = WriterLock.acquire!(worktree, inst_cred, writer)
+    assert {:error, :lease_expired} = Admission.admit_next(workroom_id, inst_cred, admit_attrs)
     assert {:error, :lease_expired} = Runs.record_progress(run_id, %{progress | observed_room_seq: 4}, run_cred)
-    assert {:error, :no_runnable_request} = Admission.admit_next(workroom_id, inst_cred, %{request_id: request_id})
+    assert {:error, :no_runnable_request} = Admission.admit_next(workroom_id, inst_cred, %{admit_attrs | claim_id: Ecto.UUID.generate()})
 
     assert 3 ==
              Repo.one!(

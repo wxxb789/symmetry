@@ -22,6 +22,7 @@ defmodule SymmetryControl.Workrooms.Round3FixesTest do
   alias SymmetryControl.Accounts
   alias SymmetryControl.Repo
   alias SymmetryControl.Runs
+  alias SymmetryControl.Workrooms.Admission
   alias SymmetryControl.Workrooms.Approvals
   alias SymmetryControl.Workrooms.ApprovalSweeper
   alias SymmetryControl.Workrooms.Messages
@@ -157,14 +158,6 @@ defmodule SymmetryControl.Workrooms.Round3FixesTest do
 
   test "R2 Snapshot P1: concurrent first-writer claim insertion (absent claim row) vs snapshot completion serializes strictly over independent PG sessions",
        ctx do
-    # Set local_worktree_id on wt_a so Worktrees.claim/2 can target it, with ZERO claim row in worktree_claims!
-    local_wt_id = "local-wt-#{System.unique_integer([:positive])}"
-
-    Repo.update_all(
-      from(w in "worktrees", where: w.id == type(^ctx.wt_a, :binary_id)),
-      set: [local_worktree_id: local_wt_id]
-    )
-
     refute WriterLock.fetch(ctx.inst_a.id, ctx.wt_a)
 
     oid = String.duplicate("5", 40)
@@ -184,9 +177,17 @@ defmodule SymmetryControl.Workrooms.Round3FixesTest do
         target_instance_id: ctx.inst_b.id
       })
 
-    writer_run = run(ctx.inst_a, ctx.alice, ctx.room_a, %{task_id: ctx.task_a, access_mode: "writer"})
+    # Keep the former host authorized after a transfer so a losing Admit must fail at the binding fence.
+    run(ctx.inst_a, ctx.alice, ctx.room_a, %{task_id: ctx.task_a, access_mode: "readonly"})
+    claim_id = Ecto.UUID.generate()
 
-    # Race Worktrees.claim/2 (first writer inserting absent claim row) against SnapshotRelay.complete_transfer/3!
+    admit_attrs = %{
+      claim_id: claim_id,
+      request_id: queue_writer_request(ctx.room_a, ctx.task_a),
+      local_worktree_id: local_worktree_id(ctx.wt_a)
+    }
+
+    # Race first-writer Admit on an absent claim row against relay reservation and completion.
     parent = self()
 
     t_claim =
@@ -194,21 +195,7 @@ defmodule SymmetryControl.Workrooms.Round3FixesTest do
         send(parent, {:ready, :claim})
         receive do: (:go -> :ok)
 
-        Worktrees.claim(
-          %{
-            "local_worktree_id" => local_wt_id,
-            "owner_run_id" => writer_run.run_id,
-            "owner_session_id" =>
-              Repo.one!(
-                from(r in "runs", where: r.id == type(^writer_run.run_id, :binary_id), select: r.harness_session_id)
-              ),
-            "claim_id" => writer_run.claim_id,
-            "generation" => 1,
-            "runtime_epoch" => 0,
-            "launch_id" => "launch-race-1"
-          },
-          instance_credential(ctx.inst_a)
-        )
+        Admission.admit_next(ctx.room_a, instance_credential(ctx.inst_a), admit_attrs)
       end)
 
     t_transfer =
@@ -237,14 +224,17 @@ defmodule SymmetryControl.Workrooms.Round3FixesTest do
 
     # Strictly ONE of the two succeeds; NEVER both!
     case {claim_res, transfer_res} do
-      {{:ok, _}, {:error, :worktree_claimed}} ->
-        assert WriterLock.fetch(ctx.inst_a.id, ctx.wt_a).owner_run_id == writer_run.run_id
+      {{:ok, %{"run_id" => run_id, "claim_id" => ^claim_id}}, {:error, :worktree_claimed}} ->
+        assert WriterLock.fetch(ctx.inst_a.id, ctx.wt_a).owner_run_id == run_id
 
         assert Repo.one!(from(t in "tasks", where: t.id == type(^ctx.task_a, :binary_id), select: t.worktree_id)) ==
                  Ecto.UUID.dump!(ctx.wt_a)
 
-      {{:error, :worktree_claim_conflict}, {:ok, %{state: "transferred"}}} ->
+      {{:error, reason}, {:ok, %{state: "transferred"}}}
+      when reason in [:worktree_claimed, :ownership_lost, :host_instance_mismatch] ->
+        # Admit may observe the reservation, a concurrent rebind, or the already rebound task.
         refute WriterLock.fetch(ctx.inst_a.id, ctx.wt_a)
+        refute Repo.exists?(from(r in "runs", where: r.claim_id == type(^claim_id, :binary_id)))
 
         assert Repo.one!(from(t in "tasks", where: t.id == type(^ctx.task_a, :binary_id), select: t.worktree_id)) ==
                  Ecto.UUID.dump!(ctx.wt_b)
@@ -267,7 +257,7 @@ defmodule SymmetryControl.Workrooms.Round3FixesTest do
 
     {:ok, _reply, ch1} =
       Phoenix.ChannelTest.join(sock1, "workroom:" <> ctx.room_a, %{
-        "protocol_version" => "2.1.0",
+        "protocol_version" => "2.2.0",
         "after_seq" => 0,
         "redaction_version" => 0
       })
@@ -275,8 +265,6 @@ defmodule SymmetryControl.Workrooms.Round3FixesTest do
     ref1 =
       push(ch1, "run:chunk", %{
         "claim_id" => r.claim_id,
-        "generation" => r.generation,
-        "runtime_epoch" => 0,
         "run_id" => r.run_id,
         "turn_id" => turn.turn_id,
         "chunk_seq" => 1,
@@ -292,7 +280,7 @@ defmodule SymmetryControl.Workrooms.Round3FixesTest do
 
     {:ok, _reply, ch2} =
       Phoenix.ChannelTest.join(sock2, "workroom:" <> ctx.room_a, %{
-        "protocol_version" => "2.1.0",
+        "protocol_version" => "2.2.0",
         "after_seq" => 0,
         "redaction_version" => 0
       })
@@ -300,8 +288,6 @@ defmodule SymmetryControl.Workrooms.Round3FixesTest do
     independent_ref =
       push(ch2, "run:chunk", %{
         "claim_id" => r.claim_id,
-        "generation" => r.generation,
-        "runtime_epoch" => 0,
         "run_id" => r.run_id,
         "turn_id" => turn.turn_id,
         "chunk_seq" => 2,
@@ -313,8 +299,6 @@ defmodule SymmetryControl.Workrooms.Round3FixesTest do
     gap_ref =
       push(ch1, "run:chunk", %{
         "claim_id" => r.claim_id,
-        "generation" => r.generation,
-        "runtime_epoch" => 0,
         "run_id" => r.run_id,
         "turn_id" => turn.turn_id,
         "chunk_seq" => 3,
@@ -336,7 +320,7 @@ defmodule SymmetryControl.Workrooms.Round3FixesTest do
 
     {:ok, _reply, ch3} =
       Phoenix.ChannelTest.join(sock3, "workroom:" <> ctx.room_a, %{
-        "protocol_version" => "2.1.0",
+        "protocol_version" => "2.2.0",
         "after_seq" => 0,
         "redaction_version" => 0
       })
@@ -344,8 +328,6 @@ defmodule SymmetryControl.Workrooms.Round3FixesTest do
     reset_ref =
       push(ch3, "run:chunk", %{
         "claim_id" => r.claim_id,
-        "generation" => r.generation,
-        "runtime_epoch" => 0,
         "run_id" => r.run_id,
         "turn_id" => turn.turn_id,
         "chunk_seq" => 1,
@@ -362,8 +344,6 @@ defmodule SymmetryControl.Workrooms.Round3FixesTest do
     oversized_ref =
       push(ch3, "run:chunk", %{
         "claim_id" => r.claim_id,
-        "generation" => r.generation,
-        "runtime_epoch" => 0,
         "run_id" => r.run_id,
         "turn_id" => turn.turn_id,
         "chunk_seq" => 2,
@@ -375,8 +355,6 @@ defmodule SymmetryControl.Workrooms.Round3FixesTest do
     huge_seq_ref =
       push(ch3, "run:chunk", %{
         "claim_id" => r.claim_id,
-        "generation" => r.generation,
-        "runtime_epoch" => 0,
         "run_id" => r.run_id,
         "turn_id" => turn.turn_id,
         "chunk_seq" => 9_007_199_254_740_992,
@@ -395,8 +373,6 @@ defmodule SymmetryControl.Workrooms.Round3FixesTest do
     {:ok, approval} =
       Approvals.request(ctx.room_a, r.run_id, instance_credential(ctx.inst_a), %{
         claim_id: r.claim_id,
-        generation: r.generation,
-        runtime_epoch: 0,
         turn_id: turn.turn_id,
         payload: %{"tool" => "bash"}
       })
@@ -432,8 +408,6 @@ defmodule SymmetryControl.Workrooms.Round3FixesTest do
     {:ok, approval2} =
       Approvals.request(ctx.room_a, r.run_id, instance_credential(ctx.inst_a), %{
         claim_id: r.claim_id,
-        generation: r.generation,
-        runtime_epoch: 0,
         turn_id: turn.turn_id,
         payload: %{"tool" => "edit"}
       })
@@ -446,7 +420,7 @@ defmodule SymmetryControl.Workrooms.Round3FixesTest do
     assert {:error, :lease_expired} =
              Runs.record_progress(
                r.run_id,
-               %{claim_id: r.claim_id, generation: r.generation, observed_room_seq: 0, runtime_epoch: 0},
+               %{claim_id: r.claim_id, observed_room_seq: 0},
                run_credential(r)
              )
 
@@ -500,26 +474,21 @@ defmodule SymmetryControl.Workrooms.Round3FixesTest do
 
     {:ok, _reply, _user_ch} =
       Phoenix.ChannelTest.join(user_sock, "workroom:" <> ctx.room_a, %{
-        "protocol_version" => "2.1.0",
+        "protocol_version" => "2.2.0",
         "after_seq" => 0,
         "redaction_version" => 0
       })
 
     head = String.duplicate("d", 40)
 
-    local_wt_a =
-      Repo.one!(from(w in "worktrees", where: w.id == type(^ctx.wt_a, :binary_id), select: w.local_worktree_id))
+    local_wt_a = local_worktree_id(ctx.wt_a)
 
     {:ok, diff_res} =
       SnapshotRelay.report_diff_projection(ctx.task_a, instance_credential(ctx.inst_a), %{
         "claim_id" => r.claim_id,
-        "generation" => r.generation,
-        "runtime_epoch" => 0,
         "run_id" => r.run_id,
         "worktree_id" => ctx.wt_a,
         "local_worktree_id" => local_wt_a,
-        "launch_id" => "launch-" <> r.run_id,
-        "receipt_id" => "rcpt-" <> r.run_id,
         "branch" => "feat/live-diff",
         "head" => head,
         "dirty" => true,
@@ -619,12 +588,13 @@ defmodule SymmetryControl.Workrooms.Round3FixesTest do
     refute_push "room:state_updated", _, 150
   end
 
-  test "R2 Control snapshot P1 & New P2: Claims.acquire revalidates task binding under lock and acquire/release share deterministic lock order without deadlock",
+  test "R2 Control snapshot P1 & New P2: Admit revalidates binding and serializes with release without deadlock",
        ctx do
-    # 1. Rebound task: task_a transfers from wt_a -> wt_b; Claims.acquire on former wt_a MUST fail closed!
+    # task_a transfers from wt_a -> wt_b; Admit with the old physical ID must fail closed.
     oid = String.duplicate("9", 40)
     sha = String.duplicate("8", 64)
-    r_old = run(ctx.inst_a, ctx.alice, ctx.room_a, %{task_id: ctx.task_a, access_mode: "writer"})
+    request_id = queue_writer_request(ctx.room_a, ctx.task_a)
+    local_wt_a = local_worktree_id(ctx.wt_a)
 
     {:ok, staged} =
       SnapshotRelay.stage_candidate(ctx.task_a, instance_credential(ctx.inst_a), %{
@@ -652,28 +622,28 @@ defmodule SymmetryControl.Workrooms.Round3FixesTest do
         target_worktree_id: ctx.wt_b
       })
 
-    assert {:error, :worktree_claim_conflict} =
-             WriterLock.acquire!(ctx.wt_a, instance_credential(ctx.inst_a), %{
-               run_id: r_old.run_id,
-               claim_id: r_old.claim_id,
-               generation: 1,
-               runtime_epoch: 0
+    assert {:error, :binding_mismatch} =
+             Admission.admit_next(ctx.room_a, instance_credential(ctx.inst_b), %{
+               request_id: request_id,
+               claim_id: Ecto.UUID.generate(),
+               local_worktree_id: local_wt_a
              })
 
-    # 2. New P2: Concurrent Claims.acquire & Claims.release on the same (worktree, run) over
-    # real independent PG sessions lock in ONE deterministic order (worktree -> run) and never deadlock!
+    # Race successor Admit against the old writer's release and release replays on the same worktree.
     task_c = task(ctx.project, ctx.alice, %{host_instance_id: ctx.inst_a.id, worktree_id: ctx.wt_a})
     room_c = workroom(ctx.project, %{task_id: task_c, max_agent_hops: 3})
     r_lock = run(ctx.inst_a, ctx.alice, room_c, %{task_id: task_c, access_mode: "writer"})
     claim(ctx.inst_a, ctx.wt_a, r_lock)
 
-    proof = %{
-      "wait_stopped" => true,
-      "os_mechanism" => "windows_job_object",
-      "launch_id" => "launch-" <> r_lock.run_id,
-      "receipt_id" => "rcpt-" <> r_lock.run_id
+    claim_id = Ecto.UUID.generate()
+
+    admit_attrs = %{
+      request_id: queue_writer_request(room_c, task_c),
+      claim_id: claim_id,
+      local_worktree_id: local_wt_a
     }
 
+    release_body = release_attrs(r_lock, local_wt_a)
     cred = instance_credential(ctx.inst_a)
     parent = self()
 
@@ -683,14 +653,7 @@ defmodule SymmetryControl.Workrooms.Round3FixesTest do
         receive do: (:go -> :ok)
 
         Enum.map(1..5, fn _ ->
-          WriterLock.acquire!(ctx.wt_a, cred, %{
-            run_id: r_lock.run_id,
-            claim_id: r_lock.claim_id,
-            generation: 1,
-            runtime_epoch: 0,
-            owner_session_id: "session-" <> r_lock.run_id,
-            launch_id: "launch-" <> r_lock.run_id
-          })
+          Admission.admit_next(room_c, cred, admit_attrs)
         end)
       end)
 
@@ -700,15 +663,7 @@ defmodule SymmetryControl.Workrooms.Round3FixesTest do
         receive do: (:go -> :ok)
 
         Enum.map(1..5, fn _ ->
-          WriterLock.release!(ctx.wt_a, cred, %{
-            run_id: r_lock.run_id,
-            claim_id: r_lock.claim_id,
-            generation: 1,
-            runtime_epoch: 0,
-            owner_session_id: "session-" <> r_lock.run_id,
-            launch_id: "launch-" <> r_lock.run_id,
-            stop_proof: proof
-          })
+          WriterLock.release!(ctx.wt_a, cred, release_body)
         end)
       end)
 
@@ -719,11 +674,22 @@ defmodule SymmetryControl.Workrooms.Round3FixesTest do
 
     [acq_results, rel_results] = Task.await_many([t_acq, t_rel], 10_000)
 
-    assert Enum.all?(acq_results, fn result ->
-             match?({:ok, %{replayed: true}}, result) or result == {:error, :ownership_lost}
+    assert [{:ok, %{replayed: false, lock_version: lock_version}} | replays] = rel_results
+    assert Enum.all?(replays, &match?({:ok, %{replayed: true, lock_version: ^lock_version}}, &1))
+
+    assert {:ok, %{"run_id" => successor, "claim_id" => ^claim_id}} =
+             Admission.admit_next(room_c, cred, admit_attrs)
+
+    assert Enum.all?(acq_results, fn
+             {:ok, %{"run_id" => ^successor, "claim_id" => ^claim_id}} -> true
+             {:error, :worktree_claimed} -> true
+             _ -> false
            end)
 
-    assert Enum.all?(rel_results, &match?({:ok, _}, &1))
+    assert successor != r_lock.run_id
+    assert %{owner_run_id: ^successor} = claim = WriterLock.fetch(ctx.inst_a.id, ctx.wt_a)
+    assert {:ok, %{replayed: true, lock_version: ^lock_version}} = WriterLock.release!(ctx.wt_a, cred, release_body)
+    assert WriterLock.fetch(ctx.inst_a.id, ctx.wt_a) == claim
   end
 
   test "R4 P1-05 & P2-02: PG-backed state_version advances only on durable mutations and live turn starts broadcast the committed projection version",
@@ -799,15 +765,13 @@ defmodule SymmetryControl.Workrooms.Round3FixesTest do
 
     {:ok, _, socket} =
       subscribe_and_join(base_socket, SymmetryControlWeb.WorkroomChannel, "workroom:" <> ctx.room_a, %{
-        "protocol_version" => "2.1.0",
+        "protocol_version" => "2.2.0",
         "after_seq" => 0
       })
 
     retired_ref =
       push(socket, "run:turn_started", %{
         "claim_id" => writer.claim_id,
-        "generation" => writer.generation,
-        "runtime_epoch" => 0,
         "run_id" => writer.run_id,
         "turn_id" => "turn-r4"
       })
@@ -816,13 +780,11 @@ defmodule SymmetryControl.Workrooms.Round3FixesTest do
 
     {:ok, started} =
       SymmetryControl.Workrooms.Steering.start_turn(writer.run_id, writer_cred, %{
-        runtime_epoch: 0,
         turn_id: "turn-r4",
         steer_mode: "native_mid_turn",
         seed_room_seq: 0,
         redaction_version: 0,
-        claim_id: writer.claim_id,
-        generation: writer.generation
+        claim_id: writer.claim_id
       })
 
     assert started.state_version > v2
@@ -871,7 +833,7 @@ defmodule SymmetryControl.Workrooms.Round3FixesTest do
 
     {:ok, _reply, user_ch} =
       Phoenix.ChannelTest.join(user_sock, "workroom:" <> ctx.room_a, %{
-        "protocol_version" => "2.1.0",
+        "protocol_version" => "2.2.0",
         "after_seq" => 0,
         "redaction_version" => 0
       })
@@ -884,15 +846,13 @@ defmodule SymmetryControl.Workrooms.Round3FixesTest do
 
     {:ok, _, run_ch} =
       Phoenix.ChannelTest.join(run_sock, "workroom:" <> ctx.room_a, %{
-        "protocol_version" => "2.1.0",
+        "protocol_version" => "2.2.0",
         "after_seq" => 0
       })
 
     ref =
       push(run_ch, "run:turn_started", %{
         "claim_id" => writer.claim_id,
-        "generation" => writer.generation,
-        "runtime_epoch" => 0,
         "run_id" => writer.run_id,
         "turn_id" => "turn-r5"
       })
@@ -905,18 +865,11 @@ defmodule SymmetryControl.Workrooms.Round3FixesTest do
     claim(ctx.inst_a, ctx.wt_a, r)
     head = String.duplicate("e", 40)
 
-    local_wt_a =
-      Repo.one!(from(w in "worktrees", where: w.id == type(^ctx.wt_a, :binary_id), select: w.local_worktree_id))
-
     attrs = %{
       "claim_id" => r.claim_id,
-      "generation" => r.generation,
-      "runtime_epoch" => 0,
       "run_id" => r.run_id,
       "worktree_id" => ctx.wt_a,
-      "local_worktree_id" => local_wt_a,
-      "launch_id" => "launch-" <> r.run_id,
-      "receipt_id" => "rcpt-" <> r.run_id,
+      "local_worktree_id" => local_worktree_id(ctx.wt_a),
       "branch" => "feat/former",
       "head" => head,
       "dirty" => true,
@@ -942,6 +895,22 @@ defmodule SymmetryControl.Workrooms.Round3FixesTest do
 
     assert {:error, :host_instance_mismatch} =
              SnapshotRelay.report_diff_projection(ctx.task_a, instance_credential(ctx.inst_a), attrs)
+  end
+
+  defp queue_writer_request(room_id, task_id) do
+    Admission.insert_request!(%{
+      workroom_id: room_id,
+      task_id: task_id,
+      kind: "chat_turn",
+      disposition: "wake",
+      target_agent_profile: "codex",
+      cause_event_seq: System.unique_integer([:positive]),
+      epoch_id: 0
+    })
+  end
+
+  defp local_worktree_id(worktree_id) do
+    Repo.one!(from(w in "worktrees", where: w.id == type(^worktree_id, :binary_id), select: w.local_worktree_id))
   end
 
   defp await_delta(expected_text) do

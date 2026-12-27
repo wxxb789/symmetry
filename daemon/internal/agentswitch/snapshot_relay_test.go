@@ -303,16 +303,12 @@ func TestSwitchInterruptedInProgressReentersOwnFenceAndPreservesLosses(t *testin
 	}); err != nil {
 		t.Fatalf("seed independent durable worktree release: %v", err)
 	}
-	epochOne := int64(1)
+
 	proofBytes, _ := json.Marshal(StopProof{
-		WaitStopped:    true,
-		OSMechanism:    "windows_job_object",
-		LaunchID:       "launch-crash-1",
-		ReceiptID:      "rcpt-crash-1",
-		OwnerSessionID: "sess-a",
-		ClaimID:        "claim-1",
-		Generation:     2,
-		RuntimeEpoch:   &epochOne,
+		RunId: testRunID, WaitStopped: true,
+		OsMechanism: "windows_job_object",
+
+		ClaimId: "claim-1",
 	})
 	if err := store.RecordSwitchSeedAttempt(context.Background(), state.SwitchSeedAttempt{
 		SwitchID:          testSwitchID,
@@ -362,10 +358,8 @@ func TestSwitchInterruptedInProgressReentersOwnFenceAndPreservesLosses(t *testin
 		TargetKind:      "codex",
 		FromRunID:       testRunID,
 		FromSession:     "sess-a",
-		LaunchID:        "launch-crash-1",
-		ClaimID:         "claim-1",
-		Generation:      2,
-		RuntimeEpoch:    1,
+
+		ClaimID: "claim-1",
 	}
 	res, err := Execute(context.Background(), Deps{Store: store, StagingRoot: stagingRoot}, sameReq)
 	if err != nil {
@@ -414,7 +408,7 @@ func TestSwitchRestartReconcilesDurableAttemptWithoutReRunningStopOrCCC(t *testi
 		Store: store,
 		Stop: func(context.Context) (StopProof, error) {
 			stopCalls++
-			epochZero := int64(0)
+
 			if err := store.RecordWorktreeRelease(context.Background(), state.WorktreeRelease{
 				WorktreeID:     testWorktreeID,
 				OwnerRunID:     testRunID,
@@ -430,14 +424,10 @@ func TestSwitchRestartReconcilesDurableAttemptWithoutReRunningStopOrCCC(t *testi
 				return StopProof{}, err
 			}
 			return StopProof{
-				WaitStopped:    true,
-				OSMechanism:    "windows_job_object",
-				LaunchID:       "launch-restart-1",
-				ReceiptID:      "rcpt-restart-1",
-				OwnerSessionID: "sess-a",
-				ClaimID:        "claim-restart-1",
-				Generation:     1,
-				RuntimeEpoch:   &epochZero,
+				RunId: testRunID, WaitStopped: true,
+				OsMechanism: "windows_job_object",
+
+				ClaimId: "claim-restart-1",
 			}, nil
 		},
 		Converter:   conv,
@@ -451,11 +441,10 @@ func TestSwitchRestartReconcilesDurableAttemptWithoutReRunningStopOrCCC(t *testi
 		TargetKind:   "codex",
 		FromRunID:    testRunID,
 		FromSession:  "sess-a",
-		LaunchID:     "launch-restart-1",
-		ClaimID:      "claim-restart-1",
-		Generation:   1,
-		RuntimeEpoch: 0,
-		Source:       Source{Provider: "claude_code", ID: "sess-a"},
+
+		ClaimID: "claim-restart-1",
+
+		Source: Source{Provider: "claude_code", ID: "sess-a"},
 	}
 
 	first, err := Execute(context.Background(), deps, req)
@@ -518,7 +507,7 @@ func TestNoTransferableConversationFallsBackToScrubbedConstructedContext(t *test
 	res, err := Execute(context.Background(), Deps{
 		Store: store,
 		Stop: func(context.Context) (StopProof, error) {
-			return StopProof{WaitStopped: true, OSMechanism: "windows_job_object"}, nil
+			return StopProof{RunId: testRunID, ClaimId: testClaimID, WaitStopped: true, OsMechanism: "windows_job_object"}, nil
 		},
 		Converter:   conv,
 		GitStatus:   GitStatus,
@@ -530,6 +519,7 @@ func TestNoTransferableConversationFallsBackToScrubbedConstructedContext(t *test
 		WorktreePath: worktree,
 		TargetKind:   "codex",
 		FromRunID:    testRunID,
+		ClaimID:      testClaimID,
 		Source:       Source{Provider: "claude_code", ID: "empty-sess"},
 		Context: ContextInputs{
 			Attribution: "agent",
@@ -565,7 +555,7 @@ func TestNoTransferableConversationFallsBackToScrubbedConstructedContext(t *test
 		Stop: func(context.Context) (StopProof, error) {
 			close(started)
 			<-release
-			return StopProof{WaitStopped: true, OSMechanism: "windows_job_object"}, nil
+			return StopProof{RunId: testRunID, ClaimId: testClaimID, WaitStopped: true, OsMechanism: "windows_job_object"}, nil
 		},
 		Converter:   conv,
 		GitStatus:   GitStatus,
@@ -577,6 +567,7 @@ func TestNoTransferableConversationFallsBackToScrubbedConstructedContext(t *test
 		WorktreePath: worktree,
 		TargetKind:   "codex",
 		FromRunID:    testRunID,
+		ClaimID:      testClaimID,
 		Source:       Source{Provider: "claude_code", ID: "empty-sess"},
 	}
 	firstDone := make(chan error, 1)

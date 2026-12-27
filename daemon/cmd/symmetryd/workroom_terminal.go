@@ -22,24 +22,38 @@ func submitInteractiveTerminal(
 	admitted *control.AdmittedRun,
 	transitionID, state string,
 ) error {
+	cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), launchStopGrace)
+	defer cancel()
+	return sendInteractiveTerminal(cleanupCtx, rt, admitted, transitionID, state)
+}
+
+func sendInteractiveTerminal(cleanupCtx context.Context, rt *daemonRuntime, admitted *control.AdmittedRun, transitionID, state string) error {
 	if rt == nil || rt.client == nil || rt.store == nil {
 		return errors.New("interactive terminal: daemon runtime is incomplete")
 	}
 	if admitted == nil || admitted.RunID == "" {
 		return errors.New("interactive terminal: admitted run is missing")
 	}
-	cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), launchStopGrace)
-	defer cancel()
-
-	payload, err := buildInteractiveTerminalPayload(rt, admitted, transitionID, state)
+	payload, outboxID, err := journalInteractiveTerminal(cleanupCtx, rt, admitted, transitionID, state)
 	if err != nil {
 		return err
 	}
-	outboxID := "run_terminal:" + admitted.RunID + ":" + transitionID
-	if err := rt.journalOutbox(cleanupCtx, outboxID, replay.TerminalKind(admitted.RunID, transitionID), payload); err != nil {
-		return fmt.Errorf("journal interactive terminal transition: %w", err)
-	}
+	return deliverInteractiveTerminal(cleanupCtx, rt, admitted, transitionID, outboxID, payload)
+}
 
+func journalInteractiveTerminal(ctx context.Context, rt *daemonRuntime, admitted *control.AdmittedRun, transitionID, state string) ([]byte, string, error) {
+	payload, err := buildInteractiveTerminalPayload(rt, admitted, transitionID, state)
+	if err != nil {
+		return nil, "", err
+	}
+	outboxID := "run_terminal:" + admitted.RunID + ":" + transitionID
+	if err := rt.journalPreScrubbedOutbox(ctx, outboxID, replay.TerminalKind(admitted.RunID, transitionID), payload); err != nil {
+		return nil, "", fmt.Errorf("journal interactive terminal transition: %w", err)
+	}
+	return payload, outboxID, nil
+}
+
+func deliverInteractiveTerminal(cleanupCtx context.Context, rt *daemonRuntime, admitted *control.AdmittedRun, transitionID, outboxID string, payload []byte) error {
 	token := admitted.RunToken
 	if strings.TrimSpace(token) == "" {
 		token = rt.token
@@ -62,11 +76,10 @@ func buildInteractiveTerminalPayload(
 ) ([]byte, error) {
 	raw, err := json.Marshal(gen.TerminalTransition{
 		SchemaVersion: "symmetry.v2.terminal_transition",
-		Generation:    admitted.Generation,
-		ClaimId:       admitted.ClaimID,
-		TransitionId:  transitionID,
-		State:         state,
-		RuntimeEpoch:  admitted.RuntimeEpoch,
+
+		ClaimId:      admitted.ClaimID,
+		TransitionId: transitionID,
+		State:        state,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("encode interactive terminal transition: %w", err)
@@ -76,14 +89,4 @@ func buildInteractiveTerminalPayload(
 		return nil, fmt.Errorf("scrub interactive terminal transition: %w", err)
 	}
 	return scrubbed, nil
-}
-
-// settleUnstartedAdmittedRun ends an admitted interactive Run that never reached
-// StartTurn (for example, live relay startup failure).
-func settleUnstartedAdmittedRun(ctx context.Context, rt *daemonRuntime, admitted *control.AdmittedRun) error {
-	if admitted == nil || strings.TrimSpace(admitted.RunID) == "" {
-		return nil
-	}
-	transitionID := "no-launch-" + sha256Hex([]byte(admitted.RunID))[:32]
-	return submitInteractiveTerminal(ctx, rt, admitted, transitionID, "failed")
 }

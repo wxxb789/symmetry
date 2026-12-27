@@ -94,7 +94,6 @@ defmodule SymmetryControl.Runs do
             |> Map.put(:lease, lease)
             |> Fence.verify_lease_binding!()
             |> Fence.verify_lease_token!(credential)
-            |> Fence.verify_epoch!(body)
             |> Fence.verify_lease_window!(:grace)
 
             {status, r, approval_events} =
@@ -269,7 +268,6 @@ defmodule SymmetryControl.Runs do
           |> Fence.verify_identity!(attrs)
           |> Fence.verify_lease_binding!()
           |> Fence.verify_lease_token!(credential)
-          |> Fence.verify_epoch!(attrs)
 
         cond do
           not is_nil(fence.run.terminal_transition_id) ->
@@ -403,7 +401,7 @@ defmodule SymmetryControl.Runs do
             :not_expired
           else
             transition_id = "expire-" <> run.id
-            body = canonical_terminal_body(run, lease, transition_id, "failed")
+            body = canonical_terminal_body(run, transition_id, "failed")
             digest = CanonicalJson.sha256(body)
 
             {:accepted, _receipt, approval_events} =
@@ -445,12 +443,15 @@ defmodule SymmetryControl.Runs do
           {:ok, {:accepted | :replayed, map()}} | {:error, receipt_error()}
   def record_stop_proof(switch_id, body, %Credential{kind: :instance_token, instance_id: instance_id} = credential) do
     with {:ok, switch_uuid} <- Ecto.UUID.cast(switch_id),
-         {:ok, from_run_uuid} <- Ecto.UUID.cast(body["from_run_id"] || ""),
-         {:ok, worktree_uuid} <- Ecto.UUID.cast(body["worktree_id"] || ""),
-         true <- body["switch_id"] == switch_id do
+         true <- body["switch_id"] == switch_id,
+         {:ok, preview} <- preview_switch_handoff(switch_uuid),
+         :ok <- authorize_switch_instance(preview.instance_id, instance_id),
+         {:ok, proof} <- normalize_switch_proof(body["stop_proof"]) do
       tx_result =
         Repo.transaction(fn ->
-          # Lock task and room scope before worktree, claim and handoff/run.
+          worktree_uuid = preview.worktree_id
+          from_run_uuid = preview.from_run_id
+
           room_ids =
             WriterLock.lock_scope_for_worktree!(
               instance_id,
@@ -458,38 +459,17 @@ defmodule SymmetryControl.Runs do
               stop_proof_task_ids(switch_uuid, from_run_uuid)
             )
 
-          _worktree =
-            Repo.one(
-              from(w in "worktrees",
-                where: w.id == type(^worktree_uuid, :binary_id),
-                select: w.id,
-                lock: "FOR UPDATE"
-              )
+          Repo.one(
+            from(w in "worktrees",
+              where: w.id == type(^UUID.cast!(worktree_uuid), :binary_id),
+              select: w.id,
+              lock: "FOR UPDATE"
             )
+          ) || Repo.rollback(:worktree_not_found)
 
           claim = WriterLock.lock!(instance_id, worktree_uuid)
           Fence.verify_instance_active!(credential)
-
-          handoff =
-            Repo.one(
-              from(h in "agent_switch_handoffs",
-                join: r in "runs",
-                on: r.id == h.from_run_id,
-                where: h.switch_id == type(^switch_uuid, :binary_id),
-                select: %{
-                  id: h.id,
-                  switch_id: h.switch_id,
-                  worktree_id: h.worktree_id,
-                  from_run_id: h.from_run_id,
-                  from_fence: h.from_fence,
-                  instance_id: r.instance_id,
-                  state: h.state,
-                  stop_proof: h.stop_proof,
-                  stop_receipt_body: h.stop_receipt_body
-                },
-                lock: "FOR UPDATE"
-              )
-            )
+          handoff = lock_switch_handoff!(switch_uuid)
 
           cond do
             is_nil(handoff) ->
@@ -498,80 +478,167 @@ defmodule SymmetryControl.Runs do
             UUID.string(handoff.instance_id) != instance_id ->
               Repo.rollback(:unauthorized)
 
-            handoff.from_run_id != Ecto.UUID.dump!(from_run_uuid) or
-                handoff.worktree_id != Ecto.UUID.dump!(worktree_uuid) ->
-              Repo.rollback(:idempotency_conflict)
+            not switch_proof_matches_handoff?(proof, handoff) ->
+              Repo.rollback(:stop_proof_mismatch)
 
             handoff.state in ["stop_proven", "completed", "aborted", "superseded"] and
                 not is_nil(handoff.stop_proof) ->
-              matches? =
-                case handoff.stop_receipt_body do
-                  nil ->
-                    RunStops.historical_switch_replay?(
-                      switch_uuid,
-                      worktree_uuid,
-                      from_run_uuid,
-                      handoff.from_fence,
-                      body
-                    )
-
-                  stored ->
-                    RunStops.verify_switch_replay!(worktree_uuid, from_run_uuid, handoff.from_fence, body["stop_proof"])
-                    CanonicalJson.sha256(stored) == CanonicalJson.sha256(body)
-                end
-
-              if matches? do
-                {:replayed, %{"kind" => "stop_proof", "id" => switch_id, "replayed" => true, "outcome" => "replayed"}}
-              else
-                Repo.rollback(:idempotency_conflict)
-              end
+              verify_switch_stop_replay!(handoff, body, proof)
+              {:replayed, replay_stop_receipt(switch_id)}
 
             handoff.state != "pending" ->
               Repo.rollback(:ownership_lost)
 
-            not WriterLock.valid_stop_proof?(body["stop_proof"]) ->
-              Repo.rollback(:unproven_stop)
-
             true ->
-              proof = body["stop_proof"]
               authorize_active_switch_claim!(claim, handoff, switch_uuid, from_run_uuid, proof)
-              RunStops.insert!(worktree_uuid, RunStops.evidence(from_run_uuid, handoff.from_fence, proof))
+              lock_version = claim.lock_version + 1
 
-              Repo.update_all(
-                from(h in "agent_switch_handoffs", where: h.id == ^handoff.id),
-                set: [
-                  state: "stop_proven",
-                  stop_proof: body["stop_proof"],
-                  fidelity: body["fidelity"],
-                  stop_receipt_body: body,
-                  updated_at: Clock.now()
-                ]
-              )
+              case RunStops.match_stop(worktree_uuid, from_run_uuid, proof["claim_id"], proof) do
+                :none ->
+                  RunStops.insert_stop!(worktree_uuid, from_run_uuid, proof["claim_id"], proof, lock_version)
 
-              WriterLock.clear_on_stop_proof!(claim)
+                  Repo.update_all(
+                    from(h in "agent_switch_handoffs", where: h.id == ^handoff.id),
+                    set: [
+                      state: "stop_proven",
+                      stop_proof: proof,
+                      fidelity: body["fidelity"],
+                      stop_receipt_body: body,
+                      updated_at: Clock.now()
+                    ]
+                  )
 
-              {approval_events, source_room_id} = settle_switch_source!(from_run_uuid, switch_id)
-              affected_room_ids = Enum.uniq(room_ids ++ [source_room_id])
-              Enum.each(affected_room_ids, &StateVersion.bump!/1)
+                  WriterLock.clear_on_stop_proof!(claim)
 
-              receipt = %{"kind" => "stop_proof", "id" => switch_id, "replayed" => false, "outcome" => "accepted"}
-              {:accepted, receipt, affected_room_ids, approval_events}
+                  {approval_events, source_room_id} = settle_switch_source!(from_run_uuid, switch_id)
+                  affected_room_ids = Enum.uniq(room_ids ++ [source_room_id])
+                  Enum.each(affected_room_ids, &StateVersion.bump!/1)
+
+                  receipt = %{"kind" => "stop_proof", "id" => switch_id, "replayed" => false, "outcome" => "accepted"}
+                  {:accepted, receipt, affected_room_ids, approval_events}
+
+                _other ->
+                  Repo.rollback(:idempotency_conflict)
+              end
           end
         end)
 
-      with {:ok, {:accepted, receipt, room_ids, approval_events}} <- tx_result do
-        invalidation = %{run_id: body["from_run_id"]}
-        Notify.events(approval_events)
-        Enum.each(room_ids, &Notify.room_state/1)
-        Enum.each(room_ids, &Notify.invalidate_previews(&1, invalidation))
-        {:ok, {:accepted, receipt}}
+      case tx_result do
+        {:ok, {:accepted, receipt, room_ids, approval_events}} ->
+          invalidation = %{run_id: preview.from_run_id}
+          Notify.events(approval_events)
+          Enum.each(room_ids, &Notify.room_state/1)
+          Enum.each(room_ids, &Notify.invalidate_previews(&1, invalidation))
+          {:ok, {:accepted, receipt}}
+
+        {:ok, {:replayed, receipt}} ->
+          {:ok, {:replayed, receipt}}
+
+        {:error, reason} ->
+          {:error, reason}
       end
     else
+      {:error, reason} -> {:error, reason}
       _other -> {:error, :invalid_receipt}
     end
   end
 
   def record_stop_proof(_switch_id, _body, _credential), do: {:error, :unauthorized}
+
+  defp preview_switch_handoff(switch_uuid) do
+    row =
+      Repo.one(
+        from(h in "agent_switch_handoffs",
+          join: r in "runs",
+          on: r.id == h.from_run_id,
+          where: h.switch_id == type(^switch_uuid, :binary_id),
+          select: %{
+            worktree_id: h.worktree_id,
+            from_run_id: h.from_run_id,
+            instance_id: r.instance_id
+          }
+        )
+      )
+
+    if row do
+      {:ok,
+       %{
+         worktree_id: UUID.string(row.worktree_id),
+         from_run_id: UUID.string(row.from_run_id),
+         instance_id: UUID.string(row.instance_id)
+       }}
+    else
+      {:error, :receipt_not_found}
+    end
+  end
+
+  defp authorize_switch_instance(preview_instance_id, instance_id) do
+    if preview_instance_id == instance_id, do: :ok, else: {:error, :unauthorized}
+  end
+
+  defp normalize_switch_proof(nil), do: {:error, :unproven_stop}
+
+  defp normalize_switch_proof(proof) do
+    case RunStops.normalize_proof(proof) do
+      {:ok, normalized} -> {:ok, normalized}
+      _ -> {:error, :unproven_stop}
+    end
+  end
+
+  defp lock_switch_handoff!(switch_uuid) do
+    Repo.one(
+      from(h in "agent_switch_handoffs",
+        join: r in "runs",
+        on: r.id == h.from_run_id,
+        where: h.switch_id == type(^switch_uuid, :binary_id),
+        select: %{
+          id: h.id,
+          switch_id: h.switch_id,
+          task_id: h.task_id,
+          worktree_id: h.worktree_id,
+          from_run_id: h.from_run_id,
+          from_fence: h.from_fence,
+          instance_id: r.instance_id,
+          state: h.state,
+          stop_proof: h.stop_proof,
+          stop_receipt_body: h.stop_receipt_body
+        },
+        lock: "FOR UPDATE"
+      )
+    )
+  end
+
+  defp switch_proof_matches_handoff?(proof, handoff) do
+    RunStops.proof_matches?(
+      proof,
+      UUID.string(handoff.from_run_id),
+      handoff.from_fence["claim_id"]
+    )
+  end
+
+  defp verify_switch_stop_replay!(handoff, body, proof) do
+    stored_proof =
+      case RunStops.normalize_proof(handoff.stop_proof) do
+        {:ok, normalized} -> normalized
+        _ -> nil
+      end
+
+    cond do
+      stored_proof != proof ->
+        Repo.rollback(:stop_proof_mismatch)
+
+      not is_nil(handoff.stop_receipt_body) and
+          CanonicalJson.sha256(handoff.stop_receipt_body) != CanonicalJson.sha256(body) ->
+        Repo.rollback(:idempotency_conflict)
+
+      true ->
+        :ok
+    end
+  end
+
+  defp replay_stop_receipt(switch_id) do
+    %{"kind" => "stop_proof", "id" => switch_id, "replayed" => true, "outcome" => "replayed"}
+  end
 
   # The accepted switch Stop commits the source Run's End in the same transaction.
   # The stored canonical TerminalTransition lets the existing terminal endpoint replay
@@ -582,9 +649,8 @@ defmodule SymmetryControl.Runs do
     source_room_id = request.workroom_id
 
     if is_nil(run.terminal_transition_id) do
-      lease = Fence.lock_lease!(run)
       transition_id = "switch-stop-" <> switch_id
-      body = canonical_terminal_body(run, lease, transition_id, "stopped")
+      body = canonical_terminal_body(run, transition_id, "stopped")
       digest = CanonicalJson.sha256(body)
       now = Clock.now()
 
@@ -617,14 +683,12 @@ defmodule SymmetryControl.Runs do
     end
   end
 
-  defp canonical_terminal_body(run, lease, transition_id, state) do
+  defp canonical_terminal_body(run, transition_id, state) do
     %{
       "schema_version" => "symmetry.v2.terminal_transition",
-      "generation" => run.generation,
       "claim_id" => run.claim_id,
       "transition_id" => transition_id,
-      "state" => state,
-      "runtime_epoch" => lease.runtime_epoch
+      "state" => state
     }
   end
 
@@ -671,11 +735,10 @@ defmodule SymmetryControl.Runs do
       valid_fence?(handoff.from_fence) and
         valid_fence?(claim.owner_fence) and
         handoff.from_fence["claim_id"] == claim.owner_fence["claim_id"] and
-        handoff.from_fence["generation"] == claim.owner_fence["generation"] and
-        handoff.from_fence["runtime_epoch"] == claim.owner_fence["runtime_epoch"] and
         CanonicalJson.sha256(handoff.from_fence) == CanonicalJson.sha256(claim.owner_fence)
 
-    proof_matches? = RunStops.full_fence_match?(stop_proof, claim.owner_fence)
+    proof_matches? =
+      RunStops.proof_matches?(stop_proof, UUID.string(from_run_uuid), claim.owner_fence["claim_id"])
 
     if claim.active_switch_id == switch_uuid and owner_matches? and fence_matches? and proof_matches? do
       :ok
@@ -684,8 +747,8 @@ defmodule SymmetryControl.Runs do
     end
   end
 
-  defp valid_fence?(%{"claim_id" => cid, "generation" => gen, "runtime_epoch" => epoch}),
-    do: WriterLock.valid_fence?(cid, gen, epoch)
+  defp valid_fence?(%{"claim_id" => cid} = fence) when map_size(fence) == 1,
+    do: WriterLock.valid_fence?(cid)
 
   defp valid_fence?(_fence), do: false
 

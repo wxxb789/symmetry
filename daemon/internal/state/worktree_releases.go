@@ -25,8 +25,7 @@ type WorktreeRelease struct {
 	ProvenAt       time.Time
 	AcknowledgedAt time.Time
 	LastAttemptAt  time.Time
-	// EvidencePending holds back Control/replay release until final Git/Diff capture completes (P1-01).
-	// Default zero value (false) means ready_for_release = 1 so existing callers stay immediately releasable.
+	// EvidencePending records unfinished Git/Diff evidence independently of stop delivery.
 	EvidencePending bool
 	TaskID          string
 	WorktreePath    string
@@ -209,9 +208,8 @@ SELECT r.worktree_id, r.owner_run_id, r.owner_session_id, r.launch_id, r.receipt
        r.claim_id, r.generation, r.runtime_epoch, r.os_mechanism, r.pid, r.proven_at, r.acknowledged_at, r.last_attempt_at, r.ready_for_release, r.task_id, r.worktree_path
 FROM worktree_releases r
 LEFT JOIN local_worktree_locks l
-  ON l.worktree_id = r.worktree_id AND l.owner_run_id = r.owner_run_id
-WHERE r.ready_for_release = 1
-  AND (r.acknowledged_at IS NULL
+  ON l.worktree_id = r.worktree_id AND l.owner_run_id = r.owner_run_id AND l.claim_id = r.claim_id
+WHERE (r.acknowledged_at IS NULL
        OR (l.worktree_id IS NOT NULL AND (r.launch_id = '' OR l.launch_id = '' OR l.launch_id = r.launch_id)))
 ORDER BY r.last_attempt_at ASC, r.proven_at ASC, r.worktree_id ASC`)
 	if err != nil {
@@ -268,7 +266,7 @@ SELECT r.worktree_id, r.owner_run_id, r.owner_session_id, r.launch_id, r.receipt
        CASE WHEN r.worktree_path <> '' THEN r.worktree_path ELSE COALESCE(w.toplevel, '') END
 FROM worktree_releases r
 LEFT JOIN local_worktrees w ON w.worktree_id = r.worktree_id
-WHERE r.ready_for_release = 0 AND r.acknowledged_at IS NULL
+WHERE r.ready_for_release = 0
 ORDER BY r.proven_at ASC, r.worktree_id ASC`)
 	if err != nil {
 		return nil, classify(err)

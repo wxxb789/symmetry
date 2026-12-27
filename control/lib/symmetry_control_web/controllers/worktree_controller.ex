@@ -1,7 +1,7 @@
 defmodule SymmetryControlWeb.WorktreeController do
   @moduledoc """
-  Instance-token endpoints for physical worktree registration, heartbeat, and
-  the single-writer claim. Every response is a bounded v2 envelope.
+  Instance-token endpoints for physical worktree registration, heartbeat and
+  same-Run stop acknowledgement. Every response is a bounded v2 envelope.
   """
 
   use SymmetryControlWeb, :controller
@@ -50,10 +50,10 @@ defmodule SymmetryControlWeb.WorktreeController do
     end
   end
 
-  def claim(conn, %{"instance_id" => instance_id}) do
+  def release(conn, %{"instance_id" => instance_id}) do
     with :ok <- WireErrors.authorize_instance(conn, instance_id),
          {:ok, attrs} <- Protocol.decode(conn) do
-      case Worktrees.claim(attrs, conn.assigns.credential) do
+      case Worktrees.release(attrs, conn.assigns.credential) do
         {:ok, ack} -> Protocol.json(conn, :ok, ack)
         {:error, reason} -> WireErrors.error(conn, reason)
       end
@@ -63,10 +63,10 @@ defmodule SymmetryControlWeb.WorktreeController do
     end
   end
 
-  def release(conn, %{"instance_id" => instance_id}) do
+  def no_launch_stop(conn, %{"instance_id" => instance_id}) do
     with :ok <- WireErrors.authorize_instance(conn, instance_id),
          {:ok, attrs} <- Protocol.decode(conn) do
-      case Worktrees.release(attrs, conn.assigns.credential) do
+      case Worktrees.no_launch_stop(attrs, conn.assigns.credential) do
         {:ok, ack} -> Protocol.json(conn, :ok, ack)
         {:error, reason} -> WireErrors.error(conn, reason)
       end

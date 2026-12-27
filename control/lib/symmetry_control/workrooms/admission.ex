@@ -28,6 +28,7 @@ defmodule SymmetryControl.Workrooms.Admission do
   alias SymmetryControl.Workrooms.Notify
   alias SymmetryControl.Workrooms.RoomAccess
   alias SymmetryControl.Workrooms.StateVersion
+  alias SymmetryControl.Worktrees.RunStops
   alias SymmetryControl.Worktrees.WriterLock
 
   @reconcile_page_size 500
@@ -36,28 +37,59 @@ defmodule SymmetryControl.Workrooms.Admission do
   def admit_next(workroom_id, credential, attrs \\ %{})
 
   def admit_next(workroom_id, %Credential{kind: :instance_token, instance_id: instance_id} = credential, attrs) do
+    claim_id = Params.get(attrs, :claim_id)
     request_id = Params.get(attrs, :request_id)
     target_profile = Params.get(attrs, :target_agent_profile)
-    raw_launch_id = Params.get(attrs, :launch_id)
-    raw_receipt_id = Params.get(attrs, :receipt_id)
+    local_worktree_id = Params.get(attrs, :local_worktree_id)
 
-    launch_id =
-      if is_binary(raw_launch_id) and String.trim(raw_launch_id) != "" do
-        String.trim(raw_launch_id)
-      else
-        "launch-" <> Ecto.UUID.generate()
+    with {:ok, canonical_claim_id} <- UUID.cast(claim_id),
+         {:ok, canonical_workroom_id} <- UUID.cast(workroom_id),
+         request_digest <-
+           admit_request_digest(
+             canonical_claim_id,
+             canonical_workroom_id,
+             instance_id,
+             request_id,
+             target_profile,
+             local_worktree_id
+           ) do
+      result =
+        Repo.transaction(fn ->
+          Cutover.verify_not_draining!()
+          Repo.query!("SELECT pg_advisory_xact_lock(hashtext($1))", [canonical_claim_id])
+
+          case lock_run_by_claim_id(canonical_claim_id) do
+            nil ->
+              fresh_admit_next(
+                workroom_id,
+                credential,
+                attrs,
+                canonical_claim_id,
+                request_digest
+              )
+
+            run_id ->
+              replay_admit(run_id, credential, request_digest)
+          end
+        end)
+
+      with {:ok, {admitted, room_state_ids}} <- result do
+        Enum.each(room_state_ids, &Notify.room_state/1)
+        {:ok, admitted}
       end
+    else
+      _other -> {:error, :invalid_request}
+    end
+  end
 
-    receipt_id =
-      if is_binary(raw_receipt_id) and String.trim(raw_receipt_id) != "" do
-        String.trim(raw_receipt_id)
-      else
-        "rcpt-" <> Ecto.UUID.generate()
-      end
+  def admit_next(_workroom_id, _credential, _attrs), do: {:error, :unauthorized_credential_class}
 
-    result =
-      Repo.transaction(fn ->
-        Cutover.verify_not_draining!()
+  defp fresh_admit_next(workroom_id, %Credential{kind: :instance_token, instance_id: instance_id} = credential, attrs, claim_id, admit_request_digest) do
+    request_id = Params.get(attrs, :request_id)
+    target_profile = Params.get(attrs, :target_agent_profile)
+    supplied_local_worktree_id = Params.get(attrs, :local_worktree_id)
+
+    fn ->
         preview = preview_task_binding!(workroom_id)
 
         scope_room_ids =
@@ -89,7 +121,7 @@ defmodule SymmetryControl.Workrooms.Admission do
         # D2/D7: only an explicit driver-consented Bind (or a Snapshot Relay rebind) may
         # give a Task a host worktree. Refuse every writer admission on an unbound Task
         # before minting a run/lease or binding a Control claim; read-only work is unaffected.
-        if request.access_mode == "writer" and not is_nil(task) and not Tasks.bound?(task) do
+        if request.access_mode == "writer" and (is_nil(task) or not Tasks.bound?(task)) do
           Repo.rollback(:binding_required)
         end
 
@@ -111,7 +143,13 @@ defmodule SymmetryControl.Workrooms.Admission do
               Repo.rollback(:host_instance_mismatch)
             end
 
-            lock_worktree_row!(instance_id, task.worktree_id)
+            worktree_row = lock_worktree_row!(instance_id, task.worktree_id)
+
+            if not is_binary(supplied_local_worktree_id) or
+                 supplied_local_worktree_id != worktree_row.local_worktree_id do
+              Repo.rollback(:binding_mismatch)
+            end
+
             lock_free_claim!(instance_id, task.worktree_id)
           end
 
@@ -146,7 +184,6 @@ defmodule SymmetryControl.Workrooms.Admission do
 
         generation = next_generation!(request)
         run_id = Ecto.UUID.generate()
-        claim_id = Ecto.UUID.generate()
         raw_run_token = Token.random("sym_run_", 32)
         now = Clock.now()
         expires_at = DateTime.shift(now, second: Fence.lease_ttl_seconds())
@@ -154,7 +191,7 @@ defmodule SymmetryControl.Workrooms.Admission do
         seeded_session =
           case request.seed_payload do
             %{"seeded_target_session_id" => session} when is_binary(session) and session != "" -> session
-            _ -> "session-" <> run_id
+            _ -> nil
           end
 
         # Build an authoritative seed cut and load the complete context up to seed_room_seq
@@ -191,7 +228,12 @@ defmodule SymmetryControl.Workrooms.Admission do
             seed_redaction_version: room.redaction_version,
             started_room_seq: seed_room_seq,
             observed_room_seq: 0,
-            state: "claimed"
+            state: "claimed",
+            admit_request_sha256: admit_request_digest,
+            admission_seed_payload: enriched_seed,
+            admission_canonical_seed_json: canonical_seed_json,
+            admission_local_worktree_id: local_worktree_id,
+            admission_worktree_id: task && task.worktree_id && Ecto.UUID.dump!(task.worktree_id)
           }
         ])
 
@@ -209,15 +251,7 @@ defmodule SymmetryControl.Workrooms.Admission do
         # the same transaction so start_turn never rejects an admitted writer for lacking its
         # own claim, and no competing writer can race in between admit_next and start_turn.
         if writer_bound? do
-          bind_writer_claim!(
-            locked_claim,
-            run_id,
-            claim_id,
-            generation,
-            seeded_session,
-            launch_id,
-            receipt_id
-          )
+          bind_writer_claim!(locked_claim, run_id, claim_id)
         end
 
         Enum.each(room_state_ids, &StateVersion.bump!/1)
@@ -234,16 +268,11 @@ defmodule SymmetryControl.Workrooms.Admission do
             "access_mode" => request.access_mode,
             "kind" => request.kind,
             "stage" => request.stage,
-            "generation" => generation,
             "claim_id" => claim_id,
-            "runtime_epoch" => 0,
             "run_token" => raw_run_token,
             "lease_expires_at" => DateTime.to_iso8601(expires_at),
             "seed_room_seq" => seed_room_seq,
             "seed_sha256" => seed_sha256,
-            "owner_session_id" => seeded_session,
-            "launch_id" => launch_id,
-            "receipt_id" => receipt_id,
             "redaction_version" => room.redaction_version,
             "observed_room_seq" => 0,
             "epoch_id" => request.epoch_id,
@@ -252,15 +281,8 @@ defmodule SymmetryControl.Workrooms.Admission do
           },
           room_state_ids
         }
-      end)
-
-    with {:ok, {admitted, room_state_ids}} <- result do
-      Enum.each(room_state_ids, &Notify.room_state/1)
-      {:ok, admitted}
-    end
+      end.()
   end
-
-  def admit_next(_workroom_id, _credential, _attrs), do: {:error, :unauthorized_credential_class}
 
   @doc false
   def canonical_seed_for_request(room, request, seed_room_seq) do
@@ -469,12 +491,12 @@ defmodule SymmetryControl.Workrooms.Admission do
              where:
                w.id == type(^UUID.cast!(worktree_id), :binary_id) and
                  w.instance_id == type(^UUID.cast!(instance_id), :binary_id),
-             select: w.id,
+             select: %{id: w.id, local_worktree_id: w.local_worktree_id},
              lock: "FOR UPDATE"
            )
          ) do
       nil -> Repo.rollback(:worktree_not_found)
-      id -> id
+      row -> row
     end
   end
 
@@ -490,20 +512,168 @@ defmodule SymmetryControl.Workrooms.Admission do
     end
   end
 
-  defp bind_writer_claim!(claim, run_id, claim_id, generation, session, launch_id, receipt_id) do
+  defp bind_writer_claim!(claim, run_id, claim_id) do
     WriterLock.bind_owner!(
       claim,
       run_id,
-      WriterLock.fence(%{
-        run_id: run_id,
-        claim_id: claim_id,
-        generation: generation,
-        runtime_epoch: 0,
-        owner_session_id: session,
-        launch_id: launch_id,
-        receipt_id: receipt_id
-      })
+      WriterLock.fence(claim_id)
     )
+  end
+
+  defp admit_request_digest(claim_id, workroom_id, instance_id, request_id, target_profile, local_worktree_id) do
+    CanonicalJson.sha256(%{
+      "claim_id" => claim_id,
+      "workroom_id" => workroom_id,
+      "instance_id" => UUID.cast!(instance_id),
+      "request_id" => request_id,
+      "target_agent_profile" => target_profile,
+      "local_worktree_id" => local_worktree_id
+    })
+  end
+
+  defp lock_run_by_claim_id(claim_id) do
+    Repo.one(
+      from(r in "runs",
+        where: r.claim_id == type(^claim_id, :binary_id),
+        select: r.id
+      )
+    )
+    |> case do
+      nil -> nil
+      id -> UUID.string(id)
+    end
+  end
+
+  defp replay_admit(run_id, %Credential{instance_id: instance_id} = credential, request_digest) do
+    {_task, room} = Fence.lock_task_and_room_for_run!(run_id)
+    run = Fence.lock_run!(run_id)
+
+    cond do
+      run.instance_id != UUID.cast!(instance_id) ->
+        Repo.rollback(:idempotency_conflict)
+
+      not digest_matches?(run.admit_request_sha256, request_digest) ->
+        Repo.rollback(:idempotency_conflict)
+
+      true ->
+        Fence.verify_instance_active!(credential)
+        request = Fence.lock_request!(run.execution_request_id)
+
+        cond do
+          run.state in ["running", "stopping"] ->
+            Repo.rollback(:run_already_active)
+
+          run.state == "failed" and WriterLock.never_started?(run) ->
+            lease = Fence.lock_lease!(run, :lease_expired)
+
+            cond do
+              lease.claim_id != run.claim_id ->
+                Repo.rollback(:ownership_lost)
+
+              RunStops.stopped?(run.id) ->
+                Repo.rollback(:run_not_active)
+
+              not is_nil(RunStops.no_launch_stop(run.id)) ->
+                Repo.rollback(:run_not_active)
+
+              true ->
+                # Replay after Expire must still name this exact Run so the
+                # daemon can bind its never-launched reservation and settle
+                # NoLaunchStop. No new run token is minted for a terminal Run.
+                {admission_receipt(run, request, room, "", lease.expires_at), []}
+            end
+
+          run.state != "claimed" ->
+            Repo.rollback(:run_not_active)
+
+          true ->
+            cond do
+              RunStops.stopped?(run.id) or RunStops.no_launch_stopped?(run.id) ->
+                Repo.rollback(:run_not_active)
+
+              not replay_occupancy_held?(run) ->
+                Repo.rollback(:run_not_active)
+
+              true ->
+                lease = Fence.lock_lease!(run, :lease_expired)
+
+                cond do
+                  lease.claim_id != run.claim_id ->
+                    Repo.rollback(:ownership_lost)
+
+                  not Fence.lease_live?(lease.expires_at, Clock.now()) ->
+                    Repo.rollback(:lease_expired)
+
+                  true ->
+                    raw_run_token = Token.random("sym_run_", 32)
+
+                    Repo.update_all(
+                      from(l in "leases",
+                        where:
+                          l.run_id == type(^run.id, :binary_id) and
+                            l.claim_id == type(^run.claim_id, :binary_id)
+                      ),
+                      set: [lease_token_sha256: Token.hash(raw_run_token)]
+                    )
+
+                    {admission_receipt(run, request, room, raw_run_token, lease.expires_at), []}
+                end
+            end
+        end
+    end
+  end
+
+  defp replay_occupancy_held?(run) do
+    case Map.get(run, :admission_worktree_id) do
+      nil ->
+        true
+
+      worktree_id ->
+        claim =
+          Repo.one(
+            from(c in "worktree_claims",
+              where:
+                c.instance_id == type(^run.instance_id, :binary_id) and
+                  c.worktree_id == type(^worktree_id, :binary_id),
+              select: %{owner_run_id: c.owner_run_id, owner_fence: c.owner_fence, active_switch_id: c.active_switch_id}
+            )
+          )
+
+        not is_nil(claim) and UUID.string(claim.owner_run_id) == run.id and
+          is_map(claim.owner_fence) and claim.owner_fence["claim_id"] == run.claim_id and
+          is_nil(claim.active_switch_id)
+    end
+  end
+
+  defp digest_matches?(stored, digest) when is_binary(stored) and byte_size(stored) == byte_size(digest) do
+    Token.secure_compare(stored, digest)
+  end
+
+  defp digest_matches?(_stored, _digest), do: false
+
+  defp admission_receipt(run, request, room, raw_run_token, expires_at) do
+    %{
+      "run_id" => run.id,
+      "execution_request_id" => run.execution_request_id,
+      "workroom_id" => request.workroom_id,
+      "task_id" => request.task_id || (room && room.task_id),
+      "worktree_id" => UUID.string(run.admission_worktree_id),
+      "local_worktree_id" => run.admission_local_worktree_id,
+      "target_agent_profile" => request.target_agent_profile,
+      "access_mode" => run.access_mode,
+      "kind" => request.kind,
+      "stage" => request.stage,
+      "claim_id" => run.claim_id,
+      "run_token" => raw_run_token,
+      "lease_expires_at" => DateTime.to_iso8601(expires_at),
+      "seed_room_seq" => run.seed_room_seq,
+      "seed_sha256" => run.seed_sha256,
+      "redaction_version" => run.seed_redaction_version,
+      "observed_room_seq" => run.observed_room_seq,
+      "epoch_id" => run.epoch_id,
+      "seed_payload" => run.admission_seed_payload || %{},
+      "canonical_seed_json" => run.admission_canonical_seed_json || ""
+    }
   end
 
   defp next_generation!(request) do

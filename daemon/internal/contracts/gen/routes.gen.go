@@ -348,8 +348,8 @@ var Operations = []Operation{
 	},
 	{
 		Method:       "POST",
-		Path:         "/api/v2/instances/{instance_id}/worktree-claims",
-		OperationID:  "Instances_claimWorktree",
+		Path:         "/api/v2/instances/{instance_id}/worktree-claims/no-launch-stop",
+		OperationID:  "Instances_noLaunchStop",
 		Producer:     "daemon",
 		Credential:   "instance_token_privileged",
 		Idempotency:  "natural_key",

@@ -111,10 +111,10 @@ func worktreeAck() map[string]any {
 		"worktree_id":       "0193ac10-9999-7abc-8def-0123456789ab",
 		"local_worktree_id": testWorktreeID,
 		"owner_run_id":      testRunID,
-		"owner_session_id":  "session-1",
-		"state":             "writer",
-		"lock_version":      2,
-		"outcome":           "retained",
+
+		"state":        "writer",
+		"lock_version": 2,
+		"outcome":      "retained",
 	}
 }
 
@@ -195,7 +195,7 @@ func TestReleaseRefusesWithoutDurableStopReceipt(t *testing.T) {
 		t.Fatalf("acquire: %v", err)
 	}
 
-	_, err := releaseWriter(ctx, runtime, testWorktreeID, testRunID, "session-1")
+	_, err := releaseWriter(ctx, runtime, testWorktreeID, testRunID, testInstanceID)
 	if !errors.Is(err, state.ErrWorktreeReleaseNotProven) {
 		t.Fatalf("release without a receipt = %v, want ErrWorktreeReleaseNotProven", err)
 	}
@@ -211,7 +211,7 @@ func TestReleaseKeepsLocalClaimUntilControlAcknowledges(t *testing.T) {
 	ack := worktreeAck()
 	ack["state"] = "unclaimed"
 	ack["owner_run_id"] = nil
-	ack["owner_session_id"] = nil
+
 	ack["outcome"] = "released"
 
 	recorder := &sinkRecorder{ack: ack, statuses: map[string]int{
@@ -237,7 +237,7 @@ func TestReleaseKeepsLocalClaimUntilControlAcknowledges(t *testing.T) {
 		t.Fatalf("record release: %v", err)
 	}
 
-	if _, err := releaseWriter(ctx, runtime, testWorktreeID, testRunID, "session-1"); err == nil {
+	if _, err := releaseWriter(ctx, runtime, testWorktreeID, testRunID, testInstanceID); err == nil {
 		t.Fatal("release reported success without a Control acknowledgement")
 	}
 	if _, found, _ := runtime.store.WorktreeLockFor(ctx, testWorktreeID); !found {
@@ -249,7 +249,7 @@ func TestReleaseKeepsLocalClaimUntilControlAcknowledges(t *testing.T) {
 	}
 
 	recorder.statuses = nil
-	if _, err := releaseWriter(ctx, runtime, testWorktreeID, testRunID, "session-1"); err != nil {
+	if _, err := releaseWriter(ctx, runtime, testWorktreeID, testRunID, testInstanceID); err != nil {
 		t.Fatalf("replay release: %v", err)
 	}
 	if len(recorder.bodies) != 2 {

@@ -35,7 +35,7 @@ func TestEnrollSendsContractAndReadsToken(t *testing.T) {
 		if request.Header.Get("content-type") != "application/json" {
 			t.Errorf("unexpected content type %s", request.Header.Get("content-type"))
 		}
-		if request.Header.Get("x-symmetry-protocol-version") != "2.1.0" {
+		if request.Header.Get("x-symmetry-protocol-version") != "2.2.0" {
 			t.Errorf("missing protocol version handshake: %q", request.Header.Get("x-symmetry-protocol-version"))
 		}
 		if err := json.NewDecoder(request.Body).Decode(&seen); err != nil {
@@ -248,7 +248,7 @@ func TestSubmitTerminalAndReceiptValidateStrictDraft7Schemas(t *testing.T) {
 
 func TestSubmitTerminalReplaysExactBytes(t *testing.T) {
 	const runID = "0193ac11-1234-7abc-8def-0123456789ab"
-	const body = "{\"schema_version\":\"symmetry.v2.terminal_transition\",\"claim_id\":\"0193ac10-aaaa-7abc-8def-0123456789ab\",\"generation\":1,\"runtime_epoch\":1,\"state\":\"succeeded\",\"transition_id\":\"terminal-1\"}"
+	const body = "{\"schema_version\":\"symmetry.v2.terminal_transition\",\"claim_id\":\"0193ac10-aaaa-7abc-8def-0123456789ab\",\"state\":\"succeeded\",\"transition_id\":\"terminal-1\"}"
 
 	var seen []byte
 	var method, path, authorization, idempotency string

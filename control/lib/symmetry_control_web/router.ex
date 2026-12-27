@@ -123,8 +123,8 @@ defmodule SymmetryControlWeb.Router do
     post "/gdd/intents/:intent_id/reconcile", GddController, :reconcile
     put "/instances/:instance_id/worktrees/:local_worktree_id", WorktreeController, :register
     post "/instances/:instance_id/heartbeat", WorktreeController, :heartbeat
-    post "/instances/:instance_id/worktree-claims", WorktreeController, :claim
     post "/instances/:instance_id/worktree-claims/release", WorktreeController, :release
+    post "/instances/:instance_id/worktree-claims/no-launch-stop", WorktreeController, :no_launch_stop
     get "/instances/:instance_id/harness/bundle", HarnessController, :current_bundle
     get "/instances/:instance_id/harness/approvals", HarnessController, :approvals
     get "/instances/:instance_id/harness/drift", HarnessController, :drift

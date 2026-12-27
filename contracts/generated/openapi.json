@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Symmetry v2 Protocol",
-    "version": "2.1.0"
+    "version": "2.2.0"
   },
   "tags": [],
   "paths": {
@@ -998,31 +998,11 @@
             "explode": false
           },
           {
-            "name": "generation",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "type": "integer",
-              "format": "int64"
-            },
-            "explode": false
-          },
-          {
             "name": "run_id",
             "in": "query",
             "required": false,
             "schema": {
               "$ref": "#/components/schemas/Uuid"
-            },
-            "explode": false
-          },
-          {
-            "name": "runtime_epoch",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "type": "integer",
-              "format": "int64"
             },
             "explode": false
           }
@@ -1683,9 +1663,9 @@
         "x-producer": "browser"
       }
     },
-    "/api/v2/instances/{instance_id}/worktree-claims": {
+    "/api/v2/instances/{instance_id}/worktree-claims/no-launch-stop": {
       "post": {
-        "operationId": "Instances_claimWorktree",
+        "operationId": "Instances_noLaunchStop",
         "parameters": [
           {
             "$ref": "#/components/parameters/ProtocolHeaders"
@@ -1716,7 +1696,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/WorktreeClaim"
+                "$ref": "#/components/schemas/NoLaunchStop"
               }
             }
           }
@@ -1724,8 +1704,8 @@
         "x-body-cap-bytes": 1048576,
         "x-idempotency": "natural_key",
         "x-credential": "instance_token_privileged",
-        "x-idempotency-key": "no-durable-key",
-        "x-transition": "claim-worktree",
+        "x-idempotency-key": "run_id,claim_id",
+        "x-transition": "no-launch-stop",
         "x-producer": "daemon"
       }
     },
@@ -1770,7 +1750,7 @@
         "x-body-cap-bytes": 1048576,
         "x-idempotency": "natural_key",
         "x-credential": "instance_token_privileged",
-        "x-idempotency-key": "run_id,launch_id",
+        "x-idempotency-key": "run_id,claim_id",
         "x-transition": "release-worktree",
         "x-producer": "daemon"
       }
@@ -3427,7 +3407,7 @@
         "x-body-cap-bytes": 1048576,
         "x-idempotency": "natural_key",
         "x-credential": "instance_token_privileged",
-        "x-idempotency-key": "no-durable-key",
+        "x-idempotency-key": "claim_id",
         "x-transition": "admit-run",
         "x-producer": "daemon"
       }
@@ -4815,8 +4795,6 @@
         "type": "object",
         "required": [
           "claim_id",
-          "generation",
-          "runtime_epoch",
           "workroom_id",
           "turn_id",
           "approval_id",
@@ -4825,18 +4803,6 @@
         "properties": {
           "claim_id": {
             "$ref": "#/components/schemas/Uuid"
-          },
-          "generation": {
-            "type": "integer",
-            "format": "int64",
-            "minimum": 1,
-            "maximum": 9007199254740991
-          },
-          "runtime_epoch": {
-            "type": "integer",
-            "format": "int64",
-            "minimum": 0,
-            "maximum": 9007199254740991
           },
           "workroom_id": {
             "$ref": "#/components/schemas/Uuid"
@@ -7534,28 +7500,12 @@
         "type": "object",
         "required": [
           "claim_id",
-          "generation",
-          "runtime_epoch",
           "run_id",
-          "local_worktree_id",
-          "launch_id",
-          "receipt_id"
+          "local_worktree_id"
         ],
         "properties": {
           "claim_id": {
             "$ref": "#/components/schemas/Uuid"
-          },
-          "generation": {
-            "type": "integer",
-            "format": "int64",
-            "minimum": 1,
-            "maximum": 9007199254740991
-          },
-          "runtime_epoch": {
-            "type": "integer",
-            "format": "int64",
-            "minimum": 0,
-            "maximum": 9007199254740991
           },
           "run_id": {
             "$ref": "#/components/schemas/Uuid"
@@ -7564,24 +7514,7 @@
             "$ref": "#/components/schemas/Uuid"
           },
           "local_worktree_id": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 256
-          },
-          "physical_worktree_id": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 256
-          },
-          "launch_id": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 256
-          },
-          "receipt_id": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 256
+            "$ref": "#/components/schemas/Sha256Hex"
           },
           "head": {
             "$ref": "#/components/schemas/LooseGitOid"
@@ -7740,6 +7673,7 @@
           "approval_not_found",
           "batch_id_conflict",
           "binding_exists",
+          "binding_mismatch",
           "binding_required",
           "command_not_found",
           "conflicting_disposition",
@@ -8023,6 +7957,12 @@
             "type": "string",
             "enum": [
               "after_refresh"
+            ]
+          },
+          "binding_mismatch": {
+            "type": "string",
+            "enum": [
+              "never"
             ]
           },
           "binding_required": {
@@ -9451,6 +9391,7 @@
           "approval_not_found",
           "batch_id_conflict",
           "binding_exists",
+          "binding_mismatch",
           "binding_required",
           "command_not_found",
           "conflicting_disposition",
@@ -10190,25 +10131,11 @@
         "type": "object",
         "required": [
           "claim_id",
-          "generation",
-          "runtime_epoch",
           "subject_commit_oid"
         ],
         "properties": {
           "claim_id": {
             "$ref": "#/components/schemas/Uuid"
-          },
-          "generation": {
-            "type": "integer",
-            "format": "int64",
-            "minimum": 1,
-            "maximum": 9007199254740991
-          },
-          "runtime_epoch": {
-            "type": "integer",
-            "format": "int64",
-            "minimum": 0,
-            "maximum": 9007199254740991
           },
           "subject_commit_oid": {
             "$ref": "#/components/schemas/GitOid"
@@ -11043,25 +10970,11 @@
         "type": "object",
         "required": [
           "claim_id",
-          "generation",
-          "runtime_epoch",
           "run_id"
         ],
         "properties": {
           "claim_id": {
             "$ref": "#/components/schemas/Uuid"
-          },
-          "generation": {
-            "type": "integer",
-            "format": "int64",
-            "minimum": 1,
-            "maximum": 9007199254740991
-          },
-          "runtime_epoch": {
-            "type": "integer",
-            "format": "int64",
-            "minimum": 0,
-            "maximum": 9007199254740991
           },
           "schema_version": {
             "type": "string",
@@ -11739,16 +11652,15 @@
               }
             ]
           },
-          "worktree_path": {
+          "local_worktree_id": {
             "anyOf": [
               {
-                "type": "string"
+                "$ref": "#/components/schemas/Sha256Hex"
               },
               {
                 "type": "null"
               }
-            ],
-            "maxLength": 1024
+            ]
           },
           "seed_payload": {
             "type": "object",
@@ -13145,6 +13057,35 @@
           },
           "result": {},
           "error": {}
+        },
+        "unevaluatedProperties": {
+          "not": {}
+        }
+      },
+      "NoLaunchStop": {
+        "type": "object",
+        "required": [
+          "schema_version",
+          "local_worktree_id",
+          "run_id",
+          "claim_id"
+        ],
+        "properties": {
+          "schema_version": {
+            "type": "string",
+            "enum": [
+              "symmetry.v2.no_launch_stop"
+            ]
+          },
+          "local_worktree_id": {
+            "$ref": "#/components/schemas/Sha256Hex"
+          },
+          "run_id": {
+            "$ref": "#/components/schemas/Uuid"
+          },
+          "claim_id": {
+            "$ref": "#/components/schemas/Uuid"
+          }
         },
         "unevaluatedProperties": {
           "not": {}
@@ -17587,7 +17528,7 @@
             "maxLength": 128
           },
           "stop_proof": {
-            "$ref": "#/components/schemas/SwitchStopProof"
+            "$ref": "#/components/schemas/StopProof"
           },
           "fidelity": {
             "$ref": "#/components/schemas/SwitchFidelity"
@@ -17991,8 +17932,6 @@
         "type": "object",
         "required": [
           "claim_id",
-          "generation",
-          "runtime_epoch",
           "workroom_id",
           "turn_id",
           "body"
@@ -18000,18 +17939,6 @@
         "properties": {
           "claim_id": {
             "$ref": "#/components/schemas/Uuid"
-          },
-          "generation": {
-            "type": "integer",
-            "format": "int64",
-            "minimum": 1,
-            "maximum": 9007199254740991
-          },
-          "runtime_epoch": {
-            "type": "integer",
-            "format": "int64",
-            "minimum": 0,
-            "maximum": 9007199254740991
           },
           "workroom_id": {
             "$ref": "#/components/schemas/Uuid"
@@ -18127,8 +18054,6 @@
         "type": "object",
         "required": [
           "claim_id",
-          "generation",
-          "runtime_epoch",
           "workroom_id",
           "turn_id",
           "body"
@@ -18136,18 +18061,6 @@
         "properties": {
           "claim_id": {
             "$ref": "#/components/schemas/Uuid"
-          },
-          "generation": {
-            "type": "integer",
-            "format": "int64",
-            "minimum": 1,
-            "maximum": 9007199254740991
-          },
-          "runtime_epoch": {
-            "type": "integer",
-            "format": "int64",
-            "minimum": 0,
-            "maximum": 9007199254740991
           },
           "workroom_id": {
             "$ref": "#/components/schemas/Uuid"
@@ -18664,8 +18577,6 @@
         "type": "object",
         "required": [
           "claim_id",
-          "generation",
-          "runtime_epoch",
           "run_id",
           "turn_id",
           "chunk_seq",
@@ -18674,18 +18585,6 @@
         "properties": {
           "claim_id": {
             "$ref": "#/components/schemas/Uuid"
-          },
-          "generation": {
-            "type": "integer",
-            "format": "int64",
-            "minimum": 1,
-            "maximum": 9007199254740991
-          },
-          "runtime_epoch": {
-            "type": "integer",
-            "format": "int64",
-            "minimum": 0,
-            "maximum": 9007199254740991
           },
           "run_id": {
             "$ref": "#/components/schemas/Uuid"
@@ -18799,8 +18698,6 @@
         "type": "object",
         "required": [
           "claim_id",
-          "generation",
-          "runtime_epoch",
           "run_id",
           "command_id",
           "command_seq"
@@ -18808,18 +18705,6 @@
         "properties": {
           "claim_id": {
             "$ref": "#/components/schemas/Uuid"
-          },
-          "generation": {
-            "type": "integer",
-            "format": "int64",
-            "minimum": 1,
-            "maximum": 9007199254740991
-          },
-          "runtime_epoch": {
-            "type": "integer",
-            "format": "int64",
-            "minimum": 0,
-            "maximum": 9007199254740991
           },
           "run_id": {
             "$ref": "#/components/schemas/Uuid"
@@ -19275,9 +19160,7 @@
         "type": "object",
         "required": [
           "run_id",
-          "generation",
           "claim_id",
-          "runtime_epoch",
           "lease_token",
           "instance_id"
         ],
@@ -19285,20 +19168,8 @@
           "run_id": {
             "$ref": "#/components/schemas/Uuid"
           },
-          "generation": {
-            "type": "integer",
-            "format": "int64",
-            "minimum": 1,
-            "maximum": 9007199254740991
-          },
           "claim_id": {
             "$ref": "#/components/schemas/Uuid"
-          },
-          "runtime_epoch": {
-            "type": "integer",
-            "format": "int64",
-            "minimum": 0,
-            "maximum": 9007199254740991
           },
           "lease_token": {
             "type": "string",
@@ -19316,25 +19187,11 @@
       "RunFenceFields": {
         "type": "object",
         "required": [
-          "claim_id",
-          "generation",
-          "runtime_epoch"
+          "claim_id"
         ],
         "properties": {
           "claim_id": {
             "$ref": "#/components/schemas/Uuid"
-          },
-          "generation": {
-            "type": "integer",
-            "format": "int64",
-            "minimum": 1,
-            "maximum": 9007199254740991
-          },
-          "runtime_epoch": {
-            "type": "integer",
-            "format": "int64",
-            "minimum": 0,
-            "maximum": 9007199254740991
           }
         },
         "unevaluatedProperties": {
@@ -19356,17 +19213,9 @@
                 "format": "uuid"
               },
               {
-                "type": "integer",
-                "format": "int64"
-              },
-              {
                 "type": "string",
                 "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
                 "format": "uuid"
-              },
-              {
-                "type": "integer",
-                "format": "int64"
               },
               {
                 "type": "string"
@@ -19537,25 +19386,11 @@
         "type": "object",
         "required": [
           "claim_id",
-          "generation",
-          "runtime_epoch",
           "observed_room_seq"
         ],
         "properties": {
           "claim_id": {
             "$ref": "#/components/schemas/Uuid"
-          },
-          "generation": {
-            "type": "integer",
-            "format": "int64",
-            "minimum": 1,
-            "maximum": 9007199254740991
-          },
-          "runtime_epoch": {
-            "type": "integer",
-            "format": "int64",
-            "minimum": 0,
-            "maximum": 9007199254740991
           },
           "observed_room_seq": {
             "type": "integer",
@@ -19950,26 +19785,12 @@
         "type": "object",
         "required": [
           "claim_id",
-          "generation",
-          "runtime_epoch",
           "turn_id",
           "redaction_version"
         ],
         "properties": {
           "claim_id": {
             "$ref": "#/components/schemas/Uuid"
-          },
-          "generation": {
-            "type": "integer",
-            "format": "int64",
-            "minimum": 1,
-            "maximum": 9007199254740991
-          },
-          "runtime_epoch": {
-            "type": "integer",
-            "format": "int64",
-            "minimum": 0,
-            "maximum": 9007199254740991
           },
           "turn_id": {
             "type": "string",
@@ -20005,26 +19826,12 @@
         "type": "object",
         "required": [
           "claim_id",
-          "generation",
-          "runtime_epoch",
           "turn_id",
           "covered_room_seq"
         ],
         "properties": {
           "claim_id": {
             "$ref": "#/components/schemas/Uuid"
-          },
-          "generation": {
-            "type": "integer",
-            "format": "int64",
-            "minimum": 1,
-            "maximum": 9007199254740991
-          },
-          "runtime_epoch": {
-            "type": "integer",
-            "format": "int64",
-            "minimum": 0,
-            "maximum": 9007199254740991
           },
           "turn_id": {
             "type": "string",
@@ -20054,26 +19861,12 @@
         "type": "object",
         "required": [
           "claim_id",
-          "generation",
-          "runtime_epoch",
           "turn_id",
           "status"
         ],
         "properties": {
           "claim_id": {
             "$ref": "#/components/schemas/Uuid"
-          },
-          "generation": {
-            "type": "integer",
-            "format": "int64",
-            "minimum": 1,
-            "maximum": 9007199254740991
-          },
-          "runtime_epoch": {
-            "type": "integer",
-            "format": "int64",
-            "minimum": 0,
-            "maximum": 9007199254740991
           },
           "turn_id": {
             "type": "string",
@@ -20094,6 +19887,40 @@
                   "unknown"
                 ]
               }
+            ]
+          }
+        },
+        "unevaluatedProperties": {
+          "not": {}
+        }
+      },
+      "StopProof": {
+        "type": "object",
+        "required": [
+          "run_id",
+          "claim_id",
+          "os_mechanism",
+          "wait_stopped"
+        ],
+        "properties": {
+          "run_id": {
+            "$ref": "#/components/schemas/Uuid"
+          },
+          "claim_id": {
+            "$ref": "#/components/schemas/Uuid"
+          },
+          "os_mechanism": {
+            "type": "string",
+            "enum": [
+              "windows_job_object",
+              "linux_process_group",
+              "systemd_scope"
+            ]
+          },
+          "wait_stopped": {
+            "type": "boolean",
+            "enum": [
+              true
             ]
           }
         },
@@ -20146,8 +19973,6 @@
         "required": [
           "schema_version",
           "switch_id",
-          "worktree_id",
-          "from_run_id",
           "outcome",
           "stop_proof",
           "fidelity"
@@ -20162,12 +19987,6 @@
           "switch_id": {
             "$ref": "#/components/schemas/Uuid"
           },
-          "worktree_id": {
-            "$ref": "#/components/schemas/Uuid"
-          },
-          "from_run_id": {
-            "$ref": "#/components/schemas/Uuid"
-          },
           "outcome": {
             "type": "string",
             "enum": [
@@ -20176,7 +19995,7 @@
             ]
           },
           "stop_proof": {
-            "$ref": "#/components/schemas/SwitchCompletionStopProofValue"
+            "$ref": "#/components/schemas/StopProof"
           },
           "fidelity": {
             "$ref": "#/components/schemas/SwitchCompletionFidelityValue"
@@ -20280,62 +20099,6 @@
             "format": "int64",
             "minimum": 0,
             "maximum": 2147483647
-          }
-        },
-        "unevaluatedProperties": {
-          "not": {}
-        }
-      },
-      "SwitchCompletionStopProofValue": {
-        "type": "object",
-        "required": [
-          "wait_stopped",
-          "os_mechanism"
-        ],
-        "properties": {
-          "wait_stopped": {
-            "type": "boolean",
-            "enum": [
-              true
-            ]
-          },
-          "os_mechanism": {
-            "type": "string",
-            "enum": [
-              "windows_job_object",
-              "linux_process_group",
-              "systemd_scope"
-            ]
-          },
-          "launch_id": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 128
-          },
-          "receipt_id": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 128
-          },
-          "owner_session_id": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 256
-          },
-          "claim_id": {
-            "$ref": "#/components/schemas/Uuid"
-          },
-          "generation": {
-            "type": "integer",
-            "format": "int64",
-            "minimum": 1,
-            "maximum": 9007199254740991
-          },
-          "runtime_epoch": {
-            "type": "integer",
-            "format": "int64",
-            "minimum": 0,
-            "maximum": 9007199254740991
           }
         },
         "unevaluatedProperties": {
@@ -20455,8 +20218,6 @@
         "required": [
           "schema_version",
           "switch_id",
-          "worktree_id",
-          "from_run_id",
           "stop_proof",
           "fidelity"
         ],
@@ -20470,14 +20231,8 @@
           "switch_id": {
             "$ref": "#/components/schemas/Uuid"
           },
-          "worktree_id": {
-            "$ref": "#/components/schemas/Uuid"
-          },
-          "from_run_id": {
-            "$ref": "#/components/schemas/Uuid"
-          },
           "stop_proof": {
-            "$ref": "#/components/schemas/SwitchReceiptStopProof"
+            "$ref": "#/components/schemas/StopProof"
           },
           "fidelity": {
             "$ref": "#/components/schemas/SwitchReceiptFidelity"
@@ -20532,62 +20287,6 @@
           "not": {}
         }
       },
-      "SwitchReceiptStopProof": {
-        "type": "object",
-        "required": [
-          "wait_stopped",
-          "os_mechanism"
-        ],
-        "properties": {
-          "wait_stopped": {
-            "type": "boolean",
-            "enum": [
-              true
-            ]
-          },
-          "os_mechanism": {
-            "type": "string",
-            "enum": [
-              "windows_job_object",
-              "linux_process_group",
-              "systemd_scope"
-            ]
-          },
-          "launch_id": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 128
-          },
-          "receipt_id": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 128
-          },
-          "owner_session_id": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 256
-          },
-          "claim_id": {
-            "$ref": "#/components/schemas/Uuid"
-          },
-          "generation": {
-            "type": "integer",
-            "format": "int64",
-            "minimum": 1,
-            "maximum": 9007199254740991
-          },
-          "runtime_epoch": {
-            "type": "integer",
-            "format": "int64",
-            "minimum": 0,
-            "maximum": 9007199254740991
-          }
-        },
-        "unevaluatedProperties": {
-          "not": {}
-        }
-      },
       "SwitchResumedRequest": {
         "type": "object",
         "required": [
@@ -20612,104 +20311,6 @@
             "type": "string",
             "minLength": 1,
             "maxLength": 256
-          }
-        },
-        "unevaluatedProperties": {
-          "not": {}
-        }
-      },
-      "SwitchStopProof": {
-        "type": "object",
-        "required": [
-          "wait_stopped",
-          "os_mechanism"
-        ],
-        "properties": {
-          "wait_stopped": {
-            "type": "boolean",
-            "enum": [
-              true
-            ]
-          },
-          "os_mechanism": {
-            "type": "string",
-            "enum": [
-              "windows_job_object",
-              "linux_process_group",
-              "systemd_scope"
-            ]
-          },
-          "launch_id": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "minLength": 1,
-            "maxLength": 128
-          },
-          "receipt_id": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "minLength": 1,
-            "maxLength": 128
-          },
-          "owner_session_id": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "minLength": 1,
-            "maxLength": 256
-          },
-          "claim_id": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/Uuid"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "generation": {
-            "anyOf": [
-              {
-                "type": "integer",
-                "format": "int64"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "minimum": 1,
-            "maximum": 9007199254740991
-          },
-          "runtime_epoch": {
-            "anyOf": [
-              {
-                "type": "integer",
-                "format": "int64"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "minimum": 0,
-            "maximum": 9007199254740991
           }
         },
         "unevaluatedProperties": {
@@ -20899,11 +20500,9 @@
         "type": "object",
         "required": [
           "schema_version",
-          "generation",
           "claim_id",
           "transition_id",
-          "state",
-          "runtime_epoch"
+          "state"
         ],
         "properties": {
           "schema_version": {
@@ -20911,12 +20510,6 @@
             "enum": [
               "symmetry.v2.terminal_transition"
             ]
-          },
-          "generation": {
-            "type": "integer",
-            "format": "int64",
-            "minimum": 1,
-            "maximum": 9007199254740991
           },
           "claim_id": {
             "$ref": "#/components/schemas/Uuid"
@@ -20932,12 +20525,6 @@
               "failed",
               "stopped"
             ]
-          },
-          "runtime_epoch": {
-            "type": "integer",
-            "format": "int64",
-            "minimum": 0,
-            "maximum": 9007199254740991
           },
           "outcome": {
             "$ref": "#/components/schemas/TerminalTransitionOutcomeValue"
@@ -21295,8 +20882,6 @@
           "claim_id",
           "target_agent_profile",
           "access_mode",
-          "generation",
-          "runtime_epoch",
           "epoch_id",
           "redaction_version",
           "seed_room_seq",
@@ -21354,29 +20939,11 @@
               }
             ]
           },
-          "owner_session_id": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
           "target_agent_profile": {
             "type": "string"
           },
           "access_mode": {
             "type": "string"
-          },
-          "generation": {
-            "type": "integer",
-            "format": "int64"
-          },
-          "runtime_epoch": {
-            "type": "integer",
-            "format": "int64"
           },
           "epoch_id": {
             "type": "integer",
@@ -21385,26 +20952,6 @@
             "maximum": 9007199254740991
           },
           "stage": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "launch_id": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "receipt_id": {
             "anyOf": [
               {
                 "type": "string"
@@ -21453,7 +21000,13 @@
       },
       "WorkroomAdmitRequest": {
         "type": "object",
+        "required": [
+          "claim_id"
+        ],
         "properties": {
+          "claim_id": {
+            "$ref": "#/components/schemas/Uuid"
+          },
           "request_id": {
             "type": "string",
             "maxLength": 128
@@ -21463,15 +21016,8 @@
             "minLength": 1,
             "maxLength": 128
           },
-          "launch_id": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 256
-          },
-          "receipt_id": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 256
+          "local_worktree_id": {
+            "$ref": "#/components/schemas/Sha256Hex"
           }
         },
         "unevaluatedProperties": {
@@ -22828,18 +22374,6 @@
               }
             ]
           },
-          "owner_session_id": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "minLength": 0,
-            "maxLength": 256
-          },
           "state": {
             "type": "string",
             "enum": [
@@ -22861,79 +22395,6 @@
               "retained",
               "released"
             ]
-          }
-        },
-        "unevaluatedProperties": {
-          "not": {}
-        }
-      },
-      "WorktreeClaim": {
-        "type": "object",
-        "required": [
-          "schema_version",
-          "local_worktree_id",
-          "owner_run_id",
-          "owner_session_id",
-          "access_mode",
-          "claim_id",
-          "generation",
-          "runtime_epoch",
-          "launch_id"
-        ],
-        "properties": {
-          "schema_version": {
-            "type": "string",
-            "enum": [
-              "symmetry.v2.worktree_claim"
-            ]
-          },
-          "local_worktree_id": {
-            "$ref": "#/components/schemas/Sha256Hex"
-          },
-          "owner_run_id": {
-            "$ref": "#/components/schemas/Uuid"
-          },
-          "owner_session_id": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 256
-          },
-          "access_mode": {
-            "type": "string",
-            "enum": [
-              "writer"
-            ]
-          },
-          "claim_id": {
-            "$ref": "#/components/schemas/Uuid"
-          },
-          "generation": {
-            "type": "integer",
-            "format": "int64",
-            "minimum": 1,
-            "maximum": 9007199254740991
-          },
-          "runtime_epoch": {
-            "type": "integer",
-            "format": "int64",
-            "minimum": 0,
-            "maximum": 9007199254740991
-          },
-          "launch_id": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 128
-          },
-          "receipt_id": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 128
-          },
-          "lock_version": {
-            "type": "integer",
-            "format": "int64",
-            "minimum": 0,
-            "maximum": 9007199254740991
           }
         },
         "unevaluatedProperties": {
@@ -23510,18 +22971,6 @@
                 "type": "null"
               }
             ]
-          },
-          "owner_session_id": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "minLength": 0,
-            "maxLength": 256
           }
         },
         "unevaluatedProperties": {
@@ -23625,12 +23074,6 @@
         "required": [
           "schema_version",
           "local_worktree_id",
-          "owner_run_id",
-          "owner_session_id",
-          "claim_id",
-          "generation",
-          "runtime_epoch",
-          "launch_id",
           "stop_proof"
         ],
         "properties": {
@@ -23643,74 +23086,8 @@
           "local_worktree_id": {
             "$ref": "#/components/schemas/Sha256Hex"
           },
-          "owner_run_id": {
-            "$ref": "#/components/schemas/Uuid"
-          },
-          "owner_session_id": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 256
-          },
-          "claim_id": {
-            "$ref": "#/components/schemas/Uuid"
-          },
-          "generation": {
-            "type": "integer",
-            "format": "int64",
-            "minimum": 1,
-            "maximum": 9007199254740991
-          },
-          "runtime_epoch": {
-            "type": "integer",
-            "format": "int64",
-            "minimum": 0,
-            "maximum": 9007199254740991
-          },
-          "launch_id": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 128
-          },
           "stop_proof": {
-            "$ref": "#/components/schemas/WorktreeReleaseStopProofValue"
-          }
-        },
-        "unevaluatedProperties": {
-          "not": {}
-        }
-      },
-      "WorktreeReleaseStopProofValue": {
-        "type": "object",
-        "required": [
-          "wait_stopped",
-          "os_mechanism",
-          "launch_id",
-          "receipt_id"
-        ],
-        "properties": {
-          "wait_stopped": {
-            "type": "boolean",
-            "enum": [
-              true
-            ]
-          },
-          "os_mechanism": {
-            "type": "string",
-            "enum": [
-              "windows_job_object",
-              "linux_process_group",
-              "systemd_scope"
-            ]
-          },
-          "launch_id": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 128
-          },
-          "receipt_id": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 128
+            "$ref": "#/components/schemas/StopProof"
           }
         },
         "unevaluatedProperties": {

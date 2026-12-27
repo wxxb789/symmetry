@@ -135,11 +135,9 @@ defmodule SymmetryControl.Workrooms.Switches do
       true ->
         switch_id = Ecto.UUID.generate()
 
-        # Prefer daemon-verified run.harness_session_id (or claim owner_fence.owner_session_id)
-        # over human-supplied source_session_id; never default to a turn ID.
-        verified_session =
-          non_empty(run.harness_session_id) ||
-            non_empty(Map.get(claim.owner_fence, "owner_session_id"))
+        # Only the daemon-verified run.harness_session_id is authoritative; never fall back to
+        # a human-supplied value, a synthetic default, or a turn ID.
+        verified_session = non_empty(run.harness_session_id)
 
         # P2-05 & P2-07: Leave source_end_offset as nil when no native source boundary has
         # been verified (NEVER stuff run.observed_room_seq into source_end_offset!).
@@ -358,7 +356,6 @@ defmodule SymmetryControl.Workrooms.Switches do
               # on THIS instance, has actually COMPLETED/SETTLED a real native turn
               # (`last_turn_id != nil` and `active_turn_id == nil`), and forbid claiming `resumed: true` for
               # non-converted / Constructed Context handoffs or without a verified native_session_id
-              # distinct from the admission-initialized default (`"session-" <> run_id`)!
               wake_run =
                 Repo.one(
                   from(r in "runs",
@@ -400,11 +397,9 @@ defmodule SymmetryControl.Workrooms.Switches do
               session_verified? =
                 not is_nil(wake_run) and
                   is_binary(native_session_id) and native_session_id != "" and
-                  native_session_id != "session-" <> run_id and
                   is_binary(observed_turn_session) and observed_turn_session != "" and
                   observed_turn_session == native_session_id and
                   is_binary(seeded_session) and seeded_session != "" and
-                  seeded_session != "session-" <> run_id and
                   native_session_id == seeded_session
 
               stored_run_id = fidelity["resumed_run_id"]
@@ -518,13 +513,9 @@ defmodule SymmetryControl.Workrooms.Switches do
     fidelity = Params.get(body, :fidelity)
     stop_proof = Params.get(body, :stop_proof)
     body_switch_id = Params.get(body, :switch_id)
-    body_worktree_id = Params.get(body, :worktree_id)
-    body_from_run_id = Params.get(body, :from_run_id)
 
     cond do
-      body_switch_id != handoff.switch_id or
-        body_worktree_id != handoff.worktree_id or
-          body_from_run_id != handoff.from_run_id ->
+      body_switch_id != handoff.switch_id ->
         {:error, :switch_identity_mismatch}
 
       outcome not in ["completed", "aborted"] ->
@@ -563,15 +554,13 @@ defmodule SymmetryControl.Workrooms.Switches do
         Fence.verify_instance_active!(credential)
 
         if locked.state in @terminal_handoff_states do
-          RunStops.verify_switch_replay!(locked.worktree_id, locked.from_run_id, locked.from_fence, stop_proof)
+          if not completion_proof_matches?(locked, stop_proof), do: Repo.rollback(:stop_proof_mismatch)
           receipt = replay_completion!(locked, body)
           {:replay_store, receipt, receipt, Enum.map(room_ids, &{:room_state, &1})}
         else
           if locked.state != "stop_proven", do: Repo.rollback(:stop_not_proven)
 
-          if not RunStops.verify_switch_replay!(locked.worktree_id, locked.from_run_id, locked.from_fence, stop_proof) and
-               CanonicalJson.sha256(locked.stop_proof) != CanonicalJson.sha256(stop_proof),
-             do: Repo.rollback(:stop_proof_mismatch)
+          if not completion_proof_matches?(locked, stop_proof), do: Repo.rollback(:stop_proof_mismatch)
 
           if is_nil(locked.terminal_transition_id), do: Repo.rollback(:stop_not_proven)
 
@@ -754,6 +743,22 @@ defmodule SymmetryControl.Workrooms.Switches do
       "stop_proof" => stop_proof,
       "error" => error
     })
+  end
+
+  defp completion_proof_matches?(handoff, stop_proof) do
+    with {:ok, incoming} <- RunStops.normalize_proof(stop_proof),
+         {:ok, stored} <- RunStops.normalize_proof(handoff.stop_proof),
+         true <- incoming == stored,
+         true <-
+           RunStops.proof_matches?(
+             incoming,
+             UUID.string(handoff.from_run_id),
+             handoff.from_fence["claim_id"]
+           ) do
+      true
+    else
+      _other -> false
+    end
   end
 
   defp replay_active_switch!(claim, run, to_profile) do

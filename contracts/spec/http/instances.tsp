@@ -54,9 +54,7 @@ op showCredential(
   @path instance_id: Uuid,
   @path name: string,
   @query claim_id?: Uuid,
-  @query generation?: int64,
   @query run_id?: Uuid,
-  @query runtime_epoch?: int64,
 ): HarnessTeamCredential;
 
 @route("/api/v2/instances/{instance_id}/worktrees/{local_worktree_id}")
@@ -88,25 +86,11 @@ op worktreeHeartbeat(
   @body body: WorktreeHeartbeat,
 ): WorktreeHeartbeatAck;
 
-@route("/api/v2/instances/{instance_id}/worktree-claims")
-@post
-@extension("x-producer", "daemon")
-@extension("x-transition", "claim-worktree")
-@extension("x-idempotency-key", "no-durable-key")
-@extension("x-credential", "instance_token_privileged")
-@extension("x-idempotency", "natural_key")
-@extension("x-body-cap-bytes", 1048576)
-op claimWorktree(
-  ...ProtocolHeaders,
-  @path instance_id: Uuid,
-  @body body: WorktreeClaim,
-): WorktreeAck;
-
 @route("/api/v2/instances/{instance_id}/worktree-claims/release")
 @post
 @extension("x-producer", "daemon")
 @extension("x-transition", "release-worktree")
-@extension("x-idempotency-key", "run_id,launch_id")
+@extension("x-idempotency-key", "run_id,claim_id")
 @extension("x-credential", "instance_token_privileged")
 @extension("x-idempotency", "natural_key")
 @extension("x-body-cap-bytes", 1048576)
@@ -114,4 +98,18 @@ op releaseWorktree(
   ...ProtocolHeaders,
   @path instance_id: Uuid,
   @body body: WorktreeRelease,
+): WorktreeAck;
+
+@route("/api/v2/instances/{instance_id}/worktree-claims/no-launch-stop")
+@post
+@extension("x-producer", "daemon")
+@extension("x-transition", "no-launch-stop")
+@extension("x-idempotency-key", "run_id,claim_id")
+@extension("x-credential", "instance_token_privileged")
+@extension("x-idempotency", "natural_key")
+@extension("x-body-cap-bytes", 1048576)
+op noLaunchStop(
+  ...ProtocolHeaders,
+  @path instance_id: Uuid,
+  @body body: NoLaunchStop,
 ): WorktreeAck;
