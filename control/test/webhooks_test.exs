@@ -81,6 +81,92 @@ defmodule SymmetryControl.WebhooksTest do
     assert task_state == "pending"
   end
 
+  test "an Oban unique lock miss rolls back ingestion so GitHub can redeliver", ctx do
+    enable_reviewer()
+
+    # Oban's manual test mode bypasses its advisory lock.
+    supervisor = SymmetryControl.Supervisor
+    assert :ok = Supervisor.terminate_child(supervisor, Oban)
+    on_exit(fn -> assert {:ok, _pid} = Supervisor.restart_child(supervisor, Oban) end)
+
+    start_supervised!({Oban, repo: Repo, queues: false, plugins: false, peer: false, stager: false})
+
+    parent = self()
+
+    lock_holder =
+      Task.async(fn ->
+        assert_receive {:hold_lock, changeset}, 5_000
+
+        Sandbox.unboxed_run(Repo, fn ->
+          Repo.transaction(fn ->
+            assert {:ok, %Oban.Job{id: id, conflict?: false}} = Oban.insert(changeset)
+            assert is_integer(id)
+            send(parent, :lock_held)
+            assert_receive :release_lock, 5_000
+            Repo.rollback(:release_lock)
+          end)
+        end)
+      end)
+
+    handler = make_ref()
+
+    :ok =
+      :telemetry.attach(
+        handler,
+        [:oban, :engine, :insert_job, :start],
+        fn _event, _measurements, %{changeset: changeset}, {owner, holder} ->
+          if self() == owner do
+            send(holder, {:hold_lock, changeset})
+            assert_receive :lock_held, 5_000
+          end
+        end,
+        {parent, lock_holder.pid}
+      )
+
+    body = Jason.encode!(github_payload())
+    signature = sign(ctx.secret, body)
+    delivery = "delivery-lock-miss"
+
+    conn =
+      try do
+        build_conn()
+        |> github_headers(ctx, delivery, signature)
+        |> raw_post("/api/v2/webhooks/github", body)
+      after
+        :telemetry.detach(handler)
+        send(lock_holder.pid, :release_lock)
+      end
+
+    assert Task.await(lock_holder) == {:error, :release_lock}
+    assert conn.status == 500
+    assert json_body(conn)["error"] == "enqueue_failed"
+    assert delivery_count() == 0
+    assert Repo.aggregate(from(r in "pr_review_requests"), :count) == 0
+    assert Repo.aggregate(from(t in "tasks"), :count) == 0
+    assert job_count() == 0
+
+    redelivery =
+      build_conn()
+      |> github_headers(ctx, delivery, signature)
+      |> raw_post("/api/v2/webhooks/github", body)
+
+    assert redelivery.status == 202
+    assert %{"status" => "accepted", "duplicate" => false, "request_id" => request_id} = json_body(redelivery)
+    assert delivery_count() == 1
+    assert job_count() == 1
+
+    assert %Oban.Job{id: job_id, args: %{"request_id" => ^request_id, "job_nonce" => job_nonce}} =
+             Repo.one(from(j in Oban.Job, where: j.queue == "pr_review"))
+
+    assert %{
+             state: "pending",
+             attempt_nonce: attempt_nonce,
+             review_receipt: %{"oban_job_id" => ^job_id, "attempt_reserved" => true}
+           } = SymmetryControl.PrReview.get_request(request_id)
+
+    assert attempt_nonce == "#{job_nonce}:attempt:1"
+  end
+
   test "a tampered GitHub body is rejected before any durable write", ctx do
     body = Jason.encode!(github_payload())
     tampered = Jason.encode!(Map.put(github_payload(), "action", "closed"))
