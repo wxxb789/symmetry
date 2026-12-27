@@ -187,6 +187,36 @@ func IsTurnClosed(err error) bool {
 	return errors.As(err, &apiErr) && apiErr.Status == 409 && apiErr.Code == "turn_closed"
 }
 
+// TurnRowRetired reports whether a persisted turn row is obsolete and must be
+// removed instead of blocking later outbox rows: a closed Start turn, or a Start
+// whose Run is no longer active (terminal/stopping).
+func TurnRowRetired(err error, prefix string) bool {
+	if IsTurnClosed(err) {
+		return true
+	}
+	var apiErr *control.APIError
+	return prefix == TurnStartKindPrefix && errors.As(err, &apiErr) &&
+		apiErr.Status == 409 && apiErr.Code == "run_not_active"
+}
+
+// IsDefinitiveTurnRefusal reports a non-ambiguous 4xx Control refusal for a
+// persisted turn row. The row stays pending, but recover must defer it and keep
+// draining later outbox rows instead of blocking behind it.
+func IsDefinitiveTurnRefusal(err error) bool {
+	var apiErr *control.APIError
+	if !errors.As(err, &apiErr) {
+		return false
+	}
+	if apiErr.Status < 400 || apiErr.Status >= 500 || apiErr.Status == 408 ||
+		apiErr.Status == 425 || apiErr.Status == 429 || apiErr.Refreshable() {
+		return false
+	}
+	if apiErr.Status == 403 && apiErr.BodyReadErr != nil {
+		return false
+	}
+	return true
+}
+
 // BoundURLClient is an optional interface implemented by clients that expose their bound Control URL.
 type BoundURLClient interface {
 	BaseURL() string
@@ -305,7 +335,7 @@ func (r *Runner) processItem(
 	deferredErrors *[]error,
 ) error {
 	if prefix, runID, turnID, ok := ParseTurnKind(item.Kind); ok {
-		return r.processTurnItem(ctx, token, item, prefix, runID, turnID, result)
+		return r.processTurnItem(ctx, token, item, prefix, runID, turnID, result, deferredErrors)
 	}
 
 	if runID, transitionID, ok := ParseTerminalKind(item.Kind); ok {
@@ -443,33 +473,14 @@ func (r *Runner) processTurnItem(
 	item state.OutboxItem,
 	prefix, runID, turnID string,
 	result *Result,
+	deferredErrors *[]error,
 ) error {
 	client, ok := r.Client.(TurnReplayClient)
 	if !ok {
 		return fmt.Errorf("replay %s: client does not support %s", item.ID, prefix)
 	}
 
-	var (
-		startReceipt *control.StartTurnReceipt
-		err          error
-	)
-	switch prefix {
-	case TurnStartKindPrefix:
-		startReceipt, err = client.StartTurnBodyWithReceipt(ctx, token, runID, item.Payload)
-		if err == nil && (startReceipt == nil || startReceipt.RunID != runID || startReceipt.TurnID != turnID) {
-			return fmt.Errorf("replay %s: control turn-start receipt identity mismatch", item.ID)
-		}
-	case TurnPublishKindPrefix:
-		ack, pubErr := client.PublishRoomMessageBody(ctx, token, runID, item.Payload)
-		err = pubErr
-		if err == nil && ack == nil {
-			return fmt.Errorf("replay %s: control publish receipt missing", item.ID)
-		}
-	case TurnHoldKindPrefix:
-		err = client.HoldStaleReplyBody(ctx, token, runID, item.Payload)
-	default:
-		return fmt.Errorf("replay %s: unsupported turn kind %q", item.ID, item.Kind)
-	}
+	replayed, err := SubmitTurnOutboxItem(ctx, client, token, item, prefix, runID, turnID)
 	if err != nil {
 		if attemptErr := r.Store.RecordDeliveryAttempt(ctx, item.ID); attemptErr != nil {
 			return errors.Join(
@@ -477,11 +488,16 @@ func (r *Runner) processTurnItem(
 				fmt.Errorf("record delivery attempt %s: %w", item.ID, attemptErr),
 			)
 		}
-		if IsTurnClosed(err) {
+		if TurnRowRetired(err, prefix) {
 			if ackErr := r.Store.AckOutbox(ctx, item.ID); ackErr != nil {
-				return fmt.Errorf("ack closed turn %s: %w", item.ID, ackErr)
+				return fmt.Errorf("ack retired turn %s: %w", item.ID, ackErr)
 			}
 			result.Acknowledged++
+			return nil
+		}
+		if IsDefinitiveTurnRefusal(err) {
+			result.Deferred++
+			*deferredErrors = append(*deferredErrors, fmt.Errorf("unresolved turn receipt %s: %w", item.ID, err))
 			return nil
 		}
 		return fmt.Errorf("replay %s: %w", item.ID, err)
@@ -490,10 +506,52 @@ func (r *Runner) processTurnItem(
 		return fmt.Errorf("ack %s: %w", item.ID, err)
 	}
 	result.Acknowledged++
-	if startReceipt != nil && startReceipt.Replayed {
+	if replayed {
 		result.Replayed++
 	}
 	return nil
+}
+
+// SubmitTurnOutboxItem sends one persisted Start/Publish/Hold outbox row with
+// the exact immutable payload bytes and validates the Control receipt identity.
+func SubmitTurnOutboxItem(
+	ctx context.Context,
+	client TurnReplayClient,
+	token string,
+	item state.OutboxItem,
+	prefix, runID, turnID string,
+) (bool, error) {
+	if client == nil {
+		return false, fmt.Errorf("replay %s: client does not support %s", item.ID, prefix)
+	}
+
+	switch prefix {
+	case TurnStartKindPrefix:
+		startReceipt, err := client.StartTurnBodyWithReceipt(ctx, token, runID, item.Payload)
+		if err != nil {
+			return false, err
+		}
+		if startReceipt == nil || startReceipt.RunID != runID || startReceipt.TurnID != turnID {
+			return false, fmt.Errorf("replay %s: control turn-start receipt identity mismatch", item.ID)
+		}
+		return startReceipt.Replayed, nil
+	case TurnPublishKindPrefix:
+		ack, err := client.PublishRoomMessageBody(ctx, token, runID, item.Payload)
+		if err != nil {
+			return false, err
+		}
+		if ack == nil {
+			return false, fmt.Errorf("replay %s: control publish receipt missing", item.ID)
+		}
+		return false, nil
+	case TurnHoldKindPrefix:
+		if err := client.HoldStaleReplyBody(ctx, token, runID, item.Payload); err != nil {
+			return false, err
+		}
+		return false, nil
+	default:
+		return false, fmt.Errorf("replay %s: unsupported turn kind %q", item.ID, item.Kind)
+	}
 }
 
 func wrapPendingCountErr(err error) error {

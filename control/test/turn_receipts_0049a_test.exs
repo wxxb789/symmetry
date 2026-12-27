@@ -12,6 +12,7 @@ defmodule SymmetryControl.TurnReceipts0049aTest do
   alias SymmetryControl.Tasks
   alias SymmetryControl.Workrooms.Messages
   alias SymmetryControl.Workrooms.Notify
+  alias SymmetryControl.Workrooms.Redaction
 
   setup do
     Clock.clear_test_time()
@@ -136,6 +137,7 @@ defmodule SymmetryControl.TurnReceipts0049aTest do
       409,
       "idempotency_conflict"
     )
+
     assert turn_receipt_row(run["run_id"], "turn-replay") == closed_receipt
   end
 
@@ -307,6 +309,71 @@ defmodule SymmetryControl.TurnReceipts0049aTest do
     assert %{status: "closed", closed_reason: "switched"} = turn_receipt_row(run["run_id"], "turn-switch")
     assert run_state(run["run_id"]).active_turn == nil
     assert_error(post_as(ctx.token, run_path(run, "turns"), turn_start_attrs(run, "turn-switch")), 409, "turn_closed")
+  end
+
+  test "redaction scrubs stored Publish receipt events and replay never returns the body", ctx do
+    secret = "redact-me-0049a-secret-body"
+
+    run = bind_and_admit_writer(ctx, "redact-publish")
+    start_turn(ctx, run, "turn-redact-publish")
+    body = turn_body(ctx, run, "turn-redact-publish", secret)
+
+    published = post_as(run["run_token"], run_path(run, "room-messages"), body)
+    assert published.status == 200, published.resp_body
+    seq = json_body(published)["seq"]
+
+    assert {:ok, _} = Redaction.redact(ctx.room, ctx.owner, seq, "secret", "redact-turn-publish")
+
+    publish_receipt = turn_receipt_row(run["run_id"], "turn-redact-publish").publish_receipt
+    assert publish_receipt["event"] == nil
+    refute String.contains?(Jason.encode!(publish_receipt), secret)
+
+    replay = post_as(ctx.token, run_path(run, "room-messages"), body)
+    assert replay.status == 200, replay.resp_body
+    assert json_body(replay)["event"] == nil
+    refute String.contains?(replay.resp_body, secret)
+  end
+
+  test "redaction scrubs stored Hold receipt events", ctx do
+    secret = "redact-me-0049a-hold-secret"
+    held_run = bind_and_admit_writer(ctx, "redact-hold")
+    start_turn(ctx, held_run, "turn-redact-hold")
+    {:ok, _human} = Messages.post_message(ctx.room, ctx.owner, %{body: "newer", client_msg_id: "redact-hold-newer"})
+    held_body = turn_body(ctx, held_run, "turn-redact-hold", secret)
+    assert_error(post_as(held_run["run_token"], run_path(held_run, "room-messages"), held_body), 409, "stale_room_seq")
+
+    held = post_as(held_run["run_token"], run_path(held_run, "room-held-drafts"), held_body)
+    assert held.status == 200, held.resp_body
+    held_seq = json_body(held)["seq"]
+    assert {:ok, _} = Redaction.redact(ctx.room, ctx.owner, held_seq, "secret", "redact-turn-hold")
+
+    hold_receipt = turn_receipt_row(held_run["run_id"], "turn-redact-hold").hold_receipt
+    assert hold_receipt["event"] == nil
+    refute String.contains?(Jason.encode!(hold_receipt), secret)
+
+    hold_replay = post_as(ctx.token, run_path(held_run, "room-held-drafts"), held_body)
+    assert hold_replay.status == 200, hold_replay.resp_body
+    assert json_body(hold_replay)["seq"] == held_seq
+    refute String.contains?(hold_replay.resp_body, secret)
+  end
+
+  test "legacy closed turn without a receipt row still refuses Start with turn_closed", ctx do
+    run = bind_and_admit_writer(ctx, "legacy-closed")
+    attrs = turn_start_attrs(run, "turn-legacy")
+    start_turn(ctx, run, "turn-legacy")
+
+    body = turn_body(ctx, run, "turn-legacy", "closed before migration")
+    published = post_as(run["run_token"], run_path(run, "room-messages"), body)
+    assert published.status == 200, published.resp_body
+
+    Repo.delete_all(
+      from(t in "turn_receipts",
+        where: t.run_id == type(^run["run_id"], :binary_id) and t.turn_id == "turn-legacy"
+      )
+    )
+
+    assert_error(post_as(ctx.token, run_path(run, "turns"), attrs), 409, "turn_closed")
+    assert run_state(run["run_id"]).active_turn == nil
   end
 
   defp bind_and_admit_writer(ctx, client_msg_id) do

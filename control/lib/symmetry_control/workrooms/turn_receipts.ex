@@ -129,6 +129,61 @@ defmodule SymmetryControl.Workrooms.TurnReceipts do
     :ok
   end
 
+  @spec redact_event!(String.t(), pos_integer()) :: :ok
+  def redact_event!(workroom_id, seq) when is_integer(seq) do
+    workroom_uuid = UUID.cast!(workroom_id)
+
+    receipts =
+      Repo.all(
+        from(t in "turn_receipts",
+          join: r in "runs",
+          on: r.id == t.run_id,
+          join: req in "execution_requests",
+          on: req.id == r.execution_request_id,
+          where: req.workroom_id == type(^workroom_uuid, :binary_id),
+          select: %{
+            run_id: t.run_id,
+            turn_id: t.turn_id,
+            publish_receipt: t.publish_receipt,
+            hold_receipt: t.hold_receipt
+          }
+        )
+      )
+
+    Enum.each(receipts, fn row ->
+      publish_receipt = scrub_stored_event(row.publish_receipt, seq, ["event", "notice"])
+      hold_receipt = scrub_stored_event(row.hold_receipt, seq, ["event"])
+
+      if publish_receipt != row.publish_receipt or hold_receipt != row.hold_receipt do
+        run_id = UUID.string(row.run_id)
+
+        Repo.update_all(
+          from(t in "turn_receipts",
+            where: t.run_id == type(^run_id, :binary_id) and t.turn_id == ^row.turn_id
+          ),
+          set: [
+            publish_receipt: publish_receipt,
+            hold_receipt: hold_receipt,
+            updated_at: Clock.now()
+          ]
+        )
+      end
+    end)
+
+    :ok
+  end
+
+  defp scrub_stored_event(nil, _seq, _keys), do: nil
+
+  defp scrub_stored_event(stored, seq, keys) when is_map(stored) do
+    Enum.reduce(keys, stored, fn key, acc ->
+      case Map.get(acc, key) do
+        %{"seq" => ^seq} -> Map.put(acc, key, nil)
+        _other -> acc
+      end
+    end)
+  end
+
   @spec digest_matches?(binary() | nil, binary()) :: boolean()
   def digest_matches?(stored, digest) when is_binary(stored) and byte_size(stored) == byte_size(digest),
     do: Token.secure_compare(stored, digest)

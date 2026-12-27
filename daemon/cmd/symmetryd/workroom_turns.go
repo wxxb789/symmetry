@@ -171,26 +171,10 @@ func replayPendingTurnOutbox(ctx context.Context, rt *daemonRuntime, limit int) 
 			if !ok {
 				continue
 			}
-			var sendErr error
-			switch kind {
-			case replay.TurnStartKindPrefix:
-				receipt, err := rt.client.StartTurnBodyWithReceipt(ctx, rt.token, runID, item.Payload)
-				sendErr = err
-				if sendErr == nil && (receipt == nil || receipt.RunID != runID || receipt.TurnID != turnID) {
-					sendErr = errors.New("control turn-start receipt identity mismatch")
-				}
-			case replay.TurnPublishKindPrefix:
-				ack, err := rt.client.PublishRoomMessageBody(ctx, rt.token, runID, item.Payload)
-				sendErr = err
-				if sendErr == nil && ack == nil {
-					sendErr = errors.New("control publish receipt missing")
-				}
-			case replay.TurnHoldKindPrefix:
-				sendErr = rt.client.HoldStaleReplyBody(ctx, rt.token, runID, item.Payload)
-			}
+			_, sendErr := replay.SubmitTurnOutboxItem(ctx, rt.client, rt.token, item, kind, runID, turnID)
 			if sendErr != nil {
 				_ = rt.store.RecordDeliveryAttempt(ctx, item.ID)
-				if replay.IsTurnClosed(sendErr) {
+				if replay.TurnRowRetired(sendErr, kind) {
 					_ = rt.store.AckOutbox(ctx, item.ID)
 					drained++
 					continue

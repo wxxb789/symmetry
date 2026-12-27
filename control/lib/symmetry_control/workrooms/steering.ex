@@ -108,6 +108,9 @@ defmodule SymmetryControl.Workrooms.Steering do
                     room_id: nil
                   }
 
+                is_nil(receipt_row) and run.last_turn_id == turn_id and run.active_turn_id != turn_id ->
+                  Repo.rollback(:turn_closed)
+
                 active_legacy_replay? ->
                   if run.state not in @startable_states, do: Repo.rollback(:run_not_active)
                   Fence.verify_lease_window!(fence, :live)

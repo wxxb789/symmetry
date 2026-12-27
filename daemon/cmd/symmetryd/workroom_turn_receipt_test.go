@@ -32,35 +32,42 @@ type turnControlServer struct {
 	seedJSON   string
 	seedSHA    string
 
-	dropStartACKs   int
-	dropPublishACKs int
-	dropHoldACKs    int
-	stalePublish    bool
-	startClosed     bool
-	publishReject   bool
+	dropStartACKs     int
+	dropPublishACKs   int
+	dropHoldACKs      int
+	stalePublish      bool
+	startClosed       bool
+	publishReject     bool
+	startRefusalCode  string
+	startRefusalRetry string
 
-	mu             sync.Mutex
-	store          *state.Store
-	startCalls     int
-	startCommits   int
-	publishCalls   int
-	publishCommits int
-	holdCalls      int
-	holdCommits    int
-	terminalCalls  int
-	unexpected     []string
-	violations     []string
-	startBodies    [][]byte
-	publishBodies  [][]byte
-	holdBodies     [][]byte
-	startAuths     []string
-	publishAuths   []string
-	holdAuths      []string
-	terminalBodies [][]byte
-	terminalStates []string
-	storedStart    *control.StartTurnReceipt
-	storedPublish  *control.RoomMessageAck
-	storedHold     map[string]any
+	requirePublishBeforeTerminal bool
+
+	mu              sync.Mutex
+	store           *state.Store
+	startCalls      int
+	startCommits    int
+	publishCalls    int
+	publishCommits  int
+	holdCalls       int
+	holdCommits     int
+	terminalCalls   int
+	unexpected      []string
+	violations      []string
+	startBodies     [][]byte
+	publishBodies   [][]byte
+	holdBodies      [][]byte
+	startAuths      []string
+	publishAuths    []string
+	holdAuths       []string
+	terminalBodies  [][]byte
+	terminalStates  []string
+	storedStart     *control.StartTurnReceipt
+	storedPublish   *control.RoomMessageAck
+	storedHold      map[string]any
+	publishSeen     bool
+	terminalSettled bool
+	eventOrder      []string
 }
 
 func (s *turnControlServer) violation(format string, args ...any) {
@@ -117,6 +124,16 @@ func (s *turnControlServer) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		s.startBodies = append(s.startBodies, append([]byte(nil), body...))
 		s.startAuths = append(s.startAuths, auth)
 		s.checkTurnJournal(replay.TurnStartKind(s.runID, req.TurnID), body, req.TurnID, "")
+		s.eventOrder = append(s.eventOrder, "start")
+		if s.startRefusalCode != "" {
+			retry := s.startRefusalRetry
+			if retry == "" {
+				retry = "never"
+			}
+			w.WriteHeader(http.StatusConflict)
+			_ = json.NewEncoder(w).Encode(map[string]any{"error": s.startRefusalCode, "retry": retry})
+			return
+		}
 		if s.startClosed {
 			w.WriteHeader(http.StatusConflict)
 			_ = json.NewEncoder(w).Encode(map[string]any{"error": "turn_closed", "retry": "never"})
@@ -162,6 +179,13 @@ func (s *turnControlServer) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		s.publishBodies = append(s.publishBodies, append([]byte(nil), body...))
 		s.publishAuths = append(s.publishAuths, auth)
 		s.checkTurnJournal(replay.TurnPublishKind(s.runID, req.TurnID), body, req.TurnID, "")
+		s.eventOrder = append(s.eventOrder, "publish")
+		if s.requirePublishBeforeTerminal && s.terminalSettled {
+			w.WriteHeader(http.StatusConflict)
+			_ = json.NewEncoder(w).Encode(map[string]any{"error": "turn_not_active", "retry": "never"})
+			return
+		}
+		s.publishSeen = true
 		if s.stalePublish {
 			w.WriteHeader(http.StatusConflict)
 			_ = json.NewEncoder(w).Encode(map[string]any{"error": "stale_room_seq", "retry": "after_refresh"})
@@ -204,6 +228,7 @@ func (s *turnControlServer) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		s.holdCalls++
 		s.holdBodies = append(s.holdBodies, append([]byte(nil), body...))
 		s.holdAuths = append(s.holdAuths, auth)
+		s.eventOrder = append(s.eventOrder, "hold")
 		forbidden := replay.TurnPublishKind(s.runID, req.TurnID)
 		s.checkTurnJournal(replay.TurnHoldKind(s.runID, req.TurnID), body, req.TurnID, forbidden)
 		replayed := false
@@ -236,12 +261,23 @@ func (s *turnControlServer) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		s.terminalCalls++
 		s.terminalBodies = append(s.terminalBodies, append([]byte(nil), body...))
 		s.terminalStates = append(s.terminalStates, transition.State)
+		s.eventOrder = append(s.eventOrder, "terminal")
+		if s.requirePublishBeforeTerminal {
+			if !s.publishSeen {
+				s.violation("terminal settled before pending Publish")
+			}
+			s.terminalSettled = true
+		}
 		s.mu.Unlock()
 		_ = serveTestTerminalReceipt(w, r, body)
 		return
 	}
 
 	switch {
+	case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/api/v2/gdd/stage-requests/pending"):
+		_ = json.NewEncoder(w).Encode(map[string]any{"requests": []any{}})
+	case r.Method == http.MethodGet && r.URL.Path == "/api/v2/gdd/intents/pending":
+		_ = json.NewEncoder(w).Encode(map[string]any{"intents": []any{}})
 	case r.Method == http.MethodPost && r.URL.Path == "/api/v2/runs/"+s.runID+"/progress":
 		var req control.RunProgressRequest
 		_ = json.Unmarshal(body, &req)
@@ -300,6 +336,7 @@ type turnServerAudit struct {
 	startAuths, publishAuths     []string
 	holdAuths                    []string
 	unexpected, violations       []string
+	eventOrder                   []string
 }
 
 func (s *turnControlServer) audit() turnServerAudit {
@@ -315,6 +352,7 @@ func (s *turnControlServer) audit() turnServerAudit {
 		startAuths: append([]string(nil), s.startAuths...), publishAuths: append([]string(nil), s.publishAuths...),
 		holdAuths:  append([]string(nil), s.holdAuths...),
 		unexpected: append([]string(nil), s.unexpected...), violations: append([]string(nil), s.violations...),
+		eventOrder: append([]string(nil), s.eventOrder...),
 	}
 }
 
@@ -796,8 +834,8 @@ func TestTurnOutboxReplayRecoversCrashBoundariesAndRetiresClosedStart(t *testing
 		if err == nil || !strings.Contains(err.Error(), "turn_not_active") {
 			t.Fatalf("replay error = %v, want turn_not_active", err)
 		}
-		if result.Acknowledged != 0 || result.Pending != 1 {
-			t.Fatalf("replay result = %+v, want acknowledged=0 pending=1", result)
+		if result.Acknowledged != 0 || result.Pending != 1 || result.Deferred != 1 {
+			t.Fatalf("replay result = %+v, want acknowledged=0 pending=1 deferred=1", result)
 		}
 		pending, pendingErr := reopened.PendingOutbox(ctx, 10)
 		if pendingErr != nil || len(pending) != 1 {
