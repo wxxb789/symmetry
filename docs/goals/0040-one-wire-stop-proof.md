@@ -1,6 +1,6 @@
 # Goal 0040 (M5) — One StopProof on the Wire
 
-Status: provisional — refined 2026-12-27; ships in the 0049b PR on the same `2.2.0` wire bump
+Status: completed in [#493](https://github.com/wxxb789/symmetry/pull/493)
 Cycle Budget: shared 24h maximum full cycle with 0049b (one wire boundary, one PR)
 
 **Prerequisite:** [0049b](0049b-writer-occupancy-and-admission.md)'s prerequisites and authorization

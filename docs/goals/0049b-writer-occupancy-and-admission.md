@@ -1,6 +1,6 @@
 # Goal 0049b — Unify Writer Occupancy and Admit at One Wire Cutover
 
-Status: provisional — refined 2026-12-27; ready for activation with [0040](0040-one-wire-stop-proof.md)
+Status: completed in [#493](https://github.com/wxxb789/symmetry/pull/493)
 Cycle Budget: 24h maximum combined full cycle with 0040 (shared wire boundary; one PR)
 
 **Prerequisite:** [0049a](0049a-replay-turn-start-and-publish.md) and [0044](0044-reconcile-historical-run-stops.md) accepted; the exact cutover and wire bump are authorized. [0040](0040-one-wire-stop-proof.md) is acceptance on this same head, not a later bump.
