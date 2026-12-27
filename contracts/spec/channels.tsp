@@ -13,6 +13,20 @@ model ChannelContract {
     body_cap_bytes: 1048576;
     join: WorkroomJoinRequest;
     join_reply: WorkroomJoinResponse;
+    "x-transition": {
+      phx_join: "workroom-join";
+      pull_commands: "pull-commands";
+      pull_events: "pull-events";
+      "run:chunk": "forward-preview";
+      "run:command_ack": "ack-command-delivery";
+    };
+    "x-idempotency-key": {
+      phx_join: "no-durable-key";
+      pull_commands: "read-only";
+      pull_events: "read-only";
+      "run:chunk": "no-durable-key";
+      "run:command_ack": "run_id,command_id,command_seq";
+    };
     inbound_producers: {
       post_message: "browser";
       pull_commands: "daemon";
@@ -73,6 +87,8 @@ model ChannelContract {
     body_cap_bytes: 1048576;
     join: WorkroomJoinRequest;
     join_reply: FleetJoinReply;
+    "x-transition": { phx_join: "fleet-join"; };
+    "x-idempotency-key": { phx_join: "no-durable-key"; };
     inbound: {};
     outbound: {
       presence_state: FleetPresenceState;
@@ -93,6 +109,8 @@ model ChannelContract {
     idempotency: "none";
     body_cap_bytes: 1048576;
     join: WorkroomJoinRequest;
+    "x-transition": { phx_join: "session-join"; checkin: "session-checkin"; };
+    "x-idempotency-key": { phx_join: "no-durable-key"; checkin: "no-durable-key"; };
     inbound: {
       checkin: SessionCheckinRequest;
     };

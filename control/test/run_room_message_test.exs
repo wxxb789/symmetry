@@ -24,9 +24,7 @@ defmodule SymmetryControlWeb.RunRoomMessageTest do
         "workroom_id" => room,
         "turn_id" => turn.turn_id,
         "body" => "late reply",
-        "claim_id" => run.claim_id,
-        "generation" => 1,
-        "runtime_epoch" => 0
+        "claim_id" => run.claim_id
       })
 
     assert response.status == 409
@@ -57,8 +55,6 @@ defmodule SymmetryControlWeb.RunRoomMessageTest do
         "turn_id" => turn.turn_id,
         "body" => "NO_REPLY",
         "claim_id" => run.claim_id,
-        "generation" => 1,
-        "runtime_epoch" => 0,
         "silence_intent" => true,
         "before_head" => head,
         "after_head" => head,

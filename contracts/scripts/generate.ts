@@ -24,12 +24,13 @@ import { buildErrorCatalog } from "./lib/errors.ts";
 import { generateGoSources } from "./lib/go.ts";
 import { buildChannels, buildHttpOperations, manifestSchemaNames, type ProtocolManifest } from "./lib/manifest.ts";
 import { normalizeSchema } from "./lib/normalize.ts";
+import { protocolTransitions } from "./lib/transitions.ts";
 import { generateValidatorIndex, generateValidatorSources } from "./lib/validators.ts";
 
 const TSP_CLI = path.join(ROOT_DIR, "node_modules", "@typespec", "compiler", "cmd", "tsp.js");
 const OPENAPI_TYPES = path.join(CONTRACTS_DIR, "tooling", "openapi-types.ts");
 const ID_BASE = "https://symmetry.dev/contracts/generated/schemas";
-const PROTOCOL_VERSION = "2.1.0";
+const PROTOCOL_VERSION = "2.2.0";
 const LEGACY_SCHEMAS = [
   "archive-ingest-request",
   "archive-ingest-response",
@@ -73,7 +74,6 @@ const LEGACY_SCHEMAS = [
   "workroom-join",
   "workroom-live-frame",
   "worktree-ack",
-  "worktree-claim",
   "worktree-heartbeat-ack",
   "worktree-heartbeat",
   "worktree-registration",
@@ -88,6 +88,7 @@ const PROTOCOL_ROOTS = [
   "run-fence",
   "run-fence-fields",
   "run-fence-tuple",
+  "stop-proof",
   "phoenix-frame-tuple",
   "protocol-version",
   "harness-kind",
@@ -203,6 +204,7 @@ const build = (): Map<string, string> => {
     if (http.length === 0) throw new Error("TypeSpec emitted no HTTP operations");
     const channels = buildChannels(channelSchema);
     const baseManifest = { protocol_version: PROTOCOL_VERSION, http, channels };
+    const transitions = protocolTransitions(fs.readFileSync(path.join(CONTRACTS_DIR, "protocol.md"), "utf8"), baseManifest);
     const roots = new Set<string>([...manifestSchemaNames(baseManifest), ...PROTOCOL_ROOTS, ...LEGACY_SCHEMAS]);
 
     const reachable = new Set<string>();
@@ -241,6 +243,7 @@ const build = (): Map<string, string> => {
     const outputs = new Map<string, string>();
     outputs.set(path.join(GENERATED_DIR, "openapi.json"), json(openapi));
     outputs.set(path.join(GENERATED_DIR, "protocol-manifest.json"), json(manifest));
+    outputs.set(path.join(GENERATED_DIR, "protocol-transitions.json"), json(transitions));
     outputs.set(path.join(GENERATED_DIR, "errors.json"), json(errorCatalog));
     for (const [name, schema] of normalized) {
       const content = json(schema);

@@ -26,7 +26,7 @@ defmodule SymmetryControl.CanonicalJsonTest do
   end
 
   test "integers and integral floats canonicalize identically" do
-    assert CanonicalJson.sha256(%{"generation" => 1}) == CanonicalJson.sha256(%{"generation" => 1.0})
+    assert CanonicalJson.sha256(%{"exit_code" => 1}) == CanonicalJson.sha256(%{"exit_code" => 1.0})
   end
 
   test "object members sort by UTF-16 code units, not code points" do
@@ -40,12 +40,12 @@ defmodule SymmetryControl.CanonicalJsonTest do
   end
 
   test "member order and insignificant spelling do not change the digest" do
-    left = %{"schema_version" => "symmetry.v2.terminal_transition", "generation" => 3, "state" => "succeeded"}
-    right = %{"state" => "succeeded", "generation" => 3.0, "schema_version" => "symmetry.v2.terminal_transition"}
+    left = %{"outcome" => %{"exit_code" => 3}, "state" => "succeeded"}
+    right = %{"state" => "succeeded", "outcome" => %{"exit_code" => 3.0}}
 
     assert CanonicalJson.sha256(left) == CanonicalJson.sha256(right)
 
     assert CanonicalJson.encode(left) ==
-             ~s({"generation":3,"schema_version":"symmetry.v2.terminal_transition","state":"succeeded"})
+             ~s({"outcome":{"exit_code":3},"state":"succeeded"})
   end
 end

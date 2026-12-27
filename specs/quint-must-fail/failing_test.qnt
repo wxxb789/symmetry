@@ -5,10 +5,12 @@ module failing_test {
   action step: bool = x' = x
 
   run passingTest = init.then(all {
+    step,
     assert(x == 0),
   })
 
   run failingTest = init.then(all {
+    step,
     assert(x == 1),
   })
 }

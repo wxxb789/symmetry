@@ -2,6 +2,7 @@ import * as v from "valibot";
 import type { ProtocolComponents } from "@symmetry/contracts/browser";
 import { requestJson, type ApiError, type ApiResult } from "./api.ts";
 import {
+  BindWorktreeReceipt,
   BoardResponse,
   CreatedTaskResponse,
   FleetResponse,
@@ -99,6 +100,15 @@ export function updateTaskState(
 
 export function fetchWorkroomOverview(workroomId: string, signal?: AbortSignal): Promise<ApiResult<WorkroomOverview>> {
   return requestJson(WorkroomOverview, `/portal/api/workrooms/${encodeURIComponent(workroomId)}/overview`, optSignal(signal));
+}
+
+export type BindWorktreePayload = ProtocolComponents["schemas"]["BindWorktreeRequest"];
+
+export function bindTaskWorktree(taskId: string, payload: BindWorktreePayload): Promise<ApiResult<BindWorktreeReceipt>> {
+  return requestJson(BindWorktreeReceipt, `/api/v2/tasks/${encodeURIComponent(taskId)}/bind`, {
+    method: "POST",
+    body: payload,
+  });
 }
 
 export function sendRelayInvite(

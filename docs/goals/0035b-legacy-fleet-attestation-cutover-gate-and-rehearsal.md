@@ -1,7 +1,9 @@
 # Goal 0035b — Legacy-Fleet Compatibility Bridge II: Read-Only Daemon Attestation, Cutover Gate, Full Upgrade Rehearsal & Runbooks
 
-Status: ready
+Status: completed
 Sizing: cohesive
+
+Shipped in [PR #447](https://github.com/wxxb789/symmetry/pull/447). This is a historical bridge contract, not authority to land or deploy #444. [M8](0043-retire-cutover-bridge.md) tracks retiring or replacing its pinned rehearsal.
 
 ## Context & Purpose
 
@@ -77,7 +79,7 @@ The run is complete when all of the following are demonstrated on the exact fina
    - `docs/runbooks/kubernetes.md` and `docs/runbooks/symmetryd-onboarding.md` align cleanly with `deployment.md` §11.1.
    - Every SQL query and CLI command in the updated runbook sections is verified by automated test against live PostgreSQL 18 / SQLite schemas and the real `symmetryd` CLI.
 5. **All repository quality gates and formal gate pass on the exact final commit.**
-   - `bun run .harness/check.ts --group hygiene`, `--group contracts`, `--group control`, `--group daemon`, `--group daemon-windows` (CI), `--group frontend`, `--group release`, and `--group containers` report `GATE: PASS`.
+   - `bun run .harness/check.ts --group hygiene`, `--group contracts`, `--group control`, `--group daemon`, `--group daemon-windows` (CI), `--group frontend`, `--group release`, and `--group containers` each exit `0`.
    - Remote CI (`ci.yml`, all 8 jobs) and remote `formal.yml` pass on the exact PR head SHA; every hand-written source file stays `<= 1,000` LOC; PR `#444` remains untouched at `4c1f521f826182fd1c37d63316d984157e4d7db2`.
 6. **Escalation and exact-commit report.**
    - Stop and report at once if required toolchains are unavailable, if legacy binaries cannot be built cleanly from the pre-bridge commit, or if any clause conflicts with a fixed design invariant.

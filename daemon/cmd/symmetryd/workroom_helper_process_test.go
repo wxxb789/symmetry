@@ -21,6 +21,26 @@ func TestWorkroomHelperProcess(t *testing.T) {
 		return
 	}
 	switch mode {
+	case "blocked_stage":
+		// Goal 0048b: a supervised child only unblocks after the fake Control has
+		// seen both renewal and heartbeat progress during the child lifetime.
+		if marker := os.Getenv("SYMMETRY_STAGE_STARTED_FILE"); marker != "" {
+			_ = os.WriteFile(marker, []byte(time.Now().UTC().Format(time.RFC3339Nano)), 0o600)
+		}
+		for gate := os.Getenv("SYMMETRY_STAGE_RELEASE_GATE"); ; {
+			if _, err := os.Stat(gate); err == nil {
+				break
+			} else if !os.IsNotExist(err) {
+				fmt.Fprintln(os.Stderr, err)
+				os.Exit(2)
+			}
+			time.Sleep(25 * time.Millisecond)
+		}
+		if marker := os.Getenv("SYMMETRY_STAGE_FINISHED_FILE"); marker != "" {
+			_ = os.WriteFile(marker, []byte(time.Now().UTC().Format(time.RFC3339Nano)), 0o600)
+		}
+		os.Exit(0)
+
 	case "consume_seed":
 		if marker := os.Getenv("SYMMETRY_CHILD_STARTED_FILE"); marker != "" {
 			_ = os.WriteFile(marker, []byte("started"), 0o600)
@@ -163,6 +183,44 @@ func TestWorkroomHelperProcess(t *testing.T) {
 		os.Exit(0)
 
 	case "sleep_until_aborted":
+		time.Sleep(30 * time.Second)
+		os.Exit(0)
+	case "ignore_seed_sleep":
+		if marker := os.Getenv("SYMMETRY_CHILD_STARTED_FILE"); marker != "" {
+			_ = os.WriteFile(marker, []byte("started"), 0o600)
+		}
+		time.Sleep(30 * time.Second)
+		os.Exit(0)
+	case "consume_seed_sleep":
+		// Untrusted admitted child: acknowledge the canonical seed frame written
+		// to stdin by the daemon, then stay alive until the supervisor stops it.
+		scanner := bufio.NewScanner(os.Stdin)
+		scanner.Buffer(make([]byte, 0, 64*1024), 4<<20)
+		if !scanner.Scan() {
+			fmt.Fprintln(os.Stderr, "consume_seed_sleep: no seed frame")
+			os.Exit(2)
+		}
+		var frame struct {
+			RunID       string `json:"run_id"`
+			TurnID      string `json:"turn_id"`
+			SeedSHA256  string `json:"seed_sha256"`
+			SeedRoomSeq *int64 `json:"seed_room_seq"`
+		}
+		if err := json.Unmarshal(scanner.Bytes(), &frame); err != nil {
+			fmt.Fprintf(os.Stderr, "consume_seed_sleep: decode seed frame: %v\n", err)
+			os.Exit(3)
+		}
+		ack, _ := json.Marshal(map[string]any{
+			"symmetry_event": "seed_ack",
+			"run_id":         frame.RunID,
+			"turn_id":        frame.TurnID,
+			"seed_sha256":    frame.SeedSHA256,
+			"seed_room_seq":  frame.SeedRoomSeq,
+		})
+		fmt.Println(string(ack))
+		if marker := os.Getenv("SYMMETRY_CHILD_STARTED_FILE"); marker != "" {
+			_ = os.WriteFile(marker, []byte("started"), 0o600)
+		}
 		time.Sleep(30 * time.Second)
 		os.Exit(0)
 	default:

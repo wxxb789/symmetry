@@ -99,7 +99,7 @@ func TestSingleStartTurnRejectsIncompleteReceipt(t *testing.T) {
 			turnsCalls++
 			// Bare 200 OK without the required RunStartTurnReceipt fields!
 			_ = json.NewEncoder(w).Encode(map[string]any{"ok": true})
-		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/worktree-claims/release"):
+		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/worktree-claims/no-launch-stop"):
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"schema_version":    "symmetry.v2.worktree_ack",
 				"instance_id":       testInstanceID,
@@ -119,6 +119,8 @@ func TestSingleStartTurnRejectsIncompleteReceipt(t *testing.T) {
 				"lock_version":      1,
 				"outcome":           "updated",
 			})
+		case testIsTerminalPUT(r):
+			serveTestTerminalReceipt(w, r, nil)
 		default:
 			http.NotFound(w, r)
 		}
@@ -134,26 +136,24 @@ func TestSingleStartTurnRejectsIncompleteReceipt(t *testing.T) {
 		LocalWorktreeID:    id.WorktreeID,
 		TargetAgentProfile: "codex",
 		AccessMode:         "writer",
-		Generation:         1,
-		ClaimID:            claimID,
-		RuntimeEpoch:       0,
-		OwnerSessionID:     "sess-p106-bare",
-		LaunchID:           "launch-p106-bare",
-		ReceiptID:          "rcpt-p106-bare",
-		RunToken:           "sym_run_p106_bare",
-		SeedRoomSeq:        1,
-		SeedSHA256:         seedSHA,
-		RedactionVersion:   0,
-		SeedPayload:        seedMap,
-		CanonicalSeedJSON:  string(seedJSON),
+
+		ClaimID: claimID,
+
+		RunToken:          "sym_run_p106_bare",
+		SeedRoomSeq:       1,
+		SeedSHA256:        seedSHA,
+		RedactionVersion:  0,
+		SeedPayload:       seedMap,
+		CanonicalSeedJSON: string(seedJSON),
 	}
 	sink := newWorkroomTimelineSink(io.Discard)
-	_, execErr := executeAdmittedTurn(ctx, rt, admitted, repo, "", "", "launch-p106-bare", []string{codexWrapper}, sink, nil, io.Discard)
+	prepareAdmittedWriter(t, rt, admitted, repo)
+	_, execErr := executeAdmittedTurn(ctx, rt, admitted, repo, "", "", []string{codexWrapper}, sink, nil, io.Discard)
 	if execErr == nil || !strings.Contains(execErr.Error(), "start admitted turn rejected before child launch") {
 		t.Fatalf("expected StartTurn receipt rejection before child launch, got %v", execErr)
 	}
-	if turnsCalls != 1 {
-		t.Fatalf("expected exactly 1 turns call, got %d", turnsCalls)
+	if turnsCalls != 2 {
+		t.Fatalf("expected initial Start plus one exact instance replay, got %d", turnsCalls)
 	}
 	if _, err := os.Stat(marker); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("child-start marker must be absent after incomplete receipt, stat error: %v", err)
@@ -302,6 +302,8 @@ func TestSingleStartTurnUsesControlReturnedSeedOnce(t *testing.T) {
 					"lock_version":      1,
 					"outcome":           "updated",
 				})
+			case testIsTerminalPUT(r):
+				serveTestTerminalReceipt(w, r, body)
 			default:
 				http.NotFound(w, r)
 			}
@@ -319,21 +321,19 @@ func TestSingleStartTurnUsesControlReturnedSeedOnce(t *testing.T) {
 			LocalWorktreeID:    id.WorktreeID,
 			TargetAgentProfile: "codex",
 			AccessMode:         "writer",
-			Generation:         1,
-			ClaimID:            claimID,
-			RuntimeEpoch:       0,
-			OwnerSessionID:     "sess-seed-once",
-			LaunchID:           "launch-seed-once",
-			ReceiptID:          "rcpt-seed-once",
-			RunToken:           "sym_run_seed_once",
-			SeedRoomSeq:        1,
-			SeedSHA256:         admittedSHA,
-			RedactionVersion:   0,
-			SeedPayload:        admittedSeed,
-			CanonicalSeedJSON:  string(admittedJSON),
+
+			ClaimID: claimID,
+
+			RunToken:          "sym_run_seed_once",
+			SeedRoomSeq:       1,
+			SeedSHA256:        admittedSHA,
+			RedactionVersion:  0,
+			SeedPayload:       admittedSeed,
+			CanonicalSeedJSON: string(admittedJSON),
 		}
 		sink := newWorkroomTimelineSink(io.Discard)
-		_, execErr := executeAdmittedTurn(ctx, rt, admitted, repo, "", "", "launch-seed-once", []string{codexWrapper}, sink, nil, io.Discard)
+		prepareAdmittedWriter(t, rt, admitted, repo)
+		_, execErr := executeAdmittedTurn(ctx, rt, admitted, repo, "", "", []string{codexWrapper}, sink, nil, io.Discard)
 		mu.Lock()
 		defer mu.Unlock()
 		return &published, publishedSeen, turnsCalls, execErr, marker
@@ -384,7 +384,7 @@ func TestSingleStartTurnUsesControlReturnedSeedOnce(t *testing.T) {
 // closes stdin for EOF immediately so a real `read_to_end` Codex child completes without
 // deadlocking, AND `AcquireWorktreeLock` persists `ReceiptID` so no-flags `workroom diff`
 // recovers both launch_id & receipt_id for a live Workroom writer!
-func TestLiveWorkroomDiffRecoversReceiptIDAndOneShotNoMidTurnSteer(t *testing.T) {
+func TestLiveWorkroomDiffRecoversClaimIDAndOneShotNoMidTurnSteer(t *testing.T) {
 	ctx := context.Background()
 	repo := initWorkroomTestRepo(t)
 	id, err := worktreeid.Resolve(ctx, repo)
@@ -478,6 +478,8 @@ func TestLiveWorkroomDiffRecoversReceiptIDAndOneShotNoMidTurnSteer(t *testing.T)
 				"lock_version":      1,
 				"outcome":           "updated",
 			})
+		case testIsTerminalPUT(r):
+			serveTestTerminalReceipt(w, r, body)
 		default:
 			http.NotFound(w, r)
 		}
@@ -529,23 +531,21 @@ func TestLiveWorkroomDiffRecoversReceiptIDAndOneShotNoMidTurnSteer(t *testing.T)
 		LocalWorktreeID:    id.WorktreeID,
 		TargetAgentProfile: "codex",
 		AccessMode:         "writer",
-		Generation:         1,
-		ClaimID:            claimID,
-		RuntimeEpoch:       0,
-		OwnerSessionID:     "sess-live-diff",
-		LaunchID:           launchID,
-		ReceiptID:          receiptID,
-		RunToken:           "sym_run_live_diff",
-		SeedRoomSeq:        1,
-		SeedSHA256:         seedSHA,
-		RedactionVersion:   0,
-		SeedPayload:        seedMap,
-		CanonicalSeedJSON:  string(seedJSON),
+
+		ClaimID: claimID,
+
+		RunToken:          "sym_run_live_diff",
+		SeedRoomSeq:       1,
+		SeedSHA256:        seedSHA,
+		RedactionVersion:  0,
+		SeedPayload:       seedMap,
+		CanonicalSeedJSON: string(seedJSON),
 	}
 	sink := newWorkroomTimelineSink(io.Discard)
 	done := make(chan error, 1)
+	prepareAdmittedWriter(t, rt, admitted, repo)
 	go func() {
-		_, err := executeAdmittedTurn(ctx, rt, admitted, repo, "", "", launchID, []string{codexWrapper}, sink, nil, io.Discard)
+		_, err := executeAdmittedTurn(ctx, rt, admitted, repo, "", "", []string{codexWrapper}, sink, nil, io.Discard)
 		done <- err
 	}()
 	t.Cleanup(func() {
@@ -600,7 +600,7 @@ func TestLiveWorkroomDiffRecoversReceiptIDAndOneShotNoMidTurnSteer(t *testing.T)
 
 	mu.Lock()
 	defer mu.Unlock()
-	if len(seenDiffReqs) == 0 || seenDiffReqs[0].LaunchID != launchID || seenDiffReqs[0].ReceiptID != receiptID || seenDiffReqs[0].LocalWorktreeID != id.WorktreeID {
+	if len(seenDiffReqs) == 0 || seenDiffReqs[0].ClaimID != claimID || seenDiffReqs[0].LocalWorktreeID != id.WorktreeID {
 		t.Fatalf("live workroom diff did not recover incarnation from lock: %+v", seenDiffReqs)
 	}
 	for _, m := range seenModes {
@@ -756,11 +756,13 @@ func TestProviderStreamStrictValidationAndNonZeroExit(t *testing.T) {
 		w.Header().Set("content-type", "application/json")
 		body, _ := io.ReadAll(r.Body)
 		switch {
-		case r.Method == http.MethodPost && r.URL.Path == "/api/v2/runs/"+runID+"/turns":
+		case r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, "/api/v2/runs/") && strings.HasSuffix(r.URL.Path, "/turns"):
+			segments := strings.Split(strings.Trim(r.URL.Path, "/"), "/")
+			requestRunID := segments[3]
 			var req control.StartTurnRequest
 			_ = json.Unmarshal(body, &req)
 			_ = json.NewEncoder(w).Encode(control.StartTurnReceipt{
-				RunID:             runID,
+				RunID:             requestRunID,
 				TurnID:            req.TurnID,
 				ObservedRoomSeq:   1,
 				RoomSeq:           1,
@@ -779,7 +781,7 @@ func TestProviderStreamStrictValidationAndNonZeroExit(t *testing.T) {
 					"changed_paths": 0,
 				},
 			})
-		case r.Method == http.MethodPost && r.URL.Path == "/api/v2/runs/"+runID+"/room-messages":
+		case r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, "/api/v2/runs/") && strings.HasSuffix(r.URL.Path, "/room-messages"):
 			_ = json.Unmarshal(body, &published)
 			publishedSeen = true
 			_ = json.NewEncoder(w).Encode(map[string]any{"silent": false, "seq": 2, "event": nil, "wakeups": []any{}, "room_seq": 2})
@@ -803,6 +805,8 @@ func TestProviderStreamStrictValidationAndNonZeroExit(t *testing.T) {
 				"lock_version":      1,
 				"outcome":           "updated",
 			})
+		case testIsTerminalPUT(r):
+			serveTestTerminalReceipt(w, r, body)
 		default:
 			http.NotFound(w, r)
 		}
@@ -818,20 +822,18 @@ func TestProviderStreamStrictValidationAndNonZeroExit(t *testing.T) {
 		LocalWorktreeID:    id.WorktreeID,
 		TargetAgentProfile: "codex",
 		AccessMode:         "writer",
-		Generation:         1,
-		ClaimID:            claimID,
-		RuntimeEpoch:       0,
-		OwnerSessionID:     "sess-fail",
-		LaunchID:           "launch-fail",
-		ReceiptID:          "rcpt-fail",
-		RunToken:           "sym_run_fail",
-		SeedRoomSeq:        1,
-		SeedSHA256:         seedSHA,
-		RedactionVersion:   0,
-		SeedPayload:        seedMap,
-		CanonicalSeedJSON:  string(seedJSON),
+
+		ClaimID: claimID,
+
+		RunToken:          "sym_run_fail",
+		SeedRoomSeq:       1,
+		SeedSHA256:        seedSHA,
+		RedactionVersion:  0,
+		SeedPayload:       seedMap,
+		CanonicalSeedJSON: string(seedJSON),
 	}
-	outcome, execErr := executeAdmittedTurn(ctx, rtFail, admitted, repo, "", "", "launch-fail", []string{codexWrapper}, sink, nil, io.Discard)
+	prepareAdmittedWriter(t, rtFail, admitted, repo)
+	outcome, execErr := executeAdmittedTurn(ctx, rtFail, admitted, repo, "", "", []string{codexWrapper}, sink, nil, io.Discard)
 	if execErr != nil {
 		t.Fatalf("executeAdmittedTurn non-zero exit returned transport error: %v", execErr)
 	}
@@ -855,7 +857,8 @@ func TestProviderStreamStrictValidationAndNonZeroExit(t *testing.T) {
 	roAdmitted := *admitted
 	roAdmitted.AccessMode = "readonly"
 	roAdmitted.TargetAgentProfile = "codex"
-	roOutcome, roErr := executeAdmittedTurn(ctx, rtFail, &roAdmitted, repo, "", "", "launch-fail-ro", []string{codexWrapper}, sink, nil, io.Discard)
+	prepareAdmittedWriter(t, rtFail, &roAdmitted, repo)
+	roOutcome, roErr := executeAdmittedTurn(ctx, rtFail, &roAdmitted, repo, "", "", []string{codexWrapper}, sink, nil, io.Discard)
 	if roErr != nil {
 		t.Fatalf("executeAdmittedTurn failed readonly explicit NO_REPLY returned transport error: %v", roErr)
 	}
@@ -879,9 +882,14 @@ func TestProviderStreamStrictValidationAndNonZeroExit(t *testing.T) {
 	published = control.RoomMessageRequest{}
 	publishedSeen = false
 	wrMutAdmitted := *admitted
+	wrMutAdmitted.RunID = "0193ad20-0000-7000-8000-0000000000f6"
+	wrMutAdmitted.ClaimID = "0193ad20-0000-7000-8000-0000000007fd"
+	wrMutAdmitted.ClaimID = "0193ad20-0000-7000-8000-0000000000f7"
+
 	wrMutAdmitted.AccessMode = "writer"
 	wrMutAdmitted.TargetAgentProfile = "codex"
-	wrMutOutcome, wrMutErr := executeAdmittedTurn(ctx, rtFail, &wrMutAdmitted, repo, "", "", "launch-fail-wr-mut", []string{codexWrapper}, sink, nil, io.Discard)
+	prepareAdmittedWriter(t, rtFail, &wrMutAdmitted, repo)
+	wrMutOutcome, wrMutErr := executeAdmittedTurn(ctx, rtFail, &wrMutAdmitted, repo, "", "", []string{codexWrapper}, sink, nil, io.Discard)
 	if wrMutErr != nil {
 		t.Fatalf("executeAdmittedTurn failed writer mutated explicit NO_REPLY returned transport error: %v", wrMutErr)
 	}

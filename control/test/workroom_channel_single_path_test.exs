@@ -18,6 +18,7 @@ defmodule SymmetryControlWeb.WorkroomChannelSinglePathTest do
   alias SymmetryControl.Workrooms.Switches
 
   @endpoint SymmetryControlWeb.Endpoint
+  @protocol SymmetryControl.Contracts.protocol_version()
 
   setup do
     alice = user()
@@ -25,13 +26,12 @@ defmodule SymmetryControlWeb.WorkroomChannelSinglePathTest do
     project = project()
     {instance_record, instance_token} = instance(alice)
 
-    task =
-      task(project, alice, %{
-        host_instance_id: instance_record.id
-      })
+    wt = worktree(instance_record)
+    task = task(project, alice, %{host_instance_id: instance_record.id, worktree_id: wt})
 
     room = workroom(project, %{task_id: task, max_agent_hops: 3})
     run = run(instance_record, alice, room, %{target_agent_profile: "codex", task_id: task})
+    claim(instance_record, wt, run)
     turn = start_turn(run)
 
     %{
@@ -54,8 +54,6 @@ defmodule SymmetryControlWeb.WorkroomChannelSinglePathTest do
     ref =
       push(channel, "run:chunk", %{
         "claim_id" => ctx.run.claim_id,
-        "generation" => ctx.run.generation,
-        "runtime_epoch" => 0,
         "run_id" => ctx.run.run_id,
         "turn_id" => ctx.turn.turn_id,
         "chunk_seq" => 1,
@@ -68,8 +66,6 @@ defmodule SymmetryControlWeb.WorkroomChannelSinglePathTest do
     gap =
       push(channel, "run:chunk", %{
         "claim_id" => ctx.run.claim_id,
-        "generation" => ctx.run.generation,
-        "runtime_epoch" => 0,
         "run_id" => ctx.run.run_id,
         "turn_id" => ctx.turn.turn_id,
         "chunk_seq" => 3,
@@ -81,8 +77,6 @@ defmodule SymmetryControlWeb.WorkroomChannelSinglePathTest do
     ref =
       push(channel, "run:chunk", %{
         "claim_id" => ctx.run.claim_id,
-        "generation" => ctx.run.generation,
-        "runtime_epoch" => 0,
         "run_id" => ctx.run.run_id,
         "turn_id" => ctx.turn.turn_id,
         "chunk_seq" => 2,
@@ -95,8 +89,6 @@ defmodule SymmetryControlWeb.WorkroomChannelSinglePathTest do
     duplicate =
       push(channel, "run:chunk", %{
         "claim_id" => ctx.run.claim_id,
-        "generation" => ctx.run.generation,
-        "runtime_epoch" => 0,
         "run_id" => ctx.run.run_id,
         "turn_id" => ctx.turn.turn_id,
         "chunk_seq" => 2,
@@ -109,8 +101,6 @@ defmodule SymmetryControlWeb.WorkroomChannelSinglePathTest do
     out_of_order =
       push(channel, "run:chunk", %{
         "claim_id" => ctx.run.claim_id,
-        "generation" => ctx.run.generation,
-        "runtime_epoch" => 0,
         "run_id" => ctx.run.run_id,
         "turn_id" => ctx.turn.turn_id,
         "chunk_seq" => 1,
@@ -122,14 +112,19 @@ defmodule SymmetryControlWeb.WorkroomChannelSinglePathTest do
   end
 
   test "admission through StartTurn emits exactly one run:turn_started and replay is stored-only", ctx do
-    wt = worktree(ctx.instance)
+    local_id = String.duplicate("a", 64)
+    wt = worktree(ctx.instance, %{local_worktree_id: local_id})
     task = task(ctx.project, ctx.alice, %{host_instance_id: ctx.instance.id, worktree_id: wt})
     room = workroom(ctx.project, %{task_id: task, max_agent_hops: 3})
 
     {:ok, msg} =
       Messages.post_message(room, user_credential(ctx.alice), %{body: "@codex start once", client_msg_id: "single-start-1"})
 
-    {:ok, admitted} = Admission.admit_next(room, instance_credential(ctx.instance))
+    {:ok, admitted} =
+      Admission.admit_next(room, instance_credential(ctx.instance), %{
+        claim_id: Ecto.UUID.generate(),
+        local_worktree_id: local_id
+      })
 
     {:ok, discussion} =
       Messages.post_message(room, user_credential(ctx.alice), %{
@@ -152,13 +147,11 @@ defmodule SymmetryControlWeb.WorkroomChannelSinglePathTest do
     }
 
     attrs = %{
-      runtime_epoch: 0,
       turn_id: "turn-single-start",
       steer_mode: "native_mid_turn",
       seed_room_seq: admitted["seed_room_seq"],
       redaction_version: admitted["redaction_version"],
-      claim_id: admitted["claim_id"],
-      generation: admitted["generation"]
+      claim_id: admitted["claim_id"]
     }
 
     {:ok, started} = Steering.start_turn(admitted["run_id"], cred, attrs)
@@ -199,8 +192,6 @@ defmodule SymmetryControlWeb.WorkroomChannelSinglePathTest do
     assert {:ok, approval} =
              Approvals.request(ctx.room, ctx.run.run_id, instance_credential(ctx.instance), %{
                claim_id: ctx.run.claim_id,
-               generation: ctx.run.generation,
-               runtime_epoch: 0,
                turn_id: ctx.turn.turn_id,
                payload: %{"tool" => "bash", "command" => "ls", "summary" => "List files"}
              })
@@ -214,8 +205,6 @@ defmodule SymmetryControlWeb.WorkroomChannelSinglePathTest do
     applied_ref =
       push(instance_channel, "run:command_ack", %{
         "claim_id" => ctx.run.claim_id,
-        "generation" => ctx.run.generation,
-        "runtime_epoch" => 0,
         "run_id" => ctx.run.run_id,
         "command_id" => abort.id,
         "command_seq" => abort.command_seq,
@@ -236,8 +225,6 @@ defmodule SymmetryControlWeb.WorkroomChannelSinglePathTest do
     reject_ref =
       push(instance_channel, "run:command_ack", %{
         "claim_id" => ctx.run.claim_id,
-        "generation" => ctx.run.generation,
-        "runtime_epoch" => 0,
         "run_id" => ctx.run.run_id,
         "command_id" => approve.id,
         "command_seq" => approve.command_seq,
@@ -262,8 +249,6 @@ defmodule SymmetryControlWeb.WorkroomChannelSinglePathTest do
     unknown_ref =
       push(reconnected, "run:command_ack", %{
         "claim_id" => ctx.run.claim_id,
-        "generation" => ctx.run.generation,
-        "runtime_epoch" => 0,
         "run_id" => ctx.run.run_id,
         "command_id" => second_abort.id,
         "command_seq" => second_abort.command_seq,
@@ -285,8 +270,6 @@ defmodule SymmetryControlWeb.WorkroomChannelSinglePathTest do
     chunk = fn channel, seq, text ->
       push(channel, "run:chunk", %{
         "claim_id" => ctx.run.claim_id,
-        "generation" => ctx.run.generation,
-        "runtime_epoch" => 0,
         "run_id" => ctx.run.run_id,
         "turn_id" => ctx.turn.turn_id,
         "chunk_seq" => seq,
@@ -321,8 +304,6 @@ defmodule SymmetryControlWeb.WorkroomChannelSinglePathTest do
     first =
       push(channel, "run:chunk", %{
         "claim_id" => ctx.run.claim_id,
-        "generation" => ctx.run.generation,
-        "runtime_epoch" => 0,
         "run_id" => ctx.run.run_id,
         "turn_id" => ctx.turn.turn_id,
         "chunk_seq" => 1,
@@ -357,8 +338,6 @@ defmodule SymmetryControlWeb.WorkroomChannelSinglePathTest do
       ref =
         push(channel, "run:chunk", %{
           "claim_id" => ctx.run.claim_id,
-          "generation" => ctx.run.generation,
-          "runtime_epoch" => 0,
           "run_id" => ctx.run.run_id,
           "turn_id" => ctx.turn.turn_id,
           "chunk_seq" => seq,
@@ -394,8 +373,6 @@ defmodule SymmetryControlWeb.WorkroomChannelSinglePathTest do
     first =
       push(channel, "run:chunk", %{
         "claim_id" => ctx.run.claim_id,
-        "generation" => ctx.run.generation,
-        "runtime_epoch" => 0,
         "run_id" => ctx.run.run_id,
         "turn_id" => ctx.turn.turn_id,
         "chunk_seq" => 1,
@@ -411,8 +388,6 @@ defmodule SymmetryControlWeb.WorkroomChannelSinglePathTest do
     expired =
       push(channel, "run:chunk", %{
         "claim_id" => ctx.run.claim_id,
-        "generation" => ctx.run.generation,
-        "runtime_epoch" => 0,
         "run_id" => ctx.run.run_id,
         "turn_id" => ctx.turn.turn_id,
         "chunk_seq" => 2,
@@ -435,8 +410,6 @@ defmodule SymmetryControlWeb.WorkroomChannelSinglePathTest do
     first =
       push(channel, "run:chunk", %{
         "claim_id" => ctx.run.claim_id,
-        "generation" => ctx.run.generation,
-        "runtime_epoch" => 0,
         "run_id" => ctx.run.run_id,
         "turn_id" => ctx.turn.turn_id,
         "chunk_seq" => 1,
@@ -459,8 +432,6 @@ defmodule SymmetryControlWeb.WorkroomChannelSinglePathTest do
     gap =
       push(channel, "run:chunk", %{
         "claim_id" => ctx.run.claim_id,
-        "generation" => ctx.run.generation,
-        "runtime_epoch" => 0,
         "run_id" => ctx.run.run_id,
         "turn_id" => ctx.turn.turn_id,
         "chunk_seq" => 3,
@@ -473,8 +444,6 @@ defmodule SymmetryControlWeb.WorkroomChannelSinglePathTest do
     duplicate =
       push(channel, "run:chunk", %{
         "claim_id" => ctx.run.claim_id,
-        "generation" => ctx.run.generation,
-        "runtime_epoch" => 0,
         "run_id" => ctx.run.run_id,
         "turn_id" => ctx.turn.turn_id,
         "chunk_seq" => 1,
@@ -487,8 +456,6 @@ defmodule SymmetryControlWeb.WorkroomChannelSinglePathTest do
     contiguous =
       push(channel, "run:chunk", %{
         "claim_id" => ctx.run.claim_id,
-        "generation" => ctx.run.generation,
-        "runtime_epoch" => 0,
         "run_id" => ctx.run.run_id,
         "turn_id" => ctx.turn.turn_id,
         "chunk_seq" => 2,
@@ -505,8 +472,6 @@ defmodule SymmetryControlWeb.WorkroomChannelSinglePathTest do
     first =
       push(channel, "run:chunk", %{
         "claim_id" => ctx.run.claim_id,
-        "generation" => ctx.run.generation,
-        "runtime_epoch" => 0,
         "run_id" => ctx.run.run_id,
         "turn_id" => ctx.turn.turn_id,
         "chunk_seq" => 1,
@@ -517,11 +482,9 @@ defmodule SymmetryControlWeb.WorkroomChannelSinglePathTest do
 
     {:ok, _settled} =
       Messages.publish_reply(ctx.room, ctx.run.run_id, run_credential(ctx.run), %{
-        runtime_epoch: 0,
         turn_id: ctx.turn.turn_id,
         body: "turn complete",
-        claim_id: ctx.run.claim_id,
-        generation: ctx.run.generation
+        claim_id: ctx.run.claim_id
       })
 
     _ = :sys.get_state(channel.channel_pid)
@@ -529,8 +492,6 @@ defmodule SymmetryControlWeb.WorkroomChannelSinglePathTest do
     ref =
       push(channel, "run:chunk", %{
         "claim_id" => ctx.run.claim_id,
-        "generation" => ctx.run.generation,
-        "runtime_epoch" => 0,
         "run_id" => ctx.run.run_id,
         "turn_id" => ctx.turn.turn_id,
         "chunk_seq" => 2,
@@ -562,8 +523,6 @@ defmodule SymmetryControlWeb.WorkroomChannelSinglePathTest do
     first =
       push(channel, "run:chunk", %{
         "claim_id" => run.claim_id,
-        "generation" => run.generation,
-        "runtime_epoch" => 0,
         "run_id" => run.run_id,
         "turn_id" => turn.turn_id,
         "chunk_seq" => 1,
@@ -586,8 +545,6 @@ defmodule SymmetryControlWeb.WorkroomChannelSinglePathTest do
     next =
       push(channel, "run:chunk", %{
         "claim_id" => run.claim_id,
-        "generation" => run.generation,
-        "runtime_epoch" => 0,
         "run_id" => run.run_id,
         "turn_id" => turn.turn_id,
         "chunk_seq" => 2,
@@ -615,8 +572,6 @@ defmodule SymmetryControlWeb.WorkroomChannelSinglePathTest do
     ref =
       push(channel, "run:chunk", %{
         "claim_id" => run.claim_id,
-        "generation" => run.generation,
-        "runtime_epoch" => 0,
         "run_id" => run.run_id,
         "turn_id" => turn.turn_id,
         "chunk_seq" => 1,
@@ -667,7 +622,7 @@ defmodule SymmetryControlWeb.WorkroomChannelSinglePathTest do
   defp join_channel(socket, room) do
     {:ok, _reply, channel} =
       Phoenix.ChannelTest.join(socket, "workroom:" <> room, %{
-        "protocol_version" => "2.1.0",
+        "protocol_version" => @protocol,
         "after_seq" => 0,
         "redaction_version" => 0
       })

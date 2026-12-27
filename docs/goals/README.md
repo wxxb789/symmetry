@@ -4,7 +4,9 @@ Read [fixed design](../design/README.md) and root `AGENTS.md` before executing.
 Goal payloads define completion, not implementation plans; a listed dependency is
 a prerequisite for starting, never permission to merge a partial or broken state.
 
-- **Next unsuffixed goal number:** `0036` (`0001`–`0032` are archived in `docs/goals/archive/`; `0033c`, `0034a`–`0034e`, and legacy-fleet bridge `0035a`–`0035b` are active; the unexecuted `0033` and `0034` were split into those lettered goals and are archived as superseded).
+- **Next unsuffixed goal number:** `0050`. `0034a`–`0034e` retain executable collaboration coverage;
+  `0036`–`0043` carry the M1–M8 migration. `0044` reconciles stop history; `0045` is the deferred
+  drain work. The [execution lifecycle queue](#execution-lifecycle-queue) records D0–D9 and `0046`–`0049`.
 - **Archived carryovers:** refactor-acceptance contracts such as
   `archive/rf-acc-pi-subject-hash-carrier.md` are dated records, not active directives.
 - **Full historical closure narratives:** verbatim closure paragraphs and owner
@@ -21,8 +23,7 @@ a prerequisite for starting, never permission to merge a partial or broken state
   Symmetry v2 retires exact executable SHA-256 promotion gates: probes report an honest runtime
   Capability Matrix, and a `--help`/semver observation is discovery, never sandbox proof.
 - **v2 wire and auth cutover:** `contracts/spec/*.tsp` (TypeSpec, compiling to OpenAPI 3.1,
-  JSON Schema Draft 2020-12, `protocol-manifest.json`, and `errors.json`; transitioning from
-  hand-authored `contracts/v2/` Draft 7 in Goal `0024`) plus the strict raw-JSON scanner are
+  JSON Schema Draft 2020-12, `protocol-manifest.json`, and `errors.json`) plus the strict raw-JSON scanner are
   the only binding wire protocol; `/api/v1/*` answers `410 protocol_retired`. Authentication is
   zero-secret Microsoft Entra ID (browser-bound PKCE login transaction and delegated API device
   enrollment), with four credential classes and use-time revocation checks described in
@@ -55,7 +56,7 @@ a prerequisite for starting, never permission to merge a partial or broken state
 - **Protocol simplification & formal verification (`0032`, `0033a`–`0034e`):** Governed by the
   [Enduring Design Principles](../design/README.md#enduring-design-principles) and
   [architecture-refactor-v2.md §5](../design/architecture-refactor-v2.md#5-protocol-simplification--formal-verification-00320034).
-  Scope is the Control ⇄ daemon protocol layer; the browser is a thin projection outside the models.
+  Quint/TLC is limited to the Run Fence and release seam; the browser and collaboration ledger are outside the models.
   Locks and stateful channel sessions stay where they are simpler and safer, and duplicated paths go.
   Quint runs only under `bun run .harness/check.ts --group formal` and `.github/workflows/formal.yml`
   (manual and release-time), never in per-PR `ci.yml` or shipping artifacts.
@@ -73,33 +74,71 @@ a prerequisite for starting, never permission to merge a partial or broken state
 | 0018–0019 | Symmetry v2 First Release (`0018` → `0019` release acceptance) | `0018` archived 2026-12-11, `0019` archived 2026-12-12; owner authorized direct `v0.2.0` release on zero-human automated verification |
 | 0020–0023 | Cloud PG 18, Multi-Mode Docker/Solo, Traefik v3 & Kubernetes Helm (`0020` → `0021` → `0022` → `0023`) | `0020` archived 2026-12-12 (`VERDICT: APPROVED`, 0 blocking); `0021` archived 2026-12-12 (independent Opus 5.5 review `VERDICT: APPROVED`, 0 blocking; Codex P2 resolved); `0022` archived 2026-12-12 (Stage 3 `CHANGES_REQUESTED` on tailnet issuance plus Codex P1s, all fixed); `0023` archived 2026-12-12 (Stage 3 `CHANGES_REQUESTED`: 1 P1 + 5 P2, also flagged by Codex, all fixed; CI 8/8) |
 | 0024–0031 | Architecture Deepening & TypeSpec Protocol Seam (`0024` → (`0025` → `0026`) ∥ (`0027` → `0028` → `0029` → `0030` → `0031`)) | All 8 archived 2026-12-13/14 (TypeSpec seam, Elixir track, Go track & Copilot CLI complete; all Neon `APPROVED`, 0 findings) |
-| 0032–0034 | Protocol Simplification & Quint Formal Verification (`0032` → `0033a` → `0033b` → `0033c` → `0034a` → `0034b` → `0034c` → `0034d` → `0034e`) | `0032` archived 2026-12-19 (Opus 5.5 R3 `APPROVED`); `0033a` archived 2026-12-19 (Opus 5.5 R3 `APPROVED`); `0033b` archived 2026-12-19 (dual Neon + GPT-6.2-Sol `APPROVED` while `m365` HTTP 400); `0033c`–`0034e` `ready`, executed serially; `0033` and `0034` superseded by this split (2026-12-19) |
-| 0035 | Legacy-Fleet Compatibility Bridge for Writer-Release Receipts (`0035a` → `0035b`, landing before `0033c` receipt-format cutover) | `0035a`–`0035b` `ready`, executed serially on `main` while `0033c` (PR `#444`) stays frozen in Draft |
+| 0032–0033 | Protocol simplification and Run Fence verification (`0032` → `0033a` → `0033b`) | Archived; `0033c` superseded by the narrower M7 contract |
+| 0034 | Executable collaboration coverage (`0034a` → `0034b` → `0034c` → `0034d` → `0034e`) | Completed in #473/#476/#477/#478/#479; no new formal models |
+| 0035 | Legacy-Fleet Compatibility Bridge (`0035a` → `0035b`) | [0035a](0035a-legacy-fleet-control-drain-and-inventory.md) shipped in #446; [0035b](0035b-legacy-fleet-attestation-cutover-gate-and-rehearsal.md) shipped in #447; neither requires landing #444 |
+| 0036–0043 | Formal-gate and release-seam migration (M1–M8, prerequisites below) | M1–M7 completed; M8 provisional |
+| 0046–0049 | [Control–daemon execution lifecycle](#execution-lifecycle-queue) | `0046`, `0047a`, `0047b`, `0047c`, `0048a`, `0048b`, `0048c`, `0049a`, `0049b`, and `0040` completed; `0049c` provisional |
 
 ## Active Goals
 
-Governed by [architecture-refactor-v2.md §5](../design/architecture-refactor-v2.md#5-protocol-simplification--formal-verification-00320034).
-Run serially: each goal starts once its prerequisite is accepted. From `0033b` on, each goal extends the
-shared formal gate, its run-authority or collaboration-ledger replay file, and the combined `formal.yml`
-run time, so the order is serial even where the modeled guarantees are independent.
+Governed by [architecture-refactor-v2.md §5](../design/architecture-refactor-v2.md#5-protocol-simplification--formal-verification-00320034)
+and [ADR-0004](../adr/0004-structured-gate-evidence.md). Start a ready goal only after its prerequisite is accepted; refine provisional goals before dispatch.
 
 | Goal | Outcome | Prerequisite | Status |
 | --- | --- | --- | --- |
-| [0033c](0033c-quint-writer-lock-and-agent-switch.md) | Writer Lock (I1) and Agent Switch (I4) composed with the Run Fence on the same gate, with witnesses, mutants, and the run-authority replay extended (`<= 400` LOC total) | `0033b` accepted | `ready` |
-| [0034a](0034a-quint-steer-settlement-and-causal-freshness.md) | Collaboration ledger I: steer settlement (`applied` / `not_applied_proven` / `unknown`, single `steer → wake`), `observed_room_seq` freshness and held-draft reconciliation (I3), and `client_command_id` idempotency, starting the collaboration-ledger replay | `0033c` accepted | `ready` |
-| [0034b](0034b-quint-epoch-budgets-and-termination-bound.md) | Collaboration ledger II: human and zero-hop automation epochs, explicit Thread targeting, `wake` XOR `steer` per initial target, and the hop-budget termination bound (I2) | `0034a` accepted | `ready` |
-| [0034c](0034c-quint-room-sync-and-redaction-non-leakage.md) | Collaboration ledger III: contiguous room sync with Sequence Tombstones and redaction non-leakage across every Control response | `0034b` accepted | `ready` |
-| [0034d](0034d-quint-driver-seat-and-gdd-stage-intents.md) | Collaboration ledger IV: CAS driver seat (Take Driver, Pause & Take Over) and single-effect GDD Stage Intents across takeover, crash, and retry | `0034c` accepted | `ready` |
-| [0034e](0034e-quint-snapshot-relay-handoff.md) | Collaboration ledger V: Snapshot Relay host handoff (consent binding, reservation, readback-gated rebind, former-host fencing) and the complete series gate within `formal.yml`'s timeout | `0034d` accepted | `ready` |
-| [0035a](0035a-legacy-fleet-control-drain-and-inventory.md) | Legacy-fleet bridge I: durable PostgreSQL-backed selective Control drain and authoritative unpaginated multi-team affected-fleet inventory (preserving legacy bare `last_stop_proof` release format) | `0033b` accepted | `ready` |
-| [0035b](0035b-legacy-fleet-attestation-cutover-gate-and-rehearsal.md) | Legacy-fleet bridge II: read-only WAL-aware daemon attestation, fail-closed cutover gate, isolated multi-daemon `legacy → bridge → #444` upgrade rehearsal, and verified runbooks | `0035a` accepted | `ready` |
+| [0034a](0034a-quint-steer-settlement-and-causal-freshness.md) | Executable steer settlement, causal freshness (I3), held-draft, and command idempotency coverage | `0033b` accepted | Completed in #473 |
+| [0034b](0034b-quint-epoch-budgets-and-termination-bound.md) | Collaboration ledger II: human and zero-hop automation epochs, explicit Thread targeting, `wake` XOR `steer` per initial target, and the hop-budget termination bound (I2) | `0034a` accepted | Completed in #476 |
+| [0034c](0034c-quint-room-sync-and-redaction-non-leakage.md) | Collaboration ledger III: contiguous room sync with Sequence Tombstones and redaction non-leakage across every Control response | `0034b` accepted | Completed in #477 |
+| [0034d](0034d-quint-driver-seat-and-gdd-stage-intents.md) | Driver CAS and single-effect GDD intents; writer cases are SQL-bound | `0034c` accepted | Completed in #478 |
+| [0034e](0034e-quint-snapshot-relay-handoff.md) | Snapshot Relay handoff on SQL-bound tasks; real Bind coverage follows in `0047b` | `0034d` accepted | Completed in #479; no extension during D0 freeze |
+| [0036 (M1)](0036-structured-formal-gate.md) | Structured formal verdicts on Linux and Windows | M0 | Completed in #467 |
+| [0037 (M2)](0037-checker-trace-conformance.md) | TLC trace replay and injectable test clock | M1 | Completed in #470 |
+| [0038 (M3)](0038-run-fence-production-semantics.md) | Shared lease boundary and production-faithful Run Fence | M2 | Completed in #471 |
+| [0039 (M4)](0039-immutable-run-stops.md) | Immutable Control stops, evidence-only backfill, launch-bound pause; same-Run relaunch and unbound pause wedge are known defects | M3 | Completed in #472 |
+| [0040 (M5)](0040-one-wire-stop-proof.md) | One four-field StopProof, on the `0049b` head | `0049b` prerequisites and same authorized wire bump | Completed in [#493](https://github.com/wxxb789/symmetry/pull/493) |
+| [0041 (M6)](0041-structural-drain-and-outbox-sequence.md) | Monotonic daemon outbox sequence and forward-only replay | M4 | Completed in #474 |
+| [0042 (M7)](0042-release-seam-model.md) | Bounded historical release, replay, and ACK liveness model; not the wire contract | M3, M4, M6 | Completed in #475; frozen for extension |
+| [0043 (M8)](0043-retire-cutover-bridge.md) | Retire one-time bridge/WAL parser; retained rehearsal uses real lifecycle paths | Evidenced legacy cutover completion; if retained, `0047b` and `0048c` | `provisional` |
+| [0044](0044-reconcile-historical-run-stops.md) | D8 append-only stop evidence set and retirement of old proof stores | M4 and lifted D0 freeze | Completed in [#489](https://github.com/wxxb789/symmetry/pull/489) |
+| [0045](0045-default-deny-drain-with-operator-recovery.md) | Default-deny Control drain with authenticated recovery | M6, `0048c`, and approved drain exception inventory | `provisional` |
 
-### Superseded (`0033`, `0034`)
+### Execution lifecycle queue
+
+The [Control–daemon execution protocol](../../contracts/protocol.md) records shipped semantics and
+planned activation. Cross-boundary goals cite and update the sections they change.
+
+**D0 freeze (owner decision 2026-12-25):** Until `0046` lands, do not start protocol-touching goals
+or new Run/claim work (`0040`, `0044`, extensions to `0042` or `0034e` included). Only the `0047`
+track can run in parallel with `0046`; a completed goal is not reopened. See [ADR-0005](../adr/0005-control-daemon-execution-lifecycle.md)
+and the [analysis and probe evidence](../evidence/symmetry-protocol-analysis-2026-12-25.md).
+
+Order: `0046` ∥ (`0047a` → `0047b` → `0047c`), then `0048a` → `0048b` → `0048c`, then
+`0049a` → (`0049b` + `0040`, one cutover) → `0049c`, then the `0042` replacement model.
+`0044` can run after the freeze and must land before `0049b`. Every new slice has a maximum 24h
+full cycle; revalidate provisional slices before dispatch. This queue does not start any delivery.
+
+| Goal | One-line scope | Prerequisite | Status |
+| --- | --- | --- | --- |
+| [0046](0046-written-protocol-and-conformance.md) | Written protocol, TypeSpec transition/key coverage and executable conformance | `0039`, `0041` | Completed in #481 |
+| [0047a](0047a-reject-unbound-writers.md) | D7 interim `binding_required` and new-task pause regression | `0039`; parallel with `0046` | Completed in #482 |
+| [0047b](0047b-explicit-worktree-binding.md) | Driver-consented Bind and real admitted writer/Relay coverage | `0047a`, `0034e` | Completed in [#484](https://github.com/wxxb789/symmetry/pull/484) |
+| [0047c](0047c-one-launch-per-run.md) | Reject same-Run reacquisition and remove legacy launch/claim/release CLI | `0047b`, `0039` | Completed in [#487](https://github.com/wxxb789/symmetry/pull/487) |
+| [0048a](0048a-settle-interactive-and-switch-runs.md) | Durable interactive End and atomic switch-source Stop/End; terminal request states | `0046`, `0047c`, and Bind conformance | Completed in [#488](https://github.com/wxxb789/symmetry/pull/488) |
+| [0048b](0048b-renew-and-expire-runs.md) | Supervisor Renew and Oban grace-expiry settlement | `0048a` | Completed in [#490](https://github.com/wxxb789/symmetry/pull/490) |
+| [0048c](0048c-forfeit-lost-instance.md) | Authorized Forfeit of a revoked or lost instance without fake stop proof | `0048b` | Completed in [#491](https://github.com/wxxb789/symmetry/pull/491) |
+| [0049a](0049a-replay-turn-start-and-publish.md) | Journaled Start/Publish/Hold with immutable replay | `0048c`, `0041` | Completed in [#492](https://github.com/wxxb789/symmetry/pull/492) |
+| [0049b](0049b-writer-occupancy-and-admission.md) + [0040](0040-one-wire-stop-proof.md) | Reserve before replayable Admit; slim fence, WaitStopped proof and separate NoLaunchStop in one wire bump | `0049a`, `0044`, and cutover authorization | Completed in [#493](https://github.com/wxxb789/symmetry/pull/493) |
+| [0049c](0049c-derived-pause-and-drain.md) | Fact-derived pause/drain, history retirement and heartbeat reconciliation | `0049b` + `0040`, `0044` | `provisional` |
+| `0042` replacement (not yet numbered) | Two Runs, one worktree, Reserve before Admit, End/Expire/Forfeit, fallible evidence; prove eventual end and free under fair delivery/reaper/forfeit | `0049c` and revalidation against the shipped protocol tables | `provisional` |
+
+### Superseded (`0033`, `0033c`, `0034`)
 
 | Goal | Replaced by | Status |
 | --- | --- | --- |
-| [0033](archive/0033-quint-run-fence-writer-lock-and-agent-switch.md) | `0033a`–`0033c` | **Superseded 2026-12-19** before execution: re-sized to the ~12-hour feedback window with every obligation preserved |
-| [0034](archive/0034-quint-collaboration-ledger-and-room-sync.md) | `0034a`–`0034e` | **Superseded 2026-12-19** before execution: re-sized to the ~12-hour feedback window with every obligation preserved |
+| [0033](archive/0033-quint-run-fence-writer-lock-and-agent-switch.md) | `0033a`–`0033b`, then M7 | **Superseded**; the combined run-authority scope was replaced by D1 |
+| [0033c](0033c-quint-writer-lock-and-agent-switch.md) | M7 | **Superseded 2026-12-24**, owner decision e4947 |
+| [0034](archive/0034-quint-collaboration-ledger-and-room-sync.md) | `0034a`–`0034e` | **Superseded**; replacement goals use executable tests, not new formal models |
 
 ### Archived (`0024`–`0033b`)
 

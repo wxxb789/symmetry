@@ -1,3 +1,9 @@
+declare namespace Bun {
+  const markdown: {
+    render(markdown: string, callbacks: Partial<Record<"th" | "td" | "tr" | "table", (children: string) => string>>): string;
+  };
+}
+
 declare module "bun:test" {
   interface TestFn {
     (name: string, fn: () => void | Promise<void>, timeout?: number): void;

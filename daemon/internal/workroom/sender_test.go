@@ -40,8 +40,7 @@ func TestTypedSendersPushContractValidEvents(t *testing.T) {
 	sender := &Sender{channel: channel, validator: validator}
 
 	if err := sender.RunChunk(context.Background(), gen.RunChunk{
-		ClaimId: "0193ad11-0000-7000-8000-000000000033", Generation: 1, RuntimeEpoch: 0,
-		RunId: "0193ad11-0000-7000-8000-000000000011", TurnId: "turn-1", ChunkSeq: 3, Text: "hello",
+		ClaimId: "0193ad11-0000-7000-8000-000000000033", RunId: "0193ad11-0000-7000-8000-000000000011", TurnId: "turn-1", ChunkSeq: 3, Text: "hello",
 	}); err != nil {
 		t.Fatalf("run:chunk: %v", err)
 	}
@@ -114,8 +113,7 @@ func TestRunChunkRejectsMissingReplyEnvelope(t *testing.T) {
 	}
 	sender := &Sender{channel: channel, validator: validator}
 	chunk := gen.RunChunk{
-		ClaimId: "0193ad11-0000-7000-8000-000000000033", Generation: 1,
-		RunId: "0193ad11-0000-7000-8000-000000000011", TurnId: "turn-1", ChunkSeq: 3, Text: "hello",
+		ClaimId: "0193ad11-0000-7000-8000-000000000033", RunId: "0193ad11-0000-7000-8000-000000000011", TurnId: "turn-1", ChunkSeq: 3, Text: "hello",
 	}
 	for _, tc := range []struct{ name, response string }{
 		{"empty object", "{}"}, {"missing", ""}, {"null", "null"},

@@ -148,8 +148,6 @@ defmodule SymmetryControl.Workrooms.MessagesTest do
     assert {:ok, receipt} =
              Messages.publish_reply(room, run.run_id, run_credential(run), %{
                claim_id: run.claim_id,
-               generation: run.generation,
-               runtime_epoch: 0,
                turn_id: turn.turn_id,
                body: "@claude_code and @pi pick this up"
              })
@@ -178,8 +176,6 @@ defmodule SymmetryControl.Workrooms.MessagesTest do
     stale =
       Messages.publish_reply(room, run.run_id, run_credential(run), %{
         claim_id: run.claim_id,
-        generation: run.generation,
-        runtime_epoch: 0,
         turn_id: turn2.turn_id,
         body: "late",
         observed_room_seq: 3
@@ -201,8 +197,6 @@ defmodule SymmetryControl.Workrooms.MessagesTest do
     assert {:ok, receipt} =
              Messages.hold_stale_reply(room, run.run_id, run_credential(run), %{
                claim_id: run.claim_id,
-               generation: run.generation,
-               runtime_epoch: 0,
                turn_id: turn.turn_id,
                body: "I computed against the old room"
              })
@@ -230,8 +224,6 @@ defmodule SymmetryControl.Workrooms.MessagesTest do
     assert {:ok, replay} =
              Messages.hold_stale_reply(room, run.run_id, run_credential(run), %{
                claim_id: run.claim_id,
-               generation: run.generation,
-               runtime_epoch: 0,
                turn_id: turn.turn_id,
                body: "I computed against the old room"
              })
@@ -257,8 +249,6 @@ defmodule SymmetryControl.Workrooms.MessagesTest do
         assert {:ok, receipt} =
                  Messages.hold_stale_reply(room, run.run_id, run_credential(run), %{
                    claim_id: run.claim_id,
-                   generation: run.generation,
-                   runtime_epoch: 0,
                    turn_id: "turn-cap-#{attempt}",
                    body: "draft #{attempt}"
                  })
@@ -328,8 +318,6 @@ defmodule SymmetryControl.Workrooms.MessagesTest do
     assert {:ok, silent} =
              Messages.publish_reply(room, ro_run.run_id, run_credential(ro_run), %{
                claim_id: ro_run.claim_id,
-               generation: ro_run.generation,
-               runtime_epoch: 0,
                turn_id: ro_turn.turn_id,
                body: "  NO_REPLY  ",
                mutation_evidence_status: "observed"
@@ -346,8 +334,6 @@ defmodule SymmetryControl.Workrooms.MessagesTest do
     assert {:ok, ro_notice} =
              Messages.publish_reply(room, ro_run.run_id, run_credential(ro_run), %{
                claim_id: ro_run.claim_id,
-               generation: ro_run.generation,
-               runtime_epoch: 0,
                turn_id: ro_turn_unobs.turn_id,
                body: "NO_REPLY",
                mutation_evidence_status: "unknown"
@@ -364,8 +350,6 @@ defmodule SymmetryControl.Workrooms.MessagesTest do
     assert {:ok, receipt} =
              Messages.publish_reply(room, writer_run.run_id, run_credential(writer_run), %{
                claim_id: writer_run.claim_id,
-               generation: writer_run.generation,
-               runtime_epoch: 0,
                turn_id: writer_turn.turn_id,
                body: "NO_REPLY",
                mutated_files: 2
@@ -376,7 +360,7 @@ defmodule SymmetryControl.Workrooms.MessagesTest do
     assert receipt.event["payload"]["body"] =~ "codex modified 2 files without prose comment"
   end
 
-  test "held-draft chain propagates root_request_id across generations and stops at attempt 2 (P1-04)", ctx do
+  test "held-draft chain propagates root_request_id across reconciliations and stops at attempt 2 (P1-04)", ctx do
     room = workroom(ctx.project)
     root_run = run(ctx.instance, ctx.user, room, %{target_agent_profile: "codex"})
     start_turn(root_run, %{turn_id: "root-turn"})
@@ -385,8 +369,6 @@ defmodule SymmetryControl.Workrooms.MessagesTest do
     assert {:ok, r1} =
              Messages.hold_stale_reply(room, root_run.run_id, run_credential(root_run), %{
                claim_id: root_run.claim_id,
-               generation: root_run.generation,
-               runtime_epoch: 0,
                turn_id: "root-turn",
                body: "draft 1"
              })
@@ -396,7 +378,10 @@ defmodule SymmetryControl.Workrooms.MessagesTest do
 
     # Run the first reconcile request (R1) and let IT go stale too -> must propagate root_request_id!
     {:ok, admitted_r1} =
-      Admission.admit_next(room, instance_credential(ctx.instance), %{request_id: r1.reconcile_request_id})
+      Admission.admit_next(room, instance_credential(ctx.instance), %{
+        claim_id: Ecto.UUID.generate(),
+        request_id: r1.reconcile_request_id
+      })
 
     r1_cred = %Credential{
       kind: :run_token,
@@ -408,48 +393,20 @@ defmodule SymmetryControl.Workrooms.MessagesTest do
 
     {:ok, _} =
       Steering.start_turn(admitted_r1["run_id"], r1_cred, %{
-        runtime_epoch: 0,
         turn_id: "r1-turn",
         steer_mode: "unsupported",
         seed_room_seq: admitted_r1["seed_room_seq"],
         redaction_version: admitted_r1["redaction_version"],
-        dispatch_only: true,
-        seed_receipt: %{
-          "run_id" => admitted_r1["run_id"],
-          "turn_id" => "r1-turn",
-          "seed_room_seq" => admitted_r1["seed_room_seq"],
-          "seed_sha256" => admitted_r1["seed_sha256"]
-        },
-        claim_id: admitted_r1["claim_id"],
-        generation: admitted_r1["generation"]
-      })
-
-    {:ok, _} =
-      Steering.start_turn(admitted_r1["run_id"], r1_cred, %{
-        runtime_epoch: 0,
-        turn_id: "r1-turn",
-        steer_mode: "unsupported",
-        seed_room_seq: admitted_r1["seed_room_seq"],
-        redaction_version: admitted_r1["redaction_version"],
-        seed_receipt: %{
-          "run_id" => admitted_r1["run_id"],
-          "turn_id" => "r1-turn",
-          "seed_room_seq" => admitted_r1["seed_room_seq"],
-          "seed_sha256" => admitted_r1["seed_sha256"]
-        },
-        claim_id: admitted_r1["claim_id"],
-        generation: admitted_r1["generation"]
+        claim_id: admitted_r1["claim_id"]
       })
 
     {:ok, _} = Messages.post_message(room, ctx.credential, %{body: "stale 2", client_msg_id: "chain-2"})
 
     assert {:ok, r2} =
              Messages.hold_stale_reply(room, admitted_r1["run_id"], r1_cred, %{
-               runtime_epoch: 0,
                turn_id: "r1-turn",
                body: "draft 2",
-               claim_id: admitted_r1["claim_id"],
-               generation: admitted_r1["generation"]
+               claim_id: admitted_r1["claim_id"]
              })
 
     assert r2.state == "reconciling"
@@ -457,7 +414,10 @@ defmodule SymmetryControl.Workrooms.MessagesTest do
 
     # Run the second reconcile request (R2) and let IT go stale -> MUST hit held_for_human (no R3).
     {:ok, admitted_r2} =
-      Admission.admit_next(room, instance_credential(ctx.instance), %{request_id: r2.reconcile_request_id})
+      Admission.admit_next(room, instance_credential(ctx.instance), %{
+        claim_id: Ecto.UUID.generate(),
+        request_id: r2.reconcile_request_id
+      })
 
     r2_cred = %Credential{
       kind: :run_token,
@@ -469,48 +429,20 @@ defmodule SymmetryControl.Workrooms.MessagesTest do
 
     {:ok, _} =
       Steering.start_turn(admitted_r2["run_id"], r2_cred, %{
-        runtime_epoch: 0,
         turn_id: "r2-turn",
         steer_mode: "unsupported",
         seed_room_seq: admitted_r2["seed_room_seq"],
         redaction_version: admitted_r2["redaction_version"],
-        dispatch_only: true,
-        seed_receipt: %{
-          "run_id" => admitted_r2["run_id"],
-          "turn_id" => "r2-turn",
-          "seed_room_seq" => admitted_r2["seed_room_seq"],
-          "seed_sha256" => admitted_r2["seed_sha256"]
-        },
-        claim_id: admitted_r2["claim_id"],
-        generation: admitted_r2["generation"]
-      })
-
-    {:ok, _} =
-      Steering.start_turn(admitted_r2["run_id"], r2_cred, %{
-        runtime_epoch: 0,
-        turn_id: "r2-turn",
-        steer_mode: "unsupported",
-        seed_room_seq: admitted_r2["seed_room_seq"],
-        redaction_version: admitted_r2["redaction_version"],
-        seed_receipt: %{
-          "run_id" => admitted_r2["run_id"],
-          "turn_id" => "r2-turn",
-          "seed_room_seq" => admitted_r2["seed_room_seq"],
-          "seed_sha256" => admitted_r2["seed_sha256"]
-        },
-        claim_id: admitted_r2["claim_id"],
-        generation: admitted_r2["generation"]
+        claim_id: admitted_r2["claim_id"]
       })
 
     {:ok, _} = Messages.post_message(room, ctx.credential, %{body: "stale 3", client_msg_id: "chain-3"})
 
     assert {:ok, r3} =
              Messages.hold_stale_reply(room, admitted_r2["run_id"], r2_cred, %{
-               runtime_epoch: 0,
                turn_id: "r2-turn",
                body: "draft 3",
-               claim_id: admitted_r2["claim_id"],
-               generation: admitted_r2["generation"]
+               claim_id: admitted_r2["claim_id"]
              })
 
     assert r3.state == "held_for_human"

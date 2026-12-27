@@ -10,6 +10,7 @@ defmodule SymmetryControlWeb.CutoverInventoryResidualsTest do
   alias SymmetryControl.Repo
   alias SymmetryControl.Settings
   alias SymmetryControl.UUID
+  alias SymmetryControl.Worktrees.WriterLock
 
   @subject String.duplicate("1", 40)
   @base String.duplicate("2", 40)
@@ -105,6 +106,7 @@ defmodule SymmetryControlWeb.CutoverInventoryResidualsTest do
         instance_id: UUID.dump!(ctx.instance.id),
         worktree_id: UUID.dump!(ctx.worktree_id),
         owner_run_id: UUID.dump!(run_fx.run_id),
+        owner_fence: %{"claim_id" => run_fx.claim_id},
         lock_version: 3
       }
     ])
@@ -158,7 +160,7 @@ defmodule SymmetryControlWeb.CutoverInventoryResidualsTest do
         worktree_id: UUID.dump!(ctx.worktree_id),
         switch_id: UUID.dump!(switch_id),
         from_run_id: UUID.dump!(run_fx.run_id),
-        from_fence: %{},
+        from_fence: %{"claim_id" => run_fx.claim_id},
         state: "stop_proven"
       }
     ])
@@ -182,7 +184,7 @@ defmodule SymmetryControlWeb.CutoverInventoryResidualsTest do
     assert_all_empty!(inventory!(ctx.operator))
   end
 
-  test "pausing_tasks alone blocks control_drained and clearing the barrier restores true" do
+  test "pausing_tasks alone blocks control_drained until matching stop evidence is stored" do
     ctx = enter_drained_context()
     assert_all_empty!(inventory!(ctx.operator))
 
@@ -191,7 +193,10 @@ defmodule SymmetryControlWeb.CutoverInventoryResidualsTest do
 
     Repo.update_all(
       from(t in "tasks", where: t.id == type(^ctx.task_id, :binary_id)),
-      set: [pausing_until_stop_of_run_id: UUID.dump!(run_fx.run_id)]
+      set: [
+        pausing_until_stop_of_run_id: UUID.dump!(run_fx.run_id),
+        pausing_until_stop_of_launch_id: run_fx.claim_id
+      ]
     )
 
     inventory = inventory!(ctx.operator)
@@ -202,10 +207,12 @@ defmodule SymmetryControlWeb.CutoverInventoryResidualsTest do
     assert entry["host_instance_id"] == ctx.instance.id
     _ = find_reason_inventory!(ctx.operator, ctx.instance.id, "pausing_task")
 
-    Repo.update_all(
-      from(t in "tasks", where: t.id == type(^ctx.task_id, :binary_id)),
-      set: [pausing_until_stop_of_run_id: nil]
-    )
+    claim(ctx.instance, ctx.worktree_id, run_fx)
+
+    assert {:ok, %{released: true}} =
+             WriterLock.release!(ctx.worktree_id, instance_credential(ctx.instance), %{
+               stop_proof: stop_proof(run_fx)
+             })
 
     assert_all_empty!(inventory!(ctx.operator))
   end

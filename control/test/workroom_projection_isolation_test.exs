@@ -252,38 +252,23 @@ defmodule SymmetryControlWeb.WorkroomProjectionIsolationTest do
   test "concurrent WriterLock release, Admission, and diff projection take no PostgreSQL deadlock", ctx do
     parent = self()
     cred = instance_credential(ctx.instance)
-    launch_id = "launch-" <> ctx.run.run_id
-    receipt_id = "rcpt-" <> ctx.run.run_id
-
-    claim_attrs = %{
-      run_id: ctx.run.run_id,
-      claim_id: ctx.run.claim_id,
-      generation: 1,
-      runtime_epoch: 0,
-      owner_session_id: ctx.run.harness_session_id,
-      launch_id: launch_id,
-      receipt_id: receipt_id
-    }
-
-    assert {:ok, _} = WriterLock.acquire!(ctx.worktree, cred, claim_attrs)
+    claim(ctx.instance, ctx.worktree, ctx.run)
 
     local_wt =
       Repo.one!(from(w in "worktrees", where: w.id == type(^ctx.worktree, :binary_id), select: w.local_worktree_id))
 
     diff_attrs = %{
       claim_id: ctx.run.claim_id,
-      generation: 1,
-      runtime_epoch: 0,
       run_id: ctx.run.run_id,
       worktree_id: ctx.worktree,
       local_worktree_id: local_wt,
-      launch_id: launch_id,
-      receipt_id: receipt_id,
       branch: "main",
       head: String.duplicate("a", 40),
       dirty: false,
       changed_paths: 0
     }
+
+    assert {:ok, _} = SnapshotRelay.report_diff_projection(ctx.task, cred, diff_attrs)
 
     base_seq =
       Repo.one!(from(w in "workrooms", where: w.id == type(^ctx.room, :binary_id), select: w.room_seq))
@@ -301,7 +286,7 @@ defmodule SymmetryControlWeb.WorkroomProjectionIsolationTest do
       })
     end
 
-    release_attrs = Map.put(claim_attrs, :stop_proof, %{"wait_stopped" => true, "os_mechanism" => "linux_process_group"})
+    release_attrs = release_attrs(ctx.run, local_wt)
 
     run_loop = fn label, fun ->
       Task.async(fn ->
@@ -318,25 +303,24 @@ defmodule SymmetryControlWeb.WorkroomProjectionIsolationTest do
       end)
     end
 
-    owner =
-      run_loop.(:owner, fn ->
-        case WriterLock.release!(ctx.worktree, cred, release_attrs) do
-          {:ok, _} -> WriterLock.acquire!(ctx.worktree, cred, claim_attrs)
-          other -> other
-        end
-      end)
+    owner = run_loop.(:owner, fn -> WriterLock.release!(ctx.worktree, cred, release_attrs) end)
 
-    admission = run_loop.(:admission, fn -> Admission.admit_next(ctx.room, cred) end)
+    admit = fn ->
+      Admission.admit_next(ctx.room, cred, %{claim_id: Ecto.UUID.generate(), local_worktree_id: local_wt})
+    end
+
+    admission = run_loop.(:admission, admit)
     diff = run_loop.(:diff, fn -> SnapshotRelay.report_diff_projection(ctx.task, cred, diff_attrs) end)
 
     for label <- [:owner, :admission, :diff], do: assert_receive({:ready, ^label}, 2_000)
     for task <- [owner, admission, diff], do: send(task.pid, :go)
 
-    results = Enum.flat_map(Task.await_many([owner, admission, diff], 30_000), & &1)
-    deadlocks = Enum.filter(results, &deadlock_error?/1)
+    [releases, admissions, diffs] = Task.await_many([owner, admission, diff], 30_000)
+    deadlocks = Enum.filter(releases ++ admissions ++ diffs, &deadlock_error?/1)
 
-    assert results != []
     assert deadlocks == [], "PostgreSQL deadlock observed: #{inspect(deadlocks)}"
+    assert Enum.any?(releases, &match?({:ok, %{released: true, replayed: false}}, &1))
+    assert Enum.any?(admissions, &match?({:ok, _}, &1)) or match?({:ok, _}, admit.())
   end
 
   defp deadlock_error?(%Postgrex.Error{} = error) do

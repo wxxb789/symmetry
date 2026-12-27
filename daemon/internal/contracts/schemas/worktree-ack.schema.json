@@ -27,18 +27,6 @@
       ],
       "unevaluatedProperties": false
     },
-    "owner_session_id": {
-      "anyOf": [
-        {
-          "type": "string"
-        },
-        {
-          "type": "null"
-        }
-      ],
-      "minLength": 0,
-      "maxLength": 256
-    },
     "state": {
       "anyOf": [
         {

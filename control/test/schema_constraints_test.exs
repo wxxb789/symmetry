@@ -383,6 +383,27 @@ defmodule SymmetryControl.SchemaConstraintsTest do
     end)
   end
 
+  test "run and execution request states are finite enums" do
+    fixtures = archive_fixtures()
+
+    assert_constraint_violation(fn ->
+      insert!("execution_requests", request_attrs(fixtures.workroom_id, %{state: "bogus"}))
+    end)
+
+    request_id = insert!("execution_requests", request_attrs(fixtures.workroom_id, %{state: "pending"}))
+
+    assert_constraint_violation(fn ->
+      insert_row!("runs", %{
+        execution_request_id: dump(request_id),
+        instance_id: dump(fixtures.instance_id),
+        generation: 1,
+        claim_id: dump(Ecto.UUID.generate()),
+        access_mode: "writer",
+        state: "bogus"
+      })
+    end)
+  end
+
   defp archive_fixtures do
     project_id = insert!("projects", %{team_id: dump(team_id()), name: "Project", slug: "project-#{unique()}"})
     workroom_id = insert!("workrooms", %{project_id: dump(project_id)})

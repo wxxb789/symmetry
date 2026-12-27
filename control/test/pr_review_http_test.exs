@@ -152,7 +152,7 @@ defmodule SymmetryControlWeb.PrReviewHttpTest do
 
     assert admitted.status == 200
     body = json_body(admitted)
-    # Closed Draft 7 contract parity!
+    # Closed protocol schema parity.
     assert :ok = Contracts.validate("pr-review-submission", body, Settings.contracts_dir())
     assert body["task_id"] == reviewed.task_id
     assert body["admission_disposition"] == "fresh"

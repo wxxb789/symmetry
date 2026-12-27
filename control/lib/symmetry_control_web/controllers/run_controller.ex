@@ -34,6 +34,21 @@ defmodule SymmetryControlWeb.RunController do
 
   defp respond_settlement(conn, {:error, reason}), do: settlement_error(conn, reason)
 
+  def record_progress(conn, %{"run_id" => run_id}) do
+    with_body(conn, fn body ->
+      attrs = %{
+        claim_id: body["claim_id"],
+        observed_room_seq: body["observed_room_seq"]
+      }
+
+      case Runs.record_progress(run_id, attrs, conn.assigns.credential) do
+        {:ok, receipt} -> Protocol.json(conn, :ok, receipt)
+        {:error, :unauthorized} -> WireErrors.error(conn, :unauthorized_credential_class)
+        {:error, reason} -> WireErrors.error(conn, reason)
+      end
+    end)
+  end
+
   defp check_transition_identity(conn, path_transition_id, body) do
     headers = get_req_header(conn, "idempotency-key")
 
@@ -55,13 +70,9 @@ defmodule SymmetryControlWeb.RunController do
   # `type: "integer"`. Normalize integral floats on integer schema fields while rejecting any
   # fractional or out-of-range value, keeping RFC 8785 digest equivalence with integer spelling.
   defp normalize_terminal_integers(body) do
-    with {:ok, generation} <- exact_integer(body["generation"], 1),
-         {:ok, epoch} <- exact_integer(body["runtime_epoch"], 0),
-         {:ok, outcome} <- normalize_outcome_integers(body["outcome"]) do
+    with {:ok, outcome} <- normalize_outcome_integers(body["outcome"]) do
       normalized =
         body
-        |> Map.put("generation", generation)
-        |> Map.put("runtime_epoch", epoch)
         |> then(fn map -> if is_nil(outcome), do: map, else: Map.put(map, "outcome", outcome) end)
 
       {:ok, normalized}
@@ -141,9 +152,7 @@ defmodule SymmetryControlWeb.RunController do
         steer_mode: body["steer_mode"],
         seed_room_seq: body["seed_room_seq"],
         redaction_version: body["redaction_version"],
-        runtime_epoch: body["runtime_epoch"],
-        claim_id: body["claim_id"],
-        generation: body["generation"]
+        claim_id: body["claim_id"]
       })
       |> then(&WireErrors.respond(conn, &1))
     end)
@@ -155,9 +164,7 @@ defmodule SymmetryControlWeb.RunController do
       |> Steering.ack_applied(command_id, conn.assigns.credential, %{
         turn_id: body["turn_id"],
         covered_room_seq: body["covered_room_seq"],
-        runtime_epoch: body["runtime_epoch"],
-        claim_id: body["claim_id"],
-        generation: body["generation"]
+        claim_id: body["claim_id"]
       })
       |> then(&WireErrors.respond(conn, &1))
     end)
@@ -169,9 +176,7 @@ defmodule SymmetryControlWeb.RunController do
       |> Steering.resolve_unapplied(command_id, conn.assigns.credential, %{
         turn_id: body["turn_id"],
         status: body["status"],
-        runtime_epoch: body["runtime_epoch"],
-        claim_id: body["claim_id"],
-        generation: body["generation"]
+        claim_id: body["claim_id"]
       })
       |> then(&WireErrors.respond(conn, &1))
     end)
@@ -186,8 +191,6 @@ defmodule SymmetryControlWeb.RunController do
              body: body["body"],
              silence_intent: body["silence_intent"],
              claim_id: body["claim_id"],
-             generation: body["generation"],
-             runtime_epoch: body["runtime_epoch"],
              thread_id: body["thread_id"],
              mutated_files: body["mutated_files"],
              mutated_paths: body["mutated_paths"],
@@ -226,8 +229,6 @@ defmodule SymmetryControlWeb.RunController do
         body: body["body"],
         observed_room_seq: body["observed_room_seq"],
         claim_id: body["claim_id"],
-        generation: body["generation"],
-        runtime_epoch: body["runtime_epoch"],
         observed_native_session_id: body["observed_native_session_id"],
         workspace_display: body["workspace_display"]
       })
@@ -246,9 +247,7 @@ defmodule SymmetryControlWeb.RunController do
                turn_id: body["turn_id"],
                approval_id: body["approval_id"],
                payload: body["payload"],
-               claim_id: body["claim_id"],
-               generation: body["generation"],
-               runtime_epoch: body["runtime_epoch"]
+               claim_id: body["claim_id"]
              }
            ) do
         {:ok, receipt} -> Protocol.json(conn, :ok, receipt)

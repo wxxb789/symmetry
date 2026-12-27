@@ -402,7 +402,7 @@ func TestConcurrentCommandLoserPreservesLiveWinnerAdmittedRow(t *testing.T) {
 	}
 }
 
-// P2-06: Strict Draft 7 validation rejects extra fields on live commands, tombstones, chunks, and turn starts.
+// P2-06: Strict schema validation rejects extra fields on live commands, tombstones, chunks, and turn starts.
 func TestLiveFrameStrictDraft7RejectsExtraAndInvalidFields(t *testing.T) {
 	relay := NewRelay("0193ad10-0000-7000-8000-000000000001", &fakeCursorStore{receipts: map[string]string{}}, &fakeSink{})
 	if err := relay.ApplyCommand(context.Background(), json.RawMessage(`{"id":"0193ad10-0000-7000-8000-0000000000bb","run_id":"0193ad10-0000-7000-8000-0000000000aa","command_seq":1,"kind":"steer","payload":{},"extra":true}`)); err == nil {
@@ -470,11 +470,11 @@ func TestSteerReceiptReplayAndQuarantineCommandQueuePurge(t *testing.T) {
 		claimID = "0193ad10-0000-7000-8000-0000000000cc"
 		source  = "0193ad10-0000-7000-8000-000000000044"
 	)
-	r5Relay.SetRunFenceLookup(func(id string) (string, int64, int64, bool) {
+	r5Relay.SetRunFenceLookup(func(id string) (string, bool) {
 		if id == runUUID {
-			return claimID, 2, 5, true
+			return claimID, true
 		}
-		return "", 0, 0, false
+		return "", false
 	})
 	var deliveryAcks []string
 	var settlementOutcomes []string
@@ -503,7 +503,7 @@ func TestSteerReceiptReplayAndQuarantineCommandQueuePurge(t *testing.T) {
 	}
 	if settlementOutcomes[0] != SteerOutcomeApplied || settlements[0].RunID != runUUID || settlements[0].CommandID != "0193ad10-0000-7000-8000-0000000000c1" ||
 		settlements[0].TurnID != "turn-verified-99" || settlements[0].CoveredRoomSeq != 3 ||
-		settlements[0].ClaimID != claimID || settlements[0].Generation != 2 || settlements[0].RuntimeEpoch != 5 {
+		settlements[0].ClaimID != claimID {
 		t.Fatalf("applied settlement = %+v", settlements[0])
 	}
 	// Replay the same command (simulating lost ACK reconnect): delivery ack and HTTP applied
@@ -629,11 +629,11 @@ func TestRelayPersistsCommandFenceAtomicallyWithAdmission(t *testing.T) {
 		claimID = "0193ad10-0000-7000-8000-0000000000cc"
 	)
 	relay := NewRelay(roomID, store, &fakeSink{})
-	relay.SetRunFenceLookup(func(id string) (string, int64, int64, bool) {
+	relay.SetRunFenceLookup(func(id string) (string, bool) {
 		if id == runID {
-			return claimID, 3, 7, true
+			return claimID, true
 		}
-		return "", 0, 0, false
+		return "", false
 	})
 	// Simulate crash before ack callback: command handler returns nil, ack fails.
 	relay.SetCommandHandler(func(context.Context, Command) error { return nil })
@@ -645,8 +645,8 @@ func TestRelayPersistsCommandFenceAtomicallyWithAdmission(t *testing.T) {
 	if err := relay.ApplyCommand(context.Background(), payload); err == nil {
 		t.Fatal("expected simulated ack error")
 	}
-	gotClaim, gotGen, gotEpoch, ok := store.CommandReceiptFence(context.Background(), runID)
-	if !ok || gotClaim != claimID || gotGen != 3 || gotEpoch != 7 {
-		t.Fatalf("CommandReceiptFence = (%q, %d, %d, %v), want (%q, 3, 7, true)", gotClaim, gotGen, gotEpoch, ok, claimID)
+	gotClaim, ok := store.CommandReceiptFence(context.Background(), runID)
+	if !ok || gotClaim != claimID {
+		t.Fatalf("CommandReceiptFence = (%q, %v), want (%q, true)", gotClaim, ok, claimID)
 	}
 }

@@ -38,10 +38,18 @@
         }
       ],
       "maxLength": 64
+    },
+    "worktrees": {
+      "type": "array",
+      "items": {
+        "$ref": "portal-registered-worktree.schema.json"
+      },
+      "maxItems": 50
     }
   },
   "required": [
-    "instance_id"
+    "instance_id",
+    "worktrees"
   ],
   "additionalProperties": false
 }

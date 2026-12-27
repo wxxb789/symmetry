@@ -18,11 +18,13 @@ defmodule SymmetryControl.Gdd do
   alias SymmetryControl.Gdd.Intents
   alias SymmetryControl.Params
   alias SymmetryControl.Repo
+  alias SymmetryControl.Tasks
   alias SymmetryControl.UUID
   alias SymmetryControl.Workrooms.Command
   alias SymmetryControl.Workrooms.EventLog
   alias SymmetryControl.Workrooms.RoomAccess
   alias SymmetryControl.Workrooms.StateVersion
+  alias SymmetryControl.Worktrees.RunStops
   alias SymmetryControl.Worktrees.WriterLock
 
   @dependent_stages ~w(review gates publish)
@@ -154,6 +156,9 @@ defmodule SymmetryControl.Gdd do
       pausing_stop_unproven?(task, room) ->
         Repo.rollback(:unproven_stop)
 
+      not Tasks.bound?(task) ->
+        Repo.rollback(:binding_required)
+
       Intents.unresolved?(task.id) ->
         Repo.rollback(:unresolved_intents)
 
@@ -174,6 +179,7 @@ defmodule SymmetryControl.Gdd do
             gdd_base_branch: base_branch,
             active_bundle_revision_id: UUID.dump(frozen_bundle_id),
             pausing_until_stop_of_run_id: nil,
+            pausing_until_stop_of_launch_id: nil,
             updated_at: Clock.now()
           ]
         )
@@ -282,9 +288,7 @@ defmodule SymmetryControl.Gdd do
   end
 
   defp pausing_stop_unproven?(task, room) do
-    # P1-01: Pausing barrier clears ONLY via durable physical worktree release / stop-proof
-    # (which nulls `tasks.pausing_until_stop_of_run_id`), NEVER from `Runs.settle` alone!
-    pausing_barrier_open? = is_binary(task.pausing_until_stop_of_run_id)
+    pause_blocked? = RunStops.pause_blocked?(task)
 
     claimed_writer? = is_binary(task.worktree_id) and WriterLock.writer_active_any_instance?(task.worktree_id)
 
@@ -299,7 +303,7 @@ defmodule SymmetryControl.Gdd do
         )
       )
 
-    pausing_barrier_open? or claimed_writer? or active_writer?
+    pause_blocked? or claimed_writer? or active_writer?
   end
 
   defp resume_receipt(stored) do

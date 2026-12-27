@@ -1,10 +1,10 @@
 {
   "schema_version": "symmetry.v2.switch_completion",
   "switch_id": "0193ad20-0000-7000-8000-000000000001",
-  "worktree_id": "0193ac01-0000-7000-8000-000000000002",
-  "from_run_id": "0193ad09-0000-7000-8000-000000000003",
   "outcome": "completed",
   "stop_proof": {
+    "run_id": "0193ad09-0000-7000-8000-000000000003",
+    "claim_id": "0193ac02-0000-7000-8000-000000000004",
     "wait_stopped": true,
     "os_mechanism": "windows_job_object"
   },

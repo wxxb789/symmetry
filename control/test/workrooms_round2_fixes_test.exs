@@ -19,13 +19,15 @@ defmodule SymmetryControl.Workrooms.Round2FixesTest do
   alias SymmetryControl.Workrooms.Threads
   alias SymmetryControl.Worktrees.WriterLock
 
+  @local_worktree_id String.duplicate("a", 64)
+
   setup do
     alice = user(%{"email" => "r2-alice@example.com"})
     bob = user(%{"email" => "r2-bob@example.com"})
     project = project()
     {inst_a, inst_a_token} = instance(alice)
     {inst_b, _inst_b_token} = instance(bob)
-    wt_a = worktree(inst_a)
+    wt_a = worktree(inst_a, %{local_worktree_id: @local_worktree_id})
     wt_b = worktree(inst_b)
     task_a = task(project, alice, %{host_instance_id: inst_a.id, worktree_id: wt_a})
     room_a = workroom(project, %{task_id: task_a, max_agent_hops: 3})
@@ -53,9 +55,9 @@ defmodule SymmetryControl.Workrooms.Round2FixesTest do
       })
 
     # P1-01 & P1-03: Admit at room_seq == 1 -> atomically binds writer claim to the new run
-    # without manual acquire_claim, delivers seed_events, and keeps observed_room_seq == 0
+    # delivers seed_events, and keeps observed_room_seq == 0
     # until the daemon confirms seed receipt at start_turn!
-    {:ok, admitted} = Admission.admit_next(ctx.room_a, instance_credential(ctx.inst_a))
+    {:ok, admitted} = admit_writer(ctx)
     assert admitted["seed_room_seq"] == msg1.seq
     assert admitted["observed_room_seq"] == 0
     assert Enum.map(admitted["seed_payload"]["seed_events"], & &1["seq"]) == [msg1.seq]
@@ -81,20 +83,11 @@ defmodule SymmetryControl.Workrooms.Round2FixesTest do
     # Requesting a seed_room_seq beyond the admitted seed cut (2 > 1) MUST fail closed!
     assert {:error, :seed_cut_mismatch} =
              Steering.start_turn(admitted["run_id"], run_cred, %{
-               runtime_epoch: 0,
                turn_id: "turn-cheat",
                steer_mode: "native_mid_turn",
                seed_room_seq: 2,
                redaction_version: admitted["redaction_version"],
-               dispatch_only: true,
-               seed_receipt: %{
-                 "run_id" => admitted["run_id"],
-                 "turn_id" => "turn-cheat",
-                 "seed_room_seq" => 2,
-                 "seed_sha256" => admitted["seed_sha256"]
-               },
-               claim_id: admitted["claim_id"],
-               generation: admitted["generation"]
+               claim_id: admitted["claim_id"]
              })
 
     # P1-03: A mismatched admitted seed digest MUST fail closed with :invalid_seed_receipt!
@@ -105,13 +98,11 @@ defmodule SymmetryControl.Workrooms.Round2FixesTest do
 
     assert {:error, :invalid_seed_receipt} =
              Steering.start_turn(admitted["run_id"], run_cred, %{
-               runtime_epoch: 0,
                turn_id: "turn-wrong-digest",
                steer_mode: "native_mid_turn",
                seed_room_seq: admitted["seed_room_seq"],
                redaction_version: admitted["redaction_version"],
-               claim_id: admitted["claim_id"],
-               generation: admitted["generation"]
+               claim_id: admitted["claim_id"]
              })
 
     Repo.update_all(
@@ -119,17 +110,14 @@ defmodule SymmetryControl.Workrooms.Round2FixesTest do
       set: [seed_sha256: admitted["seed_sha256"]]
     )
 
-    # Single-path StartTurn activates at the admitted seed cut (1) and NEVER blindly
-    # stamps room.room_seq (2); no dispatch_only phase or seed_receipt is required.
+    # StartTurn activates at the admitted seed cut (1) and never blindly stamps room.room_seq (2).
     {:ok, started} =
       Steering.start_turn(admitted["run_id"], run_cred, %{
-        runtime_epoch: 0,
         turn_id: "turn-a",
         steer_mode: "native_mid_turn",
         seed_room_seq: admitted["seed_room_seq"],
         redaction_version: admitted["redaction_version"],
-        claim_id: admitted["claim_id"],
-        generation: admitted["generation"]
+        claim_id: admitted["claim_id"]
       })
 
     assert started.observed_room_seq == 1
@@ -139,11 +127,9 @@ defmodule SymmetryControl.Workrooms.Round2FixesTest do
     # Publishing now MUST fail stale_room_seq:2 instead of pretending to have observed msg2!
     assert {:error, {:stale_room_seq, 2}} =
              Messages.publish_reply(ctx.room_a, admitted["run_id"], run_cred, %{
-               runtime_epoch: 0,
                turn_id: "turn-a",
                body: "blind reply",
-               claim_id: admitted["claim_id"],
-               generation: admitted["generation"]
+               claim_id: admitted["claim_id"]
              })
 
     # Steer dispatched while turn-a is active stores target_turn_id == "turn-a";
@@ -171,19 +157,15 @@ defmodule SymmetryControl.Workrooms.Round2FixesTest do
 
     assert {:error, :turn_mismatch} =
              Steering.ack_applied(admitted["run_id"], Ecto.UUID.load!(cmd.id), run_cred, %{
-               runtime_epoch: 0,
                turn_id: "turn-other",
                covered_room_seq: cmd.covered_room_seq,
-               claim_id: admitted["claim_id"],
-               generation: admitted["generation"]
+               claim_id: admitted["claim_id"]
              })
 
     # Steer commands never settle over run:command_ack, regardless of outcome or turn fields.
     assert {:error, :invalid_request} =
              Command.acknowledge(ctx.room_a, run_cred, %{
                claim_id: admitted["claim_id"],
-               generation: admitted["generation"],
-               runtime_epoch: admitted["runtime_epoch"],
                run_id: admitted["run_id"],
                command_id: Ecto.UUID.load!(cmd.id),
                command_seq: cmd.command_seq,
@@ -193,8 +175,6 @@ defmodule SymmetryControl.Workrooms.Round2FixesTest do
     assert {:error, :invalid_request} =
              Command.acknowledge(ctx.room_a, run_cred, %{
                claim_id: admitted["claim_id"],
-               generation: admitted["generation"],
-               runtime_epoch: admitted["runtime_epoch"],
                run_id: admitted["run_id"],
                command_id: Ecto.UUID.load!(cmd.id),
                command_seq: cmd.command_seq,
@@ -219,8 +199,6 @@ defmodule SymmetryControl.Workrooms.Round2FixesTest do
     assert {:error, :turn_not_active} =
              Messages.hold_stale_reply(ctx.room_a, r.run_id, run_credential(r), %{
                claim_id: r.claim_id,
-               generation: r.generation,
-               runtime_epoch: 0,
                turn_id: "fake-turn-id",
                body: "stale"
              })
@@ -234,8 +212,6 @@ defmodule SymmetryControl.Workrooms.Round2FixesTest do
     assert {:error, :lease_expired} =
              Messages.hold_stale_reply(ctx.room_a, r.run_id, run_credential(r), %{
                claim_id: r.claim_id,
-               generation: r.generation,
-               runtime_epoch: 0,
                turn_id: turn.turn_id,
                body: "stale"
              })
@@ -260,8 +236,6 @@ defmodule SymmetryControl.Workrooms.Round2FixesTest do
     {:ok, held} =
       Messages.hold_stale_reply(ctx.room_a, r.run_id, run_credential(r), %{
         claim_id: r.claim_id,
-        generation: r.generation,
-        runtime_epoch: 0,
         turn_id: turn.turn_id,
         body: "draft before secret"
       })
@@ -293,7 +267,10 @@ defmodule SymmetryControl.Workrooms.Round2FixesTest do
 
     # Admitting a fresh reconcile request loads redacted tombstones instead of raw quarantined text.
     {:ok, admitted} =
-      Admission.admit_next(ctx.room_a, instance_credential(ctx.inst_a), %{request_id: held.reconcile_request_id})
+      Admission.admit_next(ctx.room_a, instance_credential(ctx.inst_a), %{
+        claim_id: Ecto.UUID.generate(),
+        request_id: held.reconcile_request_id
+      })
 
     seed = admitted["seed_payload"]
     assert seed["redaction_version"] == 1
@@ -322,8 +299,6 @@ defmodule SymmetryControl.Workrooms.Round2FixesTest do
     {:ok, approval} =
       Approvals.request(ctx.room_a, r.run_id, instance_credential(ctx.inst_a), %{
         claim_id: r.claim_id,
-        generation: r.generation,
-        runtime_epoch: 0,
         turn_id: turn.turn_id,
         payload: %{"tool" => "bash"}
       })
@@ -357,8 +332,6 @@ defmodule SymmetryControl.Workrooms.Round2FixesTest do
     {:ok, unverified} =
       Messages.publish_reply(ctx.room_a, r.run_id, run_credential(r), %{
         claim_id: r.claim_id,
-        generation: r.generation,
-        runtime_epoch: 0,
         turn_id: turn.turn_id,
         body: "NO_REPLY",
         before_head: String.duplicate("a", 40),
@@ -383,8 +356,6 @@ defmodule SymmetryControl.Workrooms.Round2FixesTest do
     {:ok, unknown_ev} =
       Messages.publish_reply(ctx.room_a, r.run_id, run_credential(r), %{
         claim_id: r.claim_id,
-        generation: r.generation,
-        runtime_epoch: 0,
         turn_id: turn2.turn_id,
         body: "NO_REPLY",
         before_head: String.duplicate("a", 40),
@@ -412,8 +383,6 @@ defmodule SymmetryControl.Workrooms.Round2FixesTest do
     {:ok, clean} =
       Messages.publish_reply(ctx.room_a, r.run_id, run_credential(r), %{
         claim_id: r.claim_id,
-        generation: r.generation,
-        runtime_epoch: 0,
         turn_id: turn3.turn_id,
         body: "NO_REPLY",
         before_head: String.duplicate("a", 40),
@@ -493,27 +462,18 @@ defmodule SymmetryControl.Workrooms.Round2FixesTest do
                target_worktree_id: ctx.wt_a
              })
 
-    # While reserved, writer claim acquisition on source MUST be blocked!
-    live_run = run(ctx.inst_a, ctx.alice, ctx.room_a, %{task_id: ctx.task_a})
-
-    assert {:error, :worktree_claimed} =
-             WriterLock.acquire!(ctx.wt_a, instance_credential(ctx.inst_a), %{
-               run_id: live_run.run_id,
-               claim_id: live_run.claim_id,
-               generation: 1,
-               runtime_epoch: 0
+    # While reserved, writer admission on the source must be blocked.
+    assert {:ok, _} =
+             Messages.post_message(ctx.room_a, user_credential(ctx.alice), %{
+               body: "@codex try to write while reserved",
+               client_msg_id: "snapshot-relay-writer"
              })
 
-    # Even if a pre-existing claim row were present in DB, completion MUST NOT clear the live writer!
-    Repo.insert_all("worktree_claims", [
-      %{
-        instance_id: Ecto.UUID.dump!(ctx.inst_a.id),
-        worktree_id: Ecto.UUID.dump!(ctx.wt_a),
-        owner_run_id: Ecto.UUID.dump!(live_run.run_id),
-        owner_fence: %{"claim_id" => live_run.claim_id, "generation" => 1, "runtime_epoch" => 0},
-        lock_version: 1
-      }
-    ])
+    assert {:error, :worktree_claimed} = admit_writer(ctx)
+
+    # If a live writer already exists in DB, completion must not clear it.
+    live_run = run(ctx.inst_a, ctx.alice, ctx.room_a, %{task_id: ctx.task_a})
+    claim(ctx.inst_a, ctx.wt_a, live_run)
 
     assert {:error, :worktree_claimed} =
              SnapshotRelay.complete_transfer(staged["transfer_id"], instance_credential(ctx.inst_b), %{
@@ -593,8 +553,6 @@ defmodule SymmetryControl.Workrooms.Round2FixesTest do
     {:ok, approval} =
       Approvals.request(ctx.room_a, r.run_id, instance_credential(ctx.inst_a), %{
         claim_id: r.claim_id,
-        generation: r.generation,
-        runtime_epoch: 0,
         turn_id: turn.turn_id,
         payload: %{"tool" => "edit"}
       })
@@ -602,7 +560,7 @@ defmodule SymmetryControl.Workrooms.Round2FixesTest do
     # Launch overlapping concurrent transactions on the same (task, room, run, approval) domain.
     tasks = [
       Task.async(fn ->
-        Admission.admit_next(ctx.room_a, instance_credential(ctx.inst_a))
+        admit_writer(ctx)
       end),
       Task.async(fn ->
         Driver.take_driver(ctx.task_a, user_credential(ctx.bob), %{
@@ -620,5 +578,12 @@ defmodule SymmetryControl.Workrooms.Round2FixesTest do
     # Every transaction completes cleanly (either :ok or domain conflict) with zero PG deadlocks!
     assert length(results) == 3
     Enum.each(results, fn res -> assert match?({:ok, _}, res) or match?({:error, _}, res) end)
+  end
+
+  defp admit_writer(ctx) do
+    Admission.admit_next(ctx.room_a, instance_credential(ctx.inst_a), %{
+      claim_id: Ecto.UUID.generate(),
+      local_worktree_id: @local_worktree_id
+    })
   end
 end

@@ -7,6 +7,8 @@ export interface HttpOperation {
   producer: string;
   credential: string;
   idempotency: string;
+  "x-transition"?: string;
+  "x-idempotency-key"?: string;
   body_cap_bytes: number;
   decompressed_body_cap_bytes?: number;
   protocol_version_required: boolean;
@@ -25,6 +27,8 @@ export interface ChannelOperation {
   join: { request: string | null; reply: string | null } | null;
   inbound_producers?: Record<string, string>;
   inbound_credentials?: Record<string, string>;
+  "x-transition"?: Record<string, string>;
+  "x-idempotency-key"?: Record<string, string>;
   inbound: Array<{ event: string; schema: string | null }>;
   inbound_replies?: Record<string, string>;
   outbound: Array<{ event: string; schema: string | null }>;
@@ -109,6 +113,8 @@ const operationFrom = (path: string, method: string, raw: unknown): HttpOperatio
   });
   const primaryResponse = declaredResponses.find((entry) => entry.status >= 200 && entry.status < 300) ?? null;
   const decompressedCap = numberExtension(raw["x-decompressed-body-cap-bytes"]);
+  const transition = stringExtension(raw["x-transition"]);
+  const idempotencyKey = stringExtension(raw["x-idempotency-key"]);
 
   return {
     method: method.toUpperCase(),
@@ -117,6 +123,8 @@ const operationFrom = (path: string, method: string, raw: unknown): HttpOperatio
     producer: stringExtension(raw["x-producer"]),
     credential: stringExtension(raw["x-credential"]),
     idempotency: stringExtension(raw["x-idempotency"]),
+    ...(transition ? { "x-transition": transition } : {}),
+    ...(idempotencyKey ? { "x-idempotency-key": idempotencyKey } : {}),
     body_cap_bytes: numberExtension(raw["x-body-cap-bytes"]),
     ...(decompressedCap > 0 ? { decompressed_body_cap_bytes: decompressedCap } : {}),
     protocol_version_required: headerRefs.has("required"),
@@ -218,6 +226,8 @@ const channelFrom = (topicKey: string, contract: unknown): ChannelOperation => {
   const inboundProducers = stringMap(get("inbound_producers"));
   const inboundCredentials = stringMap(get("inbound_credentials"));
   const inboundReplies = schemaMap(get("inbound_replies"));
+  const transitions = stringMap(get("x-transition"));
+  const idempotencyKeys = stringMap(get("x-idempotency-key"));
   return {
     topic: literal(contract, "topic"),
     producer: literal(contract, "producer"),
@@ -234,6 +244,8 @@ const channelFrom = (topicKey: string, contract: unknown): ChannelOperation => {
     ...(inboundProducers !== undefined ? { inbound_producers: inboundProducers } : {}),
     ...(inboundCredentials !== undefined ? { inbound_credentials: inboundCredentials } : {}),
     ...(inboundReplies !== undefined ? { inbound_replies: inboundReplies } : {}),
+    ...(transitions !== undefined ? { "x-transition": transitions } : {}),
+    ...(idempotencyKeys !== undefined ? { "x-idempotency-key": idempotencyKeys } : {}),
     inbound: eventList(get("inbound")),
     outbound: eventList(get("outbound")),
     replies: eventList(get("replies")),

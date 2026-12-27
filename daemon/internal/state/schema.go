@@ -26,15 +26,6 @@ CREATE TABLE IF NOT EXISTS enrollment (
   scope TEXT NOT NULL DEFAULT ''
 );
 
-CREATE TABLE IF NOT EXISTS outbox (
-  id TEXT PRIMARY KEY,
-  kind TEXT NOT NULL,
-  payload BLOB NOT NULL,
-  created_at TEXT NOT NULL,
-  attempts INTEGER NOT NULL DEFAULT 0,
-  acked_at TEXT
-);
-
 CREATE TABLE IF NOT EXISTS recovery_receipts (
   run_id TEXT NOT NULL,
   transition_id TEXT NOT NULL,
@@ -111,6 +102,9 @@ CREATE TABLE IF NOT EXISTS external_effect_journals (
 	if _, err := s.writeDB.ExecContext(ctx, baseTables); err != nil {
 		return fmt.Errorf("apply schema: %w", classify(err))
 	}
+	if err := s.applyOutboxSchema(ctx); err != nil {
+		return fmt.Errorf("apply outbox schema: %w", classify(err))
+	}
 
 	if err := s.ensureColumn(ctx, "external_effect_journals", "destination_json", "TEXT NOT NULL DEFAULT ''"); err != nil {
 		return err
@@ -164,6 +158,53 @@ WHERE (turn_id IS NULL OR turn_id = '') AND applied_in_turn_id IS NOT NULL AND a
 		return err
 	}
 	return s.migrateHarnessKindAlias(ctx)
+}
+
+func (s *Store) applyOutboxSchema(ctx context.Context) error {
+	const create = `
+CREATE TABLE IF NOT EXISTS outbox (
+  seq INTEGER PRIMARY KEY AUTOINCREMENT,
+  id TEXT NOT NULL UNIQUE,
+  kind TEXT NOT NULL,
+  payload BLOB NOT NULL,
+  created_at TEXT NOT NULL,
+  attempts INTEGER NOT NULL DEFAULT 0,
+  acked_at TEXT
+);`
+	tx, err := s.writeDB.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	if _, err := tx.ExecContext(ctx, create); err != nil {
+		return err
+	}
+	var hasSequence bool
+	if err := tx.QueryRowContext(ctx, `
+SELECT EXISTS (SELECT 1 FROM pragma_table_info('outbox') WHERE name = 'seq')`).Scan(&hasSequence); err != nil {
+		return err
+	}
+	if !hasSequence {
+		// Keep the old replay order for retained rows. Replace all rows and the
+		// schema in one transaction so a restart never sees a partial copy.
+		if _, err := tx.ExecContext(ctx, `ALTER TABLE outbox RENAME TO outbox_legacy`); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, create); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `
+INSERT INTO outbox (id, kind, payload, created_at, attempts, acked_at)
+SELECT id, kind, payload, created_at, attempts, acked_at FROM outbox_legacy ORDER BY created_at, id;
+DROP TABLE outbox_legacy;`); err != nil {
+			return err
+		}
+	}
+	if _, err := tx.ExecContext(ctx, `CREATE INDEX IF NOT EXISTS outbox_pending_seq ON outbox (seq) WHERE acked_at IS NULL`); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // migrateHarnessKindAlias rewrites the retired `claude` harness alias to the canonical

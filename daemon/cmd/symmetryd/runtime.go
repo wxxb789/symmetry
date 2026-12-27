@@ -337,6 +337,16 @@ func (r *daemonRuntime) journalOutbox(ctx context.Context, id, kind string, payl
 	return r.boundary.EnqueueOutbox(ctx, r.store, id, kind, payload)
 }
 
+// journalPreScrubbedOutbox persists one payload that already passed through the
+// mandatory egress boundary without re-scrubbing, so the journaled bytes stay
+// byte-for-byte identical to the body sent on the initial attempt and replay.
+func (r *daemonRuntime) journalPreScrubbedOutbox(ctx context.Context, id, kind string, payload []byte) error {
+	if r == nil || r.boundary == nil || r.store == nil {
+		return egress.ErrUnavailable
+	}
+	return r.store.EnqueuePreScrubbedOutbox(ctx, state.OutboxItem{ID: id, Kind: kind, Payload: payload})
+}
+
 // journalCanonicalOutboxPair scrubs each payload ONCE through the mandatory
 // boundary, atomically persists both exact scrubbed byte slices into SQLite in
 // one transaction, and returns those exact canonical byte slices so initial HTTP

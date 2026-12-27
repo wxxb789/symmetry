@@ -139,7 +139,7 @@ func TestR4ExplicitSeedNull(t *testing.T) {
 				t.Fatal(err)
 			}
 			if err := schema.Validate(doc); err == nil {
-				t.Fatalf("expected Draft 7 schema to reject %s", tc.field)
+				t.Fatalf("expected protocol schema to reject %s", tc.field)
 			}
 		})
 	}

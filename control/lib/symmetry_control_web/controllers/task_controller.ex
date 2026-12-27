@@ -2,6 +2,7 @@ defmodule SymmetryControlWeb.TaskController do
   use SymmetryControlWeb, :controller
 
   alias SymmetryControl.Gdd
+  alias SymmetryControl.Workrooms.Bind
   alias SymmetryControl.Workrooms.Driver
   alias SymmetryControl.Workrooms.Switches
   alias SymmetryControlWeb.Protocol
@@ -59,6 +60,23 @@ defmodule SymmetryControlWeb.TaskController do
           {:ok, receipt} -> Protocol.json(conn, :accepted, receipt)
           {:error, reason} -> WireErrors.error(conn, reason)
         end
+
+      {:error, code, message} ->
+        WireErrors.malformed(conn, code, message)
+    end
+  end
+
+  def bind(conn, %{"task_id" => task_id}) do
+    case Protocol.decode(conn) do
+      {:ok, body} ->
+        task_id
+        |> Bind.bind_task(conn.assigns.credential, %{
+          instance_id: body["instance_id"],
+          local_worktree_id: body["local_worktree_id"],
+          expected_driver_revision: body["expected_driver_revision"],
+          client_command_id: body["client_command_id"]
+        })
+        |> then(&WireErrors.respond(conn, &1))
 
       {:error, code, message} ->
         WireErrors.malformed(conn, code, message)

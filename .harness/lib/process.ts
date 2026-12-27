@@ -30,7 +30,7 @@ export class ProcessFailure extends Error {
   readonly result: ProcessResult;
   constructor(result: ProcessResult, label = "") {
     const cmd = [result.command, ...result.args].join(" ");
-    const out = tail(result.stderr.trim() || result.stdout.trim(), 4000);
+    const out = [tail(result.stdout.trim(), 4000), tail(result.stderr.trim(), 4000)].filter(Boolean).join("\n");
     super(`${label ? `${label}: ` : ""}${cmd} exited ${result.code}${result.signal ? ` (signal ${result.signal})` : ""}${out ? `\n${out}` : ""}`);
     this.name = "ProcessFailure";
     this.result = result;
@@ -192,7 +192,8 @@ export async function runProcess(command: string, args: readonly string[] = [], 
 
   try {
     stdioDir = mkdtempSync(path.join(tmpdir(), "symmetry-proc-"));
-    const [stdoutPath, stderrPath] = [path.join(stdioDir, "stdout.log"), path.join(stdioDir, "stderr.log")];
+    const stdoutPath = options.outputFile ?? path.join(stdioDir, "stdout.log");
+    const stderrPath = path.join(stdioDir, "stderr.log");
     const child = Bun.spawn(argv, {
       cwd, env, stdin: "ignore", stdout: Bun.file(stdoutPath), stderr: Bun.file(stderrPath),
       windowsHide: true, windowsVerbatimArguments: verbatim, detached: platform !== "win32",
@@ -219,7 +220,10 @@ export async function runProcess(command: string, args: readonly string[] = [], 
     const code = await Promise.race([child.exited, deadline.promise]);
     clearTimeout(timer);
     cleanupSignals();
-    const [stdout, stderr] = await Promise.all([readTailBounded(stdoutPath, maxOutputBytes), readTailBounded(stderrPath, maxOutputBytes)]);
+    const [stdout, stderr] = await Promise.all([
+      options.outputFile === undefined || code !== 0 ? readTailBounded(stdoutPath, maxOutputBytes) : "",
+      readTailBounded(stderrPath, maxOutputBytes),
+    ]);
     const result: ProcessResult = {
       command, args: [...args], code: timedOut ? null : code,
       signal: child.signalCode ?? (timedOut ? "SIGKILL" : null),

@@ -91,13 +91,13 @@ func TestR5ExplicitNullSeedCaseFold(t *testing.T) {
 				t.Fatal(err)
 			}
 			if err := schema.Validate(doc); err == nil {
-				t.Fatalf("expected Draft 7 schema to reject %s", tc.field)
+				t.Fatalf("expected protocol schema to reject %s", tc.field)
 			}
 		})
 	}
 
 	// Omitted optional lower-case seed fields MUST still be accepted by both
-	// DecodeBoundedArchiveIngestRequest and Draft 7 schema.
+	// DecodeBoundedArchiveIngestRequest and the protocol schema.
 	t.Run("omitted_optional_fields_accepted", func(t *testing.T) {
 		raw := makePayload("")
 		comp, err := compressPayload([]byte(raw))
@@ -116,7 +116,7 @@ func TestR5ExplicitNullSeedCaseFold(t *testing.T) {
 			t.Fatal(err)
 		}
 		if err := schema.Validate(doc); err != nil {
-			t.Fatalf("Draft 7 schema rejected valid omitted payload: %v", err)
+			t.Fatalf("protocol schema rejected valid omitted payload: %v", err)
 		}
 	})
 }

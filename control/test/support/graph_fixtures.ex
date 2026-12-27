@@ -7,6 +7,7 @@ defmodule SymmetryControl.GraphFixtures do
   alias SymmetryControl.Accounts.Credential
   alias SymmetryControl.Accounts.Token
   alias SymmetryControl.Gdd.Intents
+  alias SymmetryControl.Params
   alias SymmetryControl.Repo
   alias SymmetryControl.UUID
   alias SymmetryControl.Workrooms.Steering
@@ -101,7 +102,8 @@ defmodule SymmetryControl.GraphFixtures do
 
   def worktree(instance, attrs \\ %{}) do
     id = Map.get(attrs, :id, Ecto.UUID.generate())
-    local_worktree_id = Map.get(attrs, :local_worktree_id, "wt-local-#{id}")
+    default_local_id = :sha256 |> :crypto.hash(id) |> Base.encode16(case: :lower)
+    local_worktree_id = Map.get(attrs, :local_worktree_id, default_local_id)
 
     Repo.insert_all("worktrees", [
       %{
@@ -123,7 +125,7 @@ defmodule SymmetryControl.GraphFixtures do
     claim_id = Ecto.UUID.generate()
     request_id = Ecto.UUID.generate()
     run_token = Token.random("sym_run_", 32)
-    session_id = "session-" <> run_id
+    session_id = Map.get(attrs, :harness_session_id)
     cause_seq = Map.get(attrs, :cause_event_seq, System.unique_integer([:positive]))
     room_meta =
       Repo.one(
@@ -230,9 +232,7 @@ defmodule SymmetryControl.GraphFixtures do
       steer_mode: steer_mode,
       seed_room_seq: seed_room_seq,
       redaction_version: redaction_version,
-      runtime_epoch: 0,
-      claim_id: run.claim_id,
-      generation: 1
+      claim_id: run.claim_id
     }
 
     {:ok, receipt} = Steering.start_turn(run.run_id, run_credential(run), base_attrs)
@@ -265,18 +265,44 @@ defmodule SymmetryControl.GraphFixtures do
   end
 
   def claim(instance, worktree_id, run) do
-    {:ok, receipt} =
-      WriterLock.acquire!(worktree_id, instance_credential(instance), %{
-        run_id: run.run_id,
-        claim_id: run.claim_id,
-        generation: 1,
-        runtime_epoch: 0,
-        owner_session_id: run.harness_session_id,
-        launch_id: "launch-" <> run.run_id,
-        receipt_id: "rcpt-" <> run.run_id
-      })
+    Repo.transaction(fn ->
+      claim = WriterLock.lock_or_create!(instance.id, worktree_id)
 
-    receipt
+      cond do
+        claim.owner_run_id == run.run_id ->
+          %{acquired: true, replayed: true, run_id: run.run_id, claim_id: run.claim_id, lock_version: claim.lock_version}
+
+        not is_nil(claim.owner_run_id) or not is_nil(claim.active_switch_id) or
+            not is_nil(claim.fenced_until_stop_of_run_id) ->
+          Repo.rollback(:worktree_claimed)
+
+        true ->
+          :ok = WriterLock.bind_owner!(claim, run.run_id, WriterLock.fence(run.claim_id))
+          updated = WriterLock.fetch(instance.id, worktree_id)
+          %{acquired: true, replayed: false, run_id: run.run_id, claim_id: run.claim_id, lock_version: updated.lock_version}
+      end
+    end)
+    |> case do
+      {:ok, receipt} -> receipt
+      {:error, reason} -> raise "GraphFixtures.claim failed: #{inspect(reason)}"
+    end
+  end
+
+  def stop_proof(run, mechanism \\ "linux_process_group") do
+    %{
+      "run_id" => Params.get(run, :run_id),
+      "claim_id" => Params.get(run, :claim_id),
+      "os_mechanism" => mechanism,
+      "wait_stopped" => true
+    }
+  end
+
+  def release_attrs(run, local_worktree_id) do
+    %{
+      "schema_version" => "symmetry.v2.worktree_release",
+      "local_worktree_id" => local_worktree_id,
+      "stop_proof" => stop_proof(run)
+    }
   end
 
   def record_intent_receipt(intent_id, instance_id, state, receipt) do

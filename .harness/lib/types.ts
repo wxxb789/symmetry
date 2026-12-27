@@ -27,6 +27,8 @@ export interface RunOptions {
   env?: NodeJS.ProcessEnv;
   timeoutMs?: number;
   maxOutputBytes?: number;
+  /** Redirect stdout to an artifact; also capture its bounded tail when the process fails. */
+  outputFile?: string;
   platform?: NodeJS.Platform;
 }
 

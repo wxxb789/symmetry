@@ -185,6 +185,15 @@ model PortalTeammate {
 }
 
 @jsonSchema
+model PortalRegisteredWorktree {
+  worktree_id: Uuid;
+  local_worktree_id: Sha256Hex;
+  @maxLength(1024)
+  display_path?: (string | null);
+  reported_at?: (Timestamp | null);
+}
+
+@jsonSchema
 model PortalOwnedInstance {
   instance_id: Uuid;
   @maxLength(256)
@@ -193,6 +202,8 @@ model PortalOwnedInstance {
   os?: (string | null);
   @maxLength(64)
   arch?: (string | null);
+  @maxItems(50)
+  worktrees: PortalRegisteredWorktree[];
 }
 
 @jsonSchema
@@ -256,6 +267,9 @@ model PortalWorkroomOverviewView {
   host_instance_id?: (Uuid | null);
   @maxLength(256)
   host_hostname?: (string | null);
+  worktree_id?: (Uuid | null);
+  @maxLength(1024)
+  worktree_path?: (string | null);
   @minLength(1)
   @maxLength(32)
   default_agent_profile: string;

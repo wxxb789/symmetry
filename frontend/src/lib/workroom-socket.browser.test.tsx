@@ -234,10 +234,10 @@ function open(options: { taskId?: string | ((() => string | null | undefined) | 
 const findPullEvents = (from = 0): Message | undefined => server.commands.slice(from).find((message) => message[3] === "pull_events");
 
 describe("workroom socket adapter", () => {
-  it("joins with protocol 2.1.0 and watermarks, rejoins from roomSeq, and repairs a silent turn completion", async () => {
+  it("joins with protocol 2.2.0 and watermarks, rejoins from roomSeq, and repairs a silent turn completion", async () => {
     const { connection, states } = open();
     const first = await until(() => server.joins[0]);
-    expect(first[4]).toEqual({ protocol_version: "2.1.0", after_seq: 0, redaction_version: 0 });
+    expect(first[4]).toEqual({ protocol_version: "2.2.0", after_seq: 0, redaction_version: 0 });
     server.reply(first, "ok", snapshot(3));
     await until(() => states.at(-1) === "live");
     expect(connection.channel.roomSeq).toBe(3);
@@ -251,7 +251,7 @@ describe("workroom socket adapter", () => {
     server.current.drop();
     await until(() => states.at(-1) === "offline");
     const second = await until(() => server.joins[1]);
-    expect(second[4]).toEqual({ protocol_version: "2.1.0", after_seq: 4, redaction_version: 0 });
+    expect(second[4]).toEqual({ protocol_version: "2.2.0", after_seq: 4, redaction_version: 0 });
     server.reply(second, "ok", delta(5, [event(5)], { active_turns: [] }));
     await until(() => states.at(-1) === "live");
     expect(connection.channel.roomSeq).toBe(5);
@@ -260,7 +260,7 @@ describe("workroom socket adapter", () => {
     server.current.receive([second[0], second[1], second[2], "phx_close", {}]);
     await until(() => states.includes("offline"));
     const third = await until(() => server.joins[2]);
-    expect(third[4]).toEqual({ protocol_version: "2.1.0", after_seq: 5, redaction_version: 0 });
+    expect(third[4]).toEqual({ protocol_version: "2.2.0", after_seq: 5, redaction_version: 0 });
     server.reply(third, "ok", delta(5, []));
     await until(() => states.at(-1) === "live");
     await sleep(60);
@@ -347,7 +347,7 @@ describe("workroom socket adapter", () => {
     expect(calls[0]).toMatchObject({
       url: `/api/v2/tasks/${TASK}/driver`,
       method: "POST",
-      headers: { "x-symmetry-protocol-version": "2.1.0" },
+      headers: { "x-symmetry-protocol-version": "2.2.0" },
       body: {
         task_id: TASK,
         expected_driver_user_id: USER,
@@ -423,7 +423,7 @@ describe("workroom socket adapter", () => {
     expect(calls[2]).toMatchObject({
       url: `/api/v2/tasks/${TASK}/switch`,
       method: "POST",
-      headers: { "x-symmetry-protocol-version": "2.1.0" },
+      headers: { "x-symmetry-protocol-version": "2.2.0" },
       body: {
         task_id: TASK,
         from_run_id: RUN,
@@ -442,7 +442,7 @@ describe("workroom socket adapter", () => {
     expect(calls[3]).toMatchObject({
       url: `/api/v2/workrooms/${WORKROOM}/events/2/redact`,
       method: "POST",
-      headers: { "x-symmetry-protocol-version": "2.1.0" },
+      headers: { "x-symmetry-protocol-version": "2.2.0" },
       body: { seq: 2, reason: "pii", client_command_id: redactId },
     });
     resolvers[3]?.(jsonResponse({ event: null, redaction_version: 1, replayed: false }));

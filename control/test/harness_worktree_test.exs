@@ -1,8 +1,13 @@
 defmodule SymmetryControlWeb.HarnessWorktreeTest do
   use SymmetryControl.AuthCase, async: false
 
+  import SymmetryControl.GraphFixtures, only: [release_attrs: 2]
+
+  alias SymmetryControl.GraphFixtures
   alias SymmetryControl.Repo
   alias SymmetryControl.Settings
+  alias SymmetryControl.Workrooms.Admission
+  alias SymmetryControl.Worktrees.WriterLock
 
   @local_id String.duplicate("a", 64)
   @local_id_alt String.duplicate("b", 64)
@@ -287,34 +292,28 @@ defmodule SymmetryControlWeb.HarnessWorktreeTest do
     assert json_body(missing)["error"] == "worktree_not_registered"
   end
 
-  defp bind_run_worktree!(instance, run_id, worktree_id) do
-    req_id =
-      Repo.one!(from r in "runs", where: r.id == ^Ecto.UUID.dump!(run_id), select: r.execution_request_id)
+  defp admission_request(identity, worktree_id, access_mode) do
+    project_id = GraphFixtures.project()
 
-    workroom_id =
-      Repo.one!(from er in "execution_requests", where: er.id == ^req_id, select: er.workroom_id)
+    task_id =
+      GraphFixtures.task(project_id, identity.user, %{host_instance_id: identity.instance.id, worktree_id: worktree_id})
 
-    project_id =
-      Repo.one!(from w in "workrooms", where: w.id == ^workroom_id, select: w.project_id)
+    room = GraphFixtures.workroom(project_id, %{task_id: task_id})
 
-    task =
-      "tasks"
-      |> Repo.insert_all(
-        [
-          %{
-            project_id: project_id,
-            number: System.unique_integer([:positive]),
-            title: "Bound worktree task",
-            host_instance_id: Ecto.UUID.dump!(instance.id),
-            worktree_id: Ecto.UUID.dump!(worktree_id)
-          }
-        ],
-        returning: [:id]
-      )
-      |> elem(1)
-      |> hd()
+    request_id =
+      Admission.insert_request!(%{
+        workroom_id: room,
+        task_id: task_id,
+        kind: "chat_turn",
+        disposition: "wake",
+        access_mode: access_mode,
+        target_agent_profile: "codex",
+        cause_event_seq: 1,
+        epoch_id: 0
+      })
 
-    Repo.update_all(from(er in "execution_requests", where: er.id == ^req_id), set: [task_id: task.id])
+    {"/api/v2/workrooms/#{room}/admit",
+     %{"request_id" => request_id, "claim_id" => Ecto.UUID.generate(), "local_worktree_id" => @local_id}}
   end
 
   test "at most one writer owns a worktree and only the same owner may release it", %{conn: conn} do
@@ -322,188 +321,62 @@ defmodule SymmetryControlWeb.HarnessWorktreeTest do
     reg = register(conn, identity, @local_id, "dev:1/ino:1")
     assert reg.status == 201
     worktree_id = json_body(reg)["worktree_id"]
-    run = run(identity.instance)
-    bind_run_worktree!(identity.instance, run.run_id, worktree_id)
+    conn = send_bearer(conn, identity.token)
+    {path, attrs} = admission_request(identity, worktree_id, "writer")
+    {other_path, other_attrs} = admission_request(identity, worktree_id, "writer")
+    {readonly_path, readonly_attrs} = admission_request(identity, worktree_id, "readonly")
 
-    claim = %{
-      "schema_version" => "symmetry.v2.worktree_claim",
-      "local_worktree_id" => @local_id,
-      "owner_run_id" => run.run_id,
-      "owner_session_id" => "session-1",
-      "claim_id" => run.claim_id,
-      "generation" => 1,
-      "runtime_epoch" => 0,
-      "launch_id" => "launch-1",
-      "receipt_id" => "rcpt-1",
-      "access_mode" => "writer"
-    }
+    assert %{status: 200} = first = json_post(conn, path, attrs)
+    writer = json_body(first)
+    claim = WriterLock.fetch(identity.instance.id, worktree_id)
+    assert claim.owner_run_id == writer["run_id"]
 
-    first =
-      conn
-      |> send_bearer(identity.token)
-      |> json_post("/api/v2/instances/#{identity.instance.id}/worktree-claims", claim)
+    assert %{status: 200} = replay = json_post(conn, path, attrs)
+    assert json_body(replay)["run_id"] == writer["run_id"]
+    assert WriterLock.fetch(identity.instance.id, worktree_id) == claim
 
-    assert first.status == 200
-    assert json_body(first)["state"] == "writer"
+    assert %{status: 409} = taken = json_post(conn, other_path, other_attrs)
+    assert json_body(taken)["error"] == "worktree_claimed"
 
-    retained =
-      conn
-      |> send_bearer(identity.token)
-      |> json_post("/api/v2/instances/#{identity.instance.id}/worktree-claims", claim)
+    assert %{status: 200} = readonly = json_post(conn, readonly_path, readonly_attrs)
+    release_path = "/api/v2/instances/#{identity.instance.id}/worktree-claims/release"
+    release = release_attrs(writer, @local_id)
 
-    assert retained.status == 200
-    assert json_body(retained)["outcome"] == "retained"
+    assert %{status: 403} = foreign = json_post(conn, release_path, release_attrs(json_body(readonly), @local_id))
+    assert json_body(foreign)["error"] == "worktree_claim_not_owned"
+    assert WriterLock.fetch(identity.instance.id, worktree_id) == claim
 
-    other_run = run(identity.instance)
-    bind_run_worktree!(identity.instance, other_run.run_id, worktree_id)
-
-    taken =
-      conn
-      |> send_bearer(identity.token)
-      |> json_post(
-        "/api/v2/instances/#{identity.instance.id}/worktree-claims",
-        Map.merge(claim, %{
-          "owner_run_id" => other_run.run_id,
-          "claim_id" => other_run.claim_id,
-          "launch_id" => "launch-2"
-        })
-      )
-
-    assert taken.status == 409
-    assert json_body(taken)["error"] == "worktree_claim_conflict"
-
-    release = %{
-      "schema_version" => "symmetry.v2.worktree_release",
-      "local_worktree_id" => @local_id,
-      "owner_run_id" => run.run_id,
-      "owner_session_id" => "session-1",
-      "claim_id" => run.claim_id,
-      "generation" => 1,
-      "runtime_epoch" => 0,
-      "launch_id" => "launch-1",
-      "stop_proof" => %{
-        "wait_stopped" => true,
-        "os_mechanism" => "windows_job_object",
-        "launch_id" => "launch-1",
-        "receipt_id" => "rcpt-1"
-      }
-    }
-
-    foreign =
-      conn
-      |> send_bearer(identity.token)
-      |> json_post(
-        "/api/v2/instances/#{identity.instance.id}/worktree-claims/release",
-        Map.put(release, "owner_run_id", other_run.run_id)
-      )
-
-    assert foreign.status == 409
-
-    released =
-      conn
-      |> send_bearer(identity.token)
-      |> json_post("/api/v2/instances/#{identity.instance.id}/worktree-claims/release", release)
-
-    assert released.status == 200
+    assert %{status: 200} = released = json_post(conn, release_path, release)
     assert json_body(released)["state"] == "unclaimed"
 
-    turn_completion =
-      conn
-      |> send_bearer(identity.token)
-      |> json_post(
-        "/api/v2/instances/#{identity.instance.id}/worktree-claims/release",
-        update_in(release, ["stop_proof"], &Map.put(&1, "wait_stopped", false))
-      )
-
+    turn_completion = json_post(conn, release_path, put_in(release, ["stop_proof", "wait_stopped"], false))
     assert turn_completion.status == 400
     assert json_body(turn_completion)["context"]["class"] == "schema_invalid"
   end
 
-  test "a writer claim binds the exact session and refuses a readonly run", %{conn: conn} do
+  test "a readonly Admit never acquires occupancy and changed writer replay cannot replace the claim", %{conn: conn} do
     identity = identity()
     reg = register(conn, identity, @local_id, "dev:1/ino:1")
     assert reg.status == 201
     worktree_id = json_body(reg)["worktree_id"]
+    conn = send_bearer(conn, identity.token)
+    {readonly_path, readonly_attrs} = admission_request(identity, worktree_id, "readonly")
+    {path, attrs} = admission_request(identity, worktree_id, "writer")
 
-    run = run(identity.instance)
-    bind_run_worktree!(identity.instance, run.run_id, worktree_id)
+    assert %{status: 200} = readonly = json_post(conn, readonly_path, readonly_attrs)
+    assert json_body(readonly)["access_mode"] == "readonly"
+    assert WriterLock.fetch(identity.instance.id, worktree_id) == nil
 
-    claim = %{
-      "schema_version" => "symmetry.v2.worktree_claim",
-      "local_worktree_id" => @local_id,
-      "owner_run_id" => run.run_id,
-      "owner_session_id" => "session-1",
-      "claim_id" => run.claim_id,
-      "generation" => 1,
-      "runtime_epoch" => 0,
-      "launch_id" => "launch-1",
-      "receipt_id" => "rcpt-1",
-      "access_mode" => "writer"
-    }
+    assert %{status: 200} = admitted = json_post(conn, path, attrs)
+    run = json_body(admitted)
+    claim = WriterLock.fetch(identity.instance.id, worktree_id)
+    assert claim.owner_run_id == run["run_id"]
+    assert claim.owner_fence == %{"claim_id" => attrs["claim_id"]}
 
-    assert conn
-           |> send_bearer(identity.token)
-           |> json_post("/api/v2/instances/#{identity.instance.id}/worktree-claims", claim)
-           |> then(& &1.status) == 200
-
-    # Same authoritative run, different live session: never a silent overwrite.
-    wrong_session =
-      conn
-      |> send_bearer(identity.token)
-      |> json_post(
-        "/api/v2/instances/#{identity.instance.id}/worktree-claims",
-        Map.put(claim, "owner_session_id", "session-2")
-      )
-
-    assert wrong_session.status == 409
-    assert json_body(wrong_session)["error"] == "worktree_claim_conflict"
-
-    readonly_run = run(identity.instance, %{access_mode: "readonly"})
-
-    readonly =
-      conn
-      |> send_bearer(identity.token)
-      |> json_post(
-        "/api/v2/instances/#{identity.instance.id}/worktree-claims",
-        Map.merge(claim, %{"owner_run_id" => readonly_run.run_id, "claim_id" => readonly_run.claim_id})
-      )
-
-    assert readonly.status == 409
-    assert json_body(readonly)["error"] == "run_not_writer"
-
-    # The retained claim is still the original session.
-    release = %{
-      "schema_version" => "symmetry.v2.worktree_release",
-      "local_worktree_id" => @local_id,
-      "owner_run_id" => run.run_id,
-      "owner_session_id" => "session-2",
-      "claim_id" => run.claim_id,
-      "generation" => 1,
-      "runtime_epoch" => 0,
-      "launch_id" => "launch-1",
-      "stop_proof" => %{
-        "wait_stopped" => true,
-        "os_mechanism" => "windows_job_object",
-        "launch_id" => "launch-1",
-        "receipt_id" => "rcpt-1"
-      }
-    }
-
-    foreign_session =
-      conn
-      |> send_bearer(identity.token)
-      |> json_post("/api/v2/instances/#{identity.instance.id}/worktree-claims/release", release)
-
-    assert foreign_session.status == 409
-    assert json_body(foreign_session)["error"] == "worktree_claim_conflict"
-
-    assert conn
-           |> send_bearer(identity.token)
-           |> json_post(
-             "/api/v2/instances/#{identity.instance.id}/worktree-claims/release",
-             Map.put(release, "owner_session_id", "session-1")
-           )
-           |> then(& &1.status) == 200
+    changed = json_post(conn, path, Map.put(attrs, "local_worktree_id", @local_id_alt))
+    assert changed.status == 409
+    assert json_body(changed)["error"] == "idempotency_conflict"
+    assert WriterLock.fetch(identity.instance.id, worktree_id) == claim
   end
 
   test "bundle publication is immutable and rejects unacknowledged executable changes", %{conn: conn} do

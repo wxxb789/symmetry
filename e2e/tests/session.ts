@@ -1,4 +1,4 @@
-import type { Browser, BrowserContext, Page, WebSocket } from "playwright";
+import type { Browser, BrowserContext, Page } from "playwright";
 import { check, isRecord } from "../assert.ts";
 import type { Persona } from "../mock-control.ts";
 import type { E2eStack } from "../stack.ts";
@@ -12,15 +12,6 @@ export interface BrowserSession {
   readonly name: string;
   readonly context: BrowserContext;
   readonly page: Page;
-  /** Every WebSocket this page opened, so a journey can prove logout really drops the transport. */
-  readonly sockets: TrackedSocket[];
-}
-
-/** One page WebSocket with the activity/close evidence logout needs. */
-export interface TrackedSocket {
-  readonly socket: WebSocket;
-  lastFrameAt: number;
-  closedAt: number | null;
 }
 
 export interface LoginAttempt {
@@ -77,19 +68,8 @@ export async function openSession(stack: E2eStack, browser: Browser, name: strin
   });
   const page = await context.newPage();
   page.setDefaultTimeout(ACTION_TIMEOUT_MS);
-  const sockets: TrackedSocket[] = [];
-  page.on("websocket", (socket) => {
-    const tracked: TrackedSocket = { socket, lastFrameAt: 0, closedAt: null };
-    socket.on("framereceived", () => {
-      tracked.lastFrameAt = Date.now();
-    });
-    socket.on("close", () => {
-      tracked.closedAt = Date.now();
-    });
-    sockets.push(tracked);
-  });
   await context.tracing.start({ screenshots: true, snapshots: true, sources: true });
-  return { name, context, page, sockets };
+  return { name, context, page };
 }
 
 export async function attemptSignIn(stack: E2eStack, session: BrowserSession, persona: Persona): Promise<LoginAttempt> {

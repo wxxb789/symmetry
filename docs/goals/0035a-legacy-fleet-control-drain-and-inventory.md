@@ -1,7 +1,9 @@
 # Goal 0035a — Legacy-Fleet Compatibility Bridge I: Durable Selective Control Drain & Authoritative Affected-Fleet Inventory
 
-Status: ready
+Status: completed
 Sizing: cohesive
+
+Shipped in [PR #446](https://github.com/wxxb789/symmetry/pull/446). This is a historical bridge contract; the #444 receipt-format cutover it anticipated is superseded.
 
 ## Context & Purpose
 
@@ -62,9 +64,9 @@ The run is complete when all of the following are demonstrated on the exact fina
    - Inventory explicitly enumerates every Control-side residual blocker (`worktree_claims.owner_run_id`, `fenced_until_stop_of_run_id`, `active_switch_id`, active `runs`, and `tasks.pausing_until_stop_of_run_id`) and reports `control_drained == false` whenever any residual exists and `control_drained == true` only when all are zero.
    - Must-fail control: requesting a cutover inventory when no drain epoch is active fails closed with a catalogued error code; adding a 201st instance or a residual blocker immediately flips the inventory output so an earlier snapshot cannot pass as current.
 4. **Protocol contracts and cross-runtime parity pass.**
-   - `bun run .harness/check.ts --group contracts` reports `GATE: PASS` with zero drift across TypeSpec, OpenAPI 3.1, Draft 2020-12 JSON Schema, `protocol-manifest.json`, `errors.json`, Elixir `jsv`, Go `jsonschema/v6`, and Bun/TS `Ajv2020`.
+   - `bun run .harness/check.ts --group contracts` exits `0` with zero drift across TypeSpec, OpenAPI 3.1, Draft 2020-12 JSON Schema, `protocol-manifest.json`, `errors.json`, Elixir `jsv`, Go `jsonschema/v6`, and Bun/TS `Ajv2020`.
 5. **All repository quality gates and formal gate pass on the exact final commit.**
-   - `bun run .harness/check.ts --group hygiene`, `--group contracts`, `--group control`, `--group daemon`, `--group frontend`, `--group release`, and (when Docker is available) `--group containers` report `GATE: PASS`.
+   - `bun run .harness/check.ts --group hygiene`, `--group contracts`, `--group control`, `--group daemon`, `--group frontend`, `--group release`, and (when Docker is available) `--group containers` each exit `0`.
    - Remote CI (`ci.yml`, all 8 jobs) and remote `formal.yml` pass on the exact PR head SHA; every hand-written source file stays `<= 1,000` LOC.
 6. **Escalation and exact-commit report.**
    - Stop and report at once if PostgreSQL 18, Elixir, Go, Bun, or pnpm is unavailable, or if a clause conflicts with a fixed design invariant.

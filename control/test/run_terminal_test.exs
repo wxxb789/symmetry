@@ -73,10 +73,8 @@ defmodule SymmetryControlWeb.RunTerminalTest do
       |> send_bearer(run.run_token)
       |> json_put("/api/v2/runs/#{run.run_id}/terminal/terminal-superseded", %{
         "schema_version" => "symmetry.v2.terminal_transition",
-        "generation" => 1,
         "claim_id" => Ecto.UUID.generate(),
         "transition_id" => "terminal-superseded",
-        "runtime_epoch" => 0,
         "state" => "succeeded"
       })
 
@@ -186,7 +184,7 @@ defmodule SymmetryControlWeb.RunTerminalTest do
     assert json_body(combined_header)["error"] == "transition_identity_mismatch"
   end
 
-  test "replaced lease claim rejects instance-token terminal settlement and changed runtime_epoch rejects terminals", %{
+  test "replaced lease claim rejects instance-token terminal settlement", %{
     conn: conn
   } do
     {instance, instance_token} = instance(user())
@@ -209,113 +207,50 @@ defmodule SymmetryControlWeb.RunTerminalTest do
     assert stale_instance.status == 409
     assert json_body(stale_instance)["error"] == "ownership_lost"
 
-    # Instance-token new terminal settlement requires matching runtime_epoch.
-    run2 = run(instance)
+  end
 
-    Repo.update_all(
-      from(l in "leases", where: l.run_id == type(^run2.run_id, :binary_id)),
-      set: [runtime_epoch: 3]
-    )
+  test "terminal settlement requires the admitted claim and rejects the retired epoch field", %{conn: conn} do
+    {instance, instance_token} = instance(user())
+    run = run(instance)
+    transition = "terminal-claim-fence"
+    path = "/api/v2/runs/#{run.run_id}/terminal/#{transition}"
+    body = transition_body(run, transition, %{"state" => "succeeded"})
 
-    stale_terminal =
-      conn
-      |> send_bearer(instance_token)
-      |> json_put(
-        "/api/v2/runs/#{run2.run_id}/terminal/terminal-stale-epoch",
-        transition_body(run2, "terminal-stale-epoch", %{"state" => "succeeded", "runtime_epoch" => 2})
-      )
+    for token <- [instance_token, run.run_token] do
+      stale = conn |> send_bearer(token) |> json_put(path, Map.put(body, "claim_id", Ecto.UUID.generate()))
+      assert stale.status == 409
+      assert json_body(stale)["error"] == "ownership_lost"
 
-    assert stale_terminal.status == 409
-    assert json_body(stale_terminal)["error"] == "ownership_lost"
+      for invalid <- [Map.delete(body, "claim_id"), Map.put(body, "runtime_epoch", 0)] do
+        malformed = conn |> send_bearer(token) |> json_put(path, invalid)
+        assert malformed.status == 400
+        assert json_body(malformed)["error"] == "malformed_wire_json"
+      end
+    end
 
-    omitted_terminal =
-      conn
-      |> send_bearer(instance_token)
-      |> json_put(
-        "/api/v2/runs/#{run2.run_id}/terminal/terminal-no-epoch",
-        Map.delete(transition_body(run2, "terminal-no-epoch", %{"state" => "succeeded"}), "runtime_epoch")
-      )
+    accepted = conn |> send_bearer(run.run_token) |> json_put(path, body)
+    assert accepted.status == 200
+    assert json_body(accepted)["outcome"] == "accepted"
+  end
 
-    assert omitted_terminal.status == 400
-    assert json_body(omitted_terminal)["error"] == "malformed_wire_json"
+  test "terminal outcome exit code normalizes integral floats and rejects fractional values", %{conn: conn} do
+    {instance, instance_token} = instance(user())
+    run = run(instance)
+    transition = "terminal-numeric-outcome"
+    path = "/api/v2/runs/#{run.run_id}/terminal/#{transition}"
+    body = transition_body(run, transition, %{})
 
-    # Run-token terminal submission MUST reject omitted or fractional runtime_epoch, while
-    # exact integral JSON numbers (e.g., `3.0`) normalize and match the authoritative lease epoch.
-    omitted_run_terminal =
-      conn
-      |> send_bearer(run2.run_token)
-      |> json_put(
-        "/api/v2/runs/#{run2.run_id}/terminal/terminal-run-no-epoch",
-        Map.delete(transition_body(run2, "terminal-run-no-epoch", %{"state" => "succeeded"}), "runtime_epoch")
-      )
+    fractional = conn |> send_bearer(run.run_token) |> json_put(path, put_in(body, ["outcome", "exit_code"], 0.5))
+    assert fractional.status == 400
+    assert json_body(fractional)["error"] == "malformed_wire_json"
 
-    assert omitted_run_terminal.status == 400
-    assert json_body(omitted_run_terminal)["error"] == "malformed_wire_json"
+    integral = conn |> send_bearer(run.run_token) |> json_put(path, put_in(body, ["outcome", "exit_code"], 0.0))
+    assert integral.status == 200
+    assert json_body(integral)["outcome"] == "accepted"
 
-    fractional_epoch_body =
-      ~s({"schema_version":"symmetry.v2.terminal_transition","generation":1,"claim_id":"#{run2.claim_id}","transition_id":"terminal-frac-epoch","state":"succeeded","runtime_epoch":3.5})
-
-    fractional_run_terminal =
-      conn
-      |> send_bearer(run2.run_token)
-      |> put_req_header("content-type", "application/json")
-      |> put_req_header("accept", "application/json")
-      |> Phoenix.ConnTest.dispatch(
-        SymmetryControlWeb.Endpoint,
-        :put,
-        "/api/v2/runs/#{run2.run_id}/terminal/terminal-frac-epoch",
-        fractional_epoch_body
-      )
-
-    assert fractional_run_terminal.status == 400
-    assert json_body(fractional_run_terminal)["error"] == "malformed_wire_json"
-
-    # Stale epoch on run-token terminal is rejected even when run_token matches the lease.
-    stale_run_terminal =
-      conn
-      |> send_bearer(run2.run_token)
-      |> json_put(
-        "/api/v2/runs/#{run2.run_id}/terminal/terminal-run-stale-epoch",
-        transition_body(run2, "terminal-run-stale-epoch", %{"state" => "succeeded", "runtime_epoch" => 2})
-      )
-
-    assert stale_run_terminal.status == 409
-    assert json_body(stale_run_terminal)["error"] == "ownership_lost"
-
-    # Integral float encoding (`3.0` matching lease runtime_epoch 3) is accepted and replays
-    # identically against canonical integer spelling (`3`).
-    integral_float_body =
-      ~s({"schema_version":"symmetry.v2.terminal_transition","generation":1.0,"claim_id":"#{run2.claim_id}","transition_id":"terminal-integral-float","state":"succeeded","runtime_epoch":3.0})
-
-    integral_float_resp =
-      conn
-      |> send_bearer(run2.run_token)
-      |> put_req_header("content-type", "application/json")
-      |> put_req_header("accept", "application/json")
-      |> Phoenix.ConnTest.dispatch(
-        SymmetryControlWeb.Endpoint,
-        :put,
-        "/api/v2/runs/#{run2.run_id}/terminal/terminal-integral-float",
-        integral_float_body
-      )
-
-    assert integral_float_resp.status == 200
-    assert json_body(integral_float_resp)["outcome"] == "accepted"
-
-    integral_replay_resp =
-      conn
-      |> send_bearer(instance_token)
-      |> json_put("/api/v2/runs/#{run2.run_id}/terminal/terminal-integral-float", %{
-        "schema_version" => "symmetry.v2.terminal_transition",
-        "generation" => 1,
-        "claim_id" => run2.claim_id,
-        "transition_id" => "terminal-integral-float",
-        "state" => "succeeded",
-        "runtime_epoch" => 3
-      })
-
-    assert integral_replay_resp.status == 200
-    assert json_body(integral_replay_resp)["outcome"] == "replayed"
+    replay = conn |> send_bearer(instance_token) |> json_put(path, body)
+    assert replay.status == 200
+    assert json_body(replay)["outcome"] == "replayed"
   end
 
   test "stop-proof and external-effect receipt endpoints enforce ownership, admission, fences, and idempotency", %{
@@ -379,14 +314,7 @@ defmodule SymmetryControlWeb.RunTerminalTest do
 
     switch_id = Ecto.UUID.generate()
 
-    owner_fence = %{
-      "claim_id" => live_run.claim_id,
-      "generation" => 1,
-      "runtime_epoch" => 0,
-      "owner_session_id" => "session-" <> live_run.run_id,
-      "launch_id" => "launch-" <> live_run.run_id,
-      "receipt_id" => "rcpt-" <> live_run.run_id
-    }
+    owner_fence = %{"claim_id" => live_run.claim_id}
 
     Repo.insert_all("worktree_claims", [
       %{
@@ -414,18 +342,7 @@ defmodule SymmetryControlWeb.RunTerminalTest do
     stop_body = %{
       "schema_version" => "symmetry.v2.switch_receipt",
       "switch_id" => switch_id,
-      "worktree_id" => Ecto.UUID.load!(worktree_id),
-      "from_run_id" => live_run.run_id,
-      "stop_proof" => %{
-        "wait_stopped" => true,
-        "os_mechanism" => "windows_job_object",
-        "claim_id" => owner_fence["claim_id"],
-        "generation" => owner_fence["generation"],
-        "runtime_epoch" => owner_fence["runtime_epoch"],
-        "owner_session_id" => "session-" <> live_run.run_id,
-        "launch_id" => "launch-" <> live_run.run_id,
-        "receipt_id" => "rcpt-" <> live_run.run_id
-      },
+      "stop_proof" => SymmetryControl.GraphFixtures.stop_proof(live_run, "windows_job_object"),
       "fidelity" => %{"converted" => true, "installed" => true, "loaded" => true, "losses" => []}
     }
 
@@ -450,7 +367,7 @@ defmodule SymmetryControlWeb.RunTerminalTest do
 
     # Simulate a replacement claim taking ownership of the worktree after stop proof was recorded.
     replacement_switch_id = Ecto.UUID.generate()
-    replacement_fence = %{"claim_id" => replacement_run.claim_id, "generation" => 1, "runtime_epoch" => 0}
+    replacement_fence = %{"claim_id" => replacement_run.claim_id}
 
     Repo.update_all(
       from(c in "worktree_claims",
@@ -518,7 +435,7 @@ defmodule SymmetryControlWeb.RunTerminalTest do
     assert json_body(stale_stop)["error"] == "ownership_lost"
 
     # Active switch_id MUST still reject a pending handoff when from_fence is NULL,
-    # when runtime_epoch differs, or when owner_run_id belongs to a different live run even
+    # when the claim identity differs, or when owner_run_id belongs to a different live run even
     # if fenced_until_stop_of_run_id still names from_run_id.
     missing_fence_switch = Ecto.UUID.generate()
 
@@ -555,10 +472,10 @@ defmodule SymmetryControlWeb.RunTerminalTest do
       )
 
     assert missing_fence_resp.status == 409
-    assert json_body(missing_fence_resp)["error"] == "ownership_lost"
+    assert json_body(missing_fence_resp)["error"] == "stop_proof_mismatch"
 
-    # Mismatched runtime_epoch on an active switch is rejected.
-    wrong_epoch_switch = Ecto.UUID.generate()
+    # Mismatched owner claim on an active switch is rejected.
+    wrong_claim_switch = Ecto.UUID.generate()
 
     Repo.update_all(
       from(c in "worktree_claims",
@@ -566,8 +483,8 @@ defmodule SymmetryControlWeb.RunTerminalTest do
       ),
       set: [
         owner_run_id: Ecto.UUID.dump!(live_run.run_id),
-        owner_fence: Map.put(owner_fence, "runtime_epoch", 2),
-        active_switch_id: Ecto.UUID.dump!(wrong_epoch_switch),
+        owner_fence: %{"claim_id" => Ecto.UUID.generate()},
+        active_switch_id: Ecto.UUID.dump!(wrong_claim_switch),
         fenced_until_stop_of_run_id: Ecto.UUID.dump!(live_run.run_id),
         lock_version: 5
       ]
@@ -577,23 +494,23 @@ defmodule SymmetryControlWeb.RunTerminalTest do
       %{
         task_id: task_id,
         worktree_id: worktree_id,
-        switch_id: Ecto.UUID.dump!(wrong_epoch_switch),
+        switch_id: Ecto.UUID.dump!(wrong_claim_switch),
         from_run_id: Ecto.UUID.dump!(live_run.run_id),
         from_fence: owner_fence,
         state: "pending"
       }
     ])
 
-    wrong_epoch_stop =
+    wrong_claim_stop =
       conn
       |> send_bearer(instance_token)
       |> json_put(
-        "/api/v2/receipts/stop-proof/#{wrong_epoch_switch}",
-        Map.put(stop_body, "switch_id", wrong_epoch_switch)
+        "/api/v2/receipts/stop-proof/#{wrong_claim_switch}",
+        Map.put(stop_body, "switch_id", wrong_claim_switch)
       )
 
-    assert wrong_epoch_stop.status == 409
-    assert json_body(wrong_epoch_stop)["error"] == "ownership_lost"
+    assert wrong_claim_stop.status == 409
+    assert json_body(wrong_claim_stop)["error"] == "ownership_lost"
 
     wrong_owner_switch = Ecto.UUID.generate()
 
@@ -886,11 +803,9 @@ defmodule SymmetryControlWeb.RunTerminalTest do
       Map.merge(
         %{
           "schema_version" => "symmetry.v2.terminal_transition",
-          "generation" => 1,
           "claim_id" => run.claim_id,
           "transition_id" => transition_id,
           "state" => "succeeded",
-          "runtime_epoch" => 0,
           "outcome" => %{"summary" => "done", "exit_code" => 0}
         },
         overrides

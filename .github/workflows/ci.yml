@@ -57,6 +57,17 @@ jobs:
           key: control-${{ runner.os }}-${{ hashFiles('control/mix.lock') }}
 
       - run: bun run .harness/check.ts --group control
+        env:
+          SYMMETRY_CONTROL_TEST_LOG: ${{ runner.temp }}/control-mix-test.log
+
+      - name: Upload ExUnit stdout
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: control-exunit-stdout
+          path: ${{ runner.temp }}/control-mix-test.log
+          if-no-files-found: ignore
+          retention-days: 7
 
   daemon:
     name: daemon (Go)
@@ -137,7 +148,7 @@ jobs:
           retention-days: 7
 
   contracts:
-    name: contracts (Draft 7 parity)
+    name: contracts (Draft 2020-12 parity)
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -200,6 +211,30 @@ jobs:
       - run: pnpm install --frozen-lockfile
 
       - run: bun run .harness/check.ts --group frontend
+
+  storybook:
+    name: storybook accessibility
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          version: "12.29.0"
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "26"
+          cache: pnpm
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: "1.4.5"
+
+      - run: pnpm install --frozen-lockfile
+
+      - run: bun run .harness/check.ts --group storybook
 
   hygiene:
     name: repository hygiene
