@@ -480,7 +480,7 @@ describe("Goal 0032 Workroom browser projection", () => {
     expect(calls[0]).toMatchObject({
       url: `/api/v2/tasks/${TASK}/pause-takeover`,
       method: "POST",
-      headers: { "x-symmetry-protocol-version": "2.1.0" },
+      headers: { "x-symmetry-protocol-version": "2.2.0" },
       body: { task_id: TASK, expected_driver_revision: 4, expected_mode_generation: 2 },
     });
     const pauseCommand = source.view.commands().findLast((command) => command.kind === "pause_takeover");
@@ -508,7 +508,7 @@ describe("Goal 0032 Workroom browser projection", () => {
     expect(calls[1]).toMatchObject({
       url: `/api/v2/tasks/${TASK}/driver`,
       method: "POST",
-      headers: { "x-symmetry-protocol-version": "2.1.0" },
+      headers: { "x-symmetry-protocol-version": "2.2.0" },
       body: { task_id: TASK, expected_driver_user_id: OTHER_USER, expected_driver_revision: 4 },
     });
     await until(() => takeButton.textContent.trim() === "Requesting takeover…");
@@ -566,7 +566,7 @@ describe("Goal 0032 Workroom browser projection", () => {
     expect(calls[2]).toMatchObject({
       url: `/api/v2/tasks/${TASK}/switch`,
       method: "POST",
-      headers: { "x-symmetry-protocol-version": "2.1.0" },
+      headers: { "x-symmetry-protocol-version": "2.2.0" },
       body: { task_id: TASK, from_run_id: FIXTURE_WRITER_RUN, expected_driver_revision: 5 },
     });
     await until(() => drainButton.textContent.trim() === "Draining…");
@@ -584,7 +584,7 @@ describe("Goal 0032 Workroom browser projection", () => {
     expect(calls[3]).toMatchObject({
       url: `/api/v2/workrooms/${WORKROOM_ID}/events/1/redact`,
       method: "POST",
-      headers: { "x-symmetry-protocol-version": "2.1.0" },
+      headers: { "x-symmetry-protocol-version": "2.2.0" },
       body: { seq: 1 },
     });
     await until(() => redactButton.textContent.trim() === "Redacting…");
@@ -618,7 +618,7 @@ describe("Goal 0032 Workroom browser projection", () => {
     await until(() => connection.channel.phase === "live" && connection.channel.redactionVersion === 1);
     await settle();
     expect(document.body.textContent).not.toContain("Redact me please");
-    expect(calls.every((call) => call.headers["x-symmetry-protocol-version"] === "2.1.0")).toBe(true);
+    expect(calls.every((call) => call.headers["x-symmetry-protocol-version"] === "2.2.0")).toBe(true);
     connection.dispose();
     socket.disconnect();
     expect(source.workroomId).toBe(WORKROOM_ID);
