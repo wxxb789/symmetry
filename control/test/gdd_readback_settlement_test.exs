@@ -51,9 +51,7 @@ defmodule SymmetryControl.Gdd.ReadbackSettlementTest do
       {:ok, intent, :created} = Gdd.create_intent(base(ctx, stage), instance_cred(ctx))
 
       {:ok, _admitted, :admitted} =
-        Gdd.admit_intent(intent.id, ctx.instance.id, run.run_id,
-          fence: %{claim_id: run.claim_id, generation: run.generation, runtime_epoch: 0}
-        )
+        Gdd.admit_intent(intent.id, ctx.instance.id, run.run_id, fence: %{claim_id: run.claim_id})
 
       # A conservative receipt parks the intent in a readback state that is ALSO final.
       assert {:ok, {:accepted, _payload}} =
@@ -71,11 +69,9 @@ defmodule SymmetryControl.Gdd.ReadbackSettlementTest do
                  "readback-#{stage}",
                  %{
                    "schema_version" => "symmetry.v2.terminal_transition",
-                   "generation" => 1,
                    "claim_id" => run.claim_id,
                    "transition_id" => "readback-#{stage}",
                    "state" => terminal_state,
-                   "runtime_epoch" => 0,
                    "outcome" => %{"exit_code" => if(terminal_state == "succeeded", do: 0, else: 1)}
                  },
                  instance_cred(ctx)

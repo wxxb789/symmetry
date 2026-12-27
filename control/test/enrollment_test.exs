@@ -162,7 +162,7 @@ defmodule SymmetryControlWeb.EnrollmentTest do
     {_recall, raw_recall} = recall_token(user, instance_record)
     live_run = run(instance_record)
     {:ok, prior_run_credential} = SymmetryControl.Accounts.authenticate_run(live_run.run_id, live_run.run_token)
-    progress = %{claim_id: live_run.claim_id, generation: 1, runtime_epoch: 0, observed_room_seq: 1}
+    progress = %{claim_id: live_run.claim_id, observed_room_seq: 1}
     assert {:ok, _receipt} = Runs.record_progress(live_run.run_id, progress, prior_run_credential)
 
     assert mcp(conn, raw_recall).status == 200
@@ -218,11 +218,9 @@ defmodule SymmetryControlWeb.EnrollmentTest do
       |> send_bearer(new_instance_token)
       |> json_put("/api/v2/runs/#{forfeited_run.run_id}/terminal/terminal-reopened-grace", %{
         "schema_version" => "symmetry.v2.terminal_transition",
-        "generation" => 1,
         "claim_id" => forfeited_run.claim_id,
         "transition_id" => "terminal-reopened-grace",
-        "state" => "succeeded",
-        "runtime_epoch" => 0
+        "state" => "succeeded"
       })
 
     assert late_forfeited.status == 409
@@ -236,11 +234,9 @@ defmodule SymmetryControlWeb.EnrollmentTest do
       |> send_bearer(new_instance_token)
       |> json_put("/api/v2/runs/#{long_expired_run.run_id}/terminal/terminal-reopened-grace", %{
         "schema_version" => "symmetry.v2.terminal_transition",
-        "generation" => 1,
         "claim_id" => long_expired_run.claim_id,
         "transition_id" => "terminal-reopened-grace",
-        "state" => "succeeded",
-        "runtime_epoch" => 0
+        "state" => "succeeded"
       })
 
     assert late.status == 409

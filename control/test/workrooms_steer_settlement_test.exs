@@ -20,9 +20,11 @@ defmodule SymmetryControl.Workrooms.SteerSettlementTest do
   alias SymmetryControl.Workrooms.Command
   alias SymmetryControl.Workrooms.Messages
   alias SymmetryControl.Workrooms.Steering
+  alias SymmetryControl.Worktrees.WriterLock
 
   @max_reconcile_attempts 2
   @targets ~w(codex claude_code pi)
+  @local_worktree_id String.duplicate("a", 64)
 
   setup do
     user = user()
@@ -40,7 +42,9 @@ defmodule SymmetryControl.Workrooms.SteerSettlementTest do
   end
 
   test "a post yields exactly one steer or runnable wake per target", ctx do
-    run = run(ctx.instance, ctx.user, ctx.room, %{target_agent_profile: "codex"})
+    ctx = bound_room(ctx)
+    run = run(ctx.instance, ctx.user, ctx.room, %{task_id: ctx.task_id, target_agent_profile: "codex"})
+    claim(ctx.instance, ctx.worktree_id, run)
     turn = start_turn(run)
 
     assert {:ok, receipt} =
@@ -75,8 +79,9 @@ defmodule SymmetryControl.Workrooms.SteerSettlementTest do
     assert pending.kind == "steer"
     assert pending.covered_room_seq == receipt.seq
 
-    # The steer tracker is not runnable; only the wake targets are admitted, one run each.
-    assert {:ok, admitted} = Admission.admit_next(ctx.room, instance_credential(ctx.instance), %{})
+    # Once the current writer stops, Admit can select a wake but not the steer tracker.
+    release_writer!(ctx, run)
+    assert {:ok, admitted} = admit(ctx)
     assert admitted["target_agent_profile"] in ["claude_code", "pi"]
     assert admitted["target_agent_profile"] != "codex"
     assert admitted["seed_room_seq"] == receipt.seq
@@ -110,7 +115,9 @@ defmodule SymmetryControl.Workrooms.SteerSettlementTest do
   end
 
   test "proven non-application converts the tracker to exactly one runnable wake", ctx do
-    run = run(ctx.instance, ctx.user, ctx.room, %{target_agent_profile: "codex"})
+    ctx = bound_room(ctx)
+    run = run(ctx.instance, ctx.user, ctx.room, %{task_id: ctx.task_id, target_agent_profile: "codex"})
+    claim(ctx.instance, ctx.worktree_id, run)
     _turn = start_turn(run)
 
     assert {:ok, message} =
@@ -134,12 +141,12 @@ defmodule SymmetryControl.Workrooms.SteerSettlementTest do
     assert replay.replayed
     assert length(requests(ctx.room, message.seq)) == 1
 
-    assert {:ok, admitted} = Admission.admit_next(ctx.room, instance_credential(ctx.instance), %{})
+    release_writer!(ctx, run)
+    assert {:ok, admitted} = admit(ctx)
     assert admitted["execution_request_id"] == tracker.id
     assert admitted["target_agent_profile"] == "codex"
 
-    assert {:error, :no_runnable_request} =
-             Admission.admit_next(ctx.room, instance_credential(ctx.instance), %{})
+    assert {:error, :no_runnable_request} = admit(ctx)
   end
 
   test "unknown holds the tracker and is never reissued as a wake", ctx do
@@ -160,9 +167,8 @@ defmodule SymmetryControl.Workrooms.SteerSettlementTest do
     assert tracker.state == "pending"
     assert command_row(command.id).state == "unknown"
 
-    # Unknown browsers neither admit nor convert; they stay held until a real receipt lands.
-    assert {:error, :no_runnable_request} =
-             Admission.admit_next(ctx.room, instance_credential(ctx.instance), %{})
+    # The tracker stays held until a real receipt lands.
+    assert {:error, :no_runnable_request} = admit(ctx)
 
     assert {:error, :held_steer_unknown} = resolve(run, command.id, "not_applied_proven")
 
@@ -262,11 +268,13 @@ defmodule SymmetryControl.Workrooms.SteerSettlementTest do
   end
 
   test "the turn seed advances the watermark to the admitted cut and later turns hold it", ctx do
+    ctx = bound_room(ctx)
+
     assert {:ok, posted} =
              Messages.post_message(ctx.room, ctx.credential, %{body: "@claude_code seeded", client_msg_id: "seed-cut"})
 
     [request] = requests(ctx.room, posted.seq)
-    admitted = admit!(ctx.room, ctx.instance, request.id)
+    assert {:ok, admitted} = admit(ctx, request.id)
 
     admitted_run = admitted_run(admitted, ctx)
 
@@ -303,9 +311,7 @@ defmodule SymmetryControl.Workrooms.SteerSettlementTest do
                run_id: run.run_id,
                command_id: command.id,
                command_seq: command.command_seq,
-               claim_id: run.claim_id,
-               generation: run.generation,
-               runtime_epoch: run.runtime_epoch
+               claim_id: run.claim_id
              })
 
     assert delivered_id == command.id
@@ -771,11 +777,29 @@ defmodule SymmetryControl.Workrooms.SteerSettlementTest do
   # Production calls
   # ---------------------------------------------------------------------------
 
-  defp admit!(room, instance, request_id) do
-    assert {:ok, admitted} =
-             Admission.admit_next(room, instance_credential(instance), %{request_id: request_id})
+  defp bound_room(ctx) do
+    worktree_id = worktree(ctx.instance, %{local_worktree_id: @local_worktree_id})
+    task_id = task(ctx.project, ctx.user, %{host_instance_id: ctx.instance.id, worktree_id: worktree_id})
+    room = workroom(ctx.project, %{task_id: task_id, max_agent_hops: 3})
 
-    admitted
+    Map.merge(ctx, %{room: room, task_id: task_id, worktree_id: worktree_id})
+  end
+
+  defp admit(ctx, request_id \\ nil) do
+    Admission.admit_next(ctx.room, instance_credential(ctx.instance), %{
+      claim_id: Ecto.UUID.generate(),
+      local_worktree_id: @local_worktree_id,
+      request_id: request_id
+    })
+  end
+
+  defp release_writer!(ctx, run) do
+    assert {:ok, %{released: true}} =
+             WriterLock.release!(
+               ctx.worktree_id,
+               instance_credential(ctx.instance),
+               release_attrs(run, @local_worktree_id)
+             )
   end
 
   defp admitted_run(admitted, ctx) do
@@ -783,8 +807,6 @@ defmodule SymmetryControl.Workrooms.SteerSettlementTest do
       run_id: admitted["run_id"],
       run_token: admitted["run_token"],
       claim_id: admitted["claim_id"],
-      generation: admitted["generation"],
-      runtime_epoch: admitted["runtime_epoch"],
       instance: ctx.instance,
       user: ctx.user,
       workroom_id: ctx.room
@@ -794,8 +816,6 @@ defmodule SymmetryControl.Workrooms.SteerSettlementTest do
   defp publish(run, turn, body) do
     Messages.publish_reply(run.workroom_id, run.run_id, run_credential(run), %{
       claim_id: run.claim_id,
-      generation: run.generation,
-      runtime_epoch: run.runtime_epoch,
       turn_id: turn.turn_id,
       body: body
     })
@@ -804,8 +824,6 @@ defmodule SymmetryControl.Workrooms.SteerSettlementTest do
   defp hold(run, turn, body) do
     Messages.hold_stale_reply(run.workroom_id, run.run_id, run_credential(run), %{
       claim_id: run.claim_id,
-      generation: run.generation,
-      runtime_epoch: run.runtime_epoch,
       turn_id: turn.turn_id,
       body: body
     })
@@ -814,8 +832,6 @@ defmodule SymmetryControl.Workrooms.SteerSettlementTest do
   defp ack(run, command_id, turn) do
     Steering.ack_applied(run.run_id, command_id, run_credential(run), %{
       claim_id: run.claim_id,
-      generation: run.generation,
-      runtime_epoch: run.runtime_epoch,
       turn_id: turn.turn_id,
       covered_room_seq: covered_seq(run.run_id, command_id)
     })
@@ -824,8 +840,6 @@ defmodule SymmetryControl.Workrooms.SteerSettlementTest do
   defp resolve(run, command_id, status) do
     Steering.resolve_unapplied(run.run_id, command_id, run_credential(run), %{
       claim_id: run.claim_id,
-      generation: run.generation,
-      runtime_epoch: run.runtime_epoch,
       status: status
     })
   end

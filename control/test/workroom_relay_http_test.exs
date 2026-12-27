@@ -107,18 +107,8 @@ defmodule SymmetryControlWeb.WorkroomRelayHttpTest do
   test "switch initiation, durable stop proof, and completion traverse the wire contracts", ctx do
     run = run(ctx.instance, ctx.alice, ctx.room, %{target_agent_profile: "codex", task_id: ctx.task})
 
-    SymmetryControl.Worktrees.WriterLock.acquire!(
-      ctx.worktree,
-      SymmetryControl.GraphFixtures.instance_credential(ctx.instance),
-      %{
-        run_id: run.run_id,
-        claim_id: run.claim_id,
-        generation: 1,
-        runtime_epoch: 0,
-        owner_session_id: "session-" <> run.run_id,
-        launch_id: "launch-" <> run.run_id
-      }
-    )
+    claim(ctx.instance, ctx.worktree, run)
+    stop_proof = stop_proof(run, "windows_job_object")
 
     initiate =
       build_conn()
@@ -137,18 +127,7 @@ defmodule SymmetryControlWeb.WorkroomRelayHttpTest do
     proof = %{
       "schema_version" => "symmetry.v2.switch_receipt",
       "switch_id" => switch_id,
-      "worktree_id" => ctx.worktree,
-      "from_run_id" => run.run_id,
-      "stop_proof" => %{
-        "wait_stopped" => true,
-        "os_mechanism" => "windows_job_object",
-        "claim_id" => run.claim_id,
-        "generation" => 1,
-        "runtime_epoch" => 0,
-        "owner_session_id" => "session-" <> run.run_id,
-        "launch_id" => "launch-" <> run.run_id,
-        "receipt_id" => "rcpt-" <> run.run_id
-      },
+      "stop_proof" => stop_proof,
       "fidelity" => %{"converted" => true, "installed" => false, "loaded" => false, "losses" => []}
     }
 
@@ -163,19 +142,8 @@ defmodule SymmetryControlWeb.WorkroomRelayHttpTest do
     completion = %{
       "schema_version" => "symmetry.v2.switch_completion",
       "switch_id" => switch_id,
-      "worktree_id" => ctx.worktree,
-      "from_run_id" => run.run_id,
       "outcome" => "completed",
-      "stop_proof" => %{
-        "wait_stopped" => true,
-        "os_mechanism" => "windows_job_object",
-        "claim_id" => run.claim_id,
-        "generation" => 1,
-        "runtime_epoch" => 0,
-        "owner_session_id" => "session-" <> run.run_id,
-        "launch_id" => "launch-" <> run.run_id,
-        "receipt_id" => "rcpt-" <> run.run_id
-      },
+      "stop_proof" => stop_proof,
       "fidelity" => %{
         "converted" => true,
         "installed" => true,
@@ -215,6 +183,7 @@ defmodule SymmetryControlWeb.WorkroomRelayHttpTest do
 
   test "paused takeover increments mode generation and appends abort commands", ctx do
     run = run(ctx.instance, ctx.alice, ctx.room, %{target_agent_profile: "codex", task_id: ctx.task})
+    claim(ctx.instance, ctx.worktree, run)
 
     conn =
       build_conn()
@@ -270,13 +239,9 @@ defmodule SymmetryControlWeb.WorkroomRelayHttpTest do
       |> send_bearer(ctx.instance_token)
       |> json_put("/api/v2/tasks/#{ctx.task}/diff", %{
         "claim_id" => writer.claim_id,
-        "generation" => writer.generation,
-        "runtime_epoch" => 0,
         "run_id" => writer.run_id,
         "worktree_id" => ctx.worktree,
         "local_worktree_id" => local_wt,
-        "launch_id" => "launch-" <> writer.run_id,
-        "receipt_id" => "rcpt-" <> writer.run_id,
         "branch" => "feat/http-diff",
         "head" => head,
         "dirty" => true,
@@ -289,19 +254,15 @@ defmodule SymmetryControlWeb.WorkroomRelayHttpTest do
     assert json_body(diff_conn)["diff"]["head"] == head
     assert json_body(diff_conn)["diff"]["diff_stat"] =~ "README.md"
 
-    # F1: Stale-epoch daemon holding same instance token is rejected on PUT /tasks/:task_id/diff
+    # F1: The current instance token cannot report a diff carrying a stale claim ID.
     stale_diff_conn =
       build_conn()
       |> send_bearer(ctx.instance_token)
       |> json_put("/api/v2/tasks/#{ctx.task}/diff", %{
-        "claim_id" => writer.claim_id,
-        "generation" => writer.generation,
-        "runtime_epoch" => 99,
+        "claim_id" => Ecto.UUID.generate(),
         "run_id" => writer.run_id,
         "worktree_id" => ctx.worktree,
         "local_worktree_id" => local_wt,
-        "launch_id" => "launch-" <> writer.run_id,
-        "receipt_id" => "rcpt-" <> writer.run_id,
         "branch" => "feat/http-diff",
         "head" => head,
         "dirty" => true,
@@ -311,8 +272,13 @@ defmodule SymmetryControlWeb.WorkroomRelayHttpTest do
     assert stale_diff_conn.status == 409
     assert json_body(stale_diff_conn)["error"] == "ownership_lost"
 
-    # Release writer claim before staging relay candidate (staging forbids an active writer claim).
-    Repo.delete_all(from(c in "worktree_claims", where: c.worktree_id == type(^ctx.worktree, :binary_id)))
+    # Staging forbids an active writer claim.
+    released =
+      build_conn()
+      |> send_bearer(ctx.instance_token)
+      |> json_post("/api/v2/instances/#{ctx.instance.id}/worktree-claims/release", release_attrs(writer, local_wt))
+
+    assert released.status == 200, released.resp_body
 
     {inst_b, inst_b_token} = instance(ctx.bob)
     oid = String.duplicate("a", 40)
@@ -446,13 +412,9 @@ defmodule SymmetryControlWeb.WorkroomRelayHttpTest do
       |> send_bearer(ctx.instance_token)
       |> json_put("/api/v2/tasks/#{ctx.task}/diff", %{
         "claim_id" => writer.claim_id,
-        "generation" => writer.generation,
-        "runtime_epoch" => 0,
         "run_id" => writer.run_id,
         "worktree_id" => ctx.worktree,
         "local_worktree_id" => local_wt,
-        "launch_id" => "launch-" <> writer.run_id,
-        "receipt_id" => "rcpt-" <> writer.run_id,
         "branch" => "feat/shared-diff",
         "head" => head,
         "dirty" => true,
@@ -508,8 +470,15 @@ defmodule SymmetryControlWeb.WorkroomRelayHttpTest do
         epoch_id: 0
       })
 
+    local_id =
+      Repo.one!(from(w in "worktrees", where: w.id == type(^ctx.worktree, :binary_id), select: w.local_worktree_id))
+
     assert {:ok, admitted} =
-             Admission.admit_next(ctx.room, instance_credential(ctx.instance), %{request_id: request_id})
+             Admission.admit_next(ctx.room, instance_credential(ctx.instance), %{
+               request_id: request_id,
+               claim_id: Ecto.UUID.generate(),
+               local_worktree_id: local_id
+             })
 
     for {room, before} <- [{ctx.room, before_a}, {room_b, before_b}] do
       {:ok, snap} = Query.join(room, user_credential(ctx.alice), 0, 0)
@@ -553,22 +522,11 @@ defmodule SymmetryControlWeb.WorkroomRelayHttpTest do
       assert payload["worktree_claim"]["fenced_until_stop_of_run_id"] == admitted["run_id"]
     end
 
-    stop_proof = %{
-      "wait_stopped" => true,
-      "os_mechanism" => "windows_job_object",
-      "claim_id" => admitted["claim_id"],
-      "generation" => admitted["generation"],
-      "runtime_epoch" => 0,
-      "owner_session_id" => admitted["owner_session_id"],
-      "launch_id" => admitted["launch_id"],
-      "receipt_id" => admitted["receipt_id"]
-    }
+    stop_proof = stop_proof(admitted, "windows_job_object")
 
     stop_body = %{
       "schema_version" => "symmetry.v2.switch_receipt",
       "switch_id" => initiated.switch_id,
-      "worktree_id" => ctx.worktree,
-      "from_run_id" => admitted["run_id"],
       "stop_proof" => stop_proof,
       "fidelity" => %{"converted" => true, "installed" => false, "loaded" => false, "losses" => []}
     }
@@ -584,8 +542,6 @@ defmodule SymmetryControlWeb.WorkroomRelayHttpTest do
     completion_body = %{
       "schema_version" => "symmetry.v2.switch_completion",
       "switch_id" => initiated.switch_id,
-      "worktree_id" => ctx.worktree,
-      "from_run_id" => admitted["run_id"],
       "outcome" => "completed",
       "stop_proof" => stop_proof,
       "fidelity" => %{

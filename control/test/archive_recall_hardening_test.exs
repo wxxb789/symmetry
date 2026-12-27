@@ -480,9 +480,7 @@ defmodule SymmetryControl.ArchiveRecallHardeningTest do
 
     fence = %{
       "run_id" => run_ctx.run_id,
-      "claim_id" => run_ctx.claim_id,
-      "generation" => 1,
-      "runtime_epoch" => 0
+      "claim_id" => run_ctx.claim_id
     }
 
     assert {:ok, %{"value" => "super-secret-val"}} = Credentials.fetch(ctx.instance.id, cred_name, fence, inst_cred)

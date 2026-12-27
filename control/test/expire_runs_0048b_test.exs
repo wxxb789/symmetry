@@ -28,7 +28,8 @@ defmodule SymmetryControl.ExpireRuns0048bTest do
     alice = user(%{"email" => "expire-0048b-#{System.unique_integer([:positive])}@example.com"})
     project_id = project()
     {instance, _token} = instance(alice)
-    worktree = worktree(instance)
+    local_worktree_id = String.duplicate("a", 64)
+    worktree = worktree(instance, %{local_worktree_id: local_worktree_id})
 
     task =
       task(project_id, alice, %{
@@ -45,6 +46,7 @@ defmodule SymmetryControl.ExpireRuns0048bTest do
       project_id: project_id,
       instance: instance,
       worktree: worktree,
+      local_worktree_id: local_worktree_id,
       task: task,
       room: room
     }
@@ -61,7 +63,7 @@ defmodule SymmetryControl.ExpireRuns0048bTest do
     assert {:ok, receipt} =
              Runs.record_progress(
                run.run_id,
-               %{claim_id: run.claim_id, generation: 1, runtime_epoch: 0, observed_room_seq: 7},
+               %{claim_id: run.claim_id, observed_room_seq: 7},
                credential
              )
 
@@ -78,7 +80,7 @@ defmodule SymmetryControl.ExpireRuns0048bTest do
     assert {:ok, %{"observed_room_seq" => 3}} =
              Runs.record_progress(
                run.run_id,
-               %{claim_id: run.claim_id, generation: 1, runtime_epoch: 0, observed_room_seq: 3},
+               %{claim_id: run.claim_id, observed_room_seq: 3},
                credential
              )
 
@@ -91,7 +93,7 @@ defmodule SymmetryControl.ExpireRuns0048bTest do
     assert {:ok, boundary_receipt} =
              Runs.record_progress(
                run.run_id,
-               %{claim_id: run.claim_id, generation: 1, runtime_epoch: 0, observed_room_seq: 8},
+               %{claim_id: run.claim_id, observed_room_seq: 8},
                credential
              )
 
@@ -106,7 +108,7 @@ defmodule SymmetryControl.ExpireRuns0048bTest do
     assert {:error, :lease_expired} =
              Runs.record_progress(
                run.run_id,
-               %{claim_id: run.claim_id, generation: 1, runtime_epoch: 0, observed_room_seq: 9},
+               %{claim_id: run.claim_id, observed_room_seq: 9},
                credential
              )
 
@@ -155,8 +157,7 @@ defmodule SymmetryControl.ExpireRuns0048bTest do
        ctx do
     expiry = DateTime.shift(ctx.base, second: @lease_ttl_seconds)
     run = writer_run(ctx, expires_at: expiry)
-    claim_id = run.run_id
-    assert claim_owner(ctx.worktree) == Ecto.UUID.dump!(claim_id)
+    assert claim_owner(ctx.worktree) == Ecto.UUID.dump!(run.run_id)
 
     # Exact grace boundary is still live for a terminal; reaper must not fire.
     Clock.put_test_time(DateTime.shift(expiry, second: @grace_seconds))
@@ -172,15 +173,7 @@ defmodule SymmetryControl.ExpireRuns0048bTest do
 
     assert run_state(run.run_id) == %{state: "failed", terminal: "expire-" <> run.run_id, active_turn: nil}
 
-    expected_digest =
-      CanonicalJson.sha256(%{
-        "schema_version" => "symmetry.v2.terminal_transition",
-        "generation" => run.generation,
-        "claim_id" => run.claim_id,
-        "transition_id" => "expire-" <> run.run_id,
-        "state" => "failed",
-        "runtime_epoch" => run.runtime_epoch
-      })
+    expected_digest = CanonicalJson.sha256(terminal_body(run, "expire-" <> run.run_id, "failed"))
 
     assert terminal_digest(run.run_id) == expected_digest
     assert request_state(run.request_id) == "held_for_human"
@@ -193,7 +186,9 @@ defmodule SymmetryControl.ExpireRuns0048bTest do
     # No automatic requeue: the held request cannot be admitted again.
     assert {:error, :no_runnable_request} =
              SymmetryControl.Workrooms.Admission.admit_next(ctx.room, instance_credential(ctx.instance), %{
-               request_id: run.request_id
+               request_id: run.request_id,
+               claim_id: Ecto.UUID.generate(),
+               local_worktree_id: ctx.local_worktree_id
              })
 
     # Once ended by expiry, a late Daemon End is terminal_already_settled; Renew cannot revive it.
@@ -204,7 +199,7 @@ defmodule SymmetryControl.ExpireRuns0048bTest do
     assert {:error, :terminal_already_settled} =
              Runs.record_progress(
                run.run_id,
-               %{claim_id: run.claim_id, generation: 1, runtime_epoch: 0, observed_room_seq: 9},
+               %{claim_id: run.claim_id, observed_room_seq: 9},
                run_credential(run)
              )
 
@@ -250,11 +245,9 @@ defmodule SymmetryControl.ExpireRuns0048bTest do
   defp terminal_body(run, transition, state) do
     %{
       "schema_version" => "symmetry.v2.terminal_transition",
-      "generation" => run.generation,
       "claim_id" => run.claim_id,
       "transition_id" => transition,
-      "state" => state,
-      "runtime_epoch" => run.runtime_epoch
+      "state" => state
     }
   end
 

@@ -70,7 +70,7 @@ defmodule SymmetryControl.ExpireRuns0048bConcurrencyTest do
 
           Runs.record_progress(
             run.run_id,
-            %{claim_id: run.claim_id, generation: 1, runtime_epoch: 0, observed_room_seq: 11},
+            %{claim_id: run.claim_id, observed_room_seq: 11},
             credential
           )
         end,
@@ -112,11 +112,9 @@ defmodule SymmetryControl.ExpireRuns0048bConcurrencyTest do
 
     body = %{
       "schema_version" => "symmetry.v2.terminal_transition",
-      "generation" => run.generation,
       "claim_id" => run.claim_id,
       "transition_id" => transition,
-      "state" => "succeeded",
-      "runtime_epoch" => run.runtime_epoch
+      "state" => "succeeded"
     }
 
     results =

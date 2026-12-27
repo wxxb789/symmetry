@@ -22,8 +22,6 @@ defmodule SymmetryControl.SettleRuns0048aTest do
   alias SymmetryControl.Workrooms.Steering
   alias SymmetryControl.Workrooms.Switches
 
-  @proof %{"wait_stopped" => true, "os_mechanism" => "windows_job_object"}
-
   setup do
     alice = user(%{"email" => "settle-0048a-#{System.unique_integer([:positive])}@example.com"})
     project_id = project()
@@ -91,7 +89,10 @@ defmodule SymmetryControl.SettleRuns0048aTest do
            ) == "held_for_human"
 
     assert {:error, :no_runnable_request} =
-             Admission.admit_next(ctx.room, instance_credential(ctx.instance), %{request_id: failed.request_id})
+             Admission.admit_next(ctx.room, instance_credential(ctx.instance), %{
+               request_id: failed.request_id,
+               claim_id: Ecto.UUID.generate()
+             })
 
     superseded = run(ctx.instance, ctx.alice, ctx.room, %{task_id: ctx.task, access_mode: "readonly"})
 
@@ -124,8 +125,6 @@ defmodule SymmetryControl.SettleRuns0048aTest do
     {:ok, approval} =
       Approvals.request(ctx.room, run.run_id, instance_credential(ctx.instance), %{
         claim_id: run.claim_id,
-        generation: run.generation,
-        runtime_epoch: run.runtime_epoch,
         turn_id: turn.turn_id,
         payload: %{"tool" => "shell"}
       })
@@ -143,13 +142,11 @@ defmodule SymmetryControl.SettleRuns0048aTest do
              from(a in "approval_requests", where: a.id == type(^approval.approval_id, :binary_id), select: a.status)
            ) == "expired"
 
-    proof = fenced_proof(run)
+    proof = stop_proof(run, "windows_job_object")
 
     stop_body = %{
       "schema_version" => "symmetry.v2.switch_receipt",
       "switch_id" => initiated.switch_id,
-      "worktree_id" => ctx.worktree,
-      "from_run_id" => run.run_id,
       "stop_proof" => proof,
       "fidelity" => %{"converted" => true, "installed" => false, "loaded" => false, "losses" => []}
     }
@@ -186,7 +183,7 @@ defmodule SymmetryControl.SettleRuns0048aTest do
              Switches.complete(
                initiated.switch_id,
                instance_credential(ctx.instance),
-               completion_body(ctx.worktree, run, initiated.switch_id, proof)
+               completion_body(initiated.switch_id, proof)
              )
 
     assert Repo.exists?(
@@ -258,8 +255,6 @@ defmodule SymmetryControl.SettleRuns0048aTest do
     assert {:ok, _receipt} =
              Messages.publish_reply(room, run.run_id, run_credential(run), %{
                claim_id: run.claim_id,
-               generation: 1,
-               runtime_epoch: 0,
                turn_id: turn.turn_id,
                body: "reply while stopping"
              })
@@ -274,9 +269,7 @@ defmodule SymmetryControl.SettleRuns0048aTest do
       steer_mode: "native_mid_turn",
       seed_room_seq: room_seq,
       redaction_version: 0,
-      runtime_epoch: 0,
-      claim_id: run.claim_id,
-      generation: 1
+      claim_id: run.claim_id
     }
 
     result = Steering.start_turn(run.run_id, run_credential(run), new_turn_attrs)
@@ -345,13 +338,11 @@ defmodule SymmetryControl.SettleRuns0048aTest do
     assert Repo.one!(from(e in "execution_requests", where: e.id == type(^run.request_id, :binary_id), select: e.state)) ==
              "done"
 
-    proof = fenced_proof(run)
+    proof = stop_proof(run, "windows_job_object")
 
     stop_body = %{
       "schema_version" => "symmetry.v2.switch_receipt",
       "switch_id" => initiated.switch_id,
-      "worktree_id" => ctx.worktree,
-      "from_run_id" => run.run_id,
       "stop_proof" => proof,
       "fidelity" => %{"converted" => true, "installed" => false, "loaded" => false, "losses" => []}
     }
@@ -373,7 +364,7 @@ defmodule SymmetryControl.SettleRuns0048aTest do
              Switches.complete(
                initiated.switch_id,
                instance_credential(ctx.instance),
-               completion_body(ctx.worktree, run, initiated.switch_id, proof)
+               completion_body(initiated.switch_id, proof)
              )
 
     assert Repo.exists?(
@@ -408,31 +399,16 @@ defmodule SymmetryControl.SettleRuns0048aTest do
   defp terminal_body(run, transition, state) do
     %{
       "schema_version" => "symmetry.v2.terminal_transition",
-      "generation" => run.generation,
       "claim_id" => run.claim_id,
       "transition_id" => transition,
-      "state" => state,
-      "runtime_epoch" => run.runtime_epoch
+      "state" => state
     }
   end
 
-  defp fenced_proof(run) do
-    Map.merge(@proof, %{
-      "claim_id" => run.claim_id,
-      "generation" => 1,
-      "runtime_epoch" => 0,
-      "owner_session_id" => run.harness_session_id,
-      "launch_id" => "launch-" <> run.run_id,
-      "receipt_id" => "rcpt-" <> run.run_id
-    })
-  end
-
-  defp completion_body(worktree, run, switch_id, proof) do
+  defp completion_body(switch_id, proof) do
     %{
       "schema_version" => "symmetry.v2.switch_completion",
       "switch_id" => switch_id,
-      "worktree_id" => worktree,
-      "from_run_id" => run.run_id,
       "outcome" => "completed",
       "stop_proof" => proof,
       "fidelity" => %{

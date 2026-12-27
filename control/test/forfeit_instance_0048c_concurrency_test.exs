@@ -184,11 +184,9 @@ defmodule SymmetryControl.ForfeitInstance0048cConcurrencyTest do
   defp terminal_body(run, transition, state) do
     %{
       "schema_version" => "symmetry.v2.terminal_transition",
-      "generation" => run.generation,
       "claim_id" => run.claim_id,
       "transition_id" => transition,
-      "state" => state,
-      "runtime_epoch" => run.runtime_epoch
+      "state" => state
     }
   end
 

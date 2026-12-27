@@ -23,7 +23,9 @@ defmodule SymmetryControl.GddConcurrencyTest do
   alias SymmetryControl.Runs
   alias SymmetryControl.Webhooks
   alias SymmetryControl.Workrooms.Admission
+  alias SymmetryControl.Workrooms.Switches
   alias SymmetryControl.Worktrees
+  alias SymmetryControl.Worktrees.WriterLock
 
   @base_oid "1111111111111111111111111111111111111111"
   @head_oid "2222222222222222222222222222222222222222"
@@ -150,56 +152,22 @@ defmodule SymmetryControl.GddConcurrencyTest do
       from(t in "tasks", where: t.id == type(^task_id, :binary_id)),
       set: [
         pausing_until_stop_of_run_id: Ecto.UUID.dump!(writer.run_id),
-        pausing_until_stop_of_launch_id: "launch-" <> writer.run_id
+        pausing_until_stop_of_launch_id: writer.claim_id
       ]
     )
 
-    # Queued next writer request on the same worktree/workroom.
-    pending_req = Ecto.UUID.generate()
-
-    Repo.insert_all("execution_requests", [
-      %{
-        id: Ecto.UUID.dump!(pending_req),
-        workroom_id: Ecto.UUID.dump!(room),
-        task_id: Ecto.UUID.dump!(task_id),
-        kind: "chat_turn",
-        disposition: "wake",
-        access_mode: "writer",
-        target_agent_profile: "codex",
-        cause_event_seq: System.unique_integer([:positive]),
-        epoch_id: 0,
-        state: "pending"
-      }
-    ])
-
+    admit_attrs = pending_writer_admit(room, task_id, local_wt)
     inst_cred = Credential.instance(inst, alice)
-
-    release_attrs = %{
-      "local_worktree_id" => local_wt,
-      "owner_run_id" => writer.run_id,
-      "owner_session_id" => "session-" <> writer.run_id,
-      "claim_id" => writer.claim_id,
-      "generation" => 1,
-      "runtime_epoch" => 0,
-      "launch_id" => "launch-" <> writer.run_id,
-      "stop_proof" => %{
-        "wait_stopped" => true,
-        "os_mechanism" => "windows_job_object",
-        "launch_id" => "launch-" <> writer.run_id,
-        "receipt_id" => "rcpt-" <> writer.run_id
-      }
-    }
+    release_attrs = release_attrs(writer, local_wt)
 
     [release_res, admit_res] =
       run_concurrent_connections([
         fn -> Worktrees.release(release_attrs, inst_cred) end,
-        fn -> Admission.admit_next(room, inst_cred, %{request_id: pending_req}) end
+        fn -> Admission.admit_next(room, inst_cred, admit_attrs) end
       ])
 
-    # Release MUST succeed cleanly with zero PG deadlock; admission either saw the claim
-    # before release (`:worktree_claimed`) or admitted cleanly right after release (`{:ok, _}`)!
     assert {:ok, %{outcome: "released"}} = release_res
-    assert match?({:ok, _}, admit_res) or admit_res == {:error, :worktree_claimed}
+    assert_release_admit_race(admit_res, inst.id, wt, writer, admit_attrs.claim_id)
   end
 
   test "R2-P2-01 (a): different tasks on the same physical worktree — concurrent release replay vs writer admission never deadlocks on PG" do
@@ -217,54 +185,22 @@ defmodule SymmetryControl.GddConcurrencyTest do
     # Task 2 is a DIFFERENT task bound to the SAME physical worktree `wt`!
     task2 = task(project, alice, %{execution_mode: "gdd", mode_generation: 1, worktree_id: wt, host_instance_id: inst.id})
     room2 = workroom(project, %{task_id: task2})
-    pending_req2 = Ecto.UUID.generate()
-
-    Repo.insert_all("execution_requests", [
-      %{
-        id: Ecto.UUID.dump!(pending_req2),
-        workroom_id: Ecto.UUID.dump!(room2),
-        task_id: Ecto.UUID.dump!(task2),
-        kind: "chat_turn",
-        disposition: "wake",
-        access_mode: "writer",
-        target_agent_profile: "codex",
-        cause_event_seq: System.unique_integer([:positive]),
-        epoch_id: 0,
-        state: "pending"
-      }
-    ])
-
+    admit_attrs = pending_writer_admit(room2, task2, local_wt)
     inst_cred = Credential.instance(inst, alice)
-
-    release_attrs = %{
-      "local_worktree_id" => local_wt,
-      "owner_run_id" => writer1.run_id,
-      "owner_session_id" => "session-" <> writer1.run_id,
-      "claim_id" => writer1.claim_id,
-      "generation" => 1,
-      "runtime_epoch" => 0,
-      "launch_id" => "launch-" <> writer1.run_id,
-      "stop_proof" => %{
-        "wait_stopped" => true,
-        "os_mechanism" => "windows_job_object",
-        "launch_id" => "launch-" <> writer1.run_id,
-        "receipt_id" => "rcpt-" <> writer1.run_id
-      }
-    }
+    release_attrs = release_attrs(writer1, local_wt)
 
     # First release clears the claim; now race release replay (on task1) against writer admission (on task2)!
-    assert {:ok, %{outcome: "released"}} = Worktrees.release(release_attrs, inst_cred)
+    assert {:ok, %{outcome: "released"} = release_ack} = Worktrees.release(release_attrs, inst_cred)
 
     [replay_release_res, admit_task2_res] =
       run_concurrent_connections([
         fn -> Worktrees.release(release_attrs, inst_cred) end,
-        fn -> Admission.admit_next(room2, inst_cred, %{request_id: pending_req2}) end
+        fn -> Admission.admit_next(room2, inst_cred, admit_attrs) end
       ])
 
-    assert match?({:ok, _}, admit_task2_res)
-
-    assert match?({:ok, %{outcome: "released"}}, replay_release_res) or
-             replay_release_res == {:error, :worktree_claim_conflict}
+    assert {:ok, _} = admit_task2_res
+    assert {:ok, ^release_ack} = replay_release_res
+    assert_release_admit_race(admit_task2_res, inst.id, wt, writer1, admit_attrs.claim_id)
   end
 
   test "R2-P2-01 (b): switch stop-proof clearing pausing task vs terminal settlement never deadlocks on PG" do
@@ -279,46 +215,21 @@ defmodule SymmetryControl.GddConcurrencyTest do
 
     room = workroom(project, %{task_id: task_id})
     writer = run(inst, alice, room, %{task_id: task_id, access_mode: "writer"})
-    switch_id = Ecto.UUID.generate()
+    claim(inst, wt, writer)
 
-    owner_fence = %{
-      "claim_id" => writer.claim_id,
-      "generation" => 1,
-      "runtime_epoch" => 0,
-      "owner_session_id" => "session-" <> writer.run_id,
-      "launch_id" => "launch-" <> writer.run_id,
-      "receipt_id" => "rcpt-" <> writer.run_id
-    }
-
-    Repo.insert_all("worktree_claims", [
-      %{
-        instance_id: Ecto.UUID.dump!(inst.id),
-        worktree_id: Ecto.UUID.dump!(wt),
-        owner_run_id: Ecto.UUID.dump!(writer.run_id),
-        owner_fence: owner_fence,
-        active_switch_id: Ecto.UUID.dump!(switch_id),
-        fenced_until_stop_of_run_id: Ecto.UUID.dump!(writer.run_id),
-        lock_version: 1
-      }
-    ])
-
-    Repo.insert_all("agent_switch_handoffs", [
-      %{
-        task_id: Ecto.UUID.dump!(task_id),
-        worktree_id: Ecto.UUID.dump!(wt),
-        switch_id: Ecto.UUID.dump!(switch_id),
-        from_run_id: Ecto.UUID.dump!(writer.run_id),
-        from_fence: owner_fence,
-        state: "pending"
-      }
-    ])
+    assert {:ok, %{switch_id: switch_id}} =
+             Switches.initiate(task_id, user_credential(alice), %{
+               from_run_id: writer.run_id,
+               to_agent_profile: "claude_code",
+               expected_driver_revision: 1
+             })
 
     # Stop-proof and terminal settlement race while this physical pause target exists.
     Repo.update_all(
       from(t in "tasks", where: t.id == type(^task_id, :binary_id)),
       set: [
         pausing_until_stop_of_run_id: Ecto.UUID.dump!(writer.run_id),
-        pausing_until_stop_of_launch_id: owner_fence["launch_id"]
+        pausing_until_stop_of_launch_id: writer.claim_id
       ]
     )
 
@@ -327,28 +238,14 @@ defmodule SymmetryControl.GddConcurrencyTest do
     stop_body = %{
       "schema_version" => "symmetry.v2.switch_receipt",
       "switch_id" => switch_id,
-      "worktree_id" => wt,
-      "from_run_id" => writer.run_id,
-      "stop_proof" => %{
-        "wait_stopped" => true,
-        "os_mechanism" => "windows_job_object",
-        "claim_id" => writer.claim_id,
-        "generation" => 1,
-        "runtime_epoch" => 0,
-        "owner_session_id" => "session-" <> writer.run_id,
-        "launch_id" => "launch-" <> writer.run_id,
-        "receipt_id" => "rcpt-" <> writer.run_id
-      },
+      "stop_proof" => stop_proof(writer),
       "fidelity" => %{"converted" => true, "installed" => true, "loaded" => true, "losses" => []}
     }
 
     term_body = %{
       "schema_version" => "symmetry.v2.terminal_transition",
-      "run_id" => writer.run_id,
       "transition_id" => "term-switch-race-1",
       "claim_id" => writer.claim_id,
-      "generation" => 1,
-      "runtime_epoch" => 0,
       "state" => "stopped",
       "outcome" => %{"exit_code" => 0}
     }
@@ -389,7 +286,7 @@ defmodule SymmetryControl.GddConcurrencyTest do
     refute SymmetryControl.Worktrees.RunStops.pause_blocked?(SymmetryControl.Tasks.lock!(task_id))
   end
 
-  test "R2-P2-01 (c): concurrent heartbeat + register vs release + claim on the SAME existing worktree never deadlocks on PG" do
+  test "R2-P2-01 (c): concurrent heartbeat + register vs release + admission on the same worktree never deadlocks on PG" do
     alice = user(%{"email" => "lock-c-#{System.unique_integer([:positive])}@example.com"})
     project = project()
     {inst, _tok} = instance(alice)
@@ -431,47 +328,21 @@ defmodule SymmetryControl.GddConcurrencyTest do
       "read_only" => %{"branch" => "main"}
     }
 
-    release_attrs = %{
-      "local_worktree_id" => local_wt,
-      "owner_run_id" => writer.run_id,
-      "owner_session_id" => "session-" <> writer.run_id,
-      "claim_id" => writer.claim_id,
-      "generation" => 1,
-      "runtime_epoch" => 0,
-      "launch_id" => "launch-" <> writer.run_id,
-      "stop_proof" => %{
-        "wait_stopped" => true,
-        "os_mechanism" => "windows_job_object",
-        "launch_id" => "launch-" <> writer.run_id,
-        "receipt_id" => "rcpt-" <> writer.run_id
-      }
-    }
+    release_attrs = release_attrs(writer, local_wt)
+    admit_attrs = pending_writer_admit(room, task_id, local_wt)
 
-    claim_attrs = %{
-      "local_worktree_id" => local_wt,
-      "owner_run_id" => writer.run_id,
-      "owner_session_id" => "session-" <> writer.run_id,
-      "claim_id" => writer.claim_id,
-      "generation" => 1,
-      "runtime_epoch" => 0,
-      "launch_id" => "launch-" <> writer.run_id
-    }
-
-    # Race 4 separate PG connections concurrently on the SAME existing worktree & instance:
-    # heartbeat + register vs release + claim -> ZERO deadlocks!
-    results =
+    [hb_res, reg_res, rel_res, admit_res] =
       run_concurrent_connections([
         fn -> Worktrees.heartbeat(heartbeat_attrs, inst_cred) end,
         fn -> Worktrees.register(register_attrs, inst_cred) end,
         fn -> Worktrees.release(release_attrs, inst_cred) end,
-        fn -> Worktrees.claim(claim_attrs, inst_cred) end
+        fn -> Admission.admit_next(room, inst_cred, admit_attrs) end
       ])
 
-    assert [hb_res, reg_res, rel_res, claim_res] = results
     assert {:ok, _} = hb_res
     assert {:ok, {:updated, _}} = reg_res
     assert {:ok, %{outcome: "released"}} = rel_res
-    assert match?({:ok, _}, claim_res) or claim_res == {:error, :worktree_claim_conflict}
+    assert_release_admit_race(admit_res, inst.id, wt, writer, admit_attrs.claim_id)
   end
 
   test "R2-P2-01 (d): concurrent first registration of a brand-new worktree succeeds cleanly without unique constraint errors",
@@ -683,6 +554,37 @@ defmodule SymmetryControl.GddConcurrencyTest do
     assert {:ok, {_kind, _req}} = webhook_res
     assert {:ok, _req} = worker_res
     assert Repo.aggregate(from(t in "tasks", where: t.project_id == type(^proj, :binary_id)), :count) == 1
+  end
+
+  defp pending_writer_admit(room, task, local_worktree_id) do
+    request_id =
+      Admission.insert_request!(%{
+        workroom_id: room,
+        task_id: task,
+        kind: "chat_turn",
+        disposition: "wake",
+        access_mode: "writer",
+        target_agent_profile: "codex",
+        cause_event_seq: System.unique_integer([:positive]),
+        epoch_id: 0
+      })
+
+    %{request_id: request_id, claim_id: Ecto.UUID.generate(), local_worktree_id: local_worktree_id}
+  end
+
+  defp assert_release_admit_race(result, instance_id, worktree_id, source, claim_id) do
+    case result do
+      {:ok, %{"run_id" => run_id, "claim_id" => ^claim_id}} ->
+        refute run_id == source.run_id
+        assert %{owner_run_id: ^run_id, owner_fence: %{"claim_id" => ^claim_id}} =
+                 WriterLock.fetch(instance_id, worktree_id)
+
+      {:error, :worktree_claimed} ->
+        assert %{owner_run_id: nil} = WriterLock.fetch(instance_id, worktree_id)
+
+      other ->
+        flunk("unexpected concurrent admission result: #{inspect(other)}")
+    end
   end
 
   defp run_concurrent_connections(funs) do

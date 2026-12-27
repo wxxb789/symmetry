@@ -22,20 +22,24 @@ defmodule SymmetryControl.Workrooms.EpochBudgetTest do
   alias SymmetryControl.Workrooms.Messages
   alias SymmetryControl.Workrooms.Steering
   alias SymmetryControl.Workrooms.Threads
+  alias SymmetryControl.Worktrees.WriterLock
 
   @max_reconcile_attempts 2
   @max_physical_attempts 2
   @pool ~w(codex claude_code pi)
+  @local_worktree_id String.duplicate("a", 64)
 
   setup do
     user = user()
     project = project()
     {instance, _token} = instance(user)
+    worktree_id = worktree(instance, %{local_worktree_id: @local_worktree_id})
 
     %{
       user: user,
       project: project,
       instance: instance,
+      worktree_id: worktree_id,
       credential: user_credential(user)
     }
   end
@@ -109,7 +113,7 @@ defmodule SymmetryControl.Workrooms.EpochBudgetTest do
   end
 
   test "the initial addressed target runs on a zero hop budget and later mentions spend nothing", ctx do
-    room = workroom(ctx.project, %{max_agent_hops: 0})
+    room = writer_room(ctx, 0)
 
     assert {:ok, posted} = human_post(room, ctx.credential, "@codex take it", "zero-hop")
     assert posted.dispositions == %{"codex" => "wake"}
@@ -173,7 +177,7 @@ defmodule SymmetryControl.Workrooms.EpochBudgetTest do
   end
 
   test "a same-epoch reply debits one credit per distinct mentioned target", ctx do
-    room = workroom(ctx.project, %{max_agent_hops: 2})
+    room = writer_room(ctx, 2)
 
     assert {:ok, posted} = human_post(room, ctx.credential, "@codex begin", "same-epoch")
     [request] = request_rows(room, posted.seq)
@@ -196,7 +200,7 @@ defmodule SymmetryControl.Workrooms.EpochBudgetTest do
   end
 
   test "must-fail: an exhausted budget schedules no extra hop and never debits below zero", ctx do
-    room = workroom(ctx.project, %{max_agent_hops: 1})
+    room = writer_room(ctx, 1)
 
     assert {:ok, posted} = human_post(room, ctx.credential, "@codex begin", "exhaust-1")
     [request] = request_rows(room, posted.seq)
@@ -209,6 +213,8 @@ defmodule SymmetryControl.Workrooms.EpochBudgetTest do
 
     [claude_request] =
       Enum.filter(request_rows(room, first.event["seq"]), &(&1.target == "claude_code"))
+
+    finish_run!(ctx.instance, codex_run, codex_credential)
 
     {claude_credential, claude_run} =
       admit_and_start(room, ctx.instance, ctx.user, claude_request.id, "exhaust-claude")
@@ -223,30 +229,16 @@ defmodule SymmetryControl.Workrooms.EpochBudgetTest do
     assert second.notice["payload"]["skipped_targets"] == ["pi"]
 
     assert {:error, :no_runnable_request} =
-             Admission.admit_next(room, instance_credential(ctx.instance), %{})
+             admit(room, ctx.instance)
   end
 
   test "must-fail: an old-epoch reply never debits a newer epoch's credit", ctx do
-    room = workroom(ctx.project, %{max_agent_hops: 3})
+    room = writer_room(ctx, 3)
 
     assert {:ok, first_post} = human_post(room, ctx.credential, "@codex begin", "overlap-1")
     [request] = request_rows(room, first_post.seq)
 
-    {:ok, admitted} =
-      Admission.admit_next(room, instance_credential(ctx.instance), %{request_id: request.id})
-
-    credential = admitted_credential(admitted, ctx.instance, ctx.user)
-
-    {:ok, _} =
-      Steering.start_turn(admitted["run_id"], credential, %{
-        turn_id: "overlap-turn",
-        steer_mode: "native_mid_turn",
-        seed_room_seq: admitted["seed_room_seq"],
-        redaction_version: admitted["redaction_version"],
-        runtime_epoch: admitted["runtime_epoch"],
-        claim_id: admitted["claim_id"],
-        generation: admitted["generation"]
-      })
+    {credential, admitted} = admit_and_start(room, ctx.instance, ctx.user, request.id, "overlap-turn")
 
     assert {:ok, second_post} =
              human_post(room, ctx.credential, "@codex @claude_code step two", "overlap-2")
@@ -261,8 +253,6 @@ defmodule SymmetryControl.Workrooms.EpochBudgetTest do
     assert {:ok, applied} =
              Steering.ack_applied(admitted["run_id"], command.id, credential, %{
                claim_id: admitted["claim_id"],
-               generation: admitted["generation"],
-               runtime_epoch: admitted["runtime_epoch"],
                turn_id: "overlap-turn",
                covered_room_seq: command.covered_room_seq
              })
@@ -280,7 +270,7 @@ defmodule SymmetryControl.Workrooms.EpochBudgetTest do
   end
 
   test "chained stale reconciliation stays inside the I2 logical-turn factor", ctx do
-    room = workroom(ctx.project, %{max_agent_hops: 1})
+    room = writer_room(ctx, 1)
 
     assert {:ok, posted} = human_post(room, ctx.credential, "@codex begin", "i2-chain-1")
     epoch = posted.epoch_id
@@ -348,7 +338,7 @@ defmodule SymmetryControl.Workrooms.EpochBudgetTest do
   end
 
   test "the physical attempt guard admits two runs and refuses the third", ctx do
-    room = workroom(ctx.project, %{max_agent_hops: 1})
+    room = writer_room(ctx, 1)
 
     assert {:ok, posted} = human_post(room, ctx.credential, "@codex retry", "retry-1")
     [request] = request_rows(room, posted.seq)
@@ -358,33 +348,24 @@ defmodule SymmetryControl.Workrooms.EpochBudgetTest do
     # transaction), so the retry admission is driven by an explicit test-only requeue.
     # The terminal reports below are the production daemon path.
     for generation <- [1, 2] do
-      {:ok, admitted} =
-        Admission.admit_next(room, instance_credential(ctx.instance), %{request_id: request.id})
-
-      assert admitted["generation"] == generation
+      {:ok, admitted} = admit(room, ctx.instance, request.id)
+      assert run_row(admitted["run_id"]).generation == generation
       credential = admitted_credential(admitted, ctx.instance, ctx.user)
-      transition_id = "retry-terminal-#{generation}"
+      end_run!(admitted, credential, "failed")
 
-      assert {:ok, {:accepted, _receipt}} =
-               Runs.settle_terminal(
-                 admitted["run_id"],
-                 transition_id,
-                 %{
-                   "schema_version" => "symmetry.v2.terminal_transition",
-                   "generation" => admitted["generation"],
-                   "claim_id" => admitted["claim_id"],
-                   "transition_id" => transition_id,
-                   "runtime_epoch" => admitted["runtime_epoch"],
-                   "state" => "failed"
-                 },
-                 credential
-               )
+      assert {:ok, %{released: true}} =
+               WriterLock.no_launch_stop!(ctx.worktree_id, instance_credential(ctx.instance), %{
+                 "schema_version" => "symmetry.v2.no_launch_stop",
+                 "run_id" => admitted["run_id"],
+                 "claim_id" => admitted["claim_id"],
+                 "local_worktree_id" => @local_worktree_id
+               })
 
       requeue_request!(request.id)
     end
 
     assert {:error, :physical_attempts_exhausted} =
-             Admission.admit_next(room, instance_credential(ctx.instance), %{request_id: request.id})
+             admit(room, ctx.instance, request.id)
 
     runs = runs_for(request.id)
     assert Enum.map(runs, & &1.generation) == [1, 2]
@@ -401,7 +382,7 @@ defmodule SymmetryControl.Workrooms.EpochBudgetTest do
             choices <- list_of(integer(0..999), min_length: 4, max_length: 10),
             max_runs: 12
           ) do
-      room = workroom(ctx.project, %{max_agent_hops: max_hops})
+      room = writer_room(ctx, max_hops)
       world = %{room: room, instance: ctx.instance, user: ctx.user, credential: ctx.credential}
 
       # Seed one human epoch so the generated tail always has requests to account for.
@@ -503,6 +484,7 @@ defmodule SymmetryControl.Workrooms.EpochBudgetTest do
     assert {:ok, held} = hold(world.room, admitted, credential, "prop-boot", "bootstrap stale draft")
     assert held.event["kind"] == "held_draft"
     assert is_binary(held.reconcile_request_id)
+    finish_run!(world.instance, admitted, credential)
 
     %{
       state
@@ -559,29 +541,25 @@ defmodule SymmetryControl.Workrooms.EpochBudgetTest do
 
         {credential, admitted} = admit_and_start(world.room, world.instance, world.user, request.id, turn_id)
 
-        if rem(state.counter, 3) == 0 do
-          # Interleave one human post so the turn goes stale and chains a bounded reconcile.
-          {:ok, interleaved} =
-            human_post(world.room, world.credential, "@codex interleave #{state.counter}", "prop-int-#{state.counter}")
+        state =
+          if rem(state.counter, 3) == 0 do
+            # Interleave one human post so the turn goes stale and chains a bounded reconcile.
+            {:ok, interleaved} =
+              human_post(world.room, world.credential, "@codex interleave #{state.counter}", "prop-int-#{state.counter}")
 
-          state = %{
+            assert {:ok, held} =
+                     hold(world.room, admitted, credential, turn_id, "stale draft #{state.counter}")
+
+            assert held.event["kind"] == "held_draft"
+            %{state | epochs: Map.put(state.epochs, interleaved.epoch_id, map_size(interleaved.dispositions))}
+          else
+            body = if rem(state.counter, 2) == 0, do: "@claude_code follow on", else: "plain reply"
+            assert {:ok, _receipt} = publish(world.room, admitted, credential, turn_id, body)
             state
-            | epochs: Map.put(state.epochs, interleaved.epoch_id, map_size(interleaved.dispositions))
-          }
-
-          assert {:ok, held} =
-                   hold(world.room, admitted, credential, turn_id, "stale draft #{state.counter}")
-
-          assert held.event["kind"] == "held_draft"
-          %{state | counter: state.counter + 1}
-        else
-          body = if rem(state.counter, 2) == 0, do: "@claude_code follow on", else: "plain reply"
-
-          case publish(world.room, admitted, credential, turn_id, body) do
-            {:ok, _receipt} -> %{state | counter: state.counter + 1}
-            {:error, _reason} -> %{state | counter: state.counter + 1}
           end
-        end
+
+        finish_run!(world.instance, admitted, credential)
+        %{state | counter: state.counter + 1}
     end
   end
 
@@ -640,9 +618,21 @@ defmodule SymmetryControl.Workrooms.EpochBudgetTest do
     Messages.post_message(room, credential, %{body: body, client_msg_id: client_msg_id})
   end
 
+  defp writer_room(ctx, max_hops) do
+    task_id = task(ctx.project, ctx.user, %{host_instance_id: ctx.instance.id, worktree_id: ctx.worktree_id})
+    workroom(ctx.project, %{task_id: task_id, max_agent_hops: max_hops})
+  end
+
+  defp admit(room, instance, request_id \\ nil) do
+    Admission.admit_next(room, instance_credential(instance), %{
+      claim_id: Ecto.UUID.generate(),
+      local_worktree_id: @local_worktree_id,
+      request_id: request_id
+    })
+  end
+
   defp admit_and_start(room, instance, user, request_id, turn_id) do
-    {:ok, admitted} =
-      Admission.admit_next(room, instance_credential(instance), %{request_id: request_id})
+    {:ok, admitted} = admit(room, instance, request_id)
 
     credential = admitted_credential(admitted, instance, user)
 
@@ -652,9 +642,7 @@ defmodule SymmetryControl.Workrooms.EpochBudgetTest do
         steer_mode: "native_mid_turn",
         seed_room_seq: admitted["seed_room_seq"],
         redaction_version: admitted["redaction_version"],
-        runtime_epoch: admitted["runtime_epoch"],
-        claim_id: admitted["claim_id"],
-        generation: admitted["generation"]
+        claim_id: admitted["claim_id"]
       })
 
     {credential, admitted}
@@ -673,8 +661,6 @@ defmodule SymmetryControl.Workrooms.EpochBudgetTest do
   defp publish(room, admitted, credential, turn_id, body) do
     Messages.publish_reply(room, admitted["run_id"], credential, %{
       claim_id: admitted["claim_id"],
-      generation: admitted["generation"],
-      runtime_epoch: admitted["runtime_epoch"],
       turn_id: turn_id,
       body: body
     })
@@ -683,11 +669,36 @@ defmodule SymmetryControl.Workrooms.EpochBudgetTest do
   defp hold(room, admitted, credential, turn_id, body) do
     Messages.hold_stale_reply(room, admitted["run_id"], credential, %{
       claim_id: admitted["claim_id"],
-      generation: admitted["generation"],
-      runtime_epoch: admitted["runtime_epoch"],
       turn_id: turn_id,
       body: body
     })
+  end
+
+  defp finish_run!(instance, admitted, credential) do
+    end_run!(admitted, credential, "stopped")
+
+    if admitted["access_mode"] == "writer" do
+      assert {:ok, %{released: true}} =
+               WriterLock.release!(
+                 admitted["worktree_id"],
+                 instance_credential(instance),
+                 release_attrs(admitted, admitted["local_worktree_id"])
+               )
+    end
+  end
+
+  defp end_run!(admitted, credential, state) do
+    run_id = admitted["run_id"]
+    transition_id = "end-" <> run_id
+
+    attrs = %{
+      "schema_version" => "symmetry.v2.terminal_transition",
+      "claim_id" => admitted["claim_id"],
+      "transition_id" => transition_id,
+      "state" => state
+    }
+
+    assert {:ok, {:accepted, _receipt}} = Runs.settle_terminal(run_id, transition_id, attrs, credential)
   end
 
   defp requeue_request!(request_id) do
@@ -734,7 +745,12 @@ defmodule SymmetryControl.Workrooms.EpochBudgetTest do
   end
 
   defp run_row(run_id) do
-    Repo.one!(from(r in "runs", where: r.id == type(^run_id, :binary_id), select: %{epoch_id: r.epoch_id}))
+    Repo.one!(
+      from(r in "runs",
+        where: r.id == type(^run_id, :binary_id),
+        select: %{epoch_id: r.epoch_id, generation: r.generation}
+      )
+    )
   end
 
   defp request_rows(room_id, cause_seq) do

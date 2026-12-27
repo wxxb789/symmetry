@@ -612,11 +612,7 @@ defmodule SymmetryControl.Gdd.IntentsTest do
     simp_run = stage_run(%{ctx | task: task_d, room: room_d}, "gdd_stage", "simplify", "stage", nil)
 
     assert {:ok, _} =
-             Gdd.freeze_run_subject(simp_run.run_id, ctx.instance.id, @other_subject, %{
-               claim_id: simp_run.claim_id,
-               generation: simp_run.generation,
-               runtime_epoch: 0
-             })
+             Gdd.freeze_run_subject(simp_run.run_id, ctx.instance.id, @other_subject, %{claim_id: simp_run.claim_id})
 
     assert {:ok, simp_intent, :created} =
              Gdd.create_intent(
@@ -661,11 +657,9 @@ defmodule SymmetryControl.Gdd.IntentsTest do
     # Settle owning run as failed FIRST (modeling transient loss of the failed intent PUT before commit)
     term_body = %{
       "schema_version" => "symmetry.v2.terminal_transition",
-      "generation" => 1,
       "claim_id" => gate_run.claim_id,
       "transition_id" => "gate-fail-term-1",
       "state" => "failed",
-      "runtime_epoch" => 0,
       "outcome" => %{"exit_code" => 1}
     }
 
@@ -887,11 +881,9 @@ defmodule SymmetryControl.Gdd.IntentsTest do
 
     succ_term = %{
       "schema_version" => "symmetry.v2.terminal_transition",
-      "generation" => 1,
       "claim_id" => rev_run.claim_id,
       "transition_id" => "rev-succ-term-1",
       "state" => "succeeded",
-      "runtime_epoch" => 0,
       "outcome" => %{"exit_code" => 0}
     }
 
@@ -936,7 +928,7 @@ defmodule SymmetryControl.Gdd.IntentsTest do
   defp instance_cred(ctx), do: %Credential{kind: :instance_token, instance_id: ctx.instance.id}
 
   defp run_fence(run_fx) do
-    [fence: %{claim_id: run_fx.claim_id, generation: run_fx.generation, runtime_epoch: 0}]
+    [fence: %{claim_id: run_fx.claim_id}]
   end
 
   defp stage_run(ctx, kind, stage, disposition, subject_oid) do

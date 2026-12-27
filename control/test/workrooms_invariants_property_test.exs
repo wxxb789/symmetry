@@ -19,8 +19,6 @@ defmodule SymmetryControl.Workrooms.InvariantsPropertyTest do
   alias SymmetryControl.Workrooms.Switches
   alias SymmetryControl.Worktrees.WriterLock
 
-  @proof %{"wait_stopped" => true, "os_mechanism" => "windows_job_object"}
-
   @max_runs 1_000
   # Split the 1,000 generated sequences into independent batches. Each batch still executes
   # stateful runs against the real PostgreSQL transaction boundaries, but a fresh sandbox
@@ -59,7 +57,8 @@ defmodule SymmetryControl.Workrooms.InvariantsPropertyTest do
     other = user()
     project = project()
     {instance_record, _instance_token} = instance(user)
-    worktree = worktree(instance_record)
+    local_worktree_id = Base.encode16(:crypto.strong_rand_bytes(32), case: :lower)
+    worktree = worktree(instance_record, %{local_worktree_id: local_worktree_id})
 
     task =
       task(project, user, %{
@@ -73,23 +72,35 @@ defmodule SymmetryControl.Workrooms.InvariantsPropertyTest do
     task2 = task(project, other, %{host_instance_id: instance_record.id, worktree_id: worktree})
     room2 = workroom(project, %{task_id: task2, max_agent_hops: max_hops})
     run1 = run(instance_record, user, room, %{target_agent_profile: "codex", task_id: task})
-    run2 = run(instance_record, user, room, %{target_agent_profile: "claude_code", task_id: task})
-    competing_run = run(instance_record, other, room2, %{target_agent_profile: "codex", task_id: task2})
     claim(instance_record, worktree, run1)
 
     %{
       user: user,
-      other: other,
       instance: instance_record,
       worktree: worktree,
+      local_worktree_id: local_worktree_id,
       task: task,
       room: room,
       room2: room2,
       run1: run1,
-      run2: run2,
-      competing_run: competing_run,
-      max_hops: max_hops
+      run2_admit: writer_admit_attrs(room, task, "claude_code", local_worktree_id),
+      competing_admit: writer_admit_attrs(room2, task2, "codex", local_worktree_id)
     }
+  end
+
+  defp writer_admit_attrs(room, task, profile, local_worktree_id) do
+    request_id =
+      Admission.insert_request!(%{
+        workroom_id: room,
+        task_id: task,
+        kind: "chat_turn",
+        disposition: "wake",
+        target_agent_profile: profile,
+        cause_event_seq: System.unique_integer([:positive]),
+        epoch_id: 0
+      })
+
+    %{request_id: request_id, claim_id: Ecto.UUID.generate(), local_worktree_id: local_worktree_id}
   end
 
   defp initial_model(world, max_hops) do
@@ -105,13 +116,12 @@ defmodule SymmetryControl.Workrooms.InvariantsPropertyTest do
       switch_state: nil,
       owner: world.run1.run_id,
       run1_id: world.run1.run_id,
-      run2_id: world.run2.run_id,
+      run2: nil,
       reconciles: 0,
       pending_reconcile_id: nil,
       lease_expired: false,
       pending_approval_id: nil,
       unacked_release: nil,
-      released_run2: false,
       paused: false,
       competing_stopped: false,
       counter: 0
@@ -119,7 +129,7 @@ defmodule SymmetryControl.Workrooms.InvariantsPropertyTest do
   end
 
   defp available(model) do
-    base = [:post_mention, :post_default, :competing_claim_attempt]
+    base = [:post_mention, :post_default, :competing_admit]
 
     base
     |> maybe(
@@ -158,11 +168,11 @@ defmodule SymmetryControl.Workrooms.InvariantsPropertyTest do
     )
     |> maybe(model.lease_expired, :renew_lease)
     |> maybe(
-      model.owner == nil and model.switch_state == nil and not model.released_run2 and not model.paused,
-      :acquire_run2
+      model.owner == nil and model.switch_state in ["completed", "aborted"] and model.run2 == nil,
+      :admit_run2
     )
-    |> maybe(model.owner == model.run2_id and model.switch_state == nil, :release)
-    |> maybe(model.owner == model.run2_id and model.switch_state == nil, :drop_ack)
+    |> maybe(model.run2 != nil and model.owner == model.run2.run_id, :release)
+    |> maybe(model.run2 != nil and model.owner == model.run2.run_id, :drop_ack)
     |> maybe(model.unacked_release != nil, :replay_release)
     |> maybe(model.owner == model.run1_id and model.switch_state == nil and not model.paused, :release_before_pause)
     |> maybe(model.owner == model.run1_id and model.switch_id == nil, :switch_initiate)
@@ -180,38 +190,42 @@ defmodule SymmetryControl.Workrooms.InvariantsPropertyTest do
 
   defp apply_operation(:noop, model, _world), do: model
 
-  defp apply_operation(:competing_claim_attempt, model, world) do
+  defp apply_operation(:competing_admit, model, world) do
     # Competing room on the exact same physical worktree must be rejected whenever owned or fenced (I1).
-    run = world.competing_run
-    launch = "competing-" <> Integer.to_string(model.counter)
+    cred = instance_credential(world.instance)
+    res = Admission.admit_next(world.room2, cred, world.competing_admit)
 
-    fence = %{
-      run_id: run.run_id,
-      claim_id: run.claim_id,
-      generation: 1,
-      runtime_epoch: 0,
-      launch_id: launch,
-      receipt_id: "receipt-" <> launch
-    }
+    competing_stopped =
+      cond do
+        model.competing_stopped ->
+          assert {:error, :run_not_active} = res
+          true
 
-    res = WriterLock.acquire!(world.worktree, instance_credential(world.instance), fence)
-    competing_stopped = model.competing_stopped or match?({:ok, _}, res)
+        model.switch_state in ["pending", "stop_proven"] ->
+          assert {:error, :switch_in_progress} = res
+          false
 
-    cond do
-      model.competing_stopped ->
-        assert {:error, :ownership_lost} = res
+        model.owner != nil ->
+          assert {:error, :worktree_claimed} = res
+          false
 
-      model.owner != nil or model.switch_state in ["pending", "stop_proven"] ->
-        assert {:error, reason} = res
-        assert reason in [:worktree_claimed, :switch_in_progress]
+        true ->
+          assert {:ok, %{"run_id" => run_id, "claim_id" => claim_id}} = res
+          assert current_owner(world) == run_id
 
-      true ->
-        if match?({:ok, _}, res) do
-          {:ok, _} =
-            WriterLock.release!(world.worktree, instance_credential(world.instance), Map.put(fence, :stop_proof, @proof))
-        end
-    end
+          assert {:ok, {:accepted, _}} =
+                   Runs.settle_terminal(
+                     run_id,
+                     Ecto.UUID.generate(),
+                     %{"claim_id" => claim_id, "state" => "stopped", "outcome" => %{"exit_code" => 0}},
+                     cred
+                   )
 
+          assert {:ok, %{replayed: false}} = release(world, %{run_id: run_id, claim_id: claim_id})
+          true
+      end
+
+    assert current_owner(world) == model.owner
     assert_one_owner(world)
     bump(%{model | competing_stopped: competing_stopped})
   end
@@ -221,10 +235,8 @@ defmodule SymmetryControl.Workrooms.InvariantsPropertyTest do
     body = %{
       "schema_version" => "symmetry.v2.switch_completion",
       "switch_id" => model.switch_id,
-      "worktree_id" => world.worktree,
-      "from_run_id" => world.run1.run_id,
       "outcome" => "completed",
-      "stop_proof" => @proof,
+      "stop_proof" => stop_proof(world.run1, "windows_job_object"),
       "fidelity" => %{
         "converted" => true,
         "installed" => true,
@@ -255,9 +267,7 @@ defmodule SymmetryControl.Workrooms.InvariantsPropertyTest do
       turn_id: turn_id,
       steer_mode: "native_mid_turn",
       redaction_version: 0,
-      runtime_epoch: 0,
-      claim_id: world.run1.claim_id,
-      generation: 1
+      claim_id: world.run1.claim_id
     }
 
     {:ok, _receipt} =
@@ -300,8 +310,6 @@ defmodule SymmetryControl.Workrooms.InvariantsPropertyTest do
     {:ok, receipt} =
       Messages.publish_reply(world.room, world.run1.run_id, run_credential(world.run1), %{
         claim_id: world.run1.claim_id,
-        generation: world.run1.generation,
-        runtime_epoch: 0,
         turn_id: model.active_turn,
         body: "published reply without extra mentions"
       })
@@ -332,8 +340,6 @@ defmodule SymmetryControl.Workrooms.InvariantsPropertyTest do
     {:ok, receipt} =
       Messages.hold_stale_reply(world.room, world.run1.run_id, run_credential(world.run1), %{
         claim_id: world.run1.claim_id,
-        generation: world.run1.generation,
-        runtime_epoch: 0,
         turn_id: model.active_turn,
         body: "stale draft"
       })
@@ -365,6 +371,7 @@ defmodule SymmetryControl.Workrooms.InvariantsPropertyTest do
     owner_before = current_owner(world)
 
     case Admission.admit_next(world.room, instance_credential(world.instance), %{
+           claim_id: Ecto.UUID.generate(),
            request_id: model.pending_reconcile_id
          }) do
       {:ok, admitted} ->
@@ -381,7 +388,6 @@ defmodule SymmetryControl.Workrooms.InvariantsPropertyTest do
 
         {:ok, _} =
           Steering.start_turn(admitted["run_id"], r_cred, %{
-            runtime_epoch: 0,
             turn_id: "rec-turn-#{model.counter}",
             steer_mode: "unsupported",
             seed_room_seq: admitted["seed_room_seq"],
@@ -393,13 +399,11 @@ defmodule SymmetryControl.Workrooms.InvariantsPropertyTest do
               "seed_room_seq" => admitted["seed_room_seq"],
               "seed_sha256" => admitted["seed_sha256"]
             },
-            claim_id: admitted["claim_id"],
-            generation: admitted["generation"]
+            claim_id: admitted["claim_id"]
           })
 
         {:ok, _} =
           Steering.start_turn(admitted["run_id"], r_cred, %{
-            runtime_epoch: 0,
             turn_id: "rec-turn-#{model.counter}",
             steer_mode: "unsupported",
             seed_room_seq: admitted["seed_room_seq"],
@@ -410,8 +414,7 @@ defmodule SymmetryControl.Workrooms.InvariantsPropertyTest do
               "seed_room_seq" => admitted["seed_room_seq"],
               "seed_sha256" => admitted["seed_sha256"]
             },
-            claim_id: admitted["claim_id"],
-            generation: admitted["generation"]
+            claim_id: admitted["claim_id"]
           })
 
         # Advance room so the reconcile turn itself goes stale and chains!
@@ -423,11 +426,9 @@ defmodule SymmetryControl.Workrooms.InvariantsPropertyTest do
 
         {:ok, held2} =
           Messages.hold_stale_reply(world.room, admitted["run_id"], r_cred, %{
-            runtime_epoch: 0,
             turn_id: "rec-turn-#{model.counter}",
             body: "chained stale draft #{model.counter}",
-            claim_id: admitted["claim_id"],
-            generation: admitted["generation"]
+            claim_id: admitted["claim_id"]
           })
 
         assert current_owner(world) == owner_before
@@ -463,8 +464,6 @@ defmodule SymmetryControl.Workrooms.InvariantsPropertyTest do
     {:ok, approval} =
       Approvals.request(world.room, world.run1.run_id, instance_credential(world.instance), %{
         claim_id: world.run1.claim_id,
-        generation: world.run1.generation,
-        runtime_epoch: 0,
         turn_id: model.active_turn,
         payload: %{"tool" => "bash"}
       })
@@ -481,8 +480,6 @@ defmodule SymmetryControl.Workrooms.InvariantsPropertyTest do
     assert {:error, :lease_expired} =
              Messages.publish_reply(world.room, world.run1.run_id, run_credential(world.run1), %{
                claim_id: world.run1.claim_id,
-               generation: world.run1.generation,
-               runtime_epoch: 0,
                turn_id: model.active_turn,
                body: "must fail after lease expiry"
              })
@@ -509,8 +506,6 @@ defmodule SymmetryControl.Workrooms.InvariantsPropertyTest do
     {:ok, receipt} =
       Steering.ack_applied(world.run1.run_id, model.command_id, run_credential(world.run1), %{
         claim_id: world.run1.claim_id,
-        generation: world.run1.generation,
-        runtime_epoch: 0,
         turn_id: model.active_turn,
         covered_room_seq: command.covered_room_seq
       })
@@ -525,8 +520,6 @@ defmodule SymmetryControl.Workrooms.InvariantsPropertyTest do
     {:ok, receipt} =
       Steering.resolve_unapplied(world.run1.run_id, model.command_id, run_credential(world.run1), %{
         claim_id: world.run1.claim_id,
-        generation: world.run1.generation,
-        runtime_epoch: 0,
         turn_id: model.active_turn,
         status: "not_applied_proven"
       })
@@ -539,8 +532,6 @@ defmodule SymmetryControl.Workrooms.InvariantsPropertyTest do
     {:ok, receipt} =
       Steering.resolve_unapplied(world.run1.run_id, model.command_id, run_credential(world.run1), %{
         claim_id: world.run1.claim_id,
-        generation: world.run1.generation,
-        runtime_epoch: 0,
         turn_id: model.active_turn,
         status: "unknown"
       })
@@ -549,29 +540,24 @@ defmodule SymmetryControl.Workrooms.InvariantsPropertyTest do
     bump(%{model | command_status: :unknown})
   end
 
-  defp apply_operation(:acquire_run2, model, world) do
-    {:ok, _receipt} =
-      WriterLock.acquire!(world.worktree, instance_credential(world.instance), %{
-        run_id: world.run2.run_id,
-        claim_id: world.run2.claim_id,
-        generation: 1,
-        runtime_epoch: 0
-      })
+  defp apply_operation(:admit_run2, model, world) do
+    assert {:ok, %{"run_id" => run_id, "claim_id" => claim_id}} =
+             Admission.admit_next(world.room, instance_credential(world.instance), world.run2_admit)
 
+    assert current_owner(world) == run_id
     assert_one_owner(world)
-    bump(%{model | owner: world.run2.run_id})
+    bump(%{model | owner: run_id, run2: %{run_id: run_id, claim_id: claim_id}})
   end
 
   defp apply_operation(:release, model, world) do
-    {:ok, %{replayed: false}} = release(world, model.owner)
+    {:ok, %{replayed: false}} = release(world, model.run2)
 
     assert current_owner(world) == nil
-    bump(%{model | owner: nil, released_run2: true})
+    bump(%{model | owner: nil})
   end
 
   defp apply_operation(:drop_ack, model, world) do
-    owner = model.owner
-    %{apply_operation(:release, model, world) | unacked_release: owner}
+    %{apply_operation(:release, model, world) | unacked_release: model.run2}
   end
 
   defp apply_operation(:replay_release, model, world) do
@@ -582,25 +568,7 @@ defmodule SymmetryControl.Workrooms.InvariantsPropertyTest do
   end
 
   defp apply_operation(:release_before_pause, model, world) do
-    # The other active writer in this fixture has no persisted physical claim.
-    # Settle it first so the operation isolates the released physical writer.
-    run2 = world.run2
-
-    assert {:ok, {:accepted, _}} =
-             Runs.settle_terminal(
-               run2.run_id,
-               Ecto.UUID.generate(),
-               %{
-                 "claim_id" => run2.claim_id,
-                 "generation" => run2.generation,
-                 "runtime_epoch" => 0,
-                 "state" => "stopped",
-                 "outcome" => %{"exit_code" => 0}
-               },
-               instance_credential(world.instance)
-             )
-
-    assert {:ok, %{replayed: false}} = release(world, model.owner)
+    assert {:ok, %{replayed: false}} = release(world, world.run1)
 
     assert {:ok, %{pausing: false, event: event}} =
              Driver.pause_take_over(world.task, user_credential(world.user), %{
@@ -626,25 +594,13 @@ defmodule SymmetryControl.Workrooms.InvariantsPropertyTest do
   end
 
   defp apply_operation(:switch_stop, model, world) do
-    fenced_proof =
-      Map.merge(@proof, %{
-        "claim_id" => world.run1.claim_id,
-        "generation" => 1,
-        "runtime_epoch" => 0,
-        "owner_session_id" => "session-" <> world.run1.run_id,
-        "launch_id" => "launch-" <> world.run1.run_id,
-        "receipt_id" => "rcpt-" <> world.run1.run_id
-      })
-
     {:ok, {:accepted, _receipt}} =
       Runs.record_stop_proof(
         model.switch_id,
         %{
           "schema_version" => "symmetry.v2.switch_receipt",
           "switch_id" => model.switch_id,
-          "worktree_id" => world.worktree,
-          "from_run_id" => world.run1.run_id,
-          "stop_proof" => fenced_proof,
+          "stop_proof" => stop_proof(world.run1, "windows_job_object"),
           "fidelity" => %{"converted" => false, "installed" => false, "loaded" => false, "losses" => []}
         },
         instance_credential(world.instance)
@@ -668,23 +624,11 @@ defmodule SymmetryControl.Workrooms.InvariantsPropertyTest do
   defp apply_operation(:switch_complete, model, world) do
     refute wake_request?(world.room, "pi")
 
-    fenced_proof =
-      Map.merge(@proof, %{
-        "claim_id" => world.run1.claim_id,
-        "generation" => 1,
-        "runtime_epoch" => 0,
-        "owner_session_id" => "session-" <> world.run1.run_id,
-        "launch_id" => "launch-" <> world.run1.run_id,
-        "receipt_id" => "rcpt-" <> world.run1.run_id
-      })
-
     body = %{
       "schema_version" => "symmetry.v2.switch_completion",
       "switch_id" => model.switch_id,
-      "worktree_id" => world.worktree,
-      "from_run_id" => world.run1.run_id,
       "outcome" => "completed",
-      "stop_proof" => fenced_proof,
+      "stop_proof" => stop_proof(world.run1, "windows_job_object"),
       "fidelity" => %{
         "converted" => true,
         "installed" => true,
@@ -710,23 +654,11 @@ defmodule SymmetryControl.Workrooms.InvariantsPropertyTest do
   end
 
   defp apply_operation(:switch_abort, model, world) do
-    fenced_proof =
-      Map.merge(@proof, %{
-        "claim_id" => world.run1.claim_id,
-        "generation" => 1,
-        "runtime_epoch" => 0,
-        "owner_session_id" => "session-" <> world.run1.run_id,
-        "launch_id" => "launch-" <> world.run1.run_id,
-        "receipt_id" => "rcpt-" <> world.run1.run_id
-      })
-
     body = %{
       "schema_version" => "symmetry.v2.switch_completion",
       "switch_id" => model.switch_id,
-      "worktree_id" => world.worktree,
-      "from_run_id" => world.run1.run_id,
       "outcome" => "aborted",
-      "stop_proof" => fenced_proof,
+      "stop_proof" => stop_proof(world.run1, "windows_job_object"),
       "fidelity" => %{
         "converted" => false,
         "installed" => false,
@@ -752,6 +684,7 @@ defmodule SymmetryControl.Workrooms.InvariantsPropertyTest do
 
   defp assert_consistent!(model, world) do
     assert_one_owner(world)
+    assert current_owner(world) == model.owner
     assert model.room_seq <= room_seq(world.room)
 
     assert hops_in_bound!(world.room, model.hops)
@@ -833,16 +766,12 @@ defmodule SymmetryControl.Workrooms.InvariantsPropertyTest do
     |> normalize_uuid()
   end
 
-  defp release(world, owner) do
-    run = if owner == world.run1.run_id, do: world.run1, else: world.run2
-
-    WriterLock.release!(world.worktree, instance_credential(world.instance), %{
-      run_id: owner,
-      claim_id: run.claim_id,
-      generation: 1,
-      runtime_epoch: 0,
-      stop_proof: Map.merge(@proof, %{"launch_id" => "launch-" <> owner, "receipt_id" => "rcpt-" <> owner})
-    })
+  defp release(world, run) do
+    WriterLock.release!(
+      world.worktree,
+      instance_credential(world.instance),
+      release_attrs(run, world.local_worktree_id)
+    )
   end
 
   defp latest_command_id(world, active_turn) when is_binary(active_turn) do

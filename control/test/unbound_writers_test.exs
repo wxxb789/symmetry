@@ -1,6 +1,6 @@
 defmodule SymmetryControl.UnboundWritersTest do
   @moduledoc """
-  Goal 0047a (D7): before Bind ships, `resume_gdd`, GDD writer stage admission, and
+  Goal 0047a (D7): `resume_gdd`, GDD writer stage admission, and
   interactive writer admission fail visibly with `binding_required` on unbound Tasks,
   before they create a writer run, Control claim, lease, daemon lock, or process.
   Read-only work and bound writers keep their behavior.
@@ -46,7 +46,10 @@ defmodule SymmetryControl.UnboundWritersTest do
     request_id = request!(room, task_id, kind: "chat_turn", disposition: "wake")
 
     assert {:error, :binding_required} =
-             Admission.admit_next(room, instance_credential(ctx.instance), %{request_id: request_id})
+             Admission.admit_next(room, instance_credential(ctx.instance), %{
+               request_id: request_id,
+               claim_id: Ecto.UUID.generate()
+             })
 
     assert_refused_without_writer_state!(ctx, request_id, task_id)
 
@@ -54,7 +57,10 @@ defmodule SymmetryControl.UnboundWritersTest do
     resp =
       build_conn()
       |> send_bearer(ctx.instance_token)
-      |> json_post("/api/v2/workrooms/#{room}/admit", %{"request_id" => request_id})
+      |> json_post("/api/v2/workrooms/#{room}/admit", %{
+        "request_id" => request_id,
+        "claim_id" => Ecto.UUID.generate()
+      })
 
     assert resp.status == 422
     assert json_body(resp)["error"] == "binding_required"
@@ -105,14 +111,20 @@ defmodule SymmetryControl.UnboundWritersTest do
       request!(room, task_id, kind: "gdd_stage", stage: "implement", disposition: "stage")
 
     assert {:error, :binding_required} =
-             Admission.admit_next(room, instance_credential(ctx.instance), %{request_id: request_id})
+             Admission.admit_next(room, instance_credential(ctx.instance), %{
+               request_id: request_id,
+               claim_id: Ecto.UUID.generate()
+             })
 
     assert_refused_without_writer_state!(ctx, request_id, task_id)
 
     resp =
       build_conn()
       |> send_bearer(ctx.instance_token)
-      |> json_post("/api/v2/workrooms/#{room}/admit", %{"request_id" => request_id})
+      |> json_post("/api/v2/workrooms/#{room}/admit", %{
+        "request_id" => request_id,
+        "claim_id" => Ecto.UUID.generate()
+      })
 
     assert resp.status == 422
     assert json_body(resp)["error"] == "binding_required"
@@ -143,10 +155,11 @@ defmodule SymmetryControl.UnboundWritersTest do
 
     listed = Gdd.list_stage_requests_for_instance(ctx.instance.id)
     assert Enum.map(listed, & &1["execution_request_id"]) == [readonly_request]
-    assert hd(listed)["worktree_path"] == nil
+    assert %{"local_worktree_id" => nil} = hd(listed)
 
-    # A bound writer stage on the host instance is still offered with its worktree path.
-    worktree_id = worktree(ctx.instance, %{display_path: "C:/bound-0047a"})
+    # A bound writer stage advertises its registered local worktree identity, not its path.
+    local_id = String.duplicate("a", 64)
+    worktree_id = worktree(ctx.instance, %{local_worktree_id: local_id})
 
     bound_task =
       task(ctx.project, ctx.alice, %{
@@ -163,7 +176,7 @@ defmodule SymmetryControl.UnboundWritersTest do
 
     listed = Gdd.list_stage_requests_for_instance(ctx.instance.id)
     assert Enum.map(listed, & &1["execution_request_id"]) == [readonly_request, bound_request]
-    assert Enum.find(listed, &(&1["execution_request_id"] == bound_request))["worktree_path"] == "C:/bound-0047a"
+    assert %{"local_worktree_id" => ^local_id} = Enum.find(listed, &(&1["execution_request_id"] == bound_request))
     refute Enum.any?(listed, &(&1["execution_request_id"] == writer_request))
   end
 
@@ -179,7 +192,7 @@ defmodule SymmetryControl.UnboundWritersTest do
       )
 
     assert {:error, :binding_required} =
-             Admission.admit_next(room, instance_credential(ctx.instance), %{})
+             Admission.admit_next(room, instance_credential(ctx.instance), %{claim_id: Ecto.UUID.generate()})
 
     readonly_request =
       request!(room, task_id,
@@ -189,7 +202,7 @@ defmodule SymmetryControl.UnboundWritersTest do
         cause_event_seq: 2
       )
 
-    assert {:ok, admitted} = Admission.admit_next(room, instance_credential(ctx.instance), %{})
+    assert {:ok, admitted} = Admission.admit_next(room, instance_credential(ctx.instance), %{claim_id: Ecto.UUID.generate()})
     assert admitted["access_mode"] == "readonly"
     assert admitted["execution_request_id"] == readonly_request
 
@@ -206,11 +219,12 @@ defmodule SymmetryControl.UnboundWritersTest do
            ) == 0
 
     assert {:error, :binding_required} =
-             Admission.admit_next(room, instance_credential(ctx.instance), %{})
+             Admission.admit_next(room, instance_credential(ctx.instance), %{claim_id: Ecto.UUID.generate()})
   end
 
   test "bound writer admission and unbound read-only admission retain their behavior", ctx do
-    worktree_id = worktree(ctx.instance)
+    local_id = String.duplicate("a", 64)
+    worktree_id = worktree(ctx.instance, %{local_worktree_id: local_id})
 
     bound_task =
       task(ctx.project, ctx.alice, %{
@@ -224,7 +238,11 @@ defmodule SymmetryControl.UnboundWritersTest do
     writer_request = request!(bound_room, bound_task, kind: "gdd_stage", stage: "implement", disposition: "stage")
 
     assert {:ok, admitted} =
-             Admission.admit_next(bound_room, instance_credential(ctx.instance), %{request_id: writer_request})
+             Admission.admit_next(bound_room, instance_credential(ctx.instance), %{
+               request_id: writer_request,
+               claim_id: Ecto.UUID.generate(),
+               local_worktree_id: local_id
+             })
 
     assert admitted["access_mode"] == "writer"
     assert WriterLock.fetch(ctx.instance.id, worktree_id).owner_run_id == admitted["run_id"]
@@ -241,7 +259,10 @@ defmodule SymmetryControl.UnboundWritersTest do
       )
 
     assert {:ok, readonly} =
-             Admission.admit_next(unbound_room, instance_credential(ctx.instance), %{request_id: readonly_request})
+             Admission.admit_next(unbound_room, instance_credential(ctx.instance), %{
+               request_id: readonly_request,
+               claim_id: Ecto.UUID.generate()
+             })
 
     assert readonly["access_mode"] == "readonly"
   end
@@ -276,8 +297,6 @@ defmodule SymmetryControl.UnboundWritersTest do
                Ecto.UUID.generate(),
                %{
                  "claim_id" => writer.claim_id,
-                 "generation" => 1,
-                 "runtime_epoch" => 0,
                  "state" => "stopped",
                  "outcome" => %{"exit_code" => 0}
                },

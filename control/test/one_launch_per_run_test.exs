@@ -1,8 +1,7 @@
 defmodule SymmetryControl.OneLaunchPerRunTest do
   @moduledoc """
-  Goal 0047c: one launch per Run. After an accepted Stop, the same Run cannot reacquire the
-  worktree under another launch or receipt, including while stopping or after a switch
-  completes; a new Run on the same worktree can acquire it.
+  Goal 0047c: one launch per Run. After an accepted Stop, neither Admit replay nor a new
+  claim against the source request can reoccupy the worktree. A new Run on a new request can.
   """
 
   use SymmetryControl.DataCase, async: false
@@ -11,33 +10,39 @@ defmodule SymmetryControl.OneLaunchPerRunTest do
   import SymmetryControl.AuthFixtures
   import SymmetryControl.GraphFixtures
 
-  alias SymmetryControl.Accounts.Credential
   alias SymmetryControl.Repo
   alias SymmetryControl.Runs
+  alias SymmetryControl.Workrooms.Admission
   alias SymmetryControl.Workrooms.Driver
   alias SymmetryControl.Workrooms.Switches
-  alias SymmetryControl.Worktrees.RunStops
   alias SymmetryControl.Worktrees.WriterLock
 
-  @proof %{"wait_stopped" => true, "os_mechanism" => "windows_job_object"}
+  @local_id String.duplicate("a", 64)
 
   setup do
     alice = user(%{"email" => "one-launch-#{System.unique_integer([:positive])}@example.com"})
     project_id = project()
     {instance, _token} = instance(alice)
-    worktree = worktree(instance)
-    task = task(project_id, alice, %{execution_mode: "gdd", mode_generation: 1, host_instance_id: instance.id, worktree_id: worktree})
+    worktree = worktree(instance, %{local_worktree_id: @local_id})
+
+    task =
+      task(project_id, alice, %{
+        execution_mode: "gdd",
+        mode_generation: 1,
+        host_instance_id: instance.id,
+        worktree_id: worktree
+      })
+
     room = workroom(project_id, %{task_id: task})
 
-    %{alice: alice, instance: instance, worktree: worktree, task: task, room: room}
+    %{alice: alice, instance: instance, credential: instance_credential(instance), worktree: worktree, task: task, room: room}
   end
 
   test "a stopping run cannot reacquire after its accepted stop", ctx do
-    writer = run(ctx.instance, ctx.alice, ctx.room, %{task_id: ctx.task})
-    claim(ctx.instance, ctx.worktree, writer)
-    credential = Credential.instance(ctx.instance, ctx.alice)
-    fence = WriterLock.fetch(ctx.instance.id, ctx.worktree).owner_fence
-    release_attrs = release_attrs(writer, fence)
+    attrs = pending_admit(ctx)
+    assert {:ok, writer} = admit(ctx, attrs)
+    run_id = writer["run_id"]
+    release = release_attrs(writer, @local_id)
 
     assert {:ok, %{pausing: true}} =
              Driver.pause_take_over(ctx.task, user_credential(ctx.alice), %{
@@ -45,52 +50,40 @@ defmodule SymmetryControl.OneLaunchPerRunTest do
                expected_mode_generation: 1
              })
 
-    assert Repo.one!(from(r in "runs", where: r.id == type(^writer.run_id, :binary_id), select: r.state)) ==
-             "stopping"
+    assert Repo.one!(from(r in "runs", where: r.id == type(^run_id, :binary_id), select: r.state)) == "stopping"
 
-    assert {:ok, %{replayed: false}} = WriterLock.release!(ctx.worktree, credential, release_attrs)
-    assert RunStops.stopped?(writer.run_id)
-    stops = stop_rows(writer.run_id)
+    assert {:ok, %{replayed: false}} = WriterLock.release!(ctx.worktree, ctx.credential, release)
+    assert [{proof, _, _, _}] = stops = stop_rows(run_id)
+    assert proof == release["stop_proof"]
     claim_after = WriterLock.fetch(ctx.instance.id, ctx.worktree)
     assert claim_after.owner_run_id == nil
 
-    replacement = %{fence | "launch_id" => "launch-replacement", "receipt_id" => "rcpt-replacement"}
-    assert {:error, :ownership_lost} =
-             WriterLock.acquire!(ctx.worktree, credential, Map.put(replacement, "run_id", writer.run_id))
-
+    assert {:error, :run_already_active} = admit(ctx, attrs)
+    assert {:error, :no_runnable_request} = admit(ctx, %{attrs | claim_id: Ecto.UUID.generate()})
     assert WriterLock.fetch(ctx.instance.id, ctx.worktree) == claim_after
-    assert stop_rows(writer.run_id) == stops
 
-    new_run = run(ctx.instance, ctx.alice, ctx.room, %{task_id: ctx.task})
-    assert {:ok, %{acquired: true}} = WriterLock.acquire!(ctx.worktree, credential, fence_for(new_run))
-    assert WriterLock.fetch(ctx.instance.id, ctx.worktree).owner_run_id == new_run.run_id
-    assert {:error, :ownership_lost} =
-             WriterLock.acquire!(ctx.worktree, credential, Map.put(replacement, "run_id", writer.run_id))
-    assert stop_rows(writer.run_id) == stops
+    assert {:ok, successor} = admit(ctx, pending_admit(ctx))
+    assert successor["run_id"] != run_id
+    claim_with_successor = WriterLock.fetch(ctx.instance.id, ctx.worktree)
+    assert claim_with_successor.owner_run_id == successor["run_id"]
+    assert {:error, :run_already_active} = admit(ctx, attrs)
+    assert WriterLock.fetch(ctx.instance.id, ctx.worktree) == claim_with_successor
+    assert stop_rows(run_id) == stops
   end
 
   test "a switch-stopped source run cannot reacquire after completion while a new run can", ctx do
-    writer = run(ctx.instance, ctx.alice, ctx.room, %{task_id: ctx.task})
-    claim(ctx.instance, ctx.worktree, writer)
-    credential = Credential.instance(ctx.instance, ctx.alice)
-    fence = WriterLock.fetch(ctx.instance.id, ctx.worktree).owner_fence
+    attrs = pending_admit(ctx)
+    assert {:ok, writer} = admit(ctx, attrs)
+    run_id = writer["run_id"]
 
     assert {:ok, %{switch_id: switch_id}} =
              Switches.initiate(ctx.task, user_credential(ctx.alice), %{
-               from_run_id: writer.run_id,
+               from_run_id: run_id,
                to_agent_profile: "claude_code",
                expected_driver_revision: 1
              })
 
-    stop_proof =
-      Map.merge(@proof, %{
-        "claim_id" => fence["claim_id"],
-        "generation" => fence["generation"],
-        "runtime_epoch" => fence["runtime_epoch"],
-        "owner_session_id" => fence["owner_session_id"],
-        "launch_id" => fence["launch_id"],
-        "receipt_id" => fence["receipt_id"]
-      })
+    proof = stop_proof(writer)
 
     assert {:ok, {:accepted, _}} =
              Runs.record_stop_proof(
@@ -98,22 +91,18 @@ defmodule SymmetryControl.OneLaunchPerRunTest do
                %{
                  "schema_version" => "symmetry.v2.switch_receipt",
                  "switch_id" => switch_id,
-                 "worktree_id" => ctx.worktree,
-                 "from_run_id" => writer.run_id,
-                 "stop_proof" => stop_proof,
+                 "stop_proof" => proof,
                  "fidelity" => %{"converted" => false, "installed" => false, "loaded" => false, "losses" => []}
                },
-               credential
+               ctx.credential
              )
 
-    assert {:ok, %{state: "completed"}} =
-             Switches.complete(switch_id, credential, %{
+    assert {:ok, %{state: "completed", wake_request_id: target_request_id}} =
+             Switches.complete(switch_id, ctx.credential, %{
                "schema_version" => "symmetry.v2.switch_completion",
                "switch_id" => switch_id,
-               "worktree_id" => ctx.worktree,
-               "from_run_id" => writer.run_id,
                "outcome" => "completed",
-               "stop_proof" => stop_proof,
+               "stop_proof" => proof,
                "fidelity" => %{
                  "converted" => true,
                  "installed" => true,
@@ -130,52 +119,47 @@ defmodule SymmetryControl.OneLaunchPerRunTest do
                }
              })
 
-    assert Repo.one!(from(r in "runs", where: r.id == type(^writer.run_id, :binary_id), select: r.state)) ==
-             "stopped"
+    assert Repo.one!(from(r in "runs", where: r.id == type(^run_id, :binary_id), select: r.state)) == "stopped"
 
     claim_after = WriterLock.fetch(ctx.instance.id, ctx.worktree)
     assert claim_after.owner_run_id == nil
     assert claim_after.active_switch_id == nil
-    stops = stop_rows(writer.run_id)
-    assert [{launch, _, _, _}] = stops
-    assert launch == fence["launch_id"]
+    assert [{^proof, _, _, _}] = stops = stop_rows(run_id)
 
-    changed = %{fence | "launch_id" => "launch-after-switch", "receipt_id" => "rcpt-after-switch"}
-    assert {:error, :run_not_active} = WriterLock.acquire!(ctx.worktree, credential, Map.put(changed, "run_id", writer.run_id))
+    assert {:error, :run_not_active} = admit(ctx, attrs)
+    assert {:error, :no_runnable_request} = admit(ctx, %{attrs | claim_id: Ecto.UUID.generate()})
     assert WriterLock.fetch(ctx.instance.id, ctx.worktree) == claim_after
-    assert stop_rows(writer.run_id) == stops
 
-    new_run = run(ctx.instance, ctx.alice, ctx.room, %{task_id: ctx.task})
-    assert {:ok, %{acquired: true}} = WriterLock.acquire!(ctx.worktree, credential, fence_for(new_run))
-    assert WriterLock.fetch(ctx.instance.id, ctx.worktree).owner_run_id == new_run.run_id
-    assert {:error, :run_not_active} = WriterLock.acquire!(ctx.worktree, credential, Map.put(changed, "run_id", writer.run_id))
-    assert stop_rows(writer.run_id) == stops
+    assert {:ok, %{"target_agent_profile" => "claude_code"} = successor} = admit(ctx, admit_attrs(target_request_id))
+    assert successor["run_id"] != run_id
+    claim_with_successor = WriterLock.fetch(ctx.instance.id, ctx.worktree)
+    assert claim_with_successor.owner_run_id == successor["run_id"]
+    assert {:error, :run_not_active} = admit(ctx, attrs)
+    assert WriterLock.fetch(ctx.instance.id, ctx.worktree) == claim_with_successor
+    assert stop_rows(run_id) == stops
   end
 
-  defp release_attrs(run, fence) do
-    Map.merge(fence, %{
-      "run_id" => run.run_id,
-      "stop_proof" => Map.merge(@proof, %{"launch_id" => fence["launch_id"], "receipt_id" => fence["receipt_id"]})
+  defp pending_admit(ctx) do
+    Admission.insert_request!(%{
+      workroom_id: ctx.room,
+      task_id: ctx.task,
+      kind: "chat_turn",
+      disposition: "wake",
+      target_agent_profile: "codex",
+      cause_event_seq: System.unique_integer([:positive]),
+      epoch_id: 0
     })
+    |> admit_attrs()
   end
 
-  defp fence_for(run) do
-    %{
-      run_id: run.run_id,
-      claim_id: run.claim_id,
-      generation: 1,
-      runtime_epoch: 0,
-      launch_id: "launch-" <> run.run_id,
-      receipt_id: "rcpt-" <> run.run_id
-    }
-  end
+  defp admit_attrs(request_id), do: %{request_id: request_id, claim_id: Ecto.UUID.generate(), local_worktree_id: @local_id}
+  defp admit(ctx, attrs), do: Admission.admit_next(ctx.room, ctx.credential, attrs)
 
   defp stop_rows(run_id) do
     Repo.all(
       from(s in "run_stops",
         where: s.run_id == type(^run_id, :binary_id),
-        order_by: s.launch_id,
-        select: {s.launch_id, s.proof_sha256, s.accepted_at, s.worktree_id}
+        select: {s.stop_proof, s.proof_sha256, s.accepted_at, s.worktree_id}
       )
     )
   end

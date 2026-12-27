@@ -68,7 +68,7 @@ defmodule SymmetryControl.SwitchStopConformanceTest do
 
     writer_seq = post_wake(ctx, id: "switch-wake")
     writer_request = request_at(ctx.room, writer_seq)
-    run = accepted_admit(ctx, %{"request_id" => writer_request.id})
+    run = accepted_admit(ctx, %{"request_id" => writer_request.id, "local_worktree_id" => local_id})
     assert run["access_mode"] == "writer"
     assert run["worktree_id"] == worktree_id
 
@@ -94,22 +94,11 @@ defmodule SymmetryControl.SwitchStopConformanceTest do
              )
            ) == "running"
 
-    proof = %{
-      "wait_stopped" => true,
-      "os_mechanism" => "linux_process_group",
-      "claim_id" => run["claim_id"],
-      "generation" => run["generation"],
-      "runtime_epoch" => run["runtime_epoch"],
-      "owner_session_id" => run["owner_session_id"],
-      "launch_id" => run["launch_id"],
-      "receipt_id" => run["receipt_id"]
-    }
+    proof = SymmetryControl.GraphFixtures.stop_proof(run)
 
     stop_body = %{
       "schema_version" => "symmetry.v2.switch_receipt",
       "switch_id" => switch_id,
-      "worktree_id" => worktree_id,
-      "from_run_id" => run["run_id"],
       "stop_proof" => proof,
       "fidelity" => %{"converted" => true, "installed" => false, "loaded" => false, "losses" => []}
     }
@@ -117,8 +106,6 @@ defmodule SymmetryControl.SwitchStopConformanceTest do
     completion = %{
       "schema_version" => "symmetry.v2.switch_completion",
       "switch_id" => switch_id,
-      "worktree_id" => worktree_id,
-      "from_run_id" => run["run_id"],
       "outcome" => "completed",
       "stop_proof" => proof,
       "fidelity" => %{
@@ -227,6 +214,7 @@ defmodule SymmetryControl.SwitchStopConformanceTest do
   end
 
   defp accepted_admit(ctx, attrs) do
+    attrs = Map.put(attrs, "claim_id", Ecto.UUID.generate())
     response = post_as(ctx.token, "/api/v2/workrooms/#{ctx.room}/admit", attrs)
     assert response.status == 200, response.resp_body
     json_body(response)

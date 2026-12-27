@@ -23,8 +23,10 @@ defmodule SymmetryControl.Workrooms.RoomSyncRedactionTest do
   alias SymmetryControl.Workrooms.Query
   alias SymmetryControl.Workrooms.Redaction
   alias SymmetryControl.Workrooms.Steering
+  alias SymmetryControl.Worktrees.WriterLock
 
   @secret "SECRET-redaction-payload"
+  @local_worktree_id String.duplicate("a", 64)
 
   setup do
     user = user()
@@ -175,7 +177,9 @@ defmodule SymmetryControl.Workrooms.RoomSyncRedactionTest do
   end
 
   test "turn seeds build tombstones instead of redacted content", ctx do
-    room = workroom(ctx.project, %{max_agent_hops: 1})
+    worktree_id = worktree(ctx.instance, %{local_worktree_id: @local_worktree_id})
+    task_id = task(ctx.project, ctx.user, %{host_instance_id: ctx.instance.id, worktree_id: worktree_id})
+    room = workroom(ctx.project, %{task_id: task_id, max_agent_hops: 1})
 
     assert {:ok, message} =
              Messages.post_message(room, ctx.credential, %{
@@ -189,7 +193,7 @@ defmodule SymmetryControl.Workrooms.RoomSyncRedactionTest do
     [before_request] = Enum.filter(requests, &(&1.target == "codex"))
     [after_request] = Enum.filter(requests, &(&1.target == "claude_code"))
 
-    admitted_before = admit!(room, ctx.instance, before_request.id)
+    admitted_before = admit!(room, ctx.instance, before_request.id, @local_worktree_id)
     credential_before = admitted_credential(admitted_before, ctx.instance, ctx.user)
     assert admitted_before["seed_room_seq"] == message.seq
 
@@ -202,13 +206,13 @@ defmodule SymmetryControl.Workrooms.RoomSyncRedactionTest do
                steer_mode: "unsupported",
                seed_room_seq: admitted_before["seed_room_seq"],
                redaction_version: admitted_before["redaction_version"],
-               runtime_epoch: admitted_before["runtime_epoch"],
-               claim_id: admitted_before["claim_id"],
-               generation: admitted_before["generation"]
+               claim_id: admitted_before["claim_id"]
              })
 
+    stop_unstarted_writer!(admitted_before, ctx.instance)
+
     # A request still pending across the redaction receives a tombstone, never the payload.
-    admitted_after = admit!(room, ctx.instance, after_request.id)
+    admitted_after = admit!(room, ctx.instance, after_request.id, @local_worktree_id)
     seed = admitted_after["seed_payload"]
 
     assert admitted_after["seed_room_seq"] == cut_after
@@ -217,6 +221,7 @@ defmodule SymmetryControl.Workrooms.RoomSyncRedactionTest do
     refute encoded(seed) =~ @secret
     assert Enum.map(seed["seed_events"], & &1["seq"]) == Enum.to_list(1..cut_after)
     assert tombstone?(seed["seed_events"], message.seq)
+    stop_unstarted_writer!(admitted_after, ctx.instance)
 
     assert {:ok, second} =
              Messages.post_message(room, ctx.credential, %{
@@ -225,7 +230,7 @@ defmodule SymmetryControl.Workrooms.RoomSyncRedactionTest do
              })
 
     [second_request] = requests_for(room, second.seq)
-    admitted_later = admit!(room, ctx.instance, second_request.id)
+    admitted_later = admit!(room, ctx.instance, second_request.id, @local_worktree_id)
     later_seed = admitted_later["seed_payload"]
 
     assert admitted_later["seed_room_seq"] == second.seq
@@ -249,8 +254,6 @@ defmodule SymmetryControl.Workrooms.RoomSyncRedactionTest do
     assert {:ok, held} =
              Messages.hold_stale_reply(room, run.run_id, run_credential(run), %{
                claim_id: run.claim_id,
-               generation: run.generation,
-               runtime_epoch: run.runtime_epoch,
                turn_id: turn.turn_id,
                body: "stale draft"
              })
@@ -523,11 +526,22 @@ defmodule SymmetryControl.Workrooms.RoomSyncRedactionTest do
     page
   end
 
-  defp admit!(room, instance, request_id) do
-    assert {:ok, admitted} =
-             Admission.admit_next(room, instance_credential(instance), %{request_id: request_id})
+  defp admit!(room, instance, request_id, local_worktree_id \\ nil) do
+    attrs = %{claim_id: Ecto.UUID.generate(), request_id: request_id}
+    attrs = if local_worktree_id, do: Map.put(attrs, :local_worktree_id, local_worktree_id), else: attrs
 
+    assert {:ok, admitted} = Admission.admit_next(room, instance_credential(instance), attrs)
     admitted
+  end
+
+  defp stop_unstarted_writer!(admitted, instance) do
+    assert {:ok, %{released: true}} =
+             WriterLock.no_launch_stop!(admitted["worktree_id"], instance_credential(instance), %{
+               "schema_version" => "symmetry.v2.no_launch_stop",
+               "run_id" => admitted["run_id"],
+               "claim_id" => admitted["claim_id"],
+               "local_worktree_id" => admitted["local_worktree_id"]
+             })
   end
 
   defp admitted_credential(admitted, instance, user) do

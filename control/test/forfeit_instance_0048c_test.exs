@@ -36,7 +36,8 @@ defmodule SymmetryControl.ForfeitInstance0048cTest do
     alice = user(%{"email" => "forfeit-0048c-#{System.unique_integer([:positive])}@example.com"})
     project_id = project()
     {instance, instance_token} = instance(alice)
-    worktree = worktree(instance)
+    local_worktree_id = String.duplicate("a", 64)
+    worktree = worktree(instance, %{local_worktree_id: local_worktree_id})
 
     task =
       task(project_id, alice, %{
@@ -53,6 +54,7 @@ defmodule SymmetryControl.ForfeitInstance0048cTest do
       instance: instance,
       instance_token: instance_token,
       worktree: worktree,
+      local_worktree_id: local_worktree_id,
       task: task,
       room: room
     }
@@ -67,8 +69,6 @@ defmodule SymmetryControl.ForfeitInstance0048cTest do
     {:ok, approval} =
       Approvals.request(ctx.room, writer.run_id, instance_credential(ctx.instance), %{
         claim_id: writer.claim_id,
-        generation: 1,
-        runtime_epoch: 0,
         turn_id: turn.turn_id,
         payload: %{"tool" => "shell"}
       })
@@ -130,7 +130,7 @@ defmodule SymmetryControl.ForfeitInstance0048cTest do
     assert {:error, :credential_revoked} =
              Runs.record_progress(
                writer.run_id,
-               %{claim_id: writer.claim_id, generation: 1, runtime_epoch: 0, observed_room_seq: 4},
+               %{claim_id: writer.claim_id, observed_room_seq: 4},
                live_run_credential
              )
 
@@ -143,7 +143,7 @@ defmodule SymmetryControl.ForfeitInstance0048cTest do
              )
 
     assert {:error, :no_runnable_request} =
-             Admission.admit_next(ctx.room, instance_credential(ctx.instance), %{request_id: writer.request_id})
+             Admission.admit_next(ctx.room, instance_credential(ctx.instance), admit_attrs(ctx, writer))
 
     assert run_row(other.run.run_id).state == "running"
     assert request_state(other.run.request_id) == "running"
@@ -366,7 +366,6 @@ defmodule SymmetryControl.ForfeitInstance0048cTest do
 
   test "legacy stop facts are preserved intact and never receive a second administrative stop", ctx do
     run = writer_run(ctx, %{task_id: ctx.task})
-    claim = WriterLock.fetch(ctx.instance.id, ctx.worktree)
     launch_id = "launch-" <> run.run_id
     receipt_id = "rcpt-" <> run.run_id
 
@@ -376,7 +375,14 @@ defmodule SymmetryControl.ForfeitInstance0048cTest do
       receipt_id: receipt_id,
       source: "claim:" <> ctx.worktree,
       worktree_id: Ecto.UUID.dump!(ctx.worktree),
-      fence: claim.owner_fence,
+      fence: %{
+        "claim_id" => run.claim_id,
+        "generation" => run.generation,
+        "runtime_epoch" => run.runtime_epoch,
+        "owner_session_id" => "session-" <> run.run_id,
+        "launch_id" => launch_id,
+        "receipt_id" => receipt_id
+      },
       stop_proof: %{
         "wait_stopped" => true,
         "os_mechanism" => "windows_job_object",
@@ -409,17 +415,10 @@ defmodule SymmetryControl.ForfeitInstance0048cTest do
   test "real WaitStopped evidence is preserved and replaying an old revoke epoch leaves successor occupancy unchanged",
        ctx do
     run = writer_run(ctx, %{task_id: ctx.task})
-    claim = WriterLock.fetch(ctx.instance.id, ctx.worktree)
-    proof = %{"wait_stopped" => true, "os_mechanism" => "windows_job_object"}
-
-    release_attrs =
-      Map.merge(claim.owner_fence, %{
-        "run_id" => run.run_id,
-        "stop_proof" => proof
-      })
+    proof = stop_proof(run, "windows_job_object")
 
     assert {:ok, %{replayed: false}} =
-             WriterLock.release!(ctx.worktree, instance_credential(ctx.instance), release_attrs)
+             WriterLock.release!(ctx.worktree, instance_credential(ctx.instance), %{stop_proof: proof})
 
     transition = "ended-after-real-stop"
 
@@ -431,27 +430,13 @@ defmodule SymmetryControl.ForfeitInstance0048cTest do
                instance_credential(ctx.instance)
              )
 
-    stop_before =
-      Repo.all(
-        from(s in "run_stops",
-          where: s.run_id == type(^run.run_id, :binary_id),
-          select: %{launch_id: s.launch_id, proof_sha256: s.proof_sha256, accepted_at: s.accepted_at}
-        )
-      )
-
-    assert length(stop_before) == 1
+    stop_before = select_stops(run.run_id)
+    assert [%{stop_proof: ^proof}] = stop_before
     terminal_before = run_row(run.run_id)
 
     assert :ok = Accounts.revoke_instance(ctx.instance.id, ctx.alice.id)
     assert run_row(run.run_id) == terminal_before
-
-    assert Repo.all(
-             from(s in "run_stops",
-               where: s.run_id == type(^run.run_id, :binary_id),
-               select: %{launch_id: s.launch_id, proof_sha256: s.proof_sha256, accepted_at: s.accepted_at}
-             )
-           ) == stop_before
-
+    assert select_stops(run.run_id) == stop_before
     assert admin_stop_count(run.run_id) == 0
 
     readback = readback!(ctx.instance.id)
@@ -480,8 +465,7 @@ defmodule SymmetryControl.ForfeitInstance0048cTest do
   test "forfeiture is not WaitStopped: switch completion, stop proof, and release replay reject it",
        ctx do
     run = writer_run(ctx, %{task_id: ctx.task})
-    claim_before = WriterLock.fetch(ctx.instance.id, ctx.worktree)
-    proof = Map.merge(claim_before.owner_fence, %{"wait_stopped" => true, "os_mechanism" => "windows_job_object"})
+    proof = stop_proof(run, "windows_job_object")
 
     assert {:ok, %{switch_id: switch_id}} =
              Switches.initiate(ctx.task, user_credential(ctx.alice), %{
@@ -495,8 +479,7 @@ defmodule SymmetryControl.ForfeitInstance0048cTest do
     assert admin_stop_count(run.run_id) == 1
     refute RunStops.stopped?(run.run_id)
     assert Repo.exists?(from(s in "run_admin_stops", where: s.run_id == type(^run.run_id, :binary_id)))
-    refute Repo.exists?(from(s in "run_stops", where: s.run_id == type(^run.run_id, :binary_id)))
-    refute RunStops.stopped?(run.run_id, "launch-" <> run.run_id)
+    refute RunStops.stopped?(run.run_id, run.claim_id)
 
     cleared_claim = WriterLock.fetch(ctx.instance.id, ctx.worktree)
 
@@ -515,8 +498,6 @@ defmodule SymmetryControl.ForfeitInstance0048cTest do
     completion = %{
       "schema_version" => "symmetry.v2.switch_completion",
       "switch_id" => switch_id,
-      "worktree_id" => ctx.worktree,
-      "from_run_id" => run.run_id,
       "outcome" => "completed",
       "stop_proof" => proof,
       "fidelity" => %{
@@ -553,8 +534,6 @@ defmodule SymmetryControl.ForfeitInstance0048cTest do
     stop_receipt = %{
       "schema_version" => "symmetry.v2.switch_receipt",
       "switch_id" => switch_id,
-      "worktree_id" => ctx.worktree,
-      "from_run_id" => run.run_id,
       "stop_proof" => proof,
       "fidelity" => %{"converted" => false, "installed" => false, "loaded" => false, "losses" => []}
     }
@@ -565,30 +544,14 @@ defmodule SymmetryControl.ForfeitInstance0048cTest do
     assert handoff_state(switch_id) == "pending"
     refute Repo.exists?(from(s in "run_stops", where: s.run_id == type(^run.run_id, :binary_id)))
 
-    release_attrs =
-      Map.merge(claim_before.owner_fence, %{
-        "run_id" => run.run_id,
-        "owner_run_id" => run.run_id,
-        "stop_proof" => proof
-      })
-
-    assert {:error, :worktree_claim_not_owned} =
-             WriterLock.release!(ctx.worktree, instance_credential(ctx.instance), release_attrs)
+    assert {:error, :worktree_claim_not_found} =
+             WriterLock.release!(ctx.worktree, instance_credential(ctx.instance), %{stop_proof: proof})
 
     assert WriterLock.fetch(ctx.instance.id, ctx.worktree).owner_run_id == nil
     refute Repo.exists?(from(s in "run_stops", where: s.run_id == type(^run.run_id, :binary_id)))
 
-    assert {:error, :run_not_active} =
-             WriterLock.acquire!(
-               ctx.worktree,
-               instance_credential(ctx.instance),
-               Map.merge(claim_before.owner_fence, %{
-                 "run_id" => run.run_id,
-                 "claim_id" => run.claim_id,
-                 "generation" => 1,
-                 "runtime_epoch" => 0
-               })
-             )
+    assert {:error, :no_runnable_request} =
+             Admission.admit_next(ctx.room, instance_credential(ctx.instance), admit_attrs(ctx, run))
 
     refute Repo.exists?(
              from(e in "execution_requests",
@@ -602,13 +565,7 @@ defmodule SymmetryControl.ForfeitInstance0048cTest do
   test "forfeit clears a switch fence left after real stop proof while preserving the stop and terminal",
        ctx do
     run = writer_run(ctx, %{task_id: ctx.task})
-    claim = WriterLock.fetch(ctx.instance.id, ctx.worktree)
-
-    proof =
-      Map.merge(claim.owner_fence, %{
-        "wait_stopped" => true,
-        "os_mechanism" => "windows_job_object"
-      })
+    proof = stop_proof(run, "windows_job_object")
 
     assert {:ok, %{switch_id: switch_id}} =
              Switches.initiate(ctx.task, user_credential(ctx.alice), %{
@@ -620,8 +577,6 @@ defmodule SymmetryControl.ForfeitInstance0048cTest do
     stop_body = %{
       "schema_version" => "symmetry.v2.switch_receipt",
       "switch_id" => switch_id,
-      "worktree_id" => ctx.worktree,
-      "from_run_id" => run.run_id,
       "stop_proof" => proof,
       "fidelity" => %{"converted" => false, "installed" => false, "loaded" => false, "losses" => []}
     }
@@ -639,21 +594,13 @@ defmodule SymmetryControl.ForfeitInstance0048cTest do
     assert mid_claim.fenced_until_stop_of_run_id == nil
     assert mid_claim.active_switch_id == switch_id
 
-    select_stops = fn ->
-      Repo.all(
-        from(s in "run_stops",
-          where: s.run_id == type(^run.run_id, :binary_id),
-          select: %{launch_id: s.launch_id, proof_sha256: s.proof_sha256, accepted_at: s.accepted_at}
-        )
-      )
-    end
-
-    stops_before = select_stops.()
+    stops_before = select_stops(run.run_id)
+    assert [%{stop_proof: ^proof}] = stops_before
     terminal_before = run_row(run.run_id)
 
     assert :ok = Accounts.revoke_instance(ctx.instance.id, ctx.alice.id)
     assert run_row(run.run_id) == terminal_before
-    assert select_stops.() == stops_before
+    assert select_stops(run.run_id) == stops_before
     assert admin_stop_count(run.run_id) == 0
 
     cleared = WriterLock.fetch(ctx.instance.id, ctx.worktree)
@@ -686,8 +633,6 @@ defmodule SymmetryControl.ForfeitInstance0048cTest do
     completion = %{
       "schema_version" => "symmetry.v2.switch_completion",
       "switch_id" => switch_id,
-      "worktree_id" => ctx.worktree,
-      "from_run_id" => run.run_id,
       "outcome" => "completed",
       "stop_proof" => proof,
       "fidelity" => %{
@@ -723,13 +668,12 @@ defmodule SymmetryControl.ForfeitInstance0048cTest do
   test "a stored pause target remains blocked after forfeit because Forfeit is not physical stop proof",
        ctx do
     run = writer_run(ctx, %{task_id: ctx.task})
-    launch_id = "launch-" <> run.run_id
 
     Repo.update_all(
       from(t in "tasks", where: t.id == type(^ctx.task, :binary_id)),
       set: [
         pausing_until_stop_of_run_id: Ecto.UUID.dump!(run.run_id),
-        pausing_until_stop_of_launch_id: launch_id
+        pausing_until_stop_of_launch_id: run.claim_id
       ]
     )
 
@@ -747,6 +691,7 @@ defmodule SymmetryControl.ForfeitInstance0048cTest do
       )
 
     task = %{stored | pausing_until_stop_of_run_id: Ecto.UUID.load!(stored.pausing_until_stop_of_run_id)}
+    assert task.pausing_until_stop_of_launch_id == run.claim_id
     assert RunStops.pause_blocked?(task)
     refute Repo.exists?(from(s in "run_stops", where: s.run_id == type(^run.run_id, :binary_id)))
   end
@@ -778,14 +723,16 @@ defmodule SymmetryControl.ForfeitInstance0048cTest do
     %{instance: instance, worktree: worktree, task: task, room: room, run: run}
   end
 
+  defp admit_attrs(ctx, run) do
+    %{request_id: run.request_id, claim_id: Ecto.UUID.generate(), local_worktree_id: ctx.local_worktree_id}
+  end
+
   defp terminal_body(run, transition, state) do
     %{
       "schema_version" => "symmetry.v2.terminal_transition",
-      "generation" => run.generation,
       "claim_id" => run.claim_id,
       "transition_id" => transition,
-      "state" => state,
-      "runtime_epoch" => run.runtime_epoch
+      "state" => state
     }
   end
 
@@ -861,6 +808,22 @@ defmodule SymmetryControl.ForfeitInstance0048cTest do
     Enum.find(
       Repo.all(from(j in Oban.Job, where: j.worker == "SymmetryControl.Execution.ForfeitWorker")),
       &(&1.args["instance_id"] == instance_id and &1.args["revoke_epoch"] == revoke_epoch)
+    )
+  end
+
+  defp select_stops(run_id) do
+    Repo.all(
+      from(s in "run_stops",
+        where: s.run_id == type(^run_id, :binary_id),
+        select: %{
+          launch_id: s.launch_id,
+          worktree_id: s.worktree_id,
+          fence: s.fence,
+          stop_proof: s.stop_proof,
+          proof_sha256: s.proof_sha256,
+          accepted_at: s.accepted_at
+        }
+      )
     )
   end
 
