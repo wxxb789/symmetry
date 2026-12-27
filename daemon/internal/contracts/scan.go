@@ -391,7 +391,7 @@ func unsafeIntegerLexeme(lexeme string) bool {
 	return digits > maxSafeInteger
 }
 
-// Decode runs the raw scan, JSON decode, and Draft 7 validation in order.
+// Decode runs the raw scan, JSON decode, and Draft 2020-12 validation in order.
 func Decode(validator *Validator, schemaName string, data []byte) (map[string]any, error) {
 	if failure := ScanWireJSON(data); failure != nil {
 		return nil, failure

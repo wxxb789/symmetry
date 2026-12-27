@@ -13,6 +13,7 @@ defmodule SymmetryControl.Workrooms.EventLog do
   alias SymmetryControl.Repo
   alias SymmetryControl.UUID
   alias SymmetryControl.Workrooms.Query
+  alias SymmetryControl.Workrooms.TurnReceipts
 
   @max_limit 500
   @event_columns [
@@ -135,6 +136,10 @@ defmodule SymmetryControl.Workrooms.EventLog do
       ),
       set: [is_quarantined: true, payload: %{}]
     )
+
+    # Turn receipts keep a replayable copy of the published/held event; scrub any
+    # matching event/notice reference so quarantined content never remains durable.
+    TurnReceipts.redact_event!(room.id, seq)
 
     # Scrub/suppress any undelivered run_commands carrying a copy of the redacted event.
     Repo.update_all(

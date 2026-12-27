@@ -13,8 +13,8 @@ passed because CI is unavailable locally.
 | `control/`, migrations, auth policy | `bun run .harness/check.ts --group control` (dev compile, PostgreSQL 18 baseline, tests, prod compile, auth surface, runtime guards) |
 | `daemon/` | `bun run .harness/check.ts --group daemon` |
 | `contracts/spec/`, `contracts/generated/`, wire scanners, envelope types | `bun run .harness/check.ts --group contracts` (TypeSpec compile + drift check + raw scan + Draft 2020-12 parity with format assertions in Elixir `jsv`, Go `jsonschema/v6`, Bun/TS `Ajv2020` + zero-`eval` SPA validator parity) |
-| `frontend/` | `bun run .harness/check.ts --group frontend` |
-| `specs/quint/`, `specs/quint-must-fail/`, `.harness/lib/formal*.ts`, `.harness/checks/formal.ts`, `.github/workflows/formal.yml` | `bun run .harness/check.ts --group formal` (pinned Quint 0.35.0 + Temurin JDK 25: typecheck/test every spec, exhaustive TLC on the documented Run Fence bounds, seeded witnesses and ITF traces, seeded mutants, must-fail fixtures); `bun run .harness/check.ts --group control` replays every checked-in Run Fence ITF trace through the production Elixir seams on PostgreSQL 18; `bun run .harness/check.ts --group release` when runtime images or workflows change; `release.yml` calls `formal.yml` through `workflow_call` and both `publish` and `containers` need that call; built images are inspected free of `java` and Quint in `--group containers`; the formal group is manual (`workflow_dispatch`/`workflow_call`) and stays out of per-PR `ci.yml` |
+| `frontend/` | `bun run .harness/check.ts --group frontend`; `bun run .harness/check.ts --group storybook` (accessibility in both themes and Step 1A interactions) |
+| `specs/quint/`, `specs/quint-must-fail/`, `.harness/lib/formal*.ts`, `.harness/checks/formal.ts`, `.github/workflows/formal.yml` | `bun run .harness/check.ts --group formal` (pinned Quint 0.35.0 + Temurin JDK 25, exhaustive direct TLC on the Run Fence, BFS witnesses, definition-override mutants, and exit/JSON controls); `--group hygiene` enforces the formal verdict AST check; `--group control` replays checked-in Run Fence TLC traces through the production Elixir seams on PostgreSQL 18; `--group release` when runtime images or workflows change; `release.yml` requires the formal workflow for `publish` and `containers`; `--group containers` proves built images are free of `java` and Quint; `formal.yml` stays outside per-PR `ci.yml` |
 | `docker/`, `docker/solo/supervisor/`, `deploy/helm/`, `compose*.yaml`, `.github/workflows/`, `.env.production.example`, `.env.solo.example` | `bun run .harness/check.ts --group release`; `bun run .harness/check.ts --group hygiene` (Go formatting, typecheck); `bun run .harness/check.ts --group containers` when Docker is available |
 | docs only | link and command accuracy; no runtime suite is implied |
 
@@ -52,4 +52,11 @@ records are outside the cap; the maintained code they describe remains inside it
   softened pass. Synthetic fixtures are labelled as such.
 - Do not delete, narrow, or skip a failing check to make a change look complete. A required contract
   change needs written rationale and review independent of the implementing model.
+- Gate verdicts use producer exit status and tool-written JSON, not console text
+  ([ADR-0004](../adr/0004-structured-gate-evidence.md)).
+- Stop point fixes when the same component (file and function) draws a P1 or P2 in two consecutive
+  review rounds, including new input variants of the same checker, or when production LOC grows
+  across two consecutive fix rounds. Treat this as a design defect: change the mechanism within the
+  agreed contract, or escalate with findings by component and round, production LOC growth, and
+  the share of findings on fix-authored lines. Do not restart the counter by changing reviewers.
 - Stop and report on spec/code conflict, repeated failed patches, or a request to weaken a boundary.

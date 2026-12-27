@@ -1,0 +1,22 @@
+{
+  "access_mode": "writer",
+  "canonical_seed_json": "",
+  "claim_id": "0193ad20-1234-7abc-8def-0123456789ab",
+  "epoch_id": 0,
+  "execution_request_id": "0193ad20-1234-7abc-8def-0123456789ab",
+  "kind": "wake",
+  "observed_room_seq": 0,
+  "redaction_version": 0,
+  "run_id": "0193ad20-1234-7abc-8def-0123456789ab",
+  "run_token": "sym_run_token",
+  "seed_payload": {},
+  "seed_room_seq": 0,
+  "seed_sha256": "",
+  "target_agent_profile": "codex",
+  "workroom_id": "0193ad20-1234-7abc-8def-0123456789ab",
+  "generation": 1,
+  "runtime_epoch": 0,
+  "launch_id": "launch-1",
+  "receipt_id": "receipt-1",
+  "owner_session_id": "session-1"
+}

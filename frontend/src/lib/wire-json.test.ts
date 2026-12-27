@@ -278,7 +278,7 @@ describe("Goal 0011 contract fixtures", () => {
     expect(decodeWire(AuthSession, JSON.stringify({ ...valid, user: { ...(valid["user"] as object), role: "admin" } })).ok).toBe(false);
   });
 
-  it("bounds auth-session display names in code points, as Draft 7 and Control do", () => {
+  it("bounds auth-session display names in code points, as the schema and Control do", () => {
     const astral = "😀".repeat(101);
     expect([codePointLength(astral), astral.length]).toEqual([101, 202]);
     expect(decodeWire(AuthSession, session(astral)).ok).toBe(true);

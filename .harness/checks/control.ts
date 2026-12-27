@@ -1,3 +1,4 @@
+import { randomInt } from "node:crypto";
 import path from "node:path";
 import { assertOk } from "../lib/process.ts";
 import type { Check, HarnessContext } from "../lib/types.ts";
@@ -61,8 +62,13 @@ const checks: Check[] = [
     title: "mix test",
     group: "control",
     async run(context) {
+      const outputFile = context.env.SYMMETRY_CONTROL_TEST_LOG;
       assertOk(
-        await context.run("mix", ["test"], { cwd: controlRoot(context), env: { MIX_ENV: "test" }, timeoutMs: 1200000 }),
+        // Keep the seed in the command diagnostic even if ExUnit's header falls out of the captured tail.
+        await context.run("mix", ["test", "--seed", String(randomInt(1, 1_000_000))], {
+          cwd: controlRoot(context), env: { MIX_ENV: "test" }, timeoutMs: 1200000,
+          ...(outputFile ? { outputFile } : {}),
+        }),
         "control tests",
       );
       return { status: "PASS" };

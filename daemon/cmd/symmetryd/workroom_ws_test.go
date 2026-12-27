@@ -32,13 +32,12 @@ import (
 
 // testCommandAck captures full correlated ACK fields sent by the daemon over WS (P2-08).
 type testCommandAck struct {
-	ClaimID      string `json:"claim_id"`
-	Generation   int64  `json:"generation"`
-	RuntimeEpoch int64  `json:"runtime_epoch"`
-	RunID        string `json:"run_id"`
-	CommandID    string `json:"command_id"`
-	CommandSeq   int64  `json:"command_seq"`
-	Outcome      string `json:"outcome"`
+	ClaimID string `json:"claim_id"`
+
+	RunID      string `json:"run_id"`
+	CommandID  string `json:"command_id"`
+	CommandSeq int64  `json:"command_seq"`
+	Outcome    string `json:"outcome"`
 }
 
 var testDroppedFirstCommandAck atomic.Bool
@@ -144,7 +143,7 @@ func handleTestPhoenixWS(
 		case "run:command_ack":
 			var body testCommandAck
 			_ = json.Unmarshal(frame[4], &body)
-			if !isValidTestUUID(body.RunID) || !isValidTestUUID(body.CommandID) || body.CommandSeq <= 0 || !isValidTestUUID(body.ClaimID) || body.Generation <= 0 {
+			if !isValidTestUUID(body.RunID) || !isValidTestUUID(body.CommandID) || body.CommandSeq <= 0 || !isValidTestUUID(body.ClaimID) {
 				reply, _ := json.Marshal([]any{joinRef, ref, topic, "phx_reply", map[string]any{
 					"status":   "error",
 					"response": map[string]any{"error": "invalid_command_ack"},
@@ -530,7 +529,7 @@ func TestReadOnlyIsolationAndLiveAbortConsumer(t *testing.T) {
 	}
 	bridgeSeedSHA := strings.Repeat("a", 64)
 	liveBridge.BindExpectedSeed(1, bridgeSeedSHA)
-	liveBridge.BindFence("0193ad10-0000-7000-8000-0000000000c1", 1, 0)
+	liveBridge.BindFence("0193ad10-0000-7000-8000-0000000000c1")
 	t.Setenv("SYMMETRY_TEST_HELPER_MODE", "native_prompt_bridge")
 	t.Setenv("SYMMETRY_RUN_ID", testRunID)
 	t.Setenv("SYMMETRY_TURN_ID", "turn-bridge")

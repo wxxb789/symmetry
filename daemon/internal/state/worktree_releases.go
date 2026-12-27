@@ -25,8 +25,7 @@ type WorktreeRelease struct {
 	ProvenAt       time.Time
 	AcknowledgedAt time.Time
 	LastAttemptAt  time.Time
-	// EvidencePending holds back Control/replay release until final Git/Diff capture completes (P1-01).
-	// Default zero value (false) means ready_for_release = 1 so existing callers stay immediately releasable.
+	// EvidencePending records unfinished Git/Diff evidence independently of stop delivery.
 	EvidencePending bool
 	TaskID          string
 	WorktreePath    string
@@ -89,33 +88,16 @@ WHERE worktree_id = ? AND owner_run_id = ? AND launch_id = ?`,
 	}
 
 	var existingSession, existingLaunch, existingReceipt string
-	var existingAck sql.NullString
 	existErr := tx.QueryRowContext(ctx, `
-SELECT owner_session_id, launch_id, receipt_id, acknowledged_at FROM worktree_releases
+SELECT owner_session_id, launch_id, receipt_id FROM worktree_releases
 WHERE worktree_id = ? AND owner_run_id = ?`,
-		release.WorktreeID, release.OwnerRunID).Scan(&existingSession, &existingLaunch, &existingReceipt, &existingAck)
+		release.WorktreeID, release.OwnerRunID).Scan(&existingSession, &existingLaunch, &existingReceipt)
 	if existErr == nil {
 		if existingSession != release.OwnerSessionID || existingLaunch != release.LaunchID || existingReceipt != release.ReceiptID {
-			if !existingAck.Valid {
-				return ErrWorktreeReleaseNotProven
-			}
-			if lockErr != nil || lockLaunch != release.LaunchID {
-				return ErrWorktreeReleaseNotProven
-			}
-			if _, err := tx.ExecContext(ctx, `
-UPDATE worktree_releases
-SET owner_session_id = ?, launch_id = ?, receipt_id = ?, claim_id = ?,
-    generation = ?, runtime_epoch = ?, os_mechanism = ?, pid = ?,
-    proven_at = ?, acknowledged_at = NULL, last_attempt_at = '', ready_for_release = ?,
-    task_id = ?, worktree_path = ?
-WHERE worktree_id = ? AND owner_run_id = ?`,
-				release.OwnerSessionID, release.LaunchID, release.ReceiptID, release.ClaimID,
-				release.Generation, release.RuntimeEpoch, release.OSMechanism, release.Pid,
-				formatTime(release.ProvenAt), readyInt, release.TaskID, release.WorktreePath,
-				release.WorktreeID, release.OwnerRunID); err != nil {
-				return fmt.Errorf("replace acknowledged worktree release: %w", classify(err))
-			}
-			return classify(tx.Commit())
+			// One Run has one durable stop journal (0047c): an existing proof
+			// for this owner is never erased by a different launch/receipt,
+			// even if a legacy/dangling lock row names the new incarnation.
+			return ErrWorktreeReleaseNotProven
 		}
 		return classify(tx.Commit())
 	} else if !errors.Is(existErr, sql.ErrNoRows) {
@@ -226,9 +208,8 @@ SELECT r.worktree_id, r.owner_run_id, r.owner_session_id, r.launch_id, r.receipt
        r.claim_id, r.generation, r.runtime_epoch, r.os_mechanism, r.pid, r.proven_at, r.acknowledged_at, r.last_attempt_at, r.ready_for_release, r.task_id, r.worktree_path
 FROM worktree_releases r
 LEFT JOIN local_worktree_locks l
-  ON l.worktree_id = r.worktree_id AND l.owner_run_id = r.owner_run_id
-WHERE r.ready_for_release = 1
-  AND (r.acknowledged_at IS NULL
+  ON l.worktree_id = r.worktree_id AND l.owner_run_id = r.owner_run_id AND l.claim_id = r.claim_id
+WHERE (r.acknowledged_at IS NULL
        OR (l.worktree_id IS NOT NULL AND (r.launch_id = '' OR l.launch_id = '' OR l.launch_id = r.launch_id)))
 ORDER BY r.last_attempt_at ASC, r.proven_at ASC, r.worktree_id ASC`)
 	if err != nil {
@@ -285,7 +266,7 @@ SELECT r.worktree_id, r.owner_run_id, r.owner_session_id, r.launch_id, r.receipt
        CASE WHEN r.worktree_path <> '' THEN r.worktree_path ELSE COALESCE(w.toplevel, '') END
 FROM worktree_releases r
 LEFT JOIN local_worktrees w ON w.worktree_id = r.worktree_id
-WHERE r.ready_for_release = 0 AND r.acknowledged_at IS NULL
+WHERE r.ready_for_release = 0
 ORDER BY r.proven_at ASC, r.worktree_id ASC`)
 	if err != nil {
 		return nil, classify(err)

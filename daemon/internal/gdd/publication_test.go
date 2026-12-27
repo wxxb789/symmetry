@@ -382,7 +382,7 @@ func TestGitHubPublishVerifiesBothLivePRAndLiveBranchRefAndSchemaParity(t *testi
 		t.Fatalf("expected isolated GIT_DIR and GIT_CONFIG_NOSYSTEM=1 in push env:\n%s", envJoined)
 	}
 
-	// Validate real Go output against the binding Draft 7 schema!
+	// Validate real Go output against the binding protocol schema.
 	validator, err := contracts.NewValidator()
 	if err != nil {
 		t.Fatalf("validator: %v", err)

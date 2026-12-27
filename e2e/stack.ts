@@ -326,32 +326,6 @@ export class E2eStack {
     check(count.trim() !== "" && count.trim() !== "0", `default team project is missing: ${count}`);
   }
 
-  /**
-   * Binds the freshly created task to the daemon-hosted physical worktree.
-   *
-   * The portal surface has no task -> worktree binding control yet, and Control only accepts an
-   * authoritative diff projection from the instance that owns `tasks.host_instance_id` /
-   * `tasks.worktree_id`. Data setup mirrors what the snapshot-relay binding writes; no control
-   * code or authorization rule is bypassed.
-   */
-  async bindTaskToWorktree(workroomId: string, registration: WorktreeRegistration): Promise<string> {
-    const workroom = assertUuid(workroomId, "workroom_id");
-    const instance = await this.controlInstanceId();
-    const worktreeRows = await this.psql(
-      `SELECT id::text FROM worktrees WHERE instance_id = '${instance}'::uuid AND local_worktree_id = '${registration.localWorktreeId}'`,
-    );
-    const worktrees = worktreeRows.split("\n").filter((line) => line.trim() !== "");
-    check(worktrees.length === 1, `expected one Control worktree row for ${registration.localWorktreeId}, found ${String(worktrees.length)}`);
-    const worktree = assertUuid(worktrees[0] ?? "", "worktrees.id");
-    const rows = await this.psql(
-      `UPDATE tasks SET host_instance_id = '${instance}', worktree_id = '${worktree}', updated_at = now() ` +
-        `WHERE id = (SELECT task_id FROM workrooms WHERE id = '${workroom}') RETURNING id::text`,
-    );
-    const updated = rows.split("\n").filter((line) => line.trim() !== "");
-    check(updated.length === 1, `binding the task to the daemon worktree updated ${String(updated.length)} rows: ${rows}`);
-    return assertUuid(updated[0] ?? "", "tasks.id");
-  }
-
   /** Runs one daemon CLI command inside the daemon container (revocation proof, diagnostics). */
   daemonExec(args: readonly string[], options: CommandOptions = {}): Promise<CommandResult> {
     return this.daemonCommand(args, options);

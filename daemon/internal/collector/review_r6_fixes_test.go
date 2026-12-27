@@ -86,7 +86,7 @@ func TestR6StrictArchiveDecodeUTF8AndEmptyOptionalPatterns(t *testing.T) {
 				t.Fatal(err)
 			}
 			if err := schema.Validate(doc); err == nil {
-				t.Fatalf("expected Draft 7 schema to reject %s", tc.name)
+				t.Fatalf("expected protocol schema to reject %s", tc.name)
 			}
 		})
 	}

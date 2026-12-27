@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/wxxb789/symmetry/daemon/internal/contracts/gen"
 	"github.com/wxxb789/symmetry/daemon/internal/egress"
 	"github.com/wxxb789/symmetry/daemon/internal/inproc"
 	"github.com/wxxb789/symmetry/daemon/internal/scrubber"
@@ -26,17 +27,8 @@ var switchExecGuard = inproc.NewGuard()
 // ErrWorktreeBusy reports a contradicting local worktree owner.
 var ErrWorktreeBusy = errors.New("local worktree is owned by another run or switch")
 
-// StopProof is the durable OS process-tree exit proof.
-type StopProof struct {
-	WaitStopped    bool   `json:"wait_stopped"`
-	OSMechanism    string `json:"os_mechanism"`
-	LaunchID       string `json:"launch_id,omitempty"`
-	ReceiptID      string `json:"receipt_id,omitempty"`
-	OwnerSessionID string `json:"owner_session_id,omitempty"`
-	ClaimID        string `json:"claim_id,omitempty"`
-	Generation     int64  `json:"generation,omitempty"`
-	RuntimeEpoch   *int64 `json:"runtime_epoch,omitempty"`
-}
+// StopProof is the shared wire proof of an observed OS process-tree stop.
+type StopProof = gen.StopProof
 
 // Fidelity is the four-state switch receipt plus itemized loss counts.
 type Fidelity struct {
@@ -73,13 +65,12 @@ type Request struct {
 	TargetKind      string
 	FromRunID       string
 	FromSession     string
-	LaunchID        string
-	ClaimID         string // Full fence bound alongside physical+Control worktree identity (P1-09)
-	Generation      int64
-	RuntimeEpoch    int64
-	Source          Source
-	Context         ContextInputs
-	AbortedTools    int
+
+	ClaimID string // Full fence bound alongside physical+Control worktree identity (P1-09)
+
+	Source       Source
+	Context      ContextInputs
+	AbortedTools int
 }
 
 // Store is the durable local switch fence.
@@ -129,8 +120,6 @@ type ObservedStopInfo struct {
 	SourceProvider string
 	SourceOffset   int64
 	ClaimID        string
-	Generation     int64
-	RuntimeEpoch   int64
 }
 
 // StopObserverFunc is an optional rich StopFunc returning daemon-observed native source details.
@@ -226,12 +215,6 @@ func Execute(ctx context.Context, deps Deps, req Request) (Result, error) {
 		}
 		if req.ClaimID != "" && priorAttempt.ClaimID != req.ClaimID {
 			return Result{}, fmt.Errorf("switch %s claim_id %q != stored %q", req.SwitchID, req.ClaimID, priorAttempt.ClaimID)
-		}
-		if req.Generation > 0 && priorAttempt.Generation != req.Generation {
-			return Result{}, fmt.Errorf("switch %s generation %d != stored %d", req.SwitchID, req.Generation, priorAttempt.Generation)
-		}
-		if priorAttempt.RuntimeEpoch != req.RuntimeEpoch {
-			return Result{}, fmt.Errorf("switch %s runtime_epoch %d != stored %d", req.SwitchID, req.RuntimeEpoch, priorAttempt.RuntimeEpoch)
 		}
 		if priorAttempt.StopProofJSON != "" {
 			var storedProof StopProof
@@ -350,12 +333,6 @@ func Execute(ctx context.Context, deps Deps, req Request) (Result, error) {
 			if obs.ClaimID != "" && req.ClaimID == "" {
 				req.ClaimID = obs.ClaimID
 			}
-			if obs.Generation > 0 && req.Generation == 0 {
-				req.Generation = obs.Generation
-			}
-			if obs.RuntimeEpoch > 0 && req.RuntimeEpoch == 0 {
-				req.RuntimeEpoch = obs.RuntimeEpoch
-			}
 		} else if deps.Stop != nil {
 			var stopErr error
 			proof, stopErr = deps.Stop(ctx)
@@ -367,6 +344,10 @@ func Execute(ctx context.Context, deps Deps, req Request) (Result, error) {
 				return result, fmt.Errorf("%w: no OS WaitStopped receipt", ErrStopUnproven)
 			}
 		} else {
+			result.Blocked = true
+			return result, ErrStopUnproven
+		}
+		if proof.RunId != req.FromRunID || proof.ClaimId != req.ClaimID {
 			result.Blocked = true
 			return result, ErrStopUnproven
 		}
@@ -384,9 +365,8 @@ func Execute(ctx context.Context, deps Deps, req Request) (Result, error) {
 			ControlWorktreeID: req.WorktreeID,
 			FromRunID:         req.FromRunID,
 			ClaimID:           req.ClaimID,
-			Generation:        req.Generation,
-			RuntimeEpoch:      req.RuntimeEpoch,
-			State:             "stop_proven",
+
+			State: "stop_proven",
 		}); err != nil {
 			return Result{}, err
 		}
@@ -413,9 +393,8 @@ func Execute(ctx context.Context, deps Deps, req Request) (Result, error) {
 			ControlWorktreeID:   req.WorktreeID,
 			FromRunID:           req.FromRunID,
 			ClaimID:             req.ClaimID,
-			Generation:          req.Generation,
-			RuntimeEpoch:        req.RuntimeEpoch,
-			State:               "installed",
+
+			State: "installed",
 		}); err != nil {
 			return Result{}, err
 		}
@@ -472,9 +451,8 @@ func Execute(ctx context.Context, deps Deps, req Request) (Result, error) {
 		ControlWorktreeID: req.WorktreeID,
 		FromRunID:         req.FromRunID,
 		ClaimID:           req.ClaimID,
-		Generation:        req.Generation,
-		RuntimeEpoch:      req.RuntimeEpoch,
-		State:             "staging",
+
+		State: "staging",
 	}); err != nil {
 		return rollback(ctx, deps, req, lockKey, result, err)
 	}
@@ -528,9 +506,8 @@ func convert(ctx context.Context, deps Deps, req Request, lockKey string, result
 		ControlWorktreeID:   req.WorktreeID,
 		FromRunID:           req.FromRunID,
 		ClaimID:             req.ClaimID,
-		Generation:          req.Generation,
-		RuntimeEpoch:        req.RuntimeEpoch,
-		State:               "installed",
+
+		State: "installed",
 	}); err != nil {
 		return rollback(ctx, deps, req, lockKey, result, err)
 	}
@@ -587,9 +564,8 @@ func fallback(ctx context.Context, deps Deps, req Request, lockKey string, resul
 		ControlWorktreeID:   req.WorktreeID,
 		FromRunID:           req.FromRunID,
 		ClaimID:             req.ClaimID,
-		Generation:          req.Generation,
-		RuntimeEpoch:        req.RuntimeEpoch,
-		State:               "constructed",
+
+		State: "constructed",
 	}); err != nil {
 		return rollback(ctx, deps, req, lockKey, result, err)
 	}
@@ -652,9 +628,11 @@ func rollback(ctx context.Context, deps Deps, req Request, lockKey string, resul
 
 // ProcStopper proves a process tree stopped through the retained proc supervisor.
 type ProcStopper struct {
-	PID   int
-	Grace time.Duration
-	Stop  func(ctx context.Context, pid int, grace time.Duration) error
+	RunID   string
+	ClaimID string
+	PID     int
+	Grace   time.Duration
+	Stop    func(ctx context.Context, pid int, grace time.Duration) error
 }
 
 // StopTree terminates the tree and emits the platform stop mechanism.
@@ -673,14 +651,14 @@ func (s ProcStopper) StopTree(ctx context.Context) (StopProof, error) {
 	if err := stop(ctx, s.PID, grace); err != nil {
 		return StopProof{}, err
 	}
-	return StopProof{WaitStopped: true, OSMechanism: osMechanism()}, nil
+	return StopProof{RunId: s.RunID, ClaimId: s.ClaimID, WaitStopped: true, OsMechanism: osMechanism()}, nil
 }
 
 func validStopProof(proof StopProof) bool {
-	if !proof.WaitStopped {
+	if !proof.WaitStopped || proof.RunId == "" || proof.ClaimId == "" {
 		return false
 	}
-	switch proof.OSMechanism {
+	switch proof.OsMechanism {
 	case "windows_job_object", "linux_process_group", "systemd_scope":
 		return true
 	default:
@@ -688,45 +666,19 @@ func validStopProof(proof StopProof) bool {
 	}
 }
 
-// verifyCachedStopProof enforces complete incarnation & durable receipt verification
-// on cached stop-proof reuse (P1-09) — NO missing-field wildcards!
+// verifyCachedStopProof binds the cached proof to the same Run and claim, and
+// requires an independent local OS stop record when the store supports it.
 func verifyCachedStopProof(ctx context.Context, store Store, lockKey string, req Request, proof StopProof) error {
-	if !validStopProof(proof) {
-		return fmt.Errorf("%w: cached stop proof failed OS mechanism validation", ErrStopUnproven)
+	if !validStopProof(proof) || proof.RunId != req.FromRunID || proof.ClaimId != req.ClaimID {
+		return fmt.Errorf("%w: cached stop proof does not match source Run and claim", ErrStopUnproven)
 	}
-	if proof.LaunchID == "" || proof.ReceiptID == "" || proof.OwnerSessionID == "" ||
-		proof.ClaimID == "" || proof.Generation <= 0 || proof.RuntimeEpoch == nil {
-		return fmt.Errorf("%w: cached stop proof missing complete incarnation/receipt fields", ErrStopUnproven)
-	}
-	if req.LaunchID != "" && proof.LaunchID != req.LaunchID {
-		return fmt.Errorf("switch %s launch_id %q != cached %q", req.SwitchID, req.LaunchID, proof.LaunchID)
-	}
-	if req.FromSession != "" && proof.OwnerSessionID != req.FromSession {
-		return fmt.Errorf("switch %s owner_session_id %q != cached %q", req.SwitchID, req.FromSession, proof.OwnerSessionID)
-	}
-	if req.ClaimID != "" && proof.ClaimID != req.ClaimID {
-		return fmt.Errorf("switch %s proof claim_id %q != cached %q", req.SwitchID, req.ClaimID, proof.ClaimID)
-	}
-	if req.Generation > 0 && proof.Generation != req.Generation {
-		return fmt.Errorf("switch %s proof generation %d != cached %d", req.SwitchID, req.Generation, proof.Generation)
-	}
-	if *proof.RuntimeEpoch != req.RuntimeEpoch {
-		return fmt.Errorf("switch %s proof runtime_epoch %d != cached %d", req.SwitchID, req.RuntimeEpoch, *proof.RuntimeEpoch)
-	}
-	if relStore, ok := store.(WorktreeReleaseLookupStore); ok && lockKey != "" && req.FromRunID != "" {
-		rel, err := relStore.WorktreeReleaseFor(ctx, lockKey, req.FromRunID)
+	if relStore, ok := store.(WorktreeReleaseLookupStore); ok {
+		rel, err := relStore.WorktreeReleaseFor(ctx, lockKey, proof.RunId)
 		if err != nil {
 			return fmt.Errorf("verify cached stop proof against local worktree release: %w", err)
 		}
-		// P1-09: Production cache reuse MUST have a real independent durable local release row
-		// matching ALL 6 incarnation fields — NEVER accept nil!
-		if rel == nil {
-			return fmt.Errorf("%w: cached stop proof has no matching independent local worktree release", ErrStopUnproven)
-		}
-		if rel.ReceiptID != proof.ReceiptID || rel.LaunchID != proof.LaunchID ||
-			rel.OwnerSessionID != proof.OwnerSessionID || rel.ClaimID != proof.ClaimID ||
-			rel.Generation != proof.Generation || rel.RuntimeEpoch != *proof.RuntimeEpoch {
-			return fmt.Errorf("%w: cached stop proof does not match durable worktree release receipt", ErrStopUnproven)
+		if rel == nil || rel.ClaimID != proof.ClaimId || rel.OSMechanism != proof.OsMechanism || rel.Pid <= 0 {
+			return fmt.Errorf("%w: cached stop proof does not match durable worktree release", ErrStopUnproven)
 		}
 	}
 	return nil

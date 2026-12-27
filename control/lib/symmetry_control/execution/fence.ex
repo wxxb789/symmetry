@@ -4,8 +4,8 @@ defmodule SymmetryControl.Execution.Fence do
 
   A run mutation is only ever admitted after the canonical PostgreSQL row-lock chain
   `task -> workroom -> run -> instances (FOR SHARE) -> execution_request -> lease` is
-  held and the exact 6-tuple fence `(run_id, generation, claim_id, runtime_epoch,
-  lease_token, instance)` re-verifies inside that transaction. Callers inside `Repo.transaction/1` use
+  held and the wire fence (`run_id` path, `claim_id` body, bearer credential) re-verifies
+  inside that transaction. Callers inside `Repo.transaction/1` use
   `lock_and_verify!/4`; callers that need one verification step at a time compose
   `lock_and_authorize!/2` with the `verify_*!` pairs.
 
@@ -27,6 +27,7 @@ defmodule SymmetryControl.Execution.Fence do
   alias SymmetryControl.UUID
   alias SymmetryControl.Workrooms.Query
 
+  @lease_ttl_seconds 600
   @terminal_grace_seconds 480
   @active_states ["claimed", "running", "stopping"]
 
@@ -34,6 +35,14 @@ defmodule SymmetryControl.Execution.Fence do
   defstruct [:task, :room, :run, :request, :lease]
 
   @type t :: %__MODULE__{task: map() | nil, room: map() | nil, run: map(), request: map(), lease: map()}
+
+  @doc "Lease TTL in seconds minted at admission and extended by a live Renew."
+  @spec lease_ttl_seconds() :: pos_integer()
+  def lease_ttl_seconds, do: @lease_ttl_seconds
+
+  @doc "Bounded late-terminal grace window in seconds after lease expiry."
+  @spec terminal_grace_seconds() :: pos_integer()
+  def terminal_grace_seconds, do: @terminal_grace_seconds
 
   @run_columns [
     :id,
@@ -65,13 +74,23 @@ defmodule SymmetryControl.Execution.Fence do
 
   # Mutation callers additionally read the frozen subject and bundle they gate receipts on.
   # Preview authorization on a stream cache miss only needs the core run fields.
-  @run_mutation_columns @run_columns ++ [:subject_commit_oid, :bundle_revision_id, :start_turn_receipt]
+  @run_mutation_columns @run_columns ++
+                           [
+                             :subject_commit_oid,
+                             :bundle_revision_id,
+                             :start_turn_receipt,
+                             :admit_request_sha256,
+                             :admission_seed_payload,
+                             :admission_canonical_seed_json,
+                             :admission_local_worktree_id,
+                             :admission_worktree_id
+                           ]
 
   @doc """
   Locks the canonical chain and verifies the whole fence for a mutating run call.
 
-  `attrs` must carry the mandatory `(claim_id, generation, runtime_epoch)` fence fields;
-  there are no defaults or optional epochs.
+  `attrs` must carry the mandatory `claim_id` fence field; generation and runtime_epoch
+  remain database-internal only.
   Options: `:window` (`:live` default, `:grace` for late terminal settlement, `:none`).
   """
   @spec lock_and_verify!(String.t(), Credential.t(), map(), keyword()) :: t()
@@ -83,7 +102,6 @@ defmodule SymmetryControl.Execution.Fence do
     |> verify_lease_binding!()
     |> verify_lease_window!(Keyword.get(opts, :window, :live))
     |> verify_lease_token!(credential)
-    |> verify_epoch!(attrs)
   end
 
   @doc "Locks `task -> workroom -> run -> execution_request -> lease` and checks run ownership."
@@ -130,38 +148,26 @@ defmodule SymmetryControl.Execution.Fence do
     %{fence | request: lock_request!(fence.run.execution_request_id), lease: lock_lease!(fence.run)}
   end
 
-  @doc "Verifies claim id, generation, request generation, and request binding."
+  @doc "Verifies claim id and the database request-generation binding."
   @spec verify_identity!(t(), map()) :: t()
-  def verify_identity!(%__MODULE__{run: run, request: request} = fence, attrs) do
+  def verify_identity!(%__MODULE__{run: run} = fence, attrs) do
     claim_id = attr(attrs, :claim_id, nil)
-    generation = attr(attrs, :generation, nil)
 
     cond do
       not is_binary(claim_id) or claim_id != run.claim_id -> Repo.rollback(:ownership_lost)
-      not is_integer(generation) or generation != run.generation -> Repo.rollback(:ownership_lost)
-      request.current_generation != run.generation -> Repo.rollback(:ownership_lost)
-      run.execution_request_id != request.id -> Repo.rollback(:ownership_lost)
-      true -> fence
+      true -> verify_request_binding!(fence)
     end
   end
 
-  @doc """
-  Pure predicate checking that `attrs` carries the exact `(claim_id, generation, runtime_epoch)`
-  fence matching `run` and `lease` (with `lease.claim_id == run.claim_id`).
-  """
+  @doc "Pure predicate checking the claim_id fence against `run` and `lease`."
   @spec matches?(map(), map() | nil, map() | nil) :: boolean()
   def matches?(run, lease, attrs) when is_map(run) and is_map(lease) and is_map(attrs) do
     claim_id = attr(attrs, :claim_id, nil)
-    generation = attr(attrs, :generation, nil)
-    runtime_epoch = attr(attrs, :runtime_epoch, nil)
     run_claim_id = UUID.string(run.claim_id)
     lease_claim_id = UUID.string(lease.claim_id)
 
     is_binary(run_claim_id) and lease_claim_id == run_claim_id and
-      is_binary(claim_id) and claim_id == run_claim_id and
-      is_integer(generation) and generation == run.generation and
-      is_integer(lease.runtime_epoch) and lease.runtime_epoch >= 0 and
-      is_integer(runtime_epoch) and runtime_epoch == lease.runtime_epoch
+      is_binary(claim_id) and claim_id == run_claim_id
   end
 
   def matches?(_run, _lease, _attrs), do: false
@@ -185,16 +191,27 @@ defmodule SymmetryControl.Execution.Fence do
     if is_nil(lease) or lease.claim_id != run.claim_id, do: Repo.rollback(:ownership_lost), else: fence
   end
 
+  @doc "A run lease is live through its exact expiry instant."
+  @spec lease_live?(DateTime.t(), DateTime.t()) :: boolean()
+  def lease_live?(expires_at, now), do: DateTime.compare(now, expires_at) != :gt
+
+  @doc "SQL counterpart of `lease_live?/2` for Ecto query predicates."
+  defmacro live_lease_where(expires_at, now) do
+    quote do: unquote(expires_at) >= unquote(now)
+  end
+
   @doc "Requires a live lease, or one inside the bounded terminal grace window."
   @spec verify_lease_window!(t(), :live | :grace | :none) :: t()
   def verify_lease_window!(fence, :none), do: fence
 
   def verify_lease_window!(%__MODULE__{lease: lease} = fence, :live) do
-    if DateTime.after?(Clock.now(), lease.expires_at), do: Repo.rollback(:lease_expired), else: fence
+    if lease_live?(lease.expires_at, Clock.now()), do: fence, else: Repo.rollback(:lease_expired)
   end
 
   def verify_lease_window!(%__MODULE__{lease: lease} = fence, :grace) do
-    if DateTime.after?(Clock.now(), DateTime.shift(lease.expires_at, second: @terminal_grace_seconds)) do
+    deadline = DateTime.shift(lease.expires_at, second: @terminal_grace_seconds)
+
+    if DateTime.after?(Clock.now(), deadline) do
       Repo.rollback(:terminal_grace_expired)
     else
       fence
@@ -214,18 +231,6 @@ defmodule SymmetryControl.Execution.Fence do
   end
 
   def verify_lease_token!(fence, _credential), do: fence
-
-  @doc "Requires an integer lease `runtime_epoch` matching the caller's fence."
-  @spec verify_epoch!(t(), map()) :: t()
-  def verify_epoch!(%__MODULE__{lease: lease} = fence, attrs) do
-    expected = attr(attrs, :runtime_epoch, nil)
-
-    cond do
-      not is_integer(lease.runtime_epoch) or lease.runtime_epoch < 0 -> Repo.rollback(:ownership_lost)
-      not is_integer(expected) or expected != lease.runtime_epoch -> Repo.rollback(:ownership_lost)
-      true -> fence
-    end
-  end
 
   @doc """
   Authorizes a realtime preview stream inside the caller's short transaction.
@@ -314,13 +319,12 @@ defmodule SymmetryControl.Execution.Fence do
   defp verify_stream_binding(run, lease, opts) do
     turn_id = Keyword.get(opts, :turn_id)
     fence_attrs = Keyword.get(opts, :fence)
-    live? = DateTime.after?(lease.expires_at, Clock.now())
     state? = run.state in @active_states
     turn? = is_nil(turn_id) or run.active_turn_id == turn_id
 
     cond do
       not matches?(run, lease, fence_attrs) -> {:error, :ownership_lost}
-      not live? -> {:error, :lease_expired}
+      not lease_live?(lease.expires_at, Clock.now()) -> {:error, :lease_expired}
       not state? -> {:error, :turn_not_active}
       not turn? -> {:error, :turn_not_active}
       true -> :ok
@@ -606,9 +610,10 @@ defmodule SymmetryControl.Execution.Fence do
     end
   end
 
-  @doc "Locks the run lease `FOR UPDATE`, or rolls back `:terminal_grace_expired`."
+  @doc "Locks the run lease `FOR UPDATE`, or rolls back with the caller's expiry error."
   @spec lock_lease!(map()) :: map()
-  def lock_lease!(run) do
+  @spec lock_lease!(map(), :terminal_grace_expired | :lease_expired) :: map()
+  def lock_lease!(run, missing_error \\ :terminal_grace_expired) do
     from(l in "leases",
       where: l.run_id == type(^run.id, :binary_id),
       select: %{
@@ -621,7 +626,7 @@ defmodule SymmetryControl.Execution.Fence do
     )
     |> Repo.one()
     |> case do
-      nil -> Repo.rollback(:terminal_grace_expired)
+      nil -> Repo.rollback(missing_error)
       lease -> Map.update!(lease, :claim_id, &UUID.string/1)
     end
   end
@@ -629,13 +634,19 @@ defmodule SymmetryControl.Execution.Fence do
   defp normalize_run(nil), do: nil
 
   defp normalize_run(run) do
-    %{
+    normalized = %{
       run
       | id: UUID.string(run.id),
         execution_request_id: UUID.string(run.execution_request_id),
         instance_id: UUID.string(run.instance_id),
         claim_id: UUID.string(run.claim_id)
     }
+
+    if Map.has_key?(normalized, :admission_worktree_id) do
+      Map.update!(normalized, :admission_worktree_id, &UUID.string/1)
+    else
+      normalized
+    end
   end
 
   defp attr(map, key, default), do: Map.get(map, key, Map.get(map, Atom.to_string(key), default))

@@ -1,4 +1,4 @@
-export const PROTOCOL_VERSION = "2.1.0" as const;
+export const PROTOCOL_VERSION = "2.2.0" as const;
 export const PROTOCOL_VERSION_HEADER = "X-Symmetry-Protocol-Version";
 
 export const RETRY_DISPOSITIONS = ["never","after_refresh","backoff","reconcile"] as const;
@@ -12,6 +12,9 @@ export const ERROR_RETRY = {
   "approval_expired": "never",
   "approval_not_found": "never",
   "batch_id_conflict": "never",
+  "binding_exists": "after_refresh",
+  "binding_mismatch": "never",
+  "binding_required": "never",
   "command_not_found": "never",
   "conflicting_disposition": "reconcile",
   "covered_seq_mismatch": "after_refresh",
@@ -135,6 +138,7 @@ export const ERROR_RETRY = {
   "tuple_mismatch": "never",
   "turn_already_active": "never",
   "turn_already_dispatched": "never",
+  "turn_closed": "never",
   "turn_mismatch": "never",
   "turn_not_active": "never",
   "unauthorized": "never",

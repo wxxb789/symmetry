@@ -10,7 +10,9 @@ defmodule SymmetryControl.Credentials do
   import Ecto.Query
 
   alias SymmetryControl.Accounts.Credential
+  alias SymmetryControl.Clock
   alias SymmetryControl.Credentials.TeamCredential
+  alias SymmetryControl.Execution.Fence
   alias SymmetryControl.Repo
 
   @active_run_states ["claimed", "running", "stopping"]
@@ -78,10 +80,7 @@ defmodule SymmetryControl.Credentials do
   # locks to enforce the single global `run -> credential -> lease` lock hierarchy.
   defp lock_live_run(context, fence) do
     with {:ok, run_uuid} <- cast(fence["run_id"]),
-         {:ok, claim_uuid} <- cast(fence["claim_id"]),
-         generation when is_integer(generation) <- parse_int(fence["generation"]),
-         runtime_epoch when is_integer(runtime_epoch) <- parse_int(fence["runtime_epoch"]),
-         true <- runtime_epoch >= 0 do
+         {:ok, claim_uuid} <- cast(fence["claim_id"]) do
       run =
         Repo.one(
           from r in "runs",
@@ -90,7 +89,6 @@ defmodule SymmetryControl.Credentials do
               id: r.id,
               state: r.state,
               claim_id: r.claim_id,
-              generation: r.generation,
               bundle_revision_id: r.bundle_revision_id
             },
             lock: "FOR UPDATE"
@@ -100,7 +98,7 @@ defmodule SymmetryControl.Credentials do
         is_nil(run) or run.state not in @active_run_states ->
           {:error, :run_fence_stale}
 
-        run.claim_id != Ecto.UUID.dump!(claim_uuid) or run.generation != generation ->
+        run.claim_id != Ecto.UUID.dump!(claim_uuid) ->
           {:error, :run_fence_stale}
 
         true ->
@@ -127,7 +125,7 @@ defmodule SymmetryControl.Credentials do
             end
           end
 
-          {:ok, Map.merge(run, %{claim_uuid: claim_uuid, runtime_epoch: runtime_epoch})}
+          {:ok, Map.merge(run, %{claim_uuid: claim_uuid})}
       end
     else
       _other -> {:error, :run_fence_stale}
@@ -135,24 +133,24 @@ defmodule SymmetryControl.Credentials do
   end
 
   defp verify_live_lease(run, _fence) do
-    if live_lease?(run.id, run.claim_uuid, run.runtime_epoch) do
+    if live_lease?(run.id, run.claim_uuid) do
       :ok
     else
       {:error, :run_fence_stale}
     end
   end
 
-  defp live_lease?(run_id, claim_uuid, runtime_epoch) do
+  defp live_lease?(run_id, claim_uuid) do
     lease =
       Repo.one(
         from l in "leases",
           where: l.run_id == ^run_id,
-          select: %{claim_id: l.claim_id, runtime_epoch: l.runtime_epoch, expires_at: l.expires_at},
+          select: %{claim_id: l.claim_id, expires_at: l.expires_at},
           lock: "FOR SHARE"
       )
 
-    not is_nil(lease) and lease.claim_id == Ecto.UUID.dump!(claim_uuid) and lease.runtime_epoch == runtime_epoch and
-      DateTime.after?(lease.expires_at, DateTime.utc_now())
+    not is_nil(lease) and lease.claim_id == Ecto.UUID.dump!(claim_uuid) and
+      Fence.lease_live?(lease.expires_at, Clock.now())
   end
 
   defp credential_row(team_id, name) do
@@ -194,17 +192,6 @@ defmodule SymmetryControl.Credentials do
   end
 
   defp cast(_value), do: :error
-
-  defp parse_int(value) when is_integer(value), do: value
-
-  defp parse_int(value) when is_binary(value) do
-    case Integer.parse(value) do
-      {parsed, ""} -> parsed
-      _other -> nil
-    end
-  end
-
-  defp parse_int(_value), do: nil
 end
 
 defmodule SymmetryControl.Credentials.TeamCredential do

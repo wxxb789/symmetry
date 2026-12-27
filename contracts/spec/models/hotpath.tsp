@@ -144,17 +144,13 @@ model FleetJoinReply {
 
 @jsonSchema
 model WorkroomAdmitRequest {
+  claim_id: Uuid;
   @maxLength(128)
   request_id?: string;
   @minLength(1)
   @maxLength(128)
   target_agent_profile?: string;
-  @minLength(1)
-  @maxLength(256)
-  launch_id?: string;
-  @minLength(1)
-  @maxLength(256)
-  receipt_id?: string;
+  local_worktree_id?: Sha256Hex;
 }
 
 @jsonSchema
@@ -170,6 +166,14 @@ model StartTurnRequest {
   @minValue(0)
   @maxValue(9007199254740991)
   redaction_version: int64;
+}
+
+@jsonSchema
+model RunProgressRequest {
+  ...RunFenceFields;
+  @minValue(0)
+  @maxValue(9007199254740991)
+  observed_room_seq: int64;
 }
 
 @jsonSchema
@@ -263,6 +267,18 @@ model ApprovalRequest {
 model DriverCommand {
   task_id?: Uuid;
   expected_driver_user_id?: Uuid;
+  @minValue(1)
+  @maxValue(9007199254740991)
+  expected_driver_revision: int64;
+  @minLength(1)
+  @maxLength(128)
+  client_command_id?: string;
+}
+
+@jsonSchema
+model BindWorktreeRequest {
+  instance_id: Uuid;
+  local_worktree_id: Sha256Hex;
   @minValue(1)
   @maxValue(9007199254740991)
   expected_driver_revision: int64;
@@ -399,18 +415,7 @@ model DiffProjectionRequest {
   ...RunFenceFields;
   run_id: Uuid;
   worktree_id?: Uuid;
-  @minLength(1)
-  @maxLength(256)
-  local_worktree_id: string;
-  @minLength(1)
-  @maxLength(256)
-  physical_worktree_id?: string;
-  @minLength(1)
-  @maxLength(256)
-  launch_id: string;
-  @minLength(1)
-  @maxLength(256)
-  receipt_id: string;
+  local_worktree_id: Sha256Hex;
   head?: LooseGitOid;
   @maxLength(256)
   branch?: string;

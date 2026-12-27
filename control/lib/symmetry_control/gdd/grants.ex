@@ -152,6 +152,10 @@ defmodule SymmetryControl.Gdd.Grants do
   @doc """
   Lists pending Mode 2 GDD stage execution_requests belonging to this instance's team
   so the daemon's production loop can claim and drive stages end-to-end.
+
+  Writer stages are listed only for Tasks bound to this instance's worktree (D2/D7);
+  an unbound writer stage is not offered as runnable, so the daemon never admits or
+  executes one in its own working directory. Read-only stages keep their behavior.
   """
   @spec list_stage_requests_for_instance(String.t(), keyword()) :: [map()]
   def list_stage_requests_for_instance(instance_id, opts \\ []) do
@@ -171,6 +175,7 @@ defmodule SymmetryControl.Gdd.Grants do
       where:
         e.disposition == "stage" and e.state == "pending" and
           t.execution_mode == "gdd" and
+          (e.access_mode != "writer" or (not is_nil(t.worktree_id) and not is_nil(t.host_instance_id))) and
           (is_nil(t.host_instance_id) or t.host_instance_id == i.id),
       order_by: [asc: e.cause_event_seq, asc: e.inserted_at, asc: e.id],
       limit: ^limit,
@@ -185,7 +190,7 @@ defmodule SymmetryControl.Gdd.Grants do
         contract_rev: t.current_contract_rev,
         check_policy_sha256: t.check_policy_sha256,
         bundle_revision_id: t.active_bundle_revision_id,
-        worktree_path: wt.display_path,
+        local_worktree_id: wt.local_worktree_id,
         seed_payload: e.seed_payload
       }
     )
@@ -203,7 +208,7 @@ defmodule SymmetryControl.Gdd.Grants do
         "check_policy_sha256" =>
           if(is_binary(row.check_policy_sha256), do: Base.encode16(row.check_policy_sha256, case: :lower)),
         "bundle_revision_id" => UUID.string(row.bundle_revision_id),
-        "worktree_path" => row.worktree_path,
+        "local_worktree_id" => row.local_worktree_id,
         "seed_payload" => row.seed_payload || %{}
       }
     end)
@@ -226,7 +231,6 @@ defmodule SymmetryControl.Gdd.Grants do
         fence
         |> Fence.verify_identity!(fence_attrs)
         |> Fence.verify_lease_binding!()
-        |> Fence.verify_epoch!(fence_attrs)
 
         run = fence.run
         request = fence.request
@@ -235,7 +239,7 @@ defmodule SymmetryControl.Gdd.Grants do
         cond do
           run.state not in ["claimed", "running"] or request.disposition != "stage" or
             request.stage not in ["implement", "simplify"] or
-              DateTime.after?(now, fence.lease.expires_at) ->
+              not Fence.lease_live?(fence.lease.expires_at, now) ->
             Repo.rollback(:ownership_lost)
 
           is_binary(run.subject_commit_oid) and run.subject_commit_oid != subject_commit_oid ->

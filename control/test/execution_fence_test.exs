@@ -5,7 +5,9 @@ defmodule SymmetryControl.ExecutionFenceTest do
   alias SymmetryControl.Accounts.Credential
   alias SymmetryControl.Accounts.Token
   alias SymmetryControl.AuthFixtures
+  alias SymmetryControl.Clock
   alias SymmetryControl.Execution.Fence
+  alias SymmetryControl.GraphFixtures
   alias SymmetryControl.Repo
   alias SymmetryControl.Runs
   alias SymmetryControl.Workrooms.Admission
@@ -24,7 +26,7 @@ defmodule SymmetryControl.ExecutionFenceTest do
     }
   end
 
-  defp stream_opts(run), do: [fence: %{claim_id: run.claim_id, generation: 1, runtime_epoch: 0}]
+  defp stream_opts(run), do: [fence: %{claim_id: run.claim_id}]
 
   defp run_row(run_id) do
     row = Repo.one!(from(r in "runs", where: r.id == type(^run_id, :binary_id), select: map(r, [:id, :instance_id])))
@@ -117,17 +119,19 @@ defmodule SymmetryControl.ExecutionFenceTest do
 
     # Simulate explicit re-enrollment clearing revoked_at and rotating token_sha256 on the same instance row.
     new_raw_token = Token.random("sym_inst_", 32)
+
     Repo.update_all(
       from(i in "instances", where: i.id == type(^instance.id, :binary_id)),
       set: [revoked_at: nil, token_sha256: Token.hash(new_raw_token)]
     )
 
+    # Revocation forfeits the pre-reenroll Run; the rotated token must authorize a new Run.
+    fresh_run = AuthFixtures.run(instance)
+
     body = %{
       "schema_version" => "symmetry.v2.terminal_transition",
-      "generation" => 1,
-      "claim_id" => run.claim_id,
+      "claim_id" => fresh_run.claim_id,
       "transition_id" => "post-reenroll-stale",
-      "runtime_epoch" => 0,
       "state" => "succeeded"
     }
 
@@ -135,19 +139,27 @@ defmodule SymmetryControl.ExecutionFenceTest do
              Runs.settle_terminal(run.run_id, "post-reenroll-stale", body, stale_cred)
 
     assert {:error, :credential_revoked} =
-             Fence.verify_stream!(run.run_id, stale_cred, stream_opts(run))
+             Runs.settle_terminal(fresh_run.run_id, "post-reenroll-stale", body, stale_cred)
+
+    assert {:error, :credential_revoked} =
+             Fence.verify_stream!(fresh_run.run_id, stale_cred, stream_opts(fresh_run))
 
     {:ok, fresh_cred} = Accounts.authenticate_instance(new_raw_token)
 
     assert {:ok, {:accepted, _receipt}} =
-             Runs.settle_terminal(run.run_id, "post-reenroll-fresh", Map.put(body, "transition_id", "post-reenroll-fresh"), fresh_cred)
+             Runs.settle_terminal(
+               fresh_run.run_id,
+               "post-reenroll-fresh",
+               Map.put(body, "transition_id", "post-reenroll-fresh"),
+               fresh_cred
+             )
   end
 
   test "Admission.admit_next/3 rejects a revoked instance at the domain seam with :credential_revoked" do
     user = AuthFixtures.user()
     {instance, raw_token} = AuthFixtures.instance(user)
     {:ok, cred} = Accounts.authenticate_instance(raw_token)
-    workroom_id = SymmetryControl.GraphFixtures.workroom(SymmetryControl.GraphFixtures.project())
+    workroom_id = GraphFixtures.workroom(GraphFixtures.project())
 
     request_id =
       Admission.insert_request!(%{
@@ -169,24 +181,28 @@ defmodule SymmetryControl.ExecutionFenceTest do
     assert :ok = Accounts.revoke_instance(instance.id, user.id)
 
     assert {:error, :credential_revoked} =
-             Admission.admit_next(workroom_id, cred, %{request_id: request_id})
+             Admission.admit_next(workroom_id, cred, %{request_id: request_id, claim_id: Ecto.UUID.generate()})
   end
 
-  test "authorized live progress persists advisory_progress_seq and post-restart unsettled terminal requires matching epoch" do
+  test "the admitted writer fence is live at expiry, not a microsecond later, without lease re-admission" do
     user = AuthFixtures.user()
-    {instance, raw_token} = AuthFixtures.instance(user)
-    {:ok, inst_cred} = Accounts.authenticate_instance(raw_token)
-    workroom_id = SymmetryControl.GraphFixtures.workroom(SymmetryControl.GraphFixtures.project())
+    {instance, instance_token} = AuthFixtures.instance(user)
+    {:ok, inst_cred} = Accounts.authenticate_instance(instance_token)
+    project = GraphFixtures.project()
+    local_worktree_id = String.duplicate("a", 64)
+    worktree = GraphFixtures.worktree(instance, %{local_worktree_id: local_worktree_id})
+    task = GraphFixtures.task(project, user, %{host_instance_id: instance.id, worktree_id: worktree})
+    workroom_id = GraphFixtures.workroom(project, %{task_id: task})
 
     request_id =
       Admission.insert_request!(%{
         workroom_id: workroom_id,
-        task_id: nil,
+        task_id: task,
         root_request_id: nil,
         kind: "chat_turn",
         stage: nil,
         disposition: "wake",
-        access_mode: "readonly",
+        access_mode: "writer",
         target_agent_profile: "codex",
         cause_event_seq: System.unique_integer([:positive]),
         epoch_id: 0,
@@ -195,52 +211,52 @@ defmodule SymmetryControl.ExecutionFenceTest do
         state: "pending"
       })
 
-    {:ok, admitted} = Admission.admit_next(workroom_id, inst_cred, %{request_id: request_id})
+    admit_attrs = %{request_id: request_id, claim_id: Ecto.UUID.generate(), local_worktree_id: local_worktree_id}
+    assert {:ok, admitted} = Admission.admit_next(workroom_id, inst_cred, admit_attrs)
+    run_id = admitted["run_id"]
+    {:ok, run_cred} = Accounts.authenticate_run(run_id, admitted["run_token"])
+    {:ok, expiry, 0} = DateTime.from_iso8601(admitted["lease_expires_at"])
+    identity = Map.take(admitted, ~w(claim_id))
+    progress = Map.put(identity, :observed_room_seq, 3)
+    stream = [workroom_id: workroom_id, fence: identity]
 
-    run_cred = %Credential{
-      kind: :run_token,
-      id: admitted["run_id"],
-      instance_id: instance.id,
-      user_id: user.id,
-      raw_token: admitted["run_token"]
-    }
+    Clock.put_test_time(expiry)
+    assert Accounts.live_run_credential?(run_cred)
+    assert {:ok, _} = Fence.verify_stream!(run_id, run_cred, stream)
+    assert {:ok, %{"run_id" => ^run_id, "run_token" => replay_token}} =
+             Admission.admit_next(workroom_id, inst_cred, admit_attrs)
 
-    assert :ok =
-             Runs.record_progress(
-               admitted["run_id"],
-               %{claim_id: admitted["claim_id"], generation: 1, runtime_epoch: 0, observed_room_seq: 3},
-               run_cred
-             )
+    assert replay_token != admitted["run_token"]
+    assert {:ok, run_cred} = Accounts.authenticate_run(run_id, replay_token)
+    assert {:ok, %{"lease_expires_at" => renewed_expiry}} = Runs.record_progress(run_id, progress, run_cred)
+    {:ok, parsed_renewed, 0} = DateTime.from_iso8601(renewed_expiry)
+    assert DateTime.compare(parsed_renewed, DateTime.shift(expiry, minute: 10)) == :eq
+
+    expiry |> DateTime.shift(minute: 10) |> DateTime.add(1, :microsecond) |> Clock.put_test_time()
+    refute Accounts.live_run_credential?(run_cred)
+    assert {:error, :lease_expired} = Fence.verify_stream!(run_id, run_cred, stream)
+    assert {:error, :lease_expired} = Admission.admit_next(workroom_id, inst_cred, admit_attrs)
+    assert {:error, :lease_expired} = Runs.record_progress(run_id, %{progress | observed_room_seq: 4}, run_cred)
+    assert {:error, :no_runnable_request} = Admission.admit_next(workroom_id, inst_cred, %{admit_attrs | claim_id: Ecto.UUID.generate()})
 
     assert 3 ==
              Repo.one!(
                from(r in "runs",
-                 where: r.id == type(^admitted["run_id"], :binary_id),
+                 where: r.id == type(^run_id, :binary_id),
                  select: r.advisory_progress_seq
                )
              )
 
-    # Simulate restart rotating ephemeral lease_token while preserving settled/unsettled epoch fencing:
-    # run_token is rejected with :unauthorized, stale epoch is rejected with :ownership_lost,
-    # and durable instance_token with the current epoch settles and replays idempotently.
-    Repo.update_all(
-      from(l in "leases", where: l.run_id == type(^admitted["run_id"], :binary_id)),
-      set: [runtime_epoch: 1, lease_token_sha256: Token.hash("post-restart-invalidated")]
-    )
+    # Recovery uses the durable instance credential and the unchanged admitted identity.
+    body =
+      Map.merge(identity, %{
+        "schema_version" => "symmetry.v2.terminal_transition",
+        "transition_id" => "recovered-terminal",
+        "state" => "succeeded"
+      })
 
-    body = %{
-      "schema_version" => "symmetry.v2.terminal_transition",
-      "generation" => 1,
-      "claim_id" => admitted["claim_id"],
-      "transition_id" => "post-restart-t1",
-      "runtime_epoch" => 0,
-      "state" => "succeeded"
-    }
-
-    assert {:error, :unauthorized} = Runs.settle_terminal(admitted["run_id"], "post-restart-t1", body, run_cred)
-    assert {:error, :ownership_lost} = Runs.settle_terminal(admitted["run_id"], "post-restart-t1", body, inst_cred)
-    current_body = Map.put(body, "runtime_epoch", 1)
-    assert {:ok, {:accepted, _}} = Runs.settle_terminal(admitted["run_id"], "post-restart-t1", current_body, inst_cred)
-    assert {:ok, {:replayed, _}} = Runs.settle_terminal(admitted["run_id"], "post-restart-t1", current_body, inst_cred)
+    assert {:ok, {:accepted, _}} = Runs.settle_terminal(run_id, "recovered-terminal", body, inst_cred)
+    Clock.put_test_time(DateTime.shift(expiry, second: 481))
+    assert {:ok, {:replayed, _}} = Runs.settle_terminal(run_id, "recovered-terminal", body, inst_cred)
   end
 end

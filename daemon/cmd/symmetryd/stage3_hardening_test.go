@@ -22,7 +22,6 @@ import (
 	"github.com/wxxb789/symmetry/daemon/internal/collector"
 	"github.com/wxxb789/symmetry/daemon/internal/control"
 	"github.com/wxxb789/symmetry/daemon/internal/egress"
-	"github.com/wxxb789/symmetry/daemon/internal/harness"
 	"github.com/wxxb789/symmetry/daemon/internal/scrubber"
 	"github.com/wxxb789/symmetry/daemon/internal/state"
 )
@@ -77,16 +76,15 @@ func openTestDaemonRuntime(t *testing.T, statePath, controlURL, instanceID, inst
 	}
 }
 
-// P0-1: Unformatted team_credential fetched via the launch credential resolution
-// path MUST be redacted by a separate collector runtime BEFORE SQLite outbox
+// P0-1: Unformatted team_credential registered for a run MUST be redacted by
+// a separate collector runtime BEFORE SQLite outbox
 // persistence and HTTP ingest, without writing plaintext credentials to SQLite
 // or custody files.
-func TestTeamCredentialFromLaunchPathIsScrubbedBySeparateCollectorRuntime(t *testing.T) {
+func TestTeamCredentialRegisteredForRunIsScrubbedBySeparateCollectorRuntime(t *testing.T) {
 	const (
 		unformattedSecret = "plain_opaque_team_secret_canary_987654321"
 		instanceID        = "11111111-1111-4111-8111-111111111111"
 		runID             = "22222222-2222-4222-8222-222222222222"
-		claimID           = "33333333-3333-4333-8333-333333333333"
 		instanceToken     = "sym_inst_test_p01"
 	)
 
@@ -96,14 +94,6 @@ func TestTeamCredentialFromLaunchPathIsScrubbedBySeparateCollectorRuntime(t *tes
 	)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
-		case r.Method == http.MethodGet && strings.Contains(r.URL.Path, "/credentials/team-api"):
-			w.Header().Set("content-type", "application/json")
-			_ = json.NewEncoder(w).Encode(map[string]any{
-				"schema_version": "symmetry.v2.harness_team_credential",
-				"name":           "team-api",
-				"provider_key":   "CUSTOM_TEAM_SECRET",
-				"value":          unformattedSecret,
-			})
 		case r.Method == http.MethodPost && r.URL.Path == "/api/v2/archive/ingest":
 			gz, err := gzip.NewReader(r.Body)
 			if err != nil {
@@ -135,16 +125,10 @@ func TestTeamCredentialFromLaunchPathIsScrubbedBySeparateCollectorRuntime(t *tes
 	sessionFile := filepath.Join(sourceRoot, "projects", "s-p01.jsonl")
 	writeJSONL(t, sessionFile, claudeLine("u1", "s-p01", repoDir, "echo secret="+unformattedSecret+" done"))
 
-	// 1. Launch runtime fetches and registers the unformatted team credential.
+	// 1. The runtime registers the unformatted team credential for the run.
 	launchRT := openTestDaemonRuntime(t, statePath, server.URL, instanceID, "member", instanceToken)
-	secret, err := resolveRunCredential(context.Background(), launchRT, harness.TeamCredential, "team-api", control.RunFence{
-		RunID:        runID,
-		ClaimID:      claimID,
-		Generation:   1,
-		RuntimeEpoch: 0,
-	})
-	if err != nil || secret == nil {
-		t.Fatalf("resolveRunCredential: %v", err)
+	if err := launchRT.registerTeamSecretForRun(runID, unformattedSecret); err != nil {
+		t.Fatalf("registerTeamSecretForRun: %v", err)
 	}
 
 	// 2. The resident process registry is shared by every runtime, so the

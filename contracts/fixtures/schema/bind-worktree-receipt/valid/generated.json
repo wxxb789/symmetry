@@ -1,0 +1,8 @@
+{
+  "task_id": "00000000-0000-7000-8000-000000000000",
+  "host_instance_id": "00000000-0000-7000-8000-000000000001",
+  "worktree_id": "00000000-0000-7000-8000-000000000002",
+  "local_worktree_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "driver_revision": 1,
+  "replayed": false
+}

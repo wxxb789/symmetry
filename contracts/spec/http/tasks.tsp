@@ -45,6 +45,14 @@ op gddHumanGrant(...ProtocolHeaders, @path task_id: Uuid, @body body: GddHumanGr
 @extension("x-body-cap-bytes", 1048576)
 op switchAgent(...ProtocolHeaders, @path task_id: Uuid, @body body: SwitchAgentRequest): AcceptedTaskSwitchReceipt;
 
+@route("/api/v2/tasks/{task_id}/bind")
+@post
+@extension("x-producer", "browser")
+@extension("x-credential", "user_session_privileged")
+@extension("x-idempotency", "client_command_id")
+@extension("x-body-cap-bytes", 1048576)
+op bindTaskWorktree(...ProtocolHeaders, @path task_id: Uuid, @body body: BindWorktreeRequest): BindWorktreeReceipt;
+
 @route("/api/v2/tasks/{task_id}/artifacts")
 @post
 @extension("x-producer", "browser")
@@ -56,6 +64,8 @@ op pinArtifact(...ProtocolHeaders, @path task_id: Uuid, @body body: ArtifactPinR
 @route("/api/v2/tasks/{task_id}/relay-transfers")
 @post
 @extension("x-producer", "daemon")
+@extension("x-transition", "stage-relay")
+@extension("x-idempotency-key", "no-durable-key")
 @extension("x-credential", "instance_token_privileged")
 @extension("x-idempotency", "natural_key")
 @extension("x-body-cap-bytes", 2097152)
@@ -68,6 +78,8 @@ op stageRelayTransfer(
 @route("/api/v2/tasks/{task_id}/diff")
 @put
 @extension("x-producer", "daemon")
+@extension("x-transition", "project-diff")
+@extension("x-idempotency-key", "no-durable-key")
 @extension("x-credential", "instance_token_privileged")
 @extension("x-idempotency", "natural_key")
 @extension("x-body-cap-bytes", 1048576)

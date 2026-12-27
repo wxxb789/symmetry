@@ -7,6 +7,15 @@ namespace Symmetry.Protocol;
 // ---------------------------------------------------------------- runs
 
 @jsonSchema
+model RunProgressReceipt {
+  run_id: Uuid;
+  @minValue(0)
+  @maxValue(9007199254740991)
+  observed_room_seq: int64;
+  lease_expires_at: Timestamp;
+}
+
+@jsonSchema
 model RunStartTurnReceipt {
   replayed: boolean;
   run_id: Uuid;
@@ -153,6 +162,18 @@ model TaskSwitchReceipt {
   @maxItems(64)
   approval_events: unknown[];
   abort_command?: unknown;
+}
+
+@jsonSchema
+model BindWorktreeReceipt {
+  task_id: Uuid;
+  host_instance_id: Uuid;
+  worktree_id: Uuid;
+  local_worktree_id: Sha256Hex;
+  @minValue(1)
+  @maxValue(9007199254740991)
+  driver_revision: int64;
+  replayed: boolean;
 }
 
 @jsonSchema

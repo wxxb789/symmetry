@@ -21,6 +21,7 @@ defmodule SymmetryControl.ArchiveRecallHardeningTest do
   alias SymmetryControl.Archive.MemoryRevision
   alias SymmetryControl.Archive.Quarantine
   alias SymmetryControl.Archive.Recall
+  alias SymmetryControl.Clock
   alias SymmetryControl.Credentials
   alias SymmetryControl.Repo
 
@@ -479,9 +480,7 @@ defmodule SymmetryControl.ArchiveRecallHardeningTest do
 
     fence = %{
       "run_id" => run_ctx.run_id,
-      "claim_id" => run_ctx.claim_id,
-      "generation" => 1,
-      "runtime_epoch" => 0
+      "claim_id" => run_ctx.claim_id
     }
 
     assert {:ok, %{"value" => "super-secret-val"}} = Credentials.fetch(ctx.instance.id, cred_name, fence, inst_cred)
@@ -501,6 +500,10 @@ defmodule SymmetryControl.ArchiveRecallHardeningTest do
 
     [t1] = hd(r1["sessions"])["turns"]
 
+    expiry = Repo.one!(from(l in "leases", where: l.run_id == type(^run_ctx.run_id, :binary_id), select: l.expires_at))
+    Clock.put_test_time(expiry)
+    assert {:ok, _} = Accounts.authenticate_run(run_ctx.run_id, run_ctx.run_token)
+
     assert {:ok, res1} =
              Quarantine.quarantine(ctx.user_credential, %{
                "schema_version" => "symmetry.v2.archive_quarantine_request",
@@ -509,6 +512,7 @@ defmodule SymmetryControl.ArchiveRecallHardeningTest do
 
     assert res1["rotation_flagged"] == true
     assert res1["revoked_lease_count"] == 1
+    assert {:error, :credential_invalid} = Accounts.authenticate_run(run_ctx.run_id, run_ctx.run_token)
 
     %{rows: [[alert_count]]} =
       Repo.query!(

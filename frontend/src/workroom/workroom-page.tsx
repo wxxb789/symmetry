@@ -8,7 +8,7 @@ import { Segmented } from "../primitives/tabs.tsx";
 import { InspectorSplitter, SPRING_RESET_MS } from "../shell/splitter.tsx";
 import { INSPECTOR_DEFAULT, ShellContext } from "../shell/shell-state.ts";
 import { Composer } from "./composer.tsx";
-import { RelayDialog, SwitchAgentDialog } from "./dialogs.tsx";
+import { BindWorktreeDialog, RelayDialog, SwitchAgentDialog } from "./dialogs.tsx";
 import { Inspector, commandNotice, takeoverLabel } from "./inspector.tsx";
 import { profileLabel, resolveUserName, type UserNameLookup } from "./rows.tsx";
 import type { WorkroomSource } from "./source.ts";
@@ -29,6 +29,8 @@ export interface WorkroomMeta {
   readonly reference: string;
   readonly title: string;
   readonly hostHostname?: string | null;
+  readonly hostInstanceId?: string | null;
+  readonly boundWorktreePath?: string | null;
   readonly teammates?: readonly Teammate[];
   readonly ownedInstances?: readonly OwnedInstanceSummary[];
   readonly relayTransfers?: readonly RelayTransferPreview[];
@@ -39,6 +41,7 @@ export interface WorkroomMeta {
   readonly driverUserId?: string | null;
   readonly driverName?: string | null;
   readonly onRelayConsented?: () => void;
+  readonly onBound?: () => void;
 }
 
 export function WorkroomPage(props: { readonly source: WorkroomSource; readonly meta: WorkroomMeta; readonly userId: string }): JSX.Element {
@@ -218,6 +221,15 @@ export function WorkroomPage(props: { readonly source: WorkroomSource; readonly 
               isDriver={isDriver()}
               latestReceipt={latestReceipt()}
             />
+            <Show when={taskId() !== null && props.meta.hostInstanceId === null}>
+              <BindWorktreeDialog
+                taskId={taskId()}
+                driverRevision={driver()?.driver_revision ?? 1}
+                isDriver={isDriver()}
+                ownedInstances={props.meta.ownedInstances ?? []}
+                {...(props.meta.onBound === undefined ? {} : { onBound: props.meta.onBound })}
+              />
+            </Show>
             <RelayDialog
               source={source}
               hostHostname={props.meta.hostHostname ?? null}
@@ -243,6 +255,9 @@ export function WorkroomPage(props: { readonly source: WorkroomSource; readonly 
                   <>
                     Host worktree ·{" "}
                     <span class="font-mono text-mono-xs text-on-surface">{props.meta.hostHostname ?? "local daemon"}</span>
+                    <Show when={props.meta.boundWorktreePath}>
+                      {(path) => <span class="font-mono text-mono-xs text-ink-secondary"> · {path()}</span>}
+                    </Show>
                     <span> · {source.state() === "live" ? "worktree intact" : `connection ${source.state()}`}</span>
                   </>
                 }

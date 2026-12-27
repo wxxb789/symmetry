@@ -6,27 +6,6 @@ namespace Symmetry.Protocol;
 @maxLength(128)
 scalar ReceiptLossNote extends string;
 
-model SwitchReceiptStopProof {
-  wait_stopped: true;
-  os_mechanism: "windows_job_object" | "linux_process_group" | "systemd_scope";
-  @minLength(1)
-  @maxLength(128)
-  launch_id?: string;
-  @minLength(1)
-  @maxLength(128)
-  receipt_id?: string;
-  @minLength(1)
-  @maxLength(256)
-  owner_session_id?: string;
-  claim_id?: Uuid;
-  @minValue(1)
-  @maxValue(9007199254740991)
-  generation?: int64;
-  @minValue(0)
-  @maxValue(9007199254740991)
-  runtime_epoch?: int64;
-}
-
 model SwitchReceiptFidelity {
   converted: boolean;
   installed: boolean;
@@ -42,9 +21,7 @@ model SwitchReceiptFidelity {
 model SwitchReceipt {
   schema_version: "symmetry.v2.switch_receipt";
   switch_id: Uuid;
-  worktree_id: Uuid;
-  from_run_id: Uuid;
-  stop_proof: SwitchReceiptStopProof;
+  stop_proof: StopProof;
   fidelity: SwitchReceiptFidelity;
 }
 

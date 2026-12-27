@@ -36,12 +36,13 @@ defmodule SymmetryControlWeb.WireErrors do
 
   @conflict ~w(
     driver_revision_mismatch mode_generation_mismatch ownership_lost idempotency_conflict
+    binding_exists binding_mismatch
     cutover_drain_active cutover_drain_inactive cutover_drain_mismatch cutover_drain_state_missing
     worktree_claimed switch_in_progress switch_already_active switch_fence_lost
     stop_not_proven stop_proof_mismatch replacement_owner_present already_applied
     already_redacted non_monotonic_covered_seq non_contiguous_covered_seq
     held_steer_unknown conflicting_disposition run_not_active turn_already_active
-    turn_already_dispatched dispatch_required turn_not_active approval_already_resolved
+    turn_already_dispatched dispatch_required turn_closed turn_not_active approval_already_resolved
     approval_expired reply_not_stale not_steer_tracker room_sequence_conflict
     redaction_version_conflict covered_seq_mismatch turn_mismatch switch_identity_mismatch
     task_room_mismatch host_instance_mismatch run_already_active physical_attempts_exhausted
@@ -238,10 +239,12 @@ defmodule SymmetryControlWeb.WireErrors do
   @doc "Writes a `400 malformed_wire_json` envelope carrying the raw-scan or schema class."
   @spec malformed(Plug.Conn.t(), atom(), String.t()) :: Plug.Conn.t()
   def malformed(conn, code, detail) do
+    bounded_detail = detail |> to_string() |> String.codepoints() |> Enum.take(4096) |> Enum.join()
+
     error(conn, Protocol.malformed_code(code),
       status: 400,
       context: %{class: Atom.to_string(code)},
-      detail: detail
+      detail: bounded_detail
     )
   end
 

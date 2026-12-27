@@ -3,6 +3,9 @@
   "$id": "https://symmetry.dev/contracts/generated/schemas/workroom-admit-request.schema.json",
   "type": "object",
   "properties": {
+    "claim_id": {
+      "$ref": "uuid.schema.json"
+    },
     "request_id": {
       "type": "string",
       "maxLength": 128
@@ -12,16 +15,12 @@
       "minLength": 1,
       "maxLength": 128
     },
-    "launch_id": {
-      "type": "string",
-      "minLength": 1,
-      "maxLength": 256
-    },
-    "receipt_id": {
-      "type": "string",
-      "minLength": 1,
-      "maxLength": 256
+    "local_worktree_id": {
+      "$ref": "sha256-hex.schema.json"
     }
   },
+  "required": [
+    "claim_id"
+  ],
   "additionalProperties": false
 }

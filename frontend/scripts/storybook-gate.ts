@@ -108,6 +108,7 @@ for (const story of stories) {
     const violations = await runAxe();
     const serious = violations.filter((violation) => violation.impact === "serious" || violation.impact === "critical");
     blocking += serious.length;
+    if (serious.length > 0) console.error(`${story.id} (${theme}): ${serious.map((violation) => violation.id).join(", ")}`);
     report.stories.push({ id: story.id, theme, violations });
   }
 }
@@ -159,5 +160,8 @@ await browser.close();
 server.close();
 if (ownsStaticDir) rmSync(staticDir, { recursive: true, force: true });
 console.log(JSON.stringify(report, null, 2));
-console.log(`storybook gate: ${String(stories.length)} stories x 2 themes, ${String(blocking)} blocking findings, ${String(pageErrors.length)} page errors`);
-process.exit(blocking === 0 && pageErrors.length === 0 ? 0 : 1);
+const summary = `storybook gate: ${String(stories.length)} stories x 2 themes, ${String(blocking)} blocking findings, ${String(pageErrors.length)} page errors`;
+const ok = blocking === 0 && pageErrors.length === 0;
+if (ok) console.log(summary);
+else console.error(summary);
+process.exit(ok ? 0 : 1);

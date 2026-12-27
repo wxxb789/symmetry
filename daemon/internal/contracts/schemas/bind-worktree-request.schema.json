@@ -1,0 +1,29 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://symmetry.dev/contracts/generated/schemas/bind-worktree-request.schema.json",
+  "type": "object",
+  "properties": {
+    "instance_id": {
+      "$ref": "uuid.schema.json"
+    },
+    "local_worktree_id": {
+      "$ref": "sha256-hex.schema.json"
+    },
+    "expected_driver_revision": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 9007199254740991
+    },
+    "client_command_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    }
+  },
+  "required": [
+    "instance_id",
+    "local_worktree_id",
+    "expected_driver_revision"
+  ],
+  "additionalProperties": false
+}

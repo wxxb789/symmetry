@@ -43,7 +43,7 @@ defmodule SymmetryControlWeb.SessionCookieTest do
     assert cookie[:max_age] == 0
   end
 
-  test "auth_payload bounds display_name and email in Unicode code points to Draft 7 limits" do
+  test "auth_payload bounds display_name and email in Unicode code points to schema limits" do
     astral = String.duplicate("😀", 210)
     user = %{id: "0193ad10-1234-7abc-8def-0123456789ab", display_name: astral, email: "éé"}
     payload = SessionCookie.auth_payload(user, "sym_sess_token", ~U[2026-12-16 14:06:02Z])

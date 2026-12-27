@@ -7,7 +7,9 @@ namespace Symmetry.Protocol.Http.Auth;
 
 @route("/api/v2/auth/config")
 @get
-@extension("x-producer", "browser")
+@extension("x-producer", "browser|daemon")
+@extension("x-transition", "auth-discovery")
+@extension("x-idempotency-key", "read-only")
 @extension("x-credential", "none")
 @extension("x-idempotency", "read_only")
 @extension("x-body-cap-bytes", 0)
@@ -16,6 +18,8 @@ op authConfig(...ProtocolHeaders): AuthConfig;
 @route("/api/v2/instances/enroll")
 @post
 @extension("x-producer", "daemon")
+@extension("x-transition", "enroll-instance")
+@extension("x-idempotency-key", "proof_sha256")
 @extension("x-credential", "none")
 @extension("x-idempotency", "natural_key")
 @extension("x-body-cap-bytes", 1048576)
@@ -24,6 +28,8 @@ op enrollInstance(...ProtocolHeaders, @body body: EnrollRequest): CreatedEnrollR
 @route("/api/v2/instances/{instance_id}/re-enroll")
 @post
 @extension("x-producer", "daemon")
+@extension("x-transition", "re-enroll-instance")
+@extension("x-idempotency-key", "proof_sha256")
 @extension("x-credential", "none")
 @extension("x-idempotency", "natural_key")
 @extension("x-body-cap-bytes", 1048576)
@@ -85,6 +91,8 @@ op devLogin(...ProtocolHeaders): CreatedAuthSession;
 @route("/api/v2/recall-tokens")
 @post
 @extension("x-producer", "daemon")
+@extension("x-transition", "mint-recall-token")
+@extension("x-idempotency-key", "no-durable-key")
 @extension("x-credential", "instance_token_privileged")
 @extension("x-idempotency", "natural_key")
 @extension("x-body-cap-bytes", 1048576)

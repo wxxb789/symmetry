@@ -1,0 +1,40 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://symmetry.dev/contracts/generated/schemas/portal-registered-worktree.schema.json",
+  "type": "object",
+  "properties": {
+    "worktree_id": {
+      "$ref": "uuid.schema.json"
+    },
+    "local_worktree_id": {
+      "$ref": "sha256-hex.schema.json"
+    },
+    "display_path": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "maxLength": 1024
+    },
+    "reported_at": {
+      "anyOf": [
+        {
+          "$ref": "timestamp.schema.json"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "unevaluatedProperties": false
+    }
+  },
+  "required": [
+    "worktree_id",
+    "local_worktree_id"
+  ],
+  "additionalProperties": false
+}

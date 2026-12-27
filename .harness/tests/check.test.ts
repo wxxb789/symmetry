@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import process from "node:process";
@@ -8,6 +8,7 @@ import { fileURLToPath } from "node:url";
 import { afterEach, test } from "bun:test";
 import { GROUPS, parseArgs } from "../check.ts";
 import { dockerProblem } from "../lib/docker.ts";
+import controlChecks from "../checks/control.ts";
 import daemonChecks from "../checks/daemon.ts";
 import hygieneChecks from "../checks/hygiene.ts";
 import { fetchWithTimeout, runSmokeRelease } from "../checks/smoke-release.ts";
@@ -143,6 +144,32 @@ test("the Windows process-tree witness reports BOUNDARY off Windows", async () =
   const outcome = await check.run(makeContext(ROOT, { platform: "linux" }));
   assert.equal(outcome.status, "BOUNDARY");
   assert.match(outcome.detail ?? "", /Windows/);
+});
+
+test("a failed Control test reports its seed and diagnostics and preserves the full ExUnit stdout", async () => {
+  const check = controlChecks.find((entry) => entry.id === "control.test");
+  assert.ok(check);
+  const logPath = path.join(tempDirectory(), "exunit.log");
+  const context: HarnessContext = {
+    ...makeContext(ROOT, { env: { SYMMETRY_CONTROL_TEST_LOG: logPath } }),
+    run: async (command, args = [], options = {}) => {
+      const result = await runProcess(process.execPath, ["--eval", `
+        console.error("warning: a test helper module is deprecated");
+        console.log("1) test early failure hidden by later output (ExampleTest)");
+        for (let i = 0; i < 400; i++) console.log("progress " + i);
+        console.log("2) test shared database state (ExampleTest)");
+        process.exit(2);
+      `], { ...options, cwd: ROOT });
+      return { ...result, command, args: [...args] };
+    },
+  };
+  const result = await executeChecks([check], context);
+  const human = renderHuman(result);
+  assert.equal(result.ok, false);
+  assert.match(human, /mix test --seed [1-9]\d{0,5} exited 2/);
+  assert.match(human, /2\) test shared database state \(ExampleTest\)/);
+  assert.match(human, /warning: a test helper module is deprecated/);
+  assert.match(readFileSync(logPath, "utf8"), /1\) test early failure hidden by later output \(ExampleTest\)/);
 });
 
 test("optional checks may skip with a partial gate, but an optional failure still fails", async () => {

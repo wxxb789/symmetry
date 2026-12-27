@@ -1,7 +1,15 @@
 import { assertOk } from "../lib/process.ts";
-import type { Check } from "../lib/types.ts";
+import type { Check, HarnessContext } from "../lib/types.ts";
 
 const frontend = ["--filter", "@symmetry/frontend"];
+
+async function installChromium(context: HarnessContext): Promise<void> {
+  const args = [...frontend, "exec", "playwright", "install"];
+  // Linux runners need Playwright's shared-library set; other platforms only fetch the browser.
+  if (context.platform === "linux") args.push("--with-deps");
+  args.push("chromium");
+  assertOk(await context.run("pnpm", args, { cwd: context.root, timeoutMs: 1_800_000 }), "playwright chromium install");
+}
 
 const checks: Check[] = [
   {
@@ -45,14 +53,23 @@ const checks: Check[] = [
     title: "Playwright Chromium and the vitest browser suite",
     group: "frontend",
     async run(context) {
-      const install = ["--filter", "@symmetry/frontend", "exec", "playwright", "install"];
-      // Linux runners need Playwright's shared-library set; other platforms only fetch the browser.
-      if (context.platform === "linux") install.push("--with-deps");
-      install.push("chromium");
-      assertOk(await context.run("pnpm", install, { cwd: context.root, timeoutMs: 1_800_000 }), "playwright chromium install");
+      await installChromium(context);
       assertOk(
         await context.run("pnpm", [...frontend, "test:browser"], { cwd: context.root, timeoutMs: 1_800_000 }),
         "frontend browser tests",
+      );
+      return { status: "PASS" };
+    },
+  },
+  {
+    id: "storybook.accessibility",
+    title: "Storybook accessibility in both themes and Step 1A browser interactions",
+    group: "storybook",
+    async run(context) {
+      await installChromium(context);
+      assertOk(
+        await context.run("pnpm", [...frontend, "test:storybook"], { cwd: context.root, timeoutMs: 1_800_000 }),
+        "storybook accessibility",
       );
       return { status: "PASS" };
     },

@@ -2,7 +2,7 @@ import { MissingToolError, TimeoutError } from "./process.ts";
 import { STATUSES } from "./types.ts";
 import type { Check, CheckOutcome, CheckRecord, HarnessContext, Status, Verdict } from "./types.ts";
 
-const MAX_FAILURE_LINES = 20;
+const MAX_FAILURE_CHARS = 10_000;
 const MAX_DETAIL_LINE = 500;
 
 function isStatus(value: unknown): value is Status {
@@ -81,14 +81,11 @@ function seconds(ms: number): string {
 }
 
 function boundedFailureLines(detail: string): string[] {
-  const lines: string[] = [];
-  for (const raw of String(detail ?? "").split("\n")) {
-    const line = raw.length <= MAX_DETAIL_LINE ? raw : `${raw.slice(0, MAX_DETAIL_LINE)}…`;
-    lines.push(line);
-  }
-  if (lines.length <= MAX_FAILURE_LINES) return lines;
-  const omitted = lines.length - MAX_FAILURE_LINES;
-  return [...lines.slice(0, MAX_FAILURE_LINES), `… ${omitted} more line(s)`];
+  const half = MAX_FAILURE_CHARS / 2;
+  const excerpt = detail.length <= MAX_FAILURE_CHARS
+    ? detail
+    : `${detail.slice(0, half)}\n…\n${detail.slice(-half)}`;
+  return excerpt.split("\n").map((line) => line.length <= MAX_DETAIL_LINE ? line : `${line.slice(0, MAX_DETAIL_LINE)}…`);
 }
 
 export function renderHuman({ title = "gate", results, ok, partial }: { title?: string } & Verdict): string {

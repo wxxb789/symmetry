@@ -7,6 +7,7 @@ defmodule SymmetryControl.Gdd.IntentsTest do
 
   alias SymmetryControl.Accounts
   alias SymmetryControl.Accounts.Credential
+  alias SymmetryControl.Clock
   alias SymmetryControl.Gdd
   alias SymmetryControl.Repo
   alias SymmetryControl.Runs
@@ -371,7 +372,12 @@ defmodule SymmetryControl.Gdd.IntentsTest do
       set: [updated_at: DateTime.shift(DateTime.utc_now(), minute: -5)]
     )
 
-    assert [] = Gdd.list_intents_for_instance(ctx.instance.id, limit: 1)
+    expiry = Repo.one!(from(l in "leases", where: l.run_id == type(^pub_run.run_id, :binary_id), select: l.expires_at))
+    Clock.put_test_time(expiry)
+
+    for mode <- [:all, :reconcilable_publish] do
+      assert [] = Gdd.list_intents_for_instance(ctx.instance.id, mode: mode, limit: 1)
+    end
 
     assert {:ok, still_admitted, :replayed} =
              Gdd.reconcile_intent(pub_intent.id, ctx.instance.id, "unknown_needs_readback", %{
@@ -382,17 +388,15 @@ defmodule SymmetryControl.Gdd.IntentsTest do
 
     assert still_admitted.state == "dispatch_admitted"
 
-    # Once the sender's lease expires (simulating crash after admission before receipt),
-    # the stale `dispatch_admitted` publish intent IS discoverable AND reconcilable!
-    Repo.update_all(
-      from(l in "leases", where: l.run_id == type(^pub_run.run_id, :binary_id)),
-      set: [expires_at: DateTime.shift(DateTime.utc_now(), minute: -10)]
-    )
+    # The same still-admitted sender becomes discoverable just after expiry.
+    Clock.put_test_time(DateTime.add(expiry, 1, :microsecond))
 
-    assert [%{id: found_id, state: "dispatch_admitted"}] =
-             Gdd.list_intents_for_instance(ctx.instance.id, limit: 1)
+    for mode <- [:all, :reconcilable_publish] do
+      assert [%{id: found_id, state: "dispatch_admitted"}] =
+               Gdd.list_intents_for_instance(ctx.instance.id, mode: mode, limit: 1)
 
-    assert found_id == pub_intent.id
+      assert found_id == pub_intent.id
+    end
 
     # Reconciling aborted_before_send with an empty map MUST fail closed!
     assert {:error, :unverified_readback} =
@@ -608,11 +612,7 @@ defmodule SymmetryControl.Gdd.IntentsTest do
     simp_run = stage_run(%{ctx | task: task_d, room: room_d}, "gdd_stage", "simplify", "stage", nil)
 
     assert {:ok, _} =
-             Gdd.freeze_run_subject(simp_run.run_id, ctx.instance.id, @other_subject, %{
-               claim_id: simp_run.claim_id,
-               generation: simp_run.generation,
-               runtime_epoch: 0
-             })
+             Gdd.freeze_run_subject(simp_run.run_id, ctx.instance.id, @other_subject, %{claim_id: simp_run.claim_id})
 
     assert {:ok, simp_intent, :created} =
              Gdd.create_intent(
@@ -657,11 +657,9 @@ defmodule SymmetryControl.Gdd.IntentsTest do
     # Settle owning run as failed FIRST (modeling transient loss of the failed intent PUT before commit)
     term_body = %{
       "schema_version" => "symmetry.v2.terminal_transition",
-      "generation" => 1,
       "claim_id" => gate_run.claim_id,
       "transition_id" => "gate-fail-term-1",
       "state" => "failed",
-      "runtime_epoch" => 0,
       "outcome" => %{"exit_code" => 1}
     }
 
@@ -883,11 +881,9 @@ defmodule SymmetryControl.Gdd.IntentsTest do
 
     succ_term = %{
       "schema_version" => "symmetry.v2.terminal_transition",
-      "generation" => 1,
       "claim_id" => rev_run.claim_id,
       "transition_id" => "rev-succ-term-1",
       "state" => "succeeded",
-      "runtime_epoch" => 0,
       "outcome" => %{"exit_code" => 0}
     }
 
@@ -932,7 +928,7 @@ defmodule SymmetryControl.Gdd.IntentsTest do
   defp instance_cred(ctx), do: %Credential{kind: :instance_token, instance_id: ctx.instance.id}
 
   defp run_fence(run_fx) do
-    [fence: %{claim_id: run_fx.claim_id, generation: run_fx.generation, runtime_epoch: 0}]
+    [fence: %{claim_id: run_fx.claim_id}]
   end
 
   defp stage_run(ctx, kind, stage, disposition, subject_oid) do

@@ -35,9 +35,7 @@ defmodule SymmetryControlWeb.GddController do
              conn.assigns.credential.instance_id,
              body["subject_commit_oid"],
              %{
-               claim_id: body["claim_id"],
-               generation: body["generation"],
-               runtime_epoch: body["runtime_epoch"]
+               claim_id: body["claim_id"]
              },
              credential: conn.assigns.credential
            ) do
@@ -70,9 +68,7 @@ defmodule SymmetryControlWeb.GddController do
              conn.assigns.credential.instance_id,
              body["run_id"],
              fence: %{
-               claim_id: body["claim_id"],
-               generation: body["generation"],
-               runtime_epoch: body["runtime_epoch"]
+               claim_id: body["claim_id"]
              },
              credential: conn.assigns.credential
            ) do

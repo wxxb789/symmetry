@@ -150,10 +150,8 @@ defmodule SymmetryControl.RunsConcurrencyTest do
   defp terminal_body(run, transition_id, state) do
     %{
       "schema_version" => "symmetry.v2.terminal_transition",
-      "generation" => 1,
       "claim_id" => run.claim_id,
       "transition_id" => transition_id,
-      "runtime_epoch" => 0,
       "state" => state
     }
   end

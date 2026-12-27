@@ -161,8 +161,8 @@ func TestClientAcknowledgesCommandsOverTheSocket(t *testing.T) {
 		return socket, nil
 	})
 	client.Heartbeat = time.Hour
-	client.RunFence = func(string) (string, int64, int64, bool) {
-		return "0193ad11-0000-7000-8000-000000000033", 1, 2, true
+	client.RunFence = func(string) (string, bool) {
+		return "0193ad11-0000-7000-8000-000000000033", true
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -198,7 +198,7 @@ func TestClientAcknowledgesCommandsOverTheSocket(t *testing.T) {
 	}
 	payload := ackFrame[4].(map[string]any)
 	if payload["command_id"] != "0193ad11-0000-7000-8000-000000000003" || payload["command_seq"].(float64) != 3 || payload["outcome"] != "applied" ||
-		payload["claim_id"] != "0193ad11-0000-7000-8000-000000000033" || payload["generation"].(float64) != 1 || payload["runtime_epoch"].(float64) != 2 {
+		payload["claim_id"] != "0193ad11-0000-7000-8000-000000000033" {
 		t.Fatalf("payload = %v", payload)
 	}
 
@@ -264,8 +264,8 @@ func TestClientSessionDispatchesCommandWithoutDeadlockingAckReadLoop(t *testing.
 	client := NewClient("http://127.0.0.1:4000", "tok", "0193ad10-0000-7000-8000-000000000001", relay, func(context.Context, string, []string, http.Header) (Socket, error) {
 		return sock, nil
 	})
-	client.RunFence = func(string) (string, int64, int64, bool) {
-		return "0193ad11-0000-7000-8000-000000000033", 1, 0, true
+	client.RunFence = func(string) (string, bool) {
+		return "0193ad11-0000-7000-8000-000000000033", true
 	}
 	relay.SetOutcomeCommandAcknowledger(client.AckCommandOutcome)
 
@@ -344,8 +344,8 @@ func TestClientSessionHandlesCommandBacklogOver128WithoutDeadlock(t *testing.T) 
 	client := NewClient("http://127.0.0.1:4000", "tok", roomID, relay, func(context.Context, string, []string, http.Header) (Socket, error) {
 		return sock, nil
 	})
-	client.RunFence = func(string) (string, int64, int64, bool) {
-		return "0193ad11-0000-7000-8000-000000000033", 1, 0, true
+	client.RunFence = func(string) (string, bool) {
+		return "0193ad11-0000-7000-8000-000000000033", true
 	}
 	relay.SetOutcomeCommandAcknowledger(client.AckCommandOutcome)
 
