@@ -12,7 +12,6 @@ defmodule SymmetryControl.DerivedPauseDrainUpgrade0049cTest do
   import SymmetryControl.GraphFixtures
 
   alias SymmetryControl.CanonicalJson
-  alias SymmetryControl.Cutover
   alias SymmetryControl.Predicates
   alias SymmetryControl.Repo
   alias SymmetryControl.UUID
@@ -197,8 +196,7 @@ defmodule SymmetryControl.DerivedPauseDrainUpgrade0049cTest do
     refute RunStops.stopped?(retired_run.run_id)
     refute Repo.exists?(from(s in "run_stops", where: s.run_id == type(^retired_run.run_id, :binary_id)))
 
-    # Runbook/view and inventory predicates agree after the upgrade.
-    assert {:ok, _drain} = Cutover.enter_drain(user_credential(alice))
+    # Derived predicates agree after the upgrade.
     residuals = Predicates.drain_residuals()
     assert residuals.live_runs == 1
     assert residuals.control_drained == false
@@ -206,15 +204,6 @@ defmodule SymmetryControl.DerivedPauseDrainUpgrade0049cTest do
     assert residuals.unsettled_gdd_intents == 1
     assert residuals.active_switch_handoffs == 1
     assert residuals.open_claims == 3
-
-    assert {:ok, inventory} = Cutover.inventory(user_credential(alice))
-    assert inventory["control_drained"] == residuals.control_drained
-    assert length(inventory["residuals"]["active_runs"]) == residuals.live_runs
-    assert length(inventory["residuals"]["worktree_claims"]) == residuals.open_claims
-    assert length(inventory["residuals"]["pausing_tasks"]) == residuals.pausing_tasks
-    assert length(inventory["residuals"]["active_switch_handoffs"]) == residuals.active_switch_handoffs
-    assert length(inventory["residuals"]["unsettled_gdd_intents"]) == residuals.unsettled_gdd_intents
-    assert length(inventory["residuals"]["unsettled_pr_reviews"]) == residuals.unsettled_pr_reviews
 
     # SQL views expose the same resolved/blocked task coordinates.
     assert sql("SELECT task_id::text FROM protocol_pause_satisfied_tasks WHERE task_id = $1::uuid", [

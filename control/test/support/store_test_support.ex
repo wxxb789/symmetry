@@ -1,4 +1,4 @@
-defmodule SymmetryControl.CutoverTestSupport do
+defmodule SymmetryControl.StoreTestSupport do
   @moduledoc false
 
   alias SymmetryControl.Repo
@@ -66,28 +66,11 @@ defmodule SymmetryControl.CutoverTestSupport do
     "users"
   ]
 
-  @doc "Clears committed test rows from every mutable domain table and resets the drain singleton."
+  @doc "Clears committed test rows from every mutable domain table."
   def reset_store! do
     Enum.each(@delete_order, fn table ->
       Repo.query!("DELETE FROM #{table}")
     end)
-
-    Repo.query!("""
-    INSERT INTO cutover_drain_state (id, state, drain_epoch, state_version, drain_id, reason, entered_by_user_id, entered_at, exited_by_user_id, exited_at, updated_at)
-    VALUES (1, 'inactive', 0, 0, NULL, NULL, NULL, NULL, NULL, NULL, now())
-    ON CONFLICT (id) DO UPDATE SET
-      state = 'inactive',
-      drain_epoch = 0,
-      state_version = 0,
-      drain_id = NULL,
-      reason = NULL,
-      entered_by_user_id = NULL,
-      entered_at = NULL,
-      exited_by_user_id = NULL,
-      exited_at = NULL,
-      updated_at = now()
-    """)
-
     :ok
   end
 end

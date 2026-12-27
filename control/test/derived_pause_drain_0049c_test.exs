@@ -16,7 +16,6 @@ defmodule SymmetryControl.DerivedPauseDrain0049cTest do
   alias SymmetryControl.Accounts
   alias SymmetryControl.Clock
   alias SymmetryControl.Contracts
-  alias SymmetryControl.Cutover
   alias SymmetryControl.Gdd
   alias SymmetryControl.Predicates
   alias SymmetryControl.Repo
@@ -30,7 +29,7 @@ defmodule SymmetryControl.DerivedPauseDrain0049cTest do
   alias SymmetryControl.Worktrees.WriterLock
 
   setup do
-    :ok = SymmetryControl.CutoverTestSupport.reset_store!()
+    :ok = SymmetryControl.StoreTestSupport.reset_store!()
     on_exit(fn -> Clock.clear_test_time() end)
     :ok
   end
@@ -438,7 +437,7 @@ defmodule SymmetryControl.DerivedPauseDrain0049cTest do
     refute RunStops.stopped?(writer.run_id)
   end
 
-  test "the five shared SQL views agree with Predicates, Gdd authority and Cutover.Inventory" do
+  test "the five shared SQL views agree with Predicates and Gdd authority" do
     ctx = world()
     %{task_id: task_id, room_id: room_id, bundle_id: bundle_id} = bound_task!(ctx)
     writer = admit_writer!(ctx, task_id, room_id)
@@ -458,7 +457,7 @@ defmodule SymmetryControl.DerivedPauseDrain0049cTest do
     assert resume_sql == []
 
     # A task with no writer but an unresolved GDD or PR effect is not resume_allowed.
-    %{task: effect_task_id} = create_task!(ctx, %{title: "effect task", execution_mode: "gdd"})
+    %{task: effect_task_id, room: effect_room_id} = create_task!(ctx, %{title: "effect task", execution_mode: "gdd"})
     effect_run = run(ctx.alice_instance, %{task_id: UUID.dump!(effect_task_id), access_mode: "readonly"})
 
     Repo.update_all(
@@ -523,7 +522,46 @@ defmodule SymmetryControl.DerivedPauseDrain0049cTest do
       }
     ])
 
+    Repo.insert_all("worktree_relay_transfers", [
+      %{
+        id: UUID.dump!(Ecto.UUID.generate()),
+        task_id: UUID.dump!(effect_task_id),
+        workroom_id: UUID.dump!(effect_room_id),
+        source_instance_id: UUID.dump!(ctx.alice_instance.id),
+        source_worktree_id: UUID.dump!(ctx.worktree_id),
+        target_instance_id: UUID.dump!(ctx.alice_instance.id),
+        candidate_oid: String.duplicate("a", 40),
+        file_manifest_sha256: String.duplicate("b", 64),
+        state: "reserved",
+        consented_by_user_id: UUID.dump!(ctx.alice.id),
+        consented_at: now,
+        expires_at: DateTime.shift(now, hour: 1),
+        verified_target_worktree_id: UUID.dump!(ctx.worktree_id)
+      }
+    ])
+
+    assert Repo.query!(
+             "SELECT live_runs, occupied_worktrees, open_claims, pausing_tasks, active_switch_handoffs, active_relay_transfers, unsettled_gdd_intents, unsettled_pr_reviews, control_drained FROM protocol_drain_residuals"
+           ).rows == [[1, 1, 1, 1, 0, 1, 1, 1, false]]
+
+    assert Predicates.drain_residuals() == %{
+             live_runs: 1,
+             occupied_worktrees: 1,
+             open_claims: 1,
+             pausing_tasks: 1,
+             active_switch_handoffs: 0,
+             active_relay_transfers: 1,
+             unsettled_gdd_intents: 1,
+             unsettled_pr_reviews: 1,
+             control_drained: false
+           }
+
     Repo.update_all(from(g in "gdd_stage_intents", where: g.id == ^intent_id), set: [state: "succeeded"])
+    Repo.update_all(
+      from(t in "worktree_relay_transfers", where: t.task_id == type(^effect_task_id, :binary_id)),
+      set: [state: "transferred"]
+    )
+
     refute Predicates.resume_allowed?(effect_task_id)
     assert Repo.query!("SELECT task_id::text FROM protocol_resume_allowed_tasks WHERE task_id = $1::uuid", [UUID.dump!(effect_task_id)]).rows == []
     Repo.update_all(from(p in "pr_review_requests", where: p.task_id == type(^effect_task_id, :binary_id)), set: [state: "aborted_before_send"])
@@ -539,8 +577,6 @@ defmodule SymmetryControl.DerivedPauseDrain0049cTest do
     refute Predicates.live?(live_run.run_id)
     assert Repo.query!("SELECT run_id::text FROM protocol_live_runs WHERE run_id = $1::uuid", [UUID.dump!(live_run.run_id)]).rows == []
 
-    assert {:ok, _drain} = Cutover.enter_drain(user_credential(ctx.alice))
-
     residuals = Predicates.drain_residuals()
     assert residuals.live_runs == 1
     assert residuals.occupied_worktrees == 1
@@ -553,20 +589,8 @@ defmodule SymmetryControl.DerivedPauseDrain0049cTest do
     refute residuals.control_drained
     refute Predicates.control_drained?()
 
-    assert {:ok, inventory} = Cutover.inventory(user_credential(ctx.alice))
-    assert inventory["control_drained"] == false
-    assert length(inventory["residuals"]["active_runs"]) == residuals.live_runs
-    assert length(inventory["residuals"]["worktree_claims"]) == residuals.open_claims
-    assert length(inventory["residuals"]["pausing_tasks"]) == residuals.pausing_tasks
-    assert length(inventory["residuals"]["active_switch_handoffs"]) == residuals.active_switch_handoffs
-    assert length(inventory["residuals"]["active_relay_transfers"]) == residuals.active_relay_transfers
-    assert length(inventory["residuals"]["unsettled_gdd_intents"]) == residuals.unsettled_gdd_intents
-    assert length(inventory["residuals"]["unsettled_pr_reviews"]) == residuals.unsettled_pr_reviews
-
     stop_writer!(ctx, writer)
     settle_writer!(ctx, writer, "stopped")
-    assert {:ok, clean_inventory} = Cutover.inventory(user_credential(ctx.alice))
-    assert clean_inventory["control_drained"] == true
     assert Predicates.control_drained?()
     assert Predicates.drain_residuals() == %{
              live_runs: 0,

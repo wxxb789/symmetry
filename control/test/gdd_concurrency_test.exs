@@ -17,7 +17,7 @@ defmodule SymmetryControl.GddConcurrencyTest do
 
   alias Ecto.Adapters.SQL.Sandbox
   alias SymmetryControl.Accounts.Credential
-  alias SymmetryControl.CutoverTestSupport
+  alias SymmetryControl.StoreTestSupport
   alias SymmetryControl.PrReview
   alias SymmetryControl.Repo
   alias SymmetryControl.Runs
@@ -33,7 +33,7 @@ defmodule SymmetryControl.GddConcurrencyTest do
 
   setup do
     :ok = Sandbox.checkout(Repo, sandbox: false)
-    CutoverTestSupport.reset_store!()
+    StoreTestSupport.reset_store!()
     prev_review = Application.get_env(:symmetry_control, :pr_review)
 
     on_exit(fn ->
@@ -42,7 +42,7 @@ defmodule SymmetryControl.GddConcurrencyTest do
       # start from a clean database regardless of ExUnit random seed order!
       :ok = Sandbox.checkout(Repo, sandbox: false)
 
-      CutoverTestSupport.reset_store!()
+      StoreTestSupport.reset_store!()
     end)
 
     :ok

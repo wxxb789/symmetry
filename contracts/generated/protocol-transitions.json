@@ -419,18 +419,6 @@
     "key": "no-durable-key",
     "replay": "fresh-sample"
   },
-  "drain": {
-    "surface": "control",
-    "operation": "—",
-    "key": "drain_id",
-    "replay": "current-epoch"
-  },
-  "fetch-cutover-inventory": {
-    "surface": "operator",
-    "operation": "—",
-    "key": "read-only",
-    "replay": "fresh-read"
-  },
   "retired-transport": {
     "surface": "retired",
     "operation": "—",

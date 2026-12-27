@@ -13,7 +13,6 @@ defmodule SymmetryControl.Gdd.Intents do
   alias SymmetryControl.Accounts.Credential
   alias SymmetryControl.CanonicalJson
   alias SymmetryControl.Clock
-  alias SymmetryControl.Cutover
   alias SymmetryControl.Execution.Fence
   alias SymmetryControl.Gdd.Advance
   alias SymmetryControl.Gdd.Grants
@@ -28,9 +27,6 @@ defmodule SymmetryControl.Gdd.Intents do
   require Fence
 
   @stages ~w(implement simplify review gates publish)
-  # Writer stages execute before their settlement intent is admitted; a pre-drain writer run
-  # may still record its completion receipt during drain.
-  @settlement_stages ~w(implement simplify)
   @admitted_states ~w(dispatch_admitted running)
   @unresolved_states ~w(dispatch_admitted running potentially_issued unknown_needs_readback)
   @final_states ~w(succeeded already_issued potentially_issued aborted_before_send failed unknown_needs_readback superseded)
@@ -229,7 +225,6 @@ defmodule SymmetryControl.Gdd.Intents do
   end
 
   defp admit_tx(intent_uuid, instance_uuid, run_uuid, incoming_destination, fence_attrs, credential) do
-    drain_state = Cutover.lock_drain_state!()
     {task, intent} = lock_task_and_intent!(intent_uuid)
     normalized_incoming = normalize_destination(incoming_destination)
 
@@ -271,7 +266,6 @@ defmodule SymmetryControl.Gdd.Intents do
         Repo.rollback(:fresh_stages_required)
 
       true ->
-        if intent.stage not in @settlement_stages, do: Cutover.ensure_open!(drain_state)
         verify_admitted_run!(task, intent, instance_uuid, run_uuid, fence: fence_attrs, credential: credential)
 
         Repo.update_all(

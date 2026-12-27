@@ -77,7 +77,7 @@ a prerequisite for starting, never permission to merge a partial or broken state
 | 0032–0033 | Protocol simplification and Run Fence verification (`0032` → `0033a` → `0033b`) | Archived; `0033c` superseded by the narrower M7 contract |
 | 0034 | Executable collaboration coverage (`0034a` → `0034b` → `0034c` → `0034d` → `0034e`) | Completed in #473/#476/#477/#478/#479; no new formal models |
 | 0035 | Legacy-Fleet Compatibility Bridge (`0035a` → `0035b`) | [0035a](0035a-legacy-fleet-control-drain-and-inventory.md) shipped in #446; [0035b](0035b-legacy-fleet-attestation-cutover-gate-and-rehearsal.md) shipped in #447; neither requires landing #444 |
-| 0036–0043 | Formal-gate and release-seam migration (M1–M8, prerequisites below) | M1–M7 completed; M8 provisional |
+| 0036–0043 | Formal-gate and release-seam migration (M1–M8, prerequisites below) | M1–M8 completed |
 | 0046–0049 | [Control–daemon execution lifecycle](#execution-lifecycle-queue) | `0046`, `0047a`, `0047b`, `0047c`, `0048a`, `0048b`, `0048c`, `0049a`, `0049b`, `0049c`, and `0040` completed |
 
 ## Active Goals
@@ -99,7 +99,7 @@ and [ADR-0004](../adr/0004-structured-gate-evidence.md). Start a ready goal only
 | [0040 (M5)](0040-one-wire-stop-proof.md) | One four-field StopProof, on the `0049b` head | `0049b` prerequisites and same authorized wire bump | Completed in [#493](https://github.com/wxxb789/symmetry/pull/493) |
 | [0041 (M6)](0041-structural-drain-and-outbox-sequence.md) | Monotonic daemon outbox sequence and forward-only replay | M4 | Completed in #474 |
 | [0042 (M7)](0042-release-seam-model.md) | Bounded historical release, replay, and ACK liveness model; not the wire contract | M3, M4, M6 | Completed in #475; frozen for extension |
-| [0043 (M8)](0043-retire-cutover-bridge.md) | Retire one-time bridge/WAL parser; retained rehearsal uses real lifecycle paths | Evidenced legacy cutover completion; if retained, `0047b` and `0048c` | `provisional` |
+| [0043 (M8)](0043-retire-cutover-bridge.md) | Retire one-time bridge/WAL parser and upgrade rehearsal on fresh install; keep immutable stop evidence and derived predicates | Owner decision e5154 (fresh install) | Completed in [#497](https://github.com/wxxb789/symmetry/pull/497) |
 | [0044](0044-reconcile-historical-run-stops.md) | D8 append-only stop evidence set and retirement of old proof stores | M4 and lifted D0 freeze | Completed in [#489](https://github.com/wxxb789/symmetry/pull/489) |
 | [0045](0045-default-deny-drain-with-operator-recovery.md) | Default-deny Control drain with authenticated recovery | M6, `0048c`, and approved drain exception inventory | `provisional` |
 
