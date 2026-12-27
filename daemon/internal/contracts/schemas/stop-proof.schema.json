@@ -1,0 +1,40 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://symmetry.dev/contracts/generated/schemas/stop-proof.schema.json",
+  "type": "object",
+  "properties": {
+    "run_id": {
+      "$ref": "uuid.schema.json"
+    },
+    "claim_id": {
+      "$ref": "uuid.schema.json"
+    },
+    "os_mechanism": {
+      "anyOf": [
+        {
+          "type": "string",
+          "const": "windows_job_object"
+        },
+        {
+          "type": "string",
+          "const": "linux_process_group"
+        },
+        {
+          "type": "string",
+          "const": "systemd_scope"
+        }
+      ]
+    },
+    "wait_stopped": {
+      "type": "boolean",
+      "const": true
+    }
+  },
+  "required": [
+    "run_id",
+    "claim_id",
+    "os_mechanism",
+    "wait_stopped"
+  ],
+  "additionalProperties": false
+}

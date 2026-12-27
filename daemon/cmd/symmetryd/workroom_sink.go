@@ -25,16 +25,10 @@ type workroomTimelineSink struct {
 	active        map[string]workroom.Turn
 	chunks        map[string][]string
 	consumers     map[string]*liveControlConsumer
-	fences        map[string]runFence
+	fences        map[string]string
 	runTokens     map[string]string
 	seedArtifacts map[string]trackedSeedArtifact
 	evictionErr   error
-}
-
-type runFence struct {
-	claimID      string
-	generation   int64
-	runtimeEpoch int64
 }
 
 func newWorkroomTimelineSink(out io.Writer) *workroomTimelineSink {
@@ -44,16 +38,16 @@ func newWorkroomTimelineSink(out io.Writer) *workroomTimelineSink {
 		active:        map[string]workroom.Turn{},
 		chunks:        map[string][]string{},
 		consumers:     map[string]*liveControlConsumer{},
-		fences:        map[string]runFence{},
+		fences:        map[string]string{},
 		runTokens:     map[string]string{},
 		seedArtifacts: map[string]trackedSeedArtifact{},
 	}
 }
 
-func (s *workroomTimelineSink) RegisterRunFence(runID, claimID string, generation, runtimeEpoch int64) {
+func (s *workroomTimelineSink) RegisterRunFence(runID, claimID string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.fences[runID] = runFence{claimID: claimID, generation: generation, runtimeEpoch: runtimeEpoch}
+	s.fences[runID] = claimID
 }
 
 func (s *workroomTimelineSink) UnregisterRunFence(runID string) {
@@ -63,11 +57,11 @@ func (s *workroomTimelineSink) UnregisterRunFence(runID string) {
 	delete(s.runTokens, runID)
 }
 
-func (s *workroomTimelineSink) RunFence(runID string) (string, int64, int64, bool) {
+func (s *workroomTimelineSink) RunFence(runID string) (string, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	f, ok := s.fences[runID]
-	return f.claimID, f.generation, f.runtimeEpoch, ok
+	return f, ok
 }
 
 // RegisterRunToken binds the live run token used for HTTP steer settlement.
@@ -202,6 +196,15 @@ func (s *workroomTimelineSink) OwnsLiveRun(runID string) bool {
 	return ok && c != nil && !c.closed
 }
 
+// RunAborted reports whether an authoritative abort command was delivered to
+// the run's live control consumer (pause or switch stop) before it exited.
+func (s *workroomTimelineSink) RunAborted(runID string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	c, ok := s.consumers[runID]
+	return ok && c != nil && c.aborted
+}
+
 func (s *workroomTimelineSink) TurnStarted(_ context.Context, runID, turnID string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -330,6 +333,9 @@ func (s *workroomTimelineSink) DeliverCommand(ctx context.Context, cmd workroom.
 		if tree == nil {
 			return "", fmt.Errorf("run %s has no supervised process tree to abort", cmd.RunID)
 		}
+		s.mu.Lock()
+		consumer.aborted = true
+		s.mu.Unlock()
 		if err := tree.Stop(ctx, launchStopGrace); err != nil {
 			return "", fmt.Errorf("terminate supervised process tree for run %s: %w", cmd.RunID, err)
 		}

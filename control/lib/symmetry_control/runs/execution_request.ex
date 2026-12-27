@@ -5,6 +5,8 @@ defmodule SymmetryControl.Runs.ExecutionRequest do
 
   use Ecto.Schema
 
+  @state_values [:pending, :running, :applied, :superseded, :done, :held_for_human]
+
   @primary_key {:id, :binary_id, autogenerate: true}
   schema "execution_requests" do
     field :workroom_id, :binary_id
@@ -20,7 +22,7 @@ defmodule SymmetryControl.Runs.ExecutionRequest do
     field :reconcile_attempt, :integer, default: 0
     field :current_generation, :integer, default: 1
     field :max_physical_attempts, :integer, default: 2
-    field :state, :string, default: "pending"
+    field :state, Ecto.Enum, values: @state_values, default: :pending
     field :seed_payload, :map
     field :inserted_at, :utc_datetime_usec
     field :updated_at, :utc_datetime_usec

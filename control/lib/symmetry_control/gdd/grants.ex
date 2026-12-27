@@ -190,7 +190,7 @@ defmodule SymmetryControl.Gdd.Grants do
         contract_rev: t.current_contract_rev,
         check_policy_sha256: t.check_policy_sha256,
         bundle_revision_id: t.active_bundle_revision_id,
-        worktree_path: wt.display_path,
+        local_worktree_id: wt.local_worktree_id,
         seed_payload: e.seed_payload
       }
     )
@@ -208,7 +208,7 @@ defmodule SymmetryControl.Gdd.Grants do
         "check_policy_sha256" =>
           if(is_binary(row.check_policy_sha256), do: Base.encode16(row.check_policy_sha256, case: :lower)),
         "bundle_revision_id" => UUID.string(row.bundle_revision_id),
-        "worktree_path" => row.worktree_path,
+        "local_worktree_id" => row.local_worktree_id,
         "seed_payload" => row.seed_payload || %{}
       }
     end)
@@ -231,7 +231,6 @@ defmodule SymmetryControl.Gdd.Grants do
         fence
         |> Fence.verify_identity!(fence_attrs)
         |> Fence.verify_lease_binding!()
-        |> Fence.verify_epoch!(fence_attrs)
 
         run = fence.run
         request = fence.request

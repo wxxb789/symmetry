@@ -7,29 +7,19 @@ defmodule SymmetryControl.Workrooms.SwitchesTest do
 
   alias SymmetryControl.Repo
   alias SymmetryControl.Runs
+  alias SymmetryControl.Workrooms.Admission
   alias SymmetryControl.Workrooms.Approvals
   alias SymmetryControl.Workrooms.Switches
   alias SymmetryControl.Worktrees
   alias SymmetryControl.Worktrees.WriterLock
 
-  @proof %{"wait_stopped" => true, "os_mechanism" => "windows_job_object"}
-
-  defp fenced_proof(run) do
-    Map.merge(@proof, %{
-      "claim_id" => run.claim_id,
-      "generation" => 1,
-      "runtime_epoch" => 0,
-      "owner_session_id" => "session-" <> run.run_id,
-      "launch_id" => "launch-" <> run.run_id,
-      "receipt_id" => "rcpt-" <> run.run_id
-    })
-  end
+  @local_id String.duplicate("a", 64)
 
   setup do
     user = user()
     project = project()
     {instance_record, instance_token} = instance(user)
-    worktree = worktree(instance_record)
+    worktree = worktree(instance_record, %{local_worktree_id: @local_id})
 
     task =
       task(project, user, %{
@@ -60,8 +50,6 @@ defmodule SymmetryControl.Workrooms.SwitchesTest do
     assert {:ok, approval} =
              Approvals.request(ctx.room, ctx.run.run_id, ctx.instance_credential, %{
                claim_id: ctx.run.claim_id,
-               generation: ctx.run.generation,
-               runtime_epoch: 0,
                turn_id: turn.turn_id,
                payload: %{"tool" => "shell"}
              })
@@ -94,7 +82,7 @@ defmodule SymmetryControl.Workrooms.SwitchesTest do
              )
            ) == "expired"
 
-    body = completion_body(initiated.switch_id, ctx.worktree, ctx.run.run_id, "claude_code")
+    body = completion_body(initiated.switch_id, ctx.run, "claude_code")
 
     assert {:error, :stop_not_proven} =
              Switches.complete(initiated.switch_id, ctx.instance_credential, body)
@@ -123,9 +111,7 @@ defmodule SymmetryControl.Workrooms.SwitchesTest do
     stop_body = %{
       "schema_version" => "symmetry.v2.switch_receipt",
       "switch_id" => initiated.switch_id,
-      "worktree_id" => ctx.worktree,
-      "from_run_id" => ctx.run.run_id,
-      "stop_proof" => fenced_proof(ctx.run),
+      "stop_proof" => stop_proof(ctx.run),
       "fidelity" => %{"converted" => true, "installed" => false, "loaded" => false, "losses" => []}
     }
 
@@ -133,8 +119,7 @@ defmodule SymmetryControl.Workrooms.SwitchesTest do
 
     assert WriterLock.fetch(ctx.instance.id, ctx.worktree).owner_run_id == nil
 
-    body = completion_body(initiated.switch_id, ctx.worktree, ctx.run.run_id, "claude_code")
-    body = Map.put(body, "stop_proof", fenced_proof(ctx.run))
+    body = completion_body(initiated.switch_id, ctx.run, "claude_code")
 
     assert {:ok, completed} = Switches.complete(initiated.switch_id, ctx.instance_credential, body)
     assert completed.state == "completed"
@@ -167,6 +152,11 @@ defmodule SymmetryControl.Workrooms.SwitchesTest do
 
     # Exact stop-proof replay must remain idempotent AFTER completion (P1-10).
     assert {:ok, {:replayed, _}} = Runs.record_stop_proof(initiated.switch_id, stop_body, ctx.instance_credential)
+
+    assert {:ok, %{"target_agent_profile" => "claude_code", "access_mode" => "writer"} = target} =
+             admit_writer(ctx, completed.wake_request_id)
+
+    assert WriterLock.fetch(ctx.instance.id, ctx.worktree).owner_run_id == target["run_id"]
   end
 
   test "an aborted switch rolls back cleanly without admitting the target", ctx do
@@ -180,9 +170,7 @@ defmodule SymmetryControl.Workrooms.SwitchesTest do
     stop_body = %{
       "schema_version" => "symmetry.v2.switch_receipt",
       "switch_id" => initiated.switch_id,
-      "worktree_id" => ctx.worktree,
-      "from_run_id" => ctx.run.run_id,
-      "stop_proof" => fenced_proof(ctx.run),
+      "stop_proof" => stop_proof(ctx.run),
       "fidelity" => %{"converted" => false, "installed" => false, "loaded" => false, "losses" => []}
     }
 
@@ -190,8 +178,7 @@ defmodule SymmetryControl.Workrooms.SwitchesTest do
 
     body =
       initiated.switch_id
-      |> completion_body(ctx.worktree, ctx.run.run_id, "omo")
-      |> Map.put("stop_proof", fenced_proof(ctx.run))
+      |> completion_body(ctx.run, "omo")
       |> Map.put("outcome", "aborted")
       |> put_in(["fidelity", "seeded_target_session_id"], nil)
       |> put_in(["fidelity", "losses", "fallback_constructed_context"], 1)
@@ -223,9 +210,7 @@ defmodule SymmetryControl.Workrooms.SwitchesTest do
     stop_body = %{
       "schema_version" => "symmetry.v2.switch_receipt",
       "switch_id" => initiated.switch_id,
-      "worktree_id" => ctx.worktree,
-      "from_run_id" => ctx.run.run_id,
-      "stop_proof" => fenced_proof(ctx.run),
+      "stop_proof" => stop_proof(ctx.run),
       "fidelity" => %{"converted" => true, "installed" => false, "loaded" => false, "losses" => []}
     }
 
@@ -233,139 +218,69 @@ defmodule SymmetryControl.Workrooms.SwitchesTest do
 
     body =
       initiated.switch_id
-      |> completion_body(ctx.worktree, ctx.run.run_id, "claude_code")
+      |> completion_body(ctx.run, "claude_code")
       |> put_in(["stop_proof", "os_mechanism"], "systemd_scope")
 
-    assert {:error, :idempotency_conflict} = Switches.complete(initiated.switch_id, ctx.instance_credential, body)
+    assert {:error, :stop_proof_mismatch} = Switches.complete(initiated.switch_id, ctx.instance_credential, body)
   end
 
   test "old-writer wire release replays after switch completion and after a successor releases, without changing the claim",
        ctx do
-    local_wt =
-      Repo.one!(from(w in "worktrees", where: w.id == type(^ctx.worktree, :binary_id), select: w.local_worktree_id))
+    switch_id = initiate_for_stop_test(ctx)
+    proof = stop_proof(ctx.run)
+    stop_body = stop_receipt(switch_id, proof)
+    assert {:ok, {:accepted, _}} = Runs.record_stop_proof(switch_id, stop_body, ctx.instance_credential)
+    stopped_claim = WriterLock.fetch(ctx.instance.id, ctx.worktree)
 
-    {:ok, initiated} =
-      Switches.initiate(ctx.task, user_credential(ctx.user), %{
-        from_run_id: ctx.run.run_id,
-        to_agent_profile: "claude_code",
-        expected_driver_revision: 1
-      })
-
-    stop_body = %{
-      "schema_version" => "symmetry.v2.switch_receipt",
-      "switch_id" => initiated.switch_id,
-      "worktree_id" => ctx.worktree,
-      "from_run_id" => ctx.run.run_id,
-      "stop_proof" => fenced_proof(ctx.run),
-      "fidelity" => %{"converted" => true, "installed" => false, "loaded" => false, "losses" => []}
-    }
-
-    assert {:ok, {:accepted, _}} = Runs.record_stop_proof(initiated.switch_id, stop_body, ctx.instance_credential)
-
-    comp_body =
-      initiated.switch_id
-      |> completion_body(ctx.worktree, ctx.run.run_id, "claude_code")
-      |> Map.put("stop_proof", fenced_proof(ctx.run))
-
-    assert {:ok, %{state: "completed"}} = Switches.complete(initiated.switch_id, ctx.instance_credential, comp_body)
+    assert {:ok, %{state: "completed", wake_request_id: request_id}} =
+             Switches.complete(switch_id, ctx.instance_credential, completion_body(switch_id, ctx.run, "claude_code"))
 
     claim_after_switch = WriterLock.fetch(ctx.instance.id, ctx.worktree)
     assert claim_after_switch.owner_run_id == nil
     assert claim_after_switch.active_switch_id == nil
 
-    # Exact old-writer wire release replay succeeds idempotently without bumping lock_version.
-    wire_release = %{
-      "local_worktree_id" => local_wt,
-      "owner_run_id" => ctx.run.run_id,
-      "owner_session_id" => "session-" <> ctx.run.run_id,
-      "claim_id" => ctx.run.claim_id,
-      "generation" => 1,
-      "runtime_epoch" => 0,
-      "launch_id" => "launch-" <> ctx.run.run_id,
-      "stop_proof" => %{
-        "wait_stopped" => true,
-        "os_mechanism" => "windows_job_object",
-        "launch_id" => "launch-" <> ctx.run.run_id,
-        "receipt_id" => "rcpt-" <> ctx.run.run_id
-      }
-    }
-
+    wire_release = release_attrs(ctx.run, @local_id)
     assert {:ok, ack} = Worktrees.release(wire_release, ctx.instance_credential)
     assert ack.state == "unclaimed"
     assert ack.outcome == "released"
-    assert ack.lock_version == claim_after_switch.lock_version
+    assert ack.lock_version == stopped_claim.lock_version
     assert WriterLock.fetch(ctx.instance.id, ctx.worktree) == claim_after_switch
 
-    # Mismatched fence or proof fields remain rejected.
-    assert {:error, :idempotency_conflict} =
-             Worktrees.release(Map.put(wire_release, "runtime_epoch", 1), ctx.instance_credential)
+    wrong_claim = put_in(wire_release, ["stop_proof", "claim_id"], Ecto.UUID.generate())
+    changed_proof = put_in(wire_release, ["stop_proof", "os_mechanism"], "systemd_scope")
+    assert {:error, :stop_proof_mismatch} = Worktrees.release(wrong_claim, ctx.instance_credential)
+    assert {:error, :idempotency_conflict} = Worktrees.release(changed_proof, ctx.instance_credential)
 
-    assert {:error, :idempotency_conflict} =
-             Worktrees.release(put_in(wire_release, ["stop_proof", "receipt_id"], "rcpt-other"), ctx.instance_credential)
+    assert {:ok, successor} = admit_writer(ctx, request_id)
+    claim_with_successor = WriterLock.fetch(ctx.instance.id, ctx.worktree)
+    assert claim_with_successor.owner_run_id == successor["run_id"]
 
-    assert {:error, :idempotency_conflict} =
-             Worktrees.release(Map.put(wire_release, "owner_session_id", "session-other"), ctx.instance_credential)
+    assert {:ok, ^ack} = Worktrees.release(wire_release, ctx.instance_credential)
+    assert {:error, :stop_proof_mismatch} = Worktrees.release(wrong_claim, ctx.instance_credential)
+    assert {:error, :idempotency_conflict} = Worktrees.release(changed_proof, ctx.instance_credential)
+    assert WriterLock.fetch(ctx.instance.id, ctx.worktree) == claim_with_successor
 
-    # Successor writer acquires, old-writer replay cannot disturb successor, successor releases cleanly.
-    run2 = run(ctx.instance, ctx.user, ctx.room, %{target_agent_profile: "claude_code", task_id: ctx.task})
-    claim(ctx.instance, ctx.worktree, run2)
-    claim_with_run2 = WriterLock.fetch(ctx.instance.id, ctx.worktree)
-    assert claim_with_run2.owner_run_id == run2.run_id
+    successor_release = release_attrs(successor, @local_id)
+    assert {:ok, %{state: "unclaimed"}} = Worktrees.release(successor_release, ctx.instance_credential)
+    claim_after_successor = WriterLock.fetch(ctx.instance.id, ctx.worktree)
+    assert claim_after_successor.owner_run_id == nil
 
-    # Exact historical authenticated replay succeeds idempotently without writing or disturbing successor.
-    assert {:ok, replay_under_run2} = Worktrees.release(wire_release, ctx.instance_credential)
-    assert replay_under_run2.outcome == "released"
-    assert replay_under_run2.lock_version == claim_with_run2.lock_version
-    assert WriterLock.fetch(ctx.instance.id, ctx.worktree) == claim_with_run2
+    assert {:ok, ^ack} = Worktrees.release(wire_release, ctx.instance_credential)
+    assert {:error, :idempotency_conflict} = Worktrees.release(changed_proof, ctx.instance_credential)
+    assert WriterLock.fetch(ctx.instance.id, ctx.worktree) == claim_after_successor
 
-    # Mismatched replay while successor holds the claim still fails closed without touching successor.
-    assert {:error, :idempotency_conflict} =
-             Worktrees.release(Map.put(wire_release, "runtime_epoch", 1), ctx.instance_credential)
+    unused_local = String.duplicate("b", 64)
+    unused_worktree = worktree(ctx.instance, %{local_worktree_id: unused_local})
+    assert WriterLock.fetch(ctx.instance.id, unused_worktree) == nil
 
-    assert {:error, :idempotency_conflict} =
-             Worktrees.release(put_in(wire_release, ["stop_proof", "receipt_id"], "rcpt-other"), ctx.instance_credential)
+    # A different registered worktree cannot replay a stop or invent a release.
+    assert {:error, :stop_proof_mismatch} =
+             Worktrees.release(Map.put(successor_release, "local_worktree_id", unused_local), ctx.instance_credential)
 
-    assert {:error, :idempotency_conflict} =
-             Worktrees.release(Map.put(wire_release, "owner_session_id", "session-other"), ctx.instance_credential)
+    never_owned = run(ctx.instance, ctx.user, ctx.room, %{task_id: ctx.task})
 
-    assert WriterLock.fetch(ctx.instance.id, ctx.worktree) == claim_with_run2
-
-    run2_release = %{
-      "local_worktree_id" => local_wt,
-      "owner_run_id" => run2.run_id,
-      "owner_session_id" => "session-" <> run2.run_id,
-      "claim_id" => run2.claim_id,
-      "generation" => 1,
-      "runtime_epoch" => 0,
-      "launch_id" => "launch-" <> run2.run_id,
-      "stop_proof" => %{
-        "wait_stopped" => true,
-        "os_mechanism" => "windows_job_object",
-        "launch_id" => "launch-" <> run2.run_id,
-        "receipt_id" => "rcpt-" <> run2.run_id
-      }
-    }
-
-    assert {:ok, run2_ack} = Worktrees.release(run2_release, ctx.instance_credential)
-    assert run2_ack.state == "unclaimed"
-    assert WriterLock.fetch(ctx.instance.id, ctx.worktree).owner_run_id == nil
-
-    # The first stop remains authoritative after the successor releases.
-    claim_after_run2 = WriterLock.fetch(ctx.instance.id, ctx.worktree)
-    assert {:ok, reconciled_after_run2} = Worktrees.release(wire_release, ctx.instance_credential)
-    assert reconciled_after_run2.outcome == "released"
-    assert reconciled_after_run2.lock_version == claim_after_run2.lock_version
-    assert WriterLock.fetch(ctx.instance.id, ctx.worktree) == claim_after_run2
-
-    assert {:error, :idempotency_conflict} =
-             Worktrees.release(put_in(wire_release, ["stop_proof", "receipt_id"], "rcpt-wrong"), ctx.instance_credential)
-
-    # Release against a registered worktree with no claim row fails closed (409 conflict, never 200).
-    unclaimed_wt = worktree(ctx.instance, %{local_worktree_id: "wt-never-claimed"})
-    assert WriterLock.fetch(ctx.instance.id, unclaimed_wt) == nil
-
-    assert {:error, :worktree_claim_conflict} =
-             Worktrees.release(Map.put(run2_release, "local_worktree_id", "wt-never-claimed"), ctx.instance_credential)
+    assert {:error, :worktree_claim_not_found} =
+             Worktrees.release(release_attrs(never_owned, unused_local), ctx.instance_credential)
   end
 
   test "a stop proof without WaitStopped leaves the source claim and switch fenced", ctx do
@@ -375,59 +290,85 @@ defmodule SymmetryControl.Workrooms.SwitchesTest do
     assert claim_before.active_switch_id == switch_id
     assert claim_before.fenced_until_stop_of_run_id == ctx.run.run_id
 
-    proof = Map.put(fenced_proof(ctx.run), "wait_stopped", false)
+    proof = Map.put(stop_proof(ctx.run), "wait_stopped", false)
 
     assert {:error, :unproven_stop} =
-             Runs.record_stop_proof(switch_id, stop_receipt(ctx, switch_id, proof), ctx.instance_credential)
+             Runs.record_stop_proof(switch_id, stop_receipt(switch_id, proof), ctx.instance_credential)
 
     assert WriterLock.fetch(ctx.instance.id, ctx.worktree) == claim_before
   end
 
-  test "revoked instance cannot prove stop, release or reacquire the writer claim", ctx do
+  test "revoked instance cannot prove stop, release or admit a writer", ctx do
     switch_id = initiate_for_stop_test(ctx)
-    assert :ok = SymmetryControl.Accounts.revoke_instance(ctx.instance.id, ctx.user.id)
-    claim_before = WriterLock.fetch(ctx.instance.id, ctx.worktree)
-    proof = fenced_proof(ctx.run)
 
-    assert {:error, :credential_revoked} =
-             Runs.record_stop_proof(switch_id, stop_receipt(ctx, switch_id, proof), ctx.instance_credential)
-
-    attrs = Map.merge(claim_before.owner_fence, %{"run_id" => ctx.run.run_id, "stop_proof" => proof})
-    assert {:error, :credential_revoked} = WriterLock.release!(ctx.worktree, ctx.instance_credential, attrs)
-
-    assert {:error, :credential_revoked} =
-             WriterLock.acquire!(ctx.worktree, ctx.instance_credential, Map.delete(attrs, "stop_proof"))
-
-    local_id =
-      Repo.one!(from(w in "worktrees", where: w.id == type(^ctx.worktree, :binary_id), select: w.local_worktree_id))
-
-    wire =
-      attrs
-      |> Map.drop(["receipt_id", "run_id"])
-      |> Map.merge(%{
-        "local_worktree_id" => local_id,
-        "owner_run_id" => ctx.run.run_id,
-        "stop_proof" => Map.take(proof, ["wait_stopped", "os_mechanism", "launch_id", "receipt_id"])
+    request_id =
+      Admission.insert_request!(%{
+        workroom_id: ctx.room,
+        task_id: ctx.task,
+        kind: "chat_turn",
+        disposition: "wake",
+        target_agent_profile: "codex",
+        cause_event_seq: System.unique_integer([:positive]),
+        epoch_id: 0
       })
 
+    assert :ok = SymmetryControl.Accounts.revoke_instance(ctx.instance.id, ctx.user.id)
+    cleared_claim = WriterLock.fetch(ctx.instance.id, ctx.worktree)
+
+    assert Map.take(cleared_claim, [
+             :owner_run_id,
+             :owner_fence,
+             :active_switch_id,
+             :fenced_until_stop_of_run_id
+           ]) == %{
+             owner_run_id: nil,
+             owner_fence: nil,
+             active_switch_id: nil,
+             fenced_until_stop_of_run_id: nil
+           }
+
+    proof = stop_proof(ctx.run)
+
+    assert {:error, :credential_revoked} =
+             Runs.record_stop_proof(switch_id, stop_receipt(switch_id, proof), ctx.instance_credential)
+
+    wire = release_attrs(ctx.run, @local_id)
+    assert {:error, :credential_revoked} = WriterLock.release!(ctx.worktree, ctx.instance_credential, wire)
     assert {:error, :credential_revoked} = Worktrees.release(wire, ctx.instance_credential)
-    assert WriterLock.fetch(ctx.instance.id, ctx.worktree) == claim_before
+    assert {:error, :credential_revoked} = admit_writer(ctx, request_id)
+
+    assert WriterLock.fetch(ctx.instance.id, ctx.worktree) == cleared_claim
+    refute Repo.exists?(from(r in "runs", where: r.execution_request_id == type(^request_id, :binary_id)))
   end
 
   test "revoked instance cannot complete a stop-proven switch or enqueue the target", ctx do
     switch_id = initiate_for_stop_test(ctx)
-    proof = fenced_proof(ctx.run)
+    proof = stop_proof(ctx.run)
 
     assert {:ok, {:accepted, _}} =
-             Runs.record_stop_proof(switch_id, stop_receipt(ctx, switch_id, proof), ctx.instance_credential)
+             Runs.record_stop_proof(switch_id, stop_receipt(switch_id, proof), ctx.instance_credential)
 
-    assert :ok = SymmetryControl.Accounts.revoke_instance(ctx.instance.id, ctx.user.id)
     claim_before = WriterLock.fetch(ctx.instance.id, ctx.worktree)
     assert claim_before.active_switch_id == switch_id
 
-    body = switch_id |> completion_body(ctx.worktree, ctx.run.run_id, "claude_code") |> Map.put("stop_proof", proof)
+    assert :ok = SymmetryControl.Accounts.revoke_instance(ctx.instance.id, ctx.user.id)
+    cleared_claim = WriterLock.fetch(ctx.instance.id, ctx.worktree)
+
+    assert Map.take(cleared_claim, [
+             :owner_run_id,
+             :owner_fence,
+             :active_switch_id,
+             :fenced_until_stop_of_run_id
+           ]) == %{
+             owner_run_id: nil,
+             owner_fence: nil,
+             active_switch_id: nil,
+             fenced_until_stop_of_run_id: nil
+           }
+
+    body = completion_body(switch_id, ctx.run, "claude_code")
     assert {:error, :credential_revoked} = Switches.complete(switch_id, ctx.instance_credential, body)
-    assert WriterLock.fetch(ctx.instance.id, ctx.worktree) == claim_before
+    assert WriterLock.fetch(ctx.instance.id, ctx.worktree) == cleared_claim
 
     refute Repo.exists?(
              from(e in "execution_requests",
@@ -436,6 +377,14 @@ defmodule SymmetryControl.Workrooms.SwitchesTest do
                    e.disposition == "wake"
              )
            )
+  end
+
+  defp admit_writer(ctx, request_id) do
+    Admission.admit_next(ctx.room, ctx.instance_credential, %{
+      request_id: request_id,
+      claim_id: Ecto.UUID.generate(),
+      local_worktree_id: @local_id
+    })
   end
 
   defp initiate_for_stop_test(ctx) do
@@ -449,25 +398,21 @@ defmodule SymmetryControl.Workrooms.SwitchesTest do
     switch_id
   end
 
-  defp stop_receipt(ctx, switch_id, proof) do
+  defp stop_receipt(switch_id, proof) do
     %{
       "schema_version" => "symmetry.v2.switch_receipt",
       "switch_id" => switch_id,
-      "worktree_id" => ctx.worktree,
-      "from_run_id" => ctx.run.run_id,
       "stop_proof" => proof,
       "fidelity" => %{"converted" => false, "installed" => false, "loaded" => false, "losses" => []}
     }
   end
 
-  defp completion_body(switch_id, worktree_id, from_run_id, target) do
+  defp completion_body(switch_id, run, target) do
     %{
       "schema_version" => "symmetry.v2.switch_completion",
       "switch_id" => switch_id,
-      "worktree_id" => worktree_id,
-      "from_run_id" => from_run_id,
       "outcome" => "completed",
-      "stop_proof" => @proof,
+      "stop_proof" => stop_proof(run),
       "fidelity" => %{
         "converted" => true,
         "installed" => true,

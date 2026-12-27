@@ -5,8 +5,8 @@ Goal payloads define completion, not implementation plans; a listed dependency i
 a prerequisite for starting, never permission to merge a partial or broken state.
 
 - **Next unsuffixed goal number:** `0050`. `0034a`–`0034e` retain executable collaboration coverage;
-  `0036`–`0043` carry the M1–M8 migration. `0044` and `0045` are deferred stop history and drain
-  work. The [execution lifecycle queue](#execution-lifecycle-queue) records D0–D9 and `0046`–`0049`.
+  `0036`–`0043` carry the M1–M8 migration. `0044` reconciles stop history; `0045` is the deferred
+  drain work. The [execution lifecycle queue](#execution-lifecycle-queue) records D0–D9 and `0046`–`0049`.
 - **Archived carryovers:** refactor-acceptance contracts such as
   `archive/rf-acc-pi-subject-hash-carrier.md` are dated records, not active directives.
 - **Full historical closure narratives:** verbatim closure paragraphs and owner
@@ -77,8 +77,8 @@ a prerequisite for starting, never permission to merge a partial or broken state
 | 0032–0033 | Protocol simplification and Run Fence verification (`0032` → `0033a` → `0033b`) | Archived; `0033c` superseded by the narrower M7 contract |
 | 0034 | Executable collaboration coverage (`0034a` → `0034b` → `0034c` → `0034d` → `0034e`) | Completed in #473/#476/#477/#478/#479; no new formal models |
 | 0035 | Legacy-Fleet Compatibility Bridge (`0035a` → `0035b`) | [0035a](0035a-legacy-fleet-control-drain-and-inventory.md) shipped in #446; [0035b](0035b-legacy-fleet-attestation-cutover-gate-and-rehearsal.md) shipped in #447; neither requires landing #444 |
-| 0036–0043 | Formal-gate and release-seam migration (M1–M8, prerequisites below) | M1–M4, M6 and M7 completed; M5 re-scoped, M8 provisional |
-| 0046–0049 | [Control–daemon execution lifecycle](#execution-lifecycle-queue) | `0046`, `0047a`, and `0047b` completed; later slices provisional |
+| 0036–0043 | Formal-gate and release-seam migration (M1–M8, prerequisites below) | M1–M7 completed; M8 provisional |
+| 0046–0049 | [Control–daemon execution lifecycle](#execution-lifecycle-queue) | `0046`, `0047a`, `0047b`, `0047c`, `0048a`, `0048b`, `0048c`, `0049a`, `0049b`, and `0040` completed; `0049c` provisional |
 
 ## Active Goals
 
@@ -96,11 +96,11 @@ and [ADR-0004](../adr/0004-structured-gate-evidence.md). Start a ready goal only
 | [0037 (M2)](0037-checker-trace-conformance.md) | TLC trace replay and injectable test clock | M1 | Completed in #470 |
 | [0038 (M3)](0038-run-fence-production-semantics.md) | Shared lease boundary and production-faithful Run Fence | M2 | Completed in #471 |
 | [0039 (M4)](0039-immutable-run-stops.md) | Immutable Control stops, evidence-only backfill, launch-bound pause; same-Run relaunch and unbound pause wedge are known defects | M3 | Completed in #472 |
-| [0040 (M5)](0040-one-wire-stop-proof.md) | One four-field StopProof, on the `0049b` head | `0049b` prerequisites and same authorized wire bump | `provisional` |
+| [0040 (M5)](0040-one-wire-stop-proof.md) | One four-field StopProof, on the `0049b` head | `0049b` prerequisites and same authorized wire bump | Completed in [#493](https://github.com/wxxb789/symmetry/pull/493) |
 | [0041 (M6)](0041-structural-drain-and-outbox-sequence.md) | Monotonic daemon outbox sequence and forward-only replay | M4 | Completed in #474 |
 | [0042 (M7)](0042-release-seam-model.md) | Bounded historical release, replay, and ACK liveness model; not the wire contract | M3, M4, M6 | Completed in #475; frozen for extension |
 | [0043 (M8)](0043-retire-cutover-bridge.md) | Retire one-time bridge/WAL parser; retained rehearsal uses real lifecycle paths | Evidenced legacy cutover completion; if retained, `0047b` and `0048c` | `provisional` |
-| [0044](0044-reconcile-historical-run-stops.md) | D8 append-only stop evidence set and retirement of old proof stores | M4 and lifted D0 freeze | `provisional` |
+| [0044](0044-reconcile-historical-run-stops.md) | D8 append-only stop evidence set and retirement of old proof stores | M4 and lifted D0 freeze | Completed in [#489](https://github.com/wxxb789/symmetry/pull/489) |
 | [0045](0045-default-deny-drain-with-operator-recovery.md) | Default-deny Control drain with authenticated recovery | M6, `0048c`, and approved drain exception inventory | `provisional` |
 
 ### Execution lifecycle queue
@@ -123,12 +123,12 @@ full cycle; revalidate provisional slices before dispatch. This queue does not s
 | [0046](0046-written-protocol-and-conformance.md) | Written protocol, TypeSpec transition/key coverage and executable conformance | `0039`, `0041` | Completed in #481 |
 | [0047a](0047a-reject-unbound-writers.md) | D7 interim `binding_required` and new-task pause regression | `0039`; parallel with `0046` | Completed in #482 |
 | [0047b](0047b-explicit-worktree-binding.md) | Driver-consented Bind and real admitted writer/Relay coverage | `0047a`, `0034e` | Completed in [#484](https://github.com/wxxb789/symmetry/pull/484) |
-| [0047c](0047c-one-launch-per-run.md) | Reject same-Run reacquisition and remove legacy launch/claim/release CLI | `0047b`, `0039` | `provisional` |
-| [0048a](0048a-settle-interactive-and-switch-runs.md) | Durable interactive End and atomic switch-source Stop/End; terminal request states | `0046`, `0047c`, and Bind conformance | `provisional` |
-| [0048b](0048b-renew-and-expire-runs.md) | Supervisor Renew and Oban grace-expiry settlement | `0048a` | `provisional` |
-| [0048c](0048c-forfeit-lost-instance.md) | Authorized Forfeit of a revoked or lost instance without fake stop proof | `0048b` | `provisional` |
-| [0049a](0049a-replay-turn-start-and-publish.md) | Journaled Start/Publish/Hold with immutable replay | `0048c`, `0041` | `provisional` |
-| [0049b](0049b-writer-occupancy-and-admission.md) + [0040](0040-one-wire-stop-proof.md) | Reserve before replayable Admit; slim fence, WaitStopped proof and separate NoLaunchStop in one wire bump | `0049a`, `0044`, and cutover authorization | `provisional` |
+| [0047c](0047c-one-launch-per-run.md) | Reject same-Run reacquisition and remove legacy launch/claim/release CLI | `0047b`, `0039` | Completed in [#487](https://github.com/wxxb789/symmetry/pull/487) |
+| [0048a](0048a-settle-interactive-and-switch-runs.md) | Durable interactive End and atomic switch-source Stop/End; terminal request states | `0046`, `0047c`, and Bind conformance | Completed in [#488](https://github.com/wxxb789/symmetry/pull/488) |
+| [0048b](0048b-renew-and-expire-runs.md) | Supervisor Renew and Oban grace-expiry settlement | `0048a` | Completed in [#490](https://github.com/wxxb789/symmetry/pull/490) |
+| [0048c](0048c-forfeit-lost-instance.md) | Authorized Forfeit of a revoked or lost instance without fake stop proof | `0048b` | Completed in [#491](https://github.com/wxxb789/symmetry/pull/491) |
+| [0049a](0049a-replay-turn-start-and-publish.md) | Journaled Start/Publish/Hold with immutable replay | `0048c`, `0041` | Completed in [#492](https://github.com/wxxb789/symmetry/pull/492) |
+| [0049b](0049b-writer-occupancy-and-admission.md) + [0040](0040-one-wire-stop-proof.md) | Reserve before replayable Admit; slim fence, WaitStopped proof and separate NoLaunchStop in one wire bump | `0049a`, `0044`, and cutover authorization | Completed in [#493](https://github.com/wxxb789/symmetry/pull/493) |
 | [0049c](0049c-derived-pause-and-drain.md) | Fact-derived pause/drain, history retirement and heartbeat reconciliation | `0049b` + `0040`, `0044` | `provisional` |
 | `0042` replacement (not yet numbered) | Two Runs, one worktree, Reserve before Admit, End/Expire/Forfeit, fallible evidence; prove eventual end and free under fair delivery/reaper/forfeit | `0049c` and revalidation against the shipped protocol tables | `provisional` |
 

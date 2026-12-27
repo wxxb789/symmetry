@@ -3,27 +3,6 @@ using TypeSpec.JsonSchema;
 
 namespace Symmetry.Protocol;
 
-model SwitchCompletionStopProofValue {
-  wait_stopped: true;
-  os_mechanism: "windows_job_object" | "linux_process_group" | "systemd_scope";
-  @minLength(1)
-  @maxLength(128)
-  launch_id?: string;
-  @minLength(1)
-  @maxLength(128)
-  receipt_id?: string;
-  @minLength(1)
-  @maxLength(256)
-  owner_session_id?: string;
-  claim_id?: Uuid;
-  @minValue(1)
-  @maxValue(9007199254740991)
-  generation?: int64;
-  @minValue(0)
-  @maxValue(9007199254740991)
-  runtime_epoch?: int64;
-}
-
 model SwitchCompletionFidelityValueLossesValue {
   @minValue(0)
   @maxValue(2147483647)
@@ -57,10 +36,8 @@ model SwitchCompletionFidelityValue {
 model SwitchCompletion {
   schema_version: "symmetry.v2.switch_completion";
   switch_id: Uuid;
-  worktree_id: Uuid;
-  from_run_id: Uuid;
   outcome: "completed" | "aborted";
-  stop_proof: SwitchCompletionStopProofValue;
+  stop_proof: StopProof;
   fidelity: SwitchCompletionFidelityValue;
   @minLength(1)
   @maxLength(512)

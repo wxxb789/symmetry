@@ -112,7 +112,6 @@ defmodule SymmetryControl.Workrooms.Approvals do
             |> Fence.verify_lease_binding!()
             |> Fence.verify_lease_window!(:live)
             |> Fence.verify_lease_token!(credential)
-            |> Fence.verify_epoch!(attrs)
 
             if run.state not in @active_states, do: Repo.rollback(:run_not_active)
             if run.active_turn_id != turn_id, do: Repo.rollback(:turn_not_active)

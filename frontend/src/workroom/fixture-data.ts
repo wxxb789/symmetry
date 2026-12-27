@@ -179,7 +179,12 @@ export function fixtureEvent(seq: number, seed = 1): RoomEvent {
       worktree_id: FIXTURE_WORKTREE_ID,
       from_run_id: FIXTURE_WRITER_RUN,
       to_agent_profile: agent,
-      stop_proof: { wait_stopped: true, os_mechanism: "linux_process_group" },
+      stop_proof: {
+        run_id: FIXTURE_WRITER_RUN,
+        claim_id: uuidFrom("0193ad14-0000-7000-8000-", seq + seed),
+        wait_stopped: true,
+        os_mechanism: "linux_process_group",
+      },
       fidelity: {
         converted: true,
         installed: true,

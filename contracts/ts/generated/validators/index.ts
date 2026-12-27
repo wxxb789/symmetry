@@ -83,6 +83,7 @@ import { loginStartResponse } from "./login-start-response.ts";
 import { looseGitOid } from "./loose-git-oid.ts";
 import { mcpRequest } from "./mcp-request.ts";
 import { mcpResponse } from "./mcp-response.ts";
+import { noLaunchStop } from "./no-launch-stop.ts";
 import { operationAck } from "./operation-ack.ts";
 import { pauseTakeoverRequest } from "./pause-takeover-request.ts";
 import { phoenixFrameTuple } from "./phoenix-frame-tuple.ts";
@@ -149,6 +150,8 @@ import { runFenceFields } from "./run-fence-fields.ts";
 import { runFenceTuple } from "./run-fence-tuple.ts";
 import { runGddControlReceipt } from "./run-gdd-control-receipt.ts";
 import { runHeldDraftReceipt } from "./run-held-draft-receipt.ts";
+import { runProgressReceipt } from "./run-progress-receipt.ts";
+import { runProgressRequest } from "./run-progress-request.ts";
 import { runRoomMessageReceipt } from "./run-room-message-receipt.ts";
 import { runStartTurnReceipt } from "./run-start-turn-receipt.ts";
 import { runSteerAppliedReceipt } from "./run-steer-applied-receipt.ts";
@@ -161,6 +164,7 @@ import { sha256Hex } from "./sha256-hex.ts";
 import { startTurnRequest } from "./start-turn-request.ts";
 import { steerAppliedRequest } from "./steer-applied-request.ts";
 import { steerUnappliedRequest } from "./steer-unapplied-request.ts";
+import { stopProof } from "./stop-proof.ts";
 import { switchAgentRequest } from "./switch-agent-request.ts";
 import { switchCompletion } from "./switch-completion.ts";
 import { switchResumedRequest } from "./switch-resumed-request.ts";
@@ -209,7 +213,6 @@ import { workroomSwitchResumedReceipt } from "./workroom-switch-resumed-receipt.
 import { workroomThreadSubscription } from "./workroom-thread-subscription.ts";
 import { workroomThreadSummary } from "./workroom-thread-summary.ts";
 import { worktreeAck } from "./worktree-ack.ts";
-import { worktreeClaim } from "./worktree-claim.ts";
 import { worktreeHeartbeat } from "./worktree-heartbeat.ts";
 import { worktreeHeartbeatAck } from "./worktree-heartbeat-ack.ts";
 import { worktreeRegistration } from "./worktree-registration.ts";
@@ -301,6 +304,7 @@ export const validators = {
   "loose-git-oid": looseGitOid,
   "mcp-request": mcpRequest,
   "mcp-response": mcpResponse,
+  "no-launch-stop": noLaunchStop,
   "operation-ack": operationAck,
   "pause-takeover-request": pauseTakeoverRequest,
   "phoenix-frame-tuple": phoenixFrameTuple,
@@ -367,6 +371,8 @@ export const validators = {
   "run-fence-tuple": runFenceTuple,
   "run-gdd-control-receipt": runGddControlReceipt,
   "run-held-draft-receipt": runHeldDraftReceipt,
+  "run-progress-receipt": runProgressReceipt,
+  "run-progress-request": runProgressRequest,
   "run-room-message-receipt": runRoomMessageReceipt,
   "run-start-turn-receipt": runStartTurnReceipt,
   "run-steer-applied-receipt": runSteerAppliedReceipt,
@@ -379,6 +385,7 @@ export const validators = {
   "start-turn-request": startTurnRequest,
   "steer-applied-request": steerAppliedRequest,
   "steer-unapplied-request": steerUnappliedRequest,
+  "stop-proof": stopProof,
   "switch-agent-request": switchAgentRequest,
   "switch-completion": switchCompletion,
   "switch-resumed-request": switchResumedRequest,
@@ -427,7 +434,6 @@ export const validators = {
   "workroom-thread-subscription": workroomThreadSubscription,
   "workroom-thread-summary": workroomThreadSummary,
   "worktree-ack": worktreeAck,
-  "worktree-claim": worktreeClaim,
   "worktree-heartbeat": worktreeHeartbeat,
   "worktree-heartbeat-ack": worktreeHeartbeatAck,
   "worktree-registration": worktreeRegistration,

@@ -15,7 +15,6 @@ defmodule SymmetryControlWeb.CutoverDrainTest do
   alias SymmetryControl.Worktrees.WriterLock
 
   @local_id String.duplicate("a", 64)
-  @proof %{"wait_stopped" => true, "os_mechanism" => "windows_job_object"}
 
   setup do
     :ok = SymmetryControl.CutoverTestSupport.reset_store!()
@@ -30,15 +29,22 @@ defmodule SymmetryControlWeb.CutoverDrainTest do
     |> send_csrf(raw)
   end
 
-  defp fenced_proof(run) do
-    Map.merge(@proof, %{
-      "claim_id" => run.claim_id,
-      "generation" => 1,
-      "runtime_epoch" => 0,
-      "owner_session_id" => "session-" <> run.run_id,
-      "launch_id" => "launch-" <> run.run_id,
-      "receipt_id" => "rcpt-" <> run.run_id
-    })
+  defp admit_attrs(room, task_id, access_mode, cause_event_seq \\ 1) do
+    request_id =
+      Admission.insert_request!(%{
+        workroom_id: room,
+        task_id: task_id,
+        kind: "chat_turn",
+        disposition: "wake",
+        access_mode: access_mode,
+        target_agent_profile: "codex",
+        cause_event_seq: cause_event_seq,
+        epoch_id: 0,
+        state: "pending"
+      })
+
+    attrs = %{"request_id" => request_id, "claim_id" => Ecto.UUID.generate()}
+    if access_mode == "writer", do: Map.put(attrs, "local_worktree_id", @local_id), else: attrs
   end
 
   defp table_count!(table) do
@@ -160,50 +166,23 @@ defmodule SymmetryControlWeb.CutoverDrainTest do
     task_id = task(project_id, alice, %{host_instance_id: instance.id, worktree_id: worktree_id})
     room = workroom(project_id, %{task_id: task_id, max_agent_hops: 3})
 
-    writer_request =
-      Admission.insert_request!(%{
-        workroom_id: room,
-        task_id: task_id,
-        kind: "chat_turn",
-        disposition: "wake",
-        access_mode: "writer",
-        target_agent_profile: "codex",
-        cause_event_seq: 1,
-        epoch_id: 0,
-        state: "pending"
-      })
-
-    readonly_request =
-      Admission.insert_request!(%{
-        workroom_id: room,
-        task_id: task_id,
-        kind: "chat_turn",
-        disposition: "wake",
-        access_mode: "readonly",
-        target_agent_profile: "codex",
-        cause_event_seq: 2,
-        epoch_id: 0,
-        state: "pending"
-      })
+    writer_attrs = admit_attrs(room, task_id, "writer")
+    readonly_attrs = admit_attrs(room, task_id, "readonly", 2)
 
     assert {:ok, %{"drain_id" => drain_id}} = Cutover.enter_drain(user_credential(alice))
 
-    for request_id <- [writer_request, readonly_request] do
+    for attrs <- [writer_attrs, readonly_attrs] do
       blocked =
         build_conn()
         |> send_bearer(instance_token)
-        |> json_post("/api/v2/workrooms/#{room}/admit", %{"request_id" => request_id})
+        |> json_post("/api/v2/workrooms/#{room}/admit", attrs)
 
       assert blocked.status == 409
       assert json_body(blocked)["error"] == "cutover_drain_active"
       assert json_body(blocked)["retry"] == "after_refresh"
+
+      assert {:error, :cutover_drain_active} = Admission.admit_next(room, instance_cred, attrs)
     end
-
-    assert {:error, :cutover_drain_active} =
-             Admission.admit_next(room, instance_cred, %{request_id: writer_request})
-
-    assert {:error, :cutover_drain_active} =
-             Admission.admit_next(room, instance_cred, %{request_id: readonly_request})
 
     assert table_count!("runs") == 0
     assert table_count!("leases") == 0
@@ -221,7 +200,7 @@ defmodule SymmetryControlWeb.CutoverDrainTest do
 
     assert {:ok, _} = Cutover.exit_drain(user_credential(alice), %{"drain_id" => drain_id})
 
-    assert {:ok, admitted} = Admission.admit_next(room, instance_cred, %{request_id: writer_request})
+    assert {:ok, admitted} = Admission.admit_next(room, instance_cred, writer_attrs)
     assert admitted["access_mode"] == "writer"
 
     assert Repo.one!(
@@ -236,13 +215,13 @@ defmodule SymmetryControlWeb.CutoverDrainTest do
     restored =
       build_conn()
       |> send_bearer(instance_token)
-      |> json_post("/api/v2/workrooms/#{room}/admit", %{"request_id" => readonly_request})
+      |> json_post("/api/v2/workrooms/#{room}/admit", readonly_attrs)
 
     assert restored.status == 200
     assert json_body(restored)["access_mode"] == "readonly"
   end
 
-  test "drain blocks HTTP and direct writer claims and switch initiation with zero mutations" do
+  test "drain blocks HTTP and direct writer admission replay and switch initiation without changing occupancy" do
     alice = user()
     {instance, instance_token} = instance(alice)
     instance_cred = instance_credential(instance)
@@ -250,8 +229,10 @@ defmodule SymmetryControlWeb.CutoverDrainTest do
     worktree_id = worktree(instance, %{local_worktree_id: @local_id})
     task_id = task(project_id, alice, %{host_instance_id: instance.id, worktree_id: worktree_id})
     room = workroom(project_id, %{task_id: task_id, max_agent_hops: 3})
-    run = run(instance, alice, room, %{target_agent_profile: "codex", task_id: task_id})
-    _claim_receipt = claim(instance, worktree_id, run)
+    writer_attrs = admit_attrs(room, task_id, "writer")
+
+    assert {:ok, %{"run_id" => run_id, "run_token" => run_token}} =
+             Admission.admit_next(room, instance_cred, writer_attrs)
 
     snapshot = fn ->
       Repo.one!(
@@ -273,40 +254,19 @@ defmodule SymmetryControlWeb.CutoverDrainTest do
     before_claim = snapshot.()
     assert {:ok, %{"drain_id" => drain_id}} = Cutover.enter_drain(user_credential(alice))
 
-    claim_body = %{
-      "schema_version" => "symmetry.v2.worktree_claim",
-      "local_worktree_id" => @local_id,
-      "owner_run_id" => run.run_id,
-      "owner_session_id" => "session-" <> run.run_id,
-      "access_mode" => "writer",
-      "claim_id" => run.claim_id,
-      "generation" => 1,
-      "runtime_epoch" => 0,
-      "launch_id" => "launch-" <> run.run_id,
-      "receipt_id" => "rcpt-" <> run.run_id
-    }
-
-    blocked_claim =
+    blocked_admission =
       build_conn()
       |> send_bearer(instance_token)
-      |> json_post("/api/v2/instances/#{instance.id}/worktree-claims", claim_body)
+      |> json_post("/api/v2/workrooms/#{room}/admit", writer_attrs)
 
-    assert blocked_claim.status == 409
-    assert json_body(blocked_claim)["error"] == "cutover_drain_active"
+    assert blocked_admission.status == 409
+    assert json_body(blocked_admission)["error"] == "cutover_drain_active"
 
     assert {:error, :cutover_drain_active} =
-             WriterLock.acquire!(worktree_id, instance_cred, %{
-               run_id: run.run_id,
-               claim_id: run.claim_id,
-               generation: 1,
-               runtime_epoch: 0,
-               owner_session_id: "session-" <> run.run_id,
-               launch_id: "launch-" <> run.run_id,
-               receipt_id: "rcpt-" <> run.run_id
-             })
+             Admission.admit_next(room, instance_cred, writer_attrs)
 
     switch_body = %{
-      "from_run_id" => run.run_id,
+      "from_run_id" => run_id,
       "to_agent_profile" => "claude_code",
       "expected_driver_revision" => 1
     }
@@ -319,24 +279,26 @@ defmodule SymmetryControlWeb.CutoverDrainTest do
 
     assert {:error, :cutover_drain_active} =
              Switches.initiate(task_id, user_credential(alice), %{
-               from_run_id: run.run_id,
+               from_run_id: run_id,
                to_agent_profile: "claude_code",
                expected_driver_revision: 1
              })
 
     assert snapshot.() == before_claim
+    assert {:ok, _} = Accounts.authenticate_run(run_id, run_token)
     assert table_count!("agent_switch_handoffs") == 0
     assert table_count!("run_commands") == 0
 
     assert {:ok, _} = Cutover.exit_drain(user_credential(alice), %{"drain_id" => drain_id})
 
-    restored_claim =
+    restored_admission =
       build_conn()
       |> send_bearer(instance_token)
-      |> json_post("/api/v2/instances/#{instance.id}/worktree-claims", claim_body)
+      |> json_post("/api/v2/workrooms/#{room}/admit", writer_attrs)
 
-    assert restored_claim.status == 200
-    assert json_body(restored_claim)["state"] == "writer"
+    assert restored_admission.status == 200
+    assert %{"run_id" => ^run_id, "access_mode" => "writer"} = json_body(restored_admission)
+    assert snapshot.() == before_claim
 
     restored_switch = json_post(operator_conn(alice), "/api/v2/tasks/#{task_id}/switch", switch_body)
     assert restored_switch.status == 202
@@ -452,30 +414,14 @@ defmodule SymmetryControlWeb.CutoverDrainTest do
       from(t in "tasks", where: t.id == type(^task_id, :binary_id)),
       set: [
         pausing_until_stop_of_run_id: Ecto.UUID.dump!(run.run_id),
-        pausing_until_stop_of_launch_id: "launch-" <> run.run_id
+        pausing_until_stop_of_launch_id: run.claim_id
       ]
     )
 
     assert {:ok, _} = Cutover.enter_drain(user_credential(alice))
+    assert SymmetryControl.Worktrees.RunStops.pause_blocked?(SymmetryControl.Tasks.lock!(task_id))
 
-    stop_proof = %{
-      "wait_stopped" => true,
-      "os_mechanism" => "windows_job_object",
-      "launch_id" => "launch-" <> run.run_id,
-      "receipt_id" => "rcpt-" <> run.run_id
-    }
-
-    release_body = %{
-      "schema_version" => "symmetry.v2.worktree_release",
-      "local_worktree_id" => @local_id,
-      "owner_run_id" => run.run_id,
-      "owner_session_id" => "session-" <> run.run_id,
-      "claim_id" => run.claim_id,
-      "generation" => 1,
-      "runtime_epoch" => 0,
-      "launch_id" => "launch-" <> run.run_id,
-      "stop_proof" => stop_proof
-    }
+    release_body = release_attrs(run, @local_id)
 
     released =
       build_conn()
@@ -483,7 +429,7 @@ defmodule SymmetryControlWeb.CutoverDrainTest do
       |> json_post("/api/v2/instances/#{instance.id}/worktree-claims/release", release_body)
 
     assert released.status == 200
-    assert json_body(released)["state"] == "unclaimed"
+    assert %{"state" => "unclaimed", "lock_version" => lock_version} = json_body(released)
 
     stored =
       Repo.one!(
@@ -509,15 +455,8 @@ defmodule SymmetryControlWeb.CutoverDrainTest do
                select: {s.fence, s.stop_proof}
              )
            ) == {
-             %{
-               "claim_id" => run.claim_id,
-               "generation" => 1,
-               "runtime_epoch" => 0,
-               "owner_session_id" => "session-" <> run.run_id,
-               "launch_id" => "launch-" <> run.run_id,
-               "receipt_id" => "rcpt-" <> run.run_id
-             },
-             stop_proof
+             %{"claim_id" => run.claim_id, "release_lock_version" => lock_version},
+             release_body["stop_proof"]
            }
 
     refute SymmetryControl.Worktrees.RunStops.pause_blocked?(SymmetryControl.Tasks.lock!(task_id))
@@ -543,13 +482,11 @@ defmodule SymmetryControlWeb.CutoverDrainTest do
     switch_id = initiated.switch_id
     assert {:ok, _} = Cutover.enter_drain(user_credential(alice))
 
-    proof = fenced_proof(run)
+    proof = stop_proof(run, "windows_job_object")
 
     stop_body = %{
       "schema_version" => "symmetry.v2.switch_receipt",
       "switch_id" => switch_id,
-      "worktree_id" => worktree_id,
-      "from_run_id" => run.run_id,
       "stop_proof" => proof,
       "fidelity" => %{"converted" => true, "installed" => false, "loaded" => false, "losses" => []}
     }
@@ -569,8 +506,6 @@ defmodule SymmetryControlWeb.CutoverDrainTest do
     completion = %{
       "schema_version" => "symmetry.v2.switch_completion",
       "switch_id" => switch_id,
-      "worktree_id" => worktree_id,
-      "from_run_id" => run.run_id,
       "outcome" => "completed",
       "stop_proof" => proof,
       "fidelity" => %{
@@ -667,11 +602,9 @@ defmodule SymmetryControlWeb.CutoverDrainTest do
 
     terminal_body = %{
       "schema_version" => "symmetry.v2.terminal_transition",
-      "generation" => 1,
       "claim_id" => terminal_run.claim_id,
       "transition_id" => "cutover-terminal",
       "state" => "succeeded",
-      "runtime_epoch" => 0,
       "outcome" => %{"summary" => "done", "exit_code" => 0}
     }
 
@@ -721,22 +654,7 @@ defmodule SymmetryControlWeb.CutoverDrainTest do
     assert {:ok, _} = Cutover.enter_drain(user_credential(alice))
     assert :ok = Accounts.revoke_instance(instance.id, alice.id)
 
-    release_body = %{
-      "schema_version" => "symmetry.v2.worktree_release",
-      "local_worktree_id" => @local_id,
-      "owner_run_id" => run.run_id,
-      "owner_session_id" => "session-" <> run.run_id,
-      "claim_id" => run.claim_id,
-      "generation" => 1,
-      "runtime_epoch" => 0,
-      "launch_id" => "launch-" <> run.run_id,
-      "stop_proof" => %{
-        "wait_stopped" => true,
-        "os_mechanism" => "windows_job_object",
-        "launch_id" => "launch-" <> run.run_id,
-        "receipt_id" => "rcpt-" <> run.run_id
-      }
-    }
+    release_body = release_attrs(run, @local_id)
 
     rejected =
       build_conn()
@@ -747,16 +665,10 @@ defmodule SymmetryControlWeb.CutoverDrainTest do
     assert json_body(rejected)["error"] == "credential_revoked"
 
     assert {:error, :credential_revoked} =
-             WriterLock.release!(worktree_id, instance_credential(instance), %{
-               run_id: run.run_id,
-               claim_id: run.claim_id,
-               generation: 1,
-               runtime_epoch: 0,
-               owner_session_id: "session-" <> run.run_id,
-               launch_id: "launch-" <> run.run_id,
-               stop_proof: release_body["stop_proof"]
-             })
+             WriterLock.release!(worktree_id, instance_credential(instance), release_body)
 
+    # 0048c revocation forfeits the Run and releases its matching claim; the
+    # revoked credential is still rejected before any release mutation.
     assert Repo.one!(
              from(c in "worktree_claims",
                where:
@@ -764,37 +676,26 @@ defmodule SymmetryControlWeb.CutoverDrainTest do
                    c.worktree_id == type(^worktree_id, :binary_id),
                select: c.owner_run_id
              )
-           ) == Ecto.UUID.dump!(run.run_id)
+           ) == nil
   end
 
-  test "Worktrees.claim preserves :cutover_drain_state_missing when the drain row is absent" do
+  test "writer admission fails closed when the drain row is absent" do
     alice = user()
     {instance, _instance_token} = instance(alice)
     project_id = project()
     worktree_id = worktree(instance, %{local_worktree_id: @local_id})
     task_id = task(project_id, alice, %{host_instance_id: instance.id, worktree_id: worktree_id})
     room = workroom(project_id, %{task_id: task_id, max_agent_hops: 3})
-    run = run(instance, alice, room, %{target_agent_profile: "codex", task_id: task_id})
+    writer_attrs = admit_attrs(room, task_id, "writer")
 
     Repo.query!("DELETE FROM cutover_drain_state WHERE id = 1")
 
-    claim_attrs = %{
-      "local_worktree_id" => @local_id,
-      "owner_run_id" => run.run_id,
-      "owner_session_id" => "session-" <> run.run_id,
-      "claim_id" => run.claim_id,
-      "generation" => 1,
-      "runtime_epoch" => 0,
-      "launch_id" => "launch-" <> run.run_id
-    }
-
     assert {:error, :cutover_drain_state_missing} =
-             Worktrees.claim(claim_attrs, instance_credential(instance))
+             Admission.admit_next(room, instance_credential(instance), writer_attrs)
 
-    assert Repo.aggregate(
-             from(c in "worktree_claims", where: c.instance_id == type(^instance.id, :binary_id)),
-             :count
-           ) == 0
+    assert table_count!("runs") == 0
+    assert table_count!("leases") == 0
+    assert table_count!("worktree_claims") == 0
   end
 
   test "Worktrees.release preserves :credential_revoked for a revoked credential" do
@@ -808,19 +709,8 @@ defmodule SymmetryControlWeb.CutoverDrainTest do
     _claim_receipt = claim(instance, worktree_id, run)
     assert :ok = Accounts.revoke_instance(instance.id, alice.id)
 
-    release_attrs = %{
-      "local_worktree_id" => @local_id,
-      "owner_run_id" => run.run_id,
-      "owner_session_id" => "session-" <> run.run_id,
-      "claim_id" => run.claim_id,
-      "generation" => 1,
-      "runtime_epoch" => 0,
-      "launch_id" => "launch-" <> run.run_id,
-      "stop_proof" => fenced_proof(run)
-    }
-
     assert {:error, :credential_revoked} =
-             Worktrees.release(release_attrs, instance_credential(instance))
+             Worktrees.release(release_attrs(run, @local_id), instance_credential(instance))
 
     assert Repo.one!(
              from(c in "worktree_claims",
@@ -829,6 +719,6 @@ defmodule SymmetryControlWeb.CutoverDrainTest do
                    c.worktree_id == type(^worktree_id, :binary_id),
                select: c.owner_run_id
              )
-           ) == Ecto.UUID.dump!(run.run_id)
+           ) == nil
   end
 end

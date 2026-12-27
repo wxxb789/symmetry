@@ -11,11 +11,10 @@
     "from_run_id": "0193ad20-1234-7abc-8def-0123456789ad",
     "to_agent_profile": "claude_code",
     "stop_proof": {
+      "run_id": "0193ad09-1234-7abc-8def-0123456789ad",
+      "claim_id": "0193ac02-1234-7abc-8def-0123456789ad",
       "wait_stopped": true,
-      "os_mechanism": "linux_process_group",
-      "launch_id": "launch-1",
-      "receipt_id": "rcpt-1",
-      "owner_session_id": "sess-1"
+      "os_mechanism": "linux_process_group"
     },
     "fidelity": {
       "converted": true,

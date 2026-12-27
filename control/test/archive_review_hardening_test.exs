@@ -312,16 +312,16 @@ defmodule SymmetryControl.ArchiveReviewHardeningTest do
 
     {:ok, inst_cred} = Accounts.authenticate_instance(ctx.token)
 
+    transition_id = Ecto.UUID.generate()
+
     assert {:ok, {:accepted, _}} =
              Runs.settle_terminal(
                run_ctx.run_id,
-               Ecto.UUID.generate(),
+               transition_id,
                %{
                  "schema_version" => "symmetry.v2.terminal_transition",
-                 "run_id" => run_ctx.run_id,
+                 "transition_id" => transition_id,
                  "claim_id" => run_ctx.claim_id,
-                 "generation" => 1,
-                 "runtime_epoch" => 0,
                  "state" => "succeeded"
                },
                inst_cred

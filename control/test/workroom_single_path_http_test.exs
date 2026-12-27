@@ -8,7 +8,7 @@ defmodule SymmetryControlWeb.WorkroomSinglePathHttpTest do
 
   @protocol SymmetryControl.Contracts.protocol_version()
 
-  test "HTTP requests and channel joins presenting protocol 2.0.0 fail closed", %{conn: conn} do
+  test "HTTP requests presenting protocol 2.1.0 fail closed", %{conn: conn} do
     alice = user()
     {instance_record, instance_token} = instance(alice)
     room = workroom(project())
@@ -16,8 +16,6 @@ defmodule SymmetryControlWeb.WorkroomSinglePathHttpTest do
 
     body = %{
       "claim_id" => run.claim_id,
-      "generation" => 1,
-      "runtime_epoch" => 0,
       "turn_id" => "turn-version",
       "steer_mode" => "unsupported",
       "redaction_version" => 0
@@ -25,7 +23,7 @@ defmodule SymmetryControlWeb.WorkroomSinglePathHttpTest do
 
     response =
       conn
-      |> put_req_header("x-symmetry-protocol-version", "2.0.0")
+      |> put_req_header("x-symmetry-protocol-version", "2.1.0")
       |> send_bearer(instance_token)
       |> json_post("/api/v2/runs/#{run.run_id}/turns", body)
 
@@ -33,13 +31,14 @@ defmodule SymmetryControlWeb.WorkroomSinglePathHttpTest do
     payload = json_body(response)
     assert payload["error"] == "protocol_version_mismatch"
     assert payload["retry"] == "never"
-    assert payload["context"] == %{"expected" => @protocol, "received" => "2.0.0"}
+    assert payload["context"] == %{"expected" => @protocol, "received" => "2.1.0"}
   end
 
   test "HTTP admission through StartTurn activates once and replays via instance_token", %{conn: conn} do
     alice = user()
     {instance_record, instance_token} = instance(alice)
-    wt = worktree(instance_record)
+    local_id = String.duplicate("a", 64)
+    wt = worktree(instance_record, %{local_worktree_id: local_id})
     task = task(project(), alice, %{host_instance_id: instance_record.id, worktree_id: wt})
     room = workroom(project(), %{task_id: task, max_agent_hops: 3})
 
@@ -52,7 +51,10 @@ defmodule SymmetryControlWeb.WorkroomSinglePathHttpTest do
     admit =
       conn
       |> send_bearer(instance_token)
-      |> json_post("/api/v2/workrooms/#{room}/admit", %{})
+      |> json_post("/api/v2/workrooms/#{room}/admit", %{
+        "claim_id" => Ecto.UUID.generate(),
+        "local_worktree_id" => local_id
+      })
 
     assert admit.status == 200
     admitted = json_body(admit)
@@ -60,8 +62,6 @@ defmodule SymmetryControlWeb.WorkroomSinglePathHttpTest do
 
     attrs = %{
       "claim_id" => admitted["claim_id"],
-      "generation" => admitted["generation"],
-      "runtime_epoch" => 0,
       "turn_id" => "turn-http-single",
       "steer_mode" => "native_mid_turn",
       "seed_room_seq" => admitted["seed_room_seq"],
@@ -107,8 +107,6 @@ defmodule SymmetryControlWeb.WorkroomSinglePathHttpTest do
 
     body = %{
       "claim_id" => run.claim_id,
-      "generation" => 1,
-      "runtime_epoch" => 0,
       "turn_id" => "turn-active",
       "covered_room_seq" => command.covered_room_seq
     }
@@ -148,8 +146,6 @@ defmodule SymmetryControlWeb.WorkroomSinglePathHttpTest do
 
     body = %{
       "claim_id" => run.claim_id,
-      "generation" => 1,
-      "runtime_epoch" => 0,
       "turn_id" => "turn-active",
       "status" => "not_applied_proven"
     }
@@ -192,8 +188,6 @@ defmodule SymmetryControlWeb.WorkroomSinglePathHttpTest do
 
     body = %{
       "claim_id" => run.claim_id,
-      "generation" => 1,
-      "runtime_epoch" => 0,
       "turn_id" => "turn-active",
       "status" => "unknown"
     }
@@ -232,8 +226,12 @@ defmodule SymmetryControlWeb.WorkroomSinglePathHttpTest do
   defp active_steer(tag) do
     alice = user()
     {instance_record, instance_token} = instance(alice)
-    room = workroom(project(), %{max_agent_hops: 3})
-    run = run(instance_record, alice, room, %{target_agent_profile: "codex"})
+    project = project()
+    wt = worktree(instance_record)
+    task = task(project, alice, %{host_instance_id: instance_record.id, worktree_id: wt})
+    room = workroom(project, %{task_id: task, max_agent_hops: 3})
+    run = run(instance_record, alice, room, %{target_agent_profile: "codex", task_id: task})
+    claim(instance_record, wt, run)
     start_turn(run, %{turn_id: "turn-active"})
 
     {:ok, _message} =

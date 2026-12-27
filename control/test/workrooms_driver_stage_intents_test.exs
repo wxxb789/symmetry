@@ -29,8 +29,7 @@ defmodule SymmetryControl.Workrooms.DriverStageIntentsTest do
   @subject "0123456789abcdef0123456789abcdef01234567"
   @other_subject "89abcdef0123456789abcdef0123456789abcdef"
   @policy :binary.copy(<<9>>, 32)
-  @local_worktree_id "wt-goal-0034d"
-  @proof %{"wait_stopped" => true, "os_mechanism" => "windows_job_object"}
+  @local_worktree_id String.duplicate("d", 64)
 
   setup do
     alice = user(%{"email" => "alice@example.com"})
@@ -498,35 +497,20 @@ defmodule SymmetryControl.Workrooms.DriverStageIntentsTest do
     end
   end
 
-  test "an immutable stop is bound to one launch and no other launch or run opens the pause barrier", ctx do
+  test "only an immutable stop for the occupying Run and claim opens the pause barrier", ctx do
     run_one = stage_run(ctx, "gdd_stage", "implement", access_mode: "writer")
     run_two = stage_run(ctx, "gdd_stage", "implement", access_mode: "writer")
     credential = instance_credential(ctx.instance)
+    first_release = release_attrs(run_one, @local_worktree_id)
+    successor_release = release_attrs(run_two, @local_worktree_id)
 
-    # Launch A of run one stops and records an immutable (run, launch) fact.
-    fence_a = launch_fence(run_one, "a")
-    assert {:ok, %{acquired: true}} = claim(ctx, credential, run_one, fence_a)
-    assert {:ok, %{replayed: false}} = release(ctx, credential, run_one, fence_a)
-    assert RunStops.stopped?(run_one.run_id, fence_a["launch_id"])
-    stops_after_a = stop_rows(run_one.run_id)
-    assert Enum.map(stops_after_a, &elem(&1, 0)) == [fence_a["launch_id"]]
+    claim(ctx.instance, ctx.worktree_id, run_one)
+    assert {:ok, %{replayed: false}} = WriterLock.release!(ctx.worktree_id, credential, first_release)
+    assert RunStops.stopped?(run_one.run_id, run_one.claim_id)
+    first_proof = first_release["stop_proof"]
+    assert [{^first_proof, _, _, _}] = first_stop = stop_rows(run_one.run_id)
 
-    # Launch B of the same run and launch C of a different run stop as well.
-    fence_b = launch_fence(run_one, "b")
-    assert {:ok, %{acquired: true}} = claim(ctx, credential, run_one, fence_b)
-    assert {:ok, %{replayed: false}} = release(ctx, credential, run_one, fence_b)
-
-    fence_c = launch_fence(run_two, "c")
-    assert {:ok, %{acquired: true}} = claim(ctx, credential, run_two, fence_c)
-    assert {:ok, %{replayed: false}} = release(ctx, credential, run_two, fence_c)
-
-    assert RunStops.stopped?(run_one.run_id, fence_a["launch_id"])
-    assert RunStops.stopped?(run_one.run_id, fence_b["launch_id"])
-    assert RunStops.stopped?(run_two.run_id, fence_c["launch_id"])
-
-    # A fresh launch D of run one owns the claim when the driver pauses.
-    fence_d = launch_fence(run_one, "d")
-    assert {:ok, %{acquired: true}} = claim(ctx, credential, run_one, fence_d)
+    claim(ctx.instance, ctx.worktree_id, run_two)
 
     assert {:ok, takeover} =
              Driver.pause_take_over(ctx.task, user_credential(ctx.bob), %{
@@ -535,11 +519,17 @@ defmodule SymmetryControl.Workrooms.DriverStageIntentsTest do
              })
 
     assert takeover.pausing == true
-    assert pausing_target(ctx) == {run_one.run_id, fence_d["launch_id"]}
+    assert pausing_target(ctx) == {run_two.run_id, run_two.claim_id}
     assert RunStops.pause_blocked?(locked_task(ctx))
 
-    # Every earlier stop names the same run or another run, so none opens the barrier.
-    refute RunStops.stopped?(run_one.run_id, fence_d["launch_id"])
+    # The predecessor's accepted proof cannot release the successor, even when replayed.
+    successor_claim = WriterLock.fetch(ctx.instance.id, ctx.worktree_id)
+    assert {:ok, %{replayed: true}} = WriterLock.release!(ctx.worktree_id, credential, first_release)
+
+    wrong_claim = put_in(successor_release, ["stop_proof", "claim_id"], run_one.claim_id)
+    assert {:error, :stop_proof_mismatch} = WriterLock.release!(ctx.worktree_id, credential, wrong_claim)
+    assert WriterLock.fetch(ctx.instance.id, ctx.worktree_id) == successor_claim
+    refute RunStops.stopped?(run_two.run_id, run_two.claim_id)
 
     assert {:error, :unproven_stop} =
              Gdd.resume_gdd(ctx.task, user_credential(ctx.bob), %{
@@ -547,23 +537,16 @@ defmodule SymmetryControl.Workrooms.DriverStageIntentsTest do
                expected_mode_generation: 2
              })
 
-    stops_before_d = stop_rows(run_one.run_id) ++ stop_rows(run_two.run_id)
-
-    # Replaying a settled launch with a different proof conflicts and mutates no fact.
-    changed_proof = put_in(release_attrs(run_one, fence_a), ["stop_proof", "os_mechanism"], "linux_process_group")
+    # Replaying a settled Run with a different proof conflicts and mutates no fact.
+    changed_proof = put_in(first_release, ["stop_proof", "os_mechanism"], "windows_job_object")
     assert {:error, :idempotency_conflict} = WriterLock.release!(ctx.worktree_id, credential, changed_proof)
-    assert stop_rows(run_one.run_id) ++ stop_rows(run_two.run_id) == stops_before_d
+    assert stop_rows(run_one.run_id) == first_stop
+    assert stop_rows(run_two.run_id) == []
 
-    # Only the launch named by the pause target opens the barrier.
-    assert {:ok, %{replayed: false}} = release(ctx, credential, run_one, fence_d)
-    assert RunStops.stopped?(run_one.run_id, fence_d["launch_id"])
+    # Only run two's stop opens the barrier.
+    assert {:ok, %{replayed: false}} = WriterLock.release!(ctx.worktree_id, credential, successor_release)
+    assert RunStops.stopped?(run_two.run_id, run_two.claim_id)
     refute RunStops.pause_blocked?(locked_task(ctx))
-
-    stops = stop_rows(run_one.run_id)
-    assert Enum.map(stops, &elem(&1, 0)) == Enum.sort([fence_a["launch_id"], fence_b["launch_id"], fence_d["launch_id"]])
-
-    assert {:ok, %{replayed: true}} = release(ctx, credential, run_one, fence_a)
-    assert stop_rows(run_one.run_id) == stops
   end
 
   # ---------------------------------------------------------------------------
@@ -619,8 +602,7 @@ defmodule SymmetryControl.Workrooms.DriverStageIntentsTest do
     Repo.all(
       from(s in "run_stops",
         where: s.run_id == type(^run_id, :binary_id),
-        order_by: [asc: s.launch_id],
-        select: {s.launch_id, s.proof_sha256, s.accepted_at, s.worktree_id}
+        select: {s.stop_proof, s.proof_sha256, s.accepted_at, s.worktree_id}
       )
     )
   end
@@ -691,7 +673,7 @@ defmodule SymmetryControl.Workrooms.DriverStageIntentsTest do
   end
 
   defp fence(run) do
-    %{claim_id: run.claim_id, generation: run.generation, runtime_epoch: run.runtime_epoch}
+    %{claim_id: run.claim_id}
   end
 
   defp admit(intent, instance_id, run, opts \\ []) do
@@ -709,40 +691,6 @@ defmodule SymmetryControl.Workrooms.DriverStageIntentsTest do
       other ->
         other
     end
-  end
-
-  defp launch_fence(run, tag) do
-    %{
-      "claim_id" => run.claim_id,
-      "generation" => run.generation,
-      "runtime_epoch" => run.runtime_epoch,
-      "owner_session_id" => run.harness_session_id,
-      "launch_id" => "launch-#{tag}-#{run.run_id}",
-      "receipt_id" => "rcpt-#{tag}-#{run.run_id}"
-    }
-  end
-
-  defp claim(ctx, credential, run, fence) do
-    WriterLock.acquire!(ctx.worktree_id, credential, Map.put(fence, "run_id", run.run_id))
-  end
-
-  defp release(ctx, credential, run, fence) do
-    WriterLock.release!(ctx.worktree_id, credential, release_attrs(run, fence))
-  end
-
-  defp release_attrs(run, fence) do
-    %{
-      "local_worktree_id" => @local_worktree_id,
-      "run_id" => run.run_id,
-      "owner_run_id" => run.run_id,
-      "owner_session_id" => fence["owner_session_id"],
-      "claim_id" => fence["claim_id"],
-      "generation" => fence["generation"],
-      "runtime_epoch" => fence["runtime_epoch"],
-      "launch_id" => fence["launch_id"],
-      "receipt_id" => fence["receipt_id"],
-      "stop_proof" => Map.merge(@proof, %{"launch_id" => fence["launch_id"], "receipt_id" => fence["receipt_id"]})
-    }
   end
 
   defp fresh_task(ctx) do

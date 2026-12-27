@@ -49,8 +49,6 @@ defmodule SymmetryControl.Workrooms.R11FixesTest do
     assert {:ok, created_app} =
              Approvals.request(ctx.room_a, r_app.run_id, instance_credential(ctx.inst_a), %{
                claim_id: r_app.claim_id,
-               generation: r_app.generation,
-               runtime_epoch: 0,
                turn_id: t_app.turn_id,
                approval_id: app_id,
                payload: %{"tool" => "bash", "cmd" => "ls"}
@@ -78,8 +76,6 @@ defmodule SymmetryControl.Workrooms.R11FixesTest do
     assert {:ok, replayed_expired} =
              Approvals.request(ctx.room_a, r_app.run_id, instance_credential(ctx.inst_a), %{
                claim_id: r_app.claim_id,
-               generation: r_app.generation,
-               runtime_epoch: 0,
                turn_id: t_app.turn_id,
                approval_id: app_id,
                payload: %{"tool" => "bash", "cmd" => "ls"}
@@ -92,8 +88,6 @@ defmodule SymmetryControl.Workrooms.R11FixesTest do
     assert {:error, :idempotency_conflict} =
              Approvals.request(ctx.room_a, r_app.run_id, instance_credential(ctx.inst_a), %{
                claim_id: r_app.claim_id,
-               generation: r_app.generation,
-               runtime_epoch: 0,
                turn_id: t_app.turn_id,
                approval_id: app_id,
                payload: %{"tool" => "bash", "cmd" => "rm -rf /"}
@@ -113,7 +107,7 @@ defmodule SymmetryControl.Workrooms.R11FixesTest do
         client_msg_id: "r11-q1"
       })
 
-    {:ok, adm_q1} = Admission.admit_next(room_q1, instance_credential(ctx.inst_a))
+    {:ok, adm_q1} = admit_writer(room_q1, ctx.inst_a, wt_q1)
 
     q1_state =
       from(r in "runs",
@@ -140,13 +134,11 @@ defmodule SymmetryControl.Workrooms.R11FixesTest do
 
     assert {:error, :stale_redaction_version} =
              Steering.start_turn(adm_q1["run_id"], q1_cred, %{
-               runtime_epoch: 0,
                turn_id: "turn-q1",
                steer_mode: "native_mid_turn",
                seed_room_seq: adm_q1["seed_room_seq"],
                redaction_version: adm_q1["redaction_version"],
-               claim_id: adm_q1["claim_id"],
-               generation: adm_q1["generation"]
+               claim_id: adm_q1["claim_id"]
              })
 
     # Admission owns the request's running state; a rejected StartTurn must not activate or publish.
@@ -165,7 +157,7 @@ defmodule SymmetryControl.Workrooms.R11FixesTest do
         client_msg_id: "r11-q2"
       })
 
-    {:ok, adm_q2} = Admission.admit_next(room_q2, instance_credential(ctx.inst_a))
+    {:ok, adm_q2} = admit_writer(room_q2, ctx.inst_a, wt_q2)
 
     q2_cred = %Credential{
       kind: :run_token,
@@ -176,13 +168,11 @@ defmodule SymmetryControl.Workrooms.R11FixesTest do
     }
 
     q2_attrs = %{
-      runtime_epoch: 0,
       turn_id: "turn-q2",
       steer_mode: "native_mid_turn",
       seed_room_seq: adm_q2["seed_room_seq"],
       redaction_version: adm_q2["redaction_version"],
-      claim_id: adm_q2["claim_id"],
-      generation: adm_q2["generation"]
+      claim_id: adm_q2["claim_id"]
     }
 
     assert {:ok,
@@ -276,7 +266,7 @@ defmodule SymmetryControl.Workrooms.R11FixesTest do
         client_msg_id: "r12-q3"
       })
 
-    {:ok, adm_q3} = Admission.admit_next(room_q3, instance_credential(ctx.inst_a))
+    {:ok, adm_q3} = admit_writer(room_q3, ctx.inst_a, wt_q3)
 
     q3_cred = %Credential{
       kind: :run_token,
@@ -288,23 +278,19 @@ defmodule SymmetryControl.Workrooms.R11FixesTest do
 
     assert {:ok, %{replayed: false, turn_id: "turn-q3-first", state_version: first_version}} =
              Steering.start_turn(adm_q3["run_id"], q3_cred, %{
-               runtime_epoch: 0,
                turn_id: "turn-q3-first",
                steer_mode: "unsupported",
                seed_room_seq: adm_q3["seed_room_seq"],
                redaction_version: adm_q3["redaction_version"],
-               claim_id: adm_q3["claim_id"],
-               generation: adm_q3["generation"]
+               claim_id: adm_q3["claim_id"]
              })
 
     assert {:error, :turn_already_active} =
              Steering.start_turn(adm_q3["run_id"], q3_cred, %{
-               runtime_epoch: 0,
                turn_id: "turn-q3-impostor",
                steer_mode: "unsupported",
                redaction_version: adm_q3["redaction_version"],
-               claim_id: adm_q3["claim_id"],
-               generation: adm_q3["generation"]
+               claim_id: adm_q3["claim_id"]
              })
 
     assert Repo.one(
@@ -316,42 +302,35 @@ defmodule SymmetryControl.Workrooms.R11FixesTest do
 
     assert {:ok, %{replayed: true, turn_id: "turn-q3-first", state_version: ^first_version}} =
              Steering.start_turn(adm_q3["run_id"], q3_cred, %{
-               runtime_epoch: 0,
                turn_id: "turn-q3-first",
                steer_mode: "unsupported",
+               seed_room_seq: adm_q3["seed_room_seq"],
                redaction_version: adm_q3["redaction_version"],
-               claim_id: adm_q3["claim_id"],
-               generation: adm_q3["generation"]
+               claim_id: adm_q3["claim_id"]
              })
 
     # Settle turn-q3-first -> run stays `running` with `active_turn_id == nil`.
     {:ok, _settled} =
       Messages.publish_reply(room_q3, adm_q3["run_id"], q3_cred, %{
-        runtime_epoch: 0,
         turn_id: "turn-q3-first",
         body: "first turn done",
-        claim_id: adm_q3["claim_id"],
-        generation: adm_q3["generation"]
+        claim_id: adm_q3["claim_id"]
       })
 
     assert {:ok, %{replayed: false, turn_id: "turn-q3-second"}} =
              Steering.start_turn(adm_q3["run_id"], q3_cred, %{
-               runtime_epoch: 0,
                turn_id: "turn-q3-second",
                steer_mode: "unsupported",
                redaction_version: adm_q3["redaction_version"],
-               claim_id: adm_q3["claim_id"],
-               generation: adm_q3["generation"]
+               claim_id: adm_q3["claim_id"]
              })
 
     assert {:ok, %{replayed: true, turn_id: "turn-q3-second"}} =
              Steering.start_turn(adm_q3["run_id"], q3_cred, %{
-               runtime_epoch: 0,
                turn_id: "turn-q3-second",
                steer_mode: "unsupported",
                redaction_version: adm_q3["redaction_version"],
-               claim_id: adm_q3["claim_id"],
-               generation: adm_q3["generation"]
+               claim_id: adm_q3["claim_id"]
              })
   end
 
@@ -361,37 +340,11 @@ defmodule SymmetryControl.Workrooms.R11FixesTest do
 
     {:ok, _} =
       Steering.start_turn(adm_s["run_id"], s_cred, %{
-        runtime_epoch: 0,
         turn_id: "turn-silent-b",
         steer_mode: "unsupported",
         seed_room_seq: adm_s["seed_room_seq"],
         redaction_version: adm_s["redaction_version"],
-        dispatch_only: true,
-        seed_receipt: %{
-          "run_id" => adm_s["run_id"],
-          "turn_id" => "turn-silent-b",
-          "seed_room_seq" => adm_s["seed_room_seq"],
-          "seed_sha256" => adm_s["seed_sha256"]
-        },
-        claim_id: adm_s["claim_id"],
-        generation: adm_s["generation"]
-      })
-
-    {:ok, _} =
-      Steering.start_turn(adm_s["run_id"], s_cred, %{
-        runtime_epoch: 0,
-        turn_id: "turn-silent-b",
-        steer_mode: "unsupported",
-        seed_room_seq: adm_s["seed_room_seq"],
-        redaction_version: adm_s["redaction_version"],
-        seed_receipt: %{
-          "run_id" => adm_s["run_id"],
-          "turn_id" => "turn-silent-b",
-          "seed_room_seq" => adm_s["seed_room_seq"],
-          "seed_sha256" => adm_s["seed_sha256"]
-        },
-        claim_id: adm_s["claim_id"],
-        generation: adm_s["generation"]
+        claim_id: adm_s["claim_id"]
       })
 
     head_s = String.duplicate("f", 40)
@@ -399,11 +352,9 @@ defmodule SymmetryControl.Workrooms.R11FixesTest do
 
     {:ok, silent_ack} =
       Messages.publish_reply(room_s, adm_s["run_id"], s_cred, %{
-        runtime_epoch: 0,
         turn_id: "turn-silent-b",
         body: "NO_REPLY",
         claim_id: adm_s["claim_id"],
-        generation: adm_s["generation"],
         before_head: head_s,
         after_head: head_s,
         before_status_sha256: sha_s,
@@ -431,37 +382,11 @@ defmodule SymmetryControl.Workrooms.R11FixesTest do
 
     {:ok, _} =
       Steering.start_turn(adm_h["run_id"], h_cred, %{
-        runtime_epoch: 0,
         turn_id: "turn-held-b",
         steer_mode: "unsupported",
         seed_room_seq: adm_h["seed_room_seq"],
         redaction_version: adm_h["redaction_version"],
-        dispatch_only: true,
-        seed_receipt: %{
-          "run_id" => adm_h["run_id"],
-          "turn_id" => "turn-held-b",
-          "seed_room_seq" => adm_h["seed_room_seq"],
-          "seed_sha256" => adm_h["seed_sha256"]
-        },
-        claim_id: adm_h["claim_id"],
-        generation: adm_h["generation"]
-      })
-
-    {:ok, _} =
-      Steering.start_turn(adm_h["run_id"], h_cred, %{
-        runtime_epoch: 0,
-        turn_id: "turn-held-b",
-        steer_mode: "unsupported",
-        seed_room_seq: adm_h["seed_room_seq"],
-        redaction_version: adm_h["redaction_version"],
-        seed_receipt: %{
-          "run_id" => adm_h["run_id"],
-          "turn_id" => "turn-held-b",
-          "seed_room_seq" => adm_h["seed_room_seq"],
-          "seed_sha256" => adm_h["seed_sha256"]
-        },
-        claim_id: adm_h["claim_id"],
-        generation: adm_h["generation"]
+        claim_id: adm_h["claim_id"]
       })
 
     # Advance room_seq so turn-held-b is stale and must settle via hold_stale_reply.
@@ -469,11 +394,9 @@ defmodule SymmetryControl.Workrooms.R11FixesTest do
 
     assert {:ok, held_res} =
              Messages.hold_stale_reply(room_h, adm_h["run_id"], h_cred, %{
-               runtime_epoch: 0,
                turn_id: "turn-held-b",
                body: "stale draft reply",
                claim_id: adm_h["claim_id"],
-               generation: adm_h["generation"],
                observed_native_session_id: "held-claude-88"
              })
 
@@ -492,46 +415,18 @@ defmodule SymmetryControl.Workrooms.R11FixesTest do
 
     {:ok, _} =
       Steering.start_turn(adm_bad["run_id"], bad_cred, %{
-        runtime_epoch: 0,
         turn_id: "turn-bad-sess",
         steer_mode: "unsupported",
         seed_room_seq: adm_bad["seed_room_seq"],
         redaction_version: adm_bad["redaction_version"],
-        dispatch_only: true,
-        seed_receipt: %{
-          "run_id" => adm_bad["run_id"],
-          "turn_id" => "turn-bad-sess",
-          "seed_room_seq" => adm_bad["seed_room_seq"],
-          "seed_sha256" => adm_bad["seed_sha256"]
-        },
-        claim_id: adm_bad["claim_id"],
-        generation: adm_bad["generation"]
-      })
-
-    {:ok, _} =
-      Steering.start_turn(adm_bad["run_id"], bad_cred, %{
-        runtime_epoch: 0,
-        turn_id: "turn-bad-sess",
-        steer_mode: "unsupported",
-        seed_room_seq: adm_bad["seed_room_seq"],
-        redaction_version: adm_bad["redaction_version"],
-        seed_receipt: %{
-          "run_id" => adm_bad["run_id"],
-          "turn_id" => "turn-bad-sess",
-          "seed_room_seq" => adm_bad["seed_room_seq"],
-          "seed_sha256" => adm_bad["seed_sha256"]
-        },
-        claim_id: adm_bad["claim_id"],
-        generation: adm_bad["generation"]
+        claim_id: adm_bad["claim_id"]
       })
 
     {:ok, pub_bad} =
       Messages.publish_reply(room_bad, adm_bad["run_id"], bad_cred, %{
-        runtime_epoch: 0,
         turn_id: "turn-bad-sess",
         body: "normal reply",
         claim_id: adm_bad["claim_id"],
-        generation: adm_bad["generation"],
         observed_native_session_id: "invalid prose Bearer ghp_secret"
       })
 
@@ -565,7 +460,7 @@ defmodule SymmetryControl.Workrooms.R11FixesTest do
         client_msg_id: "mt-first-turn"
       })
 
-    {:ok, adm} = Admission.admit_next(room, instance_credential(ctx.inst_a))
+    {:ok, adm} = admit_writer(room, ctx.inst_a, wt)
 
     cred = %Credential{
       kind: :run_token,
@@ -577,22 +472,18 @@ defmodule SymmetryControl.Workrooms.R11FixesTest do
 
     {:ok, _first} =
       Steering.start_turn(adm["run_id"], cred, %{
-        runtime_epoch: 0,
         turn_id: "mt-turn-1",
         steer_mode: "unsupported",
         seed_room_seq: adm["seed_room_seq"],
         redaction_version: adm["redaction_version"],
-        claim_id: adm["claim_id"],
-        generation: adm["generation"]
+        claim_id: adm["claim_id"]
       })
 
     {:ok, _settled} =
       Messages.publish_reply(room, adm["run_id"], cred, %{
-        runtime_epoch: 0,
         turn_id: "mt-turn-1",
         body: "first turn done",
-        claim_id: adm["claim_id"],
-        generation: adm["generation"]
+        claim_id: adm["claim_id"]
       })
 
     {:ok, redacted} = Redaction.redact(room, user_credential(ctx.alice), msg.seq, "secret", "mt-redact")
@@ -606,12 +497,10 @@ defmodule SymmetryControl.Workrooms.R11FixesTest do
               canonical_seed_json: canonical_seed_json
             }} =
              Steering.start_turn(adm["run_id"], cred, %{
-               runtime_epoch: 0,
                turn_id: "mt-turn-2",
                steer_mode: "unsupported",
                redaction_version: 1,
-               claim_id: adm["claim_id"],
-               generation: adm["generation"]
+               claim_id: adm["claim_id"]
              })
 
     refute String.contains?(canonical_seed_json, "secret first turn")
@@ -632,8 +521,6 @@ defmodule SymmetryControl.Workrooms.R11FixesTest do
     assert {:ok, receipt} =
              Messages.publish_reply(ctx.room_a, writer_run.run_id, run_credential(writer_run), %{
                claim_id: writer_run.claim_id,
-               generation: writer_run.generation,
-               runtime_epoch: 0,
                turn_id: t_mut.turn_id,
                body: "Turn process exited with error: exit status 1",
                silence_intent: true,
@@ -667,8 +554,6 @@ defmodule SymmetryControl.Workrooms.R11FixesTest do
     assert {:ok, clean_fail} =
              Messages.publish_reply(ctx.room_a, writer_run.run_id, run_credential(writer_run), %{
                claim_id: writer_run.claim_id,
-               generation: writer_run.generation,
-               runtime_epoch: 0,
                turn_id: t_clean_fail.turn_id,
                body: "Turn process exited with error: exit status 1",
                silence_intent: true,
@@ -704,8 +589,6 @@ defmodule SymmetryControl.Workrooms.R11FixesTest do
     assert {:ok, ro_fail} =
              Messages.publish_reply(ctx.room_a, ro_run.run_id, run_credential(ro_run), %{
                claim_id: ro_run.claim_id,
-               generation: ro_run.generation,
-               runtime_epoch: 0,
                turn_id: t_ro_fail.turn_id,
                body: "Turn process exited with error: exit status 1",
                silence_intent: true,
@@ -715,6 +598,16 @@ defmodule SymmetryControl.Workrooms.R11FixesTest do
     refute ro_fail.silent
     assert ro_fail.event["kind"] == "message"
     assert ro_fail.event["payload"]["body"] == "Turn process exited with error: exit status 1"
+  end
+
+  defp admit_writer(room, instance, worktree_id, attrs \\ %{}) do
+    local_worktree_id =
+      Repo.one!(
+        from(w in "worktrees", where: w.id == type(^worktree_id, :binary_id), select: w.local_worktree_id)
+      )
+
+    attrs = Map.merge(attrs, %{claim_id: Ecto.UUID.generate(), local_worktree_id: local_worktree_id})
+    Admission.admit_next(room, instance_credential(instance), attrs)
   end
 
   defp setup_switch_wake(ctx, seeded_session) do
@@ -731,41 +624,39 @@ defmodule SymmetryControl.Workrooms.R11FixesTest do
         expected_driver_revision: 1
       })
 
+    fidelity = %{
+      "converted" => true,
+      "installed" => true,
+      "loaded" => true,
+      "resumed" => nil,
+      "seeded_target_session_id" => seeded_session
+    }
+
     stop_receipt = %{
       "schema_version" => "symmetry.v2.switch_receipt",
       "switch_id" => sw.switch_id,
-      "worktree_id" => wt,
-      "from_run_id" => r1.run_id,
-      "outcome" => "completed",
-      "stop_proof" => %{
-        "wait_stopped" => true,
-        "os_mechanism" => "windows_job_object",
-        "claim_id" => r1.claim_id,
-        "generation" => 1,
-        "runtime_epoch" => 0,
-        "owner_session_id" => "session-" <> r1.run_id,
-        "launch_id" => "launch-" <> r1.run_id,
-        "receipt_id" => "rcpt-" <> r1.run_id
-      },
-      "fidelity" => %{
-        "converted" => true,
-        "installed" => true,
-        "loaded" => true,
-        "resumed" => nil,
-        "seeded_target_session_id" => seeded_session,
-        "losses" => %{
-          "encrypted_thinking_stripped" => 0,
-          "role_flattened" => 0,
-          "aborted_partial_tool" => 0,
-          "truncated_tool_output" => 0,
-          "fallback_constructed_context" => 0
-        }
-      }
+      "stop_proof" => stop_proof(r1, "windows_job_object"),
+      "fidelity" => Map.put(fidelity, "losses", [])
     }
 
-    {:ok, _} = SymmetryControl.Runs.record_stop_proof(sw.switch_id, stop_receipt, instance_credential(ctx.inst_b))
-    {:ok, comp} = Switches.complete(sw.switch_id, instance_credential(ctx.inst_b), stop_receipt)
-    {:ok, adm} = Admission.admit_next(rm, instance_credential(ctx.inst_b), %{request_id: comp["wake_request_id"]})
+    completion = %{
+      "schema_version" => "symmetry.v2.switch_completion",
+      "switch_id" => sw.switch_id,
+      "outcome" => "completed",
+      "stop_proof" => stop_receipt["stop_proof"],
+      "fidelity" => Map.put(fidelity, "losses", %{
+        "encrypted_thinking_stripped" => 0,
+        "role_flattened" => 0,
+        "aborted_partial_tool" => 0,
+        "truncated_tool_output" => 0,
+        "fallback_constructed_context" => 0
+      })
+    }
+
+    instance_cred = instance_credential(ctx.inst_b)
+    {:ok, _} = SymmetryControl.Runs.record_stop_proof(sw.switch_id, stop_receipt, instance_cred)
+    {:ok, comp} = Switches.complete(sw.switch_id, instance_cred, completion)
+    {:ok, adm} = admit_writer(rm, ctx.inst_b, wt, %{request_id: comp.wake_request_id})
 
     cred = %Credential{
       kind: :run_token,

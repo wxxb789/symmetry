@@ -135,7 +135,12 @@ describe("WorkroomChannel switch progress from room projection", () => {
         worktree_id: "0193ad10-0000-7000-8000-00000000c001",
         from_run_id: FIXTURE_WRITER_RUN,
         to_agent_profile: "omp",
-        stop_proof: { wait_stopped: true as const, os_mechanism: "linux_process_group" as const },
+        stop_proof: {
+          run_id: FIXTURE_WRITER_RUN,
+          claim_id: "0193ad14-0000-7000-8000-000000000001",
+          wait_stopped: true as const,
+          os_mechanism: "linux_process_group" as const,
+        },
         fidelity: fidelity(true),
       },
     };

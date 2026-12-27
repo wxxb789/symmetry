@@ -71,6 +71,7 @@ func TestP101DeferredSettlement503Then409And503Then200AndUncertainAdmit409(t *te
 		t.Fatal(err)
 	}
 	defer store.Close()
+	localWtID := registerTestWriter(t, context.Background(), store, repoDir).WorktreeID
 	boundary := egress.New(scrubber.NewRegistry())
 	store.SetOutboxScrubber(func(raw []byte) ([]byte, error) {
 		scrubbed, _, err := boundary.StructuredPayload(raw)
@@ -105,7 +106,7 @@ func TestP101DeferredSettlement503Then409And503Then200AndUncertainAdmit409(t *te
 					"execution_request_id": reqID, "workroom_id": roomID, "task_id": taskID,
 					"kind": "gdd_stage", "stage": "review", "access_mode": "readonly",
 					"mode_generation": 1, "contract_rev": 1, "check_policy_sha256": policyHex,
-					"bundle_revision_id": bundle1, "worktree_path": repoDir,
+					"bundle_revision_id": bundle1, "local_worktree_id": localWtID,
 					"seed_payload": map[string]any{"subject_commit_oid": subjectOID},
 				}},
 			})
@@ -117,9 +118,7 @@ func TestP101DeferredSettlement503Then409And503Then200AndUncertainAdmit409(t *te
 				"workroom_id": roomID, "task_id": taskID, "access_mode": "readonly", "kind": "gdd_stage",
 				"target_agent_profile": "gdd", "epoch_id": 0, "redaction_version": 0, "seed_room_seq": 0, "observed_room_seq": 0,
 				"seed_sha256": "", "canonical_seed_json": "{}", "seed_payload": map[string]any{},
-				"generation": 1, "claim_id": "0193ad10-0000-7000-8000-000000000388", "runtime_epoch": 0,
-				"run_token": "sym_run_tok000000000000000000000000000", "lease_expires_at": time.Now().UTC().Add(time.Hour).Format("2006-01-02T15:04:05Z"),
-				"launch_id": req.LaunchID, "receipt_id": req.ReceiptID,
+				"claim_id": req.ClaimID, "run_token": "sym_run_tok000000000000000000000000000", "lease_expires_at": time.Now().UTC().Add(time.Hour).Format("2006-01-02T15:04:05Z"),
 			})
 		case r.Method == http.MethodPost && r.URL.Path == "/api/v2/gdd/intents":
 			w.WriteHeader(http.StatusCreated)
@@ -177,6 +176,7 @@ func TestP101DeferredSettlement503Then409And503Then200AndUncertainAdmit409(t *te
 	if err := store.AdoptEnrollmentScope(context.Background(), enrollment.Scope()); err != nil {
 		t.Fatal(err)
 	}
+	registerTestWriter(t, context.Background(), store, repoDir)
 	wire := control.HarnessBundleRevision{
 		RevisionID:   bundle1,
 		Revision:     1,
@@ -311,7 +311,6 @@ func TestP101RecoverRunnerAndCrashFaultAndJournalNamespaceIsolation(t *testing.T
 		reqID      = "0193ad10-0000-7000-8000-0000000004e3"
 		intentID   = "0193ad10-0000-7000-8000-0000000004e4"
 		bundle1    = "0193ad10-0000-7000-8000-0000000004b1"
-		claimID    = "0193ad10-0000-7000-8000-000000000488"
 	)
 	t.Setenv("SYMMETRY_DATA_DIR", t.TempDir())
 
@@ -344,6 +343,7 @@ func TestP101RecoverRunnerAndCrashFaultAndJournalNamespaceIsolation(t *testing.T
 		t.Fatal(err)
 	}
 	defer store.Close()
+	localWtID := registerTestWriter(t, context.Background(), store, repoDir).WorktreeID
 	boundary := egress.New(scrubber.NewRegistry())
 	store.SetOutboxScrubber(func(raw []byte) ([]byte, error) {
 		scrubbed, _, err := boundary.StructuredPayload(raw)
@@ -366,7 +366,7 @@ func TestP101RecoverRunnerAndCrashFaultAndJournalNamespaceIsolation(t *testing.T
 					"execution_request_id": reqID, "workroom_id": roomID, "task_id": taskID,
 					"kind": "gdd_stage", "stage": "review", "access_mode": "readonly",
 					"mode_generation": 1, "contract_rev": 1, "check_policy_sha256": policyHex,
-					"bundle_revision_id": bundle1, "worktree_path": repoDir,
+					"bundle_revision_id": bundle1, "local_worktree_id": localWtID,
 					"seed_payload": map[string]any{"subject_commit_oid": subjectOID},
 				}},
 			})
@@ -378,9 +378,7 @@ func TestP101RecoverRunnerAndCrashFaultAndJournalNamespaceIsolation(t *testing.T
 				"workroom_id": roomID, "task_id": taskID, "access_mode": "readonly", "kind": "gdd_stage",
 				"target_agent_profile": "gdd", "epoch_id": 0, "redaction_version": 0, "seed_room_seq": 0, "observed_room_seq": 0,
 				"seed_sha256": "", "canonical_seed_json": "{}", "seed_payload": map[string]any{},
-				"generation": 1, "claim_id": claimID, "runtime_epoch": 0,
-				"run_token": "sym_run_tok000000000000000000000000000", "lease_expires_at": time.Now().UTC().Add(time.Hour).Format("2006-01-02T15:04:05Z"),
-				"launch_id": req.LaunchID, "receipt_id": req.ReceiptID,
+				"claim_id": req.ClaimID, "run_token": "sym_run_tok000000000000000000000000000", "lease_expires_at": time.Now().UTC().Add(time.Hour).Format("2006-01-02T15:04:05Z"),
 			})
 		case r.Method == http.MethodPost && r.URL.Path == "/api/v2/gdd/intents":
 			w.WriteHeader(http.StatusCreated)
@@ -447,6 +445,7 @@ func TestP101RecoverRunnerAndCrashFaultAndJournalNamespaceIsolation(t *testing.T
 	if err := store.AdoptEnrollmentScope(context.Background(), enrollment.Scope()); err != nil {
 		t.Fatal(err)
 	}
+	registerTestWriter(t, context.Background(), store, repoDir)
 
 	wire := control.HarnessBundleRevision{
 		RevisionID:   bundle1,
@@ -701,10 +700,8 @@ func TestR13Admit4xxKnownNotAdmittedDoesNotRetryOrJournalFailedReceipt(t *testin
 			}
 
 			admitted, err := admitGddIntentWithReconcile(context.Background(), rt, sr, intent, &control.AdmittedRun{
-				RunID:        runID,
-				ClaimID:      "0193ad10-0000-7000-8000-0000000005c1",
-				Generation:   1,
-				RuntimeEpoch: 0,
+				RunID:   runID,
+				ClaimID: "0193ad10-0000-7000-8000-0000000005c1",
 			}, binding)
 			if admitted != nil || err == nil {
 				t.Fatalf("expected error and nil admitted intent on %d %s, got admitted=%+v err=%v", tc.status, tc.code, admitted, err)
@@ -826,10 +823,8 @@ func TestR14Admit4xxTruncatedBodyPreservesStatusAndDoesNotRetryOrJournal(t *test
 			}
 
 			admitted, err := admitGddIntentWithReconcile(context.Background(), rt, sr, intent, &control.AdmittedRun{
-				RunID:        runID,
-				ClaimID:      "0193ad10-0000-7000-8000-0000000006c1",
-				Generation:   1,
-				RuntimeEpoch: 0,
+				RunID:   runID,
+				ClaimID: "0193ad10-0000-7000-8000-0000000006c1",
 			}, binding)
 			if admitted != nil || err == nil {
 				t.Fatalf("expected error and nil admitted intent on truncated %d, got admitted=%+v err=%v", tc.status, admitted, err)

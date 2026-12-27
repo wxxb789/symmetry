@@ -1,0 +1,27 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://symmetry.dev/contracts/generated/schemas/no-launch-stop.schema.json",
+  "type": "object",
+  "properties": {
+    "schema_version": {
+      "type": "string",
+      "const": "symmetry.v2.no_launch_stop"
+    },
+    "local_worktree_id": {
+      "$ref": "sha256-hex.schema.json"
+    },
+    "run_id": {
+      "$ref": "uuid.schema.json"
+    },
+    "claim_id": {
+      "$ref": "uuid.schema.json"
+    }
+  },
+  "required": [
+    "schema_version",
+    "local_worktree_id",
+    "run_id",
+    "claim_id"
+  ],
+  "additionalProperties": false
+}

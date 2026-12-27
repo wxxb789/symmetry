@@ -107,16 +107,16 @@
       ],
       "unevaluatedProperties": false
     },
-    "worktree_path": {
+    "local_worktree_id": {
       "anyOf": [
         {
-          "type": "string"
+          "$ref": "sha256-hex.schema.json"
         },
         {
           "type": "null"
         }
       ],
-      "maxLength": 1024
+      "unevaluatedProperties": false
     },
     "seed_payload": {
       "$ref": "#/$defs/RecordUnknown"

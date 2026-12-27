@@ -17,8 +17,6 @@ type completionFidelity struct {
 type completionPayload struct {
 	SchemaVersion string             `json:"schema_version"`
 	SwitchID      string             `json:"switch_id"`
-	WorktreeID    string             `json:"worktree_id"`
-	FromRunID     string             `json:"from_run_id"`
 	Outcome       string             `json:"outcome"`
 	StopProof     StopProof          `json:"stop_proof"`
 	Fidelity      completionFidelity `json:"fidelity"`
@@ -26,7 +24,7 @@ type completionPayload struct {
 }
 
 // BuildCompletionBody renders the exact control completion receipt for a switch result.
-func BuildCompletionBody(switchID, worktreeID, fromRunID string, result Result, outcome string, failure error) ([]byte, error) {
+func BuildCompletionBody(switchID string, result Result, outcome string, failure error) ([]byte, error) {
 	if outcome != "completed" && outcome != "aborted" {
 		return nil, errors.New("switch completion outcome must be completed or aborted")
 	}
@@ -43,8 +41,6 @@ func BuildCompletionBody(switchID, worktreeID, fromRunID string, result Result, 
 	payload := completionPayload{
 		SchemaVersion: "symmetry.v2.switch_completion",
 		SwitchID:      switchID,
-		WorktreeID:    worktreeID,
-		FromRunID:     fromRunID,
 		Outcome:       outcome,
 		StopProof:     result.StopProof,
 		Fidelity: completionFidelity{

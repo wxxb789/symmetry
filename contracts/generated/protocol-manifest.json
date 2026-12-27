@@ -1,5 +1,5 @@
 {
-  "protocol_version": "2.1.0",
+  "protocol_version": "2.2.0",
   "http": [
     {
       "method": "POST",
@@ -672,21 +672,9 @@
         },
         {
           "in": "query",
-          "name": "generation",
-          "required": false,
-          "schema": null
-        },
-        {
-          "in": "query",
           "name": "run_id",
           "required": false,
           "schema": "uuid"
-        },
-        {
-          "in": "query",
-          "name": "runtime_epoch",
-          "required": false,
-          "schema": null
         }
       ]
     },
@@ -1163,16 +1151,16 @@
     },
     {
       "method": "POST",
-      "path": "/api/v2/instances/{instance_id}/worktree-claims",
-      "operation_id": "Instances_claimWorktree",
+      "path": "/api/v2/instances/{instance_id}/worktree-claims/no-launch-stop",
+      "operation_id": "Instances_noLaunchStop",
       "producer": "daemon",
       "credential": "instance_token_privileged",
       "idempotency": "natural_key",
-      "x-transition": "claim-worktree",
-      "x-idempotency-key": "no-durable-key",
+      "x-transition": "no-launch-stop",
+      "x-idempotency-key": "run_id,claim_id",
       "body_cap_bytes": 1048576,
       "protocol_version_required": true,
-      "request_schema": "worktree-claim",
+      "request_schema": "no-launch-stop",
       "response": {
         "status": 200,
         "schema": "worktree-ack"
@@ -1200,7 +1188,7 @@
       "credential": "instance_token_privileged",
       "idempotency": "natural_key",
       "x-transition": "release-worktree",
-      "x-idempotency-key": "run_id,launch_id",
+      "x-idempotency-key": "run_id,claim_id",
       "body_cap_bytes": 1048576,
       "protocol_version_required": true,
       "request_schema": "worktree-release",
@@ -1694,6 +1682,37 @@
     },
     {
       "method": "POST",
+      "path": "/api/v2/runs/{run_id}/progress",
+      "operation_id": "Runs_recordProgress",
+      "producer": "daemon",
+      "credential": "run_or_instance_token",
+      "idempotency": "natural_key",
+      "x-transition": "renew-run",
+      "x-idempotency-key": "run_id,observed_room_seq",
+      "body_cap_bytes": 1048576,
+      "protocol_version_required": true,
+      "request_schema": "run-progress-request",
+      "response": {
+        "status": 200,
+        "schema": "run-progress-receipt"
+      },
+      "responses": [
+        {
+          "status": 200,
+          "schema": "run-progress-receipt"
+        }
+      ],
+      "parameters": [
+        {
+          "in": "path",
+          "name": "run_id",
+          "required": true,
+          "schema": "uuid"
+        }
+      ]
+    },
+    {
+      "method": "POST",
       "path": "/api/v2/runs/{run_id}/room-held-drafts",
       "operation_id": "Runs_holdRoomDraft",
       "producer": "daemon",
@@ -1731,7 +1750,7 @@
       "credential": "run_or_instance_token",
       "idempotency": "natural_key",
       "x-transition": "publish-reply",
-      "x-idempotency-key": "no-durable-key",
+      "x-idempotency-key": "run_id,turn_id",
       "body_cap_bytes": 1048576,
       "protocol_version_required": true,
       "request_schema": "room-message-request",
@@ -1873,7 +1892,7 @@
       "credential": "run_or_instance_token",
       "idempotency": "natural_key",
       "x-transition": "start-turn",
-      "x-idempotency-key": "no-durable-key",
+      "x-idempotency-key": "run_id,turn_id",
       "body_cap_bytes": 1048576,
       "protocol_version_required": true,
       "request_schema": "start-turn-request",
@@ -2308,7 +2327,7 @@
       "credential": "instance_token_privileged",
       "idempotency": "natural_key",
       "x-transition": "admit-run",
-      "x-idempotency-key": "no-durable-key",
+      "x-idempotency-key": "claim_id",
       "body_cap_bytes": 1048576,
       "protocol_version_required": true,
       "request_schema": "workroom-admit-request",
@@ -3596,6 +3615,7 @@
     "loose-git-oid",
     "mcp-request",
     "mcp-response",
+    "no-launch-stop",
     "operation-ack",
     "pause-takeover-request",
     "phoenix-frame-tuple",
@@ -3662,6 +3682,8 @@
     "run-fence-tuple",
     "run-gdd-control-receipt",
     "run-held-draft-receipt",
+    "run-progress-receipt",
+    "run-progress-request",
     "run-room-message-receipt",
     "run-start-turn-receipt",
     "run-steer-applied-receipt",
@@ -3674,6 +3696,7 @@
     "start-turn-request",
     "steer-applied-request",
     "steer-unapplied-request",
+    "stop-proof",
     "switch-agent-request",
     "switch-completion",
     "switch-resumed-request",
@@ -3722,7 +3745,6 @@
     "workroom-thread-subscription",
     "workroom-thread-summary",
     "worktree-ack",
-    "worktree-claim",
     "worktree-heartbeat",
     "worktree-heartbeat-ack",
     "worktree-registration",

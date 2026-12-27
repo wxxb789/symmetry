@@ -12,10 +12,11 @@ config :symmetry_control, Oban,
     {Oban.Plugins.Cron,
      crontab: [
        {"*/15 * * * *", SymmetryControl.Archive.Dreaming.SchedulerWorker},
-       {"0 3 * * *", SymmetryControl.Archive.Retention.Worker}
+       {"0 3 * * *", SymmetryControl.Archive.Retention.Worker},
+       {"* * * * *", SymmetryControl.Runs.ExpiryWorker}
      ]}
   ],
-  queues: [archive: 2, dreaming: 1, pr_review: 1]
+  queues: [archive: 2, dreaming: 1, pr_review: 1, runs: 1]
 
 config :symmetry_control, SymmetryControl.Repo, migration_lock: :pg_advisory_lock
 

@@ -29,6 +29,7 @@ defmodule SymmetryControl.Workrooms.Messages do
   alias SymmetryControl.Workrooms.RoomAccess
   alias SymmetryControl.Workrooms.StateVersion
   alias SymmetryControl.Workrooms.Threads
+  alias SymmetryControl.Workrooms.TurnReceipts
 
   @max_body_bytes 65_536
   @max_reconcile_attempts 2
@@ -320,10 +321,12 @@ defmodule SymmetryControl.Workrooms.Messages do
   def publish_reply(workroom_id, run_id, credential, attrs) do
     with {:ok, body} <- validate_body(Params.get(attrs, :body)),
          {:ok, turn_id} <- validate_turn_id(Params.get(attrs, :turn_id)) do
+      request_digest = TurnReceipts.publish_digest(workroom_id, attrs)
+
       result =
         Repo.transaction(fn ->
           # Canonical lock ordering: task -> room -> run -> request -> lease -> approval.
-          fence = Fence.lock_and_verify!(run_id, credential, attrs)
+          fence = Fence.lock_and_verify!(run_id, credential, attrs, window: :none)
           room = fence.room
           run = fence.run
           request = fence.request
@@ -332,164 +335,185 @@ defmodule SymmetryControl.Workrooms.Messages do
             Repo.rollback(:workroom_mismatch)
           end
 
-          if run.active_turn_id != turn_id do
-            Repo.rollback(:turn_not_active)
-          end
+          receipt_row = TurnReceipts.lock(run.id, turn_id)
 
-          # Authoritative freshness comes strictly from the locked runs.observed_room_seq column,
-          # never from caller-supplied observed_room_seq.
-          if run.observed_room_seq != room.room_seq do
-            Repo.rollback({:stale_room_seq, room.room_seq})
-          end
+          if receipt_row && is_map(receipt_row.publish_receipt) do
+            if not TurnReceipts.digest_matches?(receipt_row.publish_request_sha256, request_digest) do
+              Repo.rollback(:idempotency_conflict)
+            end
 
-          trimmed = String.trim(body)
-          mutation_evidence = evaluate_mutation_evidence(request.access_mode, attrs)
-          silence_intent = Params.get(attrs, :silence_intent) == true
-          observed_session = valid_observed_native_session(Params.get(attrs, :observed_native_session_id))
+            {:replay, TurnReceipts.publish_response(receipt_row.publish_receipt)}
+          else
+            Fence.verify_lease_window!(fence, :live)
 
-          cond do
-            trimmed == "NO_REPLY" and mutation_evidence.clean_proven and not mutation_evidence.mutated ->
-              Runs.update!(run.id,
-                active_turn_id: nil,
-                active_turn_steer_mode: nil,
-                last_turn_id: turn_id,
-                observed_native_session_id: observed_session,
-                state: "running"
-              )
+            if run.active_turn_id != turn_id do
+              Repo.rollback(:turn_not_active)
+            end
 
-              approval_events = Approvals.expire_for_run!(room, run.id)
-              final_seq = last_seq(approval_events, room.room_seq)
-              StateVersion.bump!(room.id)
+            # Authoritative freshness comes strictly from the locked runs.observed_room_seq column,
+            # never from caller-supplied observed_room_seq.
+            if run.observed_room_seq != room.room_seq do
+              Repo.rollback({:stale_room_seq, room.room_seq})
+            end
 
-              %{
-                silent: true,
-                event: nil,
-                seq: nil,
-                wakeups: [],
-                notice: nil,
-                approval_events: approval_events,
-                room_seq: final_seq,
-                agent_hops_remaining: room.agent_hops_remaining,
-                room_id: room.id,
-                run_id: run.id,
-                turn_id: turn_id
-              }
+            trimmed = String.trim(body)
+            mutation_evidence = evaluate_mutation_evidence(request.access_mode, attrs)
+            silence_intent = Params.get(attrs, :silence_intent) == true
+            observed_session = valid_observed_native_session(Params.get(attrs, :observed_native_session_id))
 
-            trimmed == "NO_REPLY" or (silence_intent and request.access_mode == "writer" and mutation_evidence.mutated) ->
-              {notice_kind, receipt_body, evidence_verified} =
-                if request.access_mode == "writer" do
-                  {
-                    "writer_no_reply_mutation_receipt",
-                    writer_mutation_receipt_body(request.target_agent_profile, mutation_evidence, trimmed),
-                    mutation_evidence.clean_proven or mutation_evidence.mutated
-                  }
-                else
-                  {
-                    "readonly_no_reply_unverified_evidence",
-                    "[System] #{request.target_agent_profile} completed readonly turn without verified clean provider evidence",
-                    false
-                  }
-                end
+            receipt =
+              cond do
+                trimmed == "NO_REPLY" and mutation_evidence.clean_proven and not mutation_evidence.mutated ->
+                  Runs.update!(run.id,
+                    active_turn_id: nil,
+                    active_turn_steer_mode: nil,
+                    last_turn_id: turn_id,
+                    observed_native_session_id: observed_session
+                  )
 
-              notice_payload =
-                maybe_put_failure_outcome(
+                  approval_events = Approvals.expire_for_run!(room, run.id)
+                  final_seq = last_seq(approval_events, room.room_seq)
+                  StateVersion.bump!(room.id)
+
                   %{
-                    "notice" => notice_kind,
-                    "agent_profile" => request.target_agent_profile,
-                    "mutated_files" => mutation_evidence.mutated_files,
-                    "head_changed" => mutation_evidence.head_changed,
-                    "mutating_tools" => mutation_evidence.mutating_tools,
-                    "evidence_verified" => evidence_verified,
-                    "body" => receipt_body
-                  },
-                  trimmed
-                )
+                    silent: true,
+                    event: nil,
+                    seq: nil,
+                    wakeups: [],
+                    notice: nil,
+                    approval_events: approval_events,
+                    room_seq: final_seq,
+                    agent_hops_remaining: room.agent_hops_remaining,
+                    room_id: room.id,
+                    run_id: run.id,
+                    turn_id: turn_id
+                  }
 
-              event =
-                EventLog.append!(room, %{
-                  kind: "system_notice",
-                  author_kind: "system",
-                  source_run_id: run.id,
-                  source_turn_id: turn_id,
-                  payload: notice_payload
-                })
+                trimmed == "NO_REPLY" or
+                    (silence_intent and request.access_mode == "writer" and mutation_evidence.mutated) ->
+                  {notice_kind, receipt_body, evidence_verified} =
+                    if request.access_mode == "writer" do
+                      {
+                        "writer_no_reply_mutation_receipt",
+                        writer_mutation_receipt_body(request.target_agent_profile, mutation_evidence, trimmed),
+                        mutation_evidence.clean_proven or mutation_evidence.mutated
+                      }
+                    else
+                      {
+                        "readonly_no_reply_unverified_evidence",
+                        "[System] #{request.target_agent_profile} completed readonly turn without verified clean provider evidence",
+                        false
+                      }
+                    end
 
-              Runs.update!(run.id,
-                active_turn_id: nil,
-                active_turn_steer_mode: nil,
-                last_turn_id: turn_id,
-                observed_native_session_id: observed_session,
-                state: "running"
-              )
+                  notice_payload =
+                    maybe_put_failure_outcome(
+                      %{
+                        "notice" => notice_kind,
+                        "agent_profile" => request.target_agent_profile,
+                        "mutated_files" => mutation_evidence.mutated_files,
+                        "head_changed" => mutation_evidence.head_changed,
+                        "mutating_tools" => mutation_evidence.mutating_tools,
+                        "evidence_verified" => evidence_verified,
+                        "body" => receipt_body
+                      },
+                      trimmed
+                    )
 
-              approval_events = Approvals.expire_for_run!(%{room | room_seq: event["seq"]}, run.id)
-              final_seq = last_seq(approval_events, event["seq"])
-              StateVersion.bump!(room.id)
+                  event =
+                    EventLog.append!(room, %{
+                      kind: "system_notice",
+                      author_kind: "system",
+                      source_run_id: run.id,
+                      source_turn_id: turn_id,
+                      payload: notice_payload
+                    })
 
-              %{
-                silent: false,
-                event: event,
-                seq: event["seq"],
-                wakeups: [],
-                notice: nil,
-                approval_events: approval_events,
-                room_seq: final_seq,
-                agent_hops_remaining: room.agent_hops_remaining,
-                room_id: room.id,
-                run_id: run.id,
-                turn_id: turn_id
-              }
+                  Runs.update!(run.id,
+                    active_turn_id: nil,
+                    active_turn_steer_mode: nil,
+                    last_turn_id: turn_id,
+                    observed_native_session_id: observed_session
+                  )
 
-            true ->
-              thread_id = Threads.validate_thread!(room, Params.get(attrs, :thread_id))
-              mentions = Mentions.extract(body)
+                  approval_events = Approvals.expire_for_run!(%{room | room_seq: event["seq"]}, run.id)
+                  final_seq = last_seq(approval_events, event["seq"])
+                  StateVersion.bump!(room.id)
 
-              event =
-                append_agent_message!(room, run, request, turn_id, body, mentions, thread_id, attrs)
+                  %{
+                    silent: false,
+                    event: event,
+                    seq: event["seq"],
+                    wakeups: [],
+                    notice: nil,
+                    approval_events: approval_events,
+                    room_seq: final_seq,
+                    agent_hops_remaining: room.agent_hops_remaining,
+                    room_id: room.id,
+                    run_id: run.id,
+                    turn_id: turn_id
+                  }
 
-              # Keep observed_room_seq at S - 1 (the pre-publication causal watermark)
-              # so invariant I3 (observed_room_seq == S - 1) holds on the durable row.
-              Runs.update!(run.id,
-                active_turn_id: nil,
-                active_turn_steer_mode: nil,
-                last_turn_id: turn_id,
-                observed_native_session_id: observed_session,
-                state: "running"
-              )
+                true ->
+                  thread_id = Threads.validate_thread!(room, Params.get(attrs, :thread_id))
+                  mentions = Mentions.extract(body)
 
-              {wakeups, notice, hops} = spend_hops!(room, run, request, event, mentions, attrs)
-              seq_after_notice = (notice && notice["seq"]) || event["seq"]
-              approval_events = Approvals.expire_for_run!(%{room | room_seq: seq_after_notice}, run.id)
-              final_seq = last_seq(approval_events, seq_after_notice)
-              StateVersion.bump!(room.id)
+                  event =
+                    append_agent_message!(room, run, request, turn_id, body, mentions, thread_id)
 
-              %{
-                silent: false,
-                event: event,
-                seq: event["seq"],
-                wakeups: wakeups,
-                notice: notice,
-                approval_events: approval_events,
-                room_seq: final_seq,
-                agent_hops_remaining: hops,
-                room_id: room.id,
-                run_id: run.id,
-                turn_id: turn_id
-              }
+                  # Keep observed_room_seq at S - 1 (the pre-publication causal watermark)
+                  # so invariant I3 (observed_room_seq == S - 1) holds on the durable row.
+                  Runs.update!(run.id,
+                    active_turn_id: nil,
+                    active_turn_steer_mode: nil,
+                    last_turn_id: turn_id,
+                    observed_native_session_id: observed_session
+                  )
+
+                  {wakeups, notice, hops} = spend_hops!(room, run, request, event, mentions, attrs)
+                  seq_after_notice = (notice && notice["seq"]) || event["seq"]
+                  approval_events = Approvals.expire_for_run!(%{room | room_seq: seq_after_notice}, run.id)
+                  final_seq = last_seq(approval_events, seq_after_notice)
+                  StateVersion.bump!(room.id)
+
+                  %{
+                    silent: false,
+                    event: event,
+                    seq: event["seq"],
+                    wakeups: wakeups,
+                    notice: notice,
+                    approval_events: approval_events,
+                    room_seq: final_seq,
+                    agent_hops_remaining: hops,
+                    room_id: room.id,
+                    run_id: run.id,
+                    turn_id: turn_id
+                  }
+              end
+
+            TurnReceipts.close_published!(receipt_row, run.id, turn_id, request_digest, receipt)
+            {:new, receipt}
           end
         end)
 
-      with {:ok, receipt} <- result do
-        terminal_events =
-          Enum.reject([receipt.event, receipt.notice] ++ Map.get(receipt, :approval_events, []), &is_nil/1)
+      case result do
+        {:ok, {:replay, receipt}} ->
+          {:ok, receipt}
 
-        turn_outcome = if receipt.silent, do: "no_reply", else: "completed"
+        {:ok, {:new, receipt}} ->
+          terminal_events =
+            Enum.reject([receipt.event, receipt.notice] ++ Map.get(receipt, :approval_events, []), &is_nil/1)
 
-        Notify.events(terminal_events)
-        Notify.turn_ended(receipt.room_id, receipt.run_id, receipt.turn_id, turn_outcome)
-        Notify.invalidate_previews(receipt.room_id, %{run_id: receipt.run_id, turn_id: receipt.turn_id})
-        Notify.room_state(receipt.room_id)
-        {:ok, Map.drop(receipt, [:room_id, :run_id, :turn_id, :approval_events])}
+          turn_outcome = if receipt.silent, do: "no_reply", else: "completed"
+
+          Notify.events(terminal_events)
+          Notify.turn_ended(receipt.room_id, receipt.run_id, receipt.turn_id, turn_outcome)
+          Notify.invalidate_previews(receipt.room_id, %{run_id: receipt.run_id, turn_id: receipt.turn_id})
+          Notify.room_state(receipt.room_id)
+          {:ok, Map.drop(receipt, [:room_id, :run_id, :turn_id, :approval_events])}
+
+        {:error, reason} ->
+          {:error, reason}
       end
     end
   end
@@ -498,151 +522,173 @@ defmodule SymmetryControl.Workrooms.Messages do
   def hold_stale_reply(workroom_id, run_id, credential, attrs) do
     with {:ok, body} <- validate_body(Params.get(attrs, :body)),
          {:ok, turn_id} <- validate_turn_id(Params.get(attrs, :turn_id)) do
+      request_digest = TurnReceipts.hold_digest(workroom_id, attrs)
+
       result =
         Repo.transaction(fn ->
           # Canonical lock ordering: task -> room -> run -> request -> lease -> approval.
-          fence = Fence.lock_and_verify!(run_id, credential, attrs)
+          fence = Fence.lock_and_verify!(run_id, credential, attrs, window: :none)
           room = fence.room
           run = fence.run
           request = fence.request
 
           if request.workroom_id != UUID.cast!(workroom_id), do: Repo.rollback(:workroom_mismatch)
-          if run.observed_room_seq >= room.room_seq, do: Repo.rollback(:reply_not_stale)
+          receipt_row = TurnReceipts.lock(run.id, turn_id)
 
-          existing = existing_held(run.id, turn_id)
-
-          if existing do
-            %{
-              replayed: true,
-              event: nil,
-              seq: existing.event_seq,
-              state: existing.state,
-              reconcile_request_id: nil,
-              approval_events: [],
-              room_id: room.id,
-              run_id: run.id,
-              turn_id: turn_id
-            }
-          else
-            # P1-04: First acceptance MUST be fenced to the live active turn so an arbitrary
-            # turn_id can never append a stale draft or clear a real active turn.
-            if run.active_turn_id != turn_id do
-              Repo.rollback(:turn_not_active)
+          if receipt_row && is_map(receipt_row.hold_receipt) do
+            if not TurnReceipts.digest_matches?(receipt_row.hold_request_sha256, request_digest) do
+              Repo.rollback(:idempotency_conflict)
             end
 
-            observed_session = valid_observed_native_session(Params.get(attrs, :observed_native_session_id))
+            {:replay, TurnReceipts.hold_response(receipt_row.hold_receipt)}
+          else
+            Fence.verify_lease_window!(fence, :live)
+            if run.observed_room_seq >= room.room_seq, do: Repo.rollback(:reply_not_stale)
 
-            event =
-              EventLog.append!(room, %{
-                kind: "held_draft",
-                author_kind: "agent",
-                author_agent_profile: request.target_agent_profile,
-                source_run_id: run.id,
-                source_turn_id: turn_id,
-                payload: %{
-                  "body" => body,
-                  "observed_room_seq" => run.observed_room_seq,
-                  "room_seq" => room.room_seq,
-                  "turn_id" => turn_id
-                }
-              })
+            existing = existing_held(run.id, turn_id)
 
-            root_id = request.root_request_id || request.id
-            attempt = reconcile_attempts(root_id)
-            missed_from = run.observed_room_seq + 1
-            missed_to = room.room_seq
-
-            missed_payload = %{
-              "from_seq" => missed_from,
-              "to_seq" => missed_to,
-              "held_event_seq" => event["seq"],
-              "diff_summary" => Params.get(attrs, :workspace_display)
-            }
-
-            {held_state, reconcile_request_id, attempt} =
-              if attempt < @max_reconcile_attempts do
-                attempt = attempt + 1
-
-                request_id =
-                  Admission.insert_request!(%{
-                    workroom_id: room.id,
-                    task_id: room.task_id,
-                    root_request_id: root_id,
-                    kind: "reconcile_draft",
-                    disposition: "wake",
-                    access_mode: "readonly",
-                    target_agent_profile: request.target_agent_profile,
-                    cause_event_seq: event["seq"],
-                    epoch_id: request.epoch_id,
-                    reconcile_attempt: attempt,
-                    seed_payload: missed_payload
-                  })
-
-                {"reconciling", request_id, attempt}
-              else
-                {"held_for_human", nil, attempt}
+            if existing do
+              {:legacy_replay,
+               %{
+                 replayed: true,
+                 event: nil,
+                 seq: existing.event_seq,
+                 state: existing.state,
+                 reconcile_request_id: nil
+               }}
+            else
+              # P1-04: First acceptance MUST be fenced to the live active turn so an arbitrary
+              # turn_id can never append a stale draft or clear a real active turn.
+              if run.active_turn_id != turn_id do
+                Repo.rollback(:turn_not_active)
               end
 
-            Repo.insert_all("held_drafts", [
-              %{
-                workroom_id: Ecto.UUID.dump!(room.id),
-                run_id: Ecto.UUID.dump!(run.id),
-                turn_id: turn_id,
-                source_room_seq: run.observed_room_seq,
-                event_seq: event["seq"],
-                root_request_id: UUID.dump(root_id),
-                reconcile_attempt: attempt,
-                state: held_state,
-                missed_events: missed_payload,
-                workspace_display: Params.get(attrs, :workspace_display)
+              observed_session = valid_observed_native_session(Params.get(attrs, :observed_native_session_id))
+
+              event =
+                EventLog.append!(room, %{
+                  kind: "held_draft",
+                  author_kind: "agent",
+                  author_agent_profile: request.target_agent_profile,
+                  source_run_id: run.id,
+                  source_turn_id: turn_id,
+                  payload: %{
+                    "body" => body,
+                    "observed_room_seq" => run.observed_room_seq,
+                    "room_seq" => room.room_seq,
+                    "turn_id" => turn_id
+                  }
+                })
+
+              root_id = request.root_request_id || request.id
+              attempt = reconcile_attempts(root_id)
+              missed_from = run.observed_room_seq + 1
+              missed_to = room.room_seq
+
+              missed_payload = %{
+                "from_seq" => missed_from,
+                "to_seq" => missed_to,
+                "held_event_seq" => event["seq"],
+                "diff_summary" => Params.get(attrs, :workspace_display)
               }
-            ])
 
-            Runs.update!(run.id,
-              observed_room_seq: run.observed_room_seq,
-              active_turn_id: nil,
-              active_turn_steer_mode: nil,
-              last_turn_id: turn_id,
-              observed_native_session_id: observed_session
-            )
+              {held_state, reconcile_request_id, attempt} =
+                if attempt < @max_reconcile_attempts do
+                  attempt = attempt + 1
 
-            # P1-08: Expire any pending approvals when the turn finalizes via held_draft.
-            approval_events = Approvals.expire_for_run!(%{room | room_seq: event["seq"]}, run.id)
-            StateVersion.bump!(room.id)
+                  request_id =
+                    Admission.insert_request!(%{
+                      workroom_id: room.id,
+                      task_id: room.task_id,
+                      root_request_id: root_id,
+                      kind: "reconcile_draft",
+                      disposition: "wake",
+                      access_mode: "readonly",
+                      target_agent_profile: request.target_agent_profile,
+                      cause_event_seq: event["seq"],
+                      epoch_id: request.epoch_id,
+                      reconcile_attempt: attempt,
+                      seed_payload: missed_payload
+                    })
 
-            %{
-              event: event,
-              seq: event["seq"],
-              state: held_state,
-              reconcile_request_id: reconcile_request_id,
-              attempt: attempt,
-              approval_events: approval_events,
-              room_id: room.id,
-              run_id: run.id,
-              turn_id: turn_id
-            }
+                  {"reconciling", request_id, attempt}
+                else
+                  {"held_for_human", nil, attempt}
+                end
+
+              Repo.insert_all("held_drafts", [
+                %{
+                  workroom_id: Ecto.UUID.dump!(room.id),
+                  run_id: Ecto.UUID.dump!(run.id),
+                  turn_id: turn_id,
+                  source_room_seq: run.observed_room_seq,
+                  event_seq: event["seq"],
+                  root_request_id: UUID.dump(root_id),
+                  reconcile_attempt: attempt,
+                  state: held_state,
+                  missed_events: missed_payload,
+                  workspace_display: Params.get(attrs, :workspace_display)
+                }
+              ])
+
+              Runs.update!(run.id,
+                observed_room_seq: run.observed_room_seq,
+                active_turn_id: nil,
+                active_turn_steer_mode: nil,
+                last_turn_id: turn_id,
+                observed_native_session_id: observed_session
+              )
+
+              # P1-08: Expire any pending approvals when the turn finalizes via held_draft.
+              approval_events = Approvals.expire_for_run!(%{room | room_seq: event["seq"]}, run.id)
+              StateVersion.bump!(room.id)
+
+              receipt = %{
+                event: event,
+                seq: event["seq"],
+                state: held_state,
+                reconcile_request_id: reconcile_request_id,
+                attempt: attempt,
+                approval_events: approval_events,
+                room_id: room.id,
+                run_id: run.id,
+                turn_id: turn_id
+              }
+
+              TurnReceipts.close_held!(receipt_row, run.id, turn_id, request_digest, receipt)
+              {:new, receipt}
+            end
           end
         end)
 
-      with {:ok, receipt} <- result do
-        terminal_events =
-          Enum.reject([receipt.event] ++ Map.get(receipt, :approval_events, []), &is_nil/1)
+      case result do
+        {:ok, {:replay, receipt}} ->
+          {:ok, receipt}
 
-        Notify.events(terminal_events)
-        Notify.invalidate_previews(receipt.room_id, %{run_id: receipt.run_id, turn_id: receipt.turn_id})
-        Notify.room_state(receipt.room_id)
-        {:ok, Map.drop(receipt, [:room_id, :run_id, :turn_id, :approval_events])}
+        {:ok, {:legacy_replay, receipt}} ->
+          {:ok, receipt}
+
+        {:ok, {:new, receipt}} ->
+          terminal_events =
+            Enum.reject([receipt.event] ++ Map.get(receipt, :approval_events, []), &is_nil/1)
+
+          Notify.events(terminal_events)
+          Notify.invalidate_previews(receipt.room_id, %{run_id: receipt.run_id, turn_id: receipt.turn_id})
+          Notify.room_state(receipt.room_id)
+          {:ok, Map.drop(receipt, [:room_id, :run_id, :turn_id, :approval_events])}
+
+        {:error, reason} ->
+          {:error, reason}
       end
     end
   end
 
-  defp append_agent_message!(room, run, request, turn_id, body, mentions, thread_id, attrs) do
+  defp append_agent_message!(room, run, request, turn_id, body, mentions, thread_id) do
     payload =
       %{
         "body" => body,
         "mentions" => mentions,
-        "mode" => request.access_mode,
-        "turn_ref" => Params.get(attrs, :turn_ref)
+        "mode" => request.access_mode
       }
 
     EventLog.append!(room, %{

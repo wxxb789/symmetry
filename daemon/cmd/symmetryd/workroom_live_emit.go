@@ -40,10 +40,8 @@ type liveEmit struct {
 // of blocking the child's stdout drain or failing a turn. Control's durable room
 // state remains the only business truth.
 type liveWorkroomEmitter struct {
-	resolve      func() (livePublish, error)
-	claimID      string
-	generation   int64
-	runtimeEpoch int64
+	resolve func() (livePublish, error)
+	claimID string
 
 	queue  chan liveEmit
 	quit   chan struct{}
@@ -62,7 +60,7 @@ type liveWorkroomEmitter struct {
 }
 
 // newLiveWorkroomEmitter wires the emitter to a joined workroom client.
-func newLiveWorkroomEmitter(client *workroom.Client, claimID string, generation, runtimeEpoch int64) *liveWorkroomEmitter {
+func newLiveWorkroomEmitter(client *workroom.Client, claimID string) *liveWorkroomEmitter {
 	if client == nil {
 		return nil
 	}
@@ -74,8 +72,7 @@ func newLiveWorkroomEmitter(client *workroom.Client, claimID string, generation,
 		return sender, nil
 	})
 	emitter.claimID = claimID
-	emitter.generation = generation
-	emitter.runtimeEpoch = runtimeEpoch
+
 	return emitter
 }
 
@@ -181,13 +178,12 @@ func (emitter *liveWorkroomEmitter) publish(event liveEmit) {
 	defer cancel()
 	seq := emitter.nextChunkSeq + 1
 	pushErr := target.RunChunk(ctx, gen.RunChunk{
-		ClaimId:      emitter.claimID,
-		Generation:   emitter.generation,
-		RuntimeEpoch: emitter.runtimeEpoch,
-		RunId:        event.runID,
-		TurnId:       event.turnID,
-		ChunkSeq:     seq,
-		Text:         event.text,
+		ClaimId: emitter.claimID,
+
+		RunId:    event.runID,
+		TurnId:   event.turnID,
+		ChunkSeq: seq,
+		Text:     event.text,
 	})
 	if pushErr == nil {
 		emitter.nextChunkSeq = seq

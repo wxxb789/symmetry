@@ -25,6 +25,7 @@ defmodule SymmetryControl.Workrooms.SnapshotRelayHandoffTest do
   @other_candidate String.duplicate("b", 40)
   @manifest_sha String.duplicate("c", 64)
   @other_manifest_sha String.duplicate("d", 64)
+  @source_local_id String.duplicate("a", 64)
   @t0 ~U[2026-12-25 00:00:00.000000Z]
   @ttl_seconds 120
 
@@ -34,7 +35,7 @@ defmodule SymmetryControl.Workrooms.SnapshotRelayHandoffTest do
     project = project()
     {inst_a, _token_a} = instance(alice)
     {inst_b, _token_b} = instance(bob)
-    wt_a = worktree(inst_a, %{local_worktree_id: "wt-relay-a"})
+    wt_a = worktree(inst_a, %{local_worktree_id: @source_local_id})
     wt_b = worktree(inst_b, %{local_worktree_id: "wt-relay-b"})
     wt_b_spare = worktree(inst_b, %{local_worktree_id: "wt-relay-b-spare"})
     task = task(project, alice, %{host_instance_id: inst_a.id, worktree_id: wt_a})
@@ -86,7 +87,7 @@ defmodule SymmetryControl.Workrooms.SnapshotRelayHandoffTest do
     assert {:ok, readback} = SnapshotRelay.get_transfer(staged["transfer_id"], instance_credential(ctx.inst_b))
     assert readback["state"] == "staged"
     assert readback["consented"] == false
-    assert readback["source_local_worktree_id"] == "wt-relay-a"
+    assert readback["source_local_worktree_id"] == @source_local_id
     assert readback["expires_at"] == DateTime.to_iso8601(DateTime.shift(@t0, second: @ttl_seconds))
 
     # Malformed candidates, manifests, and destinations never create a transfer row.
@@ -400,12 +401,8 @@ defmodule SymmetryControl.Workrooms.SnapshotRelayHandoffTest do
     diff_attrs = %{
       run_id: stale_run.run_id,
       worktree_id: ctx.wt_a,
-      local_worktree_id: "wt-relay-a",
-      launch_id: "launch-" <> stale_run.run_id,
-      receipt_id: "rcpt-" <> stale_run.run_id,
+      local_worktree_id: @source_local_id,
       claim_id: stale_run.claim_id,
-      generation: stale_run.generation,
-      runtime_epoch: stale_run.runtime_epoch,
       head: String.duplicate("e", 40),
       branch: "main",
       dirty: false,

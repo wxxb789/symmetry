@@ -57,7 +57,6 @@ import "./models/legacy/terminal-transition.tsp";
 import "./models/legacy/workroom-join.tsp";
 import "./models/legacy/workroom-live-frame.tsp";
 import "./models/legacy/worktree-ack.tsp";
-import "./models/legacy/worktree-claim.tsp";
 import "./models/legacy/worktree-heartbeat-ack.tsp";
 import "./models/legacy/worktree-heartbeat.tsp";
 import "./models/legacy/worktree-registration.tsp";
@@ -78,5 +77,5 @@ import "./http/mcp.tsp";
 import "./http/shell.tsp";
 
 @service(#{ title: "Symmetry v2 Protocol" })
-@TypeSpec.OpenAPI.info(#{ title: "Symmetry v2 Protocol", version: "2.1.0" })
+@TypeSpec.OpenAPI.info(#{ title: "Symmetry v2 Protocol", version: "2.2.0" })
 namespace Symmetry.Protocol;

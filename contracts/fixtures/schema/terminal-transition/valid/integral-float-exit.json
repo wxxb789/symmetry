@@ -1,0 +1,11 @@
+{
+  "schema_version": "symmetry.v2.terminal_transition",
+  "claim_id": "0193ad0a-1234-7abc-8def-0123456789ab",
+  "transition_id": "terminal:integral-float",
+  "state": "succeeded",
+  "outcome": {
+    "summary": "Integral float numeric encoding.",
+    "exit_code": 0.0,
+    "stopped_at": "2026-12-09T14:10:02Z"
+  }
+}
