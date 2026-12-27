@@ -31,6 +31,13 @@
         }
       ],
       "unevaluatedProperties": false
+    },
+    "reconcile": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/WorktreeHeartbeatAckReconcileValue"
+      },
+      "maxItems": 64
     }
   },
   "required": [
@@ -60,6 +67,57 @@
         "revision_id",
         "revision",
         "manifest_sha256"
+      ],
+      "additionalProperties": false
+    },
+    "WorktreeHeartbeatAckReconcileValue": {
+      "type": "object",
+      "properties": {
+        "local_worktree_id": {
+          "$ref": "sha256-hex.schema.json"
+        },
+        "reason": {
+          "anyOf": [
+            {
+              "type": "string",
+              "const": "control_occupied_daemon_unclaimed"
+            },
+            {
+              "type": "string",
+              "const": "daemon_claimed_control_unoccupied"
+            },
+            {
+              "type": "string",
+              "const": "owner_mismatch"
+            }
+          ]
+        },
+        "authoritative_owner_run_id": {
+          "anyOf": [
+            {
+              "$ref": "uuid.schema.json"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "unevaluatedProperties": false
+        },
+        "reported_owner_run_id": {
+          "anyOf": [
+            {
+              "$ref": "uuid.schema.json"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "unevaluatedProperties": false
+        }
+      },
+      "required": [
+        "local_worktree_id",
+        "reason"
       ],
       "additionalProperties": false
     }

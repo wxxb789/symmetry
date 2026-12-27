@@ -22486,6 +22486,13 @@
                 "type": "null"
               }
             ]
+          },
+          "reconcile": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/WorktreeHeartbeatAckReconcileValue"
+            },
+            "maxItems": 64
           }
         },
         "unevaluatedProperties": {
@@ -22511,6 +22518,49 @@
           },
           "manifest_sha256": {
             "$ref": "#/components/schemas/Sha256Hex"
+          }
+        },
+        "unevaluatedProperties": {
+          "not": {}
+        }
+      },
+      "WorktreeHeartbeatAckReconcileValue": {
+        "type": "object",
+        "required": [
+          "local_worktree_id",
+          "reason"
+        ],
+        "properties": {
+          "local_worktree_id": {
+            "$ref": "#/components/schemas/Sha256Hex"
+          },
+          "reason": {
+            "type": "string",
+            "enum": [
+              "control_occupied_daemon_unclaimed",
+              "daemon_claimed_control_unoccupied",
+              "owner_mismatch"
+            ]
+          },
+          "authoritative_owner_run_id": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Uuid"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "reported_owner_run_id": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Uuid"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "unevaluatedProperties": {

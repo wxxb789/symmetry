@@ -17,6 +17,7 @@ defmodule SymmetryControl.ForfeitInstance0048cTest do
   alias SymmetryControl.Execution.Forfeit
   alias SymmetryControl.Execution.ForfeitLedger
   alias SymmetryControl.Execution.ForfeitWorker
+  alias SymmetryControl.Predicates
   alias SymmetryControl.Repo
   alias SymmetryControl.Runs
   alias SymmetryControl.Workrooms.Admission
@@ -665,34 +666,20 @@ defmodule SymmetryControl.ForfeitInstance0048cTest do
            )
   end
 
-  test "a stored pause target remains blocked after forfeit because Forfeit is not physical stop proof",
+  test "Forfeit clears derived occupancy and pause barrier without fabricating physical stop proof",
        ctx do
     run = writer_run(ctx, %{task_id: ctx.task})
 
-    Repo.update_all(
-      from(t in "tasks", where: t.id == type(^ctx.task, :binary_id)),
-      set: [
-        pausing_until_stop_of_run_id: Ecto.UUID.dump!(run.run_id),
-        pausing_until_stop_of_launch_id: run.claim_id
-      ]
-    )
+    refute Predicates.pause_satisfied?(ctx.task)
+    assert Predicates.occupied?(ctx.instance.id, ctx.worktree)
 
     assert :ok = Accounts.revoke_instance(ctx.instance.id, ctx.alice.id)
 
-    stored =
-      Repo.one!(
-        from(t in "tasks",
-          where: t.id == type(^ctx.task, :binary_id),
-          select: %{
-            pausing_until_stop_of_run_id: t.pausing_until_stop_of_run_id,
-            pausing_until_stop_of_launch_id: t.pausing_until_stop_of_launch_id
-          }
-        )
-      )
-
-    task = %{stored | pausing_until_stop_of_run_id: Ecto.UUID.load!(stored.pausing_until_stop_of_run_id)}
-    assert task.pausing_until_stop_of_launch_id == run.claim_id
-    assert RunStops.pause_blocked?(task)
+    assert Predicates.pause_satisfied?(ctx.task)
+    refute Predicates.occupied?(ctx.instance.id, ctx.worktree)
+    assert Predicates.pausing_tasks() == []
+    assert Repo.exists?(from(s in "run_admin_stops", where: s.run_id == type(^run.run_id, :binary_id)))
+    refute RunStops.stopped?(run.run_id)
     refute Repo.exists?(from(s in "run_stops", where: s.run_id == type(^run.run_id, :binary_id)))
   end
 

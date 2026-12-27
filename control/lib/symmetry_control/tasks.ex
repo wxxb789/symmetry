@@ -32,8 +32,6 @@ defmodule SymmetryControl.Tasks do
     :check_policy_sha256,
     :gdd_base_branch,
     :active_bundle_revision_id,
-    :pausing_until_stop_of_run_id,
-    :pausing_until_stop_of_launch_id,
     :state,
     :number
   ]
@@ -240,7 +238,6 @@ defmodule SymmetryControl.Tasks do
     |> Map.update!(:worktree_id, &UUID.string/1)
     |> Map.update!(:host_instance_id, &UUID.string/1)
     |> Map.update!(:active_bundle_revision_id, &UUID.string/1)
-    |> Map.update!(:pausing_until_stop_of_run_id, &UUID.string/1)
   end
 
   defp require_uuid!(nil, field), do: raise(ArgumentError, "missing #{field}")

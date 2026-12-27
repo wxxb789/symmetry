@@ -14,13 +14,10 @@ defmodule SymmetryControl.Cutover.Inventory do
 
   alias SymmetryControl.CanonicalJson
   alias SymmetryControl.Params
+  alias SymmetryControl.Predicates
   alias SymmetryControl.Repo
   alias SymmetryControl.UUID
-  alias SymmetryControl.Worktrees.RunStops
 
-  require RunStops
-
-  @active_run_states ["claimed", "running", "stopping"]
   @terminal_handoff_states ["completed", "aborted", "superseded"]
   @relay_active_states ["reserved", "rolling_back"]
   @gdd_unsettled_states ["dispatch_admitted", "running", "potentially_issued", "unknown_needs_readback"]
@@ -89,10 +86,9 @@ defmodule SymmetryControl.Cutover.Inventory do
 
   defp active_run_instance_ids do
     Repo.all(
-      from(r in "runs",
-        where: r.state in ^@active_run_states,
+      from(l in "protocol_live_runs",
         distinct: true,
-        select: r.instance_id
+        select: l.instance_id
       )
     )
   end
@@ -171,23 +167,10 @@ defmodule SymmetryControl.Cutover.Inventory do
   end
 
   defp add_pausing_task_reasons(acc) do
-    rows =
-      Repo.all(
-        from(t in "tasks",
-          left_join: paused_run in "runs",
-          on: paused_run.id == t.pausing_until_stop_of_run_id,
-          where: RunStops.pause_blocked(t.pausing_until_stop_of_run_id, t.pausing_until_stop_of_launch_id),
-          select: %{
-            host_instance_id: t.host_instance_id,
-            run_instance_id: paused_run.instance_id
-          }
-        )
-      )
-
-    Enum.reduce(rows, acc, fn row, inner ->
+    Enum.reduce(Predicates.pausing_tasks(), acc, fn row, inner ->
       inner
-      |> add_reason(row.host_instance_id, "pausing_task")
-      |> add_reason(row.run_instance_id, "pausing_task")
+      |> add_reason(UUID.dump_or_nil(row.host_instance_id), "pausing_task")
+      |> add_reason(UUID.dump_or_nil(row.run_instance_id), "pausing_task")
     end)
   end
 
@@ -293,16 +276,15 @@ defmodule SymmetryControl.Cutover.Inventory do
 
   defp load_active_run_residuals do
     Repo.all(
-      from(r in "runs",
-        where: r.state in ^@active_run_states,
-        order_by: [asc: r.id],
+      from(l in "protocol_live_runs",
+        order_by: [asc: l.run_id],
         select: %{
-          id: r.id,
-          execution_request_id: r.execution_request_id,
-          instance_id: r.instance_id,
-          state: r.state,
-          generation: r.generation,
-          access_mode: r.access_mode
+          id: l.run_id,
+          execution_request_id: l.execution_request_id,
+          instance_id: l.instance_id,
+          state: l.state,
+          generation: l.generation,
+          access_mode: l.access_mode
         }
       )
     )
@@ -348,22 +330,11 @@ defmodule SymmetryControl.Cutover.Inventory do
   end
 
   defp load_pausing_task_residuals do
-    Repo.all(
-      from(t in "tasks",
-        where: RunStops.pause_blocked(t.pausing_until_stop_of_run_id, t.pausing_until_stop_of_launch_id),
-        order_by: [asc: t.id],
-        select: %{
-          id: t.id,
-          pausing_until_stop_of_run_id: t.pausing_until_stop_of_run_id,
-          host_instance_id: t.host_instance_id
-        }
-      )
-    )
-    |> Enum.map(fn row ->
+    Enum.map(Predicates.pausing_tasks(), fn row ->
       %{
-        "task_id" => UUID.string(row.id),
-        "pausing_until_stop_of_run_id" => UUID.string(row.pausing_until_stop_of_run_id),
-        "host_instance_id" => UUID.string(row.host_instance_id)
+        "task_id" => row.task_id,
+        "pausing_until_stop_of_run_id" => row.run_id,
+        "host_instance_id" => row.host_instance_id
       }
     end)
   end
@@ -474,6 +445,7 @@ defmodule SymmetryControl.Cutover.Inventory do
           registration_version: w.registration_version,
           lock_version: coalesce(c.lock_version, 0),
           stopped: fragment("EXISTS (SELECT 1 FROM run_stops s WHERE s.worktree_id = ?)", w.id),
+          occupied: fragment("EXISTS (SELECT 1 FROM protocol_occupied_worktrees o WHERE o.worktree_id = ?)", w.id),
           owner_run_id: c.owner_run_id,
           active_switch_id: c.active_switch_id,
           fenced_until_stop_of_run_id: c.fenced_until_stop_of_run_id
@@ -527,8 +499,11 @@ defmodule SymmetryControl.Cutover.Inventory do
           id: t.id,
           host_instance_id: t.host_instance_id,
           worktree_id: t.worktree_id,
-          pausing_until_stop_of_run_id: t.pausing_until_stop_of_run_id,
-          pausing_until_stop_of_launch_id: t.pausing_until_stop_of_launch_id,
+          pausing_run_id:
+            fragment(
+              "(SELECT u.run_id FROM protocol_unstopped_writer_runs u WHERE u.task_id = ? ORDER BY u.run_id LIMIT 1)",
+              t.id
+            ),
           state: t.state,
           mode_generation: t.mode_generation,
           lock_version: t.lock_version,
@@ -536,7 +511,7 @@ defmodule SymmetryControl.Cutover.Inventory do
         }
       )
     )
-    |> Enum.map(&revision_row(&1, [:id, :host_instance_id, :worktree_id, :pausing_until_stop_of_run_id]))
+    |> Enum.map(&revision_row(&1, [:id, :host_instance_id, :worktree_id, :pausing_run_id]))
   end
 
   defp relay_transfer_revision_states do

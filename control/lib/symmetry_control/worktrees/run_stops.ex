@@ -136,57 +136,6 @@ defmodule SymmetryControl.Worktrees.RunStops do
 
   def stopped?(_run_id, _claim_id), do: false
 
-  @doc """
-  A run-only target or a legacy launch target without a matching new claim_id fact
-  remains fail-closed until 0049c replaces stored pause targets with derived barriers.
-  """
-  def pause_blocked?(%{pausing_until_stop_of_run_id: nil}), do: false
-  def pause_blocked?(%{pausing_until_stop_of_launch_id: nil}), do: true
-
-  def pause_blocked?(task) do
-    run_id = task.pausing_until_stop_of_run_id
-    claim_id = task.pausing_until_stop_of_launch_id
-
-    not (stopped?(run_id, claim_id) or no_launch_stopped?(run_id, claim_id))
-  end
-
-  defp no_launch_stopped?(run_id, claim_id) do
-    with {:ok, run_uuid} <- UUID.cast(run_id),
-         {:ok, claim_uuid} <- UUID.cast(claim_id) do
-      Repo.exists?(
-        from(f in "run_no_launch_stops",
-          where:
-            f.run_id == type(^run_uuid, :binary_id) and
-              f.claim_id == type(^claim_uuid, :binary_id)
-        )
-      )
-    else
-      _other -> false
-    end
-  end
-
-  @doc "SQL equivalent of the pause guard using the stop proof's claim_id."
-  defmacro pause_blocked(run_id, claim_id) do
-    quote do
-      not is_nil(unquote(run_id)) and
-        not fragment(
-          "(EXISTS (SELECT 1 FROM run_stops s WHERE s.run_id = ? AND s.stop_proof->>'claim_id' = ?) OR EXISTS (SELECT 1 FROM run_no_launch_stops n WHERE n.run_id = ? AND n.claim_id::text = ?))",
-          unquote(run_id),
-          unquote(claim_id),
-          unquote(run_id),
-          unquote(claim_id)
-        )
-    end
-  end
-
-  def stopped_on_worktree?(run_id, worktree_id) do
-    Repo.exists?(
-      from(s in "run_stops",
-        where: s.run_id == type(^run_id, :binary_id) and s.worktree_id == type(^worktree_id, :binary_id)
-      )
-    )
-  end
-
   # --- Immutable NoLaunchStop facts (separate from WaitStopped run_stops) ---
 
   @spec no_launch_stop(term()) :: map() | nil

@@ -225,21 +225,28 @@ PR review has a separate poster-owned request and receipt state machine; no shar
 
 ## 4. Derived predicates and reconciliation
 
-Before `0049c` no shared SQL views implement these predicates. The names in the last column are
-planned view interfaces, not database objects or evidence. Current helper semantics are not the
-target predicate; notably the Cutover inventory's active states do not imply a live lease.
+Since `0049c`, every predicate ships as one Control reader (`SymmetryControl.Predicates`) over one
+PostgreSQL view created by `20261230000000_derived_pause_and_drain.exs`. `Cutover.Inventory`,
+`Gdd.resume_gdd/3`, `Driver.pause_take_over/3` and the deployment Step 3 SQL read the same views;
+the stored `tasks.pausing_until_stop_of_*` columns and target selection are removed.
 
-| Predicate | Current owning query / effective behavior | Planned definition and SQL view (`0049c`) |
-| --- | --- | --- |
-| `live` | `Execution.Fence.lease_live?/2` gates activity; `Workrooms.Query.active_runs/1` and `Cutover.Inventory` separately read active state `claimed/running/stopping`. No single shipped row predicate; expired Runs can remain active on projections. | One Control query: non-ended Run and lease live, `protocol_live_runs`. Expiry is not Stop. |
-| `occupied` | `Worktrees.WriterLock.writer_active?/2` reads current claim, separately from daemon `local_worktree_locks`. | One Control query: admitted writer without qualifying stop, indexed by claim, `protocol_occupied_worktrees`. |
-| `pause_satisfied` | `Worktrees.WriterLock.pause_target!/3` and `Worktrees.RunStops` use the Task's stored `(run, launch)` target. A historical unbound target with NULL launch stays blocked. | One Control query: no unstopped post-cutover admitted writer for the Task, `protocol_pause_satisfied_tasks`; account for pre-cutover history separately. |
-| `resume_allowed` | `Gdd.resume_gdd/3` checks pause barrier, active writer and unsettled effects (plus independent driver, mode and plan authorization). | One Control query: pause satisfied, no live writer, no unresolved intent, `protocol_resume_allowed_tasks`. |
-| `drained` | `Cutover.inventory/1` → `Cutover.Inventory.build/2` requires empty residual sets; operator additionally needs daemon journal attestation. | One Control query for no live Run, occupied worktree, or open switch/relay/intent, `protocol_drain_residuals`; combine with authoritative daemon local journal attestation before calling fleet drained. |
+| Predicate | Shipped definition and SQL view |
+| --- | --- |
+| `live` | Non-ended Run (`claimed`, `running`, `stopping`) with a live lease (`expires_at >= now()`), `protocol_live_runs`. Expiry is not Stop and retains writer occupancy. |
+| `occupied` | An admitted writer Run without a resolution fact (`run_stops`, `run_stops_legacy`, `run_no_launch_stops`, `run_admin_stops`, or `run_legacy_retirements`) on its admitted worktree, current claim worktree, or pre-cutover bound Task worktree, `protocol_occupied_worktrees`. |
+| `pause_satisfied` | No unresolved writer Run for the Task (effective Task from the execution request or workroom), `protocol_pause_satisfied_tasks`. |
+| `resume_allowed` | `pause_satisfied`, no live writer Run for the Task, no occupied Task worktree, and no unresolved GDD or PR effect (`dispatch_admitted`, `running`, `potentially_issued`, `unknown_needs_readback`), `protocol_resume_allowed_tasks`; driver, mode and binding authorization stay independent. |
+| `drained` | `protocol_drain_residuals` counts live Runs, distinct occupied worktrees, open claims, pausing Tasks, active switch handoffs, active relay transfers, unsettled GDD intents and unsettled PR reviews, and exposes `control_drained`; combining it with authoritative daemon local journal attestation remains required before calling a fleet drained. |
 
-Target heartbeat reconciliation compares reported local occupancy with these facts and requests
-journal replay on divergence. The report is never itself evidence that a tree stopped. No historical
-missing proof, `legacy_retired` marker, lease expiry or silence authorizes switch seeding.
+Heartbeat reconciliation compares each registered worktree's reported `(claim.state, owner_run_id)`
+with `protocol_occupied_worktrees`. Divergence records one `worktree_reconcile_requests` row per
+`(instance_id, worktree_id)` with reason `control_occupied_daemon_unclaimed`,
+`daemon_claimed_control_unoccupied` or `owner_mismatch` and returns an additive optional `reconcile`
+list in `WorktreeHeartbeatAck`; agreement resolves the request. The report never clears a claim,
+writes stop proof or clears occupancy; the daemon replays its journal on a reconcile request.
+`Forfeit`, `NoLaunchStop` and `legacy_retired` resolve derived occupancy/pause/drain but are never
+`WaitStopped` proof, release replay evidence or switch I4 seed. Lease expiry, historical missing
+proof and silence authorize no switch seeding.
 
 ## 5. Delivery and failure actions
 

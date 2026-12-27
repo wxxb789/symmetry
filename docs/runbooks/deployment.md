@@ -695,19 +695,15 @@ For **every** instance listed in `/tmp/cutover-inventory.json`:
 
    ```sql
    SELECT state, drain_id, drain_epoch, state_version FROM cutover_drain_state WHERE id = 1;
-   SELECT count(*) AS active_claims FROM worktree_claims
-     WHERE owner_run_id IS NOT NULL OR fenced_until_stop_of_run_id IS NOT NULL OR active_switch_id IS NOT NULL;
-   SELECT count(*) AS active_runs FROM runs WHERE state IN ('claimed', 'running', 'stopping');
-   SELECT count(*) AS active_switches FROM agent_switch_handoffs
-     WHERE state NOT IN ('completed', 'aborted', 'superseded');
-   SELECT count(*) AS pausing_tasks FROM tasks WHERE pausing_until_stop_of_run_id IS NOT NULL;
-   SELECT count(*) AS active_relay_transfers FROM worktree_relay_transfers
-     WHERE state IN ('reserved', 'rolling_back');
-   SELECT count(*) AS unsettled_gdd_intents FROM gdd_stage_intents
-     WHERE state IN ('dispatch_admitted', 'running', 'potentially_issued', 'unknown_needs_readback');
-   SELECT count(*) AS unsettled_pr_reviews FROM pr_review_requests
-     WHERE state IN ('dispatch_admitted', 'potentially_issued', 'unknown_needs_readback');
+   SELECT live_runs, occupied_worktrees, open_claims, pausing_tasks,
+          active_switch_handoffs, active_relay_transfers,
+          unsettled_gdd_intents, unsettled_pr_reviews, control_drained
+     FROM protocol_drain_residuals;
    ```
+
+   `protocol_drain_residuals` is the single `0049c` definition shared with `Cutover.Inventory`
+   and `SymmetryControl.Predicates`; `control_drained` is only the Control-side answer and
+   still requires the daemon journal attestation below.
 
 2. Evaluate the fail-closed fleet cutover gate across all collected attestations:
 

@@ -554,9 +554,7 @@ defmodule SymmetryControl.Gdd.TakeoverTest do
 
     assert pause_rcpt.pausing == false
 
-    assert Repo.one!(
-             from(t in "tasks", where: t.id == type(^ctx.task, :binary_id), select: t.pausing_until_stop_of_run_id)
-           ) == nil
+    assert SymmetryControl.Predicates.pause_satisfied?(ctx.task)
 
     # Resume MUST still block while the writer run row is active/stopping.
     assert {:error, :unproven_stop} =
@@ -611,9 +609,10 @@ defmodule SymmetryControl.Gdd.TakeoverTest do
 
     assert pause_rcpt.pausing == true
 
-    assert Repo.one!(
-             from(t in "tasks", where: t.id == type(^ctx.task, :binary_id), select: t.pausing_until_stop_of_run_id)
-           ) == Ecto.UUID.dump!(writer.run_id)
+    refute SymmetryControl.Predicates.pause_satisfied?(ctx.task)
+    assert [%{task_id: task_id, run_id: run_id}] = SymmetryControl.Predicates.pausing_tasks()
+    assert task_id == ctx.task
+    assert run_id == writer.run_id
 
     # Terminal settlement alone MUST NOT clear the unproven physical stop barrier.
     assert {:ok, {:accepted, _}} =
@@ -688,9 +687,7 @@ defmodule SymmetryControl.Gdd.TakeoverTest do
 
     refute pause_rcpt.pausing
 
-    assert Repo.one!(
-             from(t in "tasks", where: t.id == type(^ctx.task, :binary_id), select: t.pausing_until_stop_of_run_id)
-           ) == nil
+    assert SymmetryControl.Predicates.pause_satisfied?(ctx.task)
 
     assert {:ok, _} =
              Switches.complete(
@@ -814,12 +811,10 @@ defmodule SymmetryControl.Gdd.TakeoverTest do
                expected_mode_generation: 1
              })
 
-    assert Repo.one!(
-             from(t in "tasks",
-               where: t.id == type(^ctx.task, :binary_id),
-               select: {t.pausing_until_stop_of_run_id, t.pausing_until_stop_of_launch_id}
-             )
-           ) == {Ecto.UUID.dump!(successor.run_id), successor.claim_id}
+    refute SymmetryControl.Predicates.pause_satisfied?(ctx.task)
+    assert [%{task_id: task_id, run_id: run_id}] = SymmetryControl.Predicates.pausing_tasks()
+    assert task_id == ctx.task
+    assert run_id == successor.run_id
 
     successor_claim = WriterLock.fetch(ctx.instance.id, ctx.worktree_id)
     assert {:error, :run_not_active} = Admission.admit_next(ctx.room, credential, admit_attrs)
