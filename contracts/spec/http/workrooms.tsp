@@ -70,7 +70,7 @@ op summarizeThread(
 @post
 @extension("x-producer", "daemon")
 @extension("x-transition", "admit-run")
-@extension("x-idempotency-key", "no-durable-key")
+@extension("x-idempotency-key", "claim_id")
 @extension("x-credential", "instance_token_privileged")
 @extension("x-idempotency", "natural_key")
 @extension("x-body-cap-bytes", 1048576)

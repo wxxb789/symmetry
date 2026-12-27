@@ -144,17 +144,13 @@ model FleetJoinReply {
 
 @jsonSchema
 model WorkroomAdmitRequest {
+  claim_id: Uuid;
   @maxLength(128)
   request_id?: string;
   @minLength(1)
   @maxLength(128)
   target_agent_profile?: string;
-  @minLength(1)
-  @maxLength(256)
-  launch_id?: string;
-  @minLength(1)
-  @maxLength(256)
-  receipt_id?: string;
+  local_worktree_id?: Sha256Hex;
 }
 
 @jsonSchema
@@ -419,18 +415,7 @@ model DiffProjectionRequest {
   ...RunFenceFields;
   run_id: Uuid;
   worktree_id?: Uuid;
-  @minLength(1)
-  @maxLength(256)
-  local_worktree_id: string;
-  @minLength(1)
-  @maxLength(256)
-  physical_worktree_id?: string;
-  @minLength(1)
-  @maxLength(256)
-  launch_id: string;
-  @minLength(1)
-  @maxLength(256)
-  receipt_id: string;
+  local_worktree_id: Sha256Hex;
   head?: LooseGitOid;
   @maxLength(256)
   branch?: string;

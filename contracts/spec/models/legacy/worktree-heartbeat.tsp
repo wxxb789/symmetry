@@ -6,9 +6,6 @@ namespace Symmetry.Protocol;
 model WorktreeHeartbeatWorktreeStateClaimValue {
   state: "unclaimed" | "writer";
   owner_run_id?: (Uuid | null);
-  @minLength(0)
-  @maxLength(256)
-  owner_session_id?: (string | null);
 }
 
 model WorktreeHeartbeatReadOnly {

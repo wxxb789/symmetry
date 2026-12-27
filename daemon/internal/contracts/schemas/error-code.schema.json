@@ -11,6 +11,7 @@
     "approval_not_found",
     "batch_id_conflict",
     "binding_exists",
+    "binding_mismatch",
     "binding_required",
     "command_not_found",
     "conflicting_disposition",

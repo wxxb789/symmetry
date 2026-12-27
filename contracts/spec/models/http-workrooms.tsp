@@ -73,17 +73,12 @@ model WorkroomAdmitReceipt {
   claim_id: Uuid;
   worktree_id?: (Uuid | null);
   local_worktree_id?: (string | null);
-  owner_session_id?: (string | null);
   target_agent_profile: string;
   access_mode: string;
-  generation: int64;
-  runtime_epoch: int64;
   @minValue(0)
   @maxValue(9007199254740991)
   epoch_id: int64;
   stage?: (string | null);
-  launch_id?: (string | null);
-  receipt_id?: (string | null);
   redaction_version: int64;
   seed_room_seq: int64;
   observed_room_seq: int64;

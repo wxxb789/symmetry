@@ -2,8 +2,8 @@
   "admit-run": {
     "surface": "daemon",
     "operation": "Workrooms_admitNextRun",
-    "key": "no-durable-key",
-    "replay": "consumes-request"
+    "key": "claim_id",
+    "replay": "stored-admission"
   },
   "refuse-unbound-writer": {
     "surface": "control",
@@ -71,12 +71,6 @@
     "key": "instance_id,revoke_epoch",
     "replay": "ledger-receipt"
   },
-  "replayable-admit": {
-    "surface": "planned",
-    "operation": "—",
-    "key": "claim_id",
-    "replay": "unverified"
-  },
   "enqueue-or-steer": {
     "surface": "control",
     "operation": "—",
@@ -138,16 +132,22 @@
     "replay": "stable-id"
   },
   "claim-worktree": {
-    "surface": "daemon",
-    "operation": "Instances_claimWorktree",
-    "key": "no-durable-key",
-    "replay": "current-owner-only"
+    "surface": "retired",
+    "operation": "—",
+    "key": "—",
+    "replay": "—"
   },
   "release-worktree": {
     "surface": "daemon",
     "operation": "Instances_releaseWorktree",
-    "key": "run_id,launch_id",
+    "key": "run_id,claim_id",
     "replay": "canonical-stop"
+  },
+  "no-launch-stop": {
+    "surface": "daemon",
+    "operation": "Instances_noLaunchStop",
+    "key": "run_id,claim_id",
+    "replay": "canonical-body"
   },
   "record-switch-stop": {
     "surface": "daemon",
@@ -164,7 +164,7 @@
   "local-release-ack": {
     "surface": "local",
     "operation": "—",
-    "key": "worktree_id,owner_run_id,launch_id,receipt_id",
+    "key": "worktree_id,owner_run_id,claim_id",
     "replay": "matching-ack"
   },
   "bind-fixture": {
@@ -184,24 +184,6 @@
     "operation": "—",
     "key": "task_id,expected_driver_revision",
     "replay": "matching-binding"
-  },
-  "reserve-before-admit": {
-    "surface": "planned",
-    "operation": "—",
-    "key": "worktree_id,claim_id",
-    "replay": "unverified"
-  },
-  "wait-stopped-cutover": {
-    "surface": "planned",
-    "operation": "—",
-    "key": "run_id",
-    "replay": "unverified"
-  },
-  "no-launch-stop": {
-    "surface": "planned",
-    "operation": "—",
-    "key": "run_id",
-    "replay": "unverified"
   },
   "reconcile-historical-stops": {
     "surface": "control",
