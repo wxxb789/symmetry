@@ -78,7 +78,7 @@ a prerequisite for starting, never permission to merge a partial or broken state
 | 0034 | Executable collaboration coverage (`0034a` → `0034b` → `0034c` → `0034d` → `0034e`) | Completed in #473/#476/#477/#478/#479; no new formal models |
 | 0035 | Legacy-Fleet Compatibility Bridge (`0035a` → `0035b`) | [0035a](0035a-legacy-fleet-control-drain-and-inventory.md) shipped in #446; [0035b](0035b-legacy-fleet-attestation-cutover-gate-and-rehearsal.md) shipped in #447; neither requires landing #444 |
 | 0036–0043 | Formal-gate and release-seam migration (M1–M8, prerequisites below) | M1–M7 completed; M8 provisional |
-| 0046–0049 | [Control–daemon execution lifecycle](#execution-lifecycle-queue) | `0046`, `0047a`, `0047b`, `0047c`, `0048a`, `0048b`, `0048c`, `0049a`, `0049b`, and `0040` completed; `0049c` provisional |
+| 0046–0049 | [Control–daemon execution lifecycle](#execution-lifecycle-queue) | `0046`, `0047a`, `0047b`, `0047c`, `0048a`, `0048b`, `0048c`, `0049a`, `0049b`, and `0040` completed; `0049c` in progress |
 
 ## Active Goals
 
@@ -129,7 +129,7 @@ full cycle; revalidate provisional slices before dispatch. This queue does not s
 | [0048c](0048c-forfeit-lost-instance.md) | Authorized Forfeit of a revoked or lost instance without fake stop proof | `0048b` | Completed in [#491](https://github.com/wxxb789/symmetry/pull/491) |
 | [0049a](0049a-replay-turn-start-and-publish.md) | Journaled Start/Publish/Hold with immutable replay | `0048c`, `0041` | Completed in [#492](https://github.com/wxxb789/symmetry/pull/492) |
 | [0049b](0049b-writer-occupancy-and-admission.md) + [0040](0040-one-wire-stop-proof.md) | Reserve before replayable Admit; slim fence, WaitStopped proof and separate NoLaunchStop in one wire bump | `0049a`, `0044`, and cutover authorization | Completed in [#493](https://github.com/wxxb789/symmetry/pull/493) |
-| [0049c](0049c-derived-pause-and-drain.md) | Fact-derived pause/drain, history retirement and heartbeat reconciliation | `0049b` + `0040`, `0044` | `provisional` |
+| [0049c](0049c-derived-pause-and-drain.md) | Fact-derived pause/drain, history retirement and heartbeat reconciliation | `0049b` + `0040`, `0044` | `in progress` |
 | `0042` replacement (not yet numbered) | Two Runs, one worktree, Reserve before Admit, End/Expire/Forfeit, fallible evidence; prove eventual end and free under fair delivery/reaper/forfeit | `0049c` and revalidation against the shipped protocol tables | `provisional` |
 
 ### Superseded (`0033`, `0033c`, `0034`)
