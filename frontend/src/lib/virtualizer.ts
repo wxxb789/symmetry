@@ -283,7 +283,12 @@ export function createVirtualList(options: VirtualListOptions): VirtualList {
     },
     scrollToEnd: () => {
       releaseHold();
-      instance.scrollToEnd();
+      instance.scrollToEnd({
+        onSettled: (reached) => {
+          // Sizer commits can change isAtEnd without changing the reported item range.
+          if (reached && instance.scrollElement !== null) publish(instance);
+        },
+      });
     },
     scrollToKey: (key, delta) => {
       pendingTarget = { key, delta };

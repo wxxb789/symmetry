@@ -5,7 +5,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from
 import { commands } from "vitest/browser";
 import "../styles/app.css";
 import { RowBody } from "../workroom/rows.tsx";
-import { requestHighlight } from "./highlighter.ts";
+import { requestHighlight, type HighlightResult } from "./highlighter.ts";
 import { HOSTILE_EVENT, HOSTILE_MARKDOWN, HOSTILE_PROTOTYPE_FRAME, HOSTILE_SNIPPET, HOSTILE_WIRE_FRAME } from "./hostile-fixture.ts";
 import { portalPath } from "./portal-path.ts";
 import { exportSanitizedHtml, Markdown, safeHref } from "./safe-markdown.tsx";
@@ -23,7 +23,7 @@ declare module "vitest/browser" {
   interface BrowserCommands {
     /** Starts recording every request and WebSocket the page attempts (Playwright, all origins). */
     startRequestLog: () => Promise<void>;
-    takeRequestLog: () => Promise<string[]>;
+    readRequestLog: (until?: string) => Promise<string[]>;
   }
 }
 
@@ -63,9 +63,9 @@ function trapMethod(proto: object, name: string): void {
 
 beforeAll(async () => {
   // Warm the highlighter Worker (module and grammars) so the request log below sees only content-driven traffic.
-  const { promise, resolve } = Promise.withResolvers<undefined>();
-  requestHighlight("warmup", "ts", "const warm = 1;", () => resolve(undefined));
-  await promise;
+  const { promise, resolve } = Promise.withResolvers<HighlightResult>();
+  const { cached } = requestHighlight("warmup", "ts", "const warm = 1;", resolve);
+  expect(cached === undefined ? await promise : cached).not.toBeNull();
   trapSetter(Element.prototype, "innerHTML");
   trapSetter(Element.prototype, "outerHTML");
   trapSetter(ShadowRoot.prototype, "innerHTML");
@@ -135,10 +135,17 @@ function expectInertTree(root: HTMLElement): void {
 
 describe("hostile content renders inert", () => {
   it("positive control: the request log records a same-origin beacon and the sink trap records a write", async () => {
-    navigator.sendBeacon("/portal/beacon-probe", "x");
+    const background = new URL("/portal/request-log-background", window.location.href);
+    const beacon = new URL("/portal/beacon-probe", window.location.href);
+    await fetch(background);
+    expect(navigator.sendBeacon(beacon.href, "x")).toBe(true);
     document.createElement("div").innerHTML = "<b>probe</b>";
-    await settle();
-    expect(await commands.takeRequestLog()).toEqual([expect.stringContaining("/portal/beacon-probe")]);
+    // The controls must be observed even when Vite is still serving other resources.
+    const beaconEntry = `ping ${beacon.href}`;
+    expect(await commands.readRequestLog(beaconEntry)).toEqual(expect.arrayContaining([
+      `fetch ${background.href}`,
+      beaconEntry,
+    ]));
     expect(sinkWrites).toEqual([{ target: "HTMLDivElement", value: "<b>probe</b>" }]);
   });
 
@@ -164,7 +171,7 @@ describe("hostile content renders inert", () => {
     await settle();
     expect(window.__pwned).toBeUndefined();
     expect(sinkWrites).toEqual([]);
-    expect(await commands.takeRequestLog()).toEqual([]);
+    expect(await commands.readRequestLog()).toEqual([]);
   });
 
   it("attribution comes from structured fields, never from message text", async () => {
@@ -173,7 +180,7 @@ describe("hostile content renders inert", () => {
     expect(article?.getAttribute("aria-label")).toBe("Agent · Codex");
     expect(article?.querySelector(".text-label-sm")?.textContent).toBe("Agent · Codex");
     expect(window.__pwned).toBeUndefined();
-    expect(await commands.takeRequestLog()).toEqual([]);
+    expect(await commands.readRequestLog()).toEqual([]);
   });
 
   it("a decoded wire frame with __proto__ / constructor keys reaches the row inert", async () => {
@@ -194,7 +201,7 @@ describe("hostile content renders inert", () => {
     expect(root.querySelector("article")?.getAttribute("aria-label")).toBe("Agent · Codex");
     expect(root.textContent).toContain("Prototype body <img src=x onerror=window.__pwned=1>");
     expect(window.__pwned).toBeUndefined();
-    expect(await commands.takeRequestLog()).toEqual([]);
+    expect(await commands.readRequestLog()).toEqual([]);
   });
 
   it("allowlists link schemes and normalized portal paths, and sanitizes copy/export HTML once with DOMPurify", async () => {
@@ -215,6 +222,6 @@ describe("hostile content renders inert", () => {
     const exported = new DOMParser().parseFromString(html, "text/html").body;
     expectInertTree(exported);
     expect([...exported.querySelectorAll("a[href]")].map((a) => a.getAttribute("href"))).toEqual(["https://example.com/docs", "/portal/workrooms/42", "mailto:ops@example.com"]);
-    expect(await commands.takeRequestLog()).toEqual([]);
+    expect(await commands.readRequestLog()).toEqual([]);
   });
 });
