@@ -339,7 +339,7 @@ defmodule SymmetryControl.Worktrees.WriterLock do
 
           {receipt, changed_room_ids}
         end
-        |> run_transaction(credential)
+        |> run_transaction()
       :error ->
         {:error, :unproven_stop}
     end
@@ -391,7 +391,7 @@ defmodule SymmetryControl.Worktrees.WriterLock do
             Fence.verify_instance_active!(credential)
 
             if run.access_mode != "writer" do
-              Repo.rollback(:host_instance_mismatch)
+              Repo.rollback(:run_not_writer)
             end
 
             if run.claim_id != claim_id do
@@ -443,7 +443,7 @@ defmodule SymmetryControl.Worktrees.WriterLock do
                 {%{released: true, replayed: false, run_id: run.id, lock_version: lock_version}, rooms}
             end
           end
-          |> run_transaction(credential)
+          |> run_transaction()
       end
     else
       _other -> {:error, :stop_proof_mismatch}
@@ -473,13 +473,24 @@ defmodule SymmetryControl.Worktrees.WriterLock do
     end
   end
 
-  defp never_started?(run) do
+  @doc """
+  Reports whether Control has verified that this admitted writer attempt never
+  launched its OS process tree. A deterministic prelaunch End proves the daemon
+  settled before launch; an expired Run with no turn evidence proves no Start
+  or turn was ever recorded before Control ended it. Claimed or failed Runs
+  without one of these terminal facts are unproven (GDD writers do not use
+  StartTurn, so absence of turn rows alone is insufficient).
+  """
+  def never_started?(run) do
     prelaunch_id =
       "prelaunch-" <>
         binary_part(:sha256 |> :crypto.hash(run.id) |> Base.encode16(case: :lower), 0, 32)
 
     prelaunch_terminal? =
       run.state == "failed" and run.terminal_transition_id == prelaunch_id and is_nil(run.last_turn_id)
+
+    expired_terminal? =
+      run.state == "failed" and run.terminal_transition_id == "expire-" <> run.id
 
     no_turn_receipt? =
       not Repo.exists?(
@@ -490,10 +501,10 @@ defmodule SymmetryControl.Worktrees.WriterLock do
       no_turn_receipt? and is_nil(run.active_turn_id) and is_nil(run.last_turn_id) and
         is_nil(run.start_turn_receipt)
 
-    prelaunch_terminal? or (no_turn_evidence? and run.state in ["claimed", "failed"])
+    prelaunch_terminal? or (expired_terminal? and no_turn_evidence?)
   end
 
-  defp run_transaction(fun, _credential) do
+  defp run_transaction(fun) do
     fun
     |> Repo.transaction()
     |> case do

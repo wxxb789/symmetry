@@ -144,7 +144,25 @@ defmodule SymmetryControl.Worktrees.RunStops do
   def pause_blocked?(%{pausing_until_stop_of_launch_id: nil}), do: true
 
   def pause_blocked?(task) do
-    not stopped?(task.pausing_until_stop_of_run_id, task.pausing_until_stop_of_launch_id)
+    run_id = task.pausing_until_stop_of_run_id
+    claim_id = task.pausing_until_stop_of_launch_id
+
+    not (stopped?(run_id, claim_id) or no_launch_stopped?(run_id, claim_id))
+  end
+
+  defp no_launch_stopped?(run_id, claim_id) do
+    with {:ok, run_uuid} <- UUID.cast(run_id),
+         {:ok, claim_uuid} <- UUID.cast(claim_id) do
+      Repo.exists?(
+        from(f in "run_no_launch_stops",
+          where:
+            f.run_id == type(^run_uuid, :binary_id) and
+              f.claim_id == type(^claim_uuid, :binary_id)
+        )
+      )
+    else
+      _other -> false
+    end
   end
 
   @doc "SQL equivalent of the pause guard using the stop proof's claim_id."
@@ -152,7 +170,9 @@ defmodule SymmetryControl.Worktrees.RunStops do
     quote do
       not is_nil(unquote(run_id)) and
         not fragment(
-          "EXISTS (SELECT 1 FROM run_stops s WHERE s.run_id = ? AND s.stop_proof->>'claim_id' = ?)",
+          "(EXISTS (SELECT 1 FROM run_stops s WHERE s.run_id = ? AND s.stop_proof->>'claim_id' = ?) OR EXISTS (SELECT 1 FROM run_no_launch_stops n WHERE n.run_id = ? AND n.claim_id::text = ?))",
+          unquote(run_id),
+          unquote(claim_id),
           unquote(run_id),
           unquote(claim_id)
         )

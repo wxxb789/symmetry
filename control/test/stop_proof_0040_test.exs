@@ -8,8 +8,11 @@ defmodule SymmetryControl.StopProof0040Test do
   alias SymmetryControl.Contracts
   alias SymmetryControl.Repo
   alias SymmetryControl.Runs
+  alias SymmetryControl.Tasks
   alias SymmetryControl.UUID
   alias SymmetryControl.Worktrees.RunStops
+
+  require RunStops
 
   defp assert_error(response, status, error) do
     assert {response.status, json_body(response)["error"]} == {status, error}
@@ -342,7 +345,17 @@ defmodule SymmetryControl.StopProof0040Test do
     ctx = bound_world!()
     ar = admitted_run!(ctx)
     claim_before = claim_row(ctx.alice_instance_id, ctx.worktree_id)
+
+    claimed_refused = no_launch!(ctx, ar.run_id, ar.claim_id)
+    assert_error(claimed_refused, 422, "unproven_stop")
+    assert claim_row(ctx.alice_instance_id, ctx.worktree_id) == claim_before
+    assert no_launch_rows(ar.run_id) == []
+    assert stop_rows(ar.run_id) == []
+
+    ended = end_terminal!(ar.run, prelaunch_transition_id(ar.run_id))
+    assert ended.status == 200, ended.resp_body
     run_before = run_row(ar.run_id)
+    assert run_before.terminal_transition_id == prelaunch_transition_id(ar.run_id)
 
     response = no_launch!(ctx, ar.run_id, ar.claim_id)
     assert response.status == 200, response.resp_body
@@ -369,7 +382,7 @@ defmodule SymmetryControl.StopProof0040Test do
     assert cleared.fenced_until_stop_of_run_id == nil
     assert cleared.lock_version == ack["lock_version"]
     assert run_row(ar.run_id) == run_before
-    assert terminal_row(ar.run_id).terminal_transition_id == nil
+    assert terminal_row(ar.run_id).terminal_transition_id == prelaunch_transition_id(ar.run_id)
 
     replay = no_launch!(ctx, ar.run_id, ar.claim_id)
     assert replay.status == 200
@@ -387,7 +400,7 @@ defmodule SymmetryControl.StopProof0040Test do
         "client_command_id" => "switch-after-no-launch"
       })
 
-    assert_error(switch_attempt, 403, "worktree_claim_not_owned")
+    assert_error(switch_attempt, 409, "run_not_active")
     assert handoff_count() == before_handoffs
     assert stop_rows(ar.run_id) == []
 
@@ -462,6 +475,37 @@ defmodule SymmetryControl.StopProof0040Test do
     assert_error(cannot_replace, 422, "unproven_stop")
     assert no_launch_rows(wait_ar.run_id) == []
     assert length(stop_rows(wait_ar.run_id)) == 1
+  end
+
+  test "NoLaunchStop satisfies the stored pause target while legacy or run-only targets stay fail-closed" do
+    ctx = bound_world!()
+    ar = admitted_run!(ctx)
+
+    Repo.update_all(
+      from(t in "tasks", where: t.id == type(^ar.task_id, :binary_id)),
+      set: [pausing_until_stop_of_run_id: UUID.dump!(ar.run_id), pausing_until_stop_of_launch_id: ar.claim_id]
+    )
+
+    task = Tasks.lock!(ar.task_id)
+    assert RunStops.pause_blocked?(task)
+    assert RunStops.pause_blocked?(%{task | pausing_until_stop_of_launch_id: nil})
+    refute RunStops.pause_blocked?(%{task | pausing_until_stop_of_run_id: nil})
+
+    ended = end_terminal!(ar.run, prelaunch_transition_id(ar.run_id))
+    assert ended.status == 200, ended.resp_body
+
+    assert RunStops.pause_blocked?(task)
+    stopped = no_launch!(ctx, ar.run_id, ar.claim_id)
+    assert stopped.status == 200, stopped.resp_body
+    refute RunStops.pause_blocked?(Tasks.lock!(ar.task_id))
+    assert RunStops.pause_blocked?(%{task | pausing_until_stop_of_launch_id: "legacy-launch-without-claim"})
+    refute Repo.exists?(
+             from(t in "tasks",
+               where:
+                 t.id == type(^ar.task_id, :binary_id) and
+                   RunStops.pause_blocked(t.pausing_until_stop_of_run_id, t.pausing_until_stop_of_launch_id)
+             )
+           )
   end
 
   test "NoLaunchStop accepts a prelaunch End after StartTurn but refuses a started Run with a prelaunch-looking End" do
@@ -559,6 +603,48 @@ defmodule SymmetryControl.StopProof0040Test do
     assert json_body(replay) == ack
     assert terminal_row(ar.run_id) == expired_terminal
     assert no_launch_rows(ar.run_id) == [fact]
+  end
+
+  test "exact Admit replay after Expire returns the Run identity without a token so NoLaunchStop can clear occupancy" do
+    ctx = bound_world!()
+    ar = admitted_run!(ctx)
+    claim_before = claim_row(ctx.alice_instance_id, ctx.worktree_id)
+    lease_before = lease_row(ar.run_id)
+
+    Repo.update_all(
+      from(l in "leases", where: l.run_id == type(^ar.run_id, :binary_id)),
+      set: [expires_at: DateTime.shift(DateTime.utc_now(), second: -3600)]
+    )
+
+    assert {:ok, :expired} = Runs.expire_run(ar.run_id)
+    expired_terminal = terminal_row(ar.run_id)
+    assert expired_terminal.terminal_transition_id == "expire-" <> ar.run_id
+    assert claim_row(ctx.alice_instance_id, ctx.worktree_id).owner_run_id == ar.run_id
+
+    replay =
+      admit_as(ctx.alice_instance_token, ctx.room_id, %{
+        "claim_id" => ar.claim_id,
+        "local_worktree_id" => ctx.local_worktree_id,
+        "request_id" => ar.request.id
+      })
+
+    assert replay.status == 200, replay.resp_body
+    receipt = json_body(replay)
+    assert receipt["run_id"] == ar.run_id
+    assert receipt["claim_id"] == ar.claim_id
+    assert receipt["local_worktree_id"] == ctx.local_worktree_id
+    assert receipt["run_token"] == ""
+    assert lease_row(ar.run_id).lease_token_sha256 == lease_before.lease_token_sha256
+    assert claim_row(ctx.alice_instance_id, ctx.worktree_id) == claim_before
+    assert terminal_row(ar.run_id) == expired_terminal
+
+    stopped = no_launch!(ctx, ar.run_id, ar.claim_id)
+    assert stopped.status == 200, stopped.resp_body
+    assert claim_row(ctx.alice_instance_id, ctx.worktree_id).owner_run_id == nil
+    assert [fact] = no_launch_rows(ar.run_id)
+    assert fact.run_id == ar.run_id
+    assert fact.claim_id == ar.claim_id
+    assert terminal_row(ar.run_id) == expired_terminal
   end
 
   test "Forfeit never satisfies WaitStopped and NoLaunchStop cannot clear a switch fence" do

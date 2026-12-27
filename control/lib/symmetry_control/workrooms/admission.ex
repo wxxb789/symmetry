@@ -69,7 +69,7 @@ defmodule SymmetryControl.Workrooms.Admission do
               )
 
             run_id ->
-              replay_admit(run_id, credential, canonical_claim_id, request_digest)
+              replay_admit(run_id, credential, request_digest)
           end
         end)
 
@@ -544,7 +544,7 @@ defmodule SymmetryControl.Workrooms.Admission do
     end
   end
 
-  defp replay_admit(run_id, %Credential{instance_id: instance_id} = credential, _claim_id, request_digest) do
+  defp replay_admit(run_id, %Credential{instance_id: instance_id} = credential, request_digest) do
     {_task, room} = Fence.lock_task_and_room_for_run!(run_id)
     run = Fence.lock_run!(run_id)
 
@@ -562,6 +562,23 @@ defmodule SymmetryControl.Workrooms.Admission do
         cond do
           run.state in ["running", "stopping"] ->
             Repo.rollback(:run_already_active)
+
+          run.state == "failed" and WriterLock.never_started?(run) ->
+            lease = Fence.lock_lease!(run, :lease_expired)
+
+            cond do
+              lease.claim_id != run.claim_id ->
+                Repo.rollback(:ownership_lost)
+
+              RunStops.stopped?(run.id) ->
+                Repo.rollback(:run_not_active)
+
+              true ->
+                # Replay after Expire must still name this exact Run so the
+                # daemon can bind its never-launched reservation and settle
+                # NoLaunchStop. No new run token is minted for a terminal Run.
+                {admission_receipt(run, request, room, "", lease.expires_at), []}
+            end
 
           run.state != "claimed" ->
             Repo.rollback(:run_not_active)

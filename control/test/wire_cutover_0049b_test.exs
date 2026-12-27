@@ -204,6 +204,24 @@ defmodule SymmetryControl.WireCutover0049bTest do
     new_task_room = bound_task_room!(new_ctx)
     new_run = admit_run!(new_ctx, new_task_room, "wake-new-cutover")
 
+    prelaunch_id =
+      "prelaunch-" <>
+        binary_part(:sha256 |> :crypto.hash(new_run["run_id"]) |> Base.encode16(case: :lower), 0, 32)
+
+    ended =
+      put_as(
+        new_run["run_token"],
+        "/api/v2/runs/#{new_run["run_id"]}/terminal/#{prelaunch_id}",
+        %{
+          "schema_version" => "symmetry.v2.terminal_transition",
+          "claim_id" => new_run["claim_id"],
+          "transition_id" => prelaunch_id,
+          "state" => "failed"
+        }
+      )
+
+    assert ended.status == 200, ended.resp_body
+
     no_launch =
       post_as(
         new_ctx.alice_instance_token,

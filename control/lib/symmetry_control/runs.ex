@@ -483,7 +483,7 @@ defmodule SymmetryControl.Runs do
 
             handoff.state in ["stop_proven", "completed", "aborted", "superseded"] and
                 not is_nil(handoff.stop_proof) ->
-              verify_switch_stop_replay!(handoff, body, proof, switch_id)
+              verify_switch_stop_replay!(handoff, body, proof)
               {:replayed, replay_stop_receipt(switch_id)}
 
             handoff.state != "pending" ->
@@ -616,7 +616,7 @@ defmodule SymmetryControl.Runs do
     )
   end
 
-  defp verify_switch_stop_replay!(handoff, body, proof, _switch_id) do
+  defp verify_switch_stop_replay!(handoff, body, proof) do
     stored_proof =
       case RunStops.normalize_proof(handoff.stop_proof) do
         {:ok, normalized} -> normalized
