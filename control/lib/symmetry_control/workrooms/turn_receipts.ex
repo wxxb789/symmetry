@@ -229,9 +229,7 @@ defmodule SymmetryControl.Workrooms.TurnReceipts do
       "mutation_evidence_status" => Params.get(attrs, :mutation_evidence_status),
       "observed_native_session_id" => Params.get(attrs, :observed_native_session_id),
       "workspace_display" => Params.get(attrs, :workspace_display),
-      "claim_id" => Params.get(attrs, :claim_id),
-      "generation" => Params.get(attrs, :generation),
-      "runtime_epoch" => Params.get(attrs, :runtime_epoch)
+      "claim_id" => Params.get(attrs, :claim_id)
     })
   end
 
@@ -244,9 +242,7 @@ defmodule SymmetryControl.Workrooms.TurnReceipts do
       "observed_room_seq" => Params.get(attrs, :observed_room_seq),
       "observed_native_session_id" => Params.get(attrs, :observed_native_session_id),
       "workspace_display" => Params.get(attrs, :workspace_display),
-      "claim_id" => Params.get(attrs, :claim_id),
-      "generation" => Params.get(attrs, :generation),
-      "runtime_epoch" => Params.get(attrs, :runtime_epoch)
+      "claim_id" => Params.get(attrs, :claim_id)
     })
   end
 

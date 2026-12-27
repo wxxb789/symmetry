@@ -11652,16 +11652,15 @@
               }
             ]
           },
-          "worktree_path": {
+          "local_worktree_id": {
             "anyOf": [
               {
-                "type": "string"
+                "$ref": "#/components/schemas/Sha256Hex"
               },
               {
                 "type": "null"
               }
-            ],
-            "maxLength": 1024
+            ]
           },
           "seed_payload": {
             "type": "object",

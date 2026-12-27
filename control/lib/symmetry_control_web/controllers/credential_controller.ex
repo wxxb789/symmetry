@@ -15,9 +15,7 @@ defmodule SymmetryControlWeb.CredentialController do
       :ok ->
         fence = %{
           "run_id" => params["run_id"],
-          "claim_id" => params["claim_id"],
-          "generation" => params["generation"],
-          "runtime_epoch" => params["runtime_epoch"]
+          "claim_id" => params["claim_id"]
         }
 
         case Credentials.fetch(instance_id, name, fence, conn.assigns.credential) do

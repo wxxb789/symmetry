@@ -668,15 +668,12 @@ defmodule SymmetryControl.Execution.Forfeit do
 
   defp forfeit_terminal(state, run, room) do
     transition_id = "forfeit-" <> run.id
-    lease = Map.get(state.leases, run.id)
 
     body = %{
       "schema_version" => "symmetry.v2.terminal_transition",
-      "generation" => run.generation,
-      "claim_id" => run.claim_id,
+      "claim_id" => UUID.string(run.claim_id),
       "transition_id" => transition_id,
-      "state" => "forfeited",
-      "runtime_epoch" => (lease && lease.runtime_epoch) || 0
+      "state" => "forfeited"
     }
 
     digest = CanonicalJson.sha256(body)

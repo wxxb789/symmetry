@@ -3123,12 +3123,12 @@ export type components = {
             readonly contract_rev?: number | null;
             readonly execution_request_id: components["schemas"]["Uuid"];
             readonly kind?: string | null;
+            readonly local_worktree_id?: components["schemas"]["Sha256Hex"] | null;
             readonly mode_generation?: number | null;
             readonly seed_payload: Record<string, never>;
             readonly stage?: string | null;
             readonly task_id?: components["schemas"]["Uuid"] | null;
             readonly workroom_id?: components["schemas"]["Uuid"] | null;
-            readonly worktree_path?: string | null;
         };
         readonly GitOid: string;
         readonly HarnessApproval: {

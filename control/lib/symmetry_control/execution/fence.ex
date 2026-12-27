@@ -4,8 +4,8 @@ defmodule SymmetryControl.Execution.Fence do
 
   A run mutation is only ever admitted after the canonical PostgreSQL row-lock chain
   `task -> workroom -> run -> instances (FOR SHARE) -> execution_request -> lease` is
-  held and the exact 6-tuple fence `(run_id, generation, claim_id, runtime_epoch,
-  lease_token, instance)` re-verifies inside that transaction. Callers inside `Repo.transaction/1` use
+  held and the wire fence (`run_id` path, `claim_id` body, bearer credential) re-verifies
+  inside that transaction. Callers inside `Repo.transaction/1` use
   `lock_and_verify!/4`; callers that need one verification step at a time compose
   `lock_and_authorize!/2` with the `verify_*!` pairs.
 
@@ -74,13 +74,23 @@ defmodule SymmetryControl.Execution.Fence do
 
   # Mutation callers additionally read the frozen subject and bundle they gate receipts on.
   # Preview authorization on a stream cache miss only needs the core run fields.
-  @run_mutation_columns @run_columns ++ [:subject_commit_oid, :bundle_revision_id, :start_turn_receipt]
+  @run_mutation_columns @run_columns ++
+                           [
+                             :subject_commit_oid,
+                             :bundle_revision_id,
+                             :start_turn_receipt,
+                             :admit_request_sha256,
+                             :admission_seed_payload,
+                             :admission_canonical_seed_json,
+                             :admission_local_worktree_id,
+                             :admission_worktree_id
+                           ]
 
   @doc """
   Locks the canonical chain and verifies the whole fence for a mutating run call.
 
-  `attrs` must carry the mandatory `(claim_id, generation, runtime_epoch)` fence fields;
-  there are no defaults or optional epochs.
+  `attrs` must carry the mandatory `claim_id` fence field; generation and runtime_epoch
+  remain database-internal only.
   Options: `:window` (`:live` default, `:grace` for late terminal settlement, `:none`).
   """
   @spec lock_and_verify!(String.t(), Credential.t(), map(), keyword()) :: t()
@@ -92,7 +102,6 @@ defmodule SymmetryControl.Execution.Fence do
     |> verify_lease_binding!()
     |> verify_lease_window!(Keyword.get(opts, :window, :live))
     |> verify_lease_token!(credential)
-    |> verify_epoch!(attrs)
   end
 
   @doc "Locks `task -> workroom -> run -> execution_request -> lease` and checks run ownership."
@@ -139,36 +148,26 @@ defmodule SymmetryControl.Execution.Fence do
     %{fence | request: lock_request!(fence.run.execution_request_id), lease: lock_lease!(fence.run)}
   end
 
-  @doc "Verifies claim id, generation, request generation, and request binding."
+  @doc "Verifies claim id and the database request-generation binding."
   @spec verify_identity!(t(), map()) :: t()
   def verify_identity!(%__MODULE__{run: run} = fence, attrs) do
     claim_id = attr(attrs, :claim_id, nil)
-    generation = attr(attrs, :generation, nil)
 
     cond do
       not is_binary(claim_id) or claim_id != run.claim_id -> Repo.rollback(:ownership_lost)
-      not is_integer(generation) or generation != run.generation -> Repo.rollback(:ownership_lost)
       true -> verify_request_binding!(fence)
     end
   end
 
-  @doc """
-  Pure predicate checking that `attrs` carries the exact `(claim_id, generation, runtime_epoch)`
-  fence matching `run` and `lease` (with `lease.claim_id == run.claim_id`).
-  """
+  @doc "Pure predicate checking the claim_id fence against `run` and `lease`."
   @spec matches?(map(), map() | nil, map() | nil) :: boolean()
   def matches?(run, lease, attrs) when is_map(run) and is_map(lease) and is_map(attrs) do
     claim_id = attr(attrs, :claim_id, nil)
-    generation = attr(attrs, :generation, nil)
-    runtime_epoch = attr(attrs, :runtime_epoch, nil)
     run_claim_id = UUID.string(run.claim_id)
     lease_claim_id = UUID.string(lease.claim_id)
 
     is_binary(run_claim_id) and lease_claim_id == run_claim_id and
-      is_binary(claim_id) and claim_id == run_claim_id and
-      is_integer(generation) and generation == run.generation and
-      is_integer(lease.runtime_epoch) and lease.runtime_epoch >= 0 and
-      is_integer(runtime_epoch) and runtime_epoch == lease.runtime_epoch
+      is_binary(claim_id) and claim_id == run_claim_id
   end
 
   def matches?(_run, _lease, _attrs), do: false
@@ -232,18 +231,6 @@ defmodule SymmetryControl.Execution.Fence do
   end
 
   def verify_lease_token!(fence, _credential), do: fence
-
-  @doc "Requires an integer lease `runtime_epoch` matching the caller's fence."
-  @spec verify_epoch!(t(), map()) :: t()
-  def verify_epoch!(%__MODULE__{lease: lease} = fence, attrs) do
-    expected = attr(attrs, :runtime_epoch, nil)
-
-    cond do
-      not is_integer(lease.runtime_epoch) or lease.runtime_epoch < 0 -> Repo.rollback(:ownership_lost)
-      not is_integer(expected) or expected != lease.runtime_epoch -> Repo.rollback(:ownership_lost)
-      true -> fence
-    end
-  end
 
   @doc """
   Authorizes a realtime preview stream inside the caller's short transaction.
@@ -647,13 +634,19 @@ defmodule SymmetryControl.Execution.Fence do
   defp normalize_run(nil), do: nil
 
   defp normalize_run(run) do
-    %{
+    normalized = %{
       run
       | id: UUID.string(run.id),
         execution_request_id: UUID.string(run.execution_request_id),
         instance_id: UUID.string(run.instance_id),
         claim_id: UUID.string(run.claim_id)
     }
+
+    if Map.has_key?(normalized, :admission_worktree_id) do
+      Map.update!(normalized, :admission_worktree_id, &UUID.string/1)
+    else
+      normalized
+    end
   end
 
   defp attr(map, key, default), do: Map.get(map, key, Map.get(map, Atom.to_string(key), default))

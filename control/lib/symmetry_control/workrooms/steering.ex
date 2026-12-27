@@ -30,7 +30,7 @@ defmodule SymmetryControl.Workrooms.Steering do
   @spec start_turn(String.t(), Credential.t(), map()) :: {:ok, map()} | {:error, term()}
   def start_turn(run_id, credential, attrs) do
     turn_id = Params.get(attrs, :turn_id)
-    mode = Params.get(attrs, :steer_mode, "unsupported")
+    mode = Params.get(attrs, :steer_mode) || "unsupported"
     requested_seed_seq = Params.get(attrs, :seed_room_seq)
     requested_redaction_version = Params.get(attrs, :redaction_version)
 
@@ -54,9 +54,7 @@ defmodule SymmetryControl.Workrooms.Steering do
             "steer_mode" => mode,
             "seed_room_seq" => requested_seed_seq,
             "redaction_version" => requested_redaction_version,
-            "runtime_epoch" => Params.get(attrs, :runtime_epoch),
-            "claim_id" => Params.get(attrs, :claim_id),
-            "generation" => Params.get(attrs, :generation)
+            "claim_id" => Params.get(attrs, :claim_id)
           })
 
         tx_result =
@@ -479,7 +477,7 @@ defmodule SymmetryControl.Workrooms.Steering do
     end
   end
 
-  defp verify_writer_claim_ownership!(task_id, run, lease) do
+  defp verify_writer_claim_ownership!(task_id, run, _lease) do
     task =
       Repo.one(
         from(t in "tasks",
@@ -505,7 +503,7 @@ defmodule SymmetryControl.Workrooms.Steering do
           claim.owner_run_id != run.id ->
             Repo.rollback(:worktree_claim_not_owned)
 
-          not owner_fence_matches?(claim.owner_fence, run, lease) ->
+          not owner_fence_matches?(claim.owner_fence, run) ->
             Repo.rollback(:ownership_lost)
 
           true ->
@@ -517,11 +515,11 @@ defmodule SymmetryControl.Workrooms.Steering do
     end
   end
 
-  defp owner_fence_matches?(%{"claim_id" => cid, "generation" => gen, "runtime_epoch" => epoch}, run, lease) do
-    cid == run.claim_id and gen == run.generation and epoch == lease.runtime_epoch
+  defp owner_fence_matches?(%{"claim_id" => cid}, run) do
+    cid == run.claim_id
   end
 
-  defp owner_fence_matches?(_fence, _run, _lease), do: false
+  defp owner_fence_matches?(_fence, _run), do: false
 
   defp verified_seed_cut!(run, room, requested_seed_seq) do
     effective_requested = requested_seed_seq
