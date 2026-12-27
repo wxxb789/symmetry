@@ -359,8 +359,33 @@ defmodule SymmetryControl.GddConcurrencyTest do
         fn -> Runs.settle_terminal(writer.run_id, "term-switch-race-1", term_body, inst_cred) end
       ])
 
+    # 0048a made the accepted switch Stop atomically settle the source Run with the
+    # canonical `switch-stop-<switch_id>` terminal. If the daemon's End wins the lock
+    # race first, the Stop preserves that existing terminal; if the Stop wins first,
+    # the competing End must be refused as `terminal_already_settled` instead of
+    # overwriting the committed terminal. Both serializations clear the pause barrier.
     assert {:ok, {:accepted, _}} = stop_res
-    assert {:ok, {:accepted, _}} = term_res
+
+    run_terminal = fn ->
+      Repo.one!(
+        from(r in "runs",
+          where: r.id == type(^writer.run_id, :binary_id),
+          select: %{state: r.state, transition: r.terminal_transition_id}
+        )
+      )
+    end
+
+    case term_res do
+      {:ok, {:accepted, _}} ->
+        assert run_terminal.() == %{state: "stopped", transition: "term-switch-race-1"}
+
+      {:error, :terminal_already_settled} ->
+        assert run_terminal.() == %{state: "stopped", transition: "switch-stop-" <> switch_id}
+
+      other ->
+        flunk("unexpected concurrent terminal result: #{inspect(other)}")
+    end
+
     refute SymmetryControl.Worktrees.RunStops.pause_blocked?(SymmetryControl.Tasks.lock!(task_id))
   end
 
