@@ -5,10 +5,9 @@ defmodule SymmetryControl.Predicates do
   Every function reads one of the PostgreSQL views defined by the `0049c`
   migration (`protocol_live_runs`, `protocol_occupied_worktrees`,
   `protocol_pause_satisfied_tasks`, `protocol_resume_allowed_tasks`, and
-  `protocol_drain_residuals`) so the UI authority, cutover inventory and runbook
-  SQL cannot drift into separate definitions. `drained` additionally requires
-  authoritative daemon local journal attestation; these functions expose only
-  the Control-side residual result.
+  `protocol_drain_residuals`) so the UI authority and every derived decision
+  cannot drift into separate definitions. These functions expose the Control-side
+  residual result only.
   """
 
   import Ecto.Query

@@ -16,7 +16,6 @@ defmodule SymmetryControl.DerivedPauseDrain0049cTest do
   alias SymmetryControl.Accounts
   alias SymmetryControl.Clock
   alias SymmetryControl.Contracts
-  alias SymmetryControl.Cutover
   alias SymmetryControl.Gdd
   alias SymmetryControl.Predicates
   alias SymmetryControl.Repo
@@ -30,7 +29,7 @@ defmodule SymmetryControl.DerivedPauseDrain0049cTest do
   alias SymmetryControl.Worktrees.WriterLock
 
   setup do
-    :ok = SymmetryControl.CutoverTestSupport.reset_store!()
+    :ok = SymmetryControl.StoreTestSupport.reset_store!()
     on_exit(fn -> Clock.clear_test_time() end)
     :ok
   end
@@ -438,7 +437,7 @@ defmodule SymmetryControl.DerivedPauseDrain0049cTest do
     refute RunStops.stopped?(writer.run_id)
   end
 
-  test "the five shared SQL views agree with Predicates, Gdd authority and Cutover.Inventory" do
+  test "the five shared SQL views agree with Predicates and Gdd authority" do
     ctx = world()
     %{task_id: task_id, room_id: room_id, bundle_id: bundle_id} = bound_task!(ctx)
     writer = admit_writer!(ctx, task_id, room_id)
@@ -539,8 +538,6 @@ defmodule SymmetryControl.DerivedPauseDrain0049cTest do
     refute Predicates.live?(live_run.run_id)
     assert Repo.query!("SELECT run_id::text FROM protocol_live_runs WHERE run_id = $1::uuid", [UUID.dump!(live_run.run_id)]).rows == []
 
-    assert {:ok, _drain} = Cutover.enter_drain(user_credential(ctx.alice))
-
     residuals = Predicates.drain_residuals()
     assert residuals.live_runs == 1
     assert residuals.occupied_worktrees == 1
@@ -553,20 +550,8 @@ defmodule SymmetryControl.DerivedPauseDrain0049cTest do
     refute residuals.control_drained
     refute Predicates.control_drained?()
 
-    assert {:ok, inventory} = Cutover.inventory(user_credential(ctx.alice))
-    assert inventory["control_drained"] == false
-    assert length(inventory["residuals"]["active_runs"]) == residuals.live_runs
-    assert length(inventory["residuals"]["worktree_claims"]) == residuals.open_claims
-    assert length(inventory["residuals"]["pausing_tasks"]) == residuals.pausing_tasks
-    assert length(inventory["residuals"]["active_switch_handoffs"]) == residuals.active_switch_handoffs
-    assert length(inventory["residuals"]["active_relay_transfers"]) == residuals.active_relay_transfers
-    assert length(inventory["residuals"]["unsettled_gdd_intents"]) == residuals.unsettled_gdd_intents
-    assert length(inventory["residuals"]["unsettled_pr_reviews"]) == residuals.unsettled_pr_reviews
-
     stop_writer!(ctx, writer)
     settle_writer!(ctx, writer, "stopped")
-    assert {:ok, clean_inventory} = Cutover.inventory(user_credential(ctx.alice))
-    assert clean_inventory["control_drained"] == true
     assert Predicates.control_drained?()
     assert Predicates.drain_residuals() == %{
              live_runs: 0,

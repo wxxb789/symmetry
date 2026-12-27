@@ -15,7 +15,6 @@ import (
 
 	"github.com/wxxb789/symmetry/daemon/internal/contracts/gen"
 	"github.com/wxxb789/symmetry/daemon/internal/control"
-	"github.com/wxxb789/symmetry/daemon/internal/cutover"
 	"github.com/wxxb789/symmetry/daemon/internal/state"
 )
 
@@ -294,100 +293,3 @@ func TestHeartbeatReconcile0049cStartedLockWithoutOSProofNeverSendsStopOrNoLaunc
 	}
 }
 
-func TestHeartbeatReconcile0049cPendingLocalAckBlocksDrainedFleetGate(t *testing.T) {
-	ctx := context.Background()
-	repo := initWorkroomTestRepo(t)
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		http.NotFound(w, r)
-	}))
-	t.Cleanup(srv.Close)
-
-	rt := newTestRuntime(t, srv, occupancyInst)
-	enrollment := *rt.enrollment
-	enrollment.EnrolledAt = time.Now().UTC()
-	enrollment.ExpiresAt = enrollment.EnrolledAt.Add(time.Hour)
-	enrollment.TokenSHA256 = []byte{1}
-	if err := rt.store.SaveEnrollment(ctx, enrollment); err != nil {
-		t.Fatalf("save enrollment: %v", err)
-	}
-	id := registerTestWriter(t, ctx, rt.store, repo)
-	worktreeID := id.WorktreeID
-	admitted := occupancyAdmission(control.AdmitRequest{ClaimID: occupancyClaim, LocalWorktreeID: worktreeID}, "sym_run_pending_lock")
-	prepareAdmittedWriter(t, rt, &admitted, repo)
-	if err := rt.store.SetWriterLaunch(ctx, worktreeID, occupancyRun, occupancyClaim, true); err != nil {
-		t.Fatal(err)
-	}
-	// A stopped local lock plus unacknowledged release row represents a pending
-	// local ACK even though Control inventory can already report control_drained.
-	if err := rt.store.RecordWriterStop(ctx, state.WorktreeRelease{
-		WorktreeID: worktreeID, OwnerRunID: occupancyRun, ClaimID: occupancyClaim,
-		OSMechanism: "linux_process_group", Pid: 43, ProvenAt: time.Now().UTC(),
-		TaskID: occupancyTask, WorktreePath: repo,
-	}); err != nil {
-		t.Fatal(err)
-	}
-
-	statePath := rt.store.Path()
-	if err := rt.store.Close(); err != nil {
-		t.Fatal(err)
-	}
-
-	const drainID = "0193ad20-0000-7000-8000-000000000290"
-	att, err := cutover.Attest(ctx, cutover.AttestOptions{
-		StatePath:          statePath,
-		DrainID:            drainID,
-		ExpectedControlURL: srv.URL,
-	})
-	if err != nil {
-		t.Fatalf("attest: %v", err)
-	}
-	if att.Passed || att.Counts.LocalWorktreeLocks != 1 || att.Counts.UnacknowledgedReleases != 1 {
-		t.Fatalf("pending local ACK didn't block attestation: %+v", att)
-	}
-	blockerCodes := map[string]bool{}
-	for _, b := range att.Blockers {
-		blockerCodes[b.Code] = true
-	}
-	if !blockerCodes["local_worktree_locks_present"] || !blockerCodes["pending_worktree_releases"] {
-		t.Fatalf("attestation blockers = %+v", att.Blockers)
-	}
-
-	inv := &cutover.ControlInventory{
-		Drain: cutover.DrainStatus{
-			State:        "draining",
-			DrainID:      new(drainID),
-			DrainEpoch:   1,
-			StateVersion: 1,
-		},
-		DrainID:        drainID,
-		DrainEpoch:     1,
-		Revision:       strings.Repeat("a", 64),
-		ControlDrained: true,
-		InstanceCount:  1,
-		Instances: []cutover.AffectedInstance{
-			{
-				InstanceID:   testInstanceID,
-				TeamID:       "0193ad20-0000-7000-8000-000000000291",
-				InstanceKind: "member",
-				Hostname:     "host",
-				Reasons:      []string{"unrevoked"},
-			},
-		},
-		Residuals: cutover.ControlResiduals{},
-	}
-	verdict := cutover.EvaluateGate(ctx, cutover.GateOptions{
-		Inventory:          inv,
-		Attestations:       []cutover.Attestation{*att},
-		ExpectedControlURL: srv.URL,
-	})
-	if verdict.Passed {
-		t.Fatalf("drained fleet passed despite pending local ACK: %+v", verdict)
-	}
-	gateBlockers := map[string]bool{}
-	for _, b := range verdict.Blockers {
-		gateBlockers[b.Code] = true
-	}
-	if !gateBlockers["local_worktree_locks_present"] || !gateBlockers["pending_worktree_releases"] {
-		t.Fatalf("gate blockers = %+v", verdict.Blockers)
-	}
-}

@@ -379,8 +379,6 @@ defmodule SymmetryControl.Worktrees do
   defp wire_error(:run_not_active), do: :run_not_active
   defp wire_error(:run_not_writer), do: :run_not_writer
   defp wire_error(:credential_revoked), do: :credential_revoked
-  defp wire_error(:cutover_drain_active), do: :cutover_drain_active
-  defp wire_error(:cutover_drain_state_missing), do: :cutover_drain_state_missing
   defp wire_error(:binding_mismatch), do: :binding_mismatch
 
   defp registration_ack(instance_id, worktree_id_bin, instance, attrs, outcome) do
@@ -449,24 +447,15 @@ defmodule SymmetryControl.Worktrees do
     display_path = attrs["display_path"] || attrs["toplevel"]
     git_common_dir_fs_id = attrs["git_common_dir_fs_id"] || ""
 
-    metadata_changed? =
-      existing.display_path != display_path or
-        existing.git_common_dir_fs_id != git_common_dir_fs_id
-
-    updates =
-      [
-        set: [
-          display_path: display_path,
-          git_common_dir_fs_id: git_common_dir_fs_id,
-          read_only: attrs["read_only"] || %{},
-          reported_at: now,
-          updated_at: now
-        ]
-      ] ++ if(metadata_changed?, do: [inc: [registration_version: 1]], else: [])
-
     Repo.update_all(
       from(w in "worktrees", where: w.id == ^existing.id),
-      updates
+      set: [
+        display_path: display_path,
+        git_common_dir_fs_id: git_common_dir_fs_id,
+        read_only: attrs["read_only"] || %{},
+        reported_at: now,
+        updated_at: now
+      ]
     )
 
     existing.id

@@ -17,7 +17,6 @@ defmodule SymmetryControl.Workrooms.Admission do
   alias SymmetryControl.Accounts.Token
   alias SymmetryControl.CanonicalJson
   alias SymmetryControl.Clock
-  alias SymmetryControl.Cutover
   alias SymmetryControl.Execution.Fence
   alias SymmetryControl.Params
   alias SymmetryControl.Repo
@@ -55,7 +54,6 @@ defmodule SymmetryControl.Workrooms.Admission do
            ) do
       result =
         Repo.transaction(fn ->
-          Cutover.verify_not_draining!()
           Repo.query!("SELECT pg_advisory_xact_lock(hashtext($1))", [canonical_claim_id])
 
           case lock_run_by_claim_id(canonical_claim_id) do

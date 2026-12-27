@@ -18,6 +18,7 @@ defmodule SymmetryControlWeb.ProtocolTest do
 
       assert router_routes == Enum.sort(Protocol.route_keys())
       assert router_routes != []
+      refute Enum.any?(router_routes, &String.contains?(&1, "/cutover"))
     end
 
     test "every manifest request and response schema has a compiled JSV root" do
@@ -148,6 +149,7 @@ defmodule SymmetryControlWeb.ProtocolTest do
     test "catalogued atoms resolve to their compiled code and disposition" do
       assert WireErrors.code!(:run_not_found) == "run_not_found"
       assert WireErrors.catalogued?(:unauthorized_credential_class)
+      refute WireErrors.catalogued?(:cutover_drain_active)
       assert {:error, %{error: "run_not_found", retry: "never"}} = WireErrors.channel_error(:run_not_found)
     end
 

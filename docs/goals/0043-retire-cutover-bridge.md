@@ -1,6 +1,6 @@
 # Goal 0043 (M8) — Retire One-Time Bridge Machinery
 
-Status: provisional — refined 2026-12-28, ready to execute
+Status: completed in [#497](https://github.com/wxxb789/symmetry/pull/497)
 
 **Refinement (2026-12-28, owner decision e5154, Orca item 190):** There is no running older
 deployment to migrate (fresh install). The [0035a](0035a-legacy-fleet-control-drain-and-inventory.md)
