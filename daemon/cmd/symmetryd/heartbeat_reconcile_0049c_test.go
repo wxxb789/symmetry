@@ -292,4 +292,3 @@ func TestHeartbeatReconcile0049cStartedLockWithoutOSProofNeverSendsStopOrNoLaunc
 		t.Fatalf("started lock became a pending admission replay: %+v err=%v", pending, err)
 	}
 }
-
