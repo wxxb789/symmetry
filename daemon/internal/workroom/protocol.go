@@ -1,5 +1,5 @@
 // Package workroom relays commands and Control broadcasts over the Phoenix
-// Workroom channel using the Symmetry 2.1.0 protocol.
+// Workroom channel using the Symmetry 2.2.0 protocol.
 package workroom
 
 import (

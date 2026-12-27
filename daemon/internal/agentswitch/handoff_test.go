@@ -70,6 +70,9 @@ func (c *fakeConverter) Continue(_ context.Context, dir string, _ Source, _, _ s
 
 var testSwitchID = "0193ad20-0000-7000-8000-000000000001"
 var testWorktreeID = "0193ac01-0000-7000-8000-000000000002"
+
+const testClaimID = "0193ad20-0000-7000-8000-000000000006"
+
 var testRunID = "0193ad09-0000-7000-8000-000000000003"
 
 func baseRequest(t *testing.T) Request {
@@ -82,6 +85,7 @@ func baseRequest(t *testing.T) Request {
 		StagingRoot:  filepath.Join(t.TempDir(), "switch-staging"),
 		TargetKind:   "codex",
 		FromRunID:    testRunID,
+		ClaimID:      testClaimID,
 		Source:       Source{Provider: "claude_code", ID: "session-1"},
 		Context: ContextInputs{
 			Attribution: "You are a supervised Symmetry agent.",
@@ -99,7 +103,7 @@ func successDeps(t *testing.T, converter *fakeConverter) Deps {
 	return Deps{
 		Store: newFakeStore(),
 		Stop: func(context.Context) (StopProof, error) {
-			return StopProof{WaitStopped: true, OSMechanism: "windows_job_object"}, nil
+			return StopProof{RunId: testRunID, ClaimId: testClaimID, WaitStopped: true, OsMechanism: "windows_job_object"}, nil
 		},
 		Converter:   converter,
 		GitStatus:   func(context.Context, string) (GitSnapshot, error) { return GitSnapshot{HEAD: "abc", Dirty: 2}, nil },
@@ -377,7 +381,7 @@ func TestExecuteRejectsContradictingLocalOwner(t *testing.T) {
 
 func TestCompletionBodyHonorsNullSeededSessionForAbort(t *testing.T) {
 	result := Result{
-		StopProof: StopProof{WaitStopped: true, OSMechanism: "linux_process_group"},
+		StopProof: StopProof{RunId: testRunID, ClaimId: testClaimID, WaitStopped: true, OsMechanism: "linux_process_group"},
 		Fidelity: Fidelity{
 			Converted: false,
 			Installed: false,
@@ -386,7 +390,7 @@ func TestCompletionBodyHonorsNullSeededSessionForAbort(t *testing.T) {
 		},
 	}
 
-	body, err := BuildCompletionBody(testSwitchID, testWorktreeID, testRunID, result, "aborted", errors.New("ccc failed"))
+	body, err := BuildCompletionBody(testSwitchID, result, "aborted", errors.New("ccc failed"))
 	if err != nil {
 		t.Fatalf("build body: %v", err)
 	}

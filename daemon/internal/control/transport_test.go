@@ -64,9 +64,8 @@ func TestClientEnforcesContractAtTheSeam(t *testing.T) {
 	redaction := int64(1)
 	before := len(fake.Requests())
 	if _, err := client.StartTurnWithReceipt(context.Background(), "run-token", "0193ad11-0000-7000-8000-000000000011", StartTurnRequest{
-		TurnID:     "turn-1",
-		ClaimID:    "0193ad11-0000-7000-8000-000000000033",
-		Generation: 1,
+		TurnID:  "turn-1",
+		ClaimID: "0193ad11-0000-7000-8000-000000000033",
 	}); err == nil {
 		t.Fatal("expected pre-send schema rejection for missing redaction_version")
 	}
@@ -78,18 +77,16 @@ func TestClientEnforcesContractAtTheSeam(t *testing.T) {
 		TurnID:           "turn-1",
 		SteerMode:        "next_turn",
 		RedactionVersion: &redaction,
-		RuntimeEpoch:     2,
-		ClaimID:          "0193ad11-0000-7000-8000-000000000033",
-		Generation:       1,
+
+		ClaimID: "0193ad11-0000-7000-8000-000000000033",
 	}); err != nil {
 		t.Fatalf("start turn: %v", err)
 	}
 	if _, err := client.SteerUnapplied(context.Background(), "run-token", "0193ad11-0000-7000-8000-000000000011", "0193ad11-0000-7000-8000-000000000022", SteerUnappliedRequest{
-		TurnID:       "turn-1",
-		Status:       "not_applied_proven",
-		RuntimeEpoch: 2,
-		ClaimID:      "0193ad11-0000-7000-8000-000000000033",
-		Generation:   1,
+		TurnID: "turn-1",
+		Status: "not_applied_proven",
+
+		ClaimID: "0193ad11-0000-7000-8000-000000000033",
 	}); err != nil {
 		t.Fatalf("steer unapplied: %v", err)
 	}
@@ -264,7 +261,7 @@ func TestScrubbingBoundaryAppliesToContentBearingBodies(t *testing.T) {
 	}
 	client.SetScrubber(envelopeScrubber(t, secret))
 
-	body := []byte(`{"claim_id":"0193ad11-0000-7000-8000-000000000033","generation":1,"runtime_epoch":0,"run_id":"0193ad11-0000-7000-8000-000000000011","local_worktree_id":"wt-1","launch_id":"launch-1","receipt_id":"receipt-1","branch":"main","head":"0123456789012345678901234567890123456789","dirty":true,"changed_paths":1,"diff_stat":"+` + secret + `"}`)
+	body := []byte(`{"claim_id":"0193ad11-0000-7000-8000-000000000033","run_id":"0193ad11-0000-7000-8000-000000000011","local_worktree_id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","branch":"main","head":"0123456789012345678901234567890123456789","dirty":true,"changed_paths":1,"diff_stat":"+` + secret + `"}`)
 	if err := client.UpdateDiffProjection(context.Background(), "sym_inst_token", taskID, body); err != nil {
 		t.Fatalf("diff projection: %v", err)
 	}
@@ -453,9 +450,8 @@ func TestUnreadableSuccessResponsesAreAmbiguousButPreSendFailuresAreNot(t *testi
 			t.Fatalf("client: %v", err)
 		}
 		_, err = client.StartTurnWithReceipt(context.Background(), "run-token", "0193ad11-0000-7000-8000-000000000011", StartTurnRequest{
-			TurnID:     "turn-1",
-			ClaimID:    "0193ad11-0000-7000-8000-000000000033",
-			Generation: 1,
+			TurnID:  "turn-1",
+			ClaimID: "0193ad11-0000-7000-8000-000000000033",
 		})
 		if err == nil {
 			t.Fatal("expected a pre-send schema rejection")
@@ -499,7 +495,7 @@ func TestSteerHTTPReceiptsAreIdempotentWithInstanceToken(t *testing.T) {
 		t.Fatalf("client: %v", err)
 	}
 	ctx := context.Background()
-	applied := SteerAppliedRequest{TurnID: "turn-1", CoveredRoomSeq: 9, RuntimeEpoch: 2, ClaimID: claim, Generation: 1}
+	applied := SteerAppliedRequest{TurnID: "turn-1", CoveredRoomSeq: 9, ClaimID: claim}
 	first, err := client.AckSteerApplied(ctx, "sym_inst_restart_token", runID, cmdB, applied)
 	if err != nil || first.Replayed || first.Seq != 4 || first.Outcome != "applied" {
 		t.Fatalf("first applied: receipt=%+v err=%v", first, err)
@@ -509,14 +505,12 @@ func TestSteerHTTPReceiptsAreIdempotentWithInstanceToken(t *testing.T) {
 		t.Fatalf("duplicate applied replay: receipt=%+v err=%v", second, err)
 	}
 	proven, err := client.SteerUnapplied(ctx, "sym_inst_restart_token", runID, cmdB2, SteerUnappliedRequest{
-		TurnID: "turn-1", Status: "not_applied_proven", RuntimeEpoch: 2, ClaimID: claim, Generation: 1,
-	})
+		TurnID: "turn-1", Status: "not_applied_proven", ClaimID: claim})
 	if err != nil || proven.Outcome != "not_applied_proven" || proven.Disposition != "wake" {
 		t.Fatalf("not_applied_proven: receipt=%+v err=%v", proven, err)
 	}
 	unknown, err := client.SteerUnapplied(ctx, "sym_inst_restart_token", runID, cmdB3, SteerUnappliedRequest{
-		TurnID: "turn-1", Status: "unknown", RuntimeEpoch: 2, ClaimID: claim, Generation: 1,
-	})
+		TurnID: "turn-1", Status: "unknown", ClaimID: claim})
 	if err != nil || unknown.Outcome != "unknown" || unknown.Disposition != "steer_unknown" {
 		t.Fatalf("unknown: receipt=%+v err=%v", unknown, err)
 	}
@@ -535,7 +529,7 @@ func TestSteerHTTPReceiptsAreIdempotentWithInstanceToken(t *testing.T) {
 		if err := json.Unmarshal(request.Body, &body); err != nil {
 			t.Fatalf("decode steer request: %v", err)
 		}
-		if body["claim_id"] != claim || body["turn_id"] != "turn-1" || body["runtime_epoch"].(float64) != 2 {
+		if body["claim_id"] != claim || body["turn_id"] != "turn-1" {
 			t.Fatalf("steer request missing fence/turn fields: %s", request.Body)
 		}
 	}

@@ -21,13 +21,21 @@ func TestWorkroomHelperProcess(t *testing.T) {
 		return
 	}
 	switch mode {
-	case "sleep_stage":
-		// Goal 0048b: a real supervised child that stays blocked long enough for
-		// the supervisor Renew loop and heartbeat loop to run concurrently.
+	case "blocked_stage":
+		// Goal 0048b: a supervised child only unblocks after the fake Control has
+		// seen both renewal and heartbeat progress during the child lifetime.
 		if marker := os.Getenv("SYMMETRY_STAGE_STARTED_FILE"); marker != "" {
 			_ = os.WriteFile(marker, []byte(time.Now().UTC().Format(time.RFC3339Nano)), 0o600)
 		}
-		time.Sleep(4 * time.Second)
+		for gate := os.Getenv("SYMMETRY_STAGE_RELEASE_GATE"); ; {
+			if _, err := os.Stat(gate); err == nil {
+				break
+			} else if !os.IsNotExist(err) {
+				fmt.Fprintln(os.Stderr, err)
+				os.Exit(2)
+			}
+			time.Sleep(25 * time.Millisecond)
+		}
 		if marker := os.Getenv("SYMMETRY_STAGE_FINISHED_FILE"); marker != "" {
 			_ = os.WriteFile(marker, []byte(time.Now().UTC().Format(time.RFC3339Nano)), 0o600)
 		}

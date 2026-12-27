@@ -332,10 +332,19 @@ func (s *Store) EnqueuePreScrubbedOutbox(ctx context.Context, item OutboxItem) e
 	if s.outboxScrubber == nil {
 		return fmt.Errorf("enqueue outbox %s: %w", item.ID, ErrOutboxScrubberRequired)
 	}
-	res, err := s.writeDB.ExecContext(ctx, `
+	return enqueuePreScrubbedOutbox(ctx, s.writeDB, item, formatTime(time.Now().UTC()))
+}
+
+type outboxWriter interface {
+	ExecContext(context.Context, string, ...any) (sql.Result, error)
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}
+
+func enqueuePreScrubbedOutbox(ctx context.Context, db outboxWriter, item OutboxItem, now string) error {
+	res, err := db.ExecContext(ctx, `
 INSERT INTO outbox (id, kind, payload, created_at)
 VALUES (?, ?, ?, ?)
-ON CONFLICT (id) DO NOTHING`, item.ID, item.Kind, item.Payload, formatTime(time.Now().UTC()))
+ON CONFLICT (id) DO NOTHING`, item.ID, item.Kind, item.Payload, now)
 	if err != nil {
 		return fmt.Errorf("enqueue outbox %s: %w", item.ID, classify(err))
 	}
@@ -346,7 +355,7 @@ ON CONFLICT (id) DO NOTHING`, item.ID, item.Kind, item.Payload, formatTime(time.
 	if inserted == 0 {
 		var existingKind string
 		var existingPayload []byte
-		if err := s.writeDB.QueryRowContext(ctx, `SELECT kind, payload FROM outbox WHERE id = ?`, item.ID).
+		if err := db.QueryRowContext(ctx, `SELECT kind, payload FROM outbox WHERE id = ?`, item.ID).
 			Scan(&existingKind, &existingPayload); err != nil {
 			return fmt.Errorf("read conflicting outbox %s: %w", item.ID, classify(err))
 		}
@@ -376,30 +385,27 @@ func (s *Store) EnqueuePreScrubbedOutboxPair(ctx context.Context, first, second 
 
 	now := formatTime(time.Now().UTC())
 	for _, item := range []OutboxItem{first, second} {
-		res, err := tx.ExecContext(ctx, `
-INSERT INTO outbox (id, kind, payload, created_at)
-VALUES (?, ?, ?, ?)
-ON CONFLICT (id) DO NOTHING`, item.ID, item.Kind, item.Payload, now)
-		if err != nil {
-			return fmt.Errorf("enqueue outbox %s: %w", item.ID, classify(err))
-		}
-		inserted, err := res.RowsAffected()
-		if err != nil {
+		if err := enqueuePreScrubbedOutbox(ctx, tx, item, now); err != nil {
 			return err
-		}
-		if inserted == 0 {
-			var existingKind string
-			var existingPayload []byte
-			if err := tx.QueryRowContext(ctx, `SELECT kind, payload FROM outbox WHERE id = ?`, item.ID).
-				Scan(&existingKind, &existingPayload); err != nil {
-				return fmt.Errorf("read conflicting outbox %s: %w", item.ID, classify(err))
-			}
-			if existingKind != item.Kind || !bytes.Equal(existingPayload, item.Payload) {
-				return fmt.Errorf("%w: %s", ErrOutboxConflict, item.ID)
-			}
 		}
 	}
 	return classify(tx.Commit())
+}
+
+// ReplaceTurnOutbox journals a fallback before retiring the refused Publish row.
+// A crash sees either the original row or the durable fallback, never neither.
+func (s *Store) ReplaceTurnOutbox(ctx context.Context, refusedID string, fallback OutboxItem) error {
+	return s.admissionUpdate(ctx, func(tx *sql.Tx) error {
+		if s.outboxScrubber == nil {
+			return ErrOutboxScrubberRequired
+		}
+		now := formatTime(time.Now().UTC())
+		if err := enqueuePreScrubbedOutbox(ctx, tx, fallback, now); err != nil {
+			return err
+		}
+		_, err := tx.ExecContext(ctx, `UPDATE outbox SET acked_at = ? WHERE id = ? AND acked_at IS NULL`, now, refusedID)
+		return classify(err)
+	})
 }
 
 // PendingOutbox lists unacknowledged effects in durable append order.

@@ -90,13 +90,13 @@ FROM workroom_cursors WHERE workroom_id = ?`, workroomID).Scan(
 // `won == true` may execute the command's side effect; any concurrent or restarted caller
 // receives `won == false` along with the existing durable state (`admitted`/`applied`/`rejected`/`unknown`).
 func (s *Store) AdmitCommandReceipt(ctx context.Context, runID string, commandSeq int64, commandID string) (won bool, existingState string, err error) {
-	return s.AdmitCommandReceiptWithFence(ctx, runID, commandSeq, commandID, "", 0, 0)
+	return s.AdmitCommandReceiptWithFence(ctx, runID, commandSeq, commandID, "")
 }
 
 // AdmitCommandReceiptWithFence atomically claims execution ownership of `(run_id, command_seq, command_id)`
 // and persists the owning run's fence in the same transaction so crash-recovery / readonly replay
 // always retains the fence even if the daemon crashes before acknowledging.
-func (s *Store) AdmitCommandReceiptWithFence(ctx context.Context, runID string, commandSeq int64, commandID, claimID string, generation, runtimeEpoch int64) (won bool, existingState string, err error) {
+func (s *Store) AdmitCommandReceiptWithFence(ctx context.Context, runID string, commandSeq int64, commandID, claimID string) (won bool, existingState string, err error) {
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
 
@@ -107,9 +107,9 @@ func (s *Store) AdmitCommandReceiptWithFence(ctx context.Context, runID string, 
 	defer func() { _ = tx.Rollback() }()
 
 	res, err := tx.ExecContext(ctx, `
-INSERT OR IGNORE INTO command_receipts (run_id, command_seq, command_id, state, claim_id, generation, runtime_epoch, applied_at)
-VALUES (?, ?, ?, 'admitted', ?, ?, ?, ?)`,
-		runID, commandSeq, commandID, claimID, generation, runtimeEpoch, formatTime(time.Now().UTC()))
+INSERT OR IGNORE INTO command_receipts (run_id, command_seq, command_id, state, claim_id, applied_at)
+VALUES (?, ?, ?, 'admitted', ?, ?)`,
+		runID, commandSeq, commandID, claimID, formatTime(time.Now().UTC()))
 	if err != nil {
 		return false, "", fmt.Errorf("admit command receipt: %w", classify(err))
 	}
@@ -194,47 +194,51 @@ SELECT command_id, state, turn_id FROM command_receipts WHERE run_id = ? AND com
 }
 
 // CommandReceiptFenceFor returns the fence persisted for one exact command receipt row.
-func (s *Store) CommandReceiptFenceFor(ctx context.Context, runID string, commandSeq int64, commandID string) (claimID string, generation, runtimeEpoch int64, ok bool) {
+func (s *Store) CommandReceiptFenceFor(ctx context.Context, runID string, commandSeq int64, commandID string) (claimID string, ok bool) {
 	var storedID string
 	err := s.readDB.QueryRowContext(ctx, `
-SELECT command_id, claim_id, generation, runtime_epoch
+SELECT command_id, claim_id
 FROM command_receipts WHERE run_id = ? AND command_seq = ?`,
-		runID, commandSeq).Scan(&storedID, &claimID, &generation, &runtimeEpoch)
+		runID, commandSeq).Scan(&storedID, &claimID)
 	if err != nil || storedID != commandID || claimID == "" {
-		return "", 0, 0, false
+		return "", false
 	}
-	return claimID, generation, runtimeEpoch, true
+	return claimID, true
 }
 
 // CommandReceiptFence returns the persisted RunFence for a command receipt or any
 // local worktree lock / release belonging to runID.
-func (s *Store) CommandReceiptFence(ctx context.Context, runID string) (string, int64, int64, bool) {
+func (s *Store) CommandReceiptFence(ctx context.Context, runID string) (string, bool) {
 	var claimID string
-	var generation, runtimeEpoch int64
 	err := s.readDB.QueryRowContext(ctx, `
-SELECT claim_id, generation, runtime_epoch
+SELECT claim_id FROM writer_admissions WHERE run_id = ? AND run_id <> ''`, runID).Scan(&claimID)
+	if err == nil {
+		return claimID, true
+	}
+	err = s.readDB.QueryRowContext(ctx, `
+SELECT claim_id
 FROM command_receipts
 WHERE run_id = ? AND claim_id != ''
-ORDER BY command_seq DESC LIMIT 1`, runID).Scan(&claimID, &generation, &runtimeEpoch)
+ORDER BY command_seq DESC LIMIT 1`, runID).Scan(&claimID)
 	if err == nil && claimID != "" {
-		return claimID, generation, runtimeEpoch, true
+		return claimID, true
 	}
 	err = s.readDB.QueryRowContext(ctx, `
-SELECT claim_id, generation, runtime_epoch
+SELECT claim_id
 FROM local_worktree_locks
-WHERE owner_run_id = ? AND claim_id != '' LIMIT 1`, runID).Scan(&claimID, &generation, &runtimeEpoch)
+WHERE owner_run_id = ? AND claim_id != '' LIMIT 1`, runID).Scan(&claimID)
 	if err == nil && claimID != "" {
-		return claimID, generation, runtimeEpoch, true
+		return claimID, true
 	}
 	err = s.readDB.QueryRowContext(ctx, `
-SELECT claim_id, generation, runtime_epoch
+SELECT claim_id
 FROM worktree_releases
 WHERE owner_run_id = ? AND claim_id != ''
-ORDER BY proven_at DESC LIMIT 1`, runID).Scan(&claimID, &generation, &runtimeEpoch)
+ORDER BY proven_at DESC LIMIT 1`, runID).Scan(&claimID)
 	if err == nil && claimID != "" {
-		return claimID, generation, runtimeEpoch, true
+		return claimID, true
 	}
-	return "", 0, 0, false
+	return "", false
 }
 
 // RecordQuarantineTombstone durably persists a redacted `(workroom_id, event_seq)` tombstone
@@ -412,7 +416,8 @@ ON CONFLICT (worktree_id) DO UPDATE SET
   switch_id = excluded.switch_id,
   updated_at = excluded.updated_at
 WHERE (local_worktree_locks.switch_id = '' OR local_worktree_locks.switch_id IS NULL)
-  AND (local_worktree_locks.owner_run_id = '' OR local_worktree_locks.owner_run_id IS NULL OR local_worktree_locks.owner_run_id = excluded.owner_run_id)`,
+  AND (local_worktree_locks.claim_id = '' OR local_worktree_locks.owner_run_id <> '')
+  AND (local_worktree_locks.owner_run_id = '' OR local_worktree_locks.owner_run_id = excluded.owner_run_id)`,
 			worktreeID, ownerRunID, ownerSessionID, switchID, now, now)
 		if err != nil {
 			return false, fmt.Errorf("claim local worktree switch lock: %w", classify(err))
@@ -433,7 +438,8 @@ ON CONFLICT (worktree_id) DO UPDATE SET
   state = 'owned',
   updated_at = excluded.updated_at
 WHERE (local_worktree_locks.switch_id = '' OR local_worktree_locks.switch_id IS NULL)
-  AND (local_worktree_locks.owner_run_id = '' OR local_worktree_locks.owner_run_id IS NULL OR local_worktree_locks.owner_run_id = excluded.owner_run_id)`,
+  AND (local_worktree_locks.claim_id = '' OR local_worktree_locks.owner_run_id <> '')
+  AND (local_worktree_locks.owner_run_id = '' OR local_worktree_locks.owner_run_id = excluded.owner_run_id)`,
 		worktreeID, ownerRunID, ownerSessionID, now, now)
 	if err != nil {
 		return false, fmt.Errorf("claim local worktree lock: %w", classify(err))
@@ -462,16 +468,15 @@ INSERT INTO local_worktree_locks (worktree_id, owner_run_id, owner_session_id, s
 VALUES (?, ?, ?, 'owned', ?, ?, ?)
 ON CONFLICT (worktree_id) DO UPDATE SET
   owner_run_id = excluded.owner_run_id,
-  owner_session_id = COALESCE(NULLIF(excluded.owner_session_id, ''), local_worktree_locks.owner_session_id),
   state = 'owned',
   switch_id = excluded.switch_id,
   updated_at = excluded.updated_at
 WHERE (
     (local_worktree_locks.switch_id = '' OR local_worktree_locks.switch_id IS NULL)
-    AND (local_worktree_locks.owner_run_id = '' OR local_worktree_locks.owner_run_id IS NULL OR local_worktree_locks.owner_run_id = excluded.owner_run_id)
+    AND (local_worktree_locks.owner_run_id = excluded.owner_run_id OR (local_worktree_locks.owner_run_id = '' AND local_worktree_locks.claim_id = ''))
   ) OR (
     local_worktree_locks.switch_id = excluded.switch_id
-    AND (local_worktree_locks.owner_run_id = '' OR local_worktree_locks.owner_run_id IS NULL OR local_worktree_locks.owner_run_id = excluded.owner_run_id)
+    AND (local_worktree_locks.owner_run_id = excluded.owner_run_id OR (local_worktree_locks.owner_run_id = '' AND local_worktree_locks.claim_id = ''))
   )`,
 		worktreeID, ownerRunID, ownerSessionID, switchID, now, now)
 	if err != nil {
@@ -484,34 +489,31 @@ WHERE (
 	return affected == 1, nil
 }
 
-// ReleaseLocalWorktreeLock clears the local owner only for the matching switch/run fence.
+// ReleaseLocalWorktreeLock drops the exact switch overlay. A writer's
+// reservation is independent and survives until Control acknowledges its stop.
 func (s *Store) ReleaseLocalWorktreeLock(ctx context.Context, worktreeID, switchID string) error {
-	s.writeMu.Lock()
-	defer s.writeMu.Unlock()
-
-	res, err := s.writeDB.ExecContext(ctx, `
-DELETE FROM local_worktree_locks
-WHERE worktree_id = ? AND (switch_id = ? OR (switch_id = '' AND ? = ''))`,
-		worktreeID, switchID, switchID)
-	if err != nil {
-		return fmt.Errorf("release local worktree lock: %w", classify(err))
-	}
-	rows, err := res.RowsAffected()
-	if err != nil {
-		return classify(err)
-	}
-	if rows == 0 {
-		// Check whether a contradicting lock still exists; fail closed instead of silently succeeding.
-		var existing string
-		qErr := s.writeDB.QueryRowContext(ctx, `SELECT switch_id FROM local_worktree_locks WHERE worktree_id = ?`, worktreeID).Scan(&existing)
-		if qErr == nil {
+	return s.admissionUpdate(ctx, func(tx *sql.Tx) error {
+		var existing, claimID string
+		err := tx.QueryRowContext(ctx, `SELECT switch_id, claim_id FROM local_worktree_locks
+ WHERE worktree_id = ?`, worktreeID).Scan(&existing, &claimID)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return classify(err)
+		}
+		if existing != switchID || (switchID == "" && claimID != "") {
 			return fmt.Errorf("%w: switch_id %q does not match active lock %q", ErrWorktreeLockOwner, switchID, existing)
 		}
-		if !errors.Is(qErr, sql.ErrNoRows) {
-			return classify(qErr)
+		if claimID != "" {
+			_, err = tx.ExecContext(ctx, `UPDATE local_worktree_locks SET state = 'writer', switch_id = ''
+ WHERE worktree_id = ? AND switch_id = ? AND claim_id = ?`, worktreeID, switchID, claimID)
+		} else {
+			_, err = tx.ExecContext(ctx, `DELETE FROM local_worktree_locks
+ WHERE worktree_id = ? AND switch_id = ? AND claim_id = ''`, worktreeID, switchID)
 		}
-	}
-	return nil
+		return classify(err)
+	})
 }
 
 // LocalWorktreeLock loads one daemon-local writer lock.

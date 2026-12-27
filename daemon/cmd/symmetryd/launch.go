@@ -9,7 +9,6 @@ import (
 
 	"github.com/wxxb789/symmetry/daemon/internal/harness"
 	"github.com/wxxb789/symmetry/daemon/internal/harnesssync"
-	"github.com/wxxb789/symmetry/daemon/internal/proc"
 )
 
 const launchStopGrace = 10 * time.Second
@@ -32,10 +31,6 @@ func purgeStaleLaunchRunEnv(scope, runID, launchID string) error {
 		}
 	}
 	return errors.Join(errs...)
-}
-
-func stopMechanism() string {
-	return proc.Mechanism()
 }
 
 func newLaunchIncarnationID() string {

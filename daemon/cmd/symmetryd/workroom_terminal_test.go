@@ -304,18 +304,15 @@ func newTerminalTestAdmitted(
 		LocalWorktreeID:    localWT,
 		TargetAgentProfile: "codex",
 		AccessMode:         "writer",
-		Generation:         1,
-		ClaimID:            claimID,
-		RuntimeEpoch:       0,
-		OwnerSessionID:     "sess-terminal-" + runID,
-		LaunchID:           "launch-" + runID,
-		ReceiptID:          "rcpt-" + runID,
-		RunToken:           runToken,
-		SeedRoomSeq:        1,
-		SeedSHA256:         seedSHA,
-		RedactionVersion:   0,
-		SeedPayload:        seedPayload,
-		CanonicalSeedJSON:  seedJSON,
+
+		ClaimID: claimID,
+
+		RunToken:          runToken,
+		SeedRoomSeq:       1,
+		SeedSHA256:        seedSHA,
+		RedactionVersion:  0,
+		SeedPayload:       seedPayload,
+		CanonicalSeedJSON: seedJSON,
 	}
 }
 
@@ -390,9 +387,10 @@ func TestInteractiveEndSurvivesDroppedACKAndRestartReplaysExactStoredResult(t *t
 	rt := newTestRuntime(t, srv, instToken)
 	secretStore := saveTerminalTestEnrollment(t, ctx, rt.store, srv.URL, instToken)
 	admitted := newTerminalTestAdmitted(runID, roomID, taskID, ctrlWT, id.WorktreeID, claimID, runToken, seedJSON, seedSHA, seedPayload)
+	prepareAdmittedWriter(t, rt, admitted, repo)
 	sink := newWorkroomTimelineSink(io.Discard)
 
-	_, execErr := executeAdmittedTurn(ctx, rt, admitted, repo, "", "", "launch-terminal-ack", []string{wrapper}, sink, nil, io.Discard)
+	_, execErr := executeAdmittedTurn(ctx, rt, admitted, repo, "", "", []string{wrapper}, sink, nil, io.Discard)
 	if execErr == nil {
 		t.Fatal("expected dropped terminal ACK to surface as an error")
 	}
@@ -541,8 +539,9 @@ func TestInteractiveEndStateFollowsOutcomeAndHeldOrSilentSettlement(t *testing.T
 
 			rt := newTestRuntime(t, srv, instToken)
 			admitted := newTerminalTestAdmitted(runID, roomID, taskID, ctrlWT, id.WorktreeID, claimID, runToken, seedJSON, seedSHA, seedPayload)
+			prepareAdmittedWriter(t, rt, admitted, repo)
 			sink := newWorkroomTimelineSink(io.Discard)
-			_, execErr := executeAdmittedTurn(ctx, rt, admitted, repo, "", "", "launch-terminal-state", []string{wrapper}, sink, nil, io.Discard)
+			_, execErr := executeAdmittedTurn(ctx, rt, admitted, repo, "", "", []string{wrapper}, sink, nil, io.Discard)
 			if (execErr != nil) != tc.wantErr {
 				t.Fatalf("executeAdmittedTurn error = %v, wantErr=%v", execErr, tc.wantErr)
 			}
@@ -605,9 +604,10 @@ func TestInteractiveEndStopsLeaseRenewalBeforeTerminalBoundary(t *testing.T) {
 
 	rt := newTestRuntime(t, srv, instToken)
 	admitted := newTerminalTestAdmitted(runID, roomID, taskID, ctrlWT, id.WorktreeID, claimID, runToken, seedJSON, seedSHA, seedPayload)
+	prepareAdmittedWriter(t, rt, admitted, repo)
 	admitted.LeaseExpiresAt = time.Now().UTC().Add(150 * time.Millisecond).Format(time.RFC3339Nano)
 	sink := newWorkroomTimelineSink(io.Discard)
-	_, execErr := executeAdmittedTurn(ctx, rt, admitted, repo, "", "", "launch-terminal-renewal", []string{wrapper}, sink, nil, io.Discard)
+	_, execErr := executeAdmittedTurn(ctx, rt, admitted, repo, "", "", []string{wrapper}, sink, nil, io.Discard)
 	if execErr != nil {
 		t.Fatalf("executeAdmittedTurn error = %v, want nil after accepted End", execErr)
 	}
@@ -665,10 +665,11 @@ func TestInteractiveAbortSendsStoppedEnd(t *testing.T) {
 	rt := newTestRuntime(t, srv, instToken)
 	_ = saveTerminalTestEnrollment(t, ctx, rt.store, srv.URL, instToken)
 	admitted := newTerminalTestAdmitted(runID, roomID, taskID, ctrlWT, id.WorktreeID, claimID, runToken, seedJSON, seedSHA, seedPayload)
+	prepareAdmittedWriter(t, rt, admitted, repo)
 	sink := newWorkroomTimelineSink(io.Discard)
 	done := make(chan error, 1)
 	go func() {
-		_, err := executeAdmittedTurn(ctx, rt, admitted, repo, "", "", "launch-abort", []string{wrapper}, sink, nil, io.Discard)
+		_, err := executeAdmittedTurn(ctx, rt, admitted, repo, "", "", []string{wrapper}, sink, nil, io.Discard)
 		done <- err
 	}()
 
@@ -759,6 +760,7 @@ func TestPrelaunchAbortDuringWaitSeedConsumedSendsStopped(t *testing.T) {
 	rt := newTestRuntime(t, srv, instToken)
 	_ = saveTerminalTestEnrollment(t, ctx, rt.store, srv.URL, instToken)
 	admitted := newTerminalTestAdmitted(runID, roomID, taskID, ctrlWT, id.WorktreeID, claimID, runToken, seedJSON, seedSHA, seedPayload)
+	prepareAdmittedWriter(t, rt, admitted, repo)
 	sink := newWorkroomTimelineSink(io.Discard)
 	type turnResult struct {
 		outcome turnExecutionOutcome
@@ -767,7 +769,7 @@ func TestPrelaunchAbortDuringWaitSeedConsumedSendsStopped(t *testing.T) {
 	done := make(chan turnResult, 1)
 	go func() {
 		outcome, err := executeAdmittedTurn(
-			ctx, rt, admitted, repo, "", "", "launch-prelaunch-abort",
+			ctx, rt, admitted, repo, "", "",
 			[]string{exe, "-test.run=^TestWorkroomHelperProcess$"}, sink, nil, io.Discard,
 		)
 		done <- turnResult{outcome: outcome, err: err}
@@ -861,7 +863,7 @@ func TestReplayPendingGddTerminalOutboxAcksAlreadySettled(t *testing.T) {
 
 	rt := newTestRuntime(t, srv, token)
 	_ = saveTerminalTestEnrollment(t, ctx, rt.store, srv.URL, token)
-	payload := []byte(`{"schema_version":"symmetry.v2.terminal_transition","claim_id":"0193ad43-0000-7000-8000-000000000002","generation":1,"runtime_epoch":0,"state":"failed","transition_id":"` + transitionID + `"}`)
+	payload := []byte(`{"schema_version":"symmetry.v2.terminal_transition","claim_id":"0193ad43-0000-7000-8000-000000000002","state":"failed","transition_id":"` + transitionID + `"}`)
 	if err := rt.store.EnqueueOutbox(ctx, "run_terminal:"+runID+":"+transitionID, replay.TerminalKind(runID, transitionID), payload); err != nil {
 		t.Fatalf("enqueue terminal outbox: %v", err)
 	}

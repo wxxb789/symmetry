@@ -104,9 +104,8 @@ func renewLeaseLoop(ctx context.Context, rt *daemonRuntime, admitted *control.Ad
 	}
 
 	request := control.RunProgressRequest{
-		ClaimID:         admitted.ClaimID,
-		Generation:      admitted.Generation,
-		RuntimeEpoch:    admitted.RuntimeEpoch,
+		ClaimID: admitted.ClaimID,
+
 		ObservedRoomSeq: admitted.SeedRoomSeq,
 	}
 	retryAttempt := 0

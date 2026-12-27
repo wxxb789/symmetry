@@ -10,6 +10,7 @@ import (
 	"io"
 	"strings"
 
+	"github.com/wxxb789/symmetry/daemon/internal/contracts/gen"
 	"github.com/wxxb789/symmetry/daemon/internal/control"
 	"github.com/wxxb789/symmetry/daemon/internal/secrets"
 	"github.com/wxxb789/symmetry/daemon/internal/state"
@@ -188,20 +189,32 @@ func IsTurnClosed(err error) bool {
 }
 
 // TurnRowRetired reports whether a persisted turn row is obsolete and must be
-// removed instead of blocking later outbox rows: a closed Start turn, or a Start
-// whose Run is no longer active (terminal/stopping).
+// removed instead of blocking later outbox rows. Only a known, permanently
+// refused body may retire; refresh, reconcile and ambiguous responses stay durable.
 func TurnRowRetired(err error, prefix string) bool {
 	if IsTurnClosed(err) {
 		return true
 	}
 	var apiErr *control.APIError
-	return prefix == TurnStartKindPrefix && errors.As(err, &apiErr) &&
-		apiErr.Status == 409 && apiErr.Code == "run_not_active"
+	if !IsDefinitiveTurnRefusal(err) || !errors.As(err, &apiErr) {
+		return false
+	}
+	code := gen.ErrorCode(apiErr.Code)
+	// A lost Publish/Hold receipt is unreconciled evidence, not successful
+	// delivery: Control may have previously committed it before losing the ACK.
+	if code == gen.ErrorTurnNotActive && prefix != TurnStartKindPrefix {
+		return false
+	}
+	if code == gen.ErrorRunNotActive {
+		return prefix == TurnStartKindPrefix
+	}
+	// A conflicting immutable turn receipt cannot be fixed by resending this body.
+	return code == gen.ErrorIdempotencyConflict || gen.ErrorRetry[code] == gen.RetryNever
 }
 
 // IsDefinitiveTurnRefusal reports a non-ambiguous 4xx Control refusal for a
-// persisted turn row. The row stays pending, but recover must defer it and keep
-// draining later outbox rows instead of blocking behind it.
+// persisted turn row. A known refreshable business rejection stays pending
+// and does not prevent recovery from attempting later rows in sequence.
 func IsDefinitiveTurnRefusal(err error) bool {
 	var apiErr *control.APIError
 	if !errors.As(err, &apiErr) {
@@ -211,7 +224,7 @@ func IsDefinitiveTurnRefusal(err error) bool {
 		apiErr.Status == 425 || apiErr.Status == 429 || apiErr.Refreshable() {
 		return false
 	}
-	if apiErr.Status == 403 && apiErr.BodyReadErr != nil {
+	if apiErr.BodyReadErr != nil || apiErr.AmbiguousResponse {
 		return false
 	}
 	return true

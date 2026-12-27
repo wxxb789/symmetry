@@ -100,14 +100,13 @@ func (w *scrubStreamWriter) Finish() ([]byte, error) {
 //     registration waits for the live turn to be ready (P1-08),
 //   - Delivers canonical seed frames and turn-bound steer frames over child stdin (P1-03).
 type supervisedTurnBridge struct {
-	mu                   sync.Mutex
-	runID                string
-	turnID               string
-	workroomID           string
-	runToken             string
-	claimID              string
-	generation           int64
-	runtimeEpoch         int64
+	mu         sync.Mutex
+	runID      string
+	turnID     string
+	workroomID string
+	runToken   string
+	claimID    string
+
 	streamAdapter        harness.Adapter
 	knownAdapter         bool
 	trustedProvider      bool
@@ -191,12 +190,11 @@ func newSupervisedTurnBridge(
 	}, nil
 }
 
-func (b *supervisedTurnBridge) BindFence(claimID string, generation, runtimeEpoch int64) {
+func (b *supervisedTurnBridge) BindFence(claimID string) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.claimID = claimID
-	b.generation = generation
-	b.runtimeEpoch = runtimeEpoch
+
 }
 
 // BindExpectedSeed records the committed seed cut from StartTurn for checking
@@ -484,13 +482,12 @@ func (b *supervisedTurnBridge) registerAndBridgeApproval(
 			"summary":   cleanPayload.Summary,
 		})
 		receipt, reqErr := b.rt.client.RequestApproval(ctx, b.runToken, b.runID, control.ApprovalRequestBody{
-			ClaimID:      b.claimID,
-			Generation:   b.generation,
-			RuntimeEpoch: b.runtimeEpoch,
-			WorkroomID:   b.workroomID,
-			TurnID:       b.turnID,
-			ApprovalID:   controlApprovalID,
-			Payload:      promptPayload,
+			ClaimID: b.claimID,
+
+			WorkroomID: b.workroomID,
+			TurnID:     b.turnID,
+			ApprovalID: controlApprovalID,
+			Payload:    promptPayload,
 		})
 		// P1-08: On an ambiguous approval POST error (network timeout / EOF / 5xx where Control
 		// may have already committed the prompt and emitted `approval_state`), reconcile against
@@ -509,13 +506,12 @@ func (b *supervisedTurnBridge) registerAndBridgeApproval(
 					return
 				}
 				receipt, reqErr = b.rt.client.RequestApproval(ctx, b.runToken, b.runID, control.ApprovalRequestBody{
-					ClaimID:      b.claimID,
-					Generation:   b.generation,
-					RuntimeEpoch: b.runtimeEpoch,
-					WorkroomID:   b.workroomID,
-					TurnID:       b.turnID,
-					ApprovalID:   controlApprovalID,
-					Payload:      promptPayload,
+					ClaimID: b.claimID,
+
+					WorkroomID: b.workroomID,
+					TurnID:     b.turnID,
+					ApprovalID: controlApprovalID,
+					Payload:    promptPayload,
 				})
 			}
 			if reqErr != nil && control.IsAmbiguous(reqErr) {

@@ -275,7 +275,7 @@ func TestHTTPScubbedDiffProjectionRedactsSecrets(t *testing.T) {
 		DiffStat:     "2 files changed " + secret,
 		PatchPreview: "+token " + secret,
 	}
-	if err := pushScrubbedDiffProjection(context.Background(), runtime, taskID, runID, claim, 1, 0, wtID, "wt-local", "launch-1", "rcpt-1", snapshot); err != nil {
+	if err := pushScrubbedDiffProjection(context.Background(), runtime, taskID, runID, claim, wtID, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", snapshot); err != nil {
 		t.Fatalf("push diff projection: %v", err)
 	}
 	raw, err := json.Marshal(seenBody)
@@ -288,8 +288,8 @@ func TestHTTPScubbedDiffProjectionRedactsSecrets(t *testing.T) {
 	if !strings.Contains(string(raw), "[REDACTED:") {
 		t.Fatalf("live diff projection carries no redaction marker: %s", raw)
 	}
-	if seenBody["run_id"] != runID || seenBody["local_worktree_id"] != "wt-local" ||
-		seenBody["worktree_id"] != wtID || seenBody["launch_id"] != "launch-1" || seenBody["receipt_id"] != "rcpt-1" {
+	if seenBody["run_id"] != runID || seenBody["local_worktree_id"] != "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" ||
+		seenBody["worktree_id"] != wtID || seenBody["claim_id"] != claim {
 		t.Fatalf("projection identity was not preserved: %s", raw)
 	}
 }

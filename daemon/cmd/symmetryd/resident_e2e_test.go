@@ -30,7 +30,6 @@ import (
 )
 
 const (
-	e2eClaimID           = "0193ad10-0000-7000-8000-0000000000a1"
 	e2eControlWorktreeID = "0193ad10-0000-7000-8000-0000000000c1"
 	e2eTaskID            = "0193ad10-0000-7000-8000-0000000000d1"
 	e2eWorkroomID        = "0193ad10-0000-7000-8000-0000000000e1"
@@ -106,23 +105,21 @@ func (c *e2eControl) serveHTTP(w http.ResponseWriter, r *http.Request) {
 			"task_id":              e2eTaskID,
 			"worktree_id":          e2eControlWorktreeID,
 			"local_worktree_id":    c.localWorktreeID,
-			"owner_session_id":     "e2e-session",
+
 			"target_agent_profile": "codex",
 			"access_mode":          "writer",
-			"generation":           1,
-			"runtime_epoch":        0,
-			"epoch_id":             1,
-			"claim_id":             e2eClaimID,
-			"launch_id":            req.LaunchID,
-			"receipt_id":           req.ReceiptID,
-			"run_token":            "sym_run_e2e_token_123456",
-			"lease_expires_at":     time.Now().Add(time.Hour).UTC().Format(time.RFC3339),
-			"redaction_version":    0,
-			"seed_room_seq":        0,
-			"observed_room_seq":    0,
-			"seed_sha256":          digest,
-			"canonical_seed_json":  string(canonical),
-			"seed_payload":         seedPayload,
+
+			"epoch_id": 1,
+			"claim_id": req.ClaimID,
+
+			"run_token":           "sym_run_e2e_token_123456",
+			"lease_expires_at":    time.Now().Add(time.Hour).UTC().Format(time.RFC3339),
+			"redaction_version":   0,
+			"seed_room_seq":       0,
+			"observed_room_seq":   0,
+			"seed_sha256":         digest,
+			"canonical_seed_json": string(canonical),
+			"seed_payload":        seedPayload,
 		})
 	case r.Method == http.MethodPost && len(segments) == 5 && segments[2] == "runs" && segments[4] == "turns":
 		var req control.StartTurnRequest
@@ -210,16 +207,20 @@ func (c *e2eControl) serveHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 func (c *e2eControl) ack(w http.ResponseWriter, _ *http.Request, local, stateValue, outcome string) {
+	var owner any
+	if stateValue == "writer" {
+		owner = testRunID
+	}
 	c.writeJSON(w, map[string]any{
 		"schema_version":    "symmetry.v2.worktree_ack",
 		"instance_id":       testInstanceID,
 		"worktree_id":       e2eControlWorktreeID,
 		"local_worktree_id": local,
-		"owner_run_id":      testRunID,
-		"owner_session_id":  "e2e-session",
-		"state":             stateValue,
-		"lock_version":      1,
-		"outcome":           outcome,
+		"owner_run_id":      owner,
+
+		"state":        stateValue,
+		"lock_version": 1,
+		"outcome":      outcome,
 	})
 }
 
@@ -390,6 +391,7 @@ func TestResidentServeEndToEndWorkroomAdmitCollectMCPProxyWorkroomAndShutdown(t 
 	t.Setenv("SYMMETRY_DATA_DIR", filepath.Join(dir, "data"))
 
 	runtimeState := newResidentE2ERuntime(t, statePath, server.URL, "instance-token-e2e-123456")
+	registerTestWriter(t, context.Background(), runtimeState.store, repo)
 	if err := runtimeState.registerTeamSecret(controlState.teamSecret); err != nil {
 		t.Fatalf("register team secret: %v", err)
 	}
@@ -570,7 +572,7 @@ func TestResidentServeEndToEndWorkroomAdmitCollectMCPProxyWorkroomAndShutdown(t 
 	if receipt.Pid == 0 || receipt.OSMechanism == "" || receipt.ProvenAt.IsZero() {
 		t.Fatalf("stop receipt is not proven: %+v", receipt)
 	}
-	if receipt.LaunchID == "" || receipt.ReceiptID == "" || receipt.ClaimID != e2eClaimID {
+	if receipt.ClaimID == "" {
 		t.Fatalf("stop receipt lost its writer fence: %+v", receipt)
 	}
 }

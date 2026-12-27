@@ -19,6 +19,7 @@ import (
 
 	"github.com/wxxb789/symmetry/daemon/internal/contracts"
 	"github.com/wxxb789/symmetry/daemon/internal/control"
+	"github.com/wxxb789/symmetry/daemon/internal/worktreeid"
 )
 
 // Goal 0048b: a blocked supervised GDD stage must keep its lease renewed from the
@@ -26,17 +27,17 @@ import (
 // also proves automation runs off the heartbeat goroutine.
 func TestLeaseRenewalAndHeartbeatContinueDuringBlockedGddStage(t *testing.T) {
 	const (
-		roomID      = "0193ad10-0000-7000-8000-0000000048a1"
-		taskID      = "0193ad10-0000-7000-8000-0000000048a2"
-		bundleID    = "0193ad10-0000-7000-8000-0000000048b1"
-		requestID   = "0193ad10-0000-7000-8000-0000000048c1"
-		intentID    = "0193ad10-0000-7000-8000-0000000048d1"
-		runID       = "0193ad10-0000-7000-8000-0000000048e1"
-		claimID     = "0193ad10-0000-7000-8000-0000000048f1"
-		actionKey   = "gdd:stage:implement:lease0048b"
-		policyHex   = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-		runToken    = "sym_run_tok000000000000000000000000000"
-		localWtID   = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+		roomID    = "0193ad10-0000-7000-8000-0000000048a1"
+		taskID    = "0193ad10-0000-7000-8000-0000000048a2"
+		bundleID  = "0193ad10-0000-7000-8000-0000000048b1"
+		requestID = "0193ad10-0000-7000-8000-0000000048c1"
+		intentID  = "0193ad10-0000-7000-8000-0000000048d1"
+		runID     = "0193ad10-0000-7000-8000-0000000048e1"
+
+		actionKey = "gdd:stage:implement:lease0048b"
+		policyHex = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+		runToken  = "sym_run_tok000000000000000000000000000"
+
 		seedRoomSeq = 7
 	)
 	leaseTTL := 2 * time.Second
@@ -70,9 +71,11 @@ func TestLeaseRenewalAndHeartbeatContinueDuringBlockedGddStage(t *testing.T) {
 	}
 	marker := filepath.Join(t.TempDir(), "stage-started")
 	finishedMarker := filepath.Join(t.TempDir(), "stage-finished")
-	t.Setenv("SYMMETRY_TEST_HELPER_MODE", "sleep_stage")
+	finishStage := filepath.Join(t.TempDir(), "stage-release-gate")
+	t.Setenv("SYMMETRY_TEST_HELPER_MODE", "blocked_stage")
 	t.Setenv("SYMMETRY_STAGE_STARTED_FILE", marker)
 	t.Setenv("SYMMETRY_STAGE_FINISHED_FILE", finishedMarker)
+	t.Setenv("SYMMETRY_STAGE_RELEASE_GATE", finishStage)
 	implementJSON, err := json.Marshal([]string{exe, "-test.run=^TestWorkroomHelperProcess$"})
 	if err != nil {
 		t.Fatal(err)
@@ -86,6 +89,7 @@ func TestLeaseRenewalAndHeartbeatContinueDuringBlockedGddStage(t *testing.T) {
 	}
 
 	var (
+		claimID                                               string
 		mu                                                    sync.Mutex
 		pendingServed                                         bool
 		admitCalls, renewCalls, heartbeatCalls, terminalCalls int
@@ -95,6 +99,7 @@ func TestLeaseRenewalAndHeartbeatContinueDuringBlockedGddStage(t *testing.T) {
 		heartbeatTimes                                        []time.Time
 		releaseDone                                           = make(chan struct{})
 		releaseOnce                                           sync.Once
+		finishOnce                                            sync.Once
 		stageReturned                                         = make(chan struct{})
 		stageReturnedOnce                                     sync.Once
 		subjectOID                                            string
@@ -104,12 +109,35 @@ func TestLeaseRenewalAndHeartbeatContinueDuringBlockedGddStage(t *testing.T) {
 	defer close(forceDrop)
 	previousDroppedAck := testDroppedFirstCommandAck.Swap(false)
 	defer testDroppedFirstCommandAck.Store(previousDroppedAck)
+	unblockStageOnProgress := func() {
+		raw, err := os.ReadFile(marker)
+		if err != nil {
+			return
+		}
+		start, err := time.Parse(time.RFC3339Nano, string(raw))
+		if err != nil {
+			return
+		}
+		now := time.Now().Add(time.Nanosecond)
+		if countInRange(renewReceipts, start, now) >= 2 && countInRange(heartbeatTimes, start, now) >= 2 {
+			finishOnce.Do(func() {
+				if err := os.WriteFile(finishStage, nil, 0o600); err != nil {
+					t.Errorf("release stage after observing progress: %v", err)
+				}
+			})
+		}
+	}
 
 	writeJSON := func(w http.ResponseWriter, v any) {
 		w.Header().Set("content-type", "application/json")
 		_ = json.NewEncoder(w).Encode(v)
 	}
 
+	physical, err := worktreeid.Resolve(context.Background(), repoDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	localWtID := physical.WorktreeID
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case r.URL.Path == "/socket/websocket":
@@ -136,7 +164,7 @@ func TestLeaseRenewalAndHeartbeatContinueDuringBlockedGddStage(t *testing.T) {
 					"contract_rev":         1,
 					"check_policy_sha256":  policyHex,
 					"bundle_revision_id":   bundleID,
-					"worktree_path":        repoDir,
+					"local_worktree_id":    localWtID,
 					"seed_payload":         map[string]any{"base_branch": "main", "provider": "github", "repository": "acme/widgets"},
 				}},
 			})
@@ -146,6 +174,7 @@ func TestLeaseRenewalAndHeartbeatContinueDuringBlockedGddStage(t *testing.T) {
 			_ = json.NewDecoder(r.Body).Decode(&req)
 			mu.Lock()
 			admitCalls++
+			claimID = req.ClaimID
 			mu.Unlock()
 			writeJSON(w, map[string]any{
 				"run_id":               runID,
@@ -156,21 +185,19 @@ func TestLeaseRenewalAndHeartbeatContinueDuringBlockedGddStage(t *testing.T) {
 				"target_agent_profile": "gdd",
 				"access_mode":          "writer",
 				"kind":                 "gdd_stage",
-				"generation":           1,
-				"claim_id":             claimID,
-				"runtime_epoch":        0,
-				"run_token":            runToken,
-				"lease_expires_at":     time.Now().UTC().Add(leaseTTL).Truncate(time.Microsecond).Format("2006-01-02T15:04:05.000000Z"),
-				"seed_room_seq":        seedRoomSeq,
-				"owner_session_id":     "sess-gdd-0048b",
-				"launch_id":            req.LaunchID,
-				"receipt_id":           req.ReceiptID,
-				"redaction_version":    0,
-				"seed_sha256":          "",
-				"canonical_seed_json":  "{}",
-				"seed_payload":         map[string]any{},
-				"observed_room_seq":    0,
-				"epoch_id":             0,
+
+				"claim_id": req.ClaimID,
+
+				"run_token":        runToken,
+				"lease_expires_at": time.Now().UTC().Add(leaseTTL).Truncate(time.Microsecond).Format("2006-01-02T15:04:05.000000Z"),
+				"seed_room_seq":    seedRoomSeq,
+
+				"redaction_version":   0,
+				"seed_sha256":         "",
+				"canonical_seed_json": "{}",
+				"seed_payload":        map[string]any{},
+				"observed_room_seq":   0,
+				"epoch_id":            0,
 			})
 
 		case r.Method == http.MethodPost && r.URL.Path == "/api/v2/runs/"+runID+"/progress":
@@ -184,13 +211,14 @@ func TestLeaseRenewalAndHeartbeatContinueDuringBlockedGddStage(t *testing.T) {
 			}
 			var req control.RunProgressRequest
 			_ = json.Unmarshal(raw, &req)
-			if req.ClaimID != claimID || req.Generation != 1 || req.RuntimeEpoch != 0 || req.ObservedRoomSeq != seedRoomSeq {
+			if req.ClaimID != claimID || req.ObservedRoomSeq != seedRoomSeq {
 				t.Errorf("unexpected Renew request: %+v", req)
 			}
 			mu.Lock()
 			renewCalls++
 			renewRequests = append(renewRequests, req)
 			renewReceipts = append(renewReceipts, time.Now())
+			unblockStageOnProgress()
 			mu.Unlock()
 			writeJSON(w, map[string]any{
 				"run_id":            runID,
@@ -287,10 +315,10 @@ func TestLeaseRenewalAndHeartbeatContinueDuringBlockedGddStage(t *testing.T) {
 				"instance_id":       testInstanceID,
 				"local_worktree_id": localWtID,
 				"owner_run_id":      nil,
-				"owner_session_id":  nil,
-				"state":             "unclaimed",
-				"lock_version":      2,
-				"outcome":           "released",
+
+				"state":        "unclaimed",
+				"lock_version": 2,
+				"outcome":      "released",
 			})
 			releaseOnce.Do(func() { close(releaseDone) })
 
@@ -298,6 +326,7 @@ func TestLeaseRenewalAndHeartbeatContinueDuringBlockedGddStage(t *testing.T) {
 			mu.Lock()
 			heartbeatCalls++
 			heartbeatTimes = append(heartbeatTimes, time.Now())
+			unblockStageOnProgress()
 			mu.Unlock()
 			writeJSON(w, map[string]any{
 				"schema_version":       "symmetry.v2.worktree_heartbeat_ack",
@@ -323,6 +352,10 @@ func TestLeaseRenewalAndHeartbeatContinueDuringBlockedGddStage(t *testing.T) {
 	defer server.Close()
 
 	rt := newTestRuntime(t, server, "sym_instance_token_lease_renewal_1234567890")
+	registerTestWriter(t, context.Background(), rt.store, repoDir)
+	if err := rt.store.MarkWorktreesReported(context.Background(), []string{localWtID}, time.Now()); err != nil {
+		t.Fatal(err)
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 	defer cancel()
 	loopErr := make(chan error, 1)
@@ -413,7 +446,7 @@ func TestLeaseRenewalAndHeartbeatContinueDuringBlockedGddStage(t *testing.T) {
 		t.Fatalf("frozen subject = %q, want HEAD %q", subjectOID, headOID)
 	}
 	for _, req := range renewRequests {
-		if req.ClaimID != claimID || req.Generation != 1 || req.RuntimeEpoch != 0 || req.ObservedRoomSeq != seedRoomSeq {
+		if req.ClaimID != claimID || req.ObservedRoomSeq != seedRoomSeq {
 			t.Fatalf("renew request = %+v", req)
 		}
 	}
@@ -436,12 +469,11 @@ func countInRange(times []time.Time, start, finish time.Time) int {
 // terminal rejection without waiting for ctx cancellation.
 func TestStartLeaseRenewalRetriesTransientAndStopsOnLeaseError(t *testing.T) {
 	admitted := &control.AdmittedRun{
-		RunID:        "0193ad10-0000-7000-8000-0000000049a1",
-		RunToken:     "sym_run_tok000000000000000000000000000",
-		ClaimID:      "0193ad10-0000-7000-8000-0000000049a2",
-		Generation:   1,
-		RuntimeEpoch: 0,
-		SeedRoomSeq:  3,
+		RunID:    "0193ad10-0000-7000-8000-0000000049a1",
+		RunToken: "sym_run_tok000000000000000000000000000",
+		ClaimID:  "0193ad10-0000-7000-8000-0000000049a2",
+
+		SeedRoomSeq: 3,
 	}
 
 	var (
@@ -523,10 +555,10 @@ func TestLeaseRenewalWaitCapsRetryBackoffNearDeadline(t *testing.T) {
 
 func TestStartLeaseRenewalLogsAndSurfacesFatalError(t *testing.T) {
 	admitted := &control.AdmittedRun{
-		RunID:          "0193ad10-0000-7000-8000-0000000049b1",
-		RunToken:       "sym_run_tok000000000000000000000000000",
-		ClaimID:        "0193ad10-0000-7000-8000-0000000049b2",
-		Generation:     1,
+		RunID:    "0193ad10-0000-7000-8000-0000000049b1",
+		RunToken: "sym_run_tok000000000000000000000000000",
+		ClaimID:  "0193ad10-0000-7000-8000-0000000049b2",
+
 		LeaseExpiresAt: time.Now().UTC().Add(2 * time.Second).Format(time.RFC3339Nano),
 	}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -564,10 +596,10 @@ func TestStartLeaseRenewalLogsAndSurfacesFatalError(t *testing.T) {
 
 func TestStartLeaseRenewalSurfacesDeadlineExit(t *testing.T) {
 	admitted := &control.AdmittedRun{
-		RunID:          "0193ad10-0000-7000-8000-0000000049c1",
-		RunToken:       "sym_run_tok000000000000000000000000000",
-		ClaimID:        "0193ad10-0000-7000-8000-0000000049c2",
-		Generation:     1,
+		RunID:    "0193ad10-0000-7000-8000-0000000049c1",
+		RunToken: "sym_run_tok000000000000000000000000000",
+		ClaimID:  "0193ad10-0000-7000-8000-0000000049c2",
+
 		LeaseExpiresAt: time.Now().UTC().Add(-(leaseClockSkewAllowance + time.Second)).Format(time.RFC3339Nano),
 	}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

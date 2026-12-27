@@ -9,6 +9,7 @@ import (
 
 	"github.com/wxxb789/symmetry/daemon/internal/control"
 	"github.com/wxxb789/symmetry/daemon/internal/replay"
+	"github.com/wxxb789/symmetry/daemon/internal/state"
 )
 
 // journalAndSendTurn persists the exact scrubbed Start/Publish/Hold body in the
@@ -25,7 +26,7 @@ func journalAndSendTurn[T any](
 	kind, outboxID string,
 	payload []byte,
 	send func(context.Context, string) (T, error),
-	retireOnReject func(error) bool,
+	supersedes string,
 ) (T, error) {
 	var zero T
 	if rt == nil || rt.client == nil || rt.store == nil {
@@ -38,8 +39,14 @@ func journalAndSendTurn[T any](
 	cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), launchStopGrace)
 	defer cancel()
 
-	if err := rt.journalPreScrubbedOutbox(cleanupCtx, outboxID, kind, payload); err != nil {
-		return zero, fmt.Errorf("journal %s: %w", outboxID, err)
+	var journalErr error
+	if supersedes == "" {
+		journalErr = rt.journalPreScrubbedOutbox(cleanupCtx, outboxID, kind, payload)
+	} else {
+		journalErr = rt.store.ReplaceTurnOutbox(cleanupCtx, supersedes, state.OutboxItem{ID: outboxID, Kind: kind, Payload: payload})
+	}
+	if journalErr != nil {
+		return zero, fmt.Errorf("journal %s: %w", outboxID, journalErr)
 	}
 
 	token := strings.TrimSpace(admitted.RunToken)
@@ -48,21 +55,25 @@ func journalAndSendTurn[T any](
 	}
 	result, err := send(cleanupCtx, token)
 	if err != nil && control.IsAmbiguous(err) {
-		_ = rt.store.RecordDeliveryAttempt(cleanupCtx, outboxID)
+		if attemptErr := rt.store.RecordDeliveryAttempt(cleanupCtx, outboxID); attemptErr != nil {
+			return zero, errors.Join(err, attemptErr)
+		}
 		instanceToken := strings.TrimSpace(rt.token)
 		if instanceToken != "" {
 			result, err = send(cleanupCtx, instanceToken)
 		}
 	}
 	if err != nil {
-		_ = rt.store.RecordDeliveryAttempt(cleanupCtx, outboxID)
-		if control.IsPermanentRejection(err) || (retireOnReject != nil && retireOnReject(err)) {
-			_ = rt.store.AckOutbox(cleanupCtx, outboxID)
+		if attemptErr := rt.store.RecordDeliveryAttempt(cleanupCtx, outboxID); attemptErr != nil {
+			return zero, errors.Join(err, attemptErr)
+		}
+		prefix, _, _, _ := replay.ParseTurnKind(kind)
+		if replay.TurnRowRetired(err, prefix) {
+			return zero, errors.Join(err, rt.store.AckOutbox(cleanupCtx, outboxID))
 		}
 		return zero, err
 	}
-	_ = rt.store.AckOutbox(cleanupCtx, outboxID)
-	return result, nil
+	return result, rt.store.AckOutbox(cleanupCtx, outboxID)
 }
 
 func submitTurnStart(
@@ -83,7 +94,7 @@ func submitTurnStart(
 		func(sendCtx context.Context, token string) (*control.StartTurnReceipt, error) {
 			return rt.client.StartTurnBodyWithReceipt(sendCtx, token, admitted.RunID, payload)
 		},
-		nil,
+		"",
 	)
 }
 
@@ -105,7 +116,7 @@ func submitTurnPublish(
 		func(sendCtx context.Context, token string) (*control.RoomMessageAck, error) {
 			return rt.client.PublishRoomMessageBody(sendCtx, token, admitted.RunID, payload)
 		},
-		isStaleRoomSeqRefusal,
+		"",
 	)
 }
 
@@ -127,7 +138,7 @@ func submitTurnHold(
 		func(sendCtx context.Context, token string) (struct{}, error) {
 			return struct{}{}, rt.client.HoldStaleReplyBody(sendCtx, token, admitted.RunID, payload)
 		},
-		nil,
+		"turn_publish:"+admitted.RunID+":"+turnID,
 	)
 	return err
 }
@@ -140,10 +151,12 @@ func isStaleRoomSeqRefusal(err error) bool {
 	return errors.As(err, &apiErr) && apiErr.Status == http.StatusConflict && strings.HasPrefix(apiErr.Code, "stale_room_seq")
 }
 
+var errTurnReplayOrderBlocked = errors.New("unresolved turn delivery blocks later terminal replay")
+
 // replayPendingTurnOutbox drains pending Start/Publish/Hold outbox rows under the
 // resident serve automation tick so a restarted daemon converges without a manual
-// recover command. A Start row whose turn already closed is retired; other errors
-// stay pending for a later tick.
+// recover command. Definitively refused rows retire; transient and refreshable
+// rows stay pending for a later tick.
 func replayPendingTurnOutbox(ctx context.Context, rt *daemonRuntime, limit int) (int, error) {
 	if rt == nil || rt.store == nil || rt.client == nil {
 		return 0, nil
@@ -159,8 +172,7 @@ func replayPendingTurnOutbox(ctx context.Context, rt *daemonRuntime, limit int) 
 	for {
 		items, err := rt.store.PendingOutboxAfter(ctx, cursor, limit)
 		if err != nil {
-			errs = append(errs, err)
-			break
+			return drained, errors.Join(append(errs, errTurnReplayOrderBlocked, err)...)
 		}
 		if len(items) == 0 {
 			break
@@ -173,16 +185,25 @@ func replayPendingTurnOutbox(ctx context.Context, rt *daemonRuntime, limit int) 
 			}
 			_, sendErr := replay.SubmitTurnOutboxItem(ctx, rt.client, rt.token, item, kind, runID, turnID)
 			if sendErr != nil {
-				_ = rt.store.RecordDeliveryAttempt(ctx, item.ID)
+				if attemptErr := rt.store.RecordDeliveryAttempt(ctx, item.ID); attemptErr != nil {
+					return drained, errors.Join(append(errs, errTurnReplayOrderBlocked, sendErr, attemptErr)...)
+				}
 				if replay.TurnRowRetired(sendErr, kind) {
-					_ = rt.store.AckOutbox(ctx, item.ID)
+					if err := rt.store.AckOutbox(ctx, item.ID); err != nil {
+						return drained, errors.Join(append(errs, errTurnReplayOrderBlocked, sendErr, err)...)
+					}
 					drained++
 					continue
 				}
 				errs = append(errs, fmt.Errorf("replay %s: %w", item.ID, sendErr))
+				if !replay.IsDefinitiveTurnRefusal(sendErr) {
+					return drained, errors.Join(append(errs, errTurnReplayOrderBlocked)...)
+				}
 				continue
 			}
-			_ = rt.store.AckOutbox(ctx, item.ID)
+			if err := rt.store.AckOutbox(ctx, item.ID); err != nil {
+				return drained, errors.Join(append(errs, errTurnReplayOrderBlocked, err)...)
+			}
 			drained++
 		}
 		if len(items) < limit {

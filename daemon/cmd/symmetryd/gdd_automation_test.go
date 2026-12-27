@@ -22,6 +22,7 @@ import (
 	"github.com/wxxb789/symmetry/daemon/internal/gdd"
 	"github.com/wxxb789/symmetry/daemon/internal/scrubber"
 	"github.com/wxxb789/symmetry/daemon/internal/state"
+	"github.com/wxxb789/symmetry/daemon/internal/worktreeid"
 )
 
 type fakeCmdRunner struct {
@@ -195,8 +196,8 @@ func TestDaemonMode2PipelineAndCrashRecoveryEndToEnd(t *testing.T) {
 		reqPubID    = "0193ad10-0000-7000-8000-000000000013"
 		intentPubID = "0193ad10-0000-7000-8000-000000000023"
 		policyHex   = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-		localWtID   = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
-		customBase  = "release/2026"
+
+		customBase = "release/2026"
 	)
 
 	// Create real git repo with consented deliverable file.
@@ -232,6 +233,11 @@ func TestDaemonMode2PipelineAndCrashRecoveryEndToEnd(t *testing.T) {
 		crashState      string
 	)
 
+	physical, err := worktreeid.Resolve(context.Background(), repoDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	localWtID := physical.WorktreeID
 	githubSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("content-type", "application/json")
 		branch := fmt.Sprintf("symmetry/gdd/%s-gen2", taskID[:8])
@@ -317,7 +323,7 @@ func TestDaemonMode2PipelineAndCrashRecoveryEndToEnd(t *testing.T) {
 					"contract_rev":         1,
 					"check_policy_sha256":  policyHex,
 					"bundle_revision_id":   bundleID,
-					"worktree_path":        repoDir,
+					"local_worktree_id":    localWtID,
 					"seed_payload":         seed,
 				}},
 			})
@@ -345,21 +351,19 @@ func TestDaemonMode2PipelineAndCrashRecoveryEndToEnd(t *testing.T) {
 				"target_agent_profile": "gdd",
 				"access_mode":          access,
 				"kind":                 "gdd_stage",
-				"generation":           1,
-				"claim_id":             "0193ad10-0000-7000-8000-000000000088",
-				"runtime_epoch":        0,
-				"run_token":            "sym_run_tok000000000000000000000000000",
-				"lease_expires_at":     time.Now().UTC().Add(time.Hour).Format("2006-01-02T15:04:05Z"),
-				"seed_room_seq":        1,
-				"owner_session_id":     "sess-mode2",
-				"launch_id":            req.LaunchID,
-				"receipt_id":           req.ReceiptID,
-				"redaction_version":    0,
-				"seed_sha256":          "",
-				"canonical_seed_json":  "{}",
-				"seed_payload":         map[string]any{},
-				"observed_room_seq":    0,
-				"epoch_id":             0,
+
+				"claim_id": req.ClaimID,
+
+				"run_token":        "sym_run_tok000000000000000000000000000",
+				"lease_expires_at": time.Now().UTC().Add(time.Hour).Format("2006-01-02T15:04:05Z"),
+				"seed_room_seq":    1,
+
+				"redaction_version":   0,
+				"seed_sha256":         "",
+				"canonical_seed_json": "{}",
+				"seed_payload":        map[string]any{},
+				"observed_room_seq":   0,
+				"epoch_id":            0,
 			})
 		case r.Method == http.MethodPut && strings.Contains(r.URL.Path, "/terminal/"):
 			// P1-01: Validate the daemon's exact terminal JSON against the protocol schema.
@@ -397,10 +401,10 @@ func TestDaemonMode2PipelineAndCrashRecoveryEndToEnd(t *testing.T) {
 				"instance_id":       "0193ad10-0000-7000-8000-0000000000cc",
 				"local_worktree_id": localWtID,
 				"owner_run_id":      nil,
-				"owner_session_id":  nil,
-				"state":             "unclaimed",
-				"lock_version":      2,
-				"outcome":           "released",
+
+				"state":        "unclaimed",
+				"lock_version": 2,
+				"outcome":      "released",
 			})
 		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/worktree-claims/no-launch-stop"):
 			rawStop, _ := io.ReadAll(r.Body)
@@ -553,6 +557,7 @@ func TestDaemonMode2PipelineAndCrashRecoveryEndToEnd(t *testing.T) {
 		t.Fatalf("open store: %v", err)
 	}
 	defer store.Close()
+	registerTestWriter(t, context.Background(), store, repoDir)
 	boundary := egress.New(scrubber.NewRegistry())
 	store.SetOutboxScrubber(func(raw []byte) ([]byte, error) {
 		scrubbed, _, err := boundary.StructuredPayload(raw)
@@ -868,7 +873,7 @@ func TestUnboundGddWriterStageNeverRunsInDaemonCWD(t *testing.T) {
 		sr,
 		&control.AdmittedRun{RunID: "0193ad10-0000-7000-8000-0000000000ad"},
 	)
-	if err == nil || !strings.Contains(err.Error(), "has no bound worktree path") {
+	if err == nil || !strings.Contains(err.Error(), "writer stage has no writer admission") {
 		t.Fatalf("G-CWD: unbound writer stage must fail closed before the writer process; got %v", err)
 	}
 	if disposition != gddStageFailed || actionKey != "" || mech != "" || pid != 0 {

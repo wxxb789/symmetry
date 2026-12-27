@@ -542,7 +542,7 @@ type GddStageRequestView struct {
 	ContractRev        *int64  `json:"contract_rev,omitempty"`
 	CheckPolicySha256  *string `json:"check_policy_sha256,omitempty"`
 	BundleRevisionId   *string `json:"bundle_revision_id,omitempty"`
-	WorktreePath       *string `json:"worktree_path,omitempty"`
+	LocalWorktreeId    *string `json:"local_worktree_id,omitempty"`
 	SeedPayload        any     `json:"seed_payload"`
 }
 

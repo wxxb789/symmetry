@@ -7,11 +7,13 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"log/slog"
 	"slices"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/wxxb789/symmetry/daemon/internal/contracts/gen"
 	"github.com/wxxb789/symmetry/daemon/internal/control"
 	"github.com/wxxb789/symmetry/daemon/internal/harness"
 	"github.com/wxxb789/symmetry/daemon/internal/harness/registry"
@@ -40,29 +42,9 @@ type registrationBody struct {
 	ReadOnly         *readOnlySummary `json:"read_only,omitempty"`
 }
 
-type releaseBody struct {
-	SchemaVersion   string        `json:"schema_version"`
-	LocalWorktreeID string        `json:"local_worktree_id"`
-	OwnerRunID      string        `json:"owner_run_id"`
-	OwnerSessionID  string        `json:"owner_session_id"`
-	ClaimID         string        `json:"claim_id,omitempty"`
-	Generation      int64         `json:"generation,omitempty"`
-	RuntimeEpoch    *int64        `json:"runtime_epoch,omitempty"`
-	LaunchID        string        `json:"launch_id,omitempty"`
-	StopProof       stopProofBody `json:"stop_proof"`
-}
-
-type stopProofBody struct {
-	WaitStopped bool   `json:"wait_stopped"`
-	OSMechanism string `json:"os_mechanism"`
-	LaunchID    string `json:"launch_id,omitempty"`
-	ReceiptID   string `json:"receipt_id,omitempty"`
-}
-
 type heartbeatClaim struct {
-	State          string  `json:"state"`
-	OwnerRunID     *string `json:"owner_run_id"`
-	OwnerSessionID *string `json:"owner_session_id"`
+	State      string  `json:"state"`
+	OwnerRunID *string `json:"owner_run_id"`
 }
 
 type heartbeatWorktree struct {
@@ -264,99 +246,74 @@ func registerWorktree(
 	return &worktree, nil
 }
 
-// releaseWriter clears a writer claim only from a durable supervisor stop
-// receipt. The receipt is written after the OS proves the tree gone, so a lost
-// Control response replays instead of silently losing the release.
-func releaseWriter(
-	ctx context.Context,
-	runtime *daemonRuntime,
-	worktreeID, runID, session string,
-) (*state.WorktreeRelease, error) {
+// releaseWriter sends only the exact journaled proof, never an unverified stop.
+func releaseWriter(ctx context.Context, runtime *daemonRuntime, worktreeID, runID, claimID string) (*state.WorktreeRelease, error) {
 	receipt, err := runtime.store.WorktreeReleaseFor(ctx, worktreeID, runID)
 	if err != nil {
 		return nil, err
 	}
-	if receipt == nil {
-		return nil, fmt.Errorf("%w: worktree %s run %s", state.ErrWorktreeReleaseNotProven, worktreeID, runID)
+	if receipt == nil || claimID == "" || receipt.ClaimID != claimID {
+		return nil, fmt.Errorf("%w: worktree %s run %s claim %s", state.ErrWorktreeReleaseNotProven, worktreeID, runID, claimID)
 	}
-	if receipt.OwnerSessionID != session {
-		return nil, fmt.Errorf("%w: receipt belongs to session %s", state.ErrWorktreeLockOwner, receipt.OwnerSessionID)
-	}
-	if receipt.EvidencePending {
-		if _, recErr := reconcilePendingWorktreeEvidence(ctx, runtime, receipt); recErr != nil {
-			return nil, fmt.Errorf("%w: final worktree evidence capture still pending: %v", state.ErrWorktreeReleaseNotProven, recErr)
-		}
-		receipt.EvidencePending = false
-	}
-	if receipt.EvidencePending {
-		return nil, fmt.Errorf("%w: final worktree evidence capture still pending", state.ErrWorktreeReleaseNotProven)
-	}
-	if receipt.OSMechanism == "" {
-		return nil, state.ErrWorktreeReleaseNotProven
-	}
-	// Verify the stop receipt is bound to the active physical launch incarnation
-	// (if any) so an old stop proof can never release a newer launch.
-	if lock, found, err := runtime.store.WorktreeLockFor(ctx, worktreeID); err != nil {
-		return nil, err
-	} else if found && lock.OwnerRunID == runID && lock.LaunchID != "" && receipt.LaunchID != lock.LaunchID {
-		return nil, fmt.Errorf("%w: receipt launch %q does not match active launch %q", state.ErrWorktreeReleaseNotProven, receipt.LaunchID, lock.LaunchID)
-	}
-
-	// Local run-env cleanup is authorized by the matching durable stop receipt
-	// alone and MUST run independently of whether Control accepts the network
-	// release (outage, 5xx, or permanent 409 fence rejection).
-	purgeErr := purgeStaleLaunchRunEnv(runtime.enrollment.Scope(), receipt.OwnerRunID, receipt.LaunchID)
-	if purgeErr != nil {
-		purgeErr = fmt.Errorf("purge stopped launch run-env for run %s launch %s: %w", receipt.OwnerRunID, receipt.LaunchID, purgeErr)
-	}
+	purgeErr := purgeStoppedRunEnv(runtime, receipt)
 	if err := sendWorktreeRelease(ctx, runtime, receipt); err != nil {
 		return nil, errors.Join(purgeErr, err)
 	}
 	if purgeErr != nil {
 		return nil, purgeErr
 	}
-	if err := runtime.store.AcknowledgeWorktreeRelease(ctx, worktreeID, runID, receipt.LaunchID, receipt.ReceiptID, utcNow()); err != nil {
-		return nil, err
-	}
-	return receipt, nil
+	return receipt, runtime.store.AcknowledgeWriterStop(ctx, *receipt)
 }
 
-// sendWorktreeRelease posts one proven stop and validates the ACK envelope.
-func sendWorktreeRelease(ctx context.Context, runtime *daemonRuntime, receipt *state.WorktreeRelease) error {
-	if receipt.AcknowledgedAt.IsZero() {
-		if receipt.LaunchID == "" || receipt.ReceiptID == "" || receipt.ClaimID == "" || receipt.Generation <= 0 {
-			return fmt.Errorf("%w: stop receipt is missing complete fence or receipt identity", state.ErrWorktreeReleaseNotProven)
-		}
-		epoch := receipt.RuntimeEpoch
-		req := releaseBody{
-			SchemaVersion:   "symmetry.v2.worktree_release",
-			LocalWorktreeID: receipt.WorktreeID,
-			OwnerRunID:      receipt.OwnerRunID,
-			OwnerSessionID:  receipt.OwnerSessionID,
-			ClaimID:         receipt.ClaimID,
-			Generation:      receipt.Generation,
-			RuntimeEpoch:    &epoch,
-			LaunchID:        receipt.LaunchID,
-			StopProof: stopProofBody{
-				WaitStopped: true,
-				OSMechanism: receipt.OSMechanism,
-				LaunchID:    receipt.LaunchID,
-				ReceiptID:   receipt.ReceiptID,
-			},
-		}
-		body, err := json.Marshal(req)
-		if err != nil {
-			return err
-		}
-		scrubbed, err := runtime.scrubStructured(body)
-		if err != nil {
-			return err
-		}
-		if _, err := runtime.client.ReleaseWorktree(ctx, runtime.token, runtime.instanceID(), scrubbed); err != nil {
-			return fmt.Errorf("worktree release for run %s is journaled; replay with `symmetryd recover` or heartbeat replay: %w", receipt.OwnerRunID, err)
-		}
+func purgeStoppedRunEnv(runtime *daemonRuntime, receipt *state.WorktreeRelease) error {
+	if err := purgeStaleLaunchRunEnv(runtime.enrollment.Scope(), receipt.OwnerRunID, receipt.LaunchID); err != nil {
+		return fmt.Errorf("purge stopped run-env for run %s: %w", receipt.OwnerRunID, err)
 	}
 	return nil
+}
+
+func worktreeStopProof(receipt *state.WorktreeRelease) gen.StopProof {
+	return gen.StopProof{RunId: receipt.OwnerRunID, ClaimId: receipt.ClaimID, OsMechanism: receipt.OSMechanism, WaitStopped: true}
+}
+
+func sendWorktreeRelease(ctx context.Context, runtime *daemonRuntime, receipt *state.WorktreeRelease) error {
+	if !receipt.AcknowledgedAt.IsZero() {
+		return nil
+	}
+	if receipt.ClaimID == "" || receipt.OSMechanism == "" || receipt.Pid <= 0 {
+		return state.ErrWorktreeReleaseNotProven
+	}
+	if lock, found, err := runtime.store.WorktreeLockFor(ctx, receipt.WorktreeID); err != nil {
+		return err
+	} else if found && lock.OwnerRunID == receipt.OwnerRunID && lock.ClaimID != receipt.ClaimID {
+		return state.ErrWorktreeLockOwner
+	}
+	body, err := json.Marshal(gen.WorktreeRelease{
+		SchemaVersion: "symmetry.v2.worktree_release", LocalWorktreeId: receipt.WorktreeID, StopProof: worktreeStopProof(receipt),
+	})
+	if err != nil {
+		return err
+	}
+	if _, err := runtime.client.ReleaseWorktree(ctx, runtime.token, runtime.instanceID(), receipt.WorktreeID, body); err != nil {
+		return fmt.Errorf("worktree release for run %s (journaled): %w", receipt.OwnerRunID, classifyStopRejection(err))
+	}
+	return nil
+}
+
+func classifyStopRejection(err error) error {
+	var rejection *control.APIError
+	if !errors.As(err, &rejection) || rejection.BodyReadErr != nil || rejection.AmbiguousResponse || rejection.Refreshable() ||
+		rejection.Status < 400 || rejection.Status >= 500 {
+		return err
+	}
+	disposition, known := gen.ErrorRetry[gen.ErrorCode(rejection.Code)]
+	if requiredStatus := occupancyErrorStatus(gen.ErrorCode(rejection.Code)); !known || (requiredStatus != 0 && rejection.Status != requiredStatus) {
+		return fmt.Errorf("unclassified stop response (retain ownership): %w", err)
+	}
+	if rejection.Code == string(gen.ErrorSwitchInProgress) {
+		return fmt.Errorf("stop must be settled by the active switch: %w", err)
+	}
+	return fmt.Errorf("stop refused (retry=%s; retain ownership): %w", disposition, err)
 }
 
 // worktreeReleasePerReceiptTimeout bounds each individual remote release
@@ -390,8 +347,20 @@ func replayWorktreeReleasesWithBudget(ctx context.Context, runtime *daemonRuntim
 	if pendingEvidence, evErr := runtime.store.PendingEvidenceWorktreeReleases(ctx); evErr != nil {
 		failures = append(failures, evErr)
 	} else {
+		evidenceCtx := ctx
+		if remoteBudget > 0 {
+			var cancel context.CancelFunc
+			evidenceCtx, cancel = context.WithTimeout(ctx, remoteBudget)
+			defer cancel()
+		}
 		for i := range pendingEvidence {
-			if _, rErr := reconcilePendingWorktreeEvidence(ctx, runtime, &pendingEvidence[i]); rErr != nil {
+			if evidenceCtx.Err() != nil {
+				break
+			}
+			itemCtx, cancel := context.WithTimeout(evidenceCtx, worktreeReleasePerReceiptTimeout)
+			_, rErr := reconcilePendingWorktreeEvidence(itemCtx, runtime, &pendingEvidence[i])
+			cancel()
+			if rErr != nil {
 				failures = append(failures, rErr)
 			}
 		}
@@ -411,18 +380,14 @@ func replayWorktreeReleasesWithBudget(ctx context.Context, runtime *daemonRuntim
 	// Pass 1: verify lock incarnation and purge ALL eligible stopped run-env
 	// directories locally before making any network calls.
 	for _, receipt := range pending {
-		if receipt.EvidencePending {
-			continue
-		}
 		if lock, found, err := runtime.store.WorktreeLockFor(ctx, receipt.WorktreeID); err != nil {
 			failures = append(failures, err)
 			continue
-		} else if found && lock.OwnerRunID == receipt.OwnerRunID && lock.LaunchID != "" && receipt.LaunchID != lock.LaunchID {
+		} else if found && lock.OwnerRunID == receipt.OwnerRunID && receipt.ClaimID != lock.ClaimID {
 			continue
 		}
-		purgeErr := purgeStaleLaunchRunEnv(runtime.enrollment.Scope(), receipt.OwnerRunID, receipt.LaunchID)
+		purgeErr := purgeStoppedRunEnv(runtime, &receipt)
 		if purgeErr != nil {
-			purgeErr = fmt.Errorf("purge stopped launch run-env for run %s launch %s: %w", receipt.OwnerRunID, receipt.LaunchID, purgeErr)
 			failures = append(failures, purgeErr)
 		}
 		eligible = append(eligible, eligibleReceipt{receipt: receipt, purgeErr: purgeErr})
@@ -480,7 +445,7 @@ func replayWorktreeReleasesWithBudget(ctx context.Context, runtime *daemonRuntim
 			_ = runtime.store.MarkWorktreeReleaseAttempted(ctx, current.WorktreeID, current.OwnerRunID, current.LaunchID, current.ReceiptID, utcNow())
 			continue
 		}
-		if err := runtime.store.AcknowledgeWorktreeRelease(ctx, current.WorktreeID, current.OwnerRunID, current.LaunchID, current.ReceiptID, utcNow()); err != nil {
+		if err := runtime.store.AcknowledgeWriterStop(ctx, current); err != nil {
 			failures = append(failures, err)
 			continue
 		}
@@ -491,7 +456,14 @@ func replayWorktreeReleasesWithBudget(ctx context.Context, runtime *daemonRuntim
 			}
 		}
 	}
-	return released, errors.Join(failures...)
+	recoveryCtx := ctx
+	if !batchDeadline.IsZero() {
+		var cancel context.CancelFunc
+		recoveryCtx, cancel = context.WithDeadline(ctx, batchDeadline)
+		defer cancel()
+	}
+	settled, recoveryErr := recoverWriterAdmissions(recoveryCtx, runtime)
+	return released + settled, errors.Join(append(failures, recoveryErr)...)
 }
 
 func runHeartbeat(ctx context.Context, args []string, stdout io.Writer) error {
@@ -601,7 +573,9 @@ func startAutomationWorker(ctx context.Context, runtime *daemonRuntime) (func(),
 // stalled release endpoint can neither block local cleanup nor hold up the
 // heartbeat for a full client timeout cycle.
 func heartbeatOnce(ctx context.Context, runtime *daemonRuntime) (*control.HeartbeatAck, []string, error) {
-	_, _ = replayWorktreeReleasesWithBudget(ctx, runtime, nil, heartbeatReleaseReplayBudget)
+	if _, err := replayWorktreeReleasesWithBudget(ctx, runtime, nil, heartbeatReleaseReplayBudget); err != nil && ctx.Err() == nil {
+		slog.Warn("worktree recovery remains pending", "error", err)
+	}
 	body, worktreeIDs, err := buildHeartbeat(ctx, runtime)
 	if err != nil {
 		return nil, nil, err
@@ -681,9 +655,9 @@ func buildHeartbeat(ctx context.Context, runtime *daemonRuntime) ([]byte, []stri
 		if !worktree.ReportedAt.IsZero() {
 			entry.ReportedAt = worktree.ReportedAt.UTC().Format(time.RFC3339Nano)
 		}
-		if lock, ok := lockByWorktree[worktree.WorktreeID]; ok {
-			ownerRun, ownerSession := lock.OwnerRunID, lock.OwnerSessionID
-			entry.Claim = heartbeatClaim{State: "writer", OwnerRunID: &ownerRun, OwnerSessionID: &ownerSession}
+		if lock, ok := lockByWorktree[worktree.WorktreeID]; ok && lock.OwnerRunID != "" {
+			ownerRun := lock.OwnerRunID
+			entry.Claim = heartbeatClaim{State: "writer", OwnerRunID: &ownerRun}
 		}
 		reports = append(reports, entry)
 	}

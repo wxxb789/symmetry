@@ -63,7 +63,7 @@ func TestConcurrentWorktreeReleaseWriterAndReplayAreIdempotent(t *testing.T) {
 		ack := worktreeAck()
 		ack["local_worktree_id"] = id.WorktreeID
 		ack["owner_run_id"] = nil
-		ack["owner_session_id"] = nil
+
 		ack["state"] = "unclaimed"
 		ack["outcome"] = "released"
 		w.Header().Set("content-type", "application/json")
@@ -96,7 +96,7 @@ func TestConcurrentWorktreeReleaseWriterAndReplayAreIdempotent(t *testing.T) {
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
-		_, releaseErr = releaseWriter(ctx, rt, id.WorktreeID, runID, session)
+		_, releaseErr = releaseWriter(ctx, rt, id.WorktreeID, runID, claimID)
 	}()
 	select {
 	case <-releaseStarted:

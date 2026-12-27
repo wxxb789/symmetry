@@ -46,9 +46,9 @@ func startWorkroomLiveRelay(
 		return ws.Dial(dialCtx, rawURL, protocols, headers)
 	}
 	client := workroom.NewClient(rt.enrollment.ControlURL, rt.token, workroomID, relay, dial)
-	client.RunFence = func(runID string) (string, int64, int64, bool) {
-		if c, g, e, ok := sink.RunFence(runID); ok {
-			return c, g, e, true
+	client.RunFence = func(runID string) (string, bool) {
+		if c, ok := sink.RunFence(runID); ok {
+			return c, true
 		}
 		return rt.store.CommandReceiptFence(parentCtx, runID)
 	}
@@ -129,18 +129,16 @@ func controlSteerSettler(rt *daemonRuntime, sink *workroomTimelineSink) workroom
 			_, err := rt.client.AckSteerApplied(ctx, token, settlement.RunID, settlement.CommandID, control.SteerAppliedRequest{
 				TurnID:         settlement.TurnID,
 				CoveredRoomSeq: settlement.CoveredRoomSeq,
-				RuntimeEpoch:   settlement.RuntimeEpoch,
-				ClaimID:        settlement.ClaimID,
-				Generation:     settlement.Generation,
+
+				ClaimID: settlement.ClaimID,
 			})
 			return err
 		case workroom.SteerOutcomeNotApplied, workroom.SteerOutcomeUnknown:
 			_, err := rt.client.SteerUnapplied(ctx, token, settlement.RunID, settlement.CommandID, control.SteerUnappliedRequest{
-				TurnID:       settlement.TurnID,
-				Status:       outcome,
-				RuntimeEpoch: settlement.RuntimeEpoch,
-				ClaimID:      settlement.ClaimID,
-				Generation:   settlement.Generation,
+				TurnID: settlement.TurnID,
+				Status: outcome,
+
+				ClaimID: settlement.ClaimID,
 			})
 			return err
 		default:
@@ -504,22 +502,26 @@ func pushScrubbedDiffProjection(
 	ctx context.Context,
 	rt *daemonRuntime,
 	taskID, runID, claimID string,
-	generation, runtimeEpoch int64,
-	worktreeID, localWorktreeID, launchID, receiptID string,
+	worktreeID, localWorktreeID string,
 	snap agentswitch.GitSnapshot,
 ) error {
+	body, err := scrubbedDiffProjection(rt, runID, claimID, worktreeID, localWorktreeID, snap)
+	if err != nil {
+		return err
+	}
+	return rt.client.UpdateDiffProjection(ctx, rt.token, taskID, body)
+}
+
+func scrubbedDiffProjection(rt *daemonRuntime, runID, claimID, worktreeID, localWorktreeID string, snap agentswitch.GitSnapshot) ([]byte, error) {
 	if strings.TrimSpace(runID) == "" {
-		return errors.New("diff projection requires non-empty writer run_id")
+		return nil, errors.New("diff projection requires non-empty writer run_id")
 	}
 	raw, err := json.Marshal(control.DiffProjectionRequest{
-		ClaimID:         strings.TrimSpace(claimID),
-		Generation:      generation,
-		RuntimeEpoch:    runtimeEpoch,
+		ClaimID: strings.TrimSpace(claimID),
+
 		RunID:           strings.TrimSpace(runID),
 		WorktreeID:      strings.TrimSpace(worktreeID),
 		LocalWorktreeID: strings.TrimSpace(localWorktreeID),
-		LaunchID:        strings.TrimSpace(launchID),
-		ReceiptID:       strings.TrimSpace(receiptID),
 		Branch:          snap.Branch,
 		Head:            snap.HEAD,
 		Dirty:           snap.Dirty > 0,
@@ -528,13 +530,9 @@ func pushScrubbedDiffProjection(
 		PatchPreview:    snap.PatchPreview,
 	})
 	if err != nil {
-		return err
+		return nil, err
 	}
-	scrubbed, err := rt.scrubStructured(raw)
-	if err != nil {
-		return err
-	}
-	return rt.client.UpdateDiffProjection(ctx, rt.token, taskID, scrubbed)
+	return rt.scrubStructured(raw)
 }
 
 // worktreeEvidenceGuard serializes evidence capture per worktree inside the
@@ -544,8 +542,8 @@ var worktreeEvidenceGuard = inproc.NewGuard()
 // reconcilePendingWorktreeEvidence serializes pending GitStatus + Diff projection capture
 // under an exclusive per-worktree in-process guard, re-reads the exact pending receipt from SQLite,
 // re-resolves `WorktreePath` via `worktreeid.Resolve` to prove its physical `WorktreeID`
-// matches the receipt BEFORE capturing Git/Diff or sending PUT, and flips `ready_for_release = 1`
-// ONLY after capture & fenced PUT succeed (P1-01).
+// matches the receipt before capturing Git/Diff. An already captured projection
+// replays exact bytes without inspecting a checkout potentially used by a successor.
 func reconcilePendingWorktreeEvidence(ctx context.Context, rt *daemonRuntime, rel *state.WorktreeRelease) (agentswitch.GitSnapshot, error) {
 	var empty agentswitch.GitSnapshot
 	if rel == nil {
@@ -564,7 +562,7 @@ func reconcilePendingWorktreeEvidence(ctx context.Context, rt *daemonRuntime, re
 	if fresh == nil {
 		return empty, fmt.Errorf("%w: pending stop receipt vanished for worktree %s run %s", state.ErrWorktreeReleaseNotProven, rel.WorktreeID, rel.OwnerRunID)
 	}
-	if (rel.LaunchID != "" && fresh.LaunchID != rel.LaunchID) || (rel.ReceiptID != "" && fresh.ReceiptID != rel.ReceiptID) {
+	if fresh.ClaimID != rel.ClaimID {
 		return empty, fmt.Errorf("%w: stop receipt incarnation changed for worktree %s run %s", state.ErrWorktreeReleaseNotProven, rel.WorktreeID, rel.OwnerRunID)
 	}
 	wtPath := strings.TrimSpace(fresh.WorktreePath)
@@ -599,11 +597,34 @@ func reconcilePendingWorktreeEvidence(ctx context.Context, rt *daemonRuntime, re
 		}
 		return empty, nil
 	}
+	if taskID != "" {
+		cached, err := rt.store.WorktreeEvidenceBody(ctx, *fresh)
+		if err != nil {
+			return empty, err
+		}
+		if len(cached) > 0 {
+			if err := rt.client.UpdateDiffProjection(ctx, rt.token, taskID, cached); err != nil {
+				var rejection *control.APIError
+				// Once Stop has been acknowledged, ownership_lost is definitive:
+				// this immutable evidence may not overwrite a newer writer's diff.
+				if fresh.AcknowledgedAt.IsZero() || !errors.As(err, &rejection) ||
+					rejection.Status != http.StatusConflict || rejection.Code != "ownership_lost" {
+					return empty, err
+				}
+			}
+			return empty, rt.store.MarkWorktreeReleaseEvidenceReady(ctx, fresh.WorktreeID, fresh.OwnerRunID, fresh.LaunchID, fresh.ReceiptID)
+		}
+	}
+	if lock, found, err := rt.store.WorktreeLockFor(ctx, fresh.WorktreeID); err != nil {
+		return empty, err
+	} else if !found || lock.OwnerRunID != fresh.OwnerRunID || lock.ClaimID != fresh.ClaimID {
 		if !fresh.AcknowledgedAt.IsZero() {
 			// Stop is already acknowledged and no local lock remains to capture
 			// from, so this optional Diff projection can never be produced.
 			return empty, rt.store.MarkWorktreeReleaseEvidenceReady(ctx, fresh.WorktreeID, fresh.OwnerRunID, fresh.LaunchID, fresh.ReceiptID)
 		}
+		return empty, fmt.Errorf("worktree evidence for run %s was not captured before release", fresh.OwnerRunID)
+	}
 	if wtPath == "" {
 		return empty, fmt.Errorf("cannot recover pending worktree evidence for %s run %s: worktree_path unknown", fresh.WorktreeID, fresh.OwnerRunID)
 	}
@@ -621,7 +642,14 @@ func reconcilePendingWorktreeEvidence(ctx context.Context, rt *daemonRuntime, re
 		return empty, fmt.Errorf("capture pending worktree evidence for %s run %s: %w", fresh.WorktreeID, fresh.OwnerRunID, err)
 	}
 	if taskID != "" {
-		if err := pushScrubbedDiffProjection(ctx, rt, taskID, fresh.OwnerRunID, fresh.ClaimID, fresh.Generation, fresh.RuntimeEpoch, "", resolved.WorktreeID, fresh.LaunchID, fresh.ReceiptID, snap); err != nil {
+		body, err := scrubbedDiffProjection(rt, fresh.OwnerRunID, fresh.ClaimID, "", resolved.WorktreeID, snap)
+		if err != nil {
+			return snap, err
+		}
+		if err := rt.store.JournalWorktreeEvidence(ctx, *fresh, body); err != nil {
+			return snap, err
+		}
+		if err := rt.client.UpdateDiffProjection(ctx, rt.token, taskID, body); err != nil {
 			return snap, fmt.Errorf("push pending diff projection for task %s run %s: %w", taskID, fresh.OwnerRunID, err)
 		}
 	}
@@ -637,8 +665,6 @@ func runWorkroomDiff(ctx context.Context, args []string, stdout io.Writer) error
 	taskID := flags.String("task", "", "task UUID")
 	runID := flags.String("run", "", "owning writer run UUID (required)")
 	worktreeID := flags.String("worktree", "", "Control worktree UUID (required)")
-	launchID := flags.String("launch-id", "", "writer launch incarnation id (required unless resolved from local SQLite claim)")
-	receiptID := flags.String("receipt-id", "", "writer receipt incarnation id (required unless resolved from local SQLite claim)")
 	worktreePath := flags.String("path", ".", "path inside the physical worktree")
 	statePath := flags.String("state", "", "state database path")
 	if err := flags.Parse(args); err != nil {
@@ -665,48 +691,19 @@ func runWorkroomDiff(ctx context.Context, args []string, stdout io.Writer) error
 	}
 	defer release()
 
-	effLaunchID := strings.TrimSpace(*launchID)
-	effReceiptID := strings.TrimSpace(*receiptID)
-	var effClaimID string
-	var effGeneration, effRuntimeEpoch int64
-	if rel, rErr := rt.store.WorktreeReleaseFor(ctx, identity.WorktreeID, *runID); rErr == nil && rel != nil {
-		if effLaunchID == "" {
-			effLaunchID = strings.TrimSpace(rel.LaunchID)
-		}
-		if effReceiptID == "" {
-			effReceiptID = strings.TrimSpace(rel.ReceiptID)
-		}
-		effClaimID = strings.TrimSpace(rel.ClaimID)
-		effGeneration = rel.Generation
-		effRuntimeEpoch = rel.RuntimeEpoch
+	lock, found, err := rt.store.WorktreeLockFor(ctx, identity.WorktreeID)
+	if err != nil {
+		return err
 	}
-	if effLaunchID == "" || effReceiptID == "" || effClaimID == "" {
-		if lock, ok, lErr := rt.store.WorktreeLockFor(ctx, identity.WorktreeID); lErr == nil && ok && lock.OwnerRunID == *runID {
-			if effLaunchID == "" {
-				effLaunchID = strings.TrimSpace(lock.LaunchID)
-			}
-			if effReceiptID == "" {
-				effReceiptID = strings.TrimSpace(lock.ReceiptID)
-			}
-			if effClaimID == "" {
-				effClaimID = strings.TrimSpace(lock.ClaimID)
-				effGeneration = lock.Generation
-				effRuntimeEpoch = lock.RuntimeEpoch
-			}
-		}
-	}
-	if effLaunchID == "" || effReceiptID == "" {
-		return errors.New("workroom diff requires --launch-id and --receipt-id (or a matching local SQLite claim/release)")
-	}
-	if effClaimID == "" {
-		return errors.New("workroom diff requires a matching local SQLite claim or release fence for --run")
+	if !found || lock.OwnerRunID != *runID || lock.ClaimID == "" {
+		return errors.New("workroom diff requires a matching local SQLite claim for --run")
 	}
 
 	snap, err := agentswitch.GitStatus(ctx, identity.Toplevel)
 	if err != nil {
 		return err
 	}
-	if err := pushScrubbedDiffProjection(ctx, rt, *taskID, *runID, effClaimID, effGeneration, effRuntimeEpoch, *worktreeID, identity.WorktreeID, effLaunchID, effReceiptID, snap); err != nil {
+	if err := pushScrubbedDiffProjection(ctx, rt, *taskID, *runID, lock.ClaimID, *worktreeID, identity.WorktreeID, snap); err != nil {
 		return err
 	}
 	return writeJSON(stdout, map[string]any{
@@ -745,70 +742,4 @@ func errString(err error) string {
 		return ""
 	}
 	return err.Error()
-}
-
-// settleUnstartedAdmittedWriter releases a writer claim whose Control admission committed
-// but whose live relay join failed BEFORE any child process was launched (P1-06).
-func settleUnstartedAdmittedWriter(
-	ctx context.Context,
-	rt *daemonRuntime,
-	admitted *control.AdmittedRun,
-	worktreePath, launchID, receiptID string,
-) error {
-	if admitted == nil || admitted.AccessMode != "writer" {
-		return nil
-	}
-	cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), launchStopGrace)
-	defer cancel()
-	wtID := strings.TrimSpace(admitted.LocalWorktreeID)
-	wtToplevel := ""
-	if wtID == "" {
-		if id, err := worktreeid.Resolve(cleanupCtx, worktreePath); err == nil {
-			wtID = id.WorktreeID
-			wtToplevel = id.Toplevel
-		}
-	}
-	if wtID == "" {
-		return errors.New("settle unstarted writer claim: worktree identity unavailable")
-	}
-	if launchID == "" {
-		launchID = admitted.LaunchID
-	}
-	if receiptID == "" {
-		receiptID = admitted.ReceiptID
-	}
-	if receiptID == "" {
-		receiptID = "rcpt-" + launchID
-	}
-	ownerSessionID := admitted.OwnerSessionID
-	if ownerSessionID == "" {
-		ownerSessionID = "session-" + admitted.RunID
-	}
-	mech := stopMechanism()
-	if mech == "" {
-		return errors.New("settle unstarted writer claim: stop mechanism unavailable")
-	}
-	rec := state.WorktreeRelease{
-		WorktreeID:      wtID,
-		OwnerRunID:      admitted.RunID,
-		OwnerSessionID:  ownerSessionID,
-		LaunchID:        launchID,
-		ReceiptID:       receiptID,
-		ClaimID:         admitted.ClaimID,
-		Generation:      admitted.Generation,
-		RuntimeEpoch:    admitted.RuntimeEpoch,
-		OSMechanism:     mech,
-		Pid:             0,
-		ProvenAt:        utcNow(),
-		EvidencePending: false,
-		TaskID:          admitted.TaskID,
-		WorktreePath:    wtToplevel,
-	}
-	if err := rt.store.RecordWorktreeRelease(cleanupCtx, rec); err != nil {
-		return fmt.Errorf("journal no-launch stop receipt after join failure: %w", err)
-	}
-	if _, err := releaseWriter(cleanupCtx, rt, wtID, admitted.RunID, ownerSessionID); err != nil {
-		return fmt.Errorf("release unstarted writer claim after join failure: %w", err)
-	}
-	return nil
 }

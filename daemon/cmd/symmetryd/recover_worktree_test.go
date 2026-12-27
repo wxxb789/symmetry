@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/wxxb789/symmetry/daemon/internal/contracts/gen"
 	"github.com/wxxb789/symmetry/daemon/internal/secrets"
 	"github.com/wxxb789/symmetry/daemon/internal/state"
 )
@@ -24,12 +25,8 @@ const recoverFixtureToken = "sym_inst_worktree_recover_fixture"
 func TestRecoverWorktreeRequiresValidReleaseACK(t *testing.T) {
 	proof := recoverWorktreeProof()
 	instanceID := recoverFixtureInstanceID()
-	want := releaseBody{
-		SchemaVersion: "symmetry.v2.worktree_release", LocalWorktreeID: proof.WorktreeID,
-		OwnerRunID: proof.OwnerRunID, OwnerSessionID: proof.OwnerSessionID,
-		ClaimID: proof.ClaimID, Generation: proof.Generation, RuntimeEpoch: &proof.RuntimeEpoch,
-		LaunchID:  proof.LaunchID,
-		StopProof: stopProofBody{WaitStopped: true, OSMechanism: proof.OSMechanism, LaunchID: proof.LaunchID, ReceiptID: proof.ReceiptID},
+	want := gen.WorktreeRelease{
+		SchemaVersion: "symmetry.v2.worktree_release", LocalWorktreeId: proof.WorktreeID, StopProof: worktreeStopProof(&proof),
 	}
 	var requests atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -39,7 +36,7 @@ func TestRecoverWorktreeRequiresValidReleaseACK(t *testing.T) {
 			http.NotFound(w, r)
 			return
 		}
-		var body releaseBody
+		var body gen.WorktreeRelease
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil || !reflect.DeepEqual(body, want) {
 			t.Errorf("release request did not carry the journaled fence and proof: %+v (decode: %v)", body, err)
 			w.WriteHeader(http.StatusBadRequest)
@@ -48,14 +45,14 @@ func TestRecoverWorktreeRequiresValidReleaseACK(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		if attempt == 1 {
 			w.WriteHeader(http.StatusConflict)
-			_, _ = io.WriteString(w, `{"error":"worktree_claim_conflict"}`)
+			_, _ = io.WriteString(w, `{"error":"stop_proof_mismatch"}`)
 			return
 		}
 		ack := worktreeAck()
 		ack["instance_id"] = instanceID
 		if attempt > 2 {
 			ack["state"], ack["outcome"] = "unclaimed", "released"
-			ack["owner_run_id"], ack["owner_session_id"] = nil, nil
+			ack["owner_run_id"] = nil
 		}
 		_ = json.NewEncoder(w).Encode(ack)
 	}))
