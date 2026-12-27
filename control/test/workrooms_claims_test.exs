@@ -7,10 +7,8 @@ defmodule SymmetryControl.Workrooms.ClaimsTest do
 
   alias Ecto.Adapters.SQL.Sandbox
   alias SymmetryControl.Repo
-  alias SymmetryControl.Tasks
   alias SymmetryControl.Workrooms.Admission
   alias SymmetryControl.Workrooms.Switches
-  alias SymmetryControl.Worktrees.RunStops
   alias SymmetryControl.Worktrees.WriterLock
 
   @local_id String.duplicate("a", 64)
@@ -119,10 +117,6 @@ defmodule SymmetryControl.Workrooms.ClaimsTest do
     claim(ctx.instance, ctx.worktree, writer)
     before = WriterLock.fetch(ctx.instance.id, ctx.worktree)
 
-    Repo.update_all(from(t in "tasks", where: t.id == type(^ctx.task, :binary_id)),
-      set: [pausing_until_stop_of_run_id: Ecto.UUID.dump!(writer.run_id), pausing_until_stop_of_launch_id: writer.claim_id]
-    )
-
     attrs = release_attrs(writer, @local_id)
 
     for key <- ["run_id", "claim_id"] do
@@ -130,12 +124,12 @@ defmodule SymmetryControl.Workrooms.ClaimsTest do
     end
 
     assert WriterLock.fetch(ctx.instance.id, ctx.worktree) == before
-    assert RunStops.pause_blocked?(Tasks.lock!(ctx.task))
+    refute SymmetryControl.Predicates.pause_satisfied?(ctx.task)
     assert stop_rows(writer.run_id) == []
 
     assert {:ok, %{replayed: false}} = release(ctx, attrs)
     assert WriterLock.fetch(ctx.instance.id, ctx.worktree).owner_run_id == nil
-    refute RunStops.pause_blocked?(Tasks.lock!(ctx.task))
+    assert SymmetryControl.Predicates.pause_satisfied?(ctx.task)
   end
 
   test "an active switch blocks a competing Admit and direct release", ctx do

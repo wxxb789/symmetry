@@ -305,12 +305,9 @@ defmodule SymmetryControl.UnboundWritersTest do
 
     refute Repo.exists?(from(s in "run_stops", where: s.run_id == type(^writer.run_id, :binary_id)))
 
-    assert Repo.one!(
-             from(t in "tasks",
-               where: t.id == type(^task_id, :binary_id),
-               select: {t.pausing_until_stop_of_run_id, t.pausing_until_stop_of_launch_id}
-             )
-           ) == {Ecto.UUID.dump!(writer.run_id), nil}
+    refute SymmetryControl.Predicates.pause_satisfied?(task_id)
+    assert [%{task_id: ^task_id, run_id: run_id}] = SymmetryControl.Predicates.pausing_tasks()
+    assert run_id == writer.run_id
 
     assert {:error, :unproven_stop} =
              Gdd.resume_gdd(task_id, user_credential(ctx.alice), %{

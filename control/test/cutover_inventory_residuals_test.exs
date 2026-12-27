@@ -7,6 +7,7 @@ defmodule SymmetryControlWeb.CutoverInventoryResidualsTest do
 
   alias SymmetryControl.Accounts
   alias SymmetryControl.Cutover
+  alias SymmetryControl.Predicates
   alias SymmetryControl.Repo
   alias SymmetryControl.Settings
   alias SymmetryControl.UUID
@@ -94,12 +95,24 @@ defmodule SymmetryControlWeb.CutoverInventoryResidualsTest do
     )
   end
 
+  defp resolve_writer!(run_id, instance_id) do
+    Repo.insert_all("run_admin_stops", [
+      %{
+        run_id: UUID.dump!(run_id),
+        instance_id: UUID.dump!(instance_id),
+        revoke_epoch: 0,
+        recorded_at: DateTime.utc_now()
+      }
+    ])
+  end
+
   test "worktree_claims alone blocks control_drained and clearing it restores true" do
     ctx = enter_drained_context()
     assert_all_empty!(inventory!(ctx.operator))
 
     run_fx = run(ctx.instance, ctx.operator, ctx.room_id, %{task_id: ctx.task_id, target_agent_profile: "codex"})
     settle_run!(run_fx.run_id)
+    resolve_writer!(run_fx.run_id, ctx.instance.id)
 
     Repo.insert_all("worktree_claims", [
       %{
@@ -130,7 +143,7 @@ defmodule SymmetryControlWeb.CutoverInventoryResidualsTest do
     ctx = enter_drained_context()
     assert_all_empty!(inventory!(ctx.operator))
 
-    run_fx = run(ctx.instance, ctx.operator, ctx.room_id, %{task_id: ctx.task_id, target_agent_profile: "codex"})
+    run_fx = run(ctx.instance, ctx.operator, ctx.room_id, %{task_id: ctx.task_id, target_agent_profile: "codex", access_mode: "readonly"})
 
     inventory = inventory!(ctx.operator)
     assert_only_residual!(inventory, "active_runs")
@@ -139,7 +152,7 @@ defmodule SymmetryControlWeb.CutoverInventoryResidualsTest do
     assert entry["instance_id"] == ctx.instance.id
     assert entry["state"] == "running"
     assert entry["generation"] == 1
-    assert entry["access_mode"] == "writer"
+    assert entry["access_mode"] == "readonly"
     _ = find_reason_inventory!(ctx.operator, ctx.instance.id, "active_run")
 
     settle_run!(run_fx.run_id)
@@ -152,6 +165,7 @@ defmodule SymmetryControlWeb.CutoverInventoryResidualsTest do
 
     run_fx = run(ctx.instance, ctx.operator, ctx.room_id, %{task_id: ctx.task_id, target_agent_profile: "codex"})
     settle_run!(run_fx.run_id)
+    resolve_writer!(run_fx.run_id, ctx.instance.id)
     switch_id = Ecto.UUID.generate()
 
     Repo.insert_all("agent_switch_handoffs", [
@@ -191,14 +205,6 @@ defmodule SymmetryControlWeb.CutoverInventoryResidualsTest do
     run_fx = run(ctx.instance, ctx.operator, ctx.room_id, %{task_id: ctx.task_id, target_agent_profile: "codex"})
     settle_run!(run_fx.run_id)
 
-    Repo.update_all(
-      from(t in "tasks", where: t.id == type(^ctx.task_id, :binary_id)),
-      set: [
-        pausing_until_stop_of_run_id: UUID.dump!(run_fx.run_id),
-        pausing_until_stop_of_launch_id: run_fx.claim_id
-      ]
-    )
-
     inventory = inventory!(ctx.operator)
     assert_only_residual!(inventory, "pausing_tasks")
     assert [entry] = inventory["residuals"]["pausing_tasks"]
@@ -206,6 +212,7 @@ defmodule SymmetryControlWeb.CutoverInventoryResidualsTest do
     assert entry["pausing_until_stop_of_run_id"] == run_fx.run_id
     assert entry["host_instance_id"] == ctx.instance.id
     _ = find_reason_inventory!(ctx.operator, ctx.instance.id, "pausing_task")
+    refute Predicates.pause_satisfied?(ctx.task_id)
 
     claim(ctx.instance, ctx.worktree_id, run_fx)
 

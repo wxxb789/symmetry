@@ -1693,6 +1693,7 @@ type WorktreeHeartbeatAck struct {
 	AcceptedAt          string  `json:"accepted_at"`
 	RegisteredWorktrees int64   `json:"registered_worktrees"`
 	Bundle              any     `json:"bundle"`
+	Reconcile           []any   `json:"reconcile,omitempty"`
 }
 
 type WorktreeRegistration struct {

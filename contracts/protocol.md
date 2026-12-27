@@ -225,21 +225,28 @@ PR review has a separate poster-owned request and receipt state machine; no shar
 
 ## 4. Derived predicates and reconciliation
 
-Before `0049c` no shared SQL views implement these predicates. The names in the last column are
-planned view interfaces, not database objects or evidence. Current helper semantics are not the
-target predicate; notably the Cutover inventory's active states do not imply a live lease.
+Since `0049c`, every predicate ships as one Control reader (`SymmetryControl.Predicates`) over one
+PostgreSQL view created by `20261230000000_derived_pause_and_drain.exs`. `Cutover.Inventory`,
+`Gdd.resume_gdd/3`, `Driver.pause_take_over/3` and the deployment Step 3 SQL read the same views;
+the stored `tasks.pausing_until_stop_of_*` columns and target selection are removed.
 
-| Predicate | Current owning query / effective behavior | Planned definition and SQL view (`0049c`) |
-| --- | --- | --- |
-| `live` | `Execution.Fence.lease_live?/2` gates activity; `Workrooms.Query.active_runs/1` and `Cutover.Inventory` separately read active state `claimed/running/stopping`. No single shipped row predicate; expired Runs can remain active on projections. | One Control query: non-ended Run and lease live, `protocol_live_runs`. Expiry is not Stop. |
-| `occupied` | `Worktrees.WriterLock.writer_active?/2` reads current claim, separately from daemon `local_worktree_locks`. | One Control query: admitted writer without qualifying stop, indexed by claim, `protocol_occupied_worktrees`. |
-| `pause_satisfied` | `Worktrees.WriterLock.pause_target!/3` and `Worktrees.RunStops` use the Task's stored `(run, launch)` target. A historical unbound target with NULL launch stays blocked. | One Control query: no unstopped post-cutover admitted writer for the Task, `protocol_pause_satisfied_tasks`; account for pre-cutover history separately. |
-| `resume_allowed` | `Gdd.resume_gdd/3` checks pause barrier, active writer and unsettled effects (plus independent driver, mode and plan authorization). | One Control query: pause satisfied, no live writer, no unresolved intent, `protocol_resume_allowed_tasks`. |
-| `drained` | `Cutover.inventory/1` → `Cutover.Inventory.build/2` requires empty residual sets; operator additionally needs daemon journal attestation. | One Control query for no live Run, occupied worktree, or open switch/relay/intent, `protocol_drain_residuals`; combine with authoritative daemon local journal attestation before calling fleet drained. |
+| Predicate | Shipped definition and SQL view |
+| --- | --- |
+| `live` | Non-ended Run (`claimed`, `running`, `stopping`) with a live lease (`expires_at >= now()`), `protocol_live_runs`. Expiry is not Stop and retains writer occupancy. |
+| `occupied` | An admitted writer Run without a resolution fact (`run_stops`, `run_stops_legacy`, `run_no_launch_stops`, `run_admin_stops`, or `run_legacy_retirements`) on its admitted worktree, current claim worktree, or pre-cutover bound Task worktree, `protocol_occupied_worktrees`. |
+| `pause_satisfied` | No unresolved writer Run for the Task (effective Task from the execution request or workroom), `protocol_pause_satisfied_tasks`. |
+| `resume_allowed` | `pause_satisfied`, no live writer Run for the Task, no occupied Task worktree, and no unresolved GDD or PR effect (`dispatch_admitted`, `running`, `potentially_issued`, `unknown_needs_readback`), `protocol_resume_allowed_tasks`; driver, mode and binding authorization stay independent. |
+| `drained` | `protocol_drain_residuals` counts live Runs, distinct occupied worktrees, open claims, pausing Tasks, active switch handoffs, active relay transfers, unsettled GDD intents and unsettled PR reviews, and exposes `control_drained`; combining it with authoritative daemon local journal attestation remains required before calling a fleet drained. |
 
-Target heartbeat reconciliation compares reported local occupancy with these facts and requests
-journal replay on divergence. The report is never itself evidence that a tree stopped. No historical
-missing proof, `legacy_retired` marker, lease expiry or silence authorizes switch seeding.
+Heartbeat reconciliation compares each registered worktree's reported `(claim.state, owner_run_id)`
+with `protocol_occupied_worktrees`. Divergence records one `worktree_reconcile_requests` row per
+`(instance_id, worktree_id)` with reason `control_occupied_daemon_unclaimed`,
+`daemon_claimed_control_unoccupied` or `owner_mismatch` and returns an additive optional `reconcile`
+list in `WorktreeHeartbeatAck`; agreement resolves the request. The report never clears a claim,
+writes stop proof or clears occupancy; the daemon replays its journal on a reconcile request.
+`Forfeit`, `NoLaunchStop` and `legacy_retired` resolve derived occupancy/pause/drain but are never
+`WaitStopped` proof, release replay evidence or switch I4 seed. Lease expiry, historical missing
+proof and silence authorize no switch seeding.
 
 ## 5. Delivery and failure actions
 
@@ -374,3 +381,4 @@ evidence together. Semantic changes need the same independent review as wire cha
 | [0048c](../docs/goals/0048c-forfeit-lost-instance.md) / [#491](https://github.com/wxxb789/symmetry/pull/491) | Authorized revoke/declared-loss Forfeit ships the `forfeit-instance` control transition: advances `revoke_epoch` once, ends unfinished Runs as `forfeited` with `forfeit-<run_id>`, holds active Requests for a human, expires approvals, writes one immutable `run_admin_stops` row per unstopped writer, and clears only matching claim occupancy without writing `run_stops`/WaitStopped, seeding a switch, or overwriting real stops/committed terminals; no wire version bump. |
 | [0049a](../docs/goals/0049a-replay-turn-start-and-publish.md) / [#492](https://github.com/wxxb789/symmetry/pull/492) | Durable `(run_id, turn_id)` Start/Publish/Hold receipts in Control plus pre-send daemon outbox journaling and exact replay; Start after close returns additive `turn_closed`; ordinary visible Publish omits the forbidden `turn_ref`; no protocol version, occupancy or lease change. |
 | [0049b](../docs/goals/0049b-writer-occupancy-and-admission.md) + [0040](../docs/goals/0040-one-wire-stop-proof.md) / [#493](https://github.com/wxxb789/symmetry/pull/493) | Protocol `2.2.0`: daemon-journaled UUIDv7 `claim_id` plus local reservation before every writer Admit; unique `runs.claim_id` with exact replay/token rotation; `claim_id`-only Run Fence and retired `launch_id`/`receipt_id`/`runtime_epoch`/`generation` wire echoes and legacy claim route; one four-field `StopProof`, one stop per new Run, separate verified `NoLaunchStop` (never I4), distinct release errors without any-409 tolerance. Fresh-install cutover; no drain procedure. |
+| [0049c](../docs/goals/0049c-derived-pause-and-drain.md) / [#494](https://github.com/wxxb789/symmetry/pull/494) | Derived pause/occupancy/drain SQL views and `SymmetryControl.Predicates`; pre-cutover evidence-less history retired once as `legacy_retired`; stored pause-target columns removed; additive optional `reconcile` list on `WorktreeHeartbeatAck` records divergence and drives daemon journal replay without treating heartbeat, Forfeit, `NoLaunchStop`, expiry or retirement as WaitStopped/I4 proof; no version bump. |

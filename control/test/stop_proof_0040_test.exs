@@ -6,13 +6,11 @@ defmodule SymmetryControl.StopProof0040Test do
 
   alias SymmetryControl.Accounts
   alias SymmetryControl.Contracts
+  alias SymmetryControl.Predicates
   alias SymmetryControl.Repo
   alias SymmetryControl.Runs
-  alias SymmetryControl.Tasks
   alias SymmetryControl.UUID
   alias SymmetryControl.Worktrees.RunStops
-
-  require RunStops
 
   defp assert_error(response, status, error) do
     assert {response.status, json_body(response)["error"]} == {status, error}
@@ -477,35 +475,25 @@ defmodule SymmetryControl.StopProof0040Test do
     assert length(stop_rows(wait_ar.run_id)) == 1
   end
 
-  test "NoLaunchStop satisfies the stored pause target while legacy or run-only targets stay fail-closed" do
+  test "NoLaunchStop resolves the derived pause barrier while terminal End alone does not" do
     ctx = bound_world!()
     ar = admitted_run!(ctx)
 
-    Repo.update_all(
-      from(t in "tasks", where: t.id == type(^ar.task_id, :binary_id)),
-      set: [pausing_until_stop_of_run_id: UUID.dump!(ar.run_id), pausing_until_stop_of_launch_id: ar.claim_id]
-    )
-
-    task = Tasks.lock!(ar.task_id)
-    assert RunStops.pause_blocked?(task)
-    assert RunStops.pause_blocked?(%{task | pausing_until_stop_of_launch_id: nil})
-    refute RunStops.pause_blocked?(%{task | pausing_until_stop_of_run_id: nil})
+    refute Predicates.pause_satisfied?(ar.task_id)
+    assert [%{task_id: task_id, run_id: run_id}] = Predicates.pausing_tasks()
+    assert task_id == ar.task_id
+    assert run_id == ar.run_id
 
     ended = end_terminal!(ar.run, prelaunch_transition_id(ar.run_id))
     assert ended.status == 200, ended.resp_body
 
-    assert RunStops.pause_blocked?(task)
+    refute Predicates.pause_satisfied?(ar.task_id)
     stopped = no_launch!(ctx, ar.run_id, ar.claim_id)
     assert stopped.status == 200, stopped.resp_body
-    refute RunStops.pause_blocked?(Tasks.lock!(ar.task_id))
-    assert RunStops.pause_blocked?(%{task | pausing_until_stop_of_launch_id: "legacy-launch-without-claim"})
-    refute Repo.exists?(
-             from(t in "tasks",
-               where:
-                 t.id == type(^ar.task_id, :binary_id) and
-                   RunStops.pause_blocked(t.pausing_until_stop_of_run_id, t.pausing_until_stop_of_launch_id)
-             )
-           )
+    assert Predicates.pause_satisfied?(ar.task_id)
+    assert Predicates.pausing_tasks() == []
+    refute Repo.exists?(from(s in "run_stops", where: s.run_id == type(^ar.run_id, :binary_id)))
+    assert RunStops.no_launch_stopped?(ar.run_id)
   end
 
   test "NoLaunchStop accepts a prelaunch End after StartTurn but refuses a started Run with a prelaunch-looking End" do

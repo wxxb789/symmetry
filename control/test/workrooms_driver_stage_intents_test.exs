@@ -17,6 +17,7 @@ defmodule SymmetryControl.Workrooms.DriverStageIntentsTest do
 
   alias SymmetryControl.Gdd
   alias SymmetryControl.Gdd.Intents
+  alias SymmetryControl.Predicates
   alias SymmetryControl.Repo
   alias SymmetryControl.UUID
   alias SymmetryControl.Workrooms.Driver
@@ -519,8 +520,10 @@ defmodule SymmetryControl.Workrooms.DriverStageIntentsTest do
              })
 
     assert takeover.pausing == true
-    assert pausing_target(ctx) == {run_two.run_id, run_two.claim_id}
-    assert RunStops.pause_blocked?(locked_task(ctx))
+    refute Predicates.pause_satisfied?(ctx.task)
+    assert [%{task_id: task_id, run_id: run_id}] = Predicates.pausing_tasks()
+    assert task_id == ctx.task
+    assert run_id == run_two.run_id
 
     # The predecessor's accepted proof cannot release the successor, even when replayed.
     successor_claim = WriterLock.fetch(ctx.instance.id, ctx.worktree_id)
@@ -546,7 +549,7 @@ defmodule SymmetryControl.Workrooms.DriverStageIntentsTest do
     # Only run two's stop opens the barrier.
     assert {:ok, %{replayed: false}} = WriterLock.release!(ctx.worktree_id, credential, successor_release)
     assert RunStops.stopped?(run_two.run_id, run_two.claim_id)
-    refute RunStops.pause_blocked?(locked_task(ctx))
+    assert Predicates.pause_satisfied?(ctx.task)
   end
 
   # ---------------------------------------------------------------------------
@@ -560,23 +563,6 @@ defmodule SymmetryControl.Workrooms.DriverStageIntentsTest do
     )
     |> Repo.one!()
     |> then(fn {user_id, revision, generation, mode} -> {UUID.string(user_id), revision, generation, mode} end)
-  end
-
-  defp locked_task(ctx) do
-    from(t in "tasks",
-      where: t.id == type(^ctx.task, :binary_id),
-      select: %{
-        pausing_until_stop_of_run_id: t.pausing_until_stop_of_run_id,
-        pausing_until_stop_of_launch_id: t.pausing_until_stop_of_launch_id
-      }
-    )
-    |> Repo.one!()
-    |> Map.update!(:pausing_until_stop_of_run_id, &UUID.string/1)
-  end
-
-  defp pausing_target(ctx) do
-    task = locked_task(ctx)
-    {task.pausing_until_stop_of_run_id, task.pausing_until_stop_of_launch_id}
   end
 
   defp driver_events(ctx) do

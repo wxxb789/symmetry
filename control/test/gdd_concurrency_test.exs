@@ -144,17 +144,9 @@ defmodule SymmetryControl.GddConcurrencyTest do
 
     room = workroom(project, %{task_id: task_id})
 
-    # Active writer run holding the physical worktree claim + pausing barrier on task.
+    # Active writer run holding the physical worktree claim + derived pausing barrier on task.
     writer = run(inst, alice, room, %{task_id: task_id, access_mode: "writer"})
     claim(inst, wt, writer)
-
-    Repo.update_all(
-      from(t in "tasks", where: t.id == type(^task_id, :binary_id)),
-      set: [
-        pausing_until_stop_of_run_id: Ecto.UUID.dump!(writer.run_id),
-        pausing_until_stop_of_launch_id: writer.claim_id
-      ]
-    )
 
     admit_attrs = pending_writer_admit(room, task_id, local_wt)
     inst_cred = Credential.instance(inst, alice)
@@ -224,15 +216,6 @@ defmodule SymmetryControl.GddConcurrencyTest do
                expected_driver_revision: 1
              })
 
-    # Stop-proof and terminal settlement race while this physical pause target exists.
-    Repo.update_all(
-      from(t in "tasks", where: t.id == type(^task_id, :binary_id)),
-      set: [
-        pausing_until_stop_of_run_id: Ecto.UUID.dump!(writer.run_id),
-        pausing_until_stop_of_launch_id: writer.claim_id
-      ]
-    )
-
     inst_cred = Credential.instance(inst, alice)
 
     stop_body = %{
@@ -283,7 +266,7 @@ defmodule SymmetryControl.GddConcurrencyTest do
         flunk("unexpected concurrent terminal result: #{inspect(other)}")
     end
 
-    refute SymmetryControl.Worktrees.RunStops.pause_blocked?(SymmetryControl.Tasks.lock!(task_id))
+    assert SymmetryControl.Predicates.pause_satisfied?(task_id)
   end
 
   test "R2-P2-01 (c): concurrent heartbeat + register vs release + admission on the same worktree never deadlocks on PG" do

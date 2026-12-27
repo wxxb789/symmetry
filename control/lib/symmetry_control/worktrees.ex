@@ -12,6 +12,7 @@ defmodule SymmetryControl.Worktrees do
   import Ecto.Query
 
   alias SymmetryControl.Accounts.Credential
+  alias SymmetryControl.Predicates
   alias SymmetryControl.Repo
   alias SymmetryControl.UUID
   alias SymmetryControl.Worktrees.WriterLock
@@ -23,6 +24,7 @@ defmodule SymmetryControl.Worktrees do
           | :worktree_not_found
 
   @ack_schema "symmetry.v2.worktree_ack"
+  @max_reconcile_entries 64
 
   @spec register(map(), Credential.t()) ::
           {:ok, {:created | :updated, map()}} | {:error, register_error()}
@@ -75,32 +77,35 @@ defmodule SymmetryControl.Worktrees do
         instance = instance_row_shared!(instance_id)
         now = now()
         worktrees = attrs["worktrees"] || []
-        incoming_by_local = Map.new(worktrees, fn entry -> {entry["local_worktree_id"], entry["read_only"] || %{}} end)
+        incoming_by_local = Map.new(worktrees, fn entry -> {entry["local_worktree_id"], entry} end)
         local_ids = Map.keys(incoming_by_local)
 
         locked_rows =
-          if local_ids == [] do
-            []
-          else
-            Repo.all(
-              from(w in "worktrees",
-                where: w.instance_id == ^instance.id and w.local_worktree_id in ^local_ids,
-                order_by: [asc: w.id],
-                select: %{id: w.id, local_worktree_id: w.local_worktree_id},
-                lock: "FOR UPDATE"
-              )
+          Repo.all(
+            from(w in "worktrees",
+              where: w.instance_id == ^instance.id,
+              order_by: [asc: w.id],
+              select: %{id: w.id, local_worktree_id: w.local_worktree_id},
+              lock: "FOR UPDATE"
             )
-          end
+          )
 
-        if length(locked_rows) != length(local_ids), do: Repo.rollback(:worktree_not_registered)
+        locked_local_ids = MapSet.new(locked_rows, & &1.local_worktree_id)
+
+        if Enum.any?(local_ids, &(not MapSet.member?(locked_local_ids, &1))),
+          do: Repo.rollback(:worktree_not_registered)
 
         Enum.each(locked_rows, fn existing ->
-          incoming = Map.fetch!(incoming_by_local, existing.local_worktree_id)
+          case Map.fetch(incoming_by_local, existing.local_worktree_id) do
+            {:ok, entry} ->
+              Repo.update_all(
+                from(w in "worktrees", where: w.id == ^existing.id),
+                set: [read_only: entry["read_only"] || %{}, reported_at: now, updated_at: now]
+              )
 
-          Repo.update_all(
-            from(w in "worktrees", where: w.id == ^existing.id),
-            set: [read_only: incoming, reported_at: now, updated_at: now]
-          )
+            :error ->
+              :ok
+          end
         end)
 
         harness = attrs["harness"] || %{}
@@ -148,18 +153,173 @@ defmodule SymmetryControl.Worktrees do
             Repo.rollback(reason)
         end
 
-        %{
+        reconcile = reconcile_worktrees!(instance, locked_rows, incoming_by_local, now)
+
+        ack = %{
           instance_id: instance_id,
           team_id: uuid_text(instance.team_id),
           accepted_at: now,
           registered_worktrees: length(worktrees),
           bundle: current_bundle_summary(instance.team_id)
         }
+
+        if reconcile == [], do: ack, else: Map.put(ack, :reconcile, reconcile)
       end)
     end
   end
 
   def heartbeat(_attrs, _credential), do: {:error, :unauthorized}
+
+  # Heartbeat never clears a claim, stops a Run or writes proof. It only records
+  # a durable reconcile request when the reported local claim diverges from the
+  # authoritative derived occupancy, and resolves that request on agreement.
+  defp reconcile_worktrees!(instance, locked_rows, incoming_by_local, now) do
+    Enum.each(locked_rows, fn row ->
+      case Map.get(incoming_by_local, row.local_worktree_id) do
+        nil ->
+          case Predicates.occupied_owner(instance.id, row.id) do
+            {:ok, nil} ->
+              resolve_reconcile!(instance.id, row.id, now)
+
+            {:ok, owner} when is_binary(owner) ->
+              upsert_reconcile!(
+                instance.id,
+                row,
+                "control_occupied_daemon_unclaimed",
+                nil,
+                owner,
+                now
+              )
+
+            _other ->
+              :ok
+          end
+
+        entry ->
+          claim = entry["claim"] || %{}
+          reported_state = claim["state"] || "unclaimed"
+          reported_owner = if reported_state == "writer", do: reported_owner(claim["owner_run_id"])
+
+          case {Predicates.occupied_owner(instance.id, row.id), reported_state} do
+            {{:ok, nil}, "unclaimed"} ->
+              resolve_reconcile!(instance.id, row.id, now)
+
+            {{:ok, nil}, "writer"} ->
+              upsert_reconcile!(
+                instance.id,
+                row,
+                "daemon_claimed_control_unoccupied",
+                reported_owner,
+                nil,
+                now
+              )
+
+            {{:ok, authoritative}, "unclaimed"} when is_binary(authoritative) ->
+              upsert_reconcile!(
+                instance.id,
+                row,
+                "control_occupied_daemon_unclaimed",
+                nil,
+                authoritative,
+                now
+              )
+
+            {{:ok, authoritative}, "writer"} when is_binary(authoritative) ->
+              if reported_owner == authoritative do
+                resolve_reconcile!(instance.id, row.id, now)
+              else
+                upsert_reconcile!(
+                  instance.id,
+                  row,
+                  "owner_mismatch",
+                  reported_owner,
+                  authoritative,
+                  now
+                )
+              end
+
+            _other ->
+              :ok
+          end
+      end
+    end)
+
+    Repo.all(
+      from(q in "worktree_reconcile_requests",
+        where: q.instance_id == ^instance.id and is_nil(q.resolved_at),
+        order_by: [asc: q.worktree_id],
+        limit: @max_reconcile_entries,
+        select: %{
+          local_worktree_id: q.local_worktree_id,
+          reason: q.reason,
+          authoritative_owner_run_id: q.authoritative_owner_run_id,
+          reported_owner_run_id: q.reported_owner_run_id
+        }
+      )
+    )
+    |> Enum.map(fn row ->
+      %{
+        local_worktree_id: row.local_worktree_id,
+        reason: row.reason,
+        authoritative_owner_run_id: uuid_text(row.authoritative_owner_run_id),
+        reported_owner_run_id: uuid_text(row.reported_owner_run_id)
+      }
+    end)
+  end
+
+  defp reported_owner(nil), do: nil
+
+  defp reported_owner(value) when is_binary(value) do
+    case UUID.cast(value) do
+      {:ok, uuid} -> uuid
+      :error -> value
+    end
+  end
+
+  defp reported_owner(_value), do: nil
+
+  defp upsert_reconcile!(instance_id, row, reason, reported_owner, authoritative_owner, now) do
+    Repo.insert_all(
+      "worktree_reconcile_requests",
+      [
+        %{
+          instance_id: instance_id,
+          worktree_id: row.id,
+          local_worktree_id: row.local_worktree_id,
+          reason: reason,
+          reported_owner_run_id: UUID.dump_or_nil(reported_owner),
+          authoritative_owner_run_id: UUID.dump_or_nil(authoritative_owner),
+          requested_at: now,
+          resolved_at: nil
+        }
+      ],
+      on_conflict:
+        {:replace,
+         [
+           :local_worktree_id,
+           :reason,
+           :reported_owner_run_id,
+           :authoritative_owner_run_id,
+           :resolved_at
+         ]},
+      conflict_target: [:instance_id, :worktree_id]
+    )
+
+    :ok
+  end
+
+  defp resolve_reconcile!(instance_id, worktree_id, now) do
+    Repo.update_all(
+      from(q in "worktree_reconcile_requests",
+        where:
+          q.instance_id == ^instance_id and q.worktree_id == ^worktree_id and
+            is_nil(q.resolved_at)
+      ),
+      set: [resolved_at: now]
+    )
+
+    :ok
+  end
 
   @spec release(map(), Credential.t()) :: {:ok, map()} | {:error, term()}
   def release(attrs, %Credential{kind: :instance_token, instance_id: instance_id} = credential) do

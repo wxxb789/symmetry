@@ -15,6 +15,7 @@ defmodule SymmetryControl.Workrooms.SnapshotRelay do
   alias SymmetryControl.Cutover
   alias SymmetryControl.Execution.Fence
   alias SymmetryControl.Params
+  alias SymmetryControl.Predicates
   alias SymmetryControl.Repo
   alias SymmetryControl.Text
   alias SymmetryControl.UUID
@@ -63,7 +64,7 @@ defmodule SymmetryControl.Workrooms.SnapshotRelay do
           lock_worktrees_sorted!([{source_instance_id, task.worktree_id}])
 
           # Staging requires no active writer holding the worktree claim on source instance.
-          if WriterLock.writer_active?(source_instance_id, task.worktree_id) or
+          if Predicates.occupied?(source_instance_id, task.worktree_id) or
                WriterLock.switch_fenced?(source_instance_id, task.worktree_id) do
             Repo.rollback(:worktree_claimed)
           end
