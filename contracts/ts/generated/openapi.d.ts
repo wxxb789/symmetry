@@ -5329,6 +5329,7 @@ export type components = {
             readonly accepted_at: components["schemas"]["TimestampNano"];
             readonly bundle: components["schemas"]["WorktreeHeartbeatAckBundleValue"] | null;
             readonly instance_id: components["schemas"]["Uuid"];
+            readonly reconcile?: readonly components["schemas"]["WorktreeHeartbeatAckReconcileValue"][];
             /** Format: int64 */
             readonly registered_worktrees: number;
             /** @enum {string} */
@@ -5340,6 +5341,13 @@ export type components = {
             /** Format: int64 */
             readonly revision: number;
             readonly revision_id: components["schemas"]["Uuid"];
+        };
+        readonly WorktreeHeartbeatAckReconcileValue: {
+            readonly authoritative_owner_run_id?: components["schemas"]["Uuid"] | null;
+            readonly local_worktree_id: components["schemas"]["Sha256Hex"];
+            /** @enum {string} */
+            readonly reason: "control_occupied_daemon_unclaimed" | "daemon_claimed_control_unoccupied" | "owner_mismatch";
+            readonly reported_owner_run_id?: components["schemas"]["Uuid"] | null;
         };
         readonly WorktreeHeartbeatCapabilities: {
             readonly approval_bridge: boolean;

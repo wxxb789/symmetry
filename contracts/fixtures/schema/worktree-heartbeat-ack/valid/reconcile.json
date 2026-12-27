@@ -1,0 +1,15 @@
+{
+  "schema_version": "symmetry.v2.worktree_heartbeat_ack",
+  "instance_id": "0192f5b4-1111-7111-8111-111111111111",
+  "accepted_at": "2026-12-09T10:00:01.000001Z",
+  "registered_worktrees": 1,
+  "bundle": null,
+  "reconcile": [
+    {
+      "local_worktree_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "reason": "owner_mismatch",
+      "authoritative_owner_run_id": "0192f5b4-2222-7222-8222-222222222222",
+      "reported_owner_run_id": "0192f5b4-3333-7333-8333-333333333333"
+    }
+  ]
+}

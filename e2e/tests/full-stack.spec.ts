@@ -1,6 +1,6 @@
 import { writeFileSync } from "node:fs";
 import { chromium, type Browser } from "playwright";
-import { assertUuid, check } from "../assert.ts";
+import { assertUuid, check, isRecord } from "../assert.ts";
 import { REPLY_MARKER, SYNTHETIC_SECRET } from "../config.ts";
 import type { E2eStack, WorktreeRegistration } from "../stack.ts";
 import { journeyDriverHandoff } from "./collaboration.spec.ts";
@@ -138,17 +138,34 @@ async function journeyWorkroomTurn(stack: E2eStack, alice: BrowserSession, regis
 
   const dom = await page.content();
   check(!dom.includes(SYNTHETIC_SECRET), "the synthetic credential reached the browser DOM");
+
+  // Preview and Diff can arrive before the durable Hold and End are acknowledged.
+  const admitted = await admit.wait();
+  check(admitted.code === 0, `symmetryd workroom admit exited ${String(admitted.code)}: ${admitted.stderr.trim()}`);
+  let settlement: Record<string, unknown>;
+  try {
+    settlement = parseJsonRecord(admitted.stdout);
+  } catch (cause) {
+    throw new Error(`workroom admit did not print a JSON turn summary: ${admitted.stdout.trim()}`, { cause });
+  }
+  const runId = settlement["run_id"];
+  const turnId = settlement["turn_id"];
+  check(typeof runId === "string" && typeof turnId === "string", `workroom admit printed no run/turn identity: ${admitted.stdout.trim()}`);
+  // Approval appends room events beyond the seed's observed cut. It does not settle a steer.
+  check(settlement["held"] === true, `the approval turn did not settle as a Held Draft: ${admitted.stdout.trim()}`);
+
   const eventsResponse = await page.request.get(`${stack.origin}/api/v2/workrooms/${workroomId}/events?limit=500`, {
     headers: { "x-symmetry-protocol-version": PROTOCOL_VERSION },
   });
   check(eventsResponse.ok(), `room events API answered ${String(eventsResponse.status())}`);
   const events = await eventsResponse.text();
   check(!events.includes(SYNTHETIC_SECRET), "the synthetic credential reached Control's room event API");
-  check(events.includes(REPLY_MARKER), "the settled turn reply is missing from the room event log");
-
-  const admitted = await admit.wait();
-  check(admitted.code === 0, `symmetryd workroom admit exited ${String(admitted.code)}: ${admitted.stderr.trim()}`);
-  check(admitted.stdout.includes("\"run_id\""), `workroom admit printed no turn summary: ${admitted.stdout.trim()}`);
+  const roomEvents = parseJsonRecord(events)["events"];
+  check(Array.isArray(roomEvents), "the room event log has no events array");
+  check(roomEvents.some((event: unknown) => isRecord(event) && event["kind"] === "held_draft" &&
+    event["source_run_id"] === runId && event["source_turn_id"] === turnId &&
+    isRecord(event["payload"]) && typeof event["payload"]["body"] === "string" &&
+    event["payload"]["body"].includes(REPLY_MARKER)), "the settled Held Draft reply is missing from the room event log");
   return workroomId;
 }
 

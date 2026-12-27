@@ -1,12 +1,12 @@
 defmodule SymmetryControl.CutoverRunbookSqlTest do
   use SymmetryControl.DataCase, async: false
 
-  import Ecto.Query
   import SymmetryControl.AuthFixtures
   import SymmetryControl.AutomationFixtures
   import SymmetryControl.GraphFixtures
 
   alias SymmetryControl.Cutover
+  alias SymmetryControl.Predicates
   alias SymmetryControl.Repo
   alias SymmetryControl.UUID
 
@@ -30,17 +30,14 @@ defmodule SymmetryControl.CutoverRunbookSqlTest do
       |> Enum.map(&String.trim/1)
       |> Enum.reject(&(&1 == ""))
 
-    assert length(statements) == 8
+    assert length(statements) == 2
 
-    # Empty baseline: drain inactive and all 7 residual counts return 0.
-    [drain_stmt | residual_stmts] = statements
+    # Empty baseline: drain inactive and the shared residual view reports drained.
+    [drain_stmt, residual_stmt] = statements
     assert {:ok, %Postgrex.Result{rows: [["inactive", nil, 0, 0]]}} = Repo.query(drain_stmt, [])
+    assert {:ok, %Postgrex.Result{rows: [[0, 0, 0, 0, 0, 0, 0, 0, true]]}} = Repo.query(residual_stmt, [])
 
-    for stmt <- residual_stmts do
-      assert {:ok, %Postgrex.Result{rows: [[0]]}} = Repo.query(stmt, [])
-    end
-
-    # Seed active drain + one active residual across all 7 Control residual classes.
+    # Seed active drain + one residual across every Control residual class.
     alice = user()
     {inst, _tok} = instance(alice)
     project_id = project()
@@ -60,11 +57,6 @@ defmodule SymmetryControl.CutoverRunbookSqlTest do
         lock_version: 1
       }
     ])
-
-    Repo.update_all(
-      from(t in "tasks", where: t.id == type(^task_id, :binary_id)),
-      set: [pausing_until_stop_of_run_id: UUID.dump!(run_fx.run_id)]
-    )
 
     Repo.insert_all("agent_switch_handoffs", [
       %{
@@ -138,9 +130,19 @@ defmodule SymmetryControl.CutoverRunbookSqlTest do
     assert {:ok, %Postgrex.Result{rows: [["draining", drain_bin, 1, 1]]}} = Repo.query(drain_stmt, [])
     assert UUID.string(drain_bin) == drain_id
 
-    for stmt <- residual_stmts do
-      assert {:ok, %Postgrex.Result{rows: [[count]]}} = Repo.query(stmt, [])
-      assert count >= 1, "expected runbook diagnostic query to detect seeded residual: #{stmt}"
-    end
+    assert {:ok, %Postgrex.Result{rows: [[1, 1, 1, 1, 1, 1, 1, 1, false]]}} = Repo.query(residual_stmt, [])
+
+    residuals = Predicates.drain_residuals()
+    assert residuals.live_runs == 1
+    assert residuals.occupied_worktrees == 1
+    assert residuals.open_claims == 1
+    assert residuals.pausing_tasks == 1
+    assert residuals.active_switch_handoffs == 1
+    assert residuals.active_relay_transfers == 1
+    assert residuals.unsettled_gdd_intents == 1
+    assert residuals.unsettled_pr_reviews == 1
+    refute Predicates.control_drained?()
+    assert {:ok, inventory} = Cutover.inventory(user_credential(alice))
+    assert inventory["control_drained"] == false
   end
 end

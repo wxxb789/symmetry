@@ -588,6 +588,11 @@ func heartbeatOnce(ctx context.Context, runtime *daemonRuntime) (*control.Heartb
 	if err != nil {
 		return nil, nil, err
 	}
+	if len(ack.Reconcile) > 0 {
+		if _, err := replayWorktreeReleasesWithBudget(ctx, runtime, nil, heartbeatReleaseReplayBudget); err != nil && ctx.Err() == nil {
+			slog.Warn("worktree reconcile replay remains pending", "error", err)
+		}
+	}
 	if ack.Bundle != nil {
 		if err := adoptSelectedBundle(ctx, runtime, ack.Bundle); err != nil {
 			return nil, nil, err

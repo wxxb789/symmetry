@@ -17,15 +17,13 @@ defmodule SymmetryControl.Gdd do
   alias SymmetryControl.Gdd.Grants
   alias SymmetryControl.Gdd.Intents
   alias SymmetryControl.Params
+  alias SymmetryControl.Predicates
   alias SymmetryControl.Repo
-  alias SymmetryControl.Tasks
   alias SymmetryControl.UUID
   alias SymmetryControl.Workrooms.Command
   alias SymmetryControl.Workrooms.EventLog
   alias SymmetryControl.Workrooms.RoomAccess
   alias SymmetryControl.Workrooms.StateVersion
-  alias SymmetryControl.Worktrees.RunStops
-  alias SymmetryControl.Worktrees.WriterLock
 
   @dependent_stages ~w(review gates publish)
 
@@ -140,6 +138,8 @@ defmodule SymmetryControl.Gdd do
   end
 
   defp resume_tx(task, room, credential, expected_driver, expected_mode, base_branch, consented_paths) do
+    resume_error = Predicates.resume_check(task)
+
     cond do
       task.driver_user_id != credential.user_id ->
         Repo.rollback(:driver_mismatch)
@@ -153,14 +153,8 @@ defmodule SymmetryControl.Gdd do
       task.execution_mode != "interactive" ->
         Repo.rollback(:execution_mode_mismatch)
 
-      pausing_stop_unproven?(task, room) ->
-        Repo.rollback(:unproven_stop)
-
-      not Tasks.bound?(task) ->
-        Repo.rollback(:binding_required)
-
-      Intents.unresolved?(task.id) ->
-        Repo.rollback(:unresolved_intents)
+      resume_error != :allowed ->
+        Repo.rollback(resume_error)
 
       true ->
         next_generation = task.mode_generation + 1
@@ -178,8 +172,6 @@ defmodule SymmetryControl.Gdd do
             check_policy_sha256: frozen_policy_sha256,
             gdd_base_branch: base_branch,
             active_bundle_revision_id: UUID.dump(frozen_bundle_id),
-            pausing_until_stop_of_run_id: nil,
-            pausing_until_stop_of_launch_id: nil,
             updated_at: Clock.now()
           ]
         )
@@ -285,25 +277,6 @@ defmodule SymmetryControl.Gdd do
       nil -> nil
       id -> UUID.string(id)
     end
-  end
-
-  defp pausing_stop_unproven?(task, room) do
-    pause_blocked? = RunStops.pause_blocked?(task)
-
-    claimed_writer? = is_binary(task.worktree_id) and WriterLock.writer_active_any_instance?(task.worktree_id)
-
-    active_writer? =
-      Repo.exists?(
-        from(r in "runs",
-          join: e in "execution_requests",
-          on: e.id == r.execution_request_id,
-          where:
-            e.workroom_id == type(^room.id, :binary_id) and r.access_mode == "writer" and
-              r.state in ["claimed", "running", "stopping"]
-        )
-      )
-
-    pause_blocked? or claimed_writer? or active_writer?
   end
 
   defp resume_receipt(stored) do

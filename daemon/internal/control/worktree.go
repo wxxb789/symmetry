@@ -28,14 +28,24 @@ type BundleSummary struct {
 	ManifestSHA256 string `json:"manifest_sha256"`
 }
 
+// HeartbeatAckReconcile requests immediate journal reconciliation for one
+// worktree whose heartbeat claim report diverges from Control occupancy.
+type HeartbeatAckReconcile struct {
+	LocalWorktreeID         string  `json:"local_worktree_id"`
+	Reason                  string  `json:"reason"`
+	AuthoritativeOwnerRunID *string `json:"authoritative_owner_run_id,omitempty"`
+	ReportedOwnerRunID      *string `json:"reported_owner_run_id,omitempty"`
+}
+
 // HeartbeatAck is Control's acceptance of one worktree/heartbeat report.
 type HeartbeatAck struct {
-	SchemaVersion       string         `json:"schema_version"`
-	InstanceID          string         `json:"instance_id"`
-	TeamID              string         `json:"team_id,omitempty"`
-	AcceptedAt          string         `json:"accepted_at"`
-	RegisteredWorktrees int            `json:"registered_worktrees"`
-	Bundle              *BundleSummary `json:"bundle"`
+	SchemaVersion       string                  `json:"schema_version"`
+	InstanceID          string                  `json:"instance_id"`
+	TeamID              string                  `json:"team_id,omitempty"`
+	AcceptedAt          string                  `json:"accepted_at"`
+	RegisteredWorktrees int                     `json:"registered_worktrees"`
+	Bundle              *BundleSummary          `json:"bundle"`
+	Reconcile           []HeartbeatAckReconcile `json:"reconcile,omitempty"`
 }
 
 // HarnessBundleFile is one base64-encoded bundle file.

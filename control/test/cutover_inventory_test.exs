@@ -252,6 +252,25 @@ defmodule SymmetryControlWeb.CutoverInventoryTest do
     completed_run = run(instance_struct(completed_instance_id), %{task_id: handoff_task_bin})
     Repo.update_all(from(r in "runs", where: r.id == type(^completed_run.run_id, :binary_id)), set: [state: "succeeded"])
 
+    Repo.insert_all(
+      "run_admin_stops",
+      Enum.map(
+        [
+          {handoff_from_run.run_id, handoff_from_id},
+          {handoff_to_run.run_id, handoff_to_id},
+          {completed_run.run_id, completed_instance_id}
+        ],
+        fn {run_id, instance_id} ->
+          %{
+            run_id: UUID.dump!(run_id),
+            instance_id: UUID.dump!(instance_id),
+            revoke_epoch: 0,
+            recorded_at: now
+          }
+        end
+      )
+    )
+
     Repo.insert_all("agent_switch_handoffs", [
       %{
         task_id: UUID.dump!(handoff_task),
@@ -264,28 +283,21 @@ defmodule SymmetryControlWeb.CutoverInventoryTest do
     ])
 
     pausing_host_id = insert_instance(alice.id, revoked_at: now)
-    pausing_host_task =
-      task(project_id, alice, %{host_instance_id: pausing_host_id})
-      |> then(fn task_id ->
-        Repo.update_all(
-          from(t in "tasks", where: t.id == type(^task_id, :binary_id)),
-          set: [
-            pausing_until_stop_of_run_id: UUID.dump!(base_run_id),
-            pausing_until_stop_of_launch_id: base_run.claim_id
-          ]
-        )
-
-        task_id
-      end)
-
+    pausing_host_task = task(project_id, alice, %{host_instance_id: pausing_host_id})
     pausing_run_instance_id = insert_instance(alice.id, revoked_at: now)
-    pausing_run = run(instance_struct(pausing_run_instance_id))
-    Repo.update_all(from(r in "runs", where: r.id == type(^pausing_run.run_id, :binary_id)), set: [state: "succeeded"])
-    pausing_nil_task = task(project_id, alice, %{host_instance_id: nil})
+    pausing_host_run = run(instance_struct(pausing_run_instance_id), %{task_id: UUID.dump!(pausing_host_task)})
 
     Repo.update_all(
-      from(t in "tasks", where: t.id == type(^pausing_nil_task, :binary_id)),
-      set: [pausing_until_stop_of_run_id: UUID.dump!(pausing_run.run_id)]
+      from(r in "runs", where: r.id == type(^pausing_host_run.run_id, :binary_id)),
+      set: [state: "succeeded"]
+    )
+
+    pausing_nil_task = task(project_id, alice, %{host_instance_id: nil})
+    pausing_nil_run = run(base_instance, %{task_id: UUID.dump!(pausing_nil_task)})
+
+    Repo.update_all(
+      from(r in "runs", where: r.id == type(^pausing_nil_run.run_id, :binary_id)),
+      set: [state: "succeeded"]
     )
 
     claim_worktrees =
@@ -400,7 +412,7 @@ defmodule SymmetryControlWeb.CutoverInventoryTest do
 
     pausing_residuals = inventory["residuals"]["pausing_tasks"]
     assert length(pausing_residuals) == 2
-    assert Enum.any?(pausing_residuals, &(&1["task_id"] == pausing_host_task and &1["host_instance_id"] == pausing_host_id))
+    assert Enum.any?(pausing_residuals, &(&1["task_id"] == pausing_host_task and &1["host_instance_id"] == pausing_host_id and &1["pausing_until_stop_of_run_id"] == pausing_host_run.run_id))
     assert Enum.any?(pausing_residuals, &(&1["task_id"] == pausing_nil_task and &1["host_instance_id"] == nil))
 
     revision = inventory["revision"]
@@ -438,10 +450,20 @@ defmodule SymmetryControlWeb.CutoverInventoryTest do
     assert only_switches_cleared["revision"] != revision
     revision = only_switches_cleared["revision"]
 
-    Repo.update_all(
-      from(t in "tasks", where: not is_nil(t.pausing_until_stop_of_run_id)),
-      set: [pausing_until_stop_of_run_id: nil, pausing_until_stop_of_launch_id: nil]
-    )
+    Repo.insert_all("run_admin_stops", [
+      %{
+        run_id: UUID.dump!(pausing_host_run.run_id),
+        instance_id: UUID.dump!(pausing_run_instance_id),
+        revoke_epoch: 0,
+        recorded_at: now
+      },
+      %{
+        run_id: UUID.dump!(pausing_nil_run.run_id),
+        instance_id: UUID.dump!(base_instance.id),
+        revoke_epoch: 0,
+        recorded_at: now
+      }
+    ])
 
     clean = inventory!(alice)
     assert clean["control_drained"] == true

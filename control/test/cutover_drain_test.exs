@@ -6,6 +6,7 @@ defmodule SymmetryControlWeb.CutoverDrainTest do
 
   alias SymmetryControl.Accounts
   alias SymmetryControl.Cutover
+  alias SymmetryControl.Predicates
   alias SymmetryControl.Repo
   alias SymmetryControl.Settings
   alias SymmetryControl.UUID
@@ -410,16 +411,8 @@ defmodule SymmetryControlWeb.CutoverDrainTest do
     run = run(instance, alice, room, %{target_agent_profile: "codex", task_id: task_id})
     _claim_receipt = claim(instance, worktree_id, run)
 
-    Repo.update_all(
-      from(t in "tasks", where: t.id == type(^task_id, :binary_id)),
-      set: [
-        pausing_until_stop_of_run_id: Ecto.UUID.dump!(run.run_id),
-        pausing_until_stop_of_launch_id: run.claim_id
-      ]
-    )
-
     assert {:ok, _} = Cutover.enter_drain(user_credential(alice))
-    assert SymmetryControl.Worktrees.RunStops.pause_blocked?(SymmetryControl.Tasks.lock!(task_id))
+    refute Predicates.pause_satisfied?(task_id)
 
     release_body = release_attrs(run, @local_id)
 
@@ -459,7 +452,7 @@ defmodule SymmetryControlWeb.CutoverDrainTest do
              release_body["stop_proof"]
            }
 
-    refute SymmetryControl.Worktrees.RunStops.pause_blocked?(SymmetryControl.Tasks.lock!(task_id))
+    assert Predicates.pause_satisfied?(task_id)
   end
 
   test "stop-proof and switch-completion settle authenticated in-flight switches during drain" do
