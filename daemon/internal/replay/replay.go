@@ -23,6 +23,9 @@ const (
 	EffectKindPrefix           = "external_effect"
 	SwitchCompletionKindPrefix = "switch_completion"
 	SwitchResumedKindPrefix    = "switch_resumed"
+	TurnStartKindPrefix        = "turn_start"
+	TurnPublishKindPrefix      = "turn_publish"
+	TurnHoldKindPrefix         = "turn_hold"
 )
 
 // TerminalKind builds the outbox kind for one terminal receipt.
@@ -48,6 +51,35 @@ func SwitchCompletionKind(switchID string) string {
 // SwitchResumedKind builds the outbox kind for one post-launch native resume projection (P2-05).
 func SwitchResumedKind(switchID string) string {
 	return SwitchResumedKindPrefix + ":" + switchID
+}
+
+// TurnStartKind builds the outbox kind for one immutable StartTurn receipt.
+func TurnStartKind(runID, turnID string) string {
+	return TurnStartKindPrefix + ":" + runID + ":" + turnID
+}
+
+// TurnPublishKind builds the outbox kind for one immutable Publish receipt.
+func TurnPublishKind(runID, turnID string) string {
+	return TurnPublishKindPrefix + ":" + runID + ":" + turnID
+}
+
+// TurnHoldKind builds the outbox kind for one immutable Hold receipt.
+func TurnHoldKind(runID, turnID string) string {
+	return TurnHoldKindPrefix + ":" + runID + ":" + turnID
+}
+
+// ParseTurnKind splits a turn Start/Publish/Hold receipt kind.
+func ParseTurnKind(kind string) (prefix, runID, turnID string, ok bool) {
+	parts := strings.SplitN(kind, ":", 3)
+	if len(parts) != 3 || parts[1] == "" || parts[2] == "" {
+		return "", "", "", false
+	}
+	switch parts[0] {
+	case TurnStartKindPrefix, TurnPublishKindPrefix, TurnHoldKindPrefix:
+		return parts[0], parts[1], parts[2], true
+	default:
+		return "", "", "", false
+	}
 }
 
 // ParseTerminalKind splits a terminal receipt kind.
@@ -81,6 +113,14 @@ type TerminalClient interface {
 // external-effect recovery receipts.
 type ReceiptClient interface {
 	SubmitReceipt(ctx context.Context, instanceToken, kind, id string, body []byte) (*control.ReceiptAck, error)
+}
+
+// TurnReplayClient is implemented by Control clients that can replay the exact
+// persisted Start, Publish and Hold bodies with the owning instance token.
+type TurnReplayClient interface {
+	StartTurnBodyWithReceipt(ctx context.Context, token, runID string, body []byte) (*control.StartTurnReceipt, error)
+	PublishRoomMessageBody(ctx context.Context, token, runID string, body []byte) (*control.RoomMessageAck, error)
+	HoldStaleReplyBody(ctx context.Context, token, runID string, body []byte) error
 }
 
 // SwitchCompletionClient is implemented by Control clients that accept final switch completion receipts.
@@ -137,6 +177,14 @@ func IsTerminalGraceExpired(err error) bool {
 func IsTerminalAlreadySettled(err error) bool {
 	var apiErr *control.APIError
 	return errors.As(err, &apiErr) && apiErr.Status == 409 && apiErr.Code == "terminal_already_settled"
+}
+
+// IsTurnClosed reports Control's definitive `409 turn_closed` refusal for a Start
+// replay after the turn already closed. The persisted Start row is obsolete and
+// must not block later outbox rows.
+func IsTurnClosed(err error) bool {
+	var apiErr *control.APIError
+	return errors.As(err, &apiErr) && apiErr.Status == 409 && apiErr.Code == "turn_closed"
 }
 
 // BoundURLClient is an optional interface implemented by clients that expose their bound Control URL.
@@ -256,6 +304,10 @@ func (r *Runner) processItem(
 	result *Result,
 	deferredErrors *[]error,
 ) error {
+	if prefix, runID, turnID, ok := ParseTurnKind(item.Kind); ok {
+		return r.processTurnItem(ctx, token, item, prefix, runID, turnID, result)
+	}
+
 	if runID, transitionID, ok := ParseTerminalKind(item.Kind); ok {
 		body, err := r.receiptBody(ctx, item, runID, transitionID)
 		if err != nil {
@@ -382,6 +434,65 @@ func (r *Runner) processItem(
 	// Classify unknown effect kinds as deferred errors without blocking eligible later rows.
 	result.Deferred++
 	*deferredErrors = append(*deferredErrors, fmt.Errorf("unsupported outbox effect kind %q (item %s)", item.Kind, item.ID))
+	return nil
+}
+
+func (r *Runner) processTurnItem(
+	ctx context.Context,
+	token string,
+	item state.OutboxItem,
+	prefix, runID, turnID string,
+	result *Result,
+) error {
+	client, ok := r.Client.(TurnReplayClient)
+	if !ok {
+		return fmt.Errorf("replay %s: client does not support %s", item.ID, prefix)
+	}
+
+	var (
+		startReceipt *control.StartTurnReceipt
+		err          error
+	)
+	switch prefix {
+	case TurnStartKindPrefix:
+		startReceipt, err = client.StartTurnBodyWithReceipt(ctx, token, runID, item.Payload)
+		if err == nil && (startReceipt == nil || startReceipt.RunID != runID || startReceipt.TurnID != turnID) {
+			return fmt.Errorf("replay %s: control turn-start receipt identity mismatch", item.ID)
+		}
+	case TurnPublishKindPrefix:
+		ack, pubErr := client.PublishRoomMessageBody(ctx, token, runID, item.Payload)
+		err = pubErr
+		if err == nil && ack == nil {
+			return fmt.Errorf("replay %s: control publish receipt missing", item.ID)
+		}
+	case TurnHoldKindPrefix:
+		err = client.HoldStaleReplyBody(ctx, token, runID, item.Payload)
+	default:
+		return fmt.Errorf("replay %s: unsupported turn kind %q", item.ID, item.Kind)
+	}
+	if err != nil {
+		if attemptErr := r.Store.RecordDeliveryAttempt(ctx, item.ID); attemptErr != nil {
+			return errors.Join(
+				fmt.Errorf("replay %s: %w", item.ID, err),
+				fmt.Errorf("record delivery attempt %s: %w", item.ID, attemptErr),
+			)
+		}
+		if IsTurnClosed(err) {
+			if ackErr := r.Store.AckOutbox(ctx, item.ID); ackErr != nil {
+				return fmt.Errorf("ack closed turn %s: %w", item.ID, ackErr)
+			}
+			result.Acknowledged++
+			return nil
+		}
+		return fmt.Errorf("replay %s: %w", item.ID, err)
+	}
+	if err := r.Store.AckOutbox(ctx, item.ID); err != nil {
+		return fmt.Errorf("ack %s: %w", item.ID, err)
+	}
+	result.Acknowledged++
+	if startReceipt != nil && startReceipt.Replayed {
+		result.Replayed++
+	}
 	return nil
 }
 

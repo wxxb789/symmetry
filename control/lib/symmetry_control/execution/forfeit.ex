@@ -660,6 +660,7 @@ defmodule SymmetryControl.Execution.Forfeit do
         %{state | preserved_terminals: state.preserved_terminals + 1}
       end
 
+    SymmetryControl.Workrooms.TurnReceipts.close_open_for_run!(run.id, "forfeited")
     state = expire_approvals(run, room, state)
     state = settle_request(request, run, room, state)
     maybe_admin_stop(run, state, Map.get(state.switches_by_run, run.id, []))

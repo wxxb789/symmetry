@@ -134,6 +134,7 @@
     "tuple_mismatch",
     "turn_already_active",
     "turn_already_dispatched",
+    "turn_closed",
     "turn_mismatch",
     "turn_not_active",
     "unauthorized",

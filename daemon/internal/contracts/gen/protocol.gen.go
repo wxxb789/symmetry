@@ -148,6 +148,7 @@ const (
 	ErrorTupleMismatch                        ErrorCode = "tuple_mismatch"
 	ErrorTurnAlreadyActive                    ErrorCode = "turn_already_active"
 	ErrorTurnAlreadyDispatched                ErrorCode = "turn_already_dispatched"
+	ErrorTurnClosed                           ErrorCode = "turn_closed"
 	ErrorTurnMismatch                         ErrorCode = "turn_mismatch"
 	ErrorTurnNotActive                        ErrorCode = "turn_not_active"
 	ErrorUnauthorized                         ErrorCode = "unauthorized"
@@ -393,6 +394,7 @@ var ErrorRetry = map[ErrorCode]RetryDisposition{
 	ErrorTupleMismatch:                        RetryNever,
 	ErrorTurnAlreadyActive:                    RetryNever,
 	ErrorTurnAlreadyDispatched:                RetryNever,
+	ErrorTurnClosed:                           RetryNever,
 	ErrorTurnMismatch:                         RetryNever,
 	ErrorTurnNotActive:                        RetryNever,
 	ErrorUnauthorized:                         RetryNever,

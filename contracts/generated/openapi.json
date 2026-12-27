@@ -2564,7 +2564,7 @@
         "x-body-cap-bytes": 1048576,
         "x-idempotency": "natural_key",
         "x-credential": "run_or_instance_token",
-        "x-idempotency-key": "no-durable-key",
+        "x-idempotency-key": "run_id,turn_id",
         "x-transition": "publish-reply",
         "x-producer": "daemon"
       }
@@ -2775,7 +2775,7 @@
         "x-body-cap-bytes": 1048576,
         "x-idempotency": "natural_key",
         "x-credential": "run_or_instance_token",
-        "x-idempotency-key": "no-durable-key",
+        "x-idempotency-key": "run_id,turn_id",
         "x-transition": "start-turn",
         "x-producer": "daemon"
       }
@@ -7864,6 +7864,7 @@
           "tuple_mismatch",
           "turn_already_active",
           "turn_already_dispatched",
+          "turn_closed",
           "turn_mismatch",
           "turn_not_active",
           "unauthorized",
@@ -8768,6 +8769,12 @@
               "never"
             ]
           },
+          "turn_closed": {
+            "type": "string",
+            "enum": [
+              "never"
+            ]
+          },
           "turn_mismatch": {
             "type": "string",
             "enum": [
@@ -9567,6 +9574,7 @@
           "tuple_mismatch",
           "turn_already_active",
           "turn_already_dispatched",
+          "turn_closed",
           "turn_mismatch",
           "turn_not_active",
           "unauthorized",

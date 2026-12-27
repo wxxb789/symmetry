@@ -16,7 +16,6 @@ defmodule SymmetryControlWeb.ExecutionProtocolConformanceTest do
   alias SymmetryControl.Workrooms.Admission
   alias SymmetryControl.Workrooms.Messages
   alias SymmetryControl.Workrooms.Switches
-  alias SymmetryControlWeb.Protocol
 
   @transitions_file Path.join(Contracts.contracts_root(), "generated/protocol-transitions.json")
   @local_id String.duplicate("a", 64)
@@ -77,7 +76,9 @@ defmodule SymmetryControlWeb.ExecutionProtocolConformanceTest do
     assert_unbound(ctx)
   end
 
-  test "P-J: Start replay after Publish checks durable turn state, not just a successful response", ctx do
+  test "P-J/P-F: Publish exact replay returns the stored result and Start after close returns turn_closed", ctx do
+    assert replay_for("start-turn") == "open-receipt-closed-refused"
+    assert replay_for("publish-reply") == "stored-result"
     seed = post_wake(ctx, readonly: true)
     run = accepted_admit(ctx)
     attrs = start_turn(ctx, run, "turn-pj")
@@ -94,38 +95,45 @@ defmodule SymmetryControlWeb.ExecutionProtocolConformanceTest do
     assert {:ok, %{seq: ^seq, wakeups: []}} = Messages.publish_reply(ctx.room, run["run_id"], credential, body)
     assert %{active_turn: nil, last_turn: "turn-pj", state: "running", observed: ^seed} = run_state(run["run_id"])
     assert event_sequences(run["run_id"], "message") == [seq]
-    assert_error(post_as(ctx.token, run_path(run, "room-messages"), body), 409, "turn_not_active")
+
+    published = post_as(ctx.token, run_path(run, "room-messages"), body)
+    assert published.status == 200, published.resp_body
+    assert %{"silent" => false, "seq" => ^seq, "room_seq" => ^seq} = json_body(published)
+    assert event_sequences(run["run_id"], "message") == [seq]
+
+    assert_error(
+      post_as(ctx.token, run_path(run, "room-messages"), Map.put(body, "body", "A different reply")),
+      409,
+      "idempotency_conflict"
+    )
+
+    assert event_sequences(run["run_id"], "message") == [seq]
 
     response = post_as(ctx.token, run_path(run, "turns"), attrs)
-
-    case replay_for("start-turn") do
-      "reopens-after-publish" ->
-        assert response.status == 200, response.resp_body
-        assert %{"replayed" => false} = json_body(response)
-        assert run_state(run["run_id"]).active_turn == "turn-pj"
-        assert_error(post_as(ctx.token, run_path(run, "room-messages"), body), 409, "stale_room_seq")
-
-      "never-reopens" ->
-        assert run_state(run["run_id"]).active_turn == nil
-    end
+    assert_error(response, 409, "turn_closed")
+    assert run_state(run["run_id"]).active_turn == nil
+    assert turn_receipt_status(run["run_id"], "turn-pj") == "closed"
 
     assert event_sequences(run["run_id"], "message") == [seq]
   end
 
-  test "visible Publish commits even though the closed wire receipt rejects turn_ref", ctx do
+  test "visible Publish commits with a schema-valid receipt and no forbidden turn_ref", ctx do
     seed = post_wake(ctx, readonly: true)
     run = accepted_admit(ctx)
     start_turn(ctx, run, "turn-visible")
 
     body = turn_body(ctx, run, "turn-visible", "A visible agent message")
-
-    assert_raise Protocol.ResponseError, ~r/Runs_publishRoomMessage.*turn_ref/, fn ->
-      post_as(run["run_token"], run_path(run, "room-messages"), body)
-    end
+    response = post_as(run["run_token"], run_path(run, "room-messages"), body)
+    assert response.status == 200, response.resp_body
 
     seq = seed + 1
+    receipt = json_body(response)
+    assert receipt["seq"] == seq
+    assert receipt["silent"] == false
+    assert receipt["event"]["kind"] == "message"
+    refute Map.has_key?(receipt["event"]["payload"], "turn_ref")
 
-    assert [{^seq, %{"body" => "A visible agent message", "turn_ref" => nil}}] =
+    assert [{^seq, %{"body" => "A visible agent message"} = payload}] =
              Repo.all(
                from(e in "room_events",
                  where: e.source_run_id == type(^run["run_id"], :binary_id) and e.kind == "message",
@@ -133,8 +141,9 @@ defmodule SymmetryControlWeb.ExecutionProtocolConformanceTest do
                )
              )
 
+    refute Map.has_key?(payload, "turn_ref")
     assert %{active_turn: nil, last_turn: "turn-visible"} = run_state(run["run_id"])
-    assert_error(post_as(ctx.token, run_path(run, "room-messages"), body), 409, "turn_not_active")
+    assert %{status: "closed"} = turn_receipt_row(run["run_id"], "turn-visible")
   end
 
   test "silent read-only reply publishes no event and closes the turn without ending the Run", ctx do
@@ -145,9 +154,18 @@ defmodule SymmetryControlWeb.ExecutionProtocolConformanceTest do
     body = ctx |> turn_body(run, "turn-silent", "NO_REPLY") |> Map.put("mutation_evidence_status", "observed")
     response = post_as(run["run_token"], run_path(run, "room-messages"), body)
     assert response.status == 200, response.resp_body
-    assert %{"room_seq" => ^seed, "silent" => true, "event" => nil, "seq" => nil} = json_body(response)
+    receipt = json_body(response)
+    assert %{"room_seq" => ^seed, "silent" => true, "event" => nil, "seq" => nil} = receipt
+
+    for token <- [run["run_token"], ctx.token] do
+      replay = post_as(token, run_path(run, "room-messages"), body)
+      assert replay.status == 200, replay.resp_body
+      assert json_body(replay) == receipt
+    end
+
     assert %{active_turn: nil, last_turn: "turn-silent", state: "running"} = run_state(run["run_id"])
     assert event_sequences(run["run_id"], "message") == []
+    assert %{status: "closed", closed_reason: "published"} = turn_receipt_row(run["run_id"], "turn-silent")
   end
 
   test "stale reply holds once and enqueues a real read-only reconciliation", ctx do
@@ -870,6 +888,17 @@ defmodule SymmetryControlWeb.ExecutionProtocolConformanceTest do
       )
     )
   end
+
+  defp turn_receipt_row(run_id, turn_id) do
+    Repo.one!(
+      from(t in "turn_receipts",
+        where: t.run_id == type(^run_id, :binary_id) and t.turn_id == ^turn_id,
+        select: %{status: t.status, closed_reason: t.closed_reason}
+      )
+    )
+  end
+
+  defp turn_receipt_status(run_id, turn_id), do: turn_receipt_row(run_id, turn_id).status
 
   defp lease_expiry(run_id) do
     Repo.one!(

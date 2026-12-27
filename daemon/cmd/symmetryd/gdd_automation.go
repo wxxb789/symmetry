@@ -262,6 +262,7 @@ func pollAutomationTick(ctx context.Context, rt *daemonRuntime, deps automationD
 	}
 	_, _ = replayPendingGddEffectOutbox(ctx, rt, 20)
 	_, _ = replayPendingGddTerminalOutbox(ctx, rt, 20)
+	_, _ = replayPendingTurnOutbox(ctx, rt, 20)
 	if rt.enrollment.InstanceKind == "automation" {
 		_, _ = pollAndPostPrReviews(ctx, rt, deps, 10)
 	}

@@ -136,6 +136,7 @@ enum ErrorCode {
   tuple_mismatch: "tuple_mismatch",
   turn_already_active: "turn_already_active",
   turn_already_dispatched: "turn_already_dispatched",
+  turn_closed: "turn_closed",
   turn_mismatch: "turn_mismatch",
   turn_not_active: "turn_not_active",
   unauthorized: "unauthorized",
@@ -383,6 +384,7 @@ model ErrorCatalog {
   tuple_mismatch: "never";
   turn_already_active: "never";
   turn_already_dispatched: "never";
+  turn_closed: "never";
   turn_mismatch: "never";
   turn_not_active: "never";
   unauthorized: "never";

@@ -14,14 +14,14 @@
   "start-turn": {
     "surface": "daemon",
     "operation": "Runs_startTurn",
-    "key": "no-durable-key",
-    "replay": "reopens-after-publish"
+    "key": "run_id,turn_id",
+    "replay": "open-receipt-closed-refused"
   },
   "publish-reply": {
     "surface": "daemon",
     "operation": "Runs_publishRoomMessage",
-    "key": "no-durable-key",
-    "replay": "consumes-turn"
+    "key": "run_id,turn_id",
+    "replay": "stored-result"
   },
   "hold-draft": {
     "surface": "daemon",
@@ -70,12 +70,6 @@
     "operation": "—",
     "key": "instance_id,revoke_epoch",
     "replay": "ledger-receipt"
-  },
-  "durable-start-publish-hold": {
-    "surface": "planned",
-    "operation": "—",
-    "key": "run_id,turn_id",
-    "replay": "unverified"
   },
   "replayable-admit": {
     "surface": "planned",
