@@ -6,7 +6,8 @@ import { executeChecks, renderHuman } from "../lib/report.ts";
 
 test.each([
   ["failing subtest", "--- FAIL: TestParent (0.01s)\n    --- FAIL: TestParent/early_failure (0.01s)", /--- FAIL: TestParent\/early_failure/],
-  ["timed-out subtest", "panic: test timed out after 10m0s\nrunning tests:\n\tTestParent/hung (10m0s)", /TestParent\/hung \(10m0s\)/],
+  ["timed-out subtest", Array.from({ length: 25 }, (_, index) => `--- FAIL: TestEarlier${index} (0.01s)\n`).join("") +
+    "panic: test timed out after 10m0s\nrunning tests:\n\tTestParent/hung (10m0s)", /TestParent\/hung \(10m0s\)/],
 ] as const)("a %s remains named after its failure falls out of the output tail", async (_kind, diagnostic, expected) => {
   const check = daemonChecks.find((entry) => entry.id === "daemon.test");
   assert.ok(check);

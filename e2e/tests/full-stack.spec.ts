@@ -142,7 +142,12 @@ async function journeyWorkroomTurn(stack: E2eStack, alice: BrowserSession, regis
   // Preview and Diff can arrive before the durable Hold and End are acknowledged.
   const admitted = await admit.wait();
   check(admitted.code === 0, `symmetryd workroom admit exited ${String(admitted.code)}: ${admitted.stderr.trim()}`);
-  const settlement = parseJsonRecord(admitted.stdout);
+  let settlement: Record<string, unknown>;
+  try {
+    settlement = parseJsonRecord(admitted.stdout);
+  } catch (cause) {
+    throw new Error(`workroom admit did not print a JSON turn summary: ${admitted.stdout.trim()}`, { cause });
+  }
   const runId = settlement["run_id"];
   const turnId = settlement["turn_id"];
   check(typeof runId === "string" && typeof turnId === "string", `workroom admit printed no run/turn identity: ${admitted.stdout.trim()}`);

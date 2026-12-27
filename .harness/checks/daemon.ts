@@ -24,17 +24,20 @@ async function runGoTests(context: HarnessContext, target: string, timeoutMs: nu
     // Go prints failed tests before the package summary. Preserve their names even
     // when subsequent output pushes the failure out of the process tail.
     const failures: string[] = [];
+    const timeouts: string[] = [];
     let omitted = 0;
     const lines = createInterface({ input: createReadStream(outputFile), crlfDelay: Infinity });
     for await (const line of lines) {
-      if (!/^\s*--- FAIL:|^panic: test timed out|^\s+(?:Test|Example|Fuzz)\S+ \([\d.hmsµn]+\)$/.test(line)) continue;
-      if (failures.length < maxFailureLines) failures.push(line.trim());
+      const group = /^panic: test timed out|^\s+(?:Test|Example|Fuzz)\S+ \([\d.hmsµn]+\)$/.test(line) ? timeouts
+        : /^\s*--- FAIL:/.test(line) ? failures : null;
+      if (group === null) continue;
+      if (group.length < maxFailureLines) group.push(line.trim());
       else omitted++;
     }
-    if (failures.length === 0) throw error;
+    if (failures.length === 0 && timeouts.length === 0) throw error;
     if (omitted > 0) failures.push(`… ${omitted} more Go failure lines omitted`);
     const [summary, ...detail] = error.message.split("\n");
-    throw new Error([summary, ...failures, ...detail].join("\n"), { cause: error });
+    throw new Error([summary, ...timeouts, ...failures, ...detail].join("\n"), { cause: error });
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
