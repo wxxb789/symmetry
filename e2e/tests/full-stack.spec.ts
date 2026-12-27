@@ -145,9 +145,9 @@ async function journeyWorkroomTurn(stack: E2eStack, alice: BrowserSession, regis
   const settlement = parseJsonRecord(admitted.stdout);
   const runId = settlement["run_id"];
   const turnId = settlement["turn_id"];
-  check(typeof runId === "string" && typeof turnId === "string", "workroom admit printed no run/turn identity");
+  check(typeof runId === "string" && typeof turnId === "string", `workroom admit printed no run/turn identity: ${admitted.stdout.trim()}`);
   // Approval appends room events beyond the seed's observed cut. It does not settle a steer.
-  check(settlement["held"] === true, "the approval turn did not settle as a Held Draft");
+  check(settlement["held"] === true, `the approval turn did not settle as a Held Draft: ${admitted.stdout.trim()}`);
 
   const eventsResponse = await page.request.get(`${stack.origin}/api/v2/workrooms/${workroomId}/events?limit=500`, {
     headers: { "x-symmetry-protocol-version": PROTOCOL_VERSION },
