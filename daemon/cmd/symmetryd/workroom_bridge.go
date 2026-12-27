@@ -434,15 +434,14 @@ func (b *supervisedTurnBridge) registerAndBridgeApproval(
 	tool string,
 	payload map[string]any,
 ) {
-	// The drain goroutine may be scheduled only after its stream has ended;
-	// check the lifecycle context before the handshake select so that late
-	// scheduling can never register a prompt for a finished turn.
-	if ctx.Err() != nil {
-		return
-	}
 	select {
 	case <-b.turnReadyCh:
 	case <-ctx.Done():
+		return
+	}
+	// If EOF and late readiness are both signaled, select can choose readiness.
+	// Check cancellation before registering a prompt for the finished stream.
+	if ctx.Err() != nil {
 		return
 	}
 
