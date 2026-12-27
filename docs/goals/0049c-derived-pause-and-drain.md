@@ -1,6 +1,6 @@
 # Goal 0049c — Derive Pause, Occupancy and Drain from Durable Facts
 
-Status: in progress — refined 2026-12-27
+Status: completed in [#494](https://github.com/wxxb789/symmetry/pull/494)
 Cycle Budget: 8-16h (max 24h full cycle; one PR, no lettered split)
 
 **Refinement (2026-12-27):** Prerequisites `0049b` + `0040` and `0044` are on main. The owner
