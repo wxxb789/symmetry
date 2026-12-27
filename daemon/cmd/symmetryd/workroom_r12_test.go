@@ -154,8 +154,8 @@ func TestSingleStartTurnRejectsIncompleteReceipt(t *testing.T) {
 	if execErr == nil || !strings.Contains(execErr.Error(), "start admitted turn rejected before child launch") {
 		t.Fatalf("expected StartTurn receipt rejection before child launch, got %v", execErr)
 	}
-	if turnsCalls != 1 {
-		t.Fatalf("expected exactly 1 turns call, got %d", turnsCalls)
+	if turnsCalls != 2 {
+		t.Fatalf("expected initial Start plus one exact instance replay, got %d", turnsCalls)
 	}
 	if _, err := os.Stat(marker); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("child-start marker must be absent after incomplete receipt, stat error: %v", err)

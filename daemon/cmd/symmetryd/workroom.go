@@ -415,7 +415,7 @@ func executeAdmittedTurn(
 		return outcome, failUnstarted(prePrepErr)
 	}
 	seq := admitted.SeedRoomSeq
-	startReceipt, startErr := rt.client.StartTurnWithReceipt(ctx, admitted.RunToken, admitted.RunID, control.StartTurnRequest{
+	startReq := control.StartTurnRequest{
 		TurnID:           turnID,
 		SteerMode:        preSteerMode,
 		SeedRoomSeq:      &seq,
@@ -423,7 +423,16 @@ func executeAdmittedTurn(
 		RuntimeEpoch:     admitted.RuntimeEpoch,
 		ClaimID:          admitted.ClaimID,
 		Generation:       admitted.Generation,
-	})
+	}
+	rawStartBody, mErr := json.Marshal(startReq)
+	if mErr != nil {
+		return outcome, failUnstarted(fmt.Errorf("marshal start turn request: %w", mErr))
+	}
+	scrubbedStartBody, sErr := rt.scrubStructured(rawStartBody)
+	if sErr != nil {
+		return outcome, failUnstarted(fmt.Errorf("scrub start turn request: %w", sErr))
+	}
+	startReceipt, startErr := submitTurnStart(ctx, rt, admitted, turnID, scrubbedStartBody)
 	if startErr != nil {
 		return outcome, failUnstarted(fmt.Errorf("start admitted turn rejected before child launch: %w", startErr))
 	}
@@ -765,10 +774,9 @@ func executeAdmittedTurn(
 	if sErr != nil {
 		return outcome, fmt.Errorf("scrub turn reply payload: %w", sErr)
 	}
-	ack, pubErr := rt.client.PublishRoomMessageBody(ctx, admitted.RunToken, admitted.RunID, scrubbedMsgBody)
+	ack, pubErr := submitTurnPublish(ctx, rt, admitted, turnID, scrubbedMsgBody)
 	if pubErr != nil {
-		var apiErr *control.APIError
-		if errors.As(pubErr, &apiErr) && apiErr.Status == http.StatusConflict && strings.HasPrefix(apiErr.Code, "stale_room_seq") {
+		if isStaleRoomSeqRefusal(pubErr) {
 			rawHeldBody, hmErr := json.Marshal(control.HeldDraftRequest{
 				WorkroomID:            admitted.WorkroomID,
 				TurnID:                turnID,
@@ -785,7 +793,7 @@ func executeAdmittedTurn(
 			if hsErr != nil {
 				return outcome, fmt.Errorf("scrub held draft payload: %w", hsErr)
 			}
-			if holdErr := rt.client.HoldStaleReplyBody(ctx, admitted.RunToken, admitted.RunID, scrubbedHeldBody); holdErr != nil {
+			if holdErr := submitTurnHold(ctx, rt, admitted, turnID, scrubbedHeldBody); holdErr != nil {
 				return outcome, fmt.Errorf("hold stale reply after %v: %w", pubErr, holdErr)
 			}
 			if endErr := sendTerminal(endTransitionID, terminalState); endErr != nil {

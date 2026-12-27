@@ -39,7 +39,7 @@ op recordProgress(
 @post
 @extension("x-producer", "daemon")
 @extension("x-transition", "start-turn")
-@extension("x-idempotency-key", "no-durable-key")
+@extension("x-idempotency-key", "run_id,turn_id")
 @extension("x-credential", "run_or_instance_token")
 @extension("x-idempotency", "natural_key")
 @extension("x-body-cap-bytes", 1048576)
@@ -79,7 +79,7 @@ op steerUnapplied(
 @post
 @extension("x-producer", "daemon")
 @extension("x-transition", "publish-reply")
-@extension("x-idempotency-key", "no-durable-key")
+@extension("x-idempotency-key", "run_id,turn_id")
 @extension("x-credential", "run_or_instance_token")
 @extension("x-idempotency", "natural_key")
 @extension("x-body-cap-bytes", 1048576)

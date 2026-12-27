@@ -553,6 +553,16 @@ func (c *Client) StartTurnWithReceipt(ctx context.Context, runToken, runID strin
 	if err != nil {
 		return nil, err
 	}
+	return c.StartTurnBodyWithReceipt(ctx, runToken, runID, body)
+}
+
+// StartTurnBodyWithReceipt submits the exact journaled StartTurn body and validates
+// the committed receipt identity against the request's turn identity.
+func (c *Client) StartTurnBodyWithReceipt(ctx context.Context, runToken, runID string, body []byte) (*StartTurnReceipt, error) {
+	var req StartTurnRequest
+	if err := json.Unmarshal(body, &req); err != nil {
+		return nil, fmt.Errorf("decode start turn request: %w", err)
+	}
 	path := "/api/v2/runs/" + url.PathEscape(runID) + "/turns"
 	var receipt StartTurnReceipt
 	if err := c.doJSON(ctx, http.MethodPost, path, body, "run-start-turn-receipt", &receipt, requestOptions{bearer: runToken, requestSchema: "start-turn-request"}); err != nil {

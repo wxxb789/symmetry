@@ -137,6 +137,7 @@ export const ERROR_RETRY = {
   "tuple_mismatch": "never",
   "turn_already_active": "never",
   "turn_already_dispatched": "never",
+  "turn_closed": "never",
   "turn_mismatch": "never",
   "turn_not_active": "never",
   "unauthorized": "never",

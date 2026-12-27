@@ -319,6 +319,7 @@ defmodule SymmetryControl.Workrooms.R11FixesTest do
                runtime_epoch: 0,
                turn_id: "turn-q3-first",
                steer_mode: "unsupported",
+               seed_room_seq: adm_q3["seed_room_seq"],
                redaction_version: adm_q3["redaction_version"],
                claim_id: adm_q3["claim_id"],
                generation: adm_q3["generation"]

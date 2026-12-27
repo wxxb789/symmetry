@@ -42,7 +42,7 @@ defmodule SymmetryControlWeb.WireErrors do
     stop_not_proven stop_proof_mismatch replacement_owner_present already_applied
     already_redacted non_monotonic_covered_seq non_contiguous_covered_seq
     held_steer_unknown conflicting_disposition run_not_active turn_already_active
-    turn_already_dispatched dispatch_required turn_not_active approval_already_resolved
+    turn_already_dispatched dispatch_required turn_closed turn_not_active approval_already_resolved
     approval_expired reply_not_stale not_steer_tracker room_sequence_conflict
     redaction_version_conflict covered_seq_mismatch turn_mismatch switch_identity_mismatch
     task_room_mismatch host_instance_mismatch run_already_active physical_attempts_exhausted

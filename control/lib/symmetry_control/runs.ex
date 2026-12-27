@@ -33,6 +33,7 @@ defmodule SymmetryControl.Runs do
   alias SymmetryControl.Workrooms.Notify
   alias SymmetryControl.Workrooms.Query
   alias SymmetryControl.Workrooms.StateVersion
+  alias SymmetryControl.Workrooms.TurnReceipts
   alias SymmetryControl.Worktrees.RunStops
   alias SymmetryControl.Worktrees.WriterLock
 
@@ -137,6 +138,12 @@ defmodule SymmetryControl.Runs do
       )
 
     settle_request!(request, body["state"])
+
+    TurnReceipts.close_open_for_run!(
+      run.id,
+      if(String.starts_with?(transition_id, "expire-"), do: "expired", else: "terminal")
+    )
+
     approval_events = expire_pending_approvals!(room, run.id)
     if room, do: StateVersion.bump!(room.id)
     propagate_run_outcome_to_sessions!(locked_session_ids, body["state"])
@@ -599,6 +606,7 @@ defmodule SymmetryControl.Runs do
         )
 
       settle_request!(request, "stopped")
+      TurnReceipts.close_open_for_run!(run.id, "switched")
       room = Query.fetch_room!(source_room_id)
       {expire_pending_approvals!(room, run.id), source_room_id}
     else
