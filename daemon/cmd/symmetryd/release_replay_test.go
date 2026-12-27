@@ -388,11 +388,6 @@ func newHeartbeatReplayRuntime(t *testing.T, release func(context.Context, strin
 	return newTestRuntimeWithHTTPClient(t, "http://localhost", "sym_instance_token_1234567890", client)
 }
 
-// Verifies live switch and recovery replay paths for Defect 1:
-//   - Rejected stop-proof leaves the local pending release and outbox unacknowledged.
-//   - Live switch acknowledges the matching local release only after Control accepts stop proof; local state is clear.
-//   - Lost ACK / recovery replay acknowledges the matching local release after replayed switch acceptance (and leaves it pending on rejection),
-//     and a successor writer can subsequently acquire and release cleanly.
 func localPendingState(t *testing.T, ctx context.Context, statePath, worktreeID string) (pendingReleases, pendingOutbox int, lockPresent bool) {
 	t.Helper()
 	store, err := state.Open(statePath)
@@ -419,6 +414,11 @@ func localPendingState(t *testing.T, ctx context.Context, statePath, worktreeID 
 	return len(releases), outbox, lockPresent
 }
 
+// Verifies live switch and recovery replay paths for Defect 1:
+//   - Rejected stop-proof leaves the local pending release and outbox unacknowledged.
+//   - Live switch acknowledges the matching local release only after Control accepts stop proof; local state is clear.
+//   - Lost ACK / recovery replay acknowledges the matching local release after replayed switch acceptance (and leaves it pending on rejection),
+//     and a successor writer can subsequently acquire and release cleanly.
 func TestSwitchStopProofAndRecoveryAcknowledgeLocalReleaseOnlyAfterControlAcceptance(t *testing.T) {
 	ctx := context.Background()
 	const (

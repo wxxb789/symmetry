@@ -110,12 +110,9 @@ func TestUnknownSubcommandFails(t *testing.T) {
 	if err := run([]string{"nope"}, &stdout, &stderr); err == nil {
 		t.Fatal("expected unknown subcommand error")
 	}
-	for _, removed := range []string{"cutover"} {
-		var removedOut, removedErr bytes.Buffer
-		err := run([]string{removed}, &removedOut, &removedErr)
-		if err == nil || !strings.Contains(err.Error(), "unknown subcommand") {
-			t.Fatalf("removed bridge subcommand %q must fail as unknown, got %v", removed, err)
-		}
+	var removedOut, removedErr bytes.Buffer
+	if err := run([]string{"cutover"}, &removedOut, &removedErr); err == nil || !strings.Contains(err.Error(), "unknown subcommand") {
+		t.Fatalf("removed bridge subcommand cutover must fail as unknown, got %v", err)
 	}
 }
 

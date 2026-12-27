@@ -15,7 +15,8 @@ boundary, epoch/exit operation, and authenticated recovery it needs before activ
 
 An active Control drain blocks new work by default at a shared mutation boundary without stranding
 the drain if the operator loses their authenticated session. Retain authenticated in-flight release,
-stop-proof and settlement, and the existing zero-secret login and epoch-checked exit path.
+stop-proof and settlement, and the existing zero-secret login with an epoch-checked exit path this
+goal defines.
 
 ## Material scope and non-goals
 
@@ -24,7 +25,7 @@ stop-proof and settlement, and the existing zero-secret login and epoch-checked 
   settlement and drain recovery. Revalidate the complete exception list against shipped callers
   before activation; in particular, `Auth_loginStart`, `Auth_loginSession`, and
   the drain exit operation must remain usable under drain with their existing authorization.
-- Do not change the Entra credential, CSRF, drain-epoch or settlement fences, wire contract, or
+- Do not change the Entra credential, CSRF, or settlement fences, wire contract, or
   daemon outbox. A recovery-only goal would leave new mutations admitted; a blanket policy without
   recovery can strand the drain. Deliver the shared boundary and recovery proof together.
 

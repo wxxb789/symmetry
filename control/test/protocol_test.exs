@@ -149,7 +149,16 @@ defmodule SymmetryControlWeb.ProtocolTest do
     test "catalogued atoms resolve to their compiled code and disposition" do
       assert WireErrors.code!(:run_not_found) == "run_not_found"
       assert WireErrors.catalogued?(:unauthorized_credential_class)
-      refute WireErrors.catalogued?(:cutover_drain_active)
+
+      for code <- [
+            :cutover_drain_active,
+            :cutover_drain_inactive,
+            :cutover_drain_mismatch,
+            :cutover_drain_state_missing
+          ] do
+        refute WireErrors.catalogued?(code)
+      end
+
       assert {:error, %{error: "run_not_found", retry: "never"}} = WireErrors.channel_error(:run_not_found)
     end
 

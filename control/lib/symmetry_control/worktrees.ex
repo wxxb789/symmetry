@@ -434,9 +434,7 @@ defmodule SymmetryControl.Worktrees do
           id: w.id,
           local_worktree_id: w.local_worktree_id,
           git_dir_fs_id: w.git_dir_fs_id,
-          toplevel_fs_id: w.toplevel_fs_id,
-          display_path: w.display_path,
-          git_common_dir_fs_id: w.git_common_dir_fs_id
+          toplevel_fs_id: w.toplevel_fs_id
         },
         lock: "FOR UPDATE"
     )

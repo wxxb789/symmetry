@@ -457,7 +457,7 @@ defmodule SymmetryControl.DerivedPauseDrain0049cTest do
     assert resume_sql == []
 
     # A task with no writer but an unresolved GDD or PR effect is not resume_allowed.
-    %{task: effect_task_id} = create_task!(ctx, %{title: "effect task", execution_mode: "gdd"})
+    %{task: effect_task_id, room: effect_room_id} = create_task!(ctx, %{title: "effect task", execution_mode: "gdd"})
     effect_run = run(ctx.alice_instance, %{task_id: UUID.dump!(effect_task_id), access_mode: "readonly"})
 
     Repo.update_all(
@@ -522,7 +522,46 @@ defmodule SymmetryControl.DerivedPauseDrain0049cTest do
       }
     ])
 
+    Repo.insert_all("worktree_relay_transfers", [
+      %{
+        id: UUID.dump!(Ecto.UUID.generate()),
+        task_id: UUID.dump!(effect_task_id),
+        workroom_id: UUID.dump!(effect_room_id),
+        source_instance_id: UUID.dump!(ctx.alice_instance.id),
+        source_worktree_id: UUID.dump!(ctx.worktree_id),
+        target_instance_id: UUID.dump!(ctx.alice_instance.id),
+        candidate_oid: String.duplicate("a", 40),
+        file_manifest_sha256: String.duplicate("b", 64),
+        state: "reserved",
+        consented_by_user_id: UUID.dump!(ctx.alice.id),
+        consented_at: now,
+        expires_at: DateTime.shift(now, hour: 1),
+        verified_target_worktree_id: UUID.dump!(ctx.worktree_id)
+      }
+    ])
+
+    assert Repo.query!(
+             "SELECT live_runs, occupied_worktrees, open_claims, pausing_tasks, active_switch_handoffs, active_relay_transfers, unsettled_gdd_intents, unsettled_pr_reviews, control_drained FROM protocol_drain_residuals"
+           ).rows == [[1, 1, 1, 1, 0, 1, 1, 1, false]]
+
+    assert Predicates.drain_residuals() == %{
+             live_runs: 1,
+             occupied_worktrees: 1,
+             open_claims: 1,
+             pausing_tasks: 1,
+             active_switch_handoffs: 0,
+             active_relay_transfers: 1,
+             unsettled_gdd_intents: 1,
+             unsettled_pr_reviews: 1,
+             control_drained: false
+           }
+
     Repo.update_all(from(g in "gdd_stage_intents", where: g.id == ^intent_id), set: [state: "succeeded"])
+    Repo.update_all(
+      from(t in "worktree_relay_transfers", where: t.task_id == type(^effect_task_id, :binary_id)),
+      set: [state: "transferred"]
+    )
+
     refute Predicates.resume_allowed?(effect_task_id)
     assert Repo.query!("SELECT task_id::text FROM protocol_resume_allowed_tasks WHERE task_id = $1::uuid", [UUID.dump!(effect_task_id)]).rows == []
     Repo.update_all(from(p in "pr_review_requests", where: p.task_id == type(^effect_task_id, :binary_id)), set: [state: "aborted_before_send"])
