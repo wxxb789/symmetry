@@ -1,6 +1,6 @@
 # Goal 0049a — Durable Turn Start and Publish Receipts
 
-Status: ready
+Status: completed in [#492](https://github.com/wxxb789/symmetry/pull/492)
 Cycle Budget: 6-10h (justified: daemon journal and matching Control receipt must ship together; max 24h full cycle)
 
 **Prerequisite:** [0048c](0048c-forfeit-lost-instance.md) and [0041](0041-structural-drain-and-outbox-sequence.md) accepted.
