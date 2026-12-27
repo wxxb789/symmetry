@@ -11,7 +11,9 @@ import (
 	"testing"
 
 	"github.com/wxxb789/symmetry/daemon/internal/control"
+	"github.com/wxxb789/symmetry/daemon/internal/egress"
 	"github.com/wxxb789/symmetry/daemon/internal/harness"
+	"github.com/wxxb789/symmetry/daemon/internal/scrubber"
 	"github.com/wxxb789/symmetry/daemon/internal/state"
 )
 
@@ -72,6 +74,8 @@ func TestUnboundInteractiveWriterAdmissionRefusedBeforeDaemonLockOrProcess(t *te
 	if err != nil {
 		t.Fatalf("open store: %v", err)
 	}
+	repo := initWorkroomTestRepo(t)
+	registerTestWriter(t, context.Background(), store, repo)
 	client, err := control.New(controlSrv.URL)
 	if err != nil {
 		_ = store.Close()
@@ -82,6 +86,10 @@ func TestUnboundInteractiveWriterAdmissionRefusedBeforeDaemonLockOrProcess(t *te
 		store:      store,
 		enrollment: &state.Enrollment{InstanceID: instanceID, ControlURL: controlSrv.URL},
 		token:      instanceCred,
+		boundary:   egress.New(scrubber.NewRegistry()),
+	}
+	if err := rt.boundary.Register([]string{instanceCred}); err != nil {
+		t.Fatalf("register credential: %v", err)
 	}
 	rt.refs.Store(1)
 	defer func() { _ = rt.close() }()
@@ -89,7 +97,7 @@ func TestUnboundInteractiveWriterAdmissionRefusedBeforeDaemonLockOrProcess(t *te
 	ctx := withRuntime(context.Background(), rt)
 	err = runWorkroomAdmit(
 		ctx,
-		[]string{"--workroom", workroomID, "--path", t.TempDir(), "--", "writer-must-not-start"},
+		[]string{"--workroom", workroomID, "--path", repo, "--", "writer-must-not-start"},
 		io.Discard,
 	)
 	if err == nil {

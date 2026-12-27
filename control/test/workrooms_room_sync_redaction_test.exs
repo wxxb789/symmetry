@@ -17,6 +17,7 @@ defmodule SymmetryControl.Workrooms.RoomSyncRedactionTest do
 
   alias SymmetryControl.Accounts.Credential
   alias SymmetryControl.Repo
+  alias SymmetryControl.Runs
   alias SymmetryControl.Workrooms.Admission
   alias SymmetryControl.Workrooms.Command
   alias SymmetryControl.Workrooms.Messages
@@ -535,6 +536,20 @@ defmodule SymmetryControl.Workrooms.RoomSyncRedactionTest do
   end
 
   defp stop_unstarted_writer!(admitted, instance) do
+    transition_id =
+      "prelaunch-" <>
+        (:sha256 |> :crypto.hash(admitted["run_id"]) |> Base.encode16(case: :lower) |> binary_part(0, 32))
+
+    attrs = %{
+      "schema_version" => "symmetry.v2.terminal_transition",
+      "claim_id" => admitted["claim_id"],
+      "transition_id" => transition_id,
+      "state" => "failed"
+    }
+
+    assert {:ok, {:accepted, _receipt}} =
+             Runs.settle_terminal(admitted["run_id"], transition_id, attrs, instance_credential(instance))
+
     assert {:ok, %{released: true}} =
              WriterLock.no_launch_stop!(admitted["worktree_id"], instance_credential(instance), %{
                "schema_version" => "symmetry.v2.no_launch_stop",

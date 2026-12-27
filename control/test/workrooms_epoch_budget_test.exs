@@ -351,7 +351,7 @@ defmodule SymmetryControl.Workrooms.EpochBudgetTest do
       {:ok, admitted} = admit(room, ctx.instance, request.id)
       assert run_row(admitted["run_id"]).generation == generation
       credential = admitted_credential(admitted, ctx.instance, ctx.user)
-      end_run!(admitted, credential, "failed")
+      end_run!(admitted, credential, "failed", prelaunch_transition_id(admitted["run_id"]))
 
       assert {:ok, %{released: true}} =
                WriterLock.no_launch_stop!(ctx.worktree_id, instance_credential(ctx.instance), %{
@@ -687,9 +687,13 @@ defmodule SymmetryControl.Workrooms.EpochBudgetTest do
     end
   end
 
-  defp end_run!(admitted, credential, state) do
+  defp prelaunch_transition_id(run_id) do
+    "prelaunch-" <> (:sha256 |> :crypto.hash(run_id) |> Base.encode16(case: :lower) |> binary_part(0, 32))
+  end
+
+  defp end_run!(admitted, credential, state, transition_id \\ nil) do
     run_id = admitted["run_id"]
-    transition_id = "end-" <> run_id
+    transition_id = transition_id || "end-" <> run_id
 
     attrs = %{
       "schema_version" => "symmetry.v2.terminal_transition",
