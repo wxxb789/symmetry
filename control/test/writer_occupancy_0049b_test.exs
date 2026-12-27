@@ -376,6 +376,20 @@ defmodule SymmetryControl.WriterOccupancy0049bTest do
     assert json_body(replay) == ack
     assert length(stop_rows(run_id)) == 1
 
+    lease_after_release = lease_row(run_id)
+
+    stopped_reacquire =
+      admit_as(ctx.alice_instance_token, room, %{
+        "claim_id" => claim_id,
+        "local_worktree_id" => local_id,
+        "request_id" => request.id
+      })
+
+    assert_error(stopped_reacquire, 409, "run_not_active")
+    assert lease_row(run_id).lease_token_sha256 == lease_after_release.lease_token_sha256
+    assert claim_row(ctx.alice_instance_id, ctx.worktree_id) == cleared
+    assert length(stop_rows(run_id)) == 1
+
     conflicting =
       post_as(
         ctx.alice_instance_token,
