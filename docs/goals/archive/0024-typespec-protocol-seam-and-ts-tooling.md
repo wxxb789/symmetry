@@ -1,6 +1,6 @@
 # Goal 0024 — TypeSpec Protocol Seam, Unified Error Catalog & Zero-JS/Bun Tooling
 
-Status: ready
+Status: archived; completed in [#414](https://github.com/wxxb789/symmetry/pull/414).
 
 ## Context & Purpose
 

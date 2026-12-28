@@ -1,6 +1,6 @@
 # Goal 0038 (M3) — One Lease Predicate and Production Run Fence Semantics
 
-Status: ready — M2 expiry boundary and production restart cases bound
+Status: completed in [#471](https://github.com/wxxb789/symmetry/pull/471)
 
 **Prerequisite:** [M2](0037-checker-trace-conformance.md) accepted. Align the model to production (D2), not production to the current model. Carry the exact expiry-boundary choice from M2; changing the production expiry contract or adding automatic crash re-admission is out of scope without an explicit amendment.
 

@@ -1,6 +1,6 @@
 # Goal 0028 — Go Harness Adapter Registry & Unified Supervised-Run Lifecycle
 
-Status: provisional — refine before activation
+Status: archived; completed in [#417](https://github.com/wxxb789/symmetry/pull/417).
 
 ## Context & Purpose
 

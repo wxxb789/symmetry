@@ -1,6 +1,6 @@
 # Goal 0027 — Go Control Transport, Phoenix Session & Durability Phase 1
 
-Status: provisional — refine before activation
+Status: archived; completed in [#415](https://github.com/wxxb789/symmetry/pull/415).
 
 ## Context & Purpose
 

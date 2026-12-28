@@ -1,6 +1,7 @@
 # Goal 0033b — Run Fence Conformance Replay & Release-Time Formal Gate
 
-Status: ready
+Status: archived; completed in [#443](https://github.com/wxxb789/symmetry/pull/443), with
+retrospective fixes in [#445](https://github.com/wxxb789/symmetry/pull/445).
 
 ## Context & Purpose
 

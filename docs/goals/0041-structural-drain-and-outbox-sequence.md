@@ -1,6 +1,6 @@
 # Goal 0041 (M6) — Monotonic Outbox Sequence
 
-Status: ready
+Status: completed in [#474](https://github.com/wxxb789/symmetry/pull/474)
 Cycle Budget: 2-4h (max 24h full cycle)
 
 **Prerequisite:** [M4](0039-immutable-run-stops.md) accepted. No M5 wire bump required.
@@ -13,8 +13,9 @@ with a lower ID. Commit the child before acknowledging the parent as before. The
 recoverable across interruption without changing receipt identities or wire bytes.
 
 **Non-goals:** new Control drain policy, wire changes, and changes to acknowledgement or retry
-semantics. Owner decision e5049 retains selective Control drain and defers default-deny and
-operator recovery to [0045](0045-default-deny-drain-with-operator-recovery.md).
+semantics. At the time, owner decision e5049 retained the selective Control drain and deferred a
+default-deny drain and operator recovery. [0043](0043-retire-cutover-bridge.md) subsequently retired
+the selective drain, and [0045](archive/0045-default-deny-drain-with-operator-recovery.md) was withdrawn.
 
 ## Done when
 
@@ -32,4 +33,4 @@ operator recovery to [0045](0045-default-deny-drain-with-operator-recovery.md).
   no new work. Run both controls against isolated copies and retain the named test failures and exits.
 - Stop and report if a migration cannot preserve retained effect identity or the pass cannot make
   forward progress with a sequence cursor. At 24 hours active, stop and replan; report external wait
-  separately. This goal can merge with today's Control drain and protocol unchanged.
+  separately. This goal did not change the Control drain or wire protocol.

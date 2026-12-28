@@ -1,6 +1,6 @@
 # Goal 0032 — One Path per Protocol Transition, Room `state_version` & Thin Browser Projection
 
-Status: ready
+Status: archived; completed in [#429](https://github.com/wxxb789/symmetry/pull/429).
 
 ## Context & Purpose
 

@@ -1,6 +1,6 @@
 # Goal 0031 — First-Class GitHub Copilot CLI (`copilot`) Adapter & Transcript Collector
 
-Status: provisional — refine before activation
+Status: archived; completed in [#421](https://github.com/wxxb789/symmetry/pull/421).
 
 ## Context & Purpose
 

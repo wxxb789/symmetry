@@ -1,9 +1,10 @@
 # Goal 0035b — Legacy-Fleet Compatibility Bridge II: Read-Only Daemon Attestation, Cutover Gate, Full Upgrade Rehearsal & Runbooks
 
-Status: completed
+Status: completed in [#447](https://github.com/wxxb789/symmetry/pull/447); bridge retired by
+[0043](0043-retire-cutover-bridge.md) ([#497](https://github.com/wxxb789/symmetry/pull/497)).
 Sizing: cohesive
 
-Shipped in [PR #447](https://github.com/wxxb789/symmetry/pull/447). This is a historical bridge contract, not authority to land or deploy #444. [M8](0043-retire-cutover-bridge.md) tracks retiring or replacing its pinned rehearsal.
+Shipped in [PR #447](https://github.com/wxxb789/symmetry/pull/447). This is a historical bridge contract, not authority to land or deploy #444. [M8](0043-retire-cutover-bridge.md) retired its pinned rehearsal in [#497](https://github.com/wxxb789/symmetry/pull/497).
 
 ## Context & Purpose
 

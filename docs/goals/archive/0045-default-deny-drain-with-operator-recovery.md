@@ -1,12 +1,32 @@
 # Goal 0045 — Default-Deny Control Drain with Operator Recovery
 
-Status: provisional — revalidate before activation
+Status: **withdrawn 2026-12-28 (not achieved)**, owner decision e5169, Orca item 197.
+
+[0043](../0043-retire-cutover-bridge.md) ([#497](https://github.com/wxxb789/symmetry/pull/497))
+retired the one-time legacy-fleet bridge for the fresh-install product. There is no Control drain
+to enter or exit, no active drain epoch, and no global drain mutation boundary to apply an allow
+list to. Do not reinstate the bridge or approve an allow list for a mechanism that does not exist.
+
+Keep the [0049c](../0049c-derived-pause-and-drain.md) residual views and existing settlement and
+recovery paths. `protocol_drain_residuals` is a read-only diagnostic; `control_drained` reports a
+snapshot of Control-side residuals, not a write barrier or proof that the daemon fleet has stopped.
+
+**Decision evidence:** The inventory for Orca item 197 (`symmetry-0045-drain-inventory-task_953817197a03.md`)
+is an external record. The repository evidence is the inspected source at
+`1cdc53a55d48f6dbfabdb494d4c8dedcf9cc73b0`:
+the [0043 retirement diff](https://github.com/wxxb789/symmetry/pull/497/files) removes the drain
+routes and domain guards, the [drop migration](https://github.com/wxxb789/symmetry/blob/1cdc53a55d48f6dbfabdb494d4c8dedcf9cc73b0/control/priv/repo/migrations/20261231000000_drop_cutover_drain_state.exs#L11-L15)
+removes `cutover_drain_state`, and the [retained reader](https://github.com/wxxb789/symmetry/blob/1cdc53a55d48f6dbfabdb494d4c8dedcf9cc73b0/control/lib/symmetry_control/predicates.ex#L201-L225)
+only queries the derived view. This is source evidence, not a new runtime acceptance result.
+
+**The proposal below is historical and is not authorized for delivery.**
+
 Cycle Budget: 8-16h (justified: the mutation boundary and authenticated recovery must land together; max 24h full cycle)
 
-**Prerequisite:** [0041](0041-structural-drain-and-outbox-sequence.md) and the complete run-end goal
-[0048c](0048c-forfeit-lost-instance.md) accepted (P-C/P-K: zombie runs otherwise strand drain); agree on which
+**Prerequisite:** [0041](../0041-structural-drain-and-outbox-sequence.md) and the complete run-end goal
+[0048c](../0048c-forfeit-lost-instance.md) accepted (P-C/P-K: zombie runs otherwise strand drain); agree on which
 generated operations really mutate durable state and on the minimum drain exceptions before activation.
-**Core Design:** [Zero-Secret Authentication](../design/architecture-and-auth.md#3-zero-secret-microsoft-entra-id-authentication--credential-classes).
+**Core Design:** [Zero-Secret Authentication](../../design/architecture-and-auth.md#3-zero-secret-microsoft-entra-id-authentication--credential-classes).
 **Refinement note (2026-12-28):** Goal `0043` retired the `0035a`/`0035b` cutover bridge drain
 endpoints and guards on the fresh-install tree. This provisional goal must define the default-deny
 boundary, epoch/exit operation, and authenticated recovery it needs before activation.

@@ -1,6 +1,6 @@
 # Goal 0026 — Elixir Execution.Fence, WriterLock & Workrooms.Command Deepening
 
-Status: provisional — refine before activation
+Status: archived; completed in [#418](https://github.com/wxxb789/symmetry/pull/418).
 
 ## Context & Purpose
 

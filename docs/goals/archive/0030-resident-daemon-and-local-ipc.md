@@ -1,6 +1,6 @@
 # Goal 0030 — Resident `symmetryd serve`, Unified `state.db` & Owner-Only Local IPC
 
-Status: provisional — refine before activation
+Status: archived; completed in [#420](https://github.com/wxxb789/symmetry/pull/420).
 
 ## Context & Purpose
 

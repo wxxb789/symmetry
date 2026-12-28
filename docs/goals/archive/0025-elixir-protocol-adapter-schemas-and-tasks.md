@@ -1,6 +1,6 @@
 # Goal 0025 — Elixir Protocol Adapter, Core Ecto Schemas, Tasks & GDD Receipt Authority
 
-Status: provisional — refine before activation
+Status: archived; completed in [#416](https://github.com/wxxb789/symmetry/pull/416).
 
 ## Context & Purpose
 

@@ -1,6 +1,7 @@
 # Goal 0035a — Legacy-Fleet Compatibility Bridge I: Durable Selective Control Drain & Authoritative Affected-Fleet Inventory
 
-Status: completed
+Status: completed in [#446](https://github.com/wxxb789/symmetry/pull/446); bridge retired by
+[0043](0043-retire-cutover-bridge.md) ([#497](https://github.com/wxxb789/symmetry/pull/497)).
 Sizing: cohesive
 
 Shipped in [PR #446](https://github.com/wxxb789/symmetry/pull/446). This is a historical bridge contract; the #444 receipt-format cutover it anticipated is superseded.
