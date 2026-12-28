@@ -29,12 +29,12 @@
     "marked": "18.4.0",
     "phoenix": "1.8.19",
     "shiki": "4.6.1",
-    "solid-js": "2.0.4",
+    "solid-js": "2.0.6",
     "valibot": "1.6.0"
   },
   "devDependencies": {
     "@eslint/js": "10.0.1",
-    "@solidjs/diagnostics": "2.0.4",
+    "@solidjs/diagnostics": "2.0.6",
     "@solidjs/testing-library": "1.0.0-rc.2",
     "@solidjs/vite-plugin": "3.0.1",
     "@storybook/addon-a11y": "11.0.7",
