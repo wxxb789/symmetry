@@ -2,7 +2,7 @@
 
 Status: superseded
 
-Superseded on 2026-12-19, before execution, by Goals [0034a](../0034a-quint-steer-settlement-and-causal-freshness.md) (steer settlement and causal freshness, I3), [0034b](../0034b-quint-epoch-budgets-and-termination-bound.md) (epoch budgets and termination bound, I2), [0034c](../0034c-quint-room-sync-and-redaction-non-leakage.md) (room sync and redaction non-leakage), [0034d](../0034d-quint-driver-seat-and-gdd-stage-intents.md) (CAS driver seat and GDD Stage Intents), and [0034e](../0034e-quint-snapshot-relay-handoff.md) (Snapshot Relay host handoff), which re-size this contract to the feedback window without dropping any obligation. Kept as a dated record; do not execute it.
+Superseded on 2026-12-19, before execution, by Goals [0034a](0034a-quint-steer-settlement-and-causal-freshness.md) (steer settlement and causal freshness, I3), [0034b](0034b-quint-epoch-budgets-and-termination-bound.md) (epoch budgets and termination bound, I2), [0034c](0034c-quint-room-sync-and-redaction-non-leakage.md) (room sync and redaction non-leakage), [0034d](0034d-quint-driver-seat-and-gdd-stage-intents.md) (CAS driver seat and GDD Stage Intents), and [0034e](0034e-quint-snapshot-relay-handoff.md) (Snapshot Relay host handoff), which re-size this contract to the feedback window without dropping any obligation. Kept as a dated record; do not execute it.
 
 ## Context & Purpose
 

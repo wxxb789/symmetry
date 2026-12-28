@@ -25,7 +25,7 @@ completion, and any room-event proof reference. The wire proof identifies a Run 
 claim; it is neither a run outcome nor the historical replay evidence set owned by
 [0044](0044-reconcile-historical-run-stops.md).
 
-[Owner decision e5080, 2026-12-25](../adr/0005-control-daemon-execution-lifecycle.md): the proof
+[Owner decision e5080, 2026-12-25](../../adr/0005-control-daemon-execution-lifecycle.md): the proof
 means actual OS stop (`wait_stopped: true` and an OS mechanism). Verified `NoLaunchStop` is a
 separate fenced, replayable transition for an admitted attempt that never started. It cannot satisfy
 switch I4 and carries no OS `StopProof`.

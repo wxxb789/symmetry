@@ -4,7 +4,7 @@ Status: completed in [#475](https://github.com/wxxb789/symmetry/pull/475); any r
 Cycle Budget: 8-16h (justified: checker evidence and the release/ACK failure boundary must land together; max 24h full cycle)
 
 **Prerequisite:** [M3](0038-run-fence-production-semantics.md), [M4](0039-immutable-run-stops.md), and [M6](0041-structural-drain-and-outbox-sequence.md) accepted.
-**Core Design:** [D1](../design/architecture-refactor-v2.md#52-formal-verification-scope-goals-00330034) and [D3](../adr/0004-structured-gate-evidence.md).
+**Core Design:** [D1](../../design/architecture-refactor-v2.md#52-formal-verification-scope-goals-00330034) and [D3](../../adr/0004-structured-gate-evidence.md).
 
 ## Purpose and bounds
 
@@ -36,7 +36,7 @@ sequenced outbox orders switch receipt recovery, not direct release retries.
    not portal admission. D1 removes the multi-launch domain.
 
 Retain this model and its negative controls as-is. It is not the reference for [0040](0040-one-wire-stop-proof.md).
-The [replacement queue](README.md#execution-lifecycle-queue) follows the new lifecycle and wire.
+The [replacement queue](../README.md#open-goals) follows the new lifecycle and wire.
 
 **Non-goals:** new production state or wire behavior, historical collision reconciliation, the full
 Agent Switch/Writer Lock state machine, the Run Fence checker model, and the collaboration ledger.

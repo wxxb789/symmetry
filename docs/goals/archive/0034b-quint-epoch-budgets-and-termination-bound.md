@@ -2,7 +2,7 @@
 
 Status: completed in [#476](https://github.com/wxxb789/symmetry/pull/476)
 
-**Prerequisite:** `0034a` accepted. Use its production test seam; no new Quint spec or formal trace replay under [D1](../design/architecture-refactor-v2.md#52-formal-verification-scope-goals-00330034).
+**Prerequisite:** `0034a` accepted. Use its production test seam; no new Quint spec or formal trace replay under [D1](../../design/architecture-refactor-v2.md#52-formal-verification-scope-goals-00330034).
 
 ## Done when
 

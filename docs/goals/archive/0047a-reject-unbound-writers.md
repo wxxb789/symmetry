@@ -4,7 +4,7 @@ Status: completed in [#482](https://github.com/wxxb789/symmetry/pull/482)
 Cycle Budget: 4-8h (max 24h full cycle)
 
 **Prerequisite:** [0039](0039-immutable-run-stops.md) accepted; may run alongside `0046` under D0.
-**Core Design:** [D7](../adr/0005-control-daemon-execution-lifecycle.md) and [Initial Bind](../design/collaboration-and-context.md#6-consented-human-relay--safe-same-worktree-agent-switching).
+**Core Design:** [D7](../../adr/0005-control-daemon-execution-lifecycle.md) and [Initial Bind](../../design/collaboration-and-context.md#6-consented-human-relay--safe-same-worktree-agent-switching).
 
 ## Purpose and scope
 

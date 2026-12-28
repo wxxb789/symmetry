@@ -17,9 +17,9 @@ This second goal (`0035b`) completes the legacy-fleet compatibility bridge by de
 4. Verified operator runbooks closing all three `e4105` independent review findings.
 
 Governing documents:
-- [Symmetry v2 Core Design](../design/README.md) ([Enduring Design Principles](../design/README.md#enduring-design-principles) and [§6 Clean-Break Maintenance Cutover Fence](../design/README.md#6-clean-break-maintenance-cutover-fence-v1--v2))
-- [Collaboration & Context](../design/collaboration-and-context.md) (§3.2 physical worktree locking, §6.2 Agent Switch)
-- [Quality Gates](../design/quality.md), [Domain Glossary](../../GLOSSARY.md), [ADR-0001](../adr/0001-typespec-protocol-seam.md), [ADR-0002](../adr/0002-resident-daemon-local-ipc.md), [ADR-0003](../adr/0003-typescript-only-bun-pnpm-tooling.md)
+- [Symmetry v2 Core Design](../../design/README.md) ([Enduring Design Principles](../../design/README.md#enduring-design-principles) and [§6 Clean-Break Maintenance Cutover Fence](../../design/README.md#6-clean-break-maintenance-cutover-fence-v1--v2))
+- [Collaboration & Context](../../design/collaboration-and-context.md) (§3.2 physical worktree locking, §6.2 Agent Switch)
+- [Quality Gates](../../design/quality.md), [Domain Glossary](../../../GLOSSARY.md), [ADR-0001](../../adr/0001-typespec-protocol-seam.md), [ADR-0002](../../adr/0002-resident-daemon-local-ipc.md), [ADR-0003](../../adr/0003-typescript-only-bun-pnpm-tooling.md)
 
 **Prerequisite:** Goal `0035a` accepted and merged on `main`. PR `#444` (`0033c`) remains frozen in Draft at `4c1f521f826182fd1c37d63316d984157e4d7db2` and is used strictly as an isolated read-only test-build target in the upgrade rehearsal.
 

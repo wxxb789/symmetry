@@ -4,7 +4,7 @@ Status: completed in [#492](https://github.com/wxxb789/symmetry/pull/492)
 Cycle Budget: 6-10h (justified: daemon journal and matching Control receipt must ship together; max 24h full cycle)
 
 **Prerequisite:** [0048c](0048c-forfeit-lost-instance.md) and [0041](0041-structural-drain-and-outbox-sequence.md) accepted.
-**Core Design:** [D1/D9](../adr/0005-control-daemon-execution-lifecycle.md) and `contracts/protocol.md` Turn and Delivery tables.
+**Core Design:** [D1/D9](../../adr/0005-control-daemon-execution-lifecycle.md) and `contracts/protocol.md` Turn and Delivery tables.
 
 **Refinement (2026-12-27):** Confirmed one-day scope; no split into lettered goals.
 `0048c`, `0041` and the `0046` protocol/conformance table are on main. D1/D9 and

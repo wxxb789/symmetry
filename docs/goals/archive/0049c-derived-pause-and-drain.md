@@ -15,7 +15,7 @@ stop-proof guardedness. Frozen design text (`contracts/protocol.md` §4/§7,
 `docs/runbooks/deployment.md` Step 3) and `docs/goals/README.md` are updated in the same PR.
 
 **Prerequisite:** [0049b + 0040](0049b-writer-occupancy-and-admission.md) and [0044](0044-reconcile-historical-run-stops.md) accepted.
-**Core Design:** [D4/D8](../adr/0005-control-daemon-execution-lifecycle.md) and `contracts/protocol.md` Derived Predicates and Reconciliation.
+**Core Design:** [D4/D8](../../adr/0005-control-daemon-execution-lifecycle.md) and `contracts/protocol.md` Derived Predicates and Reconciliation.
 
 ## Purpose and scope
 

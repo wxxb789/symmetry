@@ -4,16 +4,16 @@ Status: completed in [#489](https://github.com/wxxb789/symmetry/pull/489)
 Cycle Budget: 8-12h (justified: copying without switching replay cannot prove preserved authority, and dropping the old stores before switching breaks recovery; review covers both sides of the atomic schema change; max 24h full cycle)
 
 **Prerequisite:** [0039 (M4)](0039-immutable-run-stops.md) accepted and the
-[D0 freeze](README.md#execution-lifecycle-queue) lifted. Follow the
-[release seam design](../design/architecture-refactor-v2.md#5-protocol-simplification--formal-verification-00320034)
-and [structured evidence policy](../adr/0004-structured-gate-evidence.md). Both prerequisites
+[D0 freeze](../README.md#execution-lifecycle-queue) lifted. Follow the
+[release seam design](../../design/architecture-refactor-v2.md#5-protocol-simplification--formal-verification-00320034)
+and [structured evidence policy](../../adr/0004-structured-gate-evidence.md). Both prerequisites
 are on main ([#472](https://github.com/wxxb789/symmetry/pull/472),
 [#481](https://github.com/wxxb789/symmetry/pull/481)); this goal can land independently of `0048b`.
 
 ## Outcome
 
 Retire legacy Control stop storage and replay after reconciling the complete, authenticated
-history that M4 deliberately left untouched. [D8 (2026-12-25)](../adr/0005-control-daemon-execution-lifecycle.md)
+history that M4 deliberately left untouched. [D8 (2026-12-25)](../../adr/0005-control-daemon-execution-lifecycle.md)
 stores complete authenticated evidence as an append-only `run_stops_legacy` set keyed by
 `(run_id, launch_id, receipt_id, source)`, with the original proof. Exact authenticated replay
 matches any member; never select a winner, reconstruct missing authority, or infer evidence from
