@@ -1,6 +1,7 @@
 # 0010 - Refactor program
 
-Status: **active** — started 2026-11-21 under the owner's mandate, recorded mid-program; the
+Status: **archived 2026-12-02** with the owner's verdict in [#341](https://github.com/wxxb789/symmetry/pull/341).
+Historical snapshot: the program started 2026-11-21 under the owner's mandate; the
 2026-11-28 T1 refresh below shows every recorded slice merged apart from the D3-blocked W5-02 and
 W6-05, the held W4-23 and W6-06's undispatched 06b.
 **Owner-authorized amendable** under the three-tier policy below: T1 status refreshes are

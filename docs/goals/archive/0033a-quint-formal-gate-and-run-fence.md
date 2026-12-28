@@ -1,6 +1,6 @@
 # Goal 0033a — Quint Formal Gate, Proven on the Run Fence
 
-Status: ready
+Status: archived; completed in [#430](https://github.com/wxxb789/symmetry/pull/430).
 
 ## Context & Purpose
 

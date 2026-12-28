@@ -1,6 +1,6 @@
 # Goal 0037 (M2) — Run Fence Conformance on Checker Traces
 
-Status: ready — TLC JSON and Control handoff bound
+Status: completed in [#470](https://github.com/wxxb789/symmetry/pull/470)
 
 **Prerequisite:** [M1](0036-structured-formal-gate.md) accepted. Keep the shared [formal scope](../design/architecture-refactor-v2.md#52-formal-verification-scope-goals-00330034).
 

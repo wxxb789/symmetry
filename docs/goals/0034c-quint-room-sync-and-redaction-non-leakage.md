@@ -1,6 +1,6 @@
 # Goal 0034c — Collaboration Ledger III: Room Sync & Redaction Non-Leakage
 
-Status: ready
+Status: completed in [#477](https://github.com/wxxb789/symmetry/pull/477)
 
 **Prerequisite:** `0034b` accepted. Test production `Workrooms.Redaction` and `Workrooms.Query` and their public read surfaces on PostgreSQL 18. No new Quint spec or formal trace replay under [D1](../design/architecture-refactor-v2.md#52-formal-verification-scope-goals-00330034).
 

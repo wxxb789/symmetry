@@ -1,6 +1,6 @@
 # Goal 0036 (M1) — Formal Gate Verdicts from Exit Codes and JSON
 
-Status: ready
+Status: completed in [#467](https://github.com/wxxb789/symmetry/pull/467)
 
 **Prerequisite:** M0 accepted (owner decision e4947): [D3](../adr/0004-structured-gate-evidence.md) and the corrected Quint test sentinel. Keep the existing Run Fence model, witness module, and checked-in conformance traces through M2. No protocol or production changes.
 

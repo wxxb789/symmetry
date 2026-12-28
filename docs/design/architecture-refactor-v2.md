@@ -193,4 +193,4 @@ Toolchain and CI boundary: use `bun run .harness/check.ts --group formal` with p
 ### 5.3 Roadmap
 
 `0032` simplified the protocol paths; `0033a`–`0033b` added Run Fence verification and conformance.
-The [goals index](../goals/README.md#active-goals) defines the migration order and the separately scoped executable collaboration tests.
+The [goals index](../goals/README.md#completed-collaboration-and-migration-goals) records the migration order and the separately scoped executable collaboration tests.

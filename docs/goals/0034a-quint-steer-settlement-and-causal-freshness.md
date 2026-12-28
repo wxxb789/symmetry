@@ -1,6 +1,6 @@
 # Goal 0034a — Collaboration Ledger I: Steer Settlement & Causal Freshness
 
-Status: ready
+Status: completed in [#473](https://github.com/wxxb789/symmetry/pull/473)
 
 **Prerequisite:** `0033b` accepted. This goal does not depend on superseded `0033c` or the migration of the formal gate.
 
