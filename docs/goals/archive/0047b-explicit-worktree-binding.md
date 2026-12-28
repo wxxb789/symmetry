@@ -4,7 +4,7 @@ Status: completed in [#484](https://github.com/wxxb789/symmetry/pull/484)
 Cycle Budget: 8-12h (justified: portal consent, binding CAS and admission-to-Relay proof use the same host authority boundary; max 24h full cycle)
 
 **Prerequisite:** [0047a](0047a-reject-unbound-writers.md) and [0034e](0034e-quint-snapshot-relay-handoff.md) accepted; may run alongside `0046` under D0.
-**Core Design:** [D2/D7](../adr/0005-control-daemon-execution-lifecycle.md) and [Initial Bind](../design/collaboration-and-context.md#6-consented-human-relay--safe-same-worktree-agent-switching).
+**Core Design:** [D2/D7](../../adr/0005-control-daemon-execution-lifecycle.md) and [Initial Bind](../../design/collaboration-and-context.md#6-consented-human-relay--safe-same-worktree-agent-switching).
 
 **Refinement (2026-12-26):** Confirmed one-day scope; no split into lettered goals. The portal
 selection, driver CAS, binding write, and bound writer/Relay witnesses share one authority boundary

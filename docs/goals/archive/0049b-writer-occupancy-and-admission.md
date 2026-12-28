@@ -4,7 +4,7 @@ Status: completed in [#493](https://github.com/wxxb789/symmetry/pull/493)
 Cycle Budget: 24h maximum combined full cycle with 0040 (shared wire boundary; one PR)
 
 **Prerequisite:** [0049a](0049a-replay-turn-start-and-publish.md) and [0044](0044-reconcile-historical-run-stops.md) accepted; the exact cutover and wire bump are authorized. [0040](0040-one-wire-stop-proof.md) is acceptance on this same head, not a later bump.
-**Core Design:** [D1 stage 2/D6](../adr/0005-control-daemon-execution-lifecycle.md), [writer admission and release](../design/collaboration-and-context.md#32-physical-worktree-identity--mutual-exclusion-instance_id-worktree_id), and `contracts/protocol.md` Identity, Run, Stop and Delivery tables.
+**Core Design:** [D1 stage 2/D6](../../adr/0005-control-daemon-execution-lifecycle.md), [writer admission and release](../../design/collaboration-and-context.md#32-physical-worktree-identity--mutual-exclusion-instance_id-worktree_id), and `contracts/protocol.md` Identity, Run, Stop and Delivery tables.
 
 **Refinement (2026-12-27):** The combined `0049b` + `0040` cut ships exactly one wire bump,
 `protocol_version` `2.1.0` → `2.2.0`, in this PR. Splitting `NoLaunchStop` or reservation from

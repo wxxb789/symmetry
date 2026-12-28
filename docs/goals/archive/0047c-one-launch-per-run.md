@@ -4,7 +4,7 @@ Status: completed in [#487](https://github.com/wxxb789/symmetry/pull/487)
 Cycle Budget: 4-8h (max 24h full cycle)
 
 **Prerequisite:** [0047b](0047b-explicit-worktree-binding.md) and [0039](0039-immutable-run-stops.md) accepted; D0 permits this `0047` slice before `0046` lands.
-**Core Design:** [D1 stage 1](../adr/0005-control-daemon-execution-lifecycle.md).
+**Core Design:** [D1 stage 1](../../adr/0005-control-daemon-execution-lifecycle.md).
 
 **Refinement (2026-12-26):** Confirmed one-day stage-1 scope; no split into lettered goals. The
 Control stop-fact guard, daemon local lock/journal refusal and legacy CLI/IPC removal enforce one

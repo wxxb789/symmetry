@@ -15,9 +15,9 @@ To upgrade an existing legacy daemon fleet safely without weakening post-upgrade
 This first goal (`0035a`) delivers the Control-side authority half on `main`: durable, PostgreSQL-backed selective drain ("freeze new work and fleet identity mutations while allowing authenticated in-flight settlement and release to finish") plus an authoritative, unpaginated, multi-team affected-fleet inventory bound to the active drain epoch. It is independently mergeable, keeps the legacy release-receipt format intact so existing daemons remain compatible, and provides the exact Control contract Goal `0035b` builds upon.
 
 Governing documents:
-- [Symmetry v2 Core Design](../design/README.md) ([Enduring Design Principles](../design/README.md#enduring-design-principles) and [§6 Clean-Break Maintenance Cutover Fence](../design/README.md#6-clean-break-maintenance-cutover-fence-v1--v2))
-- [Collaboration & Context](../design/collaboration-and-context.md) (§3.2 physical worktree locking, §6.2 Agent Switch)
-- [Quality Gates](../design/quality.md), [Domain Glossary](../../GLOSSARY.md), [ADR-0001](../adr/0001-typespec-protocol-seam.md), [ADR-0003](../adr/0003-typescript-only-bun-pnpm-tooling.md)
+- [Symmetry v2 Core Design](../../design/README.md) ([Enduring Design Principles](../../design/README.md#enduring-design-principles) and [§6 Clean-Break Maintenance Cutover Fence](../../design/README.md#6-clean-break-maintenance-cutover-fence-v1--v2))
+- [Collaboration & Context](../../design/collaboration-and-context.md) (§3.2 physical worktree locking, §6.2 Agent Switch)
+- [Quality Gates](../../design/quality.md), [Domain Glossary](../../../GLOSSARY.md), [ADR-0001](../../adr/0001-typespec-protocol-seam.md), [ADR-0003](../../adr/0003-typescript-only-bun-pnpm-tooling.md)
 
 **Prerequisite:** Goal `0033b` accepted (current `main`). No dependency on `0033c` / PR `#444` (which remains frozen in Draft while `0035a` and `0035b` land on `main`).
 

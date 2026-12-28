@@ -21,7 +21,7 @@ Status: completed in [#472](https://github.com/wxxb789/symmetry/pull/472)
   replaces the old guard.
 - The lost-ACK/successor-launch control drives Control directly: normal daemon acquire refuses B
   until A's ACK clears the local lock (G-B3). Switch-import lock deletion was not probed. The test
-  is not evidence of a normal daemon path. See the [probe inventory](../evidence/symmetry-protocol-analysis-2026-12-25.md#appendix-a-probes-all-executed-all-pass-on-the-evidence-revision).
+  is not evidence of a normal daemon path. See the [probe inventory](../../evidence/symmetry-protocol-analysis-2026-12-25.md#appendix-a-probes-all-executed-all-pass-on-the-evidence-revision).
 
 ## Done when (historical)
 
@@ -29,7 +29,7 @@ Status: completed in [#472](https://github.com/wxxb789/symmetry/pull/472)
 - Historical regression pin (P-B): the unbound pause retained the target run without a `run_stops`
   fact or launch-bound barrier, so resume remained blocked after terminal settlement.
 - Must-fail controls on PostgreSQL 18: produce a legacy collision through an authenticated switch stop and completion followed by a claim and release with the same `(run_id, launch_id)` and a different receipt; show migration succeeds after drain, neither retained proof changes, no fact wins the key, and both exact replays return the same results as before. Drop A's ACK, then release successor launch B under the same run and require A to return `replayed: true`. Pause with B as the physical owner and require A's stop not to open B's barrier. Demonstrate that an overwritten proof still rejects and that a changed proof or bound fence conflicts without mutating the claim, pause target, or immutable fact. Run isolated negative controls that reject the old collision-tripwire, dropped immutable replay, and run-only barrier behaviors.
-- `bun run .harness/check.ts --group control --json` exits `0` on the final head. Judge by PostgreSQL-backed ExUnit assertions, scoped mutant exits, and [structured gate evidence](../adr/0004-structured-gate-evidence.md).
+- `bun run .harness/check.ts --group control --json` exits `0` on the final head. Judge by PostgreSQL-backed ExUnit assertions, scoped mutant exits, and [structured gate evidence](../../adr/0004-structured-gate-evidence.md).
 
 ## Inputs from PR #444
 

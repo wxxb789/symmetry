@@ -2,7 +2,7 @@
 
 Status: completed in [#470](https://github.com/wxxb789/symmetry/pull/470)
 
-**Prerequisite:** [M1](0036-structured-formal-gate.md) accepted. Keep the shared [formal scope](../design/architecture-refactor-v2.md#52-formal-verification-scope-goals-00330034).
+**Prerequisite:** [M1](0036-structured-formal-gate.md) accepted. Keep the shared [formal scope](../../design/architecture-refactor-v2.md#52-formal-verification-scope-goals-00330034).
 
 **Handoff:** TLC 1.8.0 from Apalache 0.62.4 (Quint 0.35.0) writes `counterexample.state` as `[index, state]` pairs and `counterexample.action` as `[source, action, destination]` triples. The formal gate checks the full JSON against the checked-in traces. The JVM-free Control job reads these files directly. Equality is live for run progress, matching its existing production boundary (`now <= expires_at`); M3 applies that choice consistently. Restart and automatic re-admission are outside the M2 replay domain.
 

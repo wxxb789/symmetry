@@ -15,7 +15,7 @@ recoverable across interruption without changing receipt identities or wire byte
 **Non-goals:** new Control drain policy, wire changes, and changes to acknowledgement or retry
 semantics. At the time, owner decision e5049 retained the selective Control drain and deferred a
 default-deny drain and operator recovery. [0043](0043-retire-cutover-bridge.md) subsequently retired
-the selective drain, and [0045](archive/0045-default-deny-drain-with-operator-recovery.md) was withdrawn.
+the selective drain, and [0045](0045-default-deny-drain-with-operator-recovery.md) was withdrawn.
 
 ## Done when
 

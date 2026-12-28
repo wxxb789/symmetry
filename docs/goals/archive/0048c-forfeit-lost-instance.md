@@ -5,7 +5,7 @@ Cycle Budget: 8-12h (justified: revocation/loss settlement, optional claim clean
 Expire/End races must agree on one locked boundary; max 24h full cycle)
 
 **Prerequisite:** [0048b](0048b-renew-and-expire-runs.md) accepted.
-**Core Design:** [D3/D4](../adr/0005-control-daemon-execution-lifecycle.md) and
+**Core Design:** [D3/D4](../../adr/0005-control-daemon-execution-lifecycle.md) and
 `contracts/protocol.md` `forfeit-instance`/`settle-execution-request` transitions.
 
 **Refinement (2026-12-27):** Confirmed one-day scope; no split into lettered goals.

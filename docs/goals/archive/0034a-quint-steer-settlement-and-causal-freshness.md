@@ -4,7 +4,7 @@ Status: completed in [#473](https://github.com/wxxb789/symmetry/pull/473)
 
 **Prerequisite:** `0033b` accepted. This goal does not depend on superseded `0033c` or the migration of the formal gate.
 
-Verify the production Control seams with ExUnit and StreamData on PostgreSQL 18, reusing the existing property suite. Under [the revised formal scope](../design/architecture-refactor-v2.md#52-formal-verification-scope-goals-00330034), do not add a Quint spec, trace replay, or second ledger implementation.
+Verify the production Control seams with ExUnit and StreamData on PostgreSQL 18, reusing the existing property suite. Under [the revised formal scope](../../design/architecture-refactor-v2.md#52-formal-verification-scope-goals-00330034), do not add a Quint spec, trace replay, or second ledger implementation.
 
 ## Done when
 
