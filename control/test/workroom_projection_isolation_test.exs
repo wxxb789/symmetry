@@ -25,7 +25,7 @@ defmodule SymmetryControlWeb.WorkroomProjectionIsolationTest do
     Sandbox.mode(Repo, :auto)
 
     on_exit(fn ->
-      SymmetryControl.CutoverTestSupport.reset_store!()
+      SymmetryControl.StoreTestSupport.reset_store!()
       Sandbox.mode(Repo, :manual)
     end)
 

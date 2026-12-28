@@ -17,7 +17,7 @@ defmodule SymmetryControl.GddConcurrencyTest do
 
   alias Ecto.Adapters.SQL.Sandbox
   alias SymmetryControl.Accounts.Credential
-  alias SymmetryControl.CutoverTestSupport
+  alias SymmetryControl.StoreTestSupport
   alias SymmetryControl.PrReview
   alias SymmetryControl.Repo
   alias SymmetryControl.Runs
@@ -33,7 +33,7 @@ defmodule SymmetryControl.GddConcurrencyTest do
 
   setup do
     :ok = Sandbox.checkout(Repo, sandbox: false)
-    CutoverTestSupport.reset_store!()
+    StoreTestSupport.reset_store!()
     prev_review = Application.get_env(:symmetry_control, :pr_review)
 
     on_exit(fn ->
@@ -42,7 +42,7 @@ defmodule SymmetryControl.GddConcurrencyTest do
       # start from a clean database regardless of ExUnit random seed order!
       :ok = Sandbox.checkout(Repo, sandbox: false)
 
-      CutoverTestSupport.reset_store!()
+      StoreTestSupport.reset_store!()
     end)
 
     :ok
@@ -144,17 +144,9 @@ defmodule SymmetryControl.GddConcurrencyTest do
 
     room = workroom(project, %{task_id: task_id})
 
-    # Active writer run holding the physical worktree claim + pausing barrier on task.
+    # Active writer run holding the physical worktree claim + derived pausing barrier on task.
     writer = run(inst, alice, room, %{task_id: task_id, access_mode: "writer"})
     claim(inst, wt, writer)
-
-    Repo.update_all(
-      from(t in "tasks", where: t.id == type(^task_id, :binary_id)),
-      set: [
-        pausing_until_stop_of_run_id: Ecto.UUID.dump!(writer.run_id),
-        pausing_until_stop_of_launch_id: writer.claim_id
-      ]
-    )
 
     admit_attrs = pending_writer_admit(room, task_id, local_wt)
     inst_cred = Credential.instance(inst, alice)
@@ -224,15 +216,6 @@ defmodule SymmetryControl.GddConcurrencyTest do
                expected_driver_revision: 1
              })
 
-    # Stop-proof and terminal settlement race while this physical pause target exists.
-    Repo.update_all(
-      from(t in "tasks", where: t.id == type(^task_id, :binary_id)),
-      set: [
-        pausing_until_stop_of_run_id: Ecto.UUID.dump!(writer.run_id),
-        pausing_until_stop_of_launch_id: writer.claim_id
-      ]
-    )
-
     inst_cred = Credential.instance(inst, alice)
 
     stop_body = %{
@@ -283,7 +266,7 @@ defmodule SymmetryControl.GddConcurrencyTest do
         flunk("unexpected concurrent terminal result: #{inspect(other)}")
     end
 
-    refute SymmetryControl.Worktrees.RunStops.pause_blocked?(SymmetryControl.Tasks.lock!(task_id))
+    assert SymmetryControl.Predicates.pause_satisfied?(task_id)
   end
 
   test "R2-P2-01 (c): concurrent heartbeat + register vs release + admission on the same worktree never deadlocks on PG" do

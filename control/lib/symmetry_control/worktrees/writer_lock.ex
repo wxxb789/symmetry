@@ -9,9 +9,10 @@ defmodule SymmetryControl.Worktrees.WriterLock do
   An active Agent Switch keeps the row fenced until its own stop proof and completion.
 
   Every function except the read helpers (`fetch/2`, `view/1`, `reserved?/3`,
-  `writer_active?/2`, `writer_active_any_instance?/1`, `switch_fenced?/2`,
-  `valid_stop_proof?/1`, `fence/1`, `same_fence?/2`, `valid_fence?/1`,
-  `pause_target!/3`) runs inside the caller's transaction or fenced `Repo.transaction/1`.
+  `switch_fenced?/2`, `valid_stop_proof?/1`, `fence/1`, `same_fence?/2`,
+  `valid_fence?/1`, `never_started?/1`) runs inside the caller's transaction or
+  fenced `Repo.transaction/1`. Derived occupancy reads live in
+  `SymmetryControl.Predicates`.
   """
 
   import Ecto.Query
@@ -129,36 +130,6 @@ defmodule SymmetryControl.Worktrees.WriterLock do
       nil -> Repo.rollback(:worktree_not_found)
       claim -> claim
     end
-  end
-
-  @doc "True when the worktree currently has an owner or a stop-fenced run."
-  @spec writer_active?(term(), term()) :: boolean()
-  def writer_active?(nil, _worktree_id), do: false
-  def writer_active?(_instance_id, nil), do: false
-
-  def writer_active?(instance_id, worktree_id) do
-    Repo.exists?(
-      from(c in "worktree_claims",
-        where:
-          c.instance_id == type(^UUID.cast!(instance_id), :binary_id) and
-            c.worktree_id == type(^UUID.cast!(worktree_id), :binary_id) and
-            (not is_nil(c.owner_run_id) or not is_nil(c.fenced_until_stop_of_run_id))
-      )
-    )
-  end
-
-  @doc "True when any instance currently holds or stop-fences a claim on this worktree."
-  @spec writer_active_any_instance?(term()) :: boolean()
-  def writer_active_any_instance?(nil), do: false
-
-  def writer_active_any_instance?(worktree_id) do
-    Repo.exists?(
-      from(c in "worktree_claims",
-        where:
-          c.worktree_id == type(^UUID.cast!(worktree_id), :binary_id) and
-            (not is_nil(c.owner_run_id) or not is_nil(c.fenced_until_stop_of_run_id))
-      )
-    )
   end
 
   @doc "True when an Agent Switch holds the claim fenced."
@@ -605,29 +576,6 @@ defmodule SymmetryControl.Worktrees.WriterLock do
 
   @doc "Clears the remaining switch fence after completion."
   def clear_on_switch_complete!(claim), do: clear_claim!(claim, active_switch_id: nil)
-
-  @doc """
-  Returns the `(run_id, claim_id)` physical target selected by the locked writer claim,
-  or a run-only target when a writer has no persisted physical binding.
-  """
-  @spec pause_target!(term(), term(), [String.t()]) :: {String.t() | nil, String.t() | nil}
-  def pause_target!(instance_id, worktree_id, active_writer_run_ids) do
-    with worktree when not is_nil(worktree) <- lock_worktree_if_present(worktree_id, instance_id),
-         claim when not is_nil(claim) <- lock!(instance_id, worktree) do
-      case claim.owner_run_id || claim.fenced_until_stop_of_run_id do
-        nil ->
-          {Enum.find(active_writer_run_ids, &(not RunStops.stopped_on_worktree?(&1, worktree))), nil}
-
-        run_id ->
-          case claim.owner_fence do
-            %{"claim_id" => claim_id} when is_binary(claim_id) and claim_id != "" -> {run_id, claim_id}
-            _ -> Repo.rollback(:ownership_lost)
-          end
-      end
-    else
-      nil -> {List.first(active_writer_run_ids), nil}
-    end
-  end
 
   # ---------------------------------------------------------------------------
   # Internals

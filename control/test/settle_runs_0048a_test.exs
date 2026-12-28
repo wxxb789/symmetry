@@ -11,8 +11,8 @@ defmodule SymmetryControl.SettleRuns0048aTest do
   import SymmetryControl.GraphFixtures
 
   alias SymmetryControl.Clock
-  alias SymmetryControl.Cutover.Inventory
   alias SymmetryControl.Gdd
+  alias SymmetryControl.Predicates
   alias SymmetryControl.Repo
   alias SymmetryControl.Runs
   alias SymmetryControl.Workrooms.Admission
@@ -215,10 +215,10 @@ defmodule SymmetryControl.SettleRuns0048aTest do
     assert terminal_receipt["state"] == "stopped"
     Clock.clear_test_time()
 
-    inventory = Inventory.build(%{}, %{})
-    refute Enum.any?(inventory["residuals"]["active_runs"], &(&1["run_id"] == run.run_id))
-    refute Enum.any?(inventory["residuals"]["worktree_claims"], &(&1["worktree_id"] == ctx.worktree))
-    refute Enum.any?(inventory["residuals"]["active_switch_handoffs"], &(&1["switch_id"] == initiated.switch_id))
+    residuals = Predicates.drain_residuals()
+    assert residuals.live_runs == 0
+    assert residuals.open_claims == 0
+    assert residuals.active_switch_handoffs == 0
 
     assert {:ok, resumed} =
              Gdd.resume_gdd(ctx.task, user_credential(ctx.alice), %{

@@ -4,7 +4,7 @@ defmodule SymmetryControl.SwitchStopConformanceTest do
   import Ecto.Query
   import SymmetryControl.GraphFixtures, only: [project: 0, user_credential: 1]
 
-  alias SymmetryControl.Cutover.Inventory
+  alias SymmetryControl.Predicates
   alias SymmetryControl.Repo
   alias SymmetryControl.Tasks
 
@@ -190,10 +190,10 @@ defmodule SymmetryControl.SwitchStopConformanceTest do
     assert replay_completion.status == 200, replay_completion.resp_body
     assert json_body(replay_completion)["replayed"] == true
 
-    inventory = Inventory.build(%{}, %{})
-    refute Enum.any?(inventory["residuals"]["active_runs"], &(&1["run_id"] == run["run_id"]))
-    refute Enum.any?(inventory["residuals"]["worktree_claims"], &(&1["worktree_id"] == worktree_id))
-    refute Enum.any?(inventory["residuals"]["active_switch_handoffs"], &(&1["switch_id"] == switch_id))
+    residuals = Predicates.drain_residuals()
+    assert residuals.live_runs == 0
+    assert residuals.open_claims == 0
+    assert residuals.active_switch_handoffs == 0
   end
 
   defp replay_for(transition) do

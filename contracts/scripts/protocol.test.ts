@@ -518,7 +518,7 @@ test("retired incarnation fields are absent from proofs and mutating schemas", (
     if (isRecord(node["properties"])) {
       for (const property of Object.keys(node["properties"])) {
         if (Object.hasOwn(retired, property)) forbidden.push(`${schemaName}:${trail}.${property}`);
-        if (property === "generation" && schemaName !== "cutover-active-run-residual") {
+        if (property === "generation") {
           forbidden.push(`${schemaName}:${trail}.generation`);
         }
       }

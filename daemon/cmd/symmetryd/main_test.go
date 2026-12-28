@@ -110,6 +110,10 @@ func TestUnknownSubcommandFails(t *testing.T) {
 	if err := run([]string{"nope"}, &stdout, &stderr); err == nil {
 		t.Fatal("expected unknown subcommand error")
 	}
+	var removedOut, removedErr bytes.Buffer
+	if err := run([]string{"cutover"}, &removedOut, &removedErr); err == nil || !strings.Contains(err.Error(), "unknown subcommand") {
+		t.Fatalf("removed bridge subcommand cutover must fail as unknown, got %v", err)
+	}
 }
 
 func TestRecoverReportsNotEnrolled(t *testing.T) {
@@ -216,7 +220,7 @@ func TestUsageMentionsRecover(t *testing.T) {
 	if !strings.Contains(stdout.String(), "--re-enroll") {
 		t.Fatalf("usage must document --re-enroll: %q", stdout.String())
 	}
-	for _, removed := range []string{"symmetryd launch", "symmetryd claim", "symmetryd release"} {
+	for _, removed := range []string{"symmetryd launch", "symmetryd claim", "symmetryd release", "symmetryd cutover"} {
 		if strings.Contains(stdout.String(), removed) {
 			t.Fatalf("usage still dispatches removed legacy command %q: %q", removed, stdout.String())
 		}

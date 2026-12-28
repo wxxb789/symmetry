@@ -21,7 +21,6 @@ defmodule SymmetryControl.Accounts do
   alias SymmetryControl.Accounts.User
   alias SymmetryControl.Accounts.UserSession
   alias SymmetryControl.Clock
-  alias SymmetryControl.Cutover
   alias SymmetryControl.Execution.Fence
   alias SymmetryControl.Execution.Forfeit
   alias SymmetryControl.Execution.ForfeitLedger
@@ -310,7 +309,6 @@ defmodule SymmetryControl.Accounts do
   end
 
   defp redeem_enrollment!(access_token, claims, attrs, re_enroll_instance_id) do
-    Cutover.verify_not_draining!()
     proof_sha256 = Token.hash(access_token)
     user = upsert_user!(claims)
 

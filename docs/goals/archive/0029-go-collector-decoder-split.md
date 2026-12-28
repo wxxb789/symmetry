@@ -1,6 +1,6 @@
 # Goal 0029 — Go Collector RecordDecoder Split & Engine-Owned Defer/Flush
 
-Status: provisional — refine before activation
+Status: archived; completed in [#419](https://github.com/wxxb789/symmetry/pull/419).
 
 ## Context & Purpose
 

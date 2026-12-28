@@ -145,11 +145,12 @@ defmodule SymmetryControl.Webhooks do
       job_nonce = Ecto.UUID.generate()
 
       case Oban.insert(PrReview.Worker.new(%{"request_id" => request_id, "job_nonce" => job_nonce})) do
-        {:ok, %Oban.Job{id: job_id}} ->
-          PrReview.bind_originating_job!(request_id, job_id, job_nonce)
-          :ok
+        {:ok, %Oban.Job{id: nil, conflict?: true}} ->
+          # A lock miss does not prove a job exists. Keep the delivery eligible for redelivery.
+          Repo.rollback({:oban_insert_failed, :failed_to_acquire_lock})
 
-        {:ok, _job} ->
+        {:ok, %Oban.Job{id: job_id}} when is_integer(job_id) ->
+          PrReview.bind_originating_job!(request_id, job_id, job_nonce)
           :ok
 
         {:error, reason} ->

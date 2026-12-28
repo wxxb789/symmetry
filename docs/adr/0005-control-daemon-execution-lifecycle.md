@@ -10,7 +10,7 @@ an otherwise unused multi-launch Run and complicate every fence, stop, and repla
 
 | Decision | Approved change and reason |
 | --- | --- |
-| D0 | Freeze protocol-touching goals until [0046](../goals/0046-written-protocol-and-conformance.md) lands; `0047` is the one exception. Do not extend the completed `0042` model or start new `0034e`-derived protocol work during the freeze. |
+| D0 | Freeze protocol-touching goals until [0046](../goals/archive/0046-written-protocol-and-conformance.md) lands; `0047` is the one exception. Do not extend the completed `0042` model or start new `0034e`-derived protocol work during the freeze. |
 | D1 | One Run is one incarnation, including an admission that never starts. Stage 1 rejects reacquisition after any stop for that Run, removes receipt-erasing local reacquisition, and removes the `launch`/`claim`/`release` CLI (not `recover`) without a version bump. Stage 2 uses a daemon-minted, journaled UUIDv7 `claim_id` as the immutable admission key; retire `launch_id` and `receipt_id`. |
 | D2 | Only an explicit driver-consented portal `Bind` gives an unbound Task a registered worktree on the driver's instance; Snapshot Relay alone rebinds. Refuse unbound interactive and GDD writers with `binding_required`; first daemon to poll must not choose the host. |
 | D3 | Renew each live lease from its process supervisor, via routed/fenced `record_progress`, not heartbeat. Reap after lease plus grace; use authenticated `Forfeit` for an instance revoked or declared lost, not as OS stop proof. No automatic requeue; failed, expired, or forfeited requests go to `held_for_human`. |

@@ -21,7 +21,6 @@ import (
 
 	"github.com/wxxb789/symmetry/daemon/internal/contracts/gen"
 	"github.com/wxxb789/symmetry/daemon/internal/control"
-	"github.com/wxxb789/symmetry/daemon/internal/cutover"
 	"github.com/wxxb789/symmetry/daemon/internal/secrets"
 	"github.com/wxxb789/symmetry/daemon/internal/sqlitecfg"
 	"github.com/wxxb789/symmetry/daemon/internal/state"
@@ -389,9 +388,35 @@ func newHeartbeatReplayRuntime(t *testing.T, release func(context.Context, strin
 	return newTestRuntimeWithHTTPClient(t, "http://localhost", "sym_instance_token_1234567890", client)
 }
 
+func localPendingState(t *testing.T, ctx context.Context, statePath, worktreeID string) (pendingReleases, pendingOutbox int, lockPresent bool) {
+	t.Helper()
+	store, err := state.Open(statePath)
+	if err != nil {
+		t.Fatalf("open state: %v", err)
+	}
+	defer func() {
+		if err := store.Close(); err != nil {
+			t.Fatalf("close state: %v", err)
+		}
+	}()
+	releases, err := store.PendingWorktreeReleases(ctx)
+	if err != nil {
+		t.Fatalf("pending releases: %v", err)
+	}
+	outbox, err := store.PendingOutboxCount(ctx)
+	if err != nil {
+		t.Fatalf("pending outbox: %v", err)
+	}
+	_, lockPresent, err = store.WorktreeLockFor(ctx, worktreeID)
+	if err != nil {
+		t.Fatalf("worktree lock: %v", err)
+	}
+	return len(releases), outbox, lockPresent
+}
+
 // Verifies live switch and recovery replay paths for Defect 1:
-//   - Rejected stop-proof leaves the local pending release unacknowledged and cutover attestation reports the blocker.
-//   - Live switch acknowledges the matching local release only after Control accepts stop proof; cutover attestation passes cleanly.
+//   - Rejected stop-proof leaves the local pending release and outbox unacknowledged.
+//   - Live switch acknowledges the matching local release only after Control accepts stop proof; local state is clear.
 //   - Lost ACK / recovery replay acknowledges the matching local release after replayed switch acceptance (and leaves it pending on rejection),
 //     and a successor writer can subsequently acquire and release cleanly.
 func TestSwitchStopProofAndRecoveryAcknowledgeLocalReleaseOnlyAfterControlAcceptance(t *testing.T) {
@@ -406,7 +431,6 @@ func TestSwitchStopProofAndRecoveryAcknowledgeLocalReleaseOnlyAfterControlAccept
 		claimID       = "0193ad20-0000-7000-8000-000000000280"
 		succClaimID   = "0193ad20-0000-7000-8000-000000000281"
 		wakeReqID     = "0193ad20-0000-7000-8000-000000000260"
-		drainID       = "0193ad20-0000-7000-8000-000000000290"
 		instanceToken = "sym_inst_switch_ack_test_token_12345"
 		launchA       = "launch-switch-a"
 		receiptA      = "rcpt-switch-a"
@@ -416,7 +440,7 @@ func TestSwitchStopProofAndRecoveryAcknowledgeLocalReleaseOnlyAfterControlAccept
 		sessB         = "sess-switch-b"
 	)
 
-	t.Run("live_switch_reject_keeps_pending_then_accept_clears_and_attests", func(t *testing.T) {
+	t.Run("live_switch_reject_keeps_pending_then_accept_clears", func(t *testing.T) {
 		repo := initWorkroomTestRepo(t)
 		id, err := worktreeid.Resolve(ctx, repo)
 		if err != nil {
@@ -536,7 +560,7 @@ func TestSwitchStopProofAndRecoveryAcknowledgeLocalReleaseOnlyAfterControlAccept
 		}
 		_ = store.Close()
 
-		// 1. Rejected stop-proof MUST NOT acknowledge local release; cutover attest reports the blocker.
+		// 1. Rejected stop-proof MUST NOT acknowledge the local release or outbox rows.
 		if err := runWorkroomSwitch(ctx, []string{
 			"--switch", switchID, "--worktree", ctrlWT, "--path", repo,
 			"--from-run", fromRunID, "--claim", claimID,
@@ -544,12 +568,9 @@ func TestSwitchStopProofAndRecoveryAcknowledgeLocalReleaseOnlyAfterControlAccept
 		}, io.Discard); err == nil {
 			t.Fatal("expected rejected stop-proof switch to return error")
 		}
-		attFail, err := cutover.Attest(ctx, cutover.AttestOptions{StatePath: statePath, DrainID: drainID, ExpectedControlURL: srv.URL})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if attFail.Passed || attFail.Counts.UnacknowledgedReleases != 1 || attFail.Counts.UnacknowledgedOutbox == 0 {
-			t.Fatalf("expected failed cutover attestation with pending release & outbox after rejected proof, got %+v", attFail)
+		pendingReleases, pendingOutbox, _ := localPendingState(t, ctx, statePath, id.WorktreeID)
+		if pendingReleases != 1 || pendingOutbox == 0 {
+			t.Fatalf("rejected stop-proof must keep pending release & outbox: releases=%d outbox=%d", pendingReleases, pendingOutbox)
 		}
 
 		// 2. Once Control accepts stop-proof + completion on live switch retry, local release is durably acknowledged.
@@ -565,12 +586,9 @@ func TestSwitchStopProofAndRecoveryAcknowledgeLocalReleaseOnlyAfterControlAccept
 			t.Fatalf("live switch after acceptance failed: %v", err)
 		}
 
-		attPass, err := cutover.Attest(ctx, cutover.AttestOptions{StatePath: statePath, DrainID: drainID, ExpectedControlURL: srv.URL})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if !attPass.Passed || attPass.Counts.UnacknowledgedReleases != 0 || attPass.Counts.LocalWorktreeLocks != 0 || attPass.Counts.UnacknowledgedOutbox != 0 {
-			t.Fatalf("expected clean cutover attestation after live switch, got %+v", attPass)
+		pendingReleases, pendingOutbox, lockPresent := localPendingState(t, ctx, statePath, id.WorktreeID)
+		if pendingReleases != 0 || pendingOutbox != 0 || lockPresent {
+			t.Fatalf("accepted live switch must clear local pending state: releases=%d outbox=%d lock=%v", pendingReleases, pendingOutbox, lockPresent)
 		}
 
 		// 3. Successor writer acquires and releases cleanly on the same worktree.
@@ -600,9 +618,9 @@ func TestSwitchStopProofAndRecoveryAcknowledgeLocalReleaseOnlyAfterControlAccept
 		}
 		rt.close()
 
-		attAfterSucc, err := cutover.Attest(ctx, cutover.AttestOptions{StatePath: statePath, DrainID: drainID, ExpectedControlURL: srv.URL})
-		if err != nil || !attAfterSucc.Passed || attAfterSucc.Counts.UnacknowledgedReleases != 0 {
-			t.Fatalf("expected clean attestation after successor acquire/release, got att=%+v err=%v", attAfterSucc, err)
+		pendingReleases, pendingOutbox, lockPresent = localPendingState(t, ctx, statePath, id.WorktreeID)
+		if pendingReleases != 0 || pendingOutbox != 0 || lockPresent {
+			t.Fatalf("successor acquire/release must leave no pending local state: releases=%d outbox=%d lock=%v", pendingReleases, pendingOutbox, lockPresent)
 		}
 	})
 
@@ -736,9 +754,9 @@ func TestSwitchStopProofAndRecoveryAcknowledgeLocalReleaseOnlyAfterControlAccept
 		if rErr := run([]string{"recover", "--state", statePath, "--control", srv.URL}, &out1, &err1); rErr == nil {
 			t.Fatal("expected first recover to fail while stop-proof returns 500")
 		}
-		attPending, err := cutover.Attest(ctx, cutover.AttestOptions{StatePath: statePath, DrainID: drainID, ExpectedControlURL: srv.URL})
-		if err != nil || attPending.Passed || attPending.Counts.UnacknowledgedReleases != 1 {
-			t.Fatalf("expected failed attestation with pending release after failed replay, got att=%+v err=%v", attPending, err)
+		pendingReleases, _, _ := localPendingState(t, ctx, statePath, id.WorktreeID)
+		if pendingReleases != 1 {
+			t.Fatalf("failed recovery replay must keep one pending release, got %d", pendingReleases)
 		}
 
 		// Second recover succeeds on replayed stop-proof + completion -> local release is acknowledged before replayWorktreeReleases runs!
@@ -749,9 +767,9 @@ func TestSwitchStopProofAndRecoveryAcknowledgeLocalReleaseOnlyAfterControlAccept
 		if rErr := run([]string{"recover", "--state", statePath, "--control", srv.URL}, &out2, &err2); rErr != nil {
 			t.Fatalf("second recover failed: %v\nstdout=%s\nstderr=%s", rErr, out2.String(), err2.String())
 		}
-		attClean, err := cutover.Attest(ctx, cutover.AttestOptions{StatePath: statePath, DrainID: drainID, ExpectedControlURL: srv.URL})
-		if err != nil || !attClean.Passed || attClean.Counts.UnacknowledgedReleases != 0 || attClean.Counts.LocalWorktreeLocks != 0 || attClean.Counts.UnacknowledgedOutbox != 0 {
-			t.Fatalf("expected clean cutover attestation after recovery replay, got att=%+v err=%v", attClean, err)
+		pendingReleases, pendingOutbox, lockPresent := localPendingState(t, ctx, statePath, id.WorktreeID)
+		if pendingReleases != 0 || pendingOutbox != 0 || lockPresent {
+			t.Fatalf("recovery replay must clear local pending state: releases=%d outbox=%d lock=%v", pendingReleases, pendingOutbox, lockPresent)
 		}
 	})
 
@@ -846,12 +864,9 @@ func TestSwitchStopProofAndRecoveryAcknowledgeLocalReleaseOnlyAfterControlAccept
 		if rErr := run([]string{"recover", "--state", statePath, "--control", srv.URL}, &out, &errOut); rErr == nil {
 			t.Fatal("expected recover to fail closed on unscoped enrollment")
 		}
-		att, err := cutover.Attest(ctx, cutover.AttestOptions{StatePath: statePath, DrainID: drainID, ExpectedControlURL: srv.URL})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if att.Passed || att.Counts.UnacknowledgedReleases != 1 || att.Counts.LocalWorktreeLocks != 1 {
-			t.Fatalf("expected unscoped recover to preserve pending release & lock rows, got att=%+v", att)
+		pendingReleases, _, lockPresent := localPendingState(t, ctx, statePath, id.WorktreeID)
+		if pendingReleases != 1 || !lockPresent {
+			t.Fatalf("unscoped recover must preserve pending release & lock rows: releases=%d lock=%v", pendingReleases, lockPresent)
 		}
 	})
 }

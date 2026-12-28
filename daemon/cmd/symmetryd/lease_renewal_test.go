@@ -379,7 +379,15 @@ func TestLeaseRenewalAndHeartbeatContinueDuringBlockedGddStage(t *testing.T) {
 	select {
 	case <-releaseDone:
 	case <-time.After(20 * time.Second):
-		t.Fatal("timed out waiting for blocked stage to settle and release writer claim")
+		t.Fatal("timed out waiting for blocked stage to release writer claim")
+	}
+
+	// Heartbeat can replay a journaled Stop before automation sends End. The
+	// next automation poll comes after terminal delivery and the Renew shutdown.
+	select {
+	case <-stageReturned:
+	case <-time.After(10 * time.Second):
+		t.Fatal("timed out waiting for automation poll cycle to return after stage settlement")
 	}
 
 	readTimestamp := func(path string) time.Time {
@@ -412,14 +420,6 @@ func TestLeaseRenewalAndHeartbeatContinueDuringBlockedGddStage(t *testing.T) {
 	}
 	if settledTerminals < 1 || settledReleases < 1 {
 		t.Fatalf("terminal=%d release=%d after stage settlement", settledTerminals, settledReleases)
-	}
-
-	// pollAndReconcileGddIntents runs after executeGddStageRequest returned and
-	// defer-stopped the Renew goroutine.
-	select {
-	case <-stageReturned:
-	case <-time.After(10 * time.Second):
-		t.Fatal("timed out waiting for automation poll cycle to return after stage settlement")
 	}
 
 	time.Sleep(1500 * time.Millisecond)

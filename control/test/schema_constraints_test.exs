@@ -3,6 +3,26 @@ defmodule SymmetryControl.SchemaConstraintsTest do
 
   alias SymmetryControl.Repo
 
+  test "fresh schema retires the cutover bridge objects but keeps immutable stop evidence" do
+    assert %{rows: [[nil]]} = Repo.query!("SELECT to_regclass('cutover_drain_state')")
+
+    assert %{rows: []} =
+             Repo.query!(
+               """
+               SELECT column_name
+                 FROM information_schema.columns
+                WHERE table_schema = current_schema()
+                  AND table_name = 'worktrees'
+                  AND column_name = 'registration_version'
+               """
+             )
+
+    assert %{rows: [["run_stops", "run_stops_legacy"]]} =
+             Repo.query!(
+               "SELECT to_regclass('run_stops')::text, to_regclass('run_stops_legacy')::text"
+             )
+  end
+
   test "normatively long text columns accept values beyond the old 255-character varchar" do
     login_return = "/portal/workrooms/" <> String.duplicate("a", 1_010)
     content = String.duplicate("marked text ", 400)
