@@ -1,6 +1,6 @@
 # Goal 0042 (M7) — Bounded Release-Seam Model
 
-Status: completed in [#475](https://github.com/wxxb789/symmetry/pull/475); frozen for extension under D0
+Status: completed in [#475](https://github.com/wxxb789/symmetry/pull/475); any replacement is a separate goal.
 Cycle Budget: 8-16h (justified: checker evidence and the release/ACK failure boundary must land together; max 24h full cycle)
 
 **Prerequisite:** [M3](0038-run-fence-production-semantics.md), [M4](0039-immutable-run-stops.md), and [M6](0041-structural-drain-and-outbox-sequence.md) accepted.

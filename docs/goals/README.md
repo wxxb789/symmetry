@@ -81,7 +81,7 @@ a prerequisite for starting, never permission to merge a partial or broken state
 | 0036–0043 | Formal-gate and release-seam migration (M1–M8, prerequisites below) | M1–M8 completed |
 | 0046–0049 | [Control–daemon execution lifecycle](#execution-lifecycle-queue) | `0046`, `0047a`, `0047b`, `0047c`, `0048a`, `0048b`, `0048c`, `0049a`, `0049b`, `0049c`, and `0040` completed |
 
-## Completed Collaboration and Migration Goals
+## Collaboration and Migration Goals
 
 Governed by [architecture-refactor-v2.md §5](../design/architecture-refactor-v2.md#5-protocol-simplification--formal-verification-00320034)
 and [ADR-0004](../adr/0004-structured-gate-evidence.md).
@@ -92,14 +92,14 @@ and [ADR-0004](../adr/0004-structured-gate-evidence.md).
 | [0034b](0034b-quint-epoch-budgets-and-termination-bound.md) | Collaboration ledger II: human and zero-hop automation epochs, explicit Thread targeting, `wake` XOR `steer` per initial target, and the hop-budget termination bound (I2) | `0034a` accepted | Completed in #476 |
 | [0034c](0034c-quint-room-sync-and-redaction-non-leakage.md) | Collaboration ledger III: contiguous room sync with Sequence Tombstones and redaction non-leakage across every Control response | `0034b` accepted | Completed in #477 |
 | [0034d](0034d-quint-driver-seat-and-gdd-stage-intents.md) | Driver CAS and single-effect GDD intents; writer cases are SQL-bound | `0034c` accepted | Completed in #478 |
-| [0034e](0034e-quint-snapshot-relay-handoff.md) | Snapshot Relay handoff on SQL-bound tasks; real Bind coverage follows in `0047b` | `0034d` accepted | Completed in #479; no extension during D0 freeze |
+| [0034e](0034e-quint-snapshot-relay-handoff.md) | Snapshot Relay handoff on SQL-bound tasks; real Bind coverage follows in `0047b` | `0034d` accepted | Completed in #479 |
 | [0036 (M1)](0036-structured-formal-gate.md) | Structured formal verdicts on Linux and Windows | M0 | Completed in #467 |
 | [0037 (M2)](0037-checker-trace-conformance.md) | TLC trace replay and injectable test clock | M1 | Completed in #470 |
 | [0038 (M3)](0038-run-fence-production-semantics.md) | Shared lease boundary and production-faithful Run Fence | M2 | Completed in #471 |
 | [0039 (M4)](0039-immutable-run-stops.md) | Immutable Control stops, evidence-only backfill, launch-bound pause; same-Run relaunch and unbound pause wedge are known defects | M3 | Completed in #472 |
 | [0040 (M5)](0040-one-wire-stop-proof.md) | One four-field StopProof, on the `0049b` head | `0049b` prerequisites and same authorized wire bump | Completed in [#493](https://github.com/wxxb789/symmetry/pull/493) |
 | [0041 (M6)](0041-structural-drain-and-outbox-sequence.md) | Monotonic daemon outbox sequence and forward-only replay | M4 | Completed in #474 |
-| [0042 (M7)](0042-release-seam-model.md) | Bounded historical release, replay, and ACK liveness model; not the wire contract | M3, M4, M6 | Completed in #475; frozen for extension |
+| [0042 (M7)](0042-release-seam-model.md) | Bounded historical release, replay, and ACK liveness model; not the wire contract | M3, M4, M6 | Completed in #475; any replacement is a separate goal |
 | [0043 (M8)](0043-retire-cutover-bridge.md) | Retire one-time bridge/WAL parser and upgrade rehearsal on fresh install; keep immutable stop evidence and derived predicates | Owner decision e5154 (fresh install) | Completed in [#497](https://github.com/wxxb789/symmetry/pull/497) |
 | [0044](0044-reconcile-historical-run-stops.md) | D8 append-only stop evidence set and retirement of old proof stores | M4 and lifted D0 freeze | Completed in [#489](https://github.com/wxxb789/symmetry/pull/489) |
 
@@ -110,7 +110,8 @@ planned activation. Cross-boundary goals cite and update the sections they chang
 
 **Historical D0 freeze (owner decision 2026-12-25):** Until `0046` landed, protocol-touching goals
 and new Run/claim work (`0040`, `0044`, extensions to `0042` or `0034e` included) could not start.
-Only the `0047` track could run in parallel with `0046`. See [ADR-0005](../adr/0005-control-daemon-execution-lifecycle.md)
+Only the `0047` track could run in parallel with `0046`. A completed goal is not reopened.
+See [ADR-0005](../adr/0005-control-daemon-execution-lifecycle.md)
 and the [analysis and probe evidence](../evidence/symmetry-protocol-analysis-2026-12-25.md).
 
 Completed order: `0046` ∥ (`0047a` → `0047b` → `0047c`), then `0048a` → `0048b` → `0048c`, then

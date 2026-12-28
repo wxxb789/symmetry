@@ -4,7 +4,7 @@ Status: completed in [#447](https://github.com/wxxb789/symmetry/pull/447); bridg
 [0043](0043-retire-cutover-bridge.md) ([#497](https://github.com/wxxb789/symmetry/pull/497)).
 Sizing: cohesive
 
-Shipped in [PR #447](https://github.com/wxxb789/symmetry/pull/447). This is a historical bridge contract, not authority to land or deploy #444. [M8](0043-retire-cutover-bridge.md) tracks retiring or replacing its pinned rehearsal.
+Shipped in [PR #447](https://github.com/wxxb789/symmetry/pull/447). This is a historical bridge contract, not authority to land or deploy #444. [M8](0043-retire-cutover-bridge.md) retired its pinned rehearsal in [#497](https://github.com/wxxb789/symmetry/pull/497).
 
 ## Context & Purpose
 
