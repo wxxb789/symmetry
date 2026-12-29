@@ -12,7 +12,7 @@ import tseslint from "typescript-eslint";
 const solidStrict = solid as unknown as Config;
 
 export default defineConfig(
-  { ignores: ["dist/", "dist-perf/", "storybook-static/", "coverage/", ".vitest/", "node_modules/"] },
+  { ignores: ["dist/", "dist-perf/", "storybook-static/", ".vitest/", "node_modules/"] },
   js.configs.recommended,
   {
     files: ["**/*.{ts,tsx}"],

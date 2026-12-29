@@ -45,7 +45,6 @@ defmodule SymmetryControl.MixProject do
       {:cloak_ecto, "~> 1.3"},
       {:jsv, "~> 0.28.3"},
       {:stream_data, "~> 1.1", only: :test},
-      {:credo, "~> 1.7", only: [:dev, :test], runtime: false},
       {:styler, "~> 1.12", only: [:dev, :test], runtime: false}
     ]
   end

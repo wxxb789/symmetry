@@ -43,8 +43,8 @@ metadata with [the transition tables](protocol.md#3-transition-tables), then app
 `unevaluatedProperties: false` on composed schemas, `additionalProperties: false`
 on flat objects, `prefixItems` + `items: false` on tuples, canonical `$id`/`$ref`
 names, and the reachable schema subset used by the manifest. `Ajv2020` +
-`ajv-formats` exists only in `contracts/` and `.harness/` as the Bun parity oracle;
-it never enters the browser SPA bundle.
+`ajv-formats` exists only in `contracts/` (declared as dev dependencies) as the Bun
+parity oracle; it never enters the browser SPA bundle.
 
 ## Change Rules
 
