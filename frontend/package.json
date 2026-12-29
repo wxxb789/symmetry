@@ -42,7 +42,6 @@
     "@types/node": "26.6.6",
     "@types/phoenix": "1.6.8",
     "@vitest/browser-playwright": "5.1.2",
-    "@vitest/coverage-v8": "5.1.2",
     "axe-core": "4.14.1",
     "eslint": "10.15.0",
     "eslint-plugin-solid": "0.20.1",
