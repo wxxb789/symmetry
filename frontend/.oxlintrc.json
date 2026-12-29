@@ -17,5 +17,5 @@
     // Worker#postMessage has no targetOrigin parameter.
     "unicorn/require-post-message-target-origin": "off"
   },
-  "ignorePatterns": ["dist/**", "dist-perf/**", "storybook-static/**", "coverage/**", ".vitest/**"]
+  "ignorePatterns": ["dist/**", "dist-perf/**", "storybook-static/**", ".vitest/**"]
 }

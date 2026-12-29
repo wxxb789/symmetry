@@ -80,8 +80,6 @@ compose.override.yml
 /frontend/dist/
 /control/priv/static/portal/
 
-/frontend/coverage/
-
 # Local Traefik ACME account state
 /docker/traefik/acme/*.json
 
