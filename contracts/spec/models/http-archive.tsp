@@ -59,21 +59,17 @@ model ArchiveMemoryNoteSummary {
 
 @jsonSchema
 model ArchiveQuarantineReceipt {
-  @maxItems(500)
-  affected_sessions: unknown[];
-  @maxItems(500)
-  flagged_credential_ids: unknown[];
+  affected_sessions: Uuid[];
+  flagged_credential_ids: Uuid[];
   @minValue(0)
   @maxValue(9007199254740991)
   quarantined_turns: int64;
-  @maxItems(500)
-  redacted_revisions: unknown[];
+  redacted_revisions: Uuid[];
   @minValue(0)
   @maxValue(9007199254740991)
   revoked_lease_count: int64;
   rotation_flagged: boolean;
-  @maxItems(500)
-  turn_ids: unknown[];
+  turn_ids: Uuid[];
 }
 
 @jsonSchema

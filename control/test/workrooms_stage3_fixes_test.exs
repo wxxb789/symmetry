@@ -6,6 +6,7 @@ defmodule SymmetryControl.Workrooms.Stage3FixesTest do
   import SymmetryControl.AuthFixtures
   import SymmetryControl.GraphFixtures
 
+  alias Phoenix.Socket.Broadcast
   alias SymmetryControl.Accounts
   alias SymmetryControl.Accounts.Credential
   alias SymmetryControl.Repo
@@ -722,7 +723,10 @@ defmodule SymmetryControl.Workrooms.Stage3FixesTest do
     claim(ctx.inst_b, ctx.wt_b, r_hold)
     turn_hold = start_turn(r_hold)
     Notify.subscribe(ctx.room_b)
-    before_version = Repo.one(from(w in "workrooms", where: w.id == type(^ctx.room_b, :binary_id), select: w.state_version))
+
+    before_version =
+      Repo.one(from(w in "workrooms", where: w.id == type(^ctx.room_b, :binary_id), select: w.state_version))
+
     {:ok, _} = Messages.post_message(ctx.room_b, user_credential(ctx.bob), %{body: "bump", client_msg_id: "hb-1"})
 
     {:ok, _held} =
@@ -732,13 +736,13 @@ defmodule SymmetryControl.Workrooms.Stage3FixesTest do
         body: "stale draft"
       })
 
-    assert_receive %Phoenix.Socket.Broadcast{
+    assert_receive %Broadcast{
                      event: "room:event",
                      payload: %{event: %{"kind" => "held_draft"}}
                    },
                    1_000
 
-    assert_receive %Phoenix.Socket.Broadcast{
+    assert_receive %Broadcast{
                      event: "room:state_updated",
                      payload: %{"state_version" => state_version, "active_turns" => []}
                    },
@@ -772,8 +776,8 @@ defmodule SymmetryControl.Workrooms.Stage3FixesTest do
              SnapshotRelay.report_diff_projection(ctx.task_a, cred, %{
                successor_diff
                | "claim_id" => run_diff_a.claim_id,
-               "run_id" => run_diff_a.run_id,
-               "head" => String.duplicate("a", 40)
+                 "run_id" => run_diff_a.run_id,
+                 "head" => String.duplicate("a", 40)
              })
 
     for field <- ["run_id", "local_worktree_id"] do

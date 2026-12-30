@@ -1,6 +1,8 @@
 // Package harness is the coding-agent CLI integration seam: bounded discovery
-// probes, honest capability projection, supervised stdio sessions, native
-// config bindings, and switch-target knowledge. Each supported CLI lives in
+// probes, honest capability projection, turn launch planning (trusted executable
+// resolution, read-only enforcement, seed binding, stream decoding), native
+// config bindings, and switch-target knowledge. It never starts a turn process:
+// internal/supervise owns every process tree. Each supported CLI lives in
 // internal/harness/adapters/<kind> and registers through internal/harness/registry.
 package harness
 

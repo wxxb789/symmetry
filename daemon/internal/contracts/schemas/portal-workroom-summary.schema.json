@@ -20,16 +20,31 @@
     "reference": {
       "type": "string",
       "minLength": 1,
-      "maxLength": 64
+      "maxLength": 275
     },
     "title": {
       "type": "string",
-      "maxLength": 240
+      "maxLength": 255
     },
     "harness": {
-      "type": "string",
-      "minLength": 1,
-      "maxLength": 8
+      "anyOf": [
+        {
+          "type": "string",
+          "const": "CX"
+        },
+        {
+          "type": "string",
+          "const": "CC"
+        },
+        {
+          "type": "string",
+          "const": "CP"
+        },
+        {
+          "type": "string",
+          "const": "OMP"
+        }
+      ]
     },
     "execution_mode": {
       "$ref": "execution-mode.schema.json"
@@ -40,9 +55,16 @@
       "maximum": 9007199254740991
     },
     "state": {
-      "type": "string",
-      "minLength": 1,
-      "maxLength": 32
+      "anyOf": [
+        {
+          "type": "string",
+          "const": "idle"
+        },
+        {
+          "type": "string",
+          "const": "attention"
+        }
+      ]
     },
     "updated_at": {
       "anyOf": [
@@ -58,12 +80,14 @@
   },
   "required": [
     "id",
+    "task_id",
     "reference",
     "title",
     "harness",
     "execution_mode",
     "room_seq",
-    "state"
+    "state",
+    "updated_at"
   ],
   "additionalProperties": false
 }

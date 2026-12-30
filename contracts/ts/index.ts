@@ -3,13 +3,11 @@ export type { WireFailureCode, WireScanResult } from "./wire-json.ts";
 export {
   DRAFT_2020_12,
   assertDraft2020,
-  fixtureDirectory,
   generatedSchemaDirectory,
-  loadRawCorpus,
-  loadSchemaCorpus,
+  loadCorpus,
   readSchemaSources,
 } from "./schemas.ts";
-export type { SchemaFixture } from "./schemas.ts";
+export type { CorpusEntry, CorpusFixture } from "./schemas.ts";
 export {
   ERROR_RETRY,
   PROTOCOL_VERSION,

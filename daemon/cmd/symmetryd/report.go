@@ -13,7 +13,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/wxxb789/symmetry/daemon/internal/contracts/gen"
 	"github.com/wxxb789/symmetry/daemon/internal/control"
 	"github.com/wxxb789/symmetry/daemon/internal/harness"
 	"github.com/wxxb789/symmetry/daemon/internal/harness/registry"
@@ -246,225 +245,9 @@ func registerWorktree(
 	return &worktree, nil
 }
 
-// releaseWriter sends only the exact journaled proof, never an unverified stop.
-func releaseWriter(ctx context.Context, runtime *daemonRuntime, worktreeID, runID, claimID string) (*state.WorktreeRelease, error) {
-	receipt, err := runtime.store.WorktreeReleaseFor(ctx, worktreeID, runID)
-	if err != nil {
-		return nil, err
-	}
-	if receipt == nil || claimID == "" || receipt.ClaimID != claimID {
-		return nil, fmt.Errorf("%w: worktree %s run %s claim %s", state.ErrWorktreeReleaseNotProven, worktreeID, runID, claimID)
-	}
-	purgeErr := purgeStoppedRunEnv(runtime, receipt)
-	if err := sendWorktreeRelease(ctx, runtime, receipt); err != nil {
-		return nil, errors.Join(purgeErr, err)
-	}
-	if purgeErr != nil {
-		return nil, purgeErr
-	}
-	return receipt, runtime.store.AcknowledgeWriterStop(ctx, *receipt)
-}
-
-func purgeStoppedRunEnv(runtime *daemonRuntime, receipt *state.WorktreeRelease) error {
-	if err := purgeStaleLaunchRunEnv(runtime.enrollment.Scope(), receipt.OwnerRunID, receipt.LaunchID); err != nil {
-		return fmt.Errorf("purge stopped run-env for run %s: %w", receipt.OwnerRunID, err)
-	}
-	return nil
-}
-
-func worktreeStopProof(receipt *state.WorktreeRelease) gen.StopProof {
-	return gen.StopProof{RunId: receipt.OwnerRunID, ClaimId: receipt.ClaimID, OsMechanism: receipt.OSMechanism, WaitStopped: true}
-}
-
-func sendWorktreeRelease(ctx context.Context, runtime *daemonRuntime, receipt *state.WorktreeRelease) error {
-	if !receipt.AcknowledgedAt.IsZero() {
-		return nil
-	}
-	if receipt.ClaimID == "" || receipt.OSMechanism == "" || receipt.Pid <= 0 {
-		return state.ErrWorktreeReleaseNotProven
-	}
-	if lock, found, err := runtime.store.WorktreeLockFor(ctx, receipt.WorktreeID); err != nil {
-		return err
-	} else if found && lock.OwnerRunID == receipt.OwnerRunID && lock.ClaimID != receipt.ClaimID {
-		return state.ErrWorktreeLockOwner
-	}
-	body, err := json.Marshal(gen.WorktreeRelease{
-		SchemaVersion: "symmetry.v2.worktree_release", LocalWorktreeId: receipt.WorktreeID, StopProof: worktreeStopProof(receipt),
-	})
-	if err != nil {
-		return err
-	}
-	if _, err := runtime.client.ReleaseWorktree(ctx, runtime.token, runtime.instanceID(), receipt.WorktreeID, body); err != nil {
-		return fmt.Errorf("worktree release for run %s (journaled): %w", receipt.OwnerRunID, classifyStopRejection(err))
-	}
-	return nil
-}
-
-func classifyStopRejection(err error) error {
-	var rejection *control.APIError
-	if !errors.As(err, &rejection) || rejection.BodyReadErr != nil || rejection.AmbiguousResponse || rejection.Refreshable() ||
-		rejection.Status < 400 || rejection.Status >= 500 {
-		return err
-	}
-	disposition, known := gen.ErrorRetry[gen.ErrorCode(rejection.Code)]
-	if requiredStatus := occupancyErrorStatus(gen.ErrorCode(rejection.Code)); !known || (requiredStatus != 0 && rejection.Status != requiredStatus) {
-		return fmt.Errorf("unclassified stop response (retain ownership): %w", err)
-	}
-	if rejection.Code == string(gen.ErrorSwitchInProgress) {
-		return fmt.Errorf("stop must be settled by the active switch: %w", err)
-	}
-	return fmt.Errorf("stop refused (retry=%s; retain ownership): %w", disposition, err)
-}
-
-// worktreeReleasePerReceiptTimeout bounds each individual remote release
-// request during replay so a single stalled receipt can never consume the
-// entire batch/heartbeat budget and starve later receipts.
-var worktreeReleasePerReceiptTimeout = 2 * time.Second
-
 // heartbeatReleaseReplayBudget bounds total remote worktree-release replay
 // work per heartbeat tick.
 var heartbeatReleaseReplayBudget = 5 * time.Second
-
-// replayWorktreeReleases drains every proven stop Control has not acknowledged.
-//
-// Pass 1 runs strictly locally under ctx (independent of any remote batch
-// timeout) across ALL pending receipts: any receipt that still matches (or has
-// no conflicting) local lock incarnation has its launch-scoped run-env
-// directory purged up front BEFORE any blocking network release request is
-// issued, so a slow/stalled/failing release on receipt A can never block local
-// cleanup for receipt B.
-//
-// Pass 2 delivers remote worktree release requests to Control with an
-// independent per-receipt timeout (and optional outer remoteBudget) and rotates
-// failed receipts via MarkWorktreeReleaseAttempted so a repeatedly stalled head
-// receipt never starves later receipts within the same tick or across ticks.
-func replayWorktreeReleases(ctx context.Context, runtime *daemonRuntime, stdout io.Writer) (int, error) {
-	return replayWorktreeReleasesWithBudget(ctx, runtime, stdout, 0)
-}
-
-func replayWorktreeReleasesWithBudget(ctx context.Context, runtime *daemonRuntime, stdout io.Writer, remoteBudget time.Duration) (int, error) {
-	var failures []error
-	if pendingEvidence, evErr := runtime.store.PendingEvidenceWorktreeReleases(ctx); evErr != nil {
-		failures = append(failures, evErr)
-	} else {
-		evidenceCtx := ctx
-		if remoteBudget > 0 {
-			var cancel context.CancelFunc
-			evidenceCtx, cancel = context.WithTimeout(ctx, remoteBudget)
-			defer cancel()
-		}
-		for i := range pendingEvidence {
-			if evidenceCtx.Err() != nil {
-				break
-			}
-			itemCtx, cancel := context.WithTimeout(evidenceCtx, worktreeReleasePerReceiptTimeout)
-			_, rErr := reconcilePendingWorktreeEvidence(itemCtx, runtime, &pendingEvidence[i])
-			cancel()
-			if rErr != nil {
-				failures = append(failures, rErr)
-			}
-		}
-	}
-
-	pending, err := runtime.store.PendingWorktreeReleases(ctx)
-	if err != nil {
-		return 0, errors.Join(append(failures, err)...)
-	}
-
-	type eligibleReceipt struct {
-		receipt  state.WorktreeRelease
-		purgeErr error
-	}
-	eligible := make([]eligibleReceipt, 0, len(pending))
-
-	// Pass 1: verify lock incarnation and purge ALL eligible stopped run-env
-	// directories locally before making any network calls.
-	for _, receipt := range pending {
-		if lock, found, err := runtime.store.WorktreeLockFor(ctx, receipt.WorktreeID); err != nil {
-			failures = append(failures, err)
-			continue
-		} else if found && lock.OwnerRunID == receipt.OwnerRunID && receipt.ClaimID != lock.ClaimID {
-			continue
-		}
-		purgeErr := purgeStoppedRunEnv(runtime, &receipt)
-		if purgeErr != nil {
-			failures = append(failures, purgeErr)
-		}
-		eligible = append(eligible, eligibleReceipt{receipt: receipt, purgeErr: purgeErr})
-	}
-
-	// Pass 2: deliver remote release notifications to Control.
-	var batchDeadline time.Time
-	if remoteBudget > 0 {
-		batchDeadline = time.Now().Add(remoteBudget)
-	}
-	perReceiptCap := worktreeReleasePerReceiptTimeout
-	released := 0
-	attempted := 0
-	for _, item := range eligible {
-		if ctx.Err() != nil {
-			failures = append(failures, ctx.Err())
-			break
-		}
-		current := item.receipt
-		reqTimeout := perReceiptCap
-		if !batchDeadline.IsZero() {
-			remaining := time.Until(batchDeadline)
-			if remaining <= 0 {
-				failures = append(failures, context.DeadlineExceeded)
-				break
-			}
-			// Never clip a subsequent receipt to less than a full per-receipt
-			// timeout: stop before attempting it so its last_attempt_at stays
-			// older than failed receipts in this batch and it runs FIRST with a
-			// full per-receipt timeout on the next heartbeat.
-			if attempted > 0 && perReceiptCap > 0 && remaining < perReceiptCap {
-				failures = append(failures, context.DeadlineExceeded)
-				break
-			}
-			if reqTimeout <= 0 || remaining < reqTimeout {
-				reqTimeout = remaining
-			}
-		}
-		attempted++
-		reqCtx := ctx
-		var cancelReq context.CancelFunc
-		if reqTimeout > 0 {
-			reqCtx, cancelReq = context.WithTimeout(ctx, reqTimeout)
-		}
-		sendErr := sendWorktreeRelease(reqCtx, runtime, &current)
-		if cancelReq != nil {
-			cancelReq()
-		}
-		if sendErr != nil {
-			_ = runtime.store.MarkWorktreeReleaseAttempted(ctx, current.WorktreeID, current.OwnerRunID, current.LaunchID, current.ReceiptID, utcNow())
-			failures = append(failures, sendErr)
-			continue
-		}
-		if item.purgeErr != nil {
-			_ = runtime.store.MarkWorktreeReleaseAttempted(ctx, current.WorktreeID, current.OwnerRunID, current.LaunchID, current.ReceiptID, utcNow())
-			continue
-		}
-		if err := runtime.store.AcknowledgeWriterStop(ctx, current); err != nil {
-			failures = append(failures, err)
-			continue
-		}
-		released++
-		if stdout != nil {
-			if _, err := fmt.Fprintf(stdout, "released %s run %s\n", current.WorktreeID, current.OwnerRunID); err != nil {
-				return released, err
-			}
-		}
-	}
-	recoveryCtx := ctx
-	if !batchDeadline.IsZero() {
-		var cancel context.CancelFunc
-		recoveryCtx, cancel = context.WithDeadline(ctx, batchDeadline)
-		defer cancel()
-	}
-	settled, recoveryErr := recoverWriterAdmissions(recoveryCtx, runtime)
-	return released + settled, errors.Join(append(failures, recoveryErr)...)
-}
 
 func runHeartbeat(ctx context.Context, args []string, stdout io.Writer) error {
 	flags := flag.NewFlagSet("heartbeat", flag.ContinueOnError)
@@ -573,7 +356,7 @@ func startAutomationWorker(ctx context.Context, runtime *daemonRuntime) (func(),
 // stalled release endpoint can neither block local cleanup nor hold up the
 // heartbeat for a full client timeout cycle.
 func heartbeatOnce(ctx context.Context, runtime *daemonRuntime) (*control.HeartbeatAck, []string, error) {
-	if _, err := replayWorktreeReleasesWithBudget(ctx, runtime, nil, heartbeatReleaseReplayBudget); err != nil && ctx.Err() == nil {
+	if _, err := runtime.execution().ReplayReleases(ctx, nil, heartbeatReleaseReplayBudget); err != nil && ctx.Err() == nil {
 		slog.Warn("worktree recovery remains pending", "error", err)
 	}
 	body, worktreeIDs, err := buildHeartbeat(ctx, runtime)
@@ -589,7 +372,7 @@ func heartbeatOnce(ctx context.Context, runtime *daemonRuntime) (*control.Heartb
 		return nil, nil, err
 	}
 	if len(ack.Reconcile) > 0 {
-		if _, err := replayWorktreeReleasesWithBudget(ctx, runtime, nil, heartbeatReleaseReplayBudget); err != nil && ctx.Err() == nil {
+		if _, err := runtime.execution().ReplayReleases(ctx, nil, heartbeatReleaseReplayBudget); err != nil && ctx.Err() == nil {
 			slog.Warn("worktree reconcile replay remains pending", "error", err)
 		}
 	}

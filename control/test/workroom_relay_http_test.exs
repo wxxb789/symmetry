@@ -5,6 +5,7 @@ defmodule SymmetryControlWeb.WorkroomRelayHttpTest do
   import SymmetryControl.AuthFixtures
   import SymmetryControl.GraphFixtures
 
+  alias Phoenix.Socket.Broadcast
   alias SymmetryControl.Repo
   alias SymmetryControl.Runs
   alias SymmetryControl.Workrooms.Admission
@@ -433,7 +434,7 @@ defmodule SymmetryControlWeb.WorkroomRelayHttpTest do
 
     broadcasts =
       for _ <- 1..2 do
-        assert_receive %Phoenix.Socket.Broadcast{event: "room:state_updated", payload: payload}, 1_000
+        assert_receive %Broadcast{event: "room:state_updated", payload: payload}, 1_000
         payload
       end
 
@@ -585,7 +586,7 @@ defmodule SymmetryControlWeb.WorkroomRelayHttpTest do
 
   defp receive_state_updates(count) do
     for _ <- 1..count do
-      assert_receive %Phoenix.Socket.Broadcast{event: "room:state_updated", payload: payload}, 1_000
+      assert_receive %Broadcast{event: "room:state_updated", payload: payload}, 1_000
       payload
     end
   end

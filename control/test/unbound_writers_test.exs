@@ -202,7 +202,9 @@ defmodule SymmetryControl.UnboundWritersTest do
         cause_event_seq: 2
       )
 
-    assert {:ok, admitted} = Admission.admit_next(room, instance_credential(ctx.instance), %{claim_id: Ecto.UUID.generate()})
+    assert {:ok, admitted} =
+             Admission.admit_next(room, instance_credential(ctx.instance), %{claim_id: Ecto.UUID.generate()})
+
     assert admitted["access_mode"] == "readonly"
     assert admitted["execution_request_id"] == readonly_request
 

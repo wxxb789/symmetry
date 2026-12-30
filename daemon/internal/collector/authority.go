@@ -115,14 +115,15 @@ func (a Authorization) binding() Binding {
 // SourceAuthority decides which native sources this daemon may upload. No
 // binding, no upload: filesystem adjacency and path spellings are not proof.
 type SourceAuthority interface {
+	// Authorize admits a discovered source and returns its provenance.
 	Authorize(ctx context.Context, ref SourceRef) (Authorization, bool, error)
-}
-
-// OutboxAuthority is optionally implemented by authorities that can verify
-// whether a previously staged binding is still durably enrolled even after
-// the source's local CWD directory has been removed.
-type OutboxAuthority interface {
-	AuthorizeOutbox(ctx context.Context, ref OutboxAuthRef) (bool, error)
+	// VerifyOutbox re-verifies a staged binding from its scrub-safe descriptor
+	// alone, even after the source's CWD has been removed.
+	VerifyOutbox(ctx context.Context, ref OutboxAuthRef) (OutboxAuthVerdict, error)
+	// VerifyUnpinnedRediscovery re-verifies a staged binding against a
+	// rediscovered source without collapsing transient probe failures or
+	// missing subdirectories into confirmed revocation.
+	VerifyUnpinnedRediscovery(ctx context.Context, ref SourceRef, stage OutboxAuthRef) (OutboxAuthVerdict, error)
 }
 
 // OutboxAuthVerdict distinguishes confirmed authorization, confirmed
@@ -146,27 +147,6 @@ const (
 	// trusted rediscovery re-establishes or disproves the binding.
 	OutboxAuthProofMissing
 )
-
-// OutboxVerdictAuthority is optionally implemented by authorities that can
-// distinguish missing live proof from confirmed revocation.
-type OutboxVerdictAuthority interface {
-	VerifyOutbox(ctx context.Context, ref OutboxAuthRef) (OutboxAuthVerdict, error)
-}
-
-// OutboxRediscoveryAuthority is optionally implemented by authorities that can
-// re-verify a pending outbox stage using a rediscovered SourceRef without
-// collapsing transient probe failures or missing subdirectories into confirmed
-// revocation.
-type OutboxRediscoveryAuthority interface {
-	VerifyUnpinnedRediscovery(ctx context.Context, ref SourceRef, stage OutboxAuthRef) (OutboxAuthVerdict, error)
-}
-
-// AuthorityFunc adapts a function hook, primarily for tests and embedding.
-type AuthorityFunc func(ctx context.Context, ref SourceRef) (Authorization, bool, error)
-
-func (f AuthorityFunc) Authorize(ctx context.Context, ref SourceRef) (Authorization, bool, error) {
-	return f(ctx, ref)
-}
 
 // EnrolledAuthority authorizes sources by their canonical initial cwd, Git
 // worktree identity, and origin remote matched against enrolled repositories,
@@ -382,14 +362,6 @@ func (a *EnrolledAuthority) authorizeFromProbe(
 		}, true, false, nil
 	}
 	return Authorization{}, false, false, nil
-}
-
-func (a *EnrolledAuthority) AuthorizeOutbox(ctx context.Context, ref OutboxAuthRef) (bool, error) {
-	verdict, err := a.VerifyOutbox(ctx, ref)
-	if err != nil {
-		return false, err
-	}
-	return verdict == OutboxAuthAllowed, nil
 }
 
 func (a *EnrolledAuthority) VerifyOutbox(ctx context.Context, ref OutboxAuthRef) (OutboxAuthVerdict, error) {
@@ -631,19 +603,6 @@ func adHocAuthFingerprint(repo Repository, id PhysicalIdentity) string {
 		id.CommonDirID,
 	}, "\x00")
 	return hashHex([]byte(parts))
-}
-
-func (m ManagedWorktree) matchesWorktree(probe gitWorktreeProbe) bool {
-	if !sameDirectory(m.Path, probe.toplevel) ||
-		!sameDirectory(m.gitDir, probe.gitDir) ||
-		!sameDirectory(m.gitCommonDir, probe.gitCommonDir) {
-		return false
-	}
-	// Fail closed when either side lacks a complete physical identity.
-	if !m.Identity.Equal(probe.physicalIdentity()) {
-		return false
-	}
-	return true
 }
 
 func (a *EnrolledAuthority) repository(slug string) (Repository, bool) {
@@ -888,11 +847,6 @@ const (
 	cwdExclusionUnavailable
 )
 
-func excludedAdHocCWD(resolvedCWD string) bool {
-	state, _ := checkAdHocCWDExclusion(resolvedCWD)
-	return state == cwdExclusionExcluded
-}
-
 // checkAdHocCWDExclusion classifies a resolved canonical CWD into one of three
 // states for local_adhoc admission and cold rediscovery:
 //   - cwdExclusionExcluded: positively excluded (filesystem root, $HOME, or
@@ -977,9 +931,4 @@ func checkMultiRepoParent(dir string) (cwdExclusionState, error) {
 	return cwdExclusionClear, nil
 }
 
-var (
-	_ SourceAuthority            = (*EnrolledAuthority)(nil)
-	_ OutboxAuthority            = (*EnrolledAuthority)(nil)
-	_ OutboxVerdictAuthority     = (*EnrolledAuthority)(nil)
-	_ OutboxRediscoveryAuthority = (*EnrolledAuthority)(nil)
-)
+var _ SourceAuthority = (*EnrolledAuthority)(nil)

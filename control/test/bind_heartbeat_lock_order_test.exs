@@ -136,7 +136,10 @@ defmodule SymmetryControl.BindHeartbeatLockOrderTest do
   defp cleanup_committed_rows(user_id, project_id, instance_id, worktree_id, task_id) do
     dump = &Ecto.UUID.dump!/1
 
-    Repo.query!("DELETE FROM room_events WHERE workroom_id IN (SELECT id FROM workrooms WHERE project_id = $1)", [dump.(project_id)])
+    Repo.query!("DELETE FROM room_events WHERE workroom_id IN (SELECT id FROM workrooms WHERE project_id = $1)", [
+      dump.(project_id)
+    ])
+
     Repo.query!("DELETE FROM workrooms WHERE project_id = $1", [dump.(project_id)])
     Repo.query!("DELETE FROM tasks WHERE id = $1", [dump.(task_id)])
     Repo.query!("DELETE FROM worktrees WHERE id = $1", [dump.(worktree_id)])
@@ -163,7 +166,9 @@ defmodule SymmetryControl.BindHeartbeatLockOrderTest do
         :ok
 
       System.monotonic_time(:millisecond) >= deadline ->
-        flunk("worker pg pid #{worker_pid} did not block on #{inspect(expected_blockers)}: #{inspect({wait_type, blockers})}")
+        flunk(
+          "worker pg pid #{worker_pid} did not block on #{inspect(expected_blockers)}: #{inspect({wait_type, blockers})}"
+        )
 
       true ->
         Process.sleep(10)

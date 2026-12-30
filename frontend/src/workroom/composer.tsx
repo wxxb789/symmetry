@@ -34,8 +34,10 @@ export function Composer(props: {
   readonly streamingActive?: boolean;
   /** True only when the Workroom channel is live/synchronized so a zero turn count means confirmed idle (P2-03). */
   readonly confirmedLive?: boolean;
-  /** Sends `body`, or retries `clientMsgId`; returns the command's `client_msg_id`. */
-  readonly onSend: (body: string, clientMsgId?: string) => string;
+  /** Sends `body` as a new message; returns its `client_msg_id`. */
+  readonly onSend: (body: string) => string;
+  /** Resends an unacknowledged message under its `client_msg_id`. */
+  readonly onRetry: (clientMsgId: string) => void;
   /** Re-registers a message posted by an earlier mount whose receipt never arrived. */
   readonly restore: (clientMsgId: string, body: string) => void;
   readonly command: (clientMsgId: string) => CommandEntry | undefined;
@@ -148,7 +150,7 @@ export function Composer(props: {
     const cmd = activeCommand();
     if (current !== null) {
       if (cmd?.status === "unknown") {
-        props.onSend(current.body, current.clientMsgId);
+        props.onRetry(current.clientMsgId);
       }
       return;
     }

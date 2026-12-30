@@ -66,7 +66,11 @@ defmodule SymmetryControl.DerivedPauseDrainUpgrade0049cTest do
     # Evidence in run_stops resolves the writer without retirement.
     ev_run = writer_run(inst, alice, evidenced, %{state: "failed", expired: true})
     ev_proof = proof(ev_run)
-    insert_run_stop(inst, evidenced.worktree_id, ev_run, ev_proof, %{"claim_id" => ev_run.claim_id, "release_lock_version" => 3})
+
+    insert_run_stop(inst, evidenced.worktree_id, ev_run, ev_proof, %{
+      "claim_id" => ev_run.claim_id,
+      "release_lock_version" => 3
+    })
 
     # Evidence in run_stops_legacy resolves the writer without retirement.
     legacy_run = writer_run(inst, alice, legacy, %{state: "failed", expired: true})
@@ -106,6 +110,7 @@ defmodule SymmetryControl.DerivedPauseDrainUpgrade0049cTest do
     # Exact historical evidence replay must never clear a successor claim.
     replay_pred = writer_run(inst, alice, replay, %{state: "failed", expired: true})
     replay_proof = proof(replay_pred)
+
     insert_run_stop(inst, replay.worktree_id, replay_pred, replay_proof, %{
       "claim_id" => replay_pred.claim_id,
       "release_lock_version" => 7
@@ -154,7 +159,14 @@ defmodule SymmetryControl.DerivedPauseDrainUpgrade0049cTest do
     assert Predicates.pause_satisfied?(retired.task_id)
     refute Predicates.occupied?(inst.id, retired.worktree_id)
     assert Repo.exists?(from(r in "run_legacy_retirements", where: r.run_id == type(^retired_run.run_id, :binary_id)))
-    assert Repo.exists?(from(r in "run_legacy_retirements", where: r.run_id == type(^retired_run.run_id, :binary_id) and r.task_id == type(^retired.task_id, :binary_id)))
+
+    assert Repo.exists?(
+             from(r in "run_legacy_retirements",
+               where:
+                 r.run_id == type(^retired_run.run_id, :binary_id) and r.task_id == type(^retired.task_id, :binary_id)
+             )
+           )
+
     refute Repo.exists?(from(s in "run_stops", where: s.run_id == type(^retired_run.run_id, :binary_id)))
     refute RunStops.stopped?(retired_run.run_id)
     refute RunStops.no_launch_stopped?(retired_run.run_id)
@@ -417,19 +429,24 @@ defmodule SymmetryControl.DerivedPauseDrainUpgrade0049cTest do
   end
 
   defp claim_owner(instance, worktree_id) do
-    Repo.one!(
-      from(c in "worktree_claims",
-        where:
-          c.instance_id == type(^instance.id, :binary_id) and
-            c.worktree_id == type(^worktree_id, :binary_id),
-        select: c.owner_run_id
-      )
+    from(c in "worktree_claims",
+      where:
+        c.instance_id == type(^instance.id, :binary_id) and
+          c.worktree_id == type(^worktree_id, :binary_id),
+      select: c.owner_run_id
     )
+    |> Repo.one!()
     |> UUID.string()
   end
 
   defp run_stops_rows, do: sql("SELECT run_id::text, launch_id, proof_sha256 FROM run_stops ORDER BY run_id, launch_id")
-  defp legacy_stop_rows, do: sql("SELECT run_id::text, launch_id, receipt_id, source FROM run_stops_legacy ORDER BY run_id, launch_id, receipt_id, source")
+
+  defp legacy_stop_rows,
+    do:
+      sql(
+        "SELECT run_id::text, launch_id, receipt_id, source FROM run_stops_legacy ORDER BY run_id, launch_id, receipt_id, source"
+      )
+
   defp admin_stop_rows, do: sql("SELECT run_id::text, revoke_epoch FROM run_admin_stops ORDER BY run_id")
   defp no_launch_stop_rows, do: sql("SELECT run_id::text, claim_id::text FROM run_no_launch_stops ORDER BY run_id")
 

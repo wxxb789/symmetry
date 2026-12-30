@@ -1,7 +1,8 @@
-// Package supervise owns the one supervised-run lifecycle every daemon launch
-// path uses: child environment policy, process-tree containment, stdout/stderr
-// draining, stop proof, and durable stop receipts. Callers build a Plan; they
-// never call proc.StartTree or prove a tree gone themselves.
+// Package supervise owns the one supervised process-tree lifecycle every daemon
+// launch path uses (internal/execution wraps it in the Run's Control
+// lifecycle): child environment policy, process-tree containment, stdout/stderr
+// draining and stop proof. Callers build a Plan; they never call proc.StartTree
+// or prove a tree gone themselves.
 package supervise
 
 import (
@@ -95,6 +96,12 @@ func (buffer *limitedBuffer) Write(p []byte) (int, error) {
 	return buffer.Buffer.Write(p)
 }
 
+// Detached returns a context that outlives ctx's cancellation for at most
+// DefaultStopGrace: the bound on cleanup that must finish after a stop.
+func Detached(ctx context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.WithoutCancel(ctx), DefaultStopGrace)
+}
+
 // Command is the exact child process a plan supervises.
 type Command struct {
 	Path string
@@ -112,17 +119,11 @@ type Command struct {
 	StopGrace time.Duration
 }
 
-// Receipt persists one OS stop proof before writer ownership may transfer.
-type Receipt interface {
-	RecordStop(ctx context.Context, proof proc.StopProof) error
-}
-
 // Plan is one supervised run. OnStarted runs after the child exists and before
 // the supervisor waits, so callers can register control consumers, deliver
 // seeds, or commit dispatch state.
 type Plan struct {
 	Command
-	Receipt Receipt
 	// OnStarted runs after the child exists and before the supervisor waits.
 	OnStarted func(ctx context.Context, handle *Handle) error
 	// CloseStdin, when set, runs once after the supervisor stops waiting and
@@ -291,8 +292,8 @@ func Run(ctx context.Context, plan Plan) (Outcome, error) {
 	if proofErr == nil {
 		waitSettleErr = settleWait(ctx, waitCh, grace)
 	}
-	// Settle drains before invoking Receipt.RecordStop so every streamed line
-	// and scrubbed chunk has been consumed before the receipt releases locks.
+	// Settle drains before returning so every streamed line and scrubbed
+	// chunk has been consumed before the caller releases locks on the proof.
 	drainErr := settleDrains(drains, grace)
 	if stdoutCapture != nil {
 		outcome.Stdout = stdoutCapture.Bytes()
@@ -306,16 +307,7 @@ func Run(ctx context.Context, plan Plan) (Outcome, error) {
 	if stderrCapture != nil && stderrCapture.Overflow() {
 		drainErr = errors.Join(drainErr, errors.New("stderr capture exceeded its limit"))
 	}
-	receiptErr := error(nil)
-	if proofErr == nil && plan.Receipt != nil {
-		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), grace)
-		receiptErr = plan.Receipt.RecordStop(cleanupCtx, proof)
-		cancel()
-		if receiptErr != nil {
-			receiptErr = fmt.Errorf("record stop receipt: %w", receiptErr)
-		}
-	}
-	return outcome, errors.Join(startedErr, proofErr, receiptErr, drainErr, waitSettleErr)
+	return outcome, errors.Join(startedErr, proofErr, drainErr, waitSettleErr)
 }
 
 // waitOrCancel waits for the root process, or abandons the wait when ctx ends.

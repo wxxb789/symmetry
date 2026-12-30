@@ -140,7 +140,7 @@ async function journeyWorkroomTurn(stack: E2eStack, alice: BrowserSession, regis
   check(!dom.includes(SYNTHETIC_SECRET), "the synthetic credential reached the browser DOM");
 
   // Preview and Diff can arrive before the durable Hold and End are acknowledged.
-  const admitted = await admit.wait();
+  const admitted = await admit;
   check(admitted.code === 0, `symmetryd workroom admit exited ${String(admitted.code)}: ${admitted.stderr.trim()}`);
   let settlement: Record<string, unknown>;
   try {

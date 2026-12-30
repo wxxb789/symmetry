@@ -29,21 +29,52 @@
           "type": "null"
         }
       ],
-      "maxLength": 64
+      "maxLength": 255
     },
     "reference": {
       "type": "string",
       "minLength": 1,
-      "maxLength": 64
+      "maxLength": 275
     },
     "title": {
       "type": "string",
-      "maxLength": 240
+      "maxLength": 255
     },
     "state": {
-      "type": "string",
-      "minLength": 1,
-      "maxLength": 32
+      "anyOf": [
+        {
+          "type": "string",
+          "const": "open"
+        },
+        {
+          "type": "string",
+          "const": "in_progress"
+        },
+        {
+          "type": "string",
+          "const": "in_review"
+        },
+        {
+          "type": "string",
+          "const": "blocked"
+        },
+        {
+          "type": "string",
+          "const": "done"
+        },
+        {
+          "type": "string",
+          "const": "archived"
+        },
+        {
+          "type": "string",
+          "const": "pending"
+        },
+        {
+          "type": "string",
+          "const": "waiting_for_human_runner"
+        }
+      ]
     },
     "execution_mode": {
       "$ref": "execution-mode.schema.json"
@@ -72,8 +103,7 @@
         {
           "type": "null"
         }
-      ],
-      "maxLength": 120
+      ]
     },
     "driver_revision": {
       "type": "integer",
@@ -135,7 +165,7 @@
     "default_agent_profile": {
       "type": "string",
       "minLength": 1,
-      "maxLength": 32
+      "maxLength": 255
     },
     "relay_transfers": {
       "type": "array",
@@ -172,35 +202,164 @@
     "active_runs": {
       "type": "array",
       "items": {
-        "$ref": "portal-active-run.schema.json"
+        "$ref": "#/$defs/RoomActiveRunProjection"
       },
       "maxItems": 32
     },
     "pending_approvals": {
       "type": "array",
       "items": {
-        "$ref": "portal-pending-approval.schema.json"
+        "$ref": "#/$defs/RoomPendingApprovalProjection"
       },
       "maxItems": 32
     }
   },
   "required": [
     "workroom_id",
+    "task_id",
     "project_id",
+    "project_slug",
     "reference",
     "title",
     "state",
     "execution_mode",
     "mode_generation",
+    "driver_user_id",
+    "driver_name",
     "driver_revision",
     "state_version",
     "allowed_actions",
+    "host_instance_id",
+    "host_hostname",
+    "worktree_id",
+    "worktree_path",
     "default_agent_profile",
     "relay_transfers",
     "teammates",
     "owned_instances",
+    "gdd_stage_subject_oid",
     "active_runs",
     "pending_approvals"
   ],
+  "$defs": {
+    "RoomActiveRunProjection": {
+      "type": "object",
+      "properties": {
+        "run_id": {
+          "$ref": "uuid.schema.json"
+        },
+        "access_mode": {
+          "anyOf": [
+            {
+              "type": "string",
+              "const": "writer"
+            },
+            {
+              "type": "string",
+              "const": "readonly"
+            }
+          ]
+        },
+        "agent_profile": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "maxLength": 128
+        },
+        "active_turn_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "maxLength": 256
+        },
+        "state": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        }
+      },
+      "required": [
+        "run_id",
+        "access_mode",
+        "state"
+      ],
+      "additionalProperties": false
+    },
+    "RoomPendingApprovalProjection": {
+      "type": "object",
+      "properties": {
+        "approval_id": {
+          "$ref": "uuid.schema.json"
+        },
+        "run_id": {
+          "$ref": "uuid.schema.json"
+        },
+        "turn_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "status": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "payload": {
+          "$ref": "#/$defs/ApprovalPayload"
+        },
+        "requested_at": {
+          "anyOf": [
+            {
+              "$ref": "timestamp.schema.json"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "unevaluatedProperties": false
+        }
+      },
+      "required": [
+        "approval_id",
+        "run_id",
+        "turn_id",
+        "status",
+        "payload"
+      ],
+      "additionalProperties": false
+    },
+    "ApprovalPayload": {
+      "type": "object",
+      "properties": {
+        "tool_name": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "tool": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "command": {
+          "type": "string",
+          "maxLength": 512
+        },
+        "summary": {
+          "type": "string",
+          "maxLength": 512
+        }
+      },
+      "additionalProperties": false
+    }
+  },
   "additionalProperties": false
 }

@@ -1,4 +1,4 @@
-import type { LatestSwitchProjection, RoomEvent } from "./wire-schemas.ts";
+import type { LatestSwitchProjection, RoomEvent } from "./contract.ts";
 
 export type StageEvidence = "yes" | "no" | "pending";
 export type SwitchReceiptPayload = Extract<RoomEvent, { kind: "switch_receipt" }>["payload"];

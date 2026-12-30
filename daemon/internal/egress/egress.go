@@ -4,7 +4,6 @@
 package egress
 
 import (
-	"context"
 	"errors"
 	"fmt"
 
@@ -14,11 +13,6 @@ import (
 // ErrUnavailable reports a missing boundary, scrubber, or stream. Callers must
 // withhold the payload instead of emitting it unscrubbed.
 var ErrUnavailable = errors.New("egress: scrubbing boundary is unavailable")
-
-// Outbox is the durable effect sink the boundary writes through.
-type Outbox interface {
-	EnqueueOutbox(ctx context.Context, id, kind string, payload []byte) error
-}
 
 // Boundary scrubs structured payloads and streaming prose before emission.
 type Boundary struct {
@@ -84,28 +78,6 @@ func (b *Boundary) Text(raw []byte) ([]byte, scrubber.ScrubStats, error) {
 	tail, tailStats := stream.FlushIncomplete()
 	stats.Add(tailStats)
 	return append(emitted, tail...), stats, nil
-}
-
-// EnqueueOutbox scrubs a structured payload before it becomes durable. A
-// payload that is not a complete JSON value is withheld, never persisted raw.
-func (b *Boundary) EnqueueOutbox(ctx context.Context, outbox Outbox, id, kind string, payload []byte) error {
-	if outbox == nil {
-		return errors.New("egress: outbox is required")
-	}
-	if b == nil || b.scrubber == nil {
-		return fmt.Errorf("egress: withhold outbox %s: %w", id, ErrUnavailable)
-	}
-	scrubbed, _, err := b.Envelope(payload)
-	if err != nil {
-		scrubbed, _, err = b.StructuredPayload(payload)
-		if err != nil {
-			return fmt.Errorf("egress: withhold outbox %s: %w", id, err)
-		}
-	}
-	if err := outbox.EnqueueOutbox(ctx, id, kind, scrubbed); err != nil {
-		return fmt.Errorf("enqueue scrubber-outbox %s: %w", id, err)
-	}
-	return nil
 }
 
 // Stream scrubs one live prose stream (WS deltas). It withholds any unresolved

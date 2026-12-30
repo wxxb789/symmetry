@@ -71,6 +71,7 @@ defmodule SymmetryControl.StoreTestSupport do
     Enum.each(@delete_order, fn table ->
       Repo.query!("DELETE FROM #{table}")
     end)
+
     :ok
   end
 end

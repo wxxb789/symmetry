@@ -79,13 +79,13 @@ type ArchiveMutationRequest struct {
 }
 
 type ArchiveQuarantineReceipt struct {
-	AffectedSessions     []any `json:"affected_sessions"`
-	FlaggedCredentialIds []any `json:"flagged_credential_ids"`
-	QuarantinedTurns     int64 `json:"quarantined_turns"`
-	RedactedRevisions    []any `json:"redacted_revisions"`
-	RevokedLeaseCount    int64 `json:"revoked_lease_count"`
-	RotationFlagged      bool  `json:"rotation_flagged"`
-	TurnIds              []any `json:"turn_ids"`
+	AffectedSessions     []string `json:"affected_sessions"`
+	FlaggedCredentialIds []string `json:"flagged_credential_ids"`
+	QuarantinedTurns     int64    `json:"quarantined_turns"`
+	RedactedRevisions    []string `json:"redacted_revisions"`
+	RevokedLeaseCount    int64    `json:"revoked_lease_count"`
+	RotationFlagged      bool     `json:"rotation_flagged"`
+	TurnIds              []string `json:"turn_ids"`
 }
 
 type ArchiveSearchReceipt struct {
@@ -608,14 +608,6 @@ type PinMemoryNoteRequest struct {
 	ExpectedLockVersion *int64 `json:"expected_lock_version,omitempty"`
 }
 
-type PortalActiveRun struct {
-	RunId        string  `json:"run_id"`
-	AccessMode   string  `json:"access_mode"`
-	AgentProfile *string `json:"agent_profile,omitempty"`
-	ActiveTurnId *string `json:"active_turn_id,omitempty"`
-	State        string  `json:"state"`
-}
-
 type PortalAllowedActions struct {
 	CanTakeover    bool `json:"can_takeover"`
 	CanSwitchAgent bool `json:"can_switch_agent"`
@@ -626,23 +618,23 @@ type PortalAllowedActions struct {
 }
 
 type PortalArchiveSessionsView struct {
-	Mode            *string `json:"mode"`
-	Query           *string `json:"query"`
-	Projects        []any   `json:"projects"`
-	Members         []any   `json:"members"`
-	Sessions        []any   `json:"sessions"`
-	TurnHits        []any   `json:"turn_hits"`
-	HasMore         bool    `json:"has_more"`
-	NextCursor      *string `json:"next_cursor,omitempty"`
-	TurnsHasMore    bool    `json:"turns_has_more"`
-	TurnsNextCursor *string `json:"turns_next_cursor,omitempty"`
+	Mode            string             `json:"mode"`
+	Query           string             `json:"query"`
+	Projects        []PortalProjectRef `json:"projects"`
+	Members         []any              `json:"members"`
+	Sessions        []any              `json:"sessions"`
+	TurnHits        []any              `json:"turn_hits"`
+	HasMore         bool               `json:"has_more"`
+	NextCursor      *string            `json:"next_cursor"`
+	TurnsHasMore    bool               `json:"turns_has_more"`
+	TurnsNextCursor *string            `json:"turns_next_cursor"`
 }
 
 type PortalBoardView struct {
 	Projects   []PortalProjectRef      `json:"projects"`
 	Tasks      []PortalTaskView        `json:"tasks"`
 	HasMore    bool                    `json:"has_more"`
-	NextCursor *string                 `json:"next_cursor,omitempty"`
+	NextCursor *string                 `json:"next_cursor"`
 	Workrooms  []PortalWorkroomSummary `json:"workrooms"`
 }
 
@@ -670,7 +662,7 @@ type PortalFleetView struct {
 	MergeProposals   []any  `json:"merge_proposals"`
 	PendingApprovals []any  `json:"pending_approvals"`
 	Revisions        []any  `json:"revisions"`
-	CurrentBundle    any    `json:"current_bundle,omitempty"`
+	CurrentBundle    any    `json:"current_bundle"`
 }
 
 type PortalInboxCounts struct {
@@ -692,13 +684,13 @@ type PortalMemoryNoteRevisionsView struct {
 	NoteId     string  `json:"note_id"`
 	Revisions  []any   `json:"revisions"`
 	HasMore    bool    `json:"has_more"`
-	NextCursor *string `json:"next_cursor,omitempty"`
+	NextCursor *string `json:"next_cursor"`
 }
 
 type PortalMemoryNotesView struct {
 	Notes      []any   `json:"notes"`
 	HasMore    bool    `json:"has_more"`
-	NextCursor *string `json:"next_cursor,omitempty"`
+	NextCursor *string `json:"next_cursor"`
 }
 
 type PortalMemoryPinView struct {
@@ -710,32 +702,23 @@ type PortalMemoryPinView struct {
 
 type PortalOwnedInstance struct {
 	InstanceId string                     `json:"instance_id"`
-	Hostname   *string                    `json:"hostname,omitempty"`
-	Os         *string                    `json:"os,omitempty"`
-	Arch       *string                    `json:"arch,omitempty"`
+	Hostname   string                     `json:"hostname"`
+	Os         string                     `json:"os"`
+	Arch       string                     `json:"arch"`
 	Worktrees  []PortalRegisteredWorktree `json:"worktrees"`
 }
 
-type PortalPendingApproval struct {
-	ApprovalId  string  `json:"approval_id"`
-	RunId       string  `json:"run_id"`
-	TurnId      string  `json:"turn_id"`
-	Status      string  `json:"status"`
-	Payload     any     `json:"payload"`
-	RequestedAt *string `json:"requested_at,omitempty"`
-}
-
 type PortalProjectRef struct {
-	Id   string  `json:"id"`
-	Name *string `json:"name,omitempty"`
-	Slug *string `json:"slug,omitempty"`
+	Id   string `json:"id"`
+	Name string `json:"name"`
+	Slug string `json:"slug"`
 }
 
 type PortalRegisteredWorktree struct {
 	WorktreeId      string  `json:"worktree_id"`
 	LocalWorktreeId string  `json:"local_worktree_id"`
-	DisplayPath     *string `json:"display_path,omitempty"`
-	ReportedAt      *string `json:"reported_at,omitempty"`
+	DisplayPath     *string `json:"display_path"`
+	ReportedAt      *string `json:"reported_at"`
 }
 
 type PortalRelayInviteReceipt struct {
@@ -755,11 +738,11 @@ type PortalRelayTransferSummary struct {
 	Manifest           any      `json:"manifest"`
 	ExcludedPaths      []string `json:"excluded_paths"`
 	TargetInstanceId   string   `json:"target_instance_id"`
-	TargetHostname     *string  `json:"target_hostname,omitempty"`
-	TargetOwnerUserId  *string  `json:"target_owner_user_id,omitempty"`
+	TargetHostname     *string  `json:"target_hostname"`
+	TargetOwnerUserId  *string  `json:"target_owner_user_id"`
 	TargetOwnerName    string   `json:"target_owner_name"`
 	State              string   `json:"state"`
-	ExpiresAt          *string  `json:"expires_at,omitempty"`
+	ExpiresAt          *string  `json:"expires_at"`
 }
 
 type PortalSessionTurnsView struct {
@@ -767,8 +750,8 @@ type PortalSessionTurnsView struct {
 	Turns          []any `json:"turns"`
 	HasOlder       bool  `json:"has_older"`
 	HasNewer       bool  `json:"has_newer"`
-	WindowStartSeq int64 `json:"window_start_seq"`
-	WindowEndSeq   int64 `json:"window_end_seq"`
+	WindowStartSeq any   `json:"window_start_seq"`
+	WindowEndSeq   any   `json:"window_end_seq"`
 }
 
 type PortalTaskStateView struct {
@@ -782,70 +765,70 @@ type PortalTaskView struct {
 	Reference           string               `json:"reference"`
 	Number              int64                `json:"number"`
 	ProjectId           string               `json:"project_id"`
-	ProjectSlug         *string              `json:"project_slug,omitempty"`
-	ProjectName         *string              `json:"project_name,omitempty"`
+	ProjectSlug         *string              `json:"project_slug"`
+	ProjectName         *string              `json:"project_name"`
 	Title               string               `json:"title"`
 	State               string               `json:"state"`
 	LockVersion         int64                `json:"lock_version"`
 	ExecutionMode       any                  `json:"execution_mode"`
-	ModeGeneration      *int64               `json:"mode_generation,omitempty"`
-	DriverUserId        *string              `json:"driver_user_id,omitempty"`
-	DriverName          *string              `json:"driver_name,omitempty"`
-	DriverRevision      *int64               `json:"driver_revision,omitempty"`
-	HostInstanceId      *string              `json:"host_instance_id,omitempty"`
-	WorkroomId          *string              `json:"workroom_id,omitempty"`
+	ModeGeneration      any                  `json:"mode_generation"`
+	DriverUserId        *string              `json:"driver_user_id"`
+	DriverName          *string              `json:"driver_name"`
+	DriverRevision      any                  `json:"driver_revision"`
+	HostInstanceId      *string              `json:"host_instance_id"`
+	WorkroomId          *string              `json:"workroom_id"`
 	DefaultAgentProfile string               `json:"default_agent_profile"`
 	RoomSeq             int64                `json:"room_seq"`
 	StateVersion        int64                `json:"state_version"`
 	AllowedActions      PortalAllowedActions `json:"allowed_actions"`
-	UpdatedAt           *string              `json:"updated_at,omitempty"`
-	InsertedAt          *string              `json:"inserted_at,omitempty"`
+	UpdatedAt           *string              `json:"updated_at"`
+	InsertedAt          *string              `json:"inserted_at"`
 }
 
 type PortalTeammate struct {
 	Id          string  `json:"id"`
 	DisplayName string  `json:"display_name"`
-	Email       *string `json:"email,omitempty"`
+	Email       *string `json:"email"`
 }
 
 type PortalWorkroomOverviewView struct {
 	WorkroomId          string                       `json:"workroom_id"`
-	TaskId              *string                      `json:"task_id,omitempty"`
+	TaskId              *string                      `json:"task_id"`
 	ProjectId           string                       `json:"project_id"`
-	ProjectSlug         *string                      `json:"project_slug,omitempty"`
+	ProjectSlug         *string                      `json:"project_slug"`
 	Reference           string                       `json:"reference"`
 	Title               string                       `json:"title"`
 	State               string                       `json:"state"`
 	ExecutionMode       any                          `json:"execution_mode"`
 	ModeGeneration      int64                        `json:"mode_generation"`
-	DriverUserId        *string                      `json:"driver_user_id,omitempty"`
-	DriverName          *string                      `json:"driver_name,omitempty"`
+	DriverUserId        *string                      `json:"driver_user_id"`
+	DriverName          *string                      `json:"driver_name"`
 	DriverRevision      int64                        `json:"driver_revision"`
 	StateVersion        int64                        `json:"state_version"`
 	AllowedActions      PortalAllowedActions         `json:"allowed_actions"`
-	HostInstanceId      *string                      `json:"host_instance_id,omitempty"`
-	HostHostname        *string                      `json:"host_hostname,omitempty"`
-	WorktreeId          *string                      `json:"worktree_id,omitempty"`
-	WorktreePath        *string                      `json:"worktree_path,omitempty"`
+	HostInstanceId      *string                      `json:"host_instance_id"`
+	HostHostname        *string                      `json:"host_hostname"`
+	WorktreeId          *string                      `json:"worktree_id"`
+	WorktreePath        *string                      `json:"worktree_path"`
 	DefaultAgentProfile string                       `json:"default_agent_profile"`
 	RelayTransfers      []PortalRelayTransferSummary `json:"relay_transfers"`
 	Teammates           []PortalTeammate             `json:"teammates"`
 	OwnedInstances      []PortalOwnedInstance        `json:"owned_instances"`
-	GddStageSubjectOid  *string                      `json:"gdd_stage_subject_oid,omitempty"`
-	ActiveRuns          []PortalActiveRun            `json:"active_runs"`
-	PendingApprovals    []PortalPendingApproval      `json:"pending_approvals"`
+	GddStageSubjectOid  *string                      `json:"gdd_stage_subject_oid"`
+	ActiveRuns          []any                        `json:"active_runs"`
+	PendingApprovals    []any                        `json:"pending_approvals"`
 }
 
 type PortalWorkroomSummary struct {
 	Id            string  `json:"id"`
-	TaskId        *string `json:"task_id,omitempty"`
+	TaskId        *string `json:"task_id"`
 	Reference     string  `json:"reference"`
 	Title         string  `json:"title"`
 	Harness       string  `json:"harness"`
 	ExecutionMode any     `json:"execution_mode"`
 	RoomSeq       int64   `json:"room_seq"`
 	State         string  `json:"state"`
-	UpdatedAt     *string `json:"updated_at,omitempty"`
+	UpdatedAt     *string `json:"updated_at"`
 }
 
 type PostMessageRequest struct {

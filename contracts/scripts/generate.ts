@@ -2,7 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import process from "node:process";
-import { spawnSync } from "node:child_process";
+import { assertOk, runProcess } from "../../.harness/lib/process.ts";
 import {
   CONTRACTS_DIR,
   DAEMON_SCHEMA_DIR,
@@ -20,6 +20,7 @@ import {
   schemaNameForModel,
   type JsonRecord,
 } from "./lib/contracts.ts";
+import { buildCorpusManifest } from "./lib/corpus.ts";
 import { buildErrorCatalog } from "./lib/errors.ts";
 import { generateGoSources } from "./lib/go.ts";
 import { buildChannels, buildHttpOperations, manifestSchemaNames, type ProtocolManifest } from "./lib/manifest.ts";
@@ -101,19 +102,12 @@ const PROTOCOL_ROOTS = [
   "timestamp-nano",
 ] as const;
 
-const expectOk = (label: string, result: ReturnType<typeof spawnSync>): void => {
-  if (result.error !== undefined) throw new Error(`${label} failed to start: ${result.error.message}`);
-  if (result.status !== 0) {
-    throw new Error(`${label} failed (${String(result.status)}):\n${String(result.stderr ?? "")}\n${String(result.stdout ?? "")}`);
-  }
-};
-
-const compileSpec = (temporary: string): void => {
-  const result = spawnSync(process.execPath, [TSP_CLI, "compile", MAIN_SPEC, "--output-dir", temporary], {
+const compileSpec = async (temporary: string): Promise<void> => {
+  const result = await runProcess(process.execPath, [TSP_CLI, "compile", MAIN_SPEC, "--output-dir", temporary], {
     cwd: CONTRACTS_DIR,
-    encoding: "utf8",
+    timeoutMs: 300_000,
   });
-  expectOk("TypeSpec compile", result);
+  assertOk(result, "TypeSpec compile");
 };
 
 const writeIfChanged = (file: string, content: string, check: boolean, drift: string[]): void => {
@@ -177,10 +171,10 @@ const tsWireErrorContext = (context: JsonRecord): string => {
   return `export interface WireErrorContext {\n${fields.join("\n")}\n}\n`;
 };
 
-const build = (): Map<string, string> => {
+const build = async (): Promise<Map<string, string>> => {
   const temporary = fs.mkdtempSync(path.join(os.tmpdir(), "symmetry-tsp-"));
   try {
-    compileSpec(temporary);
+    await compileSpec(temporary);
     const openapiPath = path.join(temporary, "openapi", "openapi.json");
     const schemaDirectory = path.join(temporary, "schemas");
     const openapi = readJson<JsonRecord>(openapiPath);
@@ -245,6 +239,10 @@ const build = (): Map<string, string> => {
     outputs.set(path.join(GENERATED_DIR, "protocol-manifest.json"), json(manifest));
     outputs.set(path.join(GENERATED_DIR, "protocol-transitions.json"), json(transitions));
     outputs.set(path.join(GENERATED_DIR, "errors.json"), json(errorCatalog));
+    outputs.set(
+      path.join(GENERATED_DIR, "corpus-manifest.json"),
+      json(buildCorpusManifest(CONTRACTS_DIR, new Set(normalized.keys()))),
+    );
     for (const [name, schema] of normalized) {
       const content = json(schema);
       outputs.set(path.join(GENERATED_SCHEMA_DIR, `${name}.schema.json`), content);
@@ -277,14 +275,14 @@ export interface WireError {
     outputs.set(path.join(GENERATED_TS_DIR, "errors.ts"), errorsTs);
 
     const typesOutput = path.join(temporary, "openapi.d.ts");
-    const typesScript = spawnSync(process.execPath, [OPENAPI_TYPES, openapiPath, typesOutput], {
+    const typesScript = await runProcess(process.execPath, [OPENAPI_TYPES, openapiPath, typesOutput], {
       cwd: ROOT_DIR,
-      encoding: "utf8",
+      timeoutMs: 120_000,
     });
-    expectOk("openapi-typescript", typesScript);
+    assertOk(typesScript, "openapi-typescript");
     outputs.set(path.join(GENERATED_TS_DIR, "openapi.d.ts"), fs.readFileSync(typesOutput, "utf8"));
 
-    for (const go of generateGoSources(manifest, errorCatalog, normalized, wireErrorContextSchema(normalized))) {
+    for (const go of await generateGoSources(manifest, errorCatalog, normalized, wireErrorContextSchema(normalized))) {
       outputs.set(path.join(GENERATED_GO_DIR, go.name), go.source);
     }
     return outputs;
@@ -293,9 +291,9 @@ export interface WireError {
   }
 };
 
-const main = (): void => {
+const main = async (): Promise<void> => {
   const check = process.argv.includes("--check");
-  const outputs = build();
+  const outputs = await build();
   const drift: string[] = [];
   for (const [file, content] of outputs) writeIfChanged(file, content, check, drift);
 
@@ -314,4 +312,4 @@ const main = (): void => {
   console.log(`${check ? "verified" : "generated"} ${String(outputs.size)} protocol artifacts`);
 };
 
-main();
+await main();

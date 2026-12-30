@@ -1,3 +1,4 @@
+/// <reference path="../../../.harness/lib/bun.d.ts" />
 import type { ProtocolManifest } from "./manifest.ts";
 
 const HEADERS = ["Transition ID", "Surface", "Operation", "Durable key", "Replay", "From → to; guard and effect"] as const;

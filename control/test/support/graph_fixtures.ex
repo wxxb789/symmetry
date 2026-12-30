@@ -127,6 +127,7 @@ defmodule SymmetryControl.GraphFixtures do
     run_token = Token.random("sym_run_", 32)
     session_id = Map.get(attrs, :harness_session_id)
     cause_seq = Map.get(attrs, :cause_event_seq, System.unique_integer([:positive]))
+
     room_meta =
       Repo.one(
         from(w in "workrooms",
@@ -265,7 +266,7 @@ defmodule SymmetryControl.GraphFixtures do
   end
 
   def claim(instance, worktree_id, run) do
-    Repo.transaction(fn ->
+    fn ->
       claim = WriterLock.lock_or_create!(instance.id, worktree_id)
 
       cond do
@@ -279,9 +280,17 @@ defmodule SymmetryControl.GraphFixtures do
         true ->
           :ok = WriterLock.bind_owner!(claim, run.run_id, WriterLock.fence(run.claim_id))
           updated = WriterLock.fetch(instance.id, worktree_id)
-          %{acquired: true, replayed: false, run_id: run.run_id, claim_id: run.claim_id, lock_version: updated.lock_version}
+
+          %{
+            acquired: true,
+            replayed: false,
+            run_id: run.run_id,
+            claim_id: run.claim_id,
+            lock_version: updated.lock_version
+          }
       end
-    end)
+    end
+    |> Repo.transaction()
     |> case do
       {:ok, receipt} -> receipt
       {:error, reason} -> raise "GraphFixtures.claim failed: #{inspect(reason)}"

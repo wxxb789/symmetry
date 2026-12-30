@@ -70,14 +70,15 @@ defmodule SymmetryControlWeb.RunController do
   # `type: "integer"`. Normalize integral floats on integer schema fields while rejecting any
   # fractional or out-of-range value, keeping RFC 8785 digest equivalence with integer spelling.
   defp normalize_terminal_integers(body) do
-    with {:ok, outcome} <- normalize_outcome_integers(body["outcome"]) do
-      normalized =
-        body
-        |> then(fn map -> if is_nil(outcome), do: map, else: Map.put(map, "outcome", outcome) end)
+    case normalize_outcome_integers(body["outcome"]) do
+      {:ok, outcome} ->
+        normalized =
+          then(body, fn map -> if is_nil(outcome), do: map, else: Map.put(map, "outcome", outcome) end)
 
-      {:ok, normalized}
-    else
-      :error -> {:error, :malformed_integer}
+        {:ok, normalized}
+
+      :error ->
+        {:error, :malformed_integer}
     end
   end
 

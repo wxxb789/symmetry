@@ -325,8 +325,7 @@ defmodule SymmetryControl.Workrooms.Messages do
 
       result =
         Repo.transaction(fn ->
-          # Canonical lock ordering: task -> room -> run -> request -> lease -> approval.
-          fence = Fence.lock_and_verify!(run_id, credential, attrs, window: :none)
+          fence = Fence.lock_holder!(run_id, credential, attrs)
           room = fence.room
           run = fence.run
           request = fence.request
@@ -344,7 +343,7 @@ defmodule SymmetryControl.Workrooms.Messages do
 
             {:replay, TurnReceipts.publish_response(receipt_row.publish_receipt)}
           else
-            Fence.verify_lease_window!(fence, :live)
+            Fence.require_live!(fence)
 
             if run.active_turn_id != turn_id do
               Repo.rollback(:turn_not_active)
@@ -364,12 +363,7 @@ defmodule SymmetryControl.Workrooms.Messages do
             receipt =
               cond do
                 trimmed == "NO_REPLY" and mutation_evidence.clean_proven and not mutation_evidence.mutated ->
-                  Runs.update!(run.id,
-                    active_turn_id: nil,
-                    active_turn_steer_mode: nil,
-                    last_turn_id: turn_id,
-                    observed_native_session_id: observed_session
-                  )
+                  Runs.close_turn!(run.id, turn_id, observed_session)
 
                   approval_events = Approvals.expire_for_run!(room, run.id)
                   final_seq = last_seq(approval_events, room.room_seq)
@@ -429,12 +423,7 @@ defmodule SymmetryControl.Workrooms.Messages do
                       payload: notice_payload
                     })
 
-                  Runs.update!(run.id,
-                    active_turn_id: nil,
-                    active_turn_steer_mode: nil,
-                    last_turn_id: turn_id,
-                    observed_native_session_id: observed_session
-                  )
+                  Runs.close_turn!(run.id, turn_id, observed_session)
 
                   approval_events = Approvals.expire_for_run!(%{room | room_seq: event["seq"]}, run.id)
                   final_seq = last_seq(approval_events, event["seq"])
@@ -463,12 +452,7 @@ defmodule SymmetryControl.Workrooms.Messages do
 
                   # Keep observed_room_seq at S - 1 (the pre-publication causal watermark)
                   # so invariant I3 (observed_room_seq == S - 1) holds on the durable row.
-                  Runs.update!(run.id,
-                    active_turn_id: nil,
-                    active_turn_steer_mode: nil,
-                    last_turn_id: turn_id,
-                    observed_native_session_id: observed_session
-                  )
+                  Runs.close_turn!(run.id, turn_id, observed_session)
 
                   {wakeups, notice, hops} = spend_hops!(room, run, request, event, mentions, attrs)
                   seq_after_notice = (notice && notice["seq"]) || event["seq"]
@@ -526,8 +510,7 @@ defmodule SymmetryControl.Workrooms.Messages do
 
       result =
         Repo.transaction(fn ->
-          # Canonical lock ordering: task -> room -> run -> request -> lease -> approval.
-          fence = Fence.lock_and_verify!(run_id, credential, attrs, window: :none)
+          fence = Fence.lock_holder!(run_id, credential, attrs)
           room = fence.room
           run = fence.run
           request = fence.request
@@ -542,7 +525,7 @@ defmodule SymmetryControl.Workrooms.Messages do
 
             {:replay, TurnReceipts.hold_response(receipt_row.hold_receipt)}
           else
-            Fence.verify_lease_window!(fence, :live)
+            Fence.require_live!(fence)
             if run.observed_room_seq >= room.room_seq, do: Repo.rollback(:reply_not_stale)
 
             existing = existing_held(run.id, turn_id)
@@ -631,13 +614,7 @@ defmodule SymmetryControl.Workrooms.Messages do
                 }
               ])
 
-              Runs.update!(run.id,
-                observed_room_seq: run.observed_room_seq,
-                active_turn_id: nil,
-                active_turn_steer_mode: nil,
-                last_turn_id: turn_id,
-                observed_native_session_id: observed_session
-              )
+              Runs.close_turn!(run.id, turn_id, observed_session)
 
               # P1-08: Expire any pending approvals when the turn finalizes via held_draft.
               approval_events = Approvals.expire_for_run!(%{room | room_seq: event["seq"]}, run.id)

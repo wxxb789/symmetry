@@ -1,5 +1,6 @@
 import type { JSX } from "@solidjs/web";
 import { createMemo, createSignal, For, Show } from "solid-js";
+import type { LiveWorkroom } from "../lib/live-workroom.ts";
 import {
   bindTaskWorktree,
   consentRelayTransfer,
@@ -7,13 +8,12 @@ import {
   sendRelayInvite,
   type BindWorktreePayload,
 } from "../lib/portal-api.ts";
-import type { OwnedInstanceSummary, RelayTransferPreview, Teammate } from "../lib/portal-schemas.ts";
+import type { OwnedInstanceSummary, RelayTransferPreview, Teammate } from "../lib/contract.ts";
 import type { FidelityReceiptView, StageEvidence } from "../lib/switch-receipt.ts";
 import { uuidv7 } from "../lib/uuidv7.ts";
 import type { CommandEntry } from "../lib/workroom-channel.ts";
 import { Dialog, DialogClose, DialogSurface, DialogTrigger, createDialogController } from "../primitives/dialog.tsx";
 import { profileLabel } from "./rows.tsx";
-import type { WorkroomSource } from "./source.ts";
 
 const AGENT_PROFILES = [
   { id: "codex", label: "Codex", transport: "RPC / App Server", ccc: true },
@@ -80,8 +80,7 @@ function switchCommandMessage(cmd: CommandEntry | undefined, outcome: Correlated
 }
 
 export function SwitchAgentDialog(props: {
-  readonly source: WorkroomSource;
-  readonly taskId?: string | null;
+  readonly room: LiveWorkroom;
   readonly currentProfile: string | null;
   readonly ownerRunId: string | null;
   readonly isDriver: boolean;
@@ -90,13 +89,7 @@ export function SwitchAgentDialog(props: {
   const controller = createDialogController();
   const [open, setOpen] = createSignal(false);
   const [target, setTarget] = createSignal<string>("codex");
-  const [activeCmdId, setActiveCmdId] = createSignal<string | null>(null);
-
-  const activeCommand = createMemo(() => {
-    const id = activeCmdId();
-    if (id === null) return props.source.view.commands().findLast((c) => c.kind === "switch_agent");
-    return props.source.view.commands().find((c) => c.clientMsgId === id);
-  });
+  const activeCommand = createMemo(() => props.room.commands.latest("switch_agent"));
 
   // Switch progress comes from the room projection and stays independent of the history window.
   const activeSwitchId = createMemo<string | null>(() => {
@@ -108,7 +101,7 @@ export function SwitchAgentDialog(props: {
   const correlatedOutcome = createMemo<CorrelatedSwitchOutcome | null>(() => {
     const sid = activeSwitchId();
     if (sid === null) return null;
-    const progress = props.source.view.switchProgress().get(sid);
+    const progress = props.room.view.switchProgress().get(sid);
     if (progress === undefined || progress.status === "initiated") return null;
     if (progress.status === "aborted") {
       return { kind: "aborted", switchId: sid, error: progress.error ?? null };
@@ -137,26 +130,6 @@ export function SwitchAgentDialog(props: {
     return null;
   };
 
-  const submit = (): void => {
-    const current = activeCommand();
-    if (current?.status === "pending") return;
-    if (current?.status === "unknown") {
-      props.source.send(current.kind, current.payload, current.clientMsgId);
-      return;
-    }
-    const ownerRunId = props.ownerRunId;
-    const driver = props.source.view.driver();
-    if (ownerRunId === null || !props.isDriver) return;
-    const boundTask = props.taskId ?? props.source.taskId ?? null;
-    const cmdId = props.source.send("switch_agent", {
-      ...(boundTask === null ? {} : { task_id: boundTask }),
-      from_run_id: ownerRunId,
-      to_agent_profile: target(),
-      expected_driver_revision: driver?.driver_revision ?? 1,
-    });
-    setActiveCmdId(cmdId);
-  };
-
   return (
     <Dialog controller={controller} open={open()} onOpenChange={setOpen}>
       <DialogTrigger class="inline-flex h-7 items-center rounded-sm bg-surface-float px-sm py-xs text-label-sm text-on-surface milled-bevel transition-colors duration-spring ease-spring hover:text-primary">
@@ -169,7 +142,7 @@ export function SwitchAgentDialog(props: {
         <div class="flex flex-col gap-md">
           <div class="flex flex-wrap items-center justify-between gap-xs rounded-sm bg-code-well px-md py-xs font-mono text-mono-xs text-ink-secondary">
             <span>Writer run: {props.ownerRunId ? props.ownerRunId.slice(0, 12) : "none"}</span>
-            <span>Driver rev: {String(props.source.view.driver()?.driver_revision ?? 0)}</span>
+            <span>Driver rev: {String(props.room.view.driver()?.driver_revision ?? 0)}</span>
           </div>
 
           <fieldset class="flex flex-col gap-xs">
@@ -258,7 +231,7 @@ export function SwitchAgentDialog(props: {
               type="button"
               disabled={(!actionable() && activeCommand()?.status !== "unknown") || activeCommand()?.status === "pending"}
               class="inline-flex min-h-9 items-center rounded-sm bg-primary px-md text-label-sm font-semibold text-on-primary sapphire-sheen disabled:opacity-50"
-              onClick={submit}
+              onClick={() => props.room.commands.switchAgent(target())}
             >
               {activeCommand()?.status === "pending"
                 ? "Draining…"
@@ -526,7 +499,7 @@ export function BindWorktreeDialog(props: {
 }
 
 export function RelayDialog(props: {
-  readonly source: WorkroomSource;
+  readonly room: LiveWorkroom;
   readonly hostHostname: string | null;
   readonly teammates: readonly Teammate[];
   readonly ownedInstances?: readonly OwnedInstanceSummary[];
@@ -558,7 +531,7 @@ export function RelayDialog(props: {
     setInviteBusy(true);
     setInviteError(null);
     setInviteStatus("Sending durable relay invitation…");
-    const res = await sendRelayInvite(props.source.workroomId, {
+    const res = await sendRelayInvite(props.room.workroomId, {
       target_user_id: targetUserId,
       ...(handoffNote().trim() === "" ? {} : { note: handoffNote().trim() }),
       client_command_id: cmdId,
@@ -748,7 +721,7 @@ export function RelayDialog(props: {
                         </div>
                         <div class="flex flex-wrap items-baseline justify-between gap-sm">
                           <span>Destination owner</span>
-                          <span class="font-mono text-mono-xs text-on-surface">{transfer.target_owner_name ?? "staged owner"}</span>
+                          <span class="font-mono text-mono-xs text-on-surface">{transfer.target_owner_name}</span>
                         </div>
                         <p class="text-ink-secondary">
                           Bound to this staged tuple. To transfer to a different instance, stage a new candidate for that destination first.

@@ -151,35 +151,33 @@ defmodule SymmetryControl.StopProof0040Test do
   end
 
   defp handoff_row(switch_id) do
-    Repo.one!(
-      from(h in "agent_switch_handoffs",
-        where: h.switch_id == type(^switch_id, :binary_id),
-        select: %{
-          state: h.state,
-          from_fence: h.from_fence,
-          stop_proof: h.stop_proof,
-          from_run_id: h.from_run_id
-        }
-      )
+    from(h in "agent_switch_handoffs",
+      where: h.switch_id == type(^switch_id, :binary_id),
+      select: %{
+        state: h.state,
+        from_fence: h.from_fence,
+        stop_proof: h.stop_proof,
+        from_run_id: h.from_run_id
+      }
     )
+    |> Repo.one!()
     |> Map.update!(:from_run_id, &UUID.string/1)
   end
 
   defp no_launch_rows(run_id) do
-    Repo.all(
-      from(s in "run_no_launch_stops",
-        where: s.run_id == type(^run_id, :binary_id),
-        select: %{
-          run_id: s.run_id,
-          claim_id: s.claim_id,
-          instance_id: s.instance_id,
-          worktree_id: s.worktree_id,
-          local_worktree_id: s.local_worktree_id,
-          ack_lock_version: s.ack_lock_version,
-          recorded_at: s.recorded_at
-        }
-      )
+    from(s in "run_no_launch_stops",
+      where: s.run_id == type(^run_id, :binary_id),
+      select: %{
+        run_id: s.run_id,
+        claim_id: s.claim_id,
+        instance_id: s.instance_id,
+        worktree_id: s.worktree_id,
+        local_worktree_id: s.local_worktree_id,
+        ack_lock_version: s.ack_lock_version,
+        recorded_at: s.recorded_at
+      }
     )
+    |> Repo.all()
     |> Enum.map(fn row ->
       %{
         row
@@ -212,7 +210,7 @@ defmodule SymmetryControl.StopProof0040Test do
   defp handoff_count, do: Repo.aggregate(from(h in "agent_switch_handoffs"), :count)
 
   defp prelaunch_transition_id(run_id) do
-    "prelaunch-" <> binary_part(:sha256 |> :crypto.hash(run_id) |> Base.encode16(case: :lower), 0, 32)
+    "prelaunch-" <> (:sha256 |> :crypto.hash(run_id) |> Base.encode16(case: :lower) |> binary_part(0, 32))
   end
 
   defp end_terminal!(run, transition_id, state \\ "failed") do
@@ -562,7 +560,7 @@ defmodule SymmetryControl.StopProof0040Test do
 
     Repo.update_all(
       from(l in "leases", where: l.run_id == type(^ar.run_id, :binary_id)),
-      set: [expires_at: DateTime.shift(DateTime.utc_now(), second: -3600)]
+      set: [expires_at: DateTime.shift(DateTime.utc_now(), hour: -1)]
     )
 
     assert {:ok, :expired} = Runs.expire_run(ar.run_id)
@@ -601,7 +599,7 @@ defmodule SymmetryControl.StopProof0040Test do
 
     Repo.update_all(
       from(l in "leases", where: l.run_id == type(^ar.run_id, :binary_id)),
-      set: [expires_at: DateTime.shift(DateTime.utc_now(), second: -3600)]
+      set: [expires_at: DateTime.shift(DateTime.utc_now(), hour: -1)]
     )
 
     assert {:ok, :expired} = Runs.expire_run(ar.run_id)

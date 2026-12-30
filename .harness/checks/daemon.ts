@@ -2,6 +2,7 @@ import { createReadStream, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { createInterface } from "node:readline";
+import { commandCheck } from "../lib/command-check.ts";
 import { assertOk, ProcessFailure, TimeoutError } from "../lib/process.ts";
 import type { Check, HarnessContext } from "../lib/types.ts";
 
@@ -9,7 +10,7 @@ const daemonRoot = (context: HarnessContext): string => path.join(context.root, 
 
 // A mise-managed toolchain exports GOROOT for its own Go install while `go` resolves from PATH;
 // an empty GOROOT makes the compiler use the resolved binary's stdlib instead of that stale tree.
-const goEnv: NodeJS.ProcessEnv = { GOROOT: "" };
+export const GO_ENV: NodeJS.ProcessEnv = { GOROOT: "" };
 const maxFailureLines = 20;
 
 async function runGoTests(context: HarnessContext, target: string, timeoutMs: number): Promise<void> {
@@ -17,7 +18,7 @@ async function runGoTests(context: HarnessContext, target: string, timeoutMs: nu
   const outputFile = path.join(dir, "go-test.log");
   try {
     assertOk(await context.run("go", ["test", "-race", "-count=1", target], {
-      cwd: daemonRoot(context), env: goEnv, timeoutMs, outputFile,
+      cwd: daemonRoot(context), env: GO_ENV, timeoutMs, outputFile,
     }));
   } catch (error) {
     if (!(error instanceof ProcessFailure || error instanceof TimeoutError)) throw error;
@@ -44,15 +45,12 @@ async function runGoTests(context: HarnessContext, target: string, timeoutMs: nu
 }
 
 const checks: Check[] = [
-  {
+  commandCheck({
     id: "daemon.vet",
     title: "go vet ./...",
     group: "daemon",
-    async run(context) {
-      assertOk(await context.run("go", ["vet", "./..."], { cwd: daemonRoot(context), env: goEnv, timeoutMs: 600000 }), "go vet");
-      return { status: "PASS" };
-    },
-  },
+    steps: [{ label: "go vet", command: "go", args: ["vet", "./..."], cwd: "daemon", env: GO_ENV, timeoutMs: 600000 }],
+  }),
   {
     id: "daemon.test",
     title: "go test -race ./...",

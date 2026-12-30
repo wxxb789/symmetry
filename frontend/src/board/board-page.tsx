@@ -1,13 +1,15 @@
 import type { JSX } from "@solidjs/web";
 import { useNavigate, useSearchParams } from "@solidjs/router";
 import { createEffect, createMemo, createSignal, For, onSettled, Show } from "solid-js";
+import { createLatest } from "../lib/latest.ts";
 import { readPreference, writePreference } from "../lib/persist.ts";
 import { createTask, fetchBoard, formatApiError, updateTaskState } from "../lib/portal-api.ts";
-import type { BoardResponse, BoardTask, TaskState } from "../lib/portal-schemas.ts";
+import type { BoardResponse, BoardTask, TaskState } from "../lib/contract.ts";
 import { Dialog, DialogClose, DialogSurface, DialogTrigger, createDialogController } from "../primitives/dialog.tsx";
 import { SelectPopover } from "../primitives/select-popover.tsx";
 import { Segmented } from "../primitives/tabs.tsx";
 import { profileLabel } from "../workroom/rows.tsx";
+import { acceptMove, appendPage, emptyBoard, rejectMove, replacePage, startMove, startRead, type Board } from "./reconcile.ts";
 
 const VIEW_MODES = [
   { value: "list", label: "List" },
@@ -458,17 +460,17 @@ export default function BoardPage(props: { readonly title?: string }): JSX.Eleme
   const [mutationError, setMutationError] = createSignal<string | null>(null);
   const [loadingMore, setLoadingMore] = createSignal(false);
 
-  // P2-07: Unified fetch fencing (shared filterKey + monotonic generation + AbortController)
-  // covering initial load, filter change, append, AND mutation-rejection reconciliation,
-  // plus last confirmed server state per task so failed readback NEVER leaves a rejected optimistic state!
-  let activeController: AbortController | null = null;
-  let loadGen = 0;
+  // The reconciliation state is read and written synchronously; the signals only mirror it.
+  let board: Board = emptyBoard;
+  const commit = (next: Board): void => {
+    board = next;
+    setData(next.page);
+    setDataFilterKey(next.filterKey);
+  };
+  // P2-07: One slot fences initial load, filter change, append and rejection reconciliation alike.
+  const reads = createLatest();
+  /** Filter key of the newest requested read. */
   let activeFilterKey = "";
-  let lastConfirmedTasks = new Map<string, BoardTask>();
-  const confirmedVersions = new Map<string, number>();
-  /** Monotonic clock stamping each read start and each applied move ACK (P2-07 membership). */
-  let clock = 0;
-  const ackedAt = new Map<string, number>();
 
   const currentBoardFilters = () => {
     const project = typeof search["project"] === "string" ? search["project"] : undefined;
@@ -485,179 +487,56 @@ export default function BoardPage(props: { readonly title?: string }): JSX.Eleme
 
   const currentFilterKey = (): string => JSON.stringify(currentBoardFilters());
 
-  /**
-   * `keepAckedAfter`: a full-page read started at this clock tick. A stale page captured before a later
-   * move ACK can omit that task entirely (Control re-sorts a moved task by `updated_at`), so every task
-   * acknowledged after the read started is kept at the front, as an authoritative read would order it.
-   */
-  const reconcileTasksWithConfirmed = (
-    incoming: readonly BoardTask[],
-    preserveNewerConfirmed: boolean,
-    keepAckedAfter: number | null,
-  ): BoardTask[] => {
-    if (!preserveNewerConfirmed) {
-      lastConfirmedTasks = new Map();
-      for (const t of incoming) {
-        const ver = t.lock_version ?? 0;
-        const known = confirmedVersions.get(t.id) ?? 0;
-        if (ver > known) confirmedVersions.set(t.id, ver);
-        lastConfirmedTasks.set(t.id, t);
-      }
-      return [...incoming];
-    }
-    const merged = incoming.map((t) => {
-      const incomingVer = t.lock_version ?? 0;
-      const ackVer = confirmedVersions.get(t.id) ?? 0;
-      const ackTask = lastConfirmedTasks.get(t.id);
-      if (ackTask !== undefined && ackVer > incomingVer) {
-        return ackTask;
-      }
-      if (incomingVer >= ackVer) {
-        confirmedVersions.set(t.id, incomingVer);
-        lastConfirmedTasks.set(t.id, t);
-      }
-      return t;
-    });
-    if (keepAckedAfter === null) return merged;
-    const present = new Set(incoming.map((t) => t.id));
-    const acked = [...lastConfirmedTasks.values()].filter((t) => !present.has(t.id) && (ackedAt.get(t.id) ?? 0) > keepAckedAfter);
-    return acked.length === 0 ? merged : [...acked, ...merged];
-  };
-
   const load = (options: { readonly appendCursor?: string | null; readonly silent?: boolean } = {}): void => {
     const appendCursor = options.appendCursor ?? null;
+    const silent = options.silent === true;
     const filters = currentBoardFilters();
     const filterKey = JSON.stringify(filters);
-    if (appendCursor !== null && (filterKey !== activeFilterKey || filterKey !== dataFilterKey() || loadingMore())) return;
+    if (appendCursor !== null && (filterKey !== activeFilterKey || filterKey !== board.filterKey || loadingMore())) return;
 
-    activeController?.abort();
-    const controller = new AbortController();
-    activeController = controller;
-    const gen = ++loadGen;
-    const startedAt = ++clock;
+    const started = startRead(board);
+    board = started.board;
     activeFilterKey = filterKey;
-    if (appendCursor === null && options.silent !== true) setLoading(true);
+    if (appendCursor === null && !silent) setLoading(true);
     if (appendCursor !== null) setLoadingMore(true);
-    if (options.silent !== true) setError(null);
+    if (!silent) setError(null);
 
-    void fetchBoard(
-      {
-        ...filters,
-        ...(appendCursor === null ? {} : { cursor: appendCursor }),
+    void reads.run(
+      "Failed to load board",
+      (signal) => fetchBoard({ ...filters, ...(appendCursor === null ? {} : { cursor: appendCursor }) }, signal),
+      (res) => {
+        setLoading(false);
+        setLoadingMore(false);
+        if (!res.ok) setError(res.message);
+        else if (appendCursor !== null) commit(appendPage(board, res.data, filterKey));
+        else commit(replacePage(board, res.data, { filterKey, startedAt: started.startedAt, silent }));
       },
-      controller.signal,
-    ).then((res) => {
-      if (controller.signal.aborted || gen !== loadGen || filterKey !== activeFilterKey) return;
-      setLoading(false);
-      setLoadingMore(false);
-      if (res.ok) {
-        if (appendCursor !== null) {
-          const mergedPage = reconcileTasksWithConfirmed(res.data.tasks, true, null);
-          setDataFilterKey(filterKey);
-          setData((prev) => {
-            if (prev === null) return { ...res.data, tasks: mergedPage };
-            // A task moved meanwhile re-sorts by `updated_at` and can reappear on a later page: its
-            // higher-version reconciled row replaces the visible one in place; only new IDs append.
-            const page = new Map(mergedPage.map((t) => [t.id, t]));
-            const tasks = prev.tasks.map((t) => {
-              const next = page.get(t.id);
-              if (next === undefined) return t;
-              page.delete(t.id);
-              return (next.lock_version ?? 0) > (t.lock_version ?? 0) ? next : t;
-            });
-            return { ...res.data, tasks: [...tasks, ...page.values()] };
-          });
-        } else {
-          // P2-07: On silent reconciliation reads (or any same-filter refresh), NEVER let a
-          // stale GET overwrite a task whose locally acknowledged lock_version is strictly newer!
-          const preserveNewer = options.silent === true || dataFilterKey() === filterKey;
-          const mergedTasks = reconcileTasksWithConfirmed(res.data.tasks, preserveNewer, startedAt);
-          setDataFilterKey(filterKey);
-          setData({ ...res.data, tasks: mergedTasks });
-        }
-      } else {
-        setError(formatApiError(res.error, "Failed to load board"));
-      }
-    });
+    );
   };
 
   createEffect(
     () => [search["project"], search["state"], search["mode"], search["q"]] as const,
     () => {
       load();
-      return () => {
-        activeController?.abort();
-      };
+      return () => reads.cancel();
     },
   );
 
-  // P2-07: Fence each pending task mutation with its own monotonic mutation ID so overlapping
-  // writes cannot overwrite or roll back to a never-committed intermediate state; reconcile from
-  // authoritative server readback on error (strictly fenced to the active filter key)!
-  let nextMutationId = 0;
-  const latestMutationByTask = new Map<string, number>();
-
   const changeState = (task: BoardTask, next: TaskState): void => {
     setMutationError(null);
-    const mutationId = ++nextMutationId;
-    latestMutationByTask.set(task.id, mutationId);
     const filterKeyAtStart = activeFilterKey;
-    const confirmedSnapshot = lastConfirmedTasks.get(task.id) ?? task;
-    const expectedVersion = confirmedSnapshot.lock_version ?? task.lock_version ?? 1;
-    setData((prev) =>
-      prev === null
-        ? null
-        : {
-            ...prev,
-            tasks: prev.tasks.map((t) => (t.id === task.id ? { ...t, state: next } : t)),
-          },
-    );
-    void updateTaskState(task.id, next, expectedVersion).then((res) => {
-      const isLatest = latestMutationByTask.get(task.id) === mutationId;
-      if (isLatest) latestMutationByTask.delete(task.id);
+    const started = startMove(board, task, next);
+    commit(started.board);
+    void updateTaskState(task.id, next, started.move.expectedVersion).then((res) => {
       if (res.ok) {
-        const nextVersion = typeof res.data["lock_version"] === "number" ? res.data["lock_version"] : expectedVersion + 1;
-        const committedState = typeof res.data["state"] === "string" ? (res.data["state"] as TaskState) : next;
-        // P2-07: A readback already installed a newer committed version; this older ACK's state
-        // must not be stamped onto it (that state/version pair was never committed by Control).
-        if (nextVersion < (confirmedVersions.get(task.id) ?? 0)) return;
-        confirmedVersions.set(task.id, nextVersion);
-        ackedAt.set(task.id, ++clock);
-        lastConfirmedTasks.set(task.id, {
-          ...(lastConfirmedTasks.get(task.id) ?? confirmedSnapshot),
-          lock_version: nextVersion,
-          state: committedState,
-        });
-        setData((prev) =>
-          prev === null
-            ? null
-            : {
-                ...prev,
-                tasks: prev.tasks.map((t) =>
-                  t.id === task.id ? { ...t, lock_version: nextVersion, ...(isLatest ? { state: committedState } : {}) } : t,
-                ),
-              },
-        );
-      } else {
-        setMutationError(formatApiError(res.error, `Could not move ${task.reference} to ${next}`));
-        // P2-07: Immediately revert the rejected optimistic state to the last confirmed server
-        // state (so even if readback fails, the rejected optimistic state NEVER remains visible!).
-        if (isLatest) {
-          const fallback = lastConfirmedTasks.get(task.id) ?? confirmedSnapshot;
-          setData((prev) =>
-            prev === null
-              ? null
-              : {
-                  ...prev,
-                  tasks: prev.tasks.map((t) => (t.id === task.id ? fallback : t)),
-                },
-          );
-          // Only trigger fenced authoritative reconciliation if the user is still on the same filter view!
-          if (activeFilterKey === filterKeyAtStart) {
-            load({ silent: true });
-          }
-        }
+        commit(acceptMove(board, started.move, res.data));
+        return;
       }
+      setMutationError(formatApiError(res.error, `Could not move ${task.reference} to ${next}`));
+      const rejected = rejectMove(board, started.move);
+      commit(rejected.board);
+      // Reconcile from an authoritative read only while the user is still on the same filter view.
+      if (rejected.reverted && activeFilterKey === filterKeyAtStart) load({ silent: true });
     });
   };
 

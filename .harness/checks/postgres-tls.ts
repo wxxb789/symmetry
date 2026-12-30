@@ -2,9 +2,8 @@ import { randomUUID } from "node:crypto";
 import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { dockerProblem } from "../lib/docker.ts";
 import { tail } from "../lib/process.ts";
-import { assertOpenssl, mintCertificateAuthority, mintServerCertificate } from "../lib/tls-certs.ts";
+import { mintCertificateAuthority, mintServerCertificate } from "../lib/tls-certs.ts";
 import type { Check, HarnessContext, ProcessResult } from "../lib/types.ts";
 
 const PG_IMAGE = "postgres:18.6-alpine";
@@ -119,14 +118,13 @@ async function waitForPostgres(fixture: Fixture, container = fixture.container, 
 }
 
 async function startFixture(context: HarnessContext): Promise<Fixture> {
-  assertOpenssl();
   const workDir = mkdtempSync(path.join(tmpdir(), "symmetry-pg18-tls-"));
   const certDir = path.join(workDir, "certs");
   mkdirSync(certDir, { recursive: true });
 
-  const trustedAuthority = mintCertificateAuthority(certDir, "trusted-ca");
-  const untrustedAuthority = mintCertificateAuthority(certDir, "untrusted-ca");
-  mintServerCertificate(certDir, "server", trustedAuthority, [TRUSTED_HOST]);
+  const trustedAuthority = await mintCertificateAuthority(certDir, "trusted-ca");
+  const untrustedAuthority = await mintCertificateAuthority(certDir, "untrusted-ca");
+  await mintServerCertificate(certDir, "server", trustedAuthority, [TRUSTED_HOST]);
   const password = `pg18tls-${randomUUID()}`;
 
   const trustedCaDir = path.join(workDir, "trusted-ca");
@@ -567,10 +565,8 @@ const check: Check = {
   id: "containers.pg18-tls",
   title: "PostgreSQL 18 TLS modes, migrations and dynamic auth against an ephemeral TLS container",
   group: "containers",
+  requires: "docker",
   async run(context) {
-    const problem = await dockerProblem(context);
-    if (problem) return { status: "SKIP", detail: problem };
-
     const migrations = migrationCount(context.root);
     const fixture = await startFixture(context);
     try {

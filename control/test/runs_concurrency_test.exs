@@ -8,8 +8,8 @@ defmodule SymmetryControl.RunsConcurrencyTest do
 
   use ExUnit.Case, async: false
 
-  import SymmetryControl.AuthFixtures
   import Ecto.Query
+  import SymmetryControl.AuthFixtures
 
   alias Ecto.Adapters.SQL.Sandbox
   alias SymmetryControl.Accounts
@@ -106,6 +106,7 @@ defmodule SymmetryControl.RunsConcurrencyTest do
     # (proves exact FOR SHARE contention between these two transactions).
     assert wait_for_pg_blocker!(holder_pid, revoker_pid),
            "expected holder_pid #{holder_pid} to block revoker_pid #{revoker_pid} on instances FOR SHARE"
+
     refute_receive {:revoked, _}, 0
     send(holder.pid, :release)
     assert {:ok, :ok} = Task.await(holder, 5_000)

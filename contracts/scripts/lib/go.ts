@@ -1,4 +1,4 @@
-import { spawnSync } from "node:child_process";
+import { assertOk, runProcess } from "../../../.harness/lib/process.ts";
 import { isRecord, pascal, type JsonRecord } from "./contracts.ts";
 import type { ErrorCatalogArtifact } from "./errors.ts";
 import type { ProtocolManifest } from "./manifest.ts";
@@ -138,11 +138,10 @@ ${blocks.join("\n\n")}
 `;
 };
 
-export const formatGo = (source: string): string => {
-  const result = spawnSync("gofmt", [], { input: source, encoding: "utf8" });
-  if (result.error !== undefined) throw new Error(`gofmt unavailable: ${result.error.message}`);
-  if (result.status !== 0) throw new Error(`gofmt failed: ${String(result.stderr)}`);
-  return result.stdout;
+export const formatGo = async (source: string): Promise<string> => {
+  // The capture bound keeps a tail, so it must exceed any generated file.
+  const result = await runProcess("gofmt", [], { input: source, timeoutMs: 60_000, maxOutputBytes: 64 * 1024 * 1024 });
+  return assertOk(result, "gofmt").stdout;
 };
 
 const errorSource = (errors: ErrorCatalogArtifact, wireErrorContext: JsonRecord): string => {
@@ -219,13 +218,13 @@ ${entries}
 `;
 };
 
-export const generateGoSources = (
+export const generateGoSources = async (
   manifest: ProtocolManifest,
   errors: ErrorCatalogArtifact,
   schemas: Map<string, JsonRecord>,
   wireErrorContext: JsonRecord,
-): Array<{ name: string; source: string }> => [
-  { name: "protocol.gen.go", source: formatGo(errorSource(errors, wireErrorContext)) },
-  { name: "routes.gen.go", source: formatGo(routeSource(manifest)) },
-  { name: "types.gen.go", source: formatGo(typeSource(schemas)) },
+): Promise<Array<{ name: string; source: string }>> => [
+  { name: "protocol.gen.go", source: await formatGo(errorSource(errors, wireErrorContext)) },
+  { name: "routes.gen.go", source: await formatGo(routeSource(manifest)) },
+  { name: "types.gen.go", source: await formatGo(typeSource(schemas)) },
 ];

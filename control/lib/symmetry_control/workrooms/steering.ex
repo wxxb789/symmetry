@@ -22,7 +22,7 @@ defmodule SymmetryControl.Workrooms.Steering do
   alias SymmetryControl.Workrooms.Notify
   alias SymmetryControl.Workrooms.StateVersion
   alias SymmetryControl.Workrooms.TurnReceipts
-  alias SymmetryControl.Worktrees.WriterLock
+  alias SymmetryControl.Worktrees.Occupancy
 
   @active_states ["claimed", "running", "stopping"]
   @startable_states ["claimed", "running"]
@@ -59,12 +59,10 @@ defmodule SymmetryControl.Workrooms.Steering do
 
         tx_result =
           Repo.transaction(fn ->
-            # Canonical lock ordering: task -> room -> run -> request -> lease -> claim.
-            fence = Fence.lock_and_verify!(run_id, credential, attrs, window: :none)
+            fence = Fence.lock_holder!(run_id, credential, attrs)
             room = fence.room
             run = fence.run
             request = fence.request
-            lease = fence.lease
 
             if request.workroom_id != room.id, do: Repo.rollback(:workroom_mismatch)
 
@@ -76,7 +74,7 @@ defmodule SymmetryControl.Workrooms.Steering do
               # Writer runs must own the physical worktree claim (and not be switch-fenced)
               # when a task worktree is bound. A closed turn was rejected above.
               if request.access_mode == "writer" and not is_nil(room.task_id) do
-                verify_writer_claim_ownership!(room.task_id, run, lease)
+                verify_writer_claim_ownership!(room.task_id, run)
               end
 
               active_legacy_replay? =
@@ -87,7 +85,7 @@ defmodule SymmetryControl.Workrooms.Steering do
                 receipt_row ->
                   if run.active_turn_id != turn_id, do: Repo.rollback(:turn_closed)
                   if run.state not in @startable_states, do: Repo.rollback(:run_not_active)
-                  Fence.verify_lease_window!(fence, :live)
+                  Fence.require_live!(fence)
 
                   if not TurnReceipts.digest_matches?(receipt_row.start_request_sha256, start_digest) do
                     Repo.rollback(:idempotency_conflict)
@@ -111,7 +109,7 @@ defmodule SymmetryControl.Workrooms.Steering do
 
                 active_legacy_replay? ->
                   if run.state not in @startable_states, do: Repo.rollback(:run_not_active)
-                  Fence.verify_lease_window!(fence, :live)
+                  Fence.require_live!(fence)
 
                   %{
                     receipt:
@@ -138,7 +136,7 @@ defmodule SymmetryControl.Workrooms.Steering do
                   Repo.rollback(:stale_redaction_version)
 
                 true ->
-                  Fence.verify_lease_window!(fence, :live)
+                  Fence.require_live!(fence)
                   # Preserve the request's causal epoch so delayed requests never steal a newer epoch's hop budget.
                   turn_epoch = if request.epoch_id > 0, do: request.epoch_id, else: room.epoch_id
 
@@ -176,19 +174,14 @@ defmodule SymmetryControl.Workrooms.Steering do
 
                   TurnReceipts.insert_open!(run.id, turn_id, start_digest, stored_receipt)
 
-                  Runs.update!(run.id,
-                    active_turn_id: turn_id,
-                    active_turn_steer_mode: mode,
+                  Runs.activate_turn!(run.id, %{
+                    turn_id: turn_id,
+                    steer_mode: mode,
                     seed_room_seq: verified_seed,
                     seed_sha256: seed_sha256,
-                    observed_room_seq: verified_seed,
-                    started_room_seq: verified_seed,
-                    dispatched_turn_id: nil,
-                    dispatched_redaction_version: nil,
                     epoch_id: turn_epoch,
-                    state: "running",
-                    start_turn_receipt: stored_receipt
-                  )
+                    receipt: stored_receipt
+                  })
 
                   Admission.update_request!(request.id, state: "running")
                   %{receipt: receipt, room_id: room.id}
@@ -269,7 +262,7 @@ defmodule SymmetryControl.Workrooms.Steering do
       {:error, :invalid_turn_id}
     else
       Repo.transaction(fn ->
-        fence = Fence.lock_and_verify!(run_id, credential, attrs)
+        fence = Fence.lock_live!(run_id, credential, attrs)
         room = fence.room
         run = fence.run
         request = fence.request
@@ -345,7 +338,7 @@ defmodule SymmetryControl.Workrooms.Steering do
 
       {advanced, seq} =
         if turn_active? do
-          Runs.update!(run.id, observed_room_seq: command.covered_room_seq)
+          Runs.advance_observed_seq!(run.id, command.covered_room_seq)
           {true, command.covered_room_seq}
         else
           {false, run.observed_room_seq}
@@ -368,7 +361,7 @@ defmodule SymmetryControl.Workrooms.Steering do
 
     if status in ["not_applied_proven", "unknown"] do
       Repo.transaction(fn ->
-        fence = Fence.lock_and_verify!(run_id, credential, attrs)
+        fence = Fence.lock_live!(run_id, credential, attrs)
         room = fence.room
         run = fence.run
         request = fence.request
@@ -477,7 +470,7 @@ defmodule SymmetryControl.Workrooms.Steering do
     end
   end
 
-  defp verify_writer_claim_ownership!(task_id, run, _lease) do
+  defp verify_writer_claim_ownership!(task_id, run) do
     task =
       Repo.one(
         from(t in "tasks",
@@ -488,38 +481,12 @@ defmodule SymmetryControl.Workrooms.Steering do
 
     case task do
       %{host_instance_id: host_id, worktree_id: wt_id} when not is_nil(host_id) and not is_nil(wt_id) ->
-        claim = WriterLock.lock!(host_id, wt_id)
-
-        cond do
-          is_nil(claim) ->
-            Repo.rollback(:worktree_claim_not_owned)
-
-          not is_nil(claim.active_switch_id) ->
-            Repo.rollback(:switch_in_progress)
-
-          not is_nil(claim.fenced_until_stop_of_run_id) ->
-            Repo.rollback(:worktree_claim_not_owned)
-
-          claim.owner_run_id != run.id ->
-            Repo.rollback(:worktree_claim_not_owned)
-
-          not owner_fence_matches?(claim.owner_fence, run) ->
-            Repo.rollback(:ownership_lost)
-
-          true ->
-            :ok
-        end
+        Occupancy.require_holder!(host_id, wt_id, run)
 
       _unbound ->
         :ok
     end
   end
-
-  defp owner_fence_matches?(%{"claim_id" => cid}, run) do
-    cid == run.claim_id
-  end
-
-  defp owner_fence_matches?(_fence, _run), do: false
 
   defp verified_seed_cut!(run, room, requested_seed_seq) do
     effective_requested = requested_seed_seq

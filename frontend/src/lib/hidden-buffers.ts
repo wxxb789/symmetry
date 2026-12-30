@@ -1,5 +1,5 @@
 import { utf8ByteLength } from "./lru.ts";
-import type { TokenDelta } from "./wire-schemas.ts";
+import type { TokenDelta } from "./contract.ts";
 
 export type TurnKey = string;
 export const turnKey = (runId: string, turnId: string): TurnKey => `${runId}:${turnId}`;

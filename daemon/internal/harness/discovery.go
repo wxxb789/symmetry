@@ -120,7 +120,7 @@ func Discover(ctx context.Context, options Options) ([]Report, error) {
 		if adapter == nil {
 			return nil, fmt.Errorf("harness: discovery adapter is nil")
 		}
-		kind := adapter.Kind()
+		kind := adapter.Describe().HarnessKind
 		if _, exists := byKind[kind]; exists {
 			return nil, fmt.Errorf("harness: duplicate adapter for kind %q", kind)
 		}
@@ -129,9 +129,7 @@ func Discover(ctx context.Context, options Options) ([]Report, error) {
 	if len(options.Candidates) == 0 {
 		options.Candidates = make([]Kind, 0, len(options.Adapters))
 		for _, adapter := range options.Adapters {
-			if adapter.Discoverable() {
-				options.Candidates = append(options.Candidates, adapter.Kind())
-			}
+			options.Candidates = append(options.Candidates, adapter.Describe().HarnessKind)
 		}
 	}
 
@@ -159,9 +157,10 @@ func discoverOne(
 	cccInstalled bool,
 	cccDirection bool,
 ) Report {
-	declared := adapter.DeclaredCapabilities()
+	spec := adapter.Describe()
+	declared := spec.Declared
 	report := Report{
-		Kind:          adapter.Kind(),
+		Kind:          spec.HarnessKind,
 		Declared:      declared,
 		Capabilities:  effectiveCapabilities(declared, false, false),
 		Models:        []Model{},
@@ -378,13 +377,13 @@ func probeCCCDirections(ctx context.Context, options Options, adapters []Adapter
 	// Only adapters that publish an evidenced ccc target name participate.
 	targetByName := make(map[string]Kind, len(adapters)*3)
 	for _, adapter := range adapters {
-		target, evidenced := adapter.CccTarget()
-		if !evidenced {
+		spec := adapter.Describe()
+		if spec.CccName == "" {
 			continue
 		}
-		kind := adapter.Kind()
-		targetByName[strings.ToLower(target)] = kind
-		targetByName[strings.ToLower(adapter.Executable())] = kind
+		kind := spec.HarnessKind
+		targetByName[strings.ToLower(spec.CccName)] = kind
+		targetByName[strings.ToLower(spec.Binary)] = kind
 		targetByName[strings.ToLower(string(kind))] = kind
 	}
 

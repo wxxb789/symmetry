@@ -18,7 +18,7 @@ defmodule SymmetryControl.Workrooms.Query do
   alias SymmetryControl.Workrooms.Approvals
   alias SymmetryControl.Workrooms.EventLog
   alias SymmetryControl.Workrooms.RoomAccess
-  alias SymmetryControl.Worktrees.WriterLock
+  alias SymmetryControl.Worktrees.Occupancy
 
   @window_limit 500
   @snapshot_events 100
@@ -455,7 +455,7 @@ defmodule SymmetryControl.Workrooms.Query do
   defp worktree_claim(task) do
     task.host_instance_id
     |> UUID.string()
-    |> WriterLock.fetch(task.worktree_id)
+    |> Occupancy.owner(task.worktree_id)
     |> case do
       nil ->
         nil

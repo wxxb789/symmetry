@@ -1,7 +1,7 @@
 // Package copilot adapts the GitHub Copilot CLI (`copilot`).
 //
-// The adapter owns the CLI's bounded probe, honest capability matrix, ACP stdio
-// transport, headless JSONL turn projection, read-only tool-rule restriction,
+// The adapter owns the CLI's bounded probe, honest capability matrix, headless
+// JSONL turn projection and stream decoding, read-only tool-rule restriction,
 // and run-scoped MCP/skill projection. No caller outside this package branches on
 // the Copilot kind.
 package copilot
@@ -54,10 +54,6 @@ func spec() harness.Spec {
 	return harness.Spec{
 		HarnessKind: harness.Copilot,
 		Binary:      copilotBinary,
-		Transport: &harness.StdioConfig{
-			Args:      []string{"--acp", "--no-auto-update"},
-			StdinPipe: true,
-		},
 		Declared: harness.Capabilities{
 			StreamEvents:        true,
 			Cancel:              true,
@@ -316,29 +312,14 @@ func validateOutputFormatFlags(args []string) (bool, error) {
 }
 
 // ValidateReadOnly accepts only the non-auth argument surface that cannot widen
-// a read-only turn, and rejects every live-checkout path reference.
-func (Adapter) ValidateReadOnly(argv []string, liveWorktreeDir string) error {
+// a read-only turn.
+func (Adapter) ValidateReadOnly(argv []string) error {
 	if len(argv) == 0 {
 		return fmt.Errorf("readonly turn requires a non-empty command")
 	}
 	base := strings.ToLower(strings.TrimSuffix(filepath.Base(argv[0]), ".exe"))
 	if base != copilotBinary {
 		return fmt.Errorf("readonly boundary violation: executable %q is not %s", argv[0], copilotBinary)
-	}
-	cleanLive := ""
-	slashLive := ""
-	if strings.TrimSpace(liveWorktreeDir) != "" {
-		cleanLive = strings.ToLower(filepath.Clean(liveWorktreeDir))
-		slashLive = strings.ToLower(filepath.ToSlash(filepath.Clean(liveWorktreeDir)))
-	}
-	for _, arg := range argv[1:] {
-		if cleanLive == "" {
-			continue
-		}
-		lower := strings.ToLower(arg)
-		if strings.Contains(lower, cleanLive) || strings.Contains(strings.ToLower(filepath.ToSlash(arg)), slashLive) {
-			return fmt.Errorf("readonly boundary violation: argv %q references live checkout path", arg)
-		}
 	}
 	for index := 1; index < len(argv); index++ {
 		arg := argv[index]

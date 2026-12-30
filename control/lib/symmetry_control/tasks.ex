@@ -57,7 +57,7 @@ defmodule SymmetryControl.Tasks do
   @doc """
   Locks one task row `FOR UPDATE` and returns its authority-bearing projection.
 
-  Task locks are the head of the canonical `task -> room -> run` lock order used by
+  Task locks head the lock order stated in `SymmetryControl.Execution.Fence`, shared by
   driver changes, pause/take-over, admission, and GDD advancement.
   """
   @spec lock!(String.t()) :: map()

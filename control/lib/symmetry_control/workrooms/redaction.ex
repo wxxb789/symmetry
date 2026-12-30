@@ -54,11 +54,12 @@ defmodule SymmetryControl.Workrooms.Redaction do
     redaction_version = event["payload"]["redaction_version"]
     StateVersion.bump!(room.id)
 
-    {%{"redaction_version" => redaction_version, "event" => event}, [
-      {:event, event},
-      {:preview_invalidate, room.id, %{}},
-      {:room_state, room.id}
-    ]}
+    {%{"redaction_version" => redaction_version, "event" => event},
+     [
+       {:event, event},
+       {:preview_invalidate, room.id, %{}},
+       {:room_state, room.id}
+     ]}
   end
 
   defp receipt(stored) do

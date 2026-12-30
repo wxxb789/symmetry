@@ -30,6 +30,10 @@ export interface RunOptions {
   /** Redirect stdout to an artifact; also capture its bounded tail when the process fails. */
   outputFile?: string;
   platform?: NodeJS.Platform;
+  /** Written to the child's stdin; without it stdin is closed. */
+  input?: string;
+  /** Aborting kills the process tree; the result then has a null exit code. */
+  signal?: AbortSignal;
 }
 
 export interface HarnessContext {
@@ -45,7 +49,10 @@ export interface Check {
   id: string;
   title: string;
   group: string;
-  optional?: boolean;
+  /** A non-PASS does not fail the gate; `"local"` is optional only when `CI` is not set. */
+  optional?: boolean | "local";
+  /** Probed by the runner before `run`; an unusable prerequisite is a SKIP. */
+  requires?: "docker";
   run(context: HarnessContext): CheckResult | Promise<CheckResult>;
 }
 

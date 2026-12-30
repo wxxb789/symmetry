@@ -141,7 +141,7 @@ defmodule SymmetryControl.DerivedPauseDrain0049cTest do
 
   defp prelaunch_transition_id(run_id) do
     "prelaunch-" <>
-      binary_part(:sha256 |> :crypto.hash(run_id) |> Base.encode16(case: :lower), 0, 32)
+      (:sha256 |> :crypto.hash(run_id) |> Base.encode16(case: :lower) |> binary_part(0, 32))
   end
 
   defp switch_completion_body(switch_id, proof) do
@@ -275,7 +275,16 @@ defmodule SymmetryControl.DerivedPauseDrain0049cTest do
     assert Predicates.occupied?(ctx.alice_instance.id, ctx.worktree_id)
     assert claim_row(ctx.alice_instance.id, ctx.worktree_id).owner_run_id == writer.run_id
     assert claim_row(ctx.alice_instance.id, ctx.worktree_id) == claim_before
-    assert Predicates.pausing_tasks() == [%{task_id: task_id, host_instance_id: ctx.alice_instance.id, run_id: writer.run_id, run_instance_id: ctx.alice_instance.id}]
+
+    assert Predicates.pausing_tasks() == [
+             %{
+               task_id: task_id,
+               host_instance_id: ctx.alice_instance.id,
+               run_id: writer.run_id,
+               run_instance_id: ctx.alice_instance.id
+             }
+           ]
+
     refute Predicates.control_drained?()
 
     # Expire is also not Stop: it ends a second Run without clearing occupancy.
@@ -287,11 +296,15 @@ defmodule SymmetryControl.DerivedPauseDrain0049cTest do
 
     Repo.update_all(
       from(l in "leases", where: l.run_id == type(^expired.run_id, :binary_id)),
-      set: [expires_at: DateTime.add(now, -1_000, :second)]
+      set: [expires_at: DateTime.shift(now, second: -1_000)]
     )
 
     assert {:ok, :expired} = Runs.expire_run(expired.run_id)
-    assert Repo.one!(from(r in "runs", where: r.id == type(^expired.run_id, :binary_id), select: r.terminal_transition_id)) == "expire-" <> expired.run_id
+
+    assert Repo.one!(
+             from(r in "runs", where: r.id == type(^expired.run_id, :binary_id), select: r.terminal_transition_id)
+           ) == "expire-" <> expired.run_id
+
     refute Repo.exists?(from(s in "run_stops", where: s.run_id == type(^expired.run_id, :binary_id)))
     refute Predicates.pause_satisfied?(expired_task.task_id)
     assert Predicates.occupied?(expired_ctx.alice_instance.id, expired_ctx.worktree_id)
@@ -442,18 +455,31 @@ defmodule SymmetryControl.DerivedPauseDrain0049cTest do
     %{task_id: task_id, room_id: room_id, bundle_id: bundle_id} = bound_task!(ctx)
     writer = admit_writer!(ctx, task_id, room_id)
 
-    live_sql = Repo.query!("SELECT run_id::text FROM protocol_live_runs WHERE run_id = $1::uuid", [UUID.dump!(writer.run_id)]).rows
+    live_sql =
+      Repo.query!("SELECT run_id::text FROM protocol_live_runs WHERE run_id = $1::uuid", [UUID.dump!(writer.run_id)]).rows
+
     assert live_sql == [[writer.run_id]]
+
     occupied_sql =
       Repo.query!(
         "SELECT instance_id::text, worktree_id::text, owner_run_id::text FROM protocol_occupied_worktrees WHERE owner_run_id = $1::uuid",
         [UUID.dump!(writer.run_id)]
       ).rows
+
     assert occupied_sql == [[ctx.alice_instance.id, ctx.worktree_id, writer.run_id]]
 
-    pause_sql = Repo.query!("SELECT task_id::text FROM protocol_pause_satisfied_tasks WHERE task_id = $1::uuid", [UUID.dump!(task_id)]).rows
+    pause_sql =
+      Repo.query!("SELECT task_id::text FROM protocol_pause_satisfied_tasks WHERE task_id = $1::uuid", [
+        UUID.dump!(task_id)
+      ]).rows
+
     assert pause_sql == []
-    resume_sql = Repo.query!("SELECT task_id::text FROM protocol_resume_allowed_tasks WHERE task_id = $1::uuid", [UUID.dump!(task_id)]).rows
+
+    resume_sql =
+      Repo.query!("SELECT task_id::text FROM protocol_resume_allowed_tasks WHERE task_id = $1::uuid", [
+        UUID.dump!(task_id)
+      ]).rows
+
     assert resume_sql == []
 
     # A task with no writer but an unresolved GDD or PR effect is not resume_allowed.
@@ -467,7 +493,10 @@ defmodule SymmetryControl.DerivedPauseDrain0049cTest do
 
     assert Predicates.pause_satisfied?(effect_task_id)
     assert Predicates.resume_allowed?(effect_task_id)
-    assert Repo.query!("SELECT task_id::text FROM protocol_resume_allowed_tasks WHERE task_id = $1::uuid", [UUID.dump!(effect_task_id)]).rows == [[effect_task_id]]
+
+    assert Repo.query!("SELECT task_id::text FROM protocol_resume_allowed_tasks WHERE task_id = $1::uuid", [
+             UUID.dump!(effect_task_id)
+           ]).rows == [[effect_task_id]]
 
     intent_id = UUID.dump!(Ecto.UUID.generate())
     now = DateTime.utc_now()
@@ -492,7 +521,11 @@ defmodule SymmetryControl.DerivedPauseDrain0049cTest do
     ])
 
     refute Predicates.resume_allowed?(effect_task_id)
-    assert Repo.query!("SELECT task_id::text FROM protocol_resume_allowed_tasks WHERE task_id = $1::uuid", [UUID.dump!(effect_task_id)]).rows == []
+
+    assert Repo.query!("SELECT task_id::text FROM protocol_resume_allowed_tasks WHERE task_id = $1::uuid", [
+             UUID.dump!(effect_task_id)
+           ]).rows == []
+
     assert Predicates.unresolved_effects?(effect_task_id)
 
     repo_id = repository(ctx.project_id, %{full_name: "acme/0049c", external_id: "repo-0049c"})
@@ -557,25 +590,38 @@ defmodule SymmetryControl.DerivedPauseDrain0049cTest do
            }
 
     Repo.update_all(from(g in "gdd_stage_intents", where: g.id == ^intent_id), set: [state: "succeeded"])
+
     Repo.update_all(
       from(t in "worktree_relay_transfers", where: t.task_id == type(^effect_task_id, :binary_id)),
       set: [state: "transferred"]
     )
 
     refute Predicates.resume_allowed?(effect_task_id)
-    assert Repo.query!("SELECT task_id::text FROM protocol_resume_allowed_tasks WHERE task_id = $1::uuid", [UUID.dump!(effect_task_id)]).rows == []
-    Repo.update_all(from(p in "pr_review_requests", where: p.task_id == type(^effect_task_id, :binary_id)), set: [state: "aborted_before_send"])
+
+    assert Repo.query!("SELECT task_id::text FROM protocol_resume_allowed_tasks WHERE task_id = $1::uuid", [
+             UUID.dump!(effect_task_id)
+           ]).rows == []
+
+    Repo.update_all(from(p in "pr_review_requests", where: p.task_id == type(^effect_task_id, :binary_id)),
+      set: [state: "aborted_before_send"]
+    )
+
     assert Predicates.resume_allowed?(effect_task_id)
 
     # Live requires an active state and a live lease; expired active rows leave live.
     live_run = SymmetryControl.AuthFixtures.run(ctx.alice_instance)
     assert Predicates.live?(live_run.run_id)
+
     Repo.update_all(
       from(l in "leases", where: l.run_id == type(^live_run.run_id, :binary_id)),
       set: [expires_at: DateTime.shift(now, hour: -1)]
     )
+
     refute Predicates.live?(live_run.run_id)
-    assert Repo.query!("SELECT run_id::text FROM protocol_live_runs WHERE run_id = $1::uuid", [UUID.dump!(live_run.run_id)]).rows == []
+
+    assert Repo.query!("SELECT run_id::text FROM protocol_live_runs WHERE run_id = $1::uuid", [
+             UUID.dump!(live_run.run_id)
+           ]).rows == []
 
     residuals = Predicates.drain_residuals()
     assert residuals.live_runs == 1
@@ -592,6 +638,7 @@ defmodule SymmetryControl.DerivedPauseDrain0049cTest do
     stop_writer!(ctx, writer)
     settle_writer!(ctx, writer, "stopped")
     assert Predicates.control_drained?()
+
     assert Predicates.drain_residuals() == %{
              live_runs: 0,
              occupied_worktrees: 0,
@@ -614,10 +661,24 @@ defmodule SymmetryControl.DerivedPauseDrain0049cTest do
 
     ack = heartbeat!(ctx, instance_cred, "unclaimed", nil)
     assert_ack_schema!(ack)
-    assert [%{local_worktree_id: local_id, reason: "control_occupied_daemon_unclaimed", authoritative_owner_run_id: owner, reported_owner_run_id: nil}] = ack[:reconcile]
+
+    assert [
+             %{
+               local_worktree_id: local_id,
+               reason: "control_occupied_daemon_unclaimed",
+               authoritative_owner_run_id: owner,
+               reported_owner_run_id: nil
+             }
+           ] = ack[:reconcile]
+
     assert local_id == ctx.local_worktree_id
     assert owner == writer.run_id
-    assert open_reconcile(ctx) == %{reason: "control_occupied_daemon_unclaimed", authoritative: writer.run_id, reported: nil}
+
+    assert open_reconcile(ctx) == %{
+             reason: "control_occupied_daemon_unclaimed",
+             authoritative: writer.run_id,
+             reported: nil
+           }
 
     # The report never clears, creates or stops anything.
     assert claim_row(ctx.alice_instance.id, ctx.worktree_id) == claim_before
@@ -634,7 +695,10 @@ defmodule SymmetryControl.DerivedPauseDrain0049cTest do
     wrong_owner = Ecto.UUID.generate()
     mismatch = heartbeat!(ctx, instance_cred, "writer", wrong_owner)
     assert_ack_schema!(mismatch)
-    assert [%{reason: "owner_mismatch", authoritative_owner_run_id: ^owner, reported_owner_run_id: ^wrong_owner}] = mismatch[:reconcile]
+
+    assert [%{reason: "owner_mismatch", authoritative_owner_run_id: ^owner, reported_owner_run_id: ^wrong_owner}] =
+             mismatch[:reconcile]
+
     assert owner == writer.run_id
     assert claim_row(ctx.alice_instance.id, ctx.worktree_id) == claim_before
 
@@ -652,9 +716,20 @@ defmodule SymmetryControl.DerivedPauseDrain0049cTest do
 
     pending_ack = heartbeat!(ctx, instance_cred, "writer", writer.run_id)
     assert_ack_schema!(pending_ack)
-    assert [%{reason: "daemon_claimed_control_unoccupied", authoritative_owner_run_id: nil, reported_owner_run_id: ^owner}] = pending_ack[:reconcile]
+
+    assert [
+             %{
+               reason: "daemon_claimed_control_unoccupied",
+               authoritative_owner_run_id: nil,
+               reported_owner_run_id: ^owner
+             }
+           ] = pending_ack[:reconcile]
+
     assert owner == writer.run_id
-    assert Repo.aggregate(from(s in "run_stops", where: s.run_id == type(^writer.run_id, :binary_id)), :count) == stops_before
+
+    assert Repo.aggregate(from(s in "run_stops", where: s.run_id == type(^writer.run_id, :binary_id)), :count) ==
+             stops_before
+
     assert claim_row(ctx.alice_instance.id, ctx.worktree_id).owner_run_id == nil
 
     final = heartbeat!(ctx, instance_cred, "unclaimed", nil)
@@ -665,7 +740,10 @@ defmodule SymmetryControl.DerivedPauseDrain0049cTest do
   test "heartbeat resolves reconcile requests for unreported worktrees once Control occupancy clears" do
     ctx = world()
     extra_local = sha256("worktree-extra-" <> Integer.to_string(System.unique_integer([:positive])))
-    extra_worktree = register_worktree!(ctx.alice_instance, ctx.alice_instance_token, extra_local, "/srv/symmetry-0049c/extra")
+
+    extra_worktree =
+      register_worktree!(ctx.alice_instance, ctx.alice_instance_token, extra_local, "/srv/symmetry-0049c/extra")
+
     extra_ctx = Map.merge(ctx, %{local_worktree_id: extra_local, worktree_id: extra_worktree})
     %{task_id: task_id, room_id: room_id} = bound_task!(extra_ctx)
     writer = admit_writer!(extra_ctx, task_id, room_id)
@@ -684,7 +762,7 @@ defmodule SymmetryControl.DerivedPauseDrain0049cTest do
            ] = ack[:reconcile]
 
     assert owner == writer.run_id
-    refute is_nil(open_reconcile(ctx, extra_worktree))
+    assert open_reconcile(ctx, extra_worktree)
 
     stop_writer!(extra_ctx, writer)
     resolved = heartbeat!(ctx, instance_cred, "unclaimed", nil)
@@ -771,7 +849,7 @@ defmodule SymmetryControl.DerivedPauseDrain0049cTest do
     body = %{
       "schema_version" => "symmetry.v2.worktree_heartbeat",
       "instance_id" => ctx.alice_instance.id,
-      "generated_at" => DateTime.utc_now() |> DateTime.to_iso8601(),
+      "generated_at" => DateTime.to_iso8601(DateTime.utc_now()),
       "worktrees" => worktrees,
       "harnesses" => [],
       "harness" => %{
@@ -797,19 +875,18 @@ defmodule SymmetryControl.DerivedPauseDrain0049cTest do
   defp open_reconcile(ctx, worktree_id \\ nil) do
     target_worktree = worktree_id || ctx.worktree_id
 
-    Repo.one(
-      from(q in "worktree_reconcile_requests",
-        where:
-          q.instance_id == type(^ctx.alice_instance.id, :binary_id) and
-            q.worktree_id == type(^target_worktree, :binary_id) and
-            is_nil(q.resolved_at),
-        select: %{
-          reason: q.reason,
-          authoritative: q.authoritative_owner_run_id,
-          reported: q.reported_owner_run_id
-        }
-      )
+    from(q in "worktree_reconcile_requests",
+      where:
+        q.instance_id == type(^ctx.alice_instance.id, :binary_id) and
+          q.worktree_id == type(^target_worktree, :binary_id) and
+          is_nil(q.resolved_at),
+      select: %{
+        reason: q.reason,
+        authoritative: q.authoritative_owner_run_id,
+        reported: q.reported_owner_run_id
+      }
     )
+    |> Repo.one()
     |> case do
       nil -> nil
       row -> %{row | authoritative: UUID.string(row.authoritative), reported: UUID.string(row.reported)}

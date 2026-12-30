@@ -119,7 +119,7 @@ defmodule SymmetryControl.ExpireRuns0048bTest do
   test "heartbeat never renews a Run lease", ctx do
     expiry = DateTime.shift(ctx.base, second: @lease_ttl_seconds)
     run = readonly_run(ctx, expires_at: expiry)
-    Clock.put_test_time(DateTime.shift(ctx.base, second: 300))
+    Clock.put_test_time(DateTime.shift(ctx.base, minute: 5))
 
     attrs = %{
       "instance_id" => ctx.instance.id,
@@ -147,8 +147,10 @@ defmodule SymmetryControl.ExpireRuns0048bTest do
     Clock.put_test_time(DateTime.shift(expiry, second: @grace_seconds + 3_600))
     assert Runs.expire_overdue_runs() == 0
     assert {:ok, :already_settled} = Runs.expire_run(run.run_id)
+
     assert {:ok, {:replayed, receipt}} =
              Runs.settle_terminal(run.run_id, transition, body, instance_credential(ctx.instance))
+
     assert receipt["state"] == "succeeded"
     assert run_state(run.run_id) == %{state: "succeeded", terminal: transition, active_turn: nil}
   end
@@ -167,7 +169,7 @@ defmodule SymmetryControl.ExpireRuns0048bTest do
     assert lease_expiry(run.run_id) == expiry
 
     # Strictly after grace the reaper ends the Run once.
-    Clock.put_test_time(DateTime.add(expiry, @grace_seconds, :second) |> DateTime.add(1, :microsecond))
+    expiry |> DateTime.shift(second: @grace_seconds) |> DateTime.add(1, :microsecond) |> Clock.put_test_time()
     assert Runs.expire_overdue_runs() == 1
     assert Runs.expire_overdue_runs() == 0
 
@@ -194,7 +196,9 @@ defmodule SymmetryControl.ExpireRuns0048bTest do
     # Once ended by expiry, a late Daemon End is terminal_already_settled; Renew cannot revive it.
     transition = "late-end"
     body = terminal_body(run, transition, "failed")
-    assert {:error, :terminal_already_settled} = Runs.settle_terminal(run.run_id, transition, body, instance_credential(ctx.instance))
+
+    assert {:error, :terminal_already_settled} =
+             Runs.settle_terminal(run.run_id, transition, body, instance_credential(ctx.instance))
 
     assert {:error, :terminal_already_settled} =
              Runs.record_progress(
@@ -213,19 +217,24 @@ defmodule SymmetryControl.ExpireRuns0048bTest do
     transition = "past-grace-end"
     body = terminal_body(run, transition, "failed")
 
-    Clock.put_test_time(DateTime.add(expiry, @grace_seconds, :second) |> DateTime.add(1, :microsecond))
-    assert {:error, :terminal_grace_expired} = Runs.settle_terminal(run.run_id, transition, body, instance_credential(ctx.instance))
+    expiry |> DateTime.shift(second: @grace_seconds) |> DateTime.add(1, :microsecond) |> Clock.put_test_time()
+
+    assert {:error, :terminal_grace_expired} =
+             Runs.settle_terminal(run.run_id, transition, body, instance_credential(ctx.instance))
+
     assert run_state(run.run_id).state == "running"
 
     assert Runs.expire_overdue_runs() == 1
     assert run_state(run.run_id).state == "failed"
-    assert {:error, :terminal_already_settled} = Runs.settle_terminal(run.run_id, transition, body, instance_credential(ctx.instance))
+
+    assert {:error, :terminal_already_settled} =
+             Runs.settle_terminal(run.run_id, transition, body, instance_credential(ctx.instance))
   end
 
   test "ExpiryWorker perform invokes the reaper", ctx do
     expiry = DateTime.shift(ctx.base, second: @lease_ttl_seconds)
     run = readonly_run(ctx, expires_at: expiry)
-    Clock.put_test_time(DateTime.add(expiry, @grace_seconds, :second) |> DateTime.add(1, :microsecond))
+    expiry |> DateTime.shift(second: @grace_seconds) |> DateTime.add(1, :microsecond) |> Clock.put_test_time()
 
     assert :ok = ExpiryWorker.perform(%Oban.Job{})
     assert run_state(run.run_id).state == "failed"
@@ -273,7 +282,9 @@ defmodule SymmetryControl.ExpireRuns0048bTest do
   end
 
   defp claim_owner(worktree_id) do
-    Repo.one!(from(c in "worktree_claims", where: c.worktree_id == type(^worktree_id, :binary_id), select: c.owner_run_id))
+    Repo.one!(
+      from(c in "worktree_claims", where: c.worktree_id == type(^worktree_id, :binary_id), select: c.owner_run_id)
+    )
   end
 
   defp run_state(run_id) do

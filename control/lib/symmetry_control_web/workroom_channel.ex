@@ -99,9 +99,14 @@ defmodule SymmetryControlWeb.WorkroomChannel do
 
     case_result =
       case Protocol.decode_channel(topic, event, payload) do
-        {:ok, validated} -> dispatch(event, validated, socket)
-        {:error, :unknown_event, _detail} -> {:reply, WireErrors.channel_error(:unknown_event), socket}
-        {:error, :invalid_request, detail} -> {:reply, WireErrors.channel_error("invalid_request", detail: detail), socket}
+        {:ok, validated} ->
+          dispatch(event, validated, socket)
+
+        {:error, :unknown_event, _detail} ->
+          {:reply, WireErrors.channel_error(:unknown_event), socket}
+
+        {:error, :invalid_request, detail} ->
+          {:reply, WireErrors.channel_error("invalid_request", detail: detail), socket}
       end
 
     assert_error_reply!(case_result, topic)
@@ -355,18 +360,15 @@ defmodule SymmetryControlWeb.WorkroomChannel do
               cond do
                 chunk_seq <= last_seq ->
                   {:dropped,
-                   assign(socket, :preview_cache,
-                     {access, Map.put(cache, key, {last_seq, access, next_expires_at})})}
+                   assign(socket, :preview_cache, {access, Map.put(cache, key, {last_seq, access, next_expires_at})})}
 
                 chunk_seq == last_seq + 1 ->
                   {:publish,
-                   assign(socket, :preview_cache,
-                     {access, Map.put(cache, key, {chunk_seq, access, next_expires_at})})}
+                   assign(socket, :preview_cache, {access, Map.put(cache, key, {chunk_seq, access, next_expires_at})})}
 
                 true ->
                   {:error, {:chunk_seq_gap, last_seq + 1},
-                   assign(socket, :preview_cache,
-                     {access, Map.put(cache, key, {last_seq, access, next_expires_at})})}
+                   assign(socket, :preview_cache, {access, Map.put(cache, key, {last_seq, access, next_expires_at})})}
               end
 
             {:error, reason} ->

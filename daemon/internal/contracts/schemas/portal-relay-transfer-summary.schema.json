@@ -48,8 +48,7 @@
       "unevaluatedProperties": false
     },
     "target_owner_name": {
-      "type": "string",
-      "maxLength": 120
+      "type": "string"
     },
     "state": {
       "type": "string",
@@ -75,8 +74,11 @@
     "manifest",
     "excluded_paths",
     "target_instance_id",
+    "target_hostname",
+    "target_owner_user_id",
     "target_owner_name",
-    "state"
+    "state",
+    "expires_at"
   ],
   "$defs": {
     "RecordUnknown": {

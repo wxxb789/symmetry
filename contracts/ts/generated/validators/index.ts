@@ -75,7 +75,6 @@ import { operationAck } from "./operation-ack.ts";
 import { pauseTakeoverRequest } from "./pause-takeover-request.ts";
 import { phoenixFrameTuple } from "./phoenix-frame-tuple.ts";
 import { pinMemoryNoteRequest } from "./pin-memory-note-request.ts";
-import { portalActiveRun } from "./portal-active-run.ts";
 import { portalAllowedActions } from "./portal-allowed-actions.ts";
 import { portalArchiveSessionsView } from "./portal-archive-sessions-view.ts";
 import { portalBoardView } from "./portal-board-view.ts";
@@ -87,7 +86,6 @@ import { portalMemoryNoteRevisionsView } from "./portal-memory-note-revisions-vi
 import { portalMemoryNotesView } from "./portal-memory-notes-view.ts";
 import { portalMemoryPinView } from "./portal-memory-pin-view.ts";
 import { portalOwnedInstance } from "./portal-owned-instance.ts";
-import { portalPendingApproval } from "./portal-pending-approval.ts";
 import { portalProjectRef } from "./portal-project-ref.ts";
 import { portalRegisteredWorktree } from "./portal-registered-worktree.ts";
 import { portalRelayInviteReceipt } from "./portal-relay-invite-receipt.ts";
@@ -283,7 +281,6 @@ export const validators = {
   "pause-takeover-request": pauseTakeoverRequest,
   "phoenix-frame-tuple": phoenixFrameTuple,
   "pin-memory-note-request": pinMemoryNoteRequest,
-  "portal-active-run": portalActiveRun,
   "portal-allowed-actions": portalAllowedActions,
   "portal-archive-sessions-view": portalArchiveSessionsView,
   "portal-board-view": portalBoardView,
@@ -295,7 +292,6 @@ export const validators = {
   "portal-memory-notes-view": portalMemoryNotesView,
   "portal-memory-pin-view": portalMemoryPinView,
   "portal-owned-instance": portalOwnedInstance,
-  "portal-pending-approval": portalPendingApproval,
   "portal-project-ref": portalProjectRef,
   "portal-registered-worktree": portalRegisteredWorktree,
   "portal-relay-invite-receipt": portalRelayInviteReceipt,

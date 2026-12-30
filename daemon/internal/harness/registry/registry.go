@@ -40,19 +40,20 @@ func New(adapters ...harness.Adapter) (*Registry, error) {
 		if adapter == nil {
 			return nil, fmt.Errorf("registry: nil adapter")
 		}
-		kind := adapter.Kind()
+		spec := adapter.Describe()
+		kind := spec.HarnessKind
 		if _, exists := index.byKind[kind]; exists {
 			return nil, fmt.Errorf("registry: duplicate kind %q", kind)
 		}
 		index.byKind[kind] = adapter
 		index.adapters = append(index.adapters, adapter)
-		for _, name := range append([]string{adapter.Executable()}, adapter.Aliases()...) {
+		for _, name := range append([]string{spec.Binary}, spec.AliasNames...) {
 			key := normalize(name)
 			if key == "" {
 				continue
 			}
-			if existing, exists := index.byExecutable[key]; exists && existing.Kind() != kind {
-				return nil, fmt.Errorf("registry: executable name %q collides between %q and %q", key, existing.Kind(), kind)
+			if existing, exists := index.byExecutable[key]; exists && existing.Describe().HarnessKind != kind {
+				return nil, fmt.Errorf("registry: executable name %q collides between %q and %q", key, existing.Describe().HarnessKind, kind)
 			}
 			index.byExecutable[key] = adapter
 		}
@@ -88,7 +89,7 @@ func Default() *Registry {
 	return defaultRegistry
 }
 
-// Adapter resolves one canonical kind, including hidden fail-closed adapters.
+// Adapter resolves one canonical kind.
 func (registry *Registry) Adapter(kind harness.Kind) (harness.Adapter, bool) {
 	adapter, ok := registry.byKind[kind]
 	return adapter, ok
@@ -100,37 +101,21 @@ func (registry *Registry) ByExecutable(name string) (harness.Adapter, bool) {
 	return adapter, ok
 }
 
-// Adapters returns every registered adapter in registration order.
-func (registry *Registry) Adapters() []harness.Adapter {
-	return append([]harness.Adapter(nil), registry.adapters...)
-}
-
-// Discoverable returns adapters that heartbeat discovery advertises.
-func (registry *Registry) Discoverable() []harness.Adapter {
-	out := make([]harness.Adapter, 0, len(registry.adapters))
-	for _, adapter := range registry.adapters {
-		if adapter.Discoverable() {
-			out = append(out, adapter)
-		}
+// Plan turns one caller command into the executable launch of the adapter that
+// owns argv[0]. A binary no adapter owns is planned as an unverified command.
+func (registry *Registry) Plan(request harness.LaunchRequest) (*harness.Launch, error) {
+	var adapter harness.Adapter
+	if len(request.Argv) > 0 {
+		adapter, _ = registry.ByExecutable(request.Argv[0])
 	}
-	return out
+	return harness.PlanLaunch(adapter, request)
 }
 
-// Kinds returns discoverable kinds in registration order.
-func (registry *Registry) Kinds() []harness.Kind {
-	adapters := registry.Discoverable()
-	kinds := make([]harness.Kind, 0, len(adapters))
-	for _, adapter := range adapters {
-		kinds = append(kinds, adapter.Kind())
-	}
-	return kinds
-}
-
-// Discover probes the requested adapters (all discoverable adapters when the
-// caller names no candidates).
+// Discover probes the requested adapters (every registered adapter when the
+// caller names none).
 func (registry *Registry) Discover(ctx context.Context, options harness.Options) ([]harness.Report, error) {
 	if len(options.Adapters) == 0 {
-		options.Adapters = registry.Discoverable()
+		options.Adapters = append([]harness.Adapter(nil), registry.adapters...)
 	}
 	return harness.Discover(ctx, options)
 }

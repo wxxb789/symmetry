@@ -20,11 +20,8 @@ defmodule SymmetryControl.Predicates do
 
   @spec live?(term()) :: boolean()
   def live?(run_id) do
-    with run when is_binary(run) <- canonical_uuid(run_id) do
-      Repo.exists?(
-        from(l in "protocol_live_runs", where: l.run_id == type(^run, :binary_id))
-      )
-    else
+    case canonical_uuid(run_id) do
+      run when is_binary(run) -> Repo.exists?(from(l in "protocol_live_runs", where: l.run_id == type(^run, :binary_id)))
       _other -> false
     end
   end
@@ -47,14 +44,16 @@ defmodule SymmetryControl.Predicates do
 
   @spec occupied_any_instance?(term()) :: boolean()
   def occupied_any_instance?(worktree_id) do
-    with worktree when is_binary(worktree) <- canonical_uuid(worktree_id) do
-      Repo.exists?(
-        from(o in "protocol_occupied_worktrees",
-          where: o.worktree_id == type(^worktree, :binary_id)
+    case canonical_uuid(worktree_id) do
+      worktree when is_binary(worktree) ->
+        Repo.exists?(
+          from(o in "protocol_occupied_worktrees",
+            where: o.worktree_id == type(^worktree, :binary_id)
+          )
         )
-      )
-    else
-      _other -> false
+
+      _other ->
+        false
     end
   end
 
@@ -83,28 +82,31 @@ defmodule SymmetryControl.Predicates do
 
   @spec pause_satisfied?(term()) :: boolean()
   def pause_satisfied?(task_id) do
-    with task when is_binary(task) <- canonical_uuid(task_id) do
-      Repo.exists?(
-        from(p in "protocol_pause_satisfied_tasks",
-          where: p.task_id == type(^task, :binary_id)
+    case canonical_uuid(task_id) do
+      task when is_binary(task) ->
+        Repo.exists?(
+          from(p in "protocol_pause_satisfied_tasks",
+            where: p.task_id == type(^task, :binary_id)
+          )
         )
-      )
-    else
-      _other -> false
+
+      _other ->
+        false
     end
   end
 
   @spec live_writer_for_task?(term()) :: boolean()
   def live_writer_for_task?(task_id) do
-    with task when is_binary(task) <- canonical_uuid(task_id) do
-      Repo.exists?(
-        from(l in "protocol_live_runs",
-          where:
-            l.task_id == type(^task, :binary_id) and l.access_mode == "writer"
+    case canonical_uuid(task_id) do
+      task when is_binary(task) ->
+        Repo.exists?(
+          from(l in "protocol_live_runs",
+            where: l.task_id == type(^task, :binary_id) and l.access_mode == "writer"
+          )
         )
-      )
-    else
-      _other -> false
+
+      _other ->
+        false
     end
   end
 
@@ -117,36 +119,40 @@ defmodule SymmetryControl.Predicates do
 
   @spec unresolved_effects?(term()) :: boolean()
   def unresolved_effects?(task_id) do
-    with task when is_binary(task) <- canonical_uuid(task_id) do
-      Repo.exists?(
-        from(g in "gdd_stage_intents",
-          where:
-            g.task_id == type(^task, :binary_id) and
-              g.state in ["dispatch_admitted", "running", "potentially_issued", "unknown_needs_readback"]
-        )
-      ) or
+    case canonical_uuid(task_id) do
+      task when is_binary(task) ->
         Repo.exists?(
-          from(r in "pr_review_requests",
+          from(g in "gdd_stage_intents",
             where:
-              r.task_id == type(^task, :binary_id) and
-                r.state in ["dispatch_admitted", "potentially_issued", "unknown_needs_readback"]
+              g.task_id == type(^task, :binary_id) and
+                g.state in ["dispatch_admitted", "running", "potentially_issued", "unknown_needs_readback"]
           )
-        )
-    else
-      _other -> false
+        ) or
+          Repo.exists?(
+            from(r in "pr_review_requests",
+              where:
+                r.task_id == type(^task, :binary_id) and
+                  r.state in ["dispatch_admitted", "potentially_issued", "unknown_needs_readback"]
+            )
+          )
+
+      _other ->
+        false
     end
   end
 
   @spec resume_allowed?(term()) :: boolean()
   def resume_allowed?(task_id) do
-    with task when is_binary(task) <- canonical_uuid(task_id) do
-      Repo.exists?(
-        from(r in "protocol_resume_allowed_tasks",
-          where: r.task_id == type(^task, :binary_id)
+    case canonical_uuid(task_id) do
+      task when is_binary(task) ->
+        Repo.exists?(
+          from(r in "protocol_resume_allowed_tasks",
+            where: r.task_id == type(^task, :binary_id)
+          )
         )
-      )
-    else
-      _other -> false
+
+      _other ->
+        false
     end
   end
 
@@ -172,20 +178,19 @@ defmodule SymmetryControl.Predicates do
   @doc "Representative blocking writer Run for each Task whose pause barrier is open."
   @spec pausing_tasks() :: [map()]
   def pausing_tasks do
-    Repo.all(
-      from(u in "protocol_unstopped_writer_runs",
-        join: t in "tasks",
-        on: t.id == u.task_id,
-        where: not is_nil(u.task_id),
-        order_by: [asc: t.id, asc: u.run_id],
-        select: %{
-          task_id: t.id,
-          host_instance_id: t.host_instance_id,
-          run_id: u.run_id,
-          run_instance_id: u.instance_id
-        }
-      )
+    from(u in "protocol_unstopped_writer_runs",
+      join: t in "tasks",
+      on: t.id == u.task_id,
+      where: not is_nil(u.task_id),
+      order_by: [asc: t.id, asc: u.run_id],
+      select: %{
+        task_id: t.id,
+        host_instance_id: t.host_instance_id,
+        run_id: u.run_id,
+        run_instance_id: u.instance_id
+      }
     )
+    |> Repo.all()
     |> Enum.reduce(%{}, fn row, acc ->
       Map.put_new(acc, row.task_id, %{
         task_id: UUID.string(row.task_id),

@@ -41,10 +41,6 @@ func isAmbiguousUploadOutcome(err error) bool {
 }
 
 func (e *Engine) persistOutboxBlock(ctx context.Context, stage OutboxStage, batchID string, uploadErr error) {
-	bs, ok := e.cursors.(OutboxBlockStore)
-	if !ok {
-		return
-	}
 	block := OutboxBlock{
 		Kind:      "terminal_reject",
 		BatchID:   batchID,
@@ -59,7 +55,7 @@ func (e *Engine) persistOutboxBlock(ctx context.Context, stage OutboxStage, batc
 		block.Status = protocolErr.Status
 		block.Code = protocolErr.Code
 	}
-	if err := bs.MarkOutboxBlocked(ctx, stage.SourceID, stage.StageID, block); err != nil {
+	if err := e.cursors.MarkOutboxBlocked(ctx, stage.SourceID, stage.StageID, block); err != nil {
 		e.onError(fmt.Errorf("source %s: persist outbox block: %w", stage.SourceID, err))
 	}
 }
@@ -68,20 +64,14 @@ func (e *Engine) clearInFlightMarker(ctx context.Context, stage *OutboxStage) {
 	if stage.InFlightBatch == nil {
 		return
 	}
-	if ifs, ok := e.cursors.(OutboxInFlightStore); ok {
-		if err := ifs.ClearOutboxInFlight(ctx, stage.SourceID, stage.StageID); err != nil {
-			e.onError(fmt.Errorf("source %s: clear outbox in-flight: %w", stage.SourceID, err))
-			return
-		}
+	if err := e.cursors.ClearOutboxInFlight(ctx, stage.SourceID, stage.StageID); err != nil {
+		e.onError(fmt.Errorf("source %s: clear outbox in-flight: %w", stage.SourceID, err))
+		return
 	}
 	stage.InFlightBatch = nil
 }
 
 func (e *Engine) persistUnresolvedAcceptanceBlock(ctx context.Context, stage OutboxStage) {
-	bs, ok := e.cursors.(OutboxBlockStore)
-	if !ok {
-		return
-	}
 	if stage.Blocked != nil && stage.Blocked.Kind == "unresolved_in_flight_revoked" {
 		return
 	}
@@ -95,7 +85,7 @@ func (e *Engine) persistUnresolvedAcceptanceBlock(ctx context.Context, stage Out
 		Message:   "provenance revoked while batch upload outcome was unresolved; stage quarantined without re-uploading",
 		BlockedAt: time.Now().UTC().Format(time.RFC3339),
 	}
-	if err := bs.MarkOutboxBlocked(ctx, stage.SourceID, stage.StageID, block); err != nil {
+	if err := e.cursors.MarkOutboxBlocked(ctx, stage.SourceID, stage.StageID, block); err != nil {
 		e.onError(fmt.Errorf("source %s: persist unresolved acceptance block: %w", stage.SourceID, err))
 	}
 }

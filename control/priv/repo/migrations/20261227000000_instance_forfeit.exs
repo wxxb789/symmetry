@@ -16,10 +16,14 @@ defmodule SymmetryControl.Repo.Migrations.InstanceForfeit do
       add :recorded_at, :timestamptz, null: false
     end
 
-    create constraint(:run_admin_stops, :run_admin_stops_revoke_epoch_check, check: "revoke_epoch >= 0")
+    create constraint(:run_admin_stops, :run_admin_stops_revoke_epoch_check,
+             check: "revoke_epoch >= 0"
+           )
 
     create table(:instance_forfeits, primary_key: false) do
-      add :instance_id, references(:instances, type: :uuid, on_delete: :restrict), primary_key: true
+      add :instance_id, references(:instances, type: :uuid, on_delete: :restrict),
+        primary_key: true
+
       add :revoke_epoch, :bigint, primary_key: true
       add :authority_user_id, references(:users, type: :uuid, on_delete: :restrict), null: false
       add :declared_lost, :boolean, null: false, default: false
@@ -30,7 +34,9 @@ defmodule SymmetryControl.Repo.Migrations.InstanceForfeit do
       add :settled_at, :timestamptz
     end
 
-    create constraint(:instance_forfeits, :instance_forfeits_revoke_epoch_check, check: "revoke_epoch >= 0")
+    create constraint(:instance_forfeits, :instance_forfeits_revoke_epoch_check,
+             check: "revoke_epoch >= 0"
+           )
 
     drop constraint(:runs, :runs_state_check)
 
@@ -44,7 +50,8 @@ defmodule SymmetryControl.Repo.Migrations.InstanceForfeit do
     drop constraint(:runs, :runs_state_check)
 
     create constraint(:runs, :runs_state_check,
-             check: "state IN ('claimed', 'running', 'stopping', 'succeeded', 'failed', 'stopped')"
+             check:
+               "state IN ('claimed', 'running', 'stopping', 'succeeded', 'failed', 'stopped')"
            )
 
     drop table(:instance_forfeits)

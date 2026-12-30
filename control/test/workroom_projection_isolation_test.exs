@@ -81,9 +81,7 @@ defmodule SymmetryControlWeb.WorkroomProjectionIsolationTest do
       {:ok, _state_again} = Query.room_state_projection(ctx.room)
 
       %{rows: [[advisory_count]]} =
-        Repo.query!(
-          "SELECT count(*) FROM pg_locks WHERE pid = pg_backend_pid() AND locktype = 'advisory'"
-        )
+        Repo.query!("SELECT count(*) FROM pg_locks WHERE pid = pg_backend_pid() AND locktype = 'advisory'")
 
       assert advisory_count == 0
     end)
@@ -128,9 +126,7 @@ defmodule SymmetryControlWeb.WorkroomProjectionIsolationTest do
         %{rows: [[read_only]]} = ReleaseProbeRepo.query!("SHOW transaction_read_only")
 
         %{rows: [[advisory_count]]} =
-          ReleaseProbeRepo.query!(
-            "SELECT count(*) FROM pg_locks WHERE pid = pg_backend_pid() AND locktype = 'advisory'"
-          )
+          ReleaseProbeRepo.query!("SELECT count(*) FROM pg_locks WHERE pid = pg_backend_pid() AND locktype = 'advisory'")
 
         %{isolation: isolation, read_only: read_only, advisory_count: advisory_count}
       end)
@@ -197,16 +193,14 @@ defmodule SymmetryControlWeb.WorkroomProjectionIsolationTest do
     assert length(reads) == 40
 
     committed =
-      Map.new(
-        [
-          {base["state_version"], %{room_seq: base["room_seq"], plan: base["snapshot"]["plan"]}}
-          | for receipt <- List.flatten(writer_results) do
-              room_seq = receipt.event_seq
-              state_version = base["state_version"] + (room_seq - base["room_seq"])
-              {state_version, %{room_seq: room_seq, plan: receipt.plan}}
-            end
-        ]
-      )
+      Map.new([
+        {base["state_version"], %{room_seq: base["room_seq"], plan: base["snapshot"]["plan"]}}
+        | for receipt <- List.flatten(writer_results) do
+            room_seq = receipt.event_seq
+            state_version = base["state_version"] + (room_seq - base["room_seq"])
+            {state_version, %{room_seq: room_seq, plan: receipt.plan}}
+          end
+      ])
 
     assert map_size(committed) == 21
     assert Enum.all?(base["state_version"]..(base["state_version"] + 20), &Map.has_key?(committed, &1))

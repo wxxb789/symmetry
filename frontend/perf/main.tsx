@@ -3,17 +3,15 @@ import "@fontsource-variable/jetbrains-mono";
 import "../src/styles/app.css";
 import { render } from "@solidjs/web";
 import { streamChunks } from "../src/workroom/fixture-data.ts";
-import { advanceFixtureCut, createFixtureSource } from "../src/workroom/fixture-source.ts";
+import { advanceFixtureCut, createFixtureRoom, type FixtureRoom } from "../src/workroom/fixture-room.ts";
 import { FixtureWorkroom } from "../src/workroom/fixture-workroom.tsx";
-import type { WorkroomSource } from "../src/workroom/source.ts";
-import { loadHistory } from "../src/workroom/timeline.tsx";
 import { highlighterStats } from "../src/lib/highlighter.ts";
 import { markdownCacheStats } from "../src/lib/markdown-lex.ts";
 import { applyTextScale } from "../src/shell/theme.ts";
 
 const CUT = 5000;
 const LIVE = { run_id: "run-live", turn_id: "t-live" };
-let source: WorkroomSource | undefined;
+let room: FixtureRoom | undefined;
 let streamTimer: number | undefined;
 let chunkIndex = 0;
 const chunks = streamChunks(LIVE.run_id, LIVE.turn_id, 20_000);
@@ -43,16 +41,15 @@ function setVisibility(hidden: boolean): void {
 }
 
 const api = {
-  ready: () => source?.state() === "live" && document.querySelector("[data-row-key]") !== null,
+  ready: () => room?.state() === "live" && document.querySelector("[data-row-key]") !== null,
   scroller: (): HTMLElement | null => document.querySelector('[role="log"]'),
   /** 60 chunks/sec × 48 B into the live tail turn (closed fences included). */
   startStream: (perSecond = 60) => {
     window.clearInterval(streamTimer);
     streamTimer = window.setInterval(() => {
       const chunk = chunks[chunkIndex++];
-      if (chunk === undefined || source === undefined) return;
-      source.channel.receiveTokenDelta(chunk);
-      source.view.sync();
+      if (chunk === undefined || room === undefined) return;
+      room.server.tokenDelta(chunk);
     }, 1000 / perSecond);
   },
   stopStream: () => window.clearInterval(streamTimer),
@@ -105,7 +102,7 @@ const api = {
   },
   setHidden: setVisibility,
   /** What the "Jump to latest" pill does while the window is paged away from the tail: an explicit tail-window request. */
-  jumpToLatest: async (): Promise<boolean> => (source === undefined ? false : loadHistory(source, { kind: "tail" }, new AbortController().signal)),
+  jumpToLatest: async (): Promise<boolean> => (room === undefined ? false : room.page("tail")),
   /** Collapses or reopens the inspector from the keyboard (changes the timeline width). */
   toggleInspector: () => {
     const splitter = document.querySelector<HTMLElement>('[role="separator"][aria-label="Resize inspector"]');
@@ -149,34 +146,37 @@ const api = {
   setTextScale: (scale: number) => applyTextScale(scale),
   /** Pushes `bytes` of hidden-tab stream text in 16 KiB chunks (drives the hidden buffer past its cap). */
   floodStream: (bytes: number) => {
-    if (source === undefined) return;
+    if (room === undefined) return;
     for (let sent = 0; sent < bytes; sent += 16 * 1024) {
       const chunk = chunks[chunkIndex++];
       if (chunk === undefined) return;
-      source.channel.receiveTokenDelta({ ...chunk, text: "x".repeat(16 * 1024) });
+      room.server.tokenDelta({ ...chunk, text: "x".repeat(16 * 1024) });
     }
-    source.view.sync();
   },
   appendLive: (count: number) => {
-    if (source !== undefined) advanceFixtureCut(source, source.channel.roomSeq + count);
+    if (room !== undefined) advanceFixtureCut(room, room.diagnostics().roomSeq + count);
   },
-  stats: () => ({
-    entries: source?.channel.entries.length ?? 0,
-    windowBytes: source?.channel.windowBytes ?? 0,
-    firstSeq: source?.channel.entries[0]?.seq ?? 0,
-    lastSeq: source?.channel.entries.at(-1)?.seq ?? 0,
-    contiguousSeq: source?.channel.roomSeq ?? 0,
-    hasNewer: source?.channel.hasNewer ?? false,
-    hidden: source?.channel.hidden ?? false,
-    phase: source?.channel.phase ?? "idle",
-    needsSnapshot: source?.channel.needsSnapshotOnVisible ?? false,
-    hiddenBytes: source?.channel.hiddenBufferedBytes() ?? 0,
-    hiddenChunks: source?.channel.hiddenBufferedChunks() ?? 0,
-    streamLength: source?.channel.streamingBuffers.get(`${LIVE.run_id}:${LIVE.turn_id}`)?.text.length ?? 0,
-    mountedRows: document.querySelectorAll("[data-row-key]").length,
-    highlighter: highlighterStats(),
-    markdownCache: markdownCacheStats(),
-  }),
+  stats: () => {
+    const window = room?.view.peekWindow();
+    const diagnostics = room?.diagnostics();
+    return {
+      entries: window?.entries.length ?? 0,
+      windowBytes: diagnostics?.windowBytes ?? 0,
+      firstSeq: window?.entries[0]?.seq ?? 0,
+      lastSeq: window?.entries.at(-1)?.seq ?? 0,
+      contiguousSeq: diagnostics?.roomSeq ?? 0,
+      hasNewer: window?.hasNewer ?? false,
+      hidden: diagnostics?.hidden ?? false,
+      phase: diagnostics?.phase ?? "idle",
+      needsSnapshot: diagnostics?.needsSnapshotOnVisible ?? false,
+      hiddenBytes: diagnostics?.hiddenBytes ?? 0,
+      hiddenChunks: diagnostics?.hiddenChunks ?? 0,
+      streamLength: diagnostics?.streamedChars ?? 0,
+      mountedRows: document.querySelectorAll("[data-row-key]").length,
+      highlighter: highlighterStats(),
+      markdownCache: markdownCacheStats(),
+    };
+  },
 };
 
 declare global {
@@ -191,16 +191,19 @@ if (root !== null) {
   render(
     () => (
       <FixtureWorkroom
-        source={() => {
-          const fixture = createFixtureSource({ cutSeq: CUT, activeTurns: [LIVE] });
-          source = {
-            ...fixture,
-            history: async (fromSeq, toSeq, signal) => {
-              await historyGate?.promise;
-              return fixture.history(fromSeq, toSeq, signal);
-            },
-          };
-          return source;
+        room={() => {
+          room = createFixtureRoom({
+            cutSeq: CUT,
+            activeTurns: [LIVE],
+            transport: (base) => ({
+              ...base,
+              history: async (fromSeq, toSeq, signal) => {
+                await historyGate?.promise;
+                return base.history(fromSeq, toSeq, signal);
+              },
+            }),
+          });
+          return room;
         }}
       />
     ),

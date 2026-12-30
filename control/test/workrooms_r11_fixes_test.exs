@@ -602,9 +602,7 @@ defmodule SymmetryControl.Workrooms.R11FixesTest do
 
   defp admit_writer(room, instance, worktree_id, attrs \\ %{}) do
     local_worktree_id =
-      Repo.one!(
-        from(w in "worktrees", where: w.id == type(^worktree_id, :binary_id), select: w.local_worktree_id)
-      )
+      Repo.one!(from(w in "worktrees", where: w.id == type(^worktree_id, :binary_id), select: w.local_worktree_id))
 
     attrs = Map.merge(attrs, %{claim_id: Ecto.UUID.generate(), local_worktree_id: local_worktree_id})
     Admission.admit_next(room, instance_credential(instance), attrs)
@@ -644,13 +642,14 @@ defmodule SymmetryControl.Workrooms.R11FixesTest do
       "switch_id" => sw.switch_id,
       "outcome" => "completed",
       "stop_proof" => stop_receipt["stop_proof"],
-      "fidelity" => Map.put(fidelity, "losses", %{
-        "encrypted_thinking_stripped" => 0,
-        "role_flattened" => 0,
-        "aborted_partial_tool" => 0,
-        "truncated_tool_output" => 0,
-        "fallback_constructed_context" => 0
-      })
+      "fidelity" =>
+        Map.put(fidelity, "losses", %{
+          "encrypted_thinking_stripped" => 0,
+          "role_flattened" => 0,
+          "aborted_partial_tool" => 0,
+          "truncated_tool_output" => 0,
+          "fallback_constructed_context" => 0
+        })
     }
 
     instance_cred = instance_credential(ctx.inst_b)

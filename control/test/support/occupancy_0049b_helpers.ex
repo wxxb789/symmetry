@@ -21,7 +21,7 @@ defmodule SymmetryControl.Occupancy0049bHelpers do
     project_id = GraphFixtures.project()
     local_worktree_id = sha256("worktree-" <> Integer.to_string(unique))
 
-    %{
+    put_worktree!(%{
       alice: alice,
       alice_token: session_token,
       alice_instance: instance,
@@ -29,8 +29,7 @@ defmodule SymmetryControl.Occupancy0049bHelpers do
       alice_instance_id: instance.id,
       project_id: project_id,
       local_worktree_id: local_worktree_id
-    }
-    |> put_worktree!()
+    })
   end
 
   def sha256(value), do: :sha256 |> :crypto.hash(value) |> Base.encode16(case: :lower)
@@ -39,22 +38,23 @@ defmodule SymmetryControl.Occupancy0049bHelpers do
     unix_ms = System.os_time(:millisecond)
     <<_::48, rand_a::12, _::4, rest::64>> = :crypto.strong_rand_bytes(16)
     <<rand_b::62, _::2>> = <<rest::64>>
-    <<unix_ms::48, 7::4, rand_a::12, 2::2, rand_b::62>>
-    |> format_uuid()
+    format_uuid(<<unix_ms::48, 7::4, rand_a::12, 2::2, rand_b::62>>)
   end
 
   defp format_uuid(<<a::32, b::16, c::16, d::16, e::48>>) do
     [a, b, c, d, e]
     |> Enum.map(fn value -> value |> Integer.to_string(16) |> String.downcase() end)
     |> then(fn [p1, p2, p3, p4, p5] ->
-      [
-        String.pad_leading(p1, 8, "0"),
-        String.pad_leading(p2, 4, "0"),
-        String.pad_leading(p3, 4, "0"),
-        String.pad_leading(p4, 4, "0"),
-        String.pad_leading(p5, 12, "0")
-      ]
-      |> Enum.join("-")
+      Enum.join(
+        [
+          String.pad_leading(p1, 8, "0"),
+          String.pad_leading(p2, 4, "0"),
+          String.pad_leading(p3, 4, "0"),
+          String.pad_leading(p4, 4, "0"),
+          String.pad_leading(p5, 12, "0")
+        ],
+        "-"
+      )
     end)
   end
 
@@ -71,7 +71,11 @@ defmodule SymmetryControl.Occupancy0049bHelpers do
       "display_path" => path
     }
 
-    conn = ConnCase.build_conn() |> ConnCase.send_bearer(token) |> ConnCase.json_put("/api/v2/instances/#{instance.id}/worktrees/#{local_id}", body)
+    conn =
+      ConnCase.build_conn()
+      |> ConnCase.send_bearer(token)
+      |> ConnCase.json_put("/api/v2/instances/#{instance.id}/worktrees/#{local_id}", body)
+
     if conn.status not in [200, 201], do: raise("register_worktree failed: #{conn.status} #{conn.resp_body}")
     ConnCase.json_body(conn)["worktree_id"]
   end
@@ -118,23 +122,28 @@ defmodule SymmetryControl.Occupancy0049bHelpers do
   def wake!(ctx, room_id, client_msg_id \\ "occ-wake") do
     receipt =
       assert_ok!(
-      Messages.post_message(room_id, GraphFixtures.user_credential(ctx.alice), %{
-        body: "@codex implement the 0049b occupancy task",
-        client_msg_id: client_msg_id
-      }),
-      "wake"
-    )
+        Messages.post_message(room_id, GraphFixtures.user_credential(ctx.alice), %{
+          body: "@codex implement the 0049b occupancy task",
+          client_msg_id: client_msg_id
+        }),
+        "wake"
+      )
 
     receipt.seq
   end
 
   def request_at!(room_id, seq) do
-    Repo.one!(
-      from(e in "execution_requests",
-        where: e.workroom_id == type(^room_id, :binary_id) and e.cause_event_seq == ^seq,
-        select: %{id: e.id, state: e.state, access_mode: e.access_mode, disposition: e.disposition, current_generation: e.current_generation}
-      )
+    from(e in "execution_requests",
+      where: e.workroom_id == type(^room_id, :binary_id) and e.cause_event_seq == ^seq,
+      select: %{
+        id: e.id,
+        state: e.state,
+        access_mode: e.access_mode,
+        disposition: e.disposition,
+        current_generation: e.current_generation
+      }
     )
+    |> Repo.one!()
     |> Map.update!(:id, &UUID.string/1)
   end
 
@@ -159,20 +168,21 @@ defmodule SymmetryControl.Occupancy0049bHelpers do
   end
 
   def claim_row(instance_id, worktree_id) do
-    Repo.one(
-      from(c in "worktree_claims",
-        where: c.instance_id == type(^instance_id, :binary_id) and c.worktree_id == type(^worktree_id, :binary_id),
-        select: %{
-          owner_run_id: c.owner_run_id,
-          owner_fence: c.owner_fence,
-          active_switch_id: c.active_switch_id,
-          fenced_until_stop_of_run_id: c.fenced_until_stop_of_run_id,
-          lock_version: c.lock_version
-        }
-      )
+    from(c in "worktree_claims",
+      where: c.instance_id == type(^instance_id, :binary_id) and c.worktree_id == type(^worktree_id, :binary_id),
+      select: %{
+        owner_run_id: c.owner_run_id,
+        owner_fence: c.owner_fence,
+        active_switch_id: c.active_switch_id,
+        fenced_until_stop_of_run_id: c.fenced_until_stop_of_run_id,
+        lock_version: c.lock_version
+      }
     )
+    |> Repo.one()
     |> case do
-      nil -> nil
+      nil ->
+        nil
+
       row ->
         %{
           row
@@ -184,34 +194,32 @@ defmodule SymmetryControl.Occupancy0049bHelpers do
   end
 
   def run_row(run_id) do
-    Repo.one!(
-      from(r in "runs",
-        where: r.id == type(^run_id, :binary_id),
-        select: %{
-          id: r.id,
-          claim_id: r.claim_id,
-          state: r.state,
-          harness_session_id: r.harness_session_id,
-          terminal_transition_id: r.terminal_transition_id,
-          active_turn_id: r.active_turn_id,
-          last_turn_id: r.last_turn_id,
-          admission_worktree_id: r.admission_worktree_id,
-          admission_local_worktree_id: r.admission_local_worktree_id
-        }
-      )
+    from(r in "runs",
+      where: r.id == type(^run_id, :binary_id),
+      select: %{
+        id: r.id,
+        claim_id: r.claim_id,
+        state: r.state,
+        harness_session_id: r.harness_session_id,
+        terminal_transition_id: r.terminal_transition_id,
+        active_turn_id: r.active_turn_id,
+        last_turn_id: r.last_turn_id,
+        admission_worktree_id: r.admission_worktree_id,
+        admission_local_worktree_id: r.admission_local_worktree_id
+      }
     )
+    |> Repo.one!()
     |> Map.update!(:id, &UUID.string/1)
     |> Map.update!(:claim_id, &UUID.string/1)
     |> Map.update!(:admission_worktree_id, &UUID.string/1)
   end
 
   def lease_row(run_id) do
-    Repo.one!(
-      from(l in "leases",
-        where: l.run_id == type(^run_id, :binary_id),
-        select: %{claim_id: l.claim_id, lease_token_sha256: l.lease_token_sha256, expires_at: l.expires_at}
-      )
+    from(l in "leases",
+      where: l.run_id == type(^run_id, :binary_id),
+      select: %{claim_id: l.claim_id, lease_token_sha256: l.lease_token_sha256, expires_at: l.expires_at}
     )
+    |> Repo.one!()
     |> Map.update!(:claim_id, &UUID.string/1)
   end
 

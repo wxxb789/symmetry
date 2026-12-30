@@ -1,3 +1,4 @@
+import { dockerProblem } from "./docker.ts";
 import { MissingToolError, TimeoutError } from "./process.ts";
 import { STATUSES } from "./types.ts";
 import type { Check, CheckOutcome, CheckRecord, HarnessContext, Status, Verdict } from "./types.ts";
@@ -44,7 +45,7 @@ export function normalizeOutcome(outcome: unknown): CheckOutcome {
 }
 
 function classifyError(error: unknown): CheckOutcome {
-  if (error instanceof MissingToolError) return { status: "SKIP", detail: `missing ${error.command}` };
+  if (error instanceof MissingToolError) return { status: "SKIP", detail: `${error.command} not installed` };
   if (error instanceof TimeoutError) return { status: "FAIL", detail: error.message };
   return { status: "FAIL", detail: error instanceof Error ? error.message : String(error) };
 }
@@ -54,14 +55,16 @@ export async function executeChecks(
   context: HarnessContext,
   { required }: { required?: readonly string[] } = {},
 ): Promise<Verdict> {
+  const ci = context.env.CI === "true" || context.env.CI === "1";
   const requiredIDs =
-    required ?? checks.filter((check) => !check.optional).map((check) => check.id);
+    required ?? checks.filter((check) => !check.optional || (ci && check.optional === "local")).map((check) => check.id);
   const results: CheckRecord[] = [];
   for (const check of checks) {
     const startedAt = performance.now();
     let outcome: CheckOutcome;
     try {
-      outcome = normalizeOutcome(await check.run(context));
+      const problem = check.requires === "docker" ? await dockerProblem(context) : null;
+      outcome = problem ? { status: "SKIP", detail: problem } : normalizeOutcome(await check.run(context));
     } catch (error) {
       outcome = classifyError(error);
     }

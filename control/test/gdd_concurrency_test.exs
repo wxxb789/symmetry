@@ -17,10 +17,10 @@ defmodule SymmetryControl.GddConcurrencyTest do
 
   alias Ecto.Adapters.SQL.Sandbox
   alias SymmetryControl.Accounts.Credential
-  alias SymmetryControl.StoreTestSupport
   alias SymmetryControl.PrReview
   alias SymmetryControl.Repo
   alias SymmetryControl.Runs
+  alias SymmetryControl.StoreTestSupport
   alias SymmetryControl.Webhooks
   alias SymmetryControl.Workrooms.Admission
   alias SymmetryControl.Workrooms.Switches
@@ -559,6 +559,7 @@ defmodule SymmetryControl.GddConcurrencyTest do
     case result do
       {:ok, %{"run_id" => run_id, "claim_id" => ^claim_id}} ->
         refute run_id == source.run_id
+
         assert %{owner_run_id: ^run_id, owner_fence: %{"claim_id" => ^claim_id}} =
                  WriterLock.fetch(instance_id, worktree_id)
 

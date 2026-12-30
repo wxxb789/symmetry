@@ -102,11 +102,13 @@ Symmetry v2 proved its core product pillars across Goals `0011`–`0023`, but ac
 
 3. **Unified `harness.Adapter` Registry (`internal/harness/<kind>`)**:
    - Implement the design-specified `harness.Adapter` interface with one package per existing CLI (`claude_code`, `codex`, `omp`, `pi`, `omo`, `opencode`, `dsh`, `antigravity`) registered in a single table—collapsing 10 files / 14 switches as a pure behavior-preserving refactor.
-   - Each adapter owns: `Kind`, `Probe`, `Capabilities` (single source of truth shared between heartbeat and turn runtime), `Start(ctx, StartRequest, EventSink) (Session, error)` (handling JSONL streams, JSON-RPC / ACP stdio sessions, or HTTP+SSE), `NativeConfig` (for `harnesssync`), `CccDirections` (for `agentswitch`), and `TranscriptSource` (for `collector`).
+   - Each adapter owns: `Describe` (kind, binary and the `Capabilities` shared between heartbeat and turn runtime), `Probe`, `ValidateReadOnly`, `Invocation`, `ParseStreamEvent`, `BindNativeConfig` (for `harnesssync`), and `Spec.CccName` (for `agentswitch`); its transcript decoder for `collector` lives in the same package.
+   - *Amendment (architecture deepening)*: adapters have no `Start`/`Session` surface and never start a process. `registry.Plan` turns a caller command into the launch that `internal/supervise` runs (see [daemon harness §1.2](daemon-harness-and-automation.md#12-go-harnessadapter-contract--honest-capability-semantics)).
 
 4. **Single Supervised-Run Lifecycle (`internal/supervise`)**:
    - Replace 4 divergent `proc.StartTree` / `WaitStopped` launch paths (`launch.go`, `workroom.go`, `gdd_executors.go`, switch resume) and 3 conflicting env builders with `internal/supervise.Run(ctx, Plan) (Outcome, error)`.
    - Enforces one invariant chain for every run: writer claim → unified child env policy (VCS-token stripping, frozen bundle projection, single credential source) → streaming pre-emission scrubber → live `run:turn_started`/`run:chunk` emission → OS `WaitStopped` **Stop Proof** → durable stop receipt → evidence capture → release & replay.
+   - *Amendment (architecture deepening)*: `internal/supervise` owns only the process tree and its Stop Proof. The rest of this chain (writer claim, durable stop receipt, evidence capture, release, terminal and replay) lives in `internal/execution`, which wraps `supervise.Run` ([ADR-0005](../adr/0005-control-daemon-execution-lifecycle.md)).
    - Drains ~8k+ LOC out of `cmd/symmetryd/` so `package main` is strictly CLI flag parsing and composition.
 
 5. **Collector Decoder / Checkpoint Split (`internal/collector`)**:

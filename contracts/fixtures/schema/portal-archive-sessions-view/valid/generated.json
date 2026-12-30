@@ -1,10 +1,12 @@
 {
   "has_more": false,
   "members": [],
-  "mode": "",
+  "mode": "browse",
+  "next_cursor": null,
   "projects": [],
   "query": "",
   "sessions": [],
   "turn_hits": [],
-  "turns_has_more": false
+  "turns_has_more": false,
+  "turns_next_cursor": null
 }

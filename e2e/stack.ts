@@ -1,5 +1,7 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join, relative } from "node:path";
+import { assertOk, runProcess } from "../.harness/lib/process.ts";
+import type { ProcessResult, RunOptions } from "../.harness/lib/types.ts";
 import { assertHexId, assertUuid, check, isRecord } from "./assert.ts";
 import {
   COMPOSE_FILE,
@@ -24,7 +26,6 @@ import {
   artifactRoot,
 } from "./config.ts";
 import { ensureE2eCerts } from "./certs.ts";
-import { runChecked, runCommand, startCommand, type CommandResult, type CommandOptions, type RunningCommand } from "./docker.ts";
 import { MockEntraControl, type Persona } from "./mock-control.ts";
 import { allowedLoopbackPorts, type E2eEndpoints } from "./ports.ts";
 import { pollUntil } from "./poll.ts";
@@ -32,6 +33,17 @@ import { pollUntil } from "./poll.ts";
 export interface WorktreeRegistration {
   readonly localWorktreeId: string;
 }
+
+type CommandOptions = Pick<RunOptions, "cwd" | "env" | "input" | "timeoutMs" | "signal">;
+
+/** The harness keeps the tail of each stream; this holds a full compose log of one journey run. */
+const MAX_OUTPUT_BYTES = 2 * 1024 * 1024;
+
+const runCommand = (command: string, args: readonly string[], options: CommandOptions = {}): Promise<ProcessResult> =>
+  runProcess(command, args, { maxOutputBytes: MAX_OUTPUT_BYTES, ...options });
+
+const runChecked = async (command: string, args: readonly string[], options: CommandOptions = {}): Promise<ProcessResult> =>
+  assertOk(await runCommand(command, args, options));
 
 interface KernelVersion {
   readonly major: number;
@@ -73,11 +85,13 @@ export class E2eStack {
   readonly mock: MockEntraControl;
   private readonly certificateDir: string;
   private readonly composeEnv: NodeJS.ProcessEnv;
-  private readonly background: RunningCommand[] = [];
+  /** Long-running daemon commands; teardown aborts them, which kills their process trees. */
+  private readonly background: Array<Promise<unknown>> = [];
+  private readonly backgroundAbort = new AbortController();
   private readonly endpoints: E2eEndpoints;
   private instanceId = "";
   private serveStarted = false;
-  private stopped = false;
+  private stopping: Promise<void> | undefined;
 
   constructor(projectName: string, temporaryRoot: string, endpoints: E2eEndpoints) {
     this.projectName = projectName;
@@ -121,18 +135,19 @@ export class E2eStack {
     return ["compose", "-p", this.projectName, "--project-directory", E2E_ROOT, "-f", COMPOSE_FILE, ...args];
   }
 
-  private compose(args: readonly string[], options: CommandOptions = {}): Promise<CommandResult> {
+  private compose(args: readonly string[], options: CommandOptions = {}): Promise<ProcessResult> {
     return runCommand("docker", this.composeArgs(args), { env: this.composeEnv, ...options });
   }
 
-  private async composeChecked(args: readonly string[], options: CommandOptions = {}): Promise<CommandResult> {
-    const result = await this.compose(args, options);
-    if (result.code !== 0) {
-      throw new Error(
-        `docker compose ${args.join(" ")} failed (${String(result.code)})\n--- stdout ---\n${result.stdout.trim()}\n--- stderr ---\n${result.stderr.trim()}`,
-      );
-    }
-    return result;
+  private async composeChecked(args: readonly string[], options: CommandOptions = {}): Promise<ProcessResult> {
+    return assertOk(await this.compose(args, options), `docker compose ${args.join(" ")}`);
+  }
+
+  private startBackground(args: readonly string[], timeoutMs: number): Promise<ProcessResult> {
+    const running = this.compose(args, { timeoutMs, signal: this.backgroundAbort.signal });
+    // Teardown waits for every command; a failure still reaches whoever awaits `running`.
+    this.background.push(running.catch(() => undefined));
+    return running;
   }
 
   /** Verifies the Docker VM kernel floor, then builds (or verifies) the two production images. */
@@ -182,7 +197,7 @@ export class E2eStack {
     const baseBundle = await runChecked("docker", ["run", "--rm", "--entrypoint", "cat", CONTROL_IMAGE, "/etc/ssl/certs/ca-certificates.crt"], {
       timeoutMs: 120_000,
     });
-    ensureE2eCerts(this.certificateDir, baseBundle.stdout);
+    await ensureE2eCerts(this.certificateDir, baseBundle.stdout);
 
     // E2E_SKIP_BUILD=1 only reuses the two production images; the thin e2e wrapper always
     // rebuilds so it layers on the current symmetryd:ci and e2e/fake-agent.ts.
@@ -216,18 +231,12 @@ export class E2eStack {
     });
   }
 
-  private async daemonCommand(args: readonly string[], options: CommandOptions = {}): Promise<CommandResult> {
+  private async daemonCommand(args: readonly string[], options: CommandOptions = {}): Promise<ProcessResult> {
     return this.compose(["exec", "-T", "daemon", ...args], options);
   }
 
-  private async daemonChecked(args: readonly string[], options: CommandOptions = {}): Promise<CommandResult> {
-    const result = await this.daemonCommand(args, options);
-    if (result.code !== 0) {
-      throw new Error(
-        `docker compose exec daemon ${args.join(" ")} failed (${String(result.code)})\n--- stdout ---\n${result.stdout.trim()}\n--- stderr ---\n${result.stderr.trim()}`,
-      );
-    }
-    return result;
+  private async daemonChecked(args: readonly string[], options: CommandOptions = {}): Promise<ProcessResult> {
+    return assertOk(await this.daemonCommand(args, options), `docker compose exec daemon ${args.join(" ")}`);
   }
 
   /** Initializes the bare remote and the physical git worktree shared with the daemon. */
@@ -247,17 +256,15 @@ export class E2eStack {
   }
 
   /** Runs the real `symmetryd enroll` RFC 8628 flow and approves the device code through the mock IdP. */
-  async enrollDaemon(persona: Persona = "alice"): Promise<CommandResult> {
+  async enrollDaemon(persona: Persona = "alice"): Promise<ProcessResult> {
     await this.mock.setPersona(persona);
-    const enroll = startCommand(
-      "docker",
-      this.composeArgs(["exec", "-T", "daemon", "symmetryd", "enroll", "--control", DAEMON_CONTROL_URL, "--hostname", DAEMON_HOSTNAME]),
-      { env: this.composeEnv, timeoutMs: 300_000 },
+    const enroll = this.startBackground(
+      ["exec", "-T", "daemon", "symmetryd", "enroll", "--control", DAEMON_CONTROL_URL, "--hostname", DAEMON_HOSTNAME],
+      300_000,
     );
-    this.background.push(enroll);
     await this.mock.waitForPendingDeviceCode(120_000);
     await this.mock.approveDeviceCode(persona);
-    const result = await enroll.wait();
+    const result = await enroll;
     check(result.code === 0, `symmetryd enroll exited ${String(result.code)}: ${result.stderr.trim()}`);
     check(result.stdout.includes("Enrolled instance"), `symmetryd enroll did not confirm enrollment: ${result.stdout.trim()}`);
     return result;
@@ -271,10 +278,8 @@ export class E2eStack {
   async startServe(): Promise<void> {
     if (this.serveStarted) return;
     this.serveStarted = true;
-    const serve = startCommand("docker", this.composeArgs(["exec", "-T", "daemon", "symmetryd", "serve", "--interval", "5s"]), {
-      env: this.composeEnv,
-    });
-    this.background.push(serve);
+    // Lives until teardown; the bound matches the gate's budget for the whole E2E run.
+    void this.startBackground(["exec", "-T", "daemon", "symmetryd", "serve", "--interval", "5s"], 1_800_000);
     await pollUntil({
       what: "symmetryd serve to own the daemon state database",
       timeoutMs: 120_000,
@@ -327,7 +332,7 @@ export class E2eStack {
   }
 
   /** Runs one daemon CLI command inside the daemon container (revocation proof, diagnostics). */
-  daemonExec(args: readonly string[], options: CommandOptions = {}): Promise<CommandResult> {
+  daemonExec(args: readonly string[], options: CommandOptions = {}): Promise<ProcessResult> {
     return this.daemonCommand(args, options);
   }
 
@@ -367,11 +372,10 @@ export class E2eStack {
   }
 
   /** Supervises one admitted Workroom turn with the deterministic fake agent. */
-  admitWorkroom(workroomId: string): RunningCommand {
+  admitWorkroom(workroomId: string): Promise<ProcessResult> {
     const workroom = assertUuid(workroomId, "workroom_id");
-    const admit = startCommand(
-      "docker",
-      this.composeArgs([
+    return this.startBackground(
+      [
         "exec",
         "-T",
         "daemon",
@@ -384,11 +388,9 @@ export class E2eStack {
         DAEMON_WORKTREE,
         "--",
         ...DAEMON_AGENT_COMMAND,
-      ]),
-      { env: this.composeEnv, timeoutMs: 300_000 },
+      ],
+      300_000,
     );
-    this.background.push(admit);
-    return admit;
   }
 
   async collectArtifacts(tag: string): Promise<void> {
@@ -401,11 +403,13 @@ export class E2eStack {
     process.stdout.write(`[e2e] captured container logs at ${logsPath}\n`);
   }
 
-  async stop(): Promise<void> {
-    if (this.stopped) return;
-    this.stopped = true;
-    for (const command of this.background) command.stop();
-    await this.compose(["down", "--volumes", "--remove-orphans"], { timeoutMs: 180_000 });
+  stop(): Promise<void> {
+    return (this.stopping ??= this.tearDown());
   }
 
+  private async tearDown(): Promise<void> {
+    this.backgroundAbort.abort();
+    await Promise.all(this.background);
+    await this.compose(["down", "--volumes", "--remove-orphans"], { timeoutMs: 180_000 });
+  }
 }

@@ -19,7 +19,6 @@ import (
 	"github.com/wxxb789/symmetry/daemon/internal/control"
 	"github.com/wxxb789/symmetry/daemon/internal/egress"
 	"github.com/wxxb789/symmetry/daemon/internal/harness"
-	"github.com/wxxb789/symmetry/daemon/internal/harness/registry"
 	"github.com/wxxb789/symmetry/daemon/internal/workroom"
 )
 
@@ -107,10 +106,7 @@ type supervisedTurnBridge struct {
 	runToken   string
 	claimID    string
 
-	streamAdapter        harness.Adapter
-	knownAdapter         bool
-	trustedProvider      bool
-	nativeSeedBound      bool
+	launch               *harness.Launch
 	seedRoomSeq          int64
 	seedSHA256           string
 	turnReadyCh          chan struct{}
@@ -147,10 +143,8 @@ func isValidObservedNativeSessionID(s string) bool {
 }
 
 func newSupervisedTurnBridge(
-	runID, turnID, workroomID, runToken, expectedAdapter string,
-	knownAdapter bool,
-	trustedProvider bool,
-	nativeSeedBound bool,
+	runID, turnID, workroomID, runToken string,
+	launch *harness.Launch,
 	sink *workroomTimelineSink,
 	rt *daemonRuntime,
 	boundary *egress.Boundary,
@@ -164,19 +158,12 @@ func newSupervisedTurnBridge(
 	if err != nil {
 		return nil, err
 	}
-	var streamAdapter harness.Adapter
-	if adapter, ok := registry.Default().Adapter(harness.Kind(strings.ToLower(strings.TrimSpace(expectedAdapter)))); ok {
-		streamAdapter = adapter
-	}
 	return &supervisedTurnBridge{
 		runID:              runID,
 		turnID:             turnID,
 		workroomID:         workroomID,
 		runToken:           runToken,
-		streamAdapter:      streamAdapter,
-		knownAdapter:       knownAdapter,
-		trustedProvider:    trustedProvider,
-		nativeSeedBound:    nativeSeedBound,
+		launch:             launch,
 		turnReadyCh:        make(chan struct{}),
 		seedConsumedCh:     make(chan struct{}),
 		sink:               sink,
@@ -310,7 +297,7 @@ func (b *supervisedTurnBridge) tryHandleAdapterEvent(ctx context.Context, line [
 	if len(trimmed) < 2 || trimmed[0] != '{' {
 		return false
 	}
-	if b.trustedProvider && !bytes.Contains(trimmed, []byte(`"symmetry_event"`)) {
+	if b.launch.Trusted && !bytes.Contains(trimmed, []byte(`"symmetry_event"`)) {
 		if b.tryHandleProviderStreamEvent(trimmed) {
 			return true
 		}
@@ -344,9 +331,9 @@ func (b *supervisedTurnBridge) tryHandleAdapterEvent(ctx context.Context, line [
 	}
 	switch ev.Kind {
 	case "seed_ack":
-		// P1-03: On the native provider route (`nativeSeedBound == true`), private
+		// P1-03: On the native provider route (`launch.SeedBound`), private
 		// `symmetry_event` digest frames MUST NOT satisfy native seed consumption!
-		if b.nativeSeedBound {
+		if b.launch.SeedBound {
 			return true
 		}
 		b.mu.Lock()
@@ -361,8 +348,8 @@ func (b *supervisedTurnBridge) tryHandleAdapterEvent(ctx context.Context, line [
 	case "turn_stream_ready":
 		// P1-03 & P1-11: Private `symmetry_event` `turn_stream_ready` frames MUST NOT masquerade
 		// as provider-native telemetry (`streamStarted` / `adapterIdentified`) and MUST NOT
-		// satisfy native seed consumption when `nativeSeedBound == true`!
-		if b.nativeSeedBound {
+		// satisfy native seed consumption when `launch.SeedBound`!
+		if b.launch.SeedBound {
 			return true
 		}
 		b.mu.Lock()
@@ -785,7 +772,7 @@ func (b *supervisedTurnBridge) IsStreamFailed() bool {
 func (b *supervisedTurnBridge) ObservedToolEvidence() (*[]string, string) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if !b.trustedProvider || !b.knownAdapter || !b.adapterIdentified || !b.streamStarted || !b.streamCompleted || b.streamFailed {
+	if !b.launch.Trusted || !b.adapterIdentified || !b.streamStarted || !b.streamCompleted || b.streamFailed {
 		return nil, "unknown"
 	}
 	if b.unknownToolEffect && len(b.mutatingTools) == 0 {
@@ -799,7 +786,7 @@ func (b *supervisedTurnBridge) ObservedToolEvidence() (*[]string, string) {
 func (b *supervisedTurnBridge) ObservedNativeSessionID() string {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if !b.trustedProvider || !b.knownAdapter || !b.adapterIdentified || !b.streamStarted || !b.streamCompleted || b.streamFailed {
+	if !b.launch.Trusted || !b.adapterIdentified || !b.streamStarted || !b.streamCompleted || b.streamFailed {
 		return ""
 	}
 	if !isValidObservedNativeSessionID(b.observedSessionID) {

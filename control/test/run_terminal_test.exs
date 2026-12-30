@@ -206,7 +206,6 @@ defmodule SymmetryControlWeb.RunTerminalTest do
 
     assert stale_instance.status == 409
     assert json_body(stale_instance)["error"] == "ownership_lost"
-
   end
 
   test "terminal settlement requires the admitted claim and rejects the retired epoch field", %{conn: conn} do

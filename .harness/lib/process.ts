@@ -1,4 +1,8 @@
-import { accessSync, constants as fsConstants, mkdtempSync, realpathSync, rmSync, statSync } from "node:fs";
+// Process execution shared by the gate, contracts scripts and the E2E harness.
+// The references keep it typecheckable under each importer's tsconfig.
+/// <reference lib="es2024.promise" />
+/// <reference path="./bun.d.ts" />
+import { accessSync, constants as fsConstants, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import process from "node:process";
@@ -144,6 +148,25 @@ export function resolveExecutable(
   throw new MissingToolError(command);
 }
 
+/** Linux `/proc` walk; where it is absent only the process group is killed. */
+function descendantPids(root: number): number[] {
+  const children = new Map<number, number[]>();
+  let entries: string[];
+  try { entries = readdirSync("/proc"); } catch { return []; }
+  for (const entry of entries) {
+    if (!/^\d+$/.test(entry)) continue;
+    try {
+      // `pid (comm) state ppid ...`; comm may itself contain spaces and parentheses.
+      const stat = readFileSync(`/proc/${entry}/stat`, "utf8");
+      const parent = Number(stat.slice(stat.lastIndexOf(")") + 2).split(" ")[1]);
+      children.set(parent, [...(children.get(parent) ?? []), Number(entry)]);
+    } catch { /* exited while listing */ }
+  }
+  const found = [...(children.get(root) ?? [])];
+  for (let index = 0; index < found.length; index += 1) found.push(...(children.get(found[index] ?? 0) ?? []));
+  return found;
+}
+
 function killTree(pid: number, platform: NodeJS.Platform, env: NodeJS.ProcessEnv, signal: NodeJS.Signals = "SIGKILL"): void {
   if (platform === "win32") {
     try {
@@ -152,7 +175,14 @@ function killTree(pid: number, platform: NodeJS.Platform, env: NodeJS.ProcessEnv
       });
     } catch { /* fall back below */ }
   } else {
+    // Listed before the first kill: a dead parent's children are reparented and no longer traceable.
+    const nested = descendantPids(pid);
     try { process.kill(-pid, signal); } catch { /* group already gone */ }
+    // A child that itself ran commands through this module left them in their own groups.
+    for (const child of nested) {
+      try { process.kill(-child, signal); } catch { /* not a group leader */ }
+      try { process.kill(child, signal); } catch { /* already exited */ }
+    }
   }
   try { process.kill(pid, signal); } catch { /* already exited */ }
 }
@@ -182,6 +212,8 @@ export async function runProcess(command: string, args: readonly string[] = [], 
 
   const startedAt = Date.now();
   let timedOut = false;
+  let aborted = false;
+  let onAbort: (() => void) | undefined;
   let stdioDir: string | undefined;
   let timer: NodeJS.Timeout | undefined;
   const listeners = new Map<(typeof SIGNALS)[number], () => void>();
@@ -194,8 +226,14 @@ export async function runProcess(command: string, args: readonly string[] = [], 
     stdioDir = mkdtempSync(path.join(tmpdir(), "symmetry-proc-"));
     const stdoutPath = options.outputFile ?? path.join(stdioDir, "stdout.log");
     const stderrPath = path.join(stdioDir, "stderr.log");
+    let stdin: "ignore" | Bun.FileBlob = "ignore";
+    if (options.input !== undefined) {
+      const stdinPath = path.join(stdioDir, "stdin");
+      writeFileSync(stdinPath, options.input);
+      stdin = Bun.file(stdinPath);
+    }
     const child = Bun.spawn(argv, {
-      cwd, env, stdin: "ignore", stdout: Bun.file(stdoutPath), stderr: Bun.file(stderrPath),
+      cwd, env, stdin, stdout: Bun.file(stdoutPath), stderr: Bun.file(stderrPath),
       windowsHide: true, windowsVerbatimArguments: verbatim, detached: platform !== "win32",
     });
 
@@ -203,6 +241,8 @@ export async function runProcess(command: string, args: readonly string[] = [], 
       const fn = (): void => {
         killTree(child.pid, platform, env, sig);
         cleanupSignals();
+        // Another listener (a concurrent run, or the application's own teardown) owns the exit.
+        if (process.listenerCount(sig) > 0) return;
         try { process.kill(process.pid, sig); } catch { process.exitCode = sig === "SIGINT" ? 130 : 143; }
       };
       listeners.set(sig, fn);
@@ -210,12 +250,21 @@ export async function runProcess(command: string, args: readonly string[] = [], 
     }
 
     const deadline = Promise.withResolvers<number | null>();
-    timer = setTimeout(() => {
-      timedOut = true;
+    const terminate = (): void => {
       killTree(child.pid, platform, env);
       setTimeout(() => deadline.resolve(null), 1500).unref();
+    };
+    timer = setTimeout(() => {
+      timedOut = true;
+      terminate();
     }, timeoutMs);
     timer.unref();
+    onAbort = (): void => {
+      aborted = true;
+      terminate();
+    };
+    if (options.signal?.aborted) onAbort();
+    else options.signal?.addEventListener("abort", onAbort, { once: true });
 
     const code = await Promise.race([child.exited, deadline.promise]);
     clearTimeout(timer);
@@ -225,8 +274,8 @@ export async function runProcess(command: string, args: readonly string[] = [], 
       readTailBounded(stderrPath, maxOutputBytes),
     ]);
     const result: ProcessResult = {
-      command, args: [...args], code: timedOut ? null : code,
-      signal: child.signalCode ?? (timedOut ? "SIGKILL" : null),
+      command, args: [...args], code: timedOut || aborted ? null : code,
+      signal: child.signalCode ?? (timedOut || aborted ? "SIGKILL" : null),
       stdout, stderr, timedOut, durationMs: Date.now() - startedAt,
     };
     if (timedOut) throw new TimeoutError(result, timeoutMs);
@@ -234,6 +283,7 @@ export async function runProcess(command: string, args: readonly string[] = [], 
   } finally {
     clearTimeout(timer);
     cleanupSignals();
+    if (onAbort) options.signal?.removeEventListener("abort", onAbort);
     if (stdioDir !== undefined) {
       try { rmSync(stdioDir, { recursive: true, force: true }); } catch { /* best-effort */ }
     }

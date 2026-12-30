@@ -61,8 +61,11 @@ defmodule SymmetryControl.Repo.Migrations.ImmutableRunStops do
     |> Enum.each(&repo.insert_all("run_stops", &1))
   end
 
-  defp agree(%{worktree_id: worktree, proof_sha256: digest} = first, %{worktree_id: worktree, proof_sha256: digest}),
-    do: first
+  defp agree(%{worktree_id: worktree, proof_sha256: digest} = first, %{
+         worktree_id: worktree,
+         proof_sha256: digest
+       }),
+       do: first
 
   defp agree(_first, _next), do: nil
 

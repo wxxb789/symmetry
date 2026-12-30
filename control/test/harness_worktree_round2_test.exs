@@ -516,6 +516,7 @@ defmodule SymmetryControlWeb.HarnessWorktreeRound2Test do
 
     assert %{status: 200} = admitted = json_post(conn, path, attrs)
     run = json_body(admitted)
+
     assert {run["claim_id"], run["worktree_id"], run["local_worktree_id"]} ==
              {attrs["claim_id"], worktree_a_id, @local_id}
 

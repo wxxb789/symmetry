@@ -11,8 +11,6 @@ import (
 	"github.com/wxxb789/symmetry/daemon/internal/harnesssync"
 )
 
-const launchStopGrace = 10 * time.Second
-
 // purgeStaleLaunchRunEnv retries cleanup of any disposable launch run-env
 // directory left behind after stop proof (both instance_local and
 // team_credential subdirectories for the stopped launch incarnation).

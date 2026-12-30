@@ -11,6 +11,7 @@ import (
 	"sync"
 
 	"github.com/wxxb789/symmetry/daemon/internal/proc"
+	"github.com/wxxb789/symmetry/daemon/internal/supervise"
 	"github.com/wxxb789/symmetry/daemon/internal/workroom"
 )
 
@@ -336,7 +337,7 @@ func (s *workroomTimelineSink) DeliverCommand(ctx context.Context, cmd workroom.
 		s.mu.Lock()
 		consumer.aborted = true
 		s.mu.Unlock()
-		if err := tree.Stop(ctx, launchStopGrace); err != nil {
+		if err := tree.Stop(ctx, supervise.DefaultStopGrace); err != nil {
 			return "", fmt.Errorf("terminate supervised process tree for run %s: %w", cmd.RunID, err)
 		}
 		s.mu.Lock()

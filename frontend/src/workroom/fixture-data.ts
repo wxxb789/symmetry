@@ -1,4 +1,4 @@
-import type { JoinSnapshot, PlanItem, RoomEvent, SequencedFrame, TokenDelta } from "../lib/wire-schemas.ts";
+import type { JoinSnapshot, PlanItem, RoomEvent, SequencedFrame, TokenDelta } from "../lib/contract.ts";
 
 export const FIXTURE_WORKROOM = "0193ad10-0000-7000-8000-00000000f1c7";
 export const FIXTURE_WRITER_RUN = "0193ad10-0000-7000-8000-00000000a001";

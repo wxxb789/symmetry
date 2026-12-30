@@ -9,6 +9,7 @@ defmodule SymmetryControl.Workrooms.Round2FixesTest do
   alias SymmetryControl.Repo
   alias SymmetryControl.Workrooms.Admission
   alias SymmetryControl.Workrooms.Approvals
+  alias SymmetryControl.Workrooms.ChunkTracker
   alias SymmetryControl.Workrooms.Command
   alias SymmetryControl.Workrooms.Driver
   alias SymmetryControl.Workrooms.Messages
@@ -533,10 +534,10 @@ defmodule SymmetryControl.Workrooms.Round2FixesTest do
 
   test "ChunkTracker module, ETS table, and supervision child no longer exist" do
     assert :ets.whereis(:symmetry_workroom_chunk_marks) == :undefined
-    refute Code.ensure_loaded?(SymmetryControl.Workrooms.ChunkTracker)
+    refute Code.ensure_loaded?(ChunkTracker)
 
-    children = Supervisor.which_children(SymmetryControl.Supervisor) |> Enum.map(&elem(&1, 0))
-    refute SymmetryControl.Workrooms.ChunkTracker in children
+    children = SymmetryControl.Supervisor |> Supervisor.which_children() |> Enum.map(&elem(&1, 0))
+    refute ChunkTracker in children
   end
 
   test "New P2: concurrent overlapping admission, driver takeover, and approval resolution never deadlock", ctx do

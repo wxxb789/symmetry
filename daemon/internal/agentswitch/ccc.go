@@ -23,12 +23,18 @@ var ErrNoTransferableConversation = errors.New("no_transferable_conversation")
 // evidencedCCC reports whether a canonical harness kind publishes a verified
 // ccc target (and therefore may act as a ccc source or destination).
 func evidencedCCC(kind string) bool {
+	_, evidenced := cccTarget(kind)
+	return evidenced
+}
+
+// cccTarget is the provider token the adapter of kind documents for ccc.
+func cccTarget(kind string) (string, bool) {
 	adapter, ok := registry.Default().Adapter(harness.Kind(strings.TrimSpace(kind)))
 	if !ok {
-		return false
+		return "", false
 	}
-	_, evidenced := adapter.CccTarget()
-	return evidenced
+	target := adapter.Describe().CccName
+	return target, target != ""
 }
 
 // supportsCCC reports whether an explicit `(source_provider, target_harness)`
@@ -47,10 +53,8 @@ type Source struct {
 // cccProviderName translates a canonical HarnessKind into the provider token the
 // external `ccc` binary documents on its command line.
 func cccProviderName(kind string) string {
-	if adapter, ok := registry.Default().Adapter(harness.Kind(strings.TrimSpace(kind))); ok {
-		if target, evidenced := adapter.CccTarget(); evidenced {
-			return target
-		}
+	if target, evidenced := cccTarget(kind); evidenced {
+		return target
 	}
 	return kind
 }

@@ -223,6 +223,7 @@ defmodule SymmetryControl.ExecutionFenceTest do
     Clock.put_test_time(expiry)
     assert Accounts.live_run_credential?(run_cred)
     assert {:ok, _} = Fence.verify_stream!(run_id, run_cred, stream)
+
     assert {:ok, %{"run_id" => ^run_id, "run_token" => replay_token}} =
              Admission.admit_next(workroom_id, inst_cred, admit_attrs)
 
@@ -237,7 +238,9 @@ defmodule SymmetryControl.ExecutionFenceTest do
     assert {:error, :lease_expired} = Fence.verify_stream!(run_id, run_cred, stream)
     assert {:error, :lease_expired} = Admission.admit_next(workroom_id, inst_cred, admit_attrs)
     assert {:error, :lease_expired} = Runs.record_progress(run_id, %{progress | observed_room_seq: 4}, run_cred)
-    assert {:error, :no_runnable_request} = Admission.admit_next(workroom_id, inst_cred, %{admit_attrs | claim_id: Ecto.UUID.generate()})
+
+    assert {:error, :no_runnable_request} =
+             Admission.admit_next(workroom_id, inst_cred, %{admit_attrs | claim_id: Ecto.UUID.generate()})
 
     assert 3 ==
              Repo.one!(

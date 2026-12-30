@@ -624,7 +624,7 @@ func (s *SQLiteCursorStore) discardOutbox(ctx context.Context, sourceID, stageID
 		if !ok {
 			return nil
 		}
-		if stageID != "" && existing.StageID != stageID {
+		if existing.StageID != stageID {
 			return ErrOutboxStageMismatch
 		}
 		if expectedAcked >= 0 && (existing.Acked != expectedAcked || existing.InFlightBatch != nil) {
@@ -667,55 +667,18 @@ func (s *SQLiteCursorStore) MarkOutboxBlocked(ctx context.Context, sourceID, sta
 
 func (s *SQLiteCursorStore) ClearOutboxBlock(ctx context.Context, sourceID, stageID string) error {
 	return s.write(ctx, func(tx *sql.Tx) error {
-		if sourceID != "" {
-			stage, ok, err := getStage(ctx, tx, sourceID)
-			if err != nil {
-				return err
-			}
-			if !ok || (stageID != "" && stage.StageID != stageID) {
-				return ErrOutboxStageMismatch
-			}
-			if stage.Blocked == nil {
-				return nil
-			}
-			stage.Blocked = nil
-			return putStage(ctx, tx, stage)
-		}
-		if stageID != "" {
-			return ErrOutboxStageMismatch
-		}
-		rows, err := tx.QueryContext(ctx, "SELECT stage_json FROM collector_outbox")
+		stage, ok, err := getStage(ctx, tx, sourceID)
 		if err != nil {
 			return err
 		}
-		var toUpdate []OutboxStage
-		for rows.Next() {
-			var raw []byte
-			if err := rows.Scan(&raw); err != nil {
-				rows.Close()
-				return err
-			}
-			var stage OutboxStage
-			if err := json.Unmarshal(raw, &stage); err != nil {
-				rows.Close()
-				return err
-			}
-			if stage.Blocked != nil {
-				stage.Blocked = nil
-				toUpdate = append(toUpdate, stage)
-			}
+		if !ok || stage.StageID != stageID {
+			return ErrOutboxStageMismatch
 		}
-		if err := rows.Err(); err != nil {
-			rows.Close()
-			return err
+		if stage.Blocked == nil {
+			return nil
 		}
-		rows.Close()
-		for _, stage := range toUpdate {
-			if err := putStage(ctx, tx, stage); err != nil {
-				return err
-			}
-		}
-		return nil
+		stage.Blocked = nil
+		return putStage(ctx, tx, stage)
 	})
 }
 

@@ -88,6 +88,7 @@ defmodule SymmetryControl.Workrooms.ClaimsTest do
 
     assert {:ok, %{replayed: true} = replay_under_successor} = release(ctx, release)
     assert replay_under_successor.lock_version == released.lock_version
+
     assert {:error, :idempotency_conflict} =
              release(ctx, put_in(release, ["stop_proof", "os_mechanism"], "systemd_scope"))
 

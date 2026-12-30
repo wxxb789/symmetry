@@ -163,7 +163,10 @@ defmodule SymmetryControl.RunStopsBackfillTest do
     end
 
     assert {:error, :unauthorized} = Runs.record_stop_proof(switch_body["switch_id"], switch_body, foreign_credential)
-    assert {:error, :worktree_not_found} = WriterLock.release!(worktree, foreign_credential, %{stop_proof: stop_proof(historical)})
+
+    assert {:error, :worktree_not_found} =
+             WriterLock.release!(worktree, foreign_credential, %{stop_proof: stop_proof(historical)})
+
     assert live_state(instance.id, worktree) == after_cutover
 
     # Seed a successor without asking the retired wire to release historical occupancy.

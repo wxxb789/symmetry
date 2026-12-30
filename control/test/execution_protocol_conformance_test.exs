@@ -245,7 +245,8 @@ defmodule SymmetryControlWeb.ExecutionProtocolConformanceTest do
     refute Repo.exists?(from(s in "run_stops", where: s.run_id == type(^run["run_id"], :binary_id)))
   end
 
-  test "recordProgress renews a live lease, rejects past expiry without reviving, and never reopens a terminal Run", ctx do
+  test "recordProgress renews a live lease, rejects past expiry without reviving, and never reopens a terminal Run",
+       ctx do
     post_wake(ctx, readonly: true)
     run = accepted_admit(ctx)
     assert replay_for("renew-run") == "unverified"
@@ -254,12 +255,12 @@ defmodule SymmetryControlWeb.ExecutionProtocolConformanceTest do
     {:ok, expiry, 0} = DateTime.from_iso8601(run["lease_expires_at"])
     Clock.put_test_time(expiry)
     path = run_path(run, "progress")
-    body = Map.merge(fence(run), %{"observed_room_seq" => 4})
+    body = Map.put(fence(run), "observed_room_seq", 4)
 
     renewed = post_as(run["run_token"], path, body)
     assert renewed.status == 200, renewed.resp_body
     receipt = json_body(renewed)
-    expected_expiry = DateTime.shift(expiry, second: 600)
+    expected_expiry = DateTime.shift(expiry, minute: 10)
     assert receipt["run_id"] == run["run_id"]
     assert receipt["observed_room_seq"] == 4
     {:ok, receipt_expiry, 0} = DateTime.from_iso8601(receipt["lease_expires_at"])
@@ -285,7 +286,7 @@ defmodule SymmetryControlWeb.ExecutionProtocolConformanceTest do
     assert settled.status == 200, settled.resp_body
     assert %{"outcome" => "accepted"} = json_body(settled)
 
-    Clock.put_test_time(DateTime.shift(expected_expiry, second: 600))
+    Clock.put_test_time(DateTime.shift(expected_expiry, minute: 10))
     assert_error(post_as(run["run_token"], path, %{body | "observed_room_seq" => 6}), 409, "terminal_already_settled")
     assert %{state: "succeeded", progress: 4} = run_state(run["run_id"])
     assert lease_expiry(run["run_id"]) == expected_expiry
@@ -630,6 +631,7 @@ defmodule SymmetryControlWeb.ExecutionProtocolConformanceTest do
 
     writer_seq = post_wake(ctx, id: "one-launch-wake")
     writer_request = request_at(ctx.room, writer_seq)
+
     attrs = %{
       "request_id" => writer_request.id,
       "claim_id" => Ecto.UUID.generate(),

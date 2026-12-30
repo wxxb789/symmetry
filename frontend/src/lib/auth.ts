@@ -3,12 +3,15 @@ import { isGroupRevalidationError, requestJson, requestVoid, setCsrfToken, type 
 import { portalPath } from "./portal-path.ts";
 import { retryDisposition } from "./protocol.ts";
 import { decodeWire } from "./wire-json.ts";
-import { AuthSession, LoginStart, TokenResponse, type SessionUser } from "./wire-schemas.ts";
+import { AuthSession, LoginStart, type SessionUser } from "./contract.ts";
 import { disconnectSharedPortalSocket } from "./workroom-socket.ts";
 
 const PKCE_KEY = "symmetry:pkce";
 const DEFAULT_RETURN = "/portal/workrooms";
 let logoutInflight: Promise<ApiResult<void>> | null = null;
+/** Entra's token endpoint response; not part of the Symmetry contract. */
+const TokenResponse = v.object({ id_token: v.pipe(v.string(), v.minLength(1), v.maxLength(16_384)) });
+
 const PendingLogin = v.object({
   verifier: v.string(),
   state: v.string(),

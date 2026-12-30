@@ -298,7 +298,8 @@ defmodule SymmetryControlWeb.WorkroomChannelTest do
     for {event, payload} <- [
           {"take_driver", %{"expected_driver_revision" => 1}},
           {"pause_takeover", %{"expected_driver_revision" => 1, "expected_mode_generation" => 1}},
-          {"switch_agent", %{"from_run_id" => ctx.run.run_id, "to_agent_profile" => "claude_code", "expected_driver_revision" => 1}},
+          {"switch_agent",
+           %{"from_run_id" => ctx.run.run_id, "to_agent_profile" => "claude_code", "expected_driver_revision" => 1}},
           {"redact_event", %{"seq" => 1, "reason" => "retired"}},
           {"room:get_switch", %{"switch_id" => Ecto.UUID.generate()}},
           {"run:diff_update", %{"run_id" => ctx.run.run_id}},
@@ -725,6 +726,7 @@ defmodule SymmetryControlWeb.WorkroomChannelTest do
       "state_version" => 7,
       "redaction_version" => 0
     }
+
     :ok = Notify.turn_started(ctx.room, frame)
 
     assert_push "run:turn_started", ^frame

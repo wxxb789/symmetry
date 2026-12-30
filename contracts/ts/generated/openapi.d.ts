@@ -1747,15 +1747,15 @@ export type components = {
             readonly title?: string;
         };
         readonly ArchiveQuarantineReceipt: {
-            readonly affected_sessions: readonly unknown[];
-            readonly flagged_credential_ids: readonly unknown[];
+            readonly affected_sessions: readonly components["schemas"]["Uuid"][];
+            readonly flagged_credential_ids: readonly components["schemas"]["Uuid"][];
             /** Format: int64 */
             readonly quarantined_turns: number;
-            readonly redacted_revisions: readonly unknown[];
+            readonly redacted_revisions: readonly components["schemas"]["Uuid"][];
             /** Format: int64 */
             readonly revoked_lease_count: number;
             readonly rotation_flagged: boolean;
-            readonly turn_ids: readonly unknown[];
+            readonly turn_ids: readonly components["schemas"]["Uuid"][];
         };
         readonly ArchiveQuarantineRequest: components["schemas"]["ArchiveQuarantineRequestTurnIds"] | components["schemas"]["ArchiveQuarantineRequestTurns"];
         readonly ArchiveQuarantineRequestCommon: {
@@ -3263,13 +3263,6 @@ export type components = {
             readonly expected_lock_version?: number;
             readonly pinned: boolean;
         };
-        readonly PortalActiveRun: {
-            readonly access_mode: string;
-            readonly active_turn_id?: string | null;
-            readonly agent_profile?: string | null;
-            readonly run_id: components["schemas"]["Uuid"];
-            readonly state: string;
-        };
         readonly PortalAllowedActions: {
             readonly can_cancel: boolean;
             readonly can_switch_agent: boolean;
@@ -3278,25 +3271,89 @@ export type components = {
             readonly disabled_reason: ("task_archived" | "task_done") | null;
             readonly is_driver: boolean;
         };
+        readonly PortalArchivedSession: {
+            readonly files_touched: readonly string[];
+            readonly git_branch: string | null;
+            readonly harness_kind: string;
+            readonly harness_version: string | null;
+            readonly head_oid: string | null;
+            readonly incarnation_seq: components["schemas"]["PortalOrdinal"];
+            readonly last_activity_at: components["schemas"]["Timestamp"] | null;
+            readonly matching_turns?: components["schemas"]["PortalCount"];
+            readonly member_name: string;
+            readonly native_session_id: string;
+            readonly origin: string;
+            readonly origin_kind: string;
+            readonly outcome: string | null;
+            readonly project_id: components["schemas"]["Uuid"];
+            readonly project_slug: string | null;
+            readonly session_id: components["schemas"]["Uuid"];
+            readonly started_at: components["schemas"]["Timestamp"] | null;
+            readonly title: string;
+            readonly turn_count: components["schemas"]["PortalCount"];
+            readonly user_id: components["schemas"]["Uuid"];
+        };
+        readonly PortalArchivedTurn: {
+            readonly content_text: string;
+            readonly files_touched: readonly string[];
+            readonly incarnation_seq: components["schemas"]["PortalOrdinal"];
+            readonly is_imported_seed: boolean;
+            readonly is_quarantined: boolean;
+            readonly model: string | null;
+            readonly occurred_at: components["schemas"]["Timestamp"] | null;
+            readonly role: string;
+            readonly session_id: components["schemas"]["Uuid"];
+            readonly tool_name: string | null;
+            readonly turn_id: components["schemas"]["Uuid"];
+            readonly turn_seq: components["schemas"]["PortalOrdinal"];
+        };
         readonly PortalArchiveSessionsView: {
             readonly has_more: boolean;
-            readonly members: readonly unknown[];
-            readonly mode: string | null;
-            readonly next_cursor?: string | null;
-            readonly projects: readonly unknown[];
-            readonly query: string | null;
-            readonly sessions: readonly unknown[];
-            readonly turn_hits: readonly unknown[];
+            readonly members: readonly components["schemas"]["PortalMemberRef"][];
+            /** @enum {string} */
+            readonly mode: "browse" | "search";
+            readonly next_cursor: string | null;
+            readonly projects: readonly components["schemas"]["PortalProjectRef"][];
+            readonly query: string;
+            readonly sessions: readonly components["schemas"]["PortalArchivedSession"][];
+            readonly turn_hits: readonly components["schemas"]["PortalSearchTurnHit"][];
             readonly turns_has_more: boolean;
-            readonly turns_next_cursor?: string | null;
+            readonly turns_next_cursor: string | null;
         };
         readonly PortalBoardView: {
             readonly has_more: boolean;
-            readonly next_cursor?: string | null;
+            readonly next_cursor: string | null;
             readonly projects: readonly components["schemas"]["PortalProjectRef"][];
             readonly tasks: readonly components["schemas"]["PortalTaskView"][];
             readonly workrooms: readonly components["schemas"]["PortalWorkroomSummary"][];
         };
+        readonly PortalBundleArtifact: {
+            /** @enum {string} */
+            readonly approval_state: "approved" | "pending" | "not_required";
+            readonly approved: boolean;
+            readonly content_sha256: components["schemas"]["PortalOptionalSha256"];
+            readonly executable: boolean;
+            readonly id: string;
+            /** @enum {string} */
+            readonly kind: "skill" | "rule" | "mcp_server" | "profile";
+            readonly scope: string;
+            readonly target_path: string;
+        };
+        readonly PortalBundleRevision: {
+            readonly approved_at: components["schemas"]["Timestamp"] | null;
+            readonly approved_by_name: string | null;
+            readonly artifacts?: readonly components["schemas"]["PortalBundleArtifact"][];
+            readonly executable_change: boolean;
+            readonly git_commit_oid: components["schemas"]["LooseGitOid"];
+            readonly inserted_at: components["schemas"]["Timestamp"] | null;
+            readonly manifest_sha256: components["schemas"]["Sha256Hex"];
+            readonly note: string | null;
+            readonly origin: string;
+            readonly revision: components["schemas"]["PortalOrdinal"];
+            readonly revision_id: components["schemas"]["Uuid"];
+        };
+        /** Format: int64 */
+        readonly PortalCount: number;
         readonly PortalCreatedTaskView: {
             readonly allowed_actions: components["schemas"]["PortalAllowedActions"];
             readonly default_agent_profile: string;
@@ -3312,18 +3369,49 @@ export type components = {
             readonly project_id: components["schemas"]["Uuid"];
             readonly project_slug: string;
             readonly reference: string;
-            readonly state: string;
+            /** @enum {string} */
+            readonly state: "open";
             /** Format: int64 */
             readonly state_version: number;
             readonly title: string;
             readonly workroom_id: components["schemas"]["Uuid"];
         };
+        /** @description The template for adding optional properties. */
+        readonly PortalFleetDrift: {
+            readonly merge_required?: readonly string[];
+            readonly missing?: readonly string[];
+            readonly modified?: readonly string[];
+            readonly pending_approval?: readonly string[];
+            readonly untracked?: readonly string[];
+        };
+        readonly PortalFleetInstance: {
+            readonly arch: string;
+            readonly bundle_revision: components["schemas"]["PortalOrdinal"] | null;
+            readonly bundle_revision_id: components["schemas"]["Uuid"] | null;
+            readonly drift: components["schemas"]["PortalFleetDrift"];
+            readonly drift_count: components["schemas"]["PortalCount"];
+            readonly harnesses: readonly components["schemas"]["WorktreeHeartbeatHarnessReport"][];
+            readonly hostname: string;
+            readonly instance_id: components["schemas"]["Uuid"];
+            /** @enum {string} */
+            readonly instance_kind: "member" | "automation";
+            readonly manifest_sha256: components["schemas"]["Sha256Hex"] | null;
+            readonly member_name: string;
+            readonly online: boolean;
+            readonly os: string;
+            readonly owner_user_id: components["schemas"]["Uuid"];
+            /** @enum {string} */
+            readonly presence_state: "online" | "disconnected" | "unknown";
+            readonly provenance: readonly components["schemas"]["WorktreeHeartbeatProvenance"][];
+            readonly reported_at: components["schemas"]["Timestamp"] | null;
+            readonly status: string;
+        };
         readonly PortalFleetView: {
-            readonly current_bundle?: Record<string, never> | null;
-            readonly instances: readonly unknown[];
-            readonly merge_proposals: readonly unknown[];
-            readonly pending_approvals: readonly unknown[];
-            readonly revisions: readonly unknown[];
+            readonly current_bundle: components["schemas"]["PortalBundleRevision"] | null;
+            readonly instances: readonly components["schemas"]["PortalFleetInstance"][];
+            readonly merge_proposals: readonly components["schemas"]["PortalMergeProposal"][];
+            readonly pending_approvals: readonly components["schemas"]["PortalBundleArtifact"][];
+            readonly revisions: readonly components["schemas"]["PortalBundleRevision"][];
             readonly team_id: components["schemas"]["Uuid"];
         };
         readonly PortalInboxCounts: {
@@ -3340,21 +3428,63 @@ export type components = {
             /** Format: int64 */
             readonly total: number;
         };
+        readonly PortalInboxItem: {
+            readonly approval_id?: components["schemas"]["Uuid"];
+            readonly can_act?: boolean;
+            readonly detail: string;
+            readonly href: string;
+            readonly id: string;
+            readonly kind: string;
+            readonly occurred_at: components["schemas"]["Timestamp"] | null;
+            readonly run_id?: components["schemas"]["Uuid"];
+            /** @enum {string} */
+            readonly severity: "attention" | "info";
+            readonly title: string;
+            readonly turn_id?: string;
+            readonly workroom_id: components["schemas"]["Uuid"] | null;
+        };
         readonly PortalInboxView: {
             readonly counts: components["schemas"]["PortalInboxCounts"];
-            readonly items: readonly unknown[];
+            readonly items: readonly components["schemas"]["PortalInboxItem"][];
             readonly user_id: components["schemas"]["Uuid"];
+        };
+        readonly PortalMemberRef: {
+            readonly display_name: string;
+            readonly id: components["schemas"]["Uuid"];
+        };
+        readonly PortalMemoryCitation: {
+            readonly excerpt: string;
+            readonly incarnation_seq: components["schemas"]["PortalOrdinal"];
+            readonly session_id: components["schemas"]["Uuid"];
+            readonly turn_id: components["schemas"]["Uuid"];
+            readonly turn_seq: components["schemas"]["PortalOrdinal"];
+        };
+        readonly PortalMemoryNote: {
+            readonly category: string;
+            readonly current_revision: components["schemas"]["PortalMemoryRevision"] | null;
+            readonly lock_version: components["schemas"]["PortalOrdinal"];
+            readonly note_id: components["schemas"]["Uuid"];
+            readonly pending_proposals: readonly components["schemas"]["PortalMemoryRevision"][];
+            readonly pinned: boolean;
+            readonly pinned_by_user_id: components["schemas"]["Uuid"] | null;
+            readonly project_id: components["schemas"]["Uuid"];
+            readonly revision_count: components["schemas"]["PortalCount"];
+            readonly revisions: readonly components["schemas"]["PortalMemoryRevision"][];
+            readonly slug: string;
+            readonly state: string;
+            readonly superseded_by_note_id: components["schemas"]["Uuid"] | null;
+            readonly updated_at: components["schemas"]["Timestamp"] | null;
         };
         readonly PortalMemoryNoteRevisionsView: {
             readonly has_more: boolean;
-            readonly next_cursor?: string | null;
+            readonly next_cursor: string | null;
             readonly note_id: components["schemas"]["Uuid"];
-            readonly revisions: readonly unknown[];
+            readonly revisions: readonly components["schemas"]["PortalMemoryRevision"][];
         };
         readonly PortalMemoryNotesView: {
             readonly has_more: boolean;
-            readonly next_cursor?: string | null;
-            readonly notes: readonly unknown[];
+            readonly next_cursor: string | null;
+            readonly notes: readonly components["schemas"]["PortalMemoryNote"][];
         };
         readonly PortalMemoryPinView: {
             /** Format: int64 */
@@ -3363,30 +3493,52 @@ export type components = {
             readonly pinned: boolean;
             readonly pinned_by_user_id?: components["schemas"]["Uuid"] | null;
         };
-        readonly PortalOwnedInstance: {
-            readonly arch?: string | null;
-            readonly hostname?: string | null;
-            readonly instance_id: components["schemas"]["Uuid"];
-            readonly os?: string | null;
-            readonly worktrees: readonly components["schemas"]["PortalRegisteredWorktree"][];
+        readonly PortalMemoryRevision: {
+            readonly authored_by_kind: string;
+            readonly body_markdown: string;
+            readonly citations: readonly components["schemas"]["PortalMemoryCitation"][];
+            /** @enum {string} */
+            readonly disposition: "proposed" | "approved" | "rejected" | "superseded";
+            readonly human_verified: boolean;
+            readonly inserted_at: components["schemas"]["Timestamp"] | null;
+            readonly revision: components["schemas"]["PortalOrdinal"];
+            readonly revision_id: components["schemas"]["Uuid"];
+            readonly summary_line: string;
+            readonly title: string;
         };
-        readonly PortalPendingApproval: {
-            readonly approval_id: components["schemas"]["Uuid"];
-            readonly payload: Record<string, never>;
-            readonly requested_at?: components["schemas"]["Timestamp"] | null;
-            readonly run_id: components["schemas"]["Uuid"];
-            readonly status: string;
-            readonly turn_id: string;
+        readonly PortalMergeProposal: {
+            readonly artifact_id: string;
+            readonly base_content_sha256: components["schemas"]["PortalOptionalSha256"];
+            readonly created_at: components["schemas"]["Timestamp"] | null;
+            readonly hostname: string;
+            readonly instance_id: components["schemas"]["Uuid"];
+            readonly owner_user_id: components["schemas"]["Uuid"];
+            readonly preview_sha256: components["schemas"]["PortalOptionalSha256"];
+            readonly proposal_id: string;
+            /** @enum {string} */
+            readonly state: "pending" | "consented" | "applied";
+            readonly target_path: string;
+            readonly unified_diff: string;
+        };
+        readonly PortalOptionalSha256: string;
+        /** Format: int64 */
+        readonly PortalOrdinal: number;
+        readonly PortalOwnedInstance: {
+            readonly arch: string;
+            readonly hostname: string;
+            readonly instance_id: components["schemas"]["Uuid"];
+            readonly os: string;
+            readonly worktrees: readonly components["schemas"]["PortalRegisteredWorktree"][];
         };
         readonly PortalProjectRef: {
             readonly id: components["schemas"]["Uuid"];
-            readonly name?: string | null;
-            readonly slug?: string | null;
+            readonly name: string;
+            readonly slug: string;
         };
         readonly PortalRegisteredWorktree: {
-            readonly display_path?: string | null;
+            readonly display_path: string | null;
             readonly local_worktree_id: components["schemas"]["Sha256Hex"];
-            readonly reported_at?: components["schemas"]["Timestamp"] | null;
+            readonly reported_at: components["schemas"]["Timestamp"] | null;
             readonly worktree_id: components["schemas"]["Uuid"];
         };
         readonly PortalRelayInviteReceipt: {
@@ -3403,106 +3555,135 @@ export type components = {
         readonly PortalRelayTransferSummary: {
             readonly candidate_oid: components["schemas"]["LooseGitOid"];
             readonly excluded_paths: readonly string[];
-            readonly expires_at?: components["schemas"]["Timestamp"] | null;
+            readonly expires_at: components["schemas"]["Timestamp"] | null;
             readonly file_manifest_sha256: string;
             readonly manifest: Record<string, never>;
             readonly state: string;
-            readonly target_hostname?: string | null;
+            readonly target_hostname: string | null;
             readonly target_instance_id: components["schemas"]["Uuid"];
             readonly target_owner_name: string;
-            readonly target_owner_user_id?: components["schemas"]["Uuid"] | null;
+            readonly target_owner_user_id: components["schemas"]["Uuid"] | null;
             readonly transfer_id: components["schemas"]["Uuid"];
+        };
+        readonly PortalSearchSnippet: {
+            readonly match_spans: readonly (readonly [
+                number,
+                number
+            ])[];
+            readonly text: string;
+        };
+        readonly PortalSearchTurnHit: {
+            readonly files_touched: readonly string[];
+            readonly harness_kind: string;
+            readonly incarnation_seq: components["schemas"]["PortalOrdinal"];
+            /** @enum {string} */
+            readonly match_field: "content_text" | "tool_name" | "files_touched" | "metadata";
+            /** @enum {string} */
+            readonly matched_in: "content_text" | "tool_name" | "files_touched" | "metadata";
+            readonly occurred_at: components["schemas"]["Timestamp"] | null;
+            readonly portal_path: string;
+            readonly project_id: components["schemas"]["Uuid"];
+            readonly role: string;
+            readonly session_id: components["schemas"]["Uuid"];
+            readonly snippet: components["schemas"]["PortalSearchSnippet"];
+            readonly tool_name: string | null;
+            readonly turn_id: components["schemas"]["Uuid"];
+            readonly turn_seq: components["schemas"]["PortalOrdinal"];
+            readonly user_id: components["schemas"]["Uuid"];
         };
         readonly PortalSessionTurnsView: {
             readonly has_newer: boolean;
             readonly has_older: boolean;
-            readonly session: Record<string, never>;
-            readonly turns: readonly unknown[];
-            /** Format: int64 */
-            readonly window_end_seq: number;
-            /** Format: int64 */
-            readonly window_start_seq: number;
+            readonly session: components["schemas"]["PortalArchivedSession"];
+            readonly turns: readonly components["schemas"]["PortalArchivedTurn"][];
+            readonly window_end_seq: components["schemas"]["PortalCount"] | null;
+            readonly window_start_seq: components["schemas"]["PortalCount"] | null;
         };
         readonly PortalTaskStateView: {
             readonly id: components["schemas"]["Uuid"];
             /** Format: int64 */
             readonly lock_version: number;
-            readonly state: string;
+            /** @enum {string} */
+            readonly state: "open" | "in_progress" | "in_review" | "blocked" | "done" | "archived";
         };
         readonly PortalTaskView: {
             readonly allowed_actions: components["schemas"]["PortalAllowedActions"];
             readonly default_agent_profile: string;
-            readonly driver_name?: string | null;
-            readonly driver_revision?: number | null;
-            readonly driver_user_id?: components["schemas"]["Uuid"] | null;
+            readonly driver_name: string | null;
+            readonly driver_revision: components["schemas"]["PortalOrdinal"];
+            readonly driver_user_id: components["schemas"]["Uuid"] | null;
             readonly execution_mode: components["schemas"]["ExecutionMode"];
-            readonly host_instance_id?: components["schemas"]["Uuid"] | null;
+            readonly host_instance_id: components["schemas"]["Uuid"] | null;
             readonly id: components["schemas"]["Uuid"];
-            readonly inserted_at?: components["schemas"]["Timestamp"] | null;
+            readonly inserted_at: components["schemas"]["Timestamp"] | null;
             /** Format: int64 */
             readonly lock_version: number;
-            readonly mode_generation?: number | null;
+            readonly mode_generation: components["schemas"]["PortalOrdinal"];
             /** Format: int64 */
             readonly number: number;
             readonly project_id: components["schemas"]["Uuid"];
-            readonly project_name?: string | null;
-            readonly project_slug?: string | null;
+            readonly project_name: string | null;
+            readonly project_slug: string | null;
             readonly reference: string;
             /** Format: int64 */
             readonly room_seq: number;
-            readonly state: string;
+            /** @enum {string} */
+            readonly state: "open" | "in_progress" | "in_review" | "blocked" | "done" | "archived" | "pending" | "waiting_for_human_runner";
             /** Format: int64 */
             readonly state_version: number;
             readonly title: string;
-            readonly updated_at?: components["schemas"]["Timestamp"] | null;
-            readonly workroom_id?: components["schemas"]["Uuid"] | null;
+            readonly updated_at: components["schemas"]["Timestamp"] | null;
+            readonly workroom_id: components["schemas"]["Uuid"] | null;
         };
         readonly PortalTeammate: {
             readonly display_name: string;
-            readonly email?: string | null;
+            readonly email: string | null;
             readonly id: components["schemas"]["Uuid"];
         };
         readonly PortalWorkroomOverviewView: {
-            readonly active_runs: readonly components["schemas"]["PortalActiveRun"][];
+            readonly active_runs: readonly components["schemas"]["RoomActiveRunProjection"][];
             readonly allowed_actions: components["schemas"]["PortalAllowedActions"];
             readonly default_agent_profile: string;
-            readonly driver_name?: string | null;
+            readonly driver_name: string | null;
             /** Format: int64 */
             readonly driver_revision: number;
-            readonly driver_user_id?: components["schemas"]["Uuid"] | null;
+            readonly driver_user_id: components["schemas"]["Uuid"] | null;
             readonly execution_mode: components["schemas"]["ExecutionMode"];
-            readonly gdd_stage_subject_oid?: components["schemas"]["LooseGitOid"] | null;
-            readonly host_hostname?: string | null;
-            readonly host_instance_id?: components["schemas"]["Uuid"] | null;
+            readonly gdd_stage_subject_oid: components["schemas"]["LooseGitOid"] | null;
+            readonly host_hostname: string | null;
+            readonly host_instance_id: components["schemas"]["Uuid"] | null;
             /** Format: int64 */
             readonly mode_generation: number;
             readonly owned_instances: readonly components["schemas"]["PortalOwnedInstance"][];
-            readonly pending_approvals: readonly components["schemas"]["PortalPendingApproval"][];
+            readonly pending_approvals: readonly components["schemas"]["RoomPendingApprovalProjection"][];
             readonly project_id: components["schemas"]["Uuid"];
-            readonly project_slug?: string | null;
+            readonly project_slug: string | null;
             readonly reference: string;
             readonly relay_transfers: readonly components["schemas"]["PortalRelayTransferSummary"][];
-            readonly state: string;
+            /** @enum {string} */
+            readonly state: "open" | "in_progress" | "in_review" | "blocked" | "done" | "archived" | "pending" | "waiting_for_human_runner";
             /** Format: int64 */
             readonly state_version: number;
-            readonly task_id?: components["schemas"]["Uuid"] | null;
+            readonly task_id: components["schemas"]["Uuid"] | null;
             readonly teammates: readonly components["schemas"]["PortalTeammate"][];
             readonly title: string;
             readonly workroom_id: components["schemas"]["Uuid"];
-            readonly worktree_id?: components["schemas"]["Uuid"] | null;
-            readonly worktree_path?: string | null;
+            readonly worktree_id: components["schemas"]["Uuid"] | null;
+            readonly worktree_path: string | null;
         };
         readonly PortalWorkroomSummary: {
             readonly execution_mode: components["schemas"]["ExecutionMode"];
-            readonly harness: string;
+            /** @enum {string} */
+            readonly harness: "CX" | "CC" | "CP" | "OMP";
             readonly id: components["schemas"]["Uuid"];
             readonly reference: string;
             /** Format: int64 */
             readonly room_seq: number;
-            readonly state: string;
-            readonly task_id?: components["schemas"]["Uuid"] | null;
+            /** @enum {string} */
+            readonly state: "idle" | "attention";
+            readonly task_id: components["schemas"]["Uuid"] | null;
             readonly title: string;
-            readonly updated_at?: components["schemas"]["Timestamp"] | null;
+            readonly updated_at: components["schemas"]["Timestamp"] | null;
         };
         readonly PosterAuthorizationRequest: {
             readonly actor: string;
@@ -4753,6 +4934,8 @@ export type components = {
             readonly run_id: components["schemas"]["Uuid"];
             readonly turn_id: string;
         };
+        /** Format: int64 */
+        readonly "Symmetry.Protocol.PortalCount": number;
         /** Format: uuid */
         readonly "Symmetry.Protocol.Uuid": string;
         readonly TaskArtifactPinReceipt: {

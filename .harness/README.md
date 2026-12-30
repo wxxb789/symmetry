@@ -30,7 +30,7 @@ diverge.
 | `daemon` | go vet, go test -race |
 | `daemon-windows` | Windows Job Object process-tree test |
 | `containers` | Compose mode resolution (solo, bundled PG, external PG, BYO proxy), Traefik v3 edge config + real-config TLS-mode issuance attempts (`acme-http`, `acme-dns`, `tailscale`) + custom-cert end-to-end smoke (301/308, exact CSP, `101` WebSocket), control/daemon/solo image builds, built-image rootfs inspection proving no `java` binary and no Quint package, solo supervisor Go tests, solo lifecycle + persistence + crash smoke, TS+Bun release smoke, zero-human E2E toolchain + J1-J6 journeys |
-| `contracts` | Elixir deps, TypeSpec compile + schema sync, TypeScript typecheck, contract tests, Draft 2020-12 parity |
+| `contracts` | Elixir deps, TypeSpec compile + schema sync, TypeScript typecheck, contract tests, router/channel conformance, one corpus parity check each for Go and Elixir against the Bun verdicts |
 | `frontend` | Solid 2 typecheck, lint, vitest, build, Playwright Chromium + vitest browser suite |
 | `storybook` | Playwright Chromium, axe in both Storybook themes, and Step 1A interactions; serious or critical findings and page errors fail the gate |
 | `formal` | pinned Quint 0.35.0 + Temurin JDK 25, typecheck and test every Quint spec, compile once per spec, then run TLC directly for Run Fence and release seam safety, shortest Run Fence BFS witnesses, release liveness, and definition-override and tool exit/JSON controls |
@@ -41,10 +41,28 @@ diverge.
 
 Statuses: `PASS`, `FAIL`, `SKIP`, `BOUNDARY`. Checks are required by default, so
 `SKIP`/`BOUNDARY` rewrites to `FAIL` unless declared optional (`hygiene.secrets`
-is optional locally when `gitleaks` is absent, and `FAIL` under `CI=true`). Zero
+and `release.helm` are `optional: "local"`: optional on a workstation, required
+under `CI=true`). Zero
 executed checks always fails (`GATE: FAIL`). Output ends in `GATE: PASS`,
 `GATE: PASS (partial: ...)`, or `GATE: FAIL`. Exit codes: `0` pass, `1` failure,
 `2` usage/harness error. Failures are bounded and timings print slowest first.
+
+## Writing a check
+
+A check that only runs commands is data passed to `commandCheck`
+(`lib/command-check.ts`): steps (`command`, `args`, root-relative `cwd`, `env`,
+`timeoutMs`), passing when every step exits `0`. Write `run()` only for a check
+with its own logic. The runner owns skip policy for both forms: `requires:
+"docker"` probes the daemon first, and a command that cannot be resolved is a
+`SKIP` (`<command> not installed`). Checks neither probe nor catch for this.
+
+## Processes
+
+`lib/process.ts` is how the gate, `contracts/scripts` and `e2e` run commands:
+checks use it through `context.run`, the other two import `runProcess`
+directly. The standalone `scripts/` tools are outside it. It never uses a shell, bounds every command with a timeout, and kills
+the whole process tree on timeout, abort or `SIGINT`/`SIGTERM`.
+`lib/tls-certs.ts` is the one `openssl` caller, shared with `e2e/certs.ts`.
 
 ## CI wiring
 
@@ -71,6 +89,12 @@ TLC writes stats via `-postCondition` and counterexamples via `-dumpTrace json`;
 a counterexample to the negated witness predicate from one TLC worker is its
 shortest trace. `formal` compares the full JSON to `specs/quint/traces/*.tlc.json`;
 the JVM-free Control conformance tests read those checked-in files directly.
+`specs/quint/gate.json` declares the replay vocabulary: `actions` maps each Quint
+action name to the `lastStep.stepAction` Control dispatches on, and `witnesses`
+maps each witness to the exact set of rejection errors its trace must contain.
+`formal` fails on an undeclared action, a mismatched step action, or a different
+error set. `control/test/run_fence_conformance_test.exs` still carries its own
+copy of `actions`; change both together.
 The separate Run Fence `PROPERTY` expects exit `13` for the known stuck-run
 outcome after a stopped tree loses its memory-only run token and no terminal
 was recovered before grace ended. Exit `0` on that check is contract drift.

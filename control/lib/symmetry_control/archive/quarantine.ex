@@ -130,7 +130,8 @@ defmodule SymmetryControl.Archive.Quarantine do
         notify_previews_for_credentials(result.credential_ids)
         {:ok, result}
 
-      {:error, reason} -> {:error, reason}
+      {:error, reason} ->
+        {:error, reason}
     end
   end
 

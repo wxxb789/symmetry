@@ -3,7 +3,6 @@ package codex
 
 import (
 	"fmt"
-	"path/filepath"
 	"strings"
 
 	"github.com/wxxb789/symmetry/daemon/internal/harness"
@@ -19,7 +18,6 @@ func spec() harness.Spec {
 	return harness.Spec{
 		HarnessKind: harness.Codex,
 		Binary:      "codex",
-		Transport:   &harness.StdioConfig{Args: []string{"app-server"}, StdinPipe: true},
 		Declared: harness.Capabilities{
 			StreamEvents:        true,
 			Cancel:              true,
@@ -58,17 +56,9 @@ func (Adapter) Invocation(req harness.InvocationRequest) (harness.Invocation, er
 }
 
 // ValidateReadOnly enforces Codex's documented OS sandbox allowlist.
-func (Adapter) ValidateReadOnly(argv []string, liveWorktreeDir string) error {
+func (Adapter) ValidateReadOnly(argv []string) error {
 	if len(argv) == 0 {
 		return fmt.Errorf("readonly turn requires a non-empty command")
-	}
-	cleanLive := strings.ToLower(filepath.Clean(liveWorktreeDir))
-	slashLive := strings.ToLower(filepath.ToSlash(filepath.Clean(liveWorktreeDir)))
-	for _, arg := range argv {
-		lower := strings.ToLower(strings.TrimSpace(arg))
-		if cleanLive != "" && (strings.Contains(lower, cleanLive) || strings.Contains(strings.ToLower(filepath.ToSlash(arg)), slashLive)) {
-			return fmt.Errorf("readonly boundary violation: argv %q references live checkout path", arg)
-		}
 	}
 	for i := 1; i < len(argv); i++ {
 		arg := strings.TrimSpace(argv[i])

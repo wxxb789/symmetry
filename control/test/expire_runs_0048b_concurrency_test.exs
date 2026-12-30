@@ -75,7 +75,7 @@ defmodule SymmetryControl.ExpireRuns0048bConcurrencyTest do
           )
         end,
         fn ->
-          Clock.put_test_time(DateTime.add(expiry, @grace_seconds, :second) |> DateTime.add(1, :microsecond))
+          expiry |> DateTime.shift(second: @grace_seconds) |> DateTime.add(1, :microsecond) |> Clock.put_test_time()
           Runs.expire_run(run.run_id)
         end
       ])
@@ -101,7 +101,6 @@ defmodule SymmetryControl.ExpireRuns0048bConcurrencyTest do
       other ->
         flunk("unexpected Renew/expire race outcome: #{inspect(other)}")
     end
-
   end
 
   test "concurrent terminal End within grace and expiry settlement serialize with one consistent winner", ctx do
@@ -124,7 +123,7 @@ defmodule SymmetryControl.ExpireRuns0048bConcurrencyTest do
           Runs.settle_terminal(run.run_id, transition, body, credential)
         end,
         fn ->
-          Clock.put_test_time(DateTime.add(expiry, @grace_seconds, :second) |> DateTime.add(1, :microsecond))
+          expiry |> DateTime.shift(second: @grace_seconds) |> DateTime.add(1, :microsecond) |> Clock.put_test_time()
           Runs.expire_run(run.run_id)
         end
       ])

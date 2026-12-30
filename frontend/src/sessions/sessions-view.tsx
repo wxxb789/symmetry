@@ -11,7 +11,7 @@ import type {
   MemoryRevision,
   ProjectSummary,
   SearchTurnHit,
-} from "../lib/portal-schemas.ts";
+} from "../lib/contract.ts";
 import { Markdown } from "../lib/safe-markdown.tsx";
 import { SearchSnippet } from "../lib/search-snippet.tsx";
 import { createVirtualList, type VirtualList } from "../lib/virtualizer.ts";
@@ -48,7 +48,7 @@ function relativeSessionAge(iso: string | null | undefined): string | null {
 }
 
 function turnSpeakerLabel(turn: ArchivedTurn, session: ArchivedSession): string {
-  if (turn.role === "user") return `Human · ${session.member_name ?? "Member"}`;
+  if (turn.role === "user") return `Human · ${session.member_name}`;
   if (turn.role === "assistant") return `Agent · ${profileLabel(session.harness_kind)}`;
   if (turn.role === "tool") return `Tool · ${turn.tool_name ?? profileLabel(session.harness_kind)}`;
   return `${turn.role[0]?.toUpperCase() ?? ""}${turn.role.slice(1)}`;
@@ -83,7 +83,7 @@ function SessionListRow(props: {
         >
           <div class="flex items-baseline justify-between gap-sm">
             <span class={["truncate text-label-md text-on-surface", { "font-semibold": props.active }]}>
-              {props.item.title ?? props.item.native_session_id}
+              {props.item.title}
             </span>
             <span class="shrink-0 font-mono text-mono-xs tabular-nums text-ink-secondary">
               {relativeSessionAge(props.item.last_activity_at ?? props.item.started_at) ?? `${String(props.item.turn_count)}t`}
@@ -91,9 +91,9 @@ function SessionListRow(props: {
           </div>
           <div class="flex flex-wrap items-center justify-between gap-sm font-mono text-mono-xs tabular-nums text-ink-secondary">
             <span>
-              {props.item.member_name ?? "Member"} ·{" "}
+              {props.item.member_name} ·{" "}
               <span class={props.active ? "text-primary" : ""}>{profileLabel(props.item.harness_kind)}</span>
-              {props.item.incarnation_seq !== undefined && props.item.incarnation_seq > 1 ? ` · inc ${String(props.item.incarnation_seq)}` : ""}
+              {props.item.incarnation_seq > 1 ? ` · inc ${String(props.item.incarnation_seq)}` : ""}
             </span>
             <span>{props.item.turn_count > 0 ? `${String(props.item.turn_count)} turns` : (props.item.git_branch ?? props.item.outcome ?? "archive")}</span>
           </div>
@@ -261,7 +261,7 @@ export function SessionsMemoryView(props: SessionsMemoryViewProps): JSX.Element 
 
   const readerScrollKey = (): string | null => {
     const s = props.selectedSession;
-    return s === null ? null : `scroll:archive:${s.session_id}:${String(s.incarnation_seq ?? 1)}`;
+    return s === null ? null : `scroll:archive:${s.session_id}:${String(s.incarnation_seq)}`;
   };
 
   let restoredReaderKey: string | null = null;
@@ -477,7 +477,7 @@ export function SessionsMemoryView(props: SessionsMemoryViewProps): JSX.Element 
                         <span class="text-primary">
                           {hit.session_id.slice(0, 8)} inc {String(hit.incarnation_seq)} #t{String(hit.turn_seq)}
                         </span>
-                        <span>{hit.harness_kind ?? hit.role}</span>
+                        <span>{hit.harness_kind}</span>
                       </div>
                       <p class="text-body-sm text-on-surface">
                         <SearchSnippet text={hit.snippet.text} spans={hit.snippet.match_spans} />
@@ -525,7 +525,7 @@ export function SessionsMemoryView(props: SessionsMemoryViewProps): JSX.Element 
                               item={item()}
                               active={active()}
                               list={sessionList}
-                              onSelect={(chosen) => props.onSelectSession(chosen.session_id, chosen.incarnation_seq ?? 1)}
+                              onSelect={(chosen) => props.onSelectSession(chosen.session_id, chosen.incarnation_seq)}
                             />
                           )}
                         </Show>
@@ -595,9 +595,9 @@ export function SessionsMemoryView(props: SessionsMemoryViewProps): JSX.Element 
                   <>
                     <div class="flex items-baseline justify-between gap-md border-b border-hairline pb-sm">
                       <div class="min-w-0">
-                        <h1 class="truncate text-title-md text-on-surface">{sess().title ?? sess().native_session_id}</h1>
+                        <h1 class="truncate text-title-md text-on-surface">{sess().title}</h1>
                         <p class="mt-xs font-mono text-mono-xs tabular-nums text-ink-secondary">
-                          {sess().member_name ?? "Member"} · {profileLabel(sess().harness_kind)} · inc {String(sess().incarnation_seq ?? 1)} · {sess().git_branch ?? "detached"}
+                          {sess().member_name} · {profileLabel(sess().harness_kind)} · inc {String(sess().incarnation_seq)} · {sess().git_branch ?? "detached"}
                         </p>
                       </div>
                       <span class="shrink-0 font-mono text-mono-xs tabular-nums text-ink-secondary">{sess().outcome ?? "unknown"}</span>

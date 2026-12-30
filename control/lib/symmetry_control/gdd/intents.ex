@@ -88,7 +88,8 @@ defmodule SymmetryControl.Gdd.Intents do
   @spec create(map(), Credential.t()) :: {:ok, map(), :created | :replayed} | {:error, term()}
   def create(attrs, credential) do
     with {:ok, attrs} <- normalize_attrs(attrs) do
-      Repo.transaction(fn -> create_tx(attrs, credential) end)
+      fn -> create_tx(attrs, credential) end
+      |> Repo.transaction()
       |> unwrap()
       |> notify_room_state()
     end
@@ -214,9 +215,10 @@ defmodule SymmetryControl.Gdd.Intents do
       fence_attrs = Keyword.get(opts, :fence)
       credential = Keyword.get(opts, :credential)
 
-      Repo.transaction(fn ->
+      fn ->
         admit_tx(intent_uuid, instance_uuid, run_uuid, incoming_destination, fence_attrs, credential)
-      end)
+      end
+      |> Repo.transaction()
       |> unwrap()
       |> notify_room_state()
     else
@@ -333,7 +335,8 @@ defmodule SymmetryControl.Gdd.Intents do
          true <- state in @settle_states,
          true <- is_map(body["remote_receipt"]),
          {:ok, task_uuid} <- Ecto.UUID.cast(body["task_id"] || "") do
-      Repo.transaction(fn -> record_receipt_tx(action_key, task_uuid, body, instance_id, credential) end)
+      fn -> record_receipt_tx(action_key, task_uuid, body, instance_id, credential) end
+      |> Repo.transaction()
       |> notify_room_state(task_uuid)
     else
       false -> {:error, :invalid_receipt}
@@ -531,7 +534,8 @@ defmodule SymmetryControl.Gdd.Intents do
       true ->
         with {:ok, intent_uuid} <- UUID.cast(intent_id),
              {:ok, instance_uuid} <- UUID.cast(instance_id) do
-          Repo.transaction(fn -> reconcile_tx(intent_uuid, instance_uuid, state, receipt, opts) end)
+          fn -> reconcile_tx(intent_uuid, instance_uuid, state, receipt, opts) end
+          |> Repo.transaction()
           |> unwrap()
           |> notify_room_state()
         else
@@ -690,27 +694,9 @@ defmodule SymmetryControl.Gdd.Intents do
   def verify_admitted_run!(task, intent, instance_id, run_id, opts) do
     allow_terminal_state = Keyword.get(opts, :allow_terminal_state)
 
-    # The caller already holds the task lock, so the fence re-locks the canonical
-    # `task -> room -> run -> request -> lease` head in that same order and owns the
-    # owner/lease/epoch checks instead of hand-rolled `FOR UPDATE` joins.
-    fence = Fence.lock_and_authorize_instance!(run_id, instance_id, Keyword.take(opts, [:credential]))
-
-    case Keyword.get(opts, :fence) do
-      %{} = attrs ->
-        fence
-        |> Fence.verify_identity!(attrs)
-        |> Fence.verify_lease_binding!()
-
-      :admitted ->
-        # Effect-receipt settlement replays for an intent already bound at admission time
-        # (must survive daemon restart where no live fence is re-submitted).
-        fence
-        |> Fence.verify_request_binding!()
-        |> Fence.verify_lease_binding!()
-
-      _ ->
-        Repo.rollback(:ownership_lost)
-    end
+    # `:admitted` covers effect-receipt replay for an intent already bound at admission time,
+    # which must survive a daemon restart where no live fence is re-submitted.
+    fence = Fence.lock_instance!(run_id, instance_id, Keyword.get(opts, :fence), Keyword.take(opts, [:credential]))
 
     run = fence.run
     request = fence.request

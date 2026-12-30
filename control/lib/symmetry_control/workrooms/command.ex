@@ -3,9 +3,9 @@ defmodule SymmetryControl.Workrooms.Command do
   The single Workroom command pipeline: admission, idempotency, settlement, acknowledgement.
 
   Every user or system mutation of a room enters through `run/7`, which owns the whole
-  ceremony in one place: credential class, canonical `task -> room` (or run-fence) row
-  locks, RFC 8785 request digest, `client_command_id` receipt lookup with exact stored
-  replay, the mutation itself, receipt persistence, and post-commit notification.
+  ceremony in one place: credential class, `task -> room` row locks, RFC 8785 request
+  digest, `client_command_id` receipt lookup with exact stored replay, the mutation
+  itself, receipt persistence, and post-commit notification.
 
   Run commands (`run_commands`) stay a durable, monotonic delivery ledger: PostgreSQL is
   authoritative, the channel push is a wakeup hint, and acknowledgements are idempotent by
@@ -23,12 +23,12 @@ defmodule SymmetryControl.Workrooms.Command do
   alias SymmetryControl.UUID
   alias SymmetryControl.Workrooms.Notify
   alias SymmetryControl.Workrooms.Query
-  alias SymmetryControl.Worktrees.WriterLock
+  alias SymmetryControl.Worktrees.Occupancy
 
   @deliverable_states ["pending", "dispatched"]
   @ackable_states ["applied", "rejected", "unknown"]
 
-  @type scope :: {:workroom, String.t()} | {:task, String.t()} | {:run, String.t()}
+  @type scope :: {:workroom, String.t()} | {:task, String.t()}
   @type notification ::
           {:event, map()}
           | {:events, [map()]}
@@ -77,7 +77,7 @@ defmodule SymmetryControl.Workrooms.Command do
 
     result =
       Repo.transaction(fn ->
-        ctx = lock!(scope, credential, attrs, opts)
+        ctx = lock!(scope, opts)
 
         case authorize.(ctx) do
           {:error, reason} -> Repo.rollback(reason)
@@ -243,10 +243,9 @@ defmodule SymmetryControl.Workrooms.Command do
          true <- is_integer(command_seq) and command_seq >= 1,
          true <- is_nil(outcome) or outcome in @ackable_states do
       fn ->
-        # The Run Fence owns the canonical `task -> room -> run -> request -> lease` locks and
-        # the owner/lease-token/expiry/binding/epoch checks, so an ack from a revoked run token
-        # or an expired or superseded lease never mutates `runs` or `run_commands`.
-        fence = Fence.lock_and_verify!(run_uuid, credential, attrs)
+        # An ack from a revoked run token or an expired or superseded lease never mutates
+        # `runs` or `run_commands`.
+        fence = Fence.lock_live!(run_uuid, credential, attrs)
 
         if fence.request.workroom_id != UUID.cast!(workroom_id) do
           Repo.rollback(:command_not_found)
@@ -303,19 +302,14 @@ defmodule SymmetryControl.Workrooms.Command do
   # Internals
   # ---------------------------------------------------------------------------
 
-  defp lock!({:run, run_id}, credential, attrs, opts) do
-    fence = Fence.lock_and_verify!(run_id, credential, attrs, opts)
-    %{task: fence.task, room: fence.room, run: fence.run, request: fence.request, lease: fence.lease}
-  end
-
-  defp lock!({:task, task_id}, _credential, _attrs, opts) do
+  defp lock!({:task, task_id}, opts) do
     preview = if Keyword.get(opts, :lock_worktree_scope, false), do: preview_task_binding!(task_id)
 
     scope_room_ids =
       case preview do
         %{host_instance_id: host_id, worktree_id: wt_id}
         when is_binary(host_id) and is_binary(wt_id) ->
-          WriterLock.lock_scope_for_worktree!(host_id, wt_id, [task_id])
+          Occupancy.lock_scope!(host_id, wt_id, [task_id])
 
         _other ->
           []
@@ -331,7 +325,7 @@ defmodule SymmetryControl.Workrooms.Command do
     %{task: task, room: room, bound_room_ids: (scope_room_ids ++ [room.id]) |> Enum.uniq() |> Enum.sort()}
   end
 
-  defp lock!({:workroom, workroom_id}, _credential, _attrs, _opts) do
+  defp lock!({:workroom, workroom_id}, _opts) do
     {task, room} = lock_task_and_room!(workroom_id)
     %{task: task, room: room}
   end

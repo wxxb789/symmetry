@@ -15,7 +15,6 @@ func spec() harness.Spec {
 	return harness.Spec{
 		HarnessKind: harness.Antigravity,
 		Binary:      "agy",
-		Transport:   &harness.StdioConfig{StdinPipe: true},
 		Declared: harness.Capabilities{
 			StreamEvents:        true,
 			Cancel:              true,

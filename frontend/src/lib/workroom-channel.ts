@@ -34,7 +34,7 @@ import {
   type TurnStarted,
   type WorktreeClaimProjection,
   type WorktreeDiffProjection,
-} from "./wire-schemas.ts";
+} from "./contract.ts";
 
 export const FINALIZED_TURNS_CAP = 2048;
 export const WINDOW_MAX_EVENTS = 600;

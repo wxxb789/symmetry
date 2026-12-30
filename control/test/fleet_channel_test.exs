@@ -37,7 +37,9 @@ defmodule SymmetryControlWeb.FleetChannelTest do
     user_socket = connect_socket(grant.token)
 
     assert {:ok, reply, _user_chan} =
-             Phoenix.ChannelTest.join(user_socket, "fleet:" <> ctx.alice.team_id, %{"protocol_version" => Contracts.protocol_version()})
+             Phoenix.ChannelTest.join(user_socket, "fleet:" <> ctx.alice.team_id, %{
+               "protocol_version" => Contracts.protocol_version()
+             })
 
     assert reply.team_id == ctx.alice.team_id
 
@@ -45,7 +47,9 @@ defmodule SymmetryControlWeb.FleetChannelTest do
     inst_socket = connect_socket(ctx.instance_token)
 
     assert {:ok, _reply, _inst_chan} =
-             Phoenix.ChannelTest.join(inst_socket, "fleet:" <> ctx.alice.team_id, %{"protocol_version" => Contracts.protocol_version()})
+             Phoenix.ChannelTest.join(inst_socket, "fleet:" <> ctx.alice.team_id, %{
+               "protocol_version" => Contracts.protocol_version()
+             })
 
     assert_push "presence_state", %{}
 
@@ -53,14 +57,18 @@ defmodule SymmetryControlWeb.FleetChannelTest do
     run_socket = connect_socket(ctx.run.run_token, %{"run_id" => ctx.run.run_id})
 
     assert {:error, %{error: "forbidden", retry: "never"}} =
-             Phoenix.ChannelTest.join(run_socket, "fleet:" <> ctx.alice.team_id, %{"protocol_version" => Contracts.protocol_version()})
+             Phoenix.ChannelTest.join(run_socket, "fleet:" <> ctx.alice.team_id, %{
+               "protocol_version" => Contracts.protocol_version()
+             })
 
     # 4. Member-scoped :recall_mcp_token is REJECTED with forbidden
     {_recall_row, recall_token} = recall_token(ctx.alice, ctx.instance)
     recall_socket = connect_socket(recall_token)
 
     assert {:error, %{error: "forbidden", retry: "never"}} =
-             Phoenix.ChannelTest.join(recall_socket, "fleet:" <> ctx.alice.team_id, %{"protocol_version" => Contracts.protocol_version()})
+             Phoenix.ChannelTest.join(recall_socket, "fleet:" <> ctx.alice.team_id, %{
+               "protocol_version" => Contracts.protocol_version()
+             })
 
     # 5. Cross-team :user_session and :instance_token are REJECTED with forbidden
     other_team_id = Ecto.UUID.generate()
@@ -106,7 +114,9 @@ defmodule SymmetryControlWeb.FleetChannelTest do
     :ok = Accounts.revoke_instance(ctx.instance.id, ctx.alice.id)
 
     assert {:error, %{error: "unauthorized", retry: "never"}} =
-             Phoenix.ChannelTest.join(inst_socket, "fleet:" <> ctx.alice.team_id, %{"protocol_version" => Contracts.protocol_version()})
+             Phoenix.ChannelTest.join(inst_socket, "fleet:" <> ctx.alice.team_id, %{
+               "protocol_version" => Contracts.protocol_version()
+             })
   end
 
   defp connect_socket(token, params \\ %{}) do

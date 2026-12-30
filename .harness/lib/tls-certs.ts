@@ -1,6 +1,7 @@
-import { execFileSync } from "node:child_process";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { isIP } from "node:net";
 import path from "node:path";
+import { assertOk, runProcess } from "./process.ts";
 
 export interface CertificateAuthority {
   cert: string;
@@ -12,32 +13,16 @@ export interface ServerCertificate {
   key: string;
 }
 
-function openssl(args: readonly string[]): void {
-  try {
-    execFileSync("openssl", [...args], { stdio: ["ignore", "pipe", "pipe"] });
-  } catch (error) {
-    const stderr =
-      error instanceof Error && "stderr" in error && Buffer.isBuffer(error.stderr)
-        ? error.stderr.toString("utf8").trim()
-        : String(error);
-    throw new Error(`openssl ${args[0] ?? ""} failed: ${stderr}`);
-  }
+async function openssl(args: readonly string[]): Promise<void> {
+  assertOk(await runProcess("openssl", args, { timeoutMs: 60_000 }), "openssl");
 }
 
-export function assertOpenssl(): void {
-  try {
-    execFileSync("openssl", ["version"], { stdio: ["ignore", "pipe", "ignore"] });
-  } catch {
-    throw new Error("the PostgreSQL TLS check needs the openssl CLI on PATH to mint ephemeral certificates");
-  }
-}
-
-export function mintCertificateAuthority(directory: string, name: string): CertificateAuthority {
+export async function mintCertificateAuthority(directory: string, name: string): Promise<CertificateAuthority> {
   mkdirSync(directory, { recursive: true });
   const cert = path.join(directory, `${name}.crt`);
   const key = path.join(directory, `${name}.key`);
 
-  openssl([
+  await openssl([
     "req",
     "-x509",
     "-newkey",
@@ -61,12 +46,13 @@ export function mintCertificateAuthority(directory: string, name: string): Certi
   return { cert, key };
 }
 
-export function mintServerCertificate(
+/** `hosts` become the subjectAltName entries (DNS or IP); the first is also the subject CN. */
+export async function mintServerCertificate(
   directory: string,
   name: string,
   authority: CertificateAuthority,
-  hostnames: readonly string[],
-): ServerCertificate {
+  hosts: readonly string[],
+): Promise<ServerCertificate> {
   mkdirSync(directory, { recursive: true });
   const cert = path.join(directory, `${name}.crt`);
   const key = path.join(directory, `${name}.key`);
@@ -79,14 +65,14 @@ export function mintServerCertificate(
       "basicConstraints=critical,CA:FALSE",
       "keyUsage=critical,digitalSignature,keyEncipherment",
       "extendedKeyUsage=serverAuth",
-      `subjectAltName=${hostnames.map((host) => `DNS:${host}`).join(",")}`,
+      `subjectAltName=${hosts.map((host) => `${isIP(host) === 0 ? "DNS" : "IP"}:${host}`).join(",")}`,
       "",
     ].join("\n"),
   );
 
-  openssl(["genpkey", "-algorithm", "RSA", "-pkeyopt", "rsa_keygen_bits:2048", "-out", key]);
-  openssl(["req", "-new", "-key", key, "-out", request, "-subj", `/CN=${hostnames[0] ?? name}`]);
-  openssl([
+  await openssl(["genpkey", "-algorithm", "RSA", "-pkeyopt", "rsa_keygen_bits:2048", "-out", key]);
+  await openssl(["req", "-new", "-key", key, "-out", request, "-subj", `/CN=${hosts[0] ?? name}`]);
+  await openssl([
     "x509",
     "-req",
     "-in",
@@ -104,6 +90,8 @@ export function mintServerCertificate(
     "-extfile",
     extensions,
   ]);
+  rmSync(request, { force: true });
+  rmSync(extensions, { force: true });
 
   return { cert, key };
 }

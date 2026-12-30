@@ -95,7 +95,7 @@ defmodule SymmetryControl.Workrooms.Bind do
     end
   end
 
-  # Canonical order is task -> worktree -> instance (matching Admission and WriterLock):
+  # Canonical order is task -> worktree -> instance (matching Admission and Occupancy):
   # heartbeat holds the instance FOR KEY SHARE while locking worktrees FOR UPDATE, so Bind
   # must never hold the instance lock while waiting for the worktree lock.
   defp lock_bind_target!(instance_id, local_worktree_id, user_id) do

@@ -1,8 +1,8 @@
 defmodule SymmetryControlWeb.WorkroomChannelSinglePathTest do
   use SymmetryControl.DataCase, async: false
 
-  import Phoenix.ChannelTest
   import Ecto.Query
+  import Phoenix.ChannelTest
   import SymmetryControl.AuthFixtures
   import SymmetryControl.GraphFixtures
 
@@ -118,7 +118,10 @@ defmodule SymmetryControlWeb.WorkroomChannelSinglePathTest do
     room = workroom(ctx.project, %{task_id: task, max_agent_hops: 3})
 
     {:ok, msg} =
-      Messages.post_message(room, user_credential(ctx.alice), %{body: "@codex start once", client_msg_id: "single-start-1"})
+      Messages.post_message(room, user_credential(ctx.alice), %{
+        body: "@codex start once",
+        client_msg_id: "single-start-1"
+      })
 
     {:ok, admitted} =
       Admission.admit_next(room, instance_credential(ctx.instance), %{
@@ -185,7 +188,7 @@ defmodule SymmetryControlWeb.WorkroomChannelSinglePathTest do
 
     refute_push "run:turn_started", _, 200
     refute_push "room:state_updated", _, 100
-    assert channel.channel_pid != nil
+    assert channel.channel_pid
   end
 
   test "abort and approve_tool delivery and settlement use run:command_ack and survive pull_commands replay", ctx do
@@ -363,7 +366,7 @@ defmodule SymmetryControlWeb.WorkroomChannelSinglePathTest do
 
   test "cached preview authorization rejects after lease expiry in time with no invalidation notification", ctx do
     channel = join_channel(connect_socket(ctx.run.run_token, %{"run_id" => ctx.run.run_id}), ctx.room)
-    expires_at = DateTime.add(Clock.now(), 1, :second)
+    expires_at = DateTime.shift(Clock.now(), second: 1)
 
     Repo.update_all(
       from(l in "leases", where: l.run_id == type(^ctx.run.run_id, :binary_id)),

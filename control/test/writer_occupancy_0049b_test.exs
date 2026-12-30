@@ -86,10 +86,12 @@ defmodule SymmetryControl.WriterOccupancy0049bTest do
     assert missing.status == 400
     assert json_body(missing)["error"] == "malformed_wire_json"
     assert request_at!(room, seq).state == "pending"
+
     assert Repo.aggregate(
              from(r in "runs", where: r.execution_request_id == type(^request.id, :binary_id)),
              :count
            ) == 0
+
     assert claim_count(ctx.alice_instance_id, ctx.worktree_id) == 0
 
     receipt = admit_bound!(Map.put(ctx, :room, room), request.id, claim_id)
@@ -130,9 +132,7 @@ defmodule SymmetryControl.WriterOccupancy0049bTest do
     assert leases == 1
 
     {:ok, %{rows: [[indexdef]]}} =
-      Repo.query(
-        "SELECT indexdef FROM pg_indexes WHERE schemaname = 'public' AND indexname = 'runs_claim_id_index'"
-      )
+      Repo.query("SELECT indexdef FROM pg_indexes WHERE schemaname = 'public' AND indexname = 'runs_claim_id_index'")
 
     assert indexdef =~ "CREATE UNIQUE INDEX"
   end
@@ -144,6 +144,7 @@ defmodule SymmetryControl.WriterOccupancy0049bTest do
     seq = wake!(ctx, room)
     request = request_at!(room, seq)
     claim_id = uuid7()
+
     body = %{
       "claim_id" => claim_id,
       "local_worktree_id" => ctx.local_worktree_id,
@@ -157,6 +158,7 @@ defmodule SymmetryControl.WriterOccupancy0049bTest do
     claim_before = claim_row(ctx.alice_instance_id, ctx.worktree_id)
     lease_before = lease_row(run["run_id"])
     request_before = request_at!(room, seq)
+
     counts_before = {
       Repo.aggregate(from(r in "runs"), :count),
       Repo.aggregate(from(l in "leases"), :count)
@@ -202,6 +204,7 @@ defmodule SymmetryControl.WriterOccupancy0049bTest do
     assert_error(changed, 409, "idempotency_conflict")
     assert lease_row(run["run_id"]).lease_token_sha256 == lease_after_replay.lease_token_sha256
     assert claim_row(ctx.alice_instance_id, ctx.worktree_id).lock_version == claim_after_replay.lock_version
+
     assert {
              Repo.aggregate(from(r in "runs"), :count),
              Repo.aggregate(from(l in "leases"), :count)
@@ -214,7 +217,7 @@ defmodule SymmetryControl.WriterOccupancy0049bTest do
     assert foreign_instance.id != ctx.alice_instance_id
 
     %{room: other_room} =
-      create_task!(ctx, %{title: "Different room", driver_user_id: ctx.alice.id}) |> Map.put(:task, nil)
+      ctx |> create_task!(%{title: "Different room", driver_user_id: ctx.alice.id}) |> Map.put(:task, nil)
 
     other_room_path = admit_as(ctx.alice_instance_token, other_room, body)
     assert_error(other_room_path, 409, "idempotency_conflict")
@@ -266,7 +269,12 @@ defmodule SymmetryControl.WriterOccupancy0049bTest do
     assert_error(unbound, 422, "binding_required")
     assert request_at!(unbound_room, unbound_seq).state == "pending"
     assert claim_count(unbound_ctx.alice_instance_id, unbound_ctx.worktree_id) == 0
-    assert Repo.aggregate(from(r in "runs", where: r.execution_request_id == type(^unbound_request.id, :binary_id)), :count) == 0
+
+    assert Repo.aggregate(
+             from(r in "runs", where: r.execution_request_id == type(^unbound_request.id, :binary_id)),
+             :count
+           ) == 0
+
     assert unbound_task != task
   end
 
@@ -442,7 +450,9 @@ defmodule SymmetryControl.WriterOccupancy0049bTest do
     assert claim_row(ctx.alice_instance_id, ctx.worktree_id) == successor_claim
     assert length(stop_rows(run_id)) == 1
     assert stop_rows(successor_run["run_id"]) == []
-    assert Repo.aggregate(from(s in "run_stops", where: s.run_id == type(^successor_run["run_id"], :binary_id)), :count) == 0
+
+    assert Repo.aggregate(from(s in "run_stops", where: s.run_id == type(^successor_run["run_id"], :binary_id)), :count) ==
+             0
 
     other_owner_run = GraphFixtures.run(ctx.alice_instance, ctx.alice, room, %{task_id: task})
 

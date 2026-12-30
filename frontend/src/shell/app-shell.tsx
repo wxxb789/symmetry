@@ -8,7 +8,7 @@ import { fetchBoard, fetchFleet, fetchInbox, formatApiError } from "../lib/porta
 import { CommandPalette } from "./command-palette.tsx";
 import { LeftRail, type ActiveWorkroom } from "./left-rail.tsx";
 import { ShellContext, createShellState } from "./shell-state.ts";
-import type { SessionUser } from "../lib/wire-schemas.ts";
+import type { SessionUser } from "../lib/contract.ts";
 
 const REFRESH_DEBOUNCE_MS = 250;
 

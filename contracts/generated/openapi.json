@@ -5300,13 +5300,15 @@
         "properties": {
           "affected_sessions": {
             "type": "array",
-            "items": {},
-            "maxItems": 500
+            "items": {
+              "$ref": "#/components/schemas/Uuid"
+            }
           },
           "flagged_credential_ids": {
             "type": "array",
-            "items": {},
-            "maxItems": 500
+            "items": {
+              "$ref": "#/components/schemas/Uuid"
+            }
           },
           "quarantined_turns": {
             "type": "integer",
@@ -5316,8 +5318,9 @@
           },
           "redacted_revisions": {
             "type": "array",
-            "items": {},
-            "maxItems": 500
+            "items": {
+              "$ref": "#/components/schemas/Uuid"
+            }
           },
           "revoked_lease_count": {
             "type": "integer",
@@ -5330,8 +5333,9 @@
           },
           "turn_ids": {
             "type": "array",
-            "items": {},
-            "maxItems": 500
+            "items": {
+              "$ref": "#/components/schemas/Uuid"
+            }
           }
         },
         "unevaluatedProperties": {
@@ -12388,54 +12392,6 @@
           "not": {}
         }
       },
-      "PortalActiveRun": {
-        "type": "object",
-        "required": [
-          "run_id",
-          "access_mode",
-          "state"
-        ],
-        "properties": {
-          "run_id": {
-            "$ref": "#/components/schemas/Uuid"
-          },
-          "access_mode": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 32
-          },
-          "agent_profile": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "maxLength": 128
-          },
-          "active_turn_id": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "maxLength": 256
-          },
-          "state": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 64
-          }
-        },
-        "unevaluatedProperties": {
-          "not": {}
-        }
-      },
       "PortalAllowedActions": {
         "type": "object",
         "required": [
@@ -12491,47 +12447,47 @@
           "sessions",
           "turn_hits",
           "has_more",
-          "turns_has_more"
+          "next_cursor",
+          "turns_has_more",
+          "turns_next_cursor"
         ],
         "properties": {
           "mode": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
+            "type": "string",
+            "enum": [
+              "browse",
+              "search"
             ]
           },
           "query": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ]
+            "type": "string"
           },
           "projects": {
             "type": "array",
-            "items": {},
+            "items": {
+              "$ref": "#/components/schemas/PortalProjectRef"
+            },
             "maxItems": 200
           },
           "members": {
             "type": "array",
-            "items": {},
+            "items": {
+              "$ref": "#/components/schemas/PortalMemberRef"
+            },
             "maxItems": 200
           },
           "sessions": {
             "type": "array",
-            "items": {},
+            "items": {
+              "$ref": "#/components/schemas/PortalArchivedSession"
+            },
             "maxItems": 200
           },
           "turn_hits": {
             "type": "array",
-            "items": {},
+            "items": {
+              "$ref": "#/components/schemas/PortalSearchTurnHit"
+            },
             "maxItems": 200
           },
           "has_more": {
@@ -12567,12 +12523,236 @@
           "not": {}
         }
       },
+      "PortalArchivedSession": {
+        "type": "object",
+        "required": [
+          "session_id",
+          "native_session_id",
+          "title",
+          "harness_kind",
+          "harness_version",
+          "origin",
+          "origin_kind",
+          "git_branch",
+          "head_oid",
+          "outcome",
+          "project_id",
+          "project_slug",
+          "user_id",
+          "member_name",
+          "turn_count",
+          "incarnation_seq",
+          "started_at",
+          "last_activity_at",
+          "files_touched"
+        ],
+        "properties": {
+          "session_id": {
+            "$ref": "#/components/schemas/Uuid"
+          },
+          "native_session_id": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "harness_kind": {
+            "type": "string"
+          },
+          "harness_version": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "origin": {
+            "type": "string"
+          },
+          "origin_kind": {
+            "type": "string"
+          },
+          "git_branch": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "head_oid": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "outcome": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "project_id": {
+            "$ref": "#/components/schemas/Uuid"
+          },
+          "project_slug": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "user_id": {
+            "$ref": "#/components/schemas/Uuid"
+          },
+          "member_name": {
+            "type": "string"
+          },
+          "turn_count": {
+            "$ref": "#/components/schemas/PortalCount"
+          },
+          "incarnation_seq": {
+            "$ref": "#/components/schemas/PortalOrdinal"
+          },
+          "started_at": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Timestamp"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "last_activity_at": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Timestamp"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "matching_turns": {
+            "$ref": "#/components/schemas/PortalCount"
+          },
+          "files_touched": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "unevaluatedProperties": {
+          "not": {}
+        }
+      },
+      "PortalArchivedTurn": {
+        "type": "object",
+        "required": [
+          "turn_id",
+          "session_id",
+          "incarnation_seq",
+          "turn_seq",
+          "role",
+          "model",
+          "tool_name",
+          "files_touched",
+          "content_text",
+          "is_quarantined",
+          "is_imported_seed",
+          "occurred_at"
+        ],
+        "properties": {
+          "turn_id": {
+            "$ref": "#/components/schemas/Uuid"
+          },
+          "session_id": {
+            "$ref": "#/components/schemas/Uuid"
+          },
+          "incarnation_seq": {
+            "$ref": "#/components/schemas/PortalOrdinal"
+          },
+          "turn_seq": {
+            "$ref": "#/components/schemas/PortalOrdinal"
+          },
+          "role": {
+            "type": "string"
+          },
+          "model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "tool_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "files_touched": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "content_text": {
+            "type": "string"
+          },
+          "is_quarantined": {
+            "type": "boolean"
+          },
+          "is_imported_seed": {
+            "type": "boolean"
+          },
+          "occurred_at": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Timestamp"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "unevaluatedProperties": {
+          "not": {}
+        }
+      },
       "PortalBoardView": {
         "type": "object",
         "required": [
           "projects",
           "tasks",
           "has_more",
+          "next_cursor",
           "workrooms"
         ],
         "properties": {
@@ -12580,8 +12760,7 @@
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/PortalProjectRef"
-            },
-            "maxItems": 200
+            }
           },
           "tasks": {
             "type": "array",
@@ -12616,6 +12795,150 @@
           "not": {}
         }
       },
+      "PortalBundleArtifact": {
+        "type": "object",
+        "required": [
+          "id",
+          "kind",
+          "scope",
+          "target_path",
+          "content_sha256",
+          "executable",
+          "approved",
+          "approval_state"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "skill",
+              "rule",
+              "mcp_server",
+              "profile"
+            ]
+          },
+          "scope": {
+            "type": "string"
+          },
+          "target_path": {
+            "type": "string"
+          },
+          "content_sha256": {
+            "$ref": "#/components/schemas/PortalOptionalSha256"
+          },
+          "executable": {
+            "type": "boolean"
+          },
+          "approved": {
+            "type": "boolean"
+          },
+          "approval_state": {
+            "type": "string",
+            "enum": [
+              "approved",
+              "pending",
+              "not_required"
+            ]
+          }
+        },
+        "unevaluatedProperties": {
+          "not": {}
+        }
+      },
+      "PortalBundleRevision": {
+        "type": "object",
+        "required": [
+          "revision_id",
+          "revision",
+          "manifest_sha256",
+          "git_commit_oid",
+          "origin",
+          "note",
+          "executable_change",
+          "approved_by_name",
+          "approved_at",
+          "inserted_at"
+        ],
+        "properties": {
+          "revision_id": {
+            "$ref": "#/components/schemas/Uuid"
+          },
+          "revision": {
+            "$ref": "#/components/schemas/PortalOrdinal"
+          },
+          "manifest_sha256": {
+            "$ref": "#/components/schemas/Sha256Hex"
+          },
+          "git_commit_oid": {
+            "$ref": "#/components/schemas/LooseGitOid"
+          },
+          "origin": {
+            "type": "string"
+          },
+          "note": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "executable_change": {
+            "type": "boolean"
+          },
+          "approved_by_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "approved_at": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Timestamp"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "inserted_at": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Timestamp"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "artifacts": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PortalBundleArtifact"
+            },
+            "maxItems": 500
+          }
+        },
+        "unevaluatedProperties": {
+          "not": {}
+        }
+      },
+      "PortalCount": {
+        "type": "integer",
+        "format": "int64",
+        "minimum": 0,
+        "maximum": 9007199254740991
+      },
       "PortalCreatedTaskView": {
         "type": "object",
         "required": [
@@ -12648,12 +12971,12 @@
           "project_slug": {
             "type": "string",
             "minLength": 1,
-            "maxLength": 64
+            "maxLength": 255
           },
           "reference": {
             "type": "string",
             "minLength": 1,
-            "maxLength": 64
+            "maxLength": 275
           },
           "number": {
             "type": "integer",
@@ -12667,8 +12990,9 @@
           },
           "state": {
             "type": "string",
-            "minLength": 1,
-            "maxLength": 32
+            "enum": [
+              "open"
+            ]
           },
           "lock_version": {
             "type": "integer",
@@ -12707,6 +13031,177 @@
           "not": {}
         }
       },
+      "PortalFleetDrift": {
+        "type": "object",
+        "properties": {
+          "missing": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 128
+          },
+          "modified": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 128
+          },
+          "untracked": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 128
+          },
+          "pending_approval": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 128
+          },
+          "merge_required": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 128
+          }
+        },
+        "unevaluatedProperties": {
+          "not": {}
+        },
+        "description": "The template for adding optional properties."
+      },
+      "PortalFleetInstance": {
+        "type": "object",
+        "required": [
+          "instance_id",
+          "owner_user_id",
+          "member_name",
+          "instance_kind",
+          "hostname",
+          "os",
+          "arch",
+          "status",
+          "online",
+          "presence_state",
+          "bundle_revision_id",
+          "bundle_revision",
+          "manifest_sha256",
+          "drift_count",
+          "drift",
+          "provenance",
+          "harnesses",
+          "reported_at"
+        ],
+        "properties": {
+          "instance_id": {
+            "$ref": "#/components/schemas/Uuid"
+          },
+          "owner_user_id": {
+            "$ref": "#/components/schemas/Uuid"
+          },
+          "member_name": {
+            "type": "string"
+          },
+          "instance_kind": {
+            "type": "string",
+            "enum": [
+              "member",
+              "automation"
+            ]
+          },
+          "hostname": {
+            "type": "string"
+          },
+          "os": {
+            "type": "string"
+          },
+          "arch": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "online": {
+            "type": "boolean"
+          },
+          "presence_state": {
+            "type": "string",
+            "enum": [
+              "online",
+              "disconnected",
+              "unknown"
+            ]
+          },
+          "bundle_revision_id": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Uuid"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "bundle_revision": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PortalOrdinal"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "manifest_sha256": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Sha256Hex"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "drift_count": {
+            "$ref": "#/components/schemas/PortalCount"
+          },
+          "drift": {
+            "$ref": "#/components/schemas/PortalFleetDrift"
+          },
+          "provenance": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/WorktreeHeartbeatProvenance"
+            },
+            "maxItems": 128
+          },
+          "harnesses": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/WorktreeHeartbeatHarnessReport"
+            },
+            "maxItems": 16
+          },
+          "reported_at": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Timestamp"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "unevaluatedProperties": {
+          "not": {}
+        }
+      },
       "PortalFleetView": {
         "type": "object",
         "required": [
@@ -12714,7 +13209,8 @@
           "instances",
           "merge_proposals",
           "pending_approvals",
-          "revisions"
+          "revisions",
+          "current_bundle"
         ],
         "properties": {
           "team_id": {
@@ -12722,29 +13218,36 @@
           },
           "instances": {
             "type": "array",
-            "items": {},
+            "items": {
+              "$ref": "#/components/schemas/PortalFleetInstance"
+            },
             "maxItems": 500
           },
           "merge_proposals": {
             "type": "array",
-            "items": {},
+            "items": {
+              "$ref": "#/components/schemas/PortalMergeProposal"
+            },
             "maxItems": 500
           },
           "pending_approvals": {
             "type": "array",
-            "items": {},
+            "items": {
+              "$ref": "#/components/schemas/PortalBundleArtifact"
+            },
             "maxItems": 500
           },
           "revisions": {
             "type": "array",
-            "items": {},
+            "items": {
+              "$ref": "#/components/schemas/PortalBundleRevision"
+            },
             "maxItems": 500
           },
           "current_bundle": {
             "anyOf": [
               {
-                "type": "object",
-                "unevaluatedProperties": {}
+                "$ref": "#/components/schemas/PortalBundleRevision"
               },
               {
                 "type": "null"
@@ -12808,6 +13311,78 @@
           "not": {}
         }
       },
+      "PortalInboxItem": {
+        "type": "object",
+        "required": [
+          "id",
+          "kind",
+          "title",
+          "detail",
+          "href",
+          "workroom_id",
+          "severity",
+          "occurred_at"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "detail": {
+            "type": "string"
+          },
+          "href": {
+            "type": "string"
+          },
+          "workroom_id": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Uuid"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "approval_id": {
+            "$ref": "#/components/schemas/Uuid"
+          },
+          "run_id": {
+            "$ref": "#/components/schemas/Uuid"
+          },
+          "turn_id": {
+            "type": "string"
+          },
+          "can_act": {
+            "type": "boolean"
+          },
+          "severity": {
+            "type": "string",
+            "enum": [
+              "attention",
+              "info"
+            ]
+          },
+          "occurred_at": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Timestamp"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "unevaluatedProperties": {
+          "not": {}
+        }
+      },
       "PortalInboxView": {
         "type": "object",
         "required": [
@@ -12821,11 +13396,161 @@
           },
           "items": {
             "type": "array",
-            "items": {},
+            "items": {
+              "$ref": "#/components/schemas/PortalInboxItem"
+            },
             "maxItems": 500
           },
           "counts": {
             "$ref": "#/components/schemas/PortalInboxCounts"
+          }
+        },
+        "unevaluatedProperties": {
+          "not": {}
+        }
+      },
+      "PortalMemberRef": {
+        "type": "object",
+        "required": [
+          "id",
+          "display_name"
+        ],
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/Uuid"
+          },
+          "display_name": {
+            "type": "string"
+          }
+        },
+        "unevaluatedProperties": {
+          "not": {}
+        }
+      },
+      "PortalMemoryCitation": {
+        "type": "object",
+        "required": [
+          "turn_id",
+          "session_id",
+          "incarnation_seq",
+          "turn_seq",
+          "excerpt"
+        ],
+        "properties": {
+          "turn_id": {
+            "$ref": "#/components/schemas/Uuid"
+          },
+          "session_id": {
+            "$ref": "#/components/schemas/Uuid"
+          },
+          "incarnation_seq": {
+            "$ref": "#/components/schemas/PortalOrdinal"
+          },
+          "turn_seq": {
+            "$ref": "#/components/schemas/PortalOrdinal"
+          },
+          "excerpt": {
+            "type": "string"
+          }
+        },
+        "unevaluatedProperties": {
+          "not": {}
+        }
+      },
+      "PortalMemoryNote": {
+        "type": "object",
+        "required": [
+          "note_id",
+          "project_id",
+          "slug",
+          "category",
+          "state",
+          "lock_version",
+          "pinned",
+          "pinned_by_user_id",
+          "superseded_by_note_id",
+          "updated_at",
+          "revision_count",
+          "current_revision",
+          "pending_proposals",
+          "revisions"
+        ],
+        "properties": {
+          "note_id": {
+            "$ref": "#/components/schemas/Uuid"
+          },
+          "project_id": {
+            "$ref": "#/components/schemas/Uuid"
+          },
+          "slug": {
+            "type": "string"
+          },
+          "category": {
+            "type": "string"
+          },
+          "state": {
+            "type": "string"
+          },
+          "lock_version": {
+            "$ref": "#/components/schemas/PortalOrdinal"
+          },
+          "pinned": {
+            "type": "boolean"
+          },
+          "pinned_by_user_id": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Uuid"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "superseded_by_note_id": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Uuid"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "updated_at": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Timestamp"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "revision_count": {
+            "$ref": "#/components/schemas/PortalCount"
+          },
+          "current_revision": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PortalMemoryRevision"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "pending_proposals": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PortalMemoryRevision"
+            }
+          },
+          "revisions": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PortalMemoryRevision"
+            }
           }
         },
         "unevaluatedProperties": {
@@ -12837,7 +13562,8 @@
         "required": [
           "note_id",
           "revisions",
-          "has_more"
+          "has_more",
+          "next_cursor"
         ],
         "properties": {
           "note_id": {
@@ -12845,7 +13571,9 @@
           },
           "revisions": {
             "type": "array",
-            "items": {},
+            "items": {
+              "$ref": "#/components/schemas/PortalMemoryRevision"
+            },
             "maxItems": 200
           },
           "has_more": {
@@ -12871,12 +13599,15 @@
         "type": "object",
         "required": [
           "notes",
-          "has_more"
+          "has_more",
+          "next_cursor"
         ],
         "properties": {
           "notes": {
             "type": "array",
-            "items": {},
+            "items": {
+              "$ref": "#/components/schemas/PortalMemoryNote"
+            },
             "maxItems": 200
           },
           "has_more": {
@@ -12933,92 +13664,124 @@
           "not": {}
         }
       },
-      "PortalOwnedInstance": {
+      "PortalMemoryRevision": {
         "type": "object",
         "required": [
-          "instance_id",
-          "worktrees"
+          "revision_id",
+          "revision",
+          "title",
+          "summary_line",
+          "body_markdown",
+          "authored_by_kind",
+          "human_verified",
+          "disposition",
+          "inserted_at",
+          "citations"
         ],
         "properties": {
-          "instance_id": {
+          "revision_id": {
             "$ref": "#/components/schemas/Uuid"
           },
-          "hostname": {
+          "revision": {
+            "$ref": "#/components/schemas/PortalOrdinal"
+          },
+          "title": {
+            "type": "string"
+          },
+          "summary_line": {
+            "type": "string"
+          },
+          "body_markdown": {
+            "type": "string"
+          },
+          "authored_by_kind": {
+            "type": "string"
+          },
+          "human_verified": {
+            "type": "boolean"
+          },
+          "disposition": {
+            "type": "string",
+            "enum": [
+              "proposed",
+              "approved",
+              "rejected",
+              "superseded"
+            ]
+          },
+          "inserted_at": {
             "anyOf": [
               {
-                "type": "string"
+                "$ref": "#/components/schemas/Timestamp"
               },
               {
                 "type": "null"
               }
-            ],
-            "maxLength": 256
+            ]
           },
-          "os": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "maxLength": 64
-          },
-          "arch": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "maxLength": 64
-          },
-          "worktrees": {
+          "citations": {
             "type": "array",
             "items": {
-              "$ref": "#/components/schemas/PortalRegisteredWorktree"
-            },
-            "maxItems": 50
+              "$ref": "#/components/schemas/PortalMemoryCitation"
+            }
           }
         },
         "unevaluatedProperties": {
           "not": {}
         }
       },
-      "PortalPendingApproval": {
+      "PortalMergeProposal": {
         "type": "object",
         "required": [
-          "approval_id",
-          "run_id",
-          "turn_id",
-          "status",
-          "payload"
+          "proposal_id",
+          "instance_id",
+          "hostname",
+          "owner_user_id",
+          "artifact_id",
+          "target_path",
+          "state",
+          "preview_sha256",
+          "unified_diff",
+          "base_content_sha256",
+          "created_at"
         ],
         "properties": {
-          "approval_id": {
+          "proposal_id": {
+            "type": "string"
+          },
+          "instance_id": {
             "$ref": "#/components/schemas/Uuid"
           },
-          "run_id": {
+          "hostname": {
+            "type": "string"
+          },
+          "owner_user_id": {
             "$ref": "#/components/schemas/Uuid"
           },
-          "turn_id": {
+          "artifact_id": {
+            "type": "string"
+          },
+          "target_path": {
+            "type": "string"
+          },
+          "state": {
             "type": "string",
-            "minLength": 1,
-            "maxLength": 256
+            "enum": [
+              "pending",
+              "consented",
+              "applied"
+            ]
           },
-          "status": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 64
+          "preview_sha256": {
+            "$ref": "#/components/schemas/PortalOptionalSha256"
           },
-          "payload": {
-            "type": "object",
-            "unevaluatedProperties": {}
+          "unified_diff": {
+            "type": "string"
           },
-          "requested_at": {
+          "base_content_sha256": {
+            "$ref": "#/components/schemas/PortalOptionalSha256"
+          },
+          "created_at": {
             "anyOf": [
               {
                 "$ref": "#/components/schemas/Timestamp"
@@ -13033,36 +13796,71 @@
           "not": {}
         }
       },
+      "PortalOptionalSha256": {
+        "type": "string",
+        "pattern": "^([0-9a-f]{64}|)$"
+      },
+      "PortalOrdinal": {
+        "type": "integer",
+        "format": "int64",
+        "minimum": 1,
+        "maximum": 9007199254740991
+      },
+      "PortalOwnedInstance": {
+        "type": "object",
+        "required": [
+          "instance_id",
+          "hostname",
+          "os",
+          "arch",
+          "worktrees"
+        ],
+        "properties": {
+          "instance_id": {
+            "$ref": "#/components/schemas/Uuid"
+          },
+          "hostname": {
+            "type": "string",
+            "maxLength": 256
+          },
+          "os": {
+            "type": "string",
+            "maxLength": 64
+          },
+          "arch": {
+            "type": "string",
+            "maxLength": 64
+          },
+          "worktrees": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PortalRegisteredWorktree"
+            },
+            "maxItems": 50
+          }
+        },
+        "unevaluatedProperties": {
+          "not": {}
+        }
+      },
       "PortalProjectRef": {
         "type": "object",
         "required": [
-          "id"
+          "id",
+          "name",
+          "slug"
         ],
         "properties": {
           "id": {
             "$ref": "#/components/schemas/Uuid"
           },
           "name": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "maxLength": 120
+            "type": "string",
+            "maxLength": 255
           },
           "slug": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "maxLength": 64
+            "type": "string",
+            "maxLength": 255
           }
         },
         "unevaluatedProperties": {
@@ -13073,7 +13871,9 @@
         "type": "object",
         "required": [
           "worktree_id",
-          "local_worktree_id"
+          "local_worktree_id",
+          "display_path",
+          "reported_at"
         ],
         "properties": {
           "worktree_id": {
@@ -13133,8 +13933,7 @@
             "$ref": "#/components/schemas/Uuid"
           },
           "invited_display_name": {
-            "type": "string",
-            "maxLength": 120
+            "type": "string"
           },
           "state": {
             "type": "string",
@@ -13162,8 +13961,11 @@
           "manifest",
           "excluded_paths",
           "target_instance_id",
+          "target_hostname",
+          "target_owner_user_id",
           "target_owner_name",
-          "state"
+          "state",
+          "expires_at"
         ],
         "properties": {
           "transfer_id": {
@@ -13211,8 +14013,7 @@
             ]
           },
           "target_owner_name": {
-            "type": "string",
-            "maxLength": 120
+            "type": "string"
           },
           "state": {
             "type": "string",
@@ -13234,6 +14035,140 @@
           "not": {}
         }
       },
+      "PortalSearchSnippet": {
+        "type": "object",
+        "required": [
+          "text",
+          "match_spans"
+        ],
+        "properties": {
+          "text": {
+            "type": "string"
+          },
+          "match_spans": {
+            "type": "array",
+            "items": {
+              "type": "array",
+              "prefixItems": [
+                {
+                  "type": "integer",
+                  "format": "int64",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                },
+                {
+                  "type": "integer",
+                  "format": "int64",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                }
+              ]
+            }
+          }
+        },
+        "unevaluatedProperties": {
+          "not": {}
+        }
+      },
+      "PortalSearchTurnHit": {
+        "type": "object",
+        "required": [
+          "turn_id",
+          "session_id",
+          "incarnation_seq",
+          "turn_seq",
+          "role",
+          "harness_kind",
+          "project_id",
+          "user_id",
+          "tool_name",
+          "files_touched",
+          "occurred_at",
+          "snippet",
+          "match_field",
+          "matched_in",
+          "portal_path"
+        ],
+        "properties": {
+          "turn_id": {
+            "$ref": "#/components/schemas/Uuid"
+          },
+          "session_id": {
+            "$ref": "#/components/schemas/Uuid"
+          },
+          "incarnation_seq": {
+            "$ref": "#/components/schemas/PortalOrdinal"
+          },
+          "turn_seq": {
+            "$ref": "#/components/schemas/PortalOrdinal"
+          },
+          "role": {
+            "type": "string"
+          },
+          "harness_kind": {
+            "type": "string"
+          },
+          "project_id": {
+            "$ref": "#/components/schemas/Uuid"
+          },
+          "user_id": {
+            "$ref": "#/components/schemas/Uuid"
+          },
+          "tool_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "files_touched": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "occurred_at": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Timestamp"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "snippet": {
+            "$ref": "#/components/schemas/PortalSearchSnippet"
+          },
+          "match_field": {
+            "type": "string",
+            "enum": [
+              "content_text",
+              "tool_name",
+              "files_touched",
+              "metadata"
+            ]
+          },
+          "matched_in": {
+            "type": "string",
+            "enum": [
+              "content_text",
+              "tool_name",
+              "files_touched",
+              "metadata"
+            ]
+          },
+          "portal_path": {
+            "type": "string"
+          }
+        },
+        "unevaluatedProperties": {
+          "not": {}
+        }
+      },
       "PortalSessionTurnsView": {
         "type": "object",
         "required": [
@@ -13246,12 +14181,13 @@
         ],
         "properties": {
           "session": {
-            "type": "object",
-            "unevaluatedProperties": {}
+            "$ref": "#/components/schemas/PortalArchivedSession"
           },
           "turns": {
             "type": "array",
-            "items": {},
+            "items": {
+              "$ref": "#/components/schemas/PortalArchivedTurn"
+            },
             "maxItems": 500
           },
           "has_older": {
@@ -13261,16 +14197,24 @@
             "type": "boolean"
           },
           "window_start_seq": {
-            "type": "integer",
-            "format": "int64",
-            "minimum": 0,
-            "maximum": 9007199254740991
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PortalCount"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "window_end_seq": {
-            "type": "integer",
-            "format": "int64",
-            "minimum": 0,
-            "maximum": 9007199254740991
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PortalCount"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "unevaluatedProperties": {
@@ -13290,8 +14234,14 @@
           },
           "state": {
             "type": "string",
-            "minLength": 1,
-            "maxLength": 32
+            "enum": [
+              "open",
+              "in_progress",
+              "in_review",
+              "blocked",
+              "done",
+              "archived"
+            ]
           },
           "lock_version": {
             "type": "integer",
@@ -13311,14 +14261,24 @@
           "reference",
           "number",
           "project_id",
+          "project_slug",
+          "project_name",
           "title",
           "state",
           "lock_version",
           "execution_mode",
+          "mode_generation",
+          "driver_user_id",
+          "driver_name",
+          "driver_revision",
+          "host_instance_id",
+          "workroom_id",
           "default_agent_profile",
           "room_seq",
           "state_version",
-          "allowed_actions"
+          "allowed_actions",
+          "updated_at",
+          "inserted_at"
         ],
         "properties": {
           "id": {
@@ -13327,7 +14287,7 @@
           "reference": {
             "type": "string",
             "minLength": 1,
-            "maxLength": 64
+            "maxLength": 275
           },
           "number": {
             "type": "integer",
@@ -13347,7 +14307,7 @@
                 "type": "null"
               }
             ],
-            "maxLength": 64
+            "maxLength": 255
           },
           "project_name": {
             "anyOf": [
@@ -13358,16 +14318,24 @@
                 "type": "null"
               }
             ],
-            "maxLength": 120
+            "maxLength": 255
           },
           "title": {
             "type": "string",
-            "maxLength": 240
+            "maxLength": 255
           },
           "state": {
             "type": "string",
-            "minLength": 1,
-            "maxLength": 32
+            "enum": [
+              "open",
+              "in_progress",
+              "in_review",
+              "blocked",
+              "done",
+              "archived",
+              "pending",
+              "waiting_for_human_runner"
+            ]
           },
           "lock_version": {
             "type": "integer",
@@ -13379,17 +14347,7 @@
             "$ref": "#/components/schemas/ExecutionMode"
           },
           "mode_generation": {
-            "anyOf": [
-              {
-                "type": "integer",
-                "format": "int64"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "minimum": 1,
-            "maximum": 9007199254740991
+            "$ref": "#/components/schemas/PortalOrdinal"
           },
           "driver_user_id": {
             "anyOf": [
@@ -13409,21 +14367,10 @@
               {
                 "type": "null"
               }
-            ],
-            "maxLength": 120
+            ]
           },
           "driver_revision": {
-            "anyOf": [
-              {
-                "type": "integer",
-                "format": "int64"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "minimum": 1,
-            "maximum": 9007199254740991
+            "$ref": "#/components/schemas/PortalOrdinal"
           },
           "host_instance_id": {
             "anyOf": [
@@ -13448,7 +14395,7 @@
           "default_agent_profile": {
             "type": "string",
             "minLength": 1,
-            "maxLength": 32
+            "maxLength": 255
           },
           "room_seq": {
             "type": "integer",
@@ -13494,15 +14441,15 @@
         "type": "object",
         "required": [
           "id",
-          "display_name"
+          "display_name",
+          "email"
         ],
         "properties": {
           "id": {
             "$ref": "#/components/schemas/Uuid"
           },
           "display_name": {
-            "type": "string",
-            "maxLength": 120
+            "type": "string"
           },
           "email": {
             "anyOf": [
@@ -13512,8 +14459,7 @@
               {
                 "type": "null"
               }
-            ],
-            "maxLength": 256
+            ]
           }
         },
         "unevaluatedProperties": {
@@ -13524,19 +14470,28 @@
         "type": "object",
         "required": [
           "workroom_id",
+          "task_id",
           "project_id",
+          "project_slug",
           "reference",
           "title",
           "state",
           "execution_mode",
           "mode_generation",
+          "driver_user_id",
+          "driver_name",
           "driver_revision",
           "state_version",
           "allowed_actions",
+          "host_instance_id",
+          "host_hostname",
+          "worktree_id",
+          "worktree_path",
           "default_agent_profile",
           "relay_transfers",
           "teammates",
           "owned_instances",
+          "gdd_stage_subject_oid",
           "active_runs",
           "pending_approvals"
         ],
@@ -13566,21 +14521,29 @@
                 "type": "null"
               }
             ],
-            "maxLength": 64
+            "maxLength": 255
           },
           "reference": {
             "type": "string",
             "minLength": 1,
-            "maxLength": 64
+            "maxLength": 275
           },
           "title": {
             "type": "string",
-            "maxLength": 240
+            "maxLength": 255
           },
           "state": {
             "type": "string",
-            "minLength": 1,
-            "maxLength": 32
+            "enum": [
+              "open",
+              "in_progress",
+              "in_review",
+              "blocked",
+              "done",
+              "archived",
+              "pending",
+              "waiting_for_human_runner"
+            ]
           },
           "execution_mode": {
             "$ref": "#/components/schemas/ExecutionMode"
@@ -13609,8 +14572,7 @@
               {
                 "type": "null"
               }
-            ],
-            "maxLength": 120
+            ]
           },
           "driver_revision": {
             "type": "integer",
@@ -13672,7 +14634,7 @@
           "default_agent_profile": {
             "type": "string",
             "minLength": 1,
-            "maxLength": 32
+            "maxLength": 255
           },
           "relay_transfers": {
             "type": "array",
@@ -13708,14 +14670,14 @@
           "active_runs": {
             "type": "array",
             "items": {
-              "$ref": "#/components/schemas/PortalActiveRun"
+              "$ref": "#/components/schemas/RoomActiveRunProjection"
             },
             "maxItems": 32
           },
           "pending_approvals": {
             "type": "array",
             "items": {
-              "$ref": "#/components/schemas/PortalPendingApproval"
+              "$ref": "#/components/schemas/RoomPendingApprovalProjection"
             },
             "maxItems": 32
           }
@@ -13728,12 +14690,14 @@
         "type": "object",
         "required": [
           "id",
+          "task_id",
           "reference",
           "title",
           "harness",
           "execution_mode",
           "room_seq",
-          "state"
+          "state",
+          "updated_at"
         ],
         "properties": {
           "id": {
@@ -13752,16 +14716,20 @@
           "reference": {
             "type": "string",
             "minLength": 1,
-            "maxLength": 64
+            "maxLength": 275
           },
           "title": {
             "type": "string",
-            "maxLength": 240
+            "maxLength": 255
           },
           "harness": {
             "type": "string",
-            "minLength": 1,
-            "maxLength": 8
+            "enum": [
+              "CX",
+              "CC",
+              "CP",
+              "OMP"
+            ]
           },
           "execution_mode": {
             "$ref": "#/components/schemas/ExecutionMode"
@@ -13774,8 +14742,10 @@
           },
           "state": {
             "type": "string",
-            "minLength": 1,
-            "maxLength": 32
+            "enum": [
+              "idle",
+              "attention"
+            ]
           },
           "updated_at": {
             "anyOf": [
@@ -19495,6 +20465,12 @@
         "unevaluatedProperties": {
           "not": {}
         }
+      },
+      "Symmetry.Protocol.PortalCount": {
+        "type": "integer",
+        "format": "int64",
+        "minimum": 0,
+        "maximum": 9007199254740991
       },
       "Symmetry.Protocol.Uuid": {
         "type": "string",

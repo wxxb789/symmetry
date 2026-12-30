@@ -15,8 +15,7 @@
       "$ref": "uuid.schema.json"
     },
     "invited_display_name": {
-      "type": "string",
-      "maxLength": 120
+      "type": "string"
     },
     "state": {
       "type": "string",

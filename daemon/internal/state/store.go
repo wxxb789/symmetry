@@ -35,8 +35,8 @@ var ErrCheckpointBusy = errors.New("wal checkpoint is blocked by active readers"
 // enrollment-scoped state after the active enrollment was switched.
 var ErrEnrollmentScopeMismatch = errors.New("state: enrollment scope no longer matches active enrollment")
 
-// ErrOutboxScrubberRequired reports an attempt to persist outbox bytes without
-// a mandatory scrubbing boundary attached to the store.
+// ErrOutboxScrubberRequired reports an attempt to scrub or persist outbox bytes
+// without a mandatory scrubbing boundary attached to the store.
 var ErrOutboxScrubberRequired = errors.New("state: outbox scrubber boundary is required")
 
 // OutboxScrubber transforms a raw outbox payload before SQLite persistence.
@@ -96,12 +96,25 @@ type Store struct {
 	outboxScrubber OutboxScrubber
 }
 
-// SetOutboxScrubber binds a mandatory pre-persistence scrubber to this store.
-// When set, EnqueueOutbox routes every payload through it before writing.
+// SetOutboxScrubber binds the one scrubber of outbox payloads to this store.
+// Every outbox insertion fails closed until it is bound.
 func (s *Store) SetOutboxScrubber(fn OutboxScrubber) {
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
 	s.outboxScrubber = fn
+}
+
+// ScrubOutbox returns the bytes of payload that may be journaled and sent.
+// Callers scrub once and pass the result to an EnqueuePreScrubbed method, so
+// the journaled bytes are the sent bytes.
+func (s *Store) ScrubOutbox(payload []byte) ([]byte, error) {
+	s.writeMu.Lock()
+	scrub := s.outboxScrubber
+	s.writeMu.Unlock()
+	if scrub == nil {
+		return nil, ErrOutboxScrubberRequired
+	}
+	return scrub(payload)
 }
 
 // BoundEnrollmentScope returns the enrollment scope pinned on this store, if any.
@@ -280,51 +293,9 @@ FROM enrollment WHERE id = 1`)
 	return &enrollment, nil
 }
 
-// EnqueueOutbox inserts an external effect exactly once by id. It fails closed
-// unless an OutboxScrubber boundary is attached to the store so raw bytes can
-// never bypass scrubbing into SQLite.
-func (s *Store) EnqueueOutbox(ctx context.Context, id, kind string, payload []byte) error {
-	s.writeMu.Lock()
-	defer s.writeMu.Unlock()
-
-	if s.outboxScrubber == nil {
-		return fmt.Errorf("enqueue outbox %s: %w", id, ErrOutboxScrubberRequired)
-	}
-	scrubbed, err := s.outboxScrubber(payload)
-	if err != nil {
-		return fmt.Errorf("scrub outbox %s: %w", id, err)
-	}
-	payload = scrubbed
-
-	result, err := s.writeDB.ExecContext(ctx, `
-INSERT INTO outbox (id, kind, payload, created_at)
-VALUES (?, ?, ?, ?)
-ON CONFLICT (id) DO NOTHING`, id, kind, payload, formatTime(time.Now().UTC()))
-	if err != nil {
-		return fmt.Errorf("enqueue outbox %s: %w", id, classify(err))
-	}
-
-	inserted, err := result.RowsAffected()
-	if err != nil {
-		return err
-	}
-	if inserted == 0 {
-		var existingKind string
-		var existingPayload []byte
-		if err := s.writeDB.QueryRowContext(ctx, `SELECT kind, payload FROM outbox WHERE id = ?`, id).
-			Scan(&existingKind, &existingPayload); err != nil {
-			return fmt.Errorf("read conflicting outbox %s: %w", id, classify(err))
-		}
-		if existingKind != kind || !bytes.Equal(existingPayload, payload) {
-			return fmt.Errorf("%w: %s", ErrOutboxConflict, id)
-		}
-	}
-	return nil
-}
-
-// EnqueuePreScrubbedOutbox persists one already-scrubbed payload without
-// re-scrubbing so the journaled bytes stay byte-for-byte identical to the body
-// sent on the initial HTTP attempt and on replay.
+// EnqueuePreScrubbedOutbox inserts one external effect exactly once by id. It
+// takes the bytes ScrubOutbox returned and never re-scrubs them, so the
+// journaled bytes stay identical to the body sent initially and on replay.
 func (s *Store) EnqueuePreScrubbedOutbox(ctx context.Context, item OutboxItem) error {
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
@@ -411,31 +382,6 @@ func (s *Store) ReplaceTurnOutbox(ctx context.Context, refusedID string, fallbac
 // PendingOutbox lists unacknowledged effects in durable append order.
 func (s *Store) PendingOutbox(ctx context.Context, limit int) ([]OutboxItem, error) {
 	return s.PendingOutboxAfter(ctx, 0, limit)
-}
-
-// PendingOutboxByKindPrefix lists up to limit unacknowledged effects whose `kind` starts
-// with prefix, filtered in SQL BEFORE LIMIT so unrelated older rows can never mask them.
-func (s *Store) PendingOutboxByKindPrefix(ctx context.Context, prefix string, limit int) ([]OutboxItem, error) {
-	return s.PendingOutboxByKindPrefixAfter(ctx, prefix, 0, limit)
-}
-
-// PendingOutboxByKindPrefixAfter lists up to limit unacknowledged effects whose `kind`
-// starts with prefix strictly after the sequence cursor,
-// allowing callers to paginate past deferred/transiently failing rows without head-of-line blocking.
-func (s *Store) PendingOutboxByKindPrefixAfter(ctx context.Context, prefix string, afterSeq int64, limit int) ([]OutboxItem, error) {
-	if limit <= 0 {
-		limit = 100
-	}
-	rows, err := s.readDB.QueryContext(ctx, `
-SELECT seq, id, kind, payload, created_at, attempts
-FROM outbox
-WHERE acked_at IS NULL AND seq > ? AND kind >= ? AND kind < ?
-ORDER BY seq LIMIT ?`, afterSeq, prefix, prefix+"\xff", limit)
-	if err != nil {
-		return nil, classify(err)
-	}
-	defer rows.Close()
-	return scanOutboxRows(rows)
 }
 
 func scanOutboxRows(rows *sql.Rows) ([]OutboxItem, error) {

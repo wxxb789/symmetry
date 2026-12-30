@@ -1,21 +1,55 @@
 defmodule SymmetryControl.Execution.Fence do
   @moduledoc """
-  The single Run Fence verifier for the control plane.
+  The Run Fence: the single owner of run lock order, locked column lists and fence
+  verification for the control plane.
 
-  A run mutation is only ever admitted after the canonical PostgreSQL row-lock chain
-  `task -> workroom -> run -> instances (FOR SHARE) -> execution_request -> lease` is
-  held and the wire fence (`run_id` path, `claim_id` body, bearer credential) re-verifies
-  inside that transaction. Callers inside `Repo.transaction/1` use
-  `lock_and_verify!/4`; callers that need one verification step at a time compose
-  `lock_and_authorize!/2` with the `verify_*!` pairs.
+  Callers that mutate a run chain ask, inside `Repo.transaction/1`, for one *lock profile*
+  and receive a locked, verified chain. Credential fetch, quarantine and ingest do not use
+  a profile: they lock `runs`, sessions and leases themselves, in the order given below.
 
-  On a preview cache miss, `verify_stream!/3` re-reads the run and lease under
-  `FOR KEY SHARE` and checks any task-bound writer claim without locking it.
-  Cached preview chunks do not call the verifier.
+  ## Canonical lock order
 
-  Every rejection rolls the caller's transaction back with a closed catalog code:
-  `:credential_revoked`, `:ownership_lost`, `:lease_expired`, `:terminal_grace_expired`,
-  `:unauthorized`.
+      task -> workroom -> run -> instances (FOR SHARE) -> execution_request
+        -> collected_sessions -> lease -> approval_requests
+
+  Every run profile takes a subsequence of that chain. Paths that also lock other
+  tables order them as follows. All but worktree register/heartbeat hold the
+  `task -> workroom` head first, which serializes the ones that order `runs` and
+  `worktree_claims` differently:
+
+    * writer stop facts: `worktree -> run -> instances -> claim` (`lock_stop_run!/2`)
+    * switch Stop proof: `worktree -> claim -> instances -> handoff -> run -> request`
+    * writer admission (no run yet): `request -> worktree -> claim -> instances`
+    * turn start: `lease -> turn_receipt -> claim`
+    * snapshot transfer: `transfer -> worktrees (sorted) -> claims (sorted)`
+    * worktree register/heartbeat: `worktrees (sorted) -> instances`
+    * instance forfeiture: see `lock_instance_scope!/2`
+
+  Settlement, ingest, credential fetch and quarantine share
+  `run -> session -> credential -> lease`, so sessions are always locked before the lease.
+
+  ## Profiles
+
+  | Profile | Admits |
+  | --- | --- |
+  | `lock_live!/3` | a mutation by the holder of a live lease |
+  | `lock_holder!/3` | the same holder, lease expiry not yet judged (`require_live!/1`) |
+  | `lock_prompt_request!/5` | an approval prompt, or its exact-ID replay |
+  | `lock_terminal!/4` | terminal settlement or replay, within the grace window |
+  | `lock_expiry!/1` | the reaper, strictly beyond the grace window |
+  | `lock_instance!/4` | a server-internal write on behalf of the owning instance |
+  | `lock_admission_replay!/3` | an admission replay (`bind_lease!/1`) |
+
+  Under a head the caller already holds: `lock_execution!/1`, `lock_prompts!/3`,
+  `lock_pending_approvals!/2` and `lock_stop_run!/2`. A head spanning several Tasks is
+  locked with `lock_tasks!/1` then `lock_rooms!/1`, both in id order. Instance forfeiture locks its
+  whole batch, head included, through `lock_instance_scope!/2`.
+
+  `verify_stream!/3` is the lock-light preview check: on a cache miss it re-reads the
+  run and lease under `FOR KEY SHARE` and checks any task-bound writer claim without
+  locking it. Cached preview chunks do not call the verifier.
+
+  Every rejection rolls the caller's transaction back with a closed catalog code.
   """
 
   import Ecto.Query
@@ -23,6 +57,7 @@ defmodule SymmetryControl.Execution.Fence do
   alias SymmetryControl.Accounts.Credential
   alias SymmetryControl.Accounts.Token
   alias SymmetryControl.Clock
+  alias SymmetryControl.Execution.Fence.Caller
   alias SymmetryControl.Repo
   alias SymmetryControl.UUID
   alias SymmetryControl.Workrooms.Query
@@ -32,9 +67,18 @@ defmodule SymmetryControl.Execution.Fence do
   @active_states ["claimed", "running", "stopping"]
 
   @enforce_keys [:run]
-  defstruct [:task, :room, :run, :request, :lease]
+  defstruct [:task, :room, :run, :request, :lease, session_ids: [], approvals: []]
 
-  @type t :: %__MODULE__{task: map() | nil, room: map() | nil, run: map(), request: map(), lease: map()}
+  @typedoc "A locked chain. Fields a profile does not lock stay `nil` or empty."
+  @type t :: %__MODULE__{
+          task: map() | nil,
+          room: map() | nil,
+          run: map(),
+          request: map() | nil,
+          lease: map() | nil,
+          session_ids: [binary()],
+          approvals: [map()]
+        }
 
   @doc "Lease TTL in seconds minted at admission and extended by a live Renew."
   @spec lease_ttl_seconds() :: pos_integer()
@@ -75,89 +119,303 @@ defmodule SymmetryControl.Execution.Fence do
   # Mutation callers additionally read the frozen subject and bundle they gate receipts on.
   # Preview authorization on a stream cache miss only needs the core run fields.
   @run_mutation_columns @run_columns ++
-                           [
-                             :subject_commit_oid,
-                             :bundle_revision_id,
-                             :start_turn_receipt,
-                             :admit_request_sha256,
-                             :admission_seed_payload,
-                             :admission_canonical_seed_json,
-                             :admission_local_worktree_id,
-                             :admission_worktree_id
-                           ]
+                          [
+                            :subject_commit_oid,
+                            :bundle_revision_id,
+                            :start_turn_receipt,
+                            :admit_request_sha256,
+                            :admission_seed_payload,
+                            :admission_canonical_seed_json,
+                            :admission_local_worktree_id,
+                            :admission_worktree_id
+                          ]
+
+  # ---------------------------------------------------------------------------
+  # Lock profiles
+  # ---------------------------------------------------------------------------
 
   @doc """
-  Locks the canonical chain and verifies the whole fence for a mutating run call.
+  Locks the chain for a mutating run call and verifies the whole fence.
 
   `attrs` must carry the mandatory `claim_id` fence field; generation and runtime_epoch
   remain database-internal only.
-  Options: `:window` (`:live` default, `:grace` for late terminal settlement, `:none`).
   """
-  @spec lock_and_verify!(String.t(), Credential.t(), map(), keyword()) :: t()
-  def lock_and_verify!(run_id, credential, attrs, opts \\ []) do
-    fence = lock_and_authorize!(run_id, credential)
-
-    fence
-    |> verify_identity!(attrs)
-    |> verify_lease_binding!()
-    |> verify_lease_window!(Keyword.get(opts, :window, :live))
-    |> verify_lease_token!(credential)
-  end
-
-  @doc "Locks `task -> workroom -> run -> execution_request -> lease` and checks run ownership."
-  @spec lock_and_authorize!(String.t(), Credential.t()) :: t()
-  def lock_and_authorize!(run_id, credential) do
-    {run, task, room} = lock_head_and_run!(run_id)
-    authorize_owner!(run, credential)
-    lock_tail!(%__MODULE__{task: task, room: room, run: run})
+  @spec lock_live!(String.t(), Credential.t(), map()) :: t()
+  def lock_live!(run_id, credential, attrs) do
+    run_id |> lock_authorized!(credential) |> verify_live!(attrs, credential)
   end
 
   @doc """
-  Locks the canonical chain and requires the run to belong to the owning `instance_id`.
-
-  Internal authority paths that carry a verified instance identity instead of a request
-  credential (GDD run subject freezing, admitted-run verification) share this fence so
-  lock order and owner checks never diverge from the credential paths.
+  `lock_live!/3` without judging lease expiry, for calls that replay committed facts
+  (or settle an observed expiry) after the lease lapsed. Call `require_live!/1` before
+  any first acceptance.
   """
-  @spec lock_and_authorize_instance!(String.t(), String.t(), keyword()) :: t()
-  def lock_and_authorize_instance!(run_id, instance_id, opts \\ []) do
-    {run, task, room} = lock_head_and_run!(run_id)
-    expected_token_sha256 =
-      case Keyword.get(opts, :credential) do
-        %Credential{} = credential -> credential_instance_token_sha256(credential)
-        _ -> nil
-      end
+  @spec lock_holder!(String.t(), Credential.t(), map()) :: t()
+  def lock_holder!(run_id, credential, attrs) do
+    run_id
+    |> lock_authorized!(credential)
+    |> verify_identity!(attrs)
+    |> verify_lease_binding!()
+    |> verify_lease_token!(credential)
+  end
 
-    case authorize_run_owner(run, instance_id, expected_token_sha256, fn -> authorize_instance_owner(run, instance_id) end) do
-      :ok -> lock_tail!(%__MODULE__{task: task, room: room, run: run})
-      {:error, reason} -> Repo.rollback(reason)
+  @doc """
+  Locks the chain and, when `approval_id` already exists in any status, that approval.
+
+  A run outside `workroom_id` is rejected first. An existing approval is returned as
+  `{:replay, fence, row}` after only ownership and token checks, so a prompt that
+  expired on switch or settlement still replays. Otherwise the whole live fence is
+  verified and `{:new, fence}` returned.
+  """
+  @spec lock_prompt_request!(String.t(), Credential.t(), map(), String.t(), String.t() | nil) ::
+          {:new, t()} | {:replay, t(), map()}
+  def lock_prompt_request!(run_id, credential, attrs, workroom_id, approval_id) do
+    fence = lock_authorized!(run_id, credential)
+
+    if fence.request.workroom_id != UUID.cast!(workroom_id), do: Repo.rollback(:workroom_mismatch)
+
+    case approval_id && lock_approval(approval_id) do
+      nil -> {:new, verify_live!(fence, attrs, credential)}
+      row -> {:replay, verify_lease_token!(fence, credential), row}
     end
   end
 
-  defp authorize_instance_owner(run, instance_id) do
-    if run.instance_id == UUID.cast!(instance_id), do: :ok, else: {:error, :unauthorized}
-  end
+  @doc """
+  Locks the chain for terminal settlement of `transition_id`.
 
-  defp lock_head_and_run!(run_id) do
-    run_id = UUID.cast!(run_id)
-    {task, room} = lock_task_and_room_for_run!(run_id)
-    {lock_run!(run_id), task, room}
-  end
-
-  defp lock_tail!(%__MODULE__{} = fence) do
-    %{fence | request: lock_request!(fence.run.execution_request_id), lease: lock_lease!(fence.run)}
-  end
-
-  @doc "Verifies claim id and the database request-generation binding."
-  @spec verify_identity!(t(), map()) :: t()
-  def verify_identity!(%__MODULE__{run: run} = fence, attrs) do
-    claim_id = attr(attrs, :claim_id, nil)
+  A stored transition with the same id is `{:replay, fence}`; a different one is
+  `:terminal_already_settled`. A first settlement verifies the fence within the bounded
+  grace window and also locks the run's collected sessions when `attrs["state"]` is an
+  outcome they inherit.
+  """
+  @spec lock_terminal!(String.t(), Credential.t(), String.t(), map()) :: {:replay | :settle, t()}
+  def lock_terminal!(run_id, credential, transition_id, attrs) do
+    fence = lock_owned!(run_id, credential)
 
     cond do
-      not is_binary(claim_id) or claim_id != run.claim_id -> Repo.rollback(:ownership_lost)
-      true -> verify_request_binding!(fence)
+      fence.run.terminal_transition_id == transition_id ->
+        {:replay, fence |> put_lease() |> verify_lease_token!(credential)}
+
+      not is_nil(fence.run.terminal_transition_id) ->
+        Repo.rollback(:terminal_already_settled)
+
+      true ->
+        {:settle,
+         fence
+         |> put_request()
+         |> verify_identity!(attrs)
+         |> put_sessions(attrs["state"])
+         |> put_lease()
+         |> verify_lease_binding!()
+         |> verify_lease_token!(credential)
+         |> verify_grace!()}
     end
   end
+
+  @doc """
+  Locks the chain of a run the reaper wants to fail. No credential is involved.
+
+  `{:overdue, fence}` is returned only strictly beyond the terminal grace window.
+  """
+  @spec lock_expiry!(String.t()) :: :already_settled | :not_expired | {:overdue, t()}
+  def lock_expiry!(run_id) do
+    fence = lock_head_and_run!(run_id)
+
+    if is_nil(fence.run.terminal_transition_id) do
+      fence = fence |> put_request() |> put_sessions("failed") |> put_lease()
+      if grace_elapsed?(fence.lease), do: {:overdue, fence}, else: :not_expired
+    else
+      :already_settled
+    end
+  end
+
+  @doc """
+  Locks the chain of a run owned by `instance_id`, for internal authority paths that
+  carry a verified instance identity (GDD subject freezing, admitted-run verification).
+
+  `proof` is either the wire fence attrs (claim id and request binding) or `:admitted`
+  for a run already bound to its intent at admission, where only the request-generation
+  binding is re-checked. Anything else is `:ownership_lost`. Lease expiry is left to
+  the caller. Pass `:credential` to bind the check to the caller's instance token.
+  """
+  @spec lock_instance!(String.t(), String.t(), map() | :admitted | term(), keyword()) :: t()
+  def lock_instance!(run_id, instance_id, proof, opts \\ []) do
+    fence = lock_head_and_run!(run_id)
+
+    case Caller.authorize_instance(fence.run, instance_id, Keyword.get(opts, :credential)) do
+      :ok -> :ok
+      {:error, reason} -> Repo.rollback(reason)
+    end
+
+    fence = fence |> put_request() |> put_lease()
+
+    case proof do
+      %{} -> fence |> verify_identity!(proof) |> verify_lease_binding!()
+      :admitted -> fence |> verify_request_binding!() |> verify_lease_binding!()
+      _ -> Repo.rollback(:ownership_lost)
+    end
+  end
+
+  @doc """
+  Locks the chain up to the request for an admission replay.
+
+  `accept` judges the locked run before the caller's instance is verified, so a
+  replay mismatch is reported ahead of credential state. The lease is locked only
+  by `bind_lease!/1`, on the branches that still answer with a receipt.
+  """
+  @spec lock_admission_replay!(String.t(), Credential.t(), (map() -> :ok | {:error, atom()})) :: t()
+  def lock_admission_replay!(run_id, credential, accept) do
+    fence = lock_head_and_run!(run_id)
+
+    case accept.(fence.run) do
+      :ok -> :ok
+      {:error, reason} -> Repo.rollback(reason)
+    end
+
+    verify_instance_active!(credential)
+    put_request(fence)
+  end
+
+  @doc "Completes `lock_admission_replay!/3` with the lease bound to the run's claim."
+  @spec bind_lease!(t()) :: t()
+  def bind_lease!(%__MODULE__{} = fence) do
+    fence |> put_lease(:lease_expired) |> verify_lease_binding!()
+  end
+
+  @doc "Locks `run -> execution_request` under a head the caller already holds."
+  @spec lock_execution!(String.t()) :: t()
+  def lock_execution!(run_id), do: put_request(%__MODULE__{run: lock_run!(run_id)})
+
+  @doc """
+  Locks `run -> lease -> approval_requests` under a held head. `which` selects one
+  approval of the workroom by id (any status) or all pending prompts of the run.
+  """
+  @spec lock_prompts!(String.t(), String.t(), {:id, String.t()} | :pending) :: t()
+  def lock_prompts!(run_id, workroom_id, which) do
+    fence = put_lease(%__MODULE__{run: lock_run!(run_id)})
+
+    approvals =
+      case which do
+        {:id, approval_id} -> approval_id |> lock_approval(workroom_id) |> List.wrap()
+        :pending -> lock_pending_approvals!(workroom_id, run_id)
+      end
+
+    %{fence | approvals: approvals}
+  end
+
+  @doc "Locks the run's pending approvals in id order; the run must already be locked."
+  @spec lock_pending_approvals!(String.t(), String.t()) :: [map()]
+  def lock_pending_approvals!(workroom_id, run_id) do
+    Repo.all(
+      from(a in "approval_requests",
+        where:
+          a.workroom_id == type(^workroom_id, :binary_id) and a.run_id == type(^UUID.cast!(run_id), :binary_id) and
+            a.status == "pending",
+        order_by: [asc: a.id],
+        select: %{id: a.id, turn_id: a.turn_id},
+        lock: "FOR UPDATE"
+      )
+    )
+  end
+
+  @doc """
+  Locks the run named by a writer stop fact and verifies it belongs to the caller's
+  instance. Under a held task, workroom and worktree head; the claim follows.
+  """
+  @spec lock_stop_run!(String.t(), Credential.t()) :: map()
+  def lock_stop_run!(run_id, %Credential{kind: :instance_token, instance_id: instance_id} = credential) do
+    run = run_id |> UUID.cast!() |> lock_run!(:stop_proof_mismatch)
+
+    if run.instance_id != instance_id, do: Repo.rollback(:unauthorized)
+    verify_instance_active!(credential)
+    run
+  end
+
+  @doc "Locks Tasks `FOR UPDATE` in id order: the first step of a multi-Task head."
+  @spec lock_tasks!([String.t()]) :: [binary()]
+  def lock_tasks!([]), do: []
+
+  def lock_tasks!(task_ids) do
+    task_bins = dump_sorted(task_ids)
+
+    Repo.all(
+      from(t in "tasks",
+        where: t.id in ^task_bins,
+        order_by: [asc: t.id],
+        select: t.id,
+        lock: "FOR UPDATE"
+      )
+    )
+  end
+
+  @doc "Locks workrooms `FOR UPDATE` in id order, after their Tasks; returns them by id."
+  @spec lock_rooms!([String.t()]) :: %{String.t() => map()}
+  def lock_rooms!([]), do: %{}
+
+  def lock_rooms!(room_ids) do
+    room_bins = dump_sorted(room_ids)
+
+    from(w in "workrooms",
+      where: w.id in ^room_bins,
+      order_by: [asc: w.id],
+      select: map(w, ^Query.room_columns()),
+      lock: "FOR UPDATE"
+    )
+    |> Repo.all()
+    |> Enum.map(&Query.normalize_room/1)
+    |> Map.new(&{&1.id, &1})
+  end
+
+  @doc """
+  Locks everything an instance forfeiture settles, each table in id order:
+  `tasks -> workrooms -> worktrees -> instance (FOR SHARE) -> runs -> handoffs
+  (FOR SHARE) -> execution_requests -> leases -> claims`.
+
+  `scope` is the caller's unlocked snapshot of `run_ids`, `task_ids`, `room_ids` and
+  `worktree_ids` (strings); `instance_uuid` is the dumped binary id.
+  """
+  @spec lock_instance_scope!(binary(), map()) :: %{
+          instance: map() | nil,
+          rooms: %{String.t() => map()},
+          runs: [map()],
+          handoffs: [map()],
+          requests: %{String.t() => map()}
+        }
+  def lock_instance_scope!(instance_uuid, scope) do
+    lock_tasks!(scope.task_ids)
+    rooms = lock_rooms!(scope.room_ids)
+    lock_worktrees(scope.worktree_ids, instance_uuid)
+
+    instance =
+      Repo.one(
+        from(i in "instances",
+          where: i.id == ^instance_uuid,
+          select: %{owner_user_id: i.owner_user_id, revoked_at: i.revoked_at, revoke_epoch: i.revoke_epoch},
+          lock: "FOR SHARE"
+        )
+      )
+
+    runs = scope.run_ids |> Enum.sort() |> Enum.map(&lock_run!/1)
+    run_ids = Enum.map(runs, & &1.id)
+    handoffs = lock_handoffs(run_ids)
+
+    requests =
+      runs
+      |> Enum.map(& &1.execution_request_id)
+      |> Enum.uniq()
+      |> Enum.sort()
+      |> Enum.map(&lock_request!/1)
+      |> Map.new(&{&1.id, &1})
+
+    lock_leases(run_ids)
+    lock_claims(instance_uuid, run_ids, Enum.map(handoffs, & &1.switch_id))
+
+    %{instance: instance, rooms: rooms, runs: runs, handoffs: handoffs, requests: requests}
+  end
+
+  # ---------------------------------------------------------------------------
+  # Predicates and verification
+  # ---------------------------------------------------------------------------
 
   @doc "Pure predicate checking the claim_id fence against `run` and `lease`."
   @spec matches?(map(), map() | nil, map() | nil) :: boolean()
@@ -172,25 +430,6 @@ defmodule SymmetryControl.Execution.Fence do
 
   def matches?(_run, _lease, _attrs), do: false
 
-  @doc """
-  Verifies request-to-run generation binding on server-internal paths where the run
-  was already bound to the intent (e.g. GDD effect-receipt replay after admission).
-  """
-  @spec verify_request_binding!(t()) :: t()
-  def verify_request_binding!(%__MODULE__{run: run, request: request} = fence) do
-    cond do
-      request.current_generation != run.generation -> Repo.rollback(:ownership_lost)
-      run.execution_request_id != request.id -> Repo.rollback(:ownership_lost)
-      true -> fence
-    end
-  end
-
-  @doc "Requires the locked lease to be bound to the run's authoritative claim."
-  @spec verify_lease_binding!(t()) :: t()
-  def verify_lease_binding!(%__MODULE__{run: run, lease: lease} = fence) do
-    if is_nil(lease) or lease.claim_id != run.claim_id, do: Repo.rollback(:ownership_lost), else: fence
-  end
-
   @doc "A run lease is live through its exact expiry instant."
   @spec lease_live?(DateTime.t(), DateTime.t()) :: boolean()
   def lease_live?(expires_at, now), do: DateTime.compare(now, expires_at) != :gt
@@ -200,37 +439,11 @@ defmodule SymmetryControl.Execution.Fence do
     quote do: unquote(expires_at) >= unquote(now)
   end
 
-  @doc "Requires a live lease, or one inside the bounded terminal grace window."
-  @spec verify_lease_window!(t(), :live | :grace | :none) :: t()
-  def verify_lease_window!(fence, :none), do: fence
-
-  def verify_lease_window!(%__MODULE__{lease: lease} = fence, :live) do
+  @doc "Rejects `:lease_expired` unless the locked lease is still live."
+  @spec require_live!(t()) :: t()
+  def require_live!(%__MODULE__{lease: lease} = fence) do
     if lease_live?(lease.expires_at, Clock.now()), do: fence, else: Repo.rollback(:lease_expired)
   end
-
-  def verify_lease_window!(%__MODULE__{lease: lease} = fence, :grace) do
-    deadline = DateTime.shift(lease.expires_at, second: @terminal_grace_seconds)
-
-    if DateTime.after?(Clock.now(), deadline) do
-      Repo.rollback(:terminal_grace_expired)
-    else
-      fence
-    end
-  end
-
-  @doc """
-  Re-verifies a run credential against the locked lease, so post-auth token rotation or
-  revocation can never slip through between authentication and the locked mutation.
-  """
-  @spec verify_lease_token!(t(), Credential.t()) :: t()
-  def verify_lease_token!(%__MODULE__{lease: lease} = fence, %Credential{kind: :run_token, raw_token: raw_token}) do
-    valid? = is_binary(raw_token) and is_binary(lease.lease_token_sha256) and lease.lease_token_sha256 != ""
-    valid? = valid? and Token.secure_compare(lease.lease_token_sha256, Token.hash(raw_token))
-
-    if valid?, do: fence, else: Repo.rollback(:unauthorized)
-  end
-
-  def verify_lease_token!(fence, _credential), do: fence
 
   @doc """
   Authorizes a realtime preview stream inside the caller's short transaction.
@@ -249,7 +462,7 @@ defmodule SymmetryControl.Execution.Fence do
 
     with {:ok, uuid} <- UUID.cast(run_id),
          %{} = run <- stream_run(uuid, workroom_id),
-         :ok <- authorize_credential_owner(run, credential),
+         :ok <- Caller.authorize(run, credential),
          %{} = lease <- stream_lease(uuid),
          :ok <- verify_stream_lease_token(lease, credential),
          :ok <- verify_stream_binding(run, lease, opts),
@@ -282,27 +495,6 @@ defmodule SymmetryControl.Execution.Fence do
 
       :error ->
         nil
-    end
-  end
-
-  @doc "True when `run_id` still has `turn_id` active in `workroom_id`."
-  @spec turn_active?(String.t(), String.t(), String.t()) :: boolean()
-  def turn_active?(workroom_id, run_id, turn_id) do
-    with {:ok, run_uuid} <- UUID.cast(run_id),
-         {:ok, room_uuid} <- UUID.cast(workroom_id) do
-      Repo.exists?(
-        from(r in "runs",
-          join: e in "execution_requests",
-          on: e.id == r.execution_request_id,
-          where:
-            r.id == type(^run_uuid, :binary_id) and
-              e.workroom_id == type(^room_uuid, :binary_id) and
-              r.active_turn_id == ^turn_id and
-              r.state in ^@active_states
-        )
-      )
-    else
-      _ -> false
     end
   end
 
@@ -398,134 +590,93 @@ defmodule SymmetryControl.Execution.Fence do
     end
   end
 
-  @doc "Raises the closed fence rejection when `credential` does not own `run`."
-  @spec authorize_owner!(map(), Credential.t()) :: :ok
-  def authorize_owner!(run, credential) do
-    case authorize_credential_owner(run, credential) do
-      :ok -> :ok
-      {:error, reason} -> Repo.rollback(reason)
-    end
-  end
-
-  # Ownership vs revocation precedence shared by every fence entry point:
-  # caller revocation -> ownership -> run instance revocation. Checking the owned run's
-  # revocation first would leak its status to an unrevoked unrelated caller.
-  defp authorize_credential_owner(run, credential) do
-    authorize_run_owner(
-      run,
-      credential_instance_id(credential),
-      credential_instance_token_sha256(credential),
-      fn -> authorize_owner(run, credential) end
-    )
-  end
-
-  defp authorize_run_owner(run, caller_instance_id, expected_token_sha256, ownership) do
-    with :ok <- check_instance_active(caller_instance_id, expected_token_sha256),
-         :ok <- ownership.(),
-         :ok <-
-           if(
-             not is_nil(caller_instance_id) and UUID.string(caller_instance_id) == UUID.string(run.instance_id),
-             do: :ok,
-             else: check_instance_active(run.instance_id, nil)
-           ) do
-      :ok
-    end
-  end
-
-  defp credential_instance_id(%Credential{instance_id: instance_id}), do: instance_id
-  defp credential_instance_id(_credential), do: nil
-
-  defp credential_instance_token_sha256(%Credential{kind: :instance_token, raw_token: raw_token})
-       when is_binary(raw_token) and raw_token != "",
-       do: Token.hash(raw_token)
-
-  defp credential_instance_token_sha256(%Credential{kind: :instance_token, record: %{token_sha256: token_sha256}})
-       when is_binary(token_sha256) and token_sha256 != "",
-       do: token_sha256
-
-  defp credential_instance_token_sha256(_credential), do: nil
-
   @doc """
   Serializes an instance-scoped transaction against `Accounts.revoke_instance/2` and
   re-enrollment token rotation by taking `FOR SHARE` on the `instances` row.
   """
   @spec verify_instance_active!(Credential.t()) :: :ok
-  def verify_instance_active!(%Credential{instance_id: instance_id} = credential) when is_binary(instance_id) do
-    case check_instance_active(instance_id, credential_instance_token_sha256(credential)) do
-      :ok -> :ok
+  defdelegate verify_instance_active!(credential), to: Caller, as: :verify_active!
+
+  # ---------------------------------------------------------------------------
+  # Chain steps, in canonical order
+  # ---------------------------------------------------------------------------
+
+  # task -> workroom -> run -> caller and run instance ownership
+  defp lock_owned!(run_id, credential) do
+    fence = lock_head_and_run!(run_id)
+
+    case Caller.authorize(fence.run, credential) do
+      :ok -> fence
       {:error, reason} -> Repo.rollback(reason)
     end
   end
 
-  def verify_instance_active!(_credential), do: :ok
-
-  defp check_instance_active(nil, _expected_token_sha256), do: :ok
-
-  defp check_instance_active(instance_id, expected_token_sha256) do
-    case lock_instance_auth_state(instance_id) do
-      %{revoked?: false, token_sha256: current_sha256} ->
-        if is_nil(expected_token_sha256) or
-             (is_binary(current_sha256) and byte_size(current_sha256) == byte_size(expected_token_sha256) and
-                Token.secure_compare(current_sha256, expected_token_sha256)) do
-          :ok
-        else
-          {:error, :credential_revoked}
-        end
-
-      _revoked_or_missing ->
-        {:error, :credential_revoked}
-    end
+  defp lock_authorized!(run_id, credential) do
+    run_id |> lock_owned!(credential) |> put_request() |> put_lease()
   end
 
-  defp lock_instance_auth_state(instance_id) do
-    case UUID.cast(instance_id) do
-      {:ok, uuid} ->
-        # Take a FOR SHARE lock on the instance row: Accounts.revoke_instance and
-        # re-enrollment token rotation update non-key columns (FOR NO KEY UPDATE /
-        # FOR UPDATE), which strictly conflicts with FOR SHARE and serializes
-        # revocation and enrollment rotation against fenced mutations.
-        Repo.one(
-          from(i in "instances",
-            where: i.id == type(^uuid, :binary_id),
-            select: %{revoked?: not is_nil(i.revoked_at), token_sha256: i.token_sha256},
-            lock: "FOR SHARE"
-          )
+  defp lock_head_and_run!(run_id) do
+    run_id = UUID.cast!(run_id)
+
+    workroom_id =
+      Repo.one(
+        from(r in "runs",
+          join: e in "execution_requests",
+          on: e.id == r.execution_request_id,
+          where: r.id == type(^run_id, :binary_id),
+          select: e.workroom_id
         )
+      ) || Repo.rollback(:run_not_found)
 
-      :error ->
-        nil
-    end
+    workroom_id = UUID.string(workroom_id)
+    task = lock_task!(workroom_id)
+    room = lock_room!(workroom_id)
+    %__MODULE__{task: task, room: room, run: lock_run!(run_id)}
   end
 
-  defp authorize_owner(run, %Credential{kind: :instance_token, instance_id: instance_id}) do
-    if run.instance_id == instance_id, do: :ok, else: {:error, :unauthorized}
+  defp put_request(%__MODULE__{run: run} = fence), do: %{fence | request: lock_request!(run.execution_request_id)}
+
+  defp put_sessions(%__MODULE__{run: run} = fence, state) when state in ["succeeded", "failed"] do
+    %{rows: rows} =
+      Repo.query!(
+        """
+        WITH target_sessions AS (
+          SELECT DISTINCT s.id
+          FROM collected_sessions s
+          JOIN run_session_segments rss ON rss.session_id = s.id
+          WHERE rss.run_id = $1::uuid
+          ORDER BY s.id ASC
+        )
+        SELECT s.id
+        FROM collected_sessions s
+        JOIN target_sessions ts ON ts.id = s.id
+        ORDER BY s.id ASC
+        FOR UPDATE
+        """,
+        [Ecto.UUID.dump!(run.id)]
+      )
+
+    %{fence | session_ids: List.flatten(rows)}
   end
 
-  defp authorize_owner(run, %Credential{kind: :run_token, id: run_id}) do
-    if run.id == run_id, do: :ok, else: {:error, :unauthorized}
-  end
+  defp put_sessions(fence, _state), do: fence
 
-  defp authorize_owner(_run, _credential), do: {:error, :unauthorized}
-
-  @doc "Locks the canonical `task -> room` head of the fence for a run."
-  @spec lock_task_and_room_for_run!(String.t()) :: {map() | nil, map()}
-  def lock_task_and_room_for_run!(run_uuid) do
-    run_uuid = UUID.cast!(run_uuid)
-
-    case Repo.one(
-           from(r in "runs",
-             join: e in "execution_requests",
-             on: e.id == r.execution_request_id,
-             where: r.id == type(^run_uuid, :binary_id),
-             select: e.workroom_id
-           )
-         ) do
-      nil ->
-        Repo.rollback(:run_not_found)
-
-      workroom_id ->
-        workroom_id = UUID.string(workroom_id)
-        {lock_task!(workroom_id), lock_room!(workroom_id)}
+  # A missing lease reads as `:terminal_grace_expired` except on admission replay.
+  defp put_lease(%__MODULE__{run: run} = fence, missing_error \\ :terminal_grace_expired) do
+    from(l in "leases",
+      where: l.run_id == type(^run.id, :binary_id),
+      select: %{
+        claim_id: l.claim_id,
+        lease_token_sha256: l.lease_token_sha256,
+        runtime_epoch: l.runtime_epoch,
+        expires_at: l.expires_at
+      },
+      lock: "FOR UPDATE"
+    )
+    |> Repo.one()
+    |> case do
+      nil -> Repo.rollback(missing_error)
+      lease -> %{fence | lease: Map.update!(lease, :claim_id, &UUID.string/1)}
     end
   end
 
@@ -557,9 +708,7 @@ defmodule SymmetryControl.Execution.Fence do
     end
   end
 
-  @doc "Locks one run row `FOR UPDATE`, the authoritative fence subject."
-  @spec lock_run!(String.t()) :: map()
-  def lock_run!(run_uuid) do
+  defp lock_run!(run_uuid, missing_error \\ :run_not_found) do
     from(r in "runs",
       where: r.id == type(^run_uuid, :binary_id),
       select: map(r, ^@run_mutation_columns),
@@ -567,14 +716,12 @@ defmodule SymmetryControl.Execution.Fence do
     )
     |> Repo.one()
     |> case do
-      nil -> Repo.rollback(:run_not_found)
+      nil -> Repo.rollback(missing_error)
       run -> normalize_run(run)
     end
   end
 
-  @doc "Locks the execution request `FOR UPDATE` and normalizes its ids."
-  @spec lock_request!(String.t()) :: map()
-  def lock_request!(request_id) do
+  defp lock_request!(request_id) do
     from(e in "execution_requests",
       where: e.id == type(^request_id, :binary_id),
       select: %{
@@ -610,26 +757,164 @@ defmodule SymmetryControl.Execution.Fence do
     end
   end
 
-  @doc "Locks the run lease `FOR UPDATE`, or rolls back with the caller's expiry error."
-  @spec lock_lease!(map()) :: map()
-  @spec lock_lease!(map(), :terminal_grace_expired | :lease_expired) :: map()
-  def lock_lease!(run, missing_error \\ :terminal_grace_expired) do
-    from(l in "leases",
-      where: l.run_id == type(^run.id, :binary_id),
-      select: %{
-        claim_id: l.claim_id,
-        lease_token_sha256: l.lease_token_sha256,
-        runtime_epoch: l.runtime_epoch,
-        expires_at: l.expires_at
-      },
-      lock: "FOR UPDATE"
+  defp lock_approval(approval_id) do
+    Repo.one(from(a in approval_query(approval_id), lock: "FOR UPDATE"))
+  end
+
+  defp lock_approval(approval_id, workroom_id) do
+    Repo.one(
+      from(a in approval_query(approval_id),
+        where: a.workroom_id == type(^workroom_id, :binary_id),
+        lock: "FOR UPDATE"
+      )
     )
-    |> Repo.one()
-    |> case do
-      nil -> Repo.rollback(missing_error)
-      lease -> Map.update!(lease, :claim_id, &UUID.string/1)
+  end
+
+  defp approval_query(approval_id) do
+    from(a in "approval_requests",
+      where: a.id == type(^UUID.cast!(approval_id), :binary_id),
+      select: %{
+        id: a.id,
+        workroom_id: a.workroom_id,
+        run_id: a.run_id,
+        turn_id: a.turn_id,
+        status: a.status,
+        payload: a.payload
+      }
+    )
+  end
+
+  # ---------------------------------------------------------------------------
+  # Fence checks
+  # ---------------------------------------------------------------------------
+
+  defp verify_live!(fence, attrs, credential) do
+    fence
+    |> verify_identity!(attrs)
+    |> verify_lease_binding!()
+    |> require_live!()
+    |> verify_lease_token!(credential)
+  end
+
+  # Claim id and the database request-generation binding.
+  defp verify_identity!(%__MODULE__{run: run} = fence, attrs) do
+    claim_id = attr(attrs, :claim_id, nil)
+
+    if is_binary(claim_id) and claim_id == run.claim_id,
+      do: verify_request_binding!(fence),
+      else: Repo.rollback(:ownership_lost)
+  end
+
+  defp verify_request_binding!(%__MODULE__{run: run, request: request} = fence) do
+    cond do
+      request.current_generation != run.generation -> Repo.rollback(:ownership_lost)
+      run.execution_request_id != request.id -> Repo.rollback(:ownership_lost)
+      true -> fence
     end
   end
+
+  defp verify_lease_binding!(%__MODULE__{run: run, lease: lease} = fence) do
+    if lease.claim_id == run.claim_id, do: fence, else: Repo.rollback(:ownership_lost)
+  end
+
+  defp verify_grace!(%__MODULE__{lease: lease} = fence) do
+    if grace_elapsed?(lease), do: Repo.rollback(:terminal_grace_expired), else: fence
+  end
+
+  defp grace_elapsed?(lease) do
+    DateTime.after?(Clock.now(), DateTime.shift(lease.expires_at, second: @terminal_grace_seconds))
+  end
+
+  # Re-verifies a run credential against the locked lease, so post-auth token rotation or
+  # revocation can never slip through between authentication and the locked mutation.
+  defp verify_lease_token!(%__MODULE__{lease: lease} = fence, %Credential{kind: :run_token, raw_token: raw_token}) do
+    valid? = is_binary(raw_token) and is_binary(lease.lease_token_sha256) and lease.lease_token_sha256 != ""
+    valid? = valid? and Token.secure_compare(lease.lease_token_sha256, Token.hash(raw_token))
+
+    if valid?, do: fence, else: Repo.rollback(:unauthorized)
+  end
+
+  defp verify_lease_token!(fence, _credential), do: fence
+
+  # ---------------------------------------------------------------------------
+  # Forfeiture batch steps
+  # ---------------------------------------------------------------------------
+
+  defp lock_worktrees([], _instance_uuid), do: []
+
+  defp lock_worktrees(worktree_ids, instance_uuid) do
+    worktree_bins = dump_sorted(worktree_ids)
+
+    Repo.all(
+      from(w in "worktrees",
+        where: w.id in ^worktree_bins and w.instance_id == ^instance_uuid,
+        order_by: [asc: w.id],
+        select: w.id,
+        lock: "FOR UPDATE"
+      )
+    )
+  end
+
+  defp lock_handoffs([]), do: []
+
+  defp lock_handoffs(run_ids) do
+    run_bins = dump_sorted(run_ids)
+
+    Repo.all(
+      from(h in "agent_switch_handoffs",
+        where: h.from_run_id in ^run_bins,
+        order_by: [asc: h.switch_id],
+        select: %{
+          switch_id: h.switch_id,
+          from_run_id: h.from_run_id,
+          worktree_id: h.worktree_id,
+          task_id: h.task_id
+        },
+        lock: "FOR SHARE"
+      )
+    )
+  end
+
+  defp lock_leases([]), do: []
+
+  defp lock_leases(run_ids) do
+    run_bins = dump_sorted(run_ids)
+
+    Repo.all(
+      from(l in "leases",
+        where: l.run_id in ^run_bins,
+        order_by: [asc: l.run_id],
+        select: l.run_id,
+        lock: "FOR UPDATE"
+      )
+    )
+  end
+
+  # Lock only: `Worktrees.Occupancy` reads and updates these rows.
+  defp lock_claims(_instance_uuid, [], _switch_ids), do: []
+
+  defp lock_claims(instance_uuid, run_ids, switch_ids) do
+    run_bins = dump_sorted(run_ids)
+
+    condition =
+      dynamic(
+        [c],
+        c.instance_id == ^instance_uuid and
+          (c.owner_run_id in ^run_bins or c.fenced_until_stop_of_run_id in ^run_bins or
+             c.active_switch_id in ^switch_ids)
+      )
+
+    Repo.all(
+      from(c in "worktree_claims",
+        where: ^condition,
+        order_by: [asc: c.worktree_id],
+        select: c.worktree_id,
+        lock: "FOR UPDATE"
+      )
+    )
+  end
+
+  defp dump_sorted(ids), do: ids |> Enum.map(&UUID.dump!/1) |> Enum.sort()
 
   defp normalize_run(nil), do: nil
 

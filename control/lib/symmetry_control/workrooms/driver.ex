@@ -11,12 +11,12 @@ defmodule SymmetryControl.Workrooms.Driver do
 
   alias SymmetryControl.Accounts.Credential
   alias SymmetryControl.Clock
+  alias SymmetryControl.Execution.RunEnd
   alias SymmetryControl.Gdd
   alias SymmetryControl.Params
   alias SymmetryControl.Predicates
   alias SymmetryControl.Repo
   alias SymmetryControl.UUID
-  alias SymmetryControl.Workrooms.Approvals
   alias SymmetryControl.Workrooms.Command
   alias SymmetryControl.Workrooms.EventLog
   alias SymmetryControl.Workrooms.RoomAccess
@@ -216,21 +216,14 @@ defmodule SymmetryControl.Workrooms.Driver do
             }
           })
 
-        commands =
-          Enum.map(run_ids, fn run_id ->
-            Repo.update_all(
-              from(r in "runs", where: r.id == ^run_id and r.state in ["claimed", "running"]),
-              set: [state: "stopping", updated_at: Clock.now()]
-            )
-
-            Command.insert_run_command!(UUID.string(run_id), "abort", payload: %{"reason" => "pause_take_over"})
+        {stops, _room} =
+          Enum.map_reduce(run_ids, %{room | room_seq: event["seq"]}, fn run_id, stop_room ->
+            stop = RunEnd.request_stop!(UUID.string(run_id), stop_room, %{"reason" => "pause_take_over"})
+            {stop, stop.room}
           end)
 
-        {approval_events, _seq} =
-          Enum.map_reduce(run_ids, event["seq"], fn run_id, seq ->
-            events = Approvals.expire_for_run!(%{room | room_seq: seq}, UUID.string(run_id))
-            {events, last_event_seq(events, seq)}
-          end)
+        commands = Enum.map(stops, & &1.command)
+        approval_events = Enum.flat_map(stops, & &1.approval_events)
 
         compact_fenced = compact_fenced_effects(fenced_effects)
         pausing? = not Predicates.pause_satisfied?(task.id)
@@ -246,7 +239,7 @@ defmodule SymmetryControl.Workrooms.Driver do
         }
 
         notifications =
-          [{:event, event}, {:events, List.flatten(approval_events)}] ++
+          [{:event, event}, {:events, approval_events}] ++
             Enum.map(commands, &{:run_command, room.id, &1}) ++
             [{:room_state, room.id}]
 
@@ -291,7 +284,4 @@ defmodule SymmetryControl.Workrooms.Driver do
       Map.new(effect, fn {k, v} -> {to_string(k), v} end)
     end)
   end
-
-  defp last_event_seq([], fallback), do: fallback
-  defp last_event_seq(events, _fallback), do: List.last(events)["seq"]
 end

@@ -1,9 +1,9 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { dockerProblem } from "../lib/docker.ts";
+import { commandCheck, type CommandStep } from "../lib/command-check.ts";
 import { inspectSavedImageTarFile } from "../lib/image-scan.ts";
-import { assertOk, MissingToolError } from "../lib/process.ts";
+import { assertOk } from "../lib/process.ts";
 import type { Check, HarnessContext } from "../lib/types.ts";
 import postgresTlsChecks from "./postgres-tls.ts";
 import { runSmokeRelease } from "./smoke-release.ts";
@@ -25,51 +25,38 @@ function e2eEnv(context: HarnessContext): NodeJS.ProcessEnv {
   };
 }
 
-const checks: Check[] = [
-  {
-    id: "containers.control-image",
-    title: "build docker/control.Dockerfile",
+function imageBuild(id: string, name: string, dockerfile: string, image: (context: HarnessContext) => string): Check {
+  return commandCheck({
+    id,
+    title: `build ${dockerfile}`,
     group: "containers",
-    async run(context) {
-      const problem = await dockerProblem(context);
-      if (problem) return { status: "SKIP", detail: problem };
-      assertOk(
-        await context.run("docker", ["build", "--file", "docker/control.Dockerfile", "--tag", controlImage(context), "."], {
-          cwd: context.root,
-          timeoutMs: 1200000,
-        }),
-        "control image",
-      );
-      return { status: "PASS", detail: controlImage(context) };
-    },
-  },
+    requires: "docker",
+    steps: [(context) => ({
+      label: `${name} image`,
+      command: "docker",
+      args: ["build", "--file", dockerfile, "--tag", image(context), "."],
+      timeoutMs: 1200000,
+    })],
+    detail: image,
+  });
+}
+
+const bunInE2e = (label: string, args: readonly string[], timeoutMs: number): CommandStep => ({
+  label, command: "bun", args, cwd: "e2e", timeoutMs,
+});
+
+const checks: Check[] = [
+  imageBuild("containers.control-image", "control", "docker/control.Dockerfile", controlImage),
   ...soloChecks,
   ...postgresTlsChecks,
   ...traefikChecks,
-  {
-    id: "containers.daemon-image",
-    title: "build docker/daemon.Dockerfile",
-    group: "containers",
-    async run(context) {
-      const problem = await dockerProblem(context);
-      if (problem) return { status: "SKIP", detail: problem };
-      assertOk(
-        await context.run("docker", ["build", "--file", "docker/daemon.Dockerfile", "--tag", daemonImage(context), "."], {
-          cwd: context.root,
-          timeoutMs: 1200000,
-        }),
-        "daemon image",
-      );
-      return { status: "PASS", detail: daemonImage(context) };
-    },
-  },
+  imageBuild("containers.daemon-image", "daemon", "docker/daemon.Dockerfile", daemonImage),
   {
     id: "containers.images-toolchain-free",
     title: "built control, daemon and solo images contain no java binary and no Quint package",
     group: "containers",
+    requires: "docker",
     async run(context) {
-      const problem = await dockerProblem(context);
-      if (problem) return { status: "SKIP", detail: problem };
       const images: Array<[string, string]> = [
         ["control", controlImage(context)],
         ["daemon", daemonImage(context)],
@@ -108,9 +95,8 @@ const checks: Check[] = [
     id: "containers.release-smoke",
     title: "full-stack release smoke against PostgreSQL 18",
     group: "containers",
+    requires: "docker",
     async run(context) {
-      const problem = await dockerProblem(context);
-      if (problem) return { status: "SKIP", detail: problem };
       const detail = await runSmokeRelease(context, {
         controlImage: controlImage(context),
         daemonImage: daemonImage(context),
@@ -119,77 +105,31 @@ const checks: Check[] = [
       return { status: "PASS", detail };
     },
   },
-  {
+  commandCheck({
     id: "containers.e2e-deps",
     title: "install the zero-human E2E toolchain",
     group: "containers",
-    async run(context) {
-      try {
-        assertOk(await context.run("bun", ["install", "--frozen-lockfile"], { cwd: e2eDir(context), timeoutMs: 600000 }), "e2e deps");
-      } catch (error) {
-        if (error instanceof MissingToolError) return { status: "SKIP", detail: "bun not installed" };
-        throw error;
-      }
-      return { status: "PASS" };
-    },
-  },
-  {
+    steps: [bunInE2e("e2e deps", ["install", "--frozen-lockfile"], 600000)],
+  }),
+  commandCheck({
     id: "containers.e2e-typecheck",
     title: "strict TypeScript typecheck of the E2E harness",
     group: "containers",
-    async run(context) {
-      try {
-        assertOk(await context.run("bun", ["run", "typecheck"], { cwd: e2eDir(context), timeoutMs: 300000 }), "e2e typecheck");
-      } catch (error) {
-        if (error instanceof MissingToolError) return { status: "SKIP", detail: "bun not installed" };
-        throw error;
-      }
-      return { status: "PASS" };
-    },
-  },
-  {
+    steps: [bunInE2e("e2e typecheck", ["run", "typecheck"], 300000)],
+  }),
+  commandCheck({
     id: "containers.e2e-browser",
     title: "install the Playwright Chromium used by the E2E journeys",
     group: "containers",
-    async run(context) {
-      try {
-        assertOk(
-          await context.run("bun", ["x", "playwright", "install", "--with-deps", "chromium"], {
-            cwd: e2eDir(context),
-            timeoutMs: 900000,
-          }),
-          "playwright chromium",
-        );
-      } catch (error) {
-        if (error instanceof MissingToolError) return { status: "SKIP", detail: "bun not installed" };
-        throw error;
-      }
-      return { status: "PASS" };
-    },
-  },
-  {
+    steps: [bunInE2e("playwright chromium", ["x", "playwright", "install", "--with-deps", "chromium"], 900000)],
+  }),
+  commandCheck({
     id: "containers.e2e-full-stack",
     title: "zero-human full-stack E2E journeys J1-J6",
     group: "containers",
-    async run(context) {
-      const problem = await dockerProblem(context);
-      if (problem) return { status: "SKIP", detail: problem };
-      try {
-        assertOk(
-          await context.run("bun", ["run", "e2e"], {
-            cwd: context.root,
-            env: e2eEnv(context),
-            timeoutMs: 1800000,
-          }),
-          "zero-human E2E",
-        );
-      } catch (error) {
-        if (error instanceof MissingToolError) return { status: "SKIP", detail: "bun not installed" };
-        throw error;
-      }
-      return { status: "PASS" };
-    },
-  },
+    requires: "docker",
+    steps: [(context) => ({ label: "zero-human E2E", command: "bun", args: ["run", "e2e"], env: e2eEnv(context), timeoutMs: 1800000 })],
+  }),
 ];
 
 export default checks;

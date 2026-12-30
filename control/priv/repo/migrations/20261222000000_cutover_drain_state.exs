@@ -25,9 +25,7 @@ defmodule SymmetryControl.Repo.Migrations.CutoverDrainState do
       add :updated_at, :timestamptz, null: false, default: fragment("now()")
     end
 
-    create constraint(:cutover_drain_state, :cutover_drain_state_singleton_check,
-             check: "id = 1"
-           )
+    create constraint(:cutover_drain_state, :cutover_drain_state_singleton_check, check: "id = 1")
 
     create constraint(:cutover_drain_state, :cutover_drain_state_state_check,
              check: "state IN ('inactive', 'draining')"

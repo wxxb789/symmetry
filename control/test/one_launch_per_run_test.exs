@@ -35,7 +35,14 @@ defmodule SymmetryControl.OneLaunchPerRunTest do
 
     room = workroom(project_id, %{task_id: task})
 
-    %{alice: alice, instance: instance, credential: instance_credential(instance), worktree: worktree, task: task, room: room}
+    %{
+      alice: alice,
+      instance: instance,
+      credential: instance_credential(instance),
+      worktree: worktree,
+      task: task,
+      room: room
+    }
   end
 
   test "a stopping run cannot reacquire after its accepted stop", ctx do
@@ -140,7 +147,7 @@ defmodule SymmetryControl.OneLaunchPerRunTest do
   end
 
   defp pending_admit(ctx) do
-    Admission.insert_request!(%{
+    %{
       workroom_id: ctx.room,
       task_id: ctx.task,
       kind: "chat_turn",
@@ -148,11 +155,14 @@ defmodule SymmetryControl.OneLaunchPerRunTest do
       target_agent_profile: "codex",
       cause_event_seq: System.unique_integer([:positive]),
       epoch_id: 0
-    })
+    }
+    |> Admission.insert_request!()
     |> admit_attrs()
   end
 
-  defp admit_attrs(request_id), do: %{request_id: request_id, claim_id: Ecto.UUID.generate(), local_worktree_id: @local_id}
+  defp admit_attrs(request_id),
+    do: %{request_id: request_id, claim_id: Ecto.UUID.generate(), local_worktree_id: @local_id}
+
   defp admit(ctx, attrs), do: Admission.admit_next(ctx.room, ctx.credential, attrs)
 
   defp stop_rows(run_id) do

@@ -16,9 +16,12 @@ v1's `daemon/internal/harness/executable_digest.go` (`HashExecutableFile`) and `
 
 ```go
 type Adapter interface {
-    Kind() Kind
-    Probe(ctx context.Context) (ProbeReport, error)
-    Start(ctx context.Context, req StartRequest, sink EventSink) (Session, error)
+    Describe() Spec // identity, binary, declared Capabilities
+    Probe(ctx context.Context, config ProbeConfig) (ProbeReport, error)
+    ValidateReadOnly(argv []string) error
+    Invocation(req InvocationRequest) (Invocation, error)
+    ParseStreamEvent(raw map[string]any) (StreamEvent, bool)
+    BindNativeConfig(req NativeConfigRequest) (NativeConfigBinding, error)
 }
 
 type Capabilities struct {
@@ -33,6 +36,8 @@ type Capabilities struct {
     UsageReporting      UsageMode   `json:"usage_reporting"`       // "exact" | "tokens_only" | "unknown"
 }
 ```
+
+**Amendment (architecture deepening)**: adapters describe a CLI and never start a process, so there is no `Start`/`Session` surface. A turn command becomes an executable plan only through `registry.Plan` (PATH trust, read-only enforcement, seed binding, stream decoding). The caller runs that plan under `internal/supervise`, and `internal/execution` wraps a Run's writer or turn process with the Supervised Run lifecycle ([ADR-0005](../adr/0005-control-daemon-execution-lifecycle.md)).
 
 **Discovery vs. Proven Enforcement Rule**: `--version` / `--help` / RPC handshake is a **discovery check**, never proof of sandbox isolation or session-seed fidelity:
 - `readonly_enforcement` distinguishes OS/sandbox-enforced read-only (`codex --sandbox read-only`) from CLI tool-flag restrictions (`omp --tools read`, `claude --disallowedTools ...`, where configured MCP servers, child processes, or hooks are **not** OS-isolated) and `"none"`. `tool_flag_only` is **never** relied upon as a security boundary against untrusted external PRs (`§3 Mode 3`), and acceptance reviews always inspect frozen commits/exported packets rather than live writer indices.

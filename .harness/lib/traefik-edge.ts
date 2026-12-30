@@ -6,7 +6,7 @@ import path from "node:path";
 import { connect as tlsConnect } from "node:tls";
 import { assertServedCspHashes } from "./csp.ts";
 import { tail } from "./process.ts";
-import { assertOpenssl, mintCertificateAuthority, mintServerCertificate } from "./tls-certs.ts";
+import { mintCertificateAuthority, mintServerCertificate } from "./tls-certs.ts";
 import type { HarnessContext, ProcessResult } from "./types.ts";
 
 export const SMOKE_HOST = "symmetry.smoke.test";
@@ -233,10 +233,9 @@ export function websocketAccept(key: string): string {
 }
 
 /** A CA plus a server certificate for the smoke host, minted with the openssl CLI. */
-export function mintSmokeCertificates(directory: string, host: string): SmokeCertificates {
-  assertOpenssl();
-  const authority = mintCertificateAuthority(directory, "traefik-smoke-ca");
-  const server = mintServerCertificate(directory, "traefik-smoke-server", authority, [host]);
+export async function mintSmokeCertificates(directory: string, host: string): Promise<SmokeCertificates> {
+  const authority = await mintCertificateAuthority(directory, "traefik-smoke-ca");
+  const server = await mintServerCertificate(directory, "traefik-smoke-server", authority, [host]);
   return { certFile: server.cert, keyFile: server.key, ca: readFileSync(authority.cert, "utf8") };
 }
 
@@ -517,7 +516,7 @@ export async function runTraefikEdgeSmoke(
 ): Promise<string> {
   const directory = mkdtempSync(path.join(tmpdir(), "symmetry-traefik-edge-"));
   const project = unique("symmetry-traefik");
-  const certificates = mintSmokeCertificates(path.join(directory, "tls"), SMOKE_HOST);
+  const certificates = await mintSmokeCertificates(path.join(directory, "tls"), SMOKE_HOST);
   const acmeDir = path.join(directory, "acme");
   mkdirSync(acmeDir, { recursive: true });
   const [httpPort, httpsPort, controlPort] = [await freePort(), await freePort(), await freePort()];

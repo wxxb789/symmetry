@@ -4,7 +4,7 @@ import { createContext, createSignal, onSettled, Show } from "solid-js";
 import { onGroupRevalidationRequired, setCsrfToken } from "../lib/api.ts";
 import { isSessionInvalidError, loadSession } from "../lib/auth.ts";
 import { disconnectSharedPortalSocket } from "../lib/workroom-socket.ts";
-import type { SessionUser } from "../lib/wire-schemas.ts";
+import type { SessionUser } from "../lib/contract.ts";
 
 export const SessionContext = createContext<SessionUser>();
 

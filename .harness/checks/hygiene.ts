@@ -3,7 +3,8 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import process from "node:process";
 import { verifyWorkflowSet } from "../lib/ci-parity.ts";
-import { assertOk, MissingToolError } from "../lib/process.ts";
+import { commandCheck } from "../lib/command-check.ts";
+import { assertOk } from "../lib/process.ts";
 import type { Check } from "../lib/types.ts";
 import eolCheck from "./eol.ts";
 import formalHygiene from "./formal-hygiene.ts";
@@ -20,14 +21,7 @@ const checks: Check[] = [
       const trees = ["daemon", path.join("docker", "solo", "supervisor")];
       const unformatted: string[] = [];
       for (const tree of trees) {
-        let result;
-        try {
-          result = await context.run("gofmt", ["-l", "."], { cwd: path.join(context.root, tree) });
-        } catch (error) {
-          if (error instanceof MissingToolError) return { status: "SKIP", detail: "gofmt not installed" };
-          throw error;
-        }
-        assertOk(result, "gofmt -l");
+        const result = assertOk(await context.run("gofmt", ["-l", "."], { cwd: path.join(context.root, tree) }), "gofmt -l");
         for (const line of result.stdout.split("\n")) {
           const file = line.trim();
           if (file.length > 0) unformatted.push(path.join(tree, file));
@@ -70,7 +64,7 @@ const checks: Check[] = [
     id: "hygiene.secrets",
     title: "gitleaks reports no committed secrets",
     group: "hygiene",
-    optional: true,
+    optional: "local",
     async run(context) {
       const config = path.join(context.root, ".gitleaks.toml");
       if (!existsSync(config)) {
@@ -109,20 +103,10 @@ const checks: Check[] = [
             copyFileSync(src, dst);
           }
         }
-        try {
-          result = await context.run("gitleaks", ["dir", ".", "--no-banner", "--redact", "--config", config], {
-            cwd: stageDir,
-            timeoutMs: 300000,
-          });
-        } catch (error) {
-          if (error instanceof MissingToolError) {
-            if (context.env.CI === "true" || context.env.CI === "1") {
-              return { status: "FAIL", detail: "gitleaks is required under CI=true" };
-            }
-            return { status: "SKIP", detail: "gitleaks not installed" };
-          }
-          throw error;
-        }
+        result = await context.run("gitleaks", ["dir", ".", "--no-banner", "--redact", "--config", config], {
+          cwd: stageDir,
+          timeoutMs: 300000,
+        });
       } finally {
         try { rmSync(stageDir, { recursive: true, force: true }); } catch { /* best-effort */ }
       }
@@ -133,31 +117,24 @@ const checks: Check[] = [
       return { status: "PASS", detail: "no leaks found" };
     },
   },
-  {
+  commandCheck({
     id: "hygiene.typecheck",
     title: "harness TypeScript typecheck",
     group: "hygiene",
-    async run(context) {
-      const tsc = path.join(context.root, "node_modules", "typescript", "bin", "tsc");
-      assertOk(
-        await context.run(context.node, [tsc, "--noEmit", "-p", path.join(context.root, "tsconfig.harness.json")], {
-          cwd: context.root,
-          timeoutMs: 300000,
-        }),
-        "harness typecheck",
-      );
-      return { status: "PASS" };
-    },
-  },
-  {
+    steps: [(context) => ({
+      label: "harness typecheck",
+      command: context.node,
+      args: ["./node_modules/typescript/bin/tsc", "--noEmit", "-p", "tsconfig.harness.json"],
+      timeoutMs: 300000,
+    })],
+  }),
+  commandCheck({
     id: "hygiene.self-tests",
     title: "harness self-tests",
     group: "hygiene",
-    async run(context) {
-      assertOk(await context.run(process.execPath, ["test", "./.harness/tests"], { cwd: context.root, timeoutMs: 600000 }), "harness self-tests");
-      return { status: "PASS", detail: "bun test ./.harness/tests" };
-    },
-  },
+    steps: [{ label: "harness self-tests", command: process.execPath, args: ["test", "./.harness/tests"], timeoutMs: 600000 }],
+    detail: "bun test ./.harness/tests",
+  }),
 ];
 
 export default checks;

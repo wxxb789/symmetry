@@ -147,6 +147,7 @@ defmodule SymmetryControl.RunFenceConformanceTest do
                request_id: request,
                claim_id: Ecto.UUID.generate()
              })
+
     assert fence["runId"] == run
     assert fence["instanceId"] == Map.fetch!(@instances, run)
 

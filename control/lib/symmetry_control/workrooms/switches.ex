@@ -15,19 +15,18 @@ defmodule SymmetryControl.Workrooms.Switches do
   alias SymmetryControl.CanonicalJson
   alias SymmetryControl.Clock
   alias SymmetryControl.Execution.Fence
+  alias SymmetryControl.Execution.RunEnd
   alias SymmetryControl.Params
   alias SymmetryControl.Repo
-  alias SymmetryControl.Runs
   alias SymmetryControl.UUID
   alias SymmetryControl.Workrooms.Admission
-  alias SymmetryControl.Workrooms.Approvals
   alias SymmetryControl.Workrooms.Command
   alias SymmetryControl.Workrooms.Driver
   alias SymmetryControl.Workrooms.EventLog
   alias SymmetryControl.Workrooms.Notify
   alias SymmetryControl.Workrooms.StateVersion
-  alias SymmetryControl.Worktrees.RunStops
-  alias SymmetryControl.Worktrees.WriterLock
+  alias SymmetryControl.Worktrees.Occupancy
+  alias SymmetryControl.Worktrees.StopProof
 
   @active_run_states ["claimed", "running", "stopping"]
   @terminal_handoff_states ["completed", "aborted", "superseded"]
@@ -105,8 +104,7 @@ defmodule SymmetryControl.Workrooms.Switches do
       true -> :ok
     end
 
-    run = Fence.lock_run!(from_run_id)
-    request = Fence.lock_request!(run.execution_request_id)
+    %{run: run, request: request} = Fence.lock_execution!(from_run_id)
 
     if request.workroom_id != room.id or
          (run.instance_id != task.host_instance_id && not is_nil(task.host_instance_id)) do
@@ -115,7 +113,7 @@ defmodule SymmetryControl.Workrooms.Switches do
 
     if run.state not in @active_run_states, do: Repo.rollback(:run_not_active)
 
-    claim = WriterLock.lock!(task.host_instance_id, task.worktree_id)
+    claim = Occupancy.lock!(task.host_instance_id, task.worktree_id)
 
     if is_nil(claim), do: Repo.rollback(:worktree_claim_not_found)
 
@@ -157,11 +155,7 @@ defmodule SymmetryControl.Workrooms.Switches do
           }
         ])
 
-        WriterLock.fence_for_switch!(claim, switch_id, run.id)
-        Runs.update!(run.id, state: "stopping")
-
-        abort =
-          Command.insert_run_command!(run.id, "abort", payload: %{"reason" => "agent_switch", "switch_id" => switch_id})
+        Occupancy.fence_for_switch!(claim, switch_id, run.id)
 
         event =
           EventLog.append!(room, %{
@@ -178,7 +172,12 @@ defmodule SymmetryControl.Workrooms.Switches do
             }
           })
 
-        approval_events = Approvals.expire_for_run!(%{room | room_seq: event["seq"]}, run.id)
+        %{command: abort, approval_events: approval_events} =
+          RunEnd.request_stop!(run.id, %{room | room_seq: event["seq"]}, %{
+            "reason" => "agent_switch",
+            "switch_id" => switch_id
+          })
+
         Enum.each(room_ids, &StateVersion.bump!/1)
 
         stored = %{"switch_id" => switch_id, "state" => "pending", "event_seq" => event["seq"]}
@@ -520,7 +519,7 @@ defmodule SymmetryControl.Workrooms.Switches do
       outcome not in ["completed", "aborted"] ->
         {:error, :invalid_outcome}
 
-      not WriterLock.valid_stop_proof?(stop_proof) ->
+      not StopProof.valid?(stop_proof) ->
         {:error, :unproven_stop}
 
       true ->
@@ -563,13 +562,10 @@ defmodule SymmetryControl.Workrooms.Switches do
 
           if is_nil(locked.terminal_transition_id), do: Repo.rollback(:stop_not_proven)
 
-          claim = WriterLock.lock!(ctx.task.host_instance_id, ctx.task.worktree_id)
-          if is_nil(claim), do: Repo.rollback(:worktree_claim_not_found)
-          if not is_nil(claim.owner_run_id), do: Repo.rollback(:replacement_owner_present)
-          if claim.active_switch_id != locked.switch_id, do: Repo.rollback(:switch_fence_lost)
+          claim = Occupancy.lock!(ctx.task.host_instance_id, ctx.task.worktree_id)
+          Occupancy.release!({:switch_complete, %{claim: claim, switch_id: locked.switch_id}})
 
-          receipt =
-            apply_completion!(ctx.room, ctx.task, locked, claim, outcome, fidelity, body, room_ids)
+          receipt = apply_completion!(ctx.room, ctx.task, locked, outcome, fidelity, body, room_ids)
 
           notifications =
             [
@@ -606,7 +602,7 @@ defmodule SymmetryControl.Workrooms.Switches do
     end)
   end
 
-  defp apply_completion!(room, task, handoff, claim, outcome, fidelity, body, room_ids) do
+  defp apply_completion!(room, task, handoff, outcome, fidelity, body, room_ids) do
     seeded = Params.get(fidelity, :seeded_target_session_id)
     abort_error = Params.get(body, :error)
     completion_digest = completion_digest(outcome, fidelity, handoff.stop_proof, abort_error)
@@ -623,7 +619,6 @@ defmodule SymmetryControl.Workrooms.Switches do
       ]
     )
 
-    WriterLock.clear_on_switch_complete!(claim)
     Enum.each(room_ids, &StateVersion.bump!/1)
 
     if outcome == "completed" do
@@ -745,11 +740,11 @@ defmodule SymmetryControl.Workrooms.Switches do
   end
 
   defp completion_proof_matches?(handoff, stop_proof) do
-    with {:ok, incoming} <- RunStops.normalize_proof(stop_proof),
-         {:ok, stored} <- RunStops.normalize_proof(handoff.stop_proof),
+    with {:ok, incoming} <- StopProof.normalize(stop_proof),
+         {:ok, stored} <- StopProof.normalize(handoff.stop_proof),
          true <- incoming == stored,
          true <-
-           RunStops.proof_matches?(
+           StopProof.matches?(
              incoming,
              UUID.string(handoff.from_run_id),
              handoff.from_fence["claim_id"]

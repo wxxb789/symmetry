@@ -224,14 +224,7 @@ defmodule SymmetryControl.Gdd.Grants do
          {:ok, _instance_uuid} <- Ecto.UUID.cast(instance_id),
          true <- is_binary(subject_commit_oid) and Regex.match?(@oid_regex, subject_commit_oid) do
       Repo.transaction(fn ->
-        # The single Run Fence owns the canonical `task -> room -> run -> request -> lease`
-        # lock head and the lease/epoch verification, so freezing never inverts lock order.
-        fence = Fence.lock_and_authorize_instance!(run_uuid, instance_id, opts)
-
-        fence
-        |> Fence.verify_identity!(fence_attrs)
-        |> Fence.verify_lease_binding!()
-
+        fence = Fence.lock_instance!(run_uuid, instance_id, fence_attrs, opts)
         run = fence.run
         request = fence.request
         now = Clock.now()

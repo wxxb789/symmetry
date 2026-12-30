@@ -4,13 +4,13 @@ defmodule SymmetryControl.WireCutover0049bTest do
   import Ecto.Query
   import SymmetryControl.Occupancy0049bHelpers
 
-  require Phoenix.ChannelTest
-
   alias SymmetryControl.Accounts
   alias SymmetryControl.Contracts
   alias SymmetryControl.GraphFixtures
   alias SymmetryControl.Repo
   alias SymmetryControl.Worktrees.RunStops
+
+  require Phoenix.ChannelTest
 
   defp bound_task_room!(ctx) do
     %{task: task, room: room} = create_task!(ctx)
@@ -206,7 +206,7 @@ defmodule SymmetryControl.WireCutover0049bTest do
 
     prelaunch_id =
       "prelaunch-" <>
-        binary_part(:sha256 |> :crypto.hash(new_run["run_id"]) |> Base.encode16(case: :lower), 0, 32)
+        (:sha256 |> :crypto.hash(new_run["run_id"]) |> Base.encode16(case: :lower) |> binary_part(0, 32))
 
     ended =
       put_as(

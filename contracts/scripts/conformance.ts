@@ -2,9 +2,8 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import process from "node:process";
-import { spawnSync } from "node:child_process";
 import { GENERATED_DIR, ROOT_DIR, readJson, type JsonRecord } from "./lib/contracts.ts";
-import { envWithout, shellQuote } from "./lib/process.ts";
+import { assertOk, runProcess } from "../../.harness/lib/process.ts";
 
 interface HttpEntry {
   method: string;
@@ -57,19 +56,16 @@ const normalizePath = (value: string): string => {
  * The compiled `SymmetryControlWeb.Router` is the route ground truth: Elixir's own route
  * table cannot drift from a line-by-line transcription of `router.ex` the way a regex can.
  */
-export const compiledRoutes = (): HttpEntry[] => {
+export const compiledRoutes = async (): Promise<HttpEntry[]> => {
   const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "symmetry-routes-"));
   const dump = path.join(scratch, "routes.json");
   try {
-    const command = process.env["SYMMETRY_MIX"] ?? "mix";
-    const args = ["run", "--no-start", ELIXIR_CHECK];
-    const env = envWithout(["GOROOT"], { SYMMETRY_ROUTE_DUMP: dump });
-    const result =
-      process.platform === "win32"
-        ? spawnSync(`${shellQuote(command)} ${args.map(shellQuote).join(" ")}`, { cwd: CONTROL_DIR, env, shell: true, encoding: "utf8" })
-        : spawnSync(command, args, { cwd: CONTROL_DIR, env, encoding: "utf8" });
-    if (result.error !== undefined) throw new Error(`elixir route dump failed to start: ${result.error.message}`);
-    if (result.status !== 0) throw new Error(`elixir route dump failed (${String(result.status)}):\n${result.stderr ?? ""}`);
+    const result = await runProcess(process.env["SYMMETRY_MIX"] ?? "mix", ["run", "--no-start", ELIXIR_CHECK], {
+      cwd: CONTROL_DIR,
+      env: { SYMMETRY_ROUTE_DUMP: dump },
+      timeoutMs: 300_000,
+    });
+    assertOk(result, "elixir route dump");
     const parsed: unknown = JSON.parse(fs.readFileSync(dump, "utf8"));
     if (!Array.isArray(parsed)) throw new Error("elixir route dump is not a JSON array");
     const routes = parsed.flatMap((entry: unknown): HttpEntry[] => {
@@ -145,9 +141,9 @@ export interface ConformanceResult {
   problems: string[];
 }
 
-export const runConformance = (manifest: Manifest): ConformanceResult => {
+export const runConformance = async (manifest: Manifest): Promise<ConformanceResult> => {
   const problems: string[] = [];
-  const compiled = compiledRoutes();
+  const compiled = await compiledRoutes();
   const routerRoutes = compiled.map((entry) => `${entry.method} ${entry.path}`).sort();
   const routerByKey = new Map(compiled.map((entry) => [`${entry.method} ${entry.path}`, entry]));
   const manifestRoutes = manifest.http.map((entry) => `${entry.method} ${entry.path}`).sort();
@@ -310,9 +306,9 @@ export const runConformance = (manifest: Manifest): ConformanceResult => {
   return { routes: routerRoutes.length, channels: Object.keys(expectedChannels).length, problems };
 };
 
-const main = (): void => {
+const main = async (): Promise<void> => {
   const manifest = readJson<Manifest>(path.join(GENERATED_DIR, "protocol-manifest.json"));
-  const result = runConformance(manifest);
+  const result = await runConformance(manifest);
   if (result.problems.length > 0) {
     console.error("protocol conformance failed:");
     for (const problem of result.problems) console.error(`  ${problem}`);
@@ -321,4 +317,4 @@ const main = (): void => {
   console.log(`protocol conformance ok: ${String(result.routes)} HTTP routes, ${String(result.channels)} channels`);
 };
 
-if (import.meta.main) main();
+if (import.meta.main) await main();

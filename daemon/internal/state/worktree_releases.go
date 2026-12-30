@@ -118,14 +118,14 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?)`,
 	return classify(tx.Commit())
 }
 
-// MarkWorktreeReleaseEvidenceReady flips `ready_for_release = 1` for an exact proven
-// stop receipt ONLY after final GitStatus & Diff evidence capture has completed,
-// making it eligible for Control release and heartbeat replay (P1-01).
-func (s *Store) MarkWorktreeReleaseEvidenceReady(ctx context.Context, worktreeID, ownerRunID, launchID, receiptID string) error {
+// MarkWorktreeReleaseEvidenceReady flips `ready_for_release = 1` for the exact
+// proven stop of one Run and claim, once its final Git and Diff evidence capture
+// has completed (P1-01).
+func (s *Store) MarkWorktreeReleaseEvidenceReady(ctx context.Context, release WorktreeRelease) error {
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
 
-	if worktreeID == "" || ownerRunID == "" || launchID == "" || receiptID == "" {
+	if release.WorktreeID == "" || release.OwnerRunID == "" || release.ClaimID == "" {
 		return ErrWorktreeReleaseNotProven
 	}
 	tx, err := s.writeDB.BeginTx(ctx, nil)
@@ -138,8 +138,8 @@ func (s *Store) MarkWorktreeReleaseEvidenceReady(ctx context.Context, worktreeID
 	}
 	res, err := tx.ExecContext(ctx, `
 UPDATE worktree_releases SET ready_for_release = 1
-WHERE worktree_id = ? AND owner_run_id = ? AND launch_id = ? AND receipt_id = ?`,
-		worktreeID, ownerRunID, launchID, receiptID)
+WHERE worktree_id = ? AND owner_run_id = ? AND claim_id = ?`,
+		release.WorktreeID, release.OwnerRunID, release.ClaimID)
 	if err != nil {
 		return fmt.Errorf("mark worktree release evidence ready: %w", classify(err))
 	}

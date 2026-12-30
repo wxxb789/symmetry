@@ -7,31 +7,18 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"os"
 	"strings"
 
 	"github.com/wxxb789/symmetry/daemon/internal/control"
+	"github.com/wxxb789/symmetry/daemon/internal/execution"
 	"github.com/wxxb789/symmetry/daemon/internal/gdd"
 	"github.com/wxxb789/symmetry/daemon/internal/harnesssync"
-	"github.com/wxxb789/symmetry/daemon/internal/replay"
-	"github.com/wxxb789/symmetry/daemon/internal/state"
+	"github.com/wxxb789/symmetry/daemon/internal/outbox"
+	"github.com/wxxb789/symmetry/daemon/internal/supervise"
 )
-
-// gddTerminalBody matches contracts/generated/schemas/terminal-transition.schema.json (no forbidden run_id!).
-type gddTerminalBody struct {
-	SchemaVersion string `json:"schema_version"`
-
-	ClaimID      string `json:"claim_id"`
-	TransitionID string `json:"transition_id"`
-	State        string `json:"state"`
-
-	Outcome gddTerminalOutcome `json:"outcome"`
-}
-
-type gddTerminalOutcome struct {
-	ExitCode int `json:"exit_code"`
-}
 
 // gddReadOnlyExec runs a command inside checkout.RunReadOnly so review/gate callbacks
 // execute exclusively through the enforced read-only runner boundary (P1-03).
@@ -260,10 +247,9 @@ func pollAutomationTick(ctx context.Context, rt *daemonRuntime, deps automationD
 	if rt == nil || rt.enrollment == nil {
 		return
 	}
-	_, turnReplayErr := replayPendingTurnOutbox(ctx, rt, 20)
-	_, _ = replayPendingGddEffectOutbox(ctx, rt, 20)
-	if !errors.Is(turnReplayErr, errTurnReplayOrderBlocked) {
-		_, _ = replayPendingGddTerminalOutbox(ctx, rt, 20)
+	// Unresolved rows stay pending for the next tick.
+	if rt.store != nil && rt.client != nil {
+		_, _ = rt.outbox().Drain(ctx, outbox.SkipOnFailure)
 	}
 	if rt.enrollment.InstanceKind == "automation" {
 		_, _ = pollAndPostPrReviews(ctx, rt, deps, 10)
@@ -404,128 +390,61 @@ func executeGddStageRequest(ctx context.Context, rt *daemonRuntime, deps automat
 			return fmt.Errorf("gdd writer stage %q has no registered local_worktree_id", sr.Stage)
 		}
 	}
-	admittedRun, releaseAdmission, err := admitWorkroom(ctx, rt, sr.WorkroomID, control.AdmitRequest{
+	run, err := rt.execution().Admit(ctx, sr.WorkroomID, control.AdmitRequest{
 		RequestID: sr.ExecutionRequestID, LocalWorktreeID: worktreeID,
 	})
 	if err != nil {
 		return err
 	}
-	defer releaseAdmission()
-	renewal := startLeaseRenewal(ctx, rt, admittedRun)
-	defer func() { retErr = joinLeaseRenewal(renewal, retErr) }()
-	// P1-01: Execute stage commands and capture real OS process-tree stop-proof for writer
-	// stages through `supervise.Run` before settling/releasing!
-	stageErr, disposition, actionKey, _, provenPid := runAdmittedGddStage(ctx, rt, deps, sr, admittedRun)
-	renewal.Stop()
-	if admittedRun.AccessMode == "writer" && provenPid == 0 {
-		return errors.Join(stageErr, failUnlaunchedRun(ctx, rt, admittedRun))
-	}
-
+	defer func() { retErr = run.Close(ctx, retErr, gddTerminal(run.RunID, "", false)) }()
+	stageErr, disposition, actionKey := runAdmittedGddStage(ctx, rt, deps, sr, run)
 	// P1-01: NEVER settle a run `succeeded` before Control accepts the effect receipt!
-	// When a positive effect receipt hits a retryable delivery error and is durably journaled,
-	// `gdd_settlement:<actionKey>` is ALREADY persisted BEFORE the outbox row and initial HTTP
-	// send; release any writer worktree stop-proof now and hold the terminal transition until
-	// replay confirms acceptance (settling `succeeded`) OR permanent 4xx rejection (`failed`).
+	// A journaled but undelivered receipt has `gdd_settlement:<actionKey>` persisted
+	// before its outbox row, so the outbox owns the terminal: release the writer now
+	// and hand the terminal off until replay accepts or permanently rejects it.
 	if disposition == gddStageDeferred {
-		relErr := releaseGddStageWriterWorktree(ctx, rt, admittedRun)
-		return errors.Join(stageErr, relErr)
+		run.HandOffTerminal()
+		return errors.Join(stageErr, run.Release(ctx))
 	}
-
-	// P1-01: Settle the claimed run AND release the physical writer worktree claim through
-	// the existing typed, SQLite-journaled replay paths (`journalOutbox` + `SubmitTerminal`,
-	// `RecordWorktreeRelease` + `releaseWriter`/`sendWorktreeRelease`) using strict v2 schemas!
-	termState := "succeeded"
-	exitCode := 0
-	if disposition != gddStageSucceeded {
-		termState = "failed"
-		exitCode = 1
-	}
-	// When a positive/deferred effect receipt already durably queued the deterministic
-	// terminal outbox row before ACKing the effect, deliver that exact transition_id so
-	// we never emit duplicate terminal rows for the same run/actionKey!
-	settleErr := submitGddRunTerminalForAction(ctx, rt, admittedRun, actionKey, termState, exitCode)
-	relErr := releaseGddStageWriterWorktree(ctx, rt, admittedRun)
-	return errors.Join(stageErr, settleErr, relErr)
+	settleErr := run.Settle(ctx, gddTerminal(run.RunID, actionKey, disposition == gddStageSucceeded))
+	return errors.Join(stageErr, settleErr, run.Release(ctx))
 }
 
-func submitGddRunTerminal(
-	ctx context.Context,
-	rt *daemonRuntime,
-	admitted *control.AdmittedRun,
-	termState string,
-	exitCode int,
-) error {
-	return submitGddRunTerminalForAction(ctx, rt, admitted, "", termState, exitCode)
-}
-
-func submitGddRunTerminalForAction(
-	ctx context.Context,
-	rt *daemonRuntime,
-	admitted *control.AdmittedRun,
-	actionKey string,
-	termState string,
-	exitCode int,
-) error {
+// gddTerminal is a stage Run's terminal. With an effect receipt's actionKey the
+// transition_id is the one that receipt's settlement derives, so one row exists
+// per Run and actionKey.
+func gddTerminal(runID, actionKey string, succeeded bool) execution.Terminal {
+	state, exitCode := "failed", 1
+	if succeeded {
+		state, exitCode = "succeeded", 0
+	}
 	transitionID := "gdd-term-" + newLaunchIncarnationID()
 	if actionKey != "" {
-		transitionID = gddDeferredTerminalID(actionKey, admitted.RunID, termState)
+		transitionID = outbox.EffectTerminalID(actionKey, runID, state)
 	}
-	scrubbedTerm, err := buildGddTerminalPayload(rt, admitted, transitionID, termState, exitCode)
-	if err != nil {
-		return err
-	}
-	outboxID := "gdd-term:" + admitted.RunID + ":" + transitionID
-	if jErr := rt.journalOutbox(ctx, outboxID, replay.TerminalKind(admitted.RunID, transitionID), scrubbedTerm); jErr != nil {
-		return fmt.Errorf("journal gdd terminal transition: %w", jErr)
-	}
-	if _, err := rt.client.SubmitTerminal(ctx, rt.token, admitted.RunID, transitionID, scrubbedTerm); err != nil {
-		return fmt.Errorf("settle gdd run %s (journaled for replay): %w", admitted.RunID, err)
-	}
-	_ = rt.store.AckOutbox(ctx, outboxID)
-	return nil
+	return execution.Terminal{State: state, TransitionID: transitionID, ExitCode: &exitCode}
 }
 
-func releaseGddStageWriterWorktree(ctx context.Context, rt *daemonRuntime, admitted *control.AdmittedRun) error {
-	if admitted.AccessMode != "writer" {
-		return nil
-	}
-	cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), launchStopGrace)
-	defer cancel()
-	_, err := releaseWriter(cleanupCtx, rt, admitted.LocalWorktreeID, admitted.RunID, admitted.ClaimID)
-	return err
-}
-
-func journalGddWriterStop(ctx context.Context, rt *daemonRuntime, admitted *control.AdmittedRun, mechanism string, pid int) error {
-	cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), launchStopGrace)
-	defer cancel()
-	if err := rt.store.RecordWriterStop(cleanupCtx, state.WorktreeRelease{
-		WorktreeID: admitted.LocalWorktreeID, OwnerRunID: admitted.RunID, ClaimID: admitted.ClaimID,
-		OSMechanism: mechanism, Pid: pid, TaskID: admitted.TaskID,
-	}); err != nil {
-		return fmt.Errorf("journal writer worktree stop proof: %w", err)
-	}
-	return nil
-}
-
-func runAdmittedGddStage(ctx context.Context, rt *daemonRuntime, deps automationDeps, sr control.PendingGddStageRequest, admittedRun *control.AdmittedRun) (retErr error, disposition gddStageDisposition, actionKey string, provenMech string, provenPid int) {
+func runAdmittedGddStage(ctx context.Context, rt *daemonRuntime, deps automationDeps, sr control.PendingGddStageRequest, run *execution.Run) (retErr error, disposition gddStageDisposition, actionKey string) {
+	admittedRun := run.AdmittedRun
 	if sr.BundleRevisionID == nil || strings.TrimSpace(*sr.BundleRevisionID) == "" {
-		return errors.New("gdd stage requires non-empty frozen bundle_revision_id"), gddStageFailed, "", "", 0
+		return errors.New("gdd stage requires non-empty frozen bundle_revision_id"), gddStageFailed, ""
 	}
 
 	workDir := deps.stageWorkDir
 	if admittedRun.AccessMode == "writer" || sr.Stage == "implement" || sr.Stage == "simplify" {
 		if admittedRun.AccessMode != "writer" {
-			return errors.New("writer stage has no writer admission"), gddStageFailed, "", "", 0
+			return errors.New("writer stage has no writer admission"), gddStageFailed, ""
 		}
-		identity, err := registeredWriterIdentity(ctx, rt, admittedRun.LocalWorktreeID)
+		identity, err := run.Worktree(ctx)
 		if err != nil {
-			return fmt.Errorf("resolve registered gdd worktree: %w", err), gddStageFailed, "", "", 0
+			return fmt.Errorf("resolve registered gdd worktree: %w", err), gddStageFailed, ""
 		}
 		workDir = identity.Toplevel
 	} else if id := derefString(sr.LocalWorktreeID); workDir == "" && id != "" {
-		identity, err := registeredWriterIdentity(ctx, rt, id)
+		identity, err := rt.execution().WriterWorktree(ctx, id)
 		if err != nil {
-			return err, gddStageFailed, "", "", 0
+			return err, gddStageFailed, ""
 		}
 		workDir = identity.Toplevel
 	}
@@ -558,38 +477,42 @@ func runAdmittedGddStage(ctx context.Context, rt *daemonRuntime, deps automation
 		}
 		defer stopWriterRelay()
 		defer writerSink.UnregisterRunFence(admittedRun.RunID)
-		if err := rt.store.SetWriterLaunch(ctx, admittedRun.LocalWorktreeID, admittedRun.RunID, admittedRun.ClaimID, true); err != nil {
-			return err, gddStageFailed, "", "", 0
+		plan, err := writerStagePlan(sr.Stage, workDir, writerCmd, writerSink, admittedRun.RunID)
+		if err != nil {
+			return err, gddStageFailed, ""
 		}
-		mech, pid, pErr := runWriterStageTree(ctx, sr.Stage, workDir, writerCmd, writerSink, admittedRun.RunID)
-		if pid == 0 {
-			cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), launchStopGrace)
-			defer cancel()
-			pErr = errors.Join(pErr, rt.store.SetWriterLaunch(cleanupCtx, admittedRun.LocalWorktreeID, admittedRun.RunID, admittedRun.ClaimID, false))
-		}
-		if pid == 0 {
-			return pErr, gddStageFailed, "", "", 0
-		}
-		if mech == "" {
-			return errors.Join(pErr, state.ErrWorktreeReleaseNotProven), gddStageFailed, "", "", pid
-		}
-		// Checkpoint the writer's output before releasing its physical lock. Once
-		// its last local write is complete, journal the OS stop before any HTTP
-		// requests or errors can interrupt settlement.
+		// Checkpoint the writer's output before its OS stop is journaled and any
+		// HTTP request or error can interrupt settlement.
 		var outputOID string
-		if pErr == nil {
-			outputOID, pErr = captureWriterOutputOID(ctx, deps, sr, workDir)
+		exit, runErr := run.Supervise(ctx, execution.Process{
+			Plan: plan,
+			AfterExit: func(outcome supervise.Outcome, superviseErr error) error {
+				writerSink.UnregisterSessionControl(admittedRun.RunID)
+				if superviseErr != nil || outcome.ExitErr != nil || !outcome.Proof.Proven {
+					return nil
+				}
+				var captureErr error
+				outputOID, captureErr = captureWriterOutputOID(ctx, deps, sr, workDir)
+				return captureErr
+			},
+		})
+		// Unpublished diff evidence stays journaled for replay and does not
+		// decide the stage.
+		if exit.EvidenceErr != nil {
+			slog.Warn("gdd writer diff evidence remains pending", "run_id", admittedRun.RunID, "error", exit.EvidenceErr)
 		}
-		if err := journalGddWriterStop(ctx, rt, admittedRun, mech, pid); err != nil || pErr != nil {
-			return errors.Join(pErr, err), gddStageFailed, "", mech, pid
+		if runErr == nil {
+			runErr = exit.ExitErr
 		}
-		provenMech, provenPid = mech, pid
+		if runErr != nil {
+			return runErr, gddStageFailed, ""
+		}
 		subjectOID = outputOID
 		if err := gdd.ValidateOID(subjectOID); err != nil {
-			return fmt.Errorf("stage %s missing valid subject_commit_oid: %w", sr.Stage, err), gddStageFailed, "", provenMech, provenPid
+			return fmt.Errorf("stage %s missing valid subject_commit_oid: %w", sr.Stage, err), gddStageFailed, ""
 		}
 		if err := rt.client.FreezeGddRunSubject(ctx, rt.token, admittedRun.RunID, admittedRun.ClaimID, subjectOID); err != nil {
-			return err, gddStageFailed, "", provenMech, provenPid
+			return err, gddStageFailed, ""
 		}
 		intent, err := rt.client.CreateGddIntent(ctx, rt.token, control.CreateGddIntentRequest{
 			TaskID:            sr.TaskID,
@@ -601,7 +524,7 @@ func runAdmittedGddStage(ctx context.Context, rt *daemonRuntime, deps automation
 			BundleRevisionID:  sr.BundleRevisionID,
 		})
 		if err != nil {
-			return err, gddStageFailed, "", provenMech, provenPid
+			return err, gddStageFailed, ""
 		}
 		admittedIntent, err := admitGddIntentWithReconcile(ctx, rt, sr, intent, admittedRun, gddStageBinding{
 			SubjectOID:        subjectOID,
@@ -609,7 +532,7 @@ func runAdmittedGddStage(ctx context.Context, rt *daemonRuntime, deps automation
 			BundleRevisionID:  strings.TrimSpace(*sr.BundleRevisionID),
 		})
 		if err != nil {
-			return err, gddStageFailed, intent.ActionKey, provenMech, provenPid
+			return err, gddStageFailed, intent.ActionKey
 		}
 		receipt := map[string]any{
 			"schema_version":     "symmetry.v2.gdd_stage_receipt",
@@ -625,19 +548,19 @@ func runAdmittedGddStage(ctx context.Context, rt *daemonRuntime, deps automation
 			},
 		}
 		receiptErr, disp := submitDurableStageReceipt(ctx, rt, admittedIntent.ActionKey, receipt, admittedRun)
-		return receiptErr, disp, admittedIntent.ActionKey, provenMech, provenPid
+		return receiptErr, disp, admittedIntent.ActionKey
 
 	case "review", "gates":
 		if err := gdd.ValidateOID(subjectOID); err != nil {
-			return fmt.Errorf("stage %s requires frozen subject_commit_oid: %w", sr.Stage, err), gddStageFailed, "", "", 0
+			return fmt.Errorf("stage %s requires frozen subject_commit_oid: %w", sr.Stage, err), gddStageFailed, ""
 		}
 		// P1-01: FAIL CLOSED when required stage executor is not configured — NEVER synthesize
 		// approved/passed receipts without actually running the reviewer or gate command!
 		if sr.Stage == "review" && deps.reviewExec == nil {
-			return errors.New("gdd review executor is not configured; refusing to synthesize approval"), gddStageFailed, "", "", 0
+			return errors.New("gdd review executor is not configured; refusing to synthesize approval"), gddStageFailed, ""
 		}
 		if sr.Stage == "gates" && deps.gateExec == nil {
-			return errors.New("gdd gate executor is not configured; refusing to synthesize pass"), gddStageFailed, "", "", 0
+			return errors.New("gdd gate executor is not configured; refusing to synthesize pass"), gddStageFailed, ""
 		}
 		binding := gddStageBinding{
 			SubjectOID:        subjectOID,
@@ -648,7 +571,7 @@ func runAdmittedGddStage(ctx context.Context, rt *daemonRuntime, deps automation
 		// exact verified bundle_revision_id projection BEFORE creating/admitting or running!
 		resolvedBinding, verifiedPolicyBytes, err := resolveStageExecBinding(ctx, rt, binding, deps)
 		if err != nil {
-			return err, gddStageFailed, "", "", 0
+			return err, gddStageFailed, ""
 		}
 		binding = resolvedBinding
 		intent, err := rt.client.CreateGddIntent(ctx, rt.token, control.CreateGddIntentRequest{
@@ -661,22 +584,22 @@ func runAdmittedGddStage(ctx context.Context, rt *daemonRuntime, deps automation
 			BundleRevisionID:  sr.BundleRevisionID,
 		})
 		if err != nil {
-			return err, gddStageFailed, "", "", 0
+			return err, gddStageFailed, ""
 		}
 		admittedIntent, err := admitGddIntentWithReconcile(ctx, rt, sr, intent, admittedRun, binding)
 		if err != nil {
-			return err, gddStageFailed, intent.ActionKey, "", 0
+			return err, gddStageFailed, intent.ActionKey
 		}
 		execErr, disp := executeAdmittedReadOnlyStage(ctx, rt, deps, sr, admittedRun, admittedIntent, workDir, binding, verifiedPolicyBytes)
-		return execErr, disp, admittedIntent.ActionKey, "", 0
+		return execErr, disp, admittedIntent.ActionKey
 
 	case "publish":
 		if err := gdd.ValidateOID(subjectOID); err != nil {
-			return fmt.Errorf("publish requires frozen subject_commit_oid: %w", err), gddStageFailed, "", "", 0
+			return fmt.Errorf("publish requires frozen subject_commit_oid: %w", err), gddStageFailed, ""
 		}
 		dest := buildStageDestination(sr, deps, baseBranch)
 		if dest == nil {
-			return errors.New("publish destination/provider is not configured"), gddStageFailed, "", "", 0
+			return errors.New("publish destination/provider is not configured"), gddStageFailed, ""
 		}
 		intent, err := rt.client.CreateGddIntent(ctx, rt.token, control.CreateGddIntentRequest{
 			TaskID:            sr.TaskID,
@@ -689,7 +612,7 @@ func runAdmittedGddStage(ctx context.Context, rt *daemonRuntime, deps automation
 			Destination:       dest,
 		})
 		if err != nil {
-			return err, gddStageFailed, "", "", 0
+			return err, gddStageFailed, ""
 		}
 		admittedIntent, err := admitGddIntentWithReconcile(ctx, rt, sr, intent, admittedRun, gddStageBinding{
 			SubjectOID:        subjectOID,
@@ -697,11 +620,11 @@ func runAdmittedGddStage(ctx context.Context, rt *daemonRuntime, deps automation
 			BundleRevisionID:  strings.TrimSpace(*sr.BundleRevisionID),
 		})
 		if err != nil {
-			return err, gddStageFailed, intent.ActionKey, "", 0
+			return err, gddStageFailed, intent.ActionKey
 		}
 		pubReq, provider, ok := buildPublishRequest(ctx, rt, *admittedIntent, workDir, deps)
 		if !ok {
-			return errors.New("publish destination/provider is not configured"), gddStageFailed, admittedIntent.ActionKey, "", 0
+			return errors.New("publish destination/provider is not configured"), gddStageFailed, admittedIntent.ActionKey
 		}
 		pub := gdd.Publisher{
 			Runner:   deps.runner,
@@ -723,10 +646,10 @@ func runAdmittedGddStage(ctx context.Context, rt *daemonRuntime, deps automation
 		if deferredRun == nil {
 			disp = gddStageFailed
 		}
-		return receiptErr, disp, admittedIntent.ActionKey, "", 0
+		return receiptErr, disp, admittedIntent.ActionKey
 
 	default:
-		return fmt.Errorf("unsupported gdd stage %q", sr.Stage), gddStageFailed, "", "", 0
+		return fmt.Errorf("unsupported gdd stage %q", sr.Stage), gddStageFailed, ""
 	}
 }
 

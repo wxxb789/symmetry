@@ -663,13 +663,12 @@ func runSupervisedCommandTree(ctx context.Context, dir string, env []string, std
 		return nil, "", envErr
 	}
 	outcome, runErr := supervise.Run(ctx, supervise.Plan{Command: supervise.Command{
-		Path:      resolved,
-		Args:      args,
-		Dir:       dir,
-		Env:       childEnv,
-		Stdin:     stdin,
-		Stream:    true,
-		StopGrace: launchStopGrace,
+		Path:   resolved,
+		Args:   args,
+		Dir:    dir,
+		Env:    childEnv,
+		Stdin:  stdin,
+		Stream: true,
 	}})
 	if runErr != nil {
 		return nil, "", errors.Join(runErr, fmt.Errorf("start %s tree", name))
@@ -684,58 +683,26 @@ func runSupervisedCommandTree(ctx context.Context, dir string, env []string, std
 	return outcome.Stdout, outcome.Proof.OSMechanism, nil
 }
 
-// runWriterStageTree executes the real configured writer-stage command (`implement` /
-// `simplify`) inside a real `supervise.Run` process tree and obtains a real OS-proven
-// stop mechanism from that exact writer process tree via `supervise.Run`.
-// P1-01: FAILS CLOSED if no real writer command is configured — NEVER running `true` or
-// `cmd.exe /c exit 0` as a fake stop-probe!
-func runWriterStageTree(ctx context.Context, stage, workDir string, writerCmd []string, sink *workroomTimelineSink, runID string) (string, int, error) {
+// writerStagePlan is the supervised process of one writer stage. It registers
+// the child as the Run's live control consumer so `Pause & Take Over` aborts
+// THIS process tree (P1).
+func writerStagePlan(stage, workDir string, writerCmd []string, sink *workroomTimelineSink, runID string) (supervise.Plan, error) {
 	if len(writerCmd) == 0 || strings.TrimSpace(writerCmd[0]) == "" {
-		return "", 0, fmt.Errorf("gdd writer stage %q executor command is not configured; refusing fake stop-probe", stage)
+		return supervise.Plan{}, fmt.Errorf("gdd writer stage %q executor command is not configured; refusing fake stop-probe", stage)
 	}
-	name := writerCmd[0]
-	args := writerCmd[1:]
-	resolved, err := exec.LookPath(name)
+	resolved, err := exec.LookPath(writerCmd[0])
 	if err != nil {
-		return "", 0, fmt.Errorf("resolve writer stage %q command %s: %w", stage, name, err)
+		return supervise.Plan{}, fmt.Errorf("resolve writer stage %q command %s: %w", stage, writerCmd[0], err)
 	}
 	childEnv, err := supervise.BuildEnv(os.Environ(), supervise.EnvPolicy{})
 	if err != nil {
-		return "", 0, err
+		return supervise.Plan{}, err
 	}
-	outcome, runErr := supervise.Run(ctx, supervise.Plan{
-		Command: supervise.Command{
-			Path:      resolved,
-			Args:      args,
-			Dir:       workDir,
-			Env:       childEnv,
-			StopGrace: launchStopGrace,
-		},
+	return supervise.Plan{
+		Command: supervise.Command{Path: resolved, Args: writerCmd[1:], Dir: workDir, Env: childEnv},
 		OnStarted: func(_ context.Context, handle *supervise.Handle) error {
-			// P1: Register the admitted GDD writer as the live supervised control
-			// consumer for its run so `Pause & Take Over` aborts THIS process tree.
-			if sink != nil && runID != "" {
-				sink.RegisterSessionControl(runID, "", handle.Tree())
-			}
+			sink.RegisterSessionControl(runID, "", handle.Tree())
 			return nil
 		},
-	})
-	if sink != nil {
-		sink.UnregisterSessionControl(runID)
-	}
-	var mechanism string
-	if outcome.Proof.Proven {
-		mechanism = outcome.Proof.OSMechanism
-	}
-	pid := outcome.Proof.Pid
-	if pid == 0 {
-		pid = outcome.Pid
-	}
-	if runErr != nil {
-		return mechanism, pid, runErr
-	}
-	if outcome.ExitErr != nil {
-		return mechanism, pid, outcome.ExitErr
-	}
-	return mechanism, pid, nil
+	}, nil
 }

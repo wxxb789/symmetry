@@ -306,18 +306,13 @@ func (e *Engine) discoverSources(ctx context.Context, uploadInline bool) error {
 
 // drainPendingOutbox replays persisted stages independently of transcript
 // discovery so a deleted or renamed source never strands staged batches.
-// Before replaying any stage, it checks durable authority authorization using
-// only the opaque, scrub-safe OutboxAuthRef (never raw header CWD):
-//   - Authorities implementing OutboxAuthority verify the exact opaque
-//     AuthFingerprint against current enrollments and physical root identity.
-//   - Authorities without OutboxAuthority are re-checked via Authorize using
-//     scrub-safe fields (never raw CWD), and fail closed unless the current
-//     binding and optional AuthFingerprint still match.
-//   - When a stage is revoked AFTER one or more batches were already
-//     acknowledged, reconcile the cursor with the acknowledged turn coordinates
-//     AND the last acknowledged batch's source offset / row-ledger watermark
-//     atomically while discarding the unacknowledged remainder so the accepted
-//     prefix is never forgotten or re-emitted under another binding.
+// Before replaying any stage, it re-verifies the binding with the authority
+// using only the opaque, scrub-safe OutboxAuthRef (never raw header CWD). When
+// a stage is revoked AFTER one or more batches were already acknowledged,
+// reconcile the cursor with the acknowledged turn coordinates AND the last
+// acknowledged batch's source offset / row-ledger watermark atomically while
+// discarding the unacknowledged remainder so the accepted prefix is never
+// forgotten or re-emitted under another binding.
 func (e *Engine) drainPendingOutbox(ctx context.Context, retryBlocked bool) error {
 	e.replayQuarantineReceipts(ctx)
 	stages, err := e.cursors.ListOutbox(ctx)
@@ -393,8 +388,9 @@ func (e *Engine) drainPendingStage(ctx context.Context, sourceID string, retryBl
 
 // discardStageLocked atomically re-reads the durable stage under the
 // per-source lock and reconciles from the latest persisted Acked watermark
-// before discarding, passing the exact expected Acked count when the store
-// supports CAS-guarded discards.
+// before discarding, guarded by that exact expected Acked count. preserved
+// reports that the stage was kept because its acceptance is unresolved or it
+// advanced concurrently.
 func (e *Engine) discardStageLocked(ctx context.Context, stage OutboxStage) (bool, error) {
 	latest, pending, err := e.cursors.LoadOutbox(ctx, stage.SourceID)
 	if err != nil {
@@ -412,55 +408,20 @@ func (e *Engine) discardStageLocked(ctx context.Context, stage OutboxStage) (boo
 		return true, nil
 	}
 	reconcile := reconciledAckedCursor(latest)
-	if cas, ok := e.cursors.(OutboxAckCASStore); ok {
-		if derr := cas.DiscardOutboxIfAcked(ctx, latest.SourceID, latest.StageID, latest.Acked, reconcile); derr != nil {
-			if errors.Is(derr, ErrOutboxStageMismatch) {
-				return true, nil
-			}
-			return false, fmt.Errorf("discard revoked outbox %s: %w", latest.SourceID, derr)
+	if derr := e.cursors.DiscardOutboxIfAcked(ctx, latest.SourceID, latest.StageID, latest.Acked, reconcile); derr != nil {
+		if errors.Is(derr, ErrOutboxStageMismatch) {
+			return true, nil
 		}
-		return false, nil
-	}
-	if derr := e.cursors.DiscardOutbox(ctx, latest.SourceID, latest.StageID, reconcile); derr != nil {
 		return false, fmt.Errorf("discard revoked outbox %s: %w", latest.SourceID, derr)
 	}
 	return false, nil
 }
 
 func (e *Engine) reauthorizeStage(ctx context.Context, stage OutboxStage) (OutboxAuthVerdict, error) {
-	if stage.Auth.Binding.Origin == "" && stage.Auth.AuthFingerprint == "" {
+	if stage.Auth.unbound() {
 		return OutboxAuthAllowed, nil
 	}
-	if verdictAuth, ok := e.authority.(OutboxVerdictAuthority); ok {
-		return verdictAuth.VerifyOutbox(ctx, stage.Auth)
-	}
-	if durable, ok := e.authority.(OutboxAuthority); ok {
-		allowed, err := durable.AuthorizeOutbox(ctx, stage.Auth)
-		if err != nil {
-			return OutboxAuthRevoked, err
-		}
-		if allowed {
-			return OutboxAuthAllowed, nil
-		}
-		return OutboxAuthRevoked, nil
-	}
-	auth, ok, err := e.authority.Authorize(ctx, SourceRef{
-		Kind:            stage.Auth.Kind,
-		SourceID:        stage.SourceID,
-		NativeSessionID: stage.Auth.NativeSessionID,
-		OwnerSessionID:  stage.Auth.OwnerSessionID,
-		Binding:         stage.Auth.Binding,
-	})
-	if err != nil {
-		return OutboxAuthRevoked, err
-	}
-	if !ok || !bindingMatches(stage.Auth.Binding, auth.binding()) {
-		return OutboxAuthRevoked, nil
-	}
-	if stage.Auth.AuthFingerprint != "" && auth.AuthFingerprint != stage.Auth.AuthFingerprint {
-		return OutboxAuthRevoked, nil
-	}
-	return OutboxAuthAllowed, nil
+	return e.authority.VerifyOutbox(ctx, stage.Auth)
 }
 
 func (e *Engine) reauthorizeStageOnRediscovery(
@@ -468,46 +429,16 @@ func (e *Engine) reauthorizeStageOnRediscovery(
 	ref SourceRef,
 	stage OutboxStage,
 ) (OutboxAuthVerdict, error) {
-	if stage.Auth.Binding.Origin == "" && stage.Auth.AuthFingerprint == "" {
+	if stage.Auth.unbound() {
 		return OutboxAuthAllowed, nil
 	}
-	if rediscover, ok := e.authority.(OutboxRediscoveryAuthority); ok {
-		return rediscover.VerifyUnpinnedRediscovery(ctx, ref, stage.Auth)
-	}
-	verdict, err := e.reauthorizeStage(ctx, stage)
-	if err != nil || verdict != OutboxAuthProofMissing {
-		return verdict, err
-	}
-	auth, ok, err := e.authority.Authorize(ctx, ref)
-	if err != nil {
-		return OutboxAuthProofMissing, err
-	}
-	if ok && stageMatchesAuthorization(stage, auth) {
-		return OutboxAuthAllowed, nil
-	}
-	return OutboxAuthRevoked, nil
+	return e.authority.VerifyUnpinnedRediscovery(ctx, ref, stage.Auth)
 }
 
-func stageMatchesAuthorization(stage OutboxStage, auth Authorization) bool {
-	if stage.Auth.Binding.Origin == "" && stage.Auth.AuthFingerprint == "" {
-		return true
-	}
-	if !bindingMatches(stage.Auth.Binding, auth.binding()) {
-		return false
-	}
-	if stage.Auth.AuthFingerprint != "" && auth.AuthFingerprint != stage.Auth.AuthFingerprint {
-		return false
-	}
-	return true
-}
-
-func bindingMatches(staged, current Binding) bool {
-	if staged.Origin == "" {
-		return true
-	}
-	return staged.Origin == current.Origin &&
-		staged.RepositorySlug == current.RepositorySlug &&
-		staged.RunID == current.RunID
+// unbound reports a stage staged without any replay-authorization descriptor,
+// which leaves nothing for the authority to re-verify.
+func (r OutboxAuthRef) unbound() bool {
+	return r.Binding.Origin == "" && r.AuthFingerprint == ""
 }
 
 func (e *Engine) syncSource(ctx context.Context, provider Provider, ref SourceRef, uploadInline bool) error {
@@ -837,17 +768,15 @@ func (e *Engine) drainOutboxLocked(ctx context.Context, stage OutboxStage, clear
 		}
 		batchID := stage.Batches[index].BatchID
 		priorUnresolved := stage.InFlightBatch != nil && stage.InFlightBatch.BatchID == batchID
-		if ifs, ok := e.cursors.(OutboxInFlightStore); ok {
-			marker := OutboxInFlight{
-				BatchIndex: index,
-				BatchID:    batchID,
-				StartedAt:  time.Now().UTC().Format(time.RFC3339),
-			}
-			if merr := ifs.MarkOutboxInFlight(ctx, stage.SourceID, stage.StageID, marker); merr != nil {
-				return fmt.Errorf("mark outbox in-flight %s: %w", batchID, merr)
-			}
-			stage.InFlightBatch = &marker
+		marker := OutboxInFlight{
+			BatchIndex: index,
+			BatchID:    batchID,
+			StartedAt:  time.Now().UTC().Format(time.RFC3339),
 		}
+		if merr := e.cursors.MarkOutboxInFlight(ctx, stage.SourceID, stage.StageID, marker); merr != nil {
+			return fmt.Errorf("mark outbox in-flight %s: %w", batchID, merr)
+		}
+		stage.InFlightBatch = &marker
 		if err := e.uploader.Upload(ctx, stage.Batches[index]); err != nil {
 			// Retain any prior ambiguous attempt marker across retries until
 			// the batch outcome is durably resolved (an HTTP 5xx, transport,
@@ -889,10 +818,8 @@ func (e *Engine) drainOutboxLocked(ctx context.Context, stage OutboxStage, clear
 			return fmt.Errorf("upload %s: %w", batchID, err)
 		}
 		if clearBlockOnAck && stage.Blocked != nil {
-			if bs, ok := e.cursors.(OutboxBlockStore); ok {
-				if cerr := bs.ClearOutboxBlock(ctx, stage.SourceID, stage.StageID); cerr != nil {
-					return fmt.Errorf("clear outbox block %s: %w", stage.SourceID, cerr)
-				}
+			if cerr := e.cursors.ClearOutboxBlock(ctx, stage.SourceID, stage.StageID); cerr != nil {
+				return fmt.Errorf("clear outbox block %s: %w", stage.SourceID, cerr)
 			}
 			stage.Blocked = nil
 			clearBlockOnAck = false

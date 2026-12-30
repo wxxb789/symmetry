@@ -21,19 +21,27 @@
     "InvRevokedNeverMutates",
     "InvGraceNeverNewWork"
   ],
-  "witnesses": [
-    "WitnessLeaseExpiryInGrace",
-    "WitnessTerminalGraceExpired",
-    "WitnessExactReplayAfterGrace",
-    "WitnessIdempotencyConflict",
-    "WitnessSecondTerminalSettled",
-    "WitnessNonTerminalLeaseExpired",
-    "WitnessWrongGeneration",
-    "WitnessProgressAtExpiry",
-    "WitnessInstanceTokenReplay",
-    "WitnessRevocationRejected",
-    "WitnessWrongRuntimeEpoch"
-  ],
+  "actions": {
+    "admit_next_w": "admit_next",
+    "clock_w": "advance_clock",
+    "revoke_w": "revoke_instance",
+    "restart_w": "daemon_restart",
+    "progress_w": "progress",
+    "terminal_w": "terminal"
+  },
+  "witnesses": {
+    "WitnessLeaseExpiryInGrace": [],
+    "WitnessTerminalGraceExpired": ["terminal_grace_expired"],
+    "WitnessExactReplayAfterGrace": [],
+    "WitnessIdempotencyConflict": ["idempotency_conflict"],
+    "WitnessSecondTerminalSettled": ["terminal_already_settled"],
+    "WitnessNonTerminalLeaseExpired": ["lease_expired"],
+    "WitnessWrongGeneration": ["ownership_lost"],
+    "WitnessProgressAtExpiry": [],
+    "WitnessInstanceTokenReplay": [],
+    "WitnessRevocationRejected": ["credential_revoked"],
+    "WitnessWrongRuntimeEpoch": ["ownership_lost"]
+  },
   "mutants": [
     {"id": "fence-match", "invariant": "InvFenceMatch", "target": "fenceTupleAllows", "replacement": "Mut(runId, r, f) == f.runId = runId /\\ f.claimId = claimFor(runId, r.generation) /\\ f.instanceId = instanceOf(runId) /\\ generationEpochMatches(f, r)"},
     {"id": "superseded-generation", "invariant": "InvSupersededNeverMutates", "target": "generationEpochMatches", "replacement": "Mut(f, r) == f.runtimeEpoch = r.runtimeEpoch"},

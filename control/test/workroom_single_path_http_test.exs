@@ -5,6 +5,7 @@ defmodule SymmetryControlWeb.WorkroomSinglePathHttpTest do
   import SymmetryControl.GraphFixtures
 
   alias SymmetryControl.Repo
+  alias SymmetryControl.Workrooms.Messages
 
   @protocol SymmetryControl.Contracts.protocol_version()
 
@@ -43,7 +44,7 @@ defmodule SymmetryControlWeb.WorkroomSinglePathHttpTest do
     room = workroom(project(), %{task_id: task, max_agent_hops: 3})
 
     {:ok, msg} =
-      SymmetryControl.Workrooms.Messages.post_message(room, user_credential(alice), %{
+      Messages.post_message(room, user_credential(alice), %{
         body: "@codex start through http",
         client_msg_id: "http-start-1"
       })
@@ -82,6 +83,7 @@ defmodule SymmetryControlWeb.WorkroomSinglePathHttpTest do
     assert started["seed_sha256"] == admitted["seed_sha256"]
 
     replay_conn = build_conn()
+
     replay =
       replay_conn
       |> send_bearer(instance_token)
@@ -235,20 +237,19 @@ defmodule SymmetryControlWeb.WorkroomSinglePathHttpTest do
     start_turn(run, %{turn_id: "turn-active"})
 
     {:ok, _message} =
-      SymmetryControl.Workrooms.Messages.post_message(room, user_credential(alice), %{
+      Messages.post_message(room, user_credential(alice), %{
         body: "@codex steer #{tag}",
         client_msg_id: "http-steer-#{tag}"
       })
 
     command =
-      Repo.one!(
-        from(c in "run_commands",
-          where: c.run_id == type(^run.run_id, :binary_id) and c.kind == "steer",
-          order_by: [desc: c.command_seq],
-          limit: 1,
-          select: %{id: c.id, covered_room_seq: c.covered_room_seq}
-        )
+      from(c in "run_commands",
+        where: c.run_id == type(^run.run_id, :binary_id) and c.kind == "steer",
+        order_by: [desc: c.command_seq],
+        limit: 1,
+        select: %{id: c.id, covered_room_seq: c.covered_room_seq}
       )
+      |> Repo.one!()
       |> Map.update!(:id, &Ecto.UUID.load!/1)
 
     {Map.put(run, :instance_token, instance_token), command}

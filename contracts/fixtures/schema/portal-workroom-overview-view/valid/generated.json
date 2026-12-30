@@ -9,17 +9,26 @@
     "is_driver": false
   },
   "default_agent_profile": "a",
+  "driver_name": null,
   "driver_revision": 1,
+  "driver_user_id": null,
   "execution_mode": "interactive",
+  "gdd_stage_subject_oid": null,
+  "host_hostname": null,
+  "host_instance_id": null,
   "mode_generation": 1,
   "owned_instances": [],
   "pending_approvals": [],
   "project_id": "00000000-0000-7000-8000-000000000000",
+  "project_slug": null,
   "reference": "a",
   "relay_transfers": [],
-  "state": "a",
+  "state": "open",
   "state_version": 1,
+  "task_id": null,
   "teammates": [],
   "title": "",
-  "workroom_id": "00000000-0000-7000-8000-000000000000"
+  "workroom_id": "00000000-0000-7000-8000-000000000000",
+  "worktree_id": null,
+  "worktree_path": null
 }
