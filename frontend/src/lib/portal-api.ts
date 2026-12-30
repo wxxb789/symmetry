@@ -4,6 +4,11 @@ import { requestJson, type ApiError, type ApiResult } from "./api.ts";
 import {
   BindWorktreeReceipt,
   BoardResponse,
+  HarnessApprovals,
+  MemoryRevisionReceipt,
+  MemorySupersedeReceipt,
+  MergeProposalAck,
+  RelayConsentReceipt,
   CreatedTaskResponse,
   FleetResponse,
   InboxResponse,
@@ -15,7 +20,6 @@ import {
   SessionsResponse,
   SessionTurnsResponse,
   TaskStateReceipt,
-  UnreadReceipt,
   WorkroomOverview,
   type TaskState,
 } from "./contract.ts";
@@ -125,8 +129,8 @@ export function sendRelayInvite(
 export function consentRelayTransfer(
   transferId: string,
   payload: { readonly candidate_oid: string; readonly file_manifest_sha256: string; readonly target_instance_id: string },
-): Promise<ApiResult<UnreadReceipt>> {
-  return requestJson(UnreadReceipt, `/api/v2/relay-transfers/${encodeURIComponent(transferId)}/consent`, {
+): Promise<ApiResult<v.InferOutput<typeof RelayConsentReceipt>>> {
+  return requestJson(RelayConsentReceipt, `/api/v2/relay-transfers/${encodeURIComponent(transferId)}/consent`, {
     method: "POST",
     body: payload,
   });
@@ -221,8 +225,8 @@ export function toggleMemoryPin(
 export function approveMemoryRevision(
   revisionId: string,
   cas: { readonly expected_lock_version?: number; readonly expected_disposition?: string } = {},
-): Promise<ApiResult<UnreadReceipt>> {
-  return requestJson(UnreadReceipt, `/api/v2/archive/memory-revisions/${encodeURIComponent(revisionId)}/approve`, {
+): Promise<ApiResult<v.InferOutput<typeof MemoryRevisionReceipt>>> {
+  return requestJson(MemoryRevisionReceipt, `/api/v2/archive/memory-revisions/${encodeURIComponent(revisionId)}/approve`, {
     method: "POST",
     body: cas,
   });
@@ -231,8 +235,8 @@ export function approveMemoryRevision(
 export function rejectMemoryRevision(
   revisionId: string,
   cas: { readonly expected_lock_version?: number; readonly expected_disposition?: string } = {},
-): Promise<ApiResult<UnreadReceipt>> {
-  return requestJson(UnreadReceipt, `/api/v2/archive/memory-revisions/${encodeURIComponent(revisionId)}/reject`, {
+): Promise<ApiResult<v.InferOutput<typeof MemoryRevisionReceipt>>> {
+  return requestJson(MemoryRevisionReceipt, `/api/v2/archive/memory-revisions/${encodeURIComponent(revisionId)}/reject`, {
     method: "POST",
     body: cas,
   });
@@ -247,16 +251,16 @@ export function editMemoryNote(
     readonly base_revision_id?: string;
     readonly expected_lock_version?: number;
   },
-): Promise<ApiResult<UnreadReceipt>> {
-  return requestJson(UnreadReceipt, `/api/v2/archive/memory-notes/${encodeURIComponent(noteId)}/edit`, { method: "POST", body: payload });
+): Promise<ApiResult<v.InferOutput<typeof MemoryRevisionReceipt>>> {
+  return requestJson(MemoryRevisionReceipt, `/api/v2/archive/memory-notes/${encodeURIComponent(noteId)}/edit`, { method: "POST", body: payload });
 }
 
 export function supersedeMemoryNote(
   noteId: string,
   byNoteId: string,
   expectedLockVersion?: number,
-): Promise<ApiResult<UnreadReceipt>> {
-  return requestJson(UnreadReceipt, `/api/v2/archive/memory-notes/${encodeURIComponent(noteId)}/supersede`, {
+): Promise<ApiResult<v.InferOutput<typeof MemorySupersedeReceipt>>> {
+  return requestJson(MemorySupersedeReceipt, `/api/v2/archive/memory-notes/${encodeURIComponent(noteId)}/supersede`, {
     method: "POST",
     body: {
       by_note_id: byNoteId,
@@ -273,8 +277,8 @@ export function fetchFleet(signal?: AbortSignal): Promise<ApiResult<FleetRespons
 export function approveHarnessArtifact(
   instanceId: string,
   payload: { readonly artifact_id: string; readonly content_sha256: string; readonly executable_change_acknowledged: true },
-): Promise<ApiResult<UnreadReceipt>> {
-  return requestJson(UnreadReceipt, `/api/v2/instances/${encodeURIComponent(instanceId)}/harness/approvals`, {
+): Promise<ApiResult<v.InferOutput<typeof HarnessApprovals>>> {
+  return requestJson(HarnessApprovals, `/api/v2/instances/${encodeURIComponent(instanceId)}/harness/approvals`, {
     method: "POST",
     body: {
       schema_version: "symmetry.v2.harness_approval",
@@ -288,8 +292,8 @@ export function approveHarnessArtifact(
 export function consentMergeProposal(
   proposalId: string,
   payload: { readonly instance_id: string; readonly proposal_sha256: string; readonly consent: true },
-): Promise<ApiResult<UnreadReceipt>> {
-  return requestJson(UnreadReceipt, `/api/v2/harness/merge-proposals/${encodeURIComponent(proposalId)}/consent`, {
+): Promise<ApiResult<v.InferOutput<typeof MergeProposalAck>>> {
+  return requestJson(MergeProposalAck, `/api/v2/harness/merge-proposals/${encodeURIComponent(proposalId)}/consent`, {
     method: "POST",
     body: { schema_version: "symmetry.v2.harness_proposal_consent", ...payload },
   });

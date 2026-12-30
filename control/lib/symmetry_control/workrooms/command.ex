@@ -20,6 +20,7 @@ defmodule SymmetryControl.Workrooms.Command do
   alias SymmetryControl.Execution.Fence
   alias SymmetryControl.Params
   alias SymmetryControl.Repo
+  alias SymmetryControl.Tasks
   alias SymmetryControl.UUID
   alias SymmetryControl.Workrooms.Notify
   alias SymmetryControl.Workrooms.Query
@@ -103,39 +104,11 @@ defmodule SymmetryControl.Workrooms.Command do
   # Canonical room locks
   # ---------------------------------------------------------------------------
 
-  @doc "Locks the canonical `task -> room` chain for a standalone room mutation."
-  @spec lock_task_and_room!(String.t()) :: {map() | nil, map()}
-  def lock_task_and_room!(workroom_id) do
-    room = Query.fetch_room!(workroom_id)
-    task = if room.task_id, do: lock_task!(room.task_id)
-    {task, lock_room!(room.id)}
-  end
-
   @doc "Locks the canonical `task -> room` chain starting from the task."
   @spec lock_task_and_room_by_task!(String.t()) :: {map(), map()}
   def lock_task_and_room_by_task!(task_id) do
-    task = lock_task!(task_id)
-    {task, lock_room!(Query.room_id_for_task!(task.id))}
-  end
-
-  @spec lock_task!(String.t()) :: map()
-  def lock_task!(task_id), do: SymmetryControl.Tasks.lock!(task_id)
-
-  @doc "Locks one workroom row `FOR UPDATE`."
-  @spec lock_room!(String.t()) :: map()
-  def lock_room!(workroom_id) do
-    uuid = UUID.cast!(workroom_id)
-
-    case Repo.one(
-           from(w in "workrooms",
-             where: w.id == type(^uuid, :binary_id),
-             select: map(w, ^Query.room_columns()),
-             lock: "FOR UPDATE"
-           )
-         ) do
-      nil -> Repo.rollback(:workroom_not_found)
-      room -> Query.normalize_room(room)
-    end
+    task = Tasks.lock!(task_id)
+    {task, Fence.lock_room!(Query.room_id_for_task!(task.id))}
   end
 
   # ---------------------------------------------------------------------------
@@ -326,7 +299,7 @@ defmodule SymmetryControl.Workrooms.Command do
   end
 
   defp lock!({:workroom, workroom_id}, _opts) do
-    {task, room} = lock_task_and_room!(workroom_id)
+    {task, room} = Fence.lock_head!(workroom_id)
     %{task: task, room: room}
   end
 

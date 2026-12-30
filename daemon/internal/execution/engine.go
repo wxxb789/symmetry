@@ -49,7 +49,7 @@ type Store interface {
 	WorktreeReleaseFor(ctx context.Context, worktreeID, ownerRunID string) (*state.WorktreeRelease, error)
 	PendingWorktreeReleases(ctx context.Context) ([]state.WorktreeRelease, error)
 	PendingEvidenceWorktreeReleases(ctx context.Context) ([]state.WorktreeRelease, error)
-	MarkWorktreeReleaseAttempted(ctx context.Context, worktreeID, ownerRunID, launchID, receiptID string, at time.Time) error
+	MarkWorktreeReleaseAttempted(ctx context.Context, worktreeID, ownerRunID string, at time.Time) error
 	WorktreeEvidenceBody(ctx context.Context, release state.WorktreeRelease) ([]byte, error)
 	JournalWorktreeEvidence(ctx context.Context, release state.WorktreeRelease, body []byte) error
 	MarkWorktreeReleaseEvidenceReady(ctx context.Context, release state.WorktreeRelease) error
@@ -85,8 +85,6 @@ type Engine struct {
 	EnrollmentScope string
 	// Scrub is the mandatory egress boundary for every body built here.
 	Scrub func([]byte) ([]byte, error)
-	// PurgeRunEnv removes the disposable run-env of a stopped launch.
-	PurgeRunEnv func(runID, launchID string) error
 }
 
 func sha256Hex(data []byte) string {

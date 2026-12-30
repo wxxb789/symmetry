@@ -21,14 +21,10 @@ import {
   WorkroomRedactReceipt,
   type CommandReceipt,
   type CommandRejection,
-  type DriverState,
   type PlanItem,
 } from "./contract.ts";
 import type { CommandEntry, CommandKind, WorkroomChannel } from "./workroom-channel.ts";
 import type { WorkroomView } from "./workroom-store.ts";
-
-/** Control creates every Task at `driver_revision` 1 and `mode_generation` 1; a room without a driver projects neither. */
-const INITIAL_FENCE = 1;
 
 export type PushReply = { readonly status: "ok" | "error"; readonly reply: unknown } | { readonly status: "timeout" };
 
@@ -72,8 +68,8 @@ export interface RoomCommands {
   readonly planItem: (itemKey: string) => CommandEntry | undefined;
   /** The unresolved redaction of one event. */
   readonly redaction: (seq: number) => CommandEntry | undefined;
-  /** The driver fence for mutations that travel outside the command log (worktree bind); not a display value. */
-  readonly driverRevision: () => number;
+  /** The driver fence for mutations that travel outside the command log (worktree bind); null until projected. */
+  readonly driverRevision: () => number | null;
 }
 
 export interface RoomCommandsOptions {
@@ -260,8 +256,6 @@ const unresolved =
   (entry: CommandEntry): boolean =>
     entry.kind === kind && (entry.status === "pending" || entry.status === "unknown") && entry.payload[field] === target;
 
-const revisionOf = (driver: DriverState | null): number => driver?.driver_revision ?? INITIAL_FENCE;
-
 export function createRoomCommands(options: RoomCommandsOptions): RoomCommands {
   const { workroomId, channel, view, sync, transport } = options;
 
@@ -316,28 +310,30 @@ export function createRoomCommands(options: RoomCommandsOptions): RoomCommands {
     retry,
     takeDriver: () =>
       submit("take_driver", logged(isTakeover), () => {
-        const driverUserId = channel.driver?.driver_user_id ?? null;
+        const driver = channel.driver;
+        if (driver === null) return null;
         return {
           ...task(),
-          ...(driverUserId === null ? {} : { expected_driver_user_id: driverUserId }),
-          expected_driver_revision: revisionOf(channel.driver),
+          ...(driver.driver_user_id === null ? {} : { expected_driver_user_id: driver.driver_user_id }),
+          expected_driver_revision: driver.driver_revision,
         };
       }),
     pauseTakeover: () =>
-      submit("pause_takeover", logged((entry) => entry.kind === "pause_takeover"), () => ({
-        ...task(),
-        expected_driver_revision: revisionOf(channel.driver),
-        expected_mode_generation: channel.driver?.mode_generation ?? INITIAL_FENCE,
-      })),
+      submit("pause_takeover", logged((entry) => entry.kind === "pause_takeover"), () => {
+        const driver = channel.driver;
+        if (driver === null) return null;
+        return { ...task(), expected_driver_revision: driver.driver_revision, expected_mode_generation: driver.mode_generation };
+      }),
     switchAgent: (toAgentProfile) =>
       submit("switch_agent", logged((entry) => entry.kind === "switch_agent"), () => {
         const fromRunId = channel.worktreeClaim?.owner_run_id ?? null;
-        if (fromRunId === null) return null;
+        const driver = channel.driver;
+        if (fromRunId === null || driver === null) return null;
         return {
           ...task(),
           from_run_id: fromRunId,
           to_agent_profile: toAgentProfile,
-          expected_driver_revision: revisionOf(channel.driver),
+          expected_driver_revision: driver.driver_revision,
         };
       }),
     redactEvent: (seq) => submit("redact_event", logged(unresolved("redact_event", "seq", seq)), () => ({ seq })),
@@ -357,6 +353,6 @@ export function createRoomCommands(options: RoomCommandsOptions): RoomCommands {
     approval: (approvalId) => view.commands().findLast(unresolved("approve_tool", "approval_request_id", approvalId)),
     planItem: (itemKey) => view.commands().findLast(unresolved("update_plan_item", "item_key", itemKey)),
     redaction: (seq) => view.commands().findLast(unresolved("redact_event", "seq", seq)),
-    driverRevision: () => revisionOf(view.driver()),
+    driverRevision: () => view.driver()?.driver_revision ?? null,
   };
 }

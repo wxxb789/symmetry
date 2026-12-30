@@ -35,8 +35,6 @@ type jobObjectBasicAccountingInformation struct {
 	TotalTerminatedProcesses  uint32
 }
 
-var trees sync.Map
-
 // Tree is a process created inside a retained Job Object with KILL_ON_JOB_CLOSE.
 // The job handle stays open until Stop/Close proves ActiveProcesses == 0 so concurrent
 // Wait and Stop never race on handle closure or lose the descendant proof.
@@ -226,7 +224,6 @@ func StartTree(spec Spec) (*Tree, error) {
 		close(tree.done)
 	}()
 
-	trees.Store(tree.pid, tree)
 	return tree, nil
 }
 
@@ -336,20 +333,6 @@ func (t *Tree) Stop(ctx context.Context, grace time.Duration) error {
 	t.releaseLocked()
 	t.mu.Unlock()
 	return nil
-}
-
-// Stop terminates the tree rooted at pid. A root that was not created through StartTree
-// cannot prove descendant termination, so it fails closed.
-func Stop(ctx context.Context, pid int, grace time.Duration) error {
-	if pid <= 0 {
-		return nil
-	}
-
-	value, found := trees.Load(pid)
-	if !found {
-		return fmt.Errorf("%w: pid %d", ErrUnmanagedProcess, pid)
-	}
-	return value.(*Tree).Stop(ctx, grace)
 }
 
 func queryActiveProcesses(job windows.Handle) (uint32, error) {
@@ -491,7 +474,6 @@ func (t *Tree) releaseLocked() {
 		return
 	}
 	t.closed = true
-	trees.Delete(t.pid)
 	if t.job != 0 {
 		_ = windows.CloseHandle(t.job)
 		t.job = 0

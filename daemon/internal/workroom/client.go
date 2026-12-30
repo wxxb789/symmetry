@@ -20,9 +20,6 @@ type Socket = phx.Socket
 // Dialer opens one websocket transport.
 type Dialer = phx.Dialer
 
-// AuthSubprotocol encodes a bearer token into Phoenix's auth subprotocol.
-func AuthSubprotocol(token string) string { return phx.AuthSubprotocol(token) }
-
 // Client joins one workroom topic and reconnects with the durable cursor.
 type Client struct {
 	BaseURL     string

@@ -11,6 +11,7 @@ defmodule SymmetryControl.Portal.Workspace do
   alias SymmetryControl.Clock
   alias SymmetryControl.Params
   alias SymmetryControl.Repo
+  alias SymmetryControl.Runs.Run
   alias SymmetryControl.Tasks
   alias SymmetryControl.UUID
   alias SymmetryControl.Workrooms.Command
@@ -109,7 +110,7 @@ defmodule SymmetryControl.Portal.Workspace do
       Enum.map(page_rows, fn row ->
         %{
           "id" => UUID.string(row.id),
-          "reference" => "#{String.upcase(row.project_slug || "SYM")}-#{row.number}",
+          "reference" => "#{String.upcase(row.project_slug)}-#{row.number}",
           "number" => row.number,
           "project_id" => UUID.string(row.project_id),
           "project_slug" => row.project_slug,
@@ -285,7 +286,7 @@ defmodule SymmetryControl.Portal.Workspace do
              "project_slug" => found.project_slug,
              "reference" =>
                if(found.number,
-                 do: "#{String.upcase(found.project_slug || "SYM")}-#{found.number}",
+                 do: "#{String.upcase(found.project_slug)}-#{found.number}",
                  else: String.slice(workroom_id, 0, 8)
                ),
              "title" => found.title || "Workroom",
@@ -405,7 +406,7 @@ defmodule SymmetryControl.Portal.Workspace do
         "transfer_id" => UUID.string(r.id),
         "candidate_oid" => r.candidate_oid,
         "file_manifest_sha256" => r.file_manifest_sha256,
-        "manifest" => r.manifest || %{},
+        "manifest" => r.manifest,
         "excluded_paths" => r.excluded_paths || [],
         "target_instance_id" => UUID.string(r.target_instance_id),
         "target_hostname" => r.target_hostname,
@@ -514,7 +515,7 @@ defmodule SymmetryControl.Portal.Workspace do
     from(r in "runs",
       join: e in "execution_requests",
       on: e.id == r.execution_request_id,
-      where: e.workroom_id == ^room_bin and r.state in ["claimed", "running", "stopping"],
+      where: e.workroom_id == ^room_bin and r.state in ^Run.active_states(),
       order_by: [asc: r.inserted_at],
       limit: 32,
       select: %{
@@ -694,7 +695,7 @@ defmodule SymmetryControl.Portal.Workspace do
         "task_id" => UUID.string(w.task_id),
         "reference" =>
           if(w.number,
-            do: "#{String.upcase(w.project_slug || "SYM")}-#{w.number}",
+            do: "#{String.upcase(w.project_slug)}-#{w.number}",
             else: String.slice(UUID.string(w.id) || "", 0, 8)
           ),
         "title" => w.title || "Ad-hoc workroom",

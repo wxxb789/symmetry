@@ -117,20 +117,6 @@ type ArchiveSupersedeNoteView struct {
 	LockVersion        int64  `json:"lock_version"`
 }
 
-type ArchiveTurn struct {
-	SchemaVersion  string   `json:"schema_version"`
-	TurnId         string   `json:"turn_id"`
-	SessionId      string   `json:"session_id"`
-	IncarnationSeq int64    `json:"incarnation_seq"`
-	TurnSeq        int64    `json:"turn_seq"`
-	NativeEntryId  *string  `json:"native_entry_id,omitempty"`
-	IsImportedSeed *bool    `json:"is_imported_seed,omitempty"`
-	Role           string   `json:"role"`
-	FilesTouched   []string `json:"files_touched"`
-	ContentText    string   `json:"content_text"`
-	Truncated      bool     `json:"truncated"`
-}
-
 type ArtifactPinRequest struct {
 	ArtifactKey string  `json:"artifact_key"`
 	Title       string  `json:"title"`
@@ -319,9 +305,9 @@ type GddHumanGrantView struct {
 }
 
 type GddIntentAdmit struct {
-	ClaimId       string  `json:"claim_id"`
-	SchemaVersion *string `json:"schema_version,omitempty"`
-	RunId         string  `json:"run_id"`
+	ClaimId       string `json:"claim_id"`
+	SchemaVersion string `json:"schema_version"`
+	RunId         string `json:"run_id"`
 }
 
 type GddPendingIntentsView struct {
@@ -494,24 +480,6 @@ type HarnessProposalConsent struct {
 	Consent        bool   `json:"consent"`
 	InstanceId     string `json:"instance_id"`
 	ProposalSha256 string `json:"proposal_sha256"`
-}
-
-type HarnessReport struct {
-	Kind                 string   `json:"kind"`
-	Executable           *string  `json:"executable,omitempty"`
-	Installed            bool     `json:"installed"`
-	Version              *string  `json:"version,omitempty"`
-	VersionSource        string   `json:"version_source"`
-	Capabilities         any      `json:"capabilities"`
-	DeclaredCapabilities any      `json:"declared_capabilities"`
-	Verified             any      `json:"verified"`
-	Limitations          []string `json:"limitations,omitempty"`
-	Models               []any    `json:"models"`
-	ModelSource          string   `json:"model_source"`
-	ProbeErrors          []any    `json:"probe_errors,omitempty"`
-	ProbedAt             string   `json:"probed_at"`
-	ProbeTimedOut        bool     `json:"probe_timed_out"`
-	OutputOverflow       bool     `json:"output_overflow"`
 }
 
 type HarnessTeamCredential struct {
@@ -696,7 +664,7 @@ type PortalMemoryNotesView struct {
 type PortalMemoryPinView struct {
 	NoteId         string  `json:"note_id"`
 	Pinned         bool    `json:"pinned"`
-	PinnedByUserId *string `json:"pinned_by_user_id,omitempty"`
+	PinnedByUserId *string `json:"pinned_by_user_id"`
 	LockVersion    int64   `json:"lock_version"`
 }
 
@@ -765,8 +733,8 @@ type PortalTaskView struct {
 	Reference           string               `json:"reference"`
 	Number              int64                `json:"number"`
 	ProjectId           string               `json:"project_id"`
-	ProjectSlug         *string              `json:"project_slug"`
-	ProjectName         *string              `json:"project_name"`
+	ProjectSlug         string               `json:"project_slug"`
+	ProjectName         string               `json:"project_name"`
 	Title               string               `json:"title"`
 	State               string               `json:"state"`
 	LockVersion         int64                `json:"lock_version"`
@@ -795,7 +763,7 @@ type PortalWorkroomOverviewView struct {
 	WorkroomId          string                       `json:"workroom_id"`
 	TaskId              *string                      `json:"task_id"`
 	ProjectId           string                       `json:"project_id"`
-	ProjectSlug         *string                      `json:"project_slug"`
+	ProjectSlug         string                       `json:"project_slug"`
 	Reference           string                       `json:"reference"`
 	Title               string                       `json:"title"`
 	State               string                       `json:"state"`
@@ -946,17 +914,6 @@ type RelayConsentRequest struct {
 	TargetInstanceId   string `json:"target_instance_id"`
 }
 
-type RelayEnvelope struct {
-	SchemaVersion string `json:"schema_version"`
-	RelayId       string `json:"relay_id"`
-	WorkroomId    string `json:"workroom_id"`
-	CandidateOid  string `json:"candidate_oid"`
-	Destination   string `json:"destination"`
-	FileCount     int64  `json:"file_count"`
-	ExpiresAt     string `json:"expires_at"`
-	Consent       any    `json:"consent"`
-}
-
 type RelayInviteRequest struct {
 	TargetUserId    string  `json:"target_user_id"`
 	Note            *string `json:"note,omitempty"`
@@ -975,7 +932,7 @@ type RelayStageRequest struct {
 	CandidateOid       string   `json:"candidate_oid"`
 	FileManifestSha256 string   `json:"file_manifest_sha256"`
 	TargetInstanceId   string   `json:"target_instance_id"`
-	Manifest           any      `json:"manifest,omitempty"`
+	Manifest           any      `json:"manifest"`
 	ExcludedPaths      []string `json:"excluded_paths,omitempty"`
 	TtlSeconds         *int64   `json:"ttl_seconds,omitempty"`
 }
@@ -1063,21 +1020,6 @@ type RunDriverReceipt struct {
 	AbortCommands  []any  `json:"abort_commands"`
 	EventSeq       int64  `json:"event_seq"`
 	Event          any    `json:"event"`
-}
-
-type RunFence struct {
-	RunId      string `json:"run_id"`
-	ClaimId    string `json:"claim_id"`
-	LeaseToken string `json:"lease_token"`
-	InstanceId string `json:"instance_id"`
-}
-
-type RunFenceFields struct {
-	ClaimId string `json:"claim_id"`
-}
-
-type RunFenceTuple struct {
-	Authority []any `json:"authority"`
 }
 
 type RunGddControlReceipt struct {
@@ -1294,13 +1236,10 @@ type UpdateTaskStateRequest struct {
 }
 
 type VcsCustodyAttestationRequest struct {
-	Provider                         string  `json:"provider"`
-	Principal                        string  `json:"principal"`
-	CredentialFingerprint            string  `json:"credential_fingerprint"`
-	IsolatedVcsProvider              any     `json:"isolated_vcs_provider"`
-	IsolatedVcsPrincipal             *string `json:"isolated_vcs_principal,omitempty"`
-	IsolatedVcsCredentialFingerprint *string `json:"isolated_vcs_credential_fingerprint,omitempty"`
-	IsolatedVcsCustodyVerified       *bool   `json:"isolated_vcs_custody_verified,omitempty"`
+	Provider                   string `json:"provider"`
+	Principal                  string `json:"principal"`
+	CredentialFingerprint      string `json:"credential_fingerprint"`
+	IsolatedVcsCustodyVerified *bool  `json:"isolated_vcs_custody_verified,omitempty"`
 }
 
 type WebhookAck struct {

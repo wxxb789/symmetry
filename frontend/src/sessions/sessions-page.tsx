@@ -72,6 +72,7 @@ export default function SessionsPage(): JSX.Element {
   const turnHitReads = createLatest(currentArchiveReadEpoch);
   const transcriptReads = createLatest(currentArchiveReadEpoch);
   const noteReads = createLatest(currentArchiveReadEpoch);
+  /** One slot per note whose history was opened; bounded by the notes and dropped by `cancelReads`. */
   const revisionReads = new Map<string, Latest>();
   const cancelReads = (): void => {
     for (const reads of [sessionListReads, turnHitReads, transcriptReads, noteReads, ...revisionReads.values()]) reads.cancel();
@@ -525,6 +526,7 @@ export default function SessionsPage(): JSX.Element {
   };
 
   const handleLoadRevisions = async (noteId: string, cursor?: string | null): Promise<LoadedRevisionsPage | null> => {
+    // One slot per note whose history was opened; bounded by the notes and cleared by cancelReads().
     const reads = revisionReads.get(noteId) ?? createLatest(currentArchiveReadEpoch);
     revisionReads.set(noteId, reads);
     let page: LoadedRevisionsPage | null = null;

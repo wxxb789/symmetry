@@ -10,10 +10,6 @@ import (
 	"time"
 )
 
-// ErrUnmanagedProcess reports a root that was not started through StartTree, so its
-// descendants cannot be proven terminated. The caller must keep the physical writer fenced.
-var ErrUnmanagedProcess = errors.New("process was not started with StartTree; descendants cannot be proven stopped")
-
 // ErrTreeStillRunning reports that the whole tree did not disappear within the grace period.
 var ErrTreeStillRunning = errors.New("process tree is still running")
 

@@ -340,22 +340,14 @@ func (c *Checkout) ReviewEnv() []string {
 	return env
 }
 
-// RunReadOnly executes one review/gate command inside the self-contained snapshot
-// with isolated read-only Git/env boundaries and re-verifies snapshot integrity afterward (P1-03).
-func (c *Checkout) RunReadOnly(ctx context.Context, subjectOID, name string, args ...string) ([]byte, error) {
-	return c.RunReadOnlyWithEnv(ctx, subjectOID, nil, name, args...)
-}
-
-// RunReadOnlyWithEnv runs a review/gate command inside the self-contained snapshot with
-// optional extra frozen-binding env vars (e.g. SYMMETRY_FROZEN_CHECK_POLICY_PATH) merged
-// cleanly without allowing Git override injection (P1-01, P1-03).
-func (c *Checkout) RunReadOnlyWithEnv(ctx context.Context, subjectOID string, extraEnv []string, name string, args ...string) ([]byte, error) {
-	if c == nil || c.runner == nil {
-		return nil, errors.New("gdd: checkout runner is not configured")
-	}
-	envRunner, ok := c.runner.(EnvRunner)
-	if !ok {
-		return nil, errors.New("gdd: read-only review execution requires an EnvRunner")
+// RunReadOnlyWithEnv runs one review/gate command through runner inside the
+// self-contained snapshot with isolated read-only Git/env boundaries, merging
+// extra frozen-binding env vars (e.g. SYMMETRY_FROZEN_CHECK_POLICY_PATH) without
+// allowing Git override injection, and re-verifies snapshot integrity afterward
+// (P1-01, P1-03).
+func (c *Checkout) RunReadOnlyWithEnv(ctx context.Context, subjectOID string, runner EnvRunner, extraEnv []string, name string, args ...string) ([]byte, error) {
+	if c == nil || runner == nil {
+		return nil, errors.New("gdd: read-only execution requires a checkout and a runner")
 	}
 	env := c.ReviewEnv()
 	for _, kv := range extraEnv {
@@ -365,7 +357,7 @@ func (c *Checkout) RunReadOnlyWithEnv(ctx context.Context, subjectOID string, ex
 		}
 		env = append(env, kv)
 	}
-	out, err := envRunner.RunWithEnv(ctx, c.Path, env, nil, name, args...)
+	out, err := runner.RunWithEnv(ctx, c.Path, env, nil, name, args...)
 	if verifyErr := c.Verify(ctx, subjectOID); verifyErr != nil {
 		return out, errors.Join(err, verifyErr)
 	}

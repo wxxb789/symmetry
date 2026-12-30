@@ -737,19 +737,3 @@ func synthesizeRowJSON(
 	}
 	return line, true
 }
-
-// hookedSource injects a test hook between the pinned session check and the row
-// read without weakening the production transaction boundary.
-type hookedSource struct {
-	hook func(ctx context.Context) error
-}
-
-func (s hookedSource) OpenGeneration(ctx context.Context, ref collector.SourceRef, cursor collector.SourceCursor) (collector.SnapshotGeneration, error) {
-	return openSQLiteGeneration(ctx, ref, cursor, s.hook)
-}
-
-// parseSQLiteWithHook runs the engine-owned snapshot poll with an optional
-// post-session-check hook.
-func parseSQLiteWithHook(ctx context.Context, ref collector.SourceRef, cursor collector.SourceCursor, hook func(ctx context.Context) error) (collector.ParseDelta, error) {
-	return collector.DecodeSnapshotSource(ctx, ref, cursor, hookedSource{hook: hook}, decoder{})
-}

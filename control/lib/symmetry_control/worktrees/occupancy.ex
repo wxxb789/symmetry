@@ -26,7 +26,7 @@ defmodule SymmetryControl.Worktrees.Occupancy do
   Every claim update is a compare-and-swap on `lock_version` under the caller's row lock;
   a lost swap rolls back with `ownership_lost`.
 
-  `release/1` and the reads (`owner/2`, `stop_facts/1`, `claim_intact?/1`, `held_claims/1`,
+  `release/1`, the `holds?/3` predicate and the reads (`owner/2`, `stop_facts/1`, `claim_intact?/1`, `held_claims/1`,
   `admin_stops/1`, `reserved?/3`, `switch_fenced?/2`) stand alone. Every other function
   runs inside the caller's transaction. Derived occupancy reads over the SQL views live in
   `SymmetryControl.Predicates`.
@@ -113,6 +113,10 @@ defmodule SymmetryControl.Worktrees.Occupancy do
       no_launch: StopFacts.no_launch(run_id)
     }
   end
+
+  @doc "True when a claim view names the Run, as owner or stop fence, under its `claim_id`."
+  @spec holds?(claim_view(), String.t(), String.t()) :: boolean()
+  def holds?(claim, run_id, claim_id), do: held_or_fenced_by?(claim, run_id) and bound_fence?(claim, claim_id)
 
   @doc """
   False when an admitted Run lost the claim it was bound to or a switch fences it. A Run
@@ -666,8 +670,7 @@ defmodule SymmetryControl.Worktrees.Occupancy do
         worktree_id: UUID.string(claim.worktree_id),
         owner_run_id: UUID.string(claim.owner_run_id),
         active_switch_id: UUID.string(claim.active_switch_id),
-        fenced_until_stop_of_run_id: UUID.string(claim.fenced_until_stop_of_run_id),
-        lock_version: claim.lock_version || 1
+        fenced_until_stop_of_run_id: UUID.string(claim.fenced_until_stop_of_run_id)
     }
   end
 

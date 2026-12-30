@@ -5,12 +5,10 @@ import { createInterface } from "node:readline";
 import { commandCheck } from "../lib/command-check.ts";
 import { assertOk, ProcessFailure, TimeoutError } from "../lib/process.ts";
 import type { Check, HarnessContext } from "../lib/types.ts";
+import { GO_ENV } from "./shared.ts";
 
 const daemonRoot = (context: HarnessContext): string => path.join(context.root, "daemon");
 
-// A mise-managed toolchain exports GOROOT for its own Go install while `go` resolves from PATH;
-// an empty GOROOT makes the compiler use the resolved binary's stdlib instead of that stale tree.
-export const GO_ENV: NodeJS.ProcessEnv = { GOROOT: "" };
 const maxFailureLines = 20;
 
 async function runGoTests(context: HarnessContext, target: string, timeoutMs: number): Promise<void> {

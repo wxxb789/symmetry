@@ -10,12 +10,11 @@
 // `pnpm --filter @symmetry/frontend exec playwright install chromium`), the root
 // node_modules, or the pnpm global root, in that order. The downscale step needs
 // Python 3 with Pillow.
-import { execFileSync, spawnSync } from "node:child_process";
 import { mkdir, rm } from "node:fs/promises";
 import { createRequire } from "node:module";
 import path from "node:path";
-import process from "node:process";
 import { fileURLToPath } from "node:url";
+import { assertOk, MissingToolError, runProcess } from "../.harness/lib/process.ts";
 
 interface SeoPage {
   goto(url: string, options: { waitUntil: "load" }): Promise<unknown>;
@@ -38,11 +37,21 @@ const seoDir = path.join(repoRoot, "docs", "assets", "seo");
 const outDir = path.join(repoRoot, "docs", "assets");
 const tmpDir = path.join(seoDir, ".tmp");
 
-const resolvePlaywright = (): { chromium: SeoChromium } => {
+const pnpmGlobalRoot = async (): Promise<string> => {
+  try {
+    const result = await runProcess("pnpm", ["root", "-g"], { timeoutMs: 60_000 });
+    return result.code === 0 ? result.stdout.trim() : "";
+  } catch (error) {
+    if (error instanceof MissingToolError) return "";
+    throw error;
+  }
+};
+
+const resolvePlaywright = async (): Promise<{ chromium: SeoChromium }> => {
   const require = createRequire(import.meta.url);
   const candidates = [path.join(repoRoot, "frontend", "node_modules"), path.join(repoRoot, "node_modules")];
-  const globalRoot = spawnSync("pnpm", ["root", "-g"], { encoding: "utf8", shell: process.platform === "win32" });
-  if (globalRoot.status === 0 && globalRoot.stdout.trim().length > 0) candidates.push(globalRoot.stdout.trim());
+  const globalRoot = await pnpmGlobalRoot();
+  if (globalRoot.length > 0) candidates.push(globalRoot);
   for (const base of candidates) {
     for (const name of ["@playwright/test", "playwright"]) {
       try {
@@ -55,7 +64,7 @@ const resolvePlaywright = (): { chromium: SeoChromium } => {
   throw new Error("Playwright not found. Run `pnpm install --frozen-lockfile` from the repository root (and `pnpm --filter @symmetry/frontend exec playwright install chromium` for the browser build), or install the playwright package.");
 };
 
-const { chromium } = resolvePlaywright();
+const { chromium } = await resolvePlaywright();
 
 const targets = [
   { html: "banner.html", out: "symmetry-banner.png", width: 1600, height: 400 },
@@ -94,7 +103,7 @@ for (const target of targets) {
 
   // Supersampled downscale to the exact 1x target size.
   const out = path.join(outDir, target.out);
-  execFileSync("python3", [
+  assertOk(await runProcess("python3", [
     "-c",
     [
       "import sys",
@@ -108,7 +117,7 @@ for (const target of targets) {
     out,
     String(target.width),
     String(target.height),
-  ]);
+  ], { timeoutMs: 120_000 }));
   console.log(`wrote ${path.relative(repoRoot, out)} (${String(target.width)}x${String(target.height)})`);
 }
 

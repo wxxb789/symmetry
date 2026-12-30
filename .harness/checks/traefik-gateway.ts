@@ -457,9 +457,9 @@ async function renderEdgeConfigs(
 
 export async function runTlsModeLoad(context: HarnessContext): Promise<string> {
   const directory = mkdtempSync(path.join(tmpdir(), "symmetry-traefik-modes-"));
-  const certificates = await mintSmokeCertificates(path.join(directory, "tls"), SMOKE_HOST);
   const loaded: string[] = [];
   try {
+    const certificates = await mintSmokeCertificates(path.join(directory, "tls"), SMOKE_HOST);
     for (const mode of TLS_MODES) {
       const host = mode === "tailscale" ? TAILSCALE_HOST : SMOKE_HOST;
       const rendered = await renderEdgeConfigs(context, mode, {

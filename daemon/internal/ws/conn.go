@@ -217,14 +217,6 @@ func (c *Conn) SetReadDeadline(deadline time.Time) error {
 	return c.conn.SetReadDeadline(deadline)
 }
 
-// SetWriteTimeout bounds every subsequent frame write; a stalled peer can never
-// hold the connection open past this deadline.
-func (c *Conn) SetWriteTimeout(timeout time.Duration) {
-	c.writeMu.Lock()
-	c.writeTimeout = timeout
-	c.writeMu.Unlock()
-}
-
 func (c *Conn) writeFrame(opcode byte, payload []byte) error {
 	return c.writeFrameWithin(opcode, payload, c.writeTimeout)
 }

@@ -48,18 +48,6 @@ type SyncPlan struct {
 	Actions        []PlanAction
 }
 
-// Blocked reports whether any action needs approval, a merge, or conflict
-// resolution before projection is complete.
-func (plan SyncPlan) Blocked() bool {
-	for _, action := range plan.Actions {
-		switch action.Action {
-		case ActionPendingApproval, ActionMergeRequired, ActionConflict:
-			return true
-		}
-	}
-	return false
-}
-
 // AppliedAction records one applied or explicitly skipped decision.
 type AppliedAction struct {
 	ArtifactID    string

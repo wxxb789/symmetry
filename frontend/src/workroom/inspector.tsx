@@ -145,20 +145,12 @@ function DiffCard(props: {
   );
 }
 
-const TAKEOVER_LABEL: Record<string, string> = {
-  superseded: "Takeover applied · the queued automation step was superseded before dispatch.",
-  potentially_issued: "Takeover applied · the automation step may already have been sent; awaiting provider readback.",
-  unknown_needs_readback: "Takeover applied · whether the automation step was sent is unknown until readback.",
-  already_issued: "Takeover applied · the automation step had already been sent.",
-  aborted_before_send: "Takeover applied · the automation step was aborted before sending.",
-};
-
 export function commandNotice(command: CommandEntry | undefined): string | null {
   if (command === undefined) return null;
   if (command.status === "pending") return "Requesting takeover…";
   if (command.status === "unknown") return "No reply from Control · the takeover may or may not have applied. Retry checks it with the same request.";
   if (command.status === "rejected") return command.reason === "driver_revision_mismatch" ? "Not applied · someone else changed the driver first." : `Not applied · ${command.reason ?? "rejected"}.`;
-  return command.outcome === null ? "Driver changed." : (TAKEOVER_LABEL[command.outcome] ?? null);
+  return "Driver changed.";
 }
 
 /** Button text for a takeover control: pending disables it, an unknown outcome offers a same-id retry. */

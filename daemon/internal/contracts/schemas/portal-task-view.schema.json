@@ -20,25 +20,11 @@
       "$ref": "uuid.schema.json"
     },
     "project_slug": {
-      "anyOf": [
-        {
-          "type": "string"
-        },
-        {
-          "type": "null"
-        }
-      ],
+      "type": "string",
       "maxLength": 255
     },
     "project_name": {
-      "anyOf": [
-        {
-          "type": "string"
-        },
-        {
-          "type": "null"
-        }
-      ],
+      "type": "string",
       "maxLength": 255
     },
     "title": {

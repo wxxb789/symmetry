@@ -23,7 +23,7 @@ Symmetry 是一个**团队原生的工程控制平面与协作工作区**，面�
 
 它不是又一个聊天外壳。Symmetry 将**编排策略**与**机器本地执行**分离：控制平面掌握认证、授权、Workroom、运行栅栏与 PostgreSQL 状态，守护进程则通过原生协议监督已安装的编码智能体 CLI——**Codex**、**Claude Code**、**GitHub Copilot CLI**、**OMP**、**Pi**、**OmO**、**OpenCode**、**DSH** 与 **Antigravity**——而不是把它们塞进最低公分母式的方言。
 
-> **项目状态：** Symmetry v2（`0011`–`0031`）已合并并验证。当前版本为 **`0.3.0`**（标签 `v0.3.0`），新增 TypeSpec / OpenAPI 3.1 / JSON Schema Draft 2020-12 协议层、控制平面与守护进程深度重构（`Execution.Fence`、`Worktrees.WriterLock`、`internal/harness`、`internal/supervise`、`RecordDecoder`、基于仅限属主本地 IPC 的常驻 `symmetryd serve`）以及一等 GitHub Copilot CLI 支持，按零人工自动化验证政策验收；真实 Microsoft Entra 租户点击验证仍未执行，作为已披露的外部环境缺口保留。
+> **项目状态：** Symmetry v2（`0011`–`0031`）已合并并验证。当前版本为 **`0.3.0`**（标签 `v0.3.0`），新增 TypeSpec / OpenAPI 3.1 / JSON Schema Draft 2020-12 协议层、控制平面与守护进程深度重构（`Execution.Fence`、`Worktrees.Occupancy`、`internal/harness`、`internal/supervise`、`RecordDecoder`、基于仅限属主本地 IPC 的常驻 `symmetryd serve`）以及一等 GitHub Copilot CLI 支持，按零人工自动化验证政策验收；真实 Microsoft Entra 租户点击验证仍未执行，作为已披露的外部环境缺口保留。
 
 ## 目录
 
@@ -177,7 +177,7 @@ mix ecto.setup
 mix phx.server
 ```
 
-控制平面监听 `http://localhost:4000`；`/portal` 提供已构建的 Solid shell（先运行 `pnpm --filter @symmetry/frontend build`），`/api/v2/*` 暴露 v2 API。`/api/v1/*` 已退役并返回 `410 protocol_retired`。
+控制平面监听 `http://localhost:4000`；`/portal` 提供已构建的 Solid shell（先运行 `pnpm --filter @symmetry/frontend build`），`/api/v2/*` 暴露 v2 API。
 
 守护进程注册是交互式的：
 
@@ -249,7 +249,7 @@ Chart 随仓库发布；[Kubernetes（Helm）](docs/runbooks/kubernetes.md) 说�
 - **线上契约** —— `contracts/spec/*.tsp` 中的规范 TypeSpec 定义，编译为 OpenAPI 3.1 与 JSON Schema Draft 2020-12，在 Elixir（`jsv`）、Go（`santhosh-tekuri/jsonschema/v6`）与 TypeScript（浏览器 SPA 使用零 `eval` 编译期 `valibot` 校验器，配合共享语料库）中一致校验；校验前由严格 raw-JSON 扫描器拒绝重复成员、非法 UTF-8 与超出 IEEE-754 安全范围的整数。使用 `pnpm contracts:check` 验证。
 - **认证** —— 参见[认证](#认证)。
 - **运行** —— PostgreSQL 拥有 `execution_requests`、`runs` 与 `leases` 栅栏。终止结算接受 `lease_expires_at + 8 分钟` 内新的、未被取代的转换，对精确 `(run_id, transition_id)` 与规范 body 重放保持幂等，并在重启后借助持久 `instance_token` 恢复。
-- **生产防护** —— `/api/v1/*` 在解析 body 之前返回 `410 protocol_retired`；dev/test 认证绕过模块与路由不存在于 `MIX_ENV=prod` 构建中。
+- **生产防护** —— dev/test 认证绕过模块与路由不存在于 `MIX_ENV=prod` 构建中。
 
 参见[设计决策](docs/design/README.md)、[架构与认证](docs/design/architecture-and-auth.md)与[质量门](docs/design/quality.md)。
 
@@ -260,7 +260,7 @@ Chart 随仓库发布；[Kubernetes（Helm）](docs/runbooks/kubernetes.md) 说�
 - **要求** —— Linux 执行需要 `PIDFD_SIGNAL_PROCESS_GROUP`（Linux 6.9 或更高版本，且主机安全策略允许）。守护进程在启动前检查该能力，并在缺少时以失败关闭，且不回退到数字 PID。
 - **时间** —— 执行机器必须与 NTP 同步。超出租约安全边距的时钟偏差会作为诊断警告报告。
 
-参见[守护进程、Harness 与自动化](docs/design/daemon-harness-and-automation.md)了解自有的进程组/Windows Job 边界。v1 的停止流程作为历史证据保留在 [`docs/v1-runbooks/`](docs/v1-runbooks/README.md)。
+参见[守护进程、Harness 与自动化](docs/design/daemon-harness-and-automation.md)了解自有的进程组/Windows Job 边界。
 
 ## 项目状态
 
@@ -302,7 +302,7 @@ symmetry/
 
 ## 文档
 
-`docs/runbooks/` 是当前运维文档，`docs/design/` 是规范设计，`docs/goals/archive/` 保存已归档契约。`docs/protocol-v1.md` 是已退役 v1 协议的历史证据。`docs/evidence/` 仅对其自身日期、Subject 与证明范围有效；`docs/TODO.md` 只保存未完成或进行中的工作，已完成条目移入 `docs/archive/CLOSED-TODO.md`。
+`docs/runbooks/` 是当前运维文档，`docs/design/` 是规范设计，`docs/goals/archive/` 保存已归档契约。`docs/protocol-v1.md` 是已退役 v1 协议的历史证据。1.0 之前不提供任何兼容或数据迁移路径（[ADR-0006](docs/adr/0006-pre-1-0-no-compatibility.md)）。`docs/evidence/` 仅对其自身日期、Subject 与证明范围有效；`docs/TODO.md` 只保存未完成或进行中的工作，已完成条目移入 `docs/archive/CLOSED-TODO.md`。
 
 | 文档 | 内容 |
 | --- | --- |
@@ -311,7 +311,7 @@ symmetry/
 | [会话、记忆与 Dreaming](docs/design/sessions-memory-dreaming.md) | 归档 FTS、隔离、recall MCP 与 Dreaming 声明 |
 | [守护进程、Harness 与自动化](docs/design/daemon-harness-and-automation.md) | 探测、Harness 同步、GDD subject 绑定与 PR review 隔离 |
 | [质量门](docs/design/quality.md) | 必需检查、不变量与证据规则 |
-| [部署](docs/runbooks/deployment.md) | Entra 应用注册、生产 Compose、TLS 与升级 |
+| [部署](docs/runbooks/deployment.md) | Entra 应用注册、生产 Compose、TLS 与重新部署 |
 | [Kubernetes（Helm）](docs/runbooks/kubernetes.md) | AKS、EKS、GKE、ACK 安装、外部 Secret、迁移 Job、探针、多副本与 Traefik/自带 Ingress |
 | [symmetryd 接入](docs/runbooks/symmetryd-onboarding.md) | 安装、校验、注册、serve 与恢复 |
 | [Runbook 索引](docs/runbooks/README.md) | 全部运维流程与可选验证方法 |

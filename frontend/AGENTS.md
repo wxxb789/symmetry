@@ -47,8 +47,8 @@ untrusted-content boundary, HCI contract, reducer bounds, the six gates) and
   only for copy/export strings.
 - `src/lib/room-commands.ts` is the only place room commands are built, fenced,
   routed (HTTP or channel) and retried; components call `room.commands` intents and render
-  command state. Optimistic fences come from the current projection, and a
-  missing driver projects the initial revision/generation `1`.
+  command state. Optimistic fences come from the current projection; an intent
+  that needs the driver fence does nothing until the room has projected it.
 - Commands stay pending until an authoritative receipt; a pending or rejected
   takeover never grants authority in the UI. A push timeout makes the outcome
   `unknown`; a retry resends the original payload under the same

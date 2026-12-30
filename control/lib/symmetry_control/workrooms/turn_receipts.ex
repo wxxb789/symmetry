@@ -64,57 +64,38 @@ defmodule SymmetryControl.Workrooms.TurnReceipts do
     :ok
   end
 
-  @spec close_published!(map() | nil, String.t(), String.t(), binary(), map()) :: :ok
-  def close_published!(row, run_id, turn_id, request_digest, response) do
+  @spec close_published!(String.t(), String.t(), binary(), map()) :: :ok
+  def close_published!(run_id, turn_id, request_digest, response) do
     stored = serialize(response, @publish_fields)
-    close_with_result!(row, run_id, turn_id, "published", :publish, request_digest, stored)
+    close_with_result!(run_id, turn_id, "published", :publish, request_digest, stored)
   end
 
-  @spec close_held!(map() | nil, String.t(), String.t(), binary(), map()) :: :ok
-  def close_held!(row, run_id, turn_id, request_digest, response) do
+  @spec close_held!(String.t(), String.t(), binary(), map()) :: :ok
+  def close_held!(run_id, turn_id, request_digest, response) do
     stored = serialize(response, @hold_fields)
-    close_with_result!(row, run_id, turn_id, "held", :hold, request_digest, stored)
+    close_with_result!(run_id, turn_id, "held", :hold, request_digest, stored)
   end
 
-  defp close_with_result!(row, run_id, turn_id, reason, kind, digest, stored) do
-    now = Clock.now()
+  # The turn is active, so its row exists and is open.
+  defp close_with_result!(run_id, turn_id, reason, kind, digest, stored) do
     result_col = if kind == :publish, do: :publish_receipt, else: :hold_receipt
     digest_col = if kind == :publish, do: :publish_request_sha256, else: :hold_request_sha256
 
-    if row do
-      {1, _rows} =
-        Repo.update_all(
-          from(t in "turn_receipts",
-            where:
-              t.run_id == type(^UUID.cast!(run_id), :binary_id) and t.turn_id == ^turn_id and
-                t.status == "open"
-          ),
-          set: [
-            {:status, "closed"},
-            {:closed_reason, reason},
-            {digest_col, digest},
-            {result_col, stored},
-            {:updated_at, now}
-          ]
-        )
+    {1, _rows} =
+      Repo.update_all(
+        from(t in "turn_receipts",
+          where: t.run_id == type(^UUID.cast!(run_id), :binary_id) and t.turn_id == ^turn_id and t.status == "open"
+        ),
+        set: [
+          {:status, "closed"},
+          {:closed_reason, reason},
+          {digest_col, digest},
+          {result_col, stored},
+          {:updated_at, Clock.now()}
+        ]
+      )
 
-      :ok
-    else
-      Repo.insert_all("turn_receipts", [
-        %{
-          digest_col => digest,
-          result_col => stored,
-          run_id: Ecto.UUID.dump!(run_id),
-          turn_id: turn_id,
-          status: "closed",
-          closed_reason: reason,
-          inserted_at: now,
-          updated_at: now
-        }
-      ])
-
-      :ok
-    end
+    :ok
   end
 
   @spec close_open_for_run!(String.t(), String.t()) :: :ok

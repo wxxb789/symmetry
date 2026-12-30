@@ -45,19 +45,6 @@ func NewFleetClient(baseURL, token, teamID string, dial Dialer) *FleetClient {
 	}
 }
 
-// WaitInitialJoin blocks until the initial `fleet:<team_id>` join succeeds or ctx expires.
-func (f *FleetClient) WaitInitialJoin(ctx context.Context) error {
-	if f.joinReadyCh == nil {
-		return nil
-	}
-	select {
-	case <-f.joinReadyCh:
-		return nil
-	case <-ctx.Done():
-		return ctx.Err()
-	}
-}
-
 func (f *FleetClient) markJoined() {
 	if f.joinReadyCh == nil {
 		return

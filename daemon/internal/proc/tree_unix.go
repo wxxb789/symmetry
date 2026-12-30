@@ -7,12 +7,9 @@ import (
 	"errors"
 	"fmt"
 	"os/exec"
-	"sync"
 	"syscall"
 	"time"
 )
-
-var trees sync.Map
 
 // Tree is a root process started in its own process group.
 // A single background goroutine reaps the direct child once so Stop never blocks on an
@@ -58,7 +55,6 @@ func StartTree(spec Spec) (*Tree, error) {
 		cmd:  command,
 		done: make(chan struct{}),
 	}
-	trees.Store(tree.pid, tree)
 
 	go func() {
 		tree.waitErr = command.Wait()
@@ -93,7 +89,6 @@ func (t *Tree) Wait() error {
 // Stop signals the whole group, escalates to SIGKILL, and polls until the group is gone.
 // Even if the root already exited, Stop still terminates and verifies the entire process group.
 func (t *Tree) Stop(ctx context.Context, grace time.Duration) error {
-	defer trees.Delete(t.pid)
 	if err := stopGroup(ctx, t.pid, grace); err != nil {
 		return err
 	}
@@ -110,17 +105,6 @@ func (t *Tree) Stop(ctx context.Context, grace time.Duration) error {
 // callers MUST NOT schedule a background Stop retry that could signal a
 // recycled PGID.
 func (t *Tree) HasRetainedHandle() bool { return false }
-
-// Stop terminates the process group led by pid and proves every member disappeared.
-func Stop(ctx context.Context, pid int, grace time.Duration) error {
-	if pid <= 0 {
-		return nil
-	}
-	if value, ok := trees.Load(pid); ok {
-		return value.(*Tree).Stop(ctx, grace)
-	}
-	return stopGroup(ctx, pid, grace)
-}
 
 func stopGroup(ctx context.Context, pgid int, grace time.Duration) error {
 	if err := syscall.Kill(-pgid, syscall.SIGTERM); err != nil && !errors.Is(err, syscall.ESRCH) {

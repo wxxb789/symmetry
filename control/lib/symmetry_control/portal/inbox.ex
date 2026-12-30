@@ -13,6 +13,7 @@ defmodule SymmetryControl.Portal.Inbox do
   alias SymmetryControl.Archive.Scope
   alias SymmetryControl.Params
   alias SymmetryControl.Repo
+  alias SymmetryControl.Runs.Run
   alias SymmetryControl.UUID
   alias SymmetryControl.Workrooms.Threads
 
@@ -150,7 +151,7 @@ defmodule SymmetryControl.Portal.Inbox do
         left_join: t in "tasks",
         on: t.id == w.task_id,
         left_join: r in "runs",
-        on: r.execution_request_id == e.id and r.state in ["claimed", "running", "stopping"],
+        on: r.execution_request_id == e.id and r.state in ^Run.active_states(),
         where:
           p.team_id == ^team_bin and e.state == "pending" and e.disposition in ["wake", "stage"] and
             is_nil(r.id) and (is_nil(t.id) or t.execution_mode == "interactive"),

@@ -4,8 +4,8 @@ using TypeSpec.JsonSchema;
 
 namespace Symmetry.Protocol;
 
-// Closed response bodies for every HTTP operation whose payload is not already modelled by a
-// legacy DTO. Each model mirrors exactly what the Elixir control plane writes onto the wire, so
+// Closed response bodies for every HTTP operation whose payload is not modelled by a
+// domain model. Each model mirrors exactly what the Elixir control plane writes onto the wire, so
 // `SymmetryControlWeb.Protocol.json/3` can assert every `:test` response against its operation.
 
 // ---------------------------------------------------------------- health

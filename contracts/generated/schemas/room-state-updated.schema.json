@@ -125,7 +125,16 @@
       "type": "object",
       "properties": {
         "user_id": {
-          "$ref": "uuid.schema.json"
+          "anyOf": [
+            {
+              "$ref": "uuid.schema.json"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Null when the Task has no driver; the revision and mode fences still apply.",
+          "unevaluatedProperties": false
         },
         "revision": {
           "type": "integer",

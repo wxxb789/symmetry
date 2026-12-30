@@ -1,10 +1,8 @@
 package outbox
 
 import (
-	"bytes"
 	"context"
 	"errors"
-	"fmt"
 	"strings"
 
 	"github.com/wxxb789/symmetry/daemon/internal/contracts/gen"
@@ -102,13 +100,6 @@ func parseRow(id, kind string, payload []byte) (row, kindRule, bool) {
 func keep(error) verdict { return unresolved }
 
 func sendTerminal(ctx context.Context, o *Outbox, token string, r row) (Delivery, error) {
-	stored, err := o.Store.RecoveryReceipt(ctx, r.subject, r.sub)
-	if err != nil {
-		return Delivery{}, fmt.Errorf("read recovery receipt: %w", err)
-	}
-	if stored != nil && !bytes.Equal(stored, r.payload) {
-		return Delivery{}, errors.New("persisted outbox payload and recovery receipt disagree")
-	}
 	receipt, err := o.Client.SubmitTerminal(ctx, token, r.subject, r.sub, r.payload)
 	if err != nil {
 		return Delivery{}, err

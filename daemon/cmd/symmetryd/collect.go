@@ -106,7 +106,6 @@ func runCollectLoop(ctx context.Context, runtime *daemonRuntime, opts collectorO
 		if hints != nil {
 			_ = hints.Close()
 		}
-		_ = store.Close()
 	}()
 
 	interval := opts.RescanInterval
@@ -261,7 +260,6 @@ func buildCollector(ctx context.Context, runtime *daemonRuntime, opts collectorO
 		InstanceToken: runtime.token,
 	})
 	if err != nil {
-		_ = store.Close()
 		return nil, nil, nil, err
 	}
 
@@ -298,7 +296,6 @@ func buildCollector(ctx context.Context, runtime *daemonRuntime, opts collectorO
 		if hints != nil {
 			_ = hints.Close()
 		}
-		_ = store.Close()
 		return nil, nil, nil, err
 	}
 	if hints != nil {
@@ -607,7 +604,6 @@ func recoverCollectorOutbox(ctx context.Context, statePath string, cfg collector
 	if hints != nil {
 		_ = hints.Close()
 	}
-	defer store.Close()
 
 	flushErr := engine.Flush(ctx)
 	remaining, listErr := store.ListOutbox(ctx)

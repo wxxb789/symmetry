@@ -239,10 +239,12 @@ prints `daemon is not enrolled`, so §5.2 must repeat its `XDG_STATE_HOME` here.
 collector is configured (`--config`/`--roots`/`--repo`, or `SYMMETRY_COLLECT_CONFIG`/
 `SYMMETRY_COLLECT_ROOTS`), `recover` also replays the collector outbox from the unified state database; no separate collector database exists.
 
-## 7. Upgrade and troubleshoot
+## 7. Replace the binary and troubleshoot
 
-- Stop `serve`, back up the state database, replace the binary, then run `status` before
-  restarting `serve`.
+- Stop `serve`, replace the binary, then run `status` before restarting `serve`. Until 1.0 a
+  new release may not recognize the existing state database; the daemon then fails closed.
+  Delete the state directory and enroll again
+  ([ADR-0006](../adr/0006-pre-1-0-no-compatibility.md)).
 - `symmetryd status` prints `not enrolled` and still exits `0`; read its output, not its
   exit code, when checking enrollment.
 - `daemon is not enrolled` from `serve` or `recover` means the command resolved a
@@ -259,7 +261,7 @@ collector is configured (`--config`/`--roots`/`--repo`, or `SYMMETRY_COLLECT_CON
   for the `resident:` line and compare `--state`/environment with §3.
 - `symmetryd serve is already running for state database …` means a second owner was
   refused by the resident lock; stop the first unit instead of starting another.
-- `symmetryd version` mismatch after an upgrade means the service is still running the
+- `symmetryd version` mismatch after replacing the binary means the service is still running the
   old binary; restart the unit.
 - Enrollment fails on a non-loopback HTTP control URL: use HTTPS.
 - Linux launch fails closed without `PIDFD_SIGNAL_PROCESS_GROUP` (Linux 6.9+ and a host

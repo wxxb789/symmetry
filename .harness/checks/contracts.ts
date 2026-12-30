@@ -5,8 +5,7 @@ import process from "node:process";
 import { commandCheck, type CommandStep } from "../lib/command-check.ts";
 import { assertOk } from "../lib/process.ts";
 import type { Check, HarnessContext } from "../lib/types.ts";
-import { MIX_DEPS } from "./control.ts";
-import { GO_ENV } from "./daemon.ts";
+import { GO_ENV, MIX_DEPS } from "./shared.ts";
 
 // Bun executes every contract script; fall back to the running runtime when bun is not on PATH.
 const bun = Bun.which("bun") ?? process.execPath;
@@ -14,10 +13,13 @@ const bun = Bun.which("bun") ?? process.execPath;
 const contract = (id: string, title: string, step: CommandStep): Check =>
   commandCheck({ id, title, group: "contracts", steps: [step] });
 
-type ParityRuntime = Omit<CommandStep, "label"> & { runtime: string };
-
 /** The runtime writes its corpus verdicts to `SYMMETRY_CORPUS_VERDICTS`; they must equal Bun's. */
-const parity = (id: string, title: string, plan: (context: HarnessContext) => ParityRuntime): Check => ({
+const parity = (
+  id: string,
+  title: string,
+  runtime: "go" | "elixir",
+  plan: (context: HarnessContext) => Omit<CommandStep, "label">,
+): Check => ({
   id,
   title,
   group: "contracts",
@@ -25,7 +27,7 @@ const parity = (id: string, title: string, plan: (context: HarnessContext) => Pa
     // Loaded on demand: Ajv is installed only in jobs that ran `pnpm install`.
     const { bunVerdicts, compareVerdicts } = await import("../../contracts/scripts/lib/parity.ts");
     const expected = bunVerdicts();
-    const { runtime, command, args, cwd = ".", env, ...options } = plan(context);
+    const { command, args, cwd = ".", env, ...options } = plan(context);
     const scratch = mkdtempSync(path.join(tmpdir(), "symmetry-parity-"));
     try {
       const verdicts = path.join(scratch, `${runtime}.json`);
@@ -62,16 +64,14 @@ const checks: Check[] = [
   contract("contracts.conformance", "router and Phoenix Channel 1:1 protocol conformance", {
     label: "protocol conformance", command: bun, args: ["run", "./contracts/scripts/conformance.ts"], timeoutMs: 300000,
   }),
-  parity("contracts.parity-go", "Draft 2020-12 and raw scan parity in Go", (context) => ({
-    runtime: "go",
+  parity("contracts.parity-go", "Draft 2020-12 and raw scan parity in Go", "go", (context) => ({
     command: context.env.SYMMETRY_GO ?? "go",
     args: ["test", "./internal/contracts", "-count=1"],
     cwd: "daemon",
     env: GO_ENV,
     timeoutMs: 600000,
   })),
-  parity("contracts.parity-elixir", "raw scan and corpus parity in Elixir", (context) => ({
-    runtime: "elixir",
+  parity("contracts.parity-elixir", "raw scan and corpus parity in Elixir", "elixir", (context) => ({
     command: context.env.SYMMETRY_MIX ?? "mix",
     args: ["run", "--no-start", "../contracts/scripts/elixir_check.exs"],
     cwd: "control",

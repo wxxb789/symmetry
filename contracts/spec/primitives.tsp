@@ -56,23 +56,8 @@ enum RetryDisposition {
 }
 
 @jsonSchema
-model RunFenceTuple {
-  authority: [Uuid, Uuid, string, Uuid];
-}
-
-@jsonSchema
 model PhoenixFrameTuple {
   frame: [string | null, string | null, string, string, unknown];
-}
-
-@jsonSchema
-model RunFence {
-  run_id: Uuid;
-  claim_id: Uuid;
-  @minLength(1)
-  @maxLength(256)
-  lease_token: string;
-  instance_id: Uuid;
 }
 
 @jsonSchema
@@ -90,7 +75,6 @@ enum SteerOutcome {
   unknown_outcome: "unknown",
 }
 
-@jsonSchema
 model RunFenceFields {
   claim_id: Uuid;
 }

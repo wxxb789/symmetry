@@ -412,14 +412,6 @@ async function assertHttpSurface(base: string, version: string, protocol: string
   healthzVersion(healthz.body, version);
   await assertPortal(base);
 
-  const retired = await fetchWithTimeout(
-    `${base}/api/v1/runs`,
-    { method: "POST", headers: { "content-type": "application/json" }, body: "not-json" },
-    30_000,
-  );
-  if (retired.status !== 410) throw new Error(`/api/v1/* answered ${retired.status}, want 410`);
-  requireText(jsonObject(retired.body, "/api/v1/*")["error"], "protocol_retired", "/api/v1/* error");
-
   const auth = await fetchWithTimeout(
     `${base}/api/v2/auth/config`,
     { headers: { "x-symmetry-protocol-version": protocol } },

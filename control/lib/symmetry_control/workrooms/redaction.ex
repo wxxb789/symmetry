@@ -11,7 +11,6 @@ defmodule SymmetryControl.Workrooms.Redaction do
 
   alias SymmetryControl.Accounts.Credential
   alias SymmetryControl.Workrooms.Command
-  alias SymmetryControl.Workrooms.Driver
   alias SymmetryControl.Workrooms.EventLog
   alias SymmetryControl.Workrooms.RoomAccess
   alias SymmetryControl.Workrooms.StateVersion
@@ -36,7 +35,7 @@ defmodule SymmetryControl.Workrooms.Redaction do
         attrs,
         fn ctx ->
           RoomAccess.authorize_room_member!(ctx.room, credential)
-          Driver.authorize_driver!(ctx.task, credential)
+          RoomAccess.authorize_driver!(ctx.task, credential)
         end,
         fn ctx -> apply_redaction(ctx.room, credential, seq, reason) end
       )

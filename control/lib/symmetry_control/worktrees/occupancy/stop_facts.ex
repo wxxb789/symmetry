@@ -12,11 +12,8 @@ defmodule SymmetryControl.Worktrees.Occupancy.StopFacts do
   | NoLaunchStop | `run_no_launch_stops` | verified never-started attempt; not OS evidence |
   | Administrative stop | `run_admin_stops` | Forfeit settlement; not OS evidence |
 
-  `run_stops` rows are keyed by the immutable `(run_id, claim_id)` incarnation; the
-  `launch_id` column stores `claim_id`.
-
-  `run_stops_legacy` is pre-cutover compatibility data and is deliberately not read:
-  there is no compatibility before 1.0 (ADR 0006).
+  `run_stops` holds at most one row per Run, recording the `claim_id` incarnation the
+  proof named and the claim `lock_version` its ACK reported.
   """
 
   import Ecto.Query
@@ -38,27 +35,26 @@ defmodule SymmetryControl.Worktrees.Occupancy.StopFacts do
   """
   @spec match_wait_stopped(String.t(), String.t(), String.t(), map()) :: :none | {:replay, integer()} | :conflict
   def match_wait_stopped(worktree_id, run_id, claim_id, proof) do
-    rows =
-      Repo.all(
+    row =
+      Repo.one(
         from(s in "run_stops",
           where: s.run_id == type(^run_id, :binary_id),
-          select: %{worktree_id: s.worktree_id, fence: s.fence, proof_sha256: s.proof_sha256}
+          select: %{
+            worktree_id: s.worktree_id,
+            release_lock_version: s.release_lock_version,
+            proof_sha256: s.proof_sha256
+          }
         )
       )
 
-    case rows do
-      [] ->
+    cond do
+      is_nil(row) ->
         :none
 
-      [row] ->
-        if row.worktree_id == UUID.dump!(worktree_id) and
-             row.proof_sha256 == digest(worktree_id, run_id, claim_id, proof) do
-          {:replay, replay_lock_version(row.fence)}
-        else
-          :conflict
-        end
+      row.worktree_id == UUID.dump!(worktree_id) and row.proof_sha256 == digest(worktree_id, run_id, claim_id, proof) ->
+        {:replay, row.release_lock_version}
 
-      _multiple ->
+      true ->
         :conflict
     end
   end
@@ -68,9 +64,9 @@ defmodule SymmetryControl.Worktrees.Occupancy.StopFacts do
     Repo.insert_all("run_stops", [
       %{
         run_id: UUID.dump!(run_id),
-        launch_id: claim_id,
+        claim_id: UUID.dump!(claim_id),
         worktree_id: UUID.dump!(worktree_id),
-        fence: %{"claim_id" => claim_id, "release_lock_version" => lock_version},
+        release_lock_version: lock_version,
         stop_proof: proof,
         proof_sha256: digest(worktree_id, run_id, claim_id, proof),
         accepted_at: Clock.now()
@@ -172,7 +168,4 @@ defmodule SymmetryControl.Worktrees.Occupancy.StopFacts do
       "stop_proof" => proof
     })
   end
-
-  defp replay_lock_version(%{"release_lock_version" => version}) when is_integer(version) and version >= 1, do: version
-  defp replay_lock_version(_fence), do: 1
 end

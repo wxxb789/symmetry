@@ -2,8 +2,13 @@ import type { JSX } from "@solidjs/web";
 import { useSearchParams } from "@solidjs/router";
 import { createMemo, createSignal, onSettled, Show, untrack, useContext } from "solid-js";
 import type { LiveWorkroom } from "../lib/live-workroom.ts";
-import type { OwnedInstanceSummary, RelayTransferPreview, Teammate } from "../lib/contract.ts";
-import type { ActiveRunProjection, PendingApprovalProjection } from "../lib/contract.ts";
+import type {
+  ActiveRunProjection,
+  OwnedInstanceSummary,
+  PendingApprovalProjection,
+  RelayTransferPreview,
+  Teammate,
+} from "../lib/contract.ts";
 import { Popover, PopoverSurface, PopoverTrigger, createPopoverController } from "../primitives/popover.tsx";
 import { Segmented } from "../primitives/tabs.tsx";
 import { InspectorSplitter, SPRING_RESET_MS } from "../shell/splitter.tsx";

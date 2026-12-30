@@ -19,7 +19,6 @@ defmodule SymmetryControl.Workrooms.SnapshotRelay do
   alias SymmetryControl.Text
   alias SymmetryControl.UUID
   alias SymmetryControl.Workrooms.Command
-  alias SymmetryControl.Workrooms.Driver
   alias SymmetryControl.Workrooms.EventLog
   alias SymmetryControl.Workrooms.Notify
   alias SymmetryControl.Workrooms.RoomAccess
@@ -33,7 +32,7 @@ defmodule SymmetryControl.Workrooms.SnapshotRelay do
     candidate_oid = Params.get(attrs, :candidate_oid)
     manifest_sha = Params.get(attrs, :file_manifest_sha256)
     target_instance_id = Params.get(attrs, :target_instance_id)
-    manifest = Params.get(attrs, :manifest, %{})
+    manifest = Params.get(attrs, :manifest)
     excluded_paths = Params.get(attrs, :excluded_paths, [])
 
     cond do
@@ -46,13 +45,10 @@ defmodule SymmetryControl.Workrooms.SnapshotRelay do
       not match?({:ok, _}, UUID.cast(target_instance_id)) ->
         {:error, :invalid_target_instance}
 
-      not is_map(manifest) ->
-        {:error, :invalid_manifest}
-
       true ->
         Repo.transaction(fn ->
           {task, room} = Command.lock_task_and_room_by_task!(task_id)
-          Driver.authorize_task_member!(task, credential)
+          RoomAccess.authorize_task_member!(task, credential)
 
           if task.host_instance_id != source_instance_id or is_nil(task.worktree_id) do
             Repo.rollback(:host_instance_mismatch)
@@ -113,8 +109,8 @@ defmodule SymmetryControl.Workrooms.SnapshotRelay do
       Repo.transaction(fn ->
         transfer_peek = fetch_transfer!(transfer_id)
         {task, room} = Command.lock_task_and_room_by_task!(transfer_peek.task_id)
-        Driver.authorize_task_member!(task, credential)
-        Driver.authorize_driver!(task, credential)
+        RoomAccess.authorize_task_member!(task, credential)
+        RoomAccess.authorize_driver!(task, credential)
         transfer = lock_transfer!(transfer_id)
 
         now = Clock.now()
@@ -330,7 +326,7 @@ defmodule SymmetryControl.Workrooms.SnapshotRelay do
               end
 
             {task, room} = Command.lock_task_and_room_by_task!(task_id)
-            Driver.authorize_task_member!(task, credential)
+            RoomAccess.authorize_task_member!(task, credential)
 
             if task.host_instance_id != task_preview.host_instance_id or
                  task.worktree_id != task_preview.worktree_id do
@@ -449,38 +445,9 @@ defmodule SymmetryControl.Workrooms.SnapshotRelay do
 
     verify_diff_fence!(run_row, lease, attrs)
 
-    # Fence PUT /tasks/:task_id/diff strictly to the locked active writer claim and the
-    # one wire claim_id. Never allow a missing/mismatched claim or post-release overwrite.
-    cond do
-      is_nil(claim) ->
-        Repo.rollback(:ownership_lost)
-
-      claim && not is_nil(claim.owner_run_id) ->
-        if claim.owner_run_id != run_id do
-          Repo.rollback(:ownership_lost)
-        end
-
-        verify_diff_claim_fence!(claim.owner_fence, run_row.claim_id)
-
-      claim && not is_nil(claim.fenced_until_stop_of_run_id) ->
-        if claim.fenced_until_stop_of_run_id != run_id do
-          Repo.rollback(:ownership_lost)
-        end
-
-        verify_diff_claim_fence!(claim.owner_fence, run_row.claim_id)
-
-      true ->
-        Repo.rollback(:ownership_lost)
-    end
-
-    :ok
-  end
-
-  defp verify_diff_claim_fence!(fence, expected_claim_id) do
-    claim_id = is_map(fence) && fence["claim_id"]
-    expected = UUID.string(expected_claim_id)
-
-    if not is_binary(claim_id) or claim_id == "" or claim_id != expected do
+    # Fence PUT /tasks/:task_id/diff strictly to the locked writer claim and the one wire
+    # claim_id. Never allow a missing/mismatched claim or a post-release overwrite.
+    if is_nil(claim) or not Occupancy.holds?(claim, run_id, UUID.string(run_row.claim_id)) do
       Repo.rollback(:ownership_lost)
     end
 
@@ -531,7 +498,7 @@ defmodule SymmetryControl.Workrooms.SnapshotRelay do
     Repo.transaction(fn ->
       transfer_peek = fetch_transfer!(transfer_id)
       {task, _room} = Command.lock_task_and_room_by_task!(transfer_peek.task_id)
-      Driver.authorize_task_member!(task, credential)
+      RoomAccess.authorize_task_member!(task, credential)
       transfer = lock_transfer!(transfer_id)
       now = Clock.now()
 
@@ -632,7 +599,7 @@ defmodule SymmetryControl.Workrooms.SnapshotRelay do
     Repo.transaction(fn ->
       transfer_peek = fetch_transfer!(transfer_id)
       {task, _room} = Command.lock_task_and_room_by_task!(transfer_peek.task_id)
-      Driver.authorize_task_member!(task, credential)
+      RoomAccess.authorize_task_member!(task, credential)
       transfer = lock_transfer!(transfer_id)
       now = Clock.now()
 
@@ -708,7 +675,7 @@ defmodule SymmetryControl.Workrooms.SnapshotRelay do
       Repo.transaction(fn ->
         transfer_peek = fetch_transfer!(transfer_id)
         {task, room} = Command.lock_task_and_room_by_task!(transfer_peek.task_id)
-        Driver.authorize_task_member!(task, credential)
+        RoomAccess.authorize_task_member!(task, credential)
         transfer = lock_transfer!(transfer_id)
         now = Clock.now()
 

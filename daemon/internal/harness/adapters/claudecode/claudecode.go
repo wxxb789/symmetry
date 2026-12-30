@@ -19,7 +19,6 @@ func spec() harness.Spec {
 	return harness.Spec{
 		HarnessKind: harness.ClaudeCode,
 		Binary:      "claude",
-		AliasNames:  []string{"claude", "claude-code", "claude_code"},
 		Declared: harness.Capabilities{
 			StreamEvents:        true,
 			Cancel:              true,

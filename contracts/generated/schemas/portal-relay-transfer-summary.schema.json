@@ -14,7 +14,7 @@
       "pattern": "^([0-9a-f]{64}|)$"
     },
     "manifest": {
-      "$ref": "#/$defs/RecordUnknown"
+      "$ref": "#/$defs/RelayManifest"
     },
     "excluded_paths": {
       "type": "array",
@@ -81,10 +81,65 @@
     "expires_at"
   ],
   "$defs": {
-    "RecordUnknown": {
+    "RelayManifest": {
       "type": "object",
-      "properties": {},
-      "unevaluatedProperties": {}
+      "properties": {
+        "entries": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/RelayManifestEntry"
+          },
+          "maxItems": 20000
+        },
+        "total_bytes": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        }
+      },
+      "required": [
+        "entries",
+        "total_bytes"
+      ],
+      "description": "The immutable blob list of a staged snapshot-relay candidate.",
+      "additionalProperties": false
+    },
+    "RelayManifestEntry": {
+      "type": "object",
+      "properties": {
+        "path": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096
+        },
+        "mode": {
+          "anyOf": [
+            {
+              "type": "string",
+              "const": "100644"
+            },
+            {
+              "type": "string",
+              "const": "100755"
+            }
+          ]
+        },
+        "blob_oid": {
+          "$ref": "git-oid.schema.json"
+        },
+        "size": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        }
+      },
+      "required": [
+        "path",
+        "mode",
+        "blob_oid",
+        "size"
+      ],
+      "additionalProperties": false
     }
   },
   "additionalProperties": false

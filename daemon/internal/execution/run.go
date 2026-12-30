@@ -35,8 +35,7 @@ type Run struct {
 // Writer reports whether the Run holds the Writer Lock of its worktree.
 func (r *Run) Writer() bool { return r.AccessMode == "writer" }
 
-// Started reports whether Supervise created the Run's process tree; processes a
-// readonly caller launches on its own are not tracked. A writer that never
+// Started reports whether Supervise created the Run's process tree. A writer that never
 // started is settled through NoLaunchStop by Settle or Close, whatever the
 // caller asks for.
 func (r *Run) Started() bool { return r.started }
@@ -78,10 +77,13 @@ type Exit struct {
 	EvidenceErr error
 }
 
-// Supervise runs the Run's one process tree. For a writer it raises the launch
+// Supervise runs the Run's one process tree; a second one is refused. For a writer it raises the launch
 // barrier first; after the exit it either lowers the barrier (no child existed)
 // or journals the Stop Proof and then captures evidence.
 func (r *Run) Supervise(ctx context.Context, process Process) (Exit, error) {
+	if r.started {
+		return Exit{}, errors.New("run already has its one supervised process tree")
+	}
 	var identity worktreeid.Identity
 	if r.Writer() {
 		var err error

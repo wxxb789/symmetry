@@ -60,7 +60,7 @@ export interface RoomDiagnostics {
   readonly windowBytes: number;
   readonly followTail: boolean;
   /** UTF-16 length of the live stream previews, flushed or not. */
-  readonly streamedChars: number;
+  readonly streamBufferChars: number;
   readonly hidden: boolean;
   readonly needsSnapshotOnVisible: boolean;
   readonly hiddenBytes: number;
@@ -187,7 +187,7 @@ export function createLiveWorkroom(options: LiveWorkroomOptions): LiveWorkroom {
       redactionVersion: channel.redactionVersion,
       windowBytes: channel.windowBytes,
       followTail: channel.followTail,
-      streamedChars: [...channel.streamingBuffers.values()].reduce((sum, buffer) => sum + buffer.text.length, 0),
+      streamBufferChars: [...channel.streamingBuffers.values()].reduce((sum, buffer) => sum + buffer.text.length, 0),
       hidden: channel.hidden,
       needsSnapshotOnVisible: channel.needsSnapshotOnVisible,
       hiddenBytes: channel.hiddenBufferedBytes(),

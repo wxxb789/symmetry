@@ -122,19 +122,6 @@ func (r *Registry) Replace(values []string) error {
 	return nil
 }
 
-// Reload fetches a fresh snapshot from load and installs it. A loader error
-// leaves the prior snapshot active.
-func (r *Registry) Reload(load func() ([]string, error)) error {
-	if load == nil {
-		return errors.New("scrubber: reload requires a loader")
-	}
-	values, err := load()
-	if err != nil {
-		return err
-	}
-	return r.Replace(values)
-}
-
 // Values returns a copy of the active snapshot.
 func (r *Registry) Values() []string {
 	set := r.snapshot()
@@ -172,14 +159,9 @@ func (s *Scrubber) NewStream() *StreamScrubber {
 	return NewStreamScrubber(s.Registry)
 }
 
-// ScrubJSONValue scrubs one complete JSON value using the registry.
-func (s *Scrubber) ScrubJSONValue(raw []byte) ([]byte, ScrubStats) {
-	return scrubJSONValue(raw, s.Registry)
-}
-
 // ScrubEnvelopeJSON scrubs one strict UTF-8 JSON object transport envelope
-// using the exact same structural, sensitive-key, numeric-credential, and
-// per-field 16 KiB withholding rules as ScrubJSONValue, while preserving the
+// using the same structural, sensitive-key, numeric-credential, and per-field
+// 16 KiB withholding rules as a single JSON value, while preserving the
 // top-level object shape even when the combined envelope exceeds 16 KiB.
 // Invalid UTF-8, duplicate object keys, non-object roots, or unparseable JSON
 // fail closed with an error.
@@ -190,16 +172,6 @@ func (s *Scrubber) ScrubEnvelopeJSON(raw []byte) ([]byte, ScrubStats, error) {
 // ScrubStructuredPayload is the tool/MCP field entry point.
 func (s *Scrubber) ScrubStructuredPayload(raw []byte) ([]byte, ScrubStats) {
 	return scrubStructuredPayload(raw, s.Registry)
-}
-
-// ScrubJSONValue scrubs one complete JSON value without exact credentials.
-func ScrubJSONValue(raw []byte) ([]byte, ScrubStats) {
-	return scrubJSONValue(raw, nil)
-}
-
-// ScrubStructuredPayload scrubs one complete JSON tool/MCP field payload.
-func ScrubStructuredPayload(raw []byte) ([]byte, ScrubStats) {
-	return scrubStructuredPayload(raw, nil)
 }
 
 func redactionPlaceholder(kind string) string {

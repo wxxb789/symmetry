@@ -41,7 +41,7 @@ func (Provider) Kind() string { return collectorKind }
 
 // Discover accepts only `<session-state>/<uuid>/events.jsonl` whose persisted
 // header establishes the session identity and working directory. A session
-// directory with no events, a legacy flat `<uuid>.jsonl`, and a mismatched
+// directory with no events, a flat `<uuid>.jsonl`, and a mismatched
 // session id are all skipped rather than guessed.
 func (Provider) Discover(ctx context.Context, roots []string) ([]collector.SourceRef, error) {
 	return native.WalkSources(ctx, collectorKind, roots, func(path string, head []byte) native.Discovered {

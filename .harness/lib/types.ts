@@ -30,6 +30,8 @@ export interface RunOptions {
   /** Redirect stdout to an artifact; also capture its bounded tail when the process fails. */
   outputFile?: string;
   platform?: NodeJS.Platform;
+  /** Also copy the child's output to this process's stdout/stderr while it runs. */
+  echo?: boolean;
   /** Written to the child's stdin; without it stdin is closed. */
   input?: string;
   /** Aborting kills the process tree; the result then has a null exit code. */

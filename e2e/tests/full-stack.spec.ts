@@ -34,10 +34,6 @@ async function journeyAuthAndPolicy(stack: E2eStack, browser: Browser, alice: Br
   const carol = await openSession(stack, browser, "carol");
   sessions.push(carol);
 
-  const legacy = await carol.context.request.post(`${stack.origin}/api/v1/runs`, { data: "not-json", headers: { "content-type": "application/json" } });
-  check(legacy.status() === 410, `unauthenticated POST /api/v1/runs answered ${String(legacy.status())}, want 410`);
-  check(parseJsonRecord(await legacy.text())["error"] === "protocol_retired", "/api/v1/runs did not answer protocol_retired");
-
   const carolAttempt = await attemptSignIn(stack, carol, "carol");
   await expectSignInFailure(carol, carolAttempt, 403, "group_required");
   await expectSessionCookie(carol, stack, false);
@@ -190,7 +186,7 @@ export async function runFullStackJourneys(stack: E2eStack): Promise<void> {
     const alice = await openSession(stack, browser, "alice");
     sessions.push(alice);
 
-    const j1 = phase("J1 real PKCE sign-in, group policy, CSRF and retired API surface");
+    const j1 = phase("J1 real PKCE sign-in, group policy, CSRF");
     await journeyAuthAndPolicy(stack, browser, alice, sessions);
     process.stdout.write(`[e2e] J1 done in ${String(Date.now() - j1)}ms\n`);
 

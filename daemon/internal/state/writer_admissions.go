@@ -264,8 +264,8 @@ func (s *Store) RecordWriterStop(ctx context.Context, rel WorktreeRelease) error
 			rel.ProvenAt = now
 		}
 		_, err = tx.ExecContext(ctx, `INSERT INTO worktree_releases
- (worktree_id, owner_run_id, owner_session_id, claim_id, os_mechanism, pid, proven_at, ready_for_release, task_id, worktree_path)
- VALUES (?, ?, '', ?, ?, ?, ?, ?, ?, ?)`, rel.WorktreeID, rel.OwnerRunID, rel.ClaimID, rel.OSMechanism,
+ (worktree_id, owner_run_id, claim_id, os_mechanism, pid, proven_at, ready_for_release, task_id, worktree_path)
+ VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`, rel.WorktreeID, rel.OwnerRunID, rel.ClaimID, rel.OSMechanism,
 			rel.Pid, formatTime(rel.ProvenAt), !rel.EvidencePending, rel.TaskID, rel.WorktreePath)
 		return classify(err)
 	})

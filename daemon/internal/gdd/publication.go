@@ -750,18 +750,6 @@ func nullHooksPath() string {
 	return "/dev/null"
 }
 
-func runGit(ctx context.Context, runner Runner, dir string, env []string, args ...string) error {
-	if env != nil {
-		if envRunner, ok := runner.(EnvRunner); ok {
-			_, err := envRunner.RunWithEnv(ctx, dir, env, nil, "git", args...)
-			return err
-		}
-		return errors.New("gdd: isolated publication requires an EnvRunner that enforces sanitized environment")
-	}
-	_, err := runner.Run(ctx, dir, "git", args...)
-	return err
-}
-
 func filterMatchingPRs(pulls []PullRequest, req PublicationRequest, sourceRef, marker string) []PullRequest {
 	var matched []PullRequest
 	for _, pr := range pulls {

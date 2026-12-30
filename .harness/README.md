@@ -42,10 +42,10 @@ diverge.
 Statuses: `PASS`, `FAIL`, `SKIP`, `BOUNDARY`. Checks are required by default, so
 `SKIP`/`BOUNDARY` rewrites to `FAIL` unless declared optional (`hygiene.secrets`
 and `release.helm` are `optional: "local"`: optional on a workstation, required
-under `CI=true`). Zero
-executed checks always fails (`GATE: FAIL`). Output ends in `GATE: PASS`,
-`GATE: PASS (partial: ...)`, or `GATE: FAIL`. Exit codes: `0` pass, `1` failure,
-`2` usage/harness error. Failures are bounded and timings print slowest first.
+under `CI=true`). Zero executed checks always fails (`GATE: FAIL`). Output ends in
+`GATE: PASS`, `GATE: PASS (partial: ...)`, or `GATE: FAIL`. Exit codes: `0` pass,
+`1` failure, `2` usage/harness error. Failures are bounded and timings print
+slowest first.
 
 ## Writing a check
 
@@ -55,13 +55,17 @@ A check that only runs commands is data passed to `commandCheck`
 with its own logic. The runner owns skip policy for both forms: `requires:
 "docker"` probes the daemon first, and a command that cannot be resolved is a
 `SKIP` (`<command> not installed`). Checks neither probe nor catch for this.
+A step or environment that two groups use lives in `checks/shared.ts`; one check
+file does not import another for it.
 
 ## Processes
 
-`lib/process.ts` is how the gate, `contracts/scripts` and `e2e` run commands:
-checks use it through `context.run`, the other two import `runProcess`
-directly. The standalone `scripts/` tools are outside it. It never uses a shell, bounds every command with a timeout, and kills
-the whole process tree on timeout, abort or `SIGINT`/`SIGTERM`.
+`lib/process.ts` is how the gate, `contracts/scripts`, `e2e`, `scripts/` and
+`.github/scripts/` run commands: checks use it through `context.run`, the others
+import `runProcess` directly (`frontend/scripts/` belongs to the frontend
+package and is outside it). It never uses a shell, bounds every command with a
+timeout, kills the whole process tree on timeout, abort or `SIGINT`/`SIGTERM`,
+and with `echo` also streams the child's output while it runs.
 `lib/tls-certs.ts` is the one `openssl` caller, shared with `e2e/certs.ts`.
 
 ## CI wiring
@@ -92,9 +96,11 @@ the JVM-free Control conformance tests read those checked-in files directly.
 `specs/quint/gate.json` declares the replay vocabulary: `actions` maps each Quint
 action name to the `lastStep.stepAction` Control dispatches on, and `witnesses`
 maps each witness to the exact set of rejection errors its trace must contain.
-`formal` fails on an undeclared action, a mismatched step action, or a different
-error set. `control/test/run_fence_conformance_test.exs` still carries its own
-copy of `actions`; change both together.
+`formal` fails when `actions` differs from the witness module's actions (read
+from `quint typecheck --out`, so actions no trace reaches count too), on a
+mismatched step action, or on a different error set.
+`control/test/run_fence_conformance_test.exs` still carries its own copy of
+`actions`; change both together.
 The separate Run Fence `PROPERTY` expects exit `13` for the known stuck-run
 outcome after a stopped tree loses its memory-only run token and no terminal
 was recovered before grace ended. Exit `0` on that check is contract drift.

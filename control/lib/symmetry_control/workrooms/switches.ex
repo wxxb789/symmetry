@@ -18,17 +18,18 @@ defmodule SymmetryControl.Workrooms.Switches do
   alias SymmetryControl.Execution.RunEnd
   alias SymmetryControl.Params
   alias SymmetryControl.Repo
+  alias SymmetryControl.Runs.Run
   alias SymmetryControl.UUID
   alias SymmetryControl.Workrooms.Admission
   alias SymmetryControl.Workrooms.Command
-  alias SymmetryControl.Workrooms.Driver
   alias SymmetryControl.Workrooms.EventLog
   alias SymmetryControl.Workrooms.Notify
+  alias SymmetryControl.Workrooms.RoomAccess
   alias SymmetryControl.Workrooms.StateVersion
   alias SymmetryControl.Worktrees.Occupancy
   alias SymmetryControl.Worktrees.StopProof
 
-  @active_run_states ["claimed", "running", "stopping"]
+  @active_run_states Run.active_states()
   @terminal_handoff_states ["completed", "aborted", "superseded"]
 
   @spec initiate(String.t(), Credential.t(), map()) :: {:ok, map()} | {:error, term()}
@@ -68,7 +69,7 @@ defmodule SymmetryControl.Workrooms.Switches do
       credential,
       "switch_agent",
       cmd_attrs,
-      fn ctx -> Driver.authorize_task_member!(ctx.task, credential) end,
+      fn ctx -> RoomAccess.authorize_task_member!(ctx.task, credential) end,
       fn ctx -> do_initiate_locked(ctx, credential, to_profile, from_run_id, expected_revision) end,
       lock_worktree_scope: true
     )
@@ -545,7 +546,7 @@ defmodule SymmetryControl.Workrooms.Switches do
       credential,
       "switch_complete",
       %{},
-      fn ctx -> Driver.authorize_task_member!(ctx.task, credential) end,
+      fn ctx -> RoomAccess.authorize_task_member!(ctx.task, credential) end,
       fn ctx ->
         room_ids = ctx.bound_room_ids
         locked = lock_handoff!(handoff.switch_id)

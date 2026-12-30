@@ -516,7 +516,10 @@ export async function runTraefikEdgeSmoke(
 ): Promise<string> {
   const directory = mkdtempSync(path.join(tmpdir(), "symmetry-traefik-edge-"));
   const project = unique("symmetry-traefik");
-  const certificates = await mintSmokeCertificates(path.join(directory, "tls"), SMOKE_HOST);
+  const certificates = await mintSmokeCertificates(path.join(directory, "tls"), SMOKE_HOST).catch((error: unknown) => {
+    rmSync(directory, { recursive: true, force: true });
+    throw error;
+  });
   const acmeDir = path.join(directory, "acme");
   mkdirSync(acmeDir, { recursive: true });
   const [httpPort, httpsPort, controlPort] = [await freePort(), await freePort(), await freePort()];
@@ -598,14 +601,6 @@ export async function runTraefikEdgeSmoke(
       requireIncludes(assetResponse.headers.get("content-type") ?? "", type, `${asset} content type`);
       requireSecurityHeaders(assetResponse, `TLS ${asset}`, expectedCspHashes);
     }
-
-    const retired = requireStatus(
-      (await get("/api/v1/runs", authority, { request: httpRequest("POST", "/api/v1/runs", authority, { "content-type": "application/json" }, "not-json") })).response,
-      [410],
-      "TLS /api/v1/runs",
-    );
-    requireIncludes(retired.body.toString("utf8"), "protocol_retired", "TLS /api/v1/runs body");
-    requireSecurityHeaders(retired, "TLS /api/v1/runs", expectedCspHashes);
 
     // Phoenix 1.8 runs connect/3 *before* the adapter's handshake, so only a real 101 proves the
     // edge forwarded Upgrade/Connection. A live credential makes connect/3 succeed; the same

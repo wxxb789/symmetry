@@ -98,7 +98,6 @@ defmodule SymmetryControlWeb.WireErrors do
   @unavailable ~w(entra_not_configured portal_shell_not_built dream_enqueue_failed enqueue_failed search_failed)a
   @timeout ~w(search_timeout scan_timeout)a
   @server ~w(dev_login_failed)a
-  @gone ~w(protocol_retired)a
 
   @aliases %{
     user_not_found: {403, "unauthorized"},
@@ -127,7 +126,6 @@ defmodule SymmetryControlWeb.WireErrors do
     host_instance_required: {422, "invalid_request"},
     worktree_required: {422, "invalid_request"},
     workroom_mismatch: {409, "task_room_mismatch"},
-    invalid_manifest: {422, "invalid_request"},
     invalid_manifest_digest: {422, "manifest_digest_mismatch"},
     invalid_candidate_oid: {422, "invalid_request"},
     invalid_target_instance: {422, "invalid_request"},
@@ -161,8 +159,7 @@ defmodule SymmetryControlWeb.WireErrors do
     {429, @too_many},
     {503, @unavailable},
     {504, @timeout},
-    {500, @server},
-    {410, @gone}
+    {500, @server}
   ]
 
   @mapping Map.new(

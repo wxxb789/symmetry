@@ -25,14 +25,14 @@ function e2eEnv(context: HarnessContext): NodeJS.ProcessEnv {
   };
 }
 
-function imageBuild(id: string, name: string, dockerfile: string, image: (context: HarnessContext) => string): Check {
+function imageBuild(id: string, dockerfile: string, image: (context: HarnessContext) => string): Check {
   return commandCheck({
     id,
     title: `build ${dockerfile}`,
     group: "containers",
     requires: "docker",
     steps: [(context) => ({
-      label: `${name} image`,
+      label: `${path.basename(dockerfile, ".Dockerfile")} image`,
       command: "docker",
       args: ["build", "--file", dockerfile, "--tag", image(context), "."],
       timeoutMs: 1200000,
@@ -46,11 +46,11 @@ const bunInE2e = (label: string, args: readonly string[], timeoutMs: number): Co
 });
 
 const checks: Check[] = [
-  imageBuild("containers.control-image", "control", "docker/control.Dockerfile", controlImage),
+  imageBuild("containers.control-image", "docker/control.Dockerfile", controlImage),
   ...soloChecks,
   ...postgresTlsChecks,
   ...traefikChecks,
-  imageBuild("containers.daemon-image", "daemon", "docker/daemon.Dockerfile", daemonImage),
+  imageBuild("containers.daemon-image", "docker/daemon.Dockerfile", daemonImage),
   {
     id: "containers.images-toolchain-free",
     title: "built control, daemon and solo images contain no java binary and no Quint package",

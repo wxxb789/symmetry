@@ -85,7 +85,6 @@ export const ERROR_RETRY = {
   "producer_mismatch": "never",
   "project_mismatch": "never",
   "project_not_found": "never",
-  "protocol_retired": "never",
   "protocol_version_mismatch": "never",
   "provider_not_configured": "never",
   "recall_token_rejected": "never",

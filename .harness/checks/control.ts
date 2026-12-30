@@ -1,8 +1,9 @@
 import { randomInt } from "node:crypto";
 import path from "node:path";
-import { commandCheck, type CommandStep } from "../lib/command-check.ts";
+import { commandCheck } from "../lib/command-check.ts";
 import { assertOk } from "../lib/process.ts";
 import type { Check, HarnessContext } from "../lib/types.ts";
+import { MIX_DEPS } from "./shared.ts";
 
 const PRODUCTION_ENV: NodeJS.ProcessEnv = Object.freeze({
   MIX_ENV: "prod",
@@ -19,11 +20,6 @@ const RUN_EMPTY = ["run", "--no-start", "-e", ""];
 
 const controlRoot = (context: HarnessContext): string => path.join(context.root, "control");
 const productionEnv = (overrides: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv => ({ ...PRODUCTION_ENV, ...overrides });
-
-/** Shared with the contracts group: each CI job fetches its own dependencies. */
-export const MIX_DEPS: CommandStep = {
-  label: "mix deps.get", command: "mix", args: ["deps.get"], cwd: "control", timeoutMs: 600000,
-};
 
 const checks: Check[] = [
   commandCheck({ id: "control.deps", title: "mix deps.get", group: "control", steps: [MIX_DEPS] }),
@@ -69,7 +65,7 @@ const checks: Check[] = [
   }),
   commandCheck({
     id: "control.auth-surface",
-    title: "production auth surface has no dev bypass and no api/v1",
+    title: "production auth surface has no dev bypass",
     group: "control",
     steps: [{
       label: "production auth surface", command: "mix",

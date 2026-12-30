@@ -57,8 +57,9 @@ func admitGddIntentWithReconcile(
 	return nil, err
 }
 
-// submitDurableStageReceipt validates the scrubbed GDD stage receipt against the
-// embedded `receipts` schema, journals it in the outbox and delivers it. With a
+// submitDurableStageReceipt journals the GDD stage receipt in the outbox, which
+// validates the scrubbed bytes against the embedded `receipts` schema, and
+// delivers it. With a
 // non-nil `deferredRun` the outbox settles that Run's terminal from Control's
 // disposition of the receipt (P1-01).
 //
@@ -79,14 +80,7 @@ func submitDurableStageReceipt(
 	if err != nil {
 		return err, gddStageFailed
 	}
-	payload, err := rt.scrubStructured(raw)
-	if err != nil {
-		return fmt.Errorf("scrub stage receipt %s: %w", actionKey, err), gddStageFailed
-	}
-	if err := validateStageReceiptSchema(payload); err != nil {
-		return fmt.Errorf("validate stage receipt %s: %w", actionKey, err), gddStageFailed
-	}
-	message := outbox.Effect(actionKey, payload)
+	message := outbox.Effect(actionKey, raw).Validated(validateStageReceiptSchema)
 	if deferredRun != nil {
 		message = message.Settling(deferredRun.RunID, deferredRun.ClaimID)
 	}

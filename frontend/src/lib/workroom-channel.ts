@@ -28,7 +28,6 @@ import {
   type RoomProjection,
   type RoomStateUpdated,
   type SequencedFrame,
-  type TakeoverOutcome,
   type TokenDelta,
   type TurnRef,
   type TurnStarted,
@@ -69,8 +68,6 @@ export interface CommandEntry {
   readonly body: string | null;
   readonly status: CommandStatus;
   readonly reason: CommandRejection["error"] | null;
-  /** Mode 3 external-effect outcome reported with a takeover receipt when present. */
-  readonly outcome: TakeoverOutcome | null;
   readonly seq: number | null;
   /** Authoritative `switch_id` returned when Control accepts `switch_agent`. */
   readonly switchId?: string | null | undefined;
@@ -370,7 +367,7 @@ export class WorkroomChannel {
       return retried;
     }
     const body = typeof payload["body"] === "string" ? payload["body"] : null;
-    const entry: CommandEntry = { clientMsgId, kind, payload, body, status: "pending", reason: null, outcome: null, seq: null, switchId: null };
+    const entry: CommandEntry = { clientMsgId, kind, payload, body, status: "pending", reason: null, seq: null, switchId: null };
     this.commands.set(clientMsgId, entry);
     this.revision += 1;
     return entry;
@@ -380,7 +377,7 @@ export class WorkroomChannel {
   restoreCommand(kind: CommandKind, clientMsgId: string, payload: Readonly<Record<string, unknown>>): void {
     if (this.commands.has(clientMsgId)) return;
     const body = typeof payload["body"] === "string" ? payload["body"] : null;
-    this.commands.set(clientMsgId, { clientMsgId, kind, payload, body, status: "unknown", reason: null, outcome: null, seq: null, switchId: null });
+    this.commands.set(clientMsgId, { clientMsgId, kind, payload, body, status: "unknown", reason: null, seq: null, switchId: null });
     this.revision += 1;
   }
 
@@ -400,7 +397,6 @@ export class WorkroomChannel {
       ...entry,
       status: "synced",
       seq: receipt.seq ?? entry.seq,
-      outcome: receipt.outcome ?? entry.outcome,
       switchId,
     });
     this.revision += 1;

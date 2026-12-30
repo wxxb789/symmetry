@@ -15,10 +15,10 @@ defmodule SymmetryControl.Workrooms.Approvals do
   alias SymmetryControl.Execution.Fence
   alias SymmetryControl.Params
   alias SymmetryControl.Repo
+  alias SymmetryControl.Runs.Run
   alias SymmetryControl.Text
   alias SymmetryControl.UUID
   alias SymmetryControl.Workrooms.Command
-  alias SymmetryControl.Workrooms.Driver
   alias SymmetryControl.Workrooms.EventLog
   alias SymmetryControl.Workrooms.Notify
   alias SymmetryControl.Workrooms.RoomAccess
@@ -27,7 +27,7 @@ defmodule SymmetryControl.Workrooms.Approvals do
 
   require Fence
 
-  @active_states ["claimed", "running", "stopping"]
+  @active_states Run.active_states()
 
   @spec request(String.t(), String.t(), Credential.t(), map()) :: {:ok, map()} | {:error, term()}
   def request(workroom_id, run_id, credential, attrs) do
@@ -224,7 +224,7 @@ defmodule SymmetryControl.Workrooms.Approvals do
           cmd_attrs,
           fn ctx ->
             RoomAccess.authorize_room_member!(ctx.room, credential)
-            Driver.authorize_driver!(ctx.task, credential)
+            RoomAccess.authorize_driver!(ctx.task, credential)
           end,
           fn ctx -> apply_resolve(ctx.room, approval_id, credential, decision) end
         )
@@ -327,7 +327,7 @@ defmodule SymmetryControl.Workrooms.Approvals do
 
     result =
       Repo.transaction(fn ->
-        {_task, room} = Command.lock_task_and_room!(workroom_id)
+        {_task, room} = Fence.lock_head!(workroom_id)
 
         candidate_run_ids =
           Repo.all(

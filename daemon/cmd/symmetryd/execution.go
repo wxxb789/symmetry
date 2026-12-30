@@ -20,9 +20,6 @@ func (r *daemonRuntime) execution() *execution.Engine {
 		engine.InstanceID = r.instanceID()
 		engine.EnrollmentScope = r.enrollment.Scope()
 	}
-	engine.PurgeRunEnv = func(runID, launchID string) error {
-		return purgeStaleLaunchRunEnv(engine.EnrollmentScope, runID, launchID)
-	}
 	return engine
 }
 

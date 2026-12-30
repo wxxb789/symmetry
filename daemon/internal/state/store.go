@@ -19,8 +19,8 @@ import (
 	"modernc.org/sqlite"
 )
 
-// ErrReceiptConflict reports a differing body for an already stored transition.
-var ErrReceiptConflict = errors.New("recovery receipt body conflicts with the stored body")
+// ErrReceiptConflict reports a differing body for an already journaled receipt.
+var ErrReceiptConflict = errors.New("receipt body conflicts with the journaled body")
 
 // ErrOutboxConflict reports a reused effect id with a different kind or payload.
 var ErrOutboxConflict = errors.New("outbox id was reused for a different effect")
@@ -117,14 +117,8 @@ func (s *Store) ScrubOutbox(payload []byte) ([]byte, error) {
 	return scrub(payload)
 }
 
-// BoundEnrollmentScope returns the enrollment scope pinned on this store, if any.
-func (s *Store) BoundEnrollmentScope() string {
-	s.writeMu.Lock()
-	defer s.writeMu.Unlock()
-	return s.boundScope
-}
-
-// Open creates or opens the state database and applies its schema.
+// Open creates or opens the state database. A database with another schema
+// fails closed with ErrSchemaMismatch before any table or row is changed.
 func Open(path string) (*Store, error) {
 	if path == "" {
 		return nil, errors.New("state path is required")
@@ -195,36 +189,16 @@ func (s *Store) SaveEnrollment(ctx context.Context, enrollment Enrollment) error
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	var previousScope, previousInstanceID, previousControlURL string
-	var hadEnrollment bool
-	err = tx.QueryRowContext(ctx, `SELECT scope, instance_id, control_url FROM enrollment WHERE id = 1`).
-		Scan(&previousScope, &previousInstanceID, &previousControlURL)
-	if err == nil {
-		hadEnrollment = true
-	} else if !errors.Is(err, sql.ErrNoRows) {
+	var previousScope string
+	err = tx.QueryRowContext(ctx, `SELECT scope FROM enrollment WHERE id = 1`).Scan(&previousScope)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return fmt.Errorf("read previous enrollment scope: %w", classify(err))
 	}
-
-	effectivePrevious := previousScope
-	if effectivePrevious == "" && hadEnrollment {
-		effectivePrevious = EnrollmentScope(previousControlURL, previousInstanceID)
-	}
-
-	// Purge dependent tables whenever the enrollment changes OR when upgrading
-	// from a legacy unscoped (scope == '') row whose identity differs (or on any
-	// replacement enrollment with unscoped legacy data).
-	if hadEnrollment && (previousScope == "" || effectivePrevious != scope) && effectivePrevious != scope {
+	// A replacement enrollment never inherits the previous namespace's rows.
+	if previousScope != scope {
 		for _, table := range enrollmentScopedTables {
 			if _, err := tx.ExecContext(ctx, `DELETE FROM `+table); err != nil {
 				return fmt.Errorf("clear foreign enrollment state in %s: %w", table, classify(err))
-			}
-		}
-	} else if !hadEnrollment {
-		// Ensure any orphaned legacy rows from an empty enrollment table cannot
-		// survive into a brand-new enrollment.
-		for _, table := range enrollmentScopedTables {
-			if _, err := tx.ExecContext(ctx, `DELETE FROM `+table); err != nil {
-				return fmt.Errorf("clear orphaned enrollment state in %s: %w", table, classify(err))
 			}
 		}
 	}
@@ -379,11 +353,6 @@ func (s *Store) ReplaceTurnOutbox(ctx context.Context, refusedID string, fallbac
 	})
 }
 
-// PendingOutbox lists unacknowledged effects in durable append order.
-func (s *Store) PendingOutbox(ctx context.Context, limit int) ([]OutboxItem, error) {
-	return s.PendingOutboxAfter(ctx, 0, limit)
-}
-
 func scanOutboxRows(rows *sql.Rows) ([]OutboxItem, error) {
 	var items []OutboxItem
 	for rows.Next() {
@@ -465,47 +434,6 @@ func (s *Store) Checkpoint(ctx context.Context) (CheckpointResult, error) {
 	return result, nil
 }
 
-// StoreRecoveryReceipt persists a terminal replay body exactly once.
-func (s *Store) StoreRecoveryReceipt(ctx context.Context, runID, transitionID string, body []byte) error {
-	s.writeMu.Lock()
-	defer s.writeMu.Unlock()
-
-	tx, err := s.writeDB.BeginTx(ctx, nil)
-	if err != nil {
-		return classify(err)
-	}
-	defer func() { _ = tx.Rollback() }()
-
-	var existing []byte
-	err = tx.QueryRowContext(ctx, `SELECT body FROM recovery_receipts WHERE run_id = ? AND transition_id = ?`, runID, transitionID).Scan(&existing)
-	switch {
-	case err == nil:
-		if !bytes.Equal(existing, body) {
-			return ErrReceiptConflict
-		}
-		return nil
-	case !errors.Is(err, sql.ErrNoRows):
-		return classify(err)
-	}
-
-	if _, err := tx.ExecContext(ctx, `
-INSERT INTO recovery_receipts (run_id, transition_id, body, accepted_at) VALUES (?, ?, ?, ?)`,
-		runID, transitionID, body, formatTime(time.Now().UTC())); err != nil {
-		return classify(err)
-	}
-	return classify(tx.Commit())
-}
-
-// RecoveryReceipt loads one stored terminal replay body.
-func (s *Store) RecoveryReceipt(ctx context.Context, runID, transitionID string) ([]byte, error) {
-	var body []byte
-	err := s.readDB.QueryRowContext(ctx, `SELECT body FROM recovery_receipts WHERE run_id = ? AND transition_id = ?`, runID, transitionID).Scan(&body)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, nil
-	}
-	return body, classify(err)
-}
-
 // SetMetaValue persists one daemon-local setting that is not collector state.
 func (s *Store) SetMetaValue(ctx context.Context, key, value string) error {
 	s.writeMu.Lock()
@@ -526,13 +454,6 @@ func (s *Store) MetaValue(ctx context.Context, key string) (string, bool, error)
 		return "", false, nil
 	}
 	return value, err == nil, classify(err)
-}
-
-// JournalMode reports the active SQLite journal mode.
-func (s *Store) JournalMode(ctx context.Context) (string, error) {
-	var mode string
-	err := s.writeDB.QueryRowContext(ctx, `PRAGMA journal_mode`).Scan(&mode)
-	return mode, err
 }
 
 func formatTime(value time.Time) string {

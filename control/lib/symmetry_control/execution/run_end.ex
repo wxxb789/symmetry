@@ -2,9 +2,10 @@ defmodule SymmetryControl.Execution.RunEnd do
   @moduledoc """
   How a Run stops: the only writer of the `stopping` and terminal Run states.
 
-  Both functions run inside the caller's transaction, on a chain the caller has already
-  locked through `SymmetryControl.Execution.Fence`. Authority to end a Run is judged
-  there, not here.
+  Both functions run inside the caller's transaction. Authority to end a Run is judged by
+  `SymmetryControl.Execution.Fence`, not here: `end!/2` takes a chain locked through it,
+  while `request_stop!/3` needs only the room lock and guards the Run state in its own
+  update.
 
   `end!/2` commits one End: the canonical terminal transition, the owning Execution
   Request projection, open turn receipts, pending approvals and collected session
@@ -12,12 +13,16 @@ defmodule SymmetryControl.Execution.RunEnd do
   not bump `state_version`; it returns the rooms the caller must bump, so a batch can
   bump each room once.
 
-  | Cause | Run state | Turn receipts close as |
-  | --- | --- | --- |
-  | `{:settle, transition_id, body}` | the daemon's `body["state"]` | `terminal` |
-  | `:expire` | `failed` | `expired` |
-  | `{:switch, switch_id}` | `stopped` | `switched` |
-  | `:forfeit` | `forfeited` | `forfeited` |
+  | Cause | Run state | Execution Request | Turn receipts close as |
+  | --- | --- | --- | --- |
+  | `{:settle, transition_id, body}` | the daemon's `body["state"]` | from the Run state | `terminal` |
+  | `:expire` | `failed` | `held_for_human` | `expired` |
+  | `{:switch, switch_id}` | `stopped` | `done` | `switched` |
+  | `:forfeit` | `forfeited` | `held_for_human`, only while open | `forfeited` |
+
+  A `succeeded` or `stopped` Run settles its Request to `done`, any other terminal to
+  `held_for_human`; nothing is requeued (ADR 0005 D3). Only the Run of the Request's
+  current generation moves it, and a `superseded` Request never moves.
 
   A committed terminal is never overwritten. On an already ended Run, `{:switch, _}` only
   repairs a lagging Request projection and `:forfeit` also closes leftover receipts and
@@ -90,7 +95,7 @@ defmodule SymmetryControl.Execution.RunEnd do
   end
 
   @doc """
-  Asks a locked, non-ended Run to stop (Pause & Take Over, Agent Switch).
+  Asks a non-ended Run to stop (Pause & Take Over, Agent Switch).
 
   Moves a `claimed` or `running` Run to `stopping` (a `stopping` Run stays as it is),
   queues one `abort` command and expires its pending approvals. `room` must carry the
@@ -125,7 +130,6 @@ defmodule SymmetryControl.Execution.RunEnd do
 
       run.terminal_transition_id == expiry_transition_id(run) ->
         is_nil(run.subject_commit_oid) and is_nil(run.active_turn_id) and is_nil(run.last_turn_id) and
-          is_nil(run.start_turn_receipt) and
           not Repo.exists?(from(i in "gdd_stage_intents", where: i.admitted_run_id == type(^run.id, :binary_id))) and
           not Repo.exists?(from(t in "turn_receipts", where: t.run_id == type(^run.id, :binary_id)))
 

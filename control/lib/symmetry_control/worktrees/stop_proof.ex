@@ -11,7 +11,7 @@ defmodule SymmetryControl.Worktrees.StopProof do
 
   @mechanisms ["windows_job_object", "linux_process_group", "systemd_scope"]
 
-  @doc "Normalizes and validates the exact four-field StopProof; rejects retired spellings."
+  @doc "Normalizes and validates the exact four-field StopProof; any other shape is an error."
   @spec normalize(term()) :: {:ok, map()} | :error
   def normalize(proof) when is_map(proof) do
     with 4 <- map_size(proof),

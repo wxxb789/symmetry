@@ -182,13 +182,6 @@ func (s *workroomTimelineSink) Chunk(_ context.Context, runID, turnID string, _ 
 	s.chunks[key] = append(s.chunks[key], text)
 }
 
-// BufferedChunks returns a snapshot copy of currently buffered tentative chunks for `(runID, turnID)`.
-func (s *workroomTimelineSink) BufferedChunks(runID, turnID string) []string {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return append([]string(nil), s.chunks[runID+":"+turnID]...)
-}
-
 // OwnsLiveRun reports whether THIS process currently owns an active supervised session for runID (P1-01).
 func (s *workroomTimelineSink) OwnsLiveRun(runID string) bool {
 	s.mu.Lock()

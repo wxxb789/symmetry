@@ -29,6 +29,7 @@
   "required": [
     "note_id",
     "pinned",
+    "pinned_by_user_id",
     "lock_version"
   ],
   "additionalProperties": false

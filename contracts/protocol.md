@@ -9,9 +9,9 @@ Goal 0046 does not change runtime behavior or protocol version; Goal 0047a imple
 interim `binding_required` refusal without a protocol version bump; Goal 0047b ships the
 driver-consented initial `Bind` and product-bound writer/Relay witnesses without a version
 bump; Goal 0047c ships one launch per Run on the same wire (no new launch or receipt after a stop,
-daemon stop journal retained, legacy `launch`/`claim`/`release` CLI removed). The
-[v1 protocol](../docs/protocol-v1.md) and [baseline probes](../docs/evidence/symmetry-protocol-analysis-2026-12-25.md)
-are historical evidence, not contracts for the current revision.
+daemon stop journal retained). Until 1.0 the wire, the schema and the daemon store carry no
+compatibility surface ([ADR-0006](../docs/adr/0006-pre-1-0-no-compatibility.md)): this document
+describes the current shape only.
 
 ## 1. Authorities and boundaries
 
@@ -44,7 +44,6 @@ sorted order. The
 | `execution_request_id`, `generation` | Control `Ecto.UUID.generate/0`; Control increments request generation at admission | Request PK; dedup `(workroom_id, cause_event_seq, target_agent_profile, reconcile_attempt)`. `(execution_request_id, generation)` unique on `runs` and request generation is checked against its attempt bound. No shipped automatic retry. | `request_id` selector, `execution_request_id` in response. Since `2.2.0` (`0049b`) the database keeps the generation constraint but no mutating wire field carries `generation`. |
 | `run_id`, `claim_id` | `run_id`: Control `Ecto.UUID.generate/0` at admission. `claim_id`: daemon UUIDv7 (`google/uuid.NewV7`) minted before Reserve/Admit | `runs.id` PK; `runs.claim_id` globally unique since `2.2.0`; immutable per incarnation and the admission replay key while `claimed`. `0047c`: a Run with any accepted stop fact cannot acquire again. `claim_id` is copied into the lease and owner fence. | Admit request/response, Run path/receipt and fence fields. Exact same-body/same-instance Admit replay while `claimed` returns the same Run/claim and rotates the token; different body or instance conflicts without mutation; replay after Start never mints a second incarnation. |
 | `run_token` | Control `Token.random` (`:crypto` 32 bytes, `sym_run_` + URL-safe base64) | `leases.run_id` PK; store token hash, not cleartext. Terminal grace and token validity are distinct. No renewal or epoch increments. | Run bearer (lease token) and Admit response only. Exact eligible Admit replay while `claimed` issues a fresh token and invalidates the previous one; no `runtime_epoch` exists on the wire. |
-| `launch_id`, `receipt_id`, `runtime_epoch` | Retired at `2.2.0` (`0049b` + `0040`); no minter or default remains | Historical `run_stops` rows may retain non-unique legacy launch/receipt values as retained evidence (`0044`), but new logic never compares or synthesizes them. The daemon journals the exact `claim_id` and `StopProof` identity instead. | Absent from every mutating request, receipt, proof and terminal artifact. One-stop-per-new-Run and exact proof identity replace launch comparison. |
 | `turn_id`, `observed_native_session_id` | Daemon `turn-` + random bytes in hex; native harness returns opaque ID | `runs.active_turn_id` is mutable; `turn_receipts(run_id, turn_id)` is the immutable per-turn start/result ledger, and `held_drafts` has unique `(run_id, turn_id)`. A closed turn cannot be reopened. Native session can carry context across Runs, not grant ownership; no synthetic `owner_session_id` is created or echoed. | Start, publish/hold, approvals, steer, preview and switch; `0048a`/`0049a` one Run per turn with immutable start and result identity. |
 | `transition_id` | Daemon deterministic prelaunch hash or stage terminal ID (`gdd-term-` + random or deferred deterministic ID) | Stored once on the Run with canonical-body SHA-256; exact replay only, different body conflicts. | Terminal path/body and optional matching `Idempotency-Key` header. |
 | `switch_id`, `transfer_id` | Control `Ecto.UUID.generate/0` | PK of `agent_switch_handoffs` and `worktree_relay_transfers`; never reused, replay the same ID. | Handoff/read/Stop/complete/resumed; relay stage ACK, consent and target operations. |
@@ -55,14 +54,14 @@ Shipped mutating fence since `2.2.0`: `(run_id, claim_id, lease_token, instance_
 carry only `claim_id` (plus path `run_id` and bearer credentials). HTTP takes Run from the path,
 claim from the body and owner/token from verified credentials. Certain recovery routes accept the
 owning `instance_token`. The socket is not an alternative mutation authority. Database generation
-constraints remain; `generation` and `runtime_epoch` are absent from the mutating wire.
+constraints bound physical attempts; `generation` is not a wire field.
 
 ## 3. Transition tables
 
 `Operation` is the generated OpenAPI operation ID or `topic/event` in the Phoenix manifest.
 `daemon` rows are shipped wire operations, including routed operator-CLI operations; the checker
 uses `x-transition` and `x-idempotency-key` in both directions. `control` includes browser actions
-and internal Control actions (not daemon operations); `local`, `operator`, `sql-only`, `retired`,
+and internal Control actions (not daemon operations); `local`, `operator`, `sql-only`,
 and `planned` are deliberately not daemon-wire rows. A durable key can guard a state change without
 guaranteeing an immutable response: read the Replay column. `no-durable-key` means do not infer
 durable replay from a mutable fence, timestamp, or a generated server ID. `read-only` means no
@@ -132,16 +131,13 @@ Target:  reserve locally ─Admit + claim─> occupied ─one authenticated Stop
 | Transition ID | Surface | Operation | Durable key | Replay | From → to; guard and effect |
 | --- | --- | --- | --- | --- | --- |
 | register-worktree | daemon | Instances_registerWorktree | instance_id,local_worktree_id | stable-id | Register/update physical checkout mapping for owning instance; do not bind a Task. |
-| claim-worktree | retired | — | — | — | Retired at `2.2.0` (`0049b`): `POST /instances/{id}/worktree-claims` is removed; bound writer admission is the only acquisition authority and same-Run reacquisition after Stop/ACK is refused. |
 | release-worktree | daemon | Instances_releaseWorktree | run_id,claim_id | canonical-stop | Verify owning original/recovery authority and the four-field `StopProof` (`run_id`, `claim_id`, `os_mechanism`, `wait_stopped: true`). Insert at most one immutable `run_stops` fact per new Run and release matching owner; unknown/wrong claim `stop_proof_mismatch`, missing claim `worktree_claim_not_found`, foreign owner `worktree_claim_not_owned`, active switch `switch_in_progress`, invalid proof `unproven_stop`. Exact replay cannot clear a successor; no generic 409 tolerance. Bound-only. |
 | no-launch-stop | daemon | Instances_noLaunchStop | run_id,claim_id | canonical-body | e5080 (`0040`): fenced transition for a verified never-started admitted Run with the matching claim; original or recovery stop authority even after End or lease/grace expiry. Records a separate immutable no-launch fact (no `run_stops`/`WaitStopped` row), clears only matching un-fenced occupancy, exact replay returns the stored ACK without reopening the Run or clearing a successor, and never satisfies switch I4. Refuses started Runs and wrong claims without mutation. Bound-only. |
 | record-switch-stop | daemon | Gdd_recordStopProof | switch_id | canonical-body | Source `WaitStopped` + `StopProof` accepted → `stop_proven`, persist handoff digest and immutable `(run_id, claim_id)` fact, release matching owner while switch fence stays, and atomically end the source Run `stopped` with the canonical `switch-stop-<switch_id>` terminal when no source End exists (preserving an already ended Run's terminal), clearing active turn and settling its request unless superseded. Unknown claim refused without mutation. Exact replay returns the stored proof without mutating a successor or terminal. Bound-only. |
 | project-diff | daemon | Tasks_updateDiffProjection | no-durable-key | fenced-overwrite | Matching host and owner may refresh projections. This is evidence, not a Stop or a p2p ACK. |
 | local-release-ack | local | — | worktree_id,owner_run_id,claim_id | matching-ack | Local stop journal survives restart and exact Control ACK; evidence gate makes it ready; the matching Control ACK removes only its stopped lock, never the journal. `0047c`: reacquiring a Run with a durable stop receipt fails with `ErrRunAlreadyStopped`; 0049b additionally binds each stopped lock to its `claim_id` so an old ACK cannot clear a successor. |
 | bind-fixture | sql-only | — | — | — | Pre-Bind tests can seed a binding. This is not a product transition and does not qualify as evidence in this suite. |
-| legacy-claim-cli | retired | — | — | — | `0047c` removed `symmetryd launch/claim/release` CLI and resident IPC dispatch and the receipt-erasing local reacquire; no operator launch minter remains except `workroom admit`. `symmetryd recover` and exact historical replay stay supported. |
 | bind-task | control | — | task_id,expected_driver_revision | matching-binding | Current driver with matching `driver_revision` binds an unbound Task to a registered worktree on an active enrolled instance they own; sets `host_instance_id` and `worktree_id` together. Stale revision, non-driver, foreign instance, unregistered worktree, or a second Bind to another target changes nothing (`0047b`). Relay alone rebinds. |
-| reconcile-historical-stops | control | — | run_id,launch_id,receipt_id,source | exact-evidence | `0044` retains complete Control-authenticated historical proofs in an append-only set without selecting a winner. Exact release replay can match any retained variant without changing a claim; a Run that still owns or fences the claim uses its current fence to release. A switch-stop ACK requires its own recorded full body or digest, never proof and fidelity alone. `0049c` separately retires pre-cutover no-evidence history without manufacturing proof. |
 
 ### 3.4 Agent Switch
 
@@ -213,28 +209,24 @@ PR review has a separate poster-owned request and receipt state machine; no shar
 | list-harness-approvals | daemon | Harness_harnessApprovals | read-only | fresh-read | Read team artifact approvals. |
 | read-harness-drift | daemon | Harness_harnessDrift | read-only | fresh-read | Read instance-projected harness drift. |
 | submit-harness-proposal | daemon | Harness_submitHarnessProposal | instance_id,proposal_id | current-preview | Create pending proposal; changed preview invalidates old consent except during admitted apply. Identical pending/consented preview returns current status. |
-| observe-or-admit-harness-apply | daemon | Harness_harnessProposalStatus | instance_id,proposal_id,proposal_sha256,attempt_id | current-admission | Status-only GET reads; with `admit=true` it persists the attempt for the exact consented digest. Legacy `x-idempotency: read_only` does not describe the mutating branch. |
+| observe-or-admit-harness-apply | daemon | Harness_harnessProposalStatus | instance_id,proposal_id,proposal_sha256,attempt_id | current-admission | Status-only GET reads; with `admit=true` it persists the attempt for the exact consented digest. The `x-idempotency: read_only` marker does not describe the mutating branch. |
 | settle-harness-apply | daemon | Harness_harnessProposalApplied | instance_id,proposal_id,proposal_sha256,attempt_id | applied-state | Admit → applied with matching attempt; already-applied readback checks the preview digest. |
 | release-harness-apply | daemon | Harness_harnessProposalReleaseAdmission | instance_id,proposal_id,proposal_sha256,attempt_id | current-admission | Clear only owning in-flight apply admission after no local write; no-op if already released while still consented. |
 | fleet-join | daemon | fleet:*/phx_join | no-durable-key | new-socket | Authorize team presence and establish socket. |
 | session-join | daemon | session:*/phx_join | no-durable-key | new-socket | Authorize credential-bound socket. Accepts an instance credential; no caller in the shipped Go daemon. |
 | session-checkin | daemon | session:*/checkin | no-durable-key | fresh-sample | Acknowledge live session presence; not lease renewal. No caller in the shipped Go daemon. |
-| retired-transport | retired | — | — | — | `/api/v1/*` gives `410 protocol_retired`; inbound `run:turn_started`, `run:diff_update` and browser channel command twins retired in `0032`. Outbound `run:turn_started` is still a notification. |
 
 ## 4. Derived predicates and reconciliation
 
-Since `0049c`, every predicate ships as one Control reader (`SymmetryControl.Predicates`) over one
-PostgreSQL view created by `20261230000000_derived_pause_and_drain.exs`. `Gdd.resume_gdd/3` and
-`Driver.pause_take_over/3` read the same views; the stored `tasks.pausing_until_stop_of_*` columns
-and target selection are removed.
+Every predicate has one Control reader (`SymmetryControl.Predicates`) over one PostgreSQL view in
+the schema baseline. `Gdd.resume_gdd/3` and `Driver.pause_take_over/3` read the same views.
 
 | Predicate | Shipped definition and SQL view |
 | --- | --- |
 | `live` | Non-ended Run (`claimed`, `running`, `stopping`) with a live lease (`expires_at >= now()`), `protocol_live_runs`. Expiry is not Stop and retains writer occupancy. |
-| `occupied` | An admitted writer Run without a resolution fact (`run_stops`, `run_stops_legacy`, `run_no_launch_stops`, `run_admin_stops`, or `run_legacy_retirements`) on its admitted worktree, current claim worktree, or pre-cutover bound Task worktree, `protocol_occupied_worktrees`. |
+| `occupied` | A writer Run without a resolution fact (`run_stops`, `run_no_launch_stops` or `run_admin_stops`) on its admitted worktree or current claim worktree, `protocol_occupied_worktrees`. |
 | `pause_satisfied` | No unresolved writer Run for the Task (effective Task from the execution request or workroom), `protocol_pause_satisfied_tasks`. |
 | `resume_allowed` | `pause_satisfied`, no live writer Run for the Task, no occupied Task worktree, and no unresolved GDD or PR effect (`dispatch_admitted`, `running`, `potentially_issued`, `unknown_needs_readback`), `protocol_resume_allowed_tasks`; driver, mode and binding authorization stay independent. |
-| `drained` | `protocol_drain_residuals` counts live Runs, distinct occupied worktrees, open claims, pausing Tasks, active switch handoffs, active relay transfers, unsettled GDD intents and unsettled PR reviews, and exposes the Control-side `control_drained` answer. |
 
 Heartbeat reconciliation compares each registered worktree's reported `(claim.state, owner_run_id)`
 with `protocol_occupied_worktrees`. Divergence records one `worktree_reconcile_requests` row per
@@ -242,9 +234,9 @@ with `protocol_occupied_worktrees`. Divergence records one `worktree_reconcile_r
 `daemon_claimed_control_unoccupied` or `owner_mismatch` and returns an additive optional `reconcile`
 list in `WorktreeHeartbeatAck`; agreement resolves the request. The report never clears a claim,
 writes stop proof or clears occupancy; the daemon replays its journal on a reconcile request.
-`Forfeit`, `NoLaunchStop` and `legacy_retired` resolve derived occupancy/pause/drain but are never
-`WaitStopped` proof, release replay evidence or switch I4 seed. Lease expiry, historical missing
-proof and silence authorize no switch seeding.
+`Forfeit` and `NoLaunchStop` resolve derived occupancy and pause but are never `WaitStopped` proof,
+release replay evidence or switch I4 seed. Lease expiry, missing proof and silence authorize no
+switch seeding.
 
 ## 5. Delivery and failure actions
 
@@ -285,12 +277,11 @@ Control owns accepted state; the daemon owns retry custody until a matching ACK.
 | Portal Task creation / promotion | Creates unbound Task/Workroom and never chooses a host at admission. An enrolled daemon may register worktrees without binding any Task. `0047a` refuses unbound writer admission and `resume_gdd` with `binding_required`; `0047b` adds driver-consented initial Bind (`POST /api/v2/tasks/{task_id}/bind`) selecting an owned enrolled instance and a registered worktree; read-only work remains admissible. Snapshot Relay alone rebinds. | `0049b` reserves locally before writer Admit. |
 | Portal room post → daemon `workroom` | Post → wake/steer → journal Admit + local Reserve → Admit → Start → Publish/Hold → End; Stop attempt. `0047a` refuses an unbound writer Admit with `binding_required` before any Run, claim, local lock or process, so only read-only Runs are admissible on unbound Tasks. After `0047b` Bind, writer admission takes the Control claim on the bound worktree and the existing turn path is product-reachable; `0047c` refuses a stopped Run's reacquisition and leaves the stop journal intact; `0048a` journals and sends End after published, held or silent settlement, `stopped` after a delivered abort, and `failed` after failed/unstarted attempts (End does not free occupancy; empty command is refused before Admit); `0049a` journals Start/Publish/Hold before first send and returns their immutable Control result on exact replay; `0049b` journals Admit with UUIDv7 `claim_id` before local reservation and replays lost-ACK admissions. | `0049b` reservation/admission and 0040 `StopProof` complete this cut. Native session continuity is independent of Run continuity. |
 | Portal `resume_gdd` → resident polling | `0047a` refuses `resume_gdd` on an unbound Task with `binding_required` before a mode change or stage enqueue and lists no unbound writer stage; read-only stages keep their behavior. After `0047b` Bind: freeze tuple → list stage → resolve `local_worktree_id` → journal Admit + local Reserve → Admit → freeze/verify stage subject → create/admit effect → execute or readback → effect and terminal outbox. `0049b` resolves the writer workdir from the reserved physical identity, never `display_path` or CWD. `0048b` renews long stage leases from the supervising goroutine while heartbeat continues, and the Oban grace reaper settles overdue Runs as `failed` with the request held for a human. | Bound writer Resume, physical reservation and local-ID stage listing are shipped in `0049b`; later lifecycle changes follow the queue. |
-| Portal Pause & Take Over / Take Driver | Driver CAS, fence stage intents, abort, store launch-bound pause target. `resume_gdd` requires more than takeover or successful terminal. | `0049c` derive barriers; terminal and stop stay independent. |
+| Portal Pause & Take Over / Take Driver | Driver CAS, fence stage intents, abort. Pause barriers are derived from stop facts; `resume_gdd` requires more than takeover or successful terminal. | Terminal and stop stay independent. |
 | Portal Switch Agent | Initiate → durable abort → `WaitStopped` → stop receipt (atomically ends source Run/Request) → seed/install/fallback → completion → target Admit/Start → resumed receipt. `0047b` Bind makes a product-bound source reachable; `0048a` walks the product-bound HTTP switch stop/end/completion and fixture suites cover resumed identity and fences. | Later lifecycle changes follow the queue. |
 | In-place relay / Snapshot Relay | Driver transfer needs no Git movement. Snapshot Relay stages exact candidate → consent → reserve → verified import → rebind. `0047b` Bind supplies the source binding; the product-bound stage/consent/get/reserve/complete path and former-host refusal are witnessed without SQL binding. | No lifecycle change beyond `0049b` reservation order; Relay alone remains the rebind path. |
 | Daemon disconnect/restart or lost ACK | `serve`/`recover` replay sequenced outbox under surviving instance credential; heartbeat replays ready releases; recover exact Admit, Start/Publish/Hold/stop/terminal without the memory-only Run token. Started SQLite rows do not prove OS stop; `0049b` journals Admit and local reservation before first send and replays the same `claim_id`. | `0049b` journals Admit after local reservation and keeps the stopped lock/journal until exact ACK; fail-unstarted attempts journal separate `NoLaunchStop`; `0049c` reconcile reports, retain claim without proof. Abrupt POSIX death remains insufficient. |
 | Expired lease, revoked or lost instance | Lease blocks new activity; after grace rejects new terminal. `0048b` adds per-supervisor Renew and an Oban grace reaper that ends overdue Runs as failed and holds the request for a human, with no Stop, requeue or occupancy release. `0048c` adds authorized revoke/loss Forfeit: unfinished Runs end as forfeited, active Requests are held for a human, unstopped writers receive one immutable administrative stop, and matching claim occupancy clears without writing `run_stops`/`WaitStopped` or seeding a switch; real stops and committed terminals stay intact. | `0048c` authorized Forfeit; no automatic requeue or fabricated stop proof. |
-| Operator cutover / drain | Retired in `0043`: the fresh-install product ships no legacy-fleet cutover bridge, drain endpoint, or daemon attestation; derived residual views remain. | No planned activation; [0045](../docs/goals/archive/0045-default-deny-drain-with-operator-recovery.md) was withdrawn by owner decision e5169. |
 
 ## 7. Invariants and liveness targets
 
@@ -299,9 +290,8 @@ Control owns accepted state; the daemon owns retry custody until a matching ACK.
   `local_worktree_id` before Admit, and only same-occupancy accepted Stop (`StopProof` or verified
   `NoLaunchStop`) releases the claim. `0047a` refuses unbound writer admission with
   `binding_required`; `0047b` Bind makes bound writer execution product-reachable while Relay
-  remains the only rebind; `0047c` removes the legacy CLI launch minter and refuses same-Run
-  reacquisition after a stop fact; `0049b` removes the legacy claim route and makes local
-  reservation the single pre-Admit authority on interactive, GDD and switch-target paths.
+  remains the only rebind; `0047c` refuses same-Run reacquisition after a stop fact; `0049b` makes
+  local reservation the single pre-Admit authority on interactive, GDD and switch-target paths.
 - **I2, bounded execution:** one initial wake XOR steer per target; only proven non-application
   converts once. For epoch `E`, logical turns ≤ `(initial_targets + max_agent_hops) ×
   (1 + max_reconcile_attempts)`, with `max_reconcile_attempts = 2`; old epoch cannot spend new credits.
@@ -366,6 +356,8 @@ evidence together. Semantic changes need the same independent review as wire cha
 
 ## 9. Protocol changelog
 
+History of semantic deltas. Superseded shapes are deleted, not carried.
+
 | Goal / PR | Semantic delta |
 | --- | --- |
 | `0032` / [#429](https://github.com/wxxb789/symmetry/pull/429) | Canonical HTTP steer outcomes and diff, Control-owned turn notification, removed duplicate inbound WS paths. |
@@ -374,10 +366,10 @@ evidence together. Semantic changes need the same independent review as wire cha
 | [0046](../docs/goals/archive/0046-written-protocol-and-conformance.md) / [#481](https://github.com/wxxb789/symmetry/pull/481) | Written semantics and coverage; no runtime or version change. |
 | [0047a](../docs/goals/archive/0047a-reject-unbound-writers.md) / [#482](https://github.com/wxxb789/symmetry/pull/482) | D7 interim `binding_required` refusal for unbound writer admission and `resume_gdd`; unbound writer stages are not listed; no version bump. |
 | [0047b](../docs/goals/archive/0047b-explicit-worktree-binding.md) / [#484](https://github.com/wxxb789/symmetry/pull/484) | Driver-consented initial Bind (`POST /api/v2/tasks/{task_id}/bind`, `binding_exists`, portal worktree picker) and product-bound writer/Relay witnesses; no version bump. |
-| [0047c](../docs/goals/archive/0047c-one-launch-per-run.md) / [#487](https://github.com/wxxb789/symmetry/pull/487) | One launch per Run: Control refuses reacquisition after any stop fact, daemon retains its stop journal and refuses stopped-Run reacquire, and legacy `symmetryd launch/claim/release` CLI/IPC paths are removed; no version bump. |
+| [0047c](../docs/goals/archive/0047c-one-launch-per-run.md) / [#487](https://github.com/wxxb789/symmetry/pull/487) | One launch per Run: Control refuses reacquisition after any stop fact, daemon retains its stop journal and refuses stopped-Run reacquire, and the operator `symmetryd launch/claim/release` CLI/IPC paths are removed; no version bump. |
 | [0048b](../docs/goals/archive/0048b-renew-and-expire-runs.md) / [#490](https://github.com/wxxb789/symmetry/pull/490) | Routed `recordProgress` (`POST /api/v2/runs/{run_id}/progress`, `renew-run`) renews a live lease by 600s; daemon renews from the supervising goroutine, not heartbeat; Oban expiry reaper ends Runs strictly after `lease_expires_at + 480 s` as failed with the owning Request held for a human; no wire version bump. |
 | [0048c](../docs/goals/archive/0048c-forfeit-lost-instance.md) / [#491](https://github.com/wxxb789/symmetry/pull/491) | Authorized revoke/declared-loss Forfeit ships the `forfeit-instance` control transition: advances `revoke_epoch` once, ends unfinished Runs as `forfeited` with `forfeit-<run_id>`, holds active Requests for a human, expires approvals, writes one immutable `run_admin_stops` row per unstopped writer, and clears only matching claim occupancy without writing `run_stops`/WaitStopped, seeding a switch, or overwriting real stops/committed terminals; no wire version bump. |
 | [0049a](../docs/goals/archive/0049a-replay-turn-start-and-publish.md) / [#492](https://github.com/wxxb789/symmetry/pull/492) | Durable `(run_id, turn_id)` Start/Publish/Hold receipts in Control plus pre-send daemon outbox journaling and exact replay; Start after close returns additive `turn_closed`; ordinary visible Publish omits the forbidden `turn_ref`; no protocol version, occupancy or lease change. |
-| [0049b](../docs/goals/archive/0049b-writer-occupancy-and-admission.md) + [0040](../docs/goals/archive/0040-one-wire-stop-proof.md) / [#493](https://github.com/wxxb789/symmetry/pull/493) | Protocol `2.2.0`: daemon-journaled UUIDv7 `claim_id` plus local reservation before every writer Admit; unique `runs.claim_id` with exact replay/token rotation; `claim_id`-only Run Fence and retired `launch_id`/`receipt_id`/`runtime_epoch`/`generation` wire echoes and legacy claim route; one four-field `StopProof`, one stop per new Run, separate verified `NoLaunchStop` (never I4), distinct release errors without any-409 tolerance. Fresh-install cutover; no drain procedure. |
-| [0049c](../docs/goals/archive/0049c-derived-pause-and-drain.md) / [#494](https://github.com/wxxb789/symmetry/pull/494) | Derived pause/occupancy/drain SQL views and `SymmetryControl.Predicates`; pre-cutover evidence-less history retired once as `legacy_retired`; stored pause-target columns removed; additive optional `reconcile` list on `WorktreeHeartbeatAck` records divergence and drives daemon journal replay without treating heartbeat, Forfeit, `NoLaunchStop`, expiry or retirement as WaitStopped/I4 proof; no version bump. |
-| [0043](../docs/goals/archive/0043-retire-cutover-bridge.md) / [#497](https://github.com/wxxb789/symmetry/pull/497) | Retired the one-time legacy-fleet cutover bridge on a fresh install: removed `/api/v2/cutover/*` drain and inventory endpoints, `SymmetryControl.Cutover` and domain guards, `cutover_drain_*` error codes, daemon `cutover attest/gate` and handwritten WAL parser, bridge schema, runbook procedure, and upgrade rehearsal. Immutable stop evidence (`run_stops`, `run_stops_legacy`) and the `0049c` derived views remain; no version bump. |
+| [0049b](../docs/goals/archive/0049b-writer-occupancy-and-admission.md) + [0040](../docs/goals/archive/0040-one-wire-stop-proof.md) / [#493](https://github.com/wxxb789/symmetry/pull/493) | Protocol `2.2.0`: daemon-journaled UUIDv7 `claim_id` plus local reservation before every writer Admit; unique `runs.claim_id` with exact replay/token rotation; `claim_id`-only Run Fence and removed the `launch_id`/`receipt_id`/`runtime_epoch`/`generation` wire echoes and the claim route; one four-field `StopProof`, one stop per new Run, separate verified `NoLaunchStop` (never I4), distinct release errors without any-409 tolerance. Fresh-install cutover; no drain procedure. |
+| [0049c](../docs/goals/archive/0049c-derived-pause-and-drain.md) / [#494](https://github.com/wxxb789/symmetry/pull/494) | Derived pause/occupancy/drain SQL views and `SymmetryControl.Predicates`; stored pause-target columns removed; additive optional `reconcile` list on `WorktreeHeartbeatAck` records divergence and drives daemon journal replay without treating heartbeat, Forfeit, `NoLaunchStop`, expiry or retirement as WaitStopped/I4 proof; no version bump. |
+| [0043](../docs/goals/archive/0043-retire-cutover-bridge.md) / [#497](https://github.com/wxxb789/symmetry/pull/497) | Retired the one-time legacy-fleet cutover bridge on a fresh install: removed `/api/v2/cutover/*` drain and inventory endpoints, `SymmetryControl.Cutover` and domain guards, `cutover_drain_*` error codes, daemon `cutover attest/gate` and handwritten WAL parser, bridge schema, runbook procedure, and upgrade rehearsal. Immutable stop evidence (`run_stops`) and the `0049c` derived views remain; no version bump. |

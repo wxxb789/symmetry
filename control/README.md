@@ -33,9 +33,14 @@ mix ecto.setup
 mix phx.server
 ```
 
+The schema is one baseline, split by domain under `priv/repo/migrations/`. There is no
+upgrade chain before 1.0 ([ADR 0006](../docs/adr/0006-pre-1-0-no-compatibility.md)): a
+schema change edits the baseline, and every existing database is then re-created with
+`mix ecto.reset` (`MIX_ENV=test mix ecto.reset` for the test database, which `mix test`
+only creates and migrates).
+
 The endpoint listens on `http://127.0.0.1:4000`. `/portal` serves the built Solid shell
-and `/api/v2/*` exposes the v2 API. `/api/v1/*` is retired and answers
-`410 protocol_retired` before body parsing.
+and `/api/v2/*` exposes the v2 API.
 
 Auth is zero-secret Microsoft Entra ID: browser authorization code + PKCE with an
 `HttpOnly` session cookie, and Device Code Flow for daemon enrollment. A `:dev`/`:test`
@@ -54,8 +59,7 @@ cp .env.production.example .env.production
 docker compose -f compose.production.yaml --env-file .env.production up -d --build
 ```
 
-The full procedure, Entra App Registration settings, TLS, key rotation and upgrade path
-are in [`docs/runbooks/deployment.md`](../docs/runbooks/deployment.md). Daemon
+The full procedure, Entra App Registration settings, TLS and key rotation are in [`docs/runbooks/deployment.md`](../docs/runbooks/deployment.md). Daemon
 installation and enrollment are in
 [`docs/runbooks/symmetryd-onboarding.md`](../docs/runbooks/symmetryd-onboarding.md).
 
@@ -67,7 +71,6 @@ installation and enrollment are in
   and process trees belong to `symmetryd`.
 - Wire contracts are canonical JSON Schema Draft 2020-12 in
   `contracts/generated/schemas/`, validated by `jsv` after a strict raw-JSON scan.
-  The v1 protocol is retired.
 - Production refuses to boot with a present dev auth bypass, blank Entra IDs, an
   insecure public origin, an unspecified Cloak key id, or a malformed key ring.
 

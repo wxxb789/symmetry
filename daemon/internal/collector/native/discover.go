@@ -35,17 +35,6 @@ func OpaqueSourceID(kind, canonicalPath string) string {
 	return kind + ":" + h
 }
 
-// SourceIdentityKind seeds a kind's durable SourceRef.SourceID. A kind whose
-// wire HarnessKind was renamed keeps the retired seed: reseeding it would look
-// up no cursor, re-read the whole transcript from offset 0, and strand every
-// staged batch under the previous key.
-func SourceIdentityKind(kind string) string {
-	if kind == "claude_code" {
-		return "claude"
-	}
-	return kind
-}
-
 // WalkSources discovers every JSONL transcript under roots accepted by accept.
 // Only regular files are considered and directories named .git/node_modules are
 // skipped.
@@ -84,7 +73,7 @@ func WalkSources(
 		if resolved, err := filepath.EvalSymlinks(absolute); err == nil && resolved != "" {
 			canonical = resolved
 		}
-		sourceID := OpaqueSourceID(SourceIdentityKind(kind), canonical)
+		sourceID := OpaqueSourceID(kind, canonical)
 		if _, ok := seen[sourceID]; ok {
 			return
 		}
@@ -148,12 +137,6 @@ func WalkSources(
 	}
 	sort.Slice(refs, func(i, j int) bool { return refs[i].SourceID < refs[j].SourceID })
 	return refs, errors.Join(errs...)
-}
-
-// ReadHead reads the bounded first non-empty header line of path.
-func ReadHead(ctx context.Context, path string) ([]byte, error) {
-	head, _, _, _, err := collector.ReadHeaderAndFileID(ctx, path, MaxHeadBytes)
-	return head, err
 }
 
 // ReadRecordAt reads one newline-terminated JSONL line starting at offset from

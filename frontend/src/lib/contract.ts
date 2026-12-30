@@ -9,24 +9,15 @@ import { protocolValidators } from "@symmetry/contracts/browser";
 import { portalPath } from "./portal-path.ts";
 import type { ErrorCode } from "./protocol.ts";
 
-type ExecutionMode = v.InferOutput<(typeof protocolValidators)["execution-mode"]>;
-
 /** The wire `RoomDriverProjection` (`user_id`/`revision`) normalized to the portal's driver view. */
 export interface DriverState {
   readonly driver_user_id: string | null;
   readonly driver_revision: number;
-  readonly execution_mode: ExecutionMode;
+  readonly execution_mode: v.InferOutput<(typeof protocolValidators)["execution-mode"]>;
   readonly mode_generation: number;
 }
 
-interface WireDriverProjection {
-  readonly user_id: string;
-  readonly revision: number;
-  readonly execution_mode: ExecutionMode;
-  readonly mode_generation: number;
-}
-
-const normalizeDriver = (raw: WireDriverProjection | null): DriverState | null =>
+const normalizeDriver = (raw: RawProjection["driver"]): DriverState | null =>
   raw === null
     ? null
     : {
@@ -229,20 +220,11 @@ export type TaskSwitchReceipt = v.InferOutput<typeof TaskSwitchReceipt>;
 export const WorkroomRedactReceipt = protocolValidators["workroom-redact-receipt"];
 export type WorkroomRedactReceipt = v.InferOutput<typeof WorkroomRedactReceipt>;
 
-/** Mode 3 external-effect outcomes surfaced from takeover receipts when present. */
-export type TakeoverOutcome =
-  | "superseded"
-  | "potentially_issued"
-  | "already_issued"
-  | "unknown_needs_readback"
-  | "aborted_before_send";
-
 /** Transport-adapted accepted receipt fed into the reducer (from a typed channel reply or HTTP receipt). */
 export interface CommandReceipt {
   readonly client_msg_id: string;
   readonly status: "accepted";
   readonly seq?: number | null;
-  readonly outcome?: TakeoverOutcome | null;
   readonly switch_id?: string | null;
   readonly replayed?: boolean;
 }
@@ -278,7 +260,7 @@ export const LoginStart = v.pipe(
   v.check((start) => isAuthorizeUrl(start.authorize_url), "authorize_url must be an Entra authorize URL"),
 );
 
-/** The generated `auth-session` contract validator (`contracts/spec/models/legacy/auth-session.tsp`). */
+/** The generated `auth-session` contract validator (`contracts/spec/models/auth/auth-session.tsp`). */
 export const AuthSession = protocolValidators["auth-session"];
 export type SessionUser = v.InferOutput<typeof AuthSession>["user"];
 
@@ -346,6 +328,8 @@ export type CliCapability = FleetInstance["harnesses"][number];
 export type BundleArtifact = FleetResponse["pending_approvals"][number];
 export type MergeProposal = FleetResponse["merge_proposals"][number];
 
-/** Mutation replies whose body the portal does not read. */
-export const UnreadReceipt = v.record(v.string(), v.unknown());
-export type UnreadReceipt = v.InferOutput<typeof UnreadReceipt>;
+export const RelayConsentReceipt = protocolValidators["workroom-relay-consent-receipt"];
+export const MemoryRevisionReceipt = protocolValidators["archive-memory-note-revision-view"];
+export const MemorySupersedeReceipt = protocolValidators["archive-supersede-note-view"];
+export const HarnessApprovals = protocolValidators["harness-approvals"];
+export const MergeProposalAck = protocolValidators["harness-merge-proposal-ack"];

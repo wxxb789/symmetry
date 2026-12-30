@@ -171,7 +171,7 @@ const api = {
       needsSnapshot: diagnostics?.needsSnapshotOnVisible ?? false,
       hiddenBytes: diagnostics?.hiddenBytes ?? 0,
       hiddenChunks: diagnostics?.hiddenChunks ?? 0,
-      streamLength: diagnostics?.streamedChars ?? 0,
+      streamLength: diagnostics?.streamBufferChars ?? 0,
       mountedRows: document.querySelectorAll("[data-row-key]").length,
       highlighter: highlighterStats(),
       markdownCache: markdownCacheStats(),

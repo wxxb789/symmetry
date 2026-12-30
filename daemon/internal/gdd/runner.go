@@ -102,33 +102,6 @@ func SanitizedIsolatedGitEnv(cfg *IsolatedCredentialConfig) []string {
 	return env
 }
 
-// SanitizedCodingTurnEnv strips ambient VCS publication credentials (`GH_TOKEN`,
-// `GITHUB_TOKEN`, `AZURE_DEVOPS_EXT_PAT`, `GIT_ASKPASS`, `SSH_ASKPASS`) from coding
-// turns so ordinary coding processes cannot access automation publication tokens (P1-04).
-func SanitizedCodingTurnEnv(base []string) []string {
-	if base == nil {
-		base = os.Environ()
-	}
-	env := make([]string, 0, len(base))
-	for _, kv := range base {
-		key, _, ok := strings.Cut(kv, "=")
-		// Skip empty/malformed keys (including Windows drive-relative `=C:=...` pseudo-vars
-		// which `proc.StartTree` rejects as invalid environment entries).
-		if !ok || strings.TrimSpace(key) == "" {
-			continue
-		}
-		upper := strings.ToUpper(key)
-		switch upper {
-		case "GH_TOKEN", "GITHUB_TOKEN", "AZURE_DEVOPS_EXT_PAT", "GIT_ASKPASS", "SSH_ASKPASS",
-			"SYMMETRY_GDD_GITHUB_TOKEN", "SYMMETRY_GDD_AZURE_TOKEN":
-			continue
-		default:
-			env = append(env, kv)
-		}
-	}
-	return env
-}
-
 // SanitizedSharedGitEnv strips system/global/parameter Git config AND all transport
 // override env vars (`GIT_SSH`, `GIT_SSH_COMMAND`, `GIT_PROXY_COMMAND`, `GIT_CONFIG_*`,
 // `GIT_DIR`, `GIT_WORK_TREE`, `GIT_COMMON_DIR`, `GIT_EXEC_PATH`) while preserving the

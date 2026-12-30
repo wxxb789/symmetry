@@ -13,7 +13,6 @@ import { archiveQuarantineRequest } from "./archive-quarantine-request.ts";
 import { archiveSearchReceipt } from "./archive-search-receipt.ts";
 import { archiveSearchRequest } from "./archive-search-request.ts";
 import { archiveSupersedeNoteView } from "./archive-supersede-note-view.ts";
-import { archiveTurn } from "./archive-turn.ts";
 import { artifactPinRequest } from "./artifact-pin-request.ts";
 import { authConfig } from "./auth-config.ts";
 import { authSession } from "./auth-session.ts";
@@ -58,7 +57,6 @@ import { harnessKind } from "./harness-kind.ts";
 import { harnessMergeProposal } from "./harness-merge-proposal.ts";
 import { harnessMergeProposalAck } from "./harness-merge-proposal-ack.ts";
 import { harnessProposalConsent } from "./harness-proposal-consent.ts";
-import { harnessReport } from "./harness-report.ts";
 import { harnessTeamCredential } from "./harness-team-credential.ts";
 import { healthStatus } from "./health-status.ts";
 import { instancePosterAuthorizationView } from "./instance-poster-authorization-view.ts";
@@ -113,7 +111,6 @@ import { receipts } from "./receipts.ts";
 import { redactEventRequest } from "./redact-event-request.ts";
 import { relayCompleteRequest } from "./relay-complete-request.ts";
 import { relayConsentRequest } from "./relay-consent-request.ts";
-import { relayEnvelope } from "./relay-envelope.ts";
 import { relayInviteRequest } from "./relay-invite-request.ts";
 import { relayReconcileRequest } from "./relay-reconcile-request.ts";
 import { relayReserveRequest } from "./relay-reserve-request.ts";
@@ -126,13 +123,9 @@ import { roomMessageRequest } from "./room-message-request.ts";
 import { roomStateUpdated } from "./room-state-updated.ts";
 import { runApprovalReceipt } from "./run-approval-receipt.ts";
 import { runChunk } from "./run-chunk.ts";
-import { runCommand } from "./run-command.ts";
 import { runCommandAck } from "./run-command-ack.ts";
 import { runCommandFramePayload } from "./run-command-frame-payload.ts";
 import { runDriverReceipt } from "./run-driver-receipt.ts";
-import { runFence } from "./run-fence.ts";
-import { runFenceFields } from "./run-fence-fields.ts";
-import { runFenceTuple } from "./run-fence-tuple.ts";
 import { runGddControlReceipt } from "./run-gdd-control-receipt.ts";
 import { runHeldDraftReceipt } from "./run-held-draft-receipt.ts";
 import { runProgressReceipt } from "./run-progress-receipt.ts";
@@ -219,7 +212,6 @@ export const validators = {
   "archive-search-receipt": archiveSearchReceipt,
   "archive-search-request": archiveSearchRequest,
   "archive-supersede-note-view": archiveSupersedeNoteView,
-  "archive-turn": archiveTurn,
   "artifact-pin-request": artifactPinRequest,
   "auth-config": authConfig,
   "auth-session": authSession,
@@ -264,7 +256,6 @@ export const validators = {
   "harness-merge-proposal": harnessMergeProposal,
   "harness-merge-proposal-ack": harnessMergeProposalAck,
   "harness-proposal-consent": harnessProposalConsent,
-  "harness-report": harnessReport,
   "harness-team-credential": harnessTeamCredential,
   "health-status": healthStatus,
   "instance-poster-authorization-view": instancePosterAuthorizationView,
@@ -319,7 +310,6 @@ export const validators = {
   "redact-event-request": redactEventRequest,
   "relay-complete-request": relayCompleteRequest,
   "relay-consent-request": relayConsentRequest,
-  "relay-envelope": relayEnvelope,
   "relay-invite-request": relayInviteRequest,
   "relay-reconcile-request": relayReconcileRequest,
   "relay-reserve-request": relayReserveRequest,
@@ -332,13 +322,9 @@ export const validators = {
   "room-state-updated": roomStateUpdated,
   "run-approval-receipt": runApprovalReceipt,
   "run-chunk": runChunk,
-  "run-command": runCommand,
   "run-command-ack": runCommandAck,
   "run-command-frame-payload": runCommandFramePayload,
   "run-driver-receipt": runDriverReceipt,
-  "run-fence": runFence,
-  "run-fence-fields": runFenceFields,
-  "run-fence-tuple": runFenceTuple,
   "run-gdd-control-receipt": runGddControlReceipt,
   "run-held-draft-receipt": runHeldDraftReceipt,
   "run-progress-receipt": runProgressReceipt,

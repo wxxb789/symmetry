@@ -3,7 +3,7 @@ Symmetry control plane installed as {{ include "symmetry.fullname" . }}.
 Health endpoints:
   liveness   GET /healthz/live    (process only)
   readiness  GET /healthz/ready   (PostgreSQL 18 roundtrip)
-  legacy     GET /healthz         (unchanged Compose/monitor contract)
+  version    GET /healthz         (status and version, for Compose and monitors)
 
 {{- if .Values.ingress.enabled }}
 Ingress: {{ .Values.ingress.className | default "cluster default" }} class

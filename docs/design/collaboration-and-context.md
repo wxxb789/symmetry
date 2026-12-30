@@ -168,13 +168,12 @@ Switching agents in `(instance_id, worktree_id)` executes as an idempotent durab
 | `InitiateSwitch(u, from_run, to_prof)` | `u == driver_user_id` (matching `driver_revision`); `active_switch_id IS NULL` | Insert `agent_switch_handoffs(state='stopping')`; set `active_switch_id`; request End of the source | Wake daemon to drain & prove `WaitStopped`. |
 | `CompleteSwitchStop(switch_id, proof)` | Valid source fence, `WaitStopped` proof, and post-stop Git snapshot | Commit the source Stop and End at accepted stop proof. Completion then finishes seeding/receipt, clears `active_switch_id`, and permits separate target admission. | Broadcast `switch_receipt`; wake B's queued turn. |
 
-**Derived barriers (D4):** For a Task, `pause_satisfied` means every post-cutover admitted writer
-has a stop fact. `resume_allowed` additionally requires no live writer and no unresolved intents.
-`occupied` means an admitted writer lacks a stop fact; the claim indexes that occupancy. Historical
-evidence and `legacy_retired` account for pre-cutover rows without declaring their trees stopped.
-The derived predicates expose liveness and occupancy independently: a terminal or expired Run can
-still occupy a worktree. The Control-side residual view additionally requires no open switch, relay,
-or intent before reporting `control_drained`. Do not store a pause target.
+**Derived barriers (D4):** For a Task, `pause_satisfied` means every admitted writer has a stop
+fact. `resume_allowed` additionally requires no live writer and no unresolved intents. `occupied`
+means an admitted writer lacks a stop fact; the claim indexes that occupancy. The derived
+predicates expose liveness and occupancy independently: a terminal or expired Run can still occupy
+a worktree. The Control-side residual view additionally requires no open switch, relay, or intent
+before reporting `control_drained`. Do not store a pause target.
 
 ### Required Invariants (Checked via `StreamData` / `fast-check` Stateful Generators & Integration Tests)
 *(Note: 1,000+ shrinking property runs sample counterexamples across interleavings; they are a required CI gate, not a mathematical proof. Quint/TLC is limited to the Run Fence and the release seam; see [architecture-refactor-v2.md §5.2](architecture-refactor-v2.md#52-formal-verification-scope-goals-00330034).)*

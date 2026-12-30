@@ -33,7 +33,7 @@ lowest-common-denominator dialect.
 
 > **Project status:** Symmetry v2 (`0011`–`0031`) is merged and verified. Current release:
 > **`0.3.0`** (tag `v0.3.0`) — adding the TypeSpec / OpenAPI 3.1 / JSON Schema Draft 2020-12
-> protocol seam, deepened Control/Daemon seams (`Execution.Fence`, `Worktrees.WriterLock`,
+> protocol seam, deepened Control/Daemon seams (`Execution.Fence`, `Worktrees.Occupancy`,
 > `internal/harness`, `internal/supervise`, `RecordDecoder`, resident `symmetryd serve` over
 > owner-only local IPC), and first-class GitHub Copilot CLI support. Accepted under the
 > zero-human automated verification policy; real Microsoft Entra tenant click-through
@@ -251,7 +251,7 @@ mix phx.server
 
 The control plane listens on `http://localhost:4000`; `/portal` serves the built Solid
 shell (run `pnpm --filter @symmetry/frontend build` first) and `/api/v2/*` exposes the v2
-API. `/api/v1/*` is retired and answers `410 protocol_retired`.
+API.
 
 Daemon enrollment is interactive:
 
@@ -361,8 +361,8 @@ See [deployment](docs/runbooks/deployment.md) and
   settlement accepts a new unsuperseded transition within `lease_expires_at + 8
   minutes`, keeps an exact `(run_id, transition_id)` plus canonical-body replay
   idempotent, and recovers after restart with the durable `instance_token`.
-- **Production guards** — `/api/v1/*` answers `410 protocol_retired` before body parsing;
-  dev/test auth bypass modules and routes do not exist in a `MIX_ENV=prod` build.
+- **Production guards** — dev/test auth bypass modules and routes do not exist in a
+  `MIX_ENV=prod` build.
 
 See the [design decisions](docs/design/README.md),
 [architecture and auth](docs/design/architecture-and-auth.md), and
@@ -382,8 +382,7 @@ See the [design decisions](docs/design/README.md),
   safety margin is reported as a diagnostic warning.
 
 See [`daemon, harness and automation`](docs/design/daemon-harness-and-automation.md) for
-the owned process-group/Windows Job boundary. The v1 stop recipe is preserved as
-historical evidence under [`docs/v1-runbooks/`](docs/v1-runbooks/README.md).
+the owned process-group/Windows Job boundary.
 
 ## Project status
 
@@ -441,7 +440,9 @@ symmetry/
 
 `docs/runbooks/` is current operations, `docs/design/` is normative, and
 `docs/goals/archive/` holds archived contracts. `docs/protocol-v1.md` is historical
-evidence of the retired v1 protocol. `docs/evidence/` is valid only for its own date,
+evidence of the retired v1 protocol. Until 1.0 there is no compatibility or
+data-migration path ([ADR-0006](docs/adr/0006-pre-1-0-no-compatibility.md)).
+`docs/evidence/` is valid only for its own date,
 Subject and proof scope; `docs/TODO.md` holds only undone or in-progress work, with done
 items moved to `docs/archive/CLOSED-TODO.md`.
 
@@ -452,7 +453,7 @@ items moved to `docs/archive/CLOSED-TODO.md`.
 | [Sessions, memory and dreaming](docs/design/sessions-memory-dreaming.md) | Archive FTS, quarantine, recall MCP and Dreaming claims |
 | [Daemon, harness and automation](docs/design/daemon-harness-and-automation.md) | Probes, harness sync, GDD subject binding, PR review isolation |
 | [Quality gates](docs/design/quality.md) | Required checks, invariants and evidence rules |
-| [Deployment](docs/runbooks/deployment.md) | Entra app registration, production Compose, TLS and upgrades |
+| [Deployment](docs/runbooks/deployment.md) | Entra app registration, production Compose, TLS and redeployment |
 | [symmetryd onboarding](docs/runbooks/symmetryd-onboarding.md) | Install, verify, enroll, serve and recover the daemon |
 | [Runbooks](docs/runbooks/README.md) | All operator procedures and opt-in verification recipes |
 | [CHANGELOG](CHANGELOG.md) | The v2 baseline for the first release |

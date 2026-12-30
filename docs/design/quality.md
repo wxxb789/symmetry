@@ -32,7 +32,8 @@ records are outside the cap; the maintained code they describe remains inside it
 
 ## Mandatory Invariants
 
-- `/api/v1/*` answers `410 protocol_retired`; v2 clients use `/api/v2/*` and the sockets on `/socket`.
+- Clients use `/api/v2/*` and the sockets on `/socket`; no retired route or legacy alias exists
+  ([ADR-0006](../adr/0006-pre-1-0-no-compatibility.md)).
 - Dev/test authentication bypass modules and routes do not exist in `MIX_ENV=prod` builds.
 - Raw-JSON scanning precedes every schema decode: duplicate members, invalid UTF-8, and bare
   integers outside `-(2^53 - 1)..(2^53 - 1)` are rejected before Draft 2020-12 validation (format assertions enabled in all three runtimes; browser SPA never bundles `ajv` runtime).

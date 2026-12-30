@@ -30,6 +30,7 @@ defmodule SymmetryControl.Runs do
   alias SymmetryControl.Execution.RunEnd
   alias SymmetryControl.Gdd.Intents
   alias SymmetryControl.Repo
+  alias SymmetryControl.Runs.Run
   alias SymmetryControl.UUID
   alias SymmetryControl.Workrooms.Approvals
   alias SymmetryControl.Workrooms.Notify
@@ -38,7 +39,7 @@ defmodule SymmetryControl.Runs do
   alias SymmetryControl.Worktrees.Occupancy
   alias SymmetryControl.Worktrees.StopProof
 
-  @active_states ["claimed", "running", "stopping"]
+  @active_states Run.active_states()
 
   @type receipt_error ::
           :receipt_not_found
@@ -353,6 +354,7 @@ defmodule SymmetryControl.Runs do
 
               # The accepted switch Stop commits the source Run's End in the same transaction.
               ended = end_switch_source!(from_run_uuid, switch_id)
+              # The handoff itself changed, so the source room is bumped even when the End was a replay.
               affected_room_ids = Enum.uniq(room_ids ++ [ended.room.id])
               Enum.each(affected_room_ids, &StateVersion.bump!/1)
 
@@ -526,8 +528,7 @@ defmodule SymmetryControl.Runs do
   Makes `turn_id` the active turn of a startable Run and moves it to `running`.
 
   `turn` carries the verified seed cut (`seed_room_seq`, `seed_sha256`), the causal
-  `epoch_id`, the `steer_mode` and the immutable Start `receipt`. The caller holds the
-  Run lock.
+  `epoch_id` and the `steer_mode`. The caller holds the Run lock.
   """
   @spec activate_turn!(String.t(), map()) :: :ok
   def activate_turn!(run_id, %{turn_id: turn_id, seed_room_seq: seed_room_seq} = turn) do
@@ -547,7 +548,6 @@ defmodule SymmetryControl.Runs do
           dispatched_turn_id: nil,
           dispatched_redaction_version: nil,
           epoch_id: turn.epoch_id,
-          start_turn_receipt: turn.receipt,
           updated_at: Clock.now()
         ]
       )

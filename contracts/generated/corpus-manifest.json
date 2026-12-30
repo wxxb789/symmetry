@@ -456,38 +456,6 @@
     "code": null
   },
   {
-    "key": "schema/archive-turn/valid/basic.json",
-    "path": "fixtures/schema/archive-turn/valid/basic.json",
-    "kind": "schema",
-    "schema": "archive-turn",
-    "verdict": "accepted",
-    "code": null
-  },
-  {
-    "key": "schema/archive-turn/invalid/__unexpected.json",
-    "path": "fixtures/schema/archive-turn/invalid/__unexpected.json",
-    "kind": "schema",
-    "schema": "archive-turn",
-    "verdict": "rejected",
-    "code": null
-  },
-  {
-    "key": "schema/archive-turn/invalid/bad-role.json",
-    "path": "fixtures/schema/archive-turn/invalid/bad-role.json",
-    "kind": "schema",
-    "schema": "archive-turn",
-    "verdict": "rejected",
-    "code": null
-  },
-  {
-    "key": "schema/archive-turn/invalid/duplicate-files-touched.json",
-    "path": "fixtures/schema/archive-turn/invalid/duplicate-files-touched.json",
-    "kind": "schema",
-    "schema": "archive-turn",
-    "verdict": "rejected",
-    "code": null
-  },
-  {
     "key": "schema/artifact-pin-request/valid/generated.json",
     "path": "fixtures/schema/artifact-pin-request/valid/generated.json",
     "kind": "schema",
@@ -1396,38 +1364,6 @@
     "path": "fixtures/schema/harness-proposal-consent/invalid/declined.json",
     "kind": "schema",
     "schema": "harness-proposal-consent",
-    "verdict": "rejected",
-    "code": null
-  },
-  {
-    "key": "schema/harness-report/valid/installed.json",
-    "path": "fixtures/schema/harness-report/valid/installed.json",
-    "kind": "schema",
-    "schema": "harness-report",
-    "verdict": "accepted",
-    "code": null
-  },
-  {
-    "key": "schema/harness-report/valid/nanosecond-timestamp.json",
-    "path": "fixtures/schema/harness-report/valid/nanosecond-timestamp.json",
-    "kind": "schema",
-    "schema": "harness-report",
-    "verdict": "accepted",
-    "code": null
-  },
-  {
-    "key": "schema/harness-report/invalid/__unexpected.json",
-    "path": "fixtures/schema/harness-report/invalid/__unexpected.json",
-    "kind": "schema",
-    "schema": "harness-report",
-    "verdict": "rejected",
-    "code": null
-  },
-  {
-    "key": "schema/harness-report/invalid/unknown-kind.json",
-    "path": "fixtures/schema/harness-report/invalid/unknown-kind.json",
-    "kind": "schema",
-    "schema": "harness-report",
     "verdict": "rejected",
     "code": null
   },
@@ -2464,30 +2400,6 @@
     "code": null
   },
   {
-    "key": "schema/relay-envelope/valid/basic.json",
-    "path": "fixtures/schema/relay-envelope/valid/basic.json",
-    "kind": "schema",
-    "schema": "relay-envelope",
-    "verdict": "accepted",
-    "code": null
-  },
-  {
-    "key": "schema/relay-envelope/invalid/__unexpected.json",
-    "path": "fixtures/schema/relay-envelope/invalid/__unexpected.json",
-    "kind": "schema",
-    "schema": "relay-envelope",
-    "verdict": "rejected",
-    "code": null
-  },
-  {
-    "key": "schema/relay-envelope/invalid/bad-candidate-oid.json",
-    "path": "fixtures/schema/relay-envelope/invalid/bad-candidate-oid.json",
-    "kind": "schema",
-    "schema": "relay-envelope",
-    "verdict": "rejected",
-    "code": null
-  },
-  {
     "key": "schema/relay-invite-request/valid/generated.json",
     "path": "fixtures/schema/relay-invite-request/valid/generated.json",
     "kind": "schema",
@@ -2952,78 +2864,6 @@
     "code": null
   },
   {
-    "key": "schema/run-command/valid/basic.json",
-    "path": "fixtures/schema/run-command/valid/basic.json",
-    "kind": "schema",
-    "schema": "run-command",
-    "verdict": "accepted",
-    "code": null
-  },
-  {
-    "key": "schema/run-command/valid/kind-abort.json",
-    "path": "fixtures/schema/run-command/valid/kind-abort.json",
-    "kind": "schema",
-    "schema": "run-command",
-    "verdict": "accepted",
-    "code": null
-  },
-  {
-    "key": "schema/run-command/valid/kind-approve_tool.json",
-    "path": "fixtures/schema/run-command/valid/kind-approve_tool.json",
-    "kind": "schema",
-    "schema": "run-command",
-    "verdict": "accepted",
-    "code": null
-  },
-  {
-    "key": "schema/run-command/valid/kind-steer.json",
-    "path": "fixtures/schema/run-command/valid/kind-steer.json",
-    "kind": "schema",
-    "schema": "run-command",
-    "verdict": "accepted",
-    "code": null
-  },
-  {
-    "key": "schema/run-command/invalid/__unexpected.json",
-    "path": "fixtures/schema/run-command/invalid/__unexpected.json",
-    "kind": "schema",
-    "schema": "run-command",
-    "verdict": "rejected",
-    "code": null
-  },
-  {
-    "key": "schema/run-command/invalid/kind-abort-extra-payload.json",
-    "path": "fixtures/schema/run-command/invalid/kind-abort-extra-payload.json",
-    "kind": "schema",
-    "schema": "run-command",
-    "verdict": "rejected",
-    "code": null
-  },
-  {
-    "key": "schema/run-command/invalid/kind-approve_tool-extra-payload.json",
-    "path": "fixtures/schema/run-command/invalid/kind-approve_tool-extra-payload.json",
-    "kind": "schema",
-    "schema": "run-command",
-    "verdict": "rejected",
-    "code": null
-  },
-  {
-    "key": "schema/run-command/invalid/kind-steer-extra-payload.json",
-    "path": "fixtures/schema/run-command/invalid/kind-steer-extra-payload.json",
-    "kind": "schema",
-    "schema": "run-command",
-    "verdict": "rejected",
-    "code": null
-  },
-  {
-    "key": "schema/run-command/invalid/unsafe-integer.json",
-    "path": "fixtures/schema/run-command/invalid/unsafe-integer.json",
-    "kind": "schema",
-    "schema": "run-command",
-    "verdict": "rejected",
-    "code": null
-  },
-  {
     "key": "schema/run-command-ack/valid/generated.json",
     "path": "fixtures/schema/run-command-ack/valid/generated.json",
     "kind": "schema",
@@ -3116,78 +2956,6 @@
     "path": "fixtures/schema/run-driver-receipt/invalid/__unexpected.json",
     "kind": "schema",
     "schema": "run-driver-receipt",
-    "verdict": "rejected",
-    "code": null
-  },
-  {
-    "key": "schema/run-fence/valid/generated.json",
-    "path": "fixtures/schema/run-fence/valid/generated.json",
-    "kind": "schema",
-    "schema": "run-fence",
-    "verdict": "accepted",
-    "code": null
-  },
-  {
-    "key": "schema/run-fence/invalid/__unexpected.json",
-    "path": "fixtures/schema/run-fence/invalid/__unexpected.json",
-    "kind": "schema",
-    "schema": "run-fence",
-    "verdict": "rejected",
-    "code": null
-  },
-  {
-    "key": "schema/run-fence/invalid/retired-fence-fields.json",
-    "path": "fixtures/schema/run-fence/invalid/retired-fence-fields.json",
-    "kind": "schema",
-    "schema": "run-fence",
-    "verdict": "rejected",
-    "code": null
-  },
-  {
-    "key": "schema/run-fence-fields/valid/generated.json",
-    "path": "fixtures/schema/run-fence-fields/valid/generated.json",
-    "kind": "schema",
-    "schema": "run-fence-fields",
-    "verdict": "accepted",
-    "code": null
-  },
-  {
-    "key": "schema/run-fence-fields/invalid/__unexpected.json",
-    "path": "fixtures/schema/run-fence-fields/invalid/__unexpected.json",
-    "kind": "schema",
-    "schema": "run-fence-fields",
-    "verdict": "rejected",
-    "code": null
-  },
-  {
-    "key": "schema/run-fence-fields/invalid/retired-fence-fields.json",
-    "path": "fixtures/schema/run-fence-fields/invalid/retired-fence-fields.json",
-    "kind": "schema",
-    "schema": "run-fence-fields",
-    "verdict": "rejected",
-    "code": null
-  },
-  {
-    "key": "schema/run-fence-tuple/valid/generated.json",
-    "path": "fixtures/schema/run-fence-tuple/valid/generated.json",
-    "kind": "schema",
-    "schema": "run-fence-tuple",
-    "verdict": "accepted",
-    "code": null
-  },
-  {
-    "key": "schema/run-fence-tuple/invalid/__unexpected.json",
-    "path": "fixtures/schema/run-fence-tuple/invalid/__unexpected.json",
-    "kind": "schema",
-    "schema": "run-fence-tuple",
-    "verdict": "rejected",
-    "code": null
-  },
-  {
-    "key": "schema/run-fence-tuple/invalid/legacy-six-field.json",
-    "path": "fixtures/schema/run-fence-tuple/invalid/legacy-six-field.json",
-    "kind": "schema",
-    "schema": "run-fence-tuple",
     "verdict": "rejected",
     "code": null
   },

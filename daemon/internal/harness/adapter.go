@@ -37,10 +37,8 @@ type Adapter interface {
 type Spec struct {
 	HarnessKind Kind
 	// Binary is the PATH name the CLI installs.
-	Binary string
-	// AliasNames are additional executable basenames that identify this CLI.
-	AliasNames []string
-	ListArgs   []string
+	Binary   string
+	ListArgs []string
 	// Declared is the design-target matrix: a claim, never a discovery result.
 	Declared Capabilities
 	// CccName is the provider token the external ccc binary documents for this
@@ -48,7 +46,8 @@ type Spec struct {
 	CccName string
 }
 
-// Describe returns the declarative description.
+// Describe returns the declarative description. Its slices are shared with the
+// adapter and must not be modified.
 func (spec Spec) Describe() Spec { return spec }
 
 // Probe runs the bounded, shell-free discovery probe for this CLI.

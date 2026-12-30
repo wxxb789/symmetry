@@ -1,6 +1,7 @@
 import { chmodSync, existsSync, mkdirSync, appendFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import process from "node:process";
+import { assertOk, runProcess } from "../../.harness/lib/process.ts";
 
 // SHA-256 values from the official gitleaks v8.30.1 release checksums asset.
 // https://github.com/gitleaks/gitleaks/releases/tag/v8.30.1
@@ -33,13 +34,13 @@ const destination = path.join(runnerTemp, `symmetry-gitleaks-${VERSION}`);
 mkdirSync(destination, { recursive: true });
 const binary = path.join(destination, "gitleaks");
 
-const currentVersion = (): string => {
+const currentVersion = async (): Promise<string> => {
   if (!existsSync(binary)) return "";
-  const probe = Bun.spawnSync([binary, "version"], { stdin: "ignore", stdout: "pipe", stderr: "ignore" });
-  return probe.exitCode === 0 ? probe.stdout.toString().trim() : "";
+  const probe = await runProcess(binary, ["version"], { timeoutMs: 60_000 });
+  return probe.code === 0 ? probe.stdout.trim() : "";
 };
 
-if (currentVersion() !== VERSION) {
+if ((await currentVersion()) !== VERSION) {
   const url = `https://github.com/gitleaks/gitleaks/releases/download/v${VERSION}/${target.archive}`;
   const response = await fetch(url);
   if (!response.ok) throw new Error(`failed to download ${url}: HTTP ${response.status}`);
@@ -50,18 +51,14 @@ if (currentVersion() !== VERSION) {
   }
   const archivePath = path.join(destination, target.archive);
   writeFileSync(archivePath, bytes);
-  const extract = Bun.spawnSync(["tar", "--extract", "--gzip", "--file", archivePath, "--directory", destination, "gitleaks"], {
-    stdin: "ignore",
-    stdout: "pipe",
-    stderr: "pipe",
-  });
-  if (extract.exitCode !== 0) {
-    throw new Error(`failed to extract gitleaks: ${extract.stderr.toString().trim()}`);
-  }
+  assertOk(
+    await runProcess("tar", ["--extract", "--gzip", "--file", archivePath, "--directory", destination, "gitleaks"], { timeoutMs: 120_000 }),
+    "failed to extract gitleaks",
+  );
   chmodSync(binary, 0o755);
 }
 
-if (currentVersion() !== VERSION) {
+if ((await currentVersion()) !== VERSION) {
   throw new Error(`gitleaks version check failed (want ${VERSION})`);
 }
 

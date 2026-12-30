@@ -3,7 +3,17 @@
   "excluded_paths": [],
   "expires_at": null,
   "file_manifest_sha256": "",
-  "manifest": {},
+  "manifest": {
+    "entries": [
+      {
+        "path": "README.md",
+        "mode": "100644",
+        "blob_oid": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "size": 12
+      }
+    ],
+    "total_bytes": 12
+  },
   "state": "a",
   "target_hostname": null,
   "target_instance_id": "00000000-0000-7000-8000-000000000000",

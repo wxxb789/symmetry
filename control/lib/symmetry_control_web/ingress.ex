@@ -1,11 +1,8 @@
 defmodule SymmetryControlWeb.Ingress do
   @moduledoc """
-  Single bounded HTTP ingress point for wire bodies and the retired v1 surface.
+  Single bounded HTTP ingress point for wire bodies.
 
-  `/api/v1/*` is answered with `410 protocol_retired` before body parsing, method override,
-  or content negotiation, so a malformed or unparsable legacy body and a non-JSON `Accept`
-  header both still observe the retirement response. Every other mutating request reads at
-  most one bounded raw body into `conn.assigns.raw_body`; contract endpoints scan and decode
+  Every mutating request reads at most one bounded raw body into `conn.assigns.raw_body`; contract endpoints scan and decode
   exactly those bytes once instead of letting a parser decode them first.
   """
 
@@ -26,16 +23,12 @@ defmodule SymmetryControlWeb.Ingress do
 
   @impl true
   def call(conn, _opts) do
-    normalized_path = normalize_path_info(conn.path_info)
-
-    cond do
-      legacy_path?(normalized_path) -> retire(conn)
-      conn.method in @mutating -> read_raw_body(conn, normalized_path)
-      true -> conn
-    end
+    if conn.method in @mutating,
+      do: read_raw_body(conn, normalize_path_info(conn.path_info)),
+      else: conn
   end
 
-  defp normalize_path_info(path_info) when is_list(path_info) do
+  defp normalize_path_info(path_info) do
     Enum.map(path_info, fn segment ->
       try do
         URI.decode(segment)
@@ -44,13 +37,6 @@ defmodule SymmetryControlWeb.Ingress do
       end
     end)
   end
-
-  defp normalize_path_info(other), do: other
-
-  defp legacy_path?(["api", "v1" | _]), do: true
-  defp legacy_path?(_), do: false
-
-  defp retire(conn), do: WireErrors.error(conn, :protocol_retired)
 
   defp read_raw_body(conn, normalized_path) do
     {limit, error_code, detail} = body_limit(conn.method, normalized_path)

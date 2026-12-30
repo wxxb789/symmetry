@@ -1,4 +1,3 @@
-import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -6,6 +5,7 @@ import { join, resolve } from "node:path";
 import process from "node:process";
 import { createInterface } from "node:readline/promises";
 import { fileURLToPath } from "node:url";
+import { assertOk, runProcess } from "../../.harness/lib/process.ts";
 
 /**
  * Layer 3 of the Symmetry v2 test pyramid: the irreducible live-Entra release smoke.
@@ -52,12 +52,6 @@ export interface SmokeOptions {
 
 export type ParsedArguments = { readonly mode: "help" } | { readonly mode: "run"; readonly options: SmokeOptions };
 
-export interface CommandResult {
-  readonly code: number;
-  readonly stdout: string;
-  readonly stderr: string;
-}
-
 export interface EnvironmentProblem {
   readonly key: string;
   readonly message: string;
@@ -71,14 +65,13 @@ export interface DaemonIdentity {
 const GUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const COMMIT = /^[0-9a-f]{7,40}$/i;
 const VERSION = /^0\.(\d+)\.(\d+)$/;
-const CAPTURE_LIMIT = 256 * 1024;
 
 function usage(): string {
   return `usage: bun run scripts/release/live-entra-smoke.ts [options]
 
 Layer 3 owner smoke for the first release tag. It validates .env.production, starts or checks
-compose.production.yaml, verifies control-migrate + /healthz + /api/v2/auth/config + the retired
-/api/v1 surface, guides the browser PKCE and daemon device-code clicks, proves enroll + heartbeat,
+compose.production.yaml, verifies control-migrate + /healthz + /api/v2/auth/config + /portal,
+guides the browser PKCE and daemon device-code clicks, proves enroll + heartbeat,
 revokes the throwaway smoke instance, and prints the exact signed tag command.
 
 Options:
@@ -323,71 +316,16 @@ function composeArgs(options: SmokeOptions, rest: readonly string[]): string[] {
   return ["compose", "-f", options.composeFile, "--env-file", options.envFile, ...rest];
 }
 
-function run(command: string, args: readonly string[], timeoutMs = 120_000, env: NodeJS.ProcessEnv = process.env): Promise<CommandResult> {
-  const { promise, resolve } = Promise.withResolvers<CommandResult>();
-  const child = spawn(command, [...args], { env, stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
-  let stdout = "";
-  let stderr = "";
-  let settled = false;
-  const settle = (code: number): void => {
-    if (settled) return;
-    settled = true;
-    clearTimeout(timer);
-    resolve({ code, stdout, stderr });
-  };
-  const timer = setTimeout(() => {
-    stderr += `\n${command} timed out after ${String(timeoutMs)}ms`;
-    child.kill("SIGKILL");
-  }, timeoutMs);
-  child.stdout.setEncoding("utf8");
-  child.stderr.setEncoding("utf8");
-  child.stdout.on("data", (chunk: string) => {
-    if (stdout.length < CAPTURE_LIMIT) stdout += chunk;
-  });
-  child.stderr.on("data", (chunk: string) => {
-    if (stderr.length < CAPTURE_LIMIT) stderr += chunk;
-  });
-  child.on("error", (error) => {
-    stderr += `\nspawn error: ${String(error)}`;
-    settle(-1);
-  });
-  child.on("close", (code) => settle(code ?? -1));
-  return promise;
-}
-
-/** Streams a long interactive command to the owner while still capturing bounded output. */
-function runStreaming(command: string, args: readonly string[], timeoutMs: number, env: NodeJS.ProcessEnv): Promise<CommandResult> {
-  const { promise, resolve } = Promise.withResolvers<CommandResult>();
-  const child = spawn(command, [...args], { env, stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
-  let stdout = "";
-  let stderr = "";
-  let settled = false;
-  const settle = (code: number): void => {
-    if (settled) return;
-    settled = true;
-    clearTimeout(timer);
-    resolve({ code, stdout, stderr });
-  };
-  const timer = setTimeout(() => {
-    stderr += `\n${command} timed out after ${String(timeoutMs)}ms`;
-    child.kill("SIGKILL");
-  }, timeoutMs);
-  child.stdout.setEncoding("utf8");
-  child.stderr.setEncoding("utf8");
-  child.stdout.on("data", (chunk: string) => {
-    process.stdout.write(chunk);
-    if (stdout.length < CAPTURE_LIMIT) stdout += chunk;
-  });
-  child.stderr.on("data", (chunk: string) => {
-    process.stderr.write(chunk);
-    if (stderr.length < CAPTURE_LIMIT) stderr += chunk;
-  });
-  child.on("error", (error) => {
-    stderr += `\nspawn error: ${String(error)}`;
-    settle(-1);
-  });
-  child.on("close", (code) => settle(code ?? -1));
-  return promise;
+/** Runs a command to completion; a non-zero exit throws with its captured output. */
+async function run(
+  label: string,
+  command: string,
+  args: readonly string[],
+  timeoutMs = 120_000,
+  env: NodeJS.ProcessEnv = process.env,
+  echo = false,
+): Promise<string> {
+  return assertOk(await runProcess(command, args, { env, timeoutMs, echo }), label).stdout;
 }
 
 interface ResidentHandle {
@@ -399,47 +337,34 @@ interface ResidentHandle {
  * subcommands such as `heartbeat` are thin clients of that process and fail closed without it.
  */
 async function startResidentServe(daemon: string, statePath: string, env: NodeJS.ProcessEnv): Promise<ResidentHandle> {
-  const child = spawn(daemon, ["serve", "--state", statePath], { env, stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
-  let stderr = "";
-  let exited = false;
-  const exitedPromise = new Promise<void>((settle) => {
-    child.on("close", () => {
-      exited = true;
-      settle();
-    });
-  });
-  child.stderr.setEncoding("utf8");
-  child.stderr.on("data", (chunk: string) => {
-    if (stderr.length < CAPTURE_LIMIT) stderr += chunk;
-  });
-  child.on("error", (error) => {
-    stderr += `\nspawn error: ${String(error)}`;
-  });
+  const controller = new AbortController();
+  let outcome: string | null = null;
+  const served = runProcess(daemon, ["serve", "--state", statePath], { env, signal: controller.signal }).then(
+    (result) => {
+      outcome = result.stderr.trim();
+    },
+    (error: unknown) => {
+      outcome = String(error);
+    },
+  );
   const stop = async (): Promise<void> => {
-    if (exited) return;
-    child.kill("SIGTERM");
-    const killed = await Promise.race([exitedPromise.then(() => true), sleep(15_000).then(() => false)]);
-    if (!killed) {
-      child.kill("SIGKILL");
-      await exitedPromise;
-    }
+    controller.abort();
+    await served;
   };
-  const deadline = Date.now() + 60_000;
-  while (Date.now() < deadline) {
-    if (exited) throw new Error(`symmetryd serve exited before it was ready: ${stderr.trim()}`);
-    const status = await run(daemon, ["status", "--state", statePath], 30_000, env);
-    if (status.code === 0 && status.stdout.includes("resident: running")) {
-      return { stop };
+  try {
+    const deadline = Date.now() + 60_000;
+    while (Date.now() < deadline) {
+      if (outcome !== null) throw new Error(`symmetryd serve exited before it was ready: ${outcome}`);
+      const status = await runProcess(daemon, ["status", "--state", statePath], { env, timeoutMs: 30_000 });
+      if (status.code === 0 && status.stdout.includes("resident: running")) return { stop };
+      await sleep(250);
     }
-    await sleep(250);
+    await stop();
+    throw new Error(`symmetryd serve did not become ready within 60s: ${String(outcome)}`);
+  } catch (error) {
+    await stop();
+    throw error;
   }
-  await stop();
-  throw new Error(`symmetryd serve did not become ready: ${stderr.trim()}`);
-}
-
-function describeFailure(label: string, result: CommandResult): string {
-  const output = [result.stdout.trim(), result.stderr.trim()].filter((part) => part !== "").join("\n");
-  return `${label} exited ${String(result.code)}${output === "" ? "" : `\n${output}`}`;
 }
 
 async function fetchJson(url: string): Promise<{ readonly status: number; readonly body: Record<string, unknown> | null }> {
@@ -471,20 +396,16 @@ async function waitForHealth(origin: string, waitSeconds: number): Promise<Recor
 
 /** The tag subject must be the clean checkout whose artifacts the smoke just exercised. */
 async function repositoryHead(): Promise<string> {
-  const status = await run("git", ["status", "--porcelain", "--untracked-files=no"], 60_000);
-  if (status.code !== 0) throw new Error(describeFailure("git status", status));
-  if (status.stdout.trim() !== "") {
-    throw new Error(`the tracked working tree is dirty; commit or stash before release acceptance:\n${status.stdout.trim()}`);
+  const status = await run("git status", "git", ["status", "--porcelain", "--untracked-files=no"], 60_000);
+  if (status.trim() !== "") {
+    throw new Error(`the tracked working tree is dirty; commit or stash before release acceptance:\n${status.trim()}`);
   }
-  const head = await run("git", ["rev-parse", "HEAD"], 60_000);
-  if (head.code !== 0) throw new Error(describeFailure("git rev-parse HEAD", head));
-  return validateCommit(head.stdout);
+  return validateCommit(await run("git rev-parse HEAD", "git", ["rev-parse", "HEAD"], 60_000));
 }
 
 async function verifyDaemon(options: SmokeOptions, version: string, head: string): Promise<DaemonIdentity> {
-  const result = await run(options.daemon, ["version"], 60_000);
-  if (result.code !== 0) throw new Error(describeFailure(`${options.daemon} version`, result));
-  return verifyDaemonIdentity(parseDaemonVersion(result.stdout), version, head);
+  const output = await run(`${options.daemon} version`, options.daemon, ["version"], 60_000);
+  return verifyDaemonIdentity(parseDaemonVersion(output), version, head);
 }
 
 function sleep(milliseconds: number): Promise<void> {
@@ -494,15 +415,14 @@ function sleep(milliseconds: number): Promise<void> {
 }
 
 async function verifyMigrate(options: SmokeOptions): Promise<void> {
-  const ps = await run("docker", composeArgs(options, ["ps", "-aq", "control-migrate"]), 120_000);
-  if (ps.code !== 0) throw new Error(describeFailure("docker compose ps control-migrate", ps));
-  const container = ps.stdout.trim();
+  const container = (await run("docker compose ps control-migrate", "docker", composeArgs(options, ["ps", "-aq", "control-migrate"]))).trim();
   if (container === "") throw new Error("control-migrate container was not created; run compose up first");
   const deadline = Date.now() + 240_000;
   for (;;) {
-    const inspect = await run("docker", ["inspect", "--format", "{{.State.Status}} {{.State.ExitCode}}", container], 60_000);
-    if (inspect.code !== 0) throw new Error(describeFailure("docker inspect control-migrate", inspect));
-    const [status, exit = ""] = inspect.stdout.trim().split(" ");
+    const inspect = await run(
+      "docker inspect control-migrate", "docker", ["inspect", "--format", "{{.State.Status}} {{.State.ExitCode}}", container], 60_000,
+    );
+    const [status, exit = ""] = inspect.trim().split(" ");
     if (status === "exited") {
       if (exit !== "0") throw new Error(`SymmetryControl.Release.migrate() exited ${exit}`);
       return;
@@ -516,22 +436,6 @@ async function verifyMigrate(options: SmokeOptions): Promise<void> {
 }
 
 async function verifyControl(origin: string, tenantId: string, clientId: string): Promise<void> {
-  const retired = await fetch(`${origin}/api/v1/runs`, {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: "not-json",
-    signal: AbortSignal.timeout(30_000),
-  });
-  const retiredBody: unknown = await retired.json();
-  if (
-    retired.status !== 410 ||
-    typeof retiredBody !== "object" ||
-    retiredBody === null ||
-    (retiredBody as Record<string, unknown>)["error"] !== "protocol_retired"
-  ) {
-    throw new Error(`POST /api/v1/runs answered ${String(retired.status)} ${JSON.stringify(retiredBody)}; want 410 protocol_retired`);
-  }
-
   const auth = await fetchJson(`${origin}/api/v2/auth/config`);
   if (auth.status !== 200 || auth.body === null) {
     throw new Error(`GET /api/v2/auth/config answered ${String(auth.status)}: ${JSON.stringify(auth.body)}`);
@@ -581,14 +485,13 @@ async function revokeSmokeInstance(options: SmokeOptions, instanceId: string): P
     `id = "${instanceId}"; ` +
     `[owner] = SymmetryControl.Repo.query!("SELECT owner_user_id::text FROM instances WHERE id = $1", [Ecto.UUID.dump!(id)]).rows |> List.flatten(); ` +
     `IO.inspect(SymmetryControl.Accounts.revoke_instance(id, owner), label: "SMOKE_REVOKE")`;
-  const result = await run(
+  const output = await run(
+    "revoking the smoke instance",
     "docker",
     composeArgs(options, ["exec", "-T", "control", "/app/bin/symmetry_control", "rpc", code]),
-    120_000,
   );
-  if (result.code !== 0) throw new Error(describeFailure("revoking the smoke instance", result));
-  if (!result.stdout.includes("SMOKE_REVOKE: :ok")) {
-    throw new Error(`revoking the smoke instance did not return :ok:\n${result.stdout.trim()}\n${result.stderr.trim()}`);
+  if (!output.includes("SMOKE_REVOKE: :ok")) {
+    throw new Error(`revoking the smoke instance did not return :ok:\n${output.trim()}`);
   }
 }
 
@@ -603,7 +506,7 @@ function printPlan(options: SmokeOptions, tlsMode: string): void {
       "[dry-run] verify the tracked tree is clean and bind the tag to git HEAD\n" +
       "[dry-run] verify control-migrate exited 0\n" +
       `[dry-run] verify /healthz reports Control version ${options.version}\n` +
-      "[dry-run] verify /api/v2/auth/config and /api/v1/runs -> 410\n" +
+      "[dry-run] verify /api/v2/auth/config and /portal\n" +
       `[dry-run] verify ${options.daemon} version is ${options.version} or ${options.version}-dev\n` +
       "[dry-run] print the browser PKCE click and wait for the owner\n" +
       `[dry-run] run ${options.daemon} enroll --state <temp>/state.db --hostname live-entra-smoke-<8-hex> --control <origin>\n` +
@@ -662,15 +565,14 @@ async function main(): Promise<number> {
 
   if (options.start) {
     process.stdout.write("[smoke] docker compose up -d\n");
-    const up = await run("docker", composeArgs(options, ["up", "-d"]), 900_000);
-    if (up.code !== 0) throw new Error(describeFailure("docker compose up", up));
+    await run("docker compose up", "docker", composeArgs(options, ["up", "-d"]), 900_000);
   }
   await verifyMigrate(options);
   process.stdout.write("[smoke] control-migrate exited 0\n");
   const controlVersion = verifyControlVersion(await waitForHealth(origin, options.waitSeconds), options.version);
   process.stdout.write(`[smoke] /healthz reports Control version ${controlVersion}\n`);
   await verifyControl(origin, tenantId, clientId);
-  process.stdout.write("[smoke] auth_config is pinned, /portal is the built shell, /api/v1 is retired\n");
+  process.stdout.write("[smoke] auth_config is pinned, /portal is the built shell\n");
 
   await guideBrowserLogin(origin);
 
@@ -689,20 +591,20 @@ async function main(): Promise<number> {
   let failure: unknown = null;
   try {
     process.stdout.write(`\n[owner click 2/2] Running ${options.daemon} enroll; approve the printed device code.\n`);
-    const enroll = await runStreaming(
+    const enroll = await run(
+      "symmetryd enroll",
       options.daemon,
       ["enroll", "--state", statePath, "--hostname", hostname, "--control", origin],
       options.enrollTimeoutSeconds * 1000,
       daemonEnv,
+      true,
     );
-    if (enroll.code !== 0) throw new Error(describeFailure("symmetryd enroll", enroll));
-    if (!enroll.stdout.includes("Enrolled instance")) throw new Error("symmetryd enroll did not confirm the enrollment");
-    instanceId = instanceIdFromOutput(enroll.stdout);
+    if (!enroll.includes("Enrolled instance")) throw new Error("symmetryd enroll did not confirm the enrollment");
+    instanceId = instanceIdFromOutput(enroll);
     process.stdout.write(`[smoke] symmetryd enroll exited 0 (${instanceId})\n`);
 
-    const status = await run(options.daemon, ["status", "--state", statePath], 120_000, daemonEnv);
-    if (status.code !== 0) throw new Error(describeFailure("symmetryd status", status));
-    if (instanceIdFromOutput(status.stdout) !== instanceId) {
+    const status = await run("symmetryd status", options.daemon, ["status", "--state", statePath], 120_000, daemonEnv);
+    if (instanceIdFromOutput(status) !== instanceId) {
       throw new Error("symmetryd status reported a different instance id than the enrollment");
     }
     process.stdout.write(`[smoke] enrolled throwaway instance ${instanceId}\n`);
@@ -710,8 +612,7 @@ async function main(): Promise<number> {
     resident = await startResidentServe(options.daemon, statePath, daemonEnv);
     process.stdout.write("[smoke] symmetryd serve owns the throwaway state database\n");
 
-    const heartbeat = await run(options.daemon, ["heartbeat"], 120_000, daemonEnv);
-    if (heartbeat.code !== 0) throw new Error(describeFailure("symmetryd heartbeat", heartbeat));
+    await run("symmetryd heartbeat", options.daemon, ["heartbeat"], 120_000, daemonEnv);
     process.stdout.write("[smoke] symmetryd heartbeat accepted by Control\n");
   } catch (error) {
     failure = error;

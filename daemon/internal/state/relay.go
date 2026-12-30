@@ -38,8 +38,6 @@ type SwitchSeedAttempt struct {
 	ControlWorktreeID   string
 	FromRunID           string
 	ClaimID             string
-	Generation          int64
-	RuntimeEpoch        int64
 	State               string
 	CreatedAt           time.Time
 	UpdatedAt           time.Time
@@ -168,12 +166,6 @@ WHERE command_receipts.command_id = excluded.command_id`,
 	return inserted == 1, nil
 }
 
-// CommandReceiptState returns the durable state of a command attempt if present.
-func (s *Store) CommandReceiptState(ctx context.Context, runID string, commandSeq int64, commandID string) (string, bool, error) {
-	state, _, found, err := s.CommandReceiptDetail(ctx, runID, commandSeq, commandID)
-	return state, found, err
-}
-
 // CommandReceiptDetail returns both the durable state AND the persisted `turn_id`
 // for a command receipt so ACK replay always forwards the exact turn proof (P1-03).
 func (s *Store) CommandReceiptDetail(ctx context.Context, runID string, commandSeq int64, commandID string) (string, string, bool, error) {
@@ -239,27 +231,6 @@ ORDER BY proven_at DESC LIMIT 1`, runID).Scan(&claimID)
 		return claimID, true
 	}
 	return "", false
-}
-
-// RecordQuarantineTombstone durably persists a redacted `(workroom_id, event_seq)` tombstone
-// in SQLite so quarantine invalidation survives disconnects, restarts, and crash recovery (P1-06).
-func (s *Store) RecordQuarantineTombstone(ctx context.Context, workroomID string, eventSeq int64, redactedEventID string) error {
-	if workroomID == "" || eventSeq <= 0 {
-		return nil
-	}
-	s.writeMu.Lock()
-	defer s.writeMu.Unlock()
-
-	if _, err := s.writeDB.ExecContext(ctx, `
-INSERT INTO quarantine_tombstones (workroom_id, event_seq, redacted_event_id, recorded_at)
-VALUES (?, ?, ?, ?)
-ON CONFLICT (workroom_id, event_seq) DO UPDATE SET
-  redacted_event_id = COALESCE(NULLIF(excluded.redacted_event_id, ''), quarantine_tombstones.redacted_event_id),
-  recorded_at = excluded.recorded_at`,
-		workroomID, eventSeq, redactedEventID, formatTime(time.Now().UTC())); err != nil {
-		return fmt.Errorf("record quarantine tombstone: %w", classify(err))
-	}
-	return nil
 }
 
 // QuarantineTombstone is one redacted room sequence / event ID pair persisted atomically
@@ -379,21 +350,6 @@ WHERE workroom_id = ? AND redacted_event_id != ''`, workroomID)
 		ids = append(ids, id)
 	}
 	return ids, classify(rows.Err())
-}
-
-// CommandReceiptMatches reports whether the stored receipt binds the same command identity.
-func (s *Store) CommandReceiptMatches(ctx context.Context, runID string, commandSeq int64, commandID string) (bool, error) {
-	var stored string
-	err := s.readDB.QueryRowContext(ctx, `
-SELECT command_id FROM command_receipts WHERE run_id = ? AND command_seq = ?`,
-		runID, commandSeq).Scan(&stored)
-	if errors.Is(err, sql.ErrNoRows) {
-		return false, nil
-	}
-	if err != nil {
-		return false, classify(err)
-	}
-	return stored == commandID, nil
 }
 
 // ClaimLocalWorktreeLock admits exactly one local owner or claims a switch fence
@@ -554,9 +510,9 @@ func (s *Store) RecordSwitchSeedAttempt(ctx context.Context, attempt SwitchSeedA
 INSERT INTO switch_seed_attempts (
   switch_id, staging_dir, target_kind, seeded_target_session_id,
   stop_proof_json, losses_json, local_worktree_id, control_worktree_id,
-  from_run_id, claim_id, generation, runtime_epoch, state, created_at, updated_at
+  from_run_id, claim_id, state, created_at, updated_at
 )
-VALUES (?, ?, ?, NULLIF(?, ''), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+VALUES (?, ?, ?, NULLIF(?, ''), ?, ?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT (switch_id) DO UPDATE SET
   staging_dir = excluded.staging_dir,
   target_kind = excluded.target_kind,
@@ -567,13 +523,11 @@ ON CONFLICT (switch_id) DO UPDATE SET
   control_worktree_id = COALESCE(NULLIF(excluded.control_worktree_id, ''), switch_seed_attempts.control_worktree_id),
   from_run_id = COALESCE(NULLIF(excluded.from_run_id, ''), switch_seed_attempts.from_run_id),
   claim_id = COALESCE(NULLIF(excluded.claim_id, ''), switch_seed_attempts.claim_id),
-  generation = CASE WHEN excluded.generation > 0 THEN excluded.generation ELSE switch_seed_attempts.generation END,
-  runtime_epoch = CASE WHEN excluded.runtime_epoch > 0 THEN excluded.runtime_epoch ELSE switch_seed_attempts.runtime_epoch END,
   state = excluded.state,
   updated_at = excluded.updated_at`,
 		attempt.SwitchID, attempt.StagingDir, attempt.TargetKind, attempt.SeededTargetSession,
 		attempt.StopProofJSON, attempt.LossesJSON, attempt.LocalWorktreeID, attempt.ControlWorktreeID,
-		attempt.FromRunID, attempt.ClaimID, attempt.Generation, attempt.RuntimeEpoch,
+		attempt.FromRunID, attempt.ClaimID,
 		attempt.State, formatTime(attempt.CreatedAt), formatTime(now)); err != nil {
 		return fmt.Errorf("record switch seed attempt: %w", classify(err))
 	}
@@ -588,11 +542,11 @@ func (s *Store) SwitchSeedAttempt(ctx context.Context, switchID string) (*Switch
 	var createdAt, updatedAt string
 	err := s.readDB.QueryRowContext(ctx, `
 SELECT switch_id, staging_dir, target_kind, seeded_target_session_id, stop_proof_json, losses_json,
-       local_worktree_id, control_worktree_id, from_run_id, claim_id, generation, runtime_epoch,
+       local_worktree_id, control_worktree_id, from_run_id, claim_id,
        state, created_at, updated_at
 FROM switch_seed_attempts WHERE switch_id = ?`, switchID).Scan(
 		&attempt.SwitchID, &attempt.StagingDir, &attempt.TargetKind, &seeded, &stopProof, &losses,
-		&localWT, &controlWT, &fromRun, &claimID, &attempt.Generation, &attempt.RuntimeEpoch,
+		&localWT, &controlWT, &fromRun, &claimID,
 		&attempt.State, &createdAt, &updatedAt,
 	)
 	if errors.Is(err, sql.ErrNoRows) {

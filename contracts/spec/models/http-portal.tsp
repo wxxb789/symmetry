@@ -58,9 +58,9 @@ model PortalTaskView {
   number: int64;
   project_id: Uuid;
   @maxLength(255)
-  project_slug: (string | null);
+  project_slug: string;
   @maxLength(255)
-  project_name: (string | null);
+  project_name: string;
   @maxLength(255)
   title: string;
   state: PortalStoredTaskState;
@@ -167,7 +167,7 @@ model PortalRelayTransferSummary {
   candidate_oid: LooseGitOid;
   @pattern("^([0-9a-f]{64}|)$")
   file_manifest_sha256: string;
-  manifest: Record<unknown>;
+  manifest: RelayManifest;
   excluded_paths: string[];
   target_instance_id: Uuid;
   @maxLength(256)
@@ -215,7 +215,7 @@ model PortalWorkroomOverviewView {
   task_id: (Uuid | null);
   project_id: Uuid;
   @maxLength(255)
-  project_slug: (string | null);
+  project_slug: string;
   @minLength(1)
   @maxLength(275)
   reference: string;
@@ -296,7 +296,7 @@ model PortalInboxCounts {
 model PortalMemoryPinView {
   note_id: Uuid;
   pinned: boolean;
-  pinned_by_user_id?: (Uuid | null);
+  pinned_by_user_id: (Uuid | null);
   @minValue(1)
   @maxValue(9007199254740991)
   lock_version: int64;

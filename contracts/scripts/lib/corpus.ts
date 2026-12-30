@@ -1,10 +1,12 @@
 /**
- * The only statement of how the shared fixture corpus is classified: the directory layout
+ * The source of how the shared fixture corpus is classified: the directory layout
  * `fixtures/raw/{valid,invalid}` and `fixtures/schema/<schema>/{valid,invalid}`, plus the file-name
  * prefix that names a raw fixture's rejection class. `generate.ts` writes the result to
- * `generated/corpus-manifest.json`, which the Bun and Elixir runtimes read. The Go runtime
- * (`daemon/internal/contracts/contracts_test.go`) still walks the fixtures and classifies raw names
- * itself; `contracts.parity-go` requires its keys and verdicts to equal Bun's.
+ * `generated/corpus-manifest.json`, which the Bun and Elixir runtimes read.
+ *
+ * The Go corpus test (`daemon/internal/contracts`) is meant to read the manifest as well. Until it
+ * does, it walks the fixtures and keeps its own copy of the prefix rule, so this is not yet the only
+ * statement; `contracts.parity-go` only requires Go's keys and verdicts to equal Bun's.
  */
 import fs from "node:fs";
 import path from "node:path";

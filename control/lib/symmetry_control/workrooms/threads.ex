@@ -8,6 +8,7 @@ defmodule SymmetryControl.Workrooms.Threads do
 
   alias SymmetryControl.Accounts.Credential
   alias SymmetryControl.Clock
+  alias SymmetryControl.Execution.Fence
   alias SymmetryControl.Params
   alias SymmetryControl.Repo
   alias SymmetryControl.UUID
@@ -28,7 +29,7 @@ defmodule SymmetryControl.Workrooms.Threads do
         {:error, :invalid_thread}
       else
         Repo.transaction(fn ->
-          {_task, room} = Command.lock_task_and_room!(workroom_id)
+          {_task, room} = Fence.lock_head!(workroom_id)
           RoomAccess.authorize_room_member!(room, credential)
 
           if root_seq > room.room_seq do
@@ -82,7 +83,7 @@ defmodule SymmetryControl.Workrooms.Threads do
   def subscribe_thread(workroom_id, thread_id, credential) do
     if credential.kind == :user_session do
       Repo.transaction(fn ->
-        {_task, room} = Command.lock_task_and_room!(workroom_id)
+        {_task, room} = Fence.lock_head!(workroom_id)
         RoomAccess.authorize_room_member!(room, credential)
         verified_thread_id = validate_thread!(room, thread_id)
 
@@ -107,7 +108,7 @@ defmodule SymmetryControl.Workrooms.Threads do
       if is_binary(summary) and byte_size(summary) > 0 and byte_size(summary) <= @max_body_bytes do
         result =
           Repo.transaction(fn ->
-            {_task, room} = Command.lock_task_and_room!(workroom_id)
+            {_task, room} = Fence.lock_head!(workroom_id)
             RoomAccess.authorize_room_member!(room, credential)
             verified_thread_id = validate_thread!(room, thread_id)
 

@@ -21,9 +21,9 @@ defmodule SymmetryControl.Workrooms.Admission do
   alias SymmetryControl.Execution.RunEnd
   alias SymmetryControl.Params
   alias SymmetryControl.Repo
+  alias SymmetryControl.Runs.Run
   alias SymmetryControl.Tasks
   alias SymmetryControl.UUID
-  alias SymmetryControl.Workrooms.Command
   alias SymmetryControl.Workrooms.EventLog
   alias SymmetryControl.Workrooms.Notify
   alias SymmetryControl.Workrooms.RoomAccess
@@ -103,7 +103,7 @@ defmodule SymmetryControl.Workrooms.Admission do
         []
       end
 
-    {task, room} = Command.lock_task_and_room!(workroom_id)
+    {task, room} = Fence.lock_head!(workroom_id)
     verify_task_binding_unchanged!(preview, task)
     RoomAccess.authorize_room_member!(room, credential)
 
@@ -128,10 +128,11 @@ defmodule SymmetryControl.Workrooms.Admission do
       Repo.rollback(:binding_required)
     end
 
-    writer_bound? = (request.access_mode == "writer" and task) && not is_nil(task.worktree_id)
+    # Past the refusal above, a writer request has a bound Task worktree.
+    writer? = request.access_mode == "writer"
 
     room_state_ids =
-      if writer_bound? do
+      if writer? do
         scope_room_ids |> Kernel.++([room.id]) |> Enum.uniq() |> Enum.sort()
       else
         [room.id]
@@ -141,7 +142,7 @@ defmodule SymmetryControl.Workrooms.Admission do
     # (serializing against snapshot relay & first claim insertion), then verify the
     # physical claim is free before atomically binding it to the newly admitted run (P1-01).
     locked_claim =
-      if writer_bound? do
+      if writer? do
         if task.host_instance_id && task.host_instance_id != instance_id do
           Repo.rollback(:host_instance_mismatch)
         end
@@ -176,7 +177,7 @@ defmodule SymmetryControl.Workrooms.Admission do
         from(r in "runs",
           where:
             r.execution_request_id == type(^request.id, :binary_id) and
-              r.state in ["claimed", "running", "stopping"],
+              r.state in ^Run.active_states(),
           select: r.id
         )
       )
@@ -253,7 +254,7 @@ defmodule SymmetryControl.Workrooms.Admission do
     # P1-01: Atomically bind the physical worktree writer claim to this admitted run in
     # the same transaction so start_turn never rejects an admitted writer for lacking its
     # own claim, and no competing writer can race in between admit_next and start_turn.
-    if writer_bound? do
+    if writer? do
       Occupancy.bind!(locked_claim, run_id, claim_id)
     end
 

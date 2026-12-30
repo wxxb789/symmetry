@@ -40,27 +40,12 @@ defmodule SymmetryControl.Accounts.AutomationGrants do
     end
   end
 
-  @spec attest_isolated_vcs_custody(String.t(), String.t(), boolean() | map()) ::
+  @spec attest_isolated_vcs_custody(String.t(), String.t(), map()) ::
           {:ok, Instance.t()} | {:error, term()}
-  def attest_isolated_vcs_custody(instance_id, operator_user_id, verified) when is_boolean(verified) do
-    attest_isolated_vcs_custody(instance_id, operator_user_id, %{verified: verified})
-  end
-
-  def attest_isolated_vcs_custody(instance_id, operator_user_id, attrs) when is_map(attrs) do
-    verified =
-      cond do
-        is_boolean(Map.get(attrs, :verified)) -> Map.get(attrs, :verified)
-        is_boolean(Map.get(attrs, "isolated_vcs_custody_verified")) -> Map.get(attrs, "isolated_vcs_custody_verified")
-        true -> :invalid
-      end
-
-    provider = Map.get(attrs, :provider) || Map.get(attrs, "provider") || Map.get(attrs, "isolated_vcs_provider")
-    principal = Map.get(attrs, :principal) || Map.get(attrs, "principal") || Map.get(attrs, "isolated_vcs_principal")
-
-    fingerprint =
-      Map.get(attrs, :credential_fingerprint) ||
-        Map.get(attrs, "credential_fingerprint") ||
-        Map.get(attrs, "isolated_vcs_credential_fingerprint")
+  def attest_isolated_vcs_custody(instance_id, operator_user_id, %{verified: verified} = attrs) do
+    provider = Map.get(attrs, :provider)
+    principal = Map.get(attrs, :principal)
+    fingerprint = Map.get(attrs, :credential_fingerprint)
 
     trimmed_principal = if is_binary(principal), do: String.trim(principal)
     trimmed_fp = if is_binary(fingerprint) and String.trim(fingerprint) != "", do: String.trim(fingerprint)

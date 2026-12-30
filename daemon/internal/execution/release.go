@@ -23,21 +23,10 @@ func (e *Engine) releaseWriter(ctx context.Context, worktreeID, runID, claimID s
 	if receipt == nil || claimID == "" || receipt.ClaimID != claimID {
 		return fmt.Errorf("%w: worktree %s run %s claim %s", state.ErrWorktreeReleaseNotProven, worktreeID, runID, claimID)
 	}
-	purgeErr := e.purgeStoppedRunEnv(receipt)
 	if err := e.sendWorktreeRelease(ctx, receipt); err != nil {
-		return errors.Join(purgeErr, err)
-	}
-	if purgeErr != nil {
-		return purgeErr
+		return err
 	}
 	return e.Store.AcknowledgeWriterStop(ctx, *receipt)
-}
-
-func (e *Engine) purgeStoppedRunEnv(receipt *state.WorktreeRelease) error {
-	if err := e.PurgeRunEnv(receipt.OwnerRunID, receipt.LaunchID); err != nil {
-		return fmt.Errorf("purge stopped run-env for run %s: %w", receipt.OwnerRunID, err)
-	}
-	return nil
 }
 
 func stopProof(receipt *state.WorktreeRelease) gen.StopProof {
@@ -94,17 +83,10 @@ var worktreeReleasePerReceiptTimeout = 2 * time.Second
 // leaves the remote pass bounded only by ctx; out, when set, receives one line
 // per released stop.
 //
-// Pass 1 runs strictly locally under ctx (independent of any remote batch
-// timeout) across ALL pending receipts: any receipt that still matches (or has
-// no conflicting) local lock incarnation has its launch-scoped run-env
-// directory purged up front BEFORE any blocking network release request is
-// issued, so a slow/stalled/failing release on receipt A can never block local
-// cleanup for receipt B.
-//
-// Pass 2 delivers remote worktree release requests to Control with an
-// independent per-receipt timeout (and optional outer remoteBudget) and rotates
-// failed receipts via MarkWorktreeReleaseAttempted so a repeatedly stalled head
-// receipt never starves later receipts within the same tick or across ticks.
+// Each release request has its own timeout inside the optional outer
+// remoteBudget, and a failed receipt rotates to the back through
+// MarkWorktreeReleaseAttempted so a stalled head receipt never starves later
+// receipts within one tick or across ticks.
 func (e *Engine) ReplayReleases(ctx context.Context, out io.Writer, remoteBudget time.Duration) (int, error) {
 	var failures []error
 	if pendingEvidence, evErr := e.Store.PendingEvidenceWorktreeReleases(ctx); evErr != nil {
@@ -134,29 +116,6 @@ func (e *Engine) ReplayReleases(ctx context.Context, out io.Writer, remoteBudget
 		return 0, errors.Join(append(failures, err)...)
 	}
 
-	type eligibleReceipt struct {
-		receipt  state.WorktreeRelease
-		purgeErr error
-	}
-	eligible := make([]eligibleReceipt, 0, len(pending))
-
-	// Pass 1: verify lock incarnation and purge ALL eligible stopped run-env
-	// directories locally before making any network calls.
-	for _, receipt := range pending {
-		if lock, found, err := e.Store.WorktreeLockFor(ctx, receipt.WorktreeID); err != nil {
-			failures = append(failures, err)
-			continue
-		} else if found && lock.OwnerRunID == receipt.OwnerRunID && receipt.ClaimID != lock.ClaimID {
-			continue
-		}
-		purgeErr := e.purgeStoppedRunEnv(&receipt)
-		if purgeErr != nil {
-			failures = append(failures, purgeErr)
-		}
-		eligible = append(eligible, eligibleReceipt{receipt: receipt, purgeErr: purgeErr})
-	}
-
-	// Pass 2: deliver remote release notifications to Control.
 	var batchDeadline time.Time
 	if remoteBudget > 0 {
 		batchDeadline = time.Now().Add(remoteBudget)
@@ -164,12 +123,17 @@ func (e *Engine) ReplayReleases(ctx context.Context, out io.Writer, remoteBudget
 	perReceiptCap := worktreeReleasePerReceiptTimeout
 	released := 0
 	attempted := 0
-	for _, item := range eligible {
+	for _, current := range pending {
 		if ctx.Err() != nil {
 			failures = append(failures, ctx.Err())
 			break
 		}
-		current := item.receipt
+		if lock, found, err := e.Store.WorktreeLockFor(ctx, current.WorktreeID); err != nil {
+			failures = append(failures, err)
+			continue
+		} else if found && lock.OwnerRunID == current.OwnerRunID && current.ClaimID != lock.ClaimID {
+			continue
+		}
 		reqTimeout := perReceiptCap
 		if !batchDeadline.IsZero() {
 			remaining := time.Until(batchDeadline)
@@ -200,12 +164,8 @@ func (e *Engine) ReplayReleases(ctx context.Context, out io.Writer, remoteBudget
 			cancelReq()
 		}
 		if sendErr != nil {
-			_ = e.Store.MarkWorktreeReleaseAttempted(ctx, current.WorktreeID, current.OwnerRunID, current.LaunchID, current.ReceiptID, time.Now().UTC())
+			_ = e.Store.MarkWorktreeReleaseAttempted(ctx, current.WorktreeID, current.OwnerRunID, time.Now().UTC())
 			failures = append(failures, sendErr)
-			continue
-		}
-		if item.purgeErr != nil {
-			_ = e.Store.MarkWorktreeReleaseAttempted(ctx, current.WorktreeID, current.OwnerRunID, current.LaunchID, current.ReceiptID, time.Now().UTC())
 			continue
 		}
 		if err := e.Store.AcknowledgeWriterStop(ctx, current); err != nil {
@@ -242,8 +202,7 @@ func (e *Engine) SettleSwitchStop(ctx context.Context, switchID string, body []b
 	if err != nil || attempt == nil || attempt.LocalWorktreeID == "" {
 		return err
 	}
-	// VerifyAndBindEnrollmentScope checks the active scope non-destructively so
-	// recover fails closed on empty/mismatched scopes instead of deleting pending rows.
+	// A mismatched enrollment scope fails closed and keeps the pending rows.
 	if err := e.Store.VerifyAndBindEnrollmentScope(ctx, e.EnrollmentScope); err != nil {
 		return err
 	}
@@ -251,7 +210,7 @@ func (e *Engine) SettleSwitchStop(ctx context.Context, switchID string, body []b
 }
 
 // acknowledgeSwitchStop acknowledges the exact local `worktree_releases` row
-// (and clears only the matching lock row and stopped run-env dir). A missing or
+// (and clears only the matching lock row). A missing or
 // mismatching release row is unproven; repeating it is harmless.
 func (e *Engine) acknowledgeSwitchStop(ctx context.Context, localWorktreeID string, proof agentswitch.StopProof) error {
 	if localWorktreeID == "" || proof.RunId == "" || !proof.WaitStopped {
@@ -264,8 +223,7 @@ func (e *Engine) acknowledgeSwitchStop(ctx context.Context, localWorktreeID stri
 	if release == nil || release.ClaimID != proof.ClaimId || release.OSMechanism != proof.OsMechanism {
 		return state.ErrWorktreeReleaseNotProven
 	}
-	purgeErr := e.purgeStoppedRunEnv(release)
-	return errors.Join(purgeErr, e.Store.AcknowledgeWriterStop(ctx, *release))
+	return e.Store.AcknowledgeWriterStop(ctx, *release)
 }
 
 // ObservedStop returns the wire Stop Proof journaled for exactly this Run and claim.

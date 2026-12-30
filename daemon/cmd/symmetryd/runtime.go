@@ -115,7 +115,7 @@ func openRuntimeAt(ctx context.Context, statePath string) (*daemonRuntime, error
 		_ = store.Close()
 		return nil, errors.New("daemon is not enrolled")
 	}
-	if err := store.AdoptEnrollmentScope(ctx, enrollment.Scope()); err != nil {
+	if err := store.VerifyAndBindEnrollmentScope(ctx, enrollment.Scope()); err != nil {
 		_ = store.Close()
 		return nil, err
 	}
@@ -340,7 +340,7 @@ func enrollmentToken(ctx context.Context, enrollment *state.Enrollment) (string,
 		return "", errors.New("enrollment has no instance identity")
 	}
 	if enrollment.SecretRef == "" {
-		return "", errors.New("enrollment predates the keychain; re-run symmetryd enroll")
+		return "", errors.New("enrollment has no secret reference; re-run symmetryd enroll")
 	}
 	expected := secrets.Ref(enrollment.ControlURL, enrollment.InstanceID)
 	if enrollment.SecretRef != expected {

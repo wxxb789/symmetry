@@ -122,9 +122,16 @@ async function startFixture(context: HarnessContext): Promise<Fixture> {
   const certDir = path.join(workDir, "certs");
   mkdirSync(certDir, { recursive: true });
 
-  const trustedAuthority = await mintCertificateAuthority(certDir, "trusted-ca");
-  const untrustedAuthority = await mintCertificateAuthority(certDir, "untrusted-ca");
-  await mintServerCertificate(certDir, "server", trustedAuthority, [TRUSTED_HOST]);
+  // No fixture owns the directory yet, so a missing or failing openssl removes it here.
+  const [trustedAuthority, untrustedAuthority] = await (async () => {
+    const trusted = await mintCertificateAuthority(certDir, "trusted-ca");
+    const untrusted = await mintCertificateAuthority(certDir, "untrusted-ca");
+    await mintServerCertificate(certDir, "server", trusted, [TRUSTED_HOST]);
+    return [trusted, untrusted] as const;
+  })().catch((error: unknown) => {
+    rmSync(workDir, { recursive: true, force: true });
+    throw error;
+  });
   const password = `pg18tls-${randomUUID()}`;
 
   const trustedCaDir = path.join(workDir, "trusted-ca");

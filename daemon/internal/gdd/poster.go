@@ -650,13 +650,6 @@ func withActionMarker(actionKey, body string) string {
 	return marker + "\n\n" + body
 }
 
-func runWithInput(ctx context.Context, runner Runner, dir string, stdin []byte, name string, args ...string) ([]byte, error) {
-	if stdinRunner, ok := runner.(StdinRunner); ok {
-		return stdinRunner.RunWithStdin(ctx, dir, bytes.NewReader(stdin), name, args...)
-	}
-	return nil, errors.New("gdd: runner does not support stdin payload streaming")
-}
-
 func posterEnvelope(sub PosterSubmission, state, outcome string, reviewID, iterationID int, detail string) map[string]any {
 	verification := "commit_bound"
 	if sub.Provider == ProviderAzureDevOps {

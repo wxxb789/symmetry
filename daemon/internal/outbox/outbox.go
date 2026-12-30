@@ -43,6 +43,14 @@ type Message struct {
 	token      string
 	supersedes string
 	settles    *runBinding
+	validate   func(payload []byte) error
+}
+
+// Validated makes Journal check the scrubbed bytes it is about to persist and
+// send; a refused payload is never journaled.
+func (m Message) Validated(validate func(payload []byte) error) Message {
+	m.validate = validate
+	return m
 }
 
 // As prefers the run credential for the immediate send. Replay always uses the
@@ -119,6 +127,11 @@ func (o *Outbox) Journal(ctx context.Context, messages ...Message) ([]Entry, err
 		scrubbed, err := o.Store.ScrubOutbox(m.payload)
 		if err != nil {
 			return nil, fmt.Errorf("scrub %s: %w", m.id, err)
+		}
+		if m.validate != nil {
+			if err := m.validate(scrubbed); err != nil {
+				return nil, fmt.Errorf("validate %s: %w", m.id, err)
+			}
 		}
 		items[i] = state.OutboxItem{ID: m.id, Kind: m.kind, Payload: scrubbed}
 		entries[i] = Entry{id: m.id, kind: m.kind, payload: scrubbed, token: m.token}

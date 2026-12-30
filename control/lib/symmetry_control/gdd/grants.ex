@@ -13,13 +13,14 @@ defmodule SymmetryControl.Gdd.Grants do
   alias SymmetryControl.Gdd.Advance
   alias SymmetryControl.Params
   alias SymmetryControl.Repo
+  alias SymmetryControl.Runs.Run
   alias SymmetryControl.UUID
   alias SymmetryControl.Workrooms.Command
   alias SymmetryControl.Workrooms.RoomAccess
 
   @oid_regex ~r/^([0-9a-f]{40}|[0-9a-f]{64})$/
 
-  @active_agent_run_states ["claimed", "running", "stopping"]
+  @active_agent_run_states Run.active_states()
   @agent_run_kinds ["gdd_stage", "gate_check", "external_effect"]
 
   @doc """

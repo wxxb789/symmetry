@@ -34,7 +34,7 @@ func New(adapters ...harness.Adapter) (*Registry, error) {
 	index := &Registry{
 		adapters:     make([]harness.Adapter, 0, len(adapters)),
 		byKind:       make(map[harness.Kind]harness.Adapter, len(adapters)),
-		byExecutable: make(map[string]harness.Adapter, len(adapters)*2),
+		byExecutable: make(map[string]harness.Adapter, len(adapters)),
 	}
 	for _, adapter := range adapters {
 		if adapter == nil {
@@ -47,12 +47,8 @@ func New(adapters ...harness.Adapter) (*Registry, error) {
 		}
 		index.byKind[kind] = adapter
 		index.adapters = append(index.adapters, adapter)
-		for _, name := range append([]string{spec.Binary}, spec.AliasNames...) {
-			key := normalize(name)
-			if key == "" {
-				continue
-			}
-			if existing, exists := index.byExecutable[key]; exists && existing.Describe().HarnessKind != kind {
+		if key := normalize(spec.Binary); key != "" {
+			if existing, exists := index.byExecutable[key]; exists {
 				return nil, fmt.Errorf("registry: executable name %q collides between %q and %q", key, existing.Describe().HarnessKind, kind)
 			}
 			index.byExecutable[key] = adapter

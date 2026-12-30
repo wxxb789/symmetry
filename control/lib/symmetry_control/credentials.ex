@@ -14,8 +14,9 @@ defmodule SymmetryControl.Credentials do
   alias SymmetryControl.Credentials.TeamCredential
   alias SymmetryControl.Execution.Fence
   alias SymmetryControl.Repo
+  alias SymmetryControl.Runs.Run
 
-  @active_run_states ["claimed", "running", "stopping"]
+  @active_run_states Run.active_states()
   @provider_key ~r/^[A-Z][A-Z0-9_]{2,63}$/
 
   @doc "Fetches one decrypted team credential for a fenced live run."

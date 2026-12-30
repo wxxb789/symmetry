@@ -165,7 +165,7 @@ type RowDigest struct {
 // single native record fans out across multiple upload batches (>100 turns or
 // wire size caps) and partial ACK occurs before revocation/readmission (P2-2).
 // On readmission at the exact (IncarnationSeq, RecordOffset / RecordRowKey),
-// BuildTurns skips the already-ACKed draft prefix and continues strictly at
+// turn assembly skips the already-ACKed draft prefix and continues strictly at
 // the next unacknowledged turn_seq.
 type SplitRecordCheckpoint struct {
 	RecordOffset  int64  `json:"ro,omitempty"`

@@ -317,10 +317,6 @@ func (Adapter) ValidateReadOnly(argv []string) error {
 	if len(argv) == 0 {
 		return fmt.Errorf("readonly turn requires a non-empty command")
 	}
-	base := strings.ToLower(strings.TrimSuffix(filepath.Base(argv[0]), ".exe"))
-	if base != copilotBinary {
-		return fmt.Errorf("readonly boundary violation: executable %q is not %s", argv[0], copilotBinary)
-	}
 	for index := 1; index < len(argv); index++ {
 		arg := argv[index]
 		lower := strings.ToLower(strings.TrimSpace(arg))

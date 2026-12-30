@@ -246,84 +246,14 @@ export function SwitchAgentDialog(props: {
   );
 }
 
-interface ManifestFileEntry {
-  readonly path: string;
-  readonly bytes: number | null;
-  readonly mode: string | null;
-  readonly blobOid: string | null;
-}
-
-interface ParsedManifest {
-  readonly valid: boolean;
-  readonly isEmptyValid: boolean;
-  readonly entries: readonly ManifestFileEntry[];
-  readonly totalBytes: number;
-}
-
-// P2-04: Decode Control/daemon's REAL snapshot manifest shape:
-// `{ entries: [{ path, size, mode, blob_oid }], total_bytes }` (with fallback to legacy `files`).
-// Distinguish a valid zero-file manifest (`entries: []`, `total_bytes === 0`) from malformed/missing manifests!
-function parseSnapshotManifest(manifest: Readonly<Record<string, unknown>>): ParsedManifest {
-  const declaredTotal =
-    typeof manifest["total_bytes"] === "number" && Number.isFinite(manifest["total_bytes"]) && manifest["total_bytes"] >= 0
-      ? manifest["total_bytes"]
-      : null;
-  const hasEntriesArray = Array.isArray(manifest["entries"]);
-  const hasFilesArray = Array.isArray(manifest["files"]);
-  const raw = hasEntriesArray ? manifest["entries"] : hasFilesArray ? manifest["files"] : null;
-  // Accept already-staged zero-file manifests serialized by earlier daemons (`entries: null, total_bytes: 0`),
-  // while continuing to reject missing/malformed manifests such as `{}`.
-  if (raw === null && declaredTotal === 0 && "entries" in manifest && manifest["entries"] === null) {
-    return { valid: true, isEmptyValid: true, entries: [], totalBytes: 0 };
-  }
-  if (!Array.isArray(raw)) {
-    return { valid: false, isEmptyValid: false, entries: [], totalBytes: 0 };
-  }
-  const entries: ManifestFileEntry[] = [];
-  let computedBytes = 0;
-  for (const item of raw) {
-    if (typeof item === "string") {
-      entries.push({ path: item, bytes: null, mode: null, blobOid: null });
-    } else if (typeof item === "object" && item !== null) {
-      const rec = item as Record<string, unknown>;
-      const path = typeof rec["path"] === "string" ? rec["path"] : typeof rec["name"] === "string" ? rec["name"] : null;
-      const bytes =
-        typeof rec["size"] === "number"
-          ? rec["size"]
-          : typeof rec["bytes"] === "number"
-            ? rec["bytes"]
-            : typeof rec["byte_size"] === "number"
-              ? rec["byte_size"]
-              : null;
-      const mode = typeof rec["mode"] === "string" && rec["mode"] !== "" ? rec["mode"] : null;
-      const blobOid = typeof rec["blob_oid"] === "string" && rec["blob_oid"] !== "" ? rec["blob_oid"] : null;
-      if (path !== null) {
-        entries.push({ path, bytes, mode, blobOid });
-        if (bytes !== null) computedBytes += bytes;
-      } else {
-        return { valid: false, isEmptyValid: false, entries: [], totalBytes: 0 };
-      }
-    } else {
-      return { valid: false, isEmptyValid: false, entries: [], totalBytes: 0 };
-    }
-  }
-  if (entries.length === 0) {
-    // Valid zero-file manifest requires explicit `entries: []` (or `files: []`) AND `total_bytes === 0`!
-    const isEmptyValid = declaredTotal === 0;
-    return { valid: isEmptyValid, isEmptyValid, entries: [], totalBytes: 0 };
-  }
-  return { valid: true, isEmptyValid: false, entries, totalBytes: declaredTotal ?? computedBytes };
-}
-
-function formatBytes(bytes: number | null): string {
-  if (bytes === null) return "—";
+function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${String(bytes)} B`;
   return `${(bytes / 1024).toFixed(1)} KiB`;
 }
 
 export function BindWorktreeDialog(props: {
   readonly taskId: string | null;
-  readonly driverRevision: number;
+  readonly driverRevision: number | null;
   readonly isDriver: boolean;
   readonly ownedInstances: readonly OwnedInstanceSummary[];
   readonly onBound?: () => void;
@@ -366,19 +296,20 @@ export function BindWorktreeDialog(props: {
     return null;
   };
   const canSubmit = (): boolean =>
-    props.taskId !== null && props.isDriver && currentInstance() !== undefined && currentWorktree() !== undefined && !busy();
+    props.taskId !== null && props.driverRevision !== null && props.isDriver && currentInstance() !== undefined && currentWorktree() !== undefined && !busy();
 
   const submit = async (): Promise<void> => {
     const taskId = props.taskId;
+    const driverRevision = props.driverRevision;
     const instance = currentInstance();
     const worktree = currentWorktree();
-    if (taskId === null || instance === undefined || worktree === undefined || !props.isDriver) return;
+    if (taskId === null || driverRevision === null || instance === undefined || worktree === undefined || !props.isDriver) return;
     const unresolved = pending();
     const cmdId = unresolved?.cmdId ?? uuidv7();
     const payload: BindWorktreePayload = unresolved?.payload ?? {
       instance_id: instance.instance_id,
       local_worktree_id: worktree.local_worktree_id,
-      expected_driver_revision: props.driverRevision,
+      expected_driver_revision: driverRevision,
       client_command_id: cmdId,
     };
     if (unresolved === null) setPending({ cmdId, payload });
@@ -411,7 +342,7 @@ export function BindWorktreeDialog(props: {
         <div class="flex flex-col gap-md">
           <div class="flex flex-wrap items-center justify-between gap-xs rounded-sm bg-code-well px-md py-xs font-mono text-mono-xs text-ink-secondary">
             <span>Task: {props.taskId ? props.taskId.slice(0, 12) : "unavailable"}</span>
-            <span>Driver rev: {String(props.driverRevision)}</span>
+            <span>Driver rev: {String(props.driverRevision ?? 0)}</span>
           </div>
 
           <label class="flex flex-col gap-xs text-label-sm text-ink-secondary">
@@ -544,6 +475,7 @@ export function RelayDialog(props: {
         `Invited ${res.data.invited_display_name} (event #${String(res.data.event_seq)}). Driver authority remains unchanged until they run Take Driver.`,
       );
     } else {
+      if (res.error.kind === "http" && res.error.status < 500) setInvitePendingCmdId(null);
       setInviteStatus(null);
       setInviteError(formatApiError(res.error, "Relay invitation failed"));
     }
@@ -646,9 +578,8 @@ export function RelayDialog(props: {
             >
               <For each={props.transfers}>
                 {(transfer) => {
-                  const parsed = parseSnapshotManifest(transfer.manifest);
-                  const files = parsed.entries;
-                  const totalBytes = parsed.totalBytes;
+                  const manifest = transfer.manifest;
+                  const empty = manifest.entries.length === 0;
                   return (
                     <div class="flex flex-col gap-sm rounded-sm border border-hairline bg-surface p-sm">
                       <div class="flex flex-wrap items-baseline justify-between gap-sm font-mono text-mono-xs tabular-nums">
@@ -664,39 +595,24 @@ export function RelayDialog(props: {
                       <div class="flex flex-col gap-xs rounded-xs bg-code-well p-xs font-mono text-mono-xs">
                         <div class="flex items-baseline justify-between text-ink-secondary">
                           <span>
-                            {parsed.isEmptyValid
-                              ? "0 files (empty worktree delta, 0 B)"
-                              : parsed.valid
-                                ? `Candidate manifest (${String(files.length)} files)`
-                                : "Malformed or missing candidate manifest"}
+                            {empty ? "0 files (empty worktree delta, 0 B)" : `Candidate manifest (${String(manifest.entries.length)} files)`}
                           </span>
-                          <span class="tabular-nums">
-                            {parsed.isEmptyValid ? "0 B" : parsed.valid ? formatBytes(totalBytes) : "invalid"}
-                          </span>
+                          <span class="tabular-nums">{formatBytes(manifest.total_bytes)}</span>
                         </div>
                         <Show
-                          when={files.length > 0}
-                          fallback={
-                            <p class={parsed.isEmptyValid ? "text-ink-secondary" : "text-rose"}>
-                              {parsed.isEmptyValid
-                                ? "0 files (empty worktree delta, 0 B) — valid empty candidate."
-                                : "Manifest is missing required entries/total_bytes metadata and cannot be consented."}
-                            </p>
-                          }
+                          when={!empty}
+                          fallback={<p class="text-ink-secondary">0 files (empty worktree delta, 0 B) — valid empty candidate.</p>}
                         >
                           <ul class="max-h-32 overflow-y-auto divide-y divide-hairline">
-                            <For each={files}>
+                            <For each={manifest.entries}>
                               {(file) => (
                                 <li class="flex items-baseline justify-between gap-sm py-0.5">
                                   <span class="min-w-0 truncate text-on-surface">
                                     {file.path}
-                                    <Show when={file.mode !== null}>
-                                      <span class="ml-xs text-ink-secondary">({file.mode})</span>
-                                    </Show>
+                                    <span class="ml-xs text-ink-secondary">({file.mode})</span>
                                   </span>
                                   <span class="shrink-0 tabular-nums text-ink-secondary">
-                                    {file.blobOid !== null ? `${file.blobOid.slice(0, 8)} · ` : ""}
-                                    {formatBytes(file.bytes)}
+                                    {file.blob_oid.slice(0, 8)} · {formatBytes(file.size)}
                                   </span>
                                 </li>
                               )}
@@ -733,7 +649,7 @@ export function RelayDialog(props: {
                         </span>
                         <button
                           type="button"
-                          disabled={!props.isDriver || transferBusy() || transfer.state !== "staged" || !parsed.valid}
+                          disabled={!props.isDriver || transferBusy() || transfer.state !== "staged"}
                           class="inline-flex min-h-9 shrink-0 items-center rounded-sm bg-surface-float px-sm text-label-sm text-on-surface milled-bevel hover:text-primary disabled:opacity-50"
                           onClick={() => void approveTransfer(transfer)}
                         >

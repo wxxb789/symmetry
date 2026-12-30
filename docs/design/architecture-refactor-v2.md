@@ -70,16 +70,13 @@ Symmetry v2 proved its core product pillars across Goals `0011`–`0023`, but ac
    - Consolidate GDD **Stage Intent** settlement into one production function `Gdd.Intents.record_receipt/3` (`Runs` delegates to it; break the `Gdd ↔ Intents ↔ Runs` call cycle and delete the test-only `Gdd.settle_intent` path). Keep `pr_review_requests` and `gdd_stage_intents` distinct (no premature merging).
 
 2. **`Execution.Fence` (Single 6-Tuple Verifier)**:
-   - Single module `SymmetryControl.Execution.Fence` with two explicit locking modes:
-     - `lock_and_verify!/4` (`mode: :mutate`): canonical PostgreSQL five-table `FOR UPDATE` lock order (`task → room → run → execution_request → lease`), enforcing **mandatory** `runtime_epoch` on all run calls, re-checking `lease_token_sha256` inside the locked transaction, and supporting `window: :live | :terminal_grace`.
-     - `verify_stream!/3` (`mode: :stream_verify`): lightweight `FOR KEY SHARE` verification over `run` + `lease` for high-frequency realtime frames (`run:chunk`, `run:diff_update`) so streaming output never contends on five-table exclusive locks. *(Superseded for realtime frames by §5.1: Goal `0032` authorizes preview forwarding once per active turn and moves diff projection to its single HTTP path.)*
+   - *Amendment (architecture deepening)*: `SymmetryControl.Execution.Fence` is the **Run Fence**, the single owner of run lock order, locked column lists and fence verification. Callers enter it through a **Lock Profile** (`lock_live!`, `lock_holder!`, `lock_terminal!`, `lock_expiry!`, `lock_instance!`, `lock_stop_run!`, ...): each locks exactly the rows one kind of Run operation needs, in the one canonical order (`task → room → run → execution_request → lease`), verifies them and returns the locked chain. There is no locking-mode or window option.
    - Returns a closed catalog error set (`:ownership_lost`, `:lease_expired`, `:terminal_grace_expired`, `:unauthorized`).
    - Replaces `Support.authorize_fence!`, inline `Runs` fence helpers, and `WorkroomChannel`'s inline `FOR SHARE` lock / `credential_owns_run` queries.
 
-3. **`Worktrees.WriterLock` (Single Owner of `worktree_claims`)**:
-   - Consolidates all ~22 raw `worktree_claims` query sites behind `lock!/2`, `acquire!/2` (enforcing `access_mode == "writer"` and relay-reservation exclusion), `release!/2`, `fence_for_switch!/2`, `clear_on_stop_proof!/2`, `writer_active?/2`, and `view/1`.
-   - Selects the physical pause target under the claim lock. `run_stops` satisfies the barrier only for that run and launch; a run-only target without a physical claim remains fail-closed.
-   - Deletes test-only `Workrooms.Claims.acquire/release` so all tests cross the production seam.
+3. **`Worktrees.Occupancy` (Single Owner of the Writer Lock)**:
+   - *Amendment (architecture deepening)*: `SymmetryControl.Worktrees.Occupancy` owns the physical writer hold on one (Instance, Worktree): the **Writer Lock** claim plus the append-only **Stop Facts** that release it.
+   - A `WaitStopped` **Stop Proof** satisfies the barrier only for its own Run; a run-only target without a physical claim remains fail-closed.
 
 4. **`Workrooms.Command` Pipeline & Dissolving `Workrooms.Support`**:
    - Higher-order `Workrooms.Command.run/7` encapsulating credential-class check, canonical lock, request digest, idempotency receipt lookup/conflict/exact replay, body execution, receipt persistence, and post-commit PubSub broadcast via `Workrooms.Notify` (eliminating domain → `SymmetryControlWeb.Endpoint` dependency).
@@ -108,7 +105,7 @@ Symmetry v2 proved its core product pillars across Goals `0011`–`0023`, but ac
 4. **Single Supervised-Run Lifecycle (`internal/supervise`)**:
    - Replace 4 divergent `proc.StartTree` / `WaitStopped` launch paths (`launch.go`, `workroom.go`, `gdd_executors.go`, switch resume) and 3 conflicting env builders with `internal/supervise.Run(ctx, Plan) (Outcome, error)`.
    - Enforces one invariant chain for every run: writer claim → unified child env policy (VCS-token stripping, frozen bundle projection, single credential source) → streaming pre-emission scrubber → live `run:turn_started`/`run:chunk` emission → OS `WaitStopped` **Stop Proof** → durable stop receipt → evidence capture → release & replay.
-   - *Amendment (architecture deepening)*: `internal/supervise` owns only the process tree and its Stop Proof. The rest of this chain (writer claim, durable stop receipt, evidence capture, release, terminal and replay) lives in `internal/execution`, which wraps `supervise.Run` ([ADR-0005](../adr/0005-control-daemon-execution-lifecycle.md)).
+   - *Amendment (architecture deepening)*: `internal/execution` owns the **Supervised Run** chain for a Run (writer claim, lease renewal, durable Stop Proof receipt before Writer Lock release, NoLaunchStop for a Run that never started, evidence capture, exactly one terminal, replay) and wraps `supervise.Run`, which owns only the process tree and its Stop Proof. Stops written by the GDD writer carry Diff evidence ([ADR-0005](../adr/0005-control-daemon-execution-lifecycle.md)).
    - Drains ~8k+ LOC out of `cmd/symmetryd/` so `package main` is strictly CLI flag parsing and composition.
 
 5. **Collector Decoder / Checkpoint Split (`internal/collector`)**:
@@ -138,7 +135,7 @@ To keep every goal crisp, independently verifiable within ~12 hours, behavior-pr
 ```text
 0024 (TypeSpec Protocol Seam + Draft 2020-12 + Zero-JS/Bun + Lockstep Cutover)
   ├──► 0025 (Elixir Protocol Adapter + Core Ecto Schemas + Tasks + GDD Receipt)
-  │      └──► 0026 (Elixir Execution.Fence + Worktrees.WriterLock + Workrooms.Command)
+  │      └──► 0026 (Elixir Execution.Fence + Worktrees.Occupancy + Workrooms.Command)
   └──► 0027 (Go Protocol/HTTP Consolidation + internal/phx + Unified Lock)
          └──► 0028 (Go harness.Adapter Registry + internal/supervise Refactor)
                 └──► 0029 (Go Collector RecordDecoder Split + Defer/Flush Engine)
@@ -146,7 +143,7 @@ To keep every goal crisp, independently verifiable within ~12 hours, behavior-pr
                               └──► 0031 (GitHub Copilot CLI First-Class Adapter & Transcript Collector)
 ```
 
-*(Note: Goal `0024` aligns all three runtimes in lockstep on canonical `claude_code` + idempotent DB migration, `protocol_version`, mandatory `runtime_epoch`, and closed Draft 2020-12 schemas so main stays 100% green at every step. After `0024` lands, the Elixir track `0025 → 0026` and the Go track `0027 → 0028 → 0029 → 0030 → 0031` are completely decoupled across the TypeSpec protocol seam and can execute independently or in parallel.)*
+*(Note: Goal `0024` aligns all three runtimes in lockstep on canonical `claude_code`, `protocol_version`, mandatory `runtime_epoch`, and closed Draft 2020-12 schemas so main stays 100% green at every step. After `0024` lands, the Elixir track `0025 → 0026` and the Go track `0027 → 0028 → 0029 → 0030 → 0031` are completely decoupled across the TypeSpec protocol seam and can execute independently or in parallel.)*
 
 ---
 
@@ -178,6 +175,8 @@ Accidental duplication and unnecessary locks observed on `main` after PR #426 (`
 | Preview forwarding | `Workrooms.ChunkTracker` (singleton GenServer + node-local ETS producer lease) plus a `Fence.verify_stream!/3` `FOR KEY SHARE` transaction per chunk. | Previews keyed `(run_id, turn_id, runtime_epoch, chunk_seq)`, authorized once per active turn and held as bounded per-socket channel state; no node-global serializer and no per-chunk row lock or transaction in the preview path (the socket transport keeps its per-frame credential revalidation). Previews stay tentative and end at the finalizing `room:event` or `run:turn_ended`. |
 | Browser ordering | Client clocks `projectionVersion`, `planSeq`, `approvalsSeq`, `diffVersion`, a `pendingOutOfOrder` buffer with a 250 ms gap timer, and `room:get_switch` readback. | One watermark triple `(room_seq, state_version, redaction_version)`; any gap, reset, or redaction change replaces the view from an authoritative server snapshot. |
 | Untyped carriers | `RoomEvent.payload`, `RunCommand.payload`, `RunCommandFramePayload.payload`, `ApprovalRequest.payload`, and `RoomStateUpdated` submodels are `unknown`; channel replies share the untagged 11-way `WorkroomOkReply`; live-frame models in `models/legacy/` duplicate `models/hotpath.tsp`; the `RunFence` primitive still names `runtime_id` while `Execution.Fence` verifies `instance_id`. | Kind-discriminated payload models, one reply model per channel event, one model per frame shape, and a `RunFence` primitive matching the 6-tuple in §5.2 until D1 stage 2. [D6 (2026-12-25)](../adr/0005-control-daemon-execution-lifecycle.md) removes `generation` and `runtime_epoch` from the mutating wire at that cutover. |
+
+*Amendment (architecture deepening)*: the Untyped carriers row records the pre-`0032` shape. `RunCommand.payload` and `models/legacy/` no longer exist.
 
 Retained deliberately (Principle 2): the **Run Fence** row-lock chain for run mutations, the **Writer Lock**, CAS driver transfer, and stateful Phoenix Channel sessions for joins, post-commit notifications, command pulls, and previews.
 

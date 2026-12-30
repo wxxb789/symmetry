@@ -16,6 +16,7 @@ defmodule SymmetryControl.Workrooms.Driver do
   alias SymmetryControl.Params
   alias SymmetryControl.Predicates
   alias SymmetryControl.Repo
+  alias SymmetryControl.Runs.Run
   alias SymmetryControl.UUID
   alias SymmetryControl.Workrooms.Command
   alias SymmetryControl.Workrooms.EventLog
@@ -45,7 +46,7 @@ defmodule SymmetryControl.Workrooms.Driver do
           credential,
           "take_driver",
           cmd_attrs,
-          fn ctx -> authorize_task_member!(ctx.task, credential) end,
+          fn ctx -> RoomAccess.authorize_task_member!(ctx.task, credential) end,
           fn ctx -> apply_take_driver(ctx.task, ctx.room, credential, expected_user, expected_revision) end
         )
         |> case do
@@ -128,7 +129,7 @@ defmodule SymmetryControl.Workrooms.Driver do
           credential,
           "pause_take_over",
           cmd_attrs,
-          fn ctx -> authorize_task_member!(ctx.task, credential) end,
+          fn ctx -> RoomAccess.authorize_task_member!(ctx.task, credential) end,
           fn ctx -> apply_pause_take_over(ctx.task, ctx.room, credential, expected_driver, expected_mode) end,
           lock_worktree_scope: true
         )
@@ -170,7 +171,7 @@ defmodule SymmetryControl.Workrooms.Driver do
               on: e.id == r.execution_request_id,
               where:
                 e.workroom_id == type(^room.id, :binary_id) and r.access_mode == "writer" and
-                  r.state in ["claimed", "running", "stopping"],
+                  r.state in ^Run.active_states(),
               order_by: [desc: r.inserted_at],
               select: r.id
             )
@@ -245,21 +246,6 @@ defmodule SymmetryControl.Workrooms.Driver do
 
         {:store, stored, Map.put(stored, "abort_commands", commands), notifications}
     end
-  end
-
-  @spec authorize_task_member!(map(), Credential.t()) :: :ok
-  def authorize_task_member!(task, %Credential{user_id: user_id}) when is_binary(user_id) do
-    if RoomAccess.project_member?(task.project_id, user_id), do: :ok, else: Repo.rollback(:unauthorized)
-  end
-
-  def authorize_task_member!(_task, _credential), do: Repo.rollback(:unauthorized)
-
-  @doc "Requires the credential's user to hold the task driver seat (no seat means unrestricted)."
-  @spec authorize_driver!(map() | nil, Credential.t()) :: :ok
-  def authorize_driver!(nil, _credential), do: :ok
-
-  def authorize_driver!(%{driver_user_id: driver_user_id}, %Credential{user_id: user_id}) do
-    if driver_user_id == user_id, do: :ok, else: Repo.rollback(:driver_required)
   end
 
   defp detail(stored) do

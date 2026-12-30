@@ -17,46 +17,11 @@ var ErrScrubTransient = errors.New("collector: transient scrub engine failure")
 const OmittedScrubField = "[OMITTED:SCRUB_FAILED]"
 
 // Scrubber runs before any turn is capped, encoded, or batched. There is no
-// pass-through default: tests construct ScrubberFunc{} explicitly. A returned
-// error never becomes empty text: transient failures halt the pass, while
+// pass-through default. A returned error never becomes empty text: transient failures halt the pass, while
 // deterministic failures quarantine one draft and advance the watermark.
 type Scrubber interface {
 	ScrubText(text string) (string, error)
 	ScrubPayload(payload json.RawMessage) (json.RawMessage, error)
-}
-
-// ScrubberFunc adapts function hooks, primarily for tests. Text and Payload are
-// the infallible legacy hooks; TextE and PayloadE take precedence when set.
-type ScrubberFunc struct {
-	Text     func(string) string
-	Payload  func(json.RawMessage) json.RawMessage
-	TextE    func(string) (string, error)
-	PayloadE func(json.RawMessage) (json.RawMessage, error)
-}
-
-func (f ScrubberFunc) ScrubText(text string) (string, error) {
-	switch {
-	case f.TextE != nil:
-		return f.TextE(text)
-	case f.Text != nil:
-		return f.Text(text), nil
-	default:
-		return text, nil
-	}
-}
-
-func (f ScrubberFunc) ScrubPayload(payload json.RawMessage) (json.RawMessage, error) {
-	if len(payload) == 0 {
-		return payload, nil
-	}
-	switch {
-	case f.PayloadE != nil:
-		return f.PayloadE(payload)
-	case f.Payload != nil:
-		return f.Payload(payload), nil
-	default:
-		return payload, nil
-	}
 }
 
 // scrubFailure annotates the failing operation for diagnostics without ever

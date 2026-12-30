@@ -1,4 +1,4 @@
-import { mkdirSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, writeFileSync } from "node:fs";
 import { join, relative } from "node:path";
 import { assertOk, runProcess } from "../.harness/lib/process.ts";
 import type { ProcessResult, RunOptions } from "../.harness/lib/types.ts";
@@ -34,9 +34,9 @@ export interface WorktreeRegistration {
   readonly localWorktreeId: string;
 }
 
-type CommandOptions = Pick<RunOptions, "cwd" | "env" | "input" | "timeoutMs" | "signal">;
+type CommandOptions = Pick<RunOptions, "cwd" | "env" | "input" | "outputFile" | "timeoutMs" | "signal">;
 
-/** The harness keeps the tail of each stream; this holds a full compose log of one journey run. */
+/** The harness keeps the last bytes of each captured stream. */
 const MAX_OUTPUT_BYTES = 2 * 1024 * 1024;
 
 const runCommand = (command: string, args: readonly string[], options: CommandOptions = {}): Promise<ProcessResult> =>
@@ -396,8 +396,9 @@ export class E2eStack {
   async collectArtifacts(tag: string): Promise<void> {
     const stamp = new Date().toISOString().replaceAll(":", "-");
     const logsPath = this.artifactPath(`${tag}-${stamp}-compose.log`);
-    const logs = await this.compose(["logs", "--no-color", "--timestamps"], { timeoutMs: 120_000 });
-    writeFileSync(logsPath, `${logs.stdout}\n${logs.stderr}`);
+    // Written straight to the artifact so a long log is never cut to the capture bound.
+    const logs = await this.compose(["logs", "--no-color", "--timestamps"], { timeoutMs: 120_000, outputFile: logsPath });
+    appendFileSync(logsPath, logs.stderr);
     const ps = await this.compose(["ps", "-a"], { timeoutMs: 60_000 });
     writeFileSync(this.artifactPath(`${tag}-${stamp}-compose-ps.log`), `${ps.stdout}\n${ps.stderr}`);
     process.stdout.write(`[e2e] captured container logs at ${logsPath}\n`);

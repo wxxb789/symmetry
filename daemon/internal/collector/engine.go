@@ -435,12 +435,6 @@ func (e *Engine) reauthorizeStageOnRediscovery(
 	return e.authority.VerifyUnpinnedRediscovery(ctx, ref, stage.Auth)
 }
 
-// unbound reports a stage staged without any replay-authorization descriptor,
-// which leaves nothing for the authority to re-verify.
-func (r OutboxAuthRef) unbound() bool {
-	return r.Binding.Origin == "" && r.AuthFingerprint == ""
-}
-
 func (e *Engine) syncSource(ctx context.Context, provider Provider, ref SourceRef, uploadInline bool) error {
 	// Check for an already-pending outbox stage under the per-source lock so
 	// discovery never races an in-flight upload or discards from a stale Acked
@@ -842,76 +836,4 @@ func (e *Engine) drainOutboxLocked(ctx context.Context, stage OutboxStage, clear
 	}
 	stage.InFlightBatch = nil
 	return nil
-}
-
-// Run runs authoritative discovery/staging on e.rescanInterval and hints
-// independently of HTTP egress so stalled or slow uploads never starve
-// authoritative discovery across ticker periods.
-func (e *Engine) Run(ctx context.Context) error {
-	uploadWake := make(chan struct{}, 1)
-	signalUpload := func() {
-		select {
-		case uploadWake <- struct{}{}:
-		default:
-		}
-	}
-
-	var wg sync.WaitGroup
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-		uploadTicker := time.NewTicker(e.rescanInterval)
-		defer uploadTicker.Stop()
-		for {
-			if err := e.UploadPending(ctx); err != nil {
-				if ctx.Err() != nil {
-					return
-				}
-				e.onError(err)
-			}
-			select {
-			case <-ctx.Done():
-				return
-			case <-uploadWake:
-			case <-uploadTicker.C:
-			}
-		}
-	}()
-	defer wg.Wait()
-
-	discoverPass := func() error {
-		if err := e.DiscoverAndStage(ctx); err != nil {
-			if ctx.Err() != nil {
-				return ctx.Err()
-			}
-			e.onError(err)
-		}
-		signalUpload()
-		return nil
-	}
-
-	if err := discoverPass(); err != nil {
-		return err
-	}
-	ticker := time.NewTicker(e.rescanInterval)
-	defer ticker.Stop()
-	hints := e.hints
-	for {
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-ticker.C:
-			if err := discoverPass(); err != nil {
-				return err
-			}
-		case _, ok := <-hints:
-			if !ok {
-				hints = nil
-				continue
-			}
-			if err := discoverPass(); err != nil {
-				return err
-			}
-		}
-	}
 }

@@ -352,9 +352,8 @@ func startAutomationWorker(ctx context.Context, runtime *daemonRuntime) (func(),
 // without a manual `harness sync`.
 //
 // Pending worktree releases are replayed once per tick with a bounded remote
-// budget after purging all eligible local run-env directories up front so a
-// stalled release endpoint can neither block local cleanup nor hold up the
-// heartbeat for a full client timeout cycle.
+// budget so a stalled release endpoint cannot hold up the heartbeat for a full
+// client timeout cycle.
 func heartbeatOnce(ctx context.Context, runtime *daemonRuntime) (*control.HeartbeatAck, []string, error) {
 	if _, err := runtime.execution().ReplayReleases(ctx, nil, heartbeatReleaseReplayBudget); err != nil && ctx.Err() == nil {
 		slog.Warn("worktree recovery remains pending", "error", err)

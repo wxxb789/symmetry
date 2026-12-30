@@ -471,21 +471,6 @@ func publishSwapReceiptAtomically(txnRoot *os.Root, target string, receipt direc
 	return nil
 }
 
-// publishDirectoryUpdate executes the crash-recoverable directory swap using
-// daemon-derived paths in the private .symmetry-txn handle, handle-anchored
-// atomic no-replace renames between parentRoot and txnRoot, post-capture backup
-// provenance verification inside the private slot, and cleanup-slot transition
-// before recursive backup deletion.
-//
-// Ownership of stagedName transfers to the swap receipt the instant
-// publishSwapReceiptAtomically succeeds. The returned receiptPublished boolean
-// tells callers whether replay now owns stagedName cleanup (true) or whether
-// the caller still owns unreceipted staging (false).
-func publishDirectoryUpdate(root, txnRoot, parentRoot *os.Root, target, baseName, artifactID, txnID string, crashAt func(stage string) error) error {
-	_, err := publishDirectoryUpdateOwned(root, txnRoot, parentRoot, target, baseName, artifactID, txnID, nil, crashAt)
-	return err
-}
-
 func publishDirectoryUpdateOwned(root, txnRoot, parentRoot *os.Root, target, baseName, artifactID, txnID string, approvedOld *approvedOldDirectory, crashAt func(stage string) error) (receiptPublished bool, err error) {
 	_ = root
 	backupName := txnBackupName(target, txnID)
@@ -683,37 +668,4 @@ func cleanupReceiptedStaging(txnRoot *os.Root, stagedName, stagedCleanupName str
 		return err
 	}
 	return removeCleanupSlot(txnRoot, stagedCleanupName, "swap staging")
-}
-
-func publishDirectory(root *os.Root, target, temporary string, install bool) error {
-	parentRoot, baseName, err := openNonReparseParent(root, target, true)
-	if err != nil {
-		return err
-	}
-	defer parentRoot.Close()
-	if install {
-		return renameNoReplaceDir(parentRoot, path.Base(temporary), baseName)
-	}
-	txnRoot, err := openPrivateTxnRoot(root)
-	if err != nil {
-		return err
-	}
-	defer txnRoot.Close()
-	prov, ok, err := readProvenanceReceipt(parentRoot, baseName)
-	if err != nil {
-		return err
-	}
-	artifactID := "direct"
-	if ok && prov.ArtifactID != "" {
-		artifactID = prov.ArtifactID
-	}
-	txnID := randomSuffix()
-	stagedName := txnStagedName(target, txnID)
-	if _, statErr := parentRoot.Lstat(path.Base(temporary)); statErr != nil {
-		return statErr
-	}
-	if err := renameNoReplaceBetweenRoots(parentRoot, path.Base(temporary), txnRoot, stagedName); err != nil {
-		return err
-	}
-	return publishDirectoryUpdate(root, txnRoot, parentRoot, target, baseName, artifactID, txnID, nil)
 }

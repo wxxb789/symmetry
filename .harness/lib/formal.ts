@@ -26,7 +26,10 @@ const configSchema = v.object({
   // Quint action name -> the `lastStep.stepAction` the Control replay dispatches on.
   actions: v.pipe(v.record(nonempty, nonempty), v.minEntries(1)),
   // Witness predicate -> the error categories its shortest trace must reject with.
-  witnesses: v.pipe(v.record(nonempty, v.array(nonempty)), v.minEntries(1)),
+  witnesses: v.pipe(
+    v.record(nonempty, v.pipe(v.array(nonempty), v.check((errors) => new Set(errors).size === errors.length, "duplicate error"))),
+    v.minEntries(1),
+  ),
   mutants: v.pipe(v.array(mutantSchema), v.nonEmpty()),
   release: v.object({
     model: nonempty,
@@ -48,6 +51,13 @@ const witnessTraceSchema = v.object({
   counterexample: v.object({ action: v.pipe(v.array(v.tuple([v.unknown(), v.object({ name: nonempty }), witnessState])), v.nonEmpty()) }),
 });
 const testSchema = v.object({ stage: v.literal("testing"), passed: v.array(v.string()), failed: v.array(v.string()) });
+
+const typecheckSchema = v.object({
+  modules: v.array(v.object({
+    name: nonempty,
+    declarations: v.array(v.object({ kind: v.string(), name: v.optional(v.string()), qualifier: v.optional(v.string()) })),
+  })),
+});
 
 async function json(file: string): Promise<unknown> {
   return JSON.parse(await Bun.file(file).text());
@@ -86,6 +96,21 @@ export function checkWitnessTrace(actions: Record<string, string>, witness: stri
   }
   if (!isDeepStrictEqual(errors, new Set(expected))) {
     throw new Error(`${witness}: trace errors [${[...errors].join(", ")}] differ from declared [${expected.join(", ")}]`);
+  }
+}
+
+/**
+ * The declared vocabulary must be every action of the witness module apart from its entry points,
+ * including actions no witness trace reaches. Reads the JSON written by `quint typecheck --out`.
+ */
+export function checkActionVocabulary(actions: Record<string, string>, module: string, typecheck: unknown): void {
+  const found = v.parse(typecheckSchema, typecheck).modules.find(({ name }) => name === module);
+  if (!found) throw new Error(`typecheck output has no module ${module}`);
+  const modelled = found.declarations
+    .flatMap(({ kind, name, qualifier }) => (kind === "def" && qualifier === "action" && name ? [name] : []))
+    .filter((name) => name !== "init_w" && name !== "step_w");
+  if (!isDeepStrictEqual(new Set(modelled), new Set(Object.keys(actions)))) {
+    throw new Error(`${module}: modelled actions [${modelled.join(", ")}] differ from declared [${Object.keys(actions).join(", ")}]`);
   }
 }
 
@@ -160,6 +185,12 @@ export async function runFormal(context: HarnessContext, record: (detail: string
       assertOk(await tool(["test", spec, `--out=${output}`]), file);
       const tests = await evidence(output, testSchema);
       record(`${file}: typecheck and test exit 0, stage=${tests.stage}, ${tests.passed.length} tests passed`);
+      if (file === `${cfg.witness}.qnt`) {
+        // A second run: `--out` suppresses the diagnostics the plain typecheck above reports.
+        const typecheck = path.join(cwd, "typecheck.json");
+        assertOk(await tool(["typecheck", spec, `--out=${typecheck}`]), file);
+        checkActionVocabulary(cfg.actions, cfg.witness, await json(typecheck));
+      }
     }
     const compile = async (folder: string, module: string, init: string, step: string) => {
       const output = path.join(cwd, `${module}.tla`);

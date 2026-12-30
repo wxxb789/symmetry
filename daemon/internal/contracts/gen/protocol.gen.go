@@ -96,7 +96,6 @@ const (
 	ErrorProducerMismatch                     ErrorCode = "producer_mismatch"
 	ErrorProjectMismatch                      ErrorCode = "project_mismatch"
 	ErrorProjectNotFound                      ErrorCode = "project_not_found"
-	ErrorProtocolRetired                      ErrorCode = "protocol_retired"
 	ErrorProtocolVersionMismatch              ErrorCode = "protocol_version_mismatch"
 	ErrorProviderNotConfigured                ErrorCode = "provider_not_configured"
 	ErrorRecallTokenRejected                  ErrorCode = "recall_token_rejected"
@@ -339,7 +338,6 @@ var ErrorRetry = map[ErrorCode]RetryDisposition{
 	ErrorProducerMismatch:                     RetryNever,
 	ErrorProjectMismatch:                      RetryNever,
 	ErrorProjectNotFound:                      RetryNever,
-	ErrorProtocolRetired:                      RetryNever,
 	ErrorProtocolVersionMismatch:              RetryNever,
 	ErrorProviderNotConfigured:                RetryNever,
 	ErrorRecallTokenRejected:                  RetryNever,

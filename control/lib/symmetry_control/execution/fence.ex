@@ -4,8 +4,10 @@ defmodule SymmetryControl.Execution.Fence do
   verification for the control plane.
 
   Callers that mutate a run chain ask, inside `Repo.transaction/1`, for one *lock profile*
-  and receive a locked, verified chain. Credential fetch, quarantine and ingest do not use
-  a profile: they lock `runs`, sessions and leases themselves, in the order given below.
+  and receive a locked, verified chain. Credential fetch, harness bundle fetch, quarantine
+  and ingest do not use a profile: they lock the rows themselves, without the
+  `task -> workroom` head. Harness bundle fetch locks the run only; credential fetch
+  locks `instances (FOR SHARE) -> run -> credential -> lease`.
 
   ## Canonical lock order
 
@@ -59,12 +61,13 @@ defmodule SymmetryControl.Execution.Fence do
   alias SymmetryControl.Clock
   alias SymmetryControl.Execution.Fence.Caller
   alias SymmetryControl.Repo
+  alias SymmetryControl.Runs.Run
   alias SymmetryControl.UUID
   alias SymmetryControl.Workrooms.Query
 
   @lease_ttl_seconds 600
   @terminal_grace_seconds 480
-  @active_states ["claimed", "running", "stopping"]
+  @active_states Run.active_states()
 
   @enforce_keys [:run]
   defstruct [:task, :room, :run, :request, :lease, session_ids: [], approvals: []]
@@ -122,7 +125,6 @@ defmodule SymmetryControl.Execution.Fence do
                           [
                             :subject_commit_oid,
                             :bundle_revision_id,
-                            :start_turn_receipt,
                             :admit_request_sha256,
                             :admission_seed_payload,
                             :admission_canonical_seed_json,
@@ -238,7 +240,7 @@ defmodule SymmetryControl.Execution.Fence do
   binding is re-checked. Anything else is `:ownership_lost`. Lease expiry is left to
   the caller. Pass `:credential` to bind the check to the caller's instance token.
   """
-  @spec lock_instance!(String.t(), String.t(), map() | :admitted | term(), keyword()) :: t()
+  @spec lock_instance!(String.t(), String.t(), term(), keyword()) :: t()
   def lock_instance!(run_id, instance_id, proof, opts \\ []) do
     fence = lock_head_and_run!(run_id)
 
@@ -329,6 +331,30 @@ defmodule SymmetryControl.Execution.Fence do
     if run.instance_id != instance_id, do: Repo.rollback(:unauthorized)
     verify_instance_active!(credential)
     run
+  end
+
+  @doc """
+  Locks the `task -> workroom` head of one room: the first step of every room mutation
+  and run profile. The task is `nil` for a room not yet promoted to one.
+  """
+  @spec lock_head!(String.t()) :: {map() | nil, map()}
+  def lock_head!(workroom_id), do: {lock_task!(workroom_id), lock_room!(workroom_id)}
+
+  @doc "Locks one workroom row `FOR UPDATE`, under a held Task or for a room-only write."
+  @spec lock_room!(String.t()) :: map()
+  def lock_room!(workroom_id) do
+    room_uuid = UUID.cast!(workroom_id)
+
+    from(w in "workrooms",
+      where: w.id == type(^room_uuid, :binary_id),
+      select: map(w, ^Query.room_columns()),
+      lock: "FOR UPDATE"
+    )
+    |> Repo.one()
+    |> case do
+      nil -> Repo.rollback(:workroom_not_found)
+      room -> Query.normalize_room(room)
+    end
   end
 
   @doc "Locks Tasks `FOR UPDATE` in id order: the first step of a multi-Task head."
@@ -464,7 +490,7 @@ defmodule SymmetryControl.Execution.Fence do
          %{} = run <- stream_run(uuid, workroom_id),
          :ok <- Caller.authorize(run, credential),
          %{} = lease <- stream_lease(uuid),
-         :ok <- verify_stream_lease_token(lease, credential),
+         true <- token_matches?(lease, credential) || {:error, :unauthorized},
          :ok <- verify_stream_binding(run, lease, opts),
          :ok <- verify_stream_writer_claim(run, stream_task_id(workroom_id, opts)) do
       {:ok, %{run: run, lease_expires_at: lease.expires_at}}
@@ -497,16 +523,6 @@ defmodule SymmetryControl.Execution.Fence do
         nil
     end
   end
-
-  defp verify_stream_lease_token(lease, %Credential{kind: :run_token, raw_token: raw_token}) do
-    valid? = is_binary(raw_token) and is_binary(lease.lease_token_sha256) and lease.lease_token_sha256 != ""
-
-    if valid? and Token.secure_compare(lease.lease_token_sha256, Token.hash(raw_token)),
-      do: :ok,
-      else: {:error, :unauthorized}
-  end
-
-  defp verify_stream_lease_token(_lease, _credential), do: :ok
 
   defp verify_stream_binding(run, lease, opts) do
     turn_id = Keyword.get(opts, :turn_id)
@@ -572,23 +588,7 @@ defmodule SymmetryControl.Execution.Fence do
     end
   end
 
-  defp stream_lease(uuid) do
-    from(l in "leases",
-      where: l.run_id == type(^uuid, :binary_id),
-      select: %{
-        claim_id: l.claim_id,
-        lease_token_sha256: l.lease_token_sha256,
-        runtime_epoch: l.runtime_epoch,
-        expires_at: l.expires_at
-      },
-      lock: "FOR KEY SHARE"
-    )
-    |> Repo.one()
-    |> case do
-      nil -> nil
-      lease -> Map.update!(lease, :claim_id, &UUID.string/1)
-    end
-  end
+  defp stream_lease(uuid), do: uuid |> lease_query() |> lock("FOR KEY SHARE") |> Repo.one() |> normalize_lease()
 
   @doc """
   Serializes an instance-scoped transaction against `Accounts.revoke_instance/2` and
@@ -628,9 +628,7 @@ defmodule SymmetryControl.Execution.Fence do
         )
       ) || Repo.rollback(:run_not_found)
 
-    workroom_id = UUID.string(workroom_id)
-    task = lock_task!(workroom_id)
-    room = lock_room!(workroom_id)
+    {task, room} = lock_head!(UUID.string(workroom_id))
     %__MODULE__{task: task, room: room, run: lock_run!(run_id)}
   end
 
@@ -663,22 +661,26 @@ defmodule SymmetryControl.Execution.Fence do
 
   # A missing lease reads as `:terminal_grace_expired` except on admission replay.
   defp put_lease(%__MODULE__{run: run} = fence, missing_error \\ :terminal_grace_expired) do
+    case run.id |> lease_query() |> lock("FOR UPDATE") |> Repo.one() do
+      nil -> Repo.rollback(missing_error)
+      lease -> %{fence | lease: normalize_lease(lease)}
+    end
+  end
+
+  defp lease_query(run_id) do
     from(l in "leases",
-      where: l.run_id == type(^run.id, :binary_id),
+      where: l.run_id == type(^run_id, :binary_id),
       select: %{
         claim_id: l.claim_id,
         lease_token_sha256: l.lease_token_sha256,
         runtime_epoch: l.runtime_epoch,
         expires_at: l.expires_at
-      },
-      lock: "FOR UPDATE"
+      }
     )
-    |> Repo.one()
-    |> case do
-      nil -> Repo.rollback(missing_error)
-      lease -> %{fence | lease: Map.update!(lease, :claim_id, &UUID.string/1)}
-    end
   end
+
+  defp normalize_lease(nil), do: nil
+  defp normalize_lease(lease), do: Map.update!(lease, :claim_id, &UUID.string/1)
 
   defp lock_task!(workroom_id) do
     room_uuid = UUID.cast!(workroom_id)
@@ -692,19 +694,6 @@ defmodule SymmetryControl.Execution.Fence do
 
       task_id ->
         SymmetryControl.Tasks.lock!(UUID.string(task_id))
-    end
-  end
-
-  defp lock_room!(workroom_id) do
-    from(w in "workrooms",
-      where: w.id == type(^workroom_id, :binary_id),
-      select: map(w, ^Query.room_columns()),
-      lock: "FOR UPDATE"
-    )
-    |> Repo.one()
-    |> case do
-      nil -> Repo.rollback(:workroom_not_found)
-      room -> Query.normalize_room(room)
     end
   end
 
@@ -827,14 +816,17 @@ defmodule SymmetryControl.Execution.Fence do
 
   # Re-verifies a run credential against the locked lease, so post-auth token rotation or
   # revocation can never slip through between authentication and the locked mutation.
-  defp verify_lease_token!(%__MODULE__{lease: lease} = fence, %Credential{kind: :run_token, raw_token: raw_token}) do
-    valid? = is_binary(raw_token) and is_binary(lease.lease_token_sha256) and lease.lease_token_sha256 != ""
-    valid? = valid? and Token.secure_compare(lease.lease_token_sha256, Token.hash(raw_token))
-
-    if valid?, do: fence, else: Repo.rollback(:unauthorized)
+  defp verify_lease_token!(%__MODULE__{lease: lease} = fence, credential) do
+    if token_matches?(lease, credential), do: fence, else: Repo.rollback(:unauthorized)
   end
 
-  defp verify_lease_token!(fence, _credential), do: fence
+  # Only a run token is bound to the lease; other classes were judged by `Caller`.
+  defp token_matches?(lease, %Credential{kind: :run_token, raw_token: raw_token}) do
+    is_binary(raw_token) and is_binary(lease.lease_token_sha256) and lease.lease_token_sha256 != "" and
+      Token.secure_compare(lease.lease_token_sha256, Token.hash(raw_token))
+  end
+
+  defp token_matches?(_lease, _credential), do: true
 
   # ---------------------------------------------------------------------------
   # Forfeiture batch steps

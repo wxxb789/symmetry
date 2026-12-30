@@ -8,7 +8,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"time"
 
 	"github.com/wxxb789/symmetry/daemon/internal/contracts/gen"
 	"github.com/wxxb789/symmetry/daemon/internal/egress"
@@ -624,34 +623,6 @@ func rollback(ctx context.Context, deps Deps, req Request, lockKey string, resul
 	result.RolledBack = true
 	result.Fidelity.Error = cause.Error()
 	return result, cause
-}
-
-// ProcStopper proves a process tree stopped through the retained proc supervisor.
-type ProcStopper struct {
-	RunID   string
-	ClaimID string
-	PID     int
-	Grace   time.Duration
-	Stop    func(ctx context.Context, pid int, grace time.Duration) error
-}
-
-// StopTree terminates the tree and emits the platform stop mechanism.
-func (s ProcStopper) StopTree(ctx context.Context) (StopProof, error) {
-	if s.PID <= 0 {
-		return StopProof{}, errors.New("no supervised process id")
-	}
-	grace := s.Grace
-	if grace <= 0 {
-		grace = 5 * time.Second
-	}
-	stop := s.Stop
-	if stop == nil {
-		return StopProof{}, errors.New("no process tree stop function")
-	}
-	if err := stop(ctx, s.PID, grace); err != nil {
-		return StopProof{}, err
-	}
-	return StopProof{RunId: s.RunID, ClaimId: s.ClaimID, WaitStopped: true, OsMechanism: osMechanism()}, nil
 }
 
 func validStopProof(proof StopProof) bool {

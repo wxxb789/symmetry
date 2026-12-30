@@ -20,7 +20,7 @@ import (
 	"github.com/wxxb789/symmetry/daemon/internal/supervise"
 )
 
-// gddReadOnlyExec runs a command inside checkout.RunReadOnly so review/gate callbacks
+// gddReadOnlyExec runs a command inside checkout.RunReadOnlyWithEnv so review/gate callbacks
 // execute exclusively through the enforced read-only runner boundary (P1-03).
 type gddReadOnlyExec func(ctx context.Context, extraEnv []string, name string, args ...string) ([]byte, error)
 
@@ -38,7 +38,7 @@ type gddStageBinding struct {
 }
 
 // Env returns explicit frozen-input environment bindings injected into review/gate
-// commands executed under checkout.RunReadOnly so commands execute against the verified
+// commands executed under checkout.RunReadOnlyWithEnv so commands execute against the verified
 // immutable policy file and exact staged bundle projection rather than mutable paths (P1-01).
 func (b gddStageBinding) Env() []string {
 	env := []string{
@@ -249,7 +249,11 @@ func pollAutomationTick(ctx context.Context, rt *daemonRuntime, deps automationD
 	}
 	// Unresolved rows stay pending for the next tick.
 	if rt.store != nil && rt.client != nil {
-		_, _ = rt.outbox().Drain(ctx, outbox.SkipOnFailure)
+		report, err := rt.outbox().Drain(ctx, outbox.SkipOnFailure)
+		if err != nil && ctx.Err() == nil {
+			slog.Warn("outbox drain left receipts unresolved",
+				"acknowledged", report.Acknowledged, "pending", report.Pending, "deferred", report.Deferred, "error", err)
+		}
 	}
 	if rt.enrollment.InstanceKind == "automation" {
 		_, _ = pollAndPostPrReviews(ctx, rt, deps, 10)
@@ -361,7 +365,7 @@ func pollAndPostPrReviews(ctx context.Context, rt *daemonRuntime, deps automatio
 // pollAndExecuteGddStages drives the production Mode 2 GDD pipeline loop:
 // lists pending stage execution_requests -> claims via AdmitWorkroomRequest ->
 // executes stage (checkpoint / disposable verify / publish) -> AdmitGddIntent ->
-// SubmitEffectReceipt -> settles run cleanly.
+// delivers the effect receipt through the Outbox -> settles run cleanly.
 func pollAndExecuteGddStages(ctx context.Context, rt *daemonRuntime, deps automationDeps, limit int) (int, error) {
 	if rt == nil || rt.enrollment == nil {
 		return 0, errors.New("daemon runtime is not enrolled")
@@ -590,7 +594,7 @@ func runAdmittedGddStage(ctx context.Context, rt *daemonRuntime, deps automation
 		if err != nil {
 			return err, gddStageFailed, intent.ActionKey
 		}
-		execErr, disp := executeAdmittedReadOnlyStage(ctx, rt, deps, sr, admittedRun, admittedIntent, workDir, binding, verifiedPolicyBytes)
+		execErr, disp := executeAdmittedReadOnlyStage(ctx, rt, deps, sr, run, admittedIntent, workDir, binding, verifiedPolicyBytes)
 		return execErr, disp, admittedIntent.ActionKey
 
 	case "publish":

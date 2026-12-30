@@ -83,7 +83,6 @@
     "producer_mismatch",
     "project_mismatch",
     "project_not_found",
-    "protocol_retired",
     "protocol_version_mismatch",
     "provider_not_configured",
     "recall_token_rejected",

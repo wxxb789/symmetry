@@ -4,7 +4,7 @@ import { looseGitOid } from "./loose-git-oid.ts";
 import { timestamp } from "./timestamp.ts";
 import { uuid } from "./uuid.ts";
 
-const defRoomDriverProjection = v.strictObject({ user_id: uuid, revision: v.pipe(v.number(), v.integer(), v.minValue(1), v.maxValue(9007199254740991)), execution_mode: executionMode, mode_generation: v.pipe(v.number(), v.integer(), v.minValue(1), v.maxValue(9007199254740991)) });
+const defRoomDriverProjection = v.strictObject({ user_id: v.nullable(uuid), revision: v.pipe(v.number(), v.integer(), v.minValue(1), v.maxValue(9007199254740991)), execution_mode: executionMode, mode_generation: v.pipe(v.number(), v.integer(), v.minValue(1), v.maxValue(9007199254740991)) });
 const defRoomWorktreeClaimProjection = v.strictObject({ instance_id: uuid, worktree_id: uuid, owner_run_id: v.nullable(uuid), active_switch_id: v.nullable(uuid), fenced_until_stop_of_run_id: v.nullable(uuid), lock_version: v.pipe(v.number(), v.integer(), v.minValue(1), v.maxValue(9007199254740991)) });
 const defRoomActiveRunProjection = v.strictObject({ run_id: uuid, access_mode: v.union([v.literal("writer"), v.literal("readonly")]), agent_profile: v.optional(v.nullable(v.pipe(v.string(), v.check((value) => [...value].length <= 128, "maxLength")))), active_turn_id: v.optional(v.nullable(v.pipe(v.string(), v.check((value) => [...value].length <= 256, "maxLength")))), state: v.pipe(v.string(), v.check((value) => [...value].length >= 1, "minLength"), v.check((value) => [...value].length <= 64, "maxLength")) });
 const defRoomActiveTurn = v.strictObject({ run_id: uuid, turn_id: v.pipe(v.string(), v.check((value) => [...value].length >= 1, "minLength"), v.check((value) => [...value].length <= 256, "maxLength")) });

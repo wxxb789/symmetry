@@ -5632,81 +5632,6 @@
           "not": {}
         }
       },
-      "ArchiveTurn": {
-        "type": "object",
-        "required": [
-          "schema_version",
-          "turn_id",
-          "session_id",
-          "incarnation_seq",
-          "turn_seq",
-          "role",
-          "files_touched",
-          "content_text",
-          "truncated"
-        ],
-        "properties": {
-          "schema_version": {
-            "type": "string",
-            "enum": [
-              "symmetry.v2.archive_turn"
-            ]
-          },
-          "turn_id": {
-            "$ref": "#/components/schemas/Uuid"
-          },
-          "session_id": {
-            "$ref": "#/components/schemas/Uuid"
-          },
-          "incarnation_seq": {
-            "type": "integer",
-            "format": "int64",
-            "minimum": 1,
-            "maximum": 2147483647
-          },
-          "turn_seq": {
-            "type": "integer",
-            "format": "int64",
-            "minimum": 1,
-            "maximum": 2147483647
-          },
-          "native_entry_id": {
-            "type": "string",
-            "maxLength": 256
-          },
-          "is_imported_seed": {
-            "type": "boolean"
-          },
-          "role": {
-            "type": "string",
-            "enum": [
-              "user",
-              "assistant",
-              "tool_call",
-              "tool_result",
-              "compaction"
-            ]
-          },
-          "files_touched": {
-            "type": "array",
-            "items": {
-              "type": "string"
-            },
-            "maxItems": 128,
-            "uniqueItems": true
-          },
-          "content_text": {
-            "type": "string",
-            "maxLength": 32768
-          },
-          "truncated": {
-            "type": "boolean"
-          }
-        },
-        "unevaluatedProperties": {
-          "not": {}
-        }
-      },
       "ArtifactPinRequest": {
         "type": "object",
         "required": [
@@ -6960,7 +6885,6 @@
           "producer_mismatch",
           "project_mismatch",
           "project_not_found",
-          "protocol_retired",
           "protocol_version_mismatch",
           "provider_not_configured",
           "recall_token_rejected",
@@ -7597,12 +7521,6 @@
             ]
           },
           "project_not_found": {
-            "type": "string",
-            "enum": [
-              "never"
-            ]
-          },
-          "protocol_retired": {
             "type": "string",
             "enum": [
               "never"
@@ -8650,7 +8568,6 @@
           "producer_mismatch",
           "project_mismatch",
           "project_not_found",
-          "protocol_retired",
           "protocol_version_mismatch",
           "provider_not_configured",
           "recall_token_rejected",
@@ -10153,6 +10070,7 @@
         "type": "object",
         "required": [
           "claim_id",
+          "schema_version",
           "run_id"
         ],
         "properties": {
@@ -10186,6 +10104,7 @@
       "GddStageIntentCreateCommon": {
         "type": "object",
         "required": [
+          "schema_version",
           "task_id",
           "mode_generation",
           "subject_commit_oid",
@@ -10236,6 +10155,7 @@
       "GddStageIntentCreateNonPublish": {
         "type": "object",
         "required": [
+          "schema_version",
           "task_id",
           "mode_generation",
           "subject_commit_oid",
@@ -10306,6 +10226,7 @@
       "GddStageIntentCreatePublish": {
         "type": "object",
         "required": [
+          "schema_version",
           "task_id",
           "mode_generation",
           "subject_commit_oid",
@@ -11681,229 +11602,6 @@
           },
           "proposal_sha256": {
             "$ref": "#/components/schemas/Sha256Hex"
-          }
-        },
-        "unevaluatedProperties": {
-          "not": {}
-        }
-      },
-      "HarnessReport": {
-        "type": "object",
-        "required": [
-          "kind",
-          "installed",
-          "version_source",
-          "capabilities",
-          "declared_capabilities",
-          "verified",
-          "models",
-          "model_source",
-          "probed_at",
-          "probe_timed_out",
-          "output_overflow"
-        ],
-        "properties": {
-          "kind": {
-            "$ref": "#/components/schemas/HarnessKind"
-          },
-          "executable": {
-            "type": "string",
-            "minLength": 0,
-            "maxLength": 1024
-          },
-          "installed": {
-            "type": "boolean"
-          },
-          "version": {
-            "type": "string",
-            "minLength": 0,
-            "maxLength": 128
-          },
-          "version_source": {
-            "type": "string",
-            "enum": [
-              "executable_probe",
-              "unparsed"
-            ]
-          },
-          "capabilities": {
-            "$ref": "#/components/schemas/HarnessReportCapabilities"
-          },
-          "declared_capabilities": {
-            "$ref": "#/components/schemas/HarnessReportCapabilities"
-          },
-          "verified": {
-            "$ref": "#/components/schemas/HarnessReportVerifiedValue"
-          },
-          "limitations": {
-            "type": "array",
-            "items": {
-              "type": "string"
-            },
-            "maxItems": 8
-          },
-          "models": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/HarnessReportModelsItemValue"
-            },
-            "maxItems": 64
-          },
-          "model_source": {
-            "type": "string",
-            "enum": [
-              "listed",
-              "not_advertised",
-              "failed"
-            ]
-          },
-          "probe_errors": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/HarnessReportProbeErrorsItemValue"
-            },
-            "maxItems": 8
-          },
-          "probed_at": {
-            "$ref": "#/components/schemas/TimestampNano"
-          },
-          "probe_timed_out": {
-            "type": "boolean"
-          },
-          "output_overflow": {
-            "type": "boolean"
-          }
-        },
-        "unevaluatedProperties": {
-          "not": {}
-        }
-      },
-      "HarnessReportCapabilities": {
-        "type": "object",
-        "required": [
-          "start",
-          "stream_events",
-          "cancel",
-          "steer_mode",
-          "resume",
-          "readonly_enforcement",
-          "local_ccc_target",
-          "approval_bridge",
-          "usage_reporting"
-        ],
-        "properties": {
-          "start": {
-            "type": "boolean"
-          },
-          "stream_events": {
-            "type": "boolean"
-          },
-          "cancel": {
-            "type": "boolean"
-          },
-          "steer_mode": {
-            "type": "string",
-            "enum": [
-              "native_mid_turn",
-              "next_turn",
-              "unsupported"
-            ]
-          },
-          "resume": {
-            "type": "boolean"
-          },
-          "readonly_enforcement": {
-            "type": "string",
-            "enum": [
-              "os_sandbox",
-              "tool_flag_only",
-              "none"
-            ]
-          },
-          "local_ccc_target": {
-            "type": "boolean"
-          },
-          "approval_bridge": {
-            "type": "boolean"
-          },
-          "usage_reporting": {
-            "type": "string",
-            "enum": [
-              "exact",
-              "tokens_only",
-              "unknown"
-            ]
-          }
-        },
-        "unevaluatedProperties": {
-          "not": {}
-        }
-      },
-      "HarnessReportModelsItemValue": {
-        "type": "object",
-        "required": [
-          "id",
-          "source"
-        ],
-        "properties": {
-          "id": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 64
-          },
-          "source": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 64
-          }
-        },
-        "unevaluatedProperties": {
-          "not": {}
-        }
-      },
-      "HarnessReportProbeErrorsItemValue": {
-        "type": "object",
-        "required": [
-          "stage",
-          "code"
-        ],
-        "properties": {
-          "stage": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 32
-          },
-          "code": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 64
-          },
-          "detail": {
-            "type": "string",
-            "minLength": 0,
-            "maxLength": 200
-          }
-        },
-        "unevaluatedProperties": {
-          "not": {}
-        }
-      },
-      "HarnessReportVerifiedValue": {
-        "type": "object",
-        "required": [
-          "executable_resolved",
-          "version_responded",
-          "local_ccc_resolved"
-        ],
-        "properties": {
-          "executable_resolved": {
-            "type": "boolean"
-          },
-          "version_responded": {
-            "type": "boolean"
-          },
-          "local_ccc_resolved": {
-            "type": "boolean"
           }
         },
         "unevaluatedProperties": {
@@ -13634,6 +13332,7 @@
         "required": [
           "note_id",
           "pinned",
+          "pinned_by_user_id",
           "lock_version"
         ],
         "properties": {
@@ -13979,8 +13678,7 @@
             "pattern": "^([0-9a-f]{64}|)$"
           },
           "manifest": {
-            "type": "object",
-            "unevaluatedProperties": {}
+            "$ref": "#/components/schemas/RelayManifest"
           },
           "excluded_paths": {
             "type": "array",
@@ -14299,25 +13997,11 @@
             "$ref": "#/components/schemas/Uuid"
           },
           "project_slug": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
+            "type": "string",
             "maxLength": 255
           },
           "project_name": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
+            "type": "string",
             "maxLength": 255
           },
           "title": {
@@ -14513,14 +14197,7 @@
             "$ref": "#/components/schemas/Uuid"
           },
           "project_slug": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
+            "type": "string",
             "maxLength": 255
           },
           "reference": {
@@ -15816,76 +15493,6 @@
           "not": {}
         }
       },
-      "RelayEnvelope": {
-        "type": "object",
-        "required": [
-          "schema_version",
-          "relay_id",
-          "workroom_id",
-          "candidate_oid",
-          "destination",
-          "file_count",
-          "expires_at",
-          "consent"
-        ],
-        "properties": {
-          "schema_version": {
-            "type": "string",
-            "enum": [
-              "symmetry.v2.relay_envelope"
-            ]
-          },
-          "relay_id": {
-            "$ref": "#/components/schemas/Uuid"
-          },
-          "workroom_id": {
-            "$ref": "#/components/schemas/Uuid"
-          },
-          "candidate_oid": {
-            "$ref": "#/components/schemas/GitOid"
-          },
-          "destination": {
-            "type": "string",
-            "enum": [
-              "github",
-              "azure_devops"
-            ]
-          },
-          "file_count": {
-            "type": "integer",
-            "format": "int64",
-            "minimum": 0,
-            "maximum": 5000
-          },
-          "expires_at": {
-            "$ref": "#/components/schemas/Timestamp"
-          },
-          "consent": {
-            "$ref": "#/components/schemas/RelayEnvelopeConsentValue"
-          }
-        },
-        "unevaluatedProperties": {
-          "not": {}
-        }
-      },
-      "RelayEnvelopeConsentValue": {
-        "type": "object",
-        "required": [
-          "approved_by",
-          "approved_at"
-        ],
-        "properties": {
-          "approved_by": {
-            "$ref": "#/components/schemas/Uuid"
-          },
-          "approved_at": {
-            "$ref": "#/components/schemas/Timestamp"
-          }
-        },
-        "unevaluatedProperties": {
-          "not": {}
-        }
-      },
       "RelayInviteRequest": {
         "type": "object",
         "required": [
@@ -15903,6 +15510,67 @@
             "type": "string",
             "minLength": 1,
             "maxLength": 128
+          }
+        },
+        "unevaluatedProperties": {
+          "not": {}
+        }
+      },
+      "RelayManifest": {
+        "type": "object",
+        "required": [
+          "entries",
+          "total_bytes"
+        ],
+        "properties": {
+          "entries": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RelayManifestEntry"
+            },
+            "maxItems": 20000
+          },
+          "total_bytes": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          }
+        },
+        "unevaluatedProperties": {
+          "not": {}
+        },
+        "description": "The immutable blob list of a staged snapshot-relay candidate."
+      },
+      "RelayManifestEntry": {
+        "type": "object",
+        "required": [
+          "path",
+          "mode",
+          "blob_oid",
+          "size"
+        ],
+        "properties": {
+          "path": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 4096
+          },
+          "mode": {
+            "type": "string",
+            "enum": [
+              "100644",
+              "100755"
+            ]
+          },
+          "blob_oid": {
+            "$ref": "#/components/schemas/GitOid"
+          },
+          "size": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0,
+            "maximum": 9007199254740991
           }
         },
         "unevaluatedProperties": {
@@ -15939,7 +15607,8 @@
         "required": [
           "candidate_oid",
           "file_manifest_sha256",
-          "target_instance_id"
+          "target_instance_id",
+          "manifest"
         ],
         "properties": {
           "candidate_oid": {
@@ -15952,7 +15621,7 @@
             "$ref": "#/components/schemas/Uuid"
           },
           "manifest": {
-            "maxProperties": 1024
+            "$ref": "#/components/schemas/RelayManifest"
           },
           "excluded_paths": {
             "type": "array",
@@ -16189,7 +15858,15 @@
         ],
         "properties": {
           "user_id": {
-            "$ref": "#/components/schemas/Uuid"
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Null when the Task has no driver; the revision and mode fences still apply."
           },
           "revision": {
             "type": "integer",
@@ -18759,71 +18436,6 @@
           "not": {}
         }
       },
-      "RunCommand": {
-        "anyOf": [
-          {
-            "$ref": "#/components/schemas/RunCommandSteer"
-          },
-          {
-            "$ref": "#/components/schemas/RunCommandAbort"
-          },
-          {
-            "$ref": "#/components/schemas/RunCommandApproveTool"
-          }
-        ]
-      },
-      "RunCommandAbort": {
-        "type": "object",
-        "required": [
-          "schema_version",
-          "run_id",
-          "command_seq",
-          "kind",
-          "payload"
-        ],
-        "properties": {
-          "schema_version": {
-            "type": "string",
-            "enum": [
-              "symmetry.v2.run_command"
-            ]
-          },
-          "run_id": {
-            "$ref": "#/components/schemas/Uuid"
-          },
-          "command_seq": {
-            "type": "integer",
-            "format": "int64",
-            "minimum": 1,
-            "maximum": 9007199254740991
-          },
-          "kind": {
-            "type": "string",
-            "enum": [
-              "abort"
-            ]
-          },
-          "covered_room_seq": {
-            "anyOf": [
-              {
-                "type": "integer",
-                "format": "int64"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "minimum": 1,
-            "maximum": 9007199254740991
-          },
-          "payload": {
-            "$ref": "#/components/schemas/RunCommandAbortPayload"
-          }
-        },
-        "unevaluatedProperties": {
-          "not": {}
-        }
-      },
       "RunCommandAbortPayload": {
         "type": "object",
         "required": [
@@ -18874,58 +18486,6 @@
               "rejected",
               "unknown"
             ]
-          }
-        },
-        "unevaluatedProperties": {
-          "not": {}
-        }
-      },
-      "RunCommandApproveTool": {
-        "type": "object",
-        "required": [
-          "schema_version",
-          "run_id",
-          "command_seq",
-          "kind",
-          "payload"
-        ],
-        "properties": {
-          "schema_version": {
-            "type": "string",
-            "enum": [
-              "symmetry.v2.run_command"
-            ]
-          },
-          "run_id": {
-            "$ref": "#/components/schemas/Uuid"
-          },
-          "command_seq": {
-            "type": "integer",
-            "format": "int64",
-            "minimum": 1,
-            "maximum": 9007199254740991
-          },
-          "kind": {
-            "type": "string",
-            "enum": [
-              "approve_tool"
-            ]
-          },
-          "covered_room_seq": {
-            "anyOf": [
-              {
-                "type": "integer",
-                "format": "int64"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "minimum": 1,
-            "maximum": 9007199254740991
-          },
-          "payload": {
-            "$ref": "#/components/schemas/RunCommandApproveToolPayload"
           }
         },
         "unevaluatedProperties": {
@@ -18999,12 +18559,6 @@
           "payload"
         ],
         "properties": {
-          "schema_version": {
-            "type": "string",
-            "enum": [
-              "symmetry.v2.run_command"
-            ]
-          },
           "id": {
             "$ref": "#/components/schemas/Uuid"
           },
@@ -19054,12 +18608,6 @@
           "payload"
         ],
         "properties": {
-          "schema_version": {
-            "type": "string",
-            "enum": [
-              "symmetry.v2.run_command"
-            ]
-          },
           "id": {
             "$ref": "#/components/schemas/Uuid"
           },
@@ -19123,60 +18671,8 @@
           "payload"
         ],
         "properties": {
-          "schema_version": {
-            "type": "string",
-            "enum": [
-              "symmetry.v2.run_command"
-            ]
-          },
           "id": {
             "$ref": "#/components/schemas/Uuid"
-          },
-          "run_id": {
-            "$ref": "#/components/schemas/Uuid"
-          },
-          "command_seq": {
-            "type": "integer",
-            "format": "int64",
-            "minimum": 1,
-            "maximum": 9007199254740991
-          },
-          "kind": {
-            "type": "string",
-            "enum": [
-              "steer"
-            ]
-          },
-          "covered_room_seq": {
-            "type": "integer",
-            "format": "int64",
-            "minimum": 1,
-            "maximum": 9007199254740991
-          },
-          "payload": {
-            "$ref": "#/components/schemas/RunCommandSteerPayload"
-          }
-        },
-        "unevaluatedProperties": {
-          "not": {}
-        }
-      },
-      "RunCommandSteer": {
-        "type": "object",
-        "required": [
-          "schema_version",
-          "run_id",
-          "command_seq",
-          "kind",
-          "covered_room_seq",
-          "payload"
-        ],
-        "properties": {
-          "schema_version": {
-            "type": "string",
-            "enum": [
-              "symmetry.v2.run_command"
-            ]
           },
           "run_id": {
             "$ref": "#/components/schemas/Uuid"
@@ -19305,34 +18801,6 @@
           "not": {}
         }
       },
-      "RunFence": {
-        "type": "object",
-        "required": [
-          "run_id",
-          "claim_id",
-          "lease_token",
-          "instance_id"
-        ],
-        "properties": {
-          "run_id": {
-            "$ref": "#/components/schemas/Uuid"
-          },
-          "claim_id": {
-            "$ref": "#/components/schemas/Uuid"
-          },
-          "lease_token": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 256
-          },
-          "instance_id": {
-            "$ref": "#/components/schemas/Uuid"
-          }
-        },
-        "unevaluatedProperties": {
-          "not": {}
-        }
-      },
       "RunFenceFields": {
         "type": "object",
         "required": [
@@ -19341,40 +18809,6 @@
         "properties": {
           "claim_id": {
             "$ref": "#/components/schemas/Uuid"
-          }
-        },
-        "unevaluatedProperties": {
-          "not": {}
-        }
-      },
-      "RunFenceTuple": {
-        "type": "object",
-        "required": [
-          "authority"
-        ],
-        "properties": {
-          "authority": {
-            "type": "array",
-            "prefixItems": [
-              {
-                "type": "string",
-                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
-                "format": "uuid"
-              },
-              {
-                "type": "string",
-                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
-                "format": "uuid"
-              },
-              {
-                "type": "string"
-              },
-              {
-                "type": "string",
-                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
-                "format": "uuid"
-              }
-            ]
           }
         },
         "unevaluatedProperties": {
@@ -20472,11 +19906,6 @@
         "minimum": 0,
         "maximum": 9007199254740991
       },
-      "Symmetry.Protocol.Uuid": {
-        "type": "string",
-        "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
-        "format": "uuid"
-      },
       "TaskArtifactPinReceipt": {
         "type": "object",
         "required": [
@@ -20826,8 +20255,7 @@
         "required": [
           "provider",
           "principal",
-          "credential_fingerprint",
-          "isolated_vcs_provider"
+          "credential_fingerprint"
         ],
         "properties": {
           "provider": {
@@ -20845,42 +20273,6 @@
           "credential_fingerprint": {
             "type": "string",
             "minLength": 1,
-            "maxLength": 256
-          },
-          "isolated_vcs_provider": {
-            "anyOf": [
-              {
-                "type": "string",
-                "enum": [
-                  "github",
-                  "azure_devops"
-                ]
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "isolated_vcs_principal": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "maxLength": 256
-          },
-          "isolated_vcs_credential_fingerprint": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
             "maxLength": 256
           },
           "isolated_vcs_custody_verified": {
@@ -22010,8 +21402,7 @@
             "pattern": "^([0-9a-f]{64}|)$"
           },
           "manifest": {
-            "type": "object",
-            "unevaluatedProperties": {}
+            "$ref": "#/components/schemas/RelayManifest"
           },
           "excluded_paths": {
             "type": "array",

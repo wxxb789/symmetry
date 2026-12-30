@@ -4,7 +4,7 @@
 v2 wire protocol. It declares every HTTP operation (`/api/v2/*`, `/portal/api/*`,
 `/mcp/symmetry`, `/healthz*`, `/portal/*`), every Phoenix Channel topic/event/reply
 (`workroom:*`, `fleet:*`, `session:*`), the shared primitives (`Uuid`, `Sha256Hex`,
-`GitOid`, `RunFence`, `RoomEvent`, `RunCommand`, `HarnessKind`,
+`GitOid`, `StopProof`, `RoomEvent`, `RunCommandFramePayload`, `HarnessKind`,
 `protocol_version`), and the closed Error Catalog.
 
 See [Control–daemon execution protocol](protocol.md) for transition semantics, delivery/replay,
@@ -15,6 +15,8 @@ shipped limitations, and planned activation goals.
 | Path | Purpose |
 | --- | --- |
 | `contracts/spec/*.tsp` | Human- and AI-authored TypeSpec protocol source |
+| `contracts/spec/http/` | HTTP operations by surface |
+| `contracts/spec/models/` | Payload models: shared wire files at the top level, domain documents under `archive/`, `auth/`, `gdd/`, `harness/`, `run/`, `workroom/` and `worktree/` |
 | `contracts/generated/openapi.json` | OpenAPI 3.1 HTTP transport contract |
 | `contracts/generated/schemas/*.schema.json` | Closed JSON Schema Draft 2020-12 payload contracts |
 | `contracts/generated/protocol-manifest.json` | 1:1 HTTP operation + Phoenix Channel manifest with producer, credential, idempotency and body-cap metadata |
@@ -43,7 +45,8 @@ bun run .harness/check.ts --group contracts     # all of the above plus Go + Eli
 metadata with [the transition tables](protocol.md#3-transition-tables), then applies a deterministic post-pass:
 `unevaluatedProperties: false` on composed schemas, `additionalProperties: false`
 on flat objects, `prefixItems` + `items: false` on tuples, canonical `$id`/`$ref`
-names, and the reachable schema subset used by the manifest. `Ajv2020` +
+names, and the schema subset reachable from the manifest plus the explicit `PROTOCOL_ROOTS` list
+(shared primitives and documents validated by name outside an operation). `Ajv2020` +
 `ajv-formats` exists only in `contracts/` (declared as dev dependencies) as the Bun
 parity oracle; it never enters the browser SPA bundle.
 
@@ -55,12 +58,11 @@ parity oracle; it never enters the browser SPA bundle.
   the `__unexpected.json` closure fixture used by `protocol.test.ts`.
 - Keep `HarnessKind` canonical: `claude_code` (never `claude`), plus `copilot`
   fail-closed until its dedicated goal.
-- `contracts/fixtures/` holds the shared corpus that Bun, Go and Elixir classify
-  identically; the retired `contracts/v2/` Draft 7 tree is gone.
-- Classification (the `{valid,invalid}` layout and the raw file-name prefix that
-  names a rejection class) is defined in `scripts/lib/corpus.ts`. Bun and Elixir
-  read `generated/corpus-manifest.json`; regenerate after adding, renaming or
-  removing a fixture. The Go test (`daemon/internal/contracts/contracts_test.go`)
-  still walks the fixtures with its own copy of the prefix table, so a new prefix
-  must be added there too; `contracts.parity-go` fails if its keys or verdicts
-  differ from Bun's.
+- `contracts/fixtures/` holds the shared corpus that Bun, Go and Elixir must classify identically.
+- Classification (the `{valid,invalid}` layout and the raw file-name prefix that names a rejection
+  class) is defined once, in `scripts/lib/corpus.ts`, and written to
+  `generated/corpus-manifest.json`. Every runtime's corpus loader is to read that manifest; regenerate
+  after adding, renaming or removing a fixture.
+- No compatibility surface exists before 1.0
+  ([ADR-0006](../docs/adr/0006-pre-1-0-no-compatibility.md)): change control, daemon and frontend
+  together and delete the old shape.

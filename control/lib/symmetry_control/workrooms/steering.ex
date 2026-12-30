@@ -17,6 +17,7 @@ defmodule SymmetryControl.Workrooms.Steering do
   alias SymmetryControl.Params
   alias SymmetryControl.Repo
   alias SymmetryControl.Runs
+  alias SymmetryControl.Runs.Run
   alias SymmetryControl.UUID
   alias SymmetryControl.Workrooms.Admission
   alias SymmetryControl.Workrooms.Notify
@@ -24,7 +25,7 @@ defmodule SymmetryControl.Workrooms.Steering do
   alias SymmetryControl.Workrooms.TurnReceipts
   alias SymmetryControl.Worktrees.Occupancy
 
-  @active_states ["claimed", "running", "stopping"]
+  @active_states Run.active_states()
   @startable_states ["claimed", "running"]
   @steer_modes ["native_mid_turn", "next_turn", "unsupported"]
   @spec start_turn(String.t(), Credential.t(), map()) :: {:ok, map()} | {:error, term()}
@@ -77,10 +78,6 @@ defmodule SymmetryControl.Workrooms.Steering do
                 verify_writer_claim_ownership!(room.task_id, run)
               end
 
-              active_legacy_replay? =
-                is_nil(receipt_row) and run.active_turn_id == turn_id and
-                  run.active_turn_steer_mode == mode
-
               cond do
                 receipt_row ->
                   if run.active_turn_id != turn_id, do: Repo.rollback(:turn_closed)
@@ -104,26 +101,6 @@ defmodule SymmetryControl.Workrooms.Steering do
                     room_id: nil
                   }
 
-                is_nil(receipt_row) and run.last_turn_id == turn_id and run.active_turn_id != turn_id ->
-                  Repo.rollback(:turn_closed)
-
-                active_legacy_replay? ->
-                  if run.state not in @startable_states, do: Repo.rollback(:run_not_active)
-                  Fence.require_live!(fence)
-
-                  %{
-                    receipt:
-                      replay_start_receipt(
-                        run,
-                        room,
-                        request,
-                        turn_id,
-                        requested_redaction_version,
-                        nil
-                      ),
-                    room_id: nil
-                  }
-
                 run.state not in @startable_states ->
                   Repo.rollback(:run_not_active)
 
@@ -132,7 +109,7 @@ defmodule SymmetryControl.Workrooms.Steering do
 
                 requested_redaction_version != room.redaction_version or
                     (run.state == "claimed" and
-                       requested_redaction_version != Map.get(run, :seed_redaction_version, 0)) ->
+                       requested_redaction_version != run.seed_redaction_version) ->
                   Repo.rollback(:stale_redaction_version)
 
                 true ->
@@ -179,8 +156,7 @@ defmodule SymmetryControl.Workrooms.Steering do
                     steer_mode: mode,
                     seed_room_seq: verified_seed,
                     seed_sha256: seed_sha256,
-                    epoch_id: turn_epoch,
-                    receipt: stored_receipt
+                    epoch_id: turn_epoch
                   })
 
                   Admission.update_request!(request.id, state: "running")
@@ -207,46 +183,27 @@ defmodule SymmetryControl.Workrooms.Steering do
     end
   end
 
-  defp replay_start_receipt(run, room, request, turn_id, requested_redaction_version, stored_override) do
-    stored = stored_override || Map.get(run, :start_turn_receipt)
-
-    case stored do
-      %{"turn_id" => ^turn_id} = stored ->
-        stored_redaction_version = Map.get(stored, "redaction_version")
-        seed_seq = Map.get(stored, "seed_room_seq")
-
-        cond do
-          not is_integer(stored_redaction_version) or
-            requested_redaction_version != room.redaction_version or
-              room.redaction_version != stored_redaction_version ->
-            Repo.rollback(:stale_redaction_version)
-
-          not is_integer(seed_seq) or seed_seq < 0 ->
-            Repo.rollback(:stale_redaction_version)
-
-          true ->
-            {canonical_seed_json, seed_sha256} = seed_payload(room, request, seed_seq)
-
-            if seed_sha256 != Map.get(stored, "seed_sha256") do
-              Repo.rollback(:stale_redaction_version)
-            end
-
-            %{
-              replayed: true,
-              run_id: run.id,
-              turn_id: turn_id,
-              observed_room_seq: Map.get(stored, "observed_room_seq"),
-              room_seq: Map.get(stored, "room_seq"),
-              state_version: Map.get(stored, "state_version"),
-              redaction_version: stored_redaction_version,
-              canonical_seed_json: canonical_seed_json,
-              seed_sha256: seed_sha256
-            }
-        end
-
-      _other ->
-        Repo.rollback(:stale_redaction_version)
+  defp replay_start_receipt(run, room, request, turn_id, requested_redaction_version, stored) do
+    if requested_redaction_version != room.redaction_version or
+         room.redaction_version != stored["redaction_version"] do
+      Repo.rollback(:stale_redaction_version)
     end
+
+    {canonical_seed_json, seed_sha256} = seed_payload(room, request, stored["seed_room_seq"])
+
+    if seed_sha256 != stored["seed_sha256"], do: Repo.rollback(:stale_redaction_version)
+
+    %{
+      replayed: true,
+      run_id: run.id,
+      turn_id: turn_id,
+      observed_room_seq: stored["observed_room_seq"],
+      room_seq: stored["room_seq"],
+      state_version: stored["state_version"],
+      redaction_version: stored["redaction_version"],
+      canonical_seed_json: canonical_seed_json,
+      seed_sha256: seed_sha256
+    }
   end
 
   defp seed_payload(room, request, seed_seq) do

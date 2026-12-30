@@ -2,14 +2,17 @@ import type { JSX } from "@solidjs/web";
 import { createSignal, For, Show, useContext } from "solid-js";
 import type { ApiResult } from "../lib/api.ts";
 import { logout } from "../lib/auth.ts";
+import type { BoardResponse } from "../lib/contract.ts";
 import { Popover, PopoverSurface, PopoverTrigger, createPopoverController } from "../primitives/popover.tsx";
 import { BrandGlyph, Icon, type IconName } from "./icons.tsx";
 import { ShellContext } from "./shell-state.ts";
 
+type Harness = BoardResponse["workrooms"][number]["harness"];
+
 export interface ActiveWorkroom {
   readonly id: string;
   readonly title: string;
-  readonly harness: "CX" | "CC" | "CP" | "OMP";
+  readonly harness: Harness;
   readonly state: "streaming" | "idle" | "attention";
 }
 
