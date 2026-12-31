@@ -113,7 +113,10 @@ func TestFailedTurnNeverPublishesSilenceOrEvidence(t *testing.T) {
 				t.Fatalf("failed process ended %s holding %+v", state, locks)
 			}
 			message := f.published(t)
-			if !strings.Contains(message.Body, "exited with code 3") || message.MutatingTools != nil ||
+			// The exit error text is platform-specific ("exit status 3" on POSIX,
+			// "exited with code 3" on Windows); both end with the code.
+			if !strings.HasPrefix(message.Body, "Turn process exited with error:") || !strings.HasSuffix(message.Body, " 3") ||
+				message.MutatingTools != nil ||
 				message.MutationEvidenceStatus != "unknown" || message.ObservedNativeSession != "" {
 				t.Fatalf("failed turn published %+v", message)
 			}

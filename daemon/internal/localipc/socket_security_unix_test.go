@@ -139,3 +139,44 @@ func TestBoundSocketVerificationRejectsForeignShapes(t *testing.T) {
 		}
 	}
 }
+
+// Listen must not touch process-wide state: a directory created by another
+// goroutine while sockets are bound keeps its requested mode.
+func TestListenLeavesConcurrentFileCreationAlone(t *testing.T) {
+	t.Parallel()
+	endpoint, lock := unixEndpoint(t)
+	done := make(chan error, 1)
+	go func() {
+		for range 100 {
+			listener, err := endpoint.Listen(lock)
+			if err != nil {
+				done <- err
+				return
+			}
+			_ = listener.Close()
+		}
+		done <- nil
+	}()
+	parent := t.TempDir()
+	for {
+		select {
+		case err := <-done:
+			if err != nil {
+				t.Fatal(err)
+			}
+			return
+		default:
+		}
+		dir, err := os.MkdirTemp(parent, "d")
+		if err == nil {
+			var info os.FileInfo
+			if info, err = os.Stat(dir); err == nil && info.Mode().Perm() != 0o700 {
+				err = errors.New("mode " + info.Mode().String() + ", want drwx------")
+			}
+		}
+		if err != nil {
+			<-done
+			t.Fatalf("directory created during Listen: %v", err)
+		}
+	}
+}

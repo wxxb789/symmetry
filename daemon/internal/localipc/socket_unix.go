@@ -9,7 +9,6 @@ import (
 	"net"
 	"os"
 	"path/filepath"
-	"sync"
 	"syscall"
 	"time"
 
@@ -20,15 +19,7 @@ const (
 	runtimeDirMode  = 0o700
 	socketFileMode  = 0o600
 	socketStaleDial = 200 * time.Millisecond
-	// socketUmask clears every permission bit but owner read/write while the
-	// kernel creates the socket, so the file is never briefly owner-writable by
-	// another principal.
-	socketUmask = 0o177
 )
-
-// bindMu serializes socket creation inside the process. Umask is process-wide,
-// so two concurrent binds must never interleave their mask changes.
-var bindMu sync.Mutex
 
 func resolve(statePath, name string) (Endpoint, error) {
 	abs, err := filepath.Abs(statePath)
@@ -50,17 +41,24 @@ func (e Endpoint) Listen(leader *oslock.Lock) (net.Listener, error) {
 	if leader == nil || leader.Path() == "" {
 		return nil, ErrLeaderProof
 	}
-	bindMu.Lock()
-	defer bindMu.Unlock()
 	if err := ensureRuntimeDir(e.Dir); err != nil {
 		return nil, err
 	}
 	if err := clearStaleSocket(e.Address); err != nil {
 		return nil, err
 	}
-	listener, err := listenOwnerOnly(e.Address)
+	listener, err := net.Listen("unix", e.Address)
 	if err != nil {
 		return nil, fmt.Errorf("local ipc: bind %s: %w", e.Address, err)
+	}
+	// The verified 0700 runtime directory already keeps every other principal
+	// from reaching the socket, so tightening its mode after bind leaves no
+	// window. A process-wide umask would instead race every concurrent file
+	// creation in the daemon (a directory made meanwhile loses its search bit).
+	if err := os.Chmod(e.Address, socketFileMode); err != nil {
+		_ = listener.Close()
+		_ = os.Remove(e.Address)
+		return nil, fmt.Errorf("local ipc: restrict socket %s: %w", e.Address, err)
 	}
 	if err := verifyBoundSocket(e.Address); err != nil {
 		_ = listener.Close()
@@ -68,15 +66,6 @@ func (e Endpoint) Listen(leader *oslock.Lock) (net.Listener, error) {
 		return nil, err
 	}
 	return &socketListener{Listener: listener, path: e.Address}, nil
-}
-
-// listenOwnerOnly creates the socket under a restrictive umask. The kernel
-// applies the mask at creation, so the endpoint is owner-only before the
-// listener is returned and never needs a post-bind chmod window.
-func listenOwnerOnly(address string) (net.Listener, error) {
-	previous := syscall.Umask(socketUmask)
-	defer syscall.Umask(previous)
-	return net.Listen("unix", address)
 }
 
 // verifyBoundSocket proves the bound path is a regular socket owned by this
