@@ -20,6 +20,7 @@ const fakeAgentMarker = "fake-agent"
 //
 //	out <line>       print one stdout line ($SEED is the canonical seed file, JSON-quoted)
 //	err <line>       print one stderr line
+//	env              print the whole environment, one variable per line
 //	write <path> <content>
 //	dump <src> <dst> copy the file at src (env expanded) to dst
 //	ack-seed         read the seed frame from stdin and acknowledge it
@@ -121,6 +122,8 @@ func play(script []string) {
 			fmt.Println(argument)
 		case "err":
 			fmt.Fprintln(os.Stderr, argument)
+		case "env":
+			fmt.Println(strings.Join(os.Environ(), "\n"))
 		case "write":
 			path, content, _ := strings.Cut(argument, " ")
 			if err := os.WriteFile(path, []byte(content), 0o600); err != nil {

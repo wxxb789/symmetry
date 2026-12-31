@@ -51,11 +51,11 @@ defmodule SymmetryControl.Db do
     load(row[:id], types[:id])
   end
 
-  @doc "Deletes every committed row except the schema version and the seeded team."
+  @doc "Deletes every committed row except the schema version, its identity and the seeded team."
   def reset! do
     %{rows: tables} =
       Repo.query!(
-        "SELECT tablename FROM pg_tables WHERE schemaname = 'public' AND tablename NOT IN ('schema_migrations', 'teams')"
+        "SELECT tablename FROM pg_tables WHERE schemaname = 'public' AND tablename NOT IN ('schema_migrations', 'schema_identity', 'teams')"
       )
 
     {:ok, _} =

@@ -13,7 +13,7 @@ model InstanceRevokeRequest {
 model PosterAuthorizationRequest {
   provider: "github" | "azure_devops";
   @minLength(1)
-  @maxLength(256)
+  @maxLength(255)
   actor: string;
 }
 
@@ -21,11 +21,9 @@ model PosterAuthorizationRequest {
 model VcsCustodyAttestationRequest {
   provider: "github" | "azure_devops";
   @minLength(1)
-  @maxLength(256)
+  @maxLength(255)
   principal: string;
-  @minLength(1)
-  @maxLength(256)
-  credential_fingerprint: string;
+  credential_fingerprint: Sha256Hex;
   isolated_vcs_custody_verified?: boolean;
 }
 

@@ -81,7 +81,7 @@ var worktreeReleasePerReceiptTimeout = 2 * time.Second
 // ReplayReleases drains every proven stop Control has not acknowledged, then
 // settles admitted writer attempts that never launched. A zero remoteBudget
 // leaves the remote pass bounded only by ctx; out, when set, receives one line
-// per released stop.
+// per released stop and one per stranded writer.
 //
 // Each release request has its own timeout inside the optional outer
 // remoteBudget, and a failed receipt rotates to the back through
@@ -185,7 +185,7 @@ func (e *Engine) ReplayReleases(ctx context.Context, out io.Writer, remoteBudget
 		recoveryCtx, cancel = context.WithDeadline(ctx, batchDeadline)
 		defer cancel()
 	}
-	settled, recoveryErr := e.recoverWriterAdmissions(recoveryCtx)
+	settled, recoveryErr := e.recoverWriterAdmissions(recoveryCtx, out)
 	return released + settled, errors.Join(append(failures, recoveryErr)...)
 }
 

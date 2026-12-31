@@ -54,5 +54,21 @@ defmodule SymmetryControl.ReleaseTest do
 
     assert applied == length(Path.wildcard(Application.app_dir(:symmetry_control, "priv/repo/migrations/*.exs")))
     assert applied > 0
+
+    # The same baseline migrates again; any other one is refused instead of silently skipped.
+    capture_log(fn -> Release.migrate() end)
+
+    stale = [
+      "UPDATE schema_identity SET fingerprint = 'another-baseline'",
+      "DROP TABLE schema_identity"
+    ]
+
+    for change <- stale do
+      {:ok, _, _} = Ecto.Migrator.with_repo(ProbeRepo, & &1.query!(change))
+
+      capture_log(fn ->
+        assert_raise RuntimeError, ~r/drop and re-create the database/, fn -> Release.migrate() end
+      end)
+    end
   end
 end

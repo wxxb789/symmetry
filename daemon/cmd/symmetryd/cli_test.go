@@ -1,10 +1,13 @@
 package main
 
 import (
+	"bytes"
+	"context"
 	"regexp"
 	"strings"
 	"testing"
 
+	"github.com/wxxb789/symmetry/daemon/internal/state"
 	"github.com/wxxb789/symmetry/daemon/internal/testkit/statetest"
 )
 
@@ -101,5 +104,30 @@ func TestMachineFingerprintIsStableAndWireSafe(t *testing.T) {
 	if !regexp.MustCompile(`^[A-Za-z0-9:_-]{8,256}$`).MatchString(first) ||
 		first != machineFingerprint("host name/é", "windows", "amd64") || first == machineFingerprint("other", "windows", "amd64") {
 		t.Fatalf("fingerprint = %q", first)
+	}
+}
+
+func TestStatusReportsAStrandedWriter(t *testing.T) {
+	t.Parallel()
+	store := statetest.Open(t)
+	statetest.Enroll(t, store, "http://127.0.0.1:1")
+	ctx := context.Background()
+	dir := t.TempDir()
+	const worktreeID, runID = "stranded-worktree", "0193ad10-0000-7000-8000-0000000000b9"
+	if err := store.RegisterWorktree(ctx, state.Worktree{
+		WorktreeID: worktreeID, Toplevel: dir, GitDir: dir, GitDirFSID: "git-dir", ToplevelFSID: "toplevel",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	journal := statetest.AdmitWriter(t, store, state.AdmissionJournal{WorktreeID: worktreeID}, runID)
+	if err := store.SetWriterLaunch(ctx, worktreeID, runID, journal.ClaimID, true); err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	if err := run([]string{"status", "--state", store.Path()}, &out, &out); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.String(), "stranded writer: worktree "+worktreeID+" run "+runID) {
+		t.Fatalf("status = %q", out.String())
 	}
 }

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 
 	"github.com/wxxb789/symmetry/daemon/internal/contracts/gen"
 	"github.com/wxxb789/symmetry/daemon/internal/control"
@@ -20,15 +21,24 @@ func prelaunchTransitionID(runID string) string {
 
 // settleNeverLaunched journals End before the separate no-launch proof. The
 // latter must remain durable even if the End response is lost; recovery will
-// retry the same End first. A launch barrier forbids this transition.
-func (e *Engine) settleNeverLaunched(ctx context.Context, admitted *control.AdmittedRun) error {
+// retry the same End first. A launch barrier forbids this transition unless the
+// live owner passes childless: its supervisor confirmed that no process existed
+// but lowering the barrier failed.
+func (e *Engine) settleNeverLaunched(ctx context.Context, admitted *control.AdmittedRun, childless bool) error {
 	var a state.AdmissionJournal
+	record := e.Store.RecordNoLaunchStop
 	if admitted.AccessMode == "writer" {
 		var err error
 		var found bool
 		a, found, err = e.Store.PendingAdmission(ctx, admitted.ClaimID)
 		if err != nil {
 			return err
+		}
+		if !found && childless {
+			if a, found, err = e.launchingAdmission(ctx, admitted.ClaimID); err != nil {
+				return err
+			}
+			record = e.Store.RecordFailedLaunchStop
 		}
 		if !found || a.RunID != admitted.RunID || a.WorktreeID != admitted.LocalWorktreeID {
 			return state.ErrWorktreeLockOwner
@@ -61,7 +71,7 @@ func (e *Engine) settleNeverLaunched(ctx context.Context, admitted *control.Admi
 		// If delivery consumed the timeout the local stop must still persist.
 		journalCtx, cancel := supervise.Detached(ctx)
 		defer cancel()
-		if err := e.Store.RecordNoLaunchStop(journalCtx, a.WorktreeID, a.RunID, a.ClaimID, a.NoLaunchBody); err != nil {
+		if err := record(journalCtx, a.WorktreeID, a.RunID, a.ClaimID, a.NoLaunchBody); err != nil {
 			return errors.Join(endErr, err)
 		}
 	}
@@ -78,13 +88,15 @@ func (e *Engine) settleNeverLaunched(ctx context.Context, admitted *control.Admi
 // guard prevents recovery from cancelling a live command between reservation,
 // admission and process launch. Crash before the initial Admit ACK requires
 // replay of the verbatim request; crash after binding needs only instance auth.
-func (e *Engine) recoverWriterAdmissions(ctx context.Context) (int, error) {
+func (e *Engine) recoverWriterAdmissions(ctx context.Context, out io.Writer) (int, error) {
+	// Launching rows have no Stop Fact, so recovery only reports them.
+	strandedErr := e.reportStrandedWriters(ctx, out)
 	pending, err := e.Store.PendingAdmissions(ctx)
 	if err != nil {
-		return 0, err
+		return 0, errors.Join(strandedErr, err)
 	}
 	var settled int
-	var failures []error
+	failures := []error{strandedErr}
 	for _, candidate := range pending {
 		if ctx.Err() != nil {
 			return settled, errors.Join(append(failures, ctx.Err())...)
@@ -122,5 +134,5 @@ func (e *Engine) recoverWriterAdmission(ctx context.Context, claimID string) (bo
 	} else {
 		admitted = &control.AdmittedRun{RunID: a.RunID, ClaimID: a.ClaimID, LocalWorktreeID: a.WorktreeID, AccessMode: "writer"}
 	}
-	return admitted.AccessMode == "writer", e.settleNeverLaunched(ctx, admitted)
+	return admitted.AccessMode == "writer", e.settleNeverLaunched(ctx, admitted, false)
 }

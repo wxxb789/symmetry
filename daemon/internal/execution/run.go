@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
+	"time"
 
 	"github.com/wxxb789/symmetry/daemon/internal/agentswitch"
 	"github.com/wxxb789/symmetry/daemon/internal/contracts/gen"
@@ -28,8 +30,11 @@ type Run struct {
 	unguard  func()
 	worktree *worktreeid.Identity
 	started  bool
-	settled  bool
-	closed   bool
+	// barrierUp records that no child ever existed although the launch barrier
+	// could not be lowered again.
+	barrierUp bool
+	settled   bool
+	closed    bool
 }
 
 // Writer reports whether the Run holds the Writer Lock of its worktree.
@@ -114,6 +119,7 @@ func (r *Run) Supervise(ctx context.Context, process Process) (Exit, error) {
 			cleanupCtx, cancel := supervise.Detached(ctx)
 			defer cancel()
 			if barrierErr := r.engine.Store.SetWriterLaunch(cleanupCtx, identity.WorktreeID, r.RunID, r.ClaimID, false); barrierErr != nil {
+				r.barrierUp = true
 				err = errors.Join(err, barrierErr)
 			}
 		}
@@ -145,11 +151,30 @@ func (r *Run) recordStop(ctx context.Context, proof proc.StopProof, identity wor
 		OSMechanism: proof.OSMechanism, Pid: proof.Pid, TaskID: r.TaskID,
 		EvidencePending: true, WorktreePath: identity.Toplevel,
 	}
-	if err := r.engine.Store.RecordWriterStop(ctx, release); err != nil {
-		return release, fmt.Errorf("journal writer stop: %w", err)
+	// The proof exists only in this process. The write is idempotent, so retry
+	// it while the detached context lasts.
+	var err error
+	for attempt := 1; ; attempt++ {
+		if err = r.engine.Store.RecordWriterStop(ctx, release); err == nil {
+			return release, nil
+		}
+		if attempt == stopJournalAttempts || ctx.Err() != nil {
+			break
+		}
+		select {
+		case <-ctx.Done():
+		case <-time.After(time.Duration(attempt) * stopJournalBackoff):
+		}
 	}
-	return release, nil
+	slog.Error("Stop Proof lost: the Writer Lock stays held", "run_id", r.RunID, "claim_id", r.ClaimID,
+		"worktree_id", identity.WorktreeID, "os_mechanism", proof.OSMechanism, "pid", proof.Pid, "error", err)
+	return release, fmt.Errorf("journal writer stop: %w", err)
 }
+
+const stopJournalAttempts = 4
+
+// stopJournalBackoff grows linearly between attempts to journal one Stop Proof.
+var stopJournalBackoff = 100 * time.Millisecond
 
 // Release frees the Writer Lock against the journaled Stop Proof; without one
 // it fails and the lock stays held. It does nothing for a readonly Run, or for a
@@ -257,7 +282,7 @@ func (r *Run) Close(ctx context.Context, err error, unfinished Terminal) error {
 func (r *Run) settleUnlaunched(ctx context.Context) error {
 	cleanupCtx, cancel := supervise.Detached(ctx)
 	defer cancel()
-	return r.engine.settleNeverLaunched(cleanupCtx, r.AdmittedRun)
+	return r.engine.settleNeverLaunched(cleanupCtx, r.AdmittedRun, r.barrierUp)
 }
 
 func terminalMessage(admitted *control.AdmittedRun, transitionID, terminalState string) (outbox.Message, error) {

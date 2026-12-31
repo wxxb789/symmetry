@@ -1,6 +1,8 @@
 defmodule SymmetryControl.Release do
   @moduledoc false
 
+  alias SymmetryControl.SchemaIdentity
+
   require Logger
 
   @app :symmetry_control
@@ -15,8 +17,17 @@ defmodule SymmetryControl.Release do
 
       {:ok, _, _} =
         Ecto.Migrator.with_repo(repo, fn repo ->
+          verify_schema!(repo)
           Ecto.Migrator.run(repo, :up, all: true)
         end)
+    end
+  end
+
+  defp verify_schema!(repo) do
+    case SchemaIdentity.check(repo) do
+      {:error, :stale_schema} -> raise SchemaIdentity.message()
+      {:error, reason} -> raise "cannot read the database schema identity: #{inspect(reason)}"
+      _ok_or_empty -> :ok
     end
   end
 

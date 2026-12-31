@@ -172,8 +172,9 @@ Switching agents in `(instance_id, worktree_id)` executes as an idempotent durab
 fact. `resume_allowed` additionally requires no live writer and no unresolved intents. `occupied`
 means an admitted writer lacks a stop fact; the claim indexes that occupancy. The derived
 predicates expose liveness and occupancy independently: a terminal or expired Run can still occupy
-a worktree. The Control-side residual view additionally requires no open switch, relay, or intent
-before reporting `control_drained`. Do not store a pause target.
+a worktree. The Control-side residual view (`protocol_drain_residuals`, a read-only diagnostic read
+by `SymmetryControl.Predicates.drain_residuals/0`) additionally requires no open switch, relay, or
+intent before reporting `control_drained`. Do not store a pause target.
 
 ### Required Invariants (Checked via `StreamData` / `fast-check` Stateful Generators & Integration Tests)
 *(Note: 1,000+ shrinking property runs sample counterexamples across interleavings; they are a required CI gate, not a mathematical proof. Quint/TLC is limited to the Run Fence and the release seam; see [architecture-refactor-v2.md §5.2](architecture-refactor-v2.md#52-formal-verification-scope-goals-00330034).)*

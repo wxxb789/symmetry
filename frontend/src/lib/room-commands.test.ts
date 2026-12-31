@@ -175,7 +175,9 @@ describe("one command per intent", () => {
       worktree_claim: claim(uuid(9)),
     });
     again(test);
+    expect(sends(test)).toHaveLength(3);
     const fresh = sends(test)[2];
+    expect(fresh?.id).toEqual(expect.any(String));
     expect(fresh?.id).not.toBe(first.id);
     if ("expected_driver_revision" in first.payload) expect(fresh?.payload["expected_driver_revision"]).toBe(9);
   });
@@ -209,8 +211,11 @@ describe("one command per intent", () => {
     const test = await liveRoom();
     intent(test, 1);
     intent(test, 2);
+    expect(sends(test)).toHaveLength(2);
     const [one, two] = sends(test);
+    expect(two?.id).toEqual(expect.any(String));
     expect(two?.id).not.toBe(one?.id);
+    expect(lookup(test, 2)).toMatchObject({ clientMsgId: two?.id, status: "pending" });
     expect(lookup(test, 1)).toMatchObject({ clientMsgId: one?.id, status: "pending" });
     one?.lose();
     await Promise.resolve();

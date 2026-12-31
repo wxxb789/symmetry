@@ -23,6 +23,13 @@ defmodule SymmetryControlWeb.HealthTest do
     end
   end
 
+  test "readiness is 503 on a database built from another baseline" do
+    assert health("/healthz/ready", 200)
+    Repo.query!("UPDATE schema_identity SET fingerprint = 'another-baseline'")
+
+    assert health("/healthz/ready", 503) == %{"status" => "unavailable", "version" => version()}
+  end
+
   test "MCP initialize reports the release version" do
     run = World.run!(World.new())
 

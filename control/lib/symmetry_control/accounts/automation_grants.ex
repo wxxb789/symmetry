@@ -12,6 +12,9 @@ defmodule SymmetryControl.Accounts.AutomationGrants do
   alias SymmetryControl.Repo
 
   @providers ["github", "azure_devops"]
+  # The request schema bounds, which match the `varchar(255)` columns (both count code points).
+  @max_name_length 255
+  @fingerprint_regex ~r/\A[0-9a-f]{64}\z/
 
   @spec authorize_dedicated_poster(String.t(), String.t(), map()) :: {:ok, Instance.t()} | {:error, term()}
   def authorize_dedicated_poster(instance_id, operator_user_id, attrs) do
@@ -21,7 +24,7 @@ defmodule SymmetryControl.Accounts.AutomationGrants do
 
     with {:ok, inst_uuid} <- Ecto.UUID.cast(instance_id),
          {:ok, user_uuid} <- Ecto.UUID.cast(operator_user_id),
-         true <- not enabled or (provider in @providers and is_binary(actor) and String.trim(actor) != "") do
+         true <- not enabled or (provider in @providers and bounded_name?(actor)) do
       update_team_automation_instance(inst_uuid, user_uuid, :poster_principal_required, fn instance ->
         if enabled do
           %{
@@ -53,7 +56,8 @@ defmodule SymmetryControl.Accounts.AutomationGrants do
     valid_grant? =
       is_boolean(verified) and
         (not verified or
-           (provider in @providers and is_binary(trimmed_principal) and trimmed_principal != ""))
+           (provider in @providers and bounded_name?(principal) and
+              (is_nil(trimmed_fp) or Regex.match?(@fingerprint_regex, trimmed_fp))))
 
     with {:ok, inst_uuid} <- Ecto.UUID.cast(instance_id),
          {:ok, user_uuid} <- Ecto.UUID.cast(operator_user_id),
@@ -79,6 +83,11 @@ defmodule SymmetryControl.Accounts.AutomationGrants do
       :error -> {:error, :not_found}
       false -> {:error, :invalid_custody_attestation}
     end
+  end
+
+  defp bounded_name?(value) do
+    is_binary(value) and String.trim(value) != "" and
+      length(String.codepoints(String.trim(value))) <= @max_name_length
   end
 
   defp update_team_automation_instance(inst_uuid, user_uuid, kind_error, changes_fn) do

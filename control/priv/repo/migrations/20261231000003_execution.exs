@@ -99,6 +99,10 @@ defmodule SymmetryControl.Repo.Migrations.Execution do
 
   CREATE UNIQUE INDEX runs_one_active_per_request ON runs (execution_request_id) WHERE (state IN ('claimed', 'running', 'stopping'));
 
+  CREATE INDEX runs_instance_id_index ON runs (instance_id);
+
+  CREATE INDEX runs_writer_worktree_index ON runs (instance_id, admission_worktree_id) WHERE (access_mode = 'writer');
+
   ALTER TABLE room_events ADD CONSTRAINT room_events_source_run_id_fkey FOREIGN KEY (source_run_id) REFERENCES runs(id) ON DELETE SET NULL;
 
   CREATE TABLE leases (
@@ -215,6 +219,10 @@ defmodule SymmetryControl.Repo.Migrations.Execution do
     FOREIGN KEY (owner_run_id) REFERENCES runs(id) ON DELETE SET NULL,
     CONSTRAINT worktree_claims_worktree_coordinates_fkey FOREIGN KEY (instance_id, worktree_id) REFERENCES worktrees(instance_id, id) ON DELETE CASCADE
   );
+
+  CREATE INDEX worktree_claims_owner_run_id_index ON worktree_claims (owner_run_id);
+
+  CREATE INDEX worktree_claims_fenced_until_stop_of_run_id_index ON worktree_claims (fenced_until_stop_of_run_id);
 
   CREATE TABLE run_stops (
     run_id uuid NOT NULL,
@@ -502,7 +510,10 @@ defmodule SymmetryControl.Repo.Migrations.Execution do
     LEFT JOIN execution_requests e ON e.id = r.execution_request_id
     LEFT JOIN workrooms wr ON wr.id = e.workroom_id
    WHERE r.access_mode = 'writer'
-     AND NOT EXISTS (SELECT 1 FROM protocol_run_resolutions res WHERE res.run_id = r.id);
+     -- One probe per stop table, so each anti-join can use that table's run_id key.
+     AND NOT EXISTS (SELECT 1 FROM run_stops s WHERE s.run_id = r.id)
+     AND NOT EXISTS (SELECT 1 FROM run_no_launch_stops n WHERE n.run_id = r.id)
+     AND NOT EXISTS (SELECT 1 FROM run_admin_stops a WHERE a.run_id = r.id);
 
   CREATE VIEW protocol_live_runs AS
   SELECT r.id AS run_id,
@@ -548,6 +559,36 @@ defmodule SymmetryControl.Repo.Migrations.Execution do
      AND NOT EXISTS (
            SELECT 1 FROM pr_review_requests p WHERE p.task_id = t.id AND p.state IN ('dispatch_admitted', 'potentially_issued', 'unknown_needs_readback')
          );
+
+  CREATE VIEW protocol_drain_residuals AS
+  WITH counts AS (
+    SELECT
+      (SELECT count(*) FROM protocol_live_runs) AS live_runs,
+      (SELECT count(*) FROM (
+         SELECT DISTINCT instance_id, worktree_id FROM protocol_occupied_worktrees
+       ) occupied) AS occupied_worktrees,
+      (SELECT count(*) FROM worktree_claims
+        WHERE owner_run_id IS NOT NULL
+           OR fenced_until_stop_of_run_id IS NOT NULL
+           OR active_switch_id IS NOT NULL) AS open_claims,
+      (SELECT count(*) FROM tasks t
+        WHERE NOT EXISTS (
+          SELECT 1 FROM protocol_pause_satisfied_tasks p WHERE p.task_id = t.id
+        )) AS pausing_tasks,
+      (SELECT count(*) FROM agent_switch_handoffs
+        WHERE state NOT IN ('completed', 'aborted', 'superseded')) AS active_switch_handoffs,
+      (SELECT count(*) FROM worktree_relay_transfers
+        WHERE state IN ('reserved', 'rolling_back')) AS active_relay_transfers,
+      (SELECT count(*) FROM gdd_stage_intents
+        WHERE state IN ('dispatch_admitted', 'running', 'potentially_issued', 'unknown_needs_readback')) AS unsettled_gdd_intents,
+      (SELECT count(*) FROM pr_review_requests
+        WHERE state IN ('dispatch_admitted', 'potentially_issued', 'unknown_needs_readback')) AS unsettled_pr_reviews
+  )
+  SELECT counts.*,
+         (live_runs = 0 AND occupied_worktrees = 0 AND open_claims = 0 AND pausing_tasks = 0 AND
+          active_switch_handoffs = 0 AND active_relay_transfers = 0 AND
+          unsettled_gdd_intents = 0 AND unsettled_pr_reviews = 0) AS control_drained
+    FROM counts;
   """
 
   def up, do: run(@schema)

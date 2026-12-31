@@ -1,15 +1,24 @@
 defmodule SymmetryControl.Health do
   @moduledoc false
 
-  @readiness_query "SELECT 1"
+  alias SymmetryControl.SchemaIdentity
+
+  require Logger
+
   @readiness_timeout_ms 2_000
 
   @spec ready?() :: :ok | {:error, term()}
   def ready? do
-    case Ecto.Adapters.SQL.query(SymmetryControl.Repo, @readiness_query, [], timeout: @readiness_timeout_ms) do
-      {:ok, %{rows: [[1]]}} -> :ok
-      {:ok, %{rows: rows}} -> {:error, {:unexpected_rows, rows}}
-      {:error, reason} -> {:error, reason}
+    case SchemaIdentity.check(SymmetryControl.Repo, timeout: @readiness_timeout_ms) do
+      :ok ->
+        :ok
+
+      {:error, reason} when reason != :stale_schema ->
+        {:error, reason}
+
+      _stale_or_empty ->
+        Logger.error(SchemaIdentity.message())
+        {:error, :stale_schema}
     end
   rescue
     error -> {:error, error}

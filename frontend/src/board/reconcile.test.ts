@@ -72,6 +72,21 @@ describe("reads that started before a move was acknowledged", () => {
     expect(visible(read(board, response, { startedAt, silent: true }))).toEqual(expected);
   });
 
+  it.each<[Record<string, string>, boolean]>([
+    [{ state: "done" }, true],
+    [{ state: "open" }, false],
+    [{ mode: "interactive" }, true],
+    [{ mode: "gdd" }, false],
+    [{ q: " sym-2 " }, true],
+    [{ q: "WRITER LOCK" }, true],
+    [{ q: "no such task" }, false],
+    [{ project_id: uuid(999) }, false],
+  ])("re-adds an omitted acknowledged task to a page filtered by %o only if it matches: %s", (filters, kept) => {
+    const { board, startedAt } = acknowledged();
+    const next = replacePage(board, boardView({ tasks: [row(1)] }), { filterKey: JSON.stringify(filters), startedAt, silent: true });
+    expect(visible(next).map(([reference]) => reference)).toEqual(kept ? ["SYM-2", "SYM-1"] : ["SYM-1"]);
+  });
+
   it("does not resurrect a task acknowledged before the read started", () => {
     const later = startRead(acknowledged().board);
     expect(visible(read(later.board, [row(1)], { startedAt: later.startedAt }))).toEqual([["SYM-1", 1, "open"]]);

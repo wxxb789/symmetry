@@ -63,10 +63,9 @@ model GddStageIntent {
   human_grant?: (GddStageIntentHumanGrantValue | null);
   isolated_vcs_custody_verified?: boolean;
   isolated_vcs_provider?: "github" | "azure_devops" | null;
-  @maxLength(256)
+  @maxLength(255)
   isolated_vcs_principal?: (string | null);
-  @maxLength(256)
-  isolated_vcs_credential_fingerprint?: (string | null);
+  isolated_vcs_credential_fingerprint?: (Sha256Hex | null);
   state: "pending" | "dispatch_admitted" | "running" | "succeeded" | "already_issued" | "potentially_issued" | "aborted_before_send" | "failed" | "unknown_needs_readback" | "superseded";
   @maxProperties(64)
   remote_receipt?: (unknown | null);

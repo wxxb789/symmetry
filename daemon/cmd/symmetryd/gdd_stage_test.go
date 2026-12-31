@@ -186,3 +186,69 @@ func TestInterruptedWriterStageIsKilledAndFails(t *testing.T) {
 		})
 	}
 }
+
+// vcsTokenKeys are the variables that carry VCS publication authority.
+var vcsTokenKeys = []string{
+	"SYMMETRY_GDD_GITHUB_TOKEN", "SYMMETRY_GDD_AZURE_TOKEN", "GH_TOKEN", "GITHUB_TOKEN",
+	"GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN", "AZURE_DEVOPS_EXT_PAT",
+}
+
+// envKeys are the upper-cased variable names of a KEY=value listing.
+func envKeys(listing []byte) map[string]string {
+	keys := map[string]string{}
+	for _, line := range strings.Split(string(listing), "\n") {
+		if key, value, ok := strings.Cut(strings.TrimRight(line, "\r"), "="); ok {
+			keys[strings.ToUpper(key)] = value
+		}
+	}
+	return keys
+}
+
+// Review and gate commands run agent-written code. It is not parallel because
+// the tokens must be ambient in the daemon's own environment.
+func TestReviewAndGateCommandsNeverSeeVCSTokens(t *testing.T) {
+	for _, key := range vcsTokenKeys {
+		t.Setenv(key, "secret-"+key)
+	}
+	for _, stage := range []string{"review", "gates"} {
+		f := newGddFixture(t)
+		sr, _ := f.request(stage, map[string]any{"subject_commit_oid": f.repo.Head(t)})
+		argv := agent{"env"}.argv(t)
+		var listing []byte
+		dump := func(ctx context.Context, runRO gddReadOnlyExec, _ string, binding gddStageBinding) (map[string]any, error) {
+			out, err := runRO(ctx, binding.Env(), argv[0], argv[1:]...)
+			listing = out
+			return map[string]any{"verdict": "approved", "passed": true, "outcome": "passed"}, err
+		}
+		deps := f.deps()
+		deps.runner, deps.reviewExec, deps.gateExec = treeExecRunner{}, dump, dump
+		if err := executeGddStageRequest(testContext(t), f.rt, deps, sr); err != nil {
+			t.Fatalf("%s: %v", stage, err)
+		}
+		keys := envKeys(listing)
+		if keys["SYMMETRY_READONLY_CHECKOUT"] != "1" {
+			t.Fatalf("%s: the command did not report its environment: %q", stage, listing)
+		}
+		for _, key := range vcsTokenKeys {
+			if _, present := keys[key]; present {
+				t.Errorf("%s command received %s", stage, key)
+			}
+		}
+	}
+}
+
+func TestOnlyThePublicationRunnerKeepsSuppliedCredentials(t *testing.T) {
+	t.Parallel()
+	supplied := []string{"GH_TOKEN=pinned", "SYMMETRY_GDD_GITHUB_TOKEN=custody"}
+	argv := agent{"env"}.argv(t)
+	for publication, want := range map[bool]string{true: "pinned", false: ""} {
+		command, err := stageCommand(t.TempDir(), supplied, nil, publication, argv[0], argv[1:])
+		if err != nil {
+			t.Fatal(err)
+		}
+		keys := envKeys([]byte(strings.Join(command.Env, "\n")))
+		if keys["GH_TOKEN"] != want || keys["SYMMETRY_GDD_GITHUB_TOKEN"] != "" {
+			t.Errorf("publication=%t: env = %q", publication, command.Env)
+		}
+	}
+}

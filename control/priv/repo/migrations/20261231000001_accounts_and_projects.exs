@@ -343,6 +343,14 @@ defmodule SymmetryControl.Repo.Migrations.AccountsAndProjects do
   def up do
     run(@schema)
 
+    execute(
+      "CREATE TABLE schema_identity (singleton boolean PRIMARY KEY DEFAULT true CHECK (singleton), fingerprint text NOT NULL)"
+    )
+
+    execute(
+      "INSERT INTO schema_identity (fingerprint) VALUES ('#{SymmetryControl.SchemaIdentity.fingerprint()}')"
+    )
+
     Oban.Migration.up()
   end
 

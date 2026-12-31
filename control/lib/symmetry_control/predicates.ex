@@ -4,8 +4,8 @@ defmodule SymmetryControl.Predicates do
 
   Every derived decision reads the PostgreSQL views of the schema baseline
   (`protocol_live_runs`, `protocol_occupied_worktrees`,
-  `protocol_pause_satisfied_tasks` and `protocol_resume_allowed_tasks`) so the UI
-  authority and every decision cannot drift into separate definitions. These functions
+  `protocol_pause_satisfied_tasks`, `protocol_resume_allowed_tasks` and
+  `protocol_drain_residuals`) so the UI authority and every decision cannot drift into separate definitions. These functions
   expose the Control-side result only.
   """
 
@@ -69,6 +69,27 @@ defmodule SymmetryControl.Predicates do
       _other ->
         false
     end
+  end
+
+  @doc "Control-side drain diagnostic: what is still open. Read-only; no decision depends on it."
+  @spec drain_residuals() :: map()
+  def drain_residuals do
+    Repo.one!(
+      from(d in "protocol_drain_residuals",
+        select:
+          map(d, [
+            :live_runs,
+            :occupied_worktrees,
+            :open_claims,
+            :pausing_tasks,
+            :active_switch_handoffs,
+            :active_relay_transfers,
+            :unsettled_gdd_intents,
+            :unsettled_pr_reviews,
+            :control_drained
+          ])
+      )
+    )
   end
 
   @doc "Preserves `Gdd.resume_gdd/3` refusal order while sharing the derived predicates."

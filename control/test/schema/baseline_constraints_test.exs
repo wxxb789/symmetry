@@ -347,6 +347,24 @@ defmodule SymmetryControl.BaselineConstraintsTest do
     assert violated(fn -> no_launch.(run(context)) end) == "run_no_launch_stops_claim_id_index"
   end
 
+  test "occupancy lookups are indexed and probe each stop table by its key" do
+    %{rows: rows} =
+      Repo.query!(
+        "SELECT indexname FROM pg_indexes WHERE schemaname = 'public' AND tablename IN ('runs', 'worktree_claims')"
+      )
+
+    indexes = List.flatten(rows)
+
+    for index <- ~w(runs_instance_id_index runs_writer_worktree_index worktree_claims_owner_run_id_index
+                    worktree_claims_fenced_until_stop_of_run_id_index) do
+      assert index in indexes
+    end
+
+    %{rows: [[view]]} = Repo.query!("SELECT pg_get_viewdef('protocol_unstopped_writer_runs'::regclass)")
+    refute view =~ "protocol_run_resolutions"
+    for table <- ~w(run_stops run_no_launch_stops run_admin_stops), do: assert(view =~ table)
+  end
+
   test "the baseline has the stop evidence tables and no retired object" do
     assert %{rows: [["run_stops", "run_no_launch_stops", "run_admin_stops", nil, nil, 0]]} =
              Repo.query!("""

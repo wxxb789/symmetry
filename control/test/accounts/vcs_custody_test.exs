@@ -49,7 +49,11 @@ defmodule SymmetryControlWeb.VcsCustodyTest do
       {context.automation.id, %{verified: true}, :invalid_custody_attestation},
       {context.automation.id, %{@grant | provider: "gitlab"}, :invalid_custody_attestation},
       {context.automation.id, %{@grant | principal: "  "}, :invalid_custody_attestation},
-      {context.automation.id, %{@grant | verified: "true"}, :invalid_custody_attestation}
+      {context.automation.id, %{@grant | verified: "true"}, :invalid_custody_attestation},
+      {context.automation.id, %{@grant | principal: String.duplicate("p", 256)}, :invalid_custody_attestation},
+      {context.automation.id, %{@grant | credential_fingerprint: String.duplicate("A", 64)},
+       :invalid_custody_attestation},
+      {context.automation.id, %{@grant | credential_fingerprint: "SHA256:abc"}, :invalid_custody_attestation}
     ]
 
     for {instance_id, grant, reason} <- refusals do
@@ -107,6 +111,11 @@ defmodule SymmetryControlWeb.VcsCustodyTest do
     end
 
     assert custody(context.automation.id) == @cleared
+
+    for invalid <- [%{principal: String.duplicate("p", 256)}, %{credential_fingerprint: String.duplicate("A", 64)}] do
+      response = session.raw_token |> as() |> json_post(path, Map.merge(body, invalid))
+      assert response.status in 400..499, "accepted #{inspect(invalid)}"
+    end
 
     assert %{"isolated_vcs_custody_verified" => true, "isolated_vcs_principal" => "symmetry-bot"} =
              session.raw_token |> as() |> json_post(path, body) |> json_response(200)

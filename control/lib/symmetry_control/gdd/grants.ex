@@ -8,6 +8,7 @@ defmodule SymmetryControl.Gdd.Grants do
   import Ecto.Query
 
   alias SymmetryControl.Accounts.Credential
+  alias SymmetryControl.Archive.Bounds
   alias SymmetryControl.Clock
   alias SymmetryControl.Execution.Fence
   alias SymmetryControl.Gdd.Advance
@@ -34,7 +35,7 @@ defmodule SymmetryControl.Gdd.Grants do
     provider = Params.get(attrs, :provider)
     destination_repo = Params.get(attrs, :destination_repo)
     target_branch = Params.get(attrs, :target_branch)
-    actor = (cred.user && (cred.user.email || cred.user.name)) || cred.user_id
+    actor = grant_actor(cred)
 
     with {:ok, task_uuid} <- Ecto.UUID.cast(task_id),
          true <- is_binary(action_key) and byte_size(action_key) in 8..255,
@@ -101,6 +102,12 @@ defmodule SymmetryControl.Gdd.Grants do
   end
 
   def grant_human_confirmation(_task_id, _cred, _attrs), do: {:error, :unauthorized_credential_class}
+
+  # `email` is nullable; the result fits `granted_by_actor varchar(255)`.
+  defp grant_actor(%Credential{user: user, user_id: user_id}) do
+    named = user && Enum.find([user.email, user.display_name], &(is_binary(&1) and String.trim(&1) != ""))
+    Bounds.trim_utf8(named || user_id, 255)
+  end
 
   @doc "Attaches any persisted human confirmation grant matching `(task_id, action_key)`."
   @spec attach_human_grant(map()) :: map()

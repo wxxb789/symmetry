@@ -60,6 +60,10 @@ func (s *queueStore) AcknowledgeWriterStop(_ context.Context, r state.WorktreeRe
 	return nil
 }
 
+func (s *queueStore) LaunchingAdmissions(context.Context) ([]state.AdmissionJournal, error) {
+	return nil, nil
+}
+
 func (s *queueStore) PendingAdmissions(context.Context) ([]state.AdmissionJournal, error) {
 	return nil, nil
 }

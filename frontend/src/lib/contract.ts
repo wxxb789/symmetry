@@ -132,7 +132,7 @@ export interface JoinDelta {
 
 export type JoinReply = JoinSnapshot | JoinDelta;
 
-/** The generated protocol 2.2.0 `workroom-join` validator, with the snapshot flattened for the reducer. */
+/** The generated protocol `workroom-join` validator, with the snapshot flattened for the reducer. */
 export const JoinReply = v.pipe(
   protocolValidators["workroom-join"],
   v.transform((raw): JoinReply => {

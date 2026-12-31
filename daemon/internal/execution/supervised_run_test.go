@@ -181,6 +181,35 @@ func TestFailedStopJournalSurfacesAndReleasesNothing(t *testing.T) {
 	}
 }
 
+// busyJournalStore fails the first Stop Proof writes.
+type busyJournalStore struct {
+	*state.Store
+	failures *int
+}
+
+func (s busyJournalStore) RecordWriterStop(ctx context.Context, release state.WorktreeRelease) error {
+	if *s.failures > 0 {
+		*s.failures--
+		return errors.New("database is locked")
+	}
+	return s.Store.RecordWriterStop(ctx, release)
+}
+
+func TestStopProofJournalIsRetriedBeforeTheProofIsLost(t *testing.T) {
+	t.Parallel()
+	f := newCheckout(t)
+	failures := 2
+	f.engine.Store = busyJournalStore{f.store, &failures}
+	run := f.admit()
+
+	if _, err := run.Supervise(context.Background(), child(t, childproc.Script{})); err != nil {
+		t.Fatalf("supervise error = %v", err)
+	}
+	if err := run.Release(context.Background()); err != nil || f.lock() != nil {
+		t.Fatalf("release = %v, lock = %+v", err, f.lock())
+	}
+}
+
 func TestReleaseRefusedBySwitchSubmitsNoCompetingTerminal(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)

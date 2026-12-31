@@ -21,6 +21,7 @@ import (
 	"github.com/wxxb789/symmetry/daemon/internal/control"
 	"github.com/wxxb789/symmetry/daemon/internal/egress"
 	"github.com/wxxb789/symmetry/daemon/internal/enroll"
+	"github.com/wxxb789/symmetry/daemon/internal/execution"
 	"github.com/wxxb789/symmetry/daemon/internal/localipc"
 	"github.com/wxxb789/symmetry/daemon/internal/outbox"
 	"github.com/wxxb789/symmetry/daemon/internal/resident"
@@ -130,7 +131,19 @@ func runStatus(ctx context.Context, args []string, stdout io.Writer) error {
 	if err != nil {
 		return err
 	}
-	return writeResidentStatus(ctx, loaded.StatePath, stdout)
+	if err := writeResidentStatus(ctx, loaded.StatePath, stdout); err != nil {
+		return err
+	}
+	stranded, err := execution.StrandedWriters(ctx, store)
+	if err != nil {
+		return err
+	}
+	for _, writer := range stranded {
+		if _, err := fmt.Fprintln(stdout, writer); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // writeResidentStatus reports whether a resident daemon owns this state

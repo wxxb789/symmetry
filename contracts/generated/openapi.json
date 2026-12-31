@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Symmetry v2 Protocol",
-    "version": "2.2.0"
+    "version": "2.3.0"
   },
   "tags": [],
   "paths": {
@@ -10041,18 +10041,17 @@
                 "type": "null"
               }
             ],
-            "maxLength": 256
+            "maxLength": 255
           },
           "isolated_vcs_credential_fingerprint": {
             "anyOf": [
               {
-                "type": "string"
+                "$ref": "#/components/schemas/Sha256Hex"
               },
               {
                 "type": "null"
               }
-            ],
-            "maxLength": 256
+            ]
           },
           "state": {
             "type": "string",
@@ -14505,7 +14504,7 @@
           "actor": {
             "type": "string",
             "minLength": 1,
-            "maxLength": 256
+            "maxLength": 255
           }
         },
         "unevaluatedProperties": {
@@ -20286,12 +20285,10 @@
           "principal": {
             "type": "string",
             "minLength": 1,
-            "maxLength": 256
+            "maxLength": 255
           },
           "credential_fingerprint": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 256
+            "$ref": "#/components/schemas/Sha256Hex"
           },
           "isolated_vcs_custody_verified": {
             "type": "boolean"

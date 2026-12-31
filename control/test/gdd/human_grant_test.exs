@@ -1,6 +1,7 @@
 defmodule SymmetryControl.Gdd.HumanGrantTest do
   use SymmetryControl.DataCase
 
+  alias SymmetryControl.Accounts
   alias SymmetryControl.Fixtures.Gdd, as: GddFixtures
   alias SymmetryControl.Gdd
 
@@ -25,5 +26,28 @@ defmodule SymmetryControl.Gdd.HumanGrantTest do
     assert confirm.(world.session, %{}) == {:ok, first}
     assert confirm.(world.session, %{target_branch: "release"}) == {:error, :idempotency_conflict}
     assert count("gdd_human_confirmation_grants") == 1
+  end
+
+  test "a driver without an email is recorded by display name, then by id, within the column bound" do
+    world = GddFixtures.world()
+    user_id = world.session.user_id
+
+    for {display_name, expected} <- [
+          {"Ada Lovelace", "Ada Lovelace"},
+          {String.duplicate("é", 200), String.duplicate("é", 127)},
+          {nil, user_id}
+        ] do
+      update!("users", [id: user_id], email: nil, display_name: display_name)
+      {:ok, session} = Accounts.authenticate_session(world.session.raw_token)
+
+      attrs = %{
+        action_key: Fixtures.unique("publish-action"),
+        provider: "github",
+        destination_repo: "acme/widgets",
+        target_branch: "main"
+      }
+
+      assert {:ok, %{"granted_by" => ^expected}} = Gdd.grant_human_confirmation(world.task_id, session, attrs)
+    end
   end
 end

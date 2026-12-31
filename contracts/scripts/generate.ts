@@ -31,7 +31,7 @@ import { generateValidatorIndex, generateValidatorSources } from "./lib/validato
 const TSP_CLI = path.join(ROOT_DIR, "node_modules", "@typespec", "compiler", "cmd", "tsp.js");
 const OPENAPI_TYPES = path.join(CONTRACTS_DIR, "tooling", "openapi-types.ts");
 const ID_BASE = "https://symmetry.dev/contracts/generated/schemas";
-const PROTOCOL_VERSION = "2.2.0";
+const PROTOCOL_VERSION = "2.3.0";
 /**
  * Schema roots no manifest entry reaches: the shared primitives every root references, and the
  * documents a runtime validates by name outside an HTTP or Channel operation.

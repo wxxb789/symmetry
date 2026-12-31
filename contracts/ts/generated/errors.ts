@@ -1,4 +1,4 @@
-export const PROTOCOL_VERSION = "2.2.0" as const;
+export const PROTOCOL_VERSION = "2.3.0" as const;
 export const PROTOCOL_VERSION_HEADER = "X-Symmetry-Protocol-Version";
 
 export const RETRY_DISPOSITIONS = ["never","after_refresh","backoff","reconcile"] as const;

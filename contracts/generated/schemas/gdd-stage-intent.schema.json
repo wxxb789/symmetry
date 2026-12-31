@@ -159,18 +159,18 @@
           "type": "null"
         }
       ],
-      "maxLength": 256
+      "maxLength": 255
     },
     "isolated_vcs_credential_fingerprint": {
       "anyOf": [
         {
-          "type": "string"
+          "$ref": "sha256-hex.schema.json"
         },
         {
           "type": "null"
         }
       ],
-      "maxLength": 256
+      "unevaluatedProperties": false
     },
     "state": {
       "anyOf": [

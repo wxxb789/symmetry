@@ -44,6 +44,26 @@ export interface Move {
 
 const version = (task: BoardTask): number => task.lock_version;
 
+/** The filters Control applied to a read, as its filter key carries them. */
+interface Filters {
+  readonly project_id?: string;
+  readonly state?: string;
+  readonly mode?: string;
+  readonly q?: string;
+}
+
+/** Mirrors Control's board query: empty values do not filter, `q` is a trimmed case-insensitive substring. */
+function matchesFilter(task: BoardTask, filterKey: string): boolean {
+  const { project_id, state, mode, q } = JSON.parse(filterKey) as Filters;
+  const needle = q?.trim().toLowerCase() ?? "";
+  return (
+    (!project_id || task.project_id === project_id) &&
+    (!state || task.state === state) &&
+    (!mode || task.execution_mode === mode) &&
+    (needle === "" || task.title.toLowerCase().includes(needle) || task.reference.toLowerCase().includes(needle))
+  );
+}
+
 function mapTasks(page: BoardResponse | null, map: (task: BoardTask) => BoardTask): BoardResponse | null {
   return page === null ? null : { ...page, tasks: page.tasks.map(map) };
 }
@@ -91,9 +111,12 @@ export function replacePage(
   const { confirmed, versions, tasks } = mergeConfirmed(board, response.tasks);
   // A stale page captured before a later move ACK can omit that task entirely (Control re-sorts a
   // moved task by `updated_at`), so every task acknowledged after the read started is kept at the
-  // front, as an authoritative read would order it.
+  // front, as an authoritative read would order it. A move can also take a task out of the filter;
+  // then the omission is correct and the row is not re-added.
   const present = new Set(response.tasks.map((t) => t.id));
-  const acked = [...confirmed.values()].filter((t) => !present.has(t.id) && (board.ackedAt.get(t.id) ?? 0) > read.startedAt);
+  const acked = [...confirmed.values()].filter(
+    (t) => !present.has(t.id) && (board.ackedAt.get(t.id) ?? 0) > read.startedAt && matchesFilter(t, read.filterKey),
+  );
   return { ...install, confirmed, versions, page: { ...response, tasks: [...acked, ...tasks] } };
 }
 

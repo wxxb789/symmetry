@@ -100,3 +100,39 @@ func TestSingleItemPollsAlternateQueuePreferenceAcrossProcesses(t *testing.T) {
 		t.Fatalf("prefer = %v", got)
 	}
 }
+
+// envDumpGh runs a child that reports its environment through the production
+// runner, with the env the Poster pinned for `gh`.
+type envDumpGh struct {
+	fakeGh
+	argv    []string
+	listing []byte
+}
+
+func (g *envDumpGh) RunWithEnv(ctx context.Context, dir string, env []string, _ io.Reader, _ string, _ ...string) ([]byte, error) {
+	out, err := treeExecRunner{}.RunWithEnv(ctx, dir, env, nil, g.argv[0], g.argv[1:]...)
+	g.listing = out
+	return []byte("[]"), err
+}
+
+// It is not parallel because the tokens must be ambient in the daemon.
+func TestPosterCommandReceivesOnlyItsPinnedToken(t *testing.T) {
+	for _, key := range vcsTokenKeys {
+		t.Setenv(key, "ambient")
+	}
+	gh := &envDumpGh{argv: agent{"env"}.argv(t)}
+	// A replayed admission only reads back, so one `gh` call runs.
+	_, err := gdd.Poster{Runner: gh, GitHubToken: "pinned"}.Submit(testContext(t), gdd.PosterSubmission{
+		ActionKey: "prreview:submit:0f4c2a91", Provider: gdd.ProviderGitHub, Repository: "acme/core", Number: 19,
+		CommitOID: strings.Repeat("2", 40), Body: "finding", AdmissionDisposition: gdd.DispositionReplayReadbackOnly,
+	})
+	keys := envKeys(gh.listing)
+	if keys["GH_TOKEN"] != "pinned" {
+		t.Fatalf("GH_TOKEN = %q (submit: %v)", keys["GH_TOKEN"], err)
+	}
+	for _, key := range vcsTokenKeys {
+		if _, present := keys[key]; present && key != "GH_TOKEN" {
+			t.Errorf("gh received %s", key)
+		}
+	}
+}

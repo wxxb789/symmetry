@@ -18,12 +18,10 @@
     "principal": {
       "type": "string",
       "minLength": 1,
-      "maxLength": 256
+      "maxLength": 255
     },
     "credential_fingerprint": {
-      "type": "string",
-      "minLength": 1,
-      "maxLength": 256
+      "$ref": "sha256-hex.schema.json"
     },
     "isolated_vcs_custody_verified": {
       "type": "boolean"

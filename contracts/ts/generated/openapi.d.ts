@@ -2797,7 +2797,7 @@ export type components = {
             readonly destination?: components["schemas"]["GddStageIntentDestinationValue"] | null;
             readonly human_grant?: components["schemas"]["GddStageIntentHumanGrantValue"] | null;
             readonly id?: components["schemas"]["Uuid"];
-            readonly isolated_vcs_credential_fingerprint?: string | null;
+            readonly isolated_vcs_credential_fingerprint?: components["schemas"]["Sha256Hex"] | null;
             readonly isolated_vcs_custody_verified?: boolean;
             readonly isolated_vcs_principal?: string | null;
             readonly isolated_vcs_provider?: ("github" | "azure_devops") | null;
@@ -4893,7 +4893,7 @@ export type components = {
         /** Format: uuid */
         readonly Uuid: string;
         readonly VcsCustodyAttestationRequest: {
-            readonly credential_fingerprint: string;
+            readonly credential_fingerprint: components["schemas"]["Sha256Hex"];
             readonly isolated_vcs_custody_verified?: boolean;
             readonly principal: string;
             /** @enum {string} */

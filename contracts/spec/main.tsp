@@ -72,5 +72,5 @@ import "./http/mcp.tsp";
 import "./http/shell.tsp";
 
 @service(#{ title: "Symmetry v2 Protocol" })
-@TypeSpec.OpenAPI.info(#{ title: "Symmetry v2 Protocol", version: "2.2.0" })
+@TypeSpec.OpenAPI.info(#{ title: "Symmetry v2 Protocol", version: "2.3.0" })
 namespace Symmetry.Protocol;

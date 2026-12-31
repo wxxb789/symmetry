@@ -1,5 +1,5 @@
 {
-  "protocol_version": "2.2.0",
+  "protocol_version": "2.3.0",
   "schema": "wire-error",
   "retry_dispositions": [
     "never",

@@ -34,6 +34,40 @@ defmodule SymmetryControl.PredicatesTest do
     assert Predicates.resume_check(task) == if(occupied?, do: :unproven_stop, else: :allowed)
   end
 
+  test "the drain residuals count every open obligation and report drained only when none is left" do
+    drained = %{
+      live_runs: 0,
+      occupied_worktrees: 0,
+      open_claims: 0,
+      pausing_tasks: 0,
+      active_switch_handoffs: 0,
+      active_relay_transfers: 0,
+      unsettled_gdd_intents: 0,
+      unsettled_pr_reviews: 0,
+      control_drained: true
+    }
+
+    world = World.new()
+    assert Predicates.drain_residuals() == drained
+    run = World.run!(world)
+
+    open = %{drained | live_runs: 1, occupied_worktrees: 1, open_claims: 1, pausing_tasks: 1, control_drained: false}
+    assert Predicates.drain_residuals() == open
+
+    {:ok, _} = World.settle(run)
+    {:ok, _} = World.release(world, run)
+    assert Predicates.drain_residuals() == drained
+
+    insert!("agent_switch_handoffs", %{
+      task_id: world.task_id,
+      worktree_id: world.worktree.id,
+      switch_id: Ecto.UUID.generate(),
+      from_run_id: run.run_id
+    })
+
+    assert Predicates.drain_residuals() == %{drained | active_switch_handoffs: 1, control_drained: false}
+  end
+
   test "only a stop proof releases a paused Task, in either order; terminal or expiry alone never" do
     stops = [
       wait_stopped: fn world, run ->

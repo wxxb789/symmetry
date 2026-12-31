@@ -1096,6 +1096,14 @@
     "code": null
   },
   {
+    "key": "schema/gdd-stage-intent/invalid/non-hex-custody-fingerprint.json",
+    "path": "fixtures/schema/gdd-stage-intent/invalid/non-hex-custody-fingerprint.json",
+    "kind": "schema",
+    "schema": "gdd-stage-intent",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
     "key": "schema/gdd-stage-intent/invalid/superseded-unknown-state.json",
     "path": "fixtures/schema/gdd-stage-intent/invalid/superseded-unknown-state.json",
     "kind": "schema",
@@ -1704,8 +1712,32 @@
     "code": null
   },
   {
+    "key": "schema/portal-archive-sessions-view/valid/populated.json",
+    "path": "fixtures/schema/portal-archive-sessions-view/valid/populated.json",
+    "kind": "schema",
+    "schema": "portal-archive-sessions-view",
+    "verdict": "accepted",
+    "code": null
+  },
+  {
     "key": "schema/portal-archive-sessions-view/invalid/__unexpected.json",
     "path": "fixtures/schema/portal-archive-sessions-view/invalid/__unexpected.json",
+    "kind": "schema",
+    "schema": "portal-archive-sessions-view",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/portal-archive-sessions-view/invalid/three-element-match-span.json",
+    "path": "fixtures/schema/portal-archive-sessions-view/invalid/three-element-match-span.json",
+    "kind": "schema",
+    "schema": "portal-archive-sessions-view",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/portal-archive-sessions-view/invalid/unknown-match-field.json",
+    "path": "fixtures/schema/portal-archive-sessions-view/invalid/unknown-match-field.json",
     "kind": "schema",
     "schema": "portal-archive-sessions-view",
     "verdict": "rejected",
@@ -1752,6 +1784,14 @@
     "code": null
   },
   {
+    "key": "schema/portal-fleet-view/valid/populated.json",
+    "path": "fixtures/schema/portal-fleet-view/valid/populated.json",
+    "kind": "schema",
+    "schema": "portal-fleet-view",
+    "verdict": "accepted",
+    "code": null
+  },
+  {
     "key": "schema/portal-fleet-view/invalid/__unexpected.json",
     "path": "fixtures/schema/portal-fleet-view/invalid/__unexpected.json",
     "kind": "schema",
@@ -1784,6 +1824,14 @@
     "code": null
   },
   {
+    "key": "schema/portal-inbox-view/valid/populated.json",
+    "path": "fixtures/schema/portal-inbox-view/valid/populated.json",
+    "kind": "schema",
+    "schema": "portal-inbox-view",
+    "verdict": "accepted",
+    "code": null
+  },
+  {
     "key": "schema/portal-inbox-view/invalid/__unexpected.json",
     "path": "fixtures/schema/portal-inbox-view/invalid/__unexpected.json",
     "kind": "schema",
@@ -1810,6 +1858,14 @@
   {
     "key": "schema/portal-memory-notes-view/valid/generated.json",
     "path": "fixtures/schema/portal-memory-notes-view/valid/generated.json",
+    "kind": "schema",
+    "schema": "portal-memory-notes-view",
+    "verdict": "accepted",
+    "code": null
+  },
+  {
+    "key": "schema/portal-memory-notes-view/valid/populated.json",
+    "path": "fixtures/schema/portal-memory-notes-view/valid/populated.json",
     "kind": "schema",
     "schema": "portal-memory-notes-view",
     "verdict": "accepted",
@@ -2042,6 +2098,14 @@
   {
     "key": "schema/poster-authorization-request/invalid/__unexpected.json",
     "path": "fixtures/schema/poster-authorization-request/invalid/__unexpected.json",
+    "kind": "schema",
+    "schema": "poster-authorization-request",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/poster-authorization-request/invalid/actor-too-long.json",
+    "path": "fixtures/schema/poster-authorization-request/invalid/actor-too-long.json",
     "kind": "schema",
     "schema": "poster-authorization-request",
     "verdict": "rejected",
@@ -2808,6 +2872,14 @@
     "code": null
   },
   {
+    "key": "schema/room-state-updated/valid/driverless.json",
+    "path": "fixtures/schema/room-state-updated/valid/driverless.json",
+    "kind": "schema",
+    "schema": "room-state-updated",
+    "verdict": "accepted",
+    "code": null
+  },
+  {
     "key": "schema/room-state-updated/valid/generated.json",
     "path": "fixtures/schema/room-state-updated/valid/generated.json",
     "kind": "schema",
@@ -2941,6 +3013,14 @@
     "kind": "schema",
     "schema": "run-command-frame-payload",
     "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/run-driver-receipt/valid/empty-room.json",
+    "path": "fixtures/schema/run-driver-receipt/valid/empty-room.json",
+    "kind": "schema",
+    "schema": "run-driver-receipt",
+    "verdict": "accepted",
     "code": null
   },
   {
@@ -3640,6 +3720,22 @@
     "code": null
   },
   {
+    "key": "schema/vcs-custody-attestation-request/invalid/non-hex-fingerprint.json",
+    "path": "fixtures/schema/vcs-custody-attestation-request/invalid/non-hex-fingerprint.json",
+    "kind": "schema",
+    "schema": "vcs-custody-attestation-request",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
+    "key": "schema/vcs-custody-attestation-request/invalid/principal-too-long.json",
+    "path": "fixtures/schema/vcs-custody-attestation-request/invalid/principal-too-long.json",
+    "kind": "schema",
+    "schema": "vcs-custody-attestation-request",
+    "verdict": "rejected",
+    "code": null
+  },
+  {
     "key": "schema/webhook-ack/valid/generated.json",
     "path": "fixtures/schema/webhook-ack/valid/generated.json",
     "kind": "schema",
@@ -3938,6 +4034,14 @@
   {
     "key": "schema/workroom-join/valid/delta-with-archive-linkage.json",
     "path": "fixtures/schema/workroom-join/valid/delta-with-archive-linkage.json",
+    "kind": "schema",
+    "schema": "workroom-join",
+    "verdict": "accepted",
+    "code": null
+  },
+  {
+    "key": "schema/workroom-join/valid/driverless.json",
+    "path": "fixtures/schema/workroom-join/valid/driverless.json",
     "kind": "schema",
     "schema": "workroom-join",
     "verdict": "accepted",

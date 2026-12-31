@@ -111,6 +111,7 @@ func TestReadOnlyCommandsCannotReachOrMutateGit(t *testing.T) {
 	extra := []string{
 		"SYMMETRY_FROZEN_CHECK_POLICY_PATH=policy", "GIT_DIR=escape", "git_config_count=1",
 		"GIT_SSH_COMMAND=escape", "GIT_WORK_TREE=escape", "not-a-pair",
+		"GH_TOKEN=escape", "symmetry_gdd_azure_token=escape",
 	}
 	if _, err := checkout.RunReadOnlyWithEnv(context.Background(), subject, spy, extra, "gate"); err != nil {
 		t.Fatal(err)
@@ -121,6 +122,22 @@ func TestReadOnlyCommandsCannotReachOrMutateGit(t *testing.T) {
 	for _, forbidden := range extra[1:] {
 		if slices.Contains(spy.env, forbidden) {
 			t.Errorf("%s reached the command", forbidden)
+		}
+	}
+}
+
+// Not parallel: the credentials must be ambient in the daemon.
+func TestSnapshotCommandEnvsCarryNoVCSCredentials(t *testing.T) {
+	keys := []string{
+		"GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN",
+		"AZURE_DEVOPS_EXT_PAT", "SYMMETRY_GDD_GITHUB_TOKEN", "SYMMETRY_GDD_AZURE_TOKEN",
+	}
+	for _, key := range keys {
+		t.Setenv(key, "secret")
+	}
+	for _, kv := range append((&Checkout{}).ReviewEnv(), sanitizedGitPlumbingEnv("git-dir", "")...) {
+		if key, value, _ := strings.Cut(kv, "="); value == "secret" && slices.Contains(keys, strings.ToUpper(key)) {
+			t.Errorf("%s reached a snapshot command environment", key)
 		}
 	}
 }

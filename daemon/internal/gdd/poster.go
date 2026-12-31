@@ -12,6 +12,8 @@ import (
 	"os"
 	"strings"
 	"time"
+
+	"github.com/wxxb789/symmetry/daemon/internal/supervise"
 )
 
 const (
@@ -489,9 +491,8 @@ func (p Poster) githubPinnedEnv() []string {
 			continue
 		}
 		upper := strings.ToUpper(key)
-		// Strip ambient GitHub tokens/host overrides so ONLY the pinned poster token + host apply!
-		if upper == "GH_TOKEN" || upper == "GITHUB_TOKEN" || upper == "GH_ENTERPRISE_TOKEN" ||
-			upper == "GITHUB_ENTERPRISE_TOKEN" || upper == "GH_HOST" {
+		// Strip every ambient VCS credential and host override so ONLY the pinned poster token + host apply!
+		if upper == "GH_HOST" || supervise.IsVCSCredentialKey(upper) {
 			continue
 		}
 		env = append(env, kv)

@@ -7,20 +7,62 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"sync"
 
 	"github.com/wxxb789/symmetry/daemon/internal/agentswitch"
 	"github.com/wxxb789/symmetry/daemon/internal/control"
-	"github.com/wxxb789/symmetry/daemon/internal/inproc"
 	"github.com/wxxb789/symmetry/daemon/internal/state"
 	"github.com/wxxb789/symmetry/daemon/internal/worktreeid"
 )
 
 // evidenceGuard serializes evidence capture per worktree inside the resident
 // daemon.
-var evidenceGuard = inproc.NewGuard()
+var evidenceGuard = &keyedGuard{held: map[string]chan struct{}{}}
+
+// keyedGuard is a set of exclusive keys whose losers can wait for the holder.
+type keyedGuard struct {
+	mu   sync.Mutex
+	held map[string]chan struct{}
+}
+
+// tryAcquire claims key. The loser gets the channel the holder closes on release.
+func (g *keyedGuard) tryAcquire(key string) (release func(), busy <-chan struct{}) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if holder, held := g.held[key]; held {
+		return nil, holder
+	}
+	done := make(chan struct{})
+	g.held[key] = done
+	return func() {
+		g.mu.Lock()
+		defer g.mu.Unlock()
+		delete(g.held, key)
+		close(done)
+	}, nil
+}
+
+// acquire waits for key until ctx ends, calling waiting before each wait.
+func (g *keyedGuard) acquire(ctx context.Context, key string, waiting func()) (func(), error) {
+	for {
+		release, busy := g.tryAcquire(key)
+		if busy == nil {
+			return release, nil
+		}
+		if waiting != nil {
+			waiting()
+		}
+		select {
+		case <-busy:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+}
 
 // reconcileEvidence serializes pending GitStatus + Diff projection capture
-// under an exclusive per-worktree in-process guard, re-reads the exact pending receipt from SQLite,
+// under an exclusive per-worktree in-process guard, waiting within ctx for a
+// concurrent capture, re-reads the exact pending receipt from SQLite,
 // re-resolves `WorktreePath` via `worktreeid.Resolve` to prove its physical `WorktreeID`
 // matches the receipt before capturing Git/Diff. An already captured projection
 // replays exact bytes without inspecting a checkout potentially used by a successor.
@@ -29,9 +71,9 @@ func (e *Engine) reconcileEvidence(ctx context.Context, rel *state.WorktreeRelea
 	if rel == nil {
 		return empty, nil
 	}
-	release, claimed := evidenceGuard.TryAcquire(rel.WorktreeID)
-	if !claimed {
-		return empty, fmt.Errorf("worktree evidence capture for %s is already in progress", rel.WorktreeID)
+	release, err := evidenceGuard.acquire(ctx, rel.WorktreeID, e.captureWaiting)
+	if err != nil {
+		return empty, fmt.Errorf("wait for worktree evidence capture of %s: %w", rel.WorktreeID, err)
 	}
 	defer release()
 
@@ -68,14 +110,7 @@ func (e *Engine) reconcileEvidence(ctx context.Context, rel *state.WorktreeRelea
 	}
 	if !fresh.EvidencePending {
 		rel.EvidencePending = false
-		if wtPath != "" {
-			if id, idErr := worktreeid.Resolve(ctx, wtPath); idErr == nil && id.WorktreeID == fresh.WorktreeID {
-				if snap, sErr := agentswitch.GitStatus(ctx, id.Toplevel); sErr == nil {
-					return snap, nil
-				}
-			}
-		}
-		return empty, nil
+		return verifiedSnapshot(ctx, wtPath, fresh.WorktreeID), nil
 	}
 	if taskID != "" {
 		cached, err := e.Store.WorktreeEvidenceBody(ctx, *fresh)
@@ -83,16 +118,24 @@ func (e *Engine) reconcileEvidence(ctx context.Context, rel *state.WorktreeRelea
 			return empty, err
 		}
 		if len(cached) > 0 {
+			// The caller that lost the capture race still needs its after-run
+			// snapshot; only the claim holder may still read the checkout.
+			var snap agentswitch.GitSnapshot
+			if lock, found, err := e.Store.WorktreeLockFor(ctx, fresh.WorktreeID); err != nil {
+				return empty, err
+			} else if found && lock.OwnerRunID == fresh.OwnerRunID && lock.ClaimID == fresh.ClaimID {
+				snap = verifiedSnapshot(ctx, wtPath, fresh.WorktreeID)
+			}
 			if err := e.Control.UpdateDiffProjection(ctx, e.Token, taskID, cached); err != nil {
 				var rejection *control.APIError
 				// Once Stop has been acknowledged, ownership_lost is definitive:
 				// this immutable evidence may not overwrite a newer writer's diff.
 				if fresh.AcknowledgedAt.IsZero() || !errors.As(err, &rejection) ||
 					rejection.Status != http.StatusConflict || rejection.Code != "ownership_lost" {
-					return empty, err
+					return snap, err
 				}
 			}
-			return empty, e.Store.MarkWorktreeReleaseEvidenceReady(ctx, *fresh)
+			return snap, e.Store.MarkWorktreeReleaseEvidenceReady(ctx, *fresh)
 		}
 	}
 	if lock, found, err := e.Store.WorktreeLockFor(ctx, fresh.WorktreeID); err != nil {
@@ -140,12 +183,30 @@ func (e *Engine) reconcileEvidence(ctx context.Context, rel *state.WorktreeRelea
 	return snap, nil
 }
 
+// verifiedSnapshot reads the Git state at path if it still is that physical
+// worktree, and is empty otherwise.
+func verifiedSnapshot(ctx context.Context, path, worktreeID string) agentswitch.GitSnapshot {
+	var empty agentswitch.GitSnapshot
+	if path == "" {
+		return empty
+	}
+	id, err := worktreeid.Resolve(ctx, path)
+	if err != nil || id.WorktreeID != worktreeID {
+		return empty
+	}
+	snap, err := agentswitch.GitStatus(ctx, id.Toplevel)
+	if err != nil {
+		return empty
+	}
+	return snap
+}
+
 // PublishDiff captures and publishes the Diff projection of a checkout whose
 // local writer claim belongs to runID, under the per-worktree evidence guard.
 func (e *Engine) PublishDiff(ctx context.Context, taskID, runID, worktreeID string, checkout worktreeid.Identity) (agentswitch.GitSnapshot, error) {
 	var empty agentswitch.GitSnapshot
-	release, claimed := evidenceGuard.TryAcquire(checkout.WorktreeID)
-	if !claimed {
+	release, busy := evidenceGuard.tryAcquire(checkout.WorktreeID)
+	if busy != nil {
 		return empty, fmt.Errorf("worktree evidence capture for %s is already in progress", checkout.WorktreeID)
 	}
 	defer release()

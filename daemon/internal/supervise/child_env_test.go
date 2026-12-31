@@ -16,6 +16,7 @@ func TestBuildEnv(t *testing.T) {
 		"GH_TOKEN=a", "gh_token=b", "GITHUB_TOKEN=c", "AZURE_DEVOPS_EXT_PAT=d",
 		"GIT_ASKPASS=e", "SSH_ASKPASS=f",
 		"SYMMETRY_GDD_GITHUB_TOKEN=g", "SYMMETRY_GDD_AZURE_TOKEN=h",
+		"GH_ENTERPRISE_TOKEN=i", "GITHUB_ENTERPRISE_TOKEN=j",
 	}
 	tests := []struct {
 		name   string
@@ -33,6 +34,12 @@ func TestBuildEnv(t *testing.T) {
 			base:   []string{"GH_TOKEN=a", "GIT_ASKPASS=e"},
 			policy: supervise.EnvPolicy{PreserveAmbientVCS: true},
 			want:   []string{"GH_TOKEN=a", "GIT_ASKPASS=e"},
+		},
+		{
+			name:   "a publication command never sees the daemon's custody tokens",
+			base:   []string{"GH_TOKEN=a", "SYMMETRY_GDD_GITHUB_TOKEN=g", "symmetry_gdd_azure_token=h"},
+			policy: supervise.EnvPolicy{PreserveAmbientVCS: true},
+			want:   []string{"GH_TOKEN=a"},
 		},
 		{
 			name: "readonly drops every path back to the live checkout",

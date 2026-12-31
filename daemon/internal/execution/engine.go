@@ -37,11 +37,13 @@ type Store interface {
 	RefuseAdmission(ctx context.Context, a state.AdmissionJournal) error
 	PendingAdmission(ctx context.Context, claimID string) (state.AdmissionJournal, bool, error)
 	PendingAdmissions(ctx context.Context) ([]state.AdmissionJournal, error)
+	LaunchingAdmissions(ctx context.Context) ([]state.AdmissionJournal, error)
 
 	RegisteredWorktreePath(ctx context.Context, worktreeID string) (string, error)
 	WorktreeLockFor(ctx context.Context, worktreeID string) (*state.WorktreeLock, bool, error)
 	SetWriterLaunch(ctx context.Context, worktreeID, runID, claimID string, launching bool) error
 	RecordNoLaunchStop(ctx context.Context, worktreeID, runID, claimID string, body []byte) error
+	RecordFailedLaunchStop(ctx context.Context, worktreeID, runID, claimID string, body []byte) error
 	AckNoLaunchStop(ctx context.Context, a state.AdmissionJournal) error
 
 	RecordWriterStop(ctx context.Context, release state.WorktreeRelease) error
@@ -85,6 +87,10 @@ type Engine struct {
 	EnrollmentScope string
 	// Scrub is the mandatory egress boundary for every body built here.
 	Scrub func([]byte) ([]byte, error)
+
+	// captureWaiting, set only by tests, observes an evidence capture about to
+	// wait for the current holder of the worktree.
+	captureWaiting func()
 }
 
 func sha256Hex(data []byte) string {

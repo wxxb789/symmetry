@@ -632,15 +632,21 @@ func buildAllowlistedStageReceipt(parsed map[string]any, binding gddStageBinding
 type treeExecRunner struct{}
 
 func (t treeExecRunner) Run(ctx context.Context, dir, name string, args ...string) ([]byte, error) {
-	return t.RunWithEnv(ctx, dir, nil, nil, name, args...)
+	return t.run(ctx, dir, nil, nil, false, name, args)
 }
 
 func (t treeExecRunner) RunWithStdin(ctx context.Context, dir string, stdin io.Reader, name string, args ...string) ([]byte, error) {
-	return t.RunWithEnv(ctx, dir, nil, stdin, name, args...)
+	return t.run(ctx, dir, nil, stdin, false, name, args)
 }
 
-func (treeExecRunner) RunWithEnv(ctx context.Context, dir string, env []string, stdin io.Reader, name string, args ...string) ([]byte, error) {
-	command, err := stageCommand(dir, env, stdin, name, args)
+// RunWithEnv is the publication path: env is built by the caller (e.g. the
+// Poster's pinned GH_TOKEN), so its VCS credentials are kept.
+func (t treeExecRunner) RunWithEnv(ctx context.Context, dir string, env []string, stdin io.Reader, name string, args ...string) ([]byte, error) {
+	return t.run(ctx, dir, env, stdin, true, name, args)
+}
+
+func (treeExecRunner) run(ctx context.Context, dir string, env []string, stdin io.Reader, publication bool, name string, args []string) ([]byte, error) {
+	command, err := stageCommand(dir, env, stdin, publication, name, args)
 	if err != nil {
 		return nil, err
 	}
@@ -649,11 +655,12 @@ func (treeExecRunner) RunWithEnv(ctx context.Context, dir string, env []string, 
 }
 
 // stageRunner launches a readonly stage's review or gate command as the Run's
-// Supervised Run.
+// Supervised Run. That command executes agent-written code, so it never gets
+// VCS credentials, whatever env it is given.
 type stageRunner struct{ run *execution.Run }
 
 func (r stageRunner) RunWithEnv(ctx context.Context, dir string, env []string, stdin io.Reader, name string, args ...string) ([]byte, error) {
-	command, err := stageCommand(dir, env, stdin, name, args)
+	command, err := stageCommand(dir, env, stdin, false, name, args)
 	if err != nil {
 		return nil, err
 	}
@@ -661,19 +668,16 @@ func (r stageRunner) RunWithEnv(ctx context.Context, dir string, env []string, s
 	return stageOutput(name, exit.Outcome, runErr)
 }
 
-func stageCommand(dir string, env []string, stdin io.Reader, name string, args []string) (supervise.Command, error) {
+func stageCommand(dir string, env []string, stdin io.Reader, publication bool, name string, args []string) (supervise.Command, error) {
 	resolved, err := exec.LookPath(name)
 	if err != nil {
 		return supervise.Command{}, fmt.Errorf("resolve %s: %w", name, err)
 	}
 	policy := supervise.EnvPolicy{
-		Extra: []string{"GIT_TERMINAL_PROMPT=0", "GH_PROMPT_DISABLED=1"},
+		PreserveAmbientVCS: publication,
+		Extra:              []string{"GIT_TERMINAL_PROMPT=0", "GH_PROMPT_DISABLED=1"},
 	}
-	if env != nil {
-		// Explicit caller-provided env (e.g. GDD Poster's pinned GH_TOKEN or
-		// isolated Git push env) must not have its intentional VCS auth stripped.
-		policy.PreserveAmbientVCS = true
-	} else {
+	if env == nil {
 		env = os.Environ()
 	}
 	childEnv, err := supervise.BuildEnv(env, policy)

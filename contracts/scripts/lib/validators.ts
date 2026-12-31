@@ -106,7 +106,9 @@ const emitArray = (schema: JsonRecord, context: EmitContext): string => {
   const checks: string[] = [];
   let array: string;
   if (Array.isArray(schema["prefixItems"])) {
-    array = `v.tuple([${schema["prefixItems"].map((entry) => emitSchema(entry, context)).join(", ")}])`;
+    // `items: false` closes the tuple; `v.tuple` would silently accept extra elements.
+    const tuple = schema["items"] === false ? "v.strictTuple" : "v.tuple";
+    array = `${tuple}([${schema["prefixItems"].map((entry) => emitSchema(entry, context)).join(", ")}])`;
   } else {
     const items = schema["items"] === undefined || schema["items"] === false ? "v.unknown()" : emitSchema(schema["items"], context);
     array = `v.array(${items})`;

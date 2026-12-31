@@ -5,12 +5,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"sync"
 	"testing"
 
 	"github.com/wxxb789/symmetry/daemon/internal/contractfake"
 	"github.com/wxxb789/symmetry/daemon/internal/contracts/gen"
 	"github.com/wxxb789/symmetry/daemon/internal/control"
 	"github.com/wxxb789/symmetry/daemon/internal/egress"
+	"github.com/wxxb789/symmetry/daemon/internal/execution"
 	"github.com/wxxb789/symmetry/daemon/internal/scrubber"
 	"github.com/wxxb789/symmetry/daemon/internal/state"
 	"github.com/wxxb789/symmetry/daemon/internal/testkit/controltest"
@@ -96,5 +98,58 @@ func TestFailedEvidencePublishReplaysTheCapturedBytes(t *testing.T) {
 	other.ClaimID = "0193ad10-0000-7000-8000-00000000eeee"
 	if err := f.store.MarkWorktreeReleaseEvidenceReady(ctx, other); !errors.Is(err, state.ErrWorktreeReleaseNotProven) {
 		t.Fatalf("foreign claim marked evidence ready: %v", err)
+	}
+}
+
+func TestPostStopCaptureWaitsForAConcurrentReplayOfTheSameStop(t *testing.T) {
+	t.Parallel()
+	f := newCheckout(t)
+	stop := f.stoppedWriter(func(r *state.WorktreeRelease) { r.EvidencePending = true })
+	publishing, gate := make(chan struct{}), make(chan struct{})
+	open := sync.OnceFunc(func() { close(gate) })
+	f.on(diffCall, func(contractfake.Request) {
+		close(publishing)
+		<-gate
+	})
+	replayed := make(chan error, 1)
+	go func() {
+		_, err := f.engine.ReplayReleases(context.Background(), nil, 0)
+		replayed <- err
+	}()
+	<-publishing
+
+	// A wait is bounded by the caller's context.
+	cancelled, cancel := context.WithCancel(context.Background())
+	execution.OnCaptureWait(f.engine, cancel)
+	turn := stop
+	if _, err := execution.ReconcileEvidence(f.engine, cancelled, &turn); !errors.Is(err, context.Canceled) {
+		t.Errorf("cancelled wait error = %v", err)
+	}
+	execution.OnCaptureWait(f.engine, open)
+	snap, err := execution.ReconcileEvidence(f.engine, context.Background(), &turn)
+	open()
+	if err != nil || snap.HEAD == "" {
+		t.Errorf("snapshot = %+v, error = %v", snap, err)
+	}
+	if err := <-replayed; err != nil {
+		t.Fatal(err)
+	}
+	if n := len(f.requests(diffCall)); n != 1 {
+		t.Fatalf("diff publishes = %d", n)
+	}
+}
+
+func TestReplayingCapturedEvidenceStillSnapshotsForTheClaimHolder(t *testing.T) {
+	t.Parallel()
+	f := newCheckout(t)
+	ctx := context.Background()
+	stop := f.stoppedWriter(func(r *state.WorktreeRelease) { r.EvidencePending = true })
+	f.script(diffCall, controltest.Error(503, gen.ErrorEnrollmentRateLimited))
+	if _, err := execution.ReconcileEvidence(f.engine, ctx, &stop); err == nil {
+		t.Fatal("publish failure swallowed")
+	}
+	snap, err := execution.ReconcileEvidence(f.engine, ctx, &stop)
+	if err != nil || snap.HEAD == "" {
+		t.Fatalf("snapshot = %+v, error = %v", snap, err)
 	}
 }

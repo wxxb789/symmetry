@@ -1,0 +1,74 @@
+{
+  "has_more": false,
+  "members": [
+    {
+      "id": "0193ad20-1234-7abc-8def-0123456789ab",
+      "display_name": "Ada"
+    }
+  ],
+  "mode": "search",
+  "next_cursor": null,
+  "projects": [
+    {
+      "id": "0193ad20-1234-7abc-8def-0123456789ab",
+      "name": "Core",
+      "slug": "core"
+    }
+  ],
+  "query": "needle",
+  "sessions": [
+    {
+      "session_id": "0193ad20-1234-7abc-8def-0123456789ab",
+      "native_session_id": "native-1",
+      "title": "Fix",
+      "harness_kind": "codex",
+      "harness_version": null,
+      "origin": "local_adhoc",
+      "origin_kind": "human",
+      "git_branch": "main",
+      "head_oid": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "outcome": null,
+      "project_id": "0193ad20-1234-7abc-8def-0123456789ab",
+      "project_slug": "core",
+      "user_id": "0193ad20-1234-7abc-8def-0123456789ab",
+      "member_name": "Ada",
+      "turn_count": 1,
+      "incarnation_seq": 1,
+      "started_at": "2026-12-09T14:06:02Z",
+      "last_activity_at": "2026-12-09T14:06:02Z",
+      "matching_turns": 1,
+      "files_touched": [
+        "a.ex"
+      ]
+    }
+  ],
+  "turn_hits": [
+    {
+      "turn_id": "0193ad20-1234-7abc-8def-0123456789ab",
+      "session_id": "0193ad20-1234-7abc-8def-0123456789ab",
+      "incarnation_seq": 1,
+      "turn_seq": 1,
+      "role": "user",
+      "harness_kind": "codex",
+      "project_id": "0193ad20-1234-7abc-8def-0123456789ab",
+      "user_id": "0193ad20-1234-7abc-8def-0123456789ab",
+      "tool_name": null,
+      "files_touched": [],
+      "occurred_at": "2026-12-09T14:06:02Z",
+      "snippet": {
+        "text": "needle",
+        "match_spans": [
+          [
+            0,
+            6
+          ]
+        ]
+      },
+      "match_field": "title",
+      "matched_in": "content_text",
+      "portal_path": "/archive/1"
+    }
+  ],
+  "turns_has_more": false,
+  "turns_next_cursor": null
+}

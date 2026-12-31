@@ -41,7 +41,11 @@ func (e *Engine) Admit(ctx context.Context, workroomID string, req control.Admit
 // The OS guard prevents another daemon command or recovery tick from rotating a
 // live owner's token. SQLite, not this process-scoped guard, owns occupancy.
 func (e *Engine) admissionGuard(selection string) (*oslock.Lock, error) {
-	return oslock.Acquire(oslock.KeyPath(filepath.Dir(e.Store.Path()), "writer-admission", selection), oslock.NonBlocking)
+	return oslock.Acquire(admissionGuardPath(e.Store.Path(), selection), oslock.NonBlocking)
+}
+
+func admissionGuardPath(statePath, selection string) string {
+	return oslock.KeyPath(filepath.Dir(statePath), "writer-admission", selection)
 }
 
 func (e *Engine) reserveAndAdmit(ctx context.Context, workroomID, selection string, req control.AdmitRequest) (*control.AdmittedRun, error) {
@@ -79,7 +83,7 @@ func (e *Engine) reserveAndAdmit(ctx context.Context, workroomID, selection stri
 		// An expired admission replay names only the Run identity for recovery,
 		// never authority to launch a new process. Settle it as unstarted and
 		// refuse this live attempt instead of handing it to the caller.
-		settleErr := e.settleNeverLaunched(ctx, admitted)
+		settleErr := e.settleNeverLaunched(ctx, admitted, false)
 		return nil, errors.Join(fmt.Errorf("admitted run %s expired before launch", admitted.RunID), settleErr)
 	}
 	return admitted, nil

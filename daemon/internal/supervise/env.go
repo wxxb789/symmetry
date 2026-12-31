@@ -21,14 +21,32 @@ type EnvPolicy struct {
 	// PreserveAmbientVCS skips stripping ambient VCS tokens/askpass variables
 	// for trusted non-coding commands (e.g. GDD git/gh publication runners)
 	// that intentionally pass pinned publication credentials via base env.
+	// Set it from the caller's intent, never from whether an env was supplied.
+	// The daemon's own custody tokens are stripped even then.
 	PreserveAmbientVCS bool
 	Extra              []string
 }
 
 var strippedAmbientKeys = map[string]struct{}{
 	"GH_TOKEN": {}, "GITHUB_TOKEN": {}, "AZURE_DEVOPS_EXT_PAT": {},
+	"GH_ENTERPRISE_TOKEN": {}, "GITHUB_ENTERPRISE_TOKEN": {},
 	"GIT_ASKPASS": {}, "SSH_ASKPASS": {},
+}
+
+// daemonCustodyKeys hold the publication tokens the daemon itself loads. No
+// child needs them: a publication command receives a token under the name its
+// CLI reads.
+var daemonCustodyKeys = map[string]struct{}{
 	"SYMMETRY_GDD_GITHUB_TOKEN": {}, "SYMMETRY_GDD_AZURE_TOKEN": {},
+}
+
+// IsVCSCredentialKey reports whether the environment variable carries ambient
+// VCS publication authority.
+func IsVCSCredentialKey(key string) bool {
+	upper := strings.ToUpper(key)
+	_, ambient := strippedAmbientKeys[upper]
+	_, custody := daemonCustodyKeys[upper]
+	return ambient || custody
 }
 
 var readonlyDroppedKeys = map[string]struct{}{
@@ -80,10 +98,11 @@ func sanitizeAmbient(base []string, policy EnvPolicy) []string {
 			continue
 		}
 		upperKey := strings.ToUpper(key)
-		if !policy.PreserveAmbientVCS {
-			if _, stripped := strippedAmbientKeys[upperKey]; stripped {
-				continue
-			}
+		if _, custody := daemonCustodyKeys[upperKey]; custody {
+			continue
+		}
+		if !policy.PreserveAmbientVCS && IsVCSCredentialKey(upperKey) {
+			continue
 		}
 		if policy.AccessMode == "readonly" {
 			if _, dropped := readonlyDroppedKeys[upperKey]; dropped {
