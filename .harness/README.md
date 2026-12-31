@@ -21,7 +21,7 @@ bun x tsc --noEmit -p tsconfig.harness.json  # harness typecheck
 Each group matches one CI job: `formal` is owned by the manual
 `.github/workflows/formal.yml` workflow (`workflow_dispatch` and `workflow_call`),
 while every other group is owned by `.github/workflows/ci.yml`.
-`hygiene.ci-parity` and `.harness/tests/ci-parity.test.ts` fail if jobs and groups
+`hygiene.ci-parity` and `.harness/tests/ci-wiring.test.ts` fail if jobs and groups
 diverge.
 
 | Group | Checks |
@@ -99,8 +99,7 @@ maps each witness to the exact set of rejection errors its trace must contain.
 `formal` fails when `actions` differs from the witness module's actions (read
 from `quint typecheck --out`, so actions no trace reaches count too), on a
 mismatched step action, or on a different error set.
-`control/test/run_fence_conformance_test.exs` still carries its own copy of
-`actions`; change both together.
+`control/test/execution/fence_conformance_test.exs` reads the same file.
 The separate Run Fence `PROPERTY` expects exit `13` for the known stuck-run
 outcome after a stopped tree loses its memory-only run token and no terminal
 was recovered before grace ended. Exit `0` on that check is contract drift.
@@ -117,17 +116,11 @@ are inspected the same way as Debian-based ones.
 
 ## Self-tests and dependencies
 
-`bun test ./.harness/tests` (parallel `bun:test`) verifies CWD independence
-(root, subdir, `$TEMP`), `--list`, `--json`, exit `2` usage errors, required-set
-rewriting, zero-executed failure, empty EOL failure, lockfile hygiene, gitleaks
-local/CI policy, the zero-JavaScript/zero-`npm` scan (tracked `.js`/`.mjs`/`.cjs`
-files, `package.json` scripts, workflow `run:` steps, tooling sources, with
-`npm:` package aliases permitted), `dockerProblem` memoization, Windows
-`PATHEXT`/batch/timeout tree-kill, must-fail CI mutations across
-`ci.yml`/`formal.yml` (including a `release.yml` whose `publish` or `containers`
-drops the formal call), `.qnt` LOC coverage, a seeded forbidden formal verdict,
-the streaming built-image tar scan with planted `java`/Quint fixtures, and the formal checks'
-missing-toolchain fail-closed behavior (with no JVM required under `hygiene`).
+`bun test ./.harness/tests` covers the gate itself (CLI, verdict policy, process
+execution), each check's rules against mutated copies of the committed
+configuration, the image tar scan, the release smoke preflight and the E2E
+teardown. It needs `git`, `openssl` and installed root dependencies, but no JVM,
+Docker daemon or Helm.
 The harness uses Bun built-ins
 (`Bun.spawn`, `Bun.which`, `Bun.YAML.parse`, `Bun.file`) and root `typescript` +
 `@types/node` with no separate lockfile. `.harness/waivers/` does not exist;

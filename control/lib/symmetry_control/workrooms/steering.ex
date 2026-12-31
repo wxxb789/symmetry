@@ -226,10 +226,8 @@ defmodule SymmetryControl.Workrooms.Steering do
 
         if request.workroom_id != room.id, do: Repo.rollback(:workroom_mismatch)
 
-        command = lock_command!(run.id, command_id)
+        command = lock_steer_command!(run.id, command_id)
         tracker = lock_tracker!(room.id, command.covered_room_seq, request.target_agent_profile)
-
-        if command.kind != "steer", do: Repo.rollback(:not_steer_command)
 
         caller_covered = Params.get(attrs, :covered_room_seq)
 
@@ -325,7 +323,7 @@ defmodule SymmetryControl.Workrooms.Steering do
 
         if request.workroom_id != room.id, do: Repo.rollback(:workroom_mismatch)
 
-        command = lock_command!(run.id, command_id)
+        command = lock_steer_command!(run.id, command_id)
         tracker = lock_tracker!(room.id, command.covered_room_seq, request.target_agent_profile)
 
         if command.state == "applied" or tracker.state == "applied" do
@@ -377,7 +375,8 @@ defmodule SymmetryControl.Workrooms.Steering do
     end
   end
 
-  defp lock_command!(run_id, command_id) do
+  # Only steer commands carry the covered sequence that names a tracker.
+  defp lock_steer_command!(run_id, command_id) do
     uuid = UUID.cast!(command_id)
 
     case Repo.one(
@@ -395,7 +394,8 @@ defmodule SymmetryControl.Workrooms.Steering do
            )
          ) do
       nil -> Repo.rollback(:command_not_found)
-      command -> Map.update!(command, :id, &UUID.string/1)
+      %{kind: "steer"} = command -> Map.update!(command, :id, &UUID.string/1)
+      _other -> Repo.rollback(:not_steer_command)
     end
   end
 

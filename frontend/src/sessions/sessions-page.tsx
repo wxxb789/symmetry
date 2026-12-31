@@ -182,7 +182,10 @@ export default function SessionsPage(): JSX.Element {
 
   /** If the URL has no explicit session selected, default to loading the first visible session. */
   const selectFirstSession = (first: ArchivedSession | undefined): void => {
-    if (first !== undefined && urlSessionId() === null) loadTurns(first.session_id, first.incarnation_seq, null);
+    if (first === undefined || urlSessionId() !== null) return;
+    // A refresh that keeps the same session selected stays on the reader's visible turn.
+    const sameSession = selectedSession()?.session_id === first.session_id;
+    loadTurns(first.session_id, first.incarnation_seq, sameSession ? visibleTurnSeq : null);
   };
 
   // P2-08: Decoupled initial load vs independent session-page append vs independent turn-hits append.

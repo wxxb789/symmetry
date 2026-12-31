@@ -53,7 +53,7 @@ INSERT INTO workroom_cursors (workroom_id, after_seq, redaction_version, updated
 VALUES (?, ?, ?, ?)
 ON CONFLICT (workroom_id) DO UPDATE SET
   after_seq = excluded.after_seq,
-  redaction_version = excluded.redaction_version,
+  redaction_version = MAX(excluded.redaction_version, workroom_cursors.redaction_version),
   updated_at = excluded.updated_at
 WHERE excluded.after_seq >= workroom_cursors.after_seq`,
 		workroomID, afterSeq, redactionVersion, formatTime(time.Now().UTC())); err != nil {
@@ -201,13 +201,19 @@ FROM command_receipts WHERE run_id = ? AND command_seq = ?`,
 // CommandReceiptFence returns the persisted RunFence for a command receipt or any
 // local worktree lock / release belonging to runID.
 func (s *Store) CommandReceiptFence(ctx context.Context, runID string) (string, bool) {
+	// A handle bound to a replaced enrollment must not learn the new one's claims.
+	tx, err := s.beginScopedRead(ctx)
+	if err != nil {
+		return "", false
+	}
+	defer func() { _ = tx.Rollback() }()
 	var claimID string
-	err := s.readDB.QueryRowContext(ctx, `
+	err = tx.QueryRowContext(ctx, `
 SELECT claim_id FROM writer_admissions WHERE run_id = ? AND run_id <> ''`, runID).Scan(&claimID)
 	if err == nil {
 		return claimID, true
 	}
-	err = s.readDB.QueryRowContext(ctx, `
+	err = tx.QueryRowContext(ctx, `
 SELECT claim_id
 FROM command_receipts
 WHERE run_id = ? AND claim_id != ''
@@ -215,14 +221,14 @@ ORDER BY command_seq DESC LIMIT 1`, runID).Scan(&claimID)
 	if err == nil && claimID != "" {
 		return claimID, true
 	}
-	err = s.readDB.QueryRowContext(ctx, `
+	err = tx.QueryRowContext(ctx, `
 SELECT claim_id
 FROM local_worktree_locks
 WHERE owner_run_id = ? AND claim_id != '' LIMIT 1`, runID).Scan(&claimID)
 	if err == nil && claimID != "" {
 		return claimID, true
 	}
-	err = s.readDB.QueryRowContext(ctx, `
+	err = tx.QueryRowContext(ctx, `
 SELECT claim_id
 FROM worktree_releases
 WHERE owner_run_id = ? AND claim_id != ''
@@ -279,7 +285,7 @@ INSERT INTO workroom_cursors (workroom_id, after_seq, redaction_version, updated
 VALUES (?, ?, ?, ?)
 ON CONFLICT (workroom_id) DO UPDATE SET
   after_seq = excluded.after_seq,
-  redaction_version = excluded.redaction_version,
+  redaction_version = MAX(excluded.redaction_version, workroom_cursors.redaction_version),
   updated_at = excluded.updated_at
 WHERE excluded.after_seq >= workroom_cursors.after_seq`,
 		workroomID, afterSeq, redactionVersion, now); err != nil {
@@ -357,12 +363,9 @@ WHERE workroom_id = ? AND redacted_event_id != ''`, workroomID)
 // switch_id are always rejected; re-entering an interrupted in-progress switch uses
 // ReclaimLocalWorktreeSwitchLock so restart recovery cannot strand its own fence.
 func (s *Store) ClaimLocalWorktreeLock(ctx context.Context, worktreeID, ownerRunID, ownerSessionID, switchID string) (bool, error) {
-	s.writeMu.Lock()
-	defer s.writeMu.Unlock()
-
 	now := formatTime(time.Now().UTC())
 	if switchID != "" {
-		result, err := s.writeDB.ExecContext(ctx, `
+		return s.claimSwitchFence(ctx, "claim local worktree switch lock", `
 INSERT INTO local_worktree_locks (worktree_id, owner_run_id, owner_session_id, state, switch_id, claimed_at, updated_at)
 VALUES (?, ?, ?, 'owned', ?, ?, ?)
 ON CONFLICT (worktree_id) DO UPDATE SET
@@ -375,17 +378,9 @@ WHERE (local_worktree_locks.switch_id = '' OR local_worktree_locks.switch_id IS 
   AND (local_worktree_locks.claim_id = '' OR local_worktree_locks.owner_run_id <> '')
   AND (local_worktree_locks.owner_run_id = '' OR local_worktree_locks.owner_run_id = excluded.owner_run_id)`,
 			worktreeID, ownerRunID, ownerSessionID, switchID, now, now)
-		if err != nil {
-			return false, fmt.Errorf("claim local worktree switch lock: %w", classify(err))
-		}
-		affected, err := result.RowsAffected()
-		if err != nil {
-			return false, err
-		}
-		return affected == 1, nil
 	}
 
-	result, err := s.writeDB.ExecContext(ctx, `
+	return s.claimSwitchFence(ctx, "claim local worktree lock", `
 INSERT INTO local_worktree_locks (worktree_id, owner_run_id, owner_session_id, state, switch_id, claimed_at, updated_at)
 VALUES (?, ?, ?, 'owned', '', ?, ?)
 ON CONFLICT (worktree_id) DO UPDATE SET
@@ -397,14 +392,6 @@ WHERE (local_worktree_locks.switch_id = '' OR local_worktree_locks.switch_id IS 
   AND (local_worktree_locks.claim_id = '' OR local_worktree_locks.owner_run_id <> '')
   AND (local_worktree_locks.owner_run_id = '' OR local_worktree_locks.owner_run_id = excluded.owner_run_id)`,
 		worktreeID, ownerRunID, ownerSessionID, now, now)
-	if err != nil {
-		return false, fmt.Errorf("claim local worktree lock: %w", classify(err))
-	}
-	inserted, err := result.RowsAffected()
-	if err != nil {
-		return false, err
-	}
-	return inserted == 1, nil
 }
 
 // ReclaimLocalWorktreeSwitchLock atomically claims a free local worktree lock OR
@@ -415,11 +402,8 @@ func (s *Store) ReclaimLocalWorktreeSwitchLock(ctx context.Context, worktreeID, 
 	if switchID == "" {
 		return s.ClaimLocalWorktreeLock(ctx, worktreeID, ownerRunID, ownerSessionID, "")
 	}
-	s.writeMu.Lock()
-	defer s.writeMu.Unlock()
-
 	now := formatTime(time.Now().UTC())
-	result, err := s.writeDB.ExecContext(ctx, `
+	return s.claimSwitchFence(ctx, "reclaim local worktree switch lock", `
 INSERT INTO local_worktree_locks (worktree_id, owner_run_id, owner_session_id, state, switch_id, claimed_at, updated_at)
 VALUES (?, ?, ?, 'owned', ?, ?, ?)
 ON CONFLICT (worktree_id) DO UPDATE SET
@@ -435,14 +419,22 @@ WHERE (
     AND (local_worktree_locks.owner_run_id = excluded.owner_run_id OR (local_worktree_locks.owner_run_id = '' AND local_worktree_locks.claim_id = ''))
   )`,
 		worktreeID, ownerRunID, ownerSessionID, switchID, now, now)
-	if err != nil {
-		return false, fmt.Errorf("reclaim local worktree switch lock: %w", classify(err))
-	}
-	affected, err := result.RowsAffected()
-	if err != nil {
-		return false, err
-	}
-	return affected == 1, nil
+}
+
+// claimSwitchFence runs one single-winner upsert of a local worktree lock under
+// the bound enrollment scope and reports whether this caller won it.
+func (s *Store) claimSwitchFence(ctx context.Context, operation, query string, args ...any) (bool, error) {
+	var won bool
+	err := s.admissionUpdate(ctx, func(tx *sql.Tx) error {
+		result, err := tx.ExecContext(ctx, query, args...)
+		if err != nil {
+			return fmt.Errorf("%s: %w", operation, classify(err))
+		}
+		affected, err := result.RowsAffected()
+		won = affected == 1
+		return err
+	})
+	return won && err == nil, err
 }
 
 // ReleaseLocalWorktreeLock drops the exact switch overlay. A writer's
@@ -477,7 +469,12 @@ func (s *Store) LocalWorktreeLock(ctx context.Context, worktreeID string) (*Loca
 	var lock LocalWorktreeLock
 	var updatedAt string
 	var ownerRunID, ownerSessionID, switchID sql.NullString
-	err := s.readDB.QueryRowContext(ctx, `
+	tx, err := s.beginScopedRead(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	err = tx.QueryRowContext(ctx, `
 SELECT worktree_id, owner_run_id, owner_session_id, state, switch_id, updated_at
 FROM local_worktree_locks WHERE worktree_id = ?`, worktreeID).Scan(
 		&lock.WorktreeID, &ownerRunID, &ownerSessionID, &lock.State, &switchID, &updatedAt,

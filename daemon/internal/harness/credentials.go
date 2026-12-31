@@ -36,10 +36,12 @@ var processControlKeys = map[string]struct{}{
 
 // TeamSecret is a decrypted Control-held provider credential. Its value is
 // reachable only through ChildEnvValue and is redacted from every formatter,
-// JSON encoder, and error path so it can never reach logs or SQLite.
+// JSON encoder, and error path so it can never reach logs or SQLite. The value
+// sits behind a pointer because fmt dumps struct fields without calling String
+// for mismatched verbs and unexported fields, and then prints only an address.
 type TeamSecret struct {
 	providerKey string
-	value       string
+	value       *string
 }
 
 // NewTeamSecret validates the provider key a team credential may target.
@@ -56,7 +58,7 @@ func NewTeamSecret(providerKey, value string) (TeamSecret, error) {
 	if strings.ContainsAny(value, "\x00\n\r") {
 		return TeamSecret{}, errors.New("harness: team credential value contains control characters")
 	}
-	return TeamSecret{providerKey: providerKey, value: value}, nil
+	return TeamSecret{providerKey: providerKey, value: &value}, nil
 }
 
 // ProviderKey names the child environment variable the secret occupies.
@@ -64,7 +66,12 @@ func (secret TeamSecret) ProviderKey() string { return secret.providerKey }
 
 // ChildEnvValue returns the raw value for building a child environment. It is
 // the only accessor; callers must never persist the result.
-func (secret TeamSecret) ChildEnvValue() string { return secret.value }
+func (secret TeamSecret) ChildEnvValue() string {
+	if secret.value == nil {
+		return ""
+	}
+	return *secret.value
+}
 
 // Redacted renders a log-safe identity.
 func (secret TeamSecret) Redacted() string {
@@ -120,7 +127,7 @@ func BuildChildEnv(source CredentialSource, secret *TeamSecret, base []string, h
 			return nil, fmt.Errorf("%w: team_credential requires a run-scoped home directory", ErrCredentialSource)
 		}
 		env := MinimalEnv(base)
-		env = append(env, secret.providerKey+"="+secret.value)
+		env = append(env, secret.providerKey+"="+secret.ChildEnvValue())
 		// normalizeEnv collapses duplicates last-wins, so the run home replaces
 		// any inherited personal home.
 		for _, variable := range teamHomeVariables {

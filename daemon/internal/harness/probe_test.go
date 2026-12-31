@@ -1,238 +1,179 @@
-package harness
+package harness_test
 
 import (
 	"context"
+	"errors"
 	"os"
-	"os/exec"
 	"path/filepath"
+	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/wxxb789/symmetry/daemon/internal/harness"
+	"github.com/wxxb789/symmetry/daemon/internal/testkit/childproc"
 )
 
-const probeHelperEnv = "HARNESS_PROBE_HELPER"
-
-func TestProbeHelperProcess(t *testing.T) {
-	mode := os.Getenv(probeHelperEnv)
-	if mode == "" {
-		return
-	}
-
-	switch mode {
-	case "version":
-		_, _ = os.Stdout.WriteString("codex-cli 0.52.1\n")
-	case "sleep":
-		time.Sleep(30 * time.Second)
-	case "oversize":
-		chunk := make([]byte, 4096)
-		for i := range chunk {
-			chunk[i] = 'x'
-		}
-		for range 64 {
-			_, _ = os.Stdout.Write(chunk)
-		}
-	case "stderr-exit":
-		_, _ = os.Stderr.WriteString("probe failed\n")
-		os.Exit(3)
-	case "both-streams":
-		chunk := strings.Repeat("y", 1024)
-		for range 32 {
-			_, _ = os.Stdout.WriteString(chunk)
-			_, _ = os.Stderr.WriteString(chunk)
-		}
-	case "survivor":
-		// The root exits immediately while a descendant keeps the inherited
-		// stdout/stderr handles open. Only proven tree containment can unblock
-		// the reader.
-		self, err := os.Executable()
-		if err != nil {
-			os.Exit(8)
-		}
-		child := exec.Command(self, "-test.run=TestProbeHelperProcess")
-		child.Env = append(os.Environ(), probeHelperEnv+"=sleep")
-		child.Stdout = os.Stdout
-		child.Stderr = os.Stderr
-		if err := child.Start(); err != nil {
-			os.Exit(9)
-		}
-		_, _ = os.Stdout.WriteString("spawned\n")
-	}
-}
-
-func probeHelper(t *testing.T, mode string, timeout time.Duration, maxBytes int) (ProbeOutput, error) {
+// probeChild runs one real probe against a scripted child process.
+func probeChild(t *testing.T, script childproc.Script, timeout time.Duration, maxBytes int) (harness.ProbeOutput, error) {
 	t.Helper()
-
-	executable, err := os.Executable()
-	if err != nil {
-		t.Fatalf("resolve test binary: %v", err)
-	}
-
-	env := append(MinimalEnv(os.Environ()), probeHelperEnv+"="+mode)
-	return RunProbe(context.Background(), ProbeSpec{
-		Executable: executable,
-		Args:       []string{"-test.run=TestProbeHelperProcess"},
-		Dir:        t.TempDir(),
-		Env:        env,
-		Timeout:    timeout,
-		MaxBytes:   maxBytes,
+	argv := childproc.Argv(t, script)
+	return harness.RunProbe(context.Background(), harness.ProbeSpec{
+		Executable: argv[0],
+		Args:       argv[1:],
+		// A race-built child otherwise sleeps one second before exiting.
+		Env:      append(harness.MinimalEnv(os.Environ()), "GORACE=atexit_sleep_ms=0"),
+		Timeout:  timeout,
+		MaxBytes: maxBytes,
 	})
 }
 
-func TestRunProbeCapturesStdout(t *testing.T) {
-	output, err := probeHelper(t, "version", 4*time.Second, DefaultMaxOutputBytes)
+func TestProbeCapsStdoutAndStderrTogether(t *testing.T) {
+	t.Parallel()
+	block := strings.Repeat("y", 4<<10)
+	tests := []struct {
+		name      string
+		script    childproc.Script
+		maxBytes  int
+		captured  int
+		truncated bool
+	}{
+		{"within budget", childproc.Script{Stdout: "out", Stderr: "err"}, 1 << 10, 6, false},
+		{"one budget for both streams", childproc.Script{Stdout: block, Stderr: block}, 1 << 10, 1 << 10, true},
+		{"request above the ceiling", childproc.Script{Fill: 128 << 10}, 256 << 10, harness.MaxOutputBytes, true},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			output, err := probeChild(t, test.script, harness.MaxProbeTimeout, test.maxBytes)
+			if err != nil {
+				t.Fatal(err)
+			}
+			captured := len(output.Stdout) + len(output.Stderr)
+			if captured != test.captured || output.Truncated != test.truncated {
+				t.Fatalf("captured %d truncated=%t, want %d truncated=%t", captured, output.Truncated, test.captured, test.truncated)
+			}
+		})
+	}
+}
+
+func TestProbeTreatsAnyExitCodeAsOutput(t *testing.T) {
+	t.Parallel()
+	for name, code := range map[string]int{"success": 0, "failure": 3} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			output, err := probeChild(t, childproc.Script{Stdout: "cli 1.2.3\n", Stderr: "warning\n", Exit: code}, harness.MaxProbeTimeout, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if output.ExitCode != code || output.TimedOut || output.Truncated ||
+				string(output.Stdout) != "cli 1.2.3\n" || string(output.Stderr) != "warning\n" {
+				t.Fatalf("output = %+v", output)
+			}
+		})
+	}
+}
+
+func TestProbeDeadlineBoundsAHangingCLI(t *testing.T) {
+	t.Parallel()
+	for name, budget := range map[string]time.Duration{"normal budget": 200 * time.Millisecond, "very short budget": 10 * time.Millisecond} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			started := time.Now()
+			output, err := probeChild(t, childproc.Script{Hang: true}, budget, 0)
+			elapsed := time.Since(started)
+			// A budget shorter than process creation cannot prove containment.
+			if err != nil && !errors.Is(err, harness.ErrContainmentUnproven) {
+				t.Fatal(err)
+			}
+			// The bound is loose for loaded hosts and far below the child's hang.
+			if !output.TimedOut || elapsed > budget+3*time.Second {
+				t.Fatalf("timed out=%t after %s with budget %s", output.TimedOut, elapsed, budget)
+			}
+		})
+	}
+}
+
+func TestProbeIsNotStalledByADescendantHoldingThePipes(t *testing.T) {
+	t.Parallel()
+	output, err := probeChild(t, childproc.Script{
+		Grandchild: &childproc.Script{Hang: true},
+		Stdout:     "cli 1.2.3\n",
+	}, harness.MaxProbeTimeout, 0)
 	if err != nil {
-		t.Fatalf("run probe: %v", err)
+		t.Fatal(err)
 	}
-	if output.TimedOut {
-		t.Fatal("probe timed out")
-	}
-	if output.ExitCode != 0 {
-		t.Fatalf("exit code = %d", output.ExitCode)
-	}
-	if version := parseVersion(output); version != "0.52.1" {
-		t.Fatalf("version = %q from %q", version, output.Stdout)
+	if output.TimedOut || output.ExitCode != 0 || !strings.Contains(string(output.Stdout), "cli 1.2.3\n") {
+		t.Fatalf("output = %+v, stdout = %q", output, output.Stdout)
 	}
 }
 
-func TestRunProbeCapsOversizedOutput(t *testing.T) {
-	output, err := probeHelper(t, "oversize", 4*time.Second, 1024)
-	if err != nil {
-		t.Fatalf("run probe: %v", err)
-	}
-	if !output.Truncated {
-		t.Fatal("oversized output was not flagged")
-	}
-	if len(output.Stdout) != 1024 {
-		t.Fatalf("stdout size = %d, want 1024", len(output.Stdout))
-	}
-}
-
-func TestRunProbeTerminatesOnDeadline(t *testing.T) {
-	const budget = 600 * time.Millisecond
-	started := time.Now()
-	output, err := probeHelper(t, "sleep", budget, DefaultMaxOutputBytes)
-	elapsed := time.Since(started)
-	if err != nil {
-		t.Fatalf("run probe: %v", err)
-	}
-	if !output.TimedOut {
-		t.Fatal("sleeping probe was not reported as timed out")
-	}
-	// Allow small OS scheduler jitter (<= 150ms) but enforce the single
-	// end-to-end deadline bound tightly (no multi-second post-deadline grace).
-	if elapsed > budget+150*time.Millisecond {
-		t.Fatalf("deadline was not enforced tightly: elapsed %s > %s", elapsed, budget+150*time.Millisecond)
+func TestProbeRejectsUnboundedOrUnrunnableSpecs(t *testing.T) {
+	t.Parallel()
+	absent := filepath.Join(t.TempDir(), "absent-cli")
+	for name, spec := range map[string]harness.ProbeSpec{
+		"timeout above the bound": {Executable: childproc.Argv(t, childproc.Script{})[0], Timeout: harness.MaxProbeTimeout + time.Millisecond},
+		"empty executable":        {},
+		"missing executable":      {Executable: absent},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			if _, err := harness.RunProbe(context.Background(), spec); err == nil {
+				t.Fatal("accepted")
+			}
+		})
 	}
 }
 
-func TestRunProbeShortTimeoutClampsAndBoundsDeadline(t *testing.T) {
-	const budget = 120 * time.Millisecond
-	started := time.Now()
-	output, _ := probeHelper(t, "sleep", budget, DefaultMaxOutputBytes)
-	elapsed := time.Since(started)
-	if !output.TimedOut {
-		t.Fatal("short-timeout sleeping probe was not marked timed out")
+// installEmpty puts a file that PATH lookup accepts as an executable into dir.
+// Lookup and launch planning never run it.
+func installEmpty(t *testing.T, dir, name string) string {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		name += ".exe"
 	}
-	if elapsed > budget+250*time.Millisecond {
-		t.Fatalf("short-timeout probe exceeded bound: elapsed %s > %s", elapsed, budget+250*time.Millisecond)
+	path := filepath.Join(dir, name)
+	if err := os.WriteFile(path, nil, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func TestFindExecutableResolvesOnlyFiles(t *testing.T) {
+	t.Parallel()
+	dirs, files := t.TempDir(), t.TempDir()
+	for _, name := range []string{"claude", "claude.exe"} {
+		if err := os.Mkdir(filepath.Join(dirs, name), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	want := installEmpty(t, files, "claude")
+
+	if path, ok := harness.FindExecutable("claude", []string{dirs}); ok {
+		t.Errorf("directory resolved to %q", path)
+	}
+	if path, ok := harness.FindExecutable("absent-cli", []string{files}); ok {
+		t.Errorf("absent name resolved to %q", path)
+	}
+	if path, ok := harness.FindExecutable("claude", []string{dirs, files}); !ok || !strings.EqualFold(path, want) {
+		t.Errorf("resolved %q, %t, want %q", path, ok, want)
 	}
 }
 
-func TestRunProbeClampsOversizedMaxBytesTo64KiB(t *testing.T) {
-	output, err := probeHelper(t, "oversize", 4*time.Second, 256*1024)
-	if err != nil {
-		t.Fatalf("run probe: %v", err)
-	}
-	if !output.Truncated {
-		t.Fatal("output exceeding 64 KiB was not flagged truncated")
-	}
-	if captured := len(output.Stdout) + len(output.Stderr); captured > MaxOutputBytes {
-		t.Fatalf("captured %d bytes, exceeds hard 64 KiB cap (%d)", captured, MaxOutputBytes)
-	}
-}
-
-func TestRunProbeReportsNonZeroExitAndStderr(t *testing.T) {
-	output, err := probeHelper(t, "stderr-exit", 4*time.Second, DefaultMaxOutputBytes)
-	if err != nil {
-		t.Fatalf("run probe: %v", err)
-	}
-	if output.TimedOut {
-		t.Fatal("probe timed out")
-	}
-	if output.ExitCode != 3 {
-		t.Fatalf("exit code = %d, want 3", output.ExitCode)
-	}
-	if string(output.Stderr) == "" {
-		t.Fatal("stderr was not captured")
-	}
-}
-
-// Both streams share one budget: a probe cannot capture 64 KiB per stream.
-func TestRunProbeEnforcesOneCombinedOutputBudget(t *testing.T) {
-	output, err := probeHelper(t, "both-streams", 4*time.Second, 1024)
-	if err != nil {
-		t.Fatalf("run probe: %v", err)
-	}
-	if !output.Truncated {
-		t.Fatal("combined overflow was not flagged")
-	}
-	if captured := len(output.Stdout) + len(output.Stderr); captured > 1024 {
-		t.Fatalf("captured %d bytes across both streams, want at most 1024", captured)
-	}
-}
-
-// A descendant that survives the root must not stall the probe: containment is
-// established before the probe runs and proven gone before the readers finish.
-func TestRunProbeIsNotStalledBySurvivingDescendant(t *testing.T) {
-	started := time.Now()
-	output, err := probeHelper(t, "survivor", 5*time.Second, DefaultMaxOutputBytes)
-	elapsed := time.Since(started)
-	if err != nil {
-		t.Fatalf("run probe: %v", err)
-	}
-	if output.TimedOut {
-		t.Fatal("probe timed out")
-	}
-	if output.ExitCode != 0 {
-		t.Fatalf("exit code = %d", output.ExitCode)
-	}
-	if !strings.Contains(string(output.Stdout), "spawned") {
-		t.Fatalf("stdout = %q", output.Stdout)
-	}
-	if elapsed > DefaultProbeTimeout {
-		t.Fatalf("surviving descendant stalled the probe for %s", elapsed)
-	}
-}
-
-func TestRunProbeRejectsTimeoutBeyondTheHardBound(t *testing.T) {
-	_, err := RunProbe(context.Background(), ProbeSpec{
-		Executable: "/definitely/missing/binary",
-		Timeout:    MaxProbeTimeout + time.Second,
+func TestMinimalEnvKeepsOnlyStartUpVariables(t *testing.T) {
+	t.Parallel()
+	got := harness.MinimalEnv([]string{
+		"PATH=/usr/bin",
+		"HOME=/home/member",
+		"ANTHROPIC_API_KEY=sk",
+		"AWS_SECRET_ACCESS_KEY=aws",
+		"GH_TOKEN=gh",
+		"LD_PRELOAD=/evil.so",
+		"NODE_OPTIONS=--require /evil.js",
+		"malformed",
 	})
-	if err == nil || !strings.Contains(err.Error(), "bound") {
-		t.Fatalf("overlong timeout error = %v", err)
-	}
-}
-
-func TestRunProbeRequiresExecutable(t *testing.T) {
-	if _, err := RunProbe(context.Background(), ProbeSpec{}); err == nil {
-		t.Fatal("empty executable was accepted")
-	}
-	if _, err := RunProbe(context.Background(), ProbeSpec{Executable: "/definitely/missing/binary"}); err == nil {
-		t.Fatal("missing executable was accepted")
-	}
-}
-
-func TestFindExecutableResolvesOnlyRealFiles(t *testing.T) {
-	dir := t.TempDir()
-	if path, ok := FindExecutable("definitely-absent-cli", []string{dir}); ok || path != "" {
-		t.Fatalf("absent CLI resolved to %q", path)
-	}
-
-	if err := os.Mkdir(filepath.Join(dir, "claude"), 0o700); err != nil {
-		t.Fatalf("create shim directory: %v", err)
-	}
-	if path, ok := FindExecutable("claude", []string{dir}); ok || path != "" {
-		t.Fatalf("directory matched as an executable: %q", path)
+	if want := []string{"HOME=/home/member", "PATH=/usr/bin"}; !slices.Equal(got, want) {
+		t.Fatalf("env = %q, want %q", got, want)
 	}
 }

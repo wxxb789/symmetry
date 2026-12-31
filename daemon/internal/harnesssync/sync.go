@@ -718,6 +718,14 @@ func writeFileAtomically(root *os.Root, relative string, content []byte, mode fs
 		_ = parentRoot.Remove(temporary)
 		return fmt.Errorf("%w: target %s is a reparse point", ErrUnsafePath, relative)
 	}
+	// Windows refuses to rename over a read-only file, which would leave a
+	// mode-only drift unrepairable.
+	if info, iErr := parentRoot.Lstat(baseName); iErr == nil && info.Mode().Perm()&0o200 == 0 {
+		if err := parentRoot.Chmod(baseName, info.Mode().Perm()|0o200); err != nil {
+			_ = parentRoot.Remove(temporary)
+			return err
+		}
+	}
 	if err := parentRoot.Rename(temporary, baseName); err != nil {
 		_ = parentRoot.Remove(temporary)
 		return err

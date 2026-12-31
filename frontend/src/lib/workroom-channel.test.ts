@@ -1,736 +1,519 @@
 import { describe, expect, it } from "vitest";
-import { WorkroomChannel, type ChannelHost } from "./workroom-channel.ts";
-import type {
-  DriverState,
-  JoinDelta,
-  JoinSnapshot,
-  LatestSwitchProjection,
-  PlanItem,
-  RoomEvent,
-  RoomProjection,
-  RoomStateUpdated,
-  SequencedFrame,
-  TokenDelta,
-  WorktreeDiffProjection,
-} from "./wire-schemas.ts";
+import type { JoinDelta, LatestSwitchProjection, RoomEvent, RoomStateUpdated, SequencedFrame, TurnStarted } from "./contract.ts";
+import { FINALIZED_TURNS_CAP, turnKey, WINDOW_MAX_BYTES, WINDOW_MAX_EVENTS, WorkroomChannel } from "./workroom-channel.ts";
+import { HIDDEN_BUFFER_CAP_BYTES } from "./hidden-buffers.ts";
+import { fixtureEventId } from "../workroom/fixture-data.ts";
+import { recordingHost } from "../test-support/room.ts";
+import {
+  delta,
+  message,
+  messages,
+  roomEvent,
+  RUN_ID,
+  snapshot,
+  stateUpdate,
+  TURN,
+  uuid,
+  type RoomOptions,
+  type SnapshotOptions,
+} from "../test-support/wire.ts";
 
-const WORKROOM = "0193ad10-0000-7000-8000-0000000000aa";
-const USER = "0193ad10-0000-7000-8000-000000000001";
-const USER2 = "0193ad10-0000-7000-8000-000000000002";
-const RUN_A = "0193ad12-0000-7000-8000-0000000000a1";
-const RUN_B = "0193ad12-0000-7000-8000-0000000000b2";
-const TURN_A = { run_id: RUN_A, turn_id: "turn-a" };
-const TURN_B = { run_id: RUN_B, turn_id: "turn-b" };
-const SWITCH = "0193ad13-0000-7000-8000-000000000001";
-const AT = "2026-12-10T10:00:00Z";
+const KEY = turnKey(TURN.run_id, TURN.turn_id);
+const OTHER = { run_id: RUN_ID, turn_id: "t2" };
 
-const eid = (seq: number): string => `0193ad11-0000-7000-8000-${String(seq).padStart(12, "0")}`;
-const planItem = (item_key: string, state: PlanItem["state"], ordinal = 0): PlanItem => ({ item_key, title: `Step ${item_key}`, state, ordinal });
-const DRIVER: DriverState = { driver_user_id: USER, driver_revision: 1, execution_mode: "interactive", mode_generation: 1 };
+/** A channel that has applied its first snapshot; by default three messages with `TURN` active. */
+function live(options: SnapshotOptions = {}) {
+  const host = recordingHost();
+  const channel = new WorkroomChannel(host);
+  channel.connect();
+  channel.applyJoinReply(snapshot({ roomSeq: 3, activeTurns: [TURN], ...options }));
+  return { host, channel };
+}
 
-function messageEvent(seq: number, opts: { body?: string; agent?: { runId?: string; turnId?: string; profile?: string }; clientMsgId?: string } = {}): RoomEvent {
-  const base = {
-    schema_version: "symmetry.v2.room_event" as const,
-    workroom_id: WORKROOM,
+const reconnect = (channel: WorkroomChannel): void => {
+  channel.connectionLost();
+  channel.connect();
+};
+const seqs = (channel: WorkroomChannel): number[] => channel.entries.map((entry) => entry.seq);
+const range = (from: number, to: number): number[] => Array.from({ length: to - from + 1 }, (_, index) => from + index);
+const chunk = (chunkSeq: number, text = `c${String(chunkSeq)}`, turn = TURN) => ({ ...turn, chunk_seq: chunkSeq, text });
+const started = (overrides: Partial<TurnStarted> = {}): TurnStarted => ({ ...OTHER, room_seq: 3, state_version: 2, redaction_version: 0, ...overrides });
+const text = (channel: WorkroomChannel): string | undefined => channel.streamingBuffers.get(KEY)?.text;
+const redaction = (seq: number, targetSeq: number, version: number) =>
+  roomEvent(seq, "redaction_applied", { target_event_id: fixtureEventId(targetSeq), target_seq: targetSeq, redaction_version: version });
+const fromTurn = (seq: number) => message(seq, "done", { author_kind: "agent", source_run_id: TURN.run_id, source_turn_id: TURN.turn_id });
+const switchReceipt = (seq: number) =>
+  roomEvent(
     seq,
-    id: eid(seq),
-    occurred_at: AT,
-    ...(opts.clientMsgId === undefined ? {} : { client_msg_id: opts.clientMsgId }),
-    kind: "message" as const,
-    payload: { body: opts.body ?? `body ${String(seq)}` },
-  };
-  if (opts.agent !== undefined) {
-    return {
-      ...base,
-      author_kind: "agent",
-      author_agent_profile: opts.agent.profile ?? "codex",
-      ...(opts.agent.runId === undefined ? {} : { source_run_id: opts.agent.runId }),
-      ...(opts.agent.turnId === undefined ? {} : { source_turn_id: opts.agent.turnId }),
-    };
-  }
-  return { ...base, author_kind: "user", author_user_id: USER };
-}
-
-function redactionEvent(seq: number, targetId: string, targetSeq: number, version: number): RoomEvent {
-  return {
-    schema_version: "symmetry.v2.room_event",
-    workroom_id: WORKROOM,
-    seq,
-    id: eid(seq),
-    kind: "redaction_applied",
-    author_kind: "system",
-    occurred_at: AT,
-    payload: { target_event_id: targetId, target_seq: targetSeq, redaction_version: version },
-  };
-}
-
-function tombstone(seq: number, redactedId: string): SequencedFrame {
-  return { seq, id: eid(seq), kind: "quarantined_tombstone", redacted_event_id: redactedId, occurred_at: AT };
-}
-
-function planEvent(seq: number, items: readonly PlanItem[]): RoomEvent {
-  const first = items[0];
-  return {
-    schema_version: "symmetry.v2.room_event",
-    workroom_id: WORKROOM,
-    seq,
-    id: eid(seq),
-    kind: "plan_updated",
-    author_kind: "agent",
-    author_agent_profile: "codex",
-    occurred_at: AT,
-    payload: { items: [...items], updated_item_key: first?.item_key ?? "k1", state: first?.state ?? "pending" },
-  };
-}
-
-function approvalEvent(seq: number, approvalId: string, status: "pending" | "approved" | "rejected" | "expired"): RoomEvent {
-  return {
-    schema_version: "symmetry.v2.room_event",
-    workroom_id: WORKROOM,
-    seq,
-    id: eid(seq),
-    kind: "approval_state",
-    author_kind: "system",
-    occurred_at: AT,
-    payload: {
-      approval_request_id: approvalId,
-      status,
-      run_id: RUN_A,
-      turn_id: TURN_A.turn_id,
-      ...(status === "pending" ? { tool_name: "bash", command: "ls" } : {}),
-    },
-  };
-}
-
-function driverEvent(seq: number, next: Partial<{ user: string; revision: number; modeGeneration: number; mode: DriverState["execution_mode"] }>): RoomEvent {
-  return {
-    schema_version: "symmetry.v2.room_event",
-    workroom_id: WORKROOM,
-    seq,
-    id: eid(seq),
-    kind: "driver_changed",
-    author_kind: "system",
-    occurred_at: AT,
-    payload: {
-      previous_driver_user_id: USER,
-      driver_user_id: next.user ?? USER2,
-      driver_revision: next.revision ?? 2,
-      mode_generation: next.modeGeneration ?? 1,
-      ...(next.mode === undefined ? {} : { execution_mode: next.mode }),
-      reason: "takeover",
-    },
-  };
-}
-
-function projection(overrides: Partial<RoomProjection> = {}): RoomProjection {
-  return {
-    state_version: 1,
-    driver: DRIVER,
-    worktree_claim: null,
-    active_runs: [],
-    gdd_stage: null,
-    plan: [],
-    diff: null,
-    pending_approvals: [],
-    latest_switch: null,
-    ...overrides,
-  };
-}
-
-function snapshot(roomSeq: number, overrides: Partial<JoinSnapshot> = {}): JoinSnapshot {
-  return {
-    mode: "snapshot",
-    room_seq: roomSeq,
-    state_version: 1,
-    redaction_version: 0,
-    active_turns: [],
-    driver: DRIVER,
-    worktree_claim: null,
-    contract_revision: null,
-    plan: [],
-    gdd_stage: null,
-    active_runs: [],
-    pending_approvals: [],
-    diff: null,
-    artifacts: [],
-    recent_events: [],
-    finalized_turns: [],
-    latest_switch: null,
-    ...overrides,
-  };
-}
-
-function delta(roomSeq: number, overrides: Partial<JoinDelta> = {}): JoinDelta {
-  const stateVersion = overrides.state_version ?? 1;
-  return {
-    mode: "delta",
-    room_seq: roomSeq,
-    state_version: stateVersion,
-    redaction_version: 0,
-    active_turns: [],
-    events: [],
-    projection: projection({ state_version: stateVersion }),
-    ...overrides,
-  };
-}
-
-function stateUpdate(overrides: Partial<RoomStateUpdated> = {}): RoomStateUpdated {
-  const stateVersion = overrides.state_version ?? 2;
-  return {
-    workroom_id: WORKROOM,
-    room_seq: 0,
-    state_version: stateVersion,
-    redaction_version: 0,
-    driver: DRIVER,
-    worktree_claim: null,
-    active_runs: [],
-    active_turns: [],
-    gdd_stage: null,
-    plan: [],
-    diff: null,
-    pending_approvals: [],
-    latest_switch: null,
-    ...overrides,
-  };
-}
-
-class FakeHost implements ChannelHost {
-  readonly joins: { afterSeq: number; redactionVersion: number }[] = [];
-  snapshots = 0;
-  join(afterSeq: number, redactionVersion: number): void {
-    this.joins.push({ afterSeq, redactionVersion });
-  }
-  pullSnapshot(): void {
-    this.snapshots += 1;
-  }
-}
-
-function open(initial: JoinSnapshot = snapshot(0), host = new FakeHost()): { ch: WorkroomChannel; host: FakeHost } {
-  const ch = new WorkroomChannel(host);
-  ch.connect();
-  ch.applyJoinReply(initial);
-  return { ch, host };
-}
-
-const token = (turn: typeof TURN_A, chunk_seq: number, text: string, extra: Partial<TokenDelta> = {}): TokenDelta => ({ ...turn, chunk_seq, text, ...extra });
-
-describe("WorkroomChannel single watermark", () => {
-  it("applies contiguous events, drops duplicates, and replaces the view once on a gap without out-of-order apply", () => {
-    const { ch, host } = open();
-    ch.receiveFrame(messageEvent(1));
-    ch.receiveFrame(messageEvent(2));
-    expect(ch.roomSeq).toBe(2);
-    expect(ch.entries.map((e) => e.seq)).toEqual([1, 2]);
-
-    ch.receiveFrame(messageEvent(2));
-    expect(ch.roomSeq).toBe(2);
-    expect(ch.entries).toHaveLength(2);
-
-    ch.receiveFrame(messageEvent(4));
-    expect(host.snapshots).toBe(1);
-    expect(ch.phase).toBe("joining");
-    expect(ch.roomSeq).toBe(2);
-    expect(ch.entries).toEqual([]);
-
-    // A burst of frames while the replacement is in flight is buffered and coalesced.
-    ch.receiveFrame(messageEvent(5));
-    ch.receiveFrame(messageEvent(6));
-    ch.receiveUndecodableFrame();
-    expect(host.snapshots).toBe(1);
-    expect(ch.roomSeq).toBe(2);
-
-    ch.applyJoinReply(
-      snapshot(4, {
-        recent_events: [messageEvent(1), messageEvent(2), messageEvent(3), messageEvent(4)],
-      }),
-    );
-    expect(ch.phase).toBe("live");
-    expect(host.snapshots).toBe(1);
-    expect(ch.roomSeq).toBe(6);
-    expect(ch.entries.map((e) => e.seq)).toEqual([1, 2, 3, 4, 5, 6]);
-  });
-
-  it("requests one replacement for an undecodable frame and coalesces concurrent requests", () => {
-    const { ch, host } = open();
-    ch.receiveUndecodableFrame();
-    expect(host.snapshots).toBe(1);
-    expect(ch.phase).toBe("joining");
-    ch.receiveUndecodableFrame();
-    ch.receiveFrame(messageEvent(1));
-    expect(host.snapshots).toBe(1);
-    expect(ch.roomSeq).toBe(0);
-    ch.applyJoinReply(snapshot(1, { recent_events: [messageEvent(1)] }));
-    expect(ch.phase).toBe("live");
-    expect(ch.roomSeq).toBe(1);
-  });
-
-  it("defers a replacement requested during join until the join reply lands", () => {
-    const host = new FakeHost();
-    const ch = new WorkroomChannel(host);
-    ch.connect();
-    ch.receiveUndecodableFrame();
-    expect(host.snapshots).toBe(0);
-    expect(host.joins).toEqual([{ afterSeq: 0, redactionVersion: 0 }]);
-    ch.applyJoinReply(snapshot(2));
-    expect(host.snapshots).toBe(1);
-    expect(ch.phase).toBe("joining");
-    ch.applyJoinReply(snapshot(3));
-    expect(ch.phase).toBe("live");
-    expect(ch.roomSeq).toBe(3);
-  });
-
-  it("requests after_seq 0 on reconnect after a failed snapshot pull and recovers the full timeline", () => {
-    const { ch, host } = open(snapshot(3, { recent_events: [messageEvent(1), messageEvent(2), messageEvent(3)] }));
-    ch.receiveFrame(messageEvent(5));
-    expect(host.snapshots).toBe(1);
-    expect(ch.phase).toBe("joining");
-    expect(ch.needsSnapshot).toBe(true);
-    expect(ch.entries).toEqual([]);
-
-    // The pull never replies and the transport drops; reconnect must force a full snapshot.
-    ch.connectionLost();
-    expect(ch.phase).toBe("idle");
-    ch.connect();
-    expect(host.joins.at(-1)).toEqual({ afterSeq: 0, redactionVersion: 0 });
-
-    ch.applyJoinReply(
-      snapshot(5, { recent_events: [messageEvent(1), messageEvent(2), messageEvent(3), messageEvent(4), messageEvent(5)] }),
-    );
-    expect(ch.phase).toBe("live");
-    expect(ch.needsSnapshot).toBe(false);
-    expect(ch.roomSeq).toBe(5);
-    expect(ch.entries.map((entry) => entry.seq)).toEqual([1, 2, 3, 4, 5]);
-  });
-});
-
-describe("WorkroomChannel redaction and snapshot safety", () => {
-  it("evicts a live redacted payload into a tombstone and advances the redaction watermark", () => {
-    const target = messageEvent(2, { body: "SECRET-BODY" });
-    const { ch, host } = open(snapshot(3, { recent_events: [messageEvent(1), target, messageEvent(3)] }));
-    expect(JSON.stringify(ch.entries)).toContain("SECRET-BODY");
-
-    ch.receiveFrame(redactionEvent(4, target.id, 2, 1));
-    expect(host.snapshots).toBe(0);
-    expect(ch.roomSeq).toBe(4);
-    expect(ch.redactionVersion).toBe(1);
-    expect(JSON.stringify(ch.entries)).not.toContain("SECRET-BODY");
-    expect(ch.entries.find((e) => e.seq === 2)?.type).toBe("tombstone");
-    expect(ch.entries.map((e) => e.seq)).toEqual([1, 2, 3, 4]);
-  });
-
-  it("replaces from one snapshot when a redaction_version jump arrives, clearing timeline and previews immediately", () => {
-    const target = messageEvent(1, { body: "SECRET-ONE" });
-    const { ch, host } = open(
-      snapshot(2, {
-        recent_events: [target, messageEvent(2)],
-        active_turns: [TURN_A],
-      }),
-    );
-    expect(ch.receiveTokenDelta(token(TURN_A, 1, "SECRET-PREVIEW"))).toBe("applied");
-    ch.receiveFrame(redactionEvent(3, target.id, 1, 2));
-    expect(host.snapshots).toBe(1);
-    expect(ch.phase).toBe("joining");
-    expect(ch.entries).toEqual([]);
-    expect(ch.streamingBuffers.size).toBe(0);
-    expect(ch.roomSeq).toBe(2);
-    expect(ch.redactionVersion).toBe(0);
-
-    ch.applyJoinReply(
-      snapshot(3, {
-        redaction_version: 2,
-        recent_events: [tombstone(1, target.id), messageEvent(2), redactionEvent(3, target.id, 1, 2)],
-      }),
-    );
-    expect(ch.redactionVersion).toBe(2);
-    expect(JSON.stringify(ch.entries)).not.toContain("SECRET");
-    expect(ch.entries[0]?.type).toBe("tombstone");
-  });
-
-  it("clears rendered state when an HTTP receipt reports a newer redaction_version, even while joining", () => {
-    const { ch, host } = open(snapshot(2, { recent_events: [messageEvent(1, { body: "SECRET-X" }), messageEvent(2)] }));
-    ch.noteRedactionVersion(3);
-    expect(host.snapshots).toBe(1);
-    expect(ch.entries).toEqual([]);
-    expect(ch.phase).toBe("joining");
-    ch.noteRedactionVersion(3);
-    expect(host.snapshots).toBe(1);
-    ch.applyJoinReply(snapshot(4, { redaction_version: 3 }));
-    expect(ch.redactionVersion).toBe(3);
-    expect(ch.roomSeq).toBe(4);
-  });
-
-  it("treats a newer redaction_version on room:state_updated as a replacement, and ignores older state", () => {
-    const { ch, host } = open(snapshot(3, { state_version: 4, redaction_version: 1 }));
-    ch.receiveRoomStateUpdated(stateUpdate({ state_version: 3, redaction_version: 0, plan: [planItem("stale", "done")] }));
-    expect(ch.stateVersion).toBe(4);
-    expect(ch.plan).toEqual([]);
-    ch.receiveRoomStateUpdated(stateUpdate({ state_version: 5, redaction_version: 2, plan: [planItem("fresh", "done")] }));
-    expect(host.snapshots).toBe(1);
-    expect(ch.phase).toBe("joining");
-    expect(ch.entries).toEqual([]);
-    expect(ch.stateVersion).toBe(4);
-    expect(ch.plan).toEqual([]);
-    ch.applyJoinReply(snapshot(6, { state_version: 6, redaction_version: 2, plan: [planItem("snapshot", "pending")] }));
-    expect(ch.stateVersion).toBe(6);
-    expect(ch.plan).toEqual([planItem("snapshot", "pending")]);
-  });
-});
-
-describe("WorkroomChannel projection authority", () => {
-  it("applies only newer state_version updates and reconciles projection, switch progress, and active turns", () => {
-    const diff: WorktreeDiffProjection = { branch: "main", head: "a".repeat(40), dirty: true, changed_paths: 2, patch_preview: "+x" };
-    const latest: LatestSwitchProjection = {
-      switch_id: SWITCH,
-      from_run_id: RUN_A,
+    "switch_receipt",
+    {
+      switch_id: uuid(900),
+      worktree_id: uuid(901),
+      from_run_id: RUN_ID,
       to_agent_profile: "omp",
-      state: "completed",
+      stop_proof: { run_id: RUN_ID, claim_id: uuid(902), wait_stopped: true, os_mechanism: "linux_process_group" },
       fidelity: {
         converted: true,
         installed: true,
         loaded: true,
         resumed: true,
-        seeded_target_session_id: "seed-1",
-        observed_native_session_id: "native-1",
+        seeded_target_session_id: null,
         losses: { encrypted_thinking_stripped: 0, role_flattened: 0, aborted_partial_tool: 0, truncated_tool_output: 0, fallback_constructed_context: 0 },
       },
-    };
-    const { ch, host } = open(snapshot(3, { state_version: 4, plan: [planItem("old", "pending")] }));
-    ch.receiveRoomStateUpdated(stateUpdate({ state_version: 4, plan: [planItem("same", "done")] }));
-    expect(ch.stateVersion).toBe(4);
-    expect(ch.plan).toEqual([planItem("old", "pending")]);
+    },
+    { source_run_id: TURN.run_id, source_turn_id: TURN.turn_id },
+  );
 
-    ch.receiveRoomStateUpdated(
-      stateUpdate({
-        state_version: 6,
-        room_seq: 3,
-        driver: { ...DRIVER, driver_revision: 2 },
-        plan: [planItem("new", "in_progress")],
-        diff,
-        active_runs: [{ run_id: RUN_A, access_mode: "writer", agent_profile: "codex", active_turn_id: "turn-a", state: "running" }],
-        active_turns: [TURN_A],
-        latest_switch: latest,
-      }),
-    );
-    expect(host.snapshots).toBe(0);
-    expect(ch.stateVersion).toBe(6);
-    expect(ch.driver?.driver_revision).toBe(2);
-    expect(ch.plan).toEqual([planItem("new", "in_progress")]);
-    expect(ch.diff).toEqual(diff);
-    expect(ch.activeRuns).toHaveLength(1);
-    expect(ch.activeTurns.has(`${RUN_A}:turn-a`)).toBe(true);
-    expect(ch.latestSwitch).toEqual(latest);
-    expect(ch.switchProgress.get(SWITCH)?.status).toBe("resumed");
-    expect(ch.latestSwitchReceipt?.observedNativeSessionId).toBe("native-1");
-
-    ch.receiveRoomStateUpdated(stateUpdate({ state_version: 5, plan: [planItem("older", "done")] }));
-    expect(ch.stateVersion).toBe(6);
-    expect(ch.plan).toEqual([planItem("new", "in_progress")]);
+describe("sequencing", () => {
+  it("applies only the next seq and drops duplicates", () => {
+    const { host, channel } = live();
+    channel.receiveFrame(message(4));
+    channel.receiveFrame(message(4));
+    channel.receiveFrame(message(2));
+    expect(channel.roomSeq).toBe(4);
+    expect(seqs(channel)).toEqual([1, 2, 3, 4]);
+    expect(host.snapshotPulls).toBe(0);
   });
 
-  it("projects plan, approvals, and driver only from state_version-stamped payloads, never events", () => {
-    const { ch } = open();
-    const cmdId = "cmd-1";
-    ch.beginCommand("post_message", cmdId, { body: "hello" });
-    ch.receiveFrame(messageEvent(1, { clientMsgId: cmdId, body: "hello" }));
-    expect(ch.commands.get(cmdId)?.status).toBe("synced");
-    expect(ch.commands.get(cmdId)?.seq).toBe(1);
+  it("answers a gap by clearing the view and pulling exactly one snapshot", () => {
+    const { host, channel } = live();
+    channel.receiveTokenDelta(chunk(1));
+    channel.receiveFrame(message(6));
+    channel.receiveFrame(message(7));
+    channel.receiveFrame(message(4));
+    channel.receiveUndecodableFrame();
+    expect(host.snapshotPulls).toBe(1);
+    expect(channel.entries).toEqual([]);
+    expect(channel.streamingBuffers.size).toBe(0);
+    expect(channel.roomSeq).toBe(3);
 
-    ch.receiveFrame(planEvent(2, [planItem("k1", "in_progress")]));
-    expect(ch.plan).toEqual([]);
-
-    const approvalId = "0193ad14-0000-7000-8000-000000000001";
-    ch.receiveFrame(approvalEvent(3, approvalId, "pending"));
-    expect(ch.pendingApprovals).toEqual([]);
-    ch.receiveFrame(approvalEvent(4, approvalId, "approved"));
-    expect(ch.pendingApprovals).toEqual([]);
-
-    ch.receiveFrame(driverEvent(5, { user: USER2, revision: 3, modeGeneration: 2, mode: "gdd" }));
-    expect(ch.driver).toEqual(DRIVER);
-    ch.receiveFrame(driverEvent(6, { user: USER, revision: 2, modeGeneration: 9 }));
-    expect(ch.driver).toEqual(DRIVER);
-    ch.receiveFrame(driverEvent(7, { user: USER, revision: 3, modeGeneration: 3 }));
-    expect(ch.driver).toEqual(DRIVER);
-
-    ch.receiveFrame(tombstone(8, eid(99)));
-    expect(ch.roomSeq).toBe(8);
-    expect(ch.entries.at(-1)?.type).toBe("tombstone");
-
-    ch.receiveRoomStateUpdated(
-      stateUpdate({
-        state_version: 2,
-        plan: [planItem("k1", "done")],
-        pending_approvals: [
-          {
-            approval_id: approvalId,
-            run_id: RUN_A,
-            turn_id: TURN_A.turn_id,
-            status: "pending",
-            payload: { tool_name: "bash", command: "ls" },
-          },
-        ],
-        driver: { driver_user_id: USER2, driver_revision: 3, execution_mode: "gdd", mode_generation: 2 },
-      }),
-    );
-    expect(ch.plan).toEqual([planItem("k1", "done")]);
-    expect(ch.pendingApprovals).toHaveLength(1);
-    expect(ch.driver).toMatchObject({ driver_user_id: USER2, driver_revision: 3, execution_mode: "gdd", mode_generation: 2 });
+    channel.applyJoinReply(snapshot({ roomSeq: 7 }));
+    expect(channel.phase).toBe("live");
+    expect(seqs(channel)).toEqual(range(1, 7));
   });
 
-  it("applies snapshot latest_switch strictly from projection state", () => {
-    const latest: LatestSwitchProjection = {
-      switch_id: SWITCH,
-      from_run_id: RUN_A,
-      to_agent_profile: "claude_code",
-      state: "completed",
-      fidelity: {
-        converted: true,
-        installed: true,
-        loaded: true,
-        resumed: null,
-        seeded_target_session_id: "seed",
-        losses: { encrypted_thinking_stripped: 0, role_flattened: 0, aborted_partial_tool: 0, truncated_tool_output: 0, fallback_constructed_context: 0 },
-      },
-    };
-    const { ch } = open(snapshot(5, { state_version: 2, latest_switch: latest }));
-    expect(ch.latestSwitch).toEqual(latest);
-    expect(ch.switchProgress.get(SWITCH)?.status).toBe("completed");
-    expect(ch.latestSwitchReceipt?.resumed).toBe("pending");
-    expect(ch.switchProgress.size).toBe(1);
+  it("pulls one snapshot for an undecodable frame", () => {
+    const { host, channel } = live();
+    channel.receiveUndecodableFrame();
+    expect(host.snapshotPulls).toBe(1);
+    expect(channel.entries).toEqual([]);
   });
 });
 
-describe("WorkroomChannel previews and active turns", () => {
-  it("admits only contiguous chunks for active turns, drops duplicates, and ends previews on finalization", () => {
-    const { ch } = open(snapshot(1, { active_turns: [TURN_A] }));
-    expect(ch.receiveTokenDelta(token(TURN_A, 1, "Hel"))).toBe("applied");
-    expect(ch.receiveTokenDelta(token(TURN_A, 2, "lo"))).toBe("applied");
-    expect(ch.receiveTokenDelta(token(TURN_A, 2, "dup"))).toBe("duplicate");
-    expect(ch.receiveTokenDelta(token(TURN_A, 4, "gap"))).toBe("gap");
-    expect(ch.streamingBuffers.get(`${RUN_A}:${TURN_A.turn_id}`)).toMatchObject({ text: "Hello", incomplete: true });
-    expect(ch.receiveTokenDelta(token(TURN_A, 3, "late"))).toBe("gap");
-    expect(ch.streamingBuffers.get(`${RUN_A}:${TURN_A.turn_id}`)?.text).toBe("Hello");
+describe("joining", () => {
+  it("replays everything that arrived during the join after the reply", () => {
+    const { channel } = live();
+    reconnect(channel);
+    channel.receiveFrame(message(4));
+    channel.receiveTurnStarted(started({ room_seq: 4, state_version: 3 }));
+    expect(channel.receiveTokenDelta(chunk(1))).toBe("buffered");
+    channel.receiveTurnEnded(TURN);
+    channel.receiveRoomStateUpdated(stateUpdate({ roomSeq: 4, stateVersion: 2, activeTurns: [TURN, OTHER] }));
+    expect(channel.roomSeq).toBe(3);
 
-    const before = ch.revision;
-    ch.receiveTurnEnded(TURN_A);
-    expect(ch.revision).toBeGreaterThan(before);
-    expect(ch.streamingBuffers.size).toBe(0);
-    expect(ch.receiveTokenDelta(token(TURN_A, 5, "after"))).toBe("finalized");
+    channel.applyJoinReply(delta({ roomSeq: 3, stateVersion: 1, activeTurns: [TURN] }));
+    expect(channel.roomSeq).toBe(4);
+    expect(channel.stateVersion).toBe(2);
+    expect([...channel.activeTurns]).toEqual([turnKey(OTHER.run_id, OTHER.turn_id)]);
+    expect(channel.finalizedTurns.has(KEY)).toBe(true);
   });
 
-  it("finalizes on a finalizing room:event and rejects chunks for non-active turns", () => {
-    const { ch } = open(snapshot(1, { active_turns: [TURN_A] }));
-    expect(ch.receiveTokenDelta(token(TURN_B, 1, "inactive"))).toBe("inactive");
-    expect(ch.receiveTokenDelta(token(TURN_A, 1, "draft"))).toBe("applied");
-    ch.receiveFrame(
-      messageEvent(2, {
-        body: "Final answer",
-        agent: { runId: RUN_A, turnId: TURN_A.turn_id, profile: "codex" },
-      }),
-    );
-    expect(ch.streamingBuffers.size).toBe(0);
-    expect(ch.finalizedTurns.has(`${RUN_A}:${TURN_A.turn_id}`)).toBe(true);
-    expect(ch.receiveTokenDelta(token(TURN_A, 2, "late"))).toBe("finalized");
+  it.each([
+    [
+      "a replayed frame has a gap",
+      (channel: WorkroomChannel) => {
+        channel.receiveFrame(message(5));
+        channel.receiveFrame(message(6));
+      },
+    ],
+    [
+      "a frame could not be decoded",
+      (channel: WorkroomChannel) => {
+        channel.receiveUndecodableFrame();
+        channel.receiveUndecodableFrame();
+      },
+    ],
+    [
+      "the join buffer overflowed",
+      (channel: WorkroomChannel) => {
+        for (let i = 0; i <= 1024; i += 1) channel.receiveTurnEnded(OTHER);
+      },
+    ],
+  ])("requests one replacement, only after the reply, when %s", (_name, arrive) => {
+    const { host, channel } = live();
+    reconnect(channel);
+    arrive(channel);
+    expect(host.snapshotPulls).toBe(0);
+    channel.applyJoinReply(delta({ roomSeq: 3, activeTurns: [TURN] }));
+    expect(host.snapshotPulls).toBe(1);
+    expect(channel.entries).toEqual([]);
   });
 
-  it("reconciles previews to authoritative active_turns on delta/snapshot and drops stale turns", () => {
-    const host = new FakeHost();
-    const ch = new WorkroomChannel(host);
-    ch.connect();
-    ch.applyJoinReply(delta(2, { active_turns: [TURN_A], events: [messageEvent(1), messageEvent(2)] }));
-    expect(ch.receiveTokenDelta(token(TURN_A, 1, "live"))).toBe("applied");
-    expect(ch.streamingBuffers.size).toBe(1);
+  it("rejoins from zero when the transport drops with a replacement outstanding", () => {
+    const { host, channel } = live();
+    channel.receiveFrame(message(9));
+    channel.connectionLost();
+    channel.receiveFrame(message(4));
+    expect(channel.phase).toBe("idle");
+    expect(channel.roomSeq).toBe(3);
 
-    ch.connectionLost();
-    ch.connect();
-    expect(host.joins.at(-1)).toEqual({ afterSeq: 2, redactionVersion: 0 });
-    ch.applyJoinReply(delta(2, { active_turns: [] }));
-    expect(ch.streamingBuffers.size).toBe(0);
-    expect(ch.receiveTokenDelta(token(TURN_A, 2, "more"))).toBe("inactive");
-
-    ch.connectionLost();
-    ch.connect();
-    ch.applyJoinReply(snapshot(3, { active_turns: [TURN_A] }));
-    expect(ch.receiveTokenDelta(token(TURN_A, 1, "again"))).toBe("applied");
-    ch.receiveFrame(messageEvent(4));
-    expect(ch.roomSeq).toBe(4);
-    ch.receiveFrame(redactionEvent(5, eid(1), 1, 2)); // triggers jump replacement
-    expect(host.snapshots).toBe(1);
-    expect(ch.streamingBuffers.size).toBe(0);
-  });
-
-  it("admits a live run:turn_started announcement unless stale or finalized, and honors listed turn once", () => {
-    const { ch, host } = open(snapshot(3, { state_version: 4 }));
-    expect(ch.receiveTokenDelta(token(TURN_B, 1, "nope"))).toBe("inactive");
-    ch.receiveTurnStarted({ ...TURN_B, room_seq: 3, state_version: 4, redaction_version: 0 });
-    expect(ch.receiveTokenDelta(token(TURN_B, 1, "already projected"))).toBe("inactive");
-    ch.receiveTurnStarted({ ...TURN_B, room_seq: 3, state_version: 5, redaction_version: 0 });
-    expect(ch.activeTurns.has(`${RUN_B}:turn-b`)).toBe(true);
-    expect(ch.receiveTokenDelta(token(TURN_B, 1, "ok"))).toBe("applied");
-    ch.receiveFrame(
-      messageEvent(4, { agent: { runId: RUN_B, turnId: TURN_B.turn_id } }),
-    );
-    expect(ch.streamingBuffers.size).toBe(0);
-    ch.receiveTurnStarted({ ...TURN_B, room_seq: 4, state_version: 5, redaction_version: 0 });
-    expect(ch.activeTurns.has(`${RUN_B}:turn-b`)).toBe(false);
-    ch.receiveTurnStarted({ ...TURN_B, room_seq: 2, state_version: 3, redaction_version: 0 });
-    expect(ch.activeTurns.has(`${RUN_B}:turn-b`)).toBe(false);
-    ch.receiveTurnStarted({ ...TURN_A, room_seq: 4, state_version: 99, redaction_version: 1 });
-    expect(host.snapshots).toBe(1);
+    channel.connect();
+    expect(host.joins.at(-1)).toEqual({ afterSeq: 0, redactionVersion: 0 });
+    channel.applyJoinReply(snapshot({ roomSeq: 9 }));
+    expect(seqs(channel)).toEqual(range(1, 9));
+    expect(host.snapshotPulls).toBe(1);
   });
 });
 
-describe("WorkroomChannel warm replay, history, hidden tab, commands", () => {
-  it("replays a contiguous warm delta with its projection and resnapshots on mismatch", () => {
-    const host = new FakeHost();
-    const { ch } = open(snapshot(2, { state_version: 3, redaction_version: 1 }), host);
-    ch.connectionLost();
-    expect(ch.phase).toBe("idle");
-    ch.receiveFrame(messageEvent(3));
-    expect(ch.roomSeq).toBe(2);
-    ch.connect();
-    expect(host.joins.at(-1)).toEqual({ afterSeq: 2, redactionVersion: 1 });
+const contiguousDelta = () => delta({ roomSeq: 5, stateVersion: 6, events: messages(4, 5) });
 
-    ch.applyJoinReply(
-      delta(4, {
-        state_version: 5,
-        redaction_version: 1,
-        events: [messageEvent(3), messageEvent(4)],
-        projection: projection({ state_version: 5, plan: [planItem("replayed", "done")] }),
-      }),
-    );
-    expect(ch.roomSeq).toBe(4);
-    expect(ch.stateVersion).toBe(5);
-    expect(ch.plan).toEqual([planItem("replayed", "done")]);
-    expect(ch.entries.map((e) => e.seq)).toEqual([3, 4]);
-
-    for (const bad of [
-      delta(4, { redaction_version: 1 }),
-      delta(1, { state_version: 5, projection: projection({ state_version: 5 }) }),
-      delta(6, { state_version: 5, events: [messageEvent(5), messageEvent(7)], projection: projection({ state_version: 5 }) }),
-      delta(4, { state_version: 6, projection: projection({ state_version: 5 }) }),
-      delta(4, { state_version: 4, projection: projection({ state_version: 4 }) }),
-    ]) {
-      const { ch: fresh, host: h } = open(snapshot(4, { state_version: 5 }));
-      fresh.connectionLost();
-      fresh.connect();
-      fresh.applyJoinReply(bad);
-      expect(h.snapshots).toBe(1);
-      expect(fresh.phase).toBe("joining");
-      expect(fresh.entries).toEqual([]);
-    }
+describe("warm reconnect", () => {
+  it("joins from the watermarks and applies a contiguous delta with its projection", () => {
+    const { host, channel } = live();
+    reconnect(channel);
+    expect(host.joins.at(-1)).toEqual({ afterSeq: 3, redactionVersion: 0 });
+    const plan = [{ item_key: "a", title: "A", state: "done" as const, ordinal: 0 }];
+    channel.applyJoinReply(delta({ roomSeq: 5, stateVersion: 4, plan, events: [message(5), message(3), message(4)] }));
+    expect(seqs(channel)).toEqual(range(1, 5));
+    expect(channel.plan).toEqual(plan);
+    expect(channel.stateVersion).toBe(4);
+    expect(host.snapshotPulls).toBe(0);
   });
 
-  it("pages history only as contiguous slices at the current redaction_version", () => {
-    const events = Array.from({ length: 200 }, (_, i) => messageEvent(i + 1));
-    const { ch } = open(snapshot(200, { recent_events: events.slice(100) }));
-    expect(ch.entries.map((e) => e.seq)).toEqual(Array.from({ length: 100 }, (_, i) => i + 101));
-    expect(ch.prependHistory({ events: events.slice(0, 100), redaction_version: 0 })).toBe(true);
-    expect(ch.entries[0]?.seq).toBe(1);
-    expect(ch.entries).toHaveLength(200);
-    expect(ch.prependHistory({ events: events.slice(0, 5), redaction_version: 0 })).toBe(false);
-    expect(ch.replaceWindow({ events: events.slice(49, 150), redaction_version: 0 })).toBe(true);
-    expect(ch.entries[0]?.seq).toBe(50);
-    expect(ch.hasNewer).toBe(true);
-    expect(ch.appendHistory({ events: events.slice(150, 200), redaction_version: 0 })).toBe(true);
-    expect(ch.entries.at(-1)?.seq).toBe(200);
-    expect(ch.hasNewer).toBe(false);
-    expect(ch.prependHistory({ events: events.slice(0, 38), redaction_version: 0 })).toBe(false);
-    expect(ch.replaceWindow({ events: events.slice(0, 10), redaction_version: 1 })).toBe(false);
+  it.each<[string, () => JoinDelta]>([
+    ["is behind the room watermark", () => delta({ roomSeq: 2, stateVersion: 6 })],
+    ["carries an older state version", () => delta({ roomSeq: 3, stateVersion: 4 })],
+    ["was read at another redaction version", () => ({ ...contiguousDelta(), redaction_version: 1 })],
+    ["misses an event", () => delta({ roomSeq: 5, stateVersion: 6, events: [message(5)] })],
+    ["disagrees with its own projection", () => ({ ...contiguousDelta(), state_version: 7 })],
+  ])("replaces from a snapshot when the delta %s", (_name, bad) => {
+    const { host, channel } = live({ stateVersion: 5 });
+    reconnect(channel);
+    channel.applyJoinReply(bad());
+    expect(host.snapshotPulls).toBe(1);
+    expect(channel.entries).toEqual([]);
+  });
+});
+
+describe("redaction", () => {
+  it("tombstones the target of the next redaction version in place", () => {
+    const { host, channel } = live({ events: [message(1), message(2, "leaked secret"), message(3)] });
+    channel.receiveFrame(redaction(4, 2, 1));
+    expect(channel.redactionVersion).toBe(1);
+    expect(channel.entries.map((entry) => entry.type)).toEqual(["event", "tombstone", "event", "event"]);
+    expect(JSON.stringify(channel.entries)).not.toContain("leaked secret");
+    expect(host.snapshotPulls).toBe(0);
   });
 
-  it.each(["prependHistory", "appendHistory", "replaceWindow"] as const)("%s replaces stale rendering on a newer redaction version", (apply) => {
-    const unredacted = messageEvent(2, { body: "quarantined text" });
-    const { ch, host } = open(snapshot(3, { recent_events: [unredacted, messageEvent(3)] }));
-    expect(ch.replaceWindow({ events: [unredacted], redaction_version: 0 })).toBe(true);
-
-    const events = apply === "prependHistory" ? [messageEvent(1)] : apply === "appendHistory" ? [messageEvent(3)] : [tombstone(2, eid(2))];
-    expect(ch[apply]({ events, redaction_version: 1 })).toBe(false);
-    expect(host.snapshots).toBe(1);
-    expect(ch.entries).toEqual([]);
-
-    ch.applyJoinReply(snapshot(3, { redaction_version: 1, recent_events: [tombstone(2, eid(2)), messageEvent(3)] }));
-    expect(ch.entries.map(({ seq, type }) => [seq, type])).toEqual([[2, "tombstone"], [3, "event"]]);
-    expect(ch.replaceWindow({ events: [unredacted], redaction_version: 0 })).toBe(false);
-    expect(ch.entries[0]?.type).toBe("tombstone");
-    expect(host.snapshots).toBe(1);
+  it.each<[string, (channel: WorkroomChannel) => void]>([
+    ["a redaction frame that skips a version", (channel) => channel.receiveFrame(redaction(4, 2, 2))],
+    ["a state update", (channel) => channel.receiveRoomStateUpdated(stateUpdate({ roomSeq: 3, stateVersion: 2, redactionVersion: 1 }))],
+    ["a turn_started announcement", (channel) => channel.receiveTurnStarted(started({ redaction_version: 1 }))],
+    ["an HTTP receipt", (channel) => channel.noteRedactionVersion(1)],
+  ])("clears the room and pulls one snapshot on a newer version from %s", (_carrier, deliver) => {
+    const { host, channel } = live();
+    channel.receiveTokenDelta(chunk(1));
+    deliver(channel);
+    deliver(channel);
+    expect(channel.entries).toEqual([]);
+    expect(channel.streamingBuffers.size).toBe(0);
+    expect(host.snapshotPulls).toBe(1);
   });
 
-  it("coalesces hidden preview chunks, flushes once, and replaces from snapshot on overflow", () => {
-    const { ch, host } = open(snapshot(1, { active_turns: [TURN_A] }));
-    ch.setHidden(true);
-    expect(ch.receiveTokenDelta(token(TURN_A, 1, "a"))).toBe("coalesced");
-    expect(ch.receiveTokenDelta(token(TURN_A, 2, "b"))).toBe("coalesced");
-    expect(ch.receiveTokenDelta(token(TURN_A, 2, "dup"))).toBe("duplicate");
-    expect(ch.hiddenBufferedBytes()).toBe(2);
-    expect(ch.hiddenBufferedChunks()).toBe(2);
-    ch.setHidden(false);
-    expect(ch.streamingBuffers.get(`${RUN_A}:${TURN_A.turn_id}`)?.text).toBe("ab");
-    expect(ch.takeDirtyStreams()).toEqual([`${RUN_A}:${TURN_A.turn_id}`]);
-
-    ch.setHidden(true);
-    expect(ch.receiveTokenDelta(token(TURN_A, 3, "x".repeat(300_000)))).toBe("overflow");
-    expect(ch.needsSnapshotOnVisible).toBe(true);
-    expect(ch.receiveTokenDelta(token(TURN_A, 4, "never"))).toBe("overflow");
-    ch.setHidden(false);
-    expect(host.snapshots).toBe(1);
-    expect(ch.phase).toBe("joining");
-    expect(ch.streamingBuffers.size).toBe(0);
-    expect(ch.entries).toEqual([]);
+  it("clears at once for an HTTP receipt during a join and replaces after the reply", () => {
+    const { host, channel } = live();
+    reconnect(channel);
+    channel.noteRedactionVersion(1);
+    expect(channel.entries).toEqual([]);
+    expect(host.snapshotPulls).toBe(0);
+    channel.applyJoinReply(snapshot({ roomSeq: 3 }));
+    expect(channel.entries).toEqual([]);
+    expect(host.snapshotPulls).toBe(1);
   });
 
-  it("tracks command lifecycle idempotently without granting authority from pending commands", () => {
-    const { ch } = open();
-    const id = "cmd-life";
-    ch.beginCommand("take_driver", id, { expected_driver_revision: 2 });
-    expect(ch.beginCommand("take_driver", id, { expected_driver_revision: 99 })).toEqual(ch.commands.get(id));
-    expect(ch.commands.get(id)?.payload).toEqual({ expected_driver_revision: 2 });
-    expect(ch.driver?.driver_user_id).toBe(USER);
+  it("ignores state and announcements from an older redaction version", () => {
+    const { host, channel } = live({ redactionVersion: 2 });
+    channel.receiveRoomStateUpdated(stateUpdate({ roomSeq: 3, stateVersion: 9, redactionVersion: 1 }));
+    channel.receiveTurnStarted(started({ state_version: 9, redaction_version: 1 }));
+    channel.noteRedactionVersion(1);
+    expect(channel.stateVersion).toBe(1);
+    expect(channel.activeTurns.size).toBe(1);
+    expect(host.snapshotPulls).toBe(0);
+  });
+});
 
-    ch.commandTimedOut(id);
-    expect(ch.commands.get(id)?.status).toBe("unknown");
-    const retried = ch.beginCommand("take_driver", id, { expected_driver_revision: 9 });
-    expect(retried.status).toBe("pending");
-    expect(retried.payload).toEqual({ expected_driver_revision: 2 });
+const latestSwitch = (n: number, state: LatestSwitchProjection["state"]): LatestSwitchProjection => ({
+  switch_id: uuid(n),
+  state,
+  fidelity: null,
+});
+const projectionOf = (marker: number): RoomOptions => ({
+  driver: { user_id: uuid(marker), revision: marker, execution_mode: "interactive", mode_generation: marker },
+  plan: [{ item_key: "a", title: `plan ${String(marker)}`, state: "pending", ordinal: 0 }],
+  diff: { head: "a".repeat(40), dirty: true, changed_paths: marker },
+  worktree_claim: {
+    instance_id: uuid(1),
+    worktree_id: uuid(2),
+    owner_run_id: RUN_ID,
+    active_switch_id: null,
+    fenced_until_stop_of_run_id: null,
+    lock_version: marker,
+  },
+  active_runs: [{ run_id: RUN_ID, access_mode: "writer", state: `state ${String(marker)}` }],
+  pending_approvals: [{ approval_id: uuid(marker), run_id: RUN_ID, turn_id: "t1", status: "pending", payload: {} }],
+  latest_switch: latestSwitch(marker, "pending"),
+});
+const projected = (channel: WorkroomChannel) => ({
+  driver: channel.driver,
+  plan: channel.plan,
+  diff: channel.diff,
+  claim: channel.worktreeClaim,
+  runs: channel.activeRuns,
+  approvals: channel.pendingApprovals,
+  latestSwitch: channel.latestSwitch,
+  active: [...channel.activeTurns],
+});
 
-    ch.commandRejected({ client_msg_id: id, error: "driver_revision_mismatch" });
-    expect(ch.commands.get(id)?.status).toBe("rejected");
-    ch.commandAccepted({ client_msg_id: id, status: "accepted", seq: 3 });
-    expect(ch.commands.get(id)?.status).toBe("rejected");
-    expect(ch.driver?.driver_revision).toBe(1);
+describe("projection", () => {
+  it("applies the projection only from a strictly newer state_version", () => {
+    const { channel } = live({ stateVersion: 5, ...projectionOf(5) });
+    const before = projected(channel);
+    const update = (stateVersion: number): RoomStateUpdated => stateUpdate({ roomSeq: 3, stateVersion, activeTurns: [OTHER], ...projectionOf(6) });
+    channel.receiveRoomStateUpdated(update(5));
+    channel.receiveRoomStateUpdated(update(4));
+    expect(projected(channel)).toEqual(before);
 
-    const acceptId = "cmd-accept";
-    ch.beginCommand("switch_agent", acceptId, { from_run_id: RUN_A, to_agent_profile: "omp", expected_driver_revision: 1 });
-    ch.commandAccepted({
-      client_msg_id: acceptId,
-      status: "accepted",
-      seq: 4,
-      switch_id: SWITCH,
+    channel.receiveRoomStateUpdated(update(6));
+    const applied = update(6);
+    expect(projected(channel)).toEqual({
+      driver: applied.driver,
+      plan: applied.plan,
+      diff: applied.diff,
+      claim: applied.worktree_claim,
+      runs: applied.active_runs,
+      approvals: applied.pending_approvals,
+      latestSwitch: applied.latest_switch,
+      active: [turnKey(OTHER.run_id, OTHER.turn_id)],
     });
-    expect(ch.commands.get(acceptId)).toMatchObject({ status: "synced", seq: 4, switchId: SWITCH });
-    expect(ch.driver?.driver_revision).toBe(1);
-    ch.receiveRoomStateUpdated(
-      stateUpdate({
-        state_version: 2,
-        driver: { ...DRIVER, driver_user_id: USER2, driver_revision: 2 },
-      }),
-    );
-    expect(ch.driver).toMatchObject({ driver_user_id: USER2, driver_revision: 2 });
-
-    ch.restoreCommand("post_message", "restored", { body: "again" });
-    expect(ch.commands.get("restored")).toMatchObject({ status: "unknown", body: "again" });
   });
 
-  it("bounds the timeline window by count and bytes while preserving the newest events", () => {
-    const { ch } = open();
-    for (let seq = 1; seq <= 700; seq += 1) ch.receiveFrame(messageEvent(seq));
-    expect(ch.roomSeq).toBe(700);
-    expect(ch.entries).toHaveLength(600);
-    expect(ch.entries[0]?.seq).toBe(101);
+  it("never changes the projection from a room event, which only joins the timeline", () => {
+    const { channel } = live(projectionOf(5));
+    const before = projected(channel);
+    const events: RoomEvent[] = [
+      roomEvent(4, "plan_updated", { items: [{ item_key: "b", title: "B", state: "done", ordinal: 0 }], updated_item_key: "b", state: "done" }),
+      roomEvent(5, "approval_state", { approval_request_id: uuid(77), status: "pending", run_id: RUN_ID, turn_id: TURN.turn_id }),
+      roomEvent(6, "driver_changed", { previous_driver_user_id: null, driver_user_id: uuid(78), driver_revision: 9, mode_generation: 9, reason: "takeover" }),
+      switchReceipt(7),
+    ];
+    for (const event of events) channel.receiveFrame(event);
+    expect(seqs(channel)).toEqual(range(1, 7));
+    expect(projected(channel)).toEqual({ ...before, active: [] });
+    expect(channel.latestSwitchReceipt).toBeNull();
+  });
 
-    const body = "x".repeat(65_536);
-    for (let seq = 701; seq <= 840; seq += 1) ch.receiveFrame(messageEvent(seq, { body }));
-    expect(ch.windowBytes).toBeLessThanOrEqual(8 * 1024 * 1024);
-    expect(ch.entries.length).toBeLessThan(600);
-    expect(ch.entries.at(-1)?.seq).toBe(840);
+  it("tracks only the newest latest_switch and drops the receipt of an aborted one", () => {
+    const { channel } = live({ latest_switch: latestSwitch(1, "completed") });
+    expect([...channel.switchProgress.keys()]).toEqual([uuid(1)]);
+    expect(channel.latestSwitchReceipt?.switchId).toBe(uuid(1));
+    channel.receiveRoomStateUpdated(stateUpdate({ roomSeq: 3, stateVersion: 2, latest_switch: latestSwitch(2, "aborted") }));
+    expect([...channel.switchProgress.keys()]).toEqual([uuid(2)]);
+    expect(channel.latestSwitchReceipt).toBeNull();
+  });
+});
+
+describe("stream previews", () => {
+  it("appends only the next chunk of an active turn and freezes at a gap", () => {
+    const { channel } = live();
+    const outcomes = [1, 1, 2, 4, 3].map((n) => channel.receiveTokenDelta(chunk(n)));
+    expect(outcomes).toEqual(["applied", "duplicate", "applied", "gap", "gap"]);
+    expect(channel.streamingBuffers.get(KEY)).toMatchObject({ text: "c1c2", incomplete: true });
+    expect(channel.receiveTokenDelta(chunk(1, "x", OTHER))).toBe("inactive");
+  });
+
+  it.each<[string, (channel: WorkroomChannel) => void]>([
+    ["run:turn_ended", (channel) => channel.receiveTurnEnded(TURN)],
+    ["its final message", (channel) => channel.receiveFrame(fromTurn(4))],
+    [
+      "its held draft",
+      (channel) =>
+        channel.receiveFrame(
+          roomEvent(4, "held_draft", { body: "draft", observed_room_seq: 3, room_seq: 4, turn_id: TURN.turn_id }, { source_run_id: TURN.run_id, source_turn_id: TURN.turn_id }),
+        ),
+    ],
+    ["its switch receipt", (channel) => channel.receiveFrame(switchReceipt(4))],
+  ])("drops the preview on %s and never reactivates the turn", (_name, finish) => {
+    const { channel } = live();
+    channel.receiveTokenDelta(chunk(1));
+    finish(channel);
+    expect(channel.streamingBuffers.size).toBe(0);
+    channel.receiveTurnStarted(started({ ...TURN, room_seq: 9, state_version: 9 }));
+    channel.receiveRoomStateUpdated(stateUpdate({ roomSeq: 4, stateVersion: 10, activeTurns: [TURN] }));
+    expect(channel.activeTurns.size).toBe(0);
+    expect(channel.receiveTokenDelta(chunk(2))).toBe("finalized");
+  });
+
+  it("forgets the oldest finalized turns beyond the cap", () => {
+    const { channel } = live();
+    for (let i = 0; i <= FINALIZED_TURNS_CAP; i += 1) channel.receiveTurnEnded({ run_id: RUN_ID, turn_id: `f${String(i)}` });
+    expect(channel.finalizedTurns.has(turnKey(RUN_ID, "f0"))).toBe(false);
+    expect(channel.finalizedTurns.has(turnKey(RUN_ID, "f1"))).toBe(true);
+  });
+
+  it.each<[string, (channel: WorkroomChannel) => void]>([
+    [
+      "a join snapshot",
+      (channel) => {
+        reconnect(channel);
+        channel.applyJoinReply(snapshot({ roomSeq: 3, stateVersion: 3 }));
+      },
+    ],
+    [
+      "a join delta",
+      (channel) => {
+        reconnect(channel);
+        channel.applyJoinReply(delta({ roomSeq: 3, stateVersion: 3 }));
+      },
+    ],
+    ["a state update", (channel) => channel.receiveRoomStateUpdated(stateUpdate({ roomSeq: 3, stateVersion: 3 }))],
+  ])("drops previews of turns that %s no longer lists", (_name, reconcile) => {
+    const { channel } = live();
+    channel.receiveTokenDelta(chunk(1));
+    reconcile(channel);
+    expect(channel.streamingBuffers.size).toBe(0);
+    expect(channel.activeTurns.size).toBe(0);
+  });
+
+  it.each([
+    ["a newer state_version at the current room_seq", {}, true],
+    ["a state_version that is not newer", { state_version: 1 }, false],
+    ["an older room_seq", { room_seq: 2 }, false],
+  ])("activates an announced turn: %s", (_name, overrides, active) => {
+    const { channel } = live();
+    channel.receiveTurnStarted(started(overrides));
+    expect(channel.activeTurns.has(turnKey(OTHER.run_id, OTHER.turn_id))).toBe(active);
+  });
+
+  it("keeps an announced turn across a room state older than the announcement", () => {
+    const { channel } = live();
+    channel.receiveTurnStarted(started({ state_version: 5 }));
+    channel.receiveRoomStateUpdated(stateUpdate({ roomSeq: 3, stateVersion: 4 }));
+    expect([...channel.activeTurns]).toEqual([turnKey(OTHER.run_id, OTHER.turn_id)]);
+    channel.receiveRoomStateUpdated(stateUpdate({ roomSeq: 3, stateVersion: 6 }));
+    expect(channel.activeTurns.size).toBe(0);
+  });
+
+  it("coalesces chunks while hidden and writes them once on becoming visible", () => {
+    const { host, channel } = live();
+    channel.receiveTokenDelta(chunk(1));
+    channel.takeDirtyStreams();
+    channel.setHidden(true);
+    expect([2, 2, 3].map((n) => channel.receiveTokenDelta(chunk(n)))).toEqual(["coalesced", "duplicate", "coalesced"]);
+    expect(text(channel)).toBe("c1");
+    expect(channel.takeDirtyStreams()).toEqual([]);
+    channel.setHidden(false);
+    expect(text(channel)).toBe("c1c2c3");
+    expect(channel.takeDirtyStreams()).toEqual([KEY]);
+    expect(channel.hiddenBufferedBytes()).toBe(0);
+    expect(host.snapshotPulls).toBe(0);
+  });
+
+  it("refuses chunks after a hidden overflow and replaces from a snapshot on becoming visible", () => {
+    const { host, channel } = live();
+    channel.setHidden(true);
+    expect(channel.receiveTokenDelta(chunk(1, "x".repeat(HIDDEN_BUFFER_CAP_BYTES + 1)))).toBe("overflow");
+    expect(channel.receiveTokenDelta(chunk(1))).toBe("overflow");
+    expect(channel.hiddenBufferedBytes()).toBe(0);
+    expect(host.snapshotPulls).toBe(0);
+    channel.setHidden(false);
+    expect(host.snapshotPulls).toBe(1);
+    expect(channel.entries).toEqual([]);
+  });
+});
+
+const eventsPage = (events: readonly SequencedFrame[], redactionVersion = 0) => ({ events: [...events], redaction_version: redactionVersion });
+
+/** A room at seq 8 whose window holds `held`. */
+const paged = (method: "prependHistory" | "appendHistory" | "replaceWindow") => {
+  const room = live({ roomSeq: 8, redactionVersion: 1, events: messages(5, 8) });
+  if (method === "appendHistory") room.channel.replaceWindow(eventsPage(messages(2, 4), 1));
+  return room;
+};
+
+describe("history paging", () => {
+  it.each([
+    ["prependHistory", messages(3, 4), messages(2, 3), range(3, 8), false],
+    ["appendHistory", messages(5, 6), messages(6, 7), range(2, 6), true],
+    ["replaceWindow", messages(2, 6), [message(2), message(4)], range(2, 6), true],
+  ] as const)("%s applies only a contiguous slice", (method, fits, broken, window, hasNewer) => {
+    const { host, channel } = paged(method);
+    const before = seqs(channel);
+    expect(channel[method](eventsPage(broken, 1))).toBe(false);
+    expect(seqs(channel)).toEqual(before);
+
+    expect(channel[method](eventsPage(fits, 1))).toBe(true);
+    expect(seqs(channel)).toEqual(window);
+    expect(channel.hasNewer).toBe(hasNewer);
+    expect(host.snapshotPulls).toBe(0);
+  });
+
+  it("returns to the live tail once appended history reaches the watermark", () => {
+    const { channel } = paged("appendHistory");
+    expect(channel.appendHistory(eventsPage(messages(5, 8), 1))).toBe(true);
+    expect(channel.hasNewer).toBe(false);
+  });
+});
+
+const append = (channel: WorkroomChannel, from: number, to: number, body?: string): void => {
+  for (const frame of messages(from, to)) channel.receiveFrame(body === undefined ? frame : { ...frame, payload: { body } });
+};
+const big = "x".repeat(65_536);
+
+describe("window bounds", () => {
+  it("keeps the newest events within the entry cap", () => {
+    const { channel } = live({ roomSeq: 0 });
+    append(channel, 1, WINDOW_MAX_EVENTS + 5);
+    expect(seqs(channel)).toEqual(range(6, WINDOW_MAX_EVENTS + 5));
+  });
+
+  it("keeps the newest events within the byte cap", () => {
+    const { channel } = live({ roomSeq: 0 });
+    const count = Math.ceil(WINDOW_MAX_BYTES / big.length) + 2;
+    append(channel, 1, count, big);
+    expect(channel.windowBytes).toBeLessThanOrEqual(WINDOW_MAX_BYTES);
+    expect(channel.entries.length).toBeGreaterThan(100);
+    expect(channel.entries.at(-1)?.seq).toBe(count);
+    expect(channel.entries[0]?.seq).toBeGreaterThan(1);
+  });
+
+  it.each([
+    ["entry", WINDOW_MAX_EVENTS, undefined],
+    ["byte", 127, big],
+  ])("keeps the reader's place at the %s cap while not following the tail", (_cap, held, body) => {
+    const { channel } = live({ roomSeq: 0 });
+    append(channel, 1, held, body);
+    channel.setFollowTail(false);
+    append(channel, held + 1, held + 2, body);
+    expect(channel.entries[0]?.seq).toBe(1);
+    expect(channel.entries.at(-1)?.seq).toBe(held);
+    expect(channel.roomSeq).toBe(held + 2);
+    expect(channel.hasNewer).toBe(true);
+  });
+
+  it("evicts the newest events when older history fills the window", () => {
+    const { channel } = live({ roomSeq: 700, events: messages(601, 700) });
+    for (let from = 501; from >= 101; from -= 100) channel.prependHistory({ events: messages(from, from + 99), redaction_version: 0 });
+    expect(seqs(channel)).toEqual(range(101, 700));
+    expect(channel.prependHistory({ events: messages(1, 100), redaction_version: 0 })).toBe(true);
+    expect(seqs(channel)).toEqual(range(1, WINDOW_MAX_EVENTS));
+    expect(channel.hasNewer).toBe(true);
+  });
+
+  it("does not append live events behind a paged-away window", () => {
+    const { channel } = live({ roomSeq: 8, events: messages(5, 8) });
+    channel.replaceWindow({ events: messages(2, 4), redaction_version: 0 });
+    channel.receiveFrame(message(9));
+    expect(seqs(channel)).toEqual(range(2, 4));
+    expect(channel.hasNewer).toBe(true);
   });
 });

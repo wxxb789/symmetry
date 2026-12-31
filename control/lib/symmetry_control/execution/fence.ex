@@ -328,8 +328,8 @@ defmodule SymmetryControl.Execution.Fence do
   def lock_stop_run!(run_id, %Credential{kind: :instance_token, instance_id: instance_id} = credential) do
     run = run_id |> UUID.cast!() |> lock_run!(:stop_proof_mismatch)
 
-    if run.instance_id != instance_id, do: Repo.rollback(:unauthorized)
     verify_instance_active!(credential)
+    if run.instance_id != instance_id, do: Repo.rollback(:unauthorized)
     run
   end
 

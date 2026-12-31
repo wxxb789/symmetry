@@ -3,6 +3,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { commandCheck } from "../lib/command-check.ts";
+import { controlVersion } from "../lib/control-version.ts";
 import { tail } from "../lib/process.ts";
 import { at, isRecord, records, strings, text } from "../lib/shape.ts";
 import type { Check, HarnessContext, ProcessResult } from "../lib/types.ts";
@@ -97,17 +98,6 @@ function jsonObject(body: string, label: string): Record<string, unknown> {
   }
   if (!isRecord(parsed)) throw new Error(`${label} did not return a JSON object: ${body.slice(0, 300)}`);
   return parsed;
-}
-
-/** Reads the release version from control/mix.exs so the image never hardcodes it. */
-export function controlVersion(root: string): string {
-  const mix = readFileSync(path.join(root, "control", "mix.exs"), "utf8");
-  const versions = [...mix.matchAll(/\bversion:\s*"([^"]+)"/g)].map((match) => match[1]);
-  const version = versions.length === 1 ? versions[0] : undefined;
-  if (version === undefined || !/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(version)) {
-    throw new Error(`control/mix.exs must declare exactly one version, found ${JSON.stringify(versions)}`);
-  }
-  return version;
 }
 
 /** Reads the protocol version from the generated manifest so the smoke never hardcodes it. */

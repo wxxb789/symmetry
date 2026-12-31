@@ -645,7 +645,7 @@ export function SessionsMemoryView(props: SessionsMemoryViewProps): JSX.Element 
                                       {(tool) => <span class="font-mono text-mono-xs text-primary">{tool()}</span>}
                                     </Show>
                                     <Show when={turn.is_imported_seed}>
-                                      <span class="font-mono text-mono-xs text-ink-muted">imported seed</span>
+                                      <span class="font-mono text-mono-xs text-ink-secondary">imported seed</span>
                                     </Show>
                                   </div>
                                   <div class="flex shrink-0 items-center gap-sm">
@@ -657,7 +657,7 @@ export function SessionsMemoryView(props: SessionsMemoryViewProps): JSX.Element 
                                       )}
                                     </Show>
                                     <Show when={lens() === "trace"}>
-                                      <span class="font-mono text-mono-xs tabular-nums text-ink-muted">#{String(turn.turn_seq)}</span>
+                                      <span class="font-mono text-mono-xs tabular-nums text-ink-secondary">#{String(turn.turn_seq)}</span>
                                     </Show>
                                     <Show when={!turn.is_quarantined}>
                                       <button

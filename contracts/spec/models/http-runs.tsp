@@ -117,7 +117,8 @@ model RunDriverReceipt {
   fenced_effects: unknown[];
   @maxItems(64)
   abort_commands: unknown[];
-  @minValue(1)
+  /** The room sequence of the driver event, or the current room_seq (0 for an empty room) when the caller already drives. */
+  @minValue(0)
   @maxValue(9007199254740991)
   event_seq: int64;
   event: unknown;

@@ -1,4 +1,7 @@
 {
-  "action": "a",
+  "action_key": "publish:main",
+  "provider": "github",
+  "destination_repo": "acme/widgets",
+  "target_branch": "main",
   "__unexpected": 1
 }

@@ -19,7 +19,7 @@ const names = v.pipe(v.array(nonempty), v.nonEmpty());
 const override = { id: nonempty, target: nonempty, replacement: nonempty };
 const mutantSchema = v.strictObject({ ...override, invariant: nonempty });
 const temporalMutantSchema = v.strictObject({ ...override, property: nonempty });
-const configSchema = v.object({
+export const configSchema = v.object({
   safety: nonempty,
   witness: nonempty,
   invariants: names,

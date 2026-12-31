@@ -37,9 +37,10 @@ defmodule SymmetryControl.Gdd.Grants do
     actor = (cred.user && (cred.user.email || cred.user.name)) || cred.user_id
 
     with {:ok, task_uuid} <- Ecto.UUID.cast(task_id),
-         true <- is_binary(action_key) and byte_size(action_key) in 8..256,
+         true <- is_binary(action_key) and byte_size(action_key) in 8..255,
          true <- provider in ["github", "azure_devops"],
-         true <- is_binary(destination_repo) and String.trim(destination_repo) != "",
+         true <-
+           is_binary(destination_repo) and String.trim(destination_repo) != "" and byte_size(destination_repo) <= 255,
          true <- Advance.valid_branch?(target_branch) do
       Repo.transaction(fn ->
         {task, room} = Command.lock_task_and_room_by_task!(task_uuid)

@@ -119,10 +119,12 @@ defmodule SymmetryControl.Worktrees.Occupancy do
   def holds?(claim, run_id, claim_id), do: held_or_fenced_by?(claim, run_id) and bound_fence?(claim, claim_id)
 
   @doc """
-  False when an admitted Run lost the claim it was bound to or a switch fences it. A Run
-  with no admitted worktree was bound to no claim, so it has none to lose: `true`.
+  False when an admitted writer lost the claim it was bound to or a switch fences it. A
+  reader, or a Run with no admitted worktree, was bound to no claim and has none to lose:
+  `true`.
   """
   @spec claim_intact?(map()) :: boolean()
+  def claim_intact?(%{access_mode: "readonly"}), do: true
   def claim_intact?(%{admission_worktree_id: nil}), do: true
 
   def claim_intact?(run) do

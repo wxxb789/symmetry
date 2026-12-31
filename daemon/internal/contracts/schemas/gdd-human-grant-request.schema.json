@@ -3,13 +3,32 @@
   "$id": "https://symmetry.dev/contracts/generated/schemas/gdd-human-grant-request.schema.json",
   "type": "object",
   "properties": {
-    "action": {
+    "action_key": {
+      "type": "string",
+      "minLength": 8,
+      "maxLength": 255
+    },
+    "provider": {
+      "anyOf": [
+        {
+          "type": "string",
+          "const": "github"
+        },
+        {
+          "type": "string",
+          "const": "azure_devops"
+        }
+      ]
+    },
+    "destination_repo": {
       "type": "string",
       "minLength": 1,
-      "maxLength": 64
+      "maxLength": 255
     },
-    "context": {
-      "maxProperties": 256
+    "target_branch": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 255
     },
     "client_command_id": {
       "type": "string",
@@ -18,7 +37,10 @@
     }
   },
   "required": [
-    "action"
+    "action_key",
+    "provider",
+    "destination_repo",
+    "target_branch"
   ],
   "additionalProperties": false
 }

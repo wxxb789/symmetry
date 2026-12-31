@@ -29,6 +29,9 @@ type EngineOptions struct {
 	RefreshSecrets func() error
 	Uploader       Uploader
 	Cursors        CursorStore
+	// PollBytes bounds the source bytes one Sync reads per source. A line above
+	// it is read alone. Zero means MaxLocalReadBytes.
+	PollBytes      int64
 	RescanInterval time.Duration
 	Hints          <-chan struct{}
 	OnError        func(error)
@@ -78,6 +81,7 @@ type Engine struct {
 	refreshSecrets func() error
 	uploader       Uploader
 	cursors        CursorStore
+	pollBytes      int64
 	rescanInterval time.Duration
 	hints          <-chan struct{}
 	onError        func(error)
@@ -128,6 +132,7 @@ func NewEngine(options EngineOptions) (*Engine, error) {
 		refreshSecrets: options.RefreshSecrets,
 		uploader:       options.Uploader,
 		cursors:        options.Cursors,
+		pollBytes:      options.PollBytes,
 		rescanInterval: interval,
 		hints:          options.Hints,
 		onError:        onError,
@@ -524,9 +529,9 @@ func (e *Engine) syncSource(ctx context.Context, provider Provider, ref SourceRe
 		}
 	}
 
-	// P2-1: Enforce ONE shared 64 MiB byte budget across all parser pages
-	// within this Sync poll for this source.
-	budget := NewPollBudget(MaxLocalReadBytes)
+	// P2-1: Enforce ONE shared byte budget (64 MiB by default) across all parser
+	// pages within this Sync poll for this source.
+	budget := NewPollBudget(e.pollBytes)
 	for range maxDrainPasses {
 		if err := ctx.Err(); err != nil {
 			return err

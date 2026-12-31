@@ -8,7 +8,7 @@
     "contracts:generate": "bun run contracts/scripts/generate.ts",
     "contracts:check": "bun run .harness/check.ts --group contracts",
     "contracts:typecheck": "bun run node_modules/typescript/bin/tsc --project contracts/tsconfig.json",
-    "contracts:test": "bun test contracts/scripts/contracts.test.ts",
+    "contracts:test": "bun test ./contracts/scripts",
     "e2e": "bun run e2e/run.ts",
     "release:check": "bun run .harness/check.ts --group release"
   },

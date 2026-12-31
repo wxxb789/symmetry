@@ -143,11 +143,26 @@ func Open(path string) (*Store, error) {
 	readDB.SetMaxOpenConns(4)
 
 	store := &Store{path: path, writeDB: writeDB, readDB: readDB}
-	if err := store.applySchema(context.Background()); err != nil {
+	if err := retryBusy(func() error { return store.applySchema(context.Background()) }); err != nil {
 		_ = store.Close()
 		return nil, err
 	}
 	return store, nil
+}
+
+// retryBusy repeats open while SQLite reports the database locked. Switching a
+// new database to WAL fails at once, without consulting busy_timeout, when
+// another process is opening it at the same moment.
+func retryBusy(open func() error) error {
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		err := open()
+		var sqliteErr *sqlite.Error
+		if !errors.As(err, &sqliteErr) || sqliteErr.Code()&0xff != sqliteCodeBusy || time.Now().After(deadline) {
+			return err
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
 }
 
 // Path returns the database file path.
@@ -456,8 +471,12 @@ func (s *Store) MetaValue(ctx context.Context, key string) (string, bool, error)
 	return value, err == nil, classify(err)
 }
 
+// timeLayout is RFC 3339 with a fixed-width fraction, so that ordering the text
+// columns orders the instants. RFC3339Nano trims zeros and does not.
+const timeLayout = "2006-01-02T15:04:05.000000000Z07:00"
+
 func formatTime(value time.Time) string {
-	return value.UTC().Format(time.RFC3339Nano)
+	return value.UTC().Format(timeLayout)
 }
 
 // formatOptionalTime writes the empty marker for a zero time so optional
@@ -477,7 +496,10 @@ func parseTime(value string) (time.Time, error) {
 	return parsed, nil
 }
 
-const sqliteCodeFull = 13
+const (
+	sqliteCodeBusy = 5
+	sqliteCodeFull = 13
+)
 
 // classify surfaces SQLITE_FULL (including extended codes) as ErrDiskFull so a running
 // daemon can pause effects instead of retrying into the same exhausted database.

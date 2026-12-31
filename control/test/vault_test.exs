@@ -6,47 +6,37 @@ defmodule SymmetryControl.VaultTest do
   @key_a :binary.copy(<<0xA1>>, 32)
   @key_b :binary.copy(<<0xB2>>, 32)
 
-  test "every ring entry carries a distinct stable ciphertext tag" do
+  test "each ring entry has its own stable ciphertext tag and ids are unique" do
     ciphers = Vault.ciphers!(primary: %{id: "key-a", key: @key_a}, retired: [%{id: "key-b", key: @key_b}])
 
-    tags =
-      Enum.map(ciphers, fn {_label, {_module, opts}} ->
-        Keyword.fetch!(opts, :tag)
-      end)
+    assert Enum.map(ciphers, fn {_label, {_module, opts}} -> opts[:tag] end) ==
+             ["AES.GCM.V1.key-a", "AES.GCM.V1.key-b"]
 
-    assert tags == ["AES.GCM.V1.key-a", "AES.GCM.V1.key-b"]
-    assert length(Enum.uniq(tags)) == 2
-  end
-
-  test "a rotated ring still decrypts ciphertext written by the retired key" do
-    before = Vault.ciphers!(primary: %{id: "key-a", key: @key_a}, retired: [])
-    rotated = Vault.ciphers!(primary: %{id: "key-b", key: @key_b}, retired: [%{id: "key-a", key: @key_a}])
-
-    ciphertext = Cloak.Vault.encrypt!(%{ciphers: before}, "pre-rotation secret")
-
-    assert {:ok, "pre-rotation secret"} = Cloak.Vault.decrypt(%{ciphers: rotated}, ciphertext)
-
-    reencrypted = Cloak.Vault.encrypt!(%{ciphers: rotated}, "pre-rotation secret")
-    assert {:ok, "pre-rotation secret"} = Cloak.Vault.decrypt(%{ciphers: rotated}, reencrypted)
-  end
-
-  test "duplicate key ids are rejected" do
-    assert_raise ArgumentError, fn ->
+    assert_raise ArgumentError, ~r/unique/, fn ->
       Vault.ciphers!(primary: %{id: "same", key: @key_a}, retired: [%{id: "same", key: @key_b}])
     end
   end
 
-  test "vault config errors never leak raw key bytes" do
-    secret_bytes = "SUPER_SECRET_32_BYTE_VAULT_KEY!!"
+  test "rotation keeps old ciphertext readable and new writes round-trip" do
+    old = %{ciphers: Vault.ciphers!(primary: %{id: "key-a", key: @key_a})}
+    rotated = %{ciphers: Vault.ciphers!(primary: %{id: "key-b", key: @key_b}, retired: [%{id: "key-a", key: @key_a}])}
 
-    error =
-      assert_raise ArgumentError, fn ->
-        Vault.ciphers!(primary: %{id: "", key: secret_bytes}, retired: [])
-      end
+    for ciphertext <- [Cloak.Vault.encrypt!(old, "secret"), Cloak.Vault.encrypt!(rotated, "secret")] do
+      assert {:ok, "secret"} = Cloak.Vault.decrypt(rotated, ciphertext)
+    end
+  end
 
-    refute error.message =~ secret_bytes
-    refute error.message =~ "SUPER_SECRET"
-    assert error.message =~ "missing/empty id"
-    assert error.message =~ "key_bytes=32"
+  test "an invalid entry reports id status and byte count, never key bytes" do
+    secret = "SUPER_SECRET_32_BYTE_VAULT_KEY!!"
+
+    for {entry, expected} <- [
+          {%{id: "", key: secret}, ["missing/empty id", "key_bytes=32"]},
+          {%{id: "short", key: binary_part(secret, 0, 12)}, [~s(id="short"), "key_bytes=12"]},
+          {%{secret: secret}, ["require a %{id: id, key: key} map"]}
+        ] do
+      message = assert_raise(ArgumentError, fn -> Vault.ciphers!(primary: entry) end).message
+      for part <- expected, do: assert(message =~ part)
+      refute message =~ "SUPER_SECRET"
+    end
   end
 end

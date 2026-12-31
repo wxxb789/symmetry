@@ -56,7 +56,8 @@ function jsonStringBytes(value: string): number {
     else if (c >= 0xd800 && c <= 0xdbff && isLowSurrogate(value.charCodeAt(i + 1))) {
       bytes += 2;
       NOT_ONE_BYTE.lastIndex = i + 2;
-    } else bytes += 2;
+    } else if (c >= 0xd800 && c <= 0xdfff) bytes += 5;
+    else bytes += 2;
   }
   return bytes;
 }

@@ -237,7 +237,7 @@ func ProbeCLI(
 			report.Version = version
 			report.VersionSource = VersionSourceParsed
 		}
-	} else if probed {
+	} else if probed && !versionOutput.Truncated {
 		report.ProbeErrors = append(report.ProbeErrors, ProbeError{Stage: "version", Code: "version_probe_nonzero_exit"})
 	}
 	if !complete || len(modelArgs) == 0 {

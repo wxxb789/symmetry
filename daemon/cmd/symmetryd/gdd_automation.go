@@ -488,11 +488,14 @@ func runAdmittedGddStage(ctx context.Context, rt *daemonRuntime, deps automation
 		// Checkpoint the writer's output before its OS stop is journaled and any
 		// HTTP request or error can interrupt settlement.
 		var outputOID string
+		var aborted bool
 		exit, runErr := run.Supervise(ctx, execution.Process{
 			Plan: plan,
 			AfterExit: func(outcome supervise.Outcome, superviseErr error) error {
+				// A tree stopped by an abort can report a clean exit.
+				aborted = writerSink.RunAborted(admittedRun.RunID)
 				writerSink.UnregisterSessionControl(admittedRun.RunID)
-				if superviseErr != nil || outcome.ExitErr != nil || !outcome.Proof.Proven {
+				if aborted || superviseErr != nil || outcome.ExitErr != nil || !outcome.Proof.Proven {
 					return nil
 				}
 				var captureErr error
@@ -507,6 +510,12 @@ func runAdmittedGddStage(ctx context.Context, rt *daemonRuntime, deps automation
 		}
 		if runErr == nil {
 			runErr = exit.ExitErr
+		}
+		if runErr == nil && aborted {
+			// An aborted stage did not complete, so it settles failed and its Request is
+			// held for a human. Unlike an interactive turn it is never "stopped", which
+			// would project the stage Request as done.
+			runErr = fmt.Errorf("gdd writer stage %q was aborted", sr.Stage)
 		}
 		if runErr != nil {
 			return runErr, gddStageFailed, ""

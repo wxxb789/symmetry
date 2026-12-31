@@ -9,7 +9,10 @@ defmodule SymmetryControl.Workrooms.Redaction do
   replay the exact stored response.
   """
 
+  import Ecto.Query
+
   alias SymmetryControl.Accounts.Credential
+  alias SymmetryControl.Repo
   alias SymmetryControl.Workrooms.Command
   alias SymmetryControl.Workrooms.EventLog
   alias SymmetryControl.Workrooms.RoomAccess
@@ -51,6 +54,7 @@ defmodule SymmetryControl.Workrooms.Redaction do
   defp apply_redaction(room, credential, seq, reason) do
     event = EventLog.redact!(room, seq, credential.user_id, reason)
     redaction_version = event["payload"]["redaction_version"]
+    scrub_admission_seeds!(room.id, seq)
     StateVersion.bump!(room.id)
 
     {%{"redaction_version" => redaction_version, "event" => event},
@@ -59,6 +63,20 @@ defmodule SymmetryControl.Workrooms.Redaction do
        {:preview_invalidate, room.id, %{}},
        {:room_state, room.id}
      ]}
+  end
+
+  # A Run keeps the seed it was admitted with so an admit replay can return it. A seed cut
+  # at or after the redacted event may embed it. Such a Run can no longer open a turn on
+  # that seed (`stale_redaction_version`), so the copy is dropped rather than rewritten.
+  defp scrub_admission_seeds!(room_id, seq) do
+    Repo.update_all(
+      from(r in "runs",
+        join: e in "execution_requests",
+        on: e.id == r.execution_request_id,
+        where: e.workroom_id == type(^room_id, :binary_id) and r.seed_room_seq >= ^seq
+      ),
+      set: [admission_seed_payload: %{"redacted" => true}, admission_canonical_seed_json: nil]
+    )
   end
 
   defp receipt(stored) do

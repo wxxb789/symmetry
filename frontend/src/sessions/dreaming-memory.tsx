@@ -351,7 +351,7 @@ export function DreamingMemoryView(props: DreamingMemoryViewProps): JSX.Element 
                       <div class="flex flex-wrap items-center gap-md">
                         <Show
                           when={(current()?.citations.length ?? 0) > 0}
-                          fallback={<span class="font-mono text-mono-xs text-ink-muted">{note.category.replaceAll("_", " ")}</span>}
+                          fallback={<span class="font-mono text-mono-xs text-ink-secondary">{note.category.replaceAll("_", " ")}</span>}
                         >
                           <For each={current()?.citations ?? []}>
                             {(cite, index) => (

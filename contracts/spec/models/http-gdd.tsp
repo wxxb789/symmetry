@@ -104,16 +104,16 @@ model GddHumanGrantView {
   grant_id: Uuid;
   task_id: Uuid;
   @minLength(8)
-  @maxLength(256)
+  @maxLength(255)
   action_key: string;
   provider: "github" | "azure_devops";
   @minLength(1)
-  @maxLength(256)
+  @maxLength(255)
   destination_repo: string;
   @minLength(1)
-  @maxLength(256)
+  @maxLength(255)
   target_branch: string;
-  @maxLength(256)
+  @maxLength(255)
   granted_by: string;
 }
 

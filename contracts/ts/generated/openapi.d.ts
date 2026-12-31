@@ -2672,9 +2672,12 @@ export type components = {
             readonly subject_commit_oid: components["schemas"]["GitOid"];
         };
         readonly GddHumanGrantRequest: {
-            readonly action: string;
+            readonly action_key: string;
             readonly client_command_id?: string;
-            readonly context?: unknown;
+            readonly destination_repo: string;
+            /** @enum {string} */
+            readonly provider: "github" | "azure_devops";
+            readonly target_branch: string;
         };
         readonly GddHumanGrantView: {
             readonly action_key: string;
@@ -4566,7 +4569,10 @@ export type components = {
             /** Format: int64 */
             readonly driver_revision: number;
             readonly event: unknown;
-            /** Format: int64 */
+            /**
+             * Format: int64
+             * @description The room sequence of the driver event, or the current room_seq (0 for an empty room) when the caller already drives.
+             */
             readonly event_seq: number;
             readonly fenced_effects: readonly unknown[];
             readonly mode_generation?: number | null;

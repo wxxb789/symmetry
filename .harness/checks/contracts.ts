@@ -55,11 +55,8 @@ const checks: Check[] = [
     label: "contracts typecheck", command: bun,
     args: ["run", "./node_modules/typescript/bin/tsc", "--project", "contracts/tsconfig.json"],
   }),
-  contract("contracts.tests", "contract tooling unit tests", {
-    label: "contract tooling tests", command: bun, args: ["test", "./contracts/scripts/contracts.test.ts"],
-  }),
-  contract("contracts.protocol-tests", "Draft 2020-12, fixture and valibot parity tests", {
-    label: "protocol parity tests", command: bun, args: ["test", "./contracts/scripts/protocol.test.ts"], timeoutMs: 300000,
+  contract("contracts.tests", "contract tooling, Draft 2020-12, fixture and valibot parity tests", {
+    label: "contract tests", command: bun, args: ["test", "./contracts/scripts"], timeoutMs: 300000,
   }),
   contract("contracts.conformance", "router and Phoenix Channel 1:1 protocol conformance", {
     label: "protocol conformance", command: bun, args: ["run", "./contracts/scripts/conformance.ts"], timeoutMs: 300000,

@@ -317,7 +317,7 @@ function composeArgs(options: SmokeOptions, rest: readonly string[]): string[] {
 }
 
 /** Runs a command to completion; a non-zero exit throws with its captured output. */
-async function run(
+export async function run(
   label: string,
   command: string,
   args: readonly string[],
@@ -336,7 +336,12 @@ interface ResidentHandle {
  * Starts the resident `symmetryd serve` that owns the throwaway state database. Runtime
  * subcommands such as `heartbeat` are thin clients of that process and fail closed without it.
  */
-async function startResidentServe(daemon: string, statePath: string, env: NodeJS.ProcessEnv): Promise<ResidentHandle> {
+export async function startResidentServe(
+  daemon: string,
+  statePath: string,
+  env: NodeJS.ProcessEnv,
+  readyTimeoutMs = 60_000,
+): Promise<ResidentHandle> {
   const controller = new AbortController();
   let outcome: string | null = null;
   const served = runProcess(daemon, ["serve", "--state", statePath], { env, signal: controller.signal }).then(
@@ -352,7 +357,7 @@ async function startResidentServe(daemon: string, statePath: string, env: NodeJS
     await served;
   };
   try {
-    const deadline = Date.now() + 60_000;
+    const deadline = Date.now() + readyTimeoutMs;
     while (Date.now() < deadline) {
       if (outcome !== null) throw new Error(`symmetryd serve exited before it was ready: ${outcome}`);
       const status = await runProcess(daemon, ["status", "--state", statePath], { env, timeoutMs: 30_000 });
@@ -360,7 +365,7 @@ async function startResidentServe(daemon: string, statePath: string, env: NodeJS
       await sleep(250);
     }
     await stop();
-    throw new Error(`symmetryd serve did not become ready within 60s: ${String(outcome)}`);
+    throw new Error(`symmetryd serve did not become ready within ${String(readyTimeoutMs / 1000)}s: ${String(outcome)}`);
   } catch (error) {
     await stop();
     throw error;

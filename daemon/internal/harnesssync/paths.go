@@ -181,12 +181,13 @@ func secureResolve(root, relative string) (string, error) {
 			}
 			return "", fmt.Errorf("%w: stat %s: %v", ErrUnsafePath, candidate, statErr)
 		}
-		if info.Mode()&os.ModeSymlink != 0 {
-			return "", fmt.Errorf("%w: refusing symlink component %s", ErrUnsafePath, candidate)
+		// Go reports Windows junctions as irregular files and EvalSymlinks does
+		// not follow them, so refuse both reparse kinds here.
+		if info.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 {
+			return "", fmt.Errorf("%w: refusing symlink or junction component %s", ErrUnsafePath, candidate)
 		}
-		// Resolve every existing component, not only entries Go reports as
-		// symlinks: Windows junctions can appear as ordinary directories in
-		// Lstat, and Linux bind mounts are invisible to Lstat entirely.
+		// Resolve every existing component as well: Linux bind mounts are
+		// invisible to Lstat entirely.
 		resolved, resolveErr := filepath.EvalSymlinks(candidate)
 		if resolveErr != nil {
 			return "", fmt.Errorf("%w: resolve %s: %v", ErrUnsafePath, candidate, resolveErr)
@@ -261,8 +262,10 @@ func ensureNoSymlinkParent(root *os.Root, relative string) error {
 		if err != nil {
 			return fmt.Errorf("%w: stat %s: %v", ErrUnsafePath, prefix, err)
 		}
-		if info.Mode()&fs.ModeSymlink != 0 {
-			return fmt.Errorf("%w: refusing symlink component %s", ErrUnsafePath, prefix)
+		// Go reports Windows junctions as irregular files, not symlinks, and
+		// EvalSymlinks does not resolve them.
+		if info.Mode()&(fs.ModeSymlink|fs.ModeIrregular) != 0 {
+			return fmt.Errorf("%w: refusing linked component %s", ErrUnsafePath, prefix)
 		}
 		candidate := filepath.Join(hostCurrent, segment)
 		resolved, err := filepath.EvalSymlinks(candidate)

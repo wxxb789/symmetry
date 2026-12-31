@@ -289,8 +289,10 @@ type GddFreezeSubjectView struct {
 }
 
 type GddHumanGrantRequest struct {
-	Action          string  `json:"action"`
-	Context         any     `json:"context,omitempty"`
+	ActionKey       string  `json:"action_key"`
+	Provider        string  `json:"provider"`
+	DestinationRepo string  `json:"destination_repo"`
+	TargetBranch    string  `json:"target_branch"`
 	ClientCommandId *string `json:"client_command_id,omitempty"`
 }
 

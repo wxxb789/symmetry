@@ -36,14 +36,17 @@ func StartTree(spec Spec) (*Tree, error) {
 	command := exec.Command(spec.Path, spec.Args...)
 	command.Dir = spec.Dir
 	command.Env = spec.Env
-	// P2 (P1-03): Avoid assigning a typed-nil (*os.File)(nil) to io.Reader command.Stdin;
-	// leaving command.Stdin as a true nil interface makes os/exec attach /dev/null (EOF)
-	// instead of closing fd 0.
+	// A typed-nil *os.File in these interface fields would close the child's fd;
+	// a true nil interface makes os/exec attach the null device.
 	if spec.Stdin != nil {
 		command.Stdin = spec.Stdin
 	}
-	command.Stdout = spec.Stdout
-	command.Stderr = spec.Stderr
+	if spec.Stdout != nil {
+		command.Stdout = spec.Stdout
+	}
+	if spec.Stderr != nil {
+		command.Stderr = spec.Stderr
+	}
 	command.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 
 	if err := command.Start(); err != nil {

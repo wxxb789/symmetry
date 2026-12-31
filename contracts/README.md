@@ -37,7 +37,7 @@ shipped limitations, and planned activation goals.
 bun run contracts/scripts/generate.ts           # regenerate every artifact
 bun run contracts/scripts/generate.ts --check   # fail on any drift
 bun run contracts/scripts/conformance.ts        # router/channel 1:1 conformance
-bun test contracts/scripts/protocol.test.ts     # Ajv2020 + valibot fixture parity
+bun test ./contracts/scripts                    # corpus, schema, manifest and artifact tests
 bun run .harness/check.ts --group contracts     # all of the above plus Go + Elixir + TypeScript parity
 ```
 
@@ -55,7 +55,7 @@ parity oracle; it never enters the browser SPA bundle.
 - Change the protocol by editing `contracts/spec/*.tsp`, then regenerate. Never
   hand-edit `contracts/generated/`, `contracts/ts/generated/`, or the daemon copies.
 - Every exported schema needs at least one positive and one negative fixture, plus
-  the `__unexpected.json` closure fixture used by `protocol.test.ts`.
+  the `__unexpected.json` closure fixture that `scripts/wire-corpus.test.ts` requires.
 - Keep `HarnessKind` canonical: `claude_code` (never `claude`), plus `copilot`
   fail-closed until its dedicated goal.
 - `contracts/fixtures/` holds the shared corpus that Bun, Go and Elixir must classify identically.

@@ -11,6 +11,9 @@ import (
 	"net/http"
 	"unicode/utf8"
 
+	"github.com/santhosh-tekuri/jsonschema/v6"
+
+	"github.com/wxxb789/symmetry/daemon/internal/contracts"
 	"github.com/wxxb789/symmetry/daemon/internal/control"
 )
 
@@ -58,7 +61,7 @@ func (u *HTTPUploader) Upload(ctx context.Context, batch EncodedBatch) error {
 	if err != nil {
 		return err
 	}
-	if err := u.client.ValidateContract("archive-ingest-request", rawRequest); err != nil {
+	if err := validateArchiveRequest(rawRequest); err != nil {
 		return fmt.Errorf("%w: %v", ErrInvalidBatch, err)
 	}
 	expectedReq, err := decodeExpectedRequestForAck(rawRequest, batch)
@@ -91,6 +94,24 @@ func (u *HTTPUploader) Upload(ctx context.Context, batch EncodedBatch) error {
 		return fmt.Errorf("%w: %w", ErrUploadOutcomeUncertain, err)
 	}
 	return nil
+}
+
+// validateArchiveRequest applies the strict wire scan and the contract schema to the
+// decompressed request at the archive operation's 2 MiB cap (the generic 1 MiB wire
+// cap is below it; validateEncodedBatch already bounds the batch).
+func validateArchiveRequest(raw []byte) error {
+	validator, err := contracts.Shared()
+	if err != nil {
+		return err
+	}
+	if failure := contracts.ScanWireJSONWithin(raw, MaxBatchDecompressedBytes); failure != nil {
+		return failure
+	}
+	value, err := jsonschema.UnmarshalJSON(bytes.NewReader(raw))
+	if err != nil {
+		return err
+	}
+	return validator.Validate("archive-ingest-request", value)
 }
 
 // IsTransientUploadError reports whether retrying the same durable stage can

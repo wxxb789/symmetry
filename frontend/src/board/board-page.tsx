@@ -373,7 +373,7 @@ export function BoardView(props: BoardViewProps): JSX.Element {
                               </td>
                               <td class="px-lg py-md text-label-sm text-ink-secondary">{task.driver_name ?? "Unassigned"}</td>
                               <td class="px-lg py-md text-right font-mono text-mono-xs tabular-nums">
-                                <Show when={task.workroom_id} fallback={<span class="text-ink-muted">—</span>}>
+                                <Show when={task.workroom_id} fallback={<span class="text-ink-secondary">—</span>}>
                                   {(rid) => (
                                     <a href={`/portal/workrooms/${encodeURIComponent(rid())}`} class="text-primary hover:underline">
                                       Open · #{String(task.room_seq)} →

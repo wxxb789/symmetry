@@ -121,11 +121,11 @@ func scanJSONLBoundedVerified(
 	if maxLines <= 0 || maxLines > maxDeltaLines {
 		maxLines = maxDeltaLines
 	}
+	if rem := budget.Remaining(); rem < maxBytes {
+		maxBytes = rem
+	}
 	if budget.Started() {
 		allowOversizedSingle = false
-		if rem := budget.Remaining(); rem < maxBytes {
-			maxBytes = rem
-		}
 	}
 	file, info, err := openRegularNonBlocking(path)
 	if err != nil {

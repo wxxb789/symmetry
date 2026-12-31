@@ -4,6 +4,7 @@ import { connect as netConnect, Server, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { connect as tlsConnect } from "node:tls";
+import { controlVersion } from "./control-version.ts";
 import { assertServedCspHashes } from "./csp.ts";
 import { tail } from "./process.ts";
 import { mintCertificateAuthority, mintServerCertificate } from "./tls-certs.ts";
@@ -264,14 +265,6 @@ export function requireIncludes(haystack: string, needle: string, label: string)
 
 export function requireExcludes(haystack: string, needle: string, label: string): void {
   if (haystack.includes(needle)) throw new Error(`${label} unexpectedly contains ${JSON.stringify(needle)}`);
-}
-
-export function controlVersion(root: string): string {
-  const mix = readFileSync(path.join(root, "control", "mix.exs"), "utf8");
-  const versions = [...mix.matchAll(/\bversion:\s*"([^"]+)"/g)].map((match) => match[1]);
-  const version = versions.length === 1 ? versions[0] : undefined;
-  if (version === undefined) throw new Error(`control/mix.exs must declare exactly one version, found ${JSON.stringify(versions)}`);
-  return version;
 }
 
 /** The env file both smoke stacks share; every value is a smoke-only placeholder. */
